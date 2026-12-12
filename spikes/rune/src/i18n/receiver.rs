@@ -1,0 +1,258 @@
+//! Chinese display terms for run management and receiver configuration.
+pub(super) fn lookup(s: &str) -> Option<&'static str> {
+    Some(match s {
+        "+ New run" => "+ 新建运行",
+        "Stopping" => "正在停止",
+        "Running" => "运行中",
+        "ACTIVE" => "运行中",
+        "LATEST" => "最近运行",
+        "Starting…" => "正在启动…",
+        "Resume" => "继续",
+        "Pause" => "暂停",
+        "Cancel" => "取消",
+        "QUEUE" => "等待队列",
+        "Move up" => "上移",
+        "Move down" => "下移",
+        "Remove" => "移除",
+        "HISTORY" => "历史记录",
+        "Search runs" => "搜索运行记录",
+        "Search name, date or #ID" => "搜索名称、日期或编号",
+        "All" => "全部",
+        "No saved runs yet." => "暂无历史记录",
+        "No matching runs." => "没有匹配的记录",
+        "Show more" => "显示更多",
+        "RUN LANDMARKS" => "关键事件",
+        "First acquisition" => "首次捕获",
+        "First track" => "首次跟踪",
+        "First fix" => "首次定位",
+        "Loss of lock" => "失锁",
+        "Reacquisition" => "重捕获",
+        "Paused" => "已暂停",
+        "Processing" => "处理中",
+        "Queued" | "QUEUED" => "排队中",
+        "Preview" | "PREVIEW" => "预览",
+        "Cancelled" => "已取消",
+        "Failed" => "失败",
+        "Complete" => "已完成",
+        "No fix" => "未定位",
+        "Start queue" => "启动队列",
+        "Simulated observations  ·  100 ms" => "模拟观测量  ·  100 ms",
+        "Simulated observations" => "模拟观测量",
+        "Synthetic IQ" => "合成 IQ",
+        "Synthetic GPS L1 C/A" => "合成 GPS L1 C/A",
+        "Satellite & PVT demo" => "卫星与定位示例",
+        "Unknown date" => "日期未知",
+        "First file selected. Review its settings before adding another recording." => {
+            "已选择第一个文件，请确认设置后再添加其他文件。"
+        }
+        "Waiting in queue" => "等待处理",
+        "Start a new analysis" => "新建分析",
+        "Drop an interleaved IQ recording here, or choose a file. Review the receiver settings before starting." => {
+            "将交错 IQ 录制文件拖到这里，或点击下方按钮选择文件。开始前请检查接收机配置。"
+        }
+        "Analysis failed" => "分析失败",
+        "Analysis cancelled" => "分析已取消",
+        "Processing IQ" => "正在处理 IQ 数据",
+        "GPS L1 C/A    /    OFFLINE RECEIVER" => "GPS L1 C/A    /    离线接收机",
+        "Choose recording…" => "选择录制文件…",
+        "Explore simulated data" => "查看模拟数据",
+        "Queue analysis" => "加入队列",
+        "Start analysis" => "开始分析",
+        "Copy to draft" => "复制到草稿",
+        "Run again" => "重新运行",
+        "DRAFT" => "草稿",
+        "Read only" => "只读",
+        "Queue again" => "重新排队",
+        "RINEX FALLBACK" => "备用星历",
+        "PROCESSING" => "处理选项",
+        "IQ format" => "IQ 格式",
+        "On" => "开启",
+        "Off" => "关闭",
+        "ENV · GNSSCOPE_RINEX_NAV" => "环境变量 · GNSSCOPE_RINEX_NAV",
+        "Search beside IQ file" => "在录制文件目录搜索",
+        "Broadcast NAV only" => "仅使用广播星历",
+        "Carrier aiding" => "载波辅助",
+        "Hatch smoothing" => "Hatch 平滑",
+        "Kalman filter" => "卡尔曼滤波",
+        "Integer ms resolution" => "整毫秒求解",
+        "RAIM exclusion" => "RAIM 剔除",
+        "Average Doppler" => "多普勒平滑",
+        "Adjacent RINEX" => "同目录 RINEX",
+        "Environment path" => "环境变量路径",
+        "Parallel acquisition" => "并行捕获",
+        "Parallel tracking" => "并行跟踪",
+        "No IQ file selected" => "未选择 IQ 文件",
+        "Choose IQ…" => "选择 IQ…",
+        "Add to queue" => "加入队列",
+        "Reset recording" => "重置录制参数",
+        "PRN 1 demo" => "单星示例",
+        "Run example · 40 ms" => "运行单星示例 · 40 ms",
+        "Zero IQ" => "零输入",
+        "Run zero IQ · 40 ms" => "运行零输入示例 · 40 ms",
+        "PVT demo" => "定位示例",
+        "Unsupported preset version" => "不支持此模板版本",
+        "Invalid initial coordinates" => "初始坐标无效",
+        "Choose a GNSScope JSON preset under 1 MB" => "请选择小于 1 MB 的 GNSScope JSON 模板",
+        "Receiver settings" => "接收机配置",
+        "Fix invalid settings before exporting" => "请修正无效参数后再导出",
+        "Save receiver settings" => "保存接收机配置",
+        "Receiver preset saved" => "已保存接收机模板",
+        "Open receiver settings" => "打开接收机模板",
+        "Receiver preset loaded · Review the IQ format and sample rate" => {
+            "已载入模板，请核对 IQ 格式和采样率"
+        }
+        "Recording check" => "录制文件检查",
+        "Load preset…" => "载入模板…",
+        "Save preset…" => "保存模板…",
+        "File is unavailable. Choose a readable IQ recording." => {
+            "文件不可用，请选择可读取的 IQ 文件。"
+        }
+        "Input file" => "输入文件",
+        "File size is inconsistent with the selected interleaved IQ format." => {
+            "文件大小与所选交错 IQ 格式不符。"
+        }
+        "All 32 GPS satellites" => "全部 32 颗 GPS 卫星",
+        "Encoding" => "编码",
+        "Sampling" => "采样率",
+        "Window" => "分析时长",
+        "Expected input" => "预计读取",
+        "Search" => "搜索范围",
+        "Doppler" => "多普勒",
+        "PVT interval" => "定位间隔",
+        "Hatch  /  Kalman" => "Hatch / 卡尔曼",
+        "Short or single-channel runs are for signal inspection. Use all PRNs and a longer recording for a position fix." => {
+            "短时或单星运行适合信号检查。定位请使用全部 PRN 和更长的录制文件。"
+        }
+        "Initial position" => "初始位置",
+        "INPUT" => "输入",
+        "ACQUISITION" => "捕获",
+        "TRACKING" => "跟踪",
+        "Cold scan" => "冷启动扫描间隔",
+        "PRNs per scan" => "每轮搜索星数",
+        "Early / late" => "早晚码间距",
+        "C/N0 samples" => "载噪比样本数",
+        "C/N0 alpha" => "载噪比平滑系数",
+        "Min PLL lock" => "PLL 锁定门限",
+        "Min C/N0" => "载噪比下限",
+        "Probation" => "锁定确认时长",
+        "Sample rate" => "采样率",
+        "IF offset" => "中频偏移",
+        "Analysis window" => "分析时长",
+        "GPS PRN (0 = all)" => "GPS PRN（0 全部）",
+        "Integration" => "积分时间",
+        "Peak / mean" => "峰均比",
+        "Doppler range ±" => "多普勒范围 ±",
+        "Doppler step" => "多普勒步长",
+        "DLL bandwidth" => "DLL 带宽",
+        "PLL bandwidth" => "PLL 带宽",
+        "Sample rate must be 1023–24000 kSps." => "采样率应为 1023–24000 kSps。",
+        "Intermediate frequency is outside Nyquist." => "中频超出奈奎斯特范围。",
+        "Analysis window must be 1–180000 ms." => "分析时长应为 1–180000 ms。",
+        "GPS PRN must be 0–32 (0 searches all satellites)." => {
+            "GPS PRN 应为 0–32，0 表示搜索全部卫星。"
+        }
+        "Integration window must be 1–40 ms." => "积分时间应为 1–40 ms。",
+        "Peak / mean threshold must be 1–100." => "峰均比门限应为 1–100。",
+        "Doppler range must be 1–100000 Hz." => "多普勒范围应为 1–100000 Hz。",
+        "Doppler step must be positive and allow at most 201 search bins." => {
+            "多普勒步长应为正数，搜索频点不能超过 201 个。"
+        }
+        "Loop bandwidths must be 0.05–100 Hz." => "环路带宽应为 0.05–100 Hz。",
+        "Cold scan must be 1–600000." => "冷启动扫描间隔应为 1–600000。",
+        "Reacquisition must be 1–600000." => "重捕获间隔应为 1–600000。",
+        "PRNs per scan must be 1–32." => "每轮搜索星数应为 1–32。",
+        "Early / late must be 0.05–1.0." => "早晚码间距应为 0.05–1.0。",
+        "C/N0 samples must be 2–1000." => "载噪比样本数应为 2–1000。",
+        "C/N0 alpha must be 0.0–1.0." => "载噪比平滑系数应为 0.0–1.0。",
+        "Min PLL lock must be 0.0–1.0." => "PLL 锁定门限应为 0.0–1.0。",
+        "Min C/N0 must be 0.0–80.0." => "载噪比下限应为 0.0–80.0。",
+        "Probation must be 1–1000." => "锁定确认时长应为 1–1000。",
+        "PVT interval must be 1–60000." => "定位间隔应为 1–60000。",
+        "Saved signal data is unavailable" => "归档信号数据不可用",
+        "Library unavailable" => "运行记录库不可用",
+        "No complete IQ samples in this file" => "文件中没有完整 IQ 采样点",
+        _ => return None,
+    })
+}
+
+pub(super) fn dynamic(s: &str) -> Option<String> {
+    if let Some(rest) = s.strip_prefix("Read only · ") {
+        return Some(format!("只读 · {}", lookup(rest).unwrap_or(rest)));
+    }
+    if let Some(rest) = s.strip_prefix("Epoch ") {
+        return Some(format!("历元 {rest}"));
+    }
+    if let Some(rest) = s.strip_prefix("Replay  #")
+        && let Some((id, status)) = rest.split_once(" · ")
+    {
+        return Some(format!(
+            "回放  #{id} · {}",
+            lookup(status).unwrap_or(status)
+        ));
+    }
+    if let Some((n, status)) = s.split_once(" used  ·  ") {
+        return Some(format!(
+            "{n} 参与定位 · {}",
+            super::lookup(status).unwrap_or(status)
+        ));
+    }
+    if let Some(rest) = s
+        .strip_prefix("Added to queue · ")
+        .and_then(|v| v.strip_suffix(" waiting"))
+    {
+        return Some(format!("已加入队列 · {rest} 项等待中"));
+    }
+    if let Some(rest) = s
+        .strip_prefix("Enter a valid ")
+        .and_then(|v| v.strip_suffix('.'))
+    {
+        return Some(format!("请输入有效的{}。", lookup(rest).unwrap_or(rest)));
+    }
+    if let Some(idx) = s.strip_prefix("Position ").and_then(|v| {
+        v.strip_suffix(" · This configuration is frozen. Copy it to edit a new analysis.")
+    }) {
+        return Some(format!(
+            "队列第 {idx} 项 · 此配置只读，复制到草稿后可修改。"
+        ));
+    }
+    for (prefix, zh) in [
+        ("CSV saved · ", "CSV 已保存 · "),
+        ("Could not export: ", "导出失败 · "),
+        ("Queued ", "排队中 "),
+        ("Could not read IQ: ", "IQ 读取失败 · "),
+        ("Could not save settings · ", "设置保存失败 · "),
+        ("Run was not saved: ", "运行记录保存失败 · "),
+        ("Preset was not loaded · ", "模板载入失败 · "),
+        ("Seed ", "初始位置 "),
+        ("Processing  ", "处理中  "),
+        ("Paused  ", "已暂停  "),
+        ("Could not read archive: ", "读取记录失败 · "),
+        ("Could not open archive: ", "打开记录库失败 · "),
+        ("Could not replay run: ", "回放失败 · "),
+    ] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            return Some(format!("{zh}{rest}"));
+        }
+    }
+    for (tail, zh) in [
+        (" tracked", " 颗跟踪"),
+        (" saved", " 条记录"),
+        (" · interleaved I/Q", " · 交错 I/Q"),
+        (" · single channel", " · 单通道"),
+        (
+            " samples processed · No saved observations",
+            " 个采样点 · 未保存观测量",
+        ),
+        (" samples processed", " 个采样点已处理"),
+        (" samples", " 个采样点"),
+        (" scans", " 次搜索"),
+    ] {
+        if let Some(rest) = s.strip_suffix(tail) {
+            return Some(format!(
+                "{}{zh}",
+                rest.replace(" samples   /   ", " 个采样点   /   ")
+            ));
+        }
+    }
+    None
+}

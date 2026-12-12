@@ -1,0 +1,30 @@
+[workspace]
+resolver = "3"
+
+[package]
+name = "gnsscope-rune-spike"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+chrono = "0.4"
+directories = "6"
+rusqlite = { version = "0.40.1", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+gnss-core = { path = "../../crates/gnss-core" }
+gnss-data = { path = "../../crates/gnss-data" }
+rustfft = "6"
+rune = { git = "https://github.com/anomalyco/rune", rev = "17fec8d01a98ea09cb7b5a519545d8f710b4724c", default-features = false, features = ["embedded-fonts", "native-file-dialog", "tooling"] }
+
+# Cargo does not inherit these patches from Rune's workspace. Keep every pin in sync.
+[patch.crates-io]
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "17fec8d01a98ea09cb7b5a519545d8f710b4724c" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "17fec8d01a98ea09cb7b5a519545d8f710b4724c" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "17fec8d01a98ea09cb7b5a519545d8f710b4724c" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "17fec8d01a98ea09cb7b5a519545d8f710b4724c" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "17fec8d01a98ea09cb7b5a519545d8f710b4724c" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "17fec8d01a98ea09cb7b5a519545d8f710b4724c" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "17fec8d01a98ea09cb7b5a519545d8f710b4724c" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "17fec8d01a98ea09cb7b5a519545d8f710b4724c" }

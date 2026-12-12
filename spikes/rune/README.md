@@ -1,0 +1,98 @@
+# GNSScope Workbench
+
+这是 GNSScope 的 Rune 原生桌面工作台，支持录制的 GPS L1 C/A 交错 IQ 文件。根工作区的 `gnss-gui` 仍使用 GPUI。两个应用共用 `gnss-core`，历史数据库独立。
+
+## 启动
+
+在 macOS 上双击工作区中的 `artifacts/GNSScope Workbench.app`。本地构建使用 ad-hoc 签名。要重新生成应用，在项目根目录执行以下命令。
+
+```sh
+./scripts/package-rune-macos.sh
+open 'artifacts/GNSScope Workbench.app'
+```
+
+打包后运行 `python3 -B scripts/check-rune-workbench.py` 可验证 11 种窗口尺寸下的标题栏和图表布局，包括 1080 pt 切换点及其相邻宽度。macOS 上还会检查原生窗口按钮与工作台内容是否重叠。其余检查覆盖全部八个页面、逐星联动、时间轴、主题、配置、记录写入及重启后的历史回放。脚本使用项目 `target` 下的临时数据库和快照，退出时自动清理。
+
+构建需要稳定版 Rust 和 Xcode Command Line Tools。也可直接使用 Rune 的独立 Cargo 工作区。
+
+```sh
+cargo run --release --locked --manifest-path spikes/rune/Cargo.toml --target-dir target/workbench
+cargo test --release --locked --manifest-path spikes/rune/Cargo.toml --target-dir target/workbench
+cargo fmt --manifest-path spikes/rune/Cargo.toml --all --check
+cargo clippy --release --locked --manifest-path spikes/rune/Cargo.toml --target-dir target/workbench --all-targets -- -D warnings
+```
+
+本机若使用 BFSU 缓存，可以在打包脚本后或 Cargo 子命令后附加以下参数。
+
+```sh
+--config 'source.crates-io.replace-with="bfsu"' --config 'source.bfsu.registry="sparse+https://mirrors.bfsu.edu.cn/crates.io-index/"'
+```
+
+## 设置与外观
+
+单击右上角齿轮、按 **⌘,** 或从 macOS 应用菜单选择 **Settings…**，即可打开独立的设置窗口。再次打开会回到同一扇窗口。也可用 **⌘K** 搜索 Settings。切换中文后，命令搜索同时识别中英文名称。
+
+- **界面语言** 支持简体中文和 English，初次启动默认为英文。卫星编号、计量单位、文件名和 CSV 字段保持原样。
+- **外观** 可选跟随系统、浅色或深色。默认沿用之前的主题，全新安装使用深色。强调色有青碧、湖蓝、紫藤、薄荷和玫瑰五种。底栏仍可快速切换深浅色，切换后会退出跟随系统模式。
+- **时间轴事件标记** 控制时间轴上的事件点和图例。隐藏标记后仍可从事件日志查看同一批接收机事件。
+- **启动时恢复上次运行** 默认开启。关闭后下次打开工作台会显示八星模拟示例，历史记录仍在运行栏内。
+
+偏好自动保存至本机运行库。按 **Esc**、**回车**、**⌘W** 或点 **完成** 关闭设置。**恢复默认设置** 只重置上述界面偏好，保留侧栏布局、接收机参数、分析队列和历史数据。接收机配置使用右侧 **Configuration** 面板，快捷键为 **⌘I**。
+
+## 先试一次回放
+
+首次打开空库时会显示标记为 **SIMULATED** 的 12 秒八星示例，预览本身不会创建历史记录。默认情况下，已有完整记录时自动打开最近一次成功的分析。用 **Commands → Show simulated receiver example** 可再次打开示例。
+
+1. 在 **Overview** 里点 G16 的星空图标记或 C/N₀ 行，观察跨图高亮。
+2. 在 **Run landmarks** 里点 **Loss of lock** 跳到 5.2 秒。此时 G16 已失锁，曲线断开，当前几何信息和载噪比均缺失。
+3. 点 **Reacquisition** 跳到 6.4 秒，或用时间轴的播放按钮查看恢复过程。
+4. 切换到 **Tracking**、**Navigation** 和 **Observations** 查看同一时刻。用 **Events** 打开事件表，输入已过秒数并按回车可以精确跳转。
+
+**PRN 1 demo** 生成合成单星 IQ，并经过真实接收机处理。**Zero IQ** 用于检查静默输入。**PVT demo** 的多星观测量及候选解均为模拟数据。三种示例操作都可以新建可回放的运行记录。
+
+## 分析自己的录制数据
+
+在 **Runs** 中点 **+ New run**，然后在 **Configuration** 里点 **Choose IQ…** 选择录制文件。也可以直接将文件拖入窗口。新建任务只会修改草稿。**Recording check** 根据编码、采样率和文件大小计算预计时长。检查右侧 **Configuration** 中的采样率、中频、编码和分析窗口，再点 **Start analysis**。
+
+- 支持有符号交错 Int8 与 Int16 LE。采样率以整数 kSps 输入，范围 1023–24000。窗口从文件开头开始，取输入长度与设置时长的较小者，最多 180 秒。
+- 新录制草稿默认 4 Msps、Int16 LE、120 秒、PRN 0，全搜 GPS 1–32。选择单颗卫星适合检查捕获和跟踪。完整定位还需要足够长的有效观测与星历。
+- 支持匹配相邻 LabSat INI 文件。可在 RINEX 分组选择同目录发现和环境变量回退。实录默认关闭这两项。
+- **Save preset…** 和 **Load preset…** 保存及加载 JSON 配置。模板包含输入编码和接收机参数，原始文件路径由草稿另行管理。
+- 后台运行期间可以暂停、继续、取消、加入队列或调整等待顺序。运行、排队和历史配置只读。用 **Copy to draft** 调参，或 **Run again** 创建另一条记录。
+- 拖动左右分隔线可调整宽度，侧栏可独立折叠。窄窗使用 **Runs / Analysis / Config** 切换。主题和宽屏布局保存在本机。
+
+## 页面与数据含义
+
+| 页面 | 主要内容 |
+| --- | --- |
+| Overview | 星空图、首个有效定位点为原点的 ENU 轨迹、PVT、逐星 C/N₀ 和卫星状态表 |
+| Signal | Hann 加窗频谱、IQ 统计量、量化分布与输入质量 |
+| Acquisition | 捕获检测量、多普勒与码相位搜索结果。显示已记录的峰值点，未保存完整相关矩阵 |
+| Tracking | C/N₀、多普勒、PLL 锁定、DLL 误差、E/P/L 和 Prompt IQ |
+| Navigation | 逐星位同步、子帧到达、电文与星历状态 |
+| Observations | 可排序的逐星观测表、相对历史统计 |
+| Position | 位置与参考点的相对偏差、轨迹、残差与离散度 |
+| Compare | 同一运行的 Raw、Smoothed、Kalman 候选解比较，以及跨运行的相对时间对比 |
+
+在 **Compare** 中先点 **Pin this run**，再到左侧历史打开另一次运行。只有相对文件起点时间完全相同的快照才参与跨运行比较。两个文件的 GPS 起始时刻可能不同。相对差值不能用于宣称绝对精度。
+
+时间轴可切换跟踪卫星数、IQ 功率、PDOP 和 C/N₀。选中 PRN 后，C/N₀ 指标跟随该星。宽窗下 **Set A** 可测量时间差。手动拖动活动任务的游标将退出自动跟随，点 **Follow** 恢复。
+
+**Export CSV** 导出当前运行已保存的观测快照，按历元与卫星分行，缺测字段留空。长文件按间隔保存显示快照，并为事件和定位输出保留额外快照。`elapsed_ms` 是快照时间，`pvt_age_ms` 是所显示定位解的时龄。旧记录若缺少诊断字段，需要重新处理原始 IQ 才能补齐。
+
+## 快捷键
+
+| 快捷键 | 操作 |
+| --- | --- |
+| ⌘K | 搜索命令和页面 |
+| ⌘O / ⌘N / ⌘E | 打开录制文件、新建草稿、导出 CSV |
+| ⌘1–8 | 切换分析页 |
+| ⌘, | 打开设置窗口 |
+| ⌘B / ⌘I | 切换运行栏、配置栏 |
+| 空格 | 播放或暂停回放 |
+| ← / → | 前后一步 |
+| Shift + ← / → | 上一个、下一个事件 |
+| Home / End | 跳到首帧或末帧 |
+| Esc | 关闭命令或事件视图，清除选星 |
+
+本机应用数据目录下的 `rune-runs.sqlite3` 保存 Rune 运行记录、配置和界面偏好。已完成的记录可以脱离原始 IQ 文件回放。等待队列会在重启时恢复，点 **Start queue** 开始。可用 `GNSSCOPE_RUNE_LIBRARY` 指定独立 SQLite 文件进行验证，避免影响日常实验记录。

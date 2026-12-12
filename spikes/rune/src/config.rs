@@ -1,0 +1,490 @@
+use gnss_core::io::IqFormat;
+use gnss_core::receiver::StreamingPvtConfig;
+use rune::TextEdit;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub initial_position_lla_deg_m: Option<[f64; 3]>,
+    pub enable_carrier_smoothing: bool,
+    pub enable_kalman: bool,
+    pub enable_integer_ms_ambiguity_resolution: bool,
+    pub enable_raim: bool,
+    pub average_doppler_over_pvt_epoch: bool,
+    pub carrier_aiding: bool,
+    pub parallel_acquisition: bool,
+    pub parallel_tracking: bool,
+    pub auto_discover_colocated_nav: bool,
+    pub use_rinex_nav_environment: bool,
+    pub cold_interval_ms: u64,
+    pub reacquisition_interval_ms: u64,
+    pub prns_per_scan: usize,
+    pub spacing_chips: f64,
+    pub cn0_samples: usize,
+    pub cn0_alpha: f64,
+    pub min_pll_lock: f64,
+    pub min_cn0: f64,
+    pub probation_epochs: usize,
+    pub pvt_output_rate_ms: u64,
+    pub sample_rate_hz: usize,
+    pub intermediate_frequency_hz: f64,
+    pub duration_ms: usize,
+    pub prn: u8,
+    pub acquisition_window_ms: usize,
+    pub acquisition_threshold: f64,
+    pub doppler_max_hz: f64,
+    pub doppler_step_hz: f64,
+    pub dll_bandwidth_hz: f64,
+    pub pll_bandwidth_hz: f64,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        let config = StreamingPvtConfig::default();
+        Self {
+            sample_rate_hz: 4_000_000,
+            initial_position_lla_deg_m: None,
+            enable_carrier_smoothing: false,
+            enable_kalman: false,
+            enable_integer_ms_ambiguity_resolution: false,
+            enable_raim: true,
+            average_doppler_over_pvt_epoch: true,
+            carrier_aiding: true,
+            parallel_acquisition: false,
+            parallel_tracking: false,
+            auto_discover_colocated_nav: true,
+            use_rinex_nav_environment: false,
+            cold_interval_ms: config.acquisition.cold_acq_interval_ms,
+            reacquisition_interval_ms: config.acquisition.reacq_interval_ms,
+            prns_per_scan: config.acquisition.max_acq_prns_per_scan,
+            spacing_chips: config.tracking.early_late_spc,
+            cn0_samples: config.tracking.cn0_samples,
+            cn0_alpha: config.tracking.cn0_smoother_alpha,
+            min_pll_lock: config.channel_admission.min_pll_lock_metric,
+            min_cn0: config.channel_admission.min_cn0_db_hz,
+            probation_epochs: config.channel_admission.probation_good_epochs,
+            pvt_output_rate_ms: config.pvt_output_rate_ms,
+            intermediate_frequency_hz: 0.0,
+            duration_ms: 40,
+            prn: 1,
+            acquisition_window_ms: config.acquisition.acq_window_ms,
+            acquisition_threshold: config.acquisition.threshold,
+            doppler_max_hz: config.acquisition.doppler_max_hz,
+            doppler_step_hz: 500.0,
+            dll_bandwidth_hz: config.tracking.dll_bw,
+            pll_bandwidth_hz: config.tracking.pll_bw,
+        }
+    }
+}
+
+impl Settings {
+    pub fn receiver(self) -> StreamingPvtConfig {
+        let mut config = if self.prn == 0 {
+            StreamingPvtConfig::default()
+        } else {
+            StreamingPvtConfig::cttc_fixed_prns(vec![self.prn])
+        };
+        config.sample_rate_hz = self.sample_rate_hz as f64;
+        config.intermediate_frequency_hz = self.intermediate_frequency_hz;
+        config.tracking.fs = config.sample_rate_hz;
+        config.tracking.if_freq = config.intermediate_frequency_hz;
+        config.acquisition_ring_ms = self.acquisition_window_ms;
+        config.acquisition.cold_acq_interval_ms = self.cold_interval_ms;
+        config.acquisition.reacq_interval_ms = self.reacquisition_interval_ms;
+        config.acquisition.max_acq_prns_per_scan = self.prns_per_scan;
+        config.tracking.early_late_spc = self.spacing_chips;
+        config.tracking.cn0_samples = self.cn0_samples;
+        config.tracking.cn0_smoother_alpha = self.cn0_alpha;
+        config.channel_admission.min_pll_lock_metric = self.min_pll_lock;
+        config.channel_admission.min_cn0_db_hz = self.min_cn0;
+        config.channel_admission.probation_good_epochs = self.probation_epochs;
+        config.pvt_output_rate_ms = self.pvt_output_rate_ms;
+        config.parallel_acquisition = self.parallel_acquisition;
+        config.parallel_tracking = self.parallel_tracking;
+        config.tracking.carrier_aiding = self.carrier_aiding;
+        config.average_doppler_over_pvt_epoch = self.average_doppler_over_pvt_epoch;
+        config.rinex_nav.auto_discover_colocated = self.auto_discover_colocated_nav;
+        config.rinex_nav.use_environment = self.use_rinex_nav_environment;
+        let pvt = &mut config.continuous_pvt;
+        pvt.hatch = self.enable_carrier_smoothing.then(Default::default);
+        pvt.kalman = self.enable_kalman.then(Default::default);
+        pvt.integer_ms_ambiguity = self
+            .enable_integer_ms_ambiguity_resolution
+            .then(Default::default);
+        if !self.enable_raim {
+            pvt.wls.raim_max_exclusions = 0;
+        }
+        pvt.initial_position_lla_rad = self
+            .initial_position_lla_deg_m
+            .map(|[lat, lon, h]| [lat.to_radians(), lon.to_radians(), h]);
+        config.acquisition.acq_window_ms = self.acquisition_window_ms;
+        config.acquisition.noncoherent_integrations = self.acquisition_window_ms;
+        config.acquisition.threshold = self.acquisition_threshold;
+        config.acquisition.doppler_max_hz = self.doppler_max_hz;
+        config.acquisition.doppler_step_hz = self.doppler_step_hz;
+        config.tracking.dll_bw = self.dll_bandwidth_hz;
+        config.tracking.pll_bw = self.pll_bandwidth_hz;
+        config
+    }
+
+    pub fn samples_per_ms(self) -> usize {
+        (self.sample_rate_hz / 1000).max(1)
+    }
+
+    pub fn value(self, field: Field) -> String {
+        match field {
+            Field::Cold => self.cold_interval_ms.to_string(),
+            Field::Reacq => self.reacquisition_interval_ms.to_string(),
+            Field::Batch => self.prns_per_scan.to_string(),
+            Field::Spacing => self.spacing_chips.to_string(),
+            Field::Cn0 => self.cn0_samples.to_string(),
+            Field::Alpha => self.cn0_alpha.to_string(),
+            Field::Lock => self.min_pll_lock.to_string(),
+            Field::MinCn0 => self.min_cn0.to_string(),
+            Field::Probation => self.probation_epochs.to_string(),
+            Field::Pvt => self.pvt_output_rate_ms.to_string(),
+            Field::Rate => (self.sample_rate_hz as f64 / 1000.0).to_string(),
+            Field::If => self.intermediate_frequency_hz.to_string(),
+            Field::Duration => self.duration_ms.to_string(),
+            Field::Prn => self.prn.to_string(),
+            Field::Integration => self.acquisition_window_ms.to_string(),
+            Field::Threshold => self.acquisition_threshold.to_string(),
+            Field::DopplerMax => self.doppler_max_hz.to_string(),
+            Field::DopplerStep => self.doppler_step_hz.to_string(),
+            Field::Dll => self.dll_bandwidth_hz.to_string(),
+            Field::Pll => self.pll_bandwidth_hz.to_string(),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Field {
+    Rate,
+    If,
+    Duration,
+    Prn,
+    Integration,
+    Threshold,
+    DopplerMax,
+    DopplerStep,
+    Dll,
+    Pll,
+    Cold,
+    Reacq,
+    Batch,
+    Spacing,
+    Cn0,
+    Alpha,
+    Lock,
+    MinCn0,
+    Probation,
+    Pvt,
+}
+
+impl Field {
+    pub const GROUPS: [(&'static str, &'static [Field]); 4] = [
+        ("INPUT", &[Self::Rate, Self::If, Self::Duration]),
+        (
+            "ACQUISITION",
+            &[
+                Self::Prn,
+                Self::Integration,
+                Self::Threshold,
+                Self::DopplerMax,
+                Self::DopplerStep,
+                Self::Cold,
+                Self::Reacq,
+                Self::Batch,
+            ],
+        ),
+        (
+            "TRACKING",
+            &[
+                Self::Dll,
+                Self::Pll,
+                Self::Spacing,
+                Self::Cn0,
+                Self::Alpha,
+                Self::Lock,
+                Self::MinCn0,
+                Self::Probation,
+            ],
+        ),
+        ("PVT", &[Self::Pvt]),
+    ];
+    pub const ALL: [Field; 20] = [
+        Self::Rate,
+        Self::If,
+        Self::Duration,
+        Self::Prn,
+        Self::Integration,
+        Self::Threshold,
+        Self::DopplerMax,
+        Self::DopplerStep,
+        Self::Dll,
+        Self::Pll,
+        Self::Cold,
+        Self::Reacq,
+        Self::Batch,
+        Self::Spacing,
+        Self::Cn0,
+        Self::Alpha,
+        Self::Lock,
+        Self::MinCn0,
+        Self::Probation,
+        Self::Pvt,
+    ];
+
+    pub fn info(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::Cold => ("cold-interval-ms", "Cold scan", "ms"),
+            Self::Reacq => ("reacquisition-interval-ms", "Reacquisition", "ms"),
+            Self::Batch => ("prns-per-scan", "PRNs per scan", ""),
+            Self::Spacing => ("spacing-chips", "Early / late", "chip"),
+            Self::Cn0 => ("cn0-samples", "C/N0 samples", ""),
+            Self::Alpha => ("cn0-alpha", "C/N0 alpha", ""),
+            Self::Lock => ("min-pll-lock", "Min PLL lock", ""),
+            Self::MinCn0 => ("min-cn0", "Min C/N0", "dBHz"),
+            Self::Probation => ("probation-epochs", "Probation", "ms"),
+            Self::Pvt => ("pvt-output-rate-ms", "PVT interval", "ms"),
+            Self::Rate => ("sample-rate", "Sample rate", "kSps"),
+            Self::If => ("intermediate-frequency", "IF offset", "Hz"),
+            Self::Duration => ("duration", "Analysis window", "ms"),
+            Self::Prn => ("prn", "GPS PRN (0 = all)", ""),
+            Self::Integration => ("integration", "Integration", "ms"),
+            Self::Threshold => ("threshold", "Peak / mean", "×"),
+            Self::DopplerMax => ("doppler-max", "Doppler range ±", "Hz"),
+            Self::DopplerStep => ("doppler-step", "Doppler step", "Hz"),
+            Self::Dll => ("dll-bandwidth", "DLL bandwidth", "Hz"),
+            Self::Pll => ("pll-bandwidth", "PLL bandwidth", "Hz"),
+        }
+    }
+}
+
+mod labsat;
+#[derive(Default)]
+pub(crate) struct PanelState {
+    pub history_closed: bool,
+    pub queue_closed: bool,
+    pub sections_closed: [bool; 6],
+}
+
+pub struct Draft {
+    pub options: Settings,
+    pub labsat: bool,
+    manual_format: bool,
+    auto_input: Option<(String, String, IqFormat)>,
+    pub format: IqFormat,
+    pub inputs: [TextEdit; Field::ALL.len()],
+}
+
+impl Default for Draft {
+    fn default() -> Self {
+        let settings = Settings {
+            duration_ms: 120_000,
+            prn: 0,
+            doppler_step_hz: 250.0,
+            enable_carrier_smoothing: true,
+            enable_kalman: true,
+            enable_integer_ms_ambiguity_resolution: true,
+            enable_raim: false,
+            parallel_acquisition: true,
+            parallel_tracking: true,
+            auto_discover_colocated_nav: false,
+            ..Settings::default()
+        };
+        let mut draft = Self::new(settings, IqFormat::Int16);
+        draft.auto_input = Some((
+            settings.value(Field::Rate),
+            settings.value(Field::If),
+            draft.format,
+        ));
+        draft
+    }
+}
+
+impl Draft {
+    pub fn new(settings: Settings, format: IqFormat) -> Self {
+        Self {
+            format,
+            options: settings,
+            labsat: false,
+            manual_format: false,
+            auto_input: None,
+            inputs: Field::ALL.map(|field| TextEdit::new(settings.value(field))),
+        }
+    }
+
+    pub fn settings(&self) -> Result<Settings, String> {
+        fn parse<T: std::str::FromStr>(draft: &Draft, field: Field) -> Result<T, String> {
+            draft.inputs[field as usize]
+                .text
+                .trim()
+                .parse()
+                .map_err(|_| format!("Enter a valid {}.", field.info().1.to_lowercase()))
+        }
+        let rate: usize = parse(self, Field::Rate)?;
+        let offset: f64 = parse(self, Field::If)?;
+        let duration = parse(self, Field::Duration)?;
+        let prn = parse(self, Field::Prn)?;
+        let integration = parse(self, Field::Integration)?;
+        let threshold = parse(self, Field::Threshold)?;
+        let max = parse(self, Field::DopplerMax)?;
+        let step: f64 = parse(self, Field::DopplerStep)?;
+        let dll = parse(self, Field::Dll)?;
+        let pll = parse(self, Field::Pll)?;
+        if !(1_023..=24_000).contains(&rate) {
+            return Err("Sample rate must be 1023–24000 kSps.".into());
+        }
+        if !offset.is_finite() || offset.abs() > rate as f64 * 500.0 {
+            return Err("Intermediate frequency is outside Nyquist.".into());
+        }
+        if !(1..=180_000).contains(&duration) {
+            return Err("Analysis window must be 1–180000 ms.".into());
+        }
+        if !(0..=32).contains(&prn) {
+            return Err("GPS PRN must be 0–32 (0 searches all satellites).".into());
+        }
+        if !(1..=40).contains(&integration) {
+            return Err("Integration window must be 1–40 ms.".into());
+        }
+        if !(1.0..=100.0).contains(&threshold) {
+            return Err("Peak / mean threshold must be 1–100.".into());
+        }
+        if !(1.0..=100_000.0).contains(&max) {
+            return Err("Doppler range must be 1–100000 Hz.".into());
+        }
+        if !(1.0..=max).contains(&step) || max / step > 100.0 {
+            return Err("Doppler step must be positive and allow at most 201 search bins.".into());
+        }
+        if !(0.05..=100.0).contains(&dll) || !(0.05..=100.0).contains(&pll) {
+            return Err("Loop bandwidths must be 0.05–100 Hz.".into());
+        }
+        let cold_interval_ms: u64 = parse(self, Field::Cold)?;
+        if !(1..=600000).contains(&cold_interval_ms) {
+            return Err("Cold scan must be 1–600000.".into());
+        }
+        let reacquisition_interval_ms: u64 = parse(self, Field::Reacq)?;
+        if !(1..=600000).contains(&reacquisition_interval_ms) {
+            return Err("Reacquisition must be 1–600000.".into());
+        }
+        let prns_per_scan: usize = parse(self, Field::Batch)?;
+        if !(1..=32).contains(&prns_per_scan) {
+            return Err("PRNs per scan must be 1–32.".into());
+        }
+        let spacing_chips: f64 = parse(self, Field::Spacing)?;
+        if !(0.05..=1.0).contains(&spacing_chips) {
+            return Err("Early / late must be 0.05–1.0.".into());
+        }
+        let cn0_samples: usize = parse(self, Field::Cn0)?;
+        if !(2..=1000).contains(&cn0_samples) {
+            return Err("C/N0 samples must be 2–1000.".into());
+        }
+        let cn0_alpha: f64 = parse(self, Field::Alpha)?;
+        if !(0.0..=1.0).contains(&cn0_alpha) {
+            return Err("C/N0 alpha must be 0.0–1.0.".into());
+        }
+        let min_pll_lock: f64 = parse(self, Field::Lock)?;
+        if !(0.0..=1.0).contains(&min_pll_lock) {
+            return Err("Min PLL lock must be 0.0–1.0.".into());
+        }
+        let min_cn0: f64 = parse(self, Field::MinCn0)?;
+        if !(0.0..=80.0).contains(&min_cn0) {
+            return Err("Min C/N0 must be 0.0–80.0.".into());
+        }
+        let probation_epochs: usize = parse(self, Field::Probation)?;
+        if !(1..=1000).contains(&probation_epochs) {
+            return Err("Probation must be 1–1000.".into());
+        }
+        let pvt_output_rate_ms: u64 = parse(self, Field::Pvt)?;
+        if !(1..=60000).contains(&pvt_output_rate_ms) {
+            return Err("PVT interval must be 1–60000.".into());
+        }
+        Ok(Settings {
+            cold_interval_ms,
+            reacquisition_interval_ms,
+            prns_per_scan,
+            spacing_chips,
+            cn0_samples,
+            cn0_alpha,
+            min_pll_lock,
+            min_cn0,
+            probation_epochs,
+            pvt_output_rate_ms,
+            sample_rate_hz: rate * 1000,
+            intermediate_frequency_hz: offset,
+            duration_ms: duration,
+            prn,
+            acquisition_window_ms: integration,
+            acquisition_threshold: threshold,
+            doppler_max_hz: max,
+            doppler_step_hz: step,
+            dll_bandwidth_hz: dll,
+            pll_bandwidth_hz: pll,
+            ..self.options
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_snapshot_and_recording_presets_are_distinct() {
+        let old: Settings = serde_json::from_str(r#"{"sample_rate_hz":4000000,"intermediate_frequency_hz":0.0,"duration_ms":40,"prn":1,"acquisition_window_ms":10,"acquisition_threshold":3.0,"doppler_max_hz":10000.0,"doppler_step_hz":500.0,"dll_bandwidth_hz":4.0,"pll_bandwidth_hz":50.0}"#).unwrap();
+        assert_eq!(old, Settings::default());
+        let draft = Draft::default();
+        assert!(draft.format == IqFormat::Int16);
+        let settings = draft.settings().unwrap();
+        let rx = settings.receiver();
+        assert_eq!(rx.fixed_prns, None);
+        assert!(rx.parallel_tracking && rx.parallel_acquisition);
+        assert!(rx.continuous_pvt.hatch.is_some() && rx.continuous_pvt.kalman.is_some());
+        assert!(rx.continuous_pvt.integer_ms_ambiguity.is_some());
+        assert_eq!(rx.continuous_pvt.wls.raim_max_exclusions, 0);
+        assert!(!rx.rinex_nav.auto_discover_colocated && !rx.rinex_nav.use_environment);
+        assert_eq!(
+            Draft::new(settings, draft.format).settings().unwrap(),
+            settings
+        );
+    }
+
+    #[test]
+    fn invalid_fields_are_rejected_before_launch() {
+        for field in Field::ALL {
+            let mut draft = Draft::default();
+            draft.inputs[field as usize] = TextEdit::new("NaN");
+            assert!(draft.settings().is_err(), "{}", field.info().0);
+        }
+        for (field, value) in [
+            (Field::Pvt, "0"),
+            (Field::Batch, "33"),
+            (Field::Prn, "255"),
+            (Field::DopplerStep, "0"),
+            (Field::Rate, "18446744073709551615"),
+        ] {
+            let mut draft = Draft::default();
+            draft.inputs[field as usize] = TextEdit::new(value);
+            assert!(draft.settings().is_err());
+        }
+    }
+
+    #[test]
+    fn configured_values_reach_the_receiver() {
+        let mut draft = Draft::default();
+        draft.inputs[Field::Rate as usize] = TextEdit::new("10230");
+        draft.inputs[Field::If as usize] = TextEdit::new("-125000");
+        draft.inputs[Field::Integration as usize] = TextEdit::new("4");
+        draft.inputs[Field::Prn as usize] = TextEdit::new("7");
+        let settings = draft.settings().unwrap();
+        let receiver = settings.receiver();
+        assert_eq!(receiver.samples_per_ms(), 10230);
+        assert_eq!(receiver.intermediate_frequency_hz, -125_000.0);
+        assert_eq!(receiver.acquisition.noncoherent_integrations, 4);
+        assert_eq!(receiver.fixed_prns, Some(vec![7]));
+        draft.inputs[Field::If as usize] = TextEdit::new("NaN");
+        assert!(draft.settings().is_err());
+    }
+}
