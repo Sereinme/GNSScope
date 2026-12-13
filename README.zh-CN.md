@@ -1,106 +1,105 @@
 # GNSScope
 
-[English](README.md) | [简体中文](README.zh-CN.md)
+[English](README.md) · **简体中文** · [工作台使用指南](spikes/rune/README.md) · [接收机验证报告](docs/receiver-readiness-audit.md)
 
-GNSScope 是一个使用 Rust 编写的离线 GPS L1 C/A 软件接收机与桌面分析应用。它将已录制的交错 IQ 文件依次处理为捕获、跟踪、导航电文、观测量、位置/速度/时间（PVT）以及可持久化和回放的可视化结果。
+GNSScope 是用 Rust 编写的 **GPS L1 C/A 离线软件接收机**。在 Rune 桌面工作台中，你可以打开一段 IQ 录制文件，跟踪一颗卫星从捕获、锁定到导航电文解码的过程，查看某个时刻的定位结果，也可以对比不同接收机参数下的两次运行。
 
-> GNSScope 当前只处理已录制文件。Live SDR 输入、实时截止期和多星座接收尚未实现。
+![GNSScope 中文工作台，展示八星模拟数据的天空图、ENU 轨迹、定位解、逐星载噪比和时间轴](docs/screenshots/workbench-overview-zh.png)
 
-## 主要能力
+*内置模拟示例的第 4 秒，接收机正在跟踪 8 颗卫星，其中 7 颗参与定位。* [查看浅色主题](docs/screenshots/workbench-light-zh.png)
 
-- 读取交错有符号 `Int8` 和 `Int16` IQ 文件，可配置采样率与中频。
-- 使用基于 FFT 的并行码相位搜索（PCPS）完成 GPS L1 C/A 捕获。
-- 通过 DLL 与 Costas PLL 进行多通道跟踪，并保持各通道 NCO 连续性。
-- 完成位同步、GPS NAV 子帧解码、广播星历选择，并支持显式配置的 RINEX 导航数据回退。
-- 输出伪距、WLS 位置、多普勒速度、Hatch 平滑与 Kalman 候选解，以及 GPS 时间；具备绝对周参考时可输出 UTC。
-- 支持确定性的有界并行捕获/跟踪、通道准入、失锁检测与重捕获。
-- 提供 GPUI 桌面工作流，包括可编辑接收机配置、解算队列、SQLite 历史、图表回放、天空图/C/N₀ 诊断和 Raw/Smoothed/Kalman 候选解比较。
+## 启动工作台
 
-## 项目状态
+`main` 分支以 Rune 工作台为主要桌面入口。它使用独立的 [Cargo 清单](spikes/rune/Cargo.toml)和锁文件。请先安装稳定版 Rust 和 Git，macOS 还需要 Xcode Command Line Tools。在仓库根目录运行以下命令。
 
-最初定义的 M0–M2 主链路已经实现：录制 IQ 可完整经过捕获、跟踪、导航解码、连续 PVT、结果持久化和 GUI 历史回放。
-
-当前验证覆盖静态 CTTC 与 LabSat 录制数据，这些数据集不随仓库分发。当前优先级是先结构化重构 App UI，再扩展 GPS L1C、GPS L2C、GPS L5 和北斗 B1I 等多系统、多频点信号处理。动态/高采样率验证和进一步精度评估暂时后移。
-
-优先级请查看[项目路线图](docs/roadmap.md)，实测证据和已知精度边界请查看[接收机就绪审计](docs/receiver-readiness-audit.md)。
-
-## 接收机流水线
-
-```text
-录制 IQ
-    → 流式读取
-    → PCPS 捕获
-    → DLL / Costas PLL 跟踪
-    → 位同步与 GPS NAV 解码
-    → 观测量
-    → WLS / Hatch / Kalman PVT
-    → GPUI worker、SQLite 历史与图表
+```sh
+cargo run --release --locked --manifest-path spikes/rune/Cargo.toml --target-dir target/workbench
 ```
 
-流水线采用有界、单遍文件处理。捕获和活动通道跟踪可以并行运行，但接收机状态按 PRN 确定性合并，PVT epoch 按时间顺序串行推进。
+如果希望在 macOS 上双击启动，可用[打包脚本](scripts/package-rune-macos.sh)生成 `.app`。本地应用使用 ad-hoc 签名，未经 Apple 公证。
 
-## 工作区结构
+```sh
+./scripts/package-rune-macos.sh
+open 'artifacts/GNSScope Workbench.app'
+```
 
-| Crate | 职责 |
+**切换中文**时，点击右上角齿轮或按 `⌘,`，在 **Language** 中选择 **简体中文**。界面立即切换，设置会自动保存。
+
+[GitHub Releases](https://github.com/Sereinme/GNSScope/releases) 现有安装包使用原版 GPUI 界面。要体验上图中的工作台，请使用 `main` 分支源码构建。
+
+### 没有 IQ 文件也能体验回放
+
+首次打开空运行库时，工作台会展示一段标有**模拟数据**的 12 秒八星示例。以后可通过 **命令 → 打开模拟接收机示例** 再次查看。预览不会写入历史记录。
+
+1. 在**总览**中选中 G16，观察天空图、载噪比曲线和卫星表如何联动。
+2. 点击左侧**关键事件**中的**失锁**，时间轴跳到 **5.2 秒**。G16 从天空图中消失，载噪比曲线出现缺口，跟踪星数从 8 降为 7。
+3. 点击**重捕获**跳到 **6.4 秒**，切换到**跟踪**页，检查同一时刻的通道状态。
+
+如果想让接收机实际处理一段信号，可选**单星示例**生成 PRN 1 的合成 IQ。**零输入**可用于检查接收机在静默输入下的行为。
+
+### 分析自己的录制文件
+
+1. 依次选择 **运行记录 → + 新建运行 → 接收机配置 → 选择 IQ…**，也可以直接把文件拖进窗口。
+2. 核对交错 IQ 编码、采样率、中频偏移和分析时长。支持有符号 `Int8` 和小端 `Int16`。新建录制草稿默认采用 4 Msps、`Int16 LE`、120 秒和全部 GPS PRN。当前工作台从文件开头读取，最长分析 180 秒。
+3. 确认捕获搜索范围、跟踪环路和导航数据策略，点击**开始分析**。工作台支持读取匹配的 LabSat INI 文件，按需启用 RINEX 导航数据回退。
+4. 点击**导出 CSV**，按历元和卫星保存观测快照。缺测字段留空。`elapsed_ms` 表示快照相对文件起点的时间，`pvt_age_ms` 表示当前显示的定位解时龄。
+
+分析任务可以暂停、继续或加入队列，接收机参数可以保存为 JSON 模板。已完成的运行记录只读。需要改参数重跑时，选择**复制到草稿**，原始结果会保留。
+
+## 八个分析页面
+
+| 页面 | 可以查看的内容 |
 | --- | --- |
-| `gnss-data` | 构建时生成的 GPS L1 C/A PRN 表，无运行时依赖 |
-| `gnss-core` | IQ I/O、捕获、跟踪、NAV 解码、观测量、PVT、通道管理和流式编排 |
-| `gnss-gui` | GPUI 桌面界面、后台处理、任务队列、SQLite 持久化、历史回放、图表和候选解比较 |
+| 总览 | 天空图、局部东向/北向/天向轨迹、位置/速度/时间（PVT）、逐星载噪比 |
+| 信号 | IQ 统计、幅度分布、削顶率和频谱 |
+| 捕获 | 检测峰值、搜索门限、多普勒和码相位 |
+| 跟踪 | 锁定状态、DLL 误差、PLL 锁定度、早/即/晚支路相关值和即时支路 IQ |
+| 导航 | 位同步、子帧到达时刻与星历解码状态 |
+| 观测量 | 逐星伪距、多普勒、载噪比和卫星几何信息 |
+| 定位 | 相对位移、散点分布、伪距残差和卫星剔除情况 |
+| 对比 | 原始解、Hatch 平滑解、卡尔曼候选解，以及两次运行的差异 |
 
-## 下载安装
+跨运行对比时，先在**对比**页点击**设为参考**，再从**历史记录**打开另一次运行。工作台只比较相对各自文件起点经过时间完全相同的快照。若两个文件的 GPS 起始时刻不同，配对的快照也可能对应不同的绝对时间。
 
-预构建安装包发布在 [GitHub Releases](https://github.com/Sereinme/GNSScope/releases) 页面：
+右上角的**设置**窗口可切换中英文、跟随系统外观或手动选择深浅主题，并提供五种强调色。还可控制时间轴事件标记及启动时是否恢复最近一次成功运行。右侧**接收机配置**面板（`⌘I`）用于修改信号处理参数。
 
-- macOS Apple Silicon 与 Intel 磁盘映像（`.dmg`）
-- Windows x64 安装程序（`.exe`）与便携压缩包（`.zip`）
-- Debian/Ubuntu x64 软件包（`.deb`）与 Linux 便携压缩包（`.tar.gz`）
+## 接收机与源码结构
 
-请使用附件中的 `SHA256SUMS` 校验下载文件。macOS 应用仅带 ad-hoc 签名、未经公证，Windows 安装程序也尚未进行代码签名，因此首次启动时系统可能要求用户显式确认。
+接收机以有界缓存单遍读取文件。基于 FFT 的并行码相位搜索（PCPS）完成捕获，DLL 和 Costas PLL 负责跟踪。接收机解码 GPS 导航电文并结合广播星历、伪距及多普勒观测量，计算加权最小二乘位置解、多普勒速度和平滑候选解。各通道可并行处理，结果按 PRN 顺序合并，PVT 历元按时间顺序推进。
 
-## 快速开始
+| 目录 | 职责 |
+| --- | --- |
+| [spikes/rune](spikes/rune/) | Rune 工作台、分析队列、设置、SQLite 历史、回放及 CSV 导出 |
+| [gnss-core](crates/gnss-core/) | 两版界面共用的接收机核心、信号处理、观测量与 PVT |
+| [gnss-data](crates/gnss-data/) | GPS L1 C/A PRN 码表 |
+| [gnss-gui](crates/gnss-gui/) | 根 Cargo 工作区中的原版 GPUI 桌面应用 |
 
-安装稳定版 Rust 工具链，然后在仓库根目录运行：
-
-```bash
-cargo run -p gnss-gui
-```
-
-在应用中选择 IQ 文件，并配置数据格式、采样率、中频、捕获网格、跟踪环路、导航数据策略和 PVT 参数。已完成的解算记录不可修改；重新处理会创建新的解算记录。
+两版界面分别保存历史记录。Rune 使用 `rune-runs.sqlite3`，GPUI 使用 `runs.sqlite3`。需要隔离实验记录时，可用 `GNSSCOPE_RUNE_LIBRARY` 指定独立的 SQLite 文件。运行 `cargo run -p gnss-gui` 可以启动原版 GPUI。
 
 ## 验证
 
-运行常规工作区检查：
+在仓库根目录执行以下工作台检查。最后一条是 macOS 原生界面回归测试，需要 Python 3 和上文生成的 `.app`，测试会使用临时数据库。
 
-```bash
+```sh
+cargo test --release --locked --manifest-path spikes/rune/Cargo.toml --target-dir target/workbench
+cargo fmt --manifest-path spikes/rune/Cargo.toml --all --check
+cargo clippy --release --locked --manifest-path spikes/rune/Cargo.toml --target-dir target/workbench --all-targets -- -D warnings
+python3 -B scripts/check-rune-workbench.py
+```
+
+接收机核心和 GPUI 在根工作区单独检查。
+
+```sh
 cargo test --workspace
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-真实数据回归依赖 `data/` 下由 Git 忽略的数据集。部分完整文件和性能回归按设计标记为 ignored，必须在 release 构建中显式选择。缺少这些数据时，默认测试通过并不等同于完整接收机验证。
+[接收机就绪审计](docs/receiver-readiness-audit.md)记录了 CTTC 和 LabSat 静态实录的验证结果。这些数据不随仓库分发。完整文件和性能回归需在本地 `data/` 下准备数据，并在 release 构建中显式选择被忽略的测试。模拟示例和界面检查无法验证实际定位精度。
 
-## macOS 应用包
+## 能力边界与相关文档
 
-在 macOS 上可生成带本地 ad-hoc 签名的应用包：
-
-```bash
-./scripts/package-macos.sh
-```
-
-输出位于 `target/release/bundle/osx/GNSScope.app`。该本地开发签名不能替代 Developer ID 签名和公证。详见 [macOS 打包说明](docs/macos-packaging.md)。
-
-## 项目文档
-
-- [项目路线图](docs/roadmap.md)：权威优先级与工作顺序
-- [UI 架构](docs/ui-architecture.md)：应用流程、导航与响应式交互约定
-- [接收机就绪审计](docs/receiver-readiness-audit.md)：真实数据、运行时间、内存与精度证据
-- [领域术语表](CONTEXT.md)：接收机和产品的统一术语
-- [架构决策记录](docs/adr/)：流水线、持久化、GUI 和延期的信号扩展设计
-
-## 当前限制
-
-- 仅实现 GPS L1 C/A；延期的信号 trait 设计不代表已经支持多信号或多星座。
-- 仅处理录制文件；不支持 Live SDR 设备输入和丢样恢复。
-- 当前静态数据集不能证明高动态性能。
-- 缺少测量级天线坐标或独立参考接收机时，不宣称绝对定位精度。
-- 当导航电文只提供截断的 GPS 周时，原始 IQ 若没有 RINEX 或配置的参考周，就无法确定 UTC 日期。
+- 当前接收机仅处理录制的 GPS L1 C/A 信号，尚未实现实时 SDR 输入、实时处理时限保证、多星座及多频点接收。
+- 静态数据无法验证高动态性能。评估绝对定位精度需要测量级参考坐标或独立接收机。导航电文只提供截断的 GPS 周时，需要绝对周参考才能确定 UTC 日期。
+- [项目路线图](docs/roadmap.md) · [领域术语表](CONTEXT.md) · [架构决策记录](docs/adr/) · [界面架构](docs/ui-architecture.md)
+- [GPUI 的 macOS 打包说明](docs/macos-packaging.md) · [发布流程](.github/workflows/release.yml) · [macOS、Windows 和 Linux 安装包及 SHA256SUMS 校验文件](https://github.com/Sereinme/GNSScope/releases)

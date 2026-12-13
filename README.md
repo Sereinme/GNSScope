@@ -1,106 +1,103 @@
 # GNSScope
 
-[English](README.md) | [简体中文](README.zh-CN.md)
+**English** · [简体中文](README.zh-CN.md) · [Workbench guide (中文)](spikes/rune/README.md) · [Receiver validation](docs/receiver-readiness-audit.md)
 
-GNSScope is an offline GPS L1 C/A software receiver and analysis desktop application written in Rust. It turns recorded interleaved IQ files into acquisition, tracking, navigation-message, observables, position/velocity/time (PVT), and persisted visualization results.
+GNSScope is a Rust software receiver for **recorded GPS L1 C/A signals**. Use the Rune desktop workbench to follow a satellite from acquisition through tracking and navigation decoding, inspect the position solution at a particular instant, and compare runs made with different receiver settings.
 
-> GNSScope currently processes recorded files only. Live SDR input, real-time deadlines, and multi-constellation reception are not implemented.
+![GNSScope showing an eight-satellite simulation, sky view, ENU track, PVT, C/N₀ history and a shared timeline](docs/screenshots/workbench-overview.png)
 
-## Highlights
+*The built-in simulation at 4.0 s. Eight satellites are tracked and seven contribute to the position solution.* [View the light theme](docs/screenshots/workbench-light.png)
 
-- Reads interleaved signed `Int8` and `Int16` IQ recordings with configurable sample rate and intermediate frequency.
-- Uses FFT-based parallel code phase search (PCPS) for GPS L1 C/A acquisition.
-- Tracks multiple channels with DLL and Costas PLL loops while preserving per-channel NCO continuity.
-- Performs bit synchronization, GPS NAV subframe decoding, broadcast ephemeris selection, and optional explicit RINEX navigation fallback.
-- Produces pseudoranges, WLS position, Doppler velocity, Hatch-smoothed and Kalman candidates, GPS time, and UTC when an absolute week reference is available.
-- Supports deterministic bounded parallel acquisition/tracking, channel admission, loss detection, and reacquisition.
-- Provides a GPUI desktop workflow with editable receiver settings, a processing queue, SQLite run history, replayable plots, sky/C/N₀ diagnostics, and Raw/Smoothed/Kalman comparison.
+## Run the workbench
 
-## Project status
+The Rune workbench is the primary desktop interface on `main`. It has its own [Cargo manifest](spikes/rune/Cargo.toml) and lockfile. Install stable Rust and Git. On macOS, also install Xcode Command Line Tools. Run these commands from the repository root.
 
-The original M0–M2 path is implemented: recorded IQ can be processed through acquisition, tracking, navigation decoding, continuous PVT, persistence, and GUI replay.
-
-Current verification includes static CTTC and LabSat recordings. These datasets are not distributed with the repository. The active priorities are a structural App UI refactor followed by multi-system and multi-frequency signal processing for GPS L1C, GPS L2C, GPS L5, and BeiDou B1I. Dynamic/high-rate validation and additional accuracy campaigns are deferred.
-
-See the [roadmap](docs/roadmap.md) for priorities and the [receiver readiness audit](docs/receiver-readiness-audit.md) for measured evidence and known accuracy limitations.
-
-## Receiver pipeline
-
-```text
-Recorded IQ
-    → streaming reader
-    → PCPS acquisition
-    → DLL / Costas PLL tracking
-    → bit synchronization and GPS NAV decoding
-    → observables
-    → WLS / Hatch / Kalman PVT
-    → GPUI worker, SQLite history, and plots
+```sh
+cargo run --release --locked --manifest-path spikes/rune/Cargo.toml --target-dir target/workbench
 ```
 
-The pipeline is bounded and single-pass. Acquisition and active-channel tracking can run in parallel, while receiver state is merged deterministically by PRN and PVT epochs advance serially.
+To build and open a local macOS app instead, use the [packaging script](scripts/package-rune-macos.sh). It creates an ad-hoc signed, unnotarized bundle.
 
-## Workspace
+```sh
+./scripts/package-rune-macos.sh
+open 'artifacts/GNSScope Workbench.app'
+```
 
-| Crate | Responsibility |
+The current [GitHub Releases](https://github.com/Sereinme/GNSScope/releases) packages use the original GPUI interface. Build from `main` for the workbench shown above.
+
+### Try it without an IQ file
+
+An empty library opens a 12-second **SIMULATED** preview. To return to it later, choose **Commands → Show simulated receiver example**. Previewing the example leaves the run history unchanged.
+
+1. Select **G16** in **Overview**. The sky view, C/N₀ history and satellite table share the selection.
+2. Under **Run landmarks**, choose **Loss of lock** at **5.2 s**. G16 drops out of the sky view and its C/N₀ trace has a gap. The tracked count falls from eight to seven.
+3. Choose **Reacquisition** at **6.4 s**. Switch to **Tracking** to inspect the channel at the same instant.
+
+To process a signal through the receiver without a recording, choose **PRN 1 demo**. It generates synthetic single-satellite IQ. **Zero IQ** exercises the receiver with silent input.
+
+### Analyze a recording
+
+1. Choose **Runs → + New run → Configuration → Choose IQ…**, or drop a recording onto the window.
+2. Check the interleaved signed `Int8` or little-endian `Int16` format, sample rate, intermediate frequency and analysis duration. A new file draft defaults to 4 Msps, `Int16 LE`, 120 seconds and all GPS PRNs. The workbench reads up to 180 seconds from the start of the file.
+3. Review the acquisition grid, tracking loops and navigation policy, then select **Start analysis**. Rune can read a matching LabSat INI file. RINEX navigation fallback is opt-in.
+4. Use **Export CSV** to save observation snapshots by epoch and satellite. Missing measurements stay blank. `elapsed_ms` is the snapshot time and `pvt_age_ms` is the age of the displayed solution.
+
+You can pause, resume or queue analyses and save receiver settings as JSON presets. Completed runs are immutable. **Copy to draft** lets you change parameters before processing the same file again.
+
+## Explore the results
+
+| View | What to inspect |
 | --- | --- |
-| `gnss-data` | Generated GPS L1 C/A PRN tables with no runtime dependencies |
-| `gnss-core` | IQ I/O, acquisition, tracking, NAV decoding, observables, PVT, channel management, and streaming orchestration |
-| `gnss-gui` | GPUI desktop interface, background processing, run queue, SQLite persistence, replay, plots, and candidate comparison |
+| Overview | Sky view, local east/north/up trajectory, position, velocity and time (PVT), and per-satellite C/N₀ |
+| Signal | IQ statistics, amplitude distribution, clipping and spectrum |
+| Acquisition | Detected peaks, search thresholds, Doppler and code phase |
+| Tracking | Lock state, DLL error, PLL lock, early/prompt/late correlators and prompt IQ |
+| Navigation | Bit synchronization, subframe arrivals and ephemeris availability |
+| Observations | Per-satellite pseudorange, Doppler, signal strength and geometry |
+| Position | Relative displacement, scatter, residuals and satellite exclusions |
+| Compare | Raw, Hatch-smoothed and Kalman candidate solutions, plus differences between runs |
 
-## Downloads
+For a cross-run comparison, choose **Compare → Pin this run**, then open another run from **History**. GNSScope pairs snapshots only at identical elapsed times from the start of each file. Recordings can start at different GPS times.
 
-Prebuilt packages are published on the [GitHub Releases](https://github.com/Sereinme/GNSScope/releases) page:
+Open **Settings** with the gear or `⌘,` on macOS to select English or Simplified Chinese, follow the system appearance or choose a theme, and pick one of five accent colors. You can also hide timeline markers or disable reopening the last successful analysis. The separate **Configuration** panel (`⌘I`) controls receiver parameters.
 
-- macOS Apple Silicon and Intel disk images (`.dmg`)
-- Windows x64 installer (`.exe`) and portable archive (`.zip`)
-- Debian/Ubuntu x64 package (`.deb`) and portable Linux archive (`.tar.gz`)
+## Receiver and source layout
 
-Verify downloads against the attached `SHA256SUMS`. The macOS bundle is ad-hoc signed but not notarized, and the Windows installer is not code-signed; the operating system may therefore require explicit confirmation before first launch.
+The receiver reads the recording in a single bounded pass. FFT-based parallel code phase search (PCPS) feeds DLL and Costas PLL tracking. GPS NAV decoding supplies broadcast ephemerides for pseudorange and Doppler measurements. The receiver computes weighted least-squares positions, Doppler velocity and alternative smoothed solutions. Parallel channel updates merge in PRN order, and PVT epochs advance chronologically.
 
-## Quick start
+| Source | Purpose |
+| --- | --- |
+| [spikes/rune](spikes/rune/) | Rune workbench, run queue, settings, SQLite history, replay and CSV export |
+| [gnss-core](crates/gnss-core/) | Shared receiver, signal processing, observables and PVT |
+| [gnss-data](crates/gnss-data/) | GPS L1 C/A PRN tables |
+| [gnss-gui](crates/gnss-gui/) | Original GPUI desktop application in the root Cargo workspace |
 
-Install a stable Rust toolchain, then run from the repository root:
-
-```bash
-cargo run -p gnss-gui
-```
-
-Select an IQ file in the application and configure its format, sample rate, intermediate frequency, acquisition grid, tracking loops, navigation policy, and PVT settings. Completed processing runs are immutable; reprocessing creates a new run.
+The two interfaces share `gnss-core` and keep separate histories. Rune uses `rune-runs.sqlite3` and GPUI uses `runs.sqlite3`. Set `GNSSCOPE_RUNE_LIBRARY` to a separate SQLite file for isolated experiments. To launch GPUI, run `cargo run -p gnss-gui`.
 
 ## Validation
 
-Run the normal workspace checks with:
+Run the workbench checks from the repository root. The macOS rendering checks require Python 3 and the app bundle built above. They use temporary databases.
 
-```bash
+```sh
+cargo test --release --locked --manifest-path spikes/rune/Cargo.toml --target-dir target/workbench
+cargo fmt --manifest-path spikes/rune/Cargo.toml --all --check
+cargo clippy --release --locked --manifest-path spikes/rune/Cargo.toml --target-dir target/workbench --all-targets -- -D warnings
+python3 -B scripts/check-rune-workbench.py
+```
+
+The root workspace has its own checks for the receiver and GPUI.
+
+```sh
 cargo test --workspace
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-Real-data regressions require the gitignored datasets under `data/`. Some complete-file and performance regressions are intentionally ignored and must be selected explicitly in a release build. A green default test run without those datasets is not full receiver validation.
+The [receiver readiness audit](docs/receiver-readiness-audit.md) reports results on static CTTC and LabSat recordings. These files are excluded from Git. Full-file and performance regressions require local data under `data/` and explicit selection of ignored tests in a release build. The simulated preview and UI checks do not establish positioning accuracy.
 
-## macOS bundle
+## Scope and further reading
 
-On macOS, assemble an ad-hoc signed application bundle with:
-
-```bash
-./scripts/package-macos.sh
-```
-
-The result is written to `target/release/bundle/osx/GNSScope.app`. This local development signature is not a substitute for Developer ID signing and notarization. See [macOS packaging](docs/macos-packaging.md) for details.
-
-## Documentation
-
-- [Roadmap](docs/roadmap.md) — authoritative priorities and sequencing
-- [UI architecture](docs/ui-architecture.md) — application workflow, navigation, and responsive interaction contract
-- [Receiver readiness audit](docs/receiver-readiness-audit.md) — real-data, runtime, memory, and accuracy evidence
-- [Domain glossary](CONTEXT.md) — canonical receiver and product terminology
-- [Architecture decisions](docs/adr/) — pipeline, persistence, GUI, and deferred signal-extension design
-
-## Current limitations
-
-- GPS L1 C/A only; the deferred signal trait design must not be confused with implemented multi-signal support.
-- Recorded-file processing only; no live SDR device input or dropped-sample recovery.
-- Static validation datasets do not establish high-dynamics performance.
-- Absolute accuracy is not claimed without surveyed antenna coordinates or an independent reference receiver.
-- Raw-IQ UTC requires RINEX or a configured reference week when the navigation message exposes only the truncated GPS week.
+- GNSScope currently supports recorded GPS L1 C/A only. Live SDR input, real-time guarantees, other constellations and other frequencies remain outside the implemented receiver.
+- Static tests do not establish high-dynamics performance. Absolute accuracy needs a surveyed reference or independent receiver. Resolving UTC from a truncated GPS week requires an absolute week reference.
+- [Roadmap](docs/roadmap.md) · [Domain glossary](CONTEXT.md) · [Architecture decisions](docs/adr/) · [UI architecture](docs/ui-architecture.md)
+- [GPUI macOS packaging](docs/macos-packaging.md) · [Release workflow](.github/workflows/release.yml) · [Release downloads](https://github.com/Sereinme/GNSScope/releases) with `SHA256SUMS` for macOS, Windows and Linux
