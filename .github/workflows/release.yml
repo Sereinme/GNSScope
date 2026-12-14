@@ -63,7 +63,7 @@ jobs:
           test "$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")" = GNSScope
           test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "${{ needs.version.outputs.version }}"
           test -s "$app/Contents/Resources/Workbench.icns"
-          lipo -verify_arch "${{ matrix.arch }}" "$app/Contents/MacOS/GNSScope"
+          lipo "$app/Contents/MacOS/GNSScope" -verify_arch "${{ matrix.arch }}"
           hdiutil verify target/release/dist/*.dmg
       - uses: actions/upload-artifact@v4
         with:
