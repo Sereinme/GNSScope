@@ -159,12 +159,10 @@ pub fn segmented(t: Theme, prefix: &'static str, options: Vec<(&'static str, Act
     let mut bar = row()
         .key(prefix)
         .flex_wrap()
-        .gap(4.0)
-        .px(4.0)
-        .py(3.0)
+        .gap(2.)
+        .padding(3.)
         .fill(t.field)
-        .border(1.0, t.border)
-        .radius(4.0);
+        .radius(7.);
     for (index, (title, action, active)) in options.into_iter().enumerate() {
         bar = bar.child(
             row()
@@ -177,7 +175,8 @@ pub fn segmented(t: Theme, prefix: &'static str, options: Vec<(&'static str, Act
                 .cursor(Cursor::Pointer)
                 .px(9.0)
                 .py(4.0)
-                .radius(3.0)
+                .radius(5.)
+                .press(t.cyan.alpha(0.18))
                 .center_y()
                 .fill(if active {
                     t.cyan.alpha(0.12)

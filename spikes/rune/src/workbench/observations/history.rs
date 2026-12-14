@@ -100,13 +100,7 @@ pub(super) fn view(m: &Model) -> El {
         "dB-Hz".into()
     };
     let switch = {
-        let mut bar = row()
-            .gap(2.0)
-            .px(2.0)
-            .py(2.0)
-            .fill(t.field)
-            .border(1.0, t.border)
-            .radius(4.0);
+        let mut bar = row().gap(2.0).px(2.0).py(2.0).fill(t.field).radius(7.);
         for (value, key, title) in [
             (Mode::Rows, "cn0-mode-rows", "Rows"),
             (Mode::Overlay, "cn0-mode-overlay", "Overlay"),
@@ -123,8 +117,9 @@ pub(super) fn view(m: &Model) -> El {
                     .focus_ring(1.0, 1.0, t.cyan)
                     .cursor(Cursor::Pointer)
                     .px(8.0)
-                    .py(2.0)
-                    .radius(3.0)
+                    .py(3.)
+                    .radius(5.)
+                    .press(t.cyan.alpha(0.18))
                     .fill(if active {
                         t.cyan.alpha(0.14)
                     } else {

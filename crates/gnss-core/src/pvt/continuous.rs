@@ -15,8 +15,12 @@ use crate::pvt::satpos::satellite_position;
 use crate::pvt::smoothing::{HatchConfig, HatchSmoother};
 use crate::pvt::solver::{solve_wls_with_config, PvtSolution, WlsConfig};
 use crate::pvt::time::{gps_time_to_utc, normalize_gps_time, UtcDateTime};
-use crate::pvt::velocity::{solve_doppler_velocity, VelocitySolution};
-use std::collections::BTreeMap;
+use crate::pvt::velocity::{
+    doppler_cold_start_position, doppler_velocity_observations, solve_doppler_velocity,
+    VelocitySolution,
+};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 
 const C_LIGHT: f64 = 299_792_458.0;
 const OMEGA_E: f64 = 7.292_115_146_7e-5;
@@ -622,44 +626,11 @@ impl ContinuousPvtRunner {
         rx_lon_rad: f64,
         rx_alt_m: f64,
     ) -> Vec<ContinuousPvtEpochResult> {
-        let wls = self.config.wls.clone();
-        let apriori_ecef = has_apriori(rx_lat_rad, rx_lon_rad, rx_alt_m)
-            .then(|| lla_to_ecef([rx_lat_rad, rx_lon_rad, rx_alt_m]))
-            .or_else(|| self.last_accepted_position.map(|position| position.ecef))
-            .or_else(|| self.config.initial_position_lla_rad.map(lla_to_ecef));
-        let solver_apriori = apriori_ecef
-            .map(ecef_to_lla)
-            .unwrap_or([rx_lat_rad, rx_lon_rad, rx_alt_m]);
-        let ambiguity = self.config.integer_ms_ambiguity.clone();
-        self.solve_epochs_with_preprocess(
+        self.solve_epochs_with_ephemerides(
             epochs,
-            consistent_gps_week(ephemerides, self.config.gps_week_rollover_reference),
-            |pseudoranges| {
-                solve_wls_with_config(
-                    pseudoranges,
-                    ephemerides,
-                    iono,
-                    solver_apriori[0],
-                    solver_apriori[1],
-                    solver_apriori[2],
-                    &wls,
-                )
-            },
-            |pseudoranges| match (ambiguity.as_ref(), apriori_ecef) {
-                (Some(config), Some(ecef)) => {
-                    let predicted =
-                        predicted_pseudoranges_for_ambiguity(pseudoranges, ephemerides, ecef);
-                    resolve_integer_ms_ambiguities(pseudoranges, &predicted, config.max_shift_ms)
-                }
-                _ => pseudoranges.to_vec(),
-            },
-            |pseudoranges, solution| {
-                Some(solve_doppler_velocity(
-                    pseudoranges,
-                    ephemerides,
-                    solution.ecef,
-                ))
-            },
+            |_| Cow::Borrowed(ephemerides),
+            iono,
+            [rx_lat_rad, rx_lon_rad, rx_alt_m],
         )
     }
 
@@ -672,22 +643,38 @@ impl ContinuousPvtRunner {
         rx_lon_rad: f64,
         rx_alt_m: f64,
     ) -> Vec<ContinuousPvtEpochResult> {
-        let wls = self.config.wls.clone();
         let selection_config = self.config.ephemeris_selection.clone();
-        let apriori_ecef = has_apriori(rx_lat_rad, rx_lon_rad, rx_alt_m)
-            .then(|| lla_to_ecef([rx_lat_rad, rx_lon_rad, rx_alt_m]))
+        self.solve_epochs_with_ephemerides(
+            epochs,
+            |pseudoranges| {
+                Cow::Owned(ephemeris_map_for_pseudoranges(
+                    pseudoranges,
+                    ephemeris_catalog,
+                    &selection_config,
+                ))
+            },
+            iono,
+            [rx_lat_rad, rx_lon_rad, rx_alt_m],
+        )
+    }
+
+    fn solve_epochs_with_ephemerides<'a>(
+        &mut self,
+        epochs: &[PseudorangeEpoch],
+        select_ephemerides: impl FnMut(&[Pseudorange]) -> Cow<'a, EphemerisMap>,
+        iono: &IonoParams,
+        rx_lla: [f64; 3],
+    ) -> Vec<ContinuousPvtEpochResult> {
+        let wls = self.config.wls.clone();
+        let apriori_ecef = has_apriori(rx_lla[0], rx_lla[1], rx_lla[2])
+            .then(|| lla_to_ecef(rx_lla))
             .or_else(|| self.last_accepted_position.map(|position| position.ecef))
             .or_else(|| self.config.initial_position_lla_rad.map(lla_to_ecef));
-        let solver_apriori = apriori_ecef
-            .map(ecef_to_lla)
-            .unwrap_or([rx_lat_rad, rx_lon_rad, rx_alt_m]);
+        let solver_apriori = apriori_ecef.map(ecef_to_lla).unwrap_or(rx_lla);
         let ambiguity = self.config.integer_ms_ambiguity.clone();
-        self.solve_epochs_with_preprocess_and_solve(
+        self.solve_epochs_inner(
             epochs,
-            None,
-            |pseudoranges| {
-                ephemeris_map_for_pseudoranges(pseudoranges, ephemeris_catalog, &selection_config)
-            },
+            select_ephemerides,
             |pseudoranges, ephemerides| {
                 solve_wls_with_config(
                     pseudoranges,
@@ -707,6 +694,31 @@ impl ContinuousPvtRunner {
                 }
                 _ => pseudoranges.to_vec(),
             },
+            |pseudoranges, ephemerides, previous| {
+                let config = ambiguity
+                    .as_ref()
+                    .filter(|config| config.max_shift_ms > 0)?;
+                if apriori_ecef.is_some() {
+                    return None;
+                }
+                if let Some(position) = previous {
+                    // In a batch, the first accepted position may arrive after the initial attempt.
+                    let predicted = predicted_pseudoranges_for_ambiguity(
+                        pseudoranges,
+                        ephemerides,
+                        position.ecef,
+                    );
+                    let corrected = resolve_integer_ms_ambiguities(
+                        pseudoranges,
+                        &predicted,
+                        config.max_shift_ms,
+                    );
+                    return Some((corrected, None));
+                }
+                let (corrected, coarse_position) =
+                    doppler_ambiguity_retry(pseudoranges, ephemerides, config.max_shift_ms)?;
+                Some((corrected, Some(coarse_position)))
+            },
             |pseudoranges, solution, ephemerides| {
                 Some(solve_doppler_velocity(
                     pseudoranges,
@@ -725,70 +737,47 @@ impl ContinuousPvtRunner {
     where
         F: FnMut(&[Pseudorange]) -> PvtSolution,
     {
-        self.solve_epochs_with_preprocess(
-            epochs,
-            None,
-            solve,
-            |pseudoranges| pseudoranges.to_vec(),
-            |_, _| None,
-        )
+        self.solve_epochs_with_velocity(epochs, solve, |_, _| None)
     }
 
     pub fn solve_epochs_with_velocity<F, V>(
         &mut self,
         epochs: &[PseudorangeEpoch],
-        solve: F,
-        velocity: V,
-    ) -> Vec<ContinuousPvtEpochResult>
-    where
-        F: FnMut(&[Pseudorange]) -> PvtSolution,
-        V: FnMut(&[Pseudorange], &PvtSolution) -> Option<VelocitySolution>,
-    {
-        self.solve_epochs_with_preprocess(
-            epochs,
-            None,
-            solve,
-            |pseudoranges| pseudoranges.to_vec(),
-            velocity,
-        )
-    }
-
-    fn solve_epochs_with_preprocess<F, P, V>(
-        &mut self,
-        epochs: &[PseudorangeEpoch],
-        fixed_gps_week: Option<u16>,
         mut solve: F,
-        mut preprocess: P,
         mut velocity: V,
     ) -> Vec<ContinuousPvtEpochResult>
     where
         F: FnMut(&[Pseudorange]) -> PvtSolution,
-        P: FnMut(&[Pseudorange]) -> Vec<Pseudorange>,
         V: FnMut(&[Pseudorange], &PvtSolution) -> Option<VelocitySolution>,
     {
-        self.solve_epochs_with_preprocess_and_solve(
+        self.solve_epochs_inner(
             epochs,
-            fixed_gps_week,
-            |_| EphemerisMap::new(),
+            |_| Cow::Owned(EphemerisMap::new()),
             |pseudoranges, _| solve(pseudoranges),
-            |pseudoranges, _| preprocess(pseudoranges),
+            |pseudoranges, _| pseudoranges.to_vec(),
+            |_, _, _| None,
             |pseudoranges, solution, _| velocity(pseudoranges, solution),
         )
     }
 
-    fn solve_epochs_with_preprocess_and_solve<S, F, P, V>(
+    fn solve_epochs_inner<'a, S, F, P, R, V>(
         &mut self,
         epochs: &[PseudorangeEpoch],
-        fixed_gps_week: Option<u16>,
         mut select_ephemerides: S,
         mut solve: F,
         mut preprocess: P,
+        mut retry: R,
         mut velocity: V,
     ) -> Vec<ContinuousPvtEpochResult>
     where
-        S: FnMut(&[Pseudorange]) -> EphemerisMap,
+        S: FnMut(&[Pseudorange]) -> Cow<'a, EphemerisMap>,
         F: FnMut(&[Pseudorange], &EphemerisMap) -> PvtSolution,
         P: FnMut(&[Pseudorange], &EphemerisMap) -> Vec<Pseudorange>,
+        R: FnMut(
+            &[Pseudorange],
+            &EphemerisMap,
+            Option<AcceptedPosition>,
+        ) -> Option<(Vec<Pseudorange>, Option<Ecef>)>,
         V: FnMut(&[Pseudorange], &PvtSolution, &EphemerisMap) -> Option<VelocitySolution>,
     {
         let position_quality = self.config.position_quality.clone();
@@ -799,22 +788,45 @@ impl ContinuousPvtRunner {
             .map(|(epoch_index, epoch)| {
                 let ephemerides = select_ephemerides(&epoch.pseudoranges);
                 let gps_week =
-                    consistent_gps_week(&ephemerides, self.config.gps_week_rollover_reference)
-                        .or(fixed_gps_week);
-                let raw_pseudoranges = preprocess(&epoch.pseudoranges, &ephemerides);
+                    consistent_gps_week(&ephemerides, self.config.gps_week_rollover_reference);
+                let mut raw_pseudoranges = preprocess(&epoch.pseudoranges, &ephemerides);
                 let mut solve_raw =
                     |pseudoranges: &[Pseudorange]| solve(pseudoranges, &ephemerides);
                 let mut raw_solution =
                     solve_if_enough_satellites(&raw_pseudoranges, &mut solve_raw);
                 let receive_time_sow = mean_receive_time_sow(&raw_pseudoranges);
+                let acceptable = |solution: &PvtSolution| {
+                    position_solution_is_acceptable(
+                        solution,
+                        receive_time_sow,
+                        last_accepted_position,
+                        &position_quality,
+                    )
+                };
+                let mut raw_acceptable = acceptable(&raw_solution);
+                let correction = (!raw_acceptable && receive_time_sow.is_some_and(f64::is_finite))
+                    .then(|| retry(&raw_pseudoranges, &ephemerides, last_accepted_position))
+                    .flatten();
+                if let Some((corrected, coarse_position)) = correction.filter(|(corrected, _)| {
+                    corrected.iter().zip(&raw_pseudoranges).any(|(new, old)| {
+                        new.pseudorange_m.is_finite() && new.pseudorange_m != old.pseudorange_m
+                    })
+                }) {
+                    let solution = solve_if_enough_satellites(&corrected, &mut solve_raw);
+                    // Leave ample margin below half a C/A code period (~150 km).
+                    if acceptable(&solution)
+                        && coarse_position.is_none_or(|coarse| {
+                            norm3(std::array::from_fn(|i| solution.ecef[i] - coarse[i])) <= 25_000.0
+                        })
+                    {
+                        raw_pseudoranges = corrected;
+                        raw_solution = solution;
+                        raw_acceptable = true;
+                    }
+                }
                 let raw_candidate_disposition = if !raw_solution.converged {
                     PvtCandidateDisposition::NonConverged
-                } else if !position_solution_is_acceptable(
-                    &raw_solution,
-                    receive_time_sow,
-                    last_accepted_position,
-                    &position_quality,
-                ) {
+                } else if !raw_acceptable {
                     raw_solution.converged = false;
                     PvtCandidateDisposition::QualityRejected
                 } else if let Some(receive_time_sow) = receive_time_sow {
@@ -1029,6 +1041,50 @@ fn predicted_pseudoranges_for_ambiguity(
         .collect()
 }
 
+fn doppler_ambiguity_retry(
+    pseudoranges: &[Pseudorange],
+    ephemerides: &EphemerisMap,
+    max_shift_ms: i32,
+) -> Option<(Vec<Pseudorange>, Ecef)> {
+    const MIN_SATELLITES: usize = 6;
+    // Ambiguity predictions are keyed by PRN. Reject ambiguous duplicate rows.
+    let mut prns = BTreeSet::new();
+    if !pseudoranges.iter().all(|pr| prns.insert(pr.prn)) {
+        return None;
+    }
+    let usable: Vec<_> = pseudoranges
+        .iter()
+        .copied()
+        .filter(|pr| {
+            pr.pseudorange_m.is_finite()
+                && pr.pseudorange_m > 0.0
+                && pr.transmit_time_sow.is_finite()
+                && pr.doppler_hz.is_finite()
+                && pr.cn0_db_hz.is_finite()
+                && ephemerides.get(&pr.prn).is_some_and(|eph| {
+                    eph.sv_health == 0
+                        && eph.sqrt_a.is_finite()
+                        && eph.sqrt_a > 0.0
+                        && (0.0..1.0).contains(&eph.eccentricity)
+                })
+        })
+        .collect();
+    if usable.len() < MIN_SATELLITES {
+        return None;
+    }
+    let observations = doppler_velocity_observations(&usable, ephemerides, [0.0; 3]);
+    let coarse = doppler_cold_start_position(&observations)?;
+    let predicted = predicted_pseudoranges_for_ambiguity(&usable, ephemerides, coarse);
+    if predicted
+        .iter()
+        .any(|(_, range)| !range.is_finite() || *range <= 0.0)
+    {
+        return None;
+    }
+    let corrected = resolve_integer_ms_ambiguities(pseudoranges, &predicted, max_shift_ms);
+    Some((corrected, coarse))
+}
+
 fn solve_if_enough_satellites<F>(pseudoranges: &[Pseudorange], solve: &mut F) -> PvtSolution
 where
     F: FnMut(&[Pseudorange]) -> PvtSolution,
@@ -1214,6 +1270,7 @@ fn zero_velocity_fallback(sigma_mps: f64) -> VelocitySolution {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::nav::ephemeris::ephemeris_catalog_from_map;
     use crate::pvt::PvtSatelliteDiagnostic;
 
     #[test]
@@ -1894,6 +1951,292 @@ mod tests {
         assert_eq!(satellite.residual_m, -0.4);
         assert!(satellite.used_in_solution);
         assert!(!satellite.raim_excluded);
+    }
+
+    #[test]
+    fn test_integer_ms_doppler_cold_start_preserves_normal_and_prior_solutions() {
+        let (lla, ephemerides) = cold_start_constellation();
+        let catalog = ephemeris_catalog_from_map(&ephemerides);
+        let clean = cold_start_epoch(lla, &ephemerides, 12_000.0);
+        let shifted = with_integer_ms_offsets(clean.clone());
+        let iono = IonoParams::default();
+
+        for use_catalog in [false, true] {
+            let solve = |runner: &mut ContinuousPvtRunner,
+                         epochs: &[PseudorangeEpoch],
+                         lla: [f64; 3]| {
+                if use_catalog {
+                    runner
+                        .solve_epochs_with_catalog(epochs, &catalog, &iono, lla[0], lla[1], lla[2])
+                } else {
+                    runner.solve_epochs(epochs, &ephemerides, &iono, lla[0], lla[1], lla[2])
+                }
+            };
+            for enabled in [false, true] {
+                let config = ContinuousPvtConfig {
+                    integer_ms_ambiguity: enabled.then(IntegerMsAmbiguityConfig::default),
+                    ..Default::default()
+                };
+                let mut runner = ContinuousPvtRunner::new(config.clone());
+                let result = solve(&mut runner, std::slice::from_ref(&shifted), [0.0; 3]);
+                assert_eq!(result[0].raw_solution.converged, enabled);
+                if enabled {
+                    assert_cold_start_fix(&result[0], lla);
+                } else {
+                    assert_original_pseudoranges(&result[0], &shifted);
+                }
+
+                let mut runner = ContinuousPvtRunner::new(config);
+                let result = solve(&mut runner, std::slice::from_ref(&clean), [0.0; 3]);
+                assert_cold_start_fix(&result[0], lla);
+                assert_original_pseudoranges(&result[0], &clean);
+            }
+
+            // A prior must continue to work even when no Doppler is available.
+            let mut no_doppler = shifted.clone();
+            for pr in &mut no_doppler.pseudoranges {
+                pr.doppler_hz = f64::NAN;
+            }
+            let config = ContinuousPvtConfig {
+                integer_ms_ambiguity: Some(IntegerMsAmbiguityConfig::default()),
+                ..Default::default()
+            };
+            let mut runner = ContinuousPvtRunner::new(config.clone());
+            let result = solve(&mut runner, std::slice::from_ref(&no_doppler), lla);
+            assert_cold_start_fix(&result[0], lla);
+            let result = solve(&mut runner, std::slice::from_ref(&no_doppler), [0.0; 3]);
+            assert_cold_start_fix(&result[0], lla);
+
+            let mut runner = ContinuousPvtRunner::new(ContinuousPvtConfig {
+                initial_position_lla_rad: Some(lla),
+                ..config.clone()
+            });
+            let result = solve(&mut runner, std::slice::from_ref(&no_doppler), [0.0; 3]);
+            assert_cold_start_fix(&result[0], lla);
+
+            let mut runner = ContinuousPvtRunner::new(config);
+            let next = with_integer_ms_offsets(cold_start_epoch(lla, &ephemerides, 12_001.0));
+            let mut next_without_doppler = next.clone();
+            for pr in &mut next_without_doppler.pseudoranges {
+                pr.doppler_hz = f64::NAN;
+            }
+            let results = solve(
+                &mut runner,
+                &[no_doppler, shifted.clone(), next_without_doppler],
+                [0.0; 3],
+            );
+            assert!(!results[0].raw_solution.converged);
+            assert_cold_start_fix(&results[1], lla);
+            assert_cold_start_fix(&results[2], lla);
+        }
+    }
+
+    #[test]
+    fn test_integer_ms_doppler_cold_start_rejects_bad_or_degenerate_inputs() {
+        let (lla, ephemerides) = cold_start_constellation();
+        let shifted = with_integer_ms_offsets(cold_start_epoch(lla, &ephemerides, 12_000.0));
+        let mut noisy = shifted.clone();
+        for (index, pr) in noisy.pseudoranges.iter_mut().enumerate() {
+            pr.doppler_hz += 100.0 * (index as f64).cos();
+        }
+        let mut corrupted_code = shifted.clone();
+        for (index, pr) in corrupted_code.pseudoranges.iter_mut().enumerate() {
+            pr.pseudorange_m += 20_000.0 * (index as f64).cos();
+        }
+        let mut duplicate = shifted.clone();
+        duplicate.pseudoranges.truncate(5);
+        duplicate.pseudoranges.push(duplicate.pseudoranges[0]);
+        let mut unhealthy = ephemerides.clone();
+        for eph in unhealthy.values_mut().skip(5) {
+            eph.sv_health = 1;
+        }
+        let mut degenerate = ephemerides.clone();
+        let first = degenerate.values().next().unwrap().clone();
+        for eph in degenerate.values_mut() {
+            *eph = crate::nav::Ephemeris {
+                prn: eph.prn,
+                ..first.clone()
+            };
+        }
+        let mut mismatched = shifted.clone();
+        let other_lla = [lla[0], lla[1] + 0.012, lla[2]];
+        set_synthetic_doppler(&mut mismatched, &ephemerides, lla_to_ecef(other_lla));
+        let (corrected, coarse) =
+            doppler_ambiguity_retry(&mismatched.pseudoranges, &ephemerides, 2).unwrap();
+        assert!(norm3(std::array::from_fn(|i| coarse[i] - lla_to_ecef(lla)[i])) > 25_000.0);
+        let iono = IonoParams::default();
+        let corrected_solution = solve_wls_with_config(
+            &corrected,
+            &ephemerides,
+            &iono,
+            0.0,
+            0.0,
+            0.0,
+            &Default::default(),
+        );
+        assert!(position_solution_is_acceptable(
+            &corrected_solution,
+            None,
+            None,
+            &Default::default()
+        ));
+
+        for (epoch, ephemerides) in [
+            (&noisy, &ephemerides),
+            (&corrupted_code, &ephemerides),
+            (&duplicate, &ephemerides),
+            (&shifted, &unhealthy),
+            (&shifted, &degenerate),
+            (&mismatched, &ephemerides),
+        ] {
+            let solve = |ambiguity| {
+                ContinuousPvtRunner::new(ContinuousPvtConfig {
+                    integer_ms_ambiguity: ambiguity,
+                    ..Default::default()
+                })
+                .solve_epochs(
+                    std::slice::from_ref(epoch),
+                    ephemerides,
+                    &IonoParams::default(),
+                    0.0,
+                    0.0,
+                    0.0,
+                )
+                .pop()
+                .unwrap()
+            };
+            let original = solve(None);
+            let result = solve(Some(IntegerMsAmbiguityConfig::default()));
+            assert!(!result.raw_solution.converged);
+            assert_eq!(
+                result.raw_candidate_disposition,
+                original.raw_candidate_disposition
+            );
+            assert_eq!(
+                result.raw_solution.used_prns,
+                original.raw_solution.used_prns
+            );
+            assert_eq!(
+                result.raw_solution.residuals_m,
+                original.raw_solution.residuals_m
+            );
+            assert_original_pseudoranges(&result, epoch);
+        }
+
+        let mut runner = ContinuousPvtRunner::new(ContinuousPvtConfig {
+            integer_ms_ambiguity: Some(IntegerMsAmbiguityConfig::default()),
+            position_quality: PositionQualityConfig {
+                max_residual_rms_m: 0.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let results = runner.solve_epochs(
+            std::slice::from_ref(&shifted),
+            &ephemerides,
+            &iono,
+            0.0,
+            0.0,
+            0.0,
+        );
+        assert!(!results[0].raw_solution.converged);
+        assert_original_pseudoranges(&results[0], &shifted);
+        assert!(runner.last_accepted_position.is_none());
+    }
+
+    fn cold_start_constellation() -> ([f64; 3], EphemerisMap) {
+        let lla = [0.5, -0.8, 120.0];
+        let rx = lla_to_ecef(lla);
+        let mut ephemerides = EphemerisMap::new();
+        for orbit in 0..160 {
+            let mut eph = ephemeris_for_catalog_test(ephemerides.len() as u8 + 1, 12_000.0, 1);
+            eph.i0 = 55.0_f64.to_radians();
+            eph.m0 = f64::from(orbit) * 1.73;
+            eph.omega0 = f64::from(orbit) * 2.61;
+            eph.omega_dot = -8e-9;
+            eph.af1 = f64::from(orbit) * 1e-12;
+            let sat = satellite_position(&eph, eph.toe).ecef;
+            let delta = std::array::from_fn(|i| sat[i] - rx[i]);
+            let sin_elevation =
+                delta.iter().zip(rx).map(|(d, x)| d * x).sum::<f64>() / (norm3(delta) * norm3(rx));
+            if sin_elevation > 0.2 {
+                ephemerides.insert(eph.prn, eph);
+                if ephemerides.len() == 9 {
+                    break;
+                }
+            }
+        }
+        assert_eq!(ephemerides.len(), 9);
+        (lla, ephemerides)
+    }
+
+    fn cold_start_epoch(lla: [f64; 3], ephemerides: &EphemerisMap, time: f64) -> PseudorangeEpoch {
+        let rx = lla_to_ecef(lla);
+        let mut epoch = PseudorangeEpoch {
+            pseudoranges: ephemerides
+                .keys()
+                .map(|&prn| pseudorange(prn, 22e6, time))
+                .collect(),
+        };
+        for _ in 0..3 {
+            let predicted =
+                predicted_pseudoranges_for_ambiguity(&epoch.pseudoranges, ephemerides, rx);
+            for (pr, (_, range)) in epoch.pseudoranges.iter_mut().zip(predicted) {
+                pr.pseudorange_m = range + 42.0;
+            }
+        }
+        set_synthetic_doppler(&mut epoch, ephemerides, rx);
+        epoch
+    }
+
+    fn set_synthetic_doppler(epoch: &mut PseudorangeEpoch, ephemerides: &EphemerisMap, rx: Ecef) {
+        let observations = doppler_velocity_observations(&epoch.pseudoranges, ephemerides, rx);
+        for (pr, obs) in epoch.pseudoranges.iter_mut().zip(observations) {
+            let rate = obs
+                .line_of_sight
+                .iter()
+                .zip(obs.satellite_velocity_mps)
+                .map(|(los, vel)| los * vel)
+                .sum::<f64>();
+            let noise_mps = f64::from(pr.prn).sin() * 0.02;
+            pr.doppler_hz = -(rate + 18.0 - C_LIGHT * obs.satellite_clock_drift_sps + noise_mps)
+                * 1_575_420_000.0
+                / C_LIGHT;
+        }
+    }
+
+    fn with_integer_ms_offsets(mut epoch: PseudorangeEpoch) -> PseudorangeEpoch {
+        for (pr, shift) in epoch
+            .pseudoranges
+            .iter_mut()
+            .zip([-1, 1, 0, 1, 0, -1, 1, 0, -1])
+        {
+            pr.pseudorange_m += f64::from(shift) * C_LIGHT * 1e-3;
+        }
+        epoch
+    }
+
+    fn assert_cold_start_fix(result: &ContinuousPvtEpochResult, lla: [f64; 3]) {
+        let rx = lla_to_ecef(lla);
+        assert_eq!(
+            result.raw_candidate_disposition,
+            PvtCandidateDisposition::Available
+        );
+        assert!(result.raw_solution.residual_rms_m < 10.0);
+        assert!(norm3(std::array::from_fn(|i| result.raw_solution.ecef[i] - rx[i])) < 30.0);
+    }
+
+    fn assert_original_pseudoranges(result: &ContinuousPvtEpochResult, epoch: &PseudorangeEpoch) {
+        let ranges = |pseudoranges: &[Pseudorange]| {
+            pseudoranges
+                .iter()
+                .map(|pr| pr.pseudorange_m)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ranges(&result.raw_pseudoranges),
+            ranges(&epoch.pseudoranges)
+        );
     }
 
     fn four_prns(base_pseudorange_m: f64, receive_time_sow: f64) -> Vec<Pseudorange> {

@@ -1,4 +1,7 @@
-use super::{BODY, CAPTION, MONO, TITLE, Theme, button, divider, label, panel, readout_row};
+use super::{
+    BODY, CAPTION, Icon, MONO, TITLE, Theme, button, command_key, divider, icon_button, label,
+    panel, readout_row,
+};
 use crate::config::{Draft, Field, Settings};
 use crate::receiver::Source;
 use crate::{Selection, State};
@@ -15,13 +18,38 @@ pub(super) fn view(state: &State, t: Theme) -> El {
         Selection::Latest if state.busy() => "ACTIVE",
         Selection::Latest => "LATEST",
     };
-    let mut config = panel(t).key("configuration-panel").child(
-        row()
-            .center_y()
-            .justify_between()
-            .child(label("Configuration", TITLE, t.ink))
-            .child(label(mode, CAPTION, if editing { t.amber } else { t.cyan }).key("config-mode")),
-    );
+    let mut heading = row()
+        .center_y()
+        .gap(3.)
+        .flex_wrap()
+        .child(label("Configuration", TITLE, t.ink).grow(1.))
+        .child(label(mode, CAPTION, if editing { t.amber } else { t.cyan }).key("config-mode"));
+    if !editing {
+        heading = heading.child(
+            icon_button(t, "copy-config", "Copy to draft", Icon::Copy, false, false)
+                .on_press(State::copy_to_draft),
+        );
+        if matches!(state.selection, Selection::History(_))
+            || (matches!(state.selection, Selection::Latest) && !state.busy())
+        {
+            heading = heading.child(
+                icon_button(
+                    t,
+                    "rerun",
+                    if state.busy() {
+                        "Queue again"
+                    } else {
+                        "Run again"
+                    },
+                    Icon::Reset,
+                    false,
+                    false,
+                )
+                .on_press(State::rerun),
+            );
+        }
+    }
+    let mut config = panel(t).key("configuration-panel").child(heading);
     if editing {
         config = draft_header(config, state, t);
     } else {
@@ -38,28 +66,7 @@ pub(super) fn view(state: &State, t: Theme) -> El {
                     t.muted,
                 ));
         }
-        let mut actions = row().gap(5.0).child(
-            button(t, "copy-config", "Copy to draft", false, false).on_press(State::copy_to_draft),
-        );
-        if matches!(state.selection, Selection::History(_))
-            || (matches!(state.selection, Selection::Latest) && !state.busy())
-        {
-            actions = actions.child(
-                button(
-                    t,
-                    "rerun",
-                    if state.busy() {
-                        "Queue again"
-                    } else {
-                        "Run again"
-                    },
-                    true,
-                    false,
-                )
-                .on_press(State::rerun),
-            );
-        }
-        config = config.child(actions).child(examples(t));
+        config = config.child(examples(t));
     }
     let settings = if editing {
         state.draft.options
@@ -92,7 +99,8 @@ pub(super) fn view(state: &State, t: Theme) -> El {
                 .center_y()
                 .justify_between()
                 .child(label(name, CAPTION, t.cyan))
-                .child(label(if closed { "+" } else { "−" }, BODY, t.muted))
+                .expanded(!closed)
+                .child(super::icons::disclosure(closed, t))
                 .on_press(move |s: &mut State| s.panels.sections_closed[index] = !closed),
         );
         if closed {
@@ -256,16 +264,45 @@ fn draft_header(mut config: El, state: &State, t: Theme) -> El {
         .unwrap_or_else(|| crate::i18n::tr("No IQ file selected"));
     config = config
         .child(
-            super::literal(source, BODY, t.ink)
-                .key("draft-source")
-                .truncate(),
+            row()
+                .center_y()
+                .gap(3.)
+                .child(
+                    super::literal(source, BODY, t.ink)
+                        .key("draft-source")
+                        .grow(1.)
+                        .min_w(0.)
+                        .truncate(),
+                )
+                .child(
+                    icon_button(t, "open-iq", "Choose IQ…", Icon::Folder, false, false)
+                        .help_keys([command_key('O')])
+                        .on_press_tx(State::open_file),
+                )
+                .child(
+                    icon_button(
+                        t,
+                        "preset-recording",
+                        "Reset recording",
+                        Icon::Reset,
+                        false,
+                        false,
+                    )
+                    .on_press(|s: &mut State| {
+                        s.draft = Draft::default();
+                        if let Some(path) = &s.draft_path {
+                            s.draft.select_file(path);
+                        }
+                        s.draft_error = None;
+                    }),
+                ),
         )
         .child(
             row()
-                .gap(5.0)
-                .child(
-                    button(t, "open-iq", "Choose IQ…", false, false).on_press_tx(State::open_file),
-                )
+                .center_y()
+                .gap(4.)
+                .flex_wrap()
+                .child(label(state.draft.recording_label(), MONO, t.muted).grow(1.))
                 .child(
                     button(
                         t,
@@ -279,31 +316,6 @@ fn draft_header(mut config: El, state: &State, t: Theme) -> El {
                         state.draft_path.is_none() || validation.is_err(),
                     )
                     .on_press(State::start_file),
-                ),
-        )
-        .child(
-            row()
-                .center_y()
-                .justify_between()
-                .child(label(
-                    if state.draft.labsat {
-                        "LabSat INI"
-                    } else {
-                        "GPS L1 C/A"
-                    },
-                    MONO,
-                    t.muted,
-                ))
-                .child(
-                    button(t, "preset-recording", "Reset recording", false, false).on_press(
-                        |s: &mut State| {
-                            s.draft = Draft::default();
-                            if let Some(path) = &s.draft_path {
-                                s.draft.select_file(path);
-                            }
-                            s.draft_error = None;
-                        },
-                    ),
                 ),
         );
     if let Some(error) = validation.err().or_else(|| state.draft_error.clone()) {
@@ -319,16 +331,20 @@ fn draft_header(mut config: El, state: &State, t: Theme) -> El {
 
 fn examples(t: Theme) -> El {
     row()
+        .flex_wrap()
+        .padding(2.)
+        .fill(t.field)
+        .radius(7.)
         .center_y()
-        .gap(4.0)
+        .gap(1.)
         .child(
             button(t, "reference-iq", "PRN 1 demo", false, false)
-                .label("Run example · 40 ms")
+                .label(crate::i18n::tr("Run example · 40 ms"))
                 .on_press(|s: &mut State| example(s, Source::Reference)),
         )
         .child(
             button(t, "synthetic-iq", "Zero IQ", false, false)
-                .label("Run zero IQ · 40 ms")
+                .label(crate::i18n::tr("Run zero IQ · 40 ms"))
                 .on_press(|s: &mut State| example(s, Source::Zero)),
         )
         .child(

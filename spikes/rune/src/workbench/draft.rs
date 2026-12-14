@@ -104,7 +104,7 @@ pub(super) fn load(s: &mut State, tx: &mut Tx) {
             match Preset::read(&path) {
                 Ok(draft) => {
                     s.open_draft();
-                    s.draft = draft;
+                    s.draft.use_preset(draft);
                     s.notice = Some(
                         "Receiver preset loaded · Review the IQ format and sample rate".into(),
                     );
@@ -121,12 +121,23 @@ pub(super) fn details(s: &State, t: Theme) -> El {
             .gap(6.)
             .flex_wrap()
             .child(label("Recording check", TITLE, t.ink).grow(1.))
-            .child(button(t, "load-settings", "Load preset…", false, false).on_press_tx(load))
             .child(
-                button(
+                icon_button(
+                    t,
+                    "load-settings",
+                    "Load preset…",
+                    Icon::Folder,
+                    false,
+                    false,
+                )
+                .on_press_tx(load),
+            )
+            .child(
+                icon_button(
                     t,
                     "save-settings",
                     "Save preset…",
+                    Icon::Export,
                     false,
                     s.draft.settings().is_err(),
                 )
@@ -135,7 +146,14 @@ pub(super) fn details(s: &State, t: Theme) -> El {
     );
     let cfg = match s.draft.settings() {
         Ok(v) => v,
-        Err(e) => return body.child(label(e, BODY, t.danger).wrap()),
+        Err(e) => {
+            return body.child(
+                label(e, BODY, t.danger)
+                    .key("recording-check-error")
+                    .role("status")
+                    .wrap(),
+            );
+        }
     };
     let (encoding, bytes) = match s.draft.format {
         IqFormat::Int16 => ("Int16 LE", 4_u64),

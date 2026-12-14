@@ -374,7 +374,7 @@ fn metrics(m: &Model) -> El {
         .gap(1.0)
         .fill(t.border)
         .border(1.0, t.border)
-        .radius(5.0)
+        .radius(8.0)
         .child(cell("FIX".into(), fix_text, fix_ink))
         .child(cell(
             "USED / TRK".into(),

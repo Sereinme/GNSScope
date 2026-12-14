@@ -568,7 +568,8 @@ fn acquire_prns_sequential(
     sample_index: u64,
     noncoherent_integrations: usize,
 ) -> Vec<AcquisitionResult> {
-    plan.prns
+    let mut results = plan
+        .prns
         .iter()
         .map(|&prn| {
             let mut acquisition = PcpsAcquisition::new(pcps_config_for_prn(config, plan, prn));
@@ -579,7 +580,10 @@ fn acquire_prns_sequential(
                 noncoherent_integrations,
             )
         })
-        .collect()
+        .collect::<Vec<_>>();
+    // Match parallel event order even when a round-robin scan wraps at G32.
+    results.sort_by_key(|result| result.prn);
+    results
 }
 
 fn acquire_prns_parallel(
@@ -2816,7 +2820,8 @@ mod tests {
             threshold: 4.0,
             ..Default::default()
         };
-        let prns = [1, 6, 11];
+        // The scan cursor can wrap from higher PRNs back to G01 within one batch.
+        let prns = [11, 1, 6];
         let doppler_searches = prns
             .iter()
             .copied()

@@ -37,10 +37,12 @@ To process a signal through the receiver without a recording, choose **PRN 1 dem
 
 ### Analyze a recording
 
-1. Choose **Runs → + New run → Configuration → Choose IQ…**, or drop a recording onto the window.
+Hover over a toolbar icon to see its action and any keyboard shortcut. The analysis tabs keep their names visible.
+
+1. Click the page with a plus sign in **Runs** to create a draft. Use the folder icon in **Configuration** to choose the IQ file, or drop a recording onto the window.
 2. Check the interleaved signed `Int8` or little-endian `Int16` format, sample rate, intermediate frequency and analysis duration. A new file draft defaults to 4 Msps, `Int16 LE`, 120 seconds and all GPS PRNs. The workbench reads up to 180 seconds from the start of the file.
 3. Review the acquisition grid, tracking loops and navigation policy, then select **Start analysis**. Rune can read a matching LabSat INI file. RINEX navigation fallback is opt-in.
-4. Use **Export CSV** to save observation snapshots by epoch and satellite. Missing measurements stay blank. `elapsed_ms` is the snapshot time and `pvt_age_ms` is the age of the displayed solution.
+4. Click the download icon in the title bar (**Export CSV**) to save observation snapshots by epoch and satellite. Missing measurements stay blank. `elapsed_ms` is the snapshot time and `pvt_age_ms` is the age of the displayed solution.
 
 You can pause, resume or queue analyses and save receiver settings as JSON presets. Completed runs are immutable. **Copy to draft** lets you change parameters before processing the same file again.
 

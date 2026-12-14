@@ -4,10 +4,10 @@
 //! observed pseudorange rate is `rho_dot = -lambda * doppler_hz`.
 
 use crate::nav::ephemeris::{Ephemeris, EphemerisMap};
-use crate::pvt::coords::{ecef_to_lla, Ecef};
+use crate::pvt::coords::{ecef_to_lla, Ecef, WGS84_A};
 use crate::pvt::pseudorange::Pseudorange;
 use crate::pvt::satpos::{satellite_clock_drift, satellite_position};
-use nalgebra::{DMatrix, DVector, Matrix4, Vector4};
+use nalgebra::{DMatrix, DVector, Matrix4, Vector3, Vector4};
 
 const C_LIGHT: f64 = 299_792_458.0;
 const GPS_L1_HZ: f64 = 1_575_420_000.0;
@@ -166,6 +166,78 @@ pub fn doppler_velocity_observations(
             })
         })
         .collect()
+}
+
+/// Estimate a terrestrial position for integer-ms ambiguity prediction under a
+/// stationary receiver model with a common receiver clock drift.
+pub(super) fn doppler_cold_start_position(
+    observations: &[DopplerVelocityObservation],
+) -> Option<Ecef> {
+    const POSITION_SCALE_M: f64 = 10_000.0;
+    const MIN_SINGULAR_VALUE_RATIO: f64 = 1e-3;
+    const MAX_ALTITUDE_ERROR_M: f64 = 25_000.0;
+    const MAX_RESIDUAL_RMS_MPS: f64 = 0.5;
+    const MAX_RESIDUAL_MPS: f64 = 1.0;
+
+    if !observations.iter().all(|obs| {
+        let orbital_radius = Vector3::from(obs.satellite_ecef).norm();
+        orbital_radius.is_finite() && orbital_radius > WGS84_A
+    }) {
+        return None;
+    }
+    let mut receiver = Vector3::zeros();
+    let mut clock_drift_mps = 0.0;
+    let n = observations.len();
+    let mut design = DMatrix::zeros(n, 4);
+    let mut residuals = DVector::zeros(n);
+    for _ in 0..12 {
+        for (row, obs) in observations.iter().enumerate() {
+            let satellite = Vector3::from(obs.satellite_ecef);
+            let velocity = Vector3::from(obs.satellite_velocity_mps);
+            let displacement = satellite - receiver;
+            let distance = displacement.norm();
+            if !distance.is_finite() || distance < 1.0 {
+                return None;
+            }
+            let los = displacement / distance;
+            let range_rate = los.dot(&velocity);
+            let derivative = (los * range_rate - velocity) * (POSITION_SCALE_M / distance);
+            for axis in 0..3 {
+                design[(row, axis)] = derivative[axis];
+            }
+            design[(row, 3)] = 1.0;
+            residuals[row] = -GPS_L1_WAVELENGTH_M * obs.doppler_hz - range_rate - clock_drift_mps
+                + C_LIGHT * obs.satellite_clock_drift_sps;
+        }
+        if !design.iter().chain(residuals.iter()).all(|v| v.is_finite()) {
+            return None;
+        }
+        let svd = design.clone().svd(true, true);
+        let rank_threshold = svd.singular_values[0] * MIN_SINGULAR_VALUE_RATIO;
+        if !svd.singular_values.iter().all(|&v| v > rank_threshold) {
+            return None;
+        }
+        let step = svd.solve(&residuals, rank_threshold).ok()?;
+        let position_step = step.fixed_rows::<3>(0) * POSITION_SCALE_M;
+        if !position_step.iter().all(|v| v.is_finite()) || !step[3].is_finite() {
+            return None;
+        }
+        if position_step.norm() <= 1.0 && step[3].abs() <= 1e-4 {
+            let position = [receiver[0], receiver[1], receiver[2]];
+            let altitude = ecef_to_lla(position)[2];
+            let rms = residuals.norm() / (n as f64).sqrt();
+            return (altitude.abs() <= MAX_ALTITUDE_ERROR_M
+                && rms <= MAX_RESIDUAL_RMS_MPS
+                && residuals.amax() <= MAX_RESIDUAL_MPS)
+                .then_some(position);
+        }
+        receiver += position_step;
+        clock_drift_mps += step[3];
+        if receiver.norm() > 2.0 * WGS84_A || !clock_drift_mps.is_finite() {
+            return None;
+        }
+    }
+    None
 }
 
 fn predicted_range_rate(

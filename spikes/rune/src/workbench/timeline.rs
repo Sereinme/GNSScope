@@ -4,19 +4,54 @@ use crate::{
     telemetry::{event_kind, event_prn},
 };
 use rune::text_input;
+mod ruler;
+use ruler::Ruler;
+mod scrub;
+pub(crate) use scrub::Scrub;
+
+pub(super) const NARROW_CONTROLS_WIDTH: f32 = 700.;
+
+pub(super) fn follow_button(s: &State, t: Theme) -> El {
+    icon_button(
+        t,
+        "follow",
+        if s.follow {
+            "Stop following latest epoch"
+        } else {
+            "Follow latest epoch"
+        },
+        Icon::Follow,
+        s.follow,
+        false,
+    )
+    .checked(s.follow)
+    .on_press(|s: &mut State| {
+        s.follow = !s.follow;
+        if s.follow {
+            s.transport.playing = false;
+            s.set_index(s.last());
+        }
+    })
+}
 
 pub(super) fn ink(kind: &str, t: Theme) -> Color {
     match kind {
         "LOSS" | "NOFIX" | "LOST" | "DROP" => t.danger,
         "FIX" | "RECOVERY" => {
-            if t.base == color("#e6edf3") {
+            if t.light {
                 color("#098049")
             } else {
                 color("#71e3a3")
             }
         }
         "NAV" | "BIT" | "EPH" => t.amber,
-        "ACQ" | "REACQ" => color("#859cfa"),
+        "ACQ" | "REACQ" => {
+            if t.light {
+                color("#5367c3")
+            } else {
+                color("#94aaff")
+            }
+        }
         _ => t.cyan,
     }
 }
@@ -26,15 +61,6 @@ fn window(duration: usize, cursor: usize, level: u32) -> (usize, usize) {
         .saturating_sub(span / 2)
         .min(duration.saturating_sub(span));
     (start, span)
-}
-fn time_label(ms: usize) -> String {
-    if ms < 1000 {
-        format!("{ms} ms")
-    } else if ms < 60_000 {
-        format!("{:.2} s", ms as f64 / 1000.)
-    } else {
-        format!("{:02}:{:04.1}", ms / 60_000, (ms % 60_000) as f64 / 1000.)
-    }
 }
 fn metric_value(e: &crate::receiver::Epoch, metric: Metric, prn: Option<u8>) -> Option<f32> {
     let svs = &e.telemetry.satellites;
@@ -52,65 +78,12 @@ fn metric_value(e: &crate::receiver::Epoch, metric: Metric, prn: Option<u8>) -> 
         }
     }
 }
-fn transport_button(
-    t: Theme,
-    key: &'static str,
-    name: &'static str,
-    icon: usize,
-    disabled: bool,
-) -> El {
-    let c = if disabled {
-        t.quiet.alpha(0.5)
-    } else if icon == 2 || icon == 5 {
-        t.cyan
+pub(super) fn event_log_action(s: &State) -> &'static str {
+    if s.transport.event_log {
+        "Hide event log"
     } else {
-        t.muted
-    };
-    let mut shape = Shape::new();
-    if icon == 5 {
-        for x in [6., 11.] {
-            shape = shape.stroke(vec![[x, 3.], [x, 14.]], 2.4, c);
-        }
-    } else if icon == 2 {
-        shape = shape.fill(vec![[5., 2.], [15., 8.5], [5., 15.]], c);
-    } else {
-        let dir = if icon < 2 { -1. } else { 1. };
-        let x = if matches!(icon, 0 | 4) {
-            8.5 - dir * 1.5
-        } else {
-            8.5
-        };
-        shape = shape.stroke(
-            vec![
-                [x - dir * 2.5, 3.5],
-                [x + dir * 2.5, 8.5],
-                [x - dir * 2.5, 13.5],
-            ],
-            1.6,
-            c,
-        );
-        if matches!(icon, 0 | 4) {
-            let end = 8.5 + dir * 5.;
-            shape = shape.stroke(vec![[end, 3.], [end, 14.]], 1.5, c);
-        }
+        "View event log"
     }
-    el().key(key)
-        .label(i18n::tr(name))
-        .role("button")
-        .focusable(!disabled)
-        .disabled(disabled)
-        .cursor(if disabled {
-            Cursor::Default
-        } else {
-            Cursor::Pointer
-        })
-        .radius(3.)
-        .size(26., 24.)
-        .center()
-        .hover(t.cyan.alpha(0.14))
-        .press(t.cyan.alpha(0.2))
-        .focus_ring(1., 1., t.cyan)
-        .child(canvas(shape).size(17., 17.))
 }
 pub(super) fn view(s: &State, t: Theme, width: f32) -> El {
     let Some(run) = s.display_run() else {
@@ -122,7 +95,11 @@ pub(super) fn view(s: &State, t: Theme, width: f32) -> El {
     let ms = s.cursor_ms();
     let tr = &s.transport;
     let duration = run.duration_ms(cfg);
-    let (start, span) = window(duration, ms, tr.level);
+    let visible = tr
+        .scrub
+        .range()
+        .unwrap_or_else(|| window(duration, ms, tr.level));
+    let (start, span) = visible;
     let metric = tr.metric;
     let pts: Vec<_> = run
         .epochs
@@ -170,142 +147,177 @@ pub(super) fn view(s: &State, t: Theme, width: f32) -> El {
                     _ => 1,
                 })
             {
-                marks.push((f, ink(event_kind(event), t)));
+                let kind = event_kind(event);
+                marks.push((
+                    f,
+                    ink(kind, t),
+                    matches!(kind, "LOSS" | "FIX" | "REACQ" | "ACQ"),
+                ));
             } else if run.detection.is_some_and(|d| d.epoch == i) {
-                marks.push((f, ink("ACQ", t)));
+                marks.push((f, ink("ACQ", t), true));
             }
         }
     }
-    let focus = ms.saturating_sub(start) as f32 / span as f32;
+    let focus = (start..=start + span)
+        .contains(&ms)
+        .then(|| (ms - start) as f32 / span as f32);
     let mark = tr
         .anchor
         .filter(|a| (start..=start + span).contains(a))
         .map(|a| (a - start) as f32 / span as f32);
-    let ticks = if width >= 850. { 8 } else { 4 };
+    const PAD: f32 = 8.;
+    let plot_width = (width - 2. * PAD).max(1.);
+    let ruler = Ruler::new(start, span, plot_width);
+    let graph_height = if width < 720. { 42. } else { 54. };
     let graph = canvas_with(move |[w, h], _| {
-        let mut shape = Shape::new();
-        let y = h - 2.;
-        shape = shape.stroke(vec![[PLOT_PAD, y], [w - PLOT_PAD, y]], 1., t.border);
-        for i in 0..=ticks * 10 {
-            let x = scale_x(i as f32 / (ticks * 10) as f32, w);
-            let tick = if i % 10 == 0 {
-                h - 3.
-            } else if i % 5 == 0 {
-                7.
-            } else {
-                3.
-            };
-            shape = shape.stroke(
-                vec![[x, y - tick], [x, y]],
-                1.,
-                if i % 10 == 0 { t.border } else { t.grid },
-            );
+        if w < 2. * PLOT_PAD || h < 24. {
+            return Shape::new();
         }
+        let baseline = h - 10.;
+        let y0 = if marks.is_empty() { 3. } else { 11. };
+        let y1 = baseline - 3.;
+        let mut shape = ruler.draw(t, w, baseline);
         for segment in pts.split(|(_, v)| v.is_none()) {
             let trace = segment
                 .iter()
-                .filter_map(|(f, v)| {
-                    v.map(|z| [scale_x(*f, w), scale_y(z, low, high, h - 3.) + 3.])
+                .filter_map(|(f, value)| {
+                    value.map(|z| {
+                        let level = ((z - low) / (high - low)).clamp(0., 1.);
+                        [scale_x(*f, w), y1 - (y1 - y0) * level]
+                    })
                 })
                 .collect();
-            shape = profile(shape, trace, h + 4., t.cyan.alpha(0.85));
+            shape = profile(shape, trace, baseline + PLOT_PAD, t.cyan);
         }
-        for &(f, c) in &marks {
+        // Keep incident markers above the samples. Dense navigation updates
+        // remain visible without drawing a fence through the measured signal.
+        for &(f, c, landmark) in &marks {
             let x = scale_x(f, w);
-            shape = shape
-                .stroke(vec![[x, 5.], [x, y]], 1., c.alpha(0.47))
-                .fill(vec![[x, 1.], [x + 3.6, 4.6], [x, 8.2], [x - 3.6, 4.6]], c);
+            shape = if landmark {
+                shape.fill([[x, 1.], [x + 3.6, 4.6], [x, 8.2], [x - 3.6, 4.6]], c)
+            } else {
+                shape.rounded_rect([x - 2., 2.5, 4., 4.], 2., c)
+            };
         }
         if let Some(f) = mark {
             let x = scale_x(f, w);
-            shape = shape.stroke(vec![[x, 0.], [x, y]], 1.7, t.amber);
+            shape = shape
+                .rect([x - 0.75, 4., 1.5, baseline - 4.], t.amber)
+                .rounded_rect([x - 4., 1., 8., 5.], 1.5, t.amber);
         }
+        let Some(focus) = focus else { return shape };
         let x = scale_x(focus, w);
         shape
-            .stroke(vec![[x, 0.], [x, h]], 1.6, t.ink)
-            .fill(vec![[x - 5., 0.], [x + 5., 0.], [x, 7.]], t.ink)
+            .rect([PLOT_PAD, baseline, x - PLOT_PAD, 1.], t.cyan.alpha(0.63))
+            .rect([x - 1.5, 6., 3., baseline], t.field.alpha(0.62))
+            .rect([x - 0.75, 6., 1.5, baseline], t.ink)
+            .rounded_rect([x - 5., 0., 10., 5.], 1.6, t.ink)
+            .fill([[x - 5., 4.], [x + 5., 4.], [x, 9.]], t.ink)
     })
     .key("timeline")
     .w_full()
-    .h(if width < 720. { 34. } else { 45. })
+    .h(graph_height)
+    .radius(5.)
     .fill(t.field)
-    .role("slider")
-    .label(i18n::tr("Time cursor"))
-    .a11y_value(format!("{ms} milliseconds"))
-    .range_value(selected as f64, 0., n.saturating_sub(1) as f64)
-    .focusable(true)
-    .focus_ring(1., 1., t.cyan)
-    .cursor(Cursor::Crosshair)
-    .on_drag(move |s: &mut State, d, _| {
-        if d.phase == Phase::Down {
-            d.data = s.cursor() as f32;
-        }
-        if d.cancelled() {
-            s.select(d.data as usize);
-            return;
-        }
-        if d.clicks == 2 {
-            s.transport.level = 0;
-            return;
-        }
-        let f = ((d.x - PLOT_PAD) / (d.w - 2. * PLOT_PAD).max(1.)).clamp(0., 1.);
-        // Keep a zoomed drag anchored to its original sample, even as the display recentres.
-        let origin = s
-            .display_run()
-            .map_or(0, |r| r.epoch_ms(d.data as usize, s.shown_settings()));
-        let (offset, len) = window(duration, origin, s.transport.level);
-        s.goto_ms(offset + (f * len as f32).round() as usize);
+    .a11y_hidden();
+    let scrub = tr
+        .scrub
+        .view(t, visible, n > 0)
+        .a11y_value(format!("{ms} milliseconds"))
+        .range_value(selected as f64, 0., n.saturating_sub(1) as f64)
+        .child(graph)
+        .child(ruler.labels(t, plot_width))
+        .child(tr.scrub.overlay(t, graph_height));
+    let speed = ["1×", "2×", "4×", "¼×", "½×"][tr.speed % 5];
+    let narrow = width < NARROW_CONTROLS_WIDTH;
+    let readout_style = TextStyle::new(if narrow { 11. } else { 12. }, 620.)
+        .mono()
+        .lh(13.);
+    let cursor_time =
+        literal(format!("T + {}", time_readout(ms)), readout_style, t.cyan).key("cursor-time");
+    let mut delta = tr.anchor.map(|a| {
+        literal(
+            format!("Δt {:+.3} s", (ms as f64 - a as f64) / 1000.),
+            if narrow { readout_style } else { MONO },
+            t.amber,
+        )
+        .key("reference-delta")
     });
+    // Reserve one column for both readouts, including their three-digit seconds.
+    let readout = if narrow {
+        let mut stack = col().min_w(98.).px(3.).child(cursor_time);
+        if let Some(delta) = delta.take() {
+            stack = stack.child(delta);
+        }
+        stack
+    } else {
+        cursor_time.px(4.)
+    };
     let mut bar = row()
         .center_y()
-        .gap(2.)
+        .gap(if narrow { 0. } else { 2. })
         .child(
-            transport_button(t, "first-epoch", "First epoch", 0, selected == 0)
-                .on_press(|s: &mut State| s.select(0)),
-        )
-        .child(
-            transport_button(t, "prev-epoch", "Previous epoch", 1, selected == 0)
-                .on_press(|s: &mut State| s.select(s.cursor().saturating_sub(1))),
-        )
-        .child(
-            transport_button(
+            icon_button(
                 t,
-                "play",
-                if tr.playing {
-                    "Pause replay"
-                } else {
-                    "Play replay"
-                },
-                if tr.playing { 5 } else { 2 },
-                n < 2,
+                "first-epoch",
+                "First epoch",
+                Icon::First,
+                false,
+                selected == 0,
             )
-            .on_press(State::play),
+            .help_keys(["Home"])
+            .on_press(|s: &mut State| s.select(0)),
         )
         .child(
-            transport_button(t, "next-epoch", "Next epoch", 3, selected + 1 >= n)
-                .on_press(|s: &mut State| s.select(s.cursor() + 1)),
-        )
-        .child(
-            transport_button(t, "last-epoch", "Last epoch", 4, selected + 1 >= n)
-                .on_press(|s: &mut State| s.select(s.last())),
-        )
-        .child(
-            button(
+            icon_button(
                 t,
-                "play-rate",
-                ["1×", "2×", "4×", "¼×", "½×"][tr.speed % 5],
+                "prev-epoch",
+                "Previous epoch",
+                Icon::Previous,
                 false,
-                false,
+                selected == 0,
             )
-            .label(i18n::tr("Replay speed"))
-            .on_press(|s: &mut State| s.transport.speed = (s.transport.speed + 1) % 5),
+            .help_keys(["←"])
+            .on_press(|s: &mut State| s.select(s.cursor().saturating_sub(1))),
+        )
+        .child(icons::replay_button(t, tr.playing, n < 2).on_press(State::play))
+        .child(
+            icon_button(
+                t,
+                "next-epoch",
+                "Next epoch",
+                Icon::Next,
+                false,
+                selected + 1 >= n,
+            )
+            .help_keys(["→"])
+            .on_press(|s: &mut State| s.select(s.cursor() + 1)),
         )
         .child(
-            label(format!("T + {}", time_readout(ms)), MONO, t.cyan)
-                .key("cursor-time")
-                .px(7.),
-        );
-    if s.ui.timeline_events && width >= 900. {
+            icon_button(
+                t,
+                "last-epoch",
+                "Last epoch",
+                Icon::Last,
+                false,
+                selected + 1 >= n,
+            )
+            .help_keys(["End"])
+            .on_press(|s: &mut State| s.select(s.last())),
+        )
+        .child(
+            button(t, "play-rate", speed, false, false)
+                .label(i18n::tr("Replay speed"))
+                .a11y_value(speed)
+                .help(i18n::tr("Replay speed"))
+                .help_delay(HELP_DELAY)
+                .fill(t.field)
+                .min_w(if narrow { 32. } else { 36. })
+                .on_press(|s: &mut State| s.transport.speed = (s.transport.speed + 1) % 5),
+        )
+        .child(readout);
+    let extra = if tr.anchor.is_some() { 100. } else { 0. } + if s.busy() { 30. } else { 0. };
+    if s.ui.timeline_events && width >= 942. + extra {
         bar = bar.child(el().key("event-legend").w(1.).h(14.).fill(t.border));
         for kind in ["ACQ", "TRK", "NAV", "FIX", "LOSS"] {
             bar = bar.child(
@@ -313,94 +325,105 @@ pub(super) fn view(s: &State, t: Theme, width: f32) -> El {
                     .center_y()
                     .gap(4.)
                     .px(4.)
-                    .child(dot(ink(kind, t)))
+                    .child(if matches!(kind, "ACQ" | "FIX" | "LOSS") {
+                        canvas(
+                            Shape::new()
+                                .fill([[4., 0.], [8., 4.], [4., 8.], [0., 4.]], ink(kind, t)),
+                        )
+                        .size(8., 8.)
+                    } else {
+                        dot(ink(kind, t)).size(5., 5.)
+                    })
                     .child(literal(kind, CAPTION, t.muted)),
             );
         }
     }
     bar = bar.child(el().grow(1.));
-    if s.busy() && matches!(s.selection, Selection::Latest) {
-        bar = bar.child(button(t, "follow", "Follow", s.follow, false).on_press(
-            |s: &mut State| {
-                s.follow = !s.follow;
-                if s.follow {
-                    s.transport.playing = false;
-                    s.set_index(s.last());
-                }
+    if !narrow && s.busy() && matches!(s.selection, Selection::Latest) {
+        bar = bar.child(follow_button(s, t));
+    }
+    let mut reference = row().center_y().gap(2.).child(
+        icon_button(
+            t,
+            "reference-time",
+            if tr.anchor.is_some() {
+                "Clear A"
+            } else {
+                "Set A"
             },
-        ));
-    }
-    if width >= 1060. {
-        bar = bar.child(
-            button(
-                t,
-                "reference-time",
-                if tr.anchor.is_some() {
-                    "Clear A"
-                } else {
-                    "Set A"
-                },
-                tr.anchor.is_some(),
-                false,
-            )
-            .on_press(|s: &mut State| {
-                s.transport.anchor = if s.transport.anchor.is_some() {
-                    None
-                } else {
-                    Some(s.cursor_ms())
-                }
-            }),
-        );
-        if let Some(a) = tr.anchor {
-            bar = bar.child(
-                label(
-                    format!("Δ {:+.3} s", (ms as f64 - a as f64) / 1000.),
-                    MONO,
-                    t.amber,
-                )
-                .px(5.),
-            );
-        }
-    }
-    if width > 650. {
-        bar = bar.child(
-            button(t, "metric", metric.title(), false, false)
-                .label(i18n::tr("Cycle timeline measurement"))
-                .on_press(|s: &mut State| s.transport.metric = s.transport.metric.next()),
-        );
-    }
-    bar = bar
-        .child(
-            button(t, "events", "Events", tr.event_log, false)
-                .on_press(|s: &mut State| s.transport.event_log = !s.transport.event_log),
+            Icon::Flag,
+            tr.anchor.is_some(),
+            false,
         )
+        .checked(tr.anchor.is_some())
+        .on_press(|s: &mut State| {
+            s.transport.anchor = if s.transport.anchor.is_some() {
+                None
+            } else {
+                Some(s.cursor_ms())
+            }
+        }),
+    );
+    if let Some(delta) = delta {
+        reference = reference.child(delta);
+    }
+    bar = bar.child(reference).child(
+        button(t, "metric", metric.title(), false, false)
+            .px(4.)
+            .label(i18n::tr("Cycle timeline measurement"))
+            .a11y_value(i18n::tr(metric.title()))
+            .help(i18n::tr("Cycle timeline measurement"))
+            .help_delay(HELP_DELAY)
+            .on_press(|s: &mut State| s.transport.metric = s.transport.metric.next()),
+    );
+    let zoom = row()
+        .key("timeline-zoom")
+        .center_y()
+        .fill(t.field)
+        .radius(7.)
         .child(
-            button(t, "zoom-out", "−", false, tr.level == 0)
-                .label(i18n::tr("Zoom out"))
+            icon_button(t, "zoom-out", "Zoom out", Icon::Minus, false, tr.level == 0)
                 .on_press(|s: &mut State| s.transport.level = s.transport.level.saturating_sub(1)),
         )
-        .child(label(format!("{}×", 1u32 << tr.level), MONO, t.muted).px(4.))
         .child(
-            button(t, "zoom-in", "+", false, tr.level >= 8 || span < 4)
-                .label(i18n::tr("Zoom in"))
-                .on_press(|s: &mut State| s.transport.level = (s.transport.level + 1).min(8)),
+            label(format!("{}×", 1u32 << tr.level), MONO, t.muted)
+                .key("zoom-level")
+                .w(if narrow { 30. } else { 34. })
+                .align(rune::Align::Center),
+        )
+        .child(
+            icon_button(
+                t,
+                "zoom-in",
+                "Zoom in",
+                Icon::Plus,
+                false,
+                tr.level >= 8 || span < 4,
+            )
+            .on_press(|s: &mut State| s.transport.level = (s.transport.level + 1).min(8)),
         );
-    let mut axis = row().px(PLOT_PAD).justify_between();
-    for k in 0..=ticks {
-        axis = axis.child(label(
-            time_label(start + span * k / ticks),
-            TextStyle::new(10.5, 520.).mono(),
-            t.quiet,
-        ));
-    }
+    bar = bar
+        .child(
+            icon_button(
+                t,
+                "events",
+                event_log_action(s),
+                Icon::Events,
+                tr.event_log,
+                false,
+            )
+            .expanded(tr.event_log)
+            .controls("event-list")
+            .on_press(|s: &mut State| s.transport.event_log = !s.transport.event_log),
+        )
+        .child(zoom);
     panel(t)
         .key("timeline-panel")
         .gap(3.)
-        .px(8.)
+        .px(PAD)
         .py(5.)
-        .child(bar)
-        .child(graph)
-        .child(axis)
+        .child(bar.key("timeline-controls"))
+        .child(scrub)
 }
 
 pub(super) fn events(s: &State, t: Theme) -> El {
@@ -427,23 +450,34 @@ pub(super) fn events(s: &State, t: Theme) -> El {
                 .child(label("Receiver events", TITLE, t.ink))
                 .child(el().grow(1.))
                 .child(
-                    button(t, "prev-event", "Previous", false, false)
-                        .on_press(|s: &mut State| s.step_event(false)),
+                    icon_button(
+                        t,
+                        "prev-event",
+                        "Previous event",
+                        Icon::Previous,
+                        false,
+                        false,
+                    )
+                    .help_keys(["Shift", "←"])
+                    .on_press(|s: &mut State| s.step_event(false)),
                 )
                 .child(
-                    button(t, "next-event", "Next", false, false)
+                    icon_button(t, "next-event", "Next event", Icon::Next, false, false)
+                        .help_keys(["Shift", "→"])
                         .on_press(|s: &mut State| s.step_event(true)),
                 )
                 .child(input)
-                .child(button(t, "jump", "Go", true, false).on_press(State::jump_input)),
-        )
-        .child(
-            label(
-                "Select an event to inspect the same instant across every analysis view.",
-                BODY,
-                t.muted,
-            )
-            .wrap(),
+                .child(
+                    icon_button(
+                        t,
+                        "jump",
+                        "Jump to entered time",
+                        Icon::Follow,
+                        false,
+                        false,
+                    )
+                    .on_press(State::jump_input),
+                ),
         )
         .child(divider(t));
     let Some(r) = s.display_run() else {

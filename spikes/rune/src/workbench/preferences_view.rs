@@ -8,38 +8,16 @@ const ITEM: TextStyle = TextStyle::new(13., 570.);
 const NOTE: TextStyle = TextStyle::new(11.5, 460.);
 
 pub(super) fn gear(t: Theme) -> El {
-    let point = |a: f32, r: f32| [10. + r * a.cos(), 10. + r * a.sin()];
-    let teeth = (0..=64)
-        .map(|i| {
-            let r = match i % 8 {
-                0 | 1 | 7 => 8.7,
-                2 | 6 => 6.95,
-                _ => 6.65,
-            };
-            point(i as f32 * std::f32::consts::TAU / 64., r)
-        })
-        .collect::<Vec<_>>();
-    let ring = (0..=32)
-        .map(|i| point(i as f32 * std::f32::consts::TAU / 32., 2.85))
-        .collect::<Vec<_>>();
-    let shape = Shape::new()
-        .stroke(teeth, 1.45, t.ink)
-        .stroke(ring, 1.45, t.ink);
-    el().key("open-settings")
-        .role("button")
-        .label(i18n::tr("Settings…"))
-        .help(format!("{}   ⌘,", i18n::tr("Settings")))
-        .focusable(true)
-        .focus_ring(1.5, 1., t.cyan)
-        .cursor(Cursor::Pointer)
-        .size(29., 28.)
-        .min_w(29.)
-        .radius(5.)
-        .center()
-        .hover(t.cyan.alpha(0.13))
-        .press(t.cyan.alpha(0.24))
-        .child(canvas(shape).size(20., 20.))
-        .on_press(State::open_preferences)
+    icon_button(
+        t,
+        "open-settings",
+        "Settings…",
+        Icon::Settings,
+        false,
+        false,
+    )
+    .help_keys([command_key(',')])
+    .on_press(State::open_preferences)
 }
 
 fn option(key: &'static str, name: &str, active: bool, t: Theme) -> El {
@@ -88,6 +66,8 @@ fn language(t: Theme, ui: Preferences) -> El {
     }
     row()
         .center_y()
+        .gap(8.)
+        .child(Icon::Globe.draw(17., t.muted))
         .child(label("Language", ITEM, t.ink).grow(1.))
         .child(group)
 }
@@ -241,6 +221,7 @@ fn accents(t: Theme, ui: Preferences, light: bool) -> El {
         choices = choices.child(
             option(key, &title, active, t)
                 .help(title)
+                .help_delay(HELP_DELAY)
                 .size(27., 27.)
                 .radius(14.)
                 .border(1.5, if active { ink } else { Color::TRANSPARENT })
@@ -289,6 +270,14 @@ fn switch(
         .center_y()
         .gap(10.)
         .child(
+            match key {
+                "pref-events" => Icon::Flag,
+                "pref-restore" => Icon::Clock,
+                _ => Icon::Spark,
+            }
+            .draw(17., if enabled { t.cyan } else { t.quiet }),
+        )
+        .child(
             col()
                 .gap(3.)
                 .grow(1.)
@@ -313,6 +302,7 @@ pub(crate) fn view(s: &SettingsWindow, cx: &mut Cx<SettingsWindow>) -> El {
     let system_dark = cx.system_dark();
     let chrome = cx.chrome_insets();
     let t = theme(ui, system_dark);
+    cx.help_look(icons::help_look(t));
     i18n::render(ui.language, || {
         let mut header = row()
             .key("settings-titlebar")

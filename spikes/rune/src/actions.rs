@@ -36,6 +36,7 @@ pub(super) struct Transport {
     pub metric: Metric,
     pub event_log: bool,
     pub anchor: Option<usize>,
+    pub scrub: workbench::Scrub,
     pub jump: TextEdit,
     last_tick: Option<f64>,
     clock_ms: f64,

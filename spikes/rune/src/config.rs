@@ -263,6 +263,8 @@ impl Field {
 }
 
 mod labsat;
+const SAMPLE_RATE_KSPS: std::ops::RangeInclusive<usize> = 1_023..=24_000;
+
 #[derive(Default)]
 pub(crate) struct PanelState {
     pub history_closed: bool,
@@ -272,7 +274,7 @@ pub(crate) struct PanelState {
 
 pub struct Draft {
     pub options: Settings,
-    pub labsat: bool,
+    recording: Option<labsat::Metadata>,
     manual_format: bool,
     auto_input: Option<(String, String, IqFormat)>,
     pub format: IqFormat,
@@ -309,7 +311,7 @@ impl Draft {
         Self {
             format,
             options: settings,
-            labsat: false,
+            recording: None,
             manual_format: false,
             auto_input: None,
             inputs: Field::ALL.map(|field| TextEdit::new(settings.value(field))),
@@ -317,6 +319,9 @@ impl Draft {
     }
 
     pub fn settings(&self) -> Result<Settings, String> {
+        if let Some(error) = self.input_error() {
+            return Err(error);
+        }
         fn parse<T: std::str::FromStr>(draft: &Draft, field: Field) -> Result<T, String> {
             draft.inputs[field as usize]
                 .text
@@ -334,7 +339,7 @@ impl Draft {
         let step: f64 = parse(self, Field::DopplerStep)?;
         let dll = parse(self, Field::Dll)?;
         let pll = parse(self, Field::Pll)?;
-        if !(1_023..=24_000).contains(&rate) {
+        if !SAMPLE_RATE_KSPS.contains(&rate) {
             return Err("Sample rate must be 1023–24000 kSps.".into());
         }
         if !offset.is_finite() || offset.abs() > rate as f64 * 500.0 {

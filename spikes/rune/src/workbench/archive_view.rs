@@ -1,4 +1,7 @@
-use super::{BODY, CAPTION, MONO, TITLE, Theme, button, divider, dot, label, panel};
+use super::{
+    BODY, CAPTION, Icon, MONO, TITLE, Theme, button, command_key, divider, dot, icon_button, label,
+    panel,
+};
 use super::{literal, source_title};
 use crate::archive::{Outcome, Record};
 use crate::i18n;
@@ -14,8 +17,8 @@ pub(super) fn view(state: &State, t: Theme) -> El {
             .justify_between()
             .child(label("Runs", TITLE, t.ink))
             .child(
-                button(t, "new-analysis", "+ New run", true, false)
-                    .label(i18n::tr("New analysis"))
+                icon_button(t, "new-analysis", "New analysis", Icon::New, false, false)
+                    .help_keys([command_key('N')])
                     .on_press(State::open_draft),
             ),
     );
@@ -90,16 +93,39 @@ pub(super) fn view(state: &State, t: Theme) -> El {
                 row()
                     .gap(5.0)
                     .child(
-                        button(
+                        icon_button(
                             t,
                             "runs-pause",
-                            if state.paused { "Resume" } else { "Pause" },
+                            if state.paused {
+                                "Resume analysis"
+                            } else {
+                                "Pause analysis"
+                            },
+                            if state.paused {
+                                Icon::Play
+                            } else {
+                                Icon::Pause
+                            },
                             false,
                             stopping,
                         )
                         .on_press(State::pause_toggle),
                     )
-                    .child(button(t, "cancel", "Cancel", false, stopping).on_press(State::cancel)),
+                    .child(
+                        icon_button(
+                            t,
+                            "cancel",
+                            if stopping {
+                                "Stopping"
+                            } else {
+                                "Cancel analysis"
+                            },
+                            Icon::Stop,
+                            false,
+                            stopping,
+                        )
+                        .on_press(State::cancel),
+                    ),
             );
         }
     }
@@ -118,53 +144,70 @@ pub(super) fn view(state: &State, t: Theme) -> El {
         if !closed {
             for (index, (source, settings)) in state.queue.iter().enumerate() {
                 let selected = matches!(state.selection,Selection::Queued(i) if i==index);
-                list = list
-                    .child(
-                        card(t, selected)
-                            .key(format!("queue-open-{index}"))
-                            .label(format!("Queued {}, {}", index + 1, source.name()))
-                            .child(
-                                literal(
-                                    format!("{:02}  {}", index + 1, source_title(source)),
-                                    BODY,
-                                    t.ink,
+                list = list.child(
+                    row()
+                        .center_y()
+                        .gap(2.)
+                        .child(
+                            card(t, selected)
+                                .key(format!("queue-open-{index}"))
+                                .label(format!(
+                                    "{} {} · {} · {} ms",
+                                    i18n::tr("Queued"),
+                                    index + 1,
+                                    source_title(source),
+                                    settings.duration_ms
+                                ))
+                                .grow(1.)
+                                .min_w(0.)
+                                .child(
+                                    literal(
+                                        format!("{:02}  {}", index + 1, source_title(source)),
+                                        BODY,
+                                        t.ink,
+                                    )
+                                    .truncate(),
                                 )
-                                .truncate(),
+                                .child(
+                                    label(format!("{} ms", settings.duration_ms), MONO, t.muted)
+                                        .truncate(),
+                                )
+                                .on_press(move |s: &mut State| s.open_queue(index)),
+                        )
+                        .child(
+                            icon_button(
+                                t,
+                                format!("queue-up-{index}"),
+                                "Move queued analysis up",
+                                Icon::Up,
+                                false,
+                                index == 0,
                             )
-                            .on_press(move |s: &mut State| s.open_queue(index)),
-                    )
-                    .child(
-                        row()
-                            .center_y()
-                            .gap(4.0)
-                            .child(
-                                label(format!("{} ms", settings.duration_ms), MONO, t.muted)
-                                    .grow(1.0),
+                            .on_press(move |s: &mut State| s.move_queued(index, true)),
+                        )
+                        .child(
+                            icon_button(
+                                t,
+                                format!("queue-down-{index}"),
+                                "Move queued analysis down",
+                                Icon::Down,
+                                false,
+                                index + 1 == state.queue.len(),
                             )
-                            .child(
-                                button(t, "queue-up", "↑", false, index == 0)
-                                    .px(6.0)
-                                    .py(2.0)
-                                    .key(format!("queue-up-{index}"))
-                                    .label("Move up")
-                                    .on_press(move |s: &mut State| s.move_queued(index, true)),
+                            .on_press(move |s: &mut State| s.move_queued(index, false)),
+                        )
+                        .child(
+                            icon_button(
+                                t,
+                                format!("queue-remove-{index}"),
+                                "Remove queued analysis",
+                                Icon::Close,
+                                false,
+                                false,
                             )
-                            .child(
-                                button(t, "queue-down", "↓", false, index + 1 == state.queue.len())
-                                    .px(6.0)
-                                    .py(2.0)
-                                    .key(format!("queue-down-{index}"))
-                                    .label("Move down")
-                                    .on_press(move |s: &mut State| s.move_queued(index, false)),
-                            )
-                            .child(
-                                button(t, "queue-remove", "Remove", false, false)
-                                    .px(5.0)
-                                    .py(2.0)
-                                    .key(format!("queue-remove-{index}"))
-                                    .on_press(move |s: &mut State| s.remove_queued(index)),
-                            ),
-                    );
+                            .on_press(move |s: &mut State| s.remove_queued(index)),
+                        ),
+                );
             }
         }
     }
@@ -207,14 +250,20 @@ pub(super) fn view(state: &State, t: Theme) -> El {
         .w_full()
         .color(t.ink)
         .padding(6.0)
-        .radius(4.0)
+        .radius(6.)
+        .pl(27.)
         .fill(t.field)
         .border(1.0, t.border)
         .focus_ring(1.0, 1.0, t.cyan)
         .placeholder(i18n::tr("Search name, date or #ID"), t.quiet)
         .on_edit(|s: &mut State| &mut s.archive_query)
         .on_input_change(|s: &mut State, _| s.archive_limit = ARCHIVE_PAGE_SIZE);
-    let mut filters = row().gap(3.0).flex_wrap();
+    let mut filters = row()
+        .gap(1.)
+        .flex_wrap()
+        .padding(2.)
+        .fill(t.field)
+        .radius(7.);
     for (outcome, key, title) in [
         (None, "archive-all", "All"),
         (Some(Outcome::Complete), "archive-complete", "Done"),
@@ -224,8 +273,9 @@ pub(super) fn view(state: &State, t: Theme) -> El {
         let active = outcome == state.archive_filter;
         filters = filters.child(
             button(t, key, title, active, false)
-                .px(5.0)
-                .py(3.0)
+                .px(4.)
+                .h(22.)
+                .grow(1.)
                 .role("radio")
                 .checked(active)
                 .on_press(move |s: &mut State| {
@@ -234,7 +284,12 @@ pub(super) fn view(state: &State, t: Theme) -> El {
                 }),
         );
     }
-    list = list.child(search).child(filters);
+    list = list
+        .child(
+            el().child(search)
+                .child(super::Icon::Search.draw(14., t.quiet).absolute(8., 7.)),
+        )
+        .child(filters);
     let mut last_day = String::new();
     for record in entries.iter().take(state.archive_limit) {
         let date = record.date();
@@ -357,7 +412,8 @@ fn heading(t: Theme, key: &'static str, title: &'static str, count: String, clos
         } else {
             "queue-count"
         }))
-        .child(label(if closed { "+" } else { "−" }, BODY, t.muted))
+        .expanded(!closed)
+        .child(super::icons::disclosure(closed, t))
 }
 fn card(t: Theme, selected: bool) -> El {
     col()
@@ -369,7 +425,7 @@ fn card(t: Theme, selected: bool) -> El {
         .gap(4.0)
         .px(7.0)
         .py(5.0)
-        .radius(4.0)
+        .radius(7.)
         .fill(if selected {
             t.cyan.alpha(0.09)
         } else {
@@ -379,7 +435,7 @@ fn card(t: Theme, selected: bool) -> El {
         .border(
             1.0,
             if selected {
-                t.cyan.alpha(0.45)
+                t.cyan.alpha(0.27)
             } else {
                 Color::TRANSPARENT
             },

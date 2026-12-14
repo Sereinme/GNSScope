@@ -6,6 +6,8 @@ use rune::{Pixels, Tx};
 use std::{f32::consts::TAU, sync::LazyLock, time::Duration};
 
 const ART: &str = include_str!("../../assets/GNSScope.svg");
+const DEPART: f32 = 1.14;
+const ARRIVE: f32 = 1.64;
 const END: f32 = 1.68;
 const SIZE: f32 = 232.;
 const SCALE: f32 = SIZE / 1024.;
@@ -34,13 +36,22 @@ static STAR: LazyLock<rune::Path> = LazyLock::new(|| rune::Path::from_svg(path("
 static RING: LazyLock<rune::Path> = LazyLock::new(|| rune::Path::from_svg(path("orbit")));
 static BAR: LazyLock<rune::Path> = LazyLock::new(|| rune::Path::from_svg(path("fix")));
 
-pub(super) fn logo(t: Theme) -> El {
+fn glyph(t: Theme) -> El {
     let shape = Shape::new()
         .fill_path(&RING, t.cyan)
         .fill_path(&BAR, t.cyan.mix(t.ink, 0.12))
         .fill_path(&STAR, t.ink)
         .view_box(1024., 1024.);
-    el().child(canvas(shape).absolute(-6., -6.).size(40., 40.))
+    canvas(shape)
+}
+
+pub(super) fn logo(t: Theme) -> El {
+    el().child(
+        glyph(t)
+            .key("workbench-glyph")
+            .absolute(-6., -6.)
+            .size(40., 40.),
+    )
 }
 
 fn ease(x: f32, from: f32, to: f32) -> f32 {
@@ -150,10 +161,46 @@ impl Launch {
         true
     }
 
-    pub(super) fn overlay(&self, t: Theme, chrome: rune::ChromeInsets) -> El {
+    // Coordinates relative to the stationary artboard. Read the canvas itself:
+    // the toolbar slot is smaller than its SVG view box, and AppKit moves it.
+    fn flight(&self, cx: &Cx<State>) -> [f32; 3] {
+        let p = ease(self.seconds, DEPART, ARRIVE);
+        let source = [X, Y, SIZE];
+        if p == 0. {
+            return source;
+        }
+        let Some([ax, ay, _, _]) = cx.window_layout("launch-art") else {
+            return source;
+        };
+        let Some([gx, gy, w, h]) = cx.window_layout_in("workbench-titlebar", "workbench-glyph")
+        else {
+            return source;
+        };
+        if w <= 0. || h <= 0. {
+            return source;
+        }
+        // Approach from below, clear of the title text. The bend vanishes at
+        // both endpoints, so the last frame matches even on a fractional scale.
+        let bend = p * (1. - p);
+        let slide = p + 0.78 * bend;
+        let lift = p - 0.12 * bend;
+        let size = w + (SIZE - w) * (1. - p).powi(2);
+        let x = X + SIZE / 2.;
+        let y = Y + SIZE / 2.;
+        [
+            x + (gx - ax + w / 2. - x) * slide - size / 2.,
+            y + (gy - ay + h / 2. - y) * lift - size / 2.,
+            size,
+        ]
+    }
+
+    pub(super) fn overlay(&self, t: Theme, cx: &Cx<State>) -> El {
+        let chrome = cx.chrome_insets();
         let time = self.seconds;
         let reveal = ease(time, 0.51, 0.93);
-        let exit = ease(time, 1.43, END);
+        let [left, top, size] = self.flight(cx);
+        let blend = ease(time, 1.24, 1.56);
+        let exit = ease(time, 1.36, ARRIVE);
         let landed = ease(time, 0.78, 0.98);
         let star_scale = 0.08 + 1.04 * landed - 0.12 * ease(time, 0.98, 1.14);
         let [x, y] = position(self.head());
@@ -185,7 +232,7 @@ impl Launch {
         let halo = 23. + 30. * landed;
         let flash = ease(time, 0.73, 0.92) * (1. - ease(time, 0.92, 1.24));
         let point = el()
-            .absolute(x - halo, y - halo)
+            .absolute(x - X - halo, y - Y - halo)
             .size(2. * halo, 2. * halo)
             .radial_gradient(
                 [0.5, 0.5],
@@ -196,51 +243,73 @@ impl Launch {
                     (1., light.alpha(0.)),
                 ],
             );
-        let mut ring = el().absolute(X, Y).size(SIZE, SIZE).pixels(&self.pixels);
+        let mut ring = el().absolute(0., 0.).size(SIZE, SIZE).pixels(&self.pixels);
         if t.light {
             ring = ring.pixels_tint(color("#068ba6"));
         }
         let star = canvas(Shape::new().fill_path(&STAR, ink).view_box(1024., 1024.))
-            .absolute(x - 717. * SCALE * star_scale, y - 323. * SCALE * star_scale)
+            .absolute(
+                x - X - 717. * SCALE * star_scale,
+                y - Y - 323. * SCALE * star_scale,
+            )
             .size(SIZE * star_scale, SIZE * star_scale);
         let word = row()
             .absolute(0., 235. + (1. - reveal) * 8.)
             .w(420.)
             .center()
-            .opacity(reveal)
+            .opacity(reveal * (1. - ease(time, 1.12, 1.31)))
             .child(
                 literal("GNSScope", TextStyle::new(35., 645.).tracking(-1.15), ink)
                     .key("launch-wordmark"),
             );
-        let art = el()
-            .size(420., 340.)
-            .key("launch-art")
-            .layer_opacity(1. - ease(time, 1.29, 1.53))
-            .child(
-                canvas(dial(time, aqua, flash, x, y))
-                    .absolute(0., 0.)
-                    .size(420., 340.),
-            )
+        // Dissolve the whole orbit and star into the exact vector used in the
+        // toolbar. The background fades independently so the G never blinks.
+        let orbit = el()
+            .absolute(0., 0.)
+            .size(SIZE, SIZE)
+            .origin(0., 0.)
+            .scale(size / SIZE)
+            .opacity(1. - blend)
             .child(ring.key("launch-orbit"))
             .child(point)
             .child(
-                el().absolute(x - 4., y - 4.)
+                el().absolute(x - X - 4., y - Y - 4.)
                     .size(8., 8.)
                     .radius(4.)
                     .fill(ink)
                     .opacity(1. - landed),
             )
-            .child(star.key("launch-star"))
-            .child(word);
+            .child(star.key("launch-star"));
+        let mark = el()
+            .key("launch-mark")
+            .absolute(left, top)
+            .size(size, size)
+            .dissolve()
+            .child(orbit)
+            .child(glyph(t).absolute(0., 0.).size(size, size).opacity(blend));
+        let art = el()
+            .size(420., 340.)
+            .key("launch-art")
+            .child(
+                canvas(dial(time, aqua, flash, x, y))
+                    .absolute(0., 0.)
+                    .size(420., 340.),
+            )
+            .child(word)
+            .child(mark);
+        let backdrop = el()
+            .key("launch-backdrop")
+            .pin(Some(0.), Some(0.), Some(0.), Some(0.))
+            .fill(sky)
+            .radial_gradient([0.5, 0.45], [555., 440.], [(0., tint), (1., sky)])
+            .layer_opacity(1. - exit);
         let mut cover = el()
             .key("launch-screen")
             .pin(Some(0.), Some(0.), Some(0.), Some(0.))
             .center()
-            .fill(sky)
-            .radial_gradient([0.5, 0.45], [555., 440.], [(0., tint), (1., sky)])
             .instant_changes()
             .transition(Transition::none())
-            .layer_opacity(1. - exit)
+            .child(backdrop)
             .child(art);
         // Keep the painted background edge to edge, but leave native window controls alone.
         let header = if chrome.height > 0. {

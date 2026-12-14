@@ -17,8 +17,9 @@ const ACQUISITION_SAMPLE_RATE_HZ: f64 = SAMPLE_RATE_HZ / 5.0;
 const EXPECTED_FILE_BYTES: u64 = 2_670_030_000;
 
 fn decimate_by_5(samples: &[Complex<f64>]) -> Vec<Complex<f64>> {
-    samples
-        .chunks_exact(5)
+    let (blocks, _) = samples.as_chunks::<5>();
+    blocks
+        .iter()
         .map(|chunk| chunk.iter().copied().sum::<Complex<f64>>() / 5.0)
         .collect()
 }

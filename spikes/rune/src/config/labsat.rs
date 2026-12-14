@@ -1,35 +1,110 @@
-use super::{Draft, Field, IqFormat, TextEdit};
+use super::{Draft, Field, IqFormat, SAMPLE_RATE_KSPS, Settings, TextEdit};
 use std::{fs, path::Path};
 
-struct Metadata {
+const GPS_L1_HZ: f64 = 1_575_420_000.0;
+const GPS_L2_HZ: u64 = 1_227_600_000;
+const GPS_L5_HZ: u64 = 1_176_450_000;
+
+#[derive(Clone, Copy)]
+pub(super) struct Input {
     rate: usize,
     offset: f64,
     position: Option<[f64; 3]>,
 }
 
-impl Metadata {
-    fn parse(text: &str) -> Option<Self> {
-        if !text
-            .trim_start_matches('\u{feff}')
-            .trim_start()
-            .starts_with("#LABSAT")
-        {
-            return None;
+#[derive(Clone, Copy)]
+pub(super) enum Metadata {
+    LabSat3w(Input),
+    Ls4(Option<Ls4Input>),
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Ls4Input {
+    sample_rate_hz: u64,
+    center_hz: u64,
+}
+
+impl Ls4Input {
+    fn rate_text(self) -> String {
+        let ksps = self.sample_rate_hz / 1000;
+        let remainder = self.sample_rate_hz % 1000;
+        if remainder == 0 {
+            ksps.to_string()
+        } else {
+            format!("{ksps}.{remainder:03}")
+                .trim_end_matches('0')
+                .into()
         }
-        let value = |key: &str| {
-            text.lines().find_map(|line| {
-                let (name, value) = line.split_once('=')?;
-                name.trim()
-                    .eq_ignore_ascii_case(key)
-                    .then_some(value.trim())
-            })
+    }
+
+    fn l1_offset(self) -> Option<f64> {
+        let offset = GPS_L1_HZ - self.center_hz as f64;
+        (!matches!(self.center_hz, GPS_L2_HZ | GPS_L5_HZ)
+            && offset.abs() <= self.sample_rate_hz as f64 / 2.0)
+            .then_some(offset)
+    }
+
+    fn error(self) -> Option<String> {
+        let band = match self.center_hz {
+            GPS_L2_HZ => Some("GPS L2"),
+            GPS_L5_HZ => Some("GPS L5"),
+            _ => None,
         };
+        let mut errors = Vec::new();
+        if let Some(band) = band {
+            errors.push(format!(
+                "Unsupported LabSat 4 band: {band}. The receiver supports GPS L1 C/A."
+            ));
+        } else if self.l1_offset().is_none() {
+            errors
+                .push("Unsupported LabSat 4 band. The recording does not cover GPS L1 C/A.".into());
+        }
+        let hz = self.sample_rate_hz;
+        if !hz.is_multiple_of(1000)
+            || !usize::try_from(hz / 1000).is_ok_and(|rate| SAMPLE_RATE_KSPS.contains(&rate))
+        {
+            errors.push(format!("Unsupported LabSat 4 sample rate: {hz} Hz. Use a recording sampled at 1023–24000 kSps in whole kSps."));
+        }
+        (!errors.is_empty()).then(|| errors.join("\n"))
+    }
+}
+
+fn value<'a>(mut lines: impl Iterator<Item = &'a str>, key: &str) -> Option<&'a str> {
+    lines.find_map(|line| {
+        let (name, value) = line.split_once('=')?;
+        name.trim()
+            .eq_ignore_ascii_case(key)
+            .then_some(value.trim())
+    })
+}
+
+fn section<'a>(text: &'a str, heading: &str) -> impl Iterator<Item = &'a str> + use<'a> {
+    let mut lines = text.lines();
+    lines.find(|line| line.trim().eq_ignore_ascii_case(heading));
+    lines.take_while(|line| !line.trim_start().starts_with('['))
+}
+
+impl Metadata {
+    fn parse(text: &str, is_dat: bool) -> Option<Self> {
+        let text = text.trim_start_matches('\u{feff}').trim_start();
+        let header = text.lines().next()?.trim_end();
+        if header.starts_with("#LABSAT") {
+            Self::labsat3w(text).map(Self::LabSat3w)
+        } else if is_dat && header.eq_ignore_ascii_case("#LS4 config file") {
+            Some(Self::Ls4(Self::ls4(text)))
+        } else {
+            None
+        }
+    }
+
+    fn labsat3w(text: &str) -> Option<Input> {
+        let value = |key| value(text.lines(), key);
         if value("CHN")? != "1" || value("QUA")? != "3" {
             return None;
         }
         let hz = value("SMP")?.parse::<f64>().ok()?;
-        let offset = 1_575_420_000.0 - value("CFA")?.parse::<f64>().ok()?;
-        if !(1_023_000.0..=24_000_000.0).contains(&hz)
+        let offset = GPS_L1_HZ - value("CFA")?.parse::<f64>().ok()?;
+        if !SAMPLE_RATE_KSPS.contains(&(hz as usize / 1000))
             || hz % 1000.0 != 0.0
             || !offset.is_finite()
             || offset.abs() > hz / 2.0
@@ -47,10 +122,46 @@ impl Metadata {
             (lon.abs() <= 180.0 && lat.abs() <= 90.0 && (-1000.0..=100000.0).contains(&alt))
                 .then_some([lat, lon, alt])
         })();
-        Some(Self {
+        Some(Input {
             rate: hz as usize / 1000,
             offset,
             position,
+        })
+    }
+
+    fn ls4(text: &str) -> Option<Ls4Input> {
+        let config = |key| value(section(text, "[config]"), key);
+        if !config("OP_MODE").is_some_and(|mode| mode.eq_ignore_ascii_case("LS4"))
+            || config("CHN") != Some("1")
+        {
+            return None;
+        }
+        let center = value(section(text, "[channel A]"), "CFA")
+            .and_then(|center| center.parse::<u64>().ok())
+            .filter(|&center| center > 0)?;
+        let sample_rate_hz = config("SMP")?.parse().ok()?;
+        let buffer = |key| value(text.lines(), key);
+        if [
+            ("QUA", "8"),
+            ("QUAN_A", "8"),
+            ("SFT", "16"),
+            ("SMP_OFFSET", "0"),
+            ("BW_DIV_A", "1"),
+        ]
+        .into_iter()
+        .any(|(key, expected)| config(key) != Some(expected))
+            || !buffer("BUF_SIZE_A")
+                .and_then(|size| size.parse::<u64>().ok())
+                .is_some_and(|size| size > 0)
+            || ["BUF_SIZE_B", "BUF_SIZE_C"]
+                .into_iter()
+                .any(|key| buffer(key).is_some_and(|size| size.parse::<u64>() != Ok(0)))
+        {
+            return None;
+        }
+        Some(Ls4Input {
+            sample_rate_hz,
+            center_hz: center,
         })
     }
 
@@ -59,32 +170,49 @@ impl Metadata {
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
-        let mut fallback = None;
-        let mut ambiguous = false;
-        for entry in fs::read_dir(dir).ok()?.flatten() {
-            let ini = entry.path();
-            if !ini
+        let stem = path.file_stem()?;
+        let sidecars: Vec<_> = fs::read_dir(dir)
+            .ok()?
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|ini| {
+                ini.extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("ini"))
+            })
+            .collect();
+        let mut matches = sidecars.iter().filter(|ini| {
+            ini.file_stem()
+                .is_some_and(|name| name.eq_ignore_ascii_case(stem))
+        });
+        if let Some(ini) = matches.next() {
+            if matches.next().is_some() {
+                return None;
+            }
+            let is_dat = path
                 .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("ini"))
-                || !entry
-                    .metadata()
-                    .is_ok_and(|m| m.is_file() && m.len() <= 1048576)
-            {
-                continue;
-            }
-            let Some(metadata) = fs::read_to_string(&ini).ok().and_then(|s| Self::parse(&s)) else {
-                continue;
-            };
-            if ini
-                .file_stem()
-                .zip(path.file_stem())
-                .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
-            {
-                return Some(metadata);
-            }
-            ambiguous |= fallback.replace(metadata).is_some();
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("dat"));
+            return Self::parse(&Self::read_ini(ini)?, is_dat);
         }
-        if ambiguous { None } else { fallback }
+
+        // An LS4 header makes the directory ambiguous even if its layout is unsupported.
+        let mut legacy = None;
+        for ini in sidecars {
+            match Self::read_ini(&ini).and_then(|text| Self::parse(&text, true)) {
+                Some(Self::Ls4(_)) => return None,
+                Some(Self::LabSat3w(_)) if legacy.is_some() => return None,
+                Some(metadata @ Self::LabSat3w(_)) => legacy = Some(metadata),
+                None => {}
+            }
+        }
+        legacy
+    }
+
+    fn read_ini(path: &Path) -> Option<String> {
+        let info = path.metadata().ok()?;
+        if !info.is_file() || info.len() > 1024 * 1024 {
+            return None;
+        }
+        fs::read_to_string(path).ok()
     }
 }
 
@@ -104,23 +232,64 @@ impl Draft {
         }
     }
 
-    pub fn select_file(&mut self, path: &std::path::Path) {
+    pub fn select_file(&mut self, path: &Path) {
         self.apply_metadata(Metadata::adjacent(path));
     }
 
+    pub(crate) fn use_preset(&mut self, mut preset: Self) {
+        preset.recording = self.recording;
+        *self = preset;
+    }
+
+    pub(crate) fn recording_label(&self) -> &'static str {
+        match self.recording {
+            Some(Metadata::LabSat3w(_)) => "LabSat INI",
+            Some(Metadata::Ls4(_)) => "LabSat 4 INI",
+            None => "GPS L1 C/A",
+        }
+    }
+
+    pub(super) fn input_error(&self) -> Option<String> {
+        match self.recording {
+            Some(Metadata::Ls4(Some(input))) => input.error(),
+            Some(Metadata::Ls4(None)) => Some(
+                "Unsupported LabSat 4 input layout. Expected one channel of signed Int8 I/Q."
+                    .into(),
+            ),
+            _ => None,
+        }
+    }
+
     fn apply_metadata(&mut self, metadata: Option<Metadata>) {
-        self.options.initial_position_lla_deg_m = metadata.as_ref().and_then(|m| m.position);
-        self.labsat = metadata.is_some();
+        self.recording = metadata;
+        self.options.initial_position_lla_deg_m = match metadata {
+            Some(Metadata::LabSat3w(input)) => input.position,
+            _ => None,
+        };
         // A copied snapshot has explicit input settings. Only replace previously automatic values.
         let Some((rate, offset, format)) = &mut self.auto_input else {
             return;
         };
-        let (new_rate, new_offset, new_format) = metadata
-            .map_or((4000, 0.0, IqFormat::Int16), |m| {
-                (m.rate, m.offset, IqFormat::Int8)
-            });
+        let (new_rate, new_offset, new_format) = match metadata {
+            Some(Metadata::LabSat3w(input)) => {
+                (input.rate.to_string(), input.offset, IqFormat::Int8)
+            }
+            Some(Metadata::Ls4(Some(input))) => (
+                input.rate_text(),
+                input.l1_offset().unwrap_or(0.0),
+                IqFormat::Int8,
+            ),
+            _ => {
+                let defaults = Settings::default();
+                (
+                    defaults.value(Field::Rate),
+                    defaults.intermediate_frequency_hz,
+                    IqFormat::Int16,
+                )
+            }
+        };
         for (field, previous, next) in [
-            (Field::Rate, rate, new_rate.to_string()),
+            (Field::Rate, rate, new_rate),
             (Field::If, offset, new_offset.to_string()),
         ] {
             let editor = &mut self.inputs[field as usize];
@@ -139,13 +308,320 @@ impl Draft {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{State, Status, i18n, preferences::Language};
+    use rune::{Env, Runtime};
+    use std::{
+        io::ErrorKind,
+        path::PathBuf,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+
+    const LS4: &str = "#LS4 config file
+[config]
+OP_MODE=LS4
+CHN=1
+QUA=8
+QUAN_A=8
+SFT=16
+SMP=10230000
+SMP_OFFSET=0
+BW_DIV_A=1
+[channel A]
+CFA=1575420000
+BUF_SIZE_A=64
+[channel B]
+BUF_SIZE_B=0
+[channel C]
+BUF_SIZE_C=0
+";
+    const LABSAT3W: &str =
+        "#LABSAT3W\nCHN=1\nQUA=3\nSMP=10230000\nCFA=1575520000\n[PVT]\n116\n40\n95";
+
+    fn ls4_l5() -> String {
+        LS4.replace("1575420000", "1176450000")
+            .replace("10230000", "30690000")
+    }
+
+    struct FixtureDir(PathBuf);
+
+    impl FixtureDir {
+        fn new() -> Self {
+            static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+            let parent = std::env::temp_dir();
+            let pid = std::process::id();
+            loop {
+                let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+                let path = parent.join(format!("gnsscope-labsat-{pid}-{id}"));
+                match fs::create_dir(&path) {
+                    Ok(()) => return Self(path),
+                    Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+                    Err(error) => panic!(
+                        "Could not create LabSat test directory {}: {error}",
+                        path.display()
+                    ),
+                }
+            }
+        }
+
+        fn write(&self, name: &str, bytes: impl AsRef<[u8]>) -> PathBuf {
+            let path = self.0.join(name);
+            fs::write(&path, bytes).unwrap();
+            path
+        }
+    }
+
+    impl Drop for FixtureDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn same_stem_sidecars_follow_file_selection() {
+        let files = FixtureDir::new();
+        let l1 = files.write("channel-one.DAT", [127, 128, 255, 1]);
+        let legacy = files.write("legacy.ls3w", [0; 4]);
+        let l5 = files.write("channel-five.dat", [0; 4]);
+        let plain = files.write("unpaired.dat", [0; 4]);
+        let unrelated = files.write("unrelated.iq", [0; 4]);
+        files.write(
+            "channel-one.INI",
+            format!("\u{feff}{}", LS4.replace('\n', "\r\n")),
+        );
+
+        let mut draft = Draft::default();
+        draft.select_file(&plain);
+        assert_eq!(draft.settings().unwrap().sample_rate_hz, 4_000_000);
+        assert_eq!(draft.format, IqFormat::Int16);
+
+        files.write("legacy.ini", LABSAT3W);
+        files.write("channel-five.ini", ls4_l5());
+        files.write("unrelated.ini", LS4.replace("1575420000", "1227600000"));
+
+        draft.select_file(&legacy);
+        let settings = draft.settings().unwrap();
+        assert_eq!(settings.intermediate_frequency_hz, -100_000.0);
+        assert_eq!(settings.initial_position_lla_deg_m, Some([40., 116., 95.]));
+
+        draft.select_file(&l1);
+        let settings = draft.settings().unwrap();
+        assert_eq!(settings.sample_rate_hz, 10_230_000);
+        assert_eq!(settings.intermediate_frequency_hz, 0.0);
+        assert_eq!(settings.initial_position_lla_deg_m, None);
+        assert_eq!(draft.format, IqFormat::Int8);
+        assert_eq!(draft.recording_label(), "LabSat 4 INI");
+
+        draft.select_file(&l5);
+        assert!(draft.settings().unwrap_err().contains("GPS L5"));
+        assert_eq!(draft.inputs[Field::Rate as usize].text, "30690");
+        assert_eq!(draft.inputs[Field::If as usize].text, "0");
+        assert_eq!(draft.format, IqFormat::Int8);
+        for path in [plain, unrelated] {
+            draft.select_file(&path);
+            let settings = draft.settings().unwrap();
+            assert_eq!(settings.sample_rate_hz, 4_000_000);
+            assert_eq!(settings.intermediate_frequency_hz, 0.0);
+            assert_eq!(settings.initial_position_lla_deg_m, None);
+            assert_eq!(draft.format, IqFormat::Int16);
+            assert_eq!(draft.recording_label(), "GPS L1 C/A");
+        }
+    }
+
+    #[test]
+    fn matching_unrecognized_ini_does_not_borrow_a_legacy_sidecar() {
+        let files = FixtureDir::new();
+        let path = files.write("plain.dat", [0; 4]);
+        files.write("plain.ini", "[config]\nSMP=10230000");
+        files.write("legacy.ini", LABSAT3W);
+        let mut draft = Draft::default();
+        draft.select_file(&path);
+        assert_eq!(draft.settings().unwrap().sample_rate_hz, 4_000_000);
+        assert_eq!(draft.format, IqFormat::Int16);
+    }
+
+    #[test]
+    fn only_an_unambiguous_legacy_sidecar_can_match_by_directory() {
+        let files = FixtureDir::new();
+        let path = files.write("capture.dat", [0; 4]);
+        files.write("notes.ini", "[config]\nSMP=8000000");
+        files.write("invalid-legacy.ini", LABSAT3W.replace("CHN=1", "CHN=2"));
+        files.write("legacy.ini", LABSAT3W);
+        let mut draft = Draft::default();
+        draft.select_file(&path);
+        let settings = draft.settings().unwrap();
+        assert_eq!(settings.sample_rate_hz, 10_230_000);
+        assert_eq!(settings.intermediate_frequency_hz, -100_000.0);
+        assert_eq!(settings.initial_position_lla_deg_m, Some([40., 116., 95.]));
+        assert_eq!(draft.format, IqFormat::Int8);
+
+        for metadata in [LS4, "#LS4 config file\n[config]\nCHN=2", LABSAT3W] {
+            files.write("another.ini", metadata);
+            draft.select_file(&path);
+            let settings = draft.settings().unwrap();
+            assert_eq!(settings.sample_rate_hz, 4_000_000);
+            assert_eq!(settings.intermediate_frequency_hz, 0.0);
+            assert_eq!(settings.initial_position_lla_deg_m, None);
+            assert_eq!(draft.format, IqFormat::Int16);
+        }
+    }
+
+    #[test]
+    fn ls4_validation_reports_bands_and_sample_rates_in_both_languages() {
+        for (field, value, english, chinese) in [
+            ("1575420000", "1227600000", "band: GPS L2", "GPS L2 频段"),
+            ("1575420000", "1176450000", "band: GPS L5", "GPS L5 频段"),
+            (
+                "10230000",
+                "30690000",
+                "sample rate: 30690000 Hz",
+                "30690000 Hz 采样率",
+            ),
+            (
+                "10230000",
+                "1022000",
+                "sample rate: 1022000 Hz",
+                "1022000 Hz 采样率",
+            ),
+            (
+                "10230000",
+                "10230001",
+                "sample rate: 10230001 Hz",
+                "10230001 Hz 采样率",
+            ),
+        ] {
+            let mut draft = Draft::default();
+            draft.apply_metadata(Metadata::parse(&LS4.replace(field, value), true));
+            let error = draft.settings().unwrap_err();
+            assert!(error.contains(english), "{error}");
+            let translated = i18n::translated(Language::Chinese, &error);
+            assert!(translated.contains(chinese), "{translated}");
+        }
+    }
+
+    #[test]
+    fn unsupported_ls4_is_visible_in_both_panels_and_cannot_be_queued() {
+        let files = FixtureDir::new();
+        let l2 = files.write("lower-band.dat", [0; 4]);
+        files.write("lower-band.ini", LS4.replace("1575420000", "1227600000"));
+        let l5 = files.write("upper-band.dat", [0; 4]);
+        files.write("upper-band.ini", ls4_l5());
+        for (path, rate, band_expected, rate_expected) in [
+            (&l2, "10230", ["band: GPS L2", "GPS L2 频段"], None),
+            (
+                &l5,
+                "30690",
+                ["band: GPS L5", "GPS L5 频段"],
+                Some(["sample rate: 30690000 Hz", "30690000 Hz 采样率"]),
+            ),
+        ] {
+            for (index, language) in [Language::English, Language::Chinese]
+                .into_iter()
+                .enumerate()
+            {
+                let mut state = State {
+                    status: Status::Running,
+                    draft_path: Some(path.clone()),
+                    ..State::default()
+                };
+                state.ui.language = language;
+                state.draft.select_file(path);
+                assert_eq!(state.draft.inputs[Field::Rate as usize].text, rate);
+                assert_eq!(state.draft.inputs[Field::If as usize].text, "0");
+                assert_eq!(state.draft.format, IqFormat::Int8);
+                state.start_file();
+                assert!(state.queue.is_empty());
+                assert!(state.draft_error.is_some());
+
+                let mut rt =
+                    Runtime::new(state, crate::workbench::view, (1568., 900.), Env::default());
+                rt.frame(0.2);
+                let elements = rt.elements();
+                for key in ["draft-error", "recording-check-error"] {
+                    assert!(
+                        elements.iter().any(|element| {
+                            element.key.as_deref() == Some(key)
+                                && element.text.as_ref().is_some_and(|text| {
+                                    text.contains(band_expected[index])
+                                        && rate_expected
+                                            .is_none_or(|expected| text.contains(expected[index]))
+                                })
+                        }),
+                        "{key}: {}",
+                        band_expected[index]
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ls4_validates_channel_layout() {
+        for (field, invalid) in [
+            ("OP_MODE=LS4", "OP_MODE=OTHER"),
+            ("CHN=1", "CHN=2"),
+            ("QUA=8", "QUA=3"),
+            ("QUAN_A=8", "QUAN_A=16"),
+            ("SFT=16", "SFT=8"),
+            ("SMP_OFFSET=0", "SMP_OFFSET=1000"),
+            ("BW_DIV_A=1", "BW_DIV_A=2"),
+            ("BUF_SIZE_A=64", "BUF_SIZE_A=0"),
+            ("BUF_SIZE_B=0", "BUF_SIZE_B=64"),
+            ("BUF_SIZE_C=0", "BUF_SIZE_C=64"),
+            ("[channel A]", "[channel B]"),
+        ] {
+            let mut draft = Draft::default();
+            draft.apply_metadata(Metadata::parse(&LS4.replace(field, invalid), true));
+            assert!(
+                draft.settings().unwrap_err().contains("input layout"),
+                "{invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn manual_settings_and_presets_take_precedence_over_metadata_defaults() {
+        let mut draft = Draft::default();
+        draft.mark_manual(Field::Rate);
+        draft.mark_manual(Field::If);
+        draft.inputs[Field::If as usize] = TextEdit::new("125000");
+        draft.set_format(IqFormat::Int16);
+        draft.apply_metadata(Metadata::parse(LS4, true));
+        let settings = draft.settings().unwrap();
+        assert_eq!(settings.sample_rate_hz, 4_000_000);
+        assert_eq!(settings.intermediate_frequency_hz, 125_000.0);
+        assert_eq!(draft.format, IqFormat::Int16);
+        let l5 = ls4_l5();
+        draft.apply_metadata(Metadata::parse(&l5, true));
+        assert_eq!(draft.inputs[Field::Rate as usize].text, "4000");
+        assert_eq!(draft.inputs[Field::If as usize].text, "125000");
+        assert_eq!(draft.format, IqFormat::Int16);
+        assert!(draft.settings().unwrap_err().contains("30690000 Hz"));
+
+        let preset = Settings {
+            sample_rate_hz: 8_000_000,
+            intermediate_frequency_hz: -250_000.0,
+            ..Settings::default()
+        };
+        draft.apply_metadata(Metadata::parse(LS4, true));
+        draft.use_preset(Draft::new(preset, IqFormat::Int16));
+        assert_eq!(draft.settings().unwrap(), preset);
+        let l2 = LS4.replace("1575420000", "1227600000");
+        draft.apply_metadata(Metadata::parse(&l2, true));
+        draft.use_preset(Draft::new(preset, IqFormat::Int16));
+        assert_eq!(draft.inputs[Field::Rate as usize].text, "8000");
+        assert_eq!(draft.inputs[Field::If as usize].text, "-250000");
+        assert_eq!(draft.format, IqFormat::Int16);
+        assert!(draft.settings().unwrap_err().contains("GPS L2"));
+        draft.apply_metadata(None);
+        assert_eq!(draft.settings().unwrap(), preset);
+        assert_eq!(draft.format, IqFormat::Int16);
+    }
+
     #[test]
     fn metadata_respects_manual_rate_and_clears_stale_position() {
         let mut draft = Draft::default();
         draft.inputs[Field::Rate as usize] = TextEdit::new("8000");
-        draft.apply_metadata(Metadata::parse(
-            "#LABSAT3W\nCHN=1\nQUA=3\nSMP=10230000\nCFA=1575520000\n[PVT]\n116\n40\n95",
-        ));
+        draft.apply_metadata(Metadata::parse(LABSAT3W, false));
         let s = draft.settings().unwrap();
         assert_eq!(s.sample_rate_hz, 8000000);
         assert_eq!(s.intermediate_frequency_hz, -100000.0);

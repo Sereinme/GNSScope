@@ -1,7 +1,7 @@
 //! Chinese display terms for run management and receiver configuration.
 pub(super) fn lookup(s: &str) -> Option<&'static str> {
     Some(match s {
-        "+ New run" => "+ 新建运行",
+        "New run" => "新建运行",
         "Stopping" => "正在停止",
         "Running" => "运行中",
         "ACTIVE" => "运行中",
@@ -10,10 +10,16 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "Resume" => "继续",
         "Pause" => "暂停",
         "Cancel" => "取消",
+        "Resume analysis" => "继续分析",
+        "Pause analysis" => "暂停分析",
+        "Cancel analysis" => "取消分析",
         "QUEUE" => "等待队列",
         "Move up" => "上移",
         "Move down" => "下移",
         "Remove" => "移除",
+        "Move queued analysis up" => "上移排队任务",
+        "Move queued analysis down" => "下移排队任务",
+        "Remove queued analysis" => "移除排队任务",
         "HISTORY" => "历史记录",
         "Search runs" => "搜索运行记录",
         "Search name, date or #ID" => "搜索名称、日期或编号",
@@ -31,6 +37,7 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "Processing" => "处理中",
         "Queued" | "QUEUED" => "排队中",
         "Preview" | "PREVIEW" => "预览",
+        "Replay" => "回放",
         "Cancelled" => "已取消",
         "Failed" => "失败",
         "Complete" => "已完成",
@@ -146,6 +153,13 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "DLL bandwidth" => "DLL 带宽",
         "PLL bandwidth" => "PLL 带宽",
         "Sample rate must be 1023–24000 kSps." => "采样率应为 1023–24000 kSps。",
+        "LabSat 4 INI" => "LabSat 4 配对 INI",
+        "Unsupported LabSat 4 input layout. Expected one channel of signed Int8 I/Q." => {
+            "不支持此 LabSat 4 输入布局。需要单路交错的有符号 Int8 I/Q。"
+        }
+        "Unsupported LabSat 4 band. The recording does not cover GPS L1 C/A." => {
+            "不支持此 LabSat 4 频段。该录制文件未覆盖 GPS L1 C/A。"
+        }
         "Intermediate frequency is outside Nyquist." => "中频超出奈奎斯特范围。",
         "Analysis window must be 1–180000 ms." => "分析时长应为 1–180000 ms。",
         "GPS PRN must be 0–32 (0 searches all satellites)." => {
@@ -176,6 +190,33 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
 }
 
 pub(super) fn dynamic(s: &str) -> Option<String> {
+    if s.starts_with("Unsupported LabSat 4 band")
+        && let Some((band, rate)) = s.split_once('\n')
+    {
+        return Some(format!(
+            "{}\n{}",
+            super::chinese(band)?,
+            super::chinese(rate)?
+        ));
+    }
+    if let Some(band) = s
+        .strip_prefix("Unsupported LabSat 4 band: ")
+        .and_then(|s| s.strip_suffix(". The receiver supports GPS L1 C/A."))
+    {
+        return Some(format!(
+            "不支持 LabSat 4 的 {band} 频段。接收机支持 GPS L1 C/A。"
+        ));
+    }
+    if let Some(hz) = s
+        .strip_prefix("Unsupported LabSat 4 sample rate: ")
+        .and_then(|s| {
+            s.strip_suffix(" Hz. Use a recording sampled at 1023–24000 kSps in whole kSps.")
+        })
+    {
+        return Some(format!(
+            "不支持 LabSat 4 的 {hz} Hz 采样率。录制采样率须为 1023–24000 kSps 范围内的整数 kSps。"
+        ));
+    }
     if let Some(rest) = s.strip_prefix("Read only · ") {
         return Some(format!("只读 · {}", lookup(rest).unwrap_or(rest)));
     }

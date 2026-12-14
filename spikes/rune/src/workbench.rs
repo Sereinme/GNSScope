@@ -6,6 +6,8 @@ pub(crate) mod comparison;
 mod config_view;
 pub(crate) mod diagnostics;
 mod draft;
+mod icons;
+use icons::{HELP_DELAY, Icon, command_key, icon_button};
 mod launch;
 pub(crate) mod observations;
 pub(crate) mod preferences_view;
@@ -20,6 +22,7 @@ use rune::{
     Color, Cursor, Cx, El, Phase, ScrollSpec, Shape, Transition, canvas, canvas_with, col, el, row,
     text,
 };
+pub(crate) use timeline::Scrub;
 
 const MONO: TextStyle = TextStyle::new(11.5, 540.0).mono().tracking(0.13);
 const CAPTION: TextStyle = TextStyle::new(10.0, 650.0).mono().tracking(1.25);
@@ -105,7 +108,7 @@ fn panel(t: Theme) -> El {
     col()
         .padding(10.0)
         .gap(6.0)
-        .radius(5.0)
+        .radius(8.0)
         .border(1.0, t.border)
         .fill(t.panel)
 }
@@ -117,15 +120,52 @@ fn dot(ink: Color) -> El {
 }
 
 fn button(t: Theme, key: &'static str, title: &'static str, accent: bool, disabled: bool) -> El {
-    let fill = if accent && !disabled { t.cyan } else { t.panel };
+    // Reserve the solid accent for commands that advance the workflow.
+    let choice = matches!(
+        key,
+        "format-int8"
+            | "format-int16"
+            | "archive-all"
+            | "archive-complete"
+            | "archive-cancelled"
+            | "archive-failed"
+    );
+    let tool = matches!(
+        key,
+        "metric" | "play-rate" | "reference-iq" | "synthetic-iq" | "demo-observations"
+    );
+    let primary = accent && !choice && !disabled;
+    let selected = choice && accent && !disabled;
+    let fill = if primary {
+        t.cyan
+    } else if selected {
+        t.cyan.alpha(0.13)
+    } else if tool || choice {
+        Color::TRANSPARENT
+    } else {
+        t.field
+    };
     let fg = if disabled {
-        t.quiet
-    } else if accent {
-        t.base
+        t.quiet.mix(t.panel, 0.28)
+    } else if primary {
+        if t.light { t.panel } else { t.base }
+    } else if selected {
+        t.cyan
+    } else if tool || choice {
+        t.muted
     } else {
         t.ink
     };
-    el().key(key)
+    let icon = match key {
+        "settings-reset" => Some(Icon::Reset),
+        "choose-data" => Some(Icon::Folder),
+        "settings-done" => Some(Icon::Check),
+        "start-analysis" | "launch-file" => Some(Icon::Play),
+        "pin-baseline" => Some(Icon::Pin),
+        _ => None,
+    };
+    let mut control = row()
+        .key(key)
         .role("button")
         .label(i18n::tr(title))
         .disabled(disabled)
@@ -135,37 +175,49 @@ fn button(t: Theme, key: &'static str, title: &'static str, accent: bool, disabl
         } else {
             Cursor::Pointer
         })
-        .px(8.0)
-        .py(5.0)
-        .radius(4.0)
+        .center()
+        .gap(5.)
+        .px(if tool || choice { 6. } else { 9. })
+        .h(26.)
+        .radius(6.)
         .fill(fill)
-        .border(
-            1.0,
-            if accent && !disabled {
-                t.cyan
-            } else {
-                t.border
-            },
-        )
         .hover(if disabled {
             fill
+        } else if primary {
+            t.cyan.mix(t.ink, 0.10)
         } else {
-            fill.mix(t.ink, 0.12)
+            t.cyan.alpha(0.11)
         })
-        .press(fill.mix(t.base, 0.18))
-        .focus_ring(1.5, 2.0, t.cyan)
-        .child(label(title, TextStyle::new(11.5, 610.0), fg))
+        .press(if disabled {
+            fill
+        } else if primary {
+            t.cyan.mix(t.base, 0.14)
+        } else {
+            t.cyan.alpha(0.19)
+        })
+        .focus_ring(1.5, 1., t.cyan);
+    if !primary && !choice && !tool {
+        control = control.border(1., t.border);
+    }
+    if let Some(glyph) = icon {
+        control = control.child(glyph.draw(14., fg));
+    }
+    let font = TextStyle::new(11.5, if primary || selected { 640. } else { 550. });
+    control.child(label(title, font, fg))
 }
 
 pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     i18n::render(state.ui.language, || {
         let t = theme(state.ui, cx.system_dark());
-        let root = shell::view(state, t, cx.chrome_insets());
-        match &state.launch {
-            Some(_) if cx.system_reduced_motion() || cx.is_reduced_motion() => {
-                root.on_mount(|s: &mut State, _| s.launch = None)
-            }
-            Some(launch) => root.child(launch.overlay(t, cx.chrome_insets())),
+        cx.help_look(icons::help_look(t));
+        let launch = state
+            .launch
+            .as_ref()
+            .filter(|_| !cx.system_reduced_motion() && !cx.is_reduced_motion());
+        let root = shell::view(state, t, cx.chrome_insets(), launch.is_some());
+        match launch {
+            Some(launch) => root.child(launch.overlay(t, cx)),
+            None if state.launch.is_some() => root.on_mount(|s: &mut State, _| s.launch = None),
             None => root,
         }
     })
@@ -179,68 +231,6 @@ fn scroll_pane(key: &'static str, content: El) -> El {
         .grow(1.0)
         .scroll(ScrollSpec::default())
         .child(content)
-}
-
-fn sidebar_button(
-    t: Theme,
-    key: &'static str,
-    title: &'static str,
-    target: &'static str,
-    dock: Dock,
-    open: bool,
-) -> El {
-    let x = if dock == Dock::Runs { 5.5 } else { 10.5 };
-    let outline = vec![
-        [1.5, 3.0],
-        [14.5, 3.0],
-        [14.5, 13.0],
-        [1.5, 13.0],
-        [1.5, 3.0],
-    ];
-    let ink = if open { t.cyan } else { t.muted };
-    let fill = if open {
-        t.cyan.alpha(0.09)
-    } else {
-        Color::TRANSPARENT
-    };
-    let edge = if dock == Dock::Runs { 1.5 } else { x };
-    let span = if dock == Dock::Runs { x } else { 14.5 };
-    let mut icon =
-        Shape::new()
-            .stroke(outline, 1.2, ink)
-            .stroke(vec![[x, 3.0], [x, 13.0]], 1.1, ink);
-    if open {
-        icon = icon.fill(
-            vec![[edge, 3.0], [span, 3.0], [span, 13.0], [edge, 13.0]],
-            ink.alpha(0.48),
-        );
-    }
-    let action = if open { "Hide" } else { "Show" };
-    let icon = canvas(icon).size(16.0, 16.0);
-    let caption = label(title, TextStyle::new(12.0, 600.0), ink);
-    let control = row()
-        .key(key)
-        .role("button")
-        .label(format!("{action} {title} sidebar"))
-        .expanded(open)
-        .controls(target)
-        .focusable(true)
-        .focus_ring(1.5, 2.0, t.amber)
-        .cursor(Cursor::Pointer)
-        .center_y()
-        .gap(7.0)
-        .px(9.0)
-        .py(6.0)
-        .radius(4.0)
-        .fill(fill)
-        .border(1.0, if open { t.cyan.alpha(0.24) } else { t.border })
-        .hover(t.cyan.alpha(0.16))
-        .on_press(move |state: &mut State| state.toggle_sidebar(dock));
-    if dock == Dock::Runs {
-        control.child(icon).child(caption)
-    } else {
-        control.child(caption).child(icon)
-    }
 }
 
 fn spectrum_panel(state: &State, t: Theme, compact: bool) -> El {
