@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="title">
+  <title id="title">GNSScope</title>
+  <defs>
+    <linearGradient id="rim" x1="0" y1="0" x2="0.26" y2="1">
+      <stop stop-color="#68a5bf"/><stop offset="0.23" stop-color="#243f60"/><stop offset="0.61" stop-color="#112441"/><stop offset="1" stop-color="#071126"/>
+    </linearGradient>
+    <linearGradient id="night" x1="0.16" y1="0" x2="0.79" y2="1">
+      <stop stop-color="#173b56"/><stop offset="0.53" stop-color="#0c2039"/><stop offset="1" stop-color="#080f28"/>
+    </linearGradient>
+    <radialGradient id="boreal" cx="0.76" cy="0.22" r="0.64">
+      <stop stop-color="#0fe9e2" stop-opacity="0.20"/><stop offset="1" stop-color="#0fe9e2" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="south" cx="0.36" cy="0.84" r="0.62">
+      <stop stop-color="#264fff" stop-opacity="0.31"/><stop offset="1" stop-color="#2555ee" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="arc" x1="0.2" y1="0.015" x2="0.61" y2="1">
+      <stop stop-color="#bffff3"/><stop offset="0.3" stop-color="#55f1df"/><stop offset="0.6" stop-color="#24ccf4"/><stop offset="1" stop-color="#4982ff"/>
+    </linearGradient>
+    <linearGradient id="return" x1="0.8" y1="0" x2="0.33" y2="1">
+      <stop stop-color="#a3fff8"/><stop offset="0.32" stop-color="#49e8fb"/><stop offset="1" stop-color="#5883ff"/>
+    </linearGradient>
+    <linearGradient id="pole" x1="0.36" y1="0" x2="0.6" y2="1">
+      <stop stop-color="#ffffff"/><stop offset="0.54" stop-color="#f2ffff"/><stop offset="1" stop-color="#88f8ff"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#rim)" d="M 388 98 L 636 98 C 744 98 799 104 854 159 C 915 220 926 272 926 388 L 926 636 C 926 751 915 804 854 865 C 799 920 744 926 636 926 L 388 926 C 280 926 225 920 170 865 C 109 804 98 751 98 636 L 98 388 C 98 272 109 220 170 159 C 225 104 280 98 388 98 Z"/>
+  <path fill="url(#night)" d="M 390 104 L 634 104 C 741 104 795 110 849 164 C 909 224 920 275 920 390 L 920 634 C 920 748 909 800 849 860 C 795 914 741 920 634 920 L 390 920 C 283 920 229 914 175 860 C 115 800 104 748 104 634 L 104 390 C 104 275 115 224 175 164 C 229 110 283 104 390 104 Z"/>
+  <path fill="url(#boreal)" d="M 390 104 L 634 104 C 741 104 795 110 849 164 C 909 224 920 275 920 390 L 920 634 C 920 748 909 800 849 860 C 795 914 741 920 634 920 L 390 920 C 283 920 229 914 175 860 C 115 800 104 748 104 634 L 104 390 C 104 275 115 224 175 164 C 229 110 283 104 390 104 Z"/>
+  <path fill="url(#south)" d="M 390 104 L 634 104 C 741 104 795 110 849 164 C 909 224 920 275 920 390 L 920 634 C 920 748 909 800 849 860 C 795 914 741 920 634 920 L 390 920 C 283 920 229 914 175 860 C 115 800 104 748 104 634 L 104 390 C 104 275 115 224 175 164 C 229 110 283 104 390 104 Z"/>
+  <!-- The three paths below are also the native workbench mark. Coordinates in points on a 1024 square. -->
+  <path id="orbit" fill="url(#arc)" d="M 592 240 C 564 230 535 226 504 226 C 342 226 211 357 211 519 C 211 681 342 812 504 812 C 629 812 737 734 779 624 C 728 679 662 701 584 692 C 559 704 533 710 504 710 C 398 710 313 625 313 519 C 313 413 398 328 504 328 C 511 328 520 328 529 329 C 537 330 542 328 547 321 L 596 254 C 600 248 599 242 592 240 Z"/>
+  <path id="fix" fill="url(#return)" d="M 548 474 L 777 474 C 791 474 798 481 798 495 L 798 516 C 798 680 669 812 504 812 C 417 812 342 777 289 719 C 382 785 513 763 584 692 C 636 668 675 623 688 570 L 483 570 C 473 570 469 563 475 555 L 527 485 C 533 477 538 474 548 474 Z"/>
+  <path id="north" fill="url(#pole)" d="M 729 211 C 734 200 744 201 745 213 L 751 282 C 753 296 760 304 774 309 L 827 328 C 838 332 836 341 825 343 L 761 350 C 746 352 738 358 732 372 L 704 432 C 699 443 690 442 689 430 L 683 365 C 681 350 675 342 661 337 L 607 318 C 596 314 598 305 609 303 L 673 296 C 688 294 696 288 702 274 Z"/>
+</svg>

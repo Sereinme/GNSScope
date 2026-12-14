@@ -8,11 +8,13 @@ GNSScope can be assembled as a native macOS application bundle without installin
 
 The release bundle is written to `target/release/bundle/osx/GNSScope.app`. Use `--debug` for a debug bundle or `--skip-build` when the matching binary is already current.
 
-The bundle identifier is `io.gnsscope.desktop`. The script reads the application version from `crates/gnss-gui/Cargo.toml`, installs the matching binary into `Contents/MacOS`, renders the tracked `Info.plist` template, validates the result with `plutil`, and applies a local ad-hoc signature so LaunchServices recognizes the assembled bundle.
+The default bundle embeds `target/release/gnsscope` as `Contents/MacOS/GNSScope`. Its version comes from `spikes/rune/Cargo.toml`. The application uses `org.gnsscope.workbench`, the Rune icon and a local ad-hoc signature. `./scripts/package-macos-release.sh` builds and verifies a DMG under `target/release/dist/`. To build the local preview at `artifacts/GNSScope Workbench.app`, run `./scripts/package-rune-macos.sh` and then `python3 -B scripts/check-rune-workbench.py`.
 
 The ad-hoc signature has no distribution identity. Distribution outside the development machine still requires the normal Apple Developer ID signing, hardened-runtime, and notarization workflow. Bundle assembly does not change receiver behavior or the Windows/Linux executable build.
 
-## Deterministic GUI Preview
+## Legacy GPUI preview
+
+`./scripts/package-macos.sh --gpui` packages GPUI separately as `target/release/bundle/osx/GNSScope-GPUI.app` with its original identifier `io.gnsscope.desktop`. The following fixture scripts select this legacy bundle explicitly.
 
 Launch a bundled preview state with:
 

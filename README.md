@@ -10,10 +10,10 @@ GNSScope is a Rust software receiver for **recorded GPS L1 C/A signals**. Use th
 
 ## Run the workbench
 
-The Rune workbench is the primary desktop interface on `main`. It has its own [Cargo manifest](spikes/rune/Cargo.toml) and lockfile. Install stable Rust and Git. On macOS, also install Xcode Command Line Tools. Run these commands from the repository root.
+Download [the latest Rune release](https://github.com/Sereinme/GNSScope/releases/latest) for macOS, Windows or Linux. From v0.2.0 onward, releases and the root Cargo workspace default to [GNSScope on Rune](spikes/rune/Cargo.toml). Install stable Rust and Git. On macOS, also install Xcode Command Line Tools. Run these commands from the repository root.
 
 ```sh
-cargo run --release --locked --manifest-path spikes/rune/Cargo.toml --target-dir target/workbench
+cargo run --release --locked
 ```
 
 To build and open a local macOS app instead, use the [packaging script](scripts/package-rune-macos.sh). It creates an ad-hoc signed, unnotarized bundle.
@@ -23,7 +23,7 @@ To build and open a local macOS app instead, use the [packaging script](scripts/
 open 'artifacts/GNSScope Workbench.app'
 ```
 
-The current [GitHub Releases](https://github.com/Sereinme/GNSScope/releases) packages use the original GPUI interface. Build from `main` for the workbench shown above.
+Run `cargo build --release --locked` to produce `target/release/gnsscope` (`gnsscope.exe` on Windows). For a macOS disk image, use `./scripts/package-macos-release.sh`. The [v0.1.0 packages](https://github.com/Sereinme/GNSScope/releases/tag/v0.1.0) still provide the original GPUI interface.
 
 ### Try it without an IQ file
 
@@ -79,13 +79,13 @@ The two interfaces share `gnss-core` and keep separate histories. Rune uses `run
 Run the workbench checks from the repository root. The macOS rendering checks require Python 3 and the app bundle built above. They use temporary databases.
 
 ```sh
-cargo test --release --locked --manifest-path spikes/rune/Cargo.toml --target-dir target/workbench
-cargo fmt --manifest-path spikes/rune/Cargo.toml --all --check
-cargo clippy --release --locked --manifest-path spikes/rune/Cargo.toml --target-dir target/workbench --all-targets -- -D warnings
+cargo test --release --locked
+cargo fmt -p gnsscope --check
+cargo clippy --release --locked --all-targets -- -D warnings
 python3 -B scripts/check-rune-workbench.py
 ```
 
-The root workspace has its own checks for the receiver and GPUI.
+To include the receiver and legacy GPUI application in the checks, select the entire workspace.
 
 ```sh
 cargo test --workspace
@@ -100,4 +100,4 @@ The [receiver readiness audit](docs/receiver-readiness-audit.md) reports results
 - GNSScope currently supports recorded GPS L1 C/A only. Live SDR input, real-time guarantees, other constellations and other frequencies remain outside the implemented receiver.
 - Static tests do not establish high-dynamics performance. Absolute accuracy needs a surveyed reference or independent receiver. Resolving UTC from a truncated GPS week requires an absolute week reference.
 - [Roadmap](docs/roadmap.md) · [Domain glossary](CONTEXT.md) · [Architecture decisions](docs/adr/) · [UI architecture](docs/ui-architecture.md)
-- [GPUI macOS packaging](docs/macos-packaging.md) · [Release workflow](.github/workflows/release.yml) · [Release downloads](https://github.com/Sereinme/GNSScope/releases) with `SHA256SUMS` for macOS, Windows and Linux
+- [macOS packaging](docs/macos-packaging.md) · [Release workflow](.github/workflows/release.yml) · [Release downloads](https://github.com/Sereinme/GNSScope/releases) with `SHA256SUMS` for macOS, Windows and Linux

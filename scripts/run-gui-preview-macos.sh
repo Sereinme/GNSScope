@@ -5,7 +5,7 @@ set -euo pipefail
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repository_root="$(cd "$script_dir/.." && pwd)"
 layout="${1:-overview}"
-bundle_path="$repository_root/target/release/bundle/osx/GNSScope.app"
+bundle_path="$repository_root/target/release/bundle/osx/GNSScope-GPUI.app"
 
 width=1440
 height=900
@@ -71,9 +71,9 @@ width="${GNSSCOPE_WINDOW_WIDTH:-$width}"
 height="${GNSSCOPE_WINDOW_HEIGHT:-$height}"
 
 if [[ "${GNSSCOPE_SKIP_BUILD:-0}" == "1" ]]; then
-    "$script_dir/package-macos.sh" --skip-build >/dev/null
+    "$script_dir/package-macos.sh" --gpui --skip-build >/dev/null
 else
-    "$script_dir/package-macos.sh" >/dev/null
+    "$script_dir/package-macos.sh" --gpui >/dev/null
 fi
 
 # LaunchServices registration is required when this script runs under GUI automation parents.

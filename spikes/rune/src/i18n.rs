@@ -66,6 +66,11 @@ fn lookup(s: &str) -> Option<&'static str> {
         "Violet" => "紫藤",
         "Green" => "薄荷",
         "Rose" => "玫瑰",
+        "Launch animation" => "开屏动画",
+        "Play once at startup. Click or press Esc to skip." => {
+            "启动时播放一次，点击或按 Esc 跳过。"
+        }
+        "Skip animation" => "跳过开屏动画",
         "Timeline markers" => "时间轴事件标记",
         "Show acquisition, tracking and positioning events." => {
             "在时间轴上标出捕获、跟踪和定位等事件。"

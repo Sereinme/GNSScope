@@ -36,14 +36,14 @@ else
     bundle_path="$("${script_dir}/package-macos.sh")"
 fi
 
-version="$(awk -F '"' '/^version = / { print $2; exit }' crates/gnss-gui/Cargo.toml)"
+version="$(awk -F '"' '/^version = / { print $2; exit }' spikes/rune/Cargo.toml)"
 architecture="$(uname -m)"
 dist_dir="${repository_root}/target/release/dist"
 staging_dir="${repository_root}/target/release/package/dmg"
 dmg_path="${dist_dir}/GNSScope-v${version}-macos-${architecture}.dmg"
 
 if [[ -z "${version}" ]]; then
-    printf 'Unable to read gnss-gui version\n' >&2
+    printf 'Unable to read Rune version\n' >&2
     exit 1
 fi
 if [[ ! -d "${bundle_path}" ]]; then

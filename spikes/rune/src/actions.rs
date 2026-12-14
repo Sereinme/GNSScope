@@ -203,8 +203,14 @@ fn observations_csv(run: &Run, settings: Settings, source: &str) -> String {
 }
 
 pub(super) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
+    let animating = s.launch.is_some();
+    if let Some(launch) = &mut s.launch
+        && !launch.advance(t, tx)
+    {
+        s.launch = None;
+    }
     if !s.transport.playing {
-        return false;
+        return animating;
     }
     let before = s.cursor();
     let dt = s
@@ -222,9 +228,12 @@ pub(super) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         return true;
     }
     tx.wake_after(Duration::from_millis(16));
-    before != s.cursor()
+    animating || before != s.cursor()
 }
 pub(super) fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.launch.take().is_some() && matches!(event.key, Key::Escape | Key::Enter | Key::Text(_)) {
+        return true;
+    }
     match &event.key {
         Key::Command('k') => s.toggle_commands(tx),
         Key::Command('o') => s.pick_iq(tx),

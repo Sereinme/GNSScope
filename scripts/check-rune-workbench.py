@@ -61,16 +61,20 @@ def main():
         path = Path(scratch)
         count = 0
 
-        def render(name, *taps, size='1568x900', library=None, settings=False):
+        def render(name, *taps, size='1568x900', library=None, settings=False, launch_at=None, escape=False):
             nonlocal count
             script = path / (name + '.json')
             steps = [dict(t=0.25 + i * 0.55, type='tap', key=k) for i, k in enumerate(taps)]
+            if escape:
+                steps.append(dict(t=0.32, type='key', name='Escape'))
             script.write_text(json.dumps(steps))
             tree = path / (name + '.tree.json')
             snapshot = path / (name + '.png')
-            env = dict(os.environ, GNSSCOPE_RUNE_LIBRARY=str(path / ((library or name) + '.sqlite3')))
+            env = dict(os.environ, GNSSCOPE_RUNE_LIBRARY=str(path / ((library or name) + '.sqlite3')),
+                       GNSSCOPE_SPLASH='1' if launch_at is not None else '0')
+            at = launch_at if launch_at is not None else 0.9 + len(taps) * 0.55
             command = [str(BINARY), '--size', size, '--scale', '1', '--settle',
-                       '--at', str(0.9 + len(taps) * 0.55), '--script', str(script),
+                       '--at', str(at), '--script', str(script),
                        '--tree', str(tree), '--snap', str(snapshot)]
             if settings:
                 command.extend(['--window', 'settings'])
@@ -142,8 +146,24 @@ def main():
                 assert (samples, detected) == (160000, 1)
             replay = render('history-' + name, library=name)
             assert replay['run-status']['text'].startswith('Replay') and 'timeline' in replay
-        def prefs(name, *taps, size='548x540', library='ui'):
+        def prefs(name, *taps, size='548x608', library='ui'):
             return render(name, *taps, library=library, settings=True, size=size)
+
+        sweep = render('launch-sweep', size='540x520', launch_at=0.40)
+        held = render('launch-held', launch_at=1.18)
+        assert held['launch-wordmark']['text'] == 'GNSScope'
+        assert held['launch-star']['rect'][2] > sweep['launch-star']['rect'][2]
+        if MACOS:
+            assert sweep['skip-launch']['rect'][1] >= 44
+        for screen in (render('launch-end', launch_at=1.8),
+                       render('launch-esc', launch_at=0.6, escape=True),
+                       render('launch-skip', 'skip-launch', launch_at=0.6)):
+            assert 'launch-screen' not in screen and 'open-iq' not in screen
+            assert screen['cursor-time']['text'] == 'T + 4.000 s'
+        prefs('disable-launch', 'pref-launch', library='motion')
+        assert 'launch-screen' not in render('motion-off', library='motion', launch_at=0.6)
+        prefs('enable-launch', 'pref-launch', 'scheme-light', 'language-zh', library='motion')
+        assert render('motion-on', library='motion', launch_at=0.6)['skip-launch']['label'] == '跳过开屏动画'
 
         default = prefs('settings')
         assert default['settings-title']['text'] == 'Settings'

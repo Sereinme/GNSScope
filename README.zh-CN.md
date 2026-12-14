@@ -10,10 +10,10 @@ GNSScope 是用 Rust 编写的 **GPS L1 C/A 离线软件接收机**。在 Rune �
 
 ## 启动工作台
 
-`main` 分支以 Rune 工作台为主要桌面入口。它使用独立的 [Cargo 清单](spikes/rune/Cargo.toml)和锁文件。请先安装稳定版 Rust 和 Git，macOS 还需要 Xcode Command Line Tools。在仓库根目录运行以下命令。
+可以直接下载 [macOS、Windows 或 Linux 发行包](https://github.com/Sereinme/GNSScope/releases/latest)。从 v0.2.0 起，发行包和根工作区默认构建 [Rune 工作台](spikes/rune/Cargo.toml)。如需从源码运行，请先安装稳定版 Rust 和 Git，macOS 还需要 Xcode Command Line Tools。在仓库根目录运行以下命令。
 
 ```sh
-cargo run --release --locked --manifest-path spikes/rune/Cargo.toml --target-dir target/workbench
+cargo run --release --locked
 ```
 
 如果希望在 macOS 上双击启动，可用[打包脚本](scripts/package-rune-macos.sh)生成 `.app`。本地应用使用 ad-hoc 签名，未经 Apple 公证。
@@ -25,7 +25,7 @@ open 'artifacts/GNSScope Workbench.app'
 
 **切换中文**时，点击右上角齿轮或按 `⌘,`，在 **Language** 中选择 **简体中文**。界面立即切换，设置会自动保存。
 
-[GitHub Releases](https://github.com/Sereinme/GNSScope/releases) 现有安装包使用原版 GPUI 界面。要体验上图中的工作台，请使用 `main` 分支源码构建。
+执行 `cargo build --release --locked` 会生成 `target/release/gnsscope`，Windows 下为 `gnsscope.exe`。使用 `./scripts/package-macos-release.sh` 可生成 macOS 磁盘映像。需要旧版 GPUI 界面时，可下载 [v0.1.0](https://github.com/Sereinme/GNSScope/releases/tag/v0.1.0)。
 
 ### 没有 IQ 文件也能体验回放
 
@@ -81,13 +81,13 @@ open 'artifacts/GNSScope Workbench.app'
 在仓库根目录执行以下工作台检查。最后一条是 macOS 原生界面回归测试，需要 Python 3 和上文生成的 `.app`，测试会使用临时数据库。
 
 ```sh
-cargo test --release --locked --manifest-path spikes/rune/Cargo.toml --target-dir target/workbench
-cargo fmt --manifest-path spikes/rune/Cargo.toml --all --check
-cargo clippy --release --locked --manifest-path spikes/rune/Cargo.toml --target-dir target/workbench --all-targets -- -D warnings
+cargo test --release --locked
+cargo fmt -p gnsscope --check
+cargo clippy --release --locked --all-targets -- -D warnings
 python3 -B scripts/check-rune-workbench.py
 ```
 
-接收机核心和 GPUI 在根工作区单独检查。
+若要一并检查接收机核心和原版 GPUI，可选择整个工作区。
 
 ```sh
 cargo test --workspace
@@ -102,4 +102,4 @@ cargo clippy --workspace --all-targets -- -D warnings
 - 当前接收机仅处理录制的 GPS L1 C/A 信号，尚未实现实时 SDR 输入、实时处理时限保证、多星座及多频点接收。
 - 静态数据无法验证高动态性能。评估绝对定位精度需要测量级参考坐标或独立接收机。导航电文只提供截断的 GPS 周时，需要绝对周参考才能确定 UTC 日期。
 - [项目路线图](docs/roadmap.md) · [领域术语表](CONTEXT.md) · [架构决策记录](docs/adr/) · [界面架构](docs/ui-architecture.md)
-- [GPUI 的 macOS 打包说明](docs/macos-packaging.md) · [发布流程](.github/workflows/release.yml) · [macOS、Windows 和 Linux 安装包及 SHA256SUMS 校验文件](https://github.com/Sereinme/GNSScope/releases)
+- [macOS 打包说明](docs/macos-packaging.md) · [发布流程](.github/workflows/release.yml) · [macOS、Windows 和 Linux 安装包及 SHA256SUMS 校验文件](https://github.com/Sereinme/GNSScope/releases)

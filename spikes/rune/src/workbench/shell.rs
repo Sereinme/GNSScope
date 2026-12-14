@@ -105,6 +105,7 @@ pub(super) fn view(s: &State, t: Theme, chrome: rune::ChromeInsets) -> El {
         .gap(GUTTER)
         .on_layout::<State>(|s, r| s.width = r[2])
         .on_drop_files(|s: &mut State, paths, _| {
+            s.launch = None;
             s.dragging = false;
             if let Some(path) = paths.first() {
                 s.open_draft();
@@ -119,7 +120,10 @@ pub(super) fn view(s: &State, t: Theme, chrome: rune::ChromeInsets) -> El {
             }
         })
         .accepts_files(|p| p.is_file())
-        .on_drop_hover(|s: &mut State, over, _| s.dragging = over)
+        .on_drop_hover(|s: &mut State, over, _| {
+            s.launch = None;
+            s.dragging = over;
+        })
         .child(header(s, t, chrome));
     if let Some(msg) = s.archive_error.as_ref().or(s.notice.as_ref()) {
         let ink = if s.archive_error.is_some() {
@@ -188,22 +192,7 @@ fn split(t: Theme, left: bool) -> El {
 }
 
 fn logo(t: Theme) -> El {
-    let ring = |r: f32, from: usize, to: usize| {
-        (from..=to)
-            .map(|n| {
-                let a = std::f32::consts::TAU * n as f32 / 64.;
-                [14. + r * a.cos(), 14. + r * a.sin()]
-            })
-            .collect::<Vec<_>>()
-    };
-    let shape = Shape::new()
-        .stroke(ring(10.5, 0, 54), 1.5, t.cyan)
-        .stroke(ring(6., 33, 79), 1.3, t.cyan.alpha(0.68))
-        .stroke(vec![[14., 14.], [24., 4.]], 1.5, t.cyan)
-        .fill(ring(2.4, 0, 64), t.cyan)
-        .stroke(vec![[0., 14.], [6., 14.]], 1.3, t.cyan)
-        .stroke(vec![[14., 23.], [14., 28.]], 1.3, t.cyan);
-    canvas(shape).key("workbench-logo").size(28., 28.)
+    launch::logo(t).key("workbench-logo").size(28., 28.)
 }
 
 fn header(s: &State, t: Theme, chrome: rune::ChromeInsets) -> El {

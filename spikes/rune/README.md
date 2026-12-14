@@ -13,19 +13,39 @@ open 'artifacts/GNSScope Workbench.app'
 
 打包后运行 `python3 -B scripts/check-rune-workbench.py` 可验证 11 种窗口尺寸下的标题栏和图表布局，包括 1080 pt 切换点及其相邻宽度。macOS 上还会检查原生窗口按钮与工作台内容是否重叠。其余检查覆盖全部八个页面、逐星联动、时间轴、主题、配置、记录写入及重启后的历史回放。脚本使用项目 `target` 下的临时数据库和快照，退出时自动清理。
 
-构建需要稳定版 Rust 和 Xcode Command Line Tools。也可直接使用 Rune 的独立 Cargo 工作区。
+构建需要稳定版 Rust 和 Xcode Command Line Tools。Rune 是根工作区的默认成员，依赖版本由根目录的 `Cargo.lock` 统一管理。
 
 ```sh
-cargo run --release --locked --manifest-path spikes/rune/Cargo.toml --target-dir target/workbench
-cargo test --release --locked --manifest-path spikes/rune/Cargo.toml --target-dir target/workbench
-cargo fmt --manifest-path spikes/rune/Cargo.toml --all --check
-cargo clippy --release --locked --manifest-path spikes/rune/Cargo.toml --target-dir target/workbench --all-targets -- -D warnings
+cargo run --release --locked
+cargo test --release --locked
+cargo fmt -p gnsscope --check
+cargo clippy --release --locked --all-targets -- -D warnings
 ```
 
 本机若使用 BFSU 缓存，可以在打包脚本后或 Cargo 子命令后附加以下参数。
 
 ```sh
 --config 'source.crates-io.replace-with="bfsu"' --config 'source.bfsu.registry="sparse+https://mirrors.bfsu.edu.cn/crates.io-index/"'
+```
+
+## 图标与开屏动画
+
+[GNSScope.svg](assets/GNSScope.svg) 是应用图标和标题栏标识的矢量源文件。启动时，光点沿 G 的横笔和圆弧移动，在右上方形成星标，随后工作台淡入。整个过程约 1.68 秒，只在启动时播放一次。点击或按 Esc 可立即跳过，也可在 **设置 → 工作台 → 开屏动画** 中关闭。开启系统的“减少动态效果”时，应用直接显示工作台。
+
+修改 SVG 时，保留 `orbit`、`fix`、`north` 三条路径的标识。打包脚本从 SVG 生成 macOS 图标。修改字母轮廓或渐变后，先从仓库根目录重新导出开屏透明图层和 Windows 图标，再重新打包。
+
+```sh
+mkdir -p target/workbench/Workbench.iconset
+xcrun swift spikes/rune/macos/WorkbenchIcon.swift target/workbench/Workbench.iconset spikes/rune/assets/orbit.png packaging/windows/GNSScope.ico
+./scripts/package-rune-macos.sh
+```
+
+自动化截图默认跳过开屏。要录制原生窗口中的动画和进入工作台后的画面，请使用独立的空数据库，并确保系统可找到支持 H.264 的 FFmpeg。
+
+```sh
+GNSSCOPE_SPLASH=1 GNSSCOPE_RUNE_LIBRARY="$PWD/target/workbench/preview.sqlite3" \
+  'artifacts/GNSScope Workbench.app/Contents/MacOS/GNSScope' \
+  --size 1568x960 --scale 1 --frames 180 --fps 60 --video artifacts/GNSScope-Launch.mp4
 ```
 
 ## 设置与外观

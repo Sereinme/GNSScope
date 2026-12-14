@@ -6,8 +6,10 @@ pub(crate) mod comparison;
 mod config_view;
 pub(crate) mod diagnostics;
 mod draft;
+mod launch;
 pub(crate) mod observations;
 pub(crate) mod preferences_view;
+pub(crate) use launch::Launch;
 mod shell;
 use crate::{i18n, preferences::Preferences};
 mod timeline;
@@ -157,7 +159,15 @@ fn button(t: Theme, key: &'static str, title: &'static str, accent: bool, disabl
 
 pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     i18n::render(state.ui.language, || {
-        shell::view(state, theme(state.ui, cx.system_dark()), cx.chrome_insets())
+        let t = theme(state.ui, cx.system_dark());
+        let root = shell::view(state, t, cx.chrome_insets());
+        match &state.launch {
+            Some(_) if cx.system_reduced_motion() || cx.is_reduced_motion() => {
+                root.on_mount(|s: &mut State, _| s.launch = None)
+            }
+            Some(launch) => root.child(launch.overlay(t, cx.chrome_insets())),
+            None => root,
+        }
     })
 }
 

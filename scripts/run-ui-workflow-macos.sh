@@ -16,4 +16,4 @@ exec /usr/bin/open -W -n \
     --env "GNSSCOPE_LANGUAGE=${GNSSCOPE_LANGUAGE:-zh-CN}" \
     --env "GNSSCOPE_WINDOW_WIDTH=${GNSSCOPE_WINDOW_WIDTH:-1440}" \
     --env "GNSSCOPE_WINDOW_HEIGHT=${GNSSCOPE_WINDOW_HEIGHT:-900}" \
-    "$repository_root/target/release/bundle/osx/GNSScope.app"
+    "$repository_root/target/release/bundle/osx/GNSScope-GPUI.app"

@@ -452,10 +452,7 @@ pub fn parse_subframe3(e: &mut Ephemeris, words: &[NavWord]) -> bool {
     e.i_dot = r.read_i(279, 14) as f64 * PI_P2_43;
     e.tow = r.read_u(31, 17) as u32;
     // Validate IODC low 8 bits == IODE
-    if (e.iodc & 0xFF) as u8 != e.iode {
-        return false;
-    }
-    true
+    (e.iodc & 0xFF) as u8 == e.iode
 }
 
 /// Parse Klobuchar ionosphere params from subframe 4 page 18.

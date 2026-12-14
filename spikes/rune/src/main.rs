@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod actions;
 mod archive;
 mod config;
@@ -80,6 +82,7 @@ struct Replay {
 }
 
 struct State {
+    launch: Option<workbench::Launch>,
     handle: Option<AppHandle<Self>>,
     status: Status,
     source: Option<Source>,
@@ -131,6 +134,7 @@ const ARCHIVE_PAGE_SIZE: usize = 10;
 impl Default for State {
     fn default() -> Self {
         Self {
+            launch: None,
             handle: None,
             status: Status::Ready,
             source: None,
@@ -453,6 +457,7 @@ fn main() -> Result<(), String> {
         };
         state.refresh_archive();
         state.restore_session();
+        state.launch = workbench::Launch::start(ui.startup_animation);
         state
     })
     .try_run()

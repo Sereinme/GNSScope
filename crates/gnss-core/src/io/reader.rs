@@ -80,7 +80,7 @@ impl IqReader {
         let samples_read = bytes / 2;
         for (sample, iq) in buffer
             .iter_mut()
-            .zip(self.raw_buffer[..samples_read * 2].chunks_exact(2))
+            .zip(self.raw_buffer[..bytes].as_chunks::<2>().0)
         {
             *sample = Complex::new(iq[0] as i8 as f64, iq[1] as i8 as f64);
         }
@@ -93,7 +93,7 @@ impl IqReader {
         let samples_read = bytes / 4;
         for (sample, iq) in buffer
             .iter_mut()
-            .zip(self.raw_buffer[..samples_read * 4].chunks_exact(4))
+            .zip(self.raw_buffer[..bytes].as_chunks::<4>().0)
         {
             let i_val = i16::from_le_bytes([iq[0], iq[1]]);
             let q_val = i16::from_le_bytes([iq[2], iq[3]]);

@@ -4,15 +4,18 @@ GNSScope is an offline GPS L1 C/A software receiver and analysis desktop applica
 
 ## Project
 
-- **Workspace:** Rust 2021 with `gnss-data`, `gnss-core`, and `gnss-gui` crates.
-- **Entry point:** `crates/gnss-gui/src/main.rs`.
+- **Workspace:** `gnsscope` (Rust 2024, Rune) is the default Cargo member. It shares `gnss-core` and `gnss-data` with the legacy GPUI client.
+- **Entry point:** `spikes/rune/src/main.rs`. Use the root lockfile. Desktop releases target `gnsscope` on every platform.
 - **Reference implementation:** GNSS-SDR under `reference/gnss-sdr/` when present.
 - **Current status:** M0-M2 are implemented. `docs/roadmap.md` is the authoritative priority and status document; `docs/receiver-readiness-audit.md` contains detailed verification evidence.
 
 ## Commands
 
 ```bash
-cargo run -p gnss-gui
+cargo run --locked
+cargo build --release --locked
+cargo test --locked -p gnsscope
+cargo run -p gnss-gui  # Legacy GPUI only
 cargo test --workspace
 cargo test -p gnss-core --lib
 cargo test -p gnss-gui --lib
@@ -26,7 +29,8 @@ Real-data regressions require the gitignored datasets under `data/`; some long r
 
 - `gnss-data`: generated GPS L1 C/A PRN tables with no runtime dependencies.
 - `gnss-core`: IQ I/O, PCPS acquisition, DLL/PLL tracking, bit synchronization, GPS NAV decoding, RINEX navigation fallback, observables, WLS/Hatch/Kalman PVT, velocity/time output, channel admission, reacquisition, and `StreamingPvtRunner` orchestration.
-- `gnss-gui`: GPUI desktop interface, editable processing settings, background worker, run queue, SQLite run library, historical replay, plots, and Raw/Smoothed/Kalman candidate comparison.
+- `gnsscope`: Rune desktop workbench in `spikes/rune`, with settings, linked diagnostics, queue, CSV export and a separate `rune-runs.sqlite3` history.
+- `gnss-gui`: Legacy GPUI desktop interface, editable processing settings, background worker, run queue, SQLite run library, historical replay, plots, and Raw/Smoothed/Kalman candidate comparison.
 
 The receiver is a bounded, single-pass file-streaming pipeline. Acquisition and active-channel tracking can run in parallel, but state and events are merged deterministically by PRN and PVT epochs advance serially. Preserve absolute sample indices and per-channel NCO continuity across chunks.
 

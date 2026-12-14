@@ -1,69 +1,79 @@
 #!/usr/bin/env bash
-
+# Build Rune by default. The old layout fixtures explicitly select GPUI.
 set -euo pipefail
-
-script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-repository_root="$(cd "$script_dir/.." && pwd)"
-profile="release"
-skip_build=false
-
-usage() {
-    printf 'Usage: %s [--debug] [--skip-build]\n' "$0"
-}
-
-while (($# > 0)); do
+cd "$(dirname "$0")/.."
+root="$PWD"
+profile=release
+package=gnsscope
+skip=false
+local_app=false
+while (($#)); do
     case "$1" in
-        --debug)
-            profile="debug"
-            ;;
-        --skip-build)
-            skip_build=true
-            ;;
-        -h | --help)
-            usage
-            exit 0
-            ;;
-        *)
-            printf 'Unknown argument: %s\n' "$1" >&2
-            usage >&2
-            exit 2
-            ;;
+        --debug) profile=debug ;;
+        --skip-build) skip=true ;;
+        --gpui) package=gnss-gui ;;
+        --local) local_app=true ;;
+        -h|--help)
+            printf 'Usage: %s [--debug] [--skip-build] [--gpui | --local] [-- cargo options]\n' "$0"
+            exit 0 ;;
+        --) shift; break ;;
+        *) printf 'Unknown argument: %s\n' "$1" >&2; exit 2 ;;
     esac
     shift
 done
 
-cd "$repository_root"
-
-if [[ "$skip_build" == false ]]; then
-    if [[ "$profile" == "release" ]]; then
-        cargo build --release -p gnss-gui
+build="$root/target/$profile"
+bundle="$build/bundle/osx/GNSScope.app"
+manifest=spikes/rune/Cargo.toml
+executable=GNSScope
+if [[ "$package" == gnss-gui ]]; then
+    [[ "$local_app" == false ]] || { echo 'Choose either --gpui or --local' >&2; exit 2; }
+    bundle="$build/bundle/osx/GNSScope-GPUI.app"
+    manifest=crates/gnss-gui/Cargo.toml
+    executable=gnss-gui
+elif [[ "$local_app" == true ]]; then
+    bundle="$root/artifacts/GNSScope Workbench.app"
+fi
+if [[ "$skip" == false ]]; then
+    if [[ "$profile" == release ]]; then
+        cargo build --locked --release -p "$package" --target-dir "$root/target" "$@" >&2
     else
-        cargo build -p gnss-gui
+        cargo build --locked -p "$package" --target-dir "$root/target" "$@" >&2
     fi
 fi
+version="$(awk -F '"' '/^version = / {print $2; exit}' "$manifest")"
+[[ -n "$version" && -x "$build/$package" ]] || { echo "Missing version or executable for $package" >&2; exit 1; }
 
-binary_path="$repository_root/target/$profile/gnss-gui"
-bundle_path="$repository_root/target/$profile/bundle/osx/GNSScope.app"
-contents_path="$bundle_path/Contents"
-macos_path="$contents_path/MacOS"
-resources_path="$contents_path/Resources"
-plist_template="$repository_root/packaging/macos/Info.plist.in"
-plist_path="$contents_path/Info.plist"
-version="$(awk -F '"' '/^version = / { print $2; exit }' crates/gnss-gui/Cargo.toml)"
-
-if [[ ! -x "$binary_path" ]]; then
-    printf 'GNSScope binary not found: %s\n' "$binary_path" >&2
+# Assemble from an empty directory so an older application cannot leak into a DMG.
+mkdir -p "$(dirname "$bundle")"
+scratch="$(mktemp -d "$build/bundle-build.XXXXXX")"
+trap 'rm -rf "$scratch"' EXIT
+contents="$scratch/GNSScope.app/Contents"
+mkdir -p "$contents/MacOS" "$contents/Resources"
+install -m 755 "$build/$package" "$contents/MacOS/$executable"
+plist="$contents/Info.plist"
+install -m 644 packaging/macos/Info.plist.in "$plist"
+plutil -replace CFBundleExecutable -string "$executable" "$plist"
+plutil -replace CFBundleShortVersionString -string "$version" "$plist"
+plutil -replace CFBundleVersion -string "$version" "$plist"
+if [[ "$package" == gnsscope ]]; then
+    plutil -replace CFBundleIdentifier -string org.gnsscope.workbench "$plist"
+    plutil -insert CFBundleIconFile -string Workbench.icns "$plist"
+    if [[ "$local_app" == true ]]; then
+        plutil -replace CFBundleDisplayName -string 'GNSScope Workbench' "$plist"
+        plutil -replace CFBundleName -string 'GNSScope Workbench' "$plist"
+    fi
+    mkdir -p "$scratch/Workbench.iconset"
+    xcrun swift -module-cache-path "$root/target/SwiftModules" spikes/rune/macos/WorkbenchIcon.swift "$scratch/Workbench.iconset" >&2
+    iconutil -c icns -o "$contents/Resources/Workbench.icns" "$scratch/Workbench.iconset" >&2
+    install -m 644 licenses/rune-*.txt "$contents/Resources/"
+fi
+plutil -lint "$plist" >&2
+codesign --force --sign - --timestamp=none "$scratch/GNSScope.app" >&2
+codesign --verify --deep --strict "$scratch/GNSScope.app" >&2
+if [[ -e "$bundle" ]]; then mv "$bundle" "$scratch/previous.app"; fi
+if ! mv "$scratch/GNSScope.app" "$bundle"; then
+    if [[ -d "$scratch/previous.app" ]]; then mv "$scratch/previous.app" "$bundle"; fi
     exit 1
 fi
-if [[ -z "$version" ]]; then
-    printf 'Unable to read gnss-gui version from Cargo.toml\n' >&2
-    exit 1
-fi
-
-mkdir -p "$macos_path" "$resources_path"
-install -m 755 "$binary_path" "$macos_path/gnss-gui"
-sed "s/@VERSION@/$version/g" "$plist_template" > "$plist_path"
-plutil -lint "$plist_path" >/dev/null
-codesign --force --deep --sign - --timestamp=none "$bundle_path"
-
-printf '%s\n' "$bundle_path"
+printf '%s\n' "$bundle"

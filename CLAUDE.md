@@ -8,7 +8,7 @@ Algorithm implementations deliberately follow GNSS-SDR where noted. When behavio
 
 ## Current State
 
-M0-M2 are implemented. The production path includes streaming IQ input, deterministic parallel acquisition/tracking, channel admission and periodic reacquisition, GPS NAV decoding, optional RINEX navigation fallback, continuous Raw/Smoothed/Kalman PVT, Doppler velocity, GPS/UTC time, a real GPUI worker, editable configuration, SQLite processing-run persistence, history replay, and candidate comparison.
+M0-M2 are implemented. The production path includes streaming IQ input, deterministic parallel acquisition/tracking, channel admission and periodic reacquisition, GPS NAV decoding, optional RINEX navigation fallback, continuous Raw/Smoothed/Kalman PVT, Doppler velocity, GPS/UTC time, a Rune desktop workbench, editable configuration, SQLite processing-run persistence, history replay, and candidate comparison.
 
 `docs/roadmap.md` is the authoritative source for current priority and completion status. `docs/receiver-readiness-audit.md` records detailed real-data and performance evidence. `docs/M1-PROGRESS.md`, `docs/M2-PROGRESS.md`, and the PVT research documents are historical investigation records; their open-problem sections have been superseded by later fixes unless the roadmap or readiness audit repeats them.
 
@@ -17,7 +17,10 @@ The current roadmap priorities are a structural App UI refactor followed by mult
 ## Commands
 
 ```bash
-cargo run -p gnss-gui
+cargo run --locked
+cargo build --release --locked
+cargo test --locked -p gnsscope
+cargo run -p gnss-gui  # Legacy GPUI only
 cargo test --workspace
 cargo test -p gnss-core --lib
 cargo test -p gnss-gui --lib
@@ -60,7 +63,11 @@ Zero-dependency static GPS L1 C/A data. `gps_l1ca.rs` exposes the generated `PRN
 
 `receiver/mod.rs` is the production orchestration path. Preserve absolute sample stamps, common receive epochs, channel-local temporal order, NCO continuity, and deterministic PRN ordering when changing it.
 
-### `gnss-gui`
+### `gnsscope`
+
+The Rune binary in `spikes/rune` is the default workspace member and release target. It uses the root lockfile and a separate `rune-runs.sqlite3` history.
+
+### `gnss-gui` (legacy)
 
 The GPUI application is fully wired, not a placeholder. It includes a background file-processing worker, receiver configuration and validation, task queue controls, SQLite run persistence, crash-to-interrupted recovery, historical epoch replay, responsive light/dark layouts, custom GNSS plots, and read-only Raw/Smoothed/Kalman candidate comparison.
 

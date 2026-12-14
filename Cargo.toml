@@ -4,4 +4,14 @@ members = [
     "crates/gnss-core",
     "crates/gnss-data",
     "crates/gnss-gui",
+    "spikes/rune",
 ]
+default-members = ["spikes/rune"]
+
+# Cargo only applies patches from the workspace root. Keep these at Rune's revision.
+[patch.crates-io]
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "17fec8d01a98ea09cb7b5a519545d8f710b4724c" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "17fec8d01a98ea09cb7b5a519545d8f710b4724c" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "17fec8d01a98ea09cb7b5a519545d8f710b4724c" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "17fec8d01a98ea09cb7b5a519545d8f710b4724c" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "17fec8d01a98ea09cb7b5a519545d8f710b4724c" }

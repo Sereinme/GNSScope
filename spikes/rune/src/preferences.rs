@@ -72,6 +72,7 @@ pub struct Preferences {
     pub language: Language,
     pub scheme: Scheme,
     pub accent: Accent,
+    pub startup_animation: bool,
     pub timeline_events: bool,
     pub restore_run: bool,
 }
@@ -81,6 +82,7 @@ impl Default for Preferences {
             language: Language::English,
             scheme: Scheme::Dark,
             accent: Accent::Teal,
+            startup_animation: true,
             timeline_events: true,
             restore_run: true,
         }
@@ -169,7 +171,7 @@ pub fn attach(
     let owner = app.handle();
     let mut spec = AppSpec::new(
         prefs.language.choose("Settings", "设置"),
-        (548., 540.),
+        (548., 608.),
         SettingsWindow::new,
         workbench::preferences_view::view,
     );
@@ -210,6 +212,7 @@ pub fn menu_item(language: Language) -> rune::MenuItem<State> {
 
 impl State {
     pub fn open_preferences(&mut self) {
+        self.launch = None;
         self.shortcuts = false;
         if let Some(window) = &self.preferences_window {
             window.open();
@@ -270,6 +273,7 @@ mod tests {
             language: Language::Chinese,
             scheme: Scheme::System,
             accent: Accent::Violet,
+            startup_animation: false,
             timeline_events: false,
             restore_run: false,
         };

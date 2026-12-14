@@ -1,28 +1,5 @@
 #!/usr/bin/env bash
-# Build the independent Rune workspace. Pass Cargo registry options through unchanged.
+# Keep the local workbench path and registry overrides used by the preview checks.
 set -euo pipefail
-cd "$(dirname "$0")/.."
-root="$PWD"
-build="$root/target/workbench"
-app="$root/artifacts/GNSScope Workbench.app"
-manifest=spikes/rune/Cargo.toml
-cargo build --release --locked --manifest-path "$manifest" --target-dir "$build" "$@"
-version="$(awk -F '"' '/^version = / {print $2; exit}' "$manifest")"
-contents="$app/Contents"
-mkdir -p "$contents/MacOS" "$contents/Resources" "$build/Workbench.iconset"
-install -m 755 "$build/release/gnsscope-rune-spike" "$contents/MacOS/GNSScope"
-plist="$contents/Info.plist"
-install -m 644 packaging/macos/Info.plist.in "$plist"
-plutil -replace CFBundleExecutable -string GNSScope "$plist"
-plutil -replace CFBundleDisplayName -string 'GNSScope Workbench' "$plist"
-plutil -replace CFBundleName -string 'GNSScope Workbench' "$plist"
-plutil -replace CFBundleIdentifier -string org.gnsscope.workbench "$plist"
-plutil -replace CFBundleShortVersionString -string "$version" "$plist"
-plutil -replace CFBundleVersion -string "$version" "$plist"
-plutil -insert CFBundleIconFile -string Workbench.icns "$plist"
-plutil -lint "$plist"
-xcrun swift -module-cache-path "$build/SwiftModules" spikes/rune/macos/WorkbenchIcon.swift "$build/Workbench.iconset"
-iconutil -c icns -o "$contents/Resources/Workbench.icns" "$build/Workbench.iconset"
-codesign --force --sign - --timestamp=none "$app"
-codesign --verify --deep --strict "$app"
-printf 'Ready: %s\n' "$app"
+here="$(cd "$(dirname "$0")" && pwd)"
+exec "$here/package-macos.sh" --local -- "$@"

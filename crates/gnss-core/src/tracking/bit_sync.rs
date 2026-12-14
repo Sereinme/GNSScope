@@ -108,9 +108,9 @@ impl BitSynchronizer {
     fn best_bin(&self) -> (usize, u32) {
         let mut best = 0;
         let mut best_count = self.hist[0];
-        for i in 1..BITS_PER_SYMBOL {
-            if self.hist[i] > best_count {
-                best_count = self.hist[i];
+        for (i, &count) in self.hist.iter().enumerate().skip(1) {
+            if count > best_count {
+                best_count = count;
                 best = i;
             }
         }

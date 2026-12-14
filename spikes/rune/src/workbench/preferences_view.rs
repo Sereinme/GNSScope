@@ -354,6 +354,15 @@ pub(crate) fn view(s: &SettingsWindow, cx: &mut Cx<SettingsWindow>) -> El {
                         "Restore the latest completed analysis at launch.",
                         ui.restore_run,
                         |p| p.restore_run = !p.restore_run,
+                    ))
+                    .child(divider(t))
+                    .child(switch(
+                        t,
+                        "pref-launch",
+                        "Launch animation",
+                        "Play once at startup. Click or press Esc to skip.",
+                        ui.startup_animation,
+                        |p| p.startup_animation = !p.startup_animation,
                     )),
             );
         let reset = button(
