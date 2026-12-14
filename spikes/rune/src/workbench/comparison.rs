@@ -12,15 +12,11 @@ impl Sample {
         let epoch = r.epochs.get(i)?;
         let svs = &epoch.telemetry.satellites;
         let fix = epoch.telemetry.position.as_ref();
-        let (sum, n) = svs
-            .iter()
-            .filter_map(|sv| sv.cn0)
-            .fold((0., 0), |(sum, n), v| (sum + v, n + 1));
         Some(Self {
             ms: r.epoch_ms(i, settings),
             values: [
-                Some(svs.iter().filter(|s| s.doppler.is_some()).count() as f64),
-                (n > 0).then(|| sum / n as f64),
+                locked::count(svs).map(|count| count as f64),
+                locked::mean_cn0(svs, None),
                 fix.map(|p| p.altitude_m),
                 fix.and_then(|p| p.speed_mps),
                 fix.and_then(|p| p.pdop),

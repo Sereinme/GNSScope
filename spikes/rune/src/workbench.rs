@@ -12,6 +12,7 @@ mod launch;
 pub(crate) mod observations;
 pub(crate) mod preferences_view;
 pub(crate) use launch::Launch;
+mod locked;
 mod shell;
 use crate::{i18n, preferences::Preferences};
 mod timeline;

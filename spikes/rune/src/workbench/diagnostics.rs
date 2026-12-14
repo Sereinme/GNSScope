@@ -20,6 +20,7 @@ mod widgets;
 #[derive(Default)]
 pub(crate) struct DiagnosticsState {
     metric: Metric,
+    raw_tracking: bool,
     acq_sort: AcqSort,
     acq_descending: bool,
     reference: Reference,

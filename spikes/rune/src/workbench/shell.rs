@@ -605,14 +605,12 @@ fn footer(s: &State, t: Theme) -> El {
     if let Some(r) = s.display_run()
         && let Some(e) = r.epochs.get(s.cursor())
     {
-        let trk = e
-            .telemetry
-            .satellites
-            .iter()
-            .filter(|sv| sv.doppler.is_some())
-            .count();
-        if s.width > 920. {
-            line = line.child(label(format!("{trk} tracked"), MONO, t.muted));
+        if s.width > 920.
+            && let Some(tracked) = locked::count(&e.telemetry.satellites)
+        {
+            line = line.child(
+                label(format!("{tracked} tracked"), MONO, t.muted).key("locked-satellite-count"),
+            );
         }
         line = line.child(if let Some(p) = &e.telemetry.position {
             label(format!("{} used  ·  {}", p.used, p.kind), MONO, t.cyan)

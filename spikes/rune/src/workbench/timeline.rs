@@ -66,18 +66,37 @@ fn metric_value(e: &crate::receiver::Epoch, metric: Metric, prn: Option<u8>) -> 
     let svs = &e.telemetry.satellites;
     match metric {
         Metric::Power => Some(e.rms_dbfs),
-        Metric::Tracking => Some(svs.iter().filter(|sv| sv.doppler.is_some()).count() as f32),
+        Metric::Tracking => locked::count(svs).map(|count| count as f32),
         Metric::Pdop => e.telemetry.position.as_ref()?.pdop.map(|p| p as f32),
-        Metric::Cn0 => {
-            let (sum, n) = svs
-                .iter()
-                .filter(|sv| prn.is_none_or(|p| p == sv.prn))
-                .filter_map(|sv| sv.cn0)
-                .fold((0., 0), |(sum, n), v| (sum + v, n + 1));
-            (n > 0).then(|| (sum / n as f64) as f32)
-        }
+        Metric::Cn0 => locked::mean_cn0(svs, prn)
+            .map(|v| v as f32)
+            .filter(|v| v.is_finite()),
     }
 }
+fn marker_kind<'a>(
+    events: &'a [String],
+    locked_prns: Option<&[bool; 256]>,
+    first_detection: bool,
+) -> Option<&'a str> {
+    events
+        .iter()
+        .filter(|event| {
+            !matches!(event_kind(event), "ACQ" | "LOSS" | "TRK" | "REACQ")
+                || locked_prns
+                    .is_none_or(|prns| event_prn(event).is_none_or(|prn| prns[usize::from(prn)]))
+        })
+        .map(|event| event_kind(event))
+        .max_by_key(|kind| match *kind {
+            "LOSS" => 5,
+            "FIX" => 4,
+            "REACQ" => 3,
+            "NAV" => 2,
+            _ => 1,
+        })
+        // The legacy first-detection summary carries no PRN to verify against lock history.
+        .or_else(|| (first_detection && locked_prns.is_none()).then_some("ACQ"))
+}
+
 pub(super) fn event_log_action(s: &State) -> &'static str {
     if s.transport.event_log {
         "Hide event log"
@@ -101,6 +120,17 @@ pub(super) fn view(s: &State, t: Theme, width: f32) -> El {
         .unwrap_or_else(|| window(duration, ms, tr.level));
     let (start, span) = visible;
     let metric = tr.metric;
+    let locked_prns =
+        matches!(metric, Metric::Tracking | Metric::Cn0).then(|| locked::prns(&run.epochs));
+    let locked_focus = s.focus_prn.filter(|&prn| {
+        locked_prns
+            .as_ref()
+            .is_some_and(|prns| prns[usize::from(prn)])
+    });
+    let no_lock = n > 0
+        && locked_prns
+            .as_ref()
+            .is_some_and(|prns| !prns.contains(&true));
     let pts: Vec<_> = run
         .epochs
         .iter()
@@ -112,7 +142,7 @@ pub(super) fn view(s: &State, t: Theme, width: f32) -> El {
             }
             Some((
                 (time - start) as f32 / span as f32,
-                metric_value(e, metric, s.focus_prn),
+                metric_value(e, metric, locked_focus),
             ))
         })
         .collect();
@@ -135,26 +165,15 @@ pub(super) fn view(s: &State, t: Theme, width: f32) -> El {
                 continue;
             }
             let f = (time - start) as f32 / span as f32;
-            if let Some(event) = e
-                .telemetry
-                .events
-                .iter()
-                .max_by_key(|ev| match event_kind(ev) {
-                    "LOSS" => 5,
-                    "FIX" => 4,
-                    "REACQ" => 3,
-                    "NAV" => 2,
-                    _ => 1,
-                })
+            let first_detection = run.detection.is_some_and(|d| d.epoch == i);
+            if let Some(kind) =
+                marker_kind(&e.telemetry.events, locked_prns.as_ref(), first_detection)
             {
-                let kind = event_kind(event);
                 marks.push((
                     f,
                     ink(kind, t),
                     matches!(kind, "LOSS" | "FIX" | "REACQ" | "ACQ"),
                 ));
-            } else if run.detection.is_some_and(|d| d.epoch == i) {
-                marks.push((f, ink("ACQ", t), true));
             }
         }
     }
@@ -220,6 +239,16 @@ pub(super) fn view(s: &State, t: Theme, width: f32) -> El {
     .radius(5.)
     .fill(t.field)
     .a11y_hidden();
+    let graph = if no_lock {
+        graph.child(
+            label(locked::NO_LOCK, CAPTION, t.muted)
+                .key("timeline-lock-empty")
+                .inert()
+                .absolute(12., 13.),
+        )
+    } else {
+        graph
+    };
     let scrub = tr
         .scrub
         .view(t, visible, n > 0)
@@ -572,5 +601,33 @@ mod tests {
         assert_eq!(window(12000, 4000, 1), (1000, 6000));
         assert_eq!(window(12000, 11900, 2), (9000, 3000));
         assert_eq!(window(12000, 0, 5), (0, 375));
+    }
+
+    #[test]
+    fn lock_metrics_filter_markers_before_priority_and_skip_unverified_detection() {
+        let mut prns = [false; 256];
+        for kind in ["ACQ", "LOSS", "TRK", "REACQ"] {
+            let events = [format!("{kind} G16")];
+            assert_eq!(marker_kind(&events, Some(&prns), true), None);
+            assert_eq!(marker_kind(&events, None, true), Some(kind));
+        }
+        assert_eq!(marker_kind(&[], Some(&prns), true), None);
+        assert_eq!(marker_kind(&[], None, true), Some("ACQ"));
+        for event in ["NAV G16 SF1", "FIX Kalman"] {
+            let events = ["LOSS G16".into(), event.into()];
+            assert_eq!(
+                marker_kind(&events, Some(&prns), true),
+                Some(event_kind(event))
+            );
+        }
+        prns[16] = true;
+        assert_eq!(
+            marker_kind(&["ACQ G16".into()], Some(&prns), true),
+            Some("ACQ")
+        );
+        assert_eq!(
+            marker_kind(&["LOSS G16".into()], Some(&prns), false),
+            Some("LOSS")
+        );
     }
 }

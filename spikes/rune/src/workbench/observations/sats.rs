@@ -5,9 +5,9 @@ use super::{
     CAPTION, MONO, Model, SortKey, dot, heading, label, number, panel as instrument_frame, signal,
     tone,
 };
-use super::{is_tracked, toggle_focus};
+use super::{locked, signed, toggle_focus};
 use crate::State;
-use crate::telemetry::{Channel, Satellite};
+use crate::telemetry::Satellite;
 use rune::{Color, Cursor, El, col, row};
 
 struct Column {
@@ -51,18 +51,10 @@ struct Entry<'a> {
 
 impl Entry<'_> {
     fn value(&self, key: SortKey) -> Option<f64> {
-        let angles = self.sat.angles;
+        let angles = locked::angles(self.sat);
         match key {
             SortKey::Prn => Some(f64::from(self.sat.prn)),
-            SortKey::State => Some(match self.sat.channel {
-                Channel::Healthy => 0.0,
-                Channel::Tracking => 1.0,
-                Channel::Suspect => 2.0,
-                Channel::Reacquiring => 3.0,
-                Channel::Acquiring => 4.0,
-                Channel::Lost => 5.0,
-                Channel::Searching => 6.0,
-            }),
+            SortKey::State => Some(0.0),
             SortKey::Cn0 => self.sat.cn0,
             SortKey::Doppler => self.sat.doppler,
             SortKey::Range => self.sat.pseudorange,
@@ -73,6 +65,7 @@ impl Entry<'_> {
             SortKey::Peak => self.peak.map(f64::from),
             SortKey::Seen => self.seen.map(f64::from),
         }
+        .filter(|v| v.is_finite())
     }
 }
 
@@ -118,6 +111,7 @@ pub(super) fn view(m: &Model, full: bool) -> El {
     let mut entries: Vec<Entry> = m
         .sats
         .iter()
+        .copied()
         .map(|sat| {
             let index = m.hist.index(sat.prn);
             Entry {
@@ -207,10 +201,9 @@ pub(super) fn view(m: &Model, full: bool) -> El {
     for (index, entry) in entries.iter().enumerate() {
         let sat = entry.sat;
         let prn = sat.prn;
-        let live = is_tracked(sat.channel);
-        let ink = if live { t.ink } else { t.quiet };
+        let ink = t.ink;
         let selected = m.focus == Some(prn);
-        let angles = sat.angles;
+        let angles = locked::angles(sat);
         let mut line = row()
             .key(format!("sat-g{prn:02}"))
             .role("row")
@@ -255,11 +248,7 @@ pub(super) fn view(m: &Model, full: bool) -> El {
                     column,
                 ),
                 SortKey::Cn0 => text(number(sat.cn0, 1), ink, column),
-                SortKey::Doppler => text(
-                    sat.doppler.map_or("—".into(), |v| format!("{v:+.1}")),
-                    ink,
-                    column,
-                ),
+                SortKey::Doppler => text(signed(sat.doppler, 1), ink, column),
                 SortKey::Range => text(number(sat.pseudorange, 1), ink, column),
                 SortKey::Azimuth => text(number(angles.map(|a| a.azimuth_deg), 1), ink, column),
                 SortKey::Elevation => text(number(angles.map(|a| a.elevation_deg), 1), ink, column),
@@ -281,17 +270,18 @@ pub(super) fn view(m: &Model, full: bool) -> El {
     if entries.is_empty() {
         table = table.child(
             label(
-                m.missing().unwrap_or("NO SATELLITE OBSERVATIONS AT CURSOR"),
+                m.missing_lock().unwrap_or(locked::NO_LOCK_AT_CURSOR),
                 MONO,
                 t.quiet,
             )
-            .padding(10.0),
+            .padding(10.0)
+            .key("satellite-lock-empty"),
         );
     }
     let tracking = m.tracked();
     let used = entries
         .iter()
-        .filter(|e| e.sat.angles.is_some_and(|a| a.used))
+        .filter(|e| locked::angles(e.sat).is_some_and(|a| a.used))
         .count();
     let frame = col().radius(4.0).border(1.0, t.border).min_w(0.0);
     let frame = if m.page < total + 24.0 {

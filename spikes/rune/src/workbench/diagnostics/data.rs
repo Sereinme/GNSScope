@@ -1,9 +1,10 @@
 //! Measurements derived from stored epochs. Nothing here draws; the views only format these.
 use crate::config::Settings;
 use crate::receiver::{Epoch, Run};
-use crate::telemetry::{AcqRecord, Candidate, event_kind, event_prn};
+use crate::telemetry::{AcqRecord, Candidate, Satellite, TrackDiag, event_kind, event_prn};
+use crate::workbench::locked;
 use gnss_core::pvt::lla_to_ecef;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 /// Maps stored epochs onto the shared 0..1 timeline.
 #[derive(Clone, Copy)]
@@ -82,16 +83,14 @@ impl Metric {
         }
     }
 
-    pub fn value(self, epoch: &Epoch, prn: u8) -> Option<f32> {
-        let telemetry = &epoch.telemetry;
-        let track = || telemetry.tracks.iter().find(|track| track.prn == prn);
-        let satellite = || telemetry.satellites.iter().find(|sat| sat.prn == prn);
+    fn value(self, sat: &Satellite, track: Option<&TrackDiag>) -> Option<f32> {
         match self {
-            Self::Cn0 => satellite()?.cn0.map(|value| value as f32),
-            Self::Doppler => satellite()?.doppler.map(|value| value as f32),
-            Self::Lock => track().map(|track| track.pll_lock),
-            Self::DllError => track().map(|track| track.dll_error),
+            Self::Cn0 => sat.cn0.map(|value| value as f32),
+            Self::Doppler => sat.doppler.map(|value| value as f32),
+            Self::Lock => track.map(|track| track.pll_lock),
+            Self::DllError => track.map(|track| track.dll_error),
         }
+        .filter(|value| value.is_finite())
     }
 
     /// Axis range for the plotted values.
@@ -116,66 +115,70 @@ impl Metric {
     }
 }
 
-/// Satellites with any tracking observation during the run.
-pub fn tracked_prns(run: &Run) -> Vec<u8> {
-    run.epochs
-        .iter()
-        .flat_map(|epoch| {
-            epoch
-                .telemetry
-                .satellites
-                .iter()
-                .filter(|sat| sat.cn0.is_some() || sat.doppler.is_some())
-                .map(|sat| sat.prn)
-                .chain(epoch.telemetry.tracks.iter().map(|track| track.prn))
-        })
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect()
-}
-
-pub fn metric_series(run: &Run, prn: u8, metric: Metric, base: Timebase) -> Points {
-    run.epochs
-        .iter()
-        .map(|epoch| metric.value(epoch, prn).map(|value| [base.x(epoch), value]))
-        .collect()
-}
-
-pub fn has_metric(run: &Run, metric: Metric) -> bool {
-    run.epochs.iter().any(|epoch| {
-        epoch
-            .telemetry
-            .satellites
-            .iter()
-            .any(|sat| metric.value(epoch, sat.prn).is_some())
-    })
+/// One epoch-aligned series per PRN that reached confirmed lock.
+pub fn metric_history(run: &Run, metric: Metric, base: Timebase) -> BTreeMap<u8, Points> {
+    let mut history = BTreeMap::new();
+    for (index, epoch) in run.epochs.iter().enumerate() {
+        let mut tracks = [None; 256];
+        if matches!(metric, Metric::Lock | Metric::DllError) {
+            for track in &epoch.telemetry.tracks {
+                tracks[usize::from(track.prn)] = Some(track);
+            }
+        }
+        let x = base.x(epoch);
+        for sat in locked::satellites(&epoch.telemetry.satellites) {
+            let points = history
+                .entry(sat.prn)
+                .or_insert_with(|| vec![None; run.epochs.len()]);
+            points[index] = metric
+                .value(sat, tracks[usize::from(sat.prn)])
+                .map(|value| [x, value]);
+        }
+    }
+    history
 }
 
 /// Prompt correlator samples of one channel ending at `cursor`, oldest first, scaled to ±1.
-pub fn prompt_trail(run: &Run, prn: u8, cursor: usize, length: usize) -> Vec<[f32; 2]> {
+pub fn prompt_trail(run: &Run, prn: u8, cursor: usize, length: usize, raw: bool) -> Vec<[f32; 2]> {
     let cursor = cursor.min(run.epochs.len().saturating_sub(1));
     let start = (cursor + 1).saturating_sub(length);
-    let raw: Vec<_> = run
-        .epochs
-        .get(start..=cursor)
-        .unwrap_or(&[])
-        .iter()
-        .filter_map(|epoch| {
-            epoch
-                .telemetry
-                .tracks
-                .iter()
-                .find(|track| track.prn == prn)
-                .map(|track| track.prompt)
-        })
-        .collect();
-    let scale = raw
+    let epochs = run.epochs.get(start..=cursor).unwrap_or(&[]);
+    let prompt = |track: &TrackDiag| {
+        track
+            .prompt
+            .into_iter()
+            .all(f32::is_finite)
+            .then_some(track.prompt)
+    };
+    let samples: Vec<_> = if raw {
+        epochs
+            .iter()
+            .filter_map(|epoch| {
+                epoch
+                    .telemetry
+                    .tracks
+                    .iter()
+                    .find(|track| track.prn == prn)
+                    .and_then(prompt)
+            })
+            .collect()
+    } else {
+        let mut samples: Vec<_> = epochs
+            .iter()
+            .rev()
+            .map_while(|epoch| locked::track_at(epoch, prn).and_then(prompt))
+            .collect();
+        samples.reverse();
+        samples
+    };
+    let scale = samples
         .iter()
         .fold(0.0_f32, |max, [i, q]| max.max(i.abs()).max(q.abs()));
     if scale <= 0.0 {
         return Vec::new();
     }
-    raw.into_iter()
+    samples
+        .into_iter()
         .map(|[i, q]| [i / scale, q / scale])
         .collect()
 }
@@ -278,7 +281,7 @@ pub fn event_marks(
     run: &Run,
     base: Timebase,
     kinds: &[&str],
-    prn: Option<u8>,
+    includes: impl Fn(Option<u8>) -> bool + Copy,
 ) -> Vec<(f32, String)> {
     run.epochs
         .iter()
@@ -288,9 +291,7 @@ pub fn event_marks(
                 .events
                 .iter()
                 .filter(move |event| kinds.contains(&event_kind(event)))
-                .filter(move |event| {
-                    prn.is_none_or(|prn| event_prn(event).is_none_or(|id| id == prn))
-                })
+                .filter(move |event| includes(event_prn(event)))
                 .map(move |event| (base.x(epoch), event_kind(event).to_owned()))
         })
         .collect()
@@ -875,52 +876,65 @@ mod tests {
 
     #[test]
     fn metric_series_leaves_gaps_where_a_channel_is_not_tracked() {
-        let epochs = [Some(40.0), None, Some(42.0)]
-            .into_iter()
-            .enumerate()
-            .map(|(index, cn0)| {
-                epoch(
-                    index * 10,
-                    Telemetry {
-                        satellites: vec![satellite(5, cn0)],
-                        tracks: cn0
-                            .map(|_| TrackDiag {
-                                prn: 5,
-                                prompt: [3.0, 0.0],
-                                early: 1.0,
-                                late: 1.0,
-                                code_phase_chips: 1.0,
-                                dll_error: 0.01,
-                                pll_lock: 0.9,
-                                ms_in_bit: 0,
-                            })
-                            .into_iter()
-                            .collect(),
-                        ..Telemetry::default()
-                    },
-                )
-            })
-            .collect();
+        let epochs = [
+            Channel::Healthy,
+            Channel::Lost,
+            Channel::Suspect,
+            Channel::Reacquiring,
+            Channel::Tracking,
+            Channel::Healthy,
+            Channel::Healthy,
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, channel)| {
+            let mut sat = satellite(22, Some(f64::from(index as u32) + 40.0));
+            sat.channel = channel;
+            let mut candidate = satellite(3, Some(59.0));
+            candidate.channel = Channel::Tracking;
+            if index == 5 {
+                sat.cn0 = Some(f64::NAN);
+            }
+            epoch(
+                index * 10,
+                Telemetry {
+                    satellites: vec![candidate, sat, satellite(24, None)],
+                    tracks: vec![TrackDiag {
+                        prn: 22,
+                        prompt: [3.0, 0.0],
+                        early: 1.0,
+                        late: 1.0,
+                        code_phase_chips: 1.0,
+                        dll_error: 0.01,
+                        pll_lock: 0.9,
+                        ms_in_bit: 0,
+                    }],
+                    ..Telemetry::default()
+                },
+            )
+        })
+        .collect();
         let run = run_of(epochs);
         let base = base_for(&run);
-        let cn0 = metric_series(&run, 5, Metric::Cn0, base);
+        let history = metric_history(&run, Metric::Cn0, base);
+        assert_eq!(history.keys().copied().collect::<Vec<_>>(), [22, 24]);
+        let cn0 = &history[&22];
         assert_eq!(
             cn0.iter().map(Option::is_some).collect::<Vec<_>>(),
-            [true, false, true]
+            [true, false, false, false, false, false, true]
         );
-        assert_eq!(cn0[2].unwrap()[1], 42.0);
-        assert!(cn0[0].unwrap()[0] < cn0[2].unwrap()[0]);
-        assert_eq!(
-            metric_series(&run, 5, Metric::Lock, base)[0].unwrap()[1],
-            0.9
-        );
-        assert!(
-            metric_series(&run, 6, Metric::Cn0, base)
-                .iter()
-                .all(Option::is_none)
-        );
-        assert_eq!(tracked_prns(&run), [5]);
-        assert!(has_metric(&run, Metric::DllError));
+        assert_eq!(cn0[6].unwrap()[1], 46.0);
+        assert!(history[&24].iter().all(Option::is_none));
+        for metric in [Metric::Doppler, Metric::Lock, Metric::DllError] {
+            let history = metric_history(&run, metric, base);
+            assert_eq!(
+                history[&22].iter().map(Option::is_some).collect::<Vec<_>>(),
+                [true, false, false, false, false, true, true]
+            );
+        }
+        assert!(prompt_trail(&run, 22, 3, 10, false).is_empty());
+        assert_eq!(prompt_trail(&run, 22, 6, 10, false).len(), 2);
+        assert_eq!(prompt_trail(&run, 22, 6, 10, true).len(), 7);
     }
 
     #[test]
@@ -951,6 +965,7 @@ mod tests {
                 epoch(
                     index * 10,
                     Telemetry {
+                        satellites: vec![satellite(9, None)],
                         tracks: vec![TrackDiag {
                             prn: 9,
                             prompt: [100.0 * (index as f32 + 1.0), 20.0],
@@ -967,12 +982,12 @@ mod tests {
             })
             .collect();
         let run = run_of(epochs);
-        let trail = prompt_trail(&run, 9, 3, 2);
+        let trail = prompt_trail(&run, 9, 3, 2, false);
         assert_eq!(trail.len(), 2);
         assert_eq!(trail[1][0], 1.0);
         assert!((trail[0][0] - 0.75).abs() < 1e-6);
-        assert!(prompt_trail(&run, 9, 99, 3).len() == 3);
-        assert!(prompt_trail(&run, 2, 3, 4).is_empty());
+        assert!(prompt_trail(&run, 9, 99, 3, false).len() == 3);
+        assert!(prompt_trail(&run, 2, 3, 4, false).is_empty());
         let fraction = in_phase_fraction(&trail).unwrap();
         assert!(fraction > 0.98);
         assert!((in_phase_fraction(&[[0.0, 1.0], [1.0, 0.0]]).unwrap() - 0.5).abs() < 1e-6);
@@ -1079,12 +1094,14 @@ mod tests {
         assert_eq!(arrivals[&7].iter().map(|a| a.1).collect::<Vec<_>>(), [1, 2]);
         assert!(arrivals[&7][0].0 < arrivals[&7][1].0);
         assert_eq!(arrivals[&9].len(), 1);
-        let marks = event_marks(&run, base, &["LOSS", "NAV"], Some(7));
+        let marks = event_marks(&run, base, &["LOSS", "NAV"], |id| {
+            id.is_none_or(|prn| prn == 7)
+        });
         assert_eq!(
             marks.iter().map(|m| m.1.as_str()).collect::<Vec<_>>(),
             ["NAV", "NAV"]
         );
-        assert_eq!(event_marks(&run, base, &["LOSS"], None).len(), 1);
+        assert_eq!(event_marks(&run, base, &["LOSS"], |_| true).len(), 1);
     }
 
     #[test]

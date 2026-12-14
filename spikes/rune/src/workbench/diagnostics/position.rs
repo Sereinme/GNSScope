@@ -89,7 +89,7 @@ pub(super) fn view(state: &State, t: Theme, stacked: bool) -> El {
         .fold(0.0_f64, f64::max) as f32;
     let step = axis_step(reach);
     let range = nice_range(-reach.max(step), reach.max(step), step);
-    let marks = event_marks(run, base, &["FIX"], None)
+    let marks = event_marks(run, base, &["FIX"], |_| true)
         .into_iter()
         .map(|(x, kind)| (x, event_ink(&kind, t)))
         .collect();

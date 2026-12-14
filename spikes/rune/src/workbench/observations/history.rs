@@ -8,7 +8,6 @@ use super::{
 };
 use super::{tag, toggle_focus};
 use crate::State;
-use crate::telemetry::Channel;
 use rune::{Align, Color, Cursor, Drag, El, Shape, Tx, canvas_with, col, el, row};
 use std::sync::Arc;
 
@@ -82,11 +81,9 @@ pub(super) fn view(m: &Model) -> El {
     let mode = m.mode;
     let hist = &m.hist;
     let body = if hist.prns.is_empty() {
-        el().w_full()
-            .h(132.0)
-            .fill(t.field)
-            .radius(4.0)
-            .child(empty(m.missing().unwrap_or("NO C/N₀ OBSERVATIONS"), t))
+        el().w_full().h(132.0).fill(t.field).radius(4.0).child(
+            empty(m.missing_lock().unwrap_or("NO C/N₀ OBSERVATIONS"), t).key("cn0-lock-empty"),
+        )
     } else {
         match mode {
             Mode::Rows => rows(m),
@@ -225,9 +222,7 @@ fn readout(m: &Model, index: usize, prn: u8) -> El {
             };
             (number(Some(f64::from(v)), 1), text_ink)
         }
-        None if m.sat(prn).is_some_and(|s| s.channel == Channel::Lost) => {
-            ("LOST".to_owned(), t.danger)
-        }
+        None if m.lost_at_cursor[usize::from(prn)] => ("LOST".to_owned(), t.danger),
         None => ("—".to_owned(), t.quiet),
     };
     label(text, MONO, focus_ink(m, prn, ink))
@@ -318,14 +313,6 @@ fn spark(m: &Model, index: usize, prn: u8, height: f32, grid: Vec<f32>) -> El {
                     );
                 }
             }
-            if b < values.len() {
-                let x = x_of(b - 1);
-                s = s.stroke(
-                    vec![[x, 2.0], [x, h - 2.0]],
-                    1.2,
-                    t.danger.alpha(0.8 * alpha),
-                );
-            }
         }
         if cursor < values.len() {
             let x = x_of(cursor);
@@ -392,22 +379,12 @@ fn overlay(m: &Model) -> El {
                 let line: Vec<[f32; 2]> = (a..b)
                     .filter_map(|k| Some([x_of(k), y_of(values[k]?)]))
                     .collect();
-                if line.len() > 1 {
-                    s = s.stroke(line, if focused { 2.2 } else { 1.2 }, ink);
-                }
-                if b < values.len() {
-                    let x = x_of(b - 1);
-                    let y = y_of(values[b - 1].unwrap_or(lo));
-                    s = s.stroke(
-                        vec![[x - 2.5, y - 2.5], [x + 2.5, y + 2.5]],
-                        1.2,
-                        t.danger.alpha(0.8),
-                    );
-                    s = s.stroke(
-                        vec![[x - 2.5, y + 2.5], [x + 2.5, y - 2.5]],
-                        1.2,
-                        t.danger.alpha(0.8),
-                    );
+                match line.as_slice() {
+                    [] => {}
+                    &[[x, y]] => {
+                        s = s.fill([[x - 2., y], [x, y - 2.], [x + 2., y], [x, y + 2.]], ink);
+                    }
+                    _ => s = s.stroke(line, if focused { 2.2 } else { 1.2 }, ink),
                 }
             }
         }

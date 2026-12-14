@@ -17,6 +17,18 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "unavailable" => "不可用",
         "NO DATA" => "暂无数据",
         "NO TELEMETRY IN THIS RUN" => "本次运行无遥测数据",
+        "NO CONFIRMED LOCK IN THIS RUN" => "本次运行暂无确认锁定的卫星",
+        "NO CONFIRMED LOCK AT CURSOR" => "当前历元无确认锁定的卫星",
+        "Inspect acquisition results or raw diagnostics for channel activity." => {
+            "可在捕获页或原始诊断中查看通道活动。"
+        }
+        "Show raw channels" => "显示原始通道",
+        "Show locked channels only" => "仅显示锁定通道",
+        "Trial" => "试跟踪",
+        "Raw channel diagnostics" => "原始通道诊断",
+        "No channel diagnostics at this cursor" => "当前历元无通道诊断数据",
+        "No locked samples for this metric at the cursor" => "当前历元无确认锁定的此项数据",
+        "No locked samples for this metric in the run" => "本次运行无确认锁定的此项数据",
         "NO FIX" => "未定位",
         "EPOCH" => "历元",
         "FIX" => "定位",

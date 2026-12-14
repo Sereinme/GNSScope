@@ -2,9 +2,12 @@
 //! `None` whenever the receiver did not report it at that epoch.
 
 use crate::receiver::Epoch;
+use crate::workbench::locked;
+use std::collections::BTreeMap;
 
 /// Per-PRN C/N₀ series aligned to the run's epochs.
 pub(super) struct History {
+    pub first_lock: [Option<usize>; 256],
     pub prns: Vec<u8>,
     pub series: Vec<Vec<Option<f32>>>,
     pub mean: Vec<f32>,
@@ -16,30 +19,19 @@ pub(super) struct History {
 
 impl History {
     pub fn new(epochs: &[Epoch]) -> Self {
-        let mut present = [false; 256];
-        for epoch in epochs {
-            for sat in &epoch.telemetry.satellites {
-                if sat.cn0.is_some_and(f64::is_finite) {
-                    present[sat.prn as usize] = true;
-                }
-            }
-        }
-        let prns: Vec<u8> = (0..=255u8).filter(|&p| present[p as usize]).collect();
-        let mut slot = [usize::MAX; 256];
-        for (index, &prn) in prns.iter().enumerate() {
-            slot[prn as usize] = index;
-        }
-        let mut series = vec![vec![None; epochs.len()]; prns.len()];
+        let mut first_lock = [None; 256];
+        let mut by_prn = BTreeMap::new();
         for (k, epoch) in epochs.iter().enumerate() {
-            for sat in &epoch.telemetry.satellites {
-                let index = slot[sat.prn as usize];
-                if let (Some(value), true) =
-                    (sat.cn0.filter(|v| v.is_finite()), index != usize::MAX)
-                {
-                    series[index][k] = Some(value as f32);
+            for sat in locked::satellites(&epoch.telemetry.satellites) {
+                first_lock[usize::from(sat.prn)].get_or_insert(k);
+                if let Some(value) = sat.cn0.map(|v| v as f32).filter(|v| v.is_finite()) {
+                    by_prn
+                        .entry(sat.prn)
+                        .or_insert_with(|| vec![None; epochs.len()])[k] = Some(value);
                 }
             }
         }
+        let (prns, series): (Vec<_>, Vec<_>) = by_prn.into_iter().unzip();
         let mut mean = vec![];
         let mut max = vec![];
         let mut seen = vec![];
@@ -65,6 +57,7 @@ impl History {
             hi = lo + 15.0;
         }
         Self {
+            first_lock,
             prns,
             series,
             mean,

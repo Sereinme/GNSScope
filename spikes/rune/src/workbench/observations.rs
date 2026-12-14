@@ -6,7 +6,7 @@
 //! displayed run; a value the receiver did not report is shown as "—", never
 //! substituted.
 
-use super::{CAPTION, GUTTER, MONO, Theme, divider, dot, label, panel};
+use super::{CAPTION, GUTTER, MONO, Theme, divider, dot, label, locked, panel};
 use crate::State;
 use crate::receiver::{Epoch, Run};
 use crate::telemetry::{Channel, Position, Satellite};
@@ -143,7 +143,8 @@ struct Model<'a> {
     mode: Mode,
     sort: SortKey,
     descending: bool,
-    sats: &'a [Satellite],
+    sats: Vec<&'a Satellite>,
+    lost_at_cursor: [bool; 256],
     fix: Option<&'a Position>,
     /// False for runs saved before per-epoch telemetry existed.
     telemetry: bool,
@@ -169,6 +170,15 @@ impl<'a> Model<'a> {
             !epoch.telemetry.satellites.is_empty() || epoch.telemetry.position.is_some()
         });
         let telemetry_at = epochs.get(cursor).map(|epoch| &epoch.telemetry);
+        let hist = History::new(epochs);
+        let mut lost_at_cursor = [false; 256];
+        if let Some(data) = telemetry_at {
+            for sat in &data.satellites {
+                let prn = usize::from(sat.prn);
+                lost_at_cursor[prn] = sat.channel == Channel::Lost
+                    && hist.first_lock[prn].is_some_and(|first| first < cursor);
+            }
+        }
         let overview = &state.overview;
         let page = if overview.page > 1.0 {
             overview.page
@@ -182,14 +192,20 @@ impl<'a> Model<'a> {
             times: Arc::new(times),
             duration: run.map_or(1, |run| run.duration_ms(settings)).max(1) as f32,
             cursor,
-            focus: state.focus_prn,
+            focus: state
+                .focus_prn
+                .filter(|&prn| hist.first_lock[usize::from(prn)].is_some()),
             mode: overview.mode,
             sort: overview.sort,
             descending: overview.descending,
-            sats: telemetry_at.map_or(&[][..], |data| data.satellites.as_slice()),
+            sats: telemetry_at
+                .into_iter()
+                .flat_map(|data| locked::satellites(&data.satellites))
+                .collect(),
+            lost_at_cursor,
             fix: telemetry_at.and_then(|data| data.position.as_ref()),
             telemetry,
-            hist: History::new(epochs),
+            hist,
             track: Track::new(epochs),
             page,
             enu_width: if overview.enu > 1.0 {
@@ -210,7 +226,7 @@ impl<'a> Model<'a> {
     }
 
     fn sat(&self, prn: u8) -> Option<&Satellite> {
-        self.sats.iter().find(|sat| sat.prn == prn)
+        self.sats.iter().copied().find(|sat| sat.prn == prn)
     }
 
     /// Why a panel is empty, or `None` when data is present.
@@ -224,34 +240,32 @@ impl<'a> Model<'a> {
         }
     }
 
+    fn missing_lock(&self) -> Option<&'static str> {
+        self.missing().or_else(|| {
+            self.hist
+                .first_lock
+                .iter()
+                .all(Option::is_none)
+                .then_some(locked::NO_LOCK)
+        })
+    }
+
     fn tracked(&self) -> usize {
-        self.sats
-            .iter()
-            .filter(|sat| is_tracked(sat.channel))
-            .count()
+        self.sats.len()
     }
 
     fn visible(&self) -> usize {
         self.sats
             .iter()
             .filter(|sat| {
-                sat.angles
-                    .is_some_and(|a| (0.0..=90.0).contains(&a.elevation_deg))
+                locked::angles(sat).is_some_and(|a| (0.0..=90.0).contains(&a.elevation_deg))
             })
             .count()
     }
 
     fn mean_cn0(&self) -> Option<f64> {
-        let values: Vec<f64> = self.sats.iter().filter_map(|sat| sat.cn0).collect();
-        (!values.is_empty()).then(|| values.iter().sum::<f64>() / values.len() as f64)
+        locked::mean_cn0(&self.epochs.get(self.cursor)?.telemetry.satellites, None)
     }
-}
-
-fn is_tracked(channel: Channel) -> bool {
-    matches!(
-        channel,
-        Channel::Tracking | Channel::Healthy | Channel::Suspect
-    )
 }
 
 fn tone(channel: Channel, t: Theme) -> Color {
@@ -273,11 +287,15 @@ fn toggle_focus(state: &mut State, prn: u8) {
 }
 
 fn number(value: Option<f64>, decimals: usize) -> String {
-    value.map_or_else(|| "—".into(), |value| format!("{value:.decimals$}"))
+    value
+        .filter(|v| v.is_finite())
+        .map_or_else(|| "—".into(), |value| format!("{value:.decimals$}"))
 }
 
 fn signed(value: Option<f64>, decimals: usize) -> String {
-    value.map_or_else(|| "—".into(), |value| format!("{value:+.decimals$}"))
+    value
+        .filter(|v| v.is_finite())
+        .map_or_else(|| "—".into(), |value| format!("{value:+.decimals$}"))
 }
 
 fn clock(ms: f32) -> String {
@@ -407,5 +425,185 @@ fn metrics(m: &Model) -> El {
             .child(cell(epoch_name, epoch, t.amber))
     } else {
         strip
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::preferences::Language;
+    use crate::telemetry::{Angles, Telemetry, TrackDiag};
+    use crate::{Dock, Page, Selection, Status, actions::Metric};
+    use rune::{Env, Runtime};
+
+    fn satellite(prn: u8, channel: Channel, level: f64) -> Satellite {
+        Satellite {
+            prn,
+            channel,
+            cn0: Some(level),
+            doppler: None,
+            pseudorange: None,
+            angles: Some(Angles {
+                azimuth_deg: 142.0,
+                elevation_deg: 32.0,
+                used: false,
+            }),
+        }
+    }
+
+    #[test]
+    fn confirmed_lock_controls_all_overview_modes_and_tracking_selection() {
+        let mut state = State {
+            width: 1200.,
+            selection: Selection::Latest,
+            dock: Dock::Analysis,
+            page: Page::Overview,
+            status: Status::Running,
+            focus_prn: Some(2),
+            ..State::default()
+        };
+        let samples = state.shown_settings().samples_per_ms() * 100;
+        state.run = Some(Run {
+            epochs: [Channel::Healthy, Channel::Reacquiring, Channel::Healthy]
+                .into_iter()
+                .enumerate()
+                .map(|(i, channel)| Epoch {
+                    start_sample: i * samples,
+                    samples,
+                    rms_dbfs: -20.0,
+                    spectrum_dbfs: None,
+                    telemetry: Telemetry {
+                        satellites: vec![
+                            satellite(2, Channel::Tracking, 60.0),
+                            satellite(27, channel, 40. + i as f64),
+                        ],
+                        tracks: vec![TrackDiag {
+                            prn: 2,
+                            prompt: [3.0, 0.5],
+                            early: 2.0,
+                            late: 1.0,
+                            code_phase_chips: 100.0,
+                            dll_error: 0.1,
+                            pll_lock: 0.9,
+                            ms_in_bit: 2,
+                        }],
+                        events: vec!["REACQ G02".into()],
+                        ..Telemetry::default()
+                    },
+                })
+                .collect(),
+            ..Run::default()
+        });
+        let model = Model::new(&state, super::super::theme(state.ui, true));
+        assert_eq!(model.hist.prns, [27]);
+        assert_eq!(model.hist.series[0], [Some(40.), None, Some(42.)]);
+        assert_eq!(model.hist.mean, [41.]);
+        assert_eq!(model.hist.max, [42.]);
+        assert_eq!(model.hist.seen, [2. / 3.]);
+        assert_eq!(model.mean_cn0(), Some(40.));
+        assert_eq!(model.focus, None);
+
+        let mut rt = Runtime::new(state, super::super::view, (1200., 950.), Env::default());
+        let has = |rt: &Runtime<State>, key| {
+            rt.elements()
+                .iter()
+                .any(|el| !el.exiting && el.key.as_deref() == Some(key))
+        };
+        for (mode, good, rejected) in [
+            (Mode::Rows, "cn0-chart-g27", "cn0-chart-g02"),
+            (Mode::Overlay, "cn0-chip-g27", "cn0-chip-g02"),
+            (Mode::Bars, "cn0-bar-g27", "cn0-bar-g02"),
+        ] {
+            rt.update(|s, _| s.overview.mode = mode);
+            rt.frame(0.2);
+            assert!(has(&rt, good) && !has(&rt, rejected));
+            assert!(has(&rt, "sky-g27") && !has(&rt, "sky-g02"));
+            assert!(has(&rt, "sat-g27") && !has(&rt, "sat-g02"));
+        }
+        let readout_is = |rt: &Runtime<State>, text| {
+            rt.elements().iter().any(|el| {
+                !el.exiting
+                    && el.key.as_deref() == Some("cn0-read-g27")
+                    && el.text.as_deref() == Some(text)
+            })
+        };
+        rt.update(|s, _| s.select(1));
+        rt.frame(0.2);
+        assert!(readout_is(&rt, "—"));
+        rt.update(|s, _| {
+            s.run.as_mut().unwrap().epochs[1].telemetry.satellites[1].channel = Channel::Lost
+        });
+        rt.frame(0.2);
+        assert!(readout_is(&rt, "LOST"));
+        assert!(!has(&rt, "sat-g27"));
+        rt.update(|s, _| s.ui.language = Language::Chinese);
+        rt.frame(0.2);
+        assert!(readout_is(&rt, "失锁"));
+        rt.update(|s, _| {
+            s.ui.language = Language::English;
+            s.select(0);
+            s.page = Page::Tracking;
+        });
+        rt.frame(0.2);
+        assert!(has(&rt, "tracking-prn-g27") && !has(&rt, "tracking-prn-g02"));
+        assert!(has(&rt, "track-g27") && !has(&rt, "track-g02"));
+        assert!(!has(&rt, "correlator-plot"));
+        let has_text = |rt: &Runtime<State>, text| {
+            rt.elements()
+                .iter()
+                .any(|el| !el.exiting && el.text.as_deref() == Some(text))
+        };
+        assert!(has_text(&rt, "G27 40.0"));
+
+        rt.update(|s, _| s.select(1));
+        rt.frame(0.2);
+        assert_eq!(rt.state.cursor(), 1);
+        assert!(has(&rt, "tracking-prn-g27"));
+        assert!(!has(&rt, "track-g27"));
+        assert!(!has_text(&rt, "G27 41.0"));
+        rt.update(|s, _| s.select(2));
+        rt.frame(0.2);
+        assert!(has(&rt, "track-g27") && has_text(&rt, "G27 42.0"));
+
+        rt.update(|s, _| {
+            s.ui.language = Language::Chinese;
+            s.transport.metric = Metric::Cn0;
+            for epoch in &mut s.run.as_mut().unwrap().epochs {
+                epoch.telemetry.satellites[1].channel = Channel::Suspect;
+            }
+        });
+        rt.frame(0.2);
+        assert!(has(&rt, "tracking-empty") && has(&rt, "tracking-events"));
+        assert!(has(&rt, "timeline-lock-empty") && has_text(&rt, "本次运行暂无确认锁定的卫星"));
+        assert!(!has(&rt, "tracking-prn-g27") && !has(&rt, "tracking-history"));
+
+        let toggle = |rt: &Runtime<State>| {
+            rt.elements()
+                .into_iter()
+                .find(|el| !el.exiting && el.key.as_deref() == Some("tracking-raw-toggle"))
+                .unwrap()
+        };
+        let off = toggle(&rt);
+        assert_eq!(off.label.as_deref(), Some("显示原始通道"));
+        assert_eq!(off.help, off.label);
+        assert_eq!(off.rect[2], 28.);
+        let (x, y) = rt.find("tracking-raw-toggle").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.2);
+        assert!(has(&rt, "track-raw-g02") && has(&rt, "correlator-plot"));
+        assert!(!has(&rt, "tracking-prn-g02") && !has(&rt, "tracking-history"));
+        assert!(has_text(&rt, "试跟踪"));
+        let on = toggle(&rt);
+        assert_eq!(on.label.as_deref(), Some("仅显示锁定通道"));
+        assert_eq!(on.help, on.label);
+        assert_ne!(on.fill, off.fill);
+        rt.update(|s, _| s.ui.language = Language::English);
+        rt.frame(0.2);
+        assert!(has_text(&rt, "Trial"));
+        assert_eq!(
+            toggle(&rt).help.as_deref(),
+            Some("Show locked channels only")
+        );
     }
 }

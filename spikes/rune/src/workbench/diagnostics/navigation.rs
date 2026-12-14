@@ -308,7 +308,7 @@ fn symbols_card(
         .map(|value| f32::from(value.abs()))
         .sum::<f32>()
         / nav.symbols.len().max(1) as f32;
-    card.child(prn_chips(state, t, "navigation-prn", candidates))
+    card.child(prn_chips(state.focus_prn, t, "navigation-prn", candidates))
         .child(plot)
         .child(
             row()

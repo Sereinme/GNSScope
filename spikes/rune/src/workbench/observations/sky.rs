@@ -6,10 +6,10 @@ use super::{
     CAPTION, MONO, Model, kv, label, number, panel as instrument_frame, signal, tag, toggle_focus,
     tone,
 };
-use super::{HEAD, divider, empty, heading};
+use super::{HEAD, divider, empty, heading, locked};
 use crate::State;
-use crate::telemetry::Channel;
 use rune::{Align, Cursor, El, Phase, Shape, canvas_with, col, el, row};
+use std::collections::BTreeMap;
 use std::f32::consts::TAU;
 
 const MARGIN: f32 = 19.0;
@@ -43,7 +43,6 @@ struct Mark {
     prn: u8,
     pos: [f32; 2],
     used: bool,
-    channel: Channel,
 }
 
 fn circle(c: [f32; 2], radius: f32) -> Vec<[f32; 2]> {
@@ -64,12 +63,11 @@ pub(super) fn view(m: &Model, size: f32) -> El {
             .sats
             .iter()
             .filter_map(|sat| {
-                let a = sat.angles?;
+                let a = locked::angles(sat)?;
                 (0.0..=90.0).contains(&a.elevation_deg).then_some(Mark {
                     prn: sat.prn,
                     pos: geo.at(a.azimuth_deg, a.elevation_deg),
                     used: a.used,
-                    channel: sat.channel,
                 })
             })
             .collect();
@@ -77,29 +75,21 @@ pub(super) fn view(m: &Model, size: f32) -> El {
         marks
     };
     // Whole-run az/el path per satellite, split at the cursor.
-    let mut seen = [false; 256];
-    for epoch in m.epochs {
-        for sat in &epoch.telemetry.satellites {
-            seen[sat.prn as usize] |= sat.angles.is_some();
+    let mut by_prn = BTreeMap::new();
+    for (index, epoch) in m.epochs.iter().enumerate() {
+        for sat in locked::satellites(&epoch.telemetry.satellites) {
+            if let Some(a) = locked::angles(sat).filter(|a| (0.0..=90.0).contains(&a.elevation_deg))
+            {
+                by_prn
+                    .entry(sat.prn)
+                    .or_insert_with(|| vec![None; m.epochs.len()])[index] =
+                    Some(geo.at(a.azimuth_deg, a.elevation_deg));
+            }
         }
     }
-    let trails: Vec<Trail> = (0..=255u8)
-        .filter(|&prn| seen[prn as usize])
-        .map(|prn| {
-            let points: Vec<Option<[f32; 2]>> = m
-                .epochs
-                .iter()
-                .map(|epoch| {
-                    let angles = epoch
-                        .telemetry
-                        .satellites
-                        .iter()
-                        .find(|sat| sat.prn == prn)?
-                        .angles?;
-                    let visible = (0.0..=90.0).contains(&angles.elevation_deg);
-                    visible.then(|| geo.at(angles.azimuth_deg, angles.elevation_deg))
-                })
-                .collect();
+    let trails: Vec<Trail> = by_prn
+        .into_iter()
+        .map(|(prn, points)| {
             let cut = (m.cursor + 1).min(points.len());
             (
                 prn,
@@ -175,25 +165,20 @@ pub(super) fn view(m: &Model, size: f32) -> El {
             } else {
                 (signal(*prn).alpha(0.34), signal(*prn).alpha(0.12), 1.0)
             };
-            for line in future {
-                shape = shape.stroke(line.clone(), width, future_ink);
-            }
-            for line in past {
-                shape = shape.stroke(line.clone(), width, past_ink);
+            for (runs, ink) in [(future, future_ink), (past, past_ink)] {
+                for line in runs {
+                    shape = match line.as_slice() {
+                        &[point] => shape.fill(circle(point, 1.5), ink),
+                        _ => shape.stroke(line.clone(), width, ink),
+                    };
+                }
             }
         }
         // Markers.
         for mark in &canvas_marks {
             let focused = focus == Some(mark.prn);
             let dim = focus.is_some() && !focused;
-            let lost = mark.channel == Channel::Lost;
-            let ink = if focused {
-                t.amber
-            } else if lost {
-                t.danger
-            } else {
-                signal(mark.prn)
-            };
+            let ink = if focused { t.amber } else { signal(mark.prn) };
             let ink = if dim { ink.alpha(0.45) } else { ink };
             let radius = if focused { 5.6 } else { 4.4 };
             if focused {
@@ -254,7 +239,7 @@ pub(super) fn view(m: &Model, size: f32) -> El {
             Align::Start,
         ));
     }
-    // Labels, nudged vertically so neighbours never overlap.
+    // Prefer the outward side, then try either side before sharing space.
     let mut placed: Vec<[f32; 4]> = marks
         .iter()
         .map(|m| [m.pos[0] - 6., m.pos[1] - 6., m.pos[0] + 6., m.pos[1] + 6.])
@@ -263,6 +248,12 @@ pub(super) fn view(m: &Model, size: f32) -> El {
         let y = c - r * (90. - elev) / 90.;
         placed.push([c + 3., y - 13., c + 28., y]);
     }
+    placed.extend([
+        [c - 8., 1., c + 8., 15.],
+        [c - 8., size - 14., c + 8., size],
+        [size - 17., c - 7., size - 1., c + 7.],
+        [3., c - 7., 19., c + 7.],
+    ]);
     for mark in &marks {
         let room_right = mark.pos[0] + 8.0 + LABEL_W <= size - 1.0;
         let room_left = mark.pos[0] - 8.0 - LABEL_W >= 1.0;
@@ -271,24 +262,25 @@ pub(super) fn view(m: &Model, size: f32) -> El {
         } else {
             !room_left
         };
-        let x = if right {
-            mark.pos[0] + 8.0
-        } else {
-            mark.pos[0] - 8.0 - LABEL_W
-        }
-        .clamp(1.0, size - LABEL_W - 1.0);
-        let mut y = mark.pos[1] - LABEL_H * 0.5;
-        for shift in [0.0, -11.0, 11.0, -22.0, 22.0, -33.0, 33.0] {
-            let candidate = (mark.pos[1] - LABEL_H * 0.5 + shift).clamp(1.0, size - LABEL_H - 1.0);
-            let rect = [x, candidate, x + LABEL_W, candidate + LABEL_H];
-            if placed
-                .iter()
-                .all(|p| rect[0] >= p[2] || rect[2] <= p[0] || rect[1] >= p[3] || rect[3] <= p[1])
-            {
-                y = candidate;
-                break;
-            }
-        }
+        let x_at = |right| {
+            (if right {
+                mark.pos[0] + 8.0
+            } else {
+                mark.pos[0] - 8.0 - LABEL_W
+            })
+            .clamp(1.0, size - LABEL_W - 1.0)
+        };
+        let y_at =
+            |shift: f32| (mark.pos[1] - LABEL_H * 0.5 + shift).clamp(1.0, size - LABEL_H - 1.0);
+        let (x, y, right) = [0., -12., 12., -24., 24., -36., 36., -48., 48.]
+            .into_iter()
+            .flat_map(|shift| [right, !right].map(|side| (x_at(side), y_at(shift), side)))
+            .find(|&(x, y, _)| {
+                placed
+                    .iter()
+                    .all(|p| x >= p[2] || x + LABEL_W <= p[0] || y >= p[3] || y + LABEL_H <= p[1])
+            })
+            .unwrap_or((x_at(right), y_at(0.0), right));
         placed.push([x, y, x + LABEL_W, y + LABEL_H]);
         let prn = mark.prn;
         let ink = if focus == Some(prn) {
@@ -311,17 +303,22 @@ pub(super) fn view(m: &Model, size: f32) -> El {
             .on_press(move |state: &mut State| toggle_focus(state, prn)),
         );
     }
-    if let Some(note) = m.missing() {
-        frame = frame.child(empty(note, t));
+    if let Some(note) = m.missing_lock() {
+        frame = frame.child(empty(note, t).key("sky-lock-empty"));
     } else if marks.is_empty() {
-        frame = frame.child(empty("NO GEOMETRY AT CURSOR", t));
+        let note = if m.sats.is_empty() {
+            locked::NO_LOCK_AT_CURSOR
+        } else {
+            "NO GEOMETRY AT CURSOR"
+        };
+        frame = frame.child(empty(note, t).key("sky-lock-empty"));
     }
     let used = marks.iter().filter(|mark| mark.used).count();
     let mean_elevation = {
         let values: Vec<f64> = m
             .sats
             .iter()
-            .filter_map(|sat| sat.angles.map(|a| a.elevation_deg))
+            .filter_map(|sat| locked::angles(sat).map(|a| a.elevation_deg))
             .filter(|e| (0.0..=90.0).contains(e))
             .collect();
         (!values.is_empty()).then(|| values.iter().sum::<f64>() / values.len() as f64)
@@ -341,7 +338,7 @@ pub(super) fn view(m: &Model, size: f32) -> El {
             .child(label("Select a PRN to focus", MONO, t.quiet)),
         Some(prn) => {
             let sat = m.sat(prn);
-            let angles = sat.and_then(|s| s.angles);
+            let angles = sat.and_then(locked::angles);
             col()
                 .gap(1.0)
                 .child(
@@ -398,7 +395,6 @@ pub(super) fn view(m: &Model, size: f32) -> El {
         .child(divider(t))
         .child(legend(t.cyan, true, "Used in PVT"))
         .child(legend(t.cyan, false, "Visible, not used"))
-        .child(legend(t.danger, false, "Lost lock"))
         .child(divider(t))
         .child(focus_card);
     instrument_frame(t)

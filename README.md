@@ -4,9 +4,14 @@
 
 GNSScope is a Rust software receiver for **recorded GPS L1 C/A signals**. Use the Rune desktop workbench to follow a satellite from acquisition through tracking and navigation decoding, inspect the position solution at a particular instant, and compare runs made with different receiver settings.
 
-![GNSScope showing an eight-satellite simulation, sky view, ENU track, PVT, C/N₀ history and a shared timeline](docs/screenshots/workbench-overview.png)
+[Download GNSScope](https://github.com/Sereinme/GNSScope/releases/latest) · [Watch the 14-second replay](docs/screenshots/tracking-replay.mp4) · [What's new in v0.4.0](docs/releases/v0.4.0.md)
 
-*The built-in simulation at 4.0 s. Eight satellites are tracked and seven contribute to the position solution.* [View the light theme](docs/screenshots/workbench-light.png)
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/workbench-light.png">
+  <img src="docs/screenshots/workbench-overview.png" alt="GNSScope replaying a LabSat 4 recording at 46.999 seconds, with nine locked GPS channels, C/N₀ traces, correlators and prompt IQ">
+</picture>
+
+*GPS L1 C/A recorded with a LabSat 4, sampled at 10.230 Msps. At 46.999 s, nine channels have confirmed lock and all nine contribute to the first position fix.* [Dark theme](docs/screenshots/workbench-overview.png) · [Light theme](docs/screenshots/workbench-light.png)
 
 ## Run the workbench
 
@@ -45,6 +50,16 @@ Hover over a toolbar icon to see its action and any keyboard shortcut. The analy
 4. Click the download icon in the title bar (**Export CSV**) to save observation snapshots by epoch and satellite. Missing measurements stay blank. `elapsed_ms` is the snapshot time and `pvt_age_ms` is the age of the displayed solution.
 
 You can pause, resume or queue analyses and save receiver settings as JSON presets. Completed runs are immutable. **Copy to draft** lets you change parameters before processing the same file again.
+
+## A recorded example · Why does G16 leave the table?
+
+![LabSat 4 replay showing G16 marked suspect at 59.999 s and back in lock at 60.123 s, followed by a look at raw channels](docs/screenshots/tracking-replay.gif)
+
+At **59.999 s**, the receiver marks G16 as suspect. Its earlier trace stays visible, its current reading disappears and the locked count drops to eight. At **60.123 s**, the next saved snapshot, G16 has regained lock and the count returns to nine.
+
+A channel can report C/N₀ and Doppler during trial tracking. GNSScope checks the lock state at each snapshot before plotting a sample or including it in mean C/N₀. To investigate repeated acquisition attempts, click **Show raw channels** in the upper right of the **Tracking** table. All 32 channels in this recording are available for inspection while the chart continues to show confirmed samples only.
+
+The [full replay (MP4)](docs/screenshots/tracking-replay.mp4) also shows Doppler and PLL lock. The filename is anonymized and times are relative to the start of the recording. The raw IQ file stays local.
 
 ## Explore the results
 

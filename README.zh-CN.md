@@ -4,9 +4,14 @@
 
 GNSScope 是用 Rust 编写的 **GPS L1 C/A 离线软件接收机**。在 Rune 桌面工作台中，你可以打开一段 IQ 录制文件，跟踪一颗卫星从捕获、锁定到导航电文解码的过程，查看某个时刻的定位结果，也可以对比不同接收机参数下的两次运行。
 
-![GNSScope 中文工作台，展示八星模拟数据的天空图、ENU 轨迹、定位解、逐星载噪比和时间轴](docs/screenshots/workbench-overview-zh.png)
+[下载 GNSScope](https://github.com/Sereinme/GNSScope/releases/latest) · [观看 14 秒实录回放](docs/screenshots/tracking-replay-zh.mp4) · [v0.4.0 更新说明](docs/releases/v0.4.0.md)
 
-*内置模拟示例的第 4 秒，接收机正在跟踪 8 颗卫星，其中 7 颗参与定位。* [查看浅色主题](docs/screenshots/workbench-light-zh.png)
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/workbench-light-zh.png">
+  <img src="docs/screenshots/workbench-overview-zh.png" alt="GNSScope 回放 LabSat 4 实采数据，展示第 46.999 秒的九条载噪比曲线、锁定通道表、相关器和即时支路 IQ">
+</picture>
+
+*这段 GPS L1 C/A 信号由 LabSat 4 以 10.230 Msps 采集。第 46.999 秒，接收机首次定位，9 颗锁定卫星全部参与解算。* [深色主题](docs/screenshots/workbench-overview-zh.png) · [浅色主题](docs/screenshots/workbench-light-zh.png)
 
 ## 启动工作台
 
@@ -47,6 +52,16 @@ open 'artifacts/GNSScope Workbench.app'
 4. 点击标题栏的下载图标（**导出 CSV**），按历元和卫星保存观测快照。缺测字段留空。`elapsed_ms` 表示快照相对文件起点的时间，`pvt_age_ms` 表示当前显示的定位解时龄。
 
 分析任务可以暂停、继续或加入队列，接收机参数可以保存为 JSON 模板。已完成的运行记录只读。需要改参数重跑时，选择**复制到草稿**，原始结果会保留。
+
+## 实录回放 · G16 为什么暂时从表里消失了？
+
+![实测回放中，G16 在 59.999 秒进入可疑状态，下一条快照恢复锁定。打开原始通道表后，试跟踪数据仍不会进入曲线。](docs/screenshots/tracking-replay-zh.gif)
+
+在 **59.999 秒**的快照里，接收机将 G16 标为「可疑」。它的历史曲线仍在，当前读数留空，锁定星数降到 8。到下一条快照 **60.123 秒**，G16 恢复锁定，表里又有 9 颗星。
+
+试跟踪时也能算出载噪比和多普勒。工作台按每条快照的锁定状态绘图，只有确认锁定的样本才计入平均载噪比。要检查反复重捕的通道，在**跟踪**页点击通道表右上角的**显示原始通道**图标。这段实录可以展开查看全部 32 个通道，曲线仍只显示确认锁定的样本。
+
+[完整实录演示（MP4）](docs/screenshots/tracking-replay-zh.mp4)还展示了多普勒和 PLL 锁定度。画面使用匿名文件名，时间相对录制起点计算。原始录制文件不随仓库分发。
 
 ## 八个分析页面
 

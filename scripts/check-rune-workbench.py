@@ -247,7 +247,13 @@ def main():
         lost = render('lost', 'jump-LOSS', *(['next-epoch'] * 5))
         assert lost['cursor-time']['text'] == 'T + 5.700 s'
         assert lost['cn0-read-g16']['text'] == 'LOST' and 'sky-g16' not in lost
+        assert 'sat-g16' not in lost and lost['locked-satellite-count']['text'] == '7 tracked'
+        gap = render('tracking-gap', 'jump-LOSS', 'view-tracking')
+        assert 'tracking-prn-g16' in gap and 'track-g16' not in gap
+        assert len([key for key in gap if key.startswith('track-g')]) == 7
         assert 'sky-g16' in render('reacquired', 'jump-REACQ')
+        relocked = render('tracking-relocked', 'jump-REACQ', 'view-tracking')
+        assert 'track-g16' in relocked and relocked['locked-satellite-count']['text'] == '8 tracked'
         assert 'clear-prn' in render('focus', 'cn0-label-g16')
         assert 'event-list' in render('events', 'events')
         commands = render('commands', 'commands')
@@ -279,6 +285,19 @@ def main():
                 assert (samples, detected) == (160000, 1)
             replay = render('history-' + name, library=name)
             assert replay['run-status']['text'].startswith('Replay') and 'timeline' in replay
+            if name == 'reference':
+                # The 40 ms reference produces trial measurements before lock can be confirmed.
+                with sqlite3.connect(path / (name + '.sqlite3')) as db:
+                    epochs = json.loads(db.execute('SELECT snapshot FROM analysis_runs').fetchone()[0])['epochs']
+                sats = [sat for epoch in epochs for sat in epoch['telemetry']['satellites']]
+                assert any(sat['channel'] == 'Tracking' and sat['doppler'] is not None for sat in sats)
+                assert not any(sat['channel'] == 'Healthy' for sat in sats)
+                assert replay['locked-satellite-count']['text'] == '0 tracked'
+                assert 'cn0-lock-empty' in replay and 'cn0-chart-g01' not in replay
+                unconfirmed = render('unconfirmed', 'view-tracking', library=name)
+                assert 'tracking-empty' in unconfirmed and 'tracking-prn-g01' not in unconfirmed
+                raw = render('unconfirmed-raw', 'view-tracking', 'tracking-raw-toggle', library=name)
+                assert 'track-raw-g01' in raw and 'tracking-history' not in raw
         def prefs(name, *taps, size='548x608', library='ui'):
             return render(name, *taps, library=library, settings=True, size=size)
 

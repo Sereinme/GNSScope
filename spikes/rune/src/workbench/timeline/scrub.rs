@@ -262,7 +262,7 @@ mod tests {
 
     fn preview(rt: &Runtime<State>, expected: &str) {
         let text = element(rt, "timeline-preview-time");
-        assert!(text.opacity > 0.99);
+        assert!(text.opacity > 0.99, "preview for {expected} is hidden");
         assert_eq!(text.text.as_deref(), Some(expected));
     }
 

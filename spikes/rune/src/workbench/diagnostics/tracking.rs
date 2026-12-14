@@ -1,15 +1,15 @@
 //! Tracking page: per-satellite loop health, correlators and prompt phase.
-use super::data::{
-    Metric, Timebase, event_marks, has_metric, in_phase_fraction, metric_series, prompt_trail,
-    tracked_prns,
-};
+use super::data::{Metric, Timebase, event_marks, in_phase_fraction, metric_history, prompt_trail};
 use super::widgets::{
     Action, Chart, Column, Line, Table, TableRow, card, cell, chart, circle, event_ink, heading,
-    legend, missing, number, prn_chips, segmented, signal_color, stat, table,
+    legend, missing, number, prn_chips, segmented, signal_color, signed, stat, table,
 };
 use crate::State;
+use crate::receiver::Epoch;
 use crate::telemetry::{Channel, TrackDiag};
-use crate::workbench::{MONO, PLOT_PAD, Theme, grid, label, scale_x, scale_y};
+use crate::workbench::{
+    Icon, MONO, PLOT_PAD, Theme, grid, icon_button, label, locked, scale_x, scale_y,
+};
 use rune::{El, canvas_with, col, row};
 
 const TRAIL: usize = 48;
@@ -24,31 +24,46 @@ pub(super) fn view(state: &State, t: Theme, stacked: bool) -> El {
     let base = Timebase::of(run, settings);
     let cursor = state.cursor();
     let epoch = run.epochs.get(cursor);
-    let prns = tracked_prns(run);
-    let selected = state
-        .focus_prn
-        .filter(|prn| prns.contains(prn))
-        .or_else(|| {
-            epoch.and_then(|epoch| {
-                epoch
-                    .telemetry
-                    .satellites
-                    .iter()
-                    .find(|sat| sat.cn0.is_some())
-                    .map(|sat| sat.prn)
-            })
-        })
-        .or_else(|| prns.first().copied());
-    if prns.is_empty() {
-        return card(t, "tracking-empty")
-            .child(heading(t, "Tracking", "NO TRACKED SATELLITES"))
+    let metric = state.diagnostics.metric;
+    let series = metric_history(run, metric, base);
+    let prns: Vec<_> = series.keys().copied().collect();
+    let focus = state.focus_prn.filter(|prn| series.contains_key(prn));
+    let selected = focus.or_else(|| {
+        locked::satellites(&epoch?.telemetry.satellites)
+            .map(|sat| sat.prn)
+            .min()
+    });
+    let raw = state.diagnostics.raw_tracking;
+    let raw_toggle = icon_button(
+        t,
+        "tracking-raw-toggle",
+        if raw {
+            "Show locked channels only"
+        } else {
+            "Show raw channels"
+        },
+        Icon::Table,
+        raw,
+        false,
+    )
+    .checked(raw)
+    .on_press(|state: &mut State| state.diagnostics.raw_tracking = !state.diagnostics.raw_tracking);
+    let events = super::widgets::event_log(state, t, "tracking-events", &["TRK", "LOSS", "REACQ"]);
+    let no_lock = || {
+        card(t, "tracking-empty")
+            .child(heading(t, "Tracking", locked::NO_LOCK))
             .child(missing(
                 t,
-                "No channel reached tracking in this run. Acquisition may not have found a signal; see the Acquisition page.",
-            ));
+                "Inspect acquisition results or raw diagnostics for channel activity.",
+            ))
+    };
+    if prns.is_empty() && !raw {
+        return col()
+            .gap(8.0)
+            .child(no_lock().child(raw_toggle))
+            .child(events);
     }
 
-    let metric = state.diagnostics.metric;
     let options = Metric::ALL
         .into_iter()
         .map(|candidate| {
@@ -65,50 +80,46 @@ pub(super) fn view(state: &State, t: Theme, stacked: bool) -> El {
         .justify_between()
         .gap(8.0)
         .child(segmented(t, "tracking-metric", options))
-        .child(prn_chips(state, t, "tracking-prn", &prns));
+        .child(prn_chips(selected, t, "tracking-prn", &prns));
 
-    let focus = state.focus_prn;
-    let lines: Vec<_> = prns
+    let marks = event_marks(run, base, &["LOSS", "REACQ", "ACQ"], |id| {
+        id.is_none_or(|prn| series.contains_key(&prn) && focus.is_none_or(|focus| focus == prn))
+    })
+    .into_iter()
+    .map(|(x, kind)| (x, event_ink(&kind, t)))
+    .collect();
+    let at_cursor: Vec<_> = series
         .iter()
-        .map(|&prn| Line {
+        .filter_map(|(&prn, points)| {
+            let [_, value] = points.get(cursor).copied().flatten()?;
+            Some((
+                format!(
+                    "G{prn:02} {:.*}",
+                    metric.decimals().max(usize::from(metric == Metric::Cn0)),
+                    value
+                ),
+                signal_color(prn),
+            ))
+        })
+        .collect();
+    let lines: Vec<_> = series
+        .into_iter()
+        .filter(|(_, points)| points.iter().any(Option::is_some))
+        .map(|(prn, points)| Line {
             ink: signal_color(prn).alpha(if focus.is_some_and(|id| id != prn) {
                 0.22
             } else {
                 0.9
             }),
             width: if focus == Some(prn) { 2.2 } else { 1.2 },
-            points: metric_series(run, prn, metric, base),
+            points,
         })
         .collect();
     let values = lines
         .iter()
         .flat_map(|line| line.points.iter().flatten().map(|point| point[1]));
     let range = metric.range(values);
-    let marks = event_marks(run, base, &["LOSS", "REACQ", "ACQ"], focus)
-        .into_iter()
-        .map(|(x, kind)| (x, event_ink(&kind, t)))
-        .collect();
-    let history = if has_metric(run, metric) {
-        let at_cursor: Vec<_> = epoch
-            .map(|epoch| {
-                prns.iter()
-                    .filter_map(|&prn| {
-                        let value = metric.value(epoch, prn)?;
-                        Some((
-                            format!(
-                                "G{prn:02} {:.*}",
-                                metric
-                                    .decimals()
-                                    .max(if metric == Metric::Cn0 { 1 } else { 0 }),
-                                value
-                            ),
-                            signal_color(prn),
-                        ))
-                    })
-                    .take(12)
-                    .collect()
-            })
-            .unwrap_or_default();
+    let history = if !lines.is_empty() {
         col()
             .gap(6.0)
             .child(chart(
@@ -126,35 +137,30 @@ pub(super) fn view(state: &State, t: Theme, stacked: bool) -> El {
                 },
             ))
             .child(if at_cursor.is_empty() {
-                missing(
-                    t,
-                    format!("No channel reports {} at this cursor", metric.label()),
-                )
+                missing(t, "No locked samples for this metric at the cursor")
             } else {
                 legend(t, at_cursor)
             })
     } else {
-        missing(
-            t,
-            format!(
-                "This run has no {} values. Runs saved before diagnostics carry only C/N₀ and Doppler.",
-                metric.label()
-            ),
-        )
+        missing(t, "No locked samples for this metric in the run")
     };
-    let history = card(t, "tracking-history-panel")
-        .child(heading(
-            t,
-            metric.label(),
-            format!(
-                "{} · TICKS: ACQ / REACQ / LOSS",
-                metric.unit().to_uppercase()
-            ),
-        ))
-        .child(controls)
-        .child(history);
+    let history = if prns.is_empty() {
+        no_lock()
+    } else {
+        card(t, "tracking-history-panel")
+            .child(heading(
+                t,
+                metric.label(),
+                format!(
+                    "{} · TICKS: ACQ / REACQ / LOSS",
+                    metric.unit().to_uppercase()
+                ),
+            ))
+            .child(controls)
+            .child(history)
+    };
 
-    let rows = table_rows(state, t);
+    let rows = table_rows(epoch, t, raw, state.focus_prn);
     let columns = [
         Column::left("PRN", 38.0),
         Column::left("STATE", 82.0),
@@ -167,7 +173,23 @@ pub(super) fn view(state: &State, t: Theme, stacked: bool) -> El {
         Column::right("BIT ms", 50.0),
     ];
     let channels = card(t, "tracking-channels")
-        .child(heading(t, "Channels", "AT CURSOR"))
+        .child(
+            row()
+                .center_y()
+                .justify_between()
+                .flex_wrap()
+                .gap(6.0)
+                .child(heading(
+                    t,
+                    if raw {
+                        "Raw channel diagnostics"
+                    } else {
+                        "Channels"
+                    },
+                    "AT CURSOR",
+                ))
+                .child(raw_toggle),
+        )
         .child(table(
             t,
             Table {
@@ -176,13 +198,35 @@ pub(super) fn view(state: &State, t: Theme, stacked: bool) -> El {
                 columns: &columns,
                 rows,
                 max_height: 250.0,
-                empty: "No channel is searching or tracking at this cursor",
+                empty: if raw {
+                    "No channel diagnostics at this cursor"
+                } else {
+                    locked::NO_LOCK_AT_CURSOR
+                },
                 sorted: None,
             },
         ));
 
+    let selected = if raw {
+        epoch.and_then(|epoch| {
+            state
+                .focus_prn
+                .filter(|prn| {
+                    epoch.telemetry.satellites.iter().any(|sat| sat.prn == *prn)
+                        || epoch.telemetry.tracks.iter().any(|track| track.prn == *prn)
+                })
+                .or_else(|| epoch.telemetry.tracks.iter().map(|track| track.prn).min())
+        })
+    } else {
+        selected
+    };
     let track = selected.and_then(|prn| {
-        epoch.and_then(|epoch| epoch.telemetry.tracks.iter().find(|track| track.prn == prn))
+        let epoch = epoch?;
+        if raw {
+            epoch.telemetry.tracks.iter().find(|track| track.prn == prn)
+        } else {
+            locked::track_at(epoch, prn)
+        }
     });
     let correlator = correlator_card(
         selected,
@@ -190,9 +234,8 @@ pub(super) fn view(state: &State, t: Theme, stacked: bool) -> El {
         t,
         state.shown_settings().spacing_chips as f32,
     );
-    let trail = selected.map_or_else(Vec::new, |prn| prompt_trail(run, prn, cursor, TRAIL));
+    let trail = selected.map_or_else(Vec::new, |prn| prompt_trail(run, prn, cursor, TRAIL, raw));
     let constellation = constellation_card(selected, trail, t);
-    let events = super::widgets::event_log(state, t, "tracking-events", &["TRK", "LOSS", "REACQ"]);
     if stacked {
         col()
             .gap(8.0)
@@ -216,24 +259,19 @@ pub(super) fn view(state: &State, t: Theme, stacked: bool) -> El {
     }
 }
 
-fn table_rows(state: &State, t: Theme) -> Vec<TableRow> {
-    let Some(epoch) = state
-        .display_run()
-        .and_then(|run| run.epochs.get(state.cursor()))
-    else {
+fn table_rows(epoch: Option<&Epoch>, t: Theme, raw: bool, focus: Option<u8>) -> Vec<TableRow> {
+    let Some(epoch) = epoch else {
         return Vec::new();
     };
-    epoch
-        .telemetry
-        .satellites
-        .iter()
-        .filter(|sat| sat.channel != Channel::Searching || sat.cn0.is_some())
+    let sats = &epoch.telemetry.satellites;
+    let mut tracks = [None; 256];
+    for track in &epoch.telemetry.tracks {
+        tracks[usize::from(track.prn)] = Some(track);
+    }
+    sats.iter()
+        .filter(|sat| raw || locked::is_locked(sat))
         .map(|sat| {
-            let track = epoch
-                .telemetry
-                .tracks
-                .iter()
-                .find(|track| track.prn == sat.prn);
+            let track = tracks[usize::from(sat.prn)];
             let discriminator = track.and_then(|track| {
                 let total = track.early + track.late;
                 (total > 0.0)
@@ -246,27 +284,53 @@ fn table_rows(state: &State, t: Theme) -> Vec<TableRow> {
                 _ => t.quiet,
             };
             TableRow {
-                key: format!("track-g{:02}", sat.prn),
+                key: if raw {
+                    format!("track-raw-g{:02}", sat.prn)
+                } else {
+                    format!("track-g{:02}", sat.prn)
+                },
                 cells: vec![
                     cell(format!("G{:02}", sat.prn)),
-                    cell(sat.channel.label()).ink(state_ink),
-                    cell(number(sat.cn0, 1, "")),
+                    cell(if raw && sat.channel == Channel::Tracking {
+                        "Trial"
+                    } else {
+                        sat.channel.label()
+                    })
+                    .ink(state_ink),
+                    cell(number(sat.cn0.filter(|v| v.is_finite()), 1, "")),
                     cell(
                         sat.doppler
+                            .filter(|v| v.is_finite())
                             .map_or("—".into(), |value| format!("{value:+.0}")),
                     ),
-                    cell(number(track.map(|track| f64::from(track.pll_lock)), 2, "")),
-                    cell(track.map_or("—".into(), |track| format!("{:+.3}", track.dll_error))),
-                    cell(discriminator.map_or("—".into(), |value| format!("{value:+.1}"))),
                     cell(number(
-                        track.map(|track| f64::from(track.code_phase_chips)),
+                        track
+                            .map(|track| f64::from(track.pll_lock))
+                            .filter(|v| v.is_finite()),
+                        2,
+                        "",
+                    )),
+                    cell(
+                        track
+                            .filter(|track| track.dll_error.is_finite())
+                            .map_or("—".into(), |track| format!("{:+.3}", track.dll_error)),
+                    ),
+                    cell(
+                        discriminator
+                            .filter(|v| v.is_finite())
+                            .map_or("—".into(), |value| format!("{value:+.1}")),
+                    ),
+                    cell(number(
+                        track
+                            .map(|track| f64::from(track.code_phase_chips))
+                            .filter(|v| v.is_finite()),
                         1,
                         "",
                     )),
                     cell(track.map_or("—".into(), |track| track.ms_in_bit.to_string())),
                 ],
                 action: Action::Toggle(sat.prn),
-                selected: state.focus_prn == Some(sat.prn),
+                selected: focus == Some(sat.prn),
             }
         })
         .collect()
@@ -275,7 +339,11 @@ fn table_rows(state: &State, t: Theme) -> Vec<TableRow> {
 fn correlator_card(prn: Option<u8>, track: Option<&TrackDiag>, t: Theme, spacing: f32) -> El {
     let title = prn.map_or("—".into(), |prn| format!("G{prn:02}"));
     let card = card(t, "tracking-correlator").child(heading(t, "Correlators", title));
-    let Some(track) = track else {
+    let Some(track) = track.filter(|track| {
+        [track.prompt[0], track.prompt[1], track.early, track.late]
+            .into_iter()
+            .all(f32::is_finite)
+    }) else {
         return card.child(missing(
             t,
             "No correlator output for this satellite at the cursor. The channel was not tracking, or the run predates diagnostics.",
@@ -356,8 +424,8 @@ fn correlator_card(prn: Option<u8>, track: Option<&TrackDiag>, t: Theme, spacing
                         "—".into()
                     },
                 ))
-                .child(stat(t, "DLL ERROR", format!("{:+.3} chip", track.dll_error)))
-                .child(stat(t, "PLL LOCK", format!("{:.2}", track.pll_lock))),
+                .child(stat(t, "DLL ERROR", signed(Some(f64::from(track.dll_error)).filter(|v| v.is_finite()), 3, " chip")))
+                .child(stat(t, "PLL LOCK", number(Some(f64::from(track.pll_lock)).filter(|v| v.is_finite()), 2, ""))),
         )
         .child(label(
             format!("Normalized E/P/L · ±{spacing:.2} chip spacing. Grey line shows ideal correlation."),

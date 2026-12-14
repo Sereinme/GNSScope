@@ -196,10 +196,10 @@ pub fn segmented(t: Theme, prefix: &'static str, options: Vec<(&'static str, Act
 }
 
 /// One chip per satellite; pressing selects that satellite for every page.
-pub fn prn_chips(state: &State, t: Theme, prefix: &'static str, prns: &[u8]) -> El {
+pub fn prn_chips(selected: Option<u8>, t: Theme, prefix: &'static str, prns: &[u8]) -> El {
     let mut chips = row().key(prefix).flex_wrap().gap(5.0).center_y();
     for &prn in prns {
-        let active = state.focus_prn == Some(prn);
+        let active = selected == Some(prn);
         chips = chips.child(
             row()
                 .key(format!("{prefix}-g{prn:02}"))
