@@ -45,6 +45,9 @@ fn chinese(s: &str) -> Option<String> {
     {
         return Some(value.into());
     }
+    if let Some(error) = s.strip_prefix("Could not save personal layout · ") {
+        return Some(format!("无法保存个人布局 · {error}"));
+    }
     if let Some(text) = receiver::dynamic(s).or_else(|| analysis::dynamic(s)) {
         return Some(text);
     }
@@ -116,7 +119,11 @@ fn lookup(s: &str) -> Option<&'static str> {
         "Switch light / dark theme" => "切换深浅主题",
         "Current theme" => "当前主题",
         "Restore default layout" => "恢复默认布局",
-        "Toggle distraction-free layout" => "切换专注布局",
+        "Enter focus layout" => "进入专注布局",
+        "Exit focus layout" => "退出专注布局",
+        "Save personal layout" => "保存个人布局",
+        "Restore personal layout" => "恢复个人布局",
+        "Personal layout saved" => "个人布局已保存",
         "Show simulated receiver example" => "打开模拟接收机示例",
         "Export observations as CSV" => "导出观测量为 CSV",
         "View event log" => "查看事件日志",

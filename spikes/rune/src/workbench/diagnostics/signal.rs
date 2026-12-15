@@ -1,6 +1,7 @@
 //! Signal page: spectrum, front-end (IQ) health and receiver acquisition summary.
+use super::chart::{self, Chart, Id, Line};
 use super::data::{Timebase, nice_range, spectrum_summary};
-use super::widgets::{Chart, Line, card, chart, heading, legend, missing, number, signed, stat};
+use super::widgets::{card, heading, legend, missing, number, signed, stat};
 use crate::State;
 use crate::telemetry::IqStats;
 use crate::workbench::{
@@ -9,10 +10,13 @@ use crate::workbench::{
 };
 use rune::{El, canvas_with, col, row};
 
-pub(super) fn view(state: &State, t: Theme, stacked: bool) -> El {
+pub(super) fn view(state: &State, t: Theme, stacked: bool, expanded: Option<Id>) -> El {
+    let history = history_card(state, t, expanded);
+    if expanded.is_some() {
+        return history;
+    }
     let spectrum = spectrum_panel(state, t, stacked);
     let front_end = front_end_card(state, t);
-    let history = history_card(state, t);
     let summary = spectrum_card(state, t);
     let inspector = inspector_panel(state, t);
     if stacked {
@@ -167,7 +171,7 @@ fn histogram(iq: &IqStats, t: Theme) -> El {
     .radius(6.0)
 }
 
-fn history_card(state: &State, t: Theme) -> El {
+fn history_card(state: &State, t: Theme, expanded: Option<Id>) -> El {
     let card = card(t, "iq-history").child(heading(t, "Front-end history", "I / Q"));
     let (Some(run), settings) = (state.display_run(), state.shown_settings()) else {
         return card.child(missing(t, "Process a recording to see front-end history"));
@@ -193,24 +197,31 @@ fn history_card(state: &State, t: Theme) -> El {
             })
             .collect::<Vec<_>>()
     };
-    let cursor = state.cursor();
-    let cursor_x = run.epochs.get(cursor).map(|epoch| base.x(epoch));
-    let panel_chart = |key: &'static str,
+    let panel_chart = |id,
+                       title,
+                       unit,
                        a: Vec<Option<[f32; 2]>>,
                        b: Vec<Option<[f32; 2]>>,
                        range: (f32, f32),
                        decimals: usize| {
-        chart(
+        chart::view(
+            state,
             t,
             Chart {
-                key,
+                id,
+                title,
+                unit,
                 lines: vec![
                     Line {
+                        id: 0,
+                        name: "I".into(),
                         ink: t.cyan,
                         width: 1.4,
                         points: a,
                     },
                     Line {
+                        id: 1,
+                        name: "Q".into(),
                         ink: t.amber,
                         width: 1.4,
                         points: b,
@@ -218,12 +229,11 @@ fn history_card(state: &State, t: Theme) -> El {
                 ],
                 range,
                 decimals,
-                height: 74.0,
-                cursor_x,
-                selected: Some(cursor),
+                height: 116.0,
+                selected_line: Some(0),
                 marks: Vec::new(),
-                duration_ms: base.duration_ms,
             },
+            expanded == Some(id),
         )
     };
     let level_i = series(|iq| level_db(iq.rms_i).map(|db| db as f32));
@@ -249,11 +259,33 @@ fn history_card(state: &State, t: Theme) -> El {
         .flatten()
         .fold(0.5_f32, |reach, p| reach.max(p[1].abs()));
     let dc_range = nice_range(-reach, reach, 0.5);
-    card.child(label("RMS LEVEL · dBFS", CAPTION, t.quiet))
-        .child(panel_chart("iq-level", level_i, level_q, level_range, 0))
-        .child(label("DC OFFSET · % FS", CAPTION, t.quiet))
-        .child(panel_chart("iq-dc", dc_i, dc_q, dc_range, 1))
-        .child(legend(t, vec![("I".into(), t.cyan), ("Q".into(), t.amber)]))
+    let level = || {
+        panel_chart(
+            Id::IqLevel,
+            "RMS LEVEL · dBFS",
+            "dBFS",
+            level_i,
+            level_q,
+            level_range,
+            1,
+        )
+    };
+    let dc = || {
+        panel_chart(
+            Id::IqDc,
+            "DC OFFSET · % FS",
+            "% FS",
+            dc_i,
+            dc_q,
+            dc_range,
+            2,
+        )
+    };
+    match expanded {
+        Some(Id::IqLevel) => card.child(level()),
+        Some(Id::IqDc) => card.child(dc()),
+        _ => card.child(level()).child(dc()),
+    }
 }
 
 fn spectrum_card(state: &State, t: Theme) -> El {

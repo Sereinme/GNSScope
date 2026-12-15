@@ -4,7 +4,7 @@
 
 GNSScope 是用 Rust 编写的 **GPS L1 C/A 离线软件接收机**。在 Rune 桌面工作台中，你可以打开一段 IQ 录制文件，跟踪一颗卫星从捕获、锁定到导航电文解码的过程，查看某个时刻的定位结果，也可以对比不同接收机参数下的两次运行。
 
-[下载 GNSScope](https://github.com/Sereinme/GNSScope/releases/latest) · [观看 14 秒实录回放](docs/screenshots/tracking-replay-zh.mp4) · [v0.4.0 更新说明](docs/releases/v0.4.0.md)
+[下载 GNSScope](https://github.com/Sereinme/GNSScope/releases/latest) · [观看 14 秒实录回放](docs/screenshots/tracking-replay-zh.mp4) · [v0.5.0 更新说明](docs/releases/v0.5.0.md)
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/workbench-light-zh.png">
@@ -38,7 +38,17 @@ open 'artifacts/GNSScope Workbench.app'
 
 1. 在**总览**中选中 G16，观察天空图、载噪比曲线和卫星表如何联动。
 2. 点击左侧**关键事件**中的**失锁**，时间轴跳到 **5.2 秒**。G16 从天空图中消失，载噪比曲线出现缺口，跟踪星数从 8 降为 7。
-3. 点击**重捕获**跳到 **6.4 秒**，切换到**跟踪**页，检查同一时刻的通道状态。
+3. 点击**重捕成功**跳到 **6.4 秒**，切换到**跟踪**页，检查 G16 此时的通道状态。
+4. 双击图表下方的 G16 数值图例，单独查看它的曲线。点 **A**，再点击缺口左端的 **5.1 秒**。点 **B**，再点击右端的 **6.4 秒**。双击图表可以展开大图，按 Esc 返回。
+
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/tracking-ab-light-zh.png">
+  <img src="docs/screenshots/tracking-ab-zh.png" alt="内置模拟示例中，G16 的载噪比曲线在 5.1 秒和 6.4 秒之间断开，A、B 测量结果包含两条有效快照">
+</picture>
+
+*为什么 Δt 是 1.3 秒？* 失锁事件出现在 5.2 秒，最后一条有效读数在 5.1 秒。到 6.4 秒重新锁定时，两个事件相隔 1.2 秒，两条有效读数相隔 1.3 秒。区间均值只计算这两条读数。
+
+点击标题栏的四角图标进入专注布局，再点一次即可恢复两侧面板和原来的宽度。更多操作见[图表与布局说明](spikes/rune/README.md)。
 
 如果想让接收机实际处理一段信号，可选**单星示例**生成 PRN 1 的合成 IQ。**零输入**可用于检查接收机在静默输入下的行为。
 

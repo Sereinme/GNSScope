@@ -4,10 +4,10 @@
 use super::data::{index_at, nice_step, tick_text};
 use super::{
     CAPTION, HEAD, MONO, Mode, Model, clock, dot, empty, label, number, panel as instrument_frame,
-    signal,
 };
 use super::{tag, toggle_focus};
 use crate::State;
+use crate::workbench::{SatelliteFocus, satellite_color};
 use rune::{Align, Color, Cursor, Drag, El, Shape, Tx, canvas_with, col, el, row};
 use std::sync::Arc;
 
@@ -180,25 +180,22 @@ fn time_axis_row(m: &Model, axis: &Axis, left: f32, right: f32) -> El {
     }
 }
 
-fn focus_ink(m: &Model, prn: u8, base: Color) -> Color {
-    match m.focus {
-        Some(id) if id != prn => base.alpha(0.45),
-        _ => base,
-    }
-}
-
-fn tag_cell(m: &Model, prn: u8, height: f32) -> El {
+fn tag_cell(m: &Model, prn: u8, height: f32, focus: SatelliteFocus) -> El {
     let t = m.t;
-    let ink = if m.focus == Some(prn) {
+    let ink = if m.cn0_focus.selected(prn) {
         t.amber
     } else {
-        focus_ink(m, prn, t.ink)
+        focus.text(prn, t.ink, t)
     };
     row()
         .key(format!("cn0-label-g{prn:02}"))
         .role("button")
         .label(format!("Focus G{prn:02}"))
-        .a11y_value(if m.focus == Some(prn) { "Selected" } else { "" })
+        .a11y_value(if m.cn0_focus.selected(prn) {
+            "Selected"
+        } else {
+            ""
+        })
         .focusable(true)
         .focus_ring(1.0, 0.0, t.amber)
         .cursor(Cursor::Pointer)
@@ -209,23 +206,18 @@ fn tag_cell(m: &Model, prn: u8, height: f32) -> El {
         .on_press(move |state: &mut State| toggle_focus(state, prn))
 }
 
-fn readout(m: &Model, index: usize, prn: u8) -> El {
+fn readout(m: &Model, index: usize, prn: u8, focus: SatelliteFocus) -> El {
     let t = m.t;
     let value = m.hist.series[index].get(m.cursor).copied().flatten();
     let (text, ink) = match value {
-        Some(v) => {
-            let color = signal(prn);
-            let text_ink = if t.base == super::super::color("#e6edf3") {
-                color.mix(t.ink, 0.48)
-            } else {
-                color
-            };
-            (number(Some(f64::from(v)), 1), text_ink)
-        }
+        Some(v) => (
+            number(Some(f64::from(v)), 1),
+            focus.text(prn, satellite_color(prn, t), t),
+        ),
         None if m.lost_at_cursor[usize::from(prn)] => ("LOST".to_owned(), t.danger),
         None => ("—".to_owned(), t.quiet),
     };
-    label(text, MONO, focus_ink(m, prn, ink))
+    label(text, MONO, ink)
         .key(format!("cn0-read-g{prn:02}"))
         .w(READ)
         .align(Align::End)
@@ -239,16 +231,16 @@ fn rows(m: &Model) -> El {
     let height = (172.0 / n as f32).clamp(15.0, 24.0);
     let mut list = col().gap(1.0);
     for (index, &prn) in m.hist.prns.iter().enumerate() {
-        let focused = m.focus == Some(prn);
+        let focused = m.cn0_focus.selected(prn);
         list = list.child(
             row()
                 .key(format!("cn0-g{prn:02}"))
                 .h(height)
                 .center_y()
                 .gap(GAP)
-                .child(tag_cell(m, prn, height))
+                .child(tag_cell(m, prn, height, m.cn0_focus))
                 .child(spark(m, index, prn, height, grid.clone()))
-                .child(readout(m, index, prn))
+                .child(readout(m, index, prn, m.cn0_focus))
                 .fill(if focused {
                     t.amber.alpha(0.08)
                 } else {
@@ -270,9 +262,9 @@ fn spark(m: &Model, index: usize, prn: u8, height: f32, grid: Vec<f32>) -> El {
     let values = m.hist.series[index].clone();
     let times = Arc::clone(&m.times);
     let (duration, lo, hi, cursor) = (m.duration, m.hist.lo, m.hist.hi, m.cursor);
-    let dim = m.focus.is_some_and(|id| id != prn);
-    let focused = m.focus == Some(prn);
-    let ink = signal(prn);
+    let dim = m.cn0_focus.muted(prn);
+    let focused = m.cn0_focus.selected(prn);
+    let ink = m.cn0_focus.ink(prn, satellite_color(prn, t), t);
     canvas_with(move |[w, h], _| {
         if w < 1.0 || h < 1.0 {
             return Shape::new();
@@ -285,7 +277,6 @@ fn spark(m: &Model, index: usize, prn: u8, height: f32, grid: Vec<f32>) -> El {
         s = s.stroke(vec![[0.0, h - 0.5], [w, h - 0.5]], 1.0, t.grid);
         let x_of = |k: usize| (times[k] / duration).clamp(0.0, 1.0) * (w - 1.0) + 0.5;
         let y_of = |v: f32| h - 2.0 - ((v - lo) / (hi - lo)).clamp(0.0, 1.0) * (h - 4.0);
-        let alpha = if dim { 0.4 } else { 1.0 };
         for (a, b) in segments(&values) {
             let line: Vec<[f32; 2]> = (a..b)
                 .filter_map(|k| Some([x_of(k), y_of(values[k]?)]))
@@ -300,17 +291,22 @@ fn spark(m: &Model, index: usize, prn: u8, height: f32, grid: Vec<f32>) -> El {
                             [p[0] + 2.0, p[1]],
                             [p[0], p[1] + 2.0],
                         ],
-                        ink.alpha(alpha),
+                        ink,
                     );
                 }
                 [first, .., last] => {
                     let mut area = line.clone();
                     area.extend([[last[0], h - 1.0], [first[0], h - 1.0]]);
-                    s = s.fill(area, ink.alpha(0.10 * alpha)).stroke(
-                        line.clone(),
-                        if focused { 1.9 } else { 1.3 },
-                        ink.alpha(alpha),
-                    );
+                    let width = if focused {
+                        1.9
+                    } else if dim {
+                        0.9
+                    } else {
+                        1.3
+                    };
+                    s = s
+                        .fill(area, ink.alpha(if dim { 0.07 } else { 0.10 }))
+                        .stroke(line, width, ink);
                 }
             }
         }
@@ -349,7 +345,7 @@ fn overlay(m: &Model) -> El {
         .zip(m.hist.series.iter().cloned())
         .collect();
     let times = Arc::clone(&m.times);
-    let (duration, cursor, focus) = (m.duration, m.cursor, m.focus);
+    let (duration, cursor, focus) = (m.duration, m.cursor, m.cn0_focus);
     let level_lines = fractions(&levels);
     let chart = canvas_with(move |[w, h], _| {
         if w < 1.0 || h < 1.0 {
@@ -367,14 +363,17 @@ fn overlay(m: &Model) -> El {
             s = s.stroke(vec![[0.0, y], [w, y]], 1.0, t.grid);
         }
         let mut order: Vec<&(u8, Vec<Option<f32>>)> = series.iter().collect();
-        order.sort_by_key(|(prn, _)| focus == Some(*prn));
-        for (prn, values) in order {
-            let focused = focus == Some(*prn);
-            let ink = signal(*prn).alpha(if focus.is_some() && !focused {
-                0.22
+        order.sort_by_key(|(prn, _)| focus.selected(*prn));
+        for (prn, values) in order.iter().copied() {
+            let prn = *prn;
+            let ink = focus.ink(prn, satellite_color(prn, t).alpha(0.92), t);
+            let width = if focus.selected(prn) {
+                2.2
+            } else if focus.muted(prn) {
+                0.9
             } else {
-                0.92
-            });
+                1.2
+            };
             for (a, b) in segments(values) {
                 let line: Vec<[f32; 2]> = (a..b)
                     .filter_map(|k| Some([x_of(k), y_of(values[k]?)]))
@@ -384,21 +383,17 @@ fn overlay(m: &Model) -> El {
                     &[[x, y]] => {
                         s = s.fill([[x - 2., y], [x, y - 2.], [x + 2., y], [x, y + 2.]], ink);
                     }
-                    _ => s = s.stroke(line, if focused { 2.2 } else { 1.2 }, ink),
+                    _ => s = s.stroke(line, width, ink),
                 }
             }
         }
         if cursor < times.len() {
             let x = x_of(cursor);
             s = s.stroke(vec![[x, 0.0], [x, h]], 1.2, t.amber.alpha(0.9));
-            for (prn, values) in &series {
+            for (prn, values) in order {
                 if let Some(v) = values[cursor] {
                     let y = y_of(v);
-                    let ink = signal(*prn).alpha(if focus.is_some_and(|id| id != *prn) {
-                        0.35
-                    } else {
-                        1.0
-                    });
+                    let ink = focus.ink(*prn, satellite_color(*prn, t), t);
                     s = s.fill(
                         vec![[x - 3.0, y], [x, y - 3.0], [x + 3.0, y], [x, y + 3.0]],
                         ink,
@@ -429,12 +424,13 @@ fn overlay(m: &Model) -> El {
     let mut chips = row().flex_wrap().gap(4.0);
     for (index, &prn) in m.hist.prns.iter().enumerate() {
         let value = m.hist.series[index].get(m.cursor).copied().flatten();
-        let focused = m.focus == Some(prn);
+        let focused = m.cn0_focus.selected(prn);
         chips = chips.child(
             row()
                 .key(format!("cn0-chip-g{prn:02}"))
                 .role("button")
                 .label(format!("Focus G{prn:02}"))
+                .a11y_value(if focused { "Selected" } else { "" })
                 .focusable(true)
                 .focus_ring(1.0, 0.0, t.amber)
                 .cursor(Cursor::Pointer)
@@ -444,14 +440,18 @@ fn overlay(m: &Model) -> El {
                 .py(2.0)
                 .radius(3.0)
                 .border(1.0, if focused { t.amber } else { t.grid })
-                .child(dot(signal(prn)))
+                .child(dot(m.cn0_focus.ink(prn, satellite_color(prn, t), t)))
                 .child(label(
                     format!(
                         "G{prn:02} {}",
                         value.map_or("—".into(), |v| format!("{v:.1}"))
                     ),
                     MONO,
-                    if value.is_some() { t.ink } else { t.quiet },
+                    if value.is_some() {
+                        m.cn0_focus.text(prn, t.ink, t)
+                    } else {
+                        t.quiet
+                    },
                 ))
                 .on_press(move |state: &mut State| toggle_focus(state, prn)),
         );
@@ -477,12 +477,28 @@ fn bars(m: &Model) -> El {
     let grid = fractions(&axis);
     let n = m.hist.prns.len();
     let height = (172.0 / n as f32).clamp(14.0, 22.0);
+    let focus = SatelliteFocus::among(
+        m.focus,
+        m.hist
+            .prns
+            .iter()
+            .copied()
+            .zip(&m.hist.series)
+            .filter_map(|(prn, values)| values.get(m.cursor).copied().flatten().map(|_| prn)),
+    );
     let mut list = col().gap(1.0);
     for (index, &prn) in m.hist.prns.iter().enumerate() {
         let value = m.hist.series[index].get(m.cursor).copied().flatten();
         let (mean, peak) = (m.hist.mean[index], m.hist.max[index]);
-        let ink = signal(prn);
-        let dim = m.focus.is_some_and(|id| id != prn);
+        let ink = focus.ink(prn, satellite_color(prn, t), t);
+        let dim = focus.muted(prn);
+        let inset = if focus.selected(prn) {
+            3.0
+        } else if dim {
+            5.0
+        } else {
+            4.0
+        };
         let grid = grid.clone();
         let bar = canvas_with(move |[w, h], _| {
             if w < 1.0 || h < 1.0 {
@@ -498,25 +514,24 @@ fn bars(m: &Model) -> El {
                 let x = (f * w).clamp(0.5, w - 0.5);
                 s = s.stroke(vec![[x, 0.0], [x, h]], 1.0, t.grid.alpha(0.6));
             }
-            let alpha = if dim { 0.4 } else { 1.0 };
             if let Some(v) = value {
                 let x = x_of(v);
                 s = s.fill(
-                    vec![[0.0, 4.0], [x, 4.0], [x, h - 4.0], [0.0, h - 4.0]],
-                    ink.alpha(0.85 * alpha),
+                    vec![[0.0, inset], [x, inset], [x, h - inset], [0.0, h - inset]],
+                    ink.alpha(0.85),
                 );
             }
             let mean_x = x_of(mean);
             s = s.stroke(
                 vec![[mean_x, 1.0], [mean_x, h - 1.0]],
                 1.4,
-                t.ink.alpha(0.85 * alpha),
+                focus.ink(prn, t.ink, t).alpha(0.85),
             );
             let peak_x = x_of(peak);
             s = s.stroke(
                 vec![[peak_x, 3.0], [peak_x, h - 3.0]],
                 1.2,
-                t.amber.alpha(0.9 * alpha),
+                focus.ink(prn, t.amber, t).alpha(0.9),
             );
             s
         })
@@ -530,14 +545,14 @@ fn bars(m: &Model) -> El {
                 .h(height)
                 .center_y()
                 .gap(GAP)
-                .fill(if m.focus == Some(prn) {
+                .fill(if m.cn0_focus.selected(prn) {
                     t.amber.alpha(0.08)
                 } else {
                     Color::TRANSPARENT
                 })
-                .child(tag_cell(m, prn, height))
+                .child(tag_cell(m, prn, height, focus))
                 .child(bar)
-                .child(readout(m, index, prn)),
+                .child(readout(m, index, prn, focus)),
         );
     }
     let key = row()

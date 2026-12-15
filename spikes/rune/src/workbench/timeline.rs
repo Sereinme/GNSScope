@@ -4,6 +4,8 @@ use crate::{
     telemetry::{event_kind, event_prn},
 };
 use rune::text_input;
+mod markers;
+use markers::Markers;
 mod ruler;
 use ruler::Ruler;
 mod scrub;
@@ -73,30 +75,6 @@ fn metric_value(e: &crate::receiver::Epoch, metric: Metric, prn: Option<u8>) -> 
             .filter(|v| v.is_finite()),
     }
 }
-fn marker_kind<'a>(
-    events: &'a [String],
-    locked_prns: Option<&[bool; 256]>,
-    first_detection: bool,
-) -> Option<&'a str> {
-    events
-        .iter()
-        .filter(|event| {
-            !matches!(event_kind(event), "ACQ" | "LOSS" | "TRK" | "REACQ")
-                || locked_prns
-                    .is_none_or(|prns| event_prn(event).is_none_or(|prn| prns[usize::from(prn)]))
-        })
-        .map(|event| event_kind(event))
-        .max_by_key(|kind| match *kind {
-            "LOSS" => 5,
-            "FIX" => 4,
-            "REACQ" => 3,
-            "NAV" => 2,
-            _ => 1,
-        })
-        // The legacy first-detection summary carries no PRN to verify against lock history.
-        .or_else(|| (first_detection && locked_prns.is_none()).then_some("ACQ"))
-}
-
 pub(super) fn event_log_action(s: &State) -> &'static str {
     if s.transport.event_log {
         "Hide event log"
@@ -157,26 +135,14 @@ pub(super) fn view(s: &State, t: Theme, width: f32) -> El {
         let pad = ((hi - lo) * 0.12).max(if metric == Metric::Pdop { 0.1 } else { 0.5 });
         ((lo - pad).max(0.), hi + pad)
     };
-    let mut marks = Vec::new();
-    if s.ui.timeline_events {
-        for (i, e) in run.epochs.iter().enumerate() {
-            let time = run.epoch_ms(i, cfg);
-            if !(start..=start + span).contains(&time) {
-                continue;
-            }
-            let f = (time - start) as f32 / span as f32;
-            let first_detection = run.detection.is_some_and(|d| d.epoch == i);
-            if let Some(kind) =
-                marker_kind(&e.telemetry.events, locked_prns.as_ref(), first_detection)
-            {
-                marks.push((
-                    f,
-                    ink(kind, t),
-                    matches!(kind, "LOSS" | "FIX" | "REACQ" | "ACQ"),
-                ));
-            }
-        }
-    }
+    let marks = Markers::new(
+        run,
+        cfg,
+        visible,
+        locked_prns.as_ref(),
+        s.ui.timeline_events,
+        s.ui.language,
+    );
     let focus = (start..=start + span)
         .contains(&ms)
         .then(|| (ms - start) as f32 / span as f32);
@@ -188,12 +154,13 @@ pub(super) fn view(s: &State, t: Theme, width: f32) -> El {
     let plot_width = (width - 2. * PAD).max(1.);
     let ruler = Ruler::new(start, span, plot_width);
     let graph_height = if width < 720. { 42. } else { 54. };
+    let painted_marks = marks.clone();
     let graph = canvas_with(move |[w, h], _| {
         if w < 2. * PLOT_PAD || h < 24. {
             return Shape::new();
         }
         let baseline = h - 10.;
-        let y0 = if marks.is_empty() { 3. } else { 11. };
+        let y0 = if painted_marks.is_empty() { 3. } else { 11. };
         let y1 = baseline - 3.;
         let mut shape = ruler.draw(t, w, baseline);
         for segment in pts.split(|(_, v)| v.is_none()) {
@@ -208,16 +175,7 @@ pub(super) fn view(s: &State, t: Theme, width: f32) -> El {
                 .collect();
             shape = profile(shape, trace, baseline + PLOT_PAD, t.cyan);
         }
-        // Keep incident markers above the samples. Dense navigation updates
-        // remain visible without drawing a fence through the measured signal.
-        for &(f, c, landmark) in &marks {
-            let x = scale_x(f, w);
-            shape = if landmark {
-                shape.fill([[x, 1.], [x + 3.6, 4.6], [x, 8.2], [x - 3.6, 4.6]], c)
-            } else {
-                shape.rounded_rect([x - 2., 2.5, 4., 4.], 2., c)
-            };
-        }
+        shape = painted_marks.draw(shape, t, w);
         if let Some(f) = mark {
             let x = scale_x(f, w);
             shape = shape
@@ -251,7 +209,7 @@ pub(super) fn view(s: &State, t: Theme, width: f32) -> El {
     };
     let scrub = tr
         .scrub
-        .view(t, visible, n > 0)
+        .view(t, visible, n > 0, marks)
         .a11y_value(format!("{ms} milliseconds"))
         .range_value(selected as f64, 0., n.saturating_sub(1) as f64)
         .child(graph)
@@ -601,33 +559,5 @@ mod tests {
         assert_eq!(window(12000, 4000, 1), (1000, 6000));
         assert_eq!(window(12000, 11900, 2), (9000, 3000));
         assert_eq!(window(12000, 0, 5), (0, 375));
-    }
-
-    #[test]
-    fn lock_metrics_filter_markers_before_priority_and_skip_unverified_detection() {
-        let mut prns = [false; 256];
-        for kind in ["ACQ", "LOSS", "TRK", "REACQ"] {
-            let events = [format!("{kind} G16")];
-            assert_eq!(marker_kind(&events, Some(&prns), true), None);
-            assert_eq!(marker_kind(&events, None, true), Some(kind));
-        }
-        assert_eq!(marker_kind(&[], Some(&prns), true), None);
-        assert_eq!(marker_kind(&[], None, true), Some("ACQ"));
-        for event in ["NAV G16 SF1", "FIX Kalman"] {
-            let events = ["LOSS G16".into(), event.into()];
-            assert_eq!(
-                marker_kind(&events, Some(&prns), true),
-                Some(event_kind(event))
-            );
-        }
-        prns[16] = true;
-        assert_eq!(
-            marker_kind(&["ACQ G16".into()], Some(&prns), true),
-            Some("ACQ")
-        );
-        assert_eq!(
-            marker_kind(&["LOSS G16".into()], Some(&prns), false),
-            Some("LOSS")
-        );
     }
 }

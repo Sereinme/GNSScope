@@ -4,7 +4,7 @@
 
 GNSScope is a Rust software receiver for **recorded GPS L1 C/A signals**. Use the Rune desktop workbench to follow a satellite from acquisition through tracking and navigation decoding, inspect the position solution at a particular instant, and compare runs made with different receiver settings.
 
-[Download GNSScope](https://github.com/Sereinme/GNSScope/releases/latest) · [Watch the 14-second replay](docs/screenshots/tracking-replay.mp4) · [What's new in v0.4.0](docs/releases/v0.4.0.md)
+[Download GNSScope](https://github.com/Sereinme/GNSScope/releases/latest) · [Watch the 14-second replay](docs/screenshots/tracking-replay.mp4) · [What's new in v0.5.0](docs/releases/v0.5.0.md)
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/workbench-light.png">
@@ -36,7 +36,17 @@ An empty library opens a 12-second **SIMULATED** preview. To return to it later,
 
 1. Select **G16** in **Overview**. The sky view, C/N₀ history and satellite table share the selection.
 2. Under **Run landmarks**, choose **Loss of lock** at **5.2 s**. G16 drops out of the sky view and its C/N₀ trace has a gap. The tracked count falls from eight to seven.
-3. Choose **Reacquisition** at **6.4 s**. Switch to **Tracking** to inspect the channel at the same instant.
+3. Choose **Reacq. succeeded** at **6.4 s**. Switch to **Tracking** to inspect G16 at the same instant.
+4. Double-click G16 in the value legend to isolate its trace. Click **A**, then the left edge of the gap at **5.1 s**. Click **B**, then the right edge at **6.4 s**. Double-click the plot to expand it and press Esc to return.
+
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/tracking-ab-light.png">
+  <img src="docs/screenshots/tracking-ab.png" alt="Simulated G16 C/N₀ trace with A at 5.1 s, B at 6.4 s and two valid samples in the interval">
+</picture>
+
+*Why does Δt read 1.3 s?* The last valid sample was at 5.1 s, just before the loss event at 5.2 s. Lock returned at 6.4 s. The events are 1.2 s apart and the valid readings are 1.3 s apart. Only those two readings contribute to the mean.
+
+Use the four-corner icon in the title bar to enter focus layout. Click it again to restore the sidebars at their previous widths. See [chart and layout controls](spikes/rune/README.md) for more options.
 
 To process a signal through the receiver without a recording, choose **PRN 1 demo**. It generates synthetic single-satellite IQ. **Zero IQ** exercises the receiver with silent input.
 

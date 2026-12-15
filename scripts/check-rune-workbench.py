@@ -1,4 +1,5 @@
-"""Smoke-test the packaged macOS workbench against isolated, disposable libraries."""
+"""Smoke-test the native workbench against isolated, disposable libraries."""
+import argparse
 import json
 import os
 from pathlib import Path
@@ -25,7 +26,7 @@ def inside(element, width, height, name):
 def check_icon_controls(elements, name):
     """Check rendered descendants, not just the button's accessible name."""
     keys = {e['key']: e for e in elements if e.get('key')}
-    icons = ('nav-runs', 'nav-config', 'nav-analysis', 'export', 'commands', 'open-settings', 'theme',
+    icons = ('nav-runs', 'nav-config', 'nav-analysis', 'export', 'commands', 'focus-layout', 'open-settings', 'theme',
              'new-analysis', 'copy-config', 'rerun', 'events-tab', 'events', 'reference-time',
              'open-iq', 'preset-recording', 'load-settings', 'save-settings', 'configure-draft',
              'first-epoch', 'prev-epoch', 'play', 'next-epoch', 'last-epoch', 'zoom-in', 'zoom-out',
@@ -61,7 +62,7 @@ def check_titlebar(elements, name):
     assert ('nav-analysis' in keys) == (width < COMPACT_WIDTH), name
     assert {'nav-runs', 'nav-config', 'signal-heading'} <= keys.keys(), name
     row = [keys[k] for k in ('workbench-logo', 'nav-runs', 'nav-analysis', 'source-type',
-                             'signal-heading', 'export', 'commands', 'nav-config', 'open-settings') if k in keys]
+                             'signal-heading', 'export', 'commands', 'nav-config', 'focus-layout', 'open-settings') if k in keys]
     for e in row:
         inside(e, width, bar_h, name)
     for left, right in zip(row, row[1:]):
@@ -94,6 +95,9 @@ def check_timeline(screen, name, start_ms, span_ms):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--binary', type=Path, default=BINARY)
+    binary = parser.parse_args().binary.resolve()
     (ROOT / 'target').mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=ROOT / 'target', prefix='rune-check-') as scratch:
         path = Path(scratch)
@@ -101,7 +105,7 @@ def main():
 
         def render(name, *taps, size='1568x900', library=None, settings=False, launch_at=None,
                    escape=False, scale=1, first_tap=0.25, hover=None, dwell=0.45, leave=False,
-                   keyboard_focus=False, events=()):
+                   keyboard_focus=False, focus_help=None, events=()):
             nonlocal count
             script = path / (name + '.json')
             steps = [dict(t=first_tap + i * 0.55, type='tap', key=k) for i, k in enumerate(taps)]
@@ -124,7 +128,7 @@ def main():
             snapshot = path / (name + '.png')
             env = dict(os.environ, GNSSCOPE_RUNE_LIBRARY=str(path / ((library or name) + '.sqlite3')),
                        GNSSCOPE_SPLASH='1' if launch_at is not None else '0')
-            command = [str(BINARY), '--size', size, '--scale', str(scale),
+            command = [str(binary), '--size', size, '--scale', str(scale),
                        '--at', str(at), '--script', str(script),
                        '--tree', str(tree), '--snap', str(snapshot)]
             if not (hover or keyboard_focus or events):
@@ -165,9 +169,11 @@ def main():
                     left, top, width, height = keys['timeline-preview']['rect']
                     assert x <= left and left + width <= x + w, name
                     assert y <= top and top + height <= y + h, name
-            if keyboard_focus:
+            if keyboard_focus or focus_help:
                 focused = [e for e in keys.values() if e['focused'] and e['focusVisible']]
                 assert len(focused) == 1 and focused[0].get('help'), name
+                if focus_help:
+                    assert focused[0]['key'] == focus_help, (name, focused[0]['key'])
                 assert data.get('tooltip', {}).get('text') == focused[0]['help'], name
             if hover:
                 tip = data.get('tooltip')
@@ -185,6 +191,74 @@ def main():
             assert screen['cursor-time']['text'] == 'T + 4.000 s'
             assert screen['view-overview']['rect'][1] == screen['view-compare']['rect'][1], size
             check_timeline(screen, size, 0, 12_000)
+        for size in ('540x520', '1080x760', '1568x960'):
+            focus = render('focus-' + size, 'view-tracking', 'tracking-prn-g16', 'focus-layout',
+                           size=size, hover='focus-layout')
+            assert not {'runs-dock', 'configuration-dock'} & focus.keys()
+            assert {'tracking-history-panel', 'time-ruler', 'tracking-prn-g16'} <= focus.keys()
+            assert focus['cursor-time']['text'] == 'T + 4.000 s'
+            assert 'Exit' in focus['focus-layout']['help']
+            assert focus['analysis-dock']['rect'][2] >= int(size.split('x')[0]) - 32
+            assert focus['tracking-history-unit']['text'] == 'dB-Hz'
+            assert focus['tracking-lock-summary']['text'] == '8 locked'
+            assert focus['tracking-selected-value']['text'] == '36.2'
+            plot = focus['tracking-history']['rect']
+            inside(focus['tracking-history'], *focus['workbench']['rect'][2:], size)
+            if size == '540x520':
+                _, scroll_y, _, scroll_h = focus['Tracking']['rect']
+                _, tick_y, _, tick_h = focus['tracking-history-tick-0']['rect']
+                assert plot[3] == 174 and tick_y + tick_h <= scroll_y + scroll_h + TOLERANCE, (size, plot)
+                plain = render('tracking-unselected-min', 'view-tracking', 'focus-layout', size=size)
+                assert 'tracking-selected-status' not in plain
+                assert plain['tracking-history']['rect'] == plot
+                missing = render('tracking-missing-min', 'ruler-6000', 'view-tracking',
+                                 'tracking-prn-g16', 'focus-layout', size=size)
+                assert missing['tracking-selected-value']['text'] == '—'
+                assert missing['tracking-lock-summary']['text'] == '7 locked'
+                assert missing['tracking-history']['rect'] == plot
+        original = render('uneven-layout', 'nav-runs')
+        restored = render('restore-layout', 'nav-runs', 'focus-layout', 'focus-layout')
+        assert 'runs-dock' not in restored
+        for pane in ('configuration-dock', 'analysis-dock'):
+            assert original[pane]['rect'] == restored[pane]['rect']
+        tracking = ('view-tracking', 'tracking-prn-g16', 'focus-layout')
+        probe = render('chart-probe', *tracking,
+                       events=[dict(t=1.9, type='move', key='tracking-history')])
+        readout = probe['tracking-history-hover-readout']
+        assert 'G16' in readout['text'] and 'dB-Hz' in readout['text']
+        assert readout['rect'][2] >= 190 and probe['cursor-time']['text'] == 'T + 4.000 s'
+        expand = dict(t=1.7, type='double-click', key='tracking-history')
+        large = render('chart-large', *tracking, events=[expand])
+        assert 'diagnostic-chart-expanded' in large
+        assert large['tracking-history']['rect'][3] > probe['tracking-history']['rect'][3]
+        assert large['cursor-time']['text'] == probe['cursor-time']['text']
+        back = render('chart-return', *tracking, events=[expand, dict(t=2.23, type='key', name='Escape')])
+        assert 'diagnostic-chart-expanded' not in back
+        assert back['cursor-time']['text'] == probe['cursor-time']['text']
+        assert back['tracking-history']['rect'] == probe['tracking-history']['rect']
+        armed = render('chart-marker-armed', *tracking, 'tracking-history-mark-b', size='540x520')
+        assert armed['tracking-history-mark-b']['borderColor'] != armed['tracking-history-mark-a']['borderColor']
+        assert armed['tracking-history-tool']['text'] == 'Click a snapshot for cursor B'
+        assert 'tracking-history-measurements' not in armed
+        for size in ('540x520', '1080x760', '1380x970'):
+            measured = render('chart-measure-' + size, *tracking, 'tracking-history-expand',
+                              'tracking-history-mark-a', size=size, events=[
+                                  dict(t=2.75, type='key', name='Enter'),
+                                  dict(t=3.00, type='tap', key='tracking-history-mark-b'),
+                                  dict(t=3.27, type='key', name='Enter'),
+                              ])
+            _, top, _, height = measured['expanded-chart-scroll']['rect']
+            for part in ('zoom-tools', 'marker-tools', 'measure-endpoints', 'measure-deltas',
+                         'measure-stats', 'measure-a', 'measure-b', 'interval-stats', 'interval-count'):
+                item = measured['tracking-history-' + part]
+                assert 'diagnostic-chart-expanded' in item['path']
+                x, y, w, h = item['rect']
+                assert x >= 0 and x + w <= int(size.split('x')[0]), (size, part, item['rect'])
+                assert top <= y and y + h <= top + height + TOLERANCE, (size, part, item['rect'])
+            mark_a, mark_b = (measured['tracking-history-mark-' + mark] for mark in ('a', 'b'))
+            assert mark_a['fill'] != mark_b['fill'] and all(m['fill'] != '#00000000' for m in (mark_a, mark_b))
+            assert measured['tracking-history-delta-time']['text'] == '0 s'
+            assert measured['tracking-history-interval-count']['text'] == '1'
         # In the 12 s example, ruler-6000 is centered on a printed tick at both widths.
         for size, scale in [('540x520', 1), ('1568x960', 2)]:
             def scrub(case, *events):
@@ -251,6 +325,15 @@ def main():
         gap = render('tracking-gap', 'jump-LOSS', 'view-tracking')
         assert 'tracking-prn-g16' in gap and 'track-g16' not in gap
         assert len([key for key in gap if key.startswith('track-g')]) == 7
+        nav_gap = render('navigation-gap', 'jump-LOSS', 'view-navigation')
+        assert nav_gap['navigation-lock-summary']['text'] == '7 locked' and 'nav-g16' not in nav_gap
+        nav_keyboard = render('navigation-keyboard-help', 'view-navigation', 'nav-g03',
+                              focus_help='navigation-message-info', events=[
+                                  dict(t=1.15, type='key', name='Tab', shift=True),
+                              ])
+        assert '18 s' in nav_keyboard['navigation-message-info']['help']
+        nav_tip = render('navigation-hover-help', 'view-navigation', hover='navigation-message-info')
+        assert nav_tip['navigation-table-scroll']['rect'] == nav_keyboard['navigation-table-scroll']['rect']
         assert 'sky-g16' in render('reacquired', 'jump-REACQ')
         relocked = render('tracking-relocked', 'jump-REACQ', 'view-tracking')
         assert 'track-g16' in relocked and relocked['locked-satellite-count']['text'] == '8 tracked'
@@ -298,6 +381,9 @@ def main():
                 assert 'tracking-empty' in unconfirmed and 'tracking-prn-g01' not in unconfirmed
                 raw = render('unconfirmed-raw', 'view-tracking', 'tracking-raw-toggle', library=name)
                 assert 'track-raw-g01' in raw and 'tracking-history' not in raw
+                nav_empty = render('navigation-unconfirmed', 'view-navigation', library=name)
+                assert nav_empty['navigation-lock-summary']['text'] == '0 locked'
+                assert not any(key.startswith('nav-g') for key in nav_empty)
         def prefs(name, *taps, size='548x608', library='ui'):
             return render(name, *taps, library=library, settings=True, size=size)
 
@@ -358,6 +444,45 @@ def main():
         assert '导出' in tip and 'CSV' in tip and modifier + 'E' in ''.join(tip.split())
         assert '设置' in render('zh-tip-compact', hover='open-settings', size='540x520', library='ui')['open-settings']['help']
         assert zh['theme']['help'].endswith('浅色') and zh['cn0-read-g16']['text'] == '36.2'
+        nav_min = render('zh-navigation-min', 'view-navigation', library='ui', size='540x520',
+                         hover='navigation-message-info')
+        assert nav_min['navigation-lock-summary']['text'] == '锁定 8 颗'
+        assert '18 秒' in nav_min['navigation-message-info']['help']
+        x, y, w, h = nav_min['navigation-table-scroll']['rect']
+        _, page_y, _, page_h = nav_min['Navigation']['rect']
+        visible_top = max(y, page_y)
+        visible_bottom = min(y + h, page_y + page_h)
+        _, first_y, _, first_h = nav_min['nav-g03']['rect']
+        assert visible_top <= first_y and first_y + first_h <= visible_bottom + TOLERANCE
+        _, last_y, _, last_h = nav_min['nav-g31']['rect']
+        overflow = last_y + last_h - visible_bottom
+        if overflow > TOLERANCE:
+            nav_min = render('zh-navigation-min-last-row', 'view-navigation', library='ui', size='540x520',
+                             events=[dict(t=0.52, type='scroll', x=x + w / 2,
+                                          y=(visible_top + visible_bottom) / 2, dy=-(overflow + 2))])
+            _, y, _, h = nav_min['navigation-table-scroll']['rect']
+            _, page_y, _, page_h = nav_min['Navigation']['rect']
+            _, last_y, _, last_h = nav_min['nav-g31']['rect']
+        assert y <= last_y and last_y + last_h <= y + h + TOLERANCE
+        assert page_y <= last_y and last_y + last_h <= page_y + page_h + TOLERANCE
+        assert last_y + last_h < nav_min['timeline-controls']['rect'][1]
+        zh_measure = render('zh-measure-min', *tracking, 'tracking-history-expand',
+                            'tracking-history-mark-a', size='540x520', library='ui', events=[
+                                dict(t=2.75, type='key', name='Enter'),
+                                dict(t=3.00, type='tap', key='tracking-history-mark-b'),
+                                dict(t=3.27, type='tap', key='tracking-history'),
+                            ])
+        assert zh_measure['tracking-history-mark-a']['label'] == '设置游标 A'
+        assert zh_measure['tracking-history-measure-a-value']['text'] == '36.2 dB-Hz'
+        assert zh_measure['tracking-history-measure-b-value']['text'] == '—'
+        assert zh_measure['tracking-history-delta-time']['text'] == '2 s'
+        assert zh_measure['tracking-history-delta-value']['text'] == '—'
+        assert zh_measure['tracking-history-interval-count']['text'] == '12'
+        assert zh_measure['cursor-time']['text'] == 'T + 4.000 s'
+        _, scroll_y, _, scroll_h = zh_measure['expanded-chart-scroll']['rect']
+        for part in ('measure-a-value', 'measure-b-value', 'interval-stats'):
+            _, y, _, h = zh_measure['tracking-history-' + part]['rect']
+            assert scroll_y <= y and y + h <= scroll_y + scroll_h + TOLERANCE, part
         assert 'event-legend' not in zh and zh['source-type']['text'] == '模拟数据'
         tabs = dict(overview='总览', iq='信号', acquisition='捕获', tracking='跟踪', navigation='导航',
                     observations='观测量', position='定位', compare='对比')

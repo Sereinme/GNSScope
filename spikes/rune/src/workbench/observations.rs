@@ -140,6 +140,7 @@ struct Model<'a> {
     duration: f32,
     cursor: usize,
     focus: Option<u8>,
+    cn0_focus: super::SatelliteFocus,
     mode: Mode,
     sort: SortKey,
     descending: bool,
@@ -195,6 +196,9 @@ impl<'a> Model<'a> {
             focus: state
                 .focus_prn
                 .filter(|&prn| hist.first_lock[usize::from(prn)].is_some()),
+            cn0_focus: super::SatelliteFocus(
+                state.focus_prn.filter(|&prn| hist.index(prn).is_some()),
+            ),
             mode: overview.mode,
             sort: overview.sort,
             descending: overview.descending,
@@ -275,11 +279,6 @@ fn tone(channel: Channel, t: Theme) -> Color {
         Channel::Lost => t.danger,
         Channel::Searching | Channel::Acquiring => t.quiet,
     }
-}
-
-/// Muted per-PRN hue shared by the sky view, history and table.
-pub(super) fn signal(prn: u8) -> Color {
-    rune::color::oklch(0.78, 0.09, (f32::from(prn) * 137.508).rem_euclid(360.0))
 }
 
 fn toggle_focus(state: &mut State, prn: u8) {
@@ -449,6 +448,251 @@ mod tests {
                 used: false,
             }),
         }
+    }
+
+    #[test]
+    fn overview_and_tracking_share_the_light_satellite_color() {
+        use crate::preferences::Scheme;
+        use crate::workbench::{satellite_color, theme};
+
+        let mut state = State {
+            width: 1600.0,
+            ..State::default()
+        };
+        state.show_example();
+        state.goto_ms(10_000);
+        state.focus_prn = Some(31);
+        state.ui.scheme = Scheme::Dark;
+        let hue = (31.0_f32 * 137.508).rem_euclid(360.0);
+        assert_eq!(
+            satellite_color(31, theme(state.ui, true)),
+            rune::color::oklch(0.78, 0.09, hue)
+        );
+        state.ui.scheme = Scheme::Light;
+        let light = theme(state.ui, true);
+        let ink = satellite_color(31, light);
+        assert_eq!(ink, rune::color::oklch(0.48, 0.14, hue));
+        let luminance = |c: Color| 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+        let contrast = |alpha| {
+            (luminance(light.field) + 0.05) / (luminance(light.field.mix(ink, alpha)) + 0.05)
+        };
+        assert!(contrast(1.0) > 6.0);
+        assert!(contrast(0.92) > 4.0);
+
+        let mut rt = Runtime::new(state, super::super::view, (1600., 1100.), Env::default());
+        let has_swatch = |rt: &Runtime<State>, owner: &str| {
+            rt.elements().iter().any(|el| {
+                !el.exiting && el.path.split('/').any(|part| part == owner) && el.fill == ink
+            })
+        };
+        for mode in [Mode::Rows, Mode::Bars, Mode::Overlay] {
+            rt.update(|s, _| s.overview.mode = mode);
+            rt.frame(0.3);
+            if mode == Mode::Overlay {
+                assert!(has_swatch(&rt, "cn0-chip-g31"));
+            } else {
+                let value = rt
+                    .elements()
+                    .into_iter()
+                    .find(|el| !el.exiting && el.key.as_deref() == Some("cn0-read-g31"))
+                    .unwrap();
+                assert_eq!(value.text_color, Some(ink));
+            }
+            assert!(has_swatch(&rt, "sat-g31"));
+        }
+        rt.update(|s, _| s.choose_page(Page::Tracking));
+        rt.frame(0.3);
+        assert!(has_swatch(&rt, "tracking-prn-g31"));
+        assert!(has_swatch(&rt, "tracking-history-legend-g31"));
+    }
+
+    #[test]
+    fn explicit_focus_follows_the_prn_across_pages_and_modes() {
+        let mut state = State {
+            width: 1600.,
+            ..State::default()
+        };
+        state.show_example();
+        state.goto_ms(10_000);
+        state.runs_open = false;
+        state.configuration_open = false;
+        let t = super::super::theme(state.ui, true);
+        let mut rt = Runtime::new(state, super::super::view, (1600., 1100.), Env::default());
+        rt.frame(0.3);
+        let tap = |rt: &mut Runtime<State>, key: &str| {
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.pointer_leave();
+            rt.settle_all();
+            rt.frame(0.3);
+        };
+        let node = |rt: &Runtime<State>, key: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|el| !el.exiting && el.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing {key}"))
+        };
+        let ink = |rt: &Runtime<State>, parent: &str, text: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|el| {
+                    !el.exiting
+                        && el.path.split('/').any(|part| part == parent)
+                        && el.text.as_deref() == Some(text)
+                })
+                .and_then(|el| el.text_color)
+                .unwrap_or_else(|| panic!("missing {text} under {parent}"))
+        };
+        let muted = super::super::SatelliteFocus(Some(31)).text(3, t.ink, t);
+
+        tap(&mut rt, "view-tracking");
+        assert_eq!(rt.state.focus_prn, None);
+        assert_eq!(ink(&rt, "tracking-lock-summary", "8 locked"), t.muted);
+        let summary_height = node(&rt, "tracking-lock-summary").rect[3];
+        let chart_rect = node(&rt, "tracking-history").rect;
+        assert!(rt.find("tracking-selected-status").is_none());
+        assert!(rt.find("tracking-selected-value").is_none());
+        assert!(rt.find("correlator-plot").is_some());
+        assert_eq!(node(&rt, "tracking-prn-g03").border_color, Some(t.border));
+        assert_eq!(
+            node(&rt, "tracking-history-legend-g03").border_color,
+            Some(t.border)
+        );
+        tap(&mut rt, "tracking-prn-g31");
+        assert_eq!(rt.state.focus_prn, Some(31));
+        let satellite_ink = super::super::satellite_color(31, t);
+        assert_eq!(ink(&rt, "tracking-selected-status", "G31"), satellite_ink);
+        assert_eq!(ink(&rt, "tracking-prn-g31", "G31"), satellite_ink);
+        let legend = node(&rt, "tracking-history-legend-g31");
+        assert!(rt.elements().iter().any(|el| {
+            el.path.starts_with(&legend.path)
+                && el
+                    .text
+                    .as_deref()
+                    .is_some_and(|text| text.starts_with("G31 "))
+                && el.text_color == Some(satellite_ink)
+        }));
+        assert_eq!(node(&rt, "tracking-history").rect, chart_rect);
+        assert_eq!(
+            node(&rt, "tracking-selected-status").rect[3],
+            summary_height
+        );
+        assert!(rt.find("tracking-selected-value").is_some());
+        assert_eq!(ink(&rt, "tracking-prn-g03", "G03"), muted);
+        assert_eq!(ink(&rt, "track-g03", "G03"), muted);
+        tap(&mut rt, "tracking-prn-g03");
+        assert_eq!(
+            ink(&rt, "tracking-prn-g03", "G03"),
+            super::super::satellite_color(3, t)
+        );
+        tap(&mut rt, "tracking-prn-g03");
+        assert_eq!(rt.state.focus_prn, None);
+        assert_eq!(ink(&rt, "tracking-prn-g03", "G03"), t.ink);
+        assert_eq!(ink(&rt, "tracking-lock-summary", "8 locked"), t.muted);
+        assert!(rt.find("tracking-selected-status").is_none());
+        rt.update(|s, _| {
+            s.ui.language = Language::Chinese;
+            s.goto_ms(5700);
+        });
+        rt.frame(0.3);
+        assert_eq!(ink(&rt, "tracking-lock-summary", "锁定 7 颗"), t.muted);
+        rt.update(|s, _| {
+            s.ui.language = Language::English;
+            s.goto_ms(10_000);
+        });
+        rt.frame(0.3);
+
+        tap(&mut rt, "view-overview");
+        let normal = node(&rt, "cn0-read-g03").text_color;
+        tap(&mut rt, "cn0-label-g31");
+        for (mode, key) in [
+            (Mode::Rows, "cn0-read-g03"),
+            (Mode::Overlay, "cn0-chip-g03"),
+            (Mode::Bars, "cn0-read-g03"),
+        ] {
+            rt.update(|s, _| s.overview.mode = mode);
+            rt.frame(0.3);
+            if mode == Mode::Overlay {
+                let chip = node(&rt, key);
+                assert!(rt.elements().iter().any(|el| {
+                    !el.exiting
+                        && el.path.starts_with(&chip.path)
+                        && el
+                            .text
+                            .as_deref()
+                            .is_some_and(|text| text.starts_with("G03 "))
+                        && el.text_color == Some(muted)
+                }));
+            } else {
+                assert_eq!(node(&rt, key).text_color, Some(muted));
+            }
+            assert_eq!(ink(&rt, "sky-g03", "G03"), muted);
+            assert_eq!(ink(&rt, "sat-g03", "G03"), muted);
+        }
+        tap(&mut rt, "view-acquisition");
+        assert_eq!(ink(&rt, "acq-g03", "G03"), muted);
+        tap(&mut rt, "view-navigation");
+        assert_eq!(ink(&rt, "nav-g03", "G03"), muted);
+        assert_eq!(ink(&rt, "navigation-timeline", "G03"), muted);
+        tap(&mut rt, "view-position");
+        assert_eq!(ink(&rt, "position-residuals", "G03"), muted);
+        tap(&mut rt, "clear-prn");
+        assert_eq!(rt.state.focus_prn, None);
+        assert_ne!(ink(&rt, "position-residuals", "G03"), muted);
+        tap(&mut rt, "view-overview");
+        assert_eq!(node(&rt, "cn0-read-g03").text_color, normal);
+        rt.update(|s, _| s.focus_prn = Some(1));
+        rt.frame(0.3);
+        assert_eq!(node(&rt, "cn0-read-g03").text_color, normal);
+        assert_eq!(ink(&rt, "sky-g03", "G03"), t.ink);
+        rt.update(|s, _| {
+            s.focus_prn = Some(31);
+            let cursor = s.cursor();
+            for (i, epoch) in s
+                .run
+                .as_mut()
+                .unwrap()
+                .epochs
+                .iter_mut()
+                .take(cursor + 1)
+                .enumerate()
+            {
+                if let Some(sat) = epoch
+                    .telemetry
+                    .satellites
+                    .iter_mut()
+                    .find(|sat| sat.prn == 31)
+                {
+                    sat.angles = None;
+                    if i == cursor {
+                        sat.cn0 = None;
+                    }
+                }
+            }
+        });
+        rt.settle_all();
+        rt.frame(0.3);
+        assert!(
+            rt.state.run.as_ref().unwrap().epochs[rt.state.cursor() + 1..]
+                .iter()
+                .any(|epoch| {
+                    epoch
+                        .telemetry
+                        .satellites
+                        .iter()
+                        .any(|sat| sat.prn == 31 && sat.angles.is_some())
+                })
+        );
+        assert!(rt.find("sky-g31").is_none());
+        assert_eq!(ink(&rt, "sky-g03", "G03"), t.ink);
+        assert_eq!(ink(&rt, "sat-g03", "G03"), muted);
+        assert_eq!(node(&rt, "cn0-read-g03").text_color, normal);
+        assert_eq!(node(&rt, "cn0-read-g31").text.as_deref(), Some("—"));
+        tap(&mut rt, "cn0-label-g31");
+        assert_eq!(rt.state.focus_prn, None);
+        assert_eq!(ink(&rt, "sky-g03", "G03"), t.ink);
+        assert_eq!(node(&rt, "cn0-read-g03").text_color, normal);
     }
 
     #[test]

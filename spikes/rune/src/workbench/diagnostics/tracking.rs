@@ -1,20 +1,22 @@
 //! Tracking page: per-satellite loop health, correlators and prompt phase.
+use super::chart::{self, Chart, Id, Line};
 use super::data::{Metric, Timebase, event_marks, in_phase_fraction, metric_history, prompt_trail};
 use super::widgets::{
-    Action, Chart, Column, Line, Table, TableRow, card, cell, chart, circle, event_ink, heading,
-    legend, missing, number, prn_chips, segmented, signal_color, signed, stat, table,
+    Action, Column, SIMULATED_DETAIL, Table, TableRow, card, cell, circle, event_ink, heading,
+    missing, number, prn_chips, segmented, signed, stat, table,
 };
-use crate::State;
 use crate::receiver::Epoch;
 use crate::telemetry::{Channel, TrackDiag};
 use crate::workbench::{
-    Icon, MONO, PLOT_PAD, Theme, grid, icon_button, label, locked, scale_x, scale_y,
+    Icon, MONO, PLOT_PAD, TITLE, Theme, grid, icon_button, label, locked, satellite_color, scale_x,
+    scale_y,
 };
-use rune::{El, canvas_with, col, row};
+use crate::{State, i18n};
+use rune::{El, canvas_with, col, el, row};
 
 const TRAIL: usize = 48;
 
-pub(super) fn view(state: &State, t: Theme, stacked: bool) -> El {
+pub(super) fn view(state: &State, t: Theme, stacked: bool, expanded: Option<Id>) -> El {
     let Some(run) = state.display_run() else {
         return card(t, "tracking-empty")
             .child(heading(t, "Tracking", "NO DATA"))
@@ -74,44 +76,56 @@ pub(super) fn view(state: &State, t: Theme, stacked: bool) -> El {
             )
         })
         .collect();
-    let controls = row()
-        .flex_wrap()
-        .center_y()
-        .justify_between()
-        .gap(8.0)
-        .child(segmented(t, "tracking-metric", options))
-        .child(prn_chips(selected, t, "tracking-prn", &prns));
+    let shadowed = expanded.is_none() && state.diagnostics.charts.expanded == Some(Id::Tracking);
+    let metrics = segmented(
+        t,
+        if shadowed {
+            "tracking-inline-metric"
+        } else {
+            "tracking-metric"
+        },
+        options,
+    );
+    let chip_key = if shadowed {
+        "tracking-inline-prn"
+    } else {
+        "tracking-prn"
+    };
+    let chips = prn_chips(state.focus_prn, t, chip_key, &prns, |prn| {
+        satellite_color(prn, t)
+    });
 
-    let marks = event_marks(run, base, &["LOSS", "REACQ", "ACQ"], |id| {
+    let marks = event_marks(run, &["LOSS", "REACQ", "ACQ"], |id| {
         id.is_none_or(|prn| series.contains_key(&prn) && focus.is_none_or(|focus| focus == prn))
     })
     .into_iter()
     .map(|(x, kind)| (x, event_ink(&kind, t)))
     .collect();
-    let at_cursor: Vec<_> = series
-        .iter()
-        .filter_map(|(&prn, points)| {
-            let [_, value] = points.get(cursor).copied().flatten()?;
-            Some((
-                format!(
-                    "G{prn:02} {:.*}",
-                    metric.decimals().max(usize::from(metric == Metric::Cn0)),
-                    value
-                ),
-                signal_color(prn),
-            ))
-        })
-        .collect();
+    let active = focus.and_then(|prn| {
+        epoch?
+            .telemetry
+            .satellites
+            .iter()
+            .find(|sat| sat.prn == prn)
+            .map(|sat| sat.channel)
+    });
+    let current_value = focus.and_then(|prn| {
+        series
+            .get(&prn)?
+            .get(cursor)
+            .copied()
+            .flatten()
+            .map(|point| point[1])
+    });
+    let decimals = metric.decimals().max(usize::from(metric == Metric::Cn0));
     let lines: Vec<_> = series
         .into_iter()
         .filter(|(_, points)| points.iter().any(Option::is_some))
         .map(|(prn, points)| Line {
-            ink: signal_color(prn).alpha(if focus.is_some_and(|id| id != prn) {
-                0.22
-            } else {
-                0.9
-            }),
-            width: if focus == Some(prn) { 2.2 } else { 1.2 },
+            id: prn,
+            name: format!("G{prn:02}"),
+            ink: crate::workbench::satellite_color(prn, t),
+            width: 1.45,
             points,
         })
         .collect();
@@ -120,45 +134,92 @@ pub(super) fn view(state: &State, t: Theme, stacked: bool) -> El {
         .flat_map(|line| line.points.iter().flatten().map(|point| point[1]));
     let range = metric.range(values);
     let history = if !lines.is_empty() {
+        chart::view_with_controls(
+            state,
+            t,
+            Chart {
+                id: Id::Tracking,
+                title: metric.unit(),
+                unit: metric.unit(),
+                lines,
+                range,
+                decimals,
+                height: if stacked { 174.0 } else { 220.0 },
+                selected_line: selected,
+                marks,
+            },
+            expanded == Some(Id::Tracking),
+            Some(metrics),
+        )
+    } else {
         col()
             .gap(6.0)
-            .child(chart(
-                t,
-                Chart {
-                    key: "tracking-history",
-                    lines,
-                    range,
-                    decimals: metric.decimals(),
-                    height: 150.0,
-                    cursor_x: epoch.map(|epoch| base.x(epoch)),
-                    selected: Some(cursor),
-                    marks,
-                    duration_ms: base.duration_ms,
-                },
-            ))
-            .child(if at_cursor.is_empty() {
-                missing(t, "No locked samples for this metric at the cursor")
-            } else {
-                legend(t, at_cursor)
-            })
-    } else {
-        missing(t, "No locked samples for this metric in the run")
+            .child(metrics)
+            .child(missing(t, "No locked samples for this metric in the run"))
     };
+    let count = epoch.map_or(0, |epoch| {
+        locked::satellites(&epoch.telemetry.satellites).count()
+    });
+    let mut readout = row()
+        .gap(8.0)
+        .center_y()
+        .h(18.0)
+        .child(label(format!("{count} locked"), MONO, t.muted).key("tracking-lock-summary"));
+    if let Some(prn) = focus {
+        let status = match active {
+            Some(Channel::Tracking) => "Trial",
+            Some(channel) => channel.label(),
+            None => "NOT REPORTED",
+        };
+        let ink = match active {
+            Some(Channel::Lost | Channel::Suspect) => t.danger,
+            Some(Channel::Healthy) => t.cyan,
+            _ => t.quiet,
+        };
+        readout = readout.child(
+            row()
+                .key("tracking-selected-status")
+                .center_y()
+                .gap(6.0)
+                .child(el().size(1.0, 12.0).fill(t.border))
+                .child(label(format!("G{prn:02}"), MONO, satellite_color(prn, t)))
+                .child(label(status, MONO, ink))
+                .child(
+                    label(
+                        number(current_value.map(f64::from), decimals, ""),
+                        MONO,
+                        t.ink,
+                    )
+                    .key("tracking-selected-value"),
+                )
+                .child(label(metric.unit(), MONO, t.quiet)),
+        );
+    }
+    let mut title = label("Tracking history", TITLE, t.ink);
+    if stacked && epoch.is_some_and(|epoch| epoch.telemetry.simulated) {
+        title = title.help(i18n::tr(SIMULATED_DETAIL));
+    }
     let history = if prns.is_empty() {
         no_lock()
     } else {
         card(t, "tracking-history-panel")
-            .child(heading(
-                t,
-                metric.label(),
-                format!(
-                    "{} · TICKS: ACQ / REACQ / LOSS",
-                    metric.unit().to_uppercase()
-                ),
-            ))
-            .child(controls)
+            .padding(8.0)
+            .gap(4.0)
+            .child(
+                row()
+                    .key("tracking-history-heading")
+                    .center_y()
+                    .justify_between()
+                    .gap(8.0)
+                    .child(title)
+                    .child(readout),
+            )
+            .child(chips)
             .child(history)
     };
+    if expanded == Some(Id::Tracking) {
+        return history;
+    }
 
     let rows = table_rows(epoch, t, raw, state.focus_prn);
     let columns = [

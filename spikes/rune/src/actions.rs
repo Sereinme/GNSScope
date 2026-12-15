@@ -103,6 +103,9 @@ impl State {
         self.select(next);
     }
     pub fn choose_page(&mut self, page: Page) {
+        if page != self.page {
+            self.diagnostics.leave_page();
+        }
         self.dock = Dock::Analysis;
         self.transport.event_log = false;
         self.page = page;
@@ -119,14 +122,6 @@ impl State {
     pub fn pick_iq(&mut self, tx: &mut Tx) {
         self.open_draft();
         self.open_file(tx);
-    }
-    pub fn reset_layout(&mut self) {
-        self.runs_open = true;
-        self.configuration_open = true;
-        self.runs_width = 238.;
-        self.config_width = 262.;
-        self.dock = Dock::Analysis;
-        self.save_layout();
     }
     pub fn export_csv(&mut self, tx: &mut Tx) {
         let Some(run) = self.display_run() else {
@@ -245,6 +240,9 @@ pub(super) fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Command('i') => s.toggle_sidebar(Dock::Configuration),
         Key::Command(c @ '1'..='8') => s.choose_page(Page::ALL[*c as usize - '1' as usize].0),
         Key::Escape => {
+            if workbench::diagnostics::close_expanded(s, tx) {
+                return true;
+            }
             s.shortcuts = false;
             s.focus_prn = None;
             s.notice = None;

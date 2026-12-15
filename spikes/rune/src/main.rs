@@ -6,6 +6,7 @@ mod config;
 mod demo;
 mod i18n;
 mod jobs;
+mod layout;
 mod preferences;
 mod receiver;
 mod telemetry;
@@ -120,6 +121,8 @@ struct State {
     dock: Dock,
     runs_open: bool,
     configuration_open: bool,
+    focus_layout: Option<layout::FocusLayout>,
+    personal_layout: Option<layout::SidebarLayout>,
     selection: Selection,
     archive: Option<Archive>,
     records: Vec<Record>,
@@ -133,6 +136,7 @@ const ARCHIVE_PAGE_SIZE: usize = 10;
 
 impl Default for State {
     fn default() -> Self {
+        let layout = layout::SidebarLayout::default();
         Self {
             launch: None,
             handle: None,
@@ -166,12 +170,14 @@ impl Default for State {
             dragging: false,
             ui: Default::default(),
             preferences_window: None,
-            runs_width: 238.0,
-            config_width: 262.0,
+            runs_width: layout.runs_width,
+            config_width: layout.config_width,
             width: 1568.0,
             dock: Dock::Analysis,
-            runs_open: true,
-            configuration_open: true,
+            runs_open: layout.runs_open,
+            configuration_open: layout.configuration_open,
+            focus_layout: None,
+            personal_layout: None,
             selection: Selection::Draft,
             archive: None,
             records: Vec::new(),
@@ -189,7 +195,8 @@ impl State {
     }
 
     fn toggle_sidebar(&mut self, sidebar: Dock) {
-        if self.compact() {
+        if self.compact() || self.focus_layout.is_some() {
+            self.shortcuts = false;
             self.dock = if self.dock == sidebar {
                 Dock::Analysis
             } else {
@@ -206,7 +213,7 @@ impl State {
     }
 
     fn show_configuration(&mut self) {
-        if self.compact() {
+        if self.compact() || self.focus_layout.is_some() {
             self.dock = Dock::Configuration;
         } else {
             self.configuration_open = true;
@@ -457,6 +464,7 @@ fn main() -> Result<(), String> {
         };
         state.refresh_archive();
         state.restore_session();
+        state.load_personal_layout();
         state.launch = workbench::Launch::start(ui.startup_animation);
         state
     })

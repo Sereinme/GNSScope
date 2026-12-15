@@ -276,23 +276,23 @@ pub fn subframe_arrivals(run: &Run, base: Timebase) -> BTreeMap<u8, Vec<(f32, u8
     arrivals
 }
 
-/// Event occurrences as `(timeline fraction, kind)`, optionally for one satellite.
+/// Event occurrences as `(epoch index, kind)`, optionally for one satellite.
 pub fn event_marks(
     run: &Run,
-    base: Timebase,
     kinds: &[&str],
     includes: impl Fn(Option<u8>) -> bool + Copy,
-) -> Vec<(f32, String)> {
+) -> Vec<(usize, String)> {
     run.epochs
         .iter()
-        .flat_map(|epoch| {
+        .enumerate()
+        .flat_map(|(index, epoch)| {
             epoch
                 .telemetry
                 .events
                 .iter()
                 .filter(move |event| kinds.contains(&event_kind(event)))
                 .filter(move |event| includes(event_prn(event)))
-                .map(move |event| (base.x(epoch), event_kind(event).to_owned()))
+                .map(move |event| (index, event_kind(event).to_owned()))
         })
         .collect()
 }
@@ -1094,14 +1094,12 @@ mod tests {
         assert_eq!(arrivals[&7].iter().map(|a| a.1).collect::<Vec<_>>(), [1, 2]);
         assert!(arrivals[&7][0].0 < arrivals[&7][1].0);
         assert_eq!(arrivals[&9].len(), 1);
-        let marks = event_marks(&run, base, &["LOSS", "NAV"], |id| {
-            id.is_none_or(|prn| prn == 7)
-        });
+        let marks = event_marks(&run, &["LOSS", "NAV"], |id| id.is_none_or(|prn| prn == 7));
         assert_eq!(
             marks.iter().map(|m| m.1.as_str()).collect::<Vec<_>>(),
             ["NAV", "NAV"]
         );
-        assert_eq!(event_marks(&run, base, &["LOSS"], |_| true).len(), 1);
+        assert_eq!(event_marks(&run, &["LOSS"], |_| true).len(), 1);
     }
 
     #[test]

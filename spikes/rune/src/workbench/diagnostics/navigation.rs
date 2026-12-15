@@ -2,12 +2,19 @@
 use super::data::{Timebase, subframe_arrivals};
 use super::widgets::{
     Action, Column, Table, TableRow, card, cell, event_log, heading, missing, prn_chips,
-    scrubbable, signal_color, stat, table,
+    scrubbable, stat, table,
 };
 use crate::State;
+use crate::i18n;
 use crate::telemetry::{NavDiag, Telemetry};
-use crate::workbench::{CAPTION, MONO, PLOT_PAD, Theme, grid, label, scale_x};
+use crate::workbench::{
+    CAPTION, Icon, MONO, PLOT_PAD, SatelliteFocus, TITLE, Theme, grid, icon_button, label, locked,
+    scale_x,
+};
 use rune::{El, Shape, canvas_with, col, row};
+use std::collections::BTreeMap;
+
+const COLUMN_GAP: f32 = 8.0;
 
 pub(super) fn view(state: &State, t: Theme, stacked: bool) -> El {
     let Some(run) = state.display_run() else {
@@ -19,9 +26,10 @@ pub(super) fn view(state: &State, t: Theme, stacked: bool) -> El {
     let cursor = state.cursor();
     let epoch = run.epochs.get(cursor);
     let telemetry = epoch.map(|epoch| &epoch.telemetry);
+    let channels = current_channels(telemetry);
 
     let global = global_card(telemetry, t);
-    let rows = rows(state, telemetry, t);
+    let rows = rows(state.focus_prn, &channels, t);
     let columns = [
         Column::left("PRN", 38.0),
         Column::left("STATUS", 118.0),
@@ -32,39 +40,61 @@ pub(super) fn view(state: &State, t: Theme, stacked: bool) -> El {
         Column::right("AGE s", 54.0),
         Column::right("IODE", 44.0),
         Column::right("TOE s", 64.0),
-        Column::left("HEALTH", 70.0),
+        Column::right("HEALTH", 70.0),
     ];
+    // Allow for table cell gaps, row padding and the surrounding card.
+    let min_status_width = columns.iter().map(|column| column.width).sum::<f32>()
+        + 4.0 * (columns.len() - 1) as f32
+        + 16.0
+        + 26.0;
+    let side_width = (t.content_width * 0.32).clamp(300.0, 420.0);
+    let status_width = t.content_width - COLUMN_GAP - side_width;
+    let stacked = stacked || status_width < min_status_width;
+    let table_theme = Theme {
+        content_width: if stacked {
+            t.content_width
+        } else {
+            status_width
+        },
+        ..t
+    };
     let status = card(t, "navigation-channels")
-        .child(heading(t, "Navigation message", "AT CURSOR"))
+        .child(
+            row()
+                .key("navigation-channels-heading")
+                .center_y()
+                .justify_between()
+                .gap(6.0)
+                .child(label("Navigation message", TITLE, t.ink))
+                .child(
+                    row()
+                        .center_y()
+                        .gap(5.0)
+                        .child(
+                            label(format!("{} locked", channels.len()), MONO, t.muted)
+                                .key("navigation-lock-summary"),
+                        )
+                        .child(
+                            icon_button(t, "navigation-message-info", "Navigation decoding help", Icon::Info, false, false)
+                                .role("img")
+                                .help(i18n::tr("Bit sync starts after about two seconds of tracking. Each subframe lasts 6 s, and the ephemeris needs subframes 1–3, so a first complete set takes at least 18 s of lock.")),
+                        ),
+                ),
+        )
         .child(table(
-            t,
+            table_theme,
             Table {
                 key: "navigation-table",
                 caption: "Navigation decoding per satellite",
                 columns: &columns,
                 rows,
                 max_height: 260.0,
-                empty: "No channel is tracking at this cursor, so nothing is being decoded",
+                empty: locked::NO_LOCK_AT_CURSOR,
                 sorted: None,
             },
-        ))
-        .child(label(
-            "Bit sync starts after about two seconds of tracking. Each subframe lasts 6 s, and the ephemeris needs subframes 1–3, so a first complete set takes at least 18 s of lock.",
-            MONO,
-            t.quiet,
-        ).wrap());
+        ));
 
-    let with_symbols: Vec<u8> = telemetry
-        .into_iter()
-        .flat_map(|telemetry| &telemetry.nav)
-        .filter(|nav| !nav.symbols.is_empty())
-        .map(|nav| nav.prn)
-        .collect();
-    let selected = state
-        .focus_prn
-        .filter(|prn| with_symbols.contains(prn))
-        .or_else(|| with_symbols.first().copied());
-    let symbols = symbols_card(state, t, selected, telemetry, &with_symbols);
+    let symbols = symbols_card(state.focus_prn, t, &channels);
 
     let arrivals = subframe_arrivals(run, base);
     let timeline = timeline_card(
@@ -78,8 +108,8 @@ pub(super) fn view(state: &State, t: Theme, stacked: bool) -> El {
     if stacked {
         col()
             .gap(8.0)
-            .child(global)
             .child(status)
+            .child(global)
             .child(symbols)
             .child(timeline)
             .child(events)
@@ -88,20 +118,20 @@ pub(super) fn view(state: &State, t: Theme, stacked: bool) -> El {
             .gap(8.0)
             .child(
                 row()
-                    .gap(8.0)
+                    .gap(COLUMN_GAP)
                     .child(
                         col()
                             .gap(8.0)
                             .min_w(0.0)
-                            .grow(1.5)
+                            .grow(1.0)
                             .child(status)
                             .child(timeline),
                     )
                     .child(
                         col()
                             .gap(8.0)
-                            .min_w(250.0)
-                            .grow(1.0)
+                            .w(side_width)
+                            .min_w(side_width)
                             .child(global)
                             .child(symbols),
                     ),
@@ -111,38 +141,33 @@ pub(super) fn view(state: &State, t: Theme, stacked: bool) -> El {
 }
 
 /// One-line description of how far navigation decoding has progressed.
-pub(super) fn nav_status(tracking: bool, nav: Option<&NavDiag>) -> &'static str {
+fn nav_status(nav: Option<&NavDiag>) -> &'static str {
     match nav {
-        None if tracking => "Awaiting bit sync",
-        None => "Not tracking",
         Some(nav) if nav.ephemeris.is_some() => "Ephemeris decoded",
         Some(nav) if nav.subframes > 0 => "Decoding subframes",
         Some(nav) if nav.bit_sync.is_some() => "Bit synchronised",
-        Some(_) => "Awaiting bit sync",
+        _ => "Awaiting bit sync",
     }
 }
 
-fn rows(state: &State, telemetry: Option<&Telemetry>, t: Theme) -> Vec<TableRow> {
+fn current_channels(telemetry: Option<&Telemetry>) -> BTreeMap<u8, Option<&NavDiag>> {
     let Some(telemetry) = telemetry else {
-        return Vec::new();
+        return BTreeMap::new();
     };
-    let mut prns: Vec<u8> = telemetry
-        .satellites
+    locked::satellites(&telemetry.satellites)
+        .map(|sat| (sat.prn, telemetry.nav.iter().find(|nav| nav.prn == sat.prn)))
+        .collect()
+}
+
+fn rows(
+    focus_prn: Option<u8>,
+    channels: &BTreeMap<u8, Option<&NavDiag>>,
+    t: Theme,
+) -> Vec<TableRow> {
+    channels
         .iter()
-        .filter(|sat| sat.cn0.is_some())
-        .map(|sat| sat.prn)
-        .chain(telemetry.nav.iter().map(|nav| nav.prn))
-        .collect();
-    prns.sort_unstable();
-    prns.dedup();
-    prns.into_iter()
-        .map(|prn| {
-            let nav = telemetry.nav.iter().find(|nav| nav.prn == prn);
-            let tracking = telemetry
-                .satellites
-                .iter()
-                .any(|sat| sat.prn == prn && sat.cn0.is_some());
-            let status = nav_status(tracking, nav);
+        .map(|(&prn, &nav)| {
+            let status = nav_status(nav);
             let ephemeris = nav.and_then(|nav| nav.ephemeris.as_ref());
             TableRow {
                 key: format!("nav-g{prn:02}"),
@@ -150,7 +175,7 @@ fn rows(state: &State, telemetry: Option<&Telemetry>, t: Theme) -> Vec<TableRow>
                     cell(format!("G{prn:02}")),
                     cell(status).ink(match status {
                         "Ephemeris decoded" => t.cyan,
-                        "Not tracking" | "Awaiting bit sync" => t.quiet,
+                        "Awaiting bit sync" => t.quiet,
                         _ => t.ink,
                     }),
                     cell(
@@ -178,7 +203,7 @@ fn rows(state: &State, telemetry: Option<&Telemetry>, t: Theme) -> Vec<TableRow>
                     },
                 ],
                 action: Action::Toggle(prn),
-                selected: state.focus_prn == Some(prn),
+                selected: focus_prn == Some(prn),
             }
         })
         .collect()
@@ -248,17 +273,24 @@ fn global_card(telemetry: Option<&Telemetry>, t: Theme) -> El {
     ))
 }
 
-fn symbols_card(
-    state: &State,
-    t: Theme,
-    selected: Option<u8>,
-    telemetry: Option<&Telemetry>,
-    candidates: &[u8],
-) -> El {
-    let nav = selected.and_then(|prn| {
-        telemetry.and_then(|telemetry| telemetry.nav.iter().find(|nav| nav.prn == prn))
-    });
-    let title = selected.map_or("—".into(), |prn| format!("G{prn:02}"));
+fn soft_symbols<'a>(
+    channels: &BTreeMap<u8, Option<&'a NavDiag>>,
+    focus_prn: Option<u8>,
+) -> (Vec<u8>, Option<&'a NavDiag>) {
+    let candidates: Vec<u8> = channels
+        .iter()
+        .filter_map(|(&prn, nav)| nav.filter(|nav| !nav.symbols.is_empty()).map(|_| prn))
+        .collect();
+    let nav = focus_prn
+        .filter(|prn| candidates.contains(prn))
+        .or_else(|| candidates.first().copied())
+        .and_then(|prn| channels[&prn]);
+    (candidates, nav)
+}
+
+fn symbols_card(focus_prn: Option<u8>, t: Theme, channels: &BTreeMap<u8, Option<&NavDiag>>) -> El {
+    let (candidates, nav) = soft_symbols(channels, focus_prn);
+    let title = nav.map_or("—".into(), |nav| format!("G{:02}", nav.prn));
     let card = card(t, "navigation-symbols").child(heading(t, "Soft symbols", title));
     let Some(nav) = nav else {
         return card.child(missing(
@@ -267,7 +299,7 @@ fn symbols_card(
         ));
     };
     let symbols = nav.symbols.clone();
-    let ink = signal_color(nav.prn);
+    let ink = crate::workbench::satellite_color(nav.prn, t);
     let plot = canvas_with(move |[width, height], _| {
         let mut shape = grid(width, height, 8, 2, t);
         let count = symbols.len().max(1) as f32;
@@ -308,7 +340,7 @@ fn symbols_card(
         .map(|value| f32::from(value.abs()))
         .sum::<f32>()
         / nav.symbols.len().max(1) as f32;
-    card.child(prn_chips(state.focus_prn, t, "navigation-prn", candidates))
+    card.child(prn_chips(focus_prn, t, "navigation-prn", &candidates, |_| t.amber))
         .child(plot)
         .child(
             row()
@@ -327,7 +359,7 @@ fn symbols_card(
 fn timeline_card(
     state: &State,
     t: Theme,
-    arrivals: &std::collections::BTreeMap<u8, Vec<(f32, u8)>>,
+    arrivals: &BTreeMap<u8, Vec<(f32, u8)>>,
     cursor_x: Option<f32>,
     duration_ms: usize,
 ) -> El {
@@ -340,10 +372,26 @@ fn timeline_card(
         ));
     }
     let mut lanes = col().gap(3.0);
+    let focus = SatelliteFocus::among(
+        state.focus_prn,
+        arrivals
+            .iter()
+            .take(16)
+            .filter(|(_, ticks)| !ticks.is_empty())
+            .map(|(&prn, _)| prn),
+    );
     for (&prn, ticks) in arrivals.iter().take(16) {
         let ticks = ticks.clone();
-        let ink = signal_color(prn);
-        let focused = state.focus_prn == Some(prn);
+        let base = crate::workbench::satellite_color(prn, t);
+        let ink = focus.ink(prn, base, t);
+        let focused = focus.selected(prn);
+        let tick_width = if focused {
+            2.7
+        } else if focus.muted(prn) {
+            1.2
+        } else {
+            2.0
+        };
         let lane = canvas_with(move |[width, height], _| {
             let mut shape = Shape::new().stroke(
                 vec![[PLOT_PAD, height * 0.5], [width - PLOT_PAD, height * 0.5]],
@@ -355,7 +403,7 @@ fn timeline_card(
                 let reach = 3.0 + f32::from(id) * 1.6;
                 shape = shape.stroke(
                     vec![[x, height * 0.5 - reach], [x, height * 0.5 + reach]],
-                    2.0,
+                    tick_width,
                     ink,
                 );
             }
@@ -377,7 +425,11 @@ fn timeline_card(
                     label(
                         format!("G{prn:02}"),
                         MONO,
-                        if focused { t.amber } else { ink },
+                        if focused {
+                            t.amber
+                        } else {
+                            focus.text(prn, base, t)
+                        },
                     )
                     .w(32.0),
                 )
@@ -394,7 +446,108 @@ fn timeline_card(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::telemetry::EphemerisInfo;
+    use crate::preferences::Language;
+    use crate::telemetry::{Channel, EphemerisInfo, Satellite};
+    use rune::{Env, Runtime, runtime::ElementInfo};
+
+    #[test]
+    fn navigation_table_fits_its_viewport_at_workbench_sizes() {
+        for language in [Language::English, Language::Chinese] {
+            for (size, focus, stacked) in [
+                ((1568.0, 960.0), false, false),
+                ((1568.0, 960.0), true, false),
+                ((1280.0, 900.0), false, true),
+                ((540.0, 520.0), false, true),
+            ] {
+                let mut state = State {
+                    width: size.0,
+                    ..State::default()
+                };
+                state.ui.language = language;
+                state.show_example();
+                state.page = crate::Page::Navigation;
+                if focus {
+                    state.toggle_focus_layout();
+                }
+                let mut rt = Runtime::new(state, crate::workbench::view, size, Env::default());
+                rt.frame(0.2);
+                let elements = rt.elements();
+                let by_key = |key| {
+                    elements
+                        .iter()
+                        .find(|element| element.key.as_deref() == Some(key))
+                        .unwrap()
+                };
+                let context = (language, size, focus);
+                let assert_text_visible = |element: &ElementInfo| {
+                    let [text_width, text_height] = element.text_size.unwrap();
+                    assert!(
+                        (element.rect[0] - element.visible[0]).abs() <= 0.5
+                            && element.visible[2] + 0.5 >= text_width
+                            && element.visible[3] + 0.5 >= text_height,
+                        "{context:?}: {:?} clipped to {:?}",
+                        element.text,
+                        element.visible
+                    );
+                };
+
+                let viewport = by_key("navigation-table-scroll");
+                let table = by_key("navigation-table");
+                let nav_row = by_key("nav-g03");
+                let row_prefix = format!("{}/", nav_row.path);
+                let tow = elements
+                    .iter()
+                    .find(|element| {
+                        element.path.starts_with(&row_prefix)
+                            && element.text.as_deref() == Some("172800")
+                    })
+                    .unwrap();
+                assert_text_visible(tow);
+
+                if size.0 > 540.0 {
+                    assert!(table.rect[2] <= viewport.rect[2] + 0.5, "{context:?}");
+                    let header = elements
+                        .iter()
+                        .find(|element| {
+                            element.role == "row"
+                                && element.path.starts_with(&table.path)
+                                && element.key.is_none()
+                        })
+                        .unwrap();
+                    let prefix = format!("{}/", header.path);
+                    let cells = elements.iter().filter(|element| {
+                        element.text.is_some() && element.path.starts_with(&prefix)
+                    });
+                    assert_eq!(cells.clone().count(), 10, "{context:?}");
+                    for cell in cells {
+                        assert_text_visible(cell);
+                    }
+                } else {
+                    assert!(viewport.scroll_axes[0] && table.rect[2] > viewport.rect[2]);
+                }
+
+                let status = by_key("navigation-channels").rect;
+                let symbols = by_key("symbol-plot").rect;
+                assert!(symbols[2] >= 280.0, "{context:?}");
+                if stacked {
+                    assert!(symbols[1] >= status[1] + status[3], "{context:?}");
+                } else {
+                    assert!(symbols[0] >= status[0] + status[2], "{context:?}");
+                }
+            }
+        }
+    }
+
+    fn satellite(prn: u8, channel: Channel, cn0: Option<f64>) -> Satellite {
+        Satellite {
+            prn,
+            channel,
+            cn0,
+            doppler: None,
+            pseudorange: None,
+            angles: None,
+        }
+    }
 
     fn nav(subframes: u32, bit_sync: Option<u16>, ephemeris: bool) -> NavDiag {
         NavDiag {
@@ -418,23 +571,145 @@ mod tests {
 
     #[test]
     fn status_reports_how_far_decoding_has_progressed() {
-        assert_eq!(nav_status(false, None), "Not tracking");
-        assert_eq!(nav_status(true, None), "Awaiting bit sync");
+        assert_eq!(nav_status(None), "Awaiting bit sync");
+        assert_eq!(nav_status(Some(&nav(0, None, false))), "Awaiting bit sync");
         assert_eq!(
-            nav_status(true, Some(&nav(0, None, false))),
-            "Awaiting bit sync"
-        );
-        assert_eq!(
-            nav_status(true, Some(&nav(0, Some(4), false))),
+            nav_status(Some(&nav(0, Some(4), false))),
             "Bit synchronised"
         );
         assert_eq!(
-            nav_status(true, Some(&nav(2, Some(4), false))),
+            nav_status(Some(&nav(2, Some(4), false))),
             "Decoding subframes"
         );
         assert_eq!(
-            nav_status(true, Some(&nav(3, Some(4), true))),
+            nav_status(Some(&nav(3, Some(4), true))),
             "Ephemeris decoded"
         );
+    }
+
+    #[test]
+    fn cursor_rows_require_confirmed_lock_and_are_sorted_and_unique() {
+        let telemetry = Telemetry {
+            satellites: vec![
+                satellite(10, Channel::Healthy, Some(39.0)),
+                satellite(1, Channel::Searching, Some(38.0)),
+                satellite(2, Channel::Acquiring, Some(38.0)),
+                satellite(4, Channel::Tracking, Some(38.0)),
+                satellite(5, Channel::Suspect, Some(38.0)),
+                satellite(23, Channel::Lost, Some(38.0)),
+                satellite(24, Channel::Reacquiring, Some(38.0)),
+                satellite(3, Channel::Healthy, None),
+                satellite(10, Channel::Healthy, None),
+            ],
+            nav: vec![
+                NavDiag {
+                    prn: 23,
+                    ..nav(3, Some(4), true)
+                },
+                NavDiag {
+                    prn: 10,
+                    ..nav(0, Some(7), false)
+                },
+            ],
+            ..Telemetry::default()
+        };
+        let t = crate::workbench::theme(crate::preferences::Preferences::default(), true);
+        let rows = rows(Some(10), &current_channels(Some(&telemetry)), t);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].cells[0].text, "G03");
+        assert_eq!(rows[0].cells[1].text, "Awaiting bit sync");
+        assert!(!rows[0].selected);
+        assert_eq!(rows[1].cells[0].text, "G10");
+        assert_eq!(rows[1].cells[1].text, "Bit synchronised");
+        assert_eq!(rows[1].cells[2].text, "7");
+        assert_eq!(rows[1].action, Action::Toggle(10));
+        assert!(rows[1].selected);
+    }
+
+    #[test]
+    fn no_lock_excludes_cached_navigation_diagnostics() {
+        let telemetry = Telemetry {
+            satellites: vec![satellite(23, Channel::Tracking, Some(42.0))],
+            nav: vec![
+                nav(0, None, true),
+                NavDiag {
+                    prn: 5,
+                    ..nav(0, Some(4), false)
+                },
+                NavDiag {
+                    prn: 24,
+                    symbols: vec![100],
+                    ..nav(0, None, false)
+                },
+            ],
+            ..Telemetry::default()
+        };
+        let t = crate::workbench::theme(crate::preferences::Preferences::default(), true);
+        for telemetry in [None, Some(&telemetry)] {
+            let channels = current_channels(telemetry);
+            assert!(rows(Some(24), &channels, t).is_empty());
+            let (candidates, selected) = soft_symbols(&channels, Some(24));
+            assert!(candidates.is_empty());
+            assert!(selected.is_none());
+        }
+    }
+
+    #[test]
+    fn soft_symbols_follow_cursor_lock_and_keep_satellite_focus() {
+        let mut telemetry = Telemetry {
+            satellites: vec![
+                satellite(10, Channel::Healthy, None),
+                satellite(3, Channel::Healthy, None),
+                satellite(16, Channel::Healthy, None),
+            ],
+            nav: vec![
+                NavDiag {
+                    prn: 10,
+                    symbols: vec![10, -20],
+                    ..nav(0, Some(4), false)
+                },
+                NavDiag {
+                    symbols: vec![30],
+                    ..nav(0, Some(4), false)
+                },
+                NavDiag {
+                    prn: 16,
+                    ..nav(0, Some(4), false)
+                },
+            ],
+            ..Telemetry::default()
+        };
+        let focus_prn = Some(10);
+        let channels = current_channels(Some(&telemetry));
+        let (candidates, selected) = soft_symbols(&channels, focus_prn);
+        assert_eq!(candidates, [3, 10]);
+        assert_eq!(selected.unwrap().symbols, [10, -20]);
+        let (_, selected) = soft_symbols(&channels, Some(16));
+        assert_eq!(selected.unwrap().prn, 3);
+
+        telemetry.satellites[0].channel = Channel::Lost;
+        let channels = current_channels(Some(&telemetry));
+        assert!(!channels.contains_key(&10));
+        let (candidates, selected) = soft_symbols(&channels, focus_prn);
+        assert_eq!(candidates, [3]);
+        assert_eq!(selected.unwrap().symbols, [30]);
+
+        telemetry.satellites[0].channel = Channel::Healthy;
+        telemetry.nav.retain(|nav| nav.prn != 10);
+        let channels = current_channels(Some(&telemetry));
+        assert!(matches!(channels.get(&10), Some(None)));
+        let (candidates, selected) = soft_symbols(&channels, focus_prn);
+        assert_eq!(candidates, [3]);
+        assert_eq!(selected.unwrap().prn, 3);
+
+        telemetry.nav.push(NavDiag {
+            prn: 10,
+            symbols: vec![-40],
+            ..nav(0, Some(7), false)
+        });
+        let channels = current_channels(Some(&telemetry));
+        let (candidates, selected) = soft_symbols(&channels, focus_prn);
+        assert_eq!(candidates, [3, 10]);
+        assert_eq!(selected.unwrap().symbols, [-40]);
     }
 }

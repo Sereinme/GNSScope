@@ -1,11 +1,13 @@
 use super::*;
+use crate::layout::{CONFIG_WIDTH, RUNS_WIDTH};
 use rune::{Tx, text_input};
 
 pub(super) fn view(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool) -> El {
     let compact = s.compact();
+    let (runs_open, configuration_open) = s.visible_sidebars();
     let side_room = (s.width - 550.).max(0.);
-    let lw = if !compact && s.runs_open {
-        s.runs_width.min(if s.configuration_open {
+    let lw = if !compact && runs_open {
+        s.runs_width.min(if configuration_open {
             side_room - 250.
         } else {
             side_room
@@ -13,7 +15,7 @@ pub(super) fn view(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: b
     } else {
         0.
     };
-    let rw = if !compact && s.configuration_open {
+    let rw = if !compact && configuration_open {
         s.config_width.min(side_room - lw)
     } else {
         0.
@@ -79,7 +81,7 @@ pub(super) fn view(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: b
         let mut middle = row().min_h(0.).grow(1.).child(analysis());
         if rw > 0. {
             middle = middle
-                .child(split(t, false))
+                .child(sidebar_gap(s, t, false))
                 .child(config().w(rw).min_w(rw).grow(0.));
         }
         let mut main = col().min_w(0.).min_h(0.).grow(1.).gap(GUTTER).child(middle);
@@ -95,7 +97,7 @@ pub(super) fn view(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: b
         if lw > 0. {
             all = all
                 .child(runs().w(lw).min_w(lw).grow(0.))
-                .child(split(t, true));
+                .child(sidebar_gap(s, t, true));
         }
         all.child(main)
     };
@@ -162,7 +164,10 @@ pub(super) fn view(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: b
     root.child(body.px(GUTTER)).child(footer(s, t))
 }
 
-fn split(t: Theme, left: bool) -> El {
+fn sidebar_gap(s: &State, t: Theme, left: bool) -> El {
+    if s.focus_layout.is_some() {
+        return el().w(GUTTER).min_w(GUTTER);
+    }
     el().key(if left {
         "resize-runs"
     } else {
@@ -176,6 +181,9 @@ fn split(t: Theme, left: bool) -> El {
     .hover(t.cyan.alpha(0.38))
     .press(t.cyan.alpha(0.65))
     .on_drag(move |s: &mut State, d, _| {
+        if s.focus_layout.is_some() {
+            return;
+        }
         let value = if left {
             &mut s.runs_width
         } else {
@@ -187,9 +195,9 @@ fn split(t: Theme, left: bool) -> El {
         *value = if d.cancelled() {
             d.data
         } else if left {
-            (d.data + d.dx).clamp(222., 360.)
+            (d.data + d.dx).clamp(*RUNS_WIDTH.start(), *RUNS_WIDTH.end())
         } else {
-            (d.data - d.dx).clamp(250., 380.)
+            (d.data - d.dx).clamp(*CONFIG_WIDTH.start(), *CONFIG_WIDTH.end())
         };
         if d.phase == Phase::Up {
             s.save_layout();
@@ -203,16 +211,7 @@ fn logo(t: Theme) -> El {
 
 fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool) -> El {
     let compact = s.compact();
-    let runs_open = if compact {
-        s.dock == Dock::Runs
-    } else {
-        s.runs_open
-    };
-    let config_open = if compact {
-        s.dock == Dock::Configuration
-    } else {
-        s.configuration_open
-    };
+    let (runs_open, config_open) = s.visible_sidebars();
     let runs = icon_button(
         t,
         "nav-runs",
@@ -354,6 +353,17 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool) -> E
     .controls("commands-scroll")
     .help_keys([command_key('K')])
     .on_press_tx(State::toggle_commands);
+    let focused = s.focus_layout.is_some();
+    let focus = icon_button(
+        t,
+        "focus-layout",
+        s.focus_layout_action(),
+        Icon::Focus,
+        focused,
+        false,
+    )
+    .checked(focused)
+    .on_press(State::toggle_focus_layout);
     col()
         .key("workbench-header")
         .pt(chrome.top)
@@ -361,6 +371,7 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool) -> E
         .child(
             bar.child(commands)
                 .child(config)
+                .child(focus)
                 .child(preferences_view::gear(t)),
         )
 }
@@ -700,6 +711,8 @@ enum Action {
     Events,
     Demo,
     Focus,
+    SavePersonalLayout,
+    RestorePersonalLayout,
 }
 impl Action {
     fn symbol(self) -> Icon {
@@ -712,6 +725,8 @@ impl Action {
             Self::Theme => Icon::Theme,
             Self::Reset => Icon::Reset,
             Self::Focus => Icon::Focus,
+            Self::SavePersonalLayout => Icon::SaveLayout,
+            Self::RestorePersonalLayout => Icon::Reset,
             Self::Export => Icon::Export,
             Self::Events => Icon::Events,
             Self::Demo => Icon::Signal,
@@ -726,11 +741,7 @@ fn options(s: &State) -> Vec<(Action, &'static str, String)> {
         (Action::New, "New analysis", command_key('N')),
         (Action::Theme, "Switch light / dark theme", String::new()),
         (Action::Reset, "Restore default layout", String::new()),
-        (
-            Action::Focus,
-            "Toggle distraction-free layout",
-            String::new(),
-        ),
+        (Action::Focus, s.focus_layout_action(), String::new()),
     ];
     if !s.busy() {
         items.push((
@@ -751,6 +762,18 @@ fn options(s: &State) -> Vec<(Action, &'static str, String)> {
         for (i, (page, _, title)) in Page::ALL.iter().enumerate() {
             items.push((Action::Page(*page), title, command_key(i + 1)));
         }
+    }
+    items.push((
+        Action::SavePersonalLayout,
+        "Save personal layout",
+        String::new(),
+    ));
+    if s.personal_layout.is_some() {
+        items.push((
+            Action::RestorePersonalLayout,
+            "Restore personal layout",
+            String::new(),
+        ));
     }
     let query = s.command.text.to_lowercase();
     items.retain(|(_, title, _)| {
@@ -777,12 +800,9 @@ fn invoke(s: &mut State, action: Action, tx: &mut Tx, light: bool) {
         Action::Export => s.export_csv(tx),
         Action::Demo => s.show_example(),
         Action::Events => s.transport.event_log = true,
-        Action::Focus => {
-            let open = !s.runs_open && !s.configuration_open;
-            s.runs_open = open;
-            s.configuration_open = open;
-            s.save_layout();
-        }
+        Action::Focus => s.toggle_focus_layout(),
+        Action::SavePersonalLayout => s.save_personal_layout(),
+        Action::RestorePersonalLayout => s.restore_personal_layout(),
     }
 }
 fn commands(s: &State, t: Theme) -> El {
@@ -814,8 +834,13 @@ fn commands(s: &State, t: Theme) -> El {
         list = list.child(label("No matching commands", BODY, t.muted).padding(12.));
     }
     for (i, (action, title, key)) in items.into_iter().enumerate() {
+        let item_key = match action {
+            Action::SavePersonalLayout => "save-personal-layout".into(),
+            Action::RestorePersonalLayout => "restore-personal-layout".into(),
+            _ => format!("action-{i}"),
+        };
         let mut item = row()
-            .key(format!("action-{i}"))
+            .key(item_key)
             .role("button")
             .label(i18n::tr(title))
             .focusable(true)
@@ -937,6 +962,7 @@ mod tests {
                 "export",
                 "commands",
                 "nav-config",
+                "focus-layout",
                 "open-settings",
             ] {
                 let ([x, y, w, h], _) = rt.presented(key).unwrap();
@@ -986,6 +1012,106 @@ mod tests {
                     .starts_with("workbench/status-strip/")
             );
         }
+    }
+
+    #[test]
+    fn focus_layout_restores_asymmetric_sidebars_without_changing_the_analysis() {
+        let mut state = State {
+            runs_open: false,
+            runs_width: 310.,
+            config_width: 303.,
+            ..State::default()
+        };
+        state.show_example();
+        state.goto_ms(5700);
+        state.choose_page(Page::Position);
+        let mut rt = Runtime::new(state, super::super::view, (1568., 900.), Env::default());
+        rt.frame(0.2);
+        let ([_, _, standard_width, _], _) = rt.presented("analysis-dock").unwrap();
+        let (configuration, _) = rt.presented("configuration-dock").unwrap();
+
+        tap(&mut rt, "focus-layout");
+        assert!(rt.state.focus_layout.is_some());
+        assert_eq!(
+            element(&rt, "focus-layout").help.as_deref(),
+            Some("Exit focus layout")
+        );
+        assert!(rt.find("runs-dock").is_none() && rt.find("configuration-dock").is_none());
+        assert!(rt.find("analysis-views").is_some() && rt.find("timeline").is_some());
+        assert!(element(&rt, "analysis-dock").rect[2] > standard_width);
+        assert!(rt.state.page == Page::Position);
+        assert_eq!(rt.state.cursor_ms(), 5700);
+
+        tap(&mut rt, "nav-runs");
+        assert!(rt.find("runs-dock").is_some() && rt.find("resize-runs").is_none());
+        tap(&mut rt, "nav-config");
+        assert!(rt.find("runs-dock").is_none() && rt.find("configuration-dock").is_some());
+        rt.update(|s, _| s.runs_open = true);
+        tap(&mut rt, "focus-layout");
+        assert!(rt.state.focus_layout.is_none());
+        assert!(rt.find("runs-dock").is_none() && rt.find("resize-configuration").is_some());
+        assert_eq!(rt.presented("configuration-dock").unwrap().0, configuration);
+        assert_eq!((rt.state.runs_width, rt.state.config_width), (310., 303.));
+        assert_eq!(rt.state.cursor_ms(), 5700);
+    }
+
+    #[test]
+    fn compact_focus_can_open_runs_and_new_analysis_and_restore_the_previous_dock() {
+        let mut state = State {
+            width: 540.,
+            ..State::default()
+        };
+        state.ui.language = Language::Chinese;
+        state.ui.scheme = crate::preferences::Scheme::Light;
+        state.show_example();
+        state.toggle_sidebar(Dock::Runs);
+        let mut rt = Runtime::new(state, super::super::view, (540., 520.), Env::default());
+        rt.frame(0.2);
+        tap(&mut rt, "focus-layout");
+        assert!(rt.find("timeline").is_some());
+        assert_eq!(
+            element(&rt, "focus-layout").help.as_deref(),
+            Some("退出专注布局")
+        );
+        tap(&mut rt, "nav-runs");
+        tap(&mut rt, "new-analysis");
+        assert!(rt.find("configuration-dock").is_some() && rt.find("start-analysis").is_some());
+        assert!(matches!(rt.state.selection, Selection::Draft));
+        tap(&mut rt, "focus-layout");
+        assert!(rt.find("runs-dock").is_some());
+        assert!(rt.find("configuration-dock").is_none());
+        assert_eq!(
+            element(&rt, "focus-layout").help.as_deref(),
+            Some("进入专注布局")
+        );
+    }
+
+    #[test]
+    fn command_palette_toggles_focus_and_restores_personal_layout() {
+        let mut state = State::default();
+        state.show_example();
+        state.personal_layout = Some(crate::layout::SidebarLayout {
+            runs_open: false,
+            configuration_open: true,
+            runs_width: 312.,
+            config_width: 298.,
+        });
+        let mut rt = Runtime::new(state, super::super::view, (1568., 900.), Env::default());
+        rt.frame(0.2);
+        tap(&mut rt, "commands");
+        rt.update(|s, _| s.command.text = "enter focus".into());
+        rt.frame(0.2);
+        tap(&mut rt, "action-0");
+        assert!(rt.state.focus_layout.is_some());
+
+        tap(&mut rt, "commands");
+        rt.update(|s, _| s.command.text = "personal layout".into());
+        rt.frame(0.2);
+        assert!(rt.find("save-personal-layout").is_some());
+        tap(&mut rt, "restore-personal-layout");
+        assert!(rt.state.focus_layout.is_none());
+        assert!(rt.find("runs-dock").is_none() && rt.find("configuration-dock").is_some());
+        assert_eq!((rt.state.runs_width, rt.state.config_width), (312., 298.));
     }
 
     #[test]

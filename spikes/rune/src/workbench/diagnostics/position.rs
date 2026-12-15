@@ -1,18 +1,19 @@
 //! Position page: where the receiver thinks it is, and how steady that estimate is.
+use super::chart::{self, Chart, Id, Line};
 use super::data::{
     ErrorPoint, ErrorStats, Reference, Timebase, error_stats, error_track, event_marks, fixes,
     last_fix_before, nice_range,
 };
 use super::widgets::{
-    Action, Chart, Line, card, chart, circle, diamond, event_ink, event_log, heading, legend,
-    missing, number, segmented, signed, stat,
+    Action, card, circle, diamond, event_ink, event_log, heading, missing, number, segmented,
+    signed, stat,
 };
 use crate::State;
 use crate::telemetry::{SatResidual, Telemetry};
-use crate::workbench::{CAPTION, MONO, PLOT_PAD, Theme, grid, label, scale_x};
+use crate::workbench::{CAPTION, MONO, PLOT_PAD, SatelliteFocus, Theme, grid, label, scale_x};
 use rune::{El, Shape, canvas_with, col, el, row};
 
-pub(super) fn view(state: &State, t: Theme, stacked: bool) -> El {
+pub(super) fn view(state: &State, t: Theme, stacked: bool, expanded: Option<Id>) -> El {
     let Some(run) = state.display_run() else {
         return card(t, "position-empty")
             .child(heading(t, "Position", "NO DATA"))
@@ -89,38 +90,32 @@ pub(super) fn view(state: &State, t: Theme, stacked: bool) -> El {
         .fold(0.0_f64, f64::max) as f32;
     let step = axis_step(reach);
     let range = nice_range(-reach.max(step), reach.max(step), step);
-    let marks = event_marks(run, base, &["FIX"], |_| true)
+    let marks = event_marks(run, &["FIX"], |_| true)
         .into_iter()
         .map(|(x, kind)| (x, event_ink(&kind, t)))
         .collect();
     let series = card(t, "position-series")
         .child(heading(t, "Error over time", "ENU · m"))
         .child(controls)
-        .child(chart(
+        .child(chart::view(
+            state,
             t,
             Chart {
-                key: "position-enu",
+                id: Id::Position,
+                title: "Error over time",
+                unit: "m",
                 lines: vec![
-                    Line { ink: t.cyan, width: 1.5, points: aligned(|p| p.east) },
-                    Line { ink: t.amber, width: 1.5, points: aligned(|p| p.north) },
-                    Line { ink: t.muted, width: 1.3, points: aligned(|p| p.up) },
+                    Line { id: 0, name: "East".into(), ink: t.cyan, width: 1.5, points: aligned(|p| p.east) },
+                    Line { id: 1, name: "North".into(), ink: t.amber, width: 1.5, points: aligned(|p| p.north) },
+                    Line { id: 2, name: "Up".into(), ink: t.muted, width: 1.3, points: aligned(|p| p.up) },
                 ],
                 range,
                 decimals: if step < 1.0 { 1 } else { 0 },
                 height: 150.0,
-                cursor_x: epoch.map(|epoch| base.x(epoch)),
-                selected: Some(cursor),
+                selected_line: Some(0),
                 marks,
-                duration_ms: base.duration_ms,
             },
-        ))
-        .child(legend(
-            t,
-            vec![
-                ("East".into(), t.cyan),
-                ("North".into(), t.amber),
-                ("Up".into(), t.muted),
-            ],
+            expanded == Some(Id::Position),
         ))
         .child(
             label(
@@ -130,11 +125,14 @@ pub(super) fn view(state: &State, t: Theme, stacked: bool) -> El {
             )
             .wrap(),
         );
+    if expanded == Some(Id::Position) {
+        return series;
+    }
 
     let scatter = scatter_card(&points, stats.as_ref(), here, cursor, t);
     let readout = cursor_card(telemetry, here, &all_fixes, cursor, t);
     let summary = stats_card(stats.as_ref(), t);
-    let residuals = residual_card(telemetry, t);
+    let residuals = residual_card(telemetry, t, state.focus_prn);
     let events = event_log(state, t, "position-events", &["FIX", "LOSS", "REACQ"]);
     if stacked {
         col()
@@ -410,7 +408,7 @@ fn stats_card(stats: Option<&ErrorStats>, t: Theme) -> El {
     ))
 }
 
-fn residual_card(telemetry: Option<&Telemetry>, t: Theme) -> El {
+fn residual_card(telemetry: Option<&Telemetry>, t: Theme, selected: Option<u8>) -> El {
     let card =
         card(t, "position-residuals").child(heading(t, "Pseudorange residuals", "AT CURSOR · m"));
     let residuals: Vec<SatResidual> =
@@ -425,14 +423,30 @@ fn residual_card(telemetry: Option<&Telemetry>, t: Theme) -> El {
         .iter()
         .map(|residual| residual.residual_m.abs().max(residual.sigma_m))
         .fold(1.0_f32, f32::max);
+    let focus = SatelliteFocus::among(
+        selected,
+        residuals
+            .iter()
+            .filter(|r| r.residual_m.is_finite() && r.sigma_m.is_finite())
+            .map(|r| r.prn),
+    );
     let mut list = col().gap(3.0);
     for residual in residuals {
-        let ink = if residual.excluded {
+        let base = if residual.excluded {
             t.danger
         } else if residual.used {
             t.cyan
         } else {
             t.quiet
+        };
+        let prn = residual.prn;
+        let ink = focus.ink(prn, base, t);
+        let thickness = if focus.selected(prn) {
+            4.0
+        } else if focus.muted(prn) {
+            2.0
+        } else {
+            3.0
         };
         let bar = canvas_with(move |[width, height], _| {
             let mid = scale_x(0.5, width);
@@ -452,10 +466,10 @@ fn residual_card(telemetry: Option<&Telemetry>, t: Theme) -> El {
                 .stroke(vec![[mid, 1.0], [mid, height - 1.0]], 1.0, t.quiet)
                 .fill(
                     vec![
-                        [mid.min(value), centre - 3.0],
-                        [mid.max(value), centre - 3.0],
-                        [mid.max(value), centre + 3.0],
-                        [mid.min(value), centre + 3.0],
+                        [mid.min(value), centre - thickness],
+                        [mid.max(value), centre - thickness],
+                        [mid.max(value), centre + thickness],
+                        [mid.min(value), centre + thickness],
                     ],
                     ink,
                 )
@@ -468,7 +482,18 @@ fn residual_card(telemetry: Option<&Telemetry>, t: Theme) -> El {
             row()
                 .center_y()
                 .gap(6.0)
-                .child(label(format!("G{:02}", residual.prn), MONO, ink).w(32.0))
+                .child(
+                    label(
+                        format!("G{prn:02}"),
+                        MONO,
+                        if focus.selected(prn) {
+                            t.amber
+                        } else {
+                            focus.text(prn, base, t)
+                        },
+                    )
+                    .w(32.0),
+                )
                 .child(bar)
                 .child(row().w(120.0).justify_between().child(el()).child(label(
                     format!(
@@ -478,7 +503,7 @@ fn residual_card(telemetry: Option<&Telemetry>, t: Theme) -> El {
                         if residual.excluded { " ✕" } else { "" }
                     ),
                     MONO,
-                    t.ink,
+                    focus.text(prn, t.ink, t),
                 ))),
         );
     }

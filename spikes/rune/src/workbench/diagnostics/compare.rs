@@ -1,9 +1,10 @@
 //! Compare page: Raw, Smoothed and Kalman solutions of the same PVT epoch, side by side.
+use super::chart::{self, Chart, Id, Line};
 use super::data::{Basis, Delta, Timebase, delta, delta_series, nice_range, series_stats};
 use super::position::{axis_step, scatter_reach};
 use super::widgets::{
-    Action, Chart, Column, Line, Table, TableRow, card, cell, chart, circle, diamond, event_log,
-    heading, legend, missing, number, segmented, split, stat, table,
+    Action, Column, Table, TableRow, card, cell, circle, diamond, event_log, heading, legend,
+    missing, number, segmented, split, stat, table,
 };
 use crate::State;
 use crate::telemetry::Candidate;
@@ -21,7 +22,7 @@ fn kind_ink(kind: &str) -> Color {
     rune::color::oklch(0.8, 0.13, hue)
 }
 
-pub(super) fn view(state: &State, t: Theme, stacked: bool) -> El {
+pub(super) fn view(state: &State, t: Theme, stacked: bool, expanded: Option<Id>) -> El {
     let Some(run) = state.display_run() else {
         return card(t, "compare-empty")
             .child(heading(t, "Candidate comparison", "NO DATA"))
@@ -45,6 +46,10 @@ pub(super) fn view(state: &State, t: Theme, stacked: bool) -> El {
             .child(event_log(state, t, "compare-events", &["FIX", "LOSS"]));
     }
     let basis = state.diagnostics.basis;
+    let series = series_card(state, run, base, basis, t, expanded == Some(Id::Compare));
+    if expanded == Some(Id::Compare) {
+        return series;
+    }
     let candidates: &[Candidate] =
         telemetry.map_or(&[], |telemetry| telemetry.candidates.as_slice());
     let reference = basis
@@ -94,14 +99,6 @@ pub(super) fn view(state: &State, t: Theme, stacked: bool) -> El {
         );
 
     let offsets = offsets_card(candidates, reference, t);
-    let series = series_card(
-        run,
-        base,
-        cursor,
-        epoch.map(|epoch| base.x(epoch)),
-        basis,
-        t,
-    );
     let events = event_log(state, t, "compare-events", &["FIX"]);
     if stacked {
         col()
@@ -281,12 +278,12 @@ fn offsets_card(candidates: &[Candidate], reference: Option<&Candidate>, t: Them
 }
 
 fn series_card(
+    state: &State,
     run: &crate::receiver::Run,
     base: Timebase,
-    cursor: usize,
-    cursor_x: Option<f32>,
     basis: Basis,
     t: Theme,
+    large: bool,
 ) -> El {
     let card =
         card(t, "compare-series").child(heading(t, "Difference over time", "HORIZONTAL · m"));
@@ -329,32 +326,34 @@ fn series_card(
             }),
         ));
     }
-    let legend_items = series
-        .iter()
-        .map(|(kind, _)| ((*kind).to_owned(), kind_ink(kind)))
-        .collect();
     let lines = series
         .into_iter()
         .map(|(kind, points)| Line {
+            id: KINDS
+                .iter()
+                .position(|&name| name == kind)
+                .unwrap_or_default() as u8,
+            name: kind.to_owned(),
             ink: kind_ink(kind),
             width: 1.5,
             points,
         })
         .collect();
-    card.child(chart(
+    card.child(chart::view(
+        state,
         t,
         Chart {
-            key: "compare-differences",
+            id: Id::Compare,
+            title: "Difference over time",
+            unit: "m",
             lines,
             range: (0.0, high),
             decimals: if step < 1.0 { 1 } else { 0 },
             height: 130.0,
-            cursor_x,
-            selected: Some(cursor),
+            selected_line: None,
             marks: Vec::new(),
-            duration_ms: base.duration_ms,
         },
+        large,
     ))
-    .child(legend(t, legend_items))
     .child(summary)
 }

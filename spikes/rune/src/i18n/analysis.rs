@@ -25,6 +25,42 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "Show raw channels" => "显示原始通道",
         "Show locked channels only" => "仅显示锁定通道",
         "Trial" => "试跟踪",
+        "Tracking history" => "跟踪历史",
+        "Event ticks show acquisition, reacquisition and loss of lock." => {
+            "短刻度标记捕获、重捕获和失锁。"
+        }
+        "Time chart" => "时间图表",
+        "Wheel to zoom · Shift-wheel to scroll · Double-click to expand" => {
+            "滚轮缩放 · Shift 加滚轮滚动 · 双击放大"
+        }
+        "Expanded chart" => "放大图表",
+        "Expand chart" => "放大图表",
+        "Close expanded chart" => "返回原图",
+        "Drag a zoom box" => "拖动框选放大",
+        "Reset chart view" => "重置图表范围",
+        "Y-axis limits" => "纵轴范围",
+        "Auto Y-axis" => "自动调整纵轴",
+        "Y minimum" => "纵轴下限",
+        "Y maximum" => "纵轴上限",
+        "Apply manual limits" => "应用手动范围",
+        "Auto" => "自动",
+        "Manual" => "手动",
+        "Enter finite limits with minimum below maximum." => "请输入有限数值，且下限小于上限。",
+        "Place cursor A" => "设置游标 A",
+        "Place cursor B" => "设置游标 B",
+        "Awaiting placement" => "待放置",
+        "Placed" => "已放置",
+        "Unset" => "未设置",
+        "Click the plot or use the current snapshot" => "点击图表，或使用当前快照",
+        "Click a snapshot for cursor A" => "点击快照设置游标 A",
+        "Click a snapshot for cursor B" => "点击快照设置游标 B",
+        "Clear A and B" => "清除游标 A 和 B",
+        "Click to toggle · Double-click to isolate or restore all" => {
+            "单击切换显隐，双击独显或恢复全部"
+        }
+        "Δ value" => "差值",
+        "Valid samples" => "有效样本",
+        "Min / Max / Mean" => "最小／最大／均值",
         "Raw channel diagnostics" => "原始通道诊断",
         "No channel diagnostics at this cursor" => "当前历元无通道诊断数据",
         "No locked samples for this metric at the cursor" => "当前历元无确认锁定的此项数据",
@@ -177,6 +213,7 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "AGE s" => "时龄 s",
         "HEALTH" => "健康状态",
         "Navigation message" => "导航电文",
+        "Navigation decoding help" => "导航解码说明",
         "Navigation decoding per satellite" => "逐星导航解码",
         "No channel is tracking at this cursor, so nothing is being decoded" => {
             "当前时刻无跟踪通道，暂无解码数据"
@@ -335,6 +372,11 @@ fn word(s: &str) -> &str {
         .unwrap_or(s)
 }
 pub(super) fn dynamic(s: &str) -> Option<String> {
+    if let Some(count) = s.strip_suffix(" locked")
+        && count.parse::<usize>().is_ok()
+    {
+        return Some(format!("锁定 {count} 颗"));
+    }
     if let Some((prn, event)) = s.split_once(' ')
         && prn.len() == 3
         && prn.starts_with('G')

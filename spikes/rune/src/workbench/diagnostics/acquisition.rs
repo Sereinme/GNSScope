@@ -2,10 +2,10 @@
 use super::data::{AcqRow, AcqSort, acquisition_rows, sort_acquisitions};
 use super::widgets::{
     Action, Column, Table, TableRow, card, cell, circle, diamond, event_log, heading, missing,
-    number, signal_color, split, stat, table,
+    number, split, stat, table,
 };
 use crate::State;
-use crate::workbench::{MONO, Theme, dot, grid, label, scale_x, scale_y};
+use crate::workbench::{MONO, SatelliteFocus, Theme, dot, grid, label, scale_x, scale_y};
 use rune::{El, Shape, canvas_with, col, el, row};
 
 pub(super) fn view(state: &State, t: Theme, stacked: bool) -> El {
@@ -52,29 +52,33 @@ pub(super) fn view(state: &State, t: Theme, stacked: bool) -> El {
             .and_then(|epoch| epoch.telemetry.satellites.iter().find(|sat| sat.prn == prn))
             .map_or("—", |sat| sat.channel.label())
     };
-    let table_rows: Vec<_> =
-        rows.iter()
-            .map(|entry| {
-                let best = entry.best;
-                TableRow {
-                    key: format!("acq-g{:02}", entry.prn),
-                    cells: vec![
-                        cell(format!("G{:02}", entry.prn)),
-                        cell(number(Some(f64::from(best.peak_ratio)), 2, "×"))
-                            .ink(if best.detected { t.cyan } else { t.muted }),
-                        cell(format!("{:+.0}", best.doppler_hz)),
-                        cell(format!("{:.1}", best.code_phase)),
-                        cell(format!("{:.3}", f64::from(entry.latest.at_ms) / 1_000.0)),
-                        cell(entry.scans.to_string()),
-                        cell(if best.detected { "Detected" } else { "No peak" })
-                            .ink(if best.detected { t.cyan } else { t.quiet }),
-                        cell(channel_at_cursor(entry.prn)),
-                    ],
-                    action: Action::Toggle(entry.prn),
-                    selected: state.focus_prn == Some(entry.prn),
-                }
-            })
-            .collect();
+    let table_focus = SatelliteFocus::among(state.focus_prn, rows.iter().map(|entry| entry.prn));
+    let table_rows: Vec<_> = rows
+        .iter()
+        .map(|entry| {
+            let best = entry.best;
+            TableRow {
+                key: format!("acq-g{:02}", entry.prn),
+                cells: vec![
+                    cell(format!("G{:02}", entry.prn)),
+                    cell(number(Some(f64::from(best.peak_ratio)), 2, "×")).ink(table_focus.text(
+                        entry.prn,
+                        if best.detected { t.cyan } else { t.muted },
+                        t,
+                    )),
+                    cell(format!("{:+.0}", best.doppler_hz)),
+                    cell(format!("{:.1}", best.code_phase)),
+                    cell(format!("{:.3}", f64::from(entry.latest.at_ms) / 1_000.0)),
+                    cell(entry.scans.to_string()),
+                    cell(if best.detected { "Detected" } else { "No peak" })
+                        .ink(if best.detected { t.cyan } else { t.quiet }),
+                    cell(channel_at_cursor(entry.prn)),
+                ],
+                action: Action::Toggle(entry.prn),
+                selected: state.focus_prn == Some(entry.prn),
+            }
+        })
+        .collect();
     let columns = [
         Column::left("PRN", 38.0).sortable(AcqSort::Prn),
         Column::right("PEAK/MEAN", 78.0).sortable(AcqSort::Ratio),
@@ -134,6 +138,12 @@ pub(super) fn view(state: &State, t: Theme, stacked: bool) -> El {
 
 /// Peak-to-mean of every searched PRN against the detection threshold.
 fn peak_bars(rows: &[AcqRow], threshold: f64, focus: Option<u8>, t: Theme) -> El {
+    let focus = SatelliteFocus::among(
+        focus,
+        rows.iter()
+            .filter(|r| r.best.peak_ratio.is_finite())
+            .map(|r| r.prn),
+    );
     let top = rows
         .iter()
         .map(|row| f64::from(row.best.peak_ratio))
@@ -142,12 +152,14 @@ fn peak_bars(rows: &[AcqRow], threshold: f64, focus: Option<u8>, t: Theme) -> El
     let mut list = col().gap(3.0);
     for entry in rows {
         let (ratio, detected, prn) = (entry.best.peak_ratio, entry.best.detected, entry.prn);
-        let ink = if focus == Some(prn) {
-            t.amber
-        } else if detected {
-            t.cyan
+        let base = if detected { t.cyan } else { t.quiet };
+        let ink = focus.ink(prn, base, t);
+        let reach = if focus.selected(prn) {
+            5.0
+        } else if focus.muted(prn) {
+            3.0
         } else {
-            t.quiet
+            4.0
         };
         let bar = canvas_with(move |[width, height], _| {
             let end = scale_x((ratio / top).clamp(0.0, 1.0), width);
@@ -155,12 +167,16 @@ fn peak_bars(rows: &[AcqRow], threshold: f64, focus: Option<u8>, t: Theme) -> El
             let mid = height * 0.5;
             let mut shape = Shape::new().fill(
                 vec![
-                    [start, mid - 4.0],
-                    [end.max(start + 1.0), mid - 4.0],
-                    [end.max(start + 1.0), mid + 4.0],
-                    [start, mid + 4.0],
+                    [start, mid - reach],
+                    [end.max(start + 1.0), mid - reach],
+                    [end.max(start + 1.0), mid + reach],
+                    [start, mid + reach],
                 ],
-                ink.alpha(0.85),
+                ink.alpha(if focus.muted(prn) && !detected {
+                    0.66
+                } else {
+                    0.85
+                }),
             );
             let line = scale_x(threshold / top, width);
             shape = shape.stroke(vec![[line, 1.0], [line, height - 1.0]], 1.4, t.amber);
@@ -174,12 +190,23 @@ fn peak_bars(rows: &[AcqRow], threshold: f64, focus: Option<u8>, t: Theme) -> El
             row()
                 .center_y()
                 .gap(6.0)
-                .child(label(format!("G{prn:02}"), MONO, ink).w(30.0))
+                .child(
+                    label(
+                        format!("G{prn:02}"),
+                        MONO,
+                        if focus.selected(prn) {
+                            t.amber
+                        } else {
+                            focus.text(prn, base, t)
+                        },
+                    )
+                    .w(30.0),
+                )
                 .child(bar)
                 .child(row().w(52.0).justify_between().child(el()).child(label(
                     format!("{ratio:.2}×"),
                     MONO,
-                    t.ink,
+                    focus.text(prn, t.ink, t),
                 ))),
         );
     }
@@ -215,8 +242,9 @@ fn peak_bars(rows: &[AcqRow], threshold: f64, focus: Option<u8>, t: Theme) -> El
 
 /// Doppler against code phase of each satellite's best peak.
 fn search_map(rows: &[AcqRow], doppler_max: f32, focus: Option<u8>, t: Theme) -> El {
-    let marks: Vec<_> = rows
+    let mut marks: Vec<_> = rows
         .iter()
+        .filter(|r| r.best.doppler_hz.is_finite() && r.best.code_phase.is_finite())
         .map(|entry| {
             (
                 entry.prn,
@@ -226,23 +254,21 @@ fn search_map(rows: &[AcqRow], doppler_max: f32, focus: Option<u8>, t: Theme) ->
             )
         })
         .collect();
+    let focus = SatelliteFocus::among(focus, marks.iter().map(|mark| mark.0));
+    marks.sort_by_key(|mark| focus.selected(mark.0));
     let span = doppler_max.max(500.0);
     let map = canvas_with(move |[width, height], _| {
         let mut shape = grid(width, height, 8, 4, t);
         for &(prn, doppler, phase, detected) in &marks {
             let x = scale_x(((doppler / span) * 0.5 + 0.5).clamp(0.0, 1.0), width);
             let y = scale_y(phase.clamp(0.0, 1023.0), 0.0, 1023.0, height);
-            let ink = if focus == Some(prn) {
-                t.amber
-            } else {
-                signal_color(prn)
-            };
+            let ink = focus.ink(prn, crate::workbench::satellite_color(prn, t), t);
             shape = if detected {
                 shape.fill(diamond(x, y, 4.6), ink)
             } else {
                 shape.stroke(circle(x, y, 3.2), 1.2, ink.alpha(0.7))
             };
-            if focus == Some(prn) {
+            if focus.selected(prn) {
                 shape = shape.stroke(circle(x, y, 8.0), 1.0, ink.alpha(0.7));
             }
         }

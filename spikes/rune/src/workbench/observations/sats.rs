@@ -2,12 +2,12 @@
 //! Observations page adds run-wide statistics from the C/N₀ history.
 
 use super::{
-    CAPTION, MONO, Model, SortKey, dot, heading, label, number, panel as instrument_frame, signal,
-    tone,
+    CAPTION, MONO, Model, SortKey, dot, heading, label, number, panel as instrument_frame, tone,
 };
 use super::{locked, signed, toggle_focus};
 use crate::State;
 use crate::telemetry::Satellite;
+use crate::workbench::satellite_color;
 use rune::{Color, Cursor, El, col, row};
 
 struct Column {
@@ -198,11 +198,12 @@ pub(super) fn view(m: &Model, full: bool) -> El {
         .w_full()
         .min_w(total)
         .child(header);
+    let focus = crate::workbench::SatelliteFocus::among(m.focus, entries.iter().map(|e| e.sat.prn));
     for (index, entry) in entries.iter().enumerate() {
         let sat = entry.sat;
         let prn = sat.prn;
-        let ink = t.ink;
-        let selected = m.focus == Some(prn);
+        let ink = focus.text(prn, t.ink, t);
+        let selected = focus.selected(prn);
         let angles = locked::angles(sat);
         let mut line = row()
             .key(format!("sat-g{prn:02}"))
@@ -231,11 +232,11 @@ pub(super) fn view(m: &Model, full: bool) -> El {
                     row()
                         .center_y()
                         .gap(6.0)
-                        .child(dot(signal(prn)))
+                        .child(dot(focus.ink(prn, satellite_color(prn, t), t)))
                         .child(label(
                             format!("G{prn:02}"),
                             MONO,
-                            if selected { t.amber } else { t.ink },
+                            if selected { t.amber } else { ink },
                         )),
                     column,
                 ),

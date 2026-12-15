@@ -1,8 +1,9 @@
 use super::*;
 use rune::{Drag, Live, LiveText, Tx};
-use std::cell::Cell;
+use std::{cell::Cell, rc::Rc};
 
 const BADGE_WIDTH: f32 = 174.;
+const DETAIL_WIDTH: f32 = 358.;
 const BADGE_INSET: f32 = 3.;
 
 #[derive(Clone, Copy)]
@@ -13,12 +14,15 @@ struct Gesture {
 
 pub(crate) struct Scrub {
     drag: Option<Gesture>,
-    pointer: Cell<Option<(f32, f32)>>,
+    pointer: Cell<Option<(f32, f32, f32)>>,
     preview_ms: Cell<Option<usize>>,
     time: LiveText,
     line_offset: Live<[f32; 2]>,
     badge_offset: Live<[f32; 2]>,
     opacity: Live<f32>,
+    detail: LiveText,
+    detail_opacity: Live<f32>,
+    hint_opacity: Live<f32>,
 }
 
 impl Default for Scrub {
@@ -31,6 +35,9 @@ impl Default for Scrub {
             line_offset: Live::new([0., 0.]),
             badge_offset: Live::new([0., 0.]),
             opacity: Live::new(0.),
+            detail: LiveText::new(""),
+            detail_opacity: Live::new(0.),
+            hint_opacity: Live::new(1.),
         }
     }
 }
@@ -54,6 +61,9 @@ impl Scrub {
         self.preview_ms.set(None);
         self.time.set("");
         self.opacity.set(0.);
+        self.detail_opacity.set(0.);
+        self.hint_opacity.set(1.);
+        self.detail.set("");
     }
 
     fn update_time(&self, range: (usize, usize), at: f32) {
@@ -63,7 +73,7 @@ impl Scrub {
         }
     }
 
-    fn preview(&self, range: (usize, usize), x: f32, width: f32) {
+    fn preview(&self, range: (usize, usize), x: f32, y: f32, width: f32, marks: &Markers) {
         // The badge is clipped to the graph even during a transient narrow layout.
         if width < BADGE_WIDTH + 2. * BADGE_INSET || !(0. ..=width).contains(&x) {
             self.clear();
@@ -73,17 +83,38 @@ impl Scrub {
             self.clear();
             return;
         };
-        self.pointer.set(Some((x, width)));
+        self.pointer.set(Some((x, y, width)));
         self.update_time(range, at);
         let line_x = scale_x(at, width);
+        let detail = if self.drag.is_none() && width >= DETAIL_WIDTH + 2. * BADGE_INSET {
+            marks.detail(x, y, width)
+        } else {
+            None
+        };
+        let badge_width = if let Some(text) = detail {
+            self.detail.set(text);
+            self.detail_opacity.set(1.);
+            self.hint_opacity.set(0.);
+            DETAIL_WIDTH
+        } else {
+            self.detail_opacity.set(0.);
+            self.hint_opacity.set(1.);
+            BADGE_WIDTH
+        };
         let badge_x =
-            (line_x - BADGE_WIDTH / 2.).clamp(BADGE_INSET, width - BADGE_WIDTH - BADGE_INSET);
+            (line_x - badge_width / 2.).clamp(BADGE_INSET, width - badge_width - BADGE_INSET);
         self.line_offset.set([line_x, 0.]);
         self.badge_offset.set([badge_x, 0.]);
         self.opacity.set(1.);
     }
 
-    pub(super) fn view(&self, t: Theme, range: (usize, usize), enabled: bool) -> El {
+    pub(super) fn view(
+        &self,
+        t: Theme,
+        range: (usize, usize),
+        enabled: bool,
+        marks: Rc<Markers>,
+    ) -> El {
         let region = col()
             .key("timeline-scrub")
             .w_full()
@@ -99,11 +130,11 @@ impl Scrub {
             return region;
         }
         // Playback and zoom can change the time under a stationary pointer.
-        if let Some((x, width)) = self.pointer.get()
-            && let Some(at) = fraction(x, width)
-        {
-            self.update_time(range, at);
+        if let Some((x, y, width)) = self.pointer.get() {
+            self.preview(range, x, y, width, &marks);
         }
+        let layout_marks = marks.clone();
+        let move_marks = marks.clone();
         region
             .cursor(Cursor::ResizeEw)
             .hover_tracks_bounds()
@@ -112,14 +143,20 @@ impl Scrub {
                 s.transport.scrub.clear();
             })
             .on_layout_tx(move |s: &mut State, [_, _, width, _], tx| {
-                if let Some((x, _)) = s.transport.scrub.pointer.get() {
-                    s.transport.scrub.preview(range, x, width);
+                if let Some((x, y, _)) = s.transport.scrub.pointer.get() {
+                    s.transport.scrub.preview(range, x, y, width, &layout_marks);
                 }
                 tx.live_only();
             })
             .on_pointer_move_local(move |s: &mut State, point, tx| {
                 let scrub = &s.transport.scrub;
-                scrub.preview(scrub.range().unwrap_or(range), point.x, point.w);
+                scrub.preview(
+                    scrub.range().unwrap_or(range),
+                    point.x,
+                    point.y,
+                    point.w,
+                    &move_marks,
+                );
                 tx.live_only();
             })
             .on_hover_change(|s: &mut State, inside, tx| {
@@ -128,7 +165,7 @@ impl Scrub {
                 }
                 tx.live_only();
             })
-            .on_drag(move |s: &mut State, drag, tx| scrub(s, drag, range, tx))
+            .on_drag(move |s: &mut State, drag, tx| scrub(s, drag, range, &marks, tx))
     }
 
     pub(super) fn overlay(&self, t: Theme, height: f32) -> El {
@@ -146,6 +183,25 @@ impl Scrub {
         .absolute(-0.5, 1.)
         .instant_changes()
         .live_offset(&self.line_offset);
+        let background = || {
+            el().absolute(0., 0.)
+                .h(19.)
+                .radius(4.)
+                .fill(t.panel)
+                .border(1., if pressed { t.cyan } else { t.border })
+        };
+        let detail = background()
+            .key("timeline-event-detail")
+            .w(DETAIL_WIDTH)
+            .live_opacity(&self.detail_opacity)
+            .child(
+                literal("", TextStyle::new(10., 540.).mono().lh(13.), t.ink)
+                    .key("timeline-event-detail-text")
+                    .absolute(91., 3.)
+                    .size(DETAIL_WIDTH - 98., 13.)
+                    .truncate()
+                    .live_text(&self.detail),
+            );
         let badge = row()
             .size(BADGE_WIDTH, 19.)
             .absolute(0., 12.)
@@ -154,10 +210,9 @@ impl Scrub {
             .center_y()
             .key("timeline-preview")
             .instant_changes()
-            .radius(4.)
-            .fill(t.panel)
-            .border(1., if pressed { t.cyan } else { t.border })
             .live_offset(&self.badge_offset)
+            .child(background().w(BADGE_WIDTH).live_opacity(&self.hint_opacity))
+            .child(detail)
             .child(
                 literal("", TextStyle::new(11., 650.).mono().lh(13.), t.cyan)
                     .key("timeline-preview-time")
@@ -165,7 +220,9 @@ impl Scrub {
                     .live_text(&self.time),
             )
             .child(
-                label("Drag to seek", TextStyle::new(10.5, 540.), t.ink).key("timeline-drag-hint"),
+                label("Drag to seek", TextStyle::new(10.5, 540.), t.ink)
+                    .key("timeline-drag-hint")
+                    .live_opacity(&self.hint_opacity),
             );
         el().absolute(0., 0.)
             .w_full()
@@ -178,7 +235,7 @@ impl Scrub {
     }
 }
 
-fn scrub(s: &mut State, drag: &Drag, range: (usize, usize), tx: &mut Tx) {
+fn scrub(s: &mut State, drag: &Drag, range: (usize, usize), marks: &Markers, tx: &mut Tx) {
     if drag.phase == Phase::Down {
         if fraction(drag.x, drag.w).is_none() {
             tx.live_only();
@@ -193,7 +250,9 @@ fn scrub(s: &mut State, drag: &Drag, range: (usize, usize), tx: &mut Tx) {
             range,
             origin: s.cursor(),
         });
-        s.transport.scrub.preview(range, drag.x, drag.w);
+        s.transport
+            .scrub
+            .preview(range, drag.x, drag.y, drag.w, marks);
     }
     let Some(gesture) = s.transport.scrub.drag else {
         tx.live_only();
@@ -316,6 +375,55 @@ mod tests {
             click(&mut rt, x, y);
             assert!((5900..=6000).contains(&rt.state.cursor_ms()));
             assert!(!rt.state.transport.playing);
+        }
+    }
+
+    #[test]
+    fn event_hover_at_minimum_width_preserves_preview_and_splits_on_zoom() {
+        for (language, heading) in [(Language::English, "Events"), (Language::Chinese, "事件")] {
+            let mut rt = workbench(language);
+            rt.update(|s, _| {
+                let cfg = s.shown_settings();
+                let run = s.run.as_mut().unwrap();
+                let first = run.index_at_ms(4000, cfg);
+                let next = run.index_at_ms(4100, cfg);
+                for epoch in &mut run.epochs {
+                    epoch.telemetry.events.clear();
+                }
+                run.epochs[first]
+                    .telemetry
+                    .events
+                    .push("NAV G07 SF1".into());
+                run.epochs[next].telemetry.events.push("LOSS G16".into());
+                s.transport.metric = Metric::Power;
+                s.ui.timeline_events = true;
+                s.play();
+            });
+            rt.frame(0.);
+
+            let [left, top, width, _] = element(&rt, "timeline").rect;
+            move_to(&mut rt, left + scale_x(1. / 3., width), top + 5.);
+            let detail = element(&rt, "timeline-event-detail-text");
+            let expected = format!("{heading} ×2 · LOSS G16 / NAV · 4.000–4.100 s");
+            assert_eq!(detail.text.as_deref(), Some(expected.as_str()));
+            assert!(detail.opacity > 0.99);
+            preview(&rt, "4.000 s");
+            assert!(element(&rt, "timeline-preview-line").opacity > 0.99);
+            let [x, _, w, _] = element(&rt, "timeline-event-detail").rect;
+            assert!(x >= left && x + w <= left + width);
+            assert_eq!(rt.state.cursor_ms(), 4000);
+            assert!(rt.state.transport.playing);
+
+            rt.update(|s, _| s.transport.level = 2);
+            rt.frame(0.);
+            move_to(&mut rt, left + scale_x(0.5, width), top + 5.);
+            let detail = element(&rt, "timeline-event-detail-text");
+            let expected = format!("{heading} ×1 · NAV G07 · 4.000 s");
+            assert_eq!(detail.text.as_deref(), Some(expected.as_str()));
+            assert!(detail.opacity > 0.99);
+            move_to(&mut rt, left + scale_x(0.5, width), top + 11.);
+            assert_eq!(element(&rt, "timeline-event-detail-text").opacity, 0.);
+            preview(&rt, "4.000 s");
         }
     }
 

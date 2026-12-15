@@ -56,8 +56,14 @@ outlines! {
     Flag => "M4 18V3Q7 1 10 3T17 3V12Q13 14 10 12T4 12",
     Follow => "M16 3V17 M3 10H12 M8 6L12 10L8 14",
     Clock => "M18 10A8 8 0 1 1 2 10A8 8 0 1 1 18 10Z M10 5.5V10L13.5 12",
+    Info => "M18 10A8 8 0 1 1 2 10A8 8 0 1 1 18 10Z M10 9V14 M10 6V6.2",
     Theme => "M18 10A8 8 0 1 1 2 10A8 8 0 1 1 18 10Z M10 2V18 M13 6V14 M15.5 9V11",
     Focus => "M3 8V3H8 M12 3H17V8 M17 12V17H12 M8 17H3V12",
+    SaveLayout => "M4 3H14L17 6V16Q17 17 16 17H4Q3 17 3 16V4Q3 3 4 3Z M6 3V8H13V3 M6 17V12H14V17",
+    BoxZoom => "M2.5 7V2.5H7M13 2.5H17.5V7M17.5 13V17.5H13M7 17.5H2.5V13M6 10H14M10 6V14",
+    Axis => "M5 17V3M5 4H10M5 10H8M5 16H10M14 4V16M11 7L14 4L17 7M11 13L14 16L17 13",
+    MarkerA => "M2.5 2.5V17.5M7 15L11.5 5L16 15M9 11H14",
+    MarkerB => "M2.5 2.5V17.5M8 15V5H13C17 5 17 10 13 10H8M13 10C18 10 18 15 13 15H8",
     Spark => "M9 3Q10 10 17 11Q10 12 9 19Q8 12 1 11Q8 10 9 3Z M16 1V6M13.5 3.5H18.5",
     Pin => "M7 2H13M8 2V7L5 11V12H15V11L12 7V2 M10 12V18",
     Globe => "M18 10A8 8 0 1 1 2 10A8 8 0 1 1 18 10Z M2 10H18 M10 2C5.5 5 5.5 15 10 18C14.5 15 14.5 5 10 2Z",
@@ -136,10 +142,35 @@ pub(super) fn replay_button(t: Theme, playing: bool, disabled: bool) -> El {
         .help_keys([i18n::tr("Space")])
 }
 
+pub(super) fn marker_button(
+    t: Theme,
+    key: String,
+    title: &str,
+    icon: Icon,
+    ink: Color,
+    placed: bool,
+    armed: bool,
+) -> El {
+    let button = styled_button(t, key, title, icon, ButtonStyle::Marker(ink, placed), false)
+        .checked(armed)
+        .border(1.0, if armed { ink } else { Color::TRANSPARENT });
+    if placed {
+        button.child(
+            el().size(4.0, 4.0)
+                .radius(2.0)
+                .fill(ink)
+                .absolute(21.0, 20.0),
+        )
+    } else {
+        button
+    }
+}
+
 enum ButtonStyle {
     Quiet,
     Selected,
     Primary,
+    Marker(Color, bool),
 }
 
 fn styled_button(
@@ -165,6 +196,17 @@ fn styled_button(
             t.cyan.alpha(0.18),
             t.cyan.alpha(0.27),
             0.94,
+        ),
+        ButtonStyle::Marker(ink, placed) => (
+            ink,
+            if placed {
+                ink.alpha(0.15)
+            } else {
+                Color::TRANSPARENT
+            },
+            ink.alpha(0.19),
+            ink.alpha(0.27),
+            1.0,
         ),
         ButtonStyle::Primary if disabled => (t.muted, t.grid, t.grid, t.grid, 1.),
         ButtonStyle::Primary => (

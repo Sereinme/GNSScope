@@ -91,6 +91,50 @@ fn theme(ui: Preferences, system_dark: bool) -> Theme {
 fn color(value: &str) -> Color {
     hex(value).expect("valid palette color")
 }
+
+#[derive(Clone, Copy)]
+struct SatelliteFocus(Option<u8>);
+
+impl SatelliteFocus {
+    fn among(selected: Option<u8>, prns: impl IntoIterator<Item = u8>) -> Self {
+        Self(selected.filter(|&prn| prns.into_iter().any(|visible| visible == prn)))
+    }
+
+    fn selected(self, prn: u8) -> bool {
+        self.0 == Some(prn)
+    }
+
+    fn muted(self, prn: u8) -> bool {
+        self.0.is_some() && !self.selected(prn)
+    }
+
+    fn ink(self, prn: u8, normal: Color, t: Theme) -> Color {
+        if self.muted(prn) {
+            satellite_gray(t)
+        } else {
+            normal
+        }
+    }
+
+    fn text(self, prn: u8, normal: Color, t: Theme) -> Color {
+        if self.muted(prn) {
+            t.ink.mix(satellite_gray(t), 0.55)
+        } else {
+            normal
+        }
+    }
+}
+
+fn satellite_gray(t: Theme) -> Color {
+    color(if t.light { "#9a9a9a" } else { "#606060" })
+}
+
+fn satellite_color(prn: u8, t: Theme) -> Color {
+    let hue = (f32::from(prn) * 137.508).rem_euclid(360.0);
+    let (lightness, chroma) = if t.light { (0.48, 0.14) } else { (0.78, 0.09) };
+    rune::color::oklch(lightness, chroma, hue)
+}
+
 fn label(value: impl Into<String>, style: TextStyle, ink: Color) -> El {
     literal(i18n::display(value.into()), style, ink)
 }
@@ -216,6 +260,11 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
             .as_ref()
             .filter(|_| !cx.system_reduced_motion() && !cx.is_reduced_motion());
         let root = shell::view(state, t, cx.chrome_insets(), launch.is_some());
+        let root = if let Some(chart) = diagnostics::expanded(state, t, cx.chrome_insets().height) {
+            root.child(chart)
+        } else {
+            root
+        };
         match launch {
             Some(launch) => root.child(launch.overlay(t, cx)),
             None if state.launch.is_some() => root.on_mount(|s: &mut State, _| s.launch = None),

@@ -10,6 +10,8 @@ use rune::tok::TextStyle;
 use rune::{Color, Cursor, El, col, el, row, text_input};
 use std::sync::atomic::Ordering;
 
+mod landmarks;
+
 pub(super) fn view(state: &State, t: Theme) -> El {
     let mut list = panel(t).key("runs-panel").child(
         row()
@@ -326,39 +328,23 @@ pub(super) fn view(state: &State, t: Theme) -> El {
     }
     if let Some(run) = state.display_run() {
         let settings = state.shown_settings();
-        let mut jumps = Vec::new();
-        for (code, title) in [
-            ("ACQ", "First acquisition"),
-            ("TRK", "First track"),
-            ("NAV", "Navigation"),
-            ("FIX", "First fix"),
-            ("LOSS", "Loss of lock"),
-            ("REACQ", "Reacquisition"),
-        ] {
-            if let Some((idx, event)) = run.epochs.iter().enumerate().find_map(|(i, e)| {
-                e.telemetry
-                    .events
-                    .iter()
-                    .find(|ev| crate::telemetry::event_kind(ev) == code)
-                    .map(|ev| (i, ev))
-            }) {
-                jumps.push((idx, code, title, crate::telemetry::event_prn(event)));
-            }
-        }
+        let jumps = landmarks::for_run(run);
         if !jumps.is_empty() {
-            jumps.sort_by_key(|j| j.0);
             list = list
                 .child(divider(t))
                 .child(label("RUN LANDMARKS", CAPTION, t.quiet).py(4.));
-            for (idx, kind, title, prn) in jumps {
+            for landmarks::Jump { idx, kind, prn } in jumps {
+                let (key, title, ink) = kind.display(t);
                 let ms = run.epoch_ms(idx, settings);
+                let time = super::time_readout(ms);
+                let target = prn.map_or_else(|| time.clone(), |prn| format!("G{prn:02} · {time}"));
                 let selected = state.cursor() == idx;
                 list = list.child(
                     row()
-                        .key(format!("jump-{kind}"))
+                        .key(key)
                         .role("button")
                         .focusable(true)
-                        .label(format!("{title} at {ms} ms"))
+                        .label(format!("{} · {target}", i18n::tr(title)))
                         .focus_ring(1., 1., t.cyan)
                         .cursor(Cursor::Pointer)
                         .center_y()
@@ -372,14 +358,14 @@ pub(super) fn view(state: &State, t: Theme) -> El {
                             t.field
                         })
                         .hover(t.cyan.alpha(0.15))
-                        .child(dot(super::timeline::ink(kind, t)))
+                        .child(dot(ink))
                         .child(
                             label(title, BODY, if selected { t.cyan } else { t.muted })
                                 .grow(1.)
                                 .min_w(0.)
                                 .truncate(),
                         )
-                        .child(label(super::time_readout(ms), MONO, t.ink))
+                        .child(label(time, MONO, t.ink))
                         .on_press(move |s: &mut State| {
                             s.select(idx);
                             s.focus_prn = prn;

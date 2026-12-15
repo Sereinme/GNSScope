@@ -1,28 +1,36 @@
 # GNSScope Roadmap
 
-Date: 2026-09-04
+Updated 2026-12-15
 
-This is the authoritative product roadmap. Detailed receiver evidence remains in
-`docs/receiver-readiness-audit.md`; historical M1/M2 progress notes and performance
-experiments are not the current backlog.
+## Release sequence
 
-The detailed execution plan for Priority 1 is
-`docs/ui-visual-refactor-roadmap.md`. This roadmap remains authoritative for priority
-and completion status; the detailed plan owns the UI phase breakdown, reference-code
-policy, and evidence matrix.
+The current release is [v0.5.0](releases/v0.5.0.md). Rune is the default desktop workbench. The original
+GPUI client remains available through `cargo run -p gnss-gui` and uses its own run
+library. Both clients use `gnss-core`. The version targets below set the order of
+work. Receiver validation evidence lives in `docs/receiver-readiness-audit.md`.
 
-## Product Direction
+| Target | What the user should be able to do | Status |
+| --- | --- | --- |
+| v0.4.0 | Follow confirmed locks in a recorded GPS L1 C/A run and inspect trial channels separately. | Released |
+| v0.5.0 | Inspect tracking samples with a crosshair, zoom around a point or interval, isolate satellite traces, measure between two snapshots, adjust the vertical scale and expand the plot or focus the workbench. Distinguish the first trial from the first confirmed lock. | Released |
+| v0.6.0 | Diagnose a single satellite across synchronized tracking and navigation plots. Inspect acquisition heat maps, surfaces and slices when a correlation matrix was recorded. | Planned |
+| v0.7.0 | Compare tracks, independent reference positions, error statistics and multiple runs. Distinguish precision around a local origin from accuracy against ground truth. | Planned |
+| v0.8.0 | Export selected data, figures in PNG, SVG or PDF, and experiment reports with publication size presets. | Planned |
+| v0.9.0 | Process long captures in segments and extend the receiver to additional frequencies and constellations. Profile performance on recorded signals. | Planned |
+| v1.0.0 | Reproduce real-data results on supported platforms and verify history compatibility, interaction consistency and performance. | Planned |
 
-The active priorities are now:
+### Working agreements
 
-1. Refactor the desktop application UI.
-2. Extend the receiver beyond GPS L1 C/A to additional signals and constellations,
-   including GPS L1C, GPS L2C, GPS L5, and BeiDou B1I.
-
-Accuracy expansion, dynamic/high-rate scenario coverage, boundary campaigns, and
-further performance optimization are intentionally deferred. Existing correctness,
-determinism, persistence, and real-data regressions remain mandatory gates while the
-UI and signal-processing architecture change.
+- A plot reads immutable snapshots. Selecting a satellite, changing the viewport or
+  measuring a range cannot change the receiver, CSV data or the stored solution.
+- Keep sample times explicit. Break traces at missing or unconfirmed samples. Count
+  only valid samples in measurement summaries and leave unavailable values blank.
+- Use local, ignored data for recorded-signal tests. Publish only deliberately
+  selected media with source paths and private location details removed.
+- Preserve deterministic processing and existing real-data checks. The detailed
+  GPUI history below and `docs/ui-visual-refactor-roadmap.md` document the earlier
+  implementation and interaction constraints. Use the release sequence above to
+  prioritize new Rune work.
 
 ## Current Baseline
 
@@ -770,21 +778,33 @@ These remain outside the active roadmap:
 - Automatic absolute-week anchoring for raw IQ-only captures without RINEX or a
   configured reference week.
 
-## Current Next Actions
+## Local validation for v0.5.0
 
-1. Build the Phase 2 deterministic component-state gallery and keyboard coverage before another
-   broad visual pass. Prove default, hover, pressed, focus-visible, selected, disabled,
-   busy, and error states in both themes.
-2. Extract the persistent shell, Runs dock, Run Configuration rail, epoch dock, status
-   strip, and plot frame from `app.rs` in behavior-preserving slices; keep receiver and
-   persistence ownership unchanged.
-3. Refine Runs/New Analysis first, then the selected-run workbench and domain plots,
-   then the timeline, overlays, command access, and optional native platform material.
-4. Add shared, reduced-motion-aware animation only after static layout, focus, state,
-   and responsive gates pass; the idle application must not continuously redraw.
-5. Complete the required size/theme/language/lifecycle/view screenshot and interaction
-   matrices in the freshly built packaged app before removing dormant legacy render
-   paths.
-6. After Priority 1 gates pass, inventory recorded/generated IQ data and independent
-   references for GPS L1C, L2C, L5, and BeiDou B1I, then revise ADR-0002 before
-   multi-signal production code.
+The [release notes](releases/v0.5.0.md) describe the changes and the G16 example.
+The new English and Chinese measurement figures use the built-in simulation.
+The gap between the two valid samples lasts 1.3 s. The loss and reacquisition
+events are 1.2 s apart.
+
+On the local LabSat 4 GPS L1 C/A recording, the v0.4.0 tag build and the local
+v0.5.0 build produced byte-identical settings and 1,346 snapshots. The replay
+checks cover the first lock, an unconfirmed sample between two valid G16 readings,
+empty intervals and reversed cursors. The older CTTC and LabSat captures were
+unavailable for this pass.
+
+### Checks before publishing
+
+1. Replay the same run in standard and focused layouts. Check both languages and
+   themes, the minimum window, the 1080 pt layout boundary and a wide window.
+   Restore the side panels at their previous widths after leaving focus.
+2. On a tracking plot, preview a sample without moving the playback cursor. Zoom,
+   isolate a satellite and return to the full range. Verify that tick labels,
+   event markers, cursor positions and values agree after each interaction.
+3. Select an interval containing missing or suspect snapshots. Recompute the time
+   difference, endpoints and statistics from the saved values. Test both ends of
+   the run, an empty range and reversed selections.
+4. Check that a trial channel can report C/N₀ before lock. Confirm the first lock
+   against the stored channel state and reject false loss events from channels
+   that never locked. Retain genuine loss and recovery in replay.
+5. Compare the receiver output with v0.4.0 using the same recording and settings.
+   Verify existing archives, the packaged app, formatting, tests and Clippy before
+   publishing a build.

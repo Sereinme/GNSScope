@@ -1,16 +1,13 @@
 //! Controls and plots shared by the diagnostic pages.
-use super::data::{AcqSort, Basis, Metric, Points, Reference, Timebase};
+use super::data::{AcqSort, Basis, Metric, Reference, Timebase};
 use crate::State;
 use crate::telemetry::{event_kind, event_prn};
 use crate::workbench::{
-    BODY, CAPTION, MONO, PLOT_PAD, TITLE, Theme, dot, grid, label, panel, scale_x, scale_y,
-    time_readout,
+    BODY, CAPTION, MONO, PLOT_PAD, SatelliteFocus, TITLE, Theme, dot, label, panel,
 };
 use rune::tok::TextStyle;
-use rune::{Color, Cursor, El, Phase, canvas_with, col, el, row};
+use rune::{Color, Cursor, El, Phase, col, el, row};
 use std::f32::consts::TAU;
-
-pub const AXIS_WIDTH: f32 = 46.0;
 
 /// Everything a pressable diagnostic control can do. `Copy` so closures stay trivial.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -41,7 +38,12 @@ impl Action {
                     diagnostics.acq_descending = matches!(sort, AcqSort::Ratio | AcqSort::Time);
                 }
             }
-            Self::Metric(metric) => state.diagnostics.metric = metric,
+            Self::Metric(metric) => {
+                if state.diagnostics.metric != metric {
+                    state.diagnostics.charts.reset_tracking_axis();
+                    state.diagnostics.metric = metric;
+                }
+            }
             Self::Reference(mode) => state.diagnostics.reference = mode,
             Self::Basis(basis) => state.diagnostics.basis = basis,
             Self::Pin => state.diagnostics.pinned = Some(state.cursor()),
@@ -86,10 +88,6 @@ pub fn signed(value: Option<f64>, decimals: usize, unit: &str) -> String {
     value.map_or_else(|| "—".into(), |value| format!("{value:+.decimals$}{unit}"))
 }
 
-pub fn signal_color(prn: u8) -> Color {
-    crate::workbench::observations::signal(prn)
-}
-
 pub fn event_ink(kind: &str, t: Theme) -> Color {
     crate::workbench::timeline::ink(kind, t)
 }
@@ -124,7 +122,10 @@ pub fn diamond(x: f32, y: f32, radius: f32) -> Vec<[f32; 2]> {
     ]
 }
 
-/// Notice shown on every page whose values come from the display fixture.
+pub(super) const SIMULATED_DETAIL: &str =
+    "Example run · Eight GPS channels, with a G16 tracking interruption from 5.2 to 6.4 seconds.";
+
+/// Notice for values from the display fixture.
 pub fn simulated_notice(state: &State, t: Theme) -> Option<El> {
     let simulated = state
         .display_run()
@@ -142,14 +143,7 @@ pub fn simulated_notice(state: &State, t: Theme) -> Option<El> {
             .border(1.0, t.amber.alpha(0.45))
             .fill(t.amber.alpha(0.08))
             .child(label("SIMULATED", CAPTION, t.amber))
-            .child(
-                label(
-                    "Example run · Eight GPS channels, with a G16 tracking interruption from 5.2 to 6.4 seconds.",
-                    TextStyle::new(11.0, 500.0),
-                    t.muted,
-                )
-                .wrap(),
-            )
+            .child(label(SIMULATED_DETAIL, TextStyle::new(11.0, 500.0), t.muted).wrap())
     })
 }
 
@@ -196,10 +190,18 @@ pub fn segmented(t: Theme, prefix: &'static str, options: Vec<(&'static str, Act
 }
 
 /// One chip per satellite; pressing selects that satellite for every page.
-pub fn prn_chips(selected: Option<u8>, t: Theme, prefix: &'static str, prns: &[u8]) -> El {
+pub fn prn_chips(
+    selected: Option<u8>,
+    t: Theme,
+    prefix: &'static str,
+    prns: &[u8],
+    selection_ink: impl Fn(u8) -> Color,
+) -> El {
+    let focus = SatelliteFocus::among(selected, prns.iter().copied());
     let mut chips = row().key(prefix).flex_wrap().gap(5.0).center_y();
     for &prn in prns {
-        let active = selected == Some(prn);
+        let active = focus.selected(prn);
+        let ink = selection_ink(prn);
         chips = chips.child(
             row()
                 .key(format!("{prefix}-g{prn:02}"))
@@ -207,21 +209,29 @@ pub fn prn_chips(selected: Option<u8>, t: Theme, prefix: &'static str, prns: &[u
                 .label(format!("Satellite G{prn:02}"))
                 .a11y_value(if active { "Selected" } else { "" })
                 .focusable(true)
-                .focus_ring(1.0, 1.0, t.amber)
+                .focus_ring(1.0, 1.0, ink)
                 .cursor(Cursor::Pointer)
                 .center_y()
                 .gap(5.0)
                 .px(8.0)
                 .py(4.0)
                 .radius(12.0)
-                .border(1.0, if active { t.amber } else { t.border })
-                .fill(if active { t.amber.alpha(0.12) } else { t.field })
+                .border(1.0, if active { ink } else { t.border })
+                .fill(if active { ink.alpha(0.12) } else { t.field })
                 .hover(t.cyan.alpha(0.12))
-                .child(dot(signal_color(prn)))
+                .child(dot(focus.ink(
+                    prn,
+                    crate::workbench::satellite_color(prn, t),
+                    t,
+                )))
                 .child(label(
                     format!("G{prn:02}"),
                     MONO,
-                    if active { t.amber } else { t.ink },
+                    if active {
+                        ink
+                    } else {
+                        focus.text(prn, t.ink, t)
+                    },
                 ))
                 .on_press(move |state: &mut State| Action::Toggle(prn).apply(state)),
         );
@@ -376,8 +386,16 @@ pub fn table(t: Theme, spec: Table<'_>) -> El {
         .w_full()
         .child(header);
     let empty_table = rows.is_empty();
+    let focus = SatelliteFocus(rows.iter().find_map(|row| match row.action {
+        Action::Toggle(prn) if row.selected => Some(prn),
+        _ => None,
+    }));
     for (index, spec) in rows.into_iter().enumerate() {
         let action = spec.action;
+        let ink = match action {
+            Action::Toggle(prn) => focus.text(prn, t.ink, t),
+            _ => t.ink,
+        };
         let mut line = row()
             .key(spec.key)
             .role("row")
@@ -398,7 +416,7 @@ pub fn table(t: Theme, spec: Table<'_>) -> El {
                 column.width,
                 column.right,
                 MONO,
-                value.ink.unwrap_or(t.ink),
+                value.ink.unwrap_or(ink),
             ));
         }
         if action != Action::None {
@@ -426,27 +444,6 @@ pub fn table(t: Theme, spec: Table<'_>) -> El {
 
 // ------------------------------------------------------------------- charts
 
-pub struct Line {
-    pub ink: Color,
-    pub width: f32,
-    pub points: Points,
-}
-
-pub struct Chart {
-    pub key: &'static str,
-    pub lines: Vec<Line>,
-    pub range: (f32, f32),
-    pub decimals: usize,
-    pub height: f32,
-    /// Timeline fraction of the cursor.
-    pub cursor_x: Option<f32>,
-    /// Epoch whose value is marked on every line.
-    pub selected: Option<usize>,
-    /// Event ticks along the top edge.
-    pub marks: Vec<(f32, Color)>,
-    pub duration_ms: usize,
-}
-
 /// Dragging the element moves the shared cursor across `duration_ms`.
 pub fn scrubbable(element: El, duration_ms: usize) -> El {
     element
@@ -468,83 +465,6 @@ pub fn scrubbable(element: El, duration_ms: usize) -> El {
                 state.select(index);
             }
         })
-}
-
-/// Time-series plot sharing the timeline axis; dragging it moves the cursor.
-pub fn chart(t: Theme, spec: Chart) -> El {
-    let Chart {
-        key,
-        lines,
-        range: (low, high),
-        decimals,
-        height,
-        cursor_x,
-        selected,
-        marks,
-        duration_ms,
-    } = spec;
-    let plot = canvas_with(move |[width, height], _| {
-        let mut shape = grid(width, height, 8, 4, t);
-        for line in &lines {
-            for segment in line.points.split(Option::is_none) {
-                let trace: Vec<_> = segment
-                    .iter()
-                    .flatten()
-                    .map(|[x, y]| [scale_x(*x, width), scale_y(*y, low, high, height)])
-                    .collect();
-                match trace.as_slice() {
-                    [] => {}
-                    &[[x, y]] => shape = shape.fill(diamond(x, y, 2.6), line.ink),
-                    _ => shape = shape.stroke(trace, line.width, line.ink),
-                }
-            }
-        }
-        for (x, ink) in &marks {
-            let x = scale_x(*x, width);
-            shape = shape.stroke(vec![[x, PLOT_PAD], [x, PLOT_PAD + 9.0]], 1.6, *ink);
-        }
-        if let Some(fraction) = cursor_x {
-            let x = scale_x(fraction, width);
-            shape = shape.stroke(vec![[x, PLOT_PAD], [x, height - PLOT_PAD]], 1.4, t.amber);
-            for line in &lines {
-                if let Some(Some([_, value])) = selected.and_then(|index| line.points.get(index)) {
-                    shape =
-                        shape.fill(circle(x, scale_y(*value, low, high, height), 3.2), line.ink);
-                }
-            }
-        }
-        shape
-    })
-    .key(key)
-    .h(height)
-    .grow(1.0)
-    .min_w(0.0);
-    let plot = if duration_ms > 0 {
-        scrubbable(plot, duration_ms)
-    } else {
-        plot
-    };
-    let axis = [high, (high + low) * 0.5, low].into_iter().fold(
-        col().size(AXIS_WIDTH, height).justify_between(),
-        |column, value| column.child(label(format!("{value:.decimals$}"), MONO, t.quiet)),
-    );
-    col()
-        .gap(4.0)
-        .padding(8.0)
-        .radius(8.0)
-        .border(1.0, t.grid)
-        .fill(t.field)
-        .child(row().gap(6.0).child(axis).child(plot))
-        .child(
-            row().gap(6.0).child(el().w(AXIS_WIDTH)).child(
-                row()
-                    .grow(1.0)
-                    .justify_between()
-                    .px(PLOT_PAD)
-                    .child(label("0", MONO, t.quiet))
-                    .child(label(time_readout(duration_ms), MONO, t.quiet)),
-            ),
-        )
 }
 
 pub fn legend(t: Theme, items: Vec<(String, Color)>) -> El {

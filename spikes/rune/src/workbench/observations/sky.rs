@@ -3,11 +3,11 @@
 
 use super::data::runs;
 use super::{
-    CAPTION, MONO, Model, kv, label, number, panel as instrument_frame, signal, tag, toggle_focus,
-    tone,
+    CAPTION, MONO, Model, kv, label, number, panel as instrument_frame, tag, toggle_focus, tone,
 };
 use super::{HEAD, divider, empty, heading, locked};
 use crate::State;
+use crate::workbench::satellite_color;
 use rune::{Align, Cursor, El, Phase, Shape, canvas_with, col, el, row};
 use std::collections::BTreeMap;
 use std::f32::consts::TAU;
@@ -98,7 +98,9 @@ pub(super) fn view(m: &Model, size: f32) -> El {
             )
         })
         .collect();
-    let focus = m.focus;
+    let focus = crate::workbench::SatelliteFocus::among(m.focus, marks.iter().map(|mark| mark.prn));
+    let trail_focus =
+        crate::workbench::SatelliteFocus::among(m.focus, trails.iter().map(|trail| trail.0));
     let canvas_marks = marks.clone();
     let chart = canvas_with(move |_, _| {
         let c = geo.center();
@@ -155,44 +157,52 @@ pub(super) fn view(m: &Model, size: f32) -> El {
         shape = shape
             .stroke(vec![[c - 3.0, c], [c + 3.0, c]], 1.0, t.quiet)
             .stroke(vec![[c, c - 3.0], [c, c + 3.0]], 1.0, t.quiet);
-        // Paths.
-        for (prn, past, future) in &trails {
-            let focused = focus == Some(*prn);
-            let (past_ink, future_ink, width) = if focused {
-                (t.amber.alpha(0.85), t.amber.alpha(0.30), 1.5)
-            } else if focus.is_some() {
-                (signal(*prn).alpha(0.12), signal(*prn).alpha(0.05), 1.0)
-            } else {
-                (signal(*prn).alpha(0.34), signal(*prn).alpha(0.12), 1.0)
-            };
-            for (runs, ink) in [(future, future_ink), (past, past_ink)] {
-                for line in runs {
-                    shape = match line.as_slice() {
-                        &[point] => shape.fill(circle(point, 1.5), ink),
-                        _ => shape.stroke(line.clone(), width, ink),
-                    };
+        // Layer the selected path above other paths, then draw the current markers on top.
+        for selected_layer in [false, true] {
+            for (prn, past, future) in trails
+                .iter()
+                .filter(|trail| trail_focus.selected(trail.0) == selected_layer)
+            {
+                let focused = trail_focus.selected(*prn);
+                let ink = trail_focus.ink(*prn, satellite_color(*prn, t), t);
+                let (past_ink, future_ink, width) = if focused {
+                    (ink.alpha(0.90), ink.alpha(0.45), 1.8)
+                } else if trail_focus.muted(*prn) {
+                    (ink.alpha(0.8), ink.alpha(0.45), 1.0)
+                } else {
+                    (ink.alpha(0.34), ink.alpha(0.12), 1.0)
+                };
+                for (runs, ink) in [(future, future_ink), (past, past_ink)] {
+                    for line in runs {
+                        shape = match line.as_slice() {
+                            &[point] => shape.fill(circle(point, 1.5), ink),
+                            _ => shape.stroke(line.clone(), width, ink),
+                        };
+                    }
                 }
             }
         }
-        // Markers.
-        for mark in &canvas_marks {
-            let focused = focus == Some(mark.prn);
-            let dim = focus.is_some() && !focused;
-            let ink = if focused { t.amber } else { signal(mark.prn) };
-            let ink = if dim { ink.alpha(0.45) } else { ink };
-            let radius = if focused { 5.6 } else { 4.4 };
-            if focused {
-                shape = shape.stroke(circle(mark.pos, radius + 3.5), 1.0, t.amber.alpha(0.55));
+        for selected_layer in [false, true] {
+            for mark in canvas_marks
+                .iter()
+                .filter(|mark| focus.selected(mark.prn) == selected_layer)
+            {
+                let focused = focus.selected(mark.prn);
+                let ink = focus.ink(mark.prn, satellite_color(mark.prn, t), t);
+                let radius = if focused { 5.6 } else { 4.4 };
+                if focused {
+                    shape = shape.stroke(circle(mark.pos, radius + 3.5), 1.0, t.amber.alpha(0.55));
+                }
+                shape = if mark.used {
+                    shape.fill(circle(mark.pos, radius), ink)
+                } else {
+                    shape.fill(circle(mark.pos, radius), t.field).stroke(
+                        circle(mark.pos, radius),
+                        1.5,
+                        ink,
+                    )
+                };
             }
-            shape = if mark.used {
-                shape.fill(circle(mark.pos, radius), ink)
-            } else {
-                shape.fill(circle(mark.pos, radius), t.field).stroke(
-                    circle(mark.pos, radius),
-                    1.5,
-                    ink,
-                )
-            };
         }
         shape
     })
@@ -210,7 +220,10 @@ pub(super) fn view(m: &Model, size: f32) -> El {
                     (dx * dx + dy * dy, mark.prn)
                 })
                 .filter(|(distance, _)| *distance <= 15.0 * 15.0)
-                .min_by(|a, b| a.0.total_cmp(&b.0));
+                .min_by(|a, b| {
+                    a.0.total_cmp(&b.0)
+                        .then_with(|| focus.selected(b.1).cmp(&focus.selected(a.1)))
+                });
             match nearest {
                 Some((_, prn)) => toggle_focus(state, prn),
                 None => state.focus_prn = None,
@@ -254,7 +267,9 @@ pub(super) fn view(m: &Model, size: f32) -> El {
         [size - 17., c - 7., size - 1., c + 7.],
         [3., c - 7., 19., c + 7.],
     ]);
-    for mark in &marks {
+    let mut labels: Vec<_> = marks.iter().collect();
+    labels.sort_by_key(|mark| !focus.selected(mark.prn));
+    for mark in labels {
         let room_right = mark.pos[0] + 8.0 + LABEL_W <= size - 1.0;
         let room_left = mark.pos[0] - 8.0 - LABEL_W >= 1.0;
         let right = if mark.pos[0] >= c {
@@ -283,25 +298,26 @@ pub(super) fn view(m: &Model, size: f32) -> El {
             .unwrap_or((x_at(right), y_at(0.0), right));
         placed.push([x, y, x + LABEL_W, y + LABEL_H]);
         let prn = mark.prn;
-        let ink = if focus == Some(prn) {
+        let ink = if focus.selected(prn) {
             t.amber
-        } else if focus.is_some() {
-            t.quiet
         } else {
-            t.ink
+            focus.text(prn, t.ink, t)
         };
-        frame = frame.child(
-            tag(
-                format!("G{prn:02}"),
-                ink,
-                x,
-                y,
-                LABEL_W,
-                if right { Align::Start } else { Align::End },
-            )
-            .key(format!("sky-g{prn:02}"))
-            .on_press(move |state: &mut State| toggle_focus(state, prn)),
-        );
+        let tag = tag(
+            format!("G{prn:02}"),
+            ink,
+            x,
+            y,
+            LABEL_W,
+            if right { Align::Start } else { Align::End },
+        )
+        .key(format!("sky-g{prn:02}"))
+        .on_press(move |state: &mut State| toggle_focus(state, prn));
+        frame = frame.child(if focus.selected(prn) {
+            tag.raise()
+        } else {
+            tag
+        });
     }
     if let Some(note) = m.missing_lock() {
         frame = frame.child(empty(note, t).key("sky-lock-empty"));
@@ -332,7 +348,7 @@ pub(super) fn view(m: &Model, size: f32) -> El {
             .child(swatch)
             .child(label(text, MONO, t.muted))
     };
-    let focus_card = match focus {
+    let focus_card = match m.focus {
         None => col()
             .gap(3.0)
             .child(label("Select a PRN to focus", MONO, t.quiet)),
@@ -383,7 +399,7 @@ pub(super) fn view(m: &Model, size: f32) -> El {
     let side = col()
         .min_w(150.0)
         .grow(1.0)
-        .gap(if focus.is_some() { 2.0 } else { 6.0 })
+        .gap(if m.focus.is_some() { 2.0 } else { 6.0 })
         .child(kv("VISIBLE", marks.len().to_string(), t.ink, t))
         .child(kv("USED", used.to_string(), t.cyan, t))
         .child(kv(
