@@ -15,7 +15,7 @@ GNSScope is a Rust software receiver for **recorded GPS L1 C/A signals**. Use th
 
 ## Run the workbench
 
-Download [the latest Rune release](https://github.com/Sereinme/GNSScope/releases/latest) for macOS, Windows or Linux. From v0.2.0 onward, releases and the root Cargo workspace default to [GNSScope on Rune](spikes/rune/Cargo.toml). Install stable Rust and Git. On macOS, also install Xcode Command Line Tools. Run these commands from the repository root.
+Download [the latest Rune release](https://github.com/Sereinme/GNSScope/releases/latest) for macOS, Windows or Linux. The workspace builds one desktop application, [GNSScope on Rune](spikes/rune/Cargo.toml). To run from source, install stable Rust and Git, plus Xcode Command Line Tools on macOS. From the repository root, run the following command.
 
 ```sh
 cargo run --release --locked
@@ -28,7 +28,7 @@ To build and open a local macOS app instead, use the [packaging script](scripts/
 open 'artifacts/GNSScope Workbench.app'
 ```
 
-Run `cargo build --release --locked` to produce `target/release/gnsscope` (`gnsscope.exe` on Windows). For a macOS disk image, use `./scripts/package-macos-release.sh`. The [v0.1.0 packages](https://github.com/Sereinme/GNSScope/releases/tag/v0.1.0) still provide the original GPUI interface.
+Run `cargo build --release --locked` to produce `target/release/gnsscope` (`gnsscope.exe` on Windows). For a macOS disk image, use `./scripts/package-macos-release.sh`.
 
 ### Try it without an IQ file
 
@@ -95,11 +95,10 @@ The receiver reads the recording in a single bounded pass. FFT-based parallel co
 | Source | Purpose |
 | --- | --- |
 | [spikes/rune](spikes/rune/) | Rune workbench, run queue, settings, SQLite history, replay and CSV export |
-| [gnss-core](crates/gnss-core/) | Shared receiver, signal processing, observables and PVT |
+| [gnss-core](crates/gnss-core/) | Receiver, signal processing, observables and PVT |
 | [gnss-data](crates/gnss-data/) | GPS L1 C/A PRN tables |
-| [gnss-gui](crates/gnss-gui/) | Original GPUI desktop application in the root Cargo workspace |
 
-The two interfaces share `gnss-core` and keep separate histories. Rune uses `rune-runs.sqlite3` and GPUI uses `runs.sqlite3`. Set `GNSSCOPE_RUNE_LIBRARY` to a separate SQLite file for isolated experiments. To launch GPUI, run `cargo run -p gnss-gui`.
+The workbench saves analysis results and preferences in `rune-runs.sqlite3`. Set `GNSSCOPE_RUNE_LIBRARY` to a separate SQLite file for isolated experiments.
 
 ## Validation
 
@@ -112,13 +111,15 @@ cargo clippy --release --locked --all-targets -- -D warnings
 python3 -B scripts/check-rune-workbench.py
 ```
 
-To include the receiver and legacy GPUI application in the checks, select the entire workspace.
+To check the workbench, receiver and PRN tables without external recordings, run the unit tests for all libraries and binaries.
 
 ```sh
-cargo test --workspace
+cargo test --release --workspace --locked --lib --bins
 cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --release --workspace --locked --all-targets -- -D warnings
 ```
+
+Use `cargo test --release --workspace --locked` to include integration tests. The `bit_sync_analysis` and `doppler_verify` suites require `data/2013_04_04_GNSS_SIGNAL_at_CTTC_SPAIN/2013_04_04_GNSS_SIGNAL_at_CTTC_SPAIN.dat`.
 
 The [receiver readiness audit](docs/receiver-readiness-audit.md) reports results on static CTTC and LabSat recordings. These files are excluded from Git. Full-file and performance regressions require local data under `data/` and explicit selection of ignored tests in a release build. The simulated preview and UI checks do not establish positioning accuracy.
 

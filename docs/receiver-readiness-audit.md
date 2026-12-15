@@ -1,13 +1,18 @@
 # Receiver Readiness and Runtime Audit
 
-Date: 2026-08-14
+Baseline date 2026-08-14
 
-## Verified Baseline
+This audit records receiver measurements and desktop integration checks performed
+at the time. Desktop worker, UI, and SQLite replay results below are historical
+and predate the Rune workbench. For current behavior and checks, see the
+[UI architecture](ui-architecture.md) and [roadmap](roadmap.md).
 
-- The production `StreamingPvtRunner` processes the complete 100 s CTTC capture in 4.000-4.145 s in a release build with parallel tracking, versus 5.181-5.221 s with serial tracking on the current Apple Silicon machine.
+## Recorded verification baseline
+
+- The production `StreamingPvtRunner` processed the complete 100 s CTTC capture in 4.000-4.145 s in a release build with parallel tracking, versus 5.181-5.221 s with serial tracking on the test Apple Silicon machine.
 - The complete run acquires five PRNs, emits 499,955 tracking updates, decodes 67 navigation subframes, and produces 810 PVT outputs. All 750 outputs after convergence remain continuous and 99.87% use all five satellites.
 - The final time is GPS week 1734, SOW 368703.029, or 2013-04-04 06:24:47.029 UTC.
-- The current targeted baseline passes 146 `gnss-core` library tests and 60 normal `gnss-gui` tests. The complete CTTC GUI run persists 810 epochs through the bounded worker channel and background SQLite writer.
+- The targeted baseline passed 146 `gnss-core` library tests and 60 desktop tests. The complete CTTC desktop run persisted 810 epochs through a bounded worker channel and background SQLite writer.
 - The release-only CTTC PVT recovery regression loads colocated RINEX to isolate recovery behavior, then forces G01/G11/G17 to `Lost` after converged epoch 79. Three subsequent PVT outputs are non-converged while fewer than four channels are eligible; all three PRNs are then reacquired and resume tracking, and converged PVT returns at epoch 105 with four satellites after the normal 2 s pull-in.
 - The new LabSat capture `Data202306202155(2).dat` is verified as 2,670,030,000 bytes of interleaved signed Int8 I/Q at 10.23 Msps, approximately 130.5 s. Its byte distribution contains exactly the expected eight signed 3-bit levels (`-4..3`), so it is not an Int16 stream or packed LS3W register stream. The initial failed long run was caused by an overly coarse 500 Hz Doppler grid plus factor-5 acquisition decimation, not the IQ reader. Production acquisition now retains the original 10.23 Msps for this capture and uses the configured 250 Hz grid. A 90 s release run with no RINEX source decodes 81 navigation subframes from seven GPS channels, produces 71 PVT epochs, and converges to `40.00148524 deg, 116.33016726 deg, 85.462 m`, with `0.0754 m/s` speed, `8.2886 m/s` receiver clock drift, and UTC `2023-06-20 13:55:45.094`; the INI reference is `40.00154 deg, 116.33028 deg, 95 m` and local time `21:55` (UTC+8). The regression asserts that no RINEX catalog is loaded and that decoded broadcast ephemerides are nonempty before accepting its PVT result.
 
@@ -21,19 +26,19 @@ The capture is too short to decode a valid GPS ionosphere page 18, so the IQ-onl
 
 The candidate comparison rules out a filter-only cause. Over the final 20 epochs, the IQ-only Raw, Smoothed, and Kalman means were 111.896 m, 110.080 m, and 105.832 m; with the daily navigation file they were 106.331 m, 103.619 m, and 101.382 m. Kalman reduces the raw spread and bias rather than creating the offset. A 90 s fixed-seven-satellite diagnostic also showed that atmospheric and leave-one-satellite-out effects change direction by epoch, so disabling a physical correction or hard-coding a satellite blacklist would overfit this capture. `WlsConfig` now has default-on ionosphere and troposphere switches for controlled diagnostics, and the ignored LabSat test can emit model, observables-source, TGD, and leave-one-out comparisons with `GNSSCOPE_LABSAT_DIAGNOSTICS=1`. An external comparison is explicitly enabled with `GNSSCOPE_LABSAT_RINEX_NAV=<path>`.
 
-Normal processing now defaults to navigation-message ephemerides and ignores RINEX environment and colocated-file sources. Users can still explicitly select a RINEX file, or opt into deterministic colocated discovery for uncompressed `.rnx`, `.nav`, or GPS RINEX 2 `.YYn` files. This keeps the measured comparison capability without allowing external navigation data to silently replace the receiver's decoded broadcast ephemerides.
+After this comparison, the core default used navigation-message ephemerides and disabled RINEX environment and colocated-file discovery. The audited desktop path supported explicit RINEX file selection and opt-in deterministic discovery for uncompressed `.rnx`, `.nav`, or GPS RINEX 2 `.YYn` files. The current draft controls are described in the [UI architecture](ui-architecture.md#workbench).
 
-### LabSat GUI no-output diagnosis
+### Historical LabSat desktop no-output diagnosis
 
 The GUI previously showed neither usable C/N0 history nor a converged PVT for the LabSat capture because newly acquired channels entered health admission after only the first 20 ms C/N0 window. Their PLLs were still pulling in, so the default five-bad-epoch limit removed them before bit synchronization and navigation decode. The former coherent-sum carrier-lock metric also interpreted GPS navigation-bit polarity reversals as loss of carrier lock.
 
 The carrier-lock detector now uses the Costas-compatible doubled-phase statistic `abs(sum(prompt^2)) / sum(abs(prompt)^2)`, which is invariant to 180-degree data-bit reversals. Every initial or reacquired channel receives its own 2 s pull-in period before C/N0/PLL admission and bit synchronization begin. The default unified bad-epoch limit is 50 rather than 5: GNSS-SDR uses the same 25 dB-Hz C/N0 minimum but allows 50 code-lock failures and 5000 carrier-lock failures. GNSScope remains conservative because its current channel manager has one combined counter. The release LabSat regression with GUI-equivalent defaults now retains enough channels to decode navigation and produce converged PVT while emitting per-PRN C/N0 values.
 
-The first GUI-equivalent rerun exposed a separate acquisition-scheduler starvation bug hidden by the core regression's fixed seven-PRN list. With the GUI default of all 32 PRNs and four PRNs per scan, every cold scan sorted all absent channels and truncated the list to G01-G04. Rejected channels returned to `Absent`, so later scans repeated the same lowest PRNs and never reached visible satellites such as G10, G12, G23, G24, G25, G28, and G32. Cold acquisition now advances a cursor through consecutive batches until the complete candidate round is covered, then applies the configured cold-scan interval. Reacquisition uses the same fair rotation across intervals. A release-only `gnss-gui` worker regression starts from `GuiProcessingSettings::default()`, imports the real `.dat/.ini`, leaves `fixed_prns=None`, and reaches a converged four-or-more-satellite PVT in 33.66 s on the current machine after the acquisition FFT work-buffer optimization.
+The first GUI-equivalent rerun exposed a separate acquisition-scheduler starvation bug hidden by the core regression's fixed seven-PRN list. With the audited desktop configuration of all 32 PRNs and four PRNs per scan, every cold scan sorted all absent channels and truncated the list to G01-G04. Rejected channels returned to `Absent`, so later scans repeated the same lowest PRNs and never reached visible satellites such as G10, G12, G23, G24, G25, G28, and G32. Cold acquisition now advances a cursor through consecutive batches until the complete candidate round is covered, then applies the configured cold-scan interval. Reacquisition uses the same fair rotation across intervals. The release-mode desktop worker regression imported the real `.dat/.ini` with `fixed_prns=None` and reached a converged four-or-more-satellite PVT in 33.66 s on the test machine after the acquisition FFT work-buffer optimization.
 
-After incomplete-final-epoch hardening, two full GUI-equivalent runs took 34.04 s and 34.35 s and retained the exact 82-output position, altitude, candidate, and satellite-residual statistics above. Running the precompiled test binary directly under `/usr/bin/time -l` measured 57.0 MiB maximum RSS, a 48.9 MiB peak memory footprint, and no swap. This process-only boundary excludes Cargo compilation and linking, so it is retained as the reproducible current measurement rather than claimed as a reduction from older Cargo-wrapped figures.
+After incomplete-final-epoch hardening, two full GUI-equivalent runs took 34.04 s and 34.35 s and retained the exact 82-output position, altitude, candidate, and satellite-residual statistics above. Running the precompiled test binary directly under `/usr/bin/time -l` measured 57.0 MiB maximum RSS, a 48.9 MiB peak memory footprint, and no swap. This process-only measurement excludes the Cargo compilation and linking included in the older Cargo-wrapped figures.
 
-This is a single-machine CTTC baseline, not a cross-platform benchmark. Product sequencing is maintained in `docs/roadmap.md`.
+The timing figures reflect one test machine. Product sequencing is maintained in the [roadmap](roadmap.md).
 
 ### macOS CTTC runtime profile
 
@@ -67,7 +72,7 @@ xcrun xctrace record --template 'Time Profiler' \
 
 The ignored release regression `test_streaming_runner_complete_real_pvt_stream_matches_serial_and_parallel` runs the complete 100 s CTTC file twice. Serial acquisition/tracking and the bounded parallel pipeline produce identical event counts and exact structural equality for every field of all 810 `PvtEpochOutput` values, including candidate solutions, velocity/time, quality, and satellite diagnostics. The two complete runs finished in 9.43 s combined during the verification run.
 
-### Current LabSat CPU profile
+### Recorded LabSat CPU profile
 
 A 15 s Time Profiler attachment to the full 32-PRN GUI-equivalent LabSat regression collected 53,938 running-thread samples. Leaf samples grouped by receiver responsibility were 46.29% in `DllPllTracking::process`, 32.48% in acquisition FFT/transpose kernels, 5.85% in other PCPS work, 9.48% in Rayon scheduling and synchronization, and 0.68% in IQ I/O. The next performance experiment therefore belongs in the tracking correlator, not the reader or smaller allocation paths. Pre-expanding each PRN table from `i8` to `f64` was rejected: the immediate CTTC serial median regressed from 5.762 s to 6.139 s and the parallel median from 4.494 s to 4.779 s, while outputs remained unchanged.
 
@@ -79,33 +84,27 @@ The ignored release test `acquisition_benchmark::benchmark_batched_pcps_on_real_
 
 A workspace-wide release profile using ThinLTO and one code-generation unit was also rejected. Its isolated tracking median was 5.717 s for 500,000 epochs; after restoring the ordinary release profile, the same thermally loaded machine took 5.758 s, so no repeatable runtime improvement was established. The older 4.497 s ordinary-release median was collected under a cooler load state and is not used for this A/B. ThinLTO also increased the clean release build from about 7.5 s to 25 s, so production keeps Cargo's ordinary portable release profile.
 
-## Current Product Status
+## Historical desktop integration
 
-### Implemented GUI foundation
+### Workflows exercised at the time
 
-- Every behaviorally active `GuiProcessingSettings` field is now selectable or directly editable in a draft through the category-focused receiver drawer, covering source sampling/IQ, navigation policy, initial LLA, acquisition/reacquisition, Doppler grid, tracking loops, C/N0, channel admission, fixed PRNs, PVT/filter toggles, RAIM, and parallelism. The merged command title bar keeps only the source summary and task actions. Field-level parsing and receiver validation both block invalid queue creation.
-- Historical search/filter/delete/reveal actions and queued-run reorder/cancel controls are implemented; queue UUID order is persisted in preferences across restarts.
-- Plot focus, sky-marker hover details, and shared sky/C/N0 PRN linking/pinning are implemented. Deterministic screenshot coverage includes `1440 x 900`, `1100 x 800`, and `800 x 720` workspaces, direct-edit receiver drawers, candidate comparison, and Chinese/dark plus English/light interface-settings pages; window-handle capture avoids occlusion from unrelated desktop windows.
-- The selected-epoch Raw/Smoothed/Kalman comparison drawer is implemented with structured candidate disposition, receiver-selected highlighting, position/velocity/clock/quality deltas, immutable historical behavior, and epoch-timeline synchronization. Candidate status and values survive SQLite JSON round trips; legacy rows infer conservative status from their existing candidate payloads.
-- The configuration redesign synchronizes `gpui-component` and custom plot themes, uses category-focused Input/Acquisition/Tracking/PVT/Performance pages with direct inputs and native switches, and adds a dedicated interface-settings page reached from a restrained lower-left sidebar item. Theme, language, and timeline visibility have no duplicate entry points.
-- A prominent New task action now appears before the active, queued, and historical runs in the left sidebar. It clears the current draft/result selection and opens the IQ picker. Selecting the LabSat `.dat` automatically reads its sibling `.ini`, applying 10.23 Msps, Int8 interleaved I/Q, zero IF, and the supplied coarse LLA without adding a dataset-specific preset button.
-The current worker owns `StreamingPvtRunner`, supports cooperative cancellation, maps discrete acquisition/reacquisition/channel-state/navigation events into GUI events, and persists them without forwarding every millisecond tracking update. Editable text is retained independently from the last valid typed value, so incomplete or malformed input remains visible with an inline error instead of being silently clamped. Queued and completed run snapshots remain immutable; selecting one seeds a separate directly editable next-run draft, and subsequent reprocessing uses those edits.
+- The receiver drawer grouped editable settings into Input, Acquisition, Tracking, PVT, and Performance. It covered source sampling/IQ, navigation policy, initial LLA, acquisition/reacquisition, Doppler grid, tracking loops, C/N0, channel admission, fixed PRNs, PVT/filter toggles, RAIM, and parallelism. Field-level parsing and receiver validation blocked invalid queue creation.
+- The run library supported search, filtering, deletion, and source reveal. Queued jobs could be reordered or cancelled, and their UUID order was stored in preferences across restarts.
+- The UI supported plot focus, sky-marker hover details, and shared sky/C/N0 PRN linking and pinning. Deterministic window captures covered `1440 x 900`, `1100 x 800`, and `800 x 720`, along with direct-edit receiver drawers, candidate comparison, Chinese/dark and English/light settings. Capturing by window handle avoided occlusion. Control and plot themes were synchronized, and receiver settings and interface preferences had separate entry points.
+- The New task action appeared before the active, queued, and historical runs. It cleared the current draft/result selection and opened the IQ picker. Selecting the LabSat `.dat` read its sibling `.ini` and applied 10.23 Msps, Int8 interleaved I/Q, zero IF, and the supplied coarse LLA through the standard picker.
+- The worker owned `StreamingPvtRunner`, supported cooperative cancellation, and persisted discrete acquisition, reacquisition, channel-state, and navigation events. It throttled display telemetry to PVT epochs. Invalid text remained editable with an inline error. Queued and completed snapshots stayed immutable. Selecting a run seeded a separate draft, and reprocessing used the edited draft values.
 
-### Implemented candidate comparison
+### Recorded candidate comparison
 
-Raw, Smoothed, and Kalman candidates are carried through `PvtEpochOutput`, the GUI view model, backward-compatible epoch JSON persistence, and a read-only expert comparison drawer for the currently selected epoch:
+The historical desktop path carried Raw, Smoothed, and Kalman candidates from `PvtEpochOutput` through its view model and SQLite JSON to a read-only comparison drawer for the selected epoch. Candidate status and values survived round trips. Older rows inferred conservative status from their candidate payloads.
 
-- an icon action in the PVT result header opens a right-side comparison drawer;
-- the comparison and advanced-settings drawers are mutually exclusive, and the workspace reflows instead of being covered;
-- moving the persistent epoch timeline updates all candidate values in the drawer;
-- the default workspace continues to render only the receiver-selected solution;
-- the drawer compares position, altitude, velocity, clock bias/drift, solution quality, satellite use, and deltas relative to the selected solution;
-- unavailable or non-converged candidates are shown explicitly rather than replaced with zero values;
-- candidate selection remains receiver-owned and cannot be rewritten from historical UI.
+- A PVT header action opened the side drawer, and the workspace reflowed when switching between comparison and advanced settings.
+- Moving the shared epoch cursor updated position, altitude, velocity, clock bias/drift, quality, satellite use, and deltas relative to the selected solution. The drawer highlighted the receiver-selected candidate and labeled unavailable or non-converged candidates explicitly.
+- The default workspace showed the receiver-selected solution. Historical comparison was read-only.
 
 The candidate contract now distinguishes selected, available-but-lower-priority, non-converged, quality-gated, and unavailable candidates without asking the GUI to infer new-run rejection reasons. Rejected Smoothed candidates retain their diagnostic values without becoming eligible for selection or Kalman input.
 
-### Receiver hardening and later scope
+## Receiver hardening and later scope
 
 - Last-known-Doppler narrowing for reacquisition is available in scan plans but remains opt-in. Full-file LabSat trials with `+/-1 kHz` and `+/-2.5 kHz` windows produced only 66 converged PVT outputs versus the 82-output zero-centered full-grid baseline, so production keeps the complete grid.
 - A persistent acquisition engine/cache; acquisition now reuses a bounded Rayon pool but still creates a new `PcpsAcquisition` per PRN scan.
@@ -130,7 +129,7 @@ The 100 s CTTC GUI history exposed 201 mathematically converged four-satellite W
 
 The receiver did have five healthy tracking channels. Each PVT epoch is formed at one common receiver sample from the latest PVT-eligible observation of every channel; it is not formed only from whichever channel happened to finish its 1 ms tracking update last. The failure occurred after epoch formation: inconsistent integer-millisecond code ambiguities made the initial five-satellite residual large, then RAIM sometimes excluded the wrong satellite and left an exactly determined bad four-satellite set.
 
-The production fix enables integer-millisecond ambiguity resolution for the CTTC preset and uses the last accepted position as the next WLS/ambiguity-resolution numerical prior. The CTTC preset supplies a coarse initial position only for cold-start ambiguity resolution, then replaces it with the first accepted solution. RAIM defaults to disabled and is available as an advanced GUI option. This preserves per-epoch observations while selecting the physically continuous ambiguity branch without residual-driven satellite exclusion. The terrestrial altitude and inter-epoch motion gates remain final safety nets before velocity and filtering. In the 100 s release regression, 750 outputs converge, 99.87% of them use all five satellites, and no converged output violates the altitude gate. The GUI also applies the gate when reading legacy SQLite rows so old outliers no longer distort ENU or altitude history.
+The production fix enabled integer-millisecond ambiguity resolution for the CTTC preset and used the last accepted position as the next WLS/ambiguity-resolution numerical prior. The CTTC preset supplied a coarse initial position for cold-start ambiguity resolution, then replaced it with the first accepted solution. The audited configuration disabled RAIM by default and exposed it as an advanced option. This preserved per-epoch observations while selecting the physically continuous ambiguity branch. The terrestrial altitude and inter-epoch motion gates guarded velocity and filtering. In the 100 s release regression, 750 outputs converged, 99.87% of them used all five satellites, and every converged output passed the altitude gate. The desktop reader at the time also applied the gate to older SQLite rows to prevent outliers from distorting ENU or altitude history.
 
 ## PVT Continuity at HOW Boundaries
 
@@ -236,10 +235,10 @@ Risk: low to medium. Expected gain is smaller than tracking and ring-buffer work
 
 ## Recommended Next Work
 
-See `docs/roadmap.md` for the authoritative priority order. The active priorities are a structural App UI refactor followed by multi-system and multi-frequency signal processing. The accuracy and scenario-coverage items documented in this audit remain valid receiver gaps, but their expansion is deferred.
+See the [roadmap](roadmap.md) for analysis workbench releases, multi-system and multi-frequency receiver development, and the deferred accuracy and scenario-coverage campaign.
 
-## GUI Gate
+## Historical desktop CTTC replay verification
 
-The first functional GUI vertical slice now includes the real streaming worker, chunk-boundary cancellation, complete draft configuration editing, SQLite run/PVT/channel/satellite-geometry persistence, PVT-epoch telemetry throttling, historical replay, a shared epoch cursor, and a real WLS-derived sky plot. A complete 100 s CTTC release run persists 810 distinct epochs; epoch 60 is the first with solved satellite geometry, all 750 outputs from epoch 60 onward converge continuously, and the final five-PRN sky plot restores after restarting without IQ environment variables. Older epoch rows written before satellite persistence remain readable but require reprocessing before their sky plots can contain geometry.
+The desktop build under test used the real streaming worker, chunk-boundary cancellation, draft settings editing, SQLite run/PVT/channel/satellite-geometry persistence, PVT-epoch telemetry throttling, and replay with a shared epoch cursor and WLS-derived sky plot. A complete 100 s CTTC release run persisted 810 distinct epochs. Epoch 60 was the first with solved satellite geometry, all 750 outputs from epoch 60 onward converged continuously, and the final five-PRN sky plot restored after restarting without IQ environment variables. That reader could open older rows written before satellite persistence. Generating sky geometry for those rows required reprocessing.
 
-The restart replay regression verifies that the CTTC run stores 810 distinct rows with receiver epoch indexes `0..809`. Persistence uses an independent insertion ordinal, and startup reconciles summary counts with actual rows to expose legacy overwrite damage instead of presenting a disabled one-row timeline as an 810-epoch history.
+The restart replay regression verified 810 distinct rows with receiver epoch indexes `0..809`. That schema used an independent insertion ordinal. Startup reconciled summary counts against stored rows and exposed prior overwrite damage where an 810-epoch summary could conceal a one-row timeline.

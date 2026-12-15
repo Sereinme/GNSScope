@@ -7,9 +7,11 @@
     <key>CFBundleDisplayName</key>
     <string>GNSScope</string>
     <key>CFBundleExecutable</key>
-    <string>gnss-gui</string>
+    <string>GNSScope</string>
+    <key>CFBundleIconFile</key>
+    <string>Workbench.icns</string>
     <key>CFBundleIdentifier</key>
-    <string>io.gnsscope.desktop</string>
+    <string>org.gnsscope.workbench</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>

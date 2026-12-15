@@ -12,7 +12,7 @@ M0-M2 are implemented. The production path includes streaming IQ input, determin
 
 `docs/roadmap.md` is the authoritative source for current priority and completion status. `docs/receiver-readiness-audit.md` records detailed real-data and performance evidence. `docs/M1-PROGRESS.md`, `docs/M2-PROGRESS.md`, and the PVT research documents are historical investigation records; their open-problem sections have been superseded by later fixes unless the roadmap or readiness audit repeats them.
 
-The current roadmap priorities are a structural App UI refactor followed by multi-system and multi-frequency signal processing for GPS L1C, GPS L2C, GPS L5, and BeiDou B1I. Production code still uses concrete GPS L1 C/A types; revise and prove the ADR-0002 signal seam before describing multi-signal support as implemented. Accuracy expansion, dynamic/high-rate scenarios, boundary campaigns, and further optimization are deferred while existing correctness and deterministic real-data regressions remain mandatory gates.
+Follow the release sequence in `docs/roadmap.md` for Rune diagnostics, comparisons and exports. Future receiver work includes GPS L1C, GPS L2C, GPS L5 and BeiDou B1I. Production code still uses concrete GPS L1 C/A types; revise and prove the ADR-0002 signal seam before describing multi-signal support as implemented. Accuracy expansion, dynamic/high-rate scenarios, boundary campaigns, and further optimization are deferred while existing correctness and deterministic real-data regressions remain mandatory gates.
 
 ## Commands
 
@@ -20,10 +20,10 @@ The current roadmap priorities are a structural App UI refactor followed by mult
 cargo run --locked
 cargo build --release --locked
 cargo test --locked -p gnsscope
-cargo run -p gnss-gui  # Legacy GPUI only
-cargo test --workspace
-cargo test -p gnss-core --lib
-cargo test -p gnss-gui --lib
+cargo test --workspace --locked
+cargo test --locked -p gnss-core --lib
+./scripts/package-rune-macos.sh  # macOS
+python3 -B scripts/check-rune-workbench.py  # macOS, after packaging
 cargo test --release -p gnss-core --test pvt_e2e -- --nocapture
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
@@ -65,11 +65,7 @@ Zero-dependency static GPS L1 C/A data. `gps_l1ca.rs` exposes the generated `PRN
 
 ### `gnsscope`
 
-The Rune binary in `spikes/rune` is the default workspace member and release target. It uses the root lockfile and a separate `rune-runs.sqlite3` history.
-
-### `gnss-gui` (legacy)
-
-The GPUI application is fully wired, not a placeholder. It includes a background file-processing worker, receiver configuration and validation, task queue controls, SQLite run persistence, crash-to-interrupted recovery, historical epoch replay, responsive light/dark layouts, custom GNSS plots, and read-only Raw/Smoothed/Kalman candidate comparison.
+The Rune workbench in `spikes/rune` is the only desktop binary and the default Cargo member. All release builds use `gnsscope` and the root lockfile. The workbench provides editable configuration, a background processing queue, linked GNSS plots, historical replay and read-only Raw/Smoothed/Kalman comparison. Settings and analysis results live in `rune-runs.sqlite3`. Use `GNSSCOPE_RUNE_LIBRARY` to isolate test runs.
 
 Completed processing-run snapshots are immutable. Reprocessing creates a new processing run with a new configuration snapshot. The active processing run and selected processing run are separate concepts; browsing history must not stop background processing.
 
@@ -85,11 +81,11 @@ ADR-0002 accepts `SignalSpec`/`Acquisition`/`Tracking`/`NavDecoder` traits as th
 
 ### Persistence and GUI
 
-ADR-0003 selects a versioned SQLite processing-run library under the user's application-data directory. It stores derived results and source metadata, not IQ file contents. ADR-0004 assigns standard controls to `gpui-component` and domain plots to native GPUI drawing; compatible GPUI dependency revisions must move together.
+The workbench stores derived results and source metadata in SQLite under the user's application-data directory. IQ files stay at their source paths. The Rune application owns all controls and native plot rendering. See [UI architecture](docs/ui-architecture.md) for the view and data boundaries.
 
 ## Verification Guidance
 
-- Unit tests live beside implementations; integration and real-data tests live under `crates/gnss-core/tests/` and in the GUI worker module.
+- Unit tests live beside implementations. Receiver integration tests and real-data regressions live under `crates/gnss-core/tests/`. Use `scripts/check-rune-workbench.py` to check the packaged macOS workbench.
 - `pvt_e2e.rs` exercises the full CTTC receive chain; `streaming_runner_real.rs` exercises the production runner and recovery; `labsat_int8_real.rs` covers the LabSat format and long PVT path.
 - Preserve serial/parallel numerical equivalence and deterministic event order.
 - Do not weaken quality gates or replace unavailable/non-converged candidate values with zeros to make GUI or tests pass.

@@ -15,7 +15,7 @@ GNSScope 是用 Rust 编写的 **GPS L1 C/A 离线软件接收机**。在 Rune �
 
 ## 启动工作台
 
-可以直接下载 [macOS、Windows 或 Linux 发行包](https://github.com/Sereinme/GNSScope/releases/latest)。从 v0.2.0 起，发行包和根工作区默认构建 [Rune 工作台](spikes/rune/Cargo.toml)。如需从源码运行，请先安装稳定版 Rust 和 Git，macOS 还需要 Xcode Command Line Tools。在仓库根目录运行以下命令。
+可以直接下载 [macOS、Windows 或 Linux 发行包](https://github.com/Sereinme/GNSScope/releases/latest)。[Rune 工作台](spikes/rune/Cargo.toml)是仓库中唯一的桌面应用。如需从源码运行，请先安装稳定版 Rust 和 Git，macOS 还需要 Xcode Command Line Tools。在仓库根目录运行以下命令。
 
 ```sh
 cargo run --release --locked
@@ -30,7 +30,7 @@ open 'artifacts/GNSScope Workbench.app'
 
 **切换中文**时，点击右上角齿轮或按 `⌘,`，在 **Language** 中选择 **简体中文**。界面立即切换，设置会自动保存。
 
-执行 `cargo build --release --locked` 会生成 `target/release/gnsscope`，Windows 下为 `gnsscope.exe`。使用 `./scripts/package-macos-release.sh` 可生成 macOS 磁盘映像。需要旧版 GPUI 界面时，可下载 [v0.1.0](https://github.com/Sereinme/GNSScope/releases/tag/v0.1.0)。
+执行 `cargo build --release --locked` 会生成 `target/release/gnsscope`，Windows 下为 `gnsscope.exe`。使用 `./scripts/package-macos-release.sh` 可生成 macOS 磁盘映像。
 
 ### 没有 IQ 文件也能体验回放
 
@@ -97,11 +97,10 @@ open 'artifacts/GNSScope Workbench.app'
 | 目录 | 职责 |
 | --- | --- |
 | [spikes/rune](spikes/rune/) | Rune 工作台、分析队列、设置、SQLite 历史、回放及 CSV 导出 |
-| [gnss-core](crates/gnss-core/) | 两版界面共用的接收机核心、信号处理、观测量与 PVT |
+| [gnss-core](crates/gnss-core/) | 接收机核心、信号处理、观测量与 PVT |
 | [gnss-data](crates/gnss-data/) | GPS L1 C/A PRN 码表 |
-| [gnss-gui](crates/gnss-gui/) | 根 Cargo 工作区中的原版 GPUI 桌面应用 |
 
-两版界面分别保存历史记录。Rune 使用 `rune-runs.sqlite3`，GPUI 使用 `runs.sqlite3`。需要隔离实验记录时，可用 `GNSSCOPE_RUNE_LIBRARY` 指定独立的 SQLite 文件。运行 `cargo run -p gnss-gui` 可以启动原版 GPUI。
+工作台将分析结果和偏好设置保存在 `rune-runs.sqlite3` 中。需要隔离实验记录时，可用 `GNSSCOPE_RUNE_LIBRARY` 指定独立的 SQLite 文件。
 
 ## 验证
 
@@ -114,13 +113,15 @@ cargo clippy --release --locked --all-targets -- -D warnings
 python3 -B scripts/check-rune-workbench.py
 ```
 
-若要一并检查接收机核心和原版 GPUI，可选择整个工作区。
+以下命令检查工作台、接收机核心和 PRN 码表，单元测试无需外部实录。
 
 ```sh
-cargo test --workspace
+cargo test --release --workspace --locked --lib --bins
 cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --release --workspace --locked --all-targets -- -D warnings
 ```
+
+执行 `cargo test --release --workspace --locked` 可同时运行集成测试。其中 `bit_sync_analysis` 和 `doppler_verify` 需要 `data/2013_04_04_GNSS_SIGNAL_at_CTTC_SPAIN/2013_04_04_GNSS_SIGNAL_at_CTTC_SPAIN.dat`。
 
 [接收机就绪审计](docs/receiver-readiness-audit.md)记录了 CTTC 和 LabSat 静态实录的验证结果。这些数据不随仓库分发。完整文件和性能回归需在本地 `data/` 下准备数据，并在 release 构建中显式选择被忽略的测试。模拟示例和界面检查无法验证实际定位精度。
 

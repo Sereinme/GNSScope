@@ -4,7 +4,7 @@ GNSScope is an offline GPS L1 C/A software receiver and analysis desktop applica
 
 ## Project
 
-- **Workspace:** `gnsscope` (Rust 2024, Rune) is the default Cargo member. It shares `gnss-core` and `gnss-data` with the legacy GPUI client.
+- **Workspace:** `gnsscope` (Rust 2024, Rune) is the only desktop binary and the default Cargo member. The two library crates are `gnss-core` and `gnss-data`.
 - **Entry point:** `spikes/rune/src/main.rs`. Use the root lockfile. Desktop releases target `gnsscope` on every platform.
 - **Reference implementation:** GNSS-SDR under `reference/gnss-sdr/` when present.
 - **Current status:** M0-M2 are implemented. `docs/roadmap.md` is the authoritative priority and status document; `docs/receiver-readiness-audit.md` contains detailed verification evidence.
@@ -15,10 +15,10 @@ GNSScope is an offline GPS L1 C/A software receiver and analysis desktop applica
 cargo run --locked
 cargo build --release --locked
 cargo test --locked -p gnsscope
-cargo run -p gnss-gui  # Legacy GPUI only
-cargo test --workspace
-cargo test -p gnss-core --lib
-cargo test -p gnss-gui --lib
+cargo test --workspace --locked
+cargo test --locked -p gnss-core --lib
+./scripts/package-rune-macos.sh  # macOS
+python3 -B scripts/check-rune-workbench.py  # macOS, after packaging
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 ```
@@ -29,8 +29,7 @@ Real-data regressions require the gitignored datasets under `data/`; some long r
 
 - `gnss-data`: generated GPS L1 C/A PRN tables with no runtime dependencies.
 - `gnss-core`: IQ I/O, PCPS acquisition, DLL/PLL tracking, bit synchronization, GPS NAV decoding, RINEX navigation fallback, observables, WLS/Hatch/Kalman PVT, velocity/time output, channel admission, reacquisition, and `StreamingPvtRunner` orchestration.
-- `gnsscope`: Rune desktop workbench in `spikes/rune`, with settings, linked diagnostics, queue, CSV export and a separate `rune-runs.sqlite3` history.
-- `gnss-gui`: Legacy GPUI desktop interface, editable processing settings, background worker, run queue, SQLite run library, historical replay, plots, and Raw/Smoothed/Kalman candidate comparison.
+- `gnsscope`: Rune desktop workbench in `spikes/rune`, with settings, linked diagnostics, background queue, replay, candidate comparison and CSV export. The workbench stores its history and preferences in `rune-runs.sqlite3`. Use `GNSSCOPE_RUNE_LIBRARY` to isolate test runs.
 
 The receiver is a bounded, single-pass file-streaming pipeline. Acquisition and active-channel tracking can run in parallel, but state and events are merged deterministically by PRN and PVT epochs advance serially. Preserve absolute sample indices and per-channel NCO continuity across chunks.
 
@@ -38,7 +37,7 @@ ADR-0002's signal trait abstraction is accepted design intent but remains deferr
 
 ## Current Priorities
 
-Follow `docs/roadmap.md`. The immediate priority is a structural refactor of the App UI while preserving receiver behavior, immutable completed runs, and persistence semantics. The next receiver priority is multi-system and multi-frequency signal processing for GPS L1C, GPS L2C, GPS L5, and BeiDou B1I. Accuracy expansion, dynamic/high-rate scenario coverage, boundary campaigns, and further performance optimization are deferred, but existing correctness and deterministic real-data regressions remain mandatory gates.
+Follow `docs/roadmap.md` and [ADR-0006](docs/adr/0006-rune-signal-workbench.md) for the Rune workbench. Preserve receiver behavior, immutable completed runs and persistence semantics as diagnostics evolve. The next receiver priority is multi-system and multi-frequency signal processing for GPS L1C, GPS L2C, GPS L5, and BeiDou B1I. Accuracy expansion, dynamic/high-rate scenario coverage, boundary campaigns, and further performance optimization are deferred, but existing correctness and deterministic real-data regressions remain mandatory gates.
 
 ## Conventions
 

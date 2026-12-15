@@ -1,6 +1,6 @@
 # GNSScope Workbench
 
-这是 GNSScope 的 Rune 原生桌面工作台，支持录制的 GPS L1 C/A 交错 IQ 文件。根工作区的 `gnss-gui` 仍使用 GPUI。两个应用共用 `gnss-core`，历史数据库独立。
+GNSScope 的桌面工作台使用 Rune 构建，通过 `gnss-core` 处理录制的 GPS L1 C/A 交错 IQ 文件。
 
 ## 启动
 
@@ -13,7 +13,7 @@ open 'artifacts/GNSScope Workbench.app'
 
 打包后运行 `python3 -B scripts/check-rune-workbench.py` 可验证 11 种窗口尺寸下的标题栏和图表布局，包括 1080 pt 切换点及其相邻宽度。macOS 上还会检查原生窗口按钮与工作台内容是否重叠。其余检查覆盖全部八个页面、逐星联动、时间轴、主题、配置、记录写入及重启后的历史回放。脚本使用项目 `target` 下的临时数据库和快照，退出时自动清理。
 
-构建需要稳定版 Rust 和 Xcode Command Line Tools。Rune 是根工作区的默认成员，依赖版本由根目录的 `Cargo.lock` 统一管理。
+从仓库根目录运行下列命令即可启动和检查工作台。构建需要稳定版 Rust 和 Git，macOS 还需要 Xcode Command Line Tools。`gnsscope` 是唯一的桌面构建目标，依赖版本由根目录的 `Cargo.lock` 统一管理。
 
 ```sh
 cargo run --release --locked
