@@ -1,21 +1,21 @@
 # GNSScope
 
-[English](README.md) · **简体中文** · [工作台使用指南](spikes/rune/README.md) · [接收机验证报告](docs/receiver-readiness-audit.md)
+[English](README.md) · **简体中文** · [工作台使用指南](crates/gnsscope/README.md) · [接收机验证报告](docs/receiver-readiness-audit.md)
 
 GNSScope 是用 Rust 编写的 **GPS L1 C/A 离线软件接收机**。在 Rune 桌面工作台中，你可以打开一段 IQ 录制文件，跟踪一颗卫星从捕获、锁定到导航电文解码的过程，查看某个时刻的定位结果，也可以对比不同接收机参数下的两次运行。
 
-[下载 GNSScope](https://github.com/Sereinme/GNSScope/releases/latest) · [观看 14 秒实录回放](docs/screenshots/tracking-replay-zh.mp4) · [v0.5.0 更新说明](docs/releases/v0.5.0.md)
+[下载 GNSScope 0.6.0](https://github.com/Sereinme/GNSScope/releases/tag/v0.6.0) · [18 秒模拟演示](docs/screenshots/v060/review-zh.gif) · [版本说明](docs/releases/v0.6.0.md)
 
 <picture>
-  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/workbench-light-zh.png">
-  <img src="docs/screenshots/workbench-overview-zh.png" alt="GNSScope 回放 LabSat 4 实采数据，展示第 46.999 秒的九条载噪比曲线、锁定通道表、相关器和即时支路 IQ">
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/v060/light-zh.png">
+  <img src="docs/screenshots/v060/overview-zh.png" alt="模拟数据的天空图、载噪比和卫星表">
 </picture>
 
-*这段 GPS L1 C/A 信号由 LabSat 4 以 10.230 Msps 采集。第 46.999 秒，接收机首次定位，9 颗锁定卫星全部参与解算。* [深色主题](docs/screenshots/workbench-overview-zh.png) · [浅色主题](docs/screenshots/workbench-light-zh.png)
+本页所有画面均来自内置模拟示例。 [石墨深色](docs/screenshots/v060/overview-zh.png) · [浅色](docs/screenshots/v060/light-zh.png)
 
 ## 启动工作台
 
-可以直接下载 [macOS、Windows 或 Linux 发行包](https://github.com/Sereinme/GNSScope/releases/latest)。[Rune 工作台](spikes/rune/Cargo.toml)是仓库中唯一的桌面应用。如需从源码运行，请先安装稳定版 Rust 和 Git，macOS 还需要 Xcode Command Line Tools。在仓库根目录运行以下命令。
+可以直接下载 [macOS、Windows 或 Linux 发行包](https://github.com/Sereinme/GNSScope/releases/latest)。[Rune 工作台](crates/gnsscope/Cargo.toml)是仓库中唯一的桌面应用。如需从源码运行，请先安装稳定版 Rust 和 Git，macOS 还需要 Xcode Command Line Tools。在仓库根目录运行以下命令。
 
 ```sh
 cargo run --release --locked
@@ -42,13 +42,12 @@ open 'artifacts/GNSScope Workbench.app'
 4. 双击图表下方的 G16 数值图例，单独查看它的曲线。点 **A**，再点击缺口左端的 **5.1 秒**。点 **B**，再点击右端的 **6.4 秒**。双击图表可以展开大图，按 Esc 返回。
 
 <picture>
-  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/tracking-ab-light-zh.png">
-  <img src="docs/screenshots/tracking-ab-zh.png" alt="内置模拟示例中，G16 的载噪比曲线在 5.1 秒和 6.4 秒之间断开，A、B 测量结果包含两条有效快照">
+  <img src="docs/screenshots/v060/single-zh.png" alt="G16 单星同步诊断中的四条环路曲线">
 </picture>
 
 *为什么 Δt 是 1.3 秒？* 失锁事件出现在 5.2 秒，最后一条有效读数在 5.1 秒。到 6.4 秒重新锁定时，两个事件相隔 1.2 秒，两条有效读数相隔 1.3 秒。区间均值只计算这两条读数。
 
-点击标题栏的四角图标进入专注布局，再点一次即可恢复两侧面板和原来的宽度。更多操作见[图表与布局说明](spikes/rune/README.md)。
+点击标题栏的四角图标进入专注布局，再点一次即可恢复两侧面板和原来的宽度。更多操作见[图表与布局说明](crates/gnsscope/README.md)。
 
 如果想让接收机实际处理一段信号，可选**单星示例**生成 PRN 1 的合成 IQ。**零输入**可用于检查接收机在静默输入下的行为。
 
@@ -63,15 +62,29 @@ open 'artifacts/GNSScope Workbench.app'
 
 分析任务可以暂停、继续或加入队列，接收机参数可以保存为 JSON 模板。已完成的运行记录只读。需要改参数重跑时，选择**复制到草稿**，原始结果会保留。
 
-## 实录回放 · G16 为什么暂时从表里消失了？
+## 从事件回到环路读数
 
-![实测回放中，G16 在 59.999 秒进入可疑状态，下一条快照恢复锁定。打开原始通道表后，试跟踪数据仍不会进入曲线。](docs/screenshots/tracking-replay-zh.gif)
+![G16 从失锁诊断进入同窗对照，再检查捕获峰](docs/screenshots/v060/review-zh.gif)
 
-在 **59.999 秒**的快照里，接收机将 G16 标为「可疑」。它的历史曲线仍在，当前读数留空，锁定星数降到 8。到下一条快照 **60.123 秒**，G16 恢复锁定，表里又有 9 颗星。
+试跟踪也可能产生载噪比和多普勒读数。曲线和均值只使用确认锁定的样本。打开跟踪页的原始通道表可以核对试跟踪状态。事件日志保留原始 `LOSS`，查看分类时请区分试跟踪失败、确认失锁和证据不足。
 
-试跟踪时也能算出载噪比和多普勒。工作台按每条快照的锁定状态绘图，只有确认锁定的样本才计入平均载噪比。要检查反复重捕的通道，在**跟踪**页点击通道表右上角的**显示原始通道**图标。这段实录可以展开查看全部 32 个通道，曲线仍只显示确认锁定的样本。
+## 检查捕获峰
 
-[完整实录演示（MP4）](docs/screenshots/tracking-replay-zh.mp4)还展示了多普勒和 PLL 锁定度。画面使用匿名文件名，时间相对录制起点计算。原始录制文件不随仓库分发。
+在内置示例中打开**捕获**页，选择 G16。放大主峰，把指针从峰顶移到旁边的频点，同时观察码相位切片和多普勒切片。切换到三维曲面后，拖动图形可以换个角度看主峰与旁瓣。示例中的功率来自模拟数据。
+
+新分析会保存部分 PCPS 扫描的相关功率矩阵。回放旧记录时，原有的峰值和检测门限仍然可查。要查看旧录制的矩阵，需要用原始 IQ 文件新建一次分析。详见[工作台指南](crates/gnsscope/README.md#检查捕获矩阵)。
+
+![三维捕获曲面与联动切片](docs/screenshots/v060/peak-zh.png)
+
+## 复盘一次失锁
+
+在内置示例里打开事件日志，筛选 `LOSS`，点 G16 在 5.200 秒那行的**诊断失锁**图标。上一帧确认锁定在 5.100 秒，首次确认恢复在 6.400 秒。点**对照另一颗卫星**并选 G31，就能在同一时间窗里并排查看两颗星的环路。仅有 `REACQ` 搜索记录时，仍需查看后续快照是否确认锁定。
+
+![G16 与 G31 同窗复盘](docs/screenshots/v060/duo-zh.png)
+
+打开已完成的解算任务，在时间轴点**实验标注**和加号，可以记下当时的快照，并按需关联卫星。重启后点标注正文就能跳回去。按 `⌘K`（Windows 和 Linux 用 `Ctrl+K`）搜索**工作区预设**，可以把当前布局命名保存。应用预设时，当前任务和回放时刻保持不变。详见[科研复盘指南](crates/gnsscope/README.md#科研复盘)。
+
+[实验标注](docs/screenshots/v060/annotation-zh.png) · [工作区预设](docs/screenshots/v060/preset-zh.png)
 
 ## 八个分析页面
 
@@ -88,7 +101,13 @@ open 'artifacts/GNSScope Workbench.app'
 
 跨运行对比时，先在**对比**页点击**设为参考**，再从**历史记录**打开另一次运行。工作台只比较相对各自文件起点经过时间完全相同的快照。若两个文件的 GPS 起始时刻不同，配对的快照也可能对应不同的绝对时间。
 
-右上角的**设置**窗口可切换中英文、跟随系统外观或手动选择深浅主题，并提供五种强调色。还可控制时间轴事件标记及启动时是否恢复最近一次成功运行。右侧**接收机配置**面板（`⌘I`）用于修改信号处理参数。
+### 分屏、导航与恢复
+
+点击标题栏的**分屏分析**，或按 `⌘\`（Windows/Linux 为 `Ctrl+\`）。可以在左侧打开**跟踪**并选择 G31，进入单星跟踪，再在右侧打开**观测量**并选择 G16。两侧各自保留选星，共用当前解算任务和回放历元。点击面板标题切换活动侧，页签、命令和检查器随之切换。分析区宽度小于 1000 pt 时，用顶部的左右面板切换按钮。点击一侧的 `×` 关闭该侧，也可用同一个分屏快捷键关闭另一侧。
+
+标题栏的**后退／前进**按钮和 `⌘[`／`⌘]`（Windows/Linux 为 `Ctrl+[`／`Ctrl+]`）可恢复之前的页面、选星、历元与分屏状态。打开另一条解算任务记录会建立新的导航历史。右键可打开分析页签、卫星项和事件项的操作菜单，在另一侧打开页面或单星跟踪，也可跳转到事件快照。用 `Esc` 或点击菜单外部关闭，菜单内可用方向键和 `Enter` 操作。
+
+启用**设置 → 启动时恢复**后，工作台恢复上次查看的已完成解算任务、回放历元和两侧页面与选星，回放从暂停状态开始。工作区偏好缺失或记录不可用时，会打开最近可用的已完成解算任务或内置示例。右上角的**设置**还可切换中英文、石墨或经典蓝外观、深浅主题、强调色和时间轴事件标记。右侧**接收机配置**面板（`⌘I`）用于修改信号处理参数。
 
 ## 接收机与源码结构
 
@@ -96,11 +115,13 @@ open 'artifacts/GNSScope Workbench.app'
 
 | 目录 | 职责 |
 | --- | --- |
-| [spikes/rune](spikes/rune/) | Rune 工作台、分析队列、设置、SQLite 历史、回放及 CSV 导出 |
+| [crates/gnsscope](crates/gnsscope/) | Rune 工作台、分析队列、设置、SQLite 历史、回放及 CSV 导出 |
 | [gnss-core](crates/gnss-core/) | 接收机核心、信号处理、观测量与 PVT |
 | [gnss-data](crates/gnss-data/) | GPS L1 C/A PRN 码表 |
 
 工作台将分析结果和偏好设置保存在 `rune-runs.sqlite3` 中。需要隔离实验记录时，可用 `GNSSCOPE_RUNE_LIBRARY` 指定独立的 SQLite 文件。
+
+升级前请先退出应用并备份运行库所在目录，包括可能存在的 WAL 文件。历史记录页可查看每次运行的快照字节数和库文件合计。旧记录不会自动补捕获矩阵。Windows 发行包未使用发布者证书签名。Linux 中文环境建议安装 Noto Sans CJK。
 
 ## 验证
 

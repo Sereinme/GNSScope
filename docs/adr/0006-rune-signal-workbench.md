@@ -2,7 +2,7 @@
 
 **Status** Accepted
 
-GNSScope builds one desktop binary, `gnsscope`, from `spikes/rune`. Rune provides
+GNSScope builds one desktop binary, `gnsscope`, from `crates/gnsscope`. Rune provides
 the application and window lifecycle, layout, input controls, file dialogs, and
 canvas drawing. Use the workspace lockfile and keep the workspace patches aligned
 with the Rune revision selected by the desktop package.

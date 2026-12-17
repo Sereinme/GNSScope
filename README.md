@@ -1,21 +1,21 @@
 # GNSScope
 
-**English** · [简体中文](README.zh-CN.md) · [Workbench guide (中文)](spikes/rune/README.md) · [Receiver validation](docs/receiver-readiness-audit.md)
+**English** · [简体中文](README.zh-CN.md) · [Workbench guide (中文)](crates/gnsscope/README.md) · [Receiver validation](docs/receiver-readiness-audit.md)
 
 GNSScope is a Rust software receiver for **recorded GPS L1 C/A signals**. Use the Rune desktop workbench to follow a satellite from acquisition through tracking and navigation decoding, inspect the position solution at a particular instant, and compare runs made with different receiver settings.
 
-[Download GNSScope](https://github.com/Sereinme/GNSScope/releases/latest) · [Watch the 14-second replay](docs/screenshots/tracking-replay.mp4) · [What's new in v0.5.0](docs/releases/v0.5.0.md)
+[Download GNSScope 0.6.0](https://github.com/Sereinme/GNSScope/releases/tag/v0.6.0) · [18-second walkthrough](docs/screenshots/v060/review.gif) · [Release notes](docs/releases/v0.6.0.md)
 
 <picture>
-  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/workbench-light.png">
-  <img src="docs/screenshots/workbench-overview.png" alt="GNSScope replaying a LabSat 4 recording at 46.999 seconds, with nine locked GPS channels, C/N₀ traces, correlators and prompt IQ">
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/v060/light.png">
+  <img src="docs/screenshots/v060/overview.png" alt="Simulated GPS sky view, C/N₀ history and channel table">
 </picture>
 
-*GPS L1 C/A recorded with a LabSat 4, sampled at 10.230 Msps. At 46.999 s, nine channels have confirmed lock and all nine contribute to the first position fix.* [Dark theme](docs/screenshots/workbench-overview.png) · [Light theme](docs/screenshots/workbench-light.png)
+All images on this page use the built-in simulation. [Graphite dark](docs/screenshots/v060/overview.png) · [Light](docs/screenshots/v060/light.png)
 
 ## Run the workbench
 
-Download [the latest Rune release](https://github.com/Sereinme/GNSScope/releases/latest) for macOS, Windows or Linux. The workspace builds one desktop application, [GNSScope on Rune](spikes/rune/Cargo.toml). To run from source, install stable Rust and Git, plus Xcode Command Line Tools on macOS. From the repository root, run the following command.
+Download [the latest Rune release](https://github.com/Sereinme/GNSScope/releases/latest) for macOS, Windows or Linux. The workspace builds one desktop application, [GNSScope on Rune](crates/gnsscope/Cargo.toml). To run from source, install stable Rust and Git, plus Xcode Command Line Tools on macOS. From the repository root, run the following command.
 
 ```sh
 cargo run --release --locked
@@ -40,13 +40,12 @@ An empty library opens a 12-second **SIMULATED** preview. To return to it later,
 4. Double-click G16 in the value legend to isolate its trace. Click **A**, then the left edge of the gap at **5.1 s**. Click **B**, then the right edge at **6.4 s**. Double-click the plot to expand it and press Esc to return.
 
 <picture>
-  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/tracking-ab-light.png">
-  <img src="docs/screenshots/tracking-ab.png" alt="Simulated G16 C/N₀ trace with A at 5.1 s, B at 6.4 s and two valid samples in the interval">
+  <img src="docs/screenshots/v060/single.png" alt="Four time-aligned tracking plots for G16">
 </picture>
 
 *Why does Δt read 1.3 s?* The last valid sample was at 5.1 s, just before the loss event at 5.2 s. Lock returned at 6.4 s. The events are 1.2 s apart and the valid readings are 1.3 s apart. Only those two readings contribute to the mean.
 
-Use the four-corner icon in the title bar to enter focus layout. Click it again to restore the sidebars at their previous widths. See [chart and layout controls](spikes/rune/README.md) for more options.
+Use the four-corner icon in the title bar to enter focus layout. Click it again to restore the sidebars at their previous widths. See [chart and layout controls](crates/gnsscope/README.md) for more options.
 
 To process a signal through the receiver without a recording, choose **PRN 1 demo**. It generates synthetic single-satellite IQ. **Zero IQ** exercises the receiver with silent input.
 
@@ -61,15 +60,29 @@ Hover over a toolbar icon to see its action and any keyboard shortcut. The analy
 
 You can pause, resume or queue analyses and save receiver settings as JSON presets. Completed runs are immutable. **Copy to draft** lets you change parameters before processing the same file again.
 
-## A recorded example · Why does G16 leave the table?
+## From an event to the tracking loop
 
-![LabSat 4 replay showing G16 marked suspect at 59.999 s and back in lock at 60.123 s, followed by a look at raw channels](docs/screenshots/tracking-replay.gif)
+![Review G16, compare two channels and inspect a peak](docs/screenshots/v060/review.gif)
 
-At **59.999 s**, the receiver marks G16 as suspect. Its earlier trace stays visible, its current reading disappears and the locked count drops to eight. At **60.123 s**, the next saved snapshot, G16 has regained lock and the count returns to nine.
+A tracking trial may produce C/N₀ and Doppler readings. The plots and mean use confirmed samples only. Open the raw channel table to inspect trials. The event log preserves raw `LOSS` entries and distinguishes failed trials, confirmed loss and insufficient evidence.
 
-A channel can report C/N₀ and Doppler during trial tracking. GNSScope checks the lock state at each snapshot before plotting a sample or including it in mean C/N₀. To investigate repeated acquisition attempts, click **Show raw channels** in the upper right of the **Tracking** table. All 32 channels in this recording are available for inspection while the chart continues to show confirmed samples only.
+## Inspect an acquisition peak
 
-The [full replay (MP4)](docs/screenshots/tracking-replay.mp4) also shows Doppler and PLL lock. The filename is anonymized and times are relative to the start of the recording. The raw IQ file stays local.
+Open **Acquisition** in the built-in simulation and choose G16. Zoom in on the main peak and move the crosshair to a nearby frequency bin. The code phase and Doppler slices update together. Switch to the 3D surface and drag to inspect the peak and sidelobes from another angle. The example uses simulated power values.
+
+New analyses retain correlation power grids for selected PCPS scans. Earlier runs keep their peak and threshold summaries. Start a new analysis of the original IQ recording to capture grids for those signals. See the [workbench guide in Chinese](crates/gnsscope/README.md#检查捕获矩阵) for details.
+
+![PCPS surface and cross-sections](docs/screenshots/v060/peak.png)
+
+## Review a loss event
+
+Open the event log in the built-in example and filter by `LOSS`. Choose **Investigate loss of lock** on the G16 row at 5.200 s. The last confirmed sample before the event is at 5.100 s. The first confirmed recovery is at 6.400 s. Choose **Compare another satellite** and select G31 to inspect the same interval in both panes. A `REACQ` search alone cannot confirm recovery.
+
+![G16 and G31 at the same instant](docs/screenshots/v060/duo.png)
+
+For a completed run, open **Annotations** on the timeline and click **+** to save a note at the current snapshot. You can attach the active satellite and jump back from the note after restarting. To reuse the pane layout in a different run, press `Cmd+K` on macOS or `Ctrl+K` on Windows and Linux, search for **Workspace presets** and save a named preset. Applying it keeps the current run and time. [Detailed walkthrough in Chinese](crates/gnsscope/README.md#科研复盘)
+
+[Example annotation](docs/screenshots/v060/annotation.png) · [Workspace presets](docs/screenshots/v060/preset.png)
 
 ## Explore the results
 
@@ -94,11 +107,13 @@ The receiver reads the recording in a single bounded pass. FFT-based parallel co
 
 | Source | Purpose |
 | --- | --- |
-| [spikes/rune](spikes/rune/) | Rune workbench, run queue, settings, SQLite history, replay and CSV export |
+| [crates/gnsscope](crates/gnsscope/) | Rune workbench, run queue, settings, SQLite history, replay and CSV export |
 | [gnss-core](crates/gnss-core/) | Receiver, signal processing, observables and PVT |
 | [gnss-data](crates/gnss-data/) | GPS L1 C/A PRN tables |
 
 The workbench saves analysis results and preferences in `rune-runs.sqlite3`. Set `GNSSCOPE_RUNE_LIBRARY` to a separate SQLite file for isolated experiments.
+
+Before upgrading, close the application and back up the entire database directory, including any WAL files. Runs shows the snapshot size and combined library size. Old runs retain their original summaries. Windows downloads do not have a publisher signature. For Chinese text on Linux, install a CJK font such as Noto Sans CJK.
 
 ## Validation
 

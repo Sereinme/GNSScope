@@ -151,7 +151,12 @@ fn parse_rinex_ephemeris_record(
     let row4 = parse_rinex_float_fields(continuation[3], 3, 4)?;
     let row5 = parse_rinex_float_fields(continuation[4], 3, 4)?;
     let row6 = parse_rinex_float_fields(continuation[5], 3, 4)?;
-    let row7 = parse_rinex_float_fields(continuation[6], 3, 4)?;
+    // RINEX 2.10 files may end the GPS record after transmission time.
+    // Fit interval and spare fields can be omitted or padded with spaces.
+    let transmission_time = parse_f64_field(continuation[6], 3, 22)?;
+    if !transmission_time.is_finite() {
+        return None;
+    }
 
     Some(Ephemeris {
         prn: first.prn,
@@ -182,7 +187,9 @@ fn parse_rinex_ephemeris_record(
         iodc: row6[3].round().clamp(0.0, u16::MAX as f64) as u16,
         sv_accuracy: row6[0].round().clamp(0.0, u8::MAX as f64) as u8,
         sv_health: row6[1].round().clamp(0.0, u8::MAX as f64) as u8,
-        tow: (row7[0] / 6.0).round().clamp(0.0, u32::MAX as f64) as u32,
+        tow: (transmission_time / 6.0)
+            .round()
+            .clamp(0.0, u32::MAX as f64) as u32,
     })
 }
 
@@ -787,6 +794,32 @@ GPSA   1.1176E-08  7.4506E-09 -5.9605E-08 -1.1921E-07    IONOSPHERIC CORR
         assert!((eph.eccentricity - 0.170189398341e-2).abs() < 1e-15);
         assert!((eph.omega0 + 0.462984461481).abs() < 1e-12);
         assert!((eph.tgd - 0.838190317154e-8).abs() < 1e-18);
+    }
+
+    #[test]
+    fn rinex2_transmission_time_is_required_but_spare_fields_are_optional() {
+        let fixture = rinex2_single_ephemeris_fixture().trim_end();
+        let (head, last) = fixture.rsplit_once('\n').unwrap();
+        for tail in [
+            &last[..22],
+            &last[..41],
+            "    3.512400000000D+05                  ",
+        ] {
+            let catalog = parse_rinex_ephemeris_catalog(&format!("{head}\n{tail}\n"));
+            let eph = &catalog[&1][0];
+            assert_eq!(eph.week_number, 1734);
+            assert_eq!(
+                eph.tow,
+                if tail.contains("3.5124") {
+                    58_540
+                } else {
+                    56_403
+                }
+            );
+        }
+        for tail in ["", "                      ", "   NaN", "   invalid"] {
+            assert!(parse_rinex_ephemeris_catalog(&format!("{head}\n{tail}\n")).is_empty());
+        }
     }
 
     #[test]

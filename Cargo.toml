@@ -3,9 +3,9 @@ resolver = "2"
 members = [
     "crates/gnss-core",
     "crates/gnss-data",
-    "spikes/rune",
+    "crates/gnsscope",
 ]
-default-members = ["spikes/rune"]
+default-members = ["crates/gnsscope"]
 
 # Cargo only applies patches from the workspace root. Keep these at Rune's revision.
 [patch.crates-io]

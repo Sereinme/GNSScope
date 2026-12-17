@@ -1,11 +1,13 @@
 # GNSScope Roadmap
 
-Updated 2026-12-15
+Updated 2026-12-17
 
 ## Release sequence
 
-[v0.5.0](releases/v0.5.0.md) is the current release. The workspace contains the
-Rune desktop app `gnsscope` at `spikes/rune`, the receiver library `gnss-core`,
+[v0.6.0](releases/v0.6.0.md) brings synchronized satellite diagnostics, acquisition
+surfaces and experiment review to the [v0.5.0](releases/v0.5.0.md) workbench.
+The workspace contains the
+Rune desktop app `gnsscope` at `crates/gnsscope`, the receiver library `gnss-core`,
 and the GPS L1 C/A code tables in `gnss-data`. Run `cargo run --locked` or
 `cargo build --release --locked` from the repository root. See the
 [workbench architecture](ui-architecture.md) and [receiver audit](receiver-readiness-audit.md).
@@ -13,10 +15,10 @@ and the GPS L1 C/A code tables in `gnss-data`. Run `cargo run --locked` or
 | Target | What the user should be able to do | Status |
 | --- | --- | --- |
 | v0.5.0 | Inspect tracking samples with a crosshair, zoom around a point or interval, isolate satellite traces, measure between two snapshots, adjust the vertical scale and expand the plot or focus the workbench. Distinguish the first trial from the first confirmed lock. | Released |
-| v0.6.0 | Diagnose a single satellite across synchronized tracking and navigation plots. Inspect acquisition heat maps, surfaces and slices when a correlation matrix was recorded. | Planned |
-| v0.7.0 | Compare tracks, independent reference positions, error statistics and multiple runs. Distinguish precision around a local origin from accuracy against ground truth. | Planned |
-| v0.8.0 | Export selected data, figures in PNG, SVG or PDF, and experiment reports with publication size presets. | Planned |
-| v0.9.0 | Process long captures in segments and extend the receiver to additional frequencies and constellations. Profile performance on recorded signals. | Planned |
+| v0.6.0 | Inspect synchronized single-satellite tracking and navigation, review raw loss evidence, view recorded PCPS grids, and revisit completed runs with split analysis, named workspace presets and annotations. | [0.6.0 release notes](releases/v0.6.0.md) |
+| v0.7.0 | Organize runs into projects and tabs. Compare tracks on a map against independent static or dynamic truth and compute deeper statistics across multiple runs. | Planned |
+| v0.8.0 | Configure diagnostic charts and add spectrum waterfall and Peak Hold. Export selected data in research formats, publication-sized figures in PNG, SVG or PDF, and experiment reports. | Planned |
+| v0.9.0 | Process long captures in segments and extend the receiver to GPS L1C, GPS L2C, GPS L5 and BeiDou B1I. Profile performance on recorded signals. | Planned |
 | v1.0.0 | Reproduce real-data results on supported platforms and verify history compatibility, interaction consistency and performance. | Planned |
 
 ## Current baseline
@@ -44,8 +46,9 @@ receiver-selected PVT outputs, and epoch and PRN linking as diagnostics grow.
 - Keep sample times explicit, break traces at missing or unconfirmed samples, count
   only valid samples in interval statistics, and leave unavailable values blank.
 - Check the Run landmarks and timeline against saved events. Confirm that trial
-  channels may report C/N₀ before lock, that loss requires a prior confirmed lock,
-  and that genuine loss and reacquisition survive replay.
+  channels may report C/N₀ and raw `LOSS` before lock. Confirm that a loss landmark
+  requires prior same-PRN lock evidence, that reacquisition search and redetection
+  precede confirmed recovery, and that unreadable or missing data stays explicit.
 - Replay a saved run in both languages and themes at the minimum window size, around
   the 1080 pt layout boundary, and in a wide window. Verify compact navigation,
   keyboard access, restored sidebar widths after focus, units, and readable status cues.
@@ -59,6 +62,44 @@ receiver-selected PVT outputs, and epoch and PRN linking as diagnostics grow.
   identical recordings and settings, including absolute sample indices, discrete
   events, PVT outputs, and replay compatibility. Use local, ignored IQ recordings,
   and publish only selected media with private paths and location details removed.
+
+### Recorded v0.6.0 development evidence
+
+A local LabSat 4 GPS L1 C/A replay retained 36 PCPS grids for 32 PRNs. Removing
+the optional grid field reproduced the previous snapshot JSON byte for byte
+across 1,346 epochs. Direct time-domain correlations at the peak, neighbors and
+outlying bins of G31 and G28 matched the stored linear powers at all 18 checked
+points, with a maximum relative error below 5.6e-8. Both recorded grids have
+81 Doppler rows and 2,064 retained code-phase columns. MATLAB R2025b reconstructed
+the same peaks from the exported CSV files at 298.0 chips / +1,000 Hz and
+243.6 chips / −500 Hz, respectively. A simulated G16 export was checked separately.
+The earlier peak-only record remained readable without reprocessing.
+
+For 0.6.0, a library created by the published 0.5.0 arm64 binary retained its
+run and interface preferences on upgrade. The 109.662 s LabSat 4 replay produced
+1,346 snapshots and 43,072 observation rows. All 414 recorded LOSS events in
+that run followed tracking trials, with no confirmed lock interruption. The
+CTTC regression used the 100 s IQ file, its NMEA reference and the GPS broadcast
+ephemerides for 2013-094. Serial and parallel results agreed. The 31 s forced
+reacquisition test restored all three channels. The separate 130.5 s 2023
+LabSat capture was unavailable. Tests that return early without it give no
+coverage of that recording. Offscreen input checks do not exercise platform
+IME candidate windows or physical display scaling.
+
+### Workbench follow-up
+
+Everything in the planned rows remains outside the 0.6.0 delivery. Keep the
+version order above. v0.7.0 extends the current two-run, exact elapsed-time
+comparison to project and multi-run workflows. Distinguish relative scatter from
+accuracy against independent truth, including a time-aligned dynamic reference.
+v0.8.0 extends the existing charts and CSV export with configurable plots,
+spectrum history, research exports and reproducible reports.
+
+Free docking and multiple analysis windows are later workbench architecture work.
+Evaluate a `gnss-app` application-layer boundary as the workflow and window model
+grow. Record its responsibilities before introducing a crate or changing the
+workspace build. Keep the existing desktop binary and receiver libraries as the
+0.6.0 workspace.
 
 ### Recorded v0.5.0 validation
 
@@ -177,7 +218,8 @@ for each failure.
 
 ## Longer-term capabilities
 
-- Live SDR input, real-time deadlines, and dropped-sample recovery.
+- Live SDR input, real-time deadlines, and dropped-sample recovery are longer-term
+  receiver work after the recorded-signal path and its regression gates mature.
 - Carrier-phase positioning, ambiguity resolution, and RTK/PPP workflows.
 - Additional GPS, BeiDou, Galileo, GLONASS, or regional signals beyond the Priority 2
   target set.

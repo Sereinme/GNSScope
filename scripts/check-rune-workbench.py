@@ -1,8 +1,12 @@
-"""Smoke-test the native workbench against isolated, disposable libraries."""
+"""Smoke-test the native workbench against isolated libraries."""
 import argparse
+from contextlib import closing, nullcontext
+import csv
 import json
+import math
 import os
 from pathlib import Path
+import re
 import sqlite3
 import subprocess
 import sys
@@ -14,6 +18,7 @@ BINARY = ROOT / 'artifacts/GNSScope Workbench.app/Contents/MacOS/GNSScope'
 # --chrome places the native traffic lights at x=16..76 (pitch 23, width 14).
 TRAFFIC_LIGHTS_RIGHT = 76.0
 TOLERANCE = 1.5
+SEAM_TOLERANCE = 1.1
 COMPACT_WIDTH = 1080
 MACOS = sys.platform == 'darwin'
 
@@ -30,7 +35,7 @@ def check_icon_controls(elements, name):
              'new-analysis', 'copy-config', 'rerun', 'events-tab', 'events', 'reference-time',
              'open-iq', 'preset-recording', 'load-settings', 'save-settings', 'configure-draft',
              'first-epoch', 'prev-epoch', 'play', 'next-epoch', 'last-epoch', 'zoom-in', 'zoom-out',
-             'runs-pause', 'cancel', 'resume-queue', 'prev-event', 'next-event')
+             'runs-pause', 'cancel', 'resume-queue', 'prev-event', 'next-event', 'inspector-pin')
     text_paths = [e['path'] for e in elements if e.get('text')]
     for key in icons:
         if key not in keys:
@@ -94,18 +99,1081 @@ def check_timeline(screen, name, start_ms, span_ms):
         assert abs(tick - anchor) < TOLERANCE, (name, ms, tick, anchor)
 
 
+def check_partitions(screen, name, *, modal=False):
+    """Measure the fixed regions in logical points using the native tree."""
+    def edges(key):
+        x, y, w, h = screen[key]['rect']
+        assert w > 0 and h > 0, (name, key, screen[key]['rect'])
+        return x, y, x + w, y + h
+
+    def meet(edge, actual, expected):
+        assert abs(actual - expected) <= SEAM_TOLERANCE, (name, edge, actual, expected)
+
+    left, top, right, bottom = edges('workbench')
+    hx, hy, hr, header_bottom = edges('workbench-header')
+    sx, status_top, sr, sb = edges('status-strip')
+    ax, ay, ar, analysis_bottom = edges('analysis-dock')
+    tx, timeline_top, tr, tb = edges('timeline-panel')
+    vx, vy, vr, _ = edges('analysis-views')
+    for edge, actual, expected in (
+            ('header left', hx, left), ('header top', hy, top), ('header right', hr, right),
+            ('status left', sx, left), ('status right', sr, right), ('status bottom', sb, bottom),
+            ('analysis top', ay, header_bottom), ('analysis bottom', analysis_bottom, timeline_top),
+            ('tabs left', vx, ax), ('tabs top', vy, ay), ('tabs right', vr, ar),
+            ('timeline start', tx, ax), ('timeline right', tr, right), ('timeline bottom', tb, status_top)):
+        meet(edge, actual, expected)
+
+    tab_inset = edges('view-overview')[0] - vx
+    assert tab_inset > SEAM_TOLERANCE, (name, 'tab inset', tab_inset)
+    for key in ('timeline-controls', 'timeline'):
+        x, _, r, _ = edges(key)
+        meet(key + ' left inset', x - tx, tab_inset)
+        meet(key + ' right inset', tr - r, tab_inset)
+
+    bands = ('workbench-header', 'status-strip', 'analysis-views', 'timeline-panel')
+    rule = screen['workbench-header']['borderColor']
+    assert not rule.endswith('00'), (name, 'transparent partition rule')
+    for key in bands:
+        assert screen[key].get('borderColor') == rule, (name, key, screen[key].get('borderColor'), rule)
+    fixed = [*bands, 'analysis-dock', 'timeline']
+    for side, dock, grip, divider, outer, inner, end in (
+            ('left', 'runs-dock', 'resize-runs', 'runs-divider', left, ax, status_top),
+            ('right', 'configuration-dock', 'resize-configuration', 'configuration-divider', right, ar, timeline_top)):
+        if right - left < COMPACT_WIDTH:
+            assert not {dock, grip, divider} & screen.keys(), (name, side)
+            meet(side + ' compact edge', inner, outer)
+            continue
+
+        fixed.append(dock)
+        dx, dy, dr, db = edges(dock)
+        gx, gy, gr, gb = edges(grip)
+        dock_edge, seam, grip_edge = (dx, dr, gr) if side == 'left' else (dr, dx, gx)
+        meet(side + ' window edge', dock_edge, outer)
+        meet(dock + ' top', dy, header_bottom)
+        meet(dock + ' bottom', db, end)
+        meet(grip + ' seam', grip_edge, seam)
+        meet(grip + ' top', gy, dy)
+        meet(grip + ' bottom', gb, db)
+        assert screen[grip]['inert'] == modal and gr - gx >= 4, (name, grip, screen[grip])
+
+        # Count the painted rule and any gap together. The idle grip is transparent.
+        seam_edges = [seam, inner]
+        if divider in screen:
+            line = screen[divider]
+            lx, ly, lr, lb = edges(divider)
+            meet(divider + ' top', ly, dy)
+            meet(divider + ' bottom', lb, db)
+            assert line['fill'] == rule, (name, divider, line)
+            seam_edges.extend((lx, lr))
+        assert max(seam_edges) - min(seam_edges) <= SEAM_TOLERANCE, (name, side, seam_edges)
+        for key in (dock, grip):
+            assert screen[key].get('borderColor', '#00000000').endswith('00'), (name, key, screen[key])
+        assert screen[grip]['fill'].endswith('00'), (name, grip, screen[grip])
+
+    for key in fixed:
+        assert 0 <= screen[key]['radius'] <= SEAM_TOLERANCE, (name, key, screen[key]['radius'])
+
+
+def check_same_rects(before, after, name, keys):
+    for key in keys:
+        first, second = before[key]['rect'], after[key]['rect']
+        assert all(abs(a - b) <= 0.5 for a, b in zip(first, second)), (name, key, first, second)
+
+
+def check_sidebar_drags(render, before):
+    for dock, grip, dx, stationary in (
+            ('runs-dock', 'resize-runs', 24, ('configuration-dock',)),
+            ('configuration-dock', 'resize-configuration', -24, ('runs-dock', 'timeline-panel'))):
+        x, y, w, h = before[grip]['rect']
+        x, y = x + w / 2, y + h / 2
+        hover = dict(t=0.25, type='move', x=x, y=y)
+        poised = render(grip + '-cursor', events=[hover])
+        assert poised[grip].get('cursor') == 'col-resize', (grip, poised[grip])
+        moved = render(grip + '-drag', events=[hover, dict(t=0.4, type='down', x=x, y=y),
+                       dict(t=0.55, type='move', x=x + dx, y=y), dict(t=0.65, type='up', x=x + dx, y=y),
+                       dict(t=0.75, type='move', key='workbench-logo')])
+        check_partitions(moved, grip + '-drag')
+        growth = moved[dock]['rect'][2] - before[dock]['rect'][2]
+        assert abs(growth - abs(dx)) <= SEAM_TOLERANCE, (grip, growth)
+        check_same_rects(before, moved, grip + '-drag', stationary)
+
+
+def check_acquisition(render, path):
+    """Read the exported cells independently of the plot and compare interactive slices."""
+    page = 'view-acquisition'
+    base = (page, 'acquisition-prn', 'acquisition-prn-g16', 'acquisition-reset', 'acquisition-scale-db')
+    heat, surface = 'acquisition-heatmap', 'acquisition-surface'
+    code, doppler = 'acquisition-code-slice', 'acquisition-doppler-slice'
+    readout = 'acquisition-cursor-readout'
+    original = render('matrix-origin', *base)
+    assert original['acquisition-scan-prn']['text'] == 'G16'
+    assert original['acquisition-scan-source']['text'] == 'Simulated scan'
+    assert original['acquisition-scan-time']['text'] == 'T + 1.000 s'
+    assert original['cursor-time']['text'] == 'T + 4.000 s'
+    for k in (heat, code, doppler):
+        x, y, w, h = original[k]['rect']
+        left, top, width, height = original['Acquisition']['rect']
+        assert w > 135 and h > 30 and x >= left and y >= top
+        assert x + w <= left + width + TOLERANCE and y + h <= top + height + TOLERANCE
+
+    dest = path / 'G16.csv'
+    render('matrix-save', *base, 'acquisition-zoom-peak', 'acquisition-export-grid',
+           events=[dict(t=3.95, type='file-dialog', path=str(dest))])
+    with dest.open(newline='') as file:
+        rows = list(csv.DictReader(file))
+    assert {(r['source'], r['prn'], r['window_start_ms']) for r in rows} == {('simulated', '16', '1000')}
+    cells = {(float(r['doppler_hz']), float(r['code_phase_chips'])): float(r['power']) for r in rows}
+    hz = sorted({f for f, _ in cells})
+    chips = sorted({c for _, c in cells})
+    assert len(hz) * len(chips) == len(rows) == len(cells)
+    assert list(cells) == [(f, c) for f in hz for c in chips]
+    peak = max(cells, key=cells.get)
+    for r, power in zip(rows, cells.values()):
+        assert abs(10 * math.log10(power / cells[peak]) - float(r['relative_db'])) < 1e-9
+
+    def expect(frame, point, linear=False):
+        f, c = point
+        ratio = cells[point] / cells[peak]
+        power = f'{ratio:.4f}' if linear else f'{10 * math.log10(ratio):.2f} dB'
+        assert f'{f:+.3f} Hz · {c:.4f} chip · {power}' in frame[readout]['text'], frame[readout]
+        assert frame['cursor-time']['text'] == original['cursor-time']['text']
+
+    expect(original, peak)
+    middle = (min(hz, key=abs), min(chips, key=lambda x: abs(x - 511.0)))
+    for name, key, expected in [('heat', heat, middle), ('code', code, (peak[0], middle[1])),
+                                ('doppler', doppler, (middle[0], peak[1]))]:
+        over = dict(t=2.85, type='move', key=key)
+        expect(render('matrix-hover-' + name, *base, events=[over]), expected)
+        expect(render('matrix-pin-' + name, *base, events=[dict(over, type='tap'),
+               dict(t=3.12, type='move', key='workbench-logo')]), expected)
+    expect(render('matrix-linear', *base, 'acquisition-scale-linear'), peak, linear=True)
+    rotated = render('matrix-3d', *base, 'acquisition-zoom-peak', 'acquisition-view-3d')
+    assert surface in rotated and heat not in rotated and code in rotated and doppler in rotated
+    sx, sy, sw, sh = rotated[surface]['rect']
+    left, top, width, height = rotated['Acquisition']['rect']
+    assert sw > 350 and sh > 300 and sx >= left and sy >= top, rotated[surface]['rect']
+    assert sx + sw <= left + width + TOLERANCE and sy + sh <= top + height + TOLERANCE
+    for key in (code, doppler):
+        x, y, w, h = rotated[key]['rect']
+        assert x >= sx + sw and h > 100 and w > 150 and y + h <= top + height + TOLERANCE
+    expect(rotated, peak)
+    summary = render('matrix-summary', page, 'acquisition-view-overview')
+    assert 'acquisition-table' in summary and 'acquisition-log' in summary and heat not in summary
+    for size in ('540x520', '1080x760'):
+        compact = render('matrix-compact-' + size, *base, size=size)
+        expect(compact, peak)
+        for key in (heat, code, doppler, 'acquisition-export-grid'):
+            x, _, w, _ = compact[key]['rect']
+            assert x >= 0 and w > 0 and x + w <= int(size.split('x')[0]) + TOLERANCE, (size, key)
+
+
+def check_single_satellite(render):
+    """The same instant must drive all four lanes, navigation and the shared cursor."""
+    toggle = 'tracking-single-toggle'
+    canvas = 'tracking-single-canvas'
+    taps = ('view-tracking', 'tracking-prn-g16', toggle)
+    keys = ['tracking-single-' + metric + '-value' for metric in ('cn0', 'doppler', 'pll-lock', 'dll-error')]
+
+    def readings(frame):
+        return [frame[k]['text'] for k in keys]
+
+    unselected = render('single-unselected', 'view-tracking')
+    assert canvas not in unselected and 'tracking-selected-value' not in unselected
+    assert 'select a satellite' in unselected[toggle]['help'].lower()
+    frame = render('single-g16', *taps)
+    assert frame['tracking-single-prn-value']['text'] == 'G16'
+    assert readings(frame) == ['36.2', '-380', '0.948', '0.030']
+    assert 'SF5' in frame['tracking-single-nav-detail']['text']
+    x, y, w, h = frame[canvas]['rect']
+    _, top, _, height = frame['Tracking']['rect']
+    assert top <= y and y + h <= top + height + TOLERANCE
+    # The center of the chart lies inside the simulated G16 outage. The stored
+    # telemetry still has earlier subframes, which must not leak into the gap.
+    over = dict(t=1.75, type='move', key=canvas)
+    gap = render('single-hover', *taps, events=[over])
+    assert gap['cursor-time']['text'] == 'T + 4.000 s'
+    assert gap['tracking-single-time-value']['text'] == '6 s'
+    assert readings(gap) == ['—'] * 4 and not gap['tracking-single-nav-detail'].get('text')
+    restored = render('single-leave', *taps, events=[over, dict(t=2.05, type='move', key='workbench-logo')])
+    assert readings(restored) == readings(frame)
+    assert restored['tracking-single-nav-detail']['text'] == frame['tracking-single-nav-detail']['text']
+    drag = [dict(t=t, type=kind, x=x + 7 + (w - 14) * fraction, y=y + h * 0.9)
+            for t, kind, fraction in [(1.65, 'down', 0.5), (1.86, 'move', 0.75), (2.0, 'up', 0.75)]]
+    moved = render('single-drag', *taps, events=drag)
+    assert moved['cursor-time']['text'] == 'T + 9.000 s'
+    assert readings(moved) == ['41.4', '-334', '0.950', '0.033']
+    lost = render('single-loss', 'jump-LOSS', 'view-tracking', toggle)
+    assert lost['cursor-time']['text'] == 'T + 5.200 s' and readings(lost) == ['—'] * 4
+    assert lost['tracking-single-nav-value']['text'] == 'Loss of lock'
+    relocked = render('single-reacquired', 'jump-REACQ', 'view-tracking', toggle)
+    assert relocked['cursor-time']['text'] == 'T + 6.400 s'
+    assert readings(relocked) == ['39.9', '-371', '0.967', '-0.030']
+    other = render('single-switch', *taps, 'tracking-single-prn-g31')
+    assert other['tracking-single-prn-value']['text'] == 'G31'
+    assert other['cursor-time']['text'] == 'T + 4.000 s' and readings(other)[0] == '39.9'
+    cleared = render('single-clear', *taps, 'tracking-single-prn-g16')
+    assert canvas not in cleared and 'tracking-selected-status' not in cleared
+    closed = render('single-close', *taps, toggle)
+    assert 'tracking-history' in closed and closed['tracking-selected-value']['text'] == '36.2'
+    ticks = ['tracking-single-tick-' + str(i) for i in range(3)]
+    shell = ('workbench-header', 'status-strip', 'analysis-dock', 'analysis-views', 'Tracking',
+             'timeline-panel', 'timeline-controls', 'timeline', 'time-ruler', 'cursor-time')
+    history = ('tracking-history-panel', 'tracking-history-heading', 'tracking-history')
+    single = ('tracking-single-panel', 'tracking-single-prn', canvas,
+              'tracking-single-zoom-in', toggle, *keys, *ticks)
+    wide_shell = (*shell, 'runs-dock', 'configuration-dock', 'resize-runs', 'resize-configuration')
+    for name, state in [('select', frame), ('switch', other), ('clear', cleared), ('close', closed)]:
+        check_same_rects(unselected, state, 'single-' + name, wide_shell)
+    check_same_rects(unselected, cleared, 'single-clear history', history)
+    check_same_rects(unselected, closed, 'single-close history', history)
+    check_same_rects(frame, other, 'single-switch chart', single)
+
+    # Tick density depends on canvas width. Check the complete scale and its
+    # placement against an untouched chart at the same size after each reset.
+    def tick_labels(screen):
+        return {k: v['text'] for k, v in screen.items() if k.startswith('tracking-single-tick-')}
+
+    for size in ('540x520', '1080x760', '1568x900'):
+        original = render('single-original-' + size, *taps, size=size)
+        zoomed = render('single-zoom-' + size, *taps, 'tracking-single-zoom-in', size=size)
+        reset = render('single-reset-' + size, *taps, 'tracking-single-zoom-in', 'tracking-single-reset', size=size)
+        initial = tick_labels(original)
+        assert len(initial) >= 3 and tick_labels(reset) == initial, (size, initial, tick_labels(reset))
+        assert len(tick_labels(zoomed)) >= 3 and tick_labels(zoomed) != initial
+        check_same_rects(original, reset, 'single-reset-' + size, (canvas, *initial))
+        assert readings(zoomed) == readings(reset) == readings(frame)
+        assert zoomed['cursor-time']['text'] == reset['cursor-time']['text'] == 'T + 4.000 s'
+        left, _, width, _ = reset['Tracking']['rect']
+        for key in [toggle, canvas, *keys, *ticks]:
+            x, _, w, _ = reset[key]['rect']
+            assert left <= x and w > 0 and x + w <= left + width + TOLERANCE, (size, key)
+        if size == '540x520':
+            plain = render('single-unselected-min', 'view-tracking', size=size)
+            switched = render('single-switch-min', *taps, 'tracking-single-prn-g31', size=size)
+            deselected = render('single-clear-min', *taps, 'tracking-single-prn-g16', size=size)
+            assert switched['tracking-single-prn-value']['text'] == 'G31'
+            assert canvas not in deselected and 'tracking-selected-status' not in deselected
+            for name, state in [('select', reset), ('switch', switched), ('clear', deselected)]:
+                check_same_rects(plain, state, 'single-' + name + '-min', shell)
+            check_same_rects(reset, switched, 'single-switch-min chart', single)
+            check_same_rects(plain, deselected, 'single-clear-min history', history)
+
+
+def check_sparse_replay(render, path):
+    # A capture can keep a 1 ms epoch every ~150 ms plus irregular event epochs.
+    # Build an isolated fixture from the saved example. Never edit a completed run.
+    with sqlite3.connect(path / 'demo.sqlite3') as db:
+        source, settings, snapshot = db.execute('SELECT source, settings, snapshot FROM analysis_runs').fetchone()
+        schema, = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='analysis_runs'").fetchone()
+    run = json.loads(snapshot)
+    rate = json.loads(settings)['sample_rate_hz']
+    indices = [0, 10, 20, 39, 40, 43, 48, 51, 52, 55, 60, 63, 64, 72, 100, 119]
+    run['epochs'] = [run['epochs'][i] for i in indices]
+    for epoch in run['epochs']:
+        epoch['samples'] = rate // 1000
+    last = run['epochs'][-1]
+    run['samples'] = last['start_sample'] + last['samples']
+    value = next(s['cn0'] for s in run['epochs'][indices.index(43)]['telemetry']['satellites'] if s['prn'] == 16)
+    saved = json.dumps(run)
+    library = path / 'sparse.sqlite3'
+    with sqlite3.connect(library) as db:
+        db.execute(schema)
+        db.execute("""INSERT INTO analysis_runs (source, settings, outcome, started_at, samples, scans, detected, snapshot)
+                      VALUES (?, ?, 'Complete', 0, ?, 0, 0, ?)""", (source, settings, run['samples'], saved))
+    taps = ('view-tracking', 'tracking-prn-g16', 'tracking-single-toggle')
+    base = render('sparse-base', *taps, library='sparse')
+    x, y, width, height = base['tracking-single-canvas']['rect']
+    # The pointer lies far outside the saved 1 ms blocks. The nearest saved
+    # snapshot is at 4.3 s, regardless of the number of events before it.
+    over = dict(t=1.8, type='move', x=x + 7 + (width - 14) * 4.21 * rate / run['samples'], y=y + height / 3)
+    preview = render('sparse-hover', *taps, library='sparse', events=[over])
+    assert preview['cursor-time']['text'] == base['cursor-time']['text']
+    assert preview['tracking-single-time-value']['text'] == '4.3 s'
+    assert preview['tracking-single-cn0-value']['text'] == f'{value:.1f}'
+    seek = render('sparse-seek', *taps, library='sparse', events=[
+        dict(over, type='tap'), dict(t=2.15, type='move', key='workbench-logo')])
+    assert seek['cursor-time']['text'] == 'T + 4.300 s'
+    assert seek['tracking-single-cn0-value']['text'] == f'{value:.1f}'
+    for name in ('sparse', 'sparse-base', 'sparse-hover', 'sparse-seek'):
+        with sqlite3.connect(path / (name + '.sqlite3')) as db:
+            assert db.execute('SELECT settings, snapshot FROM analysis_runs').fetchall() == [(settings, saved)], name
+
+
+def write_event_replay(path, library, row):
+    with sqlite3.connect(path / 'demo.sqlite3') as db:
+        schema, = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='analysis_runs'").fetchone()
+    with sqlite3.connect(path / (library + '.sqlite3')) as db:
+        db.execute(schema)
+        db.execute("""INSERT INTO analysis_runs (source, settings, outcome, started_at, samples, scans, detected, snapshot)
+                      VALUES (?, ?, 'Complete', 0, ?, ?, ?, ?)""", row)
+
+
+def check_end_events(render, library, epoch, offset):
+    messages = epoch['telemetry']['events']
+    base = ('last-epoch', 'events')
+    ids = {prn: [offset + i for i, text in enumerate(messages) if text.split()[:2] == ['TRK', prn]]
+           for prn in ('G10', 'G16')}
+    assert {prn: len(group) for prn, group in ids.items()} == {'G10': 10, 'G16': 6}
+    grouped = render(library + '-grouped', *base, library=library)
+    assert grouped['cursor-time']['text'] == 'T + 109.662 s'
+    assert len(messages) == 16
+    active = []
+    for prn, group in ids.items():
+        first = group[0]
+        visible_in(grouped, f'event-{first}', 'event-rows')
+        assert grouped[f'event-time-{first}']['text'] == '109.662 s'
+        assert grouped[f'event-satellite-{first}']['text'] == prn
+        # Only the final recovery can be confirmed by this saved channel state.
+        transitions = [messages[i - offset].split()[2] for i in group]
+        assert set(transitions) == {'weak', 'recovered'}, transitions
+        confirmed = transitions[-1] == 'recovered' and channel_at(epoch, int(prn[1:])) == 'Healthy'
+        counts = {}
+        for i, transition in enumerate(transitions):
+            category = 'TRK' if transition == 'weak' else 'Lock unconfirmed'
+            if confirmed and i == len(group) - 1:
+                category = 'Lock confirmed'
+            counts[category] = counts.get(category, 0) + 1
+        expected = ' · '.join(f'{kind} ×{n}' for kind, n in counts.items())
+        assert grouped[f'event-types-{first}']['text'] == expected, (prn, expected)
+        assert grouped[f'event-count-{first}']['text'] == f'{len(group)} events'
+        active.append(grouped[f'event-group-{first}']['fill'])
+        assert all(f'event-{i}' not in grouped for i in group[1:])
+        opened = render(library + '-expand-' + prn, *base, f'event-expand-{first}', library=library)
+        details = [opened[f'event-detail-{i}'] for i in group]
+        assert [item['text'] for item in details] == [messages[i - offset] for i in group]
+        assert [opened[f'event-ordinal-{i}']['text'] for i in group] == [str(i - offset + 1) for i in group]
+        assert all(a['rect'][1] < b['rect'][1] for a, b in zip(details, details[1:])), prn
+        visible_in(opened, f'event-detail-{first}', 'event-rows')
+    inactive = {event['fill'] for key, event in grouped.items()
+                if key.startswith('event-group-') and int(key.rsplit('-', 1)[1]) < offset}
+    assert len(set(active)) == 1 and inactive and active[0] not in inactive
+
+    raw = render(library + '-original-order', *base, 'event-raw-order', library=library)
+    originals = [raw[f'event-original-{offset + i}'] for i in range(len(messages))]
+    assert [item['text'] for item in originals] == [f'{i}  {text}' for i, text in enumerate(messages, 1)]
+    assert all(a['rect'][1] < b['rect'][1] for a, b in zip(originals, originals[1:]))
+    return {prn: group[0] for prn, group in ids.items()}
+
+
+def visible_in(screen, key, viewport):
+    x, y, w, h = screen[key]['rect']
+    left, top, width, height = screen[viewport]['rect']
+    assert w > 0 and h > 0 and screen[key]['opacity'] > 0.99, (key, screen[key])
+    assert left <= x + TOLERANCE and x + w <= left + width + TOLERANCE, (key, x, w, left, width)
+    assert top <= y + TOLERANCE and y + h <= top + height + TOLERANCE, (key, y, h, top, height)
+
+
+def snapshot_times(run, settings):
+    samples_per_ms = max(1, json.loads(settings)['sample_rate_hz'] // 1000)
+    return [epoch['start_sample'] // samples_per_ms for epoch in run['epochs']]
+
+
+def channel_at(epoch, prn):
+    return next((sat['channel'] for sat in epoch['telemetry']['satellites'] if sat['prn'] == prn), None)
+
+
+def check_recorded_loss(run, times):
+    epochs = run['epochs']
+    assert 46_999 in times
+    for index, (ms, epoch) in enumerate(zip(times, epochs)):
+        if ms <= 46_999:
+            continue
+        losses = [event for event in epoch['telemetry']['events'] if event.split()[:1] == ['LOSS']]
+        if losses:
+            break
+    else:
+        raise AssertionError('Recording has no saved LOSS after 46.999 s')
+
+    assert (times[index - 1], times[index]) == (47_040, 47_187), times[index - 1:index + 1]
+    assert 0 < epochs[index - 1]['start_sample'] - epochs[index - 2]['start_sample'] < (
+        epoch['start_sample'] - epochs[index - 1]['start_sample'])
+    assert losses == ['LOSS G13', 'LOSS G14', 'LOSS G15', 'LOSS G17'], losses
+    assert channel_at(epochs[index - 1], 13) == 'Tracking'
+    assert channel_at(epoch, 13) == 'Lost'
+    for prn in (3, 16):
+        assert channel_at(epochs[index - 1], prn) == channel_at(epoch, prn) == 'Healthy', prn
+    later = epochs[index + 1:]
+    assert next(ms for ms, e in zip(times[index + 1:], later) if 'LOSS G13' in e['telemetry']['events']) == 52_185
+    assert any(event.split()[:2] == ['REACQ', 'G13'] for e in later for event in e['telemetry']['events'])
+    assert all(channel_at(e, 13) != 'Healthy' for e in later), 'G13 regained confirmed lock after 47.187 s'
+
+
+def check_simulated_loss(run, settings):
+    epochs = run['epochs']
+    times = snapshot_times(run, settings)
+    loss = times.index(5_200)
+    assert 'LOSS G16' in epochs[loss]['telemetry']['events']
+    assert channel_at(epochs[loss - 1], 16) == 'Healthy'
+    recovery = next((i for i in range(loss, len(epochs)) if channel_at(epochs[i], 16) == 'Healthy'), None)
+    assert recovery is not None and times[recovery] == 6_400, recovery
+    assert all(channel_at(e, 16) == 'Lost' for e in epochs[loss:recovery])
+    assert any(event.split()[:2] == ['REACQ', 'G16'] for event in epochs[recovery]['telemetry']['events'])
+    assert 'TRK G16 locked' in epochs[recovery]['telemetry']['events']
+
+
+def load_event_recording(library):
+    with closing(sqlite3.connect(library.resolve().as_uri() + '?mode=ro&immutable=1', uri=True)) as db:
+        records = db.execute("""SELECT source, settings, samples, scans, detected, snapshot FROM analysis_runs
+                               WHERE outcome='Complete' AND snapshot IS NOT NULL ORDER BY id DESC""")
+        for record in records:
+            run = json.loads(record[-1])
+            times = snapshot_times(run, record[1])
+            if times and times[-1] == 109_662:
+                assert 'File' in json.loads(record[0]), record[0]
+                check_recorded_loss(run, times)
+                return record, run
+    raise AssertionError(f'No complete recording ending at 109.662 s in {library}')
+
+
+def loss_review_key(run, index, prn):
+    epochs = run['epochs']
+    offset = sum(len(epoch['telemetry']['events']) for epoch in epochs[:index])
+    tag = f'G{prn:02}'
+    for ordinal, event in enumerate(epochs[index]['telemetry']['events']):
+        if tag in event.split():
+            return f'diagnose-loss-{offset + ordinal}'
+    raise AssertionError(f'No saved event for {tag} at snapshot {index}')
+
+
+def check_loss_review(render, path, recording):
+    record, run = recording
+    index = snapshot_times(run, record[1]).index(47_187)
+    diagnose = loss_review_key(run, index, 13)
+    setup = [dict(t=0.25, type='tap', key='events'), dict(t=0.80, type='tap', key='jump-seconds'),
+             dict(t=1.03, type='type', text='47.187', every=0.035), dict(t=1.30, type='key', name='Enter')]
+    open_review = [*setup, dict(t=1.90, type='tap', key=diagnose)]
+    check_recorded_filters(render, run, index, setup)
+    for size in ('1568x900', '540x520'):
+        name = 'recorded-loss-' + size
+        located = render(name + '-event', library='event-recording', size=size, events=setup, capture_at=1.85)
+        assert located['cursor-time']['text'] == 'T + 47.187 s'
+        visible_in(located, 'jump-seconds', 'event-list')
+        visible_in(located, diagnose, 'event-rows')
+        visible_in(located, 'event-' + diagnose.removeprefix('diagnose-loss-'), 'event-rows')
+        screen = render(name, library='event-recording', size=size, events=open_review, capture_at=2.55)
+        assert screen['cursor-time']['text'] == 'T + 47.187 s'
+        assert screen['tracking-single-prn-value']['text'] == 'G13'
+        assert screen['loss-review-message']['text'] == 'LOSS G13'
+        assert screen['loss-review-classification']['text'] == 'Trial tracking failed'
+        assert not {'loss-review-before', 'loss-review-recovery', 'loss-review-duration',
+                    'loss-review-unrecovered', 'loss-review-prior-missing'} & screen.keys()
+        assert screen['tracking-single-no-locked-data']['text'] == 'No confirmed lock for this satellite in this run'
+        assert screen['tracking-single-nav-value']['text'] == 'Unconfirmed lock'
+        for suffix, expected in (('time', '47.040 s'), ('gap', '147 ms'), ('state', 'Trial tracking'),
+                                 ('cn0', '15.6 dB-Hz'), ('doppler', '+425 Hz'),
+                                 ('pll', '0.071'), ('dll', '+0.216 chip')):
+            key = 'loss-review-prior-' + suffix
+            assert screen[key]['text'] == expected, (key, screen[key])
+            visible_in(screen, key, 'Tracking')
+        for control in ('loss-review-event', 'loss-review-compare'):
+            visible_in(screen, control, 'Tracking')
+        check_partitions(screen, name)
+
+        comparison = [*open_review, dict(t=2.55, type='tap', key='loss-review-compare'),
+                      dict(t=3.20, type='tap', key='loss-compare-g16')]
+        if size == '540x520':
+            comparison.append(dict(t=3.85, type='tap', key='analysis-pane-switcher/activate-right-pane'))
+        compared_name = name + '-comparison'
+        compared = render(compared_name, library='event-recording', size=size, events=comparison, capture_at=4.50)
+        assert compared['cursor-time']['text'] == 'T + 47.187 s'
+        elements = json.loads((path / (compared_name + '.tree.json')).read_text())['elements']
+        for control in ('timeline', 'cursor-time'):
+            assert sum(e.get('key') == control for e in elements) == 1, control
+        sides = [('right', 'G16')]
+        if size != '540x520':
+            sides.append(('left', 'G13'))
+            assert compared['inspector-prn']['text'] == 'G13'
+        else:
+            assert 'analysis-left' not in compared
+            visible_in(compared, 'analysis-pane-switcher', 'analysis-dock')
+        for side, prn in sides:
+            pane = 'analysis-' + side
+            prn_keys = [e for e in elements if e.get('key') == 'tracking-single-prn-value'
+                        and pane in e['path'].split('/')[:-1]]
+            assert len(prn_keys) == 1 and prn_keys[0]['text'] == prn, (pane, prn_keys)
+            visible_in({pane: compared[pane], 'prn': prn_keys[0]}, 'prn', pane)
+
+    for control, time in [('previous-snapshot', '47.040'), ('next', '52.185')]:
+        steps = [*open_review, dict(t=2.55, type='tap', key='loss-review-' + control)]
+        moved = render('recorded-loss-' + control, library='event-recording', events=steps, capture_at=3.20)
+        assert moved['cursor-time']['text'] == f'T + {time} s'
+        assert moved['tracking-single-prn-value']['text'] == 'G13'
+        assert moved['loss-review-classification']['text'] == 'Trial tracking failed'
+        assert moved['loss-review-message']['text'] == 'LOSS G13'
+        for metric in ('cn0', 'doppler', 'pll-lock', 'dll-error'):
+            assert moved[f'tracking-single-{metric}-value']['text'] == '—'
+
+
+def incident_filters(render, library, setup, counts):
+    # The semantic choices follow the raw event types in a scrollable menu.
+    steps = [*setup, dict(t=1.90, type='tap', key='event-type-filter')]
+    menu = render(library + '-incident-menu', library=library, events=steps, capture_at=2.50)
+    x, y, w, h = menu['event-filter-scroll']['rect']
+    for kind, (label, count) in counts.items():
+        item = menu['event-type-filter-' + kind]
+        assert item['label'] == f'{label} · {count}', (kind, item)
+
+    def select(kind):
+        key = 'event-type-filter-' + kind
+        _, top, _, height = menu[key]['rect']
+        actions = steps.copy()
+        if top + height > y + h:
+            actions.append(dict(t=2.55, type='scroll', x=x + w / 2, y=y + h / 2, dy=y - top))
+        actions.append(dict(t=3.20, type='tap', key=key))
+        screen = render(library + '-filter-' + kind, library=library, events=actions, capture_at=3.85)
+        assert 'event-filter-options' not in screen
+        if kind in counts and counts[kind][1] == 0:
+            assert screen['event-no-matches']['text'] == 'No matching events' and 'event-rows' not in screen
+        return screen
+
+    return select
+
+
+def check_recorded_filters(render, run, index, setup):
+    select = incident_filters(render, 'event-recording', setup, {
+        'trial-failed': ('Trial tracking failed', 414), 'confirmed-loss': ('Confirmed loss of lock', 0),
+        'unconfirmed-loss': ('Loss unconfirmed', 0), 'lock-restored': ('Lock restored', 0),
+    })
+    epochs = run['epochs']
+    assert sum(event.split()[:1] == ['LOSS'] for e in epochs for event in e['telemetry']['events']) == 414
+    offset = sum(len(e['telemetry']['events']) for e in epochs[:index])
+    first = offset + epochs[index]['telemetry']['events'].index('LOSS G13')
+    for kind in ('loss', 'trial-failed'):
+        screen = select(kind)
+        assert ('event-loss-stats' in screen) == (kind == 'loss')
+        assert screen['event-range']['text'].endswith(' · 414 events')
+        assert screen[f'event-types-{first}']['text'] == 'Trial failed ×1'
+        assert screen[f'event-time-{first}']['text'] == '47.187 s'
+        assert screen[f'event-satellite-{first}']['text'] == 'G13'
+        visible_in(screen, f'diagnose-loss-{first}', 'event-rows')
+    for kind in ('confirmed-loss', 'lock-restored'):
+        assert select(kind)['cursor-time']['text'] == 'T + 47.187 s'
+
+
+def check_simulated_review(render, demo, demo_settings):
+    times = snapshot_times(demo, demo_settings)
+    setup = [dict(t=0.25, type='tap', key='jump-LOSS'), dict(t=0.80, type='tap', key='events'),
+             dict(t=1.35, type='tap', key='event-raw-order')]
+    select = incident_filters(render, 'demo', setup, {
+        'trial-failed': ('Trial tracking failed', 0), 'confirmed-loss': ('Confirmed loss of lock', 1),
+        'unconfirmed-loss': ('Loss unconfirmed', 0), 'reacquiring': ('Reacquisition search', 0),
+        'reacq-detected': ('Reacquisition detection', 1), 'reacq-unconfirmed': ('Reacquisition unconfirmed', 0),
+        'lock-restored': ('Lock restored', 1),
+    })
+    assert select('trial-failed')['cursor-time']['text'] == 'T + 5.200 s'
+    detection = demo['epochs'][times.index(6_400)]['telemetry']['events'][0]
+    assert detection.startswith('REACQ G16 ')
+    for kind, time, original in [('confirmed-loss', '5.200 s', '1  LOSS G16'),
+                                 ('reacq-detected', '6.400 s', '1  ' + detection)]:
+        screen = select(kind)
+        assert screen['event-range']['text'] == '1–1 of 1 events'
+        row, = [key.removeprefix('event-original-') for key in screen if key.startswith('event-original-')]
+        assert screen[f'event-original-{row}']['text'] == original
+        assert screen[f'event-time-{row}']['text'] == time and screen[f'event-satellite-{row}']['text'] == 'G16'
+    restored = select('lock-restored')
+    assert restored['event-range']['text'] == '1–1 of 1 groups · 1 event'
+    row, = [key.removeprefix('event-types-') for key in restored if key.startswith('event-types-')]
+    assert restored[f'event-types-{row}']['text'] == 'Lock restored ×1'
+    assert restored[f'event-time-{row}']['text'] == '6.400 s' and restored[f'event-satellite-{row}']['text'] == 'G16'
+    assert f'diagnose-loss-{row}' not in restored
+    simulated = loss_review_key(demo, times.index(5_200), 16)
+    before = render('simulated-loss-before', 'jump-LOSS', 'events', simulated, 'loss-review-before', library='demo')
+    assert before['cursor-time']['text'] == 'T + 5.100 s' and before['tracking-single-prn-value']['text'] == 'G16'
+    assert before['tracking-single-cn0-value']['text'] != '—'
+    recovered = render('simulated-loss-review', 'jump-LOSS', 'events', simulated, 'loss-review-recovery', library='demo')
+    assert recovered['cursor-time']['text'] == 'T + 6.400 s'
+    assert recovered['tracking-single-prn-value']['text'] == 'G16'
+    assert recovered['tracking-single-cn0-value']['text'] == '39.9'
+    assert recovered['loss-review-message']['text'] == 'LOSS G16'
+    assert recovered['loss-review-classification']['text'] == 'Confirmed loss of lock'
+    assert recovered['loss-review-prior-time']['text'] == '5.100 s'
+    assert recovered['loss-review-prior-gap']['text'] == '100 ms'
+    assert recovered['loss-review-prior-state']['text'] == 'Locked'
+    assert 'loss-review-before' in recovered and 'loss-review-previous-snapshot' not in recovered
+    assert recovered['loss-review-duration']['text'] == 'Observed loss interval · 1.200 s'
+    assert 'loss-review-unrecovered' not in recovered
+
+
+def check_event_analysis(render, prefs, path, recording):
+    library = 'event-fixture'
+    with sqlite3.connect(path / 'demo.sqlite3') as db:
+        source, settings, saved = db.execute('SELECT source, settings, snapshot FROM analysis_runs').fetchone()
+    fixture = json.loads(saved)
+    assert json.loads(source) == 'Demo', source
+    check_simulated_loss(fixture, settings)
+    check_simulated_review(render, fixture, settings)
+    rate = json.loads(settings)['sample_rate_hz'] // 1000
+    fixture['epochs'] = fixture['epochs'][:97]
+    fixture['detection'] = None
+    prns = [10] * 8 + [16] * 4 + [10, 16, 10, 16]
+    messages = [f'TRK G{prn:02} ' + ('recovered' if i in (1, 3, 5, 7, 9, 11, 14, 15) else 'weak')
+                for i, prn in enumerate(prns)]
+    for i, epoch in enumerate(fixture['epochs']):
+        epoch['start_sample'] = rate * {46: 46_999, 96: 109_662}.get(i, i * 1000)
+        epoch['samples'] = rate
+        events = [f'NAV G{prn:02} SF1' for prn in range(1, 12)]
+        if i == 46:
+            events[-1] = 'FIX Kalman 6 sats'
+        if i == 95:
+            events.append('TRK G16 weak')
+        epoch['telemetry']['events'] = messages if i == 96 else events
+    fixture['samples'] = 109_663 * rate
+    write_event_replay(path, library, (source, settings, fixture['samples'], 0, 0, json.dumps(fixture)))
+    offset = 96 * 11 + 1
+    groups = check_end_events(render, library, fixture['epochs'][-1], offset)
+    filtered = ('view-tracking', 'tracking-prn-g03', 'last-epoch', 'events',
+                'event-type-filter', 'event-type-filter-trk', 'event-satellite-filter', 'event-satellite-filter-g16')
+    frame = render('event-filtered', *filtered, library=library)
+    assert f'event-{groups["G10"]}' not in frame and f'event-{groups["G16"]}' in frame
+    assert frame['event-range']['text'] == '1–2 of 2 groups · 7 events'
+    assert frame['clear-prn']['label'].endswith('G03') and frame['inspector-prn']['text'] == 'G03'
+    empty = render('event-filter-no-matches', *filtered, 'event-type-filter', 'event-type-filter-fix', library=library)
+    assert empty['event-no-matches']['text'] == 'No matching events' and 'event-rows' not in empty
+    assert empty['clear-prn']['label'].endswith('G03') and empty['cursor-time']['text'] == 'T + 109.662 s'
+    previous = render('event-filter-previous', *filtered, 'prev-event', library=library)
+    assert previous['cursor-time']['text'] == 'T + 95.000 s'
+    returned = render('event-filter-next', *filtered, 'prev-event', 'next-event', library=library)
+    assert returned['cursor-time']['text'] == 'T + 109.662 s'
+    hopped = render('event-filter-jump', *filtered, f'event-{groups["G16"]}', library=library)
+    assert hopped['cursor-time']['text'] == 'T + 109.662 s' and 'event-list' not in hopped
+    assert hopped['clear-prn']['label'].endswith('G16') and hopped['inspector-prn']['text'] == 'G16'
+
+    # Rune types a character every 35 ms. Leave a full frame after the last digit.
+    typed = [dict(t=1.03, type='type', text='46.999', every=0.035),
+             dict(t=1.30, type='key', name='Enter')]
+    first = 46 * 11
+    for size in ('1568x900', '540x520'):
+        if size == '540x520':
+            prefs('event-language-zh', 'language-zh', library=library)
+        name = 'event-fix-' + size
+        jump = render(name, 'events', 'jump-seconds', events=typed, size=size, library=library)
+        assert jump['cursor-time']['text'] == 'T + 46.999 s'
+        assert jump[f'event-types-{first + 10}']['text'] == 'FIX ×1'
+        visible_in(jump, f'event-{first + 10}', 'event-rows')
+        assert len([key for key in jump if re.fullmatch(r'event-\d+', key)]) == 120
+        assert jump['jump-seconds']['focused']
+        x, y, w, h = jump['event-rows']['rect']
+        pitch = jump[f'event-{first + 1}']['rect'][1] - jump[f'event-{first}']['rect'][1]
+        middle = min((key for key in jump if re.fullmatch(r'event-\d+', key)),
+                     key=lambda key: abs(jump[key]['rect'][1] + pitch / 2 - (y + h / 2)))
+        target = int(middle.removeprefix('event-')) + 20
+        scroll = dict(t=1.5, type='scroll', x=x + w / 2, y=y + h / 2, dy=-20 * pitch)
+        scrolled = render(name + '-scroll', 'events', 'jump-seconds', events=[*typed, scroll], size=size, library=library)
+        visible_in(scrolled, f'event-{target}', 'event-rows')
+        assert scrolled['jump-seconds']['focused'] and scrolled['cursor-time']['text'] == 'T + 46.999 s'
+        check_same_rects(jump, scrolled, name, ('jump-seconds', 'event-filters', 'timeline-panel'))
+        if size == '540x520':
+            assert jump['event-type-filter']['label'] == '按事件类型筛选'
+            assert jump['event-satellite-filter']['label'] == '按卫星筛选'
+            assert jump['event-raw-order']['label'] == '原始顺序'
+
+    if recording is not None:
+        record, run = recording
+        write_event_replay(path, 'event-recording', record)
+        real_groups = check_end_events(render, 'event-recording', run['epochs'][-1],
+                                       sum(len(epoch['telemetry']['events']) for epoch in run['epochs'][:-1]))
+        last = render('event-recording-jump', 'last-epoch', 'events', f'event-{real_groups["G16"]}',
+                      library='event-recording')
+        assert last['cursor-time']['text'] == 'T + 109.662 s' and 'event-list' not in last
+        assert last['inspector-prn']['text'] == 'G16' and last['inspector-time']['text'] == '109.662 s'
+        check_loss_review(render, path, recording)
+
+
+def check_inspector(render):
+    # A completed playback uses the same shell as preview and exposes the saved settings on demand.
+    dock = {'configuration-dock', 'configuration-panel'}
+    tabs = {'inspector-tab', 'configuration-tab', 'inspector-pin'}
+    before = render('replay-inspector', library='demo')
+    assert before['run-status']['text'].startswith('Replay')
+    assert dock | tabs | {'inspector-time', 'inspector-run-id'} <= before.keys()
+    assert before['inspector-time']['text'] == '4.000 s'
+    assert before['inspector-run-id']['text'].startswith('#')
+    examples = {'reference-iq', 'synthetic-iq', 'demo-observations'}
+    assert not (examples | {'config-section-input'}) & before.keys()
+    for key in tabs:
+        assert '/configuration-dock/' in before[key]['path'], (key, before[key]['path'])
+        visible_in(before, key, 'configuration-dock')
+    config = render('replay-configuration', 'configuration-tab', library='demo')
+    assert dock | tabs | examples | {'config-section-input', 'snapshot-source'} <= config.keys()
+    assert 'inspector-time' not in config and 'open-iq' not in config
+    check_same_rects(before, config, 'configuration tab',
+                     ('configuration-dock', 'inspector-tabs', 'analysis-dock', 'timeline-panel'))
+
+    track = ('configuration-tab', 'inspector-tab', 'view-tracking', 'tracking-prn-g16')
+    pinned = (*track, 'inspector-pin', 'tracking-prn-g31', 'next-epoch')
+    held = render('replay-inspector-pinned', *pinned, library='demo')
+    assert held['inspector-pin']['label'] == 'Unpin inspector'
+    assert held['inspector-time']['text'] == '4.000 s' and held['inspector-prn']['text'] == 'G16'
+    assert held['cursor-time']['text'] == 'T + 4.100 s' and held['clear-prn']['label'].endswith('G31')
+    assert 'config-section-input' not in held
+    resumed = render('replay-inspector-unpinned', *pinned, 'configuration-tab', 'inspector-tab',
+                     'inspector-pin', library='demo')
+    assert resumed['inspector-pin']['label'] == 'Pin inspector snapshot'
+    assert resumed['inspector-time']['text'] == '4.100 s' and resumed['inspector-prn']['text'] == 'G31'
+    assert resumed['cursor-time']['text'] == 'T + 4.100 s'
+    draft = render('draft-after-inspector-pin', *track, 'inspector-pin', 'new-analysis', library='demo')
+    assert dock | {'config-section-input', 'open-iq', 'save-settings', 'choose-data'} <= draft.keys()
+    assert not tabs & draft.keys() and 'inspector-time' not in draft
+
+
+def check_workspace(render, render_case, path):
+    def tap(key):
+        return dict(type='tap', key=key)
+
+    def key(name, cmd=False):
+        return dict(type='key', name=name, cmd=cmd)
+
+    def capture(case, *steps, fresh=False, library='workspace-session', size='1568x900'):
+        name = 'workspace-' + case
+        events = [dict(step, t=0.25 + i * 0.65) for i, step in enumerate(steps)]
+        run = render_case if fresh else render
+        screen = run(name, library=library, size=size, events=events, capture_at=0.9 + len(steps) * 0.65)
+        elements = json.loads((path / (name + '.tree.json')).read_text())['elements']
+        return screen, elements
+
+    def pane_element(elements, scope, name):
+        matches = [e for e in elements if e.get('key') == name and scope in e['path'].split('/')[:-1]]
+        assert len(matches) == 1, (scope, name, [e['path'] for e in matches])
+        return matches[0]
+
+    def table_viewport(elements):
+        table = pane_element(elements, 'analysis-right', 'satellite-table')
+        parent = table['path'].rsplit('/', 1)[0]
+        matches = [e for e in elements if e['path'] == parent]
+        assert len(matches) == 1, parent
+        return table, matches[0]
+
+    def shared_time(screen, elements, seconds):
+        for name in ('timeline-panel', 'timeline-controls', 'timeline', 'time-ruler', 'cursor-time'):
+            matches = [e for e in elements if e.get('key') == name]
+            assert len(matches) == 1, (name, [e['path'] for e in matches])
+            assert not {'analysis-left', 'analysis-right'} & set(matches[0]['path'].split('/')), name
+        assert screen['cursor-time']['text'] == 'T + ' + seconds
+
+    def wide(frame, seconds, prn, column='sat-sort-PRN', *, modal=False):
+        screen, elements = frame
+        shared_time(screen, elements, seconds)
+        check_partitions(screen, 'workspace-wide', modal=modal)
+        check_timeline(screen, 'workspace-wide', 0, 12_000)
+        assert screen['inspector-prn']['text'] == prn and screen['inspector-time']['text'] == seconds
+        left = pane_element(elements, 'analysis-dock', 'analysis-left')
+        right = pane_element(elements, 'analysis-dock', 'analysis-right')
+        lx, ly, lw, lh = left['rect']
+        rx, ry, rw, rh = right['rect']
+        ax, ay, aw, ah = screen['analysis-dock']['rect']
+        assert 0 < lw and 0 < rw and abs(lw - rw) <= SEAM_TOLERANCE, (left, right)
+        assert -0.1 <= rx - (lx + lw) <= SEAM_TOLERANCE, (left, right)
+        assert abs(lx - ax) <= SEAM_TOLERANCE and abs(rx + rw - ax - aw) <= SEAM_TOLERANCE
+        assert abs(ly - ry) <= SEAM_TOLERANCE and ly > ay
+        assert abs(ly + lh - ay - ah) <= SEAM_TOLERANCE and abs(ry + rh - ay - ah) <= SEAM_TOLERANCE
+        for side, page, content, satellite in (
+                ('left', 'Tracking', 'tracking-single-canvas', 'G31'),
+                ('right', 'Observations', None, 'G16')):
+            scope = 'analysis-' + side
+            pane = screen[scope]
+            body = pane_element(elements, scope, page)
+            visible_in({scope: pane, page: body}, page, scope)
+            if content:
+                item = pane_element(elements, scope, content)
+                visible_in({page: body, content: item}, content, page)
+            assert pane_element(elements, scope, 'activate-' + side + '-pane')['label'].endswith(satellite)
+        assert pane_element(elements, 'analysis-left', 'tracking-single-prn-value')['text'] == 'G31'
+        table, viewport = table_viewport(elements)
+        panel = pane_element(elements, 'analysis-right', 'observations-panel')
+        header = pane_element(elements, 'satellite-table', column)
+        visible_in({'analysis-right': right, 'observations-panel': panel}, 'observations-panel', 'analysis-right')
+        visible_in({'observations-panel': panel, 'viewport': viewport}, 'viewport', 'observations-panel')
+        visible_in({'viewport': viewport, column: header}, column, 'viewport')
+        assert table['rect'][2] > viewport['rect'][2], (table['rect'], viewport['rect'])
+        return viewport
+
+    split = key('\\', cmd=True)
+    back, forward = key('[', cmd=True), key(']', cmd=True)
+    setup = (tap('view-tracking'), tap('tracking-prn-g31'), tap('tracking-single-toggle'), split,
+             tap('commands'), dict(type='type', text='G16 PLL', every=0.035), key('Enter'),
+             tap('view-observations'), tap('next-epoch'))
+    wide(capture('back', *setup, back, fresh=True, library='demo'), '4.000 s', 'G16')
+    wide(capture('forward', *setup, back, forward, fresh=True, library='demo'), '4.100 s', 'G16')
+    closed, elements = capture('shortcut-close', *setup, tap('activate-left-pane'), split,
+                               fresh=True, library='demo')
+    shared_time(closed, elements, '4.100 s')
+    assert not {'analysis-left', 'analysis-right'} & closed.keys()
+    assert closed['tracking-single-prn-value']['text'] == 'G31'
+
+    copy_replay_fixture(path / 'demo.sqlite3', path / 'workspace-session.sqlite3')
+    wide(capture('save', *setup), '4.100 s', 'G16')
+    reopened = capture('reopen')
+    viewport = wide(reopened, '4.100 s', 'G16')
+    assert reopened[0]['run-status']['text'].startswith('Replay')
+    x, y, width, height = viewport['rect']
+    last_column = 'sat-sort-SEEN %'
+    before_last = pane_element(reopened[1], 'satellite-table', last_column)
+    assert before_last['rect'][0] >= x + width, before_last['rect']
+    scrolled = capture('scroll-observations', dict(type='wheel', x=x + width / 2, y=y + height / 2, dx=-700, dy=0))
+    assert wide(scrolled, '4.100 s', 'G16', column=last_column)['rect'] == viewport['rect']
+    after_last = pane_element(scrolled[1], 'satellite-table', last_column)
+    assert after_last['rect'][0] < before_last['rect'][0] and after_last['rect'][1:] == before_last['rect'][1:]
+    check_same_rects(reopened[0], scrolled[0], 'workspace horizontal scroll',
+                     ('tracking-single-canvas', 'inspector-panel', 'inspector-prn', 'inspector-time',
+                      'timeline-panel', 'cursor-time'))
+    for name in ('tracking-single-prn-value', 'tracking-single-time-value', 'tracking-single-cn0-value'):
+        assert (pane_element(reopened[1], 'analysis-left', name)['text'] ==
+                pane_element(scrolled[1], 'analysis-left', name)['text']), name
+    wide(capture('activate-left', tap('activate-left-pane')), '4.100 s', 'G31')
+    active_right = capture('activate-right', tap('activate-right-pane'))
+    wide(active_right, '4.100 s', 'G16')
+
+    secondary = dict(type='secondary-click', key='view-position')
+    menu, elements = capture('context-menu', secondary)
+    wide((menu, elements), '4.100 s', 'G16', modal=True)
+    background = ('analysis-left', 'analysis-right', 'timeline-panel', 'timeline-scrub', 'timeline')
+    partitions = (*background, 'resize-runs', 'resize-configuration', 'inspector-panel')
+    assert all(menu[name]['inert'] for name in background), background
+    check_same_rects(active_right[0], menu, 'workspace modal geometry', partitions)
+    assert menu['workbench-context-menu']['role'] == 'menu' and not menu['workbench-context-menu']['inert']
+    visible_in(menu, 'workbench-context-menu', 'workbench')
+    for name in ('context-primary', 'context-other-pane'):
+        item = pane_element(elements, 'workbench-context-menu', name)
+        assert item['role'] == 'menuitem' and item['focusable'] and not item['inert'], (name, item)
+        visible_in(menu, name, 'workbench-context-menu')
+    dismissed = capture('context-dismiss', secondary, key('Escape'))
+    wide(dismissed, '4.100 s', 'G16')
+    assert 'workbench-context-menu' not in dismissed[0]
+    assert all(not dismissed[0][name]['inert'] for name in background), background
+    check_same_rects(active_right[0], dismissed[0], 'workspace dismissed geometry', partitions)
+
+    for side, other, satellite, page in (('left', 'right', 'G31', 'Tracking'),
+                                         ('right', 'left', 'G16', 'Observations')):
+        screen, elements = capture('compact-' + side, tap('analysis-pane-switcher/activate-' + side + '-pane'),
+                                   size='540x520')
+        shared_time(screen, elements, '4.100 s')
+        assert 'analysis-' + other not in screen
+        scope = 'analysis-' + side
+        body = pane_element(elements, scope, page)
+        visible_in({scope: screen[scope], page: body}, page, scope)
+        switcher = 'analysis-pane-switcher'
+        active = 'activate-' + side + '-pane'
+        assert pane_element(elements, switcher, active)['label'].endswith(satellite)
+        visible_in(screen, switcher, 'analysis-dock')
+        assert abs(screen[scope]['rect'][2] - screen['analysis-dock']['rect'][2]) <= SEAM_TOLERANCE
+        for name in ('activate-left-pane', 'activate-right-pane'):
+            assert sum(e.get('key') == name for e in elements) == 1, (side, name)
+            selector = pane_element(elements, switcher, name)
+            visible_in({**screen, name: selector}, name, switcher)
+        close = 'close-' + side + '-pane'
+        visible_in({**screen, close: pane_element(elements, switcher, close)}, close, switcher)
+
+    closed, elements = capture('close-right', tap('close-right-pane'))
+    shared_time(closed, elements, '4.100 s')
+    assert not {'analysis-left', 'analysis-right', 'close-right-pane'} & closed.keys()
+    assert closed['tracking-single-prn-value']['text'] == 'G31'
+    assert closed['inspector-prn']['text'] == 'G31'
+
+
+def check_palettes(render, prefs):
+    expected = {
+        ('graphite', 'dark'): ('#111214ff', '#1c1d21ff', '#313238ff'),
+        ('graphite', 'light'): ('#f2f2f4ff', '#f8f8f9ff', '#dadbe0ff'),
+        ('classic-blue', 'dark'): ('#0c121bff', '#202630ff', '#354150ff'),
+        ('classic-blue', 'light'): ('#e6edf3ff', '#f7f8faff', '#cdd5dfff'),
+    }
+    library = 'palette-check'
+    for (palette, scheme), (base, chrome, separator) in expected.items():
+        name = f'{palette}-{scheme}'
+        setting = prefs('palette-' + name, 'palette-' + palette, 'scheme-' + scheme, library=library)
+        assert setting['settings-window']['fill'] == base
+        assert setting['settings-titlebar']['fill'] == chrome
+        actual = render('main-' + name, library=library)
+        assert actual['workbench']['fill'] == base
+        assert actual['workbench-header']['fill'] == chrome
+        assert actual['workbench-header']['borderColor'] == separator
+        check_partitions(actual, name)
+    default = prefs('palette-reset', 'settings-reset', library=library)
+    assert default['settings-window']['fill'] == expected['graphite', 'dark'][0]
+    assert render('palette-restored-main', library=library)['workbench']['fill'] == expected['graphite', 'dark'][0]
+
+
+def copy_replay_fixture(source, destination):
+    # Copy immutable runs and display settings into a new database. The app can then
+    # save workspace state locally without changing the seed for the next scenario.
+    with destination.open('xb'):
+        pass
+    seed_uri = source.as_uri() + '?mode=ro'
+    # The seed process has exited. With no WAL left, SQLite can read the checkpointed
+    # database directly without opening shared-memory sidecars for a read-only copy.
+    wal = source.with_name(source.name + '-wal')
+    if not wal.exists() or wal.stat().st_size == 0:
+        seed_uri += '&immutable=1'
+    with closing(sqlite3.connect(destination.as_uri(), uri=True)) as db, db:
+        db.execute('ATTACH DATABASE ? AS seed', (seed_uri,))
+        schemas = dict(db.execute("""SELECT name, sql FROM seed.sqlite_master
+                                     WHERE type='table' AND name IN ('analysis_runs', 'workbench_preferences')"""))
+        if 'analysis_runs' in schemas:
+            db.execute(schemas['analysis_runs'])
+            db.execute('INSERT INTO main.analysis_runs SELECT * FROM seed.analysis_runs')
+        if 'workbench_preferences' in schemas:
+            db.execute(schemas['workbench_preferences'])
+            db.execute("""INSERT INTO main.workbench_preferences (name, value)
+                          SELECT name, value FROM seed.workbench_preferences
+                          WHERE name IN ('interface', 'layout', 'personal_layout')""")
+
+
+def research_rows(library, query):
+    uri = library.as_uri() + '?mode=ro'
+    wal = library.with_name(library.name + '-wal')
+    if not wal.exists() or wal.stat().st_size == 0:
+        uri += '&immutable=1'
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        return db.execute(query).fetchall()
+
+
+def prepare_research_fixture(path, library):
+    copy_replay_fixture(path / 'demo.sqlite3', library)
+    baseline_query = 'SELECT id, settings, snapshot FROM analysis_runs ORDER BY id'
+    demo, = research_rows(library, baseline_query)
+    ref, = research_rows(path / 'reference.sqlite3', '''SELECT source, settings, outcome, started_at,
+                                                        samples, scans, detected, message, snapshot FROM analysis_runs''')
+    with closing(sqlite3.connect(library)) as db, db:
+        reference_id = db.execute('''INSERT INTO analysis_runs
+            (source, settings, outcome, started_at, samples, scans, detected, message, snapshot)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)''', ref).lastrowid
+    baseline = [demo, (reference_id, ref[1], ref[-1])]
+    assert research_rows(library, baseline_query) == baseline
+    return baseline_query, baseline
+
+
+def check_research(render, path):
+    def tap(key):
+        return dict(type='tap', key=key)
+
+    def text(value):
+        return dict(type='type', text=value, every=0.03)
+
+    def panel(query):
+        return (tap('commands'), text(query), dict(type='key', name='Enter'))
+
+    def show(case, *steps):
+        events = [dict(step, t=0.25 + 0.85 * i) for i, step in enumerate(steps)]
+        frame = render('research-' + case, library=library, events=events, capture_at=0.9 + 0.85 * len(steps))
+        assert 'research-status' not in frame, frame.get('research-status')
+        return frame
+
+    # All stages deliberately reuse this copy. render_case would start a fresh
+    # workspace and would omit the annotations and presets being tested here.
+    library = 'research-session'
+    db = path / (library + '.sqlite3')
+    baseline_query, baseline = prepare_research_fixture(path, db)
+    (demo_id, settings, saved), (reference_id, _, _) = baseline
+    demo, reference = tap(f'record-{demo_id}'), tap(f'record-{reference_id}')
+    notes, presets = panel('Annotations'), panel('Workspace presets')
+    editor = (tap('research-add'), tap('research-input'))
+    note = 'G16 baseline at 4.1 s'
+    added = show('annotation-save', demo, tap('view-tracking'), tap('tracking-prn-g16'), tap('next-epoch'),
+                 *notes, *editor, text(note), tap('research-save'))
+    run = json.loads(saved)
+    times = snapshot_times(run, settings)
+    note_index = times.index(4_100)
+    sample = run['epochs'][note_index]['start_sample']
+    note_query = 'SELECT id, run_id, epoch, sample, prn, text FROM run_annotations'
+    saved_note, = research_rows(db, note_query)
+    note_id = saved_note[0]
+    assert saved_note[1:] == (demo_id, note_index, sample, 16, note)
+    note_key = f'annotation-jump-{note_id}'
+    assert added[note_key]['label'] == note
+    visible_in(added, note_key, 'research-scroll')
+
+    reopened = show('annotation-reopen', tap('next-epoch'), *notes)
+    assert reopened['cursor-time']['text'] == 'T + 4.200 s'
+    assert reopened[note_key]['label'] == note
+    visible_in(reopened, note_key, 'research-scroll')
+    jumped = show('annotation-jump', *notes, tap(note_key))
+    assert jumped['inspector-run-id']['text'] == f'#{demo_id}'
+    assert jumped['cursor-time']['text'] == 'T + 4.100 s' and jumped['inspector-prn']['text'] == 'G16'
+    assert 'research-panel' not in jumped
+    other = show('annotation-other-record', reference, *notes)
+    assert other['inspector-run-id']['text'] == f'#{reference_id}'
+    assert 'research-panel' in other and not any(key.startswith('annotation-jump-') for key in other)
+    returned = show('annotation-original-record', demo, *notes)
+    assert returned['inspector-run-id']['text'] == f'#{demo_id}' and returned[note_key]['label'] == note
+    visible_in(returned, note_key, 'research-scroll')
+
+    loss_index = times.index(5_200)
+    diagnose = loss_review_key(run, loss_index, 16)
+    event = 'event-' + diagnose.removeprefix('diagnose-loss-')
+    selected = show('preset-source-event', tap('jump-LOSS'), tap('events'))
+    assert selected['cursor-time']['text'] == 'T + 5.200 s'
+    visible_in(selected, 'jump-seconds', 'event-list')
+    for key in (event, diagnose):
+        visible_in(selected, key, 'event-rows')
+    preset_name = 'G16 tracking review'
+    added_preset = show('preset-save', tap(diagnose), *presets, *editor, text(preset_name), tap('research-save'),
+                        tap('research-close'))
+    assert added_preset['loss-review-message']['text'] == 'LOSS G16'
+    assert added_preset['loss-review-classification']['text'] == 'Confirmed loss of lock'
+    assert added_preset['cursor-time']['text'] == 'T + 5.200 s'
+    (preset_id, name, raw), = research_rows(db, 'SELECT id, name, layout FROM workspace_presets')
+    assert name == preset_name
+    layout = json.loads(raw)
+    assert not {'cursor', 'run_id', 'events'} & layout.keys(), layout
+    assert layout['left']['prn'] == 16 and layout['left']['single_tracking'], layout
+    assert layout['left'].get('loss') is None and layout['right'] is None, layout
+
+    reopened_preset = show('preset-reopen')
+    assert reopened_preset['loss-review-message']['text'] == 'LOSS G16'
+    assert reopened_preset['loss-review-classification']['text'] == 'Confirmed loss of lock'
+    assert reopened_preset['cursor-time']['text'] == 'T + 5.200 s'
+    apply = f'preset-apply-{preset_id}'
+    ready = show('preset-list', tap('view-overview'), tap('jump-REACQ'), *presets)
+    assert ready['cursor-time']['text'] == 'T + 6.400 s' and ready[apply]['label'] == preset_name
+    visible_in(ready, apply, 'research-scroll')
+    applied = show('preset-apply', *presets, tap(apply))
+    assert applied['cursor-time']['text'] == 'T + 6.400 s'
+    assert applied['tracking-single-prn-value']['text'] == 'G16'
+    assert not {'loss-review', 'research-panel'} & applied.keys()
+
+    other_ready = show('preset-other-record', reference, tap('last-epoch'), *presets)
+    assert other_ready['inspector-run-id']['text'] == f'#{reference_id}'
+    visible_in(other_ready, apply, 'research-scroll')
+    reused = show('preset-reuse', *presets, tap(apply))
+    assert reused['inspector-run-id']['text'] == f'#{reference_id}'
+    assert reused['cursor-time']['text'] == other_ready['cursor-time']['text']
+    assert reused['tracking-single-prn-value']['text'] == 'G16'
+    assert not {'loss-review', 'research-panel'} & reused.keys()
+    assert research_rows(db, note_query) == [saved_note]
+    assert research_rows(db, baseline_query) == baseline
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary', type=Path, default=BINARY)
-    binary = parser.parse_args().binary.resolve()
-    (ROOT / 'target').mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=ROOT / 'target', prefix='rune-check-') as scratch:
+    parser.add_argument('--output-dir', type=Path, help='Keep artifacts in a new or empty directory, even on failure')
+    parser.add_argument('--event-replay-library', type=Path,
+                        help='Check LOSS evidence and replay for the recording ending at 109.662 s in this read-only library')
+    args = parser.parse_args()
+    recording = load_event_recording(args.event_replay_library) if args.event_replay_library is not None else None
+    binary = args.binary.resolve()
+    if args.output_dir is None:
+        target = ROOT / 'target'
+        target.mkdir(exist_ok=True)
+        artifacts = tempfile.TemporaryDirectory(dir=target, prefix='rune-check-')
+    else:
+        try:
+            output = args.output_dir.resolve()
+            output.mkdir(parents=True, exist_ok=True)
+            if any(output.iterdir()):
+                parser.error(f'--output-dir must be empty: {output}')
+        except OSError as error:
+            parser.error(f'cannot use --output-dir: {error}')
+        print(f'Keeping native check artifacts in {output}', flush=True)
+        artifacts = nullcontext(output)
+
+    with artifacts as scratch:
         path = Path(scratch)
         count = 0
 
         def render(name, *taps, size='1568x900', library=None, settings=False, launch_at=None,
                    escape=False, scale=1, first_tap=0.25, hover=None, dwell=0.45, leave=False,
-                   keyboard_focus=False, focus_help=None, events=()):
+                   keyboard_focus=False, focus_help=None, events=(), capture_at=None):
             nonlocal count
             script = path / (name + '.json')
             steps = [dict(t=first_tap + i * 0.55, type='tap', key=k) for i, k in enumerate(taps)]
@@ -122,8 +1190,11 @@ def main():
                 at = entered + dwell
                 if leave:
                     steps.append(dict(t=at - 0.05, type='move', key='workbench-logo'))
+            if capture_at is not None:
+                at = capture_at
             steps.extend(events)
-            script.write_text(json.dumps(steps))
+            with script.open('x', encoding='utf-8') as file:
+                json.dump(steps, file)
             tree = path / (name + '.tree.json')
             snapshot = path / (name + '.png')
             env = dict(os.environ, GNSSCOPE_RUNE_LIBRARY=str(path / ((library or name) + '.sqlite3')),
@@ -146,21 +1217,24 @@ def main():
                 assert element.get('key') not in ('open-recording', 'open-compact'), name
                 if 'workbench-header/' in element.get('path', ''):
                     assert not element.get('text', '').startswith('Open IQ'), name
+            keys = {e['key']: e for e in data['elements'] if e.get('key')}
             if settings:
-                keys = {e['key']: e for e in data['elements'] if e.get('key')}
                 assert 'settings-window' in keys and 'workbench' not in keys
                 w, h = keys['settings-window']['rect'][2:]
                 for key in ('settings-title', 'settings-reset', 'settings-done', 'language-en', 'language-zh',
-                            'scheme-system', 'scheme-light', 'scheme-dark', 'accent-teal', 'accent-rose'):
+                            'scheme-system', 'scheme-light', 'scheme-dark', 'accent-teal', 'accent-rose',
+                            'palette-graphite', 'palette-classic-blue'):
                     inside(keys[key], w, h, name)
                 if MACOS:
                     assert keys['settings-title']['rect'][0] >= TRAFFIC_LIGHTS_RIGHT
             else:
+                root = keys['workbench']['rect']
+                viewport = [0, 0, *data['viewport']]
+                assert all(abs(a - b) <= SEAM_TOLERANCE for a, b in zip(root, viewport)), (name, root, viewport)
                 check_titlebar(data['elements'], name)
                 check_icon_controls(data['elements'], name)
             assert snapshot.stat().st_size > 10000, name
             count += 1
-            keys = {e['key']: e for e in data['elements'] if e.get('key')}
             if events and 'timeline-preview-time' in keys:
                 preview = keys['timeline-preview-time']
                 if preview['opacity'] > 0:
@@ -184,6 +1258,10 @@ def main():
                     inside(dict(tip, key=hover), *keys['workbench']['rect'][2:], name)
             return keys
 
+        def render_case(name, *taps, library, **options):
+            copy_replay_fixture(path / (library + '.sqlite3'), path / (name + '.sqlite3'))
+            return render(name, *taps, **options)
+
         for size in ('540x520', '800x720', '1000x760', '1079x760', '1080x760', '1081x760', '1100x800', '1280x800', '1440x900', '1568x900', '1728x1117'):
             screen = render('overview-' + size, size=size)
             assert {'sky-canvas', 'enu-canvas', 'cn0-panel', 'satellite-table', 'timeline'} <= screen.keys(), size
@@ -191,6 +1269,9 @@ def main():
             assert screen['cursor-time']['text'] == 'T + 4.000 s'
             assert screen['view-overview']['rect'][1] == screen['view-compare']['rect'][1], size
             check_timeline(screen, size, 0, 12_000)
+            check_partitions(screen, size)
+            if size == '1568x900':
+                check_sidebar_drags(render, screen)
         for size in ('540x520', '1080x760', '1568x960'):
             focus = render('focus-' + size, 'view-tracking', 'tracking-prn-g16', 'focus-layout',
                            size=size, hover='focus-layout')
@@ -216,6 +1297,8 @@ def main():
                 assert missing['tracking-selected-value']['text'] == '—'
                 assert missing['tracking-lock-summary']['text'] == '7 locked'
                 assert missing['tracking-history']['rect'] == plot
+        check_acquisition(render, path)
+        check_single_satellite(render)
         original = render('uneven-layout', 'nav-runs')
         restored = render('restore-layout', 'nav-runs', 'focus-layout', 'focus-layout')
         assert 'runs-dock' not in restored
@@ -319,6 +1402,8 @@ def main():
         assert 'unpin-baseline' in screen
         assert 'unpin-baseline' not in render('cleared', 'view-compare', 'pin-baseline', 'unpin-baseline')
         lost = render('lost', 'jump-LOSS', *(['next-epoch'] * 5))
+        assert lost['jump-LOSS']['label'] == 'Confirmed loss of lock · G16 · 5.200 s'
+        assert lost['jump-REACQ']['label'] == 'Lock restored · G16 · 6.400 s'
         assert lost['cursor-time']['text'] == 'T + 5.700 s'
         assert lost['cn0-read-g16']['text'] == 'LOST' and 'sky-g16' not in lost
         assert 'sat-g16' not in lost and lost['locked-satellite-count']['text'] == '7 tracked'
@@ -350,7 +1435,8 @@ def main():
         gear = render('gear', 'commands', 'open-settings')
         assert 'command-query' not in gear and 'timeline' in gear
         draft = render('draft', 'new-analysis')
-        assert {'save-settings', 'open-iq', 'choose-data'} <= draft.keys()
+        assert {'save-settings', 'open-iq', 'choose-data', 'configuration-dock',
+                'configuration-panel', 'config-section-input'} <= draft.keys()
         compact = render('compact-draft', 'nav-runs', 'new-analysis', size='800x720')
         assert 'open-iq' in compact
         assert render('play', 'play')['cursor-time']['text'] != 'T + 4.000 s'
@@ -376,16 +1462,43 @@ def main():
                 assert any(sat['channel'] == 'Tracking' and sat['doppler'] is not None for sat in sats)
                 assert not any(sat['channel'] == 'Healthy' for sat in sats)
                 assert replay['locked-satellite-count']['text'] == '0 tracked'
+                assert 'jump-TRK-START' in replay and 'jump-TRK' not in replay
                 assert 'cn0-lock-empty' in replay and 'cn0-chart-g01' not in replay
-                unconfirmed = render('unconfirmed', 'view-tracking', library=name)
+                unconfirmed = render_case('unconfirmed', 'view-tracking', library=name)
                 assert 'tracking-empty' in unconfirmed and 'tracking-prn-g01' not in unconfirmed
-                raw = render('unconfirmed-raw', 'view-tracking', 'tracking-raw-toggle', library=name)
+                raw = render_case('unconfirmed-raw', 'view-tracking', 'tracking-raw-toggle', library=name)
                 assert 'track-raw-g01' in raw and 'tracking-history' not in raw
-                nav_empty = render('navigation-unconfirmed', 'view-navigation', library=name)
+                elements = json.loads((path / 'unconfirmed-raw.tree.json').read_text())['elements']
+                assert any(e.get('text') == 'Trial' and 'track-raw-g01' in e['path'].split('/')[:-1]
+                           for e in elements)
+                nav_empty = render_case('navigation-unconfirmed', 'view-navigation', library=name)
                 assert nav_empty['navigation-lock-summary']['text'] == '0 locked'
                 assert not any(key.startswith('nav-g') for key in nav_empty)
+        check_sparse_replay(render_case, path)
+
         def prefs(name, *taps, size='548x608', library='ui'):
             return render(name, *taps, library=library, settings=True, size=size)
+
+        check_inspector(render_case)
+        check_workspace(render, render_case, path)
+        check_research(render, path)
+        check_palettes(render, prefs)
+        check_event_analysis(render_case, prefs, path, recording)
+
+        for language, settings_label in [('en', 'Settings…'), ('zh', '设置…')]:
+            backgrounds = set()
+            for scheme in ('light', 'dark'):
+                case = f'partitions-{language}-{scheme}'
+                settings = prefs(case + '-settings', 'language-' + language, 'scheme-' + scheme, library=case)
+                backgrounds.add(settings['settings-window']['fill'])
+                for size in ('540x520', '1568x900'):
+                    name = case + '-' + size
+                    screen = render(name, size=size, library=case)
+                    assert screen['open-settings']['label'] == settings_label, name
+                    assert screen['workbench']['fill'] == settings['settings-window']['fill'], name
+                    check_partitions(screen, name)
+                    check_timeline(screen, name, 0, 12_000)
+            assert len(backgrounds) == 2, language
 
         sweep = render('launch-sweep', size='540x520', launch_at=0.40)
         held = render('launch-held', launch_at=1.18)
@@ -440,11 +1553,11 @@ def main():
         zh = render('zh-main', library='ui')
         assert zh['workbench']['fill'] == changed['settings-window']['fill'] != default['settings-window']['fill']
         assert zh['nav-runs']['fill'] != tools['nav-runs']['fill']
-        tip = render('zh-export-tip', hover='export', library='ui')['export']['help']
+        tip = render_case('zh-export-tip', hover='export', library='ui')['export']['help']
         assert '导出' in tip and 'CSV' in tip and modifier + 'E' in ''.join(tip.split())
-        assert '设置' in render('zh-tip-compact', hover='open-settings', size='540x520', library='ui')['open-settings']['help']
+        assert '设置' in render_case('zh-tip-compact', hover='open-settings', size='540x520', library='ui')['open-settings']['help']
         assert zh['theme']['help'].endswith('浅色') and zh['cn0-read-g16']['text'] == '36.2'
-        nav_min = render('zh-navigation-min', 'view-navigation', library='ui', size='540x520',
+        nav_min = render_case('zh-navigation-min', 'view-navigation', library='ui', size='540x520',
                          hover='navigation-message-info')
         assert nav_min['navigation-lock-summary']['text'] == '锁定 8 颗'
         assert '18 秒' in nav_min['navigation-message-info']['help']
@@ -457,7 +1570,7 @@ def main():
         _, last_y, _, last_h = nav_min['nav-g31']['rect']
         overflow = last_y + last_h - visible_bottom
         if overflow > TOLERANCE:
-            nav_min = render('zh-navigation-min-last-row', 'view-navigation', library='ui', size='540x520',
+            nav_min = render_case('zh-navigation-min-last-row', 'view-navigation', library='ui', size='540x520',
                              events=[dict(t=0.52, type='scroll', x=x + w / 2,
                                           y=(visible_top + visible_bottom) / 2, dy=-(overflow + 2))])
             _, y, _, h = nav_min['navigation-table-scroll']['rect']
@@ -466,7 +1579,7 @@ def main():
         assert y <= last_y and last_y + last_h <= y + h + TOLERANCE
         assert page_y <= last_y and last_y + last_h <= page_y + page_h + TOLERANCE
         assert last_y + last_h < nav_min['timeline-controls']['rect'][1]
-        zh_measure = render('zh-measure-min', *tracking, 'tracking-history-expand',
+        zh_measure = render_case('zh-measure-min', *tracking, 'tracking-history-expand',
                             'tracking-history-mark-a', size='540x520', library='ui', events=[
                                 dict(t=2.75, type='key', name='Enter'),
                                 dict(t=3.00, type='tap', key='tracking-history-mark-b'),
@@ -487,13 +1600,13 @@ def main():
         tabs = dict(overview='总览', iq='信号', acquisition='捕获', tracking='跟踪', navigation='导航',
                     observations='观测量', position='定位', compare='对比')
         for key, title in tabs.items():
-            page = render('zh-' + key, 'view-' + key, library='ui')
+            page = render_case('zh-' + key, 'view-' + key, library='ui')
             assert page['view-' + key]['label'] == title and page['cursor-time']['text'] == 'T + 4.000 s'
-        assert render('zh-lost', 'jump-LOSS', library='ui')['cn0-read-g16']['text'] == '失锁'
-        assert render('zh-new', 'new-analysis', library='ui')['open-iq']['label'] == '选择 IQ…'
-        assert render('zh-compact', size='540x520', library='ui')['open-settings']['label'] == '设置…'
-        render('zh-tab-help', keyboard_focus=True, library='ui', size='540x520')
-        marked = render('zh-compact-marker', 'reference-time', 'next-epoch', 'zoom-in', size='540x520', library='ui')
+        assert render_case('zh-lost', 'jump-LOSS', library='ui')['cn0-read-g16']['text'] == '失锁'
+        assert render_case('zh-new', 'new-analysis', library='ui')['open-iq']['label'] == '选择 IQ…'
+        assert render_case('zh-compact', size='540x520', library='ui')['open-settings']['label'] == '设置…'
+        render_case('zh-tab-help', keyboard_focus=True, library='ui', size='540x520')
+        marked = render_case('zh-compact-marker', 'reference-time', 'next-epoch', 'zoom-in', size='540x520', library='ui')
         assert marked['timeline-controls']['rect'][3] <= 30
         assert marked['reference-time']['help'] == '清除 A'
         assert marked['cursor-time']['text'] == 'T + 4.100 s'

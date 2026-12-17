@@ -1,0 +1,447 @@
+use super::{
+    CONTROL_RADIUS, ITEM_GAP, Icon, MONO, RELATED_GAP, SECTION, TITLE, Theme, UI_BODY, UI_DETAIL,
+    button, command_key, divider, icon_button, label, readout_row, sidebar_panel,
+};
+use crate::config::{Draft, Field, Settings};
+use crate::receiver::Source;
+use crate::{Selection, State};
+use gnss_core::io::IqFormat;
+use rune::{Align, Color, Cursor, El, col, row, text_input};
+
+mod inspector;
+
+pub(super) fn view(state: &State, t: Theme) -> El {
+    let editing = matches!(state.selection, Selection::Draft);
+    let run = state.display_run();
+    let inspecting = run.is_some() && !state.diagnostics.inspector.configuration;
+    let mode = match state.selection {
+        Selection::Draft => "DRAFT",
+        Selection::Queued(_) => "QUEUED",
+        Selection::History(_) => "HISTORY",
+        Selection::Latest if state.preview => "PREVIEW",
+        Selection::Latest if state.busy() => "ACTIVE",
+        Selection::Latest => "LATEST",
+    };
+    let mut heading = row()
+        .center_y()
+        .gap(ITEM_GAP)
+        .flex_wrap()
+        .child(
+            label(
+                if inspecting {
+                    state.ui.language.choose("Run", "运行")
+                } else {
+                    "Configuration"
+                },
+                TITLE,
+                t.ink,
+            )
+            .grow(1.),
+        )
+        .child(label(mode, SECTION, if editing { t.amber } else { t.muted }).key("config-mode"));
+    if !editing {
+        heading = heading.child(
+            icon_button(t, "copy-config", "Copy to draft", Icon::Copy, false, false)
+                .on_press(State::copy_to_draft),
+        );
+        if matches!(state.selection, Selection::History(_))
+            || (matches!(state.selection, Selection::Latest) && !state.busy())
+        {
+            heading = heading.child(
+                icon_button(
+                    t,
+                    "rerun",
+                    if state.busy() {
+                        "Queue again"
+                    } else {
+                        "Run again"
+                    },
+                    Icon::Reset,
+                    false,
+                    false,
+                )
+                .on_press(State::rerun),
+            );
+        }
+    }
+    let mut header = col().gap(RELATED_GAP).child(heading);
+    if editing {
+        header = header.child(draft_header(state, t));
+    } else if !inspecting && let Some(source) = state.displayed_source() {
+        header = header.child(
+            col()
+                .gap(ITEM_GAP)
+                .child(
+                    super::literal(super::source_title(source), UI_BODY, t.ink)
+                        .key("snapshot-source")
+                        .truncate(),
+                )
+                .child(label(
+                    format!("Read only · {}", source.format()),
+                    UI_DETAIL,
+                    t.muted,
+                )),
+        );
+    }
+    let mut config = sidebar_panel().key("configuration-panel");
+    if let Some(run) = run {
+        config = config.child(inspector::tabs(state, run, t));
+    }
+    // Keep example launches on preview and configuration screens. A replay
+    // inspector reserves this space for measurements of the selected run.
+    if !inspecting || (matches!(state.selection, Selection::Latest) && state.preview) {
+        header = header.child(examples(t));
+    }
+    config = config.child(header);
+    if let Some(run) = run
+        && inspecting
+    {
+        return config.child(inspector::view(state, run, t));
+    }
+    let settings = if editing {
+        state.draft.options
+    } else {
+        state.shown_settings()
+    };
+    let groups = Field::GROUPS
+        .into_iter()
+        .chain([("RINEX FALLBACK", &[][..]), ("PROCESSING", &[][..])]);
+    for (index, (name, fields)) in groups.enumerate() {
+        let closed = state.panels.sections_closed[index];
+        let key = [
+            "input",
+            "acquisition",
+            "tracking",
+            "pvt",
+            "rinex",
+            "processing",
+        ][index];
+        let section = col().gap(RELATED_GAP).child(divider(t)).child(
+            row()
+                .key(format!("config-section-{key}"))
+                .role("button")
+                .label(format!("Toggle {name}"))
+                .focusable(true)
+                .focus_ring(1.0, 1.0, t.cyan)
+                .cursor(Cursor::Pointer)
+                .radius(CONTROL_RADIUS)
+                .hover(t.ink.alpha(0.08))
+                .py(ITEM_GAP)
+                .center_y()
+                .justify_between()
+                .child(label(name, SECTION, t.muted))
+                .expanded(!closed)
+                .child(super::icons::disclosure(closed, t))
+                .on_press(move |s: &mut State| s.panels.sections_closed[index] = !closed),
+        );
+        if closed {
+            config = config.child(section);
+            continue;
+        }
+        let mut content = col().gap(ITEM_GAP);
+        if index == 0 && editing {
+            let mut formats = row()
+                .center_y()
+                .gap(ITEM_GAP)
+                .child(label("IQ format", UI_BODY, t.muted).grow(1.0));
+            for (format, key, name) in [
+                (IqFormat::Int8, "format-int8", "Int8"),
+                (IqFormat::Int16, "format-int16", "Int16 LE"),
+            ] {
+                let selected = format == state.draft.format;
+                formats = formats.child(
+                    button(t, key, name, selected, false)
+                        .role("radio")
+                        .checked(selected)
+                        .on_press(move |s: &mut State| {
+                            if matches!(s.selection, Selection::Draft) {
+                                s.draft.set_format(format);
+                                s.draft_error = None;
+                            }
+                        }),
+                );
+            }
+            content = content.child(formats);
+        }
+        for &field in fields {
+            let (key, title, unit) = field.info();
+            let item = if editing {
+                input(state, field, t)
+            } else {
+                let value = if matches!(field, Field::Prn) && settings.prn == 0 {
+                    "All".into()
+                } else {
+                    settings.value(field)
+                };
+                readout_row(title, format!("{value} {unit}").trim(), t)
+                    .key(format!("snapshot-{key}"))
+            };
+            content = content.child(item);
+        }
+        if index == 3
+            && let Some([lat, lon, alt]) = settings.initial_position_lla_deg_m
+        {
+            content = content.child(
+                label(
+                    format!("Seed {lat:.5}°, {lon:.5}° · {alt:.0} m"),
+                    MONO,
+                    t.muted,
+                )
+                .wrap(),
+            );
+        }
+        for &(key, title, access) in switches(index) {
+            let mut current = settings;
+            let enabled = *access(&mut current);
+            let value = if enabled { "On" } else { "Off" };
+            let control = if editing {
+                row()
+                    .key(format!("config-{key}"))
+                    .role("checkbox")
+                    .label(crate::i18n::tr(title))
+                    .checked(enabled)
+                    .focusable(true)
+                    .focus_ring(1.0, 1.0, t.cyan)
+                    .cursor(Cursor::Pointer)
+                    .radius(CONTROL_RADIUS)
+                    .hover(t.ink.alpha(0.08))
+                    .center_y()
+                    .justify_between()
+                    .gap(RELATED_GAP)
+                    .py(1.0)
+                    .child(label(title, UI_BODY, t.muted).grow(1.).min_w(0.).wrap())
+                    .child(
+                        label(value, UI_DETAIL, if enabled { t.cyan } else { t.muted })
+                            .px(7.0)
+                            .py(2.0)
+                            .radius(CONTROL_RADIUS)
+                            .fill(if enabled {
+                                t.cyan.alpha(0.12)
+                            } else {
+                                Color::TRANSPARENT
+                            }),
+                    )
+                    .on_press(move |s: &mut State| {
+                        if matches!(s.selection, Selection::Draft) {
+                            let flag = access(&mut s.draft.options);
+                            *flag = !*flag;
+                            s.draft_error = None;
+                        }
+                    })
+            } else {
+                readout_row(title, value, t).key(format!("snapshot-{key}"))
+            };
+            content = content.child(control);
+        }
+        if index == 4 {
+            content = content.child(
+                label(
+                    if settings.use_rinex_nav_environment {
+                        "ENV · GNSSCOPE_RINEX_NAV"
+                    } else if settings.auto_discover_colocated_nav {
+                        "Search beside IQ file"
+                    } else {
+                        "Broadcast NAV only"
+                    },
+                    UI_DETAIL,
+                    t.muted,
+                )
+                .wrap(),
+            );
+        }
+        config = config.child(section.child(content));
+    }
+    config
+}
+
+type Switch = (&'static str, &'static str, fn(&mut Settings) -> &mut bool);
+fn switches(section: usize) -> &'static [Switch] {
+    match section {
+        2 => &[("carrier-aiding", "Carrier aiding", |s| {
+            &mut s.carrier_aiding
+        })],
+        3 => &[
+            ("hatch", "Hatch smoothing", |s| {
+                &mut s.enable_carrier_smoothing
+            }),
+            ("kalman", "Kalman filter", |s| &mut s.enable_kalman),
+            ("integer-ms", "Integer ms resolution", |s| {
+                &mut s.enable_integer_ms_ambiguity_resolution
+            }),
+            ("raim", "RAIM exclusion", |s| &mut s.enable_raim),
+            ("average-doppler", "Average Doppler", |s| {
+                &mut s.average_doppler_over_pvt_epoch
+            }),
+        ],
+        4 => &[
+            ("rinex-adjacent", "Adjacent RINEX", |s| {
+                &mut s.auto_discover_colocated_nav
+            }),
+            ("rinex-env", "Environment path", |s| {
+                &mut s.use_rinex_nav_environment
+            }),
+        ],
+        5 => &[
+            ("parallel-acquisition", "Parallel acquisition", |s| {
+                &mut s.parallel_acquisition
+            }),
+            ("parallel-tracking", "Parallel tracking", |s| {
+                &mut s.parallel_tracking
+            }),
+        ],
+        _ => &[],
+    }
+}
+
+fn draft_header(state: &State, t: Theme) -> El {
+    let validation = state.draft.settings();
+    let source = state
+        .draft_path
+        .as_deref()
+        .map(|p| {
+            p.file_name()
+                .unwrap_or(p.as_os_str())
+                .to_string_lossy()
+                .into_owned()
+        })
+        .unwrap_or_else(|| crate::i18n::tr("No IQ file selected"));
+    let mut header = col()
+        .gap(ITEM_GAP)
+        .child(
+            row()
+                .center_y()
+                .gap(ITEM_GAP)
+                .child(
+                    super::literal(source, UI_BODY, t.ink)
+                        .key("draft-source")
+                        .grow(1.)
+                        .min_w(0.)
+                        .truncate(),
+                )
+                .child(
+                    icon_button(t, "open-iq", "Choose IQ…", Icon::Folder, false, false)
+                        .help_keys([command_key('O')])
+                        .on_press_tx(State::open_file),
+                )
+                .child(
+                    icon_button(
+                        t,
+                        "preset-recording",
+                        "Reset recording",
+                        Icon::Reset,
+                        false,
+                        false,
+                    )
+                    .on_press(|s: &mut State| {
+                        s.draft = Draft::default();
+                        if let Some(path) = &s.draft_path {
+                            s.draft.select_file(path);
+                        }
+                        s.draft_error = None;
+                    }),
+                ),
+        )
+        .child(
+            row()
+                .center_y()
+                .gap(RELATED_GAP)
+                .flex_wrap()
+                .child(
+                    label(state.draft.recording_label(), UI_DETAIL, t.muted)
+                        .grow(1.)
+                        .min_w(0.)
+                        .wrap(),
+                )
+                .child(
+                    button(
+                        t,
+                        "start-analysis",
+                        if state.busy() {
+                            "Add to queue"
+                        } else {
+                            "Start analysis"
+                        },
+                        true,
+                        state.draft_path.is_none() || validation.is_err(),
+                    )
+                    .on_press(State::start_file),
+                ),
+        );
+    if let Some(error) = validation.err().or_else(|| state.draft_error.clone()) {
+        header = header.child(
+            label(error, UI_BODY, t.danger)
+                .key("draft-error")
+                .role("status")
+                .wrap(),
+        );
+    }
+    header
+}
+
+fn examples(t: Theme) -> El {
+    row()
+        .flex_wrap()
+        .center_y()
+        .gap(ITEM_GAP)
+        .child(
+            button(t, "reference-iq", "PRN 1 demo", false, false)
+                .label(crate::i18n::tr("Run example · 40 ms"))
+                .on_press(|s: &mut State| example(s, Source::Reference)),
+        )
+        .child(
+            button(t, "synthetic-iq", "Zero IQ", false, false)
+                .label(crate::i18n::tr("Run zero IQ · 40 ms"))
+                .on_press(|s: &mut State| example(s, Source::Zero)),
+        )
+        .child(
+            button(t, "demo-observations", "PVT demo", false, false).on_press(|s: &mut State| {
+                if matches!(s.selection, Selection::Draft) {
+                    s.start_demo()
+                } else {
+                    s.start(Source::Demo, crate::demo::settings())
+                }
+            }),
+        )
+}
+
+fn example(state: &mut State, source: Source) {
+    state.start(source, Settings::default());
+}
+
+fn input(state: &State, field: Field, t: Theme) -> El {
+    let (key, title, unit) = field.info();
+    let index = field as usize;
+    let editor = text_input(&state.draft.inputs[index], MONO)
+        .key(format!("config-{key}"))
+        .label(if unit.is_empty() {
+            crate::i18n::tr(title)
+        } else {
+            format!("{} ({unit})", crate::i18n::tr(title))
+        })
+        .single_line()
+        .align(Align::End)
+        .color(t.ink)
+        .padding(ITEM_GAP)
+        .w(78.0)
+        .radius(CONTROL_RADIUS)
+        .hover(t.ink.alpha(0.08))
+        .border(1.0, t.border)
+        .focus_ring(1.0, 1.0, t.cyan)
+        .on_edit(move |s: &mut State| &mut s.draft.inputs[index])
+        .on_input_change(move |s: &mut State, _| {
+            s.draft.mark_manual(field);
+            s.draft_error = None;
+        });
+    row()
+        .center_y()
+        .justify_between()
+        .gap(RELATED_GAP)
+        .child(label(title, UI_BODY, t.muted).grow(1.).min_w(0.).wrap())
+        .child(
+            row()
+                .center_y()
+                .gap(ITEM_GAP)
+                .child(editor)
+                .child(label(unit, MONO, t.quiet).w(31.0)),
+        )
+}

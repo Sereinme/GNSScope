@@ -1,0 +1,967 @@
+use crate::config::Settings;
+use crate::telemetry::{AcqRecord, Channel, Extras, IqStats, MAX_EVENTS, NavWatch, Telemetry};
+use gnss_core::acquisition::AcquisitionResult;
+use gnss_core::io::{IqFormat, IqReader};
+use gnss_core::receiver::{StreamingPvtEvent, StreamingPvtRunner};
+use gnss_data::gps_l1ca::{CODE_LENGTH, PRN_CODES};
+use rustfft::{FftPlanner, num_complex::Complex};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::f64::consts::TAU;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+mod acq_grids;
+use acq_grids::GridCapture;
+
+const FFT_LEN: usize = 256;
+const DEMO_DOPPLER_HZ: f64 = 2_500.0;
+const DEMO_CODE_PHASE: usize = 132;
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "IqFormat")]
+enum IqEncoding {
+    Int8,
+    Int16,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Source {
+    Reference,
+    Demo,
+    Zero,
+    File {
+        path: PathBuf,
+        #[serde(with = "IqEncoding")]
+        format: IqFormat,
+    },
+}
+
+impl Source {
+    pub fn encoding(&self) -> IqFormat {
+        match self {
+            Self::File { format, .. } => *format,
+            _ => IqFormat::Int8,
+        }
+    }
+
+    pub fn name(&self) -> String {
+        match self {
+            Self::Reference => "Synthetic GPS L1 C/A".into(),
+            Self::Demo => "Satellite & PVT demo".into(),
+            Self::Zero => "Zero IQ".into(),
+            Self::File { path, .. } => path
+                .file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy()
+                .into_owned(),
+        }
+    }
+
+    pub fn format(&self) -> &'static str {
+        match self {
+            Self::Reference | Self::Zero => "Synthetic IQ",
+            Self::Demo => "Simulated observations",
+            Self::File {
+                format: IqFormat::Int8,
+                ..
+            } => "Int8 IQ",
+            Self::File {
+                format: IqFormat::Int16,
+                ..
+            } => "Int16 LE IQ",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Epoch {
+    pub start_sample: usize,
+    pub samples: usize,
+    pub rms_dbfs: f32,
+    pub spectrum_dbfs: Option<Vec<f32>>,
+    #[serde(default)]
+    pub telemetry: Telemetry,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct Detection {
+    pub epoch: usize,
+    pub doppler_hz: f64,
+    pub code_phase: f64,
+    pub peak_ratio: f64,
+}
+
+#[derive(Default, Debug, Serialize, Deserialize)]
+pub struct Run {
+    pub samples: usize,
+    pub scans: usize,
+    pub detection: Option<Detection>,
+    pub epochs: Vec<Epoch>,
+}
+
+impl Run {
+    pub fn epoch_ms(&self, index: usize, settings: Settings) -> usize {
+        self.epochs
+            .get(index)
+            .map_or(0, |epoch| epoch.start_sample / settings.samples_per_ms())
+    }
+
+    pub fn duration_ms(&self, settings: Settings) -> usize {
+        self.epochs.last().map_or(1, |epoch| {
+            (epoch.start_sample + epoch.samples)
+                .div_ceil(settings.samples_per_ms())
+                .max(1)
+        })
+    }
+
+    pub fn index_at_ms(&self, ms: usize, settings: Settings) -> usize {
+        let sample = ms.saturating_mul(settings.samples_per_ms());
+        self.epochs
+            .partition_point(|epoch| epoch.start_sample <= sample)
+            .saturating_sub(1)
+    }
+}
+
+const MAX_DISPLAY_EPOCHS: usize = 750;
+/// Extra epochs that may be stored solely because an event happened there.
+const MAX_EVENT_EPOCHS: usize = 500;
+/// Acquisition records kept in one run; later scans keep only detections.
+const MAX_ACQ_RECORDS: usize = 1_200;
+const ACQ_PER_EPOCH: usize = 12;
+
+#[cfg(test)]
+pub fn process(
+    source: Source,
+    settings: Settings,
+    cancelled: &AtomicBool,
+    mut progress: impl FnMut(usize),
+) -> Result<Option<Run>, String> {
+    if matches!(source, Source::Demo) {
+        return Ok((!cancelled.load(Ordering::Relaxed)).then(crate::demo::run));
+    }
+    run_receiver(source, settings, cancelled, |samples, _| progress(samples))
+}
+
+/// Like [`process`], but every processed millisecond also lends the partial [`Run`].
+///
+/// The callback fires once per input millisecond, so callers should rate-limit any UI
+/// update they derive from it. The borrow ends when the callback returns.
+pub fn process_live(
+    source: Source,
+    settings: Settings,
+    cancelled: &AtomicBool,
+    mut progress: impl FnMut(usize, &Run),
+) -> Result<Option<Run>, String> {
+    if matches!(source, Source::Demo) {
+        if cancelled.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        let run = crate::demo::run();
+        let samples = run
+            .epochs
+            .last()
+            .map_or(0, |epoch| epoch.start_sample + epoch.samples);
+        progress(samples, &run);
+        return Ok(Some(run));
+    }
+    run_receiver(source, settings, cancelled, progress)
+}
+
+/// Events and acquisition results gathered since the last stored epoch.
+#[derive(Default)]
+struct Pending {
+    events: Vec<String>,
+    acquisitions: BTreeMap<u8, AcqRecord>,
+}
+
+impl Pending {
+    fn event(&mut self, text: String) {
+        // Bounded here as well so long strides cannot grow without limit.
+        if self.events.len() < MAX_EVENTS * 4 {
+            self.events.push(text);
+        }
+    }
+
+    fn acquisition(&mut self, result: &AcquisitionResult, at_ms: u32) -> bool {
+        let next = AcqRecord {
+            prn: result.prn,
+            at_ms,
+            doppler_hz: result.doppler_hz as f32,
+            code_phase: result.code_phase_chips as f32,
+            peak_ratio: result.peak_to_mean as f32,
+            detected: result.detected,
+            scans: 1,
+        };
+        let best = self
+            .acquisitions
+            .entry(result.prn)
+            .or_insert(AcqRecord { scans: 0, ..next });
+        let replaced = best.scans == 0 || outranks(result, best);
+        let scans = best.scans.saturating_add(1);
+        if replaced {
+            *best = next;
+        }
+        best.scans = scans;
+        replaced
+    }
+
+    /// Strongest records first, detections before misses; misses stop at `budget`.
+    fn take_acquisitions(&mut self, budget: usize) -> Vec<AcqRecord> {
+        let mut records: Vec<_> = std::mem::take(&mut self.acquisitions)
+            .into_values()
+            .collect();
+        records.sort_by(|a, b| {
+            (b.detected, b.peak_ratio)
+                .partial_cmp(&(a.detected, a.peak_ratio))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        records.truncate(ACQ_PER_EPOCH);
+        let mut room = budget;
+        records.retain(|record| {
+            if record.detected {
+                true
+            } else if room > 0 {
+                room -= 1;
+                true
+            } else {
+                false
+            }
+        });
+        records
+    }
+}
+
+fn outranks(result: &AcquisitionResult, best: &AcqRecord) -> bool {
+    (result.detected, result.peak_to_mean as f32) > (best.detected, best.peak_ratio)
+}
+
+/// Event line for a channel state change, if the change is worth reporting.
+fn transition(prn: u8, before: Channel, now: Channel) -> Option<String> {
+    Some(match now {
+        Channel::Tracking => format!("TRK G{prn:02} start"),
+        Channel::Healthy if before == Channel::Suspect => format!("TRK G{prn:02} recovered"),
+        Channel::Healthy => format!("TRK G{prn:02} locked"),
+        Channel::Suspect => format!("TRK G{prn:02} weak"),
+        Channel::Lost => format!("LOSS G{prn:02}"),
+        Channel::Reacquiring => format!("REACQ G{prn:02} searching"),
+        Channel::Searching | Channel::Acquiring => return None,
+    })
+}
+
+fn run_receiver(
+    source: Source,
+    settings: Settings,
+    cancelled: &AtomicBool,
+    mut progress: impl FnMut(usize, &Run),
+) -> Result<Option<Run>, String> {
+    let mut config = settings.receiver();
+    let samples_per_ms = settings.samples_per_ms();
+    let (mut reader, full_scale) = match &source {
+        Source::File { path, format } => {
+            config.iq_path = Some(path.clone());
+            config.iq_format = *format;
+            let full_scale = match format {
+                IqFormat::Int8 => 128.0,
+                IqFormat::Int16 => 32_768.0,
+            };
+            let reader = IqReader::open(path, *format)
+                .map_err(|error| format!("Could not read IQ: {error}"))?;
+            (Some(reader), full_scale)
+        }
+        _ => (None, 128.0),
+    };
+    let mut runner = StreamingPvtRunner::new(config);
+    let max_ms = reader.as_ref().map_or(settings.duration_ms, |reader| {
+        (reader.total_samples().div_ceil(samples_per_ms as u64) as usize).min(settings.duration_ms)
+    });
+    let stride = max_ms.div_ceil(MAX_DISPLAY_EPOCHS).max(1);
+    let mut run = Run::default();
+    let mut samples = vec![Complex::default(); samples_per_ms];
+    let measure = signal_measurements(full_scale);
+    let mut noise = 0x3a87_961b_u32;
+    let mut latest_pvt = None;
+    let mut last_pvt_ms = 0;
+    let mut previous = [Channel::Searching; 33];
+    let mut pending = Pending::default();
+    let mut nav = NavWatch::default();
+    let mut fix_state: Option<(String, usize)> = None;
+    let mut event_epochs = 0;
+    let mut acquisition_records = 0;
+    let mut grid_capture = GridCapture::default();
+
+    for ms in 0..max_ms {
+        if cancelled.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        let count = if let Some(reader) = &mut reader {
+            reader
+                .read(&mut samples, samples_per_ms)
+                .map_err(|error| format!("Could not read IQ: {error}"))?
+        } else {
+            if matches!(source, Source::Reference) {
+                for (offset, sample) in samples.iter_mut().enumerate() {
+                    *sample = reference_sample(run.samples + offset, settings, &mut noise);
+                }
+            }
+            samples_per_ms
+        };
+        if count == 0 {
+            break;
+        }
+        let samples = &samples[..count];
+        let (events, mut captured) = grid_capture.process(
+            &mut runner,
+            samples,
+            run.samples as u64,
+            samples_per_ms,
+            &pending,
+        );
+        let mut tracking = [None; 33];
+        let mut acquired = false;
+        let mut new_pvt = false;
+        for event in &events {
+            match event {
+                StreamingPvtEvent::AcquisitionScanCompleted(scan) => {
+                    run.scans += 1;
+                    for result in &scan.results {
+                        let at_ms = acquisition_time_ms(result, samples_per_ms);
+                        if pending.acquisition(result, at_ms) {
+                            grid_capture.replace(result.prn, captured.remove(&result.prn));
+                        }
+                        if result.detected {
+                            let reacquired = matches!(
+                                previous[usize::from(result.prn)],
+                                Channel::Lost | Channel::Reacquiring
+                            );
+                            pending.event(format!(
+                                "{} G{:02} {:+.0} Hz {:.1}×",
+                                if reacquired { "REACQ" } else { "ACQ" },
+                                result.prn,
+                                result.doppler_hz,
+                                result.peak_to_mean
+                            ));
+                        }
+                    }
+                    if run.detection.is_none()
+                        && let Some(result) = scan.results.iter().find(|result| result.detected)
+                    {
+                        acquired = true;
+                        run.detection = Some(Detection {
+                            epoch: run.epochs.len(),
+                            doppler_hz: result.doppler_hz,
+                            code_phase: result.code_phase_chips,
+                            peak_ratio: result.peak_to_mean,
+                        });
+                    }
+                }
+                StreamingPvtEvent::TrackingBatch(batch) => {
+                    for channel in batch {
+                        tracking[channel.prn as usize] = Some(channel);
+                    }
+                }
+                StreamingPvtEvent::BitSyncUpdated(update) => {
+                    nav.bit_sync(update.prn, update.boundary_ms);
+                    pending.event(format!(
+                        "NAV G{:02} bit sync {} ms",
+                        update.prn, update.boundary_ms
+                    ));
+                }
+                StreamingPvtEvent::NavSymbolReady(symbol) => nav.symbol(symbol.prn, symbol.symbol),
+                StreamingPvtEvent::NavSubframeDecoded(decode) => {
+                    nav.subframe(decode.prn, decode.subframe_id);
+                    pending.event(format!(
+                        "NAV G{:02} SF{} TOW {}",
+                        decode.prn,
+                        decode.subframe_id,
+                        u64::from(decode.tow_count) * 6
+                    ));
+                    if let Some(ephemeris) = &decode.ephemeris {
+                        pending.event(format!(
+                            "NAV G{:02} ephemeris IODE {}",
+                            decode.prn, ephemeris.iode
+                        ));
+                    }
+                    if decode
+                        .ionosphere
+                        .as_ref()
+                        .is_some_and(|params| params.valid)
+                    {
+                        pending.event(format!("NAV G{:02} ionosphere", decode.prn));
+                    }
+                }
+                StreamingPvtEvent::PvtOutput(output) => {
+                    latest_pvt = Some(output.as_ref().clone());
+                    last_pvt_ms = ms;
+                    new_pvt = true;
+                    let key = output
+                        .quality
+                        .converged
+                        .then(|| (format!("{:?}", output.solution_kind), output.quality.n_sats));
+                    match (&fix_state, &key) {
+                        (previous, Some((kind, used))) if previous.as_ref() != key.as_ref() => {
+                            pending.event(format!("FIX {kind} {used} sats"));
+                        }
+                        (Some(_), None) => pending.event("FIX lost".into()),
+                        _ => {}
+                    }
+                    fix_state = key;
+                }
+                _ => {}
+            }
+        }
+        for snap in runner.state_snapshot().channels {
+            let now = Channel::from(snap.state);
+            let before = std::mem::replace(&mut previous[usize::from(snap.prn)], now);
+            if now != before
+                && let Some(text) = transition(snap.prn, before, now)
+            {
+                pending.event(text);
+            }
+        }
+        let routine = ms.is_multiple_of(stride)
+            || ms + 1 == max_ms
+            || count < samples_per_ms
+            || acquired
+            || new_pvt;
+        let forced = !routine && !pending.events.is_empty() && event_epochs < MAX_EVENT_EPOCHS;
+        if routine || forced {
+            event_epochs += usize::from(forced);
+            let (rms_dbfs, spectrum_dbfs) = measure(samples);
+            let pvt = latest_pvt
+                .as_ref()
+                .filter(|_| ms - last_pvt_ms < runner.config().pvt_output_rate_ms as usize);
+            let acquisitions =
+                pending.take_acquisitions(MAX_ACQ_RECORDS.saturating_sub(acquisition_records));
+            acquisition_records += acquisitions.len();
+            let acq_grids = grid_capture.take(&acquisitions);
+            let extras = Extras {
+                now_ms: ms as u64 + 1,
+                pvt_age_ms: pvt.map(|_| (ms - last_pvt_ms).min(u32::MAX as usize) as u32),
+                iq: IqStats::measure(samples, full_scale),
+                acquisitions,
+                acq_grids,
+                events: std::mem::take(&mut pending.events),
+                nav: nav.snapshot(),
+            };
+            let telemetry = Telemetry::capture_with(&runner, &tracking, pvt, extras);
+            run.epochs.push(Epoch {
+                start_sample: run.samples,
+                samples: count,
+                rms_dbfs,
+                spectrum_dbfs,
+                telemetry,
+            });
+        }
+        run.samples += count;
+        progress(run.samples, &run);
+    }
+    if cancelled.load(Ordering::Relaxed) {
+        return Ok(None);
+    }
+    if run.samples == 0 {
+        return Err("No complete IQ samples in this file".into());
+    }
+    Ok(Some(run))
+}
+
+fn acquisition_time_ms(result: &AcquisitionResult, samples_per_ms: usize) -> u32 {
+    (result.sample_index / samples_per_ms as u64).min(u64::from(u32::MAX)) as u32
+}
+
+/// Use the same amplitude calibration and binning for recordings and generated input.
+pub(crate) fn signal_measurements(
+    full_scale: f64,
+) -> impl Fn(&[Complex<f64>]) -> (f32, Option<Vec<f32>>) {
+    let fft = FftPlanner::new().plan_fft_forward(FFT_LEN);
+    let window: Vec<f64> = (0..FFT_LEN)
+        .map(|i| 0.5 - 0.5 * (TAU * i as f64 / (FFT_LEN - 1) as f64).cos())
+        .collect();
+    let coherent_gain = window.iter().sum::<f64>().powi(2);
+    move |samples| {
+        if samples.is_empty() {
+            return (-120., None);
+        }
+        let power = samples.iter().map(Complex::norm_sqr).sum::<f64>()
+            / (samples.len() as f64 * full_scale * full_scale);
+        (
+            db(power),
+            spectrum(
+                samples,
+                fft.as_ref(),
+                &window,
+                coherent_gain * full_scale * full_scale,
+            ),
+        )
+    }
+}
+fn spectrum(
+    samples: &[Complex<f64>],
+    fft: &dyn rustfft::Fft<f64>,
+    window: &[f64],
+    scale: f64,
+) -> Option<Vec<f32>> {
+    let segments = samples.len() / FFT_LEN;
+    if segments == 0 {
+        return None;
+    }
+    let mut bins = vec![0.0; FFT_LEN];
+    let mut buffer = vec![Complex::default(); FFT_LEN];
+    for segment in samples.as_chunks::<FFT_LEN>().0 {
+        for ((slot, sample), weight) in buffer.iter_mut().zip(segment).zip(window) {
+            *slot = sample * weight;
+        }
+        fft.process(&mut buffer);
+        for (bin, value) in bins.iter_mut().zip(&buffer) {
+            *bin += value.norm_sqr();
+        }
+    }
+    bins.rotate_left(FFT_LEN / 2);
+    Some(
+        bins.into_iter()
+            .map(|power| db(power / (segments as f64 * scale)))
+            .collect(),
+    )
+}
+
+fn db(power: f64) -> f32 {
+    (10.0 * power.log10()).max(-120.0) as f32
+}
+
+fn reference_sample(index: usize, settings: Settings, noise: &mut u32) -> Complex<f64> {
+    let time = index as f64 / settings.sample_rate_hz as f64;
+    let samples_per_ms = settings.samples_per_ms();
+    let chip = (index % samples_per_ms) * CODE_LENGTH / samples_per_ms;
+    let code = &PRN_CODES[usize::from(settings.prn.max(1) - 1)];
+    let chip = f64::from(code[(chip + DEMO_CODE_PHASE) % CODE_LENGTH]);
+    let envelope = 30.0 + 15.0 * (TAU * 42.0 * time).sin() + 5.0 * (TAU * 111.0 * time).cos();
+    let signal = Complex::from_polar(
+        chip * envelope,
+        TAU * (DEMO_DOPPLER_HZ + settings.intermediate_frequency_hz) * time,
+    );
+    let interference = Complex::from_polar(6.0, TAU * 640_000.0 * time);
+    let mut noise_sample = || {
+        *noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        f64::from(*noise >> 16) / 65_535.0 * 32.0 - 16.0
+    };
+    signal + interference + Complex::new(noise_sample(), noise_sample())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reference_yields_a_real_capture_and_measured_spectrum() {
+        let result = process(
+            Source::Reference,
+            Settings::default(),
+            &AtomicBool::new(false),
+            |_| {},
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(result.samples, 160_000);
+        assert_eq!(result.epochs.len(), Settings::default().duration_ms);
+        assert!(result.epochs[0].telemetry.satellites[0].doppler.is_none());
+        let tracked = &result.epochs.last().unwrap().telemetry.satellites[0];
+        assert!(tracked.doppler.is_some());
+        assert!(tracked.cn0.is_some());
+        assert!(tracked.pseudorange.is_none());
+        let detection = result.detection.expect("PRN 1 acquired");
+        assert!(
+            (detection.doppler_hz - DEMO_DOPPLER_HZ).abs() <= 500.0,
+            "{detection:?}"
+        );
+        assert!(
+            (detection.code_phase - DEMO_CODE_PHASE as f64).abs() < 2.0,
+            "{detection:?}"
+        );
+        assert!(
+            result.epochs[8]
+                .spectrum_dbfs
+                .as_ref()
+                .unwrap()
+                .iter()
+                .any(|&bin| bin > -45.0)
+        );
+    }
+
+    #[test]
+    fn both_file_encodings_reach_the_receiver_and_stop_at_eof() {
+        let settings = Settings {
+            auto_discover_colocated_nav: false,
+            ..Settings::default()
+        };
+        let count = 34 * settings.samples_per_ms();
+        let mut noise = 0x3a87_961b_u32;
+        let iq: Vec<_> = (0..count)
+            .map(|i| reference_sample(i, settings, &mut noise))
+            .collect();
+        for format in [IqFormat::Int8, IqFormat::Int16] {
+            let mut bytes = Vec::new();
+            for v in iq.iter().flat_map(|z| [z.re, z.im]) {
+                match format {
+                    IqFormat::Int8 => bytes.push(v.round() as i8 as u8),
+                    IqFormat::Int16 => {
+                        bytes.extend_from_slice(&((v * 256.).round() as i16).to_le_bytes())
+                    }
+                }
+            }
+            let path = std::env::temp_dir().join(format!(
+                "gnsscope-test-{}-{:?}-{}.iq",
+                std::process::id(),
+                format,
+                chrono::Utc::now().timestamp_micros()
+            ));
+            let mut file = std::fs::File::create_new(&path).unwrap();
+            std::io::Write::write_all(&mut file, &bytes).unwrap();
+            drop(file);
+            let source = Source::File {
+                path: path.clone(),
+                format,
+            };
+            let mut last = 0;
+            let result = process_live(source, settings, &AtomicBool::new(false), |n, _| last = n);
+            std::fs::remove_file(path).unwrap();
+            let run = result.unwrap().unwrap();
+            assert_eq!((last, run.samples), (count, count));
+            assert_eq!(run.duration_ms(settings), 34);
+            let hit = run
+                .detection
+                .expect("G01 acquired from an interleaved IQ file");
+            assert!((hit.doppler_hz - DEMO_DOPPLER_HZ).abs() <= 500.);
+            let last = &run.epochs.last().unwrap().telemetry;
+            assert!(!last.simulated && last.position.is_none());
+            assert!(
+                last.satellites
+                    .iter()
+                    .any(|sv| sv.prn == 1 && sv.doppler.is_some())
+            );
+        }
+    }
+
+    #[test]
+    fn zero_iq_is_processed_without_a_detection() {
+        let result = process(
+            Source::Zero,
+            Settings::default(),
+            &AtomicBool::new(false),
+            |_| {},
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(result.samples, 160_000);
+        assert!(result.scans > 0);
+        assert!(result.detection.is_none());
+        assert!(result.epochs.iter().all(|epoch| epoch.rms_dbfs == -120.0));
+    }
+
+    #[test]
+    fn spectrum_locates_a_calibrated_complex_tone() {
+        let fft = FftPlanner::new().plan_fft_forward(FFT_LEN);
+        let window = vec![1.0; FFT_LEN];
+        let tone: Vec<_> = (0..FFT_LEN)
+            .map(|index| Complex::from_polar(0.5, TAU * 16.0 * index as f64 / FFT_LEN as f64))
+            .collect();
+        let bins = spectrum(&tone, fft.as_ref(), &window, (FFT_LEN * FFT_LEN) as f64).unwrap();
+        let (bin, value) = bins
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(b.1))
+            .unwrap();
+        assert_eq!(bin, FFT_LEN / 2 + 16);
+        assert!((value - (-6.0206)).abs() < 0.001);
+        assert!(spectrum(&tone[..FFT_LEN - 1], fft.as_ref(), &window, 1.0).is_none());
+    }
+
+    #[test]
+    fn cancel_stops_before_processing() {
+        assert!(
+            process(
+                Source::Zero,
+                Settings::default(),
+                &AtomicBool::new(true),
+                |_| panic!("unexpected progress")
+            )
+            .unwrap()
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn live_processing_lends_a_growing_run_and_matches_process() {
+        let mut lengths = Vec::new();
+        let mut last_samples = 0;
+        let live = process_live(
+            Source::Reference,
+            Settings::default(),
+            &AtomicBool::new(false),
+            |samples, run| {
+                assert_eq!(samples, run.samples);
+                last_samples = samples;
+                lengths.push(run.epochs.len());
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(lengths.len(), Settings::default().duration_ms);
+        assert!(lengths.windows(2).all(|pair| pair[0] <= pair[1]));
+        assert_eq!(last_samples, live.samples);
+        let plain = process(
+            Source::Reference,
+            Settings::default(),
+            &AtomicBool::new(false),
+            |_| {},
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            serde_json::to_string(&live).unwrap(),
+            serde_json::to_string(&plain).unwrap()
+        );
+    }
+
+    #[test]
+    fn live_processing_honours_cancellation_and_demo() {
+        let stop = AtomicBool::new(true);
+        let cancelled = process_live(Source::Zero, Settings::default(), &stop, |_, _| {
+            panic!("unexpected progress")
+        });
+        assert!(cancelled.unwrap().is_none());
+        let mut calls = 0;
+        let demo = process_live(
+            Source::Demo,
+            crate::demo::settings(),
+            &AtomicBool::new(false),
+            |samples, run| {
+                calls += 1;
+                assert!(samples > 0 && !run.epochs.is_empty());
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(calls, 1);
+        assert!(demo.epochs[0].telemetry.simulated);
+    }
+
+    #[test]
+    fn acquisition_and_front_end_diagnostics_are_measured() {
+        let run = process(
+            Source::Reference,
+            Settings::default(),
+            &AtomicBool::new(false),
+            |_| {},
+        )
+        .unwrap()
+        .unwrap();
+        let hit = run.detection.expect("PRN 1 acquired");
+        let at_hit = &run.epochs[hit.epoch].telemetry;
+        assert!(
+            at_hit
+                .events
+                .iter()
+                .any(|event| event.starts_with("ACQ G01 ")),
+            "{:?}",
+            at_hit.events
+        );
+        let record = at_hit
+            .acquisitions
+            .iter()
+            .find(|record| record.prn == 1)
+            .expect("record for the detected PRN");
+        assert!(record.detected && record.peak_ratio as f64 >= 3.0);
+        let grid = at_hit
+            .acq_grids
+            .iter()
+            .find(|grid| grid.matches(record))
+            .unwrap();
+        assert!(!grid.simulated);
+        assert_eq!(grid.code_chips.len(), Settings::default().samples_per_ms());
+        assert_eq!(
+            grid.power.len(),
+            grid.code_chips.len() * grid.doppler_hz.len()
+        );
+        let iq = at_hit.iq.as_ref().expect("IQ statistics");
+        assert_eq!(iq.samples as usize, Settings::default().samples_per_ms());
+        assert!(iq.rms_i > 0.0 && iq.rms_q > 0.0 && iq.clipped == 0.0);
+        let last = &run.epochs.last().unwrap().telemetry;
+        assert!(last.tracks.iter().any(|track| track.prn == 1));
+        assert!(last.nav_global.is_some());
+        assert!(last.position.is_none() && last.candidates.is_empty());
+    }
+
+    #[test]
+    fn silence_records_no_events_and_a_flat_front_end() {
+        let run = process(
+            Source::Zero,
+            Settings::default(),
+            &AtomicBool::new(false),
+            |_| {},
+        )
+        .unwrap()
+        .unwrap();
+        assert!(
+            run.epochs
+                .iter()
+                .all(|epoch| epoch.telemetry.events.is_empty())
+        );
+        let iq = run.epochs[3].telemetry.iq.as_ref().unwrap();
+        assert_eq!(
+            (iq.rms_i, iq.rms_q, iq.peak, iq.correlation),
+            (0.0, 0.0, 0.0, 0.0)
+        );
+        assert!(iq.gain_imbalance_db().is_none());
+        assert!(
+            run.epochs
+                .iter()
+                .all(|epoch| epoch.telemetry.tracks.is_empty())
+        );
+        let snapshot = serde_json::to_string(&run).unwrap();
+        let replay: Run = serde_json::from_str(&snapshot).unwrap();
+        let grids: Vec<_> = replay
+            .epochs
+            .iter()
+            .flat_map(|epoch| {
+                epoch
+                    .telemetry
+                    .acq_grids
+                    .iter()
+                    .map(|grid| (grid, &epoch.telemetry.acquisitions))
+            })
+            .collect();
+        assert!(!grids.is_empty());
+        for (grid, records) in grids {
+            assert!(!grid.simulated);
+            assert!(grid.power.iter().all(|&power| power == 0.0));
+            assert!(
+                records
+                    .iter()
+                    .any(|record| !record.detected && grid.matches(record))
+            );
+        }
+        assert_eq!(serde_json::to_string(&replay).unwrap(), snapshot);
+    }
+
+    #[test]
+    fn parallel_file_capture_keeps_g28_and_g31_at_labsat_sample_rate() {
+        let settings = Settings {
+            sample_rate_hz: 10_230_000,
+            duration_ms: 5,
+            prn: 0,
+            prns_per_scan: 8,
+            acquisition_window_ms: 1,
+            doppler_step_hz: 250.0,
+            parallel_acquisition: true,
+            auto_discover_colocated_nav: false,
+            ..Settings::default()
+        };
+        let signals = [(28, -1_750.0, 221), (31, 3_250.0, 579)];
+        let mut bytes = Vec::new();
+        for index in 0..settings.duration_ms * settings.samples_per_ms() {
+            let time = index as f64 / settings.sample_rate_hz as f64;
+            let sample: Complex<f64> = signals
+                .iter()
+                .map(|&(prn, hz, phase)| {
+                    let chip = (index / 10 + phase) % CODE_LENGTH;
+                    let amplitude = 4096.0 * f64::from(PRN_CODES[prn - 1][chip]);
+                    Complex::from_polar(amplitude, TAU * hz * time)
+                })
+                .sum();
+            for component in [sample.re, sample.im] {
+                bytes.extend((component.round() as i16).to_le_bytes());
+            }
+        }
+        let path = std::env::temp_dir().join(format!(
+            "gnsscope-acq-grid-{}-{}.iq",
+            std::process::id(),
+            chrono::Utc::now().timestamp_micros()
+        ));
+        let mut file = std::fs::File::create_new(&path).unwrap();
+        std::io::Write::write_all(&mut file, &bytes).unwrap();
+        drop(file);
+        let result = process(
+            Source::File {
+                path: path.clone(),
+                format: IqFormat::Int16,
+            },
+            settings,
+            &AtomicBool::new(false),
+            |_| {},
+        );
+        std::fs::remove_file(path).unwrap();
+        let run = result.unwrap().unwrap();
+        for (prn, hz, phase) in signals {
+            let (record, grid) = run
+                .epochs
+                .iter()
+                .find_map(|epoch| {
+                    let record = epoch
+                        .telemetry
+                        .acquisitions
+                        .iter()
+                        .find(|record| record.prn as usize == prn && record.detected)?;
+                    let grid = epoch
+                        .telemetry
+                        .acq_grids
+                        .iter()
+                        .find(|grid| grid.matches(record))?;
+                    Some((record, grid))
+                })
+                .unwrap_or_else(|| panic!("missing measured grid for G{prn:02}"));
+            assert_eq!(record.doppler_hz, hz as f32);
+            assert!((record.code_phase - phase as f32).abs() <= 0.1);
+            assert_eq!(grid.doppler_hz.len(), 81);
+            assert!(!grid.simulated);
+        }
+    }
+
+    #[test]
+    fn channel_transitions_map_to_event_categories() {
+        use Channel::*;
+        assert_eq!(transition(3, Searching, Tracking).unwrap(), "TRK G03 start");
+        assert_eq!(transition(3, Tracking, Healthy).unwrap(), "TRK G03 locked");
+        assert_eq!(
+            transition(3, Suspect, Healthy).unwrap(),
+            "TRK G03 recovered"
+        );
+        assert_eq!(transition(16, Healthy, Lost).unwrap(), "LOSS G16");
+        assert_eq!(
+            transition(16, Lost, Reacquiring).unwrap(),
+            "REACQ G16 searching"
+        );
+        assert!(transition(5, Searching, Acquiring).is_none());
+    }
+
+    #[test]
+    fn acquisition_records_keep_the_best_scan_and_bound_misses() {
+        let result = |prn, ratio, detected| AcquisitionResult {
+            prn,
+            sample_index: 0,
+            doppler_hz: 500.0 * f64::from(prn),
+            code_phase_chips: 10.0,
+            peak_to_mean: ratio,
+            detected,
+        };
+        let mut pending = Pending::default();
+        pending.acquisition(&result(4, 2.0, false), 10);
+        pending.acquisition(&result(4, 2.8, false), 20);
+        pending.acquisition(&result(4, 2.1, false), 30);
+        for prn in 5..12 {
+            pending.acquisition(&result(prn, 1.0 + f64::from(prn) / 10.0, false), 5);
+        }
+        pending.acquisition(&result(20, 3.4, true), 40);
+        let kept = pending.take_acquisitions(2);
+        assert_eq!(kept[0].prn, 20);
+        assert_eq!(kept.iter().filter(|record| !record.detected).count(), 2);
+        let four = pending.acquisitions.get(&4);
+        assert!(four.is_none(), "taking drains the pending set");
+        let mut again = Pending::default();
+        again.acquisition(&result(4, 2.0, false), 10);
+        again.acquisition(&result(4, 2.8, false), 20);
+        again.acquisition(&result(4, 2.1, false), 30);
+        let record = again.take_acquisitions(10)[0];
+        assert_eq!((record.at_ms, record.scans), (20, 3));
+        assert_eq!(record.peak_ratio, 2.8);
+    }
+}

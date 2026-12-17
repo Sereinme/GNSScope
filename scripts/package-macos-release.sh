@@ -36,7 +36,7 @@ else
     bundle_path="$("${script_dir}/package-macos.sh")"
 fi
 
-version="$(awk -F '"' '/^version = / { print $2; exit }' spikes/rune/Cargo.toml)"
+version="$(awk -F '"' '/^version = / { print $2; exit }' crates/gnsscope/Cargo.toml)"
 architecture="$(uname -m)"
 dist_dir="${repository_root}/target/release/dist"
 staging_dir="${repository_root}/target/release/package/dmg"

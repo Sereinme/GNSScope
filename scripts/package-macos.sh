@@ -31,7 +31,7 @@ if [[ "$skip" == false ]]; then
     fi
     cargo build "${cargo_options[@]}" "$@" >&2
 fi
-version="$(awk -F '"' '/^version = / {print $2; exit}' spikes/rune/Cargo.toml)"
+version="$(awk -F '"' '/^version = / {print $2; exit}' crates/gnsscope/Cargo.toml)"
 [[ -n "$version" && -x "$build/gnsscope" ]] || { echo 'Missing version or executable for gnsscope' >&2; exit 1; }
 
 # Assemble from an empty directory so an older application cannot leak into a DMG.
@@ -43,14 +43,20 @@ mkdir -p "$contents/MacOS" "$contents/Resources"
 install -m 755 "$build/gnsscope" "$contents/MacOS/GNSScope"
 plist="$contents/Info.plist"
 install -m 644 packaging/macos/Info.plist.in "$plist"
-plutil -replace CFBundleShortVersionString -string "$version" "$plist"
-plutil -replace CFBundleVersion -string "$version" "$plist"
+# Bundle versions use Apple's numeric format. Keep the full Cargo version in the DMG name.
+short_version="${version%%[-+]*}"
+build_version="$short_version"
+if [[ "$version" == *-dev ]]; then
+    build_version="${short_version}d1"
+fi
+plutil -replace CFBundleShortVersionString -string "$short_version" "$plist"
+plutil -replace CFBundleVersion -string "$build_version" "$plist"
 if [[ "$local_app" == true ]]; then
     plutil -replace CFBundleDisplayName -string 'GNSScope Workbench' "$plist"
     plutil -replace CFBundleName -string 'GNSScope Workbench' "$plist"
 fi
 mkdir -p "$scratch/Workbench.iconset"
-xcrun swift -module-cache-path "$root/target/SwiftModules" spikes/rune/macos/WorkbenchIcon.swift "$scratch/Workbench.iconset" >&2
+xcrun swift -module-cache-path "$root/target/SwiftModules" crates/gnsscope/macos/WorkbenchIcon.swift "$scratch/Workbench.iconset" >&2
 iconutil -c icns -o "$contents/Resources/Workbench.icns" "$scratch/Workbench.iconset" >&2
 install -m 644 licenses/rune-*.txt "$contents/Resources/"
 plutil -lint "$plist" >&2

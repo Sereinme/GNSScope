@@ -4,7 +4,7 @@
 //! acquisition buffering deterministic. They are intentionally independent from
 //! GUI workers and async runtimes.
 
-use crate::acquisition::{AcquisitionResult, PcpsAcquisition, PcpsConfig};
+use crate::acquisition::{AcquisitionPower, AcquisitionResult, PcpsAcquisition, PcpsConfig};
 use crate::io::{IqFormat, IqReader};
 use crate::nav::{
     load_optional_rinex_nav_capabilities, parse_iono, Ephemeris, EphemerisCatalog,
@@ -362,6 +362,11 @@ pub enum AcquisitionScanKind {
     Reacquisition,
 }
 
+/// Called with the original scan power before it is discarded. Observers can run
+/// concurrently for different Doppler search groups.
+pub type AcquisitionPowerObserver<'a> =
+    dyn Fn(AcquisitionScanKind, &AcquisitionResult, AcquisitionPower<'_>) + Sync + 'a;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AcquisitionDopplerSearch {
     pub center_hz: f64,
@@ -567,17 +572,24 @@ fn acquire_prns_sequential(
     window: &[Complex<f64>],
     sample_index: u64,
     noncoherent_integrations: usize,
+    observe: Option<&AcquisitionPowerObserver<'_>>,
 ) -> Vec<AcquisitionResult> {
     let mut results = plan
         .prns
         .iter()
         .map(|&prn| {
             let mut acquisition = PcpsAcquisition::new(pcps_config_for_prn(config, plan, prn));
-            acquisition.acquire_noncoherent_at_sample(
+            let mut observe = observe.map(|observe| {
+                move |result: &AcquisitionResult, power: AcquisitionPower<'_>| {
+                    observe(plan.kind, result, power);
+                }
+            });
+            acquisition.acquire_observing_power(
                 (prn - 1) as usize,
                 window,
                 sample_index,
                 noncoherent_integrations,
+                observe.as_mut().map(|observer| observer as &mut _),
             )
         })
         .collect::<Vec<_>>();
@@ -593,6 +605,7 @@ fn acquire_prns_parallel(
     window: &[Complex<f64>],
     sample_index: u64,
     noncoherent_integrations: usize,
+    observe: Option<&AcquisitionPowerObserver<'_>>,
 ) -> Vec<AcquisitionResult> {
     let groups = acquisition_groups(config, plan);
     let grouped_results = parallel_pool.install(|| {
@@ -604,11 +617,17 @@ fn acquire_prns_parallel(
                     .iter()
                     .map(|prn| (prn - 1) as usize)
                     .collect::<Vec<_>>();
-                acquisition.acquire_many_noncoherent_at_sample(
+                let mut observe = observe.map(|observe| {
+                    move |result: &AcquisitionResult, power: AcquisitionPower<'_>| {
+                        observe(plan.kind, result, power);
+                    }
+                });
+                acquisition.acquire_many_observing_power(
                     &prn_indexes,
                     window,
                     sample_index,
                     noncoherent_integrations,
+                    observe.as_mut().map(|observer| observer as &mut _),
                 )
             })
             .collect::<Vec<_>>()
@@ -1406,11 +1425,22 @@ impl StreamingPvtRunner {
         samples: &[Complex<f64>],
         now_ms: u64,
     ) -> Vec<StreamingPvtEvent> {
+        self.ingest_samples_observing_power(samples, now_ms, None)
+    }
+
+    fn ingest_samples_observing_power(
+        &mut self,
+        samples: &[Complex<f64>],
+        now_ms: u64,
+        observe: Option<&AcquisitionPowerObserver<'_>>,
+    ) -> Vec<StreamingPvtEvent> {
         self.acquisition_ring.push_samples(samples);
         let mut events = Vec::new();
         if let Some(scan) = self.plan_acquisition_scan(now_ms) {
             events.push(StreamingPvtEvent::AcquisitionScanPlanned(scan.clone()));
-            if let Some(result) = self.execute_acquisition_scan(&scan, now_ms) {
+            if let Some(result) =
+                self.execute_acquisition_scan_observing_power(&scan, now_ms, observe)
+            {
                 events.push(StreamingPvtEvent::AcquisitionScanCompleted(result));
             }
         }
@@ -1449,6 +1479,15 @@ impl StreamingPvtRunner {
         scan: &StreamingAcquisitionScan,
         now_ms: u64,
     ) -> Option<StreamingAcquisitionScanResult> {
+        self.execute_acquisition_scan_observing_power(scan, now_ms, None)
+    }
+
+    fn execute_acquisition_scan_observing_power(
+        &mut self,
+        scan: &StreamingAcquisitionScan,
+        now_ms: u64,
+        observe: Option<&AcquisitionPowerObserver<'_>>,
+    ) -> Option<StreamingAcquisitionScanResult> {
         let sample_index = self
             .acquisition_ring
             .copy_latest_window(scan.sample_count, &mut self.acquisition_window_scratch)?;
@@ -1464,6 +1503,7 @@ impl StreamingPvtRunner {
                 window,
                 sample_index,
                 scan.plan.noncoherent_integrations,
+                observe,
             )
         } else {
             acquire_prns_sequential(
@@ -1472,6 +1512,7 @@ impl StreamingPvtRunner {
                 window,
                 sample_index,
                 scan.plan.noncoherent_integrations,
+                observe,
             )
         };
 
@@ -1725,6 +1766,15 @@ impl StreamingPvtRunner {
         samples: &[Complex<f64>],
         start_sample_index: u64,
     ) -> Vec<StreamingPvtEvent> {
+        self.process_stream_samples_observing_power(samples, start_sample_index, None)
+    }
+
+    pub fn process_stream_samples_observing_power(
+        &mut self,
+        samples: &[Complex<f64>],
+        start_sample_index: u64,
+        observe: Option<&AcquisitionPowerObserver<'_>>,
+    ) -> Vec<StreamingPvtEvent> {
         let samples_per_ms = self.config.samples_per_ms().max(1);
         let mut events = Vec::new();
 
@@ -1733,7 +1783,7 @@ impl StreamingPvtRunner {
             let chunk_end_sample = chunk_start_sample + chunk.len() as u64;
             let now_ms = samples_to_ceil_ms(chunk_end_sample, samples_per_ms);
 
-            events.extend(self.ingest_samples(chunk, now_ms));
+            events.extend(self.ingest_samples_observing_power(chunk, now_ms, observe));
             if chunk.len() == samples_per_ms {
                 let nav_available = self.nav_availability();
                 let ephemeris_available = self.ephemeris_availability();
@@ -2843,12 +2893,49 @@ mod tests {
             doppler_searches,
         };
 
-        let sequential = acquire_prns_sequential(config, &plan, &window, 0, 1);
+        let collect_power = |grids: &std::sync::Mutex<BTreeMap<_, _>>,
+                             result: &AcquisitionResult,
+                             grid: AcquisitionPower<'_>| {
+            let grid = &grid;
+            let power = (0..grid.doppler_hz.len())
+                .flat_map(|row| (0..grid.cols).map(move |col| grid.power(row, col)))
+                .collect::<Vec<_>>();
+            grids.lock().unwrap().insert(
+                result.prn,
+                (
+                    grid.doppler_hz.to_vec(),
+                    grid.peak_row,
+                    grid.peak_col,
+                    power,
+                ),
+            );
+        };
+        let serial_grids = std::sync::Mutex::new(BTreeMap::new());
+        let parallel_grids = std::sync::Mutex::new(BTreeMap::new());
+        let sequential = acquire_prns_sequential(
+            config,
+            &plan,
+            &window,
+            0,
+            1,
+            Some(&|_, result, grid| collect_power(&serial_grids, result, grid)),
+        );
         let parallel_pool = ThreadPoolBuilder::new()
             .num_threads(3)
             .build()
             .expect("test worker pool");
-        let parallel = acquire_prns_parallel(&parallel_pool, config, &plan, &window, 0, 1);
+        let parallel = acquire_prns_parallel(
+            &parallel_pool,
+            config,
+            &plan,
+            &window,
+            0,
+            1,
+            Some(&|_, result, grid| collect_power(&parallel_grids, result, grid)),
+        );
+        let serial_grids = serial_grids.into_inner().unwrap();
+        assert_eq!(serial_grids.len(), prns.len());
+        assert_eq!(serial_grids, parallel_grids.into_inner().unwrap());
 
         assert_eq!(
             sequential

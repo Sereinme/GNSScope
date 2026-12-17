@@ -1,0 +1,499 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod actions;
+mod archive;
+mod config;
+mod demo;
+mod i18n;
+mod jobs;
+mod layout;
+mod loss;
+mod preferences;
+mod receiver;
+mod research;
+mod telemetry;
+mod typography;
+mod workbench;
+mod workspace;
+use std::collections::VecDeque;
+use std::time::Instant;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+enum Page {
+    #[default]
+    Overview,
+    Signal,
+    Acquisition,
+    Tracking,
+    Navigation,
+    Observations,
+    Position,
+    Compare,
+}
+impl Page {
+    const ALL: [(Self, &'static str, &'static str); 8] = [
+        (Self::Overview, "view-overview", "Overview"),
+        (Self::Signal, "view-iq", "Signal"),
+        (Self::Acquisition, "view-acquisition", "Acquisition"),
+        (Self::Tracking, "view-tracking", "Tracking"),
+        (Self::Navigation, "view-navigation", "Navigation"),
+        (Self::Observations, "view-observations", "Observations"),
+        (Self::Position, "view-position", "Position"),
+        (Self::Compare, "view-compare", "Compare"),
+    ];
+}
+
+use archive::{Archive, Outcome, Record};
+use config::{Draft, Settings};
+use receiver::{Run, Source};
+use rune::{App, AppHandle, AppSpec, FileDialogOptions, TextEdit, Tx};
+use std::path::PathBuf;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
+#[derive(Default)]
+enum Status {
+    #[default]
+    Ready,
+    Running,
+    Complete,
+    Cancelled,
+    Error(String),
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Dock {
+    #[default]
+    Analysis,
+    Runs,
+    Configuration,
+}
+
+#[derive(Default)]
+enum Selection {
+    #[default]
+    Draft,
+    Latest,
+    History(Box<Replay>),
+    Queued(usize),
+}
+
+struct Replay {
+    entry: Record,
+    data: Option<Run>,
+    cursor: usize,
+}
+
+struct State {
+    launch: Option<workbench::Launch>,
+    handle: Option<AppHandle<Self>>,
+    status: Status,
+    source: Option<Source>,
+    draft: Draft,
+    draft_path: Option<PathBuf>,
+    draft_error: Option<String>,
+    active_settings: Settings,
+    cancellation: Option<Arc<AtomicBool>>,
+    processed: usize,
+    run: Option<Run>,
+    selected: usize,
+    focus_prn: Option<u8>,
+    page: Page,
+    reference: Option<workbench::comparison::Reference>,
+    overview: workbench::observations::OverviewState,
+    diagnostics: workbench::diagnostics::DiagnosticsState,
+    panels: config::PanelState,
+    queue: VecDeque<(Source, Settings)>,
+    total_samples: usize,
+    pause_flag: Arc<AtomicBool>,
+    paused: bool,
+    started: Option<Instant>,
+    preview: bool,
+    follow: bool,
+    transport: actions::Transport,
+    shortcuts: bool,
+    command: TextEdit,
+    ui: preferences::Preferences,
+    preferences_window: Option<AppHandle<preferences::SettingsWindow>>,
+    notice: Option<String>,
+    dragging: bool,
+    runs_width: f32,
+    config_width: f32,
+    width: f32,
+    workbench_size: Option<[f32; 2]>,
+    tracking_viewport_height: f32,
+    workspace: workspace::Workspace,
+    research: research::Research,
+    context_menu: Option<workbench::ContextMenu>,
+    latest_record: Option<i64>,
+    dock: Dock,
+    runs_open: bool,
+    configuration_open: bool,
+    focus_layout: Option<layout::FocusLayout>,
+    personal_layout: Option<layout::SidebarLayout>,
+    drawn_sidebar_widths: [Option<f32>; 2],
+    selection: Selection,
+    archive: Option<Archive>,
+    records: Vec<Record>,
+    archive_error: Option<String>,
+    archive_query: TextEdit,
+    archive_filter: Option<Outcome>,
+    archive_limit: usize,
+}
+
+const ARCHIVE_PAGE_SIZE: usize = 10;
+
+impl Default for State {
+    fn default() -> Self {
+        let layout = layout::SidebarLayout::default();
+        Self {
+            launch: None,
+            handle: None,
+            status: Status::Ready,
+            source: None,
+            draft: Draft::default(),
+            draft_path: None,
+            draft_error: None,
+            active_settings: Settings::default(),
+            cancellation: None,
+            processed: 0,
+            run: None,
+            selected: 0,
+            focus_prn: None,
+            page: Page::default(),
+            reference: None,
+            overview: Default::default(),
+            diagnostics: Default::default(),
+            panels: Default::default(),
+            queue: VecDeque::new(),
+            total_samples: 0,
+            paused: false,
+            preview: false,
+            pause_flag: Arc::new(AtomicBool::new(false)),
+            started: None,
+            transport: Default::default(),
+            follow: true,
+            shortcuts: false,
+            command: TextEdit::default(),
+            notice: None,
+            dragging: false,
+            ui: Default::default(),
+            preferences_window: None,
+            runs_width: layout.runs_width,
+            config_width: layout.config_width,
+            width: 1568.0,
+            workbench_size: None,
+            tracking_viewport_height: 0.0,
+            workspace: Default::default(),
+            research: Default::default(),
+            context_menu: None,
+            latest_record: None,
+            dock: Dock::Analysis,
+            runs_open: layout.runs_open,
+            configuration_open: layout.configuration_open,
+            focus_layout: None,
+            personal_layout: None,
+            drawn_sidebar_widths: [None; 2],
+            selection: Selection::Draft,
+            archive: None,
+            records: Vec::new(),
+            archive_error: None,
+            archive_query: TextEdit::default(),
+            archive_filter: None,
+            archive_limit: ARCHIVE_PAGE_SIZE,
+        }
+    }
+}
+
+impl State {
+    fn compact(&self) -> bool {
+        self.width < layout::COMPACT_WIDTH
+    }
+
+    fn toggle_sidebar(&mut self, sidebar: Dock) {
+        if self.compact() || self.focus_layout.is_some() {
+            self.shortcuts = false;
+            self.dock = if self.dock == sidebar {
+                Dock::Analysis
+            } else {
+                sidebar
+            };
+        } else {
+            match sidebar {
+                Dock::Runs => self.runs_open = !self.runs_open,
+                Dock::Configuration => self.configuration_open = !self.configuration_open,
+                Dock::Analysis => {}
+            }
+            self.save_layout();
+        }
+    }
+
+    fn show_configuration(&mut self) {
+        if self.compact() || self.focus_layout.is_some() {
+            self.dock = Dock::Configuration;
+        } else {
+            self.configuration_open = true;
+        }
+    }
+
+    fn busy(&self) -> bool {
+        matches!(self.status, Status::Running)
+    }
+
+    fn refresh_archive(&mut self) {
+        let result = match &self.archive {
+            Some(archive) => Ok(archive.clone()),
+            None => Archive::open(),
+        };
+        match result {
+            Ok(archive) => {
+                self.archive = Some(archive.clone());
+                match archive.records() {
+                    Ok(records) => {
+                        self.records = records;
+                        self.archive_error = None;
+                    }
+                    Err(error) => {
+                        self.archive_error = Some(format!("Could not read archive: {error}"))
+                    }
+                }
+            }
+            Err(error) => self.archive_error = Some(format!("Could not open archive: {error}")),
+        }
+    }
+
+    fn history(&self) -> Option<&Replay> {
+        match &self.selection {
+            Selection::History(replay) => Some(replay),
+            _ => None,
+        }
+    }
+
+    fn open_replay(&mut self, id: i64) {
+        if self.history().is_some_and(|replay| replay.entry.id == id) {
+            self.dock = Dock::Analysis;
+            return;
+        }
+        let Some(entry) = self.records.iter().find(|entry| entry.id == id).cloned() else {
+            return;
+        };
+        let data = if entry.outcome == Outcome::Complete {
+            let Some(archive) = &self.archive else {
+                return;
+            };
+            match archive.load(id) {
+                Ok(Some(data)) => Some(data),
+                Ok(None) => {
+                    self.archive_error = Some("Saved signal data is unavailable".into());
+                    return;
+                }
+                Err(error) => {
+                    self.archive_error = Some(format!("Could not replay run: {error}"));
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        let cursor = data.as_ref().map_or(0, |run| {
+            if matches!(entry.source, Source::Demo) {
+                run.index_at_ms(4_000, entry.settings)
+            } else {
+                run.detection.map_or(0, |hit| hit.epoch)
+            }
+        });
+        self.reset_cursor();
+        self.selection = Selection::History(Box::new(Replay {
+            entry,
+            data,
+            cursor,
+        }));
+        self.refresh_annotations();
+        self.dock = Dock::Analysis;
+    }
+
+    fn displayed_source(&self) -> Option<&Source> {
+        match &self.selection {
+            Selection::Draft => None,
+            Selection::Latest => self.source.as_ref(),
+            Selection::Queued(i) => self.queue.get(*i).map(|item| &item.0),
+            Selection::History(replay) => Some(&replay.entry.source),
+        }
+    }
+
+    fn display_run(&self) -> Option<&Run> {
+        match &self.selection {
+            Selection::Draft | Selection::Queued(_) => None,
+            Selection::Latest => self.run.as_ref(),
+            Selection::History(replay) => replay.data.as_ref(),
+        }
+    }
+
+    fn cursor(&self) -> usize {
+        self.history().map_or(self.selected, |replay| replay.cursor)
+    }
+
+    fn shown_settings(&self) -> Settings {
+        match &self.selection {
+            Selection::Draft => self.draft.settings().unwrap_or_default(),
+            Selection::Latest => self.active_settings,
+            Selection::Queued(i) => self.queue.get(*i).map(|item| item.1).unwrap_or_default(),
+            Selection::History(replay) => replay.entry.settings,
+        }
+    }
+
+    fn open_draft(&mut self) {
+        self.reset_cursor();
+        self.selection = Selection::Draft;
+        self.show_configuration();
+        self.draft_error = None;
+    }
+
+    fn copy_to_draft(&mut self) {
+        let source = self.displayed_source();
+        let format = source.map_or(self.draft.format, Source::encoding);
+        self.draft_path = match source {
+            Some(Source::File { path, .. }) => Some(path.clone()),
+            _ => None,
+        };
+        self.draft = Draft::new(self.shown_settings(), format);
+        self.open_draft();
+    }
+
+    fn start_demo(&mut self) {
+        if matches!(self.selection, Selection::Draft) {
+            self.start(Source::Demo, demo::settings());
+        }
+    }
+
+    fn start_file(&mut self) {
+        if let Some(path) = self.draft_path.clone() {
+            self.start_draft(Source::File {
+                path,
+                format: self.draft.format,
+            });
+        }
+    }
+
+    fn start_draft(&mut self, source: Source) {
+        if !matches!(self.selection, Selection::Draft) {
+            return;
+        }
+        match self.draft.settings() {
+            Ok(settings) => self.start(source, settings),
+            Err(error) => self.draft_error = Some(error),
+        }
+    }
+
+    fn rerun(&mut self) {
+        if let Some(replay) = self.history() {
+            self.start(replay.entry.source.clone(), replay.entry.settings);
+        } else if matches!(self.selection, Selection::Latest)
+            && let Some(source) = self.source.clone()
+        {
+            self.start(source, self.active_settings);
+        }
+    }
+
+    fn open_file(&mut self, tx: &mut Tx) {
+        if !matches!(self.selection, Selection::Draft) {
+            return;
+        }
+        let options = FileDialogOptions {
+            title: i18n::translated(self.ui.language, "Choose interleaved IQ recording"),
+            ..Default::default()
+        };
+        tx.open_file(options, |state: &mut Self, result, _| {
+            if !matches!(state.selection, Selection::Draft) {
+                return;
+            }
+            match result {
+                Ok(Some(path)) => {
+                    state.draft.select_file(&path);
+                    state.draft_path = Some(path);
+                    state.draft_error = None;
+                }
+                Ok(None) => {}
+                Err(error) => state.draft_error = Some(error.to_string()),
+            }
+        });
+    }
+
+    fn cancel(&mut self) {
+        self.paused = false;
+        self.pause_flag.store(false, Ordering::Release);
+        if let Some(cancel) = &self.cancellation {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn select(&mut self, requested: usize) {
+        self.navigate(|s| s.seek(requested));
+    }
+
+    fn seek(&mut self, requested: usize) {
+        self.transport.playing = false;
+        if matches!(self.selection, Selection::Latest) {
+            self.follow = false;
+        }
+        self.set_index(requested);
+    }
+
+    fn set_index(&mut self, requested: usize) {
+        if let Some(run) = self.display_run() {
+            let cursor = requested.min(run.epochs.len().saturating_sub(1));
+            match &mut self.selection {
+                Selection::History(replay) => replay.cursor = cursor,
+                Selection::Latest => self.selected = cursor,
+                Selection::Draft | Selection::Queued(_) => {}
+            }
+        }
+    }
+}
+
+fn main() -> Result<(), String> {
+    workbench_app(Archive::open().ok()).try_run()
+}
+
+fn workbench_app(archive: Option<Archive>) -> App<State> {
+    let ui = preferences::Preferences::load(archive.as_ref());
+    i18n::install_native(ui.language);
+    let mut spec = AppSpec::new(
+        ui.language
+            .choose("GNSScope · Signal Workbench", "GNSScope · 信号工作台"),
+        (1568.0, 900.0),
+        State::default,
+        workbench::view,
+    );
+    spec.min_size = Some((540.0, 520.0));
+    spec.families = typography::FAMILIES;
+    spec.on_key = Some(actions::on_key);
+    spec.poll = Some(actions::poll);
+    let app = App::new(spec)
+        .color_scheme(ui.scheme.native())
+        .on_close(|s, _| s.finish_session())
+        .on_quit(|s, _| s.finish_session());
+    #[cfg(target_os = "macos")]
+    let app = app
+        .titlebar(rune::Titlebar::new(workbench::TITLEBAR_HEIGHT))
+        .menu_item(preferences::menu_item(ui.language));
+    let mut app = app;
+    let settings = preferences::attach(&mut app, ui, archive.clone());
+    let handle = app.handle();
+    app.init(move || {
+        let mut state = State {
+            handle: Some(handle),
+            archive,
+            ui,
+            preferences_window: Some(settings),
+            ..Default::default()
+        };
+        state.refresh_archive();
+        state.restore_session();
+        state.load_personal_layout();
+        state.launch = workbench::Launch::start(ui.startup_animation);
+        state
+    })
+}

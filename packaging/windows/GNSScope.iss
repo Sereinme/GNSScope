@@ -16,6 +16,8 @@
 AppId={{7E55EA6F-7385-4B8F-9A0A-72635B0674EC}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
+VersionInfoProductTextVersion={#MyAppVersion}
+VersionInfoTextVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
 DefaultDirName={localappdata}\Programs\{#MyAppName}
 DefaultGroupName={#MyAppName}

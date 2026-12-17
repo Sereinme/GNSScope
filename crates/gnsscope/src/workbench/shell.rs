@@ -1,0 +1,2163 @@
+use super::*;
+use crate::layout::{COMPACT_WIDTH, CONFIG_WIDTH, RUNS_WIDTH};
+use crate::workspace::Side;
+use rune::{Spring, Tx, text_input};
+
+mod quick;
+
+const SIDEBAR_MOTION: Spring = Spring::new(0.30, 0.);
+const SIDEBAR_GRIP_WIDTH: f32 = 6.;
+const TAB_HEIGHT: f32 = 36.;
+const SPLIT_MIN_WIDTH: f32 = 1000.;
+const PANE_HEADER_HEIGHT: f32 = 28.;
+
+pub(super) fn view(s: &State, t: Theme, cx: &Cx<State>, launching: bool) -> El {
+    // A layout read settles with Rune's first layout, before the state observer runs.
+    let size = cx.layout_size("workbench");
+    let window_width = size.map_or(s.width, |size| size[0]);
+    // The layout read sees the incoming size before the observer records it.
+    let resizing = size
+        .zip(s.workbench_size)
+        .is_some_and(|([w, h], [old_w, old_h])| (w - old_w).abs() > 0.5 || (h - old_h).abs() > 0.5);
+    let compact = window_width < COMPACT_WIDTH;
+    let (left, right) = s.docked_sidebar_widths(window_width);
+    let timeline_width = window_width - left;
+    let width = timeline_width - right;
+    let t = Theme {
+        content_width: width,
+        ..t
+    };
+    let sidebar = Theme {
+        border: t.separator,
+        ..t
+    };
+    let guide = s.preview
+        && s.records.is_empty()
+        && matches!(s.selection, Selection::Latest)
+        && !s.split()
+        && s.display_run().is_some_and(|run| !run.epochs.is_empty());
+    let runs = || {
+        let archive = archive_view::view(s, sidebar);
+        let contents = if !compact && guide {
+            col().child(archive).child(example_guide(s, sidebar, true))
+        } else {
+            archive
+        };
+        scroll_pane("runs-dock", contents).fill(t.sidebar)
+    };
+    let config =
+        || scroll_pane("configuration-dock", config_view::view(s, sidebar)).fill(t.sidebar);
+    let analysis = || {
+        let mut center = col()
+            .key("analysis-dock")
+            .grow(1.)
+            .min_w(0.)
+            .min_h(0.)
+            .fill(t.panel);
+        if s.shortcuts {
+            return center.child(scroll_pane("commands-scroll", commands(s, t)));
+        }
+        if let Some(active) = s.research.panel {
+            if s.display_run().is_some() {
+                center = center.child(tabs(s, t, width));
+            }
+            return center.child(research_view::view(s, t, active));
+        }
+        if s.display_run().is_none_or(|run| run.epochs.is_empty()) {
+            return center.child(scroll_pane("empty-analysis", empty(s, t)));
+        }
+        center = center.child(tabs(s, t, width));
+        if !s.split() {
+            if compact
+                && guide
+                && !s.transport.event_log
+                && s.analysis(Side::Left).page == Page::Overview
+            {
+                center = center.child(example_guide(s, t, false));
+            }
+            return center.child(analysis_content(s, Side::Left, t, cx));
+        }
+        let paired = width >= SPLIT_MIN_WIDTH;
+        let pane_theme = Theme {
+            content_width: if paired { (width - 1.) / 2. } else { width },
+            ..t
+        };
+        if paired {
+            center.child(
+                row()
+                    .min_h(0.)
+                    .grow(1.)
+                    .child(analysis_pane(s, Side::Left, pane_theme, cx, true))
+                    .child(el().w(1.).fill(t.separator))
+                    .child(analysis_pane(s, Side::Right, pane_theme, cx, true)),
+            )
+        } else {
+            center
+                .child(pane_bar(s, s.active_side(), t, true))
+                .child(analysis_pane(s, s.active_side(), pane_theme, cx, false))
+        }
+    };
+    let mut body = match (compact, s.dock) {
+        (true, Dock::Runs) => runs(),
+        (true, Dock::Configuration) => config(),
+        _ => {
+            let mut upper = row()
+                .key("analysis-row")
+                .min_h(0.)
+                .grow(1.)
+                .child(analysis().clip_soft(0.));
+            let mut panes = row().key("workbench-panes").min_h(0.).grow(1.);
+            if !compact {
+                panes = panes.child(sidebar_slot(s, t, true, left, runs));
+                upper = upper.child(sidebar_slot(s, t, false, right, config));
+            }
+            let mut main = col()
+                .key("workbench-main")
+                .min_w(0.)
+                .min_h(0.)
+                .grow(1.)
+                .motion(SIDEBAR_MOTION)
+                .child(upper);
+            if !s.shortcuts && s.display_run().is_some() {
+                main = main.child(timeline::view(s, t, timeline_width));
+            }
+            panes.child(main)
+        }
+    };
+    if s.dragging {
+        body = body.border(2., t.cyan);
+    }
+    let mut root = col()
+        .key("workbench")
+        .w_full()
+        .h_full()
+        .fill(t.base)
+        .on_layout::<State>(|s, [_, _, width, height]| {
+            s.width = width;
+            s.workbench_size = Some([width, height]);
+        })
+        .on_drop_files(|s: &mut State, paths, _| {
+            s.launch = None;
+            s.dragging = false;
+            if let Some(path) = paths.first() {
+                s.open_draft();
+                s.draft.select_file(path);
+                s.draft_path = Some(path.clone());
+            }
+            if paths.len() > 1 {
+                s.notice = Some(
+                    "First file selected. Review its settings before adding another recording."
+                        .into(),
+                );
+            }
+        })
+        .accepts_files(|p| p.is_file())
+        .on_drop_hover(|s: &mut State, over, _| {
+            s.launch = None;
+            s.dragging = over;
+        })
+        .child(header(s, t, cx.chrome_insets(), launching, compact));
+    if resizing {
+        root = root.instant_changes();
+    }
+    for (message, error) in [
+        (s.archive_error.as_deref(), true),
+        (s.notice.as_deref(), false),
+    ] {
+        let Some(message) = message else { continue };
+        let ink = if error { t.danger } else { t.cyan };
+        let primary = error || s.archive_error.is_none();
+        root = root.child(
+            row()
+                .center_y()
+                .gap(8.)
+                .px(12.)
+                .fill(ink.alpha(0.07))
+                .child(
+                    label(message, UI_BODY, ink)
+                        .grow(1.)
+                        .min_w(0.)
+                        .wrap()
+                        .key(if primary {
+                            "notice"
+                        } else {
+                            "secondary-notice"
+                        })
+                        .role("status"),
+                )
+                .child(
+                    icon_button(
+                        t,
+                        if primary {
+                            "dismiss"
+                        } else {
+                            "dismiss-secondary"
+                        },
+                        "Dismiss notice",
+                        Icon::Close,
+                        false,
+                        false,
+                    )
+                    .on_press(move |s: &mut State| {
+                        if error {
+                            s.archive_error = None;
+                        } else {
+                            s.notice = None;
+                        }
+                    }),
+                ),
+        );
+    }
+    root.child(body)
+        .child(footer(s, t, window_width, timeline_width))
+}
+
+fn analysis_content(s: &State, side: Side, t: Theme, cx: &Cx<State>) -> El {
+    if s.active_side() == side && s.transport.event_log {
+        return timeline::events(s, t, cx);
+    }
+    let pane = &s.analysis(side);
+    let stacked = t.content_width - 2. * PANEL_INSET < 745.;
+    let charts = match pane.page {
+        Page::Overview => observations::view(pane, t, stacked),
+        Page::Observations => observations::table(pane, t),
+        Page::Compare => col()
+            .child(comparison::view(s, t))
+            .child(divider(Theme {
+                border: t.separator,
+                ..t
+            }))
+            .child(diagnostics::view(pane, t, stacked)),
+        _ => diagnostics::view(pane, t, stacked),
+    };
+    let key = Page::ALL.iter().find(|p| p.0 == pane.page).unwrap().2;
+    diagnostics::tracking_scroll(pane, scroll_pane(key, charts).min_w(0.))
+}
+
+fn example_guide(s: &State, t: Theme, sidebar: bool) -> El {
+    let text = s.ui.language.choose(
+        "Simulated example. Drag the replay cursor to explore, or choose an IQ recording to analyze.",
+        "当前显示模拟示例。拖动回放游标查看数据，或选择 IQ 录制文件开始分析。",
+    );
+    let help = literal(text, UI_DETAIL, t.muted)
+        .key("example-guide-text")
+        .wrap()
+        .min_w(0.);
+    let action = button(t, "example-choose-data", "Choose recording…", false, false)
+        .on_press_tx(State::pick_iq);
+    let content = if sidebar {
+        col().child(help).child(action)
+    } else {
+        row().center_y().child(help.grow(1.)).child(action)
+    };
+    col()
+        .key("example-guide")
+        .child(content.padding(PANEL_INSET).gap(RELATED_GAP))
+        .child(el().w_full().h(1.).fill(t.separator))
+}
+
+fn pane_selector(s: &State, side: Side, t: Theme) -> El {
+    let pane = s.analysis(side);
+    let active = s.active_side() == side;
+    let (key, title) = match side {
+        Side::Left => ("activate-left-pane", "Activate left pane"),
+        Side::Right => ("activate-right-pane", "Activate right pane"),
+    };
+    let page = Page::ALL.iter().find(|p| p.0 == pane.page).unwrap().2;
+    let page = if active && s.transport.event_log {
+        "Events"
+    } else {
+        page
+    };
+    let title_text = pane.focus_prn.map_or_else(
+        || i18n::tr(page),
+        |prn| format!("{} · G{prn:02}", i18n::tr(page)),
+    );
+    let ink = if active { t.cyan } else { t.muted };
+    row()
+        .key(key)
+        .role("button")
+        .label(format!("{} · {title_text}", i18n::tr(title)))
+        .help(i18n::tr(title))
+        .help_delay(HELP_DELAY)
+        .checked(active)
+        .focusable(true)
+        .focus_ring(1., 0., t.cyan)
+        .cursor(Cursor::Pointer)
+        .h(PANE_HEADER_HEIGHT)
+        .min_w(0.)
+        .px(RELATED_GAP)
+        .gap(ITEM_GAP)
+        .center_y()
+        .radius(CONTROL_RADIUS)
+        .hover(t.ink.alpha(0.08))
+        .child(
+            match side {
+                Side::Left => Icon::LeftDock,
+                Side::Right => Icon::RightDock,
+            }
+            .draw(16., ink),
+        )
+        .child(literal(title_text, UI_BODY, ink).truncate())
+        .on_press(move |s: &mut State| s.activate_side(side))
+}
+
+fn pane_bar(s: &State, side: Side, t: Theme, switcher: bool) -> El {
+    let close_key = match side {
+        Side::Left => "close-left-pane",
+        Side::Right => "close-right-pane",
+    };
+    let bar = row()
+        .center_y()
+        .pl(ITEM_GAP)
+        .pr(PANEL_INSET)
+        .gap(ITEM_GAP)
+        .fill(t.chrome)
+        .border_sides([0., 0., 1., 0.], t.separator);
+    let bar = if switcher {
+        bar.key("analysis-pane-switcher")
+            .child(pane_selector(s, Side::Left, t).shrink())
+            .child(pane_selector(s, Side::Right, t).shrink())
+            .child(el().grow(1.))
+    } else {
+        bar.child(pane_selector(s, side, t).grow(1.))
+    };
+    bar.children(s.analysis(side).focus_prn.map(|_| {
+        icon_button(
+            t,
+            "pane-clear-prn",
+            "Clear satellite focus",
+            Icon::SingleTracking,
+            true,
+            false,
+        )
+        .on_press(move |s: &mut State| {
+            s.navigate(|s| {
+                s.activate_side(side);
+                s.set_focus_prn(None);
+            });
+        })
+    }))
+    .child(
+        icon_button(t, close_key, "Close pane", Icon::Close, false, false)
+            .on_press(move |s: &mut State| s.close_side(side)),
+    )
+}
+
+fn analysis_pane(s: &State, side: Side, t: Theme, cx: &Cx<State>, paired: bool) -> El {
+    col()
+        .key(side.key())
+        .grow(1.)
+        .min_w(0.)
+        .min_h(0.)
+        .clip_soft(0.)
+        .on_any_press(move |s: &mut State, button, p, _| {
+            if paired
+                && button == rune::PointerButton::Primary
+                && s.context_menu.is_none()
+                && (0. ..p.w).contains(&p.x)
+                && (PANE_HEADER_HEIGHT..p.h).contains(&p.y)
+            {
+                s.activate_side(side);
+            }
+        })
+        .on_focus_within_change(move |s: &mut State, within, tx| {
+            if within && tx.by_keys() && s.context_menu.is_none() {
+                s.activate_side(side);
+            }
+        })
+        .children(paired.then(|| pane_bar(s, side, t, false)))
+        .child(analysis_content(s, side, t, cx))
+}
+
+fn sidebar_slot(s: &State, t: Theme, left: bool, width: f32, pane: impl FnOnce() -> El) -> El {
+    let (key, index) = if left {
+        ("runs-slot", 0)
+    } else {
+        ("configuration-slot", 1)
+    };
+    let open = width > 0.;
+    // As in Rune's SplitView, the slot springs while the pane keeps its layout width.
+    // Pin to the inner edge so the viewport crops the pane at the outside window edge.
+    let mut anchor = el()
+        .key("sidebar-edge")
+        .w(0.)
+        .pin(
+            (!left).then_some(0.),
+            Some(0.),
+            left.then_some(0.),
+            Some(0.),
+        )
+        .frame_motion(SIDEBAR_MOTION);
+    let mut slot = el()
+        .key(key)
+        .w(width)
+        .min_w(width)
+        .clip_soft(0.)
+        .transition(Transition::none())
+        .frame_motion(SIDEBAR_MOTION);
+    let pane_width = if open {
+        Some(width)
+    } else {
+        s.drawn_sidebar_widths[index]
+    };
+    if let Some(pane_width) = pane_width {
+        let inset = if left { -pane_width } else { 0. };
+        anchor = anchor.child(pane().instant_changes().w(pane_width).pin(
+            Some(inset),
+            Some(0.),
+            None,
+            Some(0.),
+        ));
+        anchor = anchor.child(
+            el().key(if left {
+                "runs-divider"
+            } else {
+                "configuration-divider"
+            })
+            .w(1.)
+            .pin(Some(if left { -1. } else { 0. }), Some(0.), None, Some(0.))
+            .fill(t.separator)
+            .inert()
+            .a11y_hidden()
+            .transition(Transition::none()),
+        );
+    }
+    if open {
+        slot = slot.on_layout_tx(move |s: &mut State, _, tx| {
+            s.drawn_sidebar_widths[index] = Some(width);
+            tx.live_only();
+        });
+        if s.focus_layout.is_none() {
+            anchor = anchor.child(sidebar_grip(t, left));
+        }
+    } else {
+        slot = slot.inert().a11y_hidden();
+        if pane_width.is_some() {
+            // Retain the same subtree for a reversal, then release it once clipped away.
+            slot = slot.on_drawn_layout_tx(move |s: &mut State, rect, tx| {
+                if rect[2] <= 0.5 {
+                    s.drawn_sidebar_widths[index] = None;
+                } else {
+                    tx.live_only();
+                }
+            });
+        }
+    }
+    slot.child(anchor)
+}
+
+fn sidebar_grip(t: Theme, left: bool) -> El {
+    el().key(if left {
+        "resize-runs"
+    } else {
+        "resize-configuration"
+    })
+    .w(SIDEBAR_GRIP_WIDTH)
+    .min_w(SIDEBAR_GRIP_WIDTH)
+    .pin(
+        Some(if left { -SIDEBAR_GRIP_WIDTH } else { 0. }),
+        Some(0.),
+        None,
+        Some(0.),
+    )
+    .transition(Transition::none())
+    .cursor(Cursor::ResizeColumn)
+    // Paint only the seam while the whole strip remains draggable.
+    .border_sides(
+        if left {
+            [0., 1., 0., 0.]
+        } else {
+            [0., 0., 0., 1.]
+        },
+        Color::TRANSPARENT,
+    )
+    .hover_border(t.cyan.alpha(0.55))
+    .press_border(t.cyan)
+    .on_drag(move |s: &mut State, d, tx| {
+        if s.focus_layout.is_some() {
+            return;
+        }
+        let value = if left {
+            &mut s.runs_width
+        } else {
+            &mut s.config_width
+        };
+        if d.phase == Phase::Down {
+            d.data = *value;
+        }
+        *value = if d.cancelled() {
+            d.data
+        } else if left {
+            (d.data + d.dx).clamp(*RUNS_WIDTH.start(), *RUNS_WIDTH.end())
+        } else {
+            (d.data - d.dx).clamp(*CONFIG_WIDTH.start(), *CONFIG_WIDTH.end())
+        };
+        if d.phase == Phase::Up {
+            s.save_layout();
+        }
+        tx.instant();
+    })
+}
+
+fn logo() -> El {
+    launch::logo().key("workbench-logo").size(28., 28.)
+}
+
+fn toolbar_rule(t: Theme) -> El {
+    el().size(1., 15.).fill(t.separator)
+}
+
+fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, compact: bool) -> El {
+    let (runs_open, config_open) = s.visible_sidebars(compact);
+    let runs = icons::toolbar_button(
+        t,
+        "nav-runs",
+        if runs_open {
+            "Hide runs sidebar"
+        } else {
+            "Show runs sidebar"
+        },
+        Icon::LeftDock,
+        runs_open,
+        false,
+    )
+    .expanded(runs_open)
+    .controls("runs-dock")
+    .help_keys([command_key('B')])
+    .on_press(|s: &mut State| s.toggle_sidebar(Dock::Runs));
+    let config = icons::toolbar_button(
+        t,
+        "nav-config",
+        if config_open {
+            "Hide inspector and configuration sidebar"
+        } else {
+            "Show inspector and configuration sidebar"
+        },
+        Icon::RightDock,
+        config_open,
+        false,
+    )
+    .expanded(config_open)
+    .controls("configuration-dock")
+    .help_keys([command_key('I')])
+    .on_press(|s: &mut State| s.toggle_sidebar(Dock::Configuration));
+    let title = match &s.selection {
+        Selection::Draft => i18n::tr("New analysis"),
+        Selection::History(r) => format!("#{} · {}", r.entry.id, source_title(&r.entry.source)),
+        Selection::Queued(i) => format!(
+            "{} {:02} · {}",
+            i18n::tr("Queued"),
+            i + 1,
+            s.displayed_source().map_or_else(String::new, source_title)
+        ),
+        Selection::Latest => s
+            .displayed_source()
+            .map_or_else(|| i18n::tr("Signal workbench"), source_title),
+    };
+    let badge = match s.displayed_source() {
+        Some(Source::Demo) => Some("SIMULATED"),
+        Some(Source::Reference | Source::Zero) => Some("SYNTHETIC"),
+        _ => None,
+    };
+    // AppKit owns the traffic lights. Only the first row shares their space.
+    let mut bar = row()
+        .key("workbench-titlebar")
+        .h(TITLEBAR_HEIGHT)
+        .pl(PANEL_INSET + chrome.leading)
+        .pr(PANEL_INSET + chrome.trailing)
+        .center_y()
+        .gap(if compact { 3. } else { ITEM_GAP })
+        // Keep the slot laid out while the launch layer owns the visible mark.
+        .child(
+            logo()
+                .min_w(28.)
+                .layer_opacity(if launching { 0. } else { 1. }),
+        );
+    if !compact {
+        bar = bar.child(label("GNSScope", TITLE, t.ink));
+    }
+    if chrome.height > 0. {
+        bar = bar.window_drag();
+    }
+    bar = bar.child(runs);
+    if compact {
+        bar = bar.child(
+            icons::toolbar_button(
+                t,
+                "nav-analysis",
+                "Show analysis",
+                Icon::Overview,
+                s.dock == Dock::Analysis,
+                false,
+            )
+            .checked(s.dock == Dock::Analysis)
+            .on_press(|s: &mut State| s.dock = Dock::Analysis),
+        );
+    }
+    bar = bar.child(toolbar_rule(t));
+    if let Some(text) = badge {
+        bar = bar.child(
+            label(text, SECTION, t.amber)
+                .key("source-type")
+                .px(6.)
+                .py(3.)
+                .radius(5.)
+                .fill(t.amber.alpha(0.10)),
+        );
+    }
+    bar = bar.child(
+        literal(title, UI_BODY, t.ink)
+            .key("signal-heading")
+            .truncate()
+            .grow(1.)
+            .min_w(0.),
+    );
+    if compact || s.display_run().is_some() {
+        bar = bar.child(
+            icons::toolbar_button(
+                t,
+                "export",
+                "Export CSV",
+                Icon::Export,
+                false,
+                s.display_run().is_none_or(|run| run.epochs.is_empty()),
+            )
+            .help_keys([command_key('E')])
+            .on_press_tx(State::export_csv),
+        );
+    }
+    let commands = icons::toolbar_button(
+        t,
+        "commands",
+        if s.shortcuts {
+            "Close commands"
+        } else {
+            "Commands"
+        },
+        if s.shortcuts {
+            Icon::Close
+        } else {
+            Icon::Search
+        },
+        s.shortcuts,
+        false,
+    )
+    .expanded(s.shortcuts)
+    .controls("commands-scroll")
+    .help_keys([command_key('K')])
+    .on_press_tx(State::toggle_commands);
+    let focused = s.focus_layout.is_some();
+    let focus = icons::toolbar_button(
+        t,
+        "focus-layout",
+        s.focus_layout_action(),
+        Icon::Focus,
+        focused,
+        false,
+    )
+    .checked(focused)
+    .on_press(State::toggle_focus_layout);
+    if s.display_run().is_some() {
+        bar = bar
+            .child(history_button(s, t, false))
+            .child(history_button(s, t, true))
+            .child(
+                icons::toolbar_button(
+                    t,
+                    "split-analysis",
+                    if s.split() {
+                        "Close other pane"
+                    } else {
+                        "Split analysis"
+                    },
+                    Icon::Split,
+                    s.split(),
+                    false,
+                )
+                .checked(s.split())
+                .help_keys([command_key('\\')])
+                .on_press(State::toggle_split),
+            );
+    }
+    col()
+        .key("workbench-header")
+        .pt(chrome.top)
+        .fill(t.chrome)
+        .border_sides([0., 0., 1., 0.], t.separator)
+        .child(
+            bar.child(commands)
+                .child(toolbar_rule(t))
+                .child(config)
+                .child(focus)
+                .child(preferences_view::gear(t)),
+        )
+}
+
+fn history_button(s: &State, t: Theme, forward: bool) -> El {
+    let (key, title, icon, shortcut) = if forward {
+        ("navigation-forward", "Go forward", Icon::Forward, ']')
+    } else {
+        ("navigation-back", "Go back", Icon::Back, '[')
+    };
+    icons::toolbar_button(t, key, title, icon, false, !s.can_navigate(forward))
+        .help_keys([command_key(shortcut)])
+        .on_press(move |s: &mut State| s.navigate_history(forward))
+}
+
+fn tabs(s: &State, t: Theme, width: f32) -> El {
+    let mut bar = row()
+        .key("analysis-views")
+        .min_h(TAB_HEIGHT)
+        .flex_wrap()
+        .center_y()
+        .px(PANEL_INSET)
+        .fill(t.chrome)
+        .border_sides([0., 0., 1., 0.], t.separator);
+    // Leave space for the focused PRN and the event log at the right edge.
+    let chinese = s.ui.language == crate::preferences::Language::Chinese;
+    let room = width - 2. * PANEL_INSET - if width >= 920. { 164. } else { 0. };
+    let symbols = room >= if chinese { 490. } else { 724. };
+    let narrow = room < if symbols { 820. } else { 620. };
+    let padding = if !chinese && room < 553. {
+        4.
+    } else if narrow {
+        5.
+    } else {
+        9.
+    };
+    for (page, key, title) in Page::ALL {
+        let active = s.page == page && !s.transport.event_log;
+        let ink = if active { t.ink } else { t.muted };
+        let mut tab = row()
+            .key(key)
+            .role("tab")
+            .label(i18n::tr(title))
+            .a11y_value(if active {
+                i18n::tr("Selected")
+            } else {
+                String::new()
+            })
+            .focusable(true)
+            .focus_ring(1., -3., t.cyan)
+            .cursor(Cursor::Pointer)
+            .hover(t.ink.alpha(0.08))
+            .press(t.ink.alpha(0.16))
+            .h(TAB_HEIGHT)
+            .gap(ITEM_GAP)
+            .center()
+            .px(padding);
+        if symbols {
+            tab = tab.child(Icon::page(page).draw(16., if active { t.ink } else { t.quiet }));
+        }
+        if active {
+            tab = tab.child(
+                el().key("tab-underline-slot")
+                    .pin(Some(0.), None, Some(0.), Some(1.))
+                    .h(2.)
+                    .center()
+                    .inert()
+                    .a11y_hidden()
+                    .transition(Transition::none())
+                    .child(
+                        el().key("active-tab-underline")
+                            .size(20., 2.)
+                            .fill(t.cyan)
+                            .transition(Transition::none()),
+                    ),
+            );
+        }
+        bar = bar.child(
+            tab.child(label(
+                title,
+                TextStyle::new(
+                    if narrow { 11.5 } else { 12. },
+                    if active { 550. } else { 400. },
+                ),
+                ink,
+            ))
+            .on_press(move |s: &mut State| s.choose_page(page))
+            .on_secondary_press(move |s: &mut State, point, tx| {
+                ContextMenu::page(s, point, page, key, tx);
+            }),
+        );
+    }
+    if width >= 920. {
+        bar = bar.child(el().grow(1.));
+        if let Some(prn) = s.focus_prn {
+            bar = bar.child(
+                row()
+                    .key("clear-prn")
+                    .role("button")
+                    .label(format!("{} G{prn:02}", i18n::tr("Clear satellite focus")))
+                    .help(i18n::tr("Clear satellite focus"))
+                    .help_delay(HELP_DELAY)
+                    .focusable(true)
+                    .cursor(Cursor::Pointer)
+                    .px(7.)
+                    .py(5.)
+                    .radius(6.)
+                    .gap(4.)
+                    .center_y()
+                    .focus_ring(1., 1., t.cyan)
+                    .hover(t.cyan.alpha(0.16))
+                    .press(t.cyan.alpha(0.21))
+                    .child(label(format!("G{prn:02}"), MONO, t.cyan))
+                    .child(Icon::Close.draw(16., t.cyan))
+                    .on_press(|s: &mut State| s.set_focus_prn(None)),
+            );
+        }
+        bar = bar.child(
+            icon_button(
+                t,
+                "events-tab",
+                timeline::event_log_action(s),
+                Icon::Events,
+                s.transport.event_log,
+                false,
+            )
+            .fill(Color::TRANSPARENT)
+            .expanded(s.transport.event_log)
+            .controls("event-list")
+            .on_press(|s: &mut State| s.set_event_log(!s.transport.event_log)),
+        );
+    }
+    bar
+}
+fn empty(s: &State, t: Theme) -> El {
+    let lang = s.ui.language;
+    let no_observations = lang.choose(
+        "No observations are available. Select another run or use Run again to reprocess the recording.",
+        "没有可查看的观测量。请选择其他任务，或使用「重新运行」再次处理录制文件。",
+    );
+    let select_run = lang.choose(
+        "No observations are available. Select another run or start a new analysis.",
+        "没有可查看的观测量。请选择其他任务，或新建分析。",
+    );
+    let can_retry = !s.busy() && s.displayed_source().is_some();
+    let retry_hint = if can_retry {
+        no_observations
+    } else {
+        select_run
+    };
+    let (title, detail, hint) = match &s.selection {
+        Selection::Queued(i) => (
+            "Waiting in queue",
+            Some(i18n::display(format!(
+                "Position {} · This configuration is frozen. Copy it to edit a new analysis.",
+                i + 1
+            ))),
+            lang.choose(
+                "Observations will appear after processing starts.",
+                "任务开始处理后将显示观测量。",
+            ),
+        ),
+        Selection::Draft => {
+            let draft_hint = match (s.draft_path.is_some(), s.busy()) {
+                (true, true) => lang.choose(
+                    "Review the receiver settings, then queue the analysis.",
+                    "请检查接收机配置，然后将分析加入队列。",
+                ),
+                (true, false) => lang.choose(
+                    "Review the receiver settings, then start the analysis.",
+                    "请检查接收机配置，然后开始分析。",
+                ),
+                (false, true) => lang.choose(
+                    "Choose or drop an interleaved IQ recording to prepare another analysis.",
+                    "请选择或拖入交错 IQ 录制文件，准备下一项分析。",
+                ),
+                (false, false) => lang.choose(
+                    "Choose or drop an interleaved IQ recording, or explore the simulated example.",
+                    "请选择或拖入交错 IQ 录制文件，也可以查看模拟示例。",
+                ),
+            };
+            (
+                "Start a new analysis",
+                s.draft_path.as_ref().map(|path| path.display().to_string()),
+                draft_hint,
+            )
+        }
+        Selection::History(r) => (
+            r.entry.outcome.label(),
+            Some(i18n::display(r.entry.message.clone().unwrap_or_else(
+                || format!("{} samples processed", r.entry.samples),
+            ))),
+            retry_hint,
+        ),
+        Selection::Latest => match &s.status {
+            Status::Error(error) => (
+                "Analysis failed",
+                Some(i18n::display(error.clone())),
+                retry_hint,
+            ),
+            Status::Cancelled => (
+                "Analysis cancelled",
+                Some(i18n::display(format!("{} samples processed", s.processed))),
+                retry_hint,
+            ),
+            Status::Running => (
+                "Processing IQ",
+                Some(i18n::display(format!(
+                    "{} / {} samples",
+                    s.processed, s.total_samples
+                ))),
+                lang.choose(
+                    "Wait for the first observations to appear.",
+                    "请等待首批观测量生成。",
+                ),
+            ),
+            _ => ("No observations", None, retry_hint),
+        },
+    };
+    let mut hero = panel(t)
+        .px(PANEL_INSET)
+        .py(GROUP_GAP)
+        .gap(RELATED_GAP)
+        .child(label(title, TextStyle::new(20., 560.), t.ink));
+    if let Some(detail) = detail {
+        hero = hero.child(literal(detail, UI_BODY, t.muted).wrap());
+    }
+    hero = hero.child(
+        literal(hint, UI_BODY, t.muted)
+            .wrap()
+            .key("empty-analysis-hint"),
+    );
+    let mut actions = row().gap(RELATED_GAP).flex_wrap();
+    if matches!(s.selection, Selection::Draft) {
+        actions = actions
+            .child(
+                button(t, "choose-data", "Choose recording…", true, false)
+                    .help(i18n::tr("Choose recording…"))
+                    .help_delay(HELP_DELAY)
+                    .help_keys([command_key('O')])
+                    .on_press_tx(State::open_file),
+            )
+            .child(
+                icon_button(
+                    t,
+                    "configure-draft",
+                    "Show configuration sidebar",
+                    Icon::RightDock,
+                    false,
+                    false,
+                )
+                .on_press(State::show_configuration),
+            )
+            .child(
+                button(t, "preview-demo", "Explore simulated data", false, s.busy())
+                    .on_press(State::show_example),
+            );
+        if s.draft_path.is_some() {
+            actions = actions.child(
+                button(
+                    t,
+                    "launch-file",
+                    if s.busy() {
+                        "Queue analysis"
+                    } else {
+                        "Start analysis"
+                    },
+                    true,
+                    s.draft.settings().is_err(),
+                )
+                .on_press(State::start_file),
+            );
+        }
+    } else {
+        actions = actions.child(
+            icon_button(t, "edit-copy", "Copy to draft", Icon::Copy, false, false)
+                .on_press(State::copy_to_draft),
+        );
+        if !matches!(s.selection, Selection::Queued(_)) && can_retry {
+            actions = actions.child(
+                icon_button(t, "retry-analysis", "Run again", Icon::Reset, false, false)
+                    .on_press(State::rerun),
+            );
+        }
+    }
+    hero = hero.child(actions);
+    if matches!(s.selection, Selection::Draft) {
+        col()
+            .child(hero)
+            .child(el().w_full().h(1.).fill(t.separator))
+            .child(draft::details(s, t))
+    } else {
+        hero
+    }
+}
+fn footer(s: &State, t: Theme, window_width: f32, timeline_width: f32) -> El {
+    let (name, ink) = if s.busy() {
+        let ratio = 100. * s.processed as f64 / s.total_samples.max(1) as f64;
+        (
+            format!(
+                "{}  {:.1}%",
+                if s.paused { "Paused" } else { "Processing" },
+                ratio
+            ),
+            t.amber,
+        )
+    } else if matches!(s.selection, Selection::Draft) {
+        ("New analysis".into(), t.cyan)
+    } else if let Some(r) = s.history() {
+        (
+            format!(
+                "{} · {}",
+                i18n::tr("Replay"),
+                i18n::tr(r.entry.outcome.label())
+            ),
+            t.cyan,
+        )
+    } else if matches!(s.selection, Selection::Queued(_)) {
+        ("Queued".into(), t.amber)
+    } else {
+        match &s.status {
+            Status::Ready => ("Preview".into(), t.cyan),
+            Status::Cancelled => ("Cancelled".into(), t.muted),
+            Status::Error(_) => ("Failed".into(), t.danger),
+            _ => ("Complete".into(), t.cyan),
+        }
+    };
+    let settings = s.shown_settings();
+    let mut line = row()
+        .key("status-strip")
+        .h(28.)
+        .px(PANEL_INSET)
+        .center_y()
+        .gap(RELATED_GAP)
+        .fill(t.chrome)
+        .border_sides([1., 0., 0., 0.], t.separator)
+        .child(dot(ink))
+        .child(
+            label(name, UI_DETAIL.features("'tnum' 1"), ink)
+                .key("run-status")
+                .role("status"),
+        );
+    if window_width >= 760. {
+        line = line
+            .child(el().size(1., 13.).fill(t.separator))
+            .child(literal("GPS L1 C/A", UI_DETAIL, t.ink))
+            .child(label(
+                format!("{:.3} Msps", settings.sample_rate_hz as f64 / 1e6),
+                MONO,
+                t.muted,
+            ));
+    }
+    if let Some(r) = s.display_run()
+        && let Some(e) = r.epochs.get(s.cursor())
+    {
+        if window_width > 920.
+            && let Some(tracked) = locked::count(&e.telemetry.satellites)
+        {
+            line = line.child(
+                label(format!("{tracked} tracked"), MONO, t.muted).key("locked-satellite-count"),
+            );
+        }
+        line = line.child(if let Some(p) = &e.telemetry.position {
+            label(format!("{} used  ·  {}", p.used, p.kind), MONO, t.cyan)
+        } else {
+            label("No fix", UI_DETAIL, t.muted)
+        });
+        line = line.child(el().grow(1.));
+        if window_width > 1140. && !matches!(s.displayed_source(), Some(Source::Demo)) {
+            line = line.child(label(
+                if let Some(start) = s
+                    .started
+                    .filter(|_| matches!(s.selection, Selection::Latest))
+                {
+                    format!(
+                        "{:.1}×   /   {} scans",
+                        r.samples as f64
+                            / settings.sample_rate_hz as f64
+                            / start.elapsed().as_secs_f64().max(0.001),
+                        r.scans
+                    )
+                } else {
+                    format!("{} samples   /   {} scans", r.samples, r.scans)
+                },
+                MONO,
+                t.quiet,
+            ));
+        }
+        line = line.child(
+            label(
+                format!("Epoch {} / {}", s.cursor() + 1, r.epochs.len()),
+                MONO,
+                t.muted,
+            )
+            .key("receiver-status"),
+        );
+    } else {
+        line = line.child(el().grow(1.));
+    }
+    if !s.busy() && !s.queue.is_empty() {
+        line = line.child(
+            icon_button(t, "resume-queue", "Start queue", Icon::Play, false, false)
+                .help_above()
+                .on_press(State::next_job),
+        );
+    } else if timeline_width < timeline::NARROW_CONTROLS_WIDTH
+        && (window_width >= COMPACT_WIDTH || s.dock == Dock::Analysis)
+        && !s.shortcuts
+        && s.busy()
+        && matches!(s.selection, Selection::Latest)
+        && s.display_run().is_some()
+    {
+        line = line.child(timeline::follow_button(s, t).help_above());
+    } else if window_width > 950. {
+        let scheme = i18n::tr(match s.ui.scheme {
+            crate::preferences::Scheme::Light => "Light",
+            crate::preferences::Scheme::Dark => "Dark",
+            crate::preferences::Scheme::System => "System",
+        });
+        line = line.child(
+            icon_button(
+                t,
+                "theme",
+                "Switch light / dark theme",
+                Icon::Theme,
+                false,
+                false,
+            )
+            .a11y_value(&scheme)
+            .help_row(format!("{} · {scheme}", i18n::tr("Current theme")))
+            .help_above()
+            .on_press(move |s: &mut State| s.toggle_theme(t.light)),
+        );
+    }
+    line
+}
+
+#[derive(Clone, Copy)]
+enum Action {
+    Settings,
+    Inspector,
+    Quick,
+    Page(Page),
+    New,
+    Open,
+    Theme,
+    Reset,
+    Export,
+    Events,
+    Demo,
+    Focus,
+    SavePersonalLayout,
+    RestorePersonalLayout,
+    Split,
+    Annotations,
+    Presets,
+}
+impl Action {
+    fn symbol(self) -> Icon {
+        match self {
+            Self::Settings => Icon::Settings,
+            Self::Inspector => Icon::RightDock,
+            Self::Quick => Icon::Follow,
+            Self::Page(page) => Icon::page(page),
+            Self::Open => Icon::Folder,
+            Self::New => Icon::Plus,
+            Self::Theme => Icon::Theme,
+            Self::Reset => Icon::Reset,
+            Self::Focus => Icon::Focus,
+            Self::SavePersonalLayout => Icon::SaveLayout,
+            Self::RestorePersonalLayout => Icon::Reset,
+            Self::Export => Icon::Export,
+            Self::Events => Icon::Events,
+            Self::Demo => Icon::Signal,
+            Self::Split => Icon::Split,
+            Self::Annotations => Icon::Note,
+            Self::Presets => Icon::SaveLayout,
+        }
+    }
+}
+fn options(s: &State) -> Vec<(Action, &'static str, String)> {
+    let mut items = vec![
+        (Action::Settings, "Settings…", command_key(',')),
+        (
+            Action::Inspector,
+            "Toggle inspector and configuration",
+            command_key('I'),
+        ),
+        (Action::Open, "Open IQ recording", command_key('O')),
+        (Action::New, "New analysis", command_key('N')),
+        (Action::Theme, "Switch light / dark theme", String::new()),
+        (Action::Reset, "Restore default layout", String::new()),
+        (Action::Focus, s.focus_layout_action(), String::new()),
+    ];
+    if !s.busy() {
+        items.push((
+            Action::Demo,
+            "Show simulated receiver example",
+            String::new(),
+        ));
+    }
+    if s.display_run().is_some() {
+        items.extend([
+            (
+                Action::Export,
+                "Export observations as CSV",
+                command_key('E'),
+            ),
+            (Action::Events, "View event log", String::new()),
+            (
+                Action::Split,
+                if s.split() {
+                    "Close other pane"
+                } else {
+                    "Split analysis"
+                },
+                command_key('\\'),
+            ),
+        ]);
+        for (i, (page, _, title)) in Page::ALL.iter().enumerate() {
+            items.push((Action::Page(*page), title, command_key(i + 1)));
+        }
+    }
+    items.push((
+        Action::SavePersonalLayout,
+        "Save personal layout",
+        String::new(),
+    ));
+    if s.personal_layout.is_some() {
+        items.push((
+            Action::RestorePersonalLayout,
+            "Restore personal layout",
+            String::new(),
+        ));
+    }
+    items.push((Action::Presets, "Workspace presets", String::new()));
+    if s.completed_run_id().is_some() {
+        items.push((Action::Annotations, "Annotations", String::new()));
+    }
+    let query = s.command.text.to_lowercase();
+    let query = query.trim();
+    items.retain(|(action, title, _)| {
+        title.to_lowercase().contains(query)
+            || i18n::translated(s.ui.language, title)
+                .to_lowercase()
+                .contains(query)
+            || matches!(action, Action::Inspector)
+                && ("toggle configuration".contains(query)
+                    || i18n::translated(s.ui.language, "Toggle configuration").contains(query))
+    });
+    items
+}
+fn invoke(s: &mut State, action: Action, tx: &mut Tx, light: bool) {
+    if !matches!(action, Action::Quick) {
+        s.shortcuts = false;
+    }
+    match action {
+        Action::Settings => s.open_preferences(),
+        Action::Inspector => s.toggle_sidebar(Dock::Configuration),
+        Action::Quick => {
+            if let Some(Ok(jump)) = quick::resolve(s) {
+                jump.apply(s);
+            }
+        }
+        Action::Page(page) => s.choose_page(page),
+        Action::New => s.open_draft(),
+        Action::Open => s.pick_iq(tx),
+        Action::Theme => s.toggle_theme(light),
+        Action::Reset => s.reset_layout(),
+        Action::Export => s.export_csv(tx),
+        Action::Demo => s.show_example(),
+        Action::Events => s.set_event_log(true),
+        Action::Focus => s.toggle_focus_layout(),
+        Action::SavePersonalLayout => s.save_personal_layout(),
+        Action::RestorePersonalLayout => s.restore_personal_layout(),
+        Action::Split => s.toggle_split(),
+        Action::Annotations => s.show_research(crate::research::Panel::Notes),
+        Action::Presets => s.show_research(crate::research::Panel::Presets),
+    }
+}
+fn commands(s: &State, t: Theme) -> El {
+    let input = text_input(&s.command, UI_BODY)
+        .key("command-query")
+        .w_full()
+        .label(i18n::tr("Command search"))
+        .single_line()
+        .padding(10.)
+        .pl(33.)
+        .radius(7.)
+        .color(t.ink)
+        .fill(t.field)
+        .border(1., t.border)
+        .focus_ring(1., 1., t.cyan)
+        .placeholder(
+            s.ui.language.choose(
+                "Find commands, e.g. G31 PLL or 46.999 s…",
+                "搜索命令，例如 G31 PLL 或 46.999 s…",
+            ),
+            t.quiet,
+        )
+        .on_edit(|s: &mut State| &mut s.command)
+        .on_submit(move |s: &mut State, tx| match quick::resolve(s) {
+            Some(Ok(jump)) => jump.apply(s),
+            Some(Err(_)) => {}
+            None => {
+                if let Some((action, _, _)) = options(s).first() {
+                    invoke(s, *action, tx, t.light);
+                }
+            }
+        });
+    let mut list = panel(t).px(PANEL_INSET).gap(ITEM_GAP).child(
+        el().child(input)
+            .child(Icon::Search.draw(16., t.quiet).absolute(10., 10.)),
+    );
+    match quick::resolve(s) {
+        Some(Ok(jump)) => {
+            return list.child(command_item(
+                t,
+                Action::Quick,
+                "command-jump".into(),
+                jump.title,
+                String::new(),
+            ));
+        }
+        Some(Err(message)) => {
+            return list.child(
+                literal(message, UI_BODY, t.amber)
+                    .key("command-feedback")
+                    .role("status")
+                    .padding(PANEL_INSET)
+                    .wrap(),
+            );
+        }
+        None => {}
+    }
+    let items = options(s);
+    if items.is_empty() {
+        list = list.child(label("No matching commands", UI_BODY, t.muted).padding(12.));
+    }
+    for (i, (action, title, key)) in items.into_iter().enumerate() {
+        let item_key = match action {
+            Action::Presets => "open-workspace-presets".into(),
+            Action::Annotations => "open-annotations".into(),
+            Action::SavePersonalLayout => "save-personal-layout".into(),
+            Action::RestorePersonalLayout => "restore-personal-layout".into(),
+            _ => format!("action-{i}"),
+        };
+        list = list.child(command_item(t, action, item_key, i18n::tr(title), key));
+    }
+    list
+}
+
+fn command_item(t: Theme, action: Action, key: String, title: String, shortcut: String) -> El {
+    let mut item = row()
+        .key(key)
+        .role("button")
+        .label(&title)
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+        .px(10.)
+        .py(6.)
+        .center_y()
+        .gap(9.)
+        .radius(6.)
+        .hover(t.cyan.alpha(0.1))
+        .press(t.cyan.alpha(0.18))
+        .focus_ring(1., 0., t.cyan)
+        .child(action.symbol().draw(16., t.muted))
+        .child(literal(title, UI_BODY, t.ink).grow(1.).min_w(0.).wrap())
+        .on_press_tx(move |s: &mut State, tx| invoke(s, action, tx, t.light));
+    if !shortcut.is_empty() {
+        item = item.child(
+            literal(shortcut, MONO, t.muted)
+                .px(6.)
+                .py(2.)
+                .fill(t.field)
+                .radius(4.),
+        );
+    }
+    item
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::preferences::Language;
+    use rune::{ChromeInsets, Env, Key, KeyEvent, Mods, Runtime, runtime::ElementInfo};
+
+    fn element(rt: &Runtime<State>, key: &str) -> ElementInfo {
+        rt.elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("missing {key}"))
+    }
+
+    fn tap(rt: &mut Runtime<State>, key: &str) {
+        press(rt, key);
+        rt.frame(0.2);
+    }
+
+    fn press(rt: &mut Runtime<State>, key: &str) {
+        let (x, y) = rt.find(key).unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+    }
+
+    fn settle(rt: &mut Runtime<State>) {
+        for _ in 0..45 {
+            rt.frame(1. / 60.);
+        }
+    }
+
+    fn near(actual: f32, expected: f32) {
+        assert!((actual - expected).abs() <= 1., "{actual} vs {expected}");
+    }
+
+    #[test]
+    fn empty_library_example_offers_a_recording_action_in_both_languages() {
+        for (language, guide, action, empty_hint) in [
+            (
+                Language::English,
+                "Simulated example",
+                "Choose recording…",
+                "No observations are available",
+            ),
+            (
+                Language::Chinese,
+                "当前显示模拟示例",
+                "选择录制文件…",
+                "没有可查看的观测量",
+            ),
+        ] {
+            let mut state = State::default();
+            state.ui.language = language;
+            state.show_example();
+            let mut rt = Runtime::new(state, super::super::view, (540., 520.), Env::default());
+            rt.frame(0.);
+
+            assert!(
+                element(&rt, "example-guide-text")
+                    .text
+                    .unwrap()
+                    .starts_with(guide)
+            );
+            let choose = element(&rt, "example-choose-data");
+            assert_eq!(choose.label.as_deref(), Some(action));
+            assert!(choose.focusable);
+            assert_eq!(choose.visible[2..], choose.rect[2..]);
+
+            rt.update(|s, _| s.run.as_mut().unwrap().epochs.clear());
+            rt.frame(0.);
+            assert!(
+                element(&rt, "empty-analysis-hint")
+                    .text
+                    .unwrap()
+                    .starts_with(empty_hint)
+            );
+            assert!(!element(&rt, "export").focusable);
+        }
+    }
+
+    #[test]
+    fn system_appearance_updates_the_workbench_and_keeps_the_titlebar_icon_in_place() {
+        use crate::preferences::Scheme;
+
+        let mut state = State::default();
+        state.ui.scheme = Scheme::System;
+        let mut rt = Runtime::new(state, super::super::view, (540., 520.), Env::new(true, 1.));
+        rt.frame(0.);
+        assert_eq!(
+            element(&rt, "workbench").fill,
+            theme(rt.state.ui, true).base
+        );
+        let icon = rt.presented("workbench-glyph").unwrap().0;
+        assert_eq!(icon[2..], [28., 28.]);
+
+        rt.set_system_dark(false);
+        settle(&mut rt);
+        assert_eq!(
+            element(&rt, "workbench").fill,
+            theme(rt.state.ui, false).base
+        );
+        assert_eq!(rt.presented("workbench-glyph").unwrap().0, icon);
+
+        rt.update(|s, _| s.ui.scheme = Scheme::Light);
+        rt.set_system_dark(true);
+        settle(&mut rt);
+        assert_eq!(
+            element(&rt, "workbench").fill,
+            theme(rt.state.ui, false).base
+        );
+    }
+
+    #[test]
+    fn flush_partitions_share_rules_and_keep_their_inner_spacing() {
+        for (width, height, language, scheme) in [
+            (
+                1568.,
+                900.,
+                Language::English,
+                crate::preferences::Scheme::Dark,
+            ),
+            (
+                540.,
+                520.,
+                Language::Chinese,
+                crate::preferences::Scheme::Light,
+            ),
+        ] {
+            let mut state = State::default();
+            state.ui.language = language;
+            state.ui.scheme = scheme;
+            state.show_example();
+            let mut rt = Runtime::new(
+                state,
+                super::super::view,
+                (width, height),
+                Env::new(true, 2.),
+            );
+            rt.frame(0.);
+
+            let right = |r: [f32; 4]| r[0] + r[2];
+            let bottom = |r: [f32; 4]| r[1] + r[3];
+            let header = element(&rt, "workbench-header");
+            let nav = element(&rt, "analysis-views");
+            let status = element(&rt, "status-strip");
+            let timeline = element(&rt, "timeline-panel");
+            let center = element(&rt, "analysis-dock").rect;
+            let rule = header.border_color.unwrap();
+            for band in [&header, &nav, &status, &timeline] {
+                assert_eq!(band.radius, 0.);
+                assert_eq!(band.border_color, Some(rule));
+            }
+            assert_eq!(header.rect[..3], [0., 0., width]);
+            assert_eq!(
+                (status.rect[0], right(status.rect), bottom(status.rect)),
+                (0., width, height)
+            );
+            assert_eq!(nav.rect, [center[0], bottom(header.rect), center[2], 36.]);
+            assert_eq!(timeline.rect[0], center[0]);
+            assert_eq!(timeline.rect[1], bottom(center));
+            assert_eq!(right(timeline.rect), width);
+            assert_eq!(bottom(timeline.rect), status.rect[1]);
+            for key in ["timeline-controls", "timeline"] {
+                let rect = element(&rt, key).rect;
+                assert_eq!(rect[0], timeline.rect[0] + 12.);
+                assert_eq!(right(rect), width - 12.);
+            }
+            let zoom = element(&rt, "timeline-zoom");
+            assert_eq!(
+                (zoom.fill, zoom.radius, zoom.border_color),
+                (Color::TRANSPARENT, 0., None)
+            );
+
+            let tab = element(&rt, "view-overview");
+            let line = element(&rt, "active-tab-underline");
+            assert_eq!((tab.fill, tab.radius), (Color::TRANSPARENT, 0.));
+            assert!(tab.focusable);
+            assert_eq!(tab.rect[0], nav.rect[0] + 12.);
+            assert_eq!(line.rect[2..], [20., 2.]);
+            near(line.rect[0] + 10., tab.rect[0] + tab.rect[2] / 2.);
+            near(bottom(line.rect), bottom(tab.rect) - 1.);
+
+            if width >= COMPACT_WIDTH {
+                let runs = element(&rt, "runs-dock");
+                let config = element(&rt, "configuration-dock");
+                assert_eq!((runs.radius, config.radius), (0., 0.));
+                assert_eq!(runs.rect[0], 0.);
+                assert_eq!(right(runs.rect), center[0]);
+                assert_eq!(right(config.rect), width);
+                assert_eq!(config.rect[0], right(center));
+                assert_eq!(runs.rect[1], bottom(header.rect));
+                assert_eq!(config.rect[1], bottom(header.rect));
+                assert_eq!(bottom(runs.rect), status.rect[1]);
+                assert_eq!(bottom(config.rect), timeline.rect[1]);
+                for (divider, grip) in [
+                    ("runs-divider", "resize-runs"),
+                    ("configuration-divider", "resize-configuration"),
+                ] {
+                    let divider = element(&rt, divider);
+                    assert_eq!((divider.rect[2], divider.fill), (1., rule));
+                    let grip = element(&rt, grip).visible;
+                    assert!(grip[2] >= 6.);
+                    for x in [grip[0] + 0.5, right(grip) - 0.5] {
+                        rt.pointer_move(x, grip[1] + grip[3] / 2.);
+                        assert_eq!(rt.cursor(), Cursor::ResizeColumn);
+                    }
+                }
+                let play = element(&rt, "play").rect;
+                near(play[0] - right(element(&rt, "prev-epoch").rect), 4.);
+                near(
+                    element(&rt, "events").rect[0] - right(element(&rt, "metric").rect),
+                    8.,
+                );
+                near(zoom.rect[0] - right(element(&rt, "events").rect), 16.);
+            }
+            let (x, y) = rt.find("view-iq").unwrap();
+            rt.pointer_move(x, y);
+            rt.frame(0.2);
+            // Rune paints `.hover()` as an animated overlay. Check the live hit target
+            // and cursor without depending on that overlay's animation phase.
+            let hit = rt.element_at_with(x, y, rune::Pick::new().interactive(true));
+            assert_eq!(
+                hit.as_ref().and_then(|target| target.key()),
+                Some("view-iq")
+            );
+            assert_eq!(rt.cursor(), Cursor::Pointer);
+            assert!(
+                element(&rt, "active-tab-underline")
+                    .path
+                    .contains("/view-overview/")
+            );
+            tap(&mut rt, "view-iq");
+            assert!(rt.state.page == Page::Signal);
+            assert!(
+                element(&rt, "active-tab-underline")
+                    .path
+                    .contains("/view-iq/")
+            );
+        }
+    }
+
+    #[test]
+    fn docked_sidebars_slide_at_full_width_and_reverse_at_their_edges() {
+        const WINDOW_WIDTH: f32 = 1420.;
+        for (left, toggle, pane, content, grip, slot) in [
+            (
+                true,
+                "nav-runs",
+                "runs-dock",
+                "new-analysis",
+                "resize-runs",
+                "runs-slot",
+            ),
+            (
+                false,
+                "nav-config",
+                "configuration-dock",
+                "config-mode",
+                "resize-configuration",
+                "configuration-slot",
+            ),
+        ] {
+            let mut state = State::default();
+            state.show_example();
+            let mut rt = Runtime::new(
+                state,
+                super::super::view,
+                (WINDOW_WIDTH, 900.),
+                Env::default(),
+            );
+            let right_edge = |rect: [f32; 4]| rect[0] + rect[2];
+            let bottom = |rect: [f32; 4]| rect[1] + rect[3];
+            let check_frame =
+                |rt: &Runtime<State>, open_pane: [f32; 4], open_content: [f32; 4], closing| {
+                    let (rect, opacity) = rt.presented(pane).unwrap();
+                    let (child, child_opacity) = rt.presented(content).unwrap();
+                    let (center, _) = rt.presented("analysis-dock").unwrap();
+                    let (timeline, _) = rt.presented("timeline-panel").unwrap();
+                    let (slot, _) = rt.presented(slot).unwrap();
+                    near(rect[2], open_pane[2]);
+                    near(child[2], open_content[2]);
+                    near(child[0] - rect[0], open_content[0] - open_pane[0]);
+                    near(center[0], timeline[0]);
+                    near(right_edge(timeline), WINDOW_WIDTH);
+                    near(bottom(center), timeline[1]);
+                    if left {
+                        near(center[0], right_edge(slot));
+                        near(center[0], right_edge(rect));
+                        near(bottom(rect), bottom(timeline));
+                    } else {
+                        near(right_edge(center), slot[0]);
+                        near(right_edge(center), rect[0]);
+                        near(bottom(rect), bottom(center));
+                        near(timeline[2], 1182.);
+                    }
+                    assert_eq!((opacity, child_opacity), (1., 1.));
+                    let elements: Vec<_> = rt
+                        .elements()
+                        .into_iter()
+                        .filter(|e| e.key.as_deref() == Some(pane))
+                        .collect();
+                    assert_eq!(elements.len(), 1, "a reversal must keep the same live pane");
+                    assert_eq!(elements[0].inert, closing);
+                    assert!(!elements[0].exiting);
+                    assert!(elements[0].visible[2] <= slot[2] + 0.5);
+                    rect[0]
+                };
+
+            rt.frame(0.);
+            let (open_pane, opacity) = rt.presented(pane).unwrap();
+            let (open_content, _) = rt.presented(content).unwrap();
+            assert_eq!(opacity, 1.);
+            let direction = if left { -1. } else { 1. };
+            press(&mut rt, toggle);
+            rt.frame(0.);
+            near(
+                check_frame(&rt, open_pane, open_content, true),
+                open_pane[0],
+            );
+            for _ in 0..4 {
+                rt.frame(1. / 60.);
+            }
+            let mid = check_frame(&rt, open_pane, open_content, true);
+            assert!((20. ..open_pane[2] - 20.).contains(&((mid - open_pane[0]) * direction)));
+            assert!(rt.find(grip).is_none());
+            press(&mut rt, toggle);
+            rt.frame(0.);
+            near(check_frame(&rt, open_pane, open_content, false), mid);
+            for _ in 0..6 {
+                rt.frame(1. / 60.);
+            }
+            let returning = check_frame(&rt, open_pane, open_content, false);
+            assert!((returning - mid) * direction < -10.);
+            settle(&mut rt);
+            near(rt.presented(pane).unwrap().0[0], open_pane[0]);
+
+            press(&mut rt, toggle);
+            settle(&mut rt);
+            assert!(
+                rt.presented(pane).is_none(),
+                "{pane}: {:?}, {slot}: {:?}, drawn: {:?}",
+                rt.presented(pane),
+                rt.presented(slot),
+                rt.state.drawn_sidebar_widths
+            );
+            near(rt.presented(slot).unwrap().0[2], 0.);
+            let center = rt.presented("analysis-dock").unwrap().0;
+            let edge = if left {
+                center[0] + 1.
+            } else {
+                right_edge(center) - 1.
+            };
+            rt.pointer_move(edge, center[1] + 50.);
+            assert_ne!(rt.cursor(), Cursor::ResizeColumn);
+            press(&mut rt, toggle);
+            rt.frame(0.);
+            let (first, _) = rt.presented(pane).unwrap();
+            near(first[0], open_pane[0] + open_pane[2] * direction);
+            assert_eq!(element(&rt, pane).visible[2], 0.);
+            for _ in 0..4 {
+                rt.frame(1. / 60.);
+            }
+            let opening = check_frame(&rt, open_pane, open_content, false);
+            assert!((20. ..open_pane[2] - 20.).contains(&((opening - open_pane[0]) * direction)));
+            press(&mut rt, toggle);
+            rt.frame(0.);
+            near(check_frame(&rt, open_pane, open_content, true), opening);
+            press(&mut rt, toggle);
+            rt.frame(0.);
+            near(check_frame(&rt, open_pane, open_content, false), opening);
+            settle(&mut rt);
+            let (x, y) = rt.find(grip).unwrap();
+            rt.pointer_move(x, y);
+            assert_eq!(rt.cursor(), Cursor::ResizeColumn);
+            rt.pointer_down(x, y);
+            rt.pointer_move(x - 25. * direction, y);
+            rt.frame(0.);
+            near(rt.presented(pane).unwrap().0[2], open_pane[2] + 25.);
+            rt.pointer_up(x - 25. * direction, y);
+            rt.frame(0.);
+            assert_eq!(
+                if left {
+                    rt.state.runs_width
+                } else {
+                    rt.state.config_width
+                },
+                open_pane[2] + 25.
+            );
+        }
+    }
+
+    #[test]
+    fn configuration_toggle_leaves_timeline_and_controls_unchanged() {
+        for (width, runs_width, timeline_width, chart_width) in
+            [(1420., 238., 1182., 920.), (1100., 360., 800., 550.)]
+        {
+            let mut state = State {
+                runs_width,
+                ..State::default()
+            };
+            state.show_example();
+            let mut rt = Runtime::new(state, super::super::view, (width, 680.), Env::default());
+            rt.frame(0.);
+            let keys = [
+                "timeline-panel",
+                "timeline",
+                "timeline-controls",
+                "cursor-time",
+                "reference-time",
+                "events",
+                "timeline-zoom",
+            ];
+            let initial = keys.map(|key| rt.presented(key).unwrap());
+            assert_eq!(initial[0].0[2], timeline_width);
+            assert_eq!(rt.presented("analysis-dock").unwrap().0[2], chart_width);
+            for shows_configuration in [false, true] {
+                press(&mut rt, "nav-config");
+                for _ in 0..45 {
+                    rt.frame(1. / 60.);
+                    assert_eq!(keys.map(|key| rt.presented(key).unwrap()), initial);
+                }
+                near(
+                    rt.presented("analysis-dock").unwrap().0[2],
+                    if shows_configuration {
+                        chart_width
+                    } else {
+                        timeline_width
+                    },
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn timeline_controls_keep_their_identity_and_spacing_when_runs_toggles() {
+        for (window_width, runs_width) in [(1100., 238.), (1150., 360.)] {
+            let mut state = State {
+                runs_width,
+                ..State::default()
+            };
+            state.show_example();
+            state.ui.timeline_events = true;
+            state.transport.anchor = Some(3100);
+            let mut rt = Runtime::new(
+                state,
+                super::super::view,
+                (window_width, 680.),
+                Env::default(),
+            );
+            rt.frame(0.);
+            assert!(rt.find("event-legend").is_none());
+            let keys = [
+                "first-epoch",
+                "prev-epoch",
+                "play",
+                "next-epoch",
+                "last-epoch",
+                "play-rate",
+                "cursor-time",
+                "timeline-event-legend",
+                "reference-time",
+                "reference-delta",
+                "metric",
+                "events",
+                "timeline-zoom",
+            ];
+            for opening in [false, true] {
+                press(&mut rt, "nav-runs");
+                for _ in 0..45 {
+                    rt.frame(1. / 60.);
+                    let elements = rt.elements();
+                    let mut edge = rt.presented("timeline-controls").unwrap().0[0];
+                    for key in keys {
+                        let mut matches = elements.iter().filter(|e| e.key.as_deref() == Some(key));
+                        if let Some(control) = matches.next() {
+                            assert!(matches.next().is_none(), "duplicate {key}");
+                            assert!(!control.exiting && control.opacity == 1., "fading {key}");
+                            let rect = if key == "timeline-event-legend" {
+                                control.visible
+                            } else {
+                                assert_eq!(control.rect, control.visible, "clipped {key}");
+                                control.rect
+                            };
+                            assert!(
+                                rect[0] + 0.25 >= edge,
+                                "overlapping {key}: {} starts before {edge}",
+                                rect[0]
+                            );
+                            edge = rect[0] + rect[2];
+                        } else {
+                            assert_eq!(key, "timeline-event-legend");
+                        }
+                    }
+                }
+                assert_eq!(rt.find("event-legend").is_some(), !opening);
+                if !opening {
+                    let legend = element(&rt, "timeline-event-legend");
+                    assert!(legend.visible[2] > 100. && legend.visible[3] >= 14.);
+                    near(legend.rect[2], legend.visible[2]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reduced_motion_lands_sidebar_layout_in_one_frame() {
+        let mut state = State::default();
+        state.show_example();
+        let mut rt = Runtime::new(state, super::super::view, (1568., 900.), Env::default());
+        rt.set_system_reduced_motion(true);
+        rt.frame(0.);
+        for (toggle, slot, pane) in [
+            ("nav-runs", "runs-slot", "runs-dock"),
+            ("nav-config", "configuration-slot", "configuration-dock"),
+        ] {
+            let pane_open = rt.presented(pane).unwrap();
+            press(&mut rt, toggle);
+            rt.frame(0.);
+            assert_eq!(rt.presented(slot).unwrap().0[2], 0.);
+            assert!(rt.presented(pane).is_none() || element(&rt, pane).visible[2] == 0.);
+            press(&mut rt, toggle);
+            rt.frame(0.);
+            assert_eq!(rt.presented(pane), Some(pane_open));
+        }
+    }
+
+    fn assert_compact_timeline(rt: &Runtime<State>, cursor: &str, delta: Option<&str>) {
+        let ([x, y, w, h], _) = rt.presented("timeline-controls").unwrap();
+        assert!(
+            h <= 30.,
+            "timeline controls must fit on one row, got {h} pt"
+        );
+        for key in [
+            "first-epoch",
+            "play",
+            "cursor-time",
+            "reference-time",
+            "metric",
+            "events",
+            "timeline-zoom",
+        ] {
+            let ([left, top, width, height], _) = rt.presented(key).unwrap();
+            assert!(
+                left >= x && left + width <= x + w + 0.5 && top >= y && top + height <= y + h,
+                "{key}"
+            );
+        }
+        let [left, _, width, _] = element(rt, "timeline-zoom").rect;
+        assert!(
+            (x + w - left - width).abs() < 0.5,
+            "zoom must stay at the right edge"
+        );
+
+        let cursor_time = element(rt, "cursor-time");
+        assert_eq!(cursor_time.text.as_deref(), Some(cursor));
+        assert!(
+            cursor_time.text_size.unwrap()[0] <= cursor_time.rect[2] + 0.5,
+            "{cursor}: {:?} inside {:?}",
+            cursor_time.text_size,
+            cursor_time.rect
+        );
+        if let Some(delta) = delta {
+            let reference_delta = element(rt, "reference-delta");
+            assert_eq!(reference_delta.text.as_deref(), Some(delta));
+            assert!(
+                reference_delta.text_size.unwrap()[0] <= reference_delta.rect[2] + 0.5,
+                "{delta}: {:?} inside {:?}",
+                reference_delta.text_size,
+                reference_delta.rect
+            );
+            assert!((reference_delta.rect[0] - cursor_time.rect[0]).abs() < 0.5);
+            assert!(reference_delta.rect[1] >= cursor_time.rect[1] + cursor_time.rect[3] - 0.5);
+        }
+    }
+
+    #[test]
+    fn minimum_window_keeps_titlebar_and_replay_controls_in_view() {
+        for language in [Language::English, Language::Chinese] {
+            let mut state = State::default();
+            state.ui.language = language;
+            state.show_example();
+            let mut rt = Runtime::new(state, super::super::view, (540., 520.), Env::default());
+            let mut chrome = ChromeInsets::default();
+            chrome.leading = 76.;
+            chrome.height = TITLEBAR_HEIGHT;
+            rt.set_chrome_insets(chrome);
+            rt.frame(0.);
+            assert!(rt.presented("runs-dock").is_none());
+            assert!(rt.presented("configuration-dock").is_none());
+
+            for key in [
+                "workbench-logo",
+                "nav-runs",
+                "nav-analysis",
+                "export",
+                "commands",
+                "nav-config",
+                "focus-layout",
+                "open-settings",
+            ] {
+                let ([x, y, w, h], _) = rt.presented(key).unwrap();
+                assert!(
+                    x >= chrome.leading && x + w <= 540. && (y + h / 2. - 22.).abs() < 1.,
+                    "{key}"
+                );
+            }
+            assert_compact_timeline(&rt, "T + 4.000 s", None);
+            let play = element(&rt, "play");
+            assert_eq!(play.rect[2..], [28., 28.]);
+            assert_eq!(play.radius, 14.);
+            assert_eq!(play.fill, theme(rt.state.ui, true).cyan);
+            tap(&mut rt, "play");
+            assert!(rt.state.transport.playing);
+            assert_eq!(
+                element(&rt, "play").label.as_deref(),
+                Some(i18n::translated(language, "Pause replay").as_str())
+            );
+            tap(&mut rt, "play");
+            assert!(!rt.state.transport.playing);
+
+            let plot = element(&rt, "timeline").rect;
+            tap(&mut rt, "reference-time");
+            tap(&mut rt, "next-epoch");
+            tap(&mut rt, "zoom-in");
+            assert_eq!(rt.state.transport.anchor, Some(4000));
+            assert_eq!(rt.state.transport.level, 1);
+            assert_compact_timeline(&rt, "T + 4.100 s", Some("Δt +0.100 s"));
+            assert_eq!(element(&rt, "timeline").rect, plot);
+
+            rt.update(|s, _| {
+                let samples = 120_000 * s.active_settings.samples_per_ms();
+                for epoch in &mut s.run.as_mut().unwrap().epochs {
+                    epoch.start_sample += samples;
+                }
+                s.status = Status::Running;
+            });
+            rt.frame(0.2);
+            for _ in 0..4 {
+                assert_compact_timeline(&rt, "T + 124.100 s", Some("Δt +120.100 s"));
+                tap(&mut rt, "metric");
+            }
+            assert!(
+                element(&rt, "follow")
+                    .path
+                    .starts_with("workbench/status-strip/")
+            );
+        }
+    }
+
+    #[test]
+    fn focus_layout_restores_asymmetric_sidebars_without_changing_the_analysis() {
+        let mut state = State {
+            runs_open: false,
+            runs_width: 310.,
+            config_width: 303.,
+            ..State::default()
+        };
+        state.show_example();
+        state.goto_ms(5700);
+        state.choose_page(Page::Position);
+        let mut rt = Runtime::new(state, super::super::view, (1568., 900.), Env::default());
+        rt.frame(0.2);
+        let ([_, _, standard_width, _], _) = rt.presented("analysis-dock").unwrap();
+        let (configuration, _) = rt.presented("configuration-dock").unwrap();
+
+        tap(&mut rt, "focus-layout");
+        settle(&mut rt);
+        assert!(rt.state.focus_layout.is_some());
+        assert_eq!(
+            element(&rt, "focus-layout").help.as_deref(),
+            Some("Exit focus layout")
+        );
+        assert!(rt.find("runs-dock").is_none() && rt.find("configuration-dock").is_none());
+        assert!(rt.find("analysis-views").is_some() && rt.find("timeline").is_some());
+        assert!(element(&rt, "analysis-dock").rect[2] > standard_width);
+        assert!(rt.state.page == Page::Position);
+        assert_eq!(rt.state.cursor_ms(), 5700);
+
+        tap(&mut rt, "nav-runs");
+        assert!(rt.find("runs-dock").is_some() && rt.find("resize-runs").is_none());
+        tap(&mut rt, "nav-config");
+        settle(&mut rt);
+        assert!(rt.find("runs-dock").is_none() && rt.find("configuration-dock").is_some());
+        rt.update(|s, _| s.runs_open = true);
+        tap(&mut rt, "focus-layout");
+        settle(&mut rt);
+        assert!(rt.state.focus_layout.is_none());
+        assert!(rt.find("runs-dock").is_none() && rt.find("resize-configuration").is_some());
+        assert_eq!(rt.presented("configuration-dock").unwrap().0, configuration);
+        assert_eq!((rt.state.runs_width, rt.state.config_width), (310., 303.));
+        assert_eq!(rt.state.cursor_ms(), 5700);
+    }
+
+    #[test]
+    fn compact_focus_can_open_runs_and_new_analysis_and_restore_the_previous_dock() {
+        let mut state = State {
+            width: 540.,
+            ..State::default()
+        };
+        state.ui.language = Language::Chinese;
+        state.ui.scheme = crate::preferences::Scheme::Light;
+        state.show_example();
+        state.toggle_sidebar(Dock::Runs);
+        let mut rt = Runtime::new(state, super::super::view, (540., 520.), Env::default());
+        rt.frame(0.2);
+        tap(&mut rt, "focus-layout");
+        assert!(rt.find("timeline").is_some());
+        assert_eq!(
+            element(&rt, "focus-layout").help.as_deref(),
+            Some("退出专注布局")
+        );
+        tap(&mut rt, "nav-runs");
+        tap(&mut rt, "new-analysis");
+        assert!(rt.find("configuration-dock").is_some() && rt.find("start-analysis").is_some());
+        assert!(matches!(rt.state.selection, Selection::Draft));
+        tap(&mut rt, "focus-layout");
+        assert!(rt.find("runs-dock").is_some());
+        assert!(rt.find("configuration-dock").is_none());
+        assert_eq!(
+            element(&rt, "focus-layout").help.as_deref(),
+            Some("进入专注布局")
+        );
+    }
+
+    #[test]
+    fn command_palette_toggles_focus_and_restores_personal_layout() {
+        let mut state = State::default();
+        state.show_example();
+        state.personal_layout = Some(crate::layout::SidebarLayout {
+            runs_open: false,
+            configuration_open: true,
+            runs_width: 312.,
+            config_width: 298.,
+        });
+        let mut rt = Runtime::new(state, super::super::view, (1568., 900.), Env::default());
+        rt.frame(0.2);
+        tap(&mut rt, "commands");
+        rt.update(|s, _| s.command.text = "enter focus".into());
+        rt.frame(0.2);
+        tap(&mut rt, "action-0");
+        assert!(rt.state.focus_layout.is_some());
+
+        tap(&mut rt, "commands");
+        rt.update(|s, _| s.command.text = "personal layout".into());
+        rt.frame(0.2);
+        assert!(rt.find("save-personal-layout").is_some());
+        tap(&mut rt, "restore-personal-layout");
+        settle(&mut rt);
+        assert!(rt.state.focus_layout.is_none());
+        assert!(rt.find("runs-dock").is_none() && rt.find("configuration-dock").is_some());
+        assert_eq!((rt.state.runs_width, rt.state.config_width), (312., 298.));
+    }
+
+    #[test]
+    fn icon_help_shows_localized_shortcut_after_delay_and_hides_on_leave() {
+        let mut state = State::default();
+        state.ui.language = Language::Chinese;
+        let mut rt = Runtime::new(state, super::super::view, (540., 520.), Env::default());
+        rt.frame(0.2);
+        let gear = element(&rt, "open-settings");
+        assert_eq!(gear.label.as_deref(), Some("设置…"));
+        assert!(gear.help.unwrap().contains(&command_key(',')));
+        let (x, y) = rt.find("open-settings").unwrap();
+        rt.pointer_move(x, y);
+        rt.frame(0.02);
+        rt.frame(0.25);
+        assert!(rt.help_tooltip().is_none());
+        rt.frame(0.15);
+        assert!(rt.help_tooltip().is_some());
+        rt.pointer_leave();
+        rt.frame(0.01);
+        assert!(rt.help_tooltip().is_none());
+
+        rt.key(KeyEvent {
+            key: Key::Tab,
+            mods: Mods::default(),
+        });
+        rt.frame(0.02);
+        let focused = rt
+            .elements()
+            .into_iter()
+            .find(|element| element.focus_visible)
+            .unwrap();
+        assert_eq!(focused.key.as_deref(), Some("nav-runs"));
+        assert_eq!(
+            rt.help_tooltip().map(|(text, _)| text),
+            focused.help.as_deref()
+        );
+    }
+}

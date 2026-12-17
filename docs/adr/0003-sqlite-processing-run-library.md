@@ -14,3 +14,12 @@ pending queue and interface settings are stored as preferences. Live snapshots
 are held in memory until completion, so an active job has no durable checkpoint
 to restore after interruption. Reprocessing inserts a new record and preserves
 the completed snapshot.
+
+The v0.6 development build adds an optional `acq_grids` field to snapshot
+telemetry. Each entry holds one scan's frequency and code-phase coordinates,
+linear correlation powers, peak indices, PRN, scan time, and simulation flag.
+The workbench writes a length-checked, versioned binary payload as URL-safe
+Base64 inside the existing JSON. It omits empty grid lists. Opening an earlier
+record keeps its original summary and does not trigger a scan, read the IQ file
+for a matrix, or rewrite the record. Reprocess the source in a new run to capture
+new diagnostics.

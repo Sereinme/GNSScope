@@ -5,7 +5,7 @@ GNSScope is an offline GPS L1 C/A software receiver and analysis desktop applica
 ## Project
 
 - **Workspace:** `gnsscope` (Rust 2024, Rune) is the only desktop binary and the default Cargo member. The two library crates are `gnss-core` and `gnss-data`.
-- **Entry point:** `spikes/rune/src/main.rs`. Use the root lockfile. Desktop releases target `gnsscope` on every platform.
+- **Entry point:** `crates/gnsscope/src/main.rs`. Use the root lockfile. Desktop releases target `gnsscope` on every platform.
 - **Reference implementation:** GNSS-SDR under `reference/gnss-sdr/` when present.
 - **Current status:** M0-M2 are implemented. `docs/roadmap.md` is the authoritative priority and status document; `docs/receiver-readiness-audit.md` contains detailed verification evidence.
 
@@ -29,7 +29,7 @@ Real-data regressions require the gitignored datasets under `data/`; some long r
 
 - `gnss-data`: generated GPS L1 C/A PRN tables with no runtime dependencies.
 - `gnss-core`: IQ I/O, PCPS acquisition, DLL/PLL tracking, bit synchronization, GPS NAV decoding, RINEX navigation fallback, observables, WLS/Hatch/Kalman PVT, velocity/time output, channel admission, reacquisition, and `StreamingPvtRunner` orchestration.
-- `gnsscope`: Rune desktop workbench in `spikes/rune`, with settings, linked diagnostics, background queue, replay, candidate comparison and CSV export. The workbench stores its history and preferences in `rune-runs.sqlite3`. Use `GNSSCOPE_RUNE_LIBRARY` to isolate test runs.
+- `gnsscope`: Rune desktop workbench in `crates/gnsscope`, with settings, linked diagnostics, background queue, replay, candidate comparison and CSV export. The workbench stores its history and preferences in `rune-runs.sqlite3`. Use `GNSSCOPE_RUNE_LIBRARY` to isolate test runs.
 
 The receiver is a bounded, single-pass file-streaming pipeline. Acquisition and active-channel tracking can run in parallel, but state and events are merged deterministically by PRN and PVT epochs advance serially. Preserve absolute sample indices and per-channel NCO continuity across chunks.
 

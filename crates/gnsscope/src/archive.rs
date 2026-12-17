@@ -1,0 +1,602 @@
+use crate::config::Settings;
+use crate::receiver::{Run, Source};
+use crate::telemetry::MAX_RUN_GRIDS;
+use chrono::{Local, TimeZone};
+use directories::ProjectDirs;
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+mod research;
+
+pub(crate) type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Complete,
+    Cancelled,
+    Failed,
+}
+
+impl Outcome {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Complete => "Complete",
+            Self::Cancelled => "Cancelled",
+            Self::Failed => "Failed",
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Record {
+    pub id: i64,
+    pub source: Source,
+    pub settings: Settings,
+    pub outcome: Outcome,
+    pub started_at: i64,
+    pub samples: usize,
+    pub scans: usize,
+    pub detected: bool,
+    pub message: Option<String>,
+}
+
+impl Record {
+    pub fn date(&self) -> String {
+        Local
+            .timestamp_millis_opt(self.started_at)
+            .single()
+            .map_or_else(
+                || "Unknown date".into(),
+                |date| date.format("%Y-%m-%d · %H:%M:%S").to_string(),
+            )
+    }
+
+    pub fn matches(&self, query: &str) -> bool {
+        self.source.name().to_lowercase().contains(query)
+            || self.source.format().to_lowercase().contains(query)
+            || self.outcome.label().to_lowercase().contains(query)
+            || self.date().contains(query)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SnapshotSize {
+    Bytes(u64),
+    Absent,
+    #[default]
+    Unknown,
+}
+
+impl From<Option<u64>> for SnapshotSize {
+    fn from(bytes: Option<u64>) -> Self {
+        bytes.map_or(Self::Absent, Self::Bytes)
+    }
+}
+
+#[derive(Default)]
+struct StorageSizes {
+    snapshots: BTreeMap<i64, SnapshotSize>,
+    files: Option<u64>,
+}
+
+#[derive(Clone)]
+pub struct Archive(PathBuf, Arc<Mutex<StorageSizes>>);
+
+impl Archive {
+    pub fn open() -> Result<Self> {
+        if let Some(path) = std::env::var_os("GNSSCOPE_RUNE_LIBRARY") {
+            return Self::at(path.into());
+        }
+        let project = ProjectDirs::from("org", "GNSScope", "GNSScope")
+            .ok_or("Application data directory is unavailable")?;
+        Self::at(project.data_local_dir().join("rune-runs.sqlite3"))
+    }
+
+    pub(super) fn at(path: PathBuf) -> Result<Self> {
+        if let Some(parent) = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+        let archive = Self(path, Arc::default());
+        let mut db = archive.connect()?;
+        db.execute_batch("PRAGMA journal_mode = WAL;")?;
+        let schema = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        schema.execute_batch(
+            "CREATE TABLE IF NOT EXISTS workbench_preferences (name TEXT PRIMARY KEY, value TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS analysis_runs (
+                 id INTEGER PRIMARY KEY,
+                 source TEXT NOT NULL,
+                 outcome TEXT NOT NULL CHECK(outcome IN ('Complete','Cancelled','Failed')),
+                 started_at INTEGER NOT NULL,
+                 samples INTEGER NOT NULL,
+                 scans INTEGER NOT NULL CHECK(scans >= 0),
+                 detected INTEGER NOT NULL,
+                 message TEXT,
+                 snapshot TEXT,
+                 settings TEXT,
+                 CHECK ((outcome = 'Complete') = (snapshot IS NOT NULL))
+             );
+             CREATE TABLE IF NOT EXISTS run_annotations (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT, run_id INTEGER NOT NULL REFERENCES analysis_runs(id),
+                 epoch INTEGER NOT NULL CHECK(epoch >= 0), sample INTEGER NOT NULL CHECK(sample >= 0),
+                 prn INTEGER CHECK(prn BETWEEN 1 AND 32), text TEXT NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS run_annotations_run ON run_annotations(run_id, epoch, id);
+             CREATE TABLE IF NOT EXISTS workspace_presets (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, layout TEXT NOT NULL
+             );",
+        )?;
+        let has_settings: bool = schema.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('analysis_runs') WHERE name = 'settings')",
+            [], |row| row.get(0),
+        )?;
+        if !has_settings {
+            schema.execute("ALTER TABLE analysis_runs ADD COLUMN settings TEXT", [])?;
+        }
+        schema.commit()?;
+        Ok(archive)
+    }
+
+    fn connect(&self) -> Result<Connection> {
+        let db = Connection::open(&self.0)?;
+        db.busy_timeout(Duration::from_secs(2))?;
+        Ok(db)
+    }
+
+    pub fn snapshot_size(&self, id: i64) -> SnapshotSize {
+        self.1
+            .lock()
+            .ok()
+            .and_then(|sizes| sizes.snapshots.get(&id).copied())
+            .unwrap_or_default()
+    }
+
+    /// Last measured file footprint, including the WAL and shared-memory sidecars.
+    pub fn file_bytes(&self) -> Option<u64> {
+        self.1.lock().ok()?.files
+    }
+
+    fn remember_sizes(&self, snapshots: impl IntoIterator<Item = (i64, SnapshotSize)>) {
+        if let Ok(mut sizes) = self.1.lock() {
+            sizes.snapshots.extend(snapshots);
+            sizes.files = library_file_bytes(&self.0).ok();
+        }
+    }
+
+    pub fn preference(&self, name: &str) -> Result<Option<String>> {
+        Ok(self
+            .connect()?
+            .query_row(
+                "SELECT value FROM workbench_preferences WHERE name=?1",
+                [name],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn remember(&self, name: &str, value: &str) -> Result<()> {
+        self.connect()?.execute("INSERT INTO workbench_preferences(name,value) VALUES (?1,?2) ON CONFLICT(name) DO UPDATE SET value=excluded.value", params![name,value])?;
+        Ok(())
+    }
+
+    pub fn save(&self, record: &mut Record, run: Option<&Run>) -> Result<()> {
+        if run.is_some_and(|run| {
+            run.epochs
+                .iter()
+                .map(|epoch| epoch.telemetry.acq_grids.len())
+                .sum::<usize>()
+                > MAX_RUN_GRIDS
+        }) {
+            return Err("Too many acquisition grids in processing run".into());
+        }
+        let db = self.connect()?;
+        let source = serde_json::to_string(&record.source)?;
+        let snapshot = run.map(serde_json::to_string).transpose()?;
+        let snapshot_size = snapshot.as_ref().map(|json| json.len() as u64).into();
+        let settings = serde_json::to_string(&record.settings)?;
+        db.execute(
+            "INSERT INTO analysis_runs (source, outcome, started_at, samples, scans, detected, message, snapshot, settings)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![source, record.outcome.label(), record.started_at, i64::try_from(record.samples)?, i64::try_from(record.scans)?, record.detected, record.message, snapshot, settings],
+        )?;
+        record.id = db.last_insert_rowid();
+        drop(db);
+        self.remember_sizes([(record.id, snapshot_size)]);
+        Ok(())
+    }
+
+    pub fn records(&self) -> Result<Vec<Record>> {
+        let db = self.connect()?;
+        // octet_length reads the byte count from SQLite's record metadata,
+        // including when the TEXT value spans overflow pages.
+        let mut query = db.prepare(
+            "SELECT id, source, outcome, started_at, samples, scans, detected, message, settings,
+                    octet_length(snapshot) FROM analysis_runs ORDER BY id DESC",
+        )?;
+        let mut rows = query.query([])?;
+        let mut records = Vec::new();
+        let mut sizes = Vec::new();
+        while let Some(row) = rows.next()? {
+            let id = row.get(0)?;
+            let bytes = row
+                .get::<_, Option<i64>>(9)?
+                .map(u64::try_from)
+                .transpose()?;
+            sizes.push((id, bytes.into()));
+            records.push(Record {
+                id,
+                source: serde_json::from_str(&row.get::<_, String>(1)?)?,
+                outcome: match row.get::<_, String>(2)?.as_str() {
+                    "Complete" => Outcome::Complete,
+                    "Cancelled" => Outcome::Cancelled,
+                    "Failed" => Outcome::Failed,
+                    _ => return Err("Unknown run outcome".into()),
+                },
+                started_at: row.get(3)?,
+                samples: usize::try_from(row.get::<_, i64>(4)?)?,
+                scans: usize::try_from(row.get::<_, i64>(5)?)?,
+                detected: row.get(6)?,
+                message: row.get(7)?,
+                settings: row
+                    .get::<_, Option<String>>(8)?
+                    .as_deref()
+                    .map(serde_json::from_str)
+                    .transpose()?
+                    .unwrap_or_default(),
+            });
+        }
+        drop(rows);
+        drop(query);
+        drop(db);
+        self.remember_sizes(sizes);
+        Ok(records)
+    }
+
+    pub fn load(&self, id: i64) -> Result<Option<Run>> {
+        let snapshot = self
+            .connect()?
+            .query_row(
+                "SELECT snapshot FROM analysis_runs WHERE id = ?1 AND snapshot IS NOT NULL",
+                [id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        let Some(snapshot) = snapshot else {
+            return Ok(None);
+        };
+        let mut run: Run = serde_json::from_str(&snapshot)?;
+        let mut remaining = MAX_RUN_GRIDS;
+        for epoch in &mut run.epochs {
+            let telemetry = &mut epoch.telemetry;
+            let mut seen = BTreeSet::new();
+            telemetry.acq_grids.retain(|grid| {
+                let mut records = telemetry
+                    .acquisitions
+                    .iter()
+                    .filter(|record| (record.prn, record.at_ms) == (grid.prn, grid.at_ms));
+                if remaining == 0
+                    || grid.simulated != telemetry.simulated
+                    || !records.next().is_some_and(|record| grid.matches(record))
+                    || records.next().is_some()
+                    || !seen.insert((grid.prn, grid.at_ms))
+                {
+                    return false;
+                }
+                remaining -= 1;
+                true
+            });
+        }
+        Ok(Some(run))
+    }
+}
+
+fn library_file_bytes(path: &Path) -> std::io::Result<u64> {
+    let mut total = std::fs::metadata(path)?.len();
+    for suffix in ["-wal", "-shm"] {
+        let mut sidecar = path.as_os_str().to_os_string();
+        sidecar.push(suffix);
+        match std::fs::metadata(sidecar) {
+            Ok(metadata) => {
+                total = total
+                    .checked_add(metadata.len())
+                    .ok_or_else(|| std::io::Error::other("Library file size exceeds u64"))?;
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(total)
+}
+
+#[cfg(test)]
+pub(super) fn test_directory(name: &str) -> PathBuf {
+    let root = std::env::var_os("GNSSCOPE_RUNE_LIBRARY")
+        .map(PathBuf::from)
+        .and_then(|path| path.parent().map(std::path::Path::to_owned))
+        .unwrap_or_else(std::env::temp_dir);
+    root.join(format!(
+        "{name}-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::receiver::Epoch;
+    use crate::telemetry::{AcqGrid, AcqRecord, Telemetry};
+    use gnss_core::io::IqFormat;
+    use std::path::Path;
+    use std::sync::Arc;
+
+    // Literal schema and payload shape from v0.5.0. Keep this independent of
+    // current serialization so the fixture exercises an actual upgrade path.
+    const V05_SCHEMA: &str =
+        "CREATE TABLE workbench_preferences (name TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE analysis_runs (
+            id INTEGER PRIMARY KEY,
+            source TEXT NOT NULL,
+            outcome TEXT NOT NULL CHECK(outcome IN ('Complete','Cancelled','Failed')),
+            started_at INTEGER NOT NULL,
+            samples INTEGER NOT NULL,
+            scans INTEGER NOT NULL CHECK(scans >= 0),
+            detected INTEGER NOT NULL,
+            message TEXT,
+            snapshot TEXT,
+            settings TEXT,
+            CHECK ((outcome = 'Complete') = (snapshot IS NOT NULL))
+        );";
+    const V05_SNAPSHOT: &str = r#"{"samples":4000,"scans":1,"detection":{"epoch":0,"doppler_hz":2500.0,"code_phase":132.0,"peak_ratio":4.5},"epochs":[{"start_sample":0,"samples":4000,"rms_dbfs":-12.0,"spectrum_dbfs":null,"telemetry":{"satellites":[],"position":null,"events":["ACQ G01 +2500 Hz 4.5×"],"simulated":false,"iq":null,"tracks":[],"acquisitions":[{"prn":1,"at_ms":0,"doppler_hz":2500.0,"code_phase":132.0,"peak_ratio":4.5,"detected":true,"scans":1}],"nav":[],"nav_global":null,"residuals":[],"candidates":[],"pvt_age_ms":null}}]}"#;
+
+    #[test]
+    fn v05_library_reports_sizes_and_replays_without_rewriting_snapshot() -> Result<()> {
+        let dir = test_directory("archive-v05");
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join("rune-runs.sqlite3");
+        let legacy = Connection::open(&path)?;
+        legacy.execute_batch("PRAGMA journal_mode = WAL;")?;
+        legacy.execute_batch(V05_SCHEMA)?;
+        let schema_sql = |db: &Connection| -> rusqlite::Result<String> {
+            db.query_row(
+                "SELECT sql FROM sqlite_schema WHERE name = 'analysis_runs'",
+                [],
+                |row| row.get(0),
+            )
+        };
+        let original_schema = schema_sql(&legacy)?;
+        legacy.execute(
+            "INSERT INTO workbench_preferences VALUES ('layout', '{\"runs_open\":true}')",
+            [],
+        )?;
+        let source = r#"{"File":{"path":"removed.iq","format":"Int8"}}"#;
+        let settings = r#"{"sample_rate_hz":4000000,"duration_ms":25,"prn":1}"#;
+        let large_snapshot = format!("{V05_SNAPSHOT}{}", " ".repeat(65_536));
+        legacy.execute(
+            "INSERT INTO analysis_runs VALUES (1, ?1, 'Complete', 42, 4000, 1, 1, NULL, ?2, ?3),
+                (2, ?1, 'Cancelled', 43, 0, 0, 0, NULL, NULL, ?3),
+                (3, ?1, 'Failed', 44, 0, 0, 0, 'Read error', NULL, ?3),
+                (4, ?1, 'Complete', 45, 0, 0, 0, NULL, '', ?3),
+                (5, ?1, 'Complete', 46, 4000, 1, 1, NULL, ?4, ?3)",
+            params![source, V05_SNAPSHOT, settings, large_snapshot],
+        )?;
+
+        let archive = Archive::at(path.clone())?;
+        assert_eq!(archive.snapshot_size(1), SnapshotSize::Unknown);
+        assert_eq!(archive.file_bytes(), None);
+        let records = archive.records()?;
+        assert_eq!(
+            records.iter().map(|record| record.id).collect::<Vec<_>>(),
+            [5, 4, 3, 2, 1]
+        );
+        assert_ne!(V05_SNAPSHOT.len(), V05_SNAPSHOT.chars().count());
+        assert_eq!(
+            archive.snapshot_size(1),
+            SnapshotSize::Bytes(V05_SNAPSHOT.len() as u64)
+        );
+        assert_eq!(archive.snapshot_size(2), SnapshotSize::Absent);
+        assert_eq!(archive.snapshot_size(3), SnapshotSize::Absent);
+        assert_eq!(archive.snapshot_size(4), SnapshotSize::Bytes(0));
+        assert_eq!(
+            archive.snapshot_size(5),
+            SnapshotSize::Bytes(large_snapshot.len() as u64)
+        );
+        let file_len = |name: &str| std::fs::metadata(dir.join(name)).map(|file| file.len());
+        let expected = file_len("rune-runs.sqlite3")?
+            + file_len("rune-runs.sqlite3-wal")?
+            + file_len("rune-runs.sqlite3-shm")?;
+        assert_eq!(archive.file_bytes(), Some(expected));
+        assert_eq!(records[4].settings.duration_ms, 25);
+        let run = archive.load(1)?.expect("replay from the stored snapshot");
+        assert_eq!(run.detection.unwrap().doppler_hz, 2500.0);
+        assert_eq!(run.epochs[0].telemetry.acquisitions.len(), 1);
+        assert!(run.epochs[0].telemetry.acq_grids.is_empty());
+        assert!(archive.load(2)?.is_none());
+        assert!(archive.load(3)?.is_none());
+        assert!(archive.load(4).is_err());
+        assert_eq!(
+            archive.preference("layout")?.as_deref(),
+            Some(r#"{"runs_open":true}"#)
+        );
+        let saved: (String, String, String) = legacy.query_row(
+            "SELECT source, snapshot, settings FROM analysis_runs WHERE id = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        assert_eq!(saved, (source.into(), V05_SNAPSHOT.into(), settings.into()));
+        assert_eq!(schema_sql(&legacy)?, original_schema);
+        Ok(())
+    }
+
+    #[test]
+    fn empty_library_reports_file_size_and_no_snapshot_measurements() -> Result<()> {
+        let dir = test_directory("archive-empty");
+        let path = dir.join("rune-runs.sqlite3");
+        let archive = Archive::at(path.clone())?;
+        assert!(archive.records()?.is_empty());
+        assert_eq!(archive.snapshot_size(1), SnapshotSize::Unknown);
+        assert_eq!(archive.file_bytes(), Some(std::fs::metadata(path)?.len()));
+        Ok(())
+    }
+
+    #[test]
+    fn archives_restore_a_snapshot_after_reopen() -> Result<()> {
+        let dir = test_directory("archive");
+        std::fs::create_dir_all(&dir)?;
+        round_trip(&dir.join("rune-runs.sqlite3"))
+    }
+
+    fn round_trip(path: &Path) -> Result<()> {
+        let legacy = Connection::open(path)?;
+        legacy.execute_batch(
+            "CREATE TABLE analysis_runs (id INTEGER PRIMARY KEY, source TEXT NOT NULL,
+              outcome TEXT NOT NULL, started_at INTEGER NOT NULL, samples INTEGER NOT NULL,
+              scans INTEGER NOT NULL, detected INTEGER NOT NULL, message TEXT, snapshot TEXT);",
+        )?;
+        legacy.execute(
+            "INSERT INTO analysis_runs VALUES (1, ?1, 'Complete', 42, 160000, 1, 0, NULL, ?2)",
+            params![
+                serde_json::to_string(&Source::Zero)?,
+                serde_json::to_string(&Run {
+                    samples: 160_000,
+                    scans: 1,
+                    ..Run::default()
+                })?
+            ],
+        )?;
+        drop(legacy);
+        let archive = Archive::at(path.into())?;
+        let original = archive.records()?;
+        assert_eq!(original[0].settings, Settings::default());
+        assert_eq!(archive.load(1)?.unwrap().samples, 160_000);
+        let mut record = Record {
+            id: 0,
+            settings: Settings {
+                duration_ms: 25,
+                ..Settings::default()
+            },
+            source: Source::File {
+                path: "removed.iq".into(),
+                format: IqFormat::Int16,
+            },
+            outcome: Outcome::Complete,
+            started_at: 100,
+            samples: 256,
+            scans: 0,
+            detected: false,
+            message: None,
+        };
+        let run = Run {
+            samples: 256,
+            epochs: vec![Epoch {
+                start_sample: 0,
+                samples: 256,
+                rms_dbfs: -12.0,
+                spectrum_dbfs: Some(vec![-15.0; 256]),
+                telemetry: Telemetry {
+                    acquisitions: vec![AcqRecord {
+                        prn: 31,
+                        at_ms: 0,
+                        doppler_hz: 250.0,
+                        code_phase: 0.25575,
+                        peak_ratio: 4.0,
+                        detected: true,
+                        scans: 1,
+                    }],
+                    acq_grids: vec![Arc::new(AcqGrid {
+                        prn: 31,
+                        at_ms: 0,
+                        doppler_hz: vec![-70.0, 0.0, 250.0],
+                        code_chips: vec![0.0, 0.25575, 1022.0],
+                        power: vec![0.0, 1.0, 0.3, 0.0, 0.1, 0.5, 0.0, 4.0, 0.2],
+                        peak_row: 2,
+                        peak_col: 1,
+                        simulated: false,
+                    })],
+                    ..Telemetry::default()
+                },
+            }],
+            ..Run::default()
+        };
+        archive.save(&mut record, Some(&run))?;
+        let first_id = record.id;
+        let payload_bytes = serde_json::to_string(&run)?.len() as u64;
+        assert_eq!(
+            archive.clone().snapshot_size(first_id),
+            SnapshotSize::Bytes(payload_bytes)
+        );
+        record.source = Source::Zero;
+        record.outcome = Outcome::Cancelled;
+        record.samples = 0;
+        archive.save(&mut record, None)?;
+        assert_eq!(archive.snapshot_size(record.id), SnapshotSize::Absent);
+        let reopened = Archive::at(path.into())?;
+        let entries = reopened.records()?;
+        assert_eq!(
+            reopened.snapshot_size(first_id),
+            SnapshotSize::Bytes(payload_bytes)
+        );
+        assert_eq!(reopened.snapshot_size(record.id), SnapshotSize::Absent);
+        assert_eq!(
+            entries.iter().map(|entry| entry.id).collect::<Vec<_>>(),
+            [record.id, first_id, 1]
+        );
+        assert_eq!(entries[1].source.format(), "Int16 LE IQ");
+        assert!(entries[1].matches("removed.iq"));
+        assert_eq!(entries[1].settings.duration_ms, 25);
+        assert!(reopened.load(record.id)?.is_none());
+        let snapshot = reopened.load(first_id)?.expect("saved snapshot");
+        assert_eq!(
+            snapshot.epochs[0].spectrum_dbfs,
+            run.epochs[0].spectrum_dbfs
+        );
+        assert_eq!(
+            snapshot.epochs[0].telemetry.acq_grids,
+            run.epochs[0].telemetry.acq_grids
+        );
+        assert_eq!(
+            snapshot.epochs[0].telemetry.acquisitions,
+            run.epochs[0].telemetry.acquisitions
+        );
+        assert!(reopened.load(1)?.unwrap().epochs.is_empty());
+
+        // Simulate a damaged payload alongside valid, duplicate, and unmatched grids.
+        let mut damaged = serde_json::to_value(&run)?;
+        let grids = damaged["epochs"][0]["telemetry"]["acq_grids"]
+            .as_array_mut()
+            .unwrap();
+        grids.push(grids[0].clone());
+        grids.push(serde_json::json!("%%%"));
+        grids.push(serde_json::json!({"power": [0]}));
+        let mut unmatched = (*run.epochs[0].telemetry.acq_grids[0]).clone();
+        unmatched.at_ms += 1;
+        let extra_grid = serde_json::to_value(Telemetry {
+            acq_grids: vec![Arc::new(unmatched)],
+            ..Telemetry::default()
+        })?;
+        grids.push(extra_grid["acq_grids"][0].clone());
+        reopened.connect()?.execute(
+            "INSERT INTO analysis_runs SELECT ?1, source, outcome, started_at, samples, scans, detected,
+             message, ?2, settings FROM analysis_runs WHERE id = ?3",
+            params![record.id + 1, damaged.to_string(), first_id],
+        )?;
+        let restored = reopened.load(record.id + 1)?.unwrap();
+        assert_eq!(
+            restored.epochs[0].telemetry.acq_grids,
+            snapshot.epochs[0].telemetry.acq_grids
+        );
+        assert_eq!(
+            reopened.load(first_id)?.unwrap().epochs[0]
+                .telemetry
+                .acq_grids,
+            run.epochs[0].telemetry.acq_grids
+        );
+        Ok(())
+    }
+}

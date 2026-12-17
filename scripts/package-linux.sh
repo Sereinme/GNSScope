@@ -34,7 +34,7 @@ if [[ "${skip_build}" == false ]]; then
     cargo build --release --locked -p gnsscope --target-dir target
 fi
 
-version="$(awk -F '"' '/^version = / { print $2; exit }' spikes/rune/Cargo.toml)"
+version="$(awk -F '"' '/^version = / { print $2; exit }' crates/gnsscope/Cargo.toml)"
 binary_path="${repository_root}/target/release/gnsscope"
 dist_dir="${repository_root}/target/release/dist"
 package_root="${repository_root}/target/release/package/linux/GNSScope-${version}"
@@ -60,7 +60,7 @@ mkdir -p "${dist_dir}" "${package_root}/bin" "${package_root}/share/applications
 install -m 755 "${binary_path}" "${package_root}/bin/gnsscope"
 install -m 644 packaging/linux/io.gnsscope.desktop "${package_root}/share/applications/io.gnsscope.desktop"
 install -m 644 README.md README.zh-CN.md "${package_root}/"
-install -Dm 644 spikes/rune/assets/GNSScope.svg "${package_root}/share/icons/hicolor/scalable/apps/io.gnsscope.svg"
+install -Dm 644 crates/gnsscope/assets/GNSScope.svg "${package_root}/share/icons/hicolor/scalable/apps/io.gnsscope.svg"
 install -d "${package_root}/licenses"
 install -m 644 licenses/rune-*.txt "${package_root}/licenses/"
 
@@ -73,11 +73,11 @@ mkdir -p "${deb_root}/DEBIAN" "${deb_root}/usr/bin" "${deb_root}/usr/share/appli
 install -m 755 "${binary_path}" "${deb_root}/usr/bin/gnsscope"
 install -m 644 packaging/linux/io.gnsscope.desktop "${deb_root}/usr/share/applications/io.gnsscope.desktop"
 install -m 644 README.md README.zh-CN.md licenses/rune-*.txt "${deb_root}/usr/share/doc/gnsscope/"
-install -Dm 644 spikes/rune/assets/GNSScope.svg "${deb_root}/usr/share/icons/hicolor/scalable/apps/io.gnsscope.svg"
+install -Dm 644 crates/gnsscope/assets/GNSScope.svg "${deb_root}/usr/share/icons/hicolor/scalable/apps/io.gnsscope.svg"
 
 cat >"${deb_root}/DEBIAN/control" <<EOF
 Package: gnsscope
-Version: ${version}
+Version: ${version/-dev/~dev}
 Section: science
 Priority: optional
 Architecture: amd64

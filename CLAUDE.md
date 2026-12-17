@@ -65,7 +65,7 @@ Zero-dependency static GPS L1 C/A data. `gps_l1ca.rs` exposes the generated `PRN
 
 ### `gnsscope`
 
-The Rune workbench in `spikes/rune` is the only desktop binary and the default Cargo member. All release builds use `gnsscope` and the root lockfile. The workbench provides editable configuration, a background processing queue, linked GNSS plots, historical replay and read-only Raw/Smoothed/Kalman comparison. Settings and analysis results live in `rune-runs.sqlite3`. Use `GNSSCOPE_RUNE_LIBRARY` to isolate test runs.
+The Rune workbench in `crates/gnsscope` is the only desktop binary and the default Cargo member. All release builds use `gnsscope` and the root lockfile. The workbench provides editable configuration, a background processing queue, linked GNSS plots, historical replay and read-only Raw/Smoothed/Kalman comparison. Settings and analysis results live in `rune-runs.sqlite3`. Use `GNSSCOPE_RUNE_LIBRARY` to isolate test runs.
 
 Completed processing-run snapshots are immutable. Reprocessing creates a new processing run with a new configuration snapshot. The active processing run and selected processing run are separate concepts; browsing history must not stop background processing.
 
