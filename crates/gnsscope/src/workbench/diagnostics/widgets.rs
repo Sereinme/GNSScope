@@ -267,8 +267,10 @@ pub fn prn_chips(
                 } else {
                     focus.text(prn, t.ink, t)
                 },
-            ))
-            .on_press(move |state: &mut State| Action::Toggle(prn).apply(state));
+            ));
+        let chip = crate::workbench::activate_button(chip, move |state, _| {
+            Action::Toggle(prn).apply(state)
+        });
         chips = chips.child(crate::workbench::ContextMenu::satellite(chip, side, prn));
     }
     chips

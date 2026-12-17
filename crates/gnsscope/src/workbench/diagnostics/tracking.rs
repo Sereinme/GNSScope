@@ -15,6 +15,8 @@ use crate::{State, i18n};
 use rune::{El, canvas_with, col, el, row};
 
 const TRAIL: usize = 48;
+mod correlators;
+pub(super) use correlators::CorrelatorCache;
 
 pub(super) fn selected_metric_prn(
     state: &crate::workspace::Analysis<'_>,
@@ -317,6 +319,18 @@ pub(super) fn view(
     } else {
         selected
     };
+    let selected = state.focus_prn.or(selected);
+    let time_series = correlators::view(
+        state,
+        t,
+        run,
+        selected,
+        raw,
+        expanded == Some(Id::Correlator),
+    );
+    if expanded == Some(Id::Correlator) {
+        return time_series;
+    }
     let track = selected.and_then(|prn| {
         let epoch = epoch?;
         if raw {
@@ -330,6 +344,11 @@ pub(super) fn view(
         track,
         t,
         state.shown_settings().spacing_chips as f32,
+    )
+    .children(
+        selected
+            .zip(epoch)
+            .map(|(prn, e)| correlators::taps(state, t, e, prn, raw)),
     );
     let trail = selected.map_or_else(Vec::new, |prn| prompt_trail(run, prn, cursor, TRAIL, raw));
     let constellation = constellation_card(selected, trail, t);
@@ -345,6 +364,7 @@ pub(super) fn view(
         .child(history)
         .child(channels)
         .child(details)
+        .child(time_series)
         .child(events)
 }
 
@@ -467,14 +487,6 @@ fn correlator_card(prn: Option<u8>, track: Option<&TrackDiag>, t: Theme, spacing
             (0.0, apex, t.cyan),
             (spacing, late, t.amber),
         ];
-        shape = shape.stroke(
-            points
-                .iter()
-                .map(|&(c, v, _)| [x(c), y(v)])
-                .collect::<Vec<_>>(),
-            1.5,
-            t.ink.alpha(0.8),
-        );
         for (chips, value, ink) in points {
             shape = shape.fill(circle(x(chips), y(value), 4.0), ink);
         }

@@ -8,18 +8,12 @@ use num_complex::Complex;
 use std::collections::VecDeque;
 use std::f64::consts::TAU;
 
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+mod pair;
+
 const GPS_L1_FREQ: f64 = 1575.42e6;
 const GPS_L1_CA_CODE_RATE: f64 = 1.023e6;
 const CARRIER_RENORMALIZATION_INTERVAL_SAMPLES: usize = 256;
-
-#[inline(always)]
-fn apply_prn_chip(value: Complex<f64>, chip: i8) -> Complex<f64> {
-    let sign_bit = ((chip < 0) as u64) << 63;
-    Complex::new(
-        f64::from_bits(value.re.to_bits() ^ sign_bit),
-        f64::from_bits(value.im.to_bits() ^ sign_bit),
-    )
-}
 
 #[inline(always)]
 fn complex_mul_fma(left: Complex<f64>, right: Complex<f64>) -> Complex<f64> {
@@ -95,9 +89,30 @@ pub struct TrackingOutput {
     pub dll_error: f64,
 }
 
+type Taps = (Complex<f64>, Complex<f64>, Complex<f64>);
+
+struct CorrelationParams {
+    carrier: Complex<f64>,
+    rotation: Complex<f64>,
+    step: f64,
+    spacing: f64,
+}
+
+impl CorrelationParams {
+    // One chip for the tap offset and one for rounding headroom. The fast
+    // loop still performs every code NCO addition in its original order.
+    fn interior_limit(&self) -> f64 {
+        if (0.0..=1.0).contains(&self.step) && (0.0..=1.0).contains(&self.spacing) {
+            CODE_LENGTH as f64 - 2.0 - CARRIER_RENORMALIZATION_INTERVAL_SAMPLES as f64 * self.step
+        } else {
+            0.0
+        }
+    }
+}
+
 pub struct DllPllTracking {
     config: TrackingConfig,
-    code: &'static [i8; CODE_LENGTH],
+    chips: Box<[f64; CODE_LENGTH]>,
     t: f64,
     carrier_freq_hz: f64,
     carrier_phase_rad: f64,
@@ -168,7 +183,8 @@ impl DllPllTracking {
         };
         Self {
             config: config.clone(),
-            code: &PRN_CODES[prn],
+            // A chip is exactly +1 or -1. Expand once, outside the sample loop.
+            chips: Box::new(PRN_CODES[prn].map(f64::from)),
             t,
             carrier_freq_hz: config.if_freq + doppler_hz,
             carrier_phase_rad: 0.0,
@@ -203,10 +219,12 @@ impl DllPllTracking {
     }
 
     pub fn process(&mut self, samples: &[Complex<f64>]) -> TrackingOutput {
-        let fs = self.config.fs;
+        let taps = self.correlate(samples);
+        self.finish_ms(taps)
+    }
+
+    fn finish_ms(&mut self, (e, p, l): Taps) -> TrackingOutput {
         let spc_chips = self.config.early_late_spc;
-        let spc_s = spc_chips * fs / self.code_freq_chips_per_s;
-        let (e, p, l) = self.correlate(samples, spc_s);
         // Coherent accumulator (N ms before loop update)
         self.coh_early += e;
         self.coh_prompt += p;
@@ -351,56 +369,101 @@ impl DllPllTracking {
         self.health_metrics_initialized = false;
     }
 
-    fn correlate(
-        &mut self,
+    pub(crate) const BATCH_WIDTH: usize =
+        if cfg!(all(target_arch = "aarch64", target_feature = "neon")) {
+            2
+        } else {
+            1
+        };
+
+    pub(crate) fn process_pair(
+        a: &mut Self,
+        b: &mut Self,
         samples: &[Complex<f64>],
-        spc_s: f64,
-    ) -> (Complex<f64>, Complex<f64>, Complex<f64>) {
+    ) -> [TrackingOutput; 2] {
+        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+        {
+            // SAFETY: this target guarantees NEON. All memory access is bounds checked.
+            let [left, right] = unsafe { pair::correlate(a, b, samples) };
+            [a.finish_ms(left), b.finish_ms(right)]
+        }
+        #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+        [a.process(samples), b.process(samples)]
+    }
+
+    fn correlation_params(&self) -> CorrelationParams {
         let fs = self.config.fs;
-        let spc_chips = spc_s / fs * self.code_freq_chips_per_s;
-        let phase_step_rad = TAU * self.carrier_freq_hz / fs;
-        let (initial_sin, initial_cos) = (TAU * self.carrier_phase_rad).sin_cos();
-        let (step_sin, step_cos) = phase_step_rad.sin_cos();
-        let mut carrier = Complex::new(initial_cos, -initial_sin);
-        let carrier_step = Complex::new(step_cos, -step_sin);
+        // Keep the conversion through sample spacing for bitwise compatibility.
+        let spc_s = self.config.early_late_spc * fs / self.code_freq_chips_per_s;
+        let (s, c) = (TAU * self.carrier_phase_rad).sin_cos();
+        let (ds, dc) = (TAU * self.carrier_freq_hz / fs).sin_cos();
+        CorrelationParams {
+            carrier: Complex::new(c, -s),
+            rotation: Complex::new(dc, -ds),
+            step: self.code_freq_chips_per_s / fs,
+            spacing: spc_s / fs * self.code_freq_chips_per_s,
+        }
+    }
+
+    fn advance_carrier(&mut self, samples: usize) {
+        self.carrier_phase_rad = (self.carrier_phase_rad
+            + samples as f64 * self.carrier_freq_hz / self.config.fs)
+            .rem_euclid(1.0);
+    }
+
+    fn correlate(&mut self, samples: &[Complex<f64>]) -> Taps {
+        let params = self.correlation_params();
+        let limit = params.interior_limit();
+        let CorrelationParams {
+            mut carrier,
+            rotation: carrier_step,
+            step: code_phase_step,
+            spacing: spc_chips,
+        } = params;
         let mut e = Complex::new(0.0, 0.0);
         let mut p = Complex::new(0.0, 0.0);
         let mut l = Complex::new(0.0, 0.0);
         let code_length = CODE_LENGTH as f64;
-        let code_phase_step = self.code_freq_chips_per_s / fs;
         let mut code_phase = self.code_phase_chips;
-        for (i, sample) in samples.iter().enumerate() {
-            let wiped = complex_mul_fma(*sample, carrier);
-            let ci = code_phase as usize;
-            let early_phase = code_phase - spc_chips;
-            let ei = if early_phase < 0.0 {
-                (early_phase + code_length) as usize
-            } else {
-                early_phase as usize
+        macro_rules! accumulate {
+            ($block:expr,$wrap:expr) => {
+                for sample in $block {
+                    let wiped = complex_mul_fma(*sample, carrier);
+                    let ci = code_phase as usize;
+                    let early_phase = code_phase - spc_chips;
+                    let late_phase = code_phase + spc_chips;
+                    let ei = if $wrap && early_phase < 0.0 {
+                        early_phase + code_length
+                    } else {
+                        early_phase
+                    } as usize;
+                    let li = if $wrap && late_phase >= code_length {
+                        late_phase - code_length
+                    } else {
+                        late_phase
+                    } as usize;
+                    e += wiped * self.chips[ei];
+                    p += wiped * self.chips[ci];
+                    l += wiped * self.chips[li];
+                    code_phase += code_phase_step;
+                    if $wrap && code_phase >= code_length {
+                        code_phase -= code_length;
+                    }
+                    carrier = complex_mul_fma(carrier, carrier_step);
+                }
             };
-            e += apply_prn_chip(wiped, self.code[ei]);
-            p += apply_prn_chip(wiped, self.code[ci]);
-            let late_phase = code_phase + spc_chips;
-            let li = if late_phase >= code_length {
-                (late_phase - code_length) as usize
+        }
+        for block in samples.chunks(CARRIER_RENORMALIZATION_INTERVAL_SAMPLES) {
+            if code_phase >= 1.0 && code_phase < limit {
+                accumulate!(block, false);
             } else {
-                late_phase as usize
-            };
-            l += apply_prn_chip(wiped, self.code[li]);
-            code_phase += code_phase_step;
-            if code_phase >= code_length {
-                code_phase -= code_length;
+                accumulate!(block, true);
             }
-            carrier = complex_mul_fma(carrier, carrier_step);
-            if i % CARRIER_RENORMALIZATION_INTERVAL_SAMPLES
-                == CARRIER_RENORMALIZATION_INTERVAL_SAMPLES - 1
-            {
+            if block.len() == CARRIER_RENORMALIZATION_INTERVAL_SAMPLES {
                 carrier /= carrier.norm();
             }
         }
-        self.carrier_phase_rad = (self.carrier_phase_rad
-            + samples.len() as f64 * self.carrier_freq_hz / fs)
-            .rem_euclid(1.0);
+        self.advance_carrier(samples.len());
         (e, p, l)
     }
 
@@ -495,6 +558,51 @@ impl DllPllTracking {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paired_correlations_match_scalar_at_wrap_and_renormalization() {
+        let mut random = fastrand::Rng::with_seed(731);
+        let samples: Vec<_> = (0..10230)
+            .map(|_| Complex::new(random.i16(..) as f64, random.i16(..) as f64))
+            .collect();
+        for (fs, spacing) in [(4e6, 0.5), (10.23e6, 0.1), (1e6, 1.25)] {
+            let make = |prn, doppler, phase| {
+                DllPllTracking::new(
+                    prn,
+                    doppler,
+                    phase,
+                    TrackingConfig {
+                        fs,
+                        early_late_spc: spacing,
+                        coherent_ms: 2,
+                        ..Default::default()
+                    },
+                    1234567,
+                )
+            };
+            let mut a = make(0, -3750., 0.01);
+            let mut b = make(31, 2250., 1022.99);
+            let mut left = make(0, -3750., 0.01);
+            let mut right = make(31, 2250., 1022.99);
+            for n in [0, 1, 255, 256, 257, 511, 512, 4000, 10230] {
+                let chunk = &samples[..n];
+                let actual = DllPllTracking::process_pair(&mut a, &mut b, chunk);
+                let expected = [left.process(chunk), right.process(chunk)];
+                assert_eq!(actual, expected);
+                for (x, y) in actual.iter().zip(expected) {
+                    assert_eq!(x.prompt.re.to_bits(), y.prompt.re.to_bits());
+                    assert_eq!(x.prompt.im.to_bits(), y.prompt.im.to_bits());
+                }
+                for (x, y) in [(&a, &left), (&b, &right)] {
+                    assert_eq!(x.carrier_phase_rad.to_bits(), y.carrier_phase_rad.to_bits());
+                    assert_eq!(
+                        x.code_freq_chips_per_s.to_bits(),
+                        y.code_freq_chips_per_s.to_bits()
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn test_cn0_nwpr_known_prompt_snr() {

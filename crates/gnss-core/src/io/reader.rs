@@ -8,6 +8,7 @@ use num_complex::Complex;
 use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 /// Supported IQ sample formats.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -20,6 +21,7 @@ pub enum IqFormat {
 
 /// IQ file reader.
 pub struct IqReader {
+    timing: Option<(Duration, Duration)>,
     reader: BufReader<File>,
     format: IqFormat,
     raw_buffer: Vec<u8>,
@@ -35,12 +37,22 @@ impl IqReader {
         let file = File::open(path)?;
         let file_size = file.metadata()?.len();
         Ok(Self {
+            timing: None,
             reader: BufReader::with_capacity(256 * 1024, file),
             format,
             raw_buffer: Vec::new(),
             file_size,
             bytes_read: 0,
         })
+    }
+
+    /// Reset and enable cumulative raw read (including scratch resize) and conversion timings.
+    pub fn enable_timing(&mut self) {
+        self.timing = Some(Default::default());
+    }
+
+    pub fn timing(&self) -> Option<(Duration, Duration)> {
+        self.timing
     }
 
     /// Number of complex samples in the file.
@@ -77,6 +89,7 @@ impl IqReader {
 
     fn read_int8(&mut self, buffer: &mut [Complex<f64>], n: usize) -> std::io::Result<usize> {
         let bytes = self.read_raw(n * 2)?;
+        let start = self.timing.map(|_| Instant::now());
         let samples_read = bytes / 2;
         for (sample, iq) in buffer
             .iter_mut()
@@ -84,12 +97,16 @@ impl IqReader {
         {
             *sample = Complex::new(iq[0] as i8 as f64, iq[1] as i8 as f64);
         }
+        if let (Some((_, convert)), Some(start)) = (&mut self.timing, start) {
+            *convert += start.elapsed();
+        }
         self.bytes_read += bytes as u64;
         Ok(samples_read)
     }
 
     fn read_int16(&mut self, buffer: &mut [Complex<f64>], n: usize) -> std::io::Result<usize> {
         let bytes = self.read_raw(n * 4)?;
+        let start = self.timing.map(|_| Instant::now());
         let samples_read = bytes / 4;
         for (sample, iq) in buffer
             .iter_mut()
@@ -99,11 +116,15 @@ impl IqReader {
             let q_val = i16::from_le_bytes([iq[2], iq[3]]);
             *sample = Complex::new(i_val as f64, q_val as f64);
         }
+        if let (Some((_, convert)), Some(start)) = (&mut self.timing, start) {
+            *convert += start.elapsed();
+        }
         self.bytes_read += bytes as u64;
         Ok(samples_read)
     }
 
     fn read_raw(&mut self, byte_count: usize) -> std::io::Result<usize> {
+        let start = self.timing.map(|_| Instant::now());
         self.raw_buffer.resize(byte_count, 0);
         let mut bytes_read = 0;
         while bytes_read < byte_count {
@@ -114,6 +135,9 @@ impl IqReader {
                 break;
             }
             bytes_read += read;
+        }
+        if let (Some((read, _)), Some(start)) = (&mut self.timing, start) {
+            *read += start.elapsed();
         }
         Ok(bytes_read)
     }

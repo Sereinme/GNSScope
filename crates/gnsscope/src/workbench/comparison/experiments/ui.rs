@@ -1,0 +1,640 @@
+use super::*;
+use rune::text_input;
+mod summary;
+
+const PAGE: usize = 5;
+const GPS_LIMITS: [&str; 2] = [
+    "Increasing GPS time · interpolate ≤ 2 s · no extrapolation",
+    "GPS 时间严格递增 · 间隔 ≤ 2 秒可插值 · 不外推",
+];
+fn line() -> El {
+    row().center_y().gap(ITEM_GAP).min_w(0.)
+}
+fn action(
+    t: Theme,
+    key: impl Into<String>,
+    title: &str,
+    icon: Icon,
+    active: bool,
+    f: impl Fn(&mut State) + Clone + 'static,
+) -> El {
+    activate_button(
+        icon_button(t, key, title, icon, active, false),
+        move |s, _| f(s),
+    )
+}
+fn name(s: &State, r: &Record) -> String {
+    s.projects
+        .run_name(r.id)
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| source_title(&r.source))
+}
+fn input(s: &State, t: Theme, i: usize, key: &'static str, hint: &'static str) -> El {
+    text_input(&s.experiments.edits[i], MONO)
+        .key(key)
+        .label(hint)
+        .single_line()
+        .color(t.ink)
+        .padding(6.)
+        .radius(CONTROL_RADIUS)
+        .border(1., t.border)
+        .focus_ring(1., 1., t.cyan)
+        .placeholder(hint, t.quiet)
+        .help(hint)
+        .on_edit(move |s: &mut State| &mut s.experiments.edits[i])
+        .on_input_change(move |s: &mut State, _| {
+            if i == 0 {
+                s.experiments.page = 0
+            } else {
+                s.experiments.validation = None
+            }
+        })
+        .on_submit(move |s: &mut State, _| match i {
+            1 | 2 => apply(s),
+            3 => stationary(s),
+            _ => (),
+        })
+        .w(0.)
+        .min_w(0.)
+        .grow(1.)
+}
+fn toggle(s: &mut State, id: i64) {
+    let p = &mut s.experiments.prefs;
+    if p.ids.contains(&id) {
+        p.ids.retain(|x| *x != id)
+    } else if p.ids.len() < LIMIT {
+        p.ids.push(id)
+    } else {
+        return;
+    }
+    refresh(s, true)
+}
+fn history(s: &State, t: Theme) -> El {
+    let l = s.ui.language;
+    let e = &s.experiments;
+    let p = &e.prefs;
+    let q = e.edits[0].text.trim().to_lowercase();
+    let entries: Vec<_> = s
+        .records
+        .iter()
+        .filter(|r| {
+            eligible(r)
+                && e.signal_filter.is_none_or(|f| r.settings.signal == f)
+                && (q.is_empty()
+                    || r.id.to_string() == q.trim_start_matches('#')
+                    || name(s, r).to_lowercase().contains(&q)
+                    || r.matches(&q))
+        })
+        .skip(e.page * PAGE)
+        .take(PAGE + 1)
+        .collect();
+    let previous = icon_button(
+        t,
+        "experiments-prev",
+        l.choose("Previous page", "上一页"),
+        Icon::Previous,
+        false,
+        e.page == 0,
+    );
+    let mut signals = line().flex_wrap();
+    for (filter, key, title) in [
+        (None, "all", l.choose("All GPS", "全部 GPS")),
+        (Some(Signal::L1), "l1", "L1 C/A"),
+        (Some(Signal::L2c), "l2c", "L2C CM+CL"),
+    ] {
+        let active = e.signal_filter == filter;
+        let item = literal(title, UI_DETAIL, if active { t.cyan } else { t.muted })
+            .key(format!("experiments-filter-{key}"))
+            .role("button")
+            .label(title)
+            .checked(active)
+            .focusable(true)
+            .focus_ring(1., 1., t.cyan)
+            .cursor(Cursor::Pointer)
+            .px(8.)
+            .py(4.)
+            .radius(4.)
+            .fill(if active { t.cyan.alpha(0.12) } else { t.field })
+            .hover_fill(t.ink.alpha(0.08))
+            .help(l.choose(
+                "Filter completed runs by GPS signal and stored component",
+                "按 GPS 信号及已存分量筛选已完成运行",
+            ));
+        signals = signals.child(activate_button(item, move |s, _| {
+            s.experiments.signal_filter = filter;
+            s.experiments.page = 0
+        }));
+    }
+    let mut block = panel(t)
+        .gap(ITEM_GAP)
+        .min_w(0.)
+        .child(
+            line()
+                .child(literal(l.choose("Completed runs", "已完成运行"), SECTION, t.ink).grow(1.))
+                .child(literal(format!("{} / {LIMIT}", p.ids.len()), MONO, t.muted)),
+        )
+        .child(signals)
+        .child(
+            line()
+                .child(input(
+                    s,
+                    t,
+                    0,
+                    "experiments-search",
+                    l.choose("Name, signal or #ID", "名称、信号或编号"),
+                ))
+                .child(if e.page == 0 {
+                    previous
+                } else {
+                    activate_button(previous, |s, _| {
+                        s.experiments.page = s.experiments.page.saturating_sub(1)
+                    })
+                })
+                .child(literal((e.page + 1).to_string(), MONO, t.muted))
+                .child(if entries.len() > PAGE {
+                    action(
+                        t,
+                        "experiments-next",
+                        l.choose("Next page", "下一页"),
+                        Icon::Next,
+                        false,
+                        |s| s.experiments.page += 1,
+                    )
+                } else {
+                    icon_button(
+                        t,
+                        "experiments-next",
+                        l.choose("Next page", "下一页"),
+                        Icon::Next,
+                        false,
+                        true,
+                    )
+                }),
+        );
+    if entries.is_empty() {
+        block = block.child(literal(
+            l.choose("No matching L1 or L2C runs", "没有匹配的 L1 或 L2C 运行"),
+            UI_DETAIL,
+            t.muted,
+        ))
+    }
+    for r in entries.into_iter().take(PAGE) {
+        let id = r.id;
+        let picked = p.ids.contains(&id);
+        let title = format!("#{id}  {}", name(s, r));
+        let disabled = !picked && p.ids.len() == LIMIT;
+        let btn = icon_button(
+            t,
+            format!("experiments-run-{id}"),
+            if picked {
+                l.choose("Remove run", "移除运行")
+            } else {
+                l.choose("Add run", "加入运行")
+            },
+            if picked { Icon::Check } else { Icon::Plus },
+            picked,
+            disabled,
+        );
+        block = block.child(
+            line()
+                .child(if disabled {
+                    btn
+                } else {
+                    activate_button(btn, move |s, _| toggle(s, id))
+                })
+                .child(
+                    col()
+                        .min_w(0.)
+                        .grow(1.)
+                        .child(
+                            literal(title.clone(), UI_BODY, t.ink)
+                                .truncate()
+                                .help_when_truncated(title),
+                        )
+                        .child(
+                            literal(
+                                format!("{} · {}", r.settings.signal.title(), r.date()),
+                                UI_DETAIL,
+                                t.muted,
+                            )
+                            .truncate(),
+                        ),
+                ),
+        );
+    }
+    block
+}
+
+fn reset(s: &mut State) {
+    let e = &mut s.experiments;
+    e.prefs.window = None;
+    e.edits[1] = TextEdit::default();
+    e.edits[2] = TextEdit::default();
+    refresh(s, true)
+}
+fn apply(s: &mut State) {
+    let e = &mut s.experiments;
+    if e.edits[1].text.trim().is_empty() && e.edits[2].text.trim().is_empty() {
+        reset(s);
+        return;
+    }
+    let parse = |i: usize| e.edits[i].text.trim().parse::<f64>().ok();
+    let Some((a, b)) = parse(1)
+        .zip(parse(2))
+        .filter(|&(a, b)| a >= 0. && b.is_finite() && a < b)
+    else {
+        e.validation = Some(Failure::Interval);
+        return;
+    };
+    e.prefs.window = Some([a, b]);
+    refresh(s, true)
+}
+fn stationary(s: &mut State) {
+    let e = &mut s.experiments;
+    let parts: Vec<_> = e.edits[3].text.split(',').map(str::trim).collect();
+    let Some(p) = truth::point(&parts) else {
+        e.validation = Some(Failure::Coordinates);
+        return;
+    };
+    e.input = Input::Static(p);
+    refresh(s, false)
+}
+fn controls(s: &State, t: Theme) -> El {
+    let l = s.ui.language;
+    let e = &s.experiments;
+    let p = &e.prefs;
+    let mut block = panel(t).gap(ITEM_GAP).min_w(0.).child(literal(
+        l.choose("Baseline & alignment", "基线与对齐"),
+        SECTION,
+        t.ink,
+    ));
+    for (i, &id) in p.ids.iter().enumerate() {
+        let Some(r) = s.records.iter().find(|r| r.id == id) else {
+            continue;
+        };
+        let base = p.base == Some(id);
+        let title = format!("#{id}  {} · {}", name(s, r), r.settings.signal.title());
+        block = block.child(
+            line()
+                .child(dot(plots::ink(i, t)))
+                .child(
+                    literal(title.clone(), UI_BODY, t.ink)
+                        .min_w(0.)
+                        .grow(1.)
+                        .truncate()
+                        .help_when_truncated(title),
+                )
+                .child(action(
+                    t,
+                    format!("experiments-base-{id}"),
+                    l.choose("Set baseline", "设为基线"),
+                    Icon::Flag,
+                    base,
+                    move |s| {
+                        s.experiments.prefs.base = Some(id);
+                        refresh(s, true)
+                    },
+                ))
+                .child(action(
+                    t,
+                    format!("experiments-remove-{id}"),
+                    l.choose("Remove run", "移除运行"),
+                    Icon::Close,
+                    false,
+                    move |s| toggle(s, id),
+                )),
+        );
+    }
+    if !p.ready(e.input != Input::None) {
+        block = block.child(literal(
+            l.choose(
+                "Select 2–8 runs and flag a baseline, or select one run with independent truth.",
+                "选 2–8 个运行，用旗标指定基线。单个运行可配合独立真值分析。",
+            ),
+            UI_DETAIL,
+            t.muted,
+        ).wrap())
+    }
+    let mut modes = line().flex_wrap();
+    for (gps, key, icon, title) in [
+        (
+            false,
+            "experiments-elapsed",
+            Icon::Clock,
+            l.choose("Elapsed · s", "录制时间 · s"),
+        ),
+        (
+            true,
+            "experiments-gps",
+            Icon::Globe,
+            l.choose("GPS · s since epoch", "GPS 起算秒 · s"),
+        ),
+    ] {
+        modes = modes.child(
+            line()
+                .child(action(t, key, title, icon, p.gps == gps, move |s| {
+                    if s.experiments.prefs.gps != gps {
+                        s.experiments.prefs.gps = gps;
+                        reset(s)
+                    }
+                }))
+                .child(literal(
+                    title,
+                    UI_DETAIL,
+                    if p.gps == gps { t.ink } else { t.muted },
+                )),
+        );
+    }
+    block = block.child(divider(t)).child(modes).child(
+        line()
+            .child(input(
+                s,
+                t,
+                1,
+                "experiments-start",
+                l.choose("Start · s", "起点 · s"),
+            ))
+            .child(input(
+                s,
+                t,
+                2,
+                "experiments-end",
+                l.choose("End · s", "终点 · s"),
+            ))
+            .child(action(
+                t,
+                "experiments-apply",
+                l.choose("Apply common interval", "应用公共区间"),
+                Icon::Check,
+                false,
+                apply,
+            ))
+            .child(action(
+                t,
+                "experiments-reset",
+                l.choose("Full overlap", "整个重叠区间"),
+                Icon::Reset,
+                false,
+                reset,
+            )),
+    );
+    if p.gps {
+        block = block.child(
+            literal(
+                l.choose(
+                    "GPS week × 604800 + SOW · timed epochs only",
+                    "GPS 周 × 604800 + 周内秒 · 仅有时标的历元",
+                ),
+                UI_DETAIL,
+                t.amber,
+            )
+            .wrap(),
+        )
+    }
+    let title = l.choose(
+        "Import static or dynamic ECEF CSV",
+        "导入静态或动态 ECEF CSV",
+    );
+    let open = activate_button(
+        icon_button(t, "experiments-import", title, Icon::Folder, false, false),
+        move |_, tx| {
+            tx.open_file(
+                rune::FileDialogOptions {
+                    title: title.into(),
+                    ..Default::default()
+                },
+                |s: &mut State, result, _| match result {
+                    Ok(Some(path)) => {
+                        let e = &mut s.experiments;
+                        e.revision += 1;
+                        e.input = Input::File(path, e.revision);
+                        refresh(s, false)
+                    }
+                    Err(_) => s.experiments.validation = Some(Failure::File),
+                    Ok(None) => (),
+                },
+            );
+        },
+    );
+    let status = match &e.input {
+        Input::None => l
+            .choose("Relative to baseline only", "仅相对基线")
+            .to_owned(),
+        Input::Static([x, y, z]) => format!("ECEF · {x}, {y}, {z} m"),
+        Input::File(path, _) => format!(
+            "{} · {}",
+            if e.busy || e.problem.is_some() {
+                "CSV"
+            } else if e.dynamic {
+                l.choose("Dynamic", "动态")
+            } else {
+                l.choose("Static", "静态")
+            },
+            path.display()
+        ),
+    };
+    block = block
+        .child(divider(t))
+        .child(
+            line()
+                .child(literal(l.choose("Independent truth", "独立真值"), SECTION, t.ink).grow(1.))
+                .child(open)
+                .child(action(
+                    t,
+                    "experiments-clear",
+                    l.choose("Clear truth", "清除真值"),
+                    Icon::Close,
+                    false,
+                    |s| {
+                        s.experiments.input = Input::None;
+                        s.experiments.edits[3] = TextEdit::default();
+                        refresh(s, false)
+                    },
+                )),
+        )
+        .child(
+            line()
+                .child(input(s, t, 3, "experiments-xyz", "ECEF · x_m,y_m,z_m"))
+                .child(action(
+                    t,
+                    "experiments-static",
+                    l.choose("Use static ECEF (m)", "采用静态 ECEF 坐标（米）"),
+                    Icon::Check,
+                    false,
+                    stationary,
+                )),
+        )
+        .child(
+            literal(status.clone(), UI_DETAIL, t.ink)
+                .truncate()
+                .help_when_truncated(status),
+        );
+    if matches!(e.input, Input::File(..)) {
+        block =
+            block.child(literal(l.choose(GPS_LIMITS[0], GPS_LIMITS[1]), UI_DETAIL, t.muted).wrap());
+    }
+    block
+}
+
+fn comparison_help(s: &State, t: Theme) -> El {
+    let l = s.ui.language;
+    let pairing = if s.experiments.input == Input::None {
+        l.choose(
+            "Pairing uses equal elapsed times or nearest GPS time within 1 ms. Relative differences only.",
+            "录制时间要求相同，GPS 时间取 1 毫秒内最近点。只报告相对差异。",
+        )
+    } else {
+        l.choose(
+            "ENU is solution minus truth. Coverage counts matched fixes in the shared interval.",
+            "ENU 为定位解减真值。覆盖率按公共区间内匹配到真值的定位数计算。",
+        )
+    };
+    let help = icon_button(
+        t, "experiments-help", l.choose("Comparison metrics and truth data", "对照指标与真值数据"),
+        Icon::Info, false, false,
+    )
+    .help_row(pairing)
+    .help_row(l.choose(
+        "L1 confirmed lock · L2C CM lock. Mean locked C/N₀ and RMS of used pseudorange residuals. PRN leaves PVT unchanged.",
+        "L1 取确认锁定，L2C 取 CM 锁定。统计锁定通道平均载噪比与参与解算的伪距残差 RMS。PRN 筛选不影响 PVT。",
+    ))
+    .help_row(l.choose(
+        "L1 scans grouped by best scan time (elapsed only). L2C stores peak ratios only. Height, speed and PDOP are means.",
+        "L1 按组内最佳扫描时间统计，仅限录制时间。L2C 仅有峰值比。高程、速度和 PDOP 取均值。",
+    ))
+    .help_row("CSV · gps_week,gps_sow,x_m,y_m,z_m")
+    .help_row(l.choose(GPS_LIMITS[0], GPS_LIMITS[1]));
+    activate_button(help, |_, tx| tx.focus("experiments-help", true))
+}
+
+fn error(l: Language, f: Failure) -> String {
+    match f {
+        Failure::Library => l
+            .choose("Library or worker unavailable", "运行库或后台线程不可用")
+            .into(),
+        Failure::Snapshot(id) => format!(
+            "#{id} · {}",
+            l.choose("Snapshot unavailable or invalid", "快照缺失或无效")
+        ),
+        Failure::NoGps(id) => format!(
+            "#{id} · {}",
+            l.choose(
+                "No verified GPS time. Choose elapsed time.",
+                "无可靠 GPS 时间，请切换到录制时间。"
+            )
+        ),
+        Failure::Order(id) => format!(
+            "#{id} · {}",
+            l.choose("GPS times repeat or reverse", "GPS 时间重复或倒退")
+        ),
+        Failure::Overlap => l
+            .choose(
+                "No shared interval. Reset or change alignment.",
+                "没有公共区间，请重置或切换对齐方式。",
+            )
+            .into(),
+        Failure::File => l
+            .choose("Cannot open truth file", "无法打开真值文件")
+            .into(),
+        Failure::Line(n) => format!(
+            "{} {n}",
+            l.choose("Invalid truth CSV at line", "真值 CSV 无效，行号")
+        ),
+        Failure::Interval => l
+            .choose(
+                "Enter 0 ≤ start < end in seconds",
+                "请按秒输入，满足 0 ≤ 起点 < 终点",
+            )
+            .into(),
+        Failure::Coordinates => l
+            .choose(
+                "Enter three finite ECEF coordinates in metres",
+                "请输入三个有效的 ECEF 坐标，单位米",
+            )
+            .into(),
+    }
+}
+pub(super) fn content(s: &State, t: Theme) -> El {
+    let e = &s.experiments;
+    let l = s.ui.language;
+    let boxes = if e.width >= 820. {
+        row()
+            .gap(GROUP_GAP)
+            .child(history(s, t).w(0.).grow(1.))
+            .child(controls(s, t).w(0.).grow(1.))
+    } else {
+        col()
+            .gap(GROUP_GAP)
+            .child(history(s, t))
+            .child(controls(s, t))
+    };
+    let mut body = col()
+        .min_w(0.)
+        .padding(PANEL_INSET)
+        .gap(RELATED_GAP)
+        .child(
+            line()
+                .child(literal(
+                    l.choose("Run comparison", "多运行实验对照"),
+                    TITLE,
+                    t.ink,
+                ))
+                .child(comparison_help(s, t)),
+        )
+        .child(boxes);
+    if e.prefs
+        .ids
+        .iter()
+        .filter_map(|id| s.records.iter().find(|r| r.id == *id))
+        .map(|r| r.settings.signal)
+        .collect::<Vec<_>>()
+        .windows(2)
+        .any(|p| p[0] != p[1])
+    {
+        body=body.child(literal(l.choose("Same GPS PRN across L1 C/A and L2C (CM tracking, CM+CL solution). Elapsed time compares offsets only. GPS alignment requires complete corrected times and overlap. No synchronized dual-frequency solution.","同一 GPS PRN 可跨 L1 C/A 与 L2C 对照（CM 跟踪、CM+CL 解算）。录制时间仅比较相对偏移。GPS 对齐须有完整校正时标及重叠区间，不进行双频联合解算。"),UI_DETAIL,t.muted).key("experiments-signal-timing").wrap());
+    }
+    if e.save_failed {
+        body = body.child(literal(
+            l.choose("Experiment preferences unavailable", "实验偏好读写失败"),
+            UI_DETAIL,
+            t.amber,
+        ))
+    }
+    if e.busy {
+        body = body.child(literal(
+            l.choose("Preparing comparison…", "正在准备对照…"),
+            UI_BODY,
+            t.cyan,
+        ))
+    }
+    if let Some(err) = e.validation {
+        body = body.child(literal(error(l, err), UI_BODY, t.danger).wrap());
+    }
+    if let Some(err) = e.problem {
+        body = body.child(
+            line()
+                .child(
+                    literal(error(l, err), UI_BODY, t.danger)
+                        .min_w(0.)
+                        .grow(1.)
+                        .wrap(),
+                )
+                .child(action(
+                    t,
+                    "experiments-retry",
+                    l.choose("Retry analysis", "重试分析"),
+                    Icon::Reset,
+                    false,
+                    |s| refresh(s, false),
+                )),
+        )
+    }
+    if let Some(report) = &e.report {
+        body = body
+            .child(summary::view(s, t, report))
+            .child(plots::view(s, t, report))
+    }
+    body
+}

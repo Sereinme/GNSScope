@@ -2,6 +2,10 @@
 use crate::{Dock, Outcome, Page, Selection, State, workbench};
 use serde::{Deserialize, Serialize};
 use std::{collections::VecDeque, ops::Deref};
+use workbench::diagnostics::Measurements;
+
+mod run_tabs;
+use run_tabs::{Restore, RunTabs};
 
 #[cfg(test)]
 mod tests;
@@ -95,6 +99,34 @@ struct Session {
     version: u32,
     run_id: i64,
     location: Location,
+    #[serde(
+        default,
+        skip_serializing_if = "Measurement::empty",
+        deserialize_with = "read_measurement"
+    )]
+    measurement: Measurement,
+}
+
+// Discard malformed optional anchors without losing the run or the pane layout.
+fn read_measurement<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Measurement, D::Error> {
+    let raw = serde_json::Value::deserialize(de)?;
+    Ok(serde_json::from_value(raw).unwrap_or_default())
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+struct Measurement {
+    anchor_ms: Option<usize>,
+    level: u32,
+    metric: crate::actions::Metric,
+    left: Measurements,
+    right: Option<Measurements>,
+}
+
+impl Measurement {
+    fn empty(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -131,7 +163,24 @@ pub(crate) struct Workspace {
     back: VecDeque<Location>,
     forward: VecDeque<Location>,
     navigating: bool,
-    saved: Option<Session>,
+    tabs: RunTabs,
+    latest_to_resume: Option<i64>,
+    restore: Option<Restore>,
+}
+
+impl Workspace {
+    pub(super) fn restoring(&self) -> bool {
+        self.restore.as_ref().is_some_and(|r| r.startup)
+    }
+
+    pub(super) fn discard_startup(&mut self) {
+        self.tabs = RunTabs::default();
+        self.cancel_restore();
+    }
+
+    pub(super) fn cancel_restore(&mut self) {
+        self.restore = None;
+    }
 }
 
 fn push(history: &mut VecDeque<Location>, location: Location) {
@@ -441,6 +490,7 @@ impl State {
 
     pub fn reset_workspace(&mut self) {
         self.save_workspace();
+        self.workspace.latest_to_resume = self.latest_record;
         self.context_menu = None;
         self.workspace.active = Side::Left;
         self.workspace.inactive = None;
@@ -457,27 +507,21 @@ impl State {
         });
     }
 
-    pub fn save_workspace(&mut self) {
-        if !self.ui.restore_run || self.display_run().is_none() {
-            return;
-        }
-        let (Some(run_id), Some(db)) = (self.completed_run_id(), &self.archive) else {
-            return;
-        };
-        let session = Session {
+    fn capture_session(&self, run_id: i64) -> Session {
+        Session {
             version: VERSION,
             run_id,
             location: self.location(),
-        };
-        if self.workspace.saved == Some(session) {
-            return;
-        }
-        let json = serde_json::to_string(&session).expect("serializable workspace");
-        match db.remember(PREFERENCE, &json) {
-            Ok(()) => self.workspace.saved = Some(session),
-            Err(error) => {
-                self.archive_error = Some(format!("Could not save analysis workspace: {error}"))
-            }
+            measurement: Measurement {
+                anchor_ms: self.transport.anchor,
+                level: self.transport.level,
+                metric: self.transport.metric,
+                left: self.analysis(Side::Left).diagnostics.measurements(),
+                right: self
+                    .split()
+                    .then(|| self.analysis(Side::Right).diagnostics.measurements())
+                    .filter(|m| *m != Measurements::default()),
+            },
         }
     }
 
@@ -491,46 +535,39 @@ impl State {
         }
     }
 
-    pub fn restore_workspace(&mut self) {
-        if !self.ui.restore_run {
-            return;
-        }
-        let saved = self
-            .archive
-            .as_ref()
-            .and_then(|db| db.preference(PREFERENCE).ok().flatten())
-            .and_then(|raw| serde_json::from_str::<Session>(&raw).ok())
-            .filter(|saved| saved.version == VERSION);
-        if let Some(saved) = saved
-            && self
-                .records
-                .iter()
-                .any(|record| record.id == saved.run_id && record.outcome == Outcome::Complete)
-        {
-            self.open_replay(saved.run_id);
-            if self.display_run().is_some() {
-                self.apply_location(saved.location);
-                self.workspace.saved = Some(saved);
-                return;
+    fn apply_session(&mut self, saved: Session) {
+        self.apply_location(saved.location);
+        for (side, anchors) in [
+            (Side::Left, Some(saved.measurement.left)),
+            (Side::Right, saved.measurement.right),
+        ] {
+            if side == Side::Right && !self.split() {
+                continue;
+            }
+            if let Some(anchors) = anchors.filter(|m| *m != Measurements::default()) {
+                let mut diagnostics = std::mem::take(self.pane_diagnostics_mut(side));
+                if let Some(run) = self.display_run() {
+                    diagnostics.restore_measurements(anchors, run);
+                }
+                *self.pane_diagnostics_mut(side) = diagnostics;
             }
         }
-        let completed = self
-            .records
-            .iter()
-            .filter(|r| r.outcome == Outcome::Complete)
-            .map(|r| r.id)
-            .filter(|id| saved.is_none_or(|saved| saved.run_id != *id))
-            .collect::<Vec<_>>();
-        for id in completed {
-            self.open_replay(id);
-            if self.display_run().is_some() {
-                break;
-            }
-        }
+        self.transport.level = saved.measurement.level.min(8);
+        self.transport.metric = saved.measurement.metric;
+        self.transport.anchor = saved.measurement.anchor_ms.filter(|ms| {
+            self.display_run()
+                .is_some_and(|r| *ms <= r.epoch_ms(self.last(), self.shown_settings()))
+        });
     }
 
     pub fn finish_session(&mut self) {
+        if self.replays.closed {
+            return;
+        }
         self.save_workspace();
+        self.replays.closed = true;
+        self.cancel_replay();
+        self.replays.shutdown();
         self.cancel();
     }
 }

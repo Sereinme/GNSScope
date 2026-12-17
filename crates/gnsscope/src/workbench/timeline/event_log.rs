@@ -44,8 +44,11 @@ impl Group<'_> {
         self.entries
             .iter()
             .map(|entry| match entry.kind {
-                "FIX" if entry.text.split_whitespace().nth(1) != Some("lost") => 2,
-                "FIX" | "NOFIX" | "LOSS" | "RECOVERY" | "REACQ" => 1,
+                "FIX" if entry.text.split_whitespace().nth(1) != Some("lost") => 3,
+                // A run tab can leave fewer visible rows than satellites. Keep
+                // the diagnosis button reachable ahead of reacquisition notices.
+                "LOSS" => 2,
+                "FIX" | "NOFIX" | "RECOVERY" | "REACQ" => 1,
                 _ => 0,
             })
             .max()
@@ -445,12 +448,45 @@ fn event_row(group: &Group<'_>, ms: usize, s: &State, t: Theme) -> El {
     } else {
         format!("{time} · {satellite} · {types} · {count}")
     };
+    let target_prn = prn.filter(|prn| (1..=32).contains(prn));
+    let diagnosis = target_prn.and_then(|prn| {
+        group.entries.iter().find_map(|entry| {
+            let incident = entry.incident.filter(|class| class.loss())?;
+            let loss = crate::loss::Loss::at_event(epoch, prn, entry.ordinal - 1);
+            Some((incident, loss))
+        })
+    });
+    let open = move |s: &mut State, tx: &mut Tx| {
+        if let Some((_, loss)) = diagnosis {
+            s.investigate_loss(loss);
+            tx.focus_when_shown(
+                s.control_key(s.active_side(), "loss-review-event"),
+                tx.by_keys(),
+            );
+        } else if let Some(prn) = target_prn {
+            s.navigate(|s| {
+                s.open_single_tracking(prn);
+                s.diagnostics.review_loss(None);
+                s.seek(epoch);
+            });
+            tx.focus_when_shown(
+                s.control_key(s.active_side(), "tracking-single-compare"),
+                tx.by_keys(),
+            );
+        } else {
+            s.locate_event(epoch, prn);
+        }
+    };
     let mut jump = row()
         .key(format!("event-{id}"))
         .role("button")
         .label(format!(
             "{} · {heading}",
-            lang.choose("Jump to snapshot", "跳转到快照")
+            if target_prn.is_some() {
+                lang.choose("Open tracking diagnosis", "打开跟踪诊断")
+            } else {
+                lang.choose("Jump to snapshot", "跳转到快照")
+            }
         ))
         .description(if active {
             lang.choose("Current snapshot", "当前快照")
@@ -477,8 +513,8 @@ fn event_row(group: &Group<'_>, ms: usize, s: &State, t: Theme) -> El {
             literal(satellite, BODY, t.ink)
                 .key(format!("event-satellite-{id}"))
                 .w(54.),
-        )
-        .on_press(move |s: &mut State| s.locate_event(epoch, prn));
+        );
+    jump = crate::workbench::activate_button(jump, open);
     jump = crate::workbench::ContextMenu::event(jump, epoch, prn, format!("event-{id}"));
     if view.raw {
         let entry = &group.entries[0];
@@ -542,15 +578,8 @@ fn event_row(group: &Group<'_>, ms: usize, s: &State, t: Theme) -> El {
     }
 
     let mut header = row().center_y().child(jump);
-    if let Some(prn) = prn.filter(|prn| (1..=32).contains(prn))
-        && let Some((incident, ordinal)) = group.entries.iter().find_map(|entry| {
-            entry
-                .incident
-                .filter(|class| class.loss())
-                .map(|class| (class, entry.ordinal - 1))
-        })
-    {
-        header = header.child(
+    if let Some((incident, _)) = diagnosis {
+        header = header.child(crate::workbench::activate_button(
             icon_button(
                 t,
                 format!("diagnose-loss-{id}"),
@@ -562,15 +591,9 @@ fn event_row(group: &Group<'_>, ms: usize, s: &State, t: Theme) -> El {
                 Icon::Trace,
                 false,
                 false,
-            )
-            .on_press_tx(move |s: &mut State, tx| {
-                s.investigate_loss(crate::loss::Loss::at_event(epoch, prn, ordinal));
-                tx.focus_when_shown(
-                    s.control_key(s.active_side(), "loss-review-event"),
-                    tx.by_keys(),
-                );
-            }),
-        );
+            ),
+            open,
+        ));
     }
     if !view.raw {
         let title = if expanded {
@@ -749,6 +772,11 @@ pub(super) fn body(s: &State, t: Theme, cx: &Cx<State>, mut list: El) -> El {
             {
                 (important, (height - row_height - 1.).max(0.))
             }
+            // A jump outside the previous 120-row window has no measured row
+            // bounds yet. Anchor the actionable row on its first mounted frame.
+            (Some([_, height]), _, None) if priority > 0 => {
+                (important, (height - 28. - 1.).max(0.))
+            }
             _ => (first, 0.),
         };
         let automatic = s.transport.playing
@@ -914,7 +942,14 @@ mod tests {
             [("TRK", 1), ("unconfirmed-loss", 1), ("lock-unconfirmed", 1)]
         );
         assert_eq!(grouped.groups[2].categories(), [("FIX", 2), ("MORE", 1)]);
-        assert_eq!(grouped.groups[2].priority(), 2);
+        assert_eq!(grouped.groups[2].priority(), 3);
+        assert_eq!(grouped.groups[0].priority(), 2);
+        let jump = Run {
+            epochs: vec![snapshot(sample, &["REACQ G22", "TRK G16 weak", "LOSS G13"])],
+            ..Run::default()
+        };
+        let rows = Rows::new(&jump, &view);
+        assert!(rows.groups[2].priority() > rows.groups[0].priority());
         assert_eq!(
             grouped.groups[0]
                 .entries

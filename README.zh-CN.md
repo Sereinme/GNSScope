@@ -2,16 +2,16 @@
 
 [English](README.md) · **简体中文** · [工作台使用指南](crates/gnsscope/README.md) · [接收机验证报告](docs/receiver-readiness-audit.md)
 
-GNSScope 是用 Rust 编写的 **GPS L1 C/A 离线软件接收机**。在 Rune 桌面工作台中，你可以打开一段 IQ 录制文件，跟踪一颗卫星从捕获、锁定到导航电文解码的过程，查看某个时刻的定位结果，也可以对比不同接收机参数下的两次运行。
+GNSScope 是用 Rust 编写的 **GPS 离线软件接收机**。支持 L1 C/A 和 L2C 分别自主定位、实验对照和科研绘图导出。在 Rune 桌面工作台中，你可以打开一段 IQ 录制文件，跟踪一颗卫星从捕获、锁定到导航电文解码的过程，查看某个时刻的定位结果，也可以对比不同接收机参数下的多次运行。
 
-[下载 GNSScope 0.6.0](https://github.com/Sereinme/GNSScope/releases/tag/v0.6.0) · [18 秒模拟演示](docs/screenshots/v060/review-zh.gif) · [版本说明](docs/releases/v0.6.0.md)
+[下载 GNSScope 0.7.0](https://github.com/Sereinme/GNSScope/releases/tag/v0.7.0) · [18 秒模拟演示](docs/screenshots/v070/review-zh.gif) · [版本说明](docs/releases/v0.7.0.md)
 
 <picture>
-  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/v060/light-zh.png">
-  <img src="docs/screenshots/v060/overview-zh.png" alt="模拟数据的天空图、载噪比和卫星表">
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/v070/light-zh.png">
+  <img src="docs/screenshots/v070/overview-zh.png" alt="模拟数据的天空图、载噪比和卫星表">
 </picture>
 
-本页所有画面均来自内置模拟示例。 [石墨深色](docs/screenshots/v060/overview-zh.png) · [浅色](docs/screenshots/v060/light-zh.png)
+本页所有画面均来自内置模拟示例。 [石墨深色](docs/screenshots/v070/overview-zh.png) · [浅色](docs/screenshots/v070/light-zh.png)
 
 ## 启动工作台
 
@@ -42,7 +42,7 @@ open 'artifacts/GNSScope Workbench.app'
 4. 双击图表下方的 G16 数值图例，单独查看它的曲线。点 **A**，再点击缺口左端的 **5.1 秒**。点 **B**，再点击右端的 **6.4 秒**。双击图表可以展开大图，按 Esc 返回。
 
 <picture>
-  <img src="docs/screenshots/v060/single-zh.png" alt="G16 单星同步诊断中的四条环路曲线">
+  <img src="docs/screenshots/v070/single-zh.png" alt="G16 单星同步诊断中的四条环路曲线">
 </picture>
 
 *为什么 Δt 是 1.3 秒？* 失锁事件出现在 5.2 秒，最后一条有效读数在 5.1 秒。到 6.4 秒重新锁定时，两个事件相隔 1.2 秒，两条有效读数相隔 1.3 秒。区间均值只计算这两条读数。
@@ -62,9 +62,15 @@ open 'artifacts/GNSScope Workbench.app'
 
 分析任务可以暂停、继续或加入队列，接收机参数可以保存为 JSON 模板。已完成的运行记录只读。需要改参数重跑时，选择**复制到草稿**，原始结果会保留。
 
+## 从一张图复查原始数据
+
+在**信号**页打开瀑布图和峰值保持。悬停读出频率、采样时间和功率。切到**跟踪**页选择 G16，沿相关器曲线查看失锁前后的变化。用图旁的导出按钮保存 SVG、PDF、300 dpi PNG、原始区间 CSV 或 JSON 参数报告。[绘图和导出说明](crates/gnsscope/README.md#科研绘图与导出)列出了坐标、单位和缺测规则。
+
+![模拟频谱和离散 FFT 瀑布图](docs/screenshots/v070/waterfall-zh.png)
+
 ## 从事件回到环路读数
 
-![G16 从失锁诊断进入同窗对照，再检查捕获峰](docs/screenshots/v060/review-zh.gif)
+![模拟演示中的频谱、瀑布图与相关器时序](docs/screenshots/v070/review-zh.gif)
 
 试跟踪也可能产生载噪比和多普勒读数。曲线和均值只使用确认锁定的样本。打开跟踪页的原始通道表可以核对试跟踪状态。事件日志保留原始 `LOSS`，查看分类时请区分试跟踪失败、确认失锁和证据不足。
 
@@ -99,7 +105,9 @@ open 'artifacts/GNSScope Workbench.app'
 | 定位 | 相对位移、散点分布、伪距残差和卫星剔除情况 |
 | 对比 | 原始解、Hatch 平滑解、卡尔曼候选解，以及两次运行的差异 |
 
-跨运行对比时，先在**对比**页点击**设为参考**，再从**历史记录**打开另一次运行。工作台只比较相对各自文件起点经过时间完全相同的快照。若两个文件的 GPS 起始时刻不同，配对的快照也可能对应不同的绝对时间。
+要检查两次运行在某个时刻的差异，先在**对比**页点击**设为参考**，再从**历史记录**打开另一次运行。这个页面配对的是距各自文件起点相同时间的快照，两个时刻的 GPS 时间可能不同。
+
+可以在运行侧栏按项目整理录制，给各次运行命名、记备注或加收藏。打开多条已完成的记录后，用运行标签来回切换，每次运行分别保留视图和游标。要检查一段时间内多组参数对定位的影响，见[项目与实验对照](crates/gnsscope/README.md#项目与实验对照)。
 
 ### 分屏、导航与恢复
 
@@ -146,9 +154,21 @@ cargo clippy --release --workspace --locked --all-targets -- -D warnings
 
 [接收机就绪审计](docs/receiver-readiness-audit.md)记录了 CTTC 和 LabSat 静态实录的验证结果。这些数据不随仓库分发。完整文件和性能回归需在本地 `data/` 下准备数据，并在 release 构建中显式选择被忽略的测试。模拟示例和界面检查无法验证实际定位精度。
 
+### 对照 GPS L2C 定位真值
+
+[真值评估工具](scripts/l2c_accuracy.py)可读取 Rune 0.7.0 的 GPS-L2C 导出或核心示例的历元 CSV。准备独立、同步的天线轨迹，表头为 `gps_week,gps_sow,x_m,y_m,z_m`。使用完整 GPS 周、周内秒和 WGS84 ECEF 米坐标，按时间严格递增排列。使用装有 NumPy 的 Python 3.12，在项目根目录运行以下命令，输出目录需为新目录。
+
+```bash
+python3 -B scripts/l2c_accuracy.py --truth-only --epochs l2c.csv \
+  --truth truth.csv --max-gap-s 1 --out target/l2c-truth-01
+```
+
+工具按定位结果的 GPS 时间匹配，在不超过 1 秒的真值间隔内线性插值，不外推。`truth.csv` 给出逐历元匹配状态和解算值减真值的误差，`summary.json` 汇总 ENU、水平和三维误差，并分别按全部历元和有效解统计覆盖率。真值仅供事后评估。
+
 ## 能力边界与相关文档
 
-- 当前接收机仅处理录制的 GPS L1 C/A 信号，尚未实现实时 SDR 输入、实时处理时限保证、多星座及多频点接收。
+- 默认配置用于 GPS L1 C/A 离线定位。在 **New Run → GPS-L2C** 选择单频自主定位。输入为 10.23 Msps、零中频、有符号 Int8 交错 I/Q 整段录制。[L2C 接收机](crates/gnss-core/src/l2c.rs)从 CNAV 获取时间、星历与钟差，至少需要 4 颗可用卫星。[GPS L2C CM 单星预览](crates/gnss-core/examples/l2cm_preview.rs)仅供诊断。
+- L1 和 L2C 分开运行。尚未实现双频联合定位、实时 SDR 输入或实时处理时限保证。
 - 静态数据无法验证高动态性能。评估绝对定位精度需要测量级参考坐标或独立接收机。导航电文只提供截断的 GPS 周时，需要绝对周参考才能确定 UTC 日期。
-- [项目路线图](docs/roadmap.md) · [领域术语表](CONTEXT.md) · [架构决策记录](docs/adr/) · [界面架构](docs/ui-architecture.md)
+- [项目路线图](docs/roadmap.zh-CN.md) · [领域术语表](CONTEXT.md) · [架构决策记录](docs/adr/) · [界面架构](docs/ui-architecture.md)
 - [macOS 打包说明](docs/macos-packaging.md) · [发布流程](.github/workflows/release.yml) · [macOS、Windows 和 Linux 安装包及 SHA256SUMS 校验文件](https://github.com/Sereinme/GNSScope/releases)

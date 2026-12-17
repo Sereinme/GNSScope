@@ -160,6 +160,9 @@ fn parse(text: &str, language: Language) -> Option<Result<Query, &'static str>> 
 }
 
 pub(super) fn resolve(s: &State) -> Option<Result<Jump, String>> {
+    if s.shown_settings().l2() {
+        return None;
+    }
     let language = s.ui.language;
     let query = parse(&s.command.text, language)?;
     Some(

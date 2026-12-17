@@ -1038,17 +1038,20 @@ version = "0.1.0"
 
 [[package]]
 name = "gnsscope"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "chrono",
  "directories",
+ "fontique",
  "gnss-core",
  "gnss-data",
+ "png",
  "rune",
  "rusqlite",
  "rustfft",
  "serde",
  "serde_json",
+ "swash",
 ]
 
 [[package]]

@@ -15,10 +15,11 @@ const FS: f64 = 4_000_000.0;
 #[ignore = "isolated tracking throughput benchmark; use a release build"]
 fn benchmark_tracking_correlator_on_real_iq() {
     let data_path = Path::new(DATA_FILE);
-    if !data_path.exists() {
-        eprintln!("SKIP: real data not present");
-        return;
-    }
+    assert!(
+        data_path.is_file(),
+        "SKIP: missing benchmark IQ {}",
+        data_path.display()
+    );
 
     let iterations = std::env::var("GNSSCOPE_TRACKING_BENCHMARK_MS")
         .ok()

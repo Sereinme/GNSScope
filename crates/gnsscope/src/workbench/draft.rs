@@ -144,7 +144,7 @@ pub(super) fn details(s: &State, t: Theme) -> El {
                 .on_press_tx(save),
             ),
     );
-    let cfg = match s.draft.settings() {
+    let cfg = match s.draft.file_settings(s.draft_path.as_deref()) {
         Ok(v) => v,
         Err(e) => {
             return body.child(
@@ -196,6 +196,9 @@ pub(super) fn details(s: &State, t: Theme) -> El {
                 .wrap(),
             );
         }
+        if cfg.l2() {
+            span = duration;
+        }
         let fraction = (span / duration.max(0.000001)).min(1.0) as f32;
         body = body.child(
             canvas_with(move |[w, h], _| {
@@ -233,6 +236,17 @@ pub(super) fn details(s: &State, t: Theme) -> El {
         ))
         .grow(1.)
         .min_w(0.);
+    if cfg.l2c() {
+        return body
+            .child(line("GPS-L2C", "CM / CL · CNAV · PVT".into()))
+            .child(summary);
+    }
+    if cfg.cm() {
+        return body
+            .child(line("GPS L2C CM", format!("G{:02}", cfg.prn)))
+            .child(summary)
+            .child(super::cm_view::limits(s, t));
+    }
     let yes = |flag| if flag { "On" } else { "Off" };
     let receiver = col()
         .gap(ITEM_GAP)

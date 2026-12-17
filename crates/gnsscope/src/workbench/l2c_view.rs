@@ -1,0 +1,407 @@
+use super::*;
+use crate::l2c::{Channel, Epoch, Number, Snapshot};
+
+fn status(s: &State, e: &Epoch) -> &'static str {
+    let l = s.ui.language;
+    match e.status.as_str() {
+        "fix" => l.choose("Position fix", "已定位"),
+        "rejected" => l.choose("Solution rejected", "解未通过质量检查"),
+        "insufficient" => l.choose("Too few observations", "观测量不足"),
+        "cnav" => l.choose("Decoding CNAV", "解码 CNAV"),
+        _ => l.choose("Tracking", "跟踪中"),
+    }
+}
+
+fn solution(s: &State, e: &Epoch, t: Theme) -> El {
+    let l = s.ui.language;
+    let p = e.solution.as_ref();
+    let value = |key: &'static str, title: &'static str, text: Option<String>| {
+        row()
+            .center_y()
+            .gap(RELATED_GAP)
+            .flex_wrap()
+            .child(label(title, UI_DETAIL, t.muted).w(116.))
+            .child(
+                literal(text.unwrap_or_else(|| "—".into()), MONO, t.ink)
+                    .key(key)
+                    .wrap(),
+            )
+    };
+    let triple =
+        |[Number(x), Number(y), Number(z)]: [Number; 3]| format!("{x:.3}   {y:.3}   {z:.3}");
+    col()
+        .gap(RELATED_GAP)
+        .child(value(
+            "l2c-position",
+            l.choose("Lat / Lon / Height", "纬度 / 经度 / 高程"),
+            p.map(|p| {
+                let [Number(lat), Number(lon), Number(h)] = p.lla_deg_m;
+                format!("{lat:.8}°   {lon:.8}°   {h:.3} m")
+            }),
+        ))
+        .child(value("l2c-ecef", "ECEF · m", p.map(|p| triple(p.ecef))))
+        .child(value(
+            "l2c-velocity",
+            l.choose("Velocity · m/s", "速度 · m/s"),
+            e.velocity.as_ref().map(|v| {
+                format!(
+                    "ECEF   {}     ENU   {}",
+                    triple(v.ecef_mps),
+                    triple(v.enu_mps)
+                )
+            }),
+        ))
+        .child(value(
+            "l2c-time",
+            l.choose("GPS week / TOW", "GPS 周 / 周内秒"),
+            e.gps_time
+                .map(|(week, Number(sow))| format!("{week}   {sow:.9} s")),
+        ))
+        .child(value(
+            "l2c-clock",
+            l.choose("Bias / drift", "钟差 / 钟漂"),
+            p.map(|p| {
+                let drift = e.velocity.as_ref().map_or_else(
+                    || "—".into(),
+                    |v| format!("{:.4e} s/s", v.clock_drift_sps.0),
+                );
+                format!("{:.4e} s   /   {drift}", p.clock_bias_s.0)
+            }),
+        ))
+        .child(value(
+            "l2c-dop",
+            l.choose("Geometry", "卫星几何"),
+            p.map(|p| {
+                format!(
+                    "GDOP {:.2}   PDOP {:.2}   HDOP {:.2}   VDOP {:.2}",
+                    p.gdop.0, p.pdop.0, p.hdop.0, p.vdop.0
+                )
+            }),
+        ))
+        .child(value(
+            "l2c-quality",
+            l.choose("Used / RMS", "入解数 / RMS"),
+            p.map(|p| format!("{}   /   {:.3} m", p.n_sats, p.residual_rms_m.0)),
+        ))
+}
+
+fn satellites(s: &State, e: &Epoch, sigma_column: bool, t: Theme) -> El {
+    let l = s.ui.language;
+    let title = [
+        "PRN",
+        "CM",
+        "CL",
+        "CNAV · CRC / MT",
+        l.choose("Eph.", "星历"),
+        l.choose("Pseudorange · m", "伪距 · m"),
+        l.choose("Doppler · Hz", "多普勒 · Hz"),
+        "C/N₀ · dB-Hz",
+        l.choose("Used", "入解"),
+        l.choose("Residual · m", "残差 · m"),
+    ];
+    let widths = [44., 72., 72., 116., 52., 112., 100., 100., 52., 100.];
+    let sigma_width = if sigma_column { 80. } else { 0. };
+    let sigma_label = || {
+        label("σρ (m)", UI_DETAIL, t.muted)
+            .help(l.choose("Pseudorange standard deviation (m)", "伪距标准差（米）"))
+            .help_delay(HELP_DELAY)
+    };
+    let wide = t.content_width >= widths.iter().sum::<f32>() + sigma_width + 2. * PANEL_INSET + 16.;
+    let lock = |locked| {
+        if locked {
+            l.choose("Locked", "锁定")
+        } else {
+            l.choose("Unlocked", "未锁定")
+        }
+    };
+    let yes = |flag| {
+        if flag {
+            l.choose("Yes", "是")
+        } else {
+            l.choose("No", "否")
+        }
+    };
+    let number = |v: Option<Number>, digits| {
+        v.map_or_else(|| "—".into(), |Number(n)| format!("{n:.digits$}"))
+    };
+    let fields = |c: &Channel| {
+        [
+            format!("G{:02}", c.prn),
+            lock(c.cm_locked).into(),
+            lock(c.cl_locked).into(),
+            format!(
+                "{} / {}",
+                c.frames,
+                c.message_type
+                    .map_or_else(|| "—".into(), |mt| mt.to_string())
+            ),
+            yes(c.ephemeris).into(),
+            number(c.pseudorange_m, 3),
+            number(c.doppler_hz, 2),
+            number(c.cn0_dbhz, 1),
+            yes(c.used).into(),
+            number(c.residual_m, 3),
+        ]
+    };
+    let mut table = col().key("l2c-satellites");
+    if wide {
+        let mut header = row().py(RELATED_GAP);
+        for (name, w) in title.iter().zip(widths) {
+            header = header.child(label(*name, UI_DETAIL, t.muted).w(w));
+        }
+        if sigma_column {
+            header = header.child(sigma_label().w(sigma_width).key("l2c-sigma-heading"));
+        }
+        table = table.child(header);
+    }
+    if e.channels.is_empty() {
+        return table.child(label(
+            l.choose("Searching for satellites…", "正在搜索卫星…"),
+            UI_BODY,
+            t.muted,
+        ));
+    }
+    for c in &e.channels {
+        let mut line = row()
+            .center_y()
+            .py(RELATED_GAP)
+            .key(format!("l2c-g{:02}", c.prn));
+        if !wide {
+            line = line.flex_wrap().gap(RELATED_GAP);
+        }
+        for (i, value) in fields(c).into_iter().enumerate() {
+            let ink = if (i == 0 && c.used) || (i == 1 && c.cm_locked) || (i == 2 && c.cl_locked) {
+                t.cyan
+            } else {
+                t.ink
+            };
+            let cell = literal(value, MONO, ink);
+            line = line.child(if wide {
+                cell.w(widths[i])
+            } else {
+                row()
+                    .center_y()
+                    .gap(ITEM_GAP)
+                    .child(label(title[i], UI_DETAIL, t.muted))
+                    .child(cell)
+            });
+        }
+        if sigma_column {
+            let value = literal(
+                c.sigma_m
+                    .map_or_else(String::new, |Number(v)| format!("{v:.3}")),
+                MONO,
+                t.ink,
+            )
+            .key(format!("l2c-sigma-g{:02}", c.prn));
+            let sigma = if wide {
+                value.w(sigma_width)
+            } else {
+                line = line.w(0.).grow(1.).min_w(0.);
+                col()
+                    .w(sigma_width)
+                    .gap(ITEM_GAP)
+                    .child(sigma_label())
+                    .child(value)
+            };
+            line = row().center_y().child(line).child(sigma);
+        }
+        table = table.child(divider(t)).child(line);
+    }
+    table
+}
+
+pub(super) fn view(s: &State, data: &Snapshot, t: Theme) -> El {
+    let l = s.ui.language;
+    let i = s.cursor();
+    let e = &data.epochs[i];
+    let live = s.busy() && matches!(s.selection, Selection::Latest);
+    let mut bar = row()
+        .center_y()
+        .gap(RELATED_GAP)
+        .flex_wrap()
+        .child(literal("GPS-L2C", TITLE, t.ink))
+        .child(
+            literal(
+                status(s, e),
+                TITLE,
+                if e.solution.is_some() {
+                    t.cyan
+                } else {
+                    t.amber
+                },
+            )
+            .key("l2c-status"),
+        )
+        .child(el().grow(1.));
+    if live {
+        bar = bar
+            .child(
+                label(
+                    format!(
+                        "{:.1}%",
+                        100. * s.processed as f64 / s.total_samples.max(1) as f64
+                    ),
+                    MONO,
+                    t.muted,
+                )
+                .key("l2c-progress"),
+            )
+            .child(
+                icon_button(t, "l2c-cancel", "Cancel analysis", Icon::Stop, false, false)
+                    .on_press(State::cancel),
+            );
+    } else {
+        bar = bar.child(
+            button(
+                t,
+                "l2c-export",
+                l.choose("Export epochs CSV", "导出历元 CSV"),
+                false,
+                false,
+            )
+            .on_press_tx(State::export_csv),
+        );
+    }
+    let controls = row()
+        .center_y()
+        .gap(ITEM_GAP)
+        .flex_wrap()
+        .child(
+            icon_button(t, "l2c-first", "First epoch", Icon::First, false, i == 0)
+                .on_press(|s: &mut State| s.select(0)),
+        )
+        .child(
+            icon_button(
+                t,
+                "l2c-prev",
+                "Previous epoch",
+                Icon::Previous,
+                false,
+                i == 0,
+            )
+            .on_press(|s: &mut State| s.select(s.cursor().saturating_sub(1))),
+        )
+        .child(icons::replay_button(t, s.transport.playing, s.last() == 0).on_press(State::play))
+        .child(
+            icon_button(
+                t,
+                "l2c-next",
+                "Next epoch",
+                Icon::Next,
+                false,
+                i == s.last(),
+            )
+            .on_press(|s: &mut State| s.select(s.cursor() + 1)),
+        )
+        .child(
+            icon_button(
+                t,
+                "l2c-last",
+                "Last epoch",
+                Icon::Last,
+                false,
+                i == s.last(),
+            )
+            .on_press(|s: &mut State| s.select(s.last())),
+        )
+        .child(
+            literal(
+                format!(
+                    "{} {} / {}",
+                    l.choose("Epoch", "历元"),
+                    i + 1,
+                    data.epochs.len()
+                ),
+                MONO,
+                t.muted,
+            )
+            .key("receiver-status"),
+        )
+        .child(el().grow(1.))
+        .child(
+            literal(
+                format!("{:.3} s", e.sample as f64 / 10_230_000.),
+                MONO,
+                t.ink,
+            )
+            .key("cursor-time"),
+        );
+    panel(t)
+        .key("l2c-diagnostics")
+        .child(bar)
+        .child(divider(t))
+        .child(controls)
+        .child(solution(s, e, t))
+        .child(divider(t))
+        .child(label(
+            l.choose("Satellite observations", "卫星观测量"),
+            TITLE,
+            t.ink,
+        ))
+        .child(satellites(s, e, data.sigma_column, t))
+        .child(literal(l.choose("No FFT or E / |P| / L snapshots in GPS-L2C. Compare C/N₀, residuals and tracks in Run comparison.","GPS-L2C 未保存 FFT 或 E / |P| / L 快照。可在实验对照中查看载噪比、残差与轨迹。"),UI_DETAIL,t.muted).key("l2c-figure-availability").wrap())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::preferences::{Language, Scheme};
+    use rune::{Env, Runtime};
+
+    #[test]
+    fn sigma_stays_beside_its_satellite_across_layouts() {
+        for size in [(540., 520.), (1568., 900.)] {
+            for language in [Language::English, Language::Chinese] {
+                for scheme in [Scheme::Light, Scheme::Dark] {
+                    let mut state = State {
+                        width: size.0,
+                        run: Some(crate::l2c::tests::fixture()),
+                        selected: 1,
+                        selection: Selection::Latest,
+                        dock: Dock::Analysis,
+                        ..Default::default()
+                    };
+                    state.ui.language = language;
+                    state.ui.scheme = scheme;
+                    state.draft.select_signal(crate::config::Signal::L2c);
+                    state.active_settings = state.draft.settings().unwrap();
+                    let mut rt = Runtime::new(state, super::super::view, size, Env::default());
+                    rt.frame(0.2);
+                    let elements = rt.elements();
+                    let find = |key: &str| {
+                        elements
+                            .iter()
+                            .find(|e| e.key.as_deref() == Some(key))
+                            .unwrap()
+                    };
+                    let [left, _, width, _] = find("l2c-scroll").rect;
+                    for (prn, text) in [
+                        (5, "7.123"),
+                        (8, "4.125"),
+                        (12, ""),
+                        (23, ""),
+                        (28, "3.250"),
+                    ] {
+                        let cell = find(&format!("l2c-sigma-g{prn:02}"));
+                        let [x, y, w, h] = cell.rect;
+                        let [rx, ry, rw, rh] = find(&format!("l2c-g{prn:02}")).rect;
+                        assert_eq!(cell.text.as_deref().unwrap_or_default(), text);
+                        assert!(
+                            !cell.text_cut && x >= rx + rw - 1. && x + w <= left + width + 1.,
+                            "{:?} {:?}",
+                            cell.rect,
+                            (rx, ry, rw, rh)
+                        );
+                        assert!(y >= ry - 1. && y + h <= ry + rh + 1.);
+                    }
+                    assert!(
+                        elements
+                            .iter()
+                            .any(|e| e.text.as_deref() == Some("σρ (m)") && !e.text_cut)
+                    );
+                }
+            }
+        }
+    }
+}

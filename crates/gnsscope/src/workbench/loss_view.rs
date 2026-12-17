@@ -3,6 +3,148 @@ use crate::loss::{Evidence, Loss, PriorSnapshot};
 use crate::receiver::Run;
 use crate::telemetry::Channel;
 use crate::workspace::Analysis;
+use rune::{Align, HasPopup, Key, ScrollSpec, Side, Transition, Tx};
+
+fn compare_key(review: bool) -> &'static str {
+    if review {
+        "loss-review-compare"
+    } else {
+        "tracking-single-compare"
+    }
+}
+const PEERS: &str = "loss-compare-options";
+
+fn dismiss_peers(s: &mut State, tx: &mut Tx) {
+    s.diagnostics.choose_tracking_peer = false;
+    tx.return_focus(
+        s.control_key(s.active_side(), compare_key(s.diagnostics.loss.is_some())),
+        tx.by_keys() || tx.focus_visible(),
+    );
+}
+
+fn peer_picker(pane: &Analysis<'_>, t: Theme, choices: &[u8]) -> El {
+    let columns = choices.len().clamp(1, 5);
+    let keys: std::rc::Rc<[_]> = choices
+        .iter()
+        .map(|prn| pane.control_key(&format!("loss-compare-g{prn:02}")))
+        .collect();
+    let mut grid = col().gap(ITEM_GAP);
+    for (line, chunk) in choices.chunks(columns).enumerate() {
+        let mut tiles = row().gap(ITEM_GAP);
+        for (column, &prn) in chunk.iter().enumerate() {
+            let i = line * columns + column;
+            let keys = keys.clone();
+            let title = format!("{} G{prn:02}", i18n::tr("Compare another satellite"));
+            let select = move |s: &mut State, tx: &mut Tx| {
+                super::diagnostics::compare_tracking(s, prn);
+                dismiss_peers(s, tx);
+            };
+            tiles = tiles.child(
+                row()
+                    .key(keys[i].clone())
+                    .role("menuitem")
+                    .label(title.clone())
+                    .help(title)
+                    .focusable(true)
+                    .focus_ring(1., 0., t.cyan)
+                    .cursor(Cursor::Pointer)
+                    .radius(CONTROL_RADIUS)
+                    .hover(t.cyan.alpha(0.10))
+                    .center()
+                    .size(48., 28.)
+                    .child(literal(format!("G{prn:02}"), MONO, t.ink))
+                    .on_press_tx(select)
+                    .on_key_preview(move |s: &mut State, event, tx| {
+                        if event.mods.cmd || event.mods.ctrl || event.mods.alt || event.mods.shift {
+                            return false;
+                        }
+                        if event.key == Key::Enter
+                            || matches!(&event.key, Key::Text(text) if text == " ")
+                        {
+                            if !tx.key_repeat() {
+                                select(s, tx);
+                            }
+                            return true;
+                        }
+                        let last = keys.len() - 1;
+                        let next = match event.key {
+                            Key::Left => i.saturating_sub(1),
+                            Key::Right => (i + 1).min(last),
+                            Key::Up => i.saturating_sub(columns),
+                            Key::Down => (i + columns).min(last),
+                            Key::Home => 0,
+                            Key::End => last,
+                            _ => return false,
+                        };
+                        tx.focus(keys[next].clone(), true);
+                        tx.scroll_into_view_in("loss-compare-scroll", &keys[next]);
+                        true
+                    }),
+            );
+        }
+        grid = grid.child(tiles);
+    }
+    col()
+        .key(PEERS)
+        .role("menu")
+        .label(i18n::tr("Compare another satellite"))
+        .w(columns as f32 * (48. + ITEM_GAP) - ITEM_GAP + 2. * (RELATED_GAP + 1.))
+        .min_h(0.)
+        .padding(RELATED_GAP)
+        .radius(CONTROL_RADIUS)
+        .fill(t.panel)
+        .border(1., t.border)
+        .anchored_fit(
+            pane.control_key(compare_key(pane.diagnostics.loss.is_some())),
+            Side::Bottom,
+            Align::End,
+            ITEM_GAP,
+        )
+        .anchored_in(if pane.split() {
+            pane.side.key()
+        } else {
+            "Tracking"
+        })
+        .anchored_round()
+        .raise()
+        .transition(Transition::none())
+        .modal_tx(true, dismiss_peers)
+        .modal_secondary_repost(false)
+        .modal_wheel_outside(true)
+        .child(
+            col()
+                .key("loss-compare-scroll")
+                .min_h(0.)
+                .shrink()
+                .scroll(ScrollSpec::default())
+                .child(grid),
+        )
+}
+
+pub(super) fn compare_button(pane: &Analysis<'_>, t: Theme, choices: &[u8]) -> El {
+    let picking = !choices.is_empty() && pane.diagnostics.choose_tracking_peer;
+    let title = if choices.is_empty() {
+        "No satellite has comparable measurements"
+    } else {
+        "Compare another satellite"
+    };
+    let key = pane.control_key(compare_key(pane.diagnostics.loss.is_some()));
+    let button = icon_button(t, key, title, Icon::Split, picking, choices.is_empty())
+        .expanded(picking)
+        .has_popup(HasPopup::Menu)
+        .controls(PEERS);
+    let Some(&first) = choices.first() else {
+        return button;
+    };
+    let initial = pane.control_key(&format!("loss-compare-g{first:02}"));
+    let button = activate_button(button, move |s, tx| {
+        s.diagnostics.choose_tracking_peer = true;
+        tx.focus(initial.clone(), tx.by_keys());
+    });
+    row()
+        .child(button)
+        .children(picking.then(|| peer_picker(pane, t, choices)))
+}
 
 pub(super) fn view(
     pane: &Analysis<'_>,
@@ -33,40 +175,41 @@ pub(super) fn view(
             target.is_none(),
         );
         match target {
-            Some(target) => button.on_press(move |s: &mut State| {
+            Some(target) => activate_button(button, move |s, _| {
                 s.investigate_loss(target);
             }),
             None => button,
         }
     };
     let jump = |key, title: &'static str, epoch: usize, time: String| {
-        button(t, key, title, false, false)
-            .key(pane.control_key(key))
-            .help(format!("{} · {time}", i18n::tr(title)))
-            .child(label(time, MONO, t.ink))
-            .on_press(move |s: &mut State| s.select(epoch))
-    };
-    let has_choices = !choices.is_empty();
-    let picking = has_choices && pane.diagnostics.choose_loss_peer;
-    let compare = icon_button(
-        t,
-        pane.control_key("loss-review-compare"),
-        if has_choices {
-            "Compare another satellite"
+        let control = if matches!(key, "loss-review-event" | "loss-review-after") {
+            let icon = match (key, evidence.incident) {
+                ("loss-review-after", _) => Icon::Next,
+                (_, crate::loss::Incident::TrialFailed) => Icon::Close,
+                _ => Icon::Trace,
+            };
+            row()
+                .role("button")
+                .label(i18n::tr(title))
+                .focusable(true)
+                .focus_ring(1., 0., t.cyan)
+                .cursor(Cursor::Pointer)
+                .center()
+                .gap(ITEM_GAP)
+                .h(26.)
+                .px(ITEM_GAP)
+                .radius(CONTROL_RADIUS)
+                .hover(t.ink.alpha(0.08))
+                .child(icon.draw(12., t.muted))
         } else {
-            "No satellite has comparable measurements"
-        },
-        Icon::Split,
-        picking,
-        !has_choices,
-    )
-    .expanded(picking);
-    let compare = if has_choices {
-        compare.on_press(|s: &mut State| {
-            s.diagnostics.choose_loss_peer = !s.diagnostics.choose_loss_peer;
-        })
-    } else {
-        compare
+            button(t, key, title, false, false)
+        };
+        let control = control
+            .key(pane.control_key(key))
+            .a11y_value(time.clone())
+            .help(format!("{} · {time}", i18n::tr(title)))
+            .child(label(time, MONO, t.ink));
+        activate_button(control, move |s, _| s.select(epoch))
     };
     let header = row()
         .center_y()
@@ -108,7 +251,7 @@ pub(super) fn view(
             Icon::Next,
             evidence.next,
         ))
-        .child(compare);
+        .child(compare_button(pane, t, &choices));
     let mut snapshots = row().center_y().flex_wrap().gap(RELATED_GAP);
     let prior = evidence.prior.as_ref();
     if let Some(earlier_lock) = evidence
@@ -178,34 +321,6 @@ pub(super) fn view(
             },
         ))
         .child(snapshots)
-        .children(picking.then(|| {
-            choices
-                .into_iter()
-                .fold(row().gap(ITEM_GAP).flex_wrap(), |choices, prn| {
-                    let key = pane.control_key(&format!("loss-compare-g{prn:02}"));
-                    choices.child(
-                        row()
-                            .key(key)
-                            .role("button")
-                            .focusable(true)
-                            .cursor(Cursor::Pointer)
-                            .help(format!(
-                                "{} G{prn:02}",
-                                i18n::tr("Compare another satellite")
-                            ))
-                            .focus_ring(1., 0., t.cyan)
-                            .hover(t.ink.alpha(0.08))
-                            .center()
-                            .h(26.)
-                            .px(RELATED_GAP)
-                            .child(literal(format!("G{prn:02}"), MONO, t.ink))
-                            .on_press(move |s: &mut State| {
-                                s.compare_loss(prn);
-                                s.diagnostics.choose_loss_peer = false;
-                            }),
-                    )
-                })
-        }))
         .child(divider(t))
 }
 

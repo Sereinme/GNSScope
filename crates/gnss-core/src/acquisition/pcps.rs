@@ -13,6 +13,9 @@ use rustfft::{Fft, FftPlanner};
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
+mod inverse;
+use inverse::BatchedInverse;
+
 /// Result of an acquisition attempt for a single satellite.
 #[derive(Debug, Clone)]
 pub struct AcquisitionResult {
@@ -101,7 +104,8 @@ pub struct PcpsAcquisition {
     config: PcpsConfig,
     fft_forward: Arc<dyn Fft<f64>>,
     fft_inverse: Arc<dyn Fft<f64>>,
-    fft_buffer: Vec<Complex<f64>>,
+    scratch: Vec<Scratch>,
+    batched: Option<&'static BatchedInverse>,
 }
 
 impl PcpsAcquisition {
@@ -112,7 +116,8 @@ impl PcpsAcquisition {
             config,
             fft_forward: fft_planner.plan_fft_forward(fft_size),
             fft_inverse: fft_planner.plan_fft_inverse(fft_size),
-            fft_buffer: vec![Complex::new(0.0, 0.0); fft_size],
+            scratch: Vec::new(),
+            batched: BatchedInverse::shared(&mut fft_planner, fft_size),
         }
     }
 
@@ -175,16 +180,34 @@ impl PcpsAcquisition {
         samples: &[Complex<f64>],
         sample_index: u64,
         noncoherent_integrations: usize,
+        observe: Option<&mut PowerObserver<'_>>,
+    ) -> Vec<AcquisitionResult> {
+        self.search(
+            prns,
+            samples,
+            sample_index,
+            noncoherent_integrations,
+            observe,
+            rayon::current_num_threads(),
+        )
+    }
+
+    fn search(
+        &mut self,
+        prns: &[usize],
+        samples: &[Complex<f64>],
+        sample_index: u64,
+        noncoherent_integrations: usize,
         mut observe: Option<&mut PowerObserver<'_>>,
+        threads: usize,
     ) -> Vec<AcquisitionResult> {
         if prns.is_empty() {
             return Vec::new();
         }
 
-        let samples_per_code =
-            (self.config.fs * self.config.coherent_integration_ms / 1000.0) as usize;
+        let n = self.fft_forward.len();
         let noncoherent_integrations = noncoherent_integrations.max(1);
-        let expected_samples = samples_per_code * noncoherent_integrations;
+        let expected_samples = n * noncoherent_integrations;
         debug_assert_eq!(
             samples.len(),
             expected_samples,
@@ -194,72 +217,73 @@ impl PcpsAcquisition {
             samples.len()
         );
 
-        let fft_size = samples_per_code;
-        let doppler_bins = self.doppler_bins();
-        let local_code_ffts = prns
-            .iter()
-            .copied()
-            .map(|prn| self.generate_local_code_fft(prn, fft_size))
-            .collect::<Vec<_>>();
-        let config = self.config;
-        let fft_forward = Arc::clone(&self.fft_forward);
-        let fft_inverse = Arc::clone(&self.fft_inverse);
-        let normalization = (fft_size as f64).powi(2);
-        let magnitudes_by_doppler = doppler_bins
-            .par_iter()
-            .map_init(
-                || {
-                    (
-                        vec![Complex::new(0.0, 0.0); fft_size],
-                        vec![Complex::new(0.0, 0.0); fft_size],
-                    )
-                },
-                |(signal_fft, ifft_buffer), &doppler| {
-                    let mut magnitudes_by_prn = vec![vec![0.0f64; fft_size]; local_code_ffts.len()];
-                    for integration_idx in 0..noncoherent_integrations {
-                        let start = integration_idx * samples_per_code;
-                        let end = start + samples_per_code;
-                        transform_wiped_samples_into(
-                            config,
-                            &fft_forward,
-                            &samples[start..end],
-                            doppler,
-                            signal_fft,
-                        );
-                        for (local_code_fft, magnitudes) in
-                            local_code_ffts.iter().zip(&mut magnitudes_by_prn)
-                        {
-                            ifft_buffer.copy_from_slice(signal_fft);
-                            for (sample, code) in ifft_buffer.iter_mut().zip(local_code_fft) {
-                                *sample *= code;
-                            }
-                            fft_inverse.process(ifft_buffer);
-                            for (magnitude, value) in magnitudes.iter_mut().zip(&*ifft_buffer) {
-                                *magnitude += value.norm_sqr() / normalization;
-                            }
-                        }
-                    }
-                    magnitudes_by_prn
-                },
-            )
-            .collect::<Vec<_>>();
-
-        prns.iter()
-            .copied()
-            .enumerate()
-            .map(|(prn_index, prn)| {
-                self.compute_result_from_magnitudes(
-                    prn,
+        let bins = self.doppler_bins();
+        let budget = (128 << 20) / size_of::<f64>() / n;
+        // A callback may read an arbitrary cell. Keep complete grids only for
+        // the current PRN batch. Peak searches recycle one row per worker.
+        let workers = threads.min(bins.len()).min((budget / prns.len()).max(1));
+        let batch = if observe.is_some() {
+            (budget / bins.len()).max(1)
+        } else {
+            budget.max(1)
+        };
+        let forward = &*self.fft_forward;
+        let inverse = &*self.fft_inverse;
+        self.scratch
+            .resize_with(workers, || Scratch::new(forward, inverse));
+        let mut results = Vec::with_capacity(prns.len());
+        for group in prns.chunks(batch) {
+            let mut codes: Vec<_> = group
+                .iter()
+                .map(|&p| self.generate_local_code_fft(p, n))
+                .collect();
+            if let Some(plan) = self.batched {
+                for code in &mut codes {
+                    plan.reorder(code, &mut self.scratch[0].fft);
+                }
+            }
+            let scan = Scan {
+                batched: self.batched,
+                config: self.config,
+                forward,
+                inverse,
+                codes: &codes,
+                samples: &samples[..expected_samples],
+                bins: &bins,
+            };
+            let stride = group.len() * n;
+            let rows = if observe.is_some() {
+                bins.len()
+            } else {
+                workers
+            };
+            let mut power = vec![0.0; rows * stride];
+            let peaks = scan.run(&mut self.scratch, &mut power, observe.is_some());
+            for (i, (&prn, peak)) in group.iter().zip(peaks).enumerate() {
+                let result = AcquisitionResult {
+                    prn: (prn + 1) as u8,
                     sample_index,
-                    &doppler_bins,
-                    fft_size,
-                    |doppler_index, code_index| {
-                        magnitudes_by_doppler[doppler_index][prn_index][code_index]
-                    },
-                    observe.as_deref_mut(),
-                )
-            })
-            .collect()
+                    doppler_hz: bins[peak.row],
+                    code_phase_chips: receiver_code_phase(peak.lag, n),
+                    peak_to_mean: peak.ratio,
+                    detected: peak.ratio > self.config.threshold,
+                };
+                if let Some(callback) = observe.as_deref_mut() {
+                    callback(
+                        &result,
+                        AcquisitionPower {
+                            doppler_hz: &bins,
+                            cols: n,
+                            peak_row: peak.row,
+                            peak_col: (n - peak.lag) % n,
+                            magnitude: &|row, lag| power[row * stride + i * n + lag],
+                        },
+                    );
+                }
+                results.push(result);
+            }
+        }
+        results
     }
 
     pub fn acquire_noncoherent_at_sample(
@@ -280,86 +304,15 @@ impl PcpsAcquisition {
         noncoherent_integrations: usize,
         observe: Option<&mut PowerObserver<'_>>,
     ) -> AcquisitionResult {
-        let samples_per_code =
-            (self.config.fs * self.config.coherent_integration_ms / 1000.0) as usize;
-        let noncoherent_integrations = noncoherent_integrations.max(1);
-        let expected_samples = samples_per_code * noncoherent_integrations;
-        debug_assert_eq!(
-            samples.len(),
-            expected_samples,
-            "Expected {} samples for {} non-coherent integrations, got {}",
-            expected_samples,
-            noncoherent_integrations,
-            samples.len()
-        );
-
-        let fft_size = samples_per_code;
-        let doppler_bins = self.doppler_bins();
-
-        // Step 1: Generate local code (resampled to fs) and compute FFT + conjugate
-        let local_code_fft_conj = self.generate_local_code_fft(prn, fft_size);
-
-        // Step 2: Allocate magnitude grid [doppler_bins × fft_size]
-        let mut magnitude_grid = vec![vec![0.0f64; fft_size]; doppler_bins.len()];
-
-        // Step 3: Doppler search per coherent window, accumulated as power.
-        for integration_idx in 0..noncoherent_integrations {
-            let start = integration_idx * samples_per_code;
-            let end = start + samples_per_code;
-            self.accumulate_coherent_grid(
-                &samples[start..end],
-                &doppler_bins,
-                &local_code_fft_conj,
-                &mut magnitude_grid,
-            );
-        }
-
-        // Step 4: Compute statistics (cf. GNSS-SDR compute_statistics)
-        self.compute_result_from_magnitudes(
-            prn,
-            sample_index,
-            &doppler_bins,
-            fft_size,
-            |row, lag| magnitude_grid[row][lag],
-            observe,
-        )
-    }
-
-    fn accumulate_coherent_grid(
-        &mut self,
-        samples: &[Complex<f64>],
-        doppler_bins: &[f64],
-        local_code_fft_conj: &[Complex<f64>],
-        magnitude_grid: &mut [Vec<f64>],
-    ) {
-        let fft_size = samples.len();
-        for (bin_idx, &doppler) in doppler_bins.iter().enumerate() {
-            self.transform_wiped_samples(samples, doppler);
-
-            // Multiply by conjugated local code FFT
-            for (sample, code) in self.fft_buffer.iter_mut().zip(local_code_fft_conj) {
-                *sample *= code;
-            }
-
-            // IFFT → circular correlation
-            self.fft_inverse.process(&mut self.fft_buffer);
-
-            // Normalize IFFT and compute magnitude squared
-            let n = fft_size as f64;
-            for (code_idx, value) in self.fft_buffer.iter().enumerate() {
-                magnitude_grid[bin_idx][code_idx] += value.norm_sqr() / (n * n);
-            }
-        }
-    }
-
-    fn transform_wiped_samples(&mut self, samples: &[Complex<f64>], doppler: f64) {
-        transform_wiped_samples_into(
-            self.config,
-            &self.fft_forward,
+        self.search(
+            &[prn],
             samples,
-            doppler,
-            &mut self.fft_buffer,
-        );
+            sample_index,
+            noncoherent_integrations,
+            observe,
+            1,
+        )
+        .remove(0)
     }
 
     /// Generate the FFT of the local PRN code, conjugated.
@@ -394,30 +347,37 @@ impl PcpsAcquisition {
             })
             .collect()
     }
+}
 
-    fn compute_result_from_magnitudes(
-        &self,
-        prn: usize,
-        sample_index: u64,
-        doppler_bins: &[f64],
-        fft_size: usize,
-        magnitude: impl Fn(usize, usize) -> f64,
-        observe: Option<&mut PowerObserver<'_>>,
-    ) -> AcquisitionResult {
-        // Find global maximum
-        let mut max_val = 0.0f64;
-        let mut max_bin = 0usize;
-        let mut max_code_idx = 0usize;
+#[derive(Clone, Copy, Default)]
+struct Peak {
+    row: usize,
+    lag: usize,
+    value: f64,
+    ratio: f64,
+}
 
-        for bin_idx in 0..doppler_bins.len() {
-            for code_idx in 0..fft_size {
-                let val = magnitude(bin_idx, code_idx);
-                if val > max_val {
-                    max_val = val;
-                    max_bin = bin_idx;
-                    max_code_idx = code_idx;
-                }
+impl Peak {
+    const EMPTY: Self = Self {
+        row: usize::MAX,
+        lag: 0,
+        value: 0.0,
+        ratio: 0.0,
+    };
+
+    fn consider(&mut self, row: usize, power: &[f64]) {
+        let fft_size = power.len();
+        let mut max_val = self.value;
+        let mut max_code_idx = 0;
+        for (lag, &value) in power.iter().enumerate() {
+            if value > max_val {
+                max_val = value;
+                max_code_idx = lag;
             }
+        }
+        // Row zero also defines the mean for an all-zero or NaN grid.
+        if row != 0 && max_val == self.value {
+            return;
         }
 
         // Compute mean excluding a small circular region around the peak for
@@ -425,8 +385,7 @@ impl PcpsAcquisition {
         // exclusion region, so exclude only the peak bin there.
         let mut sum = 0.0f64;
         let mut count = 0usize;
-        for code_idx in 0..fft_size {
-            let val = magnitude(max_bin, code_idx);
+        for (code_idx, &val) in power.iter().enumerate() {
             let in_exclude = if fft_size > 5 {
                 let forward = code_idx.abs_diff(max_code_idx);
                 let circular = forward.min(fft_size - forward);
@@ -444,34 +403,12 @@ impl PcpsAcquisition {
         } else {
             max_val.max(1e-30)
         };
-        let peak_to_mean = max_val / mean;
-
-        // Convert code index to chips.
-        // The IFFT peak gives the shift needed on the LOCAL code.
-        // The received signal's code phase = (CODE_LENGTH - detected) % CODE_LENGTH
-        let code_phase_chips = receiver_code_phase(max_code_idx, fft_size);
-
-        let result = AcquisitionResult {
-            prn: (prn + 1) as u8,
-            sample_index,
-            doppler_hz: doppler_bins[max_bin],
-            code_phase_chips,
-            peak_to_mean,
-            detected: peak_to_mean > self.config.threshold,
+        *self = Self {
+            row,
+            lag: max_code_idx,
+            value: max_val,
+            ratio: max_val / mean,
         };
-        if let Some(observe) = observe {
-            observe(
-                &result,
-                AcquisitionPower {
-                    doppler_hz: doppler_bins,
-                    cols: fft_size,
-                    peak_row: max_bin,
-                    peak_col: (fft_size - max_code_idx) % fft_size,
-                    magnitude: &magnitude,
-                },
-            );
-        }
-        result
     }
 }
 
@@ -480,28 +417,141 @@ fn receiver_code_phase(lag: usize, fft_size: usize) -> f64 {
     (CODE_LENGTH as f64 - raw_phase) % CODE_LENGTH as f64
 }
 
-fn transform_wiped_samples_into(
+struct Scratch {
+    carrier: Vec<Complex<f64>>,
+    signal: Vec<Complex<f64>>,
+    product: Vec<Complex<f64>>,
+    fft: Vec<Complex<f64>>,
+}
+
+impl Scratch {
+    fn new(forward: &dyn Fft<f64>, inverse: &dyn Fft<f64>) -> Self {
+        let n = forward.len();
+        let len = forward
+            .get_inplace_scratch_len()
+            .max(inverse.get_inplace_scratch_len())
+            .max(n);
+        Self {
+            carrier: vec![Complex::default(); n],
+            signal: vec![Complex::default(); n],
+            product: vec![Complex::default(); n],
+            fft: vec![Complex::default(); len],
+        }
+    }
+}
+
+struct Scan<'a> {
+    batched: Option<&'a BatchedInverse>,
     config: PcpsConfig,
-    fft_forward: &Arc<dyn Fft<f64>>,
-    samples: &[Complex<f64>],
-    doppler: f64,
-    fft_buffer: &mut [Complex<f64>],
-) {
+    forward: &'a dyn Fft<f64>,
+    inverse: &'a dyn Fft<f64>,
+    codes: &'a [Vec<Complex<f64>>],
+    samples: &'a [Complex<f64>],
+    bins: &'a [f64],
+}
+
+impl Scan<'_> {
+    fn run(&self, scratch: &mut [Scratch], power: &mut [f64], retain: bool) -> Vec<Peak> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let next = AtomicUsize::new(0);
+        let n = self.forward.len();
+        let stride = n * self.codes.len();
+        let block = if retain {
+            self.bins.len().div_ceil(scratch.len())
+        } else {
+            1
+        };
+        let work = |(index, (s, buffer)): (usize, (&mut Scratch, &mut [f64]))| {
+            let mut peaks = vec![Peak::EMPTY; self.codes.len()];
+            if retain {
+                for (offset, row) in buffer.chunks_exact_mut(stride).enumerate() {
+                    self.row(index * block + offset, s, row, &mut peaks);
+                }
+            } else {
+                loop {
+                    let row = next.fetch_add(1, Ordering::Relaxed);
+                    if row >= self.bins.len() {
+                        break;
+                    }
+                    self.row(row, s, buffer, &mut peaks);
+                }
+            }
+            peaks
+        };
+        if scratch.len() == 1 {
+            return work((0, (&mut scratch[0], power)));
+        }
+        let partial = scratch
+            .par_iter_mut()
+            .zip(power.par_chunks_mut(block * stride))
+            .enumerate()
+            .map(work)
+            .collect::<Vec<_>>();
+        let mut best = vec![Peak::EMPTY; self.codes.len()];
+        for peaks in partial {
+            for (winner, p) in best.iter_mut().zip(peaks) {
+                if p.value > winner.value || (p.value == winner.value && p.row < winner.row) {
+                    *winner = p;
+                }
+            }
+        }
+        best
+    }
+
+    fn row(&self, row: usize, s: &mut Scratch, power: &mut [f64], peaks: &mut [Peak]) {
+        let n = self.forward.len();
+        let normalization = (n as f64).powi(2);
+        fill_carrier(self.config, self.bins[row], &mut s.carrier);
+        for (i, samples) in self.samples.chunks_exact(n).enumerate() {
+            for ((dst, x), carrier) in s.signal.iter_mut().zip(samples).zip(&s.carrier) {
+                *dst = x * carrier;
+            }
+            self.forward.process_with_scratch(&mut s.signal, &mut s.fft);
+            if let Some(plan) = self.batched {
+                plan.reorder(&mut s.signal, &mut s.fft);
+            }
+            for (code, out) in self.codes.iter().zip(power.chunks_exact_mut(n)) {
+                for ((dst, x), c) in s.product.iter_mut().zip(&s.signal).zip(code) {
+                    *dst = x * c;
+                }
+                let correlation = if let Some(plan) = self.batched {
+                    plan.process(&mut s.product, &mut s.fft)
+                } else {
+                    self.inverse
+                        .process_with_scratch(&mut s.product, &mut s.fft);
+                    &s.product
+                };
+                if i == 0 {
+                    out.fill(0.0);
+                }
+                for (dst, x) in out.iter_mut().zip(correlation) {
+                    *dst += x.norm_sqr() / normalization;
+                }
+            }
+        }
+        for (peak, values) in peaks.iter_mut().zip(power.chunks_exact_mut(n)) {
+            if let Some(plan) = self.batched {
+                plan.restore(values, &mut s.fft);
+            }
+            peak.consider(row, values);
+        }
+    }
+}
+
+fn fill_carrier(config: PcpsConfig, doppler: f64, output: &mut [Complex<f64>]) {
     let doppler_with_if = doppler + config.if_freq;
     let phase_step = -TAU * doppler_with_if / config.fs;
     let (step_sin, step_cos) = phase_step.sin_cos();
     let carrier_step = Complex::new(step_cos, step_sin);
     let mut carrier = Complex::new(1.0, 0.0);
 
-    for (n, (fft_sample, sample)) in fft_buffer.iter_mut().zip(samples.iter()).enumerate() {
-        *fft_sample = sample * carrier;
+    for (n, sample) in output.iter_mut().enumerate() {
+        *sample = carrier;
         carrier *= carrier_step;
         if n % 256 == 255 {
             carrier /= carrier.norm();
         }
     }
-
-    fft_forward.process(fft_buffer);
 }
 
 #[cfg(test)]

@@ -7,10 +7,10 @@ use crate::workbench::locked;
 #[derive(Default)]
 pub(in crate::workbench) struct Inspector {
     pub configuration: bool,
-    pinned: Option<Context>,
+    pub(super) pinned: Option<Context>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(in crate::workbench) struct Context {
     pub index: usize,
     pub prn: Option<u8>,

@@ -18,6 +18,8 @@ const OMEGA_E: f64 = 7.292_115_146_7e-5;
 const MAX_ITER: usize = 10;
 const CONV_TOL: f64 = 1e-4; // [m]
 
+mod l2c_weights;
+
 /// WLS robustness configuration.
 #[derive(Debug, Clone)]
 pub struct WlsConfig {
@@ -217,11 +219,105 @@ pub fn solve_wls_with_config(
     rx_alt_m: f64,
     config: &WlsConfig,
 ) -> PvtSolution {
+    solve_model(
+        pseudoranges,
+        Model::Legacy(ephemerides, iono),
+        [rx_lat_rad, rx_lon_rad, rx_alt_m],
+        config,
+    )
+}
+
+#[derive(Clone, Copy)]
+enum L2cWeights {
+    Screening,
+    Cm,
+}
+
+#[derive(Clone, Copy)]
+enum Model<'a> {
+    Legacy(&'a EphemerisMap, &'a IonoParams),
+    L2c(
+        &'a std::collections::BTreeMap<u8, (super::SatPos, &'a IonoParams)>,
+        L2cWeights,
+    ),
+}
+
+pub(crate) fn l2c_acceptable(p: &PvtSolution) -> bool {
+    p.converged
+        && p.n_sats >= 4
+        && (1.0..=15.0).contains(&p.gdop)
+        && (-1000.0..=20_000.0).contains(&p.lla[2])
+        && p.clock_bias_s.abs() <= 0.05
+        && p.residual_rms_m <= 30.0
+        && p.residuals_m.iter().all(|x| x.abs() <= 60.0)
+}
+
+fn clean_l2c_fit(p: &PvtSolution, ranges: &[Pseudorange], config: &WlsConfig) -> bool {
+    l2c_acceptable(p)
+        && p.excluded_prns.is_empty()
+        && p.n_sats == ranges.len()
+        && p.used_prns.iter().copied().eq(ranges.iter().map(|r| r.prn))
+        && p.used_prns
+            .iter()
+            .enumerate()
+            .all(|(i, prn)| !p.used_prns[..i].contains(prn))
+        && raim_exclusion_candidate(p, config).is_none()
+}
+
+fn l2c_screening_config() -> WlsConfig {
+    // Frozen screening calibration only. CM uses the live DLL constants.
+    WlsConfig {
+        dll_early_late_spacing_chips: 0.6,
+        pseudorange_sigma_ref_m: 5.0,
+        ..WlsConfig::default()
+    }
+}
+
+pub(crate) fn solve_l2c(
+    ranges: &[Pseudorange],
+    satellites: &std::collections::BTreeMap<u8, (super::SatPos, &IonoParams)>,
+) -> PvtSolution {
+    let config = l2c_screening_config();
+    let screened = solve_model(
+        ranges,
+        Model::L2c(satellites, L2cWeights::Screening),
+        [0.0; 3],
+        &config,
+    );
+    if ranges.len() <= 4 + config.raim_max_exclusions || !clean_l2c_fit(&screened, ranges, &config)
+    {
+        return screened;
+    }
+
+    // Restart independently. A CM exclusion request vetoes reweighting;
+    // only the screening solve may choose exclusions. Return one whole fit
+    // so covariance, residuals and per-channel weights describe that fit.
+    let cm = solve_wls_once(
+        ranges,
+        Model::L2c(satellites, L2cWeights::Cm),
+        0.0,
+        0.0,
+        0.0,
+        &config,
+        &[],
+    );
+    if clean_l2c_fit(&cm, ranges, &config) {
+        cm
+    } else {
+        screened
+    }
+}
+
+fn solve_model(
+    pseudoranges: &[Pseudorange],
+    model: Model<'_>,
+    [rx_lat_rad, rx_lon_rad, rx_alt_m]: [f64; 3],
+    config: &WlsConfig,
+) -> PvtSolution {
     let mut excluded_prns = Vec::new();
     let mut solution = solve_wls_once(
         pseudoranges,
-        ephemerides,
-        iono,
+        model,
         rx_lat_rad,
         rx_lon_rad,
         rx_alt_m,
@@ -236,8 +332,7 @@ pub fn solve_wls_with_config(
         excluded_prns.push(prn);
         solution = solve_wls_once(
             pseudoranges,
-            ephemerides,
-            iono,
+            model,
             rx_lat_rad,
             rx_lon_rad,
             rx_alt_m,
@@ -250,11 +345,9 @@ pub fn solve_wls_with_config(
     solution
 }
 
-#[allow(clippy::too_many_arguments)]
 fn solve_wls_once(
     pseudoranges: &[Pseudorange],
-    ephemerides: &EphemerisMap,
-    iono: &IonoParams,
+    model: Model<'_>,
     rx_lat_rad: f64,
     rx_lon_rad: f64,
     rx_alt_m: f64,
@@ -281,15 +374,9 @@ fn solve_wls_once(
         x[2] = apriori[2];
     }
 
-    let mut last_residuals: Vec<f64> = Vec::new();
-    let mut last_used_prns: Vec<u8> = Vec::new();
-    let mut last_satellite_diagnostics: Vec<PvtSatelliteDiagnostic> = Vec::new();
-    let mut last_normal_inverse: Option<Matrix4<f64>> = None;
-    let mut last_geometry_inverse: Option<Matrix4<f64>> = None;
-    let mut used_count = 0usize;
-    let mut converged = false;
-
-    for iter in 0..MAX_ITER {
+    let mut iter = 0;
+    let mut before_postfit: Option<PvtSolution> = None;
+    loop {
         let rx_pos: Ecef = [x[0], x[1], x[2]];
         let (lat_r, lon_r, alt_r) = if iter == 0 {
             (rx_lat_rad, rx_lon_rad, rx_alt_m)
@@ -310,20 +397,32 @@ fn solve_wls_once(
             if excluded_prns.contains(&pr.prn) {
                 continue;
             }
-            let eph = match ephemerides.get(&pr.prn) {
-                Some(e) => e,
-                None => continue,
-            };
-            if config.exclude_unhealthy_sv && eph.sv_health != 0 {
-                continue;
-            }
             // Satellite position at transmit time (already GPS system time).
             let t_sv = pr.transmit_time_sow;
-            let sat = satellite_position(eph, t_sv);
+            let (sat, iono) = match model {
+                Model::Legacy(map, iono) => {
+                    let Some(eph) = map.get(&pr.prn) else {
+                        continue;
+                    };
+                    if config.exclude_unhealthy_sv && eph.sv_health != 0 {
+                        continue;
+                    }
+                    (satellite_position(eph, t_sv), iono)
+                }
+                Model::L2c(map, _) => {
+                    let Some(sat) = map.get(&pr.prn) else {
+                        continue;
+                    };
+                    *sat
+                }
+            };
 
             // Sagnac (Earth rotation) correction: rotate satellite ECEF from the
             // transmit frame to the receive frame.
-            let tau = pr.pseudorange_m / C_LIGHT;
+            let tau = match model {
+                Model::Legacy(..) => pr.pseudorange_m / C_LIGHT,
+                Model::L2c(..) => (pr.pseudorange_m - x[3]) / C_LIGHT + sat.clock_correction_s,
+            };
             let theta = OMEGA_E * tau;
             let cos_th = theta.cos();
             let sin_th = theta.sin();
@@ -357,7 +456,12 @@ fn solve_wls_once(
                 continue;
             }
             let iono_m = if apply_atmosphere && config.apply_ionosphere && iono.valid {
-                klobuchar_iono(iono, lat_r, lon_r, az, el, t_sv)
+                match model {
+                    Model::Legacy(..) => klobuchar_iono(iono, lat_r, lon_r, az, el, t_sv),
+                    Model::L2c(..) => {
+                        super::atmosphere::l2c_iono(iono, lat_r, lon_r, az, el, t_sv + tau)
+                    }
+                }
             } else {
                 0.0
             };
@@ -375,14 +479,27 @@ fn solve_wls_once(
             let predicted = range + x[3]; // + receiver clock bias (in meters)
             let resid = pr_corrected - predicted;
 
-            // Weight from C/N0: higher C/N0 → smaller variance.
-            let sigma_model = pseudorange_sigma_model(
-                pr.cn0_db_hz,
-                pr.tracking_jitter_chips,
-                apply_atmosphere.then_some(el),
-                config.apply_ionosphere && iono.valid,
-                config,
-            );
+            let sigma_model = match model {
+                Model::Legacy(..) => pseudorange_sigma_model(
+                    pr.cn0_db_hz,
+                    pr.tracking_jitter_chips,
+                    apply_atmosphere.then_some(el),
+                    config.apply_ionosphere && iono.valid,
+                    config,
+                ),
+                Model::L2c(_, L2cWeights::Screening) => pseudorange_sigma_model(
+                    pr.cn0_db_hz,
+                    2.0 * pr.tracking_jitter_chips,
+                    apply_atmosphere.then_some(el),
+                    config.apply_ionosphere && iono.valid,
+                    config,
+                ),
+                Model::L2c(_, L2cWeights::Cm) => l2c_weights::sigma(
+                    pr.cn0_db_hz,
+                    apply_atmosphere.then_some(el),
+                    config.apply_ionosphere && iono.valid,
+                ),
+            };
             let weight = 1.0 / (sigma_model.total_m * sigma_model.total_m);
             let standardized_residual = resid / sigma_model.total_m.max(1e-6);
 
@@ -429,8 +546,6 @@ fn solve_wls_once(
         let htw = &htw * &h;
         // HᵀWH is always 4×4 (4 unknowns: x,y,z,clk).
         let htw4: Matrix4<f64> = htw.fixed_resize::<4, 4>(0.0);
-        let htwv = &h.transpose() * &w * &v;
-        let htwv4: Vector4<f64> = htwv.fixed_resize::<4, 1>(0.0);
         let hth4: Matrix4<f64> = (&h.transpose() * &h).fixed_resize::<4, 4>(0.0);
 
         let normal_inverse = match htw4.try_inverse() {
@@ -443,66 +558,72 @@ fn solve_wls_once(
             }
         };
         let geometry_inverse = hth4.try_inverse();
-        let dx = normal_inverse * htwv4;
-
-        x[0] += dx[0];
-        x[1] += dx[1];
-        x[2] += dx[2];
-        x[3] += dx[3];
-
-        last_residuals = (0..used).map(|i| v[i]).collect();
-        last_used_prns = used_prns;
-        last_satellite_diagnostics = satellite_diagnostics;
-        last_normal_inverse = Some(normal_inverse);
-        last_geometry_inverse = geometry_inverse;
-        used_count = used;
-
-        let step = dx.rows(0, 3).norm();
-        if step < CONV_TOL {
-            converged = true;
-            break;
+        // Only the original WLS iterations may update position or clock.
+        // L2C evaluates the same model once more at the returned state.
+        let mut converged = before_postfit.is_some();
+        if !converged {
+            let htwv = &h.transpose() * &w * &v;
+            let htwv4: Vector4<f64> = htwv.fixed_resize::<4, 1>(0.0);
+            let dx = normal_inverse * htwv4;
+            x += dx;
+            iter += 1;
+            converged = dx.rows(0, 3).norm() < CONV_TOL;
+            if !converged && iter < MAX_ITER {
+                continue;
+            }
         }
-    }
 
-    let ecef: Ecef = [x[0], x[1], x[2]];
-    let lla = ecef_to_lla(ecef);
-    let uncertainty = solution_uncertainty(
-        last_normal_inverse.as_ref(),
-        last_geometry_inverse.as_ref(),
-        lla,
-    );
-    let quality = solution_quality(
-        &last_residuals,
-        &last_satellite_diagnostics,
-        uncertainty.gdop,
-    );
+        let ecef: Ecef = [x[0], x[1], x[2]];
+        let lla = ecef_to_lla(ecef);
+        let uncertainty =
+            solution_uncertainty(Some(&normal_inverse), geometry_inverse.as_ref(), lla);
+        let residuals_m = v.as_slice().to_vec();
+        let quality = solution_quality(&residuals_m, &satellite_diagnostics, uncertainty.gdop);
 
-    PvtSolution {
-        ecef,
-        lla,
-        clock_bias_s: x[3] / C_LIGHT,
-        n_sats: used_count,
-        used_prns: last_used_prns,
-        excluded_prns: excluded_prns.to_vec(),
-        residuals_m: last_residuals,
-        satellite_diagnostics: last_satellite_diagnostics,
-        residual_rms_m: quality.residual_rms_m,
-        standardized_residual_rms: quality.standardized_residual_rms,
-        max_standardized_residual: quality.max_standardized_residual,
-        epoch_quality_scale: quality.epoch_quality_scale,
-        position_sigma_m: uncertainty.position_sigma_m,
-        position_covariance_ecef_m2: uncertainty.position_covariance_ecef_m2,
-        east_sigma_m: uncertainty.east_sigma_m,
-        north_sigma_m: uncertainty.north_sigma_m,
-        up_sigma_m: uncertainty.up_sigma_m,
-        horizontal_sigma_m: uncertainty.horizontal_sigma_m,
-        vertical_sigma_m: uncertainty.vertical_sigma_m,
-        clock_bias_sigma_m: uncertainty.clock_bias_sigma_m,
-        hdop: uncertainty.hdop,
-        vdop: uncertainty.vdop,
-        pdop: uncertainty.pdop,
-        gdop: uncertainty.gdop,
-        converged,
+        let solution = PvtSolution {
+            ecef,
+            lla,
+            clock_bias_s: x[3] / C_LIGHT,
+            n_sats: used,
+            used_prns,
+            excluded_prns: excluded_prns.to_vec(),
+            residuals_m,
+            satellite_diagnostics,
+            residual_rms_m: quality.residual_rms_m,
+            standardized_residual_rms: quality.standardized_residual_rms,
+            max_standardized_residual: quality.max_standardized_residual,
+            epoch_quality_scale: quality.epoch_quality_scale,
+            position_sigma_m: uncertainty.position_sigma_m,
+            position_covariance_ecef_m2: uncertainty.position_covariance_ecef_m2,
+            east_sigma_m: uncertainty.east_sigma_m,
+            north_sigma_m: uncertainty.north_sigma_m,
+            up_sigma_m: uncertainty.up_sigma_m,
+            horizontal_sigma_m: uncertainty.horizontal_sigma_m,
+            vertical_sigma_m: uncertainty.vertical_sigma_m,
+            clock_bias_sigma_m: uncertainty.clock_bias_sigma_m,
+            hdop: uncertainty.hdop,
+            vdop: uncertainty.vdop,
+            pdop: uncertainty.pdop,
+            gdop: uncertainty.gdop,
+            converged,
+        };
+        if let Some(previous) = before_postfit {
+            // A last-step mask crossing changes the fitted system. Never use
+            // roundoff at a screening boundary to admit a previously vetoed fit
+            // or to silently switch the satellite selected for RAIM exclusion.
+            if previous.used_prns != solution.used_prns
+                || raim_exclusion_candidate(&previous, config)
+                    != raim_exclusion_candidate(&solution, config)
+                || (!l2c_acceptable(&previous) && l2c_acceptable(&solution))
+            {
+                return PvtSolution::default();
+            }
+            return solution;
+        }
+        if !converged || matches!(model, Model::Legacy(..)) {
+            return solution;
+        }
+        before_postfit = Some(solution);
     }
 }
 
@@ -817,6 +938,210 @@ fn azel(rx: Ecef, sat: Ecef) -> (f64, f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn l2c_postfit_uses_returned_position_and_clock() {
+        let iono = IonoParams {
+            valid: true,
+            alpha: [2.0e-8, 1.0e-8, 0., 0.],
+            beta: [95_000., 0., 0., 0.],
+        };
+        let mut sats = std::collections::BTreeMap::new();
+        let mut ranges = Vec::new();
+        let bias = 0.0124;
+        for prn in 1..=8 {
+            let n = f64::from(prn);
+            let az = n * 0.78;
+            let el = 0.13 + (n * 0.53) % 1.25;
+            let rho = 25_000_000. - 4_000_000. * el.sin();
+            let clock = (n - 4.) * 0.0001;
+            let (s, c) = (OMEGA_E * rho / C_LIGHT).sin_cos();
+            let x = 6_378_207. + rho * el.sin();
+            let y = rho * el.cos() * az.sin();
+            let sat = crate::pvt::SatPos {
+                ecef: [c * x - s * y, s * x + c * y, rho * el.cos() * az.cos()],
+                clock_correction_s: clock,
+                eccentric_anomaly: 0.,
+            };
+            sats.insert(prn, (sat, &iono));
+            let delay = super::super::atmosphere::l2c_iono(&iono, 0., 0., az, el, 42_000.)
+                + saastamoinen_trop(0., 70., el);
+            let path = rho + delay + 3. * (2.3 * n).sin();
+            ranges.push(Pseudorange {
+                prn,
+                pseudorange_m: path + C_LIGHT * (bias - clock),
+                transmit_time_sow: 42_000. - path / C_LIGHT,
+                receive_time_sow: 42_000. + bias,
+                cn0_db_hz: 37. + n,
+                doppler_hz: 0.,
+                tracking_jitter_chips: 0.001,
+            });
+        }
+        let cfg = l2c_screening_config();
+        let screening = solve_model(
+            &ranges,
+            Model::L2c(&sats, L2cWeights::Screening),
+            [0.; 3],
+            &cfg,
+        );
+        for (p, cm) in [(screening, false), (solve_l2c(&ranges, &sats), true)] {
+            assert!(clean_l2c_fit(&p, &ranges, &cfg));
+            assert!((p.clock_bias_s - bias).abs() * C_LIGHT < 10.);
+            let mut normal = Matrix4::zeros();
+            let mut sum_sq = 0.;
+            for (i, pr) in ranges.iter().enumerate() {
+                let d = &p.satellite_diagnostics[i];
+                let sat = sats[&pr.prn].0;
+                let tau = pr.receive_time_sow - p.clock_bias_s - pr.transmit_time_sow;
+                let (s, c) = (OMEGA_E * tau).sin_cos();
+                let [x, y, z] = sat.ecef;
+                let rotated = [c * x + s * y, c * y - s * x, z];
+                let delta = nalgebra::Vector3::from(p.ecef) - nalgebra::Vector3::from(rotated);
+                let (az, el) = azel(p.ecef, rotated);
+                let ion = super::super::atmosphere::l2c_iono(
+                    &iono,
+                    p.lla[0],
+                    p.lla[1],
+                    az,
+                    el,
+                    pr.receive_time_sow - p.clock_bias_s,
+                );
+                let trop = saastamoinen_trop(p.lla[0], p.lla[2], el);
+                let residual = pr.pseudorange_m
+                    + C_LIGHT * (sat.clock_correction_s - p.clock_bias_s)
+                    - delta.norm()
+                    - ion
+                    - trop;
+                assert!(
+                    (residual - d.residual_m).abs() < 1e-7,
+                    "G{}: {} m",
+                    pr.prn,
+                    residual - d.residual_m
+                );
+                assert_eq!(p.residuals_m[i], d.residual_m);
+                assert!(
+                    (ion - d.iono_delay_m).abs() < 1e-10 && (trop - d.tropo_delay_m).abs() < 1e-10
+                );
+                let sigma = if cm {
+                    l2c_weights::sigma(pr.cn0_db_hz, Some(el), true)
+                } else {
+                    pseudorange_sigma_model(pr.cn0_db_hz, 0.002, Some(el), true, &cfg)
+                }
+                .total_m;
+                assert!((sigma - d.pseudorange_sigma_m).abs() < 1e-11);
+                assert!((d.weight - sigma.powi(-2)).abs() < 1e-12);
+                assert!((d.standardized_residual - residual / sigma).abs() < 1e-7);
+                let row = delta.normalize().push(1.) / sigma;
+                normal += row * row.transpose();
+                sum_sq += residual * residual;
+            }
+            assert!((p.residual_rms_m - (sum_sq / 8.).sqrt()).abs() < 1e-7);
+            assert!(
+                (p.clock_bias_sigma_m - normal.try_inverse().unwrap()[(3, 3)].sqrt()).abs() < 1e-10
+            );
+        }
+    }
+
+    #[test]
+    fn l2c_acceptance_boundaries_and_convergence() {
+        let mut p = PvtSolution {
+            converged: true,
+            n_sats: 7,
+            gdop: 15.0,
+            lla: [0., 0., 20_000.],
+            clock_bias_s: -0.05,
+            residual_rms_m: 30.,
+            residuals_m: vec![-60., 0., 0., 0., 0., 0., 0.],
+            ..Default::default()
+        };
+        assert!(l2c_acceptable(&p));
+        p.gdop = 15.0001;
+        assert!(!l2c_acceptable(&p));
+        p.gdop = 1.;
+        p.lla[2] = -1000.;
+        assert!(l2c_acceptable(&p));
+        p.residual_rms_m = 30.0001;
+        assert!(!l2c_acceptable(&p));
+        p.residual_rms_m = 30.;
+        p.residuals_m[0] = -60.0001;
+        assert!(!l2c_acceptable(&p));
+        p.residuals_m[0] = 0.;
+        p.converged = false;
+        assert!(!l2c_acceptable(&p));
+    }
+
+    #[test]
+    fn l2c_reweights_only_the_intact_screened_set() {
+        use crate::pvt::SatPos;
+        let cfg = l2c_screening_config();
+        let iono = IonoParams::default();
+        let mut sats = std::collections::BTreeMap::new();
+        let mut ranges = Vec::new();
+        for prn in 1..=8 {
+            let az = f64::from(prn) * std::f64::consts::FRAC_PI_4;
+            let el = if prn % 2 == 0 { 0.4_f64 } else { 1.1 };
+            let r = 22_000_000.;
+            let path = r + saastamoinen_trop(0., 0., el);
+            let (s, c) = (OMEGA_E * path / C_LIGHT).sin_cos();
+            let x = 6_378_137. + r * el.sin();
+            let y = r * el.cos() * az.sin();
+            let sat = SatPos {
+                ecef: [c * x - s * y, s * x + c * y, r * el.cos() * az.cos()],
+                clock_correction_s: 0.,
+                eccentric_anomaly: 0.,
+            };
+            sats.insert(prn, (sat, &iono));
+            ranges.push(Pseudorange {
+                prn,
+                pseudorange_m: path,
+                transmit_time_sow: 100.,
+                receive_time_sow: 100.1,
+                cn0_db_hz: 45.,
+                doppler_hz: 0.,
+                tracking_jitter_chips: 0.,
+            });
+        }
+        let screen = |rs: &[Pseudorange]| {
+            solve_model(rs, Model::L2c(&sats, L2cWeights::Screening), [0.; 3], &cfg)
+        };
+        let mut p = solve_l2c(&ranges, &sats);
+        assert!(clean_l2c_fit(&p, &ranges, &cfg));
+        for d in &p.satellite_diagnostics {
+            let sigma = l2c_weights::sigma(45., Some(d.elevation_rad), false).total_m;
+            assert_eq!(d.pseudorange_sigma_m, sigma);
+            assert_eq!(d.weight, 1. / (sigma * sigma));
+        }
+        p.used_prns[0] = 9;
+        assert!(!clean_l2c_fit(&p, &ranges, &cfg));
+        p.used_prns[0] = 1;
+        p.satellite_diagnostics[0] = diagnostic(1, 26., 5.);
+        assert!(!clean_l2c_fit(&p, &ranges, &cfg));
+
+        ranges[0].pseudorange_m += 180.;
+        let old = screen(&ranges);
+        assert_eq!(old.excluded_prns, [1]);
+        let guarded = solve_l2c(&ranges, &sats);
+        assert_eq!(guarded.excluded_prns, old.excluded_prns);
+        assert_eq!(guarded.ecef, old.ecef);
+        assert_eq!(guarded.residuals_m, old.residuals_m);
+        assert_eq!(
+            guarded.position_covariance_ecef_m2,
+            old.position_covariance_ecef_m2
+        );
+
+        ranges[0].pseudorange_m -= 180.;
+        for r in &mut ranges {
+            r.pseudorange_m += 0.06 * C_LIGHT;
+        }
+        let rejected = screen(&ranges);
+        assert!(rejected.converged && !l2c_acceptable(&rejected));
+        let guarded = solve_l2c(&ranges, &sats);
+        assert!(!l2c_acceptable(&guarded));
+        assert_eq!(
+            guarded.satellite_diagnostics[0].weight,
+            rejected.satellite_diagnostics[0].weight
+        );
+    }
 
     #[test]
     fn test_wls_config_defaults_enable_mask_and_raim() {

@@ -2,7 +2,7 @@ use super::*;
 use rune::{Key, KeyEvent};
 use std::{fmt::Write, time::Duration};
 
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum Metric {
     #[default]
     Tracking,
@@ -29,7 +29,7 @@ impl Metric {
     }
 }
 
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum EventSatellite {
     #[default]
     All,
@@ -90,8 +90,7 @@ impl State {
             .map_or(0, |r| r.epoch_ms(self.cursor(), self.shown_settings()))
     }
     pub fn last(&self) -> usize {
-        self.display_run()
-            .map_or(0, |r| r.epochs.len().saturating_sub(1))
+        self.display_run().map_or(0, |r| r.len().saturating_sub(1))
     }
     pub fn goto_ms(&mut self, ms: usize) {
         if let Some(run) = self.display_run() {
@@ -139,6 +138,28 @@ impl State {
             return;
         };
         let i = self.cursor();
+        if let Some(data) = &run.l2c {
+            let changed = |&j: &usize| data.epochs[j].status != data.epochs[j - 1].status;
+            let next = if forward {
+                (i + 1..data.epochs.len())
+                    .find(changed)
+                    .unwrap_or(self.last())
+            } else {
+                (1..i).rev().find(changed).unwrap_or(0)
+            };
+            self.select(next);
+            return;
+        }
+        if let Some(cm) = &run.cm {
+            let mut indices = cm.events.iter().map(|event| cm.index(event.sample));
+            let next = if forward {
+                indices.find(|&index| index > i).unwrap_or(self.last())
+            } else {
+                indices.rev().find(|&index| index < i).unwrap_or(0)
+            };
+            self.select(next);
+            return;
+        }
         let has = |idx: usize| {
             !run.epochs[idx].telemetry.events.is_empty()
                 || run.detection.is_some_and(|d| d.epoch == idx)
@@ -154,6 +175,7 @@ impl State {
         self.transport.event_reveal = self.transport.event_reveal.wrapping_add(1);
     }
     pub fn choose_page(&mut self, page: Page) {
+        self.experiments_open = false;
         self.navigate(|s| {
             if page != s.page {
                 s.diagnostics.leave_page();
@@ -187,6 +209,54 @@ impl State {
         self.open_file(tx);
     }
     pub fn export_csv(&mut self, tx: &mut Tx) {
+        self.export_selected(tx, false);
+    }
+
+    pub fn export_with_signal(&mut self, tx: &mut Tx) {
+        self.export_selected(tx, true);
+    }
+
+    fn export_selected(&mut self, tx: &mut Tx, keyed: bool) {
+        if let Some(data) = self.display_run().and_then(|run| run.l2c.as_deref()) {
+            if self.busy() && matches!(self.selection, Selection::Latest) {
+                return;
+            }
+            let csv = data.csv();
+            let options = FileDialogOptions {
+                title: self
+                    .ui
+                    .language
+                    .choose("Export GPS-L2C epochs", "导出 GPS-L2C 历元")
+                    .into(),
+                file_name: Some("GNSScope-GPS-L2C.csv".into()),
+                ..Default::default()
+            }
+            .filter("CSV", &["csv"]);
+            tx.save_file(options, move |s: &mut State, result, _| {
+                s.report_export(result, |path| std::fs::write(path, csv));
+            });
+            return;
+        }
+        if let Some(cm) = self.display_run().and_then(|run| run.cm.as_deref()) {
+            if self.busy() && matches!(self.selection, Selection::Latest) {
+                return;
+            }
+            let csv = cm.csv();
+            let options = FileDialogOptions {
+                title: self
+                    .ui
+                    .language
+                    .choose("Export L2C CM diagnostics", "导出 L2C CM 诊断")
+                    .into(),
+                file_name: Some(format!("GNSScope-{}.csv", cm.key())),
+                ..Default::default()
+            }
+            .filter("CSV", &["csv"]);
+            tx.save_file(options, move |s: &mut State, result, _| {
+                s.report_export(result, |path| std::fs::write(path, csv));
+            });
+            return;
+        }
         let Some(run) = self.display_run().filter(|run| !run.epochs.is_empty()) else {
             self.notice = Some(
                 self.ui.language.choose(
@@ -202,10 +272,11 @@ impl State {
             _ => "synthetic_iq",
         };
         // Snapshot the selected run at invocation. A worker can finish while the picker is up.
-        let csv = observations_csv(run, self.shown_settings(), source);
+        let csv = observations_csv(run, self.shown_settings(), source, keyed);
+        let suffix = if keyed { "-GPS-L1CA" } else { "" };
         let options = FileDialogOptions {
             title: i18n::translated(self.ui.language, "Export visible run observations"),
-            file_name: Some(format!("GNSScope-{source}.csv")),
+            file_name: Some(format!("GNSScope-{source}{suffix}.csv")),
             ..Default::default()
         }
         .filter("CSV", &["csv"]);
@@ -252,10 +323,14 @@ fn val(v: Option<f64>) -> String {
         .map(|x| x.to_string())
         .unwrap_or_default()
 }
-fn observations_csv(run: &Run, settings: Settings, source: &str) -> String {
+fn observations_csv(run: &Run, settings: Settings, source: &str, keyed: bool) -> String {
     let mut out = String::from(
         "source,elapsed_ms,sample_index,prn,channel,cn0_dbhz,doppler_hz,pseudorange_m,az_deg,el_deg,used,latitude_deg,longitude_deg,ellipsoid_m,speed_mps,pdop,gps_week,gps_sow,pvt_age_ms,events\r\n",
     );
+    if keyed {
+        out.truncate(out.len() - 2);
+        out.push_str(",signal,signal_key\r\n");
+    }
     for (i, e) in run.epochs.iter().enumerate() {
         let p = e.telemetry.position.as_ref();
         let events = e.telemetry.events.join(" | ").replace('"', "\"\"");
@@ -264,7 +339,7 @@ fn observations_csv(run: &Run, settings: Settings, source: &str) -> String {
             let a = sat.and_then(|s| s.angles);
             let _ = write!(
                 out,
-                "{source},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},\"{}\"\r\n",
+                "{source},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},\"{}\"",
                 run.epoch_ms(i, settings),
                 e.start_sample,
                 sat.map(|s| format!("G{:02}", s.prn)).unwrap_or_default(),
@@ -290,17 +365,35 @@ fn observations_csv(run: &Run, settings: Settings, source: &str) -> String {
                     .unwrap_or_default(),
                 events
             );
+            if keyed {
+                use gnss_core::signal::{SignalId, SignalKey};
+                let id = SignalId::GpsL1Ca;
+                let _ = write!(out, ",{},", id.as_str());
+                if let Some(key) = sat.and_then(|sat| SignalKey::new(id, sat.prn)) {
+                    let _ = write!(out, "{}-G{:02}", key.signal().as_str(), key.prn());
+                }
+            }
+            out.push_str("\r\n");
         }
     }
     out
 }
 
 pub(super) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
-    let animating = s.launch.is_some();
+    let resumed = s.resume_latest_tab();
+    if resumed {
+        s.save_workspace();
+    }
+    let animating = resumed || s.launch.is_some();
     if let Some(launch) = &mut s.launch
         && !launch.advance(t, tx)
     {
         s.launch = None;
+    }
+    if s.experiments_open && s.transport.playing {
+        // Resume at the same epoch without advancing by time spent comparing runs.
+        s.transport.last_tick = None;
+        return animating;
     }
     if !s.transport.playing {
         return animating;
@@ -324,17 +417,21 @@ pub(super) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     animating || before != s.cursor()
 }
 pub(super) fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
-    if s.launch.take().is_some() && matches!(event.key, Key::Escape | Key::Enter | Key::Text(_)) {
+    if s.launch.take().is_some()
+        && s.loading_replay().is_none()
+        && matches!(event.key, Key::Escape | Key::Enter | Key::Text(_))
+    {
         return true;
     }
+    let analysis_keys = !s.shortcuts && !s.experiments_open && !editing(tx);
     match &event.key {
-        Key::Command('[') | Key::BrowserBack if !editing(tx) && !s.shortcuts => {
+        Key::Command('[') | Key::BrowserBack if analysis_keys => {
             s.navigate_history(false);
         }
-        Key::Command(']') | Key::BrowserForward if !editing(tx) && !s.shortcuts => {
+        Key::Command(']') | Key::BrowserForward if analysis_keys => {
             s.navigate_history(true);
         }
-        Key::Command('\\') if !editing(tx) && !s.shortcuts => s.toggle_split(),
+        Key::Command('\\') if analysis_keys && !s.shown_settings().l2() => s.toggle_split(),
         Key::Command('k') => s.toggle_commands(tx),
         Key::Command('o') => s.pick_iq(tx),
         Key::Command('n') => s.open_draft(),
@@ -342,12 +439,27 @@ pub(super) fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Command('b') => s.toggle_sidebar(Dock::Runs),
         Key::Command(',') => s.open_preferences(),
         Key::Command('i') => s.toggle_sidebar(Dock::Configuration),
-        Key::Command(c @ '1'..='8') => s.choose_page(Page::ALL[*c as usize - '1' as usize].0),
+        Key::Command(c @ '1'..='8') if !s.shown_settings().l2() && !experiment_editor(tx) => {
+            s.choose_page(Page::ALL[*c as usize - '1' as usize].0)
+        }
         Key::Escape => {
             if workbench::ContextMenu::dismiss(s, tx) {
                 return true;
             }
             if workbench::diagnostics::close_expanded(s, tx) {
+                return true;
+            }
+            if s.experiments_open {
+                if s.shortcuts {
+                    s.shortcuts = false;
+                    tx.blur();
+                } else if editing(tx) {
+                    tx.blur();
+                } else {
+                    s.experiments_open = false;
+                    s.dock = Dock::Analysis;
+                    tx.focus("experiments-toggle", true);
+                }
                 return true;
             }
             if s.research.form.take().is_some()
@@ -356,7 +468,22 @@ pub(super) fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             {
                 return true;
             }
-            s.shortcuts = false;
+            if s.shortcuts {
+                s.shortcuts = false;
+                tx.blur();
+                return true;
+            }
+            if editing(tx) {
+                tx.blur();
+                return true;
+            }
+            if s.transport.events.picker.take().is_some() {
+                return true;
+            }
+            if s.loading_replay().is_some() {
+                s.cancel_replay();
+                return true;
+            }
             s.navigate(|s| {
                 s.set_focus_prn(None);
                 s.notice = None;
@@ -364,7 +491,7 @@ pub(super) fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
                 s.dock = Dock::Analysis;
             });
         }
-        _ if s.shortcuts => return false,
+        _ if s.shortcuts || s.experiments_open => return false,
         Key::Left if event.mods.shift => s.step_event(false),
         Key::Right if event.mods.shift => s.step_event(true),
         Key::Left => s.select(s.cursor().saturating_sub(1)),
@@ -377,12 +504,23 @@ pub(super) fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
+fn experiment_editor(tx: &Tx) -> bool {
+    matches!(
+        tx.focused(),
+        Some("experiments-search" | "experiments-start" | "experiments-end" | "experiments-xyz")
+    )
+}
+
 fn editing(tx: &Tx) -> bool {
+    if experiment_editor(tx) {
+        return true;
+    }
     tx.focused().is_some_and(|key| {
         matches!(
             key,
             "command-query" | "archive-search" | "jump-seconds" | crate::research::INPUT
         ) || key.starts_with("config-")
+            || key.contains("paper-axis-")
             || key.ends_with("-y-min")
             || key.ends_with("-y-max")
     })
@@ -447,7 +585,20 @@ mod tests {
         s.choose_page(Page::Position);
         assert_eq!(s.cursor_ms(), 5700);
         assert!(s.records.is_empty());
-        let csv = observations_csv(s.display_run().unwrap(), s.shown_settings(), "simulated");
+        let csv = observations_csv(
+            s.display_run().unwrap(),
+            s.shown_settings(),
+            "simulated",
+            false,
+        );
+        let keyed = observations_csv(
+            s.display_run().unwrap(),
+            s.shown_settings(),
+            "simulated",
+            true,
+        );
+        assert!(keyed.contains(",GPS-L1CA,GPS-L1CA-G16\r\n"));
+        assert!(!csv.contains("signal_key"));
         assert_eq!(csv.lines().count(), 1 + 120 * 8);
         assert!(
             csv.lines()

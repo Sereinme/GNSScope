@@ -472,33 +472,6 @@ impl State {
             s.seek(loss.epoch);
         });
     }
-
-    pub fn compare_loss(&mut self, prn: u8) {
-        let Some(loss) = self.diagnostics.loss else {
-            return;
-        };
-        let Some(run) = self.display_run() else {
-            return;
-        };
-        let Some(evidence) = loss.evidence(run) else {
-            return;
-        };
-        let rate = self.shown_settings().sample_rate_hz.max(1) as f64;
-        if !loss
-            .comparisons(run, loss.interval(run, &evidence, rate), rate)
-            .contains(&prn)
-        {
-            return;
-        }
-        self.navigate(|s| {
-            let side = s.active_side();
-            s.diagnostics.reset_single_range();
-            s.open_other(crate::Page::Tracking, Some(prn), true, None);
-            s.diagnostics.review_loss(None);
-            s.diagnostics.reset_single_range();
-            s.activate_side(side);
-        });
-    }
 }
 
 #[cfg(test)]

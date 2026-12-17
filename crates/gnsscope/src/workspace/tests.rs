@@ -3,6 +3,8 @@ use crate::{Archive, Record, Source, actions, archive, demo, preferences, workbe
 use rune::{App, AppSpec, Env, Key, KeyEvent, PointerButton, Runtime, runtime::ElementInfo};
 use std::path::Path;
 
+mod run_tabs;
+
 fn preview() -> State {
     let mut s = State::default();
     s.show_example();
@@ -74,6 +76,286 @@ fn runtime_state(size: (f32, f32), state: State) -> Runtime<State> {
         .headless_runtime(size, Env::new(true, 1.));
     frame(&mut rt);
     rt
+}
+
+#[test]
+fn u2_keyboard_review_and_zoom_do_not_change_replay_time() {
+    let mut state = preview();
+    state.ui.language = preferences::Language::English;
+    let mut rt = runtime_state((1568., 900.), state);
+    tap(&mut rt, "jump-LOSS");
+    tap(&mut rt, "events");
+    let event = rt
+        .elements()
+        .into_iter()
+        .find_map(|e| {
+            let key = e.key?;
+            key.strip_prefix("diagnose-loss-")
+                .map(|id| format!("event-{id}"))
+        })
+        .unwrap();
+    rt.update(move |_, tx| tx.focus(event, true));
+    frame(&mut rt);
+    send(&mut rt, Key::Enter);
+    assert_eq!(rt.presented_focus_key(), Some("loss-review-event"));
+    send(&mut rt, Key::Tab);
+    assert_eq!(rt.presented_focus_key(), Some("loss-review-compare"));
+    assert_eq!(
+        find(&rt, None, "loss-review-compare").help.as_deref(),
+        Some("Compare another satellite")
+    );
+    send(&mut rt, Key::Text(" ".into()));
+    assert!(!rt.state.transport.playing);
+    assert_eq!(rt.presented_focus_key(), Some("loss-compare-g03"));
+    send(&mut rt, Key::Right);
+    assert_eq!(rt.presented_focus_key(), Some("loss-compare-g07"));
+    send(&mut rt, Key::Escape);
+    rt.update(|_, tx| tx.focus("tracking-single-canvas", true));
+    frame(&mut rt);
+    let tick = |rt: &Runtime<State>| find(rt, None, "tracking-single-tick-0").text.unwrap();
+    let start = tick(&rt);
+    send(&mut rt, Key::Text("+".into()));
+    assert_ne!(tick(&rt), start);
+    send(&mut rt, Key::Text("-".into()));
+    assert_eq!(tick(&rt), start);
+    send(&mut rt, Key::Text("-".into()));
+    send(&mut rt, Key::Text("-".into()));
+    assert_ne!(tick(&rt), start);
+    send(&mut rt, Key::Text("0".into()));
+    assert_eq!(tick(&rt), start);
+    assert_eq!(rt.state.cursor_ms(), 5200);
+}
+
+#[test]
+fn u2_reacquisition_detection_can_be_compared_without_claiming_recovery() {
+    use crate::telemetry::Channel;
+    let mut state = preview();
+    state.ui.language = preferences::Language::English;
+    let run = state.run.as_mut().unwrap();
+    for (i, channel, event) in [
+        (60, Channel::Reacquiring, "REACQ G16 searching"),
+        (61, Channel::Tracking, "REACQ G16 -371 Hz"),
+    ] {
+        let telemetry = &mut run.epochs[i].telemetry;
+        telemetry
+            .satellites
+            .iter_mut()
+            .find(|sat| sat.prn == 16)
+            .unwrap()
+            .channel = channel;
+        telemetry.events.push(event.into());
+    }
+    state.select(60);
+    let mut rt = runtime_state((1568., 900.), state);
+    tap(&mut rt, "events");
+    let row = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.text.as_deref() == Some("Reacquiring ×1"))
+        .unwrap();
+    tap(&mut rt, &row.key.unwrap().replace("event-types-", "event-"));
+    assert_eq!(
+        find(&rt, None, "tracking-single-status").text.as_deref(),
+        Some("Reacquiring")
+    );
+    tap(&mut rt, "tracking-single-compare");
+    tap(&mut rt, "loss-compare-g31");
+    tap(&mut rt, "next-epoch");
+    assert_eq!(rt.state.cursor_ms(), 6100);
+    assert!(rt.find("loss-review").is_none());
+    assert_eq!(
+        find(&rt, Some(Side::Left), "tracking-single-status")
+            .text
+            .as_deref(),
+        Some("Reacq. detection")
+    );
+    for metric in ["cn0", "doppler", "pll-lock", "dll-error"] {
+        let key = format!("tracking-single-{metric}-value");
+        assert_eq!(find(&rt, Some(Side::Left), &key).text.as_deref(), Some("—"));
+        assert_ne!(find(&rt, Some(Side::Right), &key).text.unwrap(), "—");
+    }
+    tap(&mut rt, "jump-REACQ");
+    assert_eq!(rt.state.cursor_ms(), 6400);
+    assert_eq!(
+        find(&rt, Some(Side::Left), "tracking-single-status")
+            .text
+            .as_deref(),
+        Some("Lock restored")
+    );
+}
+
+#[test]
+fn u2_peer_missing_measurements_do_not_move_or_fill_the_cursor() {
+    let mut state = preview();
+    state.ui.language = preferences::Language::English;
+    let run = state.run.as_mut().unwrap();
+    run.epochs[53]
+        .telemetry
+        .tracks
+        .retain(|track| track.prn != 31);
+    run.epochs[54]
+        .telemetry
+        .satellites
+        .retain(|sat| sat.prn != 31);
+    let mut rt = runtime_state((1568., 900.), state);
+    tap(&mut rt, "jump-LOSS");
+    tap(&mut rt, "events");
+    let row = rt
+        .elements()
+        .into_iter()
+        .find(|el| el.text.as_deref() == Some("Confirmed loss ×1"))
+        .unwrap();
+    tap(&mut rt, &row.key.unwrap().replace("event-types-", "event-"));
+    tap(&mut rt, "loss-review-compare");
+    tap(&mut rt, "loss-compare-g31");
+    for (ms, present) in [
+        (5300, [true, true, false, false]),
+        (5400, [false; 4]),
+        (5500, [true; 4]),
+    ] {
+        tap(&mut rt, "next-epoch");
+        assert_eq!(rt.state.cursor_ms(), ms);
+        for (metric, expected) in ["cn0", "doppler", "pll-lock", "dll-error"]
+            .into_iter()
+            .zip(present)
+        {
+            let key = format!("tracking-single-{metric}-value");
+            assert_eq!(find(&rt, Some(Side::Left), &key).text.as_deref(), Some("—"));
+            assert_eq!(
+                find(&rt, Some(Side::Right), &key).text.unwrap() != "—",
+                expected,
+                "{ms} {metric}"
+            );
+        }
+        for side in [Side::Left, Side::Right] {
+            assert_eq!(
+                find(&rt, Some(side), "tracking-single-time-value")
+                    .text
+                    .unwrap(),
+                format!("{} s", ms as f64 / 1000.)
+            );
+        }
+    }
+}
+
+#[test]
+fn u2_event_row_compare_and_shared_preview_preserve_the_review() {
+    let mut state = preview();
+    state.ui.language = preferences::Language::English;
+    let mut rt = runtime_state((1568., 900.), state);
+    tap(&mut rt, "zoom-in");
+    tap(&mut rt, "reference-time");
+    tap(&mut rt, "commands");
+    send(&mut rt, Key::Text("confirmed-loss".into()));
+    send(&mut rt, Key::Enter);
+    assert_eq!(rt.state.cursor_ms(), 5200);
+    let row = rt
+        .elements()
+        .into_iter()
+        .find(|el| {
+            el.key
+                .as_deref()
+                .is_some_and(|key| key.starts_with("event-types-"))
+                && el.text.as_deref() == Some("Confirmed loss ×1")
+        })
+        .unwrap();
+    let key = row.key.unwrap().replace("event-types-", "event-");
+    tap(&mut rt, &key);
+    assert_eq!(rt.presented_focus_key(), Some("loss-review-event"));
+    let text = |rt: &Runtime<State>, side, key| find(rt, Some(side), key).text.unwrap();
+    let tick = "tracking-single-tick-0";
+    let initial = find(&rt, None, tick).text.unwrap();
+    tap(&mut rt, "tracking-single-zoom-in");
+    let zoomed = find(&rt, None, tick).text.unwrap();
+    assert_ne!(initial, zoomed);
+    let rect = find(&rt, None, "tracking-single-canvas").rect;
+    tap(&mut rt, "loss-review-compare");
+    assert_eq!(rect, find(&rt, None, "tracking-single-canvas").rect);
+    send(&mut rt, Key::End);
+    assert_eq!(rt.presented_focus_key(), Some("loss-compare-g31"));
+    send(&mut rt, Key::Escape);
+    assert_eq!(rt.presented_focus_key(), Some("loss-review-compare"));
+    assert!(!rt.state.split());
+    send(&mut rt, Key::Enter);
+    assert_eq!(rt.presented_focus_key(), Some("loss-compare-g03"));
+    send(&mut rt, Key::End);
+    assert_eq!(rt.presented_focus_key(), Some("loss-compare-g31"));
+    send(&mut rt, Key::Enter);
+    assert_eq!(rt.state.cursor_ms(), 5200);
+    assert_eq!(rt.state.transport.anchor, Some(4000));
+    assert_eq!(rt.state.transport.level, 1);
+    assert_eq!(
+        rt.state.transport.events.kind.as_deref(),
+        Some("confirmed-loss")
+    );
+    // Tick density changes at the split. Probe the midpoint of the actual zoomed interval.
+    let [x, y, w, _] = find(&rt, Some(Side::Right), "tracking-single-canvas").visible;
+    rt.pointer_move(x + w / 2., y + 12.);
+    frame(&mut rt);
+    for side in [Side::Left, Side::Right] {
+        assert_eq!(text(&rt, side, "tracking-single-time-value"), "5.5 s");
+    }
+    rt.pointer_leave();
+    frame(&mut rt);
+    for side in [Side::Left, Side::Right] {
+        assert_eq!(text(&rt, side, "tracking-single-time-value"), "5.2 s");
+    }
+    tap(&mut rt, "right-tracking-single-reset");
+    assert_eq!(text(&rt, Side::Left, tick), text(&rt, Side::Right, tick));
+    let [x, y, w, _] = find(&rt, Some(Side::Right), "tracking-single-canvas").visible;
+    rt.pointer_move(x + w / 2., y + 12.);
+    frame(&mut rt);
+    for side in [Side::Left, Side::Right] {
+        assert_eq!(text(&rt, side, "tracking-single-time-value"), "5.8 s");
+    }
+    assert_eq!(rt.state.cursor_ms(), 5200);
+    rt.pointer_leave();
+    frame(&mut rt);
+    assert_eq!(text(&rt, Side::Left, "tracking-single-time-value"), "5.2 s");
+    let chip = find(&rt, Some(Side::Right), "tracking-single-prn-g03");
+    tap_element(&mut rt, &chip);
+    assert_eq!(rt.state.analysis(Side::Right).focus_prn, Some(3));
+    assert_eq!(rt.state.analysis(Side::Left).focus_prn, Some(16));
+    send(&mut rt, Key::Command('['));
+    assert_eq!(rt.state.analysis(Side::Right).focus_prn, Some(31));
+    tap(&mut rt, "activate-left-pane");
+    tap(&mut rt, "play");
+    rt.update(|s, tx| {
+        actions::poll(s, 0., tx);
+        actions::poll(s, 1.2, tx);
+    });
+    frame(&mut rt);
+    tap(&mut rt, "play");
+    assert_eq!(rt.state.cursor_ms(), 6400);
+    for (width, height, scale) in [
+        (1079., 760., 1.25),
+        (1080., 760., 1.5),
+        (1081., 760., 2.),
+        (540., 520., 1.),
+    ] {
+        rt.set_viewport((width, height), scale);
+        frame(&mut rt);
+        assert_eq!(rt.state.cursor_ms(), 6400);
+        assert_eq!(rt.state.transport.anchor, Some(4000));
+        assert_eq!(rt.state.analysis(Side::Left).focus_prn, Some(16));
+        assert_eq!(rt.state.analysis(Side::Right).focus_prn, Some(31));
+        assert_eq!(
+            text(&rt, Side::Left, "tracking-single-status"),
+            "Lock restored"
+        );
+        let canvas = find(&rt, Some(Side::Left), "tracking-single-canvas");
+        assert!(
+            canvas.visible[2] >= 120. && canvas.visible[3] > 0.,
+            "{width} {:?}",
+            canvas.visible
+        );
+    }
+    tap(&mut rt, "analysis-pane-switcher/activate-right-pane");
+    assert_eq!(
+        text(&rt, Side::Right, "tracking-single-time-value"),
+        "6.4 s"
+    );
+    assert_eq!(text(&rt, Side::Right, "tracking-single-prn-value"), "G31");
 }
 
 #[test]
@@ -240,6 +522,10 @@ fn prior_trial_tracking_from_a_sparse_record_is_separate_from_the_locked_plot() 
                 .as_deref(),
             Some(language.choose("Trial tracking failed", "试跟踪失败"))
         );
+        assert_eq!(
+            find(&rt, None, "tracking-single-status").text.as_deref(),
+            Some(language.choose("Trial failed", "试跟踪失败"))
+        );
         for (key, text) in [
             ("loss-review-prior-time", "47.040 s"),
             ("loss-review-prior-gap", "147 ms"),
@@ -267,6 +553,10 @@ fn prior_trial_tracking_from_a_sparse_record_is_separate_from_the_locked_plot() 
         assert_eq!(rt.state.cursor(), 0);
         assert_eq!(rt.state.cursor_ms(), 47_040);
         assert_eq!(
+            find(&rt, None, "tracking-single-status").text.as_deref(),
+            Some(language.choose("Trial tracking", "试跟踪"))
+        );
+        assert_eq!(
             find(&rt, None, "tracking-single-cn0-value").text.as_deref(),
             Some("—")
         );
@@ -292,7 +582,7 @@ fn research_edits_survive_reopen_and_presets_apply_without_seeking() {
     let first = record(&db);
     let second = record(&db);
     let mut state = restart(&db);
-    state.open_replay(first);
+    state.test_open_replay(first);
     state.open_single_tracking(31);
     state.select(41);
     state.open_other(Page::Observations, Some(16), false, None);
@@ -342,7 +632,7 @@ fn research_edits_survive_reopen_and_presets_apply_without_seeking() {
     let db = Archive::at(path).unwrap();
     let mut state = restart(&db);
     assert_eq!(state.annotations()[0].text, "已复核 · checked");
-    state.open_replay(second);
+    state.test_open_replay(second);
     state.select(68);
     assert!(state.annotations().is_empty());
     let mut rt = runtime_state((1568., 900.), state);
@@ -366,7 +656,7 @@ fn research_edits_survive_reopen_and_presets_apply_without_seeking() {
     assert_eq!(rt.state.page, Page::Navigation);
     assert!(!rt.state.configuration_open);
     assert_eq!(rt.state.cursor(), 68);
-    rt.update(move |s, _| s.open_replay(first));
+    rt.update(move |s, _| s.test_open_replay(first));
     frame(&mut rt);
     tap(&mut rt, "timeline-annotations");
     tap(&mut rt, &format!("annotation-jump-{}", note.id));
@@ -656,7 +946,9 @@ fn context_menu_accepts_secondary_clicks_keyboard_and_outside_dismissal() {
 
 #[test]
 fn duplicate_tracking_pages_keep_marker_input_and_satellite_focus_local() {
-    let mut rt = runtime((1568., 900.), Default::default());
+    let db = Archive::at(archive::test_directory("pane-markers").join("runs.sqlite3")).unwrap();
+    record(&db);
+    let mut rt = runtime_state((1568., 900.), restart(&db));
     tap(&mut rt, "view-tracking");
     tap(&mut rt, "tracking-prn-g31");
     let tracking = find(&rt, None, "view-tracking");
@@ -681,6 +973,22 @@ fn duplicate_tracking_pages_keep_marker_input_and_satellite_focus_local() {
     assert_eq!(rt.state.focus_prn, Some(16));
     assert_eq!(rt.state.analysis(Side::Right).focus_prn, Some(31));
     assert_eq!(rt.state.cursor_ms(), 4000);
+    rt.state.finish_session();
+    let restored = runtime_state((1568., 900.), restart(&db));
+    find(
+        &restored,
+        Some(Side::Right),
+        "tracking-history-measure-a-value",
+    );
+    assert_eq!(restored.state.focus_prn, Some(16));
+    assert_eq!(
+        restored
+            .state
+            .analysis(Side::Left)
+            .diagnostics
+            .measurements(),
+        Measurements::default()
+    );
 }
 
 #[test]
@@ -750,7 +1058,7 @@ fn restart(db: &Archive) -> State {
         ..State::default()
     };
     state.refresh_archive();
-    state.restore_session();
+    state.test_restore_session();
     state
 }
 
@@ -783,6 +1091,63 @@ fn run_headless(path: &Path, events: &str, tree_name: &str, extra: &[&str]) -> s
 }
 
 #[test]
+fn escape_closes_commands_before_cancelling_a_pending_replay() {
+    let db = Archive::at(archive::test_directory("escape-replay").join("runs.sqlite3")).unwrap();
+    let first = record(&db);
+    let second = record(&db);
+    let mut state = restart(&db);
+    state.open_single_tracking(31);
+    state.open_replay(first);
+    // The controlled notifier leaves the actual completion in its slot.
+    let mut rt = runtime_state((1568., 900.), state);
+    send(&mut rt, Key::Command('k'));
+    assert_eq!(rt.presented_focus_key(), Some("command-query"));
+    // Rune releases the text field before Escape reaches the app shortcut.
+    send(&mut rt, Key::Escape);
+    assert_ne!(rt.presented_focus_key(), Some("command-query"));
+    assert!(rt.state.shortcuts);
+    assert_eq!(rt.state.loading_replay(), Some(first));
+    send(&mut rt, Key::Escape);
+    assert!(!rt.state.shortcuts);
+    assert_eq!(rt.state.loading_replay(), Some(first));
+    send(&mut rt, Key::Escape);
+    assert_eq!(rt.state.loading_replay(), None);
+    assert_eq!(rt.state.completed_run_id(), Some(second));
+    assert_eq!(rt.state.focus_prn, Some(31));
+}
+
+#[test]
+fn asynchronous_restart_keeps_measurement_and_loss_in_the_correct_pane() {
+    let db =
+        Archive::at(archive::test_directory("replay-measurement").join("runs.sqlite3")).unwrap();
+    let id = record(&db);
+    let mut s = restart(&db);
+    s.investigate_loss(crate::loss::Loss::new(52, 16));
+    s.open_other(Page::Tracking, Some(31), true, Some(67));
+    s.transport.level = 4;
+    s.transport.metric = crate::actions::Metric::Cn0;
+    s.transport.anchor = Some(4000);
+    s.finish_session();
+    let restored = restart(&db);
+    assert_eq!(restored.completed_run_id(), Some(id));
+    assert_eq!(restored.cursor(), 67);
+    assert_eq!(restored.active_side(), Side::Right);
+    assert_eq!(restored.focus_prn, Some(31));
+    assert_eq!(
+        restored
+            .analysis(Side::Left)
+            .diagnostics
+            .loss
+            .unwrap()
+            .epoch,
+        52
+    );
+    assert_eq!(restored.transport.level, 4);
+    assert_eq!(restored.transport.metric, crate::actions::Metric::Cn0);
+    assert_eq!(restored.transport.anchor, Some(4000));
+}
+
+#[test]
 fn headless_close_and_restart_restore_the_completed_workspace() {
     let path = archive::test_directory("workspace-headless").join("rune-runs.sqlite3");
     let db = Archive::at(path.clone()).unwrap();
@@ -794,7 +1159,7 @@ fn headless_close_and_restart_restore_the_completed_workspace() {
     let script = format!(
         r#"[
         {{"t":0.12,"type":"tap","key":"record-{older}"}},
-        {{"t":0.30,"type":"tap","key":"view-tracking"}},
+        {{"t":0.30,"type":"tap","key":"view-tracking","wait_s":10}},
         {{"t":0.48,"type":"tap","key":"tracking-prn-g31"}},
         {{"t":0.66,"type":"tap","key":"tracking-single-toggle"}},
         {{"t":0.84,"type":"tap","key":"split-analysis"}},
@@ -820,7 +1185,12 @@ fn headless_close_and_restart_restore_the_completed_workspace() {
     );
     assert_eq!(saved.location.right.unwrap().prn, Some(16));
 
-    let after = run_headless(&path, "[]", "after-reopen", &[]);
+    let after = run_headless(
+        &path,
+        r#"[{"t":0.1,"type":"move","key":"tracking-single-prn-value","wait_s":10}]"#,
+        "after-reopen",
+        &[],
+    );
     let elements = after["elements"].as_array().unwrap();
     let by_key = |id| elements.iter().find(|el| el["key"] == id).unwrap();
     assert_eq!(by_key("tracking-single-prn-value")["text"], "G31");
@@ -837,7 +1207,7 @@ fn headless_close_and_restart_restore_the_completed_workspace() {
         let snap = path.with_file_name("chrome-menu.png");
         let open = run_headless(
             &path,
-            r#"[{"t":0.3,"type":"secondary-click","key":"view-position"}]"#,
+            r#"[{"t":0.3,"type":"secondary-click","key":"view-position","wait_s":10}]"#,
             "chrome-menu",
             &[
                 "--size",
@@ -878,7 +1248,7 @@ fn headless_close_and_restart_restore_the_completed_workspace() {
     switched.select(2);
     switched.toggle_split();
     assert!(switched.can_navigate(false));
-    switched.open_replay(older);
+    switched.test_open_replay(older);
     assert!(!switched.can_navigate(false) && !switched.can_navigate(true));
     assert!(!switched.split());
     db.remember("interface", r#"{"restore_run":false}"#)

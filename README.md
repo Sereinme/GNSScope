@@ -2,16 +2,16 @@
 
 **English** · [简体中文](README.zh-CN.md) · [Workbench guide (中文)](crates/gnsscope/README.md) · [Receiver validation](docs/receiver-readiness-audit.md)
 
-GNSScope is a Rust software receiver for **recorded GPS L1 C/A signals**. Use the Rune desktop workbench to follow a satellite from acquisition through tracking and navigation decoding, inspect the position solution at a particular instant, and compare runs made with different receiver settings.
+GNSScope is a Rust software receiver for **recorded GPS signals**. Process L1 C/A or L2C recordings independently, compare runs and export figures with the data behind them. Use the Rune desktop workbench to follow a satellite from acquisition through tracking and navigation decoding, inspect the position solution at a particular instant, and compare runs made with different receiver settings.
 
-[Download GNSScope 0.6.0](https://github.com/Sereinme/GNSScope/releases/tag/v0.6.0) · [18-second walkthrough](docs/screenshots/v060/review.gif) · [Release notes](docs/releases/v0.6.0.md)
+[Download GNSScope 0.7.0](https://github.com/Sereinme/GNSScope/releases/tag/v0.7.0) · [18-second walkthrough](docs/screenshots/v070/review.gif) · [Release notes](docs/releases/v0.7.0.md)
 
 <picture>
-  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/v060/light.png">
-  <img src="docs/screenshots/v060/overview.png" alt="Simulated GPS sky view, C/N₀ history and channel table">
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/v070/light.png">
+  <img src="docs/screenshots/v070/overview.png" alt="Simulated GPS sky view, C/N₀ history and channel table">
 </picture>
 
-All images on this page use the built-in simulation. [Graphite dark](docs/screenshots/v060/overview.png) · [Light](docs/screenshots/v060/light.png)
+All images on this page use the built-in simulation. [Graphite dark](docs/screenshots/v070/overview.png) · [Light](docs/screenshots/v070/light.png)
 
 ## Run the workbench
 
@@ -40,7 +40,7 @@ An empty library opens a 12-second **SIMULATED** preview. To return to it later,
 4. Double-click G16 in the value legend to isolate its trace. Click **A**, then the left edge of the gap at **5.1 s**. Click **B**, then the right edge at **6.4 s**. Double-click the plot to expand it and press Esc to return.
 
 <picture>
-  <img src="docs/screenshots/v060/single.png" alt="Four time-aligned tracking plots for G16">
+  <img src="docs/screenshots/v070/single.png" alt="Four time-aligned tracking plots for G16">
 </picture>
 
 *Why does Δt read 1.3 s?* The last valid sample was at 5.1 s, just before the loss event at 5.2 s. Lock returned at 6.4 s. The events are 1.2 s apart and the valid readings are 1.3 s apart. Only those two readings contribute to the mean.
@@ -60,9 +60,15 @@ Hover over a toolbar icon to see its action and any keyboard shortcut. The analy
 
 You can pause, resume or queue analyses and save receiver settings as JSON presets. Completed runs are immutable. **Copy to draft** lets you change parameters before processing the same file again.
 
+## Reproduce a figure
+
+In **Signal**, enable Peak Hold and the waterfall. Hover to inspect a bin's frequency, sample time and power. In **Tracking**, select G16 and follow its correlator magnitudes across the loss of lock. Use the export control beside a plot to save SVG, PDF, 300 dpi PNG, interval CSV or a JSON settings report. See [export semantics](docs/ui-architecture.md#research-figures) for units and missing samples.
+
+![Simulated spectrum and discrete FFT waterfall](docs/screenshots/v070/waterfall.png)
+
 ## From an event to the tracking loop
 
-![Review G16, compare two channels and inspect a peak](docs/screenshots/v060/review.gif)
+![Explore the simulated spectrum, waterfall and tracking history](docs/screenshots/v070/review.gif)
 
 A tracking trial may produce C/N₀ and Doppler readings. The plots and mean use confirmed samples only. Open the raw channel table to inspect trials. The event log preserves raw `LOSS` entries and distinguishes failed trials, confirmed loss and insufficient evidence.
 
@@ -97,7 +103,9 @@ For a completed run, open **Annotations** on the timeline and click **+** to sav
 | Position | Relative displacement, scatter, residuals and satellite exclusions |
 | Compare | Raw, Hatch-smoothed and Kalman candidate solutions, plus differences between runs |
 
-For a cross-run comparison, choose **Compare → Pin this run**, then open another run from **History**. GNSScope pairs snapshots only at identical elapsed times from the start of each file. Recordings can start at different GPS times.
+To check two runs at a particular instant, choose **Compare → Pin this run**, then open another run from **History**. This view pairs snapshots at identical elapsed times from each file’s start. The GPS times can differ.
+
+Organize recordings into projects in the Runs sidebar. Give each run a short name, add a note or mark it as a favorite. Opening completed runs creates tabs that remember the view and cursor for each run. Use the [experiment comparison](docs/ui-architecture.md#projects-and-experiment-comparison) to compare multiple runs over an interval and inspect changes in receiver settings. For absolute errors, supply independent antenna coordinates or a GPS-timed ECEF trajectory.
 
 Open **Settings** with the gear or `⌘,` on macOS to select English or Simplified Chinese, follow the system appearance or choose a theme, and pick one of five accent colors. You can also hide timeline markers or disable reopening the last successful analysis. The separate **Configuration** panel (`⌘I`) controls receiver parameters.
 
@@ -138,9 +146,21 @@ Use `cargo test --release --workspace --locked` to include integration tests. Th
 
 The [receiver readiness audit](docs/receiver-readiness-audit.md) reports results on static CTTC and LabSat recordings. These files are excluded from Git. Full-file and performance regressions require local data under `data/` and explicit selection of ignored tests in a release build. The simulated preview and UI checks do not establish positioning accuracy.
 
+### Compare GPS L2C fixes with independent truth
+
+The [truth comparison tool](scripts/l2c_accuracy.py) accepts a GPS-L2C export from Rune 0.7.0 or the epoch CSV from the core example. Supply a synchronized antenna trajectory with the header `gps_week,gps_sow,x_m,y_m,z_m`. Use full GPS weeks, seconds of week and WGS84 ECEF coordinates in meters, sorted by strictly increasing time. Run from the repository root with Python 3.12 and NumPy. Choose a new output directory.
+
+```bash
+python3 -B scripts/l2c_accuracy.py --truth-only --epochs l2c.csv \
+  --truth truth.csv --max-gap-s 1 --out target/l2c-truth-01
+```
+
+The tool matches fixes by GPS time and interpolates linearly in ECEF across gaps of at most one second. It never extrapolates. The output `truth.csv` gives the match status and solution minus truth at each epoch. `summary.json` reports ENU, horizontal and 3D errors, with separate coverage fractions for all epochs and for valid fixes. Only the offline comparison reads the truth file.
+
 ## Scope and further reading
 
-- GNSScope currently supports recorded GPS L1 C/A only. Live SDR input, real-time guarantees, other constellations and other frequencies remain outside the implemented receiver.
+- For L1 C/A use the default profile. Choose **New Run → GPS-L2C** for standalone GPS L2C positioning. Use a full recording of signed interleaved Int8 I/Q at 10.23 Msps and zero IF. The [L2C receiver](crates/gnss-core/src/l2c.rs) obtains timing, orbit and clock data from CNAV. It needs at least four usable satellites. The separate [GPS L2C CM preview](crates/gnss-core/examples/l2cm_preview.rs) provides single-channel diagnostics only.
+- L1 and L2C run separately. Live SDR input, real-time guarantees and dual-frequency positioning remain out of scope.
 - Static tests do not establish high-dynamics performance. Absolute accuracy needs a surveyed reference or independent receiver. Resolving UTC from a truncated GPS week requires an absolute week reference.
 - [Roadmap](docs/roadmap.md) · [Domain glossary](CONTEXT.md) · [Architecture decisions](docs/adr/) · [UI architecture](docs/ui-architecture.md)
 - [macOS packaging](docs/macos-packaging.md) · [Release workflow](.github/workflows/release.yml) · [Release downloads](https://github.com/Sereinme/GNSScope/releases) with `SHA256SUMS` for macOS, Windows and Linux

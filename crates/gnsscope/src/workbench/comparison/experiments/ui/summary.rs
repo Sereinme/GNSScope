@@ -1,0 +1,380 @@
+use super::*;
+use crate::config::Field;
+
+fn differences(a: &Record, b: &Record, l: Language) -> Vec<String> {
+    let mut out = vec![];
+    let mut compare = |label: &str, x: String, y: String, unit: &str| {
+        if x != y {
+            out.push(format!("{label}  {x} → {y} {unit}"))
+        }
+    };
+    let (x, y) = (a.settings, b.settings);
+    compare(
+        l.choose("Signal", "信号"),
+        x.signal.title().into(),
+        y.signal.title().into(),
+        "",
+    );
+    compare(
+        l.choose("Encoding", "编码"),
+        a.source.format().into(),
+        b.source.format().into(),
+        "",
+    );
+    for f in Field::ALL {
+        let (_, title, unit) = f.info();
+        compare(&i18n::translated(l, title), x.value(f), y.value(f), unit);
+    }
+    let on = |b| {
+        if b {
+            l.choose("On", "开")
+        } else {
+            l.choose("Off", "关")
+        }
+        .to_owned()
+    };
+    for (title, u, v) in [
+        (
+            l.choose("Carrier smoothing", "载波平滑"),
+            x.enable_carrier_smoothing,
+            y.enable_carrier_smoothing,
+        ),
+        ("Kalman", x.enable_kalman, y.enable_kalman),
+        (
+            l.choose("Integer ms ambiguity", "整毫秒模糊度"),
+            x.enable_integer_ms_ambiguity_resolution,
+            y.enable_integer_ms_ambiguity_resolution,
+        ),
+        ("RAIM", x.enable_raim, y.enable_raim),
+        (
+            l.choose("Mean Doppler", "多普勒平均"),
+            x.average_doppler_over_pvt_epoch,
+            y.average_doppler_over_pvt_epoch,
+        ),
+        (
+            l.choose("Carrier aiding", "载波辅助"),
+            x.carrier_aiding,
+            y.carrier_aiding,
+        ),
+        (
+            l.choose("Parallel acquisition", "并行捕获"),
+            x.parallel_acquisition,
+            y.parallel_acquisition,
+        ),
+        (
+            l.choose("Parallel tracking", "并行跟踪"),
+            x.parallel_tracking,
+            y.parallel_tracking,
+        ),
+        (
+            l.choose("Local NAV", "同目录导航文件"),
+            x.auto_discover_colocated_nav,
+            y.auto_discover_colocated_nav,
+        ),
+        (
+            l.choose("RINEX environment", "RINEX 环境变量"),
+            x.use_rinex_nav_environment,
+            y.use_rinex_nav_environment,
+        ),
+    ] {
+        compare(title, on(u), on(v), "")
+    }
+    let pos = |p: Option<[f64; 3]>| {
+        p.map_or_else(|| "—".into(), |[a, b, c]| format!("{a}°, {b}°, {c} m"))
+    };
+    compare(
+        l.choose("Initial LLA", "初始经纬高"),
+        pos(x.initial_position_lla_deg_m),
+        pos(y.initial_position_lla_deg_m),
+        "",
+    );
+    out
+}
+
+fn table(s: &State, t: Theme, r: &report::Report, i: usize, base: usize) -> El {
+    let e = &s.experiments;
+    let l = s.ui.language;
+    let id = e.prefs.ids[i];
+    let a = &r.rows[i];
+    let rec = |id: i64| s.records.iter().find(|r| r.id == id);
+    let Some(record) = rec(id) else { return col() };
+    let heading = format!("#{id}  {}", name(s, record));
+    let mut block = panel(t).px(RELATED_GAP).gap(ITEM_GAP).min_w(0.).child(
+        line()
+            .child(dot(plots::ink(i, t)))
+            .child(
+                literal(heading.clone(), SECTION, t.ink)
+                    .min_w(0.)
+                    .grow(1.)
+                    .truncate()
+                    .help_when_truncated(heading),
+            )
+            .child(literal(
+                if i == base {
+                    l.choose("Baseline", "基线").to_owned()
+                } else {
+                    format!("Δ #{}", e.prefs.ids[base])
+                },
+                MONO,
+                t.muted,
+            )),
+    );
+    if a.simulated {
+        block = block.child(literal(
+            l.choose("Simulated observations", "模拟观测"),
+            UI_DETAIL,
+            t.amber,
+        ))
+    }
+    let paired = if e.input == Input::None {
+        l.choose("Paired fixes", "配对定位")
+    } else {
+        l.choose("Truth coverage", "真值覆盖")
+    };
+    let pct = if a.fixes == 0 {
+        "—".to_owned()
+    } else {
+        format!("{:.1}%", 100. * a.matched as f64 / a.fixes as f64)
+    };
+    block = block
+        .child(literal(
+            format!("{paired}  {}/{}  ·  {pct}", a.matched, a.fixes),
+            UI_DETAIL,
+            t.muted,
+        ))
+        .child(literal(
+            format!(
+                "{}  {}/{}",
+                l.choose("GPS-tagged fixes · full run", "带 GPS 时标的定位 · 全程"),
+                a.timed,
+                a.total
+            ),
+            UI_DETAIL,
+            t.muted,
+        ));
+    let labels = [
+        l.choose("Stored scans", "记录扫描数"),
+        l.choose("Detected groups", "检出组数"),
+        l.choose("Max peak ratio", "最大峰值比"),
+        l.choose("Mean locks", "平均锁定数"),
+        "C/N₀ · dB-Hz",
+        l.choose("Residual RMS · m", "残差 RMS · m"),
+        l.choose("Fixes", "定位数"),
+        l.choose("Fix rate · %", "定位率 · %"),
+        l.choose("Height · m", "高程 · m"),
+        l.choose("Speed · m/s", "速度 · m/s"),
+        "PDOP",
+        "E RMS · m",
+        "N RMS · m",
+        "U RMS · m",
+        "3D RMS · m",
+        l.choose("Residuals · n", "残差数"),
+        "C/N₀ · n",
+    ];
+    for (k, title) in labels.into_iter().enumerate() {
+        if matches!(k, 0 | 3 | 6 | 11 | 15) {
+            block = block.child(divider(t))
+        }
+        if k == 11 {
+            block = block.child(literal(
+                if e.input == Input::None {
+                    l.choose("Relative to baseline", "相对基线")
+                } else {
+                    l.choose("Truth error", "真值误差")
+                },
+                UI_DETAIL,
+                t.muted,
+            ))
+        }
+        let n = if matches!(k, 0 | 1 | 6 | 15 | 16) {
+            0
+        } else {
+            3
+        };
+        let value = a.stats[k];
+        let diff = value.zip(r.rows[base].stats[k]);
+        let mut item = line()
+            .child(
+                literal(title, UI_DETAIL, t.muted)
+                    .grow(1.)
+                    .min_w(0.)
+                    .truncate()
+                    .help_when_truncated(title),
+            )
+            .child(literal(
+                value.map_or_else(|| "—".into(), |x| format!("{x:.n$}")),
+                MONO,
+                t.ink,
+            ));
+        if i != base {
+            item = item.child(
+                literal(
+                    diff.map_or_else(|| "—".into(), |(x, y)| format!("{:+.n$}", x - y)),
+                    MONO,
+                    t.muted,
+                )
+                .min_w(84.)
+                .align(rune::Align::End),
+            )
+        }
+        block = block.child(item);
+    }
+    if i != base
+        && let Some(b) = rec(e.prefs.ids[base])
+    {
+        let changes = differences(b, record, l);
+        block = block.child(divider(t)).child(literal(
+            l.choose("Settings · baseline → run", "参数 · 基线 → 运行"),
+            UI_BODY,
+            t.ink,
+        ));
+        if changes.is_empty() {
+            block = block.child(literal(
+                l.choose("Identical settings", "参数一致"),
+                UI_DETAIL,
+                t.muted,
+            ))
+        }
+        for v in changes {
+            block = block.child(literal(v, UI_DETAIL, t.muted).wrap())
+        }
+    }
+    block
+}
+
+pub(super) fn view(s: &State, t: Theme, r: &report::Report) -> El {
+    let e = &s.experiments;
+    let l = s.ui.language;
+    let p = &e.prefs;
+    let base = p.ids.iter().position(|id| Some(*id) == p.base).unwrap_or(0);
+    let [a, b] = r.window;
+    let mode = if p.gps {
+        "GPS"
+    } else {
+        l.choose("Elapsed", "录制时间")
+    };
+    let mut interval = line()
+        .gap(RELATED_GAP)
+        .flex_wrap()
+        .child(literal(format!("{mode}  {a:.6} – {b:.6} s"), SECTION, t.ink).wrap());
+    if r.rows.len() > 1 {
+        interval = interval.child(literal(
+            l.choose("Δ is run minus baseline.", "Δ 为当前运行减基线。"),
+            UI_DETAIL,
+            t.muted,
+        ));
+    }
+    let mut out = col().gap(RELATED_GAP).child(interval);
+    let mut prns = line().flex_wrap().child(literal(
+        l.choose("Channel metrics", "通道指标"),
+        UI_DETAIL,
+        t.muted,
+    ));
+    for prn in std::iter::once(None).chain(r.prns.iter().copied().map(Some)) {
+        let title = prn.map_or_else(
+            || l.choose("All", "全部").to_owned(),
+            |n| format!("G{n:02}"),
+        );
+        let picked = prn == p.prn;
+        let button = literal(title.clone(), MONO, if picked { t.cyan } else { t.muted })
+            .key(format!("experiments-prn-{}", prn.unwrap_or(0)))
+            .role("button")
+            .label(&title)
+            .help(title)
+            .focusable(true)
+            .cursor(Cursor::Pointer)
+            .px(8.)
+            .py(4.)
+            .radius(CONTROL_RADIUS)
+            .fill(if picked { t.cyan.alpha(0.12) } else { t.panel })
+            .hover_fill(t.ink.alpha(0.08));
+        prns = prns.child(activate_button(button, move |s, _| {
+            s.experiments.prefs.prn = prn;
+            refresh(s, true)
+        }));
+    }
+    out = out.child(prns);
+    if s.records
+        .iter()
+        .any(|record| p.ids.contains(&record.id) && record.settings.signal == Signal::L2c)
+    {
+        let help=l.choose("Filter L2C channel metrics by recorded lock flags. No separate CL C/N0 or PVT recomputation.","按已记录的锁定标志筛选 L2C 通道指标。没有单独的 CL 载噪比，也不重新解算 PVT。");
+        let mut components = line().flex_wrap().child(literal(
+            l.choose("L2C channel filter", "L2C 通道筛选"),
+            UI_DETAIL,
+            t.muted,
+        ));
+        for (require, key, title) in [
+            (false, "cm", l.choose("CM tracking", "CM 跟踪")),
+            (true, "cm-cl", l.choose("CM + CL locked", "CM + CL 均锁定")),
+        ] {
+            let active = p.require_cl == require;
+            let button = literal(title, UI_DETAIL, if active { t.cyan } else { t.muted })
+                .key(format!("experiments-component-{key}"))
+                .role("button")
+                .label(title)
+                .checked(active)
+                .help(help)
+                .focusable(true)
+                .focus_ring(1., 1., t.cyan)
+                .cursor(Cursor::Pointer)
+                .px(8.)
+                .py(4.)
+                .radius(CONTROL_RADIUS)
+                .fill(if active { t.cyan.alpha(0.12) } else { t.field })
+                .hover_fill(t.ink.alpha(0.08));
+            components = components.child(activate_button(button, move |s, _| {
+                s.experiments.prefs.require_cl = require;
+                refresh(s, false)
+            }));
+        }
+        out = out.child(components);
+    }
+    let (alignment, ink) = if p.gps {
+        (
+            l.choose(
+                "Fix rate and statistics cover GPS-tagged epochs only.",
+                "定位率与统计仅覆盖有 GPS 时标的历元。",
+            ),
+            t.amber,
+        )
+    } else {
+        let mut sources = p
+            .ids
+            .iter()
+            .filter_map(|id| s.records.iter().find(|r| r.id == *id))
+            .map(|r| {
+                (
+                    crate::projects::Recording::of(&r.source),
+                    r.settings.sample_rate_hz,
+                )
+            });
+        let first = sources.next();
+        if sources.all(|source| Some(&source) == first.as_ref()) {
+            (
+                l.choose(
+                    "Shared recording interval from sample zero.",
+                    "同一录制的公共区间，从样本零起算。",
+                ),
+                t.muted,
+            )
+        } else {
+            (l.choose("Different sources or sample rates. Elapsed alignment compares offsets from each start only.","录制或采样率不同，仅按各自起点后的相对时间对齐。"), t.amber)
+        }
+    };
+    out = out.child(literal(alignment, UI_DETAIL, ink).wrap());
+    // Reserve space for each metric label and two right-aligned numeric columns.
+    const MIN_TABLE: f32 = 304.;
+    let room = e.width - 2. * PANEL_INSET;
+    let cols = ((room + RELATED_GAP) / (MIN_TABLE + RELATED_GAP))
+        .floor()
+        .clamp(1., 3.) as usize;
+    for start in (0..r.rows.len()).step_by(cols) {
+        let mut group = row().gap(RELATED_GAP);
+        for i in start..(start + cols).min(r.rows.len()) {
+            group = group.child(table(s, t, r, i, base).w(0.).grow(1.))
+        }
+        out = out.child(group)
+    }
+    out
+}

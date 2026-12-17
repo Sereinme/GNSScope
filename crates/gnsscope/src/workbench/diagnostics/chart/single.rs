@@ -29,6 +29,7 @@ const AXIS: f32 = 152.0;
 const KEYS: [&str; 4] = ["cn0", "doppler", "pll-lock", "dll-error"];
 const DECIMALS: [usize; 4] = [1, 0, 3, 3];
 const TOGGLE: &str = "tracking-single-toggle";
+type Refresh = dyn Fn(&State);
 
 #[derive(Default)]
 pub(in crate::workbench::diagnostics) struct Interaction {
@@ -38,6 +39,8 @@ pub(in crate::workbench::diagnostics) struct Interaction {
     rect: [f32; 4],
     drag_origin: Option<usize>,
     controls_height: f32,
+    // Owned by the mounted canvas. A hidden compact pane must not retain its run.
+    refresh: std::cell::RefCell<Option<std::rc::Weak<Refresh>>>,
 }
 
 impl Interaction {
@@ -192,6 +195,7 @@ struct Snapshot {
     sample: Sample,
     loss: bool,
     reacquisition: bool,
+    incident: Option<Incident>,
 }
 
 struct NavSpan {
@@ -223,11 +227,32 @@ impl Data {
                         && event_prn(event) == Some(prn)
                 });
             let sat = epoch.telemetry.satellites.iter().find(|sat| sat.prn == prn);
+            let incident = if frame.recovered(prn).is_some() {
+                Some(Incident::Restored)
+            } else if loss {
+                Some(Incident::ConfirmedLoss)
+            } else {
+                epoch
+                    .telemetry
+                    .events
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .filter(|(_, event)| event_prn(event) == Some(prn))
+                    .filter_map(|(ordinal, _)| frame.class(ordinal))
+                    .find(|class| Incident::FILTERS.contains(class))
+                    .or_else(|| match sat?.channel {
+                        Channel::Tracking => Some(Incident::TrialTracking),
+                        Channel::Reacquiring => Some(Incident::Reacquiring),
+                        _ => None,
+                    })
+            };
             epochs.push(Snapshot {
                 start: epoch.start_sample,
                 sample: Sample::at(epoch, sat, frame.interrupted(prn)),
                 loss,
                 reacquisition: frame.recovered(prn).is_some(),
+                incident,
             });
         }
         let last_end = run
@@ -381,22 +406,13 @@ pub(in crate::workbench::diagnostics) fn view(
     let readout = Rc::new(Readout::default());
     readout.update(&data, x, state);
 
-    let zoom_button = |key, title, icon, factor: Option<f64>| {
+    let zoom_button = |key, title, icon, factor: Option<f64>, shortcut: &'static str| {
         let data = Rc::clone(&data);
-        icon_button(t, key, title, icon, false, false).on_press(move |s: &mut State| {
-            let anchor = data.epochs.get(s.cursor()).map_or(0.5, |epoch| {
-                let time = data.time(epoch.start);
-                if x.contains(time) {
-                    x.fraction(time)
-                } else {
-                    0.5
-                }
-            });
-            let interaction = &mut s.diagnostics.single_tracking;
-            interaction.clear_pointer();
-            interaction.x = factor.and_then(|factor| zoom(&data, x, anchor, factor));
-        })
+        let control =
+            icon_button(t, state.control_key(key), title, icon, false, false).help_keys([shortcut]);
+        crate::workbench::activate_button(control, move |s, _| zoom_at_cursor(s, &data, x, factor))
     };
+    let reported = locked::prns(&run.epochs);
     let header = row()
         .center_y()
         .justify_between()
@@ -417,35 +433,43 @@ pub(in crate::workbench::diagnostics) fn view(
                 .gap(SECTION_GAP)
                 .child(
                     readout_label(&readout.time, "tracking-single-time-value", t)
-                        .w(124.0)
+                        .w(if own_loss.is_some() { 124.0 } else { 92.0 })
                         .align(Align::End),
                 )
                 .child(
                     row()
                         .center_y()
                         .gap(CONTROL_GAP)
+                        .children(own_loss.is_none().then(|| {
+                            let peers: Vec<_> = (1..=32)
+                                .filter(|&id| id != prn && reported[usize::from(id)])
+                                .collect();
+                            crate::workbench::loss_view::compare_button(state, t, &peers)
+                        }))
                         .child(zoom_button(
                             "tracking-single-zoom-in",
                             "Zoom in on time",
                             Icon::Plus,
                             Some(0.5),
+                            "+",
                         ))
                         .child(zoom_button(
                             "tracking-single-zoom-out",
                             "Zoom out on time",
                             Icon::Minus,
                             Some(2.0),
+                            "−",
                         ))
                         .child(zoom_button(
                             "tracking-single-reset",
                             "Reset chart view",
                             Icon::Reset,
                             None,
+                            "0",
                         )),
                 )
                 .child(toggle(state, t)),
         );
-    let reported = locked::prns(&run.epochs);
     let prns: Vec<_> = (0..=u8::MAX)
         .filter(|&id| reported[usize::from(id)] || id == prn)
         .collect();
@@ -453,7 +477,7 @@ pub(in crate::workbench::diagnostics) fn view(
         col()
             .h(NAV_LANE)
             .justify_center()
-            .child(label("Navigation", MONO, t.muted))
+            .child(readout_label(&readout.status, "tracking-single-status", t))
             .child(
                 readout_label(&readout.nav, "tracking-single-nav-value", t)
                     .w_full()
@@ -509,7 +533,7 @@ pub(in crate::workbench::diagnostics) fn view(
                         .wrap(),
                 )
         }));
-    let canvas = bind(canvas, data, readout, x, t, state.side);
+    let canvas = bind(canvas, data, readout, x, t, state);
     let plot = col()
         .min_w(0.0)
         .gap(CONTROL_GAP)
@@ -576,7 +600,10 @@ fn metric_labels(data: &Data, readout: &Readout, lane: f32, t: Theme, ink: Color
                                     .w(49.0)
                                     .min_w(49.0),
                                 )
-                                .child(label(metric.unit(), MONO, t.quiet)),
+                                .child(
+                                    label(metric.unit(), MONO, t.quiet)
+                                        .key(format!("tracking-single-{}-unit", KEYS[i])),
+                                ),
                         ),
                 )
                 .child(axis::y_labels(
@@ -636,6 +663,7 @@ fn readout_label(text: &LiveText, key: &str, t: Theme) -> El {
 }
 
 struct Readout {
+    status: LiveText,
     time: LiveText,
     values: [LiveText; 4],
     nav: LiveText,
@@ -650,6 +678,7 @@ struct Readout {
 impl Default for Readout {
     fn default() -> Self {
         Self {
+            status: LiveText::new(""),
             time: LiveText::new("—"),
             values: std::array::from_fn(|_| LiveText::new("—")),
             nav: LiveText::new("—"),
@@ -666,12 +695,20 @@ impl Default for Readout {
 impl Readout {
     fn update(&self, data: &Data, x: Span, state: &crate::workspace::Analysis<'_>) {
         let interaction = &state.diagnostics.single_tracking;
-        let pointer = interaction.pointer.filter(|point| {
-            point.width > 2.0 * PLOT_PAD
-                && point.height > 0.0
-                && (0.0..=point.width).contains(&point.x)
-                && (0.0..=point.height).contains(&point.y)
-        });
+        let peer = state.analysis(state.side.other());
+        let pointer = interaction
+            .pointer
+            .or_else(|| {
+                linked(state)
+                    .then_some(peer.diagnostics.single_tracking.pointer)
+                    .flatten()
+            })
+            .filter(|point| {
+                point.width > 2.0 * PLOT_PAD
+                    && point.height > 0.0
+                    && (0.0..=point.width).contains(&point.x)
+                    && (0.0..=point.height).contains(&point.y)
+            });
         let index = if let Some(point) = pointer {
             data.nearest(x, x.at(fraction(point.x, point.width)))
         } else {
@@ -681,6 +718,10 @@ impl Readout {
         let time = epoch.map(|epoch| data.time(epoch.start));
         self.time.set(time.map_or_else(|| "—".into(), time_text));
         let sample = epoch.map_or_else(Sample::default, |epoch| epoch.sample);
+        let title = epoch
+            .and_then(|e| e.incident)
+            .map_or("Navigation", Incident::short);
+        self.status.set(i18n::translated(state.ui.language, title));
         for (i, value) in sample.values.into_iter().enumerate() {
             self.values[i].set(value_text(value.map(f64::from), DECIMALS[i]));
         }
@@ -723,8 +764,8 @@ impl Readout {
             .key("tracking-single-crosshair")
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
             .inert()
-            .child(vertical(t.amber, &self.cursor_visible))
-            .child(vertical(t.ink.alpha(0.66), &self.hover_visible));
+            .child(vertical(t.amber, &self.cursor_visible).key("tracking-single-cursor"))
+            .child(vertical(t.ink.alpha(0.66), &self.hover_visible).key("tracking-single-preview"));
         for (position, opacity) in self.points.iter().zip(&self.point_opacity) {
             guide = guide.child(
                 el().pin(Some(-2.5), Some(-2.5), None, None)
@@ -739,9 +780,40 @@ impl Readout {
     }
 }
 
-fn zoom(data: &Data, x: Span, anchor: f64, factor: f64) -> Option<Span> {
-    let next = x.zoom(data.full, anchor, factor, 1.0 / data.rate);
-    (next.width() < data.full.width()).then_some(next)
+fn zoom(data: &Data, x: Span, anchor: f64, factor: f64) -> Span {
+    // Full recording and reset-to-incident are distinct views during review.
+    x.zoom(data.full, anchor, factor, 1.0 / data.rate)
+}
+
+fn linked(pane: &crate::workspace::Analysis<'_>) -> bool {
+    let other = pane.analysis(pane.side.other());
+    pane.split()
+        && pane.diagnostics.single_tracking()
+        && other.diagnostics.single_tracking()
+        && !(pane.diagnostics.loss.is_some() && other.diagnostics.loss.is_some())
+}
+
+pub(in crate::workbench::diagnostics) fn sync_peer(s: &mut State) {
+    let side = s.active_side();
+    if linked(&s.analysis(side)) {
+        let x = s.diagnostics.single_tracking.x;
+        let peer = &mut s.pane_diagnostics_mut(side.other()).single_tracking;
+        peer.x = x;
+        peer.clear_pointer();
+    }
+}
+
+fn zoom_at_cursor(s: &mut State, data: &Data, x: Span, factor: Option<f64>) {
+    let anchor = data
+        .epochs
+        .get(s.cursor())
+        .map(|epoch| data.time(epoch.start))
+        .filter(|&time| x.contains(time))
+        .map_or(0.5, |time| x.fraction(time));
+    let interaction = &mut s.diagnostics.single_tracking;
+    interaction.clear_pointer();
+    interaction.x = factor.map(|factor| zoom(data, x, anchor, factor));
+    sync_peer(s);
 }
 
 fn bind(
@@ -750,15 +822,38 @@ fn bind(
     readout: Rc<Readout>,
     x: Span,
     t: Theme,
-    side: crate::workspace::Side,
+    state: &crate::workspace::Analysis<'_>,
 ) -> El {
-    let refresh = Rc::new({
+    let side = state.side;
+    let refresh: Rc<Refresh> = Rc::new({
         let data = Rc::clone(&data);
         move |s: &State| readout.update(&data, x, &s.analysis(side))
     });
+    // A zoom can replace the live labels without changing the canvas bounds.
+    state
+        .diagnostics
+        .single_tracking
+        .refresh
+        .replace(Some(Rc::downgrade(&refresh)));
     let layout = Rc::clone(&refresh);
-    let hover = Rc::clone(&refresh);
+    let both = move |s: &State| {
+        refresh(s);
+        if linked(&s.analysis(side))
+            && let Some(peer) = s
+                .analysis(side.other())
+                .diagnostics
+                .single_tracking
+                .refresh
+                .borrow()
+                .as_ref()
+                .and_then(std::rc::Weak::upgrade)
+        {
+            peer(s);
+        }
+    };
+    let hover = both.clone();
     let zoom_data = Rc::clone(&data);
+    let keyboard_data = Rc::clone(&data);
     canvas
         .cursor(Cursor::Crosshair)
         .hover_tracks_bounds()
@@ -768,6 +863,23 @@ fn bind(
         .description(i18n::tr(
             "Drag to seek · Wheel to zoom · Shift-wheel to scroll",
         ))
+        .on_key_preview(move |s: &mut State, event, tx| {
+            if event.mods.cmd || event.mods.ctrl || event.mods.alt {
+                return false;
+            }
+            let Key::Text(key) = &event.key else {
+                return false;
+            };
+            let factor = match key.as_str() {
+                "+" | "=" => Some(0.5),
+                "-" | "−" => Some(2.),
+                "0" => None,
+                _ => return false,
+            };
+            s.in_pane(side, |s| zoom_at_cursor(s, &keyboard_data, x, factor));
+            tx.instant();
+            true
+        })
         .on_pointer_move_local(move |s: &mut State, point, tx| {
             s.in_pane(side, |s| {
                 let single = &mut s.diagnostics.single_tracking;
@@ -803,7 +915,7 @@ fn bind(
             s.in_pane(side, |s| {
                 if !inside {
                     s.diagnostics.single_tracking.pointer = None;
-                    refresh(s);
+                    both(s);
                 }
                 tx.live_only();
             })
@@ -847,16 +959,17 @@ fn bind(
                 }
                 if !event.momentum && single.drag_origin.is_none() {
                     let factor = (f64::from(event.dy) / 180.0).clamp(-1.0, 1.0).exp();
-                    single.x = zoom(
+                    single.x = Some(zoom(
                         &zoom_data,
                         single.x.unwrap_or(x),
                         fraction(event.x, width),
                         factor,
-                    );
+                    ));
                     if let Some(point) = &mut single.pointer {
                         point.x = event.x;
                         point.y = event.y;
                     }
+                    sync_peer(s);
                     tx.instant();
                 } else {
                     tx.live_only();
@@ -913,6 +1026,29 @@ fn plot(data: &Data, x: Span, [width, height]: [f32; 2], ink: Color, t: Theme) -
     for epoch in &data.epochs[window] {
         let time = data.time(epoch.start);
         let px = time_x(time);
+        // Mark failed trials and detections separately from the lock boundaries.
+        let y = nav_top + 5.;
+        match epoch.incident {
+            Some(Incident::TrialFailed) => {
+                shape = shape
+                    .stroke([[px - 3., y - 3.], [px + 3., y + 3.]], 1.5, t.amber)
+                    .stroke([[px - 3., y + 3.], [px + 3., y - 3.]], 1.5, t.amber);
+            }
+            Some(Incident::ReacquisitionDetected) => {
+                shape = shape.stroke(
+                    [
+                        [px, y - 4.],
+                        [px + 4., y],
+                        [px, y + 4.],
+                        [px - 4., y],
+                        [px, y - 4.],
+                    ],
+                    1.5,
+                    t.cyan,
+                );
+            }
+            _ => {}
+        }
         for (present, color, direction) in [
             (epoch.loss, t.danger, -1.0),
             (epoch.reacquisition, t.cyan, 1.0),

@@ -19,8 +19,10 @@ use gnss_data::gps_l1ca::PRN_COUNT;
 use num_complex::Complex;
 use rayon::{prelude::*, ThreadPool, ThreadPoolBuilder};
 use std::collections::{BTreeMap, VecDeque};
+use std::hash::{DefaultHasher, Hasher};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReceiverChannelState {
@@ -1124,20 +1126,6 @@ impl ActiveTrackingChannels {
             .map(|index| self.entries.remove(index).1)
     }
 
-    fn iter_mut(&mut self) -> impl Iterator<Item = (u8, &mut ActiveTrackingChannel)> {
-        self.entries
-            .iter_mut()
-            .map(|(prn, channel)| (*prn, channel))
-    }
-
-    fn par_iter_mut(
-        &mut self,
-    ) -> impl IndexedParallelIterator<Item = (u8, &mut ActiveTrackingChannel)> {
-        self.entries
-            .par_iter_mut()
-            .map(|(prn, channel)| (*prn, channel))
-    }
-
     fn index_of(&self, prn: u8) -> Result<usize, usize> {
         self.entries
             .binary_search_by_key(&prn, |(entry_prn, _)| *entry_prn)
@@ -1145,6 +1133,8 @@ impl ActiveTrackingChannels {
 }
 
 struct StreamingTrackingStepResult {
+    correlator_elapsed: Duration,
+    nav_elapsed: Duration,
     prn: u8,
     output: TrackingOutput,
     admission_ready: bool,
@@ -1195,7 +1185,56 @@ fn interpolate_tracking_doppler(
     )
 }
 
+/// Opt-in elapsed times. Worker durations overlap the tracking batch wall clock.
+#[derive(Debug, Default, Clone)]
+pub struct StreamingTiming {
+    pub pcps: Duration,
+    /// Includes scheduling, bit sync, symbol decoding and serial state updates.
+    pub tracking_batch: Duration,
+    /// Tail of a parallel batch after the caller finishes its local work.
+    pub tracking_join_wait: Duration,
+    /// Sum of DLL/PLL process calls across workers, excluding navigation.
+    pub correlator_workers: Duration,
+    /// Sum across channel workers, including bit sync.
+    pub nav_workers: Duration,
+    pub nav_merge: Duration,
+    pub pvt: Duration,
+    pub raw_observations: usize,
+    observation_digest: DefaultHasher,
+    pub snapshot: Duration,
+    /// Signal millisecond and elapsed time since enable_timing().
+    pub first_fix: Option<(u64, Duration)>,
+}
+
+impl StreamingTiming {
+    /// Ordered, same-build fingerprint before smoothing or ambiguity resolution.
+    pub fn observation_hash(&self) -> u64 {
+        self.observation_digest.finish()
+    }
+
+    fn observe_epoch(&mut self, sample: f64, epoch: &PseudorangeEpoch) {
+        let hash = &mut self.observation_digest;
+        hash.write_u64(sample.to_bits());
+        hash.write_usize(epoch.pseudoranges.len());
+        self.raw_observations += epoch.pseudoranges.len();
+        for obs in &epoch.pseudoranges {
+            hash.write_u8(obs.prn);
+            for value in [
+                obs.pseudorange_m,
+                obs.transmit_time_sow,
+                obs.receive_time_sow,
+                obs.cn0_db_hz,
+                obs.doppler_hz,
+                obs.tracking_jitter_chips,
+            ] {
+                hash.write_u64(value.to_bits());
+            }
+        }
+    }
+}
+
 pub struct StreamingPvtRunner {
+    timing: Option<(Instant, StreamingTiming)>,
     config: StreamingPvtConfig,
     channels: ChannelManager,
     acquisition_scheduler: AcquisitionScheduler,
@@ -1203,6 +1242,7 @@ pub struct StreamingPvtRunner {
     acquisition_window_scratch: Vec<Complex<f64>>,
     parallel_pool: ThreadPool,
     active_tracking: ActiveTrackingChannels,
+    tracking_steps: Vec<Option<StreamingTrackingStepResult>>,
     nav_state: StreamingNavState,
     continuous_pvt: ContinuousPvtRunner,
     next_pvt_output_ms: u64,
@@ -1210,6 +1250,14 @@ pub struct StreamingPvtRunner {
 }
 
 impl StreamingPvtRunner {
+    pub fn enable_timing(&mut self) {
+        self.timing = Some((Instant::now(), StreamingTiming::default()));
+    }
+
+    pub fn timing(&self) -> Option<&StreamingTiming> {
+        self.timing.as_ref().map(|(_, timing)| timing)
+    }
+
     pub fn new(config: StreamingPvtConfig) -> Self {
         let prns = config
             .fixed_prns
@@ -1233,6 +1281,7 @@ impl StreamingPvtRunner {
         let continuous_pvt = ContinuousPvtRunner::new(config.continuous_pvt.clone());
         let next_pvt_output_ms = config.pvt_output_rate_ms.max(1);
         let mut runner = Self {
+            timing: None,
             config,
             channels,
             acquisition_scheduler,
@@ -1240,6 +1289,7 @@ impl StreamingPvtRunner {
             acquisition_window_scratch,
             parallel_pool,
             active_tracking: ActiveTrackingChannels::default(),
+            tracking_steps: Vec::new(),
             nav_state: StreamingNavState::default(),
             continuous_pvt,
             next_pvt_output_ms,
@@ -1375,6 +1425,9 @@ impl StreamingPvtRunner {
 
     pub fn solve_pvt_epoch_at(&mut self, common_rx_sample: f64) -> Option<PvtEpochOutput> {
         let epoch = self.pseudorange_epoch_at(common_rx_sample)?;
+        if let Some((_, timing)) = &mut self.timing {
+            timing.observe_epoch(common_rx_sample, &epoch);
+        }
         let ephemerides = self.nav_state.ephemerides.clone();
         let ephemeris_catalog = self.nav_state.ephemeris_catalog.clone();
         let ionosphere = self.nav_state.ionosphere.clone();
@@ -1407,7 +1460,14 @@ impl StreamingPvtRunner {
         if now_ms < self.next_pvt_output_ms {
             return None;
         }
+        let start = self.timing().map(|_| Instant::now());
         let output = self.solve_pvt_epoch_at_latest_sample();
+        if let (Some((origin, timing)), Some(start)) = (&mut self.timing, start) {
+            timing.pvt += start.elapsed();
+            if timing.first_fix.is_none() && output.as_ref().is_some_and(|o| o.quality.converged) {
+                timing.first_fix = Some((now_ms, origin.elapsed()));
+            }
+        }
         self.maybe_emit_pvt(now_ms, output)
     }
 
@@ -1495,6 +1555,7 @@ impl StreamingPvtRunner {
             return None;
         }
         let window = self.acquisition_window_scratch.as_slice();
+        let start = self.timing().map(|_| Instant::now());
         let results = if self.config.parallel_acquisition && scan.plan.prns.len() > 1 {
             acquire_prns_parallel(
                 &self.parallel_pool,
@@ -1516,6 +1577,9 @@ impl StreamingPvtRunner {
             )
         };
 
+        if let (Some((_, timing)), Some(start)) = (&mut self.timing, start) {
+            timing.pcps += start.elapsed();
+        }
         for result in &results {
             if result.detected {
                 self.accept_acquisition(result.clone(), now_ms);
@@ -1590,36 +1654,63 @@ impl StreamingPvtRunner {
         let nav_tow_tag_latency_ms = self.config.nav_tow_tag_latency_ms;
         let samples_per_ms = self.config.samples_per_ms();
         let doppler_window_samples = self.config.doppler_epoch_window_samples() as f64;
+        let start = self.timing().map(|_| Instant::now());
         let step_context = TrackingStepContext {
+            measure: start.is_some(),
             now_ms,
             bit_sync_start_ms,
             nav_tow_tag_latency_ms,
             samples_per_ms,
             doppler_window_samples,
         };
-        let steps = if self.config.parallel_tracking && self.active_tracking.len() > 1 {
-            self.parallel_pool.install(|| {
-                self.active_tracking
-                    .par_iter_mut()
-                    .map(|(prn, active)| {
-                        process_tracking_channel_step(prn, active, samples, step_context)
-                    })
-                    .collect::<Vec<_>>()
-            })
-        } else {
-            self.active_tracking
-                .iter_mut()
-                .map(|(prn, active)| {
-                    process_tracking_channel_step(prn, active, samples, step_context)
-                })
-                .collect::<Vec<_>>()
+        let count = self.active_tracking.len();
+        let mut steps = std::mem::take(&mut self.tracking_steps);
+        steps.resize_with(count, || None);
+        // A pair is one SIMD job on NEON. Elsewhere give Rayon independent
+        // scalar jobs. Keep tiny batches on the caller and never exceed the
+        // configured concurrency, including the caller.
+        let width = DllPllTracking::BATCH_WIDTH;
+        let groups = count / width;
+        let workers = self.parallel_pool.current_num_threads().min(groups);
+        let run = |channels: &mut [(u8, ActiveTrackingChannel)],
+                   slots: &mut [Option<StreamingTrackingStepResult>]| {
+            track_partition(channels, slots, samples, step_context);
         };
-        let mut events = Vec::with_capacity(steps.len());
-        let mut tracking_updates = Vec::with_capacity(steps.len());
+        let channels = &mut self.active_tracking.entries;
+        if self.config.parallel_tracking && workers > 1 && (count > 2 || samples.len() > 4000) {
+            // Place an odd scalar tail on the caller, overlapping worker wakeup.
+            let local = if !count.is_multiple_of(width) {
+                width * (groups / workers) + count % width
+            } else {
+                width * groups.div_ceil(workers)
+            };
+            let (head, mut rest) = channels.split_at_mut(local);
+            let (first, mut tail) = steps.split_at_mut(local);
+            let join_start = self.parallel_pool.in_place_scope(|scope| {
+                for remaining in (1..workers).rev() {
+                    let chunk = width * (rest.len() / width).div_ceil(remaining);
+                    let (group, next) = rest.split_at_mut(chunk);
+                    let (slots, other) = tail.split_at_mut(chunk);
+                    scope.spawn(move |_| run(group, slots));
+                    rest = next;
+                    tail = other;
+                }
+                run(head, first);
+                step_context.measure.then(Instant::now)
+            });
+            if let (Some((_, timing)), Some(join)) = (&mut self.timing, join_start) {
+                timing.tracking_join_wait += join.elapsed();
+            }
+        } else {
+            run(channels, &mut steps);
+        }
+        let mut events = Vec::new();
+        let mut tracking_updates = Vec::with_capacity(count);
         let mut nav_events = Vec::new();
         let mut stopped_prns = Vec::new();
 
-        for step in steps {
+        for slot in &mut steps {
+            let step = slot.take().expect("one step per active channel");
             events.extend(step.pre_update_events);
 
             let state = if step.admission_ready {
@@ -1645,11 +1736,20 @@ impl StreamingPvtRunner {
                 output: step.output,
                 state,
             });
+            let merge = (start.is_some() && !step.nav_events.is_empty()).then(Instant::now);
             for event in &step.nav_events {
                 self.record_nav_event(event);
             }
+            if let Some((_, timing)) = &mut self.timing {
+                timing.correlator_workers += step.correlator_elapsed;
+                timing.nav_workers += step.nav_elapsed;
+                if let Some(merge) = merge {
+                    timing.nav_merge += merge.elapsed();
+                }
+            }
             nav_events.extend(step.nav_events);
         }
+        self.tracking_steps = steps;
         if !tracking_updates.is_empty() {
             events.push(StreamingPvtEvent::TrackingBatch(tracking_updates));
         }
@@ -1659,6 +1759,9 @@ impl StreamingPvtRunner {
             self.active_tracking.remove(&prn);
         }
 
+        if let (Some((_, timing)), Some(start)) = (&mut self.timing, start) {
+            timing.tracking_batch += start.elapsed();
+        }
         events
     }
 
@@ -1747,8 +1850,12 @@ impl StreamingPvtRunner {
             summary.samples_read += samples_read;
             summary.steps += 1;
             summary.observe_events(&events);
+            let start = self.timing().map(|_| Instant::now());
             let state = self.state_snapshot();
             summary.final_state = Some(state.clone());
+            if let (Some((_, timing)), Some(start)) = (&mut self.timing, start) {
+                timing.snapshot += start.elapsed();
+            }
             on_step(StreamingPvtReadStep {
                 start_sample_index,
                 samples_read,
@@ -1823,6 +1930,7 @@ fn samples_to_ceil_ms(samples: u64, samples_per_ms: usize) -> u64 {
 
 #[derive(Clone, Copy)]
 struct TrackingStepContext {
+    measure: bool,
     now_ms: u64,
     bit_sync_start_ms: u64,
     nav_tow_tag_latency_ms: usize,
@@ -1830,18 +1938,51 @@ struct TrackingStepContext {
     doppler_window_samples: f64,
 }
 
-fn process_tracking_channel_step(
-    prn: u8,
-    active: &mut ActiveTrackingChannel,
+fn track_partition(
+    channels: &mut [(u8, ActiveTrackingChannel)],
+    slots: &mut [Option<StreamingTrackingStepResult>],
     samples: &[Complex<f64>],
     context: TrackingStepContext,
+) {
+    let width = DllPllTracking::BATCH_WIDTH;
+    for (group, slots) in channels.chunks_mut(width).zip(slots.chunks_mut(width)) {
+        let start = context.measure.then(Instant::now);
+        if let [(pa, a), (pb, b)] = group {
+            let [oa, ob] = DllPllTracking::process_pair(&mut a.tracker, &mut b.tracker, samples);
+            // Each pair shares one worker interval. Count it once on merge.
+            let elapsed = start.map_or(Duration::ZERO, |t| t.elapsed());
+            slots[0] = Some(finish_tracking_channel_step(*pa, a, oa, elapsed, context));
+            slots[1] = Some(finish_tracking_channel_step(
+                *pb,
+                b,
+                ob,
+                Duration::ZERO,
+                context,
+            ));
+        } else {
+            let (prn, active) = &mut group[0];
+            let output = active.tracker.process(samples);
+            let elapsed = start.map_or(Duration::ZERO, |t| t.elapsed());
+            slots[0] = Some(finish_tracking_channel_step(
+                *prn, active, output, elapsed, context,
+            ));
+        }
+    }
+}
+
+fn finish_tracking_channel_step(
+    prn: u8,
+    active: &mut ActiveTrackingChannel,
+    output: TrackingOutput,
+    correlator_elapsed: Duration,
+    context: TrackingStepContext,
 ) -> StreamingTrackingStepResult {
-    let output = active.tracker.process(samples);
     let pull_in_complete = active.pull_in_complete(context.now_ms, context.bit_sync_start_ms);
     let admission_ready = pull_in_complete && active.tracker.health_metrics_ready();
     let prompt_i = output.prompt.re;
     let mut pre_update_events = Vec::new();
 
+    let start = context.measure.then(Instant::now);
     if active.bit_boundary.is_none() && pull_in_complete {
         if let Some(boundary) = active.bit_sync.update(prompt_i) {
             active.set_bit_boundary(boundary, context.bit_sync_start_ms);
@@ -1862,6 +2003,7 @@ fn process_tracking_channel_step(
         context.nav_tow_tag_latency_ms,
         context.samples_per_ms,
     );
+    let nav_elapsed = start.map_or(Duration::ZERO, |start| start.elapsed());
     let output_rx_sample = output.tracking_sample_counter as f64 + output.rem_code_phase_samples;
     active.doppler_history.push_back(DopplerHistorySample {
         rx_sample: output_rx_sample,
@@ -1878,6 +2020,8 @@ fn process_tracking_channel_step(
     active.previous_tracking_output = active.latest_tracking_output.replace(output.clone());
 
     StreamingTrackingStepResult {
+        correlator_elapsed,
+        nav_elapsed,
         prn,
         output,
         admission_ready,
@@ -2955,6 +3099,40 @@ mod tests {
             assert!((sequential.doppler_hz - parallel.doppler_hz).abs() < f64::EPSILON);
             assert!((sequential.code_phase_chips - parallel.code_phase_chips).abs() < f64::EPSILON);
             assert!((sequential.peak_to_mean - parallel.peak_to_mean).abs() < f64::EPSILON);
+        }
+    }
+
+    #[test]
+    fn tracking_slots_follow_prn_order_when_channels_change() {
+        let samples = synthetic_signal_ms(5, 1500., 512., 4e6, 10., 4000);
+        let mut config = StreamingPvtConfig::default().with_parallel_worker_threads(4);
+        config.parallel_tracking = false;
+        let mut serial = StreamingPvtRunner::new(config.clone());
+        config.parallel_tracking = true;
+        let mut parallel = StreamingPvtRunner::new(config);
+        for (i, count) in [1u8, 2, 5, 8, 9, 3, 0, 7, 6, 4].into_iter().enumerate() {
+            let now = i as u64 + 1;
+            for runner in [&mut serial, &mut parallel] {
+                for prn in (1..=9).rev() {
+                    if prn > count {
+                        runner.reject_acquisition(prn, now);
+                    } else if runner.active_tracking.get(&prn).is_none() {
+                        runner.accept_acquisition(acq(prn, f64::from(prn) * 250.), now);
+                    }
+                }
+            }
+            let a = serial.process_tracking_ms(&samples, now, |_| true, |_| true);
+            let b = parallel.process_tracking_ms(&samples, now, |_| true, |_| true);
+            assert_eq!(tracking_updates(&b).len(), usize::from(count));
+            for (index, (left, right)) in tracking_updates(&a)
+                .iter()
+                .zip(tracking_updates(&b))
+                .enumerate()
+            {
+                assert_eq!(usize::from(right.prn), index + 1);
+                assert_eq!(left.output, right.output);
+                assert_eq!(left.state, right.state);
+            }
         }
     }
 

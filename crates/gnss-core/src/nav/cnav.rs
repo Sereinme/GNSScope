@@ -1,0 +1,130 @@
+//! Continuous GPS L2 CM CNAV decoding (IS-GPS-200N, section 30).
+//!
+//! Feed consecutive 20 ms CM prompts, including erasures. A frame's time
+//! belongs to the next message, so its own start is 12 s earlier modulo
+//! the GPS week. A lost frame does not change this symbol-to-time mapping.
+//! Start a new decoder on a gap, reacquisition, or change of satellite.
+use super::ephemeris::{Ephemeris, IonoParams};
+mod pages;
+mod viterbi;
+
+const WEEK: u32 = 604_800;
+const SYMBOLS: u64 = 600;
+
+/// A validated CNAV message, including the CRC, one bit per byte, MSB first.
+#[derive(Clone, Debug)]
+pub struct Frame {
+    pub prn: u8,
+    pub message_type: u8,
+    /// Absolute sample at the beginning of the first coded CM symbol.
+    pub start_sample: f64,
+    /// GPS seconds of week at the beginning of the next message.
+    pub next_tow_s: u32,
+    pub bits: [u8; 300],
+}
+
+/// Validated orbit, clock and L2C corrections from the same satellite.
+#[derive(Clone, Debug)]
+pub struct CnavEphemeris {
+    /// SI units, with the original broadcast TGD in seconds. For single
+    /// frequency L2C add `-eph.tgd + isc_l2c` to the SV clock correction.
+    /// `week_number` and `tow` refer to MT10 (13-bit week and six-second
+    /// counts at message start). `sv_accuracy` holds the raw five bits of
+    /// signed URA_ED. The LNAV-only IODE and IODC fields are zero.
+    pub eph: Ephemeris,
+    /// Semi-major axis rate in m/s.
+    pub a_dot: f64,
+    /// Mean motion difference rate in rad/s².
+    pub delta_n_dot: f64,
+    /// Broadcast L2C inter-signal correction in seconds.
+    pub isc_l2c: f64,
+    /// Broadcast Klobuchar coefficients, before frequency scaling.
+    pub iono: IonoParams,
+}
+
+/// One continuous channel. Construct a fresh decoder after reacquisition.
+#[derive(Clone, Debug)]
+pub struct Decoder {
+    prn: u8,
+    count: u64,
+    previous: Option<(f64, f64)>,
+    phases: [viterbi::Trellis; 2],
+    anchor: Option<(u64, u32)>,
+    pages: pages::Pages,
+}
+
+impl Decoder {
+    /// Start with unknown encoder state, symbol pairing and carrier polarity.
+    pub fn new(prn: u8) -> Self {
+        Self {
+            prn,
+            count: 0,
+            previous: None,
+            phases: std::array::from_fn(|_| Default::default()),
+            anchor: None,
+            pages: Default::default(),
+        }
+    }
+    /// Push one signed soft symbol of either polarity every 20 ms.
+    /// `sample` is the absolute sample at the beginning of that symbol.
+    /// Zero denotes an erasure. A frame is emitted on its last coded symbol.
+    pub fn push(&mut self, sample: f64, soft: f64) -> Option<Frame> {
+        if !sample.is_finite() || sample < 0.0 || self.previous.is_some_and(|(s, _)| sample <= s) {
+            *self = Self::new(self.prn);
+            return None;
+        }
+        let soft = if soft.is_finite() {
+            soft.clamp(-1e300, 1e300)
+        } else {
+            0.0
+        };
+        self.count += 1;
+        let (first, a) = self.previous.replace((sample, soft))?;
+        let phase = &mut self.phases[(self.count % 2) as usize];
+        phase.advance(first, a, soft);
+        // A continuous channel can lose whole messages to CRC failures. Keep
+        // counting CM symbols, including those missing messages, across Sunday.
+        if let Some((at, _)) = self.anchor {
+            if !(self.count - at).is_multiple_of(SYMBOLS) {
+                return None;
+            }
+        }
+        let (start_sample, bits) = phase.message()?;
+        let r = pages::Fields(&bits);
+        if !(1..=32).contains(&self.prn) || r.u(9, 6) != u64::from(self.prn) {
+            self.pages.invalidate();
+            return None;
+        }
+        let next_tow_s = r.u(21, 17) as u32 * 6;
+        let message_type = r.u(15, 6) as u8;
+        if next_tow_s >= WEEK
+            || !next_tow_s.is_multiple_of(12)
+            || r.u(38, 1) != 0
+            || self.anchor.is_some_and(|(at, t)| {
+                (u64::from(t) + (self.count - at) / 50) % u64::from(WEEK) != u64::from(next_tow_s)
+            })
+        {
+            self.pages.invalidate();
+            return None;
+        }
+        let frame = Frame {
+            prn: self.prn,
+            message_type,
+            start_sample,
+            next_tow_s,
+            bits,
+        };
+        if !self.pages.accept(&frame, self.count) {
+            self.pages.invalidate();
+            return None;
+        }
+        self.anchor = Some((self.count, next_tow_s));
+        Some(frame)
+    }
+    /// Current self-contained CNAV solution. Require matching MT10, MT11
+    /// and MT30–37 within 48 seconds and MT30 corrections within 288 seconds.
+    /// These conservative limits use Table 30-XII's maximum broadcast intervals.
+    pub fn ephemeris(&self) -> Option<CnavEphemeris> {
+        self.pages.solution(self.count)
+    }
+}

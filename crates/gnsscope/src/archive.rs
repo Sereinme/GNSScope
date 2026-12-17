@@ -1,15 +1,18 @@
+use crate::DesktopTimer;
 use crate::config::Settings;
 use crate::receiver::{Run, Source};
-use crate::telemetry::MAX_RUN_GRIDS;
+use crate::telemetry::{AcqGrid, AcqRecord, MAX_RUN_GRIDS};
 use chrono::{Local, TimeZone};
 use directories::ProjectDirs;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+mod projects;
 mod research;
 
 pub(crate) type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -57,6 +60,7 @@ impl Record {
 
     pub fn matches(&self, query: &str) -> bool {
         self.source.name().to_lowercase().contains(query)
+            || self.settings.signal.title().to_lowercase().contains(query)
             || self.source.format().to_lowercase().contains(query)
             || self.outcome.label().to_lowercase().contains(query)
             || self.date().contains(query)
@@ -139,6 +143,7 @@ impl Archive {
         if !has_settings {
             schema.execute("ALTER TABLE analysis_runs ADD COLUMN settings TEXT", [])?;
         }
+        projects::create_tables(&schema)?;
         schema.commit()?;
         Ok(archive)
     }
@@ -186,6 +191,9 @@ impl Archive {
     }
 
     pub fn save(&self, record: &mut Record, run: Option<&Run>) -> Result<()> {
+        if let Some(run) = run {
+            validate_signal(run, record.settings, &record.source, record.samples)?;
+        }
         if run.is_some_and(|run| {
             run.epochs
                 .iter()
@@ -197,21 +205,41 @@ impl Archive {
         }
         let db = self.connect()?;
         let source = serde_json::to_string(&record.source)?;
+        let pack = DesktopTimer::start();
         let snapshot = run.map(serde_json::to_string).transpose()?;
+        let packed = pack.elapsed();
         let snapshot_size = snapshot.as_ref().map(|json| json.len() as u64).into();
         let settings = serde_json::to_string(&record.settings)?;
+        // The single INSERT commits implicitly. Closing the last connection
+        // may additionally checkpoint the WAL, included in receiver_to_saved.
+        let commit = DesktopTimer::start();
         db.execute(
             "INSERT INTO analysis_runs (source, outcome, started_at, samples, scans, detected, message, snapshot, settings)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![source, record.outcome.label(), record.started_at, i64::try_from(record.samples)?, i64::try_from(record.scans)?, record.detected, record.message, snapshot, settings],
         )?;
+        let committed = commit.elapsed();
         record.id = db.last_insert_rowid();
         drop(db);
         self.remember_sizes([(record.id, snapshot_size)]);
+        if run.is_some() {
+            DesktopTimer::log(packed, "snapshot_pack", record.id, "ok");
+        }
+        DesktopTimer::log(
+            committed,
+            "sqlite_commit",
+            record.id,
+            record.outcome.label(),
+        );
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn records(&self) -> Result<Vec<Record>> {
+        self.list_records().map(|(records, _)| records)
+    }
+
+    pub(super) fn list_records(&self) -> Result<(Vec<Record>, usize)> {
         let db = self.connect()?;
         // octet_length reads the byte count from SQLite's record metadata,
         // including when the TEXT value spans overflow pages.
@@ -221,6 +249,7 @@ impl Archive {
         )?;
         let mut rows = query.query([])?;
         let mut records = Vec::new();
+        let mut damaged = 0;
         let mut sizes = Vec::new();
         while let Some(row) = rows.next()? {
             let id = row.get(0)?;
@@ -229,70 +258,224 @@ impl Archive {
                 .map(u64::try_from)
                 .transpose()?;
             sizes.push((id, bytes.into()));
-            records.push(Record {
-                id,
-                source: serde_json::from_str(&row.get::<_, String>(1)?)?,
-                outcome: match row.get::<_, String>(2)?.as_str() {
-                    "Complete" => Outcome::Complete,
-                    "Cancelled" => Outcome::Cancelled,
-                    "Failed" => Outcome::Failed,
-                    _ => return Err("Unknown run outcome".into()),
-                },
-                started_at: row.get(3)?,
-                samples: usize::try_from(row.get::<_, i64>(4)?)?,
-                scans: usize::try_from(row.get::<_, i64>(5)?)?,
-                detected: row.get(6)?,
-                message: row.get(7)?,
-                settings: row
-                    .get::<_, Option<String>>(8)?
-                    .as_deref()
-                    .map(serde_json::from_str)
-                    .transpose()?
-                    .unwrap_or_default(),
-            });
+            // A corrupt source or settings cell must not hide unrelated runs.
+            let record = (|| -> Result<Record> {
+                Ok(Record {
+                    id,
+                    source: serde_json::from_str(&row.get::<_, String>(1)?)?,
+                    outcome: match row.get::<_, String>(2)?.as_str() {
+                        "Complete" => Outcome::Complete,
+                        "Cancelled" => Outcome::Cancelled,
+                        "Failed" => Outcome::Failed,
+                        _ => return Err("Unknown run outcome".into()),
+                    },
+                    started_at: row.get(3)?,
+                    samples: usize::try_from(row.get::<_, i64>(4)?)?,
+                    scans: usize::try_from(row.get::<_, i64>(5)?)?,
+                    detected: row.get(6)?,
+                    message: row.get(7)?,
+                    settings: row
+                        .get::<_, Option<String>>(8)?
+                        .as_deref()
+                        .map(serde_json::from_str)
+                        .transpose()?
+                        .unwrap_or_default(),
+                })
+            })();
+            match record {
+                Ok(record) => records.push(record),
+                Err(_) => damaged += 1,
+            }
         }
         drop(rows);
         drop(query);
         drop(db);
         self.remember_sizes(sizes);
-        Ok(records)
+        Ok((records, damaged))
     }
 
+    // Serialization already checked each matrix payload. If replay would
+    // discard any grid, use the normal loader without changing the live run.
+    pub(super) fn can_reuse(run: &Run) -> bool {
+        let mut remaining = MAX_RUN_GRIDS;
+        run.epochs.iter().all(|epoch| {
+            let t = &epoch.telemetry;
+            t.acq_grids.iter().all(replay_grid_filter(
+                &t.acquisitions,
+                t.simulated,
+                &mut remaining,
+            ))
+        })
+    }
+
+    #[cfg(test)]
     pub fn load(&self, id: i64) -> Result<Option<Run>> {
-        let snapshot = self
-            .connect()?
-            .query_row(
-                "SELECT snapshot FROM analysis_runs WHERE id = ?1 AND snapshot IS NOT NULL",
-                [id],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()?;
-        let Some(snapshot) = snapshot else {
+        self.read_replay(id, &AtomicBool::new(false))
+    }
+
+    pub(super) fn read_replay(&self, id: i64, cancel: &AtomicBool) -> Result<Option<Run>> {
+        self.read_snapshot(id, cancel, crate::replay::decode)
+    }
+
+    pub(super) fn read_experiment(&self, id: i64, cancel: &AtomicBool) -> Result<Option<Run>> {
+        self.read_snapshot(id, cancel, crate::replay::decode_experiment)
+    }
+
+    fn read_snapshot(
+        &self,
+        id: i64,
+        cancel: &AtomicBool,
+        parse: fn(&str, &AtomicBool) -> serde_json::Result<Run>,
+    ) -> Result<Option<Run>> {
+        let check = || -> Result<()> {
+            if cancel.load(Ordering::Acquire) {
+                return Err("Replay cancelled".into());
+            }
+            Ok(())
+        };
+        check()?;
+        let query = DesktopTimer::start();
+        let snapshot = self.connect().and_then(|db| {
+            let row = db
+                .query_row(
+                    "SELECT snapshot, settings, source, samples FROM analysis_runs
+                 WHERE id = ?1 AND outcome = 'Complete' AND snapshot IS NOT NULL",
+                    [id],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, Option<String>>(1)?,
+                            row.get::<_, String>(2)?,
+                            row.get::<_, i64>(3)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            Ok(row)
+        });
+        query.finish(
+            "replay_query",
+            id,
+            match &snapshot {
+                Ok(Some(_)) => "ok",
+                Ok(None) => "missing",
+                Err(_) => "error",
+            },
+        );
+        check()?;
+        let Some((snapshot, settings, source, samples)) = snapshot? else {
             return Ok(None);
         };
-        let mut run: Run = serde_json::from_str(&snapshot)?;
-        let mut remaining = MAX_RUN_GRIDS;
-        for epoch in &mut run.epochs {
-            let telemetry = &mut epoch.telemetry;
-            let mut seen = BTreeSet::new();
-            telemetry.acq_grids.retain(|grid| {
-                let mut records = telemetry
-                    .acquisitions
-                    .iter()
-                    .filter(|record| (record.prn, record.at_ms) == (grid.prn, grid.at_ms));
-                if remaining == 0
-                    || grid.simulated != telemetry.simulated
-                    || !records.next().is_some_and(|record| grid.matches(record))
-                    || records.next().is_some()
-                    || !seen.insert((grid.prn, grid.at_ms))
-                {
-                    return false;
-                }
-                remaining -= 1;
-                true
-            });
-        }
+        let decode = DesktopTimer::start();
+        let parsed = (|| -> Result<_> {
+            let settings = settings
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()?
+                .unwrap_or_default();
+            let source = serde_json::from_str(&source)?;
+            let run = parse(&snapshot, cancel)?;
+            Ok((run, settings, source))
+        })();
+        drop(snapshot);
+        decode.finish(
+            "replay_decode",
+            id,
+            if cancel.load(Ordering::Acquire) {
+                "cancelled"
+            } else if parsed.is_ok() {
+                "ok"
+            } else {
+                "error"
+            },
+        );
+        let (mut run, settings, source) = parsed?;
+        check()?;
+        let validate = DesktopTimer::start();
+        let checked = (|| -> Result<()> {
+            validate_signal(&run, settings, &source, usize::try_from(samples)?)?;
+            let mut remaining = MAX_RUN_GRIDS;
+            for epoch in &mut run.epochs {
+                check()?;
+                let telemetry = &mut epoch.telemetry;
+                telemetry.acq_grids.retain(replay_grid_filter(
+                    &telemetry.acquisitions,
+                    telemetry.simulated,
+                    &mut remaining,
+                ));
+            }
+            Ok(())
+        })();
+        validate.finish(
+            "replay_validate",
+            id,
+            if cancel.load(Ordering::Acquire) {
+                "cancelled"
+            } else if checked.is_ok() {
+                "ok"
+            } else {
+                "error"
+            },
+        );
+        checked?;
         Ok(Some(run))
+    }
+}
+
+fn validate_signal(run: &Run, settings: Settings, source: &Source, samples: usize) -> Result<()> {
+    if settings.l2c() || run.l2c.is_some() {
+        if !matches!(source, Source::File { .. })
+            || settings.check_l2c(source.encoding()).is_err()
+            || run.cm.is_some()
+            || !run.epochs.is_empty()
+            || run.detection.is_some()
+            || run.scans != 0
+            || samples != run.samples
+            || !run
+                .l2c
+                .as_ref()
+                .is_some_and(|data| data.valid(samples as u64))
+        {
+            return Err("Invalid GPS-L2C snapshot or mismatched settings".into());
+        }
+        return Ok(());
+    }
+    if let Some(cm) = &run.cm {
+        if !matches!(source, Source::File { .. })
+            || settings.check_cm(source.encoding()).is_err()
+            || !run.epochs.is_empty()
+            || run.detection.is_some()
+            || samples != run.samples
+            || !cm.valid(settings, samples as u64)
+        {
+            return Err("Invalid GPS-L2CM snapshot or mismatched settings".into());
+        }
+    } else if settings.cm() {
+        return Err("Missing GPS-L2CM snapshot".into());
+    }
+    Ok(())
+}
+
+fn replay_grid_filter<'a>(
+    acquisitions: &'a [AcqRecord],
+    simulated: bool,
+    remaining: &'a mut usize,
+) -> impl FnMut(&Arc<AcqGrid>) -> bool + 'a {
+    let mut seen = BTreeSet::new();
+    move |grid| {
+        let mut records = acquisitions
+            .iter()
+            .filter(|record| (record.prn, record.at_ms) == (grid.prn, grid.at_ms));
+        if *remaining == 0
+            || grid.simulated != simulated
+            || !records.next().is_some_and(|record| grid.matches(record))
+            || records.next().is_some()
+            || !seen.insert((grid.prn, grid.at_ms))
+        {
+            return false;
+        }
+        *remaining -= 1;
+        true
     }
 }
 

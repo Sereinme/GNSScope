@@ -1,6 +1,6 @@
 # GNSScope Roadmap
 
-Updated 2026-12-17
+Updated 2026-12-18 · [中文任务、依赖与验收指标](roadmap.zh-CN.md)
 
 ## Release sequence
 
@@ -16,10 +16,105 @@ and the GPS L1 C/A code tables in `gnss-data`. Run `cargo run --locked` or
 | --- | --- | --- |
 | v0.5.0 | Inspect tracking samples with a crosshair, zoom around a point or interval, isolate satellite traces, measure between two snapshots, adjust the vertical scale and expand the plot or focus the workbench. Distinguish the first trial from the first confirmed lock. | Released |
 | v0.6.0 | Inspect synchronized single-satellite tracking and navigation, review raw loss evidence, view recorded PCPS grids, and revisit completed runs with split analysis, named workspace presets and annotations. | [0.6.0 release notes](releases/v0.6.0.md) |
-| v0.7.0 | Organize runs into projects and tabs. Compare tracks on a map against independent static or dynamic truth and compute deeper statistics across multiple runs. | Planned |
-| v0.8.0 | Configure diagnostic charts and add spectrum waterfall and Peak Hold. Export selected data in research formats, publication-sized figures in PNG, SVG or PDF, and experiment reports. | Planned |
-| v0.9.0 | Process long captures in segments and extend the receiver to GPS L1C, GPS L2C, GPS L5 and BeiDou B1I. Profile performance on recorded signals. | Planned |
+| v0.7.0 | Process L2C independently, organize recordings and tabs, compare up to eight runs with independent truth, and export diagnostic figures with data and settings. | [0.7.0 release notes](releases/v0.7.0.md) |
+| v0.8.x | Reduce file processing time, prototype segmented replay, extend L2C coverage and verify GPS L5 through PVT. Extend synchronized multi-signal diagnostics and map context. | Proposed |
+| v0.9.x | Validate GPS L1C and BeiDou B1I, synchronized inputs and mixed solutions in stages. Trace a position back to individual observations. Verify bounded processing on long recordings. | Proposed |
 | v1.0.0 | Reproduce real-data results on supported platforms and verify history compatibility, interaction consistency and performance. | Planned |
+
+### Where to start
+
+Use the [Chinese task breakdown](roadmap.zh-CN.md) for dependencies, risks and test cases.
+Next, verify end-to-end file throughput, gather independently surveyed L2C recordings and acquire a long L5 capture with complete ephemerides. Keep the 0.7.0 project, replay and figure checks in the regression suite.
+The targets below are proposals relative to a repeatable v0.6.0 baseline.
+
+| Priority | Task | Dependency and expected result |
+| --- | --- | --- |
+| P0 | U1 and U2 · Interactive diagnostics | Use B1 to locate slow frames. Target a frame CPU p95 of at most 12 ms with no frame above 100 ms in five scripted runs. Reach synchronized comparison in three actions from a selected event. |
+| P0 | PERF1 and PERF2 · Tracking and acquisition | After B1, reduce median time per tracked channel-ms and per L1 C/A scan by 15% each. Bound temporary power storage before full L2C searches. |
+| P0 | S1 and S2 · Signal identity | Establish reference data, then adapt L1 C/A without changing receiver outputs or rewriting old snapshots. Carry signal identity and time across processing, storage, replay and export. |
+| P0 | S3 · First signal preview | After S1, S2 and PERF2, prove acquisition, continuous tracking and reacquisition on independently confirmed L2C CM. Use L5 Q5 if only L5 can be confirmed. |
+| P1 | U3 · Project comparison | Use U2 and the S2 identity convention to compare three or more runs. |
+| P0 | PERF3, S4 and S5 · File processing and GPS | Combine measured optimizations to cut median LabSat 4 file time by 20%. Verify L2C and L5 navigation, observables and PVT contributions separately. |
+| P1 | U4 and PERF4 · Research and replay | Use stable signal identities for multi-frequency diagnostics and exports. Compare 30-minute and two-hour archives with constant channel and viewport budgets. |
+| P0 | S6, S7 and S8 · Additional signals and aligned inputs | Validate L1C and B1I separately. Require timing and bias evidence before dual-frequency or GPS/BeiDou fusion. |
+| P1 / P2 | U5 and PERF5 · Follow-up | Trace every observation used by a mixed solution. Evaluate hardware acceleration only after profiling at least two verified signals. |
+
+### Research figures in 0.7.0
+
+[Plot export](ui-architecture.md#research-figures) covers recorded FFT snapshots, peak hold, correlator magnitudes and experiment plots. GPS alignment requires a verified common time interval. Independent recordings can still be inspected by elapsed time.
+
+### Sixth development pass · projects and experiment comparison
+
+The [project workspace](ui-architecture.md#projects-and-experiment-comparison) separates editable metadata from completed records. Opening another run keeps a tab with the previous view and cursor. Compare still pairs two runs at equal elapsed time. Experiment comparison adds interval statistics, setting differences and a local east–north trajectory overlay. It can align samples by elapsed time or GPS time. Evaluating absolute errors requires an independent ECEF reference.
+
+### Fifth development pass · L2C observables and reference checks
+
+The LabSat 4 recording retained the 43.2 s first fix and all 334 consecutive eight-satellite fixes. Pseudorange residual RMS fell from 5.492 m to 1.650 m. The [solver](../crates/gnss-core/src/pvt/solver.rs) screens observations with the previous calibration and applies the [CM variance model](../crates/gnss-core/src/pvt/solver/l2c_weights.rs) to intact, healthy sets with sufficient redundancy. It evaluates diagnostics at the final position and clock. Rune displays the actual standard deviation as `σρ (m)` and exports `sigma_m`. Older records retain their original columns.
+
+On four simulated IQ recordings of the same trajectory, 3D position RMS fell from 4.886–5.313 m to 0.706–1.246 m. Most of the gain came from code tracking. With tracking fixed, the new weights reduced leave-one-satellite-out prediction RMS on recorded IQ from 2.792 m to 2.661 m. A separate set of randomized observation-level tests improved under mixed errors but showed a small increase in aggregate nominal 3D RMS from 8.188 to 8.223 m. Further work should cover more propagation environments and large errors under faults.
+
+The [tracker](../crates/gnss-core/src/l2cm/multi/channel.rs) combines early and late CM and CL correlations after pilot confirmation. It transfers the measured delay from the integration midpoint to the leading edge. `cn0_dbhz` represents CM power averaged over the full symbol. The [timing audit](../scripts/l2c_reference_timing.py) retains the original reference and checks the half-window correction against independent code slopes and Doppler. The [bias audit](../scripts/l2c_bias_audit.py) verifies TGD and ISC from raw MT30 bits. The [pilot audit](../scripts/l2c_pilot_check.py) checks accumulated CL cycles against independent correlations. Counter errors are detectable. An instantaneous integer-cycle rotation of the physical signal remains unobservable.
+
+[Simulated moving-receiver IQ](../scripts/l2c_synthetic.py) supplies a known trajectory at two signal power levels. The [truth comparison](../scripts/l2c_accuracy.py) also accepts standalone core and Rune exports. It aligns independent ECEF positions by GPS week and seconds of week, reporting out-of-range epochs and long gaps separately. The LabSat 4 recording still lacks surveyed truth. Synthetic errors apply only to their respective scenarios.
+
+### Fourth development pass · standalone GPS L2C
+
+S4 moves ahead of the project workspace. The [independent signal check](../scripts/s4_reference.py)
+recovers eight CRC-validated CNAV messages from each of eight satellites.
+Four satellites finish transmitting the first usable set of MT10, MT11 and MT30
+by 43.066 s into the recording. All eight do so by 43.077 s. Decoder latency
+and the receiver’s observation schedule affect the first position fix.
+
+With L2C IQ alone, the [Rust receiver](../crates/gnss-core/examples/l2c_pvt.rs)
+produced its first fix at 43.2 s. From that point to the end of the file,
+all 334 epochs used eight distinct satellites. The first 215 epochs had no fix. The [independent comparison](../scripts/s4_reference_compare.py)
+checks time, orbit, code and velocity against a separate implementation on the
+same IQ. Absolute accuracy still requires an independent surveyed reference.
+The [desktop regression](../scripts/check-l2c-pvt.py) checks exports on restart
+with the input offline and repeats the procedure with zero IQ.
+
+### Third development pass · U1 and U2
+
+[History replay](ui-architecture.md#opening-a-saved-run) now reads and validates
+archived snapshots on a cancellable worker. A newer request supersedes the
+previous one. The current view stays available on failure. Startup restores
+independent selections and measurements for each pane. The latest validated
+in-memory result remains available for immediate replay.
+
+On an Apple M5 Pro, five alternating pairs against the second development build
+reduced the median of maximum frame times from 184.301 to 27.514 ms for ordinary
+switches and from 183.555 to 26.310 ms for rapid switches. Static P95 fell 3.77%
+and playback P95 rose 4.54%. One background run reached 259.620 ms during a run
+that included a display wake. Five further consecutive runs with an active display
+had a worst P95 of 5.909 ms and a maximum of 32.275 ms. The original outlier
+remains unexplained. A scripted macOS window produced Metal presentation times.
+The physical input target and other desktop platforms remain open. Reproduce the
+checks with the [history benchmark](../scripts/benchmark-history.py) and the
+[concurrent review scenarios](../scripts/check-replay-interaction.py).
+
+### First development checks after 0.6.0
+
+- Run the [receiver benchmark](../scripts/benchmark-receiver.py) with the two
+  reference recordings. Compare serial, acquisition-only, tracking-only and
+  combined execution within one build. Keep receiver time separate from the
+  desktop commit and replay measurements.
+- The [Rune checks](../scripts/check-rune-workbench.py) accept `--u2-only` for
+  the event-to-comparison scenario. The simulated G16 gap and G31 measurements
+  share a cursor. A fresh `--output-dir` preserves the evidence.
+- The [independent IQ checks](../scripts/s1_replay.sh) found G28 CNAV messages
+  in both recordings. The decoded transmit-time intervals are disjoint by about
+  165 seconds. Use these recordings separately. Joint positioning needs new
+  synchronized inputs. The first pass used only GPS L1 C/A for PVT.
+- The [tracking comparison](../scripts/benchmark-tracking-perf1.py) and
+  [acquisition comparison](../scripts/perf2.py) use a local frozen copy of
+  the first development pass and matching real IQ. Compare time per active
+  channel-ms separately from scan time. The 20 ms memory limit covers temporary
+  power buffers only.
+- The [L2C CM example](../crates/gnss-core/examples/l2cm_preview.rs) reads
+  signed interleaved Int8 I/Q at 10.23 Msps and zero IF. Run
+  `cargo run --locked --release -p gnss-core --example l2cm_preview -- data/labsat4/File_L2C.dat 28`
+  to emit diagnostic epochs. The [recording tests](../crates/gnss-core/tests/l2cm_real.rs)
+  check forced outages, trial failures and confirmation times against the independent G28 reference.
 
 ## Current baseline
 
@@ -34,8 +129,12 @@ and the GPS L1 C/A code tables in `gnss-data`. Run `cargo run --locked` or
   forced channel loss/recovery, and exact serial/parallel equality for the complete
   CTTC PVT stream. Run the existing dataset-dependent regressions when changing
   receiver behavior. A default test run alone gives only partial coverage.
-- Production uses concrete GPS L1 C/A types. The accepted
-  [signal trait design](adr/0002-signal-trait-abstraction.md) remains deferred.
+- [ADR-0002](adr/0002-signal-trait-abstraction.md) defines signal keys and
+  timing. Existing L1 C/A records use a compatibility adapter. `GPS-L2CM`
+  retains the single-satellite preview. `GPS-L2C` runs the multi-satellite
+  [CM and CL tracker](../crates/gnss-core/src/l2cm/multi.rs),
+  [CNAV decoder](../crates/gnss-core/src/nav/cnav.rs) and
+  [standalone PVT](../crates/gnss-core/src/l2c.rs). Mixed PVT remains open.
 
 ## 1. Extend and verify the analysis workbench
 
@@ -88,11 +187,11 @@ IME candidate windows or physical display scaling.
 
 ### Workbench follow-up
 
-Everything in the planned rows remains outside the 0.6.0 delivery. Keep the
-version order above. v0.7.0 extends the current two-run, exact elapsed-time
-comparison to project and multi-run workflows. Distinguish relative scatter from
-accuracy against independent truth, including a time-aligned dynamic reference.
-v0.8.0 extends the existing charts and CSV export with configurable plots,
+Version 0.7.0 keeps exact elapsed-time pairing in Compare and adds
+[projects, run tabs and interval comparisons](ui-architecture.md#projects-and-experiment-comparison).
+Independent reference coordinates or a time-aligned trajectory are required for
+absolute error estimates. LabSat 4 still needs a surveyed reference.
+v0.8.x extends the existing charts and CSV export with configurable plots,
 spectrum history, research exports and reproducible reports.
 
 Free docking and multiple analysis windows are later workbench architecture work.
@@ -113,9 +212,10 @@ unavailable for that comparison. [Release notes](releases/v0.5.0.md)
 
 ## 2. Add multi-system and multi-frequency signal processing
 
-This is the next receiver priority after the workbench architecture is stable. The
-target set includes GPS L1C, GPS L2C, GPS L5, and BeiDou B1I while retaining GPS
-L1 C/A without regression.
+GPS L2 here means civil L2C. Keep existing GPS L1 C/A results unchanged.
+Independent checks confirmed L2C CM at 10.23 Msps and L5 Q5/I5 at 30.69 Msps
+from separate LabSat 4 recordings. The L5 checks run outside the Rust receiver.
+Qualify separate evidence for L1C and B1I.
 
 ### 2.1 Define and prove the signal-processing seam
 
@@ -206,23 +306,42 @@ Set per-dataset convergence, accuracy, continuity, and runtime acceptance criter
 Identify the affected acquisition, tracking, navigation, observables, or PVT stage
 for each failure.
 
-## 4. Deferred performance optimization
+## 4. Measure and improve the file pipeline
 
-- Keep the existing CTTC, LabSat, acquisition, and tracking benchmarks as regression
-  budgets.
-- Measure runtime and peak memory when UI or signal changes materially affect them.
-- Preserve the portable scalar/FMA implementation unless a measured alternative
-  improves production-shaped workloads without changing receiver results.
-- Re-profile once at least two signal adapters share the receiver interface, then
-  target measured multi-signal bottlenecks.
+- **B1.** Run at least five interleaved release-build pairs per dataset on the
+  same machine with fixed receiver and capture-grid settings. Compare CTTC 100 s
+  and LabSat 4 L1 109.662 s separately. Report wall time to first fix, total
+  processing time through the final database commit, peak RSS, and time in each
+  stage. Record serial, acquisition-only parallel, tracking-only parallel and
+  combined configurations. Report absent fixtures as skipped. The historical
+  [PCPS benchmark](../crates/gnss-core/tests/acquisition_benchmark.rs) expects a
+  different LabSat recording, so add an explicit LabSat 4 case.
+- **PERF1.** Profile [tracking](../crates/gnss-core/src/receiver/mod.rs) and
+  Rayon dispatch across active-channel counts. Compare serial and parallel
+  thresholds and reuse output buffers. Preserve per-ms health updates, channel
+  admission, NCO continuity and ordered PVT output.
+- **PERF2.** Retain [shared forward FFTs](../crates/gnss-core/src/acquisition/pcps.rs)
+  across PRNs. Tile Doppler bins and separate peak-only from grid retention.
+  For four PRNs, 81 bins and 10.23 Msps, a 20 ms full power array alone would
+  occupy 505.8 MiB in f64. Target at most 128 MiB for temporary power arrays in
+  that stress case. Check tie-breaking, exclusion regions and full-resolution
+  peak statistics before rendering reduced plots.
+- **PERF3 and PERF4.** Test bounded prefetch, conversion, incremental snapshots
+  and segmented history against the measured bottlenecks. Keep CTTC median time
+  within 5% and peak RSS on both inputs within 10% of baseline. Require exact
+  discrete events and the existing deterministic PVT regressions. Check partial
+  final chunks, pause, cancellation, restart and segment boundaries.
+- **PERF5.** Keep the portable scalar/FMA path. Consider a hardware-specific
+  implementation only if it saves at least 10% end to end including transfers
+  and passes the same receiver checks.
 
 ## Longer-term capabilities
 
 - Live SDR input, real-time deadlines, and dropped-sample recovery are longer-term
   receiver work after the recorded-signal path and its regression gates mature.
 - Carrier-phase positioning, ambiguity resolution, and RTK/PPP workflows.
-- Additional GPS, BeiDou, Galileo, GLONASS, or regional signals beyond the Priority 2
-  target set.
+- Additional GPS, BeiDou, Galileo, GLONASS, or regional signals beyond the signals
+  listed in section 2.
 - Optional Accelerate, GPU, or Metal acquisition/tracking backends.
 - Automatic absolute-week anchoring for raw IQ-only captures without RINEX or a
   configured reference week.

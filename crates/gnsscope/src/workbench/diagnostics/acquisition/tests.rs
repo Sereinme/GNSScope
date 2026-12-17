@@ -679,6 +679,45 @@ fn example_opens_on_a_simulated_heatmap_and_keeps_legacy_summary_keys() {
 }
 
 #[test]
+fn measurements_rebind_an_earlier_scan_and_fixed_cell_without_hover() {
+    use super::plots::Plot;
+    let mut rt = runtime(fixture(1260.), 890.);
+    click(&mut rt, "acquisition-scan-live");
+    click(&mut rt, "acquisition-scan-previous");
+    click(&mut rt, "acquisition-scale-db");
+    let scan =
+        Scan::validate(&rt.state.run.as_ref().unwrap().epochs[1].telemetry.acq_grids[0]).unwrap();
+    let before = rt.state.diagnostics.measurements();
+    rt.update(|s, _| {
+        s.diagnostics.acquisition.edit(&scan).hover = Some((Plot::Heat, [0, 0]));
+    });
+    assert_eq!(rt.state.diagnostics.measurements(), before);
+    rt.update(|s, _| s.diagnostics.acquisition.edit(&scan).fixed = [1, 4]);
+    let saved = rt.state.diagnostics.measurements();
+    let json = serde_json::to_string(&saved).unwrap();
+    let mut reopened = fixture(1260.);
+    let run = reopened.run.as_mut().unwrap();
+    reopened
+        .diagnostics
+        .restore_measurements(serde_json::from_str(&json).unwrap(), run);
+    let rebound = Scan::validate(&run.epochs[1].telemetry.acq_grids[0]).unwrap();
+    let camera = reopened.diagnostics.acquisition.camera(&rebound);
+    assert_eq!(camera.point(), [1, 4]);
+    assert!(camera.hover.is_none());
+    assert_eq!(camera.spans, rebound.full());
+    assert_eq!(reopened.diagnostics.measurements(), saved);
+    let grids = &mut run.epochs[1].telemetry.acq_grids;
+    Arc::make_mut(&mut grids[0]).code_chips[4] = 43.;
+    reopened.diagnostics.restore_measurements(saved, run);
+    assert_eq!(reopened.diagnostics.measurements(), before);
+    run.epochs[1].telemetry.acq_grids.push(grid(3, 100, 100.));
+    reopened.diagnostics.restore_measurements(saved, run);
+    let ambiguous = reopened.diagnostics.measurements();
+    assert_ne!(ambiguous, before);
+    assert_ne!(ambiguous, saved);
+}
+
+#[test]
 fn scan_selection_respects_time_and_focus_and_never_uses_a_different_scans_peak() {
     let mut rt = runtime(fixture(1260.0), 890.0);
     assert_eq!(text(&rt, "acquisition-scan-time"), "T + 0.100 s");

@@ -41,6 +41,11 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "Queued" | "QUEUED" => "排队中",
         "Preview" | "PREVIEW" => "预览",
         "Replay" => "回放",
+        "Open replay" => "打开回放",
+        "Loading replay…" => "正在加载回放…",
+        "Replay failed" => "回放加载失败",
+        "Cancel loading replay" => "取消加载回放",
+        "Retry loading replay" => "重新加载回放",
         "Cancelled" => "已取消",
         "Failed" => "失败",
         "Complete" => "已完成",
@@ -157,6 +162,27 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "PLL bandwidth" => "PLL 带宽",
         "Sample rate must be 1023–24000 kSps." => "采样率应为 1023–24000 kSps。",
         "LabSat 4 INI" => "LabSat 4 配对 INI",
+        "Select the IQ recording beside the INI file." => "请选择与 INI 配对的 IQ 录制文件。",
+        "GPS-L2C requires signed Int8 IQ, 10.23 Msps and zero IF." => {
+            "GPS-L2C 仅支持有符号 Int8 IQ、10.23 Msps 和零中频。"
+        }
+        "GPS-L2C requires a nonempty file of complete IQ pairs." => {
+            "GPS-L2C 需要非空且采样对完整的 IQ 文件。"
+        }
+        "GPS-L2C requires a full autonomous multi-satellite run." => {
+            "GPS-L2C 需要整段录制进行多星自主定位。"
+        }
+        "L2C CM requires signed Int8 IQ, 10.23 Msps and zero IF." => {
+            "L2C CM 仅支持有符号 Int8 IQ、10.23 Msps 和零中频。"
+        }
+        "L2C CM needs at least 40 ms of complete IQ pairs." => {
+            "L2C CM 至少需要 40 ms 完整的 IQ 采样对。"
+        }
+        "Select one GPS PRN from 1 to 32." => "请选择一颗 GPS 卫星（PRN 1–32）。",
+        "Signal conflicts with the recording INI." => "所选信号与录制文件的 INI 不符。",
+        "Check the signal selection against the recording name." => {
+            "请核对信号选择与录制文件名是否一致。"
+        }
         "Unsupported LabSat 4 input layout. Expected one channel of signed Int8 I/Q." => {
             "不支持此 LabSat 4 输入布局。需要单路交错的有符号 Int8 I/Q。"
         }
@@ -204,10 +230,10 @@ pub(super) fn dynamic(s: &str) -> Option<String> {
     }
     if let Some(band) = s
         .strip_prefix("Unsupported LabSat 4 band: ")
-        .and_then(|s| s.strip_suffix(". The receiver supports GPS L1 C/A."))
+        .and_then(|s| s.strip_suffix(". Select GPS L1 C/A or L2C CM."))
     {
         return Some(format!(
-            "不支持 LabSat 4 的 {band} 频段。接收机支持 GPS L1 C/A。"
+            "不支持 LabSat 4 的 {band} 频段。请选择 GPS L1 C/A 或 L2C CM。"
         ));
     }
     if let Some(hz) = s

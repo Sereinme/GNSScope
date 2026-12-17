@@ -94,6 +94,10 @@ pub struct Detection {
 
 #[derive(Default, Debug, Serialize, Deserialize)]
 pub struct Run {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub l2c: Option<Box<crate::l2c::Snapshot>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cm: Option<Box<crate::cm::Preview>>,
     pub samples: usize,
     pub scans: usize,
     pub detection: Option<Detection>,
@@ -101,13 +105,37 @@ pub struct Run {
 }
 
 impl Run {
+    pub fn len(&self) -> usize {
+        if let Some(data) = &self.l2c {
+            return data.epochs.len();
+        }
+        self.cm
+            .as_ref()
+            .map_or(self.epochs.len(), |cm| cm.epochs.len())
+    }
+
     pub fn epoch_ms(&self, index: usize, settings: Settings) -> usize {
+        if let Some(data) = &self.l2c {
+            return data
+                .epochs
+                .get(index)
+                .map_or(0, |e| e.sample as usize / settings.samples_per_ms());
+        }
+        if let Some(cm) = &self.cm {
+            return cm
+                .epochs
+                .get(index)
+                .map_or(0, |e| e.sample as usize / settings.samples_per_ms());
+        }
         self.epochs
             .get(index)
             .map_or(0, |epoch| epoch.start_sample / settings.samples_per_ms())
     }
 
     pub fn duration_ms(&self, settings: Settings) -> usize {
+        if self.cm.is_some() || self.l2c.is_some() {
+            return self.samples.div_ceil(settings.samples_per_ms());
+        }
         self.epochs.last().map_or(1, |epoch| {
             (epoch.start_sample + epoch.samples)
                 .div_ceil(settings.samples_per_ms())
@@ -116,6 +144,18 @@ impl Run {
     }
 
     pub fn index_at_ms(&self, ms: usize, settings: Settings) -> usize {
+        if let Some(data) = &self.l2c {
+            return data
+                .epochs
+                .partition_point(|e| e.sample as usize / settings.samples_per_ms() <= ms)
+                .saturating_sub(1);
+        }
+        if let Some(cm) = &self.cm {
+            return cm
+                .epochs
+                .partition_point(|e| e.sample as usize / settings.samples_per_ms() <= ms)
+                .saturating_sub(1);
+        }
         let sample = ms.saturating_mul(settings.samples_per_ms());
         self.epochs
             .partition_point(|epoch| epoch.start_sample <= sample)
@@ -137,22 +177,32 @@ pub fn process(
     cancelled: &AtomicBool,
     mut progress: impl FnMut(usize),
 ) -> Result<Option<Run>, String> {
-    if matches!(source, Source::Demo) {
-        return Ok((!cancelled.load(Ordering::Relaxed)).then(crate::demo::run));
-    }
-    run_receiver(source, settings, cancelled, |samples, _| progress(samples))
+    process_live(source, settings, cancelled, |samples, _| progress(samples))
 }
 
-/// Like [`process`], but every processed millisecond also lends the partial [`Run`].
-///
-/// The callback fires once per input millisecond, so callers should rate-limit any UI
-/// update they derive from it. The borrow ends when the callback returns.
+/// L1 lends its partial run each millisecond. CM reports samples read, which can
+/// include read-ahead. Decision samples come exclusively from CM events.
 pub fn process_live(
     source: Source,
     settings: Settings,
     cancelled: &AtomicBool,
     mut progress: impl FnMut(usize, &Run),
 ) -> Result<Option<Run>, String> {
+    if let Source::File { path, format } = &source {
+        crate::Draft::validate_file(path, settings, *format)?;
+    }
+    if settings.l2c() {
+        let Source::File { path, .. } = source else {
+            return Err("GPS-L2C requires an IQ file".into());
+        };
+        return crate::l2c::process(&path, cancelled, progress);
+    }
+    if settings.cm() {
+        let Source::File { path, .. } = source else {
+            return Err("L2C CM requires an IQ file".into());
+        };
+        return crate::cm::process(&path, settings, cancelled, progress);
+    }
     if matches!(source, Source::Demo) {
         if cancelled.load(Ordering::Relaxed) {
             return Ok(None);

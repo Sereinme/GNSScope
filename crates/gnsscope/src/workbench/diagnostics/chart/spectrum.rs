@@ -15,24 +15,48 @@ use rune::{Cursor, El, Key, Phase, Shape, canvas_with, col, el, row};
 use std::rc::Rc;
 
 const AXIS: f32 = 52.0;
+mod history;
+
+/// The sample rate belongs to the run settings, not the saved measurement.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(in crate::workbench::diagnostics) struct Bin {
+    index: usize,
+    len: usize,
+}
+
+impl Bin {
+    pub(in crate::workbench::diagnostics) fn valid(self, run: &crate::receiver::Run) -> bool {
+        self.index < self.len
+            && run.epochs.iter().any(|epoch| {
+                epoch
+                    .spectrum_dbfs
+                    .as_ref()
+                    .is_some_and(|bins| bins.len() == self.len && bins[self.index].is_finite())
+            })
+    }
+}
 
 #[derive(Default)]
-pub(super) struct Interaction {
+pub(in crate::workbench::diagnostics) struct Interaction {
+    history: history::Controls,
     x: Option<Span>,
-    markers: [Option<f64>; 2],
-    cursor: Option<f64>,
+    pub(in crate::workbench::diagnostics) markers: [Option<Bin>; 2],
+    pub(in crate::workbench::diagnostics) cursor: Option<Bin>,
     tool: Tool,
     hover: Hover,
 }
 
 impl Interaction {
-    fn place(&mut self, frequency: f64) {
+    pub(in crate::workbench::diagnostics) fn rewind(&mut self, cursor: usize) {
+        self.history.rewind(cursor)
+    }
+    fn place(&mut self, bin: Bin) {
         match self.tool {
             Tool::A | Tool::B => {
-                self.markers[usize::from(self.tool == Tool::B)] = Some(frequency);
+                self.markers[usize::from(self.tool == Tool::B)] = Some(bin);
                 self.tool = Tool::Seek;
             }
-            _ => self.cursor = Some(frequency),
+            _ => self.cursor = Some(bin),
         }
     }
 }
@@ -84,10 +108,22 @@ impl Data {
             .unwrap_or(self.full)
     }
 
-    fn index(&self, frequency: f64) -> Option<usize> {
-        self.frequencies
-            .binary_search_by(|bin| bin.total_cmp(&frequency))
-            .ok()
+    fn bin(&self, index: usize) -> Bin {
+        Bin {
+            index,
+            len: self.bins.len(),
+        }
+    }
+
+    fn index(&self, bin: Bin) -> Option<usize> {
+        // Across different FFT sizes only an exact frequency match is meaningful.
+        let len = self.bins.len();
+        let offset = (bin.index as i128 - (bin.len / 2) as i128) * len as i128;
+        if bin.len == 0 || offset % bin.len as i128 != 0 {
+            return None;
+        }
+        let index = (len / 2) as i128 + offset / bin.len as i128;
+        (0..len as i128).contains(&index).then_some(index as usize)
     }
 
     fn at_point(&self, x: Span, point: f32, width: f32) -> Option<usize> {
@@ -139,8 +175,7 @@ fn measurement_text(text: &str) -> String {
 }
 
 fn indices(data: &Data, view: &Interaction) -> [Option<usize>; 2] {
-    view.markers
-        .map(|frequency| frequency.and_then(|f| data.index(f)))
+    view.markers.map(|bin| bin.and_then(|b| data.index(b)))
 }
 
 pub(super) fn rows(state: &State) -> Vec<(String, String)> {
@@ -181,18 +216,24 @@ pub(in crate::workbench::diagnostics) fn view(
     compact: bool,
 ) -> Option<El> {
     state.display_run()?;
-    let data = Rc::new(Data::at(state).unwrap_or_else(|| {
+    let view = &state.diagnostics.charts.spectrum;
+    let history = view.history.get(state);
+    let mut frame = Data::at(state).unwrap_or_else(|| {
         Data::new(
-            Vec::new(),
+            vec![f32::NAN; 256],
             state.shown_settings().sample_rate_hz.max(1) as f64,
         )
-    }));
-    let view = &state.diagnostics.charts.spectrum;
+    });
+    let peak = view.history.peak && frame.bins.len() == 256;
+    if peak {
+        history.extend_scale(&mut frame)
+    }
+    let data = Rc::new(frame);
     let x = data.span(view);
     let height = if compact { 152.0 } else { 180.0 };
     let width = view.hover.size.get()[0];
     let markers = indices(&data, view);
-    let selected = view.cursor.and_then(|frequency| data.index(frequency));
+    let selected = view.cursor.and_then(|bin| data.index(bin));
     let disabled = !data.bins.iter().any(|v| v.is_finite());
     update_hover(&data, x, view);
 
@@ -209,6 +250,8 @@ pub(in crate::workbench::diagnostics) fn view(
                 let x = data.span(view);
                 let anchor = view
                     .cursor
+                    .and_then(|bin| data.index(bin))
+                    .map(|i| data.frequencies[i])
                     .filter(|&f| x.contains(f))
                     .map_or(0.5, |f| x.fraction(f));
                 view.x = factor.and_then(|scale| data.zoom(x, anchor, scale));
@@ -267,25 +310,33 @@ pub(in crate::workbench::diagnostics) fn view(
     let paint_data = Rc::clone(&data);
     let layout_data = Rc::clone(&data);
     let side = state.side;
-    let mut plot = canvas_with(move |size, _| draw(&paint_data, x, size, t, selected, markers))
-        .key(state.control_key("spectrum"))
-        .h(height)
-        .min_w(0.0)
-        .grow(1.0)
-        .w_full()
-        .clip_soft(0.0)
-        .on_layout_tx(move |state: &mut State, [_, _, width, height], tx| {
-            let pane = state.analysis(side);
-            let view = &pane.diagnostics.charts.spectrum;
-            let changed = view.hover.size.get()[0] != width;
-            view.hover.size.set([width, height]);
-            update_hover(&layout_data, x, view);
-            if changed {
-                tx.instant();
-            } else {
-                tx.live_only();
-            }
-        });
+    let overlay = peak.then(|| history.clone());
+    let mut plot = canvas_with(move |size, _| {
+        let shape = draw(&paint_data, x, size, t, selected, markers);
+        if let Some(h) = &overlay {
+            h.overlay(shape, &paint_data, x, size, t)
+        } else {
+            shape
+        }
+    })
+    .key(state.control_key("spectrum"))
+    .h(height)
+    .min_w(0.0)
+    .grow(1.0)
+    .w_full()
+    .clip_soft(0.0)
+    .on_layout_tx(move |state: &mut State, [_, _, width, height], tx| {
+        let pane = state.analysis(side);
+        let view = &pane.diagnostics.charts.spectrum;
+        let changed = view.hover.size.get()[0] != width;
+        view.hover.size.set([width, height]);
+        update_hover(&layout_data, x, view);
+        if changed {
+            tx.instant();
+        } else {
+            tx.live_only();
+        }
+    });
     if disabled {
         plot = plot.child(
             label("No FFT available at this epoch", BODY, t.muted)
@@ -384,7 +435,8 @@ pub(in crate::workbench::diagnostics) fn view(
                             )),
                     ),
             )
-            .child(measurements),
+            .child(measurements)
+            .child(history::view(state, t, history, x, &data)),
     )
 }
 
@@ -412,8 +464,8 @@ fn update_hover(data: &Data, x: Span, view: &Interaction) {
         )
     } else {
         view.cursor
-            .filter(|&frequency| x.contains(frequency))
-            .and_then(|f| data.index(f))
+            .and_then(|bin| data.index(bin))
+            .filter(|&i| x.contains(data.frequencies[i]))
     };
     let Some(index) = index else {
         hover.opacity.set(0.0);
@@ -448,9 +500,9 @@ fn bind(
         .focus_ring(1.0, 0.0, t.cyan)
         .label(i18n::tr("Spectrum"))
         .description(if language == Language::Chinese {
-            "滚轮缩放频率 · 方向键选择频点 · Enter 放置 A/B"
+            "滚轮缩放频率 · 方向键选择频点 · Enter 放置 A/B · W 瀑布图 · P 峰值保持 · R 重置峰值"
         } else {
-            "Wheel to zoom frequency · Arrow keys select bins · Enter places A/B"
+            "Wheel to zoom frequency · Arrow keys select bins · Enter places A/B · W waterfall · P peak hold · R restart hold"
         })
         .on_pointer_move_local(move |state: &mut State, p, tx| {
             let pane = state.analysis(side);
@@ -511,12 +563,16 @@ fn bind(
                 return;
             }
             if let Some(index) = seek.at_point(x, drag.x, drag.w) {
-                view.place(seek.frequencies[index]);
+                view.place(seek.bin(index));
                 tx.instant();
             }
         })
         .on_key(move |state: &mut State, event, tx| {
-            let view = &mut state.diagnostics.charts.spectrum;
+            let cursor=state.cursor();
+            let view = &mut state.pane_diagnostics_mut(side).charts.spectrum;
+            if let Key::Text(text)=&event.key && !event.mods.cmd && !event.mods.ctrl && !event.mods.alt && !tx.key_repeat() && view.history.shortcut(text,cursor){
+                state.paper.close();tx.instant();return true;
+            }
             let window = time_window(&data.frequencies, x, |&f| f);
             if event.key == Key::Escape && view.tool != Tool::Seek {
                 view.tool = Tool::Seek;
@@ -551,9 +607,9 @@ fn bind(
             };
             view.hover.clear();
             if event.key == Key::Enter {
-                view.place(data.frequencies[index]);
+                view.place(data.bin(index));
             } else {
-                view.cursor = Some(data.frequencies[index]);
+                view.cursor = Some(data.bin(index));
             }
             update_hover(&data, x, view);
             tx.instant();

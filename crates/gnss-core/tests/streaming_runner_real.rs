@@ -10,11 +10,24 @@ use gnss_core::receiver::{
     StreamingPvtEvent, StreamingPvtRunner,
 };
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::PathBuf;
 use std::time::Instant;
 
 const DATA_FILE: &str =
     "../../data/2013_04_04_GNSS_SIGNAL_at_CTTC_SPAIN/2013_04_04_GNSS_SIGNAL_at_CTTC_SPAIN.dat";
+
+fn cttc_path() -> PathBuf {
+    if let Some(path) = std::env::var_os("GNSSCOPE_CTTC_IQ") {
+        let path = PathBuf::from(path);
+        assert!(
+            path.is_file(),
+            "missing requested CTTC IQ: {}",
+            path.display()
+        );
+        return path;
+    }
+    DATA_FILE.into()
+}
 
 fn mean_and_population_sigma(values: &[f64]) -> (f64, f64) {
     let mean = values.iter().sum::<f64>() / values.len() as f64;
@@ -36,7 +49,7 @@ fn moving_average(values: &[f64], depth: usize) -> Vec<f64> {
 
 #[test]
 fn test_streaming_runner_real_data_smoke() {
-    let data_path = Path::new(DATA_FILE);
+    let data_path = cttc_path();
     if !data_path.exists() {
         eprintln!("SKIP: real data not present");
         return;
@@ -49,7 +62,7 @@ fn test_streaming_runner_real_data_smoke() {
     let parallel_tracking = std::env::var("GNSSCOPE_PARALLEL_TRACKING")
         .ok()
         .is_none_or(|value| value != "0");
-    let mut config = StreamingPvtConfig::cttc_spain_real_data(DATA_FILE);
+    let mut config = StreamingPvtConfig::cttc_spain_real_data(&data_path);
     config.rinex_nav = gnss_core::nav::RinexNavConfig {
         auto_discover_colocated: true,
         ..Default::default()
@@ -212,14 +225,11 @@ fn test_streaming_runner_real_data_smoke() {
 #[test]
 #[ignore = "runs the complete 100 second CTTC capture twice; use a release build"]
 fn test_streaming_runner_complete_real_pvt_stream_matches_serial_and_parallel() {
-    let data_path = Path::new(DATA_FILE);
-    if !data_path.exists() {
-        eprintln!("SKIP: real data not present");
-        return;
-    }
+    let data_path = cttc_path();
+    assert!(data_path.is_file(), "SKIP: missing CTTC IQ {data_path:?}");
 
     let run = |parallel: bool| {
-        let mut config = StreamingPvtConfig::cttc_spain_real_data(DATA_FILE);
+        let mut config = StreamingPvtConfig::cttc_spain_real_data(&data_path);
         config.rinex_nav = gnss_core::nav::RinexNavConfig {
             auto_discover_colocated: true,
             ..Default::default()
@@ -230,6 +240,9 @@ fn test_streaming_runner_complete_real_pvt_stream_matches_serial_and_parallel() 
         config.channel_admission.min_cn0_db_hz = 0.0;
         config.channel_admission.min_pll_lock_metric = 0.0;
         let mut runner = StreamingPvtRunner::new(config);
+        if parallel {
+            runner.enable_timing();
+        }
         let mut outputs = Vec::<PvtEpochOutput>::new();
         let summary = runner
             .stream_iq_file_until_ms(100_000, |step| {
@@ -239,6 +252,13 @@ fn test_streaming_runner_complete_real_pvt_stream_matches_serial_and_parallel() 
                 }));
             })
             .expect("stream complete CTTC IQ");
+        assert_eq!(summary.samples_read, 400_000_000);
+        if parallel {
+            let timing = runner.timing().unwrap();
+            assert!(timing.first_fix.is_some());
+            assert!(!timing.correlator_workers.is_zero());
+            assert!(!timing.nav_workers.is_zero());
+        }
         (outputs, summary.event_counts)
     };
 
@@ -252,13 +272,13 @@ fn test_streaming_runner_complete_real_pvt_stream_matches_serial_and_parallel() 
 
 #[test]
 fn test_streaming_runner_real_data_reacquires_forced_lost_channel() {
-    let data_path = Path::new(DATA_FILE);
+    let data_path = cttc_path();
     if !data_path.exists() {
         eprintln!("SKIP: real data not present");
         return;
     }
 
-    let mut config = StreamingPvtConfig::cttc_spain_real_data(DATA_FILE);
+    let mut config = StreamingPvtConfig::cttc_spain_real_data(&data_path);
     config.acquisition.reacq_interval_ms = 1;
     config.bit_sync_start_ms = 0;
     config.channel_admission.probation_good_epochs = 1;
@@ -336,13 +356,10 @@ fn test_streaming_runner_real_data_reacquires_forced_lost_channel() {
 #[test]
 #[ignore = "requires 31 seconds of real CTTC IQ; run in release mode"]
 fn test_streaming_runner_real_data_resumes_pvt_after_multi_channel_reacquisition() {
-    let data_path = Path::new(DATA_FILE);
-    if !data_path.exists() {
-        eprintln!("SKIP: real data not present");
-        return;
-    }
+    let data_path = cttc_path();
+    assert!(data_path.is_file(), "SKIP: missing CTTC IQ {data_path:?}");
 
-    let mut config = StreamingPvtConfig::cttc_spain_real_data(DATA_FILE);
+    let mut config = StreamingPvtConfig::cttc_spain_real_data(&data_path);
     config.rinex_nav = gnss_core::nav::RinexNavConfig {
         auto_discover_colocated: true,
         ..Default::default()

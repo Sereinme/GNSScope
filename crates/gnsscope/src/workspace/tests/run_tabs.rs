@@ -1,0 +1,257 @@
+use super::*;
+
+fn library() -> (Archive, [i64; 3]) {
+    let db = Archive::at(archive::test_directory("run-tabs").join("runs.sqlite3")).unwrap();
+    let ids = std::array::from_fn(|_| record(&db));
+    (db, ids)
+}
+
+fn ids(s: &State) -> Vec<i64> {
+    s.run_tab_ids().collect()
+}
+
+#[test]
+fn three_tabs_restore_in_order_with_independent_panes_events_and_transport() {
+    let (db, [a, b, c]) = library();
+    let mut s = restart(&db);
+    assert_eq!(ids(&s), [c]);
+    s.select(54);
+    s.open_single_tracking(31);
+    s.open_other(Page::Position, Some(16), false, None);
+    s.diagnostics.set_tracking_metric(1);
+    s.pane_diagnostics_mut(Side::Left).set_tracking_metric(2);
+    s.transport.level = 4;
+    s.transport.metric = actions::Metric::Cn0;
+    s.transport.anchor = Some(3100);
+    s.transport.events.kind = Some("LOSS".into());
+    s.transport.events.satellite = actions::EventSatellite::Prn(16);
+    s.transport.events.raw = true;
+    s.set_event_log(true);
+    let expected = s.capture_session(c);
+    assert_ne!(expected.measurement.right, Some(expected.measurement.left));
+    s.test_open_replay(a);
+    assert_eq!(s.page, Page::Overview);
+    assert!(!s.split() && !s.transport.event_log && !s.transport.events.raw);
+    assert_eq!(s.capture_session(a).measurement, Measurement::default());
+    s.open_single_tracking(16);
+    s.select(19);
+    let other = s.capture_session(a);
+    s.test_open_replay(b);
+    s.choose_page(Page::Acquisition);
+    s.select(66);
+    s.test_open_replay(c);
+    assert_eq!(s.capture_session(c), expected);
+    assert_eq!(s.transport.events.kind.as_deref(), Some("LOSS"));
+    assert_eq!(
+        s.transport.events.satellite,
+        actions::EventSatellite::Prn(16)
+    );
+    assert!(s.transport.events.raw);
+    s.test_open_replay(a);
+    s.open_replay(a);
+    assert_eq!(s.capture_session(a), other);
+    assert_eq!(ids(&s), [c, a, b]);
+    s.finish_session();
+    let mut restored = restart(&db);
+    assert_eq!(ids(&restored), [c, a, b]);
+    assert_eq!(restored.completed_run_id(), Some(a));
+    assert_eq!(restored.capture_session(a), other);
+    restored.test_open_replay(c);
+    assert_eq!(restored.capture_session(c), expected);
+    assert!(restored.transport.events.raw && !restored.transport.playing);
+    restored.test_open_replay(b);
+    assert_eq!((restored.page, restored.cursor()), (Page::Acquisition, 66));
+    assert!(!restored.can_navigate(false));
+}
+
+#[test]
+fn closing_tabs_chooses_right_then_left_and_remembers_an_empty_strip() {
+    let (db, [a, b, c]) = library();
+    let mut s = restart(&db);
+    s.test_open_replay(a);
+    s.test_open_replay(b);
+    s.test_open_replay(a);
+    s.close_run_tab(a);
+    assert_eq!(ids(&s), [c, b]);
+    assert_eq!(s.loading_replay(), Some(b));
+    s.finish_session();
+    let mut s = restart(&db);
+    assert_eq!(s.completed_run_id(), Some(b));
+    s.close_run_tab(b);
+    assert_eq!(s.loading_replay(), Some(c));
+    s.finish_session();
+    let mut s = restart(&db);
+    assert_eq!(s.completed_run_id(), Some(c));
+    s.close_run_tab(c);
+    assert!(s.display_run().is_none());
+    assert!(ids(&s).is_empty());
+    s.finish_session();
+    let mut s = restart(&db);
+    assert!(ids(&s).is_empty() && s.preview);
+    assert_eq!(db.records().unwrap().len(), 3);
+    s.test_open_replay(a);
+    assert_eq!(ids(&s), [a]);
+}
+
+#[test]
+fn pending_switch_can_be_cancelled_or_closed_and_draft_keeps_tabs_without_persistence() {
+    let (db, [a, b, c]) = library();
+    db.remember("interface", r#"{"restore_run":false}"#)
+        .unwrap();
+    let mut s = restart(&db);
+    assert!(s.preview && ids(&s).is_empty());
+    s.test_open_replay(a);
+    s.select(23);
+    s.test_open_replay(b);
+    s.select(33);
+    s.open_replay(a);
+    s.open_replay(b);
+    assert_eq!(s.loading_replay(), None);
+    s.open_replay(a);
+    s.close_run_tab(a);
+    assert_eq!(s.loading_replay(), None);
+    assert_eq!(s.completed_run_id(), Some(b));
+    assert_eq!(ids(&s), [b]);
+    s.open_replay(c);
+    s.open_draft();
+    assert!(matches!(s.selection, Selection::Draft));
+    assert_eq!(ids(&s), [b]);
+    s.test_open_replay(b);
+    assert_eq!(s.cursor(), 33);
+    s.finish_session();
+    assert!(db.preference(PREFERENCE).unwrap().is_none());
+}
+
+#[test]
+fn legacy_session_and_partial_tab_damage_keep_only_matching_views() {
+    let path = archive::test_directory("damaged-tabs").join("runs.sqlite3");
+    let db = Archive::at(path.clone()).unwrap();
+    let [a, b, c]: [i64; 3] = std::array::from_fn(|_| record(&db));
+    let mut s = restart(&db);
+    s.select(73);
+    let legacy = s.capture_session(c);
+    db.remember(PREFERENCE, &serde_json::to_string(&legacy).unwrap())
+        .unwrap();
+    let mut s = restart(&db);
+    assert_eq!(s.cursor(), 73);
+    s.test_open_replay(a);
+    s.select(11);
+    s.test_open_replay(b);
+    s.select(22);
+    s.test_open_replay(a);
+    s.finish_session();
+    let mut json: serde_json::Value =
+        serde_json::from_str(&db.preference(PREFERENCE).unwrap().unwrap()).unwrap();
+    let tabs = json["tabs"].as_array_mut().unwrap();
+    tabs.push(tabs[0].clone());
+    let mut missing = tabs[0].clone();
+    missing["run_id"] = 88.into();
+    tabs.push(missing);
+    tabs.push(serde_json::Value::Null);
+    db.remember(PREFERENCE, &json.to_string()).unwrap();
+    let connection = rusqlite::Connection::open(path).unwrap();
+    connection
+        .execute("UPDATE analysis_runs SET snapshot='{' WHERE id=?1", [a])
+        .unwrap();
+    let s = restart(&db);
+    assert_eq!(ids(&s), [c, b]);
+    assert_eq!(s.completed_run_id(), Some(b));
+    assert_eq!(s.cursor(), 22);
+}
+
+#[test]
+fn completed_latest_reuses_its_tab_after_queue_and_direct_sidebar_selection() {
+    let (db, [a, _, c]) = library();
+    let mut s = State {
+        archive: Some(db.clone()),
+        records: db.records().unwrap(),
+        selection: Selection::Latest,
+        latest_record: Some(c),
+        source: Some(Source::Demo),
+        active_settings: demo::settings(),
+        run: Some(demo::run()),
+        status: crate::Status::Complete,
+        ..Default::default()
+    };
+    s.open_single_tracking(31);
+    s.select(39);
+    s.transport.level = 3;
+    s.save_workspace();
+    let latest = s.capture_session(c);
+    s.queue.push_back((Source::Demo, demo::settings()));
+    s.open_queue(0);
+    s.remove_queued(0);
+    assert_eq!(s.capture_session(c), latest);
+    s.test_open_replay(a);
+    s.select(75);
+    s.cancel_replay();
+    s.reset_cursor();
+    s.selection = Selection::Latest;
+    assert!(s.resume_latest_tab());
+    assert!(!s.resume_latest_tab());
+    assert_eq!(s.capture_session(c), latest);
+    s.save_workspace();
+    assert_eq!(ids(&s), [c, a]);
+    s.test_open_replay(a);
+    assert_eq!(s.cursor(), 75);
+}
+
+#[test]
+fn overflow_controls_switch_to_a_cached_run_without_reordering() {
+    let (db, [a, b, c]) = library();
+    let d = record(&db);
+    let mut s = restart(&db);
+    for id in [a, b, c] {
+        s.test_open_replay(id);
+    }
+    s.ui.language = preferences::Language::Chinese;
+    s.source = Some(Source::Demo);
+    s.active_settings = demo::settings();
+    s.run = Some(demo::run());
+    s.latest_record = Some(d);
+    s.status = crate::Status::Complete;
+    let mut rt = runtime_state((540., 520.), s);
+    assert_eq!(
+        find(&rt, None, "run-tabs-next").label.as_deref(),
+        Some("下一个运行标签")
+    );
+    tap(&mut rt, "run-tabs-next");
+    assert_eq!(ids(&rt.state), [d, a, b, c]);
+    assert_eq!(rt.state.completed_run_id(), Some(d));
+    assert!(rt.state.loading_replay().is_none());
+    assert!(rt.state.history().unwrap().data.is_none());
+    find(&rt, None, &format!("run-tab-active-{d}"));
+    assert_eq!(rt.state.cursor_ms(), 4000);
+}
+
+#[test]
+fn compact_run_tabs_keep_focus_navigation_separate_from_replay() {
+    let (db, [a, b, c]) = library();
+    let mut s = restart(&db);
+    s.test_open_replay(a);
+    s.test_open_replay(b);
+    s.select(27);
+    let mut rt = runtime_state((540., 520.), s);
+    find(&rt, None, "analysis-views");
+    find(&rt, None, "run-tabs");
+    for id in [c, a, b] {
+        for key in [format!("run-tab-{id}"), format!("run-tab-close-{id}")] {
+            let element = find(&rt, None, &key);
+            assert!(element.focusable && element.visible[2] > 0.);
+        }
+    }
+    rt.update(|_, tx| tx.focus(format!("run-tab-{c}"), true));
+    frame(&mut rt);
+    send(&mut rt, Key::Right);
+    let key = format!("run-tab-{a}");
+    assert_eq!(rt.presented_focus_key(), Some(key.as_str()));
+    assert_eq!(rt.state.cursor(), 27);
+    send(&mut rt, Key::Text(" ".into()));
+    assert_eq!(rt.state.loading_replay(), Some(a));
+    assert!(!rt.state.transport.playing);
+    tap(&mut rt, &format!("run-tab-{b}"));
+    assert_eq!(rt.state.loading_replay(), None);
+    tap(&mut rt, &format!("run-tab-close-{a}"));
+    assert_eq!(ids(&rt.state), [c, b]);
+    assert_eq!(rt.state.cursor(), 27);
+}

@@ -2,14 +2,19 @@
 
 mod actions;
 mod archive;
+mod cm;
 mod config;
 mod demo;
 mod i18n;
 mod jobs;
+mod l2c;
 mod layout;
 mod loss;
 mod preferences;
+mod presentation;
+mod projects;
 mod receiver;
+mod replay;
 mod research;
 mod telemetry;
 mod typography;
@@ -82,8 +87,18 @@ enum Selection {
 
 struct Replay {
     entry: Record,
+    // A complete replay can read the immutable latest run until the next launch
+    // transfers ownership here. Summary-only entries never have signal data.
     data: Option<Run>,
     cursor: usize,
+}
+
+impl Replay {
+    fn uses_latest(&self, latest: Option<i64>) -> bool {
+        self.data.is_none()
+            && self.entry.outcome == Outcome::Complete
+            && latest == Some(self.entry.id)
+    }
 }
 
 struct State {
@@ -97,6 +112,7 @@ struct State {
     active_settings: Settings,
     cancellation: Option<Arc<AtomicBool>>,
     processed: usize,
+    cm_progress: Option<(u64, gnss_core::l2cm::State)>,
     run: Option<Run>,
     selected: usize,
     focus_prn: Option<u8>,
@@ -135,8 +151,13 @@ struct State {
     personal_layout: Option<layout::SidebarLayout>,
     drawn_sidebar_widths: [Option<f32>; 2],
     selection: Selection,
+    replays: replay::Loader,
     archive: Option<Archive>,
     records: Vec<Record>,
+    projects: projects::Projects,
+    experiments: workbench::comparison::experiments::Experiments,
+    paper: workbench::paper::Panel,
+    experiments_open: bool,
     archive_error: Option<String>,
     archive_query: TextEdit,
     archive_filter: Option<Outcome>,
@@ -144,6 +165,42 @@ struct State {
 }
 
 const ARCHIVE_PAGE_SIZE: usize = 10;
+
+struct DesktopTimer(Option<Instant>);
+
+impl DesktopTimer {
+    fn start() -> Self {
+        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let enabled = ENABLED.get_or_init(|| {
+            std::env::var_os("GNSSCOPE_DESKTOP_TIMING").is_some_and(|value| value == "1")
+        });
+        Self(enabled.then(Instant::now))
+    }
+
+    fn finish(self, stage: &'static str, id: i64, result: &'static str) {
+        Self::log(self.elapsed(), stage, id, result);
+    }
+
+    fn elapsed(self) -> Option<std::time::Duration> {
+        self.0.map(|start| start.elapsed())
+    }
+
+    fn log(
+        elapsed: Option<std::time::Duration>,
+        stage: &'static str,
+        id: i64,
+        result: &'static str,
+    ) {
+        if let Some(elapsed) = elapsed {
+            use std::io::Write;
+            let us = elapsed.as_micros();
+            let _ = writeln!(
+                std::io::stderr(),
+                "desktop_timing stage={stage} record={id} result={result} elapsed_us={us}"
+            );
+        }
+    }
+}
 
 impl Default for State {
     fn default() -> Self {
@@ -159,6 +216,7 @@ impl Default for State {
             active_settings: Settings::default(),
             cancellation: None,
             processed: 0,
+            cm_progress: None,
             run: None,
             selected: 0,
             focus_prn: None,
@@ -197,8 +255,13 @@ impl Default for State {
             personal_layout: None,
             drawn_sidebar_widths: [None; 2],
             selection: Selection::Draft,
+            replays: Default::default(),
             archive: None,
             records: Vec::new(),
+            projects: projects::Projects::default(),
+            experiments: Default::default(),
+            paper: Default::default(),
+            experiments_open: false,
             archive_error: None,
             archive_query: TextEdit::default(),
             archive_filter: None,
@@ -250,10 +313,11 @@ impl State {
         match result {
             Ok(archive) => {
                 self.archive = Some(archive.clone());
-                match archive.records() {
-                    Ok(records) => {
+                match archive.list_records() {
+                    Ok((records, damaged)) => {
                         self.records = records;
-                        self.archive_error = None;
+                        self.archive_error = (damaged != 0)
+                            .then(|| format!("Could not read archive: {damaged} invalid records"));
                     }
                     Err(error) => {
                         self.archive_error = Some(format!("Could not read archive: {error}"))
@@ -271,49 +335,6 @@ impl State {
         }
     }
 
-    fn open_replay(&mut self, id: i64) {
-        if self.history().is_some_and(|replay| replay.entry.id == id) {
-            self.dock = Dock::Analysis;
-            return;
-        }
-        let Some(entry) = self.records.iter().find(|entry| entry.id == id).cloned() else {
-            return;
-        };
-        let data = if entry.outcome == Outcome::Complete {
-            let Some(archive) = &self.archive else {
-                return;
-            };
-            match archive.load(id) {
-                Ok(Some(data)) => Some(data),
-                Ok(None) => {
-                    self.archive_error = Some("Saved signal data is unavailable".into());
-                    return;
-                }
-                Err(error) => {
-                    self.archive_error = Some(format!("Could not replay run: {error}"));
-                    return;
-                }
-            }
-        } else {
-            None
-        };
-        let cursor = data.as_ref().map_or(0, |run| {
-            if matches!(entry.source, Source::Demo) {
-                run.index_at_ms(4_000, entry.settings)
-            } else {
-                run.detection.map_or(0, |hit| hit.epoch)
-            }
-        });
-        self.reset_cursor();
-        self.selection = Selection::History(Box::new(Replay {
-            entry,
-            data,
-            cursor,
-        }));
-        self.refresh_annotations();
-        self.dock = Dock::Analysis;
-    }
-
     fn displayed_source(&self) -> Option<&Source> {
         match &self.selection {
             Selection::Draft => None,
@@ -327,7 +348,15 @@ impl State {
         match &self.selection {
             Selection::Draft | Selection::Queued(_) => None,
             Selection::Latest => self.run.as_ref(),
-            Selection::History(replay) => replay.data.as_ref(),
+            Selection::History(replay) => self.replay_run(replay),
+        }
+    }
+
+    fn replay_run<'a>(&'a self, replay: &'a Replay) -> Option<&'a Run> {
+        if replay.uses_latest(self.latest_record) {
+            self.run.as_ref()
+        } else {
+            replay.data.as_ref()
         }
     }
 
@@ -337,7 +366,7 @@ impl State {
 
     fn shown_settings(&self) -> Settings {
         match &self.selection {
-            Selection::Draft => self.draft.settings().unwrap_or_default(),
+            Selection::Draft => self.draft.settings().unwrap_or(self.draft.options),
             Selection::Latest => self.active_settings,
             Selection::Queued(i) => self.queue.get(*i).map(|item| item.1).unwrap_or_default(),
             Selection::History(replay) => replay.entry.settings,
@@ -345,6 +374,7 @@ impl State {
     }
 
     fn open_draft(&mut self) {
+        self.cancel_replay();
         self.reset_cursor();
         self.selection = Selection::Draft;
         self.show_configuration();
@@ -359,6 +389,9 @@ impl State {
             _ => None,
         };
         self.draft = Draft::new(self.shown_settings(), format);
+        if let Some(path) = &self.draft_path {
+            self.draft.bind_recording(path);
+        }
         self.open_draft();
     }
 
@@ -382,7 +415,15 @@ impl State {
             return;
         }
         match self.draft.settings() {
-            Ok(settings) => self.start(source, settings),
+            Ok(settings) => {
+                if let Source::File { path, format } = &source
+                    && let Err(error) = Draft::validate_file(path, settings, *format)
+                {
+                    self.draft_error = Some(error);
+                    return;
+                }
+                self.start(source, settings);
+            }
             Err(error) => self.draft_error = Some(error),
         }
     }
@@ -401,6 +442,7 @@ impl State {
         if !matches!(self.selection, Selection::Draft) {
             return;
         }
+        self.cancel_replay();
         let options = FileDialogOptions {
             title: i18n::translated(self.ui.language, "Choose interleaved IQ recording"),
             ..Default::default()
@@ -411,6 +453,7 @@ impl State {
             }
             match result {
                 Ok(Some(path)) => {
+                    state.cancel_replay();
                     state.draft.select_file(&path);
                     state.draft_path = Some(path);
                     state.draft_error = None;
@@ -443,7 +486,14 @@ impl State {
 
     fn set_index(&mut self, requested: usize) {
         if let Some(run) = self.display_run() {
-            let cursor = requested.min(run.epochs.len().saturating_sub(1));
+            let cursor = requested.min(run.len().saturating_sub(1));
+            if cursor < self.cursor() {
+                self.diagnostics.rewind_spectrum(cursor);
+                if self.split() {
+                    self.pane_diagnostics_mut(self.active_side().other())
+                        .rewind_spectrum(cursor)
+                }
+            }
             match &mut self.selection {
                 Selection::History(replay) => replay.cursor = cursor,
                 Selection::Latest => self.selected = cursor,
@@ -479,7 +529,7 @@ fn workbench_app(archive: Option<Archive>) -> App<State> {
     let app = app
         .titlebar(rune::Titlebar::new(workbench::TITLEBAR_HEIGHT))
         .menu_item(preferences::menu_item(ui.language));
-    let mut app = app;
+    let mut app = presentation::observe(app);
     let settings = preferences::attach(&mut app, ui, archive.clone());
     let handle = app.handle();
     app.init(move || {
@@ -491,6 +541,8 @@ fn workbench_app(archive: Option<Archive>) -> App<State> {
             ..Default::default()
         };
         state.refresh_archive();
+        state.load_projects();
+        state.restore_experiments();
         state.restore_session();
         state.load_personal_layout();
         state.launch = workbench::Launch::start(ui.startup_animation);

@@ -15,7 +15,12 @@ fn sample_count(source: &Source, settings: Settings) -> usize {
         } else {
             4
         };
-        requested.min((meta.len() / bytes) as usize)
+        let available = (meta.len() / bytes) as usize;
+        if settings.l2() {
+            available
+        } else {
+            requested.min(available)
+        }
     } else {
         requested
     }
@@ -43,15 +48,19 @@ impl State {
             }
         }
         self.restore_workspace();
-        if self.display_run().is_none() {
+        if self.display_run().is_none()
+            && self.loading_replay().is_none()
+            && self.failed_replay().is_none()
+        {
             self.show_example();
         }
     }
 
     pub(super) fn show_example(&mut self) {
-        if self.busy() {
+        if self.busy() || self.replays.closed {
             return;
         }
+        self.cancel_replay();
         let settings = demo::settings();
         let run = demo::run();
         self.reset_cursor();
@@ -92,8 +101,11 @@ impl State {
     }
     pub(super) fn reset_cursor(&mut self) {
         self.reset_workspace();
+        self.retire_replay();
         self.reset_research();
         self.shortcuts = false;
+        self.experiments_open = false;
+        self.paper.close();
         self.focus_prn = None;
         self.transport = Default::default();
         self.diagnostics = Default::default();
@@ -104,6 +116,7 @@ impl State {
         if index >= self.queue.len() {
             return;
         }
+        self.cancel_replay();
         self.reset_cursor();
         self.selection = Selection::Queued(index);
         self.show_configuration();
@@ -133,12 +146,16 @@ impl State {
         }
         if let Selection::Queued(i) = &mut self.selection {
             if *i == index {
+                self.cancel_replay();
                 self.selection = if self.source.is_some() {
                     Selection::Latest
                 } else {
                     Selection::Draft
                 };
-                self.refresh_annotations();
+                if !self.resume_latest_tab() {
+                    self.refresh_annotations();
+                }
+                self.save_workspace();
             } else if *i > index {
                 *i -= 1;
             }
@@ -153,6 +170,10 @@ impl State {
         self.pause_flag.store(self.paused, Ordering::Release);
     }
     pub(super) fn start(&mut self, source: Source, settings: Settings) {
+        if self.replays.closed {
+            return;
+        }
+        self.cancel_replay();
         if self.busy() || !self.queue.is_empty() {
             self.queue.push_back((source, settings));
             self.persist_queue();
@@ -168,7 +189,16 @@ impl State {
         }
     }
     pub(super) fn next_job(&mut self) {
-        if self.busy() {
+        if !self.busy() && !self.queue.is_empty() {
+            self.cancel_replay();
+        }
+        self.advance_queue();
+    }
+
+    // An automatic handoff is not a selection intent. A concurrent request
+    // to inspect history must survive the receiver finishing in the background.
+    fn advance_queue(&mut self) {
+        if self.replays.closed || self.busy() {
             return;
         }
         if let Some((source, settings)) = self.queue.pop_front() {
@@ -180,12 +210,24 @@ impl State {
             self.launch(source, settings, show);
         }
     }
+    fn release_latest(&mut self) {
+        // A queued job can start while the user stays in History. Move the
+        // entire saved run before the first progress update can replace it.
+        if let Selection::History(replay) = &mut self.selection
+            && replay.uses_latest(self.latest_record)
+        {
+            replay.data = self.run.take();
+        }
+        self.latest_record = None;
+        self.run = None;
+    }
+
     fn launch(&mut self, source: Source, settings: Settings, show: bool) {
         let Some(handle) = self.handle.clone() else {
             return;
         };
         self.save_workspace();
-        self.latest_record = None;
+        self.release_latest();
         let cancel = Arc::new(AtomicBool::new(false));
         let pause = Arc::new(AtomicBool::new(false));
         self.paused = false;
@@ -198,8 +240,8 @@ impl State {
         self.preview = false;
         self.follow = true;
         self.processed = 0;
+        self.cm_progress = None;
         self.started = Some(Instant::now());
-        self.run = None;
         self.selected = 0;
         if show {
             self.reset_cursor();
@@ -219,6 +261,8 @@ impl State {
                 let mut processed = 0;
                 let mut delivered = 0;
                 let mut report = Instant::now();
+                let pending = Arc::new(AtomicBool::new(false));
+                let processing = DesktopTimer::start();
                 let result =
                     receiver::process_live(source.clone(), settings, &cancel, |samples, run| {
                         processed = samples;
@@ -229,10 +273,52 @@ impl State {
                             return;
                         }
                         report = Instant::now();
+                        if let Some(data) = &run.l2c {
+                            if !pending.swap(true, Ordering::AcqRel) {
+                                let pending = pending.clone();
+                                let epochs = data.epochs[delivered..].to_vec();
+                                delivered = data.epochs.len();
+                                handle.update(move |s, _| {
+                                    if s.replays.closed {
+                                        return;
+                                    }
+                                    s.processed = samples;
+                                    let partial = s.run.get_or_insert_with(Run::default);
+                                    partial.samples = samples;
+                                    let data = partial.l2c.get_or_insert_with(Box::default);
+                                    data.epochs.extend(epochs);
+                                    if s.follow {
+                                        s.selected = data.epochs.len().saturating_sub(1);
+                                    }
+                                    pending.store(false, Ordering::Release);
+                                });
+                            }
+                            return;
+                        }
+                        if let Some(cm) = &run.cm {
+                            // Keep at most one progress notification in Rune's queue.
+                            // All events and epochs stay on the worker until completion.
+                            if !pending.swap(true, Ordering::AcqRel) {
+                                let pending = pending.clone();
+                                let current = (cm.epoch_count, cm.state);
+                                handle.update(move |s, _| {
+                                    if s.replays.closed {
+                                        return;
+                                    }
+                                    s.processed = samples;
+                                    s.cm_progress = Some(current);
+                                    pending.store(false, Ordering::Release);
+                                });
+                            }
+                            return;
+                        }
                         let epochs = run.epochs[delivered..].to_vec();
                         delivered = run.epochs.len();
                         let (detection, scans) = (run.detection, run.scans);
                         handle.update(move |s, _| {
+                            if s.replays.closed {
+                                return;
+                            }
                             s.processed = samples;
                             let partial = s.run.get_or_insert_with(Run::default);
                             partial.samples = samples;
@@ -257,7 +343,15 @@ impl State {
                     started_at,
                     samples: run.as_ref().map_or(processed, |r| r.samples),
                     scans: run.as_ref().map_or(0, |r| r.scans),
-                    detected: run.as_ref().is_some_and(|r| r.detection.is_some()),
+                    detected: run.as_ref().is_some_and(|r| {
+                        r.detection.is_some()
+                            || r.cm.as_ref().is_some_and(|cm| cm.candidates > 0)
+                            || r.l2c.as_ref().is_some_and(|d| {
+                                d.epochs
+                                    .iter()
+                                    .any(|e| e.channels.iter().any(|c| c.cm_locked))
+                            })
+                    }),
                     message,
                 };
                 let saved = archive
@@ -266,16 +360,28 @@ impl State {
                         db.save(&mut record, run.as_ref())
                             .map_err(|e| e.to_string())
                     });
+                let id = record.id;
+                let result = if saved.is_ok() {
+                    outcome.label()
+                } else {
+                    "save_error"
+                };
+                processing.finish("receiver_to_saved", id, result);
                 handle.update(move |s, _| {
+                    if s.replays.closed {
+                        return;
+                    }
+                    let callback = DesktopTimer::start();
                     s.cancellation = None;
                     s.paused = false;
                     s.started = None;
                     s.status = status;
                     s.processed = record.samples;
+                    s.cm_progress = None;
                     if s.follow {
                         s.selected = run.as_ref().map_or(0, |r| match record.source {
                             Source::Demo => r.index_at_ms(4000, settings),
-                            Source::File { .. } => r.epochs.len().saturating_sub(1),
+                            Source::File { .. } => r.len().saturating_sub(1),
                             _ => r.detection.map_or(0, |hit| hit.epoch),
                         });
                     }
@@ -292,7 +398,8 @@ impl State {
                             s.save_workspace();
                         }
                     }
-                    s.next_job();
+                    s.advance_queue();
+                    callback.finish("ui_final_callback", id, result);
                 });
             });
         if let Err(error) = result {
@@ -306,6 +413,129 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn saved_demo(run: Run) -> archive::Result<State> {
+        let db = Archive::at(archive::test_directory("desktop-replay").join("runs.sqlite3"))?;
+        let mut entry = Record {
+            id: 0,
+            source: Source::Demo,
+            settings: demo::settings(),
+            outcome: Outcome::Complete,
+            started_at: 10,
+            samples: run.samples,
+            scans: run.scans,
+            detected: run.detection.is_some(),
+            message: None,
+        };
+        db.save(&mut entry, Some(&run))?;
+        Ok(State {
+            archive: Some(db),
+            latest_record: Some(entry.id),
+            records: vec![entry],
+            run: Some(run),
+            status: Status::Complete,
+            source: Some(Source::Demo),
+            active_settings: demo::settings(),
+            selection: Selection::Latest,
+            selected: 1,
+            ..State::default()
+        })
+    }
+
+    #[test]
+    fn desktop_replay_reuses_epochs_and_survives_next_job() -> archive::Result<()> {
+        let mut s = saved_demo(demo::run())?;
+        let id = s.latest_record.unwrap();
+        let run = s.display_run().unwrap();
+        let epochs = run.epochs.as_ptr();
+        let initial = run.index_at_ms(4000, demo::settings());
+        s.archive.as_ref().unwrap().write_annotation(
+            id,
+            &research::Annotation {
+                id: 0,
+                epoch: 2,
+                sample: run.epochs[2].start_sample,
+                prn: None,
+                text: "saved note".into(),
+            },
+        )?;
+        s.open_replay(id);
+        assert_eq!(s.history().unwrap().entry.id, id);
+        assert_eq!(s.display_run().unwrap().epochs.as_ptr(), epochs);
+        assert_eq!(s.cursor(), initial);
+        assert_eq!(s.annotations()[0].text, "saved note");
+        s.seek(2);
+        assert_eq!(s.selected, 1);
+        assert!(s.follow);
+        s.open_replay(id);
+        assert_eq!(s.cursor(), 2);
+
+        s.release_latest();
+        s.status = Status::Running;
+        s.run = Some(Run::default());
+        assert_eq!(s.display_run().unwrap().epochs.as_ptr(), epochs);
+        s.run = None;
+        for status in [Status::Cancelled, Status::Error("failed".into())] {
+            s.status = status;
+            assert_eq!(s.completed_run_id(), Some(id));
+            assert_eq!(s.cursor(), 2);
+            assert_eq!(s.annotations()[0].text, "saved note");
+            assert_eq!(s.display_run().unwrap().epochs.as_ptr(), epochs);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn desktop_replay_falls_back_for_other_records_and_missing_run() -> archive::Result<()> {
+        let mut s = saved_demo(demo::run())?;
+        let id = s.latest_record.unwrap();
+        let db = s.archive.clone().unwrap();
+        let mut entry = s.records[0].clone();
+        entry.samples = 17;
+        let other = Run {
+            samples: 17,
+            ..Run::default()
+        };
+        db.save(&mut entry, Some(&other))?;
+        let other_id = entry.id;
+        for outcome in [Outcome::Cancelled, Outcome::Failed] {
+            entry.outcome = outcome;
+            db.save(&mut entry, None)?;
+            s.refresh_archive();
+            s.open_replay(entry.id);
+            assert_eq!(s.history().unwrap().entry.outcome, outcome);
+            assert!(s.display_run().is_none());
+            assert!(s.completed_run_id().is_none());
+        }
+        s.test_open_replay(other_id);
+        assert_eq!(s.display_run().unwrap().samples, 17);
+        let samples = s.run.take().unwrap().samples;
+        s.test_open_replay(id);
+        assert_eq!(s.display_run().unwrap().samples, samples);
+        s.release_latest();
+        assert_eq!(s.display_run().unwrap().samples, samples);
+        Ok(())
+    }
+
+    #[test]
+    fn desktop_replay_filters_duplicate_grids_without_mutating_latest() -> archive::Result<()> {
+        let mut run = demo::run();
+        let index = run
+            .epochs
+            .iter()
+            .position(|epoch| !epoch.telemetry.acq_grids.is_empty())
+            .unwrap();
+        let grids = &mut run.epochs[index].telemetry.acq_grids;
+        let count = grids.len();
+        grids.push(grids[0].clone());
+        let mut s = saved_demo(run)?;
+        s.test_open_replay(s.latest_record.unwrap());
+        let grid_count = |run: &Run| run.epochs[index].telemetry.acq_grids.len();
+        assert_eq!(grid_count(s.display_run().unwrap()), count);
+        assert_eq!(grid_count(s.run.as_ref().unwrap()), count + 1);
+        Ok(())
+    }
+
     #[test]
     fn queue_selection_tracks_its_snapshot() {
         let mut s = State {

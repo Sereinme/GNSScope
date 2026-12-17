@@ -3,9 +3,36 @@ use gnss_core::receiver::StreamingPvtConfig;
 use rune::TextEdit;
 use serde::{Deserialize, Serialize};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Signal {
+    #[default]
+    #[serde(rename = "GPS-L1CA")]
+    L1,
+    #[serde(rename = "GPS-L2CM")]
+    Cm,
+    #[serde(rename = "GPS-L2C")]
+    L2c,
+}
+
+impl Signal {
+    fn legacy(&self) -> bool {
+        *self == Self::L1
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::L1 => "GPS L1 C/A",
+            Self::Cm => "GPS L2C CM",
+            Self::L2c => "GPS-L2C",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    #[serde(skip_serializing_if = "Signal::legacy")]
+    pub signal: Signal,
     pub initial_position_lla_deg_m: Option<[f64; 3]>,
     pub enable_carrier_smoothing: bool,
     pub enable_kalman: bool,
@@ -43,6 +70,7 @@ impl Default for Settings {
     fn default() -> Self {
         let config = StreamingPvtConfig::default();
         Self {
+            signal: Signal::L1,
             sample_rate_hz: 4_000_000,
             initial_position_lla_deg_m: None,
             enable_carrier_smoothing: false,
@@ -79,6 +107,50 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn l2c(self) -> bool {
+        self.signal == Signal::L2c
+    }
+
+    pub fn l2(self) -> bool {
+        self.signal != Signal::L1
+    }
+
+    pub fn check_l2c(self, format: IqFormat) -> Result<(), String> {
+        if !self.l2c()
+            || format != IqFormat::Int8
+            || self.sample_rate_hz != 10_230_000
+            || self.intermediate_frequency_hz != 0.0
+        {
+            return Err("GPS-L2C requires signed Int8 IQ, 10.23 Msps and zero IF.".into());
+        }
+        if self.prn != 0
+            || self.duration_ms != 0
+            || self.auto_discover_colocated_nav
+            || self.use_rinex_nav_environment
+            || self.initial_position_lla_deg_m.is_some()
+        {
+            return Err("GPS-L2C requires a full autonomous multi-satellite run.".into());
+        }
+        Ok(())
+    }
+
+    pub fn cm(self) -> bool {
+        self.signal == Signal::Cm
+    }
+
+    pub fn check_cm(self, format: IqFormat) -> Result<(), String> {
+        if format != IqFormat::Int8
+            || self.sample_rate_hz != gnss_core::l2cm::SAMPLE_RATE as usize
+            || self.intermediate_frequency_hz != 0.0
+        {
+            return Err("L2C CM requires signed Int8 IQ, 10.23 Msps and zero IF.".into());
+        }
+        if !(1..=32).contains(&self.prn) {
+            return Err("Select one GPS PRN from 1 to 32.".into());
+        }
+        Ok(())
+    }
+
     pub fn receiver(self) -> StreamingPvtConfig {
         let mut config = if self.prn == 0 {
             StreamingPvtConfig::default()
@@ -331,6 +403,32 @@ impl Draft {
         }
         let rate: usize = parse(self, Field::Rate)?;
         let offset: f64 = parse(self, Field::If)?;
+        if self.options.l2c() {
+            let settings = Settings {
+                signal: Signal::L2c,
+                prn: 0,
+                duration_ms: 0,
+                sample_rate_hz: rate.saturating_mul(1000),
+                intermediate_frequency_hz: offset,
+                auto_discover_colocated_nav: false,
+                use_rinex_nav_environment: false,
+                ..Settings::default()
+            };
+            settings.check_l2c(self.format)?;
+            return Ok(settings);
+        }
+        if self.options.cm() {
+            let settings = Settings {
+                signal: Signal::Cm,
+                prn: parse(self, Field::Prn)?,
+                sample_rate_hz: rate.saturating_mul(1000),
+                intermediate_frequency_hz: offset,
+                duration_ms: 0, // CM consumes the entire file.
+                ..Settings::default()
+            };
+            settings.check_cm(self.format)?;
+            return Ok(settings);
+        }
         let duration = parse(self, Field::Duration)?;
         let prn = parse(self, Field::Prn)?;
         let integration = parse(self, Field::Integration)?;

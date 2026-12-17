@@ -14,10 +14,26 @@ const C_LIGHT: f64 = 299_792_458.0;
 /// - `az`, `el`: satellite azimuth/elevation [rad]
 /// - `gpst`: GPS seconds of week [s]
 pub fn klobuchar_iono(iono: &IonoParams, lat: f64, lon: f64, az: f64, el: f64, gpst: f64) -> f64 {
+    klobuchar(
+        iono,
+        lat,
+        lon,
+        az / std::f64::consts::PI,
+        el,
+        gpst,
+        std::f64::consts::FRAC_PI_2,
+    )
+}
+
+/// §20.3.3.5.2.5 uses radians for the trigonometric functions of azimuth.
+pub(crate) fn l2c_iono(iono: &IonoParams, lat: f64, lon: f64, az: f64, el: f64, gpst: f64) -> f64 {
+    klobuchar(iono, lat, lon, az, el, gpst, 1.57) * (77.0_f64 / 60.0).powi(2)
+}
+
+fn klobuchar(iono: &IonoParams, lat: f64, lon: f64, a: f64, el: f64, gpst: f64, limit: f64) -> f64 {
     // Semi-circle convention (per IS-GPS-200)
     let phii = lat / std::f64::consts::PI; // user lat [sc]
     let lambdai = lon / std::f64::consts::PI; // user lon [sc]
-    let a = az / std::f64::consts::PI; // azimuth [sc]
     let e = el / std::f64::consts::PI; // elevation [sc]
 
     // Earth-centred angle [sc]
@@ -63,7 +79,7 @@ pub fn klobuchar_iono(iono: &IonoParams, lat: f64, lon: f64, az: f64, el: f64, g
     let x = 2.0 * std::f64::consts::PI * (t - 50_400.0) / per;
 
     // Delay [s]: half-cosine if |x| < π/2, else constant 5 ns term
-    let t_iono = if x.abs() < std::f64::consts::FRAC_PI_2 {
+    let t_iono = if x.abs() < limit {
         f * (5e-9 + amp * (1.0 + x * x * (-0.5 + x * x / 24.0)))
     } else {
         f * 5e-9

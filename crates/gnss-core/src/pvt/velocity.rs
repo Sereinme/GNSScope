@@ -14,6 +14,12 @@ const GPS_L1_HZ: f64 = 1_575_420_000.0;
 const GPS_L1_WAVELENGTH_M: f64 = C_LIGHT / GPS_L1_HZ;
 const OMEGA_E: f64 = 7.292_115_146_7e-5;
 
+#[derive(Clone, Copy)]
+pub(crate) enum RangeRateModel {
+    LegacyL1,
+    L2c,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct DopplerVelocityObservation {
     pub prn: u8,
@@ -70,6 +76,20 @@ pub fn solve_doppler_velocity_from_observations(
     observations: &[DopplerVelocityObservation],
     receiver_ecef: Ecef,
 ) -> VelocitySolution {
+    solve_at_wavelength(
+        observations,
+        receiver_ecef,
+        GPS_L1_WAVELENGTH_M,
+        RangeRateModel::LegacyL1,
+    )
+}
+
+pub(crate) fn solve_at_wavelength(
+    observations: &[DopplerVelocityObservation],
+    receiver_ecef: Ecef,
+    wavelength_m: f64,
+    model: RangeRateModel,
+) -> VelocitySolution {
     if observations.len() < 4 {
         return VelocitySolution {
             used_prns: observations.iter().map(|obs| obs.prn).collect(),
@@ -86,13 +106,14 @@ pub fn solve_doppler_velocity_from_observations(
         let mut h = DMatrix::<f64>::zeros(n, 4);
         for (row, obs) in observations.iter().enumerate() {
             let los = normalize(obs.line_of_sight);
-            let observed_range_rate = -GPS_L1_WAVELENGTH_M * obs.doppler_hz;
+            let observed_range_rate = -wavelength_m * obs.doppler_hz;
             residuals[row] = observed_range_rate
                 - predicted_range_rate(
                     obs,
                     receiver_ecef,
                     [state[0], state[1], state[2]],
                     state[3],
+                    model,
                 );
             h[(row, 0)] = -los[0];
             h[(row, 1)] = -los[1];
@@ -121,9 +142,14 @@ pub fn solve_doppler_velocity_from_observations(
     let residuals_mps = observations
         .iter()
         .map(|obs| {
-            let observed_range_rate = -GPS_L1_WAVELENGTH_M * obs.doppler_hz;
-            let predicted =
-                predicted_range_rate(obs, receiver_ecef, ecef_velocity_mps, clock_drift_mps);
+            let observed_range_rate = -wavelength_m * obs.doppler_hz;
+            let predicted = predicted_range_rate(
+                obs,
+                receiver_ecef,
+                ecef_velocity_mps,
+                clock_drift_mps,
+                model,
+            );
             observed_range_rate - predicted
         })
         .collect();
@@ -245,6 +271,7 @@ fn predicted_range_rate(
     receiver_ecef: Ecef,
     receiver_velocity_mps: Ecef,
     receiver_clock_drift_mps: f64,
+    model: RangeRateModel,
 ) -> f64 {
     let los = normalize(observation.line_of_sight);
     let relative_velocity = [
@@ -252,11 +279,25 @@ fn predicted_range_rate(
         observation.satellite_velocity_mps[1] - receiver_velocity_mps[1],
         observation.satellite_velocity_mps[2] - receiver_velocity_mps[2],
     ];
-    let earth_rotation = OMEGA_E / C_LIGHT
-        * (observation.satellite_velocity_mps[1] * receiver_ecef[0]
-            + observation.satellite_ecef[1] * receiver_velocity_mps[0]
-            - observation.satellite_velocity_mps[0] * receiver_ecef[1]
-            - observation.satellite_ecef[0] * receiver_velocity_mps[1]);
+    let earth_rotation = match model {
+        // Preserve the historical L1 sign and evaluation order.
+        RangeRateModel::LegacyL1 => {
+            OMEGA_E / C_LIGHT
+                * (observation.satellite_velocity_mps[1] * receiver_ecef[0]
+                    + observation.satellite_ecef[1] * receiver_velocity_mps[0]
+                    - observation.satellite_velocity_mps[0] * receiver_ecef[1]
+                    - observation.satellite_ecef[0] * receiver_velocity_mps[1])
+        }
+        // Differentiate the position solver's first-order range correction
+        // omega/c * (xs * yr - ys * xr) in the receive frame.
+        RangeRateModel::L2c => {
+            OMEGA_E / C_LIGHT
+                * (observation.satellite_velocity_mps[0] * receiver_ecef[1]
+                    + observation.satellite_ecef[0] * receiver_velocity_mps[1]
+                    - observation.satellite_velocity_mps[1] * receiver_ecef[0]
+                    - observation.satellite_ecef[1] * receiver_velocity_mps[0])
+        }
+    };
     dot(los, relative_velocity) + earth_rotation + receiver_clock_drift_mps
         - C_LIGHT * observation.satellite_clock_drift_sps
 }

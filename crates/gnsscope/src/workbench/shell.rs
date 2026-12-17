@@ -4,6 +4,7 @@ use crate::workspace::Side;
 use rune::{Spring, Tx, text_input};
 
 mod quick;
+mod run_tabs;
 
 const SIDEBAR_MOTION: Spring = Spring::new(0.30, 0.);
 const SIDEBAR_GRIP_WIDTH: f32 = 6.;
@@ -11,7 +12,13 @@ const TAB_HEIGHT: f32 = 36.;
 const SPLIT_MIN_WIDTH: f32 = 1000.;
 const PANE_HEADER_HEIGHT: f32 = 28.;
 
-pub(super) fn view(s: &State, t: Theme, cx: &Cx<State>, launching: bool) -> El {
+pub(super) fn view(
+    s: &State,
+    t: Theme,
+    cx: &Cx<State>,
+    launching: bool,
+    feedback: Option<ReplayFeedback>,
+) -> El {
     // A layout read settles with Rune's first layout, before the state observer runs.
     let size = cx.layout_size("workbench");
     let window_width = size.map_or(s.width, |size| size[0]);
@@ -56,6 +63,18 @@ pub(super) fn view(s: &State, t: Theme, cx: &Cx<State>, launching: bool) -> El {
             .fill(t.panel);
         if s.shortcuts {
             return center.child(scroll_pane("commands-scroll", commands(s, t)));
+        }
+        if !compact && let Some(strip) = run_tabs::view(s, t, width) {
+            center = center.child(strip);
+        }
+        if s.experiments_open {
+            return center.child(comparison::experiments::view(s, t));
+        }
+        if let Some(data) = s.display_run().and_then(|run| run.l2c.as_deref()) {
+            return center.child(scroll_pane("l2c-scroll", l2c_view::view(s, data, t)));
+        }
+        if let Some(cm) = s.display_run().and_then(|run| run.cm.as_deref()) {
+            return center.child(scroll_pane("cm-scroll", cm_view::view(s, cm, t)));
         }
         if let Some(active) = s.research.panel {
             if s.display_run().is_some() {
@@ -118,7 +137,11 @@ pub(super) fn view(s: &State, t: Theme, cx: &Cx<State>, launching: bool) -> El {
                 .grow(1.)
                 .motion(SIDEBAR_MOTION)
                 .child(upper);
-            if !s.shortcuts && s.display_run().is_some() {
+            if !s.shortcuts
+                && !s.experiments_open
+                && s.display_run()
+                    .is_some_and(|r| r.cm.is_none() && r.l2c.is_none())
+            {
                 main = main.child(timeline::view(s, t, timeline_width));
             }
             panes.child(main)
@@ -139,12 +162,25 @@ pub(super) fn view(s: &State, t: Theme, cx: &Cx<State>, launching: bool) -> El {
         .on_drop_files(|s: &mut State, paths, _| {
             s.launch = None;
             s.dragging = false;
-            if let Some(path) = paths.first() {
+            // A dropped DAT/INI pair describes one input, in either order.
+            let pair = (paths.len() == 2)
+                .then(|| {
+                    let dat = paths
+                        .iter()
+                        .find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("dat")))?;
+                    let ini = paths
+                        .iter()
+                        .find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("ini")))?;
+                    (dat.parent() == ini.parent() && dat.file_stem() == ini.file_stem())
+                        .then_some(dat)
+                })
+                .flatten();
+            if let Some(path) = pair.or_else(|| paths.first()) {
                 s.open_draft();
                 s.draft.select_file(path);
                 s.draft_path = Some(path.clone());
             }
-            if paths.len() > 1 {
+            if paths.len() > 1 && pair.is_none() {
                 s.notice = Some(
                     "First file selected. Review its settings before adding another recording."
                         .into(),
@@ -156,7 +192,13 @@ pub(super) fn view(s: &State, t: Theme, cx: &Cx<State>, launching: bool) -> El {
             s.launch = None;
             s.dragging = over;
         })
-        .child(header(s, t, cx.chrome_insets(), launching, compact));
+        .child(header(s, t, cx.chrome_insets(), launching, window_width));
+    if compact
+        && !s.shortcuts
+        && let Some(strip) = run_tabs::view(s, t, window_width)
+    {
+        root = root.child(strip);
+    }
     if resizing {
         root = root.instant_changes();
     }
@@ -208,8 +250,31 @@ pub(super) fn view(s: &State, t: Theme, cx: &Cx<State>, launching: bool) -> El {
                 ),
         );
     }
-    root.child(body)
-        .child(footer(s, t, window_width, timeline_width))
+    // An expanded chart traps focus. Keep the one replay action inside that scope.
+    let chart = diagnostics::expanded(s, t, cx.chrome_insets().height);
+    let strip = footer(
+        s,
+        t,
+        window_width,
+        timeline_width,
+        feedback.filter(|_| chart.is_none()),
+    );
+    root = root.child(body).child(strip);
+    if let Some(chart) = chart {
+        root = root.child(if let Some(feedback) = feedback {
+            chart
+                .child(replay_feedback(feedback, t).pin(
+                    Some(PANEL_INSET),
+                    None,
+                    Some(PANEL_INSET),
+                    Some(0.),
+                ))
+                .pb(28.)
+        } else {
+            chart
+        });
+    }
+    root
 }
 
 fn analysis_content(s: &State, side: Side, t: Theme, cx: &Cx<State>) -> El {
@@ -508,7 +573,37 @@ fn toolbar_rule(t: Theme) -> El {
     el().size(1., 15.).fill(t.separator)
 }
 
-fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, compact: bool) -> El {
+fn experiments_title(s: &State) -> &'static str {
+    if s.experiments_open {
+        s.ui.language
+            .choose("Close experiment comparison", "关闭实验对照")
+    } else {
+        s.ui.language.choose("Experiment comparison", "实验对照")
+    }
+}
+
+fn toggle_experiments(s: &mut State, tx: &mut Tx) {
+    s.shortcuts = false;
+    s.dock = Dock::Analysis;
+    s.experiments_open = !s.experiments_open;
+    if tx.by_keys() {
+        tx.focus_when_shown("experiments-toggle", true);
+    } else {
+        tx.blur();
+    }
+}
+
+fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, width: f32) -> El {
+    let compact = width < COMPACT_WIDTH;
+    // Leave room for the source badge and native traffic lights at 540 pt.
+    let tight = width < 620.;
+    let tool = |button: El| {
+        if tight {
+            button.w(24.).min_w(24.)
+        } else {
+            button
+        }
+    };
     let (runs_open, config_open) = s.visible_sidebars(compact);
     let runs = icons::toolbar_button(
         t,
@@ -542,18 +637,32 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, comp
     .controls("configuration-dock")
     .help_keys([command_key('I')])
     .on_press(|s: &mut State| s.toggle_sidebar(Dock::Configuration));
+    let run_name = |id| {
+        s.projects
+            .run_name(id)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+    };
     let title = match &s.selection {
         Selection::Draft => i18n::tr("New analysis"),
-        Selection::History(r) => format!("#{} · {}", r.entry.id, source_title(&r.entry.source)),
+        Selection::History(r) => {
+            let name =
+                run_name(r.entry.id).map_or_else(|| source_title(&r.entry.source), str::to_owned);
+            format!("#{} · {name}", r.entry.id)
+        }
         Selection::Queued(i) => format!(
             "{} {:02} · {}",
             i18n::tr("Queued"),
             i + 1,
             s.displayed_source().map_or_else(String::new, source_title)
         ),
-        Selection::Latest => s
-            .displayed_source()
-            .map_or_else(|| i18n::tr("Signal workbench"), source_title),
+        Selection::Latest => s.latest_record.and_then(run_name).map_or_else(
+            || {
+                s.displayed_source()
+                    .map_or_else(|| i18n::tr("Signal workbench"), source_title)
+            },
+            str::to_owned,
+        ),
     };
     let badge = match s.displayed_source() {
         Some(Source::Demo) => Some("SIMULATED"),
@@ -567,7 +676,13 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, comp
         .pl(PANEL_INSET + chrome.leading)
         .pr(PANEL_INSET + chrome.trailing)
         .center_y()
-        .gap(if compact { 3. } else { ITEM_GAP })
+        .gap(if tight {
+            1.
+        } else if compact {
+            3.
+        } else {
+            ITEM_GAP
+        })
         // Keep the slot laid out while the launch layer owns the visible mark.
         .child(
             logo()
@@ -580,7 +695,7 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, comp
     if chrome.height > 0. {
         bar = bar.window_drag();
     }
-    bar = bar.child(runs);
+    bar = bar.child(tool(runs));
     if compact {
         bar = bar.child(
             icons::toolbar_button(
@@ -592,7 +707,10 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, comp
                 false,
             )
             .checked(s.dock == Dock::Analysis)
-            .on_press(|s: &mut State| s.dock = Dock::Analysis),
+            .on_press(|s: &mut State| {
+                s.dock = Dock::Analysis;
+                s.experiments_open = false;
+            }),
         );
     }
     bar = bar.child(toolbar_rule(t));
@@ -621,12 +739,30 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, comp
                 "Export CSV",
                 Icon::Export,
                 false,
-                s.display_run().is_none_or(|run| run.epochs.is_empty()),
+                s.display_run().is_none_or(|run| {
+                    run.len() == 0 && run.cm.is_none()
+                        || (run.l2c.is_some()
+                            && s.busy()
+                            && matches!(s.selection, Selection::Latest))
+                }),
             )
             .help_keys([command_key('E')])
             .on_press_tx(State::export_csv),
         );
     }
+    let experiments = activate_button(
+        icons::toolbar_button(
+            t,
+            "experiments-toggle",
+            experiments_title(s),
+            Icon::Compare,
+            s.experiments_open,
+            false,
+        )
+        .checked(s.experiments_open)
+        .controls("experiments-scroll"),
+        toggle_experiments,
+    );
     let commands = icons::toolbar_button(
         t,
         "commands",
@@ -658,10 +794,12 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, comp
     )
     .checked(focused)
     .on_press(State::toggle_focus_layout);
-    if s.display_run().is_some() {
+    if s.display_run()
+        .is_some_and(|r| r.cm.is_none() && r.l2c.is_none())
+    {
         bar = bar
-            .child(history_button(s, t, false))
-            .child(history_button(s, t, true))
+            .child(tool(history_button(s, t, false)))
+            .child(tool(history_button(s, t, true)))
             .child(
                 icons::toolbar_button(
                     t,
@@ -673,7 +811,7 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, comp
                     },
                     Icon::Split,
                     s.split(),
-                    false,
+                    s.experiments_open,
                 )
                 .checked(s.split())
                 .help_keys([command_key('\\')])
@@ -686,11 +824,12 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, comp
         .fill(t.chrome)
         .border_sides([0., 0., 1., 0.], t.separator)
         .child(
-            bar.child(commands)
+            bar.child(tool(experiments))
+                .child(tool(commands))
                 .child(toolbar_rule(t))
-                .child(config)
-                .child(focus)
-                .child(preferences_view::gear(t)),
+                .child(tool(config))
+                .child(tool(focus))
+                .child(tool(preferences_view::gear(t))),
         )
 }
 
@@ -700,9 +839,16 @@ fn history_button(s: &State, t: Theme, forward: bool) -> El {
     } else {
         ("navigation-back", "Go back", Icon::Back, '[')
     };
-    icons::toolbar_button(t, key, title, icon, false, !s.can_navigate(forward))
-        .help_keys([command_key(shortcut)])
-        .on_press(move |s: &mut State| s.navigate_history(forward))
+    icons::toolbar_button(
+        t,
+        key,
+        title,
+        icon,
+        false,
+        s.experiments_open || !s.can_navigate(forward),
+    )
+    .help_keys([command_key(shortcut)])
+    .on_press(move |s: &mut State| s.navigate_history(forward))
 }
 
 fn tabs(s: &State, t: Theme, width: f32) -> El {
@@ -917,6 +1063,37 @@ fn empty(s: &State, t: Theme) -> El {
     if let Some(detail) = detail {
         hero = hero.child(literal(detail, UI_BODY, t.muted).wrap());
     }
+    let hint = if s.shown_settings().l2c() && !matches!(s.selection, Selection::Draft) {
+        lang.choose(
+            "GPS-L2C · Full recording · Broadcast CNAV only",
+            "GPS-L2C · 整段录制 · 仅用广播 CNAV",
+        )
+    } else if s.shown_settings().cm() && !matches!(s.selection, Selection::Draft) {
+        lang.choose(
+            "Single-satellite CM preview · Full recording",
+            "单星 CM 预览 · 整段录制",
+        )
+    } else {
+        hint
+    };
+    if matches!(s.selection, Selection::Latest)
+        && let Some((count, status)) = s.cm_progress
+    {
+        hero = hero.child(
+            literal(
+                format!(
+                    "GPS L2C CM · G{:02}   {}   ·   {} {}",
+                    s.active_settings.prn,
+                    cm_view::status(s, status),
+                    count,
+                    lang.choose("epochs", "历元")
+                ),
+                MONO,
+                t.cyan,
+            )
+            .key("cm-progress"),
+        );
+    }
     hero = hero.child(
         literal(hint, UI_BODY, t.muted)
             .wrap()
@@ -958,7 +1135,7 @@ fn empty(s: &State, t: Theme) -> El {
                         "Start analysis"
                     },
                     true,
-                    s.draft.settings().is_err(),
+                    s.draft.file_settings(s.draft_path.as_deref()).is_err(),
                 )
                 .on_press(State::start_file),
             );
@@ -985,7 +1162,59 @@ fn empty(s: &State, t: Theme) -> El {
         hero
     }
 }
-fn footer(s: &State, t: Theme, window_width: f32, timeline_width: f32) -> El {
+fn replay_feedback(feedback: ReplayFeedback, t: Theme) -> El {
+    let id = feedback.id();
+    let (title, ink) = feedback.status(t);
+    let (key, action, icon) = match feedback {
+        ReplayFeedback::Loading(_) => (
+            format!("replay-cancel-{id}"),
+            "Cancel loading replay",
+            Icon::Close,
+        ),
+        ReplayFeedback::Failed(_) => (
+            format!("replay-retry-{id}"),
+            "Retry loading replay",
+            Icon::Reset,
+        ),
+    };
+    let help = format!("{} #{id}", i18n::tr(action));
+    let button = icon_button(t, key, action, icon, false, false)
+        .label(&help)
+        .help(help)
+        .help_keys([i18n::tr("Space")])
+        .help_above()
+        .keyboard_focus_only()
+        .preserve_focus_on_press(true);
+    let button = activate_button(button, move |s, _| {
+        if ReplayFeedback::current(s) == Some(feedback) {
+            match feedback {
+                ReplayFeedback::Loading(_) => s.cancel_replay(),
+                ReplayFeedback::Failed(_) => s.open_replay(id),
+            }
+        }
+    });
+    let status = literal(format!("{} #{id}", i18n::tr(title)), UI_DETAIL, ink)
+        .key(format!("replay-status-{id}"))
+        .role("status")
+        .min_w(0.)
+        .truncate();
+    row()
+        .center_y()
+        .gap(ITEM_GAP)
+        .min_w(0.)
+        .h(28.)
+        .child(el().size(1., 13.).fill(t.separator))
+        .child(status)
+        .child(button)
+}
+
+fn footer(
+    s: &State,
+    t: Theme,
+    window_width: f32,
+    timeline_width: f32,
+    feedback: Option<ReplayFeedback>,
+) -> El {
     let (name, ink) = if s.busy() {
         let ratio = 100. * s.processed as f64 / s.total_samples.max(1) as f64;
         (
@@ -1032,10 +1261,10 @@ fn footer(s: &State, t: Theme, window_width: f32, timeline_width: f32) -> El {
                 .key("run-status")
                 .role("status"),
         );
-    if window_width >= 760. {
+    if window_width >= 760. && (feedback.is_none() || window_width >= 960.) {
         line = line
             .child(el().size(1., 13.).fill(t.separator))
-            .child(literal("GPS L1 C/A", UI_DETAIL, t.ink))
+            .child(literal(settings.signal.title(), UI_DETAIL, t.ink).key("run-signal"))
             .child(label(
                 format!("{:.3} Msps", settings.sample_rate_hz as f64 / 1e6),
                 MONO,
@@ -1046,19 +1275,23 @@ fn footer(s: &State, t: Theme, window_width: f32, timeline_width: f32) -> El {
         && let Some(e) = r.epochs.get(s.cursor())
     {
         if window_width > 920.
+            && (feedback.is_none() || window_width >= 1120.)
             && let Some(tracked) = locked::count(&e.telemetry.satellites)
         {
             line = line.child(
                 label(format!("{tracked} tracked"), MONO, t.muted).key("locked-satellite-count"),
             );
         }
-        line = line.child(if let Some(p) = &e.telemetry.position {
+        let fix = if let Some(p) = &e.telemetry.position {
             label(format!("{} used  ·  {}", p.used, p.kind), MONO, t.cyan)
         } else {
             label("No fix", UI_DETAIL, t.muted)
-        });
+        };
+        line = line.child(fix.min_w(0.).truncate());
         line = line.child(el().grow(1.));
-        if window_width > 1140. && !matches!(s.displayed_source(), Some(Source::Demo)) {
+        if let Some(feedback) = feedback {
+            line = line.child(replay_feedback(feedback, t));
+        } else if window_width > 1140. && !matches!(s.displayed_source(), Some(Source::Demo)) {
             line = line.child(label(
                 if let Some(start) = s
                     .started
@@ -1088,6 +1321,9 @@ fn footer(s: &State, t: Theme, window_width: f32, timeline_width: f32) -> El {
         );
     } else {
         line = line.child(el().grow(1.));
+        if let Some(feedback) = feedback {
+            line = line.child(replay_feedback(feedback, t));
+        }
     }
     if !s.busy() && !s.queue.is_empty() {
         line = line.child(
@@ -1098,6 +1334,7 @@ fn footer(s: &State, t: Theme, window_width: f32, timeline_width: f32) -> El {
     } else if timeline_width < timeline::NARROW_CONTROLS_WIDTH
         && (window_width >= COMPACT_WIDTH || s.dock == Dock::Analysis)
         && !s.shortcuts
+        && !s.experiments_open
         && s.busy()
         && matches!(s.selection, Selection::Latest)
         && s.display_run().is_some()
@@ -1130,6 +1367,7 @@ fn footer(s: &State, t: Theme, window_width: f32, timeline_width: f32) -> El {
 #[derive(Clone, Copy)]
 enum Action {
     Settings,
+    Experiments,
     Inspector,
     Quick,
     Page(Page),
@@ -1138,6 +1376,7 @@ enum Action {
     Theme,
     Reset,
     Export,
+    ExportKeyed,
     Events,
     Demo,
     Focus,
@@ -1151,6 +1390,7 @@ impl Action {
     fn symbol(self) -> Icon {
         match self {
             Self::Settings => Icon::Settings,
+            Self::Experiments => Icon::Compare,
             Self::Inspector => Icon::RightDock,
             Self::Quick => Icon::Follow,
             Self::Page(page) => Icon::page(page),
@@ -1161,7 +1401,7 @@ impl Action {
             Self::Focus => Icon::Focus,
             Self::SavePersonalLayout => Icon::SaveLayout,
             Self::RestorePersonalLayout => Icon::Reset,
-            Self::Export => Icon::Export,
+            Self::Export | Self::ExportKeyed => Icon::Export,
             Self::Events => Icon::Events,
             Self::Demo => Icon::Signal,
             Self::Split => Icon::Split,
@@ -1191,7 +1431,23 @@ fn options(s: &State) -> Vec<(Action, &'static str, String)> {
             String::new(),
         ));
     }
-    if s.display_run().is_some() {
+    if s.display_run().is_some_and(|r| r.l2c.is_some()) {
+        if !s.busy() || !matches!(s.selection, Selection::Latest) {
+            items.push((
+                Action::Export,
+                s.ui.language
+                    .choose("Export GPS-L2C epochs", "导出 GPS-L2C 历元"),
+                command_key('E'),
+            ));
+        }
+    } else if s.display_run().is_some_and(|r| r.cm.is_some()) {
+        items.push((
+            Action::Export,
+            s.ui.language
+                .choose("Export L2C CM diagnostics", "导出 L2C CM 诊断"),
+            command_key('E'),
+        ));
+    } else if s.display_run().is_some() {
         items.extend([
             (
                 Action::Export,
@@ -1212,6 +1468,12 @@ fn options(s: &State) -> Vec<(Action, &'static str, String)> {
         for (i, (page, _, title)) in Page::ALL.iter().enumerate() {
             items.push((Action::Page(*page), title, command_key(i + 1)));
         }
+        items.push((
+            Action::ExportKeyed,
+            s.ui.language
+                .choose("Export CSV with signal keys", "导出带信号标识的 CSV"),
+            String::new(),
+        ));
     }
     items.push((
         Action::SavePersonalLayout,
@@ -1225,14 +1487,19 @@ fn options(s: &State) -> Vec<(Action, &'static str, String)> {
             String::new(),
         ));
     }
-    items.push((Action::Presets, "Workspace presets", String::new()));
-    if s.completed_run_id().is_some() {
+    if !s.shown_settings().l2() {
+        items.push((Action::Presets, "Workspace presets", String::new()));
+    }
+    if s.completed_run_id().is_some() && !s.shown_settings().l2() {
         items.push((Action::Annotations, "Annotations", String::new()));
     }
+    items.push((Action::Experiments, experiments_title(s), String::new()));
     let query = s.command.text.to_lowercase();
     let query = query.trim();
     items.retain(|(action, title, _)| {
         title.to_lowercase().contains(query)
+            || matches!(action, Action::Experiments)
+                && ("experiments".contains(query) || "实验对照".contains(query))
             || i18n::translated(s.ui.language, title)
                 .to_lowercase()
                 .contains(query)
@@ -1243,11 +1510,23 @@ fn options(s: &State) -> Vec<(Action, &'static str, String)> {
     items
 }
 fn invoke(s: &mut State, action: Action, tx: &mut Tx, light: bool) {
+    if matches!(
+        action,
+        Action::Quick
+            | Action::Page(_)
+            | Action::Events
+            | Action::Split
+            | Action::Annotations
+            | Action::Presets
+    ) {
+        s.experiments_open = false;
+    }
     if !matches!(action, Action::Quick) {
         s.shortcuts = false;
     }
     match action {
         Action::Settings => s.open_preferences(),
+        Action::Experiments => toggle_experiments(s, tx),
         Action::Inspector => s.toggle_sidebar(Dock::Configuration),
         Action::Quick => {
             if let Some(Ok(jump)) = quick::resolve(s) {
@@ -1260,6 +1539,7 @@ fn invoke(s: &mut State, action: Action, tx: &mut Tx, light: bool) {
         Action::Theme => s.toggle_theme(light),
         Action::Reset => s.reset_layout(),
         Action::Export => s.export_csv(tx),
+        Action::ExportKeyed => s.export_with_signal(tx),
         Action::Demo => s.show_example(),
         Action::Events => s.set_event_log(true),
         Action::Focus => s.toggle_focus_layout(),
@@ -1284,15 +1564,22 @@ fn commands(s: &State, t: Theme) -> El {
         .border(1., t.border)
         .focus_ring(1., 1., t.cyan)
         .placeholder(
-            s.ui.language.choose(
-                "Find commands, e.g. G31 PLL or 46.999 s…",
-                "搜索命令，例如 G31 PLL 或 46.999 s…",
-            ),
+            if s.shown_settings().l2() {
+                s.ui.language.choose("Find commands…", "搜索命令…")
+            } else {
+                s.ui.language.choose(
+                    "Find commands, e.g. G31 PLL or 46.999 s…",
+                    "搜索命令，例如 G31 PLL 或 46.999 s…",
+                )
+            },
             t.quiet,
         )
         .on_edit(|s: &mut State| &mut s.command)
         .on_submit(move |s: &mut State, tx| match quick::resolve(s) {
-            Some(Ok(jump)) => jump.apply(s),
+            Some(Ok(jump)) => {
+                s.experiments_open = false;
+                jump.apply(s);
+            }
             Some(Err(_)) => {}
             None => {
                 if let Some((action, _, _)) = options(s).first() {
@@ -1331,6 +1618,8 @@ fn commands(s: &State, t: Theme) -> El {
     }
     for (i, (action, title, key)) in items.into_iter().enumerate() {
         let item_key = match action {
+            Action::Experiments => "command-experiments".into(),
+            Action::ExportKeyed => "export-signal-csv".into(),
             Action::Presets => "open-workspace-presets".into(),
             Action::Annotations => "open-annotations".into(),
             Action::SavePersonalLayout => "save-personal-layout".into(),
@@ -1404,6 +1693,284 @@ mod tests {
 
     fn near(actual: f32, expected: f32) {
         assert!((actual - expected).abs() <= 1., "{actual} vs {expected}");
+    }
+
+    #[test]
+    fn experiments_keyboard_returns_to_the_same_compare_view() {
+        let mut s = State::default();
+        s.show_example();
+        s.choose_page(Page::Compare);
+        s.set_focus_prn(Some(16));
+        let cursor = s.cursor();
+        let mut rt = Runtime::new(s, super::super::view, (1568., 900.), Env::default());
+        rt.on_key = Some(crate::actions::on_key);
+        rt.frame(0.);
+        let send = |rt: &mut Runtime<State>, key| {
+            rt.key(KeyEvent {
+                key,
+                mods: Mods::default(),
+            });
+            rt.frame(0.2);
+        };
+        rt.update(|_, tx| tx.focus("experiments-toggle", true));
+        rt.frame(0.2);
+        send(&mut rt, Key::Text(" ".into()));
+        assert!(rt.find("experiments-scroll").is_some());
+        assert!(rt.find("timeline-panel").is_none() && rt.find("analysis-views").is_none());
+        rt.update(|_, tx| tx.blur());
+        rt.frame(0.2);
+        for key in [
+            Key::Home,
+            Key::Right,
+            Key::Command('\\'),
+            Key::Text(" ".into()),
+        ] {
+            send(&mut rt, key);
+        }
+        assert!(!rt.state.transport.playing && !rt.state.split());
+        rt.update(|_, tx| tx.focus("experiments-search", true));
+        rt.frame(0.2);
+        send(&mut rt, Key::Command('1'));
+        send(&mut rt, Key::Escape);
+        assert!(rt.state.experiments_open);
+        assert_ne!(rt.presented_focus_key(), Some("experiments-search"));
+        send(&mut rt, Key::Escape);
+        assert_eq!(rt.presented_focus_key(), Some("experiments-toggle"));
+        assert!(rt.find("compare-table-panel").is_some() && rt.find("timeline-panel").is_some());
+        assert_eq!(
+            (rt.state.page, rt.state.focus_prn, rt.state.cursor()),
+            (Page::Compare, Some(16), cursor)
+        );
+    }
+
+    #[test]
+    fn experiments_command_without_records_and_return_by_named_run_tab() {
+        let mut s = State::default();
+        s.ui.language = Language::Chinese;
+        let mut rt = Runtime::new(s, super::super::view, (540., 520.), Env::default());
+        rt.frame(0.2);
+        assert_eq!(
+            element(&rt, "experiments-toggle").help.as_deref(),
+            Some("实验对照")
+        );
+        tap(&mut rt, "commands");
+        rt.update(|s, _| s.command = rune::TextEdit::new("实验对照"));
+        rt.frame(0.2);
+        tap(&mut rt, "command-experiments");
+        assert!(rt.find("experiments-search").is_some());
+        assert!(!rt.state.shortcuts);
+        rt.update(|s, _| {
+            s.show_example();
+            s.latest_record = Some(42);
+            s.projects.catalog.details.entry(42).or_default().name = "Trial A".into();
+            s.save_workspace();
+        });
+        settle(&mut rt);
+        assert!(!rt.state.experiments_open);
+        assert_eq!(
+            element(&rt, "signal-heading").text.as_deref(),
+            Some("Trial A")
+        );
+        tap(&mut rt, "experiments-toggle");
+        assert!(rt.find("run-tab-42").is_some() && rt.find("experiments-scroll").is_some());
+        tap(&mut rt, "run-tab-42");
+        assert!(rt.find("timeline-panel").is_some() && !rt.state.experiments_open);
+    }
+
+    #[test]
+    fn l2c_draft_and_replay_use_independent_controls() {
+        for (lang, size) in [
+            (Language::Chinese, (540., 520.)),
+            (Language::English, (1568., 900.)),
+        ] {
+            let mut state = State {
+                width: size.0,
+                ..Default::default()
+            };
+            state.ui.language = lang;
+            state.open_draft();
+            let mut rt = Runtime::new(state, super::super::view, size, Env::default());
+            rt.frame(0.2);
+            tap(&mut rt, "signal-l2c");
+            assert!(rt.state.draft.settings().unwrap().l2c());
+            assert!(rt.find("l2c-configuration").is_some());
+            rt.update(|s, _| {
+                s.active_settings = s.draft.settings().unwrap();
+                s.selection = Selection::Latest;
+                s.dock = Dock::Analysis;
+                s.run = Some(crate::l2c::tests::fixture());
+                s.selected = 1;
+            });
+            settle(&mut rt);
+            for key in [
+                "l2c-position",
+                "l2c-velocity",
+                "l2c-time",
+                "l2c-dop",
+                "l2c-g28",
+                "l2c-export",
+            ] {
+                assert!(!element(&rt, key).text_cut, "{key}");
+            }
+            assert!(rt.find("timeline-panel").is_none() && rt.find("cm-diagnostics").is_none());
+            tap(&mut rt, "l2c-prev");
+            assert_eq!(rt.state.cursor(), 0);
+            tap(&mut rt, "l2c-next");
+            assert_eq!(rt.state.cursor(), 1);
+            tap(&mut rt, "experiments-toggle");
+            assert!(rt.find("experiments-scroll").is_some() && rt.find("l2c-scroll").is_none());
+            tap(&mut rt, "experiments-toggle");
+            assert!(rt.find("l2c-scroll").is_some());
+            assert_eq!(rt.state.cursor(), 1);
+        }
+    }
+
+    #[test]
+    fn replay_feedback_survives_hidden_history_and_keeps_analysis_interactive() {
+        use crate::archive::{Archive, Outcome, Record, test_directory};
+        // Queue worker wakeups on a separate, unpumped handle so the Runtime can
+        // inspect the pending frame without sleeps or a race against SQLite.
+        let app = rune::App::new(rune::AppSpec::new(
+            "Replay test",
+            (540., 520.),
+            State::default,
+            super::super::view,
+        ));
+        for (language, size, retry, cancel) in [
+            (
+                Language::English,
+                (1568., 900.),
+                "Retry loading replay #42",
+                "Cancel loading replay #42",
+            ),
+            (
+                Language::Chinese,
+                (540., 520.),
+                "重新加载回放 #42",
+                "取消加载回放 #42",
+            ),
+        ] {
+            let mut state = State::default();
+            state.ui.language = language;
+            state.show_example();
+            state.handle = Some(app.handle());
+            state.runs_open = true;
+            state.records = [42, 43]
+                .map(|id| Record {
+                    id,
+                    source: Source::Demo,
+                    settings: crate::demo::settings(),
+                    outcome: Outcome::Complete,
+                    started_at: 0,
+                    samples: 1,
+                    scans: 0,
+                    detected: false,
+                    message: None,
+                })
+                .to_vec();
+            // Missing library forces a scheduling failure on the first request.
+            state.open_replay(42);
+            let mut rt = Runtime::new(state, super::super::view, size, Env::default());
+            rt.on_key = Some(crate::actions::on_key);
+            rt.frame(0.);
+            let analysis = element(&rt, "analysis-dock").rect;
+            let button = element(&rt, "replay-retry-42");
+            let retry_help = button.help.unwrap();
+            assert!(retry_help.contains(retry));
+            assert!(retry_help.contains(&i18n::translated(language, "Space")));
+            let db = Archive::at(test_directory("replay-ui").join("runs.sqlite3")).unwrap();
+            rt.update(|s, tx| {
+                s.archive = Some(db);
+                tx.focus("replay-retry-42", true);
+            });
+            rt.frame(0.02);
+            assert_eq!(
+                rt.help_tooltip().map(|(text, _)| text),
+                Some(retry_help.as_str())
+            );
+            rt.key(KeyEvent {
+                key: Key::Text(" ".into()),
+                mods: Mods::default(),
+            });
+            rt.frame(0.2);
+            assert_eq!(rt.state.loading_replay(), Some(42));
+            assert!(!rt.state.transport.playing);
+            assert!(rt.find("replay-retry-42").is_none());
+            assert_eq!(element(&rt, "analysis-dock").rect, analysis);
+            let status = element(&rt, "replay-status-42");
+            assert!(!status.text_cut);
+            let button = element(&rt, "replay-cancel-42");
+            let cancel_help = button.help.unwrap();
+            assert!(cancel_help.contains(cancel));
+            let [x, y, w, h] = button.rect;
+            assert!(x >= 0. && x + w <= size.0 && y >= 0. && y + h <= size.1);
+            rt.pointer_move(x + w / 2., y + h / 2.);
+            rt.frame(0.02);
+            rt.frame(0.4);
+            assert_eq!(
+                rt.help_tooltip().map(|(text, _)| text),
+                Some(cancel_help.as_str())
+            );
+            tap(&mut rt, "play");
+            assert!(rt.state.transport.playing);
+            tap(&mut rt, "play");
+            if size.0 >= COMPACT_WIDTH {
+                let row = element(&rt, "record-42");
+                assert!(row.label.unwrap().contains("Loading replay…"));
+                tap(&mut rt, "record-43");
+                assert_eq!(rt.state.loading_replay(), Some(43));
+                assert_eq!(element(&rt, "record-42").rect, row.rect);
+                tap(&mut rt, "latest-run");
+                assert_eq!(rt.state.loading_replay(), None);
+                tap(&mut rt, "record-42");
+                tap(&mut rt, "archive-toggle");
+                assert!(rt.find("record-42").is_none());
+                assert!(rt.find("replay-cancel-42").is_some());
+                tap(&mut rt, "archive-toggle");
+                rt.update(|s, tx| {
+                    s.archive_query.text = "#43".into();
+                    tx.focus("archive-search", true);
+                });
+                rt.frame(0.2);
+                assert!(rt.find("record-42").is_none());
+            }
+            assert_eq!(
+                rt.elements()
+                    .iter()
+                    .filter(|e| e.key.as_deref() == Some("replay-cancel-42"))
+                    .count(),
+                1
+            );
+            tap(&mut rt, "replay-cancel-42");
+            assert_eq!(rt.state.loading_replay(), None);
+            assert!(matches!(rt.state.selection, Selection::Latest));
+            if size.0 >= COMPACT_WIDTH {
+                assert!(element(&rt, "archive-search").focused);
+            } else {
+                // Startup restore can precede the first analysis and history layout.
+                let mut startup = State::default();
+                startup.ui.language = language;
+                startup.archive = rt.state.archive.clone();
+                startup.handle = Some(app.handle());
+                startup.records = rt.state.records.clone();
+                startup.open_replay(43);
+                let mut rt = Runtime::new(startup, super::super::view, size, Env::default());
+                rt.frame(0.);
+                assert!(rt.find("runs-dock").is_none());
+                assert_eq!(
+                    element(&rt, "replay-status-43").text.as_deref(),
+                    Some("正在加载回放… #43")
+                );
+                rt.update(|_, tx| tx.focus("replay-cancel-43", true));
+                rt.frame(0.02);
+                rt.key(KeyEvent {
+                    key: Key::Enter,
+                    mods: Mods::default(),
+                });
+                rt.frame(0.02);
+                assert_eq!(rt.state.loading_replay(), None);
+            }
+        }
     }
 
     #[test]
@@ -1966,6 +2533,7 @@ mod tests {
                 "nav-runs",
                 "nav-analysis",
                 "export",
+                "experiments-toggle",
                 "commands",
                 "nav-config",
                 "focus-layout",

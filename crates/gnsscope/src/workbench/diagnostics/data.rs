@@ -46,7 +46,7 @@ pub fn nice_range(min: f32, max: f32, step: f32) -> (f32, f32) {
 
 // ---------------------------------------------------------------- tracking
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Metric {
     #[default]
     Cn0,
@@ -330,7 +330,7 @@ pub(super) fn pvt_age(telemetry: &Telemetry) -> Option<u32> {
 }
 
 // Archives without either age field keep their original per-snapshot behavior.
-fn is_new_pvt(telemetry: &Telemetry) -> bool {
+pub(super) fn is_new_pvt(telemetry: &Telemetry) -> bool {
     matches!(pvt_age(telemetry), None | Some(0))
 }
 
@@ -392,7 +392,7 @@ fn minus(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Reference {
     #[default]
     Median,
@@ -563,7 +563,7 @@ pub fn last_fix_before(fixes: &[Fix], cursor: usize) -> Option<&Fix> {
 
 // ----------------------------------------------------------------- compare
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Basis {
     #[default]
     Selected,

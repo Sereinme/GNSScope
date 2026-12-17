@@ -1,10 +1,30 @@
 # GNSScope UI Architecture
 
 `gnsscope` is the Rune Signal Workbench at [`crates/gnsscope`](../crates/gnsscope/Cargo.toml).
-It processes recorded GPS L1 C/A IQ through `gnss-core` and presents receiver results
-for live inspection and archived replay. The desktop and storage choices are recorded
+It processes recorded GPS L1 C/A or GPS L2C IQ through `gnss-core` and presents
+receiver results for live inspection and archived replay. The desktop and storage choices are recorded
 in [ADR-0006](adr/0006-rune-signal-workbench.md) and
 [ADR-0003](adr/0003-sqlite-processing-run-library.md).
+
+## Standalone GPS L2C
+
+Choose **GPS-L2C** in New Run for a 10.23 Msps zero-IF recording with signed
+interleaved Int8 I/Q. The [desktop adapter](../crates/gnsscope/src/l2c.rs)
+uses the full recording. It rejects external navigation and position priors.
+The [receiver](../crates/gnss-core/src/l2c/receiver.rs) emits a common observation
+every 200 ms and one final observation if a partial interval remains. A sample
+index counts complex I/Q pairs. The processing watermark may be ahead of the
+observation and must not be used to compute the GPS time of the position.
+
+The [L2C view](../crates/gnsscope/src/workbench/l2c_view.rs) shows CM and CL
+lock separately. Each PRN counts once. A channel can track before it has enough
+CNAV data to form a pseudorange. Only the receiver selects the satellites for
+a fix. The snapshot and CSV preserve missing measurements, clock and velocity
+fields. Use the GPS time of a fix for comparisons across receivers. The receiver
+clock offset depends on the choice of the recording's local time origin.
+For new GPS-L2C records the satellite table shows `σρ (m)` next to the code residual. The value is the solver's modeled pseudorange standard deviation for that PRN, in meters. The least-squares weight is `1/σρ²`. A residual is the difference after fitting. The two columns have different meanings even though both use meters. Unused or unavailable diagnostics stay blank. `cn0_dbhz` reports the CM component averaged over the entire 20 ms symbol.
+
+New snapshots carry a `sigma_column` flag so a new run with zero fixes still exports the trailing `sigma_m` column. A snapshot without the flag retains its original column set. Opening a prior recording never recomputes a weight from today's settings. The [export check](../scripts/check-l2c-export.py) compares each sample and satellite against the corresponding core result. Pass `--require-sigma` for the new format. `GPS-L2CM` keeps its single-satellite preview and original export format.
 
 ## Workbench
 
@@ -68,6 +88,20 @@ analysis tab, satellite item, or event row opens its context menu. The menu is
 anchored in window coordinates and constrained to the window bounds. It offers
 opening a tab in either pane, single-satellite tracking, or locating an event
 at the shared cursor. Escape or an outside click dismisses it.
+
+## Projects and experiment comparison
+
+In 0.7.0, a project groups recordings and their processing runs. A file recording is identified by the stored path and sample format. This keeps identical filenames in different directories separate. Renaming a run changes its display name. The source path, settings and receiver output stay in `analysis_runs`. Project and recording membership, individual run overrides, names, notes and favorites live in separate tables. Assigning a whole recording regroups its runs, including previously assigned exceptions.
+
+Each open run tab stores a compact checkpoint. Switching tabs uses the same asynchronous replay loader as opening a history entry. Inactive tabs keep no copy of the receiver snapshot. The `analysis_workspace` preference retains the active session at the version 1 root and records the other tabs in strip order. Startup checks the saved IDs against the local library. Closing a tab leaves the run in the library. A split inside a tab still shows two synchronized views of one run.
+
+Open **Experiment comparison** in Commands or with the toolbar button. The [comparison worker](../crates/gnsscope/src/workbench/comparison/experiments.rs) reduces completed L1 C/A and GPS-L2C snapshots off the UI thread. `experiments.v1` stores run IDs, baseline, time mode, window and PRN. Reference coordinates and paths are session-local. The panel compares two to eight runs, or one run against independent truth. Use elapsed time to study repeated processing of a recording. GPS time is appropriate only when timestamps overlap. Relative positions describe differences between solutions. To measure errors, supply independent WGS84 ECEF coordinates in meters. A static CSV has one `x_m,y_m,z_m` row. A moving reference uses `gps_week,gps_sow,x_m,y_m,z_m` in strictly increasing GPS time. ENU uses the reference position as the origin and reports solution minus reference. Matching stops at gaps and at the ends of the supplied trajectory. Reference data is used only for analysis.
+
+## Research figures
+
+The Signal page keeps a bounded window ending at the replay cursor. Each FFT row uses sample index divided by sampling rate. Per-bin maxima retain the winning sample. The correlator page uses the stored Early and Late magnitudes and the Euclidean norm of the two Prompt components. Missing snapshots and unconfirmed locks are separate states.
+
+[Research exports](../crates/gnsscope/src/workbench/paper.rs) use the selected interval before display decimation. CSV and the JSON report retain Hz, seconds, the run identity, signal, component, lock filter and time basis where applicable. The experiment worker parses archived L1 decimal measurements directly to preserve their last bit. The default L1 replay CSV retains 0.6 rounding. SVG and PDF contain vector geometry. PNG uses the same scene at 300 dpi. The export worker writes a complete file before replacing the destination. Test the interaction on a copy of the pre-project archive with [the U4 check](../scripts/check-u4-export.py).
 
 ## Replay diagnostics
 
@@ -197,19 +231,80 @@ within two chips of the peak. A scan that cannot meet the budget keeps its summa
 These are per-run diagnostic limits. SQLite storage also includes other snapshots,
 annotations, preferences and WAL overhead.
 
-With `restore_run` enabled, the `analysis_workspace` preference stores version 1,
-the completed run ID, and its last location. Discrete navigation checkpoints the
-location, and close or quit captures the final playback cursor. The workbench
-reopens paused and clamps the saved epoch to the available snapshots. Older
-libraries, invalid preferences and missing records fall back to the latest
-completed run or the built-in example. The preference stores neither active job
-state nor chart zoom, A/B markers, transient menus, or history stacks. These
-writes affect only the preference row in SQLite.
+### Opening a saved run
+
+[`replay.rs`](../crates/gnsscope/src/replay.rs) can reuse the latest complete,
+validated in-memory run. For other snapshots one background thread opens a
+separate SQLite connection, reads the row, decodes the snapshot and checks signal
+identity and matrix limits. The archive index and small preferences still load at
+startup. Loading a saved run leaves the current analysis interactive. The history
+row indicates progress. The status strip keeps Cancel or Retry reachable even
+when the list is hidden or filtered. Escape dismisses editors and overlays first.
+
+The worker keeps a single pending request and a single ready result. Every new
+request has its own cancellation token, including a retry for the same record.
+Only a matching token can change the visible run or report a failure. A pending
+read yields between decoding steps. One SQLite query or one large object can
+still finish after cancellation. Choosing New Run, returning to the live run or
+closing the window invalidates pending work. Receiver pause, cancellation and
+queue transitions have their own state. A failed manual switch keeps the prior
+view available for inspection and retry.
+
+With `restore_run` enabled, the version 1 `analysis_workspace` preference stores
+the completed run ID, layout, active pane, independent selections, event context
+and shared time. Its optional measurement fields include the time reference,
+per-pane chart and spectrum markers, pinned inspection, position reference and
+acquisition selection. [`measurements.rs`](../crates/gnsscope/src/workbench/diagnostics/measurements.rs)
+checks saved coordinates against available samples and grids. Missing fields
+use defaults. Chart zoom, hover, transient menus, active jobs and navigation
+stacks stay local to the session. Annotations keep their separate table.
+
+Discrete navigation checkpoints the preference. Closing saves the current
+completed workspace without replacing it with a pending selection. Startup
+restores a paused view, clamps the cursor and tries other completed records if
+the requested one is unavailable. Only the original ID receives the saved
+measurements. Once all startup candidates fail, the built-in example is available
+with a retry action. Completed rows and CSV values stay immutable.
 
 ## Verification
 
 Use `cargo test --locked -p gnsscope` for workbench and receiver-adapter tests.
+
+The [workspace check](../scripts/check-u3-workspace.py) takes `--binary`, a checkpointed pre-U3 `--library` and a fresh `--out` directory under `target/rc070/round6`. The fixture is the mixed four-run library produced by the [L2C desktop check](../scripts/check-l2c-pvt.py) before project support. It contains L1, CM, L2C and zero-input runs. The workspace check uses private copies and compares each original row after interaction. Copies of an L2C record test selection and restart with identical settings. Use separate receiver runs to evaluate parameter changes.
 After `cargo build --release --locked`, run `python3 -B scripts/check-rune-workbench.py --binary target/release/gnsscope --output-dir target/workbench-review` to exercise the native interface directly. Choose a new or empty output directory for each run. It retains screenshots, element trees, interaction scripts, and isolated libraries even on failure. See the [macOS workflow](macos-packaging.md) for the packaged application.
+
+For a real receiver job alongside a saved two-pane analysis, use
+[`check-replay-interaction.py`](../scripts/check-replay-interaction.py).
+[`check-signal-replay.py`](../scripts/check-signal-replay.py) verifies old library
+copies and L1 and CM exports across restart. Pass `--binary` and a new `--out`
+under `target/rc070/round3/dev-interaction/` to each. The scripts retain their
+isolated libraries, actions, element trees and images.
+
+The macOS [L2C run check](../scripts/check-l2c-pvt.py) takes `--binary` and a new
+`--out` under `target/rc070/round4/qa/`. It uses the LabSat 4 L2C recording, the
+previous pass's mixed L1/CM library and its original L1, demo and CM fixtures.
+It processes an isolated copy with no navigation file, moves that copy offline,
+then reopens the result and checks the exported bytes. It repeats the test with
+zero IQ. Pass the resulting `runs.sqlite3` as `--library` to the
+[L2C interaction check](../scripts/check-l2c-interaction.py), along with the same
+`--binary` and a new `--out`. This checks first-fix navigation, playback,
+restoration, scrolling and cancellation in separate copies.
+
+[`benchmark-history.py`](../scripts/benchmark-history.py) accepts `--candidate`
+and a new `--out` below `target/rc070/round3/dev-bench/`. It needs the frozen
+second-round executable, two seed libraries and the LabSat 4 L1 file. It runs
+one warmup and five alternating pairs across six scenarios. Use
+[`replay-flamegraph.py`](../scripts/replay-flamegraph.py) to convert macOS
+`sample` reports to per-thread SVGs. Sampling and timed runs are separate.
+
+`GNSSCOPE_DESKTOP_TIMING=1` logs request, query, decode, validation, application
+and first view construction. Frame CPU and view construction don't establish
+input-to-display latency. [`presentation.rs`](../crates/gnsscope/src/presentation.rs)
+correlates drawn frames with platform presentation times when
+`GNSSCOPE_PRESENTATION_TIMING=1`. This mode excludes scripts. The separate
+`script` value with `--window-script` on macOS measures the interval from a
+history action handler to a presented loading indicator. Keep missing timestamps
+and superseded requests out of the latency distribution and report their count.
 
 Use the [roadmap](roadmap.md) for interaction
 and release gates and the [receiver audit](receiver-readiness-audit.md) for the

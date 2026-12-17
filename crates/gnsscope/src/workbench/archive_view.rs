@@ -2,7 +2,7 @@ use super::{
     CONTROL_RADIUS, ITEM_GAP, Icon, MONO, RELATED_GAP, SECTION, TITLE, Theme, UI_BODY, UI_DETAIL,
     button, command_key, divider, dot, icon_button, label, sidebar_panel,
 };
-use super::{literal, source_title};
+use super::{ReplayFeedback, activate_button, literal, source_title};
 use crate::archive::{Outcome, Record, SnapshotSize};
 use crate::i18n;
 use crate::preferences::Language;
@@ -12,17 +12,35 @@ use rune::{Color, Cursor, El, col, el, row, text_input};
 use std::sync::atomic::Ordering;
 
 mod landmarks;
+mod library;
+mod organizer;
 
 pub(super) fn view(state: &State, t: Theme) -> El {
+    let mut commands = row().gap(ITEM_GAP).center_y();
+    if state.displayed_source().is_some() {
+        commands = commands.child(activate_button(
+            icon_button(
+                t,
+                "runs-copy-settings",
+                "Copy to draft",
+                Icon::Copy,
+                false,
+                false,
+            ),
+            |s, _| s.copy_to_draft(),
+        ));
+    }
     let mut top = col().gap(RELATED_GAP).child(
         row()
             .center_y()
             .justify_between()
             .child(label("Runs", TITLE, t.ink))
             .child(
-                icon_button(t, "new-analysis", "New analysis", Icon::New, false, false)
-                    .help_keys([command_key('N')])
-                    .on_press(State::open_draft),
+                commands.child(
+                    icon_button(t, "new-analysis", "New analysis", Icon::New, false, false)
+                        .help_keys([command_key('N')])
+                        .on_press(State::open_draft),
+                ),
             ),
     );
     if let Some(source) = &state.source {
@@ -55,14 +73,17 @@ pub(super) fn view(state: &State, t: Theme) -> El {
                     ))
                     .child(status(title, ink)),
             )
-            .child(literal(source_title(source), UI_BODY, t.ink).truncate())
-            .on_press(|s: &mut State| {
-                if !matches!(s.selection, Selection::Latest) {
-                    s.reset_cursor();
-                }
-                s.selection = Selection::Latest;
-                s.dock = Dock::Analysis;
-            });
+            .child(
+                literal(
+                    state
+                        .latest_record
+                        .and_then(|id| state.projects.run_name(id))
+                        .map_or_else(|| run_title(source, state.active_settings), str::to_owned),
+                    UI_BODY,
+                    t.ink,
+                )
+                .truncate(),
+            );
         if state.busy() {
             let fraction =
                 state.processed.min(state.total_samples) as f32 / state.total_samples.max(1) as f32;
@@ -90,6 +111,14 @@ pub(super) fn view(state: &State, t: Theme) -> El {
                         .child(el().w(0.0).grow(1.0 - fraction).h(3.0)),
                 );
         }
+        let latest = activate_button(latest, |s, _| {
+            s.cancel_replay();
+            if !matches!(s.selection, Selection::Latest) {
+                s.reset_cursor();
+            }
+            s.selection = Selection::Latest;
+            s.dock = Dock::Analysis;
+        });
         let mut active = col().gap(ITEM_GAP).child(latest);
         if state.busy() {
             active = active.child(
@@ -149,6 +178,13 @@ pub(super) fn view(state: &State, t: Theme) -> El {
         if !closed {
             let mut items = col();
             for (index, (source, settings)) in state.queue.iter().enumerate() {
+                let span = if settings.l2c() {
+                    settings.signal.title().to_owned()
+                } else if settings.cm() {
+                    format!("L2C CM · G{:02}", settings.prn)
+                } else {
+                    format!("{} ms", settings.duration_ms)
+                };
                 let selected = matches!(state.selection,Selection::Queued(i) if i==index);
                 items = items.child(
                     row()
@@ -161,11 +197,11 @@ pub(super) fn view(state: &State, t: Theme) -> El {
                                 .key(format!("queue-open-{index}"))
                                 .a11y_value(if selected { "Selected" } else { "" })
                                 .label(format!(
-                                    "{} {} · {} · {} ms",
+                                    "{} {} · {} · {}",
                                     i18n::tr("Queued"),
                                     index + 1,
                                     source_title(source),
-                                    settings.duration_ms
+                                    span
                                 ))
                                 .grow(1.)
                                 .min_w(0.)
@@ -177,10 +213,7 @@ pub(super) fn view(state: &State, t: Theme) -> El {
                                     )
                                     .truncate(),
                                 )
-                                .child(
-                                    label(format!("{} ms", settings.duration_ms), MONO, t.muted)
-                                        .truncate(),
-                                )
+                                .child(label(span, MONO, t.muted).truncate())
                                 .on_press(move |s: &mut State| s.open_queue(index)),
                         )
                         .child(
@@ -228,16 +261,14 @@ pub(super) fn view(state: &State, t: Theme) -> El {
         .iter()
         .filter(|entry| {
             state.archive_filter.is_none_or(|o| o == entry.outcome)
-                && (query.is_empty()
-                    || entry.matches(&query)
-                    || i18n::tr(entry.outcome.label()).contains(&query)
-                    || source_title(&entry.source).contains(&query)
-                    || format!("#{}", entry.id) == query)
+                && state.projects.matches(entry, &query)
         })
         .collect();
     let total = state.records.len();
     let summary = if total == entries.len() {
         format!("{total} saved")
+    } else if state.ui.language == Language::Chinese {
+        format!("{} / {total} 条", entries.len())
     } else {
         format!("{} of {total}", entries.len())
     };
@@ -255,6 +286,7 @@ pub(super) fn view(state: &State, t: Theme) -> El {
         return list.child(history);
     }
     let lang = state.ui.language;
+    history = history.child(organizer::view(state, t));
     let file_bytes = state
         .archive
         .as_ref()
@@ -281,9 +313,19 @@ pub(super) fn view(state: &State, t: Theme) -> El {
         .hover(t.ink.alpha(0.08))
         .border(1.0, t.border)
         .focus_ring(1.0, 1.0, t.cyan)
-        .placeholder(i18n::tr("Search name, date or #ID"), t.quiet)
+        .placeholder(
+            lang.choose("Name, note, path or #ID", "名称、备注、路径或编号"),
+            t.quiet,
+        )
+        .help(lang.choose(
+            "Search project, recording, run, notes, date or #ID",
+            "搜索项目、录制、运行、备注、日期或编号",
+        ))
         .on_edit(|s: &mut State| &mut s.archive_query)
-        .on_input_change(|s: &mut State, _| s.archive_limit = ARCHIVE_PAGE_SIZE);
+        .on_input_change(|s: &mut State, _| {
+            s.archive_limit = ARCHIVE_PAGE_SIZE;
+            s.projects.collapsed.clear();
+        });
     let mut filters = row().gap(ITEM_GAP).flex_wrap();
     for (outcome, key, title) in [
         (None, "archive-all", "All"),
@@ -302,6 +344,7 @@ pub(super) fn view(state: &State, t: Theme) -> El {
                 .on_press(move |s: &mut State| {
                     s.archive_filter = outcome;
                     s.archive_limit = ARCHIVE_PAGE_SIZE;
+                    s.projects.collapsed.clear();
                 }),
         );
     }
@@ -311,35 +354,8 @@ pub(super) fn view(state: &State, t: Theme) -> El {
                 .child(Icon::Search.draw(16., t.quiet).absolute(8., 6.)),
         )
         .child(filters);
-    let mut records = col();
-    let mut last_day = String::new();
-    for record in entries.iter().take(state.archive_limit) {
-        let date = record.date();
-        let (day, time) = date.split_once(" · ").unwrap_or((&date, ""));
-        if day != last_day {
-            records = records.child(
-                label(day, MONO, t.quiet)
-                    .pt(if last_day.is_empty() { 0. } else { RELATED_GAP })
-                    .pb(ITEM_GAP),
-            );
-            last_day = day.to_owned();
-        }
-        records = records.child(record_row(
-            record,
-            time,
-            state.history().is_some_and(|r| r.entry.id == record.id),
-            state
-                .archive
-                .as_ref()
-                .map_or(SnapshotSize::Unknown, |archive| {
-                    archive.snapshot_size(record.id)
-                }),
-            lang,
-            t,
-        ));
-    }
     if !entries.is_empty() {
-        history = history.child(records);
+        history = history.child(library::view(state, t, &entries));
     }
     if entries.is_empty() {
         history = history.child(
@@ -354,6 +370,9 @@ pub(super) fn view(state: &State, t: Theme) -> El {
             )
             .key("archive-empty"),
         );
+        if total > 0 {
+            history = history.child(organizer::reset_filters(state, t));
+        }
     } else if entries.len() > state.archive_limit {
         history = history.child(
             button(t, "archive-more", "Show more", false, false)
@@ -489,16 +508,31 @@ fn status(name: &str, ink: Color) -> El {
         .child(dot(ink))
         .child(label(name, UI_DETAIL, ink))
 }
-fn record_row(
-    record: &Record,
-    time: &str,
-    selected: bool,
-    size: SnapshotSize,
-    lang: Language,
-    t: Theme,
-) -> El {
+fn run_title(source: &crate::Source, settings: crate::Settings) -> String {
+    if settings.l2c() {
+        format!("GPS-L2C · {}", source_title(source))
+    } else if settings.cm() {
+        format!("L2C CM · G{:02} · {}", settings.prn, source_title(source))
+    } else if matches!(source, crate::Source::File { .. }) {
+        format!("L1 C/A · {}", source_title(source))
+    } else {
+        source_title(source)
+    }
+}
+
+fn record_row(state: &State, record: &Record, time: &str, t: Theme) -> El {
     let id = record.id;
-    let source = source_title(&record.source);
+    let feedback = ReplayFeedback::current(state).filter(|feedback| feedback.id() == id);
+    let selected = state.history().is_some_and(|r| r.entry.id == id);
+    let size = state
+        .archive
+        .as_ref()
+        .map_or(SnapshotSize::Unknown, |archive| archive.snapshot_size(id));
+    let lang = state.ui.language;
+    let source = state
+        .projects
+        .run_name(id)
+        .map_or_else(|| run_title(&record.source, record.settings), str::to_owned);
     let size_label = snapshot_size_text(size, lang);
     let bytes = match size {
         SnapshotSize::Bytes(bytes) => Some(bytes),
@@ -508,12 +542,21 @@ fn record_row(
         "Saved snapshot payload only. Older runs and some scans may have no acquisition matrix. Run metadata and SQLite overhead count toward library files.",
         "仅计已保存快照的负载。早期任务与部分扫描可能缺少捕获矩阵。任务元数据与 SQLite 开销计入库文件占用。",
     );
-    run_row(t, selected)
+    let (title, ink) = feedback.map_or_else(
+        || (record.outcome.label(), outcome_ink(record.outcome, t)),
+        |feedback| feedback.status(t),
+    );
+    let control = run_row(t, selected)
+        .min_w(0.)
+        .grow(1.)
+        .w(0.)
         .key(format!("record-{id}"))
+        .help(library::run_help(state, record))
+        .help_delay(super::HELP_DELAY)
         .label(format!(
             "{source}, {} {id}, {} · {size_label}",
             lang.choose("run", "任务"),
-            i18n::tr(record.outcome.label()),
+            i18n::tr(title),
         ))
         .child(
             literal(
@@ -532,25 +575,26 @@ fn record_row(
                 .center_y()
                 .gap(ITEM_GAP)
                 .child(
-                    label(format!("{time}  #{id}"), MONO, t.muted)
+                    label(format!("#{id}  {time}"), MONO, t.muted)
                         .grow(1.)
                         .min_w(0.)
                         .truncate(),
                 )
-                .child(status(
-                    record.outcome.label(),
-                    outcome_ink(record.outcome, t),
-                )),
+                .child(status(title, ink).key(format!("record-status-{id}"))),
         )
         .child(
             literal(size_label, UI_DETAIL, t.muted)
+                .truncate()
                 .key(format!("record-snapshot-size-{id}"))
                 .help(storage_help(bytes, lang, size_help)),
         )
-        .on_press(move |s: &mut State| {
-            s.open_replay(id);
-            s.save_workspace();
-        })
+        .keyboard_focus_only()
+        .preserve_focus_on_press(true);
+    row()
+        .center_y()
+        .gap(ITEM_GAP)
+        .child(activate_button(control, move |s, _| s.open_replay(id)))
+        .child(organizer::run_tools(state, t, id))
 }
 
 fn snapshot_size_text(size: SnapshotSize, lang: Language) -> String {

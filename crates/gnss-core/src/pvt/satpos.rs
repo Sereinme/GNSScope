@@ -27,7 +27,23 @@ pub fn satellite_position(eph: &Ephemeris, t: f64) -> SatPos {
     let tk = gps_time_diff(t, eph.toe); // time from ephemeris ref
     let n = n0 + eph.delta_n; // corrected mean motion
     let mk = eph.m0 + n * tk; // mean anomaly
+    propagate(eph, t, tk, a, mk)
+}
 
+/// IS-GPS-200N Table 30-II. Mean motion uses A0, radius uses Ak.
+pub(crate) fn cnav_position(cnav: &crate::nav::cnav::CnavEphemeris, t: f64) -> SatPos {
+    let eph = &cnav.eph;
+    let a0 = eph.sqrt_a * eph.sqrt_a;
+    let tk = gps_time_diff(t, eph.toe);
+    let n0 = (MU_GPS / a0.powi(3)).sqrt();
+    let mk = eph.m0 + (n0 + eph.delta_n + 0.5 * cnav.delta_n_dot * tk) * tk;
+    let mut sat = propagate(eph, t, tk, a0 + cnav.a_dot * tk, mk);
+    // §30.3.3.3.1.1. The shared clock model already subtracts raw TGD.
+    sat.clock_correction_s += cnav.isc_l2c;
+    sat
+}
+
+fn propagate(eph: &Ephemeris, t: f64, tk: f64, a: f64, mk: f64) -> SatPos {
     // Solve Kepler's equation: M = E - e·sin(E). Newton iteration.
     let mut e = mk;
     for _ in 0..30 {

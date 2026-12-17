@@ -7,6 +7,7 @@ use crate::State;
 use crate::workspace::Analysis;
 pub(crate) use data::Metric as TrackingMetric;
 use data::{AcqSort, Basis, Metric, Reference};
+pub(crate) use measurements::Measurements;
 use rune::{El, col, el};
 
 mod acquisition;
@@ -14,19 +15,21 @@ mod chart;
 mod compare;
 mod data;
 pub(super) mod inspector;
+mod measurements;
 mod navigation;
 mod position;
 mod signal;
 mod tracking;
 mod widgets;
 
-/// Interaction state of the diagnostic pages. Never persisted.
+/// Live page state. Only [`Measurements`] crosses a session boundary.
 #[derive(Default)]
 pub(crate) struct DiagnosticsState {
     pub(crate) loss: Option<crate::loss::Loss>,
-    pub(super) choose_loss_peer: bool,
+    pub(super) choose_tracking_peer: bool,
     metric: Metric,
     raw_tracking: bool,
+    correlators: tracking::CorrelatorCache,
     single_tracking: chart::single::Interaction,
     charts: chart::Charts,
     acquisition: acquisition::Explorer,
@@ -113,11 +116,44 @@ pub(crate) fn close_expanded(state: &mut State, tx: &mut rune::Tx) -> bool {
     chart::close(state, tx)
 }
 
+pub(super) fn compare_tracking(s: &mut State, prn: u8) {
+    let Some(run) = s.display_run() else {
+        return;
+    };
+    if !s.diagnostics.single_tracking() || s.focus_prn == Some(prn) || !(1..=32).contains(&prn) {
+        return;
+    }
+    if let Some(loss) = s.diagnostics.loss {
+        let Some(evidence) = loss.evidence(run) else {
+            return;
+        };
+        let rate = s.shown_settings().sample_rate_hz.max(1) as f64;
+        if !loss
+            .comparisons(run, loss.interval(run, &evidence, rate), rate)
+            .contains(&prn)
+        {
+            return;
+        }
+    } else if !super::locked::prns(&run.epochs)[usize::from(prn)] {
+        return;
+    }
+    s.navigate(|s| {
+        let side = s.active_side();
+        s.open_other(crate::Page::Tracking, Some(prn), true, None);
+        s.diagnostics.review_loss(None);
+        s.activate_side(side);
+        chart::single::sync_peer(s);
+    });
+}
+
 impl DiagnosticsState {
+    pub(crate) fn rewind_spectrum(&mut self, cursor: usize) {
+        self.charts.spectrum.rewind(cursor)
+    }
     pub(crate) fn review_loss(&mut self, loss: Option<crate::loss::Loss>) {
         if self.loss != loss {
             self.loss = loss;
-            self.choose_loss_peer = false;
+            self.choose_tracking_peer = false;
             self.reset_single_range();
         }
     }
@@ -131,6 +167,7 @@ impl DiagnosticsState {
 
     pub(crate) fn set_single_tracking(&mut self, active: bool) {
         if self.single_tracking.active != active {
+            self.choose_tracking_peer = false;
             if !active {
                 self.review_loss(None);
             }
@@ -154,6 +191,7 @@ impl DiagnosticsState {
     }
 
     pub(crate) fn leave_page(&mut self) {
+        self.choose_tracking_peer = false;
         self.review_loss(None);
         self.charts.expanded = None;
         self.single_tracking = Default::default();
@@ -161,7 +199,8 @@ impl DiagnosticsState {
     }
 
     pub(crate) fn change_tracking_focus(&mut self, selected: bool) {
-        self.review_loss(None);
+        self.choose_tracking_peer = false;
+        self.loss = None;
         self.acquisition.follow_focus();
         if selected {
             self.single_tracking.clear_pointer();

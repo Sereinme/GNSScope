@@ -3,6 +3,43 @@ use crate::Page;
 use rune::{Env, Runtime, WheelEvent};
 
 #[test]
+fn spectrum_measurements_reject_invalid_or_missing_bins_independently() {
+    use crate::workbench::diagnostics::DiagnosticsState;
+    let mut run = crate::demo::run();
+    run.epochs.truncate(1);
+    let bins = vec![-90., -60., -50., -42.];
+    run.epochs[0].spectrum_dbfs = Some(bins.clone());
+    let data = Data::new(bins, 4e6);
+    let mut state = DiagnosticsState::default();
+    let view = &mut state.charts.spectrum;
+    view.x = Some(Span::new(0., 1e6));
+    view.tool = Tool::A;
+    view.place(data.bin(0));
+    view.tool = Tool::B;
+    view.place(data.bin(3));
+    view.place(data.bin(2));
+    let json = serde_json::to_string(&state.measurements()).unwrap();
+    let mut restored = DiagnosticsState::default();
+    restored.restore_measurements(serde_json::from_str(&json).unwrap(), &run);
+    assert_eq!(restored.measurements(), state.measurements());
+    let view = &restored.charts.spectrum;
+    assert!(view.x.is_none());
+    assert_eq!(indices(&data, view), [Some(0), Some(3)]);
+    assert_eq!(
+        indices(&Data::new(vec![0.; 8], 4e6), view),
+        [Some(0), Some(6)]
+    );
+    run.epochs[0].spectrum_dbfs.as_mut().unwrap()[3] = f32::NAN;
+    state.charts.spectrum.cursor = Some(data.bin(usize::MAX));
+    restored.restore_measurements(state.measurements(), &run);
+    assert_eq!(restored.charts.spectrum.markers, [Some(data.bin(0)), None]);
+    assert_eq!(restored.charts.spectrum.cursor, None);
+    run.epochs[0].spectrum_dbfs = Some(vec![0.; 8]);
+    restored.restore_measurements(state.measurements(), &run);
+    assert_eq!(restored.measurements(), Default::default());
+}
+
+#[test]
 fn spectrum_readings_wrap_only_between_frequency_and_power() {
     assert_eq!(
         measurement_text("-1.278750001 MHz  ·  -31.8 dBFS"),

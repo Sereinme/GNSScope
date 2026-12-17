@@ -1,65 +1,42 @@
-# ADR-0002: 信号处理 trait 抽象与多频点预留
+# ADR-0002 信号身份、分量时序与处理接口
 
-**日期**: 2025-07-18  
-**状态**: 已接受
+2025-07-18 初版，2026-12-17 按 S2 修订，已接受。
 
 ## 背景
 
-GNSScope 的首个目标是 GPS L1 C/A，但用户明确要求为后续频点（GPS L1C、L2C、L5 等）预留扩展接口。不同 GNSS 信号的差异体现在：PRN 码长度与速率、导航电文结构、调制方式（BPSK/BOC/TMBOC）、导频/数据通道分离等。
+同一颗 GPS 卫星可以同时提供 L1 C/A 和 L2C CM。仅按 PRN 合并会覆盖通道状态，按通道计数又会重复计算独立卫星。读取 chunk、码周期、相干积分窗和导航符号也可能各有不同的边界。原案设想的 `SignalSpec`、`Acquisition`、`Tracking`、`NavDecoder` 四个 trait 未落地。本次修订取代原案的接口草图。
 
 ## 决策
 
-`gnss-core` 的信号处理管线采用 **trait-based 抽象**，当前仅实现 GPS L1 C/A：
+### 信号身份
 
-```rust
-// 信号描述 trait
-trait SignalSpec {
-    fn center_frequency() -> f64;      // 中心频率 (Hz)
-    fn code_rate() -> f64;             // 码速率 (chips/s)
-    fn code_length() -> usize;         // PRN 码长度 (chips)
-    fn prn_count() -> usize;           // 卫星数量
-}
+`gnss_core::signal` 用 `SignalId` 枚举有效组合。`spec()` 返回值类型 `SignalSpec`，其中 `Constellation`、`SignalFamily`、`Component` 分别表示星座、信号和分量。`SignalKey::new(signal, prn)` 校验当前支持的 G01–G32。一次解算任务记录内，捕获、跟踪、事件和观测量按完整键区分。跨记录还需保留记录身份和时间基准。按 `key.satellite()` 投影到 `SatelliteId`（星座和 PRN）后再统计独立卫星。
 
-// 捕获 trait
-trait Acquisition {
-    type Signal: SignalSpec;
-    fn search(&mut self, samples: &[Complex<f64>]) -> Option<AcquisitionResult>;
-}
+| `SignalId` | `as_str()` | 载波频率 Hz | 分量码速率 chip/s | 码长 chip | 码周期 ms | 默认相干积分 ms | 符号 ms | 二级码 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `GpsL1Ca` | `GPS-L1CA` | 1,575,420,000 | 1,023,000 | 1,023 | 1 | 1 | 20 | 无 |
+| `GpsL2Cm` | `GPS-L2CM` | 1,227,600,000 | 511,500 | 10,230 | 20 | 20 | 20 | 无 |
 
-// 跟踪 trait
-trait Tracking {
-    type Signal: SignalSpec;
-    fn process(&mut self, samples: &[Complex<f64>]) -> TrackingOutput;
-}
+按 IS-GPS-200 的 CM/CL 时分复用定义，CM 码速率只计算 CM 码片。波形处理另需区分交错时隙。CM 的 20 ms 对应编码后的发射符号。默认积分窗用于标称调度，实际相干积分需考虑符号同步和多普勒残差。
 
-// 导航电文解码 trait
-trait NavDecoder {
-    type Signal: SignalSpec;
-    fn decode(&mut self, symbols: &[f64]) -> Option<NavMessage>;
-}
-```
+### 绝对采样序号和 NCO
 
-### 当前实现
+遵循 [ADR-0001](0001-streaming-pipeline.md)，每个键持有独立 `SignalClock`。`sample_index()` 指向下一未消费的 IQ 样本。`advance(start, count)` 消费左闭右开区间，允许空块。跳样、重叠或末端溢出时返回错误并保持原状态。重新定位需显式建立新的时钟或恢复该位置的通道状态。
 
-- `gps_l1ca::GpsL1Ca` 实现 `SignalSpec`
-- `gps_l1ca::PcpsAcquisition` 实现 `Acquisition`
-- `gps_l1ca::DllPllTracking` 实现 `Tracking`
-- `gps_l1ca::L1CaNavDecoder` 实现 `NavDecoder`
+对整数采样率 `fs`、绝对采样序号 `n` 和间隔 `d` 毫秒，以 `1000 × n` 除以 `fs × d`。商为已完成的标称间隔数，余数保留不足一窗的进度。首个不早于边界的样本属于下一窗。调用方可按 `integration().samples_to_boundary()` 切块更新环路。末块不足一窗时保留进度。`code_period()` 和 `symbol()` 以文件起点为参考，真实码相位、比特同步和 TOW 由各自处理阶段确定。
 
-### 后续频点
+码 NCO 使用绝对码速率，载波 NCO 使用带符号的基带频率，均以微赫兹输入。相位按整数分子累积，分母为 `fs × 10⁶`，分别按码长和一周回绕。`new` 从文件零相位推算到指定样本，捕获后可用 `set_phase` 在当前样本对齐。`retune` 只改速率。经历过调频的通道须保留完整状态。相同样本位置应用相同调频时，读取 chunk 长度不影响结果。
 
-新频点只需添加对应模块实现相同 trait：
-```
-src/signals/
-├── gps_l1ca.rs      ← 当前实现
-├── gps_l1c.rs       ← 未来
-├── gps_l2c.rs       ← 未来
-└── gps_l5.rs        ← 未来
-```
+### L1 C/A 适配和持久化边界
+
+现有接收机使用具体类型。`L1CaIdentity::signal_key()` 只读适配 `AcquisitionResult`、携带 PRN 的 `StreamingTrackingUpdate`、比特同步和导航事件、跟踪观测量、伪距及多普勒观测量。`l1_ca_event_keys` 保留批次原顺序，PVT 事件取最终选中解的卫星行，候选解按各自的行单独读取。无效 PRN 使整个批次返回 `None`。该适配仅适用于来源明确的 L1 C/A 数据。
+
+桌面层负责 SQLite、快照和 CSV 的读写。使用稳定字符串和 PRN，避免依赖枚举序号或调试文本。仅在读取已知的 0.5、0.6 L1 C/A 历史格式时补身份，保留原快照。新格式的未知身份应显式报告。核心层无需序列化依赖。
+
+### GPS L2C 单频运行
+
+工作台使用 `GPS-L2C` 表示一项多星解算任务。每颗卫星用一条记录承载 CM 数据与 CL 导频的独立锁定状态。CM 软符号进入 CNAV 译码器，CL 只在真实导频相关通过后报告段号。CL 周期为 1.5 s，含 75 个 20 ms 段，星数按不同 PRN 统计。失锁重捕后用新的连续跟踪段重新确定电文时序。`GPS-L2CM` 仍指单星预览，历史记录保留原始内容。
 
 ## 后果
 
-- **正向**：添加新信号时核心管线（通道调度、PVT）无需改动
-- **正向**：单元测试可以针对每个信号独立编写
-- **代价**：初期需要多写 trait 定义和模块骨架，但 GPS L1 C/A 的具体实现不受影响
-- **注意**：不同信号的 PVT 观测值可能略有差异（如 L2C 的双频无电离层组合），届时需要扩展 observables 模块
+身份和时序接口可独立验证。生产调度、工作台消费和旧库兼容性仍需分别验收。新增分量时需定义波形、时序和证据范围。CM 的身份和时钟不能作为 CL 同步、CNAV 解码、L2 观测量或双频 PVT 的证据。只有实际解码和测量链产生的观测量才可进入解算。

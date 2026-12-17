@@ -7,6 +7,7 @@ import math
 import os
 from pathlib import Path
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -31,11 +32,13 @@ def inside(element, width, height, name):
 def check_icon_controls(elements, name):
     """Check rendered descendants, not just the button's accessible name."""
     keys = {e['key']: e for e in elements if e.get('key')}
-    icons = ('nav-runs', 'nav-config', 'nav-analysis', 'export', 'commands', 'focus-layout', 'open-settings', 'theme',
+    icons = ('nav-runs', 'nav-config', 'nav-analysis', 'export', 'experiments-toggle', 'commands', 'focus-layout', 'open-settings', 'theme',
              'new-analysis', 'copy-config', 'rerun', 'events-tab', 'events', 'reference-time',
              'open-iq', 'preset-recording', 'load-settings', 'save-settings', 'configure-draft',
              'first-epoch', 'prev-epoch', 'play', 'next-epoch', 'last-epoch', 'zoom-in', 'zoom-out',
-             'runs-pause', 'cancel', 'resume-queue', 'prev-event', 'next-event', 'inspector-pin')
+             'runs-pause', 'cancel', 'resume-queue', 'prev-event', 'next-event', 'inspector-pin',
+             'loss-review-compare', 'tracking-single-compare', 'tracking-single-zoom-in',
+             'tracking-single-zoom-out', 'tracking-single-reset')
     text_paths = [e['path'] for e in elements if e.get('text')]
     for key in icons:
         if key not in keys:
@@ -57,7 +60,16 @@ def check_titlebar(elements, name):
     gear = keys['open-settings']
     assert gear['role'] == 'button' and gear['label'] in ('Settings…', '设置…'), name
     assert gear['rect'][0] >= commands['rect'][0] + commands['rect'][2] - TOLERANCE, name
-    for e in (logo, commands, gear):
+    experiments = keys['experiments-toggle']
+    # Background controls yield focus to Rune menus and modal dialogs.
+    blocked = any(e.get('role') in {'menu', 'dialog', 'alertdialog'} and not e['inert']
+                  for e in elements)
+    assert experiments['inert'] == commands['inert'] == blocked, (name, experiments, commands)
+    assert experiments['focusable'] == (not blocked), (name, experiments)
+    assert experiments['label'] in (
+        'Experiment comparison', 'Close experiment comparison', '实验对照', '关闭实验对照'), (name, experiments)
+    assert experiments['label'] in experiments['help'], (name, experiments)
+    for e in (logo, experiments, commands, gear):
         inside(e, width, bar_h, name)
         assert abs(e['rect'][1] + e['rect'][3] / 2 - bar_h / 2) <= TOLERANCE, (name, e['key'], 'not centred')
     assert logo['rect'][0] + logo['rect'][2] <= commands['rect'][0] + TOLERANCE, (name, 'logo overlaps commands')
@@ -67,7 +79,8 @@ def check_titlebar(elements, name):
     assert ('nav-analysis' in keys) == (width < COMPACT_WIDTH), name
     assert {'nav-runs', 'nav-config', 'signal-heading'} <= keys.keys(), name
     row = [keys[k] for k in ('workbench-logo', 'nav-runs', 'nav-analysis', 'source-type',
-                             'signal-heading', 'export', 'commands', 'nav-config', 'focus-layout', 'open-settings') if k in keys]
+                             'signal-heading', 'export', 'navigation-back', 'navigation-forward', 'split-analysis',
+                             'experiments-toggle', 'commands', 'nav-config', 'focus-layout', 'open-settings') if k in keys]
     for e in row:
         inside(e, width, bar_h, name)
     for left, right in zip(row, row[1:]):
@@ -115,11 +128,23 @@ def check_partitions(screen, name, *, modal=False):
     ax, ay, ar, analysis_bottom = edges('analysis-dock')
     tx, timeline_top, tr, tb = edges('timeline-panel')
     vx, vy, vr, _ = edges('analysis-views')
+    analysis_top = tabs_top = header_bottom
+    if 'run-tabs' in screen:
+        rx, ry, rr, rb = edges('run-tabs')
+        meet('run tabs left', rx, ax)
+        meet('run tabs top', ry, header_bottom)
+        meet('run tabs right', rr, ar)
+        meet('run tabs bottom', rb, vy)
+        meet('run tabs height', rb - ry, 32)
+        tabs_top = rb
+        # In compact mode the strip stays above all three switchable docks.
+        if right - left < COMPACT_WIDTH:
+            analysis_top = rb
     for edge, actual, expected in (
             ('header left', hx, left), ('header top', hy, top), ('header right', hr, right),
             ('status left', sx, left), ('status right', sr, right), ('status bottom', sb, bottom),
-            ('analysis top', ay, header_bottom), ('analysis bottom', analysis_bottom, timeline_top),
-            ('tabs left', vx, ax), ('tabs top', vy, ay), ('tabs right', vr, ar),
+            ('analysis top', ay, analysis_top), ('analysis bottom', analysis_bottom, timeline_top),
+            ('tabs left', vx, ax), ('tabs top', vy, tabs_top), ('tabs right', vr, ar),
             ('timeline start', tx, ax), ('timeline right', tr, right), ('timeline bottom', tb, status_top)):
         meet(edge, actual, expected)
 
@@ -131,6 +156,8 @@ def check_partitions(screen, name, *, modal=False):
         meet(key + ' right inset', tr - r, tab_inset)
 
     bands = ('workbench-header', 'status-strip', 'analysis-views', 'timeline-panel')
+    if 'run-tabs' in screen:
+        bands += ('run-tabs',)
     rule = screen['workbench-header']['borderColor']
     assert not rule.endswith('00'), (name, 'transparent partition rule')
     for key in bands:
@@ -694,6 +721,90 @@ def check_simulated_review(render, demo, demo_settings):
     assert 'loss-review-unrecovered' not in recovered
 
 
+def check_event_comparison(render, path):
+    """Select the LOSS row, open its peer menu and choose G31 on a saved run."""
+    with closing(sqlite3.connect(path / 'demo.sqlite3')) as db:
+        settings, saved = db.execute('SELECT settings, snapshot FROM analysis_runs').fetchone()
+    demo = json.loads(saved)
+    times = snapshot_times(demo, settings)
+    row = loss_review_key(demo, times.index(5200), 16).replace('diagnose-loss-', 'event-')
+    review = ('jump-LOSS', 'events', row)
+    compare = (*review, 'loss-review-compare', 'loss-compare-g31')
+    metrics = ('cn0', 'doppler', 'pll-lock', 'dll-error')
+
+    def capture(name, *taps, **options):
+        name = 'u2-' + name
+        screen = render(name, *taps, library='demo', **options)
+        elements = json.loads((path / (name + '.tree.json')).read_text())['elements']
+        assert sum(e.get('key') == 'cursor-time' for e in elements) == 1
+        panes = {side: {e['key']: e for e in elements if e.get('key') and
+                        'analysis-' + side in e['path'].split('/')[:-1]} for side in ('left', 'right')}
+        return screen, panes
+
+    def readings(pane, prn, ms):
+        telemetry = demo['epochs'][times.index(ms)]['telemetry']
+        sat, = [s for s in telemetry['satellites'] if s['prn'] == prn]
+        expected = ['—'] * 4
+        if sat['channel'] == 'Healthy':
+            track, = [t for t in telemetry['tracks'] if t['prn'] == prn]
+            expected = [f"{sat['cn0']:.1f}", f"{sat['doppler']:.0f}",
+                        f"{track['pll_lock']:.3f}", f"{track['dll_error']:.3f}"]
+        assert pane['tracking-single-prn-value']['text'] == f'G{prn:02}'
+        assert pane['tracking-single-time-value']['text'] == f'{ms / 1000:g} s'
+        values = [pane[f'tracking-single-{metric}-value'] for metric in metrics]
+        assert [v['text'] for v in values] == expected, (prn, ms, expected, [v['text'] for v in values])
+        assert max(v['rect'][0] for v in values) - min(v['rect'][0] for v in values) <= 1
+        for metric, unit, value in zip(metrics, ('dB-Hz', 'Hz', '0–1', 'chips'), values):
+            suffix = pane[f'tracking-single-{metric}-unit']
+            assert suffix['text'] == unit and value['rect'][0] + value['rect'][2] <= suffix['rect'][0]
+            assert abs(value['rect'][1] - suffix['rect'][1]) <= 1
+
+    single, _ = capture('diagnose', *review, hover='loss-review-compare')
+    assert single['loss-review-classification']['text'] == 'Confirmed loss of lock'
+    capture('compare-focus', *review, focus_help='loss-review-compare',
+            events=[dict(t=1.95, type='key', name='Tab')], capture_at=2.65)
+    picker, _ = capture('peers', *review, 'loss-review-compare')
+    visible_in(picker, 'loss-compare-g31', 'loss-compare-options')
+    check_same_rects(single, picker, 'peer picker', ('tracking-single-canvas', 'loss-review-compare'))
+    for name, ms, extra in [('loss', 5200, ()), ('gap', 5700, ('next-epoch',) * 5),
+                            ('restored', 6400, ('loss-review-recovery',))]:
+        screen, panes = capture(name, *compare, *extra)
+        check_partitions(screen, name)
+        assert screen['cursor-time']['text'] == f'T + {ms / 1000:.3f} s'
+        readings(panes['left'], 16, ms)
+        readings(panes['right'], 31, ms)
+        if ms == 5200:
+            assert panes['left']['tracking-single-status']['text'] == 'Confirmed loss'
+        if ms == 6400:
+            assert panes['left']['tracking-single-status']['text'] == 'Lock restored'
+        for pane in panes.values():
+            visible_in(pane, 'tracking-single-canvas', 'Tracking')
+            visible_in(pane, 'tracking-single-cursor', 'tracking-single-canvas')
+            x, _, w, _ = pane['tracking-single-canvas']['rect']
+            expected_x = x + 7 + (w - 14) * (ms - 3200) / 5200
+            assert abs(pane['tracking-single-cursor']['rect'][0] - expected_x) <= 1
+    for side in ('left', 'right'):
+        extra = ('analysis-pane-switcher/activate-right-pane',) if side == 'right' else ()
+        # Compact layouts hide the run landmarks. Search for the same event first.
+        steps = [dict(t=0.25, type='tap', key='commands'),
+                 dict(t=0.65, type='type', text='confirmed-loss', every=0.035),
+                 dict(t=1.35, type='key', name='Enter')]
+        steps.extend(dict(t=2.0 + i * 0.6, type='tap', key=k) for i, k in enumerate((*compare[2:], *extra)))
+        compact, panes = capture('compact-' + side, events=steps, capture_at=4.65, size='540x520')
+        visible_in(compact, 'analysis-pane-switcher', 'analysis-dock')
+        assert bool(panes['left']) != bool(panes['right'])
+        readings(panes[side], 16 if side == 'left' else 31, 5200)
+        pane = panes[side]
+        visible_in(pane, 'tracking-single-prn-value', 'Tracking')
+        visible_in(pane, 'tracking-single-cn0-value', 'Tracking')
+        x, y, w, h = pane['Tracking']['rect']
+        scroll = dict(t=4.7, type='scroll', x=x + 12, y=y + h / 2, dy=-520)
+        _, scrolled = capture('compact-scroll-' + side, events=[*steps, scroll], capture_at=5.35, size='540x520')
+        visible_in(scrolled[side], 'tracking-single-dll-error-value', 'Tracking')
+        visible_in(scrolled[side], 'tracking-single-nav-value', 'Tracking')
+        readings(scrolled[side], 16 if side == 'left' else 31, 5200)
+
+
 def check_event_analysis(render, prefs, path, recording):
     library = 'event-fixture'
     with sqlite3.connect(path / 'demo.sqlite3') as db:
@@ -702,6 +813,7 @@ def check_event_analysis(render, prefs, path, recording):
     assert json.loads(source) == 'Demo', source
     check_simulated_loss(fixture, settings)
     check_simulated_review(render, fixture, settings)
+    check_event_comparison(render, path)
     rate = json.loads(settings)['sample_rate_hz'] // 1000
     fixture['epochs'] = fixture['epochs'][:97]
     fixture['detection'] = None
@@ -1027,6 +1139,31 @@ def research_rows(library, query):
         return db.execute(query).fetchall()
 
 
+def replay_steps(db, steps):
+    """Wait on mounted replay controls without moving the pointer or taking focus."""
+    if not db.is_file() or not research_rows(db, "SELECT 1 FROM sqlite_master WHERE name='analysis_runs'"):
+        return steps
+    runs = dict(research_rows(db, "SELECT id, source FROM analysis_runs WHERE outcome='Complete'"))
+    if not runs:
+        return steps
+    prefs = {}
+    if research_rows(db, "SELECT 1 FROM sqlite_master WHERE name='workbench_preferences'"):
+        prefs = dict(research_rows(db, "SELECT name,value FROM workbench_preferences WHERE name='interface'"))
+    result = []
+    if json.loads(prefs.get('interface', '{}')).get('restore_run', True):
+        # The preview already has a timeline and example PRNs, but no saved annotations control.
+        result.append(dict(t=.05, type='mark', name='reopened', key='timeline-annotations', wait_s=15))
+    for event in steps:
+        result.append(event)
+        match = re.fullmatch(r'record-(\d+)', event.get('key', '')) if event.get('type') == 'tap' else None
+        if match:
+            source = json.loads(runs[int(match[1])])
+            target = 'jump-LOSS' if source == 'Demo' else 'jump-TRK-START'
+            result.append(dict(t=event['t'] + .15, type='mark', name=f"loaded-{len(result)}",
+                               key=target, wait_s=15))
+    return result
+
+
 def prepare_research_fixture(path, library):
     copy_replay_fixture(path / 'demo.sqlite3', library)
     baseline_query = 'SELECT id, settings, snapshot FROM analysis_runs ORDER BY id'
@@ -1146,11 +1283,11 @@ def check_research(render, path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary', type=Path, default=BINARY)
+    parser.add_argument('--u2-only', action='store_true', help='Run the saved-example event comparison checks only')
     parser.add_argument('--output-dir', type=Path, help='Keep artifacts in a new or empty directory, even on failure')
     parser.add_argument('--event-replay-library', type=Path,
                         help='Check LOSS evidence and replay for the recording ending at 109.662 s in this read-only library')
     args = parser.parse_args()
-    recording = load_event_recording(args.event_replay_library) if args.event_replay_library is not None else None
     binary = args.binary.resolve()
     if args.output_dir is None:
         target = ROOT / 'target'
@@ -1169,6 +1306,17 @@ def main():
 
     with artifacts as scratch:
         path = Path(scratch)
+        recording = None
+        if args.event_replay_library is not None:
+            seed = args.event_replay_library.resolve(strict=True)
+            for suffix in ('-wal', '-journal'):
+                sidecar = Path(str(seed) + suffix)
+                if sidecar.exists() and sidecar.stat().st_size:
+                    parser.error(f'Uncheckpointed replay fixture: {sidecar}')
+            copy = path / 'event-source.sqlite3'
+            with seed.open('rb') as src, copy.open('xb') as dest:
+                shutil.copyfileobj(src, dest)
+            recording = load_event_recording(copy)
         count = 0
 
         def render(name, *taps, size='1568x900', library=None, settings=False, launch_at=None,
@@ -1193,16 +1341,21 @@ def main():
             if capture_at is not None:
                 at = capture_at
             steps.extend(events)
+            db = path / ((library or name) + '.sqlite3')
+            if not settings:
+                steps = replay_steps(db, steps)
+                if 'reference-iq' in taps or 'demo-observations' in taps:
+                    steps.append(dict(t=first_tap + .45, type='mark', name='saved', key='record-1', wait_s=25))
             with script.open('x', encoding='utf-8') as file:
                 json.dump(steps, file)
             tree = path / (name + '.tree.json')
             snapshot = path / (name + '.png')
-            env = dict(os.environ, GNSSCOPE_RUNE_LIBRARY=str(path / ((library or name) + '.sqlite3')),
+            env = dict(os.environ, GNSSCOPE_RUNE_LIBRARY=str(db),
                        GNSSCOPE_SPLASH='1' if launch_at is not None else '0')
             command = [str(binary), '--size', size, '--scale', str(scale),
                        '--at', str(at), '--script', str(script),
                        '--tree', str(tree), '--snap', str(snapshot)]
-            if not (hover or keyboard_focus or events):
+            if not (hover or keyboard_focus or events or 'reference-iq' in taps):
                 command.append('--settle')
             if settings:
                 command.extend(['--window', 'settings'])
@@ -1261,6 +1414,12 @@ def main():
         def render_case(name, *taps, library, **options):
             copy_replay_fixture(path / (library + '.sqlite3'), path / (name + '.sqlite3'))
             return render(name, *taps, **options)
+
+        if args.u2_only:
+            render('demo', 'demo-observations')
+            check_event_comparison(render_case, path)
+            print(f'{count} native U2 rendering checks passed')
+            return
 
         for size in ('540x520', '800x720', '1000x760', '1079x760', '1080x760', '1081x760', '1100x800', '1280x800', '1440x900', '1568x900', '1728x1117'):
             screen = render('overview-' + size, size=size)
@@ -1445,14 +1604,18 @@ def main():
         assert render('restored-theme', library='light')['theme']['help'].endswith('Light')
         assert not {'configuration-dock', 'runs-dock'} & render('hidden', 'nav-runs', 'nav-config').keys()
         for name, key in [('demo', 'demo-observations'), ('reference', 'reference-iq')]:
-            render(name, key)
+            # The reference runs off the UI thread. Advancing only settled frames can
+            # exit before the worker finishes, especially in an unoptimized build.
+            rendered = render(name, key, capture_at=25 if name == 'reference' else None)
+            assert rendered['run-status']['text'] == 'Complete', (name, rendered['run-status'])
             with sqlite3.connect(path / (name + '.sqlite3')) as db:
                 outcome, samples, detected, length = db.execute(
                     'SELECT outcome, samples, detected, length(snapshot) FROM analysis_runs').fetchone()
             assert outcome == 'Complete' and length > 0
             if name == 'reference':
                 assert (samples, detected) == (160000, 1)
-            replay = render('history-' + name, library=name)
+            # The synthetic IQ example reopens on Signal. Check the C/N₀ panel on Overview.
+            replay = render('history-' + name, *(['view-overview'] if name == 'reference' else []), library=name)
             assert replay['run-status']['text'].startswith('Replay') and 'timeline' in replay
             if name == 'reference':
                 # The 40 ms reference produces trial measurements before lock can be confirmed.

@@ -1,7 +1,7 @@
 //! M1 verification: tracking + navigation message decoding.
 use gnss_core::acquisition::{PcpsAcquisition, PcpsConfig};
 use gnss_core::nav::NavDecoder;
-use gnss_core::tracking::{DllPllTracking, TrackingConfig};
+use gnss_core::tracking::{BitSynchronizer, DllPllTracking, TrackingConfig};
 use gnss_data::gps_l1ca::{CODE_LENGTH, PRN_CODES};
 use num_complex::Complex;
 use std::f64::consts::TAU;
@@ -288,7 +288,6 @@ fn test_nav_decoder_direct() {
 }
 
 #[test]
-#[ignore = "PLL stability insufficient for 18s decode; bit sync correctly detects boundary 0"]
 fn test_m1_track_and_decode_subframe() {
     let fs = 4_000_000.0;
     let prn = 10;
@@ -309,25 +308,24 @@ fn test_m1_track_and_decode_subframe() {
     for _ in 0..8 {
         bits.extend(&wb(0));
     }
-    // Repeat 3 times to have enough data after bit sync consumes ~800ms
-    let bits: Vec<u8> = bits.iter().cycle().take(bits.len() * 3).copied().collect();
-    let dur_ms = bits.len() * 20;
-    // Only run first 2s for debug
-
-    // Generate signal with nav bits (no noise)
-    let signal: Vec<Complex<f64>> = (0..dur_ms * spm)
-        .map(|i| {
-            let n = i % spm;
-            let ms = i / spm;
-            let bi = ms / 20;
-            let b = if bi < bits.len() { bits[bi] } else { 0 };
-            let bm = if b == 1 { 1.0 } else { -1.0 };
+    // Repeat the subframe three times, retaining absolute carrier sample indices.
+    let dur_ms = 3 * bits.len() * 20;
+    assert_eq!(dur_ms, 18_000);
+    let mut signal = vec![Complex::default(); spm];
+    let generate_ms = |ms: usize, buffer: &mut [Complex<f64>]| {
+        let bm = if bits[(ms / 20) % bits.len()] == 1 {
+            1.0
+        } else {
+            -1.0
+        };
+        for (n, sample) in buffer.iter_mut().enumerate() {
+            let i = ms * spm + n;
             let ci = ((n as f64 / spc + cp) as usize) % CODE_LENGTH;
             let c = code[ci] as f64;
             let p = TAU * doppler * i as f64 / fs;
-            Complex::new(p.cos(), p.sin()) * Complex::new(amp * c * bm, 0.0)
-        })
-        .collect();
+            *sample = Complex::new(p.cos(), p.sin()) * Complex::new(amp * c * bm, 0.0);
+        }
+    };
 
     // Acquisition on first 1ms
     let acq = PcpsConfig {
@@ -338,7 +336,8 @@ fn test_m1_track_and_decode_subframe() {
         ..Default::default()
     };
     let mut a = PcpsAcquisition::new(acq);
-    let ar = a.acquire(prn, &signal[..spm]);
+    generate_ms(0, &mut signal);
+    let ar = a.acquire(prn, &signal);
     assert!(ar.detected, "Acquisition failed");
 
     // Start tracking at the correct frequency (from acquisition)
@@ -346,22 +345,54 @@ fn test_m1_track_and_decode_subframe() {
         fs,
         ..Default::default()
     };
-    let mut trk = DllPllTracking::new(prn, ar.doppler_hz, ar.code_phase_chips, tc, 0);
+    let mut trk = DllPllTracking::new(prn, ar.doppler_hz, ar.code_phase_chips, tc, ar.sample_index);
+    let mut sync = BitSynchronizer::new();
     let mut dec = NavDecoder::new();
+    let mut prompts = Vec::with_capacity(20);
+    let mut first_bit_ms = None;
+    let mut last_decode_ms = None;
 
     for ms in 0..dur_ms {
-        let _o = trk.process(&signal[ms * spm..(ms + 1) * spm]);
-        if let Some(sym) = trk.take_symbol() {
-            let sym_idx = ms / 20;
-            println!("sym {}: I={:.0}", sym_idx, sym.re);
-            if dec.feed_symbol(sym.re) {
+        if ms != 0 {
+            generate_ms(ms, &mut signal);
+        }
+        let output = trk.process(&signal);
+        let prompt_i = output.prompt.re;
+        // With clean IQ, synchronize from the first tracking epoch. Lock may
+        // arrive partway through a bit, so wait for the next measured edge.
+        if !sync.locked() {
+            if let Some(boundary) = sync.update(prompt_i) {
+                trk.set_bit_boundary_from_sync(boundary, 0);
+            }
+            continue;
+        }
+        if first_bit_ms.is_none() {
+            if ms % 20 != sync.bit_boundary() {
+                continue;
+            }
+            first_bit_ms = Some(ms);
+        }
+        assert_eq!(output.ms_within_bit as usize, prompts.len());
+        prompts.push(prompt_i);
+        if prompts.len() == 20 {
+            let symbol = prompts.iter().sum();
+            prompts.clear();
+            if dec.feed_symbol(symbol) {
                 assert_eq!(dec.subframe_id, 1);
                 assert_eq!(dec.tow, 100);
                 assert!(dec.words[0].parity_ok, "TLM parity fail");
                 assert!(dec.words[1].parity_ok, "HOW parity fail");
-                return; // success
+                last_decode_ms = Some(ms + 1);
             }
         }
     }
-    panic!("Failed to decode subframe after {} ms", dur_ms);
+    assert!(sync.locked(), "no bit synchronization in 18 s");
+    assert_eq!(sync.bit_boundary(), 0);
+    let first = first_bit_ms.expect("no complete aligned bit");
+    eprintln!(
+        "boundary={} ms, first aligned bit at {first} ms, symbols={}, last decode={last_decode_ms:?} ms",
+        sync.bit_boundary(), dec.bit_counter()
+    );
+    assert_eq!(dec.bit_counter() as usize * 20, dur_ms - first);
+    assert_eq!(last_decode_ms, Some(dur_ms));
 }

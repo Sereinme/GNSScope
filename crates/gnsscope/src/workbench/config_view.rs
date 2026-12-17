@@ -2,7 +2,7 @@ use super::{
     CONTROL_RADIUS, ITEM_GAP, Icon, MONO, RELATED_GAP, SECTION, TITLE, Theme, UI_BODY, UI_DETAIL,
     button, command_key, divider, icon_button, label, readout_row, sidebar_panel,
 };
-use crate::config::{Draft, Field, Settings};
+use crate::config::{Draft, Field, Settings, Signal};
 use crate::receiver::Source;
 use crate::{Selection, State};
 use gnss_core::io::IqFormat;
@@ -13,7 +13,9 @@ mod inspector;
 pub(super) fn view(state: &State, t: Theme) -> El {
     let editing = matches!(state.selection, Selection::Draft);
     let run = state.display_run();
-    let inspecting = run.is_some() && !state.diagnostics.inspector.configuration;
+    let cm = state.shown_settings().cm();
+    let l2c = state.shown_settings().l2c();
+    let inspecting = !cm && !l2c && run.is_some() && !state.diagnostics.inspector.configuration;
     let mode = match state.selection {
         Selection::Draft => "DRAFT",
         Selection::Queued(_) => "QUEUED",
@@ -84,6 +86,62 @@ pub(super) fn view(state: &State, t: Theme) -> El {
         );
     }
     let mut config = sidebar_panel().key("configuration-panel");
+    if l2c {
+        let lang = state.ui.language;
+        return config
+            .child(header)
+            .child(divider(t))
+            .child(label("GPS-L2C", TITLE, t.ink).key("l2c-configuration"))
+            .child(readout_row(
+                "I/Q",
+                lang.choose("Signed Int8", "有符号 Int8"),
+                t,
+            ))
+            .child(readout_row("Sampling", "10.23 Msps", t))
+            .child(readout_row("IF offset", "0 Hz", t))
+            .child(readout_row(lang.choose("Tracking", "跟踪"), "CM / CL", t))
+            .child(readout_row(
+                lang.choose("Ephemeris", "星历"),
+                lang.choose("CNAV only", "仅 CNAV"),
+                t,
+            ))
+            .child(
+                label(
+                    lang.choose(
+                        "Multi-satellite positioning · Full recording",
+                        "多星自主定位 · 整段录制",
+                    ),
+                    UI_BODY,
+                    t.muted,
+                )
+                .wrap(),
+            );
+    }
+    if cm {
+        let settings = state.shown_settings();
+        let lang = state.ui.language;
+        config = config
+            .child(header)
+            .child(divider(t))
+            .child(label("GPS L2C CM", TITLE, t.ink).key("cm-configuration"))
+            .child(if editing {
+                input(state, Field::Prn, t)
+            } else {
+                readout_row("PRN", format!("G{:02}", settings.prn), t).key("snapshot-prn")
+            })
+            .child(readout_row(
+                "I/Q",
+                lang.choose("Signed Int8", "有符号 Int8"),
+                t,
+            ))
+            .child(readout_row("Sampling", "10.23 Msps", t))
+            .child(readout_row("IF offset", "0 Hz", t))
+            .child(super::cm_view::limits(state, t).key("cm-configuration-limits"));
+        if let Some(cm) = run.and_then(|run| run.cm.as_deref()) {
+            config = config.child(super::cm_view::summary(state, cm, t));
+        }
+        return config;
+    }
     if let Some(run) = run {
         config = config.child(inspector::tabs(state, run, t));
     }
@@ -294,7 +352,7 @@ fn switches(section: usize) -> &'static [Switch] {
 }
 
 fn draft_header(state: &State, t: Theme) -> El {
-    let validation = state.draft.settings();
+    let validation = state.draft.file_settings(state.draft_path.as_deref());
     let source = state
         .draft_path
         .as_deref()
@@ -367,6 +425,29 @@ fn draft_header(state: &State, t: Theme) -> El {
                     .on_press(State::start_file),
                 ),
         );
+    if !state.draft.has_metadata() || state.draft.options.l2() {
+        let mut signals = row().flex_wrap().gap(ITEM_GAP).key("signal-selector");
+        for (signal, key) in [
+            (Signal::L1, "signal-l1ca"),
+            (Signal::Cm, "signal-l2cm"),
+            (Signal::L2c, "signal-l2c"),
+        ] {
+            if state.draft.has_metadata() && signal == Signal::L1 {
+                continue;
+            }
+            let selected = signal == state.draft.options.signal;
+            signals = signals.child(
+                button(t, key, signal.title(), selected, false)
+                    .role("radio")
+                    .checked(selected)
+                    .on_press(move |s: &mut State| {
+                        s.draft.select_signal(signal);
+                        s.draft_error = None;
+                    }),
+            );
+        }
+        header = header.child(signals);
+    }
     if let Some(error) = validation.err().or_else(|| state.draft_error.clone()) {
         header = header.child(
             label(error, UI_BODY, t.danger)
@@ -410,6 +491,11 @@ fn example(state: &mut State, source: Source) {
 
 fn input(state: &State, field: Field, t: Theme) -> El {
     let (key, title, unit) = field.info();
+    let title = if matches!(field, Field::Prn) && state.draft.options.cm() {
+        "GPS PRN (1–32)"
+    } else {
+        title
+    };
     let index = field as usize;
     let editor = text_input(&state.draft.inputs[index], MONO)
         .key(format!("config-{key}"))

@@ -15,10 +15,11 @@ const PRNS: &[usize] = &[9, 11, 22, 27];
 #[ignore = "batched acquisition throughput benchmark; use a release build"]
 fn benchmark_batched_pcps_on_real_labsat_iq() {
     let data_path = Path::new(DATA_FILE);
-    if !data_path.exists() {
-        eprintln!("SKIP: real LabSat data not present");
-        return;
-    }
+    assert!(
+        data_path.is_file(),
+        "SKIP: missing benchmark IQ {}",
+        data_path.display()
+    );
 
     let iterations = std::env::var("GNSSCOPE_ACQUISITION_BENCHMARK_RUNS")
         .ok()

@@ -17,7 +17,7 @@ mod surface;
 #[cfg(test)]
 mod tests;
 
-pub(super) use explorer::Explorer;
+pub(super) use explorer::{Explorer, Selection};
 
 const PLOT_RADIUS: f32 = 2.0;
 

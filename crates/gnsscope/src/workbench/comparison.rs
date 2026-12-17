@@ -1,4 +1,5 @@
 //! Pin a reduced, immutable copy of one experiment for relative-time comparisons.
+pub(crate) mod experiments;
 use super::*;
 use crate::{config::Settings, receiver::Run};
 

@@ -30,6 +30,7 @@ pub(super) enum Id {
     IqDc,
     Position,
     Compare,
+    Correlator,
 }
 
 impl Id {
@@ -40,6 +41,7 @@ impl Id {
             Self::IqDc => "iq-dc",
             Self::Position => "position-enu",
             Self::Compare => "compare-differences",
+            Self::Correlator => "correlator-history",
         }
     }
 
@@ -50,8 +52,8 @@ impl Id {
 
 #[derive(Default)]
 pub(super) struct Charts {
-    plots: [Interaction; 5],
-    spectrum: spectrum::Interaction,
+    plots: [Interaction; 6],
+    pub(super) spectrum: spectrum::Interaction,
     pub(super) expanded: Option<Id>,
     viewport_height: f32,
     controls_height: f32,
@@ -60,6 +62,18 @@ pub(super) struct Charts {
 pub(super) use inspector::inspector_rows;
 
 impl Charts {
+    pub(super) fn correlator_limits(&self) -> [Option<[f64; 2]>; 2] {
+        let v = &self.plots[Id::Correlator as usize];
+        [v.x, v.y].map(|s| s.map(|r| [r.low, r.high]))
+    }
+    pub(super) fn markers(&self, id: Id) -> [Option<usize>; 2] {
+        self.plots[id as usize].markers
+    }
+
+    pub(super) fn set_markers(&mut self, id: Id, markers: [Option<usize>; 2]) {
+        self.plots[id as usize].markers = markers;
+    }
+
     fn expanded_height(&self) -> f32 {
         (self.viewport_height - self.controls_height).max(144.0)
     }
@@ -109,6 +123,7 @@ pub(super) struct Chart {
 }
 
 struct Data {
+    id: Id,
     times: Vec<f64>,
     full: Span,
     sample_period: f64,
@@ -148,6 +163,7 @@ impl Data {
             None
         };
         Self {
+            id: spec.id,
             times,
             full: Span::new(0.0, (end as f64 * sample_period).max(0.001)),
             sample_period,
@@ -286,7 +302,17 @@ fn update_hover(hover: &Hover, data: &Data, viewport: Viewport, point: Pointer) 
         point.height,
     );
     let mut text = time_text(data.times[index]);
-    if let Some(line) = reference {
+    if data.id == Id::Correlator {
+        text = format!("{:.9} s", data.times[index]);
+        for &i in &data.visible {
+            let line = &data.lines[i];
+            text.push_str(&format!(
+                "  {} {}",
+                line.name,
+                value_text(line.value(index), data.decimals)
+            ));
+        }
+    } else if let Some(line) = reference {
         text.push_str(&format!(
             "  ·  {} {} {}",
             i18n::tr(&line.name),
@@ -507,7 +533,12 @@ pub(super) fn view_with_controls(
 }
 
 fn crosshair(key: &str, hover: &Hover, t: Theme) -> El {
-    let right = (hover.size.get()[0] - 252.0).max(PLOT_PAD + CONTROL_GAP);
+    let width = if key.contains("correlator-history") {
+        420.
+    } else {
+        252.
+    };
+    let right = (hover.size.get()[0] - width).max(PLOT_PAD + CONTROL_GAP);
     el().key(format!("{key}-crosshair"))
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .inert()

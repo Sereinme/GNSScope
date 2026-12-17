@@ -13,6 +13,7 @@ use crate::workbench::{
 };
 use crate::{State, i18n};
 use rune::{Cursor, El, col, row};
+use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
@@ -38,6 +39,40 @@ struct Validation {
     // Keep the allocation identity reserved even when validation failed.
     _grid: Weak<AcqGrid>,
     scan: Option<Rc<Scan>>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+struct ScanKey {
+    prn: u8,
+    at_ms: u32,
+    simulated: bool,
+    shape: [usize; 2],
+}
+
+impl ScanKey {
+    fn of(grid: &AcqGrid) -> Self {
+        Self {
+            prn: grid.prn,
+            at_ms: grid.at_ms,
+            simulated: grid.simulated,
+            shape: [grid.doppler_hz.len(), grid.code_chips.len()],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub(in crate::workbench::diagnostics) struct Selection {
+    local_prn: Option<u8>,
+    picked: Option<ScanKey>,
+    follow_latest: bool,
+    fixed: Option<(ScanKey, [usize; 2], [u32; 2])>,
+    db: bool,
+}
+
+fn coordinates(grid: &AcqGrid, [row, col]: [usize; 2]) -> Option<[u32; 2]> {
+    let hz = *grid.doppler_hz.get(row)?;
+    let chips = *grid.code_chips.get(col)?;
+    (hz.is_finite() && chips.is_finite()).then(|| [hz.to_bits(), chips.to_bits()])
 }
 
 impl Camera {
@@ -89,6 +124,71 @@ pub(in crate::workbench::diagnostics) struct Explorer {
 }
 
 impl Explorer {
+    pub fn selection(&self) -> Selection {
+        let fixed = self.camera.as_ref().and_then(|(weak, camera)| {
+            let grid = weak.upgrade()?;
+            // Hover and zoom also instantiate a camera at the default point.
+            let scan = self.valid(&grid)?;
+            if camera.fixed == Camera::full(&scan).fixed {
+                return None;
+            }
+            Some((
+                ScanKey::of(&grid),
+                camera.fixed,
+                coordinates(&grid, camera.fixed)?,
+            ))
+        });
+        Selection {
+            local_prn: self.local_prn,
+            picked: self
+                .picked
+                .as_ref()
+                .and_then(Weak::upgrade)
+                .map(|g| ScanKey::of(&g)),
+            follow_latest: self.follow_latest,
+            fixed,
+            db: self.db,
+        }
+    }
+
+    pub fn restore_selection(&mut self, saved: Selection, run: &crate::receiver::Run) {
+        self.follow_focus();
+        let grids = || run.epochs.iter().flat_map(|e| &e.telemetry.acq_grids);
+        self.local_prn = saved.local_prn.filter(|prn| {
+            (1..=32).contains(prn)
+                && (grids().any(|g| g.prn == *prn)
+                    || run
+                        .epochs
+                        .iter()
+                        .any(|e| e.telemetry.acquisitions.iter().any(|r| r.prn == *prn)))
+        });
+        self.db = saved.db && grids().next().is_some();
+        self.follow_latest =
+            saved.follow_latest && saved.picked.is_none() && grids().next().is_some();
+        let resolve = |key: ScanKey| {
+            if !(1..=32).contains(&key.prn) || saved.local_prn.is_some_and(|p| p != key.prn) {
+                return None;
+            }
+            let mut matching = grids().filter(|g| ScanKey::of(g) == key);
+            let grid = matching.next()?;
+            if matching.any(|other| !Arc::ptr_eq(grid, other)) {
+                return None;
+            }
+            self.valid(grid)
+        };
+        let picked = saved.picked.and_then(resolve);
+        let fixed = saved.fixed.and_then(|(key, point, coords)| {
+            let scan = resolve(key)?;
+            (coordinates(&scan.grid, point)? == coords).then_some((scan, point))
+        });
+        self.picked = picked.map(|scan| Arc::downgrade(&scan.grid));
+        if let Some((scan, point)) = fixed {
+            let mut camera = Camera::full(&scan);
+            camera.fixed = point;
+            self.camera = Some((Arc::downgrade(&scan.grid), camera));
+        }
+    }
+
     pub fn shows_matrix(&self) -> bool {
         self.mode != Mode::Overview
     }

@@ -2,9 +2,11 @@ use crate::receiver::Source;
 use crate::{Dock, Selection, State, Status};
 
 mod archive_view;
+mod cm_view;
 pub(crate) mod comparison;
 mod config_view;
 mod context_menu;
+mod l2c_view;
 pub(crate) use context_menu::ContextMenu;
 pub(crate) mod diagnostics;
 mod draft;
@@ -16,6 +18,7 @@ pub(crate) mod preferences_view;
 pub(crate) use launch::Launch;
 mod locked;
 mod loss_view;
+pub(crate) mod paper;
 mod research_view;
 mod shell;
 use crate::{
@@ -215,11 +218,37 @@ fn dot(ink: Color) -> El {
     el().size(7.0, 7.0).radius(3.5).fill(ink)
 }
 
+/// Consume Space before the global replay shortcut when a control has focus.
+fn activate_button(
+    control: El,
+    action: impl Fn(&mut State, &mut rune::Tx) + Clone + 'static,
+) -> El {
+    control
+        .on_press_tx(action.clone())
+        .on_key_preview(move |s: &mut State, event, tx| {
+            if event.mods.cmd || event.mods.ctrl || event.mods.alt || event.mods.shift {
+                return false;
+            }
+            if event.key == rune::Key::Enter
+                || matches!(&event.key, rune::Key::Text(text) if text == " ")
+            {
+                if !tx.key_repeat() {
+                    action(s, tx);
+                }
+                return true;
+            }
+            false
+        })
+}
+
 fn button(t: Theme, key: &'static str, title: &'static str, accent: bool, disabled: bool) -> El {
     // Reserve the solid accent for commands that advance the workflow.
     let choice = matches!(
         key,
         "format-int8"
+            | "signal-l1ca"
+            | "signal-l2cm"
+            | "signal-l2c"
             | "format-int16"
             | "archive-all"
             | "archive-complete"
@@ -301,16 +330,15 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     i18n::render(state.ui.language, || {
         let t = theme(state.ui, cx.system_dark());
         cx.help_look(icons::help_look(t));
-        let launch = state
-            .launch
-            .as_ref()
-            .filter(|_| !cx.system_reduced_motion() && !cx.is_reduced_motion());
-        let root = shell::view(state, t, cx, launch.is_some());
-        let root = if let Some(chart) = diagnostics::expanded(state, t, cx.chrome_insets().height) {
-            root.child(chart)
-        } else {
-            root
-        };
+        let feedback = ReplayFeedback::current(state);
+        let launch = state.launch.as_ref().filter(|_| {
+            feedback.is_none() && !cx.system_reduced_motion() && !cx.is_reduced_motion()
+        });
+        let root = shell::view(state, t, cx, launch.is_some(), feedback);
+        // A second request for the same ID can reuse the mounted button.
+        if matches!(feedback, Some(ReplayFeedback::Loading(_))) {
+            state.mark_replay_feedback();
+        }
         let root = root.children(context_menu::view(state, t, cx));
         match launch {
             Some(launch) => root.child(launch.overlay(t, cx)),
@@ -318,6 +346,33 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
             None => root,
         }
     })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReplayFeedback {
+    Loading(i64),
+    Failed(i64),
+}
+
+impl ReplayFeedback {
+    fn current(s: &State) -> Option<Self> {
+        s.loading_replay()
+            .map(Self::Loading)
+            .or_else(|| s.failed_replay().map(Self::Failed))
+    }
+
+    fn id(self) -> i64 {
+        match self {
+            Self::Loading(id) | Self::Failed(id) => id,
+        }
+    }
+
+    fn status(self, t: Theme) -> (&'static str, Color) {
+        match self {
+            Self::Loading(_) => ("Loading replay…", t.cyan),
+            Self::Failed(_) => ("Replay failed", t.danger),
+        }
+    }
 }
 
 fn scroll_pane(key: &'static str, content: El) -> El {
