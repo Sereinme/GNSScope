@@ -2,6 +2,12 @@
 
 Updated 2026-12-18 · [中文任务、依赖与验收指标](roadmap.zh-CN.md)
 
+> Since 2026-12-21, [GitHub Issues](https://github.com/Sereinme/GNSScope/issues?q=is%3Aissue%20label%3Aroadmap) tracks work, owners, priorities and completion. The dated notes below preserve the original rationale and acceptance criteria. See [Milestones](https://github.com/Sereinme/GNSScope/milestones) for phase scope.
+>
+> [0.5.0](https://github.com/Sereinme/GNSScope/milestone/1?closed=1) · [0.6.0](https://github.com/Sereinme/GNSScope/milestone/2?closed=1) · [0.7.x](https://github.com/Sereinme/GNSScope/milestone/3) · [0.8.x](https://github.com/Sereinme/GNSScope/milestone/4) · [0.9.x](https://github.com/Sereinme/GNSScope/milestone/5) · [1.0.0](https://github.com/Sereinme/GNSScope/milestone/6) · [Deferred validation](https://github.com/Sereinme/GNSScope/milestone/7) · [Longer term](https://github.com/Sereinme/GNSScope/milestone/8)
+>
+> Historical evidence · [M0](https://github.com/Sereinme/GNSScope/milestone/9?closed=1) · [M1](https://github.com/Sereinme/GNSScope/milestone/10?closed=1) · [M2](https://github.com/Sereinme/GNSScope/milestone/11?closed=1)
+
 ## Release sequence
 
 [v0.6.0](releases/v0.6.0.md) brings synchronized satellite diagnostics, acquisition
@@ -17,14 +23,39 @@ and the GPS L1 C/A code tables in `gnss-data`. Run `cargo run --locked` or
 | v0.5.0 | Inspect tracking samples with a crosshair, zoom around a point or interval, isolate satellite traces, measure between two snapshots, adjust the vertical scale and expand the plot or focus the workbench. Distinguish the first trial from the first confirmed lock. | Released |
 | v0.6.0 | Inspect synchronized single-satellite tracking and navigation, review raw loss evidence, view recorded PCPS grids, and revisit completed runs with split analysis, named workspace presets and annotations. | [0.6.0 release notes](releases/v0.6.0.md) |
 | v0.7.0 | Process L2C independently, organize recordings and tabs, compare up to eight runs with independent truth, and export diagnostic figures with data and settings. | [0.7.0 release notes](releases/v0.7.0.md) |
-| v0.8.x | Reduce file processing time, prototype segmented replay, extend L2C coverage and verify GPS L5 through PVT. Extend synchronized multi-signal diagnostics and map context. | Proposed |
+| v0.8.x | Verify healthy L5 positioning on recorded IQ, measure end-to-end processing and extend elapsed-time comparisons to verified common-clock inputs. | `0.8.0-dev.1` in development |
 | v0.9.x | Validate GPS L1C and BeiDou B1I, synchronized inputs and mixed solutions in stages. Trace a position back to individual observations. Verify bounded processing on long recordings. | Proposed |
 | v1.0.0 | Reproduce real-data results on supported platforms and verify history compatibility, interaction consistency and performance. | Planned |
+
+### GPS L5 validation
+
+`dev/0.8` is unreleased. [v0.7.0](releases/v0.7.0.md) remains the stable download. The [workbench steps](../README.md#inspect-gps-l5-and-compare-three-bands) use separate runs. [ADR-0002](adr/0002-signal-trait-abstraction.md) defines component identity and timing.
+
+- **Recorded IQ.** In 59.962557 s, Q5 locked on G03, G10, G25, G26, G28 and G32. The earlier three-window screen found five consistent peaks. G10 passed that threshold only in the last window. I5 yielded nine CRC-valid CNAV frames per satellite. Only G28 had an independent bit comparison (2,700/2,700). Both MT10 pages on every satellite set L5 health bit 54 to 1. Of 1,800 channel rows, 798 awaited MT10 and 1,002 were rejected from 26.8 s onward. Diagnostic code times remained available, with no usable ephemerides, pseudoranges, PVT or velocity.
+- **Synthetic IQ.** The six-satellite static (36 s) and moving (90 s) cases first fixed at 19.2 s and solved 85/85 and 115/115 eligible epochs respectively, with zero false fixes. The moving case crossed a GPS week boundary and exercised health and CRC faults. Fixes stopped at 31.2 and 61.2 s and resumed at 55.2 and 85.2 s. Neither case includes added noise or multipath. Real position accuracy remains unverified.
+- **Comparison.** The L2C and L5 files have a roughly 165 s gap. Elapsed-time windows include both endpoints and the final short epoch. G28 has 300 publications overall and 11 from 3 to 5 s. PRN selection filters channel statistics. L5 supports independent static truth, with no GPS alignment or cross-run L5 position pairing. Missing statistics and differences are `null` in JSON and blank in CSV. A measured zero stays `0`. Without a recorded PVT attempt, fix count and rate are unavailable. Window queries leave L5 full-run fix totals unset.
+- **Replay and performance.** [Indexed replay](adr/0003-sqlite-processing-run-library.md) passed full-content, exact-window and split-window checks on 30 min and 2 h of synthetic publications. These checks cover archive I/O only. Full-window comparison still scans the selected epochs and figure export can build a full document in memory. In three paired four-thread trials, median L5 event counting on the short recording fell from 14.092 to 12.473 s, excluding CSV and desktop persistence. The 20-case acquisition matrix had no false or missed expected locks, but took more processing time. False-alarm probability, sustained long-IQ performance and the 20% whole-file target remain open.
+
+Run from the repository root with fresh output names. Both IQ files together require about 7.74 GB. The [navigation example](../crates/gnss-core/examples/l5_navigation.rs) writes `File_L5.dat` and `validation/{truth,ranges}.csv` per case. The first command runs the [archive check](../scripts/l5_archive_check.py) on macOS (`time -l`). It uses a fresh alphanumeric name, cached offline Cargo dependencies, rustfmt and Clippy. It generates a V01 fixture by default and skips the hard-link denial test without `sandbox-exec`. The [short replay example](adr/0003-sqlite-processing-run-library.md) needs only Cargo and its dependencies.
+
+```sh
+python3 -B scripts/l5_archive_check.py replay01
+cargo test --locked -p gnss-core --test l5_navigation
+cargo run --release --locked -p gnss-core --example l5_navigation -- static l5static
+cargo run --release --locked -p gnss-core --example l5_navigation -- dynamic l5moving
+```
+
+For a native desktop session, run the [workbench check](../scripts/check-l5-workbench.py) with Python 3.9+ after generating the static case. It uses an isolated library. `--healthy` checks fixes and replay and skips the recording comparison. The default profile requires the specific complete LabSat 4 L5 and L2C captures. `--l1-iq` adds the third band. Independent G28 checks require `--reference` with `Q5_28.csv` and `I5_cnav.csv`.
+
+```sh
+cargo build --release --locked -p gnsscope
+python3 -B scripts/check-l5-workbench.py --binary target/release/gnsscope --healthy --iq l5static/File_L5.dat --truth l5static/validation/truth.csv --out l5desktop
+```
 
 ### Where to start
 
 Use the [Chinese task breakdown](roadmap.zh-CN.md) for dependencies, risks and test cases.
-Next, verify end-to-end file throughput, gather independently surveyed L2C recordings and acquire a long L5 capture with complete ephemerides. Keep the 0.7.0 project, replay and figure checks in the regression suite.
+Next, verify end-to-end file throughput, gather independently surveyed L2C recordings and acquire a long L5 capture with healthy broadcasts, complete ephemerides and independent truth. Keep the 0.7.0 project, replay and figure checks in the regression suite.
 The targets below are proposals relative to a repeatable v0.6.0 baseline.
 
 | Priority | Task | Dependency and expected result |
@@ -134,7 +165,8 @@ checks with the [history benchmark](../scripts/benchmark-history.py) and the
   retains the single-satellite preview. `GPS-L2C` runs the multi-satellite
   [CM and CL tracker](../crates/gnss-core/src/l2cm/multi.rs),
   [CNAV decoder](../crates/gnss-core/src/nav/cnav.rs) and
-  [standalone PVT](../crates/gnss-core/src/l2c.rs). Mixed PVT remains open.
+  [standalone PVT](../crates/gnss-core/src/l2c.rs). The [L5 receiver](../crates/gnss-core/src/l5.rs)
+  uses Q5 ranging and I5 CNAV in a separate run. Mixed PVT remains open.
 
 ## 1. Extend and verify the analysis workbench
 
@@ -214,15 +246,13 @@ unavailable for that comparison. [Release notes](releases/v0.5.0.md)
 
 GPS L2 here means civil L2C. Keep existing GPS L1 C/A results unchanged.
 Independent checks confirmed L2C CM at 10.23 Msps and L5 Q5/I5 at 30.69 Msps
-from separate LabSat 4 recordings. The L5 checks run outside the Rust receiver.
+from separate LabSat 4 recordings. The original S1 checks ran outside the Rust receiver.
 Qualify separate evidence for L1C and B1I.
 
 ### 2.1 Define and prove the signal-processing seam
 
-- Revisit [ADR-0002](adr/0002-signal-trait-abstraction.md) before implementation.
-  Use GPS L1 C/A as the compatibility adapter and one new signal as a second real
-  adapter to prove the interface. Select it based on available IQ data, reference
-  implementations, and independently checkable navigation content.
+- [ADR-0002](adr/0002-signal-trait-abstraction.md) now covers L1 C/A, L2C CM and
+  L5 I5/Q5 keys and clocks. Production receivers still use concrete types.
 - Model constellation, signal, space vehicle, RF frequency, code/data/pilot components,
   modulation, primary and secondary codes, symbol cadence, navigation-message family,
   and time system explicitly.

@@ -6,6 +6,7 @@ pub mod acquisition;
 pub mod io;
 pub mod l2c;
 pub mod l2cm;
+pub mod l5;
 pub mod nav;
 pub mod pvt;
 pub mod receiver;

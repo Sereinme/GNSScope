@@ -1,8 +1,20 @@
 use super::*;
 use crate::l2c::{Channel, Epoch, Number, Snapshot};
 
+mod l5;
+
 fn status(s: &State, e: &Epoch) -> &'static str {
     let l = s.ui.language;
+    if !e.channels.is_empty()
+        && e.channels
+            .iter()
+            .all(|c| c.pilot.as_ref().is_some_and(|p| p.healthy == Some(false)))
+    {
+        return l.choose(
+            "MT10 · All L5 signals unhealthy",
+            "MT10 · 全部 L5 信号不健康",
+        );
+    }
     match e.status.as_str() {
         "fix" => l.choose("Position fix", "已定位"),
         "rejected" => l.choose("Solution rejected", "解未通过质量检查"),
@@ -87,12 +99,21 @@ fn solution(s: &State, e: &Epoch, t: Theme) -> El {
 
 fn satellites(s: &State, e: &Epoch, sigma_column: bool, t: Theme) -> El {
     let l = s.ui.language;
+    let l5 = s.shown_settings().l5();
     let title = [
         "PRN",
-        "CM",
-        "CL",
+        if l5 { "Q5 · NH" } else { "CM" },
+        if l5 {
+            l.choose("I5 symbols", "I5 符号")
+        } else {
+            "CL"
+        },
         "CNAV · CRC / MT",
-        l.choose("Eph.", "星历"),
+        if l5 {
+            l.choose("Health", "健康")
+        } else {
+            l.choose("Eph.", "星历")
+        },
         l.choose("Pseudorange · m", "伪距 · m"),
         l.choose("Doppler · Hz", "多普勒 · Hz"),
         "C/N₀ · dB-Hz",
@@ -127,15 +148,24 @@ fn satellites(s: &State, e: &Epoch, sigma_column: bool, t: Theme) -> El {
     let fields = |c: &Channel| {
         [
             format!("G{:02}", c.prn),
-            lock(c.cm_locked).into(),
-            lock(c.cl_locked).into(),
+            c.pilot
+                .as_ref()
+                .map_or_else(|| lock(c.cm_locked).into(), |p| format!("✓ · {}", p.nh20)),
+            c.pilot
+                .as_ref()
+                .map_or_else(|| lock(c.cl_locked).into(), |p| p.symbols.to_string()),
             format!(
                 "{} / {}",
                 c.frames,
                 c.message_type
                     .map_or_else(|| "—".into(), |mt| mt.to_string())
             ),
-            yes(c.ephemeris).into(),
+            if let Some(p) = &c.pilot {
+                p.healthy.map_or("—", yes)
+            } else {
+                yes(c.ephemeris)
+            }
+            .into(),
             number(c.pseudorange_m, 3),
             number(c.doppler_hz, 2),
             number(c.cn0_dbhz, 1),
@@ -175,7 +205,25 @@ fn satellites(s: &State, e: &Epoch, sigma_column: bool, t: Theme) -> El {
             } else {
                 t.ink
             };
-            let cell = literal(value, MONO, ink);
+            let mut cell = literal(value, MONO, ink);
+            if l5
+                && wide
+                && i == 7
+                && let Some(Number(db)) = c.cn0_dbhz.filter(|db| db.0.is_finite())
+            {
+                cell = row().center_y().gap(RELATED_GAP).child(cell.w(36.)).child(
+                    el().size(40., 4.)
+                        .radius(2.)
+                        .fill(t.grid)
+                        .child(
+                            el().size(40. * (db / 60.).clamp(0., 1.) as f32, 4.)
+                                .radius(2.)
+                                .fill(t.cyan.alpha(0.72)),
+                        )
+                        .help("0–60 dB-Hz")
+                        .help_delay(HELP_DELAY),
+                );
+            }
             line = line.child(if wide {
                 cell.w(widths[i])
             } else {
@@ -214,13 +262,23 @@ fn satellites(s: &State, e: &Epoch, sigma_column: bool, t: Theme) -> El {
 pub(super) fn view(s: &State, data: &Snapshot, t: Theme) -> El {
     let l = s.ui.language;
     let i = s.cursor();
-    let e = &data.epochs[i];
+    let Some(ref e) = data.at(i) else {
+        return label(
+            l.choose("L5 replay segment unavailable", "L5 回放分段不可用"),
+            UI_BODY,
+            t.amber,
+        );
+    };
     let live = s.busy() && matches!(s.selection, Selection::Latest);
     let mut bar = row()
         .center_y()
         .gap(RELATED_GAP)
         .flex_wrap()
-        .child(literal("GPS-L2C", TITLE, t.ink))
+        .child(literal(
+            if data.l5 { "GPS-L5" } else { "GPS-L2C" },
+            TITLE,
+            t.ink,
+        ))
         .child(
             literal(
                 status(s, e),
@@ -307,12 +365,7 @@ pub(super) fn view(s: &State, data: &Snapshot, t: Theme) -> El {
         )
         .child(
             literal(
-                format!(
-                    "{} {} / {}",
-                    l.choose("Epoch", "历元"),
-                    i + 1,
-                    data.epochs.len()
-                ),
+                format!("{} {} / {}", l.choose("Epoch", "历元"), i + 1, data.len()),
                 MONO,
                 t.muted,
             )
@@ -321,18 +374,30 @@ pub(super) fn view(s: &State, data: &Snapshot, t: Theme) -> El {
         .child(el().grow(1.))
         .child(
             literal(
-                format!("{:.3} s", e.sample as f64 / 10_230_000.),
+                format!(
+                    "{:.3} s",
+                    e.sample as f64 / if data.l5 { 30_690_000. } else { 10_230_000. }
+                ),
                 MONO,
                 t.ink,
             )
             .key("cursor-time"),
         );
-    panel(t)
-        .key("l2c-diagnostics")
-        .child(bar)
-        .child(divider(t))
-        .child(controls)
-        .child(solution(s, e, t))
+    let mut body = panel(t).key("l2c-diagnostics").child(bar).child(divider(t));
+    if data.l5 {
+        let end = data.epochs.last().map_or(e.sample, |last| last.sample);
+        let controls = controls.child(
+            literal(format!("/ {:.3} s", l5::seconds(end)), MONO, t.muted).key("l5-duration"),
+        );
+        body = body.child(controls);
+        if !live {
+            body = body.child(l5::timeline(s, e.sample, end, t));
+        }
+        body = body.child(divider(t));
+    } else {
+        body = body.child(controls);
+    }
+    body.child(if data.l5 && e.solution.is_none() { l5::summary(s, e, t) } else { solution(s, e, t) })
         .child(divider(t))
         .child(label(
             l.choose("Satellite observations", "卫星观测量"),
@@ -340,7 +405,7 @@ pub(super) fn view(s: &State, data: &Snapshot, t: Theme) -> El {
             t.ink,
         ))
         .child(satellites(s, e, data.sigma_column, t))
-        .child(literal(l.choose("No FFT or E / |P| / L snapshots in GPS-L2C. Compare C/N₀, residuals and tracks in Run comparison.","GPS-L2C 未保存 FFT 或 E / |P| / L 快照。可在实验对照中查看载噪比、残差与轨迹。"),UI_DETAIL,t.muted).key("l2c-figure-availability").wrap())
+        .child(literal(if data.l5 {l.choose("Q5 pilot C/N₀ · I5 CRC-valid messages. Unhealthy signals are excluded from ranging and PVT.","载噪比来自 Q5 导频，I5 仅计 CRC 通过的消息。不健康信号不参与测距和定位。") }else{l.choose("No FFT or E / |P| / L snapshots in GPS-L2C. Compare C/N₀, residuals and tracks in Run comparison.","GPS-L2C 未保存 FFT 或 E / |P| / L 快照。可在实验对照中查看载噪比、残差与轨迹。")},UI_DETAIL,t.muted).key("l2c-figure-availability").wrap())
 }
 
 #[cfg(test)]

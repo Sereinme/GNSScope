@@ -5,18 +5,24 @@ use serde_json::{Value, json};
 use std::{
     io::{self, Write},
     path::Path,
+    sync::atomic::{AtomicBool, Ordering},
 };
 mod panel;
 mod raster;
 mod scene;
 mod vector;
 pub(crate) use panel::Panel;
-pub(super) use panel::{tray, tray_parts};
+pub(super) use panel::{comparison_tray, tray, tray_parts};
 pub(super) use scene::thermal;
 #[cfg(test)]
 mod tests;
 
 pub(super) type Job = Box<dyn FnOnce() -> Document + Send>;
+type CsvJob = Box<dyn FnOnce(&mut dyn Write, Option<Range>, &AtomicBool) -> io::Result<()> + Send>;
+pub(super) enum Export {
+    Figure(Job),
+    Csv(CsvJob),
+}
 pub(super) type Range = [f64; 2];
 #[derive(Clone, Copy, Default)]
 pub(super) struct Stamp {
@@ -81,6 +87,7 @@ impl Identity {
         match self.settings.signal {
             Signal::L1 => "L1 C/A",
             Signal::L2c => "L2C CM+CL",
+            Signal::L5 => "L5 Q5 pilot / I5 data",
             Signal::Cm => "L2C CM",
         }
     }
@@ -125,6 +132,14 @@ struct Options {
     x: Option<Range>,
     y: Option<Range>,
 }
+pub(super) struct Csv<'a> {
+    pub runs: &'a [Identity],
+    pub x: &'static str,
+    pub y: &'static str,
+    pub clock: &'static str,
+    pub baseline: Option<i64>,
+    pub heat: bool,
+}
 impl Document {
     fn select(&mut self, options: Options) {
         // Coordinate limits clip the figure. Only independent time/frequency
@@ -138,59 +153,83 @@ impl Document {
             });
         }
     }
-    fn csv(&self, w: &mut impl Write) -> io::Result<()> {
-        writeln!(
-            w,
-            "run_id,constellation,signal,component,source_kind,prn,series,role,time_basis,sample,elapsed_s,gps_week,gps_sow,bin,x,x_unit,y,y_unit,power_dbfs,status,break_before,ecef_x_m,ecef_y_m,ecef_z_m,prompt_i,prompt_q,baseline_id"
-        )?;
+    pub(super) fn csv(&self, w: &mut impl Write) -> io::Result<()> {
+        let csv = Csv {
+            runs: &self.runs,
+            x: self.x,
+            y: self.y,
+            clock: self.clock,
+            baseline: self.baseline,
+            heat: self.heat.is_some(),
+        };
+        csv.header(w)?;
         for c in &self.curves {
-            let r = &self.runs[c.run];
-            let role = if c.raw_only { "input" } else { "trace" };
-            for d in &c.rows {
-                let a = d.stamp;
-                let gps = a.gps;
-                let xyz = d.ecef.map(|v| v.map(Some)).unwrap_or_default();
-                let iq =
-                    d.iq.map(|v| v.map(|x| Some(f64::from(x))))
-                        .unwrap_or_default();
-                writeln!(
-                    w,
-                    "{},GPS,{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
-                    num(r.id),
-                    r.settings.signal.title(),
-                    r.component(),
-                    r.provenance(),
-                    num(d.prn),
-                    c.label,
-                    role,
-                    self.clock,
-                    a.sample,
-                    a.elapsed,
-                    num(gps.map(|p| p.0)),
-                    num(gps.map(|p| p.1)),
-                    num(d.bin),
-                    num(d.x),
-                    self.x,
-                    num(d.y),
-                    if c.raw_only && self.y == "Residual RMS (m)" {
-                        "Signed residual (m)"
-                    } else {
-                        self.y
-                    },
-                    num(d.power),
-                    d.status(self.heat.is_some()),
-                    d.split,
-                    num(xyz[0]),
-                    num(xyz[1]),
-                    num(xyz[2]),
-                    num(iq[0]),
-                    num(iq[1]),
-                    num(self.baseline)
-                )?;
-            }
+            csv.curve(w, c, None)?;
         }
         Ok(())
     }
+}
+impl Csv<'_> {
+    pub fn header(&self, w: &mut dyn Write) -> io::Result<()> {
+        writeln!(
+            w,
+            "run_id,constellation,signal,component,source_kind,prn,series,role,time_basis,sample,elapsed_s,gps_week,gps_sow,bin,x,x_unit,y,y_unit,power_dbfs,status,break_before,ecef_x_m,ecef_y_m,ecef_z_m,prompt_i,prompt_q,baseline_id"
+        )
+    }
+    pub fn curve(&self, w: &mut dyn Write, c: &Curve, limits: Option<Range>) -> io::Result<usize> {
+        let mut count = 0;
+        let r = &self.runs[c.run];
+        let role = if c.raw_only { "input" } else { "trace" };
+        for d in &c.rows {
+            if !within(d.x, limits) {
+                continue;
+            }
+            count += 1;
+            let a = d.stamp;
+            let gps = a.gps;
+            let xyz = d.ecef.map(|v| v.map(Some)).unwrap_or_default();
+            let iq =
+                d.iq.map(|v| v.map(|x| Some(f64::from(x))))
+                    .unwrap_or_default();
+            writeln!(
+                w,
+                "{},GPS,{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+                num(r.id),
+                r.settings.signal.title(),
+                r.component(),
+                r.provenance(),
+                num(d.prn),
+                c.label,
+                role,
+                self.clock,
+                a.sample,
+                a.elapsed,
+                num(gps.map(|p| p.0)),
+                num(gps.map(|p| p.1)),
+                num(d.bin),
+                num(d.x),
+                self.x,
+                num(d.y),
+                if c.raw_only && self.y == "Residual RMS (m)" {
+                    "Signed residual (m)"
+                } else {
+                    self.y
+                },
+                num(d.power),
+                d.status(self.heat),
+                d.split,
+                num(xyz[0]),
+                num(xyz[1]),
+                num(xyz[2]),
+                num(iq[0]),
+                num(iq[1]),
+                num(self.baseline)
+            )?;
+        }
+        Ok(count)
+    }
+}
+impl Document {
     fn report(&self, o: Options) -> Value {
         let runs:Vec<_>=self.runs.iter().map(|r|json!({
             "id":r.id,"name":r.name,"constellation":"GPS","signal":r.settings.signal.title(),
@@ -218,13 +257,35 @@ fn save(path: &Path, format: &str, mut doc: Document, options: Options) -> io::R
     if doc.curves.iter().all(|c| c.rows.is_empty()) {
         return Err(io::Error::other("Empty interval"));
     }
+    publish(path, &AtomicBool::new(false), |mut out| {
+        match format {
+            "csv" => doc.csv(&mut out)?,
+            "json" => serde_json::to_writer_pretty(&mut out, &doc.report(options))?,
+            _ => {
+                let scene = scene::layout(&doc, options)?;
+                match format {
+                    "svg" => vector::svg(&scene, &mut out)?,
+                    "pdf" => vector::pdf(&scene, &mut out)?,
+                    "png" => raster::png(&scene, &mut out)?,
+                    _ => return Err(io::Error::other("Unknown format")),
+                }
+            }
+        }
+        Ok(())
+    })
+}
+fn publish(
+    path: &Path,
+    cancel: &AtomicBool,
+    write: impl FnOnce(&mut io::BufWriter<&std::fs::File>) -> io::Result<()>,
+) -> io::Result<()> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::AtomicU64;
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let (tmp, mut file) = loop {
+    let (tmp, file) = loop {
         let temp = parent.join(format!(
             ".gnsscope-figure-{}-{}.part",
             std::process::id(),
@@ -240,22 +301,14 @@ fn save(path: &Path, format: &str, mut doc: Document, options: Options) -> io::R
         }
     };
     let write = (|| -> io::Result<()> {
-        let mut out = io::BufWriter::new(&mut file);
-        match format {
-            "csv" => doc.csv(&mut out)?,
-            "json" => serde_json::to_writer_pretty(&mut out, &doc.report(options))?,
-            _ => {
-                let scene = scene::layout(&doc, options)?;
-                match format {
-                    "svg" => vector::svg(&scene, &mut out)?,
-                    "pdf" => vector::pdf(&scene, &mut out)?,
-                    "png" => raster::png(&scene, &mut out)?,
-                    _ => return Err(io::Error::other("Unknown format")),
-                }
-            }
-        }
+        let mut out = io::BufWriter::new(&file);
+        write(&mut out)?;
         out.flush()?;
-        out.get_ref().sync_all()
+        file.sync_all()?;
+        if cancel.load(Ordering::Acquire) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        Ok(())
     })();
     drop(file);
     let published = write.and_then(|_| std::fs::rename(&tmp, path));

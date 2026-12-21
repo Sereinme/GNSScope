@@ -1,0 +1,402 @@
+use super::*;
+use crate::{
+    nav::cnav::{Decoder, Link},
+    pvt::{normalize_gps_time, GpsTime},
+};
+use std::f64::consts::TAU;
+
+pub(super) struct Track {
+    pub row: Channel,
+    pub lost: bool,
+    i: Vec<f32>,
+    q: Vec<f32>,
+    next: f64,
+    phase: f64,
+    hz: f64,
+    bad: u8,
+    nh_misses: u8,
+    soft: f64,
+    partial: usize,
+    origin: f64,
+    pub nav: Decoder,
+    anchor: Option<(u64, GpsTime)>,
+}
+
+fn phasor(turns: f64) -> Z {
+    Z::from_polar(1., (TAU * turns.rem_euclid(1.)) as f32)
+}
+
+// Correlate one primary period. One mixer value per five chips (midpoint),
+// shared between early, prompt, late and the quadrature data component.
+fn correlate<const FULL: bool>(
+    input: &[Z],
+    q: &[f32],
+    i: &[f32],
+    phase: f64,
+    hz: f64,
+) -> ([Z; 4], f64) {
+    let mut out = [Z::default(); 4];
+    let mut energy = 0f32;
+    let mut carrier = phasor(-phase - 7. * hz / FS as f64);
+    let step = phasor(-15. * hz / FS as f64);
+    for ((x, q), i) in input
+        .windows(17)
+        .step_by(15)
+        .zip(q.as_chunks::<5>().0)
+        .zip(i.as_chunks::<5>().0)
+    {
+        let mut s = [Z::default(); 4];
+        for j in 0..5 {
+            let a = 3 * j;
+            let c = q[j];
+            let p = x[a + 1] + x[a + 2] + x[a + 3];
+            s[1] += p * c;
+            if FULL {
+                energy += x[a + 1].norm_sqr() + x[a + 2].norm_sqr() + x[a + 3].norm_sqr();
+                s[0] += (x[a] + x[a + 1] + x[a + 2]) * c;
+                s[2] += (x[a + 2] + x[a + 3] + x[a + 4]) * c;
+                s[3] += p * i[j];
+            }
+        }
+        for j in 0..4 {
+            out[j] += s[j] * carrier;
+        }
+        carrier *= step;
+    }
+    (out, energy as f64)
+}
+
+fn sync(prompts: &[Z]) -> Option<(usize, f64, f32)> {
+    let total = prompts.iter().map(|z| z.norm_sqr()).sum::<f32>();
+    let mut best = (0, 0., 0.);
+    let mut scores = [0f32; 20];
+    for bin in -30..=30 {
+        let hz = bin as f64 * 10.;
+        let mut power = [0f32; 20];
+        for block in prompts.as_chunks::<20>().0 {
+            let mut sums = [Z::default(); 20];
+            for (j, x) in block.iter().enumerate() {
+                let y = *x * phasor(-hz * j as f64 / 1000.);
+                for (n, s) in sums.iter_mut().enumerate() {
+                    *s += y * NH20[(n + j) % 20] as f32;
+                }
+            }
+            for (s, x) in power.iter_mut().zip(sums) {
+                *s += x.norm_sqr();
+            }
+        }
+        for (n, p) in power.into_iter().enumerate() {
+            scores[n] = scores[n].max(p);
+            if p > best.2 {
+                best = (n, hz, p);
+            }
+        }
+    }
+    scores[best.0] = 0.;
+    (best.2 > 4. * total && best.2 > 1.25 * scores.into_iter().fold(0., f32::max)).then_some(best)
+}
+
+// Unlike a scalar coherence threshold, competing NH phases can identify
+// leakage from a different, still coherent pilot after the desired one fades.
+fn phase_wins(prompts: &[Z; 20], nh: usize, power: f32) -> bool {
+    (0..20).filter(|&n| n != nh).all(|n| {
+        let mut z = Z::default();
+        for (j, &x) in prompts.iter().enumerate() {
+            z += x * NH20[(n + j) % 20] as f32;
+        }
+        z.norm_sqr() < power
+    })
+}
+
+#[test]
+fn all_secondary_offsets_and_absent_pilot() {
+    assert!(sync(&[Z::default(); 100]).is_none());
+    assert!(sync(&[Z::new(1., 0.); 100]).is_none());
+    for n in 0..20 {
+        let prompts: Vec<_> = (0..100)
+            .map(|j| phasor(0.08 * j as f64) * (-NH20[(j + n) % 20] as f32))
+            .collect();
+        let (offset, hz, _) = sync(&prompts).unwrap();
+        assert_eq!((offset, hz), (n, 80.));
+    }
+}
+
+impl Track {
+    // The confirmation slice begins at 120 ms. Keep carrier and code time
+    // relative to the original acquisition window on both confirmation passes.
+    pub(super) fn confirms(&self, x: &[Z], lag: usize) -> bool {
+        let mut prompts = [Z::default(); 20];
+        let lag = if lag == 0 { MS } else { lag };
+        // Start three primary periods beyond the acquisition dwell, even
+        // when the two code NCOs round a boundary to different samples.
+        let nh = (self.row.nh20 as usize + 3) % 20;
+        for k in 6..9 {
+            let mut sum = Z::default();
+            let mut energy = 0.;
+            for (j, v) in prompts.iter_mut().enumerate() {
+                let at = (lag as f64 + (20 * k + j + 3) as f64 * MS as f64 * (1. - self.hz / RF))
+                    .round() as usize;
+                let local = at - 120 * MS;
+                let Some(samples) = x.get(local - 1..local + MS + 1) else {
+                    return false;
+                };
+                let (taps, p) = correlate::<true>(
+                    samples,
+                    &self.q,
+                    &self.i,
+                    at as f64 * self.hz / FS as f64,
+                    self.hz,
+                );
+                *v = taps[1];
+                energy += p;
+                sum += *v * NH20[(nh + j) % 20] as f32;
+            }
+            if (sum.norm_sqr() as f64) < 6. * energy || !phase_wins(&prompts, nh, sum.norm_sqr()) {
+                return false;
+            }
+        }
+        true
+    }
+    // Fit I5 and Q5 independently in every primary period. Complex amplitudes
+    // absorb unknown data, NH sign and carrier phase. Never feed this temporary
+    // acquisition residual back into a running channel's NCO or correlators.
+    pub(super) fn subtract(&self, iq: &mut [Z], delay: usize, offset_ms: usize) {
+        let rot: Vec<_> = (0..MS)
+            .map(|j| phasor(j as f64 * self.hz / FS as f64))
+            .collect();
+        let period = MS as f64 * (1. - self.hz / RF);
+        let mut origin = delay as f64 - period + offset_ms as f64 * (period - MS as f64);
+        while origin.round() < iq.len() as f64 {
+            let at = origin.round() as isize;
+            let begin = at.max(0) as usize;
+            let end = ((at + MS as isize).max(0) as usize).min(iq.len());
+            origin += period;
+            if end <= begin {
+                continue;
+            }
+            let first = (begin as isize - at) as usize;
+            let data = &mut iq[begin..end];
+            let mut di = Z::default();
+            let mut dq = Z::default();
+            let mut cross = 0.;
+            for (k, &x) in data.iter().enumerate() {
+                let j = first + k;
+                let z = x * rot[j].conj();
+                di += z * self.i[j / 3];
+                dq += z * self.q[j / 3];
+                cross += self.i[j / 3] * self.q[j / 3];
+            }
+            // Invert the two-column Gram matrix, including partial periods.
+            let n = data.len() as f32;
+            let det = n * n - cross * cross;
+            if det <= 0. {
+                continue;
+            }
+            let ai = (di * n - dq * cross) / det;
+            let aq = (dq * n - di * cross) / det;
+            for (k, x) in data.iter_mut().enumerate() {
+                let j = first + k;
+                *x -= rot[j] * (ai * self.i[j / 3] + aq * self.q[j / 3]);
+            }
+        }
+    }
+
+    pub fn acquire(x: &[Z], start: u64, p: Peak, segment: u64) -> Option<Self> {
+        let replica = |id| {
+            code(id, p.prn)
+                .unwrap()
+                .into_iter()
+                .map(f32::from)
+                .collect::<Vec<_>>()
+        };
+        let i = replica(SignalId::GpsL5I);
+        let q = replica(SignalId::GpsL5Q);
+        let lag = if p.delay == 0 { MS } else { p.delay };
+        // An NH phase shifted by ten chips can imitate a half-kHz offset.
+        // Re-mix both adjacent bins and compare coherent pilot power.
+        let mut winner = None;
+        for hz in [p.hz, p.hz - 500., p.hz + 500.] {
+            let mut prompts = vec![];
+            // Leave the PCPS interval out. A complete NH20 period preserves
+            // the phase at the first tracked primary-code boundary.
+            for j in 20..120 {
+                let at = (lag as f64 + j as f64 * MS as f64 * (1. - hz / RF)).round() as usize;
+                let (z, _) = correlate::<false>(
+                    x.get(at - 1..at + MS + 1)?,
+                    &q,
+                    &i,
+                    at as f64 * hz / FS as f64,
+                    hz,
+                );
+                prompts.push(z[1]);
+            }
+            if let Some((nh, df, power)) = sync(&prompts) {
+                if winner.is_none_or(|(_, _, v)| power > v) {
+                    winner = Some((nh, hz + df, power));
+                }
+            }
+        }
+        let (nh, hz, _) = winner?;
+        let next = (start + lag as u64) as f64;
+        let row = Channel {
+            prn: p.prn,
+            segment,
+            sample: next,
+            doppler_hz: hz,
+            cn0_dbhz: 0.,
+            nh20: nh as u8,
+            coherent: 0.,
+            soft: 0.,
+            symbols: 0,
+            frames: 0,
+            health: None,
+            ephemeris: false,
+            last: None,
+            code_time: None,
+            pseudorange_m: None,
+            toe_s: None,
+            frame_start: None,
+        };
+        Some(Self {
+            row,
+            lost: false,
+            i,
+            q,
+            next,
+            phase: 0.,
+            hz,
+            bad: 0,
+            nh_misses: 0,
+            soft: 0.,
+            partial: 0,
+            origin: 0.,
+            nav: Decoder::for_link(p.prn, Link::L5I),
+            anchor: None,
+        })
+    }
+
+    fn symbol(&mut self, events: &mut Vec<Event>) {
+        self.row.soft = self.soft;
+        self.row.symbols += 1;
+        events.push(Event::Symbol {
+            sample: self.origin,
+            prn: self.row.prn,
+            segment: self.row.segment,
+            soft: self.soft,
+        });
+        if let Some(f) = self.nav.push(self.origin, self.soft) {
+            self.row.frames += 1;
+            self.row.frame_start = Some(f.start_sample);
+            self.row.last = Some((f.message_type, f.next_tow_s));
+            if f.message_type == 10 {
+                self.row.health = Some(f.bits[53] == 0);
+                let week = f.bits[38..51].iter().fold(0u16, |v, &b| v * 2 + b as u16);
+                self.anchor = Some((
+                    self.row.symbols - 600,
+                    GpsTime {
+                        week,
+                        sow: ((f.next_tow_s + 604800 - 6) % 604800) as f64,
+                    },
+                ));
+            }
+            events.push(Event::Frame(Box::new(f)));
+        }
+        self.soft = 0.;
+        self.partial = 0;
+    }
+
+    pub fn snapshot(&self, end: u64) -> Channel {
+        let mut row = self.row.clone();
+        row.toe_s = self.nav.ephemeris().map(|e| e.eph.toe);
+        row.ephemeris = row.toe_s.is_some();
+        if let Some((index, time)) = self.anchor {
+            let elapsed = (row.symbols - index) as f64 * 0.01
+                + self.partial as f64 * 0.001
+                + (end as f64 - self.next) / FS as f64 * (1. + self.hz / RF);
+            row.code_time = normalize_gps_time(time.week, time.sow + elapsed);
+        }
+        row
+    }
+
+    pub fn run(&mut self, x: &[Z], base: u64, end: u64) -> Vec<Event> {
+        let mut events = vec![];
+        while self.next + 20. * MS as f64 + 6. <= end as f64 {
+            let mixer = self.hz;
+            let period = MS as f64 * (1. - mixer / RF);
+            let mut q = [Z::default(); 3];
+            let mut halves = [Z::default(); 2];
+            let mut data = [Z::default(); 20];
+            let mut energy = 0.;
+            let mut mag = 0.;
+            let mut prompts = [Z::default(); 20];
+            let mut quant = 0.;
+            for j in 0..20 {
+                let offset = self.next + j as f64 * period;
+                let sample = offset.round();
+                quant += sample - offset;
+                let at = sample as usize - base as usize;
+                let phase = self.phase + (sample - self.next) * self.hz / FS as f64;
+                let (z, p) =
+                    correlate::<true>(&x[at - 1..at + MS + 1], &self.q, &self.i, phase, self.hz);
+                let n = (self.row.nh20 as usize + j) % 20;
+                for k in 0..3 {
+                    q[k] += z[k] * NH20[n] as f32;
+                }
+                halves[j / 10] += z[1] * NH20[n] as f32;
+                data[j] = z[3] * NH10[n % 10] as f32;
+                mag += z[1].norm();
+                prompts[j] = z[1];
+                energy += p;
+            }
+            let power = q[1].norm_sqr() as f64 / energy.max(1.);
+            let coh = (q[1].norm() / mag.max(1.)) as f64;
+            // A repeating sidelobe can intermittently pass the power gate.
+            // Check NH identity over the same five periods as acquisition,
+            // without letting one bad phase vote perturb a healthy NCO.
+            let miss = !phase_wins(&prompts, self.row.nh20 as usize, q[1].norm_sqr());
+            self.nh_misses = ((self.nh_misses << 1) | u8::from(miss)) & 0b11111;
+            self.bad = if power < 6. || coh < 0.3 {
+                self.bad + 1
+            } else {
+                0
+            };
+            if self.bad >= 3 || self.nh_misses.count_ones() >= 3 || energy == 0. {
+                self.lost = true;
+                events.push(Event::Loss {
+                    sample: self.next.round() as u64,
+                    prn: self.row.prn,
+                });
+                break;
+            }
+            let [early, _, late] = q.map(|z| z.norm() as f64);
+            let err = (2. * (late - early) / (late + early).max(1.) + quant / 20.).clamp(-1., 1.);
+            let df = (halves[1] * halves[0].conj()).arg() as f64 / (TAU * 0.01);
+            if self.bad == 0 {
+                self.hz += 0.32 * df;
+            }
+            self.row.doppler_hz = self.hz;
+            self.row.coherent = coh;
+            self.row.cn0_dbhz = 10. * ((power - 1.).max(0.02) / 0.02).log10();
+            self.row.sample = self.next;
+            for (j, d) in data.into_iter().enumerate() {
+                let n = (self.row.nh20 as usize + j) % 10;
+                if n == 0 {
+                    self.origin = self.next + j as f64 * period;
+                }
+                if self.partial != n {
+                    continue;
+                }
+                self.soft += (d * q[1].conj()).im as f64 / energy.max(1.);
+                self.partial += 1;
+                if self.partial == 10 {
+                    self.symbol(&mut events);
+                }
+            }
+            events.push(Event::Prompt(self.row.clone()));
+            let advance = period * 20. + if self.bad == 0 { 0.32 * err } else { 0. };
+            self.phase = (self.phase + advance * mixer / FS as f64).rem_euclid(1.);
+            self.next += advance;
+        }
+        events
+    }
+}

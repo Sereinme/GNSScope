@@ -62,12 +62,9 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         }
         "Waiting in queue" => "等待处理",
         "Start a new analysis" => "新建分析",
-        "Drop an interleaved IQ recording here, or choose a file. Review the receiver settings before starting." => {
-            "将交错 IQ 录制文件拖到这里，或点击下方按钮选择文件。开始前请检查接收机配置。"
-        }
         "Analysis failed" => "分析失败",
         "Analysis cancelled" => "分析已取消",
-        "Processing IQ" => "正在处理 IQ 数据",
+        "Processing samples" => "正在处理采样数据",
         "GPS L1 C/A    /    OFFLINE RECEIVER" => "GPS L1 C/A    /    离线接收机",
         "Choose recording…" => "选择录制文件…",
         "Explore simulated data" => "查看模拟数据",
@@ -80,11 +77,41 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "Queue again" => "重新排队",
         "RINEX FALLBACK" => "备用星历",
         "PROCESSING" => "处理选项",
-        "IQ format" => "IQ 格式",
+        "Layout" => "采样布局",
+        "I only" => "仅 I 路",
+        "Int8 I-only" => "Int8 仅 I 路",
+        "Int16 LE I-only" => "Int16 LE 仅 I 路",
+        "At nonzero IF, I-only input works when the signal and its mirror are separate." => {
+            "仅 I 路适用于非零中频录制。请确认信号频带与镜像分开。"
+        }
+        "For nonzero IF, enter the recorded value. At zero IF, the Doppler sign is ambiguous." => {
+            "若为非零中频录制，请填写实际中频。零中频下无法区分多普勒正负。"
+        }
+        "The IF is near 0 Hz. A mirror peak may interfere with acquisition." => {
+            "中频接近 0 Hz，镜像峰可能干扰捕获。"
+        }
+        "At half the sample rate, the Doppler sign is ambiguous." => {
+            "中频的绝对值等于采样率的一半，无法区分多普勒正负。"
+        }
+        "The IF is near half the sample rate. A mirror peak may interfere with acquisition." => {
+            "中频的绝对值接近采样率的一半，镜像峰可能干扰捕获。"
+        }
+        "The Doppler search is clear of its mirror. Symmetric peaks are normal." => {
+            "多普勒搜索范围与镜像已分开，频谱中出现对称的镜像峰是正常现象。"
+        }
+        "At zero IF, tracking and positioning may suffer. Use I/Q if available." => {
+            "零中频下，跟踪和定位可能受影响。若同时录有 Q 路，建议选 I/Q。"
+        }
+        "The signal and its mirror coincide. Check the recorded sample rate and IF." => {
+            "信号与镜像重合。请核对录制时的采样率和中频。"
+        }
+        "The Doppler search overlaps its mirror. Check the sample rate, IF and Doppler range." => {
+            "多普勒搜索范围与镜像重叠。请核对采样率、中频和多普勒搜索范围。"
+        }
         "On" => "开启",
         "Off" => "关闭",
         "ENV · GNSSCOPE_RINEX_NAV" => "环境变量 · GNSSCOPE_RINEX_NAV",
-        "Search beside IQ file" => "在录制文件目录搜索",
+        "Search beside recording" => "在录制文件目录搜索",
         "Broadcast NAV only" => "仅使用广播星历",
         "Carrier aiding" => "载波辅助",
         "Hatch smoothing" => "Hatch 平滑",
@@ -96,8 +123,7 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "Environment path" => "环境变量路径",
         "Parallel acquisition" => "并行捕获",
         "Parallel tracking" => "并行跟踪",
-        "No IQ file selected" => "未选择 IQ 文件",
-        "Choose IQ…" => "选择 IQ…",
+        "No recording selected" => "未选择录制文件",
         "Add to queue" => "加入队列",
         "Reset recording" => "重置录制参数",
         "PRN 1 demo" => "单星示例",
@@ -113,14 +139,14 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "Save receiver settings" => "保存接收机配置",
         "Receiver preset saved" => "已保存接收机模板",
         "Open receiver settings" => "打开接收机模板",
-        "Receiver preset loaded · Review the IQ format and sample rate" => {
-            "已载入模板，请核对 IQ 格式和采样率"
+        "Receiver preset loaded · Review the sample format and rate" => {
+            "已载入模板，请核对采样格式和采样率"
         }
         "Recording check" => "录制文件检查",
         "Load preset…" => "载入模板…",
         "Save preset…" => "保存模板…",
-        "File is unavailable. Choose a readable IQ recording." => {
-            "文件不可用，请选择可读取的 IQ 文件。"
+        "File is unavailable. Choose a readable recording." => {
+            "文件不可用，请选择可读取的录制文件。"
         }
         "Input file" => "输入文件",
         "File size is inconsistent with the selected interleaved IQ format." => {
@@ -150,19 +176,30 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "Min PLL lock" => "PLL 锁定门限",
         "Min C/N0" => "载噪比下限",
         "Probation" => "锁定确认时长",
-        "Sample rate" => "采样率",
-        "IF offset" => "中频偏移",
+        "Sample rate" | "sample rate" => "采样率",
+        "IF offset" | "if offset" => "中频偏移",
         "Analysis window" => "分析时长",
         "GPS PRN (0 = all)" => "GPS PRN（0 全部）",
         "Integration" => "积分时间",
         "Peak / mean" => "峰均比",
         "Doppler range ±" => "多普勒范围 ±",
+        "doppler range ±" => "多普勒范围",
         "Doppler step" => "多普勒步长",
         "DLL bandwidth" => "DLL 带宽",
         "PLL bandwidth" => "PLL 带宽",
         "Sample rate must be 1023–24000 kSps." => "采样率应为 1023–24000 kSps。",
         "LabSat 4 INI" => "LabSat 4 配对 INI",
         "Select the IQ recording beside the INI file." => "请选择与 INI 配对的 IQ 录制文件。",
+        "Select a nonempty file of complete real samples." => {
+            "请确认实采样文件非空，且最后一个采样点完整。"
+        }
+        "The LabSat 4 INI specifies interleaved I/Q." => "LabSat 4 的 INI 指定了交错 I/Q 布局。",
+        "GPS-L5 requires full signed Int8 IQ, 30.69 Msps and zero IF." => {
+            "GPS-L5 仅支持整段有符号 Int8 IQ、30.69 Msps 和零中频。"
+        }
+        "GPS-L5 requires a nonempty file of complete IQ pairs." => {
+            "GPS-L5 需要非空且包含完整 IQ 对的文件。"
+        }
         "GPS-L2C requires signed Int8 IQ, 10.23 Msps and zero IF." => {
             "GPS-L2C 仅支持有符号 Int8 IQ、10.23 Msps 和零中频。"
         }
@@ -190,7 +227,11 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
             "不支持此 LabSat 4 频段。该录制文件未覆盖 GPS L1 C/A。"
         }
         "Intermediate frequency is outside Nyquist." => "中频超出奈奎斯特范围。",
-        "Analysis window must be 1–180000 ms." => "分析时长应为 1–180000 ms。",
+        "Analysis window must be at least 1 ms." => "分析时长至少为 1 ms。",
+        "Analysis window exceeds the supported sample count." => {
+            "分析时长对应的采样点数超出支持范围。"
+        }
+        "analysis window" => "分析时长",
         "GPS PRN must be 0–32 (0 searches all satellites)." => {
             "GPS PRN 应为 0–32，0 表示搜索全部卫星。"
         }
@@ -213,7 +254,7 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "PVT interval must be 1–60000." => "定位间隔应为 1–60000。",
         "Saved signal data is unavailable" => "归档信号数据不可用",
         "Library unavailable" => "运行记录库不可用",
-        "No complete IQ samples in this file" => "文件中没有完整 IQ 采样点",
+        "No complete samples in this file" => "文件中没有完整采样点",
         _ => return None,
     })
 }
@@ -290,6 +331,7 @@ pub(super) fn dynamic(s: &str) -> Option<String> {
         ("Could not export: ", "导出失败 · "),
         ("Queued ", "排队中 "),
         ("Could not read IQ: ", "IQ 读取失败 · "),
+        ("Could not read recording: ", "录制文件读取失败 · "),
         ("Could not save settings · ", "设置保存失败 · "),
         ("Run was not saved: ", "运行记录保存失败 · "),
         ("Preset was not loaded · ", "模板载入失败 · "),
@@ -308,6 +350,7 @@ pub(super) fn dynamic(s: &str) -> Option<String> {
         (" tracked", " 颗跟踪"),
         (" saved", " 条记录"),
         (" · interleaved I/Q", " · 交错 I/Q"),
+        (" · I only", " · 仅 I 路"),
         (" · single channel", " · 单通道"),
         (
             " samples processed · No saved observations",

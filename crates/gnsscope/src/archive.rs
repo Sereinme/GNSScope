@@ -91,13 +91,16 @@ struct StorageSizes {
 pub struct Archive(PathBuf, Arc<Mutex<StorageSizes>>);
 
 impl Archive {
-    pub fn open() -> Result<Self> {
+    pub(crate) fn location() -> Result<PathBuf> {
         if let Some(path) = std::env::var_os("GNSSCOPE_RUNE_LIBRARY") {
-            return Self::at(path.into());
+            return Ok(path.into());
         }
         let project = ProjectDirs::from("org", "GNSScope", "GNSScope")
             .ok_or("Application data directory is unavailable")?;
-        Self::at(project.data_local_dir().join("rune-runs.sqlite3"))
+        Ok(project.data_local_dir().join("rune-runs.sqlite3"))
+    }
+    pub fn open() -> Result<Self> {
+        Self::at(Self::location()?)
     }
 
     pub(super) fn at(path: PathBuf) -> Result<Self> {
@@ -125,6 +128,11 @@ impl Archive {
                  snapshot TEXT,
                  settings TEXT,
                  CHECK ((outcome = 'Complete') = (snapshot IS NOT NULL))
+             );
+             CREATE TABLE IF NOT EXISTS l5_run_archives (
+                 run_id INTEGER PRIMARY KEY REFERENCES analysis_runs(id),
+                 archive_id TEXT NOT NULL UNIQUE, seals TEXT NOT NULL,
+                 source TEXT NOT NULL, settings TEXT NOT NULL, started_at INTEGER NOT NULL
              );
              CREATE TABLE IF NOT EXISTS run_annotations (
                  id INTEGER PRIMARY KEY AUTOINCREMENT, run_id INTEGER NOT NULL REFERENCES analysis_runs(id),
@@ -194,6 +202,13 @@ impl Archive {
         if let Some(run) = run {
             validate_signal(run, record.settings, &record.source, record.samples)?;
         }
+        let indexed = run.and_then(|r| r.l2c.as_deref()).filter(|d| d.l5);
+        if let Some(data) = indexed {
+            if data.seals.is_none() {
+                return Err("Cannot write an unsealed GPS-L5 snapshot".into());
+            }
+            data.check_archive(&self.0, None)?;
+        }
         if run.is_some_and(|run| {
             run.epochs
                 .iter()
@@ -210,16 +225,22 @@ impl Archive {
         let packed = pack.elapsed();
         let snapshot_size = snapshot.as_ref().map(|json| json.len() as u64).into();
         let settings = serde_json::to_string(&record.settings)?;
-        // The single INSERT commits implicitly. Closing the last connection
-        // may additionally checkpoint the WAL, included in receiver_to_saved.
+        // Commit a new L5 row and its independent sidecar identity together.
         let commit = DesktopTimer::start();
+        let transaction = indexed.map(|_| db.unchecked_transaction()).transpose()?;
         db.execute(
             "INSERT INTO analysis_runs (source, outcome, started_at, samples, scans, detected, message, snapshot, settings)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![source, record.outcome.label(), record.started_at, i64::try_from(record.samples)?, i64::try_from(record.scans)?, record.detected, record.message, snapshot, settings],
         )?;
+        let run_id = db.last_insert_rowid();
+        if let (Some(tx), Some(data)) = (transaction, indexed) {
+            tx.execute("INSERT INTO l5_run_archives(run_id,archive_id,seals,source,settings,started_at) VALUES (?1,?2,?3,?4,?5,?6)",
+                params![run_id, data.archive_id.unwrap().to_string(), serde_json::to_string(&data.seals)?,source,settings,record.started_at])?;
+            tx.commit()?;
+        }
         let committed = commit.elapsed();
-        record.id = db.last_insert_rowid();
+        record.id = run_id;
         drop(db);
         self.remember_sizes([(record.id, snapshot_size)]);
         if run.is_some() {
@@ -297,6 +318,10 @@ impl Archive {
     // Serialization already checked each matrix payload. If replay would
     // discard any grid, use the normal loader without changing the live run.
     pub(super) fn can_reuse(run: &Run) -> bool {
+        // A cached L5 run only holds the last epoch. Revalidate on the replay worker.
+        if run.l2c.as_ref().is_some_and(|s| s.l5) {
+            return false;
+        }
         let mut remaining = MAX_RUN_GRIDS;
         run.epochs.iter().all(|epoch| {
             let t = &epoch.telemetry;
@@ -314,11 +339,49 @@ impl Archive {
     }
 
     pub(super) fn read_replay(&self, id: i64, cancel: &AtomicBool) -> Result<Option<Run>> {
-        self.read_snapshot(id, cancel, crate::replay::decode)
+        self.read_snapshot(id, cancel, crate::replay::decode, true)
     }
 
     pub(super) fn read_experiment(&self, id: i64, cancel: &AtomicBool) -> Result<Option<Run>> {
-        self.read_snapshot(id, cancel, crate::replay::decode_experiment)
+        self.read_snapshot(id, cancel, crate::replay::decode_experiment, false)
+    }
+
+    // File dialogs and comparison windows keep only a locator. Resolve it again
+    // against the owning row, never against an arbitrary directory of equal size.
+    pub(crate) fn l5_snapshot(archive: u64) -> Result<Box<crate::l2c::Snapshot>> {
+        let library = Self(Self::location()?, Arc::default());
+        let db =
+            Connection::open_with_flags(&library.0, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let owner = db
+            .query_row(
+                "SELECT run_id FROM l5_run_archives WHERE archive_id=?1",
+                [archive.to_string()],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?;
+        let id = match owner {
+            Some(id) => id,
+            None => Self::legacy_owner(&db, archive)?,
+        };
+        let data = library
+            .read_experiment(id, &AtomicBool::new(false))?
+            .and_then(|r| r.l2c)
+            .filter(|d| d.l5 && d.archive_id == Some(archive))
+            .ok_or("GPS-L5 archive no longer belongs to this run")?;
+        Ok(data)
+    }
+
+    fn legacy_owner(db: &Connection, archive: u64) -> Result<i64> {
+        // V01 has no reverse index. Avoid parsing unrelated L1/L2 snapshots.
+        let mut query = db.prepare("SELECT id FROM analysis_runs WHERE outcome='Complete'
+                AND CASE WHEN json_valid(settings) THEN json_extract(settings,'$.signal') END='GPS-L5'
+                AND CASE WHEN json_valid(snapshot) THEN json_extract(snapshot,'$.l2c.archive_id') END=?1 LIMIT 2")?;
+        let mut rows = query.query([i64::try_from(archive)?])?;
+        let id = rows.next()?.ok_or("Unknown GPS-L5 archive")?.get(0)?;
+        if rows.next()?.is_some() {
+            return Err("Ambiguous GPS-L5 archive".into());
+        }
+        Ok(id)
     }
 
     fn read_snapshot(
@@ -326,6 +389,7 @@ impl Archive {
         id: i64,
         cancel: &AtomicBool,
         parse: fn(&str, &AtomicBool) -> serde_json::Result<Run>,
+        replay: bool,
     ) -> Result<Option<Run>> {
         let check = || -> Result<()> {
             if cancel.load(Ordering::Acquire) {
@@ -338,8 +402,10 @@ impl Archive {
         let snapshot = self.connect().and_then(|db| {
             let row = db
                 .query_row(
-                    "SELECT snapshot, settings, source, samples FROM analysis_runs
-                 WHERE id = ?1 AND outcome = 'Complete' AND snapshot IS NOT NULL",
+                    "SELECT r.snapshot, r.settings, r.source, r.samples, a.archive_id, a.seals,
+                        a.source=r.source AND a.settings=r.settings AND a.started_at=r.started_at
+                     FROM analysis_runs r LEFT JOIN l5_run_archives a ON a.run_id=r.id
+                     WHERE r.id = ?1 AND r.outcome = 'Complete' AND r.snapshot IS NOT NULL",
                     [id],
                     |row| {
                         Ok((
@@ -347,6 +413,9 @@ impl Archive {
                             row.get::<_, Option<String>>(1)?,
                             row.get::<_, String>(2)?,
                             row.get::<_, i64>(3)?,
+                            row.get::<_, Option<String>>(4)?,
+                            row.get::<_, Option<String>>(5)?,
+                            row.get::<_, Option<bool>>(6)?,
                         ))
                     },
                 )
@@ -363,7 +432,9 @@ impl Archive {
             },
         );
         check()?;
-        let Some((snapshot, settings, source, samples)) = snapshot? else {
+        let Some((snapshot, settings, source, samples, archive_id, seals, matches_record)) =
+            snapshot?
+        else {
             return Ok(None);
         };
         let decode = DesktopTimer::start();
@@ -394,6 +465,26 @@ impl Archive {
         let validate = DesktopTimer::start();
         let checked = (|| -> Result<()> {
             validate_signal(&run, settings, &source, usize::try_from(samples)?)?;
+            let indexed = run.l2c.as_deref_mut().filter(|data| data.l5);
+            if let Some(saved) = archive_id {
+                let data = indexed.as_deref().ok_or("Missing GPS-L5 snapshot")?;
+                if matches_record != Some(true)
+                    || Some(saved) != data.archive_id.map(|id| id.to_string())
+                    || data.seals.is_none()
+                    || seals != Some(serde_json::to_string(&data.seals)?)
+                {
+                    return Err("GPS-L5 history identity mismatch".into());
+                }
+            } else if let Some(data) = indexed.as_deref()
+                && (data.seals.is_some()
+                    || Self::legacy_owner(&self.connect()?, data.archive_id.unwrap())? != id)
+            {
+                return Err("Missing GPS-L5 history binding".into());
+            }
+            if let Some(data) = indexed {
+                data.library = Some(self.0.clone());
+                data.check_archive(&self.0, replay.then_some(cancel))?;
+            }
             let mut remaining = MAX_RUN_GRIDS;
             for epoch in &mut run.epochs {
                 check()?;
@@ -423,9 +514,9 @@ impl Archive {
 }
 
 fn validate_signal(run: &Run, settings: Settings, source: &Source, samples: usize) -> Result<()> {
-    if settings.l2c() || run.l2c.is_some() {
+    if settings.cnav() || run.l2c.is_some() {
         if !matches!(source, Source::File { .. })
-            || settings.check_l2c(source.encoding()).is_err()
+            || settings.check_cnav(source.encoding()).is_err()
             || run.cm.is_some()
             || !run.epochs.is_empty()
             || run.detection.is_some()
@@ -434,9 +525,13 @@ fn validate_signal(run: &Run, settings: Settings, source: &Source, samples: usiz
             || !run
                 .l2c
                 .as_ref()
-                .is_some_and(|data| data.valid(samples as u64))
+                .is_some_and(|data| data.l5 == settings.l5() && data.valid(samples as u64))
         {
-            return Err("Invalid GPS-L2C snapshot or mismatched settings".into());
+            return Err(format!(
+                "Invalid {} snapshot or mismatched settings",
+                settings.signal.title()
+            )
+            .into());
         }
         return Ok(());
     }
@@ -499,14 +594,17 @@ fn library_file_bytes(path: &Path) -> std::io::Result<u64> {
 
 #[cfg(test)]
 pub(super) fn test_directory(name: &str) -> PathBuf {
+    // Parallel fixtures can observe the same clock tick in one test process.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let root = std::env::var_os("GNSSCOPE_RUNE_LIBRARY")
         .map(PathBuf::from)
         .and_then(|path| path.parent().map(std::path::Path::to_owned))
         .unwrap_or_else(std::env::temp_dir);
     root.join(format!(
-        "{name}-{}-{}",
+        "{name}-{}-{}-{}",
         std::process::id(),
-        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        chrono::Utc::now().timestamp_nanos_opt().unwrap(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
     ))
 }
 

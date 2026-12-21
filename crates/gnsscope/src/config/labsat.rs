@@ -236,7 +236,13 @@ impl Draft {
         } else {
             IqFormat::Int16
         };
-        let rate = if self.options.l2() { "10230" } else { "4000" };
+        let rate = if self.options.l5() {
+            "30690"
+        } else if self.options.l2() {
+            "10230"
+        } else {
+            "4000"
+        };
         self.inputs[Field::Rate as usize] = TextEdit::new(rate);
         self.inputs[Field::If as usize] = TextEdit::new("0");
         self.inputs[Field::Prn as usize] = TextEdit::new(if cm { "28" } else { "0" });
@@ -277,19 +283,20 @@ impl Draft {
         {
             return Err("Select the IQ recording beside the INI file.".into());
         }
-        if name.eq_ignore_ascii_case("File_L5.dat") {
-            return Err("Unsupported LabSat 4 band: GPS L5. Select GPS L1 C/A or L2C CM.".into());
-        }
-        if (name.eq_ignore_ascii_case("File_L2C.dat") && !settings.l2())
+        if (name.eq_ignore_ascii_case("File_L5.dat") && !settings.l5())
+            || (name.eq_ignore_ascii_case("File_L2C.dat") && (!settings.l2() || settings.l5()))
             || (name.eq_ignore_ascii_case("File_L1C(A).dat") && settings.l2())
         {
             return Err("Check the signal selection against the recording name.".into());
         }
-        if settings.l2c() {
-            settings.check_l2c(format)?;
+        if settings.cnav() {
+            settings.check_cnav(format)?;
             let info = path.metadata().map_err(|e| e.to_string())?;
             if !info.is_file() || info.len() == 0 || info.len() % 2 != 0 {
-                return Err("GPS-L2C requires a nonempty file of complete IQ pairs.".into());
+                return Err(format!(
+                    "{} requires a nonempty file of complete IQ pairs.",
+                    settings.signal.title()
+                ));
             }
         } else if settings.cm() {
             settings.check_cm(format)?;
@@ -299,6 +306,14 @@ impl Draft {
                 || info.len() < gnss_core::l2cm::SAMPLE_RATE * 2 * 40 / 1000
             {
                 return Err("L2C CM needs at least 40 ms of complete IQ pairs.".into());
+            }
+        } else if format.is_real() {
+            let info = path.metadata().map_err(|e| e.to_string())?;
+            if !info.is_file()
+                || info.len() == 0
+                || !info.len().is_multiple_of(format.bytes_per_sample())
+            {
+                return Err("Select a nonempty file of complete real samples.".into());
             }
         }
         Ok(())
@@ -338,6 +353,16 @@ impl Draft {
 
     pub(super) fn input_error(&self) -> Option<String> {
         match self.recording {
+            Some(Metadata::Ls4(Some(_))) if self.format.is_real() => {
+                Some("The LabSat 4 INI specifies interleaved I/Q.".into())
+            }
+            Some(Metadata::Ls4(Some(input))) if self.options.l5() => {
+                if input.center_hz != GPS_L5_HZ {
+                    return Some("Signal conflicts with the recording INI.".into());
+                }
+                (input.sample_rate_hz != gnss_core::l5::FS)
+                    .then(|| "GPS-L5 requires full signed Int8 IQ, 30.69 Msps and zero IF.".into())
+            }
             Some(Metadata::Ls4(Some(input))) if self.options.l2c() => {
                 if input.center_hz != GPS_L2_HZ {
                     return Some("Signal conflicts with the recording INI.".into());
@@ -361,8 +386,18 @@ impl Draft {
     }
 
     fn apply_metadata(&mut self, metadata: Option<Metadata>) {
-        let was_auto_cm = self.recording.is_some() && self.options.cm();
-        if matches!(metadata, Some(Metadata::Ls4(Some(input))) if input.center_hz == GPS_L2_HZ) {
+        let was_auto_cm = self.recording.is_some() && (self.options.cm() || self.options.l5());
+        if matches!(metadata, Some(Metadata::Ls4(Some(input))) if input.center_hz==GPS_L5_HZ) {
+            if !self.manual_format
+                && self
+                    .auto_input
+                    .as_ref()
+                    .is_some_and(|(r, f, _)| !r.is_empty() && !f.is_empty())
+            {
+                self.select_signal(Signal::L5);
+            }
+        } else if matches!(metadata, Some(Metadata::Ls4(Some(input))) if input.center_hz == GPS_L2_HZ)
+        {
             if !self.options.l2c() {
                 self.select_signal(Signal::Cm);
             }
@@ -488,6 +523,38 @@ BUF_SIZE_C=0
     }
 
     #[test]
+    fn real_layout_checks_sample_boundaries_and_fixed_format_profiles() {
+        let files = FixtureDir::new();
+        let empty = files.write("empty.bin", []);
+        let odd = files.write("odd.bin", [1, 2, 3]);
+        let even = files.write("even.bin", [0; 8]);
+        let mut draft = Draft::default();
+        draft.set_format(IqFormat::RealInt8);
+        draft.select_file(&odd);
+        assert_eq!(draft.format, IqFormat::RealInt8);
+        assert!(draft.file_settings(Some(&empty)).is_err());
+        assert!(draft.file_settings(Some(&odd)).is_ok());
+        draft.set_format(IqFormat::RealInt16);
+        assert!(draft.file_settings(Some(&odd)).is_err());
+        assert!(draft.file_settings(Some(&even)).is_ok());
+        let raw = files.write("raw.bin", vec![0; 818_400]);
+        for signal in [Signal::Cm, Signal::L2c, Signal::L5] {
+            draft.select_signal(signal);
+            assert_eq!(draft.format, IqFormat::Int8);
+            let cfg = draft.file_settings(Some(&raw)).unwrap();
+            assert_eq!(cfg.file_samples(409_200), 409_200);
+            for real in [IqFormat::RealInt8, IqFormat::RealInt16] {
+                assert!(Draft::validate_file(&raw, cfg, real).is_err());
+                draft.set_format(real);
+                assert!(draft.settings().is_err());
+            }
+        }
+        let l1 = files.write("l1.dat", [0; 8]);
+        files.write("l1.ini", LS4);
+        assert!(Draft::validate_file(&l1, Settings::default(), IqFormat::RealInt8).is_err());
+    }
+
+    #[test]
     fn same_stem_sidecars_follow_file_selection() {
         let files = FixtureDir::new();
         let l1 = files.write("channel-one.DAT", [127, 128, 255, 1]);
@@ -523,7 +590,7 @@ BUF_SIZE_C=0
         assert_eq!(draft.recording_label(), "LabSat 4 INI");
 
         draft.select_file(&l5);
-        assert!(draft.settings().unwrap_err().contains("GPS L5"));
+        assert!(draft.settings().unwrap().l5());
         assert_eq!(draft.inputs[Field::Rate as usize].text, "30690");
         assert_eq!(draft.inputs[Field::If as usize].text, "0");
         assert_eq!(draft.format, IqFormat::Int8);
@@ -673,7 +740,12 @@ BUF_SIZE_C=0
                 "Unsupported LabSat 4 band",
                 "不支持此 LabSat 4 频段",
             ),
-            ("1575420000", "1176450000", "band: GPS L5", "GPS L5 频段"),
+            (
+                "1575420000",
+                "1176450000",
+                "GPS-L5 requires",
+                "GPS-L5 仅支持",
+            ),
             (
                 "10230000",
                 "30690000",
@@ -712,14 +784,14 @@ BUF_SIZE_C=0
                 .replace("10230000", "10231000"),
         );
         let l5 = files.write("upper-band.dat", [0; 4]);
-        files.write("upper-band.ini", ls4_l5());
+        files.write("upper-band.ini", ls4_l5().replace("30690000", "30691000"));
         for (path, rate, band_expected, rate_expected) in [
             (&l2, "10231", ["L2C CM requires", "L2C CM 仅支持"], None),
             (
                 &l5,
-                "30690",
-                ["band: GPS L5", "GPS L5 频段"],
-                Some(["sample rate: 30690000 Hz", "30690000 Hz 采样率"]),
+                "30691",
+                ["GPS-L5 requires", "GPS-L5 仅支持"],
+                Some(["30.69 Msps", "30.69 Msps"]),
             ),
         ] {
             for (index, language) in [Language::English, Language::Chinese]

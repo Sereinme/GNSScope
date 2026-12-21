@@ -7,7 +7,7 @@ GNSScope is an offline GPS L1 C/A software receiver and analysis desktop applica
 - **Workspace:** `gnsscope` (Rust 2024, Rune) is the only desktop binary and the default Cargo member. The two library crates are `gnss-core` and `gnss-data`.
 - **Entry point:** `crates/gnsscope/src/main.rs`. Use the root lockfile. Desktop releases target `gnsscope` on every platform.
 - **Reference implementation:** GNSS-SDR under `reference/gnss-sdr/` when present.
-- **Current status:** M0-M2 are implemented. `docs/roadmap.md` is the authoritative priority and status document; `docs/receiver-readiness-audit.md` contains detailed verification evidence.
+- **Current status:** M0-M2 are implemented. [GitHub Issues](https://github.com/Sereinme/GNSScope/issues) tracks priorities, ownership and completion. `docs/roadmap.md` and `docs/receiver-readiness-audit.md` preserve design context and verification evidence.
 
 ## Commands
 
@@ -37,7 +37,7 @@ ADR-0002's signal trait abstraction is accepted design intent but remains deferr
 
 ## Current Priorities
 
-Follow `docs/roadmap.md` and [ADR-0006](docs/adr/0006-rune-signal-workbench.md) for the Rune workbench. Preserve receiver behavior, immutable completed runs and persistence semantics as diagnostics evolve. The next receiver priority is multi-system and multi-frequency signal processing for GPS L1C, GPS L2C, GPS L5, and BeiDou B1I. Accuracy expansion, dynamic/high-rate scenario coverage, boundary campaigns, and further performance optimization are deferred, but existing correctness and deterministic real-data regressions remain mandatory gates.
+Follow the [current milestones](https://github.com/Sereinme/GNSScope/milestones) for scheduling and [ADR-0006](docs/adr/0006-rune-signal-workbench.md) for the Rune workbench. Preserve receiver behavior, immutable completed runs and persistence semantics as diagnostics evolve. Consult `docs/roadmap.md` for the original multi-system, accuracy, dynamic, boundary and performance goals. Existing correctness and deterministic real-data regressions remain mandatory gates.
 
 ## Conventions
 
@@ -52,7 +52,7 @@ Follow `docs/roadmap.md` and [ADR-0006](docs/adr/0006-rune-signal-workbench.md) 
 
 ### Issue tracker
 
-Issues live as markdown files under `.scratch/<feature-slug>/`. See `docs/agents/issue-tracker.md`.
+Track each independent item in [GitHub Issues](https://github.com/Sereinme/GNSScope/issues). See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 

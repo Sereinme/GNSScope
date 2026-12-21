@@ -12,6 +12,9 @@ use std::{
 };
 mod data;
 mod export;
+mod indexed;
+#[cfg(test)]
+mod indexed_tests;
 mod plots;
 mod report;
 #[cfg(test)]
@@ -48,6 +51,20 @@ impl Prefs {
             }
         }
         self.ids = seen;
+        if self.gps
+            && records
+                .iter()
+                .any(|r| r.settings.l5() && self.ids.contains(&r.id))
+        {
+            self.gps = false;
+            self.window = None;
+        }
+        if !records
+            .iter()
+            .any(|r| r.settings.signal == Signal::L2c && self.ids.contains(&r.id))
+        {
+            self.require_cl = false;
+        }
         if !self.base.is_some_and(|id| self.ids.contains(&id)) {
             self.base = self.ids.first().copied()
         }
@@ -60,7 +77,8 @@ impl Prefs {
     }
 }
 fn eligible(r: &Record) -> bool {
-    r.outcome == Outcome::Complete && matches!(r.settings.signal, Signal::L1 | Signal::L2c)
+    r.outcome == Outcome::Complete
+        && matches!(r.settings.signal, Signal::L1 | Signal::L2c | Signal::L5)
 }
 
 #[derive(Clone, Default, PartialEq)]
@@ -74,6 +92,7 @@ enum Input {
 enum Failure {
     Library,
     Snapshot(i64),
+    Segments(i64),
     NoGps(i64),
     Order(i64),
     Overlap,
@@ -99,8 +118,10 @@ struct Cache {
 impl Cache {
     fn compute(&mut self, db: &Archive, q: &Request) -> Result<Option<report::Report>, Failure> {
         let p = &q.prefs;
-        self.runs.retain(|id, _| {
-            self.prn == p.prn && self.require_cl == p.require_cl && p.ids.contains(id)
+        self.runs.retain(|id, s| {
+            p.ids.contains(id)
+                && (s.index.is_some()
+                    || (self.prn == p.prn && (!s.l2 || self.require_cl == p.require_cl)))
         });
         self.require_cl = p.require_cl;
         self.prn = p.prn;
@@ -132,7 +153,16 @@ impl Cache {
                     .ok()
                     .flatten()
                     .filter(|run| run.len() > 0)
-                    .ok_or(Failure::Snapshot(id))?;
+                    .ok_or(if settings.l5() {
+                        Failure::Segments(id)
+                    } else {
+                        Failure::Snapshot(id)
+                    })?;
+                if settings.l5() {
+                    let index = indexed::Window::new(&run).ok_or(Failure::Segments(id))?;
+                    slot.insert(index.series());
+                    continue;
+                }
                 slot.insert(if p.require_cl {
                     data::Series::filtered(&run, settings, p.prn, true)
                 } else {
@@ -141,7 +171,7 @@ impl Cache {
             }
         }
         let series: Vec<_> = p.ids.iter().map(|id| &self.runs[id]).collect();
-        report::build(&series, p, self.truth.as_ref()).map(Some)
+        report::compute(&series, p, self.truth.as_ref(), &q.cancel).map(Some)
     }
 }
 
@@ -253,7 +283,12 @@ fn refresh(s: &mut State, save: bool) {
     e.problem = None;
     e.validation = None;
     e.report = None;
+    let gps = e.prefs.gps;
     e.prefs.normalize(&s.records);
+    if gps != e.prefs.gps {
+        e.edits[1] = TextEdit::default();
+        e.edits[2] = TextEdit::default();
+    }
     if save {
         e.save_failed = s.archive.as_ref().is_none_or(|db| {
             serde_json::to_string(&e.prefs).map_or(true, |value| db.remember(KEY, &value).is_err())

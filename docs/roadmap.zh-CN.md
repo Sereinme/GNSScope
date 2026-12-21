@@ -2,6 +2,12 @@
 
 基于 [v0.7.0](releases/v0.7.0.md) · 2026-12-18 · [项目版本计划](roadmap.md)
 
+> 自 2026-12-21 起，任务、优先级、负责人和完成状态统一在 [GitHub Issues](https://github.com/Sereinme/GNSScope/issues?q=is%3Aissue%20label%3Aroadmap) 维护。下文保留各阶段的原始背景、依赖、风险与验收指标。各阶段的当前范围见 [Milestones](https://github.com/Sereinme/GNSScope/milestones)。
+>
+> [0.5.0](https://github.com/Sereinme/GNSScope/milestone/1?closed=1) · [0.6.0](https://github.com/Sereinme/GNSScope/milestone/2?closed=1) · [0.7.x](https://github.com/Sereinme/GNSScope/milestone/3) · [0.8.x](https://github.com/Sereinme/GNSScope/milestone/4) · [0.9.x](https://github.com/Sereinme/GNSScope/milestone/5) · [1.0.0](https://github.com/Sereinme/GNSScope/milestone/6) · [延期验证](https://github.com/Sereinme/GNSScope/milestone/7) · [长期未排期](https://github.com/Sereinme/GNSScope/milestone/8)
+>
+> 早期接收机记录 · [M0](https://github.com/Sereinme/GNSScope/milestone/9?closed=1) · [M1](https://github.com/Sereinme/GNSScope/milestone/10?closed=1) · [M2](https://github.com/Sereinme/GNSScope/milestone/11?closed=1)
+
 **0.7.0 支持 GPS L2C 单频自主定位、项目管理、实验对照和科研绘图。** 0.8 继续验证 L5 和更多实录。0.9.x 分批补齐 GPS L1C、北斗 B1I 和联合定位。每个信号按证据单独标明支持到了哪一步。
 
 这里的 GPS L2 指民用 **L2C（CM/CL）**。GPS L1C 与已支持的 GPS L1 C/A 分开计。版本是排期建议，百分比和时延均为拟定验收目标，实际收益要在固定环境复测。
@@ -13,6 +19,31 @@
 | 远期 · 0.9.x | 多频同星、跨星座诊断及定位来源追溯 | 长录制有界处理、同步多文件输入 | L1C、B1I，随后验证双频及 GPS + 北斗联合定位 |
 
 **P0** 为本阶段核心能力或后续任务的必要条件。**P1** 在所依赖的 P0 具备后交付。**P2** 只在明确有收益时投入。表内依赖指开始验收所需的条件，独立工作可以并行。
+
+## GPS L5 验证
+
+`dev/0.8` 上的 `0.8.0-dev.1` 尚未发布，当前稳定下载仍为 [v0.7.0](releases/v0.7.0.md)。[工作台操作](../README.zh-CN.md#检查-gps-l5-并对照三个频段)使用各频段独立运行的结果。[ADR-0002](adr/0002-signal-trait-abstraction.md)说明分量身份与时序。
+
+- **实录。** 59.962557 秒内，Q5 锁定 G03、G10、G25、G26、G28、G32。早期三窗初筛有五星持续过线，G10 仅在末窗过线。I5 每星解出 9 帧，共 54 帧通过 CNAV CRC。仅 G28 有独立逐位参考，2,700 位全部一致。每星两条 MT10 的 L5 健康位（第 54 位）均为 1。1,800 行通道数据中，798 行等待 MT10，另 1,002 行从 26.8 秒起因不健康被拒绝。仍能查看诊断码时标，没有可用星历、合格伪距、PVT 或速度解。
+- **合成 IQ。** 六星静态（36 秒）和动态（90 秒）场景均在 19.2 秒首次定位，分别解出 85/85 和 115/115 个合格历元，误出解均为零。动态场景跨 GPS 周界并注入健康与 CRC 故障，31.2 和 61.2 秒停解，55.2 和 85.2 秒恢复。两组均未加入噪声和多径，实录定位精度仍待验证。
+- **实验对照。** L2C 与 L5 两份录制相隔约 165 秒。录制时间区间包含两端，保留末尾不足 200 ms 的历元。G28 全程有 300 个发布历元，3 至 5 秒有 11 个。选星只筛选通道统计。L5 可独立对照静态真值，禁用 GPS 对齐和涉及 L5 的跨运行位置配对。缺测统计量及其差值在 JSON 中为 `null`，CSV 留空，实测零值保留 `0`。未记录定位尝试时，解数和定位率均不可用。按窗口读取 L5 时，全程解数也留空。
+- **回放与性能。** [分段归档](adr/0003-sqlite-processing-run-library.md)已用 30 分钟和 2 小时的合成发布数据核对完整内容、精确时间窗和拆分窗口，验证范围仅限归档读写。全窗对照仍需扫描所选历元，绘图导出可能在内存中构造完整文档。四线程三组配对测量中，短实录 L5 事件计数耗时中位数从 14.092 秒降至 12.473 秒，不含 CSV 和桌面持久化。20 个捕获场景未出现误锁或预期锁定遗漏，但计算耗时增加。统计虚警率、长 IQ 持续处理性能和整文件耗时降低 20% 的目标仍待验证。
+
+从仓库根目录执行，输出名称须未被占用。两份 IQ 共约 7.74 GB。[导航示例](../crates/gnss-core/examples/l5_navigation.rs)在各场景目录写入 `File_L5.dat` 和 `validation/{truth,ranges}.csv`。第一条命令在 macOS 上运行[归档检查](../scripts/l5_archive_check.py)，计时依赖 `time -l`。使用新的字母数字名称，需要已缓存的离线 Cargo 依赖、rustfmt 和 Clippy。默认生成 V01 样本，缺少 `sandbox-exec` 时跳过禁止硬链接测试。[短归档示例](adr/0003-sqlite-processing-run-library.md)只需 Cargo 及项目依赖。
+
+```sh
+python3 -B scripts/l5_archive_check.py replay01
+cargo test --locked -p gnss-core --test l5_navigation
+cargo run --release --locked -p gnss-core --example l5_navigation -- static l5static
+cargo run --release --locked -p gnss-core --example l5_navigation -- dynamic l5moving
+```
+
+生成静态场景后，可在原生桌面会话中用 Python 3.9+ 运行[工作台检查](../scripts/check-l5-workbench.py)。脚本使用隔离库，`--healthy` 检查定位与回放，跳过实录对照。默认模式依赖指定的完整 LabSat 4 L5 和 L2C 实录，加 `--l1-iq` 可检查三频。独立核对 G28 还需通过 `--reference` 指定含 `Q5_28.csv` 和 `I5_cnav.csv` 的目录。
+
+```sh
+cargo build --release --locked -p gnsscope
+python3 -B scripts/check-l5-workbench.py --binary target/release/gnsscope --healthy --iq l5static/File_L5.dat --truth l5static/validation/truth.csv --out l5desktop
+```
 
 ## 0.7.0 实现与验证
 
@@ -74,7 +105,7 @@ LabSat 4 实录保持 43.2 s 首定位和连续 334 个八星解，伪距残差 
 | 编号与目标 | 关键工作 | 预期收益与验收 | 依赖 | 主要风险与应对 |
 | --- | --- | --- | --- | --- |
 | P0 · PERF3 提升整文件吞吐 | 根据 B1 排名优化 IQ 批量转换、读取与计算重叠、快照复制和写库。预读采用有界队列并处理暂停、取消和错误。分别比较单独优化与合并结果。 | 同机同配置 LabSat 4 L1 的开始至写库完成耗时中位数较 0.6 基准降低 ≥20%，CTTC 回退 ≤5%，两组峰值 RSS 增幅 ≤10%。 | B1、PERF1、PERF2、U1 | 线程争用、内存增加或延后写库可能制造假加速。计入最终提交，保留取消和失败恢复测试。 |
-| P0 · S5 完成 GPS L5 | 按 IS-GPS-705 实现 I5/Q5、NH 二级码同步、导频辅助跟踪及 I5 CNAV。与 S4 共享 CNAV 字段解析和测试向量，分别处理符号速率、二级码和数据位同步。 | 30.69 Msps 样本先验证捕获、跟踪和可用电文。补足长录制后，核对观测量和 PVT 贡献，报告持续吞吐和内存。 | S1、S2、PERF2，可独立于 L2C 开发 | 现有约 60 s 片段可能缺必要电文页。对照独立长录制，分别测试二级码错位和 I/Q 极性。 |
+| P0 · S5 完成 GPS L5 | 已实现 I5/Q5、NH 二级码同步、导频辅助跟踪及 I5 CNAV。下一步采集健康广播、完整星历和独立真值齐备的长实录。 | 核对观测量和 PVT，报告持续吞吐和内存。 | S1、S2、PERF2，可独立于 L2C 开发 | 现有实录的 MT10 明确拒绝 L5 测距。保留健康判定，分别测试二级码错位和 I/Q 极性。 |
 | P1 · U4 让多频诊断可复查 | 在 0.7.0 信号与分量筛选、科研绘图和区间导出基础上，扩展至共钟多频实录与更多星座。 | 复现一次 L1/L2 或 L1/L5 对照。导出包含单位、时间基准、处理参数和缺测标记，数值与原始快照一致。 | U2、S2，实录联动需两种可用信号 | 未同步时禁用绝对时间联动。频谱历史限长，绘图抽稀不能进入原始统计。 |
 | P1 · PERF4 长录制分段回放 | 区分接收机处理块和归档段。分段写入、建时间索引、按视口加载。保留绝对采样序号、跨段事件与连续跟踪状态。 | 先验证 30 分钟，再验证 2 小时。在相同活动通道与视口下，2 小时峰值 RSS 不超过 30 分钟的 1.2 倍，分段与连续处理结果一致。 | PERF3、S2 | 末块不足、跨段重捕和异常退出可能丢历元。校验边界样本，未完成段不可标为完整。 |
 
@@ -99,7 +130,7 @@ LabSat 4 实录保持 43.2 s 首定位和连续 334 个八星解，伪距残差 
 | B1 · 接收机 | [并行基准](../scripts/benchmark-receiver.py)使用 Release 构建。在 macOS 或 Linux 上设置 `GNSSCOPE_CTTC_IQ` 和 `GNSSCOPE_LABSAT4_IQ` 指向两份指定 IQ，CTTC 旁放 `brdc0940.13n`。运行 `python3 -B scripts/benchmark-receiver.py --mode all`，对照串行、仅并行捕获、仅并行跟踪和双开。缺失、哈希不符或可比字段不一致均需调查。只测核心时不含落库和界面。 |
 | U2 · 工作台 | 用 `cargo build --locked --release -p gnsscope --target-dir target/dev070` 单独构建开发版。运行 `python3 -B scripts/check-rune-workbench.py --binary target/dev070/release/gnsscope --u2-only --output-dir target/u2-check`。每次使用新的输出目录。模拟例中 G16 缺口显示空读数，G31 仍可读，两侧共享时间。 |
 | U1 · 桌面回放 | 在 macOS 上保留已核实的 0.6 程序。运行 `python3 -B scripts/benchmark-replay.py --baseline target/release/gnsscope --candidate target/dev070/release/gnsscope --pairs 5 --out target/replay-ab`。若使用自行复建的 0.6 基线，通过 `--baseline-sha256` 指定已独立验证的摘要。每次指定未使用的目录。脚本开启 `GNSSCOPE_DESKTOP_TIMING=1`，记录保存、最终回调及回放加载计时，核对每轮快照和重启导出。 |
-| S1 · 多频实录 | 准备 `data/labsat4/` 下的 L2C 和 L5 文件。用 `PYTHON=python3 bash scripts/s1_replay.sh --reference /path/to/sdr_code.py` 指定固定版本的本地 PocketSDR 参考源码，或首次显式使用 `--fetch-reference` 获取并校验。默认离线。基线环境为 Python 3.12.16、NumPy 2.5.5、SciPy 1.18.1。跨环境浮点输出差异可能触发严格的字节校验。详见[独立验证脚本](../scripts/s1_replay.sh)。 |
+| S1 · 多频实录 | 准备 `data/labsat4/` 下的 L2C 和 L5 文件。将固定版本的 PocketSDR 参考源码放在仓库根目录的 `sdr_code.py`，用 `PYTHON=python3 bash scripts/s1_replay.sh --reference ./sdr_code.py` 指定，或首次显式使用 `--fetch-reference` 获取并校验。默认离线。基线环境为 Python 3.12.16、NumPy 2.5.5、SciPy 1.18.1。跨环境浮点输出差异可能触发严格的字节校验。详见[独立验证脚本](../scripts/s1_replay.sh)。 |
 
 **这批数据的边界。** 三个搜索窗口均超过初筛阈值的有 L2C CM 8 颗、L5 Q5 5 颗。G28 的 L2C 与 L5 分别解出 8 和 9 帧 CNAV。根据同星帧头反推的发射时间，两份文件之间约有 165 秒空档，不能验证同步双频定位。上述结果来自首轮独立验证脚本。L2C 单频实录的后续验证见第四轮。
 

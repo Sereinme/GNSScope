@@ -99,7 +99,7 @@ pub(super) fn view(state: &State, t: Theme) -> El {
                     row()
                         .center_y()
                         .justify_between()
-                        .child(label(format!("{elapsed:.2} s IQ"), MONO, t.muted))
+                        .child(label(format!("{elapsed:.2} s"), MONO, t.muted))
                         .child(label(progress, MONO, ink).key("runs-progress")),
                 )
                 .child(
@@ -178,7 +178,7 @@ pub(super) fn view(state: &State, t: Theme) -> El {
         if !closed {
             let mut items = col();
             for (index, (source, settings)) in state.queue.iter().enumerate() {
-                let span = if settings.l2c() {
+                let span = if settings.cnav() {
                     settings.signal.title().to_owned()
                 } else if settings.cm() {
                     format!("L2C CM · G{:02}", settings.prn)
@@ -293,8 +293,8 @@ pub(super) fn view(state: &State, t: Theme) -> El {
         .and_then(|archive| archive.file_bytes());
     let total_size = storage_text(lang.choose("Library files", "库文件占用"), file_bytes, lang);
     let total_help = lang.choose(
-        "Sum of database, WAL and shared-memory file sizes at the last history load or run save. Original IQ files are stored separately.",
-        "上次读取历史或保存任务时，数据库、WAL 和共享内存文件的大小之和。原始 IQ 文件单独存放。",
+        "Sum of database, WAL and shared-memory file sizes at the last history load or run save. Original recordings are stored separately.",
+        "上次读取历史或保存任务时，数据库、WAL 和共享内存文件的大小之和。原始录制文件单独存放。",
     );
     history = history.child(
         literal(total_size, UI_DETAIL, t.muted)
@@ -509,8 +509,8 @@ fn status(name: &str, ink: Color) -> El {
         .child(label(name, UI_DETAIL, ink))
 }
 fn run_title(source: &crate::Source, settings: crate::Settings) -> String {
-    if settings.l2c() {
-        format!("GPS-L2C · {}", source_title(source))
+    if settings.cnav() {
+        format!("{} · {}", settings.signal.title(), source_title(source))
     } else if settings.cm() {
         format!("L2C CM · G{:02} · {}", settings.prn, source_title(source))
     } else if matches!(source, crate::Source::File { .. }) {

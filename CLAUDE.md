@@ -10,9 +10,9 @@ Algorithm implementations deliberately follow GNSS-SDR where noted. When behavio
 
 M0-M2 are implemented. The production path includes streaming IQ input, deterministic parallel acquisition/tracking, channel admission and periodic reacquisition, GPS NAV decoding, optional RINEX navigation fallback, continuous Raw/Smoothed/Kalman PVT, Doppler velocity, GPS/UTC time, a Rune desktop workbench, editable configuration, SQLite processing-run persistence, history replay, and candidate comparison.
 
-`docs/roadmap.md` is the authoritative source for current priority and completion status. `docs/receiver-readiness-audit.md` records detailed real-data and performance evidence. `docs/M1-PROGRESS.md`, `docs/M2-PROGRESS.md`, and the PVT research documents are historical investigation records; their open-problem sections have been superseded by later fixes unless the roadmap or readiness audit repeats them.
+[GitHub Issues](https://github.com/Sereinme/GNSScope/issues) tracks current priorities, ownership and completion. `docs/roadmap.md` preserves the original rationale and acceptance criteria. `docs/receiver-readiness-audit.md` records detailed real-data and performance evidence. `docs/M1-PROGRESS.md`, `docs/M2-PROGRESS.md`, and the PVT research documents are historical investigation records; their open-problem sections have been superseded by later fixes unless the roadmap or readiness audit repeats them.
 
-Follow the release sequence in `docs/roadmap.md` for Rune diagnostics, comparisons and exports. Future receiver work includes GPS L1C, GPS L2C, GPS L5 and BeiDou B1I. Production code still uses concrete GPS L1 C/A types; revise and prove the ADR-0002 signal seam before describing multi-signal support as implemented. Accuracy expansion, dynamic/high-rate scenarios, boundary campaigns, and further optimization are deferred while existing correctness and deterministic real-data regressions remain mandatory gates.
+Use [GitHub Milestones](https://github.com/Sereinme/GNSScope/milestones) to find scheduled work. Consult the roadmap for the original receiver, diagnostic and export goals. Verify support for each signal by stage against ADR-0002 and the relevant issue evidence. Existing correctness and deterministic real-data regressions remain mandatory gates.
 
 ## Commands
 
@@ -95,7 +95,7 @@ The workbench stores derived results and source metadata in SQLite under the use
 
 - `CONTEXT.md` defines the canonical domain vocabulary. Use those terms in code, docs, and issues.
 - Read the relevant ADR before changing pipeline, persistence, GUI, or signal-extension design. Surface conflicts explicitly.
-- `docs/roadmap.md` owns priorities; do not create a competing backlog in progress or audit documents.
+- Maintain priorities in GitHub Issues. Link to the relevant issue from progress notes and audits.
 - The generated PRN table is derived output; change `scripts/gen_prn_codes.py` and regenerate it.
 - Keep edits scoped and preserve user changes in the worktree.
 
@@ -103,7 +103,7 @@ The workbench stores derived results and source metadata in SQLite under the use
 
 ### Issue tracker
 
-Issues live as markdown files under `.scratch/<feature-slug>/`. See `docs/agents/issue-tracker.md`.
+Track each independent item in [GitHub Issues](https://github.com/Sereinme/GNSScope/issues). See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 

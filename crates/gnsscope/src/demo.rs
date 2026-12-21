@@ -491,7 +491,7 @@ pub fn run() -> Run {
                 Vec::new()
             };
             let block = front_end(index, &carriers);
-            let iq = IqStats::measure(&block, 128.);
+            let iq = IqStats::measure(&block, gnss_core::io::IqFormat::Int8);
             let (rms_dbfs, spectrum_dbfs) = measure(&block);
             let acq_grids = acquisitions.iter().map(acquisition_grid).collect();
             Epoch {

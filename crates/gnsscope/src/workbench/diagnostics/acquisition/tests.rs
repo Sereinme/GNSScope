@@ -966,7 +966,7 @@ fn compact_view_scrolls_and_peak_only_history_has_localized_guidance() {
     }
     state.ui.language = crate::preferences::Language::Chinese;
     let mut rt = runtime(state, 520.0);
-    assert!(text(&rt, "acquisition-matrix-empty").contains("重新分析原 IQ"));
+    assert!(text(&rt, "acquisition-matrix-empty").contains("重新分析原录制文件"));
     element(&rt, "acquisition-log");
     let empty = element(&rt, "acquisition-matrix-empty").rect;
     click(&mut rt, "acquisition-prn");

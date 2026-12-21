@@ -197,24 +197,25 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "Simulated scan" => "模拟扫描",
         "Synthetic IQ scan" => "合成 IQ 扫描",
         "Recorded IQ scan" => "录制 IQ 扫描",
+        "Recorded I-only scan" => "单路实采样扫描",
         "Main peak" => "主峰",
         "Power" => "功率",
         "Pinned cursor" => "固定游标",
         "Below detection threshold" => "本次未通过捕获门限",
         "Detection result unavailable" => "未保存判定结果",
         "All bins have zero power" => "所有网格点的功率均为零",
-        "No PCPS matrix was saved. Reanalyze the original IQ recording to inspect the search grid." => {
-            "此运行未保存 PCPS 矩阵。重新分析原 IQ 录制文件即可查看搜索网格。"
+        "No PCPS matrix was saved. Reanalyze the original recording to inspect the search grid." => {
+            "此运行未保存 PCPS 矩阵。重新分析原录制文件即可查看搜索网格。"
         }
-        "The saved PCPS matrix is invalid. Reanalyze the original IQ recording." => {
-            "保存的 PCPS 矩阵无效。请重新分析原 IQ 录制文件。"
+        "The saved PCPS matrix is invalid. Reanalyze the original recording." => {
+            "保存的 PCPS 矩阵无效。请重新分析原录制文件。"
         }
         "The first saved scan for this PRN is ahead of the replay cursor. Move the cursor forward to view it." => {
             "该 PRN 的首份已保存扫描晚于当前回放游标。向后拖动游标即可查看。"
         }
         "Go to saved scan" => "跳转至已保存扫描",
-        "No PCPS matrix was saved for this PRN. Choose another PRN or reanalyze the original IQ recording." => {
-            "此 PRN 未保存 PCPS 矩阵。请选择其他卫星，或重新分析原 IQ 录制文件。"
+        "No PCPS matrix was saved for this PRN. Choose another PRN or reanalyze the original recording." => {
+            "此 PRN 未保存 PCPS 矩阵。请选择其他卫星，或重新分析原录制文件。"
         }
         "PCPS correlation heatmap" => "PCPS 相关功率热图",
         "PCPS correlation surface" => "PCPS 相关功率曲面",
@@ -372,6 +373,7 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "I/Q gain" => "I/Q 增益差",
         "Quadrature" => "正交误差",
         "IQ front end" => "IQ 前端",
+        "Real input" => "单路实采样",
         "No front-end statistics were stored for this epoch (older saved runs omit them)" => {
             "此历元未保存前端统计量，旧版记录可能缺少这些数据。"
         }

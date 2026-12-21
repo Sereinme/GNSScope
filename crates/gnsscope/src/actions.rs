@@ -14,7 +14,7 @@ impl Metric {
     pub fn title(self) -> &'static str {
         match self {
             Self::Tracking => "Tracked SVs",
-            Self::Power => "IQ · dBFS",
+            Self::Power => "RMS · dBFS",
             Self::Pdop => "PDOP",
             Self::Cn0 => "C/N₀ · dB-Hz",
         }
@@ -139,11 +139,10 @@ impl State {
         };
         let i = self.cursor();
         if let Some(data) = &run.l2c {
-            let changed = |&j: &usize| data.epochs[j].status != data.epochs[j - 1].status;
+            let changed =
+                |&j: &usize| data.at(j).map(|e| e.status) != data.at(j - 1).map(|e| e.status);
             let next = if forward {
-                (i + 1..data.epochs.len())
-                    .find(changed)
-                    .unwrap_or(self.last())
+                (i + 1..data.len()).find(changed).unwrap_or(self.last())
             } else {
                 (1..i).rev().find(changed).unwrap_or(0)
             };
@@ -221,19 +220,34 @@ impl State {
             if self.busy() && matches!(self.selection, Selection::Latest) {
                 return;
             }
-            let csv = data.csv();
+            let archive_id = data.archive_id;
+            let csv = archive_id.is_none().then(|| data.csv());
             let options = FileDialogOptions {
-                title: self
-                    .ui
-                    .language
-                    .choose("Export GPS-L2C epochs", "导出 GPS-L2C 历元")
-                    .into(),
-                file_name: Some("GNSScope-GPS-L2C.csv".into()),
+                title: if data.l5 {
+                    self.ui
+                        .language
+                        .choose("Export GPS-L5 epochs", "导出 GPS-L5 历元")
+                } else {
+                    self.ui
+                        .language
+                        .choose("Export GPS-L2C epochs", "导出 GPS-L2C 历元")
+                }
+                .into(),
+                file_name: Some(format!(
+                    "GNSScope-{}.csv",
+                    self.shown_settings().signal.title()
+                )),
                 ..Default::default()
             }
             .filter("CSV", &["csv"]);
             tx.save_file(options, move |s: &mut State, result, _| {
-                s.report_export(result, |path| std::fs::write(path, csv));
+                s.report_export(result, |path| {
+                    if let Some(id) = archive_id {
+                        crate::l2c::export_l5(id, path)
+                    } else {
+                        std::fs::write(path, csv.unwrap())
+                    }
+                });
             });
             return;
         }

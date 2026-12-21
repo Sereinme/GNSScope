@@ -274,6 +274,8 @@ impl History {
                 "GPS L1 C/A   /   {}",
                 if water {
                     "Time-frequency snapshots"
+                } else if id.source.encoding().is_real() {
+                    "Real input spectrum"
                 } else {
                     "IQ spectrum"
                 }

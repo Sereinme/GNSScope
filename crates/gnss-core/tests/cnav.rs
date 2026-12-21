@@ -41,6 +41,7 @@ fn modified(index: usize, edits: &[(usize, usize, u32)]) -> [u8; 300] {
 
 // Independent transmit shift register, newest bit at LSB. No tail or reset.
 struct Stream {
+    period: f64,
     decoder: Decoder,
     reg: u8,
     sample: f64,
@@ -50,6 +51,7 @@ impl Stream {
         Self {
             decoder: Decoder::new(28),
             reg: 37,
+            period: 204600.,
             sample: 11.25,
         }
     }
@@ -73,7 +75,7 @@ impl Stream {
                     assert_eq!(frame.bits, msg);
                     assert!(result.replace(frame).is_none());
                 }
-                self.sample += 204600.0;
+                self.sample += self.period;
             }
         }
         result
@@ -267,6 +269,106 @@ fn sunday_and_13_bit_rollover() {
     ))
     .unwrap();
     assert_eq!(s.decoder.ephemeris().unwrap().eph.week_number, 0);
+}
+
+#[test]
+fn l5_week_health_polarity_and_expiry() {
+    use gnss_core::nav::cnav::Link;
+    for sign in [-1., 1.] {
+        let mut s = Stream::new();
+        s.decoder = Decoder::for_link(28, Link::L5I);
+        s.period = 306900.;
+        let mt10 = |tow, week, health| {
+            modified(
+                0,
+                &[
+                    (21, 17, tow),
+                    (39, 13, week),
+                    (52, 3, health),
+                    (71, 11, 0),
+                    (55, 11, 2010),
+                ],
+            )
+        };
+        for msg in [
+            mt10(0, 8191, 2),
+            modified(1, &[(21, 17, 1), (39, 11, 0)]),
+            modified(
+                2,
+                &[
+                    (21, 17, 2),
+                    (61, 11, 0),
+                    (39, 11, 2010),
+                    (257, 8, 255),
+                    (167, 13, 3),
+                    (180, 13, 8190),
+                ],
+            ),
+        ] {
+            s.send(msg, sign, true).unwrap();
+        }
+        let e = s.decoder.ephemeris().unwrap();
+        assert_eq!(e.eph.tow, 100799);
+        assert_eq!(e.isc_l5i, Some(3. * 2f64.powi(-35)));
+        assert_eq!(e.isc_l5q, Some(-2. * 2f64.powi(-35)));
+        s.send(mt10(3, 0, 2), sign, false).unwrap();
+        assert_eq!(s.decoder.ephemeris().unwrap().eph.week_number, 0);
+        s.send(mt10(4, 0, 1), sign, false).unwrap();
+        assert!(s.decoder.ephemeris().is_none());
+        s.decoder.push(f64::NAN, 0.);
+        for (i, msg) in [
+            mt10(0, 8191, 0),
+            modified(1, &[(21, 17, 1), (39, 11, 0)]),
+            modified(
+                2,
+                &[(21, 17, 2), (61, 11, 0), (39, 11, 2010), (257, 8, 255)],
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            s.send(msg, sign, false).unwrap();
+            assert_eq!(s.decoder.ephemeris().is_some(), i == 2);
+        }
+        for _ in 0..1200 {
+            s.decoder.push(s.sample, 0.);
+            s.sample += 306900.;
+        }
+        assert!(s.decoder.ephemeris().is_some());
+        s.decoder.push(s.sample, 0.);
+        assert!(s.decoder.ephemeris().is_none());
+    }
+}
+
+#[test]
+fn l5_corrections_expire_and_invalid_isc_blocks_ranging() {
+    use gnss_core::nav::cnav::Link;
+    let mut s = Stream {
+        decoder: Decoder::for_link(28, Link::L5I),
+        period: 306900.,
+        ..Stream::new()
+    };
+    for n in 0..=29 {
+        let idx = match n {
+            2 | 28 | 29 => 2,
+            _ => [0, 1, 3][n % 3],
+        };
+        let mut edits = vec![(21, 17, 19354 + n as u32)];
+        if idx == 0 {
+            edits.push((54, 1, 0));
+        }
+        if idx == 2 {
+            edits.push((180, 13, if n == 28 { 4096 } else { 2 }));
+        }
+        s.clean(modified(idx, &edits)).unwrap();
+        assert_eq!(
+            s.decoder.ephemeris().is_some(),
+            (2..=26).contains(&n) || n == 29,
+            "frame {n}"
+        );
+    }
+    s.decoder.push(s.sample, f64::INFINITY);
+    assert!(s.decoder.ephemeris().is_none());
 }
 
 fn replay(prn: u8, track: &Path, reference: &Path, change: usize) {

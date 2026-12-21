@@ -83,7 +83,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libfontconfig1-dev libx11-dev libx11-xcb-dev libxkbcommon-dev \
-            libxkbcommon-x11-dev libwayland-dev libvulkan1 libdbus-1-dev pkg-config
+            libxkbcommon-x11-dev libwayland-dev libvulkan1 libdbus-1-dev pkg-config desktop-file-utils
       - run: cargo build --release --locked -p gnsscope
       - name: Build and inspect Linux packages
         run: |
@@ -93,6 +93,13 @@ jobs:
           tar -xzf target/release/dist/*.tar.gz -C "$RUNNER_TEMP"
           cmp target/release/gnsscope "$RUNNER_TEMP/deb/usr/bin/gnsscope"
           cmp target/release/gnsscope "$RUNNER_TEMP/GNSScope-${{ needs.version.outputs.version }}/bin/gnsscope"
+          for prefix in "$RUNNER_TEMP/deb/usr" "$RUNNER_TEMP/GNSScope-${{ needs.version.outputs.version }}"; do
+            desktop="$prefix/share/applications/io.gnsscope.desktop"
+            desktop-file-validate "$desktop"
+            cmp packaging/linux/io.gnsscope.desktop "$desktop"
+            cmp crates/gnsscope/assets/GNSScope.svg "$prefix/share/icons/hicolor/scalable/apps/io.gnsscope.svg"
+            cmp crates/gnsscope/assets/GNSScope-256.png "$prefix/share/icons/hicolor/256x256/apps/io.gnsscope.png"
+          done
           ldd target/release/gnsscope | tee "$RUNNER_TEMP/deps"
           if grep -q 'not found' "$RUNNER_TEMP/deps"; then exit 1; fi
       - uses: actions/upload-artifact@v4

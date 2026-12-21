@@ -103,6 +103,7 @@ fn history(s: &State, t: Theme) -> El {
         (None, "all", l.choose("All GPS", "全部 GPS")),
         (Some(Signal::L1), "l1", "L1 C/A"),
         (Some(Signal::L2c), "l2c", "L2C CM+CL"),
+        (Some(Signal::L5), "l5", "L5 Q5 / I5"),
     ] {
         let active = e.signal_filter == filter;
         let item = literal(title, UI_DETAIL, if active { t.cyan } else { t.muted })
@@ -175,7 +176,7 @@ fn history(s: &State, t: Theme) -> El {
         );
     if entries.is_empty() {
         block = block.child(literal(
-            l.choose("No matching L1 or L2C runs", "没有匹配的 L1 或 L2C 运行"),
+            l.choose("No matching GPS runs", "没有匹配的 GPS 运行"),
             UI_DETAIL,
             t.muted,
         ))
@@ -318,6 +319,10 @@ fn controls(s: &State, t: Theme) -> El {
         ).wrap())
     }
     let mut modes = line().flex_wrap();
+    let l5 = s
+        .records
+        .iter()
+        .any(|r| r.settings.l5() && p.ids.contains(&r.id));
     for (gps, key, icon, title) in [
         (
             false,
@@ -332,6 +337,21 @@ fn controls(s: &State, t: Theme) -> El {
             l.choose("GPS · s since epoch", "GPS 起算秒 · s"),
         ),
     ] {
+        if gps && l5 {
+            modes = modes.child(
+                literal(
+                    l.choose(
+                        "L5 · File time only. No shared clock or dual-frequency fix.",
+                        "L5 仅按录制时间并排查看。未验证共钟，不做双频解算。",
+                    ),
+                    UI_DETAIL,
+                    t.muted,
+                )
+                .key("l5-relative-only")
+                .wrap(),
+            );
+            continue;
+        }
         modes = modes.child(
             line()
                 .child(action(t, key, title, icon, p.gps == gps, move |s| {
@@ -497,8 +517,8 @@ fn comparison_help(s: &State, t: Theme) -> El {
     )
     .help_row(pairing)
     .help_row(l.choose(
-        "L1 confirmed lock · L2C CM lock. Mean locked C/N₀ and RMS of used pseudorange residuals. PRN leaves PVT unchanged.",
-        "L1 取确认锁定，L2C 取 CM 锁定。统计锁定通道平均载噪比与参与解算的伪距残差 RMS。PRN 筛选不影响 PVT。",
+        "L1 confirmed lock · L2C CM lock · L5 Q5 pilot. Mean locked C/N₀ and RMS of used pseudorange residuals. PRN leaves PVT unchanged.",
+        "L1 取确认锁定，L2C 取 CM，L5 取 Q5 导频。统计锁定通道平均载噪比与参与解算的伪距残差 RMS。PRN 筛选不影响 PVT。",
     ))
     .help_row(l.choose(
         "L1 scans grouped by best scan time (elapsed only). L2C stores peak ratios only. Height, speed and PDOP are means.",
@@ -517,6 +537,13 @@ fn error(l: Language, f: Failure) -> String {
         Failure::Snapshot(id) => format!(
             "#{id} · {}",
             l.choose("Snapshot unavailable or invalid", "快照缺失或无效")
+        ),
+        Failure::Segments(id) => format!(
+            "#{id} · {}",
+            l.choose(
+                "L5 snapshot or indexed segments missing or invalid. Restore the matching .l5-<id> directory and retry.",
+                "L5 快照或索引分段缺失或损坏。请恢复匹配的 .l5-<id> 目录后重试。"
+            )
         ),
         Failure::NoGps(id) => format!(
             "#{id} · {}",
@@ -593,7 +620,7 @@ pub(super) fn content(s: &State, t: Theme) -> El {
         .windows(2)
         .any(|p| p[0] != p[1])
     {
-        body=body.child(literal(l.choose("Same GPS PRN across L1 C/A and L2C (CM tracking, CM+CL solution). Elapsed time compares offsets only. GPS alignment requires complete corrected times and overlap. No synchronized dual-frequency solution.","同一 GPS PRN 可跨 L1 C/A 与 L2C 对照（CM 跟踪、CM+CL 解算）。录制时间仅比较相对偏移。GPS 对齐须有完整校正时标及重叠区间，不进行双频联合解算。"),UI_DETAIL,t.muted).key("experiments-signal-timing").wrap());
+        body=body.child(literal(l.choose("Compare the same GPS PRN across L1 C/A, L2C and L5. Elapsed time measures offsets from each file start. L5 uses file time only. No synchronized dual-frequency solution.","同一 GPS PRN 可跨 L1 C/A、L2C 和 L5 对照。录制时间从各文件起点计起，L5 仅支持相对时间，不进行双频联合解算。"),UI_DETAIL,t.muted).key("experiments-signal-timing").wrap());
     }
     if e.save_failed {
         body = body.child(literal(
@@ -617,6 +644,8 @@ pub(super) fn content(s: &State, t: Theme) -> El {
             line()
                 .child(
                     literal(error(l, err), UI_BODY, t.danger)
+                        .key("experiments-error")
+                        .role("status")
                         .min_w(0.)
                         .grow(1.)
                         .wrap(),

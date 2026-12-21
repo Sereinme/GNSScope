@@ -23,6 +23,8 @@ const DEMO_CODE_PHASE: usize = 132;
 enum IqEncoding {
     Int8,
     Int16,
+    RealInt8,
+    RealInt16,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -62,14 +64,12 @@ impl Source {
         match self {
             Self::Reference | Self::Zero => "Synthetic IQ",
             Self::Demo => "Simulated observations",
-            Self::File {
-                format: IqFormat::Int8,
-                ..
-            } => "Int8 IQ",
-            Self::File {
-                format: IqFormat::Int16,
-                ..
-            } => "Int16 LE IQ",
+            Self::File { format, .. } => match format {
+                IqFormat::Int8 => "Int8 IQ",
+                IqFormat::Int16 => "Int16 LE IQ",
+                IqFormat::RealInt8 => "Int8 I-only",
+                IqFormat::RealInt16 => "Int16 LE I-only",
+            },
         }
     }
 }
@@ -107,7 +107,7 @@ pub struct Run {
 impl Run {
     pub fn len(&self) -> usize {
         if let Some(data) = &self.l2c {
-            return data.epochs.len();
+            return data.len();
         }
         self.cm
             .as_ref()
@@ -116,6 +116,9 @@ impl Run {
 
     pub fn epoch_ms(&self, index: usize, settings: Settings) -> usize {
         if let Some(data) = &self.l2c {
+            if data.archive_id.is_some() {
+                return ((index + 1) * 200).min(self.samples / settings.samples_per_ms());
+            }
             return data
                 .epochs
                 .get(index)
@@ -145,6 +148,13 @@ impl Run {
 
     pub fn index_at_ms(&self, ms: usize, settings: Settings) -> usize {
         if let Some(data) = &self.l2c {
+            if data.archive_id.is_some() {
+                return if ms >= self.samples / settings.samples_per_ms() {
+                    data.len() - 1
+                } else {
+                    (ms / 200).saturating_sub(1)
+                };
+            }
             return data
                 .epochs
                 .partition_point(|e| e.sample as usize / settings.samples_per_ms() <= ms)
@@ -190,6 +200,12 @@ pub fn process_live(
 ) -> Result<Option<Run>, String> {
     if let Source::File { path, format } = &source {
         crate::Draft::validate_file(path, settings, *format)?;
+    }
+    if settings.l5() {
+        let Source::File { path, .. } = source else {
+            return Err("GPS-L5 requires an IQ file".into());
+        };
+        return crate::l2c::process_l5(&path, cancelled, progress);
     }
     if settings.l2c() {
         let Source::File { path, .. } = source else {
@@ -307,28 +323,27 @@ fn run_receiver(
 ) -> Result<Option<Run>, String> {
     let mut config = settings.receiver();
     let samples_per_ms = settings.samples_per_ms();
-    let (mut reader, full_scale) = match &source {
-        Source::File { path, format } => {
-            config.iq_path = Some(path.clone());
-            config.iq_format = *format;
-            let full_scale = match format {
-                IqFormat::Int8 => 128.0,
-                IqFormat::Int16 => 32_768.0,
-            };
-            let reader = IqReader::open(path, *format)
-                .map_err(|error| format!("Could not read IQ: {error}"))?;
-            (Some(reader), full_scale)
-        }
-        _ => (None, 128.0),
+    let format = source.encoding();
+    let mut reader = if let Source::File { path, .. } = &source {
+        config.iq_path = Some(path.clone());
+        config.iq_format = format;
+        Some(
+            IqReader::open(path, format)
+                .map_err(|error| format!("Could not read recording: {error}"))?,
+        )
+    } else {
+        None
     };
     let mut runner = StreamingPvtRunner::new(config);
     let max_ms = reader.as_ref().map_or(settings.duration_ms, |reader| {
-        (reader.total_samples().div_ceil(samples_per_ms as u64) as usize).min(settings.duration_ms)
+        settings
+            .file_samples(reader.total_samples())
+            .div_ceil(samples_per_ms)
     });
     let stride = max_ms.div_ceil(MAX_DISPLAY_EPOCHS).max(1);
     let mut run = Run::default();
     let mut samples = vec![Complex::default(); samples_per_ms];
-    let measure = signal_measurements(full_scale);
+    let measure = signal_measurements(format.full_scale());
     let mut noise = 0x3a87_961b_u32;
     let mut latest_pvt = None;
     let mut last_pvt_ms = 0;
@@ -347,7 +362,7 @@ fn run_receiver(
         let count = if let Some(reader) = &mut reader {
             reader
                 .read(&mut samples, samples_per_ms)
-                .map_err(|error| format!("Could not read IQ: {error}"))?
+                .map_err(|error| format!("Could not read recording: {error}"))?
         } else {
             if matches!(source, Source::Reference) {
                 for (offset, sample) in samples.iter_mut().enumerate() {
@@ -488,7 +503,7 @@ fn run_receiver(
             let extras = Extras {
                 now_ms: ms as u64 + 1,
                 pvt_age_ms: pvt.map(|_| (ms - last_pvt_ms).min(u32::MAX as usize) as u32),
-                iq: IqStats::measure(samples, full_scale),
+                iq: IqStats::measure(samples, format),
                 acquisitions,
                 acq_grids,
                 events: std::mem::take(&mut pending.events),
@@ -510,7 +525,7 @@ fn run_receiver(
         return Ok(None);
     }
     if run.samples == 0 {
-        return Err("No complete IQ samples in this file".into());
+        return Err("No complete samples in this file".into());
     }
     Ok(Some(run))
 }
@@ -638,23 +653,31 @@ mod tests {
     }
 
     #[test]
-    fn both_file_encodings_reach_the_receiver_and_stop_at_eof() {
-        let settings = Settings {
-            auto_discover_colocated_nav: false,
-            ..Settings::default()
-        };
-        let count = 34 * settings.samples_per_ms();
-        let mut noise = 0x3a87_961b_u32;
-        let iq: Vec<_> = (0..count)
-            .map(|i| reference_sample(i, settings, &mut noise))
-            .collect();
-        for format in [IqFormat::Int8, IqFormat::Int16] {
+    fn iq_and_real_if_files_acquire_track_and_stop_at_eof() {
+        for format in [
+            IqFormat::Int8,
+            IqFormat::Int16,
+            IqFormat::RealInt8,
+            IqFormat::RealInt16,
+        ] {
+            let settings = Settings {
+                auto_discover_colocated_nav: false,
+                intermediate_frequency_hz: if format.is_real() { 1_000_000.0 } else { 0.0 },
+                ..Settings::default()
+            };
+            let count = 34 * settings.samples_per_ms();
+            let mut noise = 0x3a87_961b_u32;
             let mut bytes = Vec::new();
-            for v in iq.iter().flat_map(|z| [z.re, z.im]) {
-                match format {
-                    IqFormat::Int8 => bytes.push(v.round() as i8 as u8),
-                    IqFormat::Int16 => {
-                        bytes.extend_from_slice(&((v * 256.).round() as i16).to_le_bytes())
+            for index in 0..count {
+                let z = reference_sample(index, settings, &mut noise);
+                for v in [z.re, z.im] {
+                    if format.is_int16() {
+                        bytes.extend_from_slice(&((v * 256.).round() as i16).to_le_bytes());
+                    } else {
+                        bytes.push(v.round() as i8 as u8);
+                    }
+                    if format.is_real() {
+                        break;
                     }
                 }
             }
@@ -677,17 +700,21 @@ mod tests {
             let run = result.unwrap().unwrap();
             assert_eq!((last, run.samples), (count, count));
             assert_eq!(run.duration_ms(settings), 34);
-            let hit = run
-                .detection
-                .expect("G01 acquired from an interleaved IQ file");
+            let hit = run.detection.expect("G01 acquired from file");
             assert!((hit.doppler_hz - DEMO_DOPPLER_HZ).abs() <= 500.);
+            assert!((hit.code_phase - DEMO_CODE_PHASE as f64).abs() < 2.0);
+            let front = run.epochs[0].telemetry.iq.as_ref().unwrap();
+            assert_eq!(front.hist_q.is_empty(), format.is_real());
+            assert!((0.1..0.4).contains(&front.rms_i));
             let last = &run.epochs.last().unwrap().telemetry;
             assert!(!last.simulated && last.position.is_none());
+            let sv = last.satellites.iter().find(|sv| sv.prn == 1).unwrap();
             assert!(
-                last.satellites
-                    .iter()
-                    .any(|sv| sv.prn == 1 && sv.doppler.is_some())
+                (sv.doppler.unwrap() - DEMO_DOPPLER_HZ).abs() < 100.,
+                "{format:?} {sv:?}"
             );
+            assert!(sv.cn0.is_some());
+            assert!(last.tracks.iter().any(|track| track.prn == 1));
         }
     }
 

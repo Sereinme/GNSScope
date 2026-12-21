@@ -1,28 +1,16 @@
 //! Single-owner receiver queue. The GUI receives only new snapshots, at most ten times per second.
 use super::*;
-use gnss_core::io::IqFormat;
 use std::time::Duration;
 
 fn sample_count(source: &Source, settings: Settings) -> usize {
-    let requested = settings
-        .samples_per_ms()
-        .saturating_mul(settings.duration_ms);
     if let Source::File { path, format } = source
         && let Ok(meta) = path.metadata()
     {
-        let bytes = if matches!(format, IqFormat::Int8) {
-            2
-        } else {
-            4
-        };
-        let available = (meta.len() / bytes) as usize;
-        if settings.l2() {
-            available
-        } else {
-            requested.min(available)
-        }
+        settings.file_samples(meta.len() / format.bytes_per_sample())
     } else {
-        requested
+        settings
+            .samples_per_ms()
+            .saturating_mul(settings.duration_ms)
     }
 }
 
@@ -276,7 +264,12 @@ impl State {
                         if let Some(data) = &run.l2c {
                             if !pending.swap(true, Ordering::AcqRel) {
                                 let pending = pending.clone();
-                                let epochs = data.epochs[delivered..].to_vec();
+                                let epochs = if data.l5 {
+                                    data.epochs.clone()
+                                } else {
+                                    data.epochs[delivered..].to_vec()
+                                };
+                                let l5 = data.l5;
                                 delivered = data.epochs.len();
                                 handle.update(move |s, _| {
                                     if s.replays.closed {
@@ -286,6 +279,10 @@ impl State {
                                     let partial = s.run.get_or_insert_with(Run::default);
                                     partial.samples = samples;
                                     let data = partial.l2c.get_or_insert_with(Box::default);
+                                    data.l5 = l5;
+                                    if l5 {
+                                        data.epochs.clear();
+                                    }
                                     data.epochs.extend(epochs);
                                     if s.follow {
                                         s.selected = data.epochs.len().saturating_sub(1);
@@ -347,9 +344,9 @@ impl State {
                         r.detection.is_some()
                             || r.cm.as_ref().is_some_and(|cm| cm.candidates > 0)
                             || r.l2c.as_ref().is_some_and(|d| {
-                                d.epochs
-                                    .iter()
-                                    .any(|e| e.channels.iter().any(|c| c.cm_locked))
+                                d.epochs.iter().any(|e| {
+                                    e.channels.iter().any(|c| c.cm_locked || c.pilot.is_some())
+                                })
                             })
                     }),
                     message,
@@ -413,6 +410,90 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gnss_core::io::IqFormat;
+
+    #[test]
+    fn real_recording_past_three_minutes_keeps_queue_progress_and_history() -> archive::Result<()> {
+        let dir = archive::test_directory("long-real");
+        let db = Archive::at(dir.join("runs.sqlite3"))?;
+        let path = dir.join("real.bin");
+        let source = Source::File {
+            path: path.clone(),
+            format: IqFormat::RealInt8,
+        };
+        let settings = Settings {
+            sample_rate_hz: 1_023_000,
+            duration_ms: 180_002,
+            cold_interval_ms: 600_000,
+            acquisition_window_ms: 1,
+            doppler_max_hz: 500.,
+            auto_discover_colocated_nav: false,
+            ..Settings::default()
+        };
+        let samples = 180_001 * settings.samples_per_ms() + 17;
+        std::fs::File::create_new(&path)?.set_len(samples as u64)?;
+        assert_eq!(sample_count(&source, settings), samples);
+        let shorter = Settings {
+            duration_ms: 180_001,
+            ..settings
+        };
+        assert_eq!(sample_count(&source, shorter), samples - 17);
+        let mut state = State {
+            archive: Some(db.clone()),
+            ..State::default()
+        };
+        state.queue.push_back((source.clone(), settings));
+        state.persist_queue();
+        state.queue.clear();
+        state.restore_session();
+        state.open_queue(0);
+        state.copy_to_draft();
+        assert_eq!(state.draft.format, IqFormat::RealInt8);
+        assert_eq!(
+            state.draft.file_settings(state.draft_path.as_deref())?,
+            settings
+        );
+        let mut progress = 0;
+        let run = receiver::process(source.clone(), settings, &AtomicBool::new(false), |n| {
+            assert!(n > progress && n <= samples);
+            progress = n;
+        })?
+        .unwrap();
+        assert_eq!((progress, run.samples), (samples, samples));
+        assert_eq!(run.duration_ms(settings), 180_002);
+        let last = run.index_at_ms(180_001, settings);
+        assert_eq!(run.epochs[last].start_sample, samples - 17);
+        assert_eq!(run.epochs[last].samples, 17);
+        assert_eq!(run.epoch_ms(last, settings), 180_001);
+        let mut entry = Record {
+            id: 0,
+            source,
+            settings,
+            outcome: Outcome::Complete,
+            started_at: 10,
+            samples,
+            scans: run.scans,
+            detected: false,
+            message: None,
+        };
+        db.save(&mut entry, Some(&run))?;
+        std::fs::remove_file(&path)?;
+        state.refresh_archive();
+        state.test_open_replay(entry.id);
+        assert_eq!(state.display_run().unwrap().samples, samples);
+        assert_eq!(
+            state.displayed_source().unwrap().encoding(),
+            IqFormat::RealInt8
+        );
+        state.copy_to_draft();
+        assert_eq!(state.draft.format, IqFormat::RealInt8);
+        assert_eq!(state.draft.settings()?, settings);
+        assert_eq!(state.draft_path, Some(path));
+        drop(state);
+        drop(db);
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
 
     fn saved_demo(run: Run) -> archive::Result<State> {
         let db = Archive::at(archive::test_directory("desktop-replay").join("runs.sqlite3"))?;

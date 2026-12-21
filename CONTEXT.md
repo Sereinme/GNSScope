@@ -6,8 +6,9 @@
 
 ## 信号处理流程
 
-- **IQ 文件**（IQ file）：SDR 前端采集后存储的本地文件。当前支持 `int8` 和 `int16` 实部/虚部交错格式。测试数据集使用 GNSS-SDR 的 `2013_04_04_GNSS_SIGNAL_at_CTTC_SPAIN`（100s GPS L1 C/A, 4 Msps, 零中频, 16-bit interleaved）。
-- **采样率**（sample rate, fs）：IQ 文件的采样频率，单位 Msps，用户在 GUI 中配置。
+- **IQ 文件**（IQ file）按 `I0, Q0, I1, Q1, …` 交错存储，每对 I/Q 对应一个采样时刻。GPS L1 C/A 支持有符号 `Int8` 和小端有符号 `Int16`。测试数据集使用 GNSS-SDR 的 `2013_04_04_GNSS_SIGNAL_at_CTTC_SPAIN`（100s GPS L1 C/A, 4 Msps, 零中频, 16-bit interleaved）。
+- **单路实采样**（I only）按 `I0, I1, …` 存储，每个标量对应一个采样时刻。GPS L1 C/A 支持与交错 I/Q 相同的两种编码。接收机以原采样率将 `(I, 0)` 送入混频器。零中频下多普勒正负存在镜像歧义。
+- **采样率**（sample rate, fs）是每秒的采样时刻数。工作台按整数 kSps 输入，并用 Msps 显示。
 - **中频**（intermediate frequency, IF）：ADC 采样后的残余载波频率，零中频时为 0 Hz。
 - **环路带宽**（loop bandwidth）：跟踪环路（DLL/PLL）的噪声带宽，单位 Hz。
 - **捕获**（acquisition）：在频率-码相位二维搜索空间中检测 GPS L1 C/A 信号的存在，输出粗略的多普勒频率和码相位。采用**并行码相位搜索**（Parallel Code Phase Search, PCPS）——通过 FFT 将本地 PRN 码与输入信号的循环互相关一次性完成，逐多普勒频点扫描。FFT 使用 **RustFFT** 库。
@@ -48,7 +49,7 @@
 
 - **线性代数**：**nalgebra**（`SMatrix` 栈上定长矩阵，适合 PVT 的 4×4~8×8 矩阵运算）
 - **FFT**：**RustFFT**（纯 Rust，SIMD 加速，捕获用）
-- **大文件 IO**：`IqReader` 使用 `BufReader<File>` 顺序读取交错 IQ 样本。
+- **大文件 IO**：`IqReader` 使用 `BufReader<File>` 按采样布局顺序读取交错 IQ 或单路实采样。
 - **并行化**：**Rayon**（每 chunk 内 32 通道相关器并行计算）
 - **图表**：工作台用 Rune 的原生绘图接口绘制天空图、C/N₀ 历史曲线和 ENU 轨迹。图表共享回放游标和选星状态，按快照读取数据。
 - **坐标转换**：**自己实现** WGS84 ECEF ↔ LLA（迭代算法，约 30 行）

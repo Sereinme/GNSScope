@@ -3,13 +3,19 @@ use rune::{TextEdit, text_input};
 use std::rc::Rc;
 
 const SIZES: [[u32; 2]; 3] = [[2400, 1500], [3600, 2250], [3000, 3000]];
+enum Notice {
+    Saved(String),
+    Failed(String),
+    Cancelled,
+}
 #[derive(Default)]
 pub(crate) struct Panel {
     owner: String,
     fields: [TextEdit; 4],
     size: usize,
     busy: bool,
-    notice: Option<(bool, String)>,
+    cancel: Option<std::sync::Arc<AtomicBool>>,
+    notice: Option<Notice>,
 }
 impl Panel {
     pub(crate) fn close(&mut self) {
@@ -43,7 +49,7 @@ fn export(
     stem: &str,
     ext: &'static str,
     options: Options,
-    job: Job,
+    job: Export,
 ) {
     if s.paper.busy {
         return;
@@ -70,7 +76,7 @@ fn export(
             Ok(Some(p)) => p,
             Ok(None) => return,
             Err(err) => {
-                s.paper.notice = Some((false, err.to_string()));
+                s.paper.notice = Some(Notice::Failed(err.to_string()));
                 return;
             }
         };
@@ -86,19 +92,42 @@ fn export(
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case(std::ffi::OsStr::new(ext)))
         {
-            s.paper.notice = Some((
-                false,
-                format!("{} .{ext}", l.choose("Expected", "扩展名应为")),
-            ));
+            s.paper.notice = Some(Notice::Failed(format!(
+                "{} .{ext}",
+                l.choose("Expected", "扩展名应为")
+            )));
             return;
         }
         s.paper.busy = true;
+        let cancel = std::sync::Arc::<AtomicBool>::default();
+        s.paper.cancel = matches!(job, Export::Csv(_)).then(|| cancel.clone());
         let worker = std::thread::Builder::new()
             .name("paper-export".into())
             .spawn(move || {
-                let result = save(&path, ext, job(), options);
+                let result = match job {
+                    Export::Figure(make) => save(&path, ext, make(), options),
+                    Export::Csv(write) => {
+                        publish(&path, &cancel, |out| write(out, options.x, &cancel))
+                    }
+                };
                 handle.update(move |s, _| {
                     s.paper.busy = false;
+                    s.paper.cancel = None;
+                    if result
+                        .as_ref()
+                        .is_err_and(|e| e.kind() == io::ErrorKind::Interrupted)
+                        && cancel.load(Ordering::Acquire)
+                    {
+                        if s.paper.owner == origin {
+                            s.paper.notice = Some(Notice::Cancelled)
+                        } else {
+                            s.notice = Some(
+                                l.choose("CSV export cancelled", "CSV 导出已取消")
+                                    .to_owned(),
+                            )
+                        }
+                        return;
+                    }
                     if s.paper.owner != origin {
                         s.notice = Some(match &result {
                             Ok(()) => format!(
@@ -111,14 +140,15 @@ fn export(
                         return;
                     }
                     s.paper.notice = Some(match result {
-                        Ok(()) => (true, path.display().to_string()),
-                        Err(e) => (false, e.to_string()),
+                        Ok(()) => Notice::Saved(path.display().to_string()),
+                        Err(e) => Notice::Failed(e.to_string()),
                     })
                 });
             });
         if let Err(err) = worker {
             s.paper.busy = false;
-            s.paper.notice = Some((false, err.to_string()))
+            s.paper.cancel = None;
+            s.paper.notice = Some(Notice::Failed(err.to_string()))
         }
     });
 }
@@ -142,6 +172,29 @@ pub(in crate::workbench) fn tray_parts(
     defaults: [Option<Range>; 2],
     enabled: bool,
     prepare: impl Fn(&State) -> Job + 'static,
+) -> (El, Option<El>) {
+    parts(s, t, owner, units, defaults, enabled, move |s, _| {
+        Export::Figure(prepare(s))
+    })
+}
+pub(in crate::workbench) fn comparison_tray(
+    s: &State,
+    t: Theme,
+    owner: String,
+    units: &str,
+    prepare: impl Fn(&State, bool) -> Export + 'static,
+) -> El {
+    let (button, editor) = parts(s, t, owner, units, [None, None], true, prepare);
+    col().min_w(0.).gap(ITEM_GAP).child(button).children(editor)
+}
+fn parts(
+    s: &State,
+    t: Theme,
+    owner: String,
+    units: &str,
+    defaults: [Option<Range>; 2],
+    enabled: bool,
+    prepare: impl Fn(&State, bool) -> Export + 'static,
 ) -> (El, Option<El>) {
     let p = &s.paper;
     let l = s.ui.language;
@@ -317,44 +370,66 @@ pub(in crate::workbench) fn tray_parts(
             if let Some(o) = options
                 && !s.paper.busy
             {
-                export(s, tx, &stem, ext, o, get(s))
+                export(s, tx, &stem, ext, o, get(s, ext == "csv"))
             }
         }));
     }
     body = body.child(formats);
     if p.busy {
+        if let Some(cancel) = p.cancel.clone() {
+            let button = icon_button(
+                t,
+                "paper-cancel",
+                l.choose("Cancel CSV export", "取消 CSV 导出"),
+                Icon::Stop,
+                false,
+                false,
+            );
+            body = body.child(activate_button(button, move |_, _| {
+                cancel.store(true, Ordering::Release)
+            }));
+        }
         body = body.child(
             literal(l.choose("Writing…", "正在写入…"), UI_DETAIL, t.cyan)
                 .key("paper-writing")
                 .role("status")
                 .wrap(),
         );
-    } else if let Some((ok, msg)) = &p.notice {
-        let summary = if *ok {
-            Path::new(msg)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or(msg)
-        } else {
-            msg
-        };
-        let prefix = if *ok {
-            l.choose("Saved", "已保存")
-        } else {
-            l.choose("Export failed", "导出失败")
+    } else if let Some(notice) = &p.notice {
+        let (prefix, msg, summary, color) = match notice {
+            Notice::Saved(path) => (
+                l.choose("Saved", "已保存"),
+                path.as_str(),
+                Path::new(path)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(path),
+                t.cyan,
+            ),
+            Notice::Failed(e) => (
+                l.choose("Export failed", "导出失败"),
+                e.as_str(),
+                e.as_str(),
+                t.danger,
+            ),
+            Notice::Cancelled => {
+                let retry = l.choose("Select CSV to retry", "选择 CSV 重试");
+                (
+                    l.choose("CSV export cancelled", "CSV 导出已取消"),
+                    retry,
+                    retry,
+                    t.muted,
+                )
+            }
         };
         body = body.child(
-            literal(
-                format!("{prefix} · {summary}"),
-                UI_DETAIL,
-                if *ok { t.cyan } else { t.danger },
-            )
-            .key("paper-status")
-            .role("status")
-            .min_w(0.)
-            .w_full()
-            .wrap()
-            .help(format!("{prefix} · {msg}")),
+            literal(format!("{prefix} · {summary}"), UI_DETAIL, color)
+                .key("paper-status")
+                .role("status")
+                .min_w(0.)
+                .w_full()
+                .wrap()
+                .help(format!("{prefix} · {msg}")),
         );
     }
     let info = if options.is_none() {

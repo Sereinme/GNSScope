@@ -246,9 +246,12 @@ fn button(t: Theme, key: &'static str, title: &'static str, accent: bool, disabl
     let choice = matches!(
         key,
         "format-int8"
+            | "layout-iq"
+            | "layout-real"
             | "signal-l1ca"
             | "signal-l2cm"
             | "signal-l2c"
+            | "signal-l5"
             | "format-int16"
             | "archive-all"
             | "archive-complete"

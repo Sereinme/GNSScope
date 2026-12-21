@@ -54,14 +54,22 @@ pub(super) fn level_db(rms: f32) -> Option<f64> {
 }
 
 /// Heuristic front-end checks: `(name, reading, healthy)`.
-fn checks(iq: &IqStats) -> Vec<(&'static str, String, bool)> {
+fn checks(iq: &IqStats, real: bool) -> Vec<(&'static str, String, bool)> {
+    let mut rows = vec![(
+        "Clipping",
+        format!("{:.2} %", f64::from(iq.clipped) * 100.0),
+        iq.clipped < 0.005,
+    )];
+    if real {
+        rows.push((
+            "DC offset",
+            format!("{:+.2} % FS", iq.mean_i * 100.),
+            iq.mean_i.abs() < 0.02,
+        ));
+        return rows;
+    }
     let imbalance = iq.gain_imbalance_db();
-    vec![
-        (
-            "Clipping",
-            format!("{:.2} %", f64::from(iq.clipped) * 100.0),
-            iq.clipped < 0.005,
-        ),
+    rows.extend([
         (
             "DC offset",
             format!(
@@ -81,14 +89,19 @@ fn checks(iq: &IqStats) -> Vec<(&'static str, String, bool)> {
             format!("{:+.1}°", iq.phase_skew_deg()),
             iq.phase_skew_deg().abs() < 5.0,
         ),
-    ]
+    ]);
+    rows
 }
 
 fn front_end_card(state: &State, t: Theme) -> El {
     let epoch = state
         .display_run()
         .and_then(|run| run.epochs.get(state.cursor()));
-    let card = card(t, "iq-front-end").child(heading(t, "IQ front end", "AT CURSOR"));
+    let real = state
+        .displayed_source()
+        .is_some_and(|s| s.encoding().is_real());
+    let title = if real { "Real input" } else { "IQ front end" };
+    let card = card(t, "iq-front-end").child(heading(t, title, "AT CURSOR"));
     let Some(epoch) = epoch else {
         return card.child(missing(t, "Open a recording or run the example"));
     };
@@ -98,17 +111,18 @@ fn front_end_card(state: &State, t: Theme) -> El {
             "No front-end statistics were stored for this epoch (older saved runs omit them)",
         ));
     };
+    let i = number(level_db(iq.rms_i), 1, "");
+    let mut components = vec![("I".into(), t.cyan)];
+    let rms = if real {
+        readout_row("RMS I", format!("{i} dBFS"), t)
+    } else {
+        components.push(("Q".into(), t.amber));
+        let q = number(level_db(iq.rms_q), 1, "");
+        readout_row("RMS I / Q", format!("{i} / {q} dBFS"), t)
+    };
     let levels = col()
         .gap(ITEM_GAP)
-        .child(readout_row(
-            "RMS I / Q",
-            format!(
-                "{} / {} dBFS",
-                number(level_db(iq.rms_i), 1, ""),
-                number(level_db(iq.rms_q), 1, "")
-            ),
-            t,
-        ))
+        .child(rms)
         .child(readout_row(
             "Peak",
             format!("{:.1} % FS", f64::from(iq.peak) * 100.0),
@@ -116,7 +130,7 @@ fn front_end_card(state: &State, t: Theme) -> El {
         ))
         .child(readout_row("Block", format!("{} samples", iq.samples), t));
     let mut health = col().gap(ITEM_GAP);
-    for (name, reading, healthy) in checks(iq) {
+    for (name, reading, healthy) in checks(iq, real) {
         health = health.child(
             row()
                 .center_y()
@@ -139,7 +153,7 @@ fn front_end_card(state: &State, t: Theme) -> El {
                     .flex_wrap()
                     .center_y()
                     .gap(RELATED_GAP)
-                    .child(legend(t, vec![("I".into(), t.cyan), ("Q".into(), t.amber)]))
+                    .child(legend(t, components))
                     .child(label("AMPLITUDE HISTOGRAM · −FS → +FS", CAPTION, t.quiet)),
             ),
         ),
@@ -178,7 +192,14 @@ fn histogram(iq: &IqStats, t: Theme) -> El {
 }
 
 fn history_card(state: &crate::workspace::Analysis<'_>, t: Theme, expanded: Option<Id>) -> El {
-    let card = card(t, "iq-history").child(heading(t, "Front-end history", "I / Q"));
+    let real = state
+        .displayed_source()
+        .is_some_and(|s| s.encoding().is_real());
+    let card = card(t, "iq-history").child(heading(
+        t,
+        "Front-end history",
+        if real { "I" } else { "I / Q" },
+    ));
     let (Some(run), settings) = (state.display_run(), state.shown_settings()) else {
         return card.child(missing(t, "Process a recording to see front-end history"));
     };
@@ -210,6 +231,22 @@ fn history_card(state: &crate::workspace::Analysis<'_>, t: Theme, expanded: Opti
                        b: Vec<Option<[f32; 2]>>,
                        range: (f32, f32),
                        decimals: usize| {
+        let mut lines = vec![Line {
+            id: 0,
+            name: "I".into(),
+            ink: t.cyan,
+            width: 1.4,
+            points: a,
+        }];
+        if !real {
+            lines.push(Line {
+                id: 1,
+                name: "Q".into(),
+                ink: t.amber,
+                width: 1.4,
+                points: b,
+            });
+        }
         chart::view(
             state,
             t,
@@ -217,22 +254,7 @@ fn history_card(state: &crate::workspace::Analysis<'_>, t: Theme, expanded: Opti
                 id,
                 title,
                 unit,
-                lines: vec![
-                    Line {
-                        id: 0,
-                        name: "I".into(),
-                        ink: t.cyan,
-                        width: 1.4,
-                        points: a,
-                    },
-                    Line {
-                        id: 1,
-                        name: "Q".into(),
-                        ink: t.amber,
-                        width: 1.4,
-                        points: b,
-                    },
-                ],
+                lines,
                 range,
                 decimals,
                 height: 116.0,
@@ -243,7 +265,11 @@ fn history_card(state: &crate::workspace::Analysis<'_>, t: Theme, expanded: Opti
         )
     };
     let level_i = series(|iq| level_db(iq.rms_i).map(|db| db as f32));
-    let level_q = series(|iq| level_db(iq.rms_q).map(|db| db as f32));
+    let level_q = if real {
+        vec![]
+    } else {
+        series(|iq| level_db(iq.rms_q).map(|db| db as f32))
+    };
     let levels: Vec<f32> = level_i
         .iter()
         .chain(&level_q)
@@ -258,7 +284,11 @@ fn history_card(state: &crate::workspace::Analysis<'_>, t: Theme, expanded: Opti
         });
     let level_range = level_range.map_or((-30.0, 0.0), |(lo, hi)| nice_range(lo, hi, 5.0));
     let dc_i = series(|iq| Some(iq.mean_i * 100.0));
-    let dc_q = series(|iq| Some(iq.mean_q * 100.0));
+    let dc_q = if real {
+        vec![]
+    } else {
+        series(|iq| Some(iq.mean_q * 100.0))
+    };
     let reach = dc_i
         .iter()
         .chain(&dc_q)

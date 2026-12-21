@@ -3,7 +3,9 @@ use super::{
     data::{Moments, Sample, Series},
     truth::{Gps, Point, Truth, enu},
 };
+use super::{export, indexed};
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(super) const PLOTS: usize = 10;
 pub(super) const STATS: usize = 17;
@@ -32,6 +34,7 @@ impl Time {
 }
 
 pub(super) struct Report {
+    pub static_reference: Option<Point>,
     pub gps_bounds: Option<[(u16, f64); 2]>,
     pub window: Window,
     pub rows: Vec<Row>,
@@ -41,6 +44,8 @@ pub(super) struct Report {
 }
 #[derive(Default)]
 pub(super) struct Row {
+    pub index: Option<indexed::Window>,
+    pub publications: usize,
     pub raw: Vec<super::export::Epoch>,
     pub stats: [Option<f64>; STATS],
     pub plots: [Trace; PLOTS],
@@ -126,6 +131,9 @@ fn overlap(series: &[&Series], prefs: &Prefs) -> Result<[Time; 2], Failure> {
         }
         return Ok([Time::Elapsed(lo), Time::Elapsed(end)]);
     }
+    if let Some(i) = series.iter().position(|s| s.index.is_some()) {
+        return Err(Failure::NoGps(prefs.ids[i]));
+    }
     let mut start = Gps::from_axis(lo).ok_or(Failure::Overlap)?;
     let mut stop = Gps::from_axis(hi);
     for (i, s) in series.iter().enumerate() {
@@ -162,10 +170,19 @@ fn pair(base: &[(Time, Point)], time: Time) -> Option<Point> {
         .map(|r| r.1)
 }
 
+#[cfg(test)]
 pub(super) fn build(
     series: &[&Series],
     prefs: &Prefs,
     truth: Option<&Truth>,
+) -> Result<Report, Failure> {
+    compute(series, prefs, truth, &AtomicBool::new(false))
+}
+pub(super) fn compute(
+    series: &[&Series],
+    prefs: &Prefs,
+    truth: Option<&Truth>,
+    cancel: &AtomicBool,
 ) -> Result<Report, Failure> {
     let window = overlap(series, prefs)?;
     let inside = |t: Time| t >= window[0] && t <= window[1];
@@ -193,6 +210,7 @@ pub(super) fn build(
             .find_map(|r| clock(r).filter(|&t| inside(t)).and(r.xyz))
     });
     let mut report = Report {
+        static_reference: truth.and_then(|t| t.at(None)),
         gps_bounds: match window {
             [Time::Absolute(a), Time::Absolute(b)] => Some([a.parts(), b.parts()]),
             _ => None,
@@ -203,7 +221,47 @@ pub(super) fn build(
         origin,
         ranges: [None; PLOTS],
     };
-    for s in series {
+    for (i, s) in series.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Failure::Library);
+        }
+        if let Some(index) = s.index {
+            let mut row = Row {
+                index: Some(index),
+                ..Default::default()
+            };
+            let mut moments = [Moments::default(); 10];
+            let mut attempts = 0;
+            let reference = truth.and_then(|t| t.at(None));
+            let mut stream = Stream::new(report.window, report.origin, reference, prefs.prn);
+            row.publications = index
+                .visit(report.window, prefs.prn, cancel, &mut report.prns, |r| {
+                    let epoch = stream.push(r);
+                    if let Some(n) = r.locks {
+                        moments[0].add(n)
+                    }
+                    moments[1].merge(r.cn);
+                    if r.pvt {
+                        attempts += 1;
+                        row.add_fix(&mut moments, r, epoch.delta);
+                    }
+                })
+                .map_err(|_| Failure::Segments(prefs.ids[i]))?;
+            report.origin = stream.origin;
+            row.plots = stream.plots;
+            row.summarize(moments, attempts);
+            if attempts == 0 {
+                row.stats[6] = None;
+            }
+            if moments[2].n == 0 {
+                row.stats[15] = None;
+            }
+            if moments[1].n == 0 {
+                row.stats[16] = None;
+            }
+            report.append(row);
+            continue;
+        }
         report.prns.extend(&s.prns);
         let mut row = Row {
             simulated: s.simulated,
@@ -228,6 +286,9 @@ pub(super) fn build(
         let mut moments = [Moments::default(); 10];
         let mut attempts = 0;
         for r in &s.samples {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(Failure::Library);
+            }
             if r.height.is_some() {
                 row.total += 1;
                 row.timed += usize::from(r.gps.is_some())
@@ -299,21 +360,32 @@ pub(super) fn build(
                     epoch.split[k] = trace.segment != segments[k]
                 }
             }
-            row.fixes += usize::from(r.height.is_some());
-            moments[2].merge(r.residual);
-            for (i, x) in [r.height, r.speed, r.pdop].into_iter().enumerate() {
-                if let Some(v) = x {
-                    moments[3 + i].add(v)
-                }
-            }
-            if let Some([e, n, u]) = delta {
-                row.matched += 1;
-                for (i, x) in [e, n, u, e.hypot(n).hypot(u)].into_iter().enumerate() {
-                    moments[6 + i].add(x)
-                }
-            }
+            row.add_fix(&mut moments, r, delta);
         }
         row.stats[2] = peak;
+        row.summarize(moments, attempts);
+        report.append(row);
+    }
+    Ok(report)
+}
+impl Row {
+    fn add_fix(&mut self, moments: &mut [Moments; 10], r: &Sample, delta: Option<Point>) {
+        self.fixes += usize::from(r.height.is_some());
+        moments[2].merge(r.residual);
+        for (i, x) in [r.height, r.speed, r.pdop].into_iter().enumerate() {
+            if let Some(v) = x {
+                moments[3 + i].add(v)
+            }
+        }
+        if let Some([e, n, u]) = delta {
+            self.matched += 1;
+            for (i, x) in [e, n, u, e.hypot(n).hypot(u)].into_iter().enumerate() {
+                moments[6 + i].add(x)
+            }
+        }
+    }
+    fn summarize(&mut self, moments: [Moments; 10], attempts: usize) {
+        let row = self;
         row.stats[3] = moments[0].mean();
         row.stats[4] = moments[1].mean();
         row.stats[5] = moments[2].rms();
@@ -326,13 +398,118 @@ pub(super) fn build(
         row.stats[14] = moments[9].rms();
         row.stats[15] = Some(moments[2].n as f64);
         row.stats[16] = Some(moments[1].n as f64);
+    }
+}
+impl Report {
+    fn append(&mut self, mut row: Row) {
         for (i, trace) in row.plots.iter_mut().enumerate() {
-            trace.compact();
+            if row.index.is_none() {
+                trace.compact();
+            }
             if let Some(r) = trace.range {
-                report.ranges[i] = Some(union(report.ranges[i], r))
+                self.ranges[i] = Some(union(self.ranges[i], r))
             }
         }
-        report.rows.push(row);
+        self.rows.push(row);
     }
-    Ok(report)
+}
+
+// At most six ordered points per time column (endpoints and both extrema
+// of each coordinate). Segment IDs survive even a gap inside a column.
+#[derive(Default)]
+struct Column {
+    start: usize,
+    slot: usize,
+}
+impl Column {
+    fn add(&mut self, trace: &mut Trace, slot: usize, time: Time, point: Option<[f64; 2]>) {
+        if self.slot != slot {
+            self.start = trace.points.len();
+            self.slot = slot;
+        }
+        trace.push(Some(time), point, 0.32);
+        let bin = &mut trace.points[self.start..];
+        if bin.len() <= 6 {
+            return;
+        }
+        let mut selected = [0; 6];
+        selected[5] = bin.len() - 1;
+        for k in 0..2 {
+            let mut lo = 0;
+            let mut hi = 0;
+            for (i, (_, p)) in bin.iter().enumerate() {
+                if p[k] < bin[lo].1[k] {
+                    lo = i;
+                }
+                if p[k] > bin[hi].1[k] {
+                    hi = i;
+                }
+            }
+            selected[1 + k * 2] = lo;
+            selected[2 + k * 2] = hi;
+        }
+        selected.sort_unstable();
+        let mut end = 0;
+        for (i, &idx) in selected.iter().enumerate() {
+            if i == 0 || idx != selected[i - 1] {
+                bin[end] = bin[idx];
+                end += 1;
+            }
+        }
+        trace.points.truncate(self.start + end);
+    }
+}
+pub(super) struct Stream {
+    plots: [Trace; PLOTS],
+    columns: [Column; PLOTS],
+    window: Window,
+    origin: Option<Point>,
+    reference: Option<Point>,
+    single: bool,
+}
+impl Stream {
+    #[cfg(test)]
+    pub fn trace(&self, k: usize) -> &Trace {
+        &self.plots[k]
+    }
+    pub fn new(
+        window: Window,
+        origin: Option<Point>,
+        reference: Option<Point>,
+        prn: Option<u8>,
+    ) -> Self {
+        Self {
+            plots: Default::default(),
+            columns: Default::default(),
+            window,
+            origin,
+            reference,
+            single: prn.is_some(),
+        }
+    }
+    pub fn push(&mut self, r: &Sample) -> export::Epoch {
+        let mut epoch = export::Epoch::new(r, self.single);
+        if let Some(p) = r.xyz {
+            let [e, n, _] = enu(p, *self.origin.get_or_insert(p));
+            epoch.xy = Some([e, n]);
+            epoch.delta = self
+                .reference
+                .map(|q| enu(p, q))
+                .filter(|v| v.iter().all(|n| n.is_finite()));
+        }
+        let [a, b] = self.window;
+        let slot = (((r.elapsed - a) / (b - a) * 512.) as usize).min(511);
+        for (k, trace) in self.plots.iter_mut().enumerate() {
+            let before = trace.segment;
+            let (x, y) = epoch.coordinate(k, None);
+            self.columns[k].add(
+                trace,
+                slot,
+                Time::Elapsed(r.elapsed),
+                x.zip(y).map(|(x, y)| [x, y]),
+            );
+            epoch.split[k] = trace.segment != before;
+        }
+        epoch
+    }
 }

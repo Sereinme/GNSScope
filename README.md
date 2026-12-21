@@ -30,6 +30,8 @@ open 'artifacts/GNSScope Workbench.app'
 
 Run `cargo build --release --locked` to produce `target/release/gnsscope` (`gnsscope.exe` on Windows). For a macOS disk image, use `./scripts/package-macos-release.sh`.
 
+On Linux, the DEB installs the launcher and GNSScope icons. For a per-user installation from the `tar.gz`, copy `bin/gnsscope` to `~/.local/bin/` and merge the extracted `share/` tree into `~/.local/share/`. Make sure the desktop session has `~/.local/bin` on its `PATH` so the launcher can find `gnsscope`. Wayland desktops use `io.gnsscope.desktop` to associate the window with its icon.
+
 ### Try it without an IQ file
 
 An empty library opens a 12-second **SIMULATED** preview. To return to it later, choose **Commands → Show simulated receiver example**. Previewing the example leaves the run history unchanged.
@@ -49,16 +51,29 @@ Use the four-corner icon in the title bar to enter focus layout. Click it again 
 
 To process a signal through the receiver without a recording, choose **PRN 1 demo**. It generates synthetic single-satellite IQ. **Zero IQ** exercises the receiver with silent input.
 
-### Analyze a recording
+### Analyze an L1 C/A recording
 
 Hover over a toolbar icon to see its action and any keyboard shortcut. The analysis tabs keep their names visible.
 
-1. Click the page with a plus sign in **Runs** to create a draft. Use the folder icon in **Configuration** to choose the IQ file, or drop a recording onto the window.
-2. Check the interleaved signed `Int8` or little-endian `Int16` format, sample rate, intermediate frequency and analysis duration. A new file draft defaults to 4 Msps, `Int16 LE`, 120 seconds and all GPS PRNs. The workbench reads up to 180 seconds from the start of the file.
-3. Review the acquisition grid, tracking loops and navigation policy, then select **Start analysis**. Rune can read a matching LabSat INI file. RINEX navigation fallback is opt-in.
-4. Click the download icon in the title bar (**Export CSV**) to save observation snapshots by epoch and satellite. Missing measurements stay blank. `elapsed_ms` is the snapshot time and `pvt_age_ms` is the age of the displayed solution.
+1. Click the page with a plus sign in **Runs** to create a draft. Use the folder icon in **Configuration** to choose the recording, or drop it onto the window.
+2. Set **Layout** to **I/Q** for interleaved pairs or **I only** for real samples. Choose signed `Int8` or signed little-endian `Int16 LE`. Enter the original sample rate and intermediate frequency (IF). Each I/Q pair or single real value counts as one sample.
+3. Enter a positive **Analysis window** in milliseconds. For five minutes, enter `300000`. Processing starts at the beginning and stops at the requested duration or the end of the file, whichever comes first. Defaults are interleaved `Int16 LE`, 4 Msps, 120 seconds and all GPS PRNs.
+4. Review the recording check, acquisition grid, tracking loops and navigation policy, then select **Start analysis**. Rune can read a matching LabSat INI file. RINEX navigation fallback is opt-in.
+5. Click the download icon in the title bar (**Export CSV**) to save observation snapshots by epoch and satellite. Missing measurements stay blank. `elapsed_ms` is the snapshot time and `pvt_age_ms` is the age of the displayed solution.
+
+The `dev/0.8` workbench adds **I only** and windows longer than 180 seconds. At nonzero IF, the I channel is sufficient when the sampled signal band and its mirror are separate. Enter the recorded IF in Hz. The workbench warns when the Doppler search overlaps its mirror. At zero IF or at half the sample rate, the Doppler sign is ambiguous with I alone, which can affect tracking and positioning. L2C, L2C CM and L5 still require interleaved `Int8` I/Q.
 
 You can pause, resume or queue analyses and save receiver settings as JSON presets. Completed runs are immutable. **Copy to draft** lets you change parameters before processing the same file again.
+
+### Inspect GPS L5 and compare three bands
+
+The stable download is [v0.7.0](docs/releases/v0.7.0.md). Build `dev/0.8` from source for the following steps. `0.8.0-dev.1` is unreleased.
+
+1. In **New Run**, select **GPS-L5** and a complete, nonempty file of signed interleaved `Int8` I/Q pairs at 30.69 Msps and zero IF. The receiver searches G01–G32 over the full recording. Leave duration and PRN unrestricted, with no RINEX assistance or initial position.
+2. Inspect Q5 pilot lock, I5 symbols, CNAV frames and L5 health. Export CSV to check `sample`, `elapsed_s`, `l5_healthy` and `range_status`. In the 59.96 s recording, six satellites delivered 54 CRC-valid frames. All twelve MT10 messages set bit 54 to 1 (L5 unhealthy), leaving no eligible pseudoranges or fix. Healthy synthetic IQ produced fixes. [Validation and limits](docs/roadmap.md#gps-l5-validation)
+3. Open **Experiment comparison**, select completed L1 C/A, L2C and L5 runs, flag a baseline and choose elapsed time. Apply a common interval and select a PRN such as G28 to compare C/N₀. Each file starts at its own zero. With L5, GPS alignment and cross-run position pairing are disabled. The recordings have no verified common clock or basis for a joint fix.
+
+For backup, quit the app and copy the database, any WAL/SHM files and every adjacent `<database>.l5-<id>/` directory including `epochs/`. SQLite alone lacks L5 detail. Keep the original IQ separately. See [archive compatibility](docs/adr/0003-sqlite-processing-run-library.md).
 
 ## Reproduce a figure
 
@@ -76,7 +91,7 @@ A tracking trial may produce C/N₀ and Doppler readings. The plots and mean use
 
 Open **Acquisition** in the built-in simulation and choose G16. Zoom in on the main peak and move the crosshair to a nearby frequency bin. The code phase and Doppler slices update together. Switch to the 3D surface and drag to inspect the peak and sidelobes from another angle. The example uses simulated power values.
 
-New analyses retain correlation power grids for selected PCPS scans. Earlier runs keep their peak and threshold summaries. Start a new analysis of the original IQ recording to capture grids for those signals. See the [workbench guide in Chinese](crates/gnsscope/README.md#检查捕获矩阵) for details.
+New analyses retain correlation power grids for selected PCPS scans. Earlier runs keep their peak and threshold summaries. Start a new analysis of the original recording to capture grids for those signals. See the [workbench guide in Chinese](crates/gnsscope/README.md#检查捕获矩阵) for details.
 
 ![PCPS surface and cross-sections](docs/screenshots/v060/peak.png)
 
@@ -95,7 +110,7 @@ For a completed run, open **Annotations** on the timeline and click **+** to sav
 | View | What to inspect |
 | --- | --- |
 | Overview | Sky view, local east/north/up trajectory, position, velocity and time (PVT), and per-satellite C/N₀ |
-| Signal | IQ statistics, amplitude distribution, clipping and spectrum |
+| Signal | Input statistics, amplitude distribution, clipping and spectrum |
 | Acquisition | Detected peaks, search thresholds, Doppler and code phase |
 | Tracking | Lock state, DLL error, PLL lock, early/prompt/late correlators and prompt IQ |
 | Navigation | Bit synchronization, subframe arrivals and ephemeris availability |

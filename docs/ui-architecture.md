@@ -1,7 +1,7 @@
 # GNSScope UI Architecture
 
 `gnsscope` is the Rune Signal Workbench at [`crates/gnsscope`](../crates/gnsscope/Cargo.toml).
-It processes recorded GPS L1 C/A or GPS L2C IQ through `gnss-core` and presents
+It processes recorded GPS L1 C/A, GPS L2C or GPS L5 IQ through `gnss-core` and presents
 receiver results for live inspection and archived replay. The desktop and storage choices are recorded
 in [ADR-0006](adr/0006-rune-signal-workbench.md) and
 [ADR-0003](adr/0003-sqlite-processing-run-library.md).
@@ -96,6 +96,8 @@ In 0.7.0, a project groups recordings and their processing runs. A file recordin
 Each open run tab stores a compact checkpoint. Switching tabs uses the same asynchronous replay loader as opening a history entry. Inactive tabs keep no copy of the receiver snapshot. The `analysis_workspace` preference retains the active session at the version 1 root and records the other tabs in strip order. Startup checks the saved IDs against the local library. Closing a tab leaves the run in the library. A split inside a tab still shows two synchronized views of one run.
 
 Open **Experiment comparison** in Commands or with the toolbar button. The [comparison worker](../crates/gnsscope/src/workbench/comparison/experiments.rs) reduces completed L1 C/A and GPS-L2C snapshots off the UI thread. `experiments.v1` stores run IDs, baseline, time mode, window and PRN. Reference coordinates and paths are session-local. The panel compares two to eight runs, or one run against independent truth. Use elapsed time to study repeated processing of a recording. GPS time is appropriate only when timestamps overlap. Relative positions describe differences between solutions. To measure errors, supply independent WGS84 ECEF coordinates in meters. A static CSV has one `x_m,y_m,z_m` row. A moving reference uses `gps_week,gps_sow,x_m,y_m,z_m` in strictly increasing GPS time. ENU uses the reference position as the origin and reports solution minus reference. Matching stops at gaps and at the ends of the supplied trajectory. Reference data is used only for analysis.
+
+In `0.8.0-dev.1`, the [L5 comparison reader](../crates/gnsscope/src/workbench/comparison/experiments/indexed.rs) keeps an archive locator and streams the selected interval. Statistics use the original epochs, including the short final publication. Plot reduction affects display only. A damaged window fails the comparison. With L5 selected, use elapsed time. GPS alignment and cross-run L5 position pairing are unavailable. Static truth can still be evaluated for valid fixes. A missing measurement, count or difference stays `null` in JSON and blank in CSV. A measured zero is preserved.
 
 ## Research figures
 
@@ -210,7 +212,9 @@ The [Chinese guide](../crates/gnsscope/README.md#解算任务库升级与备份)
 `GNSSCOPE_RUNE_LIBRARY` selects an explicit database path. The receiver worker
 inserts a terminal record when a job completes, fails, or is cancelled. Completed
 jobs carry a serialized `Run` snapshot for replay, and failed or cancelled jobs
-carry summary information. Live snapshots are held in memory. A process exit
+carry summary information. For L5, the snapshot holds the last epoch and references
+[segmented event and epoch files](adr/0003-sqlite-processing-run-library.md) written during processing.
+Back up those directories with the database. A process exit
 before the terminal write leaves no replayable checkpoint for that active job.
 Pending queue entries are stored separately as a preference. The library stores
 source metadata and derived results, while the original IQ stays in its source file.

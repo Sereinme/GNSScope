@@ -205,6 +205,8 @@ fn cnav_rates_clock_and_week_crossover() {
         a_dot: 0.02,
         delta_n_dot: 2e-12,
         isc_l2c: -1e-9,
+        isc_l5i: None,
+        isc_l5q: None,
         iono: iono(),
     };
     let sat = cnav_position(&e, 100.0);
@@ -223,6 +225,18 @@ fn cnav_rates_clock_and_week_crossover() {
 
 #[test]
 fn synthetic_sagnac_l2_delay_geometry_and_doppler() {
+    synthetic_geometry(L2, solve_l2c);
+}
+
+#[test]
+fn synthetic_l5_geometry_and_doppler() {
+    synthetic_geometry(1_176_450_000., crate::pvt::solver::solve_l5);
+}
+
+fn synthetic_geometry(
+    carrier: f64,
+    solve: impl Fn(&[Pseudorange], &BTreeMap<u8, (SatPos, &IonoParams)>) -> PvtSolution,
+) {
     let rx = [WGS84_A, 0.0, 0.0];
     let mut sats = BTreeMap::new();
     let params = iono();
@@ -247,7 +261,7 @@ fn synthetic_sagnac_l2_delay_geometry_and_doppler() {
         let ion = 299_792_458.0
             * 5e-9
             * (1.0 + 16.0 * (0.53 - el / std::f64::consts::PI).powi(3))
-            * (77.0_f64 / 60.0).powi(2);
+            * (1_575_420_000. / carrier).powi(2);
         let path = r + ion + saastamoinen_trop(0., 0., el);
         let (s, c) = (7.292_115_146_7e-5 * path / C).sin_cos();
         let [x, y, z] = std::array::from_fn(|j| rx[j] + r * los[j]);
@@ -277,21 +291,21 @@ fn synthetic_sagnac_l2_delay_geometry_and_doppler() {
             satellite_ecef: [x, y, z],
             satellite_velocity_mps: [0.; 3],
             satellite_clock_drift_sps: 0.0,
-            doppler_hz: -(3.0 - 12.0 * los[2]) * L2 / C,
+            doppler_hz: -(3.0 - 12.0 * los[2]) * carrier / C,
             cn0_db_hz: 45.0,
         });
     }
-    let p = solve_l2c(&ranges, &sats);
+    let p = solve(&ranges, &sats);
     assert!(acceptable(&p));
     assert!(p.ecef.iter().zip(rx).all(|(a, b)| (a - b).abs() < 0.001));
     assert!((p.clock_bias_s * C - bias).abs() < 0.001);
-    let v = solve_at_wavelength(&rates, rx, C / L2, RangeRateModel::L2c);
+    let v = solve_at_wavelength(&rates, rx, C / carrier, RangeRateModel::L2c);
     assert!((v.clock_drift_mps - 3.0).abs() < 1e-9);
     assert!((v.ecef_velocity_mps[2] - 12.0).abs() < 1e-9);
-    assert!(!acceptable(&solve_l2c(&ranges[..3], &sats)));
+    assert!(!acceptable(&solve(&ranges[..3], &sats)));
     let same = sats[&1];
     sats.values_mut().for_each(|v| *v = same);
-    assert!(!acceptable(&solve_l2c(&ranges, &sats)));
+    assert!(!acceptable(&solve(&ranges, &sats)));
 }
 
 #[test]

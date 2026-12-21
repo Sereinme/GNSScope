@@ -17,12 +17,15 @@ pub struct SatelliteId {
 pub enum SignalFamily {
     L1Ca,
     L2C,
+    L5,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub enum Component {
     Ca,
     Cm,
+    I5,
+    Q5,
 }
 
 /// Only valid constellation, signal and component combinations have IDs.
@@ -30,6 +33,8 @@ pub enum Component {
 pub enum SignalId {
     GpsL1Ca,
     GpsL2Cm,
+    GpsL5I,
+    GpsL5Q,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -54,11 +59,32 @@ impl SignalId {
         match self {
             Self::GpsL1Ca => "GPS-L1CA",
             Self::GpsL2Cm => "GPS-L2CM",
+            Self::GpsL5I => "GPS-L5I",
+            Self::GpsL5Q => "GPS-L5Q",
         }
     }
 
     pub const fn spec(self) -> SignalSpec {
         match self {
+            Self::GpsL5I | Self::GpsL5Q => {
+                let pilot = matches!(self, Self::GpsL5Q);
+                SignalSpec {
+                    constellation: Constellation::Gps,
+                    family: SignalFamily::L5,
+                    component: if pilot { Component::Q5 } else { Component::I5 },
+                    carrier_hz: 1_176_450_000,
+                    code_rate_hz: 10_230_000,
+                    code_length: 10_230,
+                    period_ms: 1,
+                    secondary_code: Some(if pilot {
+                        &crate::l5::NH20
+                    } else {
+                        &crate::l5::NH10
+                    }),
+                    integration_ms: 1,
+                    symbol_ms: if pilot { 20 } else { 10 },
+                }
+            }
             Self::GpsL1Ca => SignalSpec {
                 constellation: Constellation::Gps,
                 family: SignalFamily::L1Ca,

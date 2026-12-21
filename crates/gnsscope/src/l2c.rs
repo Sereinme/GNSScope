@@ -1,7 +1,9 @@
-//! Independent, full-recording GPS-L2C snapshots. No L1 telemetry is synthesized.
+//! Shared CNAV epoch envelope. L5 component measurements are explicitly tagged.
 use crate::receiver::Run;
 use gnss_core::{l2c, pvt::GpsTime};
 use serde::{Deserialize, Serialize};
+mod indexed;
+pub(crate) use indexed::open_l5;
 use std::{
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
@@ -31,6 +33,15 @@ impl From<Number> for String {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Snapshot {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub l5: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_id: Option<u64>,
+    // V01 had no seals. Never synthesize a binding for legacy data.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seals: Option<[u64; 2]>,
+    #[serde(skip)]
+    pub library: Option<std::path::PathBuf>,
     // Even a new run with no fixes exports the sigma column. A missing flag
     // identifies a legacy snapshot whose original CSV schema must survive.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -41,6 +52,10 @@ pub struct Snapshot {
 impl Default for Snapshot {
     fn default() -> Self {
         Self {
+            l5: false,
+            archive_id: None,
+            seals: None,
+            library: None,
             sigma_column: true,
             epochs: Vec::new(),
         }
@@ -79,8 +94,18 @@ pub struct Velocity {
     pub clock_drift_sps: Number,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Pilot {
+    pub nh20: u8,
+    pub symbols: u64,
+    pub healthy: Option<bool>,
+    pub coherence: Number,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Channel {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pilot: Option<Pilot>,
     pub prn: u8,
     pub cm_locked: bool,
     pub cl_locked: bool,
@@ -128,6 +153,7 @@ impl From<l2c::Epoch> for Epoch {
                 let m = c.measurement.as_ref();
                 let used_solution = e.solution.as_ref().filter(|p| p.used_prns.contains(&c.prn));
                 Channel {
+                    pilot: None,
                     prn: c.prn,
                     cm_locked: c.locked,
                     cl_locked: c.cl_locked,
@@ -190,47 +216,127 @@ impl From<l2c::Epoch> for Epoch {
 }
 
 impl Snapshot {
+    pub fn len(&self) -> usize {
+        if self.archive_id.is_some() {
+            self.epochs
+                .last()
+                .map_or(0, |e| e.sample.div_ceil(gnss_core::l5::FS / 5) as usize)
+        } else {
+            self.epochs.len()
+        }
+    }
+    pub fn at(&self, i: usize) -> Option<Epoch> {
+        if self.archive_id.is_none() {
+            return self.epochs.get(i).cloned();
+        }
+        if i >= self.len() {
+            return None;
+        }
+        let end = self.epochs.last()?.sample;
+        let from = i as u64 * (gnss_core::l5::FS / 5);
+        let mut row = None;
+        self.reader()
+            .ok()?
+            .epochs(from, end.min(from + gnss_core::l5::FS / 5), |e| {
+                row = Some(e);
+                Ok(())
+            })
+            .ok()?;
+        row
+    }
+    pub fn visit(&self, mut f: impl FnMut(&Epoch)) -> std::io::Result<()> {
+        if self.archive_id.is_some() {
+            let mut reader = self.reader()?;
+            reader.epochs(0, reader.samples(), |e| {
+                f(&e);
+                Ok(())
+            })
+        } else {
+            self.epochs.iter().for_each(f);
+            Ok(())
+        }
+    }
     pub fn valid(&self, samples: u64) -> bool {
-        self.epochs
-            .last()
-            .is_some_and(|e| e.processed_samples == samples)
+        self.l5 == self.archive_id.is_some()
+            && if self.l5 {
+                self.archive_id != Some(0)
+                    && self.sigma_column
+                    && self.epochs.len() == 1
+                    && self.epochs[0].sample == samples
+            } else {
+                self.seals.is_none()
+            }
+            && self
+                .epochs
+                .last()
+                .is_some_and(|e| e.processed_samples == samples)
             && self.epochs.windows(2).all(|w| {
                 w[0].sample < w[1].sample && w[0].processed_samples <= w[1].processed_samples
             })
-            && self.epochs.iter().all(|e| {
-                e.processed_samples > 0
-                    && e.sample <= e.processed_samples
-                    && e.processed_samples <= samples
-                    && matches!(
-                        e.status.as_str(),
-                        "tracking" | "cnav" | "insufficient" | "rejected" | "fix"
-                    )
-                    && (e.status == "fix") == e.solution.is_some()
-                    && e.gps_time.is_some() == e.solution.is_some()
-                    && (e.velocity.is_none() || e.solution.is_some())
-                    && e.channels.windows(2).all(|w| w[0].prn < w[1].prn)
-                    && e.channels.iter().all(|c| {
-                        (1..=32).contains(&c.prn)
-                            && c.cl_locked == c.cl_phase.is_some()
-                            && c.cl_phase.is_none_or(|phase| phase < 75 && c.cm_locked)
-                            && c.used == c.residual_m.is_some()
-                            && c.sigma_m.is_none_or(|v| {
-                                self.sigma_column && c.used && v.0.is_finite() && v.0 > 0.
-                            })
-                            && (!c.used || (e.solution.is_some() && c.pseudorange_m.is_some()))
+            && self
+                .epochs
+                .iter()
+                .all(|e| e.valid(samples, self.l5, self.sigma_column))
+    }
+}
+
+impl Epoch {
+    fn valid(&self, samples: u64, l5: bool, sigma_column: bool) -> bool {
+        let e = self;
+        e.processed_samples > 0
+            && e.sample <= e.processed_samples
+            && e.processed_samples <= samples
+            && matches!(
+                e.status.as_str(),
+                "tracking" | "cnav" | "insufficient" | "rejected" | "fix"
+            )
+            && (e.status == "fix") == e.solution.is_some()
+            && e.gps_time.is_some() == e.solution.is_some()
+            && (e.velocity.is_none() || e.solution.is_some())
+            && e.channels.windows(2).all(|w| w[0].prn < w[1].prn)
+            && e.channels.iter().all(|c| {
+                (1..=32).contains(&c.prn)
+                    && l5 == c.pilot.is_some()
+                    && c.pilot.as_ref().is_none_or(|p| {
+                        p.nh20 < 20
+                            && !c.cm_locked
+                            && !c.cl_locked
+                            && (!c.ephemeris || p.healthy == Some(true))
+                            && (!c.used || c.ephemeris)
                     })
-                    && e.solution.as_ref().is_none_or(|p| {
-                        p.n_sats == e.channels.iter().filter(|c| c.used).count() && p.n_sats >= 4
-                    })
+                    && c.cl_locked == c.cl_phase.is_some()
+                    && c.cl_phase.is_none_or(|phase| phase < 75 && c.cm_locked)
+                    && c.used == c.residual_m.is_some()
+                    && c.sigma_m
+                        .is_none_or(|v| sigma_column && c.used && v.0.is_finite() && v.0 > 0.)
+                    && (!c.used || (e.solution.is_some() && c.pseudorange_m.is_some()))
+            })
+            && e.solution.as_ref().is_none_or(|p| {
+                p.n_sats == e.channels.iter().filter(|c| c.used).count() && p.n_sats >= 4
             })
     }
+}
 
+impl Snapshot {
     pub fn csv(&self) -> String {
+        self.csv_from(0)
+    }
+    fn csv_from(&self, offset: usize) -> String {
         let mut out = String::from(
             "signal,epoch,sample,processed_samples,status,gps_week,gps_sow,lat_deg,lon_deg,height_m,x_m,y_m,z_m,vx_mps,vy_mps,vz_mps,clock_bias_s,clock_drift_sps,n_sats,gdop,pdop,hdop,vdop,tdop,residual_rms_m,prn,cm_locked,cl_locked,cl_phase,frames,message_type,ephemeris,pseudorange_m,doppler_hz,cn0_dbhz,used,residual_m,receiver_week,receiver_sow,tx_week,tx_sow,next_tow_s,week,toe_s,jitter_chips,residual_mps,east_mps,north_mps,up_mps,segment,symbol_sample,frame_start_sample,ratio,soft",
         );
         if self.sigma_column {
             out.push_str(",sigma_m");
+        }
+        if self.l5 {
+            out = out
+                .replace(
+                    "cm_locked,cl_locked,cl_phase",
+                    "q5_locked,i5_symbols,nh20_at_prompt",
+                )
+                .replace("tx_week,tx_sow", "code_week,code_sow")
+                .replace("ratio,soft", "q5_coherence,i5_soft");
+            out.push_str(",l5_healthy,elapsed_s,archive_segment,range_status");
         }
         out.push_str("\r\n");
         fn text(v: Option<impl ToString>) -> String {
@@ -243,8 +349,8 @@ impl Snapshot {
             let p = e.solution.as_ref();
             let v = e.velocity.as_ref();
             let mut common = vec![
-                "GPS-L2C".into(),
-                (i + 1).to_string(),
+                if self.l5 { "GPS-L5" } else { "GPS-L2C" }.into(),
+                (offset + i + 1).to_string(),
                 e.sample.to_string(),
                 e.processed_samples.to_string(),
                 e.status.clone(),
@@ -275,9 +381,13 @@ impl Snapshot {
                 let tx = c.and_then(|c| c.transmit_time);
                 let fields = [
                     text(c.map(|c| c.prn)),
-                    text(c.map(|c| c.cm_locked)),
-                    text(c.map(|c| c.cl_locked)),
-                    text(c.and_then(|c| c.cl_phase)),
+                    text(c.map(|c| c.cm_locked || c.pilot.is_some())),
+                    if self.l5 {
+                        text(c.and_then(|c| c.pilot.as_ref()).map(|p| p.symbols))
+                    } else {
+                        text(c.map(|c| c.cl_locked))
+                    },
+                    text(c.and_then(|c| c.pilot.as_ref().map(|p| p.nh20).or(c.cl_phase))),
                     text(c.map(|c| c.frames)),
                     text(c.and_then(|c| c.message_type)),
                     text(c.map(|c| c.ephemeris)),
@@ -301,7 +411,7 @@ impl Snapshot {
                     text(c.map(|c| c.segment)),
                     num(c.and_then(|c| c.symbol_sample)),
                     num(c.and_then(|c| c.frame_start_sample)),
-                    num(c.and_then(|c| c.ratio)),
+                    num(c.and_then(|c| c.pilot.as_ref().map(|p| p.coherence).or(c.ratio))),
                     num(c.and_then(|c| c.soft)),
                 ];
                 out.push_str(&prefix);
@@ -311,11 +421,205 @@ impl Snapshot {
                     out.push(',');
                     out.push_str(&num(c.and_then(|c| c.sigma_m)));
                 }
+                if self.l5 {
+                    let health = c.and_then(|c| c.pilot.as_ref()?.healthy);
+                    let reason = match c {
+                        None => "no_lock",
+                        Some(_) if health == Some(false) => "unhealthy_mt10",
+                        Some(_) if health.is_none() => "awaiting_mt10",
+                        Some(r) if !r.ephemeris => "missing_or_stale_cei",
+                        Some(r) if r.pseudorange_m.is_none() => "quality_or_time",
+                        Some(_) => "available",
+                    };
+                    out.push_str(&format!(
+                        ",{},{},{},{reason}",
+                        text(health),
+                        e.sample as f64 / gnss_core::l5::FS as f64,
+                        (e.sample - 1) / gnss_core::l5::archive::DEFAULT_SPAN
+                    ));
+                }
                 out.push_str("\r\n");
             }
         }
         out
     }
+}
+
+pub fn segment_dir(id: u64) -> Result<std::path::PathBuf, String> {
+    Ok(sidecar(
+        &crate::Archive::location().map_err(|e| e.to_string())?,
+        id,
+    ))
+}
+
+fn sidecar(library: &Path, id: u64) -> std::path::PathBuf {
+    let mut p = library.as_os_str().to_owned();
+    p.push(format!(".l5-{id}"));
+    p.into()
+}
+
+#[cfg(test)]
+pub fn visit_l5(
+    id: u64,
+    from: u64,
+    end: u64,
+    f: impl FnMut(Epoch) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    open_l5(id)?.epochs(from, end, f)
+}
+pub fn export_l5(id: u64, path: &Path) -> std::io::Result<()> {
+    use std::io::{BufWriter, Write};
+    let mut reader = open_l5(id)?;
+    let end = reader.samples();
+    let temp = path.with_file_name(format!(
+        ".gnsscope-{id}-{}-{}.part",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let mut file = BufWriter::new(std::fs::File::create_new(&temp)?);
+    let mut i = 0;
+    reader.epochs(0, end, |e| {
+        let text = Snapshot {
+            l5: true,
+            epochs: vec![e],
+            ..Default::default()
+        }
+        .csv_from(i);
+        let rows = if i == 0 {
+            text.as_str()
+        } else {
+            text.split_once('\n').unwrap().1
+        };
+        i += 1;
+        file.write_all(rows.as_bytes())
+    })?;
+    file.flush()?;
+    drop(file);
+    std::fs::rename(temp, path)
+}
+
+fn l5_epoch(e: gnss_core::l5::Epoch) -> Epoch {
+    let mut rows = vec![];
+    for c in e.channels {
+        let used = e.solution.as_ref().filter(|p| p.used_prns.contains(&c.prn));
+        rows.push(Channel {
+            prn: c.prn,
+            segment: c.segment,
+            symbol_sample: finite(c.sample),
+            frames: c.frames,
+            message_type: c.last.map(|v| v.0),
+            next_tow_s: c.last.map(|v| v.1),
+            frame_start_sample: c.frame_start.and_then(finite),
+            week: c.code_time.map(|x| x.week),
+            transmit_time: c.code_time.map(time),
+            ephemeris: c.ephemeris,
+            toe_s: c.toe_s.and_then(finite),
+            soft: finite(c.soft),
+            doppler_hz: finite(c.doppler_hz),
+            cn0_dbhz: finite(c.cn0_dbhz),
+            pseudorange_m: c.pseudorange_m.and_then(finite),
+            used: used.is_some(),
+            residual_m: used.and_then(|p| residual(c.prn, &p.used_prns, &p.residuals_m)),
+            residual_mps: e
+                .velocity
+                .as_ref()
+                .and_then(|v| residual(c.prn, &v.used_prns, &v.residuals_mps)),
+            sigma_m: used
+                .and_then(|p| p.satellite_diagnostics.iter().find(|d| d.prn == c.prn))
+                .and_then(|d| finite(d.pseudorange_sigma_m)),
+            pilot: Some(Pilot {
+                nh20: c.nh20,
+                symbols: c.symbols,
+                healthy: c.health,
+                coherence: Number(c.coherent),
+            }),
+            ..Default::default()
+        });
+    }
+    let status = if e.solution.is_some() {
+        "fix"
+    } else if rows.iter().filter(|r| r.pseudorange_m.is_some()).count() >= 4 {
+        "rejected"
+    } else if rows.iter().any(|r| r.week.is_some()) {
+        "insufficient"
+    } else if rows.iter().any(|r| r.frames > 0) {
+        "cnav"
+    } else {
+        "tracking"
+    };
+    let mut epoch = Epoch::from(l2c::Epoch {
+        sample: e.sample,
+        processed_samples: e.sample,
+        status,
+        receiver_time: e.receiver_time,
+        gps_time: e.gps_time,
+        solution: e.solution,
+        velocity: e.velocity,
+        channels: vec![],
+    });
+    epoch.channels = rows;
+    epoch
+}
+
+pub fn process_l5(
+    path: &Path,
+    cancelled: &AtomicBool,
+    mut progress: impl FnMut(usize, &Run),
+) -> Result<Option<Run>, String> {
+    if cancelled.load(Ordering::Acquire) {
+        return Ok(None);
+    }
+    let input = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let count = input.metadata().map_err(|e| e.to_string())?.len() / 2;
+    let id = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_nanos() as u64;
+    let mut writer = gnss_core::l5::archive::Writer::create(
+        &segment_dir(id)?,
+        gnss_core::l5::archive::DEFAULT_SPAN,
+    )
+    .map_err(|e| e.to_string())?;
+    let mut rows = gnss_core::l5::archive::Writer::create(
+        &segment_dir(id)?.join("epochs"),
+        gnss_core::l5::archive::DEFAULT_SPAN,
+    )
+    .map_err(|e| e.to_string())?;
+    let mut run = Run {
+        l2c: Some(Box::new(Snapshot {
+            l5: true,
+            archive_id: Some(id),
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+    let result = gnss_core::l5::process(input, cancelled, |e| {
+        writer.epoch(&e)?;
+        run.samples = e.sample as usize;
+        let row = l5_epoch(e);
+        rows.push(row.sample, &serde_json::to_vec(&row)?)?;
+        run.l2c.as_mut().unwrap().epochs = vec![row];
+        progress(run.samples, &run);
+        Ok(())
+    });
+    if cancelled.load(Ordering::Acquire) {
+        return Ok(None);
+    }
+    result.map_err(|e| e.to_string())?;
+    if !run.l2c.as_ref().unwrap().valid(count) {
+        return Err("Incomplete GPS-L5 run".into());
+    }
+    rows.finish(count).map_err(|e| e.to_string())?;
+    writer.finish(count).map_err(|e| e.to_string())?;
+    let data = run.l2c.as_mut().unwrap();
+    data.seals = indexed::seals(&segment_dir(id)?).map_err(|e| e.to_string())?;
+    if data.seals.is_none() {
+        return Err("Missing GPS-L5 seals".into());
+    }
+    Ok(Some(run))
 }
 
 pub fn process(

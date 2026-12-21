@@ -136,22 +136,51 @@ fn table(s: &State, t: Theme, r: &report::Report, i: usize, base: usize) -> El {
     } else {
         format!("{:.1}%", 100. * a.matched as f64 / a.fixes as f64)
     };
-    block = block
-        .child(literal(
-            format!("{paired}  {}/{}  ·  {pct}", a.matched, a.fixes),
-            UI_DETAIL,
-            t.muted,
-        ))
-        .child(literal(
-            format!(
-                "{}  {}/{}",
-                l.choose("GPS-tagged fixes · full run", "带 GPS 时标的定位 · 全程"),
-                a.timed,
-                a.total
-            ),
-            UI_DETAIL,
-            t.muted,
-        ));
+    if a.index.is_some() {
+        let coverage = if r.static_reference.is_some() && a.fixes > 0 {
+            format!("{paired}  {}/{}  ·  {pct}", a.matched, a.fixes)
+        } else {
+            l.choose(
+                "L5 · File time only, no GPS pairing",
+                "L5 · 仅录制时间，无 GPS 配对",
+            )
+            .to_owned()
+        };
+        block = block
+            .child(literal(coverage, UI_DETAIL, t.muted).wrap())
+            .child(
+                literal(
+                    format!(
+                        "{}  {}",
+                        l.choose("Published epochs · interval", "区间发布历元"),
+                        a.publications
+                    ),
+                    UI_DETAIL,
+                    t.muted,
+                )
+                .key(format!("experiments-l5-epochs-{id}"))
+                .wrap(),
+            );
+    } else {
+        let coverage = if e.input == Input::None && r.rows[base].index.is_some() {
+            l.choose("No pairing with L5 baseline", "不与 L5 基线配对")
+                .to_owned()
+        } else {
+            format!("{paired}  {}/{}  ·  {pct}", a.matched, a.fixes)
+        };
+        block = block
+            .child(literal(coverage, UI_DETAIL, t.muted).wrap())
+            .child(literal(
+                format!(
+                    "{}  {}/{}",
+                    l.choose("GPS-tagged fixes · full run", "带 GPS 时标的定位 · 全程"),
+                    a.timed,
+                    a.total
+                ),
+                UI_DETAIL,
+                t.muted,
+            ));
+    }
     let labels = [
         l.choose("Stored scans", "记录扫描数"),
         l.choose("Detected groups", "检出组数"),

@@ -134,6 +134,8 @@ pub(super) struct Scan {
 }
 #[derive(Default)]
 pub(super) struct Series {
+    pub index: Option<super::indexed::Window>,
+    pub l2: bool,
     pub samples: Vec<Sample>,
     pub scans: Vec<Scan>,
     pub prns: BTreeSet<u8>,
@@ -147,87 +149,25 @@ impl Series {
         Self::filtered(run, settings, filter, false)
     }
     pub fn filtered(run: &Run, settings: Settings, filter: Option<u8>, require_cl: bool) -> Self {
+        if let Some(index) = super::indexed::Window::new(run) {
+            return index.series();
+        }
         let hz = settings.sample_rate_hz.max(1) as f64;
         let mut out = Self {
             end: run.samples as f64 / hz,
             ..Self::default()
         };
         if let Some(snapshot) = &run.l2c {
-            for e in &snapshot.epochs {
-                let mut r = Sample {
-                    sample: e.sample,
-                    elapsed: e.sample as f64 / hz,
-                    gps: e.gps_time.and_then(|(w, s)| gps(w, s.0)),
-                    pvt: true,
-                    ..Sample::default()
-                };
-                if let Some(p) = &e.solution {
-                    r.xyz = Some(p.ecef.map(|x| x.0));
-                    r.height = Some(p.lla_deg_m[2].0);
-                    r.pdop = Some(p.pdop.0);
-                    r.speed = e.velocity.as_ref().map(|v| {
-                        let [x, y, z] = v.enu_mps;
-                        x.0.hypot(y.0).hypot(z.0)
-                    });
-                }
-                let mut observations = Vec::new();
-                for c in &e.channels {
-                    out.prns.insert(c.prn);
-                    if filter.is_some_and(|p| p != c.prn)
-                        || (require_cl && !(c.cm_locked && c.cl_locked))
-                    {
-                        continue;
-                    }
-                    r.channel(c.cm_locked, c.cn0_dbhz.map(|x| x.0));
-                    observations.push(Observation {
-                        prn: c.prn,
-                        locked: c.cm_locked,
-                        cn: c.cn0_dbhz.map(|v| v.0),
-                        used: c.used && r.xyz.is_some(),
-                        residual: c.residual_m.map(|v| v.0),
-                    });
-                    if let Some(x) = c.ratio {
-                        r.peak = Some(r.peak.map_or(x.0, |v| v.max(x.0)))
-                    }
-                    if c.used
-                        && r.xyz.is_some()
-                        && let Some(x) = c.residual_m
-                    {
-                        r.residual.add(x.0)
-                    }
-                }
-                r.observations = observations.into();
-                out.samples.push(r);
-            }
+            out.l2 = true;
+            // Indexed L5 runs return above. Only inline L2C snapshots reach here.
+            snapshot
+                .visit(|e| {
+                    let r = Sample::cnav(e, hz, filter, require_cl, false, &mut out.prns);
+                    out.samples.push(r);
+                })
+                .expect("inline L2C has no backing reader");
         } else {
-            for e in &run.epochs {
-                let t = &e.telemetry;
-                out.simulated |= t.simulated;
-                out.prns.extend(t.satellites.iter().map(|c| c.prn));
-                out.prns.extend(t.residuals.iter().map(|r| r.prn));
-                for a in &t.acquisitions {
-                    out.prns.insert(a.prn);
-                    if filter.is_none_or(|p| p == a.prn) {
-                        out.scans.push(Scan {
-                            at: f64::from(a.at_ms) / 1000.,
-                            count: a.scans,
-                            detected: a.detected,
-                            peak: f64::from(a.peak_ratio),
-                        })
-                    }
-                }
-                let mut r = Sample {
-                    sample: e.start_sample as u64,
-                    elapsed: e.start_sample as f64 / hz,
-                    ..Sample::default()
-                };
-                r.l1(t, filter);
-                if t.simulated {
-                    r.gps = None;
-                    r.xyz = None;
-                }
-                out.samples.push(r);
-            }
+            out.l1(run, filter, hz);
         }
         let mut steps: Vec<_> = out
             .samples
@@ -241,11 +181,105 @@ impl Series {
         } else {
             *steps.select_nth_unstable_by(mid, f64::total_cmp).1 * 1.6
         };
-        out.fix_gap = if run.l2c.is_some() {
+        out.fix_gap = if out.l2 {
             out.gap
         } else {
             settings.pvt_output_rate_ms as f64 * 0.0016
         };
         out
+    }
+}
+impl Sample {
+    pub fn cnav(
+        e: &crate::l2c::Epoch,
+        hz: f64,
+        filter: Option<u8>,
+        require_cl: bool,
+        l5: bool,
+        prns: &mut BTreeSet<u8>,
+    ) -> Self {
+        let mut r = Sample {
+            sample: e.sample,
+            elapsed: e.sample as f64 / hz,
+            // Separate L5 files have no verified common receiver clock.
+            gps: if l5 {
+                None
+            } else {
+                e.gps_time.and_then(|(w, s)| gps(w, s.0))
+            },
+            pvt: !l5 || e.solution.is_some() || e.status == "rejected",
+            ..Sample::default()
+        };
+        if let Some(p) = &e.solution {
+            r.xyz = Some(p.ecef.map(|x| x.0));
+            r.height = Some(p.lla_deg_m[2].0);
+            r.pdop = Some(p.pdop.0);
+            r.speed = e.velocity.as_ref().map(|v| {
+                let [x, y, z] = v.enu_mps;
+                x.0.hypot(y.0).hypot(z.0)
+            });
+        }
+        let mut observations = Vec::new();
+        for c in &e.channels {
+            prns.insert(c.prn);
+            if filter.is_some_and(|p| p != c.prn)
+                || (!l5 && require_cl && !(c.cm_locked && c.cl_locked))
+            {
+                continue;
+            }
+            let locked = c.cm_locked || c.pilot.is_some();
+            r.channel(locked, c.cn0_dbhz.map(|x| x.0));
+            observations.push(Observation {
+                prn: c.prn,
+                locked,
+                cn: c.cn0_dbhz.map(|v| v.0),
+                used: c.used && r.xyz.is_some(),
+                residual: c.residual_m.map(|v| v.0),
+            });
+            if let Some(x) = c.ratio {
+                r.peak = Some(r.peak.map_or(x.0, |v| v.max(x.0)))
+            }
+            if c.used
+                && r.xyz.is_some()
+                && let Some(x) = c.residual_m
+            {
+                r.residual.add(x.0)
+            }
+        }
+        r.observations = observations.into();
+        r
+    }
+}
+impl Series {
+    fn l1(&mut self, run: &Run, filter: Option<u8>, hz: f64) {
+        let out = self;
+        for e in &run.epochs {
+            let t = &e.telemetry;
+            out.simulated |= t.simulated;
+            out.prns.extend(t.satellites.iter().map(|c| c.prn));
+            out.prns.extend(t.residuals.iter().map(|r| r.prn));
+            for a in &t.acquisitions {
+                out.prns.insert(a.prn);
+                if filter.is_none_or(|p| p == a.prn) {
+                    out.scans.push(Scan {
+                        at: f64::from(a.at_ms) / 1000.,
+                        count: a.scans,
+                        detected: a.detected,
+                        peak: f64::from(a.peak_ratio),
+                    })
+                }
+            }
+            let mut r = Sample {
+                sample: e.start_sample as u64,
+                elapsed: e.start_sample as f64 / hz,
+                ..Sample::default()
+            };
+            r.l1(t, filter);
+            if t.simulated {
+                r.gps = None;
+                r.xyz = None;
+            }
+            out.samples.push(r);
+        }
     }
 }

@@ -388,14 +388,14 @@ impl<'a> Catalog<'a> {
 
     fn missing_matrix(&self) -> (&'static str, &'static str, &'static str) {
         let invalid = (
-            "The saved PCPS matrix is invalid. Reanalyze the original IQ recording.",
+            "The saved PCPS matrix is invalid. Reanalyze the original recording.",
             "Invalid matrix",
             "矩阵无效",
         );
         let ahead = ("Ahead of replay cursor", "晚于回放游标");
         if self.raw.is_empty() {
             return (
-                "No PCPS matrix was saved. Reanalyze the original IQ recording to inspect the search grid.",
+                "No PCPS matrix was saved. Reanalyze the original recording to inspect the search grid.",
                 "No saved matrix",
                 "未保存矩阵",
             );
@@ -422,7 +422,7 @@ impl<'a> Catalog<'a> {
             )
         } else {
             (
-                "No PCPS matrix was saved for this PRN. Choose another PRN or reanalyze the original IQ recording.",
+                "No PCPS matrix was saved for this PRN. Choose another PRN or reanalyze the original recording.",
                 "No matrix for this PRN",
                 "此卫星无矩阵",
             )
@@ -875,6 +875,7 @@ fn scan_source(state: &State, simulated: bool) -> &'static str {
     } else {
         match state.displayed_source() {
             Some(Source::Reference | Source::Zero) => "Synthetic IQ scan",
+            Some(Source::File { format, .. }) if format.is_real() => "Recorded I-only scan",
             Some(Source::File { .. }) => "Recorded IQ scan",
             _ => "Saved scan",
         }

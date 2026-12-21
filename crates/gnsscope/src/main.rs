@@ -444,7 +444,7 @@ impl State {
         }
         self.cancel_replay();
         let options = FileDialogOptions {
-            title: i18n::translated(self.ui.language, "Choose interleaved IQ recording"),
+            title: i18n::translated(self.ui.language, "Choose IQ or real recording"),
             ..Default::default()
         };
         tx.open_file(options, |state: &mut Self, result, _| {
@@ -503,8 +503,34 @@ impl State {
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
+const LINUX_APP_ID: &str = "io.gnsscope";
+#[cfg(any(target_os = "linux", test))]
+const LINUX_ICON: &[u8] = include_bytes!("../assets/GNSScope-256.png");
+
 fn main() -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        // Match the desktop entry on Wayland and X11, including the settings window.
+        rune::set_app_id(LINUX_APP_ID);
+        rune::set_app_icon(LINUX_ICON)?;
+    }
     workbench_app(Archive::open().ok()).try_run()
+}
+
+#[test]
+fn linux_windows_match_the_installed_launcher() {
+    let desktop = include_str!("../../../packaging/linux/io.gnsscope.desktop");
+    for key in ["Icon", "StartupWMClass"] {
+        assert!(
+            desktop
+                .lines()
+                .any(|line| line.split_once('=') == Some((key, LINUX_APP_ID)))
+        );
+    }
+    let icon = rune::image::png_rgba8(LINUX_ICON).unwrap();
+    assert_eq!(icon.dimensions(), (256, 256));
+    assert!(icon.pixels().any(|pixel| pixel[3] == 255));
 }
 
 fn workbench_app(archive: Option<Archive>) -> App<State> {

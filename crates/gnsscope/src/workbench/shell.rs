@@ -301,8 +301,8 @@ fn analysis_content(s: &State, side: Side, t: Theme, cx: &Cx<State>) -> El {
 
 fn example_guide(s: &State, t: Theme, sidebar: bool) -> El {
     let text = s.ui.language.choose(
-        "Simulated example. Drag the replay cursor to explore, or choose an IQ recording to analyze.",
-        "当前显示模拟示例。拖动回放游标查看数据，或选择 IQ 录制文件开始分析。",
+        "Simulated example. Drag the replay cursor to explore, or choose a recording to analyze.",
+        "当前显示模拟示例。拖动回放游标查看数据，或选择录制文件开始分析。",
     );
     let help = literal(text, UI_DETAIL, t.muted)
         .key("example-guide-text")
@@ -1009,12 +1009,12 @@ fn empty(s: &State, t: Theme) -> El {
                     "请检查接收机配置，然后开始分析。",
                 ),
                 (false, true) => lang.choose(
-                    "Choose or drop an interleaved IQ recording to prepare another analysis.",
-                    "请选择或拖入交错 IQ 录制文件，准备下一项分析。",
+                    "Choose or drop an IQ or real recording to prepare another analysis.",
+                    "请选择或拖入 IQ 或单路实采样文件，准备下一项分析。",
                 ),
                 (false, false) => lang.choose(
-                    "Choose or drop an interleaved IQ recording, or explore the simulated example.",
-                    "请选择或拖入交错 IQ 录制文件，也可以查看模拟示例。",
+                    "Choose or drop an IQ or real recording, or explore the simulated example.",
+                    "请选择或拖入 IQ 或单路实采样文件，也可以查看模拟示例。",
                 ),
             };
             (
@@ -1042,7 +1042,7 @@ fn empty(s: &State, t: Theme) -> El {
                 retry_hint,
             ),
             Status::Running => (
-                "Processing IQ",
+                "Processing samples",
                 Some(i18n::display(format!(
                     "{} / {} samples",
                     s.processed, s.total_samples
@@ -1063,7 +1063,12 @@ fn empty(s: &State, t: Theme) -> El {
     if let Some(detail) = detail {
         hero = hero.child(literal(detail, UI_BODY, t.muted).wrap());
     }
-    let hint = if s.shown_settings().l2c() && !matches!(s.selection, Selection::Draft) {
+    let hint = if s.shown_settings().l5() && !matches!(s.selection, Selection::Draft) {
+        lang.choose(
+            "GPS-L5 · Q5 pilot / I5 data · File time",
+            "GPS-L5 · Q5 导频 / I5 数据 · 录制时间",
+        )
+    } else if s.shown_settings().l2c() && !matches!(s.selection, Selection::Draft) {
         lang.choose(
             "GPS-L2C · Full recording · Broadcast CNAV only",
             "GPS-L2C · 整段录制 · 仅用广播 CNAV",
@@ -1418,7 +1423,7 @@ fn options(s: &State) -> Vec<(Action, &'static str, String)> {
             "Toggle inspector and configuration",
             command_key('I'),
         ),
-        (Action::Open, "Open IQ recording", command_key('O')),
+        (Action::Open, "Open recording", command_key('O')),
         (Action::New, "New analysis", command_key('N')),
         (Action::Theme, "Switch light / dark theme", String::new()),
         (Action::Reset, "Restore default layout", String::new()),
@@ -1435,8 +1440,13 @@ fn options(s: &State) -> Vec<(Action, &'static str, String)> {
         if !s.busy() || !matches!(s.selection, Selection::Latest) {
             items.push((
                 Action::Export,
-                s.ui.language
-                    .choose("Export GPS-L2C epochs", "导出 GPS-L2C 历元"),
+                if s.shown_settings().l5() {
+                    s.ui.language
+                        .choose("Export GPS-L5 epochs", "导出 GPS-L5 历元")
+                } else {
+                    s.ui.language
+                        .choose("Export GPS-L2C epochs", "导出 GPS-L2C 历元")
+                },
                 command_key('E'),
             ));
         }
@@ -2585,6 +2595,20 @@ mod tests {
                     .path
                     .starts_with("workbench/status-strip/")
             );
+            rt.update(|s, _| {
+                let shift = 43_080_000 * s.active_settings.samples_per_ms();
+                for epoch in &mut s.run.as_mut().unwrap().epochs {
+                    epoch.start_sample += shift;
+                }
+                s.status = Status::Complete;
+                s.latest_record = Some(1);
+            });
+            settle(&mut rt);
+            assert!(rt.presented("timeline-annotations").is_some());
+            for _ in 0..4 {
+                assert_compact_timeline(&rt, "T + 43204.100 s", Some("Δt +43200.100 s"));
+                tap(&mut rt, "metric");
+            }
         }
     }
 

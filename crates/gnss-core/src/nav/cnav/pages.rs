@@ -1,4 +1,4 @@
-use super::{CnavEphemeris, Ephemeris, Frame, IonoParams, WEEK};
+use super::{CnavEphemeris, Ephemeris, Frame, IonoParams, Link, WEEK};
 use std::f64::consts::PI;
 
 /// One-based, inclusive MSB positions as printed in Figures 30-1 to 30-3.
@@ -32,8 +32,8 @@ impl Page {
     fn fields(&self) -> Fields<'_> {
         Fields(&self.frame.bits)
     }
-    fn fresh(&self, now: u64, seconds: u64) -> bool {
-        now - self.received <= seconds * 50
+    fn fresh(&self, now: u64, messages: u64) -> bool {
+        now - self.received <= messages * super::SYMBOLS
     }
 }
 
@@ -49,8 +49,8 @@ pub(super) struct Pages {
     week_anchor: Option<(u64, u16, u32)>,
 }
 
-fn start(frame: &Frame) -> u32 {
-    (frame.next_tow_s + WEEK - 12) % WEEK
+fn start(frame: &Frame, link: Link) -> u32 {
+    (frame.next_tow_s + WEEK - link.seconds()) % WEEK
 }
 
 fn time_difference(t: u32, reference: u32) -> i32 {
@@ -65,12 +65,11 @@ impl Pages {
         };
     }
 
-    pub(super) fn accept(&mut self, frame: &Frame, now: u64) -> bool {
+    pub(super) fn accept(&mut self, frame: &Frame, now: u64, link: Link) -> bool {
         let r = Fields(&frame.bits);
         let (toe, top) = match frame.message_type {
             10 => {
-                // The middle health bit alone covers L2. URA -16 has no prediction.
-                if r.u(53, 1) != 0
+                if r.u(if link == Link::L5I { 54 } else { 53 }, 1) != 0
                     || r.u(66, 5) == 16
                     || r.u(206, 33) as f64 * 2f64.powi(-34) > 0.03
                 {
@@ -87,7 +86,7 @@ impl Pages {
             }
             _ => return true,
         };
-        let t = start(frame);
+        let t = start(frame, link);
         // Check the three-hour fit around the nominal midpoint. A negative
         // offset of toe at upload can move the actual midpoint later (§30.3.4.5).
         if toe >= WEEK
@@ -99,7 +98,7 @@ impl Pages {
         if frame.message_type == 10 {
             let week = r.u(39, 13) as u16;
             if let Some((at, wn, tow)) = self.week_anchor {
-                let rollovers = (u64::from(tow) + (now - at) / 50) / u64::from(WEEK);
+                let rollovers = (u64::from(tow) + (now - at) / link.rate()) / u64::from(WEEK);
                 if (u64::from(wn) + rollovers) % 8192 != u64::from(week) {
                     return false;
                 }
@@ -130,15 +129,16 @@ impl Pages {
         true
     }
 
-    pub(super) fn solution(&self, now: u64) -> Option<CnavEphemeris> {
+    pub(super) fn solution(&self, now: u64, link: Link) -> Option<CnavEphemeris> {
         let first = self.orbit1.as_ref()?;
         let second = self.orbit2.as_ref()?;
         let clock = self.clock.as_ref()?;
         let corrections = self.corrections.as_ref()?;
         // Conservative reception-age limits from Table 30-XII. Count even
         // erased symbols so repeated CRC failures cannot keep old data alive.
-        if ![first, second, clock].iter().all(|p| p.fresh(now, 48)) || !corrections.fresh(now, 288)
-        {
+        // Both links use four message periods and 24 periods respectively
+        // (705J Table 20-XII: 24 s and 144 s).
+        if ![first, second, clock].iter().all(|p| p.fresh(now, 4)) || !corrections.fresh(now, 24) {
             return None;
         }
         let a = first.fields();
@@ -146,7 +146,12 @@ impl Pages {
         let c = clock.fields();
         let d = corrections.fields();
         let toe = self.toe?;
-        let t = (first.frame.next_tow_s + ((now - first.received) / 50) as u32) % WEEK;
+        let t = (first.frame.next_tow_s + ((now - first.received) / link.rate()) as u32) % WEEK;
+        let start = |frame: &Frame| start(frame, link);
+        let isc = |bit| (d.u(bit, 13) != 4096).then(|| d.signed(bit, 13, -35));
+        if link == Link::L5I && (d.u(128, 13) == 4096 || isc(180).is_none()) {
+            return None;
+        }
         if time_difference(t, toe) >= 5400 {
             return None;
         }
@@ -196,6 +201,8 @@ impl Pages {
             a_dot: a.signed(108, 25, -21),
             delta_n_dot: PI * a.signed(150, 23, -57),
             isc_l2c: d.signed(154, 13, -35),
+            isc_l5i: isc(167),
+            isc_l5q: isc(180),
             iono: IonoParams {
                 alpha: [
                     d.signed(193, 8, -30),

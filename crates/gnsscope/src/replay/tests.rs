@@ -3,6 +3,134 @@ use std::time::Duration;
 
 const TIMEOUT: Duration = Duration::from_secs(15);
 
+#[test]
+fn l5_failed_history_preserves_prior_view_and_retries_the_original_row() {
+    use crate::l2c::{Epoch, Snapshot};
+    use gnss_core::l5::{
+        FS,
+        archive::{DEFAULT_SPAN, Writer},
+    };
+    let (mut state, db) = fixture();
+    let owner = state.archive.clone().unwrap();
+    let library = std::path::PathBuf::from(db.path().unwrap());
+    let archive_id = 42u64;
+    let mut dir = library.as_os_str().to_owned();
+    dir.push(format!(".l5-{archive_id}"));
+    let dir = std::path::PathBuf::from(dir);
+    let sample = FS / 5 + 3;
+    let row = |t| Epoch {
+        sample: t,
+        processed_samples: t,
+        status: "tracking".into(),
+        channels: vec![],
+        receiver_time: None,
+        gps_time: None,
+        solution: None,
+        velocity: None,
+    };
+    let write_pair = |dir: &std::path::Path| {
+        let mut events = Writer::create(dir, DEFAULT_SPAN).unwrap();
+        let mut epochs = Writer::create(&dir.join("epochs"), DEFAULT_SPAN).unwrap();
+        for t in [FS / 5, sample] {
+            events
+                .push(t, format!("{t},epoch,0,false\n").as_bytes())
+                .unwrap();
+            epochs
+                .push(t, &serde_json::to_vec(&row(t)).unwrap())
+                .unwrap();
+        }
+        events.finish(sample).unwrap();
+        epochs.finish(sample).unwrap();
+    };
+    write_pair(&dir);
+    let seal = |dir: &std::path::Path| {
+        let bytes = std::fs::read(dir.join("complete")).unwrap();
+        u64::from_le_bytes(bytes[40..].try_into().unwrap())
+    };
+    let mut run = Run {
+        samples: sample as usize,
+        l2c: Some(Box::new(Snapshot {
+            l5: true,
+            archive_id: Some(archive_id),
+            seals: Some([seal(&dir), seal(&dir.join("epochs"))]),
+            epochs: vec![row(sample)],
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+    let mut record = Record {
+        id: 0,
+        source: Source::File {
+            path: "offline.dat".into(),
+            format: gnss_core::io::IqFormat::Int8,
+        },
+        settings: Settings {
+            signal: crate::config::Signal::L5,
+            sample_rate_hz: FS as usize,
+            intermediate_frequency_hz: 0.,
+            prn: 0,
+            duration_ms: 0,
+            auto_discover_colocated_nav: false,
+            use_rinex_nav_environment: false,
+            ..Default::default()
+        },
+        samples: sample as usize,
+        started_at: 42,
+        scans: 0,
+        detected: false,
+        outcome: Outcome::Complete,
+        message: None,
+    };
+    assert!(!Archive::can_reuse(&run));
+    run.l2c.as_mut().unwrap().epochs[0].sample -= 1;
+    assert!(owner.save(&mut record, Some(&run)).is_err());
+    run.l2c.as_mut().unwrap().epochs[0].sample = sample;
+    run.l2c.as_mut().unwrap().epochs[0].status = "cnav".into();
+    assert!(owner.save(&mut record, Some(&run)).is_err());
+    run.l2c.as_mut().unwrap().epochs[0].status = "tracking".into();
+    owner.save(&mut record, Some(&run)).unwrap();
+    assert!(owner.save(&mut record, Some(&run)).is_err());
+    state.refresh_archive();
+    assert_eq!(state.records.len(), 4);
+    state.test_open_replay(2);
+    state.select(52);
+    let rx = state.controlled_worker();
+    // Simulate a temporarily unavailable sidecar without modifying its contents.
+    let offline = dir.with_extension("offline");
+    std::fs::rename(&dir, &offline).unwrap();
+    for _ in 0..2 {
+        state.open_replay(record.id);
+        state.drain_replays(&rx);
+        assert_eq!(state.failed_replay(), Some(record.id));
+        assert_eq!(state.completed_run_id(), Some(2));
+        assert_eq!(state.cursor(), 52);
+    }
+    // Identical data and timestamps, but two independently completed files.
+    write_pair(&dir);
+    assert!(owner.load(record.id).is_err());
+    assert!(
+        owner
+            .read_experiment(record.id, &AtomicBool::new(false))
+            .is_err()
+    );
+    std::fs::rename(&dir, dir.with_extension("other")).unwrap();
+    std::fs::rename(offline, &dir).unwrap();
+    state.open_replay(record.id);
+    state.drain_replays(&rx);
+    assert_eq!(state.failed_replay(), None);
+    assert_eq!(state.completed_run_id(), Some(record.id));
+    let data = state.display_run().unwrap().l2c.as_ref().unwrap();
+    assert_eq!(data.at(1).unwrap().sample, sample);
+    assert!(data.at(2).is_none());
+    assert!(
+        owner
+            .read_experiment(record.id, &AtomicBool::new(false))
+            .unwrap()
+            .is_some()
+    );
+    assert!(owner.load(record.id).unwrap().is_some());
+}
+
 impl State {
     fn controlled_worker(&mut self) -> mpsc::Receiver<()> {
         let (tx, rx) = mpsc::channel();

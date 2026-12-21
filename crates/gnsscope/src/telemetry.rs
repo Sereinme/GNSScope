@@ -1,3 +1,4 @@
+use gnss_core::io::IqFormat;
 use gnss_core::pvt::{PvtCandidateDisposition, PvtEpochOutput, UtcDateTime};
 use gnss_core::receiver::{ReceiverChannelState, StreamingPvtRunner, StreamingTrackingUpdate};
 use rustfft::num_complex::Complex;
@@ -106,7 +107,7 @@ pub struct Position {
     pub utc: Option<String>,
 }
 
-/// Front-end statistics measured over one millisecond block of IQ.
+/// Front-end statistics for a block. Real input has no Q histogram.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct IqStats {
     pub samples: u32,
@@ -127,10 +128,11 @@ pub struct IqStats {
 }
 
 impl IqStats {
-    pub fn measure(samples: &[Complex<f64>], full_scale: f64) -> Option<Self> {
-        if samples.is_empty() || !full_scale.is_finite() || full_scale <= 0.0 {
+    pub fn measure(samples: &[Complex<f64>], format: IqFormat) -> Option<Self> {
+        if samples.is_empty() {
             return None;
         }
+        let full_scale = format.full_scale();
         let count = samples.len() as f64;
         let (mut sum_i, mut sum_q, mut sq_i, mut sq_q, mut cross) = (0.0, 0.0, 0.0, 0.0, 0.0);
         let (mut peak, mut rails) = (0.0_f64, 0_u64);
@@ -140,16 +142,21 @@ impl IqStats {
             (((value + 1.0) * 0.5 * IQ_BINS as f64).floor().max(0.0) as usize).min(IQ_BINS - 1)
         };
         for sample in samples {
-            let (i, q) = (sample.re / full_scale, sample.im / full_scale);
+            let i = sample.re / full_scale;
             sum_i += i;
-            sum_q += q;
             sq_i += i * i;
-            sq_q += q * q;
-            cross += i * q;
-            peak = peak.max(i.abs()).max(q.abs());
-            rails += u64::from(i.abs() >= 0.99) + u64::from(q.abs() >= 0.99);
+            peak = peak.max(i.abs());
+            rails += u64::from(i.abs() >= 0.99);
             hist_i[bin(i)] += 1;
-            hist_q[bin(q)] += 1;
+            if !format.is_real() {
+                let q = sample.im / full_scale;
+                sum_q += q;
+                sq_q += q * q;
+                cross += i * q;
+                peak = peak.max(q.abs());
+                rails += u64::from(q.abs() >= 0.99);
+                hist_q[bin(q)] += 1;
+            }
         }
         let (mean_i, mean_q) = (sum_i / count, sum_q / count);
         let var_i = sq_i / count - mean_i * mean_i;
@@ -173,10 +180,14 @@ impl IqStats {
             rms_i: (sq_i / count).sqrt() as f32,
             rms_q: (sq_q / count).sqrt() as f32,
             peak: peak as f32,
-            clipped: (rails as f64 / (2.0 * count)) as f32,
+            clipped: (rails as f64 / if format.is_real() { count } else { 2.0 * count }) as f32,
             correlation: correlation as f32,
             hist_i: permille(hist_i),
-            hist_q: permille(hist_q),
+            hist_q: if format.is_real() {
+                Vec::new()
+            } else {
+                permille(hist_q)
+            },
         })
     }
 
@@ -714,7 +725,7 @@ mod tests {
                 Complex::new(32.0 + 64.0 * phase.cos(), 16.0 * phase.sin())
             })
             .collect();
-        let stats = IqStats::measure(&block, 128.0).unwrap();
+        let stats = IqStats::measure(&block, IqFormat::Int8).unwrap();
         assert!((stats.mean_i - 0.25).abs() < 1e-4);
         assert!(stats.mean_q.abs() < 1e-4);
         assert!((stats.gain_imbalance_db().unwrap() - 13.8).abs() < 0.3);
@@ -727,10 +738,14 @@ mod tests {
         );
 
         let rail = [Complex::new(127.0, 0.0), Complex::new(-128.0, 3.0)];
-        let stats = IqStats::measure(&rail, 128.0).unwrap();
+        let stats = IqStats::measure(&rail, IqFormat::Int8).unwrap();
         assert_eq!(stats.clipped, 0.5);
         assert_eq!(stats.peak, 1.0);
-        assert!(IqStats::measure(&[], 128.0).is_none());
+        assert!(IqStats::measure(&[], IqFormat::Int8).is_none());
+        let real = IqStats::measure(&rail, IqFormat::RealInt8).unwrap();
+        assert_eq!(real.clipped, 1.0);
+        assert_eq!(real.rms_q, 0.0);
+        assert!(real.hist_q.is_empty());
     }
 
     #[test]
@@ -741,7 +756,7 @@ mod tests {
                 Complex::new(value, 0.5 * value)
             })
             .collect();
-        let stats = IqStats::measure(&block, 128.0).unwrap();
+        let stats = IqStats::measure(&block, IqFormat::Int8).unwrap();
         assert!(stats.correlation > 0.999);
         assert!(stats.phase_skew_deg() > 85.0);
     }

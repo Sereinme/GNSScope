@@ -19,7 +19,7 @@ impl Ruler {
         let target = span.div_ceil(slots);
         let major = [
             1, 2, 5, 10, 20, 50, 100, 200, 500, 1_000, 2_000, 5_000, 10_000, 15_000, 30_000,
-            60_000, 120_000, 300_000,
+            60_000, 120_000, 300_000, 600_000, 900_000, 1_800_000, 3_600_000, 7_200_000,
         ]
         .into_iter()
         .find(|&step| step >= target)
@@ -52,7 +52,12 @@ impl Ruler {
             return format!("{ms} ms");
         }
         let secs = ms / 1000;
-        let (whole, unit) = if end >= 60_000 {
+        let (whole, unit) = if end >= 3_600_000 {
+            (
+                format!("{}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60),
+                "",
+            )
+        } else if end >= 60_000 {
             (format!("{:02}:{:02}", secs / 60, secs % 60), "")
         } else {
             (secs.to_string(), " s")
@@ -143,6 +148,7 @@ mod tests {
         assert_eq!(r.ticks(r.major).next().unwrap().0, 59_980);
         assert_eq!(r.label(59_995), "00:59.995");
         assert_eq!(r.label(60_000), "01:00.000");
+        assert_eq!(Ruler::new(0, 7_200_000, 1000.).label(7_200_000), "2:00:00");
         assert_eq!(Ruler::new(0, 40, 1000.).label(15), "15 ms");
     }
 
@@ -150,7 +156,9 @@ mod tests {
     fn divisions_stay_aligned_and_readable_at_every_zoom() {
         assert_eq!(Ruler::new(0, 12_000, 512.).major, 2_000);
         for width in [488., 512., 685., 900., 1296., 2400.] {
-            for duration in [1, 3, 40, 999, 1249, 12000, 120000, 180000] {
+            for duration in [
+                1, 3, 40, 999, 1249, 12000, 120000, 180000, 180001, 1_800_000, 7_200_000,
+            ] {
                 for level in 0..=8 {
                     let (start, span) = window(duration, duration / 3, level);
                     let r = Ruler::new(start, span, width);

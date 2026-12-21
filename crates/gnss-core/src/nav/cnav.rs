@@ -1,7 +1,7 @@
-//! Continuous GPS L2 CM CNAV decoding (IS-GPS-200N, section 30).
+//! Continuous GPS CNAV decoding (IS-GPS-200N §30 and IS-GPS-705J §20).
 //!
-//! Feed consecutive 20 ms CM prompts, including erasures. A frame's time
-//! belongs to the next message, so its own start is 12 s earlier modulo
+//! Feed consecutive 20 ms CM or 10 ms I5 prompts, including erasures. A frame's time
+//! belongs to the next message, so its own start is 12 or 6 s earlier modulo
 //! the GPS week. A lost frame does not change this symbol-to-time mapping.
 //! Start a new decoder on a gap, reacquisition, or change of satellite.
 use super::ephemeris::{Ephemeris, IonoParams};
@@ -11,12 +11,31 @@ mod viterbi;
 const WEEK: u32 = 604_800;
 const SYMBOLS: u64 = 600;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Link {
+    #[default]
+    L2Cm,
+    L5I,
+}
+impl Link {
+    pub fn seconds(self) -> u32 {
+        if self == Self::L5I {
+            6
+        } else {
+            12
+        }
+    }
+    fn rate(self) -> u64 {
+        SYMBOLS / u64::from(self.seconds())
+    }
+}
+
 /// A validated CNAV message, including the CRC, one bit per byte, MSB first.
 #[derive(Clone, Debug)]
 pub struct Frame {
     pub prn: u8,
     pub message_type: u8,
-    /// Absolute sample at the beginning of the first coded CM symbol.
+    /// Absolute sample at the beginning of the first coded CM or I5 symbol.
     pub start_sample: f64,
     /// GPS seconds of week at the beginning of the next message.
     pub next_tow_s: u32,
@@ -38,6 +57,9 @@ pub struct CnavEphemeris {
     pub delta_n_dot: f64,
     /// Broadcast L2C inter-signal correction in seconds.
     pub isc_l2c: f64,
+    /// MT30 ISCs in seconds. The all-zero value with only the MSB set denotes no data.
+    pub isc_l5i: Option<f64>,
+    pub isc_l5q: Option<f64>,
     /// Broadcast Klobuchar coefficients, before frequency scaling.
     pub iono: IonoParams,
 }
@@ -45,6 +67,7 @@ pub struct CnavEphemeris {
 /// One continuous channel. Construct a fresh decoder after reacquisition.
 #[derive(Clone, Debug)]
 pub struct Decoder {
+    link: Link,
     prn: u8,
     count: u64,
     previous: Option<(f64, f64)>,
@@ -56,7 +79,11 @@ pub struct Decoder {
 impl Decoder {
     /// Start with unknown encoder state, symbol pairing and carrier polarity.
     pub fn new(prn: u8) -> Self {
+        Self::for_link(prn, Link::L2Cm)
+    }
+    pub fn for_link(prn: u8, link: Link) -> Self {
         Self {
+            link,
             prn,
             count: 0,
             previous: None,
@@ -65,12 +92,16 @@ impl Decoder {
             pages: Default::default(),
         }
     }
-    /// Push one signed soft symbol of either polarity every 20 ms.
+    /// Push one signed soft symbol of either polarity at the link cadence.
     /// `sample` is the absolute sample at the beginning of that symbol.
     /// Zero denotes an erasure. A frame is emitted on its last coded symbol.
     pub fn push(&mut self, sample: f64, soft: f64) -> Option<Frame> {
-        if !sample.is_finite() || sample < 0.0 || self.previous.is_some_and(|(s, _)| sample <= s) {
-            *self = Self::new(self.prn);
+        if !sample.is_finite()
+            || sample < 0.0
+            || self.previous.is_some_and(|(s, _)| sample <= s)
+            || (self.link == Link::L5I && !soft.is_finite())
+        {
+            *self = Self::for_link(self.prn, self.link);
             return None;
         }
         let soft = if soft.is_finite() {
@@ -98,13 +129,18 @@ impl Decoder {
         let next_tow_s = r.u(21, 17) as u32 * 6;
         let message_type = r.u(15, 6) as u8;
         if next_tow_s >= WEEK
-            || !next_tow_s.is_multiple_of(12)
+            || !next_tow_s.is_multiple_of(self.link.seconds())
             || r.u(38, 1) != 0
             || self.anchor.is_some_and(|(at, t)| {
-                (u64::from(t) + (self.count - at) / 50) % u64::from(WEEK) != u64::from(next_tow_s)
+                (self.link == Link::L5I && !(self.count - at).is_multiple_of(SYMBOLS))
+                    || (u64::from(t) + (self.count - at) / self.link.rate()) % u64::from(WEEK)
+                        != u64::from(next_tow_s)
             })
         {
             self.pages.invalidate();
+            if self.link == Link::L5I {
+                self.anchor = None;
+            }
             return None;
         }
         let frame = Frame {
@@ -114,9 +150,13 @@ impl Decoder {
             next_tow_s,
             bits,
         };
-        if !self.pages.accept(&frame, self.count) {
+        if !self.pages.accept(&frame, self.count, self.link) {
             self.pages.invalidate();
-            return None;
+            // Preserve CRC-valid I5 broadcasts for diagnostics even when their
+            // CEI is unusable. No orbit can be assembled from rejected pages.
+            if self.link == Link::L2Cm {
+                return None;
+            }
         }
         self.anchor = Some((self.count, next_tow_s));
         Some(frame)
@@ -125,6 +165,6 @@ impl Decoder {
     /// and MT30–37 within 48 seconds and MT30 corrections within 288 seconds.
     /// These conservative limits use Table 30-XII's maximum broadcast intervals.
     pub fn ephemeris(&self) -> Option<CnavEphemeris> {
-        self.pages.solution(self.count)
+        self.pages.solution(self.count, self.link)
     }
 }

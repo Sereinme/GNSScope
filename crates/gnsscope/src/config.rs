@@ -12,6 +12,8 @@ pub enum Signal {
     Cm,
     #[serde(rename = "GPS-L2C")]
     L2c,
+    #[serde(rename = "GPS-L5")]
+    L5,
 }
 
 impl Signal {
@@ -24,6 +26,7 @@ impl Signal {
             Self::L1 => "GPS L1 C/A",
             Self::Cm => "GPS L2C CM",
             Self::L2c => "GPS-L2C",
+            Self::L5 => "GPS-L5",
         }
     }
 }
@@ -107,6 +110,29 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn l5(self) -> bool {
+        self.signal == Signal::L5
+    }
+    pub fn cnav(self) -> bool {
+        self.l2c() || self.l5()
+    }
+    pub fn check_cnav(self, format: IqFormat) -> Result<(), String> {
+        if !self.l5() {
+            return self.check_l2c(format);
+        }
+        if format != IqFormat::Int8
+            || self.sample_rate_hz != gnss_core::l5::FS as usize
+            || self.intermediate_frequency_hz != 0.
+            || self.prn != 0
+            || self.duration_ms != 0
+            || self.auto_discover_colocated_nav
+            || self.use_rinex_nav_environment
+            || self.initial_position_lla_deg_m.is_some()
+        {
+            return Err("GPS-L5 requires full signed Int8 IQ, 30.69 Msps and zero IF.".into());
+        }
+        Ok(())
+    }
     pub fn l2c(self) -> bool {
         self.signal == Signal::L2c
     }
@@ -202,6 +228,16 @@ impl Settings {
 
     pub fn samples_per_ms(self) -> usize {
         (self.sample_rate_hz / 1000).max(1)
+    }
+
+    /// Sample count for progress, preview and processing, including a partial final ms.
+    pub fn file_samples(self, available: u64) -> usize {
+        let available = usize::try_from(available).unwrap_or(usize::MAX);
+        if self.l2() {
+            available
+        } else {
+            available.min(self.samples_per_ms().saturating_mul(self.duration_ms))
+        }
     }
 
     pub fn value(self, field: Field) -> String {
@@ -403,9 +439,9 @@ impl Draft {
         }
         let rate: usize = parse(self, Field::Rate)?;
         let offset: f64 = parse(self, Field::If)?;
-        if self.options.l2c() {
+        if self.options.cnav() {
             let settings = Settings {
-                signal: Signal::L2c,
+                signal: self.options.signal,
                 prn: 0,
                 duration_ms: 0,
                 sample_rate_hz: rate.saturating_mul(1000),
@@ -414,7 +450,7 @@ impl Draft {
                 use_rinex_nav_environment: false,
                 ..Settings::default()
             };
-            settings.check_l2c(self.format)?;
+            settings.check_cnav(self.format)?;
             return Ok(settings);
         }
         if self.options.cm() {
@@ -443,8 +479,11 @@ impl Draft {
         if !offset.is_finite() || offset.abs() > rate as f64 * 500.0 {
             return Err("Intermediate frequency is outside Nyquist.".into());
         }
-        if !(1..=180_000).contains(&duration) {
-            return Err("Analysis window must be 1–180000 ms.".into());
+        if duration == 0 {
+            return Err("Analysis window must be at least 1 ms.".into());
+        }
+        if rate.checked_mul(duration).is_none() {
+            return Err("Analysis window exceeds the supported sample count.".into());
         }
         if !(0..=32).contains(&prn) {
             return Err("GPS PRN must be 0–32 (0 searches all satellites).".into());
@@ -562,6 +601,9 @@ mod tests {
             assert!(draft.settings().is_err(), "{}", field.info().0);
         }
         for (field, value) in [
+            (Field::Duration, "0"),
+            (Field::Duration, "-1"),
+            (Field::Duration, "18446744073709551615"),
             (Field::Pvt, "0"),
             (Field::Batch, "33"),
             (Field::Prn, "255"),
@@ -571,6 +613,19 @@ mod tests {
             let mut draft = Draft::default();
             draft.inputs[field as usize] = TextEdit::new(value);
             assert!(draft.settings().is_err());
+        }
+    }
+
+    #[test]
+    fn file_windows_are_limited_by_available_samples() {
+        let mut draft = Draft::default();
+        for ms in [1, 180_000, 180_001, 1_800_000, 7_200_000] {
+            draft.inputs[Field::Duration as usize] = TextEdit::new(ms.to_string());
+            let cfg = draft.settings().unwrap();
+            let count = ms * cfg.samples_per_ms();
+            assert_eq!(cfg.file_samples((count - 1) as u64), count - 1);
+            assert_eq!(cfg.file_samples((count + 1) as u64), count);
+            assert_eq!(Draft::new(cfg, draft.format).settings().unwrap(), cfg);
         }
     }
 

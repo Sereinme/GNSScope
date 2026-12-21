@@ -386,6 +386,69 @@ def check_single_satellite(render):
             check_same_rects(plain, deselected, 'single-clear-min history', history)
 
 
+def check_real_if(render, language, **options):
+    def edit(t, key, value):
+        return [dict(t=t, type='tap', key=key), dict(t=t+.15, type='key', name='a', cmd=True),
+                dict(t=t+.25, type='type', text=value)]
+
+    zh = language == 'zh'
+    prefix = f'{language}-real-if-'
+    rate = edit(1.4, 'config-sample-rate', '10230')
+    offset = edit(2.1, 'config-intermediate-frequency', '2557500')
+    real = render(prefix + 'separate', 'new-analysis', 'layout-real', events=rate + offset,
+                  capture_at=3.0, **options)
+    assert real['real-input-if']['text'] == '2557500 Hz'
+    assert ('非零中频' if zh else 'nonzero IF') in real['real-if-hint']['text']
+    assert ('镜像峰' if zh else 'Symmetric peaks') in real['real-input-note']['text']
+    assert real['real-if-hint']['color'] == real['real-input-note']['color']
+    for key in ('real-input-if', 'real-input-note'):
+        visible_in(real, key, 'draft-check')
+    x, y, width, _ = real['real-input-if']['rect']
+    note_x, note_y, _, _ = real['real-input-note']['rect']
+    assert x + width < note_x and abs(note_y - y) <= TOLERANCE
+    compact = render(prefix + 'compact', 'nav-runs', 'new-analysis', 'layout-real', size='540x520',
+                     events=edit(2.1, 'config-intermediate-frequency', '-1995000'), capture_at=3.0, **options)
+    assert ('采样率的一半' if zh else 'half the sample rate') in compact['real-if-hint']['text']
+    assert compact['real-if-hint']['color'] == compact['config-mode']['color']
+    check = render(prefix + 'check', 'nav-runs', 'new-analysis', 'layout-real', 'nav-analysis',
+                   size='540x520', **options)
+    visible_in(check, 'real-input-note', 'empty-analysis')
+    _, y, _, height = check['real-input-if']['rect']
+    assert check['real-input-note']['rect'][1] >= y + height
+    for screen in (real, compact):
+        edge = 0
+        for key in ('config-intermediate-frequency', 'real-if-hint', 'config-duration'):
+            visible_in(screen, key, 'configuration-dock')
+            _, y, _, height = screen[key]['rect']
+            assert y >= edge, (key, y, edge)
+            edge = y + height
+
+
+def check_real_input(render, path):
+    # Odd byte counts are valid for signed 8-bit real recordings only.
+    raw = path / 'real.i8'
+    raw.write_bytes(bytes((1, 2, 3, 255)) * 4100 + bytes((127,)))
+    drop = dict(t=.25, drop_files={'paths': [str(raw)], 'at': [780, 360]})
+    layout = dict(t=.80, type='tap', key='layout-real')
+    odd = render('real-odd', events=[drop, layout], capture_at=1.5)
+    assert 'complete real samples' in odd['recording-check-error']['text']
+    assert 'real-if-hint' not in odd and 'real-input-note' not in odd
+    render('real-file', events=[drop, layout, dict(t=1.35, type='tap', key='format-int8'),
+                                dict(t=1.90, type='tap', key='start-analysis'),
+                                dict(t=2.45, type='mark', name='saved', key='record-1', wait_s=25)],
+           capture_at=3.0)
+    with closing(sqlite3.connect(path / 'real-file.sqlite3')) as db:
+        source, samples, outcome = db.execute('SELECT source, samples, outcome FROM analysis_runs').fetchone()
+    assert outcome == 'Complete' and samples == raw.stat().st_size
+    assert json.loads(source)['File']['format'] == 'RealInt8'
+    raw.unlink()
+    replay = render('real-signal', 'view-iq', library='real-file')
+    assert {'iq-level-legend-0', 'iq-dc-legend-0'} <= replay.keys()
+    assert not {'iq-level-legend-1', 'iq-dc-legend-1'} & replay.keys()
+    texts = {e.get('text') for e in json.loads((path / 'real-signal.tree.json').read_text())['elements']}
+    assert {'RMS I', 'Real input'} <= texts and not {'I/Q gain', 'Quadrature', 'RMS I / Q'} & texts
+
+
 def check_sparse_replay(render, path):
     # A capture can keep a 1 ms epoch every ~150 ms plus irregular event epochs.
     # Build an isolated fixture from the saved example. Never edit a completed run.
@@ -1595,7 +1658,16 @@ def main():
         assert 'command-query' not in gear and 'timeline' in gear
         draft = render('draft', 'new-analysis')
         assert {'save-settings', 'open-iq', 'choose-data', 'configuration-dock',
-                'configuration-panel', 'config-section-input'} <= draft.keys()
+                'configuration-panel', 'config-section-input', 'layout-iq', 'layout-real'} <= draft.keys()
+        real = render('real-draft', 'new-analysis', 'layout-real', 'format-int8')
+        assert real['layout-real']['label'] == 'I only' and 'zero IF' in real['real-input-note']['text']
+        assert 'Doppler sign' in real['real-if-hint']['text']
+        assert real['real-input-if']['color'] == real['real-if-hint']['color'] == real['config-mode']['color']
+        iq = render('back-to-iq', 'new-analysis', 'layout-real', 'layout-iq', hover='layout-real')
+        assert not {'real-input-note', 'real-input-if', 'real-if-hint'} & iq.keys()
+        assert 'nonzero IF' in iq['layout-real']['help']
+        check_real_if(render, 'en')
+        check_real_input(render, path)
         compact = render('compact-draft', 'nav-runs', 'new-analysis', size='800x720')
         assert 'open-iq' in compact
         assert render('play', 'play')['cursor-time']['text'] != 'T + 4.000 s'
@@ -1766,7 +1838,12 @@ def main():
             page = render_case('zh-' + key, 'view-' + key, library='ui')
             assert page['view-' + key]['label'] == title and page['cursor-time']['text'] == 'T + 4.000 s'
         assert render_case('zh-lost', 'jump-LOSS', library='ui')['cn0-read-g16']['text'] == '失锁'
-        assert render_case('zh-new', 'new-analysis', library='ui')['open-iq']['label'] == '选择 IQ…'
+        zh_draft = render_case('zh-new', 'new-analysis', 'layout-real', library='ui')
+        assert zh_draft['open-iq']['label'] == '选择录制文件…'
+        assert zh_draft['layout-real']['label'] == '仅 I 路' and '零中频' in zh_draft['real-input-note']['text']
+        assert '多普勒正负' in zh_draft['real-if-hint']['text']
+        assert not json.loads((path / 'zh-new.tree.json').read_text()).get('tooltip')
+        check_real_if(render_case, 'zh', library='ui')
         assert render_case('zh-compact', size='540x520', library='ui')['open-settings']['label'] == '设置…'
         render_case('zh-tab-help', keyboard_focus=True, library='ui', size='540x520')
         marked = render_case('zh-compact-marker', 'reference-time', 'next-epoch', 'zoom-in', size='540x520', library='ui')

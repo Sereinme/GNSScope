@@ -55,12 +55,18 @@ for command_name in dpkg-deb tar; do
     fi
 done
 
+install_desktop() {
+    local share="$1/share"
+    install -Dm 644 packaging/linux/io.gnsscope.desktop "${share}/applications/io.gnsscope.desktop"
+    install -Dm 644 crates/gnsscope/assets/GNSScope.svg "${share}/icons/hicolor/scalable/apps/io.gnsscope.svg"
+    install -Dm 644 crates/gnsscope/assets/GNSScope-256.png "${share}/icons/hicolor/256x256/apps/io.gnsscope.png"
+}
+
 rm -rf "${package_root}" "${deb_root}"
-mkdir -p "${dist_dir}" "${package_root}/bin" "${package_root}/share/applications"
+mkdir -p "${dist_dir}" "${package_root}/bin"
 install -m 755 "${binary_path}" "${package_root}/bin/gnsscope"
-install -m 644 packaging/linux/io.gnsscope.desktop "${package_root}/share/applications/io.gnsscope.desktop"
+install_desktop "${package_root}"
 install -m 644 README.md README.zh-CN.md "${package_root}/"
-install -Dm 644 crates/gnsscope/assets/GNSScope.svg "${package_root}/share/icons/hicolor/scalable/apps/io.gnsscope.svg"
 install -d "${package_root}/licenses"
 install -m 644 licenses/rune-*.txt "${package_root}/licenses/"
 
@@ -68,12 +74,10 @@ archive_path="${dist_dir}/GNSScope-v${version}-linux-x86_64.tar.gz"
 rm -f "${archive_path}"
 tar -C "$(dirname "${package_root}")" -czf "${archive_path}" "$(basename "${package_root}")"
 
-mkdir -p "${deb_root}/DEBIAN" "${deb_root}/usr/bin" "${deb_root}/usr/share/applications" \
-    "${deb_root}/usr/share/doc/gnsscope"
+mkdir -p "${deb_root}/DEBIAN" "${deb_root}/usr/bin" "${deb_root}/usr/share/doc/gnsscope"
 install -m 755 "${binary_path}" "${deb_root}/usr/bin/gnsscope"
-install -m 644 packaging/linux/io.gnsscope.desktop "${deb_root}/usr/share/applications/io.gnsscope.desktop"
+install_desktop "${deb_root}/usr"
 install -m 644 README.md README.zh-CN.md licenses/rune-*.txt "${deb_root}/usr/share/doc/gnsscope/"
-install -Dm 644 crates/gnsscope/assets/GNSScope.svg "${deb_root}/usr/share/icons/hicolor/scalable/apps/io.gnsscope.svg"
 
 cat >"${deb_root}/DEBIAN/control" <<EOF
 Package: gnsscope
@@ -84,7 +88,7 @@ Architecture: amd64
 Maintainer: GNSScope contributors
 Depends: libc6, libfontconfig1, libgcc-s1, libvulkan1, libwayland-client0, libx11-6, libx11-xcb1, libxcb1, libxkbcommon0
 Description: Offline GPS L1 C/A software receiver and analysis application
- GNSScope processes recorded interleaved IQ files through acquisition,
+ GNSScope processes recorded IQ or real samples through acquisition,
  tracking, navigation-message decoding, observables, continuous PVT,
  persistence, and desktop visualization.
 EOF

@@ -1,8 +1,4 @@
-//! IQ file reader for SDR sample files.
-//!
-//! Supports common formats:
-//! - `i8`: int8 interleaved I/Q (RTL-SDR, HackRF default)
-//! - `i16`: int16 interleaved I/Q (GNSS-SDR test dataset, USRP)
+//! Streaming reader for signed interleaved I/Q and real-only SDR recordings.
 
 use num_complex::Complex;
 use std::fs::File;
@@ -10,13 +6,52 @@ use std::io::{BufReader, Read};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-/// Supported IQ sample formats.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// One sample is one time step, regardless of the number of stored components.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IqFormat {
     /// int8 I/Q interleaved: I0, Q0, I1, Q1, ...
     Int8,
     /// int16 I/Q interleaved (little-endian)
     Int16,
+    /// Signed 8-bit real samples: I0, I1, I2, ...
+    RealInt8,
+    /// Signed little-endian 16-bit real samples.
+    RealInt16,
+}
+
+impl IqFormat {
+    pub const fn bytes_per_sample(self) -> u64 {
+        match self {
+            Self::RealInt8 => 1,
+            Self::Int8 | Self::RealInt16 => 2,
+            Self::Int16 => 4,
+        }
+    }
+
+    pub const fn is_real(self) -> bool {
+        matches!(self, Self::RealInt8 | Self::RealInt16)
+    }
+
+    pub const fn is_int16(self) -> bool {
+        matches!(self, Self::Int16 | Self::RealInt16)
+    }
+
+    pub const fn full_scale(self) -> f64 {
+        if self.is_int16() {
+            32_768.0
+        } else {
+            128.0
+        }
+    }
+
+    pub const fn with_real(self, real: bool) -> Self {
+        match (self.is_int16(), real) {
+            (false, false) => Self::Int8,
+            (true, false) => Self::Int16,
+            (false, true) => Self::RealInt8,
+            (true, true) => Self::RealInt16,
+        }
+    }
 }
 
 /// IQ file reader.
@@ -36,6 +71,12 @@ impl IqReader {
     pub fn open(path: impl AsRef<Path>, format: IqFormat) -> std::io::Result<Self> {
         let file = File::open(path)?;
         let file_size = file.metadata()?.len();
+        if format.is_real() && !file_size.is_multiple_of(format.bytes_per_sample()) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "Incomplete real sample at end of recording",
+            ));
+        }
         Ok(Self {
             timing: None,
             reader: BufReader::with_capacity(256 * 1024, file),
@@ -55,72 +96,68 @@ impl IqReader {
         self.timing
     }
 
-    /// Number of complex samples in the file.
+    /// Number of complete sample times in the file.
     pub fn total_samples(&self) -> u64 {
-        let bytes_per_sample = match self.format {
-            IqFormat::Int8 => 2,
-            IqFormat::Int16 => 4,
-        };
-        self.file_size / bytes_per_sample
+        self.file_size / self.format.bytes_per_sample()
     }
 
-    /// Read up to `count` complex samples into the provided buffer.
-    /// Returns the actual number of samples read.
+    /// Read up to `count` samples. Real recordings enter the complex carrier
+    /// mixer as (I, 0) at the original rate. No Q observation is reconstructed.
     pub fn read(&mut self, buffer: &mut [Complex<f64>], count: usize) -> std::io::Result<usize> {
         let n = count.min(buffer.len());
-        match self.format {
-            IqFormat::Int8 => self.read_int8(buffer, n),
-            IqFormat::Int16 => self.read_int16(buffer, n),
+        let width = self.format.bytes_per_sample() as usize;
+        let bytes = self.read_raw(n * width)?;
+        if self.format.is_real() && !bytes.is_multiple_of(width) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "Recording ended mid-sample",
+            ));
         }
+        let start = self.timing.map(|_| Instant::now());
+        let raw = &self.raw_buffer[..bytes];
+        match self.format {
+            IqFormat::Int8 => {
+                for (sample, &[i, q]) in buffer.iter_mut().zip(raw.as_chunks::<2>().0) {
+                    *sample = Complex::new(i as i8 as f64, q as i8 as f64);
+                }
+            }
+            IqFormat::Int16 => {
+                for (sample, &[a, b, c, d]) in buffer.iter_mut().zip(raw.as_chunks::<4>().0) {
+                    *sample = Complex::new(
+                        i16::from_le_bytes([a, b]) as f64,
+                        i16::from_le_bytes([c, d]) as f64,
+                    );
+                }
+            }
+            IqFormat::RealInt8 => {
+                for (sample, &i) in buffer.iter_mut().zip(raw) {
+                    *sample = Complex::new(i as i8 as f64, 0.0);
+                }
+            }
+            IqFormat::RealInt16 => {
+                for (sample, &i) in buffer.iter_mut().zip(raw.as_chunks::<2>().0) {
+                    *sample = Complex::new(i16::from_le_bytes(i) as f64, 0.0);
+                }
+            }
+        }
+        if let (Some((_, convert)), Some(start)) = (&mut self.timing, start) {
+            *convert += start.elapsed();
+        }
+        self.bytes_read += bytes as u64;
+        Ok(bytes / width)
     }
 
     /// Seek to a specific sample index.
     pub fn seek_to_sample(&mut self, sample_index: u64) -> std::io::Result<()> {
-        let bytes_per_sample = match self.format {
-            IqFormat::Int8 => 2,
-            IqFormat::Int16 => 4,
-        };
-        let byte_offset = sample_index * bytes_per_sample;
+        let byte_offset = sample_index
+            .checked_mul(self.format.bytes_per_sample())
+            .ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::InvalidInput, "Sample offset overflow")
+            })?;
         use std::io::Seek;
         self.reader.seek(std::io::SeekFrom::Start(byte_offset))?;
         self.bytes_read = byte_offset;
         Ok(())
-    }
-
-    fn read_int8(&mut self, buffer: &mut [Complex<f64>], n: usize) -> std::io::Result<usize> {
-        let bytes = self.read_raw(n * 2)?;
-        let start = self.timing.map(|_| Instant::now());
-        let samples_read = bytes / 2;
-        for (sample, iq) in buffer
-            .iter_mut()
-            .zip(self.raw_buffer[..bytes].as_chunks::<2>().0)
-        {
-            *sample = Complex::new(iq[0] as i8 as f64, iq[1] as i8 as f64);
-        }
-        if let (Some((_, convert)), Some(start)) = (&mut self.timing, start) {
-            *convert += start.elapsed();
-        }
-        self.bytes_read += bytes as u64;
-        Ok(samples_read)
-    }
-
-    fn read_int16(&mut self, buffer: &mut [Complex<f64>], n: usize) -> std::io::Result<usize> {
-        let bytes = self.read_raw(n * 4)?;
-        let start = self.timing.map(|_| Instant::now());
-        let samples_read = bytes / 4;
-        for (sample, iq) in buffer
-            .iter_mut()
-            .zip(self.raw_buffer[..bytes].as_chunks::<4>().0)
-        {
-            let i_val = i16::from_le_bytes([iq[0], iq[1]]);
-            let q_val = i16::from_le_bytes([iq[2], iq[3]]);
-            *sample = Complex::new(i_val as f64, q_val as f64);
-        }
-        if let (Some((_, convert)), Some(start)) = (&mut self.timing, start) {
-            *convert += start.elapsed();
-        }
-        self.bytes_read += bytes as u64;
-        Ok(samples_read)
     }
 
     fn read_raw(&mut self, byte_count: usize) -> std::io::Result<usize> {
@@ -140,5 +177,52 @@ impl IqReader {
             *read += start.elapsed();
         }
         Ok(bytes_read)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn real_samples_keep_sign_byte_order_and_sample_offsets() {
+        let path = std::env::temp_dir().join(format!(
+            "gnsscope-real-{}-{}",
+            std::process::id(),
+            fastrand::u64(..)
+        ));
+        for (format, bytes, expected) in [
+            (
+                IqFormat::RealInt8,
+                &[128, 0, 127, 255, 3][..],
+                [-128., 0., 127., -1., 3.],
+            ),
+            (
+                IqFormat::RealInt16,
+                &[0, 128, 0, 0, 255, 127, 255, 255, 2, 1][..],
+                [-32768., 0., 32767., -1., 258.],
+            ),
+        ] {
+            File::create_new(&path).unwrap().write_all(bytes).unwrap();
+            let mut reader = IqReader::open(&path, format).unwrap();
+            assert_eq!(reader.total_samples(), 5);
+            let mut block = [Complex::new(42., 9.); 3];
+            assert_eq!(reader.read(&mut block, 8).unwrap(), 3);
+            assert_eq!(&block, &expected.map(|i| Complex::new(i, 0.))[..3]);
+            assert_eq!(reader.read(&mut block, 3).unwrap(), 2);
+            assert_eq!(&block[..2], &expected.map(|i| Complex::new(i, 0.))[3..]);
+            assert_eq!(reader.read(&mut block, 1).unwrap(), 0);
+            reader.seek_to_sample(2).unwrap();
+            assert_eq!(reader.read(&mut block, 1).unwrap(), 1);
+            assert_eq!(block[0], Complex::new(expected[2], 0.));
+            drop(reader);
+            if format == IqFormat::RealInt8 {
+                assert!(
+                    matches!(IqReader::open(&path, IqFormat::RealInt16), Err(e) if e.kind() == std::io::ErrorKind::InvalidData)
+                );
+            }
+            std::fs::remove_file(&path).unwrap();
+        }
     }
 }

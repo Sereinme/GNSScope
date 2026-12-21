@@ -231,6 +231,7 @@ pub fn solve_wls_with_config(
 enum L2cWeights {
     Screening,
     Cm,
+    Q5,
 }
 
 #[derive(Clone, Copy)]
@@ -271,6 +272,18 @@ fn l2c_screening_config() -> WlsConfig {
         pseudorange_sigma_ref_m: 5.0,
         ..WlsConfig::default()
     }
+}
+
+pub(crate) fn solve_l5(
+    ranges: &[Pseudorange],
+    satellites: &std::collections::BTreeMap<u8, (super::SatPos, &IonoParams)>,
+) -> PvtSolution {
+    solve_model(
+        ranges,
+        Model::L2c(satellites, L2cWeights::Q5),
+        [0.; 3],
+        &WlsConfig::default(),
+    )
 }
 
 pub(crate) fn solve_l2c(
@@ -458,6 +471,10 @@ fn solve_wls_once(
             let iono_m = if apply_atmosphere && config.apply_ionosphere && iono.valid {
                 match model {
                     Model::Legacy(..) => klobuchar_iono(iono, lat_r, lon_r, az, el, t_sv),
+                    Model::L2c(_, L2cWeights::Q5) => {
+                        super::atmosphere::l2c_iono(iono, lat_r, lon_r, az, el, t_sv + tau)
+                            * (120f64 / 115.).powi(2)
+                    }
                     Model::L2c(..) => {
                         super::atmosphere::l2c_iono(iono, lat_r, lon_r, az, el, t_sv + tau)
                     }
@@ -480,7 +497,7 @@ fn solve_wls_once(
             let resid = pr_corrected - predicted;
 
             let sigma_model = match model {
-                Model::Legacy(..) => pseudorange_sigma_model(
+                Model::Legacy(..) | Model::L2c(_, L2cWeights::Q5) => pseudorange_sigma_model(
                     pr.cn0_db_hz,
                     pr.tracking_jitter_chips,
                     apply_atmosphere.then_some(el),

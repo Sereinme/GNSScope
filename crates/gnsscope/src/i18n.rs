@@ -193,7 +193,7 @@ fn lookup(s: &str) -> Option<&'static str> {
         "Event log" => "事件日志",
         "Selected" => "已选用",
         "New analysis" => "新建分析",
-        "Open IQ recording" => "打开 IQ 文件",
+        "Open recording" => "打开录制文件",
         "Toggle configuration" => "显示或隐藏接收机配置",
         "Toggle inspector and configuration" => "显示或隐藏检查器与配置",
         "Switch light / dark theme" => "切换深浅主题",
@@ -265,7 +265,7 @@ fn lookup(s: &str) -> Option<&'static str> {
         "PCPS scan CSV saved" => "PCPS 扫描 CSV 已保存",
         "Could not save PCPS scan CSV" => "无法保存 PCPS 扫描 CSV",
         "Could not open the PCPS CSV save dialog" => "无法打开 PCPS CSV 保存对话框",
-        "Choose interleaved IQ recording" => "选择交错 IQ 录制文件",
+        "Choose IQ or real recording" => "选择 IQ 或单路实采样文件",
         _ => return None,
     })
 }

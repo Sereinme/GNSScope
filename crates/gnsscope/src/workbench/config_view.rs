@@ -14,7 +14,7 @@ pub(super) fn view(state: &State, t: Theme) -> El {
     let editing = matches!(state.selection, Selection::Draft);
     let run = state.display_run();
     let cm = state.shown_settings().cm();
-    let l2c = state.shown_settings().l2c();
+    let l2c = state.shown_settings().cnav();
     let inspecting = !cm && !l2c && run.is_some() && !state.diagnostics.inspector.configuration;
     let mode = match state.selection {
         Selection::Draft => "DRAFT",
@@ -67,8 +67,13 @@ pub(super) fn view(state: &State, t: Theme) -> El {
         }
     }
     let mut header = col().gap(RELATED_GAP).child(heading);
+    let mut real_if = None;
     if editing {
-        header = header.child(draft_header(state, t));
+        let validation = state.draft.file_settings(state.draft_path.as_deref());
+        if state.draft.format.is_real() {
+            real_if = validation.as_ref().ok().map(super::draft::RealIf::check);
+        }
+        header = header.child(draft_header(state, t, validation.err()));
     } else if !inspecting && let Some(source) = state.displayed_source() {
         header = header.child(
             col()
@@ -87,19 +92,20 @@ pub(super) fn view(state: &State, t: Theme) -> El {
     }
     let mut config = sidebar_panel().key("configuration-panel");
     if l2c {
+        let l5 = state.shown_settings().l5();
         let lang = state.ui.language;
         return config
             .child(header)
             .child(divider(t))
-            .child(label("GPS-L2C", TITLE, t.ink).key("l2c-configuration"))
+            .child(label(state.shown_settings().signal.title(), TITLE, t.ink).key(if l5 {"l5-configuration"}else{"l2c-configuration"}))
             .child(readout_row(
                 "I/Q",
                 lang.choose("Signed Int8", "有符号 Int8"),
                 t,
             ))
-            .child(readout_row("Sampling", "10.23 Msps", t))
+            .child(readout_row("Sampling", if l5 {"30.69 Msps"} else {"10.23 Msps"}, t))
             .child(readout_row("IF offset", "0 Hz", t))
-            .child(readout_row(lang.choose("Tracking", "跟踪"), "CM / CL", t))
+            .child(readout_row(lang.choose("Tracking", "跟踪"), if l5 {"Q5 / I5"} else {"CM / CL"}, t))
             .child(readout_row(
                 lang.choose("Ephemeris", "星历"),
                 lang.choose("CNAV only", "仅 CNAV"),
@@ -107,10 +113,10 @@ pub(super) fn view(state: &State, t: Theme) -> El {
             ))
             .child(
                 label(
-                    lang.choose(
+                    if l5 {lang.choose("Q5 pilot · I5 data · 6 s CNAV. Position requires four healthy satellites.","Q5 导频 · I5 数据 · 6 秒 CNAV。定位至少需要四颗健康卫星。") } else {lang.choose(
                         "Multi-satellite positioning · Full recording",
                         "多星自主定位 · 整段录制",
-                    ),
+                    )},
                     UI_BODY,
                     t.muted,
                 )
@@ -198,28 +204,54 @@ pub(super) fn view(state: &State, t: Theme) -> El {
         }
         let mut content = col().gap(ITEM_GAP);
         if index == 0 && editing {
-            let mut formats = row()
-                .center_y()
-                .gap(ITEM_GAP)
-                .child(label("IQ format", UI_BODY, t.muted).grow(1.0));
-            for (format, key, name) in [
-                (IqFormat::Int8, "format-int8", "Int8"),
-                (IqFormat::Int16, "format-int16", "Int16 LE"),
+            let current = state.draft.format;
+            for (title, choices) in [
+                (
+                    "Layout",
+                    [
+                        (current.with_real(false), "layout-iq", "I/Q"),
+                        (current.with_real(true), "layout-real", "I only"),
+                    ],
+                ),
+                (
+                    "Encoding",
+                    [
+                        (
+                            IqFormat::Int8.with_real(current.is_real()),
+                            "format-int8",
+                            "Int8",
+                        ),
+                        (
+                            IqFormat::Int16.with_real(current.is_real()),
+                            "format-int16",
+                            "Int16 LE",
+                        ),
+                    ],
+                ),
             ] {
-                let selected = format == state.draft.format;
-                formats = formats.child(
-                    button(t, key, name, selected, false)
-                        .role("radio")
-                        .checked(selected)
-                        .on_press(move |s: &mut State| {
+                let mut buttons = row()
+                    .center_y()
+                    .gap(ITEM_GAP)
+                    .child(label(title, UI_BODY, t.muted).grow(1.0));
+                for (format, key, name) in choices {
+                    let selected = current == format;
+                    let mut choice = button(t, key, name, selected, false);
+                    if key == "layout-real" && !selected {
+                        choice = choice
+                            .help(crate::i18n::tr(super::draft::REAL_IF_HELP))
+                            .help_delay(super::HELP_DELAY);
+                    }
+                    buttons = buttons.child(choice.role("radio").checked(selected).on_press(
+                        move |s: &mut State| {
                             if matches!(s.selection, Selection::Draft) {
                                 s.draft.set_format(format);
                                 s.draft_error = None;
                             }
-                        }),
-                );
+                        },
+                    ));
+                }
+                content = content.child(buttons);
             }
-            content = content.child(formats);
         }
         for &field in fields {
             let (key, title, unit) = field.info();
@@ -235,6 +267,11 @@ pub(super) fn view(state: &State, t: Theme) -> El {
                     .key(format!("snapshot-{key}"))
             };
             content = content.child(item);
+            if matches!(field, Field::If)
+                && let Some(advice) = real_if
+            {
+                content = content.child(advice.hint(t));
+            }
         }
         if index == 3
             && let Some([lat, lon, alt]) = settings.initial_position_lla_deg_m
@@ -297,7 +334,7 @@ pub(super) fn view(state: &State, t: Theme) -> El {
                     if settings.use_rinex_nav_environment {
                         "ENV · GNSSCOPE_RINEX_NAV"
                     } else if settings.auto_discover_colocated_nav {
-                        "Search beside IQ file"
+                        "Search beside recording"
                     } else {
                         "Broadcast NAV only"
                     },
@@ -351,8 +388,7 @@ fn switches(section: usize) -> &'static [Switch] {
     }
 }
 
-fn draft_header(state: &State, t: Theme) -> El {
-    let validation = state.draft.file_settings(state.draft_path.as_deref());
+fn draft_header(state: &State, t: Theme, validation_error: Option<String>) -> El {
     let source = state
         .draft_path
         .as_deref()
@@ -362,7 +398,7 @@ fn draft_header(state: &State, t: Theme) -> El {
                 .to_string_lossy()
                 .into_owned()
         })
-        .unwrap_or_else(|| crate::i18n::tr("No IQ file selected"));
+        .unwrap_or_else(|| crate::i18n::tr("No recording selected"));
     let mut header = col()
         .gap(ITEM_GAP)
         .child(
@@ -377,9 +413,16 @@ fn draft_header(state: &State, t: Theme) -> El {
                         .truncate(),
                 )
                 .child(
-                    icon_button(t, "open-iq", "Choose IQ…", Icon::Folder, false, false)
-                        .help_keys([command_key('O')])
-                        .on_press_tx(State::open_file),
+                    icon_button(
+                        t,
+                        "open-iq",
+                        "Choose recording…",
+                        Icon::Folder,
+                        false,
+                        false,
+                    )
+                    .help_keys([command_key('O')])
+                    .on_press_tx(State::open_file),
                 )
                 .child(
                     icon_button(
@@ -420,7 +463,7 @@ fn draft_header(state: &State, t: Theme) -> El {
                             "Start analysis"
                         },
                         true,
-                        state.draft_path.is_none() || validation.is_err(),
+                        state.draft_path.is_none() || validation_error.is_some(),
                     )
                     .on_press(State::start_file),
                 ),
@@ -431,8 +474,11 @@ fn draft_header(state: &State, t: Theme) -> El {
             (Signal::L1, "signal-l1ca"),
             (Signal::Cm, "signal-l2cm"),
             (Signal::L2c, "signal-l2c"),
+            (Signal::L5, "signal-l5"),
         ] {
-            if state.draft.has_metadata() && signal == Signal::L1 {
+            if state.draft.has_metadata()
+                && (signal == Signal::L1 || (signal == Signal::L5) != state.draft.options.l5())
+            {
                 continue;
             }
             let selected = signal == state.draft.options.signal;
@@ -448,7 +494,7 @@ fn draft_header(state: &State, t: Theme) -> El {
         }
         header = header.child(signals);
     }
-    if let Some(error) = validation.err().or_else(|| state.draft_error.clone()) {
+    if let Some(error) = validation_error.or_else(|| state.draft_error.clone()) {
         header = header.child(
             label(error, UI_BODY, t.danger)
                 .key("draft-error")

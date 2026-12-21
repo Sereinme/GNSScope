@@ -9,11 +9,23 @@ use std::{fs, path::Path};
 struct Preset {
     version: u8,
     int16: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    real: bool,
     receiver: Settings,
 }
 impl Preset {
+    fn new(receiver: Settings, format: IqFormat) -> Self {
+        // Older builds must reject real input instead of reading it as IQ.
+        Self {
+            version: if format.is_real() { 2 } else { 1 },
+            int16: format.is_int16(),
+            real: format.is_real(),
+            receiver,
+        }
+    }
+
     fn draft(self) -> Result<Draft, String> {
-        if self.version != 1 {
+        if !matches!((self.version, self.real), (1, false) | (2, true)) {
             return Err("Unsupported preset version".into());
         }
         let format = if self.int16 {
@@ -28,7 +40,7 @@ impl Preset {
         {
             return Err("Invalid initial coordinates".into());
         }
-        let draft = Draft::new(self.receiver, format);
+        let draft = Draft::new(self.receiver, format.with_real(self.real));
         draft.settings()?;
         Ok(draft)
     }
@@ -64,11 +76,7 @@ pub(super) fn save(s: &mut State, tx: &mut Tx) {
                 .map_or(IqFormat::Int8, Source::encoding),
         )
     };
-    let preset = Preset {
-        version: 1,
-        int16: matches!(format, IqFormat::Int16),
-        receiver,
-    };
+    let preset = Preset::new(receiver, format);
     let mut opts = dialog(s, "Save receiver settings");
     opts.file_name = Some("GNSScope-receiver.json".into());
     tx.save_file(opts, move |s: &mut State, result, _| {
@@ -105,15 +113,124 @@ pub(super) fn load(s: &mut State, tx: &mut Tx) {
                 Ok(draft) => {
                     s.open_draft();
                     s.draft.use_preset(draft);
-                    s.notice = Some(
-                        "Receiver preset loaded · Review the IQ format and sample rate".into(),
-                    );
+                    s.notice =
+                        Some("Receiver preset loaded · Review the sample format and rate".into());
                 }
                 Err(e) => s.archive_error = Some(format!("Preset was not loaded · {e}")),
             }
         },
     );
 }
+
+pub(super) const REAL_IF_HELP: &str =
+    "At nonzero IF, I-only input works when the signal and its mirror are separate.";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum RealIf {
+    Zero,
+    NearZero,
+    Nyquist,
+    NearNyquist,
+    SeparateSearch,
+}
+
+impl RealIf {
+    pub(super) fn check(cfg: &Settings) -> Self {
+        // The search and its reflection meet at DC or Nyquist. The recording's
+        // actual front-end bandwidth cannot be inferred from the search span.
+        let offset = cfg.intermediate_frequency_hz.abs();
+        let nyquist = cfg.sample_rate_hz as f64 / 2.;
+        if offset == 0. {
+            Self::Zero
+        } else if offset <= cfg.doppler_max_hz {
+            Self::NearZero
+        } else if offset == nyquist {
+            Self::Nyquist
+        } else if nyquist - offset <= cfg.doppler_max_hz {
+            Self::NearNyquist
+        } else {
+            Self::SeparateSearch
+        }
+    }
+
+    pub(super) fn hint(self, t: Theme) -> El {
+        let text = match self {
+            Self::Zero => {
+                "For nonzero IF, enter the recorded value. At zero IF, the Doppler sign is ambiguous."
+            }
+            Self::NearZero => "The IF is near 0 Hz. A mirror peak may interfere with acquisition.",
+            Self::Nyquist => "At half the sample rate, the Doppler sign is ambiguous.",
+            Self::NearNyquist => {
+                "The IF is near half the sample rate. A mirror peak may interfere with acquisition."
+            }
+            Self::SeparateSearch => REAL_IF_HELP,
+        };
+        label(
+            text,
+            UI_DETAIL,
+            if self == Self::SeparateSearch {
+                t.muted
+            } else {
+                t.amber
+            },
+        )
+        .key("real-if-hint")
+        .role("status")
+        .w_full()
+        .wrap()
+    }
+
+    fn readout(self, hz: f64, t: Theme) -> El {
+        let note = match self {
+            Self::Zero => "At zero IF, tracking and positioning may suffer. Use I/Q if available.",
+            Self::Nyquist => {
+                "The signal and its mirror coincide. Check the recorded sample rate and IF."
+            }
+            Self::NearZero | Self::NearNyquist => {
+                "The Doppler search overlaps its mirror. Check the sample rate, IF and Doppler range."
+            }
+            Self::SeparateSearch => {
+                "The Doppler search is clear of its mirror. Symmetric peaks are normal."
+            }
+        };
+        let ink = if self == Self::SeparateSearch {
+            t.ink
+        } else {
+            t.amber
+        };
+        let offset = row()
+            .gap(RELATED_GAP)
+            .child(
+                label("IF offset", BODY, t.muted)
+                    .grow(1.)
+                    .min_w(0.)
+                    .truncate(),
+            )
+            .child(
+                literal(format!("{hz} Hz"), MONO, ink)
+                    .key("real-input-if")
+                    .max_w(132.)
+                    .truncate(),
+            );
+        let explanation = label(note, BODY, t.muted)
+            .key("real-input-note")
+            .role("status")
+            .wrap();
+        columns(t, offset, explanation, ITEM_GAP)
+    }
+}
+
+fn columns(t: Theme, left: El, right: El, stacked_gap: f32) -> El {
+    if t.content_width >= 640. {
+        row()
+            .gap(GROUP_GAP)
+            .child(left.grow(1.).min_w(0.))
+            .child(right.grow(1.).min_w(0.))
+    } else {
+        col().gap(stacked_gap).child(left).child(right)
+    }
+}
+
 pub(super) fn details(s: &State, t: Theme) -> El {
     let mut body = panel(t).key("draft-check").child(
         row()
@@ -155,9 +272,17 @@ pub(super) fn details(s: &State, t: Theme) -> El {
             );
         }
     };
-    let (encoding, bytes) = match s.draft.format {
-        IqFormat::Int16 => ("Int16 LE", 4_u64),
-        IqFormat::Int8 => ("Int8", 2),
+    let format = s.draft.format;
+    let bytes = format.bytes_per_sample();
+    let encoding = if format.is_int16() {
+        "Int16 LE"
+    } else {
+        "Int8"
+    };
+    let layout = if format.is_real() {
+        "I only"
+    } else {
+        "interleaved I/Q"
     };
     let line = |title: &str, value: String| {
         row()
@@ -173,7 +298,7 @@ pub(super) fn details(s: &State, t: Theme) -> El {
             _ => {
                 return body.child(
                     label(
-                        "File is unavailable. Choose a readable IQ recording.",
+                        "File is unavailable. Choose a readable recording.",
                         BODY,
                         t.danger,
                     )
@@ -181,7 +306,9 @@ pub(super) fn details(s: &State, t: Theme) -> El {
                 );
             }
         };
-        let duration = (m.len() / bytes) as f64 / cfg.sample_rate_hz as f64;
+        let available = m.len() / bytes;
+        let duration = available as f64 / cfg.sample_rate_hz as f64;
+        span = cfg.file_samples(available) as f64 / cfg.sample_rate_hz as f64;
         body = body.child(line(
             "Input file",
             format!("{:.2} MiB   /   {duration:.3} s", m.len() as f64 / 1048576.),
@@ -196,9 +323,6 @@ pub(super) fn details(s: &State, t: Theme) -> El {
                 .wrap(),
             );
         }
-        if cfg.l2() {
-            span = duration;
-        }
         let fraction = (span / duration.max(0.000001)).min(1.0) as f32;
         body = body.child(
             canvas_with(move |[w, h], _| {
@@ -212,7 +336,6 @@ pub(super) fn details(s: &State, t: Theme) -> El {
             .radius(2.)
             .fill(t.grid),
         );
-        span = span.min(duration);
     }
     let search = if cfg.prn == 0 {
         "All 32 GPS satellites".to_string()
@@ -221,7 +344,7 @@ pub(super) fn details(s: &State, t: Theme) -> El {
     };
     let summary = col()
         .gap(ITEM_GAP)
-        .child(line("Encoding", format!("{encoding} · interleaved I/Q")))
+        .child(line("Encoding", format!("{encoding} · {layout}")))
         .child(line(
             "Sampling",
             format!("{:.3} Msps", cfg.sample_rate_hz as f64 / 1e6),
@@ -233,9 +356,12 @@ pub(super) fn details(s: &State, t: Theme) -> El {
                 "{:.1} MiB",
                 span * cfg.sample_rate_hz as f64 * bytes as f64 / 1048576.
             ),
-        ))
-        .grow(1.)
-        .min_w(0.);
+        ));
+    if cfg.l5() {
+        return body
+            .child(line("GPS-L5", "Q5 / I5 · NH20 / NH10 · CNAV".into()))
+            .child(summary);
+    }
     if cfg.l2c() {
         return body
             .child(line("GPS-L2C", "CM / CL · CNAV · PVT".into()))
@@ -269,17 +395,15 @@ pub(super) fn details(s: &State, t: Theme) -> El {
                 yes(cfg.enable_carrier_smoothing),
                 yes(cfg.enable_kalman)
             ),
-        ))
-        .grow(1.)
-        .min_w(0.);
-    let layout = if t.content_width >= 640. {
-        row().gap(GROUP_GAP)
-    } else {
-        col().gap(GROUP_GAP)
-    };
+        ));
     body = body
         .child(divider(t))
-        .child(layout.child(summary).child(receiver));
+        .child(columns(t, summary, receiver, GROUP_GAP));
+    if format.is_real() {
+        body = body
+            .child(divider(t))
+            .child(RealIf::check(&cfg).readout(cfg.intermediate_frequency_hz, t));
+    }
     if cfg.prn != 0 || span < 2. {
         body=body.child(label("Short or single-channel runs are for signal inspection. Use all PRNs and a longer recording for a position fix.",BODY,t.amber).wrap());
     }
@@ -294,30 +418,67 @@ pub(super) fn details(s: &State, t: Theme) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn real_if_advice_tracks_both_edges_of_the_sampled_band() {
+        let mut cfg = Settings {
+            sample_rate_hz: 10_230_000,
+            doppler_max_hz: 10_000.,
+            ..Settings::default()
+        };
+        for (hz, expected) in [
+            (0., RealIf::Zero),
+            (10_000., RealIf::NearZero),
+            (10_001., RealIf::SeparateSearch),
+            (2_557_500., RealIf::SeparateSearch),
+            (5_104_999., RealIf::SeparateSearch),
+            (5_105_000., RealIf::NearNyquist),
+            (5_115_000., RealIf::Nyquist),
+        ] {
+            for signed in [hz, -hz] {
+                cfg.intermediate_frequency_hz = signed;
+                assert_eq!(RealIf::check(&cfg), expected, "IF {signed} Hz");
+            }
+        }
+    }
+
     #[test]
     fn invalid_preset_cannot_start_a_receiver() {
         let receiver = Settings {
             sample_rate_hz: 0,
             ..Default::default()
         };
-        assert!(
-            Preset {
-                version: 1,
-                int16: true,
-                receiver
-            }
-            .draft()
-            .is_err()
-        );
+        assert!(Preset::new(receiver, IqFormat::Int16).draft().is_err());
         let receiver = Draft::default().settings().unwrap();
-        let draft = Preset {
-            version: 1,
-            int16: true,
-            receiver,
-        }
-        .draft()
-        .unwrap();
+        let legacy = serde_json::json!({"version":1, "int16":true, "receiver":receiver});
+        let draft = serde_json::from_value::<Preset>(legacy)
+            .unwrap()
+            .draft()
+            .unwrap();
         assert_eq!(draft.settings().unwrap(), receiver);
         assert!(matches!(draft.format, IqFormat::Int16));
+    }
+
+    #[test]
+    fn presets_keep_layout_and_long_window() {
+        let receiver = Settings {
+            duration_ms: 3_600_000,
+            ..Settings::default()
+        };
+        for format in [
+            IqFormat::Int8,
+            IqFormat::Int16,
+            IqFormat::RealInt8,
+            IqFormat::RealInt16,
+        ] {
+            let value = serde_json::to_value(Preset::new(receiver, format)).unwrap();
+            assert_eq!(value.get("real").is_some(), format.is_real());
+            let draft = serde_json::from_value::<Preset>(value)
+                .unwrap()
+                .draft()
+                .unwrap();
+            assert_eq!(draft.settings().unwrap(), receiver);
+            assert_eq!(draft.format, format);
+        }
     }
 }

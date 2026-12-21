@@ -251,9 +251,13 @@ pub(super) fn view(s: &State, t: Theme, width: f32) -> El {
         .key("reference-delta")
         .transition(Transition::none())
     });
-    // Reserve one column for both readouts, including their three-digit seconds.
+    // Keep the millisecond readouts aligned as the cursor crosses 1000 s.
+    let long_window = duration >= 1_000_000;
     let readout = if narrow {
-        let mut stack = col().min_w(98.).px(3.).child(cursor_time);
+        let mut stack = col()
+            .min_w(if long_window { 112. } else { 98. })
+            .px(3.)
+            .child(cursor_time);
         if let Some(delta) = delta.take() {
             stack = stack.child(delta);
         }
@@ -455,8 +459,18 @@ pub(super) fn view(s: &State, t: Theme, width: f32) -> El {
     if let Some(delta) = delta {
         reference = reference.child(delta);
     }
+    let metric_label = if narrow && long_window {
+        match metric {
+            Metric::Tracking => s.ui.language.choose("Tracked", "跟踪星数"),
+            Metric::Power => "dBFS",
+            Metric::Cn0 => "C/N₀",
+            Metric::Pdop => metric.title(),
+        }
+    } else {
+        metric.title()
+    };
     bar = bar.child(reference).child(
-        button(t, "metric", metric.title(), false, false)
+        button(t, "metric", metric_label, false, false)
             .px(4.)
             .label(i18n::tr("Cycle timeline measurement"))
             .a11y_value(i18n::tr(metric.title()))

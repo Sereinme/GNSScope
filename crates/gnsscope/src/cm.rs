@@ -370,7 +370,12 @@ mod tests {
             cm.csv()
                 .contains("GPS-L2CM-G28,GPS-L2CM,G28,summary,,,,Searching")
         );
-        assert!(serde_json::from_str::<Settings>(r#"{"signal":"GPS-L5"}"#).is_err());
+        assert!(
+            serde_json::from_str::<Settings>(r#"{"signal":"GPS-L5"}"#)
+                .unwrap()
+                .l5()
+        );
+        assert!(serde_json::from_str::<Settings>(r#"{"signal":"GPS-unknown"}"#).is_err());
         Ok(())
     }
 

@@ -32,6 +32,14 @@ pub fn satellite_position(eph: &Ephemeris, t: f64) -> SatPos {
 
 /// IS-GPS-200N Table 30-II. Mean motion uses A0, radius uses Ak.
 pub(crate) fn cnav_position(cnav: &crate::nav::cnav::CnavEphemeris, t: f64) -> SatPos {
+    cnav_position_with_isc(cnav, t, cnav.isc_l2c)
+}
+
+pub(crate) fn cnav_position_with_isc(
+    cnav: &crate::nav::cnav::CnavEphemeris,
+    t: f64,
+    isc: f64,
+) -> SatPos {
     let eph = &cnav.eph;
     let a0 = eph.sqrt_a * eph.sqrt_a;
     let tk = gps_time_diff(t, eph.toe);
@@ -39,7 +47,7 @@ pub(crate) fn cnav_position(cnav: &crate::nav::cnav::CnavEphemeris, t: f64) -> S
     let mk = eph.m0 + (n0 + eph.delta_n + 0.5 * cnav.delta_n_dot * tk) * tk;
     let mut sat = propagate(eph, t, tk, a0 + cnav.a_dot * tk, mk);
     // §30.3.3.3.1.1. The shared clock model already subtracts raw TGD.
-    sat.clock_correction_s += cnav.isc_l2c;
+    sat.clock_correction_s += isc;
     sat
 }
 
