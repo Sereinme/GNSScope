@@ -18,7 +18,13 @@ GNSScope 是用 Rust 编写的 **GPS 离线软件接收机**。可分别处理 L
 
 ## 启动工作台
 
-可以直接下载 [macOS、Windows 或 Linux 发行包](https://github.com/Sereinme/GNSScope/releases/latest)。[Rune 工作台](crates/gnsscope/Cargo.toml)是仓库中唯一的桌面应用。如需从源码运行，请先安装稳定版 Rust 和 Git，macOS 还需要 Xcode Command Line Tools。在仓库根目录运行以下命令。
+下载 [GNSScope 0.8.0 官方发行包](https://github.com/Sereinme/GNSScope/releases/tag/v0.8.0)。以下要求仅适用于本版官方包。
+
+- **macOS**　Apple 芯片和 Intel 两个 DMG 均需 macOS 13.0 或更新版本。
+- **Linux x86_64**　DEB 和 `tar.gz` 均需 glibc 2.35 或更新版本（Debian 和 Ubuntu 上为 `libc6 >= 2.35`）以及可用的 Vulkan 驱动。本次 CI 在 Ubuntu 22.04 上解包验证。
+- **Windows x64**　安装版和便携 ZIP 可能需要另行安装 Microsoft Visual C++ 运行库。
+
+[Rune 工作台](crates/gnsscope/Cargo.toml)是仓库中唯一的桌面应用。如需从源码运行，请先安装稳定版 Rust 和 Git，macOS 还需要 Xcode Command Line Tools。在仓库根目录运行以下命令。
 
 ```sh
 cargo run --release --locked
