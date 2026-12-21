@@ -48,12 +48,25 @@ if [[ ! -x "${binary_path}" ]]; then
     printf 'GNSScope binary not found: %s\n' "${binary_path}" >&2
     exit 1
 fi
-for command_name in dpkg-deb tar; do
+for command_name in dpkg-deb objdump tar; do
     if ! command -v "${command_name}" >/dev/null 2>&1; then
         printf 'Required command not found: %s\n' "${command_name}" >&2
         exit 1
     fi
 done
+
+if ! LC_ALL=C objdump -f "${binary_path}" | grep -q 'file format elf64-x86-64$'; then
+    printf 'Expected an x86-64 ELF binary for the amd64 package\n' >&2
+    exit 1
+fi
+# libc6 also ships libm and the loader. Include their version needs, skipping weak references.
+glibc_min="$(LC_ALL=C objdump -p "${binary_path}" |
+    awk '$2 == "0x00" && $NF ~ /^GLIBC_[0-9]+(\.[0-9]+)+$/ { print substr($NF, 7) }' |
+    sort -V | tail -n 1)"
+if [[ -z "${glibc_min}" ]]; then
+    printf 'No required GLIBC version found in %s\n' "${binary_path}" >&2
+    exit 1
+fi
 
 install_desktop() {
     local share="$1/share"
@@ -86,11 +99,11 @@ Section: science
 Priority: optional
 Architecture: amd64
 Maintainer: GNSScope contributors
-Depends: libc6, libfontconfig1, libgcc-s1, libvulkan1, libwayland-client0, libx11-6, libx11-xcb1, libxcb1, libxkbcommon0
-Description: Offline GPS L1 C/A software receiver and analysis application
- GNSScope processes recorded IQ or real samples through acquisition,
- tracking, navigation-message decoding, observables, continuous PVT,
- persistence, and desktop visualization.
+Depends: libc6 (>= ${glibc_min}), libfontconfig1, libgcc-s1, libvulkan1, libwayland-client0, libx11-6, libx11-xcb1, libxcb1, libxkbcommon0
+Description: Offline software receiver for GPS L1 C/A, L2C and L5 recordings
+ GNSScope processes one signal at a time from recorded I/Q samples.
+ L1 C/A also supports real samples. The desktop workbench displays
+ acquisition, tracking, navigation messages, observables and PVT solutions.
 EOF
 
 deb_path="${dist_dir}/GNSScope-v${version}-linux-x86_64.deb"

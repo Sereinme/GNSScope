@@ -106,13 +106,25 @@ jobs:
             libxkbcommon-x11-dev libwayland-dev libvulkan1 mesa-vulkan-drivers libdbus-1-dev pkg-config desktop-file-utils
       - run: cargo build --release --locked -p gnsscope
       - name: Build and inspect Linux packages
+        shell: bash
         run: |
           ./scripts/package-linux.sh --skip-build
-          dpkg-deb --info target/release/dist/*.deb
-          dpkg-deb --extract target/release/dist/*.deb "$RUNNER_TEMP/deb"
+          deb=./target/release/dist/GNSScope-v${{ needs.version.outputs.version }}-linux-x86_64.deb
+          dpkg-deb --info "$deb"
+          test "$(dpkg-deb --field "$deb" Architecture)" = amd64
+          dpkg-deb --extract "$deb" "$RUNNER_TEMP/deb"
           tar -xzf target/release/dist/*.tar.gz -C "$RUNNER_TEMP"
           cmp target/release/gnsscope "$RUNNER_TEMP/deb/usr/bin/gnsscope"
           cmp target/release/gnsscope "$RUNNER_TEMP/GNSScope-${{ needs.version.outputs.version }}/bin/gnsscope"
+          glibc=$(LC_ALL=C readelf --version-info --wide "$RUNNER_TEMP/deb/usr/bin/gnsscope" |
+            awk '$2 == "Name:" && $3 ~ /^GLIBC_[0-9.]+$/ && $5 == "none" { print substr($3, 7) }' |
+            sort -V | tail -n 1)
+          test -n "$glibc"
+          depends=$(dpkg-deb --field "$deb" Depends)
+          if [[ ", $depends, " != *", libc6 (>= $glibc), "* ]]; then
+            echo "Expected libc6 (>= $glibc) in DEB dependencies: $depends" >&2
+            exit 1
+          fi
           for prefix in "$RUNNER_TEMP/deb/usr" "$RUNNER_TEMP/GNSScope-${{ needs.version.outputs.version }}"; do
             desktop="$prefix/share/applications/io.gnsscope.desktop"
             desktop-file-validate "$desktop"
@@ -122,6 +134,8 @@ jobs:
           done
           ldd target/release/gnsscope | tee "$RUNNER_TEMP/deps"
           if grep -q 'not found' "$RUNNER_TEMP/deps"; then exit 1; fi
+          sudo apt-get install -y --no-install-recommends "$deb"
+          cmp target/release/gnsscope /usr/bin/gnsscope
       - name: Run Linux release smoke (headless, no display) for both packages
         # The smoke script unsets DISPLAY/WAYLAND_DISPLAY: Rune's headless --snap path
         # renders through Vulkan, using the lavapipe software driver installed above.
@@ -147,11 +161,14 @@ jobs:
     runs-on: windows-2022
     env:
       GNSSCOPE_VERSION: ${{ needs.version.outputs.version }}
+      GNSSCOPE_EXE: target/x86_64-pc-windows-msvc/release/gnsscope.exe
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - name: Link the application icon into the Rune executable
         shell: pwsh
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
         run: |
           $rc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\rc.exe" | Sort-Object FullName -Descending | Select-Object -First 1
           if (-not $rc) { throw 'Windows SDK resource compiler not found' }
@@ -160,13 +177,14 @@ jobs:
           & $rc.FullName /nologo /fo $res GNSScope.rc
           if ($LASTEXITCODE -ne 0) { throw 'Icon compilation failed' }
           Pop-Location
-          cargo rustc --locked --release -p gnsscope --bin gnsscope -- "-Clink-arg=$res"
+          # Keep the static CRT flag off host build scripts and procedural macros.
+          cargo rustc --locked --release --target x86_64-pc-windows-msvc -p gnsscope --bin gnsscope -- "-Clink-arg=$res"
           if ($LASTEXITCODE -ne 0) { throw 'Rune build failed' }
       - name: Build installer and portable archive
         shell: pwsh
         run: |
           $dist = New-Item -ItemType Directory -Force target/release/dist
-          $sourceExe = (Resolve-Path target/release/gnsscope.exe).Path
+          $sourceExe = (Resolve-Path $env:GNSSCOPE_EXE).Path
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { throw 'Inno Setup compiler not found' }
           & $iscc "/DMyAppVersion=$env:GNSSCOPE_VERSION" "/DMySourceExe=$sourceExe" "/DMyOutputDir=$($dist.FullName)" packaging/windows/GNSScope.iss
@@ -191,13 +209,21 @@ jobs:
           $productVersion = $info.ProductVersion.TrimEnd(' ')
           Write-Host "Installer FileVersion='$fileVersion' ProductVersion='$productVersion'"
           if ($fileVersion -cne $env:GNSSCOPE_VERSION -or $productVersion -cne $env:GNSSCOPE_VERSION) { throw 'Installer version metadata mismatch' }
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $dumpbin = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+          if (-not $dumpbin) { throw 'MSVC dumpbin not found' }
+          foreach ($exe in $env:GNSSCOPE_EXE, $setup.FullName) {
+            $imports = & $dumpbin /nologo /dependents $exe
+            $imports
+            if ($LASTEXITCODE -ne 0 -or -not ($imports -match '^\s*kernel32\.dll\s*$')) { throw "Cannot verify imports for $exe" }
+            if ($imports -match '^\s*(vcruntime|msvcp|msvcr|concrt|vcomp)\d\S*\.dll\s*$') { throw "External MSVC runtime required by $exe" }
+          }
           $installed = Join-Path $env:RUNNER_TEMP 'installed'
           $process = Start-Process -FilePath $setup.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/DIR=$installed" -PassThru -Wait
           if ($process.ExitCode -ne 0) { throw "Silent install exited $($process.ExitCode)" }
           $installedExe = Join-Path $installed 'GNSScope.exe'
           if (-not (Test-Path $installedExe)) { throw 'Silent install did not place GNSScope.exe' }
-          $sourceExe = (Resolve-Path target/release/gnsscope.exe).Path
-          if ((Get-FileHash $installedExe).Hash -ne (Get-FileHash $sourceExe).Hash) { throw 'Installed executable differs from built executable' }
+          if ((Get-FileHash $installedExe).Hash -ne (Get-FileHash $env:GNSSCOPE_EXE).Hash) { throw 'Installed executable differs from built executable' }
       - name: Run Windows release smoke (headless)
         # Headless --snap needs no interactive desktop; Rune selects the software WARP
         # adapter when the runner exposes no display GPU.
