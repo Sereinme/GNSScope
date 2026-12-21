@@ -85,6 +85,7 @@ fn locator() -> indexed::Window {
     indexed::Window {
         archive: std::env::var("COMPARE_ARCHIVE").map_or(n, |id| id.parse().unwrap()),
         end: n * FS,
+        v01: false,
     }
 }
 fn cn(i: u64, p: u8) -> f64 {

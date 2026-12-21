@@ -17,6 +17,7 @@ const STEP: u64 = FS / 5;
 pub(super) struct Window {
     pub archive: u64,
     pub end: u64,
+    pub v01: bool,
 }
 impl Window {
     pub fn new(run: &Run) -> Option<Self> {
@@ -27,6 +28,7 @@ impl Window {
         Some(Self {
             archive: s.archive_id?,
             end: run.samples as u64,
+            v01: s.is_l5_v01(),
         })
     }
     pub fn series(self) -> Series {

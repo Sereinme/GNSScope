@@ -13,6 +13,9 @@ use std::{
 
 const STEP: u64 = FS / 5;
 
+#[cfg(test)]
+mod v01;
+
 fn invalid() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
@@ -55,6 +58,12 @@ pub(crate) struct Indexed {
 }
 
 impl Snapshot {
+    // The library is attached when reading a saved run. Live L5 snapshots
+    // also lack seal tags until both streams have finished.
+    pub(crate) fn is_l5_v01(&self) -> bool {
+        self.l5 && self.archive_id.is_some() && self.library.is_some() && self.seals.is_none()
+    }
+
     fn open_at(&self, library: &Path) -> io::Result<Indexed> {
         let dir = sidecar(library, self.archive_id.ok_or_else(invalid)?);
         let events = Reader::open(&dir)?;
