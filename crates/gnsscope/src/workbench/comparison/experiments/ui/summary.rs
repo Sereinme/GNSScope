@@ -99,7 +99,7 @@ fn table(s: &State, t: Theme, r: &report::Report, i: usize, base: usize) -> El {
     let rec = |id: i64| s.records.iter().find(|r| r.id == id);
     let Some(record) = rec(id) else { return col() };
     let heading = format!("#{id}  {}", name(s, record));
-    let mut block = panel(t).px(RELATED_GAP).gap(ITEM_GAP).min_w(0.).child(
+    let mut block = panel(t).gap(ITEM_GAP).min_w(0.).child(
         line()
             .child(dot(plots::ink(i, t)))
             .child(
@@ -293,7 +293,7 @@ pub(super) fn view(s: &State, t: Theme, r: &report::Report) -> El {
             t.muted,
         ));
     }
-    let mut out = col().gap(RELATED_GAP).child(interval);
+    let mut head = col().gap(RELATED_GAP).child(interval);
     let mut prns = line().flex_wrap().child(literal(
         l.choose("Channel metrics", "通道指标"),
         UI_DETAIL,
@@ -310,19 +310,21 @@ pub(super) fn view(s: &State, t: Theme, r: &report::Report) -> El {
             .role("button")
             .label(&title)
             .help(title)
+            .checked(picked)
             .focusable(true)
+            .focus_ring(1., 1., t.cyan)
             .cursor(Cursor::Pointer)
             .px(8.)
             .py(4.)
             .radius(CONTROL_RADIUS)
-            .fill(if picked { t.cyan.alpha(0.12) } else { t.panel })
+            .fill(if picked { t.cyan.alpha(0.12) } else { t.field })
             .hover_fill(t.ink.alpha(0.08));
         prns = prns.child(activate_button(button, move |s, _| {
             s.experiments.prefs.prn = prn;
             refresh(s, true)
         }));
     }
-    out = out.child(prns);
+    head = head.child(prns);
     if s.records
         .iter()
         .any(|record| p.ids.contains(&record.id) && record.settings.signal == Signal::L2c)
@@ -357,7 +359,7 @@ pub(super) fn view(s: &State, t: Theme, r: &report::Report) -> El {
                 refresh(s, false)
             }));
         }
-        out = out.child(components);
+        head = head.child(components);
     }
     let (alignment, ink) = if p.gps {
         (
@@ -391,19 +393,20 @@ pub(super) fn view(s: &State, t: Theme, r: &report::Report) -> El {
             (l.choose("Different sources or sample rates. Elapsed alignment compares offsets from each start only.","录制或采样率不同，仅按各自起点后的相对时间对齐。"), t.amber)
         }
     };
-    out = out.child(literal(alignment, UI_DETAIL, ink).wrap());
+    head = head.child(literal(alignment, UI_DETAIL, ink).wrap());
     // Reserve space for each metric label and two right-aligned numeric columns.
     const MIN_TABLE: f32 = 304.;
     let room = e.width - 2. * PANEL_INSET;
     let cols = ((room + RELATED_GAP) / (MIN_TABLE + RELATED_GAP))
         .floor()
         .clamp(1., 3.) as usize;
+    let mut tables = col().gap(RELATED_GAP);
     for start in (0..r.rows.len()).step_by(cols) {
         let mut group = row().gap(RELATED_GAP);
         for i in start..(start + cols).min(r.rows.len()) {
             group = group.child(table(s, t, r, i, base).w(0.).grow(1.))
         }
-        out = out.child(group)
+        tables = tables.child(group)
     }
-    out
+    col().gap(GROUP_GAP).child(head).child(tables)
 }

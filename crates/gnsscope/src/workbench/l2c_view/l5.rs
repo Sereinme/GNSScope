@@ -44,6 +44,17 @@ fn point(s: &State, end: u64, x: f32, width: f32) -> Option<(usize, u64)> {
 
 const BADGE: f32 = 116.;
 
+// Focused timeline keyboard control: step by publication, jump to either end.
+fn keyboard_target(key: &rune::Key, current: usize, last: usize) -> Option<usize> {
+    match key {
+        rune::Key::Left | rune::Key::Up => Some(current.saturating_sub(1)),
+        rune::Key::Right | rune::Key::Down => Some((current + 1).min(last)),
+        rune::Key::Home => Some(0),
+        rune::Key::End => Some(last),
+        _ => None,
+    }
+}
+
 pub(super) fn summary(s: &State, e: &Epoch, t: Theme) -> El {
     let l = s.ui.language;
     // A published Q5 pilot denotes lock. CM/CL flags belong to L2C.
@@ -113,7 +124,7 @@ pub(super) fn summary(s: &State, e: &Epoch, t: Theme) -> El {
     }
     let metrics = row()
         .flex_wrap()
-        .gap(16.)
+        .gap(GROUP_GAP)
         .child(metric(
             "l5-q5-locks",
             l.choose("Q5 locked", "Q5 锁定"),
@@ -130,7 +141,7 @@ pub(super) fn summary(s: &State, e: &Epoch, t: Theme) -> El {
             l.choose("Qualified ranges", "合格伪距"),
             ranges.to_string(),
         ));
-    let mut missing = row().flex_wrap().gap(ITEM_GAP);
+    let mut missing = row().flex_wrap().gap(GROUP_GAP);
     for (key, name) in [
         ("l2c-position", l.choose("Position", "位置")),
         ("l2c-ecef", "ECEF"),
@@ -148,8 +159,13 @@ pub(super) fn summary(s: &State, e: &Epoch, t: Theme) -> El {
         );
     }
     col()
-        .gap(ITEM_GAP)
-        .child(label(reason, UI_BODY, t.ink).key("l5-reason").wrap())
+        .gap(RELATED_GAP)
+        .child(
+            label(reason, UI_BODY, t.ink)
+                .key("l5-reason")
+                .role("status")
+                .wrap(),
+        )
         .child(metrics)
         .child(missing)
 }
@@ -262,17 +278,30 @@ pub(super) fn timeline(s: &State, current: u64, end: u64, t: Theme) -> El {
         .h(40.)
         .label(l.choose("File time", "文件时间"))
         .description(l.choose(
-            "Click or drag to seek to the nearest epoch",
-            "点击或拖动，松开后跳到最近历元",
+            "Click or drag to seek · Arrow keys step between epochs",
+            "点击或拖动跳到最近历元 · 方向键切换历元",
         ))
         .a11y_value(format!("{:.3} / {duration:.3} s", seconds(current)))
         .focusable(true)
-        .focus_ring(1., 0., t.cyan)
+        .focus_ring(1., 1., t.cyan)
         .cursor(Cursor::ResizeEw)
         .child(graph)
         .child(ticks)
         .child(overlay)
         .hover_tracks_bounds()
+        .on_key_preview(move |s: &mut State, event, tx| {
+            if event.mods.cmd || event.mods.ctrl || event.mods.alt || event.mods.shift {
+                return false;
+            }
+            let Some(target) = keyboard_target(&event.key, s.cursor(), s.last()) else {
+                return false;
+            };
+            if target != s.cursor() {
+                s.select(target);
+            }
+            tx.instant();
+            true
+        })
         .on_pointer_move_local(move |s: &mut State, p, tx| {
             hover.show(s, end, p.x, p.w);
             tx.live_only();
@@ -333,6 +362,20 @@ mod tests {
             },
             target,
         )
+    }
+
+    #[test]
+    fn keyboard_steps_between_publications_and_clamps_ends() {
+        use rune::Key;
+        assert_eq!(keyboard_target(&Key::Left, 0, 4), Some(0));
+        assert_eq!(keyboard_target(&Key::Left, 3, 4), Some(2));
+        assert_eq!(keyboard_target(&Key::Up, 2, 4), Some(1));
+        assert_eq!(keyboard_target(&Key::Right, 4, 4), Some(4));
+        assert_eq!(keyboard_target(&Key::Right, 1, 4), Some(2));
+        assert_eq!(keyboard_target(&Key::Down, 1, 4), Some(2));
+        assert_eq!(keyboard_target(&Key::Home, 3, 4), Some(0));
+        assert_eq!(keyboard_target(&Key::End, 1, 4), Some(4));
+        assert_eq!(keyboard_target(&Key::Enter, 1, 4), None);
     }
 
     #[test]

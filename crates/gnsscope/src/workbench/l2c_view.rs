@@ -414,6 +414,260 @@ mod tests {
     use crate::preferences::{Language, Scheme};
     use rune::{Env, Runtime};
 
+    fn l5_run(fix: bool) -> crate::receiver::Run {
+        use crate::l2c::{Channel, Epoch, Number, Pilot, Position, Snapshot, Velocity};
+        let step = gnss_core::l5::FS / 5;
+        let epochs = (1..=5u64)
+            .map(|i| {
+                let sample = i * step;
+                Epoch {
+                    sample,
+                    processed_samples: sample,
+                    status: if fix { "fix" } else { "insufficient" }.into(),
+                    receiver_time: None,
+                    gps_time: fix.then_some((2321, Number(345678.5))),
+                    solution: fix.then(|| Position {
+                        lla_deg_m: [Number(0.71), Number(-1.2), Number(123.45)],
+                        ecef: [Number(1.0), Number(2.0), Number(3.0)],
+                        clock_bias_s: Number(0.0001),
+                        n_sats: 6,
+                        gdop: Number(2.5),
+                        pdop: Number(2.0),
+                        hdop: Number(1.2),
+                        vdop: Number(1.6),
+                        residual_rms_m: Number(1.1),
+                    }),
+                    velocity: fix.then(|| Velocity {
+                        ecef_mps: [Number(1.0), Number(-2.0), Number(3.0)],
+                        enu_mps: [Number(1.0), Number(2.0), Number(3.0)],
+                        clock_drift_sps: Number(0.0002),
+                    }),
+                    channels: [3, 10, 25, 26, 28, 32]
+                        .into_iter()
+                        .map(|prn| Channel {
+                            prn,
+                            pilot: Some(Pilot {
+                                nh20: 19,
+                                symbols: 100 * i,
+                                healthy: Some(fix),
+                                coherence: Number(0.9),
+                            }),
+                            frames: 9,
+                            message_type: Some(10),
+                            ephemeris: fix,
+                            pseudorange_m: fix.then_some(Number(22_000_000.5)),
+                            doppler_hz: Some(Number(1234.56)),
+                            cn0_dbhz: Some(Number(45.5)),
+                            used: fix,
+                            residual_m: fix.then_some(Number(1.25)),
+                            segment: 1,
+                            ..Default::default()
+                        })
+                        .collect(),
+                }
+            })
+            .collect();
+        crate::receiver::Run {
+            samples: (5 * step) as usize,
+            l2c: Some(Box::new(Snapshot {
+                l5: true,
+                epochs,
+                ..Default::default()
+            })),
+            ..Default::default()
+        }
+    }
+
+    fn l5_state(run: crate::receiver::Run, size: (f32, f32)) -> State {
+        let mut state = State {
+            width: size.0,
+            run: Some(run),
+            selected: 1,
+            selection: Selection::Latest,
+            dock: Dock::Analysis,
+            ..Default::default()
+        };
+        state.active_settings = crate::config::Settings {
+            signal: crate::config::Signal::L5,
+            sample_rate_hz: gnss_core::l5::FS as usize,
+            ..Default::default()
+        };
+        state
+    }
+
+    #[test]
+    fn l5_refusal_keeps_reason_metrics_and_controls_readable() {
+        for size in [(540., 520.), (1568., 900.)] {
+            for language in [Language::English, Language::Chinese] {
+                for scheme in [Scheme::Light, Scheme::Dark] {
+                    let zh = language == Language::Chinese;
+                    let mut state = l5_state(l5_run(false), size);
+                    state.ui.language = language;
+                    state.ui.scheme = scheme;
+                    let mut rt = Runtime::new(state, super::super::view, size, Env::default());
+                    rt.frame(0.2);
+                    let elements = rt.elements();
+                    let find = |key: &str| {
+                        elements
+                            .iter()
+                            .find(|e| e.key.as_deref() == Some(key))
+                            .unwrap_or_else(|| panic!("missing {key} at {size:?}"))
+                    };
+                    let status = find("l2c-status");
+                    assert_eq!(
+                        status.text.as_deref(),
+                        Some(if zh {
+                            "MT10 · 全部 L5 信号不健康"
+                        } else {
+                            "MT10 · All L5 signals unhealthy"
+                        })
+                    );
+                    assert!(!status.text_cut);
+                    let reason = find("l5-reason");
+                    assert_eq!(
+                        reason.text.as_deref(),
+                        Some(if zh {
+                            "未定位 · MT10 将全部跟踪信号标为不健康，无法用于测距。"
+                        } else {
+                            "No fix · MT10 excludes all tracked signals from ranging."
+                        })
+                    );
+                    assert!(!reason.text_cut, "{size:?} {language:?} {scheme:?}");
+                    for (key, text) in [
+                        ("l5-q5-locks", "6"),
+                        ("l5-i5-frames", "54"),
+                        ("l5-ranges", "0"),
+                    ] {
+                        let cell = find(key);
+                        assert_eq!(cell.text.as_deref(), Some(text), "{key}");
+                        assert!(!cell.text_cut, "{key} at {size:?}");
+                    }
+                    let health = find("l5-health").text.clone().unwrap_or_default();
+                    assert_eq!(
+                        health,
+                        if zh {
+                            "6 不健康".to_owned()
+                        } else {
+                            "6 unhealthy".to_owned()
+                        }
+                    );
+                    for key in ["l5-timeline", "l2c-export", "l2c-figure-availability"] {
+                        let [_, _, w, h] = find(key).rect;
+                        assert!(w > 0. && h > 0., "{key} at {size:?}");
+                    }
+                    let (x, y) = rt.find("l2c-next").unwrap();
+                    rt.pointer_move(x, y);
+                    rt.frame(0.02);
+                    rt.frame(0.4);
+                    assert_eq!(
+                        rt.help_tooltip().map(|(text, _)| text),
+                        Some(if zh { "下一历元" } else { "Next epoch" })
+                    );
+                    rt.pointer_leave();
+                    rt.frame(0.02);
+                    assert!(rt.help_tooltip().is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn l5_fix_shows_solution_values_instead_of_refusal_reason() {
+        for size in [(540., 520.), (1568., 900.)] {
+            for language in [Language::English, Language::Chinese] {
+                let zh = language == Language::Chinese;
+                let mut state = l5_state(l5_run(true), size);
+                state.ui.language = language;
+                let mut rt = Runtime::new(state, super::super::view, size, Env::default());
+                rt.frame(0.2);
+                let elements = rt.elements();
+                let text = |key: &str| {
+                    elements
+                        .iter()
+                        .find(|e| e.key.as_deref() == Some(key))
+                        .and_then(|e| e.text.clone())
+                };
+                assert_eq!(
+                    text("l2c-status").as_deref(),
+                    Some(if zh { "已定位" } else { "Position fix" })
+                );
+                assert_eq!(
+                    text("l2c-position").as_deref(),
+                    Some("0.71000000°   -1.20000000°   123.450 m")
+                );
+                assert!(text("l5-reason").is_none());
+                for key in [
+                    "l2c-ecef",
+                    "l2c-velocity",
+                    "l2c-time",
+                    "l2c-clock",
+                    "l2c-dop",
+                    "l2c-quality",
+                ] {
+                    assert!(text(key).is_some_and(|value| value != "—"), "{key}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn l5_timeline_keyboard_steps_and_compact_keeps_new_run_entry() {
+        use rune::{Key, KeyEvent};
+        for size in [(540., 520.), (1568., 900.)] {
+            let mut rt = Runtime::new(
+                l5_state(l5_run(false), size),
+                super::super::view,
+                size,
+                Env::default(),
+            );
+            rt.frame(0.2);
+            rt.update(|_, tx| tx.focus("l5-timeline", true));
+            rt.frame(0.2);
+            assert!(
+                rt.elements().iter().any(|node| {
+                    node.key.as_deref() == Some("l5-timeline") && node.focus_visible
+                })
+            );
+            let send = |rt: &mut Runtime<State>, key: Key| {
+                let event = KeyEvent {
+                    key,
+                    mods: Default::default(),
+                };
+                rt.key(event.clone());
+                rt.key_up(event);
+                rt.frame(0.2);
+            };
+            let cursor = |rt: &Runtime<State>| {
+                rt.elements()
+                    .into_iter()
+                    .find(|e| e.key.as_deref() == Some("cursor-time"))
+                    .and_then(|e| e.text)
+                    .unwrap()
+            };
+            assert_eq!(cursor(&rt), "0.400 s");
+            send(&mut rt, Key::Right);
+            assert_eq!(cursor(&rt), "0.600 s");
+            send(&mut rt, Key::End);
+            assert_eq!(cursor(&rt), "1.000 s");
+            send(&mut rt, Key::Left);
+            assert_eq!(cursor(&rt), "0.800 s");
+            send(&mut rt, Key::Home);
+            assert_eq!(cursor(&rt), "0.200 s");
+        }
+        let mut rt = Runtime::new(
+            l5_state(l5_run(false), (540., 520.)),
+            super::super::view,
+            (540., 520.),
+            Env::default(),
+        );
+        rt.frame(0.2);
+        let (x, y) = rt.find("nav-runs").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.2);
+        assert!(rt.find("new-analysis").is_some());
+    }
+
     #[test]
     fn sigma_stays_beside_its_satellite_across_layouts() {
         for size in [(540., 520.), (1568., 900.)] {

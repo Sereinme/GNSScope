@@ -116,7 +116,7 @@ fn history(s: &State, t: Theme) -> El {
             .cursor(Cursor::Pointer)
             .px(8.)
             .py(4.)
-            .radius(4.)
+            .radius(CONTROL_RADIUS)
             .fill(if active { t.cyan.alpha(0.12) } else { t.field })
             .hover_fill(t.ink.alpha(0.08))
             .help(l.choose(
@@ -128,8 +128,7 @@ fn history(s: &State, t: Theme) -> El {
             s.experiments.page = 0
         }));
     }
-    let mut block = panel(t)
-        .gap(ITEM_GAP)
+    let block = panel(t)
         .min_w(0.)
         .child(
             line()
@@ -173,9 +172,11 @@ fn history(s: &State, t: Theme) -> El {
                         true,
                     )
                 }),
-        );
+        )
+        .child(divider(t));
+    let mut runs = col().gap(ITEM_GAP);
     if entries.is_empty() {
-        block = block.child(literal(
+        runs = runs.child(literal(
             l.choose("No matching GPS runs", "没有匹配的 GPS 运行"),
             UI_DETAIL,
             t.muted,
@@ -198,7 +199,7 @@ fn history(s: &State, t: Theme) -> El {
             picked,
             disabled,
         );
-        block = block.child(
+        runs = runs.child(
             line()
                 .child(if disabled {
                     btn
@@ -225,7 +226,7 @@ fn history(s: &State, t: Theme) -> El {
                 ),
         );
     }
-    block
+    block.child(runs)
 }
 
 fn reset(s: &mut State) {
@@ -266,18 +267,19 @@ fn controls(s: &State, t: Theme) -> El {
     let l = s.ui.language;
     let e = &s.experiments;
     let p = &e.prefs;
-    let mut block = panel(t).gap(ITEM_GAP).min_w(0.).child(literal(
+    let mut block = panel(t).min_w(0.).child(literal(
         l.choose("Baseline & alignment", "基线与对齐"),
         SECTION,
         t.ink,
     ));
+    let mut baseline = col().gap(ITEM_GAP);
     for (i, &id) in p.ids.iter().enumerate() {
         let Some(r) = s.records.iter().find(|r| r.id == id) else {
             continue;
         };
         let base = p.base == Some(id);
         let title = format!("#{id}  {} · {}", name(s, r), r.settings.signal.title());
-        block = block.child(
+        baseline = baseline.child(
             line()
                 .child(dot(plots::ink(i, t)))
                 .child(
@@ -309,7 +311,7 @@ fn controls(s: &State, t: Theme) -> El {
         );
     }
     if !p.ready(e.input != Input::None) {
-        block = block.child(literal(
+        baseline = baseline.child(literal(
             l.choose(
                 "Select 2–8 runs and flag a baseline, or select one run with independent truth.",
                 "选 2–8 个运行，用旗标指定基线。单个运行可配合独立真值分析。",
@@ -318,6 +320,7 @@ fn controls(s: &State, t: Theme) -> El {
             t.muted,
         ).wrap())
     }
+    block = block.child(baseline);
     let mut modes = line().flex_wrap();
     let l5 = s
         .records
@@ -367,7 +370,7 @@ fn controls(s: &State, t: Theme) -> El {
                 )),
         );
     }
-    block = block.child(divider(t)).child(modes).child(
+    let mut timing = col().gap(ITEM_GAP).child(modes).child(
         line()
             .child(input(
                 s,
@@ -401,7 +404,7 @@ fn controls(s: &State, t: Theme) -> El {
             )),
     );
     if p.gps {
-        block = block.child(
+        timing = timing.child(
             literal(
                 l.choose(
                     "GPS week × 604800 + SOW · timed epochs only",
@@ -413,6 +416,7 @@ fn controls(s: &State, t: Theme) -> El {
             .wrap(),
         )
     }
+    block = block.child(divider(t)).child(timing);
     let title = l.choose(
         "Import static or dynamic ECEF CSV",
         "导入静态或动态 ECEF CSV",
@@ -455,8 +459,8 @@ fn controls(s: &State, t: Theme) -> El {
             path.display()
         ),
     };
-    block = block
-        .child(divider(t))
+    let mut truth = col()
+        .gap(ITEM_GAP)
         .child(
             line()
                 .child(literal(l.choose("Independent truth", "独立真值"), SECTION, t.ink).grow(1.))
@@ -492,10 +496,10 @@ fn controls(s: &State, t: Theme) -> El {
                 .help_when_truncated(status),
         );
     if matches!(e.input, Input::File(..)) {
-        block =
-            block.child(literal(l.choose(GPS_LIMITS[0], GPS_LIMITS[1]), UI_DETAIL, t.muted).wrap());
+        truth =
+            truth.child(literal(l.choose(GPS_LIMITS[0], GPS_LIMITS[1]), UI_DETAIL, t.muted).wrap());
     }
-    block
+    block.child(divider(t)).child(truth)
 }
 
 fn comparison_help(s: &State, t: Theme) -> El {
@@ -661,9 +665,170 @@ pub(super) fn content(s: &State, t: Theme) -> El {
         )
     }
     if let Some(report) = &e.report {
-        body = body
-            .child(summary::view(s, t, report))
-            .child(plots::view(s, t, report))
+        body = body.child(
+            col()
+                .gap(GROUP_GAP)
+                .child(summary::view(s, t, report))
+                .child(plots::view(s, t, report)),
+        )
     }
     body
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::archive::{Outcome, Record};
+    use crate::config::Signal;
+    use crate::preferences::{Language, Scheme};
+    use rune::{Env, Runtime};
+
+    fn record(id: i64, signal: Signal, rate: usize) -> Record {
+        Record {
+            id,
+            source: Source::File {
+                path: std::path::PathBuf::from(format!("synthetic-{id}.dat")),
+                format: gnss_core::io::IqFormat::Int8,
+            },
+            settings: Settings {
+                signal,
+                sample_rate_hz: rate,
+                ..Default::default()
+            },
+            outcome: Outcome::Complete,
+            started_at: 0,
+            samples: 1000,
+            scans: 0,
+            detected: true,
+            message: None,
+        }
+    }
+
+    fn fixture(size: (f32, f32), language: Language, scheme: Scheme) -> State {
+        let mut state = State {
+            width: size.0,
+            experiments_open: true,
+            records: vec![
+                record(1, Signal::L5, gnss_core::l5::FS as usize),
+                record(2, Signal::L2c, 10_230_000),
+            ],
+            dock: Dock::Analysis,
+            ..Default::default()
+        };
+        state.ui.language = language;
+        state.ui.scheme = scheme;
+        state.experiments.prefs.ids = vec![1, 2];
+        state.experiments.prefs.base = Some(1);
+        state.experiments.prefs.prn = Some(28);
+        state.experiments.report = Some(Arc::new(report::Report {
+            static_reference: None,
+            gps_bounds: None,
+            window: [0., 1.],
+            rows: vec![
+                report::Row {
+                    stats: [Some(1.0); report::STATS],
+                    ..Default::default()
+                },
+                report::Row::default(),
+            ],
+            prns: [5u8, 28].into_iter().collect(),
+            origin: None,
+            ranges: [None; report::PLOTS],
+        }));
+        state
+    }
+
+    #[test]
+    fn comparison_page_keeps_chips_focusable_and_l5_file_time_only() {
+        for size in [(540., 520.), (1568., 900.)] {
+            for language in [Language::English, Language::Chinese] {
+                for scheme in [Scheme::Light, Scheme::Dark] {
+                    let zh = language == Language::Chinese;
+                    let mut rt = Runtime::new(
+                        fixture(size, language, scheme),
+                        crate::workbench::view,
+                        size,
+                        Env::default(),
+                    );
+                    rt.frame(0.2);
+                    let elements = rt.elements();
+                    let find = |key: &str| {
+                        elements
+                            .iter()
+                            .find(|e| e.key.as_deref() == Some(key))
+                            .unwrap_or_else(|| panic!("missing {key} at {size:?}"))
+                    };
+                    assert!(
+                        elements.iter().any(|e| {
+                            e.text.as_deref()
+                                == Some(if zh {
+                                    "多运行实验对照"
+                                } else {
+                                    "Run comparison"
+                                })
+                        }),
+                        "missing page title"
+                    );
+                    for key in ["experiments-filter-all", "experiments-filter-l5"] {
+                        let chip = find(key);
+                        assert!(chip.focusable, "{key} focusable at {size:?}");
+                        assert_eq!(chip.radius, CONTROL_RADIUS, "{key}");
+                    }
+                    assert!(
+                        !elements
+                            .iter()
+                            .any(|e| e.key.as_deref() == Some("experiments-gps"))
+                    );
+                    let only = find("l5-relative-only");
+                    assert!(
+                        only.text.as_deref().is_some_and(|t| t.contains(if zh {
+                            "仅按录制时间"
+                        } else {
+                            "No shared clock"
+                        })),
+                        "missing L5 alignment note at {size:?}"
+                    );
+                    assert!(!only.text_cut);
+                    let prn = find("experiments-prn-28");
+                    assert!(prn.focusable, "PRN chip focusable at {size:?}");
+                    assert_eq!(prn.radius, CONTROL_RADIUS, "PRN chip radius at {size:?}");
+                    assert_ne!(
+                        prn.fill,
+                        find("experiments-prn-5").fill,
+                        "selected PRN chip differs from others at {size:?}"
+                    );
+                    let (x, y) = rt.find("experiments-help").unwrap();
+                    rt.pointer_move(x, y);
+                    rt.frame(0.02);
+                    rt.frame(0.4);
+                    let help = find("experiments-help").help.as_deref().unwrap();
+                    assert_eq!(rt.help_tooltip().map(|(text, _)| text), Some(help));
+                    rt.pointer_leave();
+                    rt.frame(0.02);
+                    assert!(rt.help_tooltip().is_none());
+                    rt.update(|_, tx| tx.focus("experiments-filter-l5", true));
+                    rt.frame(0.02);
+                    assert!(rt.elements().iter().any(|node| {
+                        node.key.as_deref() == Some("experiments-filter-l5") && node.focus_visible
+                    }));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn compact_comparison_page_still_reaches_a_new_run() {
+        let mut rt = Runtime::new(
+            fixture((540., 520.), Language::English, Scheme::Dark),
+            crate::workbench::view,
+            (540., 520.),
+            Env::default(),
+        );
+        rt.frame(0.2);
+        let (x, y) = rt.find("nav-runs").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.2);
+        assert!(rt.find("new-analysis").is_some());
+    }
 }
