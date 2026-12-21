@@ -12,8 +12,8 @@ The script writes `target/release/bundle/osx/GNSScope.app` and embeds
 `org.gnsscope.workbench` identifier, the Rune icon, and the version from
 `crates/gnsscope/Cargo.toml`. Use `--debug` for a bundle under `target/debug` or
 `--skip-build` when the binary for the selected profile is current.
-For a Cargo version such as `0.6.0-dev`, Finder shows `0.6.0`, the build string
-is `0.6.0d1`, and the DMG filename retains `0.6.0-dev`. Release versions use the
+For Cargo version `0.8.1-dev.1`, Finder shows `0.8.1`, the build string
+is `0.8.1d1`, and About and the DMG filename retain `0.8.1-dev.1`. Release versions use the
 same numeric string for both bundle keys.
 
 ## Release disk image
@@ -38,6 +38,12 @@ DMG, drag `GNSScope.app` to Applications, and open the copied app from Finder.
 Gatekeeper may block a downloaded ad-hoc-signed app. After verifying the source
 and checksum, use **System Settings → Privacy & Security → Open Anyway** if macOS
 offers it and local policy permits. Keep system-wide Gatekeeper settings enabled.
+
+For in-app updates from 0.8.1 onward, run the copied `GNSScope.app` from a
+writable parent directory outside `/Volumes`. A raw executable or renamed
+bundle uses **Settings → About → Official download** when a new release is
+available. The [update checks](validation/0.8.1/README.md#updates) describe
+the release attestation and how to locate a retained backup after a timeout.
 
 The default run library is
 `~/Library/Application Support/org.GNSScope.GNSScope/rune-runs.sqlite3`.

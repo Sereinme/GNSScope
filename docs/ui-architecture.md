@@ -68,6 +68,8 @@ At a no-fix epoch, inspect Q5 locks, I5 CRC-valid frames, MT10 health and qualif
   preferences. `Palette` defaults to `Graphite` and also offers `ClassicBlue`
   (Classic blue). `Scheme` selects System, Light, or Dark independently of the
   palette. The default scheme is Dark, and the accent is a separate preference.
+  **About** shows the running Cargo version, platform and architecture locally.
+  It also holds the stable-channel controls and the optional startup check.
 
 At widths below 1080 pt, Runs, Analysis, and the right sidebar switch as alternate
 surfaces. On wider windows the two sidebars can be resized or hidden. Focus layout
@@ -112,6 +114,17 @@ In `0.8.0`, the [L5 comparison reader](../crates/gnsscope/src/workbench/comparis
 The Signal page keeps a bounded window ending at the replay cursor. Each FFT row uses sample index divided by sampling rate. Per-bin maxima retain the winning sample. The correlator page uses the stored Early and Late magnitudes and the Euclidean norm of the two Prompt components. Missing snapshots and unconfirmed locks are separate states.
 
 [Research exports](../crates/gnsscope/src/workbench/paper.rs) use the selected interval before display decimation. CSV and the JSON report retain Hz, seconds, the run identity, signal, component, lock filter and time basis where applicable. The experiment worker parses archived L1 decimal measurements directly to preserve their last bit. The default L1 replay CSV retains 0.6 rounding. SVG and PDF contain vector geometry. PNG uses the same scene at 300 dpi. The export worker writes a complete file before replacing the destination. Test the interaction on a copy of the pre-project archive with [the U4 check](../scripts/check-u4-export.py). The check compares the `version` recorded in each of the five exports with the expected package version. By default the expected version comes from the tested build's `crates/gnsscope/Cargo.toml`. `--expect-version` selects a historical version such as 0.7.0. An invalid, missing or mismatched version fails the report with `version-invalid`, `version-missing` or `version-mismatch` entries.
+
+The [comparison exporter](../crates/gnsscope/src/workbench/comparison/experiments/export.rs)
+reopens each indexed L5 window and checks the publication count. CSV keeps the
+original trace and input rows. JSON accumulates status counts, PRNs, breaks and
+time bounds while scanning each epoch. The common-window statistics precede
+axis cropping. SVG, PDF and PNG share a reduced scene. Each bucket retains the
+first and last points and both axes' extrema in sample order. A segment number
+prevents a line across missing measurements. Coordinate limits clip the EN
+trajectory without excluding rows from its data exports. Cancellation during
+the scan or before publication leaves any existing file intact. See the
+[memory and equivalence checks](validation/0.8.1/README.md#research-exports).
 
 ### L5 archive verification and historical records
 
@@ -221,6 +234,7 @@ require separate checks on the target platform.
 | [`config_view/inspector.rs`](../crates/gnsscope/src/workbench/config_view/inspector.rs), [`diagnostics/inspector.rs`](../crates/gnsscope/src/workbench/diagnostics/inspector.rs) | Render right-sidebar tabs and diagnose the live or pinned snapshot context. Plot-specific readouts use acquisition and chart state. |
 | [`observations/observation_history.rs`](../crates/gnsscope/src/workbench/observations/observation_history.rs), [`timeline/event_log.rs`](../crates/gnsscope/src/workbench/timeline/event_log.rs) | Derive observation availability and history plots, and group and filter saved events. |
 | [`archive.rs`](../crates/gnsscope/src/archive.rs), [`preferences.rs`](../crates/gnsscope/src/preferences.rs), [`layout.rs`](../crates/gnsscope/src/layout.rs) | Store run summaries, completed snapshots, pending jobs, and interface preferences in SQLite. |
+| [`updates.rs`](../crates/gnsscope/src/updates.rs), [`install.rs`](../crates/gnsscope/src/updates/install.rs), [`about.rs`](../crates/gnsscope/src/workbench/preferences_view/about.rs) | Check official stable releases, show progress, verify a package, then handle a confirmed installation after Rune exits. |
 
 The receiver owns the selected PVT solution. Timeline navigation, satellite focus,
 plot scales and A/B cursors operate on snapshots and leave receiver outputs and
@@ -255,6 +269,22 @@ within two chips of the peak. A scan that cannot meet the budget keeps its summa
 These are per-run diagnostic limits. SQLite storage also includes other snapshots,
 annotations, preferences and WAL overhead.
 
+### Updates and exit
+
+`interface.auto_update` defaults to false, including when older preferences omit
+the field. An enabled desktop checks once at launch on a worker. Headless runs
+skip the startup request. The settings window retains progress when hidden.
+The user confirms downloading and quitting separately. The receiver, replay
+and export paths work without network access or GitHub CLI.
+
+Before quitting, the workbench checks the active job and queue, comparison and
+export workers, pending save dialogs, replay loading and library errors. It
+checkpoints the current workspace. A failed save leaves the workbench open.
+`rune::orderly_exit()` lets `try_run()` return before the installer takes over.
+An installer launch failure triggers a restart with a recovery notice and
+**Official download** in About. The [platform checks](validation/0.8.1/README.md#updates)
+cover package selection, verification and recovery.
+
 ### Opening a saved run
 
 [`replay.rs`](../crates/gnsscope/src/replay.rs) can reuse the latest complete,
@@ -274,6 +304,14 @@ closing the window invalidates pending work. Receiver pause, cancellation and
 queue transitions have their own state. A failed manual switch keeps the prior
 view available for inspection and retry.
 
+Each Overview pane caches the times, C/N₀ histories, ENU points and telemetry
+availability of one completed run. Moving the cursor reuses those values.
+An active job has no completed run ID, so its preview is recomputed. L1 C/A
+queues at most one progress callback and includes any intervening epochs in
+the next delivery. On completion the receiver thread drops the old preview
+after the UI swaps in the final snapshot. Time-ordered filled traces use two
+triangles per interval to avoid triangulating a long polygon on every frame.
+
 With `restore_run` enabled, the version 1 `analysis_workspace` preference stores
 the completed run ID, layout, active pane, independent selections, event context
 and shared time. Its optional measurement fields include the time reference,
@@ -283,7 +321,9 @@ checks saved coordinates against available samples and grids. Missing fields
 use defaults. Chart zoom, hover, transient menus, active jobs and navigation
 stacks stay local to the session. Annotations keep their separate table.
 
-Discrete navigation checkpoints the preference. Closing saves the current
+Discrete navigation checkpoints the preference. If the receiver holds the SQLite
+write lock, a tab change keeps the latest checkpoint in memory. Completion or
+session close retries the deferred write. Closing saves the current
 completed workspace without replacing it with a pending selection. Startup
 restores a paused view, clamps the cursor and tries other completed records if
 the requested one is unavailable. Only the original ID receives the saved
@@ -329,6 +369,12 @@ correlates drawn frames with platform presentation times when
 `script` value with `--window-script` on macOS measures the interval from a
 history action handler to a presented loading indicator. Keep missing timestamps
 and superseded requests out of the latency distribution and report their count.
+
+[`benchmark-overview.py`](../scripts/benchmark-overview.py) compares two release
+builds using private copies of a five-run library. It checks the displayed
+cursor, runs five alternating pairs per steady scenario, then exercises rapid
+history requests across a receiver commit. Stack sampling and native-window
+presentation are separate runs. See the [0.8.1 results](validation/0.8.1/README.md#overview-and-replay).
 
 Use the [roadmap](roadmap.md) for interaction
 and release gates and the [receiver audit](receiver-readiness-audit.md) for the

@@ -43,6 +43,12 @@ open 'artifacts/GNSScope Workbench.app'
 
 Linux 的 DEB 包会安装桌面入口和 GNSScope 图标。如果从 `tar.gz` 安装到当前用户目录，请将解压后的 `bin/gnsscope` 放入 `~/.local/bin/`，把 `share/` 中的内容按原目录结构合并到 `~/.local/share/`，并确保桌面会话的 `PATH` 包含 `~/.local/bin`。Wayland 桌面通过 `io.gnsscope.desktop` 将运行窗口与图标关联。
 
+### 在 0.8.1 开发版中检查更新
+
+打开**设置 → 关于**，离线也能查看或复制正在运行的版本、操作系统和架构。点击**检查更新**可查询 GitHub 上的正式版。**自动检查更新**默认关闭，开启后每次启动时检查一次。检查时不上传录制文件、路径或解算任务记录。已发布的 0.8.0 尚无此功能。
+
+下载和安装分别需要确认。应用内安装会核对发行包的 SHA-256，并使用 GitHub CLI 验证官方发行工作流的来源证明。安装前请等队列和导出完成，并[备份解算任务库](#备份与回退)。便携版或无法完成验证时，可点击**官方下载**手动更新。详见[各平台更新方式与验证情况](docs/validation/0.8.1/README.md#updates)。
+
 ### 没有 IQ 文件也能体验回放
 
 首次打开空运行库时，工作台会展示一段标有**模拟数据**的 12 秒八星示例。以后可通过 **命令 → 打开模拟接收机示例** 再次查看。预览不会写入历史记录。
@@ -99,6 +105,8 @@ cargo run --release --locked -p gnss-core --example l5_navigation -- dynamic l5m
 4. 点击**导出历元 CSV**，按 `prn` 和 `sample` 筛选，核对 `elapsed_s`、`l5_healthy` 和 `range_status`。`awaiting_mt10` 表示健康状态未知，`unhealthy_mt10` 表示不健康，`available` 表示已生成合格伪距。是否入解另看 `used`。
 5. 点击**实验对照**打开**多运行实验对照**，选取已完成的 L1 C/A、L2C 和 L5 运行。在**基线与对齐**中用旗标设定基线，按**录制时间 · s** 填入起点与终点，点击**应用公共区间**。选取各次运行中都有的 PRN 对照 C/N₀。含 L5 时无法按 GPS 绝对时间对齐，也不能跨运行配对 L5 位置。相同偏移不能证明共钟，不能用于联合定位。
 
+**检查 I/Q 方向**　接收机按 `I + jQ` 读取文件。零中频下，正多普勒对应复载波逆时针旋转。若已知参考信号的多普勒符号相反，请核对录制设备的 I/Q 顺序和频谱方向。确认反转后，在副本上恢复标准方向，再新建分析。接收机不会自动识别反转。详见[配对试验与恢复步骤](docs/validation/0.8.1/receiver.md#recording-orientation)。
+
 **验证范围**
 
 59.96 秒的 LabSat 4 天空实录仅用于验证拒解。六颗卫星共 54 帧 CNAV 通过 CRC，但 12 条 MT10 的 L5 健康位（第 54 位）均为 1，表示不健康，因此没有合格伪距和定位解。健康合成 IQ 已获得定位解。健康天空实录的精度与持续定位能力仍待验证。详见[验证结果与信号状态](docs/roadmap.zh-CN.md#gps-l5-验证)。
@@ -115,6 +123,8 @@ cargo run --release --locked -p gnss-core --example l5_navigation -- dynamic l5m
 ## 从一张图复查原始数据
 
 在内置模拟示例的**信号**页按 `W` 打开[瀑布图](docs/screenshots/v080/waterfall-zh.png)，按 `P` 开启**峰值保持**。悬停读出频率、采样时间和功率。切到**跟踪**页选择 G16，沿相关器曲线查看失锁前后的变化。用图旁的导出按钮保存 SVG、PDF、300 dpi PNG、原始区间 CSV 或 JSON 参数报告。[绘图和导出说明](crates/gnsscope/README.md#科研绘图与导出)列出了坐标、单位和缺测规则。
+
+0.8.1 开发版在**多运行实验对照**中按输出分辨率精简密集曲线。JSON 报告逐历元统计，CSV 保留逐条测量值。详见[长时录制导出验证](docs/validation/0.8.1/README.md#research-exports)。
 
 ## 从事件回到环路读数
 

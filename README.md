@@ -41,6 +41,12 @@ Run `cargo build --release --locked` to produce `target/release/gnsscope` (`gnss
 
 On Linux, the DEB installs the launcher and GNSScope icons. For a per-user installation from the `tar.gz`, copy `bin/gnsscope` to `~/.local/bin/` and merge the extracted `share/` tree into `~/.local/share/`. Make sure the desktop session has `~/.local/bin` on its `PATH` so the launcher can find `gnsscope`. Wayland desktops use `io.gnsscope.desktop` to associate the window with its icon.
 
+### Check for updates in the 0.8.1 development build
+
+Open **Settings → About** to see or copy the running version, OS and architecture, even offline. **Check for updates** looks for a stable release on GitHub. Automatic checks are off by default. If enabled, they run once at launch. Recording paths, IQ and run history stay local.
+
+Confirm the download and installation separately. In-app installation requires a matching package, a SHA-256 check and a release workflow attestation verified by GitHub CLI. Finish queued work and exports and [back up your library](#back-up-and-roll-back) first. Portable installations and systems without a working verifier can use **Official download**. See [platform support and verification](docs/validation/0.8.1/README.md#updates). The published 0.8.0 packages predate this feature.
+
 ### Try it without an IQ file
 
 An empty library opens a 12-second **SIMULATED** preview. To return to it later, choose **Commands → Show simulated receiver example**. Previewing the example leaves the run history unchanged.
@@ -97,6 +103,8 @@ cargo run --release --locked -p gnss-core --example l5_navigation -- dynamic l5m
 4. Click **Export epochs CSV**, filter by `prn` and `sample`, and check `elapsed_s`, `l5_healthy` and `range_status`. `awaiting_mt10` means health is unknown. `unhealthy_mt10` excludes the signal. `available` means a qualified pseudorange exists. Check `used` to see whether it contributed to the fix.
 5. Choose **Experiment comparison** to open **Run comparison**. Select completed L1 C/A, L2C and L5 runs. Under **Baseline & alignment**, flag a baseline, enter start and end seconds under **Elapsed · s** and click **Apply common interval**. Select a shared PRN to compare C/N₀. Including L5 disables absolute GPS alignment and cross-run L5 position pairing. Equal offsets do not establish a shared clock or support a joint fix.
 
+**Check the I/Q convention.** GNSScope reads `I + jQ`. At zero IF, positive Doppler means counterclockwise rotation of the complex carrier. If a known reference has the opposite sign, check the recorder's I/Q order and spectrum setting. Correct a confirmed inversion on a separate copy and start a new analysis. The receiver does not detect inversion automatically. See the [paired L5 tests and recovery steps](docs/validation/0.8.1/receiver.md#recording-orientation).
+
 **What the tests show**
 
 The 59.96 s LabSat 4 over-the-air recording is a negative test only. Six satellites delivered 54 CRC-valid CNAV frames, but all 12 MT10 messages set L5 health bit 54 to 1. No signal qualified for ranging and there was no fix. Healthy synthetic IQ produced fixes. Accuracy and sustained positioning on healthy over-the-air L5 remain unverified. [Validation and signal status](docs/roadmap.md#gps-l5-validation)
@@ -113,6 +121,8 @@ The 59.96 s LabSat 4 over-the-air recording is a negative test only. Six satelli
 ## Reproduce a figure
 
 In the built-in simulation, open **Signal**. Press `W` for the [waterfall](docs/screenshots/v080/waterfall.png) and `P` for **Peak hold**. Hover to inspect a bin's frequency, sample time and power. In **Tracking**, select G16 and follow its correlator magnitudes across the loss of lock. Use the export control beside a plot to save SVG, PDF, 300 dpi PNG, interval CSV or a JSON settings report. See [export semantics](docs/ui-architecture.md#research-figures) for units and missing samples.
+
+In the 0.8.1 development build, **Run comparison** reduces dense figures to the output resolution. The JSON report counts every selected epoch and CSV retains individual measurements. See the [long-recording checks](docs/validation/0.8.1/README.md#research-exports).
 
 ## From an event to the tracking loop
 
