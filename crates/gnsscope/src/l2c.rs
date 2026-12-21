@@ -468,7 +468,6 @@ pub fn visit_l5(
     open_l5(id)?.epochs(from, end, f)
 }
 pub fn export_l5(id: u64, path: &Path) -> std::io::Result<()> {
-    let mut reader = open_l5(id)?;
     let temp = path.with_file_name(format!(
         ".gnsscope-{id}-{}-{}.part",
         std::process::id(),
@@ -477,7 +476,7 @@ pub fn export_l5(id: u64, path: &Path) -> std::io::Result<()> {
             .unwrap_or_default()
             .as_nanos()
     ));
-    publish_l5_csv(&temp, path, |out| write_l5_csv(&mut reader, out))
+    publish_l5_csv(&temp, path, |out| write_l5_csv(&mut open_l5(id)?, out))
 }
 
 fn publish_l5_csv(
@@ -492,16 +491,49 @@ fn publish_l5_csv(
     if temp == path {
         return Err(io::ErrorKind::InvalidInput.into());
     }
+    // Record the directory entry selected in the save dialog, including a
+    // dangling symlink. Only a missing entry counts as a new destination.
+    let destination = || match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            #[cfg(unix)]
+            let identity = {
+                use std::os::unix::fs::MetadataExt;
+                (meta.dev(), meta.ino())
+            };
+            #[cfg(not(unix))]
+            let identity = meta.created().ok();
+            Ok(Some((
+                identity,
+                meta.file_type(),
+                meta.len(),
+                meta.modified().ok(),
+            )))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    };
+    let selected = destination()?;
     // A failed exclusive create gives us no ownership of the temporary name.
     let mut file = BufWriter::new(fs::File::create_new(temp)?);
     let written = write(&mut file)
         .and_then(|_| file.flush())
         .and_then(|_| file.get_ref().sync_all());
     drop(file);
-    // Publish in the same directory without replacing a destination that may
-    // have appeared while streaming. A filesystem without links fails safely.
-    let published = written.and_then(|_| fs::hard_link(temp, path));
-    published.and(fs::remove_file(temp))
+    let published = written.and_then(|_| {
+        // Best effort: portable rename cannot combine this check and replacement
+        // atomically. Never unlink the user's original to make room for the CSV.
+        if destination()? != selected {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "CSV destination changed during export",
+            ));
+        }
+        fs::rename(temp, path)
+    });
+    if published.is_err() {
+        let _ = fs::remove_file(temp);
+    }
+    published
 }
 
 fn write_l5_csv(
@@ -716,16 +748,47 @@ pub(crate) mod tests {
         assert_eq!(fs::read(&csv)?, b"original");
         assert!(!temp.try_exists()?);
 
-        let retry = dir.join("retry.csv");
-        publish_l5_csv(&temp, &retry, |out| out.write_all(b"complete"))?;
-        assert_eq!(fs::read(&retry)?, b"complete");
+        // A failed replacement leaves the selected file intact. A retry can
+        // replace it only after the complete output has been written.
+        let error = publish_l5_csv(&temp, &csv, |out| {
+            out.write_all(b"partial")?;
+            out.flush()?;
+            Err(ErrorKind::StorageFull.into())
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::StorageFull);
+        assert_eq!(fs::read(&csv)?, b"original");
+        assert!(!temp.try_exists()?);
+        publish_l5_csv(&temp, &csv, |out| {
+            assert_eq!(fs::read(&csv)?, b"original");
+            out.write_all(b"complete")
+        })?;
+        assert_eq!(fs::read(&csv)?, b"complete");
+        assert!(!temp.try_exists()?);
+
+        let error = publish_l5_csv(&temp, &csv, |out| {
+            out.write_all(b"ours")?;
+            fs::write(&csv, b"changed by another writer")
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&csv)?, b"changed by another writer");
+        assert!(!temp.try_exists()?);
+
+        let occupied = dir.join("folder.csv");
+        fs::create_dir(&occupied)?;
+        assert!(publish_l5_csv(&temp, &occupied, |out| out.write_all(b"data")).is_err());
+        assert!(occupied.is_dir() && !temp.try_exists()?);
+        let new = dir.join("new.csv");
+        publish_l5_csv(&temp, &new, |out| out.write_all(b"fresh"))?;
+        assert_eq!(fs::read(new)?, b"fresh");
         assert!(!temp.try_exists()?);
         fs::write(&temp, b"other export")?;
         let error =
             publish_l5_csv(&temp, &csv, |_| panic!("temporary name already taken")).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::AlreadyExists);
         assert_eq!(fs::read(temp)?, b"other export");
-        assert_eq!(fs::read(csv)?, b"original");
+        assert_eq!(fs::read(csv)?, b"changed by another writer");
         Ok(())
     }
 
