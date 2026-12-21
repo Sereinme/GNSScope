@@ -468,7 +468,6 @@ pub fn visit_l5(
     open_l5(id)?.epochs(from, end, f)
 }
 pub fn export_l5(id: u64, path: &Path) -> std::io::Result<()> {
-    use std::io::{BufWriter, Write};
     let mut reader = open_l5(id)?;
     let temp = path.with_file_name(format!(
         ".gnsscope-{id}-{}-{}.part",
@@ -478,11 +477,31 @@ pub fn export_l5(id: u64, path: &Path) -> std::io::Result<()> {
             .unwrap_or_default()
             .as_nanos()
     ));
-    let mut file = BufWriter::new(std::fs::File::create_new(&temp)?);
-    write_l5_csv(&mut reader, &mut file)?;
-    file.flush()?;
+    publish_l5_csv(&temp, path, |out| write_l5_csv(&mut reader, out))
+}
+
+fn publish_l5_csv(
+    temp: &Path,
+    path: &Path,
+    write: impl FnOnce(&mut std::io::BufWriter<std::fs::File>) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    use std::{
+        fs,
+        io::{self, BufWriter, Write},
+    };
+    if temp == path {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    // A failed exclusive create gives us no ownership of the temporary name.
+    let mut file = BufWriter::new(fs::File::create_new(temp)?);
+    let written = write(&mut file)
+        .and_then(|_| file.flush())
+        .and_then(|_| file.get_ref().sync_all());
     drop(file);
-    std::fs::rename(temp, path)
+    // Publish in the same directory without replacing a destination that may
+    // have appeared while streaming. A filesystem without links fails safely.
+    let published = written.and_then(|_| fs::hard_link(temp, path));
+    published.and(fs::remove_file(temp))
 }
 
 fn write_l5_csv(
@@ -665,6 +684,50 @@ pub(crate) mod tests {
         io::IqFormat,
         pvt::{PvtSatelliteDiagnostic, PvtSolution, VelocitySolution},
     };
+
+    #[test]
+    fn l5_csv_cleans_up_failed_writes_and_protects_existing_files() -> std::io::Result<()> {
+        use std::{
+            fs,
+            io::{ErrorKind, Write},
+        };
+        let dir = archive::test_directory("l5-export");
+        fs::create_dir_all(&dir)?;
+        let csv = dir.join("epochs.csv");
+        let temp = dir.join(".gnsscope-42.part");
+        for kind in [ErrorKind::StorageFull, ErrorKind::InvalidData] {
+            let error = publish_l5_csv(&temp, &csv, |out| {
+                out.write_all(b"partial data")?;
+                out.flush()?;
+                Err(kind.into())
+            })
+            .unwrap_err();
+            assert_eq!(error.kind(), kind);
+            assert!(!temp.try_exists()? && !csv.try_exists()?);
+        }
+
+        // The target comes into existence after the export starts.
+        let error = publish_l5_csv(&temp, &csv, |out| {
+            out.write_all(b"new")?;
+            fs::write(&csv, b"original")
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&csv)?, b"original");
+        assert!(!temp.try_exists()?);
+
+        let retry = dir.join("retry.csv");
+        publish_l5_csv(&temp, &retry, |out| out.write_all(b"complete"))?;
+        assert_eq!(fs::read(&retry)?, b"complete");
+        assert!(!temp.try_exists()?);
+        fs::write(&temp, b"other export")?;
+        let error =
+            publish_l5_csv(&temp, &csv, |_| panic!("temporary name already taken")).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(temp)?, b"other export");
+        assert_eq!(fs::read(csv)?, b"original");
+        Ok(())
+    }
 
     pub(crate) fn fixture() -> Run {
         let mut input = l2c::Epoch {
