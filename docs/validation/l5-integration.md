@@ -4,9 +4,10 @@
 noise-only streams. None produced a `Lock`.** At the same threshold, 6 ms
 produced false locks in 17 of 32 streams. In 48 paired signal streams the
 12 ms control matched 23 targets and the 18 ms comparison matched 24.
-This supplement covers the integration-length comparison in #34. The
-registered study still needs a complete report and the scoring caveats below
-before it can support a decision on the whole issue.
+Only 12 ms is used in production. The 6 and 18 ms arms are experimental
+comparisons at the unchanged production threshold. For the main study's
+denominators and final treatment of the initial review findings, see
+[l5-pfa.md](l5-pfa.md).
 
 ## Plan fixed before measurement
 
@@ -52,9 +53,21 @@ Here every stream is 200 ms, with just one blind 32-PRN sweep at time zero.
 ## Reproduction
 
 The plan was committed in `6f81f26865e05e9e7c3e48842b2b7d8950aa77a1` before
-measurement. From the worktree root, with the locked Cargo dependencies
-cached locally, run the first command to collect and summarize the supplement.
-The second command only re-analyzes its saved rows.
+measurement. To reproduce the tables, use `scripts/l5_pfa_integration.py`
+from `c364554` with `scripts/l5_pfa.py` from `40342fe`. Both files are present
+at `c364554`. The runner imports the helper from its own directory and does
+not require the `c364554` commit object when those files are available.
+If the release checkout has a different helper, place the two recorded
+versions together in a separate directory and invoke that copy of the runner
+from the repository root.
+
+The first command uses `git archive` to read `Cargo.toml`, `Cargo.lock` and
+`crates/` at `40342fecb02a20c3a66d66ffdf40dc0455ec8803`. Full Git history is
+optional. A shallow clone must contain that commit and the required objects.
+A source archive alone cannot supply them. The build also requires `tar` and
+the locked Cargo dependencies cached locally. The second command uses only
+the two Python scripts and the saved `.plan` and `.jsonl` files for all three
+lengths under `target/l5-integration/`. It skips Git and Cargo.
 
 ```sh
 python3 -B scripts/l5_pfa_integration.py
@@ -167,11 +180,13 @@ Raw JSONL SHA-256 on the measurement build (Rust 1.100.1, Python 3.9.6)
 | 12 | `20342a555ad456b11fc302d3828adc9051a64d97420be5d3f26aad834a31f0ee` |
 | 18 | `b0f8f6872ea337c6fb7bb363bd3730e17995c5f62814c59805c592ecdaa9837c` |
 
-## Independent review of the registration at `40342fe`
+## Independent review of the initial registration at `40342fe`
 
-This review covers the committed design and implementation only. I checked
-plan construction and fabricated output rows without executing any of the
-registered trials, reading their output or running the external 20 + 8 cases.
+All findings below apply only to the initial design, driver and analysis
+script at `40342fe`. The review used plan construction and fabricated output
+rows. It did not run the registered trials or external 20 + 8 cases, inspect
+main trial outputs or assess later revisions. See [l5-pfa.md](l5-pfa.md) for
+the main study's denominators and how the findings were handled.
 
 **Inputs agree.** The receiver sources match `7dae48c5`. The six plan fields
 and eight source fields agree with the Rust parser. The nine block counts
@@ -208,9 +223,9 @@ keeps zero. An ideal A/G01 prompt at `MS` therefore has NH 0, and the frozen
 check expects 19. Another fabricated example, the first K/34/1200 signal,
 has −4,500 Hz and delay 81. A correct first lock at 1 s plus 198 samples
 is scored 117 samples away. Of 24 longer K signal streams, 23 have nonzero
-Doppler. These examples illustrate scoring errors. Their incidence in the
-registered measurements is unknown.
-Keep the frozen scores and label any time-adjusted analysis separately.
+Doppler. These examples demonstrate how the initial scoring rule can reject
+a correct lock. They do not quantify the effect on the registered trials.
+Any time-adjusted analysis should be labeled separately from the frozen scores.
 
 **Denominators matter.** Each `search` peak maximizes over 21 Doppler rows
 and 30,690 delays. A per-PRN exceedance measures selection of a winning cell.
@@ -228,8 +243,8 @@ Check any lock in those controls separately. Later segment truth cannot be
 reconstructed from first/last prompts alone. Use the stream as the unit for
 intervals because PRNs share IQ. The Wilson and endpoint formulas check out.
 
-**Reporting needs repair.** Fabricated rows reproduce four failures in the
-frozen `scripts/l5_pfa.py` even though its Python `selftest` passes.
+**Reporting at `40342fe`.** Fabricated rows reproduced four failures in the
+initial `scripts/l5_pfa.py` even though its Python `selftest` passed.
 
 | Location at `40342fe` | Failure | Interpretation |
 |---|---|---|
