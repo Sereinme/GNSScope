@@ -11,6 +11,33 @@ fn ids(s: &State) -> Vec<i64> {
 }
 
 #[test]
+fn update_aborts_before_quit_if_saving_the_current_view_fails() {
+    let path = archive::test_directory("update-save-failure").join("runs.sqlite3");
+    let db = Archive::at(path.clone()).unwrap();
+    record(&db);
+    let mut s = restart(&db);
+    s.select(10);
+    s.save_workspace();
+    let writer = rusqlite::Connection::open(path).unwrap();
+    writer
+        .execute_batch(
+            "CREATE TRIGGER fail_save BEFORE INSERT ON workbench_preferences
+        BEGIN SELECT RAISE(ABORT, 'full disk'); END;",
+        )
+        .unwrap();
+    // An in-progress scrub has moved the cursor without committing navigation.
+    s.seek(24);
+    assert!(s.archive_error.is_none());
+    assert!(!s.can_restart());
+    assert!(s.archive_error.is_some() && !s.replays.closed);
+    assert_eq!(s.cursor(), 24);
+    writer.execute_batch("DROP TRIGGER fail_save").unwrap();
+    s.archive_error = None;
+    assert!(s.can_restart());
+    assert_eq!(restart(&db).cursor(), 24);
+}
+
+#[test]
 fn tab_changes_during_a_snapshot_commit_flush_the_latest_view() {
     let path = archive::test_directory("tabs-during-commit").join("runs.sqlite3");
     let db = Archive::at(path.clone()).unwrap();

@@ -1,0 +1,315 @@
+use super::*;
+
+const ABC: &str = "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+#[test]
+fn connection_retries_once_and_cancelled_package_is_discarded() {
+    let attempts = std::cell::Cell::new(0);
+    let attempt = |error| {
+        attempts.set(attempts.get() + 1);
+        Err::<(), _>(error)
+    };
+    assert!(connect(|| attempt(ureq::Error::ConnectionFailed)).is_err());
+    assert_eq!(attempts.get(), 2);
+    assert!(connect(|| attempt(ureq::Error::StatusCode(403))).is_err());
+    assert_eq!(attempts.get(), 3);
+    let root = tempfile::tempdir().unwrap();
+    let dir = staging_directory(root.path()).unwrap();
+    let download = Download::new();
+    let mut out = fs::File::create_new(dir.path().join("package")).unwrap();
+    out.write_all(b"partial").unwrap();
+    download.cancel();
+    assert!(download.cancelled());
+    let offer = select(release("v0.8.1"), "0.8.0", Some("macos-arm64.dmg"))
+        .unwrap()
+        .unwrap();
+    assert!(fetch(&download.agent, &offer, &mut out, |_| unreachable!()).is_err());
+    assert_eq!(out.metadata().unwrap().len(), 7);
+    drop(out);
+    drop(dir);
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn manual_retry_and_opt_out_during_startup_check() {
+    let mut s = State::default();
+    let newer = || select(release("v0.8.1"), "0.8.1-dev.1", None);
+    assert!(matches!(s.update_result(false, Err(())), Status::Failed));
+    assert!(matches!(s.update_result(false, Ok(None)), Status::Current));
+    assert!(matches!(
+        s.update_result(false, newer()),
+        Status::Available(_)
+    ));
+    assert!(matches!(s.update_result(true, newer()), Status::Idle));
+    assert!(s.notice.is_none());
+    s.ui.auto_update = true;
+    assert!(matches!(s.update_result(true, Err(())), Status::Failed));
+    assert!(s.notice.is_none());
+    assert!(matches!(
+        s.update_result(true, newer()),
+        Status::Available(_)
+    ));
+    assert!(s.notice.unwrap().contains("v0.8.1"));
+}
+
+#[test]
+fn restart_waits_for_work_and_a_healthy_library() {
+    let mut state = State::default();
+    assert!(!state.can_restart());
+    let directory = tempfile::tempdir().unwrap();
+    state.archive = Some(crate::Archive::at(directory.path().join("test.sqlite3")).unwrap());
+    state.status = crate::Status::Running;
+    assert!(!state.can_restart());
+    state.status = crate::Status::Complete;
+    state
+        .queue
+        .push_back((crate::Source::Zero, Default::default()));
+    assert!(!state.can_restart());
+    state.queue.clear();
+    state.save_dialogs = 1;
+    assert!(!state.can_restart());
+    state.save_dialogs = 0;
+    state.paper.busy = true;
+    assert!(!state.can_restart());
+    state.paper.busy = false;
+    state.archive_error = Some("Write failed".into());
+    assert!(!state.can_restart());
+    state.archive_error = None;
+    assert!(state.can_restart());
+    state.finish_session();
+    assert!(!state.can_restart());
+}
+
+fn release(tag: &str) -> Release {
+    Release {
+        tag_name: tag.into(),
+        draft: false,
+        prerelease: false,
+        body: Some("# Changes\n\nNew release".into()),
+        assets: vec![Asset {
+            name: format!("GNSScope-{tag}-macos-arm64.dmg"),
+            size: Some(3),
+            digest: Some(ABC.into()),
+        }],
+    }
+}
+
+#[test]
+fn about_exposes_only_the_actions_available_at_each_update_step() {
+    use crate::preferences::Language;
+    use rune::{Env, Runtime};
+
+    let offer = select(release("v1.0.0"), "0.8.0", Some("macos-arm64.dmg"))
+        .unwrap()
+        .unwrap();
+    for language in [Language::English, Language::Chinese] {
+        let mut window = SettingsWindow::new();
+        window.about = true;
+        window.prefs.language = language;
+        let mut rt = Runtime::new(
+            window,
+            crate::workbench::preferences_view::view,
+            (548., 608.),
+            Env::new(true, 2.),
+        );
+        let download = Arc::new(Download::new());
+        for (state, actions) in [
+            (Status::Current, "check"),
+            (Status::Failed, "check manual"),
+            (Status::Available(offer.clone()), "download manual later"),
+            (
+                Status::Downloading(offer.clone(), 51, download.clone()),
+                "cancel",
+            ),
+            (
+                Status::Downloading(offer.clone(), 100, Arc::new(Download::new())),
+                "",
+            ),
+            (
+                Status::Blocked(offer.clone(), Failure::Authenticity),
+                "download manual later",
+            ),
+            (
+                Status::Blocked(offer.clone(), Failure::Install),
+                "check manual later",
+            ),
+        ] {
+            rt.update(move |s, _| s.update = state);
+            rt.frame(0.2);
+            for name in ["check", "download", "install", "cancel", "manual", "later"] {
+                let key = format!("update-{name}");
+                assert_eq!(
+                    rt.find(&key).is_some(),
+                    actions.split_whitespace().any(|a| a == name),
+                    "{key} in {actions}"
+                );
+            }
+            if actions == "cancel" {
+                let (x, y) = rt.find("update-cancel").unwrap();
+                rt.pointer_down(x, y);
+                rt.pointer_up(x, y);
+                rt.frame(0.2);
+                assert!(download.cancelled());
+                assert!(rt.find("update-cancel").is_none());
+            }
+        }
+        let (x, y) = rt.find("update-later").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.2);
+        assert!(!rt.state.about);
+        assert!(matches!(rt.state.update, Status::Blocked(..)));
+    }
+}
+
+#[test]
+fn stable_channel_filters_and_strict_official_paths() {
+    let platform = suffix("macos", "aarch64", true);
+    for old in ["v0.8.0", "v0.8.2-dev.1", "v0.8.1", "v0.8.2+local"] {
+        assert!(select(release(old), "0.8.1", platform).unwrap().is_none());
+    }
+    for tag in ["0.9.0", "v0.9.0/other", "v1.0", "v1.2.3?redirect=1"] {
+        assert!(select(release(tag), VERSION, platform).is_err());
+    }
+    for (draft, prerelease) in [(true, false), (false, true)] {
+        let r = Release {
+            draft,
+            prerelease,
+            ..release("v0.9.0")
+        };
+        assert!(select(r, VERSION, platform).unwrap().is_none());
+    }
+    let o = select(release("v0.8.10"), "0.8.9", platform)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        o.download(),
+        format!("{RELEASES}/download/v0.8.10/GNSScope-v0.8.10-macos-arm64.dmg")
+    );
+    assert_eq!(o.summary, "Changes New release");
+    assert!(o.can_install());
+    let mut duplicate = release("v1.0.0");
+    duplicate.assets.push(duplicate.assets[0].clone());
+    for r in [
+        duplicate,
+        Release {
+            assets: vec![],
+            ..release("v1.0.0")
+        },
+    ] {
+        let o = select(r, VERSION, platform).unwrap().unwrap();
+        assert_eq!(o.download(), o.notes());
+        assert!(!o.can_install());
+    }
+}
+
+#[test]
+fn six_packages_and_unsupported_platforms() {
+    for (os, arch, installed, suffix_name) in [
+        ("macos", "aarch64", true, "macos-arm64.dmg"),
+        ("macos", "x86_64", true, "macos-x86_64.dmg"),
+        ("windows", "x86_64", true, "windows-x86_64-setup.exe"),
+        ("windows", "x86_64", false, "windows-x86_64-portable.zip"),
+        ("linux", "x86_64", true, "linux-x86_64.deb"),
+        ("linux", "x86_64", false, "linux-x86_64.tar.gz"),
+    ] {
+        assert_eq!(suffix(os, arch, installed), Some(suffix_name));
+        let mut r = release("v1.0.0");
+        r.assets[0].name = format!("GNSScope-v1.0.0-{suffix_name}");
+        let offer = select(r, VERSION, Some(suffix_name)).unwrap().unwrap();
+        assert_eq!(offer.can_install(), installed);
+    }
+    assert_eq!(suffix("linux", "aarch64", true), None);
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+#[test]
+fn installer_rechecks_staged_bytes_and_discards_a_changed_file() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let suffix = suffix(env::consts::OS, "x86_64", true).unwrap();
+    let mut fixture = release("v1.0.0");
+    let name = format!("GNSScope-v1.0.0-{suffix}");
+    fixture.assets[0].name = name.clone();
+    // The release permalink supplies a digest without a size.
+    fixture.assets[0].size = None;
+    let offer = select(fixture, "0.8.0", Some(suffix)).unwrap().unwrap();
+    let directory = staging_directory(root.path())?;
+    let file = directory.path().join(name);
+    fs::write(&file, b"abc")?;
+    let staged = install::stage(directory, file.clone(), &offer);
+    if install::supported() {
+        let staged = staged?;
+        fs::write(&file, b"abd")?;
+        assert_eq!(
+            staged.install().unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    } else {
+        assert!(matches!(staged, Err(e) if e.kind() == io::ErrorKind::Unsupported));
+    }
+    assert_eq!(fs::read_dir(root.path())?.count(), 0);
+    Ok(())
+}
+
+#[test]
+fn rejects_partial_oversized_and_corrupt_downloads() {
+    let mut asset = release("v1.0.0").assets.remove(0);
+    let mut out = vec![];
+    copy_verified(&b"abc"[..], &mut out, &asset, |p| assert_eq!(p, 100)).unwrap();
+    assert_eq!(out, b"abc");
+    for wrong in ["ab", "abd", "abcd"] {
+        assert!(copy_verified(wrong.as_bytes(), &mut io::sink(), &asset, |_| {}).is_err());
+    }
+    asset.size = Some(LIMIT + 1);
+    assert!(asset.sha256().is_none());
+    asset.size = Some(3);
+    for invalid in [
+        None,
+        Some("sha256:".to_owned()),
+        Some(ABC.replace('a', "!")),
+    ] {
+        asset.digest = invalid;
+        assert!(asset.sha256().is_none());
+    }
+}
+
+#[test]
+#[ignore = "public GitHub release metadata and package download, no installer"]
+fn live_release_metadata_and_integrity() {
+    let offer = check("0.0.0").unwrap().unwrap();
+    let asset = offer.asset.as_ref().unwrap();
+    println!("Checking {}", asset.name);
+    fetch(&Download::new().agent, &offer, &mut io::sink(), |p| {
+        if p.is_multiple_of(10) {
+            println!("Downloaded {p}%")
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+#[ignore = "public GitHub stable permalink and SHA256SUMS, no installer"]
+fn live_release_checksum_fallback() {
+    let offer = check_public_release("0.0.0").unwrap().unwrap();
+    let asset = offer.asset.unwrap();
+    println!("{} {}", asset.name, asset.sha256().unwrap());
+}
+
+#[test]
+fn checksum_fallback_requires_one_exact_asset_name() {
+    let line = format!("{}  expected.dmg\n", &ABC[7..]);
+    assert!(checksum(&line, "expected.dmg").is_some());
+    assert!(checksum(&line.repeat(2), "expected.dmg").is_none());
+    assert!(checksum(&line, "other.dmg").is_none());
+    assert!(checksum("invalid  expected.dmg", "expected.dmg").is_none());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "mounted official DMG in a disposable directory, no launch or application replacement"]
+fn unpack_verified_fixture() {
+    let dmg = PathBuf::from(env::var_os("GNSSCOPE_TEST_DMG").unwrap());
+    let temp = staging_directory(&env::temp_dir()).unwrap();
+    let target = temp.path().join("GNSScope.app");
+    install::unpack(&dmg, &temp.path().join("mount"), &target, "v0.8.0").unwrap();
+}

@@ -46,8 +46,8 @@ install -m 644 packaging/macos/Info.plist.in "$plist"
 # Bundle versions use Apple's numeric format. Keep the full Cargo version in the DMG name.
 short_version="${version%%[-+]*}"
 build_version="$short_version"
-if [[ "$version" == *-dev ]]; then
-    build_version="${short_version}d1"
+if [[ "$version" =~ -dev(\.([1-9][0-9]*))?$ ]]; then
+    build_version="${short_version}d${BASH_REMATCH[2]:-1}"
 fi
 plutil -replace CFBundleShortVersionString -string "$short_version" "$plist"
 plutil -replace CFBundleVersion -string "$build_version" "$plist"

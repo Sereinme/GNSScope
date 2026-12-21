@@ -34,7 +34,7 @@ pub(super) fn button(t: Theme, scan: &Scan, source: Option<&Source>) -> El {
         .filter("CSV", &["csv"]);
         // Keep the exact grid and its provenance while the native dialog is open.
         let grid = Arc::clone(&grid);
-        tx.save_file(options, move |s: &mut State, result, _| {
+        s.save_dialog(tx, options, move |s, result| {
             s.report_export(result, |path| save_csv(path, &grid, max, source));
         });
     })

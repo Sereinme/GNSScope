@@ -18,6 +18,7 @@ mod replay;
 mod research;
 mod telemetry;
 mod typography;
+mod updates;
 mod workbench;
 mod workspace;
 use std::collections::VecDeque;
@@ -157,6 +158,7 @@ struct State {
     projects: projects::Projects,
     experiments: workbench::comparison::experiments::Experiments,
     paper: workbench::paper::Panel,
+    save_dialogs: usize,
     experiments_open: bool,
     archive_error: Option<String>,
     archive_query: TextEdit,
@@ -261,6 +263,7 @@ impl Default for State {
             projects: projects::Projects::default(),
             experiments: Default::default(),
             paper: Default::default(),
+            save_dialogs: 0,
             experiments_open: false,
             archive_error: None,
             archive_query: TextEdit::default(),
@@ -515,7 +518,10 @@ fn main() -> Result<(), String> {
         rune::set_app_id(LINUX_APP_ID);
         rune::set_app_icon(LINUX_ICON)?;
     }
-    workbench_app(Archive::open().ok()).try_run()
+    // Rune's default fast exit skips both the installer and TempDir cleanup.
+    rune::orderly_exit();
+    workbench_app(Archive::open().ok()).try_run()?;
+    updates::after_quit().map_err(|e| format!("Update could not be installed: {e}"))
 }
 
 #[test]
@@ -572,6 +578,7 @@ fn workbench_app(archive: Option<Archive>) -> App<State> {
         state.restore_session();
         state.load_personal_layout();
         state.launch = workbench::Launch::start(ui.startup_animation);
+        state.start_updates();
         state
     })
 }

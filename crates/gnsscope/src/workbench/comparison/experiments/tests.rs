@@ -443,11 +443,15 @@ fn obsolete_completion_cannot_replace_current_state() {
     let old = e.cancel.clone();
     e.cancel = Arc::default();
     e.busy = true;
+    assert!(e.blocks_restart());
     assert!(!e.accept(&old, Err(Failure::Library), false));
     assert!(e.busy);
     let active = e.cancel.clone();
     assert!(e.accept(&active, Ok(None), true));
     assert!(!e.busy);
+    assert!(!e.blocks_restart());
+    e.save_failed = true;
+    assert!(e.blocks_restart());
     assert!(!e.accept(&old, Err(Failure::File), false));
     assert!(e.dynamic);
     assert_eq!(e.problem, None);

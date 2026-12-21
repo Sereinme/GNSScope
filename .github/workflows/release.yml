@@ -20,6 +20,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.check.outputs.version }}
+      macos_version: ${{ steps.check.outputs.macos_version }}
     steps:
       - uses: actions/checkout@v4
       - id: check
@@ -31,6 +32,7 @@ jobs:
             test "v$version" = "$GITHUB_REF_NAME"
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "macos_version=${version%%[-+]*}" >> "$GITHUB_OUTPUT"
 
   macos:
     name: Rune · macOS ${{ matrix.arch }}
@@ -61,7 +63,7 @@ jobs:
           app=target/release/bundle/osx/GNSScope.app
           codesign --verify --deep --strict "$app"
           test "$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")" = GNSScope
-          test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "${{ needs.version.outputs.version }}"
+          test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "${{ needs.version.outputs.macos_version }}"
           test -s "$app/Contents/Resources/Workbench.icns"
           lipo "$app/Contents/MacOS/GNSScope" -verify_arch "${{ matrix.arch }}"
           hdiutil verify target/release/dist/*.dmg
@@ -75,7 +77,7 @@ jobs:
           trap 'hdiutil detach "$mount" || true' EXIT
           app="$mount/GNSScope.app"
           codesign --verify --deep --strict "$app"
-          test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "${{ needs.version.outputs.version }}"
+          test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "${{ needs.version.outputs.macos_version }}"
           lipo "$app/Contents/MacOS/GNSScope" -verify_arch "${{ matrix.arch }}"
           built_uuid=$(xcrun dwarfdump --uuid target/release/gnsscope | awk '{print $2}')
           mounted_uuid=$(xcrun dwarfdump --uuid "$app/Contents/MacOS/GNSScope" | awk '{print $2}')
@@ -105,6 +107,8 @@ jobs:
           sudo apt-get install -y libfontconfig1-dev libx11-dev libx11-xcb-dev libxkbcommon-dev \
             libxkbcommon-x11-dev libwayland-dev libvulkan1 mesa-vulkan-drivers libdbus-1-dev pkg-config desktop-file-utils
       - run: cargo build --release --locked -p gnsscope
+      - name: Check Linux update selection and installer integrity
+        run: 'cargo test --release --locked -p gnsscope --bin gnsscope updates::'
       - name: Build and inspect Linux packages
         shell: bash
         run: |
@@ -136,12 +140,13 @@ jobs:
           if grep -q 'not found' "$RUNNER_TEMP/deps"; then exit 1; fi
           sudo apt-get install -y --no-install-recommends "$deb"
           cmp target/release/gnsscope /usr/bin/gnsscope
+          test -f /var/lib/dpkg/info/gnsscope.list
       - name: Run Linux release smoke (headless, no display) for both packages
         # The smoke script unsets DISPLAY/WAYLAND_DISPLAY: Rune's headless --snap path
         # renders through Vulkan, using the lavapipe software driver installed above.
         run: |
           python3 -B scripts/check-release-smoke.py \
-            --binary "$RUNNER_TEMP/deb/usr/bin/gnsscope" \
+            --binary /usr/bin/gnsscope \
             --output-dir "$RUNNER_TEMP/smoke-linux-deb"
           python3 -B scripts/check-release-smoke.py \
             --binary "$RUNNER_TEMP/GNSScope-${{ needs.version.outputs.version }}/bin/gnsscope" \
@@ -180,6 +185,10 @@ jobs:
           # Keep the static CRT flag off host build scripts and procedural macros.
           cargo rustc --locked --release --target x86_64-pc-windows-msvc -p gnsscope --bin gnsscope -- "-Clink-arg=$res"
           if ($LASTEXITCODE -ne 0) { throw 'Rune build failed' }
+      - name: Check Windows update selection and installer integrity
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
+        run: 'cargo test --release --locked --target x86_64-pc-windows-msvc -p gnsscope --bin gnsscope updates::'
       - name: Build installer and portable archive
         shell: pwsh
         run: |
@@ -223,6 +232,7 @@ jobs:
           if ($process.ExitCode -ne 0) { throw "Silent install exited $($process.ExitCode)" }
           $installedExe = Join-Path $installed 'GNSScope.exe'
           if (-not (Test-Path $installedExe)) { throw 'Silent install did not place GNSScope.exe' }
+          if (-not (Test-Path (Join-Path $installed 'unins000.dat'))) { throw 'Missing Inno Setup update marker' }
           if ((Get-FileHash $installedExe).Hash -ne (Get-FileHash $env:GNSSCOPE_EXE).Hash) { throw 'Installed executable differs from built executable' }
       - name: Run Windows release smoke (headless)
         # Headless --snap needs no interactive desktop; Rune selects the software WARP
@@ -230,6 +240,8 @@ jobs:
         shell: pwsh
         run: |
           python -B scripts/check-release-smoke.py --binary "$env:RUNNER_TEMP/check/GNSScope.exe" --output-dir "$env:RUNNER_TEMP/smoke-windows"
+          if ($LASTEXITCODE -ne 0) { throw 'Windows portable smoke failed' }
+          python -B scripts/check-release-smoke.py --binary "$env:RUNNER_TEMP/installed/GNSScope.exe" --output-dir "$env:RUNNER_TEMP/smoke-windows-installed"
       - uses: actions/upload-artifact@v4
         with:
           name: gnsscope-windows-x86_64
@@ -249,6 +261,8 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -271,6 +285,23 @@ jobs:
           test "$(find . -type f | wc -l)" -eq 6
           sha256sum "${expected[@]}" > SHA256SUMS
           sha256sum -c SHA256SUMS
+      - name: Attest official update packages
+        id: attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: dist/SHA256SUMS
+          create-storage-record: false
+      - name: Check the updater policy before publishing
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          for file in dist/GNSScope-*; do
+            gh attestation verify "$file" --bundle "$BUNDLE" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+              --source-ref "$GITHUB_REF" --deny-self-hosted-runners
+          done
       - name: Publish tagged build
         env:
           GH_TOKEN: ${{ github.token }}

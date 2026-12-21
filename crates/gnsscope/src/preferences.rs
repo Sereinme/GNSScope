@@ -93,6 +93,7 @@ pub struct Preferences {
     pub startup_animation: bool,
     pub timeline_events: bool,
     pub restore_run: bool,
+    pub auto_update: bool,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -104,6 +105,7 @@ impl Default for Preferences {
             startup_animation: true,
             timeline_events: true,
             restore_run: true,
+            auto_update: false,
         }
     }
 }
@@ -141,15 +143,31 @@ pub struct SettingsWindow {
     pub prefs: Preferences,
     pub failed: bool,
     archive: Option<Archive>,
-    owner: Option<AppHandle<State>>,
+    pub(crate) owner: Option<AppHandle<State>>,
+    pub(crate) updater: Option<AppHandle<Self>>,
+    pub update: crate::updates::Status,
+    pub update_busy: bool,
+    pub about: bool,
+    pub copied: Option<bool>,
+    pub link_failed: bool,
 }
 impl SettingsWindow {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             prefs: Preferences::default(),
             archive: None,
             owner: None,
             failed: false,
+            updater: None,
+            update: if crate::updates::previous_install_failed() {
+                crate::updates::Status::InstallFailed
+            } else {
+                crate::updates::Status::Idle
+            },
+            update_busy: false,
+            about: false,
+            copied: None,
+            link_failed: false,
         }
     }
     fn sync(&mut self, prefs: Preferences, tx: &mut Tx) {
@@ -205,14 +223,15 @@ pub fn attach(
         }
         _ => false,
     });
-    let child = App::new(spec)
-        .color_scheme(prefs.scheme.native())
-        .init(move || SettingsWindow {
-            prefs,
-            archive,
-            owner: Some(owner),
-            failed: false,
-        });
+    let child = App::new(spec).color_scheme(prefs.scheme.native());
+    let updater = child.handle();
+    let child = child.init(move || SettingsWindow {
+        prefs,
+        archive,
+        owner: Some(owner),
+        updater: Some(updater),
+        ..SettingsWindow::new()
+    });
     let child = WindowSpec::from_app("settings", child).options(WindowOptions {
         visible: false,
         ..Default::default()
@@ -299,6 +318,7 @@ mod tests {
             startup_animation: false,
             timeline_events: false,
             restore_run: false,
+            auto_update: true,
         };
         assert!(ui.scheme.is_light(false));
         assert!(!ui.scheme.is_light(true));
@@ -335,6 +355,57 @@ mod tests {
             }
         );
         assert_eq!(ui.palette, Palette::Graphite);
+    }
+
+    #[test]
+    fn about_page_keyboard_controls_save_opt_in_and_allow_opt_out_after_restart() {
+        use rune::{Env, KeyEvent, Runtime};
+        let dir = tempfile::tempdir().unwrap();
+        let db = Archive::at(dir.path().join("test.sqlite3")).unwrap();
+        for initial in [false, true] {
+            let state = SettingsWindow {
+                prefs: Preferences::load(Some(&db)),
+                archive: Some(db.clone()),
+                ..SettingsWindow::new()
+            };
+            assert_eq!(state.prefs.auto_update, initial);
+            let mut rt = Runtime::new(
+                state,
+                workbench::preferences_view::view,
+                (490., 400.),
+                Env::new(true, 2.),
+            );
+            rt.set_full_keyboard_access(true);
+            rt.frame(0.);
+            for (control, key) in [
+                ("settings-about", Key::Enter),
+                ("pref-auto-update", Key::Text(" ".into())),
+                ("settings-back", Key::Enter),
+            ] {
+                rt.update(move |_, tx| tx.focus(control, true));
+                rt.frame(0.2);
+                assert_eq!(rt.presented_focus_key(), Some(control));
+                let event = KeyEvent {
+                    key,
+                    mods: Default::default(),
+                };
+                rt.key(event.clone());
+                rt.key_up(event);
+                rt.frame(0.2);
+                assert_eq!(rt.state.about, control != "settings-back");
+                if rt.state.about {
+                    for item in ["about-copy", "about-notes", "update-check"] {
+                        assert!(
+                            rt.elements()
+                                .iter()
+                                .any(|e| e.key.as_deref() == Some(item) && e.focusable)
+                        );
+                    }
+                }
+            }
+            assert!(!rt.state.failed);
+            assert_eq!(Preferences::load(Some(&db)).auto_update, !initial);
+        }
     }
 
     #[test]

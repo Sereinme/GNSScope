@@ -5,6 +5,7 @@ import csv
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import struct
 import subprocess
@@ -45,6 +46,7 @@ def smoke(binary, output):
     workspace.mkdir()
     library = workspace / '观测 library.sqlite3'
     env = dict(os.environ, GNSSCOPE_RUNE_LIBRARY=str(library), GNSSCOPE_SPLASH='0', RUNE_GPU_LOG='1')
+    env.pop('GNSSCOPE_UPDATE_FAILED', None)
     if sys.platform.startswith('linux'):
         runtime = output / 'xdg-runtime'
         runtime.mkdir(mode=0o700)
@@ -125,6 +127,26 @@ def smoke(binary, output):
     light = capture('chinese-light-settings', 1.5, tap('language-zh'), tap('scheme-light'), settings=True)
     require(light['settings-window']['fill'] == '#f2f2f4ff' and light['settings-title']['text'] == '设置'
             and visible(light['settings-title'], (640, 640)), 'Chinese light settings did not render')
+
+    about = capture('chinese-about', 1.5, tap('settings-about'), settings=True)
+    manifest = Path(__file__).resolve().parents[1] / 'crates/gnsscope/Cargo.toml'
+    version = re.search(r'^version\s*=\s*"([^"]+)"', manifest.read_text(encoding='utf-8'), re.M)[1]
+    system = {'darwin': 'macOS', 'win32': 'Windows', 'linux': 'Linux'}[sys.platform]
+    require(about['about-version']['text'].startswith(f'v{version}  ·  {system} / ')
+            and about['settings-title']['text'] == '关于 GNSScope'
+            and about['update-check']['label'] == '检查更新'
+            and all(visible(about[k], (640, 640)) for k in ('about-version', 'about-copy',
+                    'about-notes', 'pref-auto-update', 'update-check', 'settings-back')),
+            'Wrong build or missing offline update controls')
+    require(json.loads(rows("SELECT value FROM workbench_preferences WHERE name='interface'")[0][0])
+            ['auto_update'] is False, 'Automatic checks must default to off')
+
+    env['GNSSCOPE_UPDATE_FAILED'] = '1'
+    recovered = capture('update-recovery', 1.5, tap('settings-about'), settings=True)
+    require('安装失败' in recovered['update-status']['text'] and
+            all(visible(recovered[k], (640, 640)) for k in ('update-manual', 'update-check')),
+            'Missing recovery options after an installer error')
+    del env['GNSSCOPE_UPDATE_FAILED']
 
     note = '发布验收 G16'
     annotations = (shortcut('k'), dict(type='type', text='Annotations', every=0.035),

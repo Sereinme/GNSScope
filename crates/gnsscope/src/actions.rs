@@ -215,6 +215,21 @@ impl State {
         self.export_selected(tx, true);
     }
 
+    // Keep a pending save visible to the update guard even while the user is
+    // choosing a destination in a different window.
+    pub(crate) fn save_dialog(
+        &mut self,
+        tx: &mut Tx,
+        options: FileDialogOptions,
+        finish: impl FnOnce(&mut Self, Result<Option<PathBuf>, rune::FileDialogError>) + 'static,
+    ) {
+        self.save_dialogs += 1;
+        tx.save_file(options, move |s: &mut Self, result, _| {
+            s.save_dialogs -= 1;
+            finish(s, result);
+        });
+    }
+
     fn export_selected(&mut self, tx: &mut Tx, keyed: bool) {
         if let Some(data) = self.display_run().and_then(|run| run.l2c.as_deref()) {
             if self.busy() && matches!(self.selection, Selection::Latest) {
@@ -245,7 +260,7 @@ impl State {
                 ..Default::default()
             }
             .filter("CSV", &["csv"]);
-            tx.save_file(options, move |s: &mut State, result, _| {
+            self.save_dialog(tx, options, move |s, result| {
                 s.report_export(result, |path| {
                     if let Some(id) = archive_id {
                         crate::l2c::export_l5(id, path)
@@ -271,7 +286,7 @@ impl State {
                 ..Default::default()
             }
             .filter("CSV", &["csv"]);
-            tx.save_file(options, move |s: &mut State, result, _| {
+            self.save_dialog(tx, options, move |s, result| {
                 s.report_export(result, |path| std::fs::write(path, csv));
             });
             return;
@@ -299,7 +314,7 @@ impl State {
             ..Default::default()
         }
         .filter("CSV", &["csv"]);
-        tx.save_file(options, move |s: &mut State, result, _| {
+        self.save_dialog(tx, options, move |s, result| {
             s.report_export(result, |path| std::fs::write(path, csv));
         });
     }

@@ -79,7 +79,7 @@ pub(super) fn save(s: &mut State, tx: &mut Tx) {
     let preset = Preset::new(receiver, format);
     let mut opts = dialog(s, "Save receiver settings");
     opts.file_name = Some("GNSScope-receiver.json".into());
-    tx.save_file(opts, move |s: &mut State, result, _| {
+    s.save_dialog(tx, opts, move |s, result| {
         let path = match result {
             Ok(Some(p)) => p,
             Ok(None) => return,

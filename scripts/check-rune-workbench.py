@@ -1437,9 +1437,15 @@ def main():
             if settings:
                 assert 'settings-window' in keys and 'workbench' not in keys
                 w, h = keys['settings-window']['rect'][2:]
-                for key in ('settings-title', 'settings-reset', 'settings-done', 'language-en', 'language-zh',
-                            'scheme-system', 'scheme-light', 'scheme-dark', 'accent-teal', 'accent-rose',
-                            'palette-graphite', 'palette-classic-blue'):
+                controls = ('settings-title', 'settings-done')
+                if 'settings-about-page' in keys:
+                    controls += ('settings-back', 'about-version', 'about-copy', 'about-notes',
+                                 'pref-auto-update', 'update-status', 'update-check')
+                else:
+                    controls += ('settings-reset', 'settings-about', 'language-en', 'language-zh',
+                                 'scheme-system', 'scheme-light', 'scheme-dark', 'accent-teal', 'accent-rose',
+                                 'palette-graphite', 'palette-classic-blue')
+                for key in controls:
                     inside(keys[key], w, h, name)
                 if MACOS:
                     assert keys['settings-title']['rect'][0] >= TRAFFIC_LIGHTS_RIGHT
@@ -1773,6 +1779,20 @@ def main():
         assert default['settings-title']['text'] == 'Settings'
         assert default['active-accent']['text'] == 'Teal'
         prefs('small-settings', size='490x400')
+        for language, scheme, title, check in [('en', 'dark', 'About GNSScope', 'Check for updates'),
+                                               ('zh', 'light', '关于 GNSScope', '检查更新')]:
+            case = f'about-{language}'
+            general = prefs(case + '-initial', 'language-' + language, 'scheme-' + scheme, library=case)
+            about = prefs(case, 'settings-about', 'pref-auto-update', size='490x400', library=case)
+            assert about['settings-window']['fill'] == general['settings-window']['fill']
+            assert about['settings-title']['text'] == title and about['update-check']['label'] == check
+            assert about['pref-auto-update']['role'] == 'switch'
+            assert all(about[k]['focusable'] for k in ('pref-auto-update', 'about-copy', 'about-notes', 'update-check'))
+            query = "SELECT value FROM workbench_preferences WHERE name='interface'"
+            assert json.loads(research_rows(path / (case + '.sqlite3'), query)[0][0])['auto_update']
+            back = prefs(case + '-restart', 'settings-about', 'pref-auto-update', 'settings-back', library=case)
+            assert back['settings-title']['text'] == general['settings-title']['text']
+            assert not json.loads(research_rows(path / (case + '.sqlite3'), query)[0][0])['auto_update']
         colors = set()
         for accent in ('blue', 'green', 'rose', 'violet', 'teal'):
             selected = prefs('accent-' + accent, 'accent-' + accent)

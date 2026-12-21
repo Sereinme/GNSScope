@@ -13,7 +13,7 @@ pub(crate) struct Panel {
     owner: String,
     fields: [TextEdit; 4],
     size: usize,
-    busy: bool,
+    pub(crate) busy: bool,
     cancel: Option<std::sync::Arc<AtomicBool>>,
     notice: Option<Notice>,
 }
@@ -71,7 +71,7 @@ fn export(
     .filter(ext, &[ext]);
     let origin = stem.to_owned();
     s.paper.notice = None;
-    tx.save_file(dialog, move |s: &mut State, result, _| {
+    s.save_dialog(tx, dialog, move |s, result| {
         let path = match result {
             Ok(Some(p)) => p,
             Ok(None) => return,

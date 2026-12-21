@@ -223,9 +223,16 @@ fn activate_button(
     control: El,
     action: impl Fn(&mut State, &mut rune::Tx) + Clone + 'static,
 ) -> El {
+    activate_control(control, action)
+}
+
+fn activate_control<S: 'static>(
+    control: El,
+    action: impl Fn(&mut S, &mut rune::Tx) + Clone + 'static,
+) -> El {
     control
         .on_press_tx(action.clone())
-        .on_key_preview(move |s: &mut State, event, tx| {
+        .on_key_preview(move |s: &mut S, event, tx| {
             if event.mods.cmd || event.mods.ctrl || event.mods.alt || event.mods.shift {
                 return false;
             }

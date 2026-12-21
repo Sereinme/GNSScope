@@ -200,6 +200,10 @@ impl Drop for Experiments {
     }
 }
 impl Experiments {
+    pub(crate) fn blocks_restart(&self) -> bool {
+        self.busy || self.save_failed
+    }
+
     fn accept(
         &mut self,
         token: &Arc<AtomicBool>,

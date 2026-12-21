@@ -2,6 +2,7 @@
 use super::*;
 use crate::preferences::{Accent, Language, Palette, Scheme, SettingsWindow};
 use rune::Tx;
+mod about;
 
 pub(super) fn gear(t: Theme) -> El {
     icons::toolbar_button(
@@ -290,7 +291,7 @@ fn switch(
                 .radius(7.)
                 .fill(if enabled { t.base } else { t.panel }),
         );
-    row()
+    let toggle = row()
         .key(key)
         .role("switch")
         .label(i18n::tr(title))
@@ -319,8 +320,8 @@ fn switch(
                 .child(label(title, UI_BODY, t.ink))
                 .child(label(detail, UI_DETAIL, t.muted).wrap()),
         )
-        .child(control)
-        .on_press_tx(move |s: &mut SettingsWindow, tx| s.change(tx, edit))
+        .child(control);
+    activate_control(toggle, move |s: &mut SettingsWindow, tx| s.change(tx, edit))
 }
 pub(crate) fn view(s: &SettingsWindow, cx: &mut Cx<SettingsWindow>) -> El {
     let ui = s.prefs;
@@ -339,54 +340,69 @@ pub(crate) fn view(s: &SettingsWindow, cx: &mut Cx<SettingsWindow>) -> El {
             .center()
             .px(PANEL_INSET + chrome.leading.max(chrome.trailing))
             .fill(t.chrome)
-            .child(label("Settings", TITLE, t.ink).key("settings-title"));
+            .child(
+                label(
+                    if s.about {
+                        "About GNSScope"
+                    } else {
+                        "Settings"
+                    },
+                    TITLE,
+                    t.ink,
+                )
+                .key("settings-title"),
+            );
         if chrome.height > 0. {
             header = header.window_drag();
         }
-        let content = panel(t)
-            .gap(GROUP_GAP)
-            .child(language(t, ui))
-            .child(
-                col()
-                    .gap(RELATED_GAP)
-                    .child(divider(t))
-                    .child(label("APPEARANCE", SECTION, t.muted))
-                    .child(appearance(t, ui))
-                    .child(palettes(t, ui))
-                    .child(accents(t, ui, ui.scheme.is_light(system_dark))),
-            )
-            .child(
-                col()
-                    .gap(RELATED_GAP)
-                    .child(divider(t))
-                    .child(label("WORKSPACE", SECTION, t.muted))
-                    .child(switch(
-                        t,
-                        "pref-events",
-                        "Timeline markers",
-                        "Show acquisition, tracking and positioning events.",
-                        ui.timeline_events,
-                        |p| p.timeline_events = !p.timeline_events,
-                    ))
-                    .child(divider(t))
-                    .child(switch(
-                        t,
-                        "pref-restore",
-                        "Reopen last run",
-                        "Restore the workspace for the last viewed completed run at launch.",
-                        ui.restore_run,
-                        |p| p.restore_run = !p.restore_run,
-                    ))
-                    .child(divider(t))
-                    .child(switch(
-                        t,
-                        "pref-launch",
-                        "Launch animation",
-                        "Play once at startup. Click or press Esc to skip.",
-                        ui.startup_animation,
-                        |p| p.startup_animation = !p.startup_animation,
-                    )),
-            );
+        let content = if s.about {
+            about::view(s, t)
+        } else {
+            panel(t)
+                .gap(GROUP_GAP)
+                .child(language(t, ui))
+                .child(
+                    col()
+                        .gap(RELATED_GAP)
+                        .child(divider(t))
+                        .child(label("APPEARANCE", SECTION, t.muted))
+                        .child(appearance(t, ui))
+                        .child(palettes(t, ui))
+                        .child(accents(t, ui, ui.scheme.is_light(system_dark))),
+                )
+                .child(
+                    col()
+                        .gap(RELATED_GAP)
+                        .child(divider(t))
+                        .child(label("WORKSPACE", SECTION, t.muted))
+                        .child(switch(
+                            t,
+                            "pref-events",
+                            "Timeline markers",
+                            "Show acquisition, tracking and positioning events.",
+                            ui.timeline_events,
+                            |p| p.timeline_events = !p.timeline_events,
+                        ))
+                        .child(divider(t))
+                        .child(switch(
+                            t,
+                            "pref-restore",
+                            "Reopen last run",
+                            "Restore the workspace for the last viewed completed run at launch.",
+                            ui.restore_run,
+                            |p| p.restore_run = !p.restore_run,
+                        ))
+                        .child(divider(t))
+                        .child(switch(
+                            t,
+                            "pref-launch",
+                            "Launch animation",
+                            "Play once at startup. Click or press Esc to skip.",
+                            ui.startup_animation,
+                            |p| p.startup_animation = !p.startup_animation,
+                        )),
+                )
+        };
         let reset = button(
             t,
             "settings-reset",
@@ -407,14 +423,39 @@ pub(crate) fn view(s: &SettingsWindow, cx: &mut Cx<SettingsWindow>) -> El {
             .py(RELATED_GAP)
             .gap(RELATED_GAP)
             .fill(t.chrome)
-            .child(reset)
+            .child(if s.about {
+                activate_control(
+                    button(t, "settings-back", "Back to settings", false, false),
+                    |s: &mut SettingsWindow, tx| {
+                        s.about = false;
+                        tx.focus_when_shown("settings-about", true);
+                    },
+                )
+            } else {
+                reset
+            })
             .child(
-                label(status, UI_DETAIL, if s.failed { t.danger } else { t.muted })
-                    .grow(1.)
-                    .min_w(0.)
-                    .truncate()
-                    .role("status"),
+                label(
+                    if s.about && !s.failed { "" } else { status },
+                    UI_DETAIL,
+                    if s.failed { t.danger } else { t.muted },
+                )
+                .grow(1.)
+                .min_w(0.)
+                .truncate()
+                .role("status"),
             )
+            .children((!s.about).then(|| {
+                activate_control(
+                    button(t, "settings-about", "About", false, false),
+                    |s: &mut SettingsWindow, tx| {
+                        s.about = true;
+                        s.copied = None;
+                        s.link_failed = false;
+                        tx.focus_when_shown("about-copy", true);
+                    },
+                )
+            }))
             .child(
                 button(t, "settings-done", "Done", true, false)
                     .default_button()
@@ -433,7 +474,17 @@ pub(crate) fn view(s: &SettingsWindow, cx: &mut Cx<SettingsWindow>) -> El {
             .fill(t.base)
             .child(header)
             .child(divider(t))
-            .child(scroll_pane("settings-scroll", content).fill(t.panel))
+            .child(
+                scroll_pane(
+                    if s.about {
+                        "about-scroll"
+                    } else {
+                        "settings-scroll"
+                    },
+                    content,
+                )
+                .fill(t.panel),
+            )
             .child(divider(t))
             .child(footer)
     })
