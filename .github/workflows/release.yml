@@ -186,8 +186,11 @@ jobs:
           $setup = Get-ChildItem target/release/dist/*-setup.exe
           if ($setup.Name -ne "GNSScope-v$env:GNSSCOPE_VERSION-windows-x86_64-setup.exe") { throw 'Installer name mismatch' }
           $info = $setup.VersionInfo
-          Write-Host "Installer FileVersion=$($info.FileVersion) ProductVersion=$($info.ProductVersion)"
-          if ($info.FileVersion -ne $env:GNSSCOPE_VERSION -or $info.ProductVersion -ne $env:GNSSCOPE_VERSION) { throw 'Installer version metadata mismatch' }
+          # Inno Setup pads both version strings with trailing spaces in the PE resource.
+          $fileVersion = $info.FileVersion.TrimEnd(' ')
+          $productVersion = $info.ProductVersion.TrimEnd(' ')
+          Write-Host "Installer FileVersion='$fileVersion' ProductVersion='$productVersion'"
+          if ($fileVersion -cne $env:GNSSCOPE_VERSION -or $productVersion -cne $env:GNSSCOPE_VERSION) { throw 'Installer version metadata mismatch' }
           $installed = Join-Path $env:RUNNER_TEMP 'installed'
           $process = Start-Process -FilePath $setup.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/DIR=$installed" -PassThru -Wait
           if ($process.ExitCode -ne 0) { throw "Silent install exited $($process.ExitCode)" }

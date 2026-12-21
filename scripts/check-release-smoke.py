@@ -9,7 +9,15 @@ import sqlite3
 import struct
 import subprocess
 import sys
+import time
 from contextlib import closing
+
+
+# Rune 17fec8d draws every virtual frame through --at, even for a single --snap.
+# Leave a frame each for press, release and layout before the next action.
+FPS = 4
+STEP_FRAMES = 3
+CAPTURE_TIMEOUT = 180  # Wall seconds, including software GPU startup and run loading.
 
 
 def require(condition, message):
@@ -47,19 +55,25 @@ def smoke(binary, output):
     def capture(name, scale, *steps, settings=False):
         size = (640, 640) if settings else (1568, 900)
         script, tree, png = (workspace / f'{name}.{suffix}' for suffix in ('json', 'tree.json', 'png'))
-        script.write_text(json.dumps([dict(step, t=0.25 + i * 0.7) for i, step in enumerate(steps)]),
-                          encoding='utf-8')
+        events = [dict(step, t=(1 + i * STEP_FRAMES) / FPS) for i, step in enumerate(steps)]
+        script.write_text(json.dumps(events), encoding='utf-8')
+        at = 1 + len(steps) * STEP_FRAMES / FPS
         command = [str(binary), '--size', f'{size[0]}x{size[1]}', '--scale', str(scale),
-                   '--at', str(1.2 + len(steps) * 0.7), '--settle', '--script', str(script),
+                   '--fps', str(FPS), '--at', str(at), '--settle', '--script', str(script),
                    '--tree', str(tree), '--snap', str(png)]
         if settings:
             command.extend(['--window', 'settings'])
         if sys.platform == 'darwin':
             command.append('--chrome')
         log = workspace / f'{name}.log'
-        with log.open('xb') as stream:
-            result = subprocess.run(command, env=env, cwd=workspace, stdout=stream,
-                                    stderr=subprocess.STDOUT, timeout=90)
+        started = time.monotonic()
+        try:
+            with log.open('xb') as stream:
+                result = subprocess.run(command, env=env, cwd=workspace, stdout=stream,
+                                        stderr=subprocess.STDOUT, timeout=CAPTURE_TIMEOUT)
+        except subprocess.TimeoutExpired as error:
+            diagnostics = log.read_text(encoding='utf-8', errors='replace')
+            raise RuntimeError(f'{name} timed out after {CAPTURE_TIMEOUT}s\n{diagnostics}') from error
         diagnostics = log.read_text(encoding='utf-8', errors='replace')
         require(result.returncode == 0, f'{name} exited {result.returncode}\n{diagnostics}')
         if sys.platform == 'darwin':
@@ -75,7 +89,11 @@ def smoke(binary, output):
         frame = {item['key']: item for item in data['elements'] if item.get('key')}
         root = 'settings-window' if settings else 'workbench'
         require(frame[root]['rect'] == [0, 0, *size], f'{name}: invalid window root')
-        print(f'{name}: {size[0]}x{size[1]} at {scale}x', flush=True)
+        if name == 'dark-startup':
+            for line in diagnostics.splitlines():
+                if line.startswith('rune: GPU '):
+                    print(line)
+        print(f'{name}: {size[0]}x{size[1]} at {scale}x in {time.monotonic() - started:.2f}s', flush=True)
         return frame
 
     def rows(query):
@@ -95,7 +113,10 @@ def smoke(binary, output):
     require(dropped['draft-source']['text'] == iq.name and 'timeline' not in dropped,
             'Rune drop_files did not open a draft for the Unicode recording')
 
-    capture('archive-demo', 1.25, tap('configuration-tab'), tap('demo-observations'))
+    # This control only mounts for a completed run with observations. Rune's keyed
+    # wait pumps worker updates with the virtual clock stopped, without GPU draws.
+    ready = dict(type='mark', name='run-ready', key='timeline-annotations', wait_s=25)
+    capture('archive-demo', 1.25, tap('configuration-tab'), tap('demo-observations'), ready)
     archived = rows('SELECT id, source, outcome, settings, snapshot FROM analysis_runs')
     require(len(archived) == 1 and json.loads(archived[0][1]) == 'Demo'
             and archived[0][2] == 'Complete' and bool(json.loads(archived[0][4])['epochs']),
@@ -108,7 +129,7 @@ def smoke(binary, output):
     note = '发布验收 G16'
     annotations = (shortcut('k'), dict(type='type', text='Annotations', every=0.035),
                    dict(type='key', name='Enter'))
-    recorded = capture('chinese-annotation', 1.5, tap('view-tracking'), tap('tracking-prn-g16'),
+    recorded = capture('chinese-annotation', 1.5, ready, tap('view-tracking'), tap('tracking-prn-g16'),
                        dict(type='key', name='Right'), *annotations, tap('research-add'),
                        dict(type='type', text=note, every=0.04), tap('research-save'))
     require(recorded['workbench']['fill'] == light['settings-window']['fill']
@@ -128,18 +149,18 @@ def smoke(binary, output):
     require(recorded[note_key]['label'] == note and visible(recorded[note_key], (1568, 900)),
             'Saved annotation is not visible')
 
-    restarted = capture('restart', 2)
+    restarted = capture('restart', 2, ready)
     require(restarted['workbench']['fill'] == light['settings-window']['fill']
             and restarted['run-status']['text'].startswith('回放')
             and restarted['cursor-time']['text'] == 'T + 4.100 s'
             and restarted['inspector-prn']['text'] == 'G16'
             and 'tracking-history' in restarted, 'Restart did not restore the run, view, cursor and language')
-    reopened = capture('reopen-annotation', 2, *annotations)
+    reopened = capture('reopen-annotation', 2, ready, *annotations)
     require(reopened[note_key]['label'] == note and visible(reopened[note_key], (1568, 900)),
             'Annotation is missing after restart')
 
     exported = workspace / '卫星 observations.csv'
-    capture('unicode-csv-export', 2, *annotations, tap(note_key), shortcut('e'),
+    capture('unicode-csv-export', 2, ready, *annotations, tap(note_key), shortcut('e'),
             dict(type='file-dialog', path=str(exported)))
     with exported.open(encoding='utf-8', newline='') as stream:
         reader = csv.DictReader(stream)
