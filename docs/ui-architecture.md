@@ -8,7 +8,7 @@ in [ADR-0006](adr/0006-rune-signal-workbench.md) and
 
 ## Standalone GPS L2C
 
-Choose **GPS-L2C** in New Run for a 10.23 Msps zero-IF recording with signed
+Choose **GPS-L2C** in **Configuration** for a 10.23 Msps zero-IF recording with signed
 interleaved Int8 I/Q. The [desktop adapter](../crates/gnsscope/src/l2c.rs)
 uses the full recording. It rejects external navigation and position priors.
 The [receiver](../crates/gnss-core/src/l2c/receiver.rs) emits a common observation
@@ -26,10 +26,18 @@ For new GPS-L2C records the satellite table shows `σρ (m)` next to the code re
 
 New snapshots carry a `sigma_column` flag so a new run with zero fixes still exports the trailing `sigma_m` column. A snapshot without the flag retains its original column set. Opening a prior recording never recomputes a weight from today's settings. The [export check](../scripts/check-l2c-export.py) compares each sample and satellite against the corresponding core result. Pass `--require-sigma` for the new format. `GPS-L2CM` keeps its single-satellite preview and original export format.
 
+## Standalone GPS L5
+
+Click **New analysis → Choose recording…**, select **GPS-L5** in **Configuration** and click **Start analysis**. The input must be a complete nonempty file of signed interleaved `Int8` I/Q pairs at 30.69 Msps and zero IF. The receiver searches G01–G32 independently of L1 C/A and L2C. It uses Q5 pilot tracking and I5 CNAV without RINEX or an initial position. A qualified range requires healthy MT10 bit 54 (0), valid ephemeris, Q5 inter-signal correction and adequate tracking quality. At least four distinct satellites must supply qualified observations before the receiver can attempt a fix.
+
+The [L5 timeline](../crates/gnsscope/src/workbench/l2c_view/l5.rs) previews the nearest publication time on hover and commits the selection on release. With focus, left or up moves back one epoch, right or down moves forward, and `Home` and `End` select the first and last epochs. Publication is every 200 ms with a short final epoch when needed. Click **Export epochs CSV** to inspect `sample` (complex samples consumed) and `elapsed_s = sample / 30690000` (time from this file's start).
+
+At a no-fix epoch, inspect Q5 locks, I5 CRC-valid frames, MT10 health and qualified ranges. The status distinguishes no tracking, all signals unhealthy, pending health, rejected solutions and too few qualified ranges. The [LabSat 4 over-the-air test](roadmap.md#gps-l5-validation) is an unhealthy negative case only. All 54 frames passed CRC and all 12 MT10 messages excluded L5 ranging. Healthy synthetic IQ yielded fixes. Accuracy and sustained positioning on healthy over-the-air L5 remain unverified.
+
 ## Workbench
 
-- **Runs** shows the current job, pending queue, and searchable library. New Analysis
-  opens an editable draft. Pick or drop an IQ file, review the imported metadata and
+- **Runs** shows the current job, pending queue, and searchable library. **New analysis**
+  opens an editable draft titled **Start a new analysis**. Pick or drop an IQ file, review the imported metadata and
   receiver settings, and start processing. When a job is active, a new request joins
   the queue. Waiting jobs can be reordered or removed.
 - **Analysis** shows Overview, Signal, Acquisition, Tracking, Navigation,
@@ -95,9 +103,9 @@ In 0.7.0, a project groups recordings and their processing runs. A file recordin
 
 Each open run tab stores a compact checkpoint. Switching tabs uses the same asynchronous replay loader as opening a history entry. Inactive tabs keep no copy of the receiver snapshot. The `analysis_workspace` preference retains the active session at the version 1 root and records the other tabs in strip order. Startup checks the saved IDs against the local library. Closing a tab leaves the run in the library. A split inside a tab still shows two synchronized views of one run.
 
-Open **Experiment comparison** in Commands or with the toolbar button. The [comparison worker](../crates/gnsscope/src/workbench/comparison/experiments.rs) reduces completed L1 C/A, GPS-L2C and GPS-L5 snapshots off the UI thread. `experiments.v1` stores run IDs, baseline, time mode, window and PRN. Reference coordinates and paths are session-local. The panel compares two to eight runs, or one run against independent truth. Use elapsed time to study repeated processing of a recording. GPS time is appropriate only when timestamps overlap. Relative positions describe differences between solutions. To measure errors, supply independent WGS84 ECEF coordinates in meters. A static CSV has one `x_m,y_m,z_m` row. A moving reference uses `gps_week,gps_sow,x_m,y_m,z_m` in strictly increasing GPS time. ENU uses the reference position as the origin and reports solution minus reference. Matching stops at gaps and at the ends of the supplied trajectory. Reference data is used only for analysis.
+Choose **Experiment comparison** in Commands or the toolbar to open **Run comparison**. The [comparison worker](../crates/gnsscope/src/workbench/comparison/experiments.rs) reduces completed L1 C/A, GPS-L2C and GPS-L5 snapshots off the UI thread. `experiments.v1` stores run IDs, baseline, time mode, window and PRN. Reference coordinates and paths are session-local. The panel compares two to eight runs, or one run against independent truth. Use elapsed time to study repeated processing of a recording. GPS alignment requires overlapping, verified timestamps and a selection without L5. Relative positions describe differences between solutions. To measure errors, supply independent WGS84 ECEF coordinates in meters. A static CSV has one `x_m,y_m,z_m` row. A moving reference uses `gps_week,gps_sow,x_m,y_m,z_m` in strictly increasing GPS time. ENU uses the reference position as the origin and reports solution minus reference. Matching stops at gaps and at the ends of the supplied trajectory. Reference data is used only for analysis.
 
-In `0.8.0`, the [L5 comparison reader](../crates/gnsscope/src/workbench/comparison/experiments/indexed.rs) keeps an archive locator and streams the selected interval. Statistics use the original epochs, including the short final publication. Plot reduction affects display only. A damaged window fails the comparison. With L5 selected, use elapsed time. GPS alignment and cross-run L5 position pairing are unavailable. Static truth can still be evaluated for valid fixes. A missing measurement, count or difference stays `null` in JSON and blank in CSV. A measured zero is preserved.
+In `0.8.0`, the [L5 comparison reader](../crates/gnsscope/src/workbench/comparison/experiments/indexed.rs) keeps an archive locator and streams the selected interval. Statistics use the original epochs, including the short final publication. Plot reduction affects display only. A detected inconsistency in the window fails the comparison. Selecting L5 leaves **Elapsed · s** as the only time mode. Offsets start independently in each file. Identical PRNs and offsets do not establish a shared clock. Absolute GPS alignment, cross-run L5 position pairing and joint fixes are unavailable. Independent static truth can still evaluate valid fixes. A missing measurement, count or difference stays `null` in JSON and blank in CSV. A measured zero is preserved.
 
 ## Research figures
 
@@ -107,11 +115,15 @@ The Signal page keeps a bounded window ending at the replay cursor. Each FFT row
 
 ### L5 archive verification and historical records
 
-Completed runs are never rewritten by replay or export. V02 L5 archives check CRC-64 on seals, index entries and records, and window reads validate the segments they read. V01 archives remain readable with structural, ownership and consistency checks but have no payload checksums. Without an independent copy, an equal-length change to a middle record may go undetected. [ADR-0003](adr/0003-sqlite-processing-run-library.md) records the boundary. To create checksum-protected detail, process the original IQ in a new run. History cannot be repaired in place. Older inline L1 C/A and L2C snapshots retain their original content.
+Replay and export preserve completed runs, including older inline L1 C/A and L2C snapshots. V02 checks CRC-64 on seals, index entries and records. Window reads validate the segments they read.
+
+For a saved L5 V01 run, replay and the comparison summary show a **Read-only** notice. The CSV dialog says **Limited integrity checks**. The reader checks structure and ownership, compares the last epoch to SQLite and checks fields shared with events. V01 has no payload checksums. An equal-length edit to an otherwise valid intermediate `q5_coherence` value can appear undetected in replay and CSV. See [ADR-0003](adr/0003-sqlite-processing-run-library.md). To create V02 detail, process the original IQ in a new run.
 
 ### Input layouts and analysis windows
 
-For GPS L1 C/A, the draft accepts interleaved **I/Q** or **I only** real samples, each as signed `Int8` or little-endian `Int16 LE`. I-only input is read one scalar per sample and mixed as `(I, 0)` at the original sample rate. At nonzero IF, the sampled signal band and its mirror must be separate. The workbench warns when the Doppler search overlaps the mirror. At zero IF or when `|IF|` equals half the sample rate, the Doppler sign is ambiguous with I-only input. L2C, L2C CM and L5 require interleaved `Int8` I/Q. The analysis window is entered in milliseconds and must be at least 1 ms. Processing stops at the requested duration or the end of the file. L2C and L5 always process the complete recording. Saved receiver presets record the layout. Older presets use interleaved I/Q.
+For GPS L1 C/A, the draft accepts interleaved **I/Q** or **I only** real samples in signed `Int8` or `Int16 LE`. It mixes each real sample as `(I, 0)` at the original rate. Enter integer kSps (1023–24000) and a signed IF in Hz within the Nyquist interval. I-only input needs a nonzero IF and separate sampled signal and mirror bands to resolve the Doppler sign. At zero IF or `|IF| = sample rate / 2` the sign is ambiguous. Near either boundary, [Recording check](../crates/gnsscope/src/workbench/draft.rs) warns when the Doppler search overlaps its mirror. The actual front-end bandwidth must be checked independently. Tests used generated samples and real-IF samples derived from interleaved IQ. Independently acquired I-only recordings remain unverified.
+
+L1 C/A accepts analysis windows of at least 1 ms, including durations above 180 s. Processing stops at the requested duration or EOF. L2C, L2C CM and L5 use complete recordings of interleaved `Int8` I/Q. Saved receiver presets record the layout. Older presets use interleaved I/Q.
 
 ## Replay diagnostics
 
@@ -222,7 +234,7 @@ inserts a terminal record when a job completes, fails, or is cancelled. Complete
 jobs carry a serialized `Run` snapshot for replay, and failed or cancelled jobs
 carry summary information. For L5, the snapshot holds the last epoch and references
 [segmented event and epoch files](adr/0003-sqlite-processing-run-library.md) written during processing.
-Back up those directories with the database. A process exit
+For [backup and rollback](../README.md#back-up-and-roll-back), close all writers and save the database, any `-wal` and `-shm` files and every `<database>.l5-<id>/` tree together. Preserve the pre-upgrade and 0.8.0 sets separately. Use a copy of the saved 0.8.0 set to review newer records. A process exit
 before the terminal write leaves no replayable checkpoint for that active job.
 Pending queue entries are stored separately as a preference. The library stores
 source metadata and derived results, while the original IQ stays in its source file.
@@ -257,7 +269,7 @@ The worker keeps a single pending request and a single ready result. Every new
 request has its own cancellation token, including a retry for the same record.
 Only a matching token can change the visible run or report a failure. A pending
 read yields between decoding steps. One SQLite query or one large object can
-still finish after cancellation. Choosing New Run, returning to the live run or
+still finish after cancellation. Choosing **New analysis**, returning to the live run or
 closing the window invalidates pending work. Receiver pause, cancellation and
 queue transitions have their own state. A failed manual switch keeps the prior
 view available for inspection and retry.

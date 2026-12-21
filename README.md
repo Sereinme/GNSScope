@@ -2,16 +2,19 @@
 
 **English** · [简体中文](README.zh-CN.md) · [Workbench guide (中文)](crates/gnsscope/README.md) · [Receiver validation](docs/receiver-readiness-audit.md)
 
-GNSScope is a Rust software receiver for **recorded GPS signals**. Process L1 C/A, L2C or L5 recordings independently, compare runs and export figures with the data behind them. Use the Rune desktop workbench to follow a satellite from acquisition through tracking and navigation decoding, inspect the position solution at a particular instant, and compare runs made with different receiver settings.
+GNSScope is an offline Rust software receiver for **recorded GPS signals**. Process L1 C/A, L2C and L5 independently, inspect each satellite's contribution to a fix and export figures with the underlying measurements. In 0.8.0 you can replay an L5 fix, see why a later epoch has no fix and check the intermediate frequency (IF) for I-only L1 C/A input.
 
-[Download GNSScope 0.8.0](https://github.com/Sereinme/GNSScope/releases/tag/v0.8.0) · [18-second walkthrough](docs/screenshots/v070/review.gif) · [Release notes](docs/releases/v0.8.0.md)
+[Download GNSScope 0.8.0](https://github.com/Sereinme/GNSScope/releases/tag/v0.8.0) · [18-second simulated walkthrough](docs/screenshots/v080/review.gif) · [Release notes](docs/releases/v0.8.0.md#english) · [Backup and rollback](#back-up-and-roll-back)
 
-<picture>
-  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/v070/light.png">
-  <img src="docs/screenshots/v070/overview.png" alt="Simulated GPS sky view, C/N₀ history and channel table">
-</picture>
+| [GPS L5 · Position fix](#inspect-gps-l5-and-compare-three-bands) | [GPS L5 · Too few observations](#inspect-gps-l5-and-compare-three-bands) |
+| --- | --- |
+| ![Six healthy synthetic L5 signals with a fix at 19.200 s](docs/screenshots/v080/l5-timeline.png) | ![Injected MT10 fault with six Q5 locks and only three qualified ranges](docs/screenshots/v080/l5-no-fix.png) |
+| Healthy synthetic IQ. The first fix stays selected at 19.200 s while the pointer previews 30.000 s. | At 45.000 s during an injected health fault, all six pilots remain locked, but only three satellites qualify for ranging. |
+| **[L1 C/A · I-only IF check](#analyze-an-l1-ca-recording)** | **[Three-band comparison](#inspect-gps-l5-and-compare-three-bands)** |
+| ![I-only draft showing a nonzero IF and a check for mirror overlap](docs/screenshots/v080/i-only.png) | ![Three independent runs compared by elapsed file time](docs/screenshots/v080/comparison.png) |
+| Example settings with no file loaded. At 4 Msps and 1.25 MHz IF, the Doppler search is clear of its mirror. | The three bands run independently, each timed from its own recording start. There is no verified shared clock or combined multi-band fix. |
 
-All images on this page use the built-in simulation. [Graphite dark](docs/screenshots/v070/overview.png) · [Light](docs/screenshots/v070/light.png)
+The L5 fixes shown here come from synthetic IQ. The available over-the-air L5 recording tests rejection of unhealthy signals only. [Validation limits](docs/roadmap.md#gps-l5-validation) · [Screenshots and data sources](docs/screenshots/v080/MANIFEST.md)
 
 ## Run the workbench
 
@@ -37,13 +40,21 @@ On Linux, the DEB installs the launcher and GNSScope icons. For a per-user insta
 An empty library opens a 12-second **SIMULATED** preview. To return to it later, choose **Commands → Show simulated receiver example**. Previewing the example leaves the run history unchanged.
 
 1. Select **G16** in **Overview**. The sky view, C/N₀ history and satellite table share the selection.
-2. Under **Run landmarks**, choose **Loss of lock** at **5.2 s**. G16 drops out of the sky view and its C/N₀ trace has a gap. The tracked count falls from eight to seven.
-3. Choose **Reacq. succeeded** at **6.4 s**. Switch to **Tracking** to inspect G16 at the same instant.
-4. Double-click G16 in the value legend to isolate its trace. Click **A**, then the left edge of the gap at **5.1 s**. Click **B**, then the right edge at **6.4 s**. Double-click the plot to expand it and press Esc to return.
+2. Under **RUN LANDMARKS**, choose **Confirmed loss** at **5.2 s**. G16 drops out of the sky view and its C/N₀ trace has a gap. The tracked count falls from eight to seven.
+3. Choose **Lock restored** at **6.4 s**. In **Tracking**, select G16 and choose **Open single-satellite tracking** to inspect the [four synchronized traces](docs/screenshots/v080/single.png).
+4. Return to multi-satellite tracking. Double-click G16 in the value legend to isolate its trace. Click **A**, then the left edge of the gap at **5.1 s**. Click **B**, then the right edge at **6.4 s**. Double-click the plot to expand it and press Esc to return.
+
+<details>
+<summary>Built-in simulation · Overview at 4.000 s</summary>
 
 <picture>
-  <img src="docs/screenshots/v070/single.png" alt="Four time-aligned tracking plots for G16">
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/v080/light.png">
+  <img src="docs/screenshots/v080/overview.png" alt="Simulated sky view, ENU trajectory, C/N₀ history and satellite table">
 </picture>
+
+[Graphite dark](docs/screenshots/v080/overview.png) · [Light](docs/screenshots/v080/light.png)
+
+</details>
 
 *Why does Δt read 1.3 s?* The last valid sample was at 5.1 s, just before the loss event at 5.2 s. Lock returned at 6.4 s. The events are 1.2 s apart and the valid readings are 1.3 s apart. Only those two readings contribute to the mean.
 
@@ -55,44 +66,56 @@ To process a signal through the receiver without a recording, choose **PRN 1 dem
 
 Hover over a toolbar icon to see its action and any keyboard shortcut. The analysis tabs keep their names visible.
 
-1. Click the page with a plus sign in **Runs** to create a draft. Use the folder icon in **Configuration** to choose the recording, or drop it onto the window.
-2. Set **Layout** to **I/Q** for interleaved pairs or **I only** for real samples. Choose signed `Int8` or signed little-endian `Int16 LE`. Enter the original sample rate and intermediate frequency (IF). Each I/Q pair or single real value counts as one sample.
+1. Click **New analysis** (the page with a plus sign) in **Runs**. On **Start a new analysis**, click **Choose recording…** or drop the file onto the window. Check that **GPS L1 C/A** is selected in **Configuration**.
+2. Set **Layout** to **I/Q** for interleaved pairs or **I only** for real samples. Choose signed `Int8` or signed little-endian `Int16 LE`. Enter the recorded **Sample rate** in whole kSps (1023–24000) and **IF offset** in Hz. Each I/Q pair or single real value counts as one sample. Keep the original sample rate for either layout.
 3. Enter a positive **Analysis window** in milliseconds. For five minutes, enter `300000`. Processing starts at the beginning and stops at the requested duration or the end of the file, whichever comes first. Defaults are interleaved `Int16 LE`, 4 Msps, 120 seconds and all GPS PRNs.
 4. Review the recording check, acquisition grid, tracking loops and navigation policy, then select **Start analysis**. Rune can read a matching LabSat INI file. RINEX navigation fallback is opt-in.
 5. Click the download icon in the title bar (**Export CSV**) to save observation snapshots by epoch and satellite. Missing measurements stay blank. `elapsed_ms` is the snapshot time and `pvt_age_ms` is the age of the displayed solution.
 
-GNSScope supports **I only** input for GPS L1 C/A and analysis windows longer than 180 seconds. At nonzero IF, the I channel is sufficient when the sampled signal band and its mirror are separate. Enter the recorded IF in Hz. The workbench warns when the Doppler search overlaps its mirror. At zero IF or at half the sample rate, the Doppler sign is ambiguous with I alone, which can affect tracking and positioning. L2C, L2C CM and L5 still require interleaved `Int8` I/Q. Independent I-only recordings at a real IF have not been verified. The I-only path was checked with real-IF data derived from interleaved IQ.
+Use **I only** at a nonzero intermediate frequency (IF) with the sampled signal band clear of its mirror. **Recording check** warns when the Doppler search overlaps its mirror near zero or half the sample rate. Check the actual bandwidth against the recorder settings. At zero IF or `|IF| = sample rate / 2`, the Doppler sign is ambiguous. The tests used generated samples and real-IF data derived from interleaved IQ. An independent I-only capture remains unverified. L2C, L2C CM and L5 require interleaved `Int8` I/Q.
 
 You can pause, resume or queue analyses and save receiver settings as JSON presets. Completed runs are immutable. **Copy to draft** lets you change parameters before processing the same file again.
 
 ### Inspect GPS L5 and compare three bands
 
-The current release is [v0.8.0](docs/releases/v0.8.0.md). [v0.7.0](docs/releases/v0.7.0.md) remains available as the previous release.
+To reproduce the two L5 views above, run the [navigation example](crates/gnss-core/examples/l5_navigation.rs) from the repository root with fresh directory names. The 36 s static case writes about 2.21 GB of healthy synthetic IQ. The optional 90 s moving case adds about 5.52 GB and includes deliberate MT10 health and CRC faults.
 
-1. In **New Run**, select **GPS-L5** and a complete, nonempty file of signed interleaved `Int8` I/Q pairs at 30.69 Msps and zero IF. The receiver searches G01–G32 over the full recording. Leave duration and PRN unrestricted, with no RINEX assistance or initial position.
-2. Inspect Q5 pilot lock, I5 symbols, CNAV frames and L5 health. Export CSV to check `sample`, `elapsed_s`, `l5_healthy` and `range_status`. In the 59.96 s recording, six satellites delivered 54 CRC-valid frames. All twelve MT10 messages set bit 54 to 1 (L5 unhealthy), leaving no eligible pseudoranges or fix. Replay shows the no-fix reason: no Q5 tracking, MT10 excluding all tracked signals from ranging, waiting for MT10, a solution failing quality checks, or fewer than four qualified pseudoranges. Healthy synthetic IQ produced fixes. Recorded accuracy on a healthy L5 capture remains unverified. As of 2026-12-21, [GPS.gov](https://www.gps.gov/new-civil-signals) lists L5 as pre-operational with the health bit set unhealthy. [Validation and limits](docs/roadmap.md#gps-l5-validation)
-3. Open **Experiment comparison**, select completed L1 C/A, L2C and L5 runs, flag a baseline and choose elapsed time. Apply a common interval and select a PRN such as G28 to compare C/N₀. Each file starts at its own zero. With L5, GPS alignment and cross-run position pairing are disabled. The recordings have no verified common clock or basis for a joint fix.
+```sh
+cargo run --release --locked -p gnss-core --example l5_navigation -- static l5static
+cargo run --release --locked -p gnss-core --example l5_navigation -- dynamic l5moving
+```
 
-**Back up before upgrading.** Quit the app and close any other process using the database. Copy the database, any WAL/SHM files and every adjacent `<database>.l5-<id>/` directory including `epochs/` to a separate backup directory. Keep the original file names and companion files from the same backup together. SQLite alone lacks L5 detail. Keep the original IQ separately in its current location.
+1. Click **New analysis → Choose recording…** and open `l5static/File_L5.dat` or your own complete, nonempty file of signed interleaved `Int8` I/Q pairs at 30.69 Msps and zero IF. In **Configuration**, select **GPS-L5** and click **Start analysis**. The receiver searches G01–G32 over the whole file without RINEX assistance or an initial position.
+2. Select the first **Position fix** at 19.2 s in the static example. Hover over the timeline to preview file time. Click or release a drag to select the nearest epoch. With the timeline focused, use the arrow keys to step or `Home` and `End` to jump to the first and last epochs.
+3. Repeat with `l5moving/File_L5.dat`. At 45 s, **Too few observations** appears despite six Q5 locks and 42 CRC-valid I5 frames. MT10 excludes G01–G03. Only three qualified ranges remain. Step to 55.2 s to see positioning resume.
+4. Click **Export epochs CSV**, filter by `prn` and `sample`, and check `elapsed_s`, `l5_healthy` and `range_status`. `awaiting_mt10` means health is unknown. `unhealthy_mt10` excludes the signal. `available` means a qualified pseudorange exists. Check `used` to see whether it contributed to the fix.
+5. Choose **Experiment comparison** to open **Run comparison**. Select completed L1 C/A, L2C and L5 runs. Under **Baseline & alignment**, flag a baseline, enter start and end seconds under **Elapsed · s** and click **Apply common interval**. Select a shared PRN to compare C/N₀. Including L5 disables absolute GPS alignment and cross-run L5 position pairing. Equal offsets do not establish a shared clock or support a joint fix.
 
-**Roll back to a previous version.**
+**What the tests show**
 
-1. Quit the new version and confirm that no analysis job is running.
-2. Keep the current database and L5 sidecar directories aside. Do not delete them. A previous version may not display new signal types or metadata.
-3. Copy the pre-upgrade backup back with its original file names, including any WAL/SHM files and all `.l5-<id>/` directories.
-4. Start the previous version with the restored database. To open the restored copy elsewhere, point `GNSSCOPE_RUNE_LIBRARY` at it. Runs completed only in 0.8.0 remain in the kept current library and reappear when you start 0.8.0 again.
+The 59.96 s LabSat 4 over-the-air recording is a negative test only. Six satellites delivered 54 CRC-valid CNAV frames, but all 12 MT10 messages set L5 health bit 54 to 1. No signal qualified for ranging and there was no fix. Healthy synthetic IQ produced fixes. Accuracy and sustained positioning on healthy over-the-air L5 remain unverified. [Validation and signal status](docs/roadmap.md#gps-l5-validation)
 
-Reading or exporting history never rewrites a completed record. Older V01 archives remain readable with structural, ownership and consistency checks, but they lack payload checksums. Without an independent copy, an equal-length change to a middle record may go undetected. Process the original IQ in a new run to create a record with current V02 checks. See [archive compatibility](docs/adr/0003-sqlite-processing-run-library.md).
+### Back up and roll back
+
+1. **Before upgrading**, finish active jobs, quit GNSScope and close all other writers to the library. Copy the database, any `-wal` and `-shm` files and every adjacent `<database>.l5-<id>/` directory including `epochs/` into one separate backup directory. Preserve all names. Back up the original IQ separately.
+2. **Before rolling back**, stop all writers again. Save the complete 0.8.0 library in a second directory, including its own `-wal` and `-shm` files if present and all `<database>.l5-<id>/` trees. Keep the two backups separate and intact.
+3. Restore the pre-upgrade set into an empty directory. Set `GNSSCOPE_RUNE_LIBRARY` to the restored SQLite **file** and launch the [previous version](docs/releases/v0.7.0.md). Avoid opening the newer library with the older app.
+4. To read runs created in 0.8.0, copy the saved **0.8.0 set** to another empty directory. Point `GNSSCOPE_RUNE_LIBRARY` at that copy's database and launch 0.8.0. Keep both histories. The two libraries do not merge automatically.
+
+**L5 V01** replay and comparison show a read-only notice. The CSV dialog warns of limited integrity checks. V01 checks structure, ownership, the last epoch against SQLite and fields shared with events. It has no payload checksums. An equal-length change to a middle epoch's `q5_coherence` can pass through replay and CSV export undetected. Reprocess the original IQ as a new run for V02 checks. Replay and export preserve completed records. [Archive compatibility](docs/adr/0003-sqlite-processing-run-library.md)
 
 ## Reproduce a figure
 
-In **Signal**, enable Peak Hold and the waterfall. Hover to inspect a bin's frequency, sample time and power. In **Tracking**, select G16 and follow its correlator magnitudes across the loss of lock. Use the export control beside a plot to save SVG, PDF, 300 dpi PNG, interval CSV or a JSON settings report. See [export semantics](docs/ui-architecture.md#research-figures) for units and missing samples.
-
-![Simulated spectrum and discrete FFT waterfall](docs/screenshots/v070/waterfall.png)
+In the built-in simulation, open **Signal**. Press `W` for the [waterfall](docs/screenshots/v080/waterfall.png) and `P` for **Peak hold**. Hover to inspect a bin's frequency, sample time and power. In **Tracking**, select G16 and follow its correlator magnitudes across the loss of lock. Use the export control beside a plot to save SVG, PDF, 300 dpi PNG, interval CSV or a JSON settings report. See [export semantics](docs/ui-architecture.md#research-figures) for units and missing samples.
 
 ## From an event to the tracking loop
 
-![Explore the simulated spectrum, waterfall and tracking history](docs/screenshots/v070/review.gif)
+<details>
+<summary>Watch the 18-second built-in simulation</summary>
+
+![Follow G16 through loss and recovery, inspect the waterfall and return to Overview](docs/screenshots/v080/review.gif)
+
+</details>
 
 A tracking trial may produce C/N₀ and Doppler readings. The plots and mean use confirmed samples only. Open the raw channel table to inspect trials. The event log preserves raw `LOSS` entries and distinguishes failed trials, confirmed loss and insufficient evidence.
 
@@ -102,17 +125,11 @@ Open **Acquisition** in the built-in simulation and choose G16. Zoom in on the m
 
 New analyses retain correlation power grids for selected PCPS scans. Earlier runs keep their peak and threshold summaries. Start a new analysis of the original recording to capture grids for those signals. See the [workbench guide in Chinese](crates/gnsscope/README.md#检查捕获矩阵) for details.
 
-![PCPS surface and cross-sections](docs/screenshots/v060/peak.png)
-
 ## Review a loss event
 
 Open the event log in the built-in example and filter by `LOSS`. Choose **Investigate loss of lock** on the G16 row at 5.200 s. The last confirmed sample before the event is at 5.100 s. The first confirmed recovery is at 6.400 s. Choose **Compare another satellite** and select G31 to inspect the same interval in both panes. A `REACQ` search alone cannot confirm recovery.
 
-![G16 and G31 at the same instant](docs/screenshots/v060/duo.png)
-
 For a completed run, open **Annotations** on the timeline and click **+** to save a note at the current snapshot. You can attach the active satellite and jump back from the note after restarting. To reuse the pane layout in a different run, press `Cmd+K` on macOS or `Ctrl+K` on Windows and Linux, search for **Workspace presets** and save a named preset. Applying it keeps the current run and time. [Detailed walkthrough in Chinese](crates/gnsscope/README.md#科研复盘)
-
-[Example annotation](docs/screenshots/v060/annotation.png) · [Workspace presets](docs/screenshots/v060/preset.png)
 
 ## Explore the results
 
@@ -127,9 +144,9 @@ For a completed run, open **Annotations** on the timeline and click **+** to sav
 | Position | Relative displacement, scatter, residuals and satellite exclusions |
 | Compare | Raw, Hatch-smoothed and Kalman candidate solutions, plus differences between runs |
 
-To check two runs at a particular instant, choose **Compare → Pin this run**, then open another run from **History**. This view pairs snapshots at identical elapsed times from each file’s start. The GPS times can differ.
+To check two L1 C/A runs at a particular instant, choose **Compare → Pin this run**, then open another run from **HISTORY**. This view pairs snapshots at identical elapsed times from each file’s start. The GPS times can differ.
 
-Organize recordings into projects in the Runs sidebar. Give each run a short name, add a note or mark it as a favorite. Opening completed runs creates tabs that remember the view and cursor for each run. Use the [experiment comparison](docs/ui-architecture.md#projects-and-experiment-comparison) to compare multiple runs over an interval and inspect changes in receiver settings. For absolute errors, supply independent antenna coordinates or a GPS-timed ECEF trajectory.
+Organize recordings into projects in the Runs sidebar. Give each run a short name, add a note or mark it as a favorite. Opening completed runs creates tabs that remember the view and cursor for each run. Use the [experiment comparison](docs/ui-architecture.md#projects-and-experiment-comparison) to compare multiple runs over an interval and inspect changes in receiver settings. For absolute errors, supply independent static antenna coordinates. L1 C/A and L2C fixes with verified GPS times can also be checked against a GPS-timed ECEF trajectory.
 
 Open **Settings** with the gear or `⌘,` on macOS to select English or Simplified Chinese, follow the system appearance or choose a theme, and pick one of five accent colors. You can also hide timeline markers or disable reopening the last successful analysis. The separate **Configuration** panel (`⌘I`) controls receiver parameters.
 
@@ -145,7 +162,7 @@ The receiver reads the recording in a single bounded pass. FFT-based parallel co
 
 The workbench saves analysis results and preferences in `rune-runs.sqlite3`. Set `GNSSCOPE_RUNE_LIBRARY` to a separate SQLite file for isolated experiments.
 
-Before upgrading, close the application and back up the entire database directory, including any WAL files and every L5 sidecar directory (`<database>.l5-<id>/` with `epochs/`). Runs shows the snapshot size and combined library size. Old runs retain their original summaries. For V01 L5 archives, replay checks structure, ownership and consistency but not payload checksums. Process the original IQ again to create a new record with V02 checks. To roll back, quit the new version, keep the current library aside, restore the pre-upgrade backup and start the previous version on it. Windows downloads do not have a publisher signature. For Chinese text on Linux, install a CJK font such as Noto Sans CJK.
+**Runs** shows the snapshot and library sizes. L5 detail lives beside the database. Follow the [backup and rollback steps](#back-up-and-roll-back) to preserve it. Windows downloads do not have a publisher signature. For Chinese text on Linux, install a CJK font such as Noto Sans CJK.
 
 ## Validation
 
@@ -183,10 +200,10 @@ The tool matches fixes by GPS time and interpolates linearly in ECEF across gaps
 
 ## Scope and further reading
 
-- For L1 C/A use the default profile. Choose **New Run → GPS-L2C** for standalone GPS L2C positioning. Use a full recording of signed interleaved Int8 I/Q at 10.23 Msps and zero IF. The [L2C receiver](crates/gnss-core/src/l2c.rs) obtains timing, orbit and clock data from CNAV. It needs at least four usable satellites. The separate [GPS L2C CM preview](crates/gnss-core/examples/l2cm_preview.rs) provides single-channel diagnostics only.
-- Choose **New Run → GPS-L5** for standalone GPS L5 positioning. Use a complete, nonempty recording of signed interleaved Int8 I/Q at 30.69 Msps and zero IF, with all PRNs and the full duration. The [L5 receiver](crates/gnss-core/src/l5.rs) uses Q5 pilot ranging and I5 CNAV. One satellite produces a qualified pseudorange when MT10 bit 54 is 0 (healthy), a valid ephemeris is available, the Q5 inter-signal correction is applied and tracking quality is sufficient. A position solution needs at least four independent satellites with qualified observations. On the current LabSat 4 L5 recording, all tracked signals are unhealthy, so it produces no fix. Healthy synthetic IQ produces fixes, but accuracy on a healthy real recording remains unverified.
+- For L1 C/A use the default profile. Choose **GPS-L2C** in **Configuration** for standalone GPS L2C positioning. Use a full recording of signed interleaved Int8 I/Q at 10.23 Msps and zero IF. The [L2C receiver](crates/gnss-core/src/l2c.rs) obtains timing, orbit and clock data from CNAV. It needs at least four usable satellites. The separate [GPS L2C CM preview](crates/gnss-core/examples/l2cm_preview.rs) provides single-channel diagnostics only.
+- The [L5 receiver](crates/gnss-core/src/l5.rs) uses Q5 pilot ranging and I5 CNAV. A satellite needs healthy MT10 bit 54 (0), valid ephemeris, Q5 inter-signal correction and adequate tracking quality for a qualified pseudorange. A fix requires qualified observations from at least four distinct satellites. [Try the synthetic examples](#inspect-gps-l5-and-compare-three-bands).
 - For L1 C/A, **Layout** accepts interleaved **I/Q** or **I only** with signed Int8 or little-endian Int16 LE. I-only input at zero IF or at half the sample rate has an ambiguous Doppler sign. L2C, L2C CM and L5 require interleaved `Int8` I/Q.
 - L1, L2C and L5 run separately. Live SDR input, real-time guarantees and dual-frequency positioning remain out of scope. Comparing recordings across bands by elapsed time does not establish a common clock.
 - Static tests do not establish high-dynamics performance. Absolute accuracy needs a surveyed reference or independent receiver. Resolving UTC from a truncated GPS week requires an absolute week reference.
-- [Roadmap](docs/roadmap.md) · [Domain glossary](CONTEXT.md) · [Architecture decisions](docs/adr/) · [UI architecture](docs/ui-architecture.md)
+- [Roadmap](docs/roadmap.md) · [Changes since 0.7.0](https://github.com/Sereinme/GNSScope/compare/v0.7.0...v0.8.0) · [Domain glossary](CONTEXT.md) · [Architecture decisions](docs/adr/) · [UI architecture](docs/ui-architecture.md)
 - [macOS packaging](docs/macos-packaging.md) · [Release workflow](.github/workflows/release.yml) · [Release downloads](https://github.com/Sereinme/GNSScope/releases) with `SHA256SUMS` for macOS, Windows and Linux
