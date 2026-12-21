@@ -726,6 +726,11 @@ mod tests {
             window: [0., 1.],
             rows: vec![
                 report::Row {
+                    index: Some(indexed::Window {
+                        archive: 42,
+                        end: gnss_core::l5::FS,
+                        v01: true,
+                    }),
                     stats: [Some(1.0); report::STATS],
                     ..Default::default()
                 },
@@ -789,6 +794,13 @@ mod tests {
                         "missing L5 alignment note at {size:?}"
                     );
                     assert!(!only.text_cut);
+                    let note = find("experiments-v01-1");
+                    assert!(!note.text_cut && note.text.as_deref().unwrap().contains("V01"));
+                    assert!(
+                        !elements
+                            .iter()
+                            .any(|e| e.key.as_deref() == Some("experiments-v01-2"))
+                    );
                     let prn = find("experiments-prn-28");
                     assert!(prn.focusable, "PRN chip focusable at {size:?}");
                     assert_eq!(prn.radius, CONTROL_RADIUS, "PRN chip radius at {size:?}");

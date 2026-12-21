@@ -470,7 +470,6 @@ pub fn visit_l5(
 pub fn export_l5(id: u64, path: &Path) -> std::io::Result<()> {
     use std::io::{BufWriter, Write};
     let mut reader = open_l5(id)?;
-    let end = reader.samples();
     let temp = path.with_file_name(format!(
         ".gnsscope-{id}-{}-{}.part",
         std::process::id(),
@@ -480,8 +479,18 @@ pub fn export_l5(id: u64, path: &Path) -> std::io::Result<()> {
             .as_nanos()
     ));
     let mut file = BufWriter::new(std::fs::File::create_new(&temp)?);
+    write_l5_csv(&mut reader, &mut file)?;
+    file.flush()?;
+    drop(file);
+    std::fs::rename(temp, path)
+}
+
+fn write_l5_csv(
+    reader: &mut indexed::Indexed,
+    file: &mut impl std::io::Write,
+) -> std::io::Result<()> {
     let mut i = 0;
-    reader.epochs(0, end, |e| {
+    reader.epochs(0, reader.samples(), |e| {
         let text = Snapshot {
             l5: true,
             epochs: vec![e],
@@ -495,10 +504,7 @@ pub fn export_l5(id: u64, path: &Path) -> std::io::Result<()> {
         };
         i += 1;
         file.write_all(rows.as_bytes())
-    })?;
-    file.flush()?;
-    drop(file);
-    std::fs::rename(temp, path)
+    })
 }
 
 fn l5_epoch(e: gnss_core::l5::Epoch) -> Epoch {

@@ -259,6 +259,19 @@ fn satellites(s: &State, e: &Epoch, sigma_column: bool, t: Theme) -> El {
     table
 }
 
+pub(super) fn v01_notice(s: &State, t: Theme) -> El {
+    literal(
+        s.ui.language.choose(
+            "L5 V01 · Read-only, no payload checksums. Checks cover structure, ownership, the last epoch and fields shared with events. Other changes can go undetected in replay and exports. To verify, start a new run from the original IQ file.",
+            "L5 V01 · 只读，无内容校验值。可核对结构、归属、末历元及与事件共有的字段。其他中间值的变化可能在回放和导出时漏检。如需核实，请用原始 IQ 文件新建运行。",
+        ),
+        UI_DETAIL,
+        t.amber,
+    )
+    .role("status")
+    .wrap()
+}
+
 pub(super) fn view(s: &State, data: &Snapshot, t: Theme) -> El {
     let l = s.ui.language;
     let i = s.cursor();
@@ -384,6 +397,9 @@ pub(super) fn view(s: &State, data: &Snapshot, t: Theme) -> El {
             .key("cursor-time"),
         );
     let mut body = panel(t).key("l2c-diagnostics").child(bar).child(divider(t));
+    if data.is_l5_v01() {
+        body = body.child(v01_notice(s, t).key("l5-v01-notice"));
+    }
     if data.l5 {
         let end = data.epochs.last().map_or(e.sample, |last| last.sample);
         let controls = controls.child(

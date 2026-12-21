@@ -136,7 +136,10 @@ fn table(s: &State, t: Theme, r: &report::Report, i: usize, base: usize) -> El {
     } else {
         format!("{:.1}%", 100. * a.matched as f64 / a.fixes as f64)
     };
-    if a.index.is_some() {
+    if let Some(index) = a.index {
+        if index.v01 {
+            block = block.child(l2c_view::v01_notice(s, t).key(format!("experiments-v01-{id}")));
+        }
         let coverage = if r.static_reference.is_some() && a.fixes > 0 {
             format!("{paired}  {}/{}  ·  {pct}", a.matched, a.fixes)
         } else {

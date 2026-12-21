@@ -223,7 +223,12 @@ impl State {
             let archive_id = data.archive_id;
             let csv = archive_id.is_none().then(|| data.csv());
             let options = FileDialogOptions {
-                title: if data.l5 {
+                title: if data.is_l5_v01() {
+                    self.ui.language.choose(
+                        "Export GPS-L5 V01 epochs · Limited integrity checks",
+                        "导出 GPS-L5 V01 历元 · 仅能部分核验",
+                    )
+                } else if data.l5 {
                     self.ui
                         .language
                         .choose("Export GPS-L5 epochs", "导出 GPS-L5 历元")
