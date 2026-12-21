@@ -2,9 +2,9 @@
 
 **English** · [简体中文](README.zh-CN.md) · [Workbench guide (中文)](crates/gnsscope/README.md) · [Receiver validation](docs/receiver-readiness-audit.md)
 
-GNSScope is an offline Rust software receiver for **recorded GPS signals**. Process L1 C/A, L2C and L5 independently, inspect each satellite's contribution to a fix and export figures with the underlying measurements. In 0.8.0 you can replay an L5 fix, see why a later epoch has no fix and check the intermediate frequency (IF) for I-only L1 C/A input.
+GNSScope is an offline Rust software receiver for **recorded GPS signals**. Process L1 C/A, L2C and L5 independently, inspect each satellite's contribution to a fix and export figures with the underlying measurements. Version 0.8.1 improves L5 lock decisions, speeds up Overview during background analysis and reduces memory use when exporting long comparisons. You can check for updates in **Settings → About**.
 
-[Download GNSScope 0.8.0](https://github.com/Sereinme/GNSScope/releases/tag/v0.8.0) · [18-second simulated walkthrough](docs/screenshots/v080/review.gif) · [Release notes](docs/releases/v0.8.0.md#english) · [Backup and rollback](#back-up-and-roll-back)
+[Download GNSScope 0.8.1](https://github.com/Sereinme/GNSScope/releases/tag/v0.8.1) · [18-second simulated walkthrough](docs/screenshots/v080/review.gif) · [Release notes](docs/releases/v0.8.1.md#english) · [Backup and rollback](#back-up-and-roll-back)
 
 | [GPS L5 · Position fix](#inspect-gps-l5-and-compare-three-bands) | [GPS L5 · Too few observations](#inspect-gps-l5-and-compare-three-bands) |
 | --- | --- |
@@ -18,7 +18,7 @@ The L5 fixes shown here come from synthetic IQ. The available over-the-air L5 re
 
 ## Run the workbench
 
-Download the [official GNSScope 0.8.0 packages](https://github.com/Sereinme/GNSScope/releases/tag/v0.8.0). These requirements apply only to those packages.
+Download the [official GNSScope 0.8.1 packages](https://github.com/Sereinme/GNSScope/releases/tag/v0.8.1). Upgrade from 0.8.0 manually after [backing up your library](#back-up-and-roll-back). These requirements apply to the official packages.
 
 - **macOS** — Both the Apple silicon and Intel DMGs require macOS 13.0 or later.
 - **Linux x86_64** — The DEB and `tar.gz` require glibc 2.35 or later (`libc6 >= 2.35` on Debian and Ubuntu) and a working Vulkan driver. CI checked the unpacked packages on Ubuntu 22.04.
@@ -41,7 +41,7 @@ Run `cargo build --release --locked` to produce `target/release/gnsscope` (`gnss
 
 On Linux, the DEB installs the launcher and GNSScope icons. For a per-user installation from the `tar.gz`, copy `bin/gnsscope` to `~/.local/bin/` and merge the extracted `share/` tree into `~/.local/share/`. Make sure the desktop session has `~/.local/bin` on its `PATH` so the launcher can find `gnsscope`. Wayland desktops use `io.gnsscope.desktop` to associate the window with its icon.
 
-### Check for updates in the 0.8.1 development build
+### Check for updates
 
 Open **Settings → About** to see or copy the running version, OS and architecture, even offline. **Check for updates** looks for a stable release on GitHub. Automatic checks are off by default. If enabled, they run once at launch. Recording paths, IQ and run history stay local.
 
@@ -112,9 +112,9 @@ The 59.96 s LabSat 4 over-the-air recording is a negative test only. Six satelli
 ### Back up and roll back
 
 1. **Before upgrading**, finish active jobs, quit GNSScope and close all other writers to the library. Copy the database, any `-wal` and `-shm` files and every adjacent `<database>.l5-<id>/` directory including `epochs/` into one separate backup directory. Preserve all names. Back up the original IQ separately.
-2. **Before rolling back**, stop all writers again. Save the complete 0.8.0 library in a second directory, including its own `-wal` and `-shm` files if present and all `<database>.l5-<id>/` trees. Keep the two backups separate and intact.
-3. Restore the pre-upgrade set into an empty directory. Set `GNSSCOPE_RUNE_LIBRARY` to the restored SQLite **file** and launch the [previous version](docs/releases/v0.7.0.md). Avoid opening the newer library with the older app.
-4. To read runs created in 0.8.0, copy the saved **0.8.0 set** to another empty directory. Point `GNSSCOPE_RUNE_LIBRARY` at that copy's database and launch 0.8.0. Keep both histories. The two libraries do not merge automatically.
+2. **Before rolling back**, stop all writers again. Save the complete 0.8.1 library in a second directory, including its own `-wal` and `-shm` files if present and all `<database>.l5-<id>/` trees. Keep the two backups separate and intact.
+3. Restore the pre-upgrade set into an empty directory. Set `GNSSCOPE_RUNE_LIBRARY` to the restored SQLite **file** and launch the [previous version](docs/releases/v0.8.0.md). Avoid opening the newer library with the older app.
+4. To read runs created in 0.8.1, copy the saved **0.8.1 set** to another empty directory. Point `GNSSCOPE_RUNE_LIBRARY` at that copy's database and launch 0.8.1. Keep both histories. The two libraries do not merge automatically.
 
 **L5 V01** replay and comparison show a read-only notice. The CSV dialog warns of limited integrity checks. V01 checks structure, ownership, the last epoch against SQLite and fields shared with events. It has no payload checksums. An equal-length change to a middle epoch's `q5_coherence` can pass through replay and CSV export undetected. Reprocess the original IQ as a new run for V02 checks. Replay and export preserve completed records. [Archive compatibility](docs/adr/0003-sqlite-processing-run-library.md)
 
@@ -122,7 +122,7 @@ The 59.96 s LabSat 4 over-the-air recording is a negative test only. Six satelli
 
 In the built-in simulation, open **Signal**. Press `W` for the [waterfall](docs/screenshots/v080/waterfall.png) and `P` for **Peak hold**. Hover to inspect a bin's frequency, sample time and power. In **Tracking**, select G16 and follow its correlator magnitudes across the loss of lock. Use the export control beside a plot to save SVG, PDF, 300 dpi PNG, interval CSV or a JSON settings report. See [export semantics](docs/ui-architecture.md#research-figures) for units and missing samples.
 
-In the 0.8.1 development build, **Run comparison** reduces dense figures to the output resolution. The JSON report counts every selected epoch and CSV retains individual measurements. See the [long-recording checks](docs/validation/0.8.1/README.md#research-exports).
+**Run comparison** reduces dense figures to the output resolution. The JSON report counts every selected epoch and CSV retains individual measurements. See the [long-recording checks](docs/validation/0.8.1/README.md#research-exports).
 
 ## From an event to the tracking loop
 
@@ -221,5 +221,5 @@ The tool matches fixes by GPS time and interpolates linearly in ECEF across gaps
 - For L1 C/A, **Layout** accepts interleaved **I/Q** or **I only** with signed Int8 or little-endian Int16 LE. I-only input at zero IF or at half the sample rate has an ambiguous Doppler sign. L2C, L2C CM and L5 require interleaved `Int8` I/Q.
 - L1, L2C and L5 run separately. Live SDR input, real-time guarantees and dual-frequency positioning remain out of scope. Comparing recordings across bands by elapsed time does not establish a common clock.
 - Static tests do not establish high-dynamics performance. Absolute accuracy needs a surveyed reference or independent receiver. Resolving UTC from a truncated GPS week requires an absolute week reference.
-- [Roadmap](docs/roadmap.md) · [Changes since 0.7.0](https://github.com/Sereinme/GNSScope/compare/v0.7.0...v0.8.0) · [Domain glossary](CONTEXT.md) · [Architecture decisions](docs/adr/) · [UI architecture](docs/ui-architecture.md)
+- [Roadmap](docs/roadmap.md) · [Changes since 0.8.0](https://github.com/Sereinme/GNSScope/compare/v0.8.0...v0.8.1) · [Domain glossary](CONTEXT.md) · [Architecture decisions](docs/adr/) · [UI architecture](docs/ui-architecture.md)
 - [macOS packaging](docs/macos-packaging.md) · [Release workflow](.github/workflows/release.yml) · [Release downloads](https://github.com/Sereinme/GNSScope/releases) with `SHA256SUMS` for macOS, Windows and Linux

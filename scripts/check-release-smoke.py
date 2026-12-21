@@ -2,6 +2,7 @@
 
 import argparse
 import csv
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -41,15 +42,16 @@ def visible(item, size):
             and x + w <= size[0] + 1 and y + h <= size[1] + 1)
 
 
-def smoke(binary, output):
+def smoke(binary, output, upgrade_stage=None):
     workspace = output / '验收 space'
-    workspace.mkdir()
+    resuming = upgrade_stage == 'verify'
+    workspace.mkdir(exist_ok=resuming)
     library = workspace / '观测 library.sqlite3'
     env = dict(os.environ, GNSSCOPE_RUNE_LIBRARY=str(library), GNSSCOPE_SPLASH='0', RUNE_GPU_LOG='1')
     env.pop('GNSSCOPE_UPDATE_FAILED', None)
     if sys.platform.startswith('linux'):
         runtime = output / 'xdg-runtime'
-        runtime.mkdir(mode=0o700)
+        runtime.mkdir(mode=0o700, exist_ok=resuming)
         env['XDG_RUNTIME_DIR'] = str(runtime)
         env.pop('DISPLAY', None)
         env.pop('WAYLAND_DISPLAY', None)
@@ -105,6 +107,39 @@ def smoke(binary, output):
         with closing(sqlite3.connect(library.as_uri() + mode, uri=True)) as db:
             return db.execute(query).fetchall()
 
+    ready = dict(type='mark', name='run-ready', key='timeline-annotations', wait_s=25)
+    runs_query = 'SELECT id, source, outcome, settings, snapshot FROM analysis_runs'
+    if upgrade_stage:
+        # The two invocations straddle an actual installer run on the same path.
+        evidence = workspace / 'pre-upgrade.json'
+        if not resuming:
+            capture('prepare-demo', 1, tap('configuration-tab'), tap('demo-observations'), ready,
+                    tap('view-tracking'), tap('tracking-prn-g16'), dict(type='key', name='Right'))
+            capture('prepare-settings', 1, tap('language-zh'), tap('scheme-light'), settings=True)
+        expected = json.loads(evidence.read_bytes()) if resuming else None
+        for name in (('upgraded', 'upgraded-restart') if resuming else ('previous',)):
+            view = capture(name, 1, ready)
+            archived = rows(runs_query)
+            require(len(archived) == 1 and archived[0][2] == 'Complete'
+                    and json.loads(archived[0][1]) == 'Demo' and json.loads(archived[0][4])['epochs'],
+                    f'{name}: missing completed demo')
+            require(view['workbench']['fill'] == '#f2f2f4ff' and view['run-status']['text'].startswith('回放'),
+                    f'{name}: language, theme or replay was lost')
+            state = dict(run=hashlib.sha256(json.dumps(archived).encode()).hexdigest(),
+                         cursor=view['cursor-time']['text'], prn=view['inspector-prn']['text'])
+            require(state['cursor'] == 'T + 4.100 s' and state['prn'] == 'G16' and 'tracking-history' in view,
+                    f'{name}: the saved tracking view was lost')
+            if resuming:
+                require(state == expected, f'{name}: changes in the saved run or workspace')
+            else:
+                evidence.write_text(json.dumps(state), encoding='utf-8')
+        if not resuming:
+            return
+        about = capture('upgraded-about', 1, tap('settings-about'), settings=True)
+        check_about(about)
+        print(f"Upgrade and restart passed on {about['about-version']['text']}", flush=True)
+        return
+
     boot = capture('dark-startup', 1.25)
     require(boot['workbench']['fill'] == '#111214ff' and boot['open-settings']['label'] == 'Settings…'
             and boot['cursor-time']['text'] == 'T + 4.000 s', 'Unexpected dark startup state')
@@ -117,9 +152,8 @@ def smoke(binary, output):
 
     # This control only mounts for a completed run with observations. Rune's keyed
     # wait pumps worker updates with the virtual clock stopped, without GPU draws.
-    ready = dict(type='mark', name='run-ready', key='timeline-annotations', wait_s=25)
     capture('archive-demo', 1.25, tap('configuration-tab'), tap('demo-observations'), ready)
-    archived = rows('SELECT id, source, outcome, settings, snapshot FROM analysis_runs')
+    archived = rows(runs_query)
     require(len(archived) == 1 and json.loads(archived[0][1]) == 'Demo'
             and archived[0][2] == 'Complete' and bool(json.loads(archived[0][4])['epochs']),
             'The demo did not produce a complete archived snapshot')
@@ -129,15 +163,7 @@ def smoke(binary, output):
             and visible(light['settings-title'], (640, 640)), 'Chinese light settings did not render')
 
     about = capture('chinese-about', 1.5, tap('settings-about'), settings=True)
-    manifest = Path(__file__).resolve().parents[1] / 'crates/gnsscope/Cargo.toml'
-    version = re.search(r'^version\s*=\s*"([^"]+)"', manifest.read_text(encoding='utf-8'), re.M)[1]
-    system = {'darwin': 'macOS', 'win32': 'Windows', 'linux': 'Linux'}[sys.platform]
-    require(about['about-version']['text'].startswith(f'v{version}  ·  {system} / ')
-            and about['settings-title']['text'] == '关于 GNSScope'
-            and about['update-check']['label'] == '检查更新'
-            and all(visible(about[k], (640, 640)) for k in ('about-version', 'about-copy',
-                    'about-notes', 'pref-auto-update', 'update-check', 'settings-back')),
-            'Wrong build or missing offline update controls')
+    check_about(about)
     require(json.loads(rows("SELECT value FROM workbench_preferences WHERE name='interface'")[0][0])
             ['auto_update'] is False, 'Automatic checks must default to off')
 
@@ -193,21 +219,38 @@ def smoke(binary, output):
             and any(r['elapsed_ms'] == '4100' and r['prn'] == 'G16'
                     and int(r['sample_index']) == expected_epoch[1] and r['channel'] == 'Locked' for r in records),
             'CSV is missing the archived G16 observation')
-    require(rows('SELECT id, source, outcome, settings, snapshot FROM analysis_runs') == archived,
+    require(rows(runs_query) == archived,
             'Archived run changed during smoke test')
     require(rows(note_query) == notes, 'The saved annotation changed after restart')
+
+
+def check_about(about):
+    manifest = Path(__file__).resolve().parents[1] / 'crates/gnsscope/Cargo.toml'
+    version = re.search(r'^version\s*=\s*"([^"]+)"', manifest.read_text(encoding='utf-8'), re.M)[1]
+    system = {'darwin': 'macOS', 'win32': 'Windows', 'linux': 'Linux'}[sys.platform]
+    require(about['about-version']['text'].startswith(f'v{version}  ·  {system} / ')
+            and about['settings-title']['text'] == '关于 GNSScope'
+            and about['update-check']['label'] == '检查更新'
+            and all(visible(about[k], (640, 640)) for k in ('about-version', 'about-copy',
+                    'about-notes', 'pref-auto-update', 'update-check', 'settings-back')),
+            'Wrong build or missing offline update controls')
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary', type=Path, required=True)
-    parser.add_argument('--output-dir', type=Path, required=True, help='A new directory for isolated smoke artifacts')
+    parser.add_argument('--output-dir', type=Path, required=True, help='A fresh directory, reused only for verification')
+    parser.add_argument('--upgrade-stage', choices=('prepare', 'verify'),
+                        help='Prepare with the old installed app, then verify in the same directory after upgrading')
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
     require(binary.is_file(), f'Not an executable file: {binary}')
     output = args.output_dir.resolve()
-    output.mkdir(parents=True)
-    smoke(binary, output)
+    if args.upgrade_stage == 'verify':
+        require((output / '验收 space' / 'pre-upgrade.json').is_file(), 'Missing prepared upgrade fixture')
+    else:
+        output.mkdir(parents=True)
+    smoke(binary, output, args.upgrade_stage)
     print(f'GNSScope release smoke passed. Artifacts: {output}', flush=True)
 
 

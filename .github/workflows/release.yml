@@ -55,6 +55,9 @@ jobs:
       - name: Test workbench and receiver
         if: matrix.arch == 'arm64'
         run: cargo test --release --locked -p gnsscope -p gnss-core --lib --bins
+      - name: Check the public stable release and download integrity
+        if: matrix.arch == 'arm64' && github.event_name == 'workflow_dispatch'
+        run: cargo test --release --locked -p gnsscope --bin gnsscope live_release_ -- --ignored --nocapture --test-threads=1
       - name: Build and verify disk image
         shell: bash
         run: |
@@ -87,6 +90,19 @@ jobs:
           python3 -B scripts/check-release-smoke.py \
             --binary "$app/Contents/MacOS/GNSScope" \
             --output-dir "$RUNNER_TEMP/smoke-macos-${{ matrix.arch }}"
+      - name: Exchange a 0.8.0 installation and verify the new About page
+        shell: bash
+        run: |
+          export GNSSCOPE_TEST_DMG="$RUNNER_TEMP/previous.dmg"
+          export GNSSCOPE_CANDIDATE_DMG="$GITHUB_WORKSPACE/target/release/dist/GNSScope-v${{ needs.version.outputs.version }}-macos-${{ matrix.arch }}.dmg"
+          case '${{ matrix.arch }}' in
+            arm64) digest=de6ac4da7753c7c37eb9fcaa79077aed6148bb9abba94412c5d198a289862287 ;;
+            x86_64) digest=a413249a8cb5b0568563e1c488614630f3813f8a36cf2c81b339235a630ef73a ;;
+            *) exit 1 ;;
+          esac
+          curl -fsSL --retry 3 -o "$GNSSCOPE_TEST_DMG" https://github.com/Sereinme/GNSScope/releases/download/v0.8.0/GNSScope-v0.8.0-macos-${{ matrix.arch }}.dmg
+          echo "$digest  $GNSSCOPE_TEST_DMG" | shasum -a 256 -c -
+          cargo test --release --locked -p gnsscope --bin gnsscope packaged_exchange_restarts_on_the_new_build -- --ignored
       - uses: actions/upload-artifact@v4
         with:
           name: gnsscope-macos-${{ matrix.arch }}
@@ -109,6 +125,15 @@ jobs:
       - run: cargo build --release --locked -p gnsscope
       - name: Check Linux update selection and installer integrity
         run: 'cargo test --release --locked -p gnsscope --bin gnsscope updates::'
+      - name: Install the 0.8.0 DEB and save a tracking view
+        shell: bash
+        run: |
+          previous="$RUNNER_TEMP/previous.deb"
+          curl -fsSL --retry 3 -o "$previous" https://github.com/Sereinme/GNSScope/releases/download/v0.8.0/GNSScope-v0.8.0-linux-x86_64.deb
+          echo "3b0000f9926e2fabc8a790feeb8e0d576189018154f7bc75f8f0bad9a8a41e9f  $previous" | sha256sum -c -
+          sudo apt-get install -y --no-install-recommends "$previous"
+          test "$(dpkg-query -W -f='${Version}' gnsscope)" = 0.8.0
+          python3 -B scripts/check-release-smoke.py --binary /usr/bin/gnsscope --upgrade-stage prepare --output-dir "$RUNNER_TEMP/upgrade-linux"
       - name: Build and inspect Linux packages
         shell: bash
         run: |
@@ -141,6 +166,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends "$deb"
           cmp target/release/gnsscope /usr/bin/gnsscope
           test -f /var/lib/dpkg/info/gnsscope.list
+          test "$(dpkg-query -W -f='${Version}' gnsscope)" = "$(dpkg-deb --field "$deb" Version)"
+          python3 -B scripts/check-release-smoke.py --binary /usr/bin/gnsscope --upgrade-stage verify --output-dir "$RUNNER_TEMP/upgrade-linux"
       - name: Run Linux release smoke (headless, no display) for both packages
         # The smoke script unsets DISPLAY/WAYLAND_DISPLAY: Rune's headless --snap path
         # renders through Vulkan, using the lavapipe software driver installed above.
@@ -207,6 +234,16 @@ jobs:
           Compress-Archive -Path "$portable\*" -DestinationPath $zip
           Expand-Archive -Path $zip -DestinationPath "$env:RUNNER_TEMP/check"
           if ((Get-FileHash $sourceExe).Hash -ne (Get-FileHash "$env:RUNNER_TEMP/check/GNSScope.exe").Hash) { throw 'Invalid portable executable' }
+      - name: Install 0.8.0 with Inno Setup and save a tracking view
+        shell: pwsh
+        run: |
+          $previous = Join-Path $env:RUNNER_TEMP 'previous.exe'
+          curl.exe -fsSL --retry 3 -o $previous https://github.com/Sereinme/GNSScope/releases/download/v0.8.0/GNSScope-v0.8.0-windows-x86_64-setup.exe
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash $previous).Hash -ne '13e83e52821bd118b904a66e7754b6c44b8f5e670be165a0889080ebaea35ddd') { throw '0.8.0 installer verification failed' }
+          $installed = Join-Path $env:RUNNER_TEMP 'installed'
+          $process = Start-Process -FilePath $previous -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/DIR=$installed" -PassThru -Wait
+          if ($process.ExitCode -ne 0) { throw "0.8.0 install exited $($process.ExitCode)" }
+          python -B scripts/check-release-smoke.py --binary "$installed/GNSScope.exe" --upgrade-stage prepare --output-dir "$env:RUNNER_TEMP/upgrade-windows"
       - name: Verify Windows installer metadata and payload
         shell: pwsh
         run: |
@@ -234,6 +271,7 @@ jobs:
           if (-not (Test-Path $installedExe)) { throw 'Silent install did not place GNSScope.exe' }
           if (-not (Test-Path (Join-Path $installed 'unins000.dat'))) { throw 'Missing Inno Setup update marker' }
           if ((Get-FileHash $installedExe).Hash -ne (Get-FileHash $env:GNSSCOPE_EXE).Hash) { throw 'Installed executable differs from built executable' }
+          python -B scripts/check-release-smoke.py --binary $installedExe --upgrade-stage verify --output-dir "$env:RUNNER_TEMP/upgrade-windows"
       - name: Run Windows release smoke (headless)
         # Headless --snap needs no interactive desktop; Rune selects the software WARP
         # adapter when the runner exposes no display GPU.

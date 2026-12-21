@@ -248,7 +248,7 @@ inserts a terminal record when a job completes, fails, or is cancelled. Complete
 jobs carry a serialized `Run` snapshot for replay, and failed or cancelled jobs
 carry summary information. For L5, the snapshot holds the last epoch and references
 [segmented event and epoch files](adr/0003-sqlite-processing-run-library.md) written during processing.
-For [backup and rollback](../README.md#back-up-and-roll-back), close all writers and save the database, any `-wal` and `-shm` files and every `<database>.l5-<id>/` tree together. Preserve the pre-upgrade and 0.8.0 sets separately. Use a copy of the saved 0.8.0 set to review newer records. A process exit
+For [backup and rollback](../README.md#back-up-and-roll-back), close all writers and save the database, any `-wal` and `-shm` files and every `<database>.l5-<id>/` tree together. Preserve the pre-upgrade and post-upgrade sets separately. Use a copy of the newer set to review records created after the upgrade. A process exit
 before the terminal write leaves no replayable checkpoint for that active job.
 Pending queue entries are stored separately as a preference. The library stores
 source metadata and derived results, while the original IQ stays in its source file.

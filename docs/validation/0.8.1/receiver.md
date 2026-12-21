@@ -1,4 +1,4 @@
-# Receiver checks for 0.8.1 development
+# Receiver checks for 0.8.1
 
 The reference is [0.8.0](https://github.com/Sereinme/GNSScope/tree/v0.8.0). The only change to production signal processing is in [Q5 tracking admission](../../../crates/gnss-core/src/l5/track.rs). The L2C work measures the existing solver.
 
@@ -87,4 +87,4 @@ cargo test --release --locked -p gnss-core --lib paired_single_satellite_faults 
 
 ## Recorded regressions
 
-The available core regression selection passed 233 checks with 31 ignored, including complete serial/parallel equality on the CTTC recording. The CTTC files were supplied by an isolated copy from the 0.8.0 verification run. Nine additional L5 acquisition, dynamic and recorded-data checks passed. The historical `202306202155/Data202306202155(2).dat` recording was unavailable for four checks. The LabSat L5 recording is an unhealthy negative case. [Healthy over-the-air L5 accuracy](https://github.com/Sereinme/GNSScope/issues/33) still needs a longer recording and independent truth.
+The 0.8.1 release run excluded the two test targets that require the missing `202306202155/Data202306202155(2).dat` recording (four cases). Of the remaining core tests, 229 passed by default and 31 were opt-in. Ten more opt-in checks passed, including complete serial/parallel equality and reacquisition on the CTTC recording, LabSat 4 L1 channel identity, L2C standalone positioning, L5 acquisition, dynamic cancellation, independent code tables and full-file processing. This gives 239 distinct passes. The CTTC files came from an isolated copy of the 0.8.0 verification data. The LabSat L5 recording is an unhealthy negative case. [Healthy over-the-air L5 accuracy](https://github.com/Sereinme/GNSScope/issues/33) still needs a longer recording and independent truth.

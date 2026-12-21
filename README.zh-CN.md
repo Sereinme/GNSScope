@@ -2,9 +2,9 @@
 
 [English](README.md) · **简体中文** · [工作台使用指南](crates/gnsscope/README.md) · [接收机验证报告](docs/receiver-readiness-audit.md)
 
-GNSScope 是用 Rust 编写的 **GPS 离线软件接收机**。可分别处理 L1 C/A、L2C 和 L5 录制，查看哪些卫星参与了定位，导出图表和原始观测量。0.8.0 新增 L5 单频自主定位、逐历元无解诊断和 L1 C/A 仅 I 路中频提示。
+GNSScope 是用 Rust 编写的 **GPS 离线软件接收机**。可分别处理 L1 C/A、L2C 和 L5 录制，查看哪些卫星参与了定位，导出图表和原始观测量。0.8.1 改进了 L5 锁定判决，加快后台分析期间的总览回放，降低长时实验对照的导出内存占用。现在可以在**设置 → 关于**中检查更新。
 
-[下载 GNSScope 0.8.0](https://github.com/Sereinme/GNSScope/releases/tag/v0.8.0) · [18 秒模拟演示](docs/screenshots/v080/review-zh.gif) · [版本说明](docs/releases/v0.8.0.md#简体中文) · [备份与回退](#备份与回退)
+[下载 GNSScope 0.8.1](https://github.com/Sereinme/GNSScope/releases/tag/v0.8.1) · [18 秒模拟演示](docs/screenshots/v080/review-zh.gif) · [版本说明](docs/releases/v0.8.1.md#简体中文) · [备份与回退](#备份与回退)
 
 | [GPS L5 · 已定位](#检查-gps-l5-并对照三个频段) | [GPS L5 · 观测量不足](#检查-gps-l5-并对照三个频段) |
 | --- | --- |
@@ -18,7 +18,7 @@ GNSScope 是用 Rust 编写的 **GPS 离线软件接收机**。可分别处理 L
 
 ## 启动工作台
 
-下载 [GNSScope 0.8.0 官方发行包](https://github.com/Sereinme/GNSScope/releases/tag/v0.8.0)。以下要求仅适用于本版官方包。
+下载 [GNSScope 0.8.1 官方发行包](https://github.com/Sereinme/GNSScope/releases/tag/v0.8.1)。从 0.8.0 升级时，请先[备份解算任务库](#备份与回退)，再手动安装。以下要求仅适用于本版官方包。
 
 - **macOS**　Apple 芯片和 Intel 两个 DMG 均需 macOS 13.0 或更新版本。
 - **Linux x86_64**　DEB 和 `tar.gz` 均需 glibc 2.35 或更新版本（Debian 和 Ubuntu 上为 `libc6 >= 2.35`）以及可用的 Vulkan 驱动。本次 CI 在 Ubuntu 22.04 上解包验证。
@@ -43,7 +43,7 @@ open 'artifacts/GNSScope Workbench.app'
 
 Linux 的 DEB 包会安装桌面入口和 GNSScope 图标。如果从 `tar.gz` 安装到当前用户目录，请将解压后的 `bin/gnsscope` 放入 `~/.local/bin/`，把 `share/` 中的内容按原目录结构合并到 `~/.local/share/`，并确保桌面会话的 `PATH` 包含 `~/.local/bin`。Wayland 桌面通过 `io.gnsscope.desktop` 将运行窗口与图标关联。
 
-### 在 0.8.1 开发版中检查更新
+### 检查更新
 
 打开**设置 → 关于**，离线也能查看或复制正在运行的版本、操作系统和架构。点击**检查更新**可查询 GitHub 上的正式版。**自动检查更新**默认关闭，开启后每次启动时检查一次。检查时不上传录制文件、路径或解算任务记录。已发布的 0.8.0 尚无此功能。
 
@@ -114,9 +114,9 @@ cargo run --release --locked -p gnss-core --example l5_navigation -- dynamic l5m
 ### 备份与回退
 
 1. **升级前**，等活动任务结束，退出 GNSScope，并关闭其他所有写入该库的程序。将数据库、仍存在的 `-wal` 和 `-shm` 文件、同目录下所有 `<数据库文件名>.l5-<id>/` 目录及其中的 `epochs/` 按原名一起复制到独立备份目录。原始 IQ 另行备份。
-2. **回退前**，再次关闭所有写入程序。另建目录，完整备份 0.8.0 的数据库、仍存在的 `-wal` 和 `-shm` 文件及全部 `<数据库文件名>.l5-<id>/` 目录。两套备份分别保存，不混用文件。
-3. 将升级前的整套备份复制到空目录，把 `GNSSCOPE_RUNE_LIBRARY` 指向恢复出的 SQLite **文件**，再启动[旧版](docs/releases/v0.7.0.md)。不要用旧版打开新版库。
-4. 要查看 0.8.0 中新增的记录，将保存的 **0.8.0 整套备份**复制到另一个空目录，把 `GNSSCOPE_RUNE_LIBRARY` 改为该副本的数据库文件路径，再启动 0.8.0。请保留两边的历史，两个库不会自动合并。
+2. **回退前**，再次关闭所有写入程序。另建目录，完整备份 0.8.1 的数据库、仍存在的 `-wal` 和 `-shm` 文件及全部 `<数据库文件名>.l5-<id>/` 目录。两套备份分别保存，不混用文件。
+3. 将升级前的整套备份复制到空目录，把 `GNSSCOPE_RUNE_LIBRARY` 指向恢复出的 SQLite **文件**，再启动[旧版](docs/releases/v0.8.0.md)。不要用旧版打开新版库。
+4. 要查看 0.8.1 中新增的记录，将保存的 **0.8.1 整套备份**复制到另一个空目录，把 `GNSSCOPE_RUNE_LIBRARY` 改为该副本的数据库文件路径，再启动 0.8.1。请保留两边的历史，两个库不会自动合并。
 
 **L5 V01** 在回放和实验对照中显示只读提示，CSV 导出对话框提示「仅能部分核验」。工作台会检查结构和归属，用 SQLite 核对末历元，并核对与事件共有的字段。V01 没有内容校验和，中间历元的 `q5_coherence` 等字段发生等长改动时，回放与 CSV 导出都可能漏检。需要 V02 校验时，请用原始 IQ 新建一次分析。回放和导出均保留已完成记录。详见[归档兼容性](docs/adr/0003-sqlite-processing-run-library.md)。
 
@@ -124,7 +124,7 @@ cargo run --release --locked -p gnss-core --example l5_navigation -- dynamic l5m
 
 在内置模拟示例的**信号**页按 `W` 打开[瀑布图](docs/screenshots/v080/waterfall-zh.png)，按 `P` 开启**峰值保持**。悬停读出频率、采样时间和功率。切到**跟踪**页选择 G16，沿相关器曲线查看失锁前后的变化。用图旁的导出按钮保存 SVG、PDF、300 dpi PNG、原始区间 CSV 或 JSON 参数报告。[绘图和导出说明](crates/gnsscope/README.md#科研绘图与导出)列出了坐标、单位和缺测规则。
 
-0.8.1 开发版在**多运行实验对照**中按输出分辨率精简密集曲线。JSON 报告逐历元统计，CSV 保留逐条测量值。详见[长时录制导出验证](docs/validation/0.8.1/README.md#research-exports)。
+**多运行实验对照**按输出分辨率精简密集曲线。JSON 报告逐历元统计，CSV 保留逐条测量值。详见[长时录制导出验证](docs/validation/0.8.1/README.md#research-exports)。
 
 ## 从事件回到环路读数
 
@@ -229,5 +229,5 @@ python3 -B scripts/l2c_accuracy.py --truth-only --epochs l2c.csv \
 - GPS L1 C/A 的**采样布局**可选交错 **I/Q** 或**仅 I 路**，编码均有符号 Int8 或小端 Int16 LE。零中频或中频绝对值等于采样率的一半时，仅 I 路的多普勒正负存在歧义。L2C、L2C CM 和 L5 要求交错 `Int8` I/Q。
 - L1、L2C 和 L5 分开运行。尚未实现双频联合定位、实时 SDR 输入或实时处理时限保证。按录制时间跨频段对照不能证明共钟。
 - 静态数据无法验证高动态性能。评估绝对定位精度需要测量级参考坐标或独立接收机。导航电文只提供截断的 GPS 周时，需要绝对周参考才能确定 UTC 日期。
-- [项目路线图](docs/roadmap.zh-CN.md) · [相较 0.7.0 的变更](https://github.com/Sereinme/GNSScope/compare/v0.7.0...v0.8.0) · [领域术语表](CONTEXT.md) · [架构决策记录](docs/adr/) · [界面架构](docs/ui-architecture.md)
+- [项目路线图](docs/roadmap.zh-CN.md) · [相较 0.8.0 的变更](https://github.com/Sereinme/GNSScope/compare/v0.8.0...v0.8.1) · [领域术语表](CONTEXT.md) · [架构决策记录](docs/adr/) · [界面架构](docs/ui-architecture.md)
 - [macOS 打包说明](docs/macos-packaging.md) · [发布流程](.github/workflows/release.yml) · [macOS、Windows 和 Linux 安装包及 SHA256SUMS 校验文件](https://github.com/Sereinme/GNSScope/releases)
