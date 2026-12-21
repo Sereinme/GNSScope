@@ -18,7 +18,7 @@
 //!   sources `-` or `;`-separated `prn,amp,delay,hz,nh,data,pol,nhseq`
 //!           amp f64 Int8 units, delay in samples, hz carrier Doppler,
 //!           nh 0..19 NH20 block offset, data 0/1, pol one of
-//!           normal|conjugate|phase180|pilot_invert|swap, nhseq nh20|nh10
+//!           normal|conjugate|carrier_invert|phase180|pilot_invert|swap, nhseq nh20|nh10
 //!
 //! Output: one JSON object per trial on stdout.
 //! Usage: `l5_pfa selftest`, `l5_pfa batch PLAN [OUT]` or `l5_pfa stats SEED NOISE SOURCES`.
@@ -85,6 +85,7 @@ fn codes() -> &'static Codes {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pol {
     Normal,
+    CarrierInvert,
     Conjugate,
     PilotInvert,
     Phase180,
@@ -95,6 +96,7 @@ impl Pol {
     fn parse(s: &str) -> Pol {
         match s {
             "normal" => Pol::Normal,
+            "carrier_invert" => Pol::CarrierInvert,
             "conjugate" => Pol::Conjugate,
             "pilot_invert" => Pol::PilotInvert,
             "phase180" => Pol::Phase180,
@@ -180,9 +182,13 @@ impl Gen {
             let i_code = &i_codes[s.prn as usize - 1];
             let q_code = &q_codes[s.prn as usize - 1];
             let rate = 1. + s.hz / RF;
-            // Conjugate reverses the carrier, keeping code rate and initial
-            // phase. The other transforms act before carrier rotation.
-            let hz = if s.pol == Pol::Conjugate { -s.hz } else { s.hz };
+            // Reverse carrier rotation independently of the physical code rate
+            // and initial phase. Conjugate also reverses Q before rotation.
+            let hz = if matches!(s.pol, Pol::Conjugate | Pol::CarrierInvert) {
+                -s.hz
+            } else {
+                s.hz
+            };
             let phase = TAU * hz / FS as f64;
             let start = self.phase0 + phase * (m * MS) as f64;
             let mut rotor = (s.amp * start.cos(), s.amp * start.sin());
@@ -210,7 +216,7 @@ impl Gen {
                 };
                 let (mut i, mut q) = (data, pilot);
                 match s.pol {
-                    Pol::Normal => {}
+                    Pol::Normal | Pol::CarrierInvert => {}
                     Pol::Conjugate | Pol::PilotInvert => q = -q,
                     Pol::Phase180 => {
                         i = -i;
@@ -315,6 +321,48 @@ fn parse_line(line: &str) -> Trial {
         prns,
         sources: parse_sources(f[5]),
     }
+}
+
+// H/272 with a known, standard front end. Unlike the signal-only transforms
+// in the paired experiment, this conjugates the recorded noise and phase too.
+#[test]
+fn restore_known_reversed_recording() -> io::Result<()> {
+    let t = parse_line(
+        "proc 2199516623774131059 32 200 all 10,0.471692437,11007,1000.000,5,1,normal,nh20",
+    );
+    let mut generator = Gen::new(t.sources, t.noise, t.seed, t.ms);
+    let mut original = vec![0u8; 2 * MS * t.ms];
+    for (m, block) in original.chunks_exact_mut(2 * MS).enumerate() {
+        generator.block(m, block);
+    }
+    let conjugate = |data: &mut [u8]| {
+        for pair in data.chunks_exact_mut(2) {
+            pair[1] = (pair[1] as i8).saturating_neg() as u8;
+        }
+    };
+    let mut copy = original.clone();
+    for sign in [-1., 1.] {
+        conjugate(&mut copy);
+        let mut first = None;
+        let mut held = false;
+        l5::process(copy.as_slice(), &AtomicBool::new(false), |e| {
+            for event in &e.events {
+                if let Event::Prompt(ch) = event {
+                    if ch.prn == 10 {
+                        first.get_or_insert(ch.doppler_hz);
+                    }
+                }
+            }
+            held = e.channels.iter().any(|ch| ch.prn == 10);
+            Ok(())
+        })?;
+        println!("carrier sign {sign}, first Doppler {first:?}, retained {held}");
+        if sign > 0. {
+            assert!(copy == original);
+            assert!(held && (first.unwrap() - 1000.).abs() < 1.);
+        }
+    }
+    Ok(())
 }
 
 fn run_pcps(t: &Trial, id: usize, out: &mut impl Write) -> io::Result<()> {
@@ -482,6 +530,7 @@ fn source_line(s: &Source) -> String {
         u8::from(s.data),
         match s.pol {
             Pol::Normal => "normal",
+            Pol::CarrierInvert => "carrier_invert",
             Pol::Conjugate => "conjugate",
             Pol::PilotInvert => "pilot_invert",
             Pol::Phase180 => "phase180",
@@ -589,6 +638,7 @@ fn selftest() -> io::Result<()> {
     for hz in [-1500., 1500.] {
         for pol in [
             Pol::Normal,
+            Pol::CarrierInvert,
             Pol::Phase180,
             Pol::PilotInvert,
             Pol::Swap,
@@ -604,7 +654,11 @@ fn selftest() -> io::Result<()> {
             let peak = l5::search(&generator.window(12), &[7])[0];
             assert_eq!(
                 peak.hz,
-                if pol == Pol::Conjugate { -hz } else { hz },
+                if matches!(pol, Pol::Conjugate | Pol::CarrierInvert) {
+                    -hz
+                } else {
+                    hz
+                },
                 "{text}"
             );
         }

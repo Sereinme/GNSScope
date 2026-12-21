@@ -66,25 +66,39 @@ fn correlate<const FULL: bool>(
     (out, energy as f64)
 }
 
-fn sync(prompts: &[Z]) -> Option<(usize, f64, f32)> {
+// The Q5 replica should fit NH20 better than a repeated I5 secondary code.
+// Score both over identical 20 ms windows, including the adjacent carrier
+// hypotheses. A wrong code can have a convincing peak at a *different* bin.
+fn sync(prompts: &[Z; 100], nh10_peak: &mut f32) -> Option<(usize, f64, f32)> {
     let total = prompts.iter().map(|z| z.norm_sqr()).sum::<f32>();
     let mut best = (0, 0., 0.);
     let mut scores = [0f32; 20];
     for bin in -30..=30 {
         let hz = bin as f64 * 10.;
         let mut power = [0f32; 20];
+        let mut alternate = [0f32; 10];
         for block in prompts.as_chunks::<20>().0 {
             let mut sums = [Z::default(); 20];
+            let mut folded = [Z::default(); 10];
             for (j, x) in block.iter().enumerate() {
                 let y = *x * phasor(-hz * j as f64 / 1000.);
+                folded[j % 10] += y;
                 for (n, s) in sums.iter_mut().enumerate() {
                     *s += y * NH20[(n + j) % 20] as f32;
                 }
+            }
+            for (n, p) in alternate.iter_mut().enumerate() {
+                let mut z = Z::default();
+                for (j, &x) in folded.iter().enumerate() {
+                    z += x * NH10[(n + j) % 10] as f32;
+                }
+                *p += z.norm_sqr();
             }
             for (s, x) in power.iter_mut().zip(sums) {
                 *s += x.norm_sqr();
             }
         }
+        *nh10_peak = alternate.into_iter().fold(*nh10_peak, f32::max);
         for (n, p) in power.into_iter().enumerate() {
             scores[n] = scores[n].max(p);
             if p > best.2 {
@@ -110,14 +124,19 @@ fn phase_wins(prompts: &[Z; 20], nh: usize, power: f32) -> bool {
 
 #[test]
 fn all_secondary_offsets_and_absent_pilot() {
-    assert!(sync(&[Z::default(); 100]).is_none());
-    assert!(sync(&[Z::new(1., 0.); 100]).is_none());
+    let detect = |prompts: &[Z; 100]| {
+        let mut other = 0.;
+        sync(prompts, &mut other).filter(|&(_, _, p)| p > other)
+    };
+    assert!(detect(&[Z::default(); 100]).is_none());
+    assert!(detect(&[Z::new(1., 0.); 100]).is_none());
     for n in 0..20 {
-        let prompts: Vec<_> = (0..100)
-            .map(|j| phasor(0.08 * j as f64) * (-NH20[(j + n) % 20] as f32))
-            .collect();
-        let (offset, hz, _) = sync(&prompts).unwrap();
+        let prompts =
+            std::array::from_fn(|j| phasor(0.08 * j as f64) * (-NH20[(j + n) % 20] as f32));
+        let (offset, hz, _) = detect(&prompts).unwrap();
         assert_eq!((offset, hz), (n, 80.));
+        let wrong = std::array::from_fn(|j| phasor(-0.12 * j as f64) * NH10[(j + n) % 10] as f32);
+        assert!(detect(&wrong).is_none());
     }
 }
 
@@ -215,11 +234,13 @@ impl Track {
         // An NH phase shifted by ten chips can imitate a half-kHz offset.
         // Re-mix both adjacent bins and compare coherent pilot power.
         let mut winner = None;
+        let mut nh10_peak = 0.;
         for hz in [p.hz, p.hz - 500., p.hz + 500.] {
-            let mut prompts = vec![];
+            let mut prompts = [Z::default(); 100];
             // Leave the PCPS interval out. A complete NH20 period preserves
             // the phase at the first tracked primary-code boundary.
-            for j in 20..120 {
+            for (k, prompt) in prompts.iter_mut().enumerate() {
+                let j = k + 20;
                 let at = (lag as f64 + j as f64 * MS as f64 * (1. - hz / RF)).round() as usize;
                 let (z, _) = correlate::<false>(
                     x.get(at - 1..at + MS + 1)?,
@@ -228,15 +249,26 @@ impl Track {
                     at as f64 * hz / FS as f64,
                     hz,
                 );
-                prompts.push(z[1]);
+                *prompt = z[1];
             }
-            if let Some((nh, df, power)) = sync(&prompts) {
+            if let Some((nh, df, power)) = sync(&prompts, &mut nh10_peak) {
                 if winner.is_none_or(|(_, _, v)| power > v) {
                     winner = Some((nh, hz + df, power));
                 }
             }
         }
-        let (nh, hz, _) = winner?;
+        let (nh, hz, power) = winner?;
+        // A chance fit among the many phase/frequency trials can be strong
+        // relative to the prompt sequence but weak relative to the input.
+        // Apply the tracking power floor over all five periods before Lock.
+        let energy: f64 = x
+            .get(lag + 20 * MS..lag + 120 * MS)?
+            .iter()
+            .map(|z| f64::from(z.norm_sqr()))
+            .sum();
+        if power <= nh10_peak || f64::from(power) < 6. * energy {
+            return None;
+        }
         let next = (start + lag as u64) as f64;
         let row = Channel {
             prn: p.prn,
