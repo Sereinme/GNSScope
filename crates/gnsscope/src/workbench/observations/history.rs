@@ -7,7 +7,7 @@ use super::{
 };
 use super::{tag, toggle_focus};
 use crate::State;
-use crate::workbench::{CONTROL_RADIUS, SatelliteFocus, satellite_color};
+use crate::workbench::{CONTROL_RADIUS, SatelliteFocus, satellite_color, shade_trace};
 use rune::{Align, Color, Cursor, Drag, El, ScrollSpec, Shape, Tx, canvas_with, col, el, row};
 use std::sync::Arc;
 
@@ -277,7 +277,7 @@ fn rows(m: &Model) -> El {
 
 fn spark(m: &Model, index: usize, prn: u8, height: f32, grid: Vec<f32>) -> El {
     let t = m.t;
-    let values = m.hist.series[index].clone();
+    let hist = Arc::clone(&m.hist);
     let times = Arc::clone(&m.times);
     let (duration, lo, hi, cursor) = (m.duration, m.hist.lo, m.hist.hi, m.cursor);
     let dim = m.cn0_focus.muted(prn);
@@ -295,7 +295,8 @@ fn spark(m: &Model, index: usize, prn: u8, height: f32, grid: Vec<f32>) -> El {
         s = s.stroke(vec![[0.0, h - 0.5], [w, h - 0.5]], 1.0, t.grid);
         let x_of = |k: usize| (times[k] / duration).clamp(0.0, 1.0) * (w - 1.0) + 0.5;
         let y_of = |v: f32| h - 2.0 - ((v - lo) / (hi - lo)).clamp(0.0, 1.0) * (h - 4.0);
-        for (a, b) in segments(&values) {
+        let values = &hist.series[index];
+        for (a, b) in segments(values) {
             let line: Vec<[f32; 2]> = (a..b)
                 .filter_map(|k| Some([x_of(k), y_of(values[k]?)]))
                 .collect();
@@ -312,9 +313,7 @@ fn spark(m: &Model, index: usize, prn: u8, height: f32, grid: Vec<f32>) -> El {
                         ink,
                     );
                 }
-                [first, .., last] => {
-                    let mut area = line.clone();
-                    area.extend([[last[0], h - 1.0], [first[0], h - 1.0]]);
+                _ => {
                     let width = if focused {
                         1.9
                     } else if dim {
@@ -322,8 +321,7 @@ fn spark(m: &Model, index: usize, prn: u8, height: f32, grid: Vec<f32>) -> El {
                     } else {
                         1.3
                     };
-                    s = s
-                        .fill(area, ink.alpha(if dim { 0.07 } else { 0.10 }))
+                    s = shade_trace(s, &line, h - 1., ink.alpha(if dim { 0.07 } else { 0.10 }))
                         .stroke(line, width, ink);
                 }
             }
@@ -355,13 +353,7 @@ fn overlay(m: &Model) -> El {
     let time = time_axis(m.duration, m.hist_width);
     let grid = fractions(&time);
     let levels = level_axis(lo, hi);
-    let series: Vec<(u8, Vec<Option<f32>>)> = m
-        .hist
-        .prns
-        .iter()
-        .copied()
-        .zip(m.hist.series.iter().cloned())
-        .collect();
+    let hist = Arc::clone(&m.hist);
     let times = Arc::clone(&m.times);
     let (duration, cursor, focus) = (m.duration, m.cursor, m.cn0_focus);
     let level_lines = fractions(&levels);
@@ -380,8 +372,8 @@ fn overlay(m: &Model) -> El {
             let y = h - 3.0 - f * (h - 6.0);
             s = s.stroke(vec![[0.0, y], [w, y]], 1.0, t.grid);
         }
-        let mut order: Vec<&(u8, Vec<Option<f32>>)> = series.iter().collect();
-        order.sort_by_key(|(prn, _)| focus.selected(*prn));
+        let mut order: Vec<_> = hist.prns.iter().zip(&hist.series).collect();
+        order.sort_by_key(|(prn, _)| focus.selected(**prn));
         for (prn, values) in order.iter().copied() {
             let prn = *prn;
             let ink = focus.ink(prn, satellite_color(prn, t).alpha(0.92), t);

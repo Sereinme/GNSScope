@@ -1,0 +1,3299 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="2598" viewBox="0 0 1920 2598">
+<style>text{font:14px monospace;fill:#142238} .heading{font:bold 20px sans-serif}g:hover rect{stroke:#142238;stroke-width:2}</style>
+<rect width="100%" height="100%" fill="#f5f7fb"/>
+<text class="heading" x="20" y="32">GNSScope · 0.8.0 · Overview during background analysis · replay</text>
+<text x="20" y="58">Inclusive samples per thread (including waits) · stacks grow upwards · hover for counts · orange = GNSScope / loading · blue = waits</text>
+<text class="heading" x="20" y="102">Thread_19148211: main · 2528 samples</text>
+<g><title>Thread_19148211: main · 2528 samples (100.00%)</title>
+<rect x="20.00" y="1700" width="1879.40" height="21" fill="hsl(155,70%,72%)"/>
+<text x="24.00" y="1715">Thread_19148211: main</text>
+</g>
+<g><title>start · 2527 samples (99.96%)</title>
+<rect x="20.00" y="1678" width="1878.66" height="21" fill="hsl(155,70%,76%)"/>
+<text x="24.00" y="1693">start</text>
+</g>
+<g><title>main · 2527 samples (99.96%)</title>
+<rect x="20.00" y="1656" width="1878.66" height="21" fill="hsl(155,70%,80%)"/>
+<text x="24.00" y="1671">main</text>
+</g>
+<g><title>std::rt::lang_start_internal · 2527 samples (99.96%)</title>
+<rect x="20.00" y="1634" width="1878.66" height="21" fill="hsl(155,70%,84%)"/>
+<text x="24.00" y="1649">std::rt::lang_start_internal</text>
+</g>
+<g><title>std::…::string::String::gnsscope · 2527 samples (99.96%)</title>
+<rect x="20.00" y="1612" width="1878.66" height="21" fill="hsl(27,70%,72%)"/>
+<text x="24.00" y="1627">std::…::string::String::gnsscope</text>
+</g>
+<g><title>std::…::string::String::gnsscope · 2527 samples (99.96%)</title>
+<rect x="20.00" y="1590" width="1878.66" height="21" fill="hsl(27,70%,76%)"/>
+<text x="24.00" y="1605">std::…::string::String::gnsscope</text>
+</g>
+<g><title>gnsscope::main · 2527 samples (99.96%)</title>
+<rect x="20.00" y="1568" width="1878.66" height="21" fill="hsl(27,70%,80%)"/>
+<text x="24.00" y="1583">gnsscope::main</text>
+</g>
+<g><title>rune::…::gnsscope::State::try_run · 2527 samples (99.96%)</title>
+<rect x="20.00" y="1546" width="1878.66" height="21" fill="hsl(27,70%,84%)"/>
+<text x="24.00" y="1561">rune::…::gnsscope::State::try_run</text>
+</g>
+<g><title>rune::tooling::headless::try_headless_multi · 2527 samples (99.96%)</title>
+<rect x="20.00" y="1524" width="1878.66" height="21" fill="hsl(155,70%,72%)"/>
+<text x="24.00" y="1539">rune::tooling::headless::try_headless_multi</text>
+</g>
+<g><title>rune::tooling::headless_window · 2527 samples (99.96%)</title>
+<rect x="20.00" y="1502" width="1878.66" height="21" fill="hsl(155,70%,76%)"/>
+<text x="24.00" y="1517">rune::tooling::headless_window</text>
+</g>
+<g><title>rune::…::State::ErasedWindow::headless · 2527 samples (99.96%)</title>
+<rect x="20.00" y="1480" width="1878.66" height="21" fill="hsl(155,70%,80%)"/>
+<text x="24.00" y="1495">rune::…::State::ErasedWindow::headless</text>
+</g>
+<g><title>rune::…::headless_window_spec::gnsscope::State · 2527 samples (99.96%)</title>
+<rect x="20.00" y="1458" width="1878.66" height="21" fill="hsl(27,70%,84%)"/>
+<text x="24.00" y="1473">rune::…::headless_window_spec::gnsscope::State</text>
+</g>
+<g><title>rune::tooling::headless::run_headless · 1839 samples (72.75%)</title>
+<rect x="20.00" y="1436" width="1367.01" height="21" fill="hsl(155,70%,72%)"/>
+<text x="24.00" y="1451">rune::tooling::headless::run_headless</text>
+</g>
+<g><title>rune::tooling::headless::HeadlessWake::wait_timeout · 1834 samples (72.55%)</title>
+<rect x="20.00" y="1414" width="1363.29" height="21" fill="hsl(206,70%,76%)"/>
+<text x="24.00" y="1429">rune::tooling::headless::HeadlessWake::wait_timeout</text>
+</g>
+<g><title>std::…::pthread::Condvar::wait_timeout · 1834 samples (72.55%)</title>
+<rect x="20.00" y="1392" width="1363.29" height="21" fill="hsl(206,70%,80%)"/>
+<text x="24.00" y="1407">std::…::pthread::Condvar::wait_timeout</text>
+</g>
+<g><title>_pthread_cond_wait · 1833 samples (72.51%)</title>
+<rect x="20.00" y="1370" width="1362.55" height="21" fill="hsl(206,70%,84%)"/>
+<text x="24.00" y="1385">_pthread_cond_wait</text>
+</g>
+<g><title>__psynch_cvwait · 1821 samples (72.03%)</title>
+<rect x="20.00" y="1348" width="1353.62" height="21" fill="hsl(206,70%,72%)"/>
+<text x="24.00" y="1363">__psynch_cvwait</text>
+</g>
+<g><title>__psynch_cvwait · 12 samples (0.47%)</title>
+<rect x="1374.22" y="1348" width="8.32" height="21" fill="hsl(206,70%,72%)"/>
+</g>
+<g><title>cerror_nocancel · 12 samples (0.47%)</title>
+<rect x="1374.22" y="1326" width="8.32" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>_pthread_cond_wait · 1 samples (0.04%)</title>
+<rect x="1383.15" y="1370" width="0.14" height="21" fill="hsl(206,70%,84%)"/>
+</g>
+<g><title>pthread_mutex_lock · 1 samples (0.04%)</title>
+<rect x="1383.15" y="1348" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune::tooling::headless::HeadlessWake::wait_timeout · 3 samples (0.12%)</title>
+<rect x="1383.89" y="1414" width="1.63" height="21" fill="hsl(206,70%,76%)"/>
+</g>
+<g><title>rune::tooling::headless::HeadlessWake::wait_timeout · 2 samples (0.08%)</title>
+<rect x="1386.12" y="1414" width="0.89" height="21" fill="hsl(206,70%,76%)"/>
+</g>
+<g><title>DYLD-STUB$$pthread_mutex_unlock · 1 samples (0.04%)</title>
+<rect x="1386.12" y="1392" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>pthread_mutex_unlock · 1 samples (0.04%)</title>
+<rect x="1386.87" y="1392" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::tooling::headless::run_headless · 569 samples (22.51%)</title>
+<rect x="1387.61" y="1436" width="422.55" height="21" fill="hsl(155,70%,72%)"/>
+<text x="1391.61" y="1451">rune::tooling::headless::run_headless</text>
+</g>
+<g><title>rune::…::State::HeadlessApp::with_driver · 569 samples (22.51%)</title>
+<rect x="1387.61" y="1414" width="422.55" height="21" fill="hsl(155,70%,76%)"/>
+<text x="1391.61" y="1429">rune::…::State::HeadlessApp::with_driver</text>
+</g>
+<g><title>rune::…::HeadlessApp::driver::frame · 569 samples (22.51%)</title>
+<rect x="1387.61" y="1392" width="422.55" height="21" fill="hsl(155,70%,80%)"/>
+<text x="1391.61" y="1407">rune::…::HeadlessApp::driver::frame</text>
+</g>
+<g><title>rune::runtime::frame::RuntimeCore::frame_step · 418 samples (16.53%)</title>
+<rect x="1387.61" y="1370" width="310.25" height="21" fill="hsl(155,70%,84%)"/>
+<text x="1391.61" y="1385">…me::frame::RuntimeCore::frame_step</text>
+</g>
+<g><title>rune::…::motion::RuntimeCore::step_motion · 413 samples (16.34%)</title>
+<rect x="1387.61" y="1348" width="306.54" height="21" fill="hsl(155,70%,72%)"/>
+<text x="1391.61" y="1363">…:motion::RuntimeCore::step_motion</text>
+</g>
+<g><title>rune::…::build::RuntimeCore::build · 328 samples (12.97%)</title>
+<rect x="1387.61" y="1326" width="243.32" height="21" fill="hsl(155,70%,76%)"/>
+<text x="1391.61" y="1341">…:build::RuntimeCore::build</text>
+</g>
+<g><title>rune::runtime::paint::shape::push_shape · 312 samples (12.34%)</title>
+<rect x="1387.61" y="1304" width="231.43" height="21" fill="hsl(155,70%,80%)"/>
+<text x="1391.61" y="1319">…:paint::shape::push_shape</text>
+</g>
+<g><title>rune_core::shape::triangulate · 292 samples (11.55%)</title>
+<rect x="1387.61" y="1282" width="216.55" height="21" fill="hsl(155,70%,84%)"/>
+<text x="1391.61" y="1297">…ore::shape::triangulate</text>
+</g>
+<g><title>rune_core::shape::triangulate · 20 samples (0.79%)</title>
+<rect x="1604.76" y="1282" width="14.27" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>_platform_memmove · 20 samples (0.79%)</title>
+<rect x="1604.76" y="1260" width="14.27" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune::runtime::paint::shape::push_shape · 13 samples (0.51%)</title>
+<rect x="1619.64" y="1304" width="9.07" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::render::instance::pack_fade · 8 samples (0.32%)</title>
+<rect x="1619.64" y="1282" width="5.35" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::runtime::paint::shape::push_shape · 5 samples (0.20%)</title>
+<rect x="1625.59" y="1282" width="3.12" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::runtime::paint::shape::push_shape · 1 samples (0.04%)</title>
+<rect x="1629.30" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>powf · 1 samples (0.04%)</title>
+<rect x="1629.30" y="1282" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::runtime::paint::shape::push_shape · 1 samples (0.04%)</title>
+<rect x="1630.05" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::runtime::paint::shape::push_shape · 1 samples (0.04%)</title>
+<rect x="1630.05" y="1282" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::runtime::paint::shape::push_shape · 1 samples (0.04%)</title>
+<rect x="1630.79" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>_xzm_free_outlined · 1 samples (0.04%)</title>
+<rect x="1630.79" y="1282" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::…::build::RuntimeCore::build · 17 samples (0.67%)</title>
+<rect x="1631.53" y="1326" width="12.04" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::…::text::RuntimeCore::paint_leaf_text · 9 samples (0.36%)</title>
+<rect x="1631.53" y="1304" width="6.09" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune_text::atlas::glyph_cache::TextSystem::glyphs_in_band_cached · 8 samples (0.32%)</title>
+<rect x="1631.53" y="1282" width="5.35" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune_text::atlas::glyph_emit::TextSystem::push_glyph · 7 samples (0.28%)</title>
+<rect x="1631.53" y="1260" width="4.61" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune_text::…::smoothing::Smoothing::rasterize · 2 samples (0.08%)</title>
+<rect x="1631.53" y="1238" width="0.89" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>swash::scale::Scaler::scale_outline · 2 samples (0.08%)</title>
+<rect x="1631.53" y="1216" width="0.89" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>swash::scale::Scaler::scale_outline_impl · 2 samples (0.08%)</title>
+<rect x="1631.53" y="1194" width="0.89" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>skrifa::…::scale::outline::OutlineWriter · 2 samples (0.08%)</title>
+<rect x="1631.53" y="1172" width="0.89" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>skrifa::…::scale::outline::OutlineWriter · 1 samples (0.04%)</title>
+<rect x="1631.53" y="1150" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>skrifa::…::scale::outline::OutlineWriter · 1 samples (0.04%)</title>
+<rect x="1631.53" y="1128" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>skrifa::…::scale::outline::OutlineWriter · 1 samples (0.04%)</title>
+<rect x="1631.53" y="1106" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>alloc::…::Verb::grow_one::swash · 1 samples (0.04%)</title>
+<rect x="1631.53" y="1084" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>alloc::raw_vec::RawVecInner::finish_grow::swash · 1 samples (0.04%)</title>
+<rect x="1631.53" y="1062" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>_realloc · 1 samples (0.04%)</title>
+<rect x="1631.53" y="1040" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>skrifa::…::scale::outline::OutlineWriter · 1 samples (0.04%)</title>
+<rect x="1632.28" y="1150" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>skrifa::…::scale::outline::OutlineWriter · 1 samples (0.04%)</title>
+<rect x="1632.28" y="1128" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>skrifa::…::scale::outline::OutlineWriter · 1 samples (0.04%)</title>
+<rect x="1632.28" y="1106" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>alloc::…::Vector::grow_one::swash · 1 samples (0.04%)</title>
+<rect x="1632.28" y="1084" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>alloc::raw_vec::RawVecInner::finish_grow::swash · 1 samples (0.04%)</title>
+<rect x="1632.28" y="1062" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>_realloc · 1 samples (0.04%)</title>
+<rect x="1632.28" y="1040" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>_malloc_zone_realloc · 1 samples (0.04%)</title>
+<rect x="1632.28" y="1018" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>xzm_malloc_zone_malloc_type_realloc · 1 samples (0.04%)</title>
+<rect x="1632.28" y="996" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>_xzm_free · 1 samples (0.04%)</title>
+<rect x="1632.28" y="974" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune_text::…::smoothing::Smoothing::rasterize · 2 samples (0.08%)</title>
+<rect x="1633.02" y="1238" width="0.89" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune_text::…::smoothing::Dilator::cubic · 2 samples (0.08%)</title>
+<rect x="1633.02" y="1216" width="0.89" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune_text::raster::macos::smoothing::monotonic_parts · 2 samples (0.08%)</title>
+<rect x="1633.02" y="1194" width="0.89" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>alloc::…::j4::grow_one::rune_text · 2 samples (0.08%)</title>
+<rect x="1633.02" y="1172" width="0.89" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>alloc::raw_vec::RawVecInner::finish_grow::rune_text · 2 samples (0.08%)</title>
+<rect x="1633.02" y="1150" width="0.89" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>_malloc_zone_malloc · 1 samples (0.04%)</title>
+<rect x="1633.02" y="1128" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>malloc · 1 samples (0.04%)</title>
+<rect x="1633.77" y="1128" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune_text::…::smoothing::Smoothing::rasterize · 1 samples (0.04%)</title>
+<rect x="1634.51" y="1238" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>swash::font::FontRef::metrics · 1 samples (0.04%)</title>
+<rect x="1634.51" y="1216" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>swash::metrics::MetricsProxy::materialize_metrics · 1 samples (0.04%)</title>
+<rect x="1634.51" y="1194" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune_text::…::smoothing::Smoothing::rasterize · 1 samples (0.04%)</title>
+<rect x="1635.25" y="1238" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>zeno::…::Command::render::rune_text · 1 samples (0.04%)</title>
+<rect x="1635.25" y="1216" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>zeno::…::command::Command::rune_text · 1 samples (0.04%)</title>
+<rect x="1635.25" y="1194" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>zeno::…::command::Command::rune_text · 1 samples (0.04%)</title>
+<rect x="1635.25" y="1172" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>zeno::…::Rasterizer::AdaptiveStorage::rune_text · 1 samples (0.04%)</title>
+<rect x="1635.25" y="1150" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>zeno::…::Rasterizer::AdaptiveStorage::rune_text · 1 samples (0.04%)</title>
+<rect x="1635.25" y="1128" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>zeno::…::AdaptiveStorage::line_to::rune_text · 1 samples (0.04%)</title>
+<rect x="1635.25" y="1106" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune_text::…::smoothing::Smoothing::rasterize · 1 samples (0.04%)</title>
+<rect x="1636.00" y="1238" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune_text::atlas::glyph_emit::TextSystem::push_glyph · 1 samples (0.04%)</title>
+<rect x="1636.74" y="1260" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune_text::atlas::glyph_emit::TextSystem::push_glyph · 1 samples (0.04%)</title>
+<rect x="1636.74" y="1238" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune_text::atlas::glyph_cache::TextSystem::glyphs_in_band_cached · 1 samples (0.04%)</title>
+<rect x="1637.48" y="1282" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune_text::atlas::glyph_cache::TextSystem::glyphs_in_band_cached · 1 samples (0.04%)</title>
+<rect x="1637.48" y="1260" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune::…::text::RuntimeCore::paint_leaf_text · 2 samples (0.08%)</title>
+<rect x="1638.23" y="1304" width="0.89" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune_edit::…::default::Default::default · 2 samples (0.08%)</title>
+<rect x="1638.23" y="1282" width="0.89" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune_core::color::oklcha · 1 samples (0.04%)</title>
+<rect x="1638.23" y="1260" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>DYLD-STUB$$__sincosf_stret · 1 samples (0.04%)</title>
+<rect x="1638.23" y="1238" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>__sincosf_stret · 1 samples (0.04%)</title>
+<rect x="1638.97" y="1260" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune::…::text::RuntimeCore::paint_leaf_text · 2 samples (0.08%)</title>
+<rect x="1639.72" y="1304" width="0.89" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::quads::CachedQuads::emit_into · 2 samples (0.08%)</title>
+<rect x="1639.72" y="1282" width="0.89" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::…::quads::CachedQuads::emit_into · 1 samples (0.04%)</title>
+<rect x="1639.72" y="1260" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>_platform_memmove · 1 samples (0.04%)</title>
+<rect x="1640.46" y="1260" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune::…::text::RuntimeCore::paint_leaf_text · 1 samples (0.04%)</title>
+<rect x="1641.20" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune_text::atlas::glyph_emit::TextSystem::glyphs_in_band · 1 samples (0.04%)</title>
+<rect x="1641.20" y="1282" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune_text::atlas::glyph_emit::TextSystem::glyphs_in_band · 1 samples (0.04%)</title>
+<rect x="1641.20" y="1260" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>parley::…::iterator::Iterator::next · 1 samples (0.04%)</title>
+<rect x="1641.20" y="1238" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::…::text::RuntimeCore::paint_leaf_text · 1 samples (0.04%)</title>
+<rect x="1641.95" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::text::RuntimeCore::paint_leaf_text · 1 samples (0.04%)</title>
+<rect x="1641.95" y="1282" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune_text::layout::decorations::TextSystem::decorations_with_rings · 1 samples (0.04%)</title>
+<rect x="1641.95" y="1260" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune::…::text::RuntimeCore::paint_leaf_text · 1 samples (0.04%)</title>
+<rect x="1642.69" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>powf · 1 samples (0.04%)</title>
+<rect x="1642.69" y="1282" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::…::text::RuntimeCore::paint_leaf_text · 1 samples (0.04%)</title>
+<rect x="1643.43" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::text::RuntimeCore::paint_leaf_text · 1 samples (0.04%)</title>
+<rect x="1643.43" y="1282" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::…::build::RuntimeCore::build · 15 samples (0.59%)</title>
+<rect x="1644.18" y="1326" width="10.56" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::el::visual::Visual::resolve_shape · 15 samples (0.59%)</title>
+<rect x="1644.18" y="1304" width="10.56" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>gnsscope::workbench::timeline::view · 7 samples (0.28%)</title>
+<rect x="1644.18" y="1282" width="4.61" height="21" fill="hsl(27,70%,84%)"/>
+</g>
+<g><title>gnsscope::…::markers::Markers::draw · 7 samples (0.28%)</title>
+<rect x="1644.18" y="1260" width="4.61" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>gnsscope::…::markers::Markers::layout · 3 samples (0.12%)</title>
+<rect x="1644.18" y="1238" width="1.63" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>gnsscope::…::markers::Event::priority · 3 samples (0.12%)</title>
+<rect x="1644.18" y="1216" width="1.63" height="21" fill="hsl(27,70%,80%)"/>
+</g>
+<g><title>gnsscope::…::markers::Markers::layout · 3 samples (0.12%)</title>
+<rect x="1646.41" y="1238" width="1.63" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>gnsscope::…::markers::Markers::layout · 2 samples (0.08%)</title>
+<rect x="1646.41" y="1216" width="0.89" height="21" fill="hsl(27,70%,80%)"/>
+</g>
+<g><title>gnsscope::…::markers::Event::priority · 1 samples (0.04%)</title>
+<rect x="1647.90" y="1216" width="0.14" height="21" fill="hsl(27,70%,80%)"/>
+</g>
+<g><title>gnsscope::…::markers::Markers::layout · 1 samples (0.04%)</title>
+<rect x="1648.64" y="1238" width="0.14" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>&lt;deduplicated_symbol&gt; · 1 samples (0.04%)</title>
+<rect x="1648.64" y="1216" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>alloc::raw_vec::RawVecInner::finish_grow::gnsscope · 1 samples (0.04%)</title>
+<rect x="1648.64" y="1194" width="0.14" height="21" fill="hsl(27,70%,84%)"/>
+</g>
+<g><title>_realloc · 1 samples (0.04%)</title>
+<rect x="1648.64" y="1172" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>_malloc_zone_realloc · 1 samples (0.04%)</title>
+<rect x="1648.64" y="1150" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>xzm_malloc_zone_malloc_type_realloc · 1 samples (0.04%)</title>
+<rect x="1648.64" y="1128" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>_xzm_free · 1 samples (0.04%)</title>
+<rect x="1648.64" y="1106" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>gnsscope::workbench::observations::history::spark · 4 samples (0.16%)</title>
+<rect x="1649.38" y="1282" width="2.37" height="21" fill="hsl(27,70%,84%)"/>
+</g>
+<g><title>alloc::…::history::spark::from_iter · 3 samples (0.12%)</title>
+<rect x="1649.38" y="1260" width="1.63" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>core::…::spark::FnMut::call_mut · 3 samples (0.12%)</title>
+<rect x="1649.38" y="1238" width="1.63" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>alloc::…::history::spark::from_iter · 1 samples (0.04%)</title>
+<rect x="1651.61" y="1260" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>alloc::…::alloc::Global::gnsscope · 1 samples (0.04%)</title>
+<rect x="1651.61" y="1238" width="0.14" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>alloc::raw_vec::RawVecInner::finish_grow::gnsscope · 1 samples (0.04%)</title>
+<rect x="1651.61" y="1216" width="0.14" height="21" fill="hsl(27,70%,80%)"/>
+</g>
+<g><title>_realloc · 1 samples (0.04%)</title>
+<rect x="1651.61" y="1194" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>_malloc_zone_realloc · 1 samples (0.04%)</title>
+<rect x="1651.61" y="1172" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>xzm_malloc_zone_malloc_type_realloc · 1 samples (0.04%)</title>
+<rect x="1651.61" y="1150" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>_xzm_xzone_malloc_freelist_outlined · 1 samples (0.04%)</title>
+<rect x="1651.61" y="1128" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>gnsscope::workbench::observations::history::spark · 2 samples (0.08%)</title>
+<rect x="1652.36" y="1282" width="0.89" height="21" fill="hsl(27,70%,84%)"/>
+</g>
+<g><title>rune_core::…::Vec::EE::gnsscope · 1 samples (0.04%)</title>
+<rect x="1652.36" y="1260" width="0.14" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>alloc::…::shape::Op::grow_one · 1 samples (0.04%)</title>
+<rect x="1652.36" y="1238" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>alloc::raw_vec::RawVecInner::finish_grow::rune_core · 1 samples (0.04%)</title>
+<rect x="1652.36" y="1216" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>_realloc · 1 samples (0.04%)</title>
+<rect x="1652.36" y="1194" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>_malloc_zone_realloc · 1 samples (0.04%)</title>
+<rect x="1652.36" y="1172" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>xzm_malloc_zone_malloc_type_realloc · 1 samples (0.04%)</title>
+<rect x="1652.36" y="1150" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>_platform_memmove · 1 samples (0.04%)</title>
+<rect x="1652.36" y="1128" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>gnsscope::workbench::observations::history::spark · 1 samples (0.04%)</title>
+<rect x="1653.10" y="1260" width="0.14" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>gnsscope::workbench::observations::sky::view · 1 samples (0.04%)</title>
+<rect x="1653.84" y="1282" width="0.14" height="21" fill="hsl(27,70%,84%)"/>
+</g>
+<g><title>rune_core::…::Vec::EE::gnsscope · 1 samples (0.04%)</title>
+<rect x="1653.84" y="1260" width="0.14" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>alloc::…::shape::Op::grow_one · 1 samples (0.04%)</title>
+<rect x="1653.84" y="1238" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>alloc::raw_vec::RawVecInner::finish_grow::rune_core · 1 samples (0.04%)</title>
+<rect x="1653.84" y="1216" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>_realloc · 1 samples (0.04%)</title>
+<rect x="1653.84" y="1194" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>_malloc_zone_realloc · 1 samples (0.04%)</title>
+<rect x="1653.84" y="1172" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>xzm_malloc_zone_malloc_type_realloc · 1 samples (0.04%)</title>
+<rect x="1653.84" y="1150" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>_xzm_malloc · 1 samples (0.04%)</title>
+<rect x="1653.84" y="1128" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>gnsscope::workbench::observations::sky::view · 1 samples (0.04%)</title>
+<rect x="1654.59" y="1282" width="0.14" height="21" fill="hsl(27,70%,84%)"/>
+</g>
+<g><title>_platform_memmove · 1 samples (0.04%)</title>
+<rect x="1654.59" y="1260" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune::…::build::RuntimeCore::build · 6 samples (0.24%)</title>
+<rect x="1655.33" y="1326" width="3.86" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::…::build::RuntimeCore::build · 5 samples (0.20%)</title>
+<rect x="1655.33" y="1304" width="3.12" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::runtime::paint::inh::inh_keys · 1 samples (0.04%)</title>
+<rect x="1659.05" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::build::RuntimeCore::build · 5 samples (0.20%)</title>
+<rect x="1659.79" y="1326" width="3.12" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>_platform_memmove · 5 samples (0.20%)</title>
+<rect x="1659.79" y="1304" width="3.12" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::build::RuntimeCore::build · 4 samples (0.16%)</title>
+<rect x="1663.51" y="1326" width="2.37" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::…::build::RuntimeCore::build · 3 samples (0.12%)</title>
+<rect x="1663.51" y="1304" width="1.63" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>&lt;deduplicated_symbol&gt; · 1 samples (0.04%)</title>
+<rect x="1665.74" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::build::RuntimeCore::build · 4 samples (0.16%)</title>
+<rect x="1666.49" y="1326" width="2.37" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::…::build::RuntimeCore::build · 4 samples (0.16%)</title>
+<rect x="1666.49" y="1304" width="2.37" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::build::RuntimeCore::build · 3 samples (0.12%)</title>
+<rect x="1669.46" y="1326" width="1.63" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::…::build::RuntimeCore::build · 3 samples (0.12%)</title>
+<rect x="1669.46" y="1304" width="1.63" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::build::RuntimeCore::build · 3 samples (0.12%)</title>
+<rect x="1671.69" y="1326" width="1.63" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::…::build::RuntimeCore::build · 2 samples (0.08%)</title>
+<rect x="1671.69" y="1304" width="0.89" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::render::instance::pack_fade · 1 samples (0.04%)</title>
+<rect x="1673.18" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::build::RuntimeCore::build · 3 samples (0.12%)</title>
+<rect x="1673.92" y="1326" width="1.63" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::…::keep::RuntimeCore::keep_painted · 3 samples (0.12%)</title>
+<rect x="1673.92" y="1304" width="1.63" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::keep::RuntimeCore::keep_painted · 3 samples (0.12%)</title>
+<rect x="1673.92" y="1282" width="1.63" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::…::keep::shift::note_painted · 3 samples (0.12%)</title>
+<rect x="1673.92" y="1260" width="1.63" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune::…::build::RuntimeCore::build · 3 samples (0.12%)</title>
+<rect x="1676.16" y="1326" width="1.63" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::…::hover::RuntimeCore::refresh_hover_inner · 2 samples (0.08%)</title>
+<rect x="1676.16" y="1304" width="0.89" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::hover::RuntimeCore::collect_flips · 1 samples (0.04%)</title>
+<rect x="1676.16" y="1282" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::…::hover::RuntimeCore::hover_flip · 1 samples (0.04%)</title>
+<rect x="1676.16" y="1260" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune::…::exit_mask::RuntimeCore::subtree_exiting_slow · 1 samples (0.04%)</title>
+<rect x="1676.16" y="1238" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::…::hover::RuntimeCore::collect_flips · 1 samples (0.04%)</title>
+<rect x="1676.90" y="1282" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::…::hover::RuntimeCore::refresh_hover_inner · 1 samples (0.04%)</title>
+<rect x="1677.64" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::hover_delay::RuntimeCore::settle_hover_delays · 1 samples (0.04%)</title>
+<rect x="1677.64" y="1282" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::…::hover_delay::RuntimeCore::settle_hover_delays · 1 samples (0.04%)</title>
+<rect x="1677.64" y="1260" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune::…::build::RuntimeCore::build · 2 samples (0.08%)</title>
+<rect x="1678.39" y="1326" width="0.89" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune_text::system::frame::TextSystem::begin_frame_pinned · 2 samples (0.08%)</title>
+<rect x="1678.39" y="1304" width="0.89" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune_text::atlas::glyph_cache::GlyphCache::begin_frame · 1 samples (0.04%)</title>
+<rect x="1678.39" y="1282" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune_text::atlas::glyph_cache::retire · 1 samples (0.04%)</title>
+<rect x="1678.39" y="1260" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>core::…::atlas::glyph_cache::Entry · 1 samples (0.04%)</title>
+<rect x="1678.39" y="1238" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>__xzm_xzone_free_to_freelist_chunk · 1 samples (0.04%)</title>
+<rect x="1678.39" y="1216" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune_text::atlas::glyph_cache::GlyphCache::begin_frame · 1 samples (0.04%)</title>
+<rect x="1679.13" y="1282" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::…::build::RuntimeCore::build · 2 samples (0.08%)</title>
+<rect x="1679.87" y="1326" width="0.89" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::…::build::RuntimeCore::build · 2 samples (0.08%)</title>
+<rect x="1679.87" y="1304" width="0.89" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::build::RuntimeCore::build · 2 samples (0.08%)</title>
+<rect x="1681.36" y="1326" width="0.89" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::…::build::RuntimeCore::build · 1 samples (0.04%)</title>
+<rect x="1681.36" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::cmp::PartialEq::eq · 1 samples (0.04%)</title>
+<rect x="1682.10" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>core::…::PartialEq::eq::rune · 1 samples (0.04%)</title>
+<rect x="1682.10" y="1282" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::…::build::RuntimeCore::build · 1 samples (0.04%)</title>
+<rect x="1682.85" y="1326" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>alloc::raw_vec::RawVecInner::finish_grow::rune · 1 samples (0.04%)</title>
+<rect x="1682.85" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>_realloc · 1 samples (0.04%)</title>
+<rect x="1682.85" y="1282" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>_malloc_zone_realloc · 1 samples (0.04%)</title>
+<rect x="1682.85" y="1260" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>xzm_malloc_zone_malloc_type_realloc · 1 samples (0.04%)</title>
+<rect x="1682.85" y="1238" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>_platform_memmove · 1 samples (0.04%)</title>
+<rect x="1682.85" y="1216" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::build::RuntimeCore::build · 1 samples (0.04%)</title>
+<rect x="1683.59" y="1326" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::…::build::RuntimeCore::build · 1 samples (0.04%)</title>
+<rect x="1683.59" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::build::RuntimeCore::build · 1 samples (0.04%)</title>
+<rect x="1684.34" y="1326" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::…::build::RuntimeCore::build · 1 samples (0.04%)</title>
+<rect x="1684.34" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::build::RuntimeCore::build · 1 samples (0.04%)</title>
+<rect x="1685.08" y="1326" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::…::build::RuntimeCore::build · 1 samples (0.04%)</title>
+<rect x="1685.08" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::build::RuntimeCore::build · 1 samples (0.04%)</title>
+<rect x="1685.82" y="1326" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::…::keep::scan::fill_fits · 1 samples (0.04%)</title>
+<rect x="1685.82" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::build::RuntimeCore::build · 1 samples (0.04%)</title>
+<rect x="1686.57" y="1326" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::…::keep::RuntimeCore::keep_close · 1 samples (0.04%)</title>
+<rect x="1686.57" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::build::RuntimeCore::build · 1 samples (0.04%)</title>
+<rect x="1687.31" y="1326" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::…::build::RuntimeCore::build · 1 samples (0.04%)</title>
+<rect x="1687.31" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::build::RuntimeCore::build · 1 samples (0.04%)</title>
+<rect x="1688.05" y="1326" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::…::build::RuntimeCore::build · 1 samples (0.04%)</title>
+<rect x="1688.05" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::build::RuntimeCore::build · 1 samples (0.04%)</title>
+<rect x="1688.80" y="1326" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::…::build::RuntimeCore::build · 1 samples (0.04%)</title>
+<rect x="1688.80" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::build::RuntimeCore::build · 1 samples (0.04%)</title>
+<rect x="1689.54" y="1326" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune_motion::…::AnimationStore::get::rune · 1 samples (0.04%)</title>
+<rect x="1689.54" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::build::RuntimeCore::build · 1 samples (0.04%)</title>
+<rect x="1690.28" y="1326" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::…::build::RuntimeCore::build · 1 samples (0.04%)</title>
+<rect x="1690.28" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::build::RuntimeCore::build · 1 samples (0.04%)</title>
+<rect x="1691.03" y="1326" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>_platform_memmove · 1 samples (0.04%)</title>
+<rect x="1691.03" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::build::RuntimeCore::build · 1 samples (0.04%)</title>
+<rect x="1691.77" y="1326" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>_platform_memmove · 1 samples (0.04%)</title>
+<rect x="1691.77" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::build::RuntimeCore::build · 1 samples (0.04%)</title>
+<rect x="1692.52" y="1326" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::…::build::RuntimeCore::build · 1 samples (0.04%)</title>
+<rect x="1692.52" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::build::RuntimeCore::build · 1 samples (0.04%)</title>
+<rect x="1693.26" y="1326" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::…::build::RuntimeCore::build · 1 samples (0.04%)</title>
+<rect x="1693.26" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::build::RuntimeCore::build · 1 samples (0.04%)</title>
+<rect x="1694.00" y="1326" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::el::help::help_words · 1 samples (0.04%)</title>
+<rect x="1694.00" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::motion::RuntimeCore::step_motion · 2 samples (0.08%)</title>
+<rect x="1694.75" y="1348" width="0.89" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune::…::tracks::RuntimeCore::step_scroll_by · 1 samples (0.04%)</title>
+<rect x="1694.75" y="1326" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::…::tracks::RuntimeCore::step_scroll_by · 1 samples (0.04%)</title>
+<rect x="1694.75" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::tracks::RuntimeCore::step_scroll_by · 1 samples (0.04%)</title>
+<rect x="1695.49" y="1326" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::…::tracks::RuntimeCore::step_scroll_by · 1 samples (0.04%)</title>
+<rect x="1695.49" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::motion::RuntimeCore::step_motion · 1 samples (0.04%)</title>
+<rect x="1696.23" y="1348" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune_motion::scene::frame::Scene::frame · 1 samples (0.04%)</title>
+<rect x="1696.23" y="1326" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune_motion::scene::frame::Scene::present_dirty · 1 samples (0.04%)</title>
+<rect x="1696.23" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>core::…::frame::Scene::present_dirty · 1 samples (0.04%)</title>
+<rect x="1696.23" y="1282" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::…::motion::RuntimeCore::step_motion · 1 samples (0.04%)</title>
+<rect x="1696.98" y="1348" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune::…::prune::RuntimeCore::prune_detached_tables · 1 samples (0.04%)</title>
+<rect x="1696.98" y="1326" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::el::scroll::FadeStyle::packed_stops · 1 samples (0.04%)</title>
+<rect x="1696.98" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::motion::RuntimeCore::step_motion · 1 samples (0.04%)</title>
+<rect x="1697.72" y="1348" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune::…::timer_wake::FrameState::subscribe_live · 1 samples (0.04%)</title>
+<rect x="1697.72" y="1326" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::…::timer_wake::FrameState::subscribe_live · 1 samples (0.04%)</title>
+<rect x="1697.72" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::runtime::frame::RuntimeCore::frame_step · 136 samples (5.38%)</title>
+<rect x="1698.47" y="1370" width="100.54" height="21" fill="hsl(155,70%,84%)"/>
+<text x="1702.47" y="1385">…rame_step</text>
+</g>
+<g><title>rune::runtime::commit::RuntimeCore::commit · 102 samples (4.03%)</title>
+<rect x="1698.47" y="1348" width="75.25" height="21" fill="hsl(155,70%,72%)"/>
+<text x="1702.47" y="1363">…commit</text>
+</g>
+<g><title>rune::…::relayout::RuntimeCore::measure_commit · 102 samples (4.03%)</title>
+<rect x="1698.47" y="1326" width="75.25" height="21" fill="hsl(155,70%,76%)"/>
+<text x="1702.47" y="1341">…commit</text>
+</g>
+<g><title>rune::…::measure::RuntimeCore::measure_pass · 102 samples (4.03%)</title>
+<rect x="1698.47" y="1304" width="75.25" height="21" fill="hsl(155,70%,80%)"/>
+<text x="1702.47" y="1319">…e_pass</text>
+</g>
+<g><title>rune::…::measure::Measurement::finish_from · 78 samples (3.09%)</title>
+<rect x="1698.47" y="1282" width="57.41" height="21" fill="hsl(155,70%,84%)"/>
+<text x="1702.47" y="1297">…from</text>
+</g>
+<g><title>rune_text::…::measure::Measurement::measure_view · 78 samples (3.09%)</title>
+<rect x="1698.47" y="1260" width="57.41" height="21" fill="hsl(155,70%,72%)"/>
+<text x="1702.47" y="1275">…view</text>
+</g>
+<g><title>rune::…::measure::Measurement::root_view · 78 samples (3.09%)</title>
+<rect x="1698.47" y="1238" width="57.41" height="21" fill="hsl(155,70%,76%)"/>
+<text x="1702.47" y="1253">…view</text>
+</g>
+<g><title>rune::…::State::ViewDriver::view · 78 samples (3.09%)</title>
+<rect x="1698.47" y="1216" width="57.41" height="21" fill="hsl(155,70%,80%)"/>
+<text x="1702.47" y="1231">…view</text>
+</g>
+<g><title>gnsscope::…::El::workbench::view · 78 samples (3.09%)</title>
+<rect x="1698.47" y="1194" width="57.41" height="21" fill="hsl(27,70%,84%)"/>
+<text x="1702.47" y="1209">…view</text>
+</g>
+<g><title>gnsscope::workbench::shell::view · 33 samples (1.31%)</title>
+<rect x="1698.47" y="1172" width="23.94" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>gnsscope::workbench::timeline::view · 28 samples (1.11%)</title>
+<rect x="1698.47" y="1150" width="20.22" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>gnsscope::…::markers::Markers::new · 20 samples (0.79%)</title>
+<rect x="1698.47" y="1128" width="14.27" height="21" fill="hsl(27,70%,80%)"/>
+</g>
+<g><title>gnsscope::loss::History::advance · 8 samples (0.32%)</title>
+<rect x="1698.47" y="1106" width="5.35" height="21" fill="hsl(27,70%,84%)"/>
+</g>
+<g><title>gnsscope::telemetry::event_prn · 5 samples (0.20%)</title>
+<rect x="1698.47" y="1084" width="3.12" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>core::…::control_flow::ControlFlow::gnsscope · 5 samples (0.20%)</title>
+<rect x="1698.47" y="1062" width="3.12" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>gnsscope::telemetry::event_prn · 3 samples (0.12%)</title>
+<rect x="1702.18" y="1084" width="1.63" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>gnsscope::loss::History::advance · 7 samples (0.28%)</title>
+<rect x="1704.41" y="1106" width="4.61" height="21" fill="hsl(27,70%,84%)"/>
+</g>
+<g><title>gnsscope::loss::History::advance · 3 samples (0.12%)</title>
+<rect x="1709.62" y="1106" width="1.63" height="21" fill="hsl(27,70%,84%)"/>
+</g>
+<g><title>core::…::control_flow::ControlFlow::gnsscope · 3 samples (0.12%)</title>
+<rect x="1709.62" y="1084" width="1.63" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>gnsscope::loss::History::advance · 1 samples (0.04%)</title>
+<rect x="1711.85" y="1106" width="0.14" height="21" fill="hsl(27,70%,84%)"/>
+</g>
+<g><title>_platform_memmove · 1 samples (0.04%)</title>
+<rect x="1711.85" y="1084" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>gnsscope::loss::History::advance · 1 samples (0.04%)</title>
+<rect x="1712.59" y="1106" width="0.14" height="21" fill="hsl(27,70%,84%)"/>
+</g>
+<g><title>_platform_memmove · 1 samples (0.04%)</title>
+<rect x="1712.59" y="1084" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>gnsscope::…::markers::Markers::new · 6 samples (0.24%)</title>
+<rect x="1713.34" y="1128" width="3.86" height="21" fill="hsl(27,70%,80%)"/>
+</g>
+<g><title>gnsscope::telemetry::event_prn · 5 samples (0.20%)</title>
+<rect x="1713.34" y="1106" width="3.12" height="21" fill="hsl(27,70%,84%)"/>
+</g>
+<g><title>core::…::control_flow::ControlFlow::gnsscope · 5 samples (0.20%)</title>
+<rect x="1713.34" y="1084" width="3.12" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>gnsscope::telemetry::event_prn · 1 samples (0.04%)</title>
+<rect x="1717.06" y="1106" width="0.14" height="21" fill="hsl(27,70%,84%)"/>
+</g>
+<g><title>gnsscope::…::markers::Markers::new · 1 samples (0.04%)</title>
+<rect x="1717.80" y="1128" width="0.14" height="21" fill="hsl(27,70%,80%)"/>
+</g>
+<g><title>core::…::control_flow::ControlFlow::gnsscope · 1 samples (0.04%)</title>
+<rect x="1717.80" y="1106" width="0.14" height="21" fill="hsl(27,70%,84%)"/>
+</g>
+<g><title>gnsscope::…::markers::Markers::new · 1 samples (0.04%)</title>
+<rect x="1718.54" y="1128" width="0.14" height="21" fill="hsl(27,70%,80%)"/>
+</g>
+<g><title>gnsscope::workbench::timeline::view · 2 samples (0.08%)</title>
+<rect x="1719.29" y="1150" width="0.89" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>gnsscope::workbench::timeline::view · 2 samples (0.08%)</title>
+<rect x="1719.29" y="1128" width="0.89" height="21" fill="hsl(27,70%,80%)"/>
+</g>
+<g><title>gnsscope::workbench::timeline::view · 2 samples (0.08%)</title>
+<rect x="1720.78" y="1150" width="0.89" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>alloc::…::timeline::view::from_iter · 2 samples (0.08%)</title>
+<rect x="1720.78" y="1128" width="0.89" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>core::…::receiver::Epoch::call_mut · 2 samples (0.08%)</title>
+<rect x="1720.78" y="1106" width="0.89" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>gnsscope::workbench::timeline::view · 1 samples (0.04%)</title>
+<rect x="1722.26" y="1150" width="0.14" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>alloc::…::TextSpec::make_mut::gnsscope · 1 samples (0.04%)</title>
+<rect x="1722.26" y="1128" width="0.14" height="21" fill="hsl(27,70%,80%)"/>
+</g>
+<g><title>gnsscope::workbench::shell::view · 28 samples (1.11%)</title>
+<rect x="1723.01" y="1172" width="20.22" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>gnsscope::workbench::shell::view · 28 samples (1.11%)</title>
+<rect x="1723.01" y="1150" width="20.22" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>gnsscope::workbench::archive_view::view · 27 samples (1.07%)</title>
+<rect x="1723.01" y="1128" width="19.48" height="21" fill="hsl(27,70%,80%)"/>
+</g>
+<g><title>gnsscope::workbench::archive_view::landmarks::for_run · 21 samples (0.83%)</title>
+<rect x="1723.01" y="1106" width="15.02" height="21" fill="hsl(27,70%,84%)"/>
+</g>
+<g><title>gnsscope::loss::History::advance · 6 samples (0.24%)</title>
+<rect x="1723.01" y="1084" width="3.86" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>gnsscope::loss::History::advance · 5 samples (0.20%)</title>
+<rect x="1727.47" y="1084" width="3.12" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>core::…::control_flow::ControlFlow::gnsscope · 5 samples (0.20%)</title>
+<rect x="1727.47" y="1062" width="3.12" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>gnsscope::loss::History::advance · 5 samples (0.20%)</title>
+<rect x="1731.19" y="1084" width="3.12" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>gnsscope::telemetry::event_prn · 4 samples (0.16%)</title>
+<rect x="1731.19" y="1062" width="2.37" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>core::…::control_flow::ControlFlow::gnsscope · 4 samples (0.16%)</title>
+<rect x="1731.19" y="1040" width="2.37" height="21" fill="hsl(27,70%,80%)"/>
+</g>
+<g><title>gnsscope::telemetry::event_prn · 1 samples (0.04%)</title>
+<rect x="1734.16" y="1062" width="0.14" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>gnsscope::loss::History::advance · 3 samples (0.12%)</title>
+<rect x="1734.91" y="1084" width="1.63" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>core::…::control_flow::ControlFlow::gnsscope · 3 samples (0.12%)</title>
+<rect x="1734.91" y="1062" width="1.63" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>gnsscope::loss::History::advance · 2 samples (0.08%)</title>
+<rect x="1737.14" y="1084" width="0.89" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>DYLD-STUB$$malloc · 1 samples (0.04%)</title>
+<rect x="1737.14" y="1062" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>_xzm_malloc_tc · 1 samples (0.04%)</title>
+<rect x="1737.88" y="1062" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>gnsscope::workbench::archive_view::landmarks::for_run · 4 samples (0.16%)</title>
+<rect x="1738.62" y="1106" width="2.37" height="21" fill="hsl(27,70%,84%)"/>
+</g>
+<g><title>gnsscope::workbench::archive_view::landmarks::for_run · 1 samples (0.04%)</title>
+<rect x="1741.60" y="1106" width="0.14" height="21" fill="hsl(27,70%,84%)"/>
+</g>
+<g><title>core::…::control_flow::ControlFlow::gnsscope · 1 samples (0.04%)</title>
+<rect x="1741.60" y="1084" width="0.14" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>gnsscope::workbench::archive_view::landmarks::for_run · 1 samples (0.04%)</title>
+<rect x="1742.34" y="1106" width="0.14" height="21" fill="hsl(27,70%,84%)"/>
+</g>
+<g><title>core::…::control_flow::ControlFlow::gnsscope · 1 samples (0.04%)</title>
+<rect x="1742.34" y="1084" width="0.14" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>gnsscope::workbench::archive_view::view · 1 samples (0.04%)</title>
+<rect x="1743.09" y="1128" width="0.14" height="21" fill="hsl(27,70%,80%)"/>
+</g>
+<g><title>gnsscope::workbench::archive_view::library::view · 1 samples (0.04%)</title>
+<rect x="1743.09" y="1106" width="0.14" height="21" fill="hsl(27,70%,84%)"/>
+</g>
+<g><title>gnsscope::workbench::archive_view::library::dated · 1 samples (0.04%)</title>
+<rect x="1743.09" y="1084" width="0.14" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>gnsscope::archive::Record::date · 1 samples (0.04%)</title>
+<rect x="1743.09" y="1062" width="0.14" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>core::fmt::Formatter::pad · 1 samples (0.04%)</title>
+<rect x="1743.09" y="1040" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>gnsscope::workbench::shell::view · 16 samples (0.63%)</title>
+<rect x="1743.83" y="1172" width="11.30" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>gnsscope::workbench::shell::view · 16 samples (0.63%)</title>
+<rect x="1743.83" y="1150" width="11.30" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>gnsscope::workbench::shell::analysis_content · 15 samples (0.59%)</title>
+<rect x="1743.83" y="1128" width="10.56" height="21" fill="hsl(27,70%,80%)"/>
+</g>
+<g><title>gnsscope::workbench::observations::view · 10 samples (0.40%)</title>
+<rect x="1743.83" y="1106" width="6.84" height="21" fill="hsl(27,70%,84%)"/>
+</g>
+<g><title>gnsscope::workbench::observations::Model::new · 10 samples (0.40%)</title>
+<rect x="1743.83" y="1084" width="6.84" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>gnsscope::…::data::History::new · 10 samples (0.40%)</title>
+<rect x="1743.83" y="1062" width="6.84" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>gnsscope::workbench::observations::view · 3 samples (0.12%)</title>
+<rect x="1751.27" y="1106" width="1.63" height="21" fill="hsl(27,70%,84%)"/>
+</g>
+<g><title>gnsscope::workbench::observations::sky::view · 2 samples (0.08%)</title>
+<rect x="1751.27" y="1084" width="0.89" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>gnsscope::workbench::observations::sky::view · 2 samples (0.08%)</title>
+<rect x="1751.27" y="1062" width="0.89" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>gnsscope::workbench::observations::sky::view · 1 samples (0.04%)</title>
+<rect x="1752.75" y="1084" width="0.14" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>alloc::…::sky::view::from_iter · 1 samples (0.04%)</title>
+<rect x="1752.75" y="1062" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>core::…::for_each::call::extend_trusted · 1 samples (0.04%)</title>
+<rect x="1752.75" y="1040" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>gnsscope::…::option::Option::EE · 1 samples (0.04%)</title>
+<rect x="1752.75" y="1018" width="0.14" height="21" fill="hsl(27,70%,84%)"/>
+</g>
+<g><title>alloc::raw_vec::RawVec::E8::rune_core · 1 samples (0.04%)</title>
+<rect x="1752.75" y="996" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>alloc::raw_vec::RawVecInner::finish_grow::rune_core · 1 samples (0.04%)</title>
+<rect x="1752.75" y="974" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>_realloc · 1 samples (0.04%)</title>
+<rect x="1752.75" y="952" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>_malloc_zone_realloc · 1 samples (0.04%)</title>
+<rect x="1752.75" y="930" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>xzm_malloc_zone_malloc_type_realloc · 1 samples (0.04%)</title>
+<rect x="1752.75" y="908" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>_platform_memmove · 1 samples (0.04%)</title>
+<rect x="1752.75" y="886" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>gnsscope::workbench::observations::view · 1 samples (0.04%)</title>
+<rect x="1753.50" y="1106" width="0.14" height="21" fill="hsl(27,70%,84%)"/>
+</g>
+<g><title>gnsscope::workbench::observations::enu::view · 1 samples (0.04%)</title>
+<rect x="1753.50" y="1084" width="0.14" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>gnsscope::workbench::observations::data::tick_text · 1 samples (0.04%)</title>
+<rect x="1753.50" y="1062" width="0.14" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>gnsscope::workbench::observations::view · 1 samples (0.04%)</title>
+<rect x="1754.24" y="1106" width="0.14" height="21" fill="hsl(27,70%,84%)"/>
+</g>
+<g><title>gnsscope::workbench::observations::sats::view · 1 samples (0.04%)</title>
+<rect x="1754.24" y="1084" width="0.14" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>rune::el::focus::El::focusable · 1 samples (0.04%)</title>
+<rect x="1754.24" y="1062" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>_platform_memmove · 1 samples (0.04%)</title>
+<rect x="1754.24" y="1040" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>gnsscope::workbench::shell::analysis_content · 1 samples (0.04%)</title>
+<rect x="1754.98" y="1128" width="0.14" height="21" fill="hsl(27,70%,80%)"/>
+</g>
+<g><title>gnsscope::workbench::observations::table · 1 samples (0.04%)</title>
+<rect x="1754.98" y="1106" width="0.14" height="21" fill="hsl(27,70%,84%)"/>
+</g>
+<g><title>gnsscope::workbench::observations::Model::new · 1 samples (0.04%)</title>
+<rect x="1754.98" y="1084" width="0.14" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>gnsscope::…::data::History::new · 1 samples (0.04%)</title>
+<rect x="1754.98" y="1062" width="0.14" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>gnsscope::workbench::shell::view · 1 samples (0.04%)</title>
+<rect x="1755.73" y="1172" width="0.14" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>gnsscope::workbench::config_view::view · 1 samples (0.04%)</title>
+<rect x="1755.73" y="1150" width="0.14" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>gnsscope::workbench::config_view::inspector::view · 1 samples (0.04%)</title>
+<rect x="1755.73" y="1128" width="0.14" height="21" fill="hsl(27,70%,80%)"/>
+</g>
+<g><title>rune::…::measure::Measurement::finish_from · 15 samples (0.59%)</title>
+<rect x="1756.47" y="1282" width="10.56" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::…::relayout::Measurement::solve · 12 samples (0.47%)</title>
+<rect x="1756.47" y="1260" width="8.32" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 11 samples (0.44%)</title>
+<rect x="1756.47" y="1238" width="7.58" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune_taffy::…::text_layout::compute_layout::compute_child_layout_inner · 11 samples (0.44%)</title>
+<rect x="1756.47" y="1216" width="7.58" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 9 samples (0.36%)</title>
+<rect x="1756.47" y="1194" width="6.09" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 9 samples (0.36%)</title>
+<rect x="1756.47" y="1172" width="6.09" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 9 samples (0.36%)</title>
+<rect x="1756.47" y="1150" width="6.09" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune_taffy::…::text_layout::compute_layout::compute_child_layout_inner · 9 samples (0.36%)</title>
+<rect x="1756.47" y="1128" width="6.09" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 9 samples (0.36%)</title>
+<rect x="1756.47" y="1106" width="6.09" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 9 samples (0.36%)</title>
+<rect x="1756.47" y="1084" width="6.09" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 9 samples (0.36%)</title>
+<rect x="1756.47" y="1062" width="6.09" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune_taffy::…::text_layout::compute_layout::compute_child_layout_inner · 8 samples (0.32%)</title>
+<rect x="1756.47" y="1040" width="5.35" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 8 samples (0.32%)</title>
+<rect x="1756.47" y="1018" width="5.35" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 8 samples (0.32%)</title>
+<rect x="1756.47" y="996" width="5.35" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 8 samples (0.32%)</title>
+<rect x="1756.47" y="974" width="5.35" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune_taffy::…::text_layout::compute_layout::compute_child_layout_inner · 8 samples (0.32%)</title>
+<rect x="1756.47" y="952" width="5.35" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 8 samples (0.32%)</title>
+<rect x="1756.47" y="930" width="5.35" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 8 samples (0.32%)</title>
+<rect x="1756.47" y="908" width="5.35" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 8 samples (0.32%)</title>
+<rect x="1756.47" y="886" width="5.35" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune_taffy::…::text_layout::compute_layout::compute_child_layout_inner · 5 samples (0.20%)</title>
+<rect x="1756.47" y="864" width="3.12" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 5 samples (0.20%)</title>
+<rect x="1756.47" y="842" width="3.12" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 5 samples (0.20%)</title>
+<rect x="1756.47" y="820" width="3.12" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune_taffy::…::text_layout::compute_layout::compute_child_layout_inner · 5 samples (0.20%)</title>
+<rect x="1756.47" y="798" width="3.12" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune_taffy::…::text_layout::compute_layout::compute_child_layout_inner · 5 samples (0.20%)</title>
+<rect x="1756.47" y="776" width="3.12" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 5 samples (0.20%)</title>
+<rect x="1756.47" y="754" width="3.12" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 5 samples (0.20%)</title>
+<rect x="1756.47" y="732" width="3.12" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune_taffy::…::text_layout::compute_layout::compute_child_layout_inner · 5 samples (0.20%)</title>
+<rect x="1756.47" y="710" width="3.12" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune_taffy::…::text_layout::compute_layout::compute_child_layout_inner · 5 samples (0.20%)</title>
+<rect x="1756.47" y="688" width="3.12" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 5 samples (0.20%)</title>
+<rect x="1756.47" y="666" width="3.12" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune_taffy::…::text_layout::compute_layout::compute_child_layout_inner · 5 samples (0.20%)</title>
+<rect x="1756.47" y="644" width="3.12" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 5 samples (0.20%)</title>
+<rect x="1756.47" y="622" width="3.12" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune_taffy::…::text_layout::compute_layout::compute_child_layout_inner · 5 samples (0.20%)</title>
+<rect x="1756.47" y="600" width="3.12" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 5 samples (0.20%)</title>
+<rect x="1756.47" y="578" width="3.12" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune_taffy::…::text_layout::compute_layout::compute_child_layout_inner · 5 samples (0.20%)</title>
+<rect x="1756.47" y="556" width="3.12" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 2 samples (0.08%)</title>
+<rect x="1756.47" y="534" width="0.89" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune_taffy::…::text_layout::compute_layout::compute_child_layout_inner · 2 samples (0.08%)</title>
+<rect x="1756.47" y="512" width="0.89" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 1 samples (0.04%)</title>
+<rect x="1756.47" y="490" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune_taffy::…::text_layout::compute_layout::compute_child_layout_inner · 1 samples (0.04%)</title>
+<rect x="1756.47" y="468" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>taffy::…::CompactStyle::aspect::no_calc · 1 samples (0.04%)</title>
+<rect x="1756.47" y="446" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::runtime::commit::text_layout::compute_layout · 1 samples (0.04%)</title>
+<rect x="1756.47" y="424" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune_text::paragraphs::layout::TextSystem::layout_text · 1 samples (0.04%)</title>
+<rect x="1756.47" y="402" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune_text::layout::shape::TextSystem::layout_input · 1 samples (0.04%)</title>
+<rect x="1756.47" y="380" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>hashbrown::…::rustc_hash::FxBuildHasher::insert · 1 samples (0.04%)</title>
+<rect x="1756.47" y="358" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>hashbrown::…::make_hasher::rustc_hash::FxBuildHasher · 1 samples (0.04%)</title>
+<rect x="1756.47" y="336" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>_xzm_free_outlined · 1 samples (0.04%)</title>
+<rect x="1756.47" y="314" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 1 samples (0.04%)</title>
+<rect x="1757.22" y="490" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune_taffy::cache::CompactCache::store · 1 samples (0.04%)</title>
+<rect x="1757.22" y="468" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 2 samples (0.08%)</title>
+<rect x="1757.96" y="534" width="0.89" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune_taffy::…::text_layout::compute_layout::compute_child_layout_inner · 2 samples (0.08%)</title>
+<rect x="1757.96" y="512" width="0.89" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>??? · 1 samples (0.04%)</title>
+<rect x="1757.96" y="490" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 1 samples (0.04%)</title>
+<rect x="1757.96" y="468" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 1 samples (0.04%)</title>
+<rect x="1758.70" y="490" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune_taffy::…::text_layout::compute_layout::compute_child_layout_inner · 1 samples (0.04%)</title>
+<rect x="1758.70" y="468" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 1 samples (0.04%)</title>
+<rect x="1758.70" y="446" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune_taffy::…::text_layout::compute_layout::compute_child_layout_inner · 1 samples (0.04%)</title>
+<rect x="1758.70" y="424" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 1 samples (0.04%)</title>
+<rect x="1758.70" y="402" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 1 samples (0.04%)</title>
+<rect x="1759.45" y="534" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>_malloc_zone_malloc · 1 samples (0.04%)</title>
+<rect x="1759.45" y="512" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune_taffy::…::text_layout::compute_layout::compute_child_layout_inner · 3 samples (0.12%)</title>
+<rect x="1760.19" y="864" width="1.63" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 3 samples (0.12%)</title>
+<rect x="1760.19" y="842" width="1.63" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 3 samples (0.12%)</title>
+<rect x="1760.19" y="820" width="1.63" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 3 samples (0.12%)</title>
+<rect x="1760.19" y="798" width="1.63" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune_taffy::…::text_layout::compute_layout::compute_child_layout_inner · 3 samples (0.12%)</title>
+<rect x="1760.19" y="776" width="1.63" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 2 samples (0.08%)</title>
+<rect x="1760.19" y="754" width="0.89" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune_taffy::…::text_layout::compute_layout::compute_child_layout_inner · 2 samples (0.08%)</title>
+<rect x="1760.19" y="732" width="0.89" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 2 samples (0.08%)</title>
+<rect x="1760.19" y="710" width="0.89" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune_taffy::…::text_layout::compute_layout::compute_child_layout_inner · 2 samples (0.08%)</title>
+<rect x="1760.19" y="688" width="0.89" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 2 samples (0.08%)</title>
+<rect x="1760.19" y="666" width="0.89" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune_taffy::…::text_layout::compute_layout::compute_child_layout_inner · 2 samples (0.08%)</title>
+<rect x="1760.19" y="644" width="0.89" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 2 samples (0.08%)</title>
+<rect x="1760.19" y="622" width="0.89" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune_taffy::…::text_layout::compute_layout::compute_child_layout_inner · 2 samples (0.08%)</title>
+<rect x="1760.19" y="600" width="0.89" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 2 samples (0.08%)</title>
+<rect x="1760.19" y="578" width="0.89" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune_taffy::…::text_layout::compute_layout::compute_child_layout_inner · 2 samples (0.08%)</title>
+<rect x="1760.19" y="556" width="0.89" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 2 samples (0.08%)</title>
+<rect x="1760.19" y="534" width="0.89" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune_taffy::…::text_layout::compute_layout::compute_child_layout_inner · 2 samples (0.08%)</title>
+<rect x="1760.19" y="512" width="0.89" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 2 samples (0.08%)</title>
+<rect x="1760.19" y="490" width="0.89" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune_taffy::…::text_layout::compute_layout::compute_child_layout_inner · 2 samples (0.08%)</title>
+<rect x="1760.19" y="468" width="0.89" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>taffy::…::CompactStyle::aspect::no_calc · 2 samples (0.08%)</title>
+<rect x="1760.19" y="446" width="0.89" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::runtime::commit::text_layout::compute_layout · 2 samples (0.08%)</title>
+<rect x="1760.19" y="424" width="0.89" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune_text::paragraphs::layout::TextSystem::layout_text · 2 samples (0.08%)</title>
+<rect x="1760.19" y="402" width="0.89" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune_text::layout::shape::TextSystem::layout_input · 2 samples (0.08%)</title>
+<rect x="1760.19" y="380" width="0.89" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune_text::layout::shape::TextSystem::layout_input · 2 samples (0.08%)</title>
+<rect x="1760.19" y="358" width="0.89" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>parley::…::span::Ink::build · 1 samples (0.04%)</title>
+<rect x="1760.19" y="336" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>parley::…::layout::span::Ink · 1 samples (0.04%)</title>
+<rect x="1760.19" y="314" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>parley_engine::…::span::Ink::FontSelector · 1 samples (0.04%)</title>
+<rect x="1760.19" y="292" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>parley::…::shaper::FontSelector::select_font · 1 samples (0.04%)</title>
+<rect x="1760.19" y="270" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>parley_engine::…::shaper::FontSelector::select_font · 1 samples (0.04%)</title>
+<rect x="1760.19" y="248" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>fontique::charmap::Charmap::map::rune_text · 1 samples (0.04%)</title>
+<rect x="1760.19" y="226" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>parley::…::span::Ink::build · 1 samples (0.04%)</title>
+<rect x="1760.93" y="336" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>fontique::collection::query::Query::first_available_font · 1 samples (0.04%)</title>
+<rect x="1760.93" y="314" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>fontique::collection::query::load_bucket · 1 samples (0.04%)</title>
+<rect x="1760.93" y="292" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>smallvec::…::QueryFont::E::reserve_one_unchecked · 1 samples (0.04%)</title>
+<rect x="1760.93" y="270" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 1 samples (0.04%)</title>
+<rect x="1761.68" y="754" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 1 samples (0.04%)</title>
+<rect x="1761.68" y="732" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 1 samples (0.04%)</title>
+<rect x="1761.68" y="710" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune_taffy::…::text_layout::compute_layout::compute_child_layout_inner · 1 samples (0.04%)</title>
+<rect x="1761.68" y="688" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 1 samples (0.04%)</title>
+<rect x="1761.68" y="666" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 1 samples (0.04%)</title>
+<rect x="1761.68" y="644" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 1 samples (0.04%)</title>
+<rect x="1761.68" y="622" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune_taffy::…::text_layout::compute_layout::compute_child_layout_inner · 1 samples (0.04%)</title>
+<rect x="1761.68" y="600" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 1 samples (0.04%)</title>
+<rect x="1761.68" y="578" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 1 samples (0.04%)</title>
+<rect x="1761.68" y="556" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 1 samples (0.04%)</title>
+<rect x="1761.68" y="534" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune_taffy::…::text_layout::compute_layout::compute_child_layout_inner · 1 samples (0.04%)</title>
+<rect x="1761.68" y="512" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 1 samples (0.04%)</title>
+<rect x="1761.68" y="490" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 1 samples (0.04%)</title>
+<rect x="1761.68" y="468" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 1 samples (0.04%)</title>
+<rect x="1761.68" y="446" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune_taffy::…::text_layout::compute_layout::compute_child_layout_inner · 1 samples (0.04%)</title>
+<rect x="1761.68" y="424" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 1 samples (0.04%)</title>
+<rect x="1761.68" y="402" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 1 samples (0.04%)</title>
+<rect x="1761.68" y="380" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 1 samples (0.04%)</title>
+<rect x="1761.68" y="358" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune_taffy::…::text_layout::compute_layout::compute_child_layout_inner · 1 samples (0.04%)</title>
+<rect x="1761.68" y="336" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 1 samples (0.04%)</title>
+<rect x="1761.68" y="314" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune_taffy::…::text_layout::compute_layout::compute_child_layout_inner · 1 samples (0.04%)</title>
+<rect x="1761.68" y="292" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 1 samples (0.04%)</title>
+<rect x="1761.68" y="270" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune_taffy::…::text_layout::compute_layout::compute_child_layout_inner · 1 samples (0.04%)</title>
+<rect x="1761.68" y="248" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>taffy::…::CompactStyle::aspect::no_calc · 1 samples (0.04%)</title>
+<rect x="1761.68" y="226" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::runtime::commit::text_layout::compute_layout · 1 samples (0.04%)</title>
+<rect x="1761.68" y="204" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune_text::paragraphs::layout::TextSystem::layout_text · 1 samples (0.04%)</title>
+<rect x="1761.68" y="182" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune_text::layout::shape::TextSystem::layout_input · 1 samples (0.04%)</title>
+<rect x="1761.68" y="160" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>&lt;deduplicated_symbol&gt; · 1 samples (0.04%)</title>
+<rect x="1761.68" y="138" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>core::…::Hasher::write::rune_text · 1 samples (0.04%)</title>
+<rect x="1761.68" y="116" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune_taffy::…::text_layout::compute_layout::compute_child_layout_inner · 1 samples (0.04%)</title>
+<rect x="1762.42" y="1040" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 1 samples (0.04%)</title>
+<rect x="1762.42" y="1018" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 1 samples (0.04%)</title>
+<rect x="1762.42" y="996" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune_taffy::…::text_layout::compute_layout::compute_child_layout_inner · 1 samples (0.04%)</title>
+<rect x="1762.42" y="974" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune_taffy::…::text_layout::compute_layout::compute_child_layout_inner · 1 samples (0.04%)</title>
+<rect x="1762.42" y="952" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 1 samples (0.04%)</title>
+<rect x="1762.42" y="930" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 1 samples (0.04%)</title>
+<rect x="1762.42" y="908" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune_taffy::…::text_layout::compute_layout::compute_child_layout_inner · 1 samples (0.04%)</title>
+<rect x="1762.42" y="886" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune_taffy::…::text_layout::compute_layout::compute_child_layout_inner · 1 samples (0.04%)</title>
+<rect x="1762.42" y="864" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 1 samples (0.04%)</title>
+<rect x="1762.42" y="842" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune_taffy::…::text_layout::compute_layout::compute_child_layout_inner · 1 samples (0.04%)</title>
+<rect x="1762.42" y="820" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 1 samples (0.04%)</title>
+<rect x="1762.42" y="798" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune_taffy::…::text_layout::compute_layout::compute_child_layout_inner · 1 samples (0.04%)</title>
+<rect x="1762.42" y="776" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 1 samples (0.04%)</title>
+<rect x="1762.42" y="754" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune_taffy::…::text_layout::compute_layout::compute_child_layout_inner · 1 samples (0.04%)</title>
+<rect x="1762.42" y="732" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 1 samples (0.04%)</title>
+<rect x="1762.42" y="710" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune_taffy::…::text_layout::compute_layout::compute_child_layout_inner · 1 samples (0.04%)</title>
+<rect x="1762.42" y="688" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 1 samples (0.04%)</title>
+<rect x="1762.42" y="666" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune_taffy::…::text_layout::compute_layout::compute_child_layout_inner · 1 samples (0.04%)</title>
+<rect x="1762.42" y="644" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 1 samples (0.04%)</title>
+<rect x="1762.42" y="622" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune_taffy::…::text_layout::compute_layout::compute_child_layout_inner · 1 samples (0.04%)</title>
+<rect x="1762.42" y="600" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 1 samples (0.04%)</title>
+<rect x="1762.42" y="578" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune_taffy::…::text_layout::compute_layout::compute_child_layout_inner · 1 samples (0.04%)</title>
+<rect x="1762.42" y="556" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>taffy::…::CompactStyle::aspect::no_calc · 1 samples (0.04%)</title>
+<rect x="1762.42" y="534" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::runtime::commit::text_layout::compute_layout · 1 samples (0.04%)</title>
+<rect x="1762.42" y="512" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune_text::paragraphs::layout::TextSystem::layout_text · 1 samples (0.04%)</title>
+<rect x="1762.42" y="490" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune_text::layout::shape::TextSystem::layout_input · 1 samples (0.04%)</title>
+<rect x="1762.42" y="468" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune_text::layout::shape::TextSystem::layout_input · 1 samples (0.04%)</title>
+<rect x="1762.42" y="446" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>parley::…::span::Ink::build · 1 samples (0.04%)</title>
+<rect x="1762.42" y="424" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>parley::…::layout::span::Ink · 1 samples (0.04%)</title>
+<rect x="1762.42" y="402" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>parley_engine::…::span::Ink::FontSelector · 1 samples (0.04%)</title>
+<rect x="1762.42" y="380" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>parley_engine::…::layout::span::Ink · 1 samples (0.04%)</title>
+<rect x="1762.42" y="358" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>harfrust::hb::face::hb_font_t::shape_with_plan · 1 samples (0.04%)</title>
+<rect x="1762.42" y="336" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>harfrust::hb::ot_shape::OtShapeContext::shape_internal · 1 samples (0.04%)</title>
+<rect x="1762.42" y="314" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>harfrust::…::apply_layout_table::ot::GsubTable · 1 samples (0.04%)</title>
+<rect x="1762.42" y="292" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>harfrust::hb::ot_layout::apply_forward · 1 samples (0.04%)</title>
+<rect x="1762.42" y="270" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 1 samples (0.04%)</title>
+<rect x="1763.16" y="1194" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 1 samples (0.04%)</title>
+<rect x="1763.16" y="1172" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>core::…::FlexItem::for_each::call · 1 samples (0.04%)</title>
+<rect x="1763.16" y="1150" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 1 samples (0.04%)</title>
+<rect x="1763.91" y="1194" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune_taffy::…::text_layout::compute_layout::compute_child_layout_inner · 1 samples (0.04%)</title>
+<rect x="1763.91" y="1172" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>taffy::…::commit::text_layout::compute_layout · 1 samples (0.04%)</title>
+<rect x="1763.91" y="1150" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune_taffy::…::text_layout::compute_layout::compute_child_layout_inner · 1 samples (0.04%)</title>
+<rect x="1763.91" y="1128" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>taffy::…::CompactStyle::aspect::no_calc · 1 samples (0.04%)</title>
+<rect x="1763.91" y="1106" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::runtime::commit::text_layout::compute_layout · 1 samples (0.04%)</title>
+<rect x="1763.91" y="1084" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune_text::paragraphs::layout::TextSystem::layout_text · 1 samples (0.04%)</title>
+<rect x="1763.91" y="1062" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune_text::layout::shape::TextSystem::layout_input · 1 samples (0.04%)</title>
+<rect x="1763.91" y="1040" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune_text::fonts::trak::font_trak · 1 samples (0.04%)</title>
+<rect x="1763.91" y="1018" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::…::relayout::Measurement::solve · 1 samples (0.04%)</title>
+<rect x="1764.65" y="1238" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::…::relayout::Measurement::solve · 3 samples (0.12%)</title>
+<rect x="1765.40" y="1260" width="1.63" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune::runtime::commit::relayout::lay_out_text_inner · 2 samples (0.08%)</title>
+<rect x="1765.40" y="1238" width="0.89" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune_text::paragraphs::layout::TextSystem::layout_text · 2 samples (0.08%)</title>
+<rect x="1765.40" y="1216" width="0.89" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune_text::layout::shape::TextSystem::layout_input · 1 samples (0.04%)</title>
+<rect x="1765.40" y="1194" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune_text::layout::shape::TextSystem::layout_input · 1 samples (0.04%)</title>
+<rect x="1765.40" y="1172" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune_text::layout::shape::TextSystem::layout_input · 1 samples (0.04%)</title>
+<rect x="1766.14" y="1194" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>&lt;deduplicated_symbol&gt; · 1 samples (0.04%)</title>
+<rect x="1766.14" y="1172" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune::runtime::commit::relayout::lay_out_text_inner · 1 samples (0.04%)</title>
+<rect x="1766.88" y="1238" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::runtime::commit::text_layout::clamped · 1 samples (0.04%)</title>
+<rect x="1766.88" y="1216" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::measure::Measurement::finish_from · 7 samples (0.28%)</title>
+<rect x="1767.63" y="1282" width="4.61" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::runtime::commit::flatten::flatten_owned · 7 samples (0.28%)</title>
+<rect x="1767.63" y="1260" width="4.61" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune::runtime::commit::flatten::flatten_owned · 7 samples (0.28%)</title>
+<rect x="1767.63" y="1238" width="4.61" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::runtime::commit::flatten::flatten_owned · 7 samples (0.28%)</title>
+<rect x="1767.63" y="1216" width="4.61" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::runtime::commit::flatten::flatten_owned · 7 samples (0.28%)</title>
+<rect x="1767.63" y="1194" width="4.61" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::runtime::commit::flatten::flatten_owned · 7 samples (0.28%)</title>
+<rect x="1767.63" y="1172" width="4.61" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune::runtime::commit::flatten::flatten_owned · 6 samples (0.24%)</title>
+<rect x="1767.63" y="1150" width="3.86" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::runtime::commit::flatten::flatten_owned · 6 samples (0.24%)</title>
+<rect x="1767.63" y="1128" width="3.86" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::runtime::commit::flatten::flatten_owned · 6 samples (0.24%)</title>
+<rect x="1767.63" y="1106" width="3.86" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::runtime::commit::flatten::flatten_owned · 6 samples (0.24%)</title>
+<rect x="1767.63" y="1084" width="3.86" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune::runtime::commit::flatten::flatten_owned · 6 samples (0.24%)</title>
+<rect x="1767.63" y="1062" width="3.86" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::runtime::commit::flatten::flatten_owned · 6 samples (0.24%)</title>
+<rect x="1767.63" y="1040" width="3.86" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::runtime::commit::flatten::flatten_owned · 6 samples (0.24%)</title>
+<rect x="1767.63" y="1018" width="3.86" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::runtime::commit::flatten::flatten_owned · 6 samples (0.24%)</title>
+<rect x="1767.63" y="996" width="3.86" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune::runtime::commit::flatten::flatten_owned · 5 samples (0.20%)</title>
+<rect x="1767.63" y="974" width="3.12" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::runtime::commit::flatten::flatten_owned · 5 samples (0.20%)</title>
+<rect x="1767.63" y="952" width="3.12" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::runtime::commit::flatten::flatten_owned · 5 samples (0.20%)</title>
+<rect x="1767.63" y="930" width="3.12" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::runtime::commit::flatten::flatten_owned · 5 samples (0.20%)</title>
+<rect x="1767.63" y="908" width="3.12" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune::runtime::commit::flatten::flatten_owned · 5 samples (0.20%)</title>
+<rect x="1767.63" y="886" width="3.12" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::runtime::commit::flatten::flatten_owned · 5 samples (0.20%)</title>
+<rect x="1767.63" y="864" width="3.12" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::runtime::commit::flatten::flatten_owned · 5 samples (0.20%)</title>
+<rect x="1767.63" y="842" width="3.12" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::runtime::commit::flatten::flatten_owned · 5 samples (0.20%)</title>
+<rect x="1767.63" y="820" width="3.12" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune::runtime::commit::flatten::flatten_owned · 4 samples (0.16%)</title>
+<rect x="1767.63" y="798" width="2.37" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::runtime::commit::flatten::flatten_owned · 4 samples (0.16%)</title>
+<rect x="1767.63" y="776" width="2.37" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::runtime::commit::flatten::flatten_owned · 2 samples (0.08%)</title>
+<rect x="1767.63" y="754" width="0.89" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::runtime::commit::flatten::flatten_owned · 2 samples (0.08%)</title>
+<rect x="1767.63" y="732" width="0.89" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune::runtime::commit::flatten::flatten_owned · 1 samples (0.04%)</title>
+<rect x="1767.63" y="710" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::runtime::commit::flatten::flatten_owned · 1 samples (0.04%)</title>
+<rect x="1767.63" y="688" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::runtime::commit::flatten::flatten_owned · 1 samples (0.04%)</title>
+<rect x="1768.37" y="710" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::runtime::commit::flatten::prepare_text · 1 samples (0.04%)</title>
+<rect x="1768.37" y="688" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::runtime::commit::flatten::flatten_owned · 1 samples (0.04%)</title>
+<rect x="1769.11" y="754" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::runtime::commit::flatten::flatten_owned · 1 samples (0.04%)</title>
+<rect x="1769.11" y="732" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune::runtime::commit::flatten::flatten_owned · 1 samples (0.04%)</title>
+<rect x="1769.86" y="754" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::runtime::commit::flatten::flatten_owned · 1 samples (0.04%)</title>
+<rect x="1769.86" y="732" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune::runtime::commit::flatten::flatten_owned · 1 samples (0.04%)</title>
+<rect x="1770.60" y="798" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::runtime::commit::flatten::resolve_path_and_id · 1 samples (0.04%)</title>
+<rect x="1770.60" y="776" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>hashbrown::…::FxBuildHasher::insert::rune · 1 samples (0.04%)</title>
+<rect x="1770.60" y="754" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::runtime::commit::flatten::flatten_owned · 1 samples (0.04%)</title>
+<rect x="1771.34" y="974" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::runtime::commit::flatten::pack_cold_owned · 1 samples (0.04%)</title>
+<rect x="1771.34" y="952" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>_xzm_free_tc · 1 samples (0.04%)</title>
+<rect x="1771.34" y="930" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::runtime::commit::flatten::flatten_owned · 1 samples (0.04%)</title>
+<rect x="1772.09" y="1150" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>__xzm_xzone_free_to_freelist_chunk · 1 samples (0.04%)</title>
+<rect x="1772.09" y="1128" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::measure::Measurement::finish_from · 2 samples (0.08%)</title>
+<rect x="1772.83" y="1282" width="0.89" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::runtime::commit::text_layout::release_kept_layouts · 2 samples (0.08%)</title>
+<rect x="1772.83" y="1260" width="0.89" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune::runtime::commit::RuntimeCore::commit · 34 samples (1.34%)</title>
+<rect x="1774.32" y="1348" width="24.68" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune::…::apply::RuntimeCore::apply · 15 samples (0.59%)</title>
+<rect x="1774.32" y="1326" width="10.56" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::runtime::commit::apply_scratch::clear_old_nodes · 14 samples (0.55%)</title>
+<rect x="1774.32" y="1304" width="9.81" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>core::…::runtime::types::Node · 5 samples (0.20%)</title>
+<rect x="1774.32" y="1282" width="3.12" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>alloc::…::types::NodeCold::drop_slow · 3 samples (0.12%)</title>
+<rect x="1774.32" y="1260" width="1.63" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>core::…::runtime::types::NodeCold · 1 samples (0.04%)</title>
+<rect x="1774.32" y="1238" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>_free · 1 samples (0.04%)</title>
+<rect x="1774.32" y="1216" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>core::…::runtime::types::NodeCold · 1 samples (0.04%)</title>
+<rect x="1775.06" y="1238" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>__xzm_xzone_free_to_freelist_chunk · 1 samples (0.04%)</title>
+<rect x="1775.81" y="1238" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>__xzm_xzone_free_to_freelist_chunk · 1 samples (0.04%)</title>
+<rect x="1776.55" y="1260" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>_xzm_free_tc · 1 samples (0.04%)</title>
+<rect x="1777.29" y="1260" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>core::…::runtime::types::Node · 5 samples (0.20%)</title>
+<rect x="1778.04" y="1282" width="3.12" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>alloc::…::visual::VisualCold::drop_slow · 5 samples (0.20%)</title>
+<rect x="1778.04" y="1260" width="3.12" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>core::…::el::visual::VisualCold · 4 samples (0.16%)</title>
+<rect x="1778.04" y="1238" width="2.37" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>alloc::…::visual::ShapeBuilder::drop_slow · 3 samples (0.12%)</title>
+<rect x="1778.04" y="1216" width="1.63" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>core::…::workbench::timeline::view · 3 samples (0.12%)</title>
+<rect x="1778.04" y="1194" width="1.63" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>alloc::…::markers::Markers::drop_slow · 3 samples (0.12%)</title>
+<rect x="1778.04" y="1172" width="1.63" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>alloc::…::visual::ShapeBuilder::drop_slow · 1 samples (0.04%)</title>
+<rect x="1780.27" y="1216" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>alloc::…::Shape::drop_slow::rune · 1 samples (0.04%)</title>
+<rect x="1780.27" y="1194" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>_xzm_free_tc · 1 samples (0.04%)</title>
+<rect x="1780.27" y="1172" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>core::…::el::visual::VisualCold · 1 samples (0.04%)</title>
+<rect x="1781.01" y="1238" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>alloc::…::Shape::drop_slow::rune · 1 samples (0.04%)</title>
+<rect x="1781.01" y="1216" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>_xzm_free_tc · 1 samples (0.04%)</title>
+<rect x="1781.01" y="1194" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>core::…::runtime::types::Node · 2 samples (0.08%)</title>
+<rect x="1781.76" y="1282" width="0.89" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>core::…::runtime::types::Node · 1 samples (0.04%)</title>
+<rect x="1783.24" y="1282" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>alloc::…::text_spec::TextSpec::drop_slow · 1 samples (0.04%)</title>
+<rect x="1783.24" y="1260" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>_xzm_free_tc · 1 samples (0.04%)</title>
+<rect x="1783.24" y="1238" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>core::…::runtime::types::Node · 1 samples (0.04%)</title>
+<rect x="1783.99" y="1282" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>alloc::…::handler_set::Handlers::drop_slow · 1 samples (0.04%)</title>
+<rect x="1783.99" y="1260" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>core::…::el::handler_set::Handlers · 1 samples (0.04%)</title>
+<rect x="1783.99" y="1238" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>_xzm_free_tc · 1 samples (0.04%)</title>
+<rect x="1783.99" y="1216" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::runtime::commit::apply_scratch::clear_old_nodes · 1 samples (0.04%)</title>
+<rect x="1784.73" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::apply::RuntimeCore::apply · 6 samples (0.24%)</title>
+<rect x="1785.47" y="1326" width="3.86" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::…::prune::RuntimeCore::prune_detached_tables · 4 samples (0.16%)</title>
+<rect x="1785.47" y="1304" width="2.37" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::prune::RuntimeCore::prune_detached_tables · 1 samples (0.04%)</title>
+<rect x="1788.45" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::el::scroll::FadeStyle::packed_stops · 1 samples (0.04%)</title>
+<rect x="1788.45" y="1282" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::…::prune::RuntimeCore::prune_detached_tables · 1 samples (0.04%)</title>
+<rect x="1789.19" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>hashbrown::…::prune::RuntimeCore::prune_path_ids · 1 samples (0.04%)</title>
+<rect x="1789.19" y="1282" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>hashbrown::…::prune::RuntimeCore::prune_path_ids · 1 samples (0.04%)</title>
+<rect x="1789.19" y="1260" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune::…::apply::RuntimeCore::apply · 2 samples (0.08%)</title>
+<rect x="1789.94" y="1326" width="0.89" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::…::apply::RuntimeCore::apply · 1 samples (0.04%)</title>
+<rect x="1789.94" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::runtime::commit::memo_reuse::same_visual · 1 samples (0.04%)</title>
+<rect x="1789.94" y="1282" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::runtime::commit::memo_reuse::same_visual · 1 samples (0.04%)</title>
+<rect x="1789.94" y="1260" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune::…::apply::RuntimeCore::apply · 1 samples (0.04%)</title>
+<rect x="1790.68" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune_motion::scene::props::Scene::is_resting_at · 1 samples (0.04%)</title>
+<rect x="1790.68" y="1282" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::…::apply::RuntimeCore::apply · 2 samples (0.08%)</title>
+<rect x="1791.42" y="1326" width="0.89" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::…::apply::exits::retire_removed_nodes · 1 samples (0.04%)</title>
+<rect x="1791.42" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::apply::exits::retire_removed_nodes · 1 samples (0.04%)</title>
+<rect x="1791.42" y="1282" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::…::apply::exits::retire_removed_nodes · 1 samples (0.04%)</title>
+<rect x="1792.17" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>alloc::…::visual::VisualCold::drop_slow · 1 samples (0.04%)</title>
+<rect x="1792.17" y="1282" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>core::…::el::visual::VisualCold · 1 samples (0.04%)</title>
+<rect x="1792.17" y="1260" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>alloc::…::visual::ShapeBuilder::drop_slow · 1 samples (0.04%)</title>
+<rect x="1792.17" y="1238" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>core::…::observations::sky::view · 1 samples (0.04%)</title>
+<rect x="1792.17" y="1216" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>core::…::Vec::EE::gnsscope · 1 samples (0.04%)</title>
+<rect x="1792.17" y="1194" width="0.14" height="21" fill="hsl(27,70%,84%)"/>
+</g>
+<g><title>__xzm_xzone_free_to_freelist_chunk · 1 samples (0.04%)</title>
+<rect x="1792.17" y="1172" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune::…::apply::RuntimeCore::apply · 2 samples (0.08%)</title>
+<rect x="1792.91" y="1326" width="0.89" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune_text::layout::cache::TextSystem::end_commit · 1 samples (0.04%)</title>
+<rect x="1792.91" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>hashbrown::…::retain::TextSystem::end_commit · 1 samples (0.04%)</title>
+<rect x="1792.91" y="1282" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>alloc::…::span::Ink::drop_slow · 1 samples (0.04%)</title>
+<rect x="1792.91" y="1260" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>core::…::layout::span::Ink · 1 samples (0.04%)</title>
+<rect x="1792.91" y="1238" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>_xzm_free_tc · 1 samples (0.04%)</title>
+<rect x="1792.91" y="1216" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune_text::layout::cache::TextSystem::end_commit · 1 samples (0.04%)</title>
+<rect x="1793.66" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune_text::…::paragraphs::types::ParagraphLayout · 1 samples (0.04%)</title>
+<rect x="1793.66" y="1282" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::…::apply::RuntimeCore::apply · 1 samples (0.04%)</title>
+<rect x="1794.40" y="1326" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::…::apply::RuntimeCore::apply · 1 samples (0.04%)</title>
+<rect x="1794.40" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::apply::RuntimeCore::apply · 1 samples (0.04%)</title>
+<rect x="1795.14" y="1326" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::…::apply::RuntimeCore::apply · 1 samples (0.04%)</title>
+<rect x="1795.14" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::apply::RuntimeCore::apply · 1 samples (0.04%)</title>
+<rect x="1795.89" y="1326" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::…::apply::RuntimeCore::apply · 1 samples (0.04%)</title>
+<rect x="1795.89" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::apply::RuntimeCore::apply · 1 samples (0.04%)</title>
+<rect x="1796.63" y="1326" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::…::tracks::Finder::find · 1 samples (0.04%)</title>
+<rect x="1796.63" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>hashbrown::…::FxBuildHasher::insert::rune · 1 samples (0.04%)</title>
+<rect x="1796.63" y="1282" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::…::apply::RuntimeCore::apply · 1 samples (0.04%)</title>
+<rect x="1797.37" y="1326" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune_motion::scene::presence::Scene::insert_delayed · 1 samples (0.04%)</title>
+<rect x="1797.37" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::apply::RuntimeCore::apply · 1 samples (0.04%)</title>
+<rect x="1798.12" y="1326" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::…::apply::RuntimeCore::apply · 1 samples (0.04%)</title>
+<rect x="1798.12" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::apply::RuntimeCore::apply · 1 samples (0.04%)</title>
+<rect x="1798.86" y="1326" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune_motion::…::value::Corners::rune · 1 samples (0.04%)</title>
+<rect x="1798.86" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::runtime::frame::RuntimeCore::frame_step · 4 samples (0.16%)</title>
+<rect x="1799.60" y="1370" width="2.37" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::…::mount::RuntimeCore::deliver_mounts · 3 samples (0.12%)</title>
+<rect x="1799.60" y="1348" width="1.63" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune::runtime::commit::RuntimeCore::commit · 3 samples (0.12%)</title>
+<rect x="1799.60" y="1326" width="1.63" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::…::relayout::RuntimeCore::measure_commit · 3 samples (0.12%)</title>
+<rect x="1799.60" y="1304" width="1.63" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::measure::RuntimeCore::measure_pass · 3 samples (0.12%)</title>
+<rect x="1799.60" y="1282" width="1.63" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::…::measure::Measurement::finish_from · 3 samples (0.12%)</title>
+<rect x="1799.60" y="1260" width="1.63" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune_text::…::measure::Measurement::measure_view · 3 samples (0.12%)</title>
+<rect x="1799.60" y="1238" width="1.63" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::…::measure::Measurement::root_view · 3 samples (0.12%)</title>
+<rect x="1799.60" y="1216" width="1.63" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::State::ViewDriver::view · 3 samples (0.12%)</title>
+<rect x="1799.60" y="1194" width="1.63" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>gnsscope::…::El::workbench::view · 3 samples (0.12%)</title>
+<rect x="1799.60" y="1172" width="1.63" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>gnsscope::workbench::shell::view · 1 samples (0.04%)</title>
+<rect x="1799.60" y="1150" width="0.14" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>gnsscope::workbench::shell::view · 1 samples (0.04%)</title>
+<rect x="1799.60" y="1128" width="0.14" height="21" fill="hsl(27,70%,80%)"/>
+</g>
+<g><title>gnsscope::workbench::shell::run_tabs::view · 1 samples (0.04%)</title>
+<rect x="1799.60" y="1106" width="0.14" height="21" fill="hsl(27,70%,84%)"/>
+</g>
+<g><title>gnsscope::workbench::shell::run_tabs::tab · 1 samples (0.04%)</title>
+<rect x="1799.60" y="1084" width="0.14" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>gnsscope::…::alloc::string::String · 1 samples (0.04%)</title>
+<rect x="1799.60" y="1062" width="0.14" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>gnsscope::workbench::icons::Icon::draw · 1 samples (0.04%)</title>
+<rect x="1799.60" y="1040" width="0.14" height="21" fill="hsl(27,70%,80%)"/>
+</g>
+<g><title>rune_core::shape::Shape::stroke_path · 1 samples (0.04%)</title>
+<rect x="1799.60" y="1018" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune_core::…::vec::Vec::EE · 1 samples (0.04%)</title>
+<rect x="1799.60" y="996" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>gnsscope::workbench::shell::view · 1 samples (0.04%)</title>
+<rect x="1800.35" y="1150" width="0.14" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>gnsscope::workbench::shell::view · 1 samples (0.04%)</title>
+<rect x="1800.35" y="1128" width="0.14" height="21" fill="hsl(27,70%,80%)"/>
+</g>
+<g><title>gnsscope::workbench::archive_view::view · 1 samples (0.04%)</title>
+<rect x="1800.35" y="1106" width="0.14" height="21" fill="hsl(27,70%,84%)"/>
+</g>
+<g><title>gnsscope::workbench::archive_view::landmarks::for_run · 1 samples (0.04%)</title>
+<rect x="1800.35" y="1084" width="0.14" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>gnsscope::loss::History::advance · 1 samples (0.04%)</title>
+<rect x="1800.35" y="1062" width="0.14" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>gnsscope::workbench::shell::view · 1 samples (0.04%)</title>
+<rect x="1801.09" y="1150" width="0.14" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>gnsscope::workbench::timeline::view · 1 samples (0.04%)</title>
+<rect x="1801.09" y="1128" width="0.14" height="21" fill="hsl(27,70%,80%)"/>
+</g>
+<g><title>rune::…::help_keys::E::gnsscope · 1 samples (0.04%)</title>
+<rect x="1801.09" y="1106" width="0.14" height="21" fill="hsl(27,70%,84%)"/>
+</g>
+<g><title>alloc::…::alloc::Global::gnsscope · 1 samples (0.04%)</title>
+<rect x="1801.09" y="1084" width="0.14" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>alloc::raw_vec::RawVecInner::finish_grow::gnsscope · 1 samples (0.04%)</title>
+<rect x="1801.09" y="1062" width="0.14" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>_realloc · 1 samples (0.04%)</title>
+<rect x="1801.09" y="1040" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>xzm_malloc_zone_size · 1 samples (0.04%)</title>
+<rect x="1801.09" y="1018" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::…::mount::RuntimeCore::deliver_mounts · 1 samples (0.04%)</title>
+<rect x="1801.84" y="1348" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune::runtime::frame::RuntimeCore::frame_step · 3 samples (0.12%)</title>
+<rect x="1802.58" y="1370" width="1.63" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::…::drain::RuntimeCore::run_action_queue · 2 samples (0.08%)</title>
+<rect x="1802.58" y="1348" width="0.89" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune::…::action::RuntimeCore::run_action · 2 samples (0.08%)</title>
+<rect x="1802.58" y="1326" width="0.89" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::…::action::RuntimeCore::dispatch_action · 2 samples (0.08%)</title>
+<rect x="1802.58" y="1304" width="0.89" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>gnsscope::actions::State::choose_page · 1 samples (0.04%)</title>
+<rect x="1802.58" y="1282" width="0.14" height="21" fill="hsl(27,70%,84%)"/>
+</g>
+<g><title>gnsscope::workspace::run_tabs::State::persist_tabs · 1 samples (0.04%)</title>
+<rect x="1802.58" y="1260" width="0.14" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>gnsscope::archive::Archive::remember · 1 samples (0.04%)</title>
+<rect x="1802.58" y="1238" width="0.14" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>rusqlite::…::to_sql::ToSql::gnsscope · 1 samples (0.04%)</title>
+<rect x="1802.58" y="1216" width="0.14" height="21" fill="hsl(27,70%,80%)"/>
+</g>
+<g><title>rusqlite::statement::Statement::execute_with_bound_parameters · 1 samples (0.04%)</title>
+<rect x="1802.58" y="1194" width="0.14" height="21" fill="hsl(27,70%,84%)"/>
+</g>
+<g><title>sqlite3_step · 1 samples (0.04%)</title>
+<rect x="1802.58" y="1172" width="0.14" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>sqlite3VdbeExec · 1 samples (0.04%)</title>
+<rect x="1802.58" y="1150" width="0.14" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>sqlite3VdbeHalt · 1 samples (0.04%)</title>
+<rect x="1802.58" y="1128" width="0.14" height="21" fill="hsl(27,70%,80%)"/>
+</g>
+<g><title>vdbeCommit · 1 samples (0.04%)</title>
+<rect x="1802.58" y="1106" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>sqlite3BtreeCommitPhaseOne · 1 samples (0.04%)</title>
+<rect x="1802.58" y="1084" width="0.14" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>sqlite3PagerCommitPhaseOne · 1 samples (0.04%)</title>
+<rect x="1802.58" y="1062" width="0.14" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>pagerWalFrames · 1 samples (0.04%)</title>
+<rect x="1802.58" y="1040" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>unixSync · 1 samples (0.04%)</title>
+<rect x="1802.58" y="1018" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>fsync · 1 samples (0.04%)</title>
+<rect x="1802.58" y="996" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>gnsscope::State::start_file · 1 samples (0.04%)</title>
+<rect x="1803.32" y="1282" width="0.14" height="21" fill="hsl(27,70%,84%)"/>
+</g>
+<g><title>gnsscope::config::labsat::Draft::validate_file · 1 samples (0.04%)</title>
+<rect x="1803.32" y="1260" width="0.14" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>gnsscope::config::labsat::Metadata::adjacent · 1 samples (0.04%)</title>
+<rect x="1803.32" y="1238" width="0.14" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>gnsscope::config::labsat::Metadata::read_ini · 1 samples (0.04%)</title>
+<rect x="1803.32" y="1216" width="0.14" height="21" fill="hsl(27,70%,80%)"/>
+</g>
+<g><title>std::fs::read_to_string::inner · 1 samples (0.04%)</title>
+<rect x="1803.32" y="1194" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>std::…::unix::File::open_c · 1 samples (0.04%)</title>
+<rect x="1803.32" y="1172" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>open · 1 samples (0.04%)</title>
+<rect x="1803.32" y="1150" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>__open · 1 samples (0.04%)</title>
+<rect x="1803.32" y="1128" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::drain::RuntimeCore::run_action_queue · 1 samples (0.04%)</title>
+<rect x="1804.07" y="1348" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune::runtime::commit::RuntimeCore::commit · 1 samples (0.04%)</title>
+<rect x="1804.07" y="1326" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::…::relayout::RuntimeCore::measure_commit · 1 samples (0.04%)</title>
+<rect x="1804.07" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::measure::RuntimeCore::measure_pass · 1 samples (0.04%)</title>
+<rect x="1804.07" y="1282" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::…::measure::Measurement::finish_from · 1 samples (0.04%)</title>
+<rect x="1804.07" y="1260" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune_text::…::measure::Measurement::measure_view · 1 samples (0.04%)</title>
+<rect x="1804.07" y="1238" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::…::measure::Measurement::root_view · 1 samples (0.04%)</title>
+<rect x="1804.07" y="1216" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::State::ViewDriver::view · 1 samples (0.04%)</title>
+<rect x="1804.07" y="1194" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>gnsscope::…::El::workbench::view · 1 samples (0.04%)</title>
+<rect x="1804.07" y="1172" width="0.14" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>gnsscope::workbench::shell::view · 1 samples (0.04%)</title>
+<rect x="1804.07" y="1150" width="0.14" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>gnsscope::workbench::timeline::view · 1 samples (0.04%)</title>
+<rect x="1804.07" y="1128" width="0.14" height="21" fill="hsl(27,70%,80%)"/>
+</g>
+<g><title>gnsscope::…::markers::Markers::new · 1 samples (0.04%)</title>
+<rect x="1804.07" y="1106" width="0.14" height="21" fill="hsl(27,70%,84%)"/>
+</g>
+<g><title>gnsscope::loss::History::advance · 1 samples (0.04%)</title>
+<rect x="1804.07" y="1084" width="0.14" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>rune::runtime::frame::RuntimeCore::frame_step · 3 samples (0.12%)</title>
+<rect x="1804.81" y="1370" width="1.63" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::…::hover::RuntimeCore::update_interaction · 3 samples (0.12%)</title>
+<rect x="1804.81" y="1348" width="1.63" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune::…::hover::RuntimeCore::collect_flips · 2 samples (0.08%)</title>
+<rect x="1804.81" y="1326" width="0.89" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::…::hover::RuntimeCore::collect_flips · 1 samples (0.04%)</title>
+<rect x="1806.30" y="1326" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::…::hover::RuntimeCore::hover_flip · 1 samples (0.04%)</title>
+<rect x="1806.30" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::HeadlessApp::driver::frame · 2 samples (0.08%)</title>
+<rect x="1807.04" y="1370" width="0.89" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::runtime::frame::RuntimeCore::frame_split · 2 samples (0.08%)</title>
+<rect x="1807.04" y="1348" width="0.89" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune::runtime::frame::RuntimeCore::frame_step · 1 samples (0.04%)</title>
+<rect x="1808.53" y="1370" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::…::latch::RuntimeCore::transaction · 1 samples (0.04%)</title>
+<rect x="1808.53" y="1348" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune::runtime::pick::RuntimeCore::compute_hover_snapshot · 1 samples (0.04%)</title>
+<rect x="1808.53" y="1326" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::runtime::pick::RuntimeCore::collect_keyed_descendants · 1 samples (0.04%)</title>
+<rect x="1808.53" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>alloc::…::RuntimeCore::collect_keyed_descendants::from_iter · 1 samples (0.04%)</title>
+<rect x="1808.53" y="1282" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::runtime::pick::RuntimeCore::node_visually_contains · 1 samples (0.04%)</title>
+<rect x="1808.53" y="1260" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune_motion::scene::Scene::contains · 1 samples (0.04%)</title>
+<rect x="1808.53" y="1238" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::runtime::frame::RuntimeCore::frame_step · 1 samples (0.04%)</title>
+<rect x="1809.27" y="1370" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::runtime::layout_read::RuntimeCore::layout_moved · 1 samples (0.04%)</title>
+<rect x="1809.27" y="1348" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>alloc::…::RuntimeCore::layout_moved::from_iter · 1 samples (0.04%)</title>
+<rect x="1809.27" y="1326" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::runtime::layout_read::RuntimeCore::layout_of · 1 samples (0.04%)</title>
+<rect x="1809.27" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::runtime::key_index::scan_first_in · 1 samples (0.04%)</title>
+<rect x="1809.27" y="1282" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::runtime::frame::RuntimeCore::frame_step · 1 samples (0.04%)</title>
+<rect x="1810.02" y="1370" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::tooling::headless::run_headless · 31 samples (1.23%)</title>
+<rect x="1810.76" y="1436" width="22.45" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune::tooling::headless::run_headless · 15 samples (0.59%)</title>
+<rect x="1810.76" y="1414" width="10.56" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::tooling::headless::run_headless · 5 samples (0.20%)</title>
+<rect x="1821.91" y="1414" width="3.12" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::shortcuts::service::Guard::drain · 5 samples (0.20%)</title>
+<rect x="1821.91" y="1392" width="3.12" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::tooling::headless::run_headless · 4 samples (0.16%)</title>
+<rect x="1825.63" y="1414" width="2.37" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::native_menu::MenuGuard::drain · 2 samples (0.08%)</title>
+<rect x="1825.63" y="1392" width="0.89" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>_tlv_get_addr · 2 samples (0.08%)</title>
+<rect x="1825.63" y="1370" width="0.89" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::native_menu::MenuGuard::drain · 2 samples (0.08%)</title>
+<rect x="1827.12" y="1392" width="0.89" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::tooling::headless::run_headless · 4 samples (0.16%)</title>
+<rect x="1828.61" y="1414" width="2.37" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>&lt;deduplicated_symbol&gt; · 1 samples (0.04%)</title>
+<rect x="1828.61" y="1392" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::State::HeadlessApp::drain_updates · 1 samples (0.04%)</title>
+<rect x="1829.35" y="1392" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::gnsscope::State::take_updates · 1 samples (0.04%)</title>
+<rect x="1829.35" y="1370" width="0.14" height="21" fill="hsl(27,70%,84%)"/>
+</g>
+<g><title>rune::…::State::HeadlessApp::drain_updates · 1 samples (0.04%)</title>
+<rect x="1830.09" y="1392" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>&lt;deduplicated_symbol&gt; · 1 samples (0.04%)</title>
+<rect x="1830.09" y="1370" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::…::State::HeadlessApp::drain_updates · 1 samples (0.04%)</title>
+<rect x="1830.84" y="1392" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::tooling::headless::run_headless · 1 samples (0.04%)</title>
+<rect x="1831.58" y="1414" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::app::requests::SharedCore::take_window · 1 samples (0.04%)</title>
+<rect x="1831.58" y="1392" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::tooling::headless::run_headless · 1 samples (0.04%)</title>
+<rect x="1832.33" y="1414" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::…::cell::Cell::call_once · 1 samples (0.04%)</title>
+<rect x="1832.33" y="1392" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::State::HeadlessApp::drain_updates · 1 samples (0.04%)</title>
+<rect x="1833.07" y="1414" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::tooling::headless::run_headless · 28 samples (1.11%)</title>
+<rect x="1833.81" y="1436" width="20.22" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune::tooling::headless::run_headless · 28 samples (1.11%)</title>
+<rect x="1833.81" y="1414" width="20.22" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::tooling::headless::run_headless · 26 samples (1.03%)</title>
+<rect x="1854.64" y="1436" width="18.74" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune::render::upload::Renderer::prepare_with_precision · 8 samples (0.32%)</title>
+<rect x="1854.64" y="1414" width="5.35" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::render::upload::same · 8 samples (0.32%)</title>
+<rect x="1854.64" y="1392" width="5.35" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::render::upload::Renderer::prepare_with_precision · 8 samples (0.32%)</title>
+<rect x="1860.59" y="1414" width="5.35" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune_staging::Staging::write_buffer · 5 samples (0.20%)</title>
+<rect x="1860.59" y="1392" width="3.12" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>wgpu::api::device::Device::create_buffer · 5 samples (0.20%)</title>
+<rect x="1860.59" y="1370" width="3.12" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>wgpu::…::dispatch::DeviceInterface::create_buffer · 5 samples (0.20%)</title>
+<rect x="1860.59" y="1348" width="3.12" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>wgpu_core::device::global::Global::device_create_buffer · 5 samples (0.20%)</title>
+<rect x="1860.59" y="1326" width="3.12" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>wgpu_core::device::resource::Device::create_buffer · 4 samples (0.16%)</title>
+<rect x="1860.59" y="1304" width="2.37" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>wgpu_core::device::map_buffer · 4 samples (0.16%)</title>
+<rect x="1860.59" y="1282" width="2.37" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>__bzero · 4 samples (0.16%)</title>
+<rect x="1860.59" y="1260" width="2.37" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>wgpu_core::device::resource::Device::create_buffer · 1 samples (0.04%)</title>
+<rect x="1863.56" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>wgpu_hal::…::DynDevice::create_buffer::wgpu_core · 1 samples (0.04%)</title>
+<rect x="1863.56" y="1282" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>wgpu_hal::metal::device::Device::create_buffer · 1 samples (0.04%)</title>
+<rect x="1863.56" y="1260" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>-[AGXBuffer initWithDevice:length:alignment:options:isSuballocDisabled:pinnedGPULocation:] · 1 samples (0.04%)</title>
+<rect x="1863.56" y="1238" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>-[AGXBuffer(Internal) initWithDevice:length:alignment:options:isSuballocDisabled:resourceInArgs:pinnedGPULocation:] · 1 samples (0.04%)</title>
+<rect x="1863.56" y="1216" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>-[AGXBuffer(Internal) initWithDevice:length:alignment:pointerTag:options:isSuballocDisabled:resourceInArgs:pinnedGPULocation:] · 1 samples (0.04%)</title>
+<rect x="1863.56" y="1194" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>-[IOGPUMetalBuffer initWithDevice:pointer:length:alignment:options:sysMemSize:gpuAddress:gpuTag:args:argsSize:deallocator:] · 1 samples (0.04%)</title>
+<rect x="1863.56" y="1172" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>-[IOGPUMetalBuffer initWithDevice:pointer:length:alignment:options:sysMemSize:gpuAddress:gpuTag:placementSparsePageSize:placementSparseResidencyBytes:args:argsSize:deallocator:] · 1 samples (0.04%)</title>
+<rect x="1863.56" y="1150" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>-[IOGPUMetalResource initWithDevice:remoteStorageResource:options:args:argsSize:] · 1 samples (0.04%)</title>
+<rect x="1863.56" y="1128" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>objc_storeWeak · 1 samples (0.04%)</title>
+<rect x="1863.56" y="1106" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>weak_register_no_lock · 1 samples (0.04%)</title>
+<rect x="1863.56" y="1084" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune_staging::Staging::write_buffer · 2 samples (0.08%)</title>
+<rect x="1864.30" y="1392" width="0.89" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>_platform_memmove · 2 samples (0.08%)</title>
+<rect x="1864.30" y="1370" width="0.89" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune_staging::Staging::write_buffer · 1 samples (0.04%)</title>
+<rect x="1865.79" y="1392" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>wgpu::api::device::Device::create_buffer · 1 samples (0.04%)</title>
+<rect x="1865.79" y="1370" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>wgpu::…::dispatch::DeviceInterface::create_buffer · 1 samples (0.04%)</title>
+<rect x="1865.79" y="1348" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>wgpu_core::device::global::Global::device_create_buffer · 1 samples (0.04%)</title>
+<rect x="1865.79" y="1326" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>wgpu_core::device::resource::Device::create_buffer · 1 samples (0.04%)</title>
+<rect x="1865.79" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>wgpu_core::device::map_buffer · 1 samples (0.04%)</title>
+<rect x="1865.79" y="1282" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>__bzero · 1 samples (0.04%)</title>
+<rect x="1865.79" y="1260" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune::render::upload::Renderer::prepare_with_precision · 4 samples (0.16%)</title>
+<rect x="1866.53" y="1414" width="2.37" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::render::upload::Renderer::prepare_with_precision · 3 samples (0.12%)</title>
+<rect x="1869.51" y="1414" width="1.63" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::render::upload::Renderer::prepare_with_precision · 3 samples (0.12%)</title>
+<rect x="1869.51" y="1392" width="1.63" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::render::layers::Renderer::prepare_layers · 3 samples (0.12%)</title>
+<rect x="1869.51" y="1370" width="1.63" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::render::upload::Renderer::prepare_with_precision · 2 samples (0.08%)</title>
+<rect x="1871.74" y="1414" width="0.89" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune_staging::Staging::write_buffer · 1 samples (0.04%)</title>
+<rect x="1871.74" y="1392" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune_staging::Inner::receive · 1 samples (0.04%)</title>
+<rect x="1871.74" y="1370" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>core::…::buffer::Buffer::rune_staging · 1 samples (0.04%)</title>
+<rect x="1871.74" y="1348" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>alloc::…::wgpu_core::CoreBuffer::drop_slow · 1 samples (0.04%)</title>
+<rect x="1871.74" y="1326" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>wgpu_core::device::global::Global::buffer_drop · 1 samples (0.04%)</title>
+<rect x="1871.74" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>alloc::…::resource::Buffer::drop_slow · 1 samples (0.04%)</title>
+<rect x="1871.74" y="1282" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>wgpu_core::…::drop::Drop::drop · 1 samples (0.04%)</title>
+<rect x="1871.74" y="1260" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>-[AGXG17XFamilyBuffer dealloc] · 1 samples (0.04%)</title>
+<rect x="1871.74" y="1238" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>-[AGXBuffer dealloc] · 1 samples (0.04%)</title>
+<rect x="1871.74" y="1216" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>-[IOGPUMetalBuffer dealloc] · 1 samples (0.04%)</title>
+<rect x="1871.74" y="1194" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>-[IOGPUMetalResource dealloc] · 1 samples (0.04%)</title>
+<rect x="1871.74" y="1172" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>_CFRelease · 1 samples (0.04%)</title>
+<rect x="1871.74" y="1150" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>ioGPUResourceFinalize · 1 samples (0.04%)</title>
+<rect x="1871.74" y="1128" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>iokit_user_client_trap · 1 samples (0.04%)</title>
+<rect x="1871.74" y="1106" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune_staging::Staging::write_buffer · 1 samples (0.04%)</title>
+<rect x="1872.48" y="1392" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>wgpu::api::device::Device::create_buffer · 1 samples (0.04%)</title>
+<rect x="1872.48" y="1370" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>wgpu::…::dispatch::DeviceInterface::create_buffer · 1 samples (0.04%)</title>
+<rect x="1872.48" y="1348" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>wgpu_core::device::global::Global::device_create_buffer · 1 samples (0.04%)</title>
+<rect x="1872.48" y="1326" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>wgpu_core::device::resource::Device::create_buffer · 1 samples (0.04%)</title>
+<rect x="1872.48" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>wgpu_hal::…::DynDevice::create_buffer::wgpu_core · 1 samples (0.04%)</title>
+<rect x="1872.48" y="1282" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>wgpu_hal::metal::device::Device::create_buffer · 1 samples (0.04%)</title>
+<rect x="1872.48" y="1260" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>-[AGXBuffer initWithDevice:length:alignment:options:isSuballocDisabled:pinnedGPULocation:] · 1 samples (0.04%)</title>
+<rect x="1872.48" y="1238" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>-[AGXBuffer(Internal) initWithDevice:length:alignment:options:isSuballocDisabled:resourceInArgs:pinnedGPULocation:] · 1 samples (0.04%)</title>
+<rect x="1872.48" y="1216" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>-[AGXBuffer(Internal) initWithDevice:length:alignment:pointerTag:options:isSuballocDisabled:resourceInArgs:pinnedGPULocation:] · 1 samples (0.04%)</title>
+<rect x="1872.48" y="1194" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>-[IOGPUMetalBuffer length] · 1 samples (0.04%)</title>
+<rect x="1872.48" y="1172" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune::render::upload::Renderer::prepare_with_precision · 1 samples (0.04%)</title>
+<rect x="1873.23" y="1414" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune_text::atlas::Atlas::page_rows · 1 samples (0.04%)</title>
+<rect x="1873.23" y="1392" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::tooling::headless::run_headless · 19 samples (0.75%)</title>
+<rect x="1873.97" y="1436" width="13.53" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune::render::Renderer::submit · 17 samples (0.67%)</title>
+<rect x="1873.97" y="1414" width="12.04" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>wgpu::api::command_encoder::CommandEncoder::finish · 17 samples (0.67%)</title>
+<rect x="1873.97" y="1392" width="12.04" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>wgpu::…::dispatch::CommandEncoderInterface::finish · 17 samples (0.67%)</title>
+<rect x="1873.97" y="1370" width="12.04" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>wgpu_core::command::global::Global::command_encoder_finish · 17 samples (0.67%)</title>
+<rect x="1873.97" y="1348" width="12.04" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>wgpu_core::command::CommandEncoder::finish · 10 samples (0.40%)</title>
+<rect x="1873.97" y="1326" width="6.84" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>wgpu_core::command::render::encode_render_pass · 4 samples (0.16%)</title>
+<rect x="1873.97" y="1304" width="2.37" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>wgpu_hal::…::DynCommandEncoder::begin_render_pass::wgpu_core · 4 samples (0.16%)</title>
+<rect x="1873.97" y="1282" width="2.37" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>wgpu_hal::metal::command::CommandEncoder::begin_render_pass · 4 samples (0.16%)</title>
+<rect x="1873.97" y="1260" width="2.37" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>-[AGXG17XFamilyCommandBuffer renderCommandEncoderWithDescriptor:] · 4 samples (0.16%)</title>
+<rect x="1873.97" y="1238" width="2.37" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>-[AGXG17XFamilyRenderContext initWithCommandBuffer:descriptor:subEncoderIndex:framebuffer:] · 2 samples (0.08%)</title>
+<rect x="1873.97" y="1216" width="0.89" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>AGX::RenderContext&lt;AGX::HAL300::Encoders, AGX::HAL300::Classes, AGX::HAL300::ObjClasses, AGX::HAL300::CommandEncoding&gt;::beginRenderPass() · 2 samples (0.08%)</title>
+<rect x="1873.97" y="1194" width="0.89" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>AGX::ContextCommon&lt;AGX::HAL300::Encoders, AGX::HAL300::Classes, AGX::HAL300::ObjClasses, AGX::HAL300::DataBufferAllocator&gt;::newCommand(unsigned long, bool) · 1 samples (0.04%)</title>
+<rect x="1873.97" y="1172" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>IOGPUMetalResourcePoolCreatePooledResource · 1 samples (0.04%)</title>
+<rect x="1873.97" y="1150" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>AGX::ContextCommon&lt;AGX::HAL300::Encoders, AGX::HAL300::Classes, AGX::HAL300::ObjClasses, AGX::HAL300::DataBufferAllocator&gt;::newCommand(unsigned long, bool) · 1 samples (0.04%)</title>
+<rect x="1874.72" y="1172" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>-[AGXG17XFamilyRenderContext initWithCommandBuffer:descriptor:subEncoderIndex:framebuffer:] · 1 samples (0.04%)</title>
+<rect x="1875.46" y="1216" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>AGX::FramebufferGen3_3&lt;AGX::HAL300::Encoders, AGX::HAL300::Classes, AGX::HAL300::ObjClasses&gt;::FramebufferGen3_3(AGXG17XFamilyDevice*, AGX::HAL300::CommandBuffer*, AGX::HAL300::FramebufferDriverConfig const&amp;, unsigned int, unsigned int, bool) · 1 samples (0.04%)</title>
+<rect x="1875.46" y="1194" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>AGX::Framebuffer&lt;AGX::HAL300::Encoders, AGX::HAL300::Classes, AGX::HAL300::ObjClasses&gt;::Framebuffer(AGXG17XFamilyDevice*, AGX::HAL300::CommandBuffer*, AGX::HAL300::FramebufferDriverConfig const&amp;, unsigned int, unsigned int, bool) · 1 samples (0.04%)</title>
+<rect x="1875.46" y="1172" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>AGX::Device&lt;AGX::HAL300::Encoders, AGX::HAL300::Classes, AGX::HAL300::ObjClasses&gt;::populateEndOfTileProgramVariants(AGX::EndOfTileProgramKey const&amp;, NSArray&lt;id&lt;MTLBinaryArchive&gt;&gt;*, AGX::HAL300::EndOfTileProgramVariant*&amp;, AGX::HAL300::EndOfTileProgramVariant*, AGX::HAL300::EndOfTileProgramVariant*, unsigned long long) · 1 samples (0.04%)</title>
+<rect x="1875.46" y="1150" width="0.14" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>AGX::Device&lt;AGX::HAL300::Encoders, AGX::HAL300::Classes, AGX::HAL300::ObjClasses&gt;::tryFindOrCreateDriverProgramVariant&lt;AGX::HAL300::EndOfTileProgramVariant, AGX::EndOfTileProgramKey, AGX::HAL300::EndOfTileProgram&gt;(AGX::HAL300::EndOfTileProgram*, AGX::EndOfTileProgramKey const&amp;, NSArray&lt;id&lt;MTLBinaryArchive&gt;&gt;*) · 1 samples (0.04%)</title>
+<rect x="1875.46" y="1128" width="0.14" height="21" fill="hsl(27,70%,80%)"/>
+</g>
+<g><title>AGX::Compiler::compileProgram&lt;AGX::EndOfTileProgramKey, AGCDeserializedReply&gt;(AGX::EndOfTileProgramKey const&amp;, MTLCompileFunctionRequestData*, id&lt;MTL4CompilerTask&gt;, void (AGCDeserializedReply const&amp;, NSObject&lt;OS_dispatch_data&gt;*, NSObject&lt;OS_dispatch_data&gt;, NSObject&lt;OS_dispatch_data&gt;, NSObject&lt;OS_dispatch_data&gt;, NSObject&lt;OS_dispatch_data&gt;, MTLCompilerError, NSString*, unsigned long long) block_pointer) · 1 samples (0.04%)</title>
+<rect x="1875.46" y="1106" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>-[MTLCompiler compileBuiltinRequestInternal:compilerTask:completionHandler:] · 1 samples (0.04%)</title>
+<rect x="1875.46" y="1084" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>invocation function for block in void AGX::Compiler::compileProgram&lt;AGX::EndOfTileProgramKey, AGCDeserializedReply&gt;(AGX::EndOfTileProgramKey const&amp;, MTLCompileFunctionRequestData*, id&lt;MTL4CompilerTask&gt;, void (AGCDeserializedReply const&amp;, NSObject&lt;OS_dispatch_data&gt;*, NSObject&lt;OS_dispatch_data&gt;, NSObject&lt;OS_dispatch_data&gt;, NSObject&lt;OS_dispatch_data&gt;, NSObject&lt;OS_dispatch_data&gt;, MTLCompilerError, NSString*, unsigned long long) block_pointer) · 1 samples (0.04%)</title>
+<rect x="1875.46" y="1062" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>invocation function for block in void AGX::Compiler::compileProgram&lt;AGX::EndOfTileProgramKey, AGCDeserializedReply&gt;(AGX::EndOfTileProgramKey const&amp;, MTLCompileFunctionRequestData*, id&lt;MTL4CompilerTask&gt;, void (AGCDeserializedReply const&amp;, NSObject&lt;OS_dispatch_data&gt;*, NSObject&lt;OS_dispatch_data&gt;, NSObject&lt;OS_dispatch_data&gt;, NSObject&lt;OS_dispatch_data&gt;, NSObject&lt;OS_dispatch_data&gt;, MTLCompilerError, NSString*, unsigned long long) block_pointer) · 1 samples (0.04%)</title>
+<rect x="1875.46" y="1040" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>_dispatch_root_queue_poke_slow · 1 samples (0.04%)</title>
+<rect x="1875.46" y="1018" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>_pthread_workqueue_addthreads · 1 samples (0.04%)</title>
+<rect x="1875.46" y="996" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>__workq_kernreturn · 1 samples (0.04%)</title>
+<rect x="1875.46" y="974" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>-[AGXG17XFamilyRenderContext initWithCommandBuffer:descriptor:subEncoderIndex:framebuffer:] · 1 samples (0.04%)</title>
+<rect x="1876.20" y="1216" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>wgpu_core::command::render::encode_render_pass · 4 samples (0.16%)</title>
+<rect x="1876.95" y="1304" width="2.37" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>-[AGXG17XFamilyRenderContext drawPrimitives:vertexStart:vertexCount:] · 2 samples (0.08%)</title>
+<rect x="1876.95" y="1282" width="0.89" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>AGX::RenderContext&lt;AGX::HAL300::Encoders, AGX::HAL300::Classes, AGX::HAL300::ObjClasses, AGX::HAL300::CommandEncoding&gt;::encodeAndEmitRenderState(AGX::HAL300::VertexProgramVariant const*, AGX::HAL300::FragmentProgramVariant const*, AGX::HAL300::FixedLayoutUserArgumentTable*, AGX::HAL300::FixedLayoutUserArgumentTable*, AGX::RenderDirtyBits&lt;AGX::HAL300::Classes&gt;&amp;, bool) · 1 samples (0.04%)</title>
+<rect x="1876.95" y="1260" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>AGX::RenderUSCStateLoader&lt;AGX::HAL300::Encoders, AGX::HAL300::Classes&gt;::extractProgramVariantArgumentDirtyBits(AGX::HAL300::VertexProgramVariant const*, AGX::HAL300::FragmentProgramVariant const*, AGX::RenderDirtyBits&lt;AGX::HAL300::Classes&gt; const&amp;) · 1 samples (0.04%)</title>
+<rect x="1876.95" y="1238" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>AGX::RenderContext&lt;AGX::HAL300::Encoders, AGX::HAL300::Classes, AGX::HAL300::ObjClasses, AGX::HAL300::CommandEncoding&gt;::encodeAndEmitRenderState(AGX::HAL300::VertexProgramVariant const*, AGX::HAL300::FragmentProgramVariant const*, AGX::HAL300::FixedLayoutUserArgumentTable*, AGX::HAL300::FixedLayoutUserArgumentTable*, AGX::RenderDirtyBits&lt;AGX::HAL300::Classes&gt;&amp;, bool) · 1 samples (0.04%)</title>
+<rect x="1877.69" y="1260" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>AGX::RenderUSCStateLoader&lt;AGX::HAL300::Encoders, AGX::HAL300::Classes&gt;::emitFragmentProgramVariantAndArguments&lt;AGX::HAL300::FixedLayoutUserArgumentTable, AGX::CombinedUserDriverArgumentTable&lt;AGX::HAL300::Classes, AGX::FragmentDriverArgumentTable&lt;AGX::HAL300::Classes&gt;&gt;&gt;(AGX::HAL300::DataBufferAllocator&amp;, AGX::HAL300::FragmentProgramVariant const*, AGX::HAL300::RenderPipeline const*, AGX::HAL300::FixedLayoutUserArgumentTable*, AGX::CombinedUserDriverArgumentTable&lt;AGX::HAL300::Classes, AGX::FragmentDriverArgumentTable&lt;AGX::HAL300::Classes&gt;&gt;&amp;, AGX::HAL300::Framebuffer const&amp;, unsigned long long, bool, unsigned int, unsigned char, unsigned long long*) · 1 samples (0.04%)</title>
+<rect x="1877.69" y="1238" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>-[AGXG17XFamilyRenderContext drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:] · 1 samples (0.04%)</title>
+<rect x="1878.43" y="1282" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>AGX::RenderContext&lt;AGX::HAL300::Encoders, AGX::HAL300::Classes, AGX::HAL300::ObjClasses, AGX::HAL300::CommandEncoding&gt;::encodeISPPrimitiveType(MTLPrimitiveType) · 1 samples (0.04%)</title>
+<rect x="1878.43" y="1260" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>-[AGXG17XFamilyRenderContext drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:] · 1 samples (0.04%)</title>
+<rect x="1879.18" y="1282" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>AGX::RenderContext&lt;AGX::HAL300::Encoders, AGX::HAL300::Classes, AGX::HAL300::ObjClasses, AGX::HAL300::CommandEncoding&gt;::encodeAndEmitRenderState(AGX::HAL300::VertexProgramVariant const*, AGX::HAL300::FragmentProgramVariant const*, AGX::HAL300::FixedLayoutUserArgumentTable*, AGX::HAL300::FixedLayoutUserArgumentTable*, AGX::RenderDirtyBits&lt;AGX::HAL300::Classes&gt;&amp;, bool) · 1 samples (0.04%)</title>
+<rect x="1879.18" y="1260" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>AGX::Mempool&lt;16u, 0u, true, 0u, 268435456u, AGX::HAL300::TextureHeapElem, AGX::HAL300::TextureHeapElem, unsigned long long&gt;::addToResourceList(std::array&lt;AGX::Mempool&lt;16u, 0u, true, 0u, 268435456u, AGX::HAL300::TextureHeapElem, AGX::HAL300::TextureHeapElem, unsigned long long&gt;::ChunkInfo, 3ul&gt;&amp;&amp;, MTLResourceList*, bool*) · 1 samples (0.04%)</title>
+<rect x="1879.18" y="1238" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>MTLResourceListAddResource · 1 samples (0.04%)</title>
+<rect x="1879.18" y="1216" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>MTLResourceListChunksAddEntry(MTLResourceListPrivate&amp;, unsigned long long) · 1 samples (0.04%)</title>
+<rect x="1879.18" y="1194" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>wgpu_core::command::render::encode_render_pass · 1 samples (0.04%)</title>
+<rect x="1879.92" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>wgpu_core::command::render::State::is_ready · 1 samples (0.04%)</title>
+<rect x="1879.92" y="1282" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>wgpu_core::command::render::encode_render_pass · 1 samples (0.04%)</title>
+<rect x="1880.66" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>wgpu_core::command::InnerCommandEncoder::open_pass · 1 samples (0.04%)</title>
+<rect x="1880.66" y="1282" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>wgpu_hal::metal::command::CommandEncoder::begin_encoding · 1 samples (0.04%)</title>
+<rect x="1880.66" y="1260" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>-[AGXG17XFamilyCommandQueue commandBuffer] · 1 samples (0.04%)</title>
+<rect x="1880.66" y="1238" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>AGX::ResourceGroupUsage&lt;AGX::HAL300::Encoders, AGX::HAL300::Classes, AGX::HAL300::ObjClasses&gt;::ResourceGroupUsage(AGX::HAL300::Device*) · 1 samples (0.04%)</title>
+<rect x="1880.66" y="1216" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>wgpu_core::command::CommandEncoder::finish · 2 samples (0.08%)</title>
+<rect x="1881.41" y="1326" width="0.89" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>wgpu_hal::metal::command::CommandEncoder::begin_encoding · 2 samples (0.08%)</title>
+<rect x="1881.41" y="1304" width="0.89" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>-[AGXG17XFamilyCommandQueue commandBuffer] · 2 samples (0.08%)</title>
+<rect x="1881.41" y="1282" width="0.89" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>-[AGXG17XFamilyCommandBuffer initWithQueue:retainedReferences:] · 2 samples (0.08%)</title>
+<rect x="1881.41" y="1260" width="0.89" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>-[IOGPUMetalCommandBuffer initWithQueue:retainedReferences:synchronousDebugMode:] · 1 samples (0.04%)</title>
+<rect x="1881.41" y="1238" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>objc_opt_isKindOfClass · 1 samples (0.04%)</title>
+<rect x="1881.41" y="1216" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>-[IOGPUMetalCommandBuffer initWithQueue:retainedReferences:synchronousDebugMode:] · 1 samples (0.04%)</title>
+<rect x="1882.15" y="1238" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>-[_MTLCommandBuffer initWithQueue:retainedReferences:synchronousDebugMode:] · 1 samples (0.04%)</title>
+<rect x="1882.15" y="1216" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>+[FPCAMetalLayerState commandBufferCreate:creationTime:] · 1 samples (0.04%)</title>
+<rect x="1882.15" y="1194" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>wgpu_core::command::CommandEncoder::finish · 2 samples (0.08%)</title>
+<rect x="1882.90" y="1326" width="0.89" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>wgpu_core::command::transfer::copy_buffer_to_buffer · 2 samples (0.08%)</title>
+<rect x="1882.90" y="1304" width="0.89" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>wgpu_hal::…::DynCommandEncoder::copy_buffer_to_buffer::wgpu_core · 1 samples (0.04%)</title>
+<rect x="1882.90" y="1282" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>wgpu_hal::metal::command::CommandEncoder::enter_blit · 1 samples (0.04%)</title>
+<rect x="1882.90" y="1260" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>wgpu_hal::…::DynCommandEncoder::copy_buffer_to_buffer::wgpu_core · 1 samples (0.04%)</title>
+<rect x="1883.64" y="1282" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>-[AGXG17XFamilyBlitContext copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:] · 1 samples (0.04%)</title>
+<rect x="1883.64" y="1260" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>std::__function::__func&lt;-[AGXG17XFamilyBlitContext copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:]::$_8, void (AGX::BlitContext&lt;AGX::HAL300::Encoders, AGX::HAL300::Classes, AGX::HAL300::ObjClasses, AGX::HAL300::CommandEncoding&gt;*&amp;)&gt;::operator()(AGX::BlitContext&lt;AGX::HAL300::Encoders, AGX::HAL300::Classes, AGX::HAL300::ObjClasses, AGX::HAL300::CommandEncoding&gt;*&amp;) · 1 samples (0.04%)</title>
+<rect x="1883.64" y="1238" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>wgpu_core::command::CommandEncoder::finish · 2 samples (0.08%)</title>
+<rect x="1884.38" y="1326" width="0.89" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>wgpu_core::command::transfer::copy_buffer_to_texture · 2 samples (0.08%)</title>
+<rect x="1884.38" y="1304" width="0.89" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>wgpu_hal::…::DynCommandEncoder::copy_buffer_to_texture::wgpu_core · 2 samples (0.08%)</title>
+<rect x="1884.38" y="1282" width="0.89" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>-[AGXG17XFamilyBlitContext copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:options:] · 2 samples (0.08%)</title>
+<rect x="1884.38" y="1260" width="0.89" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>std::__function::__func&lt;-[AGXG17XFamilyBlitContext copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:options:]::$_20, void (AGX::BlitContext&lt;AGX::HAL300::Encoders, AGX::HAL300::Classes, AGX::HAL300::ObjClasses, AGX::HAL300::CommandEncoding&gt;*&amp;)&gt;::operator()(AGX::BlitContext&lt;AGX::HAL300::Encoders, AGX::HAL300::Classes, AGX::HAL300::ObjClasses, AGX::HAL300::CommandEncoding&gt;*&amp;) · 2 samples (0.08%)</title>
+<rect x="1884.38" y="1238" width="0.89" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>AGX::BlitContext&lt;AGX::HAL300::Encoders, AGX::HAL300::Classes, AGX::HAL300::ObjClasses, AGX::HAL300::CommandEncoding&gt;::copyBufferToTexture(AGXG17XFamilyTexture*, unsigned int, unsigned int, MTLOrigin, MTLSize, IOGPUMetalResource const*, unsigned long, unsigned long, unsigned long, unsigned long) · 2 samples (0.08%)</title>
+<rect x="1884.38" y="1216" width="0.89" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>AGX::MSLBlitDispatchContext&lt;AGX::HAL300::Encoders, AGX::HAL300::Classes, AGX::HAL300::ObjClasses, AGX::HAL300::CommandEncoding&gt;::blitCDMTextureToTexture(AGXG17XFamilyTexture const*, IOGPUMetalResource const*, AGX::HAL300::Texture*, AGXG17XFamilyTexture const*, IOGPUMetalResource const*, AGX::HAL300::Texture*, AGX::FlagsConfiguration&lt;eAGXBlitFlags&gt; const&amp;, unsigned int, AGX::BlitRegion const&amp;) · 1 samples (0.04%)</title>
+<rect x="1884.38" y="1194" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>AGX::Device&lt;AGX::HAL300::Encoders, AGX::HAL300::Classes, AGX::HAL300::ObjClasses&gt;::findOrCreateUberBlitPipelineWithFallback(AGX::UberBlitProgramKey&amp;, AGX::HAL300::CommandBuffer*) · 1 samples (0.04%)</title>
+<rect x="1884.38" y="1172" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>AGX::MSLBlitDispatchContext&lt;AGX::HAL300::Encoders, AGX::HAL300::Classes, AGX::HAL300::ObjClasses, AGX::HAL300::CommandEncoding&gt;::blitCDMTextureToTexture(AGXG17XFamilyTexture const*, IOGPUMetalResource const*, AGX::HAL300::Texture*, AGXG17XFamilyTexture const*, IOGPUMetalResource const*, AGX::HAL300::Texture*, AGX::FlagsConfiguration&lt;eAGXBlitFlags&gt; const&amp;, unsigned int, AGX::BlitRegion const&amp;) · 1 samples (0.04%)</title>
+<rect x="1885.13" y="1194" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>AGX::ComputeContext&lt;AGX::HAL300::Encoders, AGX::HAL300::Classes, AGX::HAL300::ObjClasses, AGX::HAL300::CommandEncoding, AGX::HAL300::EncoderComputeServiceClasses&gt;::setPipelineCommon(AGX::HAL300::ComputePipeline*) · 1 samples (0.04%)</title>
+<rect x="1885.13" y="1172" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>AGX::RayPayloadSizeAlignImpl&lt;AGX::HAL300::Classes&gt;::merge(AGX::RayPayloadSizeAlignImpl&lt;AGX::HAL300::Classes&gt; const&amp;) · 1 samples (0.04%)</title>
+<rect x="1885.13" y="1150" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>wgpu_core::command::CommandEncoder::finish · 1 samples (0.04%)</title>
+<rect x="1885.87" y="1326" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::render::Renderer::submit · 2 samples (0.08%)</title>
+<rect x="1886.61" y="1414" width="0.89" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>wgpu::…::CommandBuffer::E::rune · 2 samples (0.08%)</title>
+<rect x="1886.61" y="1392" width="0.89" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>wgpu::…::dispatch::QueueInterface::submit · 2 samples (0.08%)</title>
+<rect x="1886.61" y="1370" width="0.89" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>wgpu_core::…::global::Global::queue_submit · 2 samples (0.08%)</title>
+<rect x="1886.61" y="1348" width="0.89" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>wgpu_core::device::queue::Queue::submit · 1 samples (0.04%)</title>
+<rect x="1886.61" y="1326" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>wgpu_core::device::queue::PendingSubmission::submit · 1 samples (0.04%)</title>
+<rect x="1886.61" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>wgpu_hal::…::DynQueue::submit::wgpu_core · 1 samples (0.04%)</title>
+<rect x="1886.61" y="1282" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>wgpu_hal::metal::Queue::submit · 1 samples (0.04%)</title>
+<rect x="1886.61" y="1260" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>-[AGXG17XFamilyCommandBuffer commit] · 1 samples (0.04%)</title>
+<rect x="1886.61" y="1238" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>-[AGXG17XFamilyCommandBuffer commitEncoder] · 1 samples (0.04%)</title>
+<rect x="1886.61" y="1216" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>-[AGXG17XFamilyBlitContext deferredEndEncoding] · 1 samples (0.04%)</title>
+<rect x="1886.61" y="1194" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>AGX::ComputeContext&lt;AGX::HAL300::Encoders, AGX::HAL300::Classes, AGX::HAL300::ObjClasses, AGX::HAL300::CommandEncoding, AGX::HAL300::EncoderComputeServiceClasses&gt;::endComputePass(bool, eAGXDataBufferPools) · 1 samples (0.04%)</title>
+<rect x="1886.61" y="1172" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>wgpu_core::device::queue::Queue::submit · 1 samples (0.04%)</title>
+<rect x="1887.36" y="1326" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>wgpu_core::device::resource::Device::maintain · 1 samples (0.04%)</title>
+<rect x="1887.36" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>wgpu_core::device::queue::Queue::maintain · 1 samples (0.04%)</title>
+<rect x="1887.36" y="1282" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>wgpu_core::device::life::LifetimeTracker::handle_mapping · 1 samples (0.04%)</title>
+<rect x="1887.36" y="1260" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>wgpu_core::resource::Buffer::map · 1 samples (0.04%)</title>
+<rect x="1887.36" y="1238" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>wgpu_core::device::map_buffer · 1 samples (0.04%)</title>
+<rect x="1887.36" y="1216" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>wgpu_hal::metal::device::Device::map_buffer · 1 samples (0.04%)</title>
+<rect x="1887.36" y="1194" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>-[IOGPUMetalResource virtualAddress] · 1 samples (0.04%)</title>
+<rect x="1887.36" y="1172" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune::tooling::headless::run_headless · 3 samples (0.12%)</title>
+<rect x="1888.10" y="1436" width="1.63" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>std::…::time::Timespec::now · 3 samples (0.12%)</title>
+<rect x="1888.10" y="1414" width="1.63" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>clock_gettime · 3 samples (0.12%)</title>
+<rect x="1888.10" y="1392" width="1.63" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>??? · 1 samples (0.04%)</title>
+<rect x="1888.10" y="1370" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>clock_gettime_nsec_np · 1 samples (0.04%)</title>
+<rect x="1888.84" y="1370" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>mach_absolute_time · 1 samples (0.04%)</title>
+<rect x="1888.84" y="1348" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>clock_gettime_nsec_np · 1 samples (0.04%)</title>
+<rect x="1889.59" y="1370" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::tooling::headless::run_headless · 3 samples (0.12%)</title>
+<rect x="1890.33" y="1436" width="1.63" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune::tooling::script_point · 3 samples (0.12%)</title>
+<rect x="1890.33" y="1414" width="1.63" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::tooling::headless::run_headless · 3 samples (0.12%)</title>
+<rect x="1892.56" y="1436" width="1.63" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune::tooling::headless::frame::take_window_frame · 3 samples (0.12%)</title>
+<rect x="1892.56" y="1414" width="1.63" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::tooling::headless::run_headless · 3 samples (0.12%)</title>
+<rect x="1894.79" y="1436" width="1.63" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune::tooling::headless::run_headless · 3 samples (0.12%)</title>
+<rect x="1894.79" y="1414" width="1.63" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::tooling::headless::run_headless · 2 samples (0.08%)</title>
+<rect x="1897.03" y="1436" width="0.89" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>std::time::Instant::duration_since · 1 samples (0.04%)</title>
+<rect x="1897.03" y="1414" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>std::…::time::Timespec::sub_timespec · 1 samples (0.04%)</title>
+<rect x="1897.03" y="1392" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::tooling::headless::run_headless · 1 samples (0.04%)</title>
+<rect x="1897.77" y="1414" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::tooling::headless::run_headless · 1 samples (0.04%)</title>
+<rect x="1898.51" y="1436" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune::…::State::HeadlessApp::with_driver · 1 samples (0.04%)</title>
+<rect x="1898.51" y="1414" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::…::HeadlessApp::driver::script_input · 1 samples (0.04%)</title>
+<rect x="1898.51" y="1392" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::tooling::script_input · 1 samples (0.04%)</title>
+<rect x="1898.51" y="1370" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>rune::…::press::RuntimeCore::press_down · 1 samples (0.04%)</title>
+<rect x="1898.51" y="1348" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>rune::…::selection_toolbar::RuntimeCore::press_selection · 1 samples (0.04%)</title>
+<rect x="1898.51" y="1326" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>rune::…::selectable::RuntimeCore::select_step · 1 samples (0.04%)</title>
+<rect x="1898.51" y="1304" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>rune::…::selectable::phase::step · 1 samples (0.04%)</title>
+<rect x="1898.51" y="1282" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>??? · 1 samples (0.04%)</title>
+<rect x="1899.26" y="1678" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>hashbrown::…::alloc::Global::rune · 1 samples (0.04%)</title>
+<rect x="1899.26" y="1656" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>_xzm_xzone_malloc_small_freelist · 1 samples (0.04%)</title>
+<rect x="1899.26" y="1634" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<text class="heading" x="20" y="1766">Thread_19148217: gnsscope-replay · 2528 samples</text>
+<g><title>Thread_19148217: gnsscope-replay · 2528 samples (100.00%)</title>
+<rect x="20.00" y="2286" width="1879.40" height="21" fill="hsl(27,70%,72%)"/>
+<text x="24.00" y="2301">Thread_19148217: gnsscope-replay</text>
+</g>
+<g><title>thread_start · 2528 samples (100.00%)</title>
+<rect x="20.00" y="2264" width="1879.40" height="21" fill="hsl(155,70%,76%)"/>
+<text x="24.00" y="2279">thread_start</text>
+</g>
+<g><title>_pthread_start · 2528 samples (100.00%)</title>
+<rect x="20.00" y="2242" width="1879.40" height="21" fill="hsl(155,70%,80%)"/>
+<text x="24.00" y="2257">_pthread_start</text>
+</g>
+<g><title>std::…::Thread::new::thread_start · 2528 samples (100.00%)</title>
+<rect x="20.00" y="2220" width="1879.40" height="21" fill="hsl(155,70%,84%)"/>
+<text x="24.00" y="2235">std::…::Thread::new::thread_start</text>
+</g>
+<g><title>std::…::FnOnce::call_once::vtable · 2528 samples (100.00%)</title>
+<rect x="20.00" y="2198" width="1879.40" height="21" fill="hsl(155,70%,72%)"/>
+<text x="24.00" y="2213">std::…::FnOnce::call_once::vtable</text>
+</g>
+<g><title>std::…::new::State::enqueue_replay · 2424 samples (95.89%)</title>
+<rect x="20.00" y="2176" width="1802.06" height="21" fill="hsl(27,70%,76%)"/>
+<text x="24.00" y="2191">std::…::new::State::enqueue_replay</text>
+</g>
+<g><title>std::…::Channel::recv::gnsscope · 2424 samples (95.89%)</title>
+<rect x="20.00" y="2154" width="1802.06" height="21" fill="hsl(27,70%,80%)"/>
+<text x="24.00" y="2169">std::…::Channel::recv::gnsscope</text>
+</g>
+<g><title>std::…::experiments::Request::recv · 2424 samples (95.89%)</title>
+<rect x="20.00" y="2132" width="1802.06" height="21" fill="hsl(155,70%,84%)"/>
+<text x="24.00" y="2147">std::…::experiments::Request::recv</text>
+</g>
+<g><title>std::thread::Thread::park · 2424 samples (95.89%)</title>
+<rect x="20.00" y="2110" width="1802.06" height="21" fill="hsl(155,70%,72%)"/>
+<text x="24.00" y="2125">std::thread::Thread::park</text>
+</g>
+<g><title>_dispatch_semaphore_wait_slow · 2424 samples (95.89%)</title>
+<rect x="20.00" y="2088" width="1802.06" height="21" fill="hsl(206,70%,76%)"/>
+<text x="24.00" y="2103">_dispatch_semaphore_wait_slow</text>
+</g>
+<g><title>_dispatch_sema4_wait · 2424 samples (95.89%)</title>
+<rect x="20.00" y="2066" width="1802.06" height="21" fill="hsl(206,70%,80%)"/>
+<text x="24.00" y="2081">_dispatch_sema4_wait</text>
+</g>
+<g><title>semaphore_wait_trap · 2424 samples (95.89%)</title>
+<rect x="20.00" y="2044" width="1802.06" height="21" fill="hsl(206,70%,84%)"/>
+<text x="24.00" y="2059">semaphore_wait_trap</text>
+</g>
+<g><title>std::…::new::State::enqueue_replay · 104 samples (4.11%)</title>
+<rect x="1822.66" y="2176" width="76.74" height="21" fill="hsl(27,70%,76%)"/>
+<text x="1826.66" y="2191">…_replay</text>
+</g>
+<g><title>gnsscope::archive::Archive::read_snapshot · 101 samples (4.00%)</title>
+<rect x="1822.66" y="2154" width="74.51" height="21" fill="hsl(27,70%,80%)"/>
+<text x="1826.66" y="2169">…apshot</text>
+</g>
+<g><title>gnsscope::replay::decode · 101 samples (4.00%)</title>
+<rect x="1822.66" y="2132" width="74.51" height="21" fill="hsl(27,70%,84%)"/>
+<text x="1826.66" y="2147">…decode</text>
+</g>
+<g><title>serde_json::…::replay::decode::Snapshot · 101 samples (4.00%)</title>
+<rect x="1822.66" y="2110" width="74.51" height="21" fill="hsl(27,70%,72%)"/>
+<text x="1826.66" y="2125">…apshot</text>
+</g>
+<g><title>gnsscope::…::MapAccess::read::StrRead · 101 samples (4.00%)</title>
+<rect x="1822.66" y="2088" width="74.51" height="21" fill="hsl(27,70%,76%)"/>
+<text x="1826.66" y="2103">…trRead</text>
+</g>
+<g><title>serde_json::deserialize_seq · 101 samples (4.00%)</title>
+<rect x="1822.66" y="2066" width="74.51" height="21" fill="hsl(27,70%,80%)"/>
+<text x="1826.66" y="2081">…ze_seq</text>
+</g>
+<g><title>serde::visit_seq · 101 samples (4.00%)</title>
+<rect x="1822.66" y="2044" width="74.51" height="21" fill="hsl(27,70%,84%)"/>
+<text x="1826.66" y="2059">…it_seq</text>
+</g>
+<g><title>serde_json::deserialize_struct · 95 samples (3.76%)</title>
+<rect x="1822.66" y="2022" width="70.05" height="21" fill="hsl(27,70%,72%)"/>
+<text x="1826.66" y="2037">…struct</text>
+</g>
+<g><title>serde_json::deserialize_struct · 80 samples (3.16%)</title>
+<rect x="1822.66" y="2000" width="58.89" height="21" fill="hsl(27,70%,76%)"/>
+<text x="1826.66" y="2015">…ruct</text>
+</g>
+<g><title>gnsscope::…::Deserializer::read::StrRead · 79 samples (3.12%)</title>
+<rect x="1822.66" y="1978" width="58.15" height="21" fill="hsl(27,70%,80%)"/>
+<text x="1826.66" y="1993">…Read</text>
+</g>
+<g><title>alloc::…::sync::Arc::AcqGrid · 79 samples (3.12%)</title>
+<rect x="1822.66" y="1956" width="58.15" height="21" fill="hsl(155,70%,84%)"/>
+<text x="1826.66" y="1971">…Grid</text>
+</g>
+<g><title>gnsscope::telemetry::acq_grids::AcqGrid::decode · 77 samples (3.05%)</title>
+<rect x="1822.66" y="1934" width="56.66" height="21" fill="hsl(27,70%,72%)"/>
+<text x="1826.66" y="1949">…code</text>
+</g>
+<g><title>gnsscope::telemetry::acq_grids::decode_base64 · 71 samples (2.81%)</title>
+<rect x="1822.66" y="1912" width="52.20" height="21" fill="hsl(27,70%,76%)"/>
+<text x="1826.66" y="1927">…se64</text>
+</g>
+<g><title>gnsscope::telemetry::acq_grids::decode_base64 · 6 samples (0.24%)</title>
+<rect x="1875.46" y="1912" width="3.86" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>_platform_memmove · 6 samples (0.24%)</title>
+<rect x="1875.46" y="1890" width="3.86" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>gnsscope::telemetry::acq_grids::AcqGrid::decode · 1 samples (0.04%)</title>
+<rect x="1879.92" y="1934" width="0.14" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>alloc::…::AcqGrid::decode::from_iter · 1 samples (0.04%)</title>
+<rect x="1879.92" y="1912" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>gnsscope::telemetry::acq_grids::AcqGrid::decode · 1 samples (0.04%)</title>
+<rect x="1880.66" y="1934" width="0.14" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>gnsscope::telemetry::acq_grids::AcqGrid::valid · 1 samples (0.04%)</title>
+<rect x="1880.66" y="1912" width="0.14" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>gnsscope::…::Deserializer::read::StrRead · 1 samples (0.04%)</title>
+<rect x="1881.41" y="1978" width="0.14" height="21" fill="hsl(27,70%,80%)"/>
+</g>
+<g><title>serde_json::deserialize_seq · 1 samples (0.04%)</title>
+<rect x="1881.41" y="1956" width="0.14" height="21" fill="hsl(27,70%,84%)"/>
+</g>
+<g><title>serde::visit_seq · 1 samples (0.04%)</title>
+<rect x="1881.41" y="1934" width="0.14" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>gnsscope::…::Deserializer::read::StrRead · 1 samples (0.04%)</title>
+<rect x="1881.41" y="1912" width="0.14" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>serde_json::…::content::ContentVisitor::gnsscope · 1 samples (0.04%)</title>
+<rect x="1881.41" y="1890" width="0.14" height="21" fill="hsl(27,70%,80%)"/>
+</g>
+<g><title>serde_json::read::StrRead::Read::parse_str · 1 samples (0.04%)</title>
+<rect x="1881.41" y="1868" width="0.14" height="21" fill="hsl(27,70%,84%)"/>
+</g>
+<g><title>serde_json::read::SliceRead::skip_to_escape · 1 samples (0.04%)</title>
+<rect x="1881.41" y="1846" width="0.14" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>serde_json::deserialize_struct · 7 samples (0.28%)</title>
+<rect x="1882.15" y="2000" width="4.61" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>serde_json::deserialize_seq · 7 samples (0.28%)</title>
+<rect x="1882.15" y="1978" width="4.61" height="21" fill="hsl(27,70%,80%)"/>
+</g>
+<g><title>serde::visit_seq · 6 samples (0.24%)</title>
+<rect x="1882.15" y="1956" width="3.86" height="21" fill="hsl(27,70%,84%)"/>
+</g>
+<g><title>serde_json::deserialize_struct · 1 samples (0.04%)</title>
+<rect x="1882.15" y="1934" width="0.14" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>serde_json::…::read::StrRead::gnsscope · 1 samples (0.04%)</title>
+<rect x="1882.15" y="1912" width="0.14" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>serde_json::deserialize_struct · 1 samples (0.04%)</title>
+<rect x="1882.90" y="1934" width="0.14" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>serde_json::…::read::StrRead::gnsscope · 1 samples (0.04%)</title>
+<rect x="1882.90" y="1912" width="0.14" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>serde_json::deserialize_struct · 1 samples (0.04%)</title>
+<rect x="1883.64" y="1934" width="0.14" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>serde_core::…::Deserializer::read::StrRead · 1 samples (0.04%)</title>
+<rect x="1883.64" y="1912" width="0.14" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>serde_json::read::StrRead::Read::parse_str · 1 samples (0.04%)</title>
+<rect x="1883.64" y="1890" width="0.14" height="21" fill="hsl(27,70%,80%)"/>
+</g>
+<g><title>serde_json::deserialize_struct · 1 samples (0.04%)</title>
+<rect x="1884.38" y="1934" width="0.14" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>gnsscope::…::Deserializer::read::StrRead · 1 samples (0.04%)</title>
+<rect x="1884.38" y="1912" width="0.14" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>serde_json::…::Deserialize::deserialize::__Field · 1 samples (0.04%)</title>
+<rect x="1884.38" y="1890" width="0.14" height="21" fill="hsl(27,70%,80%)"/>
+</g>
+<g><title>gnsscope::…::serde_json::error::Error · 1 samples (0.04%)</title>
+<rect x="1884.38" y="1868" width="0.14" height="21" fill="hsl(27,70%,84%)"/>
+</g>
+<g><title>serde_json::deserialize_struct · 1 samples (0.04%)</title>
+<rect x="1885.13" y="1934" width="0.14" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>serde_core::…::read::StrRead::gnsscope · 1 samples (0.04%)</title>
+<rect x="1885.13" y="1912" width="0.14" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>serde_json::…::deserialize::PrimitiveVisitor::gnsscope · 1 samples (0.04%)</title>
+<rect x="1885.13" y="1890" width="0.14" height="21" fill="hsl(27,70%,80%)"/>
+</g>
+<g><title>serde_json::deserialize_struct · 1 samples (0.04%)</title>
+<rect x="1885.87" y="1934" width="0.14" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>serde::visit_seq · 1 samples (0.04%)</title>
+<rect x="1886.61" y="1956" width="0.14" height="21" fill="hsl(27,70%,84%)"/>
+</g>
+<g><title>alloc::…::telemetry::Satellite::grow_one · 1 samples (0.04%)</title>
+<rect x="1886.61" y="1934" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>alloc::raw_vec::RawVecInner::finish_grow::gnsscope · 1 samples (0.04%)</title>
+<rect x="1886.61" y="1912" width="0.14" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>_realloc · 1 samples (0.04%)</title>
+<rect x="1886.61" y="1890" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>_malloc_zone_realloc · 1 samples (0.04%)</title>
+<rect x="1886.61" y="1868" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>xzm_malloc_zone_malloc_type_realloc · 1 samples (0.04%)</title>
+<rect x="1886.61" y="1846" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>_platform_memmove · 1 samples (0.04%)</title>
+<rect x="1886.61" y="1824" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>serde_json::deserialize_struct · 4 samples (0.16%)</title>
+<rect x="1887.36" y="2000" width="2.37" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>serde_json::deserialize_seq · 4 samples (0.16%)</title>
+<rect x="1887.36" y="1978" width="2.37" height="21" fill="hsl(27,70%,80%)"/>
+</g>
+<g><title>serde::visit_seq · 4 samples (0.16%)</title>
+<rect x="1887.36" y="1956" width="2.37" height="21" fill="hsl(27,70%,84%)"/>
+</g>
+<g><title>serde_json::deserialize_struct · 2 samples (0.08%)</title>
+<rect x="1887.36" y="1934" width="0.89" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>serde_json::…::ArrayVisitor::EE::gnsscope · 1 samples (0.04%)</title>
+<rect x="1887.36" y="1912" width="0.14" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>serde_json::…::deserialize::PrimitiveVisitor::gnsscope · 1 samples (0.04%)</title>
+<rect x="1887.36" y="1890" width="0.14" height="21" fill="hsl(27,70%,80%)"/>
+</g>
+<g><title>serde_json::…::StrRead::parse_integer::gnsscope · 1 samples (0.04%)</title>
+<rect x="1887.36" y="1868" width="0.14" height="21" fill="hsl(27,70%,84%)"/>
+</g>
+<g><title>serde_json::…::ArrayVisitor::EE::gnsscope · 1 samples (0.04%)</title>
+<rect x="1888.10" y="1912" width="0.14" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>serde_json::deserialize_struct · 1 samples (0.04%)</title>
+<rect x="1888.84" y="1934" width="0.14" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>gnsscope::…::serde_json::error::Error · 1 samples (0.04%)</title>
+<rect x="1888.84" y="1912" width="0.14" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>serde_json::deserialize_struct · 1 samples (0.04%)</title>
+<rect x="1889.59" y="1934" width="0.14" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>serde_json::…::deserialize::PrimitiveVisitor::gnsscope · 1 samples (0.04%)</title>
+<rect x="1889.59" y="1912" width="0.14" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>serde_json::…::StrRead::parse_number::gnsscope · 1 samples (0.04%)</title>
+<rect x="1889.59" y="1890" width="0.14" height="21" fill="hsl(27,70%,80%)"/>
+</g>
+<g><title>serde_json::deserialize_struct · 2 samples (0.08%)</title>
+<rect x="1890.33" y="2000" width="0.89" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>serde_json::deserialize_seq · 2 samples (0.08%)</title>
+<rect x="1890.33" y="1978" width="0.89" height="21" fill="hsl(27,70%,80%)"/>
+</g>
+<g><title>serde::visit_seq · 2 samples (0.08%)</title>
+<rect x="1890.33" y="1956" width="0.89" height="21" fill="hsl(27,70%,84%)"/>
+</g>
+<g><title>serde_json::deserialize_struct · 2 samples (0.08%)</title>
+<rect x="1890.33" y="1934" width="0.89" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>serde_json::deserialize_seq · 2 samples (0.08%)</title>
+<rect x="1890.33" y="1912" width="0.89" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>serde::visit_seq · 1 samples (0.04%)</title>
+<rect x="1890.33" y="1890" width="0.14" height="21" fill="hsl(27,70%,80%)"/>
+</g>
+<g><title>serde_json::…::marker::PhantomData::gnsscope · 1 samples (0.04%)</title>
+<rect x="1890.33" y="1868" width="0.14" height="21" fill="hsl(27,70%,84%)"/>
+</g>
+<g><title>serde_json::…::StrRead::parse_integer::gnsscope · 1 samples (0.04%)</title>
+<rect x="1890.33" y="1846" width="0.14" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>serde::visit_seq · 1 samples (0.04%)</title>
+<rect x="1891.08" y="1890" width="0.14" height="21" fill="hsl(27,70%,80%)"/>
+</g>
+<g><title>alloc::…::RadixFactor::grow_one::gnss_core · 1 samples (0.04%)</title>
+<rect x="1891.08" y="1868" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>alloc::raw_vec::RawVecInner::finish_grow::gnss_core · 1 samples (0.04%)</title>
+<rect x="1891.08" y="1846" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>_realloc · 1 samples (0.04%)</title>
+<rect x="1891.08" y="1824" width="0.14" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>_malloc_zone_realloc · 1 samples (0.04%)</title>
+<rect x="1891.08" y="1802" width="0.14" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>xzm_malloc_zone_malloc_type_realloc · 1 samples (0.04%)</title>
+<rect x="1891.08" y="1780" width="0.14" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>serde_json::deserialize_struct · 1 samples (0.04%)</title>
+<rect x="1891.82" y="2000" width="0.14" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>serde_json::deserialize_seq · 1 samples (0.04%)</title>
+<rect x="1891.82" y="1978" width="0.14" height="21" fill="hsl(27,70%,80%)"/>
+</g>
+<g><title>serde::visit_seq · 1 samples (0.04%)</title>
+<rect x="1891.82" y="1956" width="0.14" height="21" fill="hsl(27,70%,84%)"/>
+</g>
+<g><title>serde_json::deserialize_struct · 1 samples (0.04%)</title>
+<rect x="1891.82" y="1934" width="0.14" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>serde_core::…::read::StrRead::gnsscope · 1 samples (0.04%)</title>
+<rect x="1891.82" y="1912" width="0.14" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>serde_json::…::deserialize::PrimitiveVisitor::gnsscope · 1 samples (0.04%)</title>
+<rect x="1891.82" y="1890" width="0.14" height="21" fill="hsl(27,70%,80%)"/>
+</g>
+<g><title>serde_json::…::StrRead::parse_number::gnsscope · 1 samples (0.04%)</title>
+<rect x="1891.82" y="1868" width="0.14" height="21" fill="hsl(27,70%,84%)"/>
+</g>
+<g><title>serde_json::deserialize_struct · 1 samples (0.04%)</title>
+<rect x="1892.56" y="2000" width="0.14" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>serde_core::…::Deserializer::read::StrRead · 1 samples (0.04%)</title>
+<rect x="1892.56" y="1978" width="0.14" height="21" fill="hsl(27,70%,80%)"/>
+</g>
+<g><title>serde_json::deserialize_struct · 1 samples (0.04%)</title>
+<rect x="1892.56" y="1956" width="0.14" height="21" fill="hsl(27,70%,84%)"/>
+</g>
+<g><title>serde_json::…::read::StrRead::gnsscope · 1 samples (0.04%)</title>
+<rect x="1892.56" y="1934" width="0.14" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>serde_json::deserialize_struct · 6 samples (0.24%)</title>
+<rect x="1893.31" y="2022" width="3.86" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>serde_core::…::read::StrRead::gnsscope · 6 samples (0.24%)</title>
+<rect x="1893.31" y="2000" width="3.86" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>serde_json::deserialize_seq · 6 samples (0.24%)</title>
+<rect x="1893.31" y="1978" width="3.86" height="21" fill="hsl(27,70%,80%)"/>
+</g>
+<g><title>serde::visit_seq · 4 samples (0.16%)</title>
+<rect x="1893.31" y="1956" width="2.37" height="21" fill="hsl(27,70%,84%)"/>
+</g>
+<g><title>serde_json::…::deserialize::PrimitiveVisitor::gnsscope · 3 samples (0.12%)</title>
+<rect x="1893.31" y="1934" width="1.63" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>serde_json::…::StrRead::parse_number::gnsscope · 3 samples (0.12%)</title>
+<rect x="1893.31" y="1912" width="1.63" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>serde_json::…::deserialize::PrimitiveVisitor::gnsscope · 1 samples (0.04%)</title>
+<rect x="1895.54" y="1934" width="0.14" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>serde::visit_seq · 1 samples (0.04%)</title>
+<rect x="1896.28" y="1956" width="0.14" height="21" fill="hsl(27,70%,84%)"/>
+</g>
+<g><title>serde_json::…::read::StrRead::gnsscope · 1 samples (0.04%)</title>
+<rect x="1896.28" y="1934" width="0.14" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>serde_json::…::deserialize::PrimitiveVisitor::gnsscope · 1 samples (0.04%)</title>
+<rect x="1897.03" y="1956" width="0.14" height="21" fill="hsl(27,70%,84%)"/>
+</g>
+<g><title>gnsscope::archive::Archive::read_snapshot · 2 samples (0.08%)</title>
+<rect x="1897.77" y="2154" width="0.89" height="21" fill="hsl(27,70%,80%)"/>
+</g>
+<g><title>rusqlite::…::fallible_streaming_iterator::FallibleStreamingIterator::advance · 2 samples (0.08%)</title>
+<rect x="1897.77" y="2132" width="0.89" height="21" fill="hsl(27,70%,84%)"/>
+</g>
+<g><title>sqlite3_step · 2 samples (0.08%)</title>
+<rect x="1897.77" y="2110" width="0.89" height="21" fill="hsl(27,70%,72%)"/>
+</g>
+<g><title>sqlite3VdbeExec · 2 samples (0.08%)</title>
+<rect x="1897.77" y="2088" width="0.89" height="21" fill="hsl(27,70%,76%)"/>
+</g>
+<g><title>vdbeColumnFromOverflow · 2 samples (0.08%)</title>
+<rect x="1897.77" y="2066" width="0.89" height="21" fill="hsl(155,70%,80%)"/>
+</g>
+<g><title>accessPayload · 2 samples (0.08%)</title>
+<rect x="1897.77" y="2044" width="0.89" height="21" fill="hsl(155,70%,84%)"/>
+</g>
+<g><title>unixRead · 2 samples (0.08%)</title>
+<rect x="1897.77" y="2022" width="0.89" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<g><title>pread · 2 samples (0.08%)</title>
+<rect x="1897.77" y="2000" width="0.89" height="21" fill="hsl(155,70%,76%)"/>
+</g>
+<g><title>gnsscope::archive::Archive::read_snapshot · 1 samples (0.04%)</title>
+<rect x="1899.26" y="2154" width="0.14" height="21" fill="hsl(27,70%,80%)"/>
+</g>
+<g><title>rusqlite::…::string::String::gnsscope · 1 samples (0.04%)</title>
+<rect x="1899.26" y="2132" width="0.14" height="21" fill="hsl(27,70%,84%)"/>
+</g>
+<g><title>core::str::converts::from_utf8 · 1 samples (0.04%)</title>
+<rect x="1899.26" y="2110" width="0.14" height="21" fill="hsl(155,70%,72%)"/>
+</g>
+<text class="heading" x="20" y="2352">Thread_19148228: rune-task · 2528 samples</text>
+<g><title>Thread_19148228: rune-task · 2528 samples (100.00%)</title>
+<rect x="20.00" y="2542" width="1879.40" height="21" fill="hsl(155,70%,72%)"/>
+<text x="24.00" y="2557">Thread_19148228: rune-task</text>
+</g>
+<g><title>thread_start · 2528 samples (100.00%)</title>
+<rect x="20.00" y="2520" width="1879.40" height="21" fill="hsl(155,70%,76%)"/>
+<text x="24.00" y="2535">thread_start</text>
+</g>
+<g><title>_pthread_start · 2528 samples (100.00%)</title>
+<rect x="20.00" y="2498" width="1879.40" height="21" fill="hsl(155,70%,80%)"/>
+<text x="24.00" y="2513">_pthread_start</text>
+</g>
+<g><title>std::…::Thread::new::thread_start · 2528 samples (100.00%)</title>
+<rect x="20.00" y="2476" width="1879.40" height="21" fill="hsl(155,70%,84%)"/>
+<text x="24.00" y="2491">std::…::Thread::new::thread_start</text>
+</g>
+<g><title>std::…::FnOnce::call_once::vtable · 2528 samples (100.00%)</title>
+<rect x="20.00" y="2454" width="1879.40" height="21" fill="hsl(155,70%,72%)"/>
+<text x="24.00" y="2469">std::…::FnOnce::call_once::vtable</text>
+</g>
+<g><title>std::…::task::pool::worker · 2528 samples (100.00%)</title>
+<rect x="20.00" y="2432" width="1879.40" height="21" fill="hsl(155,70%,76%)"/>
+<text x="24.00" y="2447">std::…::task::pool::worker</text>
+</g>
+<g><title>rune_core::task::pool::worker · 2528 samples (100.00%)</title>
+<rect x="20.00" y="2410" width="1879.40" height="21" fill="hsl(155,70%,80%)"/>
+<text x="24.00" y="2425">rune_core::task::pool::worker</text>
+</g>
+<g><title>_pthread_cond_wait · 2528 samples (100.00%)</title>
+<rect x="20.00" y="2388" width="1879.40" height="21" fill="hsl(206,70%,84%)"/>
+<text x="24.00" y="2403">_pthread_cond_wait</text>
+</g>
+<g><title>__psynch_cvwait · 2528 samples (100.00%)</title>
+<rect x="20.00" y="2366" width="1879.40" height="21" fill="hsl(206,70%,72%)"/>
+<text x="24.00" y="2381">__psynch_cvwait</text>
+</g>
+</svg>

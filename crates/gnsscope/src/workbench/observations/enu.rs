@@ -88,12 +88,13 @@ pub(super) fn view(m: &Model, h: f32) -> El {
     } else {
         None
     };
-    let points = Arc::new(m.track.points.clone());
+    let points = Arc::clone(&m.track);
     let cursor = m.cursor;
     let focus_point = cursor_fix.or(held.map(|(_, p)| p));
     let canvas_points = Arc::clone(&points);
     let chart = canvas_with(move |[cw, ch], _| {
-        let v = View::new(&canvas_points, cw, ch);
+        let canvas_points = &canvas_points.points;
+        let v = View::new(canvas_points, cw, ch);
         let mut shape = Shape::new();
         let (e_lo, e_hi) = (v.east_at(v.x0), v.east_at(v.x1));
         let (n_lo, n_hi) = (v.north_at(v.y1), v.north_at(v.y0));
@@ -191,7 +192,8 @@ pub(super) fn view(m: &Model, h: f32) -> El {
                 if drag.cancelled() || !matches!(drag.phase, Phase::Down | Phase::Move) {
                     return;
                 }
-                let v = View::new(&drag_points, drag.w, drag.h);
+                let drag_points = &drag_points.points;
+                let v = View::new(drag_points, drag.w, drag.h);
                 let best = drag_points
                     .iter()
                     .enumerate()

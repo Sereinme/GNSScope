@@ -565,6 +565,7 @@ impl State {
             return;
         }
         self.save_workspace();
+        self.flush_deferred_tabs();
         self.replays.closed = true;
         self.cancel_replay();
         self.replays.shutdown();

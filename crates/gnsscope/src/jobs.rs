@@ -309,6 +309,12 @@ impl State {
                             }
                             return;
                         }
+                        // Keep one live update queued. The next delta starts at
+                        // the last enqueued epoch, even when Rune is busy.
+                        if pending.swap(true, Ordering::AcqRel) {
+                            return;
+                        }
+                        let pending = pending.clone();
                         let epochs = run.epochs[delivered..].to_vec();
                         delivered = run.epochs.len();
                         let (detection, scans) = (run.detection, run.scans);
@@ -325,6 +331,7 @@ impl State {
                             if s.follow {
                                 s.selected = partial.epochs.len().saturating_sub(1);
                             }
+                            pending.store(false, Ordering::Release);
                         });
                     });
                 let (status, outcome, run, message) = match result {
@@ -364,6 +371,9 @@ impl State {
                     "save_error"
                 };
                 processing.finish("receiver_to_saved", id, result);
+                // Return the potentially large preview to this worker for
+                // destruction. The UI never waits for the worker to receive it.
+                let (retire, preview) = std::sync::mpsc::sync_channel(1);
                 handle.update(move |s, _| {
                     if s.replays.closed {
                         return;
@@ -382,7 +392,8 @@ impl State {
                             _ => r.detection.map_or(0, |hit| hit.epoch),
                         });
                     }
-                    s.run = run;
+                    let previous = std::mem::replace(&mut s.run, run);
+                    let _ = retire.send(previous);
                     if let Err(e) = saved {
                         s.archive_error = Some(format!("Run was not saved: {e}"));
                     } else {
@@ -395,9 +406,11 @@ impl State {
                             s.save_workspace();
                         }
                     }
+                    s.flush_deferred_tabs();
                     s.advance_queue();
                     callback.finish("ui_final_callback", id, result);
                 });
+                drop(preview.recv());
             });
         if let Err(error) = result {
             self.cancellation = None;

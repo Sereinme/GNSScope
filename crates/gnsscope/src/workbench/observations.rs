@@ -74,6 +74,59 @@ pub(crate) struct OverviewState {
     page: f32,
     enu: f32,
     history: f32,
+    cache: std::cell::RefCell<Option<Summary>>,
+}
+
+// Only immutable completed runs have a stable identity. The cursor, selection,
+// layout and palette never affect these derivations. Keep one run per pane.
+#[derive(Clone)]
+struct Summary {
+    id: Option<i64>,
+    times: Arc<Vec<f32>>,
+    telemetry: bool,
+    hist: Arc<History>,
+    track: Arc<Track>,
+}
+
+impl OverviewState {
+    fn summary(&self, id: Option<i64>, epochs: &[Epoch], per_ms: f64) -> Summary {
+        let mut cache = self.cache.borrow_mut();
+        if let Some(data) = cache.as_ref()
+            && data.id == id
+            && data.times.len() == epochs.len()
+        {
+            return data.clone();
+        }
+        let data = Summary {
+            id,
+            times: Arc::new(
+                epochs
+                    .iter()
+                    .map(|e| (e.start_sample as f64 / per_ms) as f32)
+                    .collect(),
+            ),
+            telemetry: epochs
+                .iter()
+                .any(|e| !e.telemetry.satellites.is_empty() || e.telemetry.position.is_some()),
+            hist: Arc::new(History::new(epochs)),
+            track: Arc::new(Track::new(epochs)),
+        };
+        *cache = id.map(|_| data.clone());
+        data
+    }
+}
+
+#[test]
+fn summary_only_reuses_the_selected_immutable_record() {
+    let state = OverviewState::default();
+    let a = state.summary(Some(1), &[], 1.);
+    assert!(Arc::ptr_eq(&a.hist, &state.summary(Some(1), &[], 1.).hist));
+    assert!(!Arc::ptr_eq(&a.hist, &state.summary(Some(2), &[], 1.).hist));
+    let live = state.summary(None, &[], 1.);
+    assert!(!Arc::ptr_eq(
+        &live.track,
+        &state.summary(None, &[], 1.).track
+    ));
 }
 
 pub(super) fn view(state: &crate::workspace::Analysis<'_>, t: Theme, stacked: bool) -> El {
@@ -173,8 +226,8 @@ struct Model<'a> {
     fix: Option<&'a Position>,
     /// False for runs saved before per-epoch telemetry existed.
     telemetry: bool,
-    hist: History,
-    track: Track,
+    hist: Arc<History>,
+    track: Arc<Track>,
     page: f32,
     enu_width: f32,
     hist_width: f32,
@@ -186,16 +239,17 @@ impl<'a> Model<'a> {
         let settings = state.shown_settings();
         let epochs: &[Epoch] = run.map_or(&[][..], |run| run.epochs.as_slice());
         let per_ms = settings.samples_per_ms().max(1) as f64;
-        let times = epochs
-            .iter()
-            .map(|epoch| (epoch.start_sample as f64 / per_ms) as f32)
-            .collect();
+        let Summary {
+            times,
+            telemetry,
+            hist,
+            track,
+            ..
+        } = state
+            .overview
+            .summary(state.completed_run_id(), epochs, per_ms);
         let cursor = state.cursor().min(epochs.len().saturating_sub(1));
-        let telemetry = epochs.iter().any(|epoch| {
-            !epoch.telemetry.satellites.is_empty() || epoch.telemetry.position.is_some()
-        });
         let telemetry_at = epochs.get(cursor).map(|epoch| &epoch.telemetry);
-        let hist = History::new(epochs);
         let mut lost_at_cursor = [false; 256];
         if let Some(data) = telemetry_at {
             for sat in &data.satellites {
@@ -215,7 +269,7 @@ impl<'a> Model<'a> {
             t,
             epochs,
             has_run: !epochs.is_empty(),
-            times: Arc::new(times),
+            times,
             duration: run.map_or(1, |run| run.duration_ms(settings)).max(1) as f32,
             cursor,
             focus: state
@@ -235,7 +289,7 @@ impl<'a> Model<'a> {
             fix: telemetry_at.and_then(|data| data.position.as_ref()),
             telemetry,
             hist,
-            track: Track::new(epochs),
+            track,
             page,
             enu_width: if overview.enu > 1.0 {
                 overview.enu

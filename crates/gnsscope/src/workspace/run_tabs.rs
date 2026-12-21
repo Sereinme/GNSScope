@@ -79,6 +79,7 @@ pub(super) struct RunTabs {
     // Also identifies the last analysis while a draft, queue item or summary is selected.
     last: Option<i64>,
     dirty: bool,
+    deferred: bool,
 }
 
 pub(super) struct Restore {
@@ -179,6 +180,7 @@ impl RunTabs {
             open,
             last: Some(last),
             dirty,
+            deferred: false,
         })
     }
 
@@ -235,14 +237,27 @@ impl State {
     }
 
     fn persist_tabs(&mut self) {
+        self.write_tabs(self.busy());
+    }
+
+    pub(crate) fn flush_deferred_tabs(&mut self) {
+        if self.workspace.tabs.deferred {
+            self.write_tabs(false);
+        }
+    }
+
+    fn write_tabs(&mut self, defer_busy: bool) {
         let tabs = &mut self.workspace.tabs;
         if !self.ui.restore_run || !tabs.dirty || self.replays.closed {
             return;
         }
         let Some(db) = &self.archive else { return };
         let json = tabs.encode().expect("serializable workspace");
-        match db.remember(PREFERENCE, &json) {
-            Ok(()) => tabs.dirty = false,
+        match db.write_preference(PREFERENCE, &json, defer_busy) {
+            Ok(saved) => {
+                tabs.dirty = !saved;
+                tabs.deferred = !saved;
+            }
             Err(error) => {
                 self.archive_error = Some(format!("Could not save analysis workspace: {error}"))
             }

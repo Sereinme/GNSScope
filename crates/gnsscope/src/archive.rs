@@ -194,8 +194,26 @@ impl Archive {
     }
 
     pub fn remember(&self, name: &str, value: &str) -> Result<()> {
-        self.connect()?.execute("INSERT INTO workbench_preferences(name,value) VALUES (?1,?2) ON CONFLICT(name) DO UPDATE SET value=excluded.value", params![name,value])?;
-        Ok(())
+        self.write_preference(name, value, false).map(|_| ())
+    }
+
+    // A snapshot commit can own the WAL writer for several frames. Only tab
+    // checkpoints can defer a busy write and retry after the receiver finishes.
+    pub(super) fn write_preference(
+        &self,
+        name: &str,
+        value: &str,
+        defer_busy: bool,
+    ) -> Result<bool> {
+        let db = self.connect()?;
+        if defer_busy {
+            db.busy_timeout(Duration::ZERO)?;
+        }
+        match db.execute("INSERT INTO workbench_preferences(name,value) VALUES (?1,?2) ON CONFLICT(name) DO UPDATE SET value=excluded.value", params![name,value]) {
+            Ok(_) => Ok(true),
+            Err(e) if defer_busy && e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) => Ok(false),
+            Err(e) => Err(e.into()),
+        }
     }
 
     pub fn save(&self, record: &mut Record, run: Option<&Run>) -> Result<()> {

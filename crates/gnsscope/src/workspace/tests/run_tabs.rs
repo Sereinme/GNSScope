@@ -11,6 +11,28 @@ fn ids(s: &State) -> Vec<i64> {
 }
 
 #[test]
+fn tab_changes_during_a_snapshot_commit_flush_the_latest_view() {
+    let path = archive::test_directory("tabs-during-commit").join("runs.sqlite3");
+    let db = Archive::at(path.clone()).unwrap();
+    record(&db);
+    let mut s = restart(&db);
+    let mut writer = rusqlite::Connection::open(path).unwrap();
+    let tx = writer
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    s.status = crate::Status::Running;
+    for cursor in [12, 24] {
+        s.select(cursor);
+        s.save_workspace();
+        assert!(s.archive_error.is_none());
+    }
+    tx.commit().unwrap();
+    s.status = crate::Status::Complete;
+    s.flush_deferred_tabs();
+    assert_eq!(restart(&db).cursor(), 24);
+}
+
+#[test]
 fn three_tabs_restore_in_order_with_independent_panes_events_and_transport() {
     let (db, [a, b, c]) = library();
     let mut s = restart(&db);

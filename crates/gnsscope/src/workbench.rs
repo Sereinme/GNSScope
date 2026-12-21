@@ -581,6 +581,27 @@ fn grid(width: f32, height: f32, columns: usize, rows: usize, t: Theme) -> Shape
     shape
 }
 
+// A time or frequency trace is ordered along x. Two triangles per interval
+// avoid ear-clipping a long concave polygon on every cursor movement. Rune
+// suppresses antialiasing on shared edges within one triangles operation.
+fn shade_trace(shape: Shape, trace: &[[f32; 2]], baseline: f32, ink: Color) -> Shape {
+    let mut vertices = Vec::with_capacity(trace.len().saturating_sub(1) * 6);
+    for &[a, b] in trace.array_windows() {
+        if b[0] <= a[0] {
+            continue;
+        }
+        let left = [a[0], baseline];
+        let right = [b[0], baseline];
+        if a != left {
+            vertices.extend([a, b, left]);
+        }
+        if b != right {
+            vertices.extend([b, right, left]);
+        }
+    }
+    shape.triangles(vertices, [ink])
+}
+
 fn profile(shape: Shape, trace: Vec<[f32; 2]>, height: f32, ink: Color) -> Shape {
     match trace.as_slice() {
         [] => shape,
@@ -588,10 +609,8 @@ fn profile(shape: Shape, trace: Vec<[f32; 2]>, height: f32, ink: Color) -> Shape
             vec![[x - 3.0, y], [x, y - 3.0], [x + 3.0, y], [x, y + 3.0]],
             ink,
         ),
-        [first, .., last] => {
-            let mut area = trace.clone();
-            area.extend([[last[0], height - PLOT_PAD], [first[0], height - PLOT_PAD]]);
-            shape.fill(area, ink.alpha(0.16)).stroke(trace, 1.45, ink)
+        _ => {
+            shade_trace(shape, &trace, height - PLOT_PAD, ink.alpha(0.16)).stroke(trace, 1.45, ink)
         }
     }
 }
