@@ -65,6 +65,11 @@ jobs:
           test -s "$app/Contents/Resources/Workbench.icns"
           lipo "$app/Contents/MacOS/GNSScope" -verify_arch "${{ matrix.arch }}"
           hdiutil verify target/release/dist/*.dmg
+      - name: Run macOS release smoke (headless)
+        run: |
+          python3 -B scripts/check-release-smoke.py \
+            --binary target/release/bundle/osx/GNSScope.app/Contents/MacOS/GNSScope \
+            --output-dir "$RUNNER_TEMP/smoke-macos-${{ matrix.arch }}"
       - uses: actions/upload-artifact@v4
         with:
           name: gnsscope-macos-${{ matrix.arch }}
@@ -83,7 +88,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libfontconfig1-dev libx11-dev libx11-xcb-dev libxkbcommon-dev \
-            libxkbcommon-x11-dev libwayland-dev libvulkan1 libdbus-1-dev pkg-config desktop-file-utils
+            libxkbcommon-x11-dev libwayland-dev libvulkan1 mesa-vulkan-drivers libdbus-1-dev pkg-config desktop-file-utils
       - run: cargo build --release --locked -p gnsscope
       - name: Build and inspect Linux packages
         run: |
@@ -102,6 +107,13 @@ jobs:
           done
           ldd target/release/gnsscope | tee "$RUNNER_TEMP/deps"
           if grep -q 'not found' "$RUNNER_TEMP/deps"; then exit 1; fi
+      - name: Run Linux release smoke (headless, no display)
+        # The smoke script unsets DISPLAY/WAYLAND_DISPLAY: Rune's headless --snap path
+        # renders through Vulkan, using the lavapipe software driver installed above.
+        run: |
+          python3 -B scripts/check-release-smoke.py \
+            --binary "$RUNNER_TEMP/GNSScope-${{ needs.version.outputs.version }}/bin/gnsscope" \
+            --output-dir "$RUNNER_TEMP/smoke-linux"
       - uses: actions/upload-artifact@v4
         with:
           name: gnsscope-linux-x86_64
@@ -150,6 +162,12 @@ jobs:
           Compress-Archive -Path "$portable\*" -DestinationPath $zip
           Expand-Archive -Path $zip -DestinationPath "$env:RUNNER_TEMP/check"
           if ((Get-FileHash $sourceExe).Hash -ne (Get-FileHash "$env:RUNNER_TEMP/check/GNSScope.exe").Hash) { throw 'Invalid portable executable' }
+      - name: Run Windows release smoke (headless)
+        # Headless --snap needs no interactive desktop; Rune selects the software WARP
+        # adapter when the runner exposes no display GPU.
+        shell: pwsh
+        run: |
+          python -B scripts/check-release-smoke.py --binary "$env:RUNNER_TEMP/check/GNSScope.exe" --output-dir "$env:RUNNER_TEMP/smoke-windows"
       - uses: actions/upload-artifact@v4
         with:
           name: gnsscope-windows-x86_64
@@ -161,7 +179,10 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    if: >-
+      github.event_name == 'push' && github.ref_type == 'tag' &&
+      needs.macos.result == 'success' && needs.linux.result == 'success' &&
+      needs.windows.result == 'success'
     needs: [macos, linux, windows]
     runs-on: ubuntu-24.04
     permissions:
