@@ -1,0 +1,16 @@
+{
+  "schema": "GNSScope.figure.v1",
+  "version": "0.8.0-dev.1",
+  "title": "C/N0",
+  "runs": [
+    {"id": 1, "signal": "GPS L1 C/A"},
+    {"id": 3, "signal": "GPS-L2C"}
+  ],
+  "series": [],
+  "baseline_id": 1,
+  "time_basis": "recording_elapsed",
+  "x_unit": "Elapsed time (s)",
+  "y_unit": "C/N0 (dB-Hz)",
+  "size_px": [2400, 1500],
+  "dpi": 300
+}

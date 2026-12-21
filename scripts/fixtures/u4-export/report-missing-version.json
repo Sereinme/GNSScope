@@ -1,0 +1,10 @@
+{
+  "schema": "GNSScope.figure.v1",
+  "title": "C/N0",
+  "runs": [
+    {"id": 1, "signal": "GPS L1 C/A"},
+    {"id": 3, "signal": "GPS-L2C"}
+  ],
+  "series": [],
+  "baseline_id": 1
+}
