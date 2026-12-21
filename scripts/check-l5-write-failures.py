@@ -9,10 +9,11 @@ Use Python 3.9+ as an unprivileged user. Example from the project root:
     --gnsscope target/release/gnsscope
 
 The output must be new and below this project's target/. Each case creates its
-own library and isolated home. Only small, verified macOS HFS+ images are
+own library and isolated home. Only small, verified macOS disk images are
 filled. No privileges, user library, live input, system dialogs or clicks are
-needed. The images are detached and discarded. Logs, trees, snapshots and
-SHA-256 evidence stay under --out. EFBIG is a separate child file-size limit.
+needed. If image ownership cannot be verified, inspect the case's cleanup.json
+and hdiutil info -plist before intervening. Logs, trees, snapshots and SHA-256
+evidence stay under --out. EFBIG is a separate child file-size limit.
 By default --gnsscope uses a two-second prefix from l5_navigation static.
 Supply --iq to use a short synthetic signed Int8 L5 fixture instead. Without
 --gnsscope only archive checks run. Exit 1 means a check failed. A successful
@@ -25,10 +26,12 @@ import hashlib
 import json
 import os
 import plistlib
+import re
 import runpy
 import shutil
 import signal
 import sqlite3
+import stat
 import subprocess
 import sys
 import time
@@ -89,35 +92,87 @@ def free_bytes(fd):
 class DiskImage:
     """A fixed-size private image. Hold the mount open until all retries finish."""
 
-    def __init__(self, root, size=4):
-        check(size in (4, 16), 'unsupported disk size')
+    def __init__(self, root, size=4, *, filesystem='HFS+'):
+        check((filesystem, size) in (('HFS+', 4), ('HFS+', 16), ('ExFAT', 32)),
+              'unsupported disk image')
         self.root, self.size = root, size
+        self.filesystem = filesystem
         self.img, self.mnt = root / 'volume.dmg', root / 'volume'
-        self.fd = None
+        self.fd = self.disk = self.pid = self.image_stat = self.mount_stat = None
 
     def command(self, name, *args):
         with (self.root / (name + '.log')).open('xb') as log:
             result = subprocess.run([HDIUTIL, *args], cwd=self.root, stdout=subprocess.PIPE,
                                     stderr=log, timeout=90, check=False)
-        (self.root / (name + '.out')).write_bytes(result.stdout)
+        with (self.root / (name + '.out')).open('xb') as out:
+            out.write(result.stdout)
         return result
+
+    def attached_disk(self):
+        # The attach process may time out after the OS has attached the disk,
+        # even before any volume is mounted. Never infer ownership from a path
+        # being a mount point. Query again before *each* detach, including force.
+        info = subprocess.run([HDIUTIL, 'info', '-plist'], capture_output=True, check=True, timeout=20)
+        images = plistlib.loads(info.stdout)['images']
+        check(isinstance(images, list), 'invalid image inventory')
+        matches = [i for i in images if i.get('image-path') == str(self.img)]
+        if not matches:
+            check(not self.mnt.is_mount(), f'unknown mount at {self.mnt}')
+            check(self.pid is None or not any(i.get('hdid-pid') == self.pid for i in images),
+                  'attachment lost its image path')
+            return None
+        check(self.image_stat is not None and len(matches) == 1, f'unknown attachment for {self.img}')
+        image = matches[0]
+        check(os.path.samestat(self.image_stat, self.img.lstat()), 'image was replaced')
+        pid = image['hdid-pid']
+        check(image['owner-uid'] == os.getuid() and pid > 0 and self.pid in (None, pid),
+              'missing or changed attachment owner')
+        entries = image['system-entities']
+        disks = [e['dev-entry'] for e in entries if re.fullmatch(r'/dev/disk[0-9]+', e['dev-entry'])]
+        check(len(disks) == 1 and self.disk in (None, disks[0]), 'missing or changed image device')
+        disk = disks[0]
+        check(stat.S_ISBLK(os.stat(disk).st_mode) and
+              all(re.fullmatch(disk + r'(s[0-9]+)?', e['dev-entry']) for e in entries),
+              'unexpected image device or partition')
+        mounted = [e for e in entries if 'mount-point' in e]
+        if mounted or self.mnt.is_mount():
+            check(len(mounted) == 1 and mounted[0]['mount-point'] == str(self.mnt)
+                  and self.mnt.is_mount() and not self.mnt.is_symlink(), 'unverified image mount')
+            device = os.stat(mounted[0]['dev-entry']).st_rdev
+            check(device == self.mnt.stat().st_dev == getattr(self, 'dev', device)
+                  and device != self.root.stat().st_dev, 'image device mismatch')
+        self.disk, self.pid = disk, pid
+        return disk
 
     def __enter__(self):
         check(shutil.disk_usage(self.root).free >= (self.size + 64) * MIB,
               'insufficient host space for a bounded image and logs')
-        self.mnt.mkdir()
         check(not os.path.lexists(self.img), 'disk image already exists')
-        self.command('create', 'create', '-size', f'{self.size}m', '-fs', 'HFS+',
-                     '-volname', 'GNSScopeQA', '-o', self.img, '-quiet').check_returncode()
+        # A still-attached image can outlive its original directory entry.
+        self.attached_disk()
         try:
+            self.mnt.mkdir()
+            self.mount_stat = self.mnt.lstat()
+            try:
+                self.command('create', 'create', '-size', f'{self.size}m', '-fs', self.filesystem,
+                             '-volname', 'GNSScopeQA', '-o', self.img, '-quiet').check_returncode()
+            finally:
+                if os.path.lexists(self.img):
+                    created = self.img.lstat()
+                    check(stat.S_ISREG(created.st_mode) and created.st_nlink == 1, 'unexpected image file')
+                    self.image_stat = created
+            check(self.image_stat is not None, 'no disk image created')
             attach = self.command('attach', 'attach', '-nobrowse', '-noautoopen', '-plist',
                                   '-mountpoint', self.mnt, self.img)
             attach.check_returncode()
             volumes = [e for e in plistlib.loads(attach.stdout)['system-entities'] if 'mount-point' in e]
+            kind = 'hfs' if self.filesystem == 'HFS+' else 'exfat'
             check(len(volumes) == 1 and volumes[0]['mount-point'] == str(self.mnt)
-                  and volumes[0]['volume-kind'] == 'hfs' and self.mnt.is_mount(), 'wrong image mount')
+                  and volumes[0]['volume-kind'] == kind and self.mnt.is_mount(), 'wrong image mount')
             self.fd = os.open(self.mnt, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             self.dev = os.fstat(self.fd).st_dev
+            check(self.attached_disk() and os.stat(volumes[0]['dev-entry']).st_rdev == self.dev,
+                  'attach result does not match the live disk image')
             fs = os.fstatvfs(self.fd)
             self.block = fs.f_frsize
             self.capacity = fs.f_blocks * self.block
@@ -134,7 +189,7 @@ class DiskImage:
     def reserve(self, remaining, audit):
         # Open exclusively relative to the verified volume descriptor. An
         # unmounted path can never redirect the filler to its parent filesystem.
-        check(self.fd is not None and self.mnt.is_mount() and self.mnt.stat().st_dev == self.dev
+        check(self.fd is not None and self.disk and self.mnt.is_mount() and self.mnt.stat().st_dev == self.dev
               and self.dev != self.root.stat().st_dev and os.fstat(self.fd).st_dev == self.dev,
               'mount changed')
         check(0 <= remaining < free_bytes(self.fd) and remaining % self.block == 0, 'invalid space budget')
@@ -156,20 +211,52 @@ class DiskImage:
             audit['after_fault'] = free_bytes(fd)
         audit['after_release'] = free_bytes(self.fd)
 
+    def detach(self, notes):
+        for name, flags in [('detach', ()), ('force-detach', ('-force',))]:
+            disk = self.attached_disk()
+            if disk is None:
+                return
+            try:
+                self.command(name, 'detach', *flags, disk).check_returncode()
+            except (OSError, subprocess.SubprocessError) as error:
+                # Even a timeout can mean the device has already gone away.
+                notes.append(f'{name}: {error}')
+        check(self.attached_disk() is None, 'image device is still attached')
+
     def close(self):
+        if self.mount_stat is None:
+            return
+        errors, notes = [], []
+
+        def attempt(action, *args):
+            try:
+                action(*args)
+                return True
+            except Exception as error:
+                errors.append(f'{action.__name__}: {error}')
+                return False
+
+        def remove(path, original, operation):
+            if original is not None and os.path.lexists(path):
+                check(not path.is_mount() and os.path.samestat(original, path.lstat()),
+                      f'refusing to remove a mounted or replaced path: {path}')
+                operation()
+
         if self.fd is not None:
-            os.close(self.fd)
+            attempt(os.close, self.fd)
             self.fd = None
-        if self.mnt.is_mount():
-            check(not hasattr(self, 'dev') or self.mnt.stat().st_dev == self.dev,
-                  'refusing to detach a replaced mount')
-            result = self.command('detach', 'detach', self.mnt)
-            if result.returncode and self.mnt.is_mount():
-                self.command('force-detach', 'detach', '-force', self.mnt).check_returncode()
-        check(not self.mnt.is_mount(), f'image is still mounted at {self.mnt}')
-        if self.mnt.exists():
-            self.mnt.rmdir()
-        self.img.unlink()
+        detached = attempt(self.detach, notes)
+        attempt(remove, self.mnt, self.mount_stat, self.mnt.rmdir)
+        if detached and self.image_stat is None and os.path.lexists(self.img):
+            errors.append('unverified image file retained')
+        elif detached:
+            attempt(remove, self.img, self.image_stat, self.img.unlink)
+        audit = dict(image=self.img, mount=self.mnt, disk=self.disk, hdid_pid=self.pid, detached=detached,
+                     notes=notes, errors=errors)
+        attempt(save, self.root / 'cleanup.json', audit)
+        if errors:
+            raise RuntimeError(f'Image cleanup incomplete. Inspect hdiutil info -plist and {audit}')
+        self.mount_stat = None
 
     def __exit__(self, *_):
         self.close()
