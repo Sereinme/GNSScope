@@ -18,10 +18,10 @@ pub(super) use scene::thermal;
 mod tests;
 
 pub(super) type Job = Box<dyn FnOnce() -> Document + Send>;
-type CsvJob = Box<dyn FnOnce(&mut dyn Write, Option<Range>, &AtomicBool) -> io::Result<()> + Send>;
+type StreamJob = Box<dyn FnOnce(&mut dyn Write, Options, &AtomicBool) -> io::Result<()> + Send>;
 pub(super) enum Export {
     Figure(Job),
-    Csv(CsvJob),
+    Stream(StreamJob),
 }
 pub(super) type Range = [f64; 2];
 #[derive(Clone, Copy, Default)]
@@ -126,11 +126,11 @@ pub(super) struct Document {
     pub details: Value,
 }
 #[derive(Clone, Copy)]
-struct Options {
-    width: u32,
-    height: u32,
-    x: Option<Range>,
-    y: Option<Range>,
+pub(super) struct Options {
+    pub width: u32,
+    pub height: u32,
+    pub x: Option<Range>,
+    pub y: Option<Range>,
 }
 pub(super) struct Csv<'a> {
     pub runs: &'a [Identity],
@@ -141,7 +141,7 @@ pub(super) struct Csv<'a> {
     pub heat: bool,
 }
 impl Document {
-    fn select(&mut self, options: Options) {
+    pub(super) fn select(&mut self, options: Options) {
         // Coordinate limits clip the figure. Only independent time/frequency
         // bounds select rows. Keep missing coordinates and all EN trajectory rows.
         for c in &mut self.curves {
@@ -229,23 +229,61 @@ impl Csv<'_> {
         Ok(count)
     }
 }
+#[derive(Default)]
+pub(super) struct Coverage {
+    pub count: usize,
+    counts: std::collections::BTreeMap<&'static str, usize>,
+    prns: std::collections::BTreeSet<u8>,
+    breaks: usize,
+    first: Option<Stamp>,
+    last: Option<Stamp>,
+}
+impl Coverage {
+    pub fn add(&mut self, d: &Datum, heat: bool) {
+        self.count += 1;
+        *self.counts.entry(d.status(heat)).or_default() += 1;
+        self.prns.extend(d.prn);
+        self.breaks += usize::from(d.split);
+        if self.first.is_none_or(|s| d.stamp.sample < s.sample) {
+            self.first = Some(d.stamp);
+        }
+        if self.last.is_none_or(|s| d.stamp.sample >= s.sample) {
+            self.last = Some(d.stamp);
+        }
+    }
+    pub fn series(&self, name: &str, run: usize, raw: bool) -> Value {
+        let bounds = [self.first, self.last].map(|s| {
+            s.map(|d| json!({"sample":d.sample,"elapsed_s":d.elapsed,"gps_week_sow":d.gps}))
+        });
+        json!({"name":name,"run_index":run,"input_only":raw,"samples":self.count,"status":self.counts,"prns":self.prns,"breaks":self.breaks,"time_bounds":bounds})
+    }
+}
+
 impl Document {
-    fn report(&self, o: Options) -> Value {
+    pub(super) fn report(&self, o: Options) -> Value {
+        let curves = self
+            .curves
+            .iter()
+            .map(|c| {
+                let mut coverage = Coverage::default();
+                for d in &c.rows {
+                    coverage.add(d, self.heat.is_some());
+                }
+                coverage.series(&c.label, c.run, c.raw_only)
+            })
+            .collect();
+        self.report_with(o, curves)
+    }
+    pub(super) fn report_with(&self, o: Options, curves: Vec<Value>) -> Value {
         let runs:Vec<_>=self.runs.iter().map(|r|json!({
             "id":r.id,"name":r.name,"constellation":"GPS","signal":r.settings.signal.title(),
             "component":r.component(),"source":r.source.name(),"encoding":r.source.format(),
             "source_kind":r.provenance(),"settings":r.settings
         })).collect();
-        let curves:Vec<_>=self.curves.iter().map(|c|{
-            let mut counts=std::collections::BTreeMap::new();let mut breaks=0;let mut prns=std::collections::BTreeSet::new();
-            for d in &c.rows{*counts.entry(d.status(self.heat.is_some())).or_insert(0usize)+=1;breaks+=usize::from(d.split);prns.extend(d.prn)}
-            let bounds=[c.rows.iter().min_by_key(|d|d.stamp.sample),c.rows.iter().max_by_key(|d|d.stamp.sample)].map(|v|v.map(|d|json!({"sample":d.stamp.sample,"elapsed_s":d.stamp.elapsed,"gps_week_sow":d.stamp.gps})));
-            json!({"name":c.label,"run_index":c.run,"input_only":c.raw_only,"samples":c.rows.len(),"status":counts,"prns":prns,"breaks":breaks,"time_bounds":bounds})
-        }).collect();
         json!({"schema":"GNSScope.figure.v1","version":env!("CARGO_PKG_VERSION"),"title":self.title,"runs":runs,"series":curves,"baseline_id":self.baseline,"time_basis":self.clock,"x_unit":self.x,"y_unit":self.y,"power_unit":self.heat.as_ref().map(|_|"dBFS/bin"),"x_limits":o.x,"y_limits":o.y,"size_px":[o.width,o.height],"dpi":300,"selection":self.details,"missing_policy":"not_sampled = no observation at this snapshot, missing = unavailable value, break_before = segment boundary. Empty fields are not zero. No uniform resampling.","timing":"Elapsed = sample / archived sample rate. Elapsed alignment does not establish synchronization. Absolute matching requires complete corrected GPS week and SOW. No cross-frequency fusion.","source_note":"file_unverified may include synthetic IQ. Simulation cannot be inferred from file names."})
     }
 }
-fn within(v: Option<f64>, limits: Option<Range>) -> bool {
+pub(super) fn within(v: Option<f64>, limits: Option<Range>) -> bool {
     v.zip(limits).is_none_or(|(x, [a, b])| (a..=b).contains(&x))
 }
 fn num(v: Option<impl ToString>) -> String {
@@ -261,18 +299,24 @@ fn save(path: &Path, format: &str, mut doc: Document, options: Options) -> io::R
         match format {
             "csv" => doc.csv(&mut out)?,
             "json" => serde_json::to_writer_pretty(&mut out, &doc.report(options))?,
-            _ => {
-                let scene = scene::layout(&doc, options)?;
-                match format {
-                    "svg" => vector::svg(&scene, &mut out)?,
-                    "pdf" => vector::pdf(&scene, &mut out)?,
-                    "png" => raster::png(&scene, &mut out)?,
-                    _ => return Err(io::Error::other("Unknown format")),
-                }
-            }
+            _ => render(&doc, format, options, &mut out)?,
         }
         Ok(())
     })
+}
+pub(super) fn render(
+    doc: &Document,
+    format: &str,
+    options: Options,
+    mut out: &mut dyn Write,
+) -> io::Result<()> {
+    let scene = scene::layout(doc, options)?;
+    match format {
+        "svg" => vector::svg(&scene, &mut out),
+        "pdf" => vector::pdf(&scene, &mut out),
+        "png" => raster::png(&scene, &mut out),
+        _ => Err(io::Error::other("Unknown format")),
+    }
 }
 fn publish(
     path: &Path,

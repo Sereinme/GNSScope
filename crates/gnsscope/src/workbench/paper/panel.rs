@@ -100,14 +100,14 @@ fn export(
         }
         s.paper.busy = true;
         let cancel = std::sync::Arc::<AtomicBool>::default();
-        s.paper.cancel = matches!(job, Export::Csv(_)).then(|| cancel.clone());
+        s.paper.cancel = matches!(job, Export::Stream(_)).then(|| cancel.clone());
         let worker = std::thread::Builder::new()
             .name("paper-export".into())
             .spawn(move || {
                 let result = match job {
                     Export::Figure(make) => save(&path, ext, make(), options),
-                    Export::Csv(write) => {
-                        publish(&path, &cancel, |out| write(out, options.x, &cancel))
+                    Export::Stream(write) => {
+                        publish(&path, &cancel, |out| write(out, options, &cancel))
                     }
                 };
                 handle.update(move |s, _| {
@@ -121,10 +121,7 @@ fn export(
                         if s.paper.owner == origin {
                             s.paper.notice = Some(Notice::Cancelled)
                         } else {
-                            s.notice = Some(
-                                l.choose("CSV export cancelled", "CSV 导出已取消")
-                                    .to_owned(),
-                            )
+                            s.notice = Some(l.choose("Export cancelled", "导出已取消").to_owned())
                         }
                         return;
                     }
@@ -182,7 +179,7 @@ pub(in crate::workbench) fn comparison_tray(
     t: Theme,
     owner: String,
     units: &str,
-    prepare: impl Fn(&State, bool) -> Export + 'static,
+    prepare: impl Fn(&State, &'static str) -> Export + 'static,
 ) -> El {
     let (button, editor) = parts(s, t, owner, units, [None, None], true, prepare);
     col().min_w(0.).gap(ITEM_GAP).child(button).children(editor)
@@ -194,7 +191,7 @@ fn parts(
     units: &str,
     defaults: [Option<Range>; 2],
     enabled: bool,
-    prepare: impl Fn(&State, bool) -> Export + 'static,
+    prepare: impl Fn(&State, &'static str) -> Export + 'static,
 ) -> (El, Option<El>) {
     let p = &s.paper;
     let l = s.ui.language;
@@ -370,7 +367,7 @@ fn parts(
             if let Some(o) = options
                 && !s.paper.busy
             {
-                export(s, tx, &stem, ext, o, get(s, ext == "csv"))
+                export(s, tx, &stem, ext, o, get(s, ext))
             }
         }));
     }
@@ -380,7 +377,7 @@ fn parts(
             let button = icon_button(
                 t,
                 "paper-cancel",
-                l.choose("Cancel CSV export", "取消 CSV 导出"),
+                l.choose("Cancel export", "取消导出"),
                 Icon::Stop,
                 false,
                 false,
@@ -413,9 +410,9 @@ fn parts(
                 t.danger,
             ),
             Notice::Cancelled => {
-                let retry = l.choose("Select CSV to retry", "选择 CSV 重试");
+                let retry = l.choose("Choose a format to retry", "选择格式重试");
                 (
-                    l.choose("CSV export cancelled", "CSV 导出已取消"),
+                    l.choose("Export cancelled", "导出已取消"),
                     retry,
                     retry,
                     t.muted,

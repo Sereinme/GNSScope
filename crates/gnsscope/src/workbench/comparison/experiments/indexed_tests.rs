@@ -265,18 +265,62 @@ fn measure_six_channels() {
         assert_eq!(row.publications, (loc.end / STEP - first + 1) as usize);
         assert!(row.plots[1].points.len() <= 3072);
     }
-    if matches!(mode.as_str(), "export" | "stream" | "document") {
+    if matches!(
+        mode.as_str(),
+        "export" | "stream" | "document" | "svg" | "pdf" | "png" | "json" | "json-full"
+    ) {
+        let mut draft = crate::Draft::default();
+        draft.select_signal(Signal::L5);
         let id = Identity {
             id: Some(5),
             source: Source::Zero,
-            settings: Settings {
-                signal: Signal::L5,
-                ..Default::default()
-            },
+            settings: draft.settings().unwrap(),
             name: "test".into(),
             simulated: false,
         };
         let timer = Instant::now();
+        if matches!(mode.as_str(), "svg" | "pdf" | "png" | "json" | "json-full") {
+            let options = crate::workbench::paper::Options {
+                width: 2400,
+                height: 1500,
+                x: None,
+                y: None,
+            };
+            let mut output = Vec::new();
+            if mode == "json-full" {
+                let doc = export::document(1, &r, &p, vec![id], &Input::None);
+                serde_json::to_writer_pretty(&mut output, &doc.report(options)).unwrap();
+            } else {
+                export::Selection {
+                    metric: 1,
+                    report: &r,
+                    prefs: &p,
+                    input: &Input::None,
+                    runs: vec![id],
+                }
+                .write(&mut output, &mode, options, &AtomicBool::new(false))
+                .unwrap();
+            }
+            println!(
+                "mode={mode} seconds={end} export_ms={:.3} bytes={}",
+                timer.elapsed().as_secs_f64() * 1000.,
+                output.len()
+            );
+            assert!(!output.is_empty());
+            if mode.starts_with("json") {
+                let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
+                assert_eq!(json["series"][0]["samples"], row.publications);
+                assert_eq!(json["series"][1]["samples"], row.publications * 6);
+                assert_eq!(
+                    json["selection"]["common_window_statistics_before_axis_crop"][0]["cn0_count"],
+                    reference.n as f64
+                );
+            }
+            if let Some(path) = std::env::var_os("COMPARE_OUTPUT") {
+                std::fs::write(path, output).unwrap();
+            }
+            return;
+        }
         if mode != "export" {
             use std::io::{BufWriter, Write};
             let path = std::env::var_os("COMPARE_CSV").unwrap();
@@ -403,14 +447,39 @@ fn verified_recording_windows() {
         for k in [0, 1, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] {
             assert_eq!(row.stats[k], None, "{k}")
         }
-        let id = Identity {
+        let identity = || Identity {
             id: Some(5),
             source: rec.source.clone(),
             settings: rec.settings,
             name: "L5".into(),
             simulated: false,
         };
-        let d = export::document(1, &r, &p, vec![id], &Input::None);
+        let d = export::document(1, &r, &p, vec![identity()], &Input::None);
+        let options = crate::workbench::paper::Options {
+            width: 2400,
+            height: 1500,
+            x: None,
+            y: None,
+        };
+        for format in ["json", "csv"] {
+            let mut expected = vec![];
+            if format == "json" {
+                serde_json::to_writer_pretty(&mut expected, &d.report(options)).unwrap();
+            } else {
+                d.csv(&mut expected).unwrap();
+            }
+            let mut stream = vec![];
+            export::Selection {
+                metric: 1,
+                report: &r,
+                prefs: &p,
+                input: &Input::None,
+                runs: vec![identity()],
+            }
+            .write(&mut stream, format, options, &AtomicBool::new(false))
+            .unwrap();
+            assert_eq!(stream, expected, "{format} in {:?}", r.window);
+        }
         assert_eq!(d.curves.len(), 2);
         for curve in d.curves {
             assert_eq!(curve.rows.len(), reference.len());

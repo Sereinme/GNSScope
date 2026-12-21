@@ -192,6 +192,49 @@ fn u4_png_has_real_pixels_and_dpi() {
 }
 
 #[test]
+fn interrupted_failed_and_successful_publication_are_atomic() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("previous.json");
+    let cancel = AtomicBool::new(false);
+    for existing in [false, true] {
+        if existing {
+            std::fs::write(&path, "previous").unwrap();
+        }
+        for error in [io::ErrorKind::StorageFull, io::ErrorKind::Interrupted] {
+            cancel.store(false, Ordering::Release);
+            let failure = publish(&path, &cancel, |out| {
+                out.write_all(b"incomplete")?;
+                out.flush()?;
+                if error == io::ErrorKind::Interrupted {
+                    // Simulate a cancellation after rendering but before rename.
+                    cancel.store(true, Ordering::Release);
+                    Ok(())
+                } else {
+                    Err(error.into())
+                }
+            });
+            assert_eq!(failure.unwrap_err().kind(), error);
+            assert_eq!(
+                std::fs::read_to_string(&path).ok().as_deref(),
+                existing.then_some("previous")
+            );
+            assert_eq!(
+                std::fs::read_dir(dir.path()).unwrap().count(),
+                usize::from(existing)
+            );
+        }
+    }
+    cancel.store(false, Ordering::Release);
+    publish(&path, &cancel, |out| out.write_all(b"complete")).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "complete");
+    let occupied = dir.path().join("directory");
+    std::fs::create_dir(&occupied).unwrap();
+    assert!(publish(&occupied, &cancel, |out| out.write_all(b"test")).is_err());
+    assert!(occupied.is_dir());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+}
+
+#[test]
 fn u4_interval_retains_missing_and_out_of_scale_values_and_failure_preserves_file() {
     let dir = crate::archive::test_directory("u4");
     std::fs::create_dir_all(&dir).unwrap();

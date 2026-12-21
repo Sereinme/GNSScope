@@ -103,6 +103,84 @@ fn u4_raw_export_survives_decimation_and_sub_microsecond_gps() {
             .kind(),
         io::ErrorKind::Interrupted
     );
+    let identity = || Identity {
+        id: Some(2),
+        name: "test".into(),
+        settings: Settings::default(),
+        source: Source::Reference,
+        simulated: false,
+    };
+    let selection = || Selection {
+        metric: 1,
+        report: &report,
+        prefs: &p,
+        input: &Input::None,
+        runs: vec![identity()],
+    };
+    let options = paper::Options {
+        width: 2400,
+        height: 1500,
+        x: None,
+        y: None,
+    };
+    for format in ["svg", "pdf", "png", "json"] {
+        assert_eq!(
+            selection()
+                .write(&mut io::sink(), format, options, &cancel)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::Interrupted
+        );
+    }
+    cancel.store(false, Ordering::Release);
+    for x in [None, Some([0., d.curves[0].rows[43].x.unwrap()])] {
+        let options = paper::Options { x, ..options };
+        let mut actual = vec![];
+        selection()
+            .write(&mut actual, "json", options, &cancel)
+            .unwrap();
+        let mut oracle = document(1, &report, &p, vec![identity()], &Input::None);
+        oracle.select(options);
+        assert_eq!(
+            actual,
+            serde_json::to_vec_pretty(&oracle.report(options)).unwrap()
+        );
+    }
+    let mut svg = vec![];
+    selection()
+        .write(&mut svg, "svg", options, &cancel)
+        .unwrap();
+    assert!(String::from_utf8(svg).unwrap().contains("<path"));
+}
+
+#[test]
+fn envelope_keeps_extrema_in_order_and_never_bridges_a_gap() {
+    let mut envelope = Envelope::default();
+    for i in 0..36000 {
+        let y = match i {
+            500 => None,
+            900 => Some(100.),
+            1200 => Some(-100.),
+            _ => Some(0.),
+        };
+        envelope.add(
+            i,
+            &Datum {
+                x: Some(i as f64),
+                y,
+                ..Default::default()
+            },
+        );
+    }
+    envelope.flush();
+    assert_eq!(
+        envelope
+            .rows
+            .iter()
+            .map(|d| (d.x.unwrap(), d.split))
+            .collect::<Vec<_>>(),
+        [(0., true), (900., true), (1200., false), (35999., false)]
+    );
 }
 
 pub(super) struct Epoch {
@@ -345,6 +423,8 @@ pub(super) fn csv(
     }
     Ok(())
 }
+// Keep the full materialization as a test oracle for CSV and JSON equivalence.
+#[cfg(test)]
 pub(super) fn document(
     k: usize,
     r: &report::Report,
@@ -353,15 +433,8 @@ pub(super) fn document(
     input: &Input,
 ) -> paper::Document {
     let mut curves = vec![];
-    let mut stats = vec![];
     let origin = r.gps_bounds.and_then(|[(w, s), _]| truth::gps(w, s));
-    let l5_base = *input == Input::None
-        && p.ids
-            .iter()
-            .zip(&r.rows)
-            .any(|(&id, row)| Some(id) == p.base && row.index.is_some());
-    for (i, row) in r.rows.iter().enumerate() {
-        let id = p.ids[i];
+    for i in 0..r.rows.len() {
         let label = label(k, p, &runs, i);
         let mut rows = vec![];
         let mut inputs = vec![];
@@ -391,6 +464,26 @@ pub(super) fn document(
                 raw_only: true,
             })
         }
+    }
+    let mut doc = metadata(k, r, p, runs, input);
+    doc.curves = curves;
+    doc
+}
+
+fn metadata(
+    k: usize,
+    r: &report::Report,
+    p: &Prefs,
+    runs: Vec<Identity>,
+    input: &Input,
+) -> paper::Document {
+    let l5_base = *input == Input::None
+        && p.ids
+            .iter()
+            .zip(&r.rows)
+            .any(|(&id, row)| Some(id) == p.base && row.index.is_some());
+    let mut stats = vec![];
+    for (&id, row) in p.ids.iter().zip(&r.rows) {
         stats.push(json!({
             "id":id,"fixes":row.stats[6].map(|_|row.fixes),
             "matched":(!l5_base && (row.index.is_none() || row.matched>0)).then_some(row.matched),
@@ -429,7 +522,7 @@ pub(super) fn document(
         y,
         clock: clock(p),
         runs,
-        curves,
+        curves: vec![],
         baseline: p.base,
         heat: None,
         equal: k == 9,
@@ -439,6 +532,168 @@ pub(super) fn document(
             "origin_ecef_m":r.origin,"reference":reference,"common_window_statistics_before_axis_crop":stats,
             "observations":"L1 confirmed lock, L2C CM lock, L5 Q5 pilot lock. L5 comparisons use elapsed time only. C/N0 means use locked observations. No independent CL C/N0. Residuals use selected PVT only. Input residuals are signed metres, trace is RMS for all PRNs. Sample gaps are never interpolated. GPS mode excludes untagged snapshots."
         }),
+    }
+}
+
+// Preserve ordered endpoints and both coordinate extrema of each bucket. A
+// segment number survives even when the entire gap is narrower than a pixel.
+#[derive(Clone, Copy)]
+struct Point {
+    index: usize,
+    segment: usize,
+    xy: [f64; 2],
+}
+
+#[derive(Default)]
+struct Envelope {
+    bucket: Option<[Point; 6]>,
+    segment: usize,
+    drawn: Option<usize>,
+    rows: Vec<Datum>,
+}
+impl Envelope {
+    fn add(&mut self, index: usize, d: &Datum) {
+        if d.between_fixes {
+            return;
+        }
+        if d.split || d.x.is_none() || d.y.is_none() {
+            self.segment += 1;
+        }
+        let Some((x, y)) = d.x.zip(d.y) else { return };
+        let point = Point {
+            index,
+            segment: self.segment,
+            xy: [x, y],
+        };
+        let b = self.bucket.get_or_insert([point; 6]);
+        b[1] = point;
+        for axis in 0..2 {
+            let min = 2 + 2 * axis;
+            let max = min + 1;
+            if point.xy[axis] < b[min].xy[axis] {
+                b[min] = point;
+            }
+            if point.xy[axis] > b[max].xy[axis] {
+                b[max] = point;
+            }
+        }
+    }
+    fn flush(&mut self) {
+        let Some(mut points) = self.bucket.take() else {
+            return;
+        };
+        points.sort_unstable_by_key(|p| p.index);
+        let mut previous = None;
+        for point in points {
+            if previous == Some(point.index) {
+                continue;
+            }
+            previous = Some(point.index);
+            self.rows.push(Datum {
+                x: Some(point.xy[0]),
+                y: Some(point.xy[1]),
+                split: self.drawn != Some(point.segment),
+                ..Default::default()
+            });
+            self.drawn = Some(point.segment);
+        }
+    }
+}
+
+pub(super) struct Selection<'a> {
+    pub metric: usize,
+    pub report: &'a report::Report,
+    pub prefs: &'a Prefs,
+    pub input: &'a Input,
+    pub runs: Vec<Identity>,
+}
+
+impl Selection<'_> {
+    pub fn write(
+        self,
+        out: &mut dyn Write,
+        format: &str,
+        o: paper::Options,
+        cancel: &AtomicBool,
+    ) -> io::Result<()> {
+        let Self {
+            metric: k,
+            report: r,
+            prefs: p,
+            input,
+            runs,
+        } = self;
+        if format == "csv" {
+            return csv(k, r, p, &runs, out, o.x, cancel);
+        }
+        let mut doc = metadata(k, r, p, runs, input);
+        let mut series = Vec::new();
+        let origin = r.gps_bounds.and_then(|[(w, s), _]| truth::gps(w, s));
+        let mut count = 0;
+        let json = format == "json";
+        for (i, row) in r.rows.iter().enumerate() {
+            let n = row.publications.max(row.raw.len());
+            let bucket = n.div_ceil(o.width.max(o.height).max(1) as usize).max(1);
+            let name = label(k, p, &doc.runs, i);
+            let mut trace = paper::Coverage::default();
+            let mut raw = paper::Coverage::default();
+            let mut has_raw = false;
+            let mut plot = Envelope::default();
+            let mut values = vec![];
+            let mut index = 0;
+            visit(r, p, i, false, cancel, |e| {
+                values.clear();
+                e.append(k, p, origin, false, &mut values);
+                if json {
+                    e.append(k, p, origin, true, &mut values);
+                }
+                has_raw |= values.len() > 1;
+                let d = &values[0];
+                if k == 9 || paper::within(d.x, o.x) {
+                    count += 1;
+                    if json {
+                        trace.add(d, false);
+                        for obs in &values[1..] {
+                            raw.add(obs, false);
+                        }
+                    } else {
+                        if index % bucket == 0 {
+                            plot.flush();
+                        }
+                        plot.add(index, d);
+                        index += 1;
+                    }
+                }
+                Ok(())
+            })
+            .map_err(|e| io::Error::new(e.kind(), format!("#{} · {e}", p.ids[i])))?;
+            if json {
+                series.push(trace.series(&name, i, false));
+                if has_raw {
+                    series.push(raw.series(&format!("{name} channel"), i, true));
+                }
+            } else {
+                plot.flush();
+                doc.curves.push(Curve {
+                    run: i,
+                    label: name,
+                    rows: plot.rows,
+                    raw_only: false,
+                });
+            }
+        }
+        if cancel.load(Ordering::Acquire) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        if count == 0 {
+            return Err(io::Error::other("Empty interval"));
+        }
+        if json {
+            serde_json::to_writer_pretty(out, &doc.report_with(o, series))?;
+            Ok(())
+        } else {
+            paper::render(&doc, format, o, out)
+        }
     }
 }
 pub(super) fn tray(s: &State, t: Theme, r: &Arc<report::Report>, k: usize) -> El {
@@ -452,7 +707,7 @@ pub(super) fn tray(s: &State, t: Theme, r: &Arc<report::Report>, k: usize) -> El
         t,
         format!("experiments-plot-{k}"),
         &format!("X · {x}   Y · {y}"),
-        move |s, stream| {
+        move |s, format| {
             let prefs = s.experiments.prefs.clone();
             let input = s.experiments.input.clone();
             let r = r.clone();
@@ -481,13 +736,16 @@ pub(super) fn tray(s: &State, t: Theme, r: &Arc<report::Report>, k: usize) -> El
                     }
                 })
                 .collect();
-            if stream {
-                paper::Export::Csv(Box::new(move |out, limits, cancel| {
-                    csv(k, &r, &prefs, &runs, out, limits, cancel)
-                }))
-            } else {
-                paper::Export::Figure(Box::new(move || document(k, &r, &prefs, runs, &input)))
-            }
+            paper::Export::Stream(Box::new(move |out, options, cancel| {
+                Selection {
+                    metric: k,
+                    report: &r,
+                    prefs: &prefs,
+                    input: &input,
+                    runs,
+                }
+                .write(out, format, options, cancel)
+            }))
         },
     )
 }
