@@ -2,9 +2,9 @@
 
 [English](README.md) · **简体中文** · [工作台使用指南](crates/gnsscope/README.md) · [接收机验证报告](docs/receiver-readiness-audit.md)
 
-GNSScope 是用 Rust 编写的 **GPS 离线软件接收机**。支持 L1 C/A 和 L2C 分别自主定位、实验对照和科研绘图导出。在 Rune 桌面工作台中，你可以打开一段录制文件，跟踪一颗卫星从捕获、锁定到导航电文解码的过程，查看某个时刻的定位结果，也可以对比不同接收机参数下的多次运行。
+GNSScope 是用 Rust 编写的 **GPS 离线软件接收机**。支持 L1 C/A、L2C 和 L5 分别自主定位，按录制时间对照三个频段，也支持实验对照和科研绘图导出。在 Rune 桌面工作台中，你可以打开一段录制文件，跟踪一颗卫星从捕获、锁定到导航电文解码的过程，查看某个时刻的定位结果，也可以对比不同接收机参数下的多次运行。
 
-[下载 GNSScope 0.7.0](https://github.com/Sereinme/GNSScope/releases/tag/v0.7.0) · [18 秒模拟演示](docs/screenshots/v070/review-zh.gif) · [版本说明](docs/releases/v0.7.0.md)
+[下载 GNSScope 0.8.0](https://github.com/Sereinme/GNSScope/releases/tag/v0.8.0) · [18 秒模拟演示](docs/screenshots/v070/review-zh.gif) · [版本说明](docs/releases/v0.8.0.md)
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/v070/light-zh.png">
@@ -63,19 +63,19 @@ Linux 的 DEB 包会安装桌面入口和 GNSScope 图标。如果从 `tar.gz` �
 4. 确认录制文件检查结果、捕获搜索范围、跟踪环路和导航数据策略，点击**开始分析**。工作台支持读取匹配的 LabSat INI 文件，按需启用 RINEX 导航数据回退。
 5. 点击标题栏的下载图标（**导出 CSV**），按历元和卫星保存观测快照。缺测字段留空。`elapsed_ms` 表示快照相对文件起点的时间，`pvt_age_ms` 表示当前显示的定位解时龄。
 
-`dev/0.8` 工作台新增**仅 I 路**选项，并支持超过 180 秒的分析时长。非零中频下，采样后的信号频带与镜像分开时，仅 I 路即可正常分析。请按录制参数填写中频（Hz）。工作台会提示多普勒搜索范围是否与镜像重叠。零中频或中频绝对值等于采样率的一半时，仅 I 路无法区分多普勒正负，可能影响跟踪和定位。L2C、L2C CM 和 L5 仍要求交错 `Int8` I/Q。
+GNSScope 为 GPS L1 C/A 提供**仅 I 路**选项，并支持超过 180 秒的分析时长。非零中频下，采样后的信号频带与镜像分开时，仅 I 路即可正常分析。请按录制参数填写中频（Hz）。工作台会提示多普勒搜索范围是否与镜像重叠。零中频或中频绝对值等于采样率的一半时，仅 I 路无法区分多普勒正负，可能影响跟踪和定位。L2C、L2C CM 和 L5 仍要求交错 `Int8` I/Q。独立单路实中频录制尚未验证；当前仅用交错 IQ 转换出的实中频数据检查了仅 I 路路径。
 
 分析任务可以暂停、继续或加入队列，接收机参数可以保存为 JSON 模板。已完成的运行记录只读。需要改参数重跑时，选择**复制到草稿**，原始结果会保留。
 
 ### 检查 GPS L5 并对照三个频段
 
-当前稳定下载为 [v0.7.0](docs/releases/v0.7.0.md)。以下步骤需要从 `dev/0.8` 源码构建，`0.8.0-dev.1` 尚未发布。
+当前发布版为 [v0.8.0](docs/releases/v0.8.0.md)，上一版 [v0.7.0](docs/releases/v0.7.0.md) 仍可下载。
 
 1. 新建运行，选择 **GPS-L5** 和非空的完整录制文件。输入须为 30.69 Msps、零中频、有符号 `Int8` 交错 I/Q，样本必须成对。接收机在整段录制中搜索 G01–G32。不要限定时长或单星，也不要启用 RINEX 辅助或指定初始位置。
-2. 查看 Q5 导频锁定、I5 符号、CNAV 帧和 L5 健康状态。导出 CSV 后核对 `sample`、`elapsed_s`、`l5_healthy` 和 `range_status`。在 59.96 秒实录中，六颗卫星共 54 帧通过 CRC，但 12 条 MT10 的第 54 位均为 1，表示 L5 不健康，因此没有合格伪距和定位解。健康合成 IQ 已获得定位解。详见[验证结果与边界](docs/roadmap.zh-CN.md#gps-l5-验证)。
+2. 查看 Q5 导频锁定、I5 符号、CNAV 帧和 L5 健康状态。导出 CSV 后核对 `sample`、`elapsed_s`、`l5_healthy` 和 `range_status`。在 59.96 秒实录中，六颗卫星共 54 帧通过 CRC，但 12 条 MT10 的第 54 位均为 1，表示 L5 不健康，因此没有合格伪距和定位解。回放会显示无解原因：没有 Q5 跟踪、MT10 将全部跟踪信号排除在测距之外、等待 MT10、解未通过质量检查，或合格伪距不足 4 条。健康合成 IQ 已获得定位解；健康 L5 实录的定位精度仍待验证。详见[验证结果与边界](docs/roadmap.zh-CN.md#gps-l5-验证)。
 3. 打开**实验对照**，选取已完成的 L1 C/A、L2C 和 L5 运行，用旗标设定基线，选择**录制时间**。应用共同区间后选择 G28 等卫星，对照 C/N₀。每个文件各自从零计时。含 L5 时禁用 GPS 时间对齐和跨运行位置配对。这批录制缺少共钟证据，无法用于联合定位。
 
-备份时先退出应用，将数据库、仍存在的 WAL/SHM 文件和同目录下所有 `<数据库文件名>.l5-<id>/` 目录连同 `epochs/` 一起复制。单独复制 SQLite 会缺少 L5 详情。原始 IQ 另行备份。详见[归档兼容性](docs/adr/0003-sqlite-processing-run-library.md)。
+备份时先退出应用，将数据库、仍存在的 WAL/SHM 文件和同目录下所有 `<数据库文件名>.l5-<id>/` 目录连同 `epochs/` 一起复制。单独复制 SQLite 会缺少 L5 详情。原始 IQ 另行备份，也不要混用不同备份的伴随文件。读取或导出历史不会改写已完成记录。旧 V01 归档仍可读取，会核对结构、归属和一致性，但缺少内容校验和：没有独立副本时，等长中间记录的变化可能无法发现。需要带校验的记录时，请用原始 IQ 新建运行处理。详见[归档兼容性](docs/adr/0003-sqlite-processing-run-library.md)。
 
 ## 从一张图复查原始数据
 
@@ -144,7 +144,7 @@ Linux 的 DEB 包会安装桌面入口和 GNSScope 图标。如果从 `tar.gz` �
 
 工作台将分析结果和偏好设置保存在 `rune-runs.sqlite3` 中。需要隔离实验记录时，可用 `GNSSCOPE_RUNE_LIBRARY` 指定独立的 SQLite 文件。
 
-升级前请先退出应用并备份运行库所在目录，包括可能存在的 WAL 文件。历史记录页可查看每次运行的快照字节数和库文件合计。旧记录不会自动补捕获矩阵。Windows 发行包未使用发布者证书签名。Linux 中文环境建议安装 Noto Sans CJK。
+升级前请先退出应用并备份运行库所在目录，包括可能存在的 WAL 文件和所有 L5 附属目录（`<数据库>.l5-<id>/` 及其 `epochs/`）。历史记录页可查看每次运行的快照字节数和库文件合计。旧记录不会自动补捕获矩阵。旧 V01 L5 归档只核对结构、归属和一致性，不核对内容校验和；需要带 V02 校验的记录时，请用原始 IQ 重新处理。Windows 发行包未使用发布者证书签名。Linux 中文环境建议安装 Noto Sans CJK。
 
 ## 验证
 
@@ -167,7 +167,7 @@ cargo clippy --release --workspace --locked --all-targets -- -D warnings
 
 执行 `cargo test --release --workspace --locked` 可同时运行集成测试。其中 `bit_sync_analysis` 和 `doppler_verify` 需要 `data/2013_04_04_GNSS_SIGNAL_at_CTTC_SPAIN/2013_04_04_GNSS_SIGNAL_at_CTTC_SPAIN.dat`。
 
-[接收机就绪审计](docs/receiver-readiness-audit.md)记录了 CTTC 和 LabSat 静态实录的验证结果。这些数据不随仓库分发。完整文件和性能回归需在本地 `data/` 下准备数据，并在 release 构建中显式选择被忽略的测试。模拟示例和界面检查无法验证实际定位精度。
+[接收机就绪审计](docs/receiver-readiness-audit.md)记录了 CTTC 和 LabSat 静态实录的验证结果。这些数据不随仓库分发。完整文件和性能回归需在本地 `data/` 下准备数据，并在 release 构建中显式选择被忽略的测试。模拟示例和界面检查无法验证实际定位精度。L5 验证使用健康合成 IQ 和 59.962557 秒 LabSat 4 不健康负例实录，检查方法与边界见[GPS L5 验证](docs/roadmap.zh-CN.md#gps-l5-验证)。
 
 ### 对照 GPS L2C 定位真值
 
@@ -183,7 +183,9 @@ python3 -B scripts/l2c_accuracy.py --truth-only --epochs l2c.csv \
 ## 能力边界与相关文档
 
 - 默认配置用于 GPS L1 C/A 离线定位。在 **New Run → GPS-L2C** 选择单频自主定位。输入为 10.23 Msps、零中频、有符号 Int8 交错 I/Q 整段录制。[L2C 接收机](crates/gnss-core/src/l2c.rs)从 CNAV 获取时间、星历与钟差，至少需要 4 颗可用卫星。[GPS L2C CM 单星预览](crates/gnss-core/examples/l2cm_preview.rs)仅供诊断。
-- L1 和 L2C 分开运行。尚未实现双频联合定位、实时 SDR 输入或实时处理时限保证。
+- 在 **New Run → GPS-L5** 选择单频自主定位。输入为非空、完整的 30.69 Msps、零中频、有符号 Int8 交错 I/Q 录制，使用全部 PRN 和整段时长。[L5 接收机](crates/gnss-core/src/l5.rs)使用 Q5 导频测距和 I5 CNAV。合格测距要求 MT10 第 54 位为 0（健康）、有效星历、Q5 信号间校正和足够跟踪质量，且来自至少四颗独立卫星。当前 LabSat 4 L5 实录中所有跟踪信号均不健康，因此没有定位解；健康合成 IQ 已获得定位解，但健康实录的定位精度仍待验证。
+- GPS L1 C/A 的**采样布局**可选交错 **I/Q** 或**仅 I 路**，编码均有符号 Int8 或小端 Int16 LE。零中频或中频绝对值等于采样率的一半时，仅 I 路的多普勒正负存在歧义。L2C、L2C CM 和 L5 要求交错 `Int8` I/Q。
+- L1、L2C 和 L5 分开运行。尚未实现双频联合定位、实时 SDR 输入或实时处理时限保证。按录制时间跨频段对照不能证明共钟。
 - 静态数据无法验证高动态性能。评估绝对定位精度需要测量级参考坐标或独立接收机。导航电文只提供截断的 GPS 周时，需要绝对周参考才能确定 UTC 日期。
 - [项目路线图](docs/roadmap.zh-CN.md) · [领域术语表](CONTEXT.md) · [架构决策记录](docs/adr/) · [界面架构](docs/ui-architecture.md)
 - [macOS 打包说明](docs/macos-packaging.md) · [发布流程](.github/workflows/release.yml) · [macOS、Windows 和 Linux 安装包及 SHA256SUMS 校验文件](https://github.com/Sereinme/GNSScope/releases)

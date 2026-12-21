@@ -24,7 +24,7 @@ record keeps its original summary and does not trigger a scan, read the IQ file
 for a matrix, or rewrite the record. Reprocess the source in a new run to capture
 new diagnostics.
 
-## Segmented L5 replay in 0.8.0-dev.1
+## Segmented L5 replay in 0.8.0
 
 The desktop writes events to `<database>.l5-<id>/` beside the SQLite file and
 epoch detail to its `epochs/` subdirectory. Both streams use `records`, `offsets`
@@ -42,11 +42,16 @@ inclusive elapsed-time interval to these bounds and retains a short final epoch.
 V02 checks CRC-64/ECMA on the seal, segment index entries and records. Window
 reads validate the touched segments before delivery. The `--verify` option
 scans one entire stream, so check both directories separately. CRC detects
-accidental corruption and provides no authentication. V01 remains readable with
-structural, ownership and consistency checks but lacks payload checksums. Older
-inline L1 C/A and L2C snapshots stay inline. Reading history neither rewrites
-their contents nor reconstructs missing detail. Missing or mismatched L5 files
-can prevent replay even when the history row is visible.
+accidental corruption and provides no authentication. Older inline L1 C/A and
+L2C snapshots stay inline. Reading history neither rewrites their contents nor
+reconstructs missing detail. Missing or mismatched L5 files can prevent replay
+even when the history row is visible.
+
+V01 remains readable with structural, ownership and consistency checks but
+lacks payload checksums. Without an independent copy, an equal-length change to
+a middle record may go undetected. Replay and export never rewrite a completed
+record, and history cannot be repaired in place. To create checksum-protected
+V02 detail, process the original IQ in a new run.
 
 Close all writers before backup. Copy the SQLite file, any `-wal` and `-shm`
 files and every matching `.l5-<id>/` tree together. Keep names intact when
