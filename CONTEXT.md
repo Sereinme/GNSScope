@@ -7,7 +7,7 @@
 ## 信号处理流程
 
 - **IQ 文件**（IQ file）按 `I0, Q0, I1, Q1, …` 交错存储，每对 I/Q 对应一个采样时刻。GPS L1 C/A 支持有符号 `Int8` 和小端有符号 `Int16`。测试数据集使用 GNSS-SDR 的 `2013_04_04_GNSS_SIGNAL_at_CTTC_SPAIN`（100s GPS L1 C/A, 4 Msps, 零中频, 16-bit interleaved）。
-- **单路实采样**（I only）按 `I0, I1, …` 存储，每个标量对应一个采样时刻。仅 GPS L1 C/A 支持，编码与交错 I/Q 相同。接收机以原采样率将 `(I, 0)` 送入混频器。非零中频下，采样信号频带与镜像分开时可用；零中频或中频绝对值等于采样率的一半时，多普勒正负存在镜像歧义。GPS-L2C、GPS L2C CM 和 GPS-L5 仍要求交错 `Int8` I/Q。
+- **单路实采样**（I only）按 `I0, I1, …` 存储，每个标量对应一个采样时刻。仅 GPS L1 C/A 支持，编码与交错 I/Q 相同。接收机以原采样率将 `(I, 0)` 送入混频器。非零中频下，采样信号频带与镜像分开时可用。零中频或中频绝对值等于采样率的一半时，多普勒正负存在镜像歧义。GPS-L2C、GPS L2C CM 和 GPS-L5 仍要求交错 `Int8` I/Q。
 - **采样率**（sample rate, fs）是每秒的采样时刻数。工作台按整数 kSps 输入，并用 Msps 显示。
 - **中频**（intermediate frequency, IF）：ADC 采样后的残余载波频率，零中频时为 0 Hz。
 - **环路带宽**（loop bandwidth）：跟踪环路（DLL/PLL）的噪声带宽，单位 Hz。
@@ -62,8 +62,8 @@
 - **通道**（channel）处理一颗卫星的一种信号分量。同一记录中按 `SignalKey` 区分信号与 PRN，按 `SatelliteId` 统计独立卫星，见 [ADR-0002](docs/adr/0002-signal-trait-abstraction.md)。GPS L1 C/A 支持从捕获到定位。GPS L2C CM 单星预览支持捕获、跟踪和重捕，按 20 ms 码周期更新。重捕候选需经跟踪确认才算恢复。`sample` 表示码起点，`decision_sample_exclusive` 表示判决所需输入区间的右端点（不含）。
 - **GPS L2C 单频自主定位**（standalone GPS L2C PVT）在配置和导出中使用 `GPS-L2C`。CM 携带编码符号，CL 为长码导频，两者同星只计一次。取 CM 符号的绝对样点与通过校验的 CNAV 时间建立联系，对齐到全星共用的接收时刻。只有本段电文提供的有效星历和钟差才可用于解算。`sample` 是观测时刻，`processed_samples` 是当前处理批次的进度。两者都按复采样点计。旧 `GPS-L2CM` 记录只保留单星诊断。
 - **GPS L5 单频自主定位**（standalone GPS L5 PVT）在配置和导出中使用 `GPS-L5`。Q5 导频用于捕获、跟踪和测码，I5 携带 CNAV，两者同星只计一次。运行须为整段、非空、有符号 `Int8` 交错 I/Q，30.69 Msps、零中频，搜索 G01–G32，不设时长、RINEX 辅助或初始位置。L5 每 200 ms 发布一次，文件末尾保留短历元；`sample` 是发布时已消费的复样本数，`elapsed_s = sample / 30690000`。各文件采样原点独立，不能据此推断共钟。
-- **L5 健康**（L5 health）：按 IS-GPS-705，MT10 从 1 起算的第 54 位（`bits[53]`）为 0 表示健康，为 1 表示不健康；通过 CNAV CRC 不代表健康。`range_status` 区分 `no_lock`、`awaiting_mt10`（健康状态未知）、`unhealthy_mt10`（MT10 判为不健康）、`missing_or_stale_cei`、`quality_or_time` 和 `available`。只有 `available` 生成合格伪距，是否参与定位另看 `used`。
-- **合格伪距**（qualified pseudorange）：L5 在跟踪质量达标、有效星历、Q5 信号间校正和 L5 健康均满足后生成的伪距。等待 MT10、MT10 全不健康、星历缺失或过期、质量或时标不合格均不生成合格伪距。至少四颗独立卫星的合格观测才可尝试定位；不足时工作台显示无解原因。
+- **L5 健康**（L5 health）：按 IS-GPS-705，MT10 从 1 起算的第 54 位（`bits[53]`）为 0 表示健康，为 1 表示不健康。通过 CNAV CRC 不代表健康。`range_status` 区分 `no_lock`、`awaiting_mt10`（健康状态未知）、`unhealthy_mt10`（MT10 判为不健康）、`missing_or_stale_cei`、`quality_or_time` 和 `available`。只有 `available` 生成合格伪距，是否参与定位另看 `used`。
+- **合格伪距**（qualified pseudorange）：L5 在跟踪质量达标、有效星历、Q5 信号间校正和 L5 健康均满足后生成的伪距。等待 MT10、MT10 全不健康、星历缺失或过期、质量或时标不合格均不生成合格伪距。至少四颗独立卫星的合格观测才可尝试定位。不足时工作台显示无解原因。
 - **读取 chunk**（read chunk）：IQ 文件每次进入有界流式流水线的可配置批次。接收机把读取批次继续切分为 1 ms GPS L1 C/A 跟踪步；捕获可以跨多个跟踪步进行非相干累积，跟踪环仍每 1 ms 更新一次。
 - **GUI**：`gnsscope` 是唯一的桌面应用，使用 Rune 构建。工作台提供文件选择、参数配置、任务队列、诊断图表、历史重放和 CSV 导出。运行记录和界面偏好保存在 `rune-runs.sqlite3`。
 - **线程模型**：接收机在独立工作线程处理信号，按约 100 ms 的间隔通过 Rune 的 `handle.update` 提交进度和新增快照，任务结束时提交最终状态。捕获按 PRN 并行，活跃通道使用 **Rayon** 并行跟踪。各通道结果按 PRN 顺序合并，PVT 历元按时间顺序串行推进。
