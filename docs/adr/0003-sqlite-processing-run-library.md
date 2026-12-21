@@ -47,16 +47,26 @@ L2C snapshots stay inline. Reading history neither rewrites their contents nor
 reconstructs missing detail. Missing or mismatched L5 files can prevent replay
 even when the history row is visible.
 
-V01 remains readable with structural, ownership and consistency checks but
-lacks payload checksums. Without an independent copy, an equal-length change to
-a middle record may go undetected. Replay and export never rewrite a completed
-record, and history cannot be repaired in place. To create checksum-protected
-V02 detail, process the original IQ in a new run.
+V01 archives are read-only. Replay and experiment comparison display a notice,
+and the CSV dialog warns of limited integrity checks. The [desktop reader](../../crates/gnsscope/src/l2c/indexed.rs)
+checks structure and ownership, compares the last epoch with the SQLite snapshot
+and checks shared fields against the event stream. A discrepancy in a shared
+field such as `cn0_dbhz` can therefore be detected. A middle epoch's
+`q5_coherence` exists only in the epoch stream. An equal-length change to a
+valid value can pass both replay and CSV export because V01 has no payload
+checksums. Even a successful `--verify` on each stream cannot establish the
+original value. Use an independent copy to check it. Reprocessing the original
+IQ creates a new V02 run and leaves the existing history intact.
 
-Close all writers before backup. Copy the SQLite file, any `-wal` and `-shm`
-files and every matching `.l5-<id>/` tree together. Keep names intact when
-restoring and point `GNSSCOPE_RUNE_LIBRARY` at the copied database. Store IQ
-separately. To exercise the index without IQ, use a fresh directory from the
+Close all writers before upgrading and again before rolling back. Each time,
+copy the database, any `-wal` and `-shm` files and every `<database>.l5-<id>/`
+tree, including `epochs/`, to a separate directory. Preserve names and keep IQ
+separately. Restore each set into its own empty working directory. Point
+`GNSSCOPE_RUNE_LIBRARY` at the restored pre-upgrade database for the old app
+and at the saved 0.8.0 library's working copy for newer runs. Preserve both
+histories. See the [rollback steps](../../README.md#back-up-and-roll-back).
+
+To exercise the index without IQ, use a fresh directory from the
 repository root. These commands generate synthetic publications, verify the
 stream and read the interval (2900, 3100] ms across a segment boundary.
 
