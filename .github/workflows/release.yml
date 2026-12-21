@@ -65,10 +65,25 @@ jobs:
           test -s "$app/Contents/Resources/Workbench.icns"
           lipo "$app/Contents/MacOS/GNSScope" -verify_arch "${{ matrix.arch }}"
           hdiutil verify target/release/dist/*.dmg
-      - name: Run macOS release smoke (headless)
+      - name: Verify mounted DMG binary identity and run macOS release smoke (headless)
+        shell: bash
         run: |
+          dmg=$(ls target/release/dist/*.dmg)
+          mount="$RUNNER_TEMP/dmg-${{ matrix.arch }}"
+          mkdir -p "$mount"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$dmg"
+          trap 'hdiutil detach "$mount" || true' EXIT
+          app="$mount/GNSScope.app"
+          codesign --verify --deep --strict "$app"
+          test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "${{ needs.version.outputs.version }}"
+          lipo "$app/Contents/MacOS/GNSScope" -verify_arch "${{ matrix.arch }}"
+          built_uuid=$(xcrun dwarfdump --uuid target/release/gnsscope | awk '{print $2}')
+          mounted_uuid=$(xcrun dwarfdump --uuid "$app/Contents/MacOS/GNSScope" | awk '{print $2}')
+          test -n "$built_uuid"
+          test "$built_uuid" = "$mounted_uuid"
+          cmp target/release/bundle/osx/GNSScope.app/Contents/MacOS/GNSScope "$app/Contents/MacOS/GNSScope"
           python3 -B scripts/check-release-smoke.py \
-            --binary target/release/bundle/osx/GNSScope.app/Contents/MacOS/GNSScope \
+            --binary "$app/Contents/MacOS/GNSScope" \
             --output-dir "$RUNNER_TEMP/smoke-macos-${{ matrix.arch }}"
       - uses: actions/upload-artifact@v4
         with:
@@ -107,13 +122,16 @@ jobs:
           done
           ldd target/release/gnsscope | tee "$RUNNER_TEMP/deps"
           if grep -q 'not found' "$RUNNER_TEMP/deps"; then exit 1; fi
-      - name: Run Linux release smoke (headless, no display)
+      - name: Run Linux release smoke (headless, no display) for both packages
         # The smoke script unsets DISPLAY/WAYLAND_DISPLAY: Rune's headless --snap path
         # renders through Vulkan, using the lavapipe software driver installed above.
         run: |
           python3 -B scripts/check-release-smoke.py \
+            --binary "$RUNNER_TEMP/deb/usr/bin/gnsscope" \
+            --output-dir "$RUNNER_TEMP/smoke-linux-deb"
+          python3 -B scripts/check-release-smoke.py \
             --binary "$RUNNER_TEMP/GNSScope-${{ needs.version.outputs.version }}/bin/gnsscope" \
-            --output-dir "$RUNNER_TEMP/smoke-linux"
+            --output-dir "$RUNNER_TEMP/smoke-linux-tar"
       - uses: actions/upload-artifact@v4
         with:
           name: gnsscope-linux-x86_64
@@ -162,6 +180,21 @@ jobs:
           Compress-Archive -Path "$portable\*" -DestinationPath $zip
           Expand-Archive -Path $zip -DestinationPath "$env:RUNNER_TEMP/check"
           if ((Get-FileHash $sourceExe).Hash -ne (Get-FileHash "$env:RUNNER_TEMP/check/GNSScope.exe").Hash) { throw 'Invalid portable executable' }
+      - name: Verify Windows installer metadata and payload
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem target/release/dist/*-setup.exe
+          if ($setup.Name -ne "GNSScope-v$env:GNSSCOPE_VERSION-windows-x86_64-setup.exe") { throw 'Installer name mismatch' }
+          $info = $setup.VersionInfo
+          Write-Host "Installer FileVersion=$($info.FileVersion) ProductVersion=$($info.ProductVersion)"
+          if ($info.FileVersion -ne $env:GNSSCOPE_VERSION -or $info.ProductVersion -ne $env:GNSSCOPE_VERSION) { throw 'Installer version metadata mismatch' }
+          $installed = Join-Path $env:RUNNER_TEMP 'installed'
+          $process = Start-Process -FilePath $setup.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/DIR=$installed" -PassThru -Wait
+          if ($process.ExitCode -ne 0) { throw "Silent install exited $($process.ExitCode)" }
+          $installedExe = Join-Path $installed 'GNSScope.exe'
+          if (-not (Test-Path $installedExe)) { throw 'Silent install did not place GNSScope.exe' }
+          $sourceExe = (Resolve-Path target/release/gnsscope.exe).Path
+          if ((Get-FileHash $installedExe).Hash -ne (Get-FileHash $sourceExe).Hash) { throw 'Installed executable differs from built executable' }
       - name: Run Windows release smoke (headless)
         # Headless --snap needs no interactive desktop; Rune selects the software WARP
         # adapter when the runner exposes no display GPU.
