@@ -5,7 +5,9 @@ Baseline date 2026-08-14
 This audit records receiver measurements and desktop integration checks performed
 at the time. Desktop worker, UI, and SQLite replay results below are historical
 and predate the Rune workbench. For current behavior and checks, see the
-[UI architecture](ui-architecture.md) and [roadmap](roadmap.md).
+[UI architecture](ui-architecture.md) and [roadmap](roadmap.md). The
+[0.8.1 receiver checks](validation/0.8.1/receiver.md) cover L5 tracking admission,
+I/Q orientation and L2C single-satellite fault injection.
 
 ## Recorded verification baseline
 

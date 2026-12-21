@@ -18,6 +18,8 @@ const OMEGA_E: f64 = 7.292_115_146_7e-5;
 const MAX_ITER: usize = 10;
 const CONV_TOL: f64 = 1e-4; // [m]
 
+#[cfg(test)]
+mod l2c_faults;
 mod l2c_weights;
 
 /// WLS robustness configuration.

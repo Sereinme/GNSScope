@@ -1,5 +1,7 @@
 # GPS L5 acquisition statistical validation (#34)
 
+The [0.8.1 follow-up](0.8.1/receiver.md) replays the same registration with the new Q5 admission checks and adds paired carrier and pilot controls. The original measurements below remain the baseline.
+
 > **Measured.** The registration at `40342fecb02a20c3a66d66ffdf40dc0455ec8803`
 > is preserved below through its limitations. The [results](#results) include
 > corrections to the description, the original scores and a separate audit.
