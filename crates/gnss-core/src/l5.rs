@@ -119,6 +119,26 @@ fn floor(peaks: &[Peak]) -> f64 {
         .fold(NOMINATION, f64::max)
 }
 
+// PCPS normalizes each peak by the mean of MS nonnegative powers. Even
+// if all power were in one cell, an omitted reference could have a ratio
+// of at most MS. Equality with the resulting guard still admits the peak.
+fn needs_retry_references(ratios: impl IntoIterator<Item = f64>) -> bool {
+    ratios
+        .into_iter()
+        .any(|ratio| ratio < MS as f64 * RELATIVE_FLOOR)
+}
+
+#[test]
+fn retry_references_at_the_strongest_possible_guard() {
+    let guard = floor(&[Peak {
+        ratio: MS as f64,
+        ..Peak::default()
+    }]);
+    assert!(!needs_retry_references([]));
+    assert!(!needs_retry_references([guard, guard.next_up()]));
+    assert!(needs_retry_references([guard, guard.next_down()]));
+}
+
 // A cross-correlation can carry the correct NH modulation. Retain the raw
 // 20 dB guard, but give blocked PRNs another PCPS + NH trial after removing
 // a verified dominant source. Limit work to one cancellation per search.
@@ -200,7 +220,7 @@ fn acquire(
             t.confirms(confirmation, p.delay).then_some((p, t))
         })
         .collect();
-    if sparse && !recovered.is_empty() {
+    if sparse && needs_retry_references(recovered.iter().map(|(p, _)| p.ratio)) {
         // Include admitted sources and subtraction leakage before any Lock.
         let references: Vec<_> = (1..=32).filter(|p| !blocked.contains(p)).collect();
         let guard = limit.max(floor(&search(&residual, &references)));
