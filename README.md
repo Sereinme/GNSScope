@@ -22,7 +22,7 @@ Download the [official GNSScope 0.8.0 packages](https://github.com/Sereinme/GNSS
 
 - **macOS** — Both the Apple silicon and Intel DMGs require macOS 13.0 or later.
 - **Linux x86_64** — The DEB and `tar.gz` require glibc 2.35 or later (`libc6 >= 2.35` on Debian and Ubuntu) and a working Vulkan driver. CI checked the unpacked packages on Ubuntu 22.04.
-- **Windows x64** — The installer and portable ZIP may require the Microsoft Visual C++ Redistributable.
+- **Windows x64** — The installer and portable ZIP have no publisher signature.
 
 The workspace builds one desktop application, [GNSScope on Rune](crates/gnsscope/Cargo.toml). To run from source, install stable Rust and Git, plus Xcode Command Line Tools on macOS. From the repository root, run the following command.
 
