@@ -1,0 +1,6 @@
+[package]
+name = "gnsscope"
+edition = "2024"
+
+[dependencies]
+serde = { version = "1.0.0" }

@@ -1,0 +1,12 @@
+[package]
+name = "gnsscope"
+version = "0.8.0-dev.1" # prerelease package version
+edition = "2024"
+publish = false
+
+[package.metadata.bundle]
+identifier = "io.gnsscope.desktop"
+
+[dependencies]
+serde = { version = "1.0.0" }
+rune = { path = "../rune", version = "9.9.9" }

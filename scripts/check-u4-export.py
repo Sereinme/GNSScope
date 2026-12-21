@@ -2,7 +2,10 @@
 
 Run from the project root with --binary, --library and a fresh --out below
 target/rc070/round8. The native save dialog response is scripted. No receiver
-reruns, injected preferences or synthetic observations are used.
+reruns, injected preferences or synthetic observations are used. The five
+exported JSON reports must carry the package version of the build under test
+(crates/gnsscope/Cargo.toml), or the version passed with --expect-version for
+historical binaries and candidates built from another tree.
 """
 
 import argparse
@@ -24,6 +27,23 @@ HERE = Path(__file__).resolve()
 ROOT = HERE.parents[1]
 ROUND = ROOT / 'target/rc070/round8'
 SOURCE = ROOT / 'target/rc070/round4/qa/round5-verified/runs.sqlite3'
+MANIFEST = ROOT / 'crates/gnsscope/Cargo.toml'
+EXPORTS = [('cn0',1,True,True), ('residual',2,False,True), ('height',3,False,True),
+           ('trajectory',9,False,True), ('rms',2,False,False)]
+EXPORT_NAMES = tuple(name for name, *_ in EXPORTS)
+# SemVer 2.0.0 as used by Cargo package versions, including prerelease and build metadata.
+_NUM = r'(?:0|[1-9][0-9]*)'
+_PRE = r'(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
+_BUILD = r'[0-9A-Za-z-]+'
+SEMVER = re.compile(rf'^{_NUM}\.{_NUM}\.{_NUM}(?:-{_PRE}(?:\.{_PRE})*)?(?:\+{_BUILD}(?:\.{_BUILD})*)?$')
+
+
+class VersionError(ValueError):
+    def __init__(self, key, message):
+        super().__init__(message)
+        self.key = key
+
+
 # Reuse the audited isolated launcher, typed SQLite fingerprints and evidence format.
 qa = runpy.run_path(str(HERE.with_name('check-u3-workspace.py')))
 require, save, digest = qa['require'], qa['save'], qa['digest']
@@ -35,6 +55,90 @@ WINDOW = [38, 80]
 CROP = [40, 70]
 PRN = 28
 UNITS = {1: 'C/N0 (dB-Hz)', 2: 'Residual (m)', 3: 'Height (m)', 9: 'North (m)'}
+
+
+def valid_version(value):
+    return isinstance(value, str) and SEMVER.fullmatch(value) is not None
+
+
+def manifest_version(path):
+    """Read [package] version from Cargo.toml without tomllib (Python 3.9 compatible)."""
+    path = Path(path)
+    if not path.is_file():
+        raise VersionError('version-missing:cargo-toml', f'Missing manifest {path}')
+    section, values = None, []
+    for number, raw in enumerate(path.read_text(encoding='utf-8').splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith('#'):
+            continue
+        if line.startswith('['):
+            if not line.endswith(']'):
+                raise VersionError('version-invalid:cargo-toml', f'Malformed section header at line {number}')
+            section = line[1:-1].strip()
+            continue
+        if section != 'package':
+            continue
+        match = re.fullmatch(r'version\s*=\s*(.*)', line)
+        if not match:
+            continue
+        rest = match.group(1).strip()
+        quoted = re.fullmatch(r'"([^"\\]*)"\s*(?:#.*)?', rest) or re.fullmatch(r"'([^']*)'\s*(?:#.*)?", rest)
+        if not quoted:
+            raise VersionError('version-invalid:cargo-toml', f'Non-string or malformed version at line {number}: {line}')
+        values.append(quoted.group(1))
+    if not values:
+        raise VersionError('version-missing:cargo-toml', 'No [package] version in manifest')
+    if len(values) > 1:
+        raise VersionError('version-invalid:cargo-toml', f'Duplicate [package] version entries: {values}')
+    if not valid_version(values[0]):
+        raise VersionError('version-invalid:cargo-toml', f'Invalid package version {values[0]!r}')
+    return values[0]
+
+
+def resolve_version(explicit, manifest=MANIFEST):
+    """Return (expected_version, source) where source is explicit or cargo-toml."""
+    if explicit is not None:
+        if not valid_version(explicit):
+            raise VersionError('version-invalid:expected', f'Invalid --expect-version value {explicit!r}')
+        return explicit, 'explicit'
+    return manifest_version(manifest), 'cargo-toml'
+
+
+def read_version(path):
+    """Return the version field of an exported JSON report, or None when absent."""
+    data = json.loads(Path(path).read_text(encoding='utf-8'))
+    return data.get('version') if isinstance(data, dict) else None
+
+
+def capture_version(audit, path):
+    """Record an exported report's version once; missing or unreadable files leave it unset."""
+    if 'version' in audit:
+        return
+    path = Path(path)
+    if path.is_file():
+        try:
+            audit['version'] = read_version(path)
+        except Exception:
+            pass
+
+
+def check_versions(exports, expected):
+    """Check each attempted export JSON report against the expected version, item by item."""
+    if not valid_version(expected):
+        raise VersionError('version-invalid:expected', f'Invalid expected version {expected!r}')
+    problems = []
+    for name in EXPORT_NAMES:
+        entry = exports.get(name)
+        if not isinstance(entry, dict) or 'version' not in entry:
+            continue
+        value = entry['version']
+        if value is None or value == '':
+            problems.append((f'version-missing:{name}', f'{name}: export report has no version (found {value!r})'))
+        elif not isinstance(value, str) or not valid_version(value):
+            problems.append((f'version-invalid:{name}', f'{name}: export report version {value!r} is not a valid package version'))
+        elif value != expected:
+            problems.append((f'version-mismatch:{name}', f'{name}: expected {expected}, found {value}'))
+    return problems
 
 
 def select(case):
@@ -277,7 +381,7 @@ def figures(paths):
 def verify(runs, paths, k, both, single, audit):
     rows, metadata = expected(runs, k, both, single)
     report = json.loads(paths['json'].read_text())
-    audit['version'] = report['version']
+    audit.setdefault('version', read_version(paths['json']))
     audit['files'] = {p.name: dict(bytes=p.stat().st_size, sha256=digest(p)) for p in paths.values()}
     differences = []
 
@@ -328,6 +432,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('binary','library','out'):
         parser.add_argument('--'+name, required=True, type=Path)
+    parser.add_argument('--expect-version', help='Expected package version; default: gnsscope '
+                        '[package] version in crates/gnsscope/Cargo.toml of the build under test')
     args = parser.parse_args()
     binary, src, out = args.binary.resolve(strict=True), args.library.resolve(strict=True), args.out.resolve()
     require(src == SOURCE and src.is_file(), 'Expected the project round-five library')
@@ -337,7 +443,7 @@ def main():
     out.mkdir(exist_ok=False, parents=True)
     report = dict(passed=False, argv=sys.argv, binary=qa['identity'](binary), library=str(src), source_sha256=digest(src),
                   script_sha256=digest(HERE), launcher_sha256=digest(HERE.with_name('check-u3-workspace.py')),
-                  failures={}, exports={})
+                  expected_version=None, expected_source=None, failures={}, exports={})
     original = report['original'] = qa['records'](src)
     db = qa['copy_db'](src, out/'private', report['source_sha256'])
     case = qa['Case'](binary, db, original, report)
@@ -348,29 +454,42 @@ def main():
 
     try:
         require(set(original)=={'1','2','3','4'}, 'Expected mixed four-record fixture')
-        runs = load(db)
-        report['component_counts'] = dict(Counter(f"cm={c['cm_locked']} cl={c['cl_locked']}" for e in runs[3][2]
-                                                  for c in e['channels'] if c['prn']==PRN))
-        screen = select(case)
-        for name, k, both, single in [('cn0',1,True,True), ('residual',2,False,True), ('height',3,False,True),
-                                      ('trajectory',9,False,True), ('rms',2,False,False)]:
-            audit = report['exports'][name] = dict(passed=False)
-            try:
-                paths = export(case, screen, name, k, both, single)
-                if name == 'cn0':
-                    try:
-                        figures(paths)
-                        report['figures_verified'] = True
-                    except Exception:
-                        failure('figures')
-                verify(runs, paths, k, both, single, audit)
-                audit['passed'] = True
-            except Exception:
-                failure(name)
-        versions = {a.get('version') for a in report['exports'].values()}
-        require(versions == {'0.7.0'}, f'Expected release version 0.7.0, found {versions}')
+        try:
+            expected, source = resolve_version(args.expect_version)
+        except VersionError as error:
+            report['failures'][error.key] = f'{error.key}: {error}'
+            print(error.key, report['failures'][error.key], file=sys.stderr, flush=True)
+            expected = None
+        else:
+            report['expected_version'], report['expected_source'] = expected, source
+        if expected is not None:
+            runs = load(db)
+            report['component_counts'] = dict(Counter(f"cm={c['cm_locked']} cl={c['cl_locked']}" for e in runs[3][2]
+                                                      for c in e['channels'] if c['prn']==PRN))
+            screen = select(case)
+            for name, k, both, single in EXPORTS:
+                audit = report['exports'][name] = dict(passed=False)
+                try:
+                    paths = export(case, screen, name, k, both, single)
+                    # Capture the exported version before verify; a verification error must not hide it.
+                    capture_version(audit, paths['json'])
+                    if name == 'cn0':
+                        try:
+                            figures(paths)
+                            report['figures_verified'] = True
+                        except Exception:
+                            failure('figures')
+                    verify(runs, paths, k, both, single, audit)
+                    audit['passed'] = True
+                except Exception:
+                    # An export that failed after writing its JSON report still reports a version.
+                    capture_version(audit, case.db.parent / name / f'{name}.json')
+                    failure(name)
+            for key, detail in check_versions(report['exports'], expected):
+                report['failures'][key] = detail
+                print(key, detail, file=sys.stderr, flush=True)
     except Exception:
-        failure('workspace' if not report['exports'] else 'version')
+        failure('workspace')
     finally:
         try:
             qa['checkpointed'](src)
