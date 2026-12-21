@@ -18,10 +18,10 @@
 //!   sources `-` or `;`-separated `prn,amp,delay,hz,nh,data,pol,nhseq`
 //!           amp f64 Int8 units, delay in samples, hz carrier Doppler,
 //!           nh 0..19 NH20 block offset, data 0/1, pol one of
-//!           normal|conjugate|phase180|swap, nhseq nh20|nh10 (pilot secondary code)
+//!           normal|conjugate|phase180|pilot_invert|swap, nhseq nh20|nh10
 //!
 //! Output: one JSON object per trial on stdout.
-//! Usage: `l5_pfa selftest` or `l5_pfa batch PLAN [OUT]`.
+//! Usage: `l5_pfa selftest`, `l5_pfa batch PLAN [OUT]` or `l5_pfa stats SEED NOISE SOURCES`.
 
 use gnss_core::l5::{self, Event, FS};
 use num_complex::Complex32 as Z;
@@ -70,8 +70,10 @@ fn primary(advance: usize) -> Vec<i8> {
         .collect()
 }
 
-fn codes() -> &'static (Vec<Vec<i8>>, Vec<Vec<i8>>) {
-    static CODES: OnceLock<(Vec<Vec<i8>>, Vec<Vec<i8>>)> = OnceLock::new();
+type Codes = (Vec<Vec<i8>>, Vec<Vec<i8>>);
+
+fn codes() -> &'static Codes {
+    static CODES: OnceLock<Codes> = OnceLock::new();
     CODES.get_or_init(|| {
         (
             ADV_I.iter().map(|&a| primary(a)).collect(),
@@ -136,7 +138,11 @@ fn parse_sources(text: &str) -> Vec<Source> {
                 nh: f[4].parse().unwrap(),
                 data: f[5] == "1",
                 pol: Pol::parse(f[6]),
-                nhseq: if f[7] == "nh10" { NhSeq::Nh10 } else { NhSeq::Nh20 },
+                nhseq: match f[7] {
+                    "nh10" => NhSeq::Nh10,
+                    "nh20" => NhSeq::Nh20,
+                    other => panic!("unknown secondary code {other}"),
+                },
             }
         })
         .collect()
@@ -169,20 +175,19 @@ impl Gen {
     fn block(&mut self, m: usize, out: &mut [u8]) {
         assert_eq!(out.len(), 2 * MS);
         let (i_codes, q_codes) = codes();
-        for v in self.acc.iter_mut() {
-            *v = (0., 0.);
-        }
+        self.acc.fill((0., 0.));
         for s in &self.sources {
             let i_code = &i_codes[s.prn as usize - 1];
             let q_code = &q_codes[s.prn as usize - 1];
             let rate = 1. + s.hz / RF;
-            // Whole-sample conjugation inverts the carrier frequency.
+            // Conjugate reverses the carrier, keeping code rate and initial
+            // phase. The other transforms act before carrier rotation.
             let hz = if s.pol == Pol::Conjugate { -s.hz } else { s.hz };
             let phase = TAU * hz / FS as f64;
             let start = self.phase0 + phase * (m * MS) as f64;
             let mut rotor = (s.amp * start.cos(), s.amp * start.sin());
             let step = (phase.cos(), phase.sin());
-            for k in 0..MS {
+            for (k, acc) in self.acc.iter_mut().enumerate() {
                 let n = (m * MS + k) as f64;
                 let t = ((n - s.delay as f64) * rate).round() as i64;
                 let chip = t.rem_euclid(MS as i64) as usize / 3;
@@ -195,7 +200,11 @@ impl Gen {
                 let data = if s.data {
                     i_code[chip] as f64
                         * NH10[j.rem_euclid(10) as usize] as f64
-                        * if j.div_euclid(10).rem_euclid(3) == 0 { -1. } else { 1. }
+                        * if j.div_euclid(10).rem_euclid(3) == 0 {
+                            -1.
+                        } else {
+                            1.
+                        }
                 } else {
                     0.
                 };
@@ -210,8 +219,8 @@ impl Gen {
                     Pol::Swap => std::mem::swap(&mut i, &mut q),
                 }
                 let (re, im) = rotor;
-                self.acc[k].0 += re * i - im * q;
-                self.acc[k].1 += re * q + im * i;
+                acc.0 += re * i - im * q;
+                acc.1 += re * q + im * i;
                 rotor = (re * step.0 - im * step.1, re * step.1 + im * step.0);
             }
         }
@@ -243,15 +252,14 @@ impl Gen {
     }
 }
 
-struct Stream<'a> {
+struct Stream {
     gen: Gen,
     ms_done: usize,
     buf: Vec<u8>,
     off: usize,
-    _marker: std::marker::PhantomData<&'a ()>,
 }
 
-impl Read for Stream<'_> {
+impl Read for Stream {
     fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
         let mut written = 0;
         while written < dst.len() {
@@ -338,7 +346,6 @@ fn run_proc(t: &Trial, id: usize, out: &mut impl Write) -> io::Result<()> {
         ms_done: 0,
         buf: vec![0u8; 2 * MS],
         off: 2 * MS,
-        _marker: std::marker::PhantomData,
     };
     let mut locks: Vec<(u8, u64, u64)> = vec![];
     let mut losses: Vec<(u8, u64)> = vec![];
@@ -359,7 +366,9 @@ fn run_proc(t: &Trial, id: usize, out: &mut impl Write) -> io::Result<()> {
                     }
                 }
                 Event::Lock {
-                    prn, sample, segment,
+                    prn,
+                    sample,
+                    segment,
                 } => locks.push((*prn, *sample, *segment)),
                 Event::Loss { prn, sample } => losses.push((*prn, *sample)),
                 Event::Prompt(ch) => {
@@ -441,7 +450,7 @@ fn batch(plan: &str, output: Option<&str>) -> io::Result<()> {
     let reader = BufReader::new(File::open(plan)?);
     let stdout = io::stdout();
     let mut out: Box<dyn Write> = match output {
-        Some(path) => Box::new(BufWriter::new(File::create(path)?)),
+        Some(path) => Box::new(BufWriter::new(File::create_new(path)?)),
         None => Box::new(BufWriter::new(stdout.lock())),
     };
     let mut id = 0usize;
@@ -526,7 +535,6 @@ fn selftest() -> io::Result<()> {
         ms_done: 0,
         buf: vec![0u8; 2 * MS],
         off: 2 * MS,
-        _marker: std::marker::PhantomData,
     };
     let mut locked = vec![];
     let mut first: Option<(f64, u8)> = None;
@@ -534,10 +542,8 @@ fn selftest() -> io::Result<()> {
         for ev in &e.events {
             match ev {
                 Event::Lock { prn, sample, .. } => locked.push((*prn, *sample)),
-                Event::Prompt(c) => {
-                    if first.is_none() {
-                        first = Some((c.doppler_hz, c.nh20));
-                    }
+                Event::Prompt(c) if first.is_none() => {
+                    first = Some((c.doppler_hz, c.nh20));
                 }
                 _ => {}
             }
@@ -563,28 +569,46 @@ fn selftest() -> io::Result<()> {
     let pa = l5::search(&xa, &[3, 17]);
     let pb = l5::search(&xb, &[3, 17]);
     for (x, y) in pa.iter().zip(&pb) {
-        assert_eq!((x.prn, x.delay, x.hz.to_bits(), x.ratio.to_bits()),
-                   (y.prn, y.delay, y.hz.to_bits(), y.ratio.to_bits()));
+        assert_eq!(
+            (x.prn, x.delay, x.hz.to_bits(), x.ratio.to_bits()),
+            (y.prn, y.delay, y.hz.to_bits(), y.ratio.to_bits())
+        );
     }
-    // 6. Conjugate polarity flips the detected Doppler bin.
+    // 6. Preserve the original pilot-only half-bin checks.
     let sc = Source {
-        prn: 7,
-        amp: 48.,
-        delay: 301,
         hz: 1250.,
-        nh: 2,
         data: false,
-        pol: Pol::Conjugate,
-        nhseq: NhSeq::Nh20,
+        ..s.clone()
     };
-    let mut gc = Gen::new(vec![sc.clone()], 0, 11, 12);
-    let pc = l5::search(&gc.window(12), &[7]);
-    assert!((pc[0].hz + 1250.).abs() <= 250., "conjugate hz {}", pc[0].hz);
-    let sp = Source { pol: Pol::PilotInvert, ..sc };
-    let mut gp = Gen::new(vec![sp], 0, 11, 12);
-    let pp = l5::search(&gp.window(12), &[7]);
-    assert!((pp[0].hz - 1250.).abs() <= 250., "pilot_invert hz {}", pp[0].hz);
-    let _ = source_line(&s);
+    for (pol, expected) in [(Pol::Conjugate, -1250.), (Pol::PilotInvert, 1250.)] {
+        let mut generator = Gen::new(vec![Source { pol, ..sc.clone() }], 0, 11, 12);
+        let peak = l5::search(&generator.window(12), &[7])[0];
+        assert!((peak.hz - expected).abs() <= 250., "half-bin {}", peak.hz);
+    }
+    // 7. Check both Doppler signs with data present for every polarity.
+    for hz in [-1500., 1500.] {
+        for pol in [
+            Pol::Normal,
+            Pol::Phase180,
+            Pol::PilotInvert,
+            Pol::Swap,
+            Pol::Conjugate,
+        ] {
+            let src = Source {
+                pol,
+                hz,
+                ..s.clone()
+            };
+            let text = source_line(&src);
+            let mut generator = Gen::new(parse_sources(&text), 0, 11, 12);
+            let peak = l5::search(&generator.window(12), &[7])[0];
+            assert_eq!(
+                peak.hz,
+                if pol == Pol::Conjugate { -hz } else { hz },
+                "{text}"
+            );
+        }
+    }
     eprintln!("selftest ok: codes=32 prns, vector ratio ok, lock=(7,301), deterministic");
     Ok(())
 }
@@ -595,10 +619,21 @@ fn stats(args: &[String]) -> io::Result<()> {
     let sources = parse_sources(args.get(3).map(String::as_str).unwrap_or("-"));
     let mut g = Gen::new(sources, noise, seed, 12);
     let mut sum = [0f64; 4];
+    let mut clipped = 0;
     let mut n = 0f64;
     let mut bytes = vec![0u8; 2 * MS];
     for m in 0..12 {
         g.block(m, &mut bytes);
+        // The accumulator precedes added noise. Only noiseless inputs expose
+        // the exact values at the Int8 clamp through this diagnostic.
+        if noise == 0 {
+            clipped += g
+                .acc
+                .iter()
+                .flat_map(|&(i, q)| [i, q])
+                .filter(|v| !(-128.0..=127.0).contains(&v.round()))
+                .count();
+        }
         for p in bytes.as_chunks::<2>().0 {
             let i = p[0] as i8 as f64;
             let q = p[1] as i8 as f64;
@@ -609,9 +644,17 @@ fn stats(args: &[String]) -> io::Result<()> {
             n += 1.;
         }
     }
+    let clipped = if noise == 0 {
+        clipped.to_string()
+    } else {
+        "null".to_owned()
+    };
     println!(
-        "{{\"mean_i2\":{:.4},\"mean_q2\":{:.4},\"mean_iq\":{:.4},\"mean_power\":{:.4}}}",
-        sum[0] / n, sum[1] / n, sum[2] / n, sum[3] / n
+        "{{\"mean_i2\":{:.4},\"mean_q2\":{:.4},\"mean_iq\":{:.4},\"mean_power\":{:.4},\"clipped_components\":{clipped}}}",
+        sum[0] / n,
+        sum[1] / n,
+        sum[2] / n,
+        sum[3] / n
     );
     Ok(())
 }

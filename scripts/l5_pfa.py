@@ -12,6 +12,7 @@ Subcommands:
   plan      write the deterministic per-block plan files and their digests
   run       execute the plans with the receiver binary, analyze, render tables
   analyze   re-analyze existing raw JSONL output without running the receiver
+  independent  run just the external matrix and holdout regressions
 
 Only repository-relative paths and hashes of external files are written to the
 summary; no local machine paths are recorded.
@@ -35,6 +36,7 @@ from pathlib import Path
 # l5/track.rs at baseline 7dae48c5026b9843da7980c0423739c0fe2ed93d).
 # --------------------------------------------------------------------------
 BASELINE = "7dae48c5026b9843da7980c0423739c0fe2ed93d"
+REGISTERED_PLAN = "e6ad1f57fd9f059b7dd1b0f03f186a82f5043e5e030457feb6d777b3eb030b85"
 FS = 30_690_000
 MS = 30_690                      # 3 samples/chip, 10230 chips
 RF = 1_176_450_000.0
@@ -73,7 +75,7 @@ NOISE_LEVEL = 32                 # Int8 uniform half-width used unless stated
 
 
 def sigma2(noise: int) -> float:
-    """Per-component noise variance: continuous uniform before rounding."""
+    """Frozen nominal variance model used for amplitude labels only."""
     return noise * noise / 3.0 + 1.0 / 12.0
 
 
@@ -582,9 +584,13 @@ def cp_bounds(k: int, n: int, alpha: float = ALPHA) -> tuple[float, float]:
 
 
 def rate_block(k: int, n: int) -> dict:
+    if not 0 <= k <= n:
+        raise ValueError(f"invalid event count {k}/{n}")
+    if n == 0:
+        return {"k": 0, "n": 0, "rate": None, "wilson": None, "cp": None}
     wl, wh = wilson(k, n)
     cl, ch = cp_bounds(k, n)
-    return {"k": k, "n": n, "rate": (k / n) if n else None,
+    return {"k": k, "n": n, "rate": k / n,
             "wilson": [wl, wh], "cp": [cl, ch]}
 
 
@@ -604,10 +610,12 @@ def quantile(sorted_values: list[float], q: float) -> float | None:
 
 def dist_stats(values: list[float]) -> dict:
     if not values:
-        return {"n": 0, "min": None, "p50": None, "p95": None, "max": None, "mean": None}
+        return {"n": 0, "min": None, "p50": None, "p95": None, "p99": None,
+                "max": None, "mean": None}
     s = sorted(float(v) for v in values)
     return {"n": len(s), "min": s[0], "p50": quantile(s, 0.5),
-            "p95": quantile(s, 0.95), "max": s[-1], "mean": sum(s) / len(s)}
+            "p95": quantile(s, 0.95), "p99": quantile(s, 0.99),
+            "max": s[-1], "mean": sum(s) / len(s)}
 
 
 # --------------------------------------------------------------------------
@@ -619,17 +627,27 @@ def circ_err(a: int, b: int) -> int:
 
 
 def evaluate(trial: Trial, row: dict) -> dict:
-    assert row["seed"] == trial.seed, (row, trial)
-    if trial.kind == "pcps":
-        return eval_pcps(trial, row)
-    return eval_proc(trial, row)
+    if row["seed"] != trial.seed:
+        raise ValueError(f"seed mismatch for {trial.block} {trial.seed}")
+    ev = eval_pcps(trial, row) if trial.kind == "pcps" else eval_proc(trial, row)
+    ev["id"] = row.get("id")
+    # Preserve the original pooled strata and expose the design cells too.
+    if trial.block == "C" and trial.kind == "pcps":
+        ev["cell"] = trial.truth["mode"]
+    elif trial.block == "D":
+        ev["cell"] = f"hz={trial.sources[0].hz:g}"
+    elif trial.block == "F":
+        ev["cell"] = f"delay={trial.sources[0].delay}"
+        if trial.stratum == "proc_delay_doppler":
+            ev["cell"] += f",hz={trial.sources[0].hz:g}"
+    return ev
 
 
-def _target_truth(trial: Trial, prn: int) -> tuple[dict, str, bool]:
+def _target_truth(trial: Trial, prn: int) -> tuple[str, bool]:
     truth = trial.truth
     if truth.get("kind") == "pair":
-        return (truth["targets"][str(prn)], truth["roles"][str(prn)], False)
-    return (truth, "target", bool(truth.get("expect_miss", False)))
+        return truth["roles"][str(prn)], False
+    return "target", bool(truth.get("expect_miss", False))
 
 
 def eval_pcps(trial: Trial, row: dict) -> dict:
@@ -638,11 +656,11 @@ def eval_pcps(trial: Trial, row: dict) -> dict:
     max_ratio = max(ratios) if ratios else 0.0
     floor = max(NOMINATION, RELATIVE_FLOOR * max_ratio)
     out = {"block": trial.block, "kind": "pcps", "stratum": trial.stratum,
-           "seed": trial.seed, "noise": trial.noise, "max_ratio": max_ratio,
+           "seed": trial.seed, "noise_level": trial.noise, "max_ratio": max_ratio,
            "floor": floor, "detections": [], "noise": None}
     if trial.truth["kind"] == "noise":
         out["noise"] = {
-            "n_peaks": len(ratios), "ratios": ratios,
+            "level": trial.noise, "n_peaks": len(ratios), "ratios": ratios,
             "above_nom": sum(1 for r in ratios if r >= NOMINATION),
             "above_floor": sum(1 for p in row["peaks"]
                                if float(p["ratio"]) >= floor),
@@ -652,12 +670,16 @@ def eval_pcps(trial: Trial, row: dict) -> dict:
         }
         return out
     source_prns = {s.prn for s in trial.sources}
+    absent = [p["ratio"] for p in row["peaks"] if p["prn"] not in source_prns]
+    out.update(absent_entries=len(absent), absent_nominations=sum(r >= floor for r in absent),
+               absent_max_ratio=max(absent, default=0.0))
     for s in trial.sources:
-        tgt, role, expect_miss = _target_truth(trial, s.prn)
+        role, expect_miss = _target_truth(trial, s.prn)
         hz_eff = -s.hz if s.pol == "conjugate" else s.hz
         peak = peaks.get(s.prn)
         rec = {"block": trial.block, "kind": "pcps", "stratum": trial.stratum,
                "role": role, "expect_miss": expect_miss, "prn": s.prn,
+               "hz": s.hz, "peak_hz": peak["hz"] if peak is not None else None,
                "peak_found": peak is not None, "above_floor": False,
                "delay_ok": False, "freq_ok": False, "detected": False,
                "exact": False, "alias": False, "delay_err": None,
@@ -679,13 +701,16 @@ def eval_pcps(trial: Trial, row: dict) -> dict:
                                        and rec["freq_ok"])
                 rec["alias"] = bool(rec["above_floor"] and rec["delay_ok"]
                                     and not rec["freq_ok"])
-        absent = [p for p in row["peaks"] if int(p["prn"]) not in source_prns]
-        rec["absent_nominations"] = sum(1 for p in absent
-                                        if float(p["ratio"]) >= floor)
-        rec["absent_max_ratio"] = max([float(p["ratio"]) for p in absent],
-                                       default=0.0)
         out["detections"].append(rec)
     return out
+
+
+def period_truth(source: Source, sample: float) -> tuple[float, int]:
+    """Post-run audit at the nearest injected boundary, in absolute samples."""
+    rate = 1.0 + source.hz / RF  # Physical code rate even for conjugated IQ.
+    j = round((sample - source.delay) * rate / MS)
+    boundary = source.delay + j * MS / rate
+    return abs(sample - boundary), (source.nh + j) % 20
 
 
 def eval_proc(trial: Trial, row: dict) -> dict:
@@ -694,40 +719,50 @@ def eval_proc(trial: Trial, row: dict) -> dict:
     searches = {int(k): v for k, v in row["searches"].items()}
     prompts = {int(p["prn"]): p for p in row["prompts"]}
     retained = {int(x) for x in row["retained"]}
+    source_prns = {s.prn for s in trial.sources}
+    absent = {prn: v for prn, v in searches.items() if prn not in source_prns}
+    absent_locks = [l for l in locks if l["prn"] not in source_prns]
+    # The raw rows store only (count, max) for each pending PRN. Every
+    # nonblank registered stream has complete sweeps and repeated sweeps
+    # never raise the floor. Refuse to infer relative gates otherwise.
+    max_ratio = max((v[1] for v in searches.values()), default=0.0)
+    floor = max(NOMINATION, RELATIVE_FLOOR * max_ratio)
+    if floor > NOMINATION and any(n != 1 for n, _ in searches.values()):
+        raise ValueError(f"{trial.seed}: repeated sweeps with unknown relative gates")
     out = {"block": trial.block, "kind": "proc", "stratum": trial.stratum,
-           "seed": trial.seed, "noise": trial.noise, "ms": trial.ms,
-           "detections": [], "noise": None, "false_locks_absent": 0,
-           "absent_nominations": 0, "absent_opportunities": 0,
-           "absent_max_ratio": 0.0, "target_wrong_locks": 0,
-           "total_lock_events": len(locks)}
+           "seed": trial.seed, "noise_level": trial.noise, "ms": trial.ms,
+           "detections": [], "noise": None, "floor": floor,
+           "false_locks_absent": len(absent_locks), "absent_locks": absent_locks,
+           "losses": losses, "absent_entries": len(absent),
+           "absent_opportunities": sum(v[0] for v in absent.values()),
+           "absent_above_nom": sum(v[1] >= NOMINATION for v in absent.values()),
+           "absent_nominations": sum(v[1] >= floor for v in absent.values()),
+           "target_wrong_locks": 0, "total_lock_events": len(locks)}
     if trial.truth["kind"] == "noise":
         prns_locked = sorted({int(l["prn"]) for l in locks})
-        max_ratio = max([float(v[1]) for v in searches.values()], default=0.0)
-        n_opportunities = sum(int(v[0]) for v in searches.values())
         out["noise"] = {
+            "ms": trial.ms, "level": trial.noise,
             "n_lock_events": len(locks), "locked_prns": prns_locked,
             "any_lock": int(len(locks) > 0), "n_losses": len(losses),
             "n_search_entries": len(searches),
-            "n_searches": n_opportunities,
-            "n_above_nom": sum(1 for v in searches.values()
-                               if float(v[1]) >= NOMINATION),
+            "n_searches": out["absent_opportunities"],
+            "n_above_nom": out["absent_above_nom"],
+            "n_nominated": out["absent_nominations"],
             "max_search_ratio": max_ratio,
             "retained": sorted(retained),
         }
-        out["false_locks_absent"] = len(locks)
-        out["absent_entries"] = len(searches)
-        out["absent_opportunities"] = n_opportunities
-        out["absent_nominations"] = out["noise"]["n_above_nom"]
-        out["absent_max_ratio"] = max_ratio
         return out
-    source_prns = {s.prn for s in trial.sources}
     for s in trial.sources:
-        tgt, role, expect_miss = _target_truth(trial, s.prn)
+        role, expect_miss = _target_truth(trial, s.prn)
         hz_eff = -s.hz if s.pol == "conjugate" else s.hz
         my_locks = [l for l in locks if int(l["prn"]) == s.prn]
         prompt = prompts.get(s.prn)
         rec = {"block": trial.block, "kind": "proc", "stratum": trial.stratum,
                "role": role, "expect_miss": expect_miss, "prn": s.prn,
+               "hz": s.hz, "hz_eff": hz_eff, "nh": s.nh, "delay": s.delay,
+               "nominated": searches[s.prn][1] >= floor,
+               "first_doppler": None, "first_sample": None, "lock_sample": None,
+               "timed_lock_err": None, "timed_prompt_err": None, "timed_nh": None,
                "n_locks": len(my_locks), "n_losses": sum(
                    1 for l in losses if int(l["prn"]) == s.prn),
                "lock_present": bool(my_locks), "delay_ok": False,
@@ -738,10 +773,15 @@ def eval_proc(trial: Trial, row: dict) -> dict:
                "retained": s.prn in retained}
         if my_locks:
             lsample = int(my_locks[0]["sample"])
+            rec["lock_sample"] = lsample
+            rec["timed_lock_err"], _ = period_truth(s, lsample)
             rec["lock_delay_err"] = circ_err(lsample % MS, s.delay)
             rec["lock_sweep"] = int(lsample // FS)
             rec["lock_time_s"] = lsample / FS
         if prompt is not None:
+            rec["first_sample"] = float(prompt["first_sample"])
+            rec["first_doppler"] = float(prompt["first_doppler"])
+            rec["timed_prompt_err"], rec["timed_nh"] = period_truth(s, rec["first_sample"])
             rec["nh20"] = int(prompt["first_nh20"])
             rec["doppler_err"] = float(prompt["first_doppler"]) - hz_eff
             rec["prompt_delay_err"] = circ_err(
@@ -755,18 +795,12 @@ def eval_proc(trial: Trial, row: dict) -> dict:
                                    and rec["prompt_delay_err"] <= DELAY_TOL_SAMPLES)
         rec["matched"] = bool(rec["lock_present"] and rec["delay_ok"]
                               and rec["doppler_ok"] and rec["nh_ok"])
+        # The pre-registered 'matched' field above remains authoritative.
+        rec["time_adjusted"] = bool(my_locks and prompt is not None
+                                    and rec["timed_lock_err"] <= DELAY_TOL_SAMPLES
+                                    and rec["timed_prompt_err"] <= DELAY_TOL_SAMPLES
+                                    and rec["nh20"] == rec["timed_nh"] and rec["doppler_ok"])
         out["detections"].append(rec)
-    absent_locks = [l for l in locks if int(l["prn"]) not in source_prns]
-    out["false_locks_absent"] = len(absent_locks)
-    out["absent_entries"] = sum(1 for prn in searches if prn not in source_prns)
-    out["absent_opportunities"] = sum(
-        int(v[0]) for prn, v in searches.items() if prn not in source_prns)
-    out["absent_nominations"] = sum(
-        1 for prn, v in searches.items()
-        if prn not in source_prns and float(v[1]) >= NOMINATION)
-    out["absent_max_ratio"] = max(
-        [float(v[1]) for prn, v in searches.items() if prn not in source_prns],
-        default=0.0)
     out["target_wrong_locks"] = sum(
         1 for rec in out["detections"]
         if rec["lock_present"] and not rec["matched"] and not rec["expect_miss"])
@@ -780,71 +814,96 @@ def _rate(k: int, n: int) -> dict:
     return rate_block(k, n)
 
 
+def noise_pcps_stats(rows: list[dict]) -> dict:
+    ratios = [r for row in rows for r in row["ratios"]]
+    return {
+        "levels": sorted({r["level"] for r in rows}), "trials": len(rows), "n_peaks": len(ratios),
+        "peak_ratio_dist": dist_stats(ratios),
+        "trial_max_ratio_dist": dist_stats([max(row["ratios"]) for row in rows]),
+        "peaks_above_nom": _rate(sum(r["above_nom"] for r in rows), len(ratios)),
+        "peaks_above_floor": _rate(sum(r["above_floor"] for r in rows), len(ratios)),
+        "trials_above_nom": _rate(sum(r["trial_above_nom"] for r in rows), len(rows)),
+        "trials_above_floor": _rate(sum(r["trial_above_floor"] for r in rows), len(rows)),
+    }
+
+
+def noise_proc_stats(rows: list[dict]) -> dict:
+    searches = sum(r["n_searches"] for r in rows)
+    entries = sum(r["n_search_entries"] for r in rows)
+    locks = sum(r["n_lock_events"] for r in rows)
+    trials_lock = sum(r["any_lock"] for r in rows)
+    return {
+        "levels": sorted({r["level"] for r in rows}), "ms": rows[0]["ms"], "trials": len(rows),
+        "prn_sweep_opportunities": searches, "prn_trial_entries": entries,
+        "lock_events": locks, "trials_with_lock": trials_lock,
+        "per_prn_sweep_lock": _rate(locks, searches),
+        "per_trial_lock": _rate(trials_lock, len(rows)),
+        "entries_above_nom": _rate(sum(r["n_above_nom"] for r in rows), entries),
+        "entries_nominated": _rate(sum(r["n_nominated"] for r in rows), entries),
+        "trials_nominated": _rate(sum(r["n_nominated"] > 0 for r in rows), len(rows)),
+        "max_search_ratio": max((r["max_search_ratio"] for r in rows), default=0.) if entries else None,
+    }
+
+
 def aggregate(evals: list[dict]) -> dict:
     summary: dict = {
         "noise_pcps": {}, "noise_proc": {}, "detections": [],
-        "proc_false_locks": {}, "totals": {},
+        "proc_false_locks": {}, "totals": {}, "noise_pooled": {},
     }
-    # ---- noise PCPS ----
     noise_pcps: dict[str, list[dict]] = {}
-    for ev in evals:
-        if ev["kind"] == "pcps" and ev["noise"] is not None:
-            noise_pcps.setdefault(ev["stratum"], []).append(ev["noise"])
-    for stratum in sorted(noise_pcps, key=lambda s: int(s.split("=")[1])):
-        rows = noise_pcps[stratum]
-        all_ratios = sorted(r for row in rows for r in row["ratios"])
-        max_ratios = sorted(row_ratios_max(row) for row in rows)
-        above_nom = sum(row["above_nom"] for row in rows)
-        above_floor = sum(row["above_floor"] for row in rows)
-        trials_nom = sum(row["trial_above_nom"] for row in rows)
-        trials_floor = sum(row["trial_above_floor"] for row in rows)
-        summary["noise_pcps"][stratum] = {
-            "trials": len(rows), "n_peaks": len(all_ratios),
-            "peak_ratio_dist": dist_stats(all_ratios),
-            "trial_max_ratio_dist": dist_stats(max_ratios),
-            "peaks_above_nom": _rate(above_nom, len(all_ratios)),
-            "peaks_above_floor": _rate(above_floor, len(all_ratios)),
-            "trials_above_nom": _rate(trials_nom, len(rows)),
-            "trials_above_floor": _rate(trials_floor, len(rows)),
-        }
-    # ---- noise proc ----
     noise_proc: dict[str, list[dict]] = {}
     for ev in evals:
-        if ev["kind"] == "proc" and ev["noise"] is not None:
-            noise_proc.setdefault(ev["stratum"], []).append(ev["noise"])
-    for stratum in sorted(noise_proc, key=lambda s: int(s.split("=")[1])):
-        rows = noise_proc[stratum]
-        n_trials = len(rows)
-        n_search_prns = sum(r["n_searches"] for r in rows)
-        n_entries = sum(r["n_search_entries"] for r in rows)
-        lock_events = sum(r["n_lock_events"] for r in rows)
-        trials_lock = sum(r["any_lock"] for r in rows)
-        summary["noise_proc"][stratum] = {
-            "trials": n_trials,
-            "prn_sweep_opportunities": n_search_prns,
-            "prn_trial_entries": n_entries,
-            "lock_events": lock_events,
-            "trials_with_lock": trials_lock,
-            "per_prn_sweep_lock": _rate(lock_events, n_search_prns),
-            "per_trial_lock": _rate(trials_lock, n_trials),
-            "searches_above_nom": _rate(sum(r["n_above_nom"] for r in rows),
-                                        n_entries),
-            "max_search_ratio_score": max([r["max_search_ratio"] for r in rows],
-                                          default=0.0),
-        }
+        if ev["noise"] is not None:
+            noise_groups = noise_pcps if ev["kind"] == "pcps" else noise_proc
+            noise_groups.setdefault(ev["stratum"], []).append(ev["noise"])
+    for stratum, rows in noise_pcps.items():
+        summary["noise_pcps"][stratum] = noise_pcps_stats(rows)
+    for stratum, rows in noise_proc.items():
+        summary["noise_proc"][stratum] = noise_proc_stats(rows)
+    if noise_pcps:
+        summary["noise_pooled"]["B1"] = noise_pcps_stats([r for v in noise_pcps.values() for r in v])
+    nonblank = [r for v in noise_proc.values() for r in v if r["level"] and r["ms"] == 200]
+    if nonblank:
+        summary["noise_pooled"]["B2_nonblank"] = noise_proc_stats(nonblank)
     # ---- detection groups ----
     groups: dict[tuple, list[dict]] = {}
+    by_trial: dict[tuple, list[dict]] = {}
+    cells: dict[tuple, list[dict]] = {}
     for ev in evals:
+        if ev["kind"] == "pcps" and ev["noise"] is None:
+            by_trial.setdefault((ev["block"], ev["stratum"]), []).append(ev)
         for rec in ev["detections"]:
             key = (rec["block"], rec["kind"], rec["stratum"], rec["role"])
             groups.setdefault(key, []).append(rec)
+            if "cell" in ev:
+                cells.setdefault((*key, ev["cell"]), []).append(rec)
+    summary["cells"] = []
+    for (block, kind, stratum, role, cell), recs in sorted(cells.items()):
+        fields = ("above_floor", "detected", "alias") if kind == "pcps" else (
+            "lock_present", "matched", "time_adjusted", "retained")
+        summary["cells"].append({
+            "block": block, "kind": kind, "stratum": stratum, "role": role, "cell": cell,
+            **{field: _rate(sum(r[field] for r in recs), len(recs)) for field in fields},
+        })
     for key in sorted(groups):
         block, kind, stratum, role = key
         recs = groups[key]
         n = len(recs)
         base = {"block": block, "kind": kind, "stratum": stratum, "role": role,
                 "expect_miss": bool(recs[0]["expect_miss"]), "n": n}
+        if block == "H":
+            # Sign relative to the physical source, including off-bin peaks.
+            field = "peak_hz" if kind == "pcps" else "first_doppler"
+            signed = [r for r in recs if r["hz"] != 0 and r[field] is not None]
+            base["direction"] = {
+                "nonzero_inputs": sum(r["hz"] != 0 for r in recs),
+                "same": sum(r["hz"] * r[field] > 0 for r in signed),
+                "reversed": sum(r["hz"] * r[field] < 0 for r in signed),
+                "zero_output": sum(r[field] == 0 for r in signed),
+            }
         if kind == "pcps":
+            # E.g. the eight sources in one A/multi row share the absent PRNs.
+            streams = by_trial[block, stratum]
             detected = sum(1 for r in recs if r["detected"])
             above = sum(1 for r in recs if r["above_floor"])
             base.update({
@@ -853,12 +912,17 @@ def aggregate(evals: list[dict]) -> dict:
                 "delay_ok": _rate(sum(r["delay_ok"] for r in recs), n),
                 "freq_ok": _rate(sum(r["freq_ok"] for r in recs), n),
                 "alias": sum(1 for r in recs if r["alias"]),
-                "absent_nominations": sum(r["absent_nominations"] for r in recs),
-                "absent_max_ratio": max([r["absent_max_ratio"] for r in recs],
-                                        default=0.0),
+                "absent_entries": sum(ev["absent_entries"] for ev in streams),
+                "absent_nominations": sum(ev["absent_nominations"] for ev in streams),
+                "absent_max_ratio": max(ev["absent_max_ratio"] for ev in streams),
             })
             if recs[0]["block"] == "A" and stratum in ("vector", "multi"):
                 base["exact"] = _rate(sum(1 for r in recs if r["exact"]), n)
+                base["vector_misses"] = {
+                    "delay": sum(r["delay_err"] != 0 for r in recs),
+                    "frequency": sum(r["freq_err"] != 0 for r in recs),
+                    "ratio": sum(r["ratio"] < GRID_RATIO_MIN for r in recs),
+                }
             det = [r for r in recs if r["detected"]]
             base["delay_err_samples"] = dist_stats([r["delay_err"] for r in det])
             base["delay_err_chips"] = dist_stats(
@@ -869,8 +933,15 @@ def aggregate(evals: list[dict]) -> dict:
                 [r["ratio"] for r in det if r["ratio"] is not None])
         else:
             matched = sum(1 for r in recs if r["matched"])
+            timed = [r for r in recs if r["time_adjusted"]]
             base.update({
                 "matched": _rate(matched, n),
+                "time_adjusted": _rate(len(timed), n),
+                "nominated": _rate(sum(r["nominated"] for r in recs), n),
+                "matched_below_floor": sum(r["matched"] and not r["nominated"] for r in recs),
+                "timed_lock_err_samples": dist_stats([r["timed_lock_err"] for r in timed]),
+                "timed_prompt_err_samples": dist_stats([r["timed_prompt_err"] for r in timed]),
+                "timed_abs_doppler_err_hz": dist_stats([abs(r["doppler_err"]) for r in timed]),
                 "lock_present": _rate(sum(r["lock_present"] for r in recs), n),
                 "delay_ok": _rate(sum(r["delay_ok"] for r in recs), n),
                 "doppler_ok": _rate(sum(r["doppler_ok"] for r in recs), n),
@@ -898,9 +969,17 @@ def aggregate(evals: list[dict]) -> dict:
     fl_events = sum(ev["false_locks_absent"] for ev in sig_proc)
     fl_trials = sum(1 for ev in sig_proc if ev["false_locks_absent"] > 0)
     absent_opp = sum(ev["absent_opportunities"] for ev in sig_proc)
+    absent_entries = sum(ev["absent_entries"] for ev in sig_proc)
     absent_nom = sum(ev["absent_nominations"] for ev in sig_proc)
+    targets = [r for ev in sig_proc for r in ev["detections"]]
+    controls = [r for r in targets if r["expect_miss"]]
     wrong_target = sum(ev["target_wrong_locks"] for ev in sig_proc)
-    all_losses = sum(r["n_losses"] for ev in sig_proc for r in ev["detections"])
+
+    def any_false_lock(field: str) -> dict:
+        trials = sum(bool(ev["false_locks_absent"]) or any(
+            r["lock_present"] and not r[field] for r in ev["detections"]) for ev in sig_proc)
+        return _rate(trials, len(sig_proc))
+
     summary["proc_false_locks"] = {
         "signal_trials": len(sig_proc),
         "trials_with_false_lock": fl_trials,
@@ -908,20 +987,44 @@ def aggregate(evals: list[dict]) -> dict:
         "absent_prn_sweep_opportunities": absent_opp,
         "per_absent_prn_sweep": _rate(fl_events, absent_opp),
         "trials_with_false_lock_rate": _rate(fl_trials, len(sig_proc)),
+        "absent_prn_trial_entries": absent_entries,
+        "absent_above_nom_rate": _rate(sum(ev["absent_above_nom"] for ev in sig_proc), absent_entries),
         "absent_nominations": absent_nom,
-        "absent_nomination_rate": _rate(absent_nom, absent_opp),
+        "absent_nomination_rate": _rate(absent_nom, absent_entries),
+        "trials_with_absent_nomination": _rate(sum(ev["absent_nominations"] > 0 for ev in sig_proc), len(sig_proc)),
         "target_wrong_locks": wrong_target,
-        "loss_events_on_injected": all_losses,
+        "target_wrong_locks_adjusted": sum(r["lock_present"] and not r["time_adjusted"]
+                                           and not r["expect_miss"] for r in targets),
+        "control_locks": _rate(sum(r["lock_present"] for r in controls), len(controls)),
+        "trials_any_false_lock": any_false_lock("matched"),
+        "trials_any_false_lock_adjusted": any_false_lock("time_adjusted"),
+        "loss_events_on_injected": sum(r["n_losses"] for r in targets),
     }
+    # Preserve the source, actual prompt and both truth comparisons for audit.
+    summary["lock_audit"] = [
+        {"block": ev["block"], "id": ev["id"], "seed": ev["seed"],
+         "absent_locks": ev["absent_locks"], "losses": ev["losses"], "targets": ev["detections"]}
+        for ev in sig_proc if ev["absent_locks"] or ev["losses"] or ev["block"] == "H"
+        or any(r["lock_present"] and (r["expect_miss"] or not r["matched"] or not r["time_adjusted"])
+               for r in ev["detections"])]
+    peaks = [r for ev in evals if ev["kind"] == "pcps" for r in ev["detections"] if r["detected"]]
+    matched = [r for r in targets if r["matched"]]
+    timed = [r for r in targets if r["time_adjusted"]]
     summary["totals"] = {
         "pcps_evals": sum(1 for ev in evals if ev["kind"] == "pcps"),
-        "proc_evals": sum(1 for ev in proc_evals),
+        "proc_evals": len(proc_evals), "injected_proc_targets": len(targets),
+        "target_locks": sum(r["n_locks"] for r in targets),
+        "matched": len(matched), "time_adjusted": len(timed),
+        "peak_delay_samples": dist_stats([r["delay_err"] for r in peaks]),
+        "peak_abs_freq_hz": dist_stats([abs(r["freq_err"]) for r in peaks]),
+        "lock_delay_samples": dist_stats([r["lock_delay_err"] for r in matched]),
+        "prompt_delay_samples": dist_stats([r["prompt_delay_err"] for r in matched]),
+        "lock_abs_doppler_hz": dist_stats([abs(r["doppler_err"]) for r in matched]),
+        "timed_lock_delay_samples": dist_stats([r["timed_lock_err"] for r in timed]),
+        "timed_prompt_delay_samples": dist_stats([r["timed_prompt_err"] for r in timed]),
+        "timed_abs_doppler_hz": dist_stats([abs(r["doppler_err"]) for r in timed]),
     }
     return summary
-
-
-def row_ratios_max(row: dict) -> float:
-    return max(row["ratios"]) if row["ratios"] else 0.0
 
 
 # --------------------------------------------------------------------------
@@ -937,6 +1040,8 @@ TOTAL_RE = re.compile(
 HOLDOUT_RE = re.compile(
     r"^holdout \[false, missed, wrong_final, bad_state, absent_epochs\]="
     r"\[([^\]]*)\]$")
+SCENARIOS = {"matrix": 20, "holdout": 8}
+ERROR_FIELDS = ("false", "missed", "wrong_final", "bad_state", "absent_epochs")
 
 
 def parse_acquisition(text: str) -> dict:
@@ -973,40 +1078,50 @@ def digest_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def run_independent(acq_binary: Path, replicas: Path, threads: int) -> dict:
+def mode_passed(mode: str, result: dict) -> bool:
+    rows = result["scenarios"]
+    return (result["returncode"] == 0 and result["total"] == [0] * len(ERROR_FIELDS)
+            and len(rows) == len({r["name"] for r in rows}) == SCENARIOS[mode]
+            and all(r["name"].startswith("hold-") == (mode == "holdout") for r in rows)
+            and all(r[field] == 0 for r in rows for field in ERROR_FIELDS))
+
+
+def run_independent(acq_binary: Path, replicas: Path, threads: int, directory: Path) -> dict:
+    if not acq_binary.is_file() or not replicas.is_file():
+        raise SystemExit("independent run requires l5_acquisition and the replicas file")
+    if (directory / "independent.json").exists():
+        raise SystemExit("independent.json already exists, use a fresh directory")
+    logs = directory / "independent"
+    logs.mkdir(parents=True, exist_ok=False)
     env = dict(os.environ, RAYON_NUM_THREADS=str(threads),
                L5_REPLICAS=str(replicas))
     out = {"status": "ran", "threads": threads,
            "replicas_sha256": digest_file(replicas),
            "replicas_bytes": replicas.stat().st_size,
            "binary_sha256": digest_file(acq_binary), "modes": {}}
-    for mode, expected in (("matrix", 20), ("holdout", 8)):
+    for mode, expected in SCENARIOS.items():
         start = time.monotonic()
         proc = subprocess.run([str(acq_binary), mode], env=env,
                               capture_output=True, text=True)
         elapsed = time.monotonic() - start
-        parsed = parse_acquisition(proc.stdout)
-        ok = (proc.returncode == 0 and parsed["total"] is not None
-              and all(v == 0 for v in parsed["total"])
-              and len(parsed["scenarios"]) == expected)
-        out["modes"][mode] = {
-            "expected_scenarios": expected,
-            "n_scenarios": len(parsed["scenarios"]),
-            "scenarios": parsed["scenarios"],
-            "total": parsed["total"],
-            "returncode": proc.returncode,
-            "seconds": elapsed,
-            "pass": ok,
-        }
+        (logs / f"{mode}.stdout").write_text(proc.stdout)
+        (logs / f"{mode}.stderr").write_text(proc.stderr)
+        result = parse_acquisition(proc.stdout)
+        result.update(expected_scenarios=expected, n_scenarios=len(result["scenarios"]),
+                      returncode=proc.returncode, seconds=elapsed)
+        result["pass"] = mode_passed(mode, result)
+        out["modes"][mode] = result
+        print(f"{mode} {result['n_scenarios']}/{expected} totals={result['total']} pass={result['pass']}")
+    (directory / "independent.json").write_text(json.dumps(out, indent=2, sort_keys=True) + "\n")
     return out
 
 
 # --------------------------------------------------------------------------
 # Markdown rendering.
 # --------------------------------------------------------------------------
-def pct(rate: dict, key: str = "rate") -> str:
-    if rate is None:
-        return "-"
+def pct(rate: dict) -> str:
+    if not rate or not rate["n"]:
+        return "n/a"
     r = rate["rate"]
     w = rate["wilson"]
     c = rate["cp"]
@@ -1015,20 +1130,14 @@ def pct(rate: dict, key: str = "rate") -> str:
     elif rate["k"] == rate["n"]:
         ci = f"[{100 * c[0]:.2f}, 100]"
     else:
-        ci = f"[{100 * w[0]:.1f}, {100 * w[1]:.1f}]"
-    return f"{rate['k']}/{rate['n']} ({100 * r:.1f}% {ci})"
+        ci = f"[{100 * w[0]:.3g}, {100 * w[1]:.3g}]"
+    return f"{rate['k']}/{rate['n']} ({100 * r:.3g}% {ci})"
 
 
 def pct_short(rate: dict) -> str:
-    if rate is None:
-        return "-"
-    r = rate["rate"]
-    w = rate["wilson"]
-    if rate["k"] == 0:
-        return f"{rate['k']}/{rate['n']} (0%)"
-    if rate["k"] == rate["n"]:
-        return f"{rate['k']}/{rate['n']} (100%)"
-    return f"{rate['k']}/{rate['n']} ({100 * r:.1f}% [{100 * w[0]:.1f},{100 * w[1]:.1f}])"
+    if not rate or not rate["n"]:
+        return "n/a"
+    return f"{rate['k']}/{rate['n']} ({100 * rate['rate']:.3g}%)"
 
 
 def fmt_num(v, digits: int = 3) -> str:
@@ -1043,60 +1152,64 @@ def render_markdown(summary: dict) -> str:
     meta = summary["meta"]
     add("### Run metadata")
     add("")
-    add(f"- Baseline commit: `{meta['baseline']}`")
-    add(f"- Receiver sources: {meta['receiver_hashes']}")
-    add(f"- Driver source: {meta['driver_hash']}")
-    add(f"- Driver binary sha256: `{meta['binary_sha256']}`")
-    add(f"- Generator selftest: {meta['selftest']}")
-    add(f"- Threads: {meta['threads']} (RAYON_NUM_THREADS)")
-    add(f"- Total receiver time: {meta['seconds']:.1f} s")
-    add(f"- Plan digest (all blocks): `{meta['plan_sha256']}`")
+    add(f"- Registered baseline `{meta['baseline']}`")
+    add(f"- {sum(meta['trials'].values())} trials across {', '.join(meta['analyzed_blocks'])}")
+    add(f"- Plan SHA-256 for analyzed blocks `{meta['plan_sha256']}`")
+    add(f"- Raw SHA-256 for analyzed blocks `{meta['raw_sha256']}`")
+    if meta.get("measurement"):
+        run = meta["measurement"]
+        add(f"- {run['provenance']} ({run['threads']} Rayon threads)")
+        add(f"- Receiver sources `{json.dumps(run['receiver_hashes'], sort_keys=True)}`")
+        add(f"- Driver source `{run['driver_hash']}` and binary `{run['binary_sha256']}`")
+        add(f"- Generator selftest {run['selftest']}")
+        add(f"- Recorded block times sum to {sum(run['block_seconds'].values()):.1f} s")
+    else:
+        add("- Original measurement metadata unavailable")
     add("")
-    add("### A. Noiseless grid-aligned vector checks")
-    add("")
-    add("| stratum | role | exact | detected | delay error samples p50/max | freq error Hz p50/max |")
-    add("|---|---|---|---|---|---|")
-    for g in summary["detections"]:
-        if g["block"] != "A":
-            continue
-        add(f"| {g['stratum']} | {g['role']} | {pct_short(g.get('exact'))} | "
-            f"{pct(g['detected'])} | "
-            f"{fmt_num(g['delay_err_samples']['p50'], 0)}/{fmt_num(g['delay_err_samples']['max'], 0)} | "
-            f"{fmt_num(g['abs_freq_err_hz']['p50'], 1)}/{fmt_num(g['abs_freq_err_hz']['max'], 1)} |")
+    add("Intervals are 95% Wilson with two-sided exact Clopper–Pearson limits at the endpoints. "
+        "PRNs in one stream share IQ. Treat pooled PRN fractions as descriptive. "
+        "An empty denominator is reported as n/a.")
     add("")
     add("### B1. Pure-noise PCPS (all 32 PRNs, 12 ms window)")
     add("")
     add("| noise | trials | peaks | peak ratio p50/p95/p99/max | trial max ratio p50/p95 | peaks >= 3.4 | peaks >= floor | trials any >= 3.4 |")
     add("|---|---|---|---|---|---|---|---|")
-    for stratum, s in summary["noise_pcps"].items():
+    pcps_rows = dict(sorted(summary["noise_pcps"].items(), key=lambda p: p[1]["levels"]))
+    if "B1" in summary["noise_pooled"]:
+        pcps_rows["pooled B1"] = summary["noise_pooled"]["B1"]
+    for stratum, s in pcps_rows.items():
         d = s["peak_ratio_dist"]
         m = s["trial_max_ratio_dist"]
         add(f"| {stratum} | {s['trials']} | {s['n_peaks']} | "
             f"{d['p50']:.2f}/{d['p95']:.2f}/{d['p99']:.2f}/{d['max']:.2f} | "
             f"{m['p50']:.2f}/{m['p95']:.2f} | "
-            f"{pct(s['peaks_above_nom'])} | {pct(s['peaks_above_floor'])} | "
+            f"{pct_short(s['peaks_above_nom'])} | {pct_short(s['peaks_above_floor'])} | "
             f"{pct(s['trials_above_nom'])} |")
     add("")
-    add("### B2. Pure-noise `l5::process` false locks (all 32 PRNs, 200 ms)")
+    add("### B2 and K. Noise and blank streams in `l5::process`")
     add("")
-    add("| noise | trials | search (PRN,sweep) | lock events | trials with lock | per PRN-sweep | per trial | nominations >= 3.4 |")
+    add("| stratum | ms | trials | PRN-sweeps | nominated PRN-streams | trials nominated | locks per PRN-sweep | trials with lock |")
     add("|---|---|---|---|---|---|---|---|")
-    for stratum, s in summary["noise_proc"].items():
-        add(f"| {stratum} | {s['trials']} | {s['prn_sweep_opportunities']} | "
-            f"{s['lock_events']} | {s['trials_with_lock']} | "
-            f"{pct(s['per_prn_sweep_lock'])} | {pct(s['per_trial_lock'])} | "
-            f"{pct(s['searches_above_nom'])} |")
+    proc_rows = dict(sorted(summary["noise_proc"].items(), key=lambda p: (p[1]["ms"], p[1]["levels"])))
+    if "B2_nonblank" in summary["noise_pooled"]:
+        proc_rows["pooled nonblank B2"] = summary["noise_pooled"]["B2_nonblank"]
+    for stratum, s in proc_rows.items():
+        add(f"| {stratum} | {s['ms']} | {s['trials']} | {s['prn_sweep_opportunities']} | "
+            f"{pct_short(s['entries_nominated'])} | {pct(s['trials_nominated'])} | "
+            f"{pct_short(s['per_prn_sweep_lock'])} | {pct(s['per_trial_lock'])} |")
     add("")
     add("### Signal strata")
     add("")
-    add("Rates: successes/n, Wilson 95% CI; for 0/n or n/n the exact "
-        "Clopper-Pearson 95% bound; pcps floor = max(3.4, 0.01*max ratio); "
-        "detected = ratio >= floor, circular delay error <= 3 samples (1 chip), "
-        "|freq error| <= 250 Hz; matched lock = Lock event, Lock.sample and first "
-        "Prompt delay error <= 3 samples, |first Doppler error| <= 100 Hz, "
-        "first Prompt nh20 equal to truth.")
+    add("Nominations use the original search floor `max(3.4, 0.01 × max ratio)`. "
+        "Each PRN counts once per stream across retries. A requires exact PCPS coordinates "
+        "and ratio ≥ 1000. Other peaks require nomination, ≤3 samples and ≤250 Hz. "
+        "Registered matches require a Lock, both delays within 3 samples of initial delay, "
+        "first Prompt within 100 Hz and initial NH20. The post-run audit uses the "
+        "nearest injected period at each timestamp for delay and NH. Error columns "
+        "condition on registered successes. JSON includes the C, D and F cell breakdowns.")
     add("")
-    for block, title in (("C", "C. Single-signal C/N0 sweep"),
+    for block, title in (("A", "A. Noiseless vectors and locks"),
+                         ("C", "C. Single-signal C/N0 sweep"),
                          ("D", "D/E. Doppler grid, half-bin offsets, out-of-range"),
                          ("F", "F. Code-period boundary delays"),
                          ("G", "G. NH alignment offsets and controls"),
@@ -1112,7 +1225,7 @@ def render_markdown(summary: dict) -> str:
             krows = [g for g in rows if g["kind"] == kind]
             if not krows:
                 continue
-            add(f"{kind}:")
+            add(f"**{kind}**")
             add("")
             if kind == "pcps":
                 add("| stratum | role | n | above floor | delay ok | freq ok | detected | abs delay err (samples) p50/max | abs freq err (Hz) p50/max | alias | absent nomin. |")
@@ -1123,30 +1236,33 @@ def render_markdown(summary: dict) -> str:
                         f"{pct_short(g['freq_ok'])} | {pct(g['detected'])} | "
                         f"{fmt_num(g['delay_err_samples']['p50'], 0)}/{fmt_num(g['delay_err_samples']['max'], 0)} | "
                         f"{fmt_num(g['abs_freq_err_hz']['p50'], 1)}/{fmt_num(g['abs_freq_err_hz']['max'], 1)} | "
-                        f"{g['alias']} | {g['absent_nominations']} |")
+                        f"{g['alias'] if block != 'A' else 'n/a'} | {g['absent_nominations']} |")
             else:
-                add("| stratum | role | n | lock present | delay ok | doppler ok | NH ok | matched | retained | abs lock delay err p50/max | abs doppler err Hz p50/max |")
-                add("|---|---|---|---|---|---|---|---|---|---|---|")
+                add("| stratum | role | nominated | Lock | delay ok | Doppler ok | NH ok | registered match | time-adjusted match | retained | matches below floor | lock samples p50/max | Doppler Hz p50/max |")
+                add("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
                 for g in krows:
-                    add(f"| {g['stratum']} | {g['role']} | {g['n']} | "
+                    add(f"| {g['stratum']} | {g['role']} | {pct_short(g['nominated'])} | "
                         f"{pct_short(g['lock_present'])} | {pct_short(g['delay_ok'])} | "
                         f"{pct_short(g['doppler_ok'])} | {pct_short(g['nh_ok'])} | "
-                        f"{pct(g['matched'])} | {pct_short(g['retained'])} | "
+                        f"{pct(g['matched'])} | {pct(g['time_adjusted'])} | "
+                        f"{pct_short(g['retained'])} | {g['matched_below_floor']} | "
                         f"{fmt_num(g['lock_delay_err_samples']['p50'], 0)}/{fmt_num(g['lock_delay_err_samples']['max'], 0)} | "
-                        f"{fmt_num(g['abs_doppler_err_hz']['p50'], 1)}/{fmt_num(g['abs_doppler_err_hz']['max'], 1)} |")
+                        f"{fmt_num(g['abs_doppler_err_hz']['p50'])}/{fmt_num(g['abs_doppler_err_hz']['max'])} |")
             add("")
     pf = summary["proc_false_locks"]
     add("### False locks during signal-present `l5::process` trials")
     add("")
-    add(f"- signal trials: {pf['signal_trials']}")
-    add(f"- trials with a lock on an absent PRN: {pf['trials_with_false_lock']}/{pf['signal_trials']} "
-        f"(Wilson 95% CI [{100 * pf['trials_with_false_lock_rate']['wilson'][0]:.2f}, {100 * pf['trials_with_false_lock_rate']['wilson'][1]:.2f}]%)")
-    add(f"- absent-PRN false lock events: {pf['false_lock_events']} / {pf['absent_prn_sweep_opportunities']} PRN-sweeps "
-        f"({pct(pf['per_absent_prn_sweep'])})")
-    add(f"- absent-PRN nominations >= 3.4: {pf['absent_nominations']} / {pf['absent_prn_sweep_opportunities']} "
-        f"({pct(pf['absent_nomination_rate'])})")
-    add(f"- target PRN locks failing truth (wrong lock): {pf['target_wrong_locks']}")
-    add(f"- Loss events on injected PRNs: {pf['loss_events_on_injected']}")
+    add(f"- Absent PRN-streams above 3.4 inclusive {pct_short(pf['absent_above_nom_rate'])}, "
+        f"above the full floor {pct_short(pf['absent_nomination_rate'])}")
+    add(f"- Streams with an absent nomination {pct(pf['trials_with_absent_nomination'])}")
+    add(f"- Locks per absent PRN-sweep {pct_short(pf['per_absent_prn_sweep'])}, "
+        f"streams with an absent lock {pct(pf['trials_with_false_lock_rate'])}")
+    add(f"- Wrong targets excluding NH10 controls, registered {pf['target_wrong_locks']}, "
+        f"time-adjusted {pf['target_wrong_locks_adjusted']}")
+    add(f"- NH10 control locks {pct(pf['control_locks'])}")
+    add(f"- Streams with any false lock including controls, registered {pct(pf['trials_any_false_lock'])}, "
+        f"time-adjusted {pct(pf['trials_any_false_lock_adjusted'])}")
+    add(f"- Loss events on injected PRNs {pf['loss_events_on_injected']}")
     ind = summary.get("independent")
     if ind is not None:
         add("")
@@ -1155,7 +1271,11 @@ def render_markdown(summary: dict) -> str:
         if ind.get("status") == "ran":
             add(f"- replicas sha256 `{ind['replicas_sha256'][:16]}` ({ind['replicas_bytes']} bytes), "
                 f"binary sha256 `{ind['binary_sha256'][:16]}`, threads {ind['threads']}")
-            for mode, m in ind["modes"].items():
+            for mode in SCENARIOS:
+                if mode not in ind["modes"]:
+                    add(f"- Missing {mode} results")
+                    continue
+                m = ind["modes"][mode]
                 add(f"- {mode}: {m['n_scenarios']}/{m['expected_scenarios']} scenarios, "
                     f"totals {m['total']}, returncode {m['returncode']}, "
                     f"{m['seconds']:.2f} s, pass={m['pass']}")
@@ -1174,19 +1294,36 @@ def render_markdown(summary: dict) -> str:
 def plan_digest(plans: dict[str, str]) -> str:
     h = hashlib.sha256()
     for name in BLOCKS:
-        h.update(name.encode() + b"\n" + plans[name].encode())
+        if name in plans:
+            h.update(name.encode() + b"\n" + plans[name].encode())
     return h.hexdigest()
+
+
+def check_plan(trials: dict[str, list[Trial]]) -> dict[str, str]:
+    plans = {name: plan_text(trials[name]) for name in BLOCKS}
+    seeds = [t.seed for ts in trials.values() for t in ts]
+    if plan_digest(plans) != REGISTERED_PLAN or len(seeds) != len(set(seeds)) or len(seeds) != 2481:
+        raise SystemExit("plan differs from the 2,481 unique trials registered at 40342fe")
+    return plans
+
+
+def write_plan(path: Path, text: str) -> None:
+    if path.exists():
+        if path.read_bytes() != text.encode():
+            raise SystemExit(f"refusing to overwrite different plan {path}")
+        return
+    path.write_bytes(text.encode())
 
 
 def cmd_plan(args) -> int:
     out = Path(args.out)
     (out / "plan").mkdir(parents=True, exist_ok=True)
     trials = build_trials()
-    plans = {name: plan_text(trials[name]) for name in BLOCKS}
+    plans = check_plan(trials)
     manifest = {}
     for name in BLOCKS:
         path = out / "plan" / f"{name}.plan"
-        path.write_text(plans[name])
+        write_plan(path, plans[name])
         manifest[name] = {"trials": len(trials[name]),
                           "sha256": hashlib.sha256(plans[name].encode()).hexdigest(),
                           "lines": len(plans[name].splitlines())}
@@ -1201,125 +1338,165 @@ def cmd_plan(args) -> int:
 
 
 def source_hashes() -> dict[str, str]:
-    out = {}
-    for rel in ("crates/gnss-core/src/l5.rs", "crates/gnss-core/src/l5/search.rs",
-                "crates/gnss-core/src/l5/track.rs",
-                "crates/gnss-core/examples/l5_pfa.rs"):
-        p = Path(rel)
-        out[rel] = digest_file(p)[:16] if p.exists() else "missing"
-    return out
+    return {rel: digest_file(Path(rel)) for rel in (
+        "crates/gnss-core/src/l5.rs", "crates/gnss-core/src/l5/search.rs",
+        "crates/gnss-core/src/l5/track.rs")}
 
 
-def receiver_source_digest() -> str:
-    """Digest over the three receiver source files (not machine-dependent)."""
-    h = hashlib.sha256()
-    for rel in ("crates/gnss-core/src/l5.rs", "crates/gnss-core/src/l5/search.rs",
-                "crates/gnss-core/src/l5/track.rs"):
-        h.update(Path(rel).read_bytes())
-    return h.hexdigest()[:16]
+def validate_row(trial: Trial, row: dict, index: int) -> None:
+    tag = f"{trial.block}/{index}"
+    fields = ("id", "kind", "seed", "noise", "ms")
+    if tuple(row.get(k) for k in fields) != (index, trial.kind, trial.seed, trial.noise, trial.ms):
+        raise ValueError(f"{tag}: row does not match the registered plan")
+    if trial.kind == "pcps":
+        if sorted(p["prn"] for p in row["peaks"]) != sorted(trial.prns or range(1, 33)):
+            raise ValueError(f"{tag}: unexpected PCPS PRNs")
+        ratios = [p["ratio"] for p in row["peaks"]]
+    else:
+        searches = row["searches"]
+        blank = not trial.noise and not trial.sources
+        expected = set() if blank else {str(prn) for prn in range(1, 33)}
+        counts = {v[0] for v in searches.values()}
+        if (row["samples"] != trial.ms * MS or set(searches) != expected or len(counts) > 1
+                or any(n not in range(1, 2 + (trial.ms - 1) // 1000) for n in counts)):
+            raise ValueError(f"{tag}: incomplete stream or search coverage")
+        locks = [l["prn"] for l in row["locks"]]
+        if len(locks) != len(set(locks)):
+            raise ValueError(f"{tag}: first Prompt cannot score multiple locks on the same PRN")
+        if any(str(prn) not in searches for prn in locks):
+            raise ValueError(f"{tag}: lock without Search")
+        ratios = [v[1] for v in searches.values()]
+    floor = max(NOMINATION, RELATIVE_FLOOR * max(ratios, default=0.0))
+    if any(not math.isfinite(r) or r < 0 or min(abs(r - floor), abs(r - NOMINATION)) <= 1e-9
+           for r in ratios):
+        raise ValueError(f"{tag}: invalid ratio or ambiguous gate at printed precision")
+
+
+def read_evidence(out: Path, trials: dict, plans: dict) -> tuple[list[dict], dict]:
+    evals = []
+    raw_digest = hashlib.sha256()
+    raw_hashes = {}
+    for name, text in plans.items():
+        plan = out / "plan" / f"{name}.plan"
+        raw = out / "raw" / f"{name}.jsonl"
+        if not plan.is_file() or plan.read_bytes() != text.encode():
+            raise SystemExit(f"block {name}: missing or changed plan")
+        if not raw.is_file():
+            raise SystemExit(f"block {name}: missing raw evidence")
+        data = raw.read_bytes()
+        raw_hashes[name] = hashlib.sha256(data).hexdigest()
+        raw_digest.update(name.encode() + b"\n" + data)
+        lines = data.splitlines()
+        if len(lines) != len(trials[name]):
+            raise SystemExit(f"block {name}: {len(lines)} rows vs {len(trials[name])} trials")
+        for i, (trial, line) in enumerate(zip(trials[name], lines)):
+            row = json.loads(line)
+            validate_row(trial, row, i)
+            evals.append(evaluate(trial, row))
+    return evals, {"baseline": BASELINE, "analyzed_blocks": list(plans),
+                   "trials": {b: len(trials[b]) for b in plans},
+                   "plan_sha256": plan_digest(plans), "raw_sha256": raw_digest.hexdigest(),
+                   "raw_hashes": raw_hashes}
+
+
+def independent_ok(ind: dict) -> bool:
+    return ind["status"] == "ran" and all(
+        mode in ind["modes"] and mode_passed(mode, ind["modes"][mode]) for mode in SCENARIOS)
 
 
 def cmd_run(args) -> int:
     out = Path(args.out)
-    (out / "plan").mkdir(parents=True, exist_ok=True)
-    (out / "raw").mkdir(parents=True, exist_ok=True)
+    report = Path(args.report_dir) if args.report_dir else out
     trials = build_trials()
-    plans = {name: plan_text(trials[name]) for name in BLOCKS}
-    blocks = [b.strip() for b in args.blocks.split(",") if b.strip()] if args.blocks else list(BLOCKS)
-    for b in blocks:
-        if b not in plans:
-            raise SystemExit(f"unknown block {b}")
-    binary = Path(args.binary)
-    threads = args.threads
-    env = dict(os.environ, RAYON_NUM_THREADS=str(threads))
-    block_seconds: dict[str, float] = {}
-    selftest_text = "not run"
+    plans = check_plan(trials)
+    if args.blocks is not None:
+        selected = {b.strip() for b in args.blocks.split(",")}
+        if not selected <= set(BLOCKS):
+            raise SystemExit(f"invalid blocks {args.blocks}")
+        plans = {k: v for k, v in plans.items() if k in selected}
+    run_path = out / "run.json"
+    ind_path = Path(args.independent) if args.independent else out / "independent.json"
     if not args.analyze_only:
+        if not args.binary:
+            raise SystemExit("run requires --binary")
+        if run_path.exists() or any((out / "raw").glob("*.jsonl")):
+            raise SystemExit("raw evidence already exists, use analyze or a fresh --out directory")
+        (out / "plan").mkdir(parents=True, exist_ok=True)
+        (out / "raw").mkdir(parents=True, exist_ok=True)
+        binary = Path(args.binary)
+        env = dict(os.environ, RAYON_NUM_THREADS=str(args.threads))
         st = subprocess.run([str(binary), "selftest"], env=env,
                             capture_output=True, text=True)
         if st.returncode != 0:
             raise SystemExit(f"generator selftest failed: {st.stderr}")
-        selftest_text = st.stderr.strip().splitlines()[-1] if st.stderr.strip() else "ok"
-        for name in blocks:
+        run = {"provenance": "Measured", "receiver_hashes": source_hashes(),
+               "driver_hash": digest_file(Path("crates/gnss-core/examples/l5_pfa.rs")),
+               "binary_sha256": digest_file(binary), "threads": args.threads,
+               "selftest": st.stderr.strip().splitlines()[-1] if st.stderr.strip() else "ok",
+               "block_seconds": {}}
+        for name in plans:
             plan_path = out / "plan" / f"{name}.plan"
             raw_path = out / "raw" / f"{name}.jsonl"
-            plan_path.write_text(plans[name])
+            write_plan(plan_path, plans[name])
             start = time.monotonic()
             proc = subprocess.run([str(binary), "batch", str(plan_path), str(raw_path)],
                                   env=env, capture_output=True, text=True)
             elapsed = time.monotonic() - start
             if proc.returncode != 0:
                 raise SystemExit(f"block {name} failed: {proc.stderr}")
-            block_seconds[name] = elapsed
+            run["block_seconds"][name] = elapsed
             print(f"block {name}: {len(trials[name])} trials in {elapsed:.1f} s",
                   file=sys.stderr)
-    # Analyze raw outputs.
-    evals: list[dict] = []
-    analyzed_blocks: list[str] = []
-    for name in BLOCKS:
-        raw_path = out / "raw" / f"{name}.jsonl"
-        if not raw_path.exists():
-            continue
-        rows = [json.loads(line) for line in raw_path.read_text().splitlines() if line.strip()]
-        if len(rows) != len(trials[name]):
-            raise SystemExit(f"block {name}: {len(rows)} rows vs {len(trials[name])} trials")
-        for trial, row in zip(trials[name], rows):
-            evals.append(evaluate(trial, row))
-        analyzed_blocks.append(name)
+        run_path.write_text(json.dumps(run, indent=2, sort_keys=True) + "\n")
+        if args.replicas:
+            run_independent(Path(args.acquisition_binary), Path(args.replicas), args.threads, out)
+    evals, meta = read_evidence(out, trials, plans)
+    if run_path.is_file():
+        run = json.loads(run_path.read_text())
+        run["block_seconds"] = {b: run["block_seconds"][b] for b in plans}
+        meta["measurement"] = run
+    elif args.run_log:
+        # The registered run stopped before metadata serialization. Do not
+        # substitute today's binary, wall time or selftest for that run.
+        log = Path(args.run_log)
+        times = {b: float(t) for b, n, t in re.findall(
+            r"^block (\w+): (\d+) trials in ([0-9.]+) s$", log.read_text(), re.M)
+                 if b in plans and int(n) == len(trials[b])}
+        if set(times) != set(plans) or not args.binary or not args.driver_source:
+            raise SystemExit("recovery requires complete log timings, --binary and --driver-source")
+        meta["measurement"] = {
+            "provenance": "Recovered from rounded log times, archived driver and registered settings",
+            "log_sha256": digest_file(log), "receiver_hashes": source_hashes(),
+            "driver_hash": digest_file(Path(args.driver_source)), "binary_sha256": digest_file(Path(args.binary)),
+            "threads": args.threads, "block_seconds": times,
+            "selftest": "passed before batch execution (original output unavailable)",
+        }
     summary = aggregate(evals)
-    # Independent scenarios.
-    independent = None
-    if args.replicas:
-        if args.analyze_only:
-            prev = out / "independent.json"
-            if prev.exists():
-                independent = json.loads(prev.read_text())
-        else:
-            acq = Path(args.acquisition_binary) if args.acquisition_binary else \
-                Path("target/release/examples/l5_acquisition")
-            if not acq.exists():
-                independent = {"status": "skipped",
-                               "reason": "l5_acquisition binary not built"}
-            elif not Path(args.replicas).exists():
-                independent = {"status": "skipped",
-                               "reason": "replicas file not found"}
-            else:
-                independent = run_independent(acq, Path(args.replicas), threads)
-                (out / "independent.json").write_text(json.dumps(independent, indent=2, sort_keys=True) + "\n")
-    elif (out / "independent.json").exists() and args.analyze_only:
-        independent = json.loads((out / "independent.json").read_text())
-    if independent is not None:
-        summary["independent"] = independent
-    meta = {
-        "baseline": BASELINE,
-        "receiver_digest": receiver_source_digest(),
-        "receiver_hashes": json.dumps(source_hashes(), sort_keys=True),
-        "driver_hash": digest_file(Path("crates/gnss-core/examples/l5_pfa.rs"))[:16],
-        "binary_sha256": digest_file(binary),
-        "selftest": selftest_text,
-        "threads": threads,
-        "seconds": sum(block_seconds.values()),
-        "block_seconds": block_seconds,
-        "plan_sha256": plan_digest(plans),
-        "analyzed_blocks": analyzed_blocks,
-        "trials": {b: len(trials[b]) for b in analyzed_blocks},
-    }
-    if args.analyze_only and (out / "summary.json").exists():
-        old = json.loads((out / "summary.json").read_text())
-        old_seconds = old.get("meta", {}).get("block_seconds", {})
-        meta["block_seconds"] = old_seconds
-        meta["seconds"] = sum(old_seconds.values())
-        if old.get("meta", {}).get("selftest"):
-            meta["selftest"] = old["meta"]["selftest"]
+    if ind_path.is_file():
+        independent = json.loads(ind_path.read_text())
+        if args.replicas and digest_file(Path(args.replicas)) != independent["replicas_sha256"]:
+            raise SystemExit("independent evidence uses a different replicas file")
+        for mode, result in independent["modes"].items():
+            result["pass"] = mode_passed(mode, result)
+        ok = independent_ok(independent)
+    elif args.independent or args.replicas:
+        raise SystemExit("missing independent evidence, run the independent subcommand first")
+    else:
+        independent = {"status": "skipped", "reason": "no independent results supplied"}
+        ok = True
+    summary["independent"] = independent
     summary["meta"] = meta
-    (out / "summary.json").write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n")
-    (out / "results.md").write_text(render_markdown(summary))
-    print(f"wrote {out / 'summary.json'} and {out / 'results.md'}; "
-          f"trials={sum(meta['trials'].values())} receiver_seconds={meta['seconds']:.1f}")
-    return 0
+    markdown = render_markdown(summary)
+    report.mkdir(parents=True, exist_ok=True)
+    (report / "summary.json").write_text(json.dumps(summary, indent=2, sort_keys=True, allow_nan=False) + "\n")
+    (report / "results.md").write_text(markdown)
+    print(f"{report} trials={len(evals)} raw_sha256={meta['raw_sha256']} independent={independent['status']}")
+    return 0 if ok else 1
 
 
 def cmd_selftest(args) -> int:
+    if not __debug__:
+        raise SystemExit("selftest requires Python assertions")
     # Statistics helpers.
     lo, hi = wilson(5, 10)
     assert abs(lo - 0.2366) < 2e-3 and abs(hi - 0.7634) < 2e-3, (lo, hi)
@@ -1337,7 +1514,7 @@ def cmd_selftest(args) -> int:
     # Deterministic plans.
     t1 = build_trials()
     t2 = build_trials()
-    p1 = {k: plan_text(t1[k]) for k in BLOCKS}
+    p1 = check_plan(t1)
     p2 = {k: plan_text(t2[k]) for k in BLOCKS}
     assert p1 == p2
     seeds = [t.seed for k in BLOCKS for t in t1[k]]
@@ -1370,6 +1547,50 @@ def cmd_selftest(args) -> int:
     prow2 = dict(prow, prompts=[dict(prow["prompts"][0], first_nh20=(psrc.nh + 1) % 20)])
     pev2 = evaluate(ptrial, prow2)
     assert pev2["detections"][0]["lock_present"] and not pev2["detections"][0]["matched"]
+    # Zero-lag correlation starts at MS. The registered truth stays at NH 19.
+    zero = t1["A"][-3]
+    zrow = dict(prow, seed=zero.seed, locks=[{"prn": 1, "sample": 0, "segment": 0}],
+                searches={"1": [1, 500.]}, retained=[1], prompts=[dict(
+                    prow["prompts"][0], prn=1, first_sample=MS, first_nh20=0, first_doppler=1500.)])
+    zev = evaluate(zero, zrow)
+    z = zev["detections"][0]
+    assert not z["matched"] and z["time_adjusted"] and z["timed_nh"] == 0
+    late = t1["K"][6]
+    s = late.sources[0]
+    at = round(s.delay + FS / (1 + s.hz / RF))
+    lrow = dict(prow, seed=late.seed, locks=[{"prn": s.prn, "sample": at, "segment": 0}],
+                searches={str(s.prn): [2, 5.], str(s.prn % 32 + 1): [2, 3.5]}, retained=[s.prn],
+                prompts=[dict(prow["prompts"][0], prn=s.prn, first_sample=at,
+                              first_nh20=s.nh, first_doppler=s.hz)])
+    lev = evaluate(late, lrow)
+    assert not lev["detections"][0]["matched"] and lev["detections"][0]["time_adjusted"]
+    assert lev["absent_entries"] == 1 and lev["absent_opportunities"] == 2
+    assert lev["absent_nominations"] == 1
+    # A raw 3.5 exceeds 3.4 but fails a 5.0 relative guard. The same absent
+    # PRN counts once even when there are eight injected sources in a trial.
+    guard = evaluate(ptrial, dict(prow, searches={str(psrc.prn): [1, 500.], "1": [1, 3.5]}))
+    assert guard["absent_above_nom"] == 1 and guard["absent_nominations"] == 0
+    multi = t1["A"][32]
+    other = next(p for p in range(1, 33) if p not in {s.prn for s in multi.sources})
+    peaks = [dict(prn=s.prn, delay=s.delay, hz=s.hz, ratio=1000.) for s in multi.sources]
+    peaks.append(dict(prn=other, delay=0, hz=0, ratio=10.))
+    mev = evaluate(multi, dict(seed=multi.seed, peaks=peaks))
+    assert aggregate([mev])["detections"][0]["absent_nominations"] == 1
+    # Exercise all report branches that failed on the original batch.
+    blank, long, noise = t1["B"][-1], t1["K"][-1], t1["B"][0]
+    empty = dict(locks=[], losses=[], prompts=[], retained=[], searches={})
+    bev = evaluate(blank, dict(empty, seed=blank.seed))
+    kev = evaluate(long, dict(empty, seed=long.seed, searches={"1": [3, 3.5]}))
+    nev = evaluate(noise, dict(seed=noise.seed, peaks=[{"prn": 1, "ratio": 3.5}]))
+    summary = aggregate([zev, lev, bev, kev, nev])
+    assert summary["noise_proc"]["noise=0"]["per_prn_sweep_lock"]["rate"] is None
+    assert summary["noise_proc"]["noise_long"]["entries_nominated"]["n"] == 1
+    assert summary["noise_proc"]["noise_long"]["per_prn_sweep_lock"]["n"] == 3
+    assert summary["noise_pcps"]["noise=8"]["peak_ratio_dist"]["p99"] == 3.5
+    summary["meta"] = dict(baseline=BASELINE, trials={}, analyzed_blocks=[], plan_sha256="test", raw_sha256="test")
+    text = render_markdown(summary)
+    assert "n/a" in text and "noise_long" in text and "time-adjusted match" in text
+    assert render_markdown(json.loads(json.dumps(summary, sort_keys=True))) == text
     if args.binary:
         env = dict(os.environ, RAYON_NUM_THREADS="2")
         proc = subprocess.run([args.binary, "selftest"], env=env,
@@ -1390,24 +1611,37 @@ def main() -> int:
     st.add_argument("--binary", default=None)
     pl = sub.add_parser("plan")
     pl.add_argument("--out", required=True)
-    rn = sub.add_parser("run")
-    rn.add_argument("--binary", required=True)
-    rn.add_argument("--out", required=True)
-    rn.add_argument("--replicas", default=None)
-    rn.add_argument("--acquisition-binary", default=None)
-    rn.add_argument("--blocks", default=None)
-    rn.add_argument("--threads", type=int, default=2)
-    rn.add_argument("--analyze-only", action="store_true")
+    for name in ("run", "analyze", "independent"):
+        parser = sub.add_parser(name)
+        parser.add_argument("--out", required=True)
+        parser.add_argument("--threads", type=int, choices=(1, 2), default=2)
+        parser.add_argument("--replicas", required=name == "independent")
+        if name != "analyze":
+            parser.add_argument("--acquisition-binary", default="target/release/examples/l5_acquisition")
+        if name == "independent":
+            continue
+        parser.add_argument("--binary")
+        parser.add_argument("--blocks", help="explicit comma-separated subset, default all nine required")
+        parser.add_argument("--report-dir", help="write reports separately from evidence in --out")
+        parser.add_argument("--independent", help="saved independent.json from a separate run")
+        parser.add_argument("--run-log", help="recover rounded block times after interrupted reporting")
+        parser.add_argument("--driver-source", help="archived driver paired with --run-log and --binary")
+        if name == "run":
+            parser.add_argument("--analyze-only", action="store_true")
+        else:
+            parser.set_defaults(analyze_only=True)
     args = ap.parse_args()
     if args.cmd == "selftest":
         return cmd_selftest(args)
     if args.cmd == "plan":
         return cmd_plan(args)
-    if args.cmd == "run":
-        if args.threads < 1 or args.threads > 2:
-            ap.error("threads must be 1 or 2 (bounded resource policy)")
-        return cmd_run(args)
-    return 1
+    if args.cmd == "independent":
+        ind = run_independent(Path(args.acquisition_binary), Path(args.replicas),
+                              args.threads, Path(args.out))
+        return 0 if independent_ok(ind) else 1
+    if not args.analyze_only and args.independent and args.replicas:
+        ap.error("choose saved --independent evidence or a fresh --replicas run")
+    return cmd_run(args)
 
 
 if __name__ == "__main__":

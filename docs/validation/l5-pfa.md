@@ -1,5 +1,10 @@
 # GPS L5 acquisition statistical validation (#34)
 
+> **Measured.** The registration at `40342fecb02a20c3a66d66ffdf40dc0455ec8803`
+> is preserved below through its limitations. The [results](#results) include
+> corrections to the description, the original scores and a separate audit.
+> Use a fresh output directory for new runs.
+
 Status: **pre-registered** (design, thresholds, truth criteria, strata, sample
 counts and seeds frozen before the confirmatory run; measured results are
 appended at the end of this file).
@@ -227,4 +232,142 @@ methods and all seeds/strata above were fixed before the confirmatory run.
 
 ## Results
 
-Appended after the confirmatory run (see below).
+**Noise nominated a PRN in 18/48 nonblank 200 ms streams. None locked.
+Two signal streams locked an absent PRN. Three NH10 controls locked and
+remained tracked.** These data give no rare-event guarantee.
+
+### Evidence and replay
+
+All nine batches finished before reporting failed on `noise_long` (780.8 s
+from rounded log times). Replay verified the plans, 2,481 unique ordered
+seeds, IDs, sample counts and PRN coverage. All 1,978 PCPS and 503 process
+rows retain their original scores. The seed prefix is `0000004c35504641|`
+followed by block, builder seed tag and index separated by `|`. Hash each set
+of files by concatenating block letter, LF and bytes in `ABCDFGHIK` order.
+
+| Evidence | SHA-256 |
+|---|---|
+| Registered plans | `e6ad1f57fd9f059b7dd1b0f03f186a82f5043e5e030457feb6d777b3eb030b85` |
+| Original JSONL | `2137e48192d0824e755b17600402d15dbf18e380ee3c30d77e1c3ccf7ebd126a` |
+| Archived driver binary | `2b6fa1f137e974840e18538df11038fe18f1a2efce44b8e32efc23652687fc80` |
+| PocketSDR replicas, 654,750 bytes | `085dad9ad2cea9b4dbe1715c6fd0f6874645214043e0da531993f63065438c41` |
+
+After the release build and selftest above, use a fresh directory for a new
+run. `analyze` only reads saved measurements. The `independent` subcommand
+can run both external suites separately.
+
+```sh
+python3 -B scripts/l5_pfa.py plan --out target/l5-new
+python3 -B scripts/l5_pfa.py run --out target/l5-new --binary target/release/examples/l5_pfa \
+    --replicas "$L5_REPLICAS" --threads 2
+python3 -B scripts/l5_pfa.py analyze --out target/l5-new --report-dir target/l5-replay
+cmp target/l5-new/summary.json target/l5-replay/summary.json
+cmp target/l5-new/results.md target/l5-replay/results.md
+```
+
+The interrupted run used the archived driver and log below. `analyze` and
+`run --analyze-only` produced byte-identical JSON and Markdown. Separate
+driver checks reproduced 19 cases across all blocks after renumbering batch
+IDs and all 38 A rows byte for byte. The independent `l5_acquisition` matrix
+(20/20) and holdout (8/8) exited zero with all five error counts zero per
+scenario on both invocations. Replays add no observations.
+
+```sh
+r=target/l5_pfa_recovery
+python3 -B scripts/l5_pfa.py analyze --out target/l5_pfa --report-dir "$r/report" \
+    --run-log target/l5_pfa_run.log --driver-source "$r/l5_pfa.rs" --binary "$r/l5_pfa" \
+    --independent "$r/independent.json" --threads 2
+```
+
+### Nominations and false locks
+
+`Search` reports the winner among 21 × 30,690 cells per PRN. Only `Lock`
+counts as admission, even with a later `Loss`. The driver stores a count and
+maximum per PRN. Since every repeated sweep used the 3.4 floor, the maximum
+identifies **ever nominated** per PRN per stream. Per-sweep nomination counts
+are unavailable. Blank IQ emitted no searches. PRNs share IQ, so their pooled
+fractions are descriptive. Intervals use streams as units.
+
+| Input | Nominated PRN-streams | Streams with any nomination | Locks / actual PRN-sweeps | Streams with any lock, 95% CI |
+|---|---:|---:|---:|---|
+| B1 noise, 12 ms PCPS | 27/1,280 | 22/40 (55%, 39.8–69.3%) | n/a | n/a |
+| B2 noise, 200 ms | 26/1,536 | 18/48 (37.5%, 25.2–51.6%) | 0/1,536 | 0/48 (0–7.40%) |
+| B2 blank, 200 ms | n/a | 0/2 | n/a | 0/2 (0–84.19%) |
+| K noise, 2,200 ms | 4/64 | 1/2 | 0/192 | 0/2 (0–84.19%) |
+| Signal present, absent PRNs only | 281/13,882 | 203/451 | 2/14,688 | 2/451 (0.44%, 0.12–1.60%) |
+
+B1 peak ratios had median 3.001, p95 3.305, p99 3.468 and maximum 3.667.
+In signal streams, 2,021 absent PRN-streams reached 3.4 before the relative
+guard. The original counter mixed this count with sweep exposure. The two
+false locks were **C/559 G25** and **F/277 G15** (zero-based JSONL IDs),
+lost about 40 and 80 ms after lock. G/81, G/85 and G/87 locked G15, G09
+and G06 respectively on NH10. All three failed the NH and Doppler checks
+and survived to 200 ms. The original wrong-target counter excludes controls.
+
+### Registered scores and post-run timing audit
+
+Across 550 injected targets in 451 streams there were 433 target locks and
+**414 registered matches**. No PRN locked twice in a stream. For the separate
+audit, at each Lock and first Prompt sample `s`, set `r = 1 + hz/RF`,
+`j = round((s - delay) * r / MS)` and compare with `delay + j * MS / r`.
+Expect `(nh + j) mod 20` at the Prompt. This follows `Gen::block` and keeps
+the 3-sample and 100 Hz limits. Physical code Doppler always uses `hz`.
+
+| Stratum | Registered matches | Time-adjusted matches | Explanation |
+|---|---:|---:|---|
+| A locks | 3/4 | 4/4 | A/35 locked at 0. `Track::acquire` starts the Prompt at 30,690, advancing NH 19 to 0. |
+| F boundary / boundary with drift | 24/30, 12/16 | 30/30, 16/16 | Ten first Prompts fell one period after the injected origin. |
+| K at 34 dB-Hz, 200 / 1,200 / 2,200 ms | 0/6, 0/6, 0/6 | 0/6, 0/6, 2/6 | K/14 and K/15 first locked at the 1 s sweep. |
+| K at 36 dB-Hz, same order | 5/6, 3/6, 3/6 | 5/6, 4/6, 5/6 | K/26, K/32 and K/35 first locked after 1 or 2 s. |
+
+The five delayed locks were 26–183 samples from initial delay and within
+0.61 sample of the moving boundary. The audit yields **430 matches** and
+changes the noncontrol wrong-target count from 16 to 0. Counting wrong
+targets, NH10 and absent locks gives 21/451 affected streams under registered
+truth and 5/451 in the audit. Conditional absolute errors (median / p95 / max)
+were 0/1/2 samples and 0/250/250 Hz for 1,198 correct peaks, and 0/1/1
+samples for both timestamps and 0.247/1.171/7.550 Hz for 414 registered locks.
+
+### Signal results and limits
+
+PCPS and process use different seeds. Counts follow the listed level order.
+
+| Block and levels | Registered PCPS detections | Registered process matches |
+|---|---|---|
+| A single / eight-source | 30/32, 6/16 exact | 3/4 single |
+| C increasing C/N₀, separate grids above | 0, 0, 0, 7, 12, 42, 43, 40, 45, 43 of 50 each | 0/8, 0/12, 2/16, 12/16, 14/16, 12/12, 8/8, 8/8 |
+| D grid / half-bin | 34 dB-Hz 13/112, 16/144 · 40 dB-Hz 93/112, 136/144 | 36/36 |
+| F delay at 34 / 40 dB-Hz | 47/128, 123/128 | 36/46 at 40 |
+| G NH20 / NH10 / with data | — | 80/80, 0/8, 6/6 |
+| H normal, phase180, pilot invert, swap, conjugate | 34 dB-Hz 2, 4, 3, 3, 1 of 24 each · 40 dB-Hz 20, 18, 19, 21, 20 of 24 each | 8/8, 8/8, 8/8, 7/8, 3/8 |
+| I weak 40, gaps 6 to 42 dB in 6 dB steps | 24, 26, 31, 4, 0, 0, 0 of 36 each | 9, 9, 9, 8, 6, 5, 3 of 9 each (49/63) |
+| I weak 34, gaps 12, 24, 36, 48 dB | 2, 3, 0, 0 of 24 each | 1/9 at each gap (4/36) |
+
+* **Peak errors.** A/G04 and G15 peaked at 0 for −500 Hz. In A/multi five
+  targets missed delay, four missed frequency and eight fell below 1,000,
+  with overlap. `stats SEED 0 SOURCES` found 134,937 and 139,036 clipped
+  components of 736,560 each in A/32 and A/33. In C at ≥40 dB-Hz all 200
+  peaks cleared the floor, yet 29 missed frequency truth. D out-of-band
+  detection was impossible by design. Aliases occurred in 16/16, 14/16 and
+  0/16 at absolute 5.5, 6 and 10 kHz.
+* **Carrier sign.** Pre-rotation inversion and swap preserve sign. H/240
+  (normal) and H/256 (pilot invert) measured −3,500.262 and −1,000.608 Hz
+  for −3,500 and −1,000 Hz. Conjugation reverses the carrier while retaining
+  initial phase and physical code rate. All 24 conjugate 40 dB-Hz peaks
+  reversed sign. H/272 and H/279 measured −1,007.550 and +1,000.577 Hz for
+  +1,000 and −1,000 Hz, then lost lock. Only H/274 remained (+500 to −500.136 Hz).
+* **Near-far.** Strong sources yielded 301/348 correct peaks and 99/99
+  matched locks. The table pools three frequency separations with only three
+  streams per gap and spacing. In 25 weak matches the original peak fell
+  below the floor, consistent with residual acquisition.
+
+The original variance is a nominal amplitude model. For integer `n > 0`,
+uniform noise has variance `n²/3` before rounding and `n²/3 + 1/6` after
+rounding at zero signal (341.5 at 32). For a fixed unclipped signal subtract
+its squared distance to the nearest integer from the latter. Blank input has
+zero variance. Acquisition also tests adjacent ±500 Hz mixers. Loss can
+follow three NH misses in five periods or zero energy. K changes dwell only.
+The independent integration-length comparison at `c364554` is separate.
+`summary.json` retains the C search scopes, D frequencies, F delays, per-cell
+intervals, conditional errors and `lock_audit` rows. Small synthetic samples
+and shared IQ limit inference across PRNs, settings and real recordings.
