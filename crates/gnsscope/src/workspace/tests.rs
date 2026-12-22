@@ -1156,9 +1156,12 @@ fn headless_close_and_restart_restore_the_completed_workspace() {
     let older = record(&db);
     let newer = record(&db);
     // Open the older run and leave the cursor advancing until the close callback.
+    // Both runs have a Tracking button, so wait for the actual replay selection.
     let script = format!(
         r#"[
+        {{"t":0.04,"type":"mark","name":"initial","key":"run-tab-active-{newer}","wait_s":10}},
         {{"t":0.12,"type":"tap","key":"record-{older}"}},
+        {{"t":0.24,"type":"mark","name":"selected","key":"run-tab-active-{older}","wait_s":10}},
         {{"t":0.30,"type":"tap","key":"view-tracking","wait_s":10}},
         {{"t":0.48,"type":"tap","key":"tracking-prn-g31"}},
         {{"t":0.66,"type":"tap","key":"tracking-single-toggle"}},
