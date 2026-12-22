@@ -27,6 +27,16 @@ and the GPS L1 C/A code tables in `gnss-data`. Run `cargo run --locked` or
 | v0.9.x | Validate GPS L1C and BeiDou B1I, synchronized inputs and mixed solutions in stages. Trace a position back to individual observations. Verify bounded processing on long recordings. | Proposed |
 | v1.0.0 | Reproduce real-data results on supported platforms and verify history compatibility, interaction consistency and performance. | Planned |
 
+### GPS L1 C/A spoofing detection and observation isolation
+
+This longer-term work has no target release. The data provider confirmed that a 300 s simulated recording contains spoofed signals. In one run, the receiver lost its fix at 109 s when three more satellites entered the solution. The Raw WLS pseudorange residual RMS was 33.95 km with all eight satellites and 7.19 m with the original five at the same epoch. The comparison shows a conflict between observations. Identifying the affected signals and the onset of spoofing requires independent evidence.
+
+Use [LabSat 4 decoding errors](https://github.com/Sereinme/GNSScope/issues/172) and [integer-millisecond timing errors during cold starts in motion](https://github.com/Sereinme/GNSScope/issues/171) as false-alarm controls. Both can prevent a fix and are tracked in v0.8.x.
+
+1. **Reference data ([#170](https://github.com/Sereinme/GNSScope/issues/170)).** Establish independent labels by signal component and time interval. Include clean motion, late satellite admission, reacquisition and multipath. Leave unverified intervals unlabelled.
+2. **Detection and replay ([#173](https://github.com/Sereinme/GNSScope/issues/173)).** Show the timing, pseudorange and Doppler evidence behind each alert, including epochs without a fix. Preserve the selected PVT solution. Measure missed detections, false alarms, alert latency and the fraction of unclassified intervals on held-out scenarios.
+3. **Isolation and recovery ([#174](https://github.com/Sereinme/GNSScope/issues/174)).** Evaluate changes to PVT admission separately. Withhold a fix when the receiver cannot distinguish competing groups reliably. Verify false fixes, exclusions of healthy observations and recovery time against independent references.
+
 ### GPS L5 validation
 
 [v0.8.0](releases/v0.8.0.md) introduced standalone GPS L5 runs. [v0.8.1](releases/v0.8.1.md) checks the Q5 pilot code and signal strength before confirming lock. The [workbench steps](../README.md#inspect-gps-l5-and-compare-three-bands) use separate runs. [ADR-0002](adr/0002-signal-trait-abstraction.md) defines component identity and timing.
