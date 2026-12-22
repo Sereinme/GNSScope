@@ -512,6 +512,12 @@ const LINUX_APP_ID: &str = "io.gnsscope";
 const LINUX_ICON: &[u8] = include_bytes!("../assets/GNSScope-256.png");
 
 fn main() -> Result<(), String> {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|a| a == "--recompute-report") {
+        return workbench::comparison::experiments::recompute(
+            args.map(std::path::PathBuf::from).collect(),
+        );
+    }
     #[cfg(target_os = "linux")]
     {
         // Match the desktop entry on Wayland and X11, including the settings window.

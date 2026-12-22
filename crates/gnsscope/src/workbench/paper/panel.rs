@@ -58,14 +58,20 @@ fn export(
         return;
     };
     let l = s.ui.language;
+    let (title, name) = if ext == "html" {
+        (
+            l.choose("Export experiment report", "导出实验报告"),
+            format!("GNSScope-{stem}.html"),
+        )
+    } else {
+        (
+            l.choose("Export research figure or data", "导出科研图或数据"),
+            format!("GNSScope-{stem}-{}x{}.{ext}", options.width, options.height),
+        )
+    };
     let dialog = rune::FileDialogOptions {
-        title: l
-            .choose("Export research figure or data", "导出科研图或数据")
-            .into(),
-        file_name: Some(format!(
-            "GNSScope-{stem}-{}x{}.{ext}",
-            options.width, options.height
-        )),
+        title: title.into(),
+        file_name: Some(name),
         ..Default::default()
     }
     .filter(ext, &[ext]);
@@ -148,6 +154,50 @@ fn export(
             s.paper.notice = Some(Notice::Failed(err.to_string()))
         }
     });
+}
+pub(in crate::workbench) fn report_control(
+    s: &State,
+    t: Theme,
+    prepare: impl Fn(&State) -> Export + Clone + 'static,
+) -> El {
+    const OWNER: &str = "experiment-report";
+    let title =
+        s.ui.language
+            .choose("Export experiment report · HTML", "导出实验报告 · HTML");
+    let button = activate_button(
+        icon_button(
+            t,
+            "experiments-report-export",
+            title,
+            Icon::Export,
+            false,
+            s.paper.busy,
+        ),
+        move |s, tx| {
+            if !s.paper.busy {
+                s.paper.close();
+                s.paper.owner = OWNER.into();
+                let options = Options {
+                    width: SIZES[0][0],
+                    height: SIZES[0][1],
+                    x: None,
+                    y: None,
+                };
+                export(s, tx, OWNER, "html", options, prepare(s));
+            }
+        },
+    );
+    let mut body = col().min_w(0.).gap(ITEM_GAP).child(
+        row()
+            .center_y()
+            .gap(RELATED_GAP)
+            .child(button)
+            .child(literal(title, UI_DETAIL, t.ink).min_w(0.).wrap()),
+    );
+    if s.paper.owner == OWNER {
+        body = progress(s, t, body);
+    }
+    body
 }
 pub(in crate::workbench) fn tray(
     s: &State,
@@ -371,7 +421,38 @@ fn parts(
             }
         }));
     }
-    body = body.child(formats);
+    body = progress(s, t, body.child(formats));
+    let info = if options.is_none() {
+        l.choose(
+            "Enter both limits, minimum < maximum.",
+            "请填写一对上下限，下限须小于上限。",
+        )
+    } else {
+        l.choose("Blank axes follow the plot. Limits crop the figure. Time and frequency also select CSV rows.","留空沿用图轴。坐标限制裁剪论文图，时间和频率同时筛选 CSV。")
+    };
+    body = body.child(
+        literal(
+            info,
+            UI_DETAIL,
+            if options.is_none() { t.danger } else { t.muted },
+        )
+        .wrap(),
+    );
+    let editor = body.on_key_preview(move |s: &mut State, event, tx| {
+        if event.key == rune::Key::Escape {
+            s.paper.close();
+            tx.focus_when_shown(format!("{owner}-export"), false);
+            true
+        } else {
+            false
+        }
+    });
+    (toggle, Some(editor))
+}
+
+fn progress(s: &State, t: Theme, mut body: El) -> El {
+    let p = &s.paper;
+    let l = s.ui.language;
     if p.busy {
         if let Some(cancel) = p.cancel.clone() {
             let button = icon_button(
@@ -429,30 +510,5 @@ fn parts(
                 .help(format!("{prefix} · {msg}")),
         );
     }
-    let info = if options.is_none() {
-        l.choose(
-            "Enter both limits, minimum < maximum.",
-            "请填写一对上下限，下限须小于上限。",
-        )
-    } else {
-        l.choose("Blank axes follow the plot. Limits crop the figure. Time and frequency also select CSV rows.","留空沿用图轴。坐标限制裁剪论文图，时间和频率同时筛选 CSV。")
-    };
-    body = body.child(
-        literal(
-            info,
-            UI_DETAIL,
-            if options.is_none() { t.danger } else { t.muted },
-        )
-        .wrap(),
-    );
-    let editor = body.on_key_preview(move |s: &mut State, event, tx| {
-        if event.key == rune::Key::Escape {
-            s.paper.close();
-            tx.focus_when_shown(format!("{owner}-export"), false);
-            true
-        } else {
-            false
-        }
-    });
-    (toggle, Some(editor))
+    body
 }

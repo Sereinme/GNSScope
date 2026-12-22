@@ -4,7 +4,7 @@ use crate::receiver::{Run, Source};
 use crate::telemetry::{AcqGrid, AcqRecord, MAX_RUN_GRIDS};
 use chrono::{Local, TimeZone};
 use directories::ProjectDirs;
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -88,7 +88,13 @@ struct StorageSizes {
 }
 
 #[derive(Clone)]
-pub struct Archive(PathBuf, Arc<Mutex<StorageSizes>>);
+pub struct Archive(PathBuf, Arc<Mutex<StorageSizes>>, OpenFlags);
+
+#[derive(Clone, Default)]
+pub(super) struct SnapshotMetadata {
+    pub sha256: [u8; 32],
+    pub defaulted_settings: Vec<String>,
+}
 
 impl Archive {
     pub(crate) fn location() -> Result<PathBuf> {
@@ -103,6 +109,15 @@ impl Archive {
         Self::at(Self::location()?)
     }
 
+    // Headless comparisons must never initialize or migrate a library.
+    pub(crate) fn existing() -> Result<Self> {
+        Ok(Self::read_only(Self::location()?))
+    }
+
+    fn read_only(path: PathBuf) -> Self {
+        Self(path, Arc::default(), OpenFlags::SQLITE_OPEN_READ_ONLY)
+    }
+
     pub(super) fn at(path: PathBuf) -> Result<Self> {
         if let Some(parent) = path
             .parent()
@@ -110,7 +125,7 @@ impl Archive {
         {
             std::fs::create_dir_all(parent)?;
         }
-        let archive = Self(path, Arc::default());
+        let archive = Self(path, Arc::default(), OpenFlags::default());
         let mut db = archive.connect()?;
         db.execute_batch("PRAGMA journal_mode = WAL;")?;
         let schema = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -157,8 +172,25 @@ impl Archive {
     }
 
     fn connect(&self) -> Result<Connection> {
-        let db = Connection::open(&self.0)?;
+        let db = Connection::open_with_flags(&self.0, self.2)?;
         db.busy_timeout(Duration::from_secs(2))?;
+        if self.2.contains(OpenFlags::SQLITE_OPEN_READ_ONLY) {
+            // A copy made before desktop migration may lack the optional
+            // settings column or the V02 binding table. These connection-local
+            // views give the same defaults without changing the on-disk schema.
+            let (settings, bindings): (bool, bool) = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('analysis_runs') WHERE name='settings'),
+                        EXISTS(SELECT 1 FROM sqlite_schema WHERE name='l5_run_archives')",
+                [], |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            if !settings {
+                db.execute_batch("CREATE TEMP VIEW analysis_runs AS SELECT *, NULL AS settings FROM main.analysis_runs")?;
+            }
+            if !bindings {
+                db.execute_batch("CREATE TEMP VIEW l5_run_archives(run_id, archive_id, seals, source, settings, started_at)
+                    AS SELECT NULL, NULL, NULL, NULL, NULL, NULL WHERE FALSE")?;
+            }
+        }
         Ok(db)
     }
 
@@ -357,19 +389,48 @@ impl Archive {
     }
 
     pub(super) fn read_replay(&self, id: i64, cancel: &AtomicBool) -> Result<Option<Run>> {
-        self.read_snapshot(id, cancel, crate::replay::decode, true)
+        self.read_snapshot(id, cancel, true, |text, _| {
+            crate::replay::decode(text, cancel)
+        })
     }
 
     pub(super) fn read_experiment(&self, id: i64, cancel: &AtomicBool) -> Result<Option<Run>> {
-        self.read_snapshot(id, cancel, crate::replay::decode_experiment, false)
+        self.read_snapshot(id, cancel, false, |text, _| {
+            crate::replay::decode_experiment(text, cancel)
+        })
+    }
+
+    // Identify exactly the bytes decoded for this comparison. L5 sidecars
+    // are bound to the snapshot and independently checked on interval reads.
+    pub(super) fn comparison_snapshot(
+        &self,
+        id: i64,
+        cancel: &AtomicBool,
+    ) -> Result<Option<(Run, SnapshotMetadata)>> {
+        use sha2::{Digest, Sha256};
+        let mut metadata = SnapshotMetadata::default();
+        let run = self.read_snapshot(id, cancel, false, |text, raw_settings| {
+            metadata.sha256 = Sha256::digest(text.as_bytes()).into();
+            // Legacy rows may have no settings or only a subset. A current
+            // L1 C/A row intentionally omits `signal` when serialized.
+            let saved: serde_json::Value = serde_json::from_str(raw_settings.unwrap_or("{}"))?;
+            if let serde_json::Value::Object(fields) = serde_json::to_value(Settings::default())? {
+                metadata.defaulted_settings = fields
+                    .keys()
+                    .filter(|key| saved.get(key).is_none())
+                    .cloned()
+                    .collect();
+            }
+            crate::replay::decode_experiment(text, cancel)
+        })?;
+        Ok(run.map(|r| (r, metadata)))
     }
 
     // File dialogs and comparison windows keep only a locator. Resolve it again
     // against the owning row, never against an arbitrary directory of equal size.
     pub(crate) fn l5_snapshot(archive: u64) -> Result<Box<crate::l2c::Snapshot>> {
-        let library = Self(Self::location()?, Arc::default());
-        let db =
-            Connection::open_with_flags(&library.0, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let library = Self::existing()?;
+        let db = library.connect()?;
         let owner = db
             .query_row(
                 "SELECT run_id FROM l5_run_archives WHERE archive_id=?1",
@@ -406,8 +467,8 @@ impl Archive {
         &self,
         id: i64,
         cancel: &AtomicBool,
-        parse: fn(&str, &AtomicBool) -> serde_json::Result<Run>,
         replay: bool,
+        parse: impl FnOnce(&str, Option<&str>) -> serde_json::Result<Run>,
     ) -> Result<Option<Run>> {
         let check = || -> Result<()> {
             if cancel.load(Ordering::Acquire) {
@@ -457,13 +518,13 @@ impl Archive {
         };
         let decode = DesktopTimer::start();
         let parsed = (|| -> Result<_> {
-            let settings = settings
-                .as_deref()
+            let raw_settings = settings.as_deref();
+            let settings = raw_settings
                 .map(serde_json::from_str)
                 .transpose()?
                 .unwrap_or_default();
             let source = serde_json::from_str(&source)?;
-            let run = parse(&snapshot, cancel)?;
+            let run = parse(&snapshot, raw_settings)?;
             Ok((run, settings, source))
         })();
         drop(snapshot);
@@ -653,6 +714,48 @@ mod tests {
             CHECK ((outcome = 'Complete') = (snapshot IS NOT NULL))
         );";
     const V05_SNAPSHOT: &str = r#"{"samples":4000,"scans":1,"detection":{"epoch":0,"doppler_hz":2500.0,"code_phase":132.0,"peak_ratio":4.5},"epochs":[{"start_sample":0,"samples":4000,"rms_dbfs":-12.0,"spectrum_dbfs":null,"telemetry":{"satellites":[],"position":null,"events":["ACQ G01 +2500 Hz 4.5×"],"simulated":false,"iq":null,"tracks":[],"acquisitions":[{"prn":1,"at_ms":0,"doppler_hz":2500.0,"code_phase":132.0,"peak_ratio":4.5,"detected":true,"scans":1}],"nav":[],"nav_global":null,"residuals":[],"candidates":[],"pvt_age_ms":null}}]}"#;
+
+    #[test]
+    fn headless_comparison_reads_legacy_snapshots_without_initializing_or_migrating() -> Result<()>
+    {
+        use sha2::{Digest, Sha256};
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("library.sqlite3");
+        let reader = Archive::read_only(path.clone());
+        assert!(reader.list_records().is_err());
+        assert!(!path.exists());
+        let db = Connection::open(&path)?;
+        db.execute_batch(&V05_SCHEMA.replace("settings TEXT,", ""))?;
+        db.execute(
+            "INSERT INTO analysis_runs VALUES (1, ?1, 'Complete', 42, 4000, 1, 1, NULL, ?2)",
+            params![r#""Reference""#, V05_SNAPSHOT],
+        )?;
+        drop(db);
+        let before = std::fs::read(&path)?;
+        assert_eq!(reader.records()?[0].settings, Settings::default());
+        let (run, metadata) = reader
+            .comparison_snapshot(1, &AtomicBool::new(false))?
+            .unwrap();
+        assert_eq!(run.len(), 1);
+        assert_eq!(
+            metadata.sha256,
+            <[u8; 32]>::from(Sha256::digest(V05_SNAPSHOT))
+        );
+        let fields = serde_json::to_value(Settings::default())?;
+        assert_eq!(
+            metadata.defaulted_settings.len(),
+            fields.as_object().unwrap().len()
+        );
+        assert!(
+            metadata
+                .defaulted_settings
+                .iter()
+                .any(|k| k == "sample_rate_hz")
+        );
+        assert!(reader.remember("layout", "{}").is_err());
+        assert_eq!(std::fs::read(path)?, before);
+        Ok(())
+    }
 
     #[test]
     fn v05_library_reports_sizes_and_replays_without_rewriting_snapshot() -> Result<()> {

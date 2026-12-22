@@ -134,6 +134,7 @@ pub(super) struct Scan {
 }
 #[derive(Default)]
 pub(super) struct Series {
+    pub snapshot: crate::archive::SnapshotMetadata,
     pub index: Option<super::indexed::Window>,
     pub l2: bool,
     pub samples: Vec<Sample>,

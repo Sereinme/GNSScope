@@ -1,0 +1,58 @@
+# GNSScope 0.8.2 development checks
+
+These local results cover `0.8.2-dev.1` on macOS 27.3 arm64 with Rust 1.100.1, based on [v0.8.1](https://github.com/Sereinme/GNSScope/tree/v0.8.1). The desktop checks used disposable copies of saved processing runs. This pass did not build or publish release packages.
+
+## June 2023 LabSat input
+
+For [#12](https://github.com/Sereinme/GNSScope/issues/12), the default test run passed two input checks and reported the four recording-dependent tests as `ignored`. Explicit selection rejected all four with a missing path and again with a 20,460-byte file. The short-read fixture also rejected 255,749 complex samples for a 25 ms request at 10.23 Msps.
+
+The original `Data202306202155(2).dat` was unavailable. The acquisition, tracking, PVT and PCPS benchmark results on that recording remain **unverified** under [#11](https://github.com/Sereinme/GNSScope/issues/11). The [opt-in command](../../../README.md#validation) requires the original 2,670,030,000-byte file. File length and read count alone cannot establish its origin. CTTC and LabSat 4 were available for the separate receiver regression run.
+
+## Offline experiment reports
+
+For [#44](https://github.com/Sereinme/GNSScope/issues/44), use the [recomputation instructions](../../ui-architecture.md#recompute-from-a-second-library). The checks compare regenerated HTML with the complete original file, including its SVG, settings, coverage and source labels. They start with saved runs and do not repeat signal processing.
+
+| Case | Evidence |
+|---|---|
+| Recorded L1 C/A and L2C | G28, 38–80 s, CM and CL both locked for L2C. The independent Python calculation matched all 17 statistics per run, ten traces per run, units, bounds and segment counts across 327 and 211 epochs. The HTML matched on a second, unmigrated library. |
+| Simulated L2C drive | Run 3 matched 55 of 56 fixes against 2,701 GPS-tagged reference points. The 3D RMS was 0.710 m. The separate drive regression matched 56 and 55 fixes for runs 4 and 5 with 0.979 and 0.743 m RMS. These results describe the simulation only. |
+| Static reference | All 56 fixes in run 3 matched a fixed ECEF test coordinate. Reproduction required no CSV. The coordinate checks the import and matching logic only. |
+| Recorded L5 V01 alongside L1 C/A and L2C | The report included 300 L5 epochs, the short final epoch and the V01 integrity warning. L5 had no baseline position pairing. All five records and six sidecar files were unchanged. |
+| Missing settings | A two-run fixture reproduced against a second library with no `settings` column. An eight-run fixture distinguished a missing `enable_kalman` field, a missing settings cell and complete records. Both fixtures used duplicates of one L1 C/A run for compatibility checks. The report flagged the assumed sample rate and listed all defaulted fields. |
+| Source declarations | External files started unverified. Recorded and synthetic declarations survived report reproduction with renumbered runs. A desktop restart cleared the declaration. Built-in simulated observations retained their own label. |
+| Refusals | Missing or ambiguous records, a changed snapshot, changed HTML, incompatible format or version, an absent or changed trajectory, missing L5 segments and a damaged V02 epoch stream produced no new output. An existing destination stayed intact. |
+
+The L1 C/A and L2C report was 94,579 bytes with SHA-256 `0b628c59600b53c494ab78fb2ff688e084d427368dd0a704c1ca7acb13bc2d55`. Its SQLite source retained its original digest and the saved records matched before and after export. The [U4 check](../../../scripts/check-u4-export.py) also matched 11,544 CSV rows across C/N₀, signed residual, height, horizontal trajectory and residual RMS exports. The HTML uses the full common interval even when a separate plot has narrower axes.
+
+The native report action worked at 540 × 520 and 1568 × 900 in English and Chinese, in both light and dark themes. For a given language, all four V01 exports matched byte for byte. Offline Chromium 161 checks at 375, 540, 966 and 1568 CSS pixels found no external requests, console errors, page overflow or out-of-bounds SVG text in eight reports. Wide tables scroll within their own containers. A4 output ranged from four pages for the sparse L5 fixture to 19 for the eight-run comparison. WebKit printed the drive and both V01 language variants in seven or ten pages. Both engines kept each run's snapshot digest and settings together and included the recomputation command.
+
+### Long L5 windows
+
+The [comparison benchmark](../../../scripts/benchmark-comparison-export.py) generates six synthetic channels at 5 Hz, omits C/N₀ every 257th epoch and injects a 75 dB-Hz peak. Each row is a single fresh release test process. The timer covers HTML export, flush and sync after comparison. Peak RSS covers the whole process. These measurements do not establish long-recording receiver performance or L5 positioning accuracy.
+
+| Duration | Epochs | Missing C/N₀ epochs | Segments | HTML bytes | Export time | Peak RSS |
+|---|---:|---:|---:|---:|---:|---:|
+| 30 min | 9,000 | 35 | 36 | 187,422 | 193.243 ms | 12.91 MiB |
+| 2 h | 36,000 | 140 | 141 | 216,795 | 767.703 ms | 13.20 MiB |
+
+The embedded C/N₀ geometry matched the standalone SVG. Trace coverage matched the figure JSON. Only tracking and C/N₀ had measurements in these fixtures. The remaining eight sections reported unavailable data. Recomputing each report on a separate copy preserved the database and all six sidecar digests. V01 lacks payload checksums, so a matching report cannot verify every archived field. See [ADR-0003](../../adr/0003-sqlite-processing-run-library.md).
+
+## Regression coverage
+
+- The workspace release unit tests passed 336 desktop, 174 receiver and 3 PRN-table tests. Ten opt-in tests were ignored by default. The 28 receiver test targets, including the same 174 unit tests, passed 231 tests with 35 ignored and no silent `SKIP` messages. The separately selected drive and recorded L5 window checks both passed.
+- The [native workbench check](../../../scripts/check-rune-workbench.py) passed 301 cases with an event replay library. All 12 [replay scenarios](../../../scripts/check-replay-interaction.py) and the [workspace checks](../../../scripts/check-u3-workspace.py) passed. The Python suite passed 37 tests. Formatting and workspace release Clippy with warnings denied passed.
+- The [upgrade check](../../../scripts/check-update-library.py) opened private V01 and V02 copies with the published macOS arm64 0.8.1 desktop and then the development binary. Both restored epoch 2 and reached their last epochs (300 and 10). Preferences, queue entries, immutable records, archive bindings and sidecars survived restart. This checks library compatibility only.
+
+Run from the repository root. The last two commands require macOS and fresh output directories. The U4 command requires the local round-five recording fixture.
+
+```sh
+cargo build --release --locked -p gnsscope
+cargo test --release --locked --workspace --lib --bins
+cargo fmt --all --check
+cargo clippy --workspace --release --locked --all-targets -- -D warnings
+uv run --no-project --with numpy --with scipy python -B -m unittest discover -s scripts -p 'test_*.py'
+python3 -B scripts/check-u4-export.py --binary target/release/gnsscope \
+  --library target/rc070/round4/qa/round5-verified/runs.sqlite3 \
+  --out target/rc070/round8/comparison-082 --experiment-report
+python3 -B scripts/benchmark-comparison-export.py --out target/comparison-082
+```

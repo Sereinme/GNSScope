@@ -124,6 +124,19 @@ In the built-in simulation, open **Signal**. Press `W` for the [waterfall](docs/
 
 **Run comparison** reduces dense figures to the output resolution. The JSON report counts every selected epoch and CSV retains individual measurements. See the [long-recording checks](docs/validation/0.8.1/README.md#research-exports).
 
+### Reproduce an experiment report (0.8.2 development builds)
+
+In **Run comparison**, select two to eight completed runs, or one run with independent truth. Choose the time basis, interval and channel filters. For external files, set **File origin** to **Recorded** or **Synthetic** only if known. Select **Export experiment report · HTML**. The file opens offline and includes the settings, statistics, plots and missing-data counts. Without independent truth, position differences are relative to the baseline.
+
+To check the report in another workspace, use the same build and a [copy of the run library](docs/ui-architecture.md#experiment-reports) including any L5 sidecars. From a source build on macOS or Linux, use a new output name.
+
+```sh
+GNSSCOPE_RUNE_LIBRARY=/path/to/copy/rune-runs.sqlite3 \
+  target/release/gnsscope --recompute-report report.html verified.html
+```
+
+For a moving reference, append the original trajectory CSV after `verified.html`. Static coordinates are embedded. The command recomputes from saved runs and writes only a byte-for-byte match. Check warnings about missing settings in older runs, especially the sample rate used for elapsed time. The HTML includes filenames and may disclose positions. Review it before sharing. See the [0.8.2 checks and limits](docs/validation/0.8.2/README.md).
+
 ## From an event to the tracking loop
 
 <details>

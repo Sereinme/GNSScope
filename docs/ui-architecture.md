@@ -109,6 +109,27 @@ Choose **Experiment comparison** in Commands or the toolbar to open **Run compar
 
 In `0.8.0`, the [L5 comparison reader](../crates/gnsscope/src/workbench/comparison/experiments/indexed.rs) keeps an archive locator and streams the selected interval. Statistics use the original epochs, including the short final publication. Plot reduction affects display only. A detected inconsistency in the window fails the comparison. Selecting L5 leaves **Elapsed · s** as the only time mode. Offsets start independently in each file. Identical PRNs and offsets do not establish a shared clock. Absolute GPS alignment, cross-run L5 position pairing and joint fixes are unavailable. Independent static truth can still evaluate valid fixes. A missing measurement, count or difference stays `null` in JSON and blank in CSV. A measured zero is preserved.
 
+### Experiment reports
+
+In 0.8.2 development builds, **Export experiment report · HTML** saves the entire common interval. The [report writer](../crates/gnsscope/src/workbench/comparison/experiments/export/publication.rs) captures the comparison, selected records, reference and interface language at export time. It uses the background figure worker, supports cancellation and publishes the file only after writing succeeds. Window size, theme and individual figure crops have no effect on the HTML.
+
+The report carries two inert JSON blocks. `gnsscope-recipe` identifies the `GNSScope.experiment.v1` format, exporter version, language, run keys, baseline, requested interval, clock, PRN, L2C lock filter and reference. `gnsscope-results` gives the actual overlap, GPS week and seconds of week when available, origin, settings, statistics and coverage. Older snapshots may lack the version of the original receiver. Each run's `snapshot_sha256` covers the exact SQLite snapshot text and excludes the original IQ and L5 sidecar files.
+
+The settings are the values used to interpret each saved run. For older records, GNSScope supplies defaults for missing fields. A warning identifies affected runs, and `defaulted_settings` lists the missing keys in the results. If the sample rate was missing, elapsed times depend on the assumed rate. Current L1 C/A records omit the signal tag by design.
+
+The writer visits each selected L5 window once for all ten plots after the comparison completes. Each plot uses the same bounded reduction as a 2400 × 1500 SVG. Counts precede this reduction. A caption gives observed, missing and unsampled epochs and the number of continuous segments in the original trace. An empty trace has no fabricated points. The standalone CSV retains individual observations.
+
+**File origin** defaults to **Unknown** for external input. `source_kind` distinguishes simulated observations, built-in synthetic IQ and unverified files. `declared_origin` records an optional user declaration of `recorded` or `synthetic`. Removing the run from the comparison or restarting clears the declaration. It never changes the saved run. The report omits parent directories and the reference CSV path. It retains input filenames, start times, settings and potentially sensitive coordinates.
+
+#### Recompute from a second library
+
+1. Stop writers and copy the SQLite file, any matching `-wal` and `-shm` files, and all adjacent `<database>.l5-<id>/` trees with their original names. Set `GNSSCOPE_RUNE_LIBRARY` to the copied SQLite file. Use the same GNSScope build that exported the report.
+2. Run `gnsscope --recompute-report INPUT.html OUTPUT.html [TRAJECTORY.csv]` with an unused `.html` destination. Supply the CSV only for a moving reference. Its parsed GPS week, seconds of week and WGS84 ECEF coordinates must match the recorded point count and SHA-256, including points outside the interval. Static coordinates are embedded.
+3. The command reads completed runs without migrating the library or processing IQ again. It prefers the original run ID when the start time, sample count and filename match. A unique metadata match allows a changed ID. Missing or ambiguous records fail. The reader checks snapshot digests and applies normal L5 validation to the selected window. SQLite may create temporary WAL support files beside a copy.
+4. A new file appears only if the entire regenerated HTML matches the input byte for byte. Changes to the rendering code or arithmetic can prevent a match even between development builds with the same version string. A match confirms reproducibility against the supplied library. It cannot authenticate a user declaration, prove the independence of a reference or establish the integrity of every V01 payload.
+
+The [U4 check](../scripts/check-u4-export.py) accepts `--experiment-report` to compare each run's 17 statistics and all ten traces against independent calculations and to reproduce the HTML from an unmigrated copy. See the [development validation](validation/0.8.2/README.md).
+
 ## Research figures
 
 The Signal page keeps a bounded window ending at the replay cursor. Each FFT row uses sample index divided by sampling rate. Per-bin maxima retain the winning sample. The correlator page uses the stored Early and Late magnitudes and the Euclidean norm of the two Prompt components. Missing snapshots and unconfirmed locks are separate states.

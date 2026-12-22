@@ -91,6 +91,68 @@ fn differences(a: &Record, b: &Record, l: Language) -> Vec<String> {
     out
 }
 
+fn choice(t: Theme, key: String, title: &str, help: &str, active: bool) -> El {
+    literal(title, UI_DETAIL, if active { t.cyan } else { t.muted })
+        .key(key)
+        .role("button")
+        .label(title)
+        .checked(active)
+        .help(help)
+        .focusable(true)
+        .focus_ring(1., 1., t.cyan)
+        .cursor(Cursor::Pointer)
+        .px(8.)
+        .py(4.)
+        .radius(CONTROL_RADIUS)
+        .fill(if active { t.cyan.alpha(0.12) } else { t.field })
+        .hover_fill(t.ink.alpha(0.08))
+}
+
+fn file_origin(s: &State, t: Theme, id: i64) -> El {
+    let l = s.ui.language;
+    let help = l.choose(
+        "Label this file in the HTML report. The declaration lasts until removal or restart. The saved run stays unchanged.",
+        "为 HTML 报告声明文件来源。移除运行或重启后清除声明，已保存的运行保持不变。",
+    );
+    let mut origins = line().flex_wrap().child(literal(
+        l.choose("File origin", "文件来源"),
+        UI_DETAIL,
+        t.muted,
+    ));
+    for (value, key, title) in [
+        (None, "unknown", l.choose("Unknown", "未核实")),
+        (
+            Some(FileOrigin::Recorded),
+            "recorded",
+            l.choose("Recorded", "实录"),
+        ),
+        (
+            Some(FileOrigin::Synthetic),
+            "synthetic",
+            l.choose("Synthetic", "仿真"),
+        ),
+    ] {
+        let active = s.experiments.prefs.declared.get(&id).copied() == value;
+        let button = choice(
+            t,
+            format!("experiments-origin-{id}-{key}"),
+            title,
+            help,
+            active,
+        );
+        origins = origins.child(activate_button(button, move |s, _| {
+            let origins = &mut s.experiments.prefs.declared;
+            if let Some(value) = value {
+                origins.insert(id, value);
+            } else {
+                origins.remove(&id);
+            }
+            s.paper.close();
+        }));
+    }
+    origins
+}
+
 fn table(s: &State, t: Theme, r: &report::Report, i: usize, base: usize) -> El {
     let e = &s.experiments;
     let l = s.ui.language;
@@ -119,9 +181,17 @@ fn table(s: &State, t: Theme, r: &report::Report, i: usize, base: usize) -> El {
                 t.muted,
             )),
     );
-    if a.simulated {
+    if a.simulated || matches!(record.source, Source::Demo) {
         block = block.child(literal(
             l.choose("Simulated observations", "模拟观测"),
+            UI_DETAIL,
+            t.amber,
+        ))
+    } else if matches!(record.source, Source::File { .. }) {
+        block = block.child(file_origin(s, t, id))
+    } else {
+        block = block.child(literal(
+            l.choose("Synthetic IQ", "合成 IQ"),
             UI_DETAIL,
             t.amber,
         ))
@@ -140,7 +210,7 @@ fn table(s: &State, t: Theme, r: &report::Report, i: usize, base: usize) -> El {
         if index.v01 {
             block = block.child(l2c_view::v01_notice(s, t).key(format!("experiments-v01-{id}")));
         }
-        let coverage = if r.static_reference.is_some() && a.fixes > 0 {
+        let coverage = if r.static_reference().is_some() && a.fixes > 0 {
             format!("{paired}  {}/{}  ·  {pct}", a.matched, a.fixes)
         } else {
             l.choose(
@@ -184,25 +254,7 @@ fn table(s: &State, t: Theme, r: &report::Report, i: usize, base: usize) -> El {
                 t.muted,
             ));
     }
-    let labels = [
-        l.choose("Stored scans", "记录扫描数"),
-        l.choose("Detected groups", "检出组数"),
-        l.choose("Max peak ratio", "最大峰值比"),
-        l.choose("Mean locks", "平均锁定数"),
-        "C/N₀ · dB-Hz",
-        l.choose("Residual RMS · m", "残差 RMS · m"),
-        l.choose("Fixes", "定位数"),
-        l.choose("Fix rate · %", "定位率 · %"),
-        l.choose("Height · m", "高程 · m"),
-        l.choose("Speed · m/s", "速度 · m/s"),
-        "PDOP",
-        "E RMS · m",
-        "N RMS · m",
-        "U RMS · m",
-        "3D RMS · m",
-        l.choose("Residuals · n", "残差数"),
-        "C/N₀ · n",
-    ];
+    let labels = statistic_labels(l);
     for (k, title) in labels.into_iter().enumerate() {
         if matches!(k, 0 | 3 | 6 | 11 | 15) {
             block = block.child(divider(t))
@@ -274,6 +326,28 @@ fn table(s: &State, t: Theme, r: &report::Report, i: usize, base: usize) -> El {
     block
 }
 
+pub(in super::super) fn statistic_labels(l: Language) -> [&'static str; report::STATS] {
+    [
+        l.choose("Stored scans", "记录扫描数"),
+        l.choose("Detected groups", "检出组数"),
+        l.choose("Max peak ratio", "最大峰值比"),
+        l.choose("Mean locks", "平均锁定数"),
+        "C/N₀ · dB-Hz",
+        l.choose("Residual RMS · m", "残差 RMS · m"),
+        l.choose("Fixes", "定位数"),
+        l.choose("Fix rate · %", "定位率 · %"),
+        l.choose("Height · m", "高程 · m"),
+        l.choose("Speed · m/s", "速度 · m/s"),
+        "PDOP",
+        "E RMS · m",
+        "N RMS · m",
+        "U RMS · m",
+        "3D RMS · m",
+        l.choose("Residuals · n", "残差数"),
+        "C/N₀ · n",
+    ]
+}
+
 pub(super) fn view(s: &State, t: Theme, r: &report::Report) -> El {
     let e = &s.experiments;
     let l = s.ui.language;
@@ -343,20 +417,13 @@ pub(super) fn view(s: &State, t: Theme, r: &report::Report) -> El {
             (true, "cm-cl", l.choose("CM + CL locked", "CM + CL 均锁定")),
         ] {
             let active = p.require_cl == require;
-            let button = literal(title, UI_DETAIL, if active { t.cyan } else { t.muted })
-                .key(format!("experiments-component-{key}"))
-                .role("button")
-                .label(title)
-                .checked(active)
-                .help(help)
-                .focusable(true)
-                .focus_ring(1., 1., t.cyan)
-                .cursor(Cursor::Pointer)
-                .px(8.)
-                .py(4.)
-                .radius(CONTROL_RADIUS)
-                .fill(if active { t.cyan.alpha(0.12) } else { t.field })
-                .hover_fill(t.ink.alpha(0.08));
+            let button = choice(
+                t,
+                format!("experiments-component-{key}"),
+                title,
+                help,
+                active,
+            );
             components = components.child(activate_button(button, move |s, _| {
                 s.experiments.prefs.require_cl = require;
                 refresh(s, false)

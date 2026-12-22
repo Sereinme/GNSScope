@@ -57,6 +57,22 @@ def check_outputs(folder, epochs):
     assert sum(len(path.get('d').split()) // 2 for path in paths) <= 6 * 2400
     assert (folder / 'pdf').read_bytes().startswith(b'%PDF-')
     assert struct.unpack('>II', (folder / 'png').read_bytes()[16:24]) == (2400, 1500)
+    html = (folder / 'html').read_text(encoding='utf-8')
+    results = json.loads(html.split('id="gnsscope-results">', 1)[1].split('</script>', 1)[0])
+    run, = results['runs']
+    assert run['l5_archive'] == 'V02' and run['epochs'] == epochs
+    assert run['statistics']['cn0_count'] == (epochs - epochs // 257) * len(PRNS)
+    assert run['statistics']['fixes'] is None and run['matched_fixes'] is None
+    assert len(results['figures']) == 10 and html.count('<figure>') == 10
+    for figure in results['figures']:
+        trace, = figure['series']
+        assert trace['samples'] == sum(trace['status'].values()) == epochs
+    for key in ('status', 'breaks', 'time_bounds'):
+        assert results['figures'][1]['series'][0][key] == report['series'][0][key]
+    svg = html.split('<figure>')[2].split('</svg>', 1)[0] + '</svg>'
+    # The standalone oracle uses a different label. Compare the plotted geometry.
+    embedded = ElementTree.fromstring(svg).findall('.//{*}path[@stroke-width="1.7"]')
+    assert [p.attrib for p in embedded] == [p.attrib for p in paths]
 
 
 def measure(binary, folder, seconds):
@@ -64,7 +80,7 @@ def measure(binary, folder, seconds):
     env = dict(os.environ, GNSSCOPE_RUNE_LIBRARY=str(folder / 'library.sqlite3'),
                COMPARE_SECONDS=str(seconds), COMPARE_ARCHIVE=str(seconds), LC_ALL='C')
     results = {}
-    for mode in ['fixture', 'json-full', 'json', 'svg', 'pdf', 'png', 'document', 'stream']:
+    for mode in ['fixture', 'json-full', 'json', 'svg', 'pdf', 'png', 'document', 'stream', 'html']:
         test = 'prepare_six_channels' if mode == 'fixture' else 'measure_six_channels'
         cmd = ['/usr/bin/time', '-l', binary, '--exact', MODULE + test, '--ignored', '--nocapture']
         output = folder / mode

@@ -6,6 +6,8 @@ reruns, injected preferences or synthetic observations are used. The five
 exported JSON reports must carry the package version of the build under test
 (crates/gnsscope/Cargo.toml), or the version passed with --expect-version for
 historical binaries and candidates built from another tree.
+Add --experiment-report for 0.8.2 and later to check the offline HTML report
+and reproduce it from a second, unmigrated copy of the source library.
 """
 
 import argparse
@@ -16,6 +18,7 @@ import os
 import re
 import runpy
 import struct
+import subprocess
 import sys
 import traceback
 import xml.etree.ElementTree as ET
@@ -54,7 +57,8 @@ READY = wait('experiments-prn-0')
 WINDOW = [38, 80]
 CROP = [40, 70]
 PRN = 28
-UNITS = {1: 'C/N0 (dB-Hz)', 2: 'Residual (m)', 3: 'Height (m)', 9: 'North (m)'}
+UNITS = ('Locked channels (count)', 'C/N0 (dB-Hz)', 'Residual (m)', 'Height (m)', 'Speed (m/s)',
+         'PDOP (unitless)', 'East (m)', 'North (m)', 'Up (m)', 'North (m)')
 
 
 def valid_version(value):
@@ -230,18 +234,20 @@ def epoch(rid, e, both, single):
                 obs[2] = bool(pos) and c['used'] and not c['excluded']
                 obs[3] = struct.unpack('f', struct.pack('f', c['residual_m']))[0]
         sample, gps, height = e['start_sample'], None, pos.get('altitude_m')
+        speed = pos.get('speed_mps')
     else:
         fresh, pos = True, e['solution'] or {}
         sample, gps = e['sample'], e['gps_time']
         gps = [gps[0], float(gps[1])] if gps else None
         height = float(pos['lla_deg_m'][2]) if pos else None
+        speed = math.hypot(*map(float, e['velocity']['enu_mps'])) if pos and e['velocity'] else None
         for c in e['channels']:
             if not both or (c['cm_locked'] and c['cl_locked']):
                 channels[c['prn']] = [c['cm_locked'], number(c['cn0_dbhz']), bool(pos) and c['used'], number(c['residual_m'])]
     if single:
         channels = {prn: obs for prn, obs in channels.items() if prn == PRN}
     xyz = list(map(float, pos['ecef'])) if pos else None
-    return sample, gps, fresh, height, xyz, channels
+    return sample, gps, fresh, height, xyz, channels, speed, number(pos.get('pdop'))
 
 
 def enu(p, ref):
@@ -268,7 +274,7 @@ def rms(values):
     return math.sqrt(mean([x*x for x in values])) if values else None
 
 
-def expected(runs, k, both, single):
+def expected(runs, k, both, single, crop=CROP):
     units = 'Residual RMS (m)' if k == 2 and not single else UNITS[k]
     xunit = 'East (m)' if k == 9 else 'Elapsed time (s)'
     rows, series, stats, base = [], [], [], {}
@@ -283,7 +289,7 @@ def expected(runs, k, both, single):
         full = [e for e in data if e[4]]
         window = [e for e in data if WINDOW[0] <= e[0]/hz <= WINDOW[1]]
         if rid == 1:
-            base = {e[0]: e[4] for e in window if e[4]}
+            base = {e[0]/hz: e[4] for e in window if e[4]}
             origin = next(iter(base.values()))
         cn, res, deltas = [], [], []
         component = 'L1 C/A' if rid == 1 else 'L2C CM+CL'
@@ -293,24 +299,26 @@ def expected(runs, k, both, single):
         label = f'#{rid} {label}' + (' (base)' if rid == 1 else '')
         signal = 'GPS L1 C/A' if rid == 1 else 'GPS-L2C'
         trace, inputs, last = [], [], None
-        for sample, gps, fresh, height, xyz, channels in window:
+        for sample, gps, fresh, height, xyz, channels, speed, pdop in window:
             t = sample/hz
-            if xyz and sample in base:
-                delta = enu(xyz, base[sample])
+            delta = enu(xyz, base[t]) if xyz and t in base else None
+            if delta is not None:
                 deltas.append(delta + [math.hypot(*delta)])
             cs = [v for lock,v,_,_ in channels.values() if lock and v is not None]
             rs = [v for _,_,used,v in channels.values() if used and v is not None]
             cn.extend(cs)
             res.extend(rs)
-            x, y = t, {1:mean(cs), 2:mean(rs) if single else rms(rs), 3:height}.get(k)
+            locks = sum(obs[0] for obs in channels.values()) if channels else None
+            x, y = t, (locks, mean(cs), mean(rs) if single else rms(rs), height, speed, pdop,
+                       *(delta or [None]*3), None)[k]
             if k == 9:
                 x, y = enu(xyz, origin)[:2] if xyz else (None, None)
-            sampled = bool(channels) if k == 1 else fresh
+            sampled = bool(channels) if k <= 1 else fresh
             status = 'not_sampled' if not sampled else 'missing' if y is None else 'observed'
             split = y is not None and (last is None or t-last > gap)
-            if k == 1 or fresh:
+            if k <= 1 or fresh:
                 last = t if y is not None else None
-            if k != 9 and not CROP[0] <= t <= CROP[1]:
+            if k != 9 and not crop[0] <= t <= crop[1]:
                 continue
             row = dict(run_id=rid, constellation='GPS', signal=signal, component=component, source_kind='file_unverified',
                        prn=PRN if single and k<=2 else None, series=label, role='trace', time_basis='recording_elapsed',
@@ -349,8 +357,95 @@ def expected(runs, k, both, single):
         common_window_s=WINDOW, gps_week_sow_bounds=None, origin_ecef_m=origin, reference='relative only',
         common_window_statistics_before_axis_crop=stats)
     return rows, dict(schema='GNSScope.figure.v1', baseline_id=1, time_basis='recording_elapsed', x_unit=xunit,
-                      y_unit=units, x_limits=None if k==9 else CROP, y_limits=None, power_unit=None, size_px=[2400,1500],
+                      y_unit=units, x_limits=None if k==9 else crop, y_limits=None, power_unit=None, size_px=[2400,1500],
                       dpi=300, selection=selection, series=series)
+
+
+def report_statistics(rid, run, ref, traces):
+    cfg, _, epochs = run
+    if rid == 1:
+        scans = [a for e in epochs for a in e['telemetry']['acquisitions']
+                 if a['prn'] == PRN and WINDOW[0] <= a['at_ms']/1000 <= WINDOW[1]]
+        peaks = [struct.unpack('f', struct.pack('f', a['peak_ratio']))[0] for a in scans]
+    else:
+        scans = []
+        peaks = [float(c['ratio']) for e in epochs if WINDOW[0] <= e['sample']/cfg['sample_rate_hz'] <= WINDOW[1]
+                 for c in e['channels'] if c['prn'] == PRN and c['cm_locked'] and c['cl_locked'] and c.get('ratio') is not None]
+    attempts = sum(row['status'] != 'not_sampled' for row in traces[3])
+    stats = {key: ref[key] for key in ('fixes', 'cn0_count', 'cn0_mean_dbhz', 'residual_count', 'residual_rms_m')}
+    stats.update(stored_scans=sum(a['scans'] for a in scans) if scans else None,
+                 detected_groups=sum(a['detected'] for a in scans) if scans else None,
+                 max_peak_ratio=max(peaks, default=None),
+                 fix_rate_percent=100*ref['fixes']/attempts if attempts else None)
+    for key, k in [('mean_locks', 0), ('mean_height_m', 3), ('mean_speed_mps', 4), ('mean_pdop', 5)]:
+        stats[key] = mean([row['y'] for row in traces[k] if row['status'] == 'observed'])
+    stats.update(zip(('east_rms_m', 'north_rms_m', 'up_rms_m', 'rms_3d_m'), ref['enu_3d_rms_m']))
+    return stats
+
+
+def experiment_report(case, runs, version):
+    path = case.db.parent / 'experiment' / 'report.html'
+    button = 'experiments-report-export'
+    trees = case.capture('experiment', [*ENTER, READY, 'experiments-component-cm-cl', READY,
+                         'experiments-origin-1-recorded', 'experiments-origin-3-recorded',
+                         button, dict(type='file-dialog', path=str(path)), wait('paper-status')], loads=(1,))
+    notice = visible(trees['final'], button, 'paper-status')['paper-status']['help']
+    require(notice in ('Saved · '+str(path), '已保存 · '+str(path)), notice)
+    html = path.read_text(encoding='utf-8')
+    require(html.count('<script') == 2 and html.count('<figure>') == 10 and '<svg ' in html,
+            'Expected two JSON blocks and ten figure sections in the offline report')
+    require(str(ROOT) not in html, 'Local path leaked into experiment report')
+
+    def block(name):
+        start = f'<script type="application/json" id="gnsscope-{name}">'
+        return json.loads(html.split(start, 1)[1].split('</script>', 1)[0])
+
+    recipe, data = block('recipe'), block('results')
+    require(recipe['schema'] == 'GNSScope.experiment.v1' and recipe['version'] == version and
+            recipe['baseline_id'] == 1 and recipe['reference'] == {'kind':'baseline'} and
+            recipe['prn'] == PRN and recipe['require_cl'] and not recipe['gps'], 'Unexpected recipe')
+    require(data['common_window_s'] == WINDOW and data['time_basis'] == 'recording_elapsed' and
+            len(data['figures']) == 10 and len(data['runs']) == len(recipe['runs']) == len(runs),
+            'Incomplete experiment results')
+    # The HTML uses the whole selected interval, independently of per-figure axis edits.
+    by_run = {rid: [] for rid in runs}
+    for metric, figure in enumerate(data['figures']):
+        rows, oracle = expected(runs, metric, True, True, crop=WINDOW)
+        for rid in runs:
+            by_run[rid].append([r for r in rows if r['run_id'] == rid and r['role'] == 'trace'])
+        traces = [s for s in oracle['series'] if not s['input_only']]
+        require(figure['series'] == traces and figure['x_unit'] == oracle['x_unit'] and
+                figure['y_unit'] == oracle['y_unit'], f'Coverage or units mismatch for metric {metric}')
+    stats = oracle['selection']['common_window_statistics_before_axis_crop']
+    for (rid, (cfg, name, _)), key, row, ref in zip(runs.items(), recipe['runs'], data['runs'], stats):
+        require(key['id'] == row['id'] == rid and key['source'] == name and
+                key['declared_origin'] == row['declared_origin'] == 'recorded' and
+                case.expected[str(rid)]['snapshot'] == 'text:'+key['snapshot_sha256'] and
+                row['source_kind'] == 'file_unverified' and 'defaulted_settings' not in row and
+                all(row['settings'][k] == v for k, v in cfg.items()),
+                f'Incorrect run identity or settings for #{rid}')
+        actual = row['statistics']
+        expected_stats = report_statistics(rid, runs[rid], ref, by_run[rid])
+        require(actual.keys() == expected_stats.keys() and row['matched_fixes'] == ref['matched'] and
+                row['epochs'] == len(by_run[rid][0]) and row['full_run_fixes'] == ref['full_run_fixes'] and
+                row['full_run_timed_fixes'] == ref['full_run_timed_fixes'], f'Statistics for #{rid}')
+        for name, want in expected_stats.items():
+            got = actual[name]
+            require(want == got or (want is not None and got is not None and
+                    math.isclose(got, want, rel_tol=2e-13, abs_tol=1e-14)), f'#{rid} {name} {got} != {want}')
+    other = qa['copy_db'](SOURCE, case.db.parent.parent/'recompute', case.report['source_sha256'])
+    verified = other.parent / 'verified.html'
+    command = [str(case.binary), '--recompute-report', str(path), str(verified)]
+    env = dict(os.environ, GNSSCOPE_RUNE_LIBRARY=str(other))
+    subprocess.run(command, env=env, check=True, timeout=60)
+    require(verified.read_bytes() == path.read_bytes(), 'Recomputed HTML differs')
+    require(subprocess.run(command, env=env, capture_output=True, timeout=60).returncode != 0,
+            'Recomputation accepted an existing destination')
+    require(digest(verified) == digest(path) and digest(other) == case.report['source_sha256'],
+            'Recomputation changed a file')
+    qa['unchanged'](other, case.expected)
+    return dict(sha256=digest(path), version=version, bytes=path.stat().st_size, figures=html.count('<svg '),
+                epochs=[r['epochs'] for r in data['runs']], recomputed=True)
 
 
 def figures(paths):
@@ -432,6 +527,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('binary','library','out'):
         parser.add_argument('--'+name, required=True, type=Path)
+    parser.add_argument('--experiment-report', action='store_true', help='Check offline HTML and recomputation')
     parser.add_argument('--expect-version', help='Expected package version; default: gnsscope '
                         '[package] version in crates/gnsscope/Cargo.toml of the build under test')
     args = parser.parse_args()
@@ -467,6 +563,11 @@ def main():
             report['component_counts'] = dict(Counter(f"cm={c['cm_locked']} cl={c['cl_locked']}" for e in runs[3][2]
                                                       for c in e['channels'] if c['prn']==PRN))
             screen = select(case)
+            if args.experiment_report:
+                try:
+                    report['experiment_report'] = experiment_report(case, runs, expected)
+                except Exception:
+                    failure('experiment_report')
             for name, k, both, single in EXPORTS:
                 audit = report['exports'][name] = dict(passed=False)
                 try:

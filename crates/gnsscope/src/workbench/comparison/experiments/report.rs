@@ -34,7 +34,7 @@ impl Time {
 }
 
 pub(super) struct Report {
-    pub static_reference: Option<Point>,
+    pub truth: Option<Truth>,
     pub gps_bounds: Option<[(u16, f64); 2]>,
     pub window: Window,
     pub rows: Vec<Row>,
@@ -44,6 +44,7 @@ pub(super) struct Report {
 }
 #[derive(Default)]
 pub(super) struct Row {
+    pub snapshot: crate::archive::SnapshotMetadata,
     pub index: Option<indexed::Window>,
     pub publications: usize,
     pub raw: Vec<super::export::Epoch>,
@@ -210,7 +211,7 @@ pub(super) fn compute(
             .find_map(|r| clock(r).filter(|&t| inside(t)).and(r.xyz))
     });
     let mut report = Report {
-        static_reference: truth.and_then(|t| t.at(None)),
+        truth: truth.cloned(),
         gps_bounds: match window {
             [Time::Absolute(a), Time::Absolute(b)] => Some([a.parts(), b.parts()]),
             _ => None,
@@ -225,11 +226,13 @@ pub(super) fn compute(
         if cancel.load(Ordering::Relaxed) {
             return Err(Failure::Library);
         }
+        let mut row = Row {
+            snapshot: s.snapshot.clone(),
+            index: s.index,
+            simulated: s.simulated,
+            ..Default::default()
+        };
         if let Some(index) = s.index {
-            let mut row = Row {
-                index: Some(index),
-                ..Default::default()
-            };
             let mut moments = [Moments::default(); 10];
             let mut attempts = 0;
             let reference = truth.and_then(|t| t.at(None));
@@ -263,10 +266,6 @@ pub(super) fn compute(
             continue;
         }
         report.prns.extend(&s.prns);
-        let mut row = Row {
-            simulated: s.simulated,
-            ..Row::default()
-        };
         let mut peak: Option<f64> = None;
         if !prefs.gps {
             let mut scans = 0usize;
@@ -401,6 +400,10 @@ impl Row {
     }
 }
 impl Report {
+    pub fn static_reference(&self) -> Option<Point> {
+        self.truth.as_ref()?.at(None)
+    }
+
     fn append(&mut self, mut row: Row) {
         for (i, trace) in row.plots.iter_mut().enumerate() {
             if row.index.is_none() {
