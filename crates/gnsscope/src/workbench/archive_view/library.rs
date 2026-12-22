@@ -252,7 +252,12 @@ mod tests {
                 s,
                 |s: &State, cx| {
                     let t = crate::workbench::theme(s.ui, cx.system_dark());
-                    i18n::render(s.ui.language, || super::super::view(s, t).w_full())
+                    i18n::render(s.ui.language, || {
+                        el().w_full()
+                            .h_full()
+                            .child(super::super::view(s, t).w_full().key("runs-dock"))
+                            .children(super::super::overlay(s, t, cx))
+                    })
                 },
                 (222., 1100.),
                 Env::new(dark, 1.),
@@ -275,13 +280,16 @@ mod tests {
             tap(&mut rt, "project-select-1");
             assert!(rt.find("record-1").is_some());
             tap(&mut rt, "project-add-recording");
+            tap(&mut rt, "run-more-1");
             tap(&mut rt, "run-edit-1");
             assert_eq!(rt.state.projects.destination, Some(1));
             tap(&mut rt, "project-save");
             assert!(rt.state.projects.scope == Scope::Project(1));
+            tap(&mut rt, "run-more-2");
             tap(&mut rt, "run-favorite-2");
             tap(&mut rt, "archive-favorites");
             assert!(rt.find("record-1").is_none());
+            tap(&mut rt, "run-more-2");
             tap(&mut rt, "run-edit-2");
             rt.update(|s, _| {
                 s.projects.name = TextEdit::new("Signal");
@@ -293,8 +301,8 @@ mod tests {
             assert!(rt.state.history().is_none());
             for key in [
                 "record-2",
-                "run-edit-2",
-                "run-favorite-2",
+                "run-more-2",
+                "run-starred-2",
                 "archive-search",
                 "project-switch",
             ] {

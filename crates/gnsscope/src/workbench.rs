@@ -2,6 +2,7 @@ use crate::receiver::Source;
 use crate::{Dock, Selection, State, Status};
 
 mod archive_view;
+pub(crate) use archive_view::RunMenu;
 mod cm_view;
 pub(crate) mod comparison;
 mod config_view;
@@ -349,7 +350,9 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
         if matches!(feedback, Some(ReplayFeedback::Loading(_))) {
             state.mark_replay_feedback();
         }
-        let root = root.children(context_menu::view(state, t, cx));
+        let root = root
+            .children(context_menu::view(state, t, cx))
+            .children(archive_view::overlay(state, t, cx));
         match launch {
             Some(launch) => root.child(launch.overlay(t, cx)),
             None if state.launch.is_some() => root.on_mount(|s: &mut State, _| s.launch = None),

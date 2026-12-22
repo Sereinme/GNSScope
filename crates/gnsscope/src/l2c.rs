@@ -452,7 +452,7 @@ pub fn segment_dir(id: u64) -> Result<std::path::PathBuf, String> {
     ))
 }
 
-fn sidecar(library: &Path, id: u64) -> std::path::PathBuf {
+pub(crate) fn sidecar(library: &Path, id: u64) -> std::path::PathBuf {
     let mut p = library.as_os_str().to_owned();
     p.push(format!(".l5-{id}"));
     p.into()

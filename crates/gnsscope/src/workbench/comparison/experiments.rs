@@ -239,6 +239,22 @@ impl Experiments {
     }
 }
 impl State {
+    pub(crate) fn forget_comparison_record(&mut self, id: i64) {
+        if self
+            .reference
+            .as_ref()
+            .is_some_and(|r| r.run_id == Some(id))
+        {
+            self.reference = None;
+        }
+        self.experiments.page = 0;
+        if self.experiments.prefs.ids.contains(&id) {
+            // Cancels in-flight work, normalizes the baseline and persists the
+            // surviving IDs before the next comparison can be displayed.
+            refresh(self, true);
+        }
+    }
+
     pub(crate) fn restore_experiments(&mut self) {
         let Some(db) = &self.archive else { return };
         let e = &mut self.experiments;

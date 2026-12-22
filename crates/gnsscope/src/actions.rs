@@ -451,6 +451,12 @@ pub(super) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     animating || before != s.cursor()
 }
 pub(super) fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.run_menu.is_some() {
+        if event.key == Key::Escape {
+            workbench::RunMenu::dismiss(s, tx);
+        }
+        return event.key != Key::Tab;
+    }
     if s.launch.take().is_some()
         && s.loading_replay().is_none()
         && matches!(event.key, Key::Escape | Key::Enter | Key::Text(_))

@@ -39,7 +39,8 @@ At a no-fix epoch, inspect Q5 locks, I5 CRC-valid frames, MT10 health and qualif
 - **Runs** shows the current job, pending queue, and searchable library. **New analysis**
   opens an editable draft titled **Start a new analysis**. Pick or drop an IQ file, review the imported metadata and
   receiver settings, and start processing. When a job is active, a new request joins
-  the queue. Waiting jobs can be reordered or removed.
+  the queue. Open **…** on a waiting job to move it up, move it down or remove
+  it from the queue. When the next job starts, any open queue menu closes.
 - **Analysis** shows Overview, Signal, Acquisition, Tracking, Navigation,
   Observations, Position, and Compare for the selected run. The footer and Runs
   dock report active progress while an archived run is open. Compare shows
@@ -104,6 +105,17 @@ at the shared cursor. Escape or an outside click dismisses it.
 In 0.7.0, a project groups recordings and their processing runs. A file recording is identified by the stored path and sample format. This keeps identical filenames in different directories separate. Renaming a run changes its display name. The source path, settings and receiver output stay in `analysis_runs`. Project and recording membership, individual run overrides, names, notes and favorites live in separate tables. Assigning a whole recording regroups its runs, including previously assigned exceptions.
 
 Each open run tab stores a compact checkpoint. Switching tabs uses the same asynchronous replay loader as opening a history entry. Inactive tabs keep no copy of the receiver snapshot. The `analysis_workspace` preference retains the active session at the version 1 root and records the other tabs in strip order. Startup checks the saved IDs against the local library. Closing a tab leaves the run in the library. A split inside a tab still shows two synchronized views of one run.
+
+In 0.8.2, use **…** beside a history entry to toggle its favorite flag, edit
+the name, notes or project, or choose **Delete analysis…**. Opening the menu
+keeps the current replay selected. Use the arrow keys to move between available
+commands. The confirmation shows the name, ID and start time, with **Cancel**
+focused. Escape returns to the row. Confirming permanently deletes this run's
+results and annotations, closes its tab and removes it from comparisons.
+The original IQ file, other runs and previous exports remain available.
+If the library is busy, wait for the write to finish and select **Retry deletion**.
+For a missing L5 archive, restore the matching files and retry. See
+[ADR-0003](adr/0003-sqlite-processing-run-library.md#removing-a-processing-run-in-082).
 
 Choose **Experiment comparison** in Commands or the toolbar to open **Run comparison**. The [comparison worker](../crates/gnsscope/src/workbench/comparison/experiments.rs) reduces completed L1 C/A, GPS-L2C and GPS-L5 snapshots off the UI thread. `experiments.v1` stores run IDs, baseline, time mode, window and PRN. Reference coordinates and paths are session-local. The panel compares two to eight runs, or one run against independent truth. Use elapsed time to study repeated processing of a recording. GPS alignment requires overlapping, verified timestamps and a selection without L5. Relative positions describe differences between solutions. To measure errors, supply independent WGS84 ECEF coordinates in meters. A static CSV has one `x_m,y_m,z_m` row. A moving reference uses `gps_week,gps_sow,x_m,y_m,z_m` in strictly increasing GPS time. ENU uses the reference position as the origin and reports solution minus reference. Matching stops at gaps and at the ends of the supplied trajectory. Reference data is used only for analysis.
 

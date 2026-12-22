@@ -381,7 +381,7 @@ def check_history(tree, ids):
     if 3 in ids:
         hint = screen['record-3'].get('help', '')
         require(TITLE in hint and NOTE in hint, f'Name or note missing from run tooltip {hint!r}')
-        require(screen['run-favorite-3']['help'].startswith(('Remove from favorites', '取消收藏')), 'Favorite not set')
+        require(screen['run-starred-3']['help'] in ('Favorite', '已收藏'), 'Favorite not set')
 
 
 def projects(case, data):
@@ -391,23 +391,23 @@ def projects(case, data):
     visible(trees['before'], 'projects', 'project-new', 'archive-favorites', 'project-switch')
     screen = visible(trees['final'], 'project-select-1', 'project-rename-1')
     require(screen['project-select-1']['help'] == PROJECT, 'New project not visible')
-    trees = case.capture('edit', [active(1), wait('run-edit-3'), 'run-edit-3', wait('config-run-note'),
+    trees = case.capture('edit', [active(1), wait('run-more-3'), 'run-more-3', 'run-edit-3', wait('config-run-note'),
                          'config-project-name', type_text(TITLE), 'config-run-note', type_text(NOTE),
                          'project-destination', wait('project-target-1'), 'project-target-1', shot('form'),
-                         'project-save', wait('project-saved'), 'run-favorite-3', shot('all'), 'archive-favorites'], loads=(1,))
+                         'project-save', wait('project-saved'), 'run-more-3', 'run-favorite-3', shot('all'), 'archive-favorites'], loads=(1,))
     visible(trees['form'], 'config-project-name', 'config-run-note', 'project-destination', 'project-save')
     check_history(trees['all'], [1, 2, 3, 4])
     check_history(trees['final'], [3])
     check_catalog(case)
 
     # Filters are transient. Reapply each independently after loading the saved catalog.
-    trees = case.capture('restart', [active(1), wait('run-edit-3'), shot('all'), 'archive-favorites',
+    trees = case.capture('restart', [active(1), wait('run-more-3'), shot('all'), 'archive-favorites',
                          shot('favorite'), 'archive-favorites', 'project-switch', wait('project-select-1'),
                          'project-select-1', shot('scope'), 'record-3', active(3), wait('l2c-diagnostics'),
                          'l2c-last'], loads=(1, 3))
     check_history(trees['all'], [1, 2, 3, 4])
     for point in ('favorite', 'scope'):
-        visible(trees[point], 'record-3', 'run-edit-3', 'run-favorite-3')
+        visible(trees[point], 'record-3', 'run-more-3', 'run-starred-3')
         check_history(trees[point], [3])
     require(elements(trees['scope'])['project-switch']['help'] == PROJECT, 'Wrong project scope')
     check_tab(trees['final'], 3, [1, 3], data, len(data[3]['times'])-1)

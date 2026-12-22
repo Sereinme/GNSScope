@@ -11,6 +11,190 @@ fn ids(s: &State) -> Vec<i64> {
 }
 
 #[test]
+fn delete_record_menu_is_modal_keyboard_safe_and_keeps_the_other_tab() {
+    for (width, height, language) in [
+        (540., 520., preferences::Language::Chinese),
+        (1568., 900., preferences::Language::English),
+    ] {
+        let (db, [a, b, c]) = library();
+        db.remember("experiments.v1", r#"{"ids":[1,2],"base":1}"#)
+            .unwrap();
+        let mut s = restart(&db);
+        s.restore_experiments();
+        s.test_open_replay(b);
+        s.select(31);
+        s.test_open_replay(a);
+        s.ui.language = language;
+        s.dock = Dock::Runs;
+        s.archive_query = rune::TextEdit::new("#1");
+        s.projects.chronological = width == 540.;
+        let mut rt = runtime_state((width, height), s);
+        assert!(rt.find("run-delete-1").is_none());
+        rt.update(|_, tx| tx.focus("run-more-1", true));
+        frame(&mut rt);
+        send(&mut rt, Key::Enter);
+        assert_eq!(rt.presented_focus_key(), Some("run-favorite-1"));
+        send(&mut rt, Key::Escape);
+        assert_eq!(rt.presented_focus_key(), Some("run-more-1"));
+        send(&mut rt, Key::Enter);
+        assert!(find(&rt, None, "record-1").inert);
+        let [x, y, w, h] = find(&rt, None, "run-actions").rect;
+        assert!(x >= 0. && y >= 44. && x + w <= width && y + h <= height);
+        send(&mut rt, Key::Up);
+        assert_eq!(rt.presented_focus_key(), Some("run-delete-1"));
+        send(&mut rt, Key::Enter);
+        assert_eq!(rt.presented_focus_key(), Some("run-delete-cancel"));
+        assert!(find(&rt, None, "record-1").inert);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref().is_some_and(|text| text.contains("IQ")) && !e.inert)
+        );
+        send(&mut rt, Key::Enter);
+        assert_eq!(rt.presented_focus_key(), Some("run-more-1"));
+        tap(&mut rt, "run-more-1");
+        tap(&mut rt, "run-delete-1");
+        send(&mut rt, Key::Escape);
+        assert_eq!(rt.state.completed_run_id(), Some(a));
+        assert!(rt.state.loading_replay().is_none());
+        assert_eq!(db.records().unwrap().len(), 3);
+        tap(&mut rt, "run-more-1");
+        tap(&mut rt, "run-delete-1");
+        tap(&mut rt, "run-delete-confirm");
+        assert!(rt.state.run_menu.is_none());
+        assert_eq!(rt.state.archive_query.text, "#1");
+        assert_eq!(ids(&rt.state), [c, b]);
+        assert_eq!(db.records().unwrap().len(), 2);
+        let prefs: serde_json::Value =
+            serde_json::from_str(&db.preference("experiments.v1").unwrap().unwrap()).unwrap();
+        assert_eq!(prefs["ids"], serde_json::json!([b]));
+        assert_eq!(prefs["base"], b);
+        rt.state.finish_session();
+        let restored = restart(&db);
+        assert_eq!(ids(&restored), [c, b]);
+        assert_eq!(restored.completed_run_id(), Some(b));
+        assert_eq!(restored.cursor(), 31);
+    }
+}
+
+#[test]
+fn delete_record_retries_after_a_busy_write_without_switching_replay() {
+    let path = archive::test_directory("delete-retry").join("runs.sqlite3");
+    let db = Archive::at(path.clone()).unwrap();
+    let a = record(&db);
+    let b = record(&db);
+    let mut s = restart(&db);
+    s.test_open_replay(a);
+    let mut rt = runtime_state((1568., 900.), s);
+    tap(&mut rt, "view-compare");
+    tap(&mut rt, "pin-baseline");
+    rt.update(move |s, _| {
+        s.test_open_replay(b);
+        s.select(18);
+    });
+    frame(&mut rt);
+    let writer = rusqlite::Connection::open(path).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    tap(&mut rt, "run-more-1");
+    tap(&mut rt, "run-delete-1");
+    tap(&mut rt, "run-delete-confirm");
+    assert!(rt.find("run-delete-error").is_some());
+    assert_eq!(rt.presented_focus_key(), Some("run-delete-cancel"));
+    assert!(rt.state.reference.is_some());
+    assert_eq!(rt.state.completed_run_id(), Some(b));
+    assert_eq!(db.records().unwrap().len(), 2);
+    writer.execute_batch("ROLLBACK").unwrap();
+    tap(&mut rt, "run-delete-confirm");
+    assert!(rt.state.archive_error.is_none() && rt.state.run_menu.is_none());
+    assert!(rt.state.reference.is_none());
+    assert_eq!(rt.state.completed_run_id(), Some(b));
+    assert_eq!(rt.state.cursor(), 18);
+    assert_eq!(ids(&rt.state), [b]);
+    assert_eq!(db.records().unwrap().len(), 1);
+}
+
+#[test]
+fn delete_record_while_busy_keeps_receiver_and_queue_selection_independent() {
+    let (db, [a, _, _]) = library();
+    let mut s = restart(&db);
+    s.test_open_replay(a);
+    s.source = Some(Source::Zero);
+    s.status = crate::Status::Running;
+    s.processed = 1234;
+    s.queue.push_back((Source::Demo, demo::settings()));
+    s.queue.push_back((Source::Reference, demo::settings()));
+    s.archive_query = rune::TextEdit::new("#1");
+    let mut rt = runtime_state((1568., 900.), s);
+    tap(&mut rt, "queue-more-1");
+    assert!(!find(&rt, None, "queue-down-1").focusable);
+    tap(&mut rt, "queue-up-1");
+    assert!(matches!(rt.state.queue[0].0, Source::Reference));
+    assert_eq!(rt.state.completed_run_id(), Some(a));
+    tap(&mut rt, "queue-more-1");
+    tap(&mut rt, "queue-remove-1");
+    assert_eq!(rt.state.queue.len(), 1);
+    tap(&mut rt, "run-more-1");
+    tap(&mut rt, "run-delete-1");
+    tap(&mut rt, "run-delete-confirm");
+    assert_eq!(db.records().unwrap().len(), 2);
+    assert!(rt.state.busy());
+    assert_eq!(rt.state.processed, 1234);
+    assert!(matches!(rt.state.source, Some(Source::Zero)));
+    assert!(matches!(rt.state.queue[0].0, Source::Reference));
+    assert_eq!(rt.state.queue.len(), 1);
+    tap(&mut rt, "queue-more-0");
+    rt.update(|s, _| {
+        s.status = crate::Status::Complete;
+        s.next_job();
+    });
+    frame(&mut rt);
+    assert!(rt.state.run_menu.is_none() && rt.find("queue-remove-0").is_none());
+}
+
+#[test]
+fn delete_record_clears_latest_even_for_a_summary_and_leaves_a_draft() {
+    for outcome in [Outcome::Complete, Outcome::Cancelled, Outcome::Failed] {
+        let db =
+            Archive::at(archive::test_directory("latest-remove").join("runs.sqlite3")).unwrap();
+        let run = demo::run();
+        let mut record = Record {
+            id: 0,
+            source: Source::Demo,
+            settings: demo::settings(),
+            outcome,
+            started_at: 0,
+            samples: run.samples,
+            scans: run.scans,
+            detected: false,
+            message: None,
+        };
+        let data = (outcome == Outcome::Complete).then_some(run);
+        db.save(&mut record, data.as_ref()).unwrap();
+        let mut s = State {
+            archive: Some(db.clone()),
+            records: db.records().unwrap(),
+            source: Some(Source::Demo),
+            latest_record: Some(record.id),
+            run: data,
+            selection: Selection::Latest,
+            status: match outcome {
+                Outcome::Complete => crate::Status::Complete,
+                Outcome::Cancelled => crate::Status::Cancelled,
+                Outcome::Failed => crate::Status::Error("oops".into()),
+            },
+            ..Default::default()
+        };
+        s.save_workspace();
+        db.delete_record(&record).unwrap();
+        s.forget_record(record.id);
+        assert!(s.latest_record.is_none() && s.source.is_none() && s.run.is_none());
+        assert!(s.records.is_empty() && ids(&s).is_empty());
+        assert!(matches!(s.selection, Selection::Draft));
+        assert!(restart(&db).preview);
+    }
+}
+
+#[test]
 fn update_aborts_before_quit_if_saving_the_current_view_fails() {
     let path = archive::test_directory("update-save-failure").join("runs.sqlite3");
     let db = Archive::at(path.clone()).unwrap();

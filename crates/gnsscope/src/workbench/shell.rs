@@ -158,10 +158,19 @@ pub(super) fn view(
         .on_layout::<State>(|s, [_, _, width, height]| {
             s.width = width;
             s.workbench_size = Some([width, height]);
+            if width < COMPACT_WIDTH
+                && s.dock != Dock::Runs
+                && matches!(s.run_menu, Some(RunMenu::Queue(_) | RunMenu::History(_)))
+            {
+                s.run_menu = None;
+            }
         })
         .on_drop_files(|s: &mut State, paths, _| {
-            s.launch = None;
             s.dragging = false;
+            if s.run_menu.is_some() {
+                return;
+            }
+            s.launch = None;
             // A dropped DAT/INI pair describes one input, in either order.
             let pair = (paths.len() == 2)
                 .then(|| {
@@ -190,7 +199,7 @@ pub(super) fn view(
         .accepts_files(|p| p.is_file())
         .on_drop_hover(|s: &mut State, over, _| {
             s.launch = None;
-            s.dragging = over;
+            s.dragging = over && s.run_menu.is_none();
         })
         .child(header(s, t, cx.chrome_insets(), launching, window_width));
     if compact
@@ -420,6 +429,7 @@ fn analysis_pane(s: &State, side: Side, t: Theme, cx: &Cx<State>, paired: bool) 
             if paired
                 && button == rune::PointerButton::Primary
                 && s.context_menu.is_none()
+                && s.run_menu.is_none()
                 && (0. ..p.w).contains(&p.x)
                 && (PANE_HEADER_HEIGHT..p.h).contains(&p.y)
             {
@@ -427,7 +437,7 @@ fn analysis_pane(s: &State, side: Side, t: Theme, cx: &Cx<State>, paired: bool) 
             }
         })
         .on_focus_within_change(move |s: &mut State, within, tx| {
-            if within && tx.by_keys() && s.context_menu.is_none() {
+            if within && tx.by_keys() && s.context_menu.is_none() && s.run_menu.is_none() {
                 s.activate_side(side);
             }
         })

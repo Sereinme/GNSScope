@@ -202,7 +202,7 @@ impl State {
             return false;
         };
         if !matches!(self.selection, Selection::Latest)
-            || self.latest_record != Some(id)
+            || self.completed_run_id() != Some(id)
             || self.workspace.restore.is_some()
             || self.replays.closed
         {
@@ -265,10 +265,37 @@ impl State {
     }
 
     pub(crate) fn close_run_tab(&mut self, id: i64) {
-        if self.replays.closed || self.workspace.tabs.index(id).is_none() {
+        self.remove_tab(id, false);
+    }
+
+    /// Call only after the library has committed the deletion. A summary or a
+    /// still-loading replay can be selected without ever having opened a tab.
+    pub(crate) fn forget_record(&mut self, id: i64) {
+        self.records.retain(|record| record.id != id);
+        self.remove_tab(id, true);
+        if self.workspace.latest_to_resume == Some(id) {
+            self.workspace.latest_to_resume = None;
+        }
+        if self.latest_record == Some(id) {
+            self.latest_record = None;
+            self.run = None;
+            self.source = None;
+            self.status = crate::Status::Ready;
+            self.processed = 0;
+            self.total_samples = 0;
+            self.selected = 0;
+        }
+        self.load_projects();
+        self.projects.saved = None;
+        self.forget_comparison_record(id);
+    }
+
+    fn remove_tab(&mut self, id: i64, deleted: bool) {
+        if self.replays.closed || (!deleted && self.workspace.tabs.index(id).is_none()) {
             return;
         }
-        let active = self.completed_run_id() == Some(id);
+        let active = self.history().is_some_and(|r| r.entry.id == id)
+            || (matches!(self.selection, Selection::Latest) && self.latest_record == Some(id));
         let replacing = self.workspace.restore.is_some() && self.loading_replay() == Some(id);
         if active || self.loading_replay() == Some(id) || self.failed_replay() == Some(id) {
             self.cancel_replay();

@@ -198,7 +198,7 @@ def concurrent(binary, db):
 
 def queue(binary, db):
     events = [drop(.3), tap(1, 'start-analysis'), tap(1.6, 'runs-pause'), tap(2.2, 'new-analysis'),
-              tap(2.9, 'reference-iq'), tap(3.6, 'synthetic-iq'), tap(4.4, 'queue-up-1'),
+              tap(2.9, 'reference-iq'), tap(3.6, 'synthetic-iq'), tap(4.4, 'queue-more-1'), tap(4.7, 'queue-up-1'),
               tap(5.2, 'cancel'), wait(5.6, 'record-3', 420)]
     trees, log = capture(binary, db, 'queue', events, dict(paused=2, queued=4.2, moved=5, done=6.5))
     for name in ('paused', 'queued', 'moved'):
