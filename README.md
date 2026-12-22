@@ -201,6 +201,14 @@ cargo clippy --release --workspace --locked --all-targets -- -D warnings
 
 Use `cargo test --release --workspace --locked` to include integration tests. The `bit_sync_analysis` and `doppler_verify` suites require `data/2013_04_04_GNSS_SIGNAL_at_CTTC_SPAIN/2013_04_04_GNSS_SIGNAL_at_CTTC_SPAIN.dat`.
 
+The four June 2023 LabSat checks are opt-in. The default test summary lists them as `ignored` even when the file is present. Set `GNSSCOPE_LABSAT_2023_IQ` to the absolute path of the original 2,670,030,000-byte Int8 IQ recording or place it at `data/202306202155/Data202306202155(2).dat`. Run all four with
+
+```sh
+cargo test --release --locked -p gnss-core --no-fail-fast --test labsat_int8_real --test acquisition_benchmark -- --ignored --nocapture
+```
+
+An explicit run fails on missing files, incorrect lengths or short reads. Acquisition and the PCPS benchmark each read 102,300 complex samples, streaming tracking reads 255,750 and the default 90 s PVT run reads 920,700,000. LabSat 4 uses separate recordings.
+
 The [receiver readiness audit](docs/receiver-readiness-audit.md) reports results on static CTTC and LabSat recordings. These files are excluded from Git. Full-file and performance regressions require local data under `data/` and explicit selection of ignored tests in a release build. The simulated preview and UI checks do not establish positioning accuracy. L5 validation uses healthy synthetic IQ and the 59.962557 s LabSat 4 negative recording. See [GPS L5 validation](docs/roadmap.md#gps-l5-validation) for the checks and their limits.
 
 ### Compare GPS L2C fixes with independent truth

@@ -1,5 +1,5 @@
 use gnss_core::acquisition::{PcpsAcquisition, PcpsConfig};
-use gnss_core::io::{IqFormat, IqReader};
+use gnss_core::io::IqFormat;
 use gnss_core::nav::RinexNavConfig;
 use gnss_core::pvt::{
     from_common_receive_epoch, from_tow_history_common_receive_epoch, ContinuousPvtConfig,
@@ -9,12 +9,11 @@ use gnss_core::receiver::{StreamingPvtConfig, StreamingPvtEvent, StreamingPvtRun
 use gnss_data::gps_l1ca::PRN_COUNT;
 use num_complex::Complex;
 use std::collections::BTreeMap;
-use std::path::Path;
+#[path = "support/labsat_2023.rs"]
+mod labsat;
+use labsat::FS as SAMPLE_RATE_HZ;
 
-const DATA_FILE: &str = "../../data/202306202155/Data202306202155(2).dat";
-const SAMPLE_RATE_HZ: f64 = 10_230_000.0;
 const ACQUISITION_SAMPLE_RATE_HZ: f64 = SAMPLE_RATE_HZ / 5.0;
-const EXPECTED_FILE_BYTES: u64 = 2_670_030_000;
 
 fn decimate_by_5(samples: &[Complex<f64>]) -> Vec<Complex<f64>> {
     let (blocks, _) = samples.as_chunks::<5>();
@@ -25,32 +24,10 @@ fn decimate_by_5(samples: &[Complex<f64>]) -> Vec<Complex<f64>> {
 }
 
 #[test]
+#[ignore = "requires June 2023 LabSat IQ (GNSSCOPE_LABSAT_2023_IQ), 10 ms acquisition"]
 fn labsat_int8_iq_acquires_real_gps_l1_ca_signals() {
-    let data_path = Path::new(DATA_FILE);
-    if !data_path.exists() {
-        eprintln!("SKIP: LabSat Int8 real IQ data not present");
-        return;
-    }
-
-    let mut reader = IqReader::open(data_path, IqFormat::Int8).expect("open LabSat Int8 IQ");
-    assert_eq!(
-        std::fs::metadata(data_path)
-            .expect("read LabSat Int8 IQ metadata")
-            .len(),
-        EXPECTED_FILE_BYTES
-    );
-    assert_eq!(reader.total_samples(), EXPECTED_FILE_BYTES / 2);
-
-    let samples_per_ms = (SAMPLE_RATE_HZ / 1_000.0) as usize;
     let integration_ms = 10;
-    let sample_count = samples_per_ms * integration_ms;
-    let mut samples = vec![Complex::new(0.0, 0.0); sample_count];
-    assert_eq!(
-        reader
-            .read(&mut samples, sample_count)
-            .expect("read LabSat Int8 IQ"),
-        sample_count
-    );
+    let samples = labsat::window(&labsat::recording(), integration_ms);
     let samples = decimate_by_5(&samples);
 
     let config = PcpsConfig {
@@ -111,17 +88,11 @@ fn labsat_int8_iq_acquires_real_gps_l1_ca_signals() {
 }
 
 #[test]
-#[ignore = "processes up to 90 seconds of real LabSat IQ in release mode"]
+#[ignore = "requires June 2023 LabSat IQ (GNSSCOPE_LABSAT_2023_IQ), 90 s PVT by default"]
 fn labsat_int8_iq_produces_pvt() {
-    let data_path = Path::new(DATA_FILE);
-    if !data_path.exists() {
-        eprintln!("SKIP: LabSat Int8 real IQ data not present");
-        return;
-    }
-
     let fixed_prns = vec![10, 12, 23, 24, 25, 28, 32];
     let mut config = StreamingPvtConfig::cttc_fixed_prns(fixed_prns.clone());
-    config.iq_path = Some(data_path.to_path_buf());
+    config.iq_path = Some(labsat::recording());
     config.iq_format = IqFormat::Int8;
     config.sample_rate_hz = SAMPLE_RATE_HZ;
     config.intermediate_frequency_hz = 0.0;
@@ -145,10 +116,10 @@ fn labsat_int8_iq_produces_pvt() {
         config.rinex_nav = RinexNavConfig::with_explicit_path(path).without_environment();
     }
 
-    let max_ms = std::env::var("GNSSCOPE_LABSAT_TEST_MS")
-        .ok()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(90_000);
+    let max_ms = std::env::var("GNSSCOPE_LABSAT_TEST_MS").map_or(90_000, |s| {
+        s.parse().expect("integer GNSSCOPE_LABSAT_TEST_MS")
+    });
+    assert!((1..=labsat::DURATION_MS).contains(&max_ms));
     let mut outputs = Vec::new();
     let mut latest_tracking = BTreeMap::new();
     let mut runner = StreamingPvtRunner::new(config);
@@ -170,6 +141,7 @@ fn labsat_int8_iq_produces_pvt() {
             }
         })
         .expect("stream LabSat Int8 IQ through PVT");
+    labsat::check_count(max_ms, summary.samples_read);
 
     if std::env::var_os("GNSSCOPE_LABSAT_DIAGNOSTICS").is_some() {
         if let Some(epoch) = runner.pseudorange_epoch_at_latest_sample() {
@@ -395,15 +367,10 @@ fn labsat_int8_iq_produces_pvt() {
 }
 
 #[test]
+#[ignore = "requires June 2023 LabSat IQ (GNSSCOPE_LABSAT_2023_IQ), 25 ms streaming tracking"]
 fn labsat_int8_iq_enters_streaming_tracking() {
-    let data_path = Path::new(DATA_FILE);
-    if !data_path.exists() {
-        eprintln!("SKIP: LabSat Int8 real IQ data not present");
-        return;
-    }
-
     let mut config = StreamingPvtConfig::cttc_fixed_prns(vec![10]);
-    config.iq_path = Some(data_path.to_path_buf());
+    config.iq_path = Some(labsat::recording());
     config.iq_format = IqFormat::Int8;
     config.sample_rate_hz = SAMPLE_RATE_HZ;
     config.intermediate_frequency_hz = 0.0;
@@ -421,7 +388,7 @@ fn labsat_int8_iq_enters_streaming_tracking() {
     let mut acquisition_detected = false;
     let mut tracking_updated = false;
     let mut runner = StreamingPvtRunner::new(config);
-    runner
+    let summary = runner
         .stream_iq_file_until_ms(25, |step| {
             for event in step.events {
                 match event {
@@ -439,8 +406,48 @@ fn labsat_int8_iq_enters_streaming_tracking() {
             }
         })
         .expect("stream LabSat Int8 IQ");
-
+    labsat::check_count(25, summary.samples_read);
     assert!(acquisition_detected, "streaming runner did not acquire G10");
     assert!(tracking_updated, "streaming runner did not track G10");
     assert_eq!(runner.active_tracking_prns(), vec![10]);
+}
+
+#[test]
+fn fixture_checks_distinguish_missing_truncated_and_complete_windows() {
+    use std::io::ErrorKind;
+    let path = std::env::temp_dir().join(format!("gnsscope-iq-{}", fastrand::u64(..)));
+    let bytes = (2 * labsat::SAMPLES_PER_MS) as u64;
+    assert_eq!(
+        labsat::validate(&path, bytes).unwrap_err().kind(),
+        ErrorKind::NotFound
+    );
+    let file = std::fs::File::create_new(&path).unwrap();
+    file.set_len(bytes - 1).unwrap();
+    assert_eq!(
+        labsat::validate(&path, bytes).unwrap_err().kind(),
+        ErrorKind::InvalidData
+    );
+    file.set_len(bytes).unwrap();
+    drop(file);
+    labsat::validate(&path, bytes).unwrap();
+    let samples = labsat::window(&path, 1);
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(samples.len(), 10_230);
+}
+
+#[test]
+#[should_panic(expected = "short LabSat 2023 IQ read")]
+fn fixture_checks_reject_an_early_end_of_stream() {
+    let path = std::env::temp_dir().join(format!("gnsscope-iq-{}", fastrand::u64(..)));
+    let file = std::fs::File::create_new(&path).unwrap();
+    file.set_len(2 * 255_749).unwrap();
+    drop(file);
+    let mut reader = gnss_core::io::IqReader::open(&path, IqFormat::Int8).unwrap();
+    let count = 25 * labsat::SAMPLES_PER_MS;
+    let actual = reader
+        .read(&mut vec![Complex::default(); count], count)
+        .unwrap();
+    drop(reader);
+    std::fs::remove_file(path).unwrap();
+    labsat::check_count(25, actual);
 }
