@@ -307,6 +307,75 @@ def async_actions(binary, db, demo, report):
     report['passed'].append('failure-retry')
 
 
+def delete_sibling(binary, history):
+    """Delete a filtered L1 rerun while the original tab is still selected."""
+    db = history.parent / 'delete.sqlite3'
+    original = records(history)
+    iq_digest = digest(IQ)
+    shutil.copyfile(history, db)
+    events = [wait(.1, 'jump-TRIAL-FAILED'), tap(.6, 'rerun'), wait(.9, 'record-3', 420),
+              dict(t=2, close_request=True)]
+    _, log = capture(binary, db, 'second-run', events, dict(saved=2.4))
+    assert 'stage=sqlite_commit record=3 result=Complete' in log
+    before = records(db)
+    assert before[:2] == original and before[2][1:] == original[1][1:]
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("INSERT INTO library_projects VALUES(1,'Shared')")
+        conn.execute('INSERT INTO project_recordings VALUES(?,1)', (original[1][2],))
+        for rid in (2, 3):
+            conn.execute('INSERT INTO run_project_overrides VALUES(?,1)', (rid,))
+            conn.execute('INSERT INTO run_details VALUES(?,?,?,1)', (rid, f'Pass {rid}', f'Note {rid}'))
+            conn.execute('INSERT INTO run_annotations(run_id,epoch,sample,text) VALUES(?,0,0,?)',
+                         (rid, f'Marker {rid}'))
+
+    def check_rows(ids):
+        signal['checkpointed'](db)
+        with closing(sqlite3.connect(db.as_uri() + '?mode=ro&immutable=1', uri=True)) as conn:
+            assert conn.execute('PRAGMA foreign_key_check').fetchall() == []
+            assert conn.execute('SELECT * FROM library_projects').fetchall() == [(1, 'Shared')]
+            assert conn.execute('SELECT * FROM project_recordings').fetchall() == [(original[1][2], 1)]
+            assert conn.execute('SELECT * FROM run_project_overrides ORDER BY run_id').fetchall() == [(i, 1) for i in ids]
+            assert conn.execute('SELECT * FROM run_details ORDER BY run_id').fetchall() == [
+                (i, f'Pass {i}', f'Note {i}', 1) for i in ids]
+            assert conn.execute('SELECT run_id,epoch,sample,text FROM run_annotations ORDER BY run_id').fetchall() == [
+                (i, 0, 0, f'Marker {i}') for i in ids]
+            prefs, = conn.execute("SELECT value FROM workbench_preferences WHERE name='experiments.v1'").fetchone()
+            comparison = json.loads(prefs)
+            assert comparison['ids'] == ids[::-1] and comparison['base'] == ids[-1]
+
+    events = [wait(.1, 'run-tab-active-3'), tap(.6, 'run-tab-2'), wait(.9, 'run-tab-active-2'),
+              tap(1.4, 'experiments-toggle'), tap(1.9, 'experiments-run-3'), tap(2.4, 'experiments-run-2'),
+              wait(2.7, 'experiments-prn-0'), tap(3.4, 'experiments-toggle'), tap(4, 'archive-search'),
+              dict(t=4.2, type='type', text='#3', every=.025), tap(4.8, 'run-more-3'), tap(5.2, 'run-delete-3'),
+              tap(6, 'run-delete-cancel'), dict(t=7, close_request=True)]
+    trees, _ = capture(binary, db, 'delete-cancel', events, dict(compare=3.2, dialog=5.8, cancel=6.7, closed=7.3))
+    assert 'experiments-remove-3' in elements(trees['compare'])
+    assert elements(trees['dialog'])['run-delete-cancel']['focused']
+    cancelled = elements(trees['cancel'])
+    assert 'run-tab-3' in cancelled and 'record-2' not in cancelled and 'run-starred-3' in cancelled
+    assert text(cancelled, 'inspector-run-id') == '#2' and records(db) == before
+    check_rows([2, 3])
+
+    events = [wait(.1, 'run-tab-active-2'), tap(.6, 'archive-search'), dict(t=.9, type='type', text='#3', every=.025),
+              tap(1.4, 'run-more-3'), tap(1.9, 'run-delete-3'), tap(2.5, 'run-delete-confirm'),
+              dict(t=3.5, close_request=True)]
+    trees, log = capture(binary, db, 'delete-confirm', events, dict(removed=3.2, closed=3.9))
+    removed = elements(trees['removed'])
+    assert text(removed, 'archive-count') == '0 of 2' and 'archive-empty' in removed
+    assert 'run-tab-3' not in removed and 'stage=replay_load record=3' not in log
+    assert text(removed, 'inspector-run-id') == '#2' and records(db) == original
+    check_rows([2])
+    events = [wait(.1, 'jump-TRIAL-FAILED'), tap(1, 'rerun'), wait(1.4, 'record-4', 420)]
+    trees, log = capture(binary, db, 'delete-restart', events, dict(reopened=.8, rerun=2.2))
+    restored = elements(trees['reopened'])
+    assert 'run-tab-3' not in restored and 'record-3' not in restored and 'run-starred-2' in restored
+    assert text(restored, 'inspector-run-id') == '#2' and text(restored, 'cursor-time') == 'T + 109.662 s'
+    assert 'stage=sqlite_commit record=4 result=Complete' in log
+    assert records(db) == [*original, (4, *original[1][1:])]
+    check_rows([2])
+    assert records(history) == original and digest(IQ) == iq_digest
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary', type=Path, required=True)
@@ -329,9 +398,11 @@ def main():
         history(binary, db)
         report['passed'].extend(['history', 'restart-l1', 'fallback'])
         if args.baseline:
-            report['skipped'].extend(['cancel', 'switch-back', 'new-run', 'close-loading', 'failure-retry'])
+            report['skipped'].extend(['cancel', 'switch-back', 'new-run', 'close-loading', 'failure-retry', 'delete-sibling'])
         else:
             async_actions(binary, db, demo, report)
+            delete_sibling(binary, out / 'history.sqlite3')
+            report['passed'].append('delete-sibling')
         assert digest(binary) == report['sha256']
     except Exception as exc:
         report['error'] = repr(exc)
