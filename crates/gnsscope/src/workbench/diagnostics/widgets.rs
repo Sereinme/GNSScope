@@ -4,8 +4,9 @@ use crate::State;
 use crate::i18n;
 use crate::telemetry::{event_kind, event_prn};
 use crate::workbench::{
-    BODY, CAPTION, CONTROL_RADIUS, GROUP_GAP as SECTION_GAP, ITEM_GAP as CONTROL_GAP, MONO,
-    PANEL_INSET as INSET, PLOT_PAD, RELATED_GAP, SatelliteFocus, TITLE, Theme, dot, label, panel,
+    BODY, CAPTION, GROUP_GAP as SECTION_GAP, ITEM_GAP as CONTROL_GAP, MONO, NAV_DETAIL,
+    PANEL_INSET as INSET, PLOT_PAD, RELATED_GAP, SatelliteFocus, TITLE, Theme, activate_button,
+    dot, label, navigation, panel, selection_fill,
 };
 use rune::tok::TextStyle;
 use rune::{Color, Cursor, El, Phase, col, el, row};
@@ -76,7 +77,7 @@ pub fn heading(t: Theme, title: &str, detail: impl Into<String>) -> El {
         .flex_wrap()
         .gap(RELATED_GAP)
         .child(label(title, TITLE, t.ink))
-        .child(label(detail, CAPTION, t.quiet))
+        .child(label(detail, NAV_DETAIL, t.quiet))
 }
 
 pub fn missing(t: Theme, text: impl Into<String>) -> El {
@@ -88,7 +89,7 @@ pub fn stat(t: Theme, name: &str, value: impl Into<String>) -> El {
         .gap(CONTROL_GAP)
         .grow(1.0)
         .min_w(0.0)
-        .child(label(name, CAPTION, t.quiet))
+        .child(label(name, NAV_DETAIL, t.quiet))
         .child(label(value, MONO, t.ink))
 }
 
@@ -151,8 +152,7 @@ pub fn simulated_notice(state: &State, t: Theme) -> Option<El> {
             .gap(RELATED_GAP)
             .px(INSET)
             .py(CONTROL_GAP)
-            .child(label("SIMULATED", CAPTION, t.amber))
-            .child(label(SIMULATED_DETAIL, TextStyle::new(11.0, 500.0), t.muted).wrap())
+            .child(label(SIMULATED_DETAIL, NAV_DETAIL, t.muted).wrap())
     })
 }
 
@@ -163,9 +163,8 @@ pub fn segmented(t: Theme, prefix: &'static str, options: Vec<(&'static str, Act
     for (index, (title, action, active)) in options.into_iter().enumerate() {
         let enabled = action != Action::None;
         bar = bar.child(
-            row()
+            navigation(row(), t, active)
                 .key(format!("{prefix}-{index}"))
-                .role("button")
                 .label(i18n::tr(title))
                 .checked(active)
                 .a11y_value(if active {
@@ -175,7 +174,6 @@ pub fn segmented(t: Theme, prefix: &'static str, options: Vec<(&'static str, Act
                 })
                 .disabled(!enabled)
                 .focusable(enabled)
-                .focus_ring(1.0, 1.0, t.cyan)
                 .cursor(if enabled {
                     Cursor::Pointer
                 } else {
@@ -183,20 +181,12 @@ pub fn segmented(t: Theme, prefix: &'static str, options: Vec<(&'static str, Act
                 })
                 .px(CONTROL_GAP)
                 .h(24.0)
-                .radius(CONTROL_RADIUS)
-                .press(t.cyan.alpha(0.18))
                 .center_y()
-                .fill(if active {
-                    t.cyan.alpha(0.12)
-                } else {
-                    Color::TRANSPARENT
-                })
-                .hover(t.cyan.alpha(0.09))
                 .child(label(
                     title,
-                    TextStyle::new(11.0, 640.0),
+                    NAV_DETAIL,
                     if active {
-                        t.cyan
+                        t.ink
                     } else if enabled {
                         t.muted
                     } else {
@@ -223,9 +213,8 @@ pub fn prn_chips(
     for &prn in prns {
         let active = focus.selected(prn);
         let ink = selection_ink(prn);
-        let chip = row()
+        let chip = navigation(row(), t, active)
             .key(format!("{prefix}-g{prn:02}"))
-            .role("button")
             .label(format!("Satellite G{prn:02}"))
             .checked(active)
             .a11y_value(if active {
@@ -233,23 +222,12 @@ pub fn prn_chips(
             } else {
                 String::new()
             })
-            .focusable(true)
-            .focus_ring(1.0, 1.0, ink)
-            .cursor(Cursor::Pointer)
             .center_y()
             .gap(CONTROL_GAP)
             .w(48.0)
             .min_w(48.0)
             .h(22.0)
             .pr(CONTROL_GAP)
-            .radius(CONTROL_RADIUS)
-            .fill(if active {
-                ink.alpha(0.12)
-            } else {
-                Color::TRANSPARENT
-            })
-            .hover(t.cyan.alpha(0.12))
-            .press(ink.alpha(0.18))
             .child(dot(focus.ink(
                 prn,
                 crate::workbench::satellite_color(prn, t),
@@ -268,9 +246,7 @@ pub fn prn_chips(
                     focus.text(prn, t.ink, t)
                 },
             ));
-        let chip = crate::workbench::activate_button(chip, move |state, _| {
-            Action::Toggle(prn).apply(state)
-        });
+        let chip = activate_button(chip, move |state, _| Action::Toggle(prn).apply(state));
         chips = chips.child(crate::workbench::ContextMenu::satellite(chip, side, prn));
     }
     chips
@@ -407,14 +383,12 @@ pub fn table(t: Theme, spec: Table<'_>) -> El {
             if active { t.cyan } else { t.quiet },
         );
         if let Some(sort) = column.sort {
-            head = head
-                .key(format!("{key}-sort-{index}"))
-                .role("button")
-                .label(format!("Sort by {}", column.title))
-                .focusable(true)
-                .focus_ring(1.0, 0.0, t.cyan)
-                .cursor(Cursor::Pointer)
-                .on_press(move |state: &mut State| Action::Sort(sort).apply(state));
+            head = activate_button(
+                navigation(head, t, false)
+                    .key(format!("{key}-sort-{index}"))
+                    .label(format!("Sort by {}", column.title)),
+                move |state, _| Action::Sort(sort).apply(state),
+            );
         }
         header = header.child(head);
     }
@@ -442,11 +416,7 @@ pub fn table(t: Theme, spec: Table<'_>) -> El {
             .center_y()
             .gap(CONTROL_GAP)
             .py(CONTROL_GAP)
-            .fill(if spec.selected {
-                t.amber.alpha(0.12)
-            } else {
-                Color::TRANSPARENT
-            });
+            .fill(selection_fill(t, spec.selected));
         for (value, column) in spec.cells.into_iter().zip(columns) {
             line = line.child(cell_el(
                 value.text,
@@ -457,13 +427,16 @@ pub fn table(t: Theme, spec: Table<'_>) -> El {
             ));
         }
         if action != Action::None {
-            line = line
-                .a11y_value(if spec.selected { "Selected" } else { "" })
-                .focusable(true)
-                .focus_ring(1.5, 0.0, t.amber)
-                .cursor(Cursor::Pointer)
-                .hover(t.cyan.alpha(0.12))
-                .on_press(move |state: &mut State| action.apply(state));
+            line = activate_button(
+                navigation(line, t, spec.selected)
+                    .role("row")
+                    .a11y_value(if spec.selected {
+                        i18n::tr("Selected")
+                    } else {
+                        String::new()
+                    }),
+                move |state, _| action.apply(state),
+            );
         }
         body = body.child(line);
     }

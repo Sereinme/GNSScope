@@ -12,7 +12,7 @@ use crate::workbench::{
     icon_button, label, source_title,
 };
 use crate::{State, i18n};
-use rune::{Cursor, El, col, row};
+use rune::{El, col, row};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -711,25 +711,14 @@ fn group() -> El {
 }
 
 fn segment(t: Theme, key: impl Into<String>, title: &str, selected: bool) -> El {
-    row()
+    crate::workbench::navigation(row(), t, selected)
         .key(key)
-        .role("button")
         .label(i18n::tr(title))
-        .focusable(true)
-        .h(28.0)
-        .px(8.0)
+        .checked(selected)
+        .h(crate::workbench::CONTROL_SIZE)
+        .px(RELATED_GAP)
         .center()
-        .radius(CONTROL_RADIUS)
-        .cursor(Cursor::Pointer)
-        .hover(t.cyan.alpha(0.12))
-        .press(t.cyan.alpha(0.2))
-        .focus_ring(1.5, 1.0, t.cyan)
-        .fill(if selected {
-            t.cyan.alpha(0.16)
-        } else {
-            rune::Color::TRANSPARENT
-        })
-        .child(label(title, BODY, if selected { t.cyan } else { t.ink }))
+        .child(label(title, BODY, if selected { t.ink } else { t.muted }).group_color(t.ink))
 }
 
 fn scan_selector(

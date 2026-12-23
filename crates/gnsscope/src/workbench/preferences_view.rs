@@ -18,18 +18,12 @@ pub(super) fn gear(t: Theme) -> El {
 }
 
 fn option(key: &'static str, name: &str, active: bool, t: Theme) -> El {
-    row()
+    navigation(row(), t, active)
         .key(key)
         .role("radio")
         .label(name)
         .checked(active)
-        .cursor(Cursor::Pointer)
-        .focusable(true)
-        .focus_ring(1.5, 2., t.cyan)
-        .radius(CONTROL_RADIUS)
         .center()
-        .hover(t.ink.alpha(0.08))
-        .press(t.ink.alpha(0.16))
 }
 fn language(t: Theme, ui: Preferences) -> El {
     let mut group = row()
@@ -45,12 +39,7 @@ fn language(t: Theme, ui: Preferences) -> El {
         group = group.child(
             option(key, name, selected, t)
                 .w(92.)
-                .h(25.)
-                .fill(if selected {
-                    t.cyan.alpha(0.12)
-                } else {
-                    Color::TRANSPARENT
-                })
+                .h(CONTROL_SIZE)
                 .child(label(name, UI_BODY, if selected { t.ink } else { t.muted }))
                 .on_press_tx(move |s: &mut SettingsWindow, tx| {
                     s.change(tx, |p| p.language = value)
@@ -153,8 +142,8 @@ fn appearance(t: Theme, ui: Preferences) -> El {
             .child(dot(if active { t.cyan } else { t.border }))
             .child(label(
                 name.clone(),
-                BODY,
-                if active { t.cyan } else { t.muted },
+                UI_BODY,
+                if active { t.ink } else { t.muted },
             ));
         let pick = option(key, &name, active, t)
             .w(0.)
@@ -162,11 +151,6 @@ fn appearance(t: Theme, ui: Preferences) -> El {
             .min_h(82.)
             .grow(1.)
             .padding(6.)
-            .fill(if active {
-                t.cyan.alpha(0.12)
-            } else {
-                Color::TRANSPARENT
-            })
             .child(
                 col()
                     .w_full()
@@ -203,12 +187,7 @@ fn palettes(t: Theme, ui: Preferences) -> El {
         choices = choices.child(
             option(key, name, active, t)
                 .w(104.)
-                .h(28.)
-                .fill(if active {
-                    t.cyan.alpha(0.12)
-                } else {
-                    Color::TRANSPARENT
-                })
+                .h(CONTROL_SIZE)
                 .child(literal(name, UI_BODY, if active { t.ink } else { t.muted }))
                 .on_press_tx(move |s: &mut SettingsWindow, tx| s.change(tx, |p| p.palette = value)),
         );
@@ -253,12 +232,7 @@ fn accents(t: Theme, ui: Preferences, light: bool) -> El {
             option(key, &title, active, t)
                 .help(title)
                 .help_delay(HELP_DELAY)
-                .size(27., 27.)
-                .fill(if active {
-                    t.ink.alpha(0.08)
-                } else {
-                    Color::TRANSPARENT
-                })
+                .size(CONTROL_SIZE, CONTROL_SIZE)
                 .child(disc)
                 .on_press_tx(move |s: &mut SettingsWindow, tx| s.change(tx, |p| p.accent = value)),
         );

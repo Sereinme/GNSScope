@@ -107,23 +107,20 @@ fn history(s: &State, t: Theme) -> El {
         (Some(Signal::L5), "l5", "L5 Q5 / I5"),
     ] {
         let active = e.signal_filter == filter;
-        let item = literal(title, UI_DETAIL, if active { t.cyan } else { t.muted })
-            .key(format!("experiments-filter-{key}"))
-            .role("button")
-            .label(title)
-            .checked(active)
-            .focusable(true)
-            .focus_ring(1., 1., t.cyan)
-            .cursor(Cursor::Pointer)
-            .px(8.)
-            .py(4.)
-            .radius(CONTROL_RADIUS)
-            .fill(if active { t.cyan.alpha(0.12) } else { t.field })
-            .hover_fill(t.ink.alpha(0.08))
-            .help(l.choose(
-                "Filter completed runs by GPS signal and stored component",
-                "按 GPS 信号及已存分量筛选已完成运行",
-            ));
+        let item = navigation(
+            literal(title, NAV_DETAIL, if active { t.ink } else { t.muted }),
+            t,
+            active,
+        )
+        .key(format!("experiments-filter-{key}"))
+        .label(title)
+        .checked(active)
+        .px(RELATED_GAP)
+        .py(ITEM_GAP)
+        .help(l.choose(
+            "Filter completed runs by GPS signal and stored component",
+            "按 GPS 信号及已存分量筛选已完成运行",
+        ));
         signals = signals.child(activate_button(item, move |s, _| {
             s.experiments.signal_filter = filter;
             s.experiments.page = 0

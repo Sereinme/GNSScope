@@ -4,11 +4,10 @@ use crate::workspace::Side;
 use rune::{Spring, Tx, text_input};
 
 mod quick;
-mod run_tabs;
 
 const SIDEBAR_MOTION: Spring = Spring::new(0.30, 0.);
 const SIDEBAR_GRIP_WIDTH: f32 = 6.;
-const TAB_HEIGHT: f32 = 36.;
+const PAGE_BAR_HEIGHT: f32 = CONTROL_SIZE + 2. * ITEM_GAP;
 const SPLIT_MIN_WIDTH: f32 = 1000.;
 const PANE_HEADER_HEIGHT: f32 = 28.;
 
@@ -65,9 +64,6 @@ pub(super) fn view(
         if s.shortcuts {
             return center.child(scroll_pane("commands-scroll", commands(s, t)));
         }
-        if !compact && let Some(strip) = run_tabs::view(s, t, width) {
-            center = center.child(strip);
-        }
         if s.experiments_open {
             return center.child(comparison::experiments::view(s, t));
         }
@@ -79,14 +75,14 @@ pub(super) fn view(
         }
         if let Some(active) = s.research.panel {
             if s.display_run().is_some() {
-                center = center.child(tabs(s, t, width));
+                center = center.child(page_bar(s, t, width));
             }
             return center.child(research_view::view(s, t, active));
         }
         if s.display_run().is_none_or(|run| run.epochs.is_empty()) {
             return center.child(scroll_pane("empty-analysis", empty(s, t, right > 0.)));
         }
-        center = center.child(tabs(s, t, width));
+        center = center.child(page_bar(s, t, width));
         if !s.split() {
             if compact
                 && guide
@@ -203,12 +199,6 @@ pub(super) fn view(
             s.dragging = over && s.run_menu.is_none();
         })
         .child(header(s, t, cx.chrome_insets(), launching, window_width));
-    if compact
-        && !s.shortcuts
-        && let Some(strip) = run_tabs::view(s, t, window_width)
-    {
-        root = root.child(strip);
-    }
     if resizing {
         root = root.instant_changes();
     }
@@ -293,8 +283,12 @@ fn analysis_content(s: &State, side: Side, t: Theme, cx: &Cx<State>) -> El {
     }
     let pane = &s.analysis(side);
     let stacked = t.content_width - 2. * PANEL_INSET < 745.;
+    let key = Page::ALL.iter().find(|p| p.0 == pane.page).unwrap().2;
     let charts = match pane.page {
-        Page::Overview => observations::view(pane, t, stacked),
+        Page::Overview => {
+            let height = cx.layout_size(key).map(|[_, height]| height);
+            observations::view(pane, t, stacked, height)
+        }
         Page::Observations => observations::table(pane, t),
         Page::Compare => col()
             .child(comparison::view(s, t))
@@ -305,7 +299,6 @@ fn analysis_content(s: &State, side: Side, t: Theme, cx: &Cx<State>) -> El {
             .child(diagnostics::view(pane, t, stacked)),
         _ => diagnostics::view(pane, t, stacked),
     };
-    let key = Page::ALL.iter().find(|p| p.0 == pane.page).unwrap().2;
     diagnostics::tracking_scroll(pane, scroll_pane(key, charts).min_w(0.))
 }
 
@@ -321,13 +314,18 @@ fn example_guide(s: &State, t: Theme, sidebar: bool) -> El {
     let action = button(t, "example-choose-data", "Choose recording…", false, false)
         .on_press_tx(State::pick_iq);
     let content = if sidebar {
-        col().child(help).child(action)
+        col().padding(PANEL_INSET).child(help).child(action)
     } else {
-        row().center_y().child(help.grow(1.)).child(action)
+        row()
+            .center_y()
+            .px(PANEL_INSET)
+            .py(ITEM_GAP)
+            .child(help.grow(1.))
+            .child(action)
     };
     col()
         .key("example-guide")
-        .child(content.padding(PANEL_INSET).gap(RELATED_GAP))
+        .child(content.gap(RELATED_GAP))
         .child(el().w_full().h(1.).fill(t.separator))
 }
 
@@ -348,24 +346,18 @@ fn pane_selector(s: &State, side: Side, t: Theme) -> El {
         || i18n::tr(page),
         |prn| format!("{} · G{prn:02}", i18n::tr(page)),
     );
-    let ink = if active { t.cyan } else { t.muted };
-    row()
+    let ink = if active { t.ink } else { t.muted };
+    navigation(row(), t, active)
         .key(key)
-        .role("button")
         .label(format!("{} · {title_text}", i18n::tr(title)))
         .help(i18n::tr(title))
         .help_delay(HELP_DELAY)
         .checked(active)
-        .focusable(true)
-        .focus_ring(1., 0., t.cyan)
-        .cursor(Cursor::Pointer)
         .h(PANE_HEADER_HEIGHT)
         .min_w(0.)
         .px(RELATED_GAP)
         .gap(ITEM_GAP)
         .center_y()
-        .radius(CONTROL_RADIUS)
-        .hover(t.ink.alpha(0.08))
         .child(
             match side {
                 Side::Left => Icon::LeftDock,
@@ -606,8 +598,9 @@ fn toggle_experiments(s: &mut State, tx: &mut Tx) {
 
 fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, width: f32) -> El {
     let compact = width < COMPACT_WIDTH;
-    // Leave room for the source badge and native traffic lights at 540 pt.
-    let tight = width < 620.;
+    // Keep the source badge, record identity and native window controls separate.
+    let tight = width - chrome.leading - chrome.trailing < 560.;
+    let secondary = (compact && s.dock != Dock::Analysis) || s.experiments_open || s.shortcuts;
     let tool = |button: El| {
         if tight {
             button.w(24.).min_w(24.)
@@ -654,25 +647,16 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, widt
             .map(str::trim)
             .filter(|name| !name.is_empty())
     };
-    // A visible active tab already carries the run ID and name, even in compact mode.
-    let titled_tab = !s.shortcuts
-        && s.completed_run_id()
-            .is_some_and(|id| s.run_tab_ids().any(|tab| tab == id));
+    let record = s.displayed_record_id();
     let title = match &s.selection {
-        _ if titled_tab => String::new(),
         Selection::Draft => i18n::tr("New analysis"),
-        Selection::History(r) => {
-            let name =
-                run_name(r.entry.id).map_or_else(|| source_title(&r.entry.source), str::to_owned);
-            format!("#{} · {name}", r.entry.id)
-        }
         Selection::Queued(i) => format!(
             "{} {:02} · {}",
             i18n::tr("Queued"),
             i + 1,
             s.displayed_source().map_or_else(String::new, source_title)
         ),
-        Selection::Latest => s.latest_record.and_then(run_name).map_or_else(
+        Selection::Latest | Selection::History(_) => record.and_then(run_name).map_or_else(
             || {
                 s.displayed_source()
                     .map_or_else(|| i18n::tr("Signal workbench"), source_title)
@@ -692,7 +676,7 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, widt
         .instant_changes()
         .h(TITLEBAR_HEIGHT)
         .pl(PANEL_INSET + chrome.leading)
-        .pr(PANEL_INSET + chrome.trailing)
+        .pr(if tight { RELATED_GAP } else { PANEL_INSET } + chrome.trailing)
         .center_y()
         .gap(if tight {
             1.
@@ -707,78 +691,116 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, widt
                 .min_w(28.)
                 .layer_opacity(if launching { 0. } else { 1. }),
         );
-    if !compact {
-        bar = bar.child(label("GNSScope", TITLE, t.ink));
-    }
     if chrome.height > 0. {
         bar = bar.window_drag();
     }
-    bar = bar.child(tool(runs));
-    if compact {
+    // Keep the name aligned with the first chart when Runs is docked.
+    let (left, _) = s.docked_sidebar_widths(width);
+    if left > 0. {
+        let room = left - chrome.leading - PANEL_INSET - CONTROL_SIZE * 2. - ITEM_GAP * 3.;
         bar = bar.child(
+            row()
+                .w(room.max(0.))
+                .center_y()
+                .children((room >= 74.).then(|| label("GNSScope", TITLE, t.ink))),
+        );
+    }
+    bar = bar.child(tool(runs));
+    if compact && secondary {
+        bar = bar.child(tool(
             icons::toolbar_button(
                 t,
                 "nav-analysis",
                 "Show analysis",
                 Icon::Overview,
-                s.dock == Dock::Analysis,
+                false,
                 false,
             )
-            .checked(s.dock == Dock::Analysis)
             .on_press(|s: &mut State| {
                 s.dock = Dock::Analysis;
                 s.experiments_open = false;
+                s.shortcuts = false;
             }),
+        ));
+    }
+    // The ID stays visible even when two long names truncate to the same text.
+    let mut heading = row()
+        .center_y()
+        .gap(if tight { ITEM_GAP } else { RELATED_GAP })
+        .pl(if compact { ITEM_GAP } else { PANEL_INSET })
+        .grow(1.)
+        .min_w(0.);
+    if let Some(id) = record {
+        if s.history().is_some() {
+            heading = heading.key(format!("replay-view-{id}"));
+        }
+        heading = heading.child(
+            literal(format!("#{id}"), NAV_DETAIL, t.quiet)
+                .key(format!("current-run-{id}"))
+                .help(format!("#{id} · {title}"))
+                .help_delay(HELP_DELAY),
         );
     }
-    if badge.is_some() || !titled_tab {
-        bar = bar.child(toolbar_rule(t));
-    }
+    heading = heading.child(
+        literal(&title, NAV_ACTIVE, t.ink)
+            .key("signal-heading")
+            .help(title)
+            .help_delay(HELP_DELAY)
+            .truncate_middle()
+            .min_w(0.),
+    );
     if let Some(text) = badge {
-        bar = bar.child(
+        heading = heading.child(
             label(text, SECTION, t.amber)
                 .key("source-type")
-                .px(6.)
-                .py(3.)
-                .radius(5.)
+                .px(if tight { 3. } else { 6. })
+                .py(2.)
+                .radius(CONTROL_RADIUS)
                 .fill(t.amber.alpha(0.10)),
         );
     }
-    bar = bar.child(if titled_tab {
-        el().grow(1.)
-    } else {
-        literal(title, NAV_LABEL, t.ink)
-            .key("signal-heading")
-            .truncate()
-            .grow(1.)
-            .min_w(0.)
-    });
+    bar = bar.child(heading);
+    // CM, L2C and L5 provide a named CSV action beside their diagnostics.
     let analysis = s
         .display_run()
-        .is_some_and(|r| r.cm.is_none() && r.l2c.is_none());
-    if analysis && (s.can_navigate(false) || s.can_navigate(true)) {
+        .filter(|run| !secondary && run.cm.is_none() && run.l2c.is_none());
+    if analysis.is_some() && (s.can_navigate(false) || s.can_navigate(true)) {
         bar = bar
             .child(tool(history_button(s, t, false)))
             .child(tool(history_button(s, t, true)));
     }
-    if compact || s.display_run().is_some() {
-        bar = bar.child(
-            icons::toolbar_button(
-                t,
-                "export",
-                "Export CSV",
-                Icon::Export,
-                false,
-                s.display_run().is_none_or(|run| {
-                    run.len() == 0 && run.cm.is_none()
-                        || (run.l2c.is_some()
-                            && s.busy()
-                            && matches!(s.selection, Selection::Latest))
-                }),
+    // In the smallest windows Commands and the shortcuts still offer Export and Split.
+    if !tight && let Some(run) = analysis {
+        bar = bar
+            .child(
+                icons::toolbar_button(
+                    t,
+                    "export",
+                    "Export CSV",
+                    Icon::Export,
+                    false,
+                    run.epochs.is_empty(),
+                )
+                .help_keys([command_key('E')])
+                .on_press_tx(State::export_csv),
             )
-            .help_keys([command_key('E')])
-            .on_press_tx(State::export_csv),
-        );
+            .child(
+                icons::toolbar_button(
+                    t,
+                    "split-analysis",
+                    if s.split() {
+                        "Close other pane"
+                    } else {
+                        "Split analysis"
+                    },
+                    Icon::Split,
+                    s.split(),
+                    false,
+                )
+                .checked(s.split())
+                .help_keys([command_key('\\')])
+                .on_press(State::toggle_split),
+            );
     }
     let experiments = activate_button(
         icons::toolbar_button(
@@ -824,25 +846,6 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, widt
     )
     .checked(focused)
     .on_press(State::toggle_focus_layout);
-    if analysis {
-        bar = bar.child(
-            icons::toolbar_button(
-                t,
-                "split-analysis",
-                if s.split() {
-                    "Close other pane"
-                } else {
-                    "Split analysis"
-                },
-                Icon::Split,
-                s.split(),
-                s.experiments_open,
-            )
-            .checked(s.split())
-            .help_keys([command_key('\\')])
-            .on_press(State::toggle_split),
-        );
-    }
     col()
         .key("workbench-header")
         .pt(chrome.top)
@@ -864,26 +867,20 @@ fn history_button(s: &State, t: Theme, forward: bool) -> El {
     } else {
         ("navigation-back", "Go back", Icon::Back, '[')
     };
-    icons::toolbar_button(
-        t,
-        key,
-        title,
-        icon,
-        false,
-        s.experiments_open || !s.can_navigate(forward),
-    )
-    .help_keys([command_key(shortcut)])
-    .on_press(move |s: &mut State| s.navigate_history(forward))
+    icons::toolbar_button(t, key, title, icon, false, !s.can_navigate(forward))
+        .help_keys([command_key(shortcut)])
+        .on_press(move |s: &mut State| s.navigate_history(forward))
 }
 
-fn tabs(s: &State, t: Theme, width: f32) -> El {
+fn page_bar(s: &State, t: Theme, width: f32) -> El {
     let mut bar = row()
         .key("analysis-views")
-        .min_h(TAB_HEIGHT)
+        .min_h(PAGE_BAR_HEIGHT)
         .flex_wrap()
         .center_y()
         .px(PANEL_INSET)
-        .fill(t.chrome)
+        .py(ITEM_GAP)
+        .fill(t.panel)
         .border_sides([0., 0., 1., 0.], t.separator);
     let room = width - 2. * PANEL_INSET;
     let padding = if room < 553. {
@@ -896,54 +893,37 @@ fn tabs(s: &State, t: Theme, width: f32) -> El {
     for (page, key, title) in Page::ALL {
         let active = s.page == page && !s.transport.event_log;
         let ink = if active { t.ink } else { t.muted };
-        let mut tab = row()
+        let control = navigation(row(), t, active)
             .key(key)
             .role("tab")
+            .checked(active)
             .label(i18n::tr(title))
             .a11y_value(if active {
                 i18n::tr("Selected")
             } else {
                 String::new()
             })
-            .focusable(true)
-            .focus_ring(1., -3., t.cyan)
-            .cursor(Cursor::Pointer)
-            .hover(t.ink.alpha(0.08))
-            .press(t.ink.alpha(0.16))
-            .h(TAB_HEIGHT)
-            .gap(ITEM_GAP)
+            .h(CONTROL_SIZE)
             .center()
             .px(padding);
-        if active {
-            tab = tab.child(
-                el().key("tab-underline-slot")
-                    .pin(Some(0.), None, Some(0.), Some(1.))
-                    .h(2.)
-                    .center()
-                    .inert()
-                    .a11y_hidden()
-                    .transition(Transition::none())
-                    .child(
-                        el().key("active-tab-underline")
-                            .size(20., 2.)
-                            .fill(t.cyan)
-                            .transition(Transition::none()),
-                    ),
-            );
-        }
         bar = bar.child(
-            tab.child(label(
-                title,
-                if room < 620. {
-                    TextStyle::new(11.5, if active { 530. } else { 440. })
-                } else if active {
-                    NAV_ACTIVE
-                } else {
-                    NAV_LABEL
-                },
-                ink,
-            ))
-            .on_press(move |s: &mut State| s.choose_page(page))
+            activate_button(
+                control.child(
+                    label(
+                        title,
+                        if room < 620. {
+                            TextStyle::new(11.5, if active { 530. } else { 440. })
+                        } else if active {
+                            NAV_ACTIVE
+                        } else {
+                            NAV_LABEL
+                        },
+                        ink,
+                    )
+                    .group_color(t.ink),
+                ),
+                move |s, _| s.choose_page(page),
+            )
             .on_secondary_press(move |s: &mut State, point, tx| {
                 ContextMenu::page(s, point, page, key, tx);
             }),
@@ -953,24 +933,17 @@ fn tabs(s: &State, t: Theme, width: f32) -> El {
         bar = bar.child(el().grow(1.));
         if let Some(prn) = s.focus_prn {
             bar = bar.child(
-                row()
+                navigation(row(), t, false)
                     .key("clear-prn")
-                    .role("button")
                     .label(format!("{} G{prn:02}", i18n::tr("Clear satellite focus")))
                     .help(i18n::tr("Clear satellite focus"))
                     .help_delay(HELP_DELAY)
-                    .focusable(true)
-                    .cursor(Cursor::Pointer)
-                    .px(7.)
-                    .py(5.)
-                    .radius(6.)
-                    .gap(4.)
+                    .px(RELATED_GAP)
+                    .h(CONTROL_SIZE)
+                    .gap(ITEM_GAP)
                     .center_y()
-                    .focus_ring(1., 1., t.cyan)
-                    .hover(t.cyan.alpha(0.16))
-                    .press(t.cyan.alpha(0.21))
-                    .child(label(format!("G{prn:02}"), MONO, t.cyan))
-                    .child(Icon::Close.draw(16., t.cyan))
+                    .child(label(format!("G{prn:02}"), MONO, satellite_color(prn, t)))
+                    .child(Icon::Close.draw(16., t.muted))
                     .on_press(|s: &mut State| s.set_focus_prn(None)),
             );
         }
@@ -1217,18 +1190,18 @@ fn footer(
     timeline_width: f32,
     feedback: Option<ReplayFeedback>,
 ) -> El {
-    let (name, ink) = if s.busy() {
+    let (name, ink, emphasize) = if s.busy() {
         let ratio = 100. * s.processed as f64 / s.total_samples.max(1) as f64;
-        (
-            format!(
-                "{}  {:.1}%",
-                if s.paused { "Paused" } else { "Processing" },
-                ratio
-            ),
-            t.amber,
-        )
+        let (status, color) = if s.stopping() {
+            ("Stopping", t.amber)
+        } else if s.paused {
+            ("Paused", t.amber)
+        } else {
+            ("Processing", t.cyan)
+        };
+        (format!("{}  {ratio:.1}%", i18n::tr(status)), color, true)
     } else if matches!(s.selection, Selection::Draft) {
-        ("New analysis".into(), t.cyan)
+        ("New analysis".into(), t.cyan, false)
     } else if let Some(r) = s.history() {
         (
             format!(
@@ -1236,16 +1209,17 @@ fn footer(
                 i18n::tr("Replay"),
                 i18n::tr(r.entry.outcome.label())
             ),
-            t.cyan,
+            archive_view::outcome_ink(r.entry.outcome, t),
+            r.entry.outcome == crate::Outcome::Failed,
         )
     } else if matches!(s.selection, Selection::Queued(_)) {
-        ("Queued".into(), t.amber)
+        ("Queued".into(), t.amber, false)
     } else {
         match &s.status {
-            Status::Ready => ("Preview".into(), t.cyan),
-            Status::Cancelled => ("Cancelled".into(), t.muted),
-            Status::Error(_) => ("Failed".into(), t.danger),
-            _ => ("Complete".into(), t.cyan),
+            Status::Ready => ("Preview".into(), t.cyan, false),
+            Status::Cancelled => ("Cancelled".into(), t.amber, false),
+            Status::Error(_) => ("Failed".into(), t.danger, true),
+            _ => ("Complete".into(), t.cyan, false),
         }
     };
     let settings = s.shown_settings();
@@ -1257,9 +1231,9 @@ fn footer(
         .gap(RELATED_GAP)
         .fill(t.chrome)
         .border_sides([1., 0., 0., 0.], t.separator)
-        .child(dot(ink))
+        .child(dot(ink).key("run-status-dot"))
         .child(
-            label(name, UI_DETAIL.features("'tnum' 1"), ink)
+            label(name, NAV_DETAIL, if emphasize { ink } else { t.muted })
                 .key("run-status")
                 .role("status"),
         );
@@ -1285,7 +1259,12 @@ fn footer(
             );
         }
         let fix = if let Some(p) = &e.telemetry.position {
-            label(format!("{} used  ·  {}", p.used, p.kind), MONO, t.cyan)
+            let detail = if matches!(s.displayed_source(), Some(Source::Demo)) {
+                format!("{} {}", p.used, s.ui.language.choose("used", "参与定位"))
+            } else {
+                format!("{} used  ·  {}", p.used, p.kind)
+            };
+            label(detail, NAV_DETAIL, t.muted)
         } else {
             label("No fix", UI_DETAIL, t.muted)
         };
@@ -1639,20 +1618,13 @@ fn commands(s: &State, t: Theme) -> El {
 }
 
 fn command_item(t: Theme, action: Action, key: String, title: String, shortcut: String) -> El {
-    let mut item = row()
+    let mut item = navigation(row(), t, false)
         .key(key)
-        .role("button")
         .label(&title)
-        .focusable(true)
-        .cursor(Cursor::Pointer)
-        .px(10.)
+        .px(RELATED_GAP)
         .py(6.)
         .center_y()
-        .gap(9.)
-        .radius(6.)
-        .hover(t.cyan.alpha(0.1))
-        .press(t.cyan.alpha(0.18))
-        .focus_ring(1., 0., t.cyan)
+        .gap(RELATED_GAP)
         .child(action.symbol().draw(16., t.muted))
         .child(literal(title, UI_BODY, t.ink).grow(1.).min_w(0.).wrap())
         .on_press_tx(move |s: &mut State, tx| invoke(s, action, tx, t.light));
@@ -1751,7 +1723,7 @@ mod tests {
     }
 
     #[test]
-    fn experiments_command_without_records_and_return_by_named_run_tab() {
+    fn experiments_command_without_records_and_return_to_the_named_analysis() {
         let mut s = State::default();
         s.ui.language = Language::Chinese;
         let mut rt = Runtime::new(s, super::super::view, (540., 520.), Env::default());
@@ -1775,13 +1747,13 @@ mod tests {
         settle(&mut rt);
         assert!(!rt.state.experiments_open);
         assert_eq!(
-            element(&rt, "run-tab-name-42").text.as_deref(),
+            element(&rt, "signal-heading").text.as_deref(),
             Some("Trial A")
         );
-        assert!(rt.find("signal-heading").is_none());
+        assert_eq!(element(&rt, "current-run-42").text.as_deref(), Some("#42"));
         tap(&mut rt, "experiments-toggle");
-        assert!(rt.find("run-tab-42").is_some() && rt.find("experiments-scroll").is_some());
-        tap(&mut rt, "run-tab-42");
+        assert!(rt.find("current-run-42").is_some() && rt.find("experiments-scroll").is_some());
+        tap(&mut rt, "nav-analysis");
         assert!(rt.find("timeline-panel").is_some() && !rt.state.experiments_open);
     }
 
@@ -1821,6 +1793,7 @@ mod tests {
                 assert!(!element(&rt, key).text_cut, "{key}");
             }
             assert!(rt.find("timeline-panel").is_none() && rt.find("cm-diagnostics").is_none());
+            assert!(rt.find("export").is_none() && rt.find("split-analysis").is_none());
             tap(&mut rt, "l2c-prev");
             assert_eq!(rt.state.cursor(), 0);
             tap(&mut rt, "l2c-next");
@@ -1833,9 +1806,67 @@ mod tests {
         }
     }
 
+    fn demo_entry(id: i64, outcome: crate::Outcome) -> crate::Record {
+        crate::Record {
+            id,
+            source: Source::Demo,
+            settings: crate::demo::settings(),
+            outcome,
+            started_at: 0,
+            samples: 1,
+            scans: 0,
+            detected: false,
+            message: None,
+        }
+    }
+
+    #[test]
+    fn status_cues_follow_the_selected_record_after_background_processing() {
+        use crate::{Outcome, Replay};
+        for outcome in [Outcome::Complete, Outcome::Failed, Outcome::Cancelled] {
+            let mut state = State::default();
+            state.ui.language = Language::English;
+            state.selection = Selection::History(Box::new(Replay {
+                entry: demo_entry(42, outcome),
+                data: (outcome == Outcome::Complete).then(crate::demo::run),
+                cursor: 0,
+            }));
+            state.status = Status::Running;
+            let t = theme(state.ui, true);
+            let mut rt = Runtime::new(state, super::super::view, (1568., 900.), Env::new(true, 1.));
+            rt.frame(0.2);
+            assert_eq!(element(&rt, "run-status-dot").fill, t.cyan);
+            rt.update(|s, _| s.paused = true);
+            settle(&mut rt);
+            assert_eq!(element(&rt, "run-status-dot").fill, t.amber);
+            rt.update(|s, _| {
+                s.paused = false;
+                s.status = Status::Error("Background job failed".into());
+            });
+            settle(&mut rt);
+            let status = element(&rt, "run-status");
+            assert_eq!(
+                status.text.unwrap(),
+                format!("Replay · {}", outcome.label())
+            );
+            assert_eq!(
+                element(&rt, "run-status-dot").fill,
+                archive_view::outcome_ink(outcome, t)
+            );
+            assert_eq!(
+                status.text_color,
+                Some(if outcome == Outcome::Failed {
+                    t.danger
+                } else {
+                    t.muted
+                })
+            );
+        }
+    }
+
     #[test]
     fn replay_feedback_survives_hidden_history_and_keeps_analysis_interactive() {
-        use crate::archive::{Archive, Outcome, Record, test_directory};
+        use crate::archive::{Archive, Outcome, test_directory};
         // Queue worker wakeups on a separate, unpumped handle so the Runtime can
         // inspect the pending frame without sleeps or a race against SQLite.
         let app = rune::App::new(rune::AppSpec::new(
@@ -1864,17 +1895,7 @@ mod tests {
             state.handle = Some(app.handle());
             state.runs_open = true;
             state.records = [42, 43]
-                .map(|id| Record {
-                    id,
-                    source: Source::Demo,
-                    settings: crate::demo::settings(),
-                    outcome: Outcome::Complete,
-                    started_at: 0,
-                    samples: 1,
-                    scans: 0,
-                    detected: false,
-                    message: None,
-                })
+                .map(|id| demo_entry(id, Outcome::Complete))
                 .to_vec();
             // Missing library forces a scheduling failure on the first request.
             state.open_replay(42);
@@ -2023,6 +2044,9 @@ mod tests {
                     .unwrap()
                     .starts_with(empty_hint)
             );
+            assert!(rt.presented("export").is_none());
+            rt.set_viewport((1080., 760.), 1.);
+            settle(&mut rt);
             assert!(!element(&rt, "export").focusable);
         }
     }
@@ -2121,13 +2145,15 @@ mod tests {
             );
 
             let tab = element(&rt, "view-overview");
-            let line = element(&rt, "active-tab-underline");
-            assert_eq!((tab.fill, tab.radius), (Color::TRANSPARENT, 0.));
+            let selected = selection_fill(theme(rt.state.ui, true), true);
+            assert_eq!((tab.fill, tab.radius), (selected, CONTROL_RADIUS));
             assert!(tab.focusable);
             assert_eq!(tab.rect[0], nav.rect[0] + 12.);
-            assert_eq!(line.rect[2..], [20., 2.]);
-            near(line.rect[0] + 10., tab.rect[0] + tab.rect[2] / 2.);
-            near(bottom(line.rect), bottom(tab.rect) - 1.);
+            assert_eq!(tab.rect[3], CONTROL_SIZE);
+            near(
+                tab.rect[1] - nav.rect[1],
+                bottom(nav.rect) - bottom(tab.rect),
+            );
 
             if width >= COMPACT_WIDTH {
                 let runs = element(&rt, "runs-dock");
@@ -2173,18 +2199,12 @@ mod tests {
                 Some("view-iq")
             );
             assert_eq!(rt.cursor(), Cursor::Pointer);
-            assert!(
-                element(&rt, "active-tab-underline")
-                    .path
-                    .contains("/view-overview/")
-            );
+            assert_eq!(element(&rt, "view-overview").fill, selected);
             tap(&mut rt, "view-iq");
             assert!(rt.state.page == Page::Signal);
-            assert!(
-                element(&rt, "active-tab-underline")
-                    .path
-                    .contains("/view-iq/")
-            );
+            settle(&mut rt);
+            assert_eq!(element(&rt, "view-iq").fill, selected);
+            assert_eq!(element(&rt, "view-overview").fill, Color::TRANSPARENT);
         }
     }
 
@@ -2540,8 +2560,6 @@ mod tests {
             for key in [
                 "workbench-logo",
                 "nav-runs",
-                "nav-analysis",
-                "export",
                 "experiments-toggle",
                 "commands",
                 "nav-config",
@@ -2554,6 +2572,17 @@ mod tests {
                     "{key}"
                 );
             }
+            assert!(rt.presented("nav-analysis").is_none());
+            assert!(rt.presented("export").is_none() && rt.presented("split-analysis").is_none());
+            for shortcut in ['E', '\\'] {
+                assert!(
+                    options(&rt.state)
+                        .iter()
+                        .any(|(_, _, key)| *key == command_key(shortcut))
+                );
+            }
+            tap(&mut rt, "nav-runs");
+            tap(&mut rt, "nav-analysis");
             assert_compact_timeline(&rt, "T + 4.000 s", None);
             let play = element(&rt, "play");
             assert_eq!(play.rect[2..], [28., 28.]);

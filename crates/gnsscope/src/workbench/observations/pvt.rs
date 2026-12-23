@@ -1,6 +1,6 @@
 //! Compact PVT readout for the cursor epoch (two key/value columns).
 
-use super::{MONO, Model, clock, heading, kv, label, number, panel as instrument_frame};
+use super::{Model, NAV_DETAIL, clock, heading, kv, label, number, panel as instrument_frame};
 use rune::{El, col, el, row};
 
 pub(super) fn view(m: &Model) -> El {
@@ -17,13 +17,16 @@ pub(super) fn view(m: &Model) -> El {
         .min_w(176.0)
         .grow(1.0)
         .child(kv(
-            "FIX",
-            fix.map_or_else(dash, |f| f.kind.clone()),
-            if fix.is_some() { t.cyan } else { t.quiet },
+            "Fix",
+            fix.map_or_else(
+                || if m.has_run { "No fix".into() } else { dash() },
+                |f| f.kind.clone(),
+            ),
+            if fix.is_some() { t.ink } else { t.quiet },
             t,
         ))
         .child(kv(
-            "GPS WEEK",
+            "GPS week",
             fix.and_then(|f| f.gps_week)
                 .map_or_else(dash, |w| w.to_string()),
             t.ink,
@@ -36,26 +39,26 @@ pub(super) fn view(m: &Model) -> El {
             t,
         ))
         .child(kv(
-            "LATITUDE",
+            "Latitude",
             degrees(fix.map(|f| f.latitude_deg)),
             t.ink,
             t,
         ))
         .child(kv(
-            "LONGITUDE",
+            "Longitude",
             degrees(fix.map(|f| f.longitude_deg)),
             t.ink,
             t,
         ))
-        .child(kv("HEIGHT", metres(fix.map(|f| f.altitude_m), 2), t.ink, t));
+        .child(kv("Height", metres(fix.map(|f| f.altitude_m), 2), t.ink, t));
     let right = col()
         .min_w(176.0)
         .grow(1.0)
-        .child(kv("EAST", metres(enu.map(|p| p[0]), 2), t.ink, t))
-        .child(kv("NORTH", metres(enu.map(|p| p[1]), 2), t.ink, t))
-        .child(kv("UP", metres(enu.map(|p| p[2]), 2), t.ink, t))
+        .child(kv("East", metres(enu.map(|p| p[0]), 2), t.ink, t))
+        .child(kv("North", metres(enu.map(|p| p[1]), 2), t.ink, t))
+        .child(kv("Up", metres(enu.map(|p| p[2]), 2), t.ink, t))
         .child(kv(
-            "SPEED",
+            "Speed",
             fix.and_then(|f| f.speed_mps)
                 .map_or_else(dash, |v| format!("{v:.3} m/s")),
             t.ink,
@@ -63,13 +66,13 @@ pub(super) fn view(m: &Model) -> El {
         ))
         .child(kv("PDOP", number(fix.and_then(|f| f.pdop), 2), t.ink, t))
         .child(kv(
-            "SV USED",
+            "SVs used",
             fix.map_or_else(dash, |f| f.used.to_string()),
             t.ink,
             t,
         ))
         .child(kv(
-            "TRK / VIS",
+            "Trk / vis",
             if m.has_run && m.telemetry {
                 format!("{} / {}", m.tracked(), m.visible())
             } else {
@@ -123,7 +126,7 @@ pub(super) fn view(m: &Model) -> El {
                         )
                         .child(
                             kv(
-                                "FIX AGE",
+                                "Fix age",
                                 fix.and_then(|p| p.age_ms)
                                     .map_or_else(dash, |a| format!("{a} ms")),
                                 t.ink,
@@ -134,5 +137,5 @@ pub(super) fn view(m: &Model) -> El {
                         ),
                 ),
         )
-        .child(label(note, MONO, t.quiet).truncate())
+        .child(label(note, NAV_DETAIL, t.quiet).truncate())
 }

@@ -3,7 +3,7 @@ use crate::{Archive, Record, Source, actions, archive, demo, preferences, workbe
 use rune::{App, AppSpec, Env, Key, KeyEvent, PointerButton, Runtime, runtime::ElementInfo};
 use std::path::Path;
 
-mod run_tabs;
+mod records;
 
 fn preview() -> State {
     let mut s = State::default();
@@ -822,8 +822,8 @@ fn split_routes_pointer_commands_and_inspector_and_survives_resize() {
         assert_compact_switcher(&rt, Side::Right, "Observations", "close-right-pane");
         assert_eq!(rt.state.focus_prn, Some(16));
         assert_eq!(rt.state.cursor_ms(), 4100);
+        assert!(rt.find("split-analysis").is_none());
         for key in [
-            "split-analysis",
             "navigation-back",
             "navigation-forward",
             "analysis-pane-switcher",
@@ -1159,9 +1159,9 @@ fn headless_close_and_restart_restore_the_completed_workspace() {
     // Both runs have a Tracking button, so wait for the actual replay selection.
     let script = format!(
         r#"[
-        {{"t":0.04,"type":"mark","name":"initial","key":"run-tab-active-{newer}","wait_s":10}},
+        {{"t":0.04,"type":"mark","name":"initial","key":"current-run-{newer}","wait_s":10}},
         {{"t":0.12,"type":"tap","key":"record-{older}"}},
-        {{"t":0.24,"type":"mark","name":"selected","key":"run-tab-active-{older}","wait_s":10}},
+        {{"t":0.24,"type":"mark","name":"selected","key":"current-run-{older}","wait_s":10}},
         {{"t":0.30,"type":"tap","key":"view-tracking","wait_s":10}},
         {{"t":0.48,"type":"tap","key":"tracking-prn-g31"}},
         {{"t":0.66,"type":"tap","key":"tracking-single-toggle"}},

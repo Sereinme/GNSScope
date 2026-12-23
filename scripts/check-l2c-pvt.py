@@ -113,7 +113,8 @@ def exercise(binary, db, stage, record, previous, report, iq=None):
         events = [*choose(iq), tap(2.85, 'start-analysis'), dict(t=3.3, type='move', key=key, wait_s=1800)]
     t = 4 if iq else .35
     path = db.parent / stage / 'l2c.csv'
-    events.extend([tap(t, key), dict(t=t+.3, type='mark', name='loaded', key='l2c-diagnostics', wait_s=45),
+    events.extend([tap(t, key), dict(t=t+.2, type='mark', name='active', key=f'replay-view-{record}', wait_s=45),
+                   dict(t=t+.3, type='mark', name='loaded', key='l2c-diagnostics', wait_s=45),
                    tap(t+.8, 'l2c-last'), tap(t+1.45, 'l2c-export'),
                    dict(t=t+1.85, type='file-dialog', path=str(path))])
     labels = desktop(binary, db, stage, events, audit)
@@ -439,7 +440,7 @@ def main():
         saved = run_case(binary, db, saved, report)
         _, path, _, _ = old['launch'](binary, db, 'return-l1', [tap(.25, 'record-1'), tap(.8, 'last-epoch'),
                                        tap(1.35, 'view-observations')], old['records'](db), report,
-                                       export_key='export', run_tabs=True)
+                                       export_key='export', wait_for_selection=True)
         require(path.read_bytes() == old['BASE'].read_bytes() and record_hashes(db) == saved,
                 'Legacy L1 export or saved records changed')
         require(all(digest(p) == report['inputs'][str(p)] for p in inputs), 'Input or fixture changed')

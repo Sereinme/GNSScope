@@ -216,20 +216,16 @@ fn styled_button(
             t.ink.alpha(0.16),
         ),
         ButtonStyle::Selected => (
-            t.cyan,
-            t.cyan.alpha(0.13),
-            t.cyan.alpha(0.18),
-            t.cyan.alpha(0.27),
+            t.ink,
+            selection_fill(t, true),
+            t.ink.alpha(0.12),
+            t.ink.alpha(0.16),
         ),
         ButtonStyle::Toolbar(selected) => (
             if selected { t.ink } else { t.muted },
-            if selected {
-                t.ink.alpha(0.10)
-            } else {
-                Color::TRANSPARENT
-            },
-            t.ink.alpha(if selected { 0.14 } else { 0.08 }),
-            t.ink.alpha(0.19),
+            selection_fill(t, selected),
+            t.ink.alpha(if selected { 0.12 } else { 0.055 }),
+            t.ink.alpha(0.16),
         ),
         ButtonStyle::Marker(ink, placed) => (
             ink,

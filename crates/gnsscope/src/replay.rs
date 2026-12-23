@@ -177,7 +177,12 @@ impl State {
             return;
         }
         self.cancel_replay();
+        // A finished job can have the same ID as the requested history row.
+        // Only an actual replay has already loaded and checked the archive.
         if self.history().is_some_and(|r| r.entry.id == id) {
+            self.experiments_open = false;
+            self.shortcuts = false;
+            self.close_research();
             self.dock = Dock::Analysis;
             self.save_workspace();
             return;
@@ -188,12 +193,12 @@ impl State {
     pub(super) fn request_replay(&mut self, id: i64) {
         let timer = DesktopTimer::start();
         let Some(entry) = self.records.iter().find(|e| e.id == id).cloned() else {
-            self.skip_bad_tab(id);
+            self.skip_bad_checkpoint(id);
             return;
         };
         self.replays.feedback.set(Some((id, DesktopTimer(timer.0))));
         if entry.outcome != Outcome::Complete {
-            self.skip_bad_tab(id);
+            self.skip_bad_checkpoint(id);
             timer.finish("replay_request", id, "summary");
             self.apply_replay(entry, None);
             return;
@@ -284,7 +289,7 @@ impl State {
                     eprintln!("Could not replay run {}: {error}", entry.id);
                 }
                 let restoring = self.workspace.restoring();
-                self.skip_bad_tab(entry.id);
+                self.skip_bad_checkpoint(entry.id);
                 if !self.next_restore() {
                     // Only an exhausted launch may fall back to the built-in example.
                     // Retain the failed row and retry action alongside the preview.
@@ -329,7 +334,7 @@ impl State {
         });
         // The reset can checkpoint a just-finished live run. On its first
         // history open keep the normal replay starting point.
-        let resume = self.run_tab_ids().any(|open| open == id);
+        let resume = self.has_checkpoint(id);
         self.reset_cursor();
         self.selection = Selection::History(Box::new(replay));
         self.page = Page::default();

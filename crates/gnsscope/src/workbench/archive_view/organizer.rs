@@ -18,28 +18,16 @@ fn scope_name(s: &State, scope: Scope) -> &str {
 }
 
 pub(super) fn choice(t: Theme, key: impl Into<String>, name: &str, selected: bool) -> El {
-    row()
+    navigation(row(), t, selected)
         .key(key)
-        .role("button")
         .label(name)
         .help(name)
         .checked(selected)
-        .focusable(true)
-        .focus_ring(1., 0., t.cyan)
-        .cursor(Cursor::Pointer)
         .center_y()
         .gap(ITEM_GAP)
         .h(30.)
         .px(RELATED_GAP)
-        .radius(CONTROL_RADIUS)
-        .hover(t.ink.alpha(0.08))
-        .press(t.ink.alpha(0.14))
-        .child(
-            literal(name, UI_BODY, if selected { t.cyan } else { t.ink })
-                .min_w(0.)
-                .grow(1.)
-                .truncate(),
-        )
+        .child(literal(name, UI_BODY, t.ink).min_w(0.).grow(1.).truncate())
         .children(selected.then(|| Icon::Check.draw(16., t.cyan)))
 }
 

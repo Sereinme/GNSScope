@@ -237,11 +237,11 @@ pub(super) fn view(s: &State, t: Theme, width: f32) -> El {
         .child(tr.scrub.overlay(t, graph_height));
     let speed = ["1×", "2×", "4×", "¼×", "½×"][tr.speed % 5];
     let narrow = width < NARROW_CONTROLS_WIDTH;
-    let readout_style = TextStyle::new(if narrow { 11. } else { 12. }, 620.)
+    let readout_style = TextStyle::new(if narrow { 11. } else { 12. }, 530.)
         .mono()
         .lh(13.);
     let cursor_time =
-        literal(format!("T + {}", time_readout(ms)), readout_style, t.cyan).key("cursor-time");
+        literal(format!("T + {}", time_readout(ms)), readout_style, t.ink).key("cursor-time");
     let mut delta = tr.anchor.map(|a| {
         literal(
             format!("Δt {:+.3} s", (ms as f64 - a as f64) / 1000.),

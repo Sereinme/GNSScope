@@ -105,8 +105,10 @@ fn quick_commands_submit_on_the_current_history_in_a_compact_workbench() {
         jump(&mut rt, query);
         assert!(rt.state.page == Page::Tracking);
         assert_eq!(rt.state.focus_prn, Some(prn));
-        assert!(
-            element(&rt, &format!("tracking-metric-{metric}")).fill.a > 0.1,
+        let active = element(&rt, &format!("tracking-metric-{metric}"));
+        assert_eq!(
+            active.fill,
+            selection_fill(theme(rt.state.ui, false), true),
             "{query}"
         );
     }

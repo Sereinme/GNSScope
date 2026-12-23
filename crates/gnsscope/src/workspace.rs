@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use std::{collections::VecDeque, ops::Deref};
 use workbench::diagnostics::Measurements;
 
-mod run_tabs;
-use run_tabs::{Restore, RunTabs};
+mod checkpoints;
+use checkpoints::{Checkpoints, Restore};
 
 #[cfg(test)]
 mod tests;
@@ -163,7 +163,7 @@ pub(crate) struct Workspace {
     back: VecDeque<Location>,
     forward: VecDeque<Location>,
     navigating: bool,
-    tabs: RunTabs,
+    checkpoints: Checkpoints,
     latest_to_resume: Option<i64>,
     restore: Option<Restore>,
 }
@@ -174,7 +174,7 @@ impl Workspace {
     }
 
     pub(super) fn discard_startup(&mut self) {
-        self.tabs = RunTabs::default();
+        self.checkpoints = Checkpoints::default();
         self.cancel_restore();
     }
 
@@ -566,7 +566,7 @@ impl State {
             return;
         }
         self.save_workspace();
-        self.flush_deferred_tabs();
+        self.flush_deferred_workspace();
         self.replays.closed = true;
         self.cancel_replay();
         self.replays.shutdown();

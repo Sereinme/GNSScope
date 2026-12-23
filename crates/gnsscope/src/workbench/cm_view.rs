@@ -423,11 +423,7 @@ pub(super) fn view(s: &State, cm: &Preview, t: Theme) -> El {
                 .get(index)
                 .is_some_and(|e| e.sample.abs_diff(event.sample) <= 3)
             {
-                item.role("button")
-                    .focusable(true)
-                    .hover(t.field)
-                    .cursor(Cursor::Pointer)
-                    .on_press(move |s: &mut State| s.select(index))
+                activate_button(navigation(item, t, false), move |s, _| s.select(index))
             } else {
                 item
             },

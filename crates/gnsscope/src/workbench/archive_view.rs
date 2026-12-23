@@ -9,7 +9,6 @@ use crate::i18n;
 use crate::preferences::Language;
 use crate::{ARCHIVE_PAGE_SIZE, Dock, Selection, State, Status};
 use rune::{Color, Cursor, El, col, el, row, text_input};
-use std::sync::atomic::Ordering;
 
 mod controls;
 pub(crate) use controls::open_search;
@@ -54,17 +53,13 @@ fn list(state: &State, t: Theme) -> El {
     if let Some(source) = &state.source
         && (state.busy() || state.latest_record.is_none())
     {
-        let stopping = state.busy()
-            && state
-                .cancellation
-                .as_ref()
-                .is_some_and(|flag| flag.load(Ordering::Relaxed));
+        let stopping = state.stopping();
         let (title, ink) = match state.status {
             Status::Running if stopping => ("Stopping", t.amber),
             Status::Running if state.paused => ("Paused", t.amber),
             Status::Running => ("Running", t.cyan),
             Status::Complete => ("Complete", t.cyan),
-            Status::Cancelled => ("Cancelled", t.muted),
+            Status::Cancelled => ("Cancelled", t.amber),
             Status::Error(_) => ("Failed", t.danger),
             Status::Ready => ("Preview", t.cyan),
         };
@@ -122,6 +117,9 @@ fn list(state: &State, t: Theme) -> El {
             if !matches!(s.selection, Selection::Latest) {
                 s.reset_cursor();
             }
+            s.experiments_open = false;
+            s.shortcuts = false;
+            s.close_research();
             s.selection = Selection::Latest;
             s.dock = Dock::Analysis;
         });
@@ -449,8 +447,7 @@ fn record_row(
 ) -> El {
     let id = record.id;
     let feedback = ReplayFeedback::current(state).filter(|feedback| feedback.id() == id);
-    let selected = state.history().is_some_and(|r| r.entry.id == id)
-        || (matches!(state.selection, Selection::Latest) && state.latest_record == Some(id));
+    let selected = state.displayed_record_id() == Some(id);
     let size = state
         .archive
         .as_ref()
@@ -531,14 +528,7 @@ fn record_row(
         .preserve_focus_on_press(true);
     entry_row(t, selected)
         .key(format!("record-row-{id}"))
-        .child(activate_button(control, move |s, _| {
-            if matches!(s.selection, Selection::Latest) && s.latest_record == Some(id) {
-                s.cancel_replay();
-                s.dock = Dock::Analysis;
-            } else {
-                s.open_replay(id);
-            }
-        }))
+        .child(activate_button(control, move |s, _| s.open_replay(id)))
         .children(
             stamp
                 .filter(|_| !favorite && mark.is_none() && state.run_menu.as_ref() != Some(&menu))
