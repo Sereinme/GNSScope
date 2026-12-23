@@ -1,12 +1,10 @@
 //! Right dock readouts for the chosen processing run and snapshot.
 use super::*;
+use crate::Page;
 use crate::preferences::Language;
 use crate::receiver::Run;
 use crate::telemetry::{Channel, Telemetry, event_prn};
-use crate::workbench::{
-    GROUP_GAP, diagnostics::inspector as context, literal, locked, satellite_color, source_title,
-};
-use crate::{Page, i18n};
+use crate::workbench::{diagnostics::inspector as context, locked, satellite_color};
 
 const MISSING: &str = "—";
 
@@ -20,7 +18,7 @@ pub(super) fn tabs(state: &State, run: &Run, t: Theme) -> El {
         .label(language.choose("Right dock", "右侧栏"))
         .focus_group()
         .center_y()
-        .gap(ITEM_GAP)
+        .gap(ROW_GAP)
         .grow(1.);
     for (configuration, key, name) in [
         (
@@ -35,64 +33,59 @@ pub(super) fn tabs(state: &State, run: &Run, t: Theme) -> El {
         ),
     ] {
         let active = configuration == inspector.configuration;
-        tabs = tabs.child(
-            row()
-                .key(key)
-                .role("tab")
-                .label(name)
-                .a11y_value(if active {
-                    language.choose("Selected", "已选中")
-                } else {
-                    ""
-                })
-                .cursor(Cursor::Pointer)
-                .focusable(true)
-                .focus_selected(active)
-                .focus_ring(1., 0., t.cyan)
-                .h(28.)
-                .px(ITEM_GAP)
-                .center()
-                .radius(CONTROL_RADIUS)
-                .fill(if active {
-                    t.cyan.alpha(0.12)
-                } else {
-                    Color::TRANSPARENT
-                })
-                .hover(t.cyan.alpha(if active { 0.17 } else { 0.09 }))
-                .child(literal(
-                    name,
-                    UI_DETAIL,
-                    if active { t.ink } else { t.muted },
-                ))
-                .on_press(move |s: &mut State| {
-                    s.diagnostics.inspector.configuration = configuration
-                }),
-        );
-    }
-    row().center_y().gap(ITEM_GAP).child(tabs).child(
-        icon_button(
-            t,
-            "inspector-pin",
-            if pinned {
-                language.choose("Unpin inspector", "取消固定检查器")
+        let tab = sidebar::navigation(row(), t, active)
+            .key(key)
+            .role("tab")
+            .label(name)
+            .a11y_value(if active {
+                language.choose("Selected", "已选中")
             } else {
-                language.choose("Pin inspector snapshot", "固定检查器快照")
-            },
-            Icon::Pin,
-            pinned,
-            !pinned && run.epochs.get(state.cursor()).is_none(),
-        )
-        .checked(pinned)
-        .help_row(language.choose(
-            "Hold this epoch and satellite in the inspector",
-            "固定检查器的当前历元和卫星",
-        ))
-        .help_row(language.choose(
-            "Acquisition and A/B readouts follow their plots",
-            "捕获与 A/B 读数随各自图表更新",
-        ))
-        .on_press(context::Inspector::toggle_pin),
+                ""
+            })
+            .focus_selected(active)
+            .h(CONTROL_SIZE)
+            .px(RELATED_GAP)
+            .center()
+            .child(
+                literal(name, ROW_LABEL, if active { t.ink } else { t.muted }).group_color(t.ink),
+            );
+        tabs = tabs.child(activate_button(tab, move |s, _| {
+            s.diagnostics.inspector.configuration = configuration;
+        }));
+    }
+    let disabled = !pinned && run.epochs.get(state.cursor()).is_none();
+    let pin = icon_button(
+        t,
+        "inspector-pin",
+        if pinned {
+            language.choose("Unpin inspector", "取消固定检查器")
+        } else {
+            language.choose("Pin inspector snapshot", "固定检查器快照")
+        },
+        Icon::Pin,
+        pinned,
+        disabled,
     )
+    .radius(NAV_RADIUS)
+    .checked(pinned)
+    .help_row(language.choose(
+        "Hold this epoch and satellite in the inspector",
+        "固定检查器的当前历元和卫星",
+    ))
+    .help_row(language.choose(
+        "Acquisition and A/B readouts follow their plots",
+        "捕获与 A/B 读数随各自图表更新",
+    ));
+    row()
+        .h(32.)
+        .center_y()
+        .gap(ITEM_GAP)
+        .child(tabs)
+        .child(if disabled {
+            pin
+        } else {
+            activate_button(pin, |s, _| context::Inspector::toggle_pin(s))
+        })
 }
 
 pub(super) fn view(state: &State, run: &Run, t: Theme) -> El {
@@ -105,29 +98,8 @@ pub(super) fn view(state: &State, run: &Run, t: Theme) -> El {
     } else {
         l.choose("Cursor epoch", "游标历元")
     };
-    let summary = section(t, "inspector-run", l.choose("Run summary", "运行摘要"))
-        .child(
-            state
-                .displayed_source()
-                .map_or_else(
-                    || literal(MISSING, TITLE, t.ink),
-                    |source| {
-                        let name = source_title(source);
-                        literal(&name, TITLE, t.ink)
-                            .truncate()
-                            .help_when_truncated(name)
-                    },
-                )
-                .key("inspector-source"),
-        )
-        .child(value_row(
-            t,
-            "inspector-run-id",
-            l.choose("Run ID", "运行编号"),
-            state
-                .history()
-                .map_or_else(|| MISSING.into(), |replay| format!("#{}", replay.entry.id)),
-        ))
+    let summary = measurements()
+        .key("inspector-run")
         .child(value_row(
             t,
             "inspector-time",
@@ -161,7 +133,7 @@ pub(super) fn view(state: &State, run: &Run, t: Theme) -> El {
         ));
     let mut view = col()
         .key("inspector-panel")
-        .gap(GROUP_GAP)
+        .gap(if state.compact() { RELATED_GAP } else { 12. })
         .min_w(0.)
         .child(summary);
     let Some(epoch) = snapshot else {
@@ -175,54 +147,31 @@ pub(super) fn view(state: &State, run: &Run, t: Theme) -> El {
                 t.muted,
             )
             .key("inspector-empty")
+            .px(RELATED_GAP)
             .wrap(),
         );
     };
     if matches!(state.page, Page::Acquisition) {
-        view = view.child(provider_section(
-            t,
-            "inspector-acquisition",
-            l.choose("Acquisition scan", "捕获扫描"),
-            context::acquisition_rows(state),
-        ));
+        view = view.child(Group::Acquisition.section(state, t, None, || {
+            provider_rows(t, "inspector-acquisition", context::acquisition_rows(state))
+        }));
     }
     let interval = context::chart_rows(state);
     if !interval.is_empty() {
-        view = view.child(provider_section(
-            t,
-            "inspector-interval",
-            l.choose("A/B interval", "A/B 区间"),
-            interval,
-        ));
+        view = view.child(Group::Interval.section(state, t, None, || {
+            provider_rows(t, "inspector-interval", interval)
+        }));
     }
     let telem = &epoch.telemetry;
-    view.child(satellite(state, run, ctx, telem, t))
-        .child(navigation(l, ctx.prn, telem, t))
-        .child(position(l, telem, t))
-        .child(events(l, ctx.prn, telem, t))
+    // A loss warning stays visible when channel measurements are folded.
+    let channel = ctx.prn.map(|prn| channel_status(l, prn, telem, t));
+    view.child(Group::Satellite.section(state, t, channel, || satellite(state, run, ctx, telem, t)))
+        .child(Group::Navigation.section(state, t, None, || navigation(l, ctx.prn, telem, t)))
+        .child(Group::Position.section(state, t, None, || position(l, telem, t)))
+        .child(Group::Events.section(state, t, None, || events(l, ctx.prn, telem, t)))
 }
 
-fn satellite(state: &State, run: &Run, ctx: context::Context, telem: &Telemetry, t: Theme) -> El {
-    let l = state.ui.language;
-    let card = section(
-        t,
-        "inspector-satellite",
-        l.choose("Satellite at epoch", "历元卫星"),
-    );
-    let Some(prn) = ctx.prn else {
-        return card.child(
-            literal(
-                l.choose(
-                    "Select a satellite to inspect its channel.",
-                    "选择卫星以查看其通道。",
-                ),
-                UI_DETAIL,
-                t.muted,
-            )
-            .key("inspector-no-satellite")
-            .wrap(),
-        );
-    };
+fn channel_status(l: Language, prn: u8, telem: &Telemetry, t: Theme) -> El {
     let sat = telem.satellites.iter().find(|sat| sat.prn == prn);
     let status = sat.map_or_else(
         || MISSING.into(),
@@ -233,16 +182,31 @@ fn satellite(state: &State, run: &Run, ctx: context::Context, telem: &Telemetry,
         Some(Channel::Lost | Channel::Suspect) => t.danger,
         _ => t.muted,
     };
-    let mut card = card.child(
-        row()
-            .center_y()
-            .justify_between()
-            .gap(RELATED_GAP)
-            .child(
-                literal(format!("G{prn:02}"), TITLE, satellite_color(prn, t)).key("inspector-prn"),
+    row()
+        .center_y()
+        .gap(RELATED_GAP)
+        .child(literal(format!("G{prn:02}"), TITLE, satellite_color(prn, t)).key("inspector-prn"))
+        .child(literal(status, SECONDARY, status_ink).key("inspector-channel"))
+}
+
+fn satellite(state: &State, run: &Run, ctx: context::Context, telem: &Telemetry, t: Theme) -> El {
+    let l = state.ui.language;
+    let mut card = measurements();
+    let Some(prn) = ctx.prn else {
+        return card.child(
+            literal(
+                l.choose(
+                    "Select a satellite to inspect its channel.",
+                    "选择卫星以查看其通道。",
+                ),
+                SECONDARY,
+                t.muted,
             )
-            .child(literal(status, UI_DETAIL, status_ink).key("inspector-channel")),
-    );
+            .key("inspector-no-satellite")
+            .wrap(),
+        );
+    };
+    let sat = telem.satellites.iter().find(|sat| sat.prn == prn);
     for track in context::tracking(state, run, ctx, prn) {
         let name = track.name;
         let format = |value| number(value, track.decimals, track.unit);
@@ -300,11 +264,7 @@ fn satellite(state: &State, run: &Run, ctx: context::Context, telem: &Telemetry,
 }
 
 fn navigation(l: Language, prn: Option<u8>, telem: &Telemetry, t: Theme) -> El {
-    let mut card = section(
-        t,
-        "inspector-navigation",
-        l.choose("Navigation message", "导航电文"),
-    );
+    let mut card = measurements();
     if let Some(prn) = prn {
         let nav = locked::satellites(&telem.satellites)
             .any(|sat| sat.prn == prn)
@@ -363,23 +323,19 @@ fn position(l: Language, telem: &Telemetry, t: Theme) -> El {
         || l.choose("No fix", "未定位").into(),
         |fix| i18n::translated(l, &fix.kind),
     );
-    let mut card = section(
-        t,
-        "inspector-position",
-        l.choose("PVT solution", "PVT 解算"),
-    )
-    .child(value_row(
-        t,
-        "inspector-pvt-kind",
-        l.choose("Selected solution", "最终选中解"),
-        kind,
-    ))
-    .child(value_row(
-        t,
-        "inspector-pvt-age",
-        l.choose("Solution age", "解算时龄"),
-        millis(fix.and_then(|fix| fix.age_ms.or(telem.pvt_age_ms))),
-    ));
+    let mut card = measurements()
+        .child(value_row(
+            t,
+            "inspector-pvt-kind",
+            l.choose("Selected solution", "最终选中解"),
+            kind,
+        ))
+        .child(value_row(
+            t,
+            "inspector-pvt-age",
+            l.choose("Solution age", "解算时龄"),
+            millis(fix.and_then(|fix| fix.age_ms.or(telem.pvt_age_ms))),
+        ));
     if let Some(fix) = fix {
         card = card
             .child(value_row(
@@ -417,11 +373,7 @@ fn position(l: Language, telem: &Telemetry, t: Theme) -> El {
 }
 
 fn events(l: Language, prn: Option<u8>, telem: &Telemetry, t: Theme) -> El {
-    let mut card = section(
-        t,
-        "inspector-events",
-        l.choose("Events at epoch", "历元事件"),
-    );
+    let mut card = measurements();
     let mut entries = telem
         .events
         .iter()
@@ -481,19 +433,61 @@ fn events(l: Language, prn: Option<u8>, telem: &Telemetry, t: Theme) -> El {
     card
 }
 
-fn section(t: Theme, key: &'static str, heading: &str) -> El {
-    col()
-        .key(key)
-        .gap(ITEM_GAP)
-        .min_w(0.)
-        .child(divider(t))
-        .child(literal(heading, SECTION, t.muted).py(ITEM_GAP))
+// Use stable indices even when a page has no scan or no A/B interval.
+#[derive(Clone, Copy)]
+enum Group {
+    Acquisition,
+    Interval,
+    Satellite,
+    Navigation,
+    Position,
+    Events,
 }
 
-fn provider_section(t: Theme, key: &'static str, heading: &str, rows: Vec<(String, String)>) -> El {
+impl Group {
+    fn section(
+        self,
+        state: &State,
+        t: Theme,
+        status: Option<El>,
+        content: impl FnOnce() -> El,
+    ) -> El {
+        let l = state.ui.language;
+        let (key, title) = match self {
+            Self::Acquisition => (
+                "inspector-acquisition",
+                l.choose("Acquisition scan", "捕获扫描"),
+            ),
+            Self::Interval => ("inspector-interval", l.choose("A/B interval", "A/B 区间")),
+            Self::Satellite => ("inspector-satellite", l.choose("Satellite", "卫星")),
+            Self::Navigation => (
+                "inspector-navigation",
+                l.choose("Navigation message", "导航电文"),
+            ),
+            Self::Position => ("inspector-position", l.choose("PVT solution", "PVT 解算")),
+            Self::Events => ("inspector-events", l.choose("Events at epoch", "历元事件")),
+        };
+        let closed = state.panels.inspector_closed[self as usize];
+        let head = sidebar::heading(t, format!("{key}-toggle"), title, closed).children(status);
+        col()
+            .key(key)
+            .gap(ROW_GAP)
+            .min_w(0.)
+            .child(activate_button(head, move |s, _| {
+                s.panels.inspector_closed[self as usize] = !closed
+            }))
+            .children((!closed).then(content))
+    }
+}
+
+fn measurements() -> El {
+    col().gap(6.).px(RELATED_GAP).min_w(0.)
+}
+
+fn provider_rows(t: Theme, key: &'static str, rows: Vec<(String, String)>) -> El {
     rows.into_iter()
         .enumerate()
-        .fold(section(t, key, heading), |group, (i, (name, value))| {
+        .fold(measurements(), |group, (i, (name, value))| {
             let row_key = format!("{key}-{i}");
             let readout = if key == "inspector-interval"
                 && let Some((coordinate, measurement)) = value.split_once("  ·  ")
@@ -526,18 +520,11 @@ fn value_row(t: Theme, key: impl Into<String>, name: &str, value: impl Into<Stri
         .gap(RELATED_GAP)
         .center_y()
         .min_w(0.)
+        .child(literal(name, SECONDARY, t.muted).grow(1.).min_w(56.).wrap())
         .child(
-            literal(name, UI_DETAIL, t.muted)
-                .w(0.)
-                .grow(1.)
-                .min_w(0.)
-                .wrap(),
-        )
-        .child(
-            literal(value, MONO, t.ink)
+            literal(value, MONO.lh(16.), t.ink)
                 .key(key)
-                .w(0.)
-                .grow(1.1)
+                .max_w(150.)
                 .min_w(0.)
                 .wrap()
                 .align(Align::End),

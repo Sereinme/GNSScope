@@ -114,11 +114,7 @@ pub(super) fn header(s: &State, t: Theme) -> El {
             .child(filters())
             .child(activate_button(close.radius(NAV_RADIUS), close_search));
     } else {
-        header = header.child(
-            label("Runs", TextStyle::new(16., 560.), t.ink)
-                .pl(RELATED_GAP)
-                .grow(1.),
-        );
+        header = header.child(label("Runs", DOCK_TITLE, t.ink).pl(RELATED_GAP).grow(1.));
         if !s.records.is_empty() || filtered {
             header = header.child(filters());
         }

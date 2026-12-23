@@ -965,7 +965,7 @@ def check_event_analysis(render, prefs, path, recording):
         check_loss_review(render, path, recording)
 
 
-def check_inspector(render):
+def check_inspector(render, path):
     # A completed playback uses the same shell as preview and exposes the saved settings on demand.
     dock = {'configuration-dock', 'configuration-panel'}
     tabs = {'inspector-tab', 'configuration-tab', 'inspector-pin'}
@@ -1001,6 +1001,85 @@ def check_inspector(render):
     assert dock | {'config-section-input', 'save-settings', 'choose-data'} <= draft.keys()
     assert 'open-iq' not in draft
     assert not tabs & draft.keys() and 'inspector-time' not in draft
+
+    folded = render('inspector-folded', *pinned, 'inspector-satellite-toggle', 'configuration-tab',
+                    'inspector-tab', library='demo')
+    assert not folded['inspector-satellite-toggle']['expanded'] and 'inspector-cn0' not in folded
+    assert folded['inspector-navigation-toggle']['expanded'] and 'inspector-nav-state' in folded
+    for key in ('inspector-prn', 'inspector-channel', 'inspector-time', 'cursor-time'):
+        assert folded[key]['text'] == held[key]['text']
+    check_same_rects(held, folded, 'folded satellite', tabs | {'configuration-header', 'inspector-prn'})
+
+    # Use fresh copies so each render starts with the same saved run and focus.
+    for width, height, language, scheme in [(540, 520, 'zh-Hans', 'Light'), (1079, 760, 'English', 'Dark'),
+                                            (1080, 760, 'English', 'Light'), (1081, 760, 'zh-Hans', 'Dark'),
+                                            (1568, 900, 'English', 'Dark')]:
+        library = f'inspector-{width}'
+        seed = path / (library + '.sqlite3')
+        copy_replay_fixture(path / 'demo.sqlite3', seed)
+        with closing(sqlite3.connect(seed)) as db, db:
+            db.executemany('INSERT OR REPLACE INTO workbench_preferences(name,value) VALUES(?,?)', [
+                ('interface', json.dumps(dict(language=language, scheme=scheme))),
+                ('layout', json.dumps([True, True, False, 238, 250]))])
+        options = dict(library=library, size=f'{width}x{height}')
+        show = ('nav-config',) if width < 1080 else ()
+        edit = ('nav-runs', 'new-analysis') if width < 1080 else ('new-analysis',)
+        inspect = ('view-tracking', 'tracking-prn-g16', *show, 'inspector-pin')
+        for pane, actions, first, last in [
+                ('inspector', inspect, 'inspector-time', 'inspector-events-toggle'),
+                ('snapshot', (*show, 'configuration-tab'), 'snapshot-sample-rate', 'snapshot-parallel-tracking'),
+                ('draft', edit, 'signal-selector', 'config-parallel-tracking')]:
+            name = f'{library}-{pane}'
+            start = render(name, *actions, **options)
+            viewport = pane + '-scroll'
+            x, y, w, h = start[viewport]['rect']
+            assert w == (width if width < 1080 else 250), (name, w)
+            visible_in(start, first, viewport)
+            fixed = {'configuration-header', 'configuration-dock', viewport, 'config-mode'}
+            if pane == 'draft':
+                fixed |= {'draft-footer', 'draft-source', 'start-analysis'} | examples
+                assert start['config-row-prn']['rect'][3] == start['config-prn']['rect'][3]
+                for key in ('signal-l1ca', 'signal-l2cm', 'signal-l2c', 'signal-l5'):
+                    visible_in(start, key, 'signal-selector')
+                    assert start[key]['rect'][1] == start[first]['rect'][1]
+                    assert start[key]['label'] == start[key]['help']
+                assert not start['start-analysis']['focusable']
+            else:
+                fixed |= tabs | {'copy-config', 'rerun', 'inspector-run-id'}
+            for key in fixed:
+                visible_in(start, key, 'configuration-dock')
+            scroll = dict(t=.6 + len(actions) * .55, type='scroll', x=x + w / 2, y=y + h / 2, dy=-2000)
+            end = render(name + '-scrolled', *actions, events=[scroll], capture_at=scroll['t'] + 1, **options)
+            check_same_rects(start, end, name, fixed)
+            assert end[first]['rect'][1] < start[first]['rect'][1], name
+            visible_in(end, last, viewport)
+            if pane == 'inspector':
+                assert end['inspector-prn']['text'] == 'G16' and end[first]['text'] == '4.000 s'
+                assert end['inspector-nav-state']['rect'][3] <= 17
+            elif pane == 'draft':
+                assert end[last]['role'] == 'switch' and end[last]['focusable']
+
+    for key, panel in [('signal-l2cm', 'cm-configuration'), ('signal-l2c', 'l2c-configuration'),
+                       ('signal-l5', 'l5-configuration')]:
+        other = render('draft-' + key, 'new-analysis', key, library='inspector-1080', size='1080x520')
+        visible_in(other, panel, 'draft-scroll')
+        visible_in(other, 'start-analysis', 'draft-footer')
+        assert ('config-prn' in other) == (key == 'signal-l2cm')
+        assert not examples & other.keys()
+
+    raw = path / ('north-station-' + '采样-' * 12 + '20261223.dat')
+    raw.write_bytes(bytes(2048))
+    drop = dict(t=.25, drop_files={'paths': [str(raw)], 'at': [650, 250]})
+    options = dict(library='inspector-1080', size='1080x520')
+    valid = render('draft-long', events=[drop], capture_at=1.2, **options)
+    assert valid['draft-source']['help'] == raw.name and valid['start-analysis']['focusable']
+    invalid = render('draft-invalid', events=[drop, dict(t=1, type='tap', key='config-sample-rate'),
+                     dict(t=1.2, type='key', name='a', cmd=True), dict(t=1.4, type='type', text='0')],
+                     capture_at=2, **options)
+    assert not invalid['start-analysis']['focusable'] and invalid['draft-error']['text']
+    for key in ('draft-error', 'start-analysis'):
+        visible_in(invalid, key, 'draft-footer')
+    check_same_rects(valid, invalid, 'invalid sample rate', ('draft-source', 'start-analysis'))
 
 
 def check_workspace(render, render_case, path):
@@ -1902,7 +1981,7 @@ def main():
         def prefs(name, *taps, size='548x608', library='ui'):
             return render(name, *taps, library=library, settings=True, size=size)
 
-        check_inspector(render_case)
+        check_inspector(render_case, path)
         check_workspace(render, render_case, path)
         check_research(render, path)
         check_palettes(render, prefs)

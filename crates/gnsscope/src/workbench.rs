@@ -22,6 +22,7 @@ mod loss_view;
 pub(crate) mod paper;
 mod research_view;
 mod shell;
+mod sidebar;
 use crate::{
     i18n,
     preferences::{Palette, Preferences},
@@ -212,8 +213,20 @@ fn literal(value: impl Into<String>, style: TextStyle, ink: Color) -> El {
 fn panel(t: Theme) -> El {
     col().padding(PANEL_INSET).gap(RELATED_GAP).fill(t.panel)
 }
-fn sidebar_panel() -> El {
-    col().padding(PANEL_INSET).gap(GROUP_GAP)
+fn switch_indicator(t: Theme, enabled: bool) -> El {
+    row()
+        .center_y()
+        .w(34.)
+        .h(20.)
+        .px(3.)
+        .radius(10.)
+        .fill(if enabled { t.cyan } else { t.quiet.alpha(0.46) })
+        .child(el().w(if enabled { 14. } else { 0. }))
+        .child(
+            el().size(14., 14.)
+                .radius(7.)
+                .fill(if enabled { t.base } else { t.panel }),
+        )
 }
 fn divider(t: Theme) -> El {
     el().w_full().h(1.0).fill(t.border)
@@ -254,35 +267,17 @@ fn activate_control<S: 'static>(
 
 fn button(t: Theme, key: &'static str, title: &'static str, accent: bool, disabled: bool) -> El {
     // Reserve the solid accent for commands that advance the workflow.
-    let choice = matches!(
-        key,
-        "format-int8"
-            | "layout-iq"
-            | "layout-real"
-            | "signal-l1ca"
-            | "signal-l2cm"
-            | "signal-l2c"
-            | "signal-l5"
-            | "format-int16"
-    );
     let tool = matches!(
         key,
         "metric" | "play-rate" | "reference-iq" | "synthetic-iq" | "demo-observations"
     );
-    let primary = accent && !choice && !disabled;
-    let selected = choice && accent && !disabled;
-    let fill = if primary {
-        t.cyan
-    } else if selected {
-        t.cyan.alpha(0.12)
-    } else {
-        Color::TRANSPARENT
-    };
+    let primary = accent && !disabled;
+    let fill = if primary { t.cyan } else { Color::TRANSPARENT };
     let fg = if disabled {
         t.quiet.mix(t.panel, 0.28)
     } else if primary {
         if t.light { t.panel } else { t.base }
-    } else if tool || (choice && !selected) {
+    } else if tool {
         t.muted
     } else {
         t.ink
@@ -308,7 +303,7 @@ fn button(t: Theme, key: &'static str, title: &'static str, accent: bool, disabl
         })
         .center()
         .gap(ITEM_GAP)
-        .px(if tool || choice { 7. } else { 11. })
+        .px(if tool { 7. } else { 11. })
         .h(26.)
         .radius(CONTROL_RADIUS)
         .fill(fill)
@@ -316,8 +311,6 @@ fn button(t: Theme, key: &'static str, title: &'static str, accent: bool, disabl
             fill
         } else if primary {
             t.cyan.mix(t.ink, 0.10)
-        } else if selected {
-            t.cyan.alpha(0.17)
         } else {
             t.ink.alpha(0.08)
         })
@@ -332,7 +325,7 @@ fn button(t: Theme, key: &'static str, title: &'static str, accent: bool, disabl
     if let Some(glyph) = icon {
         control = control.child(glyph.draw(16., fg));
     }
-    let font = TextStyle::new(11.5, if primary || selected { 560. } else { 450. });
+    let font = TextStyle::new(11.5, if primary { 560. } else { 450. });
     control.child(label(title, font, fg))
 }
 

@@ -1,7 +1,7 @@
 use super::*;
 use crate::receiver::{Epoch, Source};
 use crate::telemetry::{Satellite, TrackDiag};
-use crate::{Outcome, Record, Replay};
+use crate::{Record, Replay};
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
 fn replay_fixture(settings: Settings) -> Run {
@@ -92,6 +92,18 @@ fn tap(rt: &mut Runtime<State>, key: &str) {
     settle(rt);
 }
 
+fn activate(rt: &mut Runtime<State>, control: &'static str, key: Key) {
+    rt.update(move |_, tx| tx.focus(control, true));
+    settle(rt);
+    assert_eq!(rt.presented_focus_key(), Some(control));
+    rt.key(KeyEvent {
+        key,
+        mods: Mods::default(),
+    });
+    settle(rt);
+    assert!(!rt.state.transport.playing);
+}
+
 fn text(rt: &Runtime<State>, key: &str) -> String {
     rt.elements()
         .into_iter()
@@ -138,6 +150,70 @@ fn inspector_pin_keeps_snapshot_and_prn_and_unpin_reveals_the_tracking_gap() {
 }
 
 #[test]
+fn folded_satellite_keeps_channel_warnings_and_pin_across_configuration() {
+    let mut rt = runtime(Language::English);
+    rt.update(|s, _| {
+        let Selection::History(replay) = &mut s.selection else {
+            unreachable!()
+        };
+        replay.data.as_mut().unwrap().epochs[0].telemetry.satellites[0].channel = Channel::Lost;
+    });
+    settle(&mut rt);
+    let space = || Key::Text(" ".into());
+    activate(&mut rt, "inspector-satellite-toggle", space());
+    assert!(rt.find("inspector-cn0").is_none());
+    assert_eq!(text(&rt, "inspector-channel"), "Lost");
+    assert_eq!(text(&rt, "inspector-prn"), "G31");
+    assert!(rt.find("inspector-nav-state").is_some());
+    activate(&mut rt, "inspector-navigation-toggle", Key::Enter);
+    assert!(rt.find("inspector-nav-state").is_none());
+    assert!(rt.find("inspector-pvt-kind").is_some());
+    activate(&mut rt, "inspector-pin", space());
+    activate(&mut rt, "configuration-tab", Key::Enter);
+    activate(&mut rt, "config-section-tracking", space());
+    assert!(rt.find("snapshot-dll-bandwidth").is_none());
+    assert!(rt.find("snapshot-sample-rate").is_some());
+    tap(&mut rt, "last-epoch");
+    activate(&mut rt, "inspector-tab", space());
+    assert!(rt.find("inspector-cn0").is_none() && rt.find("inspector-nav-state").is_none());
+    assert_eq!(text(&rt, "inspector-channel"), "Lost");
+    assert_eq!(text(&rt, "inspector-time"), "46.999 s");
+    activate(&mut rt, "inspector-pin", Key::Enter);
+    assert_eq!(text(&rt, "inspector-channel"), "Locked");
+    activate(&mut rt, "inspector-satellite-toggle", Key::Enter);
+    assert_eq!(text(&rt, "inspector-cn0-prior"), "38.2 dB-Hz · 147 ms");
+    assert!(rt.find("inspector-nav-state").is_none());
+    assert_eq!(rt.state.cursor_ms(), 109_662);
+    assert_eq!(rt.state.queue.len(), 1);
+}
+
+#[test]
+fn draft_controls_edit_a_copy_and_reset_reveals_signal_choices() {
+    let mut rt = runtime(Language::English);
+    let original = rt.state.shown_settings().parallel_tracking;
+    activate(&mut rt, "copy-config", Key::Enter);
+    let top = rt.presented("configuration-header").unwrap().0;
+    let bottom = rt.presented("start-analysis").unwrap().0;
+    let signals = rt.presented("signal-selector").unwrap().0;
+    rt.update(|_, tx| tx.scroll_to_instant("draft-scroll", 0., 2000.));
+    settle(&mut rt);
+    assert!(rt.presented("signal-selector").unwrap().0[1] < signals[1]);
+    activate(&mut rt, "config-parallel-tracking", Key::Text(" ".into()));
+    assert_ne!(rt.state.draft.options.parallel_tracking, original);
+    assert_eq!(rt.presented("configuration-header").unwrap().0, top);
+    assert_eq!(rt.presented("start-analysis").unwrap().0, bottom);
+    activate(&mut rt, "preset-recording", Key::Enter);
+    assert_eq!(rt.presented("signal-selector").unwrap().0, signals);
+    activate(&mut rt, "signal-l2cm", Key::Enter);
+    assert!(rt.find("config-prn").is_some() && rt.find("config-sample-rate").is_none());
+    activate(&mut rt, "signal-l2c", Key::Text(" ".into()));
+    assert!(rt.find("l2c-configuration").is_some());
+    activate(&mut rt, "signal-l5", Key::Enter);
+    assert!(rt.find("l5-configuration").is_some() && rt.find("example-actions").is_none());
+    assert_eq!(rt.state.queue.len(), 1);
+}
+
+#[test]
 fn inspector_keeps_the_third_pll_decimal_for_current_and_prior_samples() {
     let mut rt = runtime(Language::English);
     rt.update(|s, _| {
@@ -159,10 +235,9 @@ fn inspector_keeps_the_third_pll_decimal_for_current_and_prior_samples() {
 fn inspector_interval_wraps_between_complete_readouts_in_a_narrow_column() {
     fn view(_: &(), _: &mut rune::Cx<()>) -> El {
         let t = crate::workbench::theme(crate::preferences::Preferences::default(), true);
-        provider_section(
+        provider_rows(
             t,
             "inspector-interval",
-            "A/B 区间",
             vec![(
                 "频谱 · A".into(),
                 "-12.345678901 MHz  ·  -123.4 dBFS".into(),
@@ -239,7 +314,8 @@ fn inspector_tabs_keep_the_dock_and_pin_and_run_switches_clear_the_context() {
     assert_eq!(rt.presented("configuration-dock").unwrap().0, dock);
 
     tap(&mut rt, "latest-run");
-    assert_eq!(text(&rt, "inspector-run-id"), MISSING);
+    assert!(rt.find("inspector-run-id").is_none());
+    assert_eq!(text(&rt, "config-mode"), "预览");
     assert_eq!(text(&rt, "inspector-time"), "4.000 s");
     assert!(rt.find("inspector-prn").is_none());
     assert!(!rt.state.diagnostics.inspector.pinned());

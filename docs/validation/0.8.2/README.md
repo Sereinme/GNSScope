@@ -1,6 +1,6 @@
-# GNSScope 0.8.2 development checks
+# GNSScope 0.8.2 validation
 
-These local results cover `0.8.2-dev.1` on macOS 27.3 arm64 with Rust 1.100.1, based on [v0.8.1](https://github.com/Sereinme/GNSScope/tree/v0.8.1). The desktop checks used disposable copies of saved processing runs. This pass did not build or publish release packages.
+The [final local checks](#release-build) cover `0.8.2` on macOS arm64. The earlier development checks below used `0.8.2-dev.1` on macOS 27.3 arm64 with Rust 1.100.1, based on [v0.8.1](https://github.com/Sereinme/GNSScope/tree/v0.8.1). Desktop checks used disposable copies of saved processing runs. The [release workflow](../../../.github/workflows/release.yml) checks the platform packages separately.
 
 ## June 2023 LabSat input
 
@@ -147,3 +147,34 @@ The [540 × 520 pt window](../../screenshots/v082/navigation-window.png) shows a
 - The [replay check](../../../scripts/check-replay-interaction.py) observed the LabSat 4 L1 C/A job advance from 26.9% to 49.3% during review of the saved simulation. The job completed with 1,121,845,248 samples and 1,346 epochs. Queue changes, retry and deletion of one of two runs from the same recording passed. The [workspace check](../../../scripts/check-u3-workspace.py) restored projects, tabs and comparison state and verified the source library digest.
 
 The macOS arm64 release binary had SHA-256 `6ecd94d935d657de9b57d850ce0c694615f70adcc68d57a747cffa266be121ec`. The [regression commands](#regression-results) passed 585 Rust tests, 398 native checks, 13 replay scenarios, four workspace cases and 37 Python tests. Formatting and workspace release Clippy with warnings denied passed. The default Rust suite ignored 44 opt-in tests. This pass used CTTC and LabSat 4 fixtures in an isolated working directory. It did not cover the missing June 2023 recording for [#11](https://github.com/Sereinme/GNSScope/issues/11), packaged builds, OS input methods or other platforms.
+
+## Inspector and Configuration
+
+For [#184](https://github.com/Sereinme/GNSScope/issues/184), native screenshots compare [e86cdde](https://github.com/Sereinme/GNSScope/commit/e86cddee6428f7c0551da29b68f5e317449ebc32) and [a6feabc](https://github.com/Sereinme/GNSScope/commit/a6feabcbc36746048597946abee7bfcf5f3b6765). Each capture used a fresh copy of the eight-run simulation library described above. All four pairs show run 1 at 4.000 s, snapshot 41 of 120. Every pixel outside the 262 pt right sidebar matched at 2× scale. The `analysis_runs` and `run_details` tables matched their source after each capture.
+
+| 1568 × 900 pt | Before | After |
+|---|---|---|
+| Chinese, light | [Full window](../../screenshots/v082/navigation-after-zh.png) | [Full window](../../screenshots/v082/inspector-after-zh.png) |
+| Chinese, dark | [Full window](../../screenshots/v082/inspector-before-dark-zh.png) | [Full window](../../screenshots/v082/inspector-after-dark-zh.png) |
+| English, light | [Full window](../../screenshots/v082/inspector-before-light.png) | [Full window](../../screenshots/v082/inspector-after-light.png) |
+| English, dark | [Full window](../../screenshots/v082/navigation-after.png) | [Full window](../../screenshots/v082/inspector-after.png) |
+
+The [Chinese](../../screenshots/v082/inspector-panels-zh.png) and [English](../../screenshots/v082/inspector-panels.png) panels show G16 pinned before and after the change, the folded satellite and navigation sections, and the read-only settings. The epoch moved from 215.25 to 136.5 pt below the top of the window. PDOP moved from 764 pt in Chinese and 792.75 pt in English to 709.5 pt, above the 752 pt lower edge of the panel. Satellite status, C/N₀, Doppler, DLL, PLL, coordinates and PDOP matched the original values.
+
+The draft strips in [Chinese](../../screenshots/v082/inspector-draft-zh.png) and [English](../../screenshots/v082/inspector-draft.png) show the old and new L1 C/A forms, scrolled options, L2C and L5. The sample rate field moved from 350.5 to 243 pt. The [540 × 520 pt window](../../screenshots/v082/inspector-compact-zh.png) shows the pinned inspector, saved settings and a fresh draft.
+
+The [keyboard checks](../../../crates/gnsscope/src/workbench/config_view/inspector/tests.rs) covered Enter and Space, loss and missing values, pinning and unpinning, tab selection, draft switches, reset and signal selection. The [native checks](../../../scripts/check-rune-workbench.py) scrolled each of the three views at widths of 540, 1079, 1080, 1081 and 1568 pt, using a 250 pt sidebar when docked. Headers and actions stayed fixed. The four signal labels and the PRN input each fit a single row. A long filename retained its full tooltip. An invalid sample rate disabled Start analysis and kept the explanation in view.
+
+## Release build
+
+The local `0.8.2` arm64 executable at [a6feabc](https://github.com/Sereinme/GNSScope/commit/a6feabcbc36746048597946abee7bfcf5f3b6765) had SHA-256 `77e7b8cff8ff16e704ee351c84d03c76b9893212851a123bf746dd2bd98835a4`. The [regression commands](#regression-results) used the same isolated CTTC and LabSat 4 inputs as the preceding pass, with fresh output directories.
+
+| Check | Result |
+|---|---|
+| Workspace | 587 Rust tests passed, 44 ignored by default. Formatting, release Clippy with warnings denied and 37 Python tests passed. |
+| Desktop | 434 native checks, 13 replay scenarios and four workspace cases passed. The L1 C/A job advanced from 22.0% to 40.9% during replay and processed 1,121,845,248 complex samples. The same-recording deletion and restart case passed. |
+| Export | The [U4 check](../../../scripts/check-u4-export.py) matched 11,544 CSV rows. The 0.8.2 HTML contained ten figures for 327 and 211 epochs. Recomputation produced the same 94,567 bytes, SHA-256 `79b99cb0aa8d243a38e453169929fa827c3cc520e6cf306ced16e0307d4a19b3`. |
+| Library upgrade | [0.8.1 → 0.8.2](../../../scripts/check-update-library.py) restored epoch 2 in each L5 library and reached epoch 300 for V01 and 10 for V02. Five saved V01 records, one V02 record, both sets of six sidecar files, queue entries and preferences survived. |
+| Local macOS package | Both bundle version fields read `0.8.2`. The mounted app passed signature and arm64 checks and matched the bundled executable. Its UUID matched the release build. All ten [smoke cases](../../../scripts/check-release-smoke.py) passed. The two explicitly selected 0.8.0 DMG unpack and installation exchange tests passed, including restart on 0.8.2. |
+
+The [June 2023 LabSat recording](#june-2023-labsat-input) remains unavailable. Native OS input method composition and interactive Windows and Linux desktops were outside the local pass. For official downloads, use the `SHA256SUMS` attached to the [tagged release](https://github.com/Sereinme/GNSScope/releases/tag/v0.8.2).

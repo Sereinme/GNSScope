@@ -292,9 +292,9 @@ pub enum Field {
 
 impl Field {
     pub const GROUPS: [(&'static str, &'static [Field]); 4] = [
-        ("INPUT", &[Self::Rate, Self::If, Self::Duration]),
+        ("Input", &[Self::Rate, Self::If, Self::Duration]),
         (
-            "ACQUISITION",
+            "Acquisition",
             &[
                 Self::Prn,
                 Self::Integration,
@@ -307,7 +307,7 @@ impl Field {
             ],
         ),
         (
-            "TRACKING",
+            "Tracking",
             &[
                 Self::Dll,
                 Self::Pll,
@@ -380,6 +380,7 @@ pub(crate) struct PanelState {
     pub queue_closed: bool,
     pub landmarks_closed: bool,
     pub sections_closed: [bool; 6],
+    pub inspector_closed: [bool; 6],
 }
 
 pub struct Draft {

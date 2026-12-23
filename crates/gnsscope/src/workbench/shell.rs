@@ -51,11 +51,9 @@ pub(super) fn view(
     };
     let config = || {
         let draft_visible = !compact && !s.shortcuts && !s.experiments_open;
-        scroll_pane(
-            "configuration-dock",
-            config_view::view(s, sidebar, draft_visible),
-        )
-        .fill(t.sidebar)
+        config_view::view(s, sidebar, draft_visible)
+            .key("configuration-dock")
+            .fill(t.sidebar)
     };
     let analysis = || {
         let mut center = col()

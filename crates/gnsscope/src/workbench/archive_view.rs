@@ -1,3 +1,4 @@
+use super::sidebar::*;
 use super::{
     CONTROL_RADIUS, CONTROL_SIZE, ITEM_GAP, Icon, MONO, NAV_DETAIL, RELATED_GAP, TITLE, Theme,
     UI_BODY, UI_DETAIL, button, divider, dot, icon_button, label, scroll_pane,
@@ -7,7 +8,6 @@ use crate::archive::{Outcome, Record, SnapshotSize};
 use crate::i18n;
 use crate::preferences::Language;
 use crate::{ARCHIVE_PAGE_SIZE, Dock, Selection, State, Status};
-use rune::tok::TextStyle;
 use rune::{Color, Cursor, El, col, el, row, text_input};
 use std::sync::atomic::Ordering;
 
@@ -21,12 +21,6 @@ pub(super) use menu::overlay;
 mod organizer;
 
 const SCROLL: &str = "runs-scroll";
-const NAV_RADIUS: f32 = 6.;
-const CHEVRON_SIZE: f32 = 12.;
-const ROW_GAP: f32 = 3.;
-const SECTION_GAP: f32 = 18.;
-const ROW_LABEL: TextStyle = UI_BODY.lh(16.);
-const SECONDARY: TextStyle = TextStyle::new(12., 400.).lh(16.).features("'tnum' 1");
 
 pub(super) fn view(state: &State, t: Theme, guide: Option<El>) -> El {
     let items = col().child(list(state, t)).children(guide);
@@ -374,33 +368,6 @@ fn event_marker(t: Theme, selected: bool, first: bool, last: bool) -> El {
         .child(point)
 }
 
-fn chevron(closed: bool, t: Theme) -> El {
-    let icon = if closed { Icon::Next } else { Icon::Down };
-    icon.draw(CHEVRON_SIZE, t.quiet)
-}
-
-fn heading(t: Theme, key: &'static str, title: &'static str, closed: bool) -> El {
-    navigation(row(), t, false)
-        .key(key)
-        .label(title)
-        .center_y()
-        .gap(ITEM_GAP)
-        .h(CONTROL_SIZE)
-        .px(RELATED_GAP)
-        .child(literal(title, SECONDARY, t.quiet).group_color(t.ink))
-        .expanded(!closed)
-        .child(chevron(closed, t))
-        .child(el().grow(1.))
-}
-
-fn selection_fill(t: Theme, selected: bool) -> Color {
-    if selected {
-        t.ink.alpha(if t.light { 0.075 } else { 0.10 })
-    } else {
-        Color::TRANSPARENT
-    }
-}
-
 fn entry_row(t: Theme, selected: bool) -> El {
     row()
         .center_y()
@@ -412,19 +379,6 @@ fn entry_row(t: Theme, selected: bool) -> El {
 
 fn row_ink(t: Theme, selected: bool) -> Color {
     if selected { t.ink } else { t.muted }
-}
-
-fn navigation(control: El, t: Theme, selected: bool) -> El {
-    control
-        .role("button")
-        .focusable(true)
-        .focus_ring(1., 0., t.cyan)
-        .cursor(Cursor::Pointer)
-        .hover_group()
-        .radius(NAV_RADIUS)
-        .fill(selection_fill(t, selected))
-        .hover(t.ink.alpha(0.055))
-        .press(t.ink.alpha(0.10))
 }
 
 fn nav_action(t: Theme, icon: Icon, name: &str, selected: bool) -> El {
