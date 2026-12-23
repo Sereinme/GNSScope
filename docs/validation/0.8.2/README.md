@@ -105,3 +105,24 @@ python3 -B scripts/check-u3-workspace.py --binary target/release/gnsscope \
   --library target/rc070/round4/qa/round5-verified/runs.sqlite3 \
   --out target/rc070/round6/sidebar-082
 ```
+
+## Compact run search and navigation
+
+For [#180](https://github.com/Sereinme/GNSScope/issues/180), the native captures compare [198f3c0](https://github.com/Sereinme/GNSScope/commit/198f3c0337d1e50bd4f3013c27f82af4b17692af) with [cb5bfdd](https://github.com/Sereinme/GNSScope/commit/cb5bfddb4142fe8401013d7a1e58f00b95dcbc8a). Each pair used separate copies of the same library. The full windows show a saved simulation at 4.000 s, epoch 41 of 120, and a failed example with a different name. The stored run rows were identical before and after each capture.
+
+| Scene | Before | After | Interaction |
+|---|---|---|---|
+| Chinese, light, 1568 × 900 pt | [Full window](../../screenshots/v082/workbench-before-zh.png) | [Full window](../../screenshots/v082/workbench-after-zh.png) | [Sidebar, search and filters](../../screenshots/v082/compact-runs-zh.png) |
+| English, dark, 1568 × 900 pt | [Full window](../../screenshots/v082/workbench-before.png) | [Full window](../../screenshots/v082/workbench-after.png) | [Sidebar, search and filters](../../screenshots/v082/compact-runs.png) |
+
+In each sidebar strip the panels show the previous layout, the current layout, the query `#1` and the filter menu. The [540 × 520 pt window](../../screenshots/v082/compact-window.png) and [222 pt sidebar with twelve queued jobs](../../screenshots/v082/compact-queue.png) show both layouts and the focused search field. The [empty library](../../screenshots/v082/compact-empty.png) shows both layouts after opening a draft.
+
+In the two full windows, visible focusable controls above the first saved run fell from 14 to 5. The top of that run moved from 309.25 to 148 pt and each row shrank from 67 to 47 pt. The favorite star shares the status line, so marking a favorite leaves the name width unchanged. The central plot area from (250, 158) to (1290, 635) pt matched pixel for pixel in both language pairs at 2× scale.
+
+### Interaction checks
+
+- The [keyboard tests](../../../crates/gnsscope/src/workspace/tests/run_tabs.rs) opened search from hidden and focused layouts, checked Escape in menus and project editors, and verified that clearing the query preserved active filters. Deleting the last run reset the search and restored focus to a visible control. Pausing replay and pausing the background job changed their respective states independently.
+- The [native checks](../../../scripts/check-rune-workbench.py) covered the project and filter menus, favorite placement, hover, no matches and deletion at widths of 540, 1079, 1080, 1081 and 1568 pt. A separate long queue case checked search, scrolling and menu placement. At 540 pt the first timeline drag reached 9.000 s and left a 1 pt gap between the title and the newly visible Back button.
+- In the [replay check](../../../scripts/check-replay-interaction.py) a LabSat 4 L1 C/A job progressed from 23.6% to 36.5% while the saved simulation was open in two panes. The job finished with 1,121,845,248 samples and 1,346 epochs. The same-recording deletion check retained the other run across restart. The [workspace check](../../../scripts/check-u3-workspace.py) verified legacy records, projects, tabs and experiment comparison on copies and confirmed the source library digest was unchanged.
+
+The macOS arm64 release executable had SHA-256 `6239f834568064b8d28a06f7dea2a97dfb0a027d3315845f95800b719734cdef`. The workspace passed 583 Rust tests with 44 ignored by default. Formatting, release Clippy with warnings denied, 37 Python tests, 372 native checks, 13 replay scenarios and four workspace cases passed. The [commands above](#regression-results) apply with fresh output directories and the same CTTC and LabSat 4 fixtures. The June 2023 recording for [#11](https://github.com/Sereinme/GNSScope/issues/11), packaged builds, native IME composition and other operating systems remain unverified in this pass.
