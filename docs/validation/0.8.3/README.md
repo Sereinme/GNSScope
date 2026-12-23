@@ -54,3 +54,26 @@ The local macOS arm64 application passed strict code signature verification. The
 | [Write failures](../../../scripts/check-l5-write-failures.py) | All 29 checks and 29 integrity checks passed. The exercise included permission errors, file size limits and full disks. In each of six desktop cases the previous run reproduced the baseline CSV and a retry created a separate complete run. All 12 test volumes detached without cleanup errors. |
 
 The receiver code is unchanged from 0.8.2. In the separate receiver run, 31 explicitly selected checks passed. Serial and parallel fingerprints for observations, events, PVT and state matched the prior reference on 400,000,000 CTTC and 1,121,845,248 LabSat 4 complex samples. The June 2023 recording for [#11](https://github.com/Sereinme/GNSScope/issues/11) was unavailable, leaving its four checks unverified. This preview does not establish Windows or Linux behavior, physical display scaling, native input method composition or a public 0.8.3 release.
+
+## Overview and replay performance
+
+The [benchmark](../../../scripts/benchmark-overview.py) compared the baseline above with the [preview code](https://github.com/Sereinme/GNSScope/commit/80784755e6cb9f2c68ad47b05edc9cf9bb114866) in the packaged app on macOS 27.3.1 arm64. Each process used a private copy of the [five-run fixture](../0.8.1/README.md#overview-and-replay) at 1568 × 900 pt, 1× and 60 fps. The first three scenarios used five alternating pairs. The switch scenario used one pair. The table reports frame CPU time in milliseconds. It measures neither input-to-display latency nor receiver throughput.
+
+| Scene | Baseline median p95 | Preview median p95 | Worst preview frame |
+|---|---:|---:|---:|
+| Static | 7.281 | 6.898 | 34.423 |
+| Playback | 9.227 | 8.589 | 32.509 |
+| Playback during background analysis | 5.499 | 5.530 | 34.780 |
+| Rapid switching across a background commit | 4.698 | 4.631 | 33.565 |
+
+Static and playback ended at 109.662 s and 3.513 s respectively in every pair. Both median ratios were below the 1.10 limit. The highest p95 during background playback or switching was 5.743 ms, below the 12 ms limit. Every maximum in those scenarios was below 100 ms. After the two initial selections, only the last request in each of 11 three-click bursts changed the replay. Run 6 finished in the background. Run 4 remained selected and the original library rows were unchanged.
+
+An earlier development build (`1811c1db16e2…`) exceeded the static limit at 2.663 versus 6.816 ms. In sequence, its baseline values were 2.663, 2.492, 2.183, 7.260 and 6.536 ms. The corresponding preview values were 2.555, 2.490, 6.816, 6.925 and 6.970 ms. Both builds showed substantial variation, and its cause remains unresolved. The table reports the full repeat after the desktop suite, using the same baseline, fixture hashes and thresholds. The results establish a pass for this build on this Mac. They do not establish a general speedup.
+
+To reproduce with the local fixtures, set `BASELINE` to the executable built at `8323f3e`, `CANDIDATE` to the preview executable and choose a fresh output directory.
+
+```sh
+python3 -B scripts/benchmark-overview.py --legacy-baseline \
+  --baseline "$BASELINE" --candidate "$CANDIDATE" --out target/overview-083 \
+  --scenes static playback background switch
+```
