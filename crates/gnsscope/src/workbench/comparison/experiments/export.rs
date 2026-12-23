@@ -3,6 +3,7 @@ use super::*;
 use crate::workbench::paper::{self, Curve, Datum, Identity, Stamp};
 use serde_json::json;
 use std::io::{self, Write};
+pub(super) mod publication;
 
 #[test]
 fn u4_raw_export_survives_decimation_and_sub_microsecond_gps() {
@@ -175,7 +176,7 @@ fn envelope_keeps_extrema_in_order_and_never_bridges_a_gap() {
     envelope.flush();
     assert_eq!(
         envelope
-            .rows
+            .into_rows()
             .iter()
             .map(|d| (d.x.unwrap(), d.split))
             .collect::<Vec<_>>(),
@@ -342,7 +343,7 @@ fn visit(
 ) -> io::Result<()> {
     let row = &r.rows[i];
     if let Some(index) = row.index {
-        let mut stream = report::Stream::new(r.window, r.origin, r.static_reference, p.prn);
+        let mut stream = report::Stream::new(r.window, r.origin, r.static_reference(), p.prn);
         let count = index.try_visit(r.window, p.prn, cancel, &mut Default::default(), |s| {
             // Input curves carry the epoch stamp and signed channel values only.
             if inputs_only {
@@ -495,14 +496,6 @@ fn metadata(
         }));
     }
     let (x, y) = units(k, p);
-    let scope = match k {
-        0..=2 => p
-            .prn
-            .map_or_else(|| "All PRNs".into(), |n| format!("G{n:02}")),
-        6..=8 if *input == Input::None => "Relative to baseline".into(),
-        6..=8 => "Truth error".into(),
-        _ => "Selected PVT".into(),
-    };
     let reference = match input {
         Input::None => json!("relative only"),
         Input::Static(x) => json!({"ecef_m":x}),
@@ -510,14 +503,8 @@ fn metadata(
             json!({"csv":path.display().to_string(),"max_interpolation_gap_s":truth::GAP})
         }
     };
-    let mut title = format!("GPS   /   {}   /   {scope}", METRICS[k].0);
-    if k != 9
-        && let Some([(week, sow), _]) = r.gps_bounds
-    {
-        title.push_str(&format!("   /   W{week} + {sow} s"));
-    }
     paper::Document {
-        title,
+        title: figure_title(k, p, r),
         x,
         y,
         clock: clock(p),
@@ -535,6 +522,24 @@ fn metadata(
     }
 }
 
+fn figure_title(k: usize, p: &Prefs, r: &report::Report) -> String {
+    let scope = match k {
+        0..=2 => p
+            .prn
+            .map_or_else(|| "All PRNs".into(), |n| format!("G{n:02}")),
+        6..=8 if r.truth.is_none() => "Relative to baseline".into(),
+        6..=8 => "Truth error".into(),
+        _ => "Selected PVT".into(),
+    };
+    let mut title = format!("GPS   /   {}   /   {scope}", METRICS[k].0);
+    if k != 9
+        && let Some([(week, sow), _]) = r.gps_bounds
+    {
+        title.push_str(&format!("   /   W{week} + {sow} s"));
+    }
+    title
+}
+
 // Preserve ordered endpoints and both coordinate extrema of each bucket. A
 // segment number survives even when the entire gap is narrower than a pixel.
 #[derive(Clone, Copy)]
@@ -549,7 +554,7 @@ struct Envelope {
     bucket: Option<[Point; 6]>,
     segment: usize,
     drawn: Option<usize>,
-    rows: Vec<Datum>,
+    points: Vec<([f64; 2], bool)>,
 }
 impl Envelope {
     fn add(&mut self, index: usize, d: &Datum) {
@@ -589,14 +594,21 @@ impl Envelope {
                 continue;
             }
             previous = Some(point.index);
-            self.rows.push(Datum {
-                x: Some(point.xy[0]),
-                y: Some(point.xy[1]),
-                split: self.drawn != Some(point.segment),
-                ..Default::default()
-            });
+            self.points
+                .push((point.xy, self.drawn != Some(point.segment)));
             self.drawn = Some(point.segment);
         }
+    }
+    fn into_rows(self) -> Vec<Datum> {
+        self.points
+            .into_iter()
+            .map(|([x, y], split)| Datum {
+                x: Some(x),
+                y: Some(y),
+                split,
+                ..Default::default()
+            })
+            .collect()
     }
 }
 
@@ -677,7 +689,7 @@ impl Selection<'_> {
                 doc.curves.push(Curve {
                     run: i,
                     label: name,
-                    rows: plot.rows,
+                    rows: plot.into_rows(),
                     raw_only: false,
                 });
             }

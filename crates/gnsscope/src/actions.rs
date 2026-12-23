@@ -451,6 +451,12 @@ pub(super) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     animating || before != s.cursor()
 }
 pub(super) fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.run_menu.is_some() {
+        if event.key == Key::Escape {
+            workbench::RunMenu::dismiss(s, tx);
+        }
+        return event.key != Key::Tab;
+    }
     if s.launch.take().is_some()
         && s.loading_replay().is_none()
         && matches!(event.key, Key::Escape | Key::Enter | Key::Text(_))
@@ -467,6 +473,16 @@ pub(super) fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         }
         Key::Command('\\') if analysis_keys && !s.shown_settings().l2() => s.toggle_split(),
         Key::Command('k') => s.toggle_commands(tx),
+        Key::Command('f')
+            if !s.records.is_empty()
+                && s.context_menu.is_none()
+                && !s.shortcuts
+                && !s.experiments_open
+                && !workbench::diagnostics::chart_expanded(s)
+                && (!editing(tx) || tx.focused() == Some("archive-search")) =>
+        {
+            workbench::open_search(s, tx)
+        }
         Key::Command('o') => s.pick_iq(tx),
         Key::Command('n') => s.open_draft(),
         Key::Command('e') => s.export_csv(tx),

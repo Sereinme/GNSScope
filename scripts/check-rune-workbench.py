@@ -33,8 +33,9 @@ def check_icon_controls(elements, name):
     """Check rendered descendants, not just the button's accessible name."""
     keys = {e['key']: e for e in elements if e.get('key')}
     icons = ('nav-runs', 'nav-config', 'nav-analysis', 'export', 'experiments-toggle', 'commands', 'focus-layout', 'open-settings', 'theme',
-             'new-analysis', 'copy-config', 'rerun', 'events-tab', 'events', 'reference-time',
-             'open-iq', 'preset-recording', 'load-settings', 'save-settings', 'configure-draft',
+             'archive-find', 'archive-close-search', 'archive-filters', 'copy-config', 'rerun',
+             'edit-copy', 'retry-analysis', 'events', 'reference-time',
+             'open-iq', 'preset-recording', 'load-settings', 'save-settings',
              'first-epoch', 'prev-epoch', 'play', 'next-epoch', 'last-epoch', 'zoom-in', 'zoom-out',
              'runs-pause', 'cancel', 'resume-queue', 'prev-event', 'next-event', 'inspector-pin',
              'loss-review-compare', 'tracking-single-compare', 'tracking-single-zoom-in',
@@ -47,6 +48,14 @@ def check_icon_controls(elements, name):
         assert e['role'] == 'button' and e.get('label') and e.get('help'), (name, key)
         assert min(e['rect'][2:]) >= 24, (name, key, e['rect'])
         assert not any(p == e['path'] or p.startswith(e['path'] + '/') for p in text_paths), (name, key)
+    for key in ('new-analysis', 'project-switch'):
+        if key not in keys:
+            continue
+        action = keys[key]
+        assert action['role'] == 'button' and action.get('label') and action.get('help'), (name, key)
+        assert action['rect'][2] > 100 and action['rect'][3] == 28, (name, key, action['rect'])
+        assert any(e['path'].startswith(action['path'] + '/') and e.get('text') == action['label']
+                   for e in elements), (name, key, action['label'])
 
 
 def check_titlebar(elements, name):
@@ -77,9 +86,11 @@ def check_titlebar(elements, name):
         assert logo['rect'][0] >= TRAFFIC_LIGHTS_RIGHT, (name, 'logo under traffic lights')
     assert abs(keys['workbench-header']['rect'][3] - bar_h) <= TOLERANCE, name
     assert ('nav-analysis' in keys) == (width < COMPACT_WIDTH), name
-    assert {'nav-runs', 'nav-config', 'signal-heading'} <= keys.keys(), name
+    assert {'nav-runs', 'nav-config'} <= keys.keys(), name
+    selected_tab = any(e.get('key', '').startswith('run-tab-active-') for e in elements if e.get('key'))
+    assert ('signal-heading' in keys) != selected_tab, name
     row = [keys[k] for k in ('workbench-logo', 'nav-runs', 'nav-analysis', 'source-type',
-                             'signal-heading', 'export', 'navigation-back', 'navigation-forward', 'split-analysis',
+                             'signal-heading', 'navigation-back', 'navigation-forward', 'export', 'split-analysis',
                              'experiments-toggle', 'commands', 'nav-config', 'focus-layout', 'open-settings') if k in keys]
     for e in row:
         inside(e, width, bar_h, name)
@@ -954,7 +965,7 @@ def check_event_analysis(render, prefs, path, recording):
         check_loss_review(render, path, recording)
 
 
-def check_inspector(render):
+def check_inspector(render, path):
     # A completed playback uses the same shell as preview and exposes the saved settings on demand.
     dock = {'configuration-dock', 'configuration-panel'}
     tabs = {'inspector-tab', 'configuration-tab', 'inspector-pin'}
@@ -987,8 +998,88 @@ def check_inspector(render):
     assert resumed['inspector-time']['text'] == '4.100 s' and resumed['inspector-prn']['text'] == 'G31'
     assert resumed['cursor-time']['text'] == 'T + 4.100 s'
     draft = render('draft-after-inspector-pin', *track, 'inspector-pin', 'new-analysis', library='demo')
-    assert dock | {'config-section-input', 'open-iq', 'save-settings', 'choose-data'} <= draft.keys()
+    assert dock | {'config-section-input', 'save-settings', 'choose-data'} <= draft.keys()
+    assert 'open-iq' not in draft
     assert not tabs & draft.keys() and 'inspector-time' not in draft
+
+    folded = render('inspector-folded', *pinned, 'inspector-satellite-toggle', 'configuration-tab',
+                    'inspector-tab', library='demo')
+    assert not folded['inspector-satellite-toggle']['expanded'] and 'inspector-cn0' not in folded
+    assert folded['inspector-navigation-toggle']['expanded'] and 'inspector-nav-state' in folded
+    for key in ('inspector-prn', 'inspector-channel', 'inspector-time', 'cursor-time'):
+        assert folded[key]['text'] == held[key]['text']
+    check_same_rects(held, folded, 'folded satellite', tabs | {'configuration-header', 'inspector-prn'})
+
+    # Use fresh copies so each render starts with the same saved run and focus.
+    for width, height, language, scheme in [(540, 520, 'zh-Hans', 'Light'), (1079, 760, 'English', 'Dark'),
+                                            (1080, 760, 'English', 'Light'), (1081, 760, 'zh-Hans', 'Dark'),
+                                            (1568, 900, 'English', 'Dark')]:
+        library = f'inspector-{width}'
+        seed = path / (library + '.sqlite3')
+        copy_replay_fixture(path / 'demo.sqlite3', seed)
+        with closing(sqlite3.connect(seed)) as db, db:
+            db.executemany('INSERT OR REPLACE INTO workbench_preferences(name,value) VALUES(?,?)', [
+                ('interface', json.dumps(dict(language=language, scheme=scheme))),
+                ('layout', json.dumps([True, True, False, 238, 250]))])
+        options = dict(library=library, size=f'{width}x{height}')
+        show = ('nav-config',) if width < 1080 else ()
+        edit = ('nav-runs', 'new-analysis') if width < 1080 else ('new-analysis',)
+        inspect = ('view-tracking', 'tracking-prn-g16', *show, 'inspector-pin')
+        for pane, actions, first, last in [
+                ('inspector', inspect, 'inspector-time', 'inspector-events-toggle'),
+                ('snapshot', (*show, 'configuration-tab'), 'snapshot-sample-rate', 'snapshot-parallel-tracking'),
+                ('draft', edit, 'signal-selector', 'config-parallel-tracking')]:
+            name = f'{library}-{pane}'
+            start = render(name, *actions, **options)
+            viewport = pane + '-scroll'
+            x, y, w, h = start[viewport]['rect']
+            assert w == (width if width < 1080 else 250), (name, w)
+            visible_in(start, first, viewport)
+            fixed = {'configuration-header', 'configuration-dock', viewport, 'config-mode'}
+            if pane == 'draft':
+                fixed |= {'draft-footer', 'draft-source', 'start-analysis'} | examples
+                assert start['config-row-prn']['rect'][3] == start['config-prn']['rect'][3]
+                for key in ('signal-l1ca', 'signal-l2cm', 'signal-l2c', 'signal-l5'):
+                    visible_in(start, key, 'signal-selector')
+                    assert start[key]['rect'][1] == start[first]['rect'][1]
+                    assert start[key]['label'] == start[key]['help']
+                assert not start['start-analysis']['focusable']
+            else:
+                fixed |= tabs | {'copy-config', 'rerun', 'inspector-run-id'}
+            for key in fixed:
+                visible_in(start, key, 'configuration-dock')
+            scroll = dict(t=.6 + len(actions) * .55, type='scroll', x=x + w / 2, y=y + h / 2, dy=-2000)
+            end = render(name + '-scrolled', *actions, events=[scroll], capture_at=scroll['t'] + 1, **options)
+            check_same_rects(start, end, name, fixed)
+            assert end[first]['rect'][1] < start[first]['rect'][1], name
+            visible_in(end, last, viewport)
+            if pane == 'inspector':
+                assert end['inspector-prn']['text'] == 'G16' and end[first]['text'] == '4.000 s'
+                assert end['inspector-nav-state']['rect'][3] <= 17
+            elif pane == 'draft':
+                assert end[last]['role'] == 'switch' and end[last]['focusable']
+
+    for key, panel in [('signal-l2cm', 'cm-configuration'), ('signal-l2c', 'l2c-configuration'),
+                       ('signal-l5', 'l5-configuration')]:
+        other = render('draft-' + key, 'new-analysis', key, library='inspector-1080', size='1080x520')
+        visible_in(other, panel, 'draft-scroll')
+        visible_in(other, 'start-analysis', 'draft-footer')
+        assert ('config-prn' in other) == (key == 'signal-l2cm')
+        assert not examples & other.keys()
+
+    raw = path / ('north-station-' + '采样-' * 12 + '20261223.dat')
+    raw.write_bytes(bytes(2048))
+    drop = dict(t=.25, drop_files={'paths': [str(raw)], 'at': [650, 250]})
+    options = dict(library='inspector-1080', size='1080x520')
+    valid = render('draft-long', events=[drop], capture_at=1.2, **options)
+    assert valid['draft-source']['help'] == raw.name and valid['start-analysis']['focusable']
+    invalid = render('draft-invalid', events=[drop, dict(t=1, type='tap', key='config-sample-rate'),
+                     dict(t=1.2, type='key', name='a', cmd=True), dict(t=1.4, type='type', text='0')],
+                     capture_at=2, **options)
+    assert not invalid['start-analysis']['focusable'] and invalid['draft-error']['text']
+    for key in ('draft-error', 'start-analysis'):
+        visible_in(invalid, key, 'draft-footer')
+    check_same_rects(valid, invalid, 'invalid sample rate', ('draft-source', 'start-analysis'))
 
 
 def check_workspace(render, render_case, path):
@@ -1225,6 +1316,174 @@ def replay_steps(db, steps):
             result.append(dict(t=event['t'] + .15, type='mark', name=f"loaded-{len(result)}",
                                key=target, wait_s=15))
     return result
+
+
+def check_run_actions(render, path):
+    """Drive the same menu on both sides of the compact layout breakpoint."""
+    for width, height, lang, scheme in [(540, 520, 'zh-Hans', 'Light'), (1079, 760, 'English', 'Dark'),
+                                        (1080, 760, 'zh-Hans', 'Dark'), (1081, 760, 'English', 'Light'),
+                                        (1568, 900, 'English', 'Dark')]:
+        library = f'run-actions-{width}'
+        db = path / (library + '.sqlite3')
+        copy_replay_fixture(path / 'demo.sqlite3', db)
+        with closing(sqlite3.connect(db)) as c, c:
+            # Fresh libraries use defaults until the user changes a setting.
+            c.execute("INSERT OR REPLACE INTO workbench_preferences(name,value) VALUES('interface',?)",
+                      (json.dumps(dict(language=lang, scheme=scheme)),))
+            c.execute('''INSERT INTO analysis_runs
+                         (id, source, outcome, started_at, samples, scans, detected, message, snapshot, settings)
+                         SELECT 2, source, 'Failed', started_at+1000, samples,
+                         scans, 0, 'test', NULL, settings FROM analysis_runs WHERE id=1''')
+        query = 'SELECT id,settings,snapshot FROM analysis_runs ORDER BY id'
+        original = research_rows(db, query)
+
+        def show(name, *steps, **options):
+            nav = ['nav-runs'] if width < COMPACT_WIDTH else []
+            return render(library + '-' + name, *nav, *steps, size=f'{width}x{height}', library=library, **options)
+
+        idle = show('idle')
+        assert not {'archive-search', 'archive-favorites', 'archive-complete', 'project-new', 'recording-groups',
+                    'runs-copy-settings', 'events-tab', 'latest-run', 'archive-file-size', 'record-snapshot-size-1'} & idle.keys()
+        for control in ('archive-find', 'archive-filters'):
+            visible_in(idle, control, 'runs-dock')
+            assert idle[control]['rect'][2:] == [28, 28], (library, control)
+        for key in ('new-analysis', 'project-switch', 'archive-toggle', 'record-1', 'record-2', 'landmarks-toggle'):
+            visible_in(idle, key, 'runs-dock')
+            assert idle[key]['rect'][3] == 28, (library, key)
+        for i in (1, 2):
+            more = idle[f'run-more-{i}']
+            assert more['rect'][2:] == [28, 28] and more['opacity'] == 0 and more['focusable']
+            assert idle[f'record-name-{i}']['text'].endswith(f'#{i}'), 'Duplicate demo names need run IDs'
+            assert idle[f'record-row-{i}']['radius'] == 6
+        assert idle['record-row-1']['fill'] != idle['record-row-2']['fill']
+        assert idle['record-name-1']['textStyle'] == idle['record-name-2']['textStyle']
+        assert idle['record-1']['rect'][1] - idle['record-2']['rect'][1] == 31
+        assert idle['record-status-2']['help'] == ('失败' if lang == 'zh-Hans' else 'Failed')
+        assert idle['archive-count']['opacity'] == 0
+        visible_in(idle, 'record-time-1', 'runs-scroll')
+        visible_in(idle, 'jump-REACQ', 'runs-scroll')
+        assert ('快照' if lang == 'zh-Hans' else 'Snapshot') in idle['record-1']['help']
+        assert ('库文件占用' if lang == 'zh-Hans' else 'Library files') in idle['archive-toggle']['help']
+        assert ('⌘F' if MACOS else 'CtrlF') in ''.join(idle['archive-find']['help'].split())
+        hover = show('hover', hover='record-2')
+        visible_in(hover, 'run-more-2', 'runs-dock')
+        selected = show('selected-hover', hover='record-1', dwell=.15)
+        visible_in(selected, 'run-more-1', 'runs-scroll')
+        assert selected['record-time-1']['opacity'] == 0
+        collapsed = show('collapsed-events', 'landmarks-toggle')
+        assert 'jump-REACQ' not in collapsed and 'jump-LOSS' not in collapsed
+        history = show('collapsed-history', 'archive-toggle')
+        assert 'record-1' not in history and 'jump-LOSS' in history
+        visible_in(history, 'archive-count', 'runs-scroll')
+        search = show('search', 'archive-find')
+        assert search['archive-search']['focused'] and 'archive-find' not in search
+        for screen in (hover, selected, search, collapsed):
+            check_same_rects(idle, screen, library, ['runs-header', 'new-analysis', 'archive-filters', 'record-1',
+                                                     'record-2', 'run-more-2', 'archive-count', 'project-switch',
+                                                     'record-name-1', 'record-name-2'])
+        starred = show('starred', 'run-more-1', 'run-favorite-1')
+        check_same_rects(idle, starred, library, ['record-1', 'record-name-1', 'run-more-1'])
+        star = starred['run-starred-1']['rect']
+        assert star[0] + star[2] <= starred['run-more-1']['rect'][0] and 'record-time-1' not in starred
+        visible_in(starred, 'run-starred-1', 'record-1')
+        marked = show('starred-failure', 'run-more-2', 'run-favorite-2')
+        star = marked['run-starred-2']['rect']
+        status = marked['record-status-2']['rect']
+        assert star[0] + star[2] < status[0] and status[1] <= star[1] < status[1] + status[3], library
+        assert status[0] + status[2] <= marked['run-more-2']['rect'][0], library
+        filtered = show('filtered', 'archive-filters', 'archive-failed', 'archive-find', events=[
+            dict(t=2.2, type='type', text='#1', every=.025)], capture_at=2.6)
+        assert 'archive-empty' in filtered and 'project-reset-filters' in filtered
+        assert not {'record-1', 'record-2'} & filtered.keys()
+        closed = show('escape', 'archive-filters', 'archive-failed', 'archive-find', events=[
+            dict(t=2.2, type='type', text='#1', every=.025), dict(t=2.5, type='key', name='Escape')], capture_at=2.9)
+        assert closed['archive-find']['focused'] and 'archive-search' not in closed
+        assert 'archive-clear-filters' in closed and 'record-2' in closed and 'record-1' not in closed
+        projects = show('projects', 'project-switch')
+        filters = show('filters', 'archive-filters')
+        for screen, controls in [(projects, ['project-select-all', 'project-select-none', 'project-new']),
+                                 (filters, ['archive-all', 'archive-failed', 'archive-favorites', 'archive-group'])]:
+            assert screen[controls[0]]['focused'] and screen['record-1']['inert']
+            for key in ('run-actions', *controls):
+                visible_in(screen, key, 'runs-dock')
+
+        menu = show('menu', 'run-more-2')
+        assert menu['record-2']['inert'] and menu['run-more-2']['help']
+        for key in ['run-actions', 'run-favorite-2', 'run-edit-2', 'run-delete-2']:
+            inside(menu[key], width, height, library)
+            assert not menu[key]['inert'] and menu[key]['rect'][1] >= menu['workbench-header']['rect'][3]
+        delete = ['run-more-2', 'run-delete-2']
+        dialog = show('dialog', *delete)
+        assert dialog['run-delete-cancel']['focused'] and dialog['record-2']['inert']
+        background = ['runs-dock', 'run-tab-1', 'workbench-header']
+        if width >= COMPACT_WIDTH:
+            background.extend(['analysis-dock', 'timeline', 'resize-runs', 'resize-configuration'])
+        for screen in (menu, dialog):
+            assert all(screen[key]['inert'] for key in background), (library, background)
+        for key in ['run-delete-dialog', 'run-delete-confirm', 'run-delete-cancel']:
+            inside(dialog[key], width, height, library)
+        cancelled = show('cancel', *delete, 'run-delete-cancel')
+        assert 'run-delete-dialog' not in cancelled and 'record-2' in cancelled
+        assert all(not cancelled[key]['inert'] for key in background), library
+        check_same_rects(menu, cancelled, library, [*background, 'record-2', 'run-more-2'])
+        assert research_rows(db, query) == original
+        removed = show('delete', *delete, 'run-delete-confirm')
+        restored = show('restart')
+        for screen in (removed, restored):
+            assert 'record-2' not in screen and 'record-1' in screen and 'run-more-1' in screen
+            assert 'run-edit-1' not in screen and 'run-favorite-1' not in screen
+        assert research_rows(db, query) == original[:1]
+
+    # No files are opened. The queue holds paths long enough to require truncation.
+    library = 'runs-long-queue'
+    db = path / (library + '.sqlite3')
+    copy_replay_fixture(path / 'demo.sqlite3', db)
+    settings = json.loads(research_rows(db, 'SELECT settings FROM analysis_runs')[0][0])
+    queue = [[{'File': dict(path=f'Ridge/l1ca-recording-north-approach-{i:02}.iq', format='Int8')}, settings]
+             for i in range(12)]
+    with closing(sqlite3.connect(db)) as c, c:
+        c.executemany('INSERT OR REPLACE INTO workbench_preferences(name,value) VALUES(?,?)',
+                      [('pending', json.dumps(queue)), ('layout', json.dumps([True, True, False, 222, 262]))])
+    rows = render('runs-queue-idle', library=library)
+    hovered = render('runs-queue-hover', library=library, hover='queue-open-0')
+    assert queue[0][0]['File']['path'] in hovered['queue-open-0']['help']
+    assert rows['queue-more-0']['opacity'] == 0
+    visible_in(hovered, 'queue-more-0', 'runs-dock')
+    check_same_rects(rows, hovered, library, ['queue-open-0', 'queue-more-0', 'queue-open-1'])
+    scroll = dict(t=.3, type='scroll', x=110, y=350, dy=-400)
+    short = render('runs-queue-short', library=library, size='1080x520')
+    scrolled = render('runs-queue-scrolled', library=library, size='1080x520', events=[scroll], capture_at=1.1)
+    assert scrolled['queue-open-0']['rect'][1] < short['queue-open-0']['rect'][1]
+    check_same_rects(short, scrolled, library, ['new-analysis', 'project-switch', 'archive-find', 'archive-filters'])
+    search = render('runs-queue-search', library=library, size='1080x520', events=[scroll,
+                    dict(t=1.2, type='tap', key='archive-find')], capture_at=1.9)
+    assert search['archive-search']['focused'] and search['record-1']['rect'][1] < search['queue-open-0']['rect'][1]
+    visible_in(search, 'record-1', 'runs-scroll')
+    for key in ('record-1', 'archive-search', 'archive-close-search', 'new-analysis'):
+        visible_in(search, key, 'runs-dock')
+    # A reveal that stops at the heading leaves its first match below a long queue.
+    for action, steps in [('filter', ['archive-filters', 'archive-complete']),
+                          ('project', ['project-switch', 'project-select-none']),
+                          ('reset', ['archive-find', 'archive-filters', 'archive-failed', 'project-reset-filters'])]:
+        result = render('runs-queue-' + action, *steps, library=library, size='1080x520')
+        visible_in(result, 'archive-toggle', 'runs-scroll')
+        visible_in(result, 'record-1', 'runs-scroll')
+        check_same_rects(short, result, library, ['new-analysis', 'project-switch', 'archive-find', 'archive-filters'])
+    editor = render('runs-queue-editor', 'project-switch', 'project-new', library=library, size='1080x520')
+    assert editor['config-project-name']['focused']
+    for key in ('config-project-name', 'project-save', 'project-cancel'):
+        visible_in(editor, key, 'runs-scroll')
+    for name, steps, expected in [('shown', [], 'copy-config'), ('hidden', ['nav-config'], 'edit-copy')]:
+        selected = render('runs-queue-' + name, 'queue-open-0', *steps, library=library)
+        assert {'runs-copy-settings', 'edit-copy', 'copy-config'} & selected.keys() == {expected}
+    menu = render('runs-queue-last', library=library, events=[
+        dict(t=.3, type='scroll', x=110, y=350, dy=-400), dict(t=1.2, type='tap', key='queue-more-11')],
+        capture_at=1.9)
+    assert not menu['queue-down-11']['focusable'] and menu['queue-up-11']['focused']
+    for key in ('run-actions', 'queue-up-11', 'queue-down-11', 'queue-remove-11'):
+        visible_in(menu, key, 'runs-dock')
+    assert 'run-delete-1' not in menu and menu['queue-open-11']['inert']
+    assert json.loads(research_rows(db, "SELECT value FROM workbench_preferences WHERE name='pending'")[0][0]) == queue
 
 
 def prepare_research_fixture(path, library):
@@ -1663,8 +1922,9 @@ def main():
         gear = render('gear', 'commands', 'open-settings')
         assert 'command-query' not in gear and 'timeline' in gear
         draft = render('draft', 'new-analysis')
-        assert {'save-settings', 'open-iq', 'choose-data', 'configuration-dock',
+        assert {'save-settings', 'choose-data', 'configuration-dock',
                 'configuration-panel', 'config-section-input', 'layout-iq', 'layout-real'} <= draft.keys()
+        assert not {'open-iq', 'configure-draft', 'archive-find', 'archive-filters'} & draft.keys()
         real = render('real-draft', 'new-analysis', 'layout-real', 'format-int8')
         assert real['layout-real']['label'] == 'I only' and 'zero IF' in real['real-input-note']['text']
         assert 'Doppler sign' in real['real-if-hint']['text']
@@ -1715,12 +1975,13 @@ def main():
                 nav_empty = render_case('navigation-unconfirmed', 'view-navigation', library=name)
                 assert nav_empty['navigation-lock-summary']['text'] == '0 locked'
                 assert not any(key.startswith('nav-g') for key in nav_empty)
+        check_run_actions(render, path)
         check_sparse_replay(render_case, path)
 
         def prefs(name, *taps, size='548x608', library='ui'):
             return render(name, *taps, library=library, settings=True, size=size)
 
-        check_inspector(render_case)
+        check_inspector(render_case, path)
         check_workspace(render, render_case, path)
         check_research(render, path)
         check_palettes(render, prefs)
@@ -1859,7 +2120,7 @@ def main():
             assert page['view-' + key]['label'] == title and page['cursor-time']['text'] == 'T + 4.000 s'
         assert render_case('zh-lost', 'jump-LOSS', library='ui')['cn0-read-g16']['text'] == '失锁'
         zh_draft = render_case('zh-new', 'new-analysis', 'layout-real', library='ui')
-        assert zh_draft['open-iq']['label'] == '选择录制文件…'
+        assert zh_draft['choose-data']['label'] == '选择录制文件…'
         assert zh_draft['layout-real']['label'] == '仅 I 路' and '零中频' in zh_draft['real-input-note']['text']
         assert '多普勒正负' in zh_draft['real-if-hint']['text']
         assert not json.loads((path / 'zh-new.tree.json').read_text()).get('tooltip')

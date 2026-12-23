@@ -8,7 +8,7 @@ in [ADR-0006](adr/0006-rune-signal-workbench.md) and
 
 ## Standalone GPS L2C
 
-Choose **GPS-L2C** in **Configuration** for a 10.23 Msps zero-IF recording with signed
+Choose **L2C** in **Configuration** for a 10.23 Msps zero-IF recording with signed
 interleaved Int8 I/Q. The [desktop adapter](../crates/gnsscope/src/l2c.rs)
 uses the full recording. It rejects external navigation and position priors.
 The [receiver](../crates/gnss-core/src/l2c/receiver.rs) emits a common observation
@@ -28,7 +28,7 @@ New snapshots carry a `sigma_column` flag so a new run with zero fixes still exp
 
 ## Standalone GPS L5
 
-Click **New analysis → Choose recording…**, select **GPS-L5** in **Configuration** and click **Start analysis**. The input must be a complete nonempty file of signed interleaved `Int8` I/Q pairs at 30.69 Msps and zero IF. The receiver searches G01–G32 independently of L1 C/A and L2C. It uses Q5 pilot tracking and I5 CNAV without RINEX or an initial position. A qualified range requires healthy MT10 bit 54 (0), valid ephemeris, Q5 inter-signal correction and adequate tracking quality. At least four distinct satellites must supply qualified observations before the receiver can attempt a fix.
+Click **New analysis → Choose recording…**, select **L5** in **Configuration** and click **Start analysis**. The input must be a complete nonempty file of signed interleaved `Int8` I/Q pairs at 30.69 Msps and zero IF. The receiver searches G01–G32 independently of L1 C/A and L2C. It uses Q5 pilot tracking and I5 CNAV without RINEX or an initial position. A qualified range requires healthy MT10 bit 54 (0), valid ephemeris, Q5 inter-signal correction and adequate tracking quality. At least four distinct satellites must supply qualified observations before the receiver can attempt a fix.
 
 The [L5 timeline](../crates/gnsscope/src/workbench/l2c_view/l5.rs) previews the nearest publication time on hover and commits the selection on release. With focus, left or up moves back one epoch, right or down moves forward, and `Home` and `End` select the first and last epochs. Publication is every 200 ms with a short final epoch when needed. Click **Export epochs CSV** to inspect `sample` (complex samples consumed) and `elapsed_s = sample / 30690000` (time from this file's start).
 
@@ -39,16 +39,18 @@ At a no-fix epoch, inspect Q5 locks, I5 CRC-valid frames, MT10 health and qualif
 - **Runs** shows the current job, pending queue, and searchable library. **New analysis**
   opens an editable draft titled **Start a new analysis**. Pick or drop an IQ file, review the imported metadata and
   receiver settings, and start processing. When a job is active, a new request joins
-  the queue. Waiting jobs can be reordered or removed.
+  the queue. Open **…** on a waiting job to move it up, move it down or remove
+  it from the queue. When the next job starts, any open queue menu closes.
 - **Analysis** shows Overview, Signal, Acquisition, Tracking, Navigation,
   Observations, Position, and Compare for the selected run. The footer and Runs
   dock report active progress while an archived run is open. Compare shows
   Raw, Smoothed, and Kalman candidates when the selected snapshot contains them.
-- **Right sidebar** defaults to Inspector when a run is opened for replay. Its
-  Configuration tab shows the read-only settings snapshot. A new draft opens
-  editable Configuration. Copy to draft seeds editable settings, while Run again
-  uses saved settings for a new job. A fresh draft uses broadcast navigation by
-  default and offers colocated RINEX discovery and RINEX environment lookup.
+- **Right sidebar** offers Inspector and Configuration for L1 C/A replay.
+  The source, state, saved run ID and available actions stay above the scroll area.
+  Configuration shows the saved settings for each signal. Copy to draft seeds
+  editable settings. Run again submits the saved settings as a new job. A fresh
+  L1 C/A draft uses broadcast navigation by default and offers colocated RINEX
+  discovery and RINEX environment lookup.
 - **Timeline** provides a shared snapshot cursor, playback, stepping, zoom, a
   reference time, and event navigation. Manually moving the latest run's cursor
   exits live follow. Follow latest epoch returns to the newest snapshot. Within
@@ -75,6 +77,13 @@ At widths below 1080 pt, Runs, Analysis, and the right sidebar switch as alterna
 surfaces. On wider windows the two sidebars can be resized or hidden. Focus layout
 temporarily hides the sidebars and restores their previous state when exited. The
 minimum window size is 540 × 520 pt.
+
+The active run tab carries the run ID and name. Back and Forward appear together
+after the first navigation. Analysis pages use text tabs. Open the event list
+from the timeline, where **A** marks the reference time. The timeline controls
+replay of the selected run. Pause and Cancel in Runs control the background job.
+For a queued job, **Copy to draft** appears in Configuration when visible and
+in the analysis area when Configuration is hidden.
 
 Split Analysis (`Cmd+\` on macOS, `Ctrl+\` on Windows/Linux) opens a second view
 of the selected run. At 1000 pt or more of analysis width, both panes share the
@@ -105,9 +114,66 @@ In 0.7.0, a project groups recordings and their processing runs. A file recordin
 
 Each open run tab stores a compact checkpoint. Switching tabs uses the same asynchronous replay loader as opening a history entry. Inactive tabs keep no copy of the receiver snapshot. The `analysis_workspace` preference retains the active session at the version 1 root and records the other tabs in strip order. Startup checks the saved IDs against the local library. Closing a tab leaves the run in the library. A split inside a tab still shows two synchronized views of one run.
 
+In 0.8.2, **New analysis**, the project selector, filters and search stay at the
+top of **Runs** as you scroll. Click the magnifier or press `Cmd+F` on macOS or
+`Ctrl+F` on Windows and Linux. Search replaces the heading and focuses the input.
+Results appear above the queue. Search accepts a run name, project, note, file path,
+date or `#ID`. Escape or the close button clears the query and returns focus to
+the magnifier. The selected project, status and favorites filters stay in effect.
+An open menu or project editor handles Escape first.
+
+**Recent** lists the newest runs first. Within each list, repeated names include
+their run IDs. Searching by `#ID` also shows the ID. The right edge shows a
+short local time for today or a date for older runs. A star, failure, cancellation
+or replay status takes priority over the date. Hover or focus a run to see its
+full timestamp, source, ID, status and snapshot size. Hover over the section
+heading for library file usage. An empty library hides search and filters.
+
+Use the project name to switch or create projects. The filter menu offers status,
+**Favorites only** and **Group by recording**. Changing project or filter brings
+the matching runs into view even below a long queue. Click the active filter
+summary to clear status and favorites together.
+When the search has no matches, **Show all runs** also clears the query and
+project selection. **Queue**, **Recent** and **Key events** collapse independently.
+Search temporarily hides **Key events**. Select an event to jump to its epoch
+and focus the associated satellite when available.
+
+Hover over a row or move keyboard focus to it to reveal **…** in place of
+the timestamp. Tab reaches the menu button. Use it to toggle the favorite star, edit
+the name, notes or project, or choose **Delete analysis…**. Opening the menu
+keeps the current replay selected. Use the arrow keys to move between available
+commands. The confirmation shows the name, ID and start time, with **Cancel**
+focused. Escape returns to the row. Confirming permanently deletes this run's
+results and annotations, closes its tab and removes it from comparisons.
+The original IQ file, other runs and previous exports remain available.
+If the library is busy, wait for the write to finish and select **Retry deletion**.
+For a missing L5 archive, restore the matching files and retry. See
+[ADR-0003](adr/0003-sqlite-processing-run-library.md#removing-a-processing-run-in-082).
+
 Choose **Experiment comparison** in Commands or the toolbar to open **Run comparison**. The [comparison worker](../crates/gnsscope/src/workbench/comparison/experiments.rs) reduces completed L1 C/A, GPS-L2C and GPS-L5 snapshots off the UI thread. `experiments.v1` stores run IDs, baseline, time mode, window and PRN. Reference coordinates and paths are session-local. The panel compares two to eight runs, or one run against independent truth. Use elapsed time to study repeated processing of a recording. GPS alignment requires overlapping, verified timestamps and a selection without L5. Relative positions describe differences between solutions. To measure errors, supply independent WGS84 ECEF coordinates in meters. A static CSV has one `x_m,y_m,z_m` row. A moving reference uses `gps_week,gps_sow,x_m,y_m,z_m` in strictly increasing GPS time. ENU uses the reference position as the origin and reports solution minus reference. Matching stops at gaps and at the ends of the supplied trajectory. Reference data is used only for analysis.
 
 In `0.8.0`, the [L5 comparison reader](../crates/gnsscope/src/workbench/comparison/experiments/indexed.rs) keeps an archive locator and streams the selected interval. Statistics use the original epochs, including the short final publication. Plot reduction affects display only. A detected inconsistency in the window fails the comparison. Selecting L5 leaves **Elapsed · s** as the only time mode. Offsets start independently in each file. Identical PRNs and offsets do not establish a shared clock. Absolute GPS alignment, cross-run L5 position pairing and joint fixes are unavailable. Independent static truth can still evaluate valid fixes. A missing measurement, count or difference stays `null` in JSON and blank in CSV. A measured zero is preserved.
+
+### Experiment reports
+
+**Export experiment report · HTML** saves the entire common interval. The [report writer](../crates/gnsscope/src/workbench/comparison/experiments/export/publication.rs) captures the comparison, selected records, reference and interface language at export time. It uses the background figure worker, supports cancellation and publishes the file only after writing succeeds. Window size, theme and individual figure crops have no effect on the HTML.
+
+The report carries two inert JSON blocks. `gnsscope-recipe` identifies the `GNSScope.experiment.v1` format, exporter version, language, run keys, baseline, requested interval, clock, PRN, L2C lock filter and reference. `gnsscope-results` gives the actual overlap, GPS week and seconds of week when available, origin, settings, statistics and coverage. Older snapshots may lack the version of the original receiver. Each run's `snapshot_sha256` covers the exact SQLite snapshot text and excludes the original IQ and L5 sidecar files.
+
+The settings are the values used to interpret each saved run. For older records, GNSScope supplies defaults for missing fields. A warning identifies affected runs, and `defaulted_settings` lists the missing keys in the results. If the sample rate was missing, elapsed times depend on the assumed rate. Current L1 C/A records omit the signal tag by design.
+
+The writer visits each selected L5 window once for all ten plots after the comparison completes. Each plot uses the same bounded reduction as a 2400 × 1500 SVG. Counts precede this reduction. A caption gives observed, missing and unsampled epochs and the number of continuous segments in the original trace. An empty trace has no fabricated points. The standalone CSV retains individual observations.
+
+**File origin** defaults to **Unknown** for external input. `source_kind` distinguishes simulated observations, built-in synthetic IQ and unverified files. `declared_origin` records an optional user declaration of `recorded` or `synthetic`. Removing the run from the comparison or restarting clears the declaration. It never changes the saved run. The report omits parent directories and the reference CSV path. It retains input filenames, start times, settings and potentially sensitive coordinates.
+
+#### Recompute from a second library
+
+1. Stop writers and copy the SQLite file, any matching `-wal` and `-shm` files, and all adjacent `<database>.l5-<id>/` trees with their original names. Set `GNSSCOPE_RUNE_LIBRARY` to the copied SQLite file. Use the same GNSScope build that exported the report.
+2. Run `gnsscope --recompute-report INPUT.html OUTPUT.html [TRAJECTORY.csv]` with an unused `.html` destination. Supply the CSV only for a moving reference. Its parsed GPS week, seconds of week and WGS84 ECEF coordinates must match the recorded point count and SHA-256, including points outside the interval. Static coordinates are embedded.
+3. The command reads completed runs without migrating the library or processing IQ again. It prefers the original run ID when the start time, sample count and filename match. A unique metadata match allows a changed ID. Missing or ambiguous records fail. The reader checks snapshot digests and applies normal L5 validation to the selected window. SQLite may create temporary WAL support files beside a copy.
+4. A new file appears only if the entire regenerated HTML matches the input byte for byte. Changes to the rendering code or arithmetic can prevent a match even between development builds with the same version string. A match confirms reproducibility against the supplied library. It cannot authenticate a user declaration, prove the independence of a reference or establish the integrity of every V01 payload.
+
+The [U4 check](../scripts/check-u4-export.py) accepts `--experiment-report` to compare each run's 17 statistics and all ten traces against independent calculations and to reproduce the HTML from an unmigrated copy. See the [report checks](validation/0.8.2/README.md#offline-experiment-reports).
 
 ## Research figures
 
@@ -146,6 +212,8 @@ L1 C/A accepts analysis windows of at least 1 ms, including durations above 180 
   Its last valid value, when present, appears on a separate row with the elapsed
   milliseconds since that sample. Acquisition scan and A/B sections read the
   active plot state and continue to update while the epoch context is pinned.
+  Each section folds independently. The PRN and channel status remain in the
+  Satellite heading so a loss stays visible when its measurements are hidden.
 - **Observations** counts confirmed-lock satellites with finite C/N₀, Doppler,
   or pseudorange per metric. Pane PRN selection replaces the count plots with
   that satellite's history in the timeline window. A positive PVT age leaves a
@@ -214,6 +282,35 @@ related rows and 16 pt between groups. Apply the inset once per section. Charts
 share the section background, with grid lines and axes marking their data bounds.
 Small controls use a 4 pt radius. The satellite picker floats above the plots and
 keeps its own rounded boundary. Opening it must leave the data coordinates fixed.
+
+The [Runs controls](../crates/gnsscope/src/workbench/archive_view/controls.rs)
+and run tabs adapt the navigation typography and spacing of OpenCode's
+[Rune UI](https://github.com/anomalyco/opencode/tree/a258b4aceb3fbf8db1320445545d0a7ebd911a4b/packages/desktop/crates/opencode-ui).
+The workbench keeps its [pinned Rune revision](../crates/gnsscope/Cargo.toml).
+The OpenCode UI crate depends on `opencode-kit`. Both it and the separate
+[anomaly-rune-ui](https://github.com/anomalyco/anomaly-rune-ui/tree/fbc6a41185356f64129715625be288e5670123b6)
+library target other Rune revisions. The local icon buttons use 16 pt glyphs in 28 pt
+controls. Some title bar buttons narrow to 24 pt below 620 pt to fit the
+window chrome.
+
+The [Runs sidebar](../crates/gnsscope/src/workbench/archive_view.rs) follows
+OpenCode's [section spacing](https://github.com/anomalyco/opencode/blob/a258b4aceb3fbf8db1320445545d0a7ebd911a4b/packages/desktop/apps/desktop/src/shell/view/sidebar/section_head.rs).
+Navigation rows use a 28 pt height, 6 pt corner radius, 8 pt inset and 3 pt gap.
+Sections are 18 pt apart in a dock and 8 pt apart below 1080 pt. Names use
+13 pt regular text with a 16 pt line height in both states. Selection changes
+the foreground and neutral background while the text stays in place. Headings
+and timestamps use 12 pt text. The fixed header and the list have separate
+layout bounds so scrolling the list leaves the controls in place. See the
+[native comparisons](validation/0.8.2/README.md#single-line-run-navigation).
+
+Both sidebars share [navigation rows, headings and selection colors](../crates/gnsscope/src/workbench/sidebar.rs).
+The [right sidebar](../crates/gnsscope/src/workbench/config_view.rs) keeps the tabs
+and pin in a fixed header. Inspector, the settings snapshot and the editable draft
+have distinct scroll keys. The draft keeps validation and Start analysis or Add
+to queue below the scroll area. L1 C/A examples sit just above the action.
+The signal selector uses short labels with full names in tooltips and accessible
+labels. The draft uses the same switches as Settings. See the [before and after
+captures](validation/0.8.2/README.md#inspector-and-configuration).
 
 `typography.rs` selects native font families with embedded Inter as a fallback.
 CJK glyphs depend on the system font registry. Rune supplies text editing and

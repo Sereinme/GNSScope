@@ -1,0 +1,49 @@
+* { box-sizing: border-box }
+body { margin: 0; color: #182f43; background: #f2f6f8; font: 16px/1.55 system-ui, sans-serif }
+main { margin: 2rem auto; padding: clamp(1rem, 5vw, 3.5rem); max-width: 64rem; background: white }
+header { border-top: 4px solid #007561; padding-top: 1rem }
+header div { color: #007561; font-weight: 650; letter-spacing: .06em }
+h1 { font-size: clamp(1.75rem, 4vw, 2.5rem); line-height: 1.2; margin: .4rem 0 }
+h2 { font-size: 1.25rem; margin: 2rem 0 .65rem; break-after: avoid }
+p { margin: .6rem 0; color: #42566a; overflow-wrap: anywhere }
+.warning { border-left: 3px solid #a75807; padding-left: .75rem; color: #804005 }
+.scroll { overflow-x: auto }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: .9rem }
+td, th { padding: .45rem .6rem; border-bottom: 1px solid #dde6eb; text-align: right; white-space: nowrap }
+.sources :is(th, td):nth-child(2) { text-align: left; min-width: 10rem; white-space: normal; overflow-wrap: anywhere }
+th:first-child { text-align: left }
+th { font-weight: 600 }
+thead { background: #edf4f6 }
+figure { margin: 1.2rem 0; padding: .75rem; border: 1px solid #dde6eb; break-inside: avoid }
+svg { display: block; width: 100%; height: auto }
+figcaption { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; color: #42566a; font: .85rem/1.6 monospace }
+figcaption strong { font: 600 .85rem/1.6 system-ui, sans-serif }
+summary { cursor: pointer; overflow-wrap: anywhere; padding: .5rem 0; font-weight: 600 }
+pre { white-space: pre-wrap; padding: 1rem; background: #f2f6f8; overflow-wrap: anywhere }
+footer { border-top: 1px solid #ccd9df; margin-top: 2rem }
+@media screen and (max-width: 55rem) {
+  .sources { font-size: .82rem }
+  .sources :is(th, td) { padding: .45rem .3rem; white-space: normal }
+  .sources :is(th, td):nth-child(2) { min-width: 7.25rem }
+  .sources th:is(:first-child, :nth-child(4)) { white-space: nowrap }
+  .sources th:nth-child(n+5) { max-width: 7rem }
+}
+@media print {
+  body { background: white; font-size: 10pt; line-height: 1.35 }
+  main { margin: 0; padding: 0 }
+  header { padding-top: .5rem }
+  h1 { font-size: 20pt }
+  h2 { font-size: 13pt; margin: 1rem 0 .35rem }
+  p { margin: .4rem 0 }
+  .scroll { overflow: visible }
+  table { font-size: 8pt }
+  th, td { white-space: normal; padding: .25rem; overflow-wrap: anywhere }
+  .sources :is(th, td):nth-child(2) { min-width: 0 }
+  figure { padding: .4rem; margin: .5rem 0 }
+  figcaption, figcaption strong { font-size: 8pt }
+  details { display: inline-block; width: 100%; vertical-align: top }
+  summary { list-style: none }
+  details::details-content { display: block; content-visibility: visible }
+  tr, pre, footer { break-inside: avoid }
+  pre { font-size: 9pt; padding: .65rem }
+}

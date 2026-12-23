@@ -1,49 +1,59 @@
+use super::sidebar::*;
 use super::{
-    CONTROL_RADIUS, ITEM_GAP, Icon, MONO, RELATED_GAP, SECTION, TITLE, Theme, UI_BODY, UI_DETAIL,
-    button, command_key, divider, dot, icon_button, label, sidebar_panel,
+    CONTROL_RADIUS, CONTROL_SIZE, ITEM_GAP, Icon, MONO, NAV_DETAIL, RELATED_GAP, TITLE, Theme,
+    UI_BODY, UI_DETAIL, button, divider, dot, icon_button, label, scroll_pane,
 };
 use super::{ReplayFeedback, activate_button, literal, source_title};
 use crate::archive::{Outcome, Record, SnapshotSize};
 use crate::i18n;
 use crate::preferences::Language;
 use crate::{ARCHIVE_PAGE_SIZE, Dock, Selection, State, Status};
-use rune::tok::TextStyle;
 use rune::{Color, Cursor, El, col, el, row, text_input};
 use std::sync::atomic::Ordering;
 
+mod controls;
+pub(crate) use controls::open_search;
 mod landmarks;
 mod library;
+mod menu;
+pub(crate) use menu::RunMenu;
+pub(super) use menu::overlay;
 mod organizer;
 
-pub(super) fn view(state: &State, t: Theme) -> El {
-    let mut commands = row().gap(ITEM_GAP).center_y();
-    if state.displayed_source().is_some() {
-        commands = commands.child(activate_button(
-            icon_button(
-                t,
-                "runs-copy-settings",
-                "Copy to draft",
-                Icon::Copy,
-                false,
-                false,
-            ),
-            |s, _| s.copy_to_draft(),
-        ));
+const SCROLL: &str = "runs-scroll";
+
+pub(super) fn view(state: &State, t: Theme, guide: Option<El>) -> El {
+    let items = col().child(list(state, t)).children(guide);
+    col()
+        .transition(rune::Transition::none())
+        .min_h(0.)
+        .grow(1.)
+        .role("navigation")
+        .label(i18n::tr("Runs"))
+        .on_key_preview(controls::search_key)
+        .child(controls::header(state, t))
+        .child(scroll_pane(SCROLL, items))
+}
+
+fn list(state: &State, t: Theme) -> El {
+    let mut list = col()
+        .key("runs-panel")
+        .padding(RELATED_GAP)
+        .gap(if state.compact() {
+            RELATED_GAP
+        } else {
+            SECTION_GAP
+        });
+    // Search results stay next to their query, even with a long queue.
+    let searching = controls::searching(state);
+    if searching {
+        list = list.child(history(state, t));
     }
-    let mut top = col().gap(RELATED_GAP).child(
-        row()
-            .center_y()
-            .justify_between()
-            .child(label("Runs", TITLE, t.ink))
-            .child(
-                commands.child(
-                    icon_button(t, "new-analysis", "New analysis", Icon::New, false, false)
-                        .help_keys([command_key('N')])
-                        .on_press(State::open_draft),
-                ),
-            ),
-    );
-    if let Some(source) = &state.source {
+    // Saved jobs already have a row. Keep an independent entry for live jobs,
+    // previews and results that could not be saved.
+    if let Some(source) = &state.source
+        && (state.busy() || state.latest_record.is_none())
+    {
         let stopping = state.busy()
             && state
                 .cancellation
@@ -59,30 +69,26 @@ pub(super) fn view(state: &State, t: Theme) -> El {
             Status::Ready => ("Preview", t.cyan),
         };
         let selected = matches!(state.selection, Selection::Latest);
-        let mut latest = run_row(t, selected)
+        let mut latest = navigation(col().gap(ROW_GAP).px(RELATED_GAP).py(6.), t, selected)
             .key("latest-run")
-            .label(format!("{title}, {}", source.name()))
-            .child(
-                row()
-                    .center_y()
-                    .justify_between()
-                    .child(label(
-                        if state.busy() { "ACTIVE" } else { "LATEST" },
-                        SECTION,
-                        t.muted,
-                    ))
-                    .child(status(title, ink)),
-            )
+            .a11y_value(if selected {
+                i18n::tr("Selected")
+            } else {
+                String::new()
+            })
+            .help(library::source_detail(source))
+            .label(format!("{}, {}", i18n::tr(title), source_title(source)))
+            .child(status(title, ink))
             .child(
                 literal(
                     state
                         .latest_record
                         .and_then(|id| state.projects.run_name(id))
                         .map_or_else(|| run_title(source, state.active_settings), str::to_owned),
-                    UI_BODY,
-                    t.ink,
+                    ROW_LABEL,
+                    row_ink(t, selected),
                 )
-                .truncate(),
+                .truncate_middle(),
             );
         if state.busy() {
             let fraction =
@@ -99,8 +105,8 @@ pub(super) fn view(state: &State, t: Theme) -> El {
                     row()
                         .center_y()
                         .justify_between()
-                        .child(label(format!("{elapsed:.2} s"), MONO, t.muted))
-                        .child(label(progress, MONO, ink).key("runs-progress")),
+                        .child(label(format!("{elapsed:.2} s"), NAV_DETAIL, t.muted))
+                        .child(label(progress, NAV_DETAIL, ink).key("runs-progress")),
                 )
                 .child(
                     row()
@@ -160,23 +166,22 @@ pub(super) fn view(state: &State, t: Theme) -> El {
                     ),
             );
         }
-        top = top.child(active);
+        list = list.child(active);
     }
-    let mut list = sidebar_panel().key("runs-panel").child(top);
     if !state.queue.is_empty() {
         let closed = state.panels.queue_closed;
-        let mut queue = col().gap(RELATED_GAP).child(divider(t)).child(
-            heading(
-                t,
-                "queue-toggle",
-                "QUEUE",
-                state.queue.len().to_string(),
-                closed,
-            )
-            .on_press(|s: &mut State| s.panels.queue_closed = !s.panels.queue_closed),
-        );
+        let head = heading(
+            t,
+            "queue-toggle",
+            state.ui.language.choose("Queue", "等待队列"),
+            closed,
+        )
+        .child(label(state.queue.len().to_string(), NAV_DETAIL, t.quiet).key("queue-count"));
+        let mut queue = col().gap(ROW_GAP).child(activate_button(head, |s, _| {
+            s.panels.queue_closed = !s.panels.queue_closed;
+        }));
         if !closed {
-            let mut items = col();
+            let mut items = col().gap(ROW_GAP);
             for (index, (source, settings)) in state.queue.iter().enumerate() {
                 let span = if settings.cnav() {
                     settings.signal.title().to_owned()
@@ -185,76 +190,41 @@ pub(super) fn view(state: &State, t: Theme) -> El {
                 } else {
                     format!("{} ms", settings.duration_ms)
                 };
-                let selected = matches!(state.selection,Selection::Queued(i) if i==index);
+                let selected = matches!(state.selection, Selection::Queued(i) if i == index);
+                let name = source_title(source);
+                let item = entry_button(t, selected)
+                    .key(format!("queue-open-{index}"))
+                    .help(format!("{}\n{span}", library::source_detail(source)))
+                    .label(format!(
+                        "{} {} · {name} · {span}",
+                        i18n::tr("Queued"),
+                        index + 1
+                    ))
+                    .child(label(format!("{:02}", index + 1), NAV_DETAIL, t.quiet))
+                    .child(
+                        literal(name, ROW_LABEL, row_ink(t, selected))
+                            .group_color(t.ink)
+                            .min_w(0.)
+                            .grow(1.)
+                            .truncate_middle(),
+                    );
                 items = items.child(
-                    row()
-                        .center_y()
-                        .gap(ITEM_GAP)
-                        .radius(CONTROL_RADIUS)
-                        .fill(selection_fill(t, selected))
-                        .child(
-                            run_row(t, false)
-                                .key(format!("queue-open-{index}"))
-                                .a11y_value(if selected { "Selected" } else { "" })
-                                .label(format!(
-                                    "{} {} · {} · {}",
-                                    i18n::tr("Queued"),
-                                    index + 1,
-                                    source_title(source),
-                                    span
-                                ))
-                                .grow(1.)
-                                .min_w(0.)
-                                .child(
-                                    literal(
-                                        format!("{:02}  {}", index + 1, source_title(source)),
-                                        UI_BODY,
-                                        t.ink,
-                                    )
-                                    .truncate(),
-                                )
-                                .child(label(span, MONO, t.muted).truncate())
-                                .on_press(move |s: &mut State| s.open_queue(index)),
-                        )
-                        .child(
-                            icon_button(
-                                t,
-                                format!("queue-up-{index}"),
-                                "Move queued analysis up",
-                                Icon::Up,
-                                false,
-                                index == 0,
-                            )
-                            .on_press(move |s: &mut State| s.move_queued(index, true)),
-                        )
-                        .child(
-                            icon_button(
-                                t,
-                                format!("queue-down-{index}"),
-                                "Move queued analysis down",
-                                Icon::Down,
-                                false,
-                                index + 1 == state.queue.len(),
-                            )
-                            .on_press(move |s: &mut State| s.move_queued(index, false)),
-                        )
-                        .child(
-                            icon_button(
-                                t,
-                                format!("queue-remove-{index}"),
-                                "Remove queued analysis",
-                                Icon::Close,
-                                false,
-                                false,
-                            )
-                            .on_press(move |s: &mut State| s.remove_queued(index)),
-                        ),
+                    entry_row(t, selected)
+                        .child(activate_button(item, move |s, _| s.open_queue(index)))
+                        .child(RunMenu::Queue(index).trigger(state, t)),
                 );
             }
             queue = queue.child(items);
         }
         list = list.child(queue);
     }
+    if searching {
+        return list;
+    }
+    landmarks_view(state, t, list.child(history(state, t)))
+}
+
+fn history(state: &State, t: Theme) -> El {
     let query = state.archive_query.text.trim().to_lowercase();
     let entries: Vec<_> = state
         .records
@@ -265,98 +235,23 @@ pub(super) fn view(state: &State, t: Theme) -> El {
         })
         .collect();
     let total = state.records.len();
-    let summary = if total == entries.len() {
+    let summary = if total == entries.len() && state.ui.language == Language::Chinese {
+        format!("{total} 条")
+    } else if total == entries.len() {
         format!("{total} saved")
     } else if state.ui.language == Language::Chinese {
         format!("{} / {total} 条", entries.len())
     } else {
         format!("{} of {total}", entries.len())
     };
-    let mut history = col().gap(RELATED_GAP).child(divider(t)).child(
-        heading(
-            t,
-            "archive-toggle",
-            "HISTORY",
-            summary,
-            state.panels.history_closed,
-        )
-        .on_press(|s: &mut State| s.panels.history_closed = !s.panels.history_closed),
-    );
+    let mut history = col()
+        .key("run-history")
+        .gap(ROW_GAP)
+        .child(controls::tools(state, t, summary));
     if state.panels.history_closed {
-        return list.child(history);
+        return history;
     }
-    let lang = state.ui.language;
-    history = history.child(organizer::view(state, t));
-    let file_bytes = state
-        .archive
-        .as_ref()
-        .and_then(|archive| archive.file_bytes());
-    let total_size = storage_text(lang.choose("Library files", "库文件占用"), file_bytes, lang);
-    let total_help = lang.choose(
-        "Sum of database, WAL and shared-memory file sizes at the last history load or run save. Original recordings are stored separately.",
-        "上次读取历史或保存任务时，数据库、WAL 和共享内存文件的大小之和。原始录制文件单独存放。",
-    );
-    history = history.child(
-        literal(total_size, UI_DETAIL, t.muted)
-            .key("archive-file-size")
-            .help(storage_help(file_bytes, lang, total_help)),
-    );
-    let search = text_input(&state.archive_query, UI_BODY)
-        .key("archive-search")
-        .label(i18n::tr("Search runs"))
-        .single_line()
-        .w_full()
-        .color(t.ink)
-        .padding(6.0)
-        .radius(CONTROL_RADIUS)
-        .pl(27.)
-        .hover(t.ink.alpha(0.08))
-        .border(1.0, t.border)
-        .focus_ring(1.0, 1.0, t.cyan)
-        .placeholder(
-            lang.choose("Name, note, path or #ID", "名称、备注、路径或编号"),
-            t.quiet,
-        )
-        .help(lang.choose(
-            "Search project, recording, run, notes, date or #ID",
-            "搜索项目、录制、运行、备注、日期或编号",
-        ))
-        .on_edit(|s: &mut State| &mut s.archive_query)
-        .on_input_change(|s: &mut State, _| {
-            s.archive_limit = ARCHIVE_PAGE_SIZE;
-            s.projects.collapsed.clear();
-        });
-    let mut filters = row().gap(ITEM_GAP).flex_wrap();
-    for (outcome, key, title) in [
-        (None, "archive-all", "All"),
-        (Some(Outcome::Complete), "archive-complete", "Done"),
-        (Some(Outcome::Cancelled), "archive-cancelled", "Cancelled"),
-        (Some(Outcome::Failed), "archive-failed", "Failed"),
-    ] {
-        let active = outcome == state.archive_filter;
-        filters = filters.child(
-            button(t, key, title, active, false)
-                .px(4.)
-                .h(22.)
-                .grow(1.)
-                .role("radio")
-                .checked(active)
-                .on_press(move |s: &mut State| {
-                    s.archive_filter = outcome;
-                    s.archive_limit = ARCHIVE_PAGE_SIZE;
-                    s.projects.collapsed.clear();
-                }),
-        );
-    }
-    history = history
-        .child(
-            el().child(search)
-                .child(Icon::Search.draw(16., t.quiet).absolute(8., 6.)),
-        )
-        .child(filters);
-    if !entries.is_empty() {
-        history = history.child(library::view(state, t, &entries));
-    }
+    history = history.children(organizer::view(state, t));
     if entries.is_empty() {
         history = history.child(
             label(
@@ -365,33 +260,50 @@ pub(super) fn view(state: &State, t: Theme) -> El {
                 } else {
                     "No matching runs."
                 },
-                UI_BODY,
-                t.muted,
+                ROW_LABEL,
+                t.quiet,
             )
+            .px(RELATED_GAP)
+            .py(6.)
             .key("archive-empty"),
         );
         if total > 0 {
             history = history.child(organizer::reset_filters(state, t));
         }
-    } else if entries.len() > state.archive_limit {
-        history = history.child(
-            button(t, "archive-more", "Show more", false, false)
-                .on_press(|s: &mut State| s.archive_limit += ARCHIVE_PAGE_SIZE),
-        );
+    } else {
+        history = history.child(library::view(state, t, &entries));
+        if entries.len() > state.archive_limit {
+            history = history.child(
+                button(t, "archive-more", "Show more", false, false)
+                    .on_press(|s: &mut State| s.archive_limit += ARCHIVE_PAGE_SIZE),
+            );
+        }
     }
-    list = list.child(history);
+    history
+}
+
+fn landmarks_view(state: &State, t: Theme, mut list: El) -> El {
     if let Some(run) = state.display_run() {
         let settings = state.shown_settings();
         let jumps = landmarks::for_run(run);
         if !jumps.is_empty() {
-            let heading = col().gap(RELATED_GAP).child(divider(t)).child(label(
-                "RUN LANDMARKS",
-                SECTION,
-                t.muted,
-            ));
+            let closed = state.panels.landmarks_closed;
+            let head = heading(
+                t,
+                "landmarks-toggle",
+                state.ui.language.choose("Key events", "关键事件"),
+                closed,
+            );
+            let section = col().gap(ROW_GAP).child(activate_button(head, |s, _| {
+                s.panels.landmarks_closed = !s.panels.landmarks_closed;
+            }));
+            if closed {
+                return list.child(section);
+            }
             let mut items = col();
-            for landmarks::Jump { idx, kind, prn } in jumps {
-                let (key, title, ink) = kind.display(t);
+            let count = jumps.len();
+            for (i, landmarks::Jump { idx, kind, prn }) in jumps.into_iter().enumerate() {
+                let (key, title) = kind.display();
                 let visible_title = match kind {
                     landmarks::Kind::Loss => crate::loss::Incident::ConfirmedLoss.short(),
                     landmarks::Kind::TrialFailure => crate::loss::Incident::TrialFailed.short(),
@@ -401,86 +313,98 @@ pub(super) fn view(state: &State, t: Theme) -> El {
                 let time = super::time_readout(ms);
                 let target = prn.map_or_else(|| time.clone(), |prn| format!("G{prn:02} · {time}"));
                 let selected = state.cursor() == idx;
-                items = items.child(
-                    row()
-                        .key(key)
-                        .role("button")
-                        .focusable(true)
-                        .label(format!("{} · {target}", i18n::tr(title)))
-                        .focus_ring(1., 1., t.cyan)
-                        .cursor(Cursor::Pointer)
-                        .center_y()
-                        .gap(RELATED_GAP)
-                        .px(RELATED_GAP)
-                        .py(5.)
-                        .radius(CONTROL_RADIUS)
-                        .fill(selection_fill(t, selected))
-                        .hover(if selected {
-                            t.cyan.alpha(0.17)
-                        } else {
-                            t.ink.alpha(0.08)
-                        })
-                        .child(dot(ink))
-                        .child(
-                            label(
-                                visible_title,
-                                UI_BODY,
-                                if selected { t.cyan } else { t.ink },
-                            )
-                            .grow(1.)
-                            .min_w(0.)
-                            .truncate(),
+                let marker = event_marker(t, selected, i == 0, i + 1 == count);
+                let jump = navigation(row(), t, false)
+                    .key(key)
+                    .label(format!("{} · {target}", i18n::tr(title)))
+                    .help(format!("{} · {target}", i18n::tr(title)))
+                    .center_y()
+                    .gap(RELATED_GAP)
+                    .px(RELATED_GAP)
+                    .h(CONTROL_SIZE)
+                    .child(marker.a11y_hidden())
+                    .child(
+                        label(
+                            visible_title,
+                            ROW_LABEL,
+                            if selected { t.cyan } else { t.muted },
                         )
-                        .child(label(time, MONO, t.ink))
-                        .on_press(move |s: &mut State| {
-                            s.navigate(|s| {
-                                s.locate_event(idx, prn);
-                                s.set_focus_prn(prn);
-                                s.shortcuts = false;
-                            })
-                        }),
-                );
+                        .group_color(t.ink)
+                        .grow(1.)
+                        .min_w(0.)
+                        .truncate(),
+                    )
+                    .child(label(time, SECONDARY, t.quiet));
+                items = items.child(activate_button(jump, move |s, _| {
+                    s.navigate(|s| {
+                        s.locate_event(idx, prn);
+                        s.set_focus_prn(prn);
+                        s.shortcuts = false;
+                    })
+                }));
             }
-            list = list.child(heading.child(items));
+            list = list.child(section.child(items));
         }
     }
     list
 }
 
-fn heading(t: Theme, key: &'static str, title: &'static str, count: String, closed: bool) -> El {
-    row()
-        .key(key)
-        .role("button")
-        .label(format!("Toggle {title}"))
-        .cursor(Cursor::Pointer)
-        .focusable(true)
-        .focus_ring(1.0, 1.0, t.cyan)
-        .radius(CONTROL_RADIUS)
-        .hover(t.ink.alpha(0.08))
-        .center_y()
-        .gap(RELATED_GAP)
-        .py(ITEM_GAP)
-        .child(label(title, SECTION, t.muted).grow(1.0))
-        .child(
-            label(count, UI_DETAIL.features("'tnum' 1"), t.muted).key(if title == "HISTORY" {
-                "archive-count"
-            } else {
-                "queue-count"
-            }),
-        )
-        .expanded(!closed)
-        .child(super::icons::disclosure(closed, t))
-}
-fn selection_fill(t: Theme, selected: bool) -> Color {
-    if selected {
-        t.cyan.alpha(0.12)
-    } else {
-        Color::TRANSPARENT
-    }
+fn event_marker(t: Theme, selected: bool, first: bool, last: bool) -> El {
+    let half = CONTROL_SIZE / 2.;
+    let line = el().w(1.).fill(t.ink.alpha(0.15)).pin(
+        Some(7.5),
+        Some(if first { half } else { 0. }),
+        None,
+        Some(if last { half } else { 0. }),
+    );
+    let point = el()
+        .size(6., 6.)
+        .radius(3.)
+        .fill(if selected { t.cyan } else { t.sidebar })
+        .border(1., if selected { t.cyan } else { t.quiet });
+    el().size(16., CONTROL_SIZE)
+        .center()
+        .child(line)
+        .child(point)
 }
 
-fn run_row(t: Theme, selected: bool) -> El {
-    col()
+fn entry_row(t: Theme, selected: bool) -> El {
+    row()
+        .center_y()
+        .hover_group()
+        .radius(NAV_RADIUS)
+        .hover(t.ink.alpha(0.055))
+        .fill(selection_fill(t, selected))
+}
+
+fn row_ink(t: Theme, selected: bool) -> Color {
+    if selected { t.ink } else { t.muted }
+}
+
+fn nav_action(t: Theme, icon: Icon, name: &str, selected: bool) -> El {
+    navigation(row(), t, selected)
+        .label(name)
+        .help(name)
+        .help_delay(super::HELP_DELAY)
+        .h(CONTROL_SIZE)
+        .px(RELATED_GAP)
+        .gap(RELATED_GAP)
+        .center_y()
+        .child(icon.draw(16., t.muted))
+        .child(
+            literal(name, ROW_LABEL, t.ink)
+                .min_w(0.)
+                .grow(1.)
+                .truncate(),
+        )
+}
+
+fn entry_button(t: Theme, selected: bool) -> El {
+    row()
+        .center_y()
+        .min_w(0.)
+        .w(0.)
+        .grow(1.)
         .role("button")
         .a11y_value(if selected {
             i18n::tr("Selected")
@@ -488,18 +412,13 @@ fn run_row(t: Theme, selected: bool) -> El {
             String::new()
         })
         .focusable(true)
-        .focus_ring(1.0, 1.0, t.cyan)
+        .focus_ring(1.0, 0., t.cyan)
         .cursor(Cursor::Pointer)
-        .gap(ITEM_GAP)
-        .px(RELATED_GAP)
-        .py(7.0)
-        .radius(CONTROL_RADIUS)
-        .fill(selection_fill(t, selected))
-        .hover(if selected {
-            t.cyan.alpha(0.17)
-        } else {
-            t.ink.alpha(0.08)
-        })
+        .gap(RELATED_GAP)
+        .pl(RELATED_GAP)
+        .h(CONTROL_SIZE)
+        .radius(NAV_RADIUS)
+        .press(t.ink.alpha(0.10))
 }
 fn status(name: &str, ink: Color) -> El {
     row()
@@ -520,81 +439,119 @@ fn run_title(source: &crate::Source, settings: crate::Settings) -> String {
     }
 }
 
-fn record_row(state: &State, record: &Record, time: &str, t: Theme) -> El {
+fn record_row(
+    state: &State,
+    record: &Record,
+    name: &str,
+    show_id: bool,
+    stamp: Option<String>,
+    t: Theme,
+) -> El {
     let id = record.id;
     let feedback = ReplayFeedback::current(state).filter(|feedback| feedback.id() == id);
-    let selected = state.history().is_some_and(|r| r.entry.id == id);
+    let selected = state.history().is_some_and(|r| r.entry.id == id)
+        || (matches!(state.selection, Selection::Latest) && state.latest_record == Some(id));
     let size = state
         .archive
         .as_ref()
         .map_or(SnapshotSize::Unknown, |archive| archive.snapshot_size(id));
     let lang = state.ui.language;
-    let source = state
-        .projects
-        .run_name(id)
-        .map_or_else(|| run_title(&record.source, record.settings), str::to_owned);
     let size_label = snapshot_size_text(size, lang);
     let bytes = match size {
         SnapshotSize::Bytes(bytes) => Some(bytes),
         _ => None,
     };
-    let size_help = lang.choose(
-        "Saved snapshot payload only. Older runs and some scans may have no acquisition matrix. Run metadata and SQLite overhead count toward library files.",
-        "仅计已保存快照的负载。早期任务与部分扫描可能缺少捕获矩阵。任务元数据与 SQLite 开销计入库文件占用。",
-    );
+    let date = record.date();
+    let mut help = library::run_help(state, record, &date);
+    help.push_str(&format!("\n{size_label}"));
+    if let Some(bytes) = bytes {
+        help.push_str(&format!(" ({bytes} {})", lang.choose("bytes", "字节")));
+    }
     let (title, ink) = feedback.map_or_else(
         || (record.outcome.label(), outcome_ink(record.outcome, t)),
         |feedback| feedback.status(t),
     );
-    let control = run_row(t, selected)
-        .min_w(0.)
-        .grow(1.)
-        .w(0.)
+    let mark = match feedback {
+        Some(ReplayFeedback::Loading(_)) => Some(Icon::Clock),
+        Some(ReplayFeedback::Failed(_)) => Some(Icon::Failed),
+        None => match record.outcome {
+            Outcome::Complete => None,
+            Outcome::Cancelled => Some(Icon::Cancelled),
+            Outcome::Failed => Some(Icon::Failed),
+        },
+    };
+    let favorite = state.projects.favorite(id);
+    let starred = lang.choose("Favorite", "已收藏");
+    let mut status = i18n::tr(title);
+    if favorite {
+        status.push_str(&format!(" · {starred}"));
+    }
+    help.push_str(&format!("\n{status}"));
+    let menu = RunMenu::History(id);
+    let display_name = if show_id {
+        format!("{name} · #{id}")
+    } else {
+        name.to_owned()
+    };
+    // The last 28 pt belong to the actions button. Reveal it in place of the
+    // timestamp, keeping the name and its markers still under the pointer.
+    let control = entry_button(t, selected)
+        .gap(ITEM_GAP)
         .key(format!("record-{id}"))
-        .help(library::run_help(state, record))
+        .help(help)
         .help_delay(super::HELP_DELAY)
         .label(format!(
-            "{source}, {} {id}, {} · {size_label}",
+            "{name}, {} {id}, {date} · {status} · {size_label}",
             lang.choose("run", "任务"),
-            i18n::tr(title),
         ))
         .child(
-            literal(
-                source,
-                if selected {
-                    TextStyle::new(13., 520.)
-                } else {
-                    UI_BODY
-                },
-                t.ink,
-            )
-            .truncate(),
+            literal(display_name, ROW_LABEL, row_ink(t, selected))
+                .key(format!("record-name-{id}"))
+                .group_color(t.ink)
+                .grow(1.)
+                .min_w(0.)
+                .truncate_middle(),
         )
-        .child(
-            row()
-                .center_y()
-                .gap(ITEM_GAP)
-                .child(
-                    label(format!("#{id}  {time}"), MONO, t.muted)
-                        .grow(1.)
-                        .min_w(0.)
-                        .truncate(),
-                )
-                .child(status(title, ink).key(format!("record-status-{id}"))),
-        )
-        .child(
-            literal(size_label, UI_DETAIL, t.muted)
-                .truncate()
-                .key(format!("record-snapshot-size-{id}"))
-                .help(storage_help(bytes, lang, size_help)),
-        )
+        .children((favorite || mark.is_none()).then(|| {
+            el().size(16., 16.).center().children(favorite.then(|| {
+                Icon::Star
+                    .draw(14., t.muted)
+                    .key(format!("run-starred-{id}"))
+                    .label(starred)
+                    .help(starred)
+            }))
+        }))
+        .children(mark.map(|icon| {
+            icon.draw(15., ink)
+                .key(format!("record-status-{id}"))
+                .label(i18n::tr(title))
+                .help(i18n::tr(title))
+        }))
         .keyboard_focus_only()
         .preserve_focus_on_press(true);
-    row()
-        .center_y()
-        .gap(ITEM_GAP)
-        .child(activate_button(control, move |s, _| s.open_replay(id)))
-        .child(organizer::run_tools(state, t, id))
+    entry_row(t, selected)
+        .key(format!("record-row-{id}"))
+        .child(activate_button(control, move |s, _| {
+            if matches!(s.selection, Selection::Latest) && s.latest_record == Some(id) {
+                s.cancel_replay();
+                s.dock = Dock::Analysis;
+            } else {
+                s.open_replay(id);
+            }
+        }))
+        .children(
+            stamp
+                .filter(|_| !favorite && mark.is_none() && state.run_menu.as_ref() != Some(&menu))
+                .map(|time| {
+                    literal(time, SECONDARY, t.quiet)
+                        .key(format!("record-time-{id}"))
+                        .pin(None, Some(6.), Some(RELATED_GAP), None)
+                        .inert()
+                        .a11y_hidden()
+                        .group_opacity(1., 0.)
+                }),
+        )
+        .child(menu.trigger(state, t))
 }
 
 fn snapshot_size_text(size: SnapshotSize, lang: Language) -> String {

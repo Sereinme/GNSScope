@@ -36,6 +36,7 @@ impl Sample {
     }
 }
 pub(crate) struct Reference {
+    run_id: Option<i64>,
     name: String,
     settings: Settings,
     samples: Vec<Sample>,
@@ -54,6 +55,7 @@ impl Reference {
             .filter_map(|i| Sample::at(r, i, settings))
             .collect();
         s.reference = Some(Self {
+            run_id: s.completed_run_id(),
             name,
             settings,
             samples,
@@ -368,6 +370,7 @@ mod tests {
         let a = run_at([0, 40, 120], settings_a);
         let b = run_at([40, 60, 120], settings_b);
         let reference = Reference {
+            run_id: None,
             name: "A".into(),
             settings: settings_a,
             samples: (0..3)

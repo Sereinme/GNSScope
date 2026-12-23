@@ -31,3 +31,8 @@ pub(super) const TITLE: TextStyle = TextStyle::new(14., 560.).tracking(-0.15);
 pub(super) const SECTION: TextStyle = TextStyle::new(11., 500.).tracking(0.25);
 pub(super) const UI_BODY: TextStyle = TextStyle::new(13., 400.);
 pub(super) const UI_DETAIL: TextStyle = TextStyle::new(11.5, 400.);
+
+// Keep navigation labels on the same baseline across the sidebar and run tabs.
+pub(super) const NAV_LABEL: TextStyle = TextStyle::new(13., 440.).lh(16.).tracking(-0.04);
+pub(super) const NAV_ACTIVE: TextStyle = TextStyle::new(13., 530.).lh(16.).tracking(-0.04);
+pub(super) const NAV_DETAIL: TextStyle = TextStyle::new(12., 440.).lh(16.).features("'tnum' 1");

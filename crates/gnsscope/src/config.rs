@@ -292,9 +292,9 @@ pub enum Field {
 
 impl Field {
     pub const GROUPS: [(&'static str, &'static [Field]); 4] = [
-        ("INPUT", &[Self::Rate, Self::If, Self::Duration]),
+        ("Input", &[Self::Rate, Self::If, Self::Duration]),
         (
-            "ACQUISITION",
+            "Acquisition",
             &[
                 Self::Prn,
                 Self::Integration,
@@ -307,7 +307,7 @@ impl Field {
             ],
         ),
         (
-            "TRACKING",
+            "Tracking",
             &[
                 Self::Dll,
                 Self::Pll,
@@ -376,8 +376,11 @@ const SAMPLE_RATE_KSPS: std::ops::RangeInclusive<usize> = 1_023..=24_000;
 #[derive(Default)]
 pub(crate) struct PanelState {
     pub history_closed: bool,
+    pub search_open: bool,
     pub queue_closed: bool,
+    pub landmarks_closed: bool,
     pub sections_closed: [bool; 6],
+    pub inspector_closed: [bool; 6],
 }
 
 pub struct Draft {

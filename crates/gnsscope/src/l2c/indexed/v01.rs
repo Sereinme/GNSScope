@@ -123,6 +123,40 @@ fn make_copy(change: Change) -> archive::Result<(Archive, Connection, std::path:
     Ok((library, db, dir))
 }
 
+#[test]
+fn delete_record_checks_legacy_ownership_and_preserves_user_files() -> archive::Result<()> {
+    let (archive, db, dir) = make_copy(Change::None)?;
+    let record = archive.records()?.remove(0);
+    db.execute_batch("INSERT INTO analysis_runs SELECT 2,source,outcome,started_at,samples,scans,detected,message,snapshot,settings FROM analysis_runs WHERE id=1")?;
+    assert!(archive.delete_record(&record).is_err());
+    assert!(dir.join("epochs/records").is_file());
+    db.execute("DELETE FROM analysis_runs WHERE id=2", [])?;
+    db.execute_batch("CREATE TRIGGER blocked BEFORE DELETE ON analysis_runs BEGIN SELECT RAISE(ABORT, 'busy'); END;")?;
+    assert!(archive.delete_record(&record).is_err());
+    assert!(archive.load(record.id)?.is_some());
+    db.execute_batch("DROP TRIGGER blocked")?;
+    fs::write(dir.join("epochs/export.csv"), "preserved")?;
+    #[cfg(unix)]
+    {
+        let epochs = dir.join("epochs");
+        let other = dir.with_extension("other");
+        fs::rename(&epochs, &other)?;
+        std::os::unix::fs::symlink(fs::canonicalize(&other)?, &epochs)?;
+        assert!(archive.delete_record(&record).is_err());
+        assert!(other.join("records").is_file());
+        fs::remove_file(&epochs)?;
+        fs::rename(&other, &epochs)?;
+    }
+    assert!(archive.delete_record(&record)?.is_none());
+    assert!(archive.records()?.is_empty());
+    assert!(!dir.join("epochs/records").exists() && !dir.join("complete").exists());
+    assert_eq!(
+        fs::read_to_string(dir.join("epochs/export.csv"))?,
+        "preserved"
+    );
+    Ok(())
+}
+
 fn check_notice(entry: crate::Record, run: Run, language: Language) {
     let mut state = State {
         width: 540.,

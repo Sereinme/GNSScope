@@ -1,41 +1,25 @@
 //! Release benchmark for the production-shaped batched PCPS acquisition path.
 
 use gnss_core::acquisition::{PcpsAcquisition, PcpsConfig};
-use gnss_core::io::{IqFormat, IqReader};
-use num_complex::Complex;
 use std::hint::black_box;
-use std::path::Path;
 use std::time::Instant;
 
-const DATA_FILE: &str = "../../data/202306202155/Data202306202155(2).dat";
-const FS: f64 = 10_230_000.0;
+#[path = "support/labsat_2023.rs"]
+mod labsat;
 const PRNS: &[usize] = &[9, 11, 22, 27];
 
 #[test]
-#[ignore = "batched acquisition throughput benchmark; use a release build"]
+#[ignore = "requires June 2023 LabSat IQ (GNSSCOPE_LABSAT_2023_IQ), release PCPS benchmark"]
 fn benchmark_batched_pcps_on_real_labsat_iq() {
-    let data_path = Path::new(DATA_FILE);
-    assert!(
-        data_path.is_file(),
-        "SKIP: missing benchmark IQ {}",
-        data_path.display()
-    );
-
-    let iterations = std::env::var("GNSSCOPE_ACQUISITION_BENCHMARK_RUNS")
-        .ok()
-        .and_then(|value| value.parse::<usize>().ok())
-        .unwrap_or(5);
+    let iterations = std::env::var("GNSSCOPE_ACQUISITION_BENCHMARK_RUNS").map_or(5, |value| {
+        value.parse::<usize>().expect("integer scan count")
+    });
+    assert!(iterations > 0, "at least one acquisition scan is required");
     let integrations = 10;
-    let sample_count = FS as usize / 1_000 * integrations;
-    let mut samples = vec![Complex::new(0.0, 0.0); sample_count];
-    let mut reader = IqReader::open(data_path, IqFormat::Int8).expect("open LabSat IQ");
-    let samples_read = reader
-        .read(&mut samples, sample_count)
-        .expect("read LabSat acquisition window");
-    assert_eq!(samples_read, sample_count);
+    let samples = labsat::window(&labsat::recording(), integrations);
 
     let config = PcpsConfig {
-        fs: FS,
+        fs: labsat::FS,
         if_freq: 0.0,
         doppler_center_hz: 0.0,
         doppler_max: 10_000.0,

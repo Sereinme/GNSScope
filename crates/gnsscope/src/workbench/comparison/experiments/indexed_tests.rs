@@ -215,6 +215,45 @@ fn measure_six_channels() {
     let loc = locator();
     let mode = std::env::var("COMPARE_MODE").unwrap();
     let end = duration() as f64;
+    if mode == "html" {
+        use std::io::{BufWriter, Write};
+        let db = Archive::existing().unwrap();
+        let records = db.records().unwrap();
+        assert_eq!(records.len(), 1);
+        let id = records[0].id;
+        let q = Request {
+            prefs: Prefs {
+                ids: vec![id],
+                base: Some(id),
+                ..Default::default()
+            },
+            settings: vec![records[0].settings],
+            input: Input::Static([6378137., 0., 0.]),
+            cancel: Arc::default(),
+        };
+        let r = Cache::default().compute(&db, &q).unwrap().unwrap();
+        assert!(r.rows[0].raw.is_empty());
+        let timer = Instant::now();
+        let path = std::env::var_os("COMPARE_OUTPUT").unwrap();
+        let mut out = BufWriter::new(std::fs::File::create_new(path).unwrap());
+        export::publication::write(
+            &mut out,
+            &q.prefs,
+            &r,
+            &records,
+            Language::English,
+            &q.cancel,
+        )
+        .unwrap();
+        out.flush().unwrap();
+        out.get_ref().sync_all().unwrap();
+        println!(
+            "mode={mode} seconds={end} export_ms={:.3} bytes={}",
+            timer.elapsed().as_secs_f64() * 1000.,
+            out.get_ref().metadata().unwrap().len()
+        );
+        return;
+    }
     let mut p = Prefs {
         prn: None,
         require_cl: false,

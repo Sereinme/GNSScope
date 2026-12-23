@@ -45,9 +45,10 @@ impl Gps {
     }
 }
 
+#[derive(Clone)]
 pub(super) enum Truth {
     Static(Point),
-    Dynamic(Vec<(Gps, Point)>),
+    Dynamic(std::sync::Arc<[(Gps, Point)]>),
 }
 
 pub(super) fn point(fields: &[&str]) -> Option<Point> {
@@ -113,7 +114,7 @@ impl Truth {
             }
         }
         if !rows.is_empty() {
-            Ok(Self::Dynamic(rows))
+            Ok(Self::Dynamic(rows.into()))
         } else {
             stationary.map(Self::Static).ok_or(1)
         }

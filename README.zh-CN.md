@@ -2,9 +2,14 @@
 
 [English](README.md) · **简体中文** · [工作台使用指南](crates/gnsscope/README.md) · [接收机验证报告](docs/receiver-readiness-audit.md)
 
-GNSScope 是用 Rust 编写的 **GPS 离线软件接收机**。可分别处理 L1 C/A、L2C 和 L5 录制，查看哪些卫星参与了定位，导出图表和原始观测量。0.8.1 改进了 L5 锁定判决，加快后台分析期间的总览回放，降低长时实验对照的导出内存占用。现在可以在**设置 → 关于**中检查更新。
+GNSScope 是用 Rust 编写的 **GPS 离线软件接收机**。可分别处理 L1 C/A、L2C 和 L5 录制，查看哪些卫星参与了定位，导出图表和原始观测量。0.8.2 将运行记录收为单行，方便搜索和切换。回放时可以在右栏固定某颗卫星的读数，实验结束后还可以导出能在另一工作区复算的离线报告。
 
-[下载 GNSScope 0.8.1](https://github.com/Sereinme/GNSScope/releases/tag/v0.8.1) · [18 秒模拟演示](docs/screenshots/v080/review-zh.gif) · [版本说明](docs/releases/v0.8.1.md#简体中文) · [备份与回退](#备份与回退)
+[下载 GNSScope 0.8.2](https://github.com/Sereinme/GNSScope/releases/tag/v0.8.2) · [18 秒模拟演示](docs/screenshots/v080/review-zh.gif) · [版本说明](docs/releases/v0.8.2.md#简体中文) · [备份与回退](#备份与回退)
+
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/v082/inspector-after-zh.png">
+  <img src="docs/screenshots/v082/inspector-after-dark-zh.png" alt="GNSScope 0.8.2 工作台，左侧为已保存的记录，中间显示模拟示例在 4.000 秒时的天空图和定位结果，右侧为检查器">
+</picture>
 
 | [GPS L5 · 已定位](#检查-gps-l5-并对照三个频段) | [GPS L5 · 观测量不足](#检查-gps-l5-并对照三个频段) |
 | --- | --- |
@@ -18,7 +23,7 @@ GNSScope 是用 Rust 编写的 **GPS 离线软件接收机**。可分别处理 L
 
 ## 启动工作台
 
-下载 [GNSScope 0.8.1 官方发行包](https://github.com/Sereinme/GNSScope/releases/tag/v0.8.1)。从 0.8.0 升级时，请先[备份解算任务库](#备份与回退)，再手动安装。以下要求仅适用于本版官方包。
+升级前请先[备份解算任务库](#备份与回退)。从 0.8.1 升级时，可打开**设置 → 关于 → 检查更新**。手动安装或从 0.8.0 及更早版本升级时，请下载 [0.8.2 官方发行包](https://github.com/Sereinme/GNSScope/releases/tag/v0.8.2)。
 
 - **macOS**　Apple 芯片和 Intel 两个 DMG 均需 macOS 13.0 或更新版本。
 - **Linux x86_64**　DEB 和 `tar.gz` 均需 glibc 2.35 或更新版本（Debian 和 Ubuntu 上为 `libc6 >= 2.35`）以及可用的 Vulkan 驱动。本次 CI 在 Ubuntu 22.04 上解包验证。
@@ -58,17 +63,7 @@ Linux 的 DEB 包会安装桌面入口和 GNSScope 图标。如果从 `tar.gz` �
 3. 点击**恢复锁定**跳到 **6.4 秒**，切到**跟踪**页，选中 G16，点击**打开单星同步诊断**，查看[四条同步曲线](docs/screenshots/v080/single-zh.png)。
 4. 返回多星跟踪，双击图表下方的 G16 数值图例，单独查看它的曲线。点 **A**，再点击缺口左端的 **5.1 秒**。点 **B**，再点击右端的 **6.4 秒**。双击图表可以展开大图，按 Esc 返回。
 
-<details>
-<summary>内置模拟示例 · 4.000 秒时的总览</summary>
-
-<picture>
-  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/v080/light-zh.png">
-  <img src="docs/screenshots/v080/overview-zh.png" alt="内置模拟的天空图、ENU 轨迹、载噪比历史和卫星表">
-</picture>
-
-[石墨深色](docs/screenshots/v080/overview-zh.png) · [浅色](docs/screenshots/v080/light-zh.png)
-
-</details>
+在 4.000 秒时选中 G16，点[检查器](docs/screenshots/v082/inspector-panels-zh.png)顶部的图钉，再跳到失锁时刻。图表跟随游标，右栏保留固定时的读数。再次点图钉即可查看失锁时的缺测项。折叠**卫星**后，编号和锁定状态仍留在标题旁，方便与导航电文或 PVT 解算对照。
 
 *为什么 Δt 是 1.3 秒？* 失锁事件出现在 5.2 秒，最后一条有效读数在 5.1 秒。到 6.4 秒重新锁定时，两个事件相隔 1.2 秒，两条有效读数相隔 1.3 秒。区间均值只计算这两条读数。
 
@@ -80,7 +75,7 @@ Linux 的 DEB 包会安装桌面入口和 GNSScope 图标。如果从 `tar.gz` �
 
 鼠标悬停在工具栏图标上，可以查看操作名称和可用的快捷键。分析页签始终显示名称。
 
-1. 点击**运行记录**旁带加号的文档图标（**新建分析**）。在**新建分析**页点击**选择录制文件…**，或把文件拖进窗口。确认**接收机配置**中选中了 **GPS L1 C/A**。
+1. 在**运行记录**中点击**新建分析**，再点**选择录制文件…**，或把文件拖进窗口。确认右侧[配置](docs/screenshots/v082/inspector-draft-zh.png)选中了 **L1 C/A**。
 2. 在**采样布局**中，交错数据选 **I/Q**，单路实采样选**仅 I 路**。编码支持有符号 `Int8` 和小端有符号 `Int16 LE`。按录制参数填写**采样率**（整数，1023–24000 kSps）和**中频偏移**（Hz）。每对 I/Q 或每个单路实数都算一个采样点，选仅 I 路时也要填原采样率。
 3. **分析时长**以毫秒为单位，输入正整数。分析 5 分钟可填 `300000`。从文件开头开始，达到设定时长或文件末尾时停止。默认配置为交错 `Int16 LE`、4 Msps、120 秒和全部 GPS PRN。
 4. 确认录制文件检查结果、捕获搜索范围、跟踪环路和导航数据策略，点击**开始分析**。工作台支持读取匹配的 LabSat INI 文件，按需启用 RINEX 导航数据回退。
@@ -88,7 +83,7 @@ Linux 的 DEB 包会安装桌面入口和 GNSScope 图标。如果从 `tar.gz` �
 
 **仅 I 路**适用于非零中频、采样后信号频带与镜像分开的录制。中频接近零或其绝对值接近采样率的一半时，**录制文件检查**会提示多普勒搜索范围是否与镜像重叠。实际信号带宽仍须对照录制参数核实。零中频或中频绝对值等于采样率的一半时，仅 I 路无法区分多普勒正负。已用生成的样本及由交错 IQ 转换的实中频数据检查此功能，尚未验证独立采集的单路实中频录制。L2C、L2C CM 和 L5 要求交错 `Int8` I/Q。
 
-分析任务可以暂停、继续或加入队列，接收机参数可以保存为 JSON 模板。已完成的运行记录只读。需要改参数重跑时，选择**复制到草稿**，原始结果会保留。
+分析任务可以暂停、继续或加入队列，接收机参数可以保存为 JSON 模板。需要改参数重跑时，选择**复制到草稿**，原始结果会保留。按 `⌘F` 或 `Ctrl+F` 可按名称、日期或 `#编号` 搜索。若要永久移除一条记录及其标注，打开该行的**… → 删除分析记录…**并确认。原始 IQ、同源其他分析和导出文件都会保留。
 
 ### 检查 GPS L5 并对照三个频段
 
@@ -99,7 +94,7 @@ cargo run --release --locked -p gnss-core --example l5_navigation -- static l5st
 cargo run --release --locked -p gnss-core --example l5_navigation -- dynamic l5moving
 ```
 
-1. 点击**新建分析 → 选择录制文件…**，打开 `l5static/File_L5.dat` 或自己的完整非空录制。输入须为 30.69 Msps、零中频、有符号 `Int8` 交错 I/Q，样本必须成对。在**接收机配置**中选 **GPS-L5**，点击**开始分析**。接收机在整段录制中搜索 G01–G32，不使用 RINEX 辅助或初始位置。
+1. 点击**新建分析 → 选择录制文件…**，打开 `l5static/File_L5.dat` 或自己的完整非空录制。输入须为 30.69 Msps、零中频、有符号 `Int8` 交错 I/Q，样本必须成对。在**配置**中选 **L5**，点击**开始分析**。接收机在整段录制中搜索 G01–G32，不使用 RINEX 辅助或初始位置。
 2. 静态示例在 19.2 秒首次显示**已定位**。在时间轴上悬停预览文件时间，单击或拖动后松开可跳到最近历元。时间轴获得焦点后，按方向键逐历元查看，按 `Home` 或 `End` 跳到首末历元。
 3. 用 `l5moving/File_L5.dat` 另做一次分析。45 秒时，六路 Q5 均锁定，42 帧 I5 通过 CRC，页面仍显示**观测量不足**。MT10 将 G01–G03 标为不健康，只剩 3 条合格伪距。移到 55.2 秒可看到恢复定位。
 4. 点击**导出历元 CSV**，按 `prn` 和 `sample` 筛选，核对 `elapsed_s`、`l5_healthy` 和 `range_status`。`awaiting_mt10` 表示健康状态未知，`unhealthy_mt10` 表示不健康，`available` 表示已生成合格伪距。是否入解另看 `used`。
@@ -114,9 +109,9 @@ cargo run --release --locked -p gnss-core --example l5_navigation -- dynamic l5m
 ### 备份与回退
 
 1. **升级前**，等活动任务结束，退出 GNSScope，并关闭其他所有写入该库的程序。将数据库、仍存在的 `-wal` 和 `-shm` 文件、同目录下所有 `<数据库文件名>.l5-<id>/` 目录及其中的 `epochs/` 按原名一起复制到独立备份目录。原始 IQ 另行备份。
-2. **回退前**，再次关闭所有写入程序。另建目录，完整备份 0.8.1 的数据库、仍存在的 `-wal` 和 `-shm` 文件及全部 `<数据库文件名>.l5-<id>/` 目录。两套备份分别保存，不混用文件。
-3. 将升级前的整套备份复制到空目录，把 `GNSSCOPE_RUNE_LIBRARY` 指向恢复出的 SQLite **文件**，再启动[旧版](docs/releases/v0.8.0.md)。不要用旧版打开新版库。
-4. 要查看 0.8.1 中新增的记录，将保存的 **0.8.1 整套备份**复制到另一个空目录，把 `GNSSCOPE_RUNE_LIBRARY` 改为该副本的数据库文件路径，再启动 0.8.1。请保留两边的历史，两个库不会自动合并。
+2. **回退前**，再次关闭所有写入程序。另建目录，完整备份 0.8.2 的数据库、仍存在的 `-wal` 和 `-shm` 文件及全部 `<数据库文件名>.l5-<id>/` 目录。两套备份分别保存，不混用文件。
+3. 将升级前的整套备份复制到空目录，把 `GNSSCOPE_RUNE_LIBRARY` 指向恢复出的 SQLite **文件**，再启动[旧版](docs/releases/v0.8.1.md)。不要用旧版打开新版库。
+4. 要查看 0.8.2 中新增的记录，将保存的 **0.8.2 整套备份**复制到另一个空目录，把 `GNSSCOPE_RUNE_LIBRARY` 改为该副本的数据库文件路径，再启动 0.8.2。请保留两边的历史，两个库不会自动合并。
 
 **L5 V01** 在回放和实验对照中显示只读提示，CSV 导出对话框提示「仅能部分核验」。工作台会检查结构和归属，用 SQLite 核对末历元，并核对与事件共有的字段。V01 没有内容校验和，中间历元的 `q5_coherence` 等字段发生等长改动时，回放与 CSV 导出都可能漏检。需要 V02 校验时，请用原始 IQ 新建一次分析。回放和导出均保留已完成记录。详见[归档兼容性](docs/adr/0003-sqlite-processing-run-library.md)。
 
@@ -125,6 +120,19 @@ cargo run --release --locked -p gnss-core --example l5_navigation -- dynamic l5m
 在内置模拟示例的**信号**页按 `W` 打开[瀑布图](docs/screenshots/v080/waterfall-zh.png)，按 `P` 开启**峰值保持**。悬停读出频率、采样时间和功率。切到**跟踪**页选择 G16，沿相关器曲线查看失锁前后的变化。用图旁的导出按钮保存 SVG、PDF、300 dpi PNG、原始区间 CSV 或 JSON 参数报告。[绘图和导出说明](crates/gnsscope/README.md#科研绘图与导出)列出了坐标、单位和缺测规则。
 
 **多运行实验对照**按输出分辨率精简密集曲线。JSON 报告逐历元统计，CSV 保留逐条测量值。详见[长时录制导出验证](docs/validation/0.8.1/README.md#research-exports)。
+
+### 复算离线实验报告
+
+在**多运行实验对照**里选择 2–8 条已完成的记录，或一条记录和独立真值。设置时间基准、公共区间和通道筛选条件。外部文件的来源默认为**未核实**，确定后再选**实录**或**仿真**。点击**导出实验报告 · HTML**，即可离线查看参数、统计、曲线和缺测情况。没有独立真值时，位置差只表示相对基线的偏差。
+
+在另一工作区使用同一构建和[完整的运行库副本](#备份与回退)。从源码构建的 macOS 或 Linux 版本可执行以下命令。
+
+```sh
+GNSSCOPE_RUNE_LIBRARY=/path/to/copy/rune-runs.sqlite3 \
+  target/release/gnsscope --recompute-report report.html verified.html
+```
+
+使用动态真值时，在命令末尾追加原始轨迹 CSV 路径。静态坐标已经保存在报告中。程序从已保存的记录复算，结果与原报告逐字节相同才会写入新文件。请留意旧记录缺失参数的提示，尤其是用于换算时间的采样率。分享前请检查报告中的文件名和位置。详见[操作步骤](crates/gnsscope/README.md#离线实验报告)和[验证范围](docs/validation/0.8.2/README.md)。
 
 ## 从事件回到环路读数
 
@@ -224,10 +232,10 @@ python3 -B scripts/l2c_accuracy.py --truth-only --epochs l2c.csv \
 
 ## 能力边界与相关文档
 
-- 默认配置用于 GPS L1 C/A 离线定位。在**接收机配置**中选 **GPS-L2C** 可进行 L2C 单频自主定位。输入为 10.23 Msps、零中频、有符号 Int8 交错 I/Q 整段录制。[L2C 接收机](crates/gnss-core/src/l2c.rs)从 CNAV 获取时间、星历与钟差，至少需要 4 颗可用卫星。[GPS L2C CM 单星预览](crates/gnss-core/examples/l2cm_preview.rs)仅供诊断。
+- 默认配置用于 GPS L1 C/A 离线定位。在**配置**中选 **L2C** 可进行 L2C 单频自主定位。输入为 10.23 Msps、零中频、有符号 Int8 交错 I/Q 整段录制。[L2C 接收机](crates/gnss-core/src/l2c.rs)从 CNAV 获取时间、星历与钟差，至少需要 4 颗可用卫星。[GPS L2C CM 单星预览](crates/gnss-core/examples/l2cm_preview.rs)仅供诊断。
 - [L5 接收机](crates/gnss-core/src/l5.rs)使用 Q5 导频测距和 I5 CNAV。单颗卫星在 MT10 第 54 位为 0（健康）、星历有效、已应用 Q5 信号间校正且跟踪质量达标时，才能生成合格伪距。至少四颗独立卫星有合格观测才可尝试定位。[运行合成示例](#检查-gps-l5-并对照三个频段)。
 - GPS L1 C/A 的**采样布局**可选交错 **I/Q** 或**仅 I 路**，编码均有符号 Int8 或小端 Int16 LE。零中频或中频绝对值等于采样率的一半时，仅 I 路的多普勒正负存在歧义。L2C、L2C CM 和 L5 要求交错 `Int8` I/Q。
 - L1、L2C 和 L5 分开运行。尚未实现双频联合定位、实时 SDR 输入或实时处理时限保证。按录制时间跨频段对照不能证明共钟。
 - 静态数据无法验证高动态性能。评估绝对定位精度需要测量级参考坐标或独立接收机。导航电文只提供截断的 GPS 周时，需要绝对周参考才能确定 UTC 日期。
-- [项目路线图](docs/roadmap.zh-CN.md) · [相较 0.8.0 的变更](https://github.com/Sereinme/GNSScope/compare/v0.8.0...v0.8.1) · [领域术语表](CONTEXT.md) · [架构决策记录](docs/adr/) · [界面架构](docs/ui-architecture.md)
+- [项目路线图](docs/roadmap.zh-CN.md) · [相较 0.8.1 的变更](https://github.com/Sereinme/GNSScope/compare/v0.8.1...v0.8.2) · [领域术语表](CONTEXT.md) · [架构决策记录](docs/adr/) · [界面架构](docs/ui-architecture.md)
 - [macOS 打包说明](docs/macos-packaging.md) · [发布流程](.github/workflows/release.yml) · [macOS、Windows 和 Linux 安装包及 SHA256SUMS 校验文件](https://github.com/Sereinme/GNSScope/releases)

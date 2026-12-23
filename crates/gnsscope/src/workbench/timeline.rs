@@ -443,7 +443,7 @@ pub(super) fn view(s: &State, t: Theme, width: f32) -> El {
                 } else {
                     "Set A"
                 },
-                Icon::Flag,
+                Icon::MarkerA,
                 tr.anchor.is_some(),
                 false,
             )

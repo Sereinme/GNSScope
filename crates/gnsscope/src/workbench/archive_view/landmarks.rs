@@ -1,10 +1,6 @@
 use crate::loss::{History, Incident};
 use crate::receiver::Run;
 use crate::telemetry::{Channel, event_kind, event_prn};
-use rune::Color;
-
-use super::Theme;
-use crate::workbench::timeline;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Kind {
@@ -21,38 +17,18 @@ pub(super) enum Kind {
 }
 
 impl Kind {
-    pub(super) fn display(self, theme: Theme) -> (&'static str, &'static str, Color) {
+    pub(super) fn display(self) -> (&'static str, &'static str) {
         match self {
-            Self::Acquisition => ("jump-ACQ", "First acquisition", timeline::ink("ACQ", theme)),
-            Self::Trial => ("jump-TRK-START", "First tracking trial", theme.quiet),
-            Self::Lock => ("jump-TRK", "First lock", theme.cyan),
-            Self::Navigation => ("jump-NAV", "Navigation", timeline::ink("NAV", theme)),
-            Self::Fix => ("jump-FIX", "First fix", timeline::ink("FIX", theme)),
-            Self::Loss => (
-                "jump-LOSS",
-                Incident::ConfirmedLoss.label(),
-                timeline::ink(Incident::ConfirmedLoss.key(), theme),
-            ),
-            Self::TrialFailure => (
-                "jump-TRIAL-FAILED",
-                Incident::TrialFailed.label(),
-                timeline::ink(Incident::TrialFailed.key(), theme),
-            ),
-            Self::UnconfirmedLoss => (
-                "jump-LOSS-UNCONFIRMED",
-                Incident::UnconfirmedLoss.label(),
-                timeline::ink(Incident::UnconfirmedLoss.key(), theme),
-            ),
-            Self::ReacquisitionStart => (
-                "jump-REACQ-START",
-                Incident::Reacquiring.label(),
-                timeline::ink("REACQ", theme),
-            ),
-            Self::ReacquisitionSuccess => (
-                "jump-REACQ",
-                Incident::Restored.label(),
-                timeline::ink(Incident::Restored.key(), theme),
-            ),
+            Self::Acquisition => ("jump-ACQ", "First acquisition"),
+            Self::Trial => ("jump-TRK-START", "First tracking trial"),
+            Self::Lock => ("jump-TRK", "First lock"),
+            Self::Navigation => ("jump-NAV", "Navigation"),
+            Self::Fix => ("jump-FIX", "First fix"),
+            Self::Loss => ("jump-LOSS", Incident::ConfirmedLoss.label()),
+            Self::TrialFailure => ("jump-TRIAL-FAILED", Incident::TrialFailed.label()),
+            Self::UnconfirmedLoss => ("jump-LOSS-UNCONFIRMED", Incident::UnconfirmedLoss.label()),
+            Self::ReacquisitionStart => ("jump-REACQ-START", Incident::Reacquiring.label()),
+            Self::ReacquisitionSuccess => ("jump-REACQ", Incident::Restored.label()),
         }
     }
 }
@@ -277,7 +253,6 @@ mod tests {
                 .any(|&(_, kind, _)| matches!(kind, Trial | ReacquisitionStart))
         );
         assert_eq!(run.epoch_ms(64, crate::demo::settings()), 6_400);
-        let theme = crate::workbench::theme(Default::default(), true);
         for (kind, key, english, chinese) in [
             (
                 Trial,
@@ -299,7 +274,7 @@ mod tests {
                 "恢复锁定",
             ),
         ] {
-            let (actual_key, title, _) = kind.display(theme);
+            let (actual_key, title) = kind.display();
             assert_eq!(actual_key, key);
             assert_eq!(crate::i18n::translated(Language::English, title), english);
             assert_eq!(crate::i18n::translated(Language::Chinese, title), chinese);

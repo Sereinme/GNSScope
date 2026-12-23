@@ -12,6 +12,7 @@ use std::{
 };
 mod data;
 mod export;
+pub(crate) use export::publication::recompute;
 mod indexed;
 #[cfg(test)]
 mod indexed_tests;
@@ -24,6 +25,14 @@ mod ui;
 
 const KEY: &str = "experiments.v1";
 const LIMIT: usize = 8;
+
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum FileOrigin {
+    Recorded,
+    Synthetic,
+}
+
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize, PartialEq, Debug)]
 #[serde(default)]
 struct Prefs {
@@ -34,6 +43,9 @@ struct Prefs {
     prn: Option<u8>,
     #[serde(skip)]
     require_cl: bool,
+    // User declarations belong to this comparison only, never to the archive.
+    #[serde(skip)]
+    declared: std::collections::BTreeMap<i64, FileOrigin>,
 }
 impl Prefs {
     fn ready(&self, has_truth: bool) -> bool {
@@ -51,6 +63,7 @@ impl Prefs {
             }
         }
         self.ids = seen;
+        self.declared.retain(|id, _| self.ids.contains(id));
         if self.gps
             && records
                 .iter()
@@ -148,26 +161,27 @@ impl Cache {
                 return Ok(None);
             }
             if let std::collections::btree_map::Entry::Vacant(slot) = self.runs.entry(id) {
-                let run = db
-                    .read_experiment(id, &q.cancel)
+                let (run, metadata) = db
+                    .comparison_snapshot(id, &q.cancel)
                     .ok()
                     .flatten()
-                    .filter(|run| run.len() > 0)
+                    .filter(|(run, _)| run.len() > 0)
                     .ok_or(if settings.l5() {
                         Failure::Segments(id)
                     } else {
                         Failure::Snapshot(id)
                     })?;
-                if settings.l5() {
-                    let index = indexed::Window::new(&run).ok_or(Failure::Segments(id))?;
-                    slot.insert(index.series());
-                    continue;
-                }
-                slot.insert(if p.require_cl {
+                let mut series = if settings.l5() {
+                    indexed::Window::new(&run)
+                        .ok_or(Failure::Segments(id))?
+                        .series()
+                } else if p.require_cl {
                     data::Series::filtered(&run, settings, p.prn, true)
                 } else {
                     data::Series::reduce(&run, settings, p.prn)
-                });
+                };
+                series.snapshot = metadata;
+                slot.insert(series);
             }
         }
         let series: Vec<_> = p.ids.iter().map(|id| &self.runs[id]).collect();
@@ -225,6 +239,22 @@ impl Experiments {
     }
 }
 impl State {
+    pub(crate) fn forget_comparison_record(&mut self, id: i64) {
+        if self
+            .reference
+            .as_ref()
+            .is_some_and(|r| r.run_id == Some(id))
+        {
+            self.reference = None;
+        }
+        self.experiments.page = 0;
+        if self.experiments.prefs.ids.contains(&id) {
+            // Cancels in-flight work, normalizes the baseline and persists the
+            // surviving IDs before the next comparison can be displayed.
+            refresh(self, true);
+        }
+    }
+
     pub(crate) fn restore_experiments(&mut self) {
         let Some(db) = &self.archive else { return };
         let e = &mut self.experiments;

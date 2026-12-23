@@ -27,7 +27,7 @@ enum IqEncoding {
     RealInt16,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Source {
     Reference,
     Demo,

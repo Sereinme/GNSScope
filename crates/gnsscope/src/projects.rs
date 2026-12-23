@@ -79,8 +79,7 @@ pub(crate) struct Projects {
     pub scope: Scope,
     pub adding_to: Option<i64>,
     pub favorites: bool,
-    pub chronological: bool,
-    pub picker: bool,
+    pub group_recordings: bool,
     pub editor: Option<Editor>,
     pub name: TextEdit,
     pub note: TextEdit,
@@ -174,7 +173,6 @@ impl State {
         self.projects.scope = scope;
         self.projects.adding_to = None;
         self.projects.saved = None;
-        self.projects.picker = false;
         self.projects.collapsed.clear();
         self.archive_limit = ARCHIVE_PAGE_SIZE;
     }
@@ -206,7 +204,6 @@ impl State {
                 details.name
             }
         };
-        p.picker = false;
         p.saved = None;
         p.failure = None;
         p.editor = Some(editor);
@@ -318,7 +315,6 @@ impl State {
                 // Keep all recordings accessible for assignment after creating an empty project.
                 if id.is_none() {
                     self.project_scope(Scope::All);
-                    self.projects.picker = true;
                 }
             }
             Editor::Run(id) => {

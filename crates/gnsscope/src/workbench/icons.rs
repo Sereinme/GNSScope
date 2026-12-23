@@ -41,8 +41,14 @@ outlines! {
     Compare => "M3 6H17L13.5 2.5 M17 14H3L6.5 17.5",
     Events => "M3 4.5H4M8 4.5H17 M3 10H4M8 10H17 M3 15.5H4M8 15.5H17",
     Plus => "M3.5 10H16.5M10 3.5V16.5",
+    Compose => "M9 3H5Q2.5 3 2.5 5.5V15Q2.5 17.5 5 17.5H14.5Q17 17.5 17 15V11 M8 9.5L14.9 2.6Q16 1.5 17.2 2.7Q18.4 3.9 17.3 5L10.4 11.9L7 13Z",
+    Failed => "M18 10A8 8 0 1 1 2 10A8 8 0 1 1 18 10Z M10 6.2V10.4M10 13.6V13.8",
+    Cancelled => "M18 10A8 8 0 1 1 2 10A8 8 0 1 1 18 10Z M4.4 15.6L15.6 4.4",
+    More => "M4 10H4.6 M9.7 10H10.3 M15.4 10H16",
+    Filters => "M3 5H6M10 5H17M3 15H10M14 15H17 M10 5A2 2 0 1 1 6 5A2 2 0 1 1 10 5Z M14 15A2 2 0 1 1 10 15A2 2 0 1 1 14 15Z",
+    Commands => "M3 4L9 10L3 16 M10 16H17",
+    Star => "M10 2L12.5 7L18 7.8L14 11.7L15 17.3L10 14.7L5 17.3L6 11.7L2 7.8L7.5 7Z",
     Minus => "M3.5 10H16.5",
-    New => "M10 18H5Q3 18 3 16V4Q3 2 5 2H11L16 7V10 M11 2V7H16 M11 14H19M15 10V18",
     Copy => "M8 7H16Q17 7 17 8V16Q17 17 16 17H8Q7 17 7 16V8Q7 7 8 7Z M13 4V3Q13 2 12 2H3Q2 2 2 3V12Q2 13 3 13H4",
     Reset => "M3 3V8H8 M3.2 8A7 7 0 1 1 4 14",
     Folder => "M2 6V5Q2 3 4 3H8L10 5H16Q18 5 18 7V14Q18 16 16 16H4Q2 16 2 14Z M2 8H18",
@@ -254,8 +260,8 @@ fn styled_button(
         .disabled(disabled)
         .focusable(!disabled)
         .no_window_drag()
-        .size(28., 28.)
-        .min_w(28.)
+        .size(CONTROL_SIZE, CONTROL_SIZE)
+        .min_w(CONTROL_SIZE)
         .center()
         .radius(if primary { 14. } else { CONTROL_RADIUS })
         .fill(fill);

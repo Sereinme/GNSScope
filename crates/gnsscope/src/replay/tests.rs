@@ -98,6 +98,7 @@ fn l5_failed_history_preserves_prior_view_and_retries_the_original_row() {
     // Simulate a temporarily unavailable sidecar without modifying its contents.
     let offline = dir.with_extension("offline");
     std::fs::rename(&dir, &offline).unwrap();
+    assert!(owner.delete_record(&record).is_err());
     for _ in 0..2 {
         state.open_replay(record.id);
         state.drain_replays(&rx);
@@ -107,6 +108,8 @@ fn l5_failed_history_preserves_prior_view_and_retries_the_original_row() {
     }
     // Identical data and timestamps, but two independently completed files.
     write_pair(&dir);
+    assert!(owner.delete_record(&record).is_err());
+    assert!(dir.join("epochs/complete").is_file());
     assert!(owner.load(record.id).is_err());
     assert!(
         owner
@@ -129,6 +132,16 @@ fn l5_failed_history_preserves_prior_view_and_retries_the_original_row() {
             .is_some()
     );
     assert!(owner.load(record.id).unwrap().is_some());
+    assert!(owner.delete_record(&record).unwrap().is_none());
+    assert!(!dir.exists());
+    assert!(dir.with_extension("other").join("complete").is_file());
+    assert_eq!(owner.records().unwrap().len(), 3);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM l5_run_archives", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
 }
 
 impl State {
@@ -191,6 +204,24 @@ fn fixture() -> (State, rusqlite::Connection) {
         },
         rusqlite::Connection::open(path).unwrap(),
     )
+}
+
+#[test]
+fn delete_record_drops_a_completed_but_unapplied_replay() {
+    let (mut s, _) = fixture();
+    s.test_open_replay(1);
+    s.select(23);
+    let rx = s.controlled_worker();
+    s.open_replay(2);
+    rx.recv_timeout(TIMEOUT).unwrap();
+    let record = s.records.iter().find(|r| r.id == 2).unwrap();
+    s.archive.as_ref().unwrap().delete_record(record).unwrap();
+    s.forget_record(2);
+    s.receive_replay();
+    assert_eq!(s.completed_run_id(), Some(1));
+    assert_eq!(s.cursor(), 23);
+    assert_eq!(s.loading_replay(), None);
+    assert_eq!(s.failed_replay(), None);
 }
 
 #[test]

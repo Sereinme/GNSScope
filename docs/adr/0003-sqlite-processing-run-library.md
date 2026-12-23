@@ -75,3 +75,23 @@ cargo run --release --locked -p gnss-core --example l5_replay -- l5events --synt
 cargo run --release --locked -p gnss-core --example l5_replay -- l5events --verify
 cargo run --release --locked -p gnss-core --example l5_replay -- l5events 2900 3100
 ```
+
+## Removing a processing run in 0.8.2
+
+The user can explicitly delete one terminal processing run. The [deletion
+transaction](../../crates/gnsscope/src/archive/deletion.rs) checks the selected
+identity, removes that run's annotations, details, project override, L5 binding
+and snapshot, and records the highest deleted ID in `run_id_floor`. Future
+inserts allocate above both this value and the highest remaining row ID. This
+also works for existing `INTEGER PRIMARY KEY` libraries without rebuilding the
+snapshot table. An old workspace or comparison cannot silently select a new
+run with the deleted ID. Projects and recording-level assignments survive.
+
+For a completed L5 run, the reader must establish unique ownership and check
+both streams' metadata and final epoch before the transaction can commit.
+Missing files, ambiguous ownership or a failed check leave the record in place.
+After commit the application removes only the six known stream files and empty
+directories. It refuses symlinks and preserves unrelated files in those
+directories. A failed file removal reports the path. An interruption after
+commit can leave unreferenced files. SQLite may reuse free pages inside the
+database, so the file size may stay the same.

@@ -530,7 +530,8 @@ impl State {
             Selection::History(replay) if replay.entry.outcome == Outcome::Complete => {
                 Some(replay.entry.id)
             }
-            Selection::Latest => self.latest_record,
+            // Failed and cancelled jobs have a history ID but no replay data.
+            Selection::Latest if self.run.is_some() => self.latest_record,
             _ => None,
         }
     }

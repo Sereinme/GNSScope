@@ -1,6 +1,7 @@
 use super::*;
 use rune::text_input;
 mod summary;
+pub(super) use summary::statistic_labels;
 
 const PAGE: usize = 5;
 const GPS_LIMITS: [&str; 2] = [
@@ -533,7 +534,7 @@ fn comparison_help(s: &State, t: Theme) -> El {
     activate_button(help, |_, tx| tx.focus("experiments-help", true))
 }
 
-fn error(l: Language, f: Failure) -> String {
+pub(super) fn error(l: Language, f: Failure) -> String {
     match f {
         Failure::Library => l
             .choose("Library or worker unavailable", "运行库或后台线程不可用")
@@ -668,6 +669,7 @@ pub(super) fn content(s: &State, t: Theme) -> El {
         body = body.child(
             col()
                 .gap(GROUP_GAP)
+                .child(export::publication::control(s, t, report))
                 .child(summary::view(s, t, report))
                 .child(plots::view(s, t, report)),
         )
@@ -721,7 +723,7 @@ mod tests {
         state.experiments.prefs.base = Some(1);
         state.experiments.prefs.prn = Some(28);
         state.experiments.report = Some(Arc::new(report::Report {
-            static_reference: None,
+            truth: None,
             gps_bounds: None,
             window: [0., 1.],
             rows: vec![
@@ -778,6 +780,12 @@ mod tests {
                         let chip = find(key);
                         assert!(chip.focusable, "{key} focusable at {size:?}");
                         assert_eq!(chip.radius, CONTROL_RADIUS, "{key}");
+                    }
+                    let export = find("experiments-report-export");
+                    assert!(export.focusable && !export.text_cut);
+                    for kind in ["unknown", "recorded", "synthetic"] {
+                        let chip = find(&format!("experiments-origin-1-{kind}"));
+                        assert!(chip.focusable && !chip.text_cut);
                     }
                     assert!(
                         !elements

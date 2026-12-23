@@ -190,6 +190,10 @@ impl State {
             return;
         }
         if let Some((source, settings)) = self.queue.pop_front() {
+            // Every queue index now names a different job.
+            if matches!(self.run_menu, Some(workbench::RunMenu::Queue(_))) {
+                self.run_menu = None;
+            }
             let show = matches!(self.selection, Selection::Latest | Selection::Queued(0));
             if let Selection::Queued(i) = &mut self.selection {
                 *i = i.saturating_sub(1);
@@ -397,8 +401,7 @@ impl State {
                     if let Err(e) = saved {
                         s.archive_error = Some(format!("Run was not saved: {e}"));
                     } else {
-                        s.latest_record =
-                            (record.outcome == Outcome::Complete).then_some(record.id);
+                        s.latest_record = Some(record.id);
                         s.records.retain(|entry| entry.id != record.id);
                         s.records.insert(0, record);
                         if matches!(s.selection, Selection::Latest) {

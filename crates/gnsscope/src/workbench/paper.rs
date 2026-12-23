@@ -12,7 +12,7 @@ mod raster;
 mod scene;
 mod vector;
 pub(crate) use panel::Panel;
-pub(super) use panel::{comparison_tray, tray, tray_parts};
+pub(super) use panel::{comparison_tray, report_control, tray, tray_parts};
 pub(super) use scene::thermal;
 #[cfg(test)]
 mod tests;
@@ -57,6 +57,7 @@ impl Datum {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Identity {
     pub id: Option<i64>,
     pub name: String,
@@ -91,7 +92,7 @@ impl Identity {
             Signal::Cm => "L2C CM",
         }
     }
-    fn provenance(&self) -> &'static str {
+    pub(super) fn provenance(&self) -> &'static str {
         if self.simulated || matches!(self.source, Source::Demo) {
             "simulated"
         } else if matches!(self.source, Source::Reference | Source::Zero) {
@@ -99,6 +100,13 @@ impl Identity {
         } else {
             "file_unverified"
         }
+    }
+    pub(super) fn metadata(&self) -> Value {
+        json!({
+            "id":self.id,"name":self.name,"constellation":"GPS","signal":self.settings.signal.title(),
+            "component":self.component(),"source":self.source.name(),"encoding":self.source.format(),
+            "source_kind":self.provenance(),"settings":self.settings
+        })
     }
 }
 pub(super) struct Curve {
@@ -275,11 +283,7 @@ impl Document {
         self.report_with(o, curves)
     }
     pub(super) fn report_with(&self, o: Options, curves: Vec<Value>) -> Value {
-        let runs:Vec<_>=self.runs.iter().map(|r|json!({
-            "id":r.id,"name":r.name,"constellation":"GPS","signal":r.settings.signal.title(),
-            "component":r.component(),"source":r.source.name(),"encoding":r.source.format(),
-            "source_kind":r.provenance(),"settings":r.settings
-        })).collect();
+        let runs: Vec<_> = self.runs.iter().map(Identity::metadata).collect();
         json!({"schema":"GNSScope.figure.v1","version":env!("CARGO_PKG_VERSION"),"title":self.title,"runs":runs,"series":curves,"baseline_id":self.baseline,"time_basis":self.clock,"x_unit":self.x,"y_unit":self.y,"power_unit":self.heat.as_ref().map(|_|"dBFS/bin"),"x_limits":o.x,"y_limits":o.y,"size_px":[o.width,o.height],"dpi":300,"selection":self.details,"missing_policy":"not_sampled = no observation at this snapshot, missing = unavailable value, break_before = segment boundary. Empty fields are not zero. No uniform resampling.","timing":"Elapsed = sample / archived sample rate. Elapsed alignment does not establish synchronization. Absolute matching requires complete corrected GPS week and SOW. No cross-frequency fusion.","source_note":"file_unverified may include synthetic IQ. Simulation cannot be inferred from file names."})
     }
 }
