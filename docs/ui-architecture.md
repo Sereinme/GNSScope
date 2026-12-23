@@ -8,7 +8,7 @@ in [ADR-0006](adr/0006-rune-signal-workbench.md) and
 
 ## Standalone GPS L2C
 
-Choose **GPS-L2C** in **Configuration** for a 10.23 Msps zero-IF recording with signed
+Choose **L2C** in **Configuration** for a 10.23 Msps zero-IF recording with signed
 interleaved Int8 I/Q. The [desktop adapter](../crates/gnsscope/src/l2c.rs)
 uses the full recording. It rejects external navigation and position priors.
 The [receiver](../crates/gnss-core/src/l2c/receiver.rs) emits a common observation
@@ -28,7 +28,7 @@ New snapshots carry a `sigma_column` flag so a new run with zero fixes still exp
 
 ## Standalone GPS L5
 
-Click **New analysis → Choose recording…**, select **GPS-L5** in **Configuration** and click **Start analysis**. The input must be a complete nonempty file of signed interleaved `Int8` I/Q pairs at 30.69 Msps and zero IF. The receiver searches G01–G32 independently of L1 C/A and L2C. It uses Q5 pilot tracking and I5 CNAV without RINEX or an initial position. A qualified range requires healthy MT10 bit 54 (0), valid ephemeris, Q5 inter-signal correction and adequate tracking quality. At least four distinct satellites must supply qualified observations before the receiver can attempt a fix.
+Click **New analysis → Choose recording…**, select **L5** in **Configuration** and click **Start analysis**. The input must be a complete nonempty file of signed interleaved `Int8` I/Q pairs at 30.69 Msps and zero IF. The receiver searches G01–G32 independently of L1 C/A and L2C. It uses Q5 pilot tracking and I5 CNAV without RINEX or an initial position. A qualified range requires healthy MT10 bit 54 (0), valid ephemeris, Q5 inter-signal correction and adequate tracking quality. At least four distinct satellites must supply qualified observations before the receiver can attempt a fix.
 
 The [L5 timeline](../crates/gnsscope/src/workbench/l2c_view/l5.rs) previews the nearest publication time on hover and commits the selection on release. With focus, left or up moves back one epoch, right or down moves forward, and `Home` and `End` select the first and last epochs. Publication is every 200 ms with a short final epoch when needed. Click **Export epochs CSV** to inspect `sample` (complex samples consumed) and `elapsed_s = sample / 30690000` (time from this file's start).
 
@@ -45,11 +45,12 @@ At a no-fix epoch, inspect Q5 locks, I5 CRC-valid frames, MT10 health and qualif
   Observations, Position, and Compare for the selected run. The footer and Runs
   dock report active progress while an archived run is open. Compare shows
   Raw, Smoothed, and Kalman candidates when the selected snapshot contains them.
-- **Right sidebar** defaults to Inspector when a run is opened for replay. Its
-  Configuration tab shows the read-only settings snapshot. A new draft opens
-  editable Configuration. Copy to draft seeds editable settings, while Run again
-  uses saved settings for a new job. A fresh draft uses broadcast navigation by
-  default and offers colocated RINEX discovery and RINEX environment lookup.
+- **Right sidebar** offers Inspector and Configuration for L1 C/A replay.
+  The source, state, saved run ID and available actions stay above the scroll area.
+  Configuration shows the saved settings for each signal. Copy to draft seeds
+  editable settings. Run again submits the saved settings as a new job. A fresh
+  L1 C/A draft uses broadcast navigation by default and offers colocated RINEX
+  discovery and RINEX environment lookup.
 - **Timeline** provides a shared snapshot cursor, playback, stepping, zoom, a
   reference time, and event navigation. Manually moving the latest run's cursor
   exits live follow. Follow latest epoch returns to the newest snapshot. Within
@@ -155,7 +156,7 @@ In `0.8.0`, the [L5 comparison reader](../crates/gnsscope/src/workbench/comparis
 
 ### Experiment reports
 
-In 0.8.2 development builds, **Export experiment report · HTML** saves the entire common interval. The [report writer](../crates/gnsscope/src/workbench/comparison/experiments/export/publication.rs) captures the comparison, selected records, reference and interface language at export time. It uses the background figure worker, supports cancellation and publishes the file only after writing succeeds. Window size, theme and individual figure crops have no effect on the HTML.
+**Export experiment report · HTML** saves the entire common interval. The [report writer](../crates/gnsscope/src/workbench/comparison/experiments/export/publication.rs) captures the comparison, selected records, reference and interface language at export time. It uses the background figure worker, supports cancellation and publishes the file only after writing succeeds. Window size, theme and individual figure crops have no effect on the HTML.
 
 The report carries two inert JSON blocks. `gnsscope-recipe` identifies the `GNSScope.experiment.v1` format, exporter version, language, run keys, baseline, requested interval, clock, PRN, L2C lock filter and reference. `gnsscope-results` gives the actual overlap, GPS week and seconds of week when available, origin, settings, statistics and coverage. Older snapshots may lack the version of the original receiver. Each run's `snapshot_sha256` covers the exact SQLite snapshot text and excludes the original IQ and L5 sidecar files.
 
@@ -172,7 +173,7 @@ The writer visits each selected L5 window once for all ten plots after the compa
 3. The command reads completed runs without migrating the library or processing IQ again. It prefers the original run ID when the start time, sample count and filename match. A unique metadata match allows a changed ID. Missing or ambiguous records fail. The reader checks snapshot digests and applies normal L5 validation to the selected window. SQLite may create temporary WAL support files beside a copy.
 4. A new file appears only if the entire regenerated HTML matches the input byte for byte. Changes to the rendering code or arithmetic can prevent a match even between development builds with the same version string. A match confirms reproducibility against the supplied library. It cannot authenticate a user declaration, prove the independence of a reference or establish the integrity of every V01 payload.
 
-The [U4 check](../scripts/check-u4-export.py) accepts `--experiment-report` to compare each run's 17 statistics and all ten traces against independent calculations and to reproduce the HTML from an unmigrated copy. See the [development validation](validation/0.8.2/README.md).
+The [U4 check](../scripts/check-u4-export.py) accepts `--experiment-report` to compare each run's 17 statistics and all ten traces against independent calculations and to reproduce the HTML from an unmigrated copy. See the [report checks](validation/0.8.2/README.md#offline-experiment-reports).
 
 ## Research figures
 
@@ -211,6 +212,8 @@ L1 C/A accepts analysis windows of at least 1 ms, including durations above 180 
   Its last valid value, when present, appears on a separate row with the elapsed
   milliseconds since that sample. Acquisition scan and A/B sections read the
   active plot state and continue to update while the epoch context is pinned.
+  Each section folds independently. The PRN and channel status remain in the
+  Satellite heading so a loss stays visible when its measurements are hidden.
 - **Observations** counts confirmed-lock satellites with finite C/N₀, Doppler,
   or pseudorange per metric. Pane PRN selection replaces the count plots with
   that satellite's history in the timeline window. A positive PVT age leaves a
@@ -299,6 +302,15 @@ the foreground and neutral background while the text stays in place. Headings
 and timestamps use 12 pt text. The fixed header and the list have separate
 layout bounds so scrolling the list leaves the controls in place. See the
 [native comparisons](validation/0.8.2/README.md#single-line-run-navigation).
+
+Both sidebars share [navigation rows, headings and selection colors](../crates/gnsscope/src/workbench/sidebar.rs).
+The [right sidebar](../crates/gnsscope/src/workbench/config_view.rs) keeps the tabs
+and pin in a fixed header. Inspector, the settings snapshot and the editable draft
+have distinct scroll keys. The draft keeps validation and Start analysis or Add
+to queue below the scroll area. L1 C/A examples sit just above the action.
+The signal selector uses short labels with full names in tooltips and accessible
+labels. The draft uses the same switches as Settings. See the [before and after
+captures](validation/0.8.2/README.md#inspector-and-configuration).
 
 `typography.rs` selects native font families with embedded Inter as a fallback.
 CJK glyphs depend on the system font registry. Rune supplies text editing and
