@@ -278,19 +278,6 @@ fn switch(
     enabled: bool,
     edit: fn(&mut Preferences),
 ) -> El {
-    let control = row()
-        .center_y()
-        .w(34.)
-        .h(20.)
-        .px(3.)
-        .radius(10.)
-        .fill(if enabled { t.cyan } else { t.quiet.alpha(0.46) })
-        .child(el().w(if enabled { 14. } else { 0. }))
-        .child(
-            el().size(14., 14.)
-                .radius(7.)
-                .fill(if enabled { t.base } else { t.panel }),
-        );
     let toggle = row()
         .key(key)
         .role("switch")
@@ -320,7 +307,7 @@ fn switch(
                 .child(label(title, UI_BODY, t.ink))
                 .child(label(detail, UI_DETAIL, t.muted).wrap()),
         )
-        .child(control);
+        .child(super::switch_indicator(t, enabled));
     activate_control(toggle, move |s: &mut SettingsWindow, tx| s.change(tx, edit))
 }
 pub(crate) fn view(s: &SettingsWindow, cx: &mut Cx<SettingsWindow>) -> El {

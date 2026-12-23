@@ -1,134 +1,217 @@
+use super::sidebar::{self, DOCK_TITLE, NAV_RADIUS, ROW_GAP, ROW_LABEL, SECONDARY};
 use super::{
-    CONTROL_RADIUS, ITEM_GAP, Icon, MONO, RELATED_GAP, SECTION, TITLE, Theme, UI_BODY, UI_DETAIL,
-    button, command_key, divider, icon_button, label, readout_row, sidebar_panel,
+    CONTROL_SIZE, ITEM_GAP, Icon, MONO, RELATED_GAP, TITLE, Theme, UI_BODY, UI_DETAIL,
+    activate_button, button, command_key, icon_button, label, literal, readout_row, scroll_pane,
 };
 use crate::config::{Draft, Field, Settings, Signal};
 use crate::receiver::Source;
-use crate::{Selection, State};
+use crate::{Outcome, Selection, State, i18n};
 use gnss_core::io::IqFormat;
-use rune::{Align, Color, Cursor, El, col, row, text_input};
+use rune::{Align, El, col, row, text_input};
 
 mod inspector;
 
 pub(super) fn view(state: &State, t: Theme, draft_visible: bool) -> El {
     let editing = matches!(state.selection, Selection::Draft);
-    let run = state.display_run();
-    let cm = state.shown_settings().cm();
-    let l2c = state.shown_settings().cnav();
-    let inspecting = !cm && !l2c && run.is_some() && !state.diagnostics.inspector.configuration;
-    let mode = match state.selection {
-        Selection::Draft => "DRAFT",
-        Selection::Queued(_) => "QUEUED",
-        Selection::History(_) => "HISTORY",
-        Selection::Latest if state.preview => "PREVIEW",
-        Selection::Latest if state.busy() => "ACTIVE",
-        Selection::Latest => "LATEST",
-    };
-    let mut heading = row()
-        .center_y()
-        .gap(ITEM_GAP)
-        .flex_wrap()
-        .child(
-            label(
-                if inspecting {
-                    state.ui.language.choose("Run", "运行")
-                } else {
-                    "Configuration"
-                },
-                TITLE,
-                t.ink,
-            )
-            .grow(1.),
-        )
-        .child(label(mode, SECTION, if editing { t.amber } else { t.muted }).key("config-mode"));
-    if !editing {
-        heading = heading.child(
-            icon_button(t, "copy-config", "Copy to draft", Icon::Copy, false, false)
-                .on_press(State::copy_to_draft),
-        );
-        if matches!(state.selection, Selection::History(_))
-            || (matches!(state.selection, Selection::Latest) && !state.busy())
-        {
-            heading = heading.child(
-                icon_button(
-                    t,
-                    "rerun",
-                    if state.busy() {
-                        "Queue again"
-                    } else {
-                        "Run again"
-                    },
-                    Icon::Reset,
-                    false,
-                    false,
-                )
-                .on_press(State::rerun),
-            );
-        }
-    }
-    let mut header = col().gap(RELATED_GAP).child(heading);
+    let settings = state.shown_settings();
+    let run = state
+        .display_run()
+        .filter(|_| !settings.cm() && !settings.cnav());
+    let inspecting = run.filter(|_| !state.diagnostics.inspector.configuration);
+    let mut header = col()
+        .key("configuration-header")
+        .padding(RELATED_GAP)
+        .gap(RELATED_GAP);
+    let mut content = col()
+        .key("configuration-panel")
+        .px(RELATED_GAP)
+        .pb(RELATED_GAP)
+        .gap(RELATED_GAP);
+    let mut footer = None;
     let mut real_if = None;
     if editing {
         let validation = state.draft.file_settings(state.draft_path.as_deref());
         if state.draft.format.is_real() {
             real_if = validation.as_ref().ok().map(super::draft::RealIf::check);
         }
-        header = header.child(draft_header(state, t, validation.err(), draft_visible));
-    } else if !inspecting && let Some(source) = state.displayed_source() {
-        header = header.child(
-            col()
-                .gap(ITEM_GAP)
-                .child(
-                    super::literal(super::source_title(source), UI_BODY, t.ink)
-                        .key("snapshot-source")
-                        .truncate(),
-                )
-                .child(label(
-                    format!("Read only · {}", source.format()),
-                    UI_DETAIL,
-                    t.muted,
-                )),
+        header = header.child(draft_header(state, t, draft_visible));
+        content = content.children(signal_selector(state, t));
+        footer = Some(draft_footer(state, t, validation.err()));
+    } else {
+        if let Some(run) = run {
+            header = header.child(inspector::tabs(state, run, t));
+        } else {
+            header = header.child(
+                label("Configuration", DOCK_TITLE, t.ink)
+                    .px(RELATED_GAP)
+                    .py(6.),
+            );
+        }
+        header = header.child(run_header(state, t, inspecting.is_some()));
+    }
+    if !editing
+        && !settings.cm()
+        && !settings.cnav()
+        && (inspecting.is_none() || state.preview && matches!(state.selection, Selection::Latest))
+    {
+        content = content.child(examples(t));
+    }
+    // Separate scroll identities keep long parameter lists from displacing the
+    // selected snapshot when switching tabs or opening a new draft.
+    let (key, body) = if let Some(run) = inspecting {
+        ("inspector-scroll", inspector::view(state, run, t))
+    } else {
+        let key = if editing {
+            "draft-scroll"
+        } else {
+            "snapshot-scroll"
+        };
+        (key, parameters(state, t, settings, editing, real_if))
+    };
+    col()
+        .transition(rune::Transition::none())
+        .min_h(0.)
+        .grow(1.)
+        .child(header)
+        .child(scroll_pane(key, content.child(body)))
+        .children(footer)
+}
+
+fn run_header(state: &State, t: Theme, inspecting: bool) -> El {
+    let (mode, id) = match &state.selection {
+        Selection::Draft => unreachable!(),
+        Selection::Queued(_) => ("Queued", None),
+        Selection::History(replay) if replay.entry.outcome != Outcome::Complete => {
+            (replay.entry.outcome.label(), Some(replay.entry.id))
+        }
+        Selection::History(replay) => ("History", Some(replay.entry.id)),
+        Selection::Latest if state.preview => ("Preview", None),
+        Selection::Latest if state.busy() && state.paused => ("Paused", None),
+        Selection::Latest if state.busy() => ("Running", None),
+        Selection::Latest => ("Latest", state.latest_record),
+    };
+    let mut meta = row()
+        .center_y()
+        .gap(ITEM_GAP)
+        .child(label(mode, SECONDARY, t.quiet).key("config-mode"));
+    if let Some(id) = id {
+        meta = meta.child(literal(format!("#{id}"), SECONDARY, t.quiet).key("inspector-run-id"));
+    }
+    let source = state.displayed_source();
+    let name = source.map_or_else(|| "—".into(), super::source_title);
+    let identity = col()
+        .min_w(0.)
+        .grow(1.)
+        .gap(ROW_GAP)
+        .child(
+            literal(&name, TITLE, t.ink)
+                .key(if inspecting {
+                    "inspector-source"
+                } else {
+                    "snapshot-source"
+                })
+                .truncate_middle()
+                .help_when_truncated(name),
+        )
+        .child(meta);
+    let mut line = row()
+        .center_y()
+        .gap(ITEM_GAP)
+        .pl(RELATED_GAP)
+        .child(identity)
+        .child(activate_button(
+            icon_button(t, "copy-config", "Copy to draft", Icon::Copy, false, false)
+                .radius(NAV_RADIUS),
+            |s, _| s.copy_to_draft(),
+        ));
+    if matches!(state.selection, Selection::History(_))
+        || (matches!(state.selection, Selection::Latest) && !state.busy())
+    {
+        let title = if state.busy() {
+            "Queue again"
+        } else {
+            "Run again"
+        };
+        line = line.child(activate_button(
+            icon_button(t, "rerun", title, Icon::Reset, false, false).radius(NAV_RADIUS),
+            |s, _| s.rerun(),
+        ));
+    }
+    let mut group = col().gap(ROW_GAP).child(line);
+    if !inspecting && let Some(source) = source {
+        group = group.child(
+            label(
+                format!("Read only · {}", source.format()),
+                SECONDARY,
+                t.muted,
+            )
+            .px(RELATED_GAP)
+            .wrap(),
         );
     }
-    let mut config = sidebar_panel().key("configuration-panel");
-    if l2c {
-        let l5 = state.shown_settings().l5();
+    group
+}
+
+fn parameters(
+    state: &State,
+    t: Theme,
+    settings: Settings,
+    editing: bool,
+    real_if: Option<super::draft::RealIf>,
+) -> El {
+    let mut config = col().gap(if state.compact() { RELATED_GAP } else { 12. });
+    if settings.cnav() {
+        let l5 = settings.l5();
         let lang = state.ui.language;
+        let description = if l5 {
+            lang.choose(
+                "Q5 pilot · I5 data · 6 s CNAV. Position requires four healthy satellites.",
+                "Q5 导频 · I5 数据 · 6 秒 CNAV。定位至少需要四颗健康卫星。",
+            )
+        } else {
+            lang.choose(
+                "Multi-satellite positioning · Full recording",
+                "多星自主定位 · 整段录制",
+            )
+        };
         return config
-            .child(header)
-            .child(divider(t))
-            .child(label(state.shown_settings().signal.title(), TITLE, t.ink).key(if l5 {"l5-configuration"}else{"l2c-configuration"}))
+            .px(RELATED_GAP)
+            .pt(RELATED_GAP)
+            .gap(RELATED_GAP)
+            .child(label(settings.signal.title(), TITLE, t.ink).key(if l5 {
+                "l5-configuration"
+            } else {
+                "l2c-configuration"
+            }))
             .child(readout_row(
                 "I/Q",
                 lang.choose("Signed Int8", "有符号 Int8"),
                 t,
             ))
-            .child(readout_row("Sampling", if l5 {"30.69 Msps"} else {"10.23 Msps"}, t))
+            .child(readout_row(
+                "Sampling",
+                if l5 { "30.69 Msps" } else { "10.23 Msps" },
+                t,
+            ))
             .child(readout_row("IF offset", "0 Hz", t))
-            .child(readout_row(lang.choose("Tracking", "跟踪"), if l5 {"Q5 / I5"} else {"CM / CL"}, t))
+            .child(readout_row(
+                lang.choose("Tracking", "跟踪"),
+                if l5 { "Q5 / I5" } else { "CM / CL" },
+                t,
+            ))
             .child(readout_row(
                 lang.choose("Ephemeris", "星历"),
                 lang.choose("CNAV only", "仅 CNAV"),
                 t,
             ))
-            .child(
-                label(
-                    if l5 {lang.choose("Q5 pilot · I5 data · 6 s CNAV. Position requires four healthy satellites.","Q5 导频 · I5 数据 · 6 秒 CNAV。定位至少需要四颗健康卫星。") } else {lang.choose(
-                        "Multi-satellite positioning · Full recording",
-                        "多星自主定位 · 整段录制",
-                    )},
-                    UI_BODY,
-                    t.muted,
-                )
-                .wrap(),
-            );
+            .child(literal(description, UI_BODY, t.muted).wrap());
     }
-    if cm {
-        let settings = state.shown_settings();
+    if settings.cm() {
         let lang = state.ui.language;
         config = config
-            .child(header)
-            .child(divider(t))
+            .px(RELATED_GAP)
+            .pt(RELATED_GAP)
+            .gap(RELATED_GAP)
             .child(label("GPS L2C CM", TITLE, t.ink).key("cm-configuration"))
             .child(if editing {
                 input(state, Field::Prn, t)
@@ -143,33 +226,19 @@ pub(super) fn view(state: &State, t: Theme, draft_visible: bool) -> El {
             .child(readout_row("Sampling", "10.23 Msps", t))
             .child(readout_row("IF offset", "0 Hz", t))
             .child(super::cm_view::limits(state, t).key("cm-configuration-limits"));
-        if let Some(cm) = run.and_then(|run| run.cm.as_deref()) {
+        if let Some(cm) = state.display_run().and_then(|run| run.cm.as_deref()) {
             config = config.child(super::cm_view::summary(state, cm, t));
         }
         return config;
     }
-    if let Some(run) = run {
-        config = config.child(inspector::tabs(state, run, t));
-    }
-    // Keep example launches on preview and configuration screens. A replay
-    // inspector reserves this space for measurements of the selected run.
-    if !inspecting || (matches!(state.selection, Selection::Latest) && state.preview) {
-        header = header.child(examples(t));
-    }
-    config = config.child(header);
-    if let Some(run) = run
-        && inspecting
-    {
-        return config.child(inspector::view(state, run, t));
-    }
     let settings = if editing {
         state.draft.options
     } else {
-        state.shown_settings()
+        settings
     };
     let groups = Field::GROUPS
         .into_iter()
-        .chain([("RINEX FALLBACK", &[][..]), ("PROCESSING", &[][..])]);
+        .chain([("RINEX fallback", &[][..]), ("Processing options", &[][..])]);
     for (index, (name, fields)) in groups.enumerate() {
         let closed = state.panels.sections_closed[index];
         let key = [
@@ -180,29 +249,19 @@ pub(super) fn view(state: &State, t: Theme, draft_visible: bool) -> El {
             "rinex",
             "processing",
         ][index];
-        let section = col().gap(RELATED_GAP).child(divider(t)).child(
-            row()
-                .key(format!("config-section-{key}"))
-                .role("button")
-                .label(format!("Toggle {name}"))
-                .focusable(true)
-                .focus_ring(1.0, 1.0, t.cyan)
-                .cursor(Cursor::Pointer)
-                .radius(CONTROL_RADIUS)
-                .hover(t.ink.alpha(0.08))
-                .py(ITEM_GAP)
-                .center_y()
-                .justify_between()
-                .child(label(name, SECTION, t.muted))
-                .expanded(!closed)
-                .child(super::icons::disclosure(closed, t))
-                .on_press(move |s: &mut State| s.panels.sections_closed[index] = !closed),
-        );
+        let toggle = sidebar::heading(t, format!("config-section-{key}"), &i18n::tr(name), closed);
+        let section = col()
+            .gap(ROW_GAP)
+            .child(activate_button(toggle, move |s, _| {
+                s.panels.sections_closed[index] = !closed;
+            }));
         if closed {
             config = config.child(section);
             continue;
         }
-        let mut content = col().gap(ITEM_GAP);
+        let mut content = col()
+            .px(RELATED_GAP)
+            .gap(if editing { ITEM_GAP } else { 7. });
         if index == 0 && editing {
             let current = state.draft.format;
             for (title, choices) in [
@@ -235,20 +294,18 @@ pub(super) fn view(state: &State, t: Theme, draft_visible: bool) -> El {
                     .child(label(title, UI_BODY, t.muted).grow(1.0));
                 for (format, key, name) in choices {
                     let selected = current == format;
-                    let mut choice = button(t, key, name, selected, false);
+                    let mut choice = radio(t, key, name, selected);
                     if key == "layout-real" && !selected {
                         choice = choice
                             .help(crate::i18n::tr(super::draft::REAL_IF_HELP))
                             .help_delay(super::HELP_DELAY);
                     }
-                    buttons = buttons.child(choice.role("radio").checked(selected).on_press(
-                        move |s: &mut State| {
-                            if matches!(s.selection, Selection::Draft) {
-                                s.draft.set_format(format);
-                                s.draft_error = None;
-                            }
-                        },
-                    ));
+                    buttons = buttons.child(activate_button(choice, move |s, _| {
+                        if matches!(s.selection, Selection::Draft) {
+                            s.draft.set_format(format);
+                            s.draft_error = None;
+                        }
+                    }));
                 }
                 content = content.child(buttons);
             }
@@ -290,39 +347,24 @@ pub(super) fn view(state: &State, t: Theme, draft_visible: bool) -> El {
             let enabled = *access(&mut current);
             let value = if enabled { "On" } else { "Off" };
             let control = if editing {
-                row()
+                let toggle = sidebar::navigation(row(), t, false)
                     .key(format!("config-{key}"))
-                    .role("checkbox")
+                    .role("switch")
                     .label(crate::i18n::tr(title))
                     .checked(enabled)
-                    .focusable(true)
-                    .focus_ring(1.0, 1.0, t.cyan)
-                    .cursor(Cursor::Pointer)
-                    .radius(CONTROL_RADIUS)
-                    .hover(t.ink.alpha(0.08))
                     .center_y()
                     .justify_between()
                     .gap(RELATED_GAP)
-                    .py(1.0)
-                    .child(label(title, UI_BODY, t.muted).grow(1.).min_w(0.).wrap())
-                    .child(
-                        label(value, UI_DETAIL, if enabled { t.cyan } else { t.muted })
-                            .px(7.0)
-                            .py(2.0)
-                            .radius(CONTROL_RADIUS)
-                            .fill(if enabled {
-                                t.cyan.alpha(0.12)
-                            } else {
-                                Color::TRANSPARENT
-                            }),
-                    )
-                    .on_press(move |s: &mut State| {
-                        if matches!(s.selection, Selection::Draft) {
-                            let flag = access(&mut s.draft.options);
-                            *flag = !*flag;
-                            s.draft_error = None;
-                        }
-                    })
+                    .min_h(CONTROL_SIZE)
+                    .child(label(title, ROW_LABEL, t.muted).grow(1.).min_w(0.).wrap())
+                    .child(super::switch_indicator(t, enabled));
+                activate_button(toggle, move |s, _| {
+                    if matches!(s.selection, Selection::Draft) {
+                        let flag = access(&mut s.draft.options);
+                        *flag = !*flag;
+                        s.draft_error = None;
+                    }
+                })
             } else {
                 readout_row(title, value, t).key(format!("snapshot-{key}"))
             };
@@ -388,12 +430,7 @@ fn switches(section: usize) -> &'static [Switch] {
     }
 }
 
-fn draft_header(
-    state: &State,
-    t: Theme,
-    validation_error: Option<String>,
-    draft_visible: bool,
-) -> El {
+fn draft_header(state: &State, t: Theme, draft_visible: bool) -> El {
     let source = state
         .draft_path
         .as_deref()
@@ -408,28 +445,28 @@ fn draft_header(
         .gap(ITEM_GAP)
         .child(
             row()
+                .h(32.)
+                .pl(RELATED_GAP)
                 .center_y()
                 .gap(ITEM_GAP)
-                .child(
-                    super::literal(source, UI_BODY, t.ink)
-                        .key("draft-source")
-                        .grow(1.)
-                        .min_w(0.)
-                        .truncate(),
-                )
+                .child(label("Configuration", DOCK_TITLE, t.ink).grow(1.))
+                .child(label("Draft", SECONDARY, t.amber).key("config-mode"))
                 .children((!draft_visible || state.draft_path.is_some()).then(|| {
-                    icon_button(
-                        t,
-                        "open-iq",
-                        "Choose recording…",
-                        Icon::Folder,
-                        false,
-                        false,
+                    activate_button(
+                        icon_button(
+                            t,
+                            "open-iq",
+                            "Choose recording…",
+                            Icon::Folder,
+                            false,
+                            false,
+                        )
+                        .radius(NAV_RADIUS)
+                        .help_keys([command_key('O')]),
+                        State::open_file,
                     )
-                    .help_keys([command_key('O')])
-                    .on_press_tx(State::open_file)
                 }))
-                .child(
+                .child(activate_button(
                     icon_button(
                         t,
                         "preset-recording",
@@ -438,48 +475,64 @@ fn draft_header(
                         false,
                         false,
                     )
-                    .on_press(|s: &mut State| {
+                    .radius(NAV_RADIUS),
+                    |s, tx| {
                         s.draft = Draft::default();
                         if let Some(path) = &s.draft_path {
                             s.draft.select_file(path);
                         }
                         s.draft_error = None;
-                    }),
-                ),
+                        tx.scroll_to_instant("draft-scroll", 0., 0.);
+                    },
+                )),
         )
         .child(
-            row()
-                .center_y()
-                .gap(RELATED_GAP)
-                .flex_wrap()
-                .child(
-                    label(state.draft.recording_label(), UI_DETAIL, t.muted)
-                        .grow(1.)
-                        .min_w(0.)
-                        .wrap(),
-                )
-                .child(
-                    button(
-                        t,
-                        "start-analysis",
-                        if state.busy() {
-                            "Add to queue"
-                        } else {
-                            "Start analysis"
-                        },
-                        true,
-                        state.draft_path.is_none() || validation_error.is_some(),
-                    )
-                    .on_press(State::start_file),
-                ),
+            literal(
+                &source,
+                ROW_LABEL,
+                if state.draft_path.is_some() {
+                    t.ink
+                } else {
+                    t.quiet
+                },
+            )
+            .key("draft-source")
+            .px(RELATED_GAP)
+            .truncate_middle()
+            .help_when_truncated(source),
         );
+    if state.draft.has_metadata() {
+        header =
+            header.child(label(state.draft.recording_label(), SECONDARY, t.quiet).px(RELATED_GAP));
+    }
+    header
+}
+
+fn radio(t: Theme, key: &'static str, title: &'static str, selected: bool) -> El {
+    sidebar::navigation(row(), t, selected)
+        .key(key)
+        .role("radio")
+        .checked(selected)
+        .label(i18n::tr(title))
+        .center()
+        .h(CONTROL_SIZE)
+        .px(7.)
+        .child(label(title, SECONDARY, if selected { t.ink } else { t.muted }).group_color(t.ink))
+}
+
+fn signal_selector(state: &State, t: Theme) -> Option<El> {
     if !state.draft.has_metadata() || state.draft.options.l2() {
-        let mut signals = row().flex_wrap().gap(ITEM_GAP).key("signal-selector");
-        for (signal, key) in [
-            (Signal::L1, "signal-l1ca"),
-            (Signal::Cm, "signal-l2cm"),
-            (Signal::L2c, "signal-l2c"),
-            (Signal::L5, "signal-l5"),
+        let mut signals = row()
+            .flex_wrap()
+            .gap(ROW_GAP)
+            .key("signal-selector")
+            .role("radiogroup")
+            .label(i18n::tr("Signal"));
+        for (signal, key, name) in [
+            (Signal::L1, "signal-l1ca", "L1 C/A"),
+            (Signal::Cm, "signal-l2cm", "L2C CM"),
+            (Signal::L2c, "signal-l2c", "L2C"),
+            (Signal::L5, "signal-l5", "L5"),
         ] {
             if state.draft.has_metadata()
                 && (signal == Signal::L1 || (signal == Signal::L5) != state.draft.options.l5())
@@ -487,65 +540,102 @@ fn draft_header(
                 continue;
             }
             let selected = signal == state.draft.options.signal;
-            signals = signals.child(
-                button(t, key, signal.title(), selected, false)
-                    .role("radio")
-                    .checked(selected)
-                    .on_press(move |s: &mut State| {
-                        s.draft.select_signal(signal);
-                        s.draft_error = None;
-                    }),
-            );
+            signals = signals.child(activate_button(
+                radio(t, key, name, selected)
+                    .label(signal.title())
+                    .help(signal.title())
+                    .help_delay(super::HELP_DELAY),
+                move |s, _| {
+                    s.draft.select_signal(signal);
+                    s.draft_error = None;
+                },
+            ));
         }
-        header = header.child(signals);
+        return Some(signals);
+    }
+    None
+}
+
+fn draft_footer(state: &State, t: Theme, validation_error: Option<String>) -> El {
+    let disabled = state.draft_path.is_none() || validation_error.is_some();
+    let mut footer = col()
+        .key("draft-footer")
+        .padding(RELATED_GAP)
+        .gap(RELATED_GAP);
+    if state.draft.options.signal == Signal::L1 {
+        footer = footer.child(examples(t));
     }
     if let Some(error) = validation_error.or_else(|| state.draft_error.clone()) {
-        header = header.child(
-            label(error, UI_BODY, t.danger)
+        footer = footer.child(
+            label(error, SECONDARY, t.danger)
+                .px(RELATED_GAP)
                 .key("draft-error")
                 .role("status")
                 .wrap(),
         );
     }
-    header
+    let title = if state.busy() {
+        "Add to queue"
+    } else {
+        "Start analysis"
+    };
+    let start = button(t, "start-analysis", title, true, disabled)
+        .h(32.)
+        .radius(8.);
+    footer.child(if disabled {
+        start.fill(t.ink.alpha(0.05))
+    } else {
+        activate_button(start, |s, _| s.start_file())
+    })
 }
 
 fn examples(t: Theme) -> El {
-    row()
+    let mut list = row()
+        .key("example-actions")
         .flex_wrap()
         .center_y()
-        .gap(ITEM_GAP)
-        .child(
-            button(t, "reference-iq", "PRN 1 demo", false, false)
-                .label(crate::i18n::tr("Run example · 40 ms"))
-                .on_press(|s: &mut State| example(s, Source::Reference)),
-        )
-        .child(
-            button(t, "synthetic-iq", "Zero IQ", false, false)
-                .label(crate::i18n::tr("Run zero IQ · 40 ms"))
-                .on_press(|s: &mut State| example(s, Source::Zero)),
-        )
-        .child(
-            button(t, "demo-observations", "PVT demo", false, false).on_press(|s: &mut State| {
-                if matches!(s.selection, Selection::Draft) {
-                    s.start_demo()
-                } else {
-                    s.start(Source::Demo, crate::demo::settings())
-                }
-            }),
-        )
-}
-
-fn example(state: &mut State, source: Source) {
-    state.start(source, Settings::default());
+        .gap(ROW_GAP);
+    for (key, title, help, source) in [
+        (
+            "reference-iq",
+            "PRN 1 demo",
+            "Run example · 40 ms",
+            Source::Reference,
+        ),
+        (
+            "synthetic-iq",
+            "Zero IQ",
+            "Run zero IQ · 40 ms",
+            Source::Zero,
+        ),
+        (
+            "demo-observations",
+            "PVT demo",
+            "Satellite & PVT demo",
+            Source::Demo,
+        ),
+    ] {
+        let example = button(t, key, title, false, false)
+            .label(i18n::tr(help))
+            .help(i18n::tr(help))
+            .help_delay(super::HELP_DELAY)
+            .h(CONTROL_SIZE)
+            .radius(NAV_RADIUS);
+        list = list.child(activate_button(example, move |s, _| match source {
+            Source::Demo if matches!(s.selection, Selection::Draft) => s.start_demo(),
+            Source::Demo => s.start(Source::Demo, crate::demo::settings()),
+            _ => s.start(source.clone(), Settings::default()),
+        }));
+    }
+    list
 }
 
 fn input(state: &State, field: Field, t: Theme) -> El {
     let (key, title, unit) = field.info();
-    let title = if matches!(field, Field::Prn) && state.draft.options.cm() {
-        "GPS PRN (1–32)"
-    } else {
-        title
+    let title = match field {
+        Field::Prn if state.draft.options.cm() => "PRN (1–32)",
+        Field::Prn => "PRN (0 = all)",
+        _ => title,
     };
     let index = field as usize;
     let editor = text_input(&state.draft.inputs[index], MONO)
@@ -558,27 +648,29 @@ fn input(state: &State, field: Field, t: Theme) -> El {
         .single_line()
         .align(Align::End)
         .color(t.ink)
-        .padding(ITEM_GAP)
-        .w(78.0)
-        .radius(CONTROL_RADIUS)
-        .hover(t.ink.alpha(0.08))
-        .border(1.0, t.border)
-        .focus_ring(1.0, 1.0, t.cyan)
+        .padding(6.)
+        .w(76.)
+        .h(CONTROL_SIZE)
+        .radius(NAV_RADIUS)
+        .fill(t.ink.alpha(0.05))
+        .hover(t.ink.alpha(0.09))
+        .focus_ring(1., 0., t.cyan)
         .on_edit(move |s: &mut State| &mut s.draft.inputs[index])
         .on_input_change(move |s: &mut State, _| {
             s.draft.mark_manual(field);
             s.draft_error = None;
         });
     row()
+        .key(format!("config-row-{key}"))
         .center_y()
         .justify_between()
         .gap(RELATED_GAP)
-        .child(label(title, UI_BODY, t.muted).grow(1.).min_w(0.).wrap())
+        .child(label(title, ROW_LABEL, t.muted).grow(1.).min_w(0.).wrap())
         .child(
             row()
                 .center_y()
                 .gap(ITEM_GAP)
                 .child(editor)
-                .child(label(unit, MONO, t.quiet).w(31.0)),
+                .child(label(unit, SECONDARY, t.quiet).w(30.)),
         )
 }
