@@ -23,7 +23,7 @@ and the GPS L1 C/A code tables in `gnss-data`. Run `cargo run --locked` or
 | v0.5.0 | Inspect tracking samples with a crosshair, zoom around a point or interval, isolate satellite traces, measure between two snapshots, adjust the vertical scale and expand the plot or focus the workbench. Distinguish the first trial from the first confirmed lock. | Released |
 | v0.6.0 | Inspect synchronized single-satellite tracking and navigation, review raw loss evidence, view recorded PCPS grids, and revisit completed runs with split analysis, named workspace presets and annotations. | [0.6.0 release notes](releases/v0.6.0.md) |
 | v0.7.0 | Process L2C independently, organize recordings and tabs, compare up to eight runs with independent truth, and export diagnostic figures with data and settings. | [0.7.0 release notes](releases/v0.7.0.md) |
-| v0.8.x | Process GPS L5 independently, inspect why an epoch has no fix, compare three bands by elapsed time, export long comparisons and check for stable updates. Healthy recorded L5 positioning and common-clock comparison remain open. | [0.8.0](releases/v0.8.0.md) · [0.8.1](releases/v0.8.1.md) |
+| v0.8.x | Process GPS L5 independently, inspect why an epoch has no fix, compare three bands by elapsed time, export reproducible reports and check for stable updates. Healthy recorded L5 positioning and common-clock comparison remain open. | [0.8.0](releases/v0.8.0.md) · [0.8.1](releases/v0.8.1.md) · [0.8.2](releases/v0.8.2.md) · [0.8.3 preview](validation/0.8.3/README.md) |
 | v0.9.x | Validate GPS L1C and BeiDou B1I, synchronized inputs and mixed solutions in stages. Trace a position back to individual observations. Verify bounded processing on long recordings. | Proposed |
 | v1.0.0 | Reproduce real-data results on supported platforms and verify history compatibility, interaction consistency and performance. | Planned |
 
@@ -245,13 +245,15 @@ IME candidate windows or physical display scaling.
 ### Workbench follow-up
 
 Version 0.7.0 keeps exact elapsed-time pairing in Compare and adds
-[projects, run tabs and interval comparisons](ui-architecture.md#projects-and-experiment-comparison).
+[projects and interval comparisons](ui-architecture.md#projects-and-experiment-comparison).
 Independent reference coordinates or a time-aligned trajectory are required for
 absolute error estimates. LabSat 4 still needs a surveyed reference.
 v0.8.x extends the existing charts and CSV export with configurable plots,
 spectrum history, research exports and reproducible reports.
 
-Free docking and multiple analysis windows are later workbench architecture work.
+The [0.8.3 preview](validation/0.8.3/README.md) replaces run tabs with direct
+selection in Runs. Each record retains its own replay position. Split views
+share one timeline, and experiment comparison can still span multiple runs.
 Evaluate a `gnss-app` application-layer boundary as the workflow and window model
 grow. Record its responsibilities before introducing a crate or changing the
 workspace build. Keep the existing desktop binary and receiver libraries as the

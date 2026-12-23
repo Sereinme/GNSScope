@@ -78,8 +78,18 @@ surfaces. On wider windows the two sidebars can be resized or hidden. Focus layo
 temporarily hides the sidebars and restores their previous state when exited. The
 minimum window size is 540 × 520 pt.
 
-The active run tab carries the run ID and name. Back and Forward appear together
-after the first navigation. Analysis pages use text tabs. Open the event list
+Select a run in **Runs** to replace the current analysis. The title bar shows
+one ID and name, even with Runs hidden. Long names truncate in the middle and
+show in full on hover. A draft, a queued job and a live run show their own
+source or action. Back and Forward appear together after the first navigation
+within a run. Opening Commands or Experiment comparison hides the navigation,
+export and split buttons. Compact windows show **Show analysis** to return
+from a sidebar or either auxiliary view. With less than 560 pt available
+after native window controls, **Export observations as CSV** and **Split
+analysis** remain available in Commands and by shortcut. CM, L2C and L5 keep
+their CSV buttons beside the diagnostics and omit the duplicate toolbar icon.
+
+The eight text buttons select analysis pages within the current run. Open the event list
 from the timeline, where **A** marks the reference time. The timeline controls
 replay of the selected run. Pause and Cancel in Runs control the background job.
 For a queued job, **Copy to draft** appears in Configuration when visible and
@@ -90,7 +100,7 @@ of the selected run. At 1000 pt or more of analysis width, both panes share the
 body equally. At smaller widths the pane switcher keeps both pane states and
 shows the active one. The pane heading activates its side, and each close button
 keeps the other side. The split command closes the other side when invoked again.
-Tabs and Commands act on the active pane. The Inspector follows the same pane,
+Page buttons and Commands act on the active pane. The Inspector follows the same pane,
 including its snapshot pin and chart measurements. Both panes borrow the same
 run and use the same timeline. Each pane owns its page, satellite focus,
 single-satellite tracking mode, chart interactions, and layout measurements.
@@ -103,16 +113,31 @@ the stacks alone. A new location after Back clears Forward. Changing the
 selected run clears both stacks. History shortcuts yield to focused editors.
 
 Secondary click, macOS Control-click, the Menu key, or `Shift+F10` on a focused
-analysis tab, satellite item, or event row opens its context menu. The menu is
+analysis page button, satellite item, or event row opens its context menu. The menu is
 anchored in window coordinates and constrained to the window bounds. It offers
-opening a tab in either pane, single-satellite tracking, or locating an event
+opening a page in either pane, single-satellite tracking, or locating an event
 at the shared cursor. Escape or an outside click dismisses it.
 
 ## Projects and experiment comparison
 
 In 0.7.0, a project groups recordings and their processing runs. A file recording is identified by the stored path and sample format. This keeps identical filenames in different directories separate. Renaming a run changes its display name. The source path, settings and receiver output stay in `analysis_runs`. Project and recording membership, individual run overrides, names, notes and favorites live in separate tables. Assigning a whole recording regroups its runs, including previously assigned exceptions.
 
-Each open run tab stores a compact checkpoint. Switching tabs uses the same asynchronous replay loader as opening a history entry. Inactive tabs keep no copy of the receiver snapshot. The `analysis_workspace` preference retains the active session at the version 1 root and records the other tabs in strip order. Startup checks the saved IDs against the local library. Closing a tab leaves the run in the library. A split inside a tab still shows two synchronized views of one run.
+The [0.8.3 preview](validation/0.8.3/README.md) replaces the run tab strip with
+direct selection. Choosing the current replay returns from auxiliary views
+without seeking. Choosing a just-finished job enters history, including a
+fresh check of the segmented L5 archive. While a read is pending the previous
+analysis remains usable. Cancelling or failing the read leaves it selected.
+Only the last pending request can replace the view.
+
+[Checkpoints](../crates/gnsscope/src/workspace/checkpoints.rs) store view state
+by run ID. A checkpoint contains no receiver samples or snapshot payload.
+The current view remains at the version 1 root of `analysis_workspace`.
+Earlier views appear under `checkpoints` in order of use, most recent last.
+The reader accepts a single legacy session, an explicitly closed workspace
+and the previous `tabs` array. The root identifies the old active run, so
+the strip's `active_index` is unnecessary. Startup loads one valid run,
+trying older views only if the preferred one cannot be read. L2C and L5
+resume at the saved cursor. L1 C/A also restores its panes and measurements.
 
 In 0.8.2, **New analysis**, the project selector, filters and search stay at the
 top of **Runs** as you scroll. Click the magnifier or press `Cmd+F` on macOS or
@@ -144,7 +169,7 @@ the name, notes or project, or choose **Delete analysis…**. Opening the menu
 keeps the current replay selected. Use the arrow keys to move between available
 commands. The confirmation shows the name, ID and start time, with **Cancel**
 focused. Escape returns to the row. Confirming permanently deletes this run's
-results and annotations, closes its tab and removes it from comparisons.
+results and annotations, drops its checkpoint and removes it from comparisons.
 The original IQ file, other runs and previous exports remain available.
 If the library is busy, wait for the write to finish and select **Retry deletion**.
 For a missing L5 archive, restore the matching files and retry. See
@@ -280,18 +305,27 @@ Use the spacing constants in `workbench.rs` for new controls. Align content at
 12 pt from the edge, keep related controls 4 pt apart, and use 8 pt between
 related rows and 16 pt between groups. Apply the inset once per section. Charts
 share the section background, with grid lines and axes marking their data bounds.
-Small controls use a 4 pt radius. The satellite picker floats above the plots and
+Small controls use a 6 pt radius. The satellite picker floats above the plots and
 keeps its own rounded boundary. Opening it must leave the data coordinates fixed.
 
 The [Runs controls](../crates/gnsscope/src/workbench/archive_view/controls.rs)
-and run tabs adapt the navigation typography and spacing of OpenCode's
+and [shared navigation buttons](../crates/gnsscope/src/workbench.rs) adapt the typography and spacing of OpenCode's
 [Rune UI](https://github.com/anomalyco/opencode/tree/a258b4aceb3fbf8db1320445545d0a7ebd911a4b/packages/desktop/crates/opencode-ui).
 The workbench keeps its [pinned Rune revision](../crates/gnsscope/Cargo.toml).
 The OpenCode UI crate depends on `opencode-kit`. Both it and the separate
 [anomaly-rune-ui](https://github.com/anomalyco/anomaly-rune-ui/tree/fbc6a41185356f64129715625be288e5670123b6)
 library target other Rune revisions. The local icon buttons use 16 pt glyphs in 28 pt
-controls. Some title bar buttons narrow to 24 pt below 620 pt to fit the
-window chrome.
+controls. The smallest title bar uses 24 pt targets to fit the window chrome.
+`navigation` supplies a neutral selection fill, hover and pressed states and
+a keyboard focus ring. Analysis pages, chart modes, event filters, settings,
+experiment selection and export choices use the same visual rules. Satellite
+colors, data plots and warning cues retain their domain-specific encodings.
+
+At 769 pt of analysis width and above, Overview shows the position readout
+beside C/N₀ history. The history heading carries the mean at the cursor.
+In a single column, six summary values sit in two aligned rows above the sky
+plot. Short viewports fit the labels beside the values when the example guide
+or a second pane reduces the available height.
 
 The [Runs sidebar](../crates/gnsscope/src/workbench/archive_view.rs) follows
 OpenCode's [section spacing](https://github.com/anomalyco/opencode/blob/a258b4aceb3fbf8db1320445545d0a7ebd911a4b/packages/desktop/apps/desktop/src/shell/view/sidebar/section_head.rs).
@@ -419,7 +453,7 @@ use defaults. Chart zoom, hover, transient menus, active jobs and navigation
 stacks stay local to the session. Annotations keep their separate table.
 
 Discrete navigation checkpoints the preference. If the receiver holds the SQLite
-write lock, a tab change keeps the latest checkpoint in memory. Completion or
+write lock, a run change keeps the latest checkpoint in memory. Completion or
 session close retries the deferred write. Closing saves the current
 completed workspace without replacing it with a pending selection. Startup
 restores a paused view, clamps the cursor and tries other completed records if
@@ -468,7 +502,8 @@ history action handler to a presented loading indicator. Keep missing timestamps
 and superseded requests out of the latency distribution and report their count.
 
 [`benchmark-overview.py`](../scripts/benchmark-overview.py) compares two release
-builds using private copies of a five-run library. It checks the displayed
+builds using private copies of a five-run library. Use `--legacy-baseline` for
+a baseline with the old run tab strip. The benchmark checks the displayed
 cursor, runs five alternating pairs per steady scenario, then exercises rapid
 history requests across a receiver commit. Stack sampling and native-window
 presentation are separate runs. See the [0.8.1 results](validation/0.8.1/README.md#overview-and-replay).

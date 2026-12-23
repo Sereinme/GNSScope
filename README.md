@@ -2,13 +2,15 @@
 
 **English** · [简体中文](README.zh-CN.md) · [Workbench guide (中文)](crates/gnsscope/README.md) · [Receiver validation](docs/receiver-readiness-audit.md)
 
-GNSScope is an offline Rust software receiver for **recorded GPS signals**. Process L1 C/A, L2C and L5 independently, inspect each satellite's contribution to a fix and export figures with the underlying measurements. In 0.8.2 you can find a run from a compact list, pin a satellite while replay continues and export a reproducible offline experiment report.
+GNSScope is an offline Rust software receiver for **recorded GPS signals**. Process L1 C/A, L2C and L5 independently, inspect each satellite's contribution to a fix and export figures with the underlying measurements.
 
 [Download GNSScope 0.8.2](https://github.com/Sereinme/GNSScope/releases/tag/v0.8.2) · [18-second simulated walkthrough](docs/screenshots/v080/review.gif) · [Release notes](docs/releases/v0.8.2.md#english) · [Backup and rollback](#back-up-and-roll-back)
 
+**0.8.3 development preview** · Select a run in the sidebar to switch directly to its saved view. The title bar identifies the current run, leaving more room for the charts and satellite table. [Compare with 0.8.2](docs/validation/0.8.3/README.md).
+
 <picture>
-  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/v082/inspector-after-light.png">
-  <img src="docs/screenshots/v082/inspector-after.png" alt="GNSScope 0.8.2 with saved runs, the simulated sky and position plots at 4.000 s, and Inspector">
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/v083/workbench-light.png">
+  <img src="docs/screenshots/v083/workbench.png" alt="GNSScope 0.8.3 preview showing run 1 at 4.000 s with the sky plot, position, C/N₀ history and five satellite rows above the timeline">
 </picture>
 
 | [GPS L5 · Position fix](#inspect-gps-l5-and-compare-three-bands) | [GPS L5 · Too few observations](#inspect-gps-l5-and-compare-three-bands) |
@@ -77,7 +79,7 @@ Hover over a toolbar icon to see its action and any keyboard shortcut. The analy
 2. Set **Layout** to **I/Q** for interleaved pairs or **I only** for real samples. Choose signed `Int8` or signed little-endian `Int16 LE`. Enter the recorded **Sample rate** in whole kSps (1023–24000) and **IF offset** in Hz. Each I/Q pair or single real value counts as one sample. Keep the original sample rate for either layout.
 3. Enter a positive **Analysis window** in milliseconds. For five minutes, enter `300000`. Processing starts at the beginning and stops at the requested duration or the end of the file, whichever comes first. Defaults are interleaved `Int16 LE`, 4 Msps, 120 seconds and all GPS PRNs.
 4. Review the recording check, acquisition grid, tracking loops and navigation policy, then select **Start analysis**. Rune can read a matching LabSat INI file. RINEX navigation fallback is opt-in.
-5. Click the download icon in the title bar (**Export CSV**) to save observation snapshots by epoch and satellite. Missing measurements stay blank. `elapsed_ms` is the snapshot time and `pvt_age_ms` is the age of the displayed solution.
+5. Choose **Export CSV** in the title bar or press `⌘E` on macOS or `Ctrl+E` on Windows and Linux. At the smallest widths, use **Commands → Export observations as CSV** or the same shortcut. Each row identifies an epoch and satellite. Missing measurements stay blank. `elapsed_ms` is the snapshot time and `pvt_age_ms` is the age of the displayed solution.
 
 Use **I only** at a nonzero intermediate frequency (IF) with the sampled signal band clear of its mirror. **Recording check** warns when the Doppler search overlaps its mirror near zero or half the sample rate. Check the actual bandwidth against the recorder settings. At zero IF or `|IF| = sample rate / 2`, the Doppler sign is ambiguous. The tests used generated samples and real-IF data derived from interleaved IQ. An independent I-only capture remains unverified. L2C, L2C CM and L5 require interleaved `Int8` I/Q.
 
@@ -168,9 +170,11 @@ For a completed run, open **Annotations** on the timeline and click **+** to sav
 | Position | Relative displacement, scatter, residuals and satellite exclusions |
 | Compare | Raw, Hatch-smoothed and Kalman candidate solutions, plus differences between runs |
 
-To check two L1 C/A runs at a particular instant, choose **Compare → Pin this run**, then open another run from **HISTORY**. This view pairs snapshots at identical elapsed times from each file’s start. The GPS times can differ.
+To check two L1 C/A runs at a particular instant, choose **Compare → Pin this run**, then select another run in **Runs** and open **Compare**. This view pairs snapshots at identical elapsed times from each file’s start. The GPS times can differ.
 
-Organize recordings into projects in the Runs sidebar. Give each run a short name, add a note or mark it as a favorite. Opening completed runs creates tabs that remember the view and cursor for each run. Use the [experiment comparison](docs/ui-architecture.md#projects-and-experiment-comparison) to compare multiple runs over an interval and inspect changes in receiver settings. For absolute errors, supply independent static antenna coordinates. L1 C/A and L2C fixes with verified GPS times can also be checked against a GPS-timed ECEF trajectory.
+Organize recordings into projects in **Runs**. Give each run a short name, add a note or mark it as a favorite. In the 0.8.3 preview, switching runs keeps each replay position. To inspect two satellites in the same L1 C/A run, choose **Commands → Split analysis** (`⌘+\` or `Ctrl+\`). Both panes follow the same timeline. A background job keeps running while you review an earlier result.
+
+Use [experiment comparison](docs/ui-architecture.md#projects-and-experiment-comparison) to compare multiple runs over an interval and inspect changes in receiver settings. For absolute errors, supply independent static antenna coordinates. L1 C/A and L2C fixes with verified GPS times can also be checked against a GPS-timed ECEF trajectory.
 
 Open **Settings** with the gear or `⌘,` on macOS to select English or Simplified Chinese, follow the system appearance or choose a theme, and pick one of five accent colors. You can also hide timeline markers or disable reopening the last successful analysis. The separate **Configuration** panel (`⌘I`) controls receiver parameters.
 
