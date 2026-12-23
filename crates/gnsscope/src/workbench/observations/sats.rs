@@ -1,13 +1,13 @@
 //! Sortable satellite table. The Overview shows the live columns; the
 //! Observations page adds run-wide statistics from the C/N₀ history.
 
-use super::{
-    CAPTION, MONO, Model, SortKey, dot, heading, label, number, panel as instrument_frame, tone,
-};
+use super::{MONO, Model, SortKey, dot, heading, label, number, panel as instrument_frame};
 use super::{locked, signed, toggle_focus};
 use crate::State;
 use crate::telemetry::Satellite;
-use crate::workbench::{CONTROL_RADIUS, PANEL_INSET, satellite_color};
+use crate::workbench::{
+    ITEM_GAP, NAV_DETAIL, PANEL_INSET, navigation, satellite_color, selection_fill,
+};
 use rune::{Color, Cursor, El, col, el, row};
 
 const COLUMN_GAP: f32 = 4.0;
@@ -156,26 +156,20 @@ pub(super) fn view(m: &Model, full: bool) -> El {
         } else {
             " ▲"
         };
-        let head = row()
+        let head = navigation(row(), t, false)
             .key(format!("sat-sort-{}", column.title))
-            .role("button")
             .label(format!("Sort by {}", column.title))
             .a11y_value(if active { "Sorted" } else { "" })
-            .focusable(true)
-            .focus_ring(1.0, 0.0, t.cyan)
-            .cursor(Cursor::Pointer)
             .w(column.width)
             .min_w(column.width)
             .grow(1.0)
             .h(24.0)
-            .radius(CONTROL_RADIUS)
             .center_y()
-            .hover(t.cyan.alpha(0.10))
             .child(
                 label(
                     format!("{}{arrow}", column.title),
-                    CAPTION,
-                    if active { t.cyan } else { t.quiet },
+                    NAV_DETAIL,
+                    if active { t.ink } else { t.quiet },
                 )
                 .truncate(),
             )
@@ -215,20 +209,20 @@ pub(super) fn view(m: &Model, full: bool) -> El {
             .role("row")
             .a11y_value(if selected { "Selected" } else { "" })
             .focusable(true)
-            .focus_ring(1.5, 0.0, t.amber)
+            .focus_ring(1., 0., t.cyan)
             .cursor(Cursor::Pointer)
             .center_y()
             .gap(COLUMN_GAP)
             .px(ROW_INSET)
             .h(22.0)
             .fill(if selected {
-                t.amber.alpha(0.12)
+                selection_fill(t, true)
             } else if index % 2 == 0 {
                 t.panel
             } else {
                 t.field.alpha(0.35)
             })
-            .hover(t.cyan.alpha(0.10))
+            .hover(t.ink.alpha(0.055))
             .on_press(move |state: &mut State| toggle_focus(state, prn));
         line = super::super::ContextMenu::satellite(line, m.side, prn);
         let values: Vec<El> = columns
@@ -242,16 +236,16 @@ pub(super) fn view(m: &Model, full: bool) -> El {
                         .child(label(
                             format!("G{prn:02}"),
                             MONO,
-                            if selected { t.amber } else { ink },
+                            if selected {
+                                satellite_color(prn, t)
+                            } else {
+                                ink
+                            },
                         )),
                     column,
                 ),
                 SortKey::State => cell(
-                    row()
-                        .center_y()
-                        .gap(COLUMN_GAP)
-                        .child(dot(tone(sat.channel, t)))
-                        .child(label(sat.channel.label(), MONO, tone(sat.channel, t)).truncate()),
+                    label(sat.channel.label(), NAV_DETAIL, t.muted).truncate(),
                     column,
                 ),
                 SortKey::Cn0 => text(number(sat.cn0, 1), ink, column),
@@ -303,14 +297,14 @@ pub(super) fn view(m: &Model, full: bool) -> El {
         } else {
             "satellites-panel"
         })
-        .gap(8.0)
+        .gap(ITEM_GAP)
         .child(heading(
             if full {
                 "Satellite observations"
             } else {
                 "Satellites"
             },
-            format!("{} CH · {tracking} TRK · {used} USED", entries.len()),
+            format!("{tracking} tracked · {used} used"),
             t,
         ))
         .child(frame.child(table))

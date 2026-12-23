@@ -76,7 +76,7 @@ def tap(t, key):
     return dict(t=t, type='tap', key=key, wait_s=15)
 
 
-def launch(binary, db, stage, events, expected, audit, export_key=None, record_id=1, *, run_tabs=False):
+def launch(binary, db, stage, events, expected, audit, export_key=None, record_id=1, *, wait_for_selection=False):
     folder = db.parent / stage
     folder.mkdir()
     script, tree, png, log, output = (folder / name for name in
@@ -86,11 +86,11 @@ def launch(binary, db, stage, events, expected, audit, export_key=None, record_i
     target = {1: 'timeline-annotations' if json.loads(expected[0][2]) == 'Demo' else 'jump-TRIAL-FAILED',
               2: 'cm-diagnostics'}[record_id]
     selected = next(e for e in events if e.get('key') == f'record-{record_id}' and e.get('type') == 'tap')
-    if run_tabs:
+    if wait_for_selection:
         # A grouped library may push the event landmarks out of the viewport.
         target = {1: 'timeline-annotations', 2: 'cm-diagnostics'}[record_id]
         events = [*events, dict(t=selected['t'] + .12, type='mark', name='active',
-                                key=f'run-tab-active-{record_id}', wait_s=20)]
+                                key=f'replay-view-{record_id}', wait_s=20)]
     events = [*events, dict(t=selected['t'] + .18, type='mark', name='loaded', key=target, wait_s=20)]
     events.sort(key=lambda e: e['t'])
     if export_key:
@@ -216,7 +216,11 @@ def legacy(binary, out, seed, report):
 
 def cm_snapshot(row):
     require(row[:2] == (2, 'Complete') and row[3] == 1121845248, 'Incomplete CM recording')
-    require(json.loads(row[2]) == {'File': {'path': str(IQ), 'format': 'Int8'}}, 'Wrong CM source')
+    # A linked worktree can reach the original recording through a different path.
+    source = json.loads(row[2])
+    recorded = Path(source['File']['path'])
+    require(source == {'File': {'path': str(recorded), 'format': 'Int8'}} and recorded.samefile(IQ),
+            'Wrong CM source')
     settings, run = map(json.loads, row[-2:])
     require((settings['signal'], settings['prn'], settings['sample_rate_hz'], settings['intermediate_frequency_hz'])
             == ('GPS-L2CM', 28, 10230000, 0), 'Wrong CM settings')
@@ -291,7 +295,7 @@ def check_cm(binary, db, original, report):
     events = [tap(.25, 'new-analysis'), dict(t=.85, drop_files=dict(paths=[str(IQ)], at=[760, 380])),
               tap(1.85, 'start-analysis'), dict(t=2.4, type='move', key='record-2', wait_s=420),
               tap(3, 'record-2')]
-    _, _, saved, _ = launch(binary, db, 'process-cm', events, original, audit, record_id=2)
+    _, _, saved, _ = launch(binary, db, 'process-cm', events, original, audit, record_id=2, wait_for_selection=True)
     cm = cm_snapshot(saved[1])
     audit.update(fingerprint(saved[1]))
     cursor, path, _, labels = launch(binary, db, 'restart-cm', [tap(.25, 'record-2'), tap(.8, 'last-epoch')],

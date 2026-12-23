@@ -275,26 +275,16 @@ fn parts(
         } else {
             t.muted
         };
-        row()
+        navigation(row(), t, open)
             .key(key)
-            .role("button")
             .label(title)
             .help(title)
             .disabled(!enabled)
             .focusable(enabled)
-            .focus_ring(1., 1., t.cyan)
-            .cursor(Cursor::Pointer)
             .center_y()
             .gap(ITEM_GAP)
             .h(28.)
             .px(8.)
-            .radius(CONTROL_RADIUS)
-            .fill(if open {
-                t.cyan.alpha(0.12)
-            } else {
-                rune::Color::TRANSPARENT
-            })
-            .hover_fill(t.ink.alpha(0.08))
             .child(Icon::Export.draw(16., ink))
             .child(literal(short, UI_DETAIL, ink))
     } else {
@@ -396,20 +386,14 @@ fn parts(
             "png" => l.choose("High resolution PNG", "高分辨率 PNG"),
             _ => l.choose("Vector figure on white", "白底矢量论文图"),
         };
-        let button = el()
+        let button = navigation(el(), t, false)
             .key(format!("paper-{ext}"))
-            .role("button")
             .label(&name)
             .help(help)
             .disabled(disabled)
             .focusable(!disabled)
-            .focus_ring(1., 1., t.cyan)
-            .cursor(Cursor::Pointer)
-            .radius(CONTROL_RADIUS)
             .px(8.)
             .py(4.)
-            .hover_fill(t.cyan.alpha(0.12))
-            .fill(t.field)
             .child(literal(name, MONO, if disabled { t.quiet } else { t.ink }));
         let get = prepare.clone();
         let stem = owner.clone();

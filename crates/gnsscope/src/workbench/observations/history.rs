@@ -7,8 +7,11 @@ use super::{
 };
 use super::{tag, toggle_focus};
 use crate::State;
-use crate::workbench::{CONTROL_RADIUS, SatelliteFocus, satellite_color, shade_trace};
-use rune::{Align, Color, Cursor, Drag, El, ScrollSpec, Shape, Tx, canvas_with, col, el, row};
+use crate::workbench::{
+    NAV_DETAIL, SatelliteFocus, activate_button, navigation, satellite_color, selection_fill,
+    shade_trace,
+};
+use rune::{Align, Cursor, Drag, El, ScrollSpec, Shape, Tx, canvas_with, col, el, row};
 use std::sync::Arc;
 
 const LABEL: f32 = 36.0;
@@ -96,7 +99,7 @@ fn segments(values: &[Option<f32>]) -> Vec<(usize, usize)> {
     out
 }
 
-pub(super) fn view(m: &Model) -> El {
+pub(super) fn view(m: &Model, stacked: bool) -> El {
     let t = m.t;
     let mode = m.mode;
     let hist = &m.hist;
@@ -120,29 +123,35 @@ pub(super) fn view(m: &Model) -> El {
         ] {
             let active = mode == value;
             bar = bar.child(
-                row()
+                navigation(row(), t, active)
                     .key(key)
-                    .role("button")
-                    .label(title)
-                    .a11y_value(if active { "Selected" } else { "" })
-                    .focusable(true)
-                    .focus_ring(1.0, 1.0, t.cyan)
-                    .cursor(Cursor::Pointer)
-                    .px(8.0)
-                    .py(4.0)
-                    .radius(CONTROL_RADIUS)
-                    .press(t.cyan.alpha(0.18))
-                    .fill(if active {
-                        t.cyan.alpha(0.14)
+                    .label(crate::i18n::tr(title))
+                    .checked(active)
+                    .a11y_value(if active {
+                        crate::i18n::tr("Selected")
                     } else {
-                        Color::TRANSPARENT
+                        String::new()
                     })
-                    .hover(t.cyan.alpha(0.09))
-                    .child(label(title, CAPTION, if active { t.cyan } else { t.muted }))
+                    .px(8.0)
+                    .h(24.)
+                    .center_y()
+                    .child(
+                        label(title, NAV_DETAIL, if active { t.ink } else { t.muted })
+                            .group_color(t.ink),
+                    )
                     .on_press(move |state: &mut State| state.overview.mode = value),
             );
         }
         bar
+    };
+    let detail = if stacked {
+        "dB-Hz".to_owned()
+    } else {
+        format!(
+            "{} {} dB-Hz",
+            crate::i18n::tr("Mean"),
+            number(m.mean_cn0(), 1)
+        )
     };
     instrument_frame(t)
         .key("cn0-panel")
@@ -158,7 +167,7 @@ pub(super) fn view(m: &Model) -> El {
                         .center_y()
                         .gap(8.0)
                         .child(label("C/N₀ history", HEAD, t.ink))
-                        .child(label("dB-Hz", CAPTION, t.quiet)),
+                        .child(label(detail, NAV_DETAIL, t.quiet).key("cn0-detail")),
                 )
                 .child(switch),
         )
@@ -206,23 +215,15 @@ fn tag_cell(m: &Model, prn: u8, height: f32, focus: SatelliteFocus) -> El {
     } else {
         focus.text(prn, t.ink, t)
     };
-    row()
+    let control = navigation(row(), t, false)
         .key(format!("cn0-label-g{prn:02}"))
-        .role("button")
         .label(format!("Focus G{prn:02}"))
-        .a11y_value(if m.cn0_focus.selected(prn) {
-            "Selected"
-        } else {
-            ""
-        })
-        .focusable(true)
-        .focus_ring(1.0, 0.0, t.amber)
-        .cursor(Cursor::Pointer)
+        .checked(m.cn0_focus.selected(prn))
         .w(LABEL)
         .h(height)
         .center_y()
-        .child(label(format!("G{prn:02}"), MONO, ink))
-        .on_press(move |state: &mut State| toggle_focus(state, prn))
+        .child(label(format!("G{prn:02}"), MONO, ink));
+    activate_button(control, move |state, _| toggle_focus(state, prn))
 }
 
 fn readout(m: &Model, index: usize, prn: u8, focus: SatelliteFocus) -> El {
@@ -260,11 +261,7 @@ fn rows(m: &Model) -> El {
                 .child(tag_cell(m, prn, height, m.cn0_focus))
                 .child(spark(m, index, prn, height, grid.clone()))
                 .child(readout(m, index, prn, m.cn0_focus))
-                .fill(if focused {
-                    t.amber.alpha(0.08)
-                } else {
-                    Color::TRANSPARENT
-                }),
+                .fill(selection_fill(t, focused)),
         );
     }
     col()
@@ -435,41 +432,30 @@ fn overlay(m: &Model) -> El {
     for (index, &prn) in m.hist.prns.iter().enumerate() {
         let value = m.hist.series[index].get(m.cursor).copied().flatten();
         let focused = m.cn0_focus.selected(prn);
-        chips = chips.child(
-            row()
-                .key(format!("cn0-chip-g{prn:02}"))
-                .role("button")
-                .label(format!("Focus G{prn:02}"))
-                .a11y_value(if focused { "Selected" } else { "" })
-                .focusable(true)
-                .focus_ring(1.0, 0.0, t.amber)
-                .cursor(Cursor::Pointer)
-                .center_y()
-                .gap(4.0)
-                .px(6.0)
-                .py(4.0)
-                .radius(CONTROL_RADIUS)
-                .fill(if focused {
-                    t.amber.alpha(0.12)
+        let chip = navigation(row(), t, focused)
+            .key(format!("cn0-chip-g{prn:02}"))
+            .label(format!("Focus G{prn:02}"))
+            .checked(focused)
+            .center_y()
+            .gap(4.0)
+            .px(6.0)
+            .py(4.0)
+            .child(dot(m.cn0_focus.ink(prn, satellite_color(prn, t), t)))
+            .child(label(
+                format!(
+                    "G{prn:02} {}",
+                    value.map_or("—".into(), |v| format!("{v:.1}"))
+                ),
+                MONO,
+                if value.is_some() {
+                    m.cn0_focus.text(prn, t.ink, t)
                 } else {
-                    Color::TRANSPARENT
-                })
-                .hover(t.cyan.alpha(0.09))
-                .child(dot(m.cn0_focus.ink(prn, satellite_color(prn, t), t)))
-                .child(label(
-                    format!(
-                        "G{prn:02} {}",
-                        value.map_or("—".into(), |v| format!("{v:.1}"))
-                    ),
-                    MONO,
-                    if value.is_some() {
-                        m.cn0_focus.text(prn, t.ink, t)
-                    } else {
-                        t.quiet
-                    },
-                ))
-                .on_press(move |state: &mut State| toggle_focus(state, prn)),
-        );
+                    t.quiet
+                },
+            ));
+        chips = chips.child(activate_button(chip, move |state, _| {
+            toggle_focus(state, prn)
+        }));
     }
     col()
         .gap(8.0)
@@ -559,11 +545,7 @@ fn bars(m: &Model) -> El {
                 .h(height)
                 .center_y()
                 .gap(GAP)
-                .fill(if m.cn0_focus.selected(prn) {
-                    t.amber.alpha(0.08)
-                } else {
-                    Color::TRANSPARENT
-                })
+                .fill(selection_fill(t, m.cn0_focus.selected(prn)))
                 .child(tag_cell(m, prn, height, focus))
                 .child(bar)
                 .child(readout(m, index, prn, focus)),

@@ -571,6 +571,7 @@ mod tests {
                         let [_, _, w, h] = find(key).rect;
                         assert!(w > 0. && h > 0., "{key} at {size:?}");
                     }
+                    assert!(rt.find("export").is_none());
                     let (x, y) = rt.find("l2c-next").unwrap();
                     rt.pointer_move(x, y);
                     rt.frame(0.02);

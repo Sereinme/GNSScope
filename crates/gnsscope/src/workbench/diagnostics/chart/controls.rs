@@ -4,9 +4,9 @@ use crate::State;
 use crate::i18n;
 use crate::workbench::{
     CAPTION, CONTROL_RADIUS, GROUP_GAP as SECTION_GAP, ITEM_GAP as CONTROL_GAP, Icon, MONO,
-    RELATED_GAP, SatelliteFocus, Theme, dot, icon_button, icons::marker_button, label,
+    RELATED_GAP, SatelliteFocus, Theme, dot, icon_button, icons::marker_button, label, navigation,
 };
-use rune::{Align, Color, Cursor, El, Phase, col, el, row, text_input};
+use rune::{Align, El, Phase, col, el, row, text_input};
 
 pub(super) fn toolbar(
     t: Theme,
@@ -335,28 +335,17 @@ pub(super) fn legend(
             t.quiet.alpha(0.35)
         };
         list = list.child(
-            button
+            navigation(button, t, focus.selected(series))
                 .key(key)
-                .role("button")
                 .label(&name)
                 .checked(visible)
                 .help(i18n::tr(
                     "Click to toggle · Double-click to isolate or restore all",
                 ))
-                .focusable(true)
-                .focus_ring(1.0, 0.0, t.cyan)
-                .cursor(Cursor::Pointer)
                 .center_y()
                 .gap(CONTROL_GAP)
                 .pr(CONTROL_GAP)
                 .py(CONTROL_GAP)
-                .radius(CONTROL_RADIUS)
-                .fill(if focus.selected(series) {
-                    line.ink.alpha(0.12)
-                } else {
-                    Color::TRANSPARENT
-                })
-                .hover_fill(t.cyan.alpha(0.10))
                 .child(if tracking {
                     el().size(8.0, 2.0).min_w(8.0).fill(swatch)
                 } else {

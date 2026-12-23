@@ -92,20 +92,17 @@ fn differences(a: &Record, b: &Record, l: Language) -> Vec<String> {
 }
 
 fn choice(t: Theme, key: String, title: &str, help: &str, active: bool) -> El {
-    literal(title, UI_DETAIL, if active { t.cyan } else { t.muted })
-        .key(key)
-        .role("button")
-        .label(title)
-        .checked(active)
-        .help(help)
-        .focusable(true)
-        .focus_ring(1., 1., t.cyan)
-        .cursor(Cursor::Pointer)
-        .px(8.)
-        .py(4.)
-        .radius(CONTROL_RADIUS)
-        .fill(if active { t.cyan.alpha(0.12) } else { t.field })
-        .hover_fill(t.ink.alpha(0.08))
+    navigation(
+        literal(title, NAV_DETAIL, if active { t.ink } else { t.muted }),
+        t,
+        active,
+    )
+    .key(key)
+    .label(title)
+    .checked(active)
+    .help(help)
+    .px(RELATED_GAP)
+    .py(ITEM_GAP)
 }
 
 fn file_origin(s: &State, t: Theme, id: i64) -> El {
@@ -382,20 +379,17 @@ pub(super) fn view(s: &State, t: Theme, r: &report::Report) -> El {
             |n| format!("G{n:02}"),
         );
         let picked = prn == p.prn;
-        let button = literal(title.clone(), MONO, if picked { t.cyan } else { t.muted })
-            .key(format!("experiments-prn-{}", prn.unwrap_or(0)))
-            .role("button")
-            .label(&title)
-            .help(title)
-            .checked(picked)
-            .focusable(true)
-            .focus_ring(1., 1., t.cyan)
-            .cursor(Cursor::Pointer)
-            .px(8.)
-            .py(4.)
-            .radius(CONTROL_RADIUS)
-            .fill(if picked { t.cyan.alpha(0.12) } else { t.field })
-            .hover_fill(t.ink.alpha(0.08));
+        let button = navigation(
+            literal(&title, MONO, if picked { t.ink } else { t.muted }),
+            t,
+            picked,
+        )
+        .key(format!("experiments-prn-{}", prn.unwrap_or(0)))
+        .label(&title)
+        .help(title)
+        .checked(picked)
+        .px(RELATED_GAP)
+        .py(ITEM_GAP);
         prns = prns.child(activate_button(button, move |s, _| {
             s.experiments.prefs.prn = prn;
             refresh(s, true)

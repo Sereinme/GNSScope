@@ -1,4 +1,4 @@
-//! One small checkpoint per open record. Only Selection owns the displayed replay.
+//! Remember how to resume each record. Only Selection owns a replay.
 use super::*;
 use crate::actions::EventSatellite;
 use std::collections::HashSet;
@@ -19,7 +19,7 @@ impl Events {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-struct Tab {
+struct Checkpoint {
     #[serde(flatten)]
     session: Session,
     #[serde(
@@ -35,7 +35,7 @@ fn read_events<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Events, D::Err
     Ok(serde_json::from_value(raw).unwrap_or_default())
 }
 
-impl Tab {
+impl Checkpoint {
     fn id(&self) -> i64 {
         self.session.run_id
     }
@@ -74,10 +74,9 @@ impl Tab {
 }
 
 #[derive(Default)]
-pub(super) struct RunTabs {
-    open: Vec<Tab>,
-    // Also identifies the last analysis while a draft, queue item or summary is selected.
-    last: Option<i64>,
+pub(super) struct Checkpoints {
+    // Most recently viewed analysis last, including while editing a draft.
+    views: Vec<Checkpoint>,
     dirty: bool,
     deferred: bool,
 }
@@ -87,53 +86,44 @@ pub(super) struct Restore {
     pub(super) startup: bool,
 }
 
-impl RunTabs {
-    fn index(&self, id: i64) -> Option<usize> {
-        self.open.iter().position(|tab| tab.id() == id)
+impl Checkpoints {
+    fn get(&self, id: i64) -> Option<&Checkpoint> {
+        self.views.iter().rev().find(|view| view.id() == id)
     }
 
-    fn update(&mut self, tab: Tab) {
-        let id = tab.id();
-        match self.index(id) {
-            Some(i) if self.last == Some(id) && self.open[i] == tab => return,
-            Some(i) => self.open[i] = tab,
-            None => self.open.push(tab),
+    fn update(&mut self, view: Checkpoint) {
+        if self.views.last() == Some(&view) {
+            return;
         }
-        self.last = Some(id);
+        if let Some(current) = self.views.last_mut().filter(|v| v.id() == view.id()) {
+            *current = view;
+        } else {
+            self.remove(view.id());
+            self.views.push(view);
+        }
         self.dirty = true;
     }
 
     fn remove(&mut self, id: i64) {
-        if let Some(i) = self.index(id) {
-            self.open.remove(i);
-            if self.last == Some(id) {
-                self.last = self.open.get(i).or_else(|| self.open.last()).map(Tab::id);
-            }
+        if let Some(i) = self.views.iter().rposition(|v| v.id() == id) {
+            self.views.remove(i);
             self.dirty = true;
         }
     }
 
-    // Keep the active Session at the v1 root for older readers. The inactive
-    // checkpoints, in strip order, omit the root so it cannot diverge from a copy.
+    // Older readers can still resume the single v1 session at the root.
     fn encode(&self) -> serde_json::Result<String> {
-        let Some(index) = self.last.and_then(|id| self.index(id)) else {
+        let Some((current, earlier)) = self.views.split_last() else {
             return Ok(serde_json::json!({"version": VERSION, "closed": true}).to_string());
         };
-        let mut value = serde_json::to_value(&self.open[index])?;
-        if self.open.len() > 1 {
-            value["active_index"] = index.into();
-            value["tabs"] = serde_json::to_value(
-                self.open
-                    .iter()
-                    .filter(|t| Some(t.id()) != self.last)
-                    .collect::<Vec<_>>(),
-            )?;
+        let mut value = serde_json::to_value(current)?;
+        if !earlier.is_empty() {
+            value["checkpoints"] = serde_json::to_value(earlier)?;
         }
         serde_json::to_string(&value)
     }
 
-    // A missing preference means first launch. An explicit empty strip means
-    // the user closed the last tab and should not get it back on next launch.
+    // Respect an explicitly empty workspace from an earlier version.
     fn decode(raw: &str, available: &HashSet<i64>) -> Option<Self> {
         let mut value: serde_json::Value = serde_json::from_str(raw).ok()?;
         if value.get("version")?.as_u64()? != u64::from(VERSION) {
@@ -142,62 +132,50 @@ impl RunTabs {
         if value["closed"].as_bool() == Some(true) {
             return Some(Self::default());
         }
-        let index = value["active_index"]
-            .as_u64()
-            .and_then(|n| usize::try_from(n).ok())
-            .unwrap_or(0);
-        let inactive = value.as_object_mut()?.remove("tabs");
+        let object = value.as_object_mut()?;
+        let legacy = object.remove("tabs");
+        let migrating = legacy.is_some();
+        let earlier = object.remove("checkpoints").or(legacy);
         let read = |value| {
-            serde_json::from_value::<Tab>(value)
+            serde_json::from_value::<Checkpoint>(value)
                 .ok()
-                .filter(|tab| tab.session.version == VERSION && available.contains(&tab.id()))
+                .filter(|view| view.session.version == VERSION && available.contains(&view.id()))
         };
         let current = read(value);
         let mut seen = HashSet::new();
-        if let Some(tab) = &current {
-            seen.insert(tab.id());
+        if let Some(view) = &current {
+            seen.insert(view.id());
         }
-        let mut dirty = current.is_none();
-        let mut open = Vec::new();
-        let mut position = 0;
-        if let Some(serde_json::Value::Array(values)) = inactive {
-            for (i, value) in values.into_iter().enumerate() {
-                if let Some(tab) = read(value)
-                    && seen.insert(tab.id())
+        let mut dirty = migrating || current.is_none();
+        let mut views = Vec::new();
+        if let Some(serde_json::Value::Array(values)) = earlier {
+            for value in values {
+                if let Some(view) = read(value)
+                    && seen.insert(view.id())
                 {
-                    position += usize::from(i < index);
-                    open.push(tab);
+                    views.push(view);
                 } else {
                     dirty = true;
                 }
             }
         }
-        if let Some(tab) = current {
-            open.insert(position, tab);
-        }
-        let last = open.get(position).or_else(|| open.last())?.id();
-        Some(Self {
-            open,
-            last: Some(last),
+        views.extend(current);
+        (!views.is_empty()).then_some(Self {
+            views,
             dirty,
             deferred: false,
         })
     }
 
     fn candidates(&self) -> VecDeque<i64> {
-        let i = self.last.and_then(|id| self.index(id)).unwrap_or_default();
-        self.open[i..]
-            .iter()
-            .chain(self.open[..i].iter().rev())
-            .map(Tab::id)
-            .collect()
+        self.views.iter().rev().map(Checkpoint::id).collect()
     }
 }
 
 impl State {
     // The Runs sidebar can return directly to Selection::Latest, bypassing the
     // replay loader. Rebind once after the selection changes, never on a live tick.
-    pub(crate) fn resume_latest_tab(&mut self) -> bool {
+    pub(crate) fn resume_latest_view(&mut self) -> bool {
         let Some(id) = self.workspace.latest_to_resume else {
             return false;
         };
@@ -214,49 +192,49 @@ impl State {
         true
     }
 
-    pub(crate) fn run_tab_ids(&self) -> impl ExactSizeIterator<Item = i64> + '_ {
-        self.workspace.tabs.open.iter().map(Tab::id)
+    pub(crate) fn has_checkpoint(&self, id: i64) -> bool {
+        self.workspace.checkpoints.get(id).is_some()
     }
 
     pub fn save_workspace(&mut self) {
         if self.replays.closed || self.workspace.restore.is_some() {
             return;
         }
-        self.resume_latest_tab();
+        self.resume_latest_view();
         if let Some(id) = self.completed_run_id()
             && self.display_run().is_some()
         {
-            let tab = Tab::capture(self, id);
-            self.workspace.tabs.update(tab);
+            let view = Checkpoint::capture(self, id);
+            self.workspace.checkpoints.update(view);
             // A pending read is not a committed selection. The current view remains
             // editable and is captured again immediately before replacing it.
             if self.loading_replay().is_none() {
-                self.persist_tabs();
+                self.persist_workspace();
             }
         }
     }
 
-    fn persist_tabs(&mut self) {
-        self.write_tabs(self.busy());
+    fn persist_workspace(&mut self) {
+        self.write_workspace(self.busy());
     }
 
-    pub(crate) fn flush_deferred_tabs(&mut self) {
-        if self.workspace.tabs.deferred {
-            self.write_tabs(false);
+    pub(crate) fn flush_deferred_workspace(&mut self) {
+        if self.workspace.checkpoints.deferred {
+            self.write_workspace(false);
         }
     }
 
-    fn write_tabs(&mut self, defer_busy: bool) {
-        let tabs = &mut self.workspace.tabs;
-        if !self.ui.restore_run || !tabs.dirty || self.replays.closed {
+    fn write_workspace(&mut self, defer_busy: bool) {
+        let checkpoints = &mut self.workspace.checkpoints;
+        if !self.ui.restore_run || !checkpoints.dirty || self.replays.closed {
             return;
         }
         let Some(db) = &self.archive else { return };
-        let json = tabs.encode().expect("serializable workspace");
+        let json = checkpoints.encode().expect("serializable workspace");
         match db.write_preference(PREFERENCE, &json, defer_busy) {
             Ok(saved) => {
-                tabs.dirty = !saved;
-                tabs.deferred = !saved;
+                checkpoints.dirty = !saved;
+                checkpoints.deferred = !saved;
             }
             Err(error) => {
                 self.archive_error = Some(format!("Could not save analysis workspace: {error}"))
@@ -264,15 +242,11 @@ impl State {
         }
     }
 
-    pub(crate) fn close_run_tab(&mut self, id: i64) {
-        self.remove_tab(id, false);
-    }
-
     /// Call only after the library has committed the deletion. A summary or a
-    /// still-loading replay can be selected without ever having opened a tab.
+    /// still-loading replay may have no checkpoint.
     pub(crate) fn forget_record(&mut self, id: i64) {
         self.records.retain(|record| record.id != id);
-        self.remove_tab(id, true);
+        self.remove_checkpoint(id);
         if self.workspace.latest_to_resume == Some(id) {
             self.workspace.latest_to_resume = None;
         }
@@ -290,8 +264,8 @@ impl State {
         self.forget_comparison_record(id);
     }
 
-    fn remove_tab(&mut self, id: i64, deleted: bool) {
-        if self.replays.closed || (!deleted && self.workspace.tabs.index(id).is_none()) {
+    fn remove_checkpoint(&mut self, id: i64) {
+        if self.replays.closed {
             return;
         }
         let active = self.history().is_some_and(|r| r.entry.id == id)
@@ -312,11 +286,11 @@ impl State {
         } else if let Some(restore) = &mut self.workspace.restore {
             restore.candidates.retain(|&candidate| candidate != id);
         }
-        self.workspace.tabs.remove(id);
-        self.persist_tabs();
-        if (active || replacing) && !self.workspace.tabs.open.is_empty() {
+        self.workspace.checkpoints.remove(id);
+        self.persist_workspace();
+        if (active || replacing) && !self.workspace.checkpoints.views.is_empty() {
             self.workspace.restore = Some(Restore {
-                candidates: self.workspace.tabs.candidates(),
+                candidates: self.workspace.checkpoints.candidates(),
                 startup: false,
             });
             self.next_restore();
@@ -338,12 +312,12 @@ impl State {
             .archive
             .as_ref()
             .and_then(|db| db.preference(PREFERENCE).ok().flatten())
-            .and_then(|raw| RunTabs::decode(&raw, &available));
-        if saved.as_ref().is_some_and(|tabs| tabs.open.is_empty()) {
+            .and_then(|raw| Checkpoints::decode(&raw, &available));
+        if saved.as_ref().is_some_and(|saved| saved.views.is_empty()) {
             return;
         }
-        self.workspace.tabs = saved.unwrap_or_default();
-        let mut candidates = self.workspace.tabs.candidates();
+        self.workspace.checkpoints = saved.unwrap_or_default();
+        let mut candidates = self.workspace.checkpoints.candidates();
         let mut seen: HashSet<_> = candidates.iter().copied().collect();
         candidates.extend(
             self.records
@@ -371,22 +345,22 @@ impl State {
                 self.request_replay(id);
                 return true;
             }
-            self.workspace.tabs.remove(id);
+            self.workspace.checkpoints.remove(id);
         }
         self.workspace.cancel_restore();
         false
     }
 
-    pub(crate) fn skip_bad_tab(&mut self, id: i64) {
+    pub(crate) fn skip_bad_checkpoint(&mut self, id: i64) {
         if self.workspace.restore.is_some()
             || !self
                 .records
                 .iter()
                 .any(|e| e.id == id && e.outcome == Outcome::Complete)
         {
-            self.workspace.tabs.remove(id);
+            self.workspace.checkpoints.remove(id);
             if !self.workspace.restoring() {
-                self.persist_tabs();
+                self.persist_workspace();
             }
         }
     }
@@ -394,10 +368,9 @@ impl State {
     pub(crate) fn finish_restore(&mut self, id: i64) {
         self.workspace.cancel_restore();
         if self.completed_run_id() == Some(id)
-            && let Some(i) = self.workspace.tabs.index(id)
+            && let Some(view) = self.workspace.checkpoints.get(id)
         {
-            let tab = self.workspace.tabs.open[i].clone();
-            tab.apply(self);
+            view.clone().apply(self);
         }
     }
 }

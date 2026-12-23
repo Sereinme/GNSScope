@@ -310,6 +310,14 @@ impl State {
         matches!(self.status, Status::Running)
     }
 
+    fn stopping(&self) -> bool {
+        self.busy()
+            && self
+                .cancellation
+                .as_ref()
+                .is_some_and(|flag| flag.load(Ordering::Relaxed))
+    }
+
     fn refresh_archive(&mut self) {
         let result = match &self.archive {
             Some(archive) => Ok(archive.clone()),
@@ -337,6 +345,14 @@ impl State {
         match &self.selection {
             Selection::History(replay) => Some(replay),
             _ => None,
+        }
+    }
+
+    fn displayed_record_id(&self) -> Option<i64> {
+        match &self.selection {
+            Selection::History(replay) => Some(replay.entry.id),
+            Selection::Latest => self.latest_record,
+            Selection::Draft | Selection::Queued(_) => None,
         }
     }
 

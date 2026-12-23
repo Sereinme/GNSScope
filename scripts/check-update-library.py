@@ -85,12 +85,15 @@ def main():
     require(expected['language'] == 'zh-Hans' and expected['scheme'] == 'Light' and expected['accent'] == 'Rose',
             'Previous build did not save the fixture preferences')
     run = json.loads(prefs['analysis_workspace'])['run_id']
-    keys = ['receiver-status', 'cursor-time', 'l5-duration', f'run-tab-active-{run}', 'l5-timeline', 'l2c-status',
+    require(f'run-tab-active-{run}' in before or f'current-run-{run}' in before, 'Previous selection missing')
+    keys = ['receiver-status', 'cursor-time', 'l5-duration', 'l5-timeline', 'l2c-status',
             *(f'queue-open-{i}' for i in range(len(pending)))]
     if 'l5-v01-notice' in before:
         keys.append('l5-v01-notice')
     for name, enabled in [('candidate', True), ('restart', False)]:
         view = capture(new, db, name, ready)
+        require(view[f'current-run-{run}']['text'] == f'#{run}', f'{name} changed selection')
+        require(not any(k.startswith('run-tab') for k in view), f'{name} restored old tabs')
         for key in keys:
             for field in ('text', 'label'):
                 require(view[key].get(field) == before[key].get(field), f'{name} changed {key}')
@@ -101,8 +104,13 @@ def main():
         actual, values = state(db)
         require(bindings == actual, 'Archive bindings changed')
         require(json.loads(values['interface']) == dict(expected, auto_update=enabled), 'Preference mismatch')
-        for key in ('pending', 'analysis_workspace', 'experiments.v1'):
+        for key in ('pending', 'experiments.v1'):
             require(values.get(key) == prefs.get(key), f'{key} changed')
+        workspace = json.loads(prefs['analysis_workspace'])
+        if 'tabs' in workspace:
+            workspace['checkpoints'] = workspace.pop('tabs')
+            workspace.pop('active_index', None)
+        require(json.loads(values['analysis_workspace']) == workspace, 'Saved analysis changed')
         qa['unchanged'](db, original)
         require(archives(db) == files, 'L5 archive files changed')
     end = capture(new, db, 'candidate-last', ready, 'l2c-last')

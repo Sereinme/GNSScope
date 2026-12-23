@@ -45,7 +45,7 @@ const PANEL_INSET: f32 = 12.0;
 const ITEM_GAP: f32 = 4.0;
 const RELATED_GAP: f32 = 8.0;
 const GROUP_GAP: f32 = 16.0;
-const CONTROL_RADIUS: f32 = 4.0;
+const CONTROL_RADIUS: f32 = 6.0;
 const CONTROL_SIZE: f32 = 28.;
 const PLOT_PAD: f32 = 7.0;
 const SPECTRUM_FLOOR: f32 = -100.0;
@@ -213,6 +213,27 @@ fn literal(value: impl Into<String>, style: TextStyle, ink: Color) -> El {
 fn panel(t: Theme) -> El {
     col().padding(PANEL_INSET).gap(RELATED_GAP).fill(t.panel)
 }
+fn selection_fill(t: Theme, selected: bool) -> Color {
+    if selected {
+        t.ink.alpha(if t.light { 0.075 } else { 0.10 })
+    } else {
+        Color::TRANSPARENT
+    }
+}
+
+fn navigation(control: El, t: Theme, selected: bool) -> El {
+    control
+        .role("button")
+        .focusable(true)
+        .focus_ring(1., 0., t.cyan)
+        .cursor(Cursor::Pointer)
+        .hover_group()
+        .radius(CONTROL_RADIUS)
+        .fill(selection_fill(t, selected))
+        .hover(t.ink.alpha(0.055))
+        .press(t.ink.alpha(0.10))
+}
+
 fn switch_indicator(t: Theme, enabled: bool) -> El {
     row()
         .center_y()
@@ -304,7 +325,7 @@ fn button(t: Theme, key: &'static str, title: &'static str, accent: bool, disabl
         .center()
         .gap(ITEM_GAP)
         .px(if tool { 7. } else { 11. })
-        .h(26.)
+        .h(CONTROL_SIZE)
         .radius(CONTROL_RADIUS)
         .fill(fill)
         .hover(if disabled {
@@ -325,7 +346,7 @@ fn button(t: Theme, key: &'static str, title: &'static str, accent: bool, disabl
     if let Some(glyph) = icon {
         control = control.child(glyph.draw(16., fg));
     }
-    let font = TextStyle::new(11.5, if primary { 560. } else { 450. });
+    let font = TextStyle::new(12., if primary { 540. } else { 440. }).lh(16.);
     control.child(label(title, font, fg))
 }
 

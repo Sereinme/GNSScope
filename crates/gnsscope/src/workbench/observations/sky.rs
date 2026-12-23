@@ -3,11 +3,11 @@
 
 use super::data::runs;
 use super::{
-    CAPTION, MONO, Model, kv, label, number, panel as instrument_frame, tag, toggle_focus, tone,
+    CAPTION, Model, kv, label, number, panel as instrument_frame, tag, toggle_focus, tone,
 };
 use super::{HEAD, ITEM_GAP, SKY_LEGEND_GAP, SKY_LEGEND_WIDTH, empty, heading, locked};
 use crate::State;
-use crate::workbench::satellite_color;
+use crate::workbench::{NAV_DETAIL, satellite_color};
 use rune::{Align, Cursor, El, Phase, Shape, canvas_with, col, el, row};
 use std::collections::BTreeMap;
 use std::f32::consts::TAU;
@@ -346,10 +346,10 @@ pub(super) fn view(m: &Model, size: f32) -> El {
             .center_y()
             .gap(4.0)
             .child(swatch)
-            .child(label(text, MONO, t.muted))
+            .child(label(text, NAV_DETAIL, t.muted))
     };
     let focus_card = match m.focus {
-        None => label("Select a PRN to focus", MONO, t.quiet),
+        None => label("Select a PRN to focus", NAV_DETAIL, t.quiet),
         Some(prn) => {
             let sat = m.sat(prn);
             let angles = sat.and_then(locked::angles);
@@ -367,13 +367,13 @@ pub(super) fn view(m: &Model, size: f32) -> El {
                         )),
                 )
                 .child(kv(
-                    "AZIMUTH",
+                    "Azimuth",
                     angles.map_or("—".into(), |a| format!("{:.1}°", a.azimuth_deg)),
                     t.ink,
                     t,
                 ))
                 .child(kv(
-                    "ELEVATION",
+                    "Elevation",
                     angles.map_or("—".into(), |a| format!("{:.1}°", a.elevation_deg)),
                     t.ink,
                     t,
@@ -400,10 +400,10 @@ pub(super) fn view(m: &Model, size: f32) -> El {
         .gap(ITEM_GAP)
         .child(
             col()
-                .child(kv("VISIBLE", marks.len().to_string(), t.ink, t))
-                .child(kv("USED", used.to_string(), t.cyan, t))
+                .child(kv("Visible", marks.len().to_string(), t.ink, t))
+                .child(kv("Used", used.to_string(), t.ink, t))
                 .child(kv(
-                    "MEAN EL",
+                    "Mean el.",
                     mean_elevation.map_or("—".into(), |e| format!("{e:.1}°")),
                     t.ink,
                     t,
@@ -420,7 +420,7 @@ pub(super) fn view(m: &Model, size: f32) -> El {
     instrument_frame(t)
         .key("sky-plot")
         .gap(8.0)
-        .child(heading("Sky view", "AZ / EL · 15° RINGS", t))
+        .child(heading("Sky view", "Az / El · 15° rings", t))
         .child(
             row()
                 .flex_wrap()

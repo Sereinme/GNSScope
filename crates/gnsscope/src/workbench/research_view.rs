@@ -167,20 +167,14 @@ fn editor(s: &State, t: Theme, form: Form) -> El {
 }
 
 fn entry(t: Theme, key: String, text: &str, detail: Option<String>) -> El {
-    col()
+    navigation(col(), t, false)
         .key(key)
-        .role("button")
         .label(text)
         .min_w(0.)
         .grow(1.)
-        .focusable(true)
-        .focus_ring(1., 0., t.cyan)
-        .cursor(Cursor::Pointer)
         .px(RELATED_GAP)
         .py(ITEM_GAP)
         .gap(ITEM_GAP)
-        .radius(CONTROL_RADIUS)
-        .hover(t.ink.alpha(0.08))
         .children(detail.map(|when| literal(when, MONO, t.muted)))
         .child(literal(text, UI_BODY, t.ink).min_w(0.).wrap())
 }

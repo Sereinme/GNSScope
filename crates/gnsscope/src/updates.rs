@@ -492,7 +492,7 @@ impl State {
             return false;
         }
         self.save_workspace();
-        self.flush_deferred_tabs();
+        self.flush_deferred_workspace();
         self.archive_error.is_none()
     }
 

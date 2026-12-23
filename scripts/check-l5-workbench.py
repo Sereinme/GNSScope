@@ -186,7 +186,8 @@ def draft(iq, band):
 
 
 def create(app, iq, band, rid):
-    actions = draft(iq, band) + [wait(f'record-{rid}'), f'record-{rid}', wait(f'run-tab-active-{rid}')]
+    # The title already identifies a finished job while its archive is still loading.
+    actions = draft(iq, band) + [wait(f'record-{rid}'), f'record-{rid}', wait(f'replay-view-{rid}')]
     if band != 'l1':
         actions += [wait('l2c-diagnostics'), 'l2c-last', 'l2c-export', dialog(app.root/band/'epochs.csv')]
     trees = app.run(band, actions)
@@ -450,7 +451,7 @@ def view(tree, epochs, index, zh=False, l5=True):
 
 
 def replay(app, epochs, healthy, report):
-    ready = [wait('run-tab-active-1'), wait('l2c-diagnostics')]
+    ready = [wait('current-run-1'), wait('l2c-diagnostics')]
     end = len(epochs)-1
     actions = [*ready, shot('restored'), 'l2c-first', shot('first')]
     checkpoints = dict(restored=end, first=0)
@@ -598,7 +599,7 @@ def compare(app, sources, report):
     check(len(expected[1])==31 and expected[1][-1][0]==SAMPLES and evidence[1]['observed_full_run_fixes']==0
           and evidence[1]['attempts']==0, 'Unexpected real L5 tail or PVT attempt')
     last = len(sources)
-    enter = [wait(f'run-tab-active-{last}'),'experiments-toggle',wait('experiments-search')]
+    enter = [wait(f'current-run-{last}'),'experiments-toggle',wait('experiments-search')]
     ready = wait('experiments-prn-28')
     actions = [*enter,'experiments-filter-l5',shot('filter'),'experiments-filter-all','experiments-run-1',
                'experiments-run-2',ready,shot('pair')]
@@ -698,23 +699,23 @@ def damaged(app, original, folder, l2, mode, report):
                     raise ValueError('Independent V02 reader missed the corrupted tail')
     app.saved = hashes(app.db)
     # finish_session clears the failure feedback. Photograph the live retry state before close.
-    actions = [wait('run-tab-active-2'),wait('l2c-diagnostics'),'record-1']
+    actions = [wait('current-run-2'),wait('l2c-diagnostics'),'record-1']
     # A V01 reader may silently accept structurally valid corruption. Capture either outcome
     # in real time, then require the explicit failure state. A pending load cannot pass.
     if mode!='bitflip':
         actions.append(wait('replay-retry-1'))
     tree = app.run('reject',actions,close=False,realtime=mode=='bitflip')['final']
     s = labels(tree)
-    if mode=='bitflip' and 'run-tab-active-1' in s:
+    if mode=='bitflip' and 'current-run-1' in s:
         dest = app.root/'accepted/epochs.csv'
-        tree = app.run('accepted',['record-1',wait('run-tab-active-1'),wait('l2c-diagnostics'),'l2c-last',
+        tree = app.run('accepted',['record-1',wait('current-run-1'),wait('l2c-diagnostics'),'l2c-last',
                                    'l2c-export',dialog(dest)],close=False)['final']
         value = next(r['cn0_dbhz'] for r in read_csv(dest) if r['epoch']=='300' and r['prn']=='28')
         report['bitflip'].update(exported=value, status=labels(tree)['run-status'],
             ui=[e['text'] for e in tree['elements'] if e.get('text') and 'l2c-g28' in e['path'].split('/')])
         raise ValueError(f'L5 replay accepted corrupt final G28 C/N0: {report["bitflip"]}')
     check(s.get('replay-status-1')=='Replay failed #1' and 'replay-retry-1' in s and
-          'run-tab-active-2' in s and 'run-tab-active-1' not in s,
+          'current-run-2' in s and 'current-run-1' not in s,
           'Corrupt L5 replay was not rejected')
     view(tree,l2,len(l2)-1,l5=False)
     if mode == 'bitflip':

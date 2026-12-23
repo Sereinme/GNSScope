@@ -140,7 +140,7 @@ impl State {
                 } else {
                     Selection::Draft
                 };
-                if !self.resume_latest_tab() {
+                if !self.resume_latest_view() {
                     self.refresh_annotations();
                 }
                 self.save_workspace();
@@ -409,7 +409,7 @@ impl State {
                             s.save_workspace();
                         }
                     }
-                    s.flush_deferred_tabs();
+                    s.flush_deferred_workspace();
                     s.advance_queue();
                     callback.finish("ui_final_callback", id, result);
                 });

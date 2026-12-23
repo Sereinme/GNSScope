@@ -233,7 +233,7 @@ impl Archive {
         self.write_preference(name, value, false).map(|_| ())
     }
 
-    // A snapshot commit can own the WAL writer for several frames. Only tab
+    // A snapshot commit can own the WAL writer for several frames. Only view
     // checkpoints can defer a busy write and retry after the receiver finishes.
     pub(super) fn write_preference(
         &self,
@@ -283,7 +283,7 @@ impl Archive {
         let commit = DesktopTimer::start();
         let transaction = indexed.map(|_| db.unchecked_transaction()).transpose()?;
         // Older libraries use INTEGER PRIMARY KEY without AUTOINCREMENT. Never
-        // recycle a deleted ID referenced by an old tab, report or comparison.
+        // recycle a deleted ID referenced by an old view, report or comparison.
         db.execute(
             "INSERT INTO analysis_runs (id, source, outcome, started_at, samples, scans, detected, message, snapshot, settings)
              VALUES (1 + max(coalesce((SELECT max(id) FROM analysis_runs),0),

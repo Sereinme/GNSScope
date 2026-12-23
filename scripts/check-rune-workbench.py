@@ -85,12 +85,23 @@ def check_titlebar(elements, name):
     if MACOS:
         assert logo['rect'][0] >= TRAFFIC_LIGHTS_RIGHT, (name, 'logo under traffic lights')
     assert abs(keys['workbench-header']['rect'][3] - bar_h) <= TOLERANCE, name
-    assert ('nav-analysis' in keys) == (width < COMPACT_WIDTH), name
+    secondary = any(e.get('key') in ('runs-dock', 'configuration-dock', 'experiments-scroll', 'commands-scroll')
+                    for e in elements)
+    assert ('nav-analysis' in keys) == (width < COMPACT_WIDTH and secondary), name
     assert {'nav-runs', 'nav-config'} <= keys.keys(), name
-    selected_tab = any(e.get('key', '').startswith('run-tab-active-') for e in elements if e.get('key'))
-    assert ('signal-heading' in keys) != selected_tab, name
-    row = [keys[k] for k in ('workbench-logo', 'nav-runs', 'nav-analysis', 'source-type',
-                             'signal-heading', 'navigation-back', 'navigation-forward', 'export', 'split-analysis',
+    assert not any((e.get('key') or '').startswith('run-tab') for e in elements), name
+    current = [k for k in keys if k.startswith('current-run-')]
+    assert len(current) <= 1 and keys['signal-heading']['rect'][2] > 0, name
+    if current:
+        assert keys[current[0]]['text'] == '#' + current[0].removeprefix('current-run-'), name
+        assert keys['signal-heading']['help'] == keys['signal-heading']['text'], name
+    if ('commands-scroll' in keys or 'experiments-scroll' in keys
+            or 'nav-analysis' in keys or 'l2c-scroll' in keys or 'cm-scroll' in keys):
+        assert not {'navigation-back', 'navigation-forward', 'export', 'split-analysis'} & keys.keys(), name
+    if width == 540:
+        assert 'export' not in keys and 'split-analysis' not in keys, name
+    row = [keys[k] for k in ('workbench-logo', 'nav-runs', 'nav-analysis', *current, 'signal-heading',
+                             'source-type', 'navigation-back', 'navigation-forward', 'export', 'split-analysis',
                              'experiments-toggle', 'commands', 'nav-config', 'focus-layout', 'open-settings') if k in keys]
     for e in row:
         inside(e, width, bar_h, name)
@@ -139,23 +150,12 @@ def check_partitions(screen, name, *, modal=False):
     ax, ay, ar, analysis_bottom = edges('analysis-dock')
     tx, timeline_top, tr, tb = edges('timeline-panel')
     vx, vy, vr, _ = edges('analysis-views')
-    analysis_top = tabs_top = header_bottom
-    if 'run-tabs' in screen:
-        rx, ry, rr, rb = edges('run-tabs')
-        meet('run tabs left', rx, ax)
-        meet('run tabs top', ry, header_bottom)
-        meet('run tabs right', rr, ar)
-        meet('run tabs bottom', rb, vy)
-        meet('run tabs height', rb - ry, 32)
-        tabs_top = rb
-        # In compact mode the strip stays above all three switchable docks.
-        if right - left < COMPACT_WIDTH:
-            analysis_top = rb
+    assert not any(key.startswith('run-tab') for key in screen), name
     for edge, actual, expected in (
             ('header left', hx, left), ('header top', hy, top), ('header right', hr, right),
             ('status left', sx, left), ('status right', sr, right), ('status bottom', sb, bottom),
-            ('analysis top', ay, analysis_top), ('analysis bottom', analysis_bottom, timeline_top),
-            ('tabs left', vx, ax), ('tabs top', vy, tabs_top), ('tabs right', vr, ar),
+            ('analysis top', ay, header_bottom), ('analysis bottom', analysis_bottom, timeline_top),
+            ('pages left', vx, ax), ('pages top', vy, header_bottom), ('pages right', vr, ar),
             ('timeline start', tx, ax), ('timeline right', tr, right), ('timeline bottom', tb, status_top)):
         meet(edge, actual, expected)
 
@@ -167,8 +167,6 @@ def check_partitions(screen, name, *, modal=False):
         meet(key + ' right inset', tr - r, tab_inset)
 
     bands = ('workbench-header', 'status-strip', 'analysis-views', 'timeline-panel')
-    if 'run-tabs' in screen:
-        bands += ('run-tabs',)
     rule = screen['workbench-header']['borderColor']
     assert not rule.endswith('00'), (name, 'transparent partition rule')
     for key in bands:
@@ -1415,7 +1413,7 @@ def check_run_actions(render, path):
         delete = ['run-more-2', 'run-delete-2']
         dialog = show('dialog', *delete)
         assert dialog['run-delete-cancel']['focused'] and dialog['record-2']['inert']
-        background = ['runs-dock', 'run-tab-1', 'workbench-header']
+        background = ['runs-dock', 'current-run-1', 'signal-heading', 'workbench-header']
         if width >= COMPACT_WIDTH:
             background.extend(['analysis-dock', 'timeline', 'resize-runs', 'resize-configuration'])
         for screen in (menu, dialog):
@@ -1753,12 +1751,19 @@ def main():
             screen = render('overview-' + size, size=size)
             assert {'sky-canvas', 'enu-canvas', 'cn0-panel', 'satellite-table', 'timeline'} <= screen.keys(), size
             assert screen['cn0-read-g16']['text'] == '36.2'
+            if screen['analysis-dock']['rect'][2] < 769:
+                assert 'overview-metrics' in screen and screen['cn0-detail']['text'] == 'dB-Hz', size
+                visible_in(screen, 'overview-metrics', 'Overview')
+                visible_in(screen, 'sky-canvas', 'Overview')
+            else:
+                assert 'overview-metrics' not in screen and screen['cn0-detail']['text'] == 'Mean 40.4 dB-Hz', size
             assert screen['cursor-time']['text'] == 'T + 4.000 s'
             assert screen['view-overview']['rect'][1] == screen['view-compare']['rect'][1], size
             check_timeline(screen, size, 0, 12_000)
             check_partitions(screen, size)
             if size == '1568x900':
                 check_sidebar_drags(render, screen)
+                visible_in(screen, 'sat-g19', 'Overview')
         for size in ('540x520', '1080x760', '1568x960'):
             focus = render('focus-' + size, 'view-tracking', 'tracking-prn-g16', 'focus-layout',
                            size=size, hover='focus-layout')
@@ -2125,7 +2130,9 @@ def main():
         assert '多普勒正负' in zh_draft['real-if-hint']['text']
         assert not json.loads((path / 'zh-new.tree.json').read_text()).get('tooltip')
         check_real_if(render_case, 'zh', library='ui')
-        assert render_case('zh-compact', size='540x520', library='ui')['open-settings']['label'] == '设置…'
+        compact = render_case('zh-compact', size='540x520', library='ui')
+        assert compact['open-settings']['label'] == '设置…'
+        visible_in(compact, 'sky-canvas', 'Overview')
         render_case('zh-tab-help', keyboard_focus=True, library='ui', size='540x520')
         marked = render_case('zh-compact-marker', 'reference-time', 'next-epoch', 'zoom-in', size='540x520', library='ui')
         assert marked['timeline-controls']['rect'][3] <= 30

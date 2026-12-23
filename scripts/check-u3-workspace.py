@@ -204,7 +204,7 @@ def visible(tree, *keys):
         x, y, w, h = e['rect']
         require(w > 0 and h > 0 and x >= -.1 and y >= -.1 and x+w <= SIZE[0]+.1 and y+h <= SIZE[1]+.1
                 and e.get('opacity', 1) > 0 and e.get('layerOpacity', 1) > 0, f'{key} clipped or hidden {e["rect"]}')
-        for ancestor in ('runs-dock', 'configuration-dock', 'run-tabs-scroll', 'experiments-scroll', 'l2c-scroll'):
+        for ancestor in ('runs-dock', 'configuration-dock', 'experiments-scroll', 'l2c-scroll'):
             if ancestor in e['path'].split('/') and ancestor != key:
                 a, b, width, height = screen[ancestor]['rect']
                 require(x >= a-.1 and y >= b-.1 and x+w <= a+width+.1 and y+h <= b+height+.1,
@@ -267,35 +267,30 @@ class Case:
 
 
 def active(rid):
-    return wait(f'run-tab-active-{rid}')
+    return wait(f'current-run-{rid}')
 
 
-def tab_state(case, current, cursors):
+def saved_views(case, current, cursors):
     root = preference(case.db, 'analysis_workspace')
-    require(root.get('run_id') == current, f'Expected saved tab {current}, got {root.get("run_id")}')
-    tabs = list(root.get('tabs', []))
-    tabs.insert(root.get('active_index', 0), root)
-    order = [tab['run_id'] for tab in tabs]
-    require(order == list(cursors), f'Wrong saved tab order {order}')
-    for tab in tabs:
-        rid, location = tab['run_id'], tab['location']
+    require(root.get('run_id') == current, f'Expected saved record {current}, got {root.get("run_id")}')
+    require('tabs' not in root and 'active_index' not in root, 'Old tab list persisted')
+    views = [*root.get('checkpoints', []), root]
+    order = [view['run_id'] for view in views]
+    require(sorted(order) == sorted(cursors), f'Wrong saved records {order}')
+    for view in views:
+        rid, location = view['run_id'], view['location']
         require(location['cursor'] == cursors[rid], f'Run #{rid}: saved cursor {location["cursor"]}')
         if rid == 1:
             require(location['left']['page'] == 'Overview', 'L1 page not saved')
     case.report.setdefault('checkpoints', []).append(dict(active=current, order=order, cursors=cursors))
 
 
-def check_tab(tree, rid, opened, data, index, page='overview'):
-    keys = ['run-tabs', 'cursor-time', 'run-status', f'run-tab-active-{rid}', f'run-tab-close-{rid}']
-    keys.extend(f'run-tab-{i}' for i in opened)
-    screen = visible(tree, *keys)
-    require('signal-heading' not in screen, 'Run title repeated above the active tab')
-    for i in opened:
-        require(screen[f'run-tab-close-{i}']['focusable'], f'Close button for #{i} is unreachable')
-    ids = [int(k[8:]) for k in screen if re.fullmatch(r'run-tab-\d+', k)]
-    require(ids == list(opened), f'Expected tabs {list(opened)}, got {ids}')
-    selected = [k for k in screen if re.fullmatch(r'run-tab-active-\d+', k)]
-    require(selected == [f'run-tab-active-{rid}'], f'Wrong active marker {selected}')
+def check_record(tree, rid, data, index, page='overview'):
+    screen = visible(tree, 'signal-heading', 'cursor-time', 'run-status', f'current-run-{rid}')
+    require(not any(k.startswith('run-tab') for k in screen), 'Run tabs reappeared')
+    selected = [k for k in screen if k.startswith('current-run-')]
+    require(selected == [f'current-run-{rid}'], f'Wrong current record {selected}')
+    require(screen[selected[0]]['text'] == f'#{rid}' and screen['signal-heading']['text'], 'Missing identity')
     require(screen['run-status']['text'] in ('Replay · Complete', '回放 · 已完成'), 'Not a complete replay')
     expected = data[rid]['times'][index]
     cursor = screen['cursor-time']['text']
@@ -319,13 +314,13 @@ def check_tab(tree, rid, opened, data, index, page='overview'):
 def legacy(case, data):
     trees = case.capture('open', [active(1), wait('observations-history'), shot('old-session'),
                                   'record-4', active(4), wait('l2c-diagnostics'), 'l2c-last'], loads=(1, 4))
-    check_tab(trees['old-session'], 1, [1], data, len(data[1]['times'])-1, page='observations-history')
-    check_tab(trees['final'], 4, [1, 4], data, len(data[4]['times'])-1)
+    check_record(trees['old-session'], 1, data, len(data[1]['times'])-1, page='observations-history')
+    check_record(trees['final'], 4, data, len(data[4]['times'])-1)
     trees = case.capture('restart-zero', [active(4), wait('l2c-diagnostics')], loads=(4,))
-    check_tab(trees['final'], 4, [1, 4], data, len(data[4]['times'])-1)
+    check_record(trees['final'], 4, data, len(data[4]['times'])-1)
 
 
-def tabs(case, data):
+def switching(case, data):
     fix = data[3]['fixes'][0]
     cursors = {1: 1, 2: 2, 3: fix}
     trees = case.capture('open-three', [active(1), wait('observations-history'), 'view-overview', wait('overview'),
@@ -333,37 +328,46 @@ def tabs(case, data):
                           'first-epoch', 'next-epoch', 'next-epoch', shot('cm'), 'record-3', active(3),
                           wait('l2c-diagnostics'), 'l2c-last', dict(type='key', name='Left', shift=True)],
                          loads=(1, 2, 3))
-    check_tab(trees['l1'], 1, [1], data, 1)
-    check_tab(trees['cm'], 2, [1, 2], data, 2)
-    check_tab(trees['final'], 3, cursors, data, fix)
-    tab_state(case, 3, cursors)
+    check_record(trees['l1'], 1, data, 1)
+    check_record(trees['cm'], 2, data, 2)
+    check_record(trees['final'], 3, data, fix)
+    saved_views(case, 3, cursors)
+
+    # Exercise migration from a 0.8.2 workspace with the current record in the middle.
+    def store(workspace):
+        with closing(sqlite3.connect(case.db)) as db, db:
+            db.execute("UPDATE workbench_preferences SET value=? WHERE name='analysis_workspace'",
+                       (json.dumps(workspace),))
+    old = preference(case.db, 'analysis_workspace')
+    old['tabs'] = old.pop('checkpoints')
+    old['active_index'] = 1
+    store(old)
+    trees = case.capture('migrate', [active(3), wait('l2c-diagnostics')], loads=(3,))
+    check_record(trees['final'], 3, data, fix)
+    log = (case.db.parent / 'migrate' / 'run.log').read_text()
+    require(re.findall(r'stage=replay_load record=(\d+)', log) == ['3'], 'Startup loaded inactive records')
+    saved_views(case, 3, cursors)
 
     # No seek or view button after reopening. Verify each restored view before the next switch.
     trees = case.capture('restore-three', [active(3), wait('l2c-diagnostics'), shot('l2c'),
-                          'run-tab-1', active(1), wait('overview'), shot('l1'),
-                          'run-tab-2', active(2), wait('cm-diagnostics')], loads=(3, 1, 2))
+                          'record-1', active(1), wait('overview'), shot('l1'),
+                          'record-2', active(2), wait('cm-diagnostics')], loads=(3, 1, 2))
     for name, rid in [('l2c', 3), ('l1', 1), ('final', 2)]:
-        check_tab(trees[name], rid, cursors, data, cursors[rid])
-    tab_state(case, 2, cursors)
-
-    trees = case.capture('close', [active(2), wait('cm-diagnostics'), 'run-tab-close-2', active(3),
-                          wait('l2c-diagnostics'), dict(type='move', key='run-tab-1'), shot('neighbor'),
-                          'run-tab-close-1'], loads=(2, 3))
-    visible(trees['neighbor'], 'run-tab-close-1')
-    check_tab(trees['neighbor'], 3, [1, 3], data, fix)
-    check_tab(trees['final'], 3, [3], data, fix)
-    tab_state(case, 3, {3: fix})
-    trees = case.capture('close-last', [active(3), wait('l2c-diagnostics'), shot('single'), 'run-tab-close-3',
-                                       wait('start-analysis')], loads=(3,))
-    check_tab(trees['single'], 3, [3], data, fix)
-    require(preference(case.db, 'analysis_workspace').get('closed') is True, 'Missing closed workspace marker')
-    # Closing the last tab opens a draft. On the next launch an empty strip
-    # goes through the normal simulated preview without selecting a saved run.
+        check_record(trees[name], rid, data, cursors[rid])
+    saved_views(case, 2, cursors)
+    trees = case.capture('draft', [active(2), wait('cm-diagnostics'), 'new-analysis', wait('start-analysis'),
+                         shot('draft'), 'record-3', active(3), wait('l2c-diagnostics')], loads=(2, 3))
+    require(not any(k.startswith('current-run-') for k in elements(trees['draft'])), 'Draft carries a stale ID')
+    check_record(trees['final'], 3, data, fix)
+    saved_views(case, 3, cursors)
+    # Respect an intentionally empty workspace written by a previous build.
+    store(dict(version=1, closed=True))
     trees = case.capture('restart-closed', [wait('overview'), wait('record-3')])
     screen = visible(trees['final'], 'new-analysis', 'source-type', 'run-status', 'overview')
     require(screen['source-type']['text'] in ('SIMULATED', '模拟数据') and
             screen['run-status']['text'] in ('Preview', '预览'), 'Expected the simulated preview')
-    require('run-tabs' not in screen and 'l2c-diagnostics' not in screen, 'Closed tabs reappeared')
+    require(not any(k.startswith(('current-run-', 'run-tab')) for k in screen) and
+            'l2c-diagnostics' not in screen, 'Unexpected record in preview')
     require(preference(case.db, 'analysis_workspace').get('closed') is True, 'Lost closed marker on restart')
 
 
@@ -419,8 +423,8 @@ def projects(case, data):
         visible(trees[point], 'record-3', 'run-more-3', 'run-starred-3')
         check_history(trees[point], [3])
     require(elements(trees['scope'])['project-switch']['help'] == PROJECT, 'Wrong project scope')
-    check_tab(trees['final'], 3, [1, 3], data, len(data[3]['times'])-1)
-    require(elements(trees['final'])['run-tab-name-3']['text'] == TITLE, 'Run title missing from tab')
+    check_record(trees['final'], 3, data, len(data[3]['times'])-1)
+    require(elements(trees['final'])['signal-heading']['text'] == TITLE, 'Run title missing from header')
     check_catalog(case)
 
 
@@ -491,7 +495,7 @@ def main():
         original = report['original'] = records(source)
         data = legacy_data(source)
         report['epoch_counts'] = {k: len(v['times']) for k, v in data.items()}
-        for name, test in [('legacy', legacy), ('projects', projects), ('tabs', tabs), ('experiments', experiments)]:
+        for name, test in [('legacy', legacy), ('projects', projects), ('switching', switching), ('experiments', experiments)]:
             audit = report['cases'][name] = dict(passed=False)
             try:
                 db = copy_db(source, out / name, report['source_sha256'])
