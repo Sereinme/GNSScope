@@ -73,52 +73,15 @@ pub(super) fn edit_button(
     if disabled {
         return button;
     }
-    activate_button(button, move |s, tx| {
-        s.edit_project_item(editor);
-        tx.scroll_into_view("project-editor");
-        if !matches!(editor, Editor::Recording(_)) {
-            tx.focus("config-project-name", true);
-        }
-    })
+    activate_button(button, move |s, tx| edit(s, tx, editor))
 }
 
-pub(super) fn run_tools(s: &State, t: Theme, id: i64) -> El {
-    let lang = s.ui.language;
-    let favorite = s.projects.favorite(id);
-    let title = if favorite {
-        lang.choose("Remove from favorites", "取消收藏")
-    } else {
-        lang.choose("Add to favorites", "收藏运行")
-    };
-    let disabled = s.projects.unavailable || s.projects.catalog.damaged.contains(&id);
-    let flag = tool(
-        t,
-        format!("run-favorite-{id}"),
-        title,
-        Icon::Flag,
-        favorite,
-        disabled,
-    )
-    .checked(favorite);
-    let flag = if disabled {
-        flag
-    } else {
-        activate_button(flag, move |s, tx| {
-            s.toggle_run_favorite(id);
-            if s.projects.failure.is_some() {
-                tx.scroll_into_view("project-error");
-            }
-        })
-    };
-    let edit = edit_button(
-        s,
-        t,
-        format!("run-edit-{id}"),
-        lang.choose("Edit name, notes and project", "编辑名称、备注与项目"),
-        Icon::Edit,
-        Editor::Run(id),
-    );
-    col().gap(ITEM_GAP).child(flag).child(edit)
+pub(super) fn edit(s: &mut State, tx: &mut Tx, editor: Editor) {
+    s.edit_project_item(editor);
+    tx.scroll_into_view("project-editor");
+    if !matches!(editor, Editor::Recording(_)) {
+        tx.focus_when_shown("config-project-name", true);
+    }
 }
 
 pub(super) fn view(s: &State, t: Theme) -> El {
@@ -185,7 +148,7 @@ pub(super) fn view(s: &State, t: Theme) -> El {
         t,
         "project-new".into(),
         lang.choose("New project", "新建项目"),
-        Icon::Plus,
+        Icon::FolderPlus,
         Editor::Project(None),
     );
     panel = panel.child(
@@ -196,6 +159,7 @@ pub(super) fn view(s: &State, t: Theme) -> El {
                 s.projects.picker = !s.projects.picker
             }))
             .child(new)
+            .child(el().size(1., 14.).fill(t.border))
             .child(activate_button(order, |s, _| {
                 s.projects.chronological = !s.projects.chronological
             }))

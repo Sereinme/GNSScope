@@ -56,3 +56,52 @@ python3 -B scripts/check-u4-export.py --binary target/release/gnsscope \
   --out target/rc070/round8/comparison-082 --experiment-report
 python3 -B scripts/benchmark-comparison-export.py --out target/comparison-082
 ```
+
+## Runs sidebar and deletion
+
+The macOS arm64 release build of [56ad94d](https://github.com/Sereinme/GNSScope/commit/56ad94d0a08087d2d805aefd3bea0f0f12bb4224) was compared with the development build at [bdf181c](https://github.com/Sereinme/GNSScope/commit/bdf181c65899ec8b4bfb0554f982cdcedea55bb1). All changes to saved runs used disposable libraries.
+
+### Sidebar review
+
+For [#175](https://github.com/Sereinme/GNSScope/issues/175), the first two panels in each strip show the same case before and after the change. The third panel, where present, shows the open menu. The history examples use a saved demo and a failed test row with sample names.
+
+| Case | Native captures |
+|---|---|
+| History, selected favorite and failed run | [Chinese, light](../../screenshots/v082/runs-history-zh.png) · [English, dark](../../screenshots/v082/runs-history.png) |
+| Paused L1 C/A analysis, two queued jobs and empty history | [Before and after](../../screenshots/v082/runs-active.png) |
+| Twelve long filenames in a 222 pt sidebar | [Queue and menu](../../screenshots/v082/runs-queue.png) |
+| Confirmation with Cancel focused | [Chinese](../../screenshots/v082/runs-delete-zh.png) · [English](../../screenshots/v082/runs-delete.png) |
+
+The [native checks](../../../scripts/check-rune-workbench.py) covered 540 × 520, 1079 × 760, 1080 × 760, 1081 × 760 and 1568 × 900 pt. They checked that background controls were inert, cancelling restored the layout, hovering preserved row geometry, and the last queued job's menu stayed inside the sidebar after scrolling. The [keyboard tests](../../../crates/gnsscope/src/workspace/tests/run_tabs.rs) covered arrow navigation, initial focus, Escape and focus restoration.
+
+### Deletion and recovery
+
+For [#176](https://github.com/Sereinme/GNSScope/issues/176), the [replay check](../../../scripts/check-replay-interaction.py) processed the same 1,121,845,248 complex samples from a LabSat 4 L1 C/A recording twice. Runs 2 and 3 had separate annotations, notes, favorites and tabs in a shared project. Run 3 was the experiment baseline. With run 2 selected, searching for `#3` and cancelling preserved both rows. Confirming removed only run 3 and its metadata. The comparison switched its baseline to run 2. After restart, run 2 reopened at 109.662 s. Reprocessing created run 4. The saved settings and snapshots matched byte for byte across the three passes, and the original IQ file's SHA-256 was unchanged.
+
+| Additional check | Observed result |
+|---|---|
+| SQLite and workspace | A rejected transaction, a busy writer and a stale row left the saved run intact. Retrying after releasing the lock preserved the other tab and cursor. A late replay result could not restore a deleted run. Deleting the last run left a draft. |
+| Inline L2C snapshot | With the IQ file absent, the surviving run replayed with identical CSV output. |
+| L5 V01 and V02 | Moving the archive out of reach kept the row and returned focus to Cancel. Restoring the matching files allowed deletion. Restart left all other rows intact. The source libraries and all six files per source archive retained their digests. |
+| Ownership and cleanup | Duplicate ownership, a substituted V02 archive and a symlinked V01 stream directory blocked deletion. An unrelated export survived cleanup. A read-only `epochs/` directory in a V02 copy produced a warning with the remaining path after the database commit. |
+
+The [deletion transaction](../../../crates/gnsscope/src/archive/deletion.rs) runs synchronously. Very large libraries and slow storage were not benchmarked. A filesystem error or interruption after commit can leave files for manual review. See [ADR-0003](../../adr/0003-sqlite-processing-run-library.md#removing-a-processing-run-in-082).
+
+### Regression results
+
+The release workspace suite passed 578 tests, including 521 unit tests. Another 44 tests were ignored by default. The first invocation could not open the relative CTTC path. The successful run used an isolated working directory for `gnss-core` with the existing 1,600,000,000-byte CTTC recording and LabSat 4 inputs. The June 2023 recording for [#11](https://github.com/Sereinme/GNSScope/issues/11) remains unavailable. Formatting, release Clippy with warnings denied, 37 Python tests, 329 native checks, 13 replay scenarios and all four workspace cases passed. These checks used the local desktop executable. Packaged builds and other platforms remain outside this pass.
+
+Run the following from the repository root with the CTTC and LabSat 4 fixtures in their standard locations. The macOS scripts require fresh output directories. The workspace check also needs the four-run round-five fixture.
+
+```sh
+cargo build --release --locked -p gnsscope
+cargo test --release --locked --workspace --no-fail-fast
+python3 -B scripts/check-replay-interaction.py --binary target/release/gnsscope \
+  --out target/rc070/round3/dev-interaction/sidebar-082
+python3 -B scripts/check-rune-workbench.py --binary target/release/gnsscope \
+  --output-dir target/sidebar-082-native \
+  --event-replay-library target/rc070/round3/dev-interaction/sidebar-082/runs.sqlite3
+python3 -B scripts/check-u3-workspace.py --binary target/release/gnsscope \
+  --library target/rc070/round4/qa/round5-verified/runs.sqlite3 \
+  --out target/rc070/round6/sidebar-082
+```

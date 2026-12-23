@@ -1,6 +1,6 @@
 use super::{
     CONTROL_RADIUS, ITEM_GAP, Icon, MONO, RELATED_GAP, SECTION, TITLE, Theme, UI_BODY, UI_DETAIL,
-    button, command_key, divider, dot, icon_button, label, sidebar_panel,
+    button, divider, dot, icon_button, label, sidebar_panel,
 };
 use super::{ReplayFeedback, activate_button, literal, source_title};
 use crate::archive::{Outcome, Record, SnapshotSize};
@@ -13,6 +13,9 @@ use std::sync::atomic::Ordering;
 
 mod landmarks;
 mod library;
+mod menu;
+pub(crate) use menu::RunMenu;
+pub(super) use menu::overlay;
 mod organizer;
 
 pub(super) fn view(state: &State, t: Theme) -> El {
@@ -36,11 +39,9 @@ pub(super) fn view(state: &State, t: Theme) -> El {
             .justify_between()
             .child(label("Runs", TITLE, t.ink))
             .child(
-                commands.child(
-                    icon_button(t, "new-analysis", "New analysis", Icon::New, false, false)
-                        .help_keys([command_key('N')])
-                        .on_press(State::open_draft),
-                ),
+                commands.child(activate_button(super::icons::new_analysis(t), |s, _| {
+                    s.open_draft()
+                })),
             ),
     );
     if let Some(source) = &state.source {
@@ -61,7 +62,8 @@ pub(super) fn view(state: &State, t: Theme) -> El {
         let selected = matches!(state.selection, Selection::Latest);
         let mut latest = run_row(t, selected)
             .key("latest-run")
-            .label(format!("{title}, {}", source.name()))
+            .help(library::source_detail(source))
+            .label(format!("{}, {}", i18n::tr(title), source_title(source)))
             .child(
                 row()
                     .center_y()
@@ -82,7 +84,7 @@ pub(super) fn view(state: &State, t: Theme) -> El {
                     UI_BODY,
                     t.ink,
                 )
-                .truncate(),
+                .truncate_middle(),
             );
         if state.busy() {
             let fraction =
@@ -189,13 +191,18 @@ pub(super) fn view(state: &State, t: Theme) -> El {
                 items = items.child(
                     row()
                         .center_y()
-                        .gap(ITEM_GAP)
+                        .pr(2.)
                         .radius(CONTROL_RADIUS)
                         .fill(selection_fill(t, selected))
                         .child(
                             run_row(t, false)
                                 .key(format!("queue-open-{index}"))
-                                .a11y_value(if selected { "Selected" } else { "" })
+                                .help(library::source_detail(source))
+                                .a11y_value(if selected {
+                                    i18n::tr("Selected")
+                                } else {
+                                    String::new()
+                                })
                                 .label(format!(
                                     "{} {} · {} · {}",
                                     i18n::tr("Queued"),
@@ -211,44 +218,12 @@ pub(super) fn view(state: &State, t: Theme) -> El {
                                         UI_BODY,
                                         t.ink,
                                     )
-                                    .truncate(),
+                                    .truncate_middle(),
                                 )
                                 .child(label(span, MONO, t.muted).truncate())
                                 .on_press(move |s: &mut State| s.open_queue(index)),
                         )
-                        .child(
-                            icon_button(
-                                t,
-                                format!("queue-up-{index}"),
-                                "Move queued analysis up",
-                                Icon::Up,
-                                false,
-                                index == 0,
-                            )
-                            .on_press(move |s: &mut State| s.move_queued(index, true)),
-                        )
-                        .child(
-                            icon_button(
-                                t,
-                                format!("queue-down-{index}"),
-                                "Move queued analysis down",
-                                Icon::Down,
-                                false,
-                                index + 1 == state.queue.len(),
-                            )
-                            .on_press(move |s: &mut State| s.move_queued(index, false)),
-                        )
-                        .child(
-                            icon_button(
-                                t,
-                                format!("queue-remove-{index}"),
-                                "Remove queued analysis",
-                                Icon::Close,
-                                false,
-                                false,
-                            )
-                            .on_press(move |s: &mut State| s.remove_queued(index)),
-                        ),
+                        .child(RunMenu::Queue(index).trigger(state, t)),
                 );
             }
             queue = queue.child(items);
@@ -265,7 +240,9 @@ pub(super) fn view(state: &State, t: Theme) -> El {
         })
         .collect();
     let total = state.records.len();
-    let summary = if total == entries.len() {
+    let summary = if total == entries.len() && state.ui.language == Language::Chinese {
+        format!("{total} 条")
+    } else if total == entries.len() {
         format!("{total} saved")
     } else if state.ui.language == Language::Chinese {
         format!("{} / {total} 条", entries.len())
@@ -293,13 +270,8 @@ pub(super) fn view(state: &State, t: Theme) -> El {
         .and_then(|archive| archive.file_bytes());
     let total_size = storage_text(lang.choose("Library files", "库文件占用"), file_bytes, lang);
     let total_help = lang.choose(
-        "Sum of database, WAL and shared-memory file sizes at the last history load or run save. Original recordings are stored separately.",
-        "上次读取历史或保存任务时，数据库、WAL 和共享内存文件的大小之和。原始录制文件单独存放。",
-    );
-    history = history.child(
-        literal(total_size, UI_DETAIL, t.muted)
-            .key("archive-file-size")
-            .help(storage_help(file_bytes, lang, total_help)),
+        "Combined database, WAL and shared-memory file sizes when history was last loaded or changed. Original recordings are stored separately.",
+        "上次读取或更改历史记录时，数据库、WAL 和共享内存文件的大小之和。原始录制文件单独存放。",
     );
     let search = text_input(&state.archive_query, UI_BODY)
         .key("archive-search")
@@ -326,7 +298,12 @@ pub(super) fn view(state: &State, t: Theme) -> El {
             s.archive_limit = ARCHIVE_PAGE_SIZE;
             s.projects.collapsed.clear();
         });
-    let mut filters = row().gap(ITEM_GAP).flex_wrap();
+    let mut filters = row()
+        .gap(1.)
+        .padding(2.)
+        .radius(CONTROL_RADIUS + 2.)
+        .fill(t.ink.alpha(0.045))
+        .flex_wrap();
     for (outcome, key, title) in [
         (None, "archive-all", "All"),
         (Some(Outcome::Complete), "archive-complete", "Done"),
@@ -336,9 +313,11 @@ pub(super) fn view(state: &State, t: Theme) -> El {
         let active = outcome == state.archive_filter;
         filters = filters.child(
             button(t, key, title, active, false)
-                .px(4.)
-                .h(22.)
+                .px(3.)
+                .h(24.)
                 .grow(1.)
+                .fill(if active { t.panel } else { Color::TRANSPARENT })
+                .border(1., if active { t.border } else { Color::TRANSPARENT })
                 .role("radio")
                 .checked(active)
                 .on_press(move |s: &mut State| {
@@ -379,7 +358,13 @@ pub(super) fn view(state: &State, t: Theme) -> El {
                 .on_press(|s: &mut State| s.archive_limit += ARCHIVE_PAGE_SIZE),
         );
     }
-    list = list.child(history);
+    list = list.child(
+        history.child(
+            literal(total_size, UI_DETAIL, t.quiet)
+                .key("archive-file-size")
+                .help(storage_help(file_bytes, lang, total_help)),
+        ),
+    );
     if let Some(run) = state.display_run() {
         let settings = state.shown_settings();
         let jumps = landmarks::for_run(run);
@@ -451,7 +436,7 @@ fn heading(t: Theme, key: &'static str, title: &'static str, count: String, clos
     row()
         .key(key)
         .role("button")
-        .label(format!("Toggle {title}"))
+        .label(i18n::tr(title))
         .cursor(Cursor::Pointer)
         .focusable(true)
         .focus_ring(1.0, 1.0, t.cyan)
@@ -500,6 +485,7 @@ fn run_row(t: Theme, selected: bool) -> El {
         } else {
             t.ink.alpha(0.08)
         })
+        .press(t.ink.alpha(0.13))
 }
 fn status(name: &str, ink: Color) -> El {
     row()
@@ -523,7 +509,8 @@ fn run_title(source: &crate::Source, settings: crate::Settings) -> String {
 fn record_row(state: &State, record: &Record, time: &str, t: Theme) -> El {
     let id = record.id;
     let feedback = ReplayFeedback::current(state).filter(|feedback| feedback.id() == id);
-    let selected = state.history().is_some_and(|r| r.entry.id == id);
+    let selected = state.history().is_some_and(|r| r.entry.id == id)
+        || (matches!(state.selection, Selection::Latest) && state.latest_record == Some(id));
     let size = state
         .archive
         .as_ref()
@@ -547,6 +534,7 @@ fn record_row(state: &State, record: &Record, time: &str, t: Theme) -> El {
         |feedback| feedback.status(t),
     );
     let control = run_row(t, selected)
+        .fill(Color::TRANSPARENT)
         .min_w(0.)
         .grow(1.)
         .w(0.)
@@ -568,33 +556,54 @@ fn record_row(state: &State, record: &Record, time: &str, t: Theme) -> El {
                 },
                 t.ink,
             )
-            .truncate(),
+            .truncate_middle(),
         )
         .child(
             row()
                 .center_y()
                 .gap(ITEM_GAP)
                 .child(
-                    label(format!("#{id}  {time}"), MONO, t.muted)
-                        .grow(1.)
-                        .min_w(0.)
-                        .truncate(),
+                    label(
+                        format!("#{id}  {time}"),
+                        UI_DETAIL.features("'tnum' 1"),
+                        t.muted,
+                    )
+                    .grow(1.)
+                    .min_w(0.)
+                    .truncate(),
                 )
                 .child(status(title, ink).key(format!("record-status-{id}"))),
         )
         .child(
-            literal(size_label, UI_DETAIL, t.muted)
-                .truncate()
-                .key(format!("record-snapshot-size-{id}"))
-                .help(storage_help(bytes, lang, size_help)),
+            row()
+                .center_y()
+                .gap(ITEM_GAP)
+                .child(
+                    literal(size_label, UI_DETAIL, t.muted)
+                        .min_w(0.)
+                        .grow(1.)
+                        .truncate()
+                        .key(format!("record-snapshot-size-{id}"))
+                        .help(storage_help(bytes, lang, size_help)),
+                )
+                .children(state.projects.favorite(id).then(|| {
+                    let title = lang.choose("Favorite", "已收藏");
+                    Icon::Flag
+                        .draw(13., t.cyan)
+                        .key(format!("run-starred-{id}"))
+                        .label(title)
+                        .help(title)
+                })),
         )
         .keyboard_focus_only()
         .preserve_focus_on_press(true);
     row()
         .center_y()
-        .gap(ITEM_GAP)
+        .radius(CONTROL_RADIUS)
+        .fill(selection_fill(t, selected))
+        .pr(2.)
         .child(activate_button(control, move |s, _| s.open_replay(id)))
-        .child(organizer::run_tools(state, t, id))
+        .child(RunMenu::History(id).trigger(state, t))
 }
 
 fn snapshot_size_text(size: SnapshotSize, lang: Language) -> String {

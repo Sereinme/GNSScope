@@ -41,6 +41,8 @@ outlines! {
     Compare => "M3 6H17L13.5 2.5 M17 14H3L6.5 17.5",
     Events => "M3 4.5H4M8 4.5H17 M3 10H4M8 10H17 M3 15.5H4M8 15.5H17",
     Plus => "M3.5 10H16.5M10 3.5V16.5",
+    More => "M4 10H4.6 M9.7 10H10.3 M15.4 10H16",
+    FolderPlus => "M2 6V5Q2 3 4 3H8L10 5H16Q18 5 18 7V15Q18 17 16 17H4Q2 17 2 15Z M7 11H13 M10 8V14",
     Minus => "M3.5 10H16.5",
     New => "M10 18H5Q3 18 3 16V4Q3 2 5 2H11L16 7V10 M11 2V7H16 M11 14H19M15 10V18",
     Copy => "M8 7H16Q17 7 17 8V16Q17 17 16 17H8Q7 17 7 16V8Q7 7 8 7Z M13 4V3Q13 2 12 2H3Q2 2 2 3V12Q2 13 3 13H4",
@@ -159,6 +161,19 @@ pub(super) fn replay_button(t: Theme, playing: bool, disabled: bool) -> El {
     };
     styled_button(t, "play", title, icon, ButtonStyle::Primary, disabled)
         .help_keys([i18n::tr("Space")])
+}
+
+pub(super) fn new_analysis(t: Theme) -> El {
+    styled_button(
+        t,
+        "new-analysis",
+        "New analysis",
+        Icon::New,
+        ButtonStyle::Primary,
+        false,
+    )
+    .radius(CONTROL_RADIUS)
+    .help_keys([command_key('N')])
 }
 
 pub(super) fn marker_button(

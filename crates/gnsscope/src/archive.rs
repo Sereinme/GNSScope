@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+mod deletion;
 mod projects;
 mod research;
 
@@ -143,6 +144,9 @@ impl Archive {
                  snapshot TEXT,
                  settings TEXT,
                  CHECK ((outcome = 'Complete') = (snapshot IS NOT NULL))
+             );
+             CREATE TABLE IF NOT EXISTS run_id_floor (
+                 singleton INTEGER PRIMARY KEY CHECK(singleton = 1), last_deleted INTEGER NOT NULL
              );
              CREATE TABLE IF NOT EXISTS l5_run_archives (
                  run_id INTEGER PRIMARY KEY REFERENCES analysis_runs(id),
@@ -278,9 +282,13 @@ impl Archive {
         // Commit a new L5 row and its independent sidecar identity together.
         let commit = DesktopTimer::start();
         let transaction = indexed.map(|_| db.unchecked_transaction()).transpose()?;
+        // Older libraries use INTEGER PRIMARY KEY without AUTOINCREMENT. Never
+        // recycle a deleted ID referenced by an old tab, report or comparison.
         db.execute(
-            "INSERT INTO analysis_runs (source, outcome, started_at, samples, scans, detected, message, snapshot, settings)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            "INSERT INTO analysis_runs (id, source, outcome, started_at, samples, scans, detected, message, snapshot, settings)
+             VALUES (1 + max(coalesce((SELECT max(id) FROM analysis_runs),0),
+                             coalesce((SELECT last_deleted FROM run_id_floor),0)),
+                     ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![source, record.outcome.label(), record.started_at, i64::try_from(record.samples)?, i64::try_from(record.scans)?, record.detected, record.message, snapshot, settings],
         )?;
         let run_id = db.last_insert_rowid();

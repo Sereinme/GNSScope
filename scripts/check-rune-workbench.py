@@ -1227,6 +1227,80 @@ def replay_steps(db, steps):
     return result
 
 
+def check_run_actions(render, path):
+    """Drive the same menu on both sides of the compact layout breakpoint."""
+    for width, height, lang, scheme in [(540, 520, 'zh-Hans', 'Light'), (1079, 760, 'English', 'Dark'),
+                                        (1080, 760, 'zh-Hans', 'Dark'), (1081, 760, 'English', 'Light'),
+                                        (1568, 900, 'English', 'Dark')]:
+        library = f'run-actions-{width}'
+        db = path / (library + '.sqlite3')
+        copy_replay_fixture(path / 'demo.sqlite3', db)
+        with closing(sqlite3.connect(db)) as c, c:
+            # Fresh libraries use defaults until the user changes a setting.
+            c.execute("INSERT OR REPLACE INTO workbench_preferences(name,value) VALUES('interface',?)",
+                      (json.dumps(dict(language=lang, scheme=scheme)),))
+            c.execute('''INSERT INTO analysis_runs
+                         (id, source, outcome, started_at, samples, scans, detected, message, snapshot, settings)
+                         SELECT 2, source, 'Failed', started_at+1000, samples,
+                         scans, 0, 'test', NULL, settings FROM analysis_runs WHERE id=1''')
+        query = 'SELECT id,settings,snapshot FROM analysis_runs ORDER BY id'
+        original = research_rows(db, query)
+
+        def show(name, *steps):
+            nav = ['nav-runs'] if width < COMPACT_WIDTH else []
+            return render(library + '-' + name, *nav, *steps, size=f'{width}x{height}', library=library)
+
+        menu = show('menu', 'run-more-2')
+        assert menu['record-2']['inert'] and menu['run-more-2']['help']
+        for key in ['run-actions', 'run-favorite-2', 'run-edit-2', 'run-delete-2']:
+            inside(menu[key], width, height, library)
+            assert not menu[key]['inert'] and menu[key]['rect'][1] >= menu['workbench-header']['rect'][3]
+        delete = ['run-more-2', 'run-delete-2']
+        dialog = show('dialog', *delete)
+        assert dialog['run-delete-cancel']['focused'] and dialog['record-2']['inert']
+        background = ['runs-dock', 'run-tab-1', 'workbench-header']
+        if width >= COMPACT_WIDTH:
+            background.extend(['analysis-dock', 'timeline', 'resize-runs', 'resize-configuration'])
+        for screen in (menu, dialog):
+            assert all(screen[key]['inert'] for key in background), (library, background)
+        for key in ['run-delete-dialog', 'run-delete-confirm', 'run-delete-cancel']:
+            inside(dialog[key], width, height, library)
+        cancelled = show('cancel', *delete, 'run-delete-cancel')
+        assert 'run-delete-dialog' not in cancelled and 'record-2' in cancelled
+        assert all(not cancelled[key]['inert'] for key in background), library
+        check_same_rects(menu, cancelled, library, [*background, 'record-2', 'run-more-2'])
+        assert research_rows(db, query) == original
+        removed = show('delete', *delete, 'run-delete-confirm')
+        restored = show('restart')
+        for screen in (removed, restored):
+            assert 'record-2' not in screen and 'record-1' in screen and 'run-more-1' in screen
+            assert 'run-edit-1' not in screen and 'run-favorite-1' not in screen
+        assert research_rows(db, query) == original[:1]
+
+    # No files are opened. The queue holds paths long enough to require truncation.
+    library = 'runs-long-queue'
+    db = path / (library + '.sqlite3')
+    copy_replay_fixture(path / 'demo.sqlite3', db)
+    settings = json.loads(research_rows(db, 'SELECT settings FROM analysis_runs')[0][0])
+    queue = [[{'File': dict(path=f'Ridge/l1ca-recording-north-approach-{i:02}.iq', format='Int8')}, settings]
+             for i in range(12)]
+    with closing(sqlite3.connect(db)) as c, c:
+        c.executemany('INSERT OR REPLACE INTO workbench_preferences(name,value) VALUES(?,?)',
+                      [('pending', json.dumps(queue)), ('layout', json.dumps([True, True, False, 222, 262]))])
+    rows = render('runs-queue-idle', library=library)
+    hovered = render('runs-queue-hover', library=library, hover='queue-open-0')
+    assert queue[0][0]['File']['path'] in hovered['queue-open-0']['help']
+    check_same_rects(rows, hovered, library, ['queue-open-0', 'queue-more-0', 'queue-open-1'])
+    menu = render('runs-queue-last', library=library, events=[
+        dict(t=.3, type='scroll', x=110, y=350, dy=-400), dict(t=1.2, type='tap', key='queue-more-11')],
+        capture_at=1.9)
+    assert not menu['queue-down-11']['focusable'] and menu['queue-up-11']['focused']
+    for key in ('run-actions', 'queue-up-11', 'queue-down-11', 'queue-remove-11'):
+        visible_in(menu, key, 'runs-dock')
+    assert 'run-delete-1' not in menu and menu['queue-open-11']['inert']
+    assert json.loads(research_rows(db, "SELECT value FROM workbench_preferences WHERE name='pending'")[0][0]) == queue
+
+
 def prepare_research_fixture(path, library):
     copy_replay_fixture(path / 'demo.sqlite3', library)
     baseline_query = 'SELECT id, settings, snapshot FROM analysis_runs ORDER BY id'
@@ -1715,6 +1789,7 @@ def main():
                 nav_empty = render_case('navigation-unconfirmed', 'view-navigation', library=name)
                 assert nav_empty['navigation-lock-summary']['text'] == '0 locked'
                 assert not any(key.startswith('nav-g') for key in nav_empty)
+        check_run_actions(render, path)
         check_sparse_replay(render_case, path)
 
         def prefs(name, *taps, size='548x608', library='ui'):
