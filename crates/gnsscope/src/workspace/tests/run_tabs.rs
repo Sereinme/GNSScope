@@ -11,6 +11,151 @@ fn ids(s: &State) -> Vec<i64> {
 }
 
 #[test]
+fn search_opens_from_a_hidden_sidebar_and_escape_keeps_filters_and_replay() {
+    for (width, height) in [(540., 520.), (1080., 760.), (1568., 900.)] {
+        let (db, [a, b, _]) = library();
+        let mut s = restart(&db);
+        s.test_open_replay(a);
+        s.select(25);
+        s.toggle_run_favorite(b);
+        s.projects.favorites = true;
+        s.archive_filter = Some(Outcome::Complete);
+        s.panels.history_closed = true;
+        s.runs_open = false;
+        if width == 1568. {
+            s.toggle_focus_layout();
+        }
+        let mut rt = runtime_state((width, height), s);
+        assert!(rt.find("archive-search").is_none());
+        send(&mut rt, Key::Command('f'));
+        assert_eq!(rt.presented_focus_key(), Some("archive-search"));
+        assert!(rt.find("archive-find").is_none());
+        assert!(rt.find("record-2").is_some());
+        send(&mut rt, Key::Text("#1".into()));
+        assert!(rt.find("archive-empty").is_some());
+        tap(&mut rt, "archive-filters");
+        send(&mut rt, Key::Escape);
+        assert_eq!(rt.presented_focus_key(), Some("archive-filters"));
+        assert_eq!(rt.state.archive_query.text, "#1");
+        send(&mut rt, Key::Escape);
+        assert_eq!(rt.presented_focus_key(), Some("archive-find"));
+        assert!(rt.state.archive_query.text.is_empty());
+        assert!(rt.find("archive-search").is_none());
+        assert!(rt.find("record-1").is_none() && rt.find("record-2").is_some());
+        assert!(rt.state.projects.favorites);
+        assert_eq!(rt.state.archive_filter, Some(Outcome::Complete));
+        send(&mut rt, Key::Text(" ".into()));
+        assert_eq!(rt.presented_focus_key(), Some("archive-search"));
+        tap(&mut rt, "archive-close-search");
+        tap(&mut rt, "archive-clear-filters");
+        assert!(rt.find("record-1").is_some());
+        assert!(!rt.state.transport.playing);
+        assert_eq!(
+            (rt.state.completed_run_id(), rt.state.cursor()),
+            (Some(a), 25)
+        );
+    }
+}
+
+#[test]
+fn searching_and_pausing_replay_leave_the_background_job_under_its_own_control() {
+    let (db, [a, _, _]) = library();
+    let mut s = restart(&db);
+    s.test_open_replay(a);
+    s.select(25);
+    s.source = Some(Source::Zero);
+    s.status = crate::Status::Running;
+    let mut rt = runtime_state((1568., 900.), s);
+    tap(&mut rt, "play");
+    send(&mut rt, Key::Command('f'));
+    send(&mut rt, Key::Text("#2".into()));
+    assert!(rt.state.transport.playing && !rt.state.paused);
+    send(&mut rt, Key::Escape);
+    tap(&mut rt, "runs-pause");
+    assert!(rt.state.transport.playing && rt.state.paused);
+    tap(&mut rt, "play");
+    assert!(!rt.state.transport.playing && rt.state.paused);
+    tap(&mut rt, "runs-pause");
+    assert!(!rt.state.transport.playing && !rt.state.paused);
+    assert!(rt.state.busy() && rt.state.completed_run_id() == Some(a));
+}
+
+#[test]
+fn run_search_and_menus_yield_to_project_edits_and_stay_out_of_an_empty_library() {
+    let mut empty = runtime_state((1568., 900.), preview());
+    send(&mut empty, Key::Command('f'));
+    for key in [
+        "archive-find",
+        "archive-filters",
+        "archive-search",
+        "archive-toggle",
+    ] {
+        assert!(empty.find(key).is_none());
+    }
+    let (db, _) = library();
+    let mut rt = runtime_state((1568., 900.), restart(&db));
+    tap(&mut rt, "archive-find");
+    send(&mut rt, Key::Text("#2".into()));
+    tap(&mut rt, "project-switch");
+    send(&mut rt, Key::Up);
+    assert_eq!(rt.presented_focus_key(), Some("project-new"));
+    send(&mut rt, Key::Enter);
+    assert_eq!(rt.presented_focus_key(), Some("config-project-name"));
+    send(&mut rt, Key::Command('f'));
+    assert_eq!(rt.presented_focus_key(), Some("config-project-name"));
+    send(&mut rt, Key::Escape);
+    assert!(rt.find("project-editor").is_none());
+    assert_eq!(rt.state.archive_query.text, "#2");
+    assert_eq!(rt.presented_focus_key(), Some("project-switch"));
+    send(&mut rt, Key::Escape);
+    assert!(rt.find("archive-search").is_none());
+    rt.update(|_, tx| tx.focus("archive-filters", true));
+    frame(&mut rt);
+    send(&mut rt, Key::Enter);
+    send(&mut rt, Key::Down);
+    assert_eq!(rt.presented_focus_key(), Some("archive-complete"));
+    send(&mut rt, Key::Enter);
+    assert_eq!(rt.state.archive_filter, Some(Outcome::Complete));
+    assert_eq!(rt.presented_focus_key(), Some("archive-filters"));
+}
+
+#[test]
+fn queued_draft_has_one_copy_action_and_one_file_picker_in_each_layout() {
+    let toggle_config = |rt: &mut Runtime<State>| {
+        tap(rt, "nav-config");
+        // The closing dock stays mounted and inert until its last drawn frame.
+        for _ in 0..45 {
+            rt.frame(1. / 60.);
+        }
+    };
+    for (width, right) in [(540., false), (540., true), (1080., false), (1568., true)] {
+        let mut s = preview();
+        s.queue.push_back((Source::Demo, demo::settings()));
+        s.dock = Dock::Runs;
+        let mut rt = runtime_state((width, 760.), s);
+        tap(&mut rt, "queue-open-0");
+        if !right {
+            toggle_config(&mut rt);
+        }
+        assert!(rt.find("runs-copy-settings").is_none());
+        assert_eq!(rt.find("copy-config").is_some(), right, "width={width}");
+        assert_eq!(rt.find("edit-copy").is_some(), !right);
+        tap(&mut rt, if right { "copy-config" } else { "edit-copy" });
+        assert!(matches!(rt.state.selection, Selection::Draft));
+        assert_eq!(rt.state.queue.len(), 1);
+        assert_eq!(rt.find("open-iq").is_some(), width < 1080.);
+        assert_eq!(rt.find("choose-data").is_some(), width >= 1080.);
+        rt.update(|s, _| s.draft_path = Some("recording.iq".into()));
+        frame(&mut rt);
+        assert!(rt.find("open-iq").is_some() && rt.find("choose-data").is_none());
+        assert!(rt.find("start-analysis").is_some() && rt.find("launch-file").is_none());
+        toggle_config(&mut rt);
+        assert!(rt.find("choose-data").is_some() && rt.find("open-iq").is_none());
+        assert!(rt.find("launch-file").is_some() && rt.find("start-analysis").is_none());
+    }
+}
+
+#[test]
 fn delete_record_menu_is_modal_keyboard_safe_and_keeps_the_other_tab() {
     for (width, height, language) in [
         (540., 520., preferences::Language::Chinese),
@@ -27,7 +172,7 @@ fn delete_record_menu_is_modal_keyboard_safe_and_keeps_the_other_tab() {
         s.ui.language = language;
         s.dock = Dock::Runs;
         s.archive_query = rune::TextEdit::new("#1");
-        s.projects.chronological = width == 540.;
+        s.projects.group_recordings = width != 540.;
         let mut rt = runtime_state((width, height), s);
         assert!(rt.find("run-delete-1").is_none());
         rt.update(|_, tx| tx.focus("run-more-1", true));
@@ -74,6 +219,37 @@ fn delete_record_menu_is_modal_keyboard_safe_and_keeps_the_other_tab() {
         assert_eq!(ids(&restored), [c, b]);
         assert_eq!(restored.completed_run_id(), Some(b));
         assert_eq!(restored.cursor(), 31);
+    }
+}
+
+#[test]
+fn deleting_the_last_run_clears_search_and_returns_focus_to_a_visible_control() {
+    for width in [540., 1568.] {
+        let db =
+            Archive::at(archive::test_directory("delete-search").join("runs.sqlite3")).unwrap();
+        let id = record(&db);
+        let mut s = restart(&db);
+        s.test_open_replay(id);
+        s.toggle_run_favorite(id);
+        s.projects.favorites = true;
+        s.archive_filter = Some(Outcome::Complete);
+        s.dock = Dock::Runs;
+        let mut rt = runtime_state((width, 760.), s);
+        tap(&mut rt, "archive-find");
+        send(&mut rt, Key::Text("#1".into()));
+        tap(&mut rt, "run-more-1");
+        tap(&mut rt, "run-delete-1");
+        tap(&mut rt, "run-delete-confirm");
+        assert!(rt.state.records.is_empty() && rt.state.archive_query.text.is_empty());
+        assert!(rt.state.archive_filter.is_none() && !rt.state.projects.favorites);
+        if width == 540. {
+            assert_eq!(rt.presented_focus_key(), Some("nav-runs"));
+            tap(&mut rt, "nav-runs");
+        } else {
+            assert_eq!(rt.presented_focus_key(), Some("new-analysis"));
+        }
+        assert!(rt.find("archive-empty").is_some());
+        assert!(rt.find("archive-search").is_none() && rt.find("archive-filters").is_none());
     }
 }
 

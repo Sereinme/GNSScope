@@ -376,6 +376,7 @@ const SAMPLE_RATE_KSPS: std::ops::RangeInclusive<usize> = 1_023..=24_000;
 #[derive(Default)]
 pub(crate) struct PanelState {
     pub history_closed: bool,
+    pub search_open: bool,
     pub queue_closed: bool,
     pub sections_closed: [bool; 6],
 }

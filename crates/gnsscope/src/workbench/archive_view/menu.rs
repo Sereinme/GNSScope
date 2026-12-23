@@ -1,9 +1,11 @@
 use super::*;
 use crate::projects::Editor;
-use rune::{Align, Cx, Key, Side, Tx};
+use rune::{Align, Cx, Side, Tx};
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum RunMenu {
+    Projects,
+    Filters,
     History(i64),
     Queue(usize),
     Confirm { id: i64, error: Option<String> },
@@ -12,13 +14,17 @@ pub(crate) enum RunMenu {
 impl RunMenu {
     fn key(&self) -> String {
         match self {
+            Self::Projects => "project-switch".into(),
+            Self::Filters => "archive-filters".into(),
             Self::History(id) | Self::Confirm { id, .. } => format!("run-more-{id}"),
             Self::Queue(index) => format!("queue-more-{index}"),
         }
     }
 
-    fn title(&self, lang: Language) -> String {
+    pub(super) fn title(&self, lang: Language) -> String {
         match self {
+            Self::Projects => lang.choose("Projects", "项目").into(),
+            Self::Filters => lang.choose("Filter and group runs", "筛选与分组").into(),
             Self::History(id) | Self::Confirm { id, .. } => format!(
                 "{} #{id}",
                 lang.choose("Actions for run", "更多操作 · 分析")
@@ -31,7 +37,7 @@ impl RunMenu {
         }
     }
 
-    pub(super) fn trigger(self, s: &State, t: Theme) -> El {
+    pub(super) fn trigger(self, s: &State, t: Theme, selected: bool) -> El {
         let open = s.run_menu.as_ref() == Some(&self);
         let control = icon_button(
             t,
@@ -41,15 +47,30 @@ impl RunMenu {
             open,
             false,
         )
-        .has_popup(rune::HasPopup::Menu)
-        .controls("run-actions")
-        .expanded(open)
-        .keyboard_focus_only()
-        .preserve_focus_on_press(true);
+        .group_opacity(if selected || open { 1. } else { 0. }, 1.)
+        .expanded(open);
+        self.bind(control)
+    }
+
+    pub(super) fn bind(self, control: El) -> El {
+        let control = control
+            .has_popup(rune::HasPopup::Menu)
+            .controls("run-actions")
+            .keyboard_focus_only()
+            .preserve_focus_on_press(true);
         activate_button(control, move |s, tx| {
+            let target = match self {
+                Self::Filters => Some("archive-all".into()),
+                Self::Projects => Some("project-select-all".into()),
+                _ => self
+                    .items(s)
+                    .into_iter()
+                    .find(|item| !item.disabled)
+                    .map(|i| i.key),
+            };
             s.run_menu = Some(self.clone());
-            if let Some(item) = self.items(s).into_iter().find(|item| !item.disabled) {
-                tx.focus_when_shown(item.key, tx.by_keys());
+            if let Some(key) = target {
+                tx.focus_when_shown(key, tx.by_keys());
             }
         })
     }
@@ -75,7 +96,7 @@ impl RunMenu {
                     Item::new(
                         format!("run-favorite-{id}"),
                         favorite,
-                        Icon::Flag,
+                        Icon::Star,
                         damaged,
                         move |s, tx| {
                             Self::dismiss(s, tx);
@@ -83,7 +104,7 @@ impl RunMenu {
                             if s.projects.failure.is_some() {
                                 tx.scroll_into_view("project-error");
                             } else if s.projects.favorites && !s.projects.favorite(id) {
-                                tx.focus_when_shown("archive-favorites", tx.by_keys());
+                                tx.focus_when_shown("archive-filters", tx.by_keys());
                             }
                         },
                     ),
@@ -92,10 +113,7 @@ impl RunMenu {
                         lang.choose("Edit details…", "编辑名称、备注与项目…"),
                         Icon::Edit,
                         damaged || editing,
-                        move |s, tx| {
-                            s.run_menu = None;
-                            organizer::edit(s, tx, Editor::Run(id));
-                        },
+                        move |s, tx| organizer::edit(s, tx, Editor::Run(id)),
                     ),
                     Item::new(
                         format!("run-delete-{id}"),
@@ -148,7 +166,9 @@ impl RunMenu {
                     },
                 ),
             ],
-            Self::Confirm { .. } => unreachable!("confirmation has its own controls"),
+            Self::Confirm { .. } | Self::Projects | Self::Filters => {
+                unreachable!("only rows have actions")
+            }
         }
     }
 }
@@ -233,42 +253,33 @@ pub(in crate::workbench) fn overlay(s: &State, t: Theme, cx: &Cx<State>) -> Opti
     if let RunMenu::Confirm { id, error } = menu {
         return confirm(s, t, *id, error.as_deref(), cx);
     }
-    let items = menu.items(s);
-    let keys: Vec<_> = items
-        .iter()
-        .filter(|i| !i.disabled)
-        .map(|i| i.key.clone())
-        .collect();
-    let [first, second, last] = items;
+    let align = if matches!(menu, RunMenu::Projects) {
+        Align::Start
+    } else {
+        Align::End
+    };
+    let popup = card(t)
+        .key("run-actions")
+        .role("menu")
+        .focus_group()
+        .label(menu.title(s.ui.language))
+        .w(200.)
+        .padding(ITEM_GAP)
+        .anchored(menu.key(), Side::Bottom, align, ITEM_GAP)
+        .anchored_in("runs-dock")
+        .anchored_round()
+        .raise()
+        .modal_tx(true, RunMenu::dismiss)
+        .modal_secondary_repost(false);
+    if matches!(menu, RunMenu::Projects) {
+        return Some(organizer::projects(s, t, popup));
+    }
+    if matches!(menu, RunMenu::Filters) {
+        return Some(controls::filters(s, t, popup));
+    }
+    let [first, second, last] = menu.items(s);
     Some(
-        card(t)
-            .key("run-actions")
-            .role("menu")
-            .label(menu.title(s.ui.language))
-            .w(200.)
-            .padding(ITEM_GAP)
-            .anchored(menu.key(), Side::Bottom, Align::End, ITEM_GAP)
-            .anchored_in("runs-dock")
-            .anchored_round()
-            .raise()
-            .modal_tx(true, RunMenu::dismiss)
-            .modal_secondary_repost(false)
-            .on_key_preview(move |_: &mut State, event, tx| {
-                if !matches!(event.key, Key::Up | Key::Down) || keys.is_empty() {
-                    return false;
-                }
-                let current = keys
-                    .iter()
-                    .position(|key| Some(key.as_str()) == tx.focused())
-                    .unwrap_or(0);
-                let offset = if event.key == Key::Up {
-                    keys.len() - 1
-                } else {
-                    1
-                };
-                tx.focus(keys[(current + offset) % keys.len()].clone(), true);
-                true
-            })
+        popup
             .child(first.view(t, menu, false))
             .child(second.view(t, menu, false))
             .child(col().py(ITEM_GAP).child(divider(t)))
@@ -394,7 +405,19 @@ fn delete_record(s: &mut State, tx: &mut Tx, id: i64) {
                 );
                 s.archive_error = Some(format!("{reason} · {path}"));
             }
-            tx.return_focus("archive-toggle", tx.by_keys());
+            if s.records.is_empty() {
+                organizer::clear_filters(s);
+            }
+            let target = if !s.visible_sidebars(s.compact()).0 {
+                "nav-runs"
+            } else if s.records.is_empty() {
+                "new-analysis"
+            } else if controls::searching(s) {
+                "archive-search"
+            } else {
+                "archive-toggle"
+            };
+            tx.return_focus(target, tx.by_keys());
         }
         Err(error) => {
             s.run_menu = Some(RunMenu::Confirm {

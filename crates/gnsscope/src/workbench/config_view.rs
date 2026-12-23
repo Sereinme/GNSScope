@@ -10,7 +10,7 @@ use rune::{Align, Color, Cursor, El, col, row, text_input};
 
 mod inspector;
 
-pub(super) fn view(state: &State, t: Theme) -> El {
+pub(super) fn view(state: &State, t: Theme, draft_visible: bool) -> El {
     let editing = matches!(state.selection, Selection::Draft);
     let run = state.display_run();
     let cm = state.shown_settings().cm();
@@ -73,7 +73,7 @@ pub(super) fn view(state: &State, t: Theme) -> El {
         if state.draft.format.is_real() {
             real_if = validation.as_ref().ok().map(super::draft::RealIf::check);
         }
-        header = header.child(draft_header(state, t, validation.err()));
+        header = header.child(draft_header(state, t, validation.err(), draft_visible));
     } else if !inspecting && let Some(source) = state.displayed_source() {
         header = header.child(
             col()
@@ -388,7 +388,12 @@ fn switches(section: usize) -> &'static [Switch] {
     }
 }
 
-fn draft_header(state: &State, t: Theme, validation_error: Option<String>) -> El {
+fn draft_header(
+    state: &State,
+    t: Theme,
+    validation_error: Option<String>,
+    draft_visible: bool,
+) -> El {
     let source = state
         .draft_path
         .as_deref()
@@ -412,7 +417,7 @@ fn draft_header(state: &State, t: Theme, validation_error: Option<String>) -> El
                         .min_w(0.)
                         .truncate(),
                 )
-                .child(
+                .children((!draft_visible || state.draft_path.is_some()).then(|| {
                     icon_button(
                         t,
                         "open-iq",
@@ -422,8 +427,8 @@ fn draft_header(state: &State, t: Theme, validation_error: Option<String>) -> El
                         false,
                     )
                     .help_keys([command_key('O')])
-                    .on_press_tx(State::open_file),
-                )
+                    .on_press_tx(State::open_file)
+                }))
                 .child(
                     icon_button(
                         t,

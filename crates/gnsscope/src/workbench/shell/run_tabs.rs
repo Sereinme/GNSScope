@@ -120,6 +120,7 @@ fn tab(s: &State, t: Theme, id: i64, width: f32) -> El {
         t.quiet
     };
     let mut slot = row()
+        .hover_group()
         .key(format!("run-tab-slot-{id}"))
         .w(width)
         .min_w(width)
@@ -163,18 +164,22 @@ fn tab(s: &State, t: Theme, id: i64, width: f32) -> El {
         .child(
             literal(
                 format!("#{id}{}", if pending { "…" } else { "" }),
-                UI_DETAIL,
+                NAV_DETAIL,
                 ink,
             )
             .max_w(width * 0.42)
             .truncate(),
         )
         .child(
-            literal(name, UI_BODY, if active { t.ink } else { t.muted })
-                .key(format!("run-tab-name-{id}"))
-                .min_w(0.)
-                .grow(1.)
-                .truncate(),
+            literal(
+                name,
+                if active { NAV_ACTIVE } else { NAV_LABEL },
+                if active { t.ink } else { t.muted },
+            )
+            .key(format!("run-tab-name-{id}"))
+            .min_w(0.)
+            .grow(1.)
+            .truncate(),
         );
     let close_button = icon_button(
         t,
@@ -183,7 +188,8 @@ fn tab(s: &State, t: Theme, id: i64, width: f32) -> El {
         Icon::Close,
         false,
         false,
-    );
+    )
+    .group_opacity(if active { 1. } else { 0. }, 1.);
     slot.child(control(switch, id, select))
         .child(control(close_button, id, close))
 }

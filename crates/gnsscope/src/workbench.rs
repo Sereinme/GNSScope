@@ -2,7 +2,7 @@ use crate::receiver::Source;
 use crate::{Dock, Selection, State, Status};
 
 mod archive_view;
-pub(crate) use archive_view::RunMenu;
+pub(crate) use archive_view::{RunMenu, open_search};
 mod cm_view;
 pub(crate) mod comparison;
 mod config_view;
@@ -25,7 +25,9 @@ mod shell;
 use crate::{
     i18n,
     preferences::{Palette, Preferences},
-    typography::{BODY, CAPTION, MONO, SECTION, TITLE, UI_BODY, UI_DETAIL},
+    typography::{
+        BODY, CAPTION, MONO, NAV_ACTIVE, NAV_DETAIL, NAV_LABEL, SECTION, TITLE, UI_BODY, UI_DETAIL,
+    },
 };
 mod timeline;
 use crate::Page;
@@ -43,6 +45,7 @@ const ITEM_GAP: f32 = 4.0;
 const RELATED_GAP: f32 = 8.0;
 const GROUP_GAP: f32 = 16.0;
 const CONTROL_RADIUS: f32 = 4.0;
+const CONTROL_SIZE: f32 = 28.;
 const PLOT_PAD: f32 = 7.0;
 const SPECTRUM_FLOOR: f32 = -100.0;
 
@@ -261,10 +264,6 @@ fn button(t: Theme, key: &'static str, title: &'static str, accent: bool, disabl
             | "signal-l2c"
             | "signal-l5"
             | "format-int16"
-            | "archive-all"
-            | "archive-complete"
-            | "archive-cancelled"
-            | "archive-failed"
     );
     let tool = matches!(
         key,
