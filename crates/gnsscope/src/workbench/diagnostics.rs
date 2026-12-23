@@ -99,6 +99,10 @@ pub(super) fn tracking_scroll(state: &Analysis<'_>, scroll: El) -> El {
     }
 }
 
+pub(crate) fn chart_expanded(state: &State) -> bool {
+    state.diagnostics.charts.expanded.is_some()
+}
+
 pub(super) fn expanded(state: &State, t: Theme, chrome: f32) -> Option<El> {
     let id = state.diagnostics.charts.expanded?;
     let pane = &state.analysis(state.active_side());

@@ -248,7 +248,7 @@ fn inspector_tabs_keep_the_dock_and_pin_and_run_switches_clear_the_context() {
     assert!(rt.find("snapshot-sample-rate").is_some());
     tap(&mut rt, "copy-config");
     assert!(rt.find("config-sample-rate").is_some());
-    assert!(rt.find("open-iq").is_some());
+    assert!(rt.find("open-iq").is_some() ^ rt.find("choose-data").is_some());
 }
 
 #[test]

@@ -33,8 +33,9 @@ def check_icon_controls(elements, name):
     """Check rendered descendants, not just the button's accessible name."""
     keys = {e['key']: e for e in elements if e.get('key')}
     icons = ('nav-runs', 'nav-config', 'nav-analysis', 'export', 'experiments-toggle', 'commands', 'focus-layout', 'open-settings', 'theme',
-             'new-analysis', 'copy-config', 'rerun', 'events-tab', 'events', 'reference-time',
-             'open-iq', 'preset-recording', 'load-settings', 'save-settings', 'configure-draft',
+             'new-analysis', 'archive-find', 'archive-close-search', 'archive-filters', 'copy-config', 'rerun',
+             'edit-copy', 'retry-analysis', 'events', 'reference-time',
+             'open-iq', 'preset-recording', 'load-settings', 'save-settings',
              'first-epoch', 'prev-epoch', 'play', 'next-epoch', 'last-epoch', 'zoom-in', 'zoom-out',
              'runs-pause', 'cancel', 'resume-queue', 'prev-event', 'next-event', 'inspector-pin',
              'loss-review-compare', 'tracking-single-compare', 'tracking-single-zoom-in',
@@ -77,9 +78,11 @@ def check_titlebar(elements, name):
         assert logo['rect'][0] >= TRAFFIC_LIGHTS_RIGHT, (name, 'logo under traffic lights')
     assert abs(keys['workbench-header']['rect'][3] - bar_h) <= TOLERANCE, name
     assert ('nav-analysis' in keys) == (width < COMPACT_WIDTH), name
-    assert {'nav-runs', 'nav-config', 'signal-heading'} <= keys.keys(), name
+    assert {'nav-runs', 'nav-config'} <= keys.keys(), name
+    selected_tab = any(e.get('key', '').startswith('run-tab-active-') for e in elements if e.get('key'))
+    assert ('signal-heading' in keys) != selected_tab, name
     row = [keys[k] for k in ('workbench-logo', 'nav-runs', 'nav-analysis', 'source-type',
-                             'signal-heading', 'export', 'navigation-back', 'navigation-forward', 'split-analysis',
+                             'signal-heading', 'navigation-back', 'navigation-forward', 'export', 'split-analysis',
                              'experiments-toggle', 'commands', 'nav-config', 'focus-layout', 'open-settings') if k in keys]
     for e in row:
         inside(e, width, bar_h, name)
@@ -987,7 +990,8 @@ def check_inspector(render):
     assert resumed['inspector-time']['text'] == '4.100 s' and resumed['inspector-prn']['text'] == 'G31'
     assert resumed['cursor-time']['text'] == 'T + 4.100 s'
     draft = render('draft-after-inspector-pin', *track, 'inspector-pin', 'new-analysis', library='demo')
-    assert dock | {'config-section-input', 'open-iq', 'save-settings', 'choose-data'} <= draft.keys()
+    assert dock | {'config-section-input', 'save-settings', 'choose-data'} <= draft.keys()
+    assert 'open-iq' not in draft
     assert not tabs & draft.keys() and 'inspector-time' not in draft
 
 
@@ -1246,9 +1250,47 @@ def check_run_actions(render, path):
         query = 'SELECT id,settings,snapshot FROM analysis_runs ORDER BY id'
         original = research_rows(db, query)
 
-        def show(name, *steps):
+        def show(name, *steps, **options):
             nav = ['nav-runs'] if width < COMPACT_WIDTH else []
-            return render(library + '-' + name, *nav, *steps, size=f'{width}x{height}', library=library)
+            return render(library + '-' + name, *nav, *steps, size=f'{width}x{height}', library=library, **options)
+
+        idle = show('idle')
+        assert not {'archive-search', 'archive-favorites', 'archive-complete', 'project-new', 'recording-groups',
+                    'runs-copy-settings', 'events-tab', 'latest-run', 'archive-file-size', 'record-snapshot-size-1'} & idle.keys()
+        for control in ('archive-find', 'new-analysis', 'archive-filters', 'run-more-1'):
+            visible_in(idle, control, 'runs-dock')
+            assert idle[control]['rect'][2:] == [28, 28], (library, control)
+        assert idle['record-2']['rect'][3] == 47 and idle['run-more-2']['opacity'] == 0
+        assert ('快照' if lang == 'zh-Hans' else 'Snapshot') in idle['record-1']['help']
+        assert ('库文件占用' if lang == 'zh-Hans' else 'Library files') in idle['archive-toggle']['help']
+        assert ('⌘F' if MACOS else 'CtrlF') in ''.join(idle['archive-find']['help'].split())
+        hover = show('hover', hover='record-2')
+        visible_in(hover, 'run-more-2', 'runs-dock')
+        search = show('search', 'archive-find')
+        assert search['archive-search']['focused'] and 'archive-find' not in search
+        for screen in (hover, search):
+            check_same_rects(idle, screen, library, ['runs-header', 'new-analysis', 'archive-filters', 'record-1',
+                                                     'record-2', 'run-more-2', 'archive-count'])
+        starred = show('starred', 'run-more-1', 'run-favorite-1')
+        check_same_rects(idle, starred, library, ['record-1', 'record-name-1', 'record-status-1', 'run-more-1'])
+        star = starred['run-starred-1']['rect']
+        status = starred['record-status-1']['rect']
+        assert star[0] + star[2] < status[0] and status[1] <= star[1] < status[1] + status[3], library
+        filtered = show('filtered', 'archive-filters', 'archive-failed', 'archive-find', events=[
+            dict(t=2.2, type='type', text='#1', every=.025)], capture_at=2.6)
+        assert 'archive-empty' in filtered and 'project-reset-filters' in filtered
+        assert not {'record-1', 'record-2'} & filtered.keys()
+        closed = show('escape', 'archive-filters', 'archive-failed', 'archive-find', events=[
+            dict(t=2.2, type='type', text='#1', every=.025), dict(t=2.5, type='key', name='Escape')], capture_at=2.9)
+        assert closed['archive-find']['focused'] and 'archive-search' not in closed
+        assert 'archive-clear-filters' in closed and 'record-2' in closed and 'record-1' not in closed
+        projects = show('projects', 'project-switch')
+        filters = show('filters', 'archive-filters')
+        for screen, controls in [(projects, ['project-select-all', 'project-select-none', 'project-new']),
+                                 (filters, ['archive-all', 'archive-failed', 'archive-favorites', 'archive-group'])]:
+            assert screen[controls[0]]['focused'] and screen['record-1']['inert']
+            for key in ('run-actions', *controls):
+                visible_in(screen, key, 'runs-dock')
 
         menu = show('menu', 'run-more-2')
         assert menu['record-2']['inert'] and menu['run-more-2']['help']
@@ -1290,7 +1332,16 @@ def check_run_actions(render, path):
     rows = render('runs-queue-idle', library=library)
     hovered = render('runs-queue-hover', library=library, hover='queue-open-0')
     assert queue[0][0]['File']['path'] in hovered['queue-open-0']['help']
+    assert rows['queue-more-0']['opacity'] == 0
+    visible_in(hovered, 'queue-more-0', 'runs-dock')
     check_same_rects(rows, hovered, library, ['queue-open-0', 'queue-more-0', 'queue-open-1'])
+    search = render('runs-queue-search', 'archive-find', library=library, size='1080x520')
+    assert search['archive-search']['focused'] and search['record-1']['rect'][1] < search['queue-open-0']['rect'][1]
+    for key in ('record-1', 'archive-search', 'archive-close-search', 'new-analysis'):
+        visible_in(search, key, 'runs-dock')
+    for name, steps, expected in [('shown', [], 'copy-config'), ('hidden', ['nav-config'], 'edit-copy')]:
+        selected = render('runs-queue-' + name, 'queue-open-0', *steps, library=library)
+        assert {'runs-copy-settings', 'edit-copy', 'copy-config'} & selected.keys() == {expected}
     menu = render('runs-queue-last', library=library, events=[
         dict(t=.3, type='scroll', x=110, y=350, dy=-400), dict(t=1.2, type='tap', key='queue-more-11')],
         capture_at=1.9)
@@ -1737,8 +1788,9 @@ def main():
         gear = render('gear', 'commands', 'open-settings')
         assert 'command-query' not in gear and 'timeline' in gear
         draft = render('draft', 'new-analysis')
-        assert {'save-settings', 'open-iq', 'choose-data', 'configuration-dock',
+        assert {'save-settings', 'choose-data', 'configuration-dock',
                 'configuration-panel', 'config-section-input', 'layout-iq', 'layout-real'} <= draft.keys()
+        assert not {'open-iq', 'configure-draft', 'archive-find', 'archive-filters'} & draft.keys()
         real = render('real-draft', 'new-analysis', 'layout-real', 'format-int8')
         assert real['layout-real']['label'] == 'I only' and 'zero IF' in real['real-input-note']['text']
         assert 'Doppler sign' in real['real-if-hint']['text']
@@ -1934,7 +1986,7 @@ def main():
             assert page['view-' + key]['label'] == title and page['cursor-time']['text'] == 'T + 4.000 s'
         assert render_case('zh-lost', 'jump-LOSS', library='ui')['cn0-read-g16']['text'] == '失锁'
         zh_draft = render_case('zh-new', 'new-analysis', 'layout-real', library='ui')
-        assert zh_draft['open-iq']['label'] == '选择录制文件…'
+        assert zh_draft['choose-data']['label'] == '选择录制文件…'
         assert zh_draft['layout-real']['label'] == '仅 I 路' and '零中频' in zh_draft['real-input-note']['text']
         assert '多普勒正负' in zh_draft['real-if-hint']['text']
         assert not json.loads((path / 'zh-new.tree.json').read_text()).get('tooltip')

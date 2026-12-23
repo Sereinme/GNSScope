@@ -286,10 +286,12 @@ def tab_state(case, current, cursors):
 
 
 def check_tab(tree, rid, opened, data, index, page='overview'):
-    keys = ['run-tabs', 'cursor-time', 'run-status', f'run-tab-active-{rid}']
-    for i in opened:
-        keys.extend((f'run-tab-{i}', f'run-tab-close-{i}'))
+    keys = ['run-tabs', 'cursor-time', 'run-status', f'run-tab-active-{rid}', f'run-tab-close-{rid}']
+    keys.extend(f'run-tab-{i}' for i in opened)
     screen = visible(tree, *keys)
+    require('signal-heading' not in screen, 'Run title repeated above the active tab')
+    for i in opened:
+        require(screen[f'run-tab-close-{i}']['focusable'], f'Close button for #{i} is unreachable')
     ids = [int(k[8:]) for k in screen if re.fullmatch(r'run-tab-\d+', k)]
     require(ids == list(opened), f'Expected tabs {list(opened)}, got {ids}')
     selected = [k for k in screen if re.fullmatch(r'run-tab-active-\d+', k)]
@@ -345,7 +347,9 @@ def tabs(case, data):
     tab_state(case, 2, cursors)
 
     trees = case.capture('close', [active(2), wait('cm-diagnostics'), 'run-tab-close-2', active(3),
-                          wait('l2c-diagnostics'), shot('neighbor'), 'run-tab-close-1'], loads=(2, 3))
+                          wait('l2c-diagnostics'), dict(type='move', key='run-tab-1'), shot('neighbor'),
+                          'run-tab-close-1'], loads=(2, 3))
+    visible(trees['neighbor'], 'run-tab-close-1')
     check_tab(trees['neighbor'], 3, [1, 3], data, fix)
     check_tab(trees['final'], 3, [3], data, fix)
     tab_state(case, 3, {3: fix})
@@ -385,27 +389,32 @@ def check_history(tree, ids):
 
 
 def projects(case, data):
-    trees = case.capture('create', [active(1), wait('observations-history'), wait('project-new'), shot('before'),
+    trees = case.capture('create', [active(1), wait('observations-history'), wait('project-switch'), shot('before'),
+                         'project-switch', wait('project-new'),
                          'project-new', wait('config-project-name'), 'config-project-name', type_text(PROJECT),
-                         'project-save', wait('project-select-1')], loads=(1,))
-    visible(trees['before'], 'projects', 'project-new', 'archive-favorites', 'project-switch')
+                         'project-save', wait('project-saved'), 'project-switch', wait('project-select-1')], loads=(1,))
+    visible(trees['before'], 'projects', 'archive-find', 'archive-filters', 'project-switch')
+    require(not {'archive-search', 'project-new', 'archive-favorites'} & elements(trees['before']).keys(), 'Expanded tools on startup')
     screen = visible(trees['final'], 'project-select-1', 'project-rename-1')
     require(screen['project-select-1']['help'] == PROJECT, 'New project not visible')
     trees = case.capture('edit', [active(1), wait('run-more-3'), 'run-more-3', 'run-edit-3', wait('config-run-note'),
                          'config-project-name', type_text(TITLE), 'config-run-note', type_text(NOTE),
                          'project-destination', wait('project-target-1'), 'project-target-1', shot('form'),
-                         'project-save', wait('project-saved'), 'run-more-3', 'run-favorite-3', shot('all'), 'archive-favorites'], loads=(1,))
+                         'project-save', wait('project-saved'), 'run-more-3', 'run-favorite-3', shot('all'),
+                         'archive-filters', 'archive-favorites'], loads=(1,))
     visible(trees['form'], 'config-project-name', 'config-run-note', 'project-destination', 'project-save')
     check_history(trees['all'], [1, 2, 3, 4])
     check_history(trees['final'], [3])
     check_catalog(case)
 
     # Filters are transient. Reapply each independently after loading the saved catalog.
-    trees = case.capture('restart', [active(1), wait('run-more-3'), shot('all'), 'archive-favorites',
-                         shot('favorite'), 'archive-favorites', 'project-switch', wait('project-select-1'),
-                         'project-select-1', shot('scope'), 'record-3', active(3), wait('l2c-diagnostics'),
+    trees = case.capture('restart', [active(1), wait('run-more-3'), shot('all'), 'archive-filters', 'archive-favorites',
+                         dict(type='move', key='record-3'), shot('favorite'), 'archive-clear-filters',
+                         'project-switch', wait('project-select-1'), 'project-select-1', dict(type='move', key='record-3'),
+                         shot('scope'), 'record-3', active(3), wait('l2c-diagnostics'),
                          'l2c-last'], loads=(1, 3))
     check_history(trees['all'], [1, 2, 3, 4])
+    require(elements(trees['all'])['run-more-3']['opacity'] == 0, 'Idle row shows its action menu')
     for point in ('favorite', 'scope'):
         visible(trees[point], 'record-3', 'run-more-3', 'run-starred-3')
         check_history(trees[point], [3])

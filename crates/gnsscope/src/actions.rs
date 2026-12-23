@@ -473,6 +473,16 @@ pub(super) fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         }
         Key::Command('\\') if analysis_keys && !s.shown_settings().l2() => s.toggle_split(),
         Key::Command('k') => s.toggle_commands(tx),
+        Key::Command('f')
+            if !s.records.is_empty()
+                && s.context_menu.is_none()
+                && !s.shortcuts
+                && !s.experiments_open
+                && !workbench::diagnostics::chart_expanded(s)
+                && (!editing(tx) || tx.focused() == Some("archive-search")) =>
+        {
+            workbench::open_search(s, tx)
+        }
         Key::Command('o') => s.pick_iq(tx),
         Key::Command('n') => s.open_draft(),
         Key::Command('e') => s.export_csv(tx),

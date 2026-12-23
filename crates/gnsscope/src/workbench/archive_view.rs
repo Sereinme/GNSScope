@@ -1,6 +1,7 @@
 use super::{
-    CONTROL_RADIUS, ITEM_GAP, Icon, MONO, RELATED_GAP, SECTION, TITLE, Theme, UI_BODY, UI_DETAIL,
-    button, divider, dot, icon_button, label, sidebar_panel,
+    CONTROL_RADIUS, CONTROL_SIZE, ITEM_GAP, Icon, MONO, NAV_ACTIVE, NAV_DETAIL, NAV_LABEL,
+    RELATED_GAP, SECTION, TITLE, Theme, UI_BODY, UI_DETAIL, button, divider, dot, icon_button,
+    label, sidebar_panel,
 };
 use super::{ReplayFeedback, activate_button, literal, source_title};
 use crate::archive::{Outcome, Record, SnapshotSize};
@@ -11,6 +12,8 @@ use rune::tok::TextStyle;
 use rune::{Color, Cursor, El, col, el, row, text_input};
 use std::sync::atomic::Ordering;
 
+mod controls;
+pub(crate) use controls::open_search;
 mod landmarks;
 mod library;
 mod menu;
@@ -19,32 +22,21 @@ pub(super) use menu::overlay;
 mod organizer;
 
 pub(super) fn view(state: &State, t: Theme) -> El {
-    let mut commands = row().gap(ITEM_GAP).center_y();
-    if state.displayed_source().is_some() {
-        commands = commands.child(activate_button(
-            icon_button(
-                t,
-                "runs-copy-settings",
-                "Copy to draft",
-                Icon::Copy,
-                false,
-                false,
-            ),
-            |s, _| s.copy_to_draft(),
-        ));
+    let mut list = sidebar_panel()
+        .key("runs-panel")
+        .gap(RELATED_GAP)
+        .on_key_preview(controls::search_key)
+        .child(controls::header(state, t));
+    // Search results stay next to their query, even with a long queue.
+    let searching = controls::searching(state);
+    if searching {
+        list = list.child(history(state, t));
     }
-    let mut top = col().gap(RELATED_GAP).child(
-        row()
-            .center_y()
-            .justify_between()
-            .child(label("Runs", TITLE, t.ink))
-            .child(
-                commands.child(activate_button(super::icons::new_analysis(t), |s, _| {
-                    s.open_draft()
-                })),
-            ),
-    );
-    if let Some(source) = &state.source {
+    // Saved jobs already have a row. Keep an independent entry for live jobs,
+    // previews and results that could not be saved.
+    if let Some(source) = &state.source
+        && (state.busy() || state.latest_record.is_none())
+    {
         let stopping = state.busy()
             && state
                 .cancellation
@@ -81,7 +73,7 @@ pub(super) fn view(state: &State, t: Theme) -> El {
                         .latest_record
                         .and_then(|id| state.projects.run_name(id))
                         .map_or_else(|| run_title(source, state.active_settings), str::to_owned),
-                    UI_BODY,
+                    entry_style(selected),
                     t.ink,
                 )
                 .truncate_middle(),
@@ -101,8 +93,8 @@ pub(super) fn view(state: &State, t: Theme) -> El {
                     row()
                         .center_y()
                         .justify_between()
-                        .child(label(format!("{elapsed:.2} s"), MONO, t.muted))
-                        .child(label(progress, MONO, ink).key("runs-progress")),
+                        .child(label(format!("{elapsed:.2} s"), NAV_DETAIL, t.muted))
+                        .child(label(progress, NAV_DETAIL, ink).key("runs-progress")),
                 )
                 .child(
                     row()
@@ -162,12 +154,11 @@ pub(super) fn view(state: &State, t: Theme) -> El {
                     ),
             );
         }
-        top = top.child(active);
+        list = list.child(active);
     }
-    let mut list = sidebar_panel().key("runs-panel").child(top);
     if !state.queue.is_empty() {
         let closed = state.panels.queue_closed;
-        let mut queue = col().gap(RELATED_GAP).child(divider(t)).child(
+        let mut queue = col().gap(ITEM_GAP).child(
             heading(
                 t,
                 "queue-toggle",
@@ -189,11 +180,7 @@ pub(super) fn view(state: &State, t: Theme) -> El {
                 };
                 let selected = matches!(state.selection,Selection::Queued(i) if i==index);
                 items = items.child(
-                    row()
-                        .center_y()
-                        .pr(2.)
-                        .radius(CONTROL_RADIUS)
-                        .fill(selection_fill(t, selected))
+                    entry_row(t, selected)
                         .child(
                             run_row(t, false)
                                 .key(format!("queue-open-{index}"))
@@ -215,21 +202,31 @@ pub(super) fn view(state: &State, t: Theme) -> El {
                                 .child(
                                     literal(
                                         format!("{:02}  {}", index + 1, source_title(source)),
-                                        UI_BODY,
+                                        entry_style(selected),
                                         t.ink,
                                     )
                                     .truncate_middle(),
                                 )
-                                .child(label(span, MONO, t.muted).truncate())
+                                .child(label(span, NAV_DETAIL, t.quiet).truncate())
                                 .on_press(move |s: &mut State| s.open_queue(index)),
                         )
-                        .child(RunMenu::Queue(index).trigger(state, t)),
+                        .child(RunMenu::Queue(index).trigger(state, t, selected)),
                 );
             }
             queue = queue.child(items);
         }
         list = list.child(queue);
     }
+    if !searching {
+        list = list.child(history(state, t));
+    }
+    if state.panels.history_closed || searching {
+        return list;
+    }
+    landmarks_view(state, t, list)
+}
+
+fn history(state: &State, t: Theme) -> El {
     let query = state.archive_query.text.trim().to_lowercase();
     let entries: Vec<_> = state
         .records
@@ -249,93 +246,14 @@ pub(super) fn view(state: &State, t: Theme) -> El {
     } else {
         format!("{} of {total}", entries.len())
     };
-    let mut history = col().gap(RELATED_GAP).child(divider(t)).child(
-        heading(
-            t,
-            "archive-toggle",
-            "HISTORY",
-            summary,
-            state.panels.history_closed,
-        )
-        .on_press(|s: &mut State| s.panels.history_closed = !s.panels.history_closed),
-    );
+    let mut history = col()
+        .key("run-history")
+        .gap(ITEM_GAP)
+        .child(controls::tools(state, t, summary));
     if state.panels.history_closed {
-        return list.child(history);
+        return history;
     }
-    let lang = state.ui.language;
-    history = history.child(organizer::view(state, t));
-    let file_bytes = state
-        .archive
-        .as_ref()
-        .and_then(|archive| archive.file_bytes());
-    let total_size = storage_text(lang.choose("Library files", "库文件占用"), file_bytes, lang);
-    let total_help = lang.choose(
-        "Combined database, WAL and shared-memory file sizes when history was last loaded or changed. Original recordings are stored separately.",
-        "上次读取或更改历史记录时，数据库、WAL 和共享内存文件的大小之和。原始录制文件单独存放。",
-    );
-    let search = text_input(&state.archive_query, UI_BODY)
-        .key("archive-search")
-        .label(i18n::tr("Search runs"))
-        .single_line()
-        .w_full()
-        .color(t.ink)
-        .padding(6.0)
-        .radius(CONTROL_RADIUS)
-        .pl(27.)
-        .hover(t.ink.alpha(0.08))
-        .border(1.0, t.border)
-        .focus_ring(1.0, 1.0, t.cyan)
-        .placeholder(
-            lang.choose("Name, note, path or #ID", "名称、备注、路径或编号"),
-            t.quiet,
-        )
-        .help(lang.choose(
-            "Search project, recording, run, notes, date or #ID",
-            "搜索项目、录制、运行、备注、日期或编号",
-        ))
-        .on_edit(|s: &mut State| &mut s.archive_query)
-        .on_input_change(|s: &mut State, _| {
-            s.archive_limit = ARCHIVE_PAGE_SIZE;
-            s.projects.collapsed.clear();
-        });
-    let mut filters = row()
-        .gap(1.)
-        .padding(2.)
-        .radius(CONTROL_RADIUS + 2.)
-        .fill(t.ink.alpha(0.045))
-        .flex_wrap();
-    for (outcome, key, title) in [
-        (None, "archive-all", "All"),
-        (Some(Outcome::Complete), "archive-complete", "Done"),
-        (Some(Outcome::Cancelled), "archive-cancelled", "Cancelled"),
-        (Some(Outcome::Failed), "archive-failed", "Failed"),
-    ] {
-        let active = outcome == state.archive_filter;
-        filters = filters.child(
-            button(t, key, title, active, false)
-                .px(3.)
-                .h(24.)
-                .grow(1.)
-                .fill(if active { t.panel } else { Color::TRANSPARENT })
-                .border(1., if active { t.border } else { Color::TRANSPARENT })
-                .role("radio")
-                .checked(active)
-                .on_press(move |s: &mut State| {
-                    s.archive_filter = outcome;
-                    s.archive_limit = ARCHIVE_PAGE_SIZE;
-                    s.projects.collapsed.clear();
-                }),
-        );
-    }
-    history = history
-        .child(
-            el().child(search)
-                .child(Icon::Search.draw(16., t.quiet).absolute(8., 6.)),
-        )
-        .child(filters);
-    if !entries.is_empty() {
-        history = history.child(library::view(state, t, &entries));
-    }
+    history = history.children(organizer::view(state, t));
     if entries.is_empty() {
         history = history.child(
             label(
@@ -347,36 +265,36 @@ pub(super) fn view(state: &State, t: Theme) -> El {
                 UI_BODY,
                 t.muted,
             )
+            .px(RELATED_GAP)
             .key("archive-empty"),
         );
         if total > 0 {
             history = history.child(organizer::reset_filters(state, t));
         }
-    } else if entries.len() > state.archive_limit {
-        history = history.child(
-            button(t, "archive-more", "Show more", false, false)
-                .on_press(|s: &mut State| s.archive_limit += ARCHIVE_PAGE_SIZE),
-        );
+    } else {
+        history = history.child(library::view(state, t, &entries));
+        if entries.len() > state.archive_limit {
+            history = history.child(
+                button(t, "archive-more", "Show more", false, false)
+                    .on_press(|s: &mut State| s.archive_limit += ARCHIVE_PAGE_SIZE),
+            );
+        }
     }
-    list = list.child(
-        history.child(
-            literal(total_size, UI_DETAIL, t.quiet)
-                .key("archive-file-size")
-                .help(storage_help(file_bytes, lang, total_help)),
-        ),
-    );
+    history
+}
+
+fn landmarks_view(state: &State, t: Theme, mut list: El) -> El {
     if let Some(run) = state.display_run() {
         let settings = state.shown_settings();
         let jumps = landmarks::for_run(run);
         if !jumps.is_empty() {
-            let heading = col().gap(RELATED_GAP).child(divider(t)).child(label(
-                "RUN LANDMARKS",
-                SECTION,
-                t.muted,
-            ));
+            let heading = col()
+                .pt(RELATED_GAP)
+                .gap(ITEM_GAP)
+                .child(label("RUN LANDMARKS", SECTION, t.muted).px(RELATED_GAP));
             let mut items = col();
             for landmarks::Jump { idx, kind, prn } in jumps {
-                let (key, title, ink) = kind.display(t);
+                let (key, title) = kind.display();
                 let visible_title = match kind {
                     landmarks::Kind::Loss => crate::loss::Incident::ConfirmedLoss.short(),
                     landmarks::Kind::TrialFailure => crate::loss::Incident::TrialFailed.short(),
@@ -397,7 +315,7 @@ pub(super) fn view(state: &State, t: Theme) -> El {
                         .center_y()
                         .gap(RELATED_GAP)
                         .px(RELATED_GAP)
-                        .py(5.)
+                        .h(CONTROL_SIZE)
                         .radius(CONTROL_RADIUS)
                         .fill(selection_fill(t, selected))
                         .hover(if selected {
@@ -405,18 +323,17 @@ pub(super) fn view(state: &State, t: Theme) -> El {
                         } else {
                             t.ink.alpha(0.08)
                         })
-                        .child(dot(ink))
                         .child(
                             label(
                                 visible_title,
-                                UI_BODY,
-                                if selected { t.cyan } else { t.ink },
+                                NAV_DETAIL,
+                                if selected { t.cyan } else { t.muted },
                             )
                             .grow(1.)
                             .min_w(0.)
                             .truncate(),
                         )
-                        .child(label(time, MONO, t.ink))
+                        .child(label(time, NAV_DETAIL, t.quiet))
                         .on_press(move |s: &mut State| {
                             s.navigate(|s| {
                                 s.locate_event(idx, prn);
@@ -444,15 +361,10 @@ fn heading(t: Theme, key: &'static str, title: &'static str, count: String, clos
         .hover(t.ink.alpha(0.08))
         .center_y()
         .gap(RELATED_GAP)
-        .py(ITEM_GAP)
+        .h(CONTROL_SIZE)
+        .px(RELATED_GAP)
         .child(label(title, SECTION, t.muted).grow(1.0))
-        .child(
-            label(count, UI_DETAIL.features("'tnum' 1"), t.muted).key(if title == "HISTORY" {
-                "archive-count"
-            } else {
-                "queue-count"
-            }),
-        )
+        .child(label(count, NAV_DETAIL, t.quiet).key("queue-count"))
         .expanded(!closed)
         .child(super::icons::disclosure(closed, t))
 }
@@ -462,6 +374,18 @@ fn selection_fill(t: Theme, selected: bool) -> Color {
     } else {
         Color::TRANSPARENT
     }
+}
+
+fn entry_row(t: Theme, selected: bool) -> El {
+    row()
+        .center_y()
+        .hover_group()
+        .radius(CONTROL_RADIUS)
+        .fill(selection_fill(t, selected))
+}
+
+fn entry_style(selected: bool) -> TextStyle {
+    if selected { NAV_ACTIVE } else { NAV_LABEL }
 }
 
 fn run_row(t: Theme, selected: bool) -> El {
@@ -475,9 +399,9 @@ fn run_row(t: Theme, selected: bool) -> El {
         .focusable(true)
         .focus_ring(1.0, 1.0, t.cyan)
         .cursor(Cursor::Pointer)
-        .gap(ITEM_GAP)
+        .gap(3.)
         .px(RELATED_GAP)
-        .py(7.0)
+        .py(6.)
         .radius(CONTROL_RADIUS)
         .fill(selection_fill(t, selected))
         .hover(if selected {
@@ -525,10 +449,11 @@ fn record_row(state: &State, record: &Record, time: &str, t: Theme) -> El {
         SnapshotSize::Bytes(bytes) => Some(bytes),
         _ => None,
     };
-    let size_help = lang.choose(
-        "Saved snapshot payload only. Older runs and some scans may have no acquisition matrix. Run metadata and SQLite overhead count toward library files.",
-        "仅计已保存快照的负载。早期任务与部分扫描可能缺少捕获矩阵。任务元数据与 SQLite 开销计入库文件占用。",
-    );
+    let mut help = library::run_help(state, record);
+    help.push_str(&format!("\n{size_label}"));
+    if let Some(bytes) = bytes {
+        help.push_str(&format!(" ({bytes} {})", lang.choose("bytes", "字节")));
+    }
     let (title, ink) = feedback.map_or_else(
         || (record.outcome.label(), outcome_ink(record.outcome, t)),
         |feedback| feedback.status(t),
@@ -539,7 +464,7 @@ fn record_row(state: &State, record: &Record, time: &str, t: Theme) -> El {
         .grow(1.)
         .w(0.)
         .key(format!("record-{id}"))
-        .help(library::run_help(state, record))
+        .help(help)
         .help_delay(super::HELP_DELAY)
         .label(format!(
             "{source}, {} {id}, {} · {size_label}",
@@ -547,63 +472,43 @@ fn record_row(state: &State, record: &Record, time: &str, t: Theme) -> El {
             i18n::tr(title),
         ))
         .child(
-            literal(
-                source,
-                if selected {
-                    TextStyle::new(13., 520.)
-                } else {
-                    UI_BODY
-                },
-                t.ink,
-            )
-            .truncate_middle(),
+            literal(source, entry_style(selected), t.ink)
+                .key(format!("record-name-{id}"))
+                .min_w(0.)
+                .truncate_middle(),
         )
         .child(
             row()
                 .center_y()
                 .gap(ITEM_GAP)
                 .child(
-                    label(
-                        format!("#{id}  {time}"),
-                        UI_DETAIL.features("'tnum' 1"),
-                        t.muted,
-                    )
-                    .grow(1.)
-                    .min_w(0.)
-                    .truncate(),
-                )
-                .child(status(title, ink).key(format!("record-status-{id}"))),
-        )
-        .child(
-            row()
-                .center_y()
-                .gap(ITEM_GAP)
-                .child(
-                    literal(size_label, UI_DETAIL, t.muted)
-                        .min_w(0.)
+                    label(format!("#{id}  {time}"), NAV_DETAIL, t.quiet)
                         .grow(1.)
-                        .truncate()
-                        .key(format!("record-snapshot-size-{id}"))
-                        .help(storage_help(bytes, lang, size_help)),
+                        .min_w(0.)
+                        .truncate(),
                 )
                 .children(state.projects.favorite(id).then(|| {
                     let title = lang.choose("Favorite", "已收藏");
-                    Icon::Flag
+                    Icon::Star
                         .draw(13., t.cyan)
                         .key(format!("run-starred-{id}"))
                         .label(title)
                         .help(title)
-                })),
+                }))
+                .child(label(title, NAV_DETAIL, ink).key(format!("record-status-{id}"))),
         )
         .keyboard_focus_only()
         .preserve_focus_on_press(true);
-    row()
-        .center_y()
-        .radius(CONTROL_RADIUS)
-        .fill(selection_fill(t, selected))
-        .pr(2.)
-        .child(activate_button(control, move |s, _| s.open_replay(id)))
-        .child(RunMenu::History(id).trigger(state, t))
+    entry_row(t, selected)
+        .child(activate_button(control, move |s, _| {
+            if matches!(s.selection, Selection::Latest) && s.latest_record == Some(id) {
+                s.cancel_replay();
+                s.dock = Dock::Analysis;
+            } else {
+                s.open_replay(id);
+            }
+        }))
+        .child(RunMenu::History(id).trigger(state, t, selected))
 }
 
 fn snapshot_size_text(size: SnapshotSize, lang: Language) -> String {

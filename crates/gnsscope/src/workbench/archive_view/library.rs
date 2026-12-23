@@ -74,7 +74,7 @@ fn groups<'a>(s: &State, entries: &[&'a Record]) -> Vec<Group<'a>> {
 }
 
 pub(super) fn view(s: &State, t: Theme, entries: &[&Record]) -> El {
-    if s.projects.chronological {
+    if !s.projects.group_recordings {
         return dated(s, t, &entries[..entries.len().min(s.archive_limit)]);
     }
     let mut list = col().key("recording-groups").gap(RELATED_GAP);
@@ -131,7 +131,7 @@ pub(super) fn view(s: &State, t: Theme, entries: &[&Record]) -> El {
             .min_w(0.)
             .grow(1.)
             .w(0.)
-            .h(28.)
+            .h(CONTROL_SIZE)
             .child(super::super::icons::disclosure(closed, t))
             .child(
                 literal(title, UI_DETAIL, t.ink)
@@ -176,12 +176,20 @@ pub(super) fn view(s: &State, t: Theme, entries: &[&Record]) -> El {
             Editor::Recording(id),
         );
         list = list.child(
-            col().gap(ITEM_GAP).child(divider(t)).child(
+            col().gap(ITEM_GAP).child(
                 row()
+                    .hover_group()
                     .center_y()
                     .gap(ITEM_GAP)
                     .child(toggle)
-                    .child(move_recording),
+                    .child(move_recording.group_opacity(
+                        if s.projects.adding_to.is_some() {
+                            1.
+                        } else {
+                            0.
+                        },
+                        1.,
+                    )),
             ),
         );
         if !closed {
@@ -199,8 +207,13 @@ fn dated(s: &State, t: Theme, records: &[&Record]) -> El {
         let (day, time) = date.split_once(" · ").unwrap_or((&date, ""));
         if day != last_day {
             list = list.child(
-                label(day, MONO, t.quiet)
-                    .pt(if last_day.is_empty() { 0. } else { RELATED_GAP })
+                literal(day, NAV_DETAIL, t.quiet)
+                    .px(RELATED_GAP)
+                    .pt(if last_day.is_empty() {
+                        ITEM_GAP
+                    } else {
+                        RELATED_GAP
+                    })
                     .pb(ITEM_GAP),
             );
             last_day = day.to_owned();
@@ -265,14 +278,18 @@ mod tests {
             rt.frame(0.);
             assert!(rt.find("project-editor").is_none());
             assert!(rt.find("new-analysis").is_some());
+            assert!(rt.find("archive-search").is_none());
+            assert!(rt.find("recording-groups").is_none());
+            tap(&mut rt, "archive-filters");
+            tap(&mut rt, "archive-group");
             assert!(rt.find("recording-toggle-2").is_some());
             assert!(rt.find("recording-toggle-1").is_none());
+            tap(&mut rt, "project-switch");
             tap(&mut rt, "project-new");
             rt.update(|s, _| s.projects.name = TextEdit::new("北站"));
             rt.frame(0.02);
             tap(&mut rt, "project-save");
             assert_eq!(rt.state.projects.catalog.names[&1], "北站");
-            tap(&mut rt, "project-switch");
             tap(&mut rt, "recording-project-2");
             tap(&mut rt, "project-target-1");
             tap(&mut rt, "project-save");
@@ -287,6 +304,7 @@ mod tests {
             assert!(rt.state.projects.scope == Scope::Project(1));
             tap(&mut rt, "run-more-2");
             tap(&mut rt, "run-favorite-2");
+            tap(&mut rt, "archive-filters");
             tap(&mut rt, "archive-favorites");
             assert!(rt.find("record-1").is_none());
             tap(&mut rt, "run-more-2");
@@ -299,6 +317,7 @@ mod tests {
             tap(&mut rt, "project-save");
             assert_eq!(rt.state.projects.run_name(2), Some("Signal"));
             assert!(rt.state.history().is_none());
+            tap(&mut rt, "archive-find");
             for key in [
                 "record-2",
                 "run-more-2",
@@ -315,12 +334,12 @@ mod tests {
                     "{key} {x} {width}"
                 );
             }
-            tap(&mut rt, "archive-chronological");
+            tap(&mut rt, "archive-filters");
+            tap(&mut rt, "archive-group");
             assert!(rt.find("recording-groups").is_none());
             tap(&mut rt, "record-2");
             assert_eq!(rt.state.history().unwrap().entry.id, 2);
-            tap(&mut rt, "runs-copy-settings");
-            assert!(matches!(rt.state.selection, Selection::Draft));
+            assert!(rt.find("runs-copy-settings").is_none());
         }
     }
 }

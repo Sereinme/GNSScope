@@ -345,7 +345,7 @@ def delete_sibling(binary, history):
 
     events = [wait(.1, 'run-tab-active-3'), tap(.6, 'run-tab-2'), wait(.9, 'run-tab-active-2'),
               tap(1.4, 'experiments-toggle'), tap(1.9, 'experiments-run-3'), tap(2.4, 'experiments-run-2'),
-              wait(2.7, 'experiments-prn-0'), tap(3.4, 'experiments-toggle'), tap(4, 'archive-search'),
+              wait(2.7, 'experiments-prn-0'), tap(3.4, 'experiments-toggle'), tap(4, 'archive-find'),
               dict(t=4.2, type='type', text='#3', every=.025), tap(4.8, 'run-more-3'), tap(5.2, 'run-delete-3'),
               tap(6, 'run-delete-cancel'), dict(t=7, close_request=True)]
     trees, _ = capture(binary, db, 'delete-cancel', events, dict(compare=3.2, dialog=5.8, cancel=6.7, closed=7.3))
@@ -356,7 +356,7 @@ def delete_sibling(binary, history):
     assert text(cancelled, 'inspector-run-id') == '#2' and records(db) == before
     check_rows([2, 3])
 
-    events = [wait(.1, 'run-tab-active-2'), tap(.6, 'archive-search'), dict(t=.9, type='type', text='#3', every=.025),
+    events = [wait(.1, 'run-tab-active-2'), tap(.6, 'archive-find'), dict(t=.9, type='type', text='#3', every=.025),
               tap(1.4, 'run-more-3'), tap(1.9, 'run-delete-3'), tap(2.5, 'run-delete-confirm'),
               dict(t=3.5, close_request=True)]
     trees, log = capture(binary, db, 'delete-confirm', events, dict(removed=3.2, closed=3.9))

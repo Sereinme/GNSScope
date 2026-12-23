@@ -77,6 +77,13 @@ surfaces. On wider windows the two sidebars can be resized or hidden. Focus layo
 temporarily hides the sidebars and restores their previous state when exited. The
 minimum window size is 540 × 520 pt.
 
+The active run tab carries the run ID and name. Back and Forward appear together
+after the first navigation. Analysis pages use text tabs. Open the event list
+from the timeline, where **A** marks the reference time. The timeline controls
+replay of the selected run. Pause and Cancel in Runs control the background job.
+For a queued job, **Copy to draft** appears in Configuration when visible and
+in the analysis area when Configuration is hidden.
+
 Split Analysis (`Cmd+\` on macOS, `Ctrl+\` on Windows/Linux) opens a second view
 of the selected run. At 1000 pt or more of analysis width, both panes share the
 body equally. At smaller widths the pane switcher keeps both pane states and
@@ -106,7 +113,22 @@ In 0.7.0, a project groups recordings and their processing runs. A file recordin
 
 Each open run tab stores a compact checkpoint. Switching tabs uses the same asynchronous replay loader as opening a history entry. Inactive tabs keep no copy of the receiver snapshot. The `analysis_workspace` preference retains the active session at the version 1 root and records the other tabs in strip order. Startup checks the saved IDs against the local library. Closing a tab leaves the run in the library. A split inside a tab still shows two synchronized views of one run.
 
-In 0.8.2, use **…** beside a history entry to toggle its favorite flag, edit
+In 0.8.2, click the magnifier in **Runs** or press `Cmd+F` on macOS or `Ctrl+F`
+on Windows and Linux. Search replaces the heading and focuses the input. Results
+appear above the queue. Search accepts a run name, project, note, file path,
+date or `#ID`. Escape or the close button clears the query and returns focus to
+the magnifier. The selected project, status and favorites filters stay in effect.
+An open menu or project editor handles Escape first.
+
+Runs appear by date. Use the project name to switch or create projects. The
+filter menu offers status, **Favorites only** and **Group by recording**.
+Click the active filter summary to clear status and favorites together.
+When the search has no matches, **Show all runs** also clears the query and
+project selection. Hover over a run for its snapshot size or over the count for
+library file usage. An empty library hides search and filters.
+
+Hover over a row or move keyboard focus to it to reveal **…**. The selected
+row keeps this button visible. Use it to toggle the favorite star, edit
 the name, notes or project, or choose **Delete analysis…**. Opening the menu
 keeps the current replay selected. Use the arrow keys to move between available
 commands. The confirmation shows the name, ID and start time, with **Cancel**
@@ -247,6 +269,18 @@ related rows and 16 pt between groups. Apply the inset once per section. Charts
 share the section background, with grid lines and axes marking their data bounds.
 Small controls use a 4 pt radius. The satellite picker floats above the plots and
 keeps its own rounded boundary. Opening it must leave the data coordinates fixed.
+
+The [Runs controls](../crates/gnsscope/src/workbench/archive_view/controls.rs)
+and run tabs adapt the navigation typography and spacing of OpenCode's
+[Rune UI](https://github.com/anomalyco/opencode/tree/a258b4aceb3fbf8db1320445545d0a7ebd911a4b/packages/desktop/crates/opencode-ui).
+The workbench keeps its [pinned Rune revision](../crates/gnsscope/Cargo.toml).
+The OpenCode UI crate depends on `opencode-kit`. Both it and the separate
+[anomaly-rune-ui](https://github.com/anomalyco/anomaly-rune-ui/tree/fbc6a41185356f64129715625be288e5670123b6)
+library target other Rune revisions. The local icon buttons use 16 pt glyphs in 28 pt
+controls. Some title bar buttons narrow to 24 pt below 620 pt to fit the
+window chrome. A saved run gets two 16 pt lines, a 3 pt gap and 6 pt vertical
+padding on each side. Its name uses 13 pt text and its details use 12 pt.
+See the [native comparisons](validation/0.8.2/README.md#compact-run-search-and-navigation).
 
 `typography.rs` selects native font families with embedded Inter as a fallback.
 CJK glyphs depend on the system font registry. Rune supplies text editing and

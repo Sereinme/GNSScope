@@ -17,7 +17,7 @@ fn scope_name(s: &State, scope: Scope) -> &str {
     }
 }
 
-fn choice(t: Theme, key: impl Into<String>, name: &str, selected: bool) -> El {
+pub(super) fn choice(t: Theme, key: impl Into<String>, name: &str, selected: bool) -> El {
     row()
         .key(key)
         .role("button")
@@ -29,17 +29,18 @@ fn choice(t: Theme, key: impl Into<String>, name: &str, selected: bool) -> El {
         .cursor(Cursor::Pointer)
         .center_y()
         .gap(ITEM_GAP)
-        .h(28.)
-        .px(ITEM_GAP)
+        .h(30.)
+        .px(RELATED_GAP)
         .radius(CONTROL_RADIUS)
-        .fill(selection_fill(t, selected))
         .hover(t.ink.alpha(0.08))
+        .press(t.ink.alpha(0.14))
         .child(
             literal(name, UI_BODY, if selected { t.cyan } else { t.ink })
                 .min_w(0.)
                 .grow(1.)
                 .truncate(),
         )
+        .children(selected.then(|| Icon::Check.draw(16., t.cyan)))
 }
 
 fn tool(
@@ -51,8 +52,6 @@ fn tool(
     disabled: bool,
 ) -> El {
     icon_button(t, key, title, icon, active, disabled)
-        .size(24., 24.)
-        .min_w(24.)
         .keyboard_focus_only()
         .preserve_focus_on_press(true)
 }
@@ -77,17 +76,61 @@ pub(super) fn edit_button(
 }
 
 pub(super) fn edit(s: &mut State, tx: &mut Tx, editor: Editor) {
+    s.run_menu = None;
     s.edit_project_item(editor);
     tx.scroll_into_view("project-editor");
-    if !matches!(editor, Editor::Recording(_)) {
-        tx.focus_when_shown("config-project-name", true);
-    }
+    let target = if matches!(editor, Editor::Recording(_)) {
+        "project-destination"
+    } else {
+        "config-project-name"
+    };
+    tx.focus_when_shown(target, true);
 }
 
-pub(super) fn view(s: &State, t: Theme) -> El {
+pub(super) fn switch(s: &State, t: Theme) -> El {
+    let name = scope_name(s, s.projects.scope);
+    let open = matches!(s.run_menu, Some(RunMenu::Projects));
+    let scope = row()
+        .key("project-switch")
+        .role("button")
+        .label(name)
+        .help(name)
+        .cursor(Cursor::Pointer)
+        .focusable(true)
+        .focus_ring(1., 0., t.cyan)
+        .center_y()
+        .min_w(0.)
+        .h(CONTROL_SIZE)
+        .px(RELATED_GAP)
+        .gap(ITEM_GAP)
+        .radius(CONTROL_RADIUS)
+        .hover(t.ink.alpha(0.08))
+        .expanded(open)
+        .child(literal(name, NAV_DETAIL, t.muted).min_w(0.).truncate())
+        .child(Icon::Down.draw(14., t.quiet));
+    RunMenu::Projects.bind(scope)
+}
+
+pub(super) fn projects(s: &State, t: Theme, popup: El) -> El {
+    let title = s.ui.language.choose("New project", "新建项目");
+    let disabled = s.projects.editor.is_some();
+    let new = choice(t, "project-new", title, false)
+        .role("menuitem")
+        .disabled(disabled)
+        .focusable(!disabled)
+        .child(Icon::Plus.draw(16., t.muted));
+    popup
+        .child(project_list(s, t, false))
+        .child(col().py(ITEM_GAP).child(divider(t)))
+        .child(activate_button(new, |s, tx| {
+            edit(s, tx, Editor::Project(None))
+        }))
+}
+
+pub(super) fn view(s: &State, t: Theme) -> Option<El> {
     let lang = s.ui.language;
     let p = &s.projects;
-    let mut panel = col().key("projects").gap(RELATED_GAP);
+    let mut panel = col().key("project-details").gap(RELATED_GAP);
     if p.unavailable {
         let retry = tool(
             t,
@@ -97,81 +140,37 @@ pub(super) fn view(s: &State, t: Theme) -> El {
             false,
             false,
         );
-        return panel.child(
-            row()
-                .center_y()
-                .gap(ITEM_GAP)
-                .child(
-                    literal(
-                        lang.choose("Projects unavailable", "项目暂不可用"),
-                        UI_DETAIL,
-                        t.danger,
+        return Some(
+            panel.child(
+                row()
+                    .center_y()
+                    .gap(ITEM_GAP)
+                    .child(
+                        literal(
+                            lang.choose("Projects unavailable", "项目暂不可用"),
+                            UI_DETAIL,
+                            t.danger,
+                        )
+                        .role("status")
+                        .min_w(0.)
+                        .grow(1.)
+                        .wrap(),
                     )
-                    .role("status")
-                    .min_w(0.)
-                    .grow(1.)
-                    .wrap(),
-                )
-                .child(activate_button(retry, |s, _| s.load_projects())),
+                    .child(activate_button(retry, |s, _| s.load_projects())),
+            ),
         );
     }
-    let scope = choice(t, "project-switch", scope_name(s, p.scope), false)
-        .expanded(p.picker)
-        .w(0.)
-        .min_w(0.)
-        .grow(1.)
-        .child(super::super::icons::disclosure(!p.picker, t));
-    let favorite = tool(
-        t,
-        "archive-favorites",
-        lang.choose("Favorites only", "仅看收藏"),
-        Icon::Flag,
-        p.favorites,
-        false,
-    )
-    .checked(p.favorites);
-    let order = tool(
-        t,
-        "archive-chronological",
-        if p.chronological {
-            lang.choose("Group by project and recording", "按项目与录制分组")
-        } else {
-            lang.choose("Show by date", "按日期查看")
-        },
-        Icon::Clock,
-        p.chronological,
-        false,
-    )
-    .checked(p.chronological);
-    let new = edit_button(
-        s,
-        t,
-        "project-new".into(),
-        lang.choose("New project", "新建项目"),
-        Icon::FolderPlus,
-        Editor::Project(None),
-    );
-    panel = panel.child(
-        row()
-            .center_y()
-            .gap(ITEM_GAP)
-            .child(activate_button(scope, |s, _| {
-                s.projects.picker = !s.projects.picker
-            }))
-            .child(new)
-            .child(el().size(1., 14.).fill(t.border))
-            .child(activate_button(order, |s, _| {
-                s.projects.chronological = !s.projects.chronological
-            }))
-            .child(activate_button(favorite, |s, _| {
-                s.projects.favorites = !s.projects.favorites;
-                s.projects.collapsed.clear();
-                s.archive_limit = crate::ARCHIVE_PAGE_SIZE;
-            })),
-    );
-    if p.picker {
-        panel = panel.child(project_list(s, t, false));
-    } else if p.editor.is_none()
+    if p.scope == Scope::All
+        && p.adding_to.is_none()
+        && p.editor.is_none()
+        && p.catalog.skipped == 0
+        && p.failure.is_none()
+        && p.saved.is_none()
+    {
+        return None;
+    }
+    if !s.records.is_empty()
+        && p.editor.is_none()
         && let Scope::Project(id) = p.scope
     {
         let add = choice(
@@ -183,7 +182,7 @@ pub(super) fn view(s: &State, t: Theme) -> El {
         .child(Icon::Plus.draw(16., t.muted));
         panel = panel.child(activate_button(add, move |s, _| {
             clear_filters(s);
-            s.projects.chronological = false;
+            s.projects.group_recordings = true;
             s.projects.adding_to = Some(id);
         }));
     } else if p.editor.is_none()
@@ -279,7 +278,7 @@ pub(super) fn view(s: &State, t: Theme) -> El {
                 )),
         );
     }
-    panel
+    Some(panel)
 }
 
 fn project_list(s: &State, t: Theme, destination: bool) -> El {
@@ -300,26 +299,29 @@ fn project_list(s: &State, t: Theme, destination: bool) -> El {
         } else {
             ("project-select", s.projects.scope == scope)
         };
-        let mut item = choice(
+        let item = choice(
             t,
             format!("{prefix}-{suffix}"),
             scope_name(s, scope),
             selected,
         )
+        .role(if destination {
+            "button"
+        } else {
+            "menuitemradio"
+        })
         .min_w(0.)
         .w(0.)
         .grow(1.);
-        if selected {
-            item = item.child(Icon::Check.draw(16., t.cyan));
-        }
         let mut line = row()
             .gap(ITEM_GAP)
             .center_y()
-            .child(activate_button(item, move |s, _| {
+            .child(activate_button(item, move |s, tx| {
                 if destination {
                     s.projects.destination = id;
                     s.projects.choosing = false;
                 } else {
+                    RunMenu::dismiss(s, tx);
                     s.project_scope(scope);
                 }
             }));
@@ -364,7 +366,7 @@ fn form(s: &State, t: Theme, editor: Editor) -> El {
                 s.projects.choosing = false;
             } else {
                 s.projects.close();
-                tx.blur();
+                tx.return_focus("project-switch", tx.by_keys());
             }
             true
         })
@@ -437,7 +439,10 @@ fn form(s: &State, t: Theme, editor: Editor) -> El {
         if s.projects.catalog.names.is_empty() {
             form = form.child(
                 literal(
-                    lang.choose("Create a project with + first.", "请先用 + 新建项目。"),
+                    lang.choose(
+                        "Create a project from the project menu first.",
+                        "请先从项目菜单新建项目。",
+                    ),
                     UI_DETAIL,
                     t.muted,
                 )
@@ -459,7 +464,7 @@ fn form(s: &State, t: Theme, editor: Editor) -> El {
             .gap(ITEM_GAP)
             .child(activate_button(cancel, |s, tx| {
                 s.projects.close();
-                tx.blur();
+                tx.return_focus("project-switch", tx.by_keys());
             }))
             .child(activate_button(submit, save)),
     )
@@ -469,7 +474,7 @@ fn form(s: &State, t: Theme, editor: Editor) -> El {
 fn save(s: &mut State, tx: &mut Tx) {
     s.save_project_item();
     if s.projects.editor.is_none() {
-        tx.blur();
+        tx.return_focus("project-switch", tx.by_keys());
     } else {
         tx.scroll_into_view("project-error");
     }
@@ -498,12 +503,16 @@ pub(super) fn reset_filters(s: &State, t: Theme) -> El {
         false,
         false,
     );
-    activate_button(reset, |s, _| clear_filters(s))
+    activate_button(reset, |s, tx| {
+        clear_filters(s);
+        tx.return_focus("archive-find", tx.by_keys());
+    })
 }
 
-fn clear_filters(s: &mut State) {
+pub(super) fn clear_filters(s: &mut State) {
     s.project_scope(Scope::All);
     s.projects.favorites = false;
+    s.panels.search_open = false;
     s.archive_query = rune::TextEdit::default();
     s.archive_filter = None;
 }
