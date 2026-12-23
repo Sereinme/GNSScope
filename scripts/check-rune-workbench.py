@@ -33,7 +33,7 @@ def check_icon_controls(elements, name):
     """Check rendered descendants, not just the button's accessible name."""
     keys = {e['key']: e for e in elements if e.get('key')}
     icons = ('nav-runs', 'nav-config', 'nav-analysis', 'export', 'experiments-toggle', 'commands', 'focus-layout', 'open-settings', 'theme',
-             'new-analysis', 'archive-find', 'archive-close-search', 'archive-filters', 'copy-config', 'rerun',
+             'archive-find', 'archive-close-search', 'archive-filters', 'copy-config', 'rerun',
              'edit-copy', 'retry-analysis', 'events', 'reference-time',
              'open-iq', 'preset-recording', 'load-settings', 'save-settings',
              'first-epoch', 'prev-epoch', 'play', 'next-epoch', 'last-epoch', 'zoom-in', 'zoom-out',
@@ -48,6 +48,14 @@ def check_icon_controls(elements, name):
         assert e['role'] == 'button' and e.get('label') and e.get('help'), (name, key)
         assert min(e['rect'][2:]) >= 24, (name, key, e['rect'])
         assert not any(p == e['path'] or p.startswith(e['path'] + '/') for p in text_paths), (name, key)
+    for key in ('new-analysis', 'project-switch'):
+        if key not in keys:
+            continue
+        action = keys[key]
+        assert action['role'] == 'button' and action.get('label') and action.get('help'), (name, key)
+        assert action['rect'][2] > 100 and action['rect'][3] == 28, (name, key, action['rect'])
+        assert any(e['path'].startswith(action['path'] + '/') and e.get('text') == action['label']
+                   for e in elements), (name, key, action['label'])
 
 
 def check_titlebar(elements, name):
@@ -1257,25 +1265,53 @@ def check_run_actions(render, path):
         idle = show('idle')
         assert not {'archive-search', 'archive-favorites', 'archive-complete', 'project-new', 'recording-groups',
                     'runs-copy-settings', 'events-tab', 'latest-run', 'archive-file-size', 'record-snapshot-size-1'} & idle.keys()
-        for control in ('archive-find', 'new-analysis', 'archive-filters', 'run-more-1'):
+        for control in ('archive-find', 'archive-filters'):
             visible_in(idle, control, 'runs-dock')
             assert idle[control]['rect'][2:] == [28, 28], (library, control)
-        assert idle['record-2']['rect'][3] == 47 and idle['run-more-2']['opacity'] == 0
+        for key in ('new-analysis', 'project-switch', 'archive-toggle', 'record-1', 'record-2', 'landmarks-toggle'):
+            visible_in(idle, key, 'runs-dock')
+            assert idle[key]['rect'][3] == 28, (library, key)
+        for i in (1, 2):
+            more = idle[f'run-more-{i}']
+            assert more['rect'][2:] == [28, 28] and more['opacity'] == 0 and more['focusable']
+            assert idle[f'record-name-{i}']['text'].endswith(f'#{i}'), 'Duplicate demo names need run IDs'
+            assert idle[f'record-row-{i}']['radius'] == 6
+        assert idle['record-row-1']['fill'] != idle['record-row-2']['fill']
+        assert idle['record-name-1']['textStyle'] == idle['record-name-2']['textStyle']
+        assert idle['record-1']['rect'][1] - idle['record-2']['rect'][1] == 31
+        assert idle['record-status-2']['help'] == ('失败' if lang == 'zh-Hans' else 'Failed')
+        assert idle['archive-count']['opacity'] == 0
+        visible_in(idle, 'record-time-1', 'runs-scroll')
+        visible_in(idle, 'jump-REACQ', 'runs-scroll')
         assert ('快照' if lang == 'zh-Hans' else 'Snapshot') in idle['record-1']['help']
         assert ('库文件占用' if lang == 'zh-Hans' else 'Library files') in idle['archive-toggle']['help']
         assert ('⌘F' if MACOS else 'CtrlF') in ''.join(idle['archive-find']['help'].split())
         hover = show('hover', hover='record-2')
         visible_in(hover, 'run-more-2', 'runs-dock')
+        selected = show('selected-hover', hover='record-1', dwell=.15)
+        visible_in(selected, 'run-more-1', 'runs-scroll')
+        assert selected['record-time-1']['opacity'] == 0
+        collapsed = show('collapsed-events', 'landmarks-toggle')
+        assert 'jump-REACQ' not in collapsed and 'jump-LOSS' not in collapsed
+        history = show('collapsed-history', 'archive-toggle')
+        assert 'record-1' not in history and 'jump-LOSS' in history
+        visible_in(history, 'archive-count', 'runs-scroll')
         search = show('search', 'archive-find')
         assert search['archive-search']['focused'] and 'archive-find' not in search
-        for screen in (hover, search):
+        for screen in (hover, selected, search, collapsed):
             check_same_rects(idle, screen, library, ['runs-header', 'new-analysis', 'archive-filters', 'record-1',
-                                                     'record-2', 'run-more-2', 'archive-count'])
+                                                     'record-2', 'run-more-2', 'archive-count', 'project-switch',
+                                                     'record-name-1', 'record-name-2'])
         starred = show('starred', 'run-more-1', 'run-favorite-1')
-        check_same_rects(idle, starred, library, ['record-1', 'record-name-1', 'record-status-1', 'run-more-1'])
+        check_same_rects(idle, starred, library, ['record-1', 'record-name-1', 'run-more-1'])
         star = starred['run-starred-1']['rect']
-        status = starred['record-status-1']['rect']
+        assert star[0] + star[2] <= starred['run-more-1']['rect'][0] and 'record-time-1' not in starred
+        visible_in(starred, 'run-starred-1', 'record-1')
+        marked = show('starred-failure', 'run-more-2', 'run-favorite-2')
+        star = marked['run-starred-2']['rect']
+        status = marked['record-status-2']['rect']
         assert star[0] + star[2] < status[0] and status[1] <= star[1] < status[1] + status[3], library
+        assert status[0] + status[2] <= marked['run-more-2']['rect'][0], library
         filtered = show('filtered', 'archive-filters', 'archive-failed', 'archive-find', events=[
             dict(t=2.2, type='type', text='#1', every=.025)], capture_at=2.6)
         assert 'archive-empty' in filtered and 'project-reset-filters' in filtered
@@ -1335,10 +1371,29 @@ def check_run_actions(render, path):
     assert rows['queue-more-0']['opacity'] == 0
     visible_in(hovered, 'queue-more-0', 'runs-dock')
     check_same_rects(rows, hovered, library, ['queue-open-0', 'queue-more-0', 'queue-open-1'])
-    search = render('runs-queue-search', 'archive-find', library=library, size='1080x520')
+    scroll = dict(t=.3, type='scroll', x=110, y=350, dy=-400)
+    short = render('runs-queue-short', library=library, size='1080x520')
+    scrolled = render('runs-queue-scrolled', library=library, size='1080x520', events=[scroll], capture_at=1.1)
+    assert scrolled['queue-open-0']['rect'][1] < short['queue-open-0']['rect'][1]
+    check_same_rects(short, scrolled, library, ['new-analysis', 'project-switch', 'archive-find', 'archive-filters'])
+    search = render('runs-queue-search', library=library, size='1080x520', events=[scroll,
+                    dict(t=1.2, type='tap', key='archive-find')], capture_at=1.9)
     assert search['archive-search']['focused'] and search['record-1']['rect'][1] < search['queue-open-0']['rect'][1]
+    visible_in(search, 'record-1', 'runs-scroll')
     for key in ('record-1', 'archive-search', 'archive-close-search', 'new-analysis'):
         visible_in(search, key, 'runs-dock')
+    # A reveal that stops at the heading leaves its first match below a long queue.
+    for action, steps in [('filter', ['archive-filters', 'archive-complete']),
+                          ('project', ['project-switch', 'project-select-none']),
+                          ('reset', ['archive-find', 'archive-filters', 'archive-failed', 'project-reset-filters'])]:
+        result = render('runs-queue-' + action, *steps, library=library, size='1080x520')
+        visible_in(result, 'archive-toggle', 'runs-scroll')
+        visible_in(result, 'record-1', 'runs-scroll')
+        check_same_rects(short, result, library, ['new-analysis', 'project-switch', 'archive-find', 'archive-filters'])
+    editor = render('runs-queue-editor', 'project-switch', 'project-new', library=library, size='1080x520')
+    assert editor['config-project-name']['focused']
+    for key in ('config-project-name', 'project-save', 'project-cancel'):
+        visible_in(editor, key, 'runs-scroll')
     for name, steps, expected in [('shown', [], 'copy-config'), ('hidden', ['nav-config'], 'edit-copy')]:
         selected = render('runs-queue-' + name, 'queue-open-0', *steps, library=library)
         assert {'runs-copy-settings', 'edit-copy', 'copy-config'} & selected.keys() == {expected}

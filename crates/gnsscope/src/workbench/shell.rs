@@ -44,13 +44,10 @@ pub(super) fn view(
         && !s.split()
         && s.display_run().is_some_and(|run| !run.epochs.is_empty());
     let runs = || {
-        let archive = archive_view::view(s, sidebar);
-        let contents = if !compact && guide {
-            col().child(archive).child(example_guide(s, sidebar, true))
-        } else {
-            archive
-        };
-        scroll_pane("runs-dock", contents).fill(t.sidebar)
+        let tip = (!compact && guide).then(|| example_guide(s, sidebar, true));
+        archive_view::view(s, sidebar, tip)
+            .key("runs-dock")
+            .fill(t.sidebar)
     };
     let config = || {
         let draft_visible = !compact && !s.shortcuts && !s.experiments_open;

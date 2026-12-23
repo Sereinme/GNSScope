@@ -11,6 +11,100 @@ fn ids(s: &State) -> Vec<i64> {
 }
 
 #[test]
+fn run_names_disambiguate_visible_duplicates_and_survive_keyboard_menu_focus() {
+    let (db, [a, b, c]) = library();
+    for (id, name) in [(a, "北站"), (b, "北站"), (c, "Antenna check")] {
+        db.write_run_details(
+            id,
+            &crate::projects::Details {
+                name: name.into(),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    }
+    let mut s = restart(&db);
+    s.load_projects();
+    s.test_open_replay(a);
+    s.select(40);
+    let mut rt = runtime_state((1568., 900.), s);
+    let title =
+        |rt: &Runtime<State>, id| find(rt, None, &format!("record-name-{id}")).text.unwrap();
+    assert_eq!(title(&rt, a), "北站 · #1");
+    assert_eq!(title(&rt, b), "北站 · #2");
+    assert_eq!(title(&rt, c), "Antenna check");
+    let help = find(&rt, None, "record-1").help.unwrap();
+    assert!(help.contains("#1") && help.contains(&rt.state.history().unwrap().entry.date()));
+    let before = find(&rt, None, "record-name-1").rect;
+    assert_eq!(find(&rt, None, "run-more-1").opacity, 0.);
+    rt.update(|_, tx| tx.focus("record-1", true));
+    frame(&mut rt);
+    assert_eq!(find(&rt, None, "run-more-1").opacity, 1.);
+    assert_eq!(find(&rt, None, "record-time-1").opacity, 0.);
+    send(&mut rt, Key::Tab);
+    assert_eq!(rt.presented_focus_key(), Some("run-more-1"));
+    send(&mut rt, Key::Text(" ".into()));
+    assert_eq!(rt.presented_focus_key(), Some("run-favorite-1"));
+    send(&mut rt, Key::Enter);
+    assert!(rt.state.projects.favorite(a));
+    assert_eq!(find(&rt, None, "record-name-1").rect, before);
+    assert!(!rt.state.transport.playing);
+    tap(&mut rt, "archive-filters");
+    tap(&mut rt, "archive-favorites");
+    assert_eq!(title(&rt, a), "北站");
+    send(&mut rt, Key::Command('f'));
+    send(&mut rt, Key::Text("#1".into()));
+    assert_eq!(title(&rt, a), "北站 · #1");
+    assert_eq!(
+        (rt.state.completed_run_id(), rt.state.cursor()),
+        (Some(a), 40)
+    );
+}
+
+#[test]
+fn sidebar_sections_collapse_independently_and_keyboard_jumps_keep_the_satellite() {
+    let (db, [a, _, _]) = library();
+    let mut s = restart(&db);
+    s.test_open_replay(a);
+    s.select(40);
+    s.queue.push_back((Source::Demo, demo::settings()));
+    let mut rt = runtime_state((1568., 900.), s);
+    tap(&mut rt, "queue-toggle");
+    tap(&mut rt, "archive-toggle");
+    assert!(rt.find("queue-open-0").is_none() && rt.find("record-1").is_none());
+    assert!(rt.find("jump-LOSS").is_some());
+    rt.update(|_, tx| tx.focus("landmarks-toggle", true));
+    frame(&mut rt);
+    send(&mut rt, Key::Text(" ".into()));
+    assert!(rt.find("jump-LOSS").is_none() && !rt.state.transport.playing);
+    send(&mut rt, Key::Command('f'));
+    assert!(rt.find("record-1").is_some());
+    send(&mut rt, Key::Escape);
+    assert!(rt.find("queue-open-0").is_none() && rt.find("jump-LOSS").is_none());
+    assert_eq!(rt.state.cursor_ms(), 4000);
+    tap(&mut rt, "landmarks-toggle");
+    for (jump, key, ms) in [
+        ("jump-LOSS", Key::Enter, 5200),
+        ("jump-REACQ", Key::Text(" ".into()), 6400),
+    ] {
+        rt.update(move |_, tx| tx.focus(jump, true));
+        frame(&mut rt);
+        send(&mut rt, key);
+        assert_eq!((rt.state.cursor_ms(), rt.state.focus_prn), (ms, Some(16)));
+        assert!(!rt.state.transport.playing);
+    }
+    assert_eq!(rt.state.completed_run_id(), Some(a));
+    assert_eq!(rt.state.queue.len(), 1);
+    tap(&mut rt, "queue-toggle");
+    rt.update(|_, tx| tx.focus("queue-open-0", true));
+    frame(&mut rt);
+    send(&mut rt, Key::Text(" ".into()));
+    assert!(matches!(rt.state.selection, Selection::Queued(0)));
+    assert!(!rt.state.transport.playing);
+}
+
+#[test]
 fn search_opens_from_a_hidden_sidebar_and_escape_keeps_filters_and_replay() {
     for (width, height) in [(540., 520.), (1080., 760.), (1568., 900.)] {
         let (db, [a, b, _]) = library();

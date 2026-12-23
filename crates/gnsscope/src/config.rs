@@ -378,6 +378,7 @@ pub(crate) struct PanelState {
     pub history_closed: bool,
     pub search_open: bool,
     pub queue_closed: bool,
+    pub landmarks_closed: bool,
     pub sections_closed: [bool; 6],
 }
 
