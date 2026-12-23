@@ -113,22 +113,32 @@ In 0.7.0, a project groups recordings and their processing runs. A file recordin
 
 Each open run tab stores a compact checkpoint. Switching tabs uses the same asynchronous replay loader as opening a history entry. Inactive tabs keep no copy of the receiver snapshot. The `analysis_workspace` preference retains the active session at the version 1 root and records the other tabs in strip order. Startup checks the saved IDs against the local library. Closing a tab leaves the run in the library. A split inside a tab still shows two synchronized views of one run.
 
-In 0.8.2, click the magnifier in **Runs** or press `Cmd+F` on macOS or `Ctrl+F`
-on Windows and Linux. Search replaces the heading and focuses the input. Results
-appear above the queue. Search accepts a run name, project, note, file path,
+In 0.8.2, **New analysis**, the project selector, filters and search stay at the
+top of **Runs** as you scroll. Click the magnifier or press `Cmd+F` on macOS or
+`Ctrl+F` on Windows and Linux. Search replaces the heading and focuses the input.
+Results appear above the queue. Search accepts a run name, project, note, file path,
 date or `#ID`. Escape or the close button clears the query and returns focus to
 the magnifier. The selected project, status and favorites filters stay in effect.
 An open menu or project editor handles Escape first.
 
-Runs appear by date. Use the project name to switch or create projects. The
-filter menu offers status, **Favorites only** and **Group by recording**.
-Click the active filter summary to clear status and favorites together.
-When the search has no matches, **Show all runs** also clears the query and
-project selection. Hover over a run for its snapshot size or over the count for
-library file usage. An empty library hides search and filters.
+**Recent** lists the newest runs first. Within each list, repeated names include
+their run IDs. Searching by `#ID` also shows the ID. The right edge shows a
+short local time for today or a date for older runs. A star, failure, cancellation
+or replay status takes priority over the date. Hover or focus a run to see its
+full timestamp, source, ID, status and snapshot size. Hover over the section
+heading for library file usage. An empty library hides search and filters.
 
-Hover over a row or move keyboard focus to it to reveal **…**. The selected
-row keeps this button visible. Use it to toggle the favorite star, edit
+Use the project name to switch or create projects. The filter menu offers status,
+**Favorites only** and **Group by recording**. Changing project or filter brings
+the matching runs into view even below a long queue. Click the active filter
+summary to clear status and favorites together.
+When the search has no matches, **Show all runs** also clears the query and
+project selection. **Queue**, **Recent** and **Key events** collapse independently.
+Search temporarily hides **Key events**. Select an event to jump to its epoch
+and focus the associated satellite when available.
+
+Hover over a row or move keyboard focus to it to reveal **…** in place of
+the timestamp. Tab reaches the menu button. Use it to toggle the favorite star, edit
 the name, notes or project, or choose **Delete analysis…**. Opening the menu
 keeps the current replay selected. Use the arrow keys to move between available
 commands. The confirmation shows the name, ID and start time, with **Cancel**
@@ -278,9 +288,17 @@ The OpenCode UI crate depends on `opencode-kit`. Both it and the separate
 [anomaly-rune-ui](https://github.com/anomalyco/anomaly-rune-ui/tree/fbc6a41185356f64129715625be288e5670123b6)
 library target other Rune revisions. The local icon buttons use 16 pt glyphs in 28 pt
 controls. Some title bar buttons narrow to 24 pt below 620 pt to fit the
-window chrome. A saved run gets two 16 pt lines, a 3 pt gap and 6 pt vertical
-padding on each side. Its name uses 13 pt text and its details use 12 pt.
-See the [native comparisons](validation/0.8.2/README.md#compact-run-search-and-navigation).
+window chrome.
+
+The [Runs sidebar](../crates/gnsscope/src/workbench/archive_view.rs) follows
+OpenCode's [section spacing](https://github.com/anomalyco/opencode/blob/a258b4aceb3fbf8db1320445545d0a7ebd911a4b/packages/desktop/apps/desktop/src/shell/view/sidebar/section_head.rs).
+Navigation rows use a 28 pt height, 6 pt corner radius, 8 pt inset and 3 pt gap.
+Sections are 18 pt apart in a dock and 8 pt apart below 1080 pt. Names use
+13 pt regular text with a 16 pt line height in both states. Selection changes
+the foreground and neutral background while the text stays in place. Headings
+and timestamps use 12 pt text. The fixed header and the list have separate
+layout bounds so scrolling the list leaves the controls in place. See the
+[native comparisons](validation/0.8.2/README.md#single-line-run-navigation).
 
 `typography.rs` selects native font families with embedded Inter as a fallback.
 CJK glyphs depend on the system font registry. Rune supplies text editing and
