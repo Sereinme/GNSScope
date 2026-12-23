@@ -1,6 +1,6 @@
 //! Transient controls for the saved-run list. Search occupies the title's slot.
 use super::*;
-use crate::workbench::icons::{command_key, new_analysis, toolbar_button};
+use crate::workbench::icons::{command_key, toolbar_button};
 use rune::{Key, KeyEvent, Tx};
 
 pub(super) fn searching(s: &State) -> bool {
@@ -14,7 +14,13 @@ pub(crate) fn open_search(s: &mut State, tx: &mut Tx) {
     s.panels.history_closed = false;
     s.panels.search_open = true;
     tx.focus_when_shown("archive-search", true);
-    tx.scroll_into_view("runs-header");
+    tx.scroll_to_instant(SCROLL, 0., 0.);
+}
+
+pub(super) fn reveal_history(s: &mut State, tx: &mut Tx) {
+    s.panels.history_closed = false;
+    // With a long queue, revealing just the heading can leave every match offscreen.
+    tx.scroll_key_to("run-history", RELATED_GAP);
 }
 
 pub(super) fn refresh(s: &mut State) {
@@ -55,13 +61,23 @@ pub(super) fn header(s: &State, t: Theme) -> El {
         "Search project, recording, run, notes, date or #ID",
         "搜索项目、录制、运行、备注、日期或编号",
     );
-    let mut header = row()
-        .key("runs-header")
-        .center_y()
-        .gap(ITEM_GAP)
-        .h(CONTROL_SIZE);
+    let mut header = row().key("runs-header").center_y().gap(ITEM_GAP).h(32.);
+    let filtered = s.projects.favorites || s.archive_filter.is_some();
+    let filters = || {
+        let menu = RunMenu::Filters;
+        let open = s.run_menu.as_ref() == Some(&menu);
+        let button = icon_button(
+            t,
+            "archive-filters",
+            &menu.title(lang),
+            Icon::Filters,
+            filtered || s.projects.group_recordings || open,
+            false,
+        );
+        menu.bind(button.expanded(open).radius(NAV_RADIUS))
+    };
     if searching(s) {
-        let query = text_input(&s.archive_query, NAV_LABEL)
+        let query = text_input(&s.archive_query, ROW_LABEL)
             .key("archive-search")
             .label(i18n::tr("Search runs"))
             .single_line()
@@ -71,7 +87,7 @@ pub(super) fn header(s: &State, t: Theme) -> El {
             .h(CONTROL_SIZE)
             .padding(6.)
             .px(RELATED_GAP)
-            .radius(CONTROL_RADIUS)
+            .radius(NAV_RADIUS)
             .fill(t.field)
             .color(t.ink)
             .border(1., t.border)
@@ -79,7 +95,10 @@ pub(super) fn header(s: &State, t: Theme) -> El {
             .placeholder(lang.choose("Search runs", "搜索记录"), t.quiet)
             .description(hint)
             .on_edit(|s: &mut State| &mut s.archive_query)
-            .on_input_change(|s: &mut State, _| refresh(s));
+            .on_input_change(|s: &mut State, tx| {
+                refresh(s);
+                tx.scroll_to_instant(SCROLL, 0., 0.);
+            });
         let close = toolbar_button(
             t,
             "archive-close-search",
@@ -92,85 +111,115 @@ pub(super) fn header(s: &State, t: Theme) -> El {
         .help_keys(["Esc"]);
         header = header
             .child(query)
-            .child(activate_button(close, close_search));
+            .child(filters())
+            .child(activate_button(close.radius(NAV_RADIUS), close_search));
     } else {
-        header = header.child(label("Runs", TITLE, t.ink).pl(RELATED_GAP).grow(1.));
+        header = header.child(
+            label("Runs", TextStyle::new(16., 560.), t.ink)
+                .pl(RELATED_GAP)
+                .grow(1.),
+        );
+        if !s.records.is_empty() || filtered {
+            header = header.child(filters());
+        }
         if !s.records.is_empty() {
             let find = toolbar_button(t, "archive-find", "Search runs", Icon::Search, false, false)
                 .controls("archive-search")
                 .help_keys([command_key('F')])
                 .help_row(hint);
-            header = header.child(activate_button(find, open_search));
+            header = header.child(activate_button(find.radius(NAV_RADIUS), open_search));
         }
     }
-    header.child(activate_button(new_analysis(t), |s, _| s.open_draft()))
+    let new = nav_action(
+        t,
+        Icon::Compose,
+        &i18n::tr("New analysis"),
+        matches!(s.selection, Selection::Draft),
+    )
+    .key("new-analysis")
+    .help_keys([command_key('N')])
+    .child(
+        literal(command_key('N'), NAV_DETAIL, t.quiet)
+            .group_opacity(0., 1.)
+            .a11y_hidden(),
+    );
+    let actions = col()
+        .key("projects")
+        .gap(ROW_GAP)
+        .child(activate_button(new, |s, _| s.open_draft()))
+        .children((!s.projects.unavailable).then(|| organizer::switch(s, t)));
+    let nav = col()
+        .padding(RELATED_GAP)
+        .pb(if s.compact() { 0. } else { RELATED_GAP })
+        .gap(if s.compact() { ITEM_GAP } else { RELATED_GAP })
+        .child(header)
+        .child(actions);
+    if filtered {
+        nav.child(clear_filters(s, t))
+    } else {
+        nav
+    }
 }
 
 pub(super) fn tools(s: &State, t: Theme, summary: String) -> El {
     let lang = s.ui.language;
     let closed = s.panels.history_closed;
-    let mut bar = row()
-        .key("projects")
-        .center_y()
-        .gap(ITEM_GAP)
-        .h(CONTROL_SIZE);
-    if !closed && !s.projects.unavailable {
-        bar = bar.child(organizer::switch(s, t));
-    }
-    bar = bar.child(el().grow(1.));
+    let name = if searching(s) {
+        lang.choose("Results", "搜索结果")
+    } else if s.projects.group_recordings {
+        lang.choose("Recordings", "录制文件")
+    } else {
+        lang.choose("Recent", "最近")
+    };
     let bytes = s.archive.as_ref().and_then(|a| a.file_bytes());
     let size = storage_text(lang.choose("Library files", "库文件占用"), bytes, lang);
     let detail = lang.choose(
         "Database, WAL and shared memory at last refresh. Original recordings are stored separately.",
         "上次刷新时数据库、WAL 和共享内存文件的总大小。原始录制文件单独存放。",
     );
-    let count = literal(&summary, NAV_DETAIL, t.quiet).key("archive-count");
+    let count = literal(&summary, SECONDARY, t.quiet)
+        .key("archive-count")
+        .min_w(0.)
+        .truncate();
     let storage = format!("{size}\n{}", storage_help(bytes, lang, detail));
-    if searching(s) || s.records.is_empty() {
-        bar = bar.child(row().px(ITEM_GAP).child(count.help(storage)));
-    } else {
-        let title = if closed {
-            lang.choose("Show history", "展开历史记录")
-        } else {
-            lang.choose("Hide history", "收起历史记录")
-        };
-        let toggle = row()
-            .key("archive-toggle")
-            .role("button")
-            .label(format!("{title} · {summary}"))
-            .expanded(!closed)
-            .help(format!("{title}\n{storage}"))
-            .cursor(Cursor::Pointer)
-            .focusable(true)
-            .focus_ring(1., 0., t.cyan)
-            .hover(t.ink.alpha(0.08))
-            .radius(CONTROL_RADIUS)
+    if s.records.is_empty() {
+        return literal(name, SECONDARY, t.quiet)
+            .px(RELATED_GAP)
+            .py(6.)
+            .help(storage);
+    }
+    if searching(s) {
+        return row()
             .h(CONTROL_SIZE)
-            .px(ITEM_GAP)
             .center_y()
+            .px(RELATED_GAP)
             .gap(ITEM_GAP)
-            .child(count)
-            .children(closed.then(|| super::super::icons::disclosure(true, t)));
-        bar = bar.child(activate_button(toggle, |s, _| {
-            s.panels.history_closed = !s.panels.history_closed
-        }));
+            .child(literal(name, SECONDARY, t.quiet).grow(1.))
+            .child(count.help(storage));
     }
-    let filtered = s.projects.favorites || s.archive_filter.is_some();
-    if !closed && (!s.records.is_empty() || filtered) {
-        let menu = RunMenu::Filters;
-        let button = icon_button(
-            t,
-            "archive-filters",
-            &menu.title(lang),
-            Icon::Filters,
-            filtered || s.projects.group_recordings || s.run_menu.as_ref() == Some(&menu),
-            false,
-        );
-        bar = bar.child(menu.bind(button.expanded(matches!(s.run_menu, Some(RunMenu::Filters)))));
-    }
-    if !filtered || closed {
-        return bar;
-    }
+    let title = if closed {
+        lang.choose("Show history", "展开历史记录")
+    } else {
+        lang.choose("Hide history", "收起历史记录")
+    };
+    let toggle = heading(t, "archive-toggle", name, closed)
+        .label(format!("{title} · {summary}"))
+        .help(format!("{title}\n{storage}"))
+        .child(count.group_opacity(
+            if closed || s.archive_filter.is_some() || s.projects.favorites {
+                1.
+            } else {
+                0.
+            },
+            1.,
+        ));
+    activate_button(toggle, |s, _| {
+        s.panels.history_closed = !s.panels.history_closed
+    })
+}
+
+fn clear_filters(s: &State, t: Theme) -> El {
+    let lang = s.ui.language;
     let mut conditions = Vec::new();
     if let Some(outcome) = s.archive_filter {
         conditions.push(i18n::tr(outcome.label()));
@@ -192,7 +241,7 @@ pub(super) fn tools(s: &State, t: Theme, summary: String) -> El {
         .h(CONTROL_SIZE)
         .px(RELATED_GAP)
         .gap(ITEM_GAP)
-        .radius(CONTROL_RADIUS)
+        .radius(NAV_RADIUS)
         .fill(t.cyan.alpha(0.08))
         .hover(t.cyan.alpha(0.12))
         .child(
@@ -202,22 +251,20 @@ pub(super) fn tools(s: &State, t: Theme, summary: String) -> El {
                 .truncate(),
         )
         .child(Icon::Close.draw(16., t.cyan));
-    col()
-        .gap(ITEM_GAP)
-        .child(bar)
-        .child(activate_button(reset, |s, tx| {
-            s.archive_filter = None;
-            s.projects.favorites = false;
-            refresh(s);
-            tx.return_focus(
-                if s.records.is_empty() {
-                    "new-analysis"
-                } else {
-                    "archive-filters"
-                },
-                tx.by_keys(),
-            );
-        }))
+    activate_button(reset, |s, tx| {
+        s.archive_filter = None;
+        s.projects.favorites = false;
+        refresh(s);
+        reveal_history(s, tx);
+        tx.return_focus(
+            if s.records.is_empty() {
+                "new-analysis"
+            } else {
+                "archive-filters"
+            },
+            tx.by_keys(),
+        );
+    })
 }
 
 pub(super) fn filters(s: &State, t: Theme, mut popup: El) -> El {
@@ -233,6 +280,7 @@ pub(super) fn filters(s: &State, t: Theme, mut popup: El) -> El {
         popup = popup.child(activate_button(item, move |s, tx| {
             s.archive_filter = outcome;
             refresh(s);
+            reveal_history(s, tx);
             RunMenu::dismiss(s, tx);
         }));
     }
@@ -258,6 +306,7 @@ pub(super) fn filters(s: &State, t: Theme, mut popup: El) -> El {
             |s, tx| {
                 s.projects.favorites = !s.projects.favorites;
                 refresh(s);
+                reveal_history(s, tx);
                 RunMenu::dismiss(s, tx);
             },
         ))
@@ -266,6 +315,7 @@ pub(super) fn filters(s: &State, t: Theme, mut popup: El) -> El {
             |s, tx| {
                 s.projects.group_recordings = !s.projects.group_recordings;
                 refresh(s);
+                reveal_history(s, tx);
                 RunMenu::dismiss(s, tx);
             },
         ))

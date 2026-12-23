@@ -37,7 +37,7 @@ impl RunMenu {
         }
     }
 
-    pub(super) fn trigger(self, s: &State, t: Theme, selected: bool) -> El {
+    pub(super) fn trigger(self, s: &State, t: Theme) -> El {
         let open = s.run_menu.as_ref() == Some(&self);
         let control = icon_button(
             t,
@@ -47,7 +47,8 @@ impl RunMenu {
             open,
             false,
         )
-        .group_opacity(if selected || open { 1. } else { 0. }, 1.)
+        .radius(NAV_RADIUS)
+        .group_opacity(if open { 1. } else { 0. }, 1.)
         .expanded(open);
         self.bind(control)
     }

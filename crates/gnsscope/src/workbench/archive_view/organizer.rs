@@ -77,8 +77,9 @@ pub(super) fn edit_button(
 
 pub(super) fn edit(s: &mut State, tx: &mut Tx, editor: Editor) {
     s.run_menu = None;
+    s.panels.history_closed = false;
     s.edit_project_item(editor);
-    tx.scroll_into_view("project-editor");
+    tx.scroll_key_to("project-editor", RELATED_GAP);
     let target = if matches!(editor, Editor::Recording(_)) {
         "project-destination"
     } else {
@@ -90,23 +91,9 @@ pub(super) fn edit(s: &mut State, tx: &mut Tx, editor: Editor) {
 pub(super) fn switch(s: &State, t: Theme) -> El {
     let name = scope_name(s, s.projects.scope);
     let open = matches!(s.run_menu, Some(RunMenu::Projects));
-    let scope = row()
+    let scope = nav_action(t, Icon::Folder, name, open)
         .key("project-switch")
-        .role("button")
-        .label(name)
-        .help(name)
-        .cursor(Cursor::Pointer)
-        .focusable(true)
-        .focus_ring(1., 0., t.cyan)
-        .center_y()
-        .min_w(0.)
-        .h(CONTROL_SIZE)
-        .px(RELATED_GAP)
-        .gap(ITEM_GAP)
-        .radius(CONTROL_RADIUS)
-        .hover(t.ink.alpha(0.08))
         .expanded(open)
-        .child(literal(name, NAV_DETAIL, t.muted).min_w(0.).truncate())
         .child(Icon::Down.draw(14., t.quiet));
     RunMenu::Projects.bind(scope)
 }
@@ -180,10 +167,11 @@ pub(super) fn view(s: &State, t: Theme) -> Option<El> {
             false,
         )
         .child(Icon::Plus.draw(16., t.muted));
-        panel = panel.child(activate_button(add, move |s, _| {
+        panel = panel.child(activate_button(add, move |s, tx| {
             clear_filters(s);
             s.projects.group_recordings = true;
             s.projects.adding_to = Some(id);
+            controls::reveal_history(s, tx);
         }));
     } else if p.editor.is_none()
         && let Some(id) = p.adding_to
@@ -323,6 +311,7 @@ fn project_list(s: &State, t: Theme, destination: bool) -> El {
                 } else {
                     RunMenu::dismiss(s, tx);
                     s.project_scope(scope);
+                    controls::reveal_history(s, tx);
                 }
             }));
         if !destination && let Some(id) = id {
@@ -505,6 +494,7 @@ pub(super) fn reset_filters(s: &State, t: Theme) -> El {
     );
     activate_button(reset, |s, tx| {
         clear_filters(s);
+        controls::reveal_history(s, tx);
         tx.return_focus("archive-find", tx.by_keys());
     })
 }

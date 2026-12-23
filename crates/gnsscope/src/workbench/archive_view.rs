@@ -1,7 +1,6 @@
 use super::{
-    CONTROL_RADIUS, CONTROL_SIZE, ITEM_GAP, Icon, MONO, NAV_ACTIVE, NAV_DETAIL, NAV_LABEL,
-    RELATED_GAP, SECTION, TITLE, Theme, UI_BODY, UI_DETAIL, button, divider, dot, icon_button,
-    label, sidebar_panel,
+    CONTROL_RADIUS, CONTROL_SIZE, ITEM_GAP, Icon, MONO, NAV_DETAIL, RELATED_GAP, TITLE, Theme,
+    UI_BODY, UI_DETAIL, button, divider, dot, icon_button, label, scroll_pane,
 };
 use super::{ReplayFeedback, activate_button, literal, source_title};
 use crate::archive::{Outcome, Record, SnapshotSize};
@@ -21,12 +20,36 @@ pub(crate) use menu::RunMenu;
 pub(super) use menu::overlay;
 mod organizer;
 
-pub(super) fn view(state: &State, t: Theme) -> El {
-    let mut list = sidebar_panel()
-        .key("runs-panel")
-        .gap(RELATED_GAP)
+const SCROLL: &str = "runs-scroll";
+const NAV_RADIUS: f32 = 6.;
+const CHEVRON_SIZE: f32 = 12.;
+const ROW_GAP: f32 = 3.;
+const SECTION_GAP: f32 = 18.;
+const ROW_LABEL: TextStyle = UI_BODY.lh(16.);
+const SECONDARY: TextStyle = TextStyle::new(12., 400.).lh(16.).features("'tnum' 1");
+
+pub(super) fn view(state: &State, t: Theme, guide: Option<El>) -> El {
+    let items = col().child(list(state, t)).children(guide);
+    col()
+        .transition(rune::Transition::none())
+        .min_h(0.)
+        .grow(1.)
+        .role("navigation")
+        .label(i18n::tr("Runs"))
         .on_key_preview(controls::search_key)
-        .child(controls::header(state, t));
+        .child(controls::header(state, t))
+        .child(scroll_pane(SCROLL, items))
+}
+
+fn list(state: &State, t: Theme) -> El {
+    let mut list = col()
+        .key("runs-panel")
+        .padding(RELATED_GAP)
+        .gap(if state.compact() {
+            RELATED_GAP
+        } else {
+            SECTION_GAP
+        });
     // Search results stay next to their query, even with a long queue.
     let searching = controls::searching(state);
     if searching {
@@ -52,29 +75,24 @@ pub(super) fn view(state: &State, t: Theme) -> El {
             Status::Ready => ("Preview", t.cyan),
         };
         let selected = matches!(state.selection, Selection::Latest);
-        let mut latest = run_row(t, selected)
+        let mut latest = navigation(col().gap(ROW_GAP).px(RELATED_GAP).py(6.), t, selected)
             .key("latest-run")
+            .a11y_value(if selected {
+                i18n::tr("Selected")
+            } else {
+                String::new()
+            })
             .help(library::source_detail(source))
             .label(format!("{}, {}", i18n::tr(title), source_title(source)))
-            .child(
-                row()
-                    .center_y()
-                    .justify_between()
-                    .child(label(
-                        if state.busy() { "ACTIVE" } else { "LATEST" },
-                        SECTION,
-                        t.muted,
-                    ))
-                    .child(status(title, ink)),
-            )
+            .child(status(title, ink))
             .child(
                 literal(
                     state
                         .latest_record
                         .and_then(|id| state.projects.run_name(id))
                         .map_or_else(|| run_title(source, state.active_settings), str::to_owned),
-                    entry_style(selected),
-                    t.ink,
+                    ROW_LABEL,
+                    row_ink(t, selected),
                 )
                 .truncate_middle(),
             );
@@ -158,18 +176,18 @@ pub(super) fn view(state: &State, t: Theme) -> El {
     }
     if !state.queue.is_empty() {
         let closed = state.panels.queue_closed;
-        let mut queue = col().gap(ITEM_GAP).child(
-            heading(
-                t,
-                "queue-toggle",
-                "QUEUE",
-                state.queue.len().to_string(),
-                closed,
-            )
-            .on_press(|s: &mut State| s.panels.queue_closed = !s.panels.queue_closed),
-        );
+        let head = heading(
+            t,
+            "queue-toggle",
+            state.ui.language.choose("Queue", "等待队列"),
+            closed,
+        )
+        .child(label(state.queue.len().to_string(), NAV_DETAIL, t.quiet).key("queue-count"));
+        let mut queue = col().gap(ROW_GAP).child(activate_button(head, |s, _| {
+            s.panels.queue_closed = !s.panels.queue_closed;
+        }));
         if !closed {
-            let mut items = col();
+            let mut items = col().gap(ROW_GAP);
             for (index, (source, settings)) in state.queue.iter().enumerate() {
                 let span = if settings.cnav() {
                     settings.signal.title().to_owned()
@@ -178,52 +196,38 @@ pub(super) fn view(state: &State, t: Theme) -> El {
                 } else {
                     format!("{} ms", settings.duration_ms)
                 };
-                let selected = matches!(state.selection,Selection::Queued(i) if i==index);
+                let selected = matches!(state.selection, Selection::Queued(i) if i == index);
+                let name = source_title(source);
+                let item = entry_button(t, selected)
+                    .key(format!("queue-open-{index}"))
+                    .help(format!("{}\n{span}", library::source_detail(source)))
+                    .label(format!(
+                        "{} {} · {name} · {span}",
+                        i18n::tr("Queued"),
+                        index + 1
+                    ))
+                    .child(label(format!("{:02}", index + 1), NAV_DETAIL, t.quiet))
+                    .child(
+                        literal(name, ROW_LABEL, row_ink(t, selected))
+                            .group_color(t.ink)
+                            .min_w(0.)
+                            .grow(1.)
+                            .truncate_middle(),
+                    );
                 items = items.child(
                     entry_row(t, selected)
-                        .child(
-                            run_row(t, false)
-                                .key(format!("queue-open-{index}"))
-                                .help(library::source_detail(source))
-                                .a11y_value(if selected {
-                                    i18n::tr("Selected")
-                                } else {
-                                    String::new()
-                                })
-                                .label(format!(
-                                    "{} {} · {} · {}",
-                                    i18n::tr("Queued"),
-                                    index + 1,
-                                    source_title(source),
-                                    span
-                                ))
-                                .grow(1.)
-                                .min_w(0.)
-                                .child(
-                                    literal(
-                                        format!("{:02}  {}", index + 1, source_title(source)),
-                                        entry_style(selected),
-                                        t.ink,
-                                    )
-                                    .truncate_middle(),
-                                )
-                                .child(label(span, NAV_DETAIL, t.quiet).truncate())
-                                .on_press(move |s: &mut State| s.open_queue(index)),
-                        )
-                        .child(RunMenu::Queue(index).trigger(state, t, selected)),
+                        .child(activate_button(item, move |s, _| s.open_queue(index)))
+                        .child(RunMenu::Queue(index).trigger(state, t)),
                 );
             }
             queue = queue.child(items);
         }
         list = list.child(queue);
     }
-    if !searching {
-        list = list.child(history(state, t));
-    }
-    if state.panels.history_closed || searching {
+    if searching {
         return list;
     }
-    landmarks_view(state, t, list)
+    landmarks_view(state, t, list.child(history(state, t)))
 }
 
 fn history(state: &State, t: Theme) -> El {
@@ -248,7 +252,7 @@ fn history(state: &State, t: Theme) -> El {
     };
     let mut history = col()
         .key("run-history")
-        .gap(ITEM_GAP)
+        .gap(ROW_GAP)
         .child(controls::tools(state, t, summary));
     if state.panels.history_closed {
         return history;
@@ -262,10 +266,11 @@ fn history(state: &State, t: Theme) -> El {
                 } else {
                     "No matching runs."
                 },
-                UI_BODY,
-                t.muted,
+                ROW_LABEL,
+                t.quiet,
             )
             .px(RELATED_GAP)
+            .py(6.)
             .key("archive-empty"),
         );
         if total > 0 {
@@ -288,12 +293,22 @@ fn landmarks_view(state: &State, t: Theme, mut list: El) -> El {
         let settings = state.shown_settings();
         let jumps = landmarks::for_run(run);
         if !jumps.is_empty() {
-            let heading = col()
-                .pt(RELATED_GAP)
-                .gap(ITEM_GAP)
-                .child(label("RUN LANDMARKS", SECTION, t.muted).px(RELATED_GAP));
+            let closed = state.panels.landmarks_closed;
+            let head = heading(
+                t,
+                "landmarks-toggle",
+                state.ui.language.choose("Key events", "关键事件"),
+                closed,
+            );
+            let section = col().gap(ROW_GAP).child(activate_button(head, |s, _| {
+                s.panels.landmarks_closed = !s.panels.landmarks_closed;
+            }));
+            if closed {
+                return list.child(section);
+            }
             let mut items = col();
-            for landmarks::Jump { idx, kind, prn } in jumps {
+            let count = jumps.len();
+            for (i, landmarks::Jump { idx, kind, prn }) in jumps.into_iter().enumerate() {
                 let (key, title) = kind.display();
                 let visible_title = match kind {
                     landmarks::Kind::Loss => crate::loss::Incident::ConfirmedLoss.short(),
@@ -304,73 +319,83 @@ fn landmarks_view(state: &State, t: Theme, mut list: El) -> El {
                 let time = super::time_readout(ms);
                 let target = prn.map_or_else(|| time.clone(), |prn| format!("G{prn:02} · {time}"));
                 let selected = state.cursor() == idx;
-                items = items.child(
-                    row()
-                        .key(key)
-                        .role("button")
-                        .focusable(true)
-                        .label(format!("{} · {target}", i18n::tr(title)))
-                        .focus_ring(1., 1., t.cyan)
-                        .cursor(Cursor::Pointer)
-                        .center_y()
-                        .gap(RELATED_GAP)
-                        .px(RELATED_GAP)
-                        .h(CONTROL_SIZE)
-                        .radius(CONTROL_RADIUS)
-                        .fill(selection_fill(t, selected))
-                        .hover(if selected {
-                            t.cyan.alpha(0.17)
-                        } else {
-                            t.ink.alpha(0.08)
-                        })
-                        .child(
-                            label(
-                                visible_title,
-                                NAV_DETAIL,
-                                if selected { t.cyan } else { t.muted },
-                            )
-                            .grow(1.)
-                            .min_w(0.)
-                            .truncate(),
+                let marker = event_marker(t, selected, i == 0, i + 1 == count);
+                let jump = navigation(row(), t, false)
+                    .key(key)
+                    .label(format!("{} · {target}", i18n::tr(title)))
+                    .help(format!("{} · {target}", i18n::tr(title)))
+                    .center_y()
+                    .gap(RELATED_GAP)
+                    .px(RELATED_GAP)
+                    .h(CONTROL_SIZE)
+                    .child(marker.a11y_hidden())
+                    .child(
+                        label(
+                            visible_title,
+                            ROW_LABEL,
+                            if selected { t.cyan } else { t.muted },
                         )
-                        .child(label(time, NAV_DETAIL, t.quiet))
-                        .on_press(move |s: &mut State| {
-                            s.navigate(|s| {
-                                s.locate_event(idx, prn);
-                                s.set_focus_prn(prn);
-                                s.shortcuts = false;
-                            })
-                        }),
-                );
+                        .group_color(t.ink)
+                        .grow(1.)
+                        .min_w(0.)
+                        .truncate(),
+                    )
+                    .child(label(time, SECONDARY, t.quiet));
+                items = items.child(activate_button(jump, move |s, _| {
+                    s.navigate(|s| {
+                        s.locate_event(idx, prn);
+                        s.set_focus_prn(prn);
+                        s.shortcuts = false;
+                    })
+                }));
             }
-            list = list.child(heading.child(items));
+            list = list.child(section.child(items));
         }
     }
     list
 }
 
-fn heading(t: Theme, key: &'static str, title: &'static str, count: String, closed: bool) -> El {
-    row()
+fn event_marker(t: Theme, selected: bool, first: bool, last: bool) -> El {
+    let half = CONTROL_SIZE / 2.;
+    let line = el().w(1.).fill(t.ink.alpha(0.15)).pin(
+        Some(7.5),
+        Some(if first { half } else { 0. }),
+        None,
+        Some(if last { half } else { 0. }),
+    );
+    let point = el()
+        .size(6., 6.)
+        .radius(3.)
+        .fill(if selected { t.cyan } else { t.sidebar })
+        .border(1., if selected { t.cyan } else { t.quiet });
+    el().size(16., CONTROL_SIZE)
+        .center()
+        .child(line)
+        .child(point)
+}
+
+fn chevron(closed: bool, t: Theme) -> El {
+    let icon = if closed { Icon::Next } else { Icon::Down };
+    icon.draw(CHEVRON_SIZE, t.quiet)
+}
+
+fn heading(t: Theme, key: &'static str, title: &'static str, closed: bool) -> El {
+    navigation(row(), t, false)
         .key(key)
-        .role("button")
-        .label(i18n::tr(title))
-        .cursor(Cursor::Pointer)
-        .focusable(true)
-        .focus_ring(1.0, 1.0, t.cyan)
-        .radius(CONTROL_RADIUS)
-        .hover(t.ink.alpha(0.08))
+        .label(title)
         .center_y()
-        .gap(RELATED_GAP)
+        .gap(ITEM_GAP)
         .h(CONTROL_SIZE)
         .px(RELATED_GAP)
-        .child(label(title, SECTION, t.muted).grow(1.0))
-        .child(label(count, NAV_DETAIL, t.quiet).key("queue-count"))
+        .child(literal(title, SECONDARY, t.quiet).group_color(t.ink))
         .expanded(!closed)
-        .child(super::icons::disclosure(closed, t))
+        .child(chevron(closed, t))
+        .child(el().grow(1.))
 }
+
 fn selection_fill(t: Theme, selected: bool) -> Color {
     if selected {
-        t.cyan.alpha(0.12)
+        t.ink.alpha(if t.light { 0.075 } else { 0.10 })
     } else {
         Color::TRANSPARENT
     }
@@ -380,16 +405,52 @@ fn entry_row(t: Theme, selected: bool) -> El {
     row()
         .center_y()
         .hover_group()
-        .radius(CONTROL_RADIUS)
+        .radius(NAV_RADIUS)
+        .hover(t.ink.alpha(0.055))
         .fill(selection_fill(t, selected))
 }
 
-fn entry_style(selected: bool) -> TextStyle {
-    if selected { NAV_ACTIVE } else { NAV_LABEL }
+fn row_ink(t: Theme, selected: bool) -> Color {
+    if selected { t.ink } else { t.muted }
 }
 
-fn run_row(t: Theme, selected: bool) -> El {
-    col()
+fn navigation(control: El, t: Theme, selected: bool) -> El {
+    control
+        .role("button")
+        .focusable(true)
+        .focus_ring(1., 0., t.cyan)
+        .cursor(Cursor::Pointer)
+        .hover_group()
+        .radius(NAV_RADIUS)
+        .fill(selection_fill(t, selected))
+        .hover(t.ink.alpha(0.055))
+        .press(t.ink.alpha(0.10))
+}
+
+fn nav_action(t: Theme, icon: Icon, name: &str, selected: bool) -> El {
+    navigation(row(), t, selected)
+        .label(name)
+        .help(name)
+        .help_delay(super::HELP_DELAY)
+        .h(CONTROL_SIZE)
+        .px(RELATED_GAP)
+        .gap(RELATED_GAP)
+        .center_y()
+        .child(icon.draw(16., t.muted))
+        .child(
+            literal(name, ROW_LABEL, t.ink)
+                .min_w(0.)
+                .grow(1.)
+                .truncate(),
+        )
+}
+
+fn entry_button(t: Theme, selected: bool) -> El {
+    row()
+        .center_y()
+        .min_w(0.)
+        .w(0.)
+        .grow(1.)
         .role("button")
         .a11y_value(if selected {
             i18n::tr("Selected")
@@ -397,19 +458,13 @@ fn run_row(t: Theme, selected: bool) -> El {
             String::new()
         })
         .focusable(true)
-        .focus_ring(1.0, 1.0, t.cyan)
+        .focus_ring(1.0, 0., t.cyan)
         .cursor(Cursor::Pointer)
-        .gap(3.)
-        .px(RELATED_GAP)
-        .py(6.)
-        .radius(CONTROL_RADIUS)
-        .fill(selection_fill(t, selected))
-        .hover(if selected {
-            t.cyan.alpha(0.17)
-        } else {
-            t.ink.alpha(0.08)
-        })
-        .press(t.ink.alpha(0.13))
+        .gap(RELATED_GAP)
+        .pl(RELATED_GAP)
+        .h(CONTROL_SIZE)
+        .radius(NAV_RADIUS)
+        .press(t.ink.alpha(0.10))
 }
 fn status(name: &str, ink: Color) -> El {
     row()
@@ -430,7 +485,14 @@ fn run_title(source: &crate::Source, settings: crate::Settings) -> String {
     }
 }
 
-fn record_row(state: &State, record: &Record, time: &str, t: Theme) -> El {
+fn record_row(
+    state: &State,
+    record: &Record,
+    name: &str,
+    show_id: bool,
+    stamp: Option<String>,
+    t: Theme,
+) -> El {
     let id = record.id;
     let feedback = ReplayFeedback::current(state).filter(|feedback| feedback.id() == id);
     let selected = state.history().is_some_and(|r| r.entry.id == id)
@@ -440,16 +502,13 @@ fn record_row(state: &State, record: &Record, time: &str, t: Theme) -> El {
         .as_ref()
         .map_or(SnapshotSize::Unknown, |archive| archive.snapshot_size(id));
     let lang = state.ui.language;
-    let source = state
-        .projects
-        .run_name(id)
-        .map_or_else(|| run_title(&record.source, record.settings), str::to_owned);
     let size_label = snapshot_size_text(size, lang);
     let bytes = match size {
         SnapshotSize::Bytes(bytes) => Some(bytes),
         _ => None,
     };
-    let mut help = library::run_help(state, record);
+    let date = record.date();
+    let mut help = library::run_help(state, record, &date);
     help.push_str(&format!("\n{size_label}"));
     if let Some(bytes) = bytes {
         help.push_str(&format!(" ({bytes} {})", lang.choose("bytes", "字节")));
@@ -458,48 +517,66 @@ fn record_row(state: &State, record: &Record, time: &str, t: Theme) -> El {
         || (record.outcome.label(), outcome_ink(record.outcome, t)),
         |feedback| feedback.status(t),
     );
-    let control = run_row(t, selected)
-        .fill(Color::TRANSPARENT)
-        .min_w(0.)
-        .grow(1.)
-        .w(0.)
+    let mark = match feedback {
+        Some(ReplayFeedback::Loading(_)) => Some(Icon::Clock),
+        Some(ReplayFeedback::Failed(_)) => Some(Icon::Failed),
+        None => match record.outcome {
+            Outcome::Complete => None,
+            Outcome::Cancelled => Some(Icon::Cancelled),
+            Outcome::Failed => Some(Icon::Failed),
+        },
+    };
+    let favorite = state.projects.favorite(id);
+    let starred = lang.choose("Favorite", "已收藏");
+    let mut status = i18n::tr(title);
+    if favorite {
+        status.push_str(&format!(" · {starred}"));
+    }
+    help.push_str(&format!("\n{status}"));
+    let menu = RunMenu::History(id);
+    let display_name = if show_id {
+        format!("{name} · #{id}")
+    } else {
+        name.to_owned()
+    };
+    // The last 28 pt belong to the actions button. Reveal it in place of the
+    // timestamp, keeping the name and its markers still under the pointer.
+    let control = entry_button(t, selected)
+        .gap(ITEM_GAP)
         .key(format!("record-{id}"))
         .help(help)
         .help_delay(super::HELP_DELAY)
         .label(format!(
-            "{source}, {} {id}, {} · {size_label}",
+            "{name}, {} {id}, {date} · {status} · {size_label}",
             lang.choose("run", "任务"),
-            i18n::tr(title),
         ))
         .child(
-            literal(source, entry_style(selected), t.ink)
+            literal(display_name, ROW_LABEL, row_ink(t, selected))
                 .key(format!("record-name-{id}"))
+                .group_color(t.ink)
+                .grow(1.)
                 .min_w(0.)
                 .truncate_middle(),
         )
-        .child(
-            row()
-                .center_y()
-                .gap(ITEM_GAP)
-                .child(
-                    label(format!("#{id}  {time}"), NAV_DETAIL, t.quiet)
-                        .grow(1.)
-                        .min_w(0.)
-                        .truncate(),
-                )
-                .children(state.projects.favorite(id).then(|| {
-                    let title = lang.choose("Favorite", "已收藏");
-                    Icon::Star
-                        .draw(13., t.cyan)
-                        .key(format!("run-starred-{id}"))
-                        .label(title)
-                        .help(title)
-                }))
-                .child(label(title, NAV_DETAIL, ink).key(format!("record-status-{id}"))),
-        )
+        .children((favorite || mark.is_none()).then(|| {
+            el().size(16., 16.).center().children(favorite.then(|| {
+                Icon::Star
+                    .draw(14., t.muted)
+                    .key(format!("run-starred-{id}"))
+                    .label(starred)
+                    .help(starred)
+            }))
+        }))
+        .children(mark.map(|icon| {
+            icon.draw(15., ink)
+                .key(format!("record-status-{id}"))
+                .label(i18n::tr(title))
+                .help(i18n::tr(title))
+        }))
         .keyboard_focus_only()
         .preserve_focus_on_press(true);
     entry_row(t, selected)
+        .key(format!("record-row-{id}"))
         .child(activate_button(control, move |s, _| {
             if matches!(s.selection, Selection::Latest) && s.latest_record == Some(id) {
                 s.cancel_replay();
@@ -508,7 +585,19 @@ fn record_row(state: &State, record: &Record, time: &str, t: Theme) -> El {
                 s.open_replay(id);
             }
         }))
-        .child(RunMenu::History(id).trigger(state, t, selected))
+        .children(
+            stamp
+                .filter(|_| !favorite && mark.is_none() && state.run_menu.as_ref() != Some(&menu))
+                .map(|time| {
+                    literal(time, SECONDARY, t.quiet)
+                        .key(format!("record-time-{id}"))
+                        .pin(None, Some(6.), Some(RELATED_GAP), None)
+                        .inert()
+                        .a11y_hidden()
+                        .group_opacity(1., 0.)
+                }),
+        )
+        .child(menu.trigger(state, t))
 }
 
 fn snapshot_size_text(size: SnapshotSize, lang: Language) -> String {

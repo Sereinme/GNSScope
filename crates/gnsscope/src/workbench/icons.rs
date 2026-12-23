@@ -41,6 +41,9 @@ outlines! {
     Compare => "M3 6H17L13.5 2.5 M17 14H3L6.5 17.5",
     Events => "M3 4.5H4M8 4.5H17 M3 10H4M8 10H17 M3 15.5H4M8 15.5H17",
     Plus => "M3.5 10H16.5M10 3.5V16.5",
+    Compose => "M9 3H5Q2.5 3 2.5 5.5V15Q2.5 17.5 5 17.5H14.5Q17 17.5 17 15V11 M8 9.5L14.9 2.6Q16 1.5 17.2 2.7Q18.4 3.9 17.3 5L10.4 11.9L7 13Z",
+    Failed => "M18 10A8 8 0 1 1 2 10A8 8 0 1 1 18 10Z M10 6.2V10.4M10 13.6V13.8",
+    Cancelled => "M18 10A8 8 0 1 1 2 10A8 8 0 1 1 18 10Z M4.4 15.6L15.6 4.4",
     More => "M4 10H4.6 M9.7 10H10.3 M15.4 10H16",
     Filters => "M3 5H6M10 5H17M3 15H10M14 15H17 M10 5A2 2 0 1 1 6 5A2 2 0 1 1 10 5Z M14 15A2 2 0 1 1 10 15A2 2 0 1 1 14 15Z",
     Commands => "M3 4L9 10L3 16 M10 16H17",
@@ -162,11 +165,6 @@ pub(super) fn replay_button(t: Theme, playing: bool, disabled: bool) -> El {
     };
     styled_button(t, "play", title, icon, ButtonStyle::Primary, disabled)
         .help_keys([i18n::tr("Space")])
-}
-
-pub(super) fn new_analysis(t: Theme) -> El {
-    toolbar_button(t, "new-analysis", "New analysis", Icon::Plus, false, false)
-        .help_keys([command_key('N')])
 }
 
 pub(super) fn marker_button(
