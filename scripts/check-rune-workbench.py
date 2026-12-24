@@ -1118,7 +1118,8 @@ def check_inspector(render, path):
             if pane == 'draft':
                 fixed |= {'draft-footer', 'draft-source', 'start-analysis'} | examples
                 assert start['config-row-prn']['rect'][3] == start['config-prn']['rect'][3]
-                for key in ('signal-l1ca', 'signal-l2cm', 'signal-l2c', 'signal-l5'):
+                assert 'signal-l2cm' not in start and 'l2c-mode' not in start
+                for key in ('signal-l1ca', 'signal-l2c', 'signal-l5'):
                     visible_in(start, key, 'signal-selector')
                     assert start[key]['rect'][1] == start[first]['rect'][1]
                     assert start[key]['label'] == start[key]['help']
@@ -1142,13 +1143,27 @@ def check_inspector(render, path):
             elif pane == 'draft':
                 assert end[last]['role'] == 'switch' and end[last]['focusable']
 
-    for key, panel in [('signal-l2cm', 'cm-configuration'), ('signal-l2c', 'l2c-configuration'),
-                       ('signal-l5', 'l5-configuration')]:
-        other = render('draft-' + key, 'new-analysis', key, library='inspector-1080', size='1080x520')
-        visible_in(other, panel, 'draft-scroll')
-        visible_in(other, 'start-analysis', 'draft-footer')
-        assert ('config-prn' in other) == (key == 'signal-l2cm')
-        assert not examples & other.keys()
+    for width, edit in [(540, ('nav-runs', 'new-analysis')), (1080, ('new-analysis',))]:
+        for steps, panel in [(('signal-l2c',), 'l2c-configuration'),
+                             (('signal-l2c', 'l2c-cm-diagnostic'), 'cm-configuration'),
+                             (('signal-l2c', 'l2c-cm-diagnostic', 'l2c-positioning'), 'l2c-configuration'),
+                             (('signal-l5',), 'l5-configuration')]:
+            other = render(f'draft-{width}-{steps[-1]}', *edit, *steps,
+                           library=f'inspector-{width}', size=f'{width}x520')
+            visible_in(other, panel, 'draft-scroll')
+            visible_in(other, 'start-analysis', 'draft-footer')
+            cm = panel == 'cm-configuration'
+            assert ('config-prn' in other) == cm and 'signal-l2cm' not in other
+            if panel != 'l5-configuration':
+                assert other['signal-l2c']['fill'] != '#00000000'
+                assert (other['l2c-cm-diagnostic']['fill'] != '#00000000') == cm
+                assert (other['l2c-positioning']['fill'] != '#00000000') != cm
+                for k in ('l2c-positioning', 'l2c-cm-diagnostic', 'l2c-components'):
+                    visible_in(other, k, 'draft-scroll')
+                assert all(k in other['l2c-components']['text'] for k in ('CM', 'CL'))
+            else:
+                assert 'l2c-mode' not in other
+            assert not examples & other.keys()
 
     raw = path / ('north-station-' + '采样-' * 12 + '20261223.dat')
     raw.write_bytes(bytes(2048))

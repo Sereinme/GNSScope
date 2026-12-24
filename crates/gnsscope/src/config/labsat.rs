@@ -49,15 +49,11 @@ impl Ls4Input {
             return (self.sample_rate_hz != gnss_core::l2cm::SAMPLE_RATE)
                 .then(|| "L2C CM requires signed Int8 IQ, 10.23 Msps and zero IF.".into());
         }
-        let band = match self.center_hz {
-            GPS_L5_HZ => Some("GPS L5"),
-            _ => None,
-        };
         let mut errors = Vec::new();
-        if let Some(band) = band {
-            errors.push(format!(
-                "Unsupported LabSat 4 band: {band}. Select GPS L1 C/A or L2C CM."
-            ));
+        if self.center_hz == GPS_L5_HZ {
+            errors.push(
+                "This LabSat 4 recording requires GPS L5. Reset the recording settings.".into(),
+            );
         } else if self.l1_offset().is_none() {
             errors
                 .push("Unsupported LabSat 4 band. The recording does not cover GPS L1 C/A.".into());
@@ -386,7 +382,7 @@ impl Draft {
     }
 
     fn apply_metadata(&mut self, metadata: Option<Metadata>) {
-        let was_auto_cm = self.recording.is_some() && (self.options.cm() || self.options.l5());
+        let was_auto_band = self.recording.is_some() && self.options.l2();
         if matches!(metadata, Some(Metadata::Ls4(Some(input))) if input.center_hz==GPS_L5_HZ) {
             if !self.manual_format
                 && self
@@ -398,10 +394,12 @@ impl Draft {
             }
         } else if matches!(metadata, Some(Metadata::Ls4(Some(input))) if input.center_hz == GPS_L2_HZ)
         {
-            if !self.options.l2c() {
-                self.select_signal(Signal::Cm);
+            // The INI identifies the carrier. Only an explicit diagnostic choice
+            // or a copied single-satellite record should select CM alone.
+            if !self.options.cm() {
+                self.select_signal(Signal::L2c);
             }
-        } else if metadata.is_some() || was_auto_cm {
+        } else if metadata.is_some() || was_auto_band {
             self.select_signal(Signal::L1);
         }
         self.recording = metadata;
@@ -606,12 +604,9 @@ BUF_SIZE_C=0
     }
 
     #[test]
-    fn l2_sidecar_preserves_explicit_autonomous_mode_and_cm_default() {
+    fn l2_sidecar_defaults_to_positioning_and_preserves_an_explicit_cm_prn() {
         let l2 = LS4.replace("1575420000", "1227600000");
         let mut draft = Draft::default();
-        draft.apply_metadata(Metadata::parse(&l2, true));
-        assert!(draft.settings().unwrap().cm());
-        draft.select_signal(Signal::L2c);
         draft.apply_metadata(Metadata::parse(&l2, true));
         let settings = draft.settings().unwrap();
         assert!(settings.l2c() && settings.prn == 0);
@@ -620,6 +615,14 @@ BUF_SIZE_C=0
         draft.apply_metadata(Metadata::parse(&l2, true));
         draft.select_signal(Signal::Cm);
         assert_eq!(draft.settings().unwrap().prn, 28);
+        draft.inputs[Field::Prn as usize] = TextEdit::new("16");
+        draft.apply_metadata(Metadata::parse(&l2, true));
+        let single = draft.settings().unwrap();
+        assert!(single.cm() && single.prn == 16);
+        draft.select_signal(Signal::L2c);
+        assert_eq!(draft.settings().unwrap(), settings);
+        draft.apply_metadata(None);
+        assert_eq!(draft.settings().unwrap().signal, Signal::L1);
     }
 
     #[test]
@@ -636,6 +639,8 @@ BUF_SIZE_C=0
             ..State::default()
         };
         state.draft.select_file(&iq);
+        assert!(state.draft.settings().unwrap().l2c());
+        state.draft.select_signal(Signal::Cm);
         let settings = state.draft.settings().unwrap();
         assert_eq!((settings.signal, settings.prn), (Signal::Cm, 28));
         assert_eq!(state.draft.format, IqFormat::Int8);
@@ -786,7 +791,12 @@ BUF_SIZE_C=0
         let l5 = files.write("upper-band.dat", [0; 4]);
         files.write("upper-band.ini", ls4_l5().replace("30690000", "30691000"));
         for (path, rate, band_expected, rate_expected) in [
-            (&l2, "10231", ["L2C CM requires", "L2C CM 仅支持"], None),
+            (
+                &l2,
+                "10231",
+                ["GPS-L2C requires", "GPS-L2C 仅支持"],
+                Some(["10.23 Msps", "10.23 Msps"]),
+            ),
             (
                 &l5,
                 "30691",
