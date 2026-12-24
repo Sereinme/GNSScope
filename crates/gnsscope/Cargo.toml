@@ -1,6 +1,6 @@
 [package]
 name = "gnsscope"
-version = "0.8.3"
+version = "0.8.4-dev.1"
 edition = "2024"
 publish = false
 
