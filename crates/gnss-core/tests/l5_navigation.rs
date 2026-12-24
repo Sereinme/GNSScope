@@ -4,13 +4,13 @@
 #[path = "../examples/l5_navigation.rs"]
 mod fixture;
 
-use fixture::{Sv, FIRST};
+use fixture::{Scenario, Sv, FIRST};
 use gnss_core::nav::cnav::{Decoder, Link};
 
 #[test]
 fn sunday_keeps_orbit_and_distinct_q5_bias() {
     let mut decoder = Decoder::for_link(1, Link::L5I);
-    let symbols = Sv::new(0).symbols(false);
+    let symbols = Sv::new(0).symbols(Scenario::Static);
     let mut frames = vec![];
     for (k, &symbol) in symbols.iter().take(7 * 600).enumerate() {
         if let Some(f) = decoder.push(k as f64 * 306_900., -f64::from(symbol)) {
@@ -35,7 +35,7 @@ fn sunday_keeps_orbit_and_distinct_q5_bias() {
 fn health_retires_pages_and_bad_crc_cannot_refresh_mt11() {
     for prn in [1, 4] {
         let mut d = Decoder::for_link(prn, Link::L5I);
-        let symbols = Sv::new(usize::from(prn) - 1).symbols(true);
+        let symbols = Sv::new(usize::from(prn) - 1).symbols(Scenario::Dynamic);
         let mut last = None;
         for (k, &symbol) in symbols.iter().enumerate() {
             let f = d.push(k as f64 * 306_900., f64::from(symbol));
@@ -57,5 +57,30 @@ fn health_retires_pages_and_bad_crc_cannot_refresh_mt11() {
             last = Some(end);
         }
         assert_eq!(last, Some(78));
+    }
+}
+
+#[test]
+fn sustained_run_keeps_healthy_pages_across_the_week_and_fault_windows() {
+    for prn in 1..=6 {
+        let mut decoder = Decoder::for_link(prn, Link::L5I);
+        let symbols = Sv::new(usize::from(prn) - 1).symbols(Scenario::Sustained);
+        let mut last = None;
+        for (k, &symbol) in symbols.iter().enumerate() {
+            let page = decoder.push(k as f64 * 306_900., f64::from(symbol));
+            if (k + 1) % 600 == 0 {
+                let end = FIRST + ((k + 1) / 600) as i32 * 6;
+                let page = page.unwrap();
+                assert_eq!(page.next_tow_s, end.rem_euclid(604800) as u32);
+                if page.message_type == 10 {
+                    assert_eq!(page.bits[53], 0);
+                }
+                if end >= -6 {
+                    assert!(decoder.ephemeris().is_some());
+                }
+                last = Some(end);
+            }
+        }
+        assert!(last.unwrap() > 275);
     }
 }

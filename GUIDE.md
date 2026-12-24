@@ -106,7 +106,7 @@ cargo run --release --locked -p gnss-core --example l5_navigation -- dynamic l5m
 
 **What the tests show**
 
-The 59.96 s LabSat 4 over-the-air recording is a negative test only. Six satellites delivered 54 CRC-valid CNAV frames, but all 12 MT10 messages set L5 health bit 54 to 1. No signal qualified for ranging and there was no fix. Healthy synthetic IQ produced fixes. Accuracy and sustained positioning on healthy over-the-air L5 remain unverified. [Validation and signal status](docs/roadmap.md#gps-l5-validation)
+The 59.96 s LabSat 4 recording yielded 54 CRC-valid CNAV frames from six satellites. All 12 MT10 messages set L5 health bit 54 to 1. No signal qualified for ranging and there was no fix. A [five-minute synthetic drive](docs/validation/0.8.4/l5.md) produced 1,405 consecutive six-satellite fixes starting at 19.2 s. Accuracy and sustained positioning on healthy over-the-air L5 remain unverified. [Validation and signal status](docs/roadmap.md#gps-l5-validation)
 
 ### Back up and roll back
 

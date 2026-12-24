@@ -1,11 +1,13 @@
 //! Offline L5 acceptance fixture. Run in release mode with a new directory:
 //! `cargo run --release -p gnss-core --example l5_navigation -- static DIR`
 //! Replace static with dynamic for a moving receiver with health and CRC faults.
-//! `check-static DIR NEW_OUT` and `check-dynamic DIR NEW_OUT` replay retained IQ.
+//! `sustained` generates five minutes of healthy moving synthetic IQ (18.414 GB).
+//! Prefix any of these three modes with `check-` to replay `DIR` into `NEW_OUT`.
 //! `recording PATH` checks the original unmodified LabSat recording.
 //! Synthetic IQ is signed interleaved Int8 at 30.69 Msps, zero IF, without
 //! additive noise. truth.csv uses GPS week/SOW, ECEF metres and metres/s.
 //! ranges.csv gives the physical Q5 code delay before the file clock offset.
+//! observables.csv contains only transmitter predictions and expected flag states.
 use gnss_core::l5::{process, Event};
 use nalgebra::Vector3;
 use num_complex::Complex32 as Z;
@@ -33,6 +35,32 @@ const MU: f64 = 3.986005e14;
 const A: f64 = 26559710.;
 const NH_I: &[u8] = b"0000110101";
 const NH_Q: &[u8] = b"00000100110101001110";
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Scenario {
+    Static,
+    Dynamic,
+    Sustained,
+}
+
+impl Scenario {
+    fn seconds(self) -> usize {
+        match self {
+            Self::Static => 36,
+            Self::Dynamic => 90,
+            Self::Sustained => 300,
+        }
+    }
+
+    fn moving(self) -> bool {
+        self != Self::Static
+    }
+
+    fn faults(self) -> bool {
+        self == Self::Dynamic
+    }
+}
+
 // IS-GPS-705 Table 3-Ia G01..06 XB advances and an artificial sky at toe.
 const SKY: [(usize, usize, i32, i32); 6] = [
     (266, 1701, -90, 90),
@@ -145,11 +173,13 @@ impl Sv {
         }
         b
     }
-    pub(crate) fn symbols(self, faults: bool) -> Vec<f32> {
+    pub(crate) fn symbols(self, scenario: Scenario) -> Vec<f32> {
         let mut state = 0u8;
         let mut out = Vec::new();
-        for t in (FIRST..78).step_by(6) {
-            for bit in self.page(t, faults) {
+        // Include a full extra page beyond the last received symbol.
+        let stop = scenario.seconds() as i32 + START.ceil() as i32 + 12;
+        for t in (FIRST..stop).step_by(6) {
+            for bit in self.page(t, scenario.faults()) {
                 state = (state << 1) | bit;
                 // Newest bit in LSB, reverse the 171 and 133 octal generators.
                 for mask in [0o117, 0o155] {
@@ -238,13 +268,13 @@ struct Signal {
     symbols: Vec<f32>,
 }
 impl Signal {
-    fn new(k: usize, moving: bool) -> Self {
+    fn new(k: usize, scenario: Scenario) -> Self {
         let sv = Sv::new(k);
         Self {
             sv,
             i: primary(SKY[k].0),
             q: primary(SKY[k].1),
-            symbols: sv.symbols(moving),
+            symbols: sv.symbols(scenario),
         }
     }
     // Integrate rectangular chips over one ADC aperture, interpolating the
@@ -293,12 +323,12 @@ impl Signal {
         }
     }
 }
-fn generate(dir: &Path, moving: bool) -> io::Result<()> {
+fn generate(dir: &Path, scenario: Scenario) -> io::Result<()> {
     std::fs::create_dir(dir)?;
     let mut iq = BufWriter::new(File::create_new(dir.join("File_L5.dat"))?);
-    let signals: Vec<_> = (0..6).map(|k| Signal::new(k, moving)).collect();
+    let signals: Vec<_> = (0..6).map(|k| Signal::new(k, scenario)).collect();
     let mut bytes = vec![0u8; 2 * MS * 100];
-    for block in 0..if moving { 900 } else { 360 } {
+    for block in 0..scenario.seconds() * 10 {
         bytes
             .par_chunks_exact_mut(2 * MS)
             .enumerate()
@@ -306,7 +336,7 @@ fn generate(dir: &Path, moving: bool) -> io::Result<()> {
                 let ms = block * 100 + k;
                 let mut buf = vec![Z::default(); MS];
                 for s in &signals {
-                    s.add(ms, moving, &mut buf);
+                    s.add(ms, scenario.moving(), &mut buf);
                 }
                 for (x, p) in buf.iter().zip(out.as_chunks_mut::<2>().0) {
                     p[0] = (x.re * 12.).round() as i8 as u8;
@@ -363,17 +393,31 @@ fn report(label: &str, mut values: Vec<f64>) -> f64 {
     );
     rms
 }
-fn verify(dir: &Path, moving: bool, out: &Path) -> io::Result<()> {
+fn verify(dir: &Path, scenario: Scenario, out: &Path) -> io::Result<()> {
+    let moving = scenario.moving();
+    let faults = scenario.faults();
     std::fs::create_dir(out)?;
     let file = |name: &str| File::create_new(out.join(name)).map(BufWriter::new);
     let mut epochs = file("truth.csv")?;
     let mut ranges = file("ranges.csv")?;
-    writeln!(epochs,"sample,week,sow,x,y,z,vx,vy,vz,qualified,used,position_error_m,velocity_error_mps,time_error_ns,est_x,est_y,est_z,est_vx,est_vy,est_vz")?;
-    writeln!(ranges,"sample,prn,rho_m,clock_s,ion_m,trop_m,tgd_s,isc_q_s,q_delay_s,health,ephemeris,measured_m,clock_origin_m,range_error_m,code_week,code_sow")?;
+    let mut observables = file("observables.csv")?;
+    writeln!(
+        observables,
+        "sample,prn,code_week,code_sow,pseudorange_m,doppler_hz,health,ephemeris,qualified,used"
+    )?;
+    writeln!(
+        epochs,
+        "sample,week,sow,x,y,z,vx,vy,vz,qualified,used,position_error_m,velocity_error_mps,time_error_ns,est_x,est_y,est_z,est_vx,est_vy,est_vz"
+    )?;
+    writeln!(
+        ranges,
+        "sample,prn,rho_m,clock_s,ion_m,trop_m,tgd_s,isc_q_s,q_delay_s,health,ephemeris,measured_m,clock_origin_m,range_error_m,code_week,code_sow"
+    )?;
     let mut pos = vec![];
     let mut vel = vec![];
     let mut time = vec![];
     let mut errors = vec![];
+    let mut doppler = vec![];
     let mut counts = std::collections::BTreeMap::new();
     let mut pages = std::collections::BTreeSet::new();
     let mut eligible = 0;
@@ -392,8 +436,8 @@ fn verify(dir: &Path, moving: bool, out: &Path) -> io::Result<()> {
             for ev in e.events {
                 if let Event::Frame(f) = ev {
                     let start = (f.next_tow_s as i32 + 302400 - 6).rem_euclid(604800) - 302400;
-                    assert_eq!(Sv::new(f.prn as usize - 1).page(start, moving), f.bits);
-                    assert!(!moving || start != 30);
+                    assert_eq!(Sv::new(f.prn as usize - 1).page(start, faults), f.bits);
+                    assert!(!faults || start != 30);
                     assert!(pages.insert((f.prn, start)));
                 }
             }
@@ -407,8 +451,8 @@ fn verify(dir: &Path, moving: bool, out: &Path) -> io::Result<()> {
             // MT10 at 0 retires G01-03 until the next one finishes at 30.
             // Lost MT11 at 30 leaves the one ending at 12 valid only to 36.
             let tx = t - Sv::new(0).path(t, moving).i;
-            let unhealthy = moving && (6.0..30.0).contains(&tx);
-            let missing = moving && (36.0..60.0).contains(&tx);
+            let unhealthy = faults && (6.0..30.0).contains(&tx);
+            let missing = faults && (36.0..60.0).contains(&tx);
             let ready = tx >= -6.0 && !missing;
             let expected = ready && !unhealthy;
             let mut n = 0;
@@ -416,10 +460,42 @@ fn verify(dir: &Path, moving: bool, out: &Path) -> io::Result<()> {
                 let sv = Sv::new(r.prn as usize - 1);
                 let d = sv.path(t, moving);
                 let healthy = !(unhealthy && r.prn <= 3);
-                assert_eq!(r.health, (tx >= -18.).then_some(healthy));
+                let health = (tx >= -18.).then_some(healthy);
+                let code = t - d.q;
+                // The phase derivative uses the carrier path, including the opposite
+                // ionospheric sign. Q5 group delay would bias the Doppler reference.
+                let hz = RF
+                    * (sv.path(t - 0.01, moving).carrier - sv.path(t + 0.01, moving).carrier)
+                    / 0.02;
+                doppler.push((r.doppler_hz - hz).abs());
+                writeln!(
+                    observables,
+                    "{},{},{},{},{},{hz},{},{},{},{expected}",
+                    e.sample,
+                    r.prn,
+                    W - i32::from(code < 0.),
+                    code.rem_euclid(604800.),
+                    d.q * C,
+                    health.map(|h| h.to_string()).unwrap_or_default(),
+                    ready && healthy,
+                    ready && healthy
+                )?;
+                assert_eq!(r.health, health);
                 assert_eq!(r.ephemeris, ready && healthy);
                 assert_eq!(r.pseudorange_m.is_some(), ready && healthy);
                 assert_eq!(r.code_time.is_some(), tx >= -18.);
+                assert_eq!(
+                    e.solution
+                        .as_ref()
+                        .is_some_and(|p| p.used_prns.contains(&r.prn)),
+                    expected
+                );
+                assert_eq!(
+                    e.velocity
+                        .as_ref()
+                        .is_some_and(|v| v.used_prns.contains(&r.prn)),
+                    expected
+                );
                 if let Some(code) = r.code_time {
                     assert!(((relative(code) - t + d.q) * C).abs() < 2.0);
                 }
@@ -513,17 +589,26 @@ fn verify(dir: &Path, moving: bool, out: &Path) -> io::Result<()> {
     )?;
     epochs.flush()?;
     ranges.flush()?;
-    println!("samples={samples} frames={} counts={counts:?} eligible={eligible} missed={missed} false_fix={false_fix}",pages.len());
-    assert_eq!(pages.len(), if moving { 78 } else { 30 });
+    observables.flush()?;
+    println!(
+        "samples={samples} frames={} counts={counts:?} eligible={eligible} missed={missed} false_fix={false_fix}",
+        pages.len()
+    );
+    // The initial partial page and the faulted MT11 cannot be decoded.
+    assert_eq!(
+        pages.len(),
+        6 * (scenario.seconds() / 6 - 1 - usize::from(faults))
+    );
     assert!(split_week);
     let r = report("range_m", errors);
+    let hz = report("doppler_hz", doppler);
     let p = report("position_m", pos);
     let nv = vel.len();
     let v = report("velocity_mps", vel);
     let dt = report("time_ns", time);
-    assert_eq!(samples, if moving { 90 } else { 36 } * 30690000);
+    assert_eq!(samples, scenario.seconds() as u64 * 30690000);
     // Ideal strong-signal regression limits, not field accuracy claims.
-    assert!(r < 1. && p < 1. && v < 0.2 && dt < 5.);
+    assert!(r < 1. && p < 1. && v < 0.2 && dt < 5. && hz < 0.2);
     assert_eq!((missed, false_fix, nv), (0, 0, eligible));
     Ok(())
 }
@@ -532,18 +617,21 @@ fn main() -> io::Result<()> {
     let mode = args.next().unwrap();
     let dst = args.next().unwrap();
     let dir = Path::new(&dst);
-    match mode.to_str().unwrap() {
-        "static" | "dynamic" => {
-            let moving = mode == "dynamic";
-            generate(dir, moving)?;
-            verify(dir, moving, &dir.join("validation"))
-        }
-        "check-static" | "check-dynamic" => verify(
-            dir,
-            mode == "check-dynamic",
-            Path::new(&args.next().expect("new results directory")),
-        ),
-        "recording" => recording(dir),
-        _ => panic!("unknown mode"),
+    let mode = mode.to_str().unwrap();
+    if mode == "recording" {
+        return recording(dir);
     }
+    let scenario = match mode.strip_prefix("check-").unwrap_or(mode) {
+        "static" => Scenario::Static,
+        "dynamic" => Scenario::Dynamic,
+        "sustained" => Scenario::Sustained,
+        _ => panic!("unknown mode"),
+    };
+    let out = if mode.starts_with("check-") {
+        args.next().expect("new results directory").into()
+    } else {
+        generate(dir, scenario)?;
+        dir.join("validation")
+    };
+    verify(dir, scenario, &out)
 }
