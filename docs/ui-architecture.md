@@ -161,8 +161,8 @@ An open menu or project editor handles Escape first.
 
 **Recent** lists the newest runs first. Within each list, repeated names include
 their run IDs. Searching by `#ID` also shows the ID. The right edge shows a
-short local time for today or a date for older runs. A star, failure, cancellation
-or replay status takes priority over the date. Hover or focus a run to see its
+short local time for today or a date for older runs. Favorites, failures,
+cancellations and replay indicators appear beside it. Hover or focus a run to see its
 full timestamp, source, ID, status and snapshot size. Hover over the section
 heading for library file usage. An empty library hides search and filters.
 
@@ -175,7 +175,7 @@ project selection. **Queue**, **Recent** and **Key events** collapse independent
 Search temporarily hides **Key events**. Select an event to jump to its epoch
 and focus the associated satellite when available.
 
-Hover over a row or move keyboard focus to it to reveal **…** in place of
+Hover over a row or move keyboard focus to it to reveal **…** to the right of
 the timestamp. Tab reaches the menu button. Use it to toggle the favorite star, edit
 the name, notes or project, or choose **Delete analysis…**. Opening the menu
 keeps the current replay selected. Use the arrow keys to move between available

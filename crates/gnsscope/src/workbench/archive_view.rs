@@ -490,8 +490,8 @@ fn record_row(
     } else {
         name.to_owned()
     };
-    // The last 28 pt belong to the actions button. Reveal it in place of the
-    // timestamp, keeping the name and its markers still under the pointer.
+    // Keep time inside the replay button. Only the name yields space to a
+    // second marker. The menu has its own hit target even when it is hidden.
     let control = entry_button(t, selected)
         .gap(ITEM_GAP)
         .key(format!("record-{id}"))
@@ -524,23 +524,18 @@ fn record_row(
                 .label(i18n::tr(title))
                 .help(i18n::tr(title))
         }))
+        .children(stamp.map(|time| {
+            row().w(40.).justify_end().child(
+                literal(time, SECONDARY, t.quiet)
+                    .key(format!("record-time-{id}"))
+                    .a11y_hidden(),
+            )
+        }))
         .keyboard_focus_only()
         .preserve_focus_on_press(true);
     entry_row(t, selected)
         .key(format!("record-row-{id}"))
         .child(activate_button(control, move |s, _| s.open_replay(id)))
-        .children(
-            stamp
-                .filter(|_| !favorite && mark.is_none() && state.run_menu.as_ref() != Some(&menu))
-                .map(|time| {
-                    literal(time, SECONDARY, t.quiet)
-                        .key(format!("record-time-{id}"))
-                        .pin(None, Some(6.), Some(RELATED_GAP), None)
-                        .inert()
-                        .a11y_hidden()
-                        .group_opacity(1., 0.)
-                }),
-        )
         .child(menu.trigger(state, t))
 }
 

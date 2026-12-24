@@ -1373,7 +1373,23 @@ def check_run_actions(render, path):
         assert idle['record-1']['rect'][1] - idle['record-2']['rect'][1] == 31
         assert idle['record-status-2']['help'] == ('失败' if lang == 'zh-Hans' else 'Failed')
         assert idle['archive-count']['opacity'] == 0
-        visible_in(idle, 'record-time-1', 'runs-scroll')
+        def check_dates(screen):
+            for i in (1, 2):
+                stamp = f'record-time-{i}'
+                visible_in(screen, stamp, f'record-{i}')
+                assert screen[stamp]['text'] == idle[stamp]['text']
+                assert screen[stamp]['rect'] == idle[stamp]['rect']
+                end = 0
+                for part in ('record-name', 'run-starred', 'record-status', 'record-time', 'run-more'):
+                    key = f'{part}-{i}'
+                    if key in screen:
+                        x, _, w, _ = screen[key]['rect']
+                        assert end <= x and w > 0, (library, key, x, end)
+                        end = x + w
+            right = [sum(screen[f'record-time-{i}']['rect'][::2]) for i in (1, 2)]
+            assert abs(right[0] - right[1]) < .5, (library, right)
+
+        check_dates(idle)
         visible_in(idle, 'jump-REACQ', 'runs-scroll')
         assert ('快照' if lang == 'zh-Hans' else 'Snapshot') in idle['record-1']['help']
         assert ('库文件占用' if lang == 'zh-Hans' else 'Library files') in idle['archive-toggle']['help']
@@ -1382,7 +1398,8 @@ def check_run_actions(render, path):
         visible_in(hover, 'run-more-2', 'runs-dock')
         selected = show('selected-hover', hover='record-1', dwell=.15)
         visible_in(selected, 'run-more-1', 'runs-scroll')
-        assert selected['record-time-1']['opacity'] == 0
+        check_dates(selected)
+        check_dates(hover)
         collapsed = show('collapsed-events', 'landmarks-toggle')
         assert 'jump-REACQ' not in collapsed and 'jump-LOSS' not in collapsed
         history = show('collapsed-history', 'archive-toggle')
@@ -1396,10 +1413,10 @@ def check_run_actions(render, path):
                                                      'record-name-1', 'record-name-2'])
         starred = show('starred', 'run-more-1', 'run-favorite-1')
         check_same_rects(idle, starred, library, ['record-1', 'record-name-1', 'run-more-1'])
-        star = starred['run-starred-1']['rect']
-        assert star[0] + star[2] <= starred['run-more-1']['rect'][0] and 'record-time-1' not in starred
+        check_dates(starred)
         visible_in(starred, 'run-starred-1', 'record-1')
         marked = show('starred-failure', 'run-more-2', 'run-favorite-2')
+        check_dates(marked)
         star = marked['run-starred-2']['rect']
         status = marked['record-status-2']['rect']
         assert star[0] + star[2] < status[0] and status[1] <= star[1] < status[1] + status[3], library
@@ -1421,6 +1438,7 @@ def check_run_actions(render, path):
                 visible_in(screen, key, 'runs-dock')
 
         menu = show('menu', 'run-more-2')
+        check_dates(menu)
         assert menu['record-2']['inert'] and menu['run-more-2']['help']
         for key in ['run-actions', 'run-favorite-2', 'run-edit-2', 'run-delete-2']:
             inside(menu[key], width, height, library)
