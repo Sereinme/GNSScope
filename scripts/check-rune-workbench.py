@@ -218,6 +218,29 @@ def check_same_rects(before, after, name, keys):
         assert all(abs(a - b) <= 0.5 for a, b in zip(first, second)), (name, key, first, second)
 
 
+def check_icon_motion(render, before):
+    """Capture actual press frames without settling the animation first."""
+    key = 'next-epoch'
+    events = [dict(t=t, type=kind, key=key) for t, kind in
+              ((.3, 'move'), (.5, 'down'), (.7, 'up'))]
+    x, y, w, h = before[key]['rect']
+    scales = []
+    for phase, at in [('press', .517), ('held', .6), ('release', .75), ('rest', .95)]:
+        screen = render('icon-' + phase, events=[e for e in events if e['t'] <= at],
+                        capture_at=at, scale=2)
+        check_same_rects(before, screen, phase, ('play', 'last-epoch', 'timeline-controls'))
+        button = screen[key]
+        left, top, width, height = button['rect']
+        assert abs(left + width / 2 - x - w / 2) < .1, phase
+        assert abs(top + height / 2 - y - h / 2) < .1, phase
+        assert button['help'] == before[key]['help'] and button['focusable'], phase
+        assert screen['cursor-time']['text'] == ('T + 4.000 s' if at < .7 else 'T + 4.100 s'), phase
+        scales.append(button['scale'])
+    pressing, held, releasing, rest = scales
+    assert .89 < held < pressing < 1 and held < releasing < rest == 1, scales
+    check_same_rects(before, screen, 'rest', (key,))
+
+
 def check_sidebar_drags(render, before):
     for dock, grip, dx, stationary in (
             ('runs-dock', 'resize-runs', 24, ('configuration-dock',)),
@@ -1860,6 +1883,7 @@ def main():
             check_timeline(screen, size, 0, 12_000)
             check_partitions(screen, size)
             if size == '1568x900':
+                check_icon_motion(render, screen)
                 check_sidebar_drags(render, screen)
                 visible_in(screen, 'sat-g19', 'Overview')
         for size in ('540x520', '1080x760', '1081x760', '1568x900'):

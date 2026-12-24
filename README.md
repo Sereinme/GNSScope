@@ -10,7 +10,7 @@ GNSScope is an offline Rust software receiver for **recorded GPS signals**. Proc
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/v083/workflow/overview-en-light.png">
-  <img src="docs/screenshots/v083/workflow/overview-en-dark.png" alt="GNSScope 0.8.3 preview at 4.000 s with the sky plot, position, C/N₀ history, satellite table and one loss and recovery on the timeline">
+  <img src="docs/screenshots/v083/icons/overview-en-dark.png" alt="GNSScope 0.8.3 preview at 4.000 s with the sky plot, position, C/N₀ history, satellite table and one loss and recovery on the timeline">
 </picture>
 
 | [GPS L5 · Position fix](#inspect-gps-l5-and-compare-three-bands) | [GPS L5 · Too few observations](#inspect-gps-l5-and-compare-three-bands) |
