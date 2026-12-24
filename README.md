@@ -6,7 +6,7 @@ GNSScope is an offline Rust software receiver for **recorded GPS signals**. Proc
 
 [Download GNSScope 0.8.2](https://github.com/Sereinme/GNSScope/releases/tag/v0.8.2) · [18-second simulated walkthrough](docs/screenshots/v080/review.gif) · [Release notes](docs/releases/v0.8.2.md#english) · [Backup and rollback](#back-up-and-roll-back)
 
-**0.8.3 development preview** · Select a run in the sidebar to switch directly to its saved view. The title bar identifies the current run, leaving more room for the charts and satellite table. [Compare with 0.8.2](docs/validation/0.8.3/README.md).
+**0.8.3 development preview** · Select a run in the sidebar to resume its saved view. Open [Commands](docs/validation/0.8.3/README.md#commands-and-new-analysis) over the charts to split the view, enter focus layout or jump to an epoch. [Compare with 0.8.2](docs/validation/0.8.3/README.md#one-current-run).
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/v083/workbench-light.png">
@@ -67,7 +67,7 @@ In [Inspector](docs/screenshots/v082/inspector-panels.png), pin G16 at 4.000 s a
 
 *Why does Δt read 1.3 s?* The last valid sample was at 5.1 s, just before the loss event at 5.2 s. Lock returned at 6.4 s. The events are 1.2 s apart and the valid readings are 1.3 s apart. Only those two readings contribute to the mean.
 
-Use the four-corner icon in the title bar to enter focus layout. Click it again to restore the sidebars at their previous widths. See [chart and layout controls](crates/gnsscope/README.md) for more options.
+Open **Commands** (`⌘K` on macOS, `Ctrl+K` on Windows and Linux). Try `G16 PLL` or `6.4 s`. Use ↑ and ↓ to select a result and Enter to run it. Press Esc or click outside to return to your view. Choose **Enter focus layout** to hide both sidebars. The four-corner button then restores their previous widths. For two views of the same run, choose **Split analysis**.
 
 To process a signal through the receiver without a recording, choose **PRN 1 demo**. It generates synthetic single-satellite IQ. **Zero IQ** exercises the receiver with silent input.
 
@@ -75,11 +75,11 @@ To process a signal through the receiver without a recording, choose **PRN 1 dem
 
 Hover over a toolbar icon to see its action and any keyboard shortcut. The analysis tabs keep their names visible.
 
-1. Click **New analysis** in **Runs**. Click **Choose recording…** or drop the file onto the window. Check that **L1 C/A** is selected in [Configuration](docs/screenshots/v082/inspector-draft.png).
+1. In **Runs**, click [New analysis](docs/screenshots/v083/draft.png). Choose a recording or drop it onto the window. Check that **L1 C/A** is selected in **Configuration**. The [recording check](docs/screenshots/v083/recording.png) shows the available duration and expected input for the selected file.
 2. Set **Layout** to **I/Q** for interleaved pairs or **I only** for real samples. Choose signed `Int8` or signed little-endian `Int16 LE`. Enter the recorded **Sample rate** in whole kSps (1023–24000) and **IF offset** in Hz. Each I/Q pair or single real value counts as one sample. Keep the original sample rate for either layout.
 3. Enter a positive **Analysis window** in milliseconds. For five minutes, enter `300000`. Processing starts at the beginning and stops at the requested duration or the end of the file, whichever comes first. Defaults are interleaved `Int16 LE`, 4 Msps, 120 seconds and all GPS PRNs.
 4. Review the recording check, acquisition grid, tracking loops and navigation policy, then select **Start analysis**. Rune can read a matching LabSat INI file. RINEX navigation fallback is opt-in.
-5. Choose **Export CSV** in the title bar or press `⌘E` on macOS or `Ctrl+E` on Windows and Linux. At the smallest widths, use **Commands → Export observations as CSV** or the same shortcut. Each row identifies an epoch and satellite. Missing measurements stay blank. `elapsed_ms` is the snapshot time and `pvt_age_ms` is the age of the displayed solution.
+5. Choose **Commands → Export observations as CSV** or press `⌘E` on macOS or `Ctrl+E` on Windows and Linux. On **Observations** the title bar also shows a download button when space permits. Each row identifies an epoch and satellite. Missing measurements stay blank. `elapsed_ms` is the snapshot time and `pvt_age_ms` is the age of the displayed solution.
 
 Use **I only** at a nonzero intermediate frequency (IF) with the sampled signal band clear of its mirror. **Recording check** warns when the Doppler search overlaps its mirror near zero or half the sample rate. Check the actual bandwidth against the recorder settings. At zero IF or `|IF| = sample rate / 2`, the Doppler sign is ambiguous. The tests used generated samples and real-IF data derived from interleaved IQ. An independent I-only capture remains unverified. L2C, L2C CM and L5 require interleaved `Int8` I/Q.
 

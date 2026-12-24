@@ -37,8 +37,12 @@ At a no-fix epoch, inspect Q5 locks, I5 CRC-valid frames, MT10 health and qualif
 ## Workbench
 
 - **Runs** shows the current job, pending queue, and searchable library. **New analysis**
-  opens an editable draft titled **Start a new analysis**. Pick or drop an IQ file, review the imported metadata and
-  receiver settings, and start processing. When a job is active, a new request joins
+  opens an editable draft. The [draft](../crates/gnsscope/src/workbench/draft.rs)
+  offers file selection, drag and drop, receiver presets and a simulated preview
+  when idle. Input warnings can appear before a file is selected. After selection,
+  the recording check uses the file length and sample format to show the available
+  duration, analysis window and expected input. Start processing from Configuration
+  or from the draft when the sidebar is hidden. When a job is active, a new request joins
   the queue. Open **…** on a waiting job to move it up, move it down or remove
   it from the queue. When the next job starts, any open queue menu closes.
 - **Analysis** shows Overview, Signal, Acquisition, Tracking, Navigation,
@@ -82,12 +86,20 @@ Select a run in **Runs** to replace the current analysis. The title bar shows
 one ID and name, even with Runs hidden. Long names truncate in the middle and
 show in full on hover. A draft, a queued job and a live run show their own
 source or action. Back and Forward appear together after the first navigation
-within a run. Opening Commands or Experiment comparison hides the navigation,
-export and split buttons. Compact windows show **Show analysis** to return
-from a sidebar or either auxiliary view. With less than 560 pt available
-after native window controls, **Export observations as CSV** and **Split
-analysis** remain available in Commands and by shortcut. CM, L2C and L5 keep
-their CSV buttons beside the diagnostics and omit the duplicate toolbar icon.
+within a run. Compact windows show **Show analysis** to return from a sidebar
+or Experiment comparison. The title bar offers **Export CSV** on Observations
+when at least 560 pt remain after native window controls. **Export observations
+as CSV** is available from Commands or `Cmd+E` (`Ctrl+E` on Windows and Linux)
+across L1 C/A analysis pages. CM, L2C and L5 keep their named CSV buttons
+beside the diagnostics.
+
+The [command palette](../crates/gnsscope/src/workbench/shell/palette.rs) opens
+with `Cmd+K` or `Ctrl+K`. It keeps the existing view mounted under a Rune modal.
+Only the results scroll. Up and Down select an action, Enter runs it, and a
+query edit resets the selection and scroll offset. Esc and outside clicks
+dismiss the palette without acting on the view below. **Split analysis** and
+**Enter focus layout** appear first for L1 C/A runs with snapshots. The title
+bar adds a direct exit button while focus layout is active.
 
 The eight text buttons select analysis pages within the current run. Open the event list
 from the timeline, where **A** marks the reference time. The timeline controls
@@ -318,7 +330,10 @@ library target other Rune revisions. The local icon buttons use 16 pt glyphs in 
 controls. The smallest title bar uses 24 pt targets to fit the window chrome.
 `navigation` supplies a neutral selection fill, hover and pressed states and
 a keyboard focus ring. Analysis pages, chart modes, event filters, settings,
-experiment selection and export choices use the same visual rules. Satellite
+experiment selection, command results and export choices use the same visual
+rules. The Runs menus and command palette share `popup` borders and shadows.
+The palette is at most 560 pt wide and maintains 16 pt side margins in a
+540 pt window. Its 48 pt search row stays above 32 pt action rows. Satellite
 colors, data plots and warning cues retain their domain-specific encodings.
 
 At 769 pt of analysis width and above, Overview shows the position readout
