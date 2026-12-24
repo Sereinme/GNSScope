@@ -6,11 +6,11 @@ GNSScope 是用 Rust 编写的 **GPS 离线软件接收机**。可分别处理 L
 
 [下载 GNSScope 0.8.2](https://github.com/Sereinme/GNSScope/releases/tag/v0.8.2) · [18 秒模拟演示](docs/screenshots/v080/review-zh.gif) · [版本说明](docs/releases/v0.8.2.md#简体中文) · [备份与回退](#备份与回退)
 
-**0.8.3 开发预览** · 点击左侧记录即可回到上次查看的位置。在图表上方打开[命令面板](docs/validation/0.8.3/README.md#commands-and-new-analysis)，可以分屏、进入专注布局或跳到指定历元。[查看与 0.8.2 的同历元对照](docs/validation/0.8.3/README.md#one-current-run)。
+**0.8.3 开发预览** · 点击左侧记录即可回到上次查看的位置。打开[命令面板](docs/validation/0.8.3/README.md#commands-and-new-analysis)，可以分屏、进入专注布局或跳到指定历元。[查看图表和时间轴的变化](docs/validation/0.8.3/README.md#charts-timeline-and-inspector) · [与 0.8.2 的同历元对照](docs/validation/0.8.3/README.md#one-current-run)。
 
 <picture>
-  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/v083/workbench-zh.png">
-  <img src="docs/screenshots/v083/workbench-dark-zh.png" alt="GNSScope 0.8.3 开发版，记录 #1 在 4.000 秒的天空图、定位结果和载噪比历史，时间轴上方可见五行卫星数据">
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/v083/analysis/overview-zh-light.png">
+  <img src="docs/screenshots/v083/analysis/overview-zh-dark.png" alt="GNSScope 0.8.3 开发版在 4.000 秒的天空图、定位结果、载噪比历史和卫星表，时间轴显示一次确认失锁和一次恢复锁定">
 </picture>
 
 | [GPS L5 · 已定位](#检查-gps-l5-并对照三个频段) | [GPS L5 · 观测量不足](#检查-gps-l5-并对照三个频段) |
@@ -64,10 +64,11 @@ Linux 的 DEB 包会安装桌面入口和 GNSScope 图标。如果从 `tar.gz` �
 
 1. 在**总览**中选中 G16，观察天空图、载噪比曲线和卫星表如何联动。
 2. 点击左侧**关键事件**中的**确认失锁**，时间轴跳到 **5.2 秒**。G16 从天空图中消失，载噪比曲线出现缺口，跟踪星数从 8 降为 7。
-3. 点击**恢复锁定**跳到 **6.4 秒**，切到**跟踪**页，选中 G16，点击**打开单星同步诊断**，查看[四条同步曲线](docs/screenshots/v080/single-zh.png)。
-4. 返回多星跟踪，双击图表下方的 G16 数值图例，单独查看它的曲线。点 **A**，再点击缺口左端的 **5.1 秒**。点 **B**，再点击右端的 **6.4 秒**。双击图表可以展开大图，按 Esc 返回。
+3. 点击**恢复锁定**跳到 **6.4 秒**，切到[跟踪](docs/screenshots/v083/analysis/tracking-zh.png)页。如果 G16 尚未选中，点击它的编号。点击**打开单星同步诊断**，查看[四条同步曲线和导航状态带](docs/screenshots/v083/analysis/single-zh.png)。
+4. 返回多星跟踪。开发版中，单击 **G16 编号左侧的短线**可隐藏或显示曲线，双击可单独查看 G16，再次双击恢复全部。
+5. [测量缺口](docs/screenshots/v083/analysis/measure-zh.png)时，点 **A**，再点缺口前最后一个有效点 **5.1 秒**。点 **B**，再点恢复后的第一个有效点 **6.4 秒**。双击图表可以展开大图，按 Esc 返回。
 
-在 4.000 秒时选中 G16，点[检查器](docs/screenshots/v082/inspector-panels-zh.png)顶部的图钉，再跳到失锁时刻。图表跟随游标，右栏保留固定时的读数。再次点图钉即可查看失锁时的缺测项。折叠**卫星**后，编号和锁定状态仍留在标题旁，方便与导航电文或 PVT 解算对照。
+在 4.000 秒时选中 G16，点[检查器](docs/screenshots/v083/analysis/inspector-zh.png)顶部的图钉，再跳到失锁时刻。图表和状态栏跟随游标，右栏仍显示第 41 个快照的读数。再次点图钉即可查看失锁时的缺测项。宽窗时间轴会列出可见范围内确认失锁和恢复锁定的次数。悬停在标记上可查看详情，完整记录见事件日志。
 
 *为什么 Δt 是 1.3 秒？* 失锁事件出现在 5.2 秒，最后一条有效读数在 5.1 秒。到 6.4 秒重新锁定时，两个事件相隔 1.2 秒，两条有效读数相隔 1.3 秒。区间均值只计算这两条读数。
 
@@ -182,7 +183,7 @@ GNSSCOPE_RUNE_LIBRARY=/path/to/copy/rune-runs.sqlite3 \
 
 ### 分屏、导航与恢复
 
-在标题栏或命令面板选择**分屏分析**，或按 `⌘\`（Windows/Linux 为 `Ctrl+\`）。可以在左侧打开**跟踪**并选择 G31，进入单星跟踪，再在右侧打开**观测量**并选择 G16。两侧各自保留选星，共用当前解算任务和回放历元。点击面板标题切换活动侧，页签、命令和检查器随之切换。分析区宽度小于 1000 pt 时，用顶部的左右面板切换按钮。点击一侧的 `×` 关闭该侧，也可用同一个分屏快捷键关闭另一侧。
+在命令面板选择[分屏分析](docs/screenshots/v083/analysis/split-zh.png)，或按 `⌘\`（Windows/Linux 为 `Ctrl+\`）。可以在左侧打开**跟踪**并选择 G31，进入单星跟踪，再在右侧打开**观测量**并选择 G16。两侧各自保留选星，共用当前解算任务和回放历元。点击面板标题切换活动侧，页签、命令和检查器随之切换。分析区宽度小于 1000 pt 时，用顶部的左右面板切换按钮。点击一侧的 `×` 关闭该侧，也可用同一个分屏快捷键关闭另一侧。
 
 标题栏的**后退／前进**按钮和 `⌘[`／`⌘]`（Windows/Linux 为 `Ctrl+[`／`Ctrl+]`）可恢复之前的页面、选星、历元与分屏状态。打开另一条解算任务记录会建立新的导航历史。右键可打开分析页签、卫星项和事件项的操作菜单，在另一侧打开页面或单星跟踪，也可跳转到事件快照。用 `Esc` 或点击菜单外部关闭，菜单内可用方向键和 `Enter` 操作。
 

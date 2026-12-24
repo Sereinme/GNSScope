@@ -6,11 +6,11 @@ GNSScope is an offline Rust software receiver for **recorded GPS signals**. Proc
 
 [Download GNSScope 0.8.2](https://github.com/Sereinme/GNSScope/releases/tag/v0.8.2) · [18-second simulated walkthrough](docs/screenshots/v080/review.gif) · [Release notes](docs/releases/v0.8.2.md#english) · [Backup and rollback](#back-up-and-roll-back)
 
-**0.8.3 development preview** · Select a run in the sidebar to resume its saved view. Open [Commands](docs/validation/0.8.3/README.md#commands-and-new-analysis) over the charts to split the view, enter focus layout or jump to an epoch. [Compare with 0.8.2](docs/validation/0.8.3/README.md#one-current-run).
+**0.8.3 development preview** · Select a run in the sidebar to resume its saved view. Open [Commands](docs/validation/0.8.3/README.md#commands-and-new-analysis) to split the view, enter focus layout or jump to an epoch. [See the updated charts and timeline](docs/validation/0.8.3/README.md#charts-timeline-and-inspector) · [Compare with 0.8.2](docs/validation/0.8.3/README.md#one-current-run).
 
 <picture>
-  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/v083/workbench-light.png">
-  <img src="docs/screenshots/v083/workbench.png" alt="GNSScope 0.8.3 preview showing run 1 at 4.000 s with the sky plot, position, C/N₀ history and five satellite rows above the timeline">
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/v083/analysis/overview-en-light.png">
+  <img src="docs/screenshots/v083/analysis/overview-en-dark.png" alt="GNSScope 0.8.3 preview at 4.000 s with the sky plot, position, C/N₀ history, satellite table and one loss and recovery on the timeline">
 </picture>
 
 | [GPS L5 · Position fix](#inspect-gps-l5-and-compare-three-bands) | [GPS L5 · Too few observations](#inspect-gps-l5-and-compare-three-bands) |
@@ -62,10 +62,11 @@ An empty library opens a 12-second **SIMULATED** preview. To return to it later,
 
 1. Select **G16** in **Overview**. The sky view, C/N₀ history and satellite table share the selection.
 2. Under **Key events**, choose **Confirmed loss** at **5.2 s**. G16 drops out of the sky view and its C/N₀ trace has a gap. The tracked count falls from eight to seven.
-3. Choose **Lock restored** at **6.4 s**. In **Tracking**, select G16 and choose **Open single-satellite tracking** to inspect the [four synchronized traces](docs/screenshots/v080/single.png).
-4. Return to multi-satellite tracking. Double-click G16 in the value legend to isolate its trace. Click **A**, then the left edge of the gap at **5.1 s**. Click **B**, then the right edge at **6.4 s**. Double-click the plot to expand it and press Esc to return.
+3. Choose **Lock restored** at **6.4 s**. In [Tracking](docs/screenshots/v083/analysis/tracking-en.png), click the **G16** label if it is not already selected. Choose **Open single-satellite tracking** to inspect the [four synchronized traces and navigation band](docs/screenshots/v083/analysis/single-en.png).
+4. Return to multi-satellite tracking. In the preview, click the **short line to the left of G16** to hide or show the trace. Double-click it to isolate G16. Double-click it again to restore all traces.
+5. To [measure the gap](docs/screenshots/v083/analysis/measure-en.png), click **A** and then the last point before the gap at **5.1 s**. Click **B** and then the first point after it at **6.4 s**. Double-click the plot to expand it and press Esc to return.
 
-In [Inspector](docs/screenshots/v082/inspector-panels.png), pin G16 at 4.000 s and jump to the loss. The inspector holds the original epoch while the plots follow the cursor. Unpin to inspect the gap. Collapse **Satellite** to keep the channel status in view while you read the navigation message or position.
+In [Inspector](docs/screenshots/v083/analysis/inspector-en.png), pin G16 at 4.000 s and jump to the loss. The pinned snapshot stays at 41 of 120 while the plots and status bar follow the cursor. Unpin to inspect the gap. When space permits, the timeline shows confirmed losses and recoveries in the visible interval. Hover over a marker for details or open the event log.
 
 *Why does Δt read 1.3 s?* The last valid sample was at 5.1 s, just before the loss event at 5.2 s. Lock returned at 6.4 s. The events are 1.2 s apart and the valid readings are 1.3 s apart. Only those two readings contribute to the mean.
 

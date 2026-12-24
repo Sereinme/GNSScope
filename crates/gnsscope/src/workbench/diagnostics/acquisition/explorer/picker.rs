@@ -1,8 +1,6 @@
-use crate::workbench::{BODY, ITEM_GAP, Icon, MONO, RELATED_GAP, Theme, label, navigation};
+use crate::workbench::{BODY, ITEM_GAP, Icon, MONO, RELATED_GAP, Theme, label, navigation, popup};
 use crate::{State, i18n};
-use rune::{
-    Align, Color, El, HasPopup, Key, KeyEvent, ScrollSpec, Side, Transition, Tx, col, el, row,
-};
+use rune::{Align, El, HasPopup, Key, KeyEvent, ScrollSpec, Side, Transition, Tx, col, el, row};
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
@@ -181,25 +179,13 @@ pub(super) fn popover(
         content = content.child(tiles);
     }
 
-    col()
+    popup(t)
         .key(POPOVER)
         .role("menu")
         .label(i18n::tr(TITLE))
         .w(width)
         .min_h(0.0)
         .padding(RELATED_GAP)
-        .radius(8.0)
-        .fill(if t.light {
-            t.panel
-        } else {
-            t.panel.mix(t.sidebar, 0.55)
-        })
-        .border(1.0, t.border)
-        .shadow(
-            4.0,
-            16.0,
-            Color::BLACK.alpha(if t.light { 0.18 } else { 0.50 }),
-        )
         .anchored_fit(pane.control_key(BUTTON), Side::Bottom, Align::Start, 5.0)
         .anchored_in(if pane.split() {
             pane.side.key()

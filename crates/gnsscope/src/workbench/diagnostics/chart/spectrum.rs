@@ -8,8 +8,8 @@ use crate::i18n;
 use crate::preferences::Language;
 use crate::workbench::diagnostics::widgets::card;
 use crate::workbench::{
-    BODY, ITEM_GAP, Icon, PLOT_PAD, RELATED_GAP, TITLE, Theme, icon_button, icons::marker_button,
-    label, literal, scale_x,
+    BODY, ITEM_GAP, Icon, PLOT_PAD, RELATED_GAP, TITLE, Theme, activate_button, icon_button,
+    icons::marker_button, label, literal, scale_x,
 };
 use rune::{Cursor, El, Key, Phase, Shape, canvas_with, col, el, row};
 use std::rc::Rc;
@@ -238,14 +238,40 @@ pub(in crate::workbench::diagnostics) fn view(
     update_hover(&data, x, view);
 
     let mut tools = row().flex_wrap().center_y().gap(ITEM_GAP);
+    let measured = view.markers != [None; 2];
+    if measured {
+        tools = tools.child(activate_button(
+            icon_button(
+                t,
+                "spectrum-clear-markers",
+                "Clear A and B",
+                Icon::Close,
+                false,
+                false,
+            ),
+            |state, tx| {
+                let view = &mut state.diagnostics.charts.spectrum;
+                view.markers = [None; 2];
+                view.tool = Tool::Seek;
+                tx.focus(
+                    state.control_key(state.active_side(), "spectrum"),
+                    tx.by_keys(),
+                );
+            },
+        ));
+    }
     for (key, title, icon, factor) in [
-        ("spectrum-zoom-in", "Zoom in", Icon::Plus, Some(0.5)),
-        ("spectrum-zoom-out", "Zoom out", Icon::Minus, Some(2.0)),
         ("spectrum-reset", "Reset chart view", Icon::Reset, None),
+        ("spectrum-zoom-out", "Zoom out", Icon::Minus, Some(2.0)),
+        ("spectrum-zoom-in", "Zoom in", Icon::Plus, Some(0.5)),
     ] {
+        if view.x.is_none() && factor != Some(0.5) {
+            continue;
+        }
         let data = Rc::clone(&data);
-        tools = tools.child(icon_button(t, key, title, icon, false, disabled).on_press(
-            move |state: &mut State| {
+        tools = tools.child(activate_button(
+            icon_button(t, key, title, icon, false, disabled),
+            move |state, tx| {
                 let view = &mut state.diagnostics.charts.spectrum;
                 let x = data.span(view);
                 let anchor = view
@@ -256,6 +282,12 @@ pub(in crate::workbench::diagnostics) fn view(
                     .map_or(0.5, |f| x.fraction(f));
                 view.x = factor.and_then(|scale| data.zoom(x, anchor, scale));
                 view.hover.clear();
+                if view.x.is_none() {
+                    tx.focus(
+                        state.control_key(state.active_side(), "spectrum"),
+                        tx.by_keys(),
+                    );
+                }
             },
         ));
     }
@@ -292,21 +324,6 @@ pub(in crate::workbench::diagnostics) fn view(
             }),
         );
     }
-    tools = tools.child(
-        icon_button(
-            t,
-            "spectrum-clear-markers",
-            "Clear A and B",
-            Icon::Close,
-            false,
-            view.markers == [None; 2],
-        )
-        .on_press(|state: &mut State| {
-            let view = &mut state.diagnostics.charts.spectrum;
-            view.markers = [None; 2];
-            view.tool = Tool::Seek;
-        }),
-    );
     let paint_data = Rc::clone(&data);
     let layout_data = Rc::clone(&data);
     let side = state.side;
@@ -371,36 +388,38 @@ pub(in crate::workbench::diagnostics) fn view(
             )
     };
     let [a_ink, b_ink] = marker_inks(t);
-    let measurements = row()
-        .w_full()
-        .min_w(0.0)
-        .flex_wrap()
-        .gap(RELATED_GAP)
-        .key("spectrum-measurements")
-        .child(reading(
-            "spectrum-measure-a",
-            "A",
-            displayed(markers[0]),
-            a_ink,
-            192.0,
-            1.0,
-        ))
-        .child(reading(
-            "spectrum-measure-b",
-            "B",
-            displayed(markers[1]),
-            b_ink,
-            192.0,
-            1.0,
-        ))
-        .child(reading(
-            "spectrum-delta-frequency",
-            "Δf",
-            controls::delta_text(delta, 3, "Hz"),
-            t.muted,
-            136.0,
-            0.0,
-        ));
+    let measurements = measured.then(|| {
+        row()
+            .w_full()
+            .min_w(0.0)
+            .flex_wrap()
+            .gap(RELATED_GAP)
+            .key("spectrum-measurements")
+            .child(reading(
+                "spectrum-measure-a",
+                "A",
+                displayed(markers[0]),
+                a_ink,
+                192.0,
+                1.0,
+            ))
+            .child(reading(
+                "spectrum-measure-b",
+                "B",
+                displayed(markers[1]),
+                b_ink,
+                192.0,
+                1.0,
+            ))
+            .child(reading(
+                "spectrum-delta-frequency",
+                "Δf",
+                controls::delta_text(delta, 3, "Hz"),
+                t.muted,
+                136.0,
+                0.0,
+            ))
+    });
     Some(
         card(t, "spectrum-panel")
             .child(
@@ -435,7 +454,7 @@ pub(in crate::workbench::diagnostics) fn view(
                             )),
                     ),
             )
-            .child(measurements)
+            .children(measurements)
             .child(history::view(state, t, history, x, &data)),
     )
 }

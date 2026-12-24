@@ -28,7 +28,6 @@ mod sky;
 
 const HEAD: TextStyle = TITLE;
 const VALUE: TextStyle = TextStyle::new(13., 530.).features("'tnum' 1");
-const NOTE: TextStyle = TextStyle::new(10.0, 650.0).mono().tracking(1.4);
 const DEFAULT_PLOT_HEIGHT: f32 = 196.0;
 const MIN_PLOT_HEIGHT: f32 = 168.0;
 const MAX_PLOT_HEIGHT: f32 = 240.0;
@@ -405,7 +404,7 @@ fn tag(text: impl Into<String>, ink: Color, x: f32, y: f32, width: f32, align: A
 fn empty(text: &str, t: Theme) -> El {
     el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .center()
-        .child(label(text, NOTE, t.quiet))
+        .child(super::empty_message(t, text))
 }
 
 fn kv(name: &str, value: String, ink: Color, t: Theme) -> El {
@@ -662,7 +661,7 @@ mod tests {
         }
         rt.update(|s, _| s.choose_page(Page::Tracking));
         rt.frame(0.3);
-        assert!(has_swatch(&rt, "tracking-prn-g31"));
+        assert!(!has_swatch(&rt, "tracking-prn-g31"));
         assert!(has_swatch(&rt, "tracking-history-legend-g31"));
     }
 
@@ -727,14 +726,13 @@ mod tests {
         assert_eq!(ink(&rt, "tracking-selected-status", "G31"), satellite_ink);
         assert_eq!(ink(&rt, "tracking-prn-g31", "G31"), satellite_ink);
         let legend = node(&rt, "tracking-history-legend-g31");
-        assert!(rt.elements().iter().any(|el| {
-            el.path.starts_with(&legend.path)
-                && el
-                    .text
-                    .as_deref()
-                    .is_some_and(|text| text.starts_with("G31 "))
-                && el.text_color == Some(satellite_ink)
-        }));
+        let select = node(&rt, "tracking-prn-g31");
+        assert_eq!(legend.rect[1], select.rect[1]);
+        assert_eq!(legend.rect[0] + legend.rect[2], select.rect[0]);
+        assert_eq!(
+            node(&rt, "tracking-prn-value-g31").text_color,
+            Some(satellite_ink)
+        );
         assert_eq!(node(&rt, "tracking-history").rect, chart_rect);
         assert_eq!(
             node(&rt, "tracking-selected-status").rect[3],
@@ -962,17 +960,25 @@ mod tests {
                 .iter()
                 .any(|el| !el.exiting && el.text.as_deref() == Some(text))
         };
-        assert!(has_text(&rt, "G27 40.0"));
+        let tracking_value = |rt: &Runtime<State>| {
+            rt.elements()
+                .into_iter()
+                .find(|el| !el.exiting && el.key.as_deref() == Some("tracking-prn-value-g27"))
+                .and_then(|el| el.text)
+                .unwrap()
+        };
+        assert_eq!(tracking_value(&rt), "40.0");
 
         rt.update(|s, _| s.select(1));
         rt.frame(0.2);
         assert_eq!(rt.state.cursor(), 1);
         assert!(has(&rt, "tracking-prn-g27"));
         assert!(!has(&rt, "track-g27"));
-        assert!(!has_text(&rt, "G27 41.0"));
+        assert_eq!(tracking_value(&rt), "—");
         rt.update(|s, _| s.select(2));
         rt.frame(0.2);
-        assert!(has(&rt, "track-g27") && has_text(&rt, "G27 42.0"));
+        assert!(has(&rt, "track-g27"));
+        assert_eq!(tracking_value(&rt), "42.0");
 
         rt.update(|s, _| {
             s.ui.language = Language::Chinese;

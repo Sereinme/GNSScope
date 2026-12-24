@@ -1,8 +1,8 @@
 use super::*;
 use crate::actions::Metric;
-use rune::text_input;
 mod event_log;
 mod markers;
+pub(crate) use markers::MarkerCache;
 use markers::Markers;
 mod ruler;
 use ruler::Ruler;
@@ -136,14 +136,7 @@ pub(super) fn view(s: &State, t: Theme, width: f32) -> El {
         let pad = ((hi - lo) * 0.12).max(if metric == Metric::Pdop { 0.1 } else { 0.5 });
         ((lo - pad).max(0.), hi + pad)
     };
-    let marks = Markers::new(
-        run,
-        cfg,
-        visible,
-        locked_prns.as_ref(),
-        s.ui.timeline_events,
-        s.ui.language,
-    );
+    let marks = tr.markers.get(s, run, visible, locked_prns.as_ref());
     let focus = (start..=start + span)
         .contains(&ms)
         .then(|| (ms - start) as f32 / span as f32);
@@ -153,7 +146,7 @@ pub(super) fn view(s: &State, t: Theme, width: f32) -> El {
         .map(|a| (a - start) as f32 / span as f32);
     let plot_width = (width - 2. * PANEL_INSET).max(1.);
     let ruler = Ruler::new(start, span, plot_width);
-    let graph_height = if width < 720. { 42. } else { 54. };
+    let graph_height = if width < 720. { 40. } else { 44. };
     let painted_marks = marks.clone();
     let annotations = s
         .annotations()
@@ -229,7 +222,7 @@ pub(super) fn view(s: &State, t: Theme, width: f32) -> El {
     };
     let scrub = tr
         .scrub
-        .view(t, visible, n > 0, marks)
+        .view(t, visible, n > 0, marks.clone())
         .a11y_value(format!("{ms} milliseconds"))
         .range_value(selected as f64, 0., n.saturating_sub(1) as f64)
         .child(graph)
@@ -348,60 +341,9 @@ pub(super) fn view(s: &State, t: Theme, width: f32) -> El {
         .grow(1.)
         .min_w(0.)
         .self_stretch();
-    if s.ui.timeline_events && width >= 942. + extra {
-        // Reveal the legend within the space between controls as the timeline widens.
-        let mut legend = row()
-            .key("timeline-event-legend")
-            .pin(Some(0.), Some(0.), None, Some(0.))
-            .center_y()
-            .gap(ITEM_GAP)
-            .transition(Transition::none())
-            .instant_changes()
-            .child(el().key("event-legend").w(1.).h(14.).fill(t.separator));
-        for kind in [
-            "ACQ",
-            "TRK",
-            "NAV",
-            "FIX",
-            "confirmed-loss",
-            "trial-failed",
-            "lock-restored",
-        ] {
-            legend = legend.child(
-                row()
-                    .center_y()
-                    .gap(ITEM_GAP)
-                    .px(2.)
-                    .child(
-                        if matches!(
-                            kind,
-                            "ACQ" | "FIX" | "confirmed-loss" | "trial-failed" | "lock-restored"
-                        ) {
-                            canvas(
-                                Shape::new()
-                                    .fill([[4., 0.], [8., 4.], [4., 8.], [0., 4.]], ink(kind, t)),
-                            )
-                            .size(8., 8.)
-                        } else {
-                            dot(ink(kind, t)).size(5., 5.)
-                        },
-                    )
-                    .child(literal(
-                        match kind {
-                            "confirmed-loss" => "LOSS",
-                            "trial-failed" => "TRIAL",
-                            "lock-restored" => "LOCK",
-                            _ => kind,
-                        },
-                        CAPTION,
-                        t.muted,
-                    ))
-                    .help(i18n::tr(
-                        crate::loss::Incident::filter(kind)
-                            .map_or(kind, crate::loss::Incident::label),
-                    )),
-            );
-        }
+    if width >= 942. + extra
+        && let Some(legend) = marks.lock_summary(t)
+    {
         spacer = spacer.clip_soft(0.).child(legend);
     }
     if s.completed_run_id().is_some() && n > 0 {
@@ -525,21 +467,17 @@ pub(super) fn view(s: &State, t: Theme, width: f32) -> El {
         .border_sides([1., 0., 0., 0.], t.separator)
         .gap(ITEM_GAP)
         .px(PANEL_INSET)
-        .py(RELATED_GAP)
+        .py(ITEM_GAP)
         .child(bar.key("timeline-controls"))
         .child(scrub)
 }
 
 pub(super) fn events(s: &State, t: Theme, cx: &Cx<State>) -> El {
-    let input = text_input(&s.transport.jump, MONO)
+    let input = value_input(t, &s.transport.jump)
         .key("jump-seconds")
         .label(i18n::tr("Time in seconds"))
-        .single_line()
         .w(92.)
-        .padding(6.)
-        .fill(t.field)
-        .border(1., t.border)
-        .color(t.ink)
+        .min_w(92.)
         .placeholder(i18n::tr("Seconds"), t.quiet)
         .on_edit(|s: &mut State| &mut s.transport.jump)
         .on_submit(|s: &mut State, _| s.jump_input());

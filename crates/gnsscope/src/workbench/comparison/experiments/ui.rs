@@ -1,5 +1,4 @@
 use super::*;
-use rune::text_input;
 mod summary;
 pub(super) use summary::statistic_labels;
 
@@ -33,15 +32,9 @@ fn name(s: &State, r: &Record) -> String {
         .unwrap_or_else(|| source_title(&r.source))
 }
 fn input(s: &State, t: Theme, i: usize, key: &'static str, hint: &'static str) -> El {
-    text_input(&s.experiments.edits[i], MONO)
+    crate::workbench::value_input(t, &s.experiments.edits[i])
         .key(key)
         .label(hint)
-        .single_line()
-        .color(t.ink)
-        .padding(6.)
-        .radius(CONTROL_RADIUS)
-        .border(1., t.border)
-        .focus_ring(1., 1., t.cyan)
         .placeholder(hint, t.quiet)
         .help(hint)
         .on_edit(move |s: &mut State| &mut s.experiments.edits[i])

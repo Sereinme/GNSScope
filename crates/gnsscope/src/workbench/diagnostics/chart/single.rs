@@ -398,10 +398,11 @@ pub(in crate::workbench::diagnostics) fn view(
             Span::checked(lo.max(data.full.low), hi.min(data.full.high)),
         ))
     });
-    let x = interaction
-        .x
-        .or_else(|| review.as_ref().and_then(|(_, _, span)| *span))
+    let default_range = review
+        .as_ref()
+        .and_then(|(_, _, span)| *span)
         .unwrap_or(data.full);
+    let x = interaction.x.unwrap_or(default_range);
     let ink = satellite_color(prn, t);
     let readout = Rc::new(Readout::default());
     readout.update(&data, x, state);
@@ -410,7 +411,16 @@ pub(in crate::workbench::diagnostics) fn view(
         let data = Rc::clone(&data);
         let control =
             icon_button(t, state.control_key(key), title, icon, false, false).help_keys([shortcut]);
-        crate::workbench::activate_button(control, move |s, _| zoom_at_cursor(s, &data, x, factor))
+        crate::workbench::activate_button(control, move |s, tx| {
+            zoom_at_cursor(s, &data, x, factor);
+            let next = s.diagnostics.single_tracking.x.unwrap_or(default_range);
+            if factor.is_none() || next == data.full {
+                tx.focus(
+                    s.control_key(s.active_side(), "tracking-single-zoom-in"),
+                    tx.by_keys(),
+                );
+            }
+        })
     };
     let reported = locked::prns(&run.epochs);
     let header = row()
@@ -446,26 +456,32 @@ pub(in crate::workbench::diagnostics) fn view(
                                 .collect();
                             crate::workbench::loss_view::compare_button(state, t, &peers)
                         }))
+                        // Review starts at the incident. Zooming out may show the
+                        // entire run, where reset still returns to the incident.
+                        .children((x != default_range).then(|| {
+                            zoom_button(
+                                "tracking-single-reset",
+                                "Reset chart view",
+                                Icon::Reset,
+                                None,
+                                "0",
+                            )
+                        }))
+                        .children((x != data.full).then(|| {
+                            zoom_button(
+                                "tracking-single-zoom-out",
+                                "Zoom out on time",
+                                Icon::Minus,
+                                Some(2.0),
+                                "−",
+                            )
+                        }))
                         .child(zoom_button(
                             "tracking-single-zoom-in",
                             "Zoom in on time",
                             Icon::Plus,
                             Some(0.5),
                             "+",
-                        ))
-                        .child(zoom_button(
-                            "tracking-single-zoom-out",
-                            "Zoom out on time",
-                            Icon::Minus,
-                            Some(2.0),
-                            "−",
-                        ))
-                        .child(zoom_button(
-                            "tracking-single-reset",
-                            "Reset chart view",
-                            Icon::Reset,
-                            None,
-                            "0",
                         )),
                 )
                 .child(toggle(state, t)),
@@ -528,11 +544,11 @@ pub(in crate::workbench::diagnostics) fn view(
                 .padding(CONTROL_GAP)
                 .fill(t.field.alpha(0.94))
                 .child(
-                    label(message, UI_DETAIL, t.muted)
-                        .key("tracking-single-no-locked-data")
-                        .wrap(),
+                    crate::workbench::empty_message(t, message)
+                        .key("tracking-single-no-locked-data"),
                 )
         }));
+    let legend = legend(t, &data);
     let canvas = bind(canvas, data, readout, x, t, state);
     let plot = col()
         .min_w(0.0)
@@ -561,7 +577,7 @@ pub(in crate::workbench::diagnostics) fn view(
             &prns,
             |id| satellite_color(id, t),
         )))
-        .child(col().gap(RELATED_GAP).child(plot).child(legend(t)))
+        .child(col().gap(RELATED_GAP).child(plot).children(legend))
 }
 
 fn lane_height(height: f32) -> f32 {
@@ -618,7 +634,19 @@ fn metric_labels(data: &Data, readout: &Readout, lane: f32, t: Theme, ink: Color
     labels
 }
 
-fn legend(t: Theme) -> El {
+fn legend(t: Theme, data: &Data) -> Option<El> {
+    // Keep the key stable during zoom and playback, using only states recorded for this PRN.
+    let restored = data.epochs.iter().any(|epoch| epoch.reacquisition);
+    if data.navigation.is_empty() && !restored {
+        return None;
+    }
+    let caption = |full: &str, short: &str| {
+        if t.stacked() && full != short {
+            label(short, UI_DETAIL, t.muted).help(i18n::tr(full))
+        } else {
+            label(full, UI_DETAIL, t.muted)
+        }
+    };
     let mut legend = row()
         .center_y()
         .flex_wrap()
@@ -632,7 +660,16 @@ fn legend(t: Theme) -> El {
         Nav::Subframes,
         Nav::Ephemeris,
     ] {
+        if !data.navigation.iter().any(|span| span.status == status) {
+            continue;
+        }
         let (height, ink) = status.style(t);
+        let short = match status {
+            Nav::Unlocked => "Unconfirmed",
+            Nav::Lost => "Lost",
+            Nav::NoNavigation => "No NAV",
+            _ => status.label(),
+        };
         legend = legend.child(
             row()
                 .center_y()
@@ -643,16 +680,17 @@ fn legend(t: Theme) -> El {
                         .fill(ink)
                         .radius(if status == Nav::Ephemeris { 4.5 } else { 1.0 }),
                 )
-                .child(label(status.label(), MONO, t.muted)),
+                .child(caption(status.label(), short)),
         );
     }
-    legend.child(
+    Some(legend.children(restored.then(|| {
         row()
+            .key("tracking-single-restored")
             .center_y()
             .gap(CONTROL_GAP)
             .child(Icon::Next.draw(11.0, t.cyan))
-            .child(label("Lock restored", MONO, t.muted)),
-    )
+            .child(caption("Lock restored", "Restored"))
+    })))
 }
 
 fn readout_label(text: &LiveText, key: &str, t: Theme) -> El {

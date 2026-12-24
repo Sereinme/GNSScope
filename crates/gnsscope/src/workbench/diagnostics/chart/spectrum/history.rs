@@ -545,11 +545,10 @@ pub(super) fn view(s: &Analysis<'_>, t: Theme, h: Arc<History>, x: Span, data: &
     .into_iter()
     .enumerate()
     {
-        if (i == 4 && !water) || (i == 3 && !water && !peak) {
+        if (i == 2 && !peak) || (i == 4 && !water) || (i == 3 && !water && !peak) {
             continue;
         }
-        let button = icon_button(t, s.control_key(key), title, icon, active, i == 2 && !peak)
-            .checked(active);
+        let button = icon_button(t, s.control_key(key), title, icon, active, false).checked(active);
         let button = if i < 3 {
             button.help_keys([["W", "P", "R"][i]])
         } else {

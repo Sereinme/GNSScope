@@ -117,6 +117,11 @@ fn inspector_pin_keeps_snapshot_and_prn_and_unpin_reveals_the_tracking_gap() {
     let mut rt = runtime(Language::English);
     assert_eq!(text(&rt, "inspector-prn"), "G31");
     assert_eq!(text(&rt, "inspector-time"), "46.999 s");
+    assert!(rt.find("inspector-epoch").is_none());
+    assert!(rt.find("inspector-locked").is_none());
+    assert!(rt.find("inspector-events").is_none());
+    assert!(rt.find("inspector-pvt-age").is_none());
+    assert_eq!(text(&rt, "inspector-pvt-kind"), "No fix");
     assert_eq!(text(&rt, "inspector-cn0"), "37.5 dB-Hz");
     assert_eq!(text(&rt, "inspector-pll"), "0.930");
     tap(&mut rt, "inspector-pin");
@@ -125,6 +130,9 @@ fn inspector_pin_keeps_snapshot_and_prn_and_unpin_reveals_the_tracking_gap() {
     settle(&mut rt);
     assert_eq!(rt.state.cursor_ms(), 109_662);
     assert_eq!(rt.state.focus_prn, Some(16));
+    assert_eq!(text(&rt, "inspector-epoch"), "1 / 4");
+    assert_eq!(text(&rt, "inspector-locked"), "1");
+    assert_eq!(text(&rt, "inspector-pvt-age"), MISSING);
     assert_eq!(text(&rt, "inspector-prn"), "G31");
     assert_eq!(text(&rt, "inspector-time"), "46.999 s");
     assert_eq!(text(&rt, "inspector-cn0"), "37.5 dB-Hz");
@@ -147,6 +155,29 @@ fn inspector_pin_keeps_snapshot_and_prn_and_unpin_reveals_the_tracking_gap() {
             format!("{prior} · 147 ms")
         );
     }
+}
+
+#[test]
+fn pvt_details_follow_the_page_until_the_user_expands_or_folds_them() {
+    let mut rt = runtime(Language::English);
+    let details = |rt: &Runtime<State>| {
+        assert_eq!(text(rt, "inspector-pvt-kind"), "No fix");
+        rt.find("inspector-pvt-age").is_some()
+    };
+    assert!(!details(&rt));
+    tap(&mut rt, "view-tracking");
+    assert!(details(&rt));
+    tap(&mut rt, "view-overview");
+    assert!(!details(&rt));
+    activate(&mut rt, "inspector-position-toggle", Key::Enter);
+    tap(&mut rt, "view-tracking");
+    tap(&mut rt, "view-overview");
+    assert!(details(&rt));
+    activate(&mut rt, "inspector-position-toggle", Key::Text(" ".into()));
+    tap(&mut rt, "view-navigation");
+    tap(&mut rt, "inspector-pin");
+    assert!(!details(&rt));
+    assert_eq!(text(&rt, "inspector-epoch"), "1 / 4");
 }
 
 #[test]
@@ -341,6 +372,7 @@ fn inspector_legacy_snapshot_uses_only_fields_actually_recorded() {
     assert_eq!(text(&rt, "inspector-cn0"), "37.5 dB-Hz");
     assert_eq!(text(&rt, "inspector-pll"), MISSING);
     assert_eq!(text(&rt, "inspector-nav-state"), MISSING);
+    activate(&mut rt, "inspector-position-toggle", Key::Enter);
     assert_eq!(text(&rt, "inspector-pvt-age"), MISSING);
     assert!(rt.find("inspector-pll-prior").is_none());
 }
@@ -355,6 +387,9 @@ fn compact_inspector_tabs_switch_in_place_and_acquisition_uses_the_scan_provider
     let mut compact = Runtime::new(state, crate::workbench::view, (540., 520.), Env::default());
     settle(&mut compact);
     tap(&mut compact, "nav-config");
+    assert_eq!(text(&compact, "inspector-locked"), "8");
+    assert!(compact.find("inspector-pvt-age").is_some());
+    assert!(compact.find("inspector-epoch").is_none());
     let (dock, _) = compact.presented("configuration-dock").unwrap();
     for key in ["inspector-tab", "configuration-tab", "inspector-pin"] {
         let (rect, _) = compact.presented(key).unwrap();

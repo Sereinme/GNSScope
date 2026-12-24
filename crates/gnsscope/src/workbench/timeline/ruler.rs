@@ -96,7 +96,7 @@ impl Ruler {
                 (x - LABEL / 2., Align::Center)
             };
             strip = strip.child(
-                literal(self.label(ms), TextStyle::new(10.5, 510.).mono(), t.muted)
+                literal(self.label(ms), AXIS_LABEL, t.muted)
                     .key(format!("ruler-{ms}"))
                     .absolute(left.max(0.), 0.)
                     .w(LABEL)

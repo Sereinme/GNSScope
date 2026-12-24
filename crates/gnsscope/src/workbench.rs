@@ -2,7 +2,7 @@ use crate::receiver::Source;
 use crate::{Dock, Selection, State, Status};
 
 mod archive_view;
-pub(crate) use archive_view::{RunMenu, open_search};
+pub(crate) use archive_view::{Landmarks, RunMenu, open_search};
 mod cm_view;
 pub(crate) mod comparison;
 mod config_view;
@@ -39,7 +39,7 @@ use rune::{
     Color, Cursor, Cx, El, Phase, ScrollSpec, Shape, Transition, canvas, canvas_with, col, el, row,
     text,
 };
-pub(crate) use timeline::Scrub;
+pub(crate) use timeline::{MarkerCache, Scrub};
 
 pub(crate) const TITLEBAR_HEIGHT: f32 = 44.0;
 const PANEL_INSET: f32 = 12.0;
@@ -50,6 +50,7 @@ const CONTROL_RADIUS: f32 = 6.0;
 const CONTROL_SIZE: f32 = 28.;
 const PLOT_PAD: f32 = 7.0;
 const SPECTRUM_FLOOR: f32 = -100.0;
+const AXIS_LABEL: TextStyle = TextStyle::new(10.5, 540.0).mono().tracking(0.08);
 
 #[derive(Clone, Copy)]
 struct Theme {
@@ -69,6 +70,12 @@ struct Theme {
     amber: Color,
     cyan: Color,
     danger: Color,
+}
+
+impl Theme {
+    fn stacked(self) -> bool {
+        self.content_width - 2. * PANEL_INSET < 745.
+    }
 }
 
 fn theme(ui: Preferences, system_dark: bool) -> Theme {
@@ -210,6 +217,29 @@ fn source_title(source: &Source) -> String {
 }
 fn literal(value: impl Into<String>, style: TextStyle, ink: Color) -> El {
     text(value.into()).font(style).color(ink)
+}
+fn editor(t: Theme, edit: &rune::TextEdit, style: TextStyle) -> El {
+    rune::text_input(edit, style)
+        .min_w(0.)
+        .padding(6.)
+        .color(t.ink)
+}
+
+fn input_field(t: Theme, edit: &rune::TextEdit, style: TextStyle) -> El {
+    editor(t, edit, style)
+        .radius(CONTROL_RADIUS)
+        .fill(t.field)
+        .hover(t.ink.alpha(0.055))
+        .border(1., t.border)
+        .focus_ring(1., 0., t.cyan)
+}
+
+fn value_input(t: Theme, edit: &rune::TextEdit) -> El {
+    input_field(t, edit, MONO).single_line().h(CONTROL_SIZE)
+}
+
+fn empty_message(t: Theme, message: impl Into<String>) -> El {
+    label(message, BODY, t.quiet).min_w(0.).wrap()
 }
 fn panel(t: Theme) -> El {
     col().padding(PANEL_INSET).gap(RELATED_GAP).fill(t.panel)

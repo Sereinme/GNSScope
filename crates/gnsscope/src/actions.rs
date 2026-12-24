@@ -74,6 +74,8 @@ pub(super) struct Transport {
     // An explicit jump or step can ask to reveal the same epoch again.
     pub event_reveal: usize,
     pub anchor: Option<usize>,
+    pub landmarks: workbench::Landmarks,
+    pub markers: workbench::MarkerCache,
     pub scrub: workbench::Scrub,
     pub jump: TextEdit,
     last_tick: Option<f64>,

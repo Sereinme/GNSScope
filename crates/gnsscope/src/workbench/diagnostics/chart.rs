@@ -14,8 +14,8 @@ use crate::State;
 use crate::i18n;
 use crate::preferences::Accent;
 use crate::workbench::{
-    CONTROL_RADIUS, ITEM_GAP as CONTROL_GAP, Icon, MONO, PANEL_INSET as INSET, PLOT_PAD,
-    RELATED_GAP, Theme, color, icon_button, label, literal, scale_x,
+    CONTROL_RADIUS, ITEM_GAP as CONTROL_GAP, Icon, PANEL_INSET as INSET, PLOT_PAD, RELATED_GAP,
+    Theme, color, icon_button, label, literal, scale_x,
 };
 use crate::workspace::{Analysis, Side};
 use interaction::{Gesture, Hover, Interaction, Playback, Pointer, Span, Tool};
@@ -59,6 +59,7 @@ pub(super) struct Charts {
     controls_height: f32,
 }
 
+pub(super) use controls::tracking_legend;
 pub(super) use inspector::inspector_rows;
 
 impl Charts {
@@ -483,7 +484,8 @@ pub(super) fn view_with_controls(
         |time, step| format!("{} s", axis::number(time, step)),
     );
     let axis_unit = if id == Id::Tracking {
-        label(data.unit, MONO, t.muted)
+        label(data.unit, axis::FONT, t.muted)
+            .align(rune::Align::End)
             .key(id.element(if shadowed { "inline-unit" } else { "unit" }))
             .help(i18n::tr(
                 "Event ticks show acquisition, reacquisition and loss of lock.",
@@ -523,9 +525,10 @@ pub(super) fn view_with_controls(
                 .child(row().gap(RELATED_GAP).child(y_axis).child(plot.grow(1.0)))
                 .child(row().gap(RELATED_GAP).child(axis_unit.w(58.0)).child(ticks)),
         )
-        .child(controls::legend(
-            t, id, &data, current, state, shadowed, focus,
-        ));
+        .children(
+            (id != Id::Tracking)
+                .then(|| controls::legend(t, &data, current, interaction, shadowed)),
+        );
     if interaction.markers != [None; 2] {
         body = body.child(controls::measurements(t, id, &data, interaction, shadowed));
     }

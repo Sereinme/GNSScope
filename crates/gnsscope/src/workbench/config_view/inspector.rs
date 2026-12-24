@@ -98,23 +98,23 @@ pub(super) fn view(state: &State, run: &Run, t: Theme) -> El {
     } else {
         l.choose("Cursor epoch", "游标历元")
     };
-    let summary = measurements()
-        .key("inspector-run")
-        .child(value_row(
-            t,
-            "inspector-time",
-            title,
-            snapshot.map_or_else(
-                || MISSING.into(),
-                |_| {
-                    format!(
-                        "{:.3} s",
-                        run.epoch_ms(ctx.index, state.shown_settings()) as f64 / 1000.
-                    )
-                },
-            ),
-        ))
-        .child(value_row(
+    let mut summary = measurements().key("inspector-run").child(value_row(
+        t,
+        "inspector-time",
+        title,
+        snapshot.map_or_else(
+            || MISSING.into(),
+            |_| {
+                format!(
+                    "{:.3} s",
+                    run.epoch_ms(ctx.index, state.shown_settings()) as f64 / 1000.
+                )
+            },
+        ),
+    ));
+    // The status bar follows the cursor. A pinned snapshot can be a different epoch.
+    if inspector.pinned() {
+        summary = summary.child(value_row(
             t,
             "inspector-epoch",
             l.choose("Snapshot", "快照"),
@@ -122,8 +122,10 @@ pub(super) fn view(state: &State, run: &Run, t: Theme) -> El {
                 || MISSING.into(),
                 |_| format!("{} / {}", ctx.index + 1, run.epochs.len()),
             ),
-        ))
-        .child(value_row(
+        ));
+    }
+    if inspector.pinned() || state.compact() {
+        summary = summary.child(value_row(
             t,
             "inspector-locked",
             l.choose("Confirmed locks", "确认锁定星数"),
@@ -131,6 +133,7 @@ pub(super) fn view(state: &State, run: &Run, t: Theme) -> El {
                 .and_then(|e| locked::count(&e.telemetry.satellites))
                 .map_or_else(|| MISSING.into(), |count| count.to_string()),
         ));
+    }
     let mut view = col()
         .key("inspector-panel")
         .gap(if state.compact() { RELATED_GAP } else { 12. })
@@ -164,11 +167,55 @@ pub(super) fn view(state: &State, run: &Run, t: Theme) -> El {
     }
     let telem = &epoch.telemetry;
     // A loss warning stays visible when channel measurements are folded.
-    let channel = ctx.prn.map(|prn| channel_status(l, prn, telem, t));
-    view.child(Group::Satellite.section(state, t, channel, || satellite(state, run, ctx, telem, t)))
+    if let Some(prn) = ctx.prn {
+        view = view.child(Group::Satellite.section(
+            state,
+            t,
+            Some(channel_status(l, prn, telem, t)),
+            || satellite(state, run, ctx, prn, telem, t),
+        ));
+    } else {
+        view = view.child(
+            literal(
+                l.choose(
+                    "Select a satellite to inspect its channel.",
+                    "选择卫星以查看其通道。",
+                ),
+                SECONDARY,
+                t.muted,
+            )
+            .key("inspector-no-satellite")
+            .px(RELATED_GAP)
+            .wrap(),
+        );
+    }
+    let kind = telem.position.as_ref().map_or_else(
+        || l.choose("No fix", "未定位").into(),
+        |fix| i18n::translated(l, &fix.kind),
+    );
+    let solution = literal(
+        &kind,
+        SECONDARY,
+        if telem.position.is_some() {
+            t.ink
+        } else {
+            t.amber
+        },
+    )
+    .key("inspector-pvt-kind")
+    .min_w(0.)
+    .truncate()
+    .help(format!(
+        "{} · {kind}",
+        l.choose("Selected solution", "最终选中解")
+    ));
+    view = view
         .child(Group::Navigation.section(state, t, None, || navigation(l, ctx.prn, telem, t)))
-        .child(Group::Position.section(state, t, None, || position(l, telem, t)))
-        .child(Group::Events.section(state, t, None, || events(l, ctx.prn, telem, t)))
+        .child(Group::Position.section(state, t, Some(solution), || position(l, telem, t)));
+    if let Some(entries) = events(l, ctx.prn, telem, t) {
+        view = view.child(Group::Events.section(state, t, None, || entries));
+    }
+    view
 }
 
 fn channel_status(l: Language, prn: u8, telem: &Telemetry, t: Theme) -> El {
@@ -189,23 +236,16 @@ fn channel_status(l: Language, prn: u8, telem: &Telemetry, t: Theme) -> El {
         .child(literal(status, SECONDARY, status_ink).key("inspector-channel"))
 }
 
-fn satellite(state: &State, run: &Run, ctx: context::Context, telem: &Telemetry, t: Theme) -> El {
+fn satellite(
+    state: &State,
+    run: &Run,
+    ctx: context::Context,
+    prn: u8,
+    telem: &Telemetry,
+    t: Theme,
+) -> El {
     let l = state.ui.language;
     let mut card = measurements();
-    let Some(prn) = ctx.prn else {
-        return card.child(
-            literal(
-                l.choose(
-                    "Select a satellite to inspect its channel.",
-                    "选择卫星以查看其通道。",
-                ),
-                SECONDARY,
-                t.muted,
-            )
-            .key("inspector-no-satellite")
-            .wrap(),
-        );
-    };
     let sat = telem.satellites.iter().find(|sat| sat.prn == prn);
     for track in context::tracking(state, run, ctx, prn) {
         let name = track.name;
@@ -319,23 +359,12 @@ fn navigation(l: Language, prn: Option<u8>, telem: &Telemetry, t: Theme) -> El {
 
 fn position(l: Language, telem: &Telemetry, t: Theme) -> El {
     let fix = telem.position.as_ref();
-    let kind = fix.map_or_else(
-        || l.choose("No fix", "未定位").into(),
-        |fix| i18n::translated(l, &fix.kind),
-    );
-    let mut card = measurements()
-        .child(value_row(
-            t,
-            "inspector-pvt-kind",
-            l.choose("Selected solution", "最终选中解"),
-            kind,
-        ))
-        .child(value_row(
-            t,
-            "inspector-pvt-age",
-            l.choose("Solution age", "解算时龄"),
-            millis(fix.and_then(|fix| fix.age_ms.or(telem.pvt_age_ms))),
-        ));
+    let mut card = measurements().child(value_row(
+        t,
+        "inspector-pvt-age",
+        l.choose("Solution age", "解算时龄"),
+        millis(fix.and_then(|fix| fix.age_ms.or(telem.pvt_age_ms))),
+    ));
     if let Some(fix) = fix {
         card = card
             .child(value_row(
@@ -372,7 +401,7 @@ fn position(l: Language, telem: &Telemetry, t: Theme) -> El {
     card
 }
 
-fn events(l: Language, prn: Option<u8>, telem: &Telemetry, t: Theme) -> El {
+fn events(l: Language, prn: Option<u8>, telem: &Telemetry, t: Theme) -> Option<El> {
     let mut card = measurements();
     let mut entries = telem
         .events
@@ -380,16 +409,7 @@ fn events(l: Language, prn: Option<u8>, telem: &Telemetry, t: Theme) -> El {
         .enumerate()
         .filter(|(_, event)| prn.is_none_or(|prn| event_prn(event).is_none_or(|id| id == prn)))
         .peekable();
-    if entries.peek().is_none() {
-        return card.child(
-            literal(
-                l.choose("No events for this selection.", "当前选择无事件。"),
-                UI_DETAIL,
-                t.muted,
-            )
-            .wrap(),
-        );
-    }
+    entries.peek()?;
     let mut grouped = false;
     while let Some((index, event)) = entries.next() {
         let mut count = 1;
@@ -430,7 +450,7 @@ fn events(l: Language, prn: Option<u8>, telem: &Telemetry, t: Theme) -> El {
             .wrap(),
         );
     }
-    card
+    Some(card)
 }
 
 // Use stable indices even when a page has no scan or no A/B interval.
@@ -467,14 +487,26 @@ impl Group {
             Self::Position => ("inspector-position", l.choose("PVT solution", "PVT 解算")),
             Self::Events => ("inspector-events", l.choose("Events at epoch", "历元事件")),
         };
-        let closed = state.panels.inspector_closed[self as usize];
+        // Only the full overview already shows the same PVT readouts. An explicit
+        // fold choice travels across pages and takes precedence over this default.
+        let closed = state.panels.inspector_closed[self as usize].unwrap_or_else(|| {
+            matches!(self, Self::Position)
+                && state.page == Page::Overview
+                && !state.diagnostics.inspector.pinned()
+                && !state.compact()
+                && !t.stacked()
+                && !state.split()
+                && !state.transport.event_log
+                && !state.experiments_open
+                && state.research.panel.is_none()
+        });
         let head = sidebar::heading(t, format!("{key}-toggle"), title, closed).children(status);
         col()
             .key(key)
             .gap(ROW_GAP)
             .min_w(0.)
             .child(activate_button(head, move |s, _| {
-                s.panels.inspector_closed[self as usize] = !closed
+                s.panels.inspector_closed[self as usize] = Some(!closed)
             }))
             .children((!closed).then(content))
     }

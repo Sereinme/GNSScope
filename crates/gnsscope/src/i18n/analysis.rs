@@ -38,6 +38,9 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "Zoom out on time" => "缩小时间轴",
         "No navigation" => "无导航数据",
         "Unconfirmed lock" => "未确认锁定",
+        "Unconfirmed" => "未确认锁定",
+        "No NAV" => "无导航数据",
+        "Restored" => "恢复锁定",
         "Bit sync" => "位同步",
         "Subframes" => "子帧",
         "Ephemeris" => "星历",
@@ -71,6 +74,10 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "Click a snapshot for cursor A" => "点击快照设置游标 A",
         "Click a snapshot for cursor B" => "点击快照设置游标 B",
         "Clear A and B" => "清除游标 A 和 B",
+        "Hide trace" => "隐藏曲线",
+        "Satellite" => "卫星",
+        "Show trace" => "显示曲线",
+        "Select this satellite across pages" => "选择此卫星并联动其他页面",
         "Click to toggle · Double-click to isolate or restore all" => {
             "单击切换显隐，双击独显或恢复全部"
         }

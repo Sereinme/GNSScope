@@ -115,7 +115,7 @@ def check_timeline(screen, name, start_ms, span_ms):
     x, y, w, h = screen['timeline-controls']['rect']
     right = x
     for key in ('first-epoch', 'prev-epoch', 'play', 'next-epoch', 'last-epoch', 'play-rate',
-                'cursor-time', 'event-legend', 'follow', 'reference-time', 'metric', 'events',
+                'cursor-time', 'timeline-annotations', 'timeline-event-legend', 'follow', 'reference-time', 'metric', 'events',
                 'zoom-out', 'zoom-level', 'zoom-in'):
         if key not in screen:
             continue
@@ -320,6 +320,7 @@ def check_single_satellite(render):
     assert 'select a satellite' in unselected[toggle]['help'].lower()
     frame = render('single-g16', *taps)
     assert frame['tracking-single-prn-value']['text'] == 'G16'
+    assert 'tracking-single-restored' in frame
     assert readings(frame) == ['36.2', '-380', '0.948', '0.030']
     assert 'SF5' in frame['tracking-single-nav-detail']['text']
     x, y, w, h = frame[canvas]['rect']
@@ -348,6 +349,7 @@ def check_single_satellite(render):
     assert readings(relocked) == ['39.9', '-371', '0.967', '-0.030']
     other = render('single-switch', *taps, 'tracking-single-prn-g31')
     assert other['tracking-single-prn-value']['text'] == 'G31'
+    assert 'tracking-single-restored' not in other
     assert other['cursor-time']['text'] == 'T + 4.000 s' and readings(other)[0] == '39.9'
     cleared = render('single-clear', *taps, 'tracking-single-prn-g16')
     assert canvas not in cleared and 'tracking-selected-status' not in cleared
@@ -375,7 +377,11 @@ def check_single_satellite(render):
         original = render('single-original-' + size, *taps, size=size)
         zoomed = render('single-zoom-' + size, *taps, 'tracking-single-zoom-in', size=size)
         reset = render('single-reset-' + size, *taps, 'tracking-single-zoom-in', 'tracking-single-reset', size=size)
+        extra = {'tracking-single-zoom-out', 'tracking-single-reset'}
+        assert not extra & original.keys() and not extra & reset.keys() and extra <= zoomed.keys(), size
+        check_same_rects(original, zoomed, 'single-zoom-' + size, (canvas, 'tracking-single-zoom-in', toggle))
         initial = tick_labels(original)
+        assert original['tracking-single-nav-legend']['rect'][3] <= 17, size
         assert len(initial) >= 3 and tick_labels(reset) == initial, (size, initial, tick_labels(reset))
         assert len(tick_labels(zoomed)) >= 3 and tick_labels(zoomed) != initial
         check_same_rects(original, reset, 'single-reset-' + size, (canvas, *initial))
@@ -979,6 +985,9 @@ def check_inspector(render, path):
     assert before['run-status']['text'].startswith('Replay')
     assert dock | tabs | {'inspector-time', 'inspector-run-id'} <= before.keys()
     assert before['inspector-time']['text'] == '4.000 s'
+    assert before['receiver-status']['text'] == 'Epoch 41 / 120'
+    assert not {'inspector-epoch', 'inspector-locked', 'inspector-events', 'inspector-pvt-age'} & before.keys()
+    assert not before['inspector-position-toggle']['expanded'] and before['inspector-pvt-kind']['text'] == 'Simulated'
     assert before['inspector-run-id']['text'].startswith('#')
     examples = {'reference-iq', 'synthetic-iq', 'demo-observations'}
     assert not (examples | {'config-section-input'}) & before.keys()
@@ -995,6 +1004,9 @@ def check_inspector(render, path):
     pinned = (*track, 'inspector-pin', 'tracking-prn-g31', 'next-epoch')
     held = render('replay-inspector-pinned', *pinned, library='demo')
     assert held['inspector-pin']['label'] == 'Unpin inspector'
+    assert held['inspector-epoch']['text'] == '41 / 120' and held['inspector-locked']['text'] == '8'
+    assert held['receiver-status']['text'] == 'Epoch 42 / 120'
+    assert held['inspector-position-toggle']['expanded'] and held['inspector-pdop']['text'] == '1.87'
     assert held['inspector-time']['text'] == '4.000 s' and held['inspector-prn']['text'] == 'G16'
     assert held['cursor-time']['text'] == 'T + 4.100 s' and held['clear-prn']['label'].endswith('G31')
     assert 'config-section-input' not in held
@@ -1003,6 +1015,11 @@ def check_inspector(render, path):
     assert resumed['inspector-pin']['label'] == 'Pin inspector snapshot'
     assert resumed['inspector-time']['text'] == '4.100 s' and resumed['inspector-prn']['text'] == 'G31'
     assert resumed['cursor-time']['text'] == 'T + 4.100 s'
+    assert not {'inspector-epoch', 'inspector-locked'} & resumed.keys()
+    loss = render('inspector-loss', 'jump-LOSS', 'inspector-satellite-toggle', library='demo')
+    assert loss['inspector-time']['text'] == '5.200 s' and loss['inspector-channel']['text'] == 'Lost'
+    assert 'inspector-cn0' not in loss and loss['inspector-events-toggle']['expanded']
+    visible_in(loss, 'inspector-event-0', 'inspector-scroll')
     draft = render('draft-after-inspector-pin', *track, 'inspector-pin', 'new-analysis', library='demo')
     assert dock | {'config-section-input', 'save-settings', 'choose-data'} <= draft.keys()
     assert 'open-iq' not in draft
@@ -1031,8 +1048,14 @@ def check_inspector(render, path):
         show = ('nav-config',) if width < 1080 else ()
         edit = ('nav-runs', 'new-analysis') if width < 1080 else ('new-analysis',)
         inspect = ('view-tracking', 'tracking-prn-g16', *show, 'inspector-pin')
+        overview = render(library + '-overview', *show, **options)
+        # In a stacked overview the position table is below the fold.
+        assert overview['inspector-position-toggle']['expanded'] == (width != 1568), width
+        assert ('inspector-latitude' in overview) == (width != 1568), width
+        assert 'inspector-pvt-kind' in overview and 'inspector-epoch' not in overview
+        assert ('inspector-locked' in overview) == (width < COMPACT_WIDTH)
         for pane, actions, first, last in [
-                ('inspector', inspect, 'inspector-time', 'inspector-events-toggle'),
+                ('inspector', inspect, 'inspector-time', 'inspector-pdop'),
                 ('snapshot', (*show, 'configuration-tab'), 'snapshot-sample-rate', 'snapshot-parallel-tracking'),
                 ('draft', edit, 'signal-selector', 'config-parallel-tracking')]:
             name = f'{library}-{pane}'
@@ -1057,9 +1080,13 @@ def check_inspector(render, path):
             scroll = dict(t=.6 + len(actions) * .55, type='scroll', x=x + w / 2, y=y + h / 2, dy=-2000)
             end = render(name + '-scrolled', *actions, events=[scroll], capture_at=scroll['t'] + 1, **options)
             check_same_rects(start, end, name, fixed)
-            assert end[first]['rect'][1] < start[first]['rect'][1], name
+            if pane == 'inspector' and start['inspector-panel']['rect'][3] <= h + TOLERANCE:
+                check_same_rects(start, end, name, (first, last))
+            else:
+                assert end[first]['rect'][1] < start[first]['rect'][1], name
             visible_in(end, last, viewport)
             if pane == 'inspector':
+                assert 'inspector-events-toggle' not in end and end[last]['text'] == '1.87'
                 assert end['inspector-prn']['text'] == 'G16' and end[first]['text'] == '4.000 s'
                 assert end['inspector-nav-state']['rect'][3] <= 17
             elif pane == 'draft':
@@ -1858,6 +1885,41 @@ def main():
         assert armed['tracking-history-mark-b']['borderColor'] != armed['tracking-history-mark-a']['borderColor']
         assert armed['tracking-history-tool']['text'] == 'Click a snapshot for cursor B'
         assert 'tracking-history-measurements' not in armed
+        assert not {'tracking-history-reset', 'tracking-history-clear-markers'} & armed.keys()
+        for size in ('540x520', '1080x760', '1568x900'):
+            select, trace = 'tracking-prn-g16', 'tracking-history-legend-g16'
+            initial = render('legend-initial-' + size, 'view-tracking', size=size)
+            hidden = render('legend-hidden-' + size, 'view-tracking', trace, select, size=size)
+            assert initial[trace]['label'] == 'Hide trace G16' and hidden[trace]['label'] == 'Show trace G16'
+            assert hidden['tracking-selected-value']['text'] == '36.2' and hidden['cursor-time']['text'] == 'T + 4.000 s'
+            assert '36.2 dB-Hz' in hidden[select]['help']
+            assert ('tracking-prn-value-g16' in hidden) == (size == '1568x900')
+            for key in (trace, select):
+                assert hidden[key]['focusable']
+                visible_in(hidden, key, 'Tracking')
+            x, y, w, _ = hidden[trace]['rect']
+            assert hidden[select]['rect'][:2] == [x + w, y]
+            check_same_rects(initial, hidden, 'legend-' + size, (select, trace, 'tracking-history', 'tracking-table'))
+
+        # Follow the example in the replay guide. Isolating a trace keeps the
+        # selection and measuring across the gap counts only locked snapshots.
+        left, top, width, height = probe['tracking-history']['rect']
+        def endpoint(offset, seconds):
+            return dict(t=focused_at + offset, type='tap', y=top + height / 2,
+                        x=left + 7 + (width - 14) * seconds / 12)
+        isolated = render('legend-outage', *tracking, events=[
+            dict(t=focused_at + .55, type='double-click', key='tracking-history-legend-g16'),
+            dict(t=focused_at + 1.1, type='tap', key='tracking-history-mark-a'), endpoint(1.65, 5.1),
+            dict(t=focused_at + 2.2, type='tap', key='tracking-history-mark-b'), endpoint(2.75, 6.4),
+        ], capture_at=focused_at + 3.2)
+        assert isolated['cursor-time']['text'] == 'T + 4.000 s'
+        assert isolated['tracking-history-legend-g16']['label'] == 'Hide trace G16'
+        assert isolated['tracking-history-legend-g31']['label'] == 'Show trace G31'
+        assert isolated['tracking-selected-value']['text'] == '36.2'
+        for key, expected in [('measure-a', '5.1 s'), ('measure-b', '6.4 s'),
+                              ('delta-time', '1.3 s'), ('interval-count', '2')]:
+            assert isolated['tracking-history-' + key]['text'] == expected, key
+
         def mark_interval(last):
             armed_at = focused_at + 2 * .55
             return [dict(t=armed_at + .30, type='key', name='Enter'),
@@ -1880,6 +1942,7 @@ def main():
             assert mark_a['fill'] != mark_b['fill'] and all(m['fill'] != '#00000000' for m in (mark_a, mark_b))
             assert measured['tracking-history-delta-time']['text'] == '0 s'
             assert measured['tracking-history-interval-count']['text'] == '1'
+            assert 'tracking-history-clear-markers' in measured
         # In the 12 s example, ruler-6000 is centered on a printed tick at both widths.
         for size, scale in [('540x520', 1), ('1568x960', 2)]:
             def scrub(case, *events):
@@ -1947,6 +2010,12 @@ def main():
         assert 'sat-g16' not in lost and lost['locked-satellite-count']['text'] == '7 tracked'
         gap = render('tracking-gap', 'jump-LOSS', 'view-tracking')
         assert 'tracking-prn-g16' in gap and 'track-g16' not in gap
+        assert gap['tracking-prn-value-g16']['text'] == '—'
+        assert gap['timeline-confirmed-loss']['text'] == 'Confirmed loss 1'
+        assert gap['timeline-lock-restored']['text'] == 'Lock restored 1'
+        focused_loss = render('ruler-loss', 'jump-LOSS', 'zoom-in', 'zoom-in', 'zoom-in')
+        assert focused_loss['timeline-confirmed-loss']['text'] == 'Confirmed loss 1'
+        assert 'timeline-lock-restored' not in focused_loss
         assert len([key for key in gap if key.startswith('track-g')]) == 7
         nav_gap = render('navigation-gap', 'jump-LOSS', 'view-navigation')
         assert nav_gap['navigation-lock-summary']['text'] == '7 locked' and 'nav-g16' not in nav_gap
@@ -2001,6 +2070,7 @@ def main():
         zoomed = render('ruler-detail', *(['zoom-in'] * 8), size='1568x960', scale=2)
         assert zoomed['zoom-level']['text'] == '256×'
         assert zoomed['ruler-4005']['text'] == '4.005 s'
+        assert 'timeline-event-legend' not in zoomed
         check_timeline(zoomed, 'ruler-detail', 3977, 47)
         check_timeline(render('ruler-compact', 'view-compare', size='540x520'), 'ruler-compact', 0, 12_000)
         check_timeline(render('ruler-full', 'nav-runs', 'nav-config'), 'ruler-full', 0, 12_000)

@@ -3,7 +3,7 @@ use super::Span;
 use crate::workbench::{PLOT_PAD, RELATED_GAP, Theme, literal, scale_x};
 use rune::{Align, El, Shape, el, tok::TextStyle};
 
-pub(super) const FONT: TextStyle = TextStyle::new(10.5, 540.0).mono().tracking(0.08);
+pub(super) const FONT: TextStyle = crate::workbench::AXIS_LABEL;
 const LABEL_HEIGHT: f32 = 15.0;
 const X_LABEL: f32 = 74.0;
 
@@ -51,13 +51,12 @@ impl Ticks {
         .unwrap_or(span)
     }
 
-    fn values(&self, subdivisions: u32) -> impl Iterator<Item = (f64, bool)> + '_ {
-        let step = self.major / f64::from(subdivisions);
+    fn values(&self) -> impl Iterator<Item = f64> + '_ {
+        let step = self.major;
         let first = (self.span.low / step).ceil();
         (0..=80)
-            .map(move |i| (first + f64::from(i), subdivisions))
-            .take_while(move |(index, _)| index.is_finite() && index * step <= self.span.high)
-            .map(move |(index, parts)| (index * step, index.rem_euclid(f64::from(parts)) == 0.0))
+            .map(move |i| (first + f64::from(i)) * step)
+            .take_while(move |&value| value.is_finite() && value <= self.span.high)
     }
 }
 
@@ -134,8 +133,8 @@ fn horizontal_labels(
     for stride in [1, 2, 5, 10] {
         let step = ticks.major * f64::from(stride);
         let labels = Ticks { span, major: step }
-            .values(1)
-            .map(|(value, _)| place(value, step))
+            .values()
+            .map(|value| place(value, step))
             .collect::<Option<Vec<_>>>();
         if let Some(labels) = labels.filter(|labels| !labels.is_empty() && fits(labels)) {
             return labels;
@@ -166,7 +165,9 @@ pub(super) fn y_labels(
         .zip(endpoints.unwrap_or_default())
     {
         let y = scale_x((1.0 - span.fraction(value)) as f32, height);
-        let text = literal(number(value, ticks.major), FONT, t.muted)
+        // Short plots can use a coarser grid than the range. Match the axis editor
+        // so a half-step endpoint cannot round onto its neighboring major tick.
+        let text = literal(span.bound_text(value), FONT, t.muted)
             .absolute(0.0, (y - LABEL_HEIGHT * 0.5).clamp(0.0, limit))
             .h(LABEL_HEIGHT)
             .w(width)
@@ -174,7 +175,7 @@ pub(super) fn y_labels(
             .truncate();
         axis = axis.child(if key.is_empty() { text } else { text.key(key) });
     }
-    for (value, _) in ticks.values(1) {
+    for value in ticks.values() {
         let y = scale_x((1.0 - span.fraction(value)) as f32, height);
         if y >= LABEL_HEIGHT * 1.5 && y <= height - LABEL_HEIGHT * 1.5 {
             axis = axis.child(
@@ -196,21 +197,17 @@ pub(super) fn grid(mut shape: Shape, t: Theme, x: Span, y: Option<Span>, rect: [
         return shape;
     }
     let bottom = top + height - PLOT_PAD;
-    for (value, major) in Ticks::horizontal(x, width).values(2) {
+    for value in Ticks::horizontal(x, width).values() {
         let px = scale_x(x.fraction(value) as f32, width);
-        shape = shape.stroke(
-            [[px, top + PLOT_PAD], [px, bottom]],
-            1.0,
-            if major { t.border } else { t.grid.alpha(0.55) },
-        );
+        shape = shape.stroke([[px, top + PLOT_PAD], [px, bottom]], 1.0, t.grid.alpha(0.8));
     }
     if let Some(y) = y {
-        for (value, major) in Ticks::vertical(y, height).values(2) {
+        for value in Ticks::vertical(y, height).values() {
             let py = top + scale_x((1.0 - y.fraction(value)) as f32, height);
             shape = shape.stroke(
                 [[PLOT_PAD, py], [width - PLOT_PAD, py]],
                 1.0,
-                if major { t.border } else { t.grid.alpha(0.55) },
+                t.grid.alpha(0.8),
             );
         }
     }
@@ -235,15 +232,12 @@ mod tests {
     fn decimal_grid_stays_stable_off_origin_and_after_zoom() {
         let wide = Ticks::horizontal(Span::new(-1.3, 3.2), 400.0);
         assert_eq!(wide.major, 1.0);
-        assert_eq!(
-            wide.values(1).map(|(v, _)| v).collect::<Vec<_>>(),
-            [-1., 0., 1., 2., 3.]
-        );
+        assert_eq!(wide.values().collect::<Vec<_>>(), [-1., 0., 1., 2., 3.]);
         let zoom = Ticks::horizontal(Span::new(54.685, 54.835), 400.0);
         assert_eq!(zoom.major, 0.05);
         assert_eq!(
-            zoom.values(1)
-                .map(|(v, _)| number(v, zoom.major))
+            zoom.values()
+                .map(|v| number(v, zoom.major))
                 .collect::<Vec<_>>(),
             ["54.7", "54.75", "54.8"]
         );

@@ -8,11 +8,12 @@ use crate::archive::{Outcome, Record, SnapshotSize};
 use crate::i18n;
 use crate::preferences::Language;
 use crate::{ARCHIVE_PAGE_SIZE, Dock, Selection, State, Status};
-use rune::{Color, Cursor, El, col, el, row, text_input};
+use rune::{Color, Cursor, El, col, el, row};
 
 mod controls;
 pub(crate) use controls::open_search;
 mod landmarks;
+pub(crate) use landmarks::Landmarks;
 mod library;
 mod menu;
 pub(crate) use menu::RunMenu;
@@ -252,14 +253,13 @@ fn history(state: &State, t: Theme) -> El {
     history = history.children(organizer::view(state, t));
     if entries.is_empty() {
         history = history.child(
-            label(
+            super::empty_message(
+                t,
                 if total == 0 {
                     "No saved runs yet."
                 } else {
                     "No matching runs."
                 },
-                ROW_LABEL,
-                t.quiet,
             )
             .px(RELATED_GAP)
             .py(6.)
@@ -283,7 +283,7 @@ fn history(state: &State, t: Theme) -> El {
 fn landmarks_view(state: &State, t: Theme, mut list: El) -> El {
     if let Some(run) = state.display_run() {
         let settings = state.shown_settings();
-        let jumps = landmarks::for_run(run);
+        let jumps = state.transport.landmarks.get(state.completed_run_id(), run);
         if !jumps.is_empty() {
             let closed = state.panels.landmarks_closed;
             let head = heading(
@@ -300,7 +300,7 @@ fn landmarks_view(state: &State, t: Theme, mut list: El) -> El {
             }
             let mut items = col();
             let count = jumps.len();
-            for (i, landmarks::Jump { idx, kind, prn }) in jumps.into_iter().enumerate() {
+            for (i, &landmarks::Jump { idx, kind, prn }) in jumps.iter().enumerate() {
                 let (key, title) = kind.display();
                 let visible_title = match kind {
                     landmarks::Kind::Loss => crate::loss::Incident::ConfirmedLoss.short(),

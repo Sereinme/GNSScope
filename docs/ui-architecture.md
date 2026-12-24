@@ -248,12 +248,26 @@ L1 C/A accepts analysis windows of at least 1 ms, including durations above 180 
 
 - **Inspector** reads the selected run at the shared cursor and active pane’s PRN. The pin
   stores the snapshot index and optional PRN for inspection while playback or pane
-  selection changes. Each missing tracking metric keeps its current readout empty.
+  selection changes. The status strip reports the cursor epoch. Pinning adds the
+  snapshot number and confirmed lock count to the Inspector so the two epochs can
+  be compared. Compact windows keep the lock count in the Inspector. Each missing
+  tracking metric keeps its current readout empty.
   Its last valid value, when present, appears on a separate row with the elapsed
   milliseconds since that sample. Acquisition scan and A/B sections read the
   active plot state and continue to update while the epoch context is pinned.
   Each section folds independently. The PRN and channel status remain in the
   Satellite heading so a loss stays visible when its measurements are hidden.
+  The PVT heading always shows the selected solution or **No fix**. Details
+  initially fold only on the unpinned, two-column Overview with no split or
+  auxiliary view. An explicit fold choice overrides that default across pages.
+  The events section appears when the epoch has matching entries.
+- **Tracking** combines satellite selection and trace visibility in one row.
+  In the [G16 example](screenshots/v083/analysis/measure-en.png), the PRN label
+  links pages and the line to its left toggles the trace. An open circle marks
+  a hidden trace. Double-click the line to isolate G16 and again to restore all.
+  Focus either control and press Enter or Space for its single-click action.
+  The single-satellite legend covers the states and recoveries observed for that
+  PRN over the whole run, keeping the key stable as the time window changes.
 - **Observations** counts confirmed-lock satellites with finite C/N₀, Doppler,
   or pseudorange per metric. Pane PRN selection replaces the count plots with
   that satellite's history in the timeline window. A positive PVT age leaves a
@@ -273,7 +287,10 @@ L1 C/A accepts analysis windows of at least 1 ms, including durations above 180 
   filter can also select receiver-wide events.
 - **Spectrum** uses the current snapshot's stored FFT bins. Hover, zoom and A/B
   endpoints operate in frequency, with a separate cursor from replay. Signal keeps
-  an explicit missing state for snapshots without saved FFT data.
+  an explicit missing state for snapshots without saved FFT data. The initial view
+  offers zoom in and A/B placement. Zoom out and reset appear after zooming.
+  The first placed marker reveals the readings and clear action. Peak reset
+  is available while peak hold is on.
 - **Commands** retains text search and accepts diagnostic jumps. An elapsed time
   seeks within the selected run. A GPS PRN with an optional tracking metric jumps to
   the nearest eligible tracking snapshot. `PDOP` opens Position, and `loss` or
@@ -299,6 +316,10 @@ L1 C/A accepts analysis windows of at least 1 ms, including durations above 180 
   `Reacquiring` marks the search after confirmed lock. A redetection still needs
   lock evidence to count as success. A direct `Suspect`-to-`Healthy` transition
   without an intervening loss or reacquisition does not count as reacquisition.
+  With markers enabled and enough space, the [timeline](../crates/gnsscope/src/workbench/timeline/markers.rs)
+  counts confirmed losses and restorations inside the visible interval. Prior
+  history informs classification. Counting precedes pixel clustering. A zero
+  count takes no space. Hover and the event log retain the other event types.
 - **Annotations** are stored per completed run in `run_annotations` and anchored
   by snapshot index, sample index and optional PRN. Loading checks the anchor.
   Timeline markers and list jumps use the saved snapshot. Edits and confirmed
@@ -323,21 +344,64 @@ share the section background, with grid lines and axes marking their data bounds
 Small controls use a 6 pt radius. The satellite picker floats above the plots and
 keeps its own rounded boundary. Opening it must leave the data coordinates fixed.
 
-The [Runs controls](../crates/gnsscope/src/workbench/archive_view/controls.rs)
-and [shared navigation buttons](../crates/gnsscope/src/workbench.rs) adapt the typography and spacing of OpenCode's
-[Rune UI](https://github.com/anomalyco/opencode/tree/a258b4aceb3fbf8db1320445545d0a7ebd911a4b/packages/desktop/crates/opencode-ui).
-The workbench keeps its [pinned Rune revision](../crates/gnsscope/Cargo.toml).
-The OpenCode UI crate depends on `opencode-kit`. Both it and the separate
-[anomaly-rune-ui](https://github.com/anomalyco/anomaly-rune-ui/tree/fbc6a41185356f64129715625be288e5670123b6)
-library target other Rune revisions. The local icon buttons use 16 pt glyphs in 28 pt
-controls. The smallest title bar uses 24 pt targets to fit the window chrome.
-`navigation` supplies a neutral selection fill, hover and pressed states and
-a keyboard focus ring. Analysis pages, chart modes, event filters, settings,
-experiment selection, command results and export choices use the same visual
-rules. The Runs menus and command palette share `popup` borders and shadows.
-The palette is at most 560 pt wide and maintains 16 pt side margins in a
-540 pt window. Its 48 pt search row stays above 32 pt action rows. Satellite
-colors, data plots and warning cues retain their domain-specific encodings.
+### Shared Rune controls
+
+The [English, dark](screenshots/v083/analysis/controls-en.png) and
+[Chinese, light](screenshots/v083/analysis/controls-zh.png) sheets combine crops
+from the running workbench. The top strip shows Tracking with G16 under the
+pointer. The middle shows Runs, Commands, the Y-axis editor and Configuration.
+The bottom shows the deletion prompt with Cancel focused and the empty draft.
+
+![Real controls in the dark theme, including a PRN tooltip, filters, search without results, a command dialog, numeric fields, switches and a confirmation](screenshots/v083/analysis/controls-en.png)
+
+GNSScope uses Rune's layout, `TextEdit`, help, modal, focus and canvas APIs
+directly at [revision `17fec8d`](../crates/gnsscope/Cargo.toml). The reviewed
+[OpenCode desktop workspace](https://github.com/anomalyco/opencode/blob/a258b4aceb3fbf8db1320445545d0a7ebd911a4b/packages/desktop/Cargo.toml)
+uses `d2a0133`. Its [opencode-ui](https://github.com/anomalyco/opencode/blob/a258b4aceb3fbf8db1320445545d0a7ebd911a4b/packages/desktop/crates/opencode-ui/Cargo.toml)
+also imports the workspace's `opencode-kit` and `opencode-i18n`. The separate
+[anomaly-rune-ui workspace](https://github.com/anomalyco/anomaly-rune-ui/blob/fbc6a41185356f64129715625be288e5670123b6/Cargo.toml)
+uses `080b627`. Elements from different Rune revisions have distinct Rust types.
+The [workbench helpers](../crates/gnsscope/src/workbench.rs) adapt the spacing,
+selection, typography and keyboard conventions to the existing dependency.
+
+| Control | Example in the workbench | What the caller owns |
+|---|---|---|
+| Buttons and help | [Icons](../crates/gnsscope/src/workbench/icons.rs) share `styled_button` across the toolbar, playback and A/B. `help_look(t)` enables pointer and focus help after 350 ms. | Supply the translated action, enabled state and shortcut. Disabled icons leave the focus order. A border indicates a marker awaiting placement and a dot indicates one already placed. |
+| Tabs and filters | [Page tabs](../crates/gnsscope/src/workbench/shell.rs) use `navigation(row(), t, active).role("tab")`. [Chart modes](../crates/gnsscope/src/workbench/diagnostics/widgets.rs) and [event filters](../crates/gnsscope/src/workbench/timeline/event_log.rs) share the selection treatment. | Set the key, accessible label, role and checked state. Use `activate_button` to handle Enter and Space before replay shortcuts. |
+| Text editors | [Commands](../crates/gnsscope/src/workbench/shell/palette.rs) uses `editor(t, &s.command, UI_BODY)` in its search row. [Run search](../crates/gnsscope/src/workbench/archive_view/controls.rs), [project names](../crates/gnsscope/src/workbench/archive_view/organizer.rs) and [annotations](../crates/gnsscope/src/workbench/research_view.rs) use `input_field` for a framed field. | Bind the appropriate `TextEdit`, editing callback, line policy, validation and submit action. Search restores focus to the magnifier on Escape. |
+| Numeric input | `value_input(t, edit)` adds a 28 pt single-line monospace field for [Y limits](../crates/gnsscope/src/workbench/diagnostics/chart/controls.rs), [time jumps](../crates/gnsscope/src/workbench/timeline.rs), [receiver settings](../crates/gnsscope/src/workbench/config_view.rs), [experiments](../crates/gnsscope/src/workbench/comparison/experiments/ui.rs) and [figure ranges](../crates/gnsscope/src/workbench/paper/panel.rs). | Supply width, units, parsing and range checks. The Y editor retains the original floating-point value of an untouched bound. |
+| Menus and dialogs | [Run actions and confirmation](../crates/gnsscope/src/workbench/archive_view/menu.rs), [context menus](../crates/gnsscope/src/workbench/context_menu.rs), [acquisition picker](../crates/gnsscope/src/workbench/diagnostics/acquisition/explorer/picker.rs), [loss comparison](../crates/gnsscope/src/workbench/loss_view.rs), Commands and event filters use `popup(t)`. | Set the anchor, `menu`, `dialog` or `alertdialog` role, modal behavior, dismissal and focus return. The popup supplies an 8 pt radius, border, fill and shadow. |
+| Switches | Configuration and [Settings](../crates/gnsscope/src/workbench/preferences_view.rs) use `switch_indicator(t, enabled)` inside the labeled `switch` row. | Bind the checked state and action on the whole row. Draft changes and saved preferences have different owners. |
+| Empty states | [Runs](../crates/gnsscope/src/workbench/archive_view.rs), Commands, event results, [Overview](../crates/gnsscope/src/workbench/observations.rs) and [single-satellite tracking](../crates/gnsscope/src/workbench/diagnostics/chart/single.rs) use `empty_message(t, message)`. | Explain what is missing and add a remedy when available. An empty search offers **Show all runs**. A missing measurement stays `—`. |
+
+The [type styles](../crates/gnsscope/src/typography.rs) use 14 pt at weight 560
+for titles, 13 pt at 400 for interface text, 11.5 pt at 400 for detail and 12 pt
+at 450 with tabular digits for measurements. `AXIS_LABEL` is 10.5 pt at 540.
+Icons use a round 1.65-unit stroke on a 20-unit grid, drawn at 16 pt in a 28 pt
+target. The smallest title bar uses 24 pt targets. Navigation uses a neutral fill
+for selection, a stronger fill on press and an accent ring for keyboard focus.
+The palette is at most 560 pt wide and maintains 16 pt side margins in a 540 pt
+window. Its 48 pt search row stays above 32 pt action rows.
+
+### Measurement plots
+
+The [tracking legend](../crates/gnsscope/src/workbench/diagnostics/chart/controls.rs)
+uses `prn_button` for selection and `trace_button` for visibility. The former
+also serves Navigation and the single-satellite view. The latter handles the
+other time-series legends. Each tracking entry reserves a 26 pt trace target
+beside a 78 pt label with a reading or a 32 pt label with the PRN alone. Both
+are 22 pt high. The pane width determines the layout before the first click.
+The tooltip retains the value and unit in both layouts.
+
+Time plots and the FFT spectrum share [major grid lines and tick placement](../crates/gnsscope/src/workbench/diagnostics/chart/axis.rs).
+The timeline ruler uses the same label style. Vertical endpoints use
+`Span::bound_text` so a coarse tick step preserves a fractional limit. The
+[interaction state](../crates/gnsscope/src/workbench/diagnostics/chart/interaction.rs)
+keeps zoom, A/B indices and visibility local to each plot. Time measurements
+use original snapshot times and finite values in the inclusive interval. FFT
+markers use saved bins. Workbench drawing code owns satellite colors, gaps,
+event classification, acquisition grids and sky geometry. These controls leave
+the receiver's stored measurements and selected PVT solution unchanged.
 
 At 769 pt of analysis width and above, Overview shows the position readout
 beside C/N₀ history. The history heading carries the mean at the cursor.
@@ -467,6 +531,14 @@ view available for inspection and retry.
 
 Each Overview pane caches the times, C/N₀ histories, ENU points and telemetry
 availability of one completed run. Moving the cursor reuses those values.
+The [Runs sidebar](../crates/gnsscope/src/workbench/archive_view/landmarks.rs)
+also reuses the first occurrence of each key event for that run. The
+[timeline](../crates/gnsscope/src/workbench/timeline/markers.rs) keeps one
+interval of classified events and their counts. Changing the run, interval,
+lock filter or language rebuilds the markers. Changing the plot width regroups
+them on screen. Turning off event markers clears this cached interval. Neither
+cache is saved in the workspace.
+
 An active job has no completed run ID, so its preview is recomputed. L1 C/A
 queues at most one progress callback and includes any intervening epochs in
 the next delivery. On completion the receiver thread drops the old preview

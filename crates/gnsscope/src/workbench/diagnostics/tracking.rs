@@ -3,7 +3,7 @@ use super::chart::{self, Chart, Id, Line, single};
 use super::data::{Metric, Timebase, event_marks, in_phase_fraction, metric_history, prompt_trail};
 use super::widgets::{
     Action, Column, SIMULATED_DETAIL, Table, TableRow, card, cell, circle, event_ink, heading,
-    missing, number, prn_chips, segmented, signed, split, stat, table,
+    missing, number, segmented, signed, split, stat, table,
 };
 use crate::receiver::{Epoch, Run};
 use crate::telemetry::{Channel, TrackDiag};
@@ -117,15 +117,6 @@ pub(super) fn view(
         },
         options,
     );
-    let chip_key = if shadowed {
-        "tracking-inline-prn"
-    } else {
-        "tracking-prn"
-    };
-    let chips = prn_chips(state.side, state.focus_prn, t, chip_key, &prns, |prn| {
-        satellite_color(prn, t)
-    });
-
     let marks = event_marks(run, &["LOSS", "REACQ", "ACQ"], |id| {
         id.is_none_or(|prn| series.contains_key(&prn) && focus.is_none_or(|focus| focus == prn))
     })
@@ -160,6 +151,7 @@ pub(super) fn view(
             points,
         })
         .collect();
+    let chips = chart::tracking_legend(state, t, &prns, &lines, decimals, shadowed);
     let values = lines
         .iter()
         .flat_map(|line| line.points.iter().flatten().map(|point| point[1]));
