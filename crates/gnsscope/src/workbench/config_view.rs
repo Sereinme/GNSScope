@@ -183,6 +183,7 @@ fn parameters(
             } else {
                 "l2c-configuration"
             }))
+            .children((editing && !l5).then(|| l2c_mode(state, t)))
             .child(readout_row(
                 "I/Q",
                 lang.choose("Signed Int8", "有符号 Int8"),
@@ -212,7 +213,19 @@ fn parameters(
             .px(RELATED_GAP)
             .pt(RELATED_GAP)
             .gap(RELATED_GAP)
-            .child(label("GPS L2C CM", TITLE, t.ink).key("cm-configuration"))
+            .child(
+                label(
+                    if editing {
+                        Signal::L2c.title()
+                    } else {
+                        Signal::Cm.title()
+                    },
+                    TITLE,
+                    t.ink,
+                )
+                .key("cm-configuration"),
+            )
+            .children(editing.then(|| l2c_mode(state, t)))
             .child(if editing {
                 input(state, Field::Prn, t)
             } else {
@@ -530,7 +543,6 @@ fn signal_selector(state: &State, t: Theme) -> Option<El> {
             .label(i18n::tr("Signal"));
         for (signal, key, name) in [
             (Signal::L1, "signal-l1ca", "L1 C/A"),
-            (Signal::Cm, "signal-l2cm", "L2C CM"),
             (Signal::L2c, "signal-l2c", "L2C"),
             (Signal::L5, "signal-l5", "L5"),
         ] {
@@ -539,21 +551,64 @@ fn signal_selector(state: &State, t: Theme) -> Option<El> {
             {
                 continue;
             }
-            let selected = signal == state.draft.options.signal;
-            signals = signals.child(activate_button(
-                radio(t, key, name, selected)
-                    .label(signal.title())
-                    .help(signal.title())
-                    .help_delay(super::HELP_DELAY),
-                move |s, _| {
+            let selected = signal == state.draft.options.signal
+                || (signal == Signal::L2c && state.draft.options.cm());
+            let mut choice = radio(t, key, name, selected).label(signal.title());
+            if !selected || signal == Signal::L1 {
+                choice = choice.help(signal.title()).help_delay(super::HELP_DELAY);
+            }
+            signals = signals.child(activate_button(choice, move |s, _| {
+                if !selected {
                     s.draft.select_signal(signal);
                     s.draft_error = None;
-                },
-            ));
+                }
+            }));
         }
         return Some(signals);
     }
     None
+}
+
+fn l2c_mode(state: &State, t: Theme) -> El {
+    let l = state.ui.language;
+    let mut modes = row()
+        .key("l2c-mode")
+        .role("radiogroup")
+        .label(l.choose("L2C mode", "L2C 模式"))
+        .flex_wrap()
+        .gap(ROW_GAP);
+    for (signal, key, name) in [
+        (
+            Signal::L2c,
+            "l2c-positioning",
+            l.choose("Positioning", "多星定位"),
+        ),
+        (
+            Signal::Cm,
+            "l2c-cm-diagnostic",
+            l.choose("CM diagnostic", "CM 单星诊断"),
+        ),
+    ] {
+        modes = modes.child(activate_button(
+            radio(t, key, name, state.draft.options.signal == signal),
+            move |s, _| {
+                s.draft.select_signal(signal);
+                s.draft_error = None;
+            },
+        ));
+    }
+    col().gap(ROW_GAP).child(modes).child(
+        literal(
+            l.choose(
+                "L2C uses CM for data and CL for the pilot.",
+                "L2C 的 CM 分量承载导航数据，CL 是导频。",
+            ),
+            SECONDARY,
+            t.muted,
+        )
+        .key("l2c-components")
+        .wrap(),
+    )
 }
 
 fn draft_footer(state: &State, t: Theme, validation_error: Option<String>) -> El {

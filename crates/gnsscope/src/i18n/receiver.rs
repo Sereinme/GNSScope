@@ -219,6 +219,9 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         }
         "Select one GPS PRN from 1 to 32." => "请选择一颗 GPS 卫星（PRN 1–32）。",
         "Signal conflicts with the recording INI." => "所选信号与录制文件的 INI 不符。",
+        "This LabSat 4 recording requires GPS L5. Reset the recording settings." => {
+            "这段 LabSat 4 录制使用 GPS L5，请重置录制设置。"
+        }
         "Check the signal selection against the recording name." => {
             "请核对信号选择与录制文件名是否一致。"
         }
@@ -262,21 +265,13 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
 }
 
 pub(super) fn dynamic(s: &str) -> Option<String> {
-    if s.starts_with("Unsupported LabSat 4 band")
+    if (s.starts_with("Unsupported LabSat 4 band") || s.starts_with("This LabSat 4 recording"))
         && let Some((band, rate)) = s.split_once('\n')
     {
         return Some(format!(
             "{}\n{}",
             super::chinese(band)?,
             super::chinese(rate)?
-        ));
-    }
-    if let Some(band) = s
-        .strip_prefix("Unsupported LabSat 4 band: ")
-        .and_then(|s| s.strip_suffix(". Select GPS L1 C/A or L2C CM."))
-    {
-        return Some(format!(
-            "不支持 LabSat 4 的 {band} 频段。请选择 GPS L1 C/A 或 L2C CM。"
         ));
     }
     if let Some(hz) = s

@@ -8,6 +8,13 @@ in [ADR-0006](adr/0006-rune-signal-workbench.md) and
 
 ## Standalone GPS L2C
 
+The signal selector offers **L1 C/A**, **L2C** and **L5**. L2C carries navigation
+data on CM (civil moderate) and a pilot on CL (civil long). Selecting L2C or
+opening a recognized L2C recording defaults to multi-satellite **Positioning**.
+Choose **L2C → CM diagnostic** and a single PRN (1–32) for acquisition and
+tracking without ranging or positioning. Copying or rerunning a saved
+`GPS-L2CM` record retains its mode and PRN.
+
 Choose **L2C** in **Configuration** for a 10.23 Msps zero-IF recording with signed
 interleaved Int8 I/Q. The [desktop adapter](../crates/gnsscope/src/l2c.rs)
 uses the full recording. It rejects external navigation and position priors.
