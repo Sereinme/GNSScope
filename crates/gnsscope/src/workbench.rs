@@ -318,9 +318,7 @@ fn button(t: Theme, key: &'static str, title: &'static str, accent: bool, disabl
         t.ink
     };
     let icon = match key {
-        "settings-reset" => Some(Icon::Reset),
         "choose-data" => Some(Icon::Folder),
-        "settings-done" => Some(Icon::Check),
         "start-analysis" | "launch-file" => Some(Icon::Play),
         "pin-baseline" => Some(Icon::Pin),
         _ => None,

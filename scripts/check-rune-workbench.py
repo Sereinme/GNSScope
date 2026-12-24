@@ -1259,7 +1259,7 @@ def check_palettes(render, prefs):
     library = 'palette-check'
     for (palette, scheme), (base, chrome, separator) in expected.items():
         name = f'{palette}-{scheme}'
-        setting = prefs('palette-' + name, 'palette-' + palette, 'scheme-' + scheme, library=library)
+        setting = prefs('palette-' + name, 'settings-appearance', 'palette-' + palette, 'scheme-' + scheme, library=library)
         assert setting['settings-window']['fill'] == base
         assert setting['settings-titlebar']['fill'] == chrome
         actual = render('main-' + name, library=library)
@@ -1728,18 +1728,24 @@ def main():
             if settings:
                 assert 'settings-window' in keys and 'workbench' not in keys
                 w, h = keys['settings-window']['rect'][2:]
-                controls = ('settings-title', 'settings-done')
-                if 'settings-about-page' in keys:
-                    controls += ('settings-back', 'about-version', 'about-copy', 'about-notes',
-                                 'pref-auto-update', 'update-status', 'update-check')
-                else:
-                    controls += ('settings-reset', 'settings-about', 'language-en', 'language-zh',
-                                 'scheme-system', 'scheme-light', 'scheme-dark', 'accent-teal', 'accent-rose',
-                                 'palette-graphite', 'palette-classic-blue')
+                sections = dict(general=('language-en', 'language-zh', 'pref-restore', 'pref-launch', 'pref-events'),
+                                appearance=('scheme-system', 'scheme-light', 'scheme-dark', 'accent-teal', 'accent-rose',
+                                            'palette-graphite', 'palette-classic-blue'),
+                                updates=('pref-auto-update', 'pref-auto-install', 'update-status', 'update-check',
+                                         'route-github', 'route-gh-proxy'),
+                                about=('about-version', 'about-copy', 'about-notes', 'about-updates'))
+                active, = (s for s in sections if f'settings-{s}-page' in keys)
+                controls = ('settings-title', 'settings-heading', 'settings-reset', *(f'settings-{s}' for s in sections))
+                for section in sections:
+                    tab = keys['settings-' + section]
+                    assert tab['role'] == 'tab' and tab['focusable'], name
+                    assert (tab['fill'] != '#00000000') == (section == active), (name, section)
+                for control in sections[active]:
+                    visible_in(keys, control, active + '-scroll')
                 for key in controls:
                     inside(keys[key], w, h, name)
                 if MACOS:
-                    assert keys['settings-title']['rect'][0] >= TRAFFIC_LIGHTS_RIGHT
+                    assert keys['settings-title']['rect'][1] >= keys['settings-titlebar']['rect'][3]
             else:
                 root = keys['workbench']['rect']
                 viewport = [0, 0, *data['viewport']]
@@ -2062,7 +2068,7 @@ def main():
         check_run_actions(render, path)
         check_sparse_replay(render_case, path)
 
-        def prefs(name, *taps, size='548x608', library='ui'):
+        def prefs(name, *taps, size='744x488', library='ui'):
             return render(name, *taps, library=library, settings=True, size=size)
 
         check_inspector(render_case, path)
@@ -2075,7 +2081,7 @@ def main():
             backgrounds = set()
             for scheme in ('light', 'dark'):
                 case = f'partitions-{language}-{scheme}'
-                settings = prefs(case + '-settings', 'language-' + language, 'scheme-' + scheme, library=case)
+                settings = prefs(case + '-settings', 'language-' + language, 'settings-appearance', 'scheme-' + scheme, library=case)
                 backgrounds.add(settings['settings-window']['fill'])
                 for size in ('540x520', '1568x900'):
                     name = case + '-' + size
@@ -2117,36 +2123,44 @@ def main():
             assert screen['cursor-time']['text'] == 'T + 4.000 s'
         prefs('disable-launch', 'pref-launch', library='motion')
         assert 'launch-screen' not in render('motion-off', library='motion', launch_at=0.6)
-        prefs('enable-launch', 'pref-launch', 'scheme-light', 'language-zh', library='motion')
+        prefs('enable-launch', 'pref-launch', 'language-zh', 'settings-appearance', 'scheme-light', library='motion')
         assert render('motion-on', library='motion', launch_at=0.6)['skip-launch']['label'] == '跳过开屏动画'
 
         default = prefs('settings')
         assert default['settings-title']['text'] == 'Settings'
-        assert default['active-accent']['text'] == 'Teal'
+        assert prefs('appearance-default', 'settings-appearance')['active-accent']['text'] == 'Teal'
         prefs('small-settings', size='490x400')
         for language, scheme, title, check in [('en', 'dark', 'About GNSScope', 'Check for updates'),
                                                ('zh', 'light', '关于 GNSScope', '检查更新')]:
             case = f'about-{language}'
-            general = prefs(case + '-initial', 'language-' + language, 'scheme-' + scheme, library=case)
-            about = prefs(case, 'settings-about', 'pref-auto-update', size='490x400', library=case)
+            general = prefs(case + '-initial', 'language-' + language, 'settings-appearance', 'scheme-' + scheme, library=case)
+            about = prefs(case, 'settings-about', size='490x400', library=case)
             assert about['settings-window']['fill'] == general['settings-window']['fill']
-            assert about['settings-title']['text'] == title and about['update-check']['label'] == check
-            assert about['pref-auto-update']['role'] == 'switch'
-            assert all(about[k]['focusable'] for k in ('pref-auto-update', 'about-copy', 'about-notes', 'update-check'))
+            assert about['settings-heading']['text'] == title
+            assert all(about[k]['focusable'] for k in ('about-copy', 'about-notes', 'about-updates'))
+            updates = prefs(case + '-updates', 'settings-about', 'about-updates', 'pref-auto-update', size='490x400', library=case)
+            assert updates['update-check']['label'] == check and 'proxy-disclosure' not in updates
+            assert all(updates[k]['role'] == 'switch' and updates[k]['focusable'] for k in ('pref-auto-update', 'pref-auto-install'))
             query = "SELECT value FROM workbench_preferences WHERE name='interface'"
-            assert json.loads(research_rows(path / (case + '.sqlite3'), query)[0][0])['auto_update']
-            back = prefs(case + '-restart', 'settings-about', 'pref-auto-update', 'settings-back', library=case)
+            def saved_ui():
+                return json.loads(research_rows(path / (case + '.sqlite3'), query)[0][0])
+            assert saved_ui()['auto_update'] and not saved_ui()['auto_install'] and saved_ui()['update_route'] == 'GitHub'
+            proxy = prefs(case + '-proxy', 'settings-updates', 'route-gh-proxy', 'pref-auto-install', size='490x400', library=case)
+            assert 'gh-proxy.com' in proxy['proxy-disclosure']['text'] and saved_ui()['auto_install']
+            restart = prefs(case + '-restored', 'settings-updates', library=case)
+            assert 'proxy-disclosure' in restart and saved_ui()['update_route'] == 'GhProxy'
+            back = prefs(case + '-restart', 'settings-updates', 'pref-auto-update', 'route-github', 'settings-general', library=case)
             assert back['settings-title']['text'] == general['settings-title']['text']
-            assert not json.loads(research_rows(path / (case + '.sqlite3'), query)[0][0])['auto_update']
+            assert not saved_ui()['auto_update'] and not saved_ui()['auto_install'] and saved_ui()['update_route'] == 'GitHub'
         colors = set()
         for accent in ('blue', 'green', 'rose', 'violet', 'teal'):
-            selected = prefs('accent-' + accent, 'accent-' + accent)
+            selected = prefs('accent-' + accent, 'settings-appearance', 'accent-' + accent)
             assert selected['active-accent']['text'].lower() == accent
-            colors.add(selected['settings-done']['fill'])
+            colors.add(selected['accent-' + accent]['borderColor'])
         assert len(colors) == 5
-        prefs('system', 'scheme-system')
+        prefs('system', 'settings-appearance', 'scheme-system')
         assert render('system-main', library='ui')['theme']['help'].endswith('System')
-        changed = prefs('settings-zh', 'language-zh', 'scheme-light', 'accent-violet', 'pref-events')
+        changed = prefs('settings-zh', 'language-zh', 'pref-events', 'settings-appearance', 'scheme-light', 'accent-violet')
         assert changed['settings-title']['text'] == '设置'
         assert changed['active-accent']['text'] == '紫藤'
         assert prefs('restored-settings')['settings-title']['text'] == '设置'
@@ -2216,7 +2230,7 @@ def main():
         assert marked['cursor-time']['text'] == 'T + 4.100 s'
         assert marked['reference-delta']['text'] == 'Δt +0.100 s'
         assert prefs('english', 'language-en')['settings-title']['text'] == 'Settings'
-        reset = prefs('defaults', 'settings-reset')
+        reset = prefs('defaults', 'settings-reset', 'settings-appearance')
         assert reset['active-accent']['text'] == 'Teal'
         original = render('defaults-main', library='ui')
         assert original['theme']['help'].endswith('Dark') and 'event-legend' in original

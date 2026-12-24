@@ -394,13 +394,20 @@ fn automatic_upgrade_of_disposable_copy() -> io::Result<()> {
         .push_back((crate::Source::Demo, Default::default()));
     assert!(main.take_scheduled_update().is_none());
     main.queue.clear();
-    settings.pending.schedule(false);
+    settings.defer_update();
     assert!(main.take_scheduled_update().is_none());
     settings.pending.schedule(true);
-    let staged = main.take_scheduled_update().unwrap();
+    let old = settings.prefs;
+    settings.prefs.auto_install = false;
+    settings.update_preferences_changed(old);
     assert!(main.take_scheduled_update().is_none());
-    main.finish_session();
-    assert!(main.archive_error.is_none());
+    settings.prefs = old;
+    settings.pending.schedule(true);
+    main.close_workbench();
+    main.close_workbench();
+    assert!(main.archive_error.is_none() && main.replays.closed);
+    assert!(settings.pending.take().is_none());
+    let staged = ON_EXIT.lock().unwrap().take().unwrap();
     let tree = root.path().join("about.json");
     let script = root.path().join("script.json");
     fs::write(

@@ -15,7 +15,10 @@ pub(super) fn verify(offer: &Offer, download: &Download) -> Result<(), Failure> 
     let url = offer.route.url(&format!(
         "https://api.github.com/repos/Sereinme/GNSScope/attestations/sha256:{digest}"
     ));
-    let mut response = connect(|| download.proof.get(&url).call()).map_err(|_| Failure::Proof)?;
+    let mut response = connect(|| download.proof.get(&url).call()).map_err(|err| match err {
+        ureq::Error::StatusCode(403 | 429) => Failure::RateLimit,
+        _ => Failure::Proof,
+    })?;
     if response.status() != 200 {
         return Err(Failure::Proof);
     }

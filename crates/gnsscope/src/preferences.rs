@@ -143,6 +143,15 @@ impl Preferences {
     }
 }
 
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub enum Section {
+    #[default]
+    General,
+    Appearance,
+    Updates,
+    About,
+}
+
 pub struct SettingsWindow {
     pub prefs: Preferences,
     pub failed: bool,
@@ -153,7 +162,7 @@ pub struct SettingsWindow {
     pub(crate) pending: crate::updates::Pending,
     pub(crate) update_request: u64,
     pub update_busy: bool,
-    pub about: bool,
+    pub section: Section,
     pub copied: Option<bool>,
     pub link_failed: bool,
 }
@@ -173,13 +182,26 @@ impl SettingsWindow {
                 crate::updates::Status::Idle
             },
             update_busy: false,
-            about: false,
+            section: if crate::updates::previous_install_failed() {
+                Section::Updates
+            } else {
+                Section::General
+            },
             copied: None,
             link_failed: false,
         }
     }
-    fn sync(&mut self, prefs: Preferences, tx: &mut Tx) {
-        let previous = self.prefs;
+    pub fn navigate(&mut self, section: Section) {
+        self.section = section;
+        self.copied = None;
+        self.link_failed = false;
+    }
+    fn sync(&mut self, prefs: Preferences, failed: bool, tx: &mut Tx) {
+        let mut previous = self.prefs;
+        // A failed write never grants installation. A successful retry is the
+        // first opportunity to start the check requested by the new setting.
+        previous.auto_install &= !self.failed;
+        self.failed = failed;
         self.prefs = prefs;
         self.update_preferences_changed(previous);
         tx.set_color_scheme(prefs.scheme.native());
@@ -192,8 +214,8 @@ impl SettingsWindow {
         if next == self.prefs && !self.failed {
             return;
         }
-        self.failed = next.save(self.archive.as_ref()).is_err();
-        self.sync(next, tx);
+        let failed = next.save(self.archive.as_ref()).is_err();
+        self.sync(next, failed, tx);
         if let Some(owner) = &self.owner {
             owner.update(move |s, tx| {
                 let language_changed = s.ui.language != next.language;
@@ -220,7 +242,7 @@ pub fn attach(
     let owner = app.handle();
     let mut spec = AppSpec::new(
         prefs.language.choose("Settings", "设置"),
-        (548., 608.),
+        (744., 488.),
         SettingsWindow::new,
         workbench::preferences_view::view,
     );
@@ -298,8 +320,7 @@ impl State {
         }
         if let Some(window) = &self.preferences_window {
             window.update(move |state, tx| {
-                state.failed = failed;
-                state.sync(prefs, tx);
+                state.sync(prefs, failed, tx);
             });
         }
     }
@@ -373,7 +394,7 @@ mod tests {
     }
 
     #[test]
-    fn about_page_keyboard_controls_save_opt_in_and_allow_opt_out_after_restart() {
+    fn settings_keyboard_navigation_and_update_consent_survive_restart() {
         use rune::{Env, KeyEvent, Runtime};
         let dir = tempfile::tempdir().unwrap();
         let db = Archive::at(dir.path().join("test.sqlite3")).unwrap();
@@ -392,10 +413,12 @@ mod tests {
             );
             rt.set_full_keyboard_access(true);
             rt.frame(0.);
-            for (control, key) in [
-                ("settings-about", Key::Enter),
-                ("pref-auto-update", Key::Text(" ".into())),
-                ("settings-back", Key::Enter),
+            for (control, key, section) in [
+                ("settings-general", Key::Down, Section::Appearance),
+                ("settings-appearance", Key::Down, Section::Updates),
+                ("pref-auto-update", Key::Text(" ".into()), Section::Updates),
+                ("settings-about", Key::Enter, Section::About),
+                ("settings-about", Key::Home, Section::General),
             ] {
                 rt.update(move |_, tx| tx.focus(control, true));
                 rt.frame(0.2);
@@ -407,9 +430,9 @@ mod tests {
                 rt.key(event.clone());
                 rt.key_up(event);
                 rt.frame(0.2);
-                assert_eq!(rt.state.about, control != "settings-back");
-                if rt.state.about {
-                    for item in ["about-copy", "about-notes", "update-check"] {
+                assert_eq!(rt.state.section, section);
+                if section == Section::About {
+                    for item in ["about-copy", "about-notes", "about-updates"] {
                         assert!(
                             rt.elements()
                                 .iter()
@@ -424,6 +447,38 @@ mod tests {
     }
 
     #[test]
+    fn settings_can_retry_an_unsaved_choice_without_reentering_it() {
+        use rune::{Env, Runtime};
+        let dir = tempfile::tempdir().unwrap();
+        let db = Archive::at(dir.path().join("retry.sqlite3")).unwrap();
+        let mut rt = Runtime::new(
+            SettingsWindow::new(),
+            workbench::preferences_view::view,
+            (490., 400.),
+            Env::new(true, 2.),
+        );
+        rt.frame(0.);
+        rt.update(|s, tx| s.change(tx, |p| p.language = Language::Chinese));
+        rt.frame(0.2);
+        assert!(rt.state.failed);
+        assert_eq!(Preferences::load(Some(&db)).language, Language::English);
+        rt.state.archive = Some(db.clone());
+        let (x, y) = rt.find("settings-retry").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.2);
+        assert!(!rt.state.failed && rt.find("settings-retry").is_none());
+        assert_eq!(Preferences::load(Some(&db)).language, Language::Chinese);
+    }
+
+    #[test]
+    fn legacy_checks_never_grant_install_or_proxy_permission() {
+        let ui = Preferences::decode(Some(r#"{"auto_update":true}"#), None);
+        assert!(ui.auto_update && !ui.auto_install);
+        assert_eq!(ui.update_route, crate::updates::Route::GitHub);
+    }
+
+    #[test]
     fn palette_choices_fit_the_minimum_settings_window_in_both_languages() {
         use rune::{ChromeInsets, Env, Runtime};
 
@@ -432,6 +487,7 @@ mod tests {
             (Language::Chinese, "经典蓝"),
         ] {
             let state = SettingsWindow {
+                section: Section::Appearance,
                 prefs: Preferences {
                     language,
                     scheme: Scheme::System,

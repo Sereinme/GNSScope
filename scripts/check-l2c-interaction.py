@@ -87,8 +87,8 @@ def shift(t, direction):
 
 def matrix_case(binary, db, epochs, lang, scheme, size, audit):
     zh, small = lang == 'zh', size == SMALL
-    trees, _ = capture(binary, db, 'settings', [tap(.25, 'language-' + lang), tap(.6, 'palette-graphite'),
-                                               tap(.95, 'scheme-' + scheme)], dict(ready=2.6),
+    trees, _ = capture(binary, db, 'settings', [tap(.25, 'language-' + lang), tap(.6, 'settings-appearance'),
+                                               tap(.95, 'palette-graphite'), tap(1.3, 'scheme-' + scheme)], dict(ready=2.6),
                        size='548x608', settings=True)
     require(elements(trees['ready'])['settings-window']['fill'] == COLORS[scheme], 'Settings theme mismatch')
     end = len(epochs)-1

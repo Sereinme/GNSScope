@@ -65,6 +65,35 @@ fn manual_retry_and_opt_out_during_startup_check() {
 }
 
 #[test]
+fn changing_route_revoking_consent_or_failing_to_save_cancels_in_flight_downloads() {
+    let offer = select(release("v1.0.0"), "0.8.2", Some("macos-arm64.dmg"))
+        .unwrap()
+        .unwrap();
+    for reason in ["route", "checks", "install", "save"] {
+        let mut s = SettingsWindow::new();
+        s.prefs.auto_update = true;
+        s.prefs.auto_install = true;
+        let previous = s.prefs;
+        let download = Arc::new(Download::new());
+        s.update = Status::Downloading(offer.clone(), 74, download.clone());
+        let id = s.update_request;
+        match reason {
+            "route" => s.prefs.update_route = Route::GhProxy,
+            "checks" => s.prefs.auto_update = false,
+            "install" => s.prefs.auto_install = false,
+            _ => s.failed = true,
+        }
+        s.update_preferences_changed(previous);
+        assert!(
+            download.cancelled() && matches!(s.update, Status::Idle),
+            "{reason}"
+        );
+        assert_ne!(id, s.update_request);
+        assert!(!s.pending.scheduled());
+    }
+}
+
+#[test]
 fn restart_waits_for_work_and_a_healthy_library() {
     let mut state = State::default();
     assert!(!state.can_restart());
@@ -110,8 +139,8 @@ fn release(tag: &str) -> Release {
 }
 
 #[test]
-fn about_exposes_only_the_actions_available_at_each_update_step() {
-    use crate::preferences::Language;
+fn updates_exposes_only_the_actions_available_at_each_step() {
+    use crate::preferences::{Language, Section};
     use rune::{Env, Runtime};
 
     let offer = select(release("v1.0.0"), "0.8.0", Some("macos-arm64.dmg"))
@@ -119,7 +148,7 @@ fn about_exposes_only_the_actions_available_at_each_update_step() {
         .unwrap();
     for language in [Language::English, Language::Chinese] {
         let mut window = SettingsWindow::new();
-        window.about = true;
+        window.section = Section::Updates;
         window.prefs.language = language;
         let mut rt = Runtime::new(
             window,
@@ -138,7 +167,13 @@ fn about_exposes_only_the_actions_available_at_each_update_step() {
             ),
             (
                 Status::Downloading(offer.clone(), 100, Arc::new(Download::new())),
-                "",
+                "cancel",
+            ),
+            (Status::Ready(offer.clone()), "install manual later"),
+            (Status::Installing, ""),
+            (
+                Status::Blocked(offer.clone(), Failure::RateLimit),
+                "download manual later",
             ),
             (
                 Status::Blocked(offer.clone(), Failure::Authenticity),
@@ -151,6 +186,10 @@ fn about_exposes_only_the_actions_available_at_each_update_step() {
         ] {
             rt.update(move |s, _| s.update = state);
             rt.frame(0.2);
+            assert_eq!(
+                rt.find("update-progress").is_some(),
+                matches!(rt.state.update, Status::Downloading(_, 51, _))
+            );
             for name in ["check", "download", "install", "cancel", "manual", "later"] {
                 let key = format!("update-{name}");
                 assert_eq!(
@@ -164,7 +203,7 @@ fn about_exposes_only_the_actions_available_at_each_update_step() {
                 rt.pointer_down(x, y);
                 rt.pointer_up(x, y);
                 rt.frame(0.2);
-                assert!(download.cancelled());
+                assert!(matches!(&rt.state.update,Status::Downloading(_,_,d) if d.cancelled()));
                 assert!(rt.find("update-cancel").is_none());
             }
         }
@@ -172,7 +211,7 @@ fn about_exposes_only_the_actions_available_at_each_update_step() {
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(0.2);
-        assert!(!rt.state.about);
+        assert_eq!(rt.state.section, Section::General);
         assert!(matches!(rt.state.update, Status::Blocked(..)));
     }
 }

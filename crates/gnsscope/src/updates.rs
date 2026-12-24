@@ -372,6 +372,7 @@ pub enum Failure {
     Download,
     Integrity,
     Proof,
+    RateLimit,
     Authenticity,
     Install,
 }
@@ -505,7 +506,7 @@ pub fn after_quit() -> io::Result<()> {
 impl State {
     pub(crate) fn start_updates(&mut self) {
         if previous_install_failed() {
-            self.notice = Some(
+            self.update_notice = Some(
                 self.ui
                     .language
                     .choose(
@@ -608,15 +609,23 @@ impl SettingsWindow {
                 .into(),
             _ => return,
         };
-        owner.update(move |s, _| {
-            if s.notice.is_none() {
-                s.notice = Some(message);
-            }
-        });
+        owner.update(move |s, _| s.update_notice = Some(message));
+    }
+
+    fn clear_update_notice(&self) {
+        if let Some(owner) = &self.owner {
+            owner.update(|s, _| s.update_notice = None);
+        }
     }
 
     fn automatic_install(&self) -> bool {
         self.prefs.auto_update && self.prefs.auto_install && !self.failed
+    }
+
+    pub(crate) fn defer_update(&mut self) {
+        self.clear_update_notice();
+        self.pending.schedule(false);
+        self.update_busy = false;
     }
 
     pub(crate) fn update_preferences_changed(&mut self, previous: crate::preferences::Preferences) {
@@ -625,7 +634,7 @@ impl SettingsWindow {
             || (previous.auto_update && !self.prefs.auto_update)
             || (previous.auto_install && !self.prefs.auto_install)
         {
-            self.pending.schedule(false);
+            self.defer_update();
             self.update_request = self.update_request.wrapping_add(1);
             self.cancel_download();
             if self.prefs.update_route != previous.update_route {
@@ -634,12 +643,15 @@ impl SettingsWindow {
             } else if matches!(self.update, Status::Downloading(..) | Status::Checking) {
                 self.update = Status::Idle;
             }
-            self.update_busy = false;
             return;
         }
         if !previous.auto_install && self.automatic_install() && !rune::is_headless() {
             match self.update {
-                Status::Ready(_) => self.pending.schedule(true),
+                Status::Ready(_) => {
+                    self.pending.schedule(true);
+                    self.update_busy = false;
+                    self.notify_update();
+                }
                 Status::Available(_) => self.download_update(),
                 _ => self.check_now(),
             }
@@ -686,6 +698,7 @@ impl SettingsWindow {
         self.update_request = self.update_request.wrapping_add(1);
         let request = self.update_request;
         self.update = Status::Checking;
+        self.clear_update_notice();
         self.update_busy = false;
         let route = self.prefs.update_route;
         if std::thread::Builder::new()
@@ -720,6 +733,7 @@ impl SettingsWindow {
         self.update_request = self.update_request.wrapping_add(1);
         let request = self.update_request;
         let offer = offer.clone();
+        self.clear_update_notice();
         let download = Arc::new(Download::new());
         self.update = Status::Downloading(offer.clone(), 0, download.clone());
         let retry = offer.clone();
@@ -771,7 +785,7 @@ impl SettingsWindow {
     }
 
     pub fn install_update(&mut self) {
-        let (Some(owner), Some(window)) = (&self.owner, self.updater.clone()) else {
+        let (Some(owner), Some(window)) = (self.owner.clone(), self.updater.clone()) else {
             return;
         };
         if !matches!(self.update, Status::Ready(..)) {
@@ -785,7 +799,7 @@ impl SettingsWindow {
             unreachable!()
         };
         self.update = Status::Installing;
-        self.pending.schedule(false);
+        self.defer_update();
         owner.update(move |s, tx| {
             if !s.can_restart() {
                 window.update(move |w, _| {

@@ -1225,7 +1225,7 @@ dependencies = [
  "rustix 1.1.4",
  "semver",
  "serde",
- "serde_json",
+ "serde_json 1.0.151 (git+https://github.com/serde-rs/json?rev=de8500740cdcabffb9734f503e4889def823cf10)",
  "sha2",
  "sigstore-verify",
  "swash",
@@ -2999,7 +2999,7 @@ dependencies = [
  "rustc-demangle",
  "rustc-hash 2.1.3",
  "serde",
- "serde_json",
+ "serde_json 1.0.151 (registry+https://github.com/rust-lang/crates.io-index)",
  "taffy",
  "unicode-segmentation",
  "wasm-bindgen",
@@ -3033,7 +3033,7 @@ dependencies = [
  "rune-motion",
  "rustc-hash 2.1.3",
  "serde",
- "serde_json",
+ "serde_json 1.0.151 (registry+https://github.com/rust-lang/crates.io-index)",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
@@ -3050,7 +3050,7 @@ dependencies = [
  "parley",
  "rune-core",
  "rune-text",
- "serde_json",
+ "serde_json 1.0.151 (registry+https://github.com/rust-lang/crates.io-index)",
  "unicode-segmentation",
  "zeroize",
 ]
@@ -3413,6 +3413,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "serde_json"
+version = "1.0.151"
+source = "git+https://github.com/serde-rs/json?rev=de8500740cdcabffb9734f503e4889def823cf10#de8500740cdcabffb9734f503e4889def823cf10"
+dependencies = [
+ "itoa",
+ "memchr",
+ "serde",
+ "serde_core",
+ "zmij",
+]
+
+[[package]]
 name = "serde_json_canonicalizer"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3420,7 +3432,7 @@ checksum = "87f7bb64f8c7e9f783fdfe883b5fe93a90bee1597c63705baa91842c5f698620"
 dependencies = [
  "ryu-js",
  "serde",
- "serde_json",
+ "serde_json 1.0.151 (registry+https://github.com/rust-lang/crates.io-index)",
 ]
 
 [[package]]
@@ -3512,7 +3524,7 @@ dependencies = [
  "hex",
  "jiff",
  "serde",
- "serde_json",
+ "serde_json 1.0.151 (registry+https://github.com/rust-lang/crates.io-index)",
  "sigstore-types",
  "thiserror 2.0.19",
 ]
@@ -3525,7 +3537,7 @@ checksum = "c32b0a309a9ed243ca413958d4086fcbec948a99f66b1b8be7192fae67cb7102"
 dependencies = [
  "jiff",
  "serde",
- "serde_json",
+ "serde_json 1.0.151 (registry+https://github.com/rust-lang/crates.io-index)",
  "sigstore-crypto",
  "sigstore-types",
  "thiserror 2.0.19",
@@ -3562,7 +3574,7 @@ dependencies = [
  "jiff",
  "pem",
  "serde",
- "serde_json",
+ "serde_json 1.0.151 (registry+https://github.com/rust-lang/crates.io-index)",
  "serde_json_canonicalizer",
  "thiserror 2.0.19",
 ]
@@ -3581,7 +3593,7 @@ dependencies = [
  "rustls-pki-types",
  "rustls-webpki",
  "serde",
- "serde_json",
+ "serde_json 1.0.151 (registry+https://github.com/rust-lang/crates.io-index)",
  "serde_json_canonicalizer",
  "sigstore-bundle",
  "sigstore-crypto",

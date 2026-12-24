@@ -201,7 +201,7 @@ pub(super) fn view(
     }
     for (message, error) in [
         (s.archive_error.as_deref(), true),
-        (s.notice.as_deref(), false),
+        (s.notice.as_deref().or(s.update_notice.as_deref()), false),
     ] {
         let Some(message) = message else { continue };
         let ink = if error { t.danger } else { t.cyan };
@@ -240,8 +240,8 @@ pub(super) fn view(
                     .on_press(move |s: &mut State| {
                         if error {
                             s.archive_error = None;
-                        } else {
-                            s.notice = None;
+                        } else if s.notice.take().is_none() {
+                            s.update_notice = None;
                         }
                     }),
                 ),

@@ -17,8 +17,10 @@ sigstore-verify = { version = "0.18", default-features = false, features = ["aws
 tempfile = "3"
 ureq = { version = "3.6", default-features = false, features = ["rustls"] }
 serde = { version = "1", features = ["derive"] }
-# Borrow exact decimal tokens in experiments without changing legacy CSV rounding.
-serde_json = { version = "1", features = ["raw_value"] }
+# Pin the same upstream 1.0.151 source separately. Cargo otherwise unifies
+# Sigstore's float_roundtrip with the legacy snapshot reader and changes CSVs.
+# Experiments borrow exact decimal tokens independently via raw_value.
+serde_json = { git = "https://github.com/serde-rs/json", rev = "de8500740cdcabffb9734f503e4889def823cf10", features = ["raw_value"] }
 gnss-core = { path = "../gnss-core" }
 gnss-data = { path = "../gnss-data" }
 rustfft = "6"
