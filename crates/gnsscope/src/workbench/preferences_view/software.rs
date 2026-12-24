@@ -1,7 +1,10 @@
 use super::*;
 use crate::updates::{self, Failure, Route, Status};
 
-fn icon() -> El {
+const AUTHOR: &str = "https://github.com/Sereinme";
+const REPOSITORY: &str = "https://github.com/Sereinme/GNSScope";
+
+fn icon(size: f32) -> El {
     static ICON: std::sync::OnceLock<rune::Pixels> = std::sync::OnceLock::new();
     let pixels = ICON.get_or_init(|| {
         let icon = rune::image::png_rgba8(include_bytes!("../../../assets/GNSScope-256.png"))
@@ -10,85 +13,217 @@ fn icon() -> El {
         p.set(icon.width(), icon.height(), icon.into_raw());
         p
     });
-    el().size(72., 72.).pixels(pixels)
+    el().key("about-icon")
+        .size(size, size)
+        .min_w(size)
+        .pixels(pixels)
 }
 
-fn link(t: Theme, key: &'static str, title: &'static str, url: String) -> El {
+fn open_link(control: El, url: String) -> El {
     activate_control(
-        button(t, key, title, false, false),
+        control
+            .role("link")
+            .description(&url)
+            .help(&url)
+            .help_delay(HELP_DELAY),
         move |s: &mut SettingsWindow, tx| {
-            s.link_failed = tx.open_url(&url).is_err();
+            let section = s.section;
+            s.copied = None;
+            s.link_failed = tx
+                .open_url_then(&url, move |s: &mut SettingsWindow, result, _| {
+                    if s.section == section {
+                        s.link_failed = result.is_err();
+                    }
+                })
+                .is_err();
         },
     )
 }
 
-pub(super) fn about(s: &SettingsWindow, t: Theme) -> El {
+fn link(t: Theme, key: &'static str, title: &'static str, url: String) -> El {
+    open_link(
+        button(t, key, title, false, false).child(Icon::External.draw(13., t.muted)),
+        url,
+    )
+}
+
+fn github_link(t: Theme, l: Language, author: bool, compact: bool) -> El {
+    let (key, glyph, title, name, url) = if author {
+        (
+            "about-author",
+            Icon::Author,
+            l.choose("Author", "作者"),
+            "Wenhao Li",
+            AUTHOR,
+        )
+    } else {
+        (
+            "about-repository",
+            Icon::Repository,
+            l.choose("GitHub repository", "GitHub 项目仓库"),
+            "Sereinme/GNSScope",
+            REPOSITORY,
+        )
+    };
+    let mut detail = row()
+        .center_y()
+        .gap(RELATED_GAP)
+        .child(literal(name, TITLE, t.ink).key(format!("{key}-name")));
+    if author {
+        detail = detail.child(literal("@Sereinme", NAV_DETAIL, t.muted).key("about-handle"));
+    }
+    let control = navigation(row(), t, false)
+        .key(key)
+        .label(if author {
+            format!("{title} · {name} · @Sereinme · GitHub")
+        } else {
+            format!("{title} · {name}")
+        })
+        .px(PANEL_INSET)
+        .h(if compact { 54. } else { 66. })
+        .center_y()
+        .gap(PANEL_INSET);
+    open_link(
+        icons::with_leading_icon(control, t, glyph, t.muted, false)
+            .child(
+                col()
+                    .min_w(0.)
+                    .grow(1.)
+                    .gap(ITEM_GAP)
+                    .child(literal(title, UI_DETAIL, t.muted).key(format!("{key}-title")))
+                    .child(detail),
+            )
+            .child(Icon::External.draw(16., t.muted)),
+        url.to_owned(),
+    )
+}
+
+fn copy_version(s: &SettingsWindow, t: Theme) -> El {
+    let icon = if s.copied == Some(true) {
+        Icon::Check
+    } else {
+        Icon::Copy
+    };
+    let mut control = icon_button(t, "about-copy", "Copy version info", icon, false, false);
+    if s.copied == Some(true) {
+        control = control.help(i18n::tr("Copied"));
+    }
+    activate_control(control, |s: &mut SettingsWindow, tx| {
+        s.link_failed = false;
+        tx.copy_then(
+            updates::build_info(),
+            |s: &mut SettingsWindow, result, tx| {
+                if s.section == Section::About {
+                    s.copied = Some(result.is_ok());
+                    let message = if result.is_ok() {
+                        "Copied"
+                    } else {
+                        "Copy failed"
+                    };
+                    tx.announce(
+                        i18n::translated(s.prefs.language, message),
+                        rune::LiveRegion::Polite,
+                    );
+                }
+            },
+        );
+    })
+}
+
+pub(super) fn about(s: &SettingsWindow, t: Theme, small: bool, compact: bool) -> El {
     let l = s.prefs.language;
-    let notes = format!("{}/tag/v{}", updates::RELEASES, env!("CARGO_PKG_VERSION"));
     let notes = if env!("CARGO_PKG_VERSION_PRE").is_empty() {
-        notes
+        format!("{}/tag/v{}", updates::RELEASES, env!("CARGO_PKG_VERSION"))
     } else {
         updates::RELEASES.to_owned()
     };
-    let copy = match s.copied {
-        Some(true) => "Copied",
-        Some(false) => "Copy failed",
-        None => "Copy version info",
+    let gap = if compact {
+        PANEL_INSET
+    } else {
+        GROUP_GAP + RELATED_GAP
     };
-    let header = row().center_y().gap(GROUP_GAP).child(icon()).child(
-        col()
-            .min_w(0.)
-            .grow(1.)
-            .gap(RELATED_GAP)
-            .child(literal("GNSScope", TextStyle::new(18., 580.), t.ink))
-            .child(
-                literal(updates::version_info(), MONO, t.muted)
-                    .key("about-version")
+    let header = row()
+        .center_y()
+        .gap(if small { RELATED_GAP } else { GROUP_GAP })
+        .child(icon(if small { 58. } else { 88. }))
+        .child(
+            col()
+                .min_w(0.)
+                .grow(1.)
+                .gap(ITEM_GAP)
+                .child(
+                    literal("GNSScope", TextStyle::new(23., 610.).tracking(-0.55), t.ink)
+                        .key("about-name"),
+                )
+                .child(
+                    literal(
+                        l.choose(
+                            "Analyze and replay recorded GPS signals.",
+                            "离线分析与回放录制的 GPS 信号。",
+                        ),
+                        UI_BODY,
+                        t.muted,
+                    )
+                    .key("about-purpose")
                     .wrap(),
-            ),
-    );
+                )
+                .child(
+                    row()
+                        .center_y()
+                        .gap(ITEM_GAP)
+                        .child(
+                            literal(updates::version_info(), MONO, t.muted)
+                                .key("about-version")
+                                .min_w(0.)
+                                .wrap(),
+                        )
+                        .child(copy_version(s, t)),
+                ),
+        );
     col()
         .key("settings-about-page")
-        .gap(GROUP_GAP)
+        .gap(gap)
         .child(header)
         .child(
-            literal(
-                l.choose(
-                    "Offline GNSS signal analysis and replay.",
-                    "离线 GNSS 信号分析与回放。",
-                ),
-                UI_BODY,
-                t.muted,
-            )
-            .wrap(),
+            col()
+                .key("about-github")
+                .radius(10.)
+                .fill(t.ink.alpha(if t.light { 0.035 } else { 0.045 }))
+                .border(1., t.separator)
+                .padding(ITEM_GAP)
+                .child(github_link(t, l, true, compact))
+                .child(row().px(PANEL_INSET).child(divider(t)))
+                .child(github_link(t, l, false, compact)),
         )
-        .child(divider(t))
         .child(
             row()
                 .gap(ITEM_GAP)
                 .flex_wrap()
-                .child(activate_control(
-                    button(t, "about-copy", copy, false, false),
-                    |_: &mut SettingsWindow, tx| {
-                        tx.copy_then(
-                            updates::build_info(),
-                            |s: &mut SettingsWindow, result, _| s.copied = Some(result.is_ok()),
-                        );
-                    },
-                ))
+                .justify_between()
                 .child(link(t, "about-notes", "Release notes", notes))
                 .child(activate_control(
-                    button(t, "about-updates", "Update settings", false, false),
+                    button(t, "about-updates", "Update settings", false, false)
+                        .child(Icon::Next.draw(13., t.muted)),
                     |s: &mut SettingsWindow, tx| {
                         s.navigate(Section::Updates);
                         tx.focus_when_shown("settings-updates", tx.by_keys());
                     },
                 )),
         )
-        .children(
-            s.link_failed
-                .then(|| label("Could not open browser", UI_DETAIL, t.danger).role("status")),
-        )
+        .children((s.link_failed || s.copied == Some(false)).then(|| {
+            label(
+                if s.link_failed {
+                    "Could not open browser"
+                } else {
+                    "Copy failed"
+                },
+                UI_DETAIL,
+                t.danger,
+            )
+            .key("about-error")
+            .role("status")
+            .wrap()
+        }))
 }
 
 pub(super) fn updates(s: &SettingsWindow, t: Theme, compact: bool) -> El {

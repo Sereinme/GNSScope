@@ -446,7 +446,11 @@ pub(crate) fn view(s: &SettingsWindow, cx: &mut Cx<SettingsWindow>) -> El {
                 "updates-scroll",
                 software::updates(s, t, compact),
             ),
-            Section::About => ("About GNSScope", "about-scroll", software::about(s, t)),
+            Section::About => (
+                "About GNSScope",
+                "about-scroll",
+                software::about(s, t, small, compact),
+            ),
         };
         let page = col()
             .grow(1.)

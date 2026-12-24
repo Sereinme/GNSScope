@@ -1865,7 +1865,8 @@ def main():
                                             'palette-graphite', 'palette-classic-blue'),
                                 updates=('pref-auto-update', 'pref-auto-install', 'update-status', 'update-check',
                                          'route-github', 'route-gh-proxy'),
-                                about=('about-version', 'about-copy', 'about-notes', 'about-updates'))
+                                about=('about-icon', 'about-name', 'about-purpose', 'about-version', 'about-copy',
+                                       'about-author', 'about-repository', 'about-notes', 'about-updates'))
                 active, = (s for s in sections if f'settings-{s}-page' in keys)
                 controls = ('settings-title', 'settings-heading', 'settings-reset', *(f'settings-{s}' for s in sections))
                 for section in sections:
@@ -1874,6 +1875,24 @@ def main():
                     assert (tab['fill'] != '#00000000') == (section == active), (name, section)
                 for control in sections[active]:
                     visible_in(keys, control, active + '-scroll')
+                if active == 'about':
+                    assert keys['about-name']['text'] == 'GNSScope'
+                    assert keys['about-author-name']['text'] == 'Wenhao Li'
+                    assert keys['about-handle']['text'] == '@Sereinme'
+                    assert keys['about-repository-name']['text'] == 'Sereinme/GNSScope'
+                    assert keys['about-author-title']['text'] in ('Author', '作者')
+                    assert 'GPS' in keys['about-purpose']['text']
+                    visible_in(keys, 'about-handle', 'about-author')
+                    requested = []
+                    for key, url in [('about-author', 'https://github.com/Sereinme'),
+                                     ('about-repository', 'https://github.com/Sereinme/GNSScope')]:
+                        assert keys[key]['focusable'] and keys[key]['role'] == 'link'
+                        assert keys[key]['help'] == url
+                        visible_in(keys, key + '-name', key)
+                        visible_in(keys, key + '-title', key)
+                        if key in taps:
+                            requested.append(url)
+                    assert re.findall(r'rune: open_url (\S+)', run.stderr) == requested
                 for key in controls:
                     inside(keys[key], w, h, name)
                 if MACOS:
@@ -2355,6 +2374,15 @@ def main():
         assert default['settings-title']['text'] == 'Settings'
         assert prefs('appearance-default', 'settings-appearance')['active-accent']['text'] == 'Teal'
         prefs('small-settings', size='490x400')
+        for language in ('en', 'zh'):
+            for scheme in ('light', 'dark'):
+                lib = f'credits-{language}-{scheme}'
+                for size in ('744x488', '490x400'):
+                    view = prefs(lib + '-' + size, 'language-' + language, 'settings-appearance',
+                                 'scheme-' + scheme, 'settings-about', size=size, library=lib)
+                    assert view['about-author-title']['text'] == ('作者' if language == 'zh' else 'Author')
+                for key in ('about-author', 'about-repository'):
+                    prefs(lib + '-' + key, 'settings-about', key, library=lib, size='490x400')
         for language, scheme, title, check in [('en', 'dark', 'About GNSScope', 'Check for updates'),
                                                ('zh', 'light', '关于 GNSScope', '检查更新')]:
             case = f'about-{language}'
