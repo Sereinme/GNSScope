@@ -123,7 +123,12 @@ The startup preference and the system Reduce Motion setting both bypass it.
   `Palette` defaults to `Graphite` and also offers `ClassicBlue`
   (Classic blue). `Scheme` selects System, Light, or Dark independently of the
   palette. The default scheme is Dark, and the accent is a separate preference.
-  **About** shows the running Cargo version, platform and architecture locally.
+  **About** shows the app icon, purpose, version, platform, architecture and
+  author offline. The copy button beside the version copies the build details.
+  The author row opens [Wenhao Li's GitHub profile](https://github.com/Sereinme),
+  and the repository row opens [Sereinme/GNSScope](https://github.com/Sereinme/GNSScope).
+  Each link shows its destination on hover or keyboard focus. Click it or press
+  Enter or Space to request the browser. **Update settings** stays in the app.
   **Updates** owns the connection, consent, progress and recovery controls.
 
 At widths below 1080 pt, Runs, Analysis, and the right sidebar switch as alternate
