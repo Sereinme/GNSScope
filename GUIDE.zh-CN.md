@@ -229,14 +229,16 @@ cargo clippy --release --workspace --locked --all-targets -- -D warnings
 
 ### 对照 GPS L2C 定位真值
 
-[真值评估工具](scripts/l2c_accuracy.py)可读取 Rune 0.7.0 的 GPS-L2C 导出或核心示例的历元 CSV。准备独立、同步的天线轨迹，表头为 `gps_week,gps_sow,x_m,y_m,z_m`。使用完整 GPS 周、周内秒和 WGS84 ECEF 米坐标，按时间严格递增排列。使用装有 NumPy 的 Python 3.12，在项目根目录运行以下命令，输出目录需为新目录。
+[真值评估工具](scripts/l2c_accuracy.py)可读取工作台的 GPS-L2C 导出或核心示例的历元 CSV。准备独立、同步的天线轨迹，表头为 `gps_week,gps_sow,x_m,y_m,z_m`。使用完整 GPS 周、周内秒和 WGS84 ECEF 米坐标，按时间严格递增排列。要核对速度，再追加 `vx_mps,vy_mps,vz_mps` 三列，单位为米/秒，使用 ECEF 坐标系。缺测时三列同时留空。使用装有 NumPy 的 Python 3.12，在项目根目录运行以下命令，输出目录需为新目录。
 
 ```bash
 python3 -B scripts/l2c_accuracy.py --truth-only --epochs l2c.csv \
   --truth truth.csv --max-gap-s 1 --out target/l2c-truth-01
 ```
 
-工具按定位结果的 GPS 时间匹配，在不超过 1 秒的真值间隔内线性插值，不外推。`truth.csv` 给出逐历元匹配状态和解算值减真值的误差，`summary.json` 汇总 ENU、水平和三维误差，并分别按全部历元和有效解统计覆盖率。真值仅供事后评估。
+工具按定位结果的 GPS 时间匹配，在不超过 1 秒的真值间隔内线性插值，不外推。`truth.csv` 给出逐历元匹配状态和解算值减真值的误差，`summary.json` 列出缺测区间、ENU、水平和三维误差，分别统计位置与速度的覆盖率。真值仅供事后评估。
+
+[TEX-CUP 五分钟车载实录](docs/validation/0.8.4/l2c-truth.md)共 1,500 个历元，934 个定位解全部匹配天线真值，覆盖全部历元的 62.27%。首解出现在 54.2 秒，途中有 59.2 秒仅剩三条观测，暂停定位。
 
 ## 能力边界与相关文档
 

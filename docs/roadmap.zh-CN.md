@@ -96,7 +96,7 @@ LabSat 4 实录保持 43.2 s 首定位和连续 334 个八星解，伪距残差 
 
 [跟踪器](../crates/gnss-core/src/l2cm/multi/channel.rs)在 CL 确认后联合 CM 和 CL 的早晚相关，将积分中点的码延迟换算到窗口起点。`cn0_dbhz` 表示按整个符号时长平均的 CM 分量载噪比。[时标核查](../scripts/l2c_reference_timing.py)保留原第四轮参考，并用独立码斜率和多普勒分别核对半窗漂移。[电文核查](../scripts/l2c_bias_audit.py)从 MT30 原始位验证 TGD 和 ISC。[导频核查](../scripts/l2c_pilot_check.py)将接收机导出的 CL 累积周数与独立相关结果对齐。整周计数错误可检，信号相位恰好跳变整数周仍不可观测。
 
-[动态合成 IQ](../scripts/l2c_synthetic.py)从给定轨迹生成独立真值，覆盖两档信号功率。[真值工具](../scripts/l2c_accuracy.py)可单独读取核心或 Rune 的定位结果，按 GPS 周和周内秒对齐外部 ECEF 坐标。超出时间范围和过长缺口均单列。LabSat 4 实录仍缺独立实测真值，合成误差仅适用于各自场景。
+[TEX-CUP 天线实测](validation/0.8.4/l2c-truth.md)在 1,500 个历元中得到 934 个 L2C 单频自主定位解，全部按 GPS 周和周内秒匹配独立位置与速度。停车段和行驶段的三维位置 RMS 分别为 9.802 米和 6.318 米。[真值工具](../scripts/l2c_accuracy.py)分别报告停解、真值缺口和两项覆盖率。LabSat 4 实录仍缺独立实测真值。[动态合成 IQ](../scripts/l2c_synthetic.py)另行覆盖两档信号功率。
 
 ### 第六轮 · U3 项目与实验对照
 
