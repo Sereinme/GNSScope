@@ -108,7 +108,7 @@ cargo run --release --locked -p gnss-core --example l5_navigation -- dynamic l5m
 
 **验证范围**
 
-59.96 秒的 LabSat 4 天空实录仅用于验证拒解。六颗卫星共 54 帧 CNAV 通过 CRC，但 12 条 MT10 的 L5 健康位（第 54 位）均为 1，表示不健康，因此没有合格伪距和定位解。健康合成 IQ 已获得定位解。健康天空实录的精度与持续定位能力仍待验证。详见[验证结果与信号状态](docs/roadmap.zh-CN.md#gps-l5-验证)。
+59.96 秒的 LabSat 4 天空实录中，六颗卫星共 54 帧 CNAV 通过 CRC，但 12 条 MT10 的 L5 健康位（第 54 位）均为 1，表示不健康，因此没有合格伪距和定位解。[五分钟动态仿真](docs/validation/0.8.4/l5.md)在 19.2 秒首次定位，随后连续得到 1,405 个六星解。健康天空实录的精度与持续定位能力仍待验证。详见[验证结果与信号状态](docs/roadmap.zh-CN.md#gps-l5-验证)。
 
 ### 备份与回退
 
