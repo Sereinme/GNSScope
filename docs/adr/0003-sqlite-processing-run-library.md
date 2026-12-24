@@ -64,7 +64,7 @@ tree, including `epochs/`, to a separate directory. Preserve names and keep IQ
 separately. Restore each set into its own empty working directory. Point
 `GNSSCOPE_RUNE_LIBRARY` at the restored pre-upgrade database for the old app
 and at the saved 0.8.0 library's working copy for newer runs. Preserve both
-histories. See the [rollback steps](../../README.md#back-up-and-roll-back).
+histories. See the [rollback steps](../../GUIDE.md#back-up-and-roll-back).
 
 To exercise the index without IQ, use a fresh directory from the
 repository root. These commands generate synthetic publications, verify the
