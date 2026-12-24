@@ -1,6 +1,23 @@
-# GNSScope 0.8.3 development preview
+# GNSScope 0.8.3 validation
 
-These macOS arm64 checks cover successive `0.8.3-dev.1` previews. See [icon feedback](#icon-feedback), [projects in the filter menu](#projects-in-the-filter-menu), [analysis and replay](#analysis-and-replay) and [stable updates](#stable-updates). Each comparison retains its own screenshots and timings. The [published 0.8.2 packages](../0.8.2/README.md#published-packages) have a separate verification record.
+See the [0.8.3 release notes](../../releases/v0.8.3.md) and [local candidate checks](#local-candidate). The earlier `0.8.3-dev.1` comparisons retain their own screenshots and timings for [icon feedback](#icon-feedback), [projects in the filter menu](#projects-in-the-filter-menu), [analysis and replay](#analysis-and-replay) and [stable updates](#stable-updates). The [published 0.8.2 packages](../0.8.2/README.md#published-packages) have a separate verification record.
+
+## Local candidate
+
+The macOS arm64 build at [5dbefab](https://github.com/Sereinme/GNSScope/commit/5dbefab494e4723eaa6f7447cad51ff33eb65a8a) changed the desktop version to `0.8.3`. The release executable and the mounted application had UUID `98A5B9C2-AC46-394F-83B7-DA7C7D90FB92`. The mounted executable matched the bundled file byte for byte, SHA-256 `a692fa29cbd5de7caa0ebb5d3da9f2da5808d157fc1c554ee8d7cc3031d55334`. Use the checksums attached to a tagged release to check public downloads.
+
+| Check | Local result |
+|---|---|
+| Build | Formatting, release workspace Clippy with warnings denied, 620 Rust tests including 386 desktop tests, and 37 Python tests passed. Cargo ignored 46 tests by default. The separate checks below include explicitly selected tests. |
+| [Disk image](../../../scripts/package-macos-release.sh) | The image passed verification. Strict signature, architecture and both bundle version fields passed on the app and its mounted copy. The mounted copy passed all 11 [smoke cases](../../../scripts/check-release-smoke.py), including the default update permissions and failure recovery. |
+| [Installation](../../../crates/gnsscope/src/updates/install.rs) | An isolated copy of 0.8.0 unpacked, exchanged with the candidate and restarted on 0.8.3. A separate automatic installation test used the signed release evidence for 0.8.1 → 0.8.2 and a renamed temporary app. |
+| [Upgrade](../../../scripts/check-update-library.py) | The 0.8.2 library reopened twice on G16 at 4.100 s with the same run digest, Chinese labels and light theme. V01 and V02 copies resumed at epoch 2 and reached 300 and 10. The five V01 runs, one V02 run, six sidecar files per library and both queues survived. |
+| [Desktop](../../../scripts/check-rune-workbench.py) | 485 native checks, [13 replay cases](../../../scripts/check-replay-interaction.py) and [four workspace cases](../../../scripts/check-u3-workspace.py) passed. For 36 scenes the candidate and the icon preview produced identical images at one pixel per point. The [English](../../screenshots/v083/icons/measure-en.png) and [Chinese](../../screenshots/v083/icons/measure-zh.png) captures show two valid readings across the 1.3 s interval. |
+| [Export](../../../scripts/check-u4-export.py) | Five CSV files matched 11,544 rows. The ten-figure HTML report covered 327 and 211 epochs. Recomputing it in a second library reproduced all 94,567 bytes, SHA-256 `cd98e7b4c9e255ada2b45e925ce7a52c4ee64e5f79dacc40ff9a736bfc2022de`. |
+| [L1 C/A](../../../scripts/check-signal-replay.py) and [L2C](../../../scripts/check-l2c-pvt.py) | L1 C/A exported 43,072 rows. L2C produced 334 fixes in 549 epochs. Restart reproduced all 4,392 rows of the L2C export. |
+| [L5](../../../scripts/check-l5-workbench.py) | The reference check covered 2,700 bits. The recording yielded no fixes. Of 1,800 channel rows, 798 awaited MT10 and 1,002 reported unhealthy MT10. All [29 write-failure and 29 integrity checks](../../../scripts/check-l5-write-failures.py) passed. |
+
+The receiver crates were unchanged from 0.8.2. A separate run passed 31 of the 35 opt-in receiver tests. Serial and parallel observations, event, PVT and state hashes matched each other and the 0.8.1 reference for 400,000,000 CTTC and 1,121,845,248 LabSat 4 complex samples. The four other tests require the unavailable [June 2023 recording](https://github.com/Sereinme/GNSScope/issues/11). These checks do not establish [healthy recorded L5 positioning](https://github.com/Sereinme/GNSScope/issues/33) or resolve [dynamic L1 C/A timing](https://github.com/Sereinme/GNSScope/issues/171).
 
 ## One current run
 

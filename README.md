@@ -4,13 +4,13 @@
 
 GNSScope is an offline Rust software receiver for **recorded GPS signals**. Process L1 C/A, L2C and L5 independently, inspect each satellite's contribution to a fix and export figures with the underlying measurements.
 
-[Download GNSScope 0.8.2](https://github.com/Sereinme/GNSScope/releases/tag/v0.8.2) · [18-second simulated walkthrough](docs/screenshots/v080/review.gif) · [Release notes](docs/releases/v0.8.2.md#english) · [Backup and rollback](#back-up-and-roll-back)
+[Download the latest stable release](https://github.com/Sereinme/GNSScope/releases/latest) · [18-second simulated walkthrough](docs/screenshots/v080/review.gif) · [0.8.3 release notes](docs/releases/v0.8.3.md#english) · [Backup and rollback](#back-up-and-roll-back)
 
-**0.8.3 development preview** · Select a run to resume its saved view. The filter button beside search now opens [projects and filters](docs/validation/0.8.3/README.md#projects-in-the-filter-menu). Use [Commands](docs/validation/0.8.3/README.md#commands-and-new-analysis) to split the view, enter focus layout or jump to an epoch. [See the analysis pages](docs/validation/0.8.3/README.md#analysis-and-replay) · [Compare with 0.8.2](docs/validation/0.8.3/README.md#one-current-run).
+**New in 0.8.3** · Select a run to resume its saved view. The filter button beside search now opens [projects and filters](docs/validation/0.8.3/README.md#projects-in-the-filter-menu). Use [Commands](docs/validation/0.8.3/README.md#commands-and-new-analysis) to split the view, enter focus layout or jump to an epoch. [See the analysis pages](docs/validation/0.8.3/README.md#analysis-and-replay) · [Compare with 0.8.2](docs/validation/0.8.3/README.md#one-current-run).
 
 <picture>
-  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/v083/workflow/overview-en-light.png">
-  <img src="docs/screenshots/v083/icons/overview-en-dark.png" alt="GNSScope 0.8.3 preview at 4.000 s with the sky plot, position, C/N₀ history, satellite table and one loss and recovery on the timeline">
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/v083/icons/overview-en-light.png">
+  <img src="docs/screenshots/v083/icons/overview-en-dark.png" alt="GNSScope 0.8.3 at 4.000 s with the sky plot, position, C/N₀ history, satellite table and one loss and recovery on the timeline">
 </picture>
 
 | [GPS L5 · Position fix](#inspect-gps-l5-and-compare-three-bands) | [GPS L5 · Too few observations](#inspect-gps-l5-and-compare-three-bands) |
@@ -25,7 +25,7 @@ The L5 fixes shown here come from synthetic IQ. The available over-the-air L5 re
 
 ## Run the workbench
 
-[Back up your library](#back-up-and-roll-back) before upgrading. From 0.8.1, open **Settings → About → Check for updates**. For a manual installation, including upgrades from 0.8.0 or earlier, download an [official 0.8.2 package](https://github.com/Sereinme/GNSScope/releases/tag/v0.8.2).
+[Back up your library](#back-up-and-roll-back) before upgrading. From 0.8.1 or 0.8.2, open **Settings → About → Check for updates**. For a manual installation, including upgrades from 0.8.0 or earlier, download an [official package](https://github.com/Sereinme/GNSScope/releases/latest).
 
 - **macOS** — Both the Apple silicon and Intel DMGs require macOS 13.0 or later.
 - **Linux x86_64** — The DEB and `tar.gz` require glibc 2.35 or later (`libc6 >= 2.35` on Debian and Ubuntu) and a working Vulkan driver. CI checked the unpacked packages on Ubuntu 22.04.
@@ -50,7 +50,7 @@ On Linux, the DEB installs the launcher and GNSScope icons. For a per-user insta
 
 ### Check for updates
 
-In the **0.8.3 development build**, open **Settings → Updates**. **GitHub direct** is the default. If GitHub is hard to reach, choose **gh-proxy** and check again. This sends requests for public release metadata, packages and attestations through `gh-proxy.com`. Recording paths, IQ and run history stay local. **Settings → About** shows the running version, OS and architecture offline. Published 0.8.1 and 0.8.2 builds keep [their original update controls](docs/validation/0.8.1/README.md#updates) in About.
+In 0.8.3, open **Settings → Updates**. **GitHub direct** is the default. If GitHub is hard to reach, choose **gh-proxy** and check again. This sends requests for public release metadata, packages and attestations through `gh-proxy.com`. Recording paths, IQ and run history stay local. **Settings → About** shows the running version, OS and architecture offline. Published 0.8.1 and 0.8.2 builds keep [their original update controls](docs/validation/0.8.1/README.md#updates) in About.
 
 Both switches start off for a new library. **Check at launch** only checks for stable releases. **Download and install automatically** also enables checking, downloads the matching installer and verifies SHA-256 and the official release workflow locally. The earlier check preference grants no installation permission. You can cancel a download, choose **Later** to skip installation on this quit, or use **Quit and install**. Disabling launch checks turns off automatic installation too.
 
@@ -112,9 +112,9 @@ The 59.96 s LabSat 4 over-the-air recording is a negative test only. Six satelli
 ### Back up and roll back
 
 1. **Before upgrading**, finish active jobs, quit GNSScope and close all other writers to the library. Copy the database, any `-wal` and `-shm` files and every adjacent `<database>.l5-<id>/` directory including `epochs/` into one separate backup directory. Preserve all names. Back up the original IQ separately.
-2. **Before rolling back**, stop all writers again. Save the complete 0.8.2 library in a second directory, including its own `-wal` and `-shm` files if present and all `<database>.l5-<id>/` trees. Keep the two backups separate and intact.
-3. Restore the pre-upgrade set into an empty directory. Set `GNSSCOPE_RUNE_LIBRARY` to the restored SQLite **file** and launch the [previous version](docs/releases/v0.8.1.md). Avoid opening the newer library with the older app.
-4. To read runs created in 0.8.2, copy the saved **0.8.2 set** to another empty directory. Point `GNSSCOPE_RUNE_LIBRARY` at that copy's database and launch 0.8.2. Keep both histories. The two libraries do not merge automatically.
+2. **Before rolling back**, stop all writers again. Save the complete 0.8.3 library in a second directory, including its own `-wal` and `-shm` files if present and all `<database>.l5-<id>/` trees. Keep the two backups separate and intact.
+3. Restore the pre-upgrade set into an empty directory. Set `GNSSCOPE_RUNE_LIBRARY` to the restored SQLite **file** and launch the [previous version](docs/releases/v0.8.2.md). Avoid opening the newer library with the older app.
+4. To read runs created in 0.8.3, copy the saved **0.8.3 set** to another empty directory. Point `GNSSCOPE_RUNE_LIBRARY` at that copy's database and launch 0.8.3. Keep both histories. The two libraries do not merge automatically.
 
 **L5 V01** replay and comparison show a read-only notice. The CSV dialog warns of limited integrity checks. V01 checks structure, ownership, the last epoch against SQLite and fields shared with events. It has no payload checksums. An equal-length change to a middle epoch's `q5_coherence` can pass through replay and CSV export undetected. Reprocess the original IQ as a new run for V02 checks. Replay and export preserve completed records. [Archive compatibility](docs/adr/0003-sqlite-processing-run-library.md)
 
@@ -175,7 +175,7 @@ For a completed run, open **Annotations** on the timeline and click **+** to sav
 
 To check two L1 C/A runs at a particular instant, choose **Compare → Pin this run**, then select another run in **Runs** and open **Compare**. This view pairs snapshots at identical elapsed times from each file’s start. The GPS times can differ.
 
-In the 0.8.3 preview, open **Runs → Filters, grouping and projects** to create, rename or select a project. An empty library offers **Manage projects**. Select **Add from history** to assign a recording. Use **…** on a run to edit its name, notes, project or favorite status. Click **×** beside the project name to search across all projects with the other filters intact.
+Open **Runs → Filters, grouping and projects** to create, rename or select a project. An empty library offers **Manage projects**. Select **Add from history** to assign a recording. Use **…** on a run to edit its name, notes, project or favorite status. Click **×** beside the project name to search across all projects with the other filters intact.
 
 Switching runs keeps each replay position. To inspect two satellites in the same L1 C/A run, choose **Commands → Split analysis** (`⌘+\` or `Ctrl+\`). Both panes follow the same timeline. A background job keeps running while you review an earlier result.
 
@@ -246,5 +246,5 @@ The tool matches fixes by GPS time and interpolates linearly in ECEF across gaps
 - For L1 C/A, **Layout** accepts interleaved **I/Q** or **I only** with signed Int8 or little-endian Int16 LE. I-only input at zero IF or at half the sample rate has an ambiguous Doppler sign. L2C, L2C CM and L5 require interleaved `Int8` I/Q.
 - L1, L2C and L5 run separately. Live SDR input, real-time guarantees and dual-frequency positioning remain out of scope. Comparing recordings across bands by elapsed time does not establish a common clock.
 - Static tests do not establish high-dynamics performance. Absolute accuracy needs a surveyed reference or independent receiver. Resolving UTC from a truncated GPS week requires an absolute week reference.
-- [Roadmap](docs/roadmap.md) · [Changes since 0.8.1](https://github.com/Sereinme/GNSScope/compare/v0.8.1...v0.8.2) · [Domain glossary](CONTEXT.md) · [Architecture decisions](docs/adr/) · [UI architecture](docs/ui-architecture.md)
+- [Roadmap](docs/roadmap.md) · [Changes since 0.8.2](https://github.com/Sereinme/GNSScope/compare/v0.8.2...v0.8.3) · [Domain glossary](CONTEXT.md) · [Architecture decisions](docs/adr/) · [UI architecture](docs/ui-architecture.md)
 - [macOS packaging](docs/macos-packaging.md) · [Release workflow](.github/workflows/release.yml) · [Release downloads](https://github.com/Sereinme/GNSScope/releases) with `SHA256SUMS` for macOS, Windows and Linux

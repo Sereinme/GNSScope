@@ -144,7 +144,7 @@ at the shared cursor. Escape or an outside click dismisses it.
 
 In 0.7.0, a project groups recordings and their processing runs. A file recording is identified by the stored path and sample format. This keeps identical filenames in different directories separate. Renaming a run changes its display name. The source path, settings and receiver output stay in `analysis_runs`. Project and recording membership, individual run overrides, names, notes and favorites live in separate tables. Assigning a whole recording regroups its runs, including previously assigned exceptions.
 
-The [0.8.3 preview](validation/0.8.3/README.md) replaces the run tab strip with
+[Version 0.8.3](validation/0.8.3/README.md) replaces the run tab strip with
 direct selection. Choosing the current replay returns from auxiliary views
 without seeking. Choosing a just-finished job enters history, including a
 fresh check of the segmented L5 archive. While a read is pending the previous
@@ -161,7 +161,7 @@ the strip's `active_index` is unnecessary. Startup loads one valid run,
 trying older views only if the preferred one cannot be read. L2C and L5
 resume at the saved cursor. L1 C/A also restores its panes and measurements.
 
-In the 0.8.3 preview, **New analysis**, filters and search stay at the top of
+In 0.8.3, **New analysis**, filters and search stay at the top of
 **Runs** as you scroll. Click the magnifier or press `Cmd+F` on macOS or
 `Ctrl+F` on Windows and Linux. Search replaces the heading and focuses the input.
 Results appear above the queue. Search accepts a run name, project, note, file path,

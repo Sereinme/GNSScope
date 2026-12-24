@@ -4,13 +4,13 @@
 
 GNSScope 是用 Rust 编写的 **GPS 离线软件接收机**。可分别处理 L1 C/A、L2C 和 L5 录制，查看哪些卫星参与了定位，导出图表和原始观测量。
 
-[下载 GNSScope 0.8.2](https://github.com/Sereinme/GNSScope/releases/tag/v0.8.2) · [18 秒模拟演示](docs/screenshots/v080/review-zh.gif) · [版本说明](docs/releases/v0.8.2.md#简体中文) · [备份与回退](#备份与回退)
+[下载最新正式版](https://github.com/Sereinme/GNSScope/releases/latest) · [18 秒模拟演示](docs/screenshots/v080/review-zh.gif) · [0.8.3 版本说明](docs/releases/v0.8.3.md#简体中文) · [备份与回退](#备份与回退)
 
-**0.8.3 开发预览** · 点击左侧记录即可回到上次查看的位置。[项目管理](docs/validation/0.8.3/README.md#projects-in-the-filter-menu)已移到放大镜旁的筛选菜单。打开[命令面板](docs/validation/0.8.3/README.md#commands-and-new-analysis)可分屏、进入专注布局或跳到指定历元。[查看分析页面](docs/validation/0.8.3/README.md#analysis-and-replay) · [与 0.8.2 的同历元对照](docs/validation/0.8.3/README.md#one-current-run)。
+**0.8.3 新功能** · 点击左侧记录即可回到上次查看的位置。[项目管理](docs/validation/0.8.3/README.md#projects-in-the-filter-menu)已移到放大镜旁的筛选菜单。打开[命令面板](docs/validation/0.8.3/README.md#commands-and-new-analysis)可分屏、进入专注布局或跳到指定历元。[查看分析页面](docs/validation/0.8.3/README.md#analysis-and-replay) · [与 0.8.2 的同历元对照](docs/validation/0.8.3/README.md#one-current-run)。
 
 <picture>
-  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/v083/workflow/overview-zh-light.png">
-  <img src="docs/screenshots/v083/icons/overview-zh-dark.png" alt="GNSScope 0.8.3 开发版在 4.000 秒的天空图、定位结果、载噪比历史和卫星表，时间轴显示一次确认失锁和一次恢复锁定">
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/v083/icons/overview-zh-light.png">
+  <img src="docs/screenshots/v083/icons/overview-zh-dark.png" alt="GNSScope 0.8.3 在 4.000 秒的天空图、定位结果、载噪比历史和卫星表，时间轴显示一次确认失锁和一次恢复锁定">
 </picture>
 
 | [GPS L5 · 已定位](#检查-gps-l5-并对照三个频段) | [GPS L5 · 观测量不足](#检查-gps-l5-并对照三个频段) |
@@ -25,7 +25,7 @@ GNSScope 是用 Rust 编写的 **GPS 离线软件接收机**。可分别处理 L
 
 ## 启动工作台
 
-升级前请先[备份解算任务库](#备份与回退)。从 0.8.1 升级时，可打开**设置 → 关于 → 检查更新**。手动安装或从 0.8.0 及更早版本升级时，请下载 [0.8.2 官方发行包](https://github.com/Sereinme/GNSScope/releases/tag/v0.8.2)。
+升级前请先[备份解算任务库](#备份与回退)。从 0.8.1 或 0.8.2 升级时，可打开**设置 → 关于 → 检查更新**。手动安装或从 0.8.0 及更早版本升级时，请下载[官方发行包](https://github.com/Sereinme/GNSScope/releases/latest)。
 
 - **macOS**　Apple 芯片和 Intel 两个 DMG 均需 macOS 13.0 或更新版本。
 - **Linux x86_64**　DEB 和 `tar.gz` 均需 glibc 2.35 或更新版本（Debian 和 Ubuntu 上为 `libc6 >= 2.35`）以及可用的 Vulkan 驱动。本次 CI 在 Ubuntu 22.04 上解包验证。
@@ -52,7 +52,7 @@ Linux 的 DEB 包会安装桌面入口和 GNSScope 图标。如果从 `tar.gz` �
 
 ### 检查更新
 
-在 **0.8.3 开发版**打开**设置 → 更新**。默认使用 **GitHub 直连**。直连不畅时，可选择 **gh-proxy** 后重新检查。`gh-proxy.com` 仅中转公开版本信息、安装包和来源证明。录制文件、路径和解算任务记录保留在本机。**设置 → 关于**仍可离线查看或复制版本、系统和架构。已发布的 0.8.1 和 0.8.2 沿用[关于页的更新流程](docs/validation/0.8.1/README.md#updates)。
+在 0.8.3 中打开**设置 → 更新**。默认使用 **GitHub 直连**。直连不畅时，可选择 **gh-proxy** 后重新检查。`gh-proxy.com` 仅中转公开版本信息、安装包和来源证明。录制文件、路径和解算任务记录保留在本机。**设置 → 关于**仍可离线查看或复制版本、系统和架构。已发布的 0.8.1 和 0.8.2 沿用[关于页的更新流程](docs/validation/0.8.1/README.md#updates)。
 
 新库默认关闭两个开关。单独开启**启动时检查更新**只会检查正式版。开启**自动下载并安装**会同时开启检查，下载对应平台的安装包，在本机校验 SHA-256 和官方发行工作流的来源证明。旧版的检查偏好不会授权自动安装。下载中可取消，验证后可选择**退出并安装**，或点**稍后更新**跳过本次退出安装。关闭启动检查也会关闭自动安装。
 
@@ -114,9 +114,9 @@ cargo run --release --locked -p gnss-core --example l5_navigation -- dynamic l5m
 ### 备份与回退
 
 1. **升级前**，等活动任务结束，退出 GNSScope，并关闭其他所有写入该库的程序。将数据库、仍存在的 `-wal` 和 `-shm` 文件、同目录下所有 `<数据库文件名>.l5-<id>/` 目录及其中的 `epochs/` 按原名一起复制到独立备份目录。原始 IQ 另行备份。
-2. **回退前**，再次关闭所有写入程序。另建目录，完整备份 0.8.2 的数据库、仍存在的 `-wal` 和 `-shm` 文件及全部 `<数据库文件名>.l5-<id>/` 目录。两套备份分别保存，不混用文件。
-3. 将升级前的整套备份复制到空目录，把 `GNSSCOPE_RUNE_LIBRARY` 指向恢复出的 SQLite **文件**，再启动[旧版](docs/releases/v0.8.1.md)。不要用旧版打开新版库。
-4. 要查看 0.8.2 中新增的记录，将保存的 **0.8.2 整套备份**复制到另一个空目录，把 `GNSSCOPE_RUNE_LIBRARY` 改为该副本的数据库文件路径，再启动 0.8.2。请保留两边的历史，两个库不会自动合并。
+2. **回退前**，再次关闭所有写入程序。另建目录，完整备份 0.8.3 的数据库、仍存在的 `-wal` 和 `-shm` 文件及全部 `<数据库文件名>.l5-<id>/` 目录。两套备份分别保存，不混用文件。
+3. 将升级前的整套备份复制到空目录，把 `GNSSCOPE_RUNE_LIBRARY` 指向恢复出的 SQLite **文件**，再启动[旧版](docs/releases/v0.8.2.md)。不要用旧版打开新版库。
+4. 要查看 0.8.3 中新增的记录，将保存的 **0.8.3 整套备份**复制到另一个空目录，把 `GNSSCOPE_RUNE_LIBRARY` 改为该副本的数据库文件路径，再启动 0.8.3。请保留两边的历史，两个库不会自动合并。
 
 **L5 V01** 在回放和实验对照中显示只读提示，CSV 导出对话框提示「仅能部分核验」。工作台会检查结构和归属，用 SQLite 核对末历元，并核对与事件共有的字段。V01 没有内容校验和，中间历元的 `q5_coherence` 等字段发生等长改动时，回放与 CSV 导出都可能漏检。需要 V02 校验时，请用原始 IQ 新建一次分析。回放和导出均保留已完成记录。详见[归档兼容性](docs/adr/0003-sqlite-processing-run-library.md)。
 
@@ -177,7 +177,7 @@ GNSSCOPE_RUNE_LIBRARY=/path/to/copy/rune-runs.sqlite3 \
 
 要检查两次 L1 C/A 运行在某个时刻的差异，先在**对比**页点击**设为参考**，再从**运行记录**选择另一次运行并打开**对比**。这个页面配对的是距各自文件起点相同时间的快照，两个时刻的 GPS 时间可能不同。
 
-在 0.8.3 开发版中，打开**运行记录 → 筛选、分组与项目**即可新建、重命名或选择项目。空库时点**管理项目**。选中项目后，点**从历史记录归入**整理整段录制。单条记录的 **…** 菜单可改名、写备注、调整项目归属或加收藏。点项目名旁的 **×** 只清除项目筛选，保留搜索词、状态和收藏条件。
+打开**运行记录 → 筛选、分组与项目**即可新建、重命名或选择项目。空库时点**管理项目**。选中项目后，点**从历史记录归入**整理整段录制。单条记录的 **…** 菜单可改名、写备注、调整项目归属或加收藏。点项目名旁的 **×** 只清除项目筛选，保留搜索词、状态和收藏条件。
 
 工作台一次显示一条记录。切换后再回来，游标会回到该记录上次查看的历元。查看历史记录时，后台分析继续运行。
 
@@ -246,5 +246,5 @@ python3 -B scripts/l2c_accuracy.py --truth-only --epochs l2c.csv \
 - GPS L1 C/A 的**采样布局**可选交错 **I/Q** 或**仅 I 路**，编码均有符号 Int8 或小端 Int16 LE。零中频或中频绝对值等于采样率的一半时，仅 I 路的多普勒正负存在歧义。L2C、L2C CM 和 L5 要求交错 `Int8` I/Q。
 - L1、L2C 和 L5 分开运行。尚未实现双频联合定位、实时 SDR 输入或实时处理时限保证。按录制时间跨频段对照不能证明共钟。
 - 静态数据无法验证高动态性能。评估绝对定位精度需要测量级参考坐标或独立接收机。导航电文只提供截断的 GPS 周时，需要绝对周参考才能确定 UTC 日期。
-- [项目路线图](docs/roadmap.zh-CN.md) · [相较 0.8.1 的变更](https://github.com/Sereinme/GNSScope/compare/v0.8.1...v0.8.2) · [领域术语表](CONTEXT.md) · [架构决策记录](docs/adr/) · [界面架构](docs/ui-architecture.md)
+- [项目路线图](docs/roadmap.zh-CN.md) · [相较 0.8.2 的变更](https://github.com/Sereinme/GNSScope/compare/v0.8.2...v0.8.3) · [领域术语表](CONTEXT.md) · [架构决策记录](docs/adr/) · [界面架构](docs/ui-architecture.md)
 - [macOS 打包说明](docs/macos-packaging.md) · [发布流程](.github/workflows/release.yml) · [macOS、Windows 和 Linux 安装包及 SHA256SUMS 校验文件](https://github.com/Sereinme/GNSScope/releases)
