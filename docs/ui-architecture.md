@@ -49,6 +49,10 @@ At a no-fix epoch, inspect Q5 locks, I5 CRC-valid frames, MT10 health and qualif
   Observations, Position, and Compare for the selected run. The footer and Runs
   dock report active progress while an archived run is open. Compare shows
   Raw, Smoothed, and Kalman candidates when the selected snapshot contains them.
+  In the built-in example, the **Simulated** badge in the title bar explains the
+  G16 interruption on hover. Individual scans retain their source labels.
+  Overview and Observations list confirmed locks. Tracking shows channel states,
+  including trials and losses. Position offers **Clear pin** after a fix is pinned.
 - **Right sidebar** offers Inspector and Configuration for L1 C/A replay.
   The source, state, saved run ID and available actions stay above the scroll area.
   Configuration shows the saved settings for each signal. Copy to draft seeds
@@ -64,7 +68,10 @@ At a no-fix epoch, inspect Q5 locks, I5 CRC-valid frames, MT10 health and qualif
   same recorded PCPS grid. Each scan has its own PRN, window start time, axes,
   linear power values, and peak indices. The plot pointer operates on recorded
   bins independently of the timeline cursor. The acquisition log still works for
-  older snapshots that hold only the detection statistics.
+  older snapshots that hold only the detection statistics. Paging appears when
+  any PRN has two valid matrices at or before the cursor. Keeping that decision
+  independent of the selected PRN holds the plots still while switching satellites.
+  The log uses its own column widths. The plots move below it when space runs out.
 - **Single-satellite tracking** opens from Tracking for an explicitly selected PRN.
   Four plots and a navigation band share the same time range. The workbench reads
   each point from that satellite's snapshot at its original sample time. Hover
@@ -154,8 +161,8 @@ the strip's `active_index` is unnecessary. Startup loads one valid run,
 trying older views only if the preferred one cannot be read. L2C and L5
 resume at the saved cursor. L1 C/A also restores its panes and measurements.
 
-In 0.8.2, **New analysis**, the project selector, filters and search stay at the
-top of **Runs** as you scroll. Click the magnifier or press `Cmd+F` on macOS or
+In the 0.8.3 preview, **New analysis**, filters and search stay at the top of
+**Runs** as you scroll. Click the magnifier or press `Cmd+F` on macOS or
 `Ctrl+F` on Windows and Linux. Search replaces the heading and focuses the input.
 Results appear above the queue. Search accepts a run name, project, note, file path,
 date or `#ID`. Escape or the close button clears the query and returns focus to
@@ -167,12 +174,16 @@ their run IDs. Searching by `#ID` also shows the ID. The right edge shows a
 short local time for today or a date for older runs. Favorites, failures,
 cancellations and replay indicators appear beside it. Hover or focus a run to see its
 full timestamp, source, ID, status and snapshot size. Hover over the section
-heading for library file usage. An empty library hides search and filters.
+heading for library file usage. An empty library offers **Manage projects** when
+the database is available. Search and run filters appear with the first record.
 
-Use the project name to switch or create projects. The filter menu offers status,
-**Favorites only** and **Group by recording**. Changing project or filter brings
-the matching runs into view even below a long queue. Click the active filter
-summary to clear status and favorites together.
+Open [**Filters, grouping and projects**](screenshots/v083/workflow/projects-en.png)
+beside the magnifier to create a project, rename it with the pencil, or select
+one. The project list scrolls after four rows. The same menu offers status,
+**Favorites only** and **Group by recording**. Choosing a project or filter brings
+matches into view even below a long queue. Select the project again or click **×**
+beside its name to remove only that restriction. The other summary clears status
+and favorites together. Saving or dismissing the project editor restores menu focus.
 When the search has no matches, **Show all runs** also clears the query and
 project selection. **Queue**, **Recent** and **Key events** collapse independently.
 Search temporarily hides **Key events**. Select an event to jump to its epoch
@@ -368,6 +379,9 @@ selection, typography and keyboard conventions to the existing dependency.
 |---|---|---|
 | Buttons and help | [Icons](../crates/gnsscope/src/workbench/icons.rs) share `styled_button` across the toolbar, playback and A/B. `help_look(t)` enables pointer and focus help after 350 ms. | Supply the translated action, enabled state and shortcut. Disabled icons leave the focus order. A border indicates a marker awaiting placement and a dot indicates one already placed. |
 | Tabs and filters | [Page tabs](../crates/gnsscope/src/workbench/shell.rs) use `navigation(row(), t, active).role("tab")`. [Chart modes](../crates/gnsscope/src/workbench/diagnostics/widgets.rs) and [event filters](../crates/gnsscope/src/workbench/timeline/event_log.rs) share the selection treatment. | Set the key, accessible label, role and checked state. Use `activate_button` to handle Enter and Space before replay shortcuts. |
+| Table sorting | [Satellite observations](../crates/gnsscope/src/workbench/observations/sats.rs) and the [acquisition log](../crates/gnsscope/src/workbench/diagnostics/acquisition.rs) share `sort_header`. Its 24 pt row places the arrow on the inner side of the label to keep numeric columns aligned. | Supply direction and action. Compact headings keep their full names in help. Sorting leaves the replay time and satellite selection alone. |
+| Replay | [Epoch controls](../crates/gnsscope/src/workbench/timeline.rs) serve L1 C/A, CM preview, L2C and L5. | Keep the signal-specific keys. Disable steps at either end and return keyboard focus to the available direction. |
+| Experiments and export | [Time basis](../crates/gnsscope/src/workbench/comparison/experiments/ui.rs) and [figure export](../crates/gnsscope/src/workbench/paper/panel.rs) use `icons::labeled_button` so the title and icon have one hit area. | A whole run row toggles selection. Show paging beyond five matches. Opening figure options focuses SVG and Escape restores the trigger. |
 | Text editors | [Commands](../crates/gnsscope/src/workbench/shell/palette.rs) uses `editor(t, &s.command, UI_BODY)` in its search row. [Run search](../crates/gnsscope/src/workbench/archive_view/controls.rs), [project names](../crates/gnsscope/src/workbench/archive_view/organizer.rs) and [annotations](../crates/gnsscope/src/workbench/research_view.rs) use `input_field` for a framed field. | Bind the appropriate `TextEdit`, editing callback, line policy, validation and submit action. Search restores focus to the magnifier on Escape. |
 | Numeric input | `value_input(t, edit)` adds a 28 pt single-line monospace field for [Y limits](../crates/gnsscope/src/workbench/diagnostics/chart/controls.rs), [time jumps](../crates/gnsscope/src/workbench/timeline.rs), [receiver settings](../crates/gnsscope/src/workbench/config_view.rs), [experiments](../crates/gnsscope/src/workbench/comparison/experiments/ui.rs) and [figure ranges](../crates/gnsscope/src/workbench/paper/panel.rs). | Supply width, units, parsing and range checks. The Y editor retains the original floating-point value of an untouched bound. |
 | Menus and dialogs | [Run actions and confirmation](../crates/gnsscope/src/workbench/archive_view/menu.rs), [context menus](../crates/gnsscope/src/workbench/context_menu.rs), [acquisition picker](../crates/gnsscope/src/workbench/diagnostics/acquisition/explorer/picker.rs), [loss comparison](../crates/gnsscope/src/workbench/loss_view.rs), Commands and event filters use `popup(t)`. | Set the anchor, `menu`, `dialog` or `alertdialog` role, modal behavior, dismissal and focus return. The popup supplies an 8 pt radius, border, fill and shadow. |
@@ -417,7 +431,8 @@ Sections are 18 pt apart in a dock and 8 pt apart below 1080 pt. Names use
 the foreground and neutral background while the text stays in place. Headings
 and timestamps use 12 pt text. The fixed header and the list have separate
 layout bounds so scrolling the list leaves the controls in place. See the
-[native comparisons](validation/0.8.2/README.md#single-line-run-navigation).
+[current project menu](validation/0.8.3/README.md#projects-in-the-filter-menu)
+and [earlier navigation comparison](validation/0.8.2/README.md#single-line-run-navigation).
 
 Both sidebars share [navigation rows, headings and selection colors](../crates/gnsscope/src/workbench/sidebar.rs).
 The [right sidebar](../crates/gnsscope/src/workbench/config_view.rs) keeps the tabs

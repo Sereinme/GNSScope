@@ -6,11 +6,11 @@ GNSScope is an offline Rust software receiver for **recorded GPS signals**. Proc
 
 [Download GNSScope 0.8.2](https://github.com/Sereinme/GNSScope/releases/tag/v0.8.2) · [18-second simulated walkthrough](docs/screenshots/v080/review.gif) · [Release notes](docs/releases/v0.8.2.md#english) · [Backup and rollback](#back-up-and-roll-back)
 
-**0.8.3 development preview** · Select a run in the sidebar to resume its saved view. Open [Commands](docs/validation/0.8.3/README.md#commands-and-new-analysis) to split the view, enter focus layout or jump to an epoch. [See the updated charts and timeline](docs/validation/0.8.3/README.md#charts-timeline-and-inspector) · [Compare with 0.8.2](docs/validation/0.8.3/README.md#one-current-run).
+**0.8.3 development preview** · Select a run to resume its saved view. The filter button beside search now opens [projects and filters](docs/validation/0.8.3/README.md#projects-in-the-filter-menu). Use [Commands](docs/validation/0.8.3/README.md#commands-and-new-analysis) to split the view, enter focus layout or jump to an epoch. [See the analysis pages](docs/validation/0.8.3/README.md#analysis-and-replay) · [Compare with 0.8.2](docs/validation/0.8.3/README.md#one-current-run).
 
 <picture>
-  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/v083/analysis/overview-en-light.png">
-  <img src="docs/screenshots/v083/analysis/overview-en-dark.png" alt="GNSScope 0.8.3 preview at 4.000 s with the sky plot, position, C/N₀ history, satellite table and one loss and recovery on the timeline">
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/v083/workflow/overview-en-light.png">
+  <img src="docs/screenshots/v083/workflow/overview-en-dark.png" alt="GNSScope 0.8.3 preview at 4.000 s with the sky plot, position, C/N₀ history, satellite table and one loss and recovery on the timeline">
 </picture>
 
 | [GPS L5 · Position fix](#inspect-gps-l5-and-compare-three-bands) | [GPS L5 · Too few observations](#inspect-gps-l5-and-compare-three-bands) |
@@ -175,7 +175,9 @@ For a completed run, open **Annotations** on the timeline and click **+** to sav
 
 To check two L1 C/A runs at a particular instant, choose **Compare → Pin this run**, then select another run in **Runs** and open **Compare**. This view pairs snapshots at identical elapsed times from each file’s start. The GPS times can differ.
 
-Organize recordings into projects in **Runs**. Give each run a short name, add a note or mark it as a favorite. In the 0.8.3 preview, switching runs keeps each replay position. To inspect two satellites in the same L1 C/A run, choose **Commands → Split analysis** (`⌘+\` or `Ctrl+\`). Both panes follow the same timeline. A background job keeps running while you review an earlier result.
+In the 0.8.3 preview, open **Runs → Filters, grouping and projects** to create, rename or select a project. An empty library offers **Manage projects**. Select **Add from history** to assign a recording. Use **…** on a run to edit its name, notes, project or favorite status. Click **×** beside the project name to search across all projects with the other filters intact.
+
+Switching runs keeps each replay position. To inspect two satellites in the same L1 C/A run, choose **Commands → Split analysis** (`⌘+\` or `Ctrl+\`). Both panes follow the same timeline. A background job keeps running while you review an earlier result.
 
 Use [experiment comparison](docs/ui-architecture.md#projects-and-experiment-comparison) to compare multiple runs over an interval and inspect changes in receiver settings. For absolute errors, supply independent static antenna coordinates. L1 C/A and L2C fixes with verified GPS times can also be checked against a GPS-timed ECEF trajectory.
 
