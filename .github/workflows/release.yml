@@ -37,6 +37,9 @@ jobs:
   macos:
     name: Rune · macOS ${{ matrix.arch }}
     needs: version
+    permissions:
+      contents: read
+      attestations: read
     strategy:
       fail-fast: false
       matrix:
@@ -57,6 +60,8 @@ jobs:
         run: cargo test --release --locked -p gnsscope -p gnss-core --lib --bins
       - name: Check the public stable release and download integrity
         if: matrix.arch == 'arm64' && github.event_name == 'workflow_dispatch'
+        env:
+          GNSSCOPE_TEST_ATTESTATIONS_TOKEN: ${{ github.token }}
         run: cargo test --release --locked -p gnsscope --bin gnsscope live_release_ -- --ignored --nocapture --test-threads=1
       - name: Build and verify disk image
         shell: bash

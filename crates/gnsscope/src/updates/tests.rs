@@ -339,10 +339,36 @@ fn live_release_via_gh_proxy() {
     live_download(Route::GhProxy);
 }
 
+// Hosted runners share an anonymous API quota. Only the live test's dedicated
+// proof client may use the job token, for one exact GitHub API endpoint.
+fn ci_proof_client(digest: &str, token: &str) -> ureq::Agent {
+    use ureq::http::{HeaderValue, Request, header::AUTHORIZATION};
+    use ureq::middleware::MiddlewareNext;
+
+    let endpoint =
+        format!("https://api.github.com/repos/Sereinme/GNSScope/attestations/sha256:{digest}");
+    let mut auth = HeaderValue::from_str(&format!("Bearer {token}")).unwrap();
+    auth.set_sensitive(true);
+    ureq::Agent::config_builder()
+        .https_only(true)
+        .max_redirects(0)
+        .timeout_global(Some(Duration::from_secs(30)))
+        .user_agent("GNSScope-update")
+        .middleware(
+            move |mut req: Request<ureq::SendBody>, next: MiddlewareNext| {
+                assert_eq!(req.uri(), endpoint.as_str());
+                req.headers_mut().insert(AUTHORIZATION, auth.clone());
+                next.handle(req)
+            },
+        )
+        .build()
+        .new_agent()
+}
+
 fn live_download(route: Route) {
     let offer = check("0.0.0", route).unwrap().unwrap();
     let asset = offer.asset.as_ref().unwrap();
-    let download = Download::new();
+    let mut download = Download::new();
     assert_eq!(offer.route, route);
     println!("Checking {route:?} {}", asset.name);
     let dir = tempfile::tempdir().unwrap();
@@ -355,6 +381,13 @@ fn live_download(route: Route) {
     })
     .unwrap();
     drop(output);
+    if route == Route::GitHub
+        && let Ok(token) = env::var("GNSSCOPE_TEST_ATTESTATIONS_TOKEN")
+    {
+        assert!(!token.is_empty());
+        download.proof = ci_proof_client(asset.sha256().unwrap(), &token);
+        println!("Using read-only CI access for GitHub attestation lookup");
+    }
     provenance::verify(&offer, &download).unwrap();
     println!(
         "{route:?} verified {} {}",
