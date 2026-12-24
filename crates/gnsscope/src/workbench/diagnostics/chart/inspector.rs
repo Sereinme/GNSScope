@@ -9,7 +9,7 @@ use crate::{Page, State, i18n};
 
 pub(in crate::workbench::diagnostics) fn inspector_rows(state: &State) -> Vec<(String, String)> {
     let mut rows = Vec::new();
-    if state.transport.event_log || state.shortcuts {
+    if state.transport.event_log {
         return rows;
     }
     let Some(run) = state.display_run() else {

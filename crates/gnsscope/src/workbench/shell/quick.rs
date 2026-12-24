@@ -55,6 +55,9 @@ enum Target {
 
 impl Jump {
     pub(super) fn apply(self, s: &mut State) {
+        s.experiments_open = false;
+        s.dock = Dock::Analysis;
+        s.close_research();
         s.navigate(|s| self.apply_jump(s));
     }
 
