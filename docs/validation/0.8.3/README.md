@@ -1,6 +1,52 @@
 # GNSScope 0.8.3 validation
 
-See the [0.8.3 release notes](../../releases/v0.8.3.md) and [local candidate checks](#local-candidate). The earlier `0.8.3-dev.1` comparisons retain their own screenshots and timings for [icon feedback](#icon-feedback), [projects in the filter menu](#projects-in-the-filter-menu), [analysis and replay](#analysis-and-replay) and [stable updates](#stable-updates). The [published 0.8.2 packages](../0.8.2/README.md#published-packages) have a separate verification record.
+See the [0.8.3 release notes](../../releases/v0.8.3.md), [cross-platform candidate](#cross-platform-candidate), [local checks](#local-candidate) and [comparison with 0.8.2](#local-comparison-with-082). The earlier `0.8.3-dev.1` comparisons retain their own screenshots and timings for [icon feedback](#icon-feedback), [projects in the filter menu](#projects-in-the-filter-menu), [analysis and replay](#analysis-and-replay) and [stable updates](#stable-updates). The [published 0.8.2 packages](../0.8.2/README.md#published-packages) have a separate verification record.
+
+## Cross-platform candidate
+
+The [manual build](https://github.com/Sereinme/GNSScope/actions/runs/51591984942) of [dd2129e](https://github.com/Sereinme/GNSScope/commit/dd2129e2d8cec4c16ff2dfb4d4b4e8e269f4c9a9) passed all **66 [smoke checks](../../../scripts/check-release-smoke.py)** on 24 December 2026. Each package ran 11 cases, including Chinese update settings, recovery from an installation error, annotation persistence after restart and CSV export to a Unicode path. The [workflow](../../../.github/workflows/release.yml) skipped publication.
+
+| Runner | Packages | Smoke checks | Upgrade from 0.8.0 |
+|---|---|---:|---|
+| [macOS arm64](https://github.com/Sereinme/GNSScope/actions/runs/51591984942/job/159459501659) | Mounted DMG | 11 | Exchanged a disposable app and read 0.8.3 in About after restart. |
+| [macOS x86_64](https://github.com/Sereinme/GNSScope/actions/runs/51591984942/job/159459501739) | Mounted DMG | 11 | Repeated the exchange and restart on Intel. |
+| [Windows x86_64](https://github.com/Sereinme/GNSScope/actions/runs/51591984942/job/159459501704) | Setup and portable ZIP | 22 | Inno Setup upgraded the installed copy. Its executable matched the portable build. Both installer version fields read 0.8.3. |
+| [Linux x86_64](https://github.com/Sereinme/GNSScope/actions/runs/51591984942/job/159459501742) | DEB and tar.gz | 22 | APT upgraded the installed copy. The installed executable matched both archives on Ubuntu 22.04. |
+
+Windows and Linux each passed 12 update tests and reopened the upgraded tracking view twice with the same saved run, G16 at 4.100 s, Chinese labels and the light theme. The runners used offscreen rendering with DirectX 12, Vulkan and Metal. [Display scaling](https://github.com/Sereinme/GNSScope/issues/87), [system dialogs](https://github.com/Sereinme/GNSScope/issues/86) and [input method composition](https://github.com/Sereinme/GNSScope/issues/85) still require device checks.
+
+The arm64 runner also passed 174 receiver tests, 386 desktop tests and three [online update checks](../../../crates/gnsscope/src/updates/tests.rs). GitHub direct and `gh-proxy.com` both downloaded the public **0.8.2** arm64 DMG and verified its SHA-256 and release attestation. Both checksum fallbacks agreed. These checks used the 0.8.3 updater before the 0.8.3 release.
+
+### Downloaded packages
+
+Both macOS disk images passed `hdiutil verify`. Each mounted app passed strict verification of its ad hoc signature and matched the target architecture, application identifier and both 0.8.3 version fields. The apps lack Apple notarization. The Linux archives contained identical x86_64 executables. The DEB required glibc 2.35. The Windows portable ZIP and both Linux packages contained the expected READMEs and Rune licenses. The Windows installer and portable executable had no publisher signatures.
+
+The mounted arm64 app passed the 11 smoke cases again on a Mac with outbound network connections blocked. Across the 11 local and downloaded pairs, all 4,052 element rectangles matched. Five pairs differed only in the start time shown in the sidebar or the export path in the save notification. The other six pairs matched pixel for pixel. The completed snapshot and the 960-row CSV were byte-identical.
+
+The downloaded arm64 executable had UUID `0DEC6E5A-0CFF-3779-B9FF-4994405E907F` and SHA-256 `5dee55c580567604f1438161e0b652606ff607f24477038c3291acc247e4f053`. The [export checker](../../../scripts/check-u4-export.py) initially stopped before launch because it requires an executable inside the project. After copying the whole app under `target/` and matching all seven files against the downloaded bundle, all 12 checks passed on fresh library copies.
+
+| Check on the downloaded arm64 build | Result |
+|---|---|
+| [Native rendering](../../../scripts/check-rune-workbench.py) | All 485 checks passed at 16 window sizes. Across 247,469 elements, the geometry and focus state matched the local candidate. Of the 485 image pairs, 325 matched pixel for pixel. Differences in the other 160 stayed within start times, the export path and 11 tooltips that displayed start times. |
+| [Replay](../../../scripts/check-replay-interaction.py) and [workspace](../../../scripts/check-u3-workspace.py) | All 13 replay and four workspace scenarios passed. The 36 reference captures matched the local candidate pixel for pixel. All 88 [button and tooltip cases](#icon-feedback) matched the reviewed preview. |
+| [Upgrade](../../../scripts/check-update-library.py) | Replacing a disposable 0.8.2 app at the same path preserved the completed run, G16 at 4.100 s, Chinese labels and light theme across two launches. V01 and V02 libraries retained their saved runs, queues and six archive files each. Both resumed at epoch 2 and reached epochs 300 and 10 respectively. |
+| Experiment comparison | Five CSV exports covering 11,544 rows, their JSON files and the C/N₀ figure in SVG, PDF and PNG matched the local candidate. Recomputing the ten-figure HTML reproduced all 94,567 bytes. The upgraded copy also reproduced both [long synthetic reports](#local-candidate) without changing the source libraries. |
+| Signal replay | The L1 C/A export matched all 43,072 rows. L2C yielded 334 fixes in 549 epochs and reproduced the same 4,392 rows after restart without the recording. The L5 check reproduced the local results, including zero fixes on the available recording. |
+
+To isolate the tooltip differences, the downloaded app repeated all 93 run and queue cases using a copy of the local test's saved simulation. With the same start time, every image and the complete Rune element and accessibility trees matched, including the 11 tooltips.
+
+### Candidate checksums
+
+The four downloaded Actions archives matched GitHub's recorded sizes and SHA-256 digests. The six checksums below identify the files inside those archives. **For public downloads, use `SHA256SUMS` from the corresponding tagged release.**
+
+| Candidate file | Bytes | SHA-256 |
+|---|---:|---|
+| `GNSScope-v0.8.3-macos-arm64.dmg` | 23,058,170 | `6987a595fd7355f6ca209fb83dc927da076448ec77000cfe77138b123412446a` |
+| `GNSScope-v0.8.3-macos-x86_64.dmg` | 26,017,300 | `7be406f2fbfbf46c1723164ae935a5cdce7034714d90d8b86c0b3dc378ef6222` |
+| `GNSScope-v0.8.3-windows-x86_64-setup.exe` | 14,870,087 | `dad28faa8a3f1d31a85c385efce9cb60d4300de997923e7e298dc94fa62e2911` |
+| `GNSScope-v0.8.3-windows-x86_64-portable.zip` | 19,070,967 | `54f7789945390a48605af7288294f4bc73c45319e6f869d883063984205a7699` |
+| `GNSScope-v0.8.3-linux-x86_64.deb` | 19,401,208 | `3bf26ac149949d4d63793b355c50bd45808123f4a3989f2624c3586b1852d417` |
+| `GNSScope-v0.8.3-linux-x86_64.tar.gz` | 25,367,056 | `efafc4d55db7142b72ca0c0e4dc8ebeb804e28a96a26c14489d685e8e570d106` |
 
 ## Local candidate
 
@@ -11,6 +57,7 @@ The macOS arm64 build at [5dbefab](https://github.com/Sereinme/GNSScope/commit/5
 | Build | Formatting, release workspace Clippy with warnings denied, 620 Rust tests including 386 desktop tests, and 37 Python tests passed. Cargo ignored 46 tests by default. The separate checks below include explicitly selected tests. |
 | [Disk image](../../../scripts/package-macos-release.sh) | The image passed verification. Strict signature, architecture and both bundle version fields passed on the app and its mounted copy. The mounted copy passed all 11 [smoke cases](../../../scripts/check-release-smoke.py), including the default update permissions and failure recovery. |
 | [Installation](../../../crates/gnsscope/src/updates/install.rs) | An isolated copy of 0.8.0 unpacked, exchanged with the candidate and restarted on 0.8.3. A separate automatic installation test used the signed release evidence for 0.8.1 → 0.8.2 and a renamed temporary app. |
+| [Public update check](../../../crates/gnsscope/src/updates/tests.rs) | GitHub initially rate-limited the anonymous request for the attestation after the download finished. Verification stopped with `RateLimit`. After the quota reset, a direct retry verified and unpacked the [public 0.8.2 arm64 DMG](../0.8.2/README.md#published-packages). The proxy check and both checksum fallbacks agreed on the same digest. The online tests did not install the download. |
 | [Upgrade](../../../scripts/check-update-library.py) | The 0.8.2 library reopened twice on G16 at 4.100 s with the same run digest, Chinese labels and light theme. V01 and V02 copies resumed at epoch 2 and reached 300 and 10. The five V01 runs, one V02 run, six sidecar files per library and both queues survived. |
 | [Desktop](../../../scripts/check-rune-workbench.py) | 485 native checks, [13 replay cases](../../../scripts/check-replay-interaction.py) and [four workspace cases](../../../scripts/check-u3-workspace.py) passed. For 36 scenes the candidate and the icon preview produced identical images at one pixel per point. The [English](../../screenshots/v083/icons/measure-en.png) and [Chinese](../../screenshots/v083/icons/measure-zh.png) captures show two valid readings across the 1.3 s interval. |
 | [Export](../../../scripts/check-u4-export.py) | Five CSV files matched 11,544 rows. The ten-figure HTML report covered 327 and 211 epochs. Recomputing it in a second library reproduced all 94,567 bytes, SHA-256 `cd98e7b4c9e255ada2b45e925ce7a52c4ee64e5f79dacc40ff9a736bfc2022de`. |
@@ -18,6 +65,23 @@ The macOS arm64 build at [5dbefab](https://github.com/Sereinme/GNSScope/commit/5
 | [L5](../../../scripts/check-l5-workbench.py) | The reference check covered 2,700 bits. The recording yielded no fixes. Of 1,800 channel rows, 798 awaited MT10 and 1,002 reported unhealthy MT10. All [29 write-failure and 29 integrity checks](../../../scripts/check-l5-write-failures.py) passed. |
 
 The receiver crates were unchanged from 0.8.2. A separate run passed 31 of the 35 opt-in receiver tests. Serial and parallel observations, event, PVT and state hashes matched each other and the 0.8.1 reference for 400,000,000 CTTC and 1,121,845,248 LabSat 4 complex samples. The four other tests require the unavailable [June 2023 recording](https://github.com/Sereinme/GNSScope/issues/11). These checks do not establish [healthy recorded L5 positioning](https://github.com/Sereinme/GNSScope/issues/33) or resolve [dynamic L1 C/A timing](https://github.com/Sereinme/GNSScope/issues/171).
+
+The [six-channel export benchmark](../../../scripts/benchmark-comparison-export.py) used 9,000 and 36,000 synthetic L5 epochs. The streaming CSV and JSON files matched their full exports byte for byte. A separate copy of each library reproduced the 187,410-byte and 216,783-byte HTML reports without changing the database or its six archive files. The 30-minute and two-hour windows cover saved data. [Long raw IQ processing](https://github.com/Sereinme/GNSScope/issues/46) still needs recordings.
+
+### Local comparison with 0.8.2
+
+The [Overview benchmark](../../../scripts/benchmark-overview.py) used the published macOS arm64 0.8.2 application and the [local candidate](#local-candidate), each with a private copy of the same five-run library. The first three scenes ran five alternating pairs. Rapid switching ran once per build. Across the 32 processes, the benchmark used 1568 × 900 pt, 1× and 60 fps. The table gives frame CPU time in milliseconds on this Mac. It does not measure physical input latency or receiver throughput.
+
+| Scene | 0.8.2 median p95 | 0.8.3 median p95 | Highest 0.8.3 p95 | Longest 0.8.3 frame |
+|---|---:|---:|---:|---:|
+| Static | 4.907 | 4.775 | 4.952 | 18.932 |
+| Playback | 9.463 | 7.620 | 7.839 | 19.159 |
+| Playback during background analysis | 5.549 | 4.330 | 4.471 | 18.604 |
+| Rapid switching while a run finished | 4.777 | 3.363 | 3.363 | 13.284 |
+
+The median p95 ratios for static and playback were 0.973 and 0.805, both below 1.10. The fifth candidate static run, at 3.155 ms p95, is included. Every candidate run with background work stayed below 12 ms p95 and 100 ms maximum. All static runs ended at 109.662 s and playback runs at 3.513 s. Only the final request in each of 11 three-click bursts took effect. Both versions kept run 4 selected after run 6 finished. The original five runs and their snapshots were unchanged. The cause of the [earlier long frames](#workflow-replay-performance) remains open under [#15](https://github.com/Sereinme/GNSScope/issues/15).
+
+To repeat the [benchmark](#overview-and-replay-performance), add `--legacy-baseline` for the 0.8.2 tabbed interface and choose a new output directory.
 
 ## One current run
 
