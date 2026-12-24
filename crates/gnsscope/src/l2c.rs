@@ -630,8 +630,8 @@ pub fn process_l5(
     if cancelled.load(Ordering::Acquire) {
         return Ok(None);
     }
-    let input = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    let count = input.metadata().map_err(|e| e.to_string())?.len() / 2;
+    let input = gnss_core::io::labsat::Recording::cnav(path, true).map_err(|e| e.to_string())?;
+    let count = input.byte_len() / 2;
     let id = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|e| e.to_string())?

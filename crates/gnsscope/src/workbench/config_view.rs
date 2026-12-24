@@ -160,6 +160,16 @@ fn parameters(
     real_if: Option<super::draft::RealIf>,
 ) -> El {
     let mut config = col().gap(if state.compact() { RELATED_GAP } else { 12. });
+    let packed = if editing {
+        state.draft.format == IqFormat::Ls4Int8
+    } else {
+        state
+            .displayed_source()
+            .is_some_and(|source| source.encoding() == IqFormat::Ls4Int8)
+    };
+    if packed {
+        config = config.child(readout_row("Layout", "LS4 · Int8 I/Q", t).key("ls4-layout"));
+    }
     if let Some(profile) = settings.signal.search_profile() {
         let settings = settings.resolved();
         let l5 = settings.l5();
@@ -344,7 +354,7 @@ fn parameters(
         let mut content = col()
             .px(RELATED_GAP)
             .gap(if editing { ITEM_GAP } else { 7. });
-        if index == 0 && editing {
+        if index == 0 && editing && !packed {
             let current = state.draft.format;
             for (title, choices) in [
                 (

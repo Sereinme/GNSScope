@@ -11,6 +11,8 @@ struct Preset {
     int16: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     real: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    ls4: bool,
     receiver: Settings,
 }
 impl Preset {
@@ -18,7 +20,9 @@ impl Preset {
         // Older builds must reject real input or a configurable CNAV search
         // instead of silently changing the meaning of the preset.
         Self {
-            version: if receiver.cnav() {
+            version: if format == IqFormat::Ls4Int8 {
+                4
+            } else if receiver.cnav() {
                 3
             } else if format.is_real() {
                 2
@@ -27,6 +31,7 @@ impl Preset {
             },
             int16: format.is_int16(),
             real: format.is_real(),
+            ls4: format == IqFormat::Ls4Int8,
             receiver: receiver.resolved(),
         }
     }
@@ -36,12 +41,20 @@ impl Preset {
             1 => !self.real && !self.receiver.has_cnav_search,
             2 => self.real && !self.receiver.l2() && !self.receiver.has_cnav_search,
             3 => !self.real && self.receiver.cnav() && self.receiver.has_cnav_search,
+            4 => {
+                self.ls4
+                    && !self.int16
+                    && !self.real
+                    && self.receiver.cnav() == self.receiver.has_cnav_search
+            }
             _ => false,
         };
-        if !valid {
+        if !valid || self.ls4 != (self.version == 4) {
             return Err("Unsupported preset version".into());
         }
-        let format = if self.int16 {
+        let format = if self.ls4 {
+            IqFormat::Ls4Int8
+        } else if self.int16 {
             IqFormat::Int16
         } else {
             IqFormat::Int8
@@ -53,10 +66,19 @@ impl Preset {
         {
             return Err("Invalid initial coordinates".into());
         }
-        if self.receiver.cnav() {
+        if self.receiver.cm() {
+            self.receiver.check_cm(format)?;
+        } else if self.receiver.cnav() {
             self.receiver.check_cnav(format)?;
         }
-        let draft = Draft::new(self.receiver, format.with_real(self.real));
+        let draft = Draft::new(
+            self.receiver,
+            if self.real {
+                format.with_real(true)
+            } else {
+                format
+            },
+        );
         draft.settings()?;
         Ok(draft)
     }
@@ -422,7 +444,9 @@ fn details(s: &State, t: Theme, mut body: El) -> El {
     } else {
         "Int8"
     };
-    let layout = if format.is_real() {
+    let layout = if format == IqFormat::Ls4Int8 {
+        "LS4 I/Q"
+    } else if format.is_real() {
         "I only"
     } else {
         "interleaved I/Q"
@@ -485,6 +509,10 @@ fn details(s: &State, t: Theme, mut body: El) -> El {
     let summary = col()
         .gap(ITEM_GAP)
         .child(line("Encoding", format!("{encoding} · {layout}")))
+        .children(
+            (format == IqFormat::Ls4Int8)
+                .then(|| line("IF offset", format!("{} Hz", cfg.intermediate_frequency_hz))),
+        )
         .child(line(
             "Sampling",
             format!("{:.3} Msps", cfg.sample_rate_hz as f64 / 1e6),
@@ -629,6 +657,33 @@ mod tests {
     }
 
     #[test]
+    fn packed_presets_keep_signal_and_reject_contradictory_encodings() {
+        use crate::config::Signal;
+        let load = |json| serde_json::from_value::<Preset>(json).unwrap().draft();
+        for signal in [Signal::L1, Signal::L2c, Signal::Cm, Signal::L5] {
+            let mut draft = Draft::default();
+            draft.select_signal(signal);
+            let receiver = draft.settings().unwrap();
+            let json = serde_json::to_value(Preset::new(receiver, IqFormat::Ls4Int8)).unwrap();
+            assert_eq!(json["version"], 4);
+            let restored = load(json.clone()).unwrap();
+            assert_eq!(restored.format, IqFormat::Ls4Int8);
+            assert_eq!(restored.settings().unwrap(), receiver);
+            for (key, value) in [
+                ("ls4", false.into()),
+                ("real", true.into()),
+                ("int16", true.into()),
+                ("version", 1.into()),
+                ("version", 3.into()),
+            ] {
+                let mut bad = json.clone();
+                bad[key] = value;
+                assert!(load(bad).is_err());
+            }
+        }
+    }
+
+    #[test]
     fn presets_keep_layout_and_long_window() {
         let receiver = Settings {
             duration_ms: 3_600_000,
@@ -639,6 +694,7 @@ mod tests {
             IqFormat::Int16,
             IqFormat::RealInt8,
             IqFormat::RealInt16,
+            IqFormat::Ls4Int8,
         ] {
             let value = serde_json::to_value(Preset::new(receiver, format)).unwrap();
             assert_eq!(value.get("real").is_some(), format.is_real());

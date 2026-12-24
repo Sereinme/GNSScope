@@ -193,6 +193,13 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "PLL bandwidth" => "PLL 带宽",
         "Sample rate must be 1023–24000 kSps." => "采样率应为 1023–24000 kSps。",
         "LabSat 4 INI" => "LabSat 4 配对 INI",
+        gnss_core::io::labsat::MISSING => "请在 .LS4 文件旁放置唯一一份与录制同名的 INI 文件。",
+        gnss_core::io::labsat::TRUNCATED => {
+            "请核对 .LS4 文件长度和 INI 标注的时长，确保每个 8 字节数据块完整。"
+        }
+        gnss_core::io::labsat::CONFLICT => {
+            "当前设置与 .LS4 元数据冲突，请重新选择录制文件并核对同名 INI。"
+        }
         "Select the IQ recording beside the INI file." => "请选择与 INI 配对的 IQ 录制文件。",
         "Select a nonempty file of complete real samples." => {
             "请确认实采样文件非空，且最后一个采样点完整。"
