@@ -81,7 +81,7 @@ install -m 755 "${binary_path}" "${package_root}/bin/gnsscope"
 install_desktop "${package_root}"
 install -m 644 README.md README.zh-CN.md "${package_root}/"
 install -d "${package_root}/licenses"
-install -m 644 licenses/rune-*.txt "${package_root}/licenses/"
+install -m 644 licenses/*.txt "${package_root}/licenses/"
 
 archive_path="${dist_dir}/GNSScope-v${version}-linux-x86_64.tar.gz"
 rm -f "${archive_path}"
@@ -90,7 +90,7 @@ tar -C "$(dirname "${package_root}")" -czf "${archive_path}" "$(basename "${pack
 mkdir -p "${deb_root}/DEBIAN" "${deb_root}/usr/bin" "${deb_root}/usr/share/doc/gnsscope"
 install -m 755 "${binary_path}" "${deb_root}/usr/bin/gnsscope"
 install_desktop "${deb_root}/usr"
-install -m 644 README.md README.zh-CN.md licenses/rune-*.txt "${deb_root}/usr/share/doc/gnsscope/"
+install -m 644 README.md README.zh-CN.md licenses/*.txt "${deb_root}/usr/share/doc/gnsscope/"
 
 cat >"${deb_root}/DEBIAN/control" <<EOF
 Package: gnsscope

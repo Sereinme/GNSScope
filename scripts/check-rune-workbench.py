@@ -1876,7 +1876,18 @@ def main():
                 for control in sections[active]:
                     visible_in(keys, control, active + '-scroll')
                 if active == 'about':
+                    assert keys['settings-heading']['role'] == 'heading'
                     assert keys['about-name']['text'] == 'GNSScope'
+                    assert not any(e.get('text') in ('About GNSScope', '关于 GNSScope') for e in data['elements'])
+                    visible_in(keys, 'about-sky', 'settings-window')
+                    sky_x, _, sky_w, sky_h = keys['about-sky']['rect']
+                    assert abs(sky_w - 2.5 * sky_h) < TOLERANCE and abs(sky_x + sky_w - w) < TOLERANCE, name
+                    assert sky_x >= keys['about-scroll']['rect'][0] - TOLERANCE, name
+                    # Keep the heading left of the solar arrays, starting at 62% of the artwork.
+                    for key in ('about-icon', 'about-name', 'about-purpose'):
+                        visible_in(keys, key, 'settings-heading')
+                        x, _, width, _ = keys[key]['rect']
+                        assert x + width <= sky_x + 0.62 * sky_w, (name, key)
                     assert keys['about-author-name']['text'] == 'Wenhao Li'
                     assert keys['about-handle']['text'] == '@Sereinme'
                     assert keys['about-repository-name']['text'] == 'Sereinme/GNSScope'
@@ -1888,6 +1899,9 @@ def main():
                                      ('about-repository', 'https://github.com/Sereinme/GNSScope')]:
                         assert keys[key]['focusable'] and keys[key]['role'] == 'link'
                         assert keys[key]['help'] == url
+                        visible_in(keys, key + '-icon', key)
+                        x, _, width, height = keys[key + '-icon']['rect']
+                        assert width == height and width >= 28 and x + width < keys[key + '-name']['rect'][0], name
                         visible_in(keys, key + '-name', key)
                         visible_in(keys, key + '-title', key)
                         if key in taps:
@@ -2295,8 +2309,8 @@ def main():
         check_run_actions(render, path)
         check_sparse_replay(render_case, path)
 
-        def prefs(name, *taps, size='744x488', library='ui'):
-            return render(name, *taps, library=library, settings=True, size=size)
+        def prefs(name, *taps, size='744x488', library='ui', scale=1):
+            return render(name, *taps, library=library, settings=True, size=size, scale=scale)
 
         check_inspector(render_case, path)
         check_workspace(render, render_case, path)
@@ -2381,6 +2395,9 @@ def main():
                     view = prefs(lib + '-' + size, 'language-' + language, 'settings-appearance',
                                  'scheme-' + scheme, 'settings-about', size=size, library=lib)
                     assert view['about-author-title']['text'] == ('作者' if language == 'zh' else 'Author')
+                    retina = prefs(lib + '-' + size + '-2x', 'settings-about', size=size, library=lib, scale=2)
+                    assert retina['about-sky']['rect'] == view['about-sky']['rect']
+                    assert retina['settings-heading']['label'] == view['settings-heading']['label']
                 for key in ('about-author', 'about-repository'):
                     prefs(lib + '-' + key, 'settings-about', key, library=lib, size='490x400')
         for language, scheme, title, check in [('en', 'dark', 'About GNSScope', 'Check for updates'),
@@ -2389,7 +2406,7 @@ def main():
             general = prefs(case + '-initial', 'language-' + language, 'settings-appearance', 'scheme-' + scheme, library=case)
             about = prefs(case, 'settings-about', size='490x400', library=case)
             assert about['settings-window']['fill'] == general['settings-window']['fill']
-            assert about['settings-heading']['text'] == title
+            assert about['settings-heading']['label'] == title
             assert all(about[k]['focusable'] for k in ('about-copy', 'about-notes', 'about-updates'))
             updates = prefs(case + '-updates', 'settings-about', 'about-updates', 'pref-auto-update', size='490x400', library=case)
             assert updates['update-check']['label'] == check and 'proxy-disclosure' not in updates

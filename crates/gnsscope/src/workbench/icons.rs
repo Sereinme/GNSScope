@@ -68,8 +68,6 @@ outlines! {
     Follow => "M16 3V17 M3 10H12 M8 6L12 10L8 14",
     Clock => "M18 10A8 8 0 1 1 2 10A8 8 0 1 1 18 10Z M10 5.5V10L13.5 12",
     Info => "M18 10A8 8 0 1 1 2 10A8 8 0 1 1 18 10Z M10 9V14 M10 6V6.2",
-    Author => "M13.25 6A3.25 3.25 0 1 1 6.75 6A3.25 3.25 0 1 1 13.25 6Z M3.5 17C3.5 10.5 16.5 10.5 16.5 17",
-    Repository => "M5 2.5H16V17.5H5A2 2 0 0 1 3 15.5V4.5A2 2 0 0 1 5 2.5Z M3 15.5A2 2 0 0 1 5 13.5H16 M7 2.5V9L9 7.5L11 9V2.5",
     External => "M5 15L15 5 M6.5 5H15V13.5",
     Theme => "M10 2A8 8 0 1 1 10 18A8 8 0 1 1 10 2Z M10 3.65A6.35 6.35 0 0 0 10 16.35Z",
     Focus => "M3 8V5Q3 3 5 3H8 M12 3H15Q17 3 17 5V8 M17 12V15Q17 17 15 17H12 M8 17H5Q3 17 3 15V12",
@@ -147,6 +145,10 @@ fn press_feedback(button: El, t: Theme, scale: f32, disabled: bool) -> El {
 }
 
 /// Use a smaller movement on wide controls so captions stay legible.
+pub(super) fn row_feedback(button: El, t: Theme, disabled: bool) -> El {
+    press_feedback(button, t, 0.985, disabled)
+}
+
 pub(super) fn with_leading_icon(
     button: El,
     t: Theme,
@@ -154,7 +156,7 @@ pub(super) fn with_leading_icon(
     ink: Color,
     disabled: bool,
 ) -> El {
-    press_feedback(button, t, 0.985, disabled).child(icon.draw(16., ink))
+    row_feedback(button, t, disabled).child(icon.draw(16., ink))
 }
 
 pub(super) fn help_look(t: Theme) -> rune::HelpLook {

@@ -229,7 +229,7 @@ jobs:
           New-Item -ItemType Directory -Force "$portable/licenses" | Out-Null
           Copy-Item $sourceExe (Join-Path $portable GNSScope.exe)
           Copy-Item README.md, README.zh-CN.md $portable
-          Copy-Item licenses/rune-*.txt "$portable/licenses"
+          Copy-Item licenses/*.txt "$portable/licenses"
           $zip = "target/release/dist/GNSScope-v$env:GNSSCOPE_VERSION-windows-x86_64-portable.zip"
           Compress-Archive -Path "$portable\*" -DestinationPath $zip
           Expand-Archive -Path $zip -DestinationPath "$env:RUNNER_TEMP/check"

@@ -101,7 +101,7 @@ def main():
                 require(view[key].get(field) == before[key].get(field), f'{name} changed {key}')
         about = capture(new, db, name + '-about', 'settings-updates', 'pref-auto-update', 'settings-about', settings=True)
         require(about['about-version']['text'].startswith('v' + version + '  ·  '), 'Unexpected candidate build')
-        require(about['settings-heading']['text'] == '关于 GNSScope' and
+        require(about['settings-heading']['label'] == '关于 GNSScope' and
                 about['settings-window']['fill'] == '#f2f2f4ff', 'Language or theme changed')
         actual, values = state(db)
         require(bindings == actual, 'Archive bindings changed')

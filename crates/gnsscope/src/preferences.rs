@@ -546,6 +546,51 @@ mod tests {
     }
 
     #[test]
+    fn about_icons_press_their_link_and_respect_reduced_motion() {
+        use rune::{Env, Runtime};
+
+        for reduced in [false, true] {
+            let mut rt = Runtime::new(
+                SettingsWindow {
+                    section: Section::About,
+                    ..SettingsWindow::new()
+                },
+                workbench::preferences_view::view,
+                (490., 400.),
+                Env::new(true, 2.),
+            );
+            rt.set_system_reduced_motion(reduced);
+            rt.frame(0.);
+            rt.frame(0.2);
+            for (key, url) in [
+                ("about-author", "https://github.com/Sereinme"),
+                ("about-repository", "https://github.com/Sereinme/GNSScope"),
+            ] {
+                let (x, y) = rt.find(&format!("{key}-icon")).unwrap();
+                let feedback = |rt: &Runtime<SettingsWindow>| {
+                    let item = rt
+                        .elements()
+                        .into_iter()
+                        .find(|e| e.key.as_deref() == Some(key))
+                        .unwrap();
+                    (item.scale, item.press)
+                };
+                rt.pointer_down(x, y);
+                rt.frame(0.1);
+                let (scale, press) = feedback(&rt);
+                assert_eq!(press, 1.);
+                assert_eq!(scale < 1., !reduced);
+                assert!(rt.take_url_requests().is_empty());
+                rt.pointer_up(x, y);
+                rt.frame(0.);
+                rt.frame(0.2);
+                assert_eq!(feedback(&rt), (1., 0.));
+                assert_eq!(rt.take_url_requests(), [url]);
+            }
+        }
+    }
+
+    #[test]
     fn settings_can_retry_an_unsaved_choice_without_reentering_it() {
         use rune::{Env, Runtime};
         let dir = tempfile::tempdir().unwrap();
