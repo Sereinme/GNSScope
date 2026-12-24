@@ -64,6 +64,8 @@ def check_titlebar(elements, name):
     keys.update({e['key']: e for e in elements if e.get('key') and e['path'].startswith('workbench/workbench-header/')})
     width, height = keys['workbench']['rect'][2:]
     bar, logo, commands = keys['workbench-titlebar'], keys['workbench-logo'], keys['commands']
+    word = keys['workbench-name']
+    assert word['text'] == 'GNSScope' and word['rect'][2] > 60 and not word.get('textCut'), name
     bar_h = bar['rect'][3]
     assert bar['rect'][1] == 0 and abs(bar_h - 44) <= TOLERANCE and abs(bar['rect'][2] - width) <= TOLERANCE, (name, bar['rect'])
     gear = keys['open-settings']
@@ -102,7 +104,7 @@ def check_titlebar(elements, name):
         assert any(e.get('key') == 'observations-panel' for e in elements), name
     if width == 540:
         assert 'export' not in keys, name
-    row = [keys[k] for k in ('workbench-logo', 'nav-runs', 'nav-analysis', *current, 'signal-heading',
+    row = [keys[k] for k in ('workbench-logo', 'workbench-name', 'nav-runs', 'nav-analysis', *current, 'signal-heading',
                              'source-type', 'navigation-back', 'navigation-forward', 'export',
                              'experiments-toggle', 'commands', 'nav-config', 'focus-layout', 'open-settings') if k in keys]
     for e in row:
@@ -2245,6 +2247,11 @@ def main():
                     assert screen['workbench']['fill'] == settings['settings-window']['fill'], name
                     check_partitions(screen, name)
                     check_timeline(screen, name, 0, 12_000)
+                    for n in (1, 2):
+                        toggled = render_case(f'{name}-toggle-{n}', *(['nav-runs'] * n), size=size, library=case)
+                        check_same_rects(screen, toggled, name, ('workbench-logo', 'workbench-name'))
+                        assert toggled['signal-heading']['text'] == screen['signal-heading']['text']
+                        assert toggled['nav-runs']['expanded'] == (screen['nav-runs']['expanded'] ^ (n == 1))
             assert len(backgrounds) == 2, language
 
         start = render('launch-start', size='540x520', launch_at=0.05)
