@@ -112,8 +112,20 @@ fn l5_pvt() -> io::Result<()> {
         let mut epochs = vec![];
         let mut fixes = vec![];
         let n = l5::process(Recording::cnav(path, true)?, &AtomicBool::new(false), |e| {
-            if e.solution.as_ref().is_some_and(|s| s.converged) {
+            // Seven channels can still produce the same fix count if the
+            // eighth pilot locks onto an NH20 alias and never decodes I5.
+            if let Some(position) = e.solution.as_ref().filter(|s| s.converged) {
+                let velocity = e.velocity.as_ref().unwrap();
+                assert_eq!(e.channels.len(), 8);
+                for ch in &e.channels {
+                    assert!(position.used_prns.contains(&ch.prn));
+                    assert!(velocity.used_prns.contains(&ch.prn));
+                }
                 fixes.push(e.sample);
+            }
+            if e.sample == 6_138_000_000 {
+                assert_eq!(e.channels.len(), 8);
+                assert!(e.channels.iter().all(|ch| ch.frames == 32));
             }
             epochs.push(digest(e));
             Ok(())
