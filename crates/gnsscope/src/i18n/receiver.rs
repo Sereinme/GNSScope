@@ -169,6 +169,8 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "ACQUISITION" => "捕获",
         "TRACKING" => "跟踪",
         "Cold scan" => "冷启动扫描间隔",
+        "Blind rescan" | "blind rescan" => "盲搜间隔",
+        "Min peak / mean" | "min peak / mean" => "峰均比门限",
         "PRNs per scan" => "每轮搜索星数",
         "Early / late" => "早晚码间距",
         "C/N0 samples" => "载噪比样本数",
@@ -181,7 +183,7 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "Analysis window" => "分析时长",
         "GPS PRN (0 = all)" => "GPS PRN（0 全部）",
         "PRN (0 = all)" => "PRN（0=全部）",
-        "PRN (1–32)" => "PRN（1–32）",
+        "PRN (1–32)" | "prn (1–32)" => "PRN（1–32）",
         "Integration" => "积分时间",
         "Peak / mean" => "峰均比",
         "Doppler range ±" => "多普勒范围 ±",
@@ -242,6 +244,16 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         }
         "Integration window must be 1–40 ms." => "积分时间应为 1–40 ms。",
         "Peak / mean threshold must be 1–100." => "峰均比门限应为 1–100。",
+        "Select a Doppler range on the acquisition grid." => {
+            "多普勒范围应在标明的区间内，且为频率步长的整数倍。"
+        }
+        "Peak / mean is outside the supported range." => "峰均比门限超出标明的范围。",
+        "Select a rescan interval aligned to the receiver clock." => {
+            "盲搜间隔应在标明的区间内，且为时间步长的整数倍。"
+        }
+        "The CNAV search step and output interval are fixed." => {
+            "CNAV 接收机的频率步长和输出间隔固定。"
+        }
         "Doppler range must be 1–100000 Hz." => "多普勒范围应为 1–100000 Hz。",
         "Doppler step must be positive and allow at most 201 search bins." => {
             "多普勒步长应为正数，搜索频点不能超过 201 个。"

@@ -125,9 +125,14 @@ impl Channel {
     ) {
         if self.due(b.base) {
             let Some(grid) = grid else { return };
-            // Group background scans so inactive PRNs share the FFT and
-            // execute in parallel. Revisit a lost PRN much sooner.
-            self.retry_at = b.base + STRIDE as u64 * if self.segment > 0 { 2 } else { 72 };
+            // Group blind scans so inactive PRNs share the FFT. A previously
+            // locked PRN keeps its own two-stride retry cadence after a miss.
+            let strides = if self.segment > 0 {
+                2
+            } else {
+                grid.search.rescan_ms / L2C_SEARCH.rescan_step_ms
+            };
+            self.retry_at = b.base + STRIDE as u64 * u64::from(strides);
             let Some(seed) = grid.scan(&self.cm, cancel) else {
                 return;
             };
@@ -165,6 +170,29 @@ impl Channel {
             };
             self.output.push(s);
         }
+    }
+}
+
+#[test]
+fn blind_rescan_interval_does_not_delay_lost_channels() {
+    let block = Block {
+        base: 3 * STRIDE as u64,
+        prefix: vec![],
+        count: 0,
+    };
+    let grid = acquire::Grid::new(CnavSearch {
+        rescan_ms: 800,
+        doppler_max_hz: 25,
+        ..L2C_SEARCH.defaults
+    });
+    // Zero spectra guarantee a miss and avoid reading any tracking samples.
+    for (segment, strides) in [(0, 5), (1, 2)] {
+        let mut channel = Channel::new(1);
+        channel.segment = segment;
+        channel.process(&block, block.base, Some(&grid), &AtomicBool::new(false));
+        let next = block.base + strides * STRIDE as u64;
+        assert!(!channel.due(next - 1));
+        assert!(channel.due(next));
     }
 }
 

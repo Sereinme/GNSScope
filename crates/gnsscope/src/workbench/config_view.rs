@@ -6,7 +6,7 @@ use super::{
 use crate::config::{Draft, Field, Settings, Signal};
 use crate::receiver::Source;
 use crate::{Outcome, Selection, State, i18n};
-use gnss_core::io::IqFormat;
+use gnss_core::{acquisition::SearchProfile, io::IqFormat};
 use rune::{Align, El, col, row};
 
 mod inspector;
@@ -160,7 +160,8 @@ fn parameters(
     real_if: Option<super::draft::RealIf>,
 ) -> El {
     let mut config = col().gap(if state.compact() { RELATED_GAP } else { 12. });
-    if settings.cnav() {
+    if let Some(profile) = settings.signal.search_profile() {
+        let settings = settings.resolved();
         let l5 = settings.l5();
         let lang = state.ui.language;
         let description = if l5 {
@@ -170,11 +171,11 @@ fn parameters(
             )
         } else {
             lang.choose(
-                "Multi-satellite positioning · Full recording",
-                "多星自主定位 · 整段录制",
+                "Positioning uses only the navigation data in this recording.",
+                "定位仅使用本段录制中的导航电文。",
             )
         };
-        return config
+        config = config
             .px(RELATED_GAP)
             .pt(RELATED_GAP)
             .gap(RELATED_GAP)
@@ -184,6 +185,60 @@ fn parameters(
                 "l2c-configuration"
             }))
             .children((editing && !l5).then(|| l2c_mode(state, t)))
+            .child(label("Acquisition", ROW_LABEL, t.ink).pt(ITEM_GAP));
+        for field in Field::SEARCH {
+            let (key, _, unit) = field.info();
+            let title = field.title(settings.signal);
+            let item = if editing {
+                let grid = |step, max| {
+                    format!(
+                        "{step}–{max} {unit} · {} {step} {unit}",
+                        lang.choose("step", "步长")
+                    )
+                };
+                let hint = match field {
+                    Field::DopplerMax => grid(profile.doppler_step_hz, SearchProfile::MAX_HZ),
+                    Field::Cold => grid(profile.rescan_step_ms, SearchProfile::MAX_RESCAN_MS),
+                    Field::Threshold => format!(
+                        "{}–{} ×",
+                        profile.defaults.min_peak_ratio,
+                        SearchProfile::MAX_RATIO
+                    ),
+                    _ => unreachable!(),
+                };
+                col().gap(ROW_GAP).child(input(state, field, t)).child(
+                    literal(hint, SECONDARY, t.muted)
+                        .key(format!("range-{key}"))
+                        .wrap(),
+                )
+            } else {
+                readout_row(title, format!("{} {unit}", settings.value(field)), t)
+                    .key(format!("snapshot-{key}"))
+            };
+            config = config.child(item);
+        }
+        if l5 {
+            config = config.child(
+                literal(
+                    lang.choose(
+                        "With no lock, all PRNs are searched every second.",
+                        "没有锁定卫星时，每秒搜索全部 PRN。",
+                    ),
+                    SECONDARY,
+                    t.muted,
+                )
+                .wrap(),
+            );
+        }
+        return config
+            .child(
+                literal(
+                    lang.choose("Fixed input and timing", "固定输入与时序"),
+                    ROW_LABEL,
+                    t.ink,
+                )
+                .pt(RELATED_GAP * 2.),
+            )
             .child(readout_row(
                 "I/Q",
                 lang.choose("Signed Int8", "有符号 Int8"),
@@ -195,6 +250,20 @@ fn parameters(
                 t,
             ))
             .child(readout_row("IF offset", "0 Hz", t))
+            .child(readout_row(
+                "Doppler step",
+                format!("{} Hz", profile.doppler_step_hz),
+                t,
+            ))
+            .child(
+                readout_row(lang.choose("Output interval", "输出间隔"), "200 ms", t)
+                    .key("cnav-output"),
+            )
+            .child(readout_row(
+                "Window",
+                lang.choose("Full recording", "整段录制"),
+                t,
+            ))
             .child(readout_row(
                 lang.choose("Tracking", "跟踪"),
                 if l5 { "Q5 / I5" } else { "CM / CL" },
@@ -686,11 +755,10 @@ fn examples(t: Theme) -> El {
 }
 
 fn input(state: &State, field: Field, t: Theme) -> El {
-    let (key, title, unit) = field.info();
+    let (key, _, unit) = field.info();
     let title = match field {
-        Field::Prn if state.draft.options.cm() => "PRN (1–32)",
-        Field::Prn => "PRN (0 = all)",
-        _ => title,
+        Field::Prn if !state.draft.options.cm() => "PRN (0 = all)",
+        _ => field.title(state.draft.options.signal),
     };
     let index = field as usize;
     let editor = super::value_input(t, &state.draft.inputs[index])

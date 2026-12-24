@@ -1,6 +1,7 @@
 //! Standalone GPS L2C CM/CL and CNAV receiver. All samples count complex IQ pairs.
 mod receiver;
 
+use crate::acquisition::{CnavSearch, L2C_SEARCH};
 use crate::pvt::{GpsTime, Pseudorange, PvtSolution, VelocitySolution};
 use std::{io, path::Path, sync::atomic::AtomicBool};
 
@@ -42,5 +43,18 @@ pub struct Epoch {
 }
 
 pub fn process(path: &Path, cancelled: &AtomicBool, emit: impl FnMut(Epoch)) -> io::Result<()> {
-    receiver::process(path, cancelled, emit)
+    process_with_search(path, L2C_SEARCH.defaults, cancelled, emit)
+}
+
+/// Configure coarse acquisition without changing integration or publication timing.
+pub fn process_with_search(
+    path: &Path,
+    search: CnavSearch,
+    cancelled: &AtomicBool,
+    emit: impl FnMut(Epoch),
+) -> io::Result<()> {
+    L2C_SEARCH
+        .validate(search)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+    receiver::process(path, search, cancelled, emit)
 }

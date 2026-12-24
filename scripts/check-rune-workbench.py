@@ -1154,6 +1154,21 @@ def check_inspector(render, path):
             visible_in(other, 'start-analysis', 'draft-footer')
             cm = panel == 'cm-configuration'
             assert ('config-prn' in other) == cm and 'signal-l2cm' not in other
+            fields = ('doppler-max', 'threshold', 'cold-interval-ms')
+            if cm:
+                assert all('config-' + field not in other for field in fields)
+            else:
+                l5 = panel == 'l5-configuration'
+                defaults = ('5000', '3.4', '5000') if l5 else ('5000', '15', '11520')
+                limits = ('500–10000', '3.4–100', '1000–60000') if l5 else ('25–10000', '15–100', '160–60000')
+                for field, value, limit in zip(fields, defaults, limits):
+                    key = 'config-' + field
+                    visible_in(other, key, 'draft-scroll')
+                    visible_in(other, 'range-' + field, 'draft-scroll')
+                    assert other[key]['focusable'] and other[key]['text'] == value
+                    assert limit in other['range-' + field]['text']
+                assert 'cnav-output' in other and 'config-doppler-step' not in other
+                assert 'config-sample-rate' not in other and 'config-pvt-output-rate-ms' not in other
             if panel != 'l5-configuration':
                 assert other['signal-l2c']['fill'] != '#00000000'
                 assert (other['l2c-cm-diagnostic']['fill'] != '#00000000') == cm
@@ -1169,6 +1184,15 @@ def check_inspector(render, path):
     raw.write_bytes(bytes(2048))
     drop = dict(t=.25, drop_files={'paths': [str(raw)], 'at': [650, 250]})
     options = dict(library='inspector-1080', size='1080x520')
+    for band in ('l2c', 'l5'):
+        invalid_search = render('draft-invalid-' + band, events=[drop,
+            dict(t=.8, type='tap', key='signal-' + band), dict(t=1.3, type='tap', key='config-doppler-max'),
+            dict(t=1.5, type='key', name='a', cmd=True), dict(t=1.7, type='type', text='501')],
+            capture_at=2.5, **options)
+        assert not invalid_search['start-analysis']['focusable']
+        assert 'Doppler' in invalid_search['draft-error']['text']
+        assert invalid_search['run-sample-rate']['text'] == ('10.230 Msps' if band == 'l2c' else '30.690 Msps')
+        visible_in(invalid_search, 'draft-error', 'draft-footer')
     valid = render('draft-long', events=[drop], capture_at=1.2, **options)
     assert valid['draft-source']['help'] == raw.name and valid['start-analysis']['focusable']
     assert valid['draft-filename']['text'] == raw.name and valid['draft-filename']['help'] == str(raw)

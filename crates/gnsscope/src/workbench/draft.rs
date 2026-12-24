@@ -15,17 +15,30 @@ struct Preset {
 }
 impl Preset {
     fn new(receiver: Settings, format: IqFormat) -> Self {
-        // Older builds must reject real input instead of reading it as IQ.
+        // Older builds must reject real input or a configurable CNAV search
+        // instead of silently changing the meaning of the preset.
         Self {
-            version: if format.is_real() { 2 } else { 1 },
+            version: if receiver.cnav() {
+                3
+            } else if format.is_real() {
+                2
+            } else {
+                1
+            },
             int16: format.is_int16(),
             real: format.is_real(),
-            receiver,
+            receiver: receiver.resolved(),
         }
     }
 
     fn draft(self) -> Result<Draft, String> {
-        if !matches!((self.version, self.real), (1, false) | (2, true)) {
+        let valid = match self.version {
+            1 => !self.real && !self.receiver.has_cnav_search,
+            2 => self.real && !self.receiver.l2() && !self.receiver.has_cnav_search,
+            3 => !self.real && self.receiver.cnav() && self.receiver.has_cnav_search,
+            _ => false,
+        };
+        if !valid {
             return Err("Unsupported preset version".into());
         }
         let format = if self.int16 {
@@ -39,6 +52,9 @@ impl Preset {
                 || !h.is_finite())
         {
             return Err("Invalid initial coordinates".into());
+        }
+        if self.receiver.cnav() {
+            self.receiver.check_cnav(format)?;
         }
         let draft = Draft::new(self.receiver, format.with_real(self.real));
         draft.settings()?;
@@ -579,6 +595,37 @@ mod tests {
             .unwrap();
         assert_eq!(draft.settings().unwrap(), receiver);
         assert!(matches!(draft.format, IqFormat::Int16));
+    }
+
+    #[test]
+    fn cnav_presets_are_versioned_and_check_fixed_fields_before_copying() {
+        use crate::config::Signal;
+        for signal in [Signal::L2c, Signal::L5] {
+            let mut draft = Draft::default();
+            draft.select_signal(signal);
+            let receiver = Settings {
+                acquisition_threshold: 22.5,
+                ..draft.settings().unwrap()
+            };
+            let encoded = serde_json::to_value(Preset::new(receiver, IqFormat::Int8)).unwrap();
+            assert_eq!(encoded["version"], 3);
+            let load = |json| serde_json::from_value::<Preset>(json).unwrap().draft();
+            assert_eq!(load(encoded.clone()).unwrap().settings().unwrap(), receiver);
+            let mut bad = encoded.clone();
+            bad["receiver"]["pvt_output_rate_ms"] = 500.into();
+            assert!(load(bad).is_err());
+            let mut old = encoded;
+            old["version"] = 1.into();
+            assert!(load(old.clone()).is_err());
+            old["receiver"]
+                .as_object_mut()
+                .unwrap()
+                .remove("has_cnav_search");
+            assert_eq!(
+                load(old).unwrap().settings().unwrap(),
+                draft.settings().unwrap()
+            );
+        }
     }
 
     #[test]

@@ -199,8 +199,59 @@ def create(app, iq, band, rid):
     check(cfg.get('signal','GPS-L1CA')=={'l1':'GPS-L1CA','l5':'GPS-L5','l2c':'GPS-L2C'}[band]
           and cfg['sample_rate_hz']==(FS if band=='l5' else 10_230_000)
           and cfg['intermediate_frequency_hz']==0, f'{band} wrong settings')
+    if band != 'l1':
+        expected = (5000, 500, 3.4, 5000) if band == 'l5' else (5000, 25, 15, 11520)
+        check(cfg['has_cnav_search'] and cfg['pvt_output_rate_ms'] == 200 and
+              (cfg['doppler_max_hz'], cfg['doppler_step_hz'], cfg['acquisition_threshold'],
+               cfg['cold_interval_ms']) == expected, f'{band} wrong search defaults')
     check(labels(trees['final'])['run-status']=='Replay · Complete', f'{band} did not finish replay')
     return json.loads(row['snapshot']), trees['final']
+
+
+def configured_search(app, recording, band):
+    """Use the same first epoch for each search and compare confirmed channels."""
+    l5 = band == 'l5'
+    sample = app.root / recording.name
+    count = (FS if l5 else 10_230_000) // 5
+    with recording.open('rb') as source:
+        sample.write_bytes(source.read(count * 2))
+    fields = ('doppler-max', 'threshold', 'cold-interval-ms')
+    defaults = (5000, 3.4, 5000) if l5 else (5000, 15, 11520)
+    custom = (500, 60, 2000) if l5 else (500, 100, 1600)
+    runs = {}
+    for rid, (name, values) in enumerate([
+            ('default', defaults), ('range', (500, *defaults[1:])),
+            ('threshold', (5000, custom[1], defaults[2])), ('custom', custom), ('again', custom)], 1):
+        if name == 'again':
+            actions = ['record-4', wait('replay-view-4'), 'rerun']
+        else:
+            actions = draft(sample, band)[:-2]
+            for field, value, default in zip(fields, values, defaults):
+                if value != default:
+                    actions += ['config-' + field, dict(type='key', name='a', cmd=True),
+                                dict(type='type', text=str(value))]
+            actions += ['start-analysis']
+        actions += [wait(f'record-{rid}'), f'record-{rid}', wait(f'replay-view-{rid}'), wait('l2c-diagnostics')]
+        if name == 'custom':
+            actions += [shot('saved'), 'copy-config']
+        trees = app.run(name, actions)
+        saved = screen(trees.get('saved', trees['final']))
+        for field, value in zip(fields, values):
+            check('snapshot-' + field in saved and 'config-' + field not in saved, 'Editable history')
+            if name == 'custom':
+                check(labels(trees['final'])['config-' + field] == str(value), f'Copy lost {field}')
+        row = table(app.db)[rid]
+        cfg = json.loads(row['settings'])
+        check(row['outcome'] == 'Complete' and row['samples'] == count and cfg['has_cnav_search']
+              and (cfg['doppler_max_hz'], cfg['acquisition_threshold'], cfg['cold_interval_ms']) == values,
+              f'{band} {name} settings do not match draft')
+        epoch, = json.loads(row['snapshot'])['l2c']['epochs']
+        check(epoch['sample'] == count, 'Publication time changed')
+        runs[name] = sorted(c['prn'] for c in epoch['channels'])
+    for name in ('range', 'threshold'):
+        check(28 in runs[name] and set(runs[name]) < set(runs['default']), (band, runs))
+    check(runs['custom'] == runs['again'] == [28], (band, runs))
+    return runs
 
 
 def crc64(data):
@@ -781,6 +832,9 @@ def main():
             test('truth',truth_check,epochs,args.truth,report)
         test('replay',replay,app,epochs,args.healthy,report)
         if not args.healthy:
+            for band in ('l2c', 'l5'):
+                name = band + '-search'
+                test(name, configured_search, Desktop(out/name, binary, report), inputs[band], band)
             test('cancel',cancel,Desktop(out/'cancel',binary,report),iq,report)
             snap,tree = create(app,inputs['l2c'],'l2c',2)
             l2 = snap['l2c']['epochs']

@@ -1,6 +1,6 @@
 //! Shared CNAV epoch envelope. L5 component measurements are explicitly tagged.
 use crate::receiver::Run;
-use gnss_core::{l2c, pvt::GpsTime};
+use gnss_core::{acquisition::CnavSearch, l2c, pvt::GpsTime};
 use serde::{Deserialize, Serialize};
 mod indexed;
 pub(crate) use indexed::open_l5;
@@ -623,6 +623,7 @@ fn l5_epoch(e: gnss_core::l5::Epoch) -> Epoch {
 
 pub fn process_l5(
     path: &Path,
+    search: CnavSearch,
     cancelled: &AtomicBool,
     mut progress: impl FnMut(usize, &Run),
 ) -> Result<Option<Run>, String> {
@@ -653,7 +654,7 @@ pub fn process_l5(
         })),
         ..Default::default()
     };
-    let result = gnss_core::l5::process(input, cancelled, |e| {
+    let result = gnss_core::l5::process_with_search(input, search, cancelled, |e| {
         writer.epoch(&e)?;
         run.samples = e.sample as usize;
         let row = l5_epoch(e);
@@ -681,6 +682,7 @@ pub fn process_l5(
 
 pub fn process(
     path: &Path,
+    search: CnavSearch,
     cancelled: &AtomicBool,
     mut progress: impl FnMut(usize, &Run),
 ) -> Result<Option<Run>, String> {
@@ -692,7 +694,7 @@ pub fn process(
         l2c: Some(Box::default()),
         ..Run::default()
     };
-    let result = l2c::process(path, cancelled, |epoch| {
+    let result = l2c::process_with_search(path, search, cancelled, |epoch| {
         run.samples = epoch.processed_samples as usize;
         run.l2c.as_mut().unwrap().epochs.push(epoch.into());
         progress(run.samples, &run);
