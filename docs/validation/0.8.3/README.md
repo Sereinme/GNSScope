@@ -38,6 +38,17 @@ The empty draft offers file selection, drop instructions, presets and a simulate
 
 The 114 captures for this comparison covered both languages and themes, widths 540, 1079, 1080, 1081 and 1568 pt, keyboard selection, jumps, error states and cancelled runs. The native trees reported no layout warnings or overlap with window controls. Every capture preserved the `analysis_runs` and `run_details` rows. [Keyboard tests](../../../crates/gnsscope/src/workbench/shell/quick/tests.rs) also verify wraparound, filtering, dismissal and shortcuts while the modal is open.
 
+## Run dates
+
+For [#191](https://github.com/Sereinme/GNSScope/issues/191) the same eight runs opened at 4.000 s on [fbfd911](https://github.com/Sereinme/GNSScope/commit/fbfd911f6196087e4408efccfc7e4786eb06549b) and the revised build. The earlier list showed four dates. The revised list shows all eight. Today’s runs show local time. The 40 pt time column and the 28 pt menu target stay in place as focus or the pointer moves. The name shortens in the middle to preserve the run ID.
+
+| Sidebar | Chinese | English |
+|---|---|---|
+| 238 pt, before and after | [Light](../../screenshots/v083/dates-zh.png) | [Dark](../../screenshots/v083/dates-en.png) |
+| 222 pt, favorites with errors and cancellations, idle and hover | [Light](../../screenshots/v083/markers-zh.png) | [Dark](../../screenshots/v083/markers-en.png) |
+
+The 20 macOS arm64 captures covered both languages in both themes, including menu activation and long names. Every capture preserved `analysis_runs` and `run_details`. The [native checks](../../../scripts/check-rune-workbench.py) exercise filters and actions at 540, 1079, 1080, 1081 and 1568 pt. The [replay test](../../../crates/gnsscope/src/replay/tests.rs) checks the timestamp on a favorite during loading, failure and retry.
+
 ## Controls and readings
 
 | Area | What to check |

@@ -323,6 +323,8 @@ mod tests {
                 "record-2",
                 "run-more-2",
                 "run-starred-2",
+                "record-status-2",
+                "record-time-2",
                 "archive-search",
                 "project-switch",
             ] {
@@ -334,6 +336,25 @@ mod tests {
                     x >= 0. && width > 0. && x + width <= 222.5,
                     "{key} {x} {width}"
                 );
+            }
+            let elements = rt.elements();
+            let mut end = 0.;
+            for key in [
+                "record-name-2",
+                "run-starred-2",
+                "record-status-2",
+                "record-time-2",
+                "run-more-2",
+            ] {
+                let e = elements
+                    .iter()
+                    .find(|el| el.key.as_deref() == Some(key))
+                    .unwrap();
+                assert!(
+                    e.rect[0] >= end && e.visible[2] == e.rect[2],
+                    "{key}: {e:?}"
+                );
+                end = e.rect[0] + e.rect[2];
             }
             tap(&mut rt, "archive-filters");
             tap(&mut rt, "archive-group");
