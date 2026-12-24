@@ -1102,12 +1102,8 @@ fn escape_closes_commands_before_cancelling_a_pending_replay() {
     let mut rt = runtime_state((1568., 900.), state);
     send(&mut rt, Key::Command('k'));
     assert_eq!(rt.presented_focus_key(), Some("command-query"));
-    // Rune releases the text field before Escape reaches the app shortcut.
     send(&mut rt, Key::Escape);
-    assert_ne!(rt.presented_focus_key(), Some("command-query"));
-    assert!(rt.state.shortcuts);
-    assert_eq!(rt.state.loading_replay(), Some(first));
-    send(&mut rt, Key::Escape);
+    assert_eq!(rt.presented_focus_key(), Some("commands"));
     assert!(!rt.state.shortcuts);
     assert_eq!(rt.state.loading_replay(), Some(first));
     send(&mut rt, Key::Escape);
@@ -1165,7 +1161,8 @@ fn headless_close_and_restart_restore_the_completed_workspace() {
         {{"t":0.30,"type":"tap","key":"view-tracking","wait_s":10}},
         {{"t":0.48,"type":"tap","key":"tracking-prn-g31"}},
         {{"t":0.66,"type":"tap","key":"tracking-single-toggle"}},
-        {{"t":0.84,"type":"tap","key":"split-analysis"}},
+        {{"t":0.84,"type":"tap","key":"commands"}},
+        {{"t":0.99,"type":"tap","key":"command-split"}},
         {{"t":1.12,"type":"tap","key":"sat-g16"}},
         {{"t":1.35,"type":"tap","key":"play"}},
         {{"t":2.10,"close_request":true}}

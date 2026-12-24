@@ -1,8 +1,9 @@
 use super::*;
 use crate::layout::{COMPACT_WIDTH, CONFIG_WIDTH, RUNS_WIDTH};
 use crate::workspace::Side;
-use rune::{Spring, Tx, text_input};
+use rune::{Spring, Tx};
 
+mod palette;
 mod quick;
 
 const SIDEBAR_MOTION: Spring = Spring::new(0.30, 0.);
@@ -49,7 +50,7 @@ pub(super) fn view(
             .fill(t.sidebar)
     };
     let config = || {
-        let draft_visible = !compact && !s.shortcuts && !s.experiments_open;
+        let draft_visible = !compact && !s.experiments_open;
         config_view::view(s, sidebar, draft_visible)
             .key("configuration-dock")
             .fill(t.sidebar)
@@ -61,9 +62,6 @@ pub(super) fn view(
             .min_w(0.)
             .min_h(0.)
             .fill(t.panel);
-        if s.shortcuts {
-            return center.child(scroll_pane("commands-scroll", commands(s, t)));
-        }
         if s.experiments_open {
             return center.child(comparison::experiments::view(s, t));
         }
@@ -80,7 +78,7 @@ pub(super) fn view(
             return center.child(research_view::view(s, t, active));
         }
         if s.display_run().is_none_or(|run| run.epochs.is_empty()) {
-            return center.child(scroll_pane("empty-analysis", empty(s, t, right > 0.)));
+            return center.child(scroll_pane("empty-analysis", empty(s, t, right > 0., cx)));
         }
         center = center.child(page_bar(s, t, width));
         if !s.split() {
@@ -134,8 +132,7 @@ pub(super) fn view(
                 .grow(1.)
                 .motion(SIDEBAR_MOTION)
                 .child(upper);
-            if !s.shortcuts
-                && !s.experiments_open
+            if !s.experiments_open
                 && s.display_run()
                     .is_some_and(|r| r.cm.is_none() && r.l2c.is_none())
             {
@@ -164,7 +161,7 @@ pub(super) fn view(
         })
         .on_drop_files(|s: &mut State, paths, _| {
             s.dragging = false;
-            if s.run_menu.is_some() {
+            if s.run_menu.is_some() || s.shortcuts {
                 return;
             }
             s.launch = None;
@@ -196,7 +193,7 @@ pub(super) fn view(
         .accepts_files(|p| p.is_file())
         .on_drop_hover(|s: &mut State, over, _| {
             s.launch = None;
-            s.dragging = over && s.run_menu.is_none();
+            s.dragging = over && s.run_menu.is_none() && !s.shortcuts;
         })
         .child(header(s, t, cx.chrome_insets(), launching, window_width));
     if resizing {
@@ -273,6 +270,9 @@ pub(super) fn view(
         } else {
             chart
         });
+    }
+    if s.shortcuts {
+        root = root.child(palette::view(s, t, cx));
     }
     root
 }
@@ -600,7 +600,7 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, widt
     let compact = width < COMPACT_WIDTH;
     // Keep the source badge, record identity and native window controls separate.
     let tight = width - chrome.leading - chrome.trailing < 560.;
-    let secondary = (compact && s.dock != Dock::Analysis) || s.experiments_open || s.shortcuts;
+    let secondary = (compact && s.dock != Dock::Analysis) || s.experiments_open;
     let tool = |button: El| {
         if tight {
             button.w(24.).min_w(24.)
@@ -769,38 +769,17 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, widt
             .child(tool(history_button(s, t, false)))
             .child(tool(history_button(s, t, true)));
     }
-    // In the smallest windows Commands and the shortcuts still offer Export and Split.
-    if !tight && let Some(run) = analysis {
-        bar = bar
-            .child(
-                icons::toolbar_button(
-                    t,
-                    "export",
-                    "Export CSV",
-                    Icon::Export,
-                    false,
-                    run.epochs.is_empty(),
-                )
+    if !tight
+        && s.page == Page::Observations
+        && !s.transport.event_log
+        && s.research.panel.is_none()
+        && analysis.is_some_and(|run| !run.epochs.is_empty())
+    {
+        bar = bar.child(
+            icons::toolbar_button(t, "export", "Export CSV", Icon::Export, false, false)
                 .help_keys([command_key('E')])
                 .on_press_tx(State::export_csv),
-            )
-            .child(
-                icons::toolbar_button(
-                    t,
-                    "split-analysis",
-                    if s.split() {
-                        "Close other pane"
-                    } else {
-                        "Split analysis"
-                    },
-                    Icon::Split,
-                    s.split(),
-                    false,
-                )
-                .checked(s.split())
-                .help_keys([command_key('\\')])
-                .on_press(State::toggle_split),
-            );
+        );
     }
     let experiments = activate_button(
         icons::toolbar_button(
@@ -818,34 +797,29 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, widt
     let commands = icons::toolbar_button(
         t,
         "commands",
-        if s.shortcuts {
-            "Close commands"
-        } else {
-            "Commands"
-        },
-        if s.shortcuts {
-            Icon::Close
-        } else {
-            Icon::Commands
-        },
+        "Commands",
+        Icon::Commands,
         s.shortcuts,
         false,
     )
     .expanded(s.shortcuts)
-    .controls("commands-scroll")
+    .controls("command-palette")
     .help_keys([command_key('K')])
     .on_press_tx(State::toggle_commands);
-    let focused = s.focus_layout.is_some();
-    let focus = icons::toolbar_button(
-        t,
-        "focus-layout",
-        s.focus_layout_action(),
-        Icon::Focus,
-        focused,
-        false,
-    )
-    .checked(focused)
-    .on_press(State::toggle_focus_layout);
+    let exit_focus = s.focus_layout.as_ref().map(|_| {
+        tool(
+            icons::toolbar_button(
+                t,
+                "focus-layout",
+                s.focus_layout_action(),
+                Icon::Focus,
+                true,
+                false,
+            )
+            .checked(true)
+            .on_press(State::toggle_focus_layout),
+        )
+    });
     col()
         .key("workbench-header")
         .pt(chrome.top)
@@ -856,7 +830,7 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, widt
                 .child(tool(commands))
                 .child(toolbar_rule(t))
                 .child(tool(config))
-                .child(tool(focus))
+                .children(exit_focus)
                 .child(tool(preferences_view::gear(t))),
         )
 }
@@ -950,7 +924,7 @@ fn page_bar(s: &State, t: Theme, width: f32) -> El {
     }
     bar
 }
-fn empty(s: &State, t: Theme, configuration_visible: bool) -> El {
+fn empty(s: &State, t: Theme, configuration_visible: bool, cx: &Cx<State>) -> El {
     let lang = s.ui.language;
     let no_observations = lang.choose(
         "No observations are available. Select another run or use Run again to reprocess the recording.",
@@ -979,29 +953,8 @@ fn empty(s: &State, t: Theme, configuration_visible: bool) -> El {
             ),
         ),
         Selection::Draft => {
-            let draft_hint = match (s.draft_path.is_some(), s.busy()) {
-                (true, true) => lang.choose(
-                    "Review the receiver settings, then queue the analysis.",
-                    "请检查接收机配置，然后将分析加入队列。",
-                ),
-                (true, false) => lang.choose(
-                    "Review the receiver settings, then start the analysis.",
-                    "请检查接收机配置，然后开始分析。",
-                ),
-                (false, true) => lang.choose(
-                    "Choose or drop an IQ or real recording to prepare another analysis.",
-                    "请选择或拖入 IQ 或单路实采样文件，准备下一项分析。",
-                ),
-                (false, false) => lang.choose(
-                    "Choose or drop an IQ or real recording, or explore the simulated example.",
-                    "请选择或拖入 IQ 或单路实采样文件，也可以查看模拟示例。",
-                ),
-            };
-            (
-                "Start a new analysis",
-                s.draft_path.as_ref().map(|path| path.display().to_string()),
-                draft_hint,
-            )
+            let height = cx.layout_size("empty-analysis").map_or(0., |[_, h]| h);
+            return draft::view(s, t, configuration_visible, height);
         }
         Selection::History(r) => (
             r.entry.outcome.label(),
@@ -1043,17 +996,17 @@ fn empty(s: &State, t: Theme, configuration_visible: bool) -> El {
     if let Some(detail) = detail {
         hero = hero.child(literal(detail, UI_BODY, t.muted).wrap());
     }
-    let hint = if s.shown_settings().l5() && !matches!(s.selection, Selection::Draft) {
+    let hint = if s.shown_settings().l5() {
         lang.choose(
             "GPS-L5 · Q5 pilot / I5 data · File time",
             "GPS-L5 · Q5 导频 / I5 数据 · 录制时间",
         )
-    } else if s.shown_settings().l2c() && !matches!(s.selection, Selection::Draft) {
+    } else if s.shown_settings().l2c() {
         lang.choose(
             "GPS-L2C · Full recording · Broadcast CNAV only",
             "GPS-L2C · 整段录制 · 仅用广播 CNAV",
         )
-    } else if s.shown_settings().cm() && !matches!(s.selection, Selection::Draft) {
+    } else if s.shown_settings().cm() {
         lang.choose(
             "Single-satellite CM preview · Full recording",
             "单星 CM 预览 · 整段录制",
@@ -1084,39 +1037,8 @@ fn empty(s: &State, t: Theme, configuration_visible: bool) -> El {
             .wrap()
             .key("empty-analysis-hint"),
     );
-    let mut actions = row().gap(RELATED_GAP).flex_wrap();
-    if matches!(s.selection, Selection::Draft) {
-        if !configuration_visible || s.draft_path.is_none() {
-            actions = actions.child(
-                button(t, "choose-data", "Choose recording…", true, false)
-                    .help(i18n::tr("Choose recording…"))
-                    .help_delay(HELP_DELAY)
-                    .help_keys([command_key('O')])
-                    .on_press_tx(State::open_file),
-            );
-        }
-        actions = actions.child(
-            button(t, "preview-demo", "Explore simulated data", false, s.busy())
-                .on_press(State::show_example),
-        );
-        if !configuration_visible && s.draft_path.is_some() {
-            actions = actions.child(
-                button(
-                    t,
-                    "launch-file",
-                    if s.busy() {
-                        "Queue analysis"
-                    } else {
-                        "Start analysis"
-                    },
-                    true,
-                    s.draft.file_settings(s.draft_path.as_deref()).is_err(),
-                )
-                .on_press(State::start_file),
-            );
-        }
-    } else if !configuration_visible {
-        actions = actions.child(
+    if !configuration_visible {
+        let mut actions = row().gap(RELATED_GAP).flex_wrap().child(
             icon_button(t, "edit-copy", "Copy to draft", Icon::Copy, false, false)
                 .on_press(State::copy_to_draft),
         );
@@ -1126,16 +1048,9 @@ fn empty(s: &State, t: Theme, configuration_visible: bool) -> El {
                     .on_press(State::rerun),
             );
         }
+        hero = hero.child(actions);
     }
-    hero = hero.child(actions);
-    if matches!(s.selection, Selection::Draft) {
-        col()
-            .child(hero)
-            .child(el().w_full().h(1.).fill(t.separator))
-            .child(draft::details(s, t))
-    } else {
-        hero
-    }
+    hero
 }
 fn replay_feedback(feedback: ReplayFeedback, t: Theme) -> El {
     let id = feedback.id();
@@ -1201,7 +1116,7 @@ fn footer(
         };
         (format!("{}  {ratio:.1}%", i18n::tr(status)), color, true)
     } else if matches!(s.selection, Selection::Draft) {
-        ("New analysis".into(), t.cyan, false)
+        ("Draft".into(), t.quiet, false)
     } else if let Some(r) = s.history() {
         (
             format!(
@@ -1314,7 +1229,6 @@ fn footer(
         );
     } else if timeline_width < timeline::NARROW_CONTROLS_WIDTH
         && (window_width >= COMPACT_WIDTH || s.dock == Dock::Analysis)
-        && !s.shortcuts
         && !s.experiments_open
         && s.busy()
         && matches!(s.selection, Selection::Latest)
@@ -1345,8 +1259,8 @@ fn footer(
     line
 }
 
-#[derive(Clone, Copy)]
-enum Action {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Action {
     Settings,
     Experiments,
     Inspector,
@@ -1392,27 +1306,22 @@ impl Action {
     }
 }
 fn options(s: &State) -> Vec<(Action, &'static str, String)> {
-    let mut items = vec![
-        (Action::Settings, "Settings…", command_key(',')),
-        (
-            Action::Inspector,
-            "Toggle inspector and configuration",
-            command_key('I'),
-        ),
-        (Action::Open, "Open recording", command_key('O')),
-        (Action::New, "New analysis", command_key('N')),
-        (Action::Theme, "Switch light / dark theme", String::new()),
-        (Action::Reset, "Restore default layout", String::new()),
-        (Action::Focus, s.focus_layout_action(), String::new()),
-    ];
-    if !s.busy() {
+    let mut items = Vec::new();
+    let run = s.display_run();
+    let analysis = run.is_some_and(|r| r.l2c.is_none() && r.cm.is_none() && !r.epochs.is_empty());
+    if analysis {
         items.push((
-            Action::Demo,
-            "Show simulated receiver example",
-            String::new(),
+            Action::Split,
+            if s.split() {
+                "Close other pane"
+            } else {
+                "Split analysis"
+            },
+            command_key('\\'),
         ));
     }
-    if s.display_run().is_some_and(|r| r.l2c.is_some()) {
+    items.push((Action::Focus, s.focus_layout_action(), String::new()));
+    if run.is_some_and(|r| r.l2c.is_some()) {
         if !s.busy() || !matches!(s.selection, Selection::Latest) {
             items.push((
                 Action::Export,
@@ -1426,41 +1335,59 @@ fn options(s: &State) -> Vec<(Action, &'static str, String)> {
                 command_key('E'),
             ));
         }
-    } else if s.display_run().is_some_and(|r| r.cm.is_some()) {
+    } else if run.is_some_and(|r| r.cm.is_some()) {
         items.push((
             Action::Export,
             s.ui.language
                 .choose("Export L2C CM diagnostics", "导出 L2C CM 诊断"),
             command_key('E'),
         ));
-    } else if s.display_run().is_some() {
+    } else if analysis {
         items.extend([
             (
                 Action::Export,
                 "Export observations as CSV",
                 command_key('E'),
             ),
-            (Action::Events, "View event log", String::new()),
             (
-                Action::Split,
-                if s.split() {
-                    "Close other pane"
-                } else {
-                    "Split analysis"
-                },
-                command_key('\\'),
+                Action::ExportKeyed,
+                s.ui.language
+                    .choose("Export CSV with signal keys", "导出带信号标识的 CSV"),
+                String::new(),
             ),
+            (Action::Events, "View event log", String::new()),
         ]);
-        for (i, (page, _, title)) in Page::ALL.iter().enumerate() {
-            items.push((Action::Page(*page), title, command_key(i + 1)));
-        }
+    }
+    if s.completed_run_id().is_some() && !s.shown_settings().l2() {
+        items.push((Action::Annotations, "Annotations", String::new()));
+    }
+    items.push((Action::Experiments, experiments_title(s), String::new()));
+    items.extend([
+        (Action::Open, "Open recording", command_key('O')),
+        (Action::New, "New analysis", command_key('N')),
+    ]);
+    if !s.busy() {
         items.push((
-            Action::ExportKeyed,
-            s.ui.language
-                .choose("Export CSV with signal keys", "导出带信号标识的 CSV"),
+            Action::Demo,
+            "Show simulated receiver example",
             String::new(),
         ));
     }
+    if analysis {
+        for (i, (page, _, title)) in Page::ALL.iter().enumerate() {
+            items.push((Action::Page(*page), title, command_key(i + 1)));
+        }
+    }
+    items.extend([
+        (Action::Settings, "Settings…", command_key(',')),
+        (
+            Action::Inspector,
+            "Toggle inspector and configuration",
+            command_key('I'),
+        ),
+        (Action::Theme, "Switch light / dark theme", String::new()),
+        (Action::Reset, "Restore default layout", String::new()),
+    ]);
     items.push((
         Action::SavePersonalLayout,
         "Save personal layout",
@@ -1476,10 +1403,6 @@ fn options(s: &State) -> Vec<(Action, &'static str, String)> {
     if !s.shown_settings().l2() {
         items.push((Action::Presets, "Workspace presets", String::new()));
     }
-    if s.completed_run_id().is_some() && !s.shown_settings().l2() {
-        items.push((Action::Annotations, "Annotations", String::new()));
-    }
-    items.push((Action::Experiments, experiments_title(s), String::new()));
     let query = s.command.text.to_lowercase();
     let query = query.trim();
     items.retain(|(action, title, _)| {
@@ -1498,14 +1421,11 @@ fn options(s: &State) -> Vec<(Action, &'static str, String)> {
 fn invoke(s: &mut State, action: Action, tx: &mut Tx, light: bool) {
     if matches!(
         action,
-        Action::Quick
-            | Action::Page(_)
-            | Action::Events
-            | Action::Split
-            | Action::Annotations
-            | Action::Presets
+        Action::Page(_) | Action::Events | Action::Split | Action::Annotations | Action::Presets
     ) {
         s.experiments_open = false;
+        s.dock = Dock::Analysis;
+        s.close_research();
     }
     if !matches!(action, Action::Quick) {
         s.shortcuts = false;
@@ -1536,110 +1456,6 @@ fn invoke(s: &mut State, action: Action, tx: &mut Tx, light: bool) {
         Action::Presets => s.show_research(crate::research::Panel::Presets),
     }
 }
-fn commands(s: &State, t: Theme) -> El {
-    let input = text_input(&s.command, UI_BODY)
-        .key("command-query")
-        .w_full()
-        .label(i18n::tr("Command search"))
-        .single_line()
-        .padding(10.)
-        .pl(33.)
-        .radius(7.)
-        .color(t.ink)
-        .fill(t.field)
-        .border(1., t.border)
-        .focus_ring(1., 1., t.cyan)
-        .placeholder(
-            if s.shown_settings().l2() {
-                s.ui.language.choose("Find commands…", "搜索命令…")
-            } else {
-                s.ui.language.choose(
-                    "Find commands, e.g. G31 PLL or 46.999 s…",
-                    "搜索命令，例如 G31 PLL 或 46.999 s…",
-                )
-            },
-            t.quiet,
-        )
-        .on_edit(|s: &mut State| &mut s.command)
-        .on_submit(move |s: &mut State, tx| match quick::resolve(s) {
-            Some(Ok(jump)) => {
-                s.experiments_open = false;
-                jump.apply(s);
-            }
-            Some(Err(_)) => {}
-            None => {
-                if let Some((action, _, _)) = options(s).first() {
-                    invoke(s, *action, tx, t.light);
-                }
-            }
-        });
-    let mut list = panel(t).px(PANEL_INSET).gap(ITEM_GAP).child(
-        el().child(input)
-            .child(Icon::Search.draw(16., t.quiet).absolute(10., 10.)),
-    );
-    match quick::resolve(s) {
-        Some(Ok(jump)) => {
-            return list.child(command_item(
-                t,
-                Action::Quick,
-                "command-jump".into(),
-                jump.title,
-                String::new(),
-            ));
-        }
-        Some(Err(message)) => {
-            return list.child(
-                literal(message, UI_BODY, t.amber)
-                    .key("command-feedback")
-                    .role("status")
-                    .padding(PANEL_INSET)
-                    .wrap(),
-            );
-        }
-        None => {}
-    }
-    let items = options(s);
-    if items.is_empty() {
-        list = list.child(label("No matching commands", UI_BODY, t.muted).padding(12.));
-    }
-    for (i, (action, title, key)) in items.into_iter().enumerate() {
-        let item_key = match action {
-            Action::Experiments => "command-experiments".into(),
-            Action::ExportKeyed => "export-signal-csv".into(),
-            Action::Presets => "open-workspace-presets".into(),
-            Action::Annotations => "open-annotations".into(),
-            Action::SavePersonalLayout => "save-personal-layout".into(),
-            Action::RestorePersonalLayout => "restore-personal-layout".into(),
-            _ => format!("action-{i}"),
-        };
-        list = list.child(command_item(t, action, item_key, i18n::tr(title), key));
-    }
-    list
-}
-
-fn command_item(t: Theme, action: Action, key: String, title: String, shortcut: String) -> El {
-    let mut item = navigation(row(), t, false)
-        .key(key)
-        .label(&title)
-        .px(RELATED_GAP)
-        .py(6.)
-        .center_y()
-        .gap(RELATED_GAP)
-        .child(action.symbol().draw(16., t.muted))
-        .child(literal(title, UI_BODY, t.ink).grow(1.).min_w(0.).wrap())
-        .on_press_tx(move |s: &mut State, tx| invoke(s, action, tx, t.light));
-    if !shortcut.is_empty() {
-        item = item.child(
-            literal(shortcut, MONO, t.muted)
-                .px(6.)
-                .py(2.)
-                .fill(t.field)
-                .radius(4.),
-        );
-    }
-    item
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2047,7 +1863,12 @@ mod tests {
             assert!(rt.presented("export").is_none());
             rt.set_viewport((1080., 760.), 1.);
             settle(&mut rt);
-            assert!(!element(&rt, "export").focusable);
+            assert!(rt.presented("export").is_none());
+            assert!(
+                !options(&rt.state)
+                    .iter()
+                    .any(|(action, _, _)| matches!(action, Action::Export | Action::Split))
+            );
         }
     }
 
@@ -2563,7 +2384,6 @@ mod tests {
                 "experiments-toggle",
                 "commands",
                 "nav-config",
-                "focus-layout",
                 "open-settings",
             ] {
                 let ([x, y, w, h], _) = rt.presented(key).unwrap();
@@ -2656,7 +2476,8 @@ mod tests {
         let ([_, _, standard_width, _], _) = rt.presented("analysis-dock").unwrap();
         let (configuration, _) = rt.presented("configuration-dock").unwrap();
 
-        tap(&mut rt, "focus-layout");
+        tap(&mut rt, "commands");
+        tap(&mut rt, "command-focus");
         settle(&mut rt);
         assert!(rt.state.focus_layout.is_some());
         assert_eq!(
@@ -2696,7 +2517,8 @@ mod tests {
         state.toggle_sidebar(Dock::Runs);
         let mut rt = Runtime::new(state, super::super::view, (540., 520.), Env::default());
         rt.frame(0.2);
-        tap(&mut rt, "focus-layout");
+        tap(&mut rt, "commands");
+        tap(&mut rt, "command-focus");
         assert!(rt.find("timeline").is_some());
         assert_eq!(
             element(&rt, "focus-layout").help.as_deref(),
@@ -2709,8 +2531,10 @@ mod tests {
         tap(&mut rt, "focus-layout");
         assert!(rt.find("runs-dock").is_some());
         assert!(rt.find("configuration-dock").is_none());
+        assert!(rt.find("focus-layout").is_none());
+        tap(&mut rt, "commands");
         assert_eq!(
-            element(&rt, "focus-layout").help.as_deref(),
+            element(&rt, "command-focus").label.as_deref(),
             Some("进入专注布局")
         );
     }
@@ -2730,13 +2554,15 @@ mod tests {
         tap(&mut rt, "commands");
         rt.update(|s, _| s.command.text = "enter focus".into());
         rt.frame(0.2);
-        tap(&mut rt, "action-0");
+        tap(&mut rt, "command-focus");
         assert!(rt.state.focus_layout.is_some());
 
         tap(&mut rt, "commands");
         rt.update(|s, _| s.command.text = "personal layout".into());
         rt.frame(0.2);
         assert!(rt.find("save-personal-layout").is_some());
+        let restore = element(&rt, "restore-personal-layout");
+        assert_eq!(restore.visible[2..], restore.rect[2..], "{restore:?}");
         tap(&mut rt, "restore-personal-layout");
         settle(&mut rt);
         assert!(rt.state.focus_layout.is_none());

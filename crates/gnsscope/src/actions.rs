@@ -195,13 +195,23 @@ impl State {
         });
     }
     pub fn toggle_commands(&mut self, tx: &mut Tx) {
-        self.dock = Dock::Analysis;
-        self.shortcuts = !self.shortcuts;
         if self.shortcuts {
-            self.close_research();
-            self.command = TextEdit::default();
-            tx.focus_when_shown("command-query", true);
+            return self.dismiss_commands(tx);
         }
+        if self.context_menu.is_some()
+            || self.run_menu.is_some()
+            || workbench::diagnostics::chart_expanded(self)
+        {
+            return;
+        }
+        self.shortcuts = true;
+        self.command = TextEdit::default();
+        self.command_selection = None;
+        tx.focus_when_shown("command-query", true);
+    }
+    pub fn dismiss_commands(&mut self, tx: &mut Tx) {
+        self.shortcuts = false;
+        tx.return_focus("commands", tx.by_keys());
     }
     pub fn pick_iq(&mut self, tx: &mut Tx) {
         self.open_draft();
@@ -463,7 +473,15 @@ pub(super) fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     {
         return true;
     }
-    let analysis_keys = !s.shortcuts && !s.experiments_open && !editing(tx);
+    if s.shortcuts {
+        // Only the palette can navigate while its dialog covers the workbench.
+        if matches!(event.key, Key::Escape | Key::Command('k')) {
+            s.dismiss_commands(tx);
+            return true;
+        }
+        return false;
+    }
+    let analysis_keys = !s.experiments_open && !editing(tx);
     match &event.key {
         Key::Command('[') | Key::BrowserBack if analysis_keys => {
             s.navigate_history(false);
@@ -476,7 +494,6 @@ pub(super) fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Command('f')
             if !s.records.is_empty()
                 && s.context_menu.is_none()
-                && !s.shortcuts
                 && !s.experiments_open
                 && !workbench::diagnostics::chart_expanded(s)
                 && (!editing(tx) || tx.focused() == Some("archive-search")) =>
@@ -500,10 +517,7 @@ pub(super) fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
                 return true;
             }
             if s.experiments_open {
-                if s.shortcuts {
-                    s.shortcuts = false;
-                    tx.blur();
-                } else if editing(tx) {
+                if editing(tx) {
                     tx.blur();
                 } else {
                     s.experiments_open = false;
@@ -516,11 +530,6 @@ pub(super) fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
                 || s.research.confirm.take().is_some()
                 || s.close_research()
             {
-                return true;
-            }
-            if s.shortcuts {
-                s.shortcuts = false;
-                tx.blur();
                 return true;
             }
             if editing(tx) {
@@ -541,7 +550,7 @@ pub(super) fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
                 s.dock = Dock::Analysis;
             });
         }
-        _ if s.shortcuts || s.experiments_open => return false,
+        _ if s.experiments_open => return false,
         Key::Left if event.mods.shift => s.step_event(false),
         Key::Right if event.mods.shift => s.step_event(true),
         Key::Left => s.select(s.cursor().saturating_sub(1)),

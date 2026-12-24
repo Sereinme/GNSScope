@@ -22,6 +22,7 @@ mod loss_view;
 pub(crate) mod paper;
 mod research_view;
 mod shell;
+pub(crate) use shell::Action as CommandAction;
 mod sidebar;
 use crate::{
     i18n,
@@ -213,6 +214,13 @@ fn literal(value: impl Into<String>, style: TextStyle, ink: Color) -> El {
 fn panel(t: Theme) -> El {
     col().padding(PANEL_INSET).gap(RELATED_GAP).fill(t.panel)
 }
+fn popup(t: Theme) -> El {
+    col().radius(8.).fill(t.chrome).border(1., t.border).shadow(
+        4.,
+        16.,
+        Color::BLACK.alpha(if t.light { 0.16 } else { 0.45 }),
+    )
+}
 fn selection_fill(t: Theme, selected: bool) -> Color {
     if selected {
         t.ink.alpha(if t.light { 0.075 } else { 0.10 })
@@ -290,7 +298,13 @@ fn button(t: Theme, key: &'static str, title: &'static str, accent: bool, disabl
     // Reserve the solid accent for commands that advance the workflow.
     let tool = matches!(
         key,
-        "metric" | "play-rate" | "reference-iq" | "synthetic-iq" | "demo-observations"
+        "metric"
+            | "play-rate"
+            | "reference-iq"
+            | "synthetic-iq"
+            | "demo-observations"
+            | "load-settings"
+            | "save-settings"
     );
     let primary = accent && !disabled;
     let fill = if primary { t.cyan } else { Color::TRANSPARENT };

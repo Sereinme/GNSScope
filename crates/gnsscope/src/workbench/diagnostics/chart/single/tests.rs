@@ -312,7 +312,8 @@ fn narrow_multi_satellite_chart_and_ticks_remain_visible_in_focus_layout() {
     tap(&mut rt, "view-tracking");
     assert!(!element(&rt, TOGGLE).focusable);
     tap(&mut rt, "tracking-prn-g16");
-    tap(&mut rt, "focus-layout");
+    tap(&mut rt, "commands");
+    tap(&mut rt, "command-focus");
     let chart = element(&rt, "tracking-history");
     assert_eq!(chart.rect[3], 174.0);
     assert_eq!(chart.visible[3], 174.0);

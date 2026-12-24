@@ -241,14 +241,6 @@ impl Item {
     }
 }
 
-fn card(t: Theme) -> El {
-    col().radius(8.).fill(t.chrome).border(1., t.border).shadow(
-        4.,
-        16.,
-        Color::BLACK.alpha(if t.light { 0.16 } else { 0.45 }),
-    )
-}
-
 pub(in crate::workbench) fn overlay(s: &State, t: Theme, cx: &Cx<State>) -> Option<El> {
     let menu = s.run_menu.as_ref()?;
     if let RunMenu::Confirm { id, error } = menu {
@@ -259,7 +251,7 @@ pub(in crate::workbench) fn overlay(s: &State, t: Theme, cx: &Cx<State>) -> Opti
     } else {
         Align::End
     };
-    let popup = card(t)
+    let popup = crate::workbench::popup(t)
         .key("run-actions")
         .role("menu")
         .focus_group()
@@ -339,7 +331,7 @@ fn confirm(s: &State, t: Theme, id: i64, error: Option<&str>, cx: &Cx<State>) ->
         .center()
         .fill(Color::BLACK.alpha(0.28))
         .child(
-            card(t)
+            crate::workbench::popup(t)
                 .key("run-delete-dialog")
                 .role("alertdialog")
                 .label(title)

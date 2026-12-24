@@ -80,6 +80,82 @@ fn jump(rt: &mut Runtime<State>, value: &str) {
 }
 
 #[test]
+fn palette_arrows_reveal_the_active_result_and_typing_resets_the_selection() {
+    for (lang, size) in [
+        (Language::English, (540., 520.)),
+        (Language::Chinese, (1568., 900.)),
+    ] {
+        let mut rt = Runtime::new(history(lang), crate::workbench::view, size, Env::default());
+        rt.on_key = Some(crate::actions::on_key);
+        settle(&mut rt);
+        let cursor = rt.state.cursor();
+        let timeline = element(&rt, "timeline-panel").rect;
+        press_key(&mut rt, Key::Command('k'));
+        let query = element(&rt, "command-query").rect;
+        assert_eq!(element(&rt, "timeline-panel").rect, timeline);
+        for key in ["play", "nav-config", "view-tracking", "timeline-panel"] {
+            assert!(element(&rt, key).inert, "{key}");
+        }
+        press_key(&mut rt, Key::Up);
+        assert_eq!(rt.state.command_selection, Some(Action::Presets));
+        let last = element(&rt, "open-workspace-presets");
+        assert!(last.visible[3] >= last.rect[3] - 0.5, "{last:?}");
+        assert_eq!(element(&rt, "command-query").rect, query);
+        assert_eq!(rt.presented_focus_key(), Some("command-query"));
+        press_key(&mut rt, Key::Down);
+        assert_eq!(rt.state.command_selection, Some(Action::Split));
+        assert_eq!(element(&rt, "command-split").visible[3], 32.);
+        press_key(&mut rt, Key::Down);
+        assert_eq!(rt.state.command_selection, Some(Action::Focus));
+        press_key(&mut rt, Key::Text(lang.choose("tracking", "跟踪").into()));
+        assert_eq!(rt.state.command_selection, None);
+        assert_eq!(element(&rt, "command-query").rect, query);
+        press_key(&mut rt, Key::Enter);
+        assert!(!rt.state.shortcuts && rt.state.focus_layout.is_none());
+        assert_eq!((rt.state.page, rt.state.cursor()), (Page::Tracking, cursor));
+        press_key(&mut rt, Key::Command('k'));
+        press_key(&mut rt, Key::Down);
+        press_key(&mut rt, Key::Enter);
+        assert!(rt.state.focus_layout.is_some());
+        assert!(!rt.state.shortcuts && !rt.state.split());
+    }
+}
+
+#[test]
+fn cancelling_commands_keeps_the_original_view_and_swallows_the_outside_click() {
+    let mut rt = Runtime::new(
+        history(Language::English),
+        crate::workbench::view,
+        (540., 520.),
+        Env::default(),
+    );
+    rt.on_key = Some(crate::actions::on_key);
+    settle(&mut rt);
+    let (x, y) = rt.find("play").unwrap();
+    let cursor = rt.state.cursor();
+    type_command(&mut rt, "zzzz");
+    assert!(rt.find("command-empty").is_some());
+    press_key(&mut rt, Key::Enter);
+    press_key(&mut rt, Key::Command('4'));
+    assert!(rt.state.shortcuts);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle(&mut rt);
+    assert!(!rt.state.shortcuts && !rt.state.transport.playing);
+    assert_eq!((rt.state.page, rt.state.cursor()), (Page::Overview, cursor));
+    press_key(&mut rt, Key::Command('i'));
+    assert!(rt.find("configuration-dock").is_some());
+    press_key(&mut rt, Key::Command('k'));
+    assert!(element(&rt, "configuration-dock").inert);
+    press_key(&mut rt, Key::Escape);
+    assert!(!rt.state.shortcuts && !element(&rt, "configuration-dock").inert);
+    assert_eq!(rt.presented_focus_key(), Some("commands"));
+    jump(&mut rt, "3.5 s");
+    assert_eq!(rt.state.cursor_ms(), 3500);
+    assert!(rt.find("timeline-panel").is_some());
+}
+
+#[test]
 fn quick_commands_submit_on_the_current_history_in_a_compact_workbench() {
     let mut rt = Runtime::new(
         history(Language::Chinese),
