@@ -1,6 +1,6 @@
 # GNSScope 0.8.3 development preview
 
-These macOS arm64 checks cover successive `0.8.3-dev.1` previews, starting with [#186](https://github.com/Sereinme/GNSScope/issues/186) and [#189](https://github.com/Sereinme/GNSScope/issues/189). The [published 0.8.2 packages](../0.8.2/README.md#published-packages) have their own verification record.
+These macOS arm64 checks cover successive `0.8.3-dev.1` previews. The latest comparison covers [charts, the timeline and the Inspector](#charts-timeline-and-inspector). Earlier sections retain the screenshots and measurements for their respective builds. The [published 0.8.2 packages](../0.8.2/README.md#published-packages) have their own verification record.
 
 ## One current run
 
@@ -142,3 +142,75 @@ python3 -B scripts/benchmark-overview.py \
   --baseline "$BASELINE" --candidate "$CANDIDATE" --out target/overview-083 \
   --scenes static playback background switch
 ```
+
+## Charts, timeline and Inspector
+
+For [#196](https://github.com/Sereinme/GNSScope/issues/196), the [previous settings build](https://github.com/Sereinme/GNSScope/commit/de93ba05fd0f9fa0128bb878a18ea874414b6085) and the new build opened separate copies of the same saved simulation. The Tracking comparisons show **run 1, G16, 4.000 s, epoch 41 of 120**. The chart kept its position and dimensions in all 20 combinations of window size, language and theme. At 1568 × 900 pt, all eight channel rows now fit above the timeline.
+
+| View | Chinese, light | English, dark |
+|---|---|---|
+| Tracking at 1568 × 900 pt | [Before](../../screenshots/v083/analysis/before-zh.png) · [After](../../screenshots/v083/analysis/tracking-zh.png) | [Before](../../screenshots/v083/analysis/before-en.png) · [After](../../screenshots/v083/analysis/tracking-en.png) |
+| Tracking at 540 × 520 pt | [Pair](../../screenshots/v083/analysis/compact-zh.png) | [Pair](../../screenshots/v083/analysis/compact-en.png) |
+| Tracking at 1079, 1080 and 1081 pt, top to bottom | [Three pairs](../../screenshots/v083/analysis/widths-zh.png) | [Three pairs](../../screenshots/v083/analysis/widths-en.png) |
+| Signal at 4.000 s | [Spectrum and RMS](../../screenshots/v083/analysis/spectrum-zh.png) | [Spectrum and RMS](../../screenshots/v083/analysis/spectrum-en.png) |
+| Tracking through the gap | [Single satellite](../../screenshots/v083/analysis/single-zh.png) · [A/B](../../screenshots/v083/analysis/measure-zh.png) | [Single satellite](../../screenshots/v083/analysis/single-en.png) · [A/B](../../screenshots/v083/analysis/measure-en.png) |
+| Inspector following, pinned, at loss and at recovery | [Four states](../../screenshots/v083/analysis/inspector-zh.png) | [Four states](../../screenshots/v083/analysis/inspector-en.png) |
+| [Shared Rune controls and source locations](../../ui-architecture.md#shared-rune-controls) | [Examples](../../screenshots/v083/analysis/controls-zh.png) | [Examples](../../screenshots/v083/analysis/controls-en.png) |
+
+In each pair the previous build is on the left. The other two combinations show [Chinese in dark mode](../../screenshots/v083/analysis/tracking-zh-dark.png) and [English in light mode](../../screenshots/v083/analysis/tracking-en-light.png). The new Overview is available in [Chinese light](../../screenshots/v083/analysis/overview-zh-light.png), [Chinese dark](../../screenshots/v083/analysis/overview-zh-dark.png), [English dark](../../screenshots/v083/analysis/overview-en-dark.png) and [English light](../../screenshots/v083/analysis/overview-en-light.png).
+
+| Window in pt | Tracking plot y and height in pt, both builds | Table y in pt | Timeline height in pt | Complete channel rows |
+|---|---|---:|---:|---:|
+| 1568 × 900 | 216, 220 | 560.13 → 531 | 120 → 102 | 7 → 8 |
+| 1079 × 760 | 216, 220 | 560.13 → 531 | 120 → 102 | 1 → 3 |
+| 1080 × 760 | 172, 174 | 466.13 → 441 | 120 → 102 | 5 → 7 |
+| 1081 × 760 | 172, 174 | 466.13 → 441 | 120 → 102 | 5 → 7 |
+| 540 × 520 | 172, 174 | 466.13 → 441 | 108 → 98 | 0 → 0 |
+
+At 1079 pt Analysis occupies the full width. At 1080 and 1081 pt the sidebars return and the narrower plot uses the stacked layout. At minimum size the time ticks and replay controls remain visible. Scroll down to read the table. The measurements use Rune layout coordinates before scrolling. Screenshots were rendered at 2× and reduced to one pixel per point.
+
+### Replay checks for the chart changes
+
+- **Selection and visibility.** Click the PRN to link pages and its short line to toggle that trace. Each target accepts Enter and Space without starting playback. Narrow panes keep the reading and units in the PRN tooltip. [Split view](../../screenshots/v083/analysis/split-zh.png) and Tracking agreed on G16 at 4.000 s with 36.2 dB-Hz, −380 Hz, PLL 0.948 and DLL 0.030 chip. Hiding the trace preserved the selection and values.
+- **Measurements.** Double-clicking the short line isolated G16. A at 5.1 s and B at 6.4 s gave Δt = 1.3 s and two valid C/N₀ readings. The replay cursor stayed at 4.000 s. The loss at 5.2 s showed `—` and recovery at 6.4 s showed 39.9 dB-Hz. Keyboard placement at 4.0 and 4.1 s gave two readings and Δt = 0.1 s. The [chart tests](../../../crates/gnsscope/src/workbench/diagnostics/chart/tests.rs) also cover consecutive double-clicks, cancelled drags, invalid limits and returning from expanded view.
+- **Scale and tools.** The spectrum stayed 556.2 × 180 pt. Empty A/B rows and inactive reset actions no longer occupy space. The short RMS axis showed −14.5, −15, −16 and −16.5 dBFS, correcting a repeated −16 label. The [axis editor](../../../crates/gnsscope/src/workbench/diagnostics/chart/interaction.rs) preserved untouched limits, including the ranges 0–10⁻⁹ and 35.000002–35.000003. The single-satellite legend showed recovery for G16 and omitted it for G31. Switching PRNs and resetting zoom kept the plot in place.
+- **Timeline.** The full example showed one confirmed loss and one recovery. Zooming around 5.2 s left only the loss. The 47 ms window around 4.000 s had no count. [Marker tests](../../../crates/gnsscope/src/workbench/timeline/markers.rs) counted both events even when the display merged every marker into one cluster. The event log, reference time, stepping, jump and annotation controls remain available.
+- **Inspector.** The unpinned PRN moved up 44 pt. Pinning G16 kept snapshot 41 and eight confirmed locks while the cursor advanced to snapshot 42. The folded satellite heading still showed the loss. The PVT heading kept the solution type or **No fix**, with details open by default on stacked layouts. [Tests](../../../crates/gnsscope/src/workbench/config_view/inspector/tests.rs) verified that a manual choice survives page changes and pinning. Empty event groups were absent.
+
+### Chart build verification
+
+The [chart build](https://github.com/Sereinme/GNSScope/commit/4ecc14760a7bde8234e056facb95705e8746d278) passed strict local signature verification on macOS arm64. Its packaged executable and the release build shared UUID `36048431-1C5E-320C-80D0-4C65ADC57B5B`. The packaged executable's SHA-256 was `cde436cdf0644166c9b564c8a8e9a45994525775bd723d9480abd05555f21494`. The baseline matched the [settings package](#stable-updates) at `cd758d7d50ee7963929d9661029439bc7921888acba688302fda696db2b17419`.
+
+| Check | Result |
+|---|---|
+| Build | 606 Rust tests passed, including 372 desktop tests. Cargo ignored 46 by default. Formatting, release Clippy with warnings denied and all 37 Python tests passed. |
+| Native rendering | [469 checks](../../../scripts/check-rune-workbench.py) passed. A separate review compared 72 scenes per build and 24 additional interaction scenes on the new build. No Rune layout warnings or collisions with native window controls were reported. The captures preserved the `analysis_runs` and `run_details` rows. |
+| Replay and persistence | All [13 replay scenarios](../../../scripts/check-replay-interaction.py) and [four workspace scenarios](../../../scripts/check-u3-workspace.py) passed. Release smoke, restart from the published 0.8.2 app and [V01 and V02 checks](../../../scripts/check-update-library.py) passed on isolated libraries. |
+| [Experiments and figures](../../../scripts/check-u4-export.py) | Five exports matched 11,544 CSV rows. Recomputing the ten-figure report from another library reproduced all 94,579 bytes. The source library digest and saved runs were unchanged. |
+| Signal replay and L2C | The [L1 C/A export](../../../scripts/check-signal-replay.py) contained 43,072 rows with signal keys. The [L2C recording](../../../scripts/check-l2c-pvt.py) yielded 334 fixes in 549 epochs. After removing access to the IQ file, restart reproduced all 4,392 CSV rows byte for byte. |
+| L5 | [Recorded replay](../../../scripts/check-l5-workbench.py) produced zero fixes. Of 1,800 channel rows, 798 awaited MT10 and 1,002 reported unhealthy MT10. All [29 write-failure checks and 29 integrity checks](../../../scripts/check-l5-write-failures.py) passed with no skips. |
+
+This change leaves receiver processing and archive formats unchanged. These local checks do not establish Intel Mac, Windows or Linux behavior, physical display scaling or native input method composition. Healthy recorded L5 positioning and the four checks requiring the missing June 2023 IQ file in [#11](https://github.com/Sereinme/GNSScope/issues/11) remain unverified.
+
+### Chart replay performance
+
+Two full comparisons of the [initial chart build](https://github.com/Sereinme/GNSScope/commit/cc9e3c8725b5eab9b4a9394bf872cef5d74221a8) missed the 1.10 limit. The first missed it for static frames (4.273 → 5.923 ms, ratio 1.386). The repeat missed it for playback (8.594 → 9.578 ms, ratio 1.114). Background playback and switching passed both times. The two comparisons used identical binaries and inputs. The cause of the variation between runs remains uncertain.
+
+The saved replay contained 1,346 epochs and 10,352 event lines. A four-second sample at 1 ms intervals showed repeated lock history scans in the sidebar and timeline. The revised build reuses key events for one completed run and markers for one visible interval. Live processing still reads new evidence. In a separate pair of profiles, samples containing `History::advance` fell from 45 to 2. Both runs ended at epoch 285 with identical text, labels and bounds for all 671 elements. All 96 simulation captures also matched pixel for pixel before and after caching.
+
+The [full benchmark](../../../scripts/benchmark-overview.py) ran again on macOS 27.3.1 arm64 at 1568 × 900 pt, 1× and 60 fps. The baseline, IQ file, two source libraries and five-run fixture matched the previous comparisons by SHA-256. Each process opened its own copy. The first three scenarios used five alternating pairs each. Rapid switching used one pair. The table reports CPU time per frame in milliseconds.
+
+| Scene | Baseline median p95 | Revised median p95 | Highest revised p95 | Worst revised frame |
+|---|---:|---:|---:|---:|
+| Static | 4.535 | 4.559 | 4.771 | 22.299 |
+| Playback | 9.668 | 8.039 | 8.070 | 21.579 |
+| Playback during background analysis | 5.980 | 4.380 | 5.346 | 25.404 |
+| Rapid switching across a background commit | 4.878 | 3.588 | 3.588 | 17.560 |
+
+All four scenarios passed. Static and playback ended at 109.662 s and 3.513 s respectively in every pair. The ratios of the median p95 values were 1.005 and 0.832, both below 1.10. During background playback and switching, every candidate p95 was below 12 ms and every maximum was below 100 ms. Only the last request in each of 11 three-click bursts took effect. Run 6 finished in the background while run 4 was the final selection. The original five records remained unchanged.
+
+An [independent replay check](../../../scripts/benchmark-replay.py) found 446 failed tracking trials in the recording. The event summaries contained 414 `LOSS` lines and omitted 32 trials across 14 capped epochs. None had prior confirmed lock. All 16 candidate runs correctly omitted the confirmed-loss count and jump. The simulation above exercises a genuine loss and recovery.
+
+The separate [history script](../../../scripts/benchmark-history.py) now reads the cursor epoch from the status strip, which remains visible when the Inspector follows playback. Its startup and playback checks passed on both builds. The script's shorter playback sequence ended at 3.308 s, epoch 261 of 1,346, in both cases.
+
+To reproduce, use the [benchmark command](#overview-and-replay-performance) with `BASELINE` built at `de93ba0`, `CANDIDATE` built at `4ecc147` and a fresh output directory. These measurements cover this Mac and fixture. They do not measure input-to-display latency or receiver throughput.
