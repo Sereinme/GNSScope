@@ -180,7 +180,7 @@ impl Settings {
         if !self.l5() {
             return self.check_l2c(format);
         }
-        if format != IqFormat::Int8
+        if !format.is_iq8()
             || self.sample_rate_hz != gnss_core::l5::FS as usize
             || self.intermediate_frequency_hz != 0.
             || self.prn != 0
@@ -203,7 +203,7 @@ impl Settings {
 
     pub fn check_l2c(self, format: IqFormat) -> Result<(), String> {
         if !self.l2c()
-            || format != IqFormat::Int8
+            || !format.is_iq8()
             || self.sample_rate_hz != 10_230_000
             || self.intermediate_frequency_hz != 0.0
         {
@@ -225,7 +225,7 @@ impl Settings {
     }
 
     pub fn check_cm(self, format: IqFormat) -> Result<(), String> {
-        if format != IqFormat::Int8
+        if !format.is_iq8()
             || self.sample_rate_hz != gnss_core::l2cm::SAMPLE_RATE as usize
             || self.intermediate_frequency_hz != 0.0
         {

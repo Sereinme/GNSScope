@@ -7,7 +7,6 @@ mod search;
 mod tracking;
 
 use crate::signal::{SignalId, SignalKey};
-use std::fs::File;
 use std::io::{self, Read};
 use std::ops::Range;
 use std::path::Path;
@@ -169,8 +168,8 @@ pub fn preview(
     if !(1..=1_048_576).contains(&config.chunk_samples) {
         return Err(invalid("invalid chunk size"));
     }
-    let mut file = File::open(path)?;
-    let bytes = file.metadata()?.len();
+    let mut file = crate::io::labsat::Recording::cnav(path.as_ref(), false)?;
+    let bytes = file.byte_len();
     if bytes % 2 != 0 || bytes < 4 * PERIOD as u64 {
         return Err(invalid("need at least 40 ms of complete Int8 IQ pairs"));
     }

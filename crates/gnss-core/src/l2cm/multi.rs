@@ -166,8 +166,8 @@ pub(crate) fn track_configured(
         }
     };
     check()?;
-    let mut file = std::fs::File::open(path)?;
-    let bytes = file.metadata()?.len();
+    let mut file = crate::io::labsat::Recording::cnav(path, false)?;
+    let bytes = file.byte_len();
     if bytes % 2 != 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,

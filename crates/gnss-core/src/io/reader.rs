@@ -1,7 +1,7 @@
 //! Streaming reader for signed interleaved I/Q and real-only SDR recordings.
 
+use super::labsat::Recording;
 use num_complex::Complex;
-use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -17,19 +17,25 @@ pub enum IqFormat {
     RealInt8,
     /// Signed little-endian 16-bit real samples.
     RealInt16,
+    /// Native LabSat 4, one signed 8-bit IQ channel per 64-bit word stream.
+    Ls4Int8,
 }
 
 impl IqFormat {
     pub const fn bytes_per_sample(self) -> u64 {
         match self {
             Self::RealInt8 => 1,
-            Self::Int8 | Self::RealInt16 => 2,
+            Self::Int8 | Self::RealInt16 | Self::Ls4Int8 => 2,
             Self::Int16 => 4,
         }
     }
 
     pub const fn is_real(self) -> bool {
         matches!(self, Self::RealInt8 | Self::RealInt16)
+    }
+
+    pub const fn is_iq8(self) -> bool {
+        matches!(self, Self::Int8 | Self::Ls4Int8)
     }
 
     pub const fn is_int16(self) -> bool {
@@ -57,7 +63,7 @@ impl IqFormat {
 /// IQ file reader.
 pub struct IqReader {
     timing: Option<(Duration, Duration)>,
-    reader: BufReader<File>,
+    reader: BufReader<Recording>,
     format: IqFormat,
     raw_buffer: Vec<u8>,
     /// Total file size in bytes
@@ -69,8 +75,8 @@ pub struct IqReader {
 impl IqReader {
     /// Open an IQ file.
     pub fn open(path: impl AsRef<Path>, format: IqFormat) -> std::io::Result<Self> {
-        let file = File::open(path)?;
-        let file_size = file.metadata()?.len();
+        let file = Recording::open(path.as_ref(), format == IqFormat::Ls4Int8)?;
+        let file_size = file.byte_len();
         if format.is_real() && !file_size.is_multiple_of(format.bytes_per_sample()) {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
@@ -116,7 +122,7 @@ impl IqReader {
         let start = self.timing.map(|_| Instant::now());
         let raw = &self.raw_buffer[..bytes];
         match self.format {
-            IqFormat::Int8 => {
+            IqFormat::Int8 | IqFormat::Ls4Int8 => {
                 for (sample, &[i, q]) in buffer.iter_mut().zip(raw.as_chunks::<2>().0) {
                     *sample = Complex::new(i as i8 as f64, q as i8 as f64);
                 }
@@ -183,6 +189,7 @@ impl IqReader {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs::File;
     use std::io::Write;
 
     #[test]

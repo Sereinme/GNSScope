@@ -430,6 +430,77 @@ mod tests {
     use gnss_core::io::IqFormat;
 
     #[test]
+    fn packed_ls4_survives_queue_restart_replay_and_draft_copy() -> archive::Result<()> {
+        let dir = archive::test_directory("ls4-restart");
+        std::fs::create_dir_all(&dir)?;
+        let db = dir.join("runs.sqlite3");
+        let path = dir.join("test.LS4");
+        std::fs::write(&path, vec![0; 40 * 2 * 5000])?;
+        std::fs::write(
+            path.with_extension("ini"),
+            "#LS4 config file\n[config]\nOP_MODE=LS4\nCHN=1\nQUA=8\nQUAN_A=8\nSFT=16\nSMP=5000000\nSMP_OFFSET=0\nBW_DIV_A=1\n[channel A]\nCFA=1575420000\nBUF_SIZE_A=8\n",
+        )?;
+        let open = || -> archive::Result<State> {
+            Ok(State {
+                archive: Some(Archive::at(db.clone())?),
+                ..State::default()
+            })
+        };
+        let mut state = open()?;
+        state.draft.select_file(&path);
+        let settings = state.draft.file_settings(Some(&path))?;
+        let source = Source::File {
+            path: path.clone(),
+            format: state.draft.format,
+        };
+        state.queue.push_back((source.clone(), settings));
+        state.persist_queue();
+        drop(state);
+        let mut state = open()?;
+        state.restore_session();
+        assert_eq!(state.queue[0], (source.clone(), settings));
+        state.open_queue(0);
+        state.copy_to_draft();
+        assert_eq!(state.draft.format, IqFormat::Ls4Int8);
+        let mut progress = 0;
+        let run = receiver::process(source.clone(), settings, &AtomicBool::new(false), |n| {
+            progress = n
+        })?
+        .unwrap();
+        assert_eq!((progress, run.samples), (200_000, 200_000));
+        let mut record = Record {
+            id: 0,
+            source,
+            settings,
+            outcome: Outcome::Complete,
+            started_at: 1,
+            samples: progress,
+            scans: run.scans,
+            detected: false,
+            message: None,
+        };
+        state
+            .archive
+            .as_ref()
+            .unwrap()
+            .save(&mut record, Some(&run))?;
+        drop(state);
+        let mut state = open()?;
+        state.refresh_archive();
+        state.test_open_replay(record.id);
+        assert_eq!(state.displayed_source(), Some(&record.source));
+        state.copy_to_draft();
+        assert_eq!(state.draft.format, IqFormat::Ls4Int8);
+        assert_eq!(
+            state.draft.file_settings(state.draft_path.as_deref())?,
+            settings
+        );
+        drop(state);
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
     fn real_recording_past_three_minutes_keeps_queue_progress_and_history() -> archive::Result<()> {
         let dir = archive::test_directory("long-real");
         let db = Archive::at(dir.join("runs.sqlite3"))?;

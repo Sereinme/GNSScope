@@ -25,6 +25,7 @@ enum IqEncoding {
     Int16,
     RealInt8,
     RealInt16,
+    Ls4Int8,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -66,6 +67,7 @@ impl Source {
             Self::Demo => "Simulated observations",
             Self::File { format, .. } => match format {
                 IqFormat::Int8 => "Int8 IQ",
+                IqFormat::Ls4Int8 => "LS4 · Int8 I/Q",
                 IqFormat::Int16 => "Int16 LE IQ",
                 IqFormat::RealInt8 => "Int8 I-only",
                 IqFormat::RealInt16 => "Int16 LE I-only",

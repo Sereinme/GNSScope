@@ -81,6 +81,12 @@ Use **I only** at a nonzero intermediate frequency (IF) with the sampled signal 
 
 You can pause, resume or queue analyses and save receiver settings as JSON presets. Use **Copy to draft** to change settings for a new run. Search by name, date or `#ID` with `Cmd+F` or `Ctrl+F`. To permanently remove one run and its annotations, choose **… → Delete analysis…** and confirm. The original IQ, other runs and exported files stay on disk.
 
+### Import a LabSat 4 recording
+
+Keep `drive.LS4` and `drive.ini` together. Choose the `.LS4` file in **New analysis**. Check the signal, **LS4 · Int8 I/Q**, sample rate and IF offset before starting. L2C opens in multi-satellite positioning mode by default. Select the CM diagnostic for a single satellite. The L2C and L5 rates and IF limits below also apply to unpacked samples.
+
+GNSScope streams four complex samples per 8-byte word directly from the recording. It leaves both files intact. An exported `.dat` already contains interleaved I/Q. Open it directly. Only single-channel, signed 8-bit LS4 is supported. A missing or ambiguous INI, inconsistent layout, incomplete word or length that disagrees with the declared duration blocks processing. Restore the matching pair and reset the recording settings. [Supported fields and full-file checks](docs/validation/0.8.4/labsat4.md)
+
 ### Inspect GPS L5 and compare three bands
 
 To reproduce the two L5 views above, run the [navigation example](crates/gnss-core/examples/l5_navigation.rs) from the repository root with fresh directory names. The 36 s static case writes about 2.21 GB of healthy synthetic IQ. The optional 90 s moving case adds about 5.52 GB and includes deliberate MT10 health and CRC faults.

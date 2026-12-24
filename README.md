@@ -44,7 +44,7 @@ Median of three full receiver runs on an Apple M5 Pro with four workers, excludi
 
 [Download GNSScope](https://github.com/Sereinme/GNSScope/releases/latest) and open the built-in simulation. Select **G16**, then click **Confirmed loss** at **5.2 s**. Watch the tracked count drop from eight to seven. Jump to **Lock restored** at **6.4 s** and [inspect the gap in Tracking](GUIDE.md#try-it-without-an-iq-file).
 
-For your own data, choose **New analysis** and drop in a recording. GNSScope processes one signal per run, entirely on your computer.
+Choose **New analysis** and drop in raw samples or a [LabSat 4 .LS4 recording](GUIDE.md#import-a-labsat-4-recording). GNSScope processes one signal per run, entirely on your computer.
 
 | Signal | Recording | Analysis |
 | --- | --- | --- |
