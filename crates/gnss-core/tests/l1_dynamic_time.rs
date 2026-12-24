@@ -1,7 +1,7 @@
 //! Independent ranges and motion from scripts/l1_dynamic_fixture.py.
 use gnss_core::{
     io::{IqFormat, IqReader},
-    pvt::{PvtCandidateDisposition, PvtEpochOutput},
+    pvt::{PvtCandidateDisposition, PvtEpochOutput, PvtEpochSolutionKind},
     receiver::{
         AcquisitionScanKind, ChannelHealthObservation, StreamingPvtConfig, StreamingPvtEvent,
         StreamingPvtRunner,
@@ -98,7 +98,14 @@ struct Audit {
 }
 
 impl Audit {
-    fn check_fix(&mut self, p: &PvtEpochOutput, second: u64, time: f64, truth: &Truth) {
+    fn check_fix(
+        &mut self,
+        p: &PvtEpochOutput,
+        second: u64,
+        time: f64,
+        truth: &Truth,
+        filtered: bool,
+    ) {
         if !p.quality.converged {
             if p.candidate_statuses[0].disposition == PvtCandidateDisposition::NeedFifthSatellite {
                 assert_eq!(p.quality.n_sats, 4);
@@ -108,6 +115,16 @@ impl Audit {
             return;
         }
         assert_eq!(p.quality.n_sats, 5);
+        if filtered {
+            assert_eq!(p.solution_kind, PvtEpochSolutionKind::Kalman);
+            assert_eq!(p.candidates.len(), 3);
+            assert_eq!(
+                p.time.receiver_clock_bias_s,
+                p.candidates[2].receiver_clock_bias_s
+            );
+        } else {
+            assert_eq!(p.solution_kind, PvtEpochSolutionKind::Raw);
+        }
         assert!(self.fixes.insert(second));
         let (x, v) = truth.state(time);
         let pos = distance(x, p.ecef);
@@ -150,6 +167,7 @@ fn run(
     chunk_ms: usize,
     parallel: bool,
     loss: bool,
+    filtered: bool,
 ) -> (u64, u64) {
     let mut cfg = StreamingPvtConfig {
         sample_rate_hz: FS as f64,
@@ -169,6 +187,10 @@ fn run(
     cfg.tracking.pll_bw = 50.;
     cfg.continuous_pvt.integer_ms_ambiguity = Some(Default::default());
     cfg.continuous_pvt.wls.raim_max_exclusions = 0;
+    if filtered {
+        cfg.continuous_pvt.hatch = Some(Default::default());
+        cfg.continuous_pvt.kalman = Some(Default::default());
+    }
     assert!(cfg.fixed_prns.is_none() && cfg.acquisition.fixed_prns.is_none());
     assert!(cfg.continuous_pvt.initial_position_lla_rad.is_none());
     let mut reader = IqReader::open(dir.join("five.dat"), cfg.iq_format).unwrap();
@@ -231,7 +253,9 @@ fn run(
                                 .reacquired
                                 .extend(scan.results.iter().filter(|r| r.detected).map(|r| r.prn));
                         }
-                        StreamingPvtEvent::PvtOutput(p) => audit.check_fix(&p, second, time, truth),
+                        StreamingPvtEvent::PvtOutput(p) => {
+                            audit.check_fix(&p, second, time, truth, filtered)
+                        }
                         _ => {}
                     }
                 }
@@ -255,7 +279,7 @@ fn run(
     }
     let timing = runner.timing().unwrap();
     eprintln!(
-        "offset={offset} chunk={chunk_ms} parallel={parallel} loss={loss} adjustments={} first={:?} fixes={} waiting={:?} HOW={} ranges={} wraps={} sync={:?} max HOW/tx/time ns={:.3}/{:.3}/{:.3} position m={:.4} velocity m/s={:.4}",
+        "offset={offset} chunk={chunk_ms} parallel={parallel} loss={loss} filtered={filtered} adjustments={} first={:?} fixes={} waiting={:?} HOW={} ranges={} wraps={} sync={:?} max HOW/tx/time ns={:.3}/{:.3}/{:.3} position m={:.4} velocity m/s={:.4}",
         timing.integer_ms_adjustments, audit.fixes.first(), audit.fixes.len(), audit.waiting,
         audit.how, audit.ranges, audit.wraps, audit.sync, audit.max_how_ns, audit.max_tx_ns,
         audit.max_time_ns, audit.max_position_m, audit.max_velocity_mps
@@ -291,8 +315,10 @@ fn unaided_dynamic_lnav_time() {
     let dir =
         PathBuf::from(std::env::var_os("GNSSCOPE_L1_DYNAMIC").expect("missing dynamic fixture"));
     let truth = Truth::read(&dir);
-    let serial = run(&dir, &truth, 0, 1, false, false);
-    assert_eq!(serial, run(&dir, &truth, 0, 37, true, false));
-    run(&dir, &truth, 2537, 13, true, false);
-    run(&dir, &truth, 37_829_961, 17, true, true);
+    for filtered in [false, true] {
+        let serial = run(&dir, &truth, 0, 1, false, false, filtered);
+        assert_eq!(serial, run(&dir, &truth, 0, 37, true, false, filtered));
+        run(&dir, &truth, 2537, 13, true, false, filtered);
+        run(&dir, &truth, 37_829_961, 17, true, true, filtered);
+    }
 }
