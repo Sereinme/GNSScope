@@ -282,7 +282,7 @@ fn analysis_content(s: &State, side: Side, t: Theme, cx: &Cx<State>) -> El {
         return timeline::events(s, t, cx);
     }
     let pane = &s.analysis(side);
-    let stacked = t.content_width - 2. * PANEL_INSET < 745.;
+    let stacked = t.stacked();
     let key = Page::ALL.iter().find(|p| p.0 == pane.page).unwrap().2;
     let charts = match pane.page {
         Page::Overview => {

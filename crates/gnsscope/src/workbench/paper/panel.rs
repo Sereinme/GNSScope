@@ -1,5 +1,5 @@
 use super::*;
-use rune::{TextEdit, text_input};
+use rune::TextEdit;
 use std::rc::Rc;
 
 const SIZES: [[u32; 2]; 3] = [[2400, 1500], [3600, 2250], [3000, 3000]];
@@ -349,20 +349,12 @@ fn parts(
                 |r| r[j].to_string(),
             );
             fields = fields.child(
-                text_input(&p.fields[i], MONO)
+                crate::workbench::value_input(t, &p.fields[i])
                     .key(format!("paper-axis-{}-{tag}", axis.to_lowercase()))
                     .label(format!("{axis} {tag}"))
-                    .single_line()
                     .placeholder(hint, t.quiet)
-                    .color(t.ink)
-                    .fill(t.field)
-                    .border(1., t.border)
-                    .radius(CONTROL_RADIUS)
-                    .padding(4.)
                     .w(0.)
-                    .min_w(0.)
                     .grow(1.)
-                    .focus_ring(1., 1., t.cyan)
                     .on_edit(move |s: &mut State| &mut s.paper.fields[i]),
             );
         }

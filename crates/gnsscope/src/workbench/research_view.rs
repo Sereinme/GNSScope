@@ -1,6 +1,5 @@
 use super::*;
 use crate::research::{Form, INPUT, Panel};
-use rune::text_input;
 
 pub(super) fn view(s: &State, t: Theme, active: Panel) -> El {
     let (title, add, action, can_add) = match active {
@@ -107,16 +106,11 @@ fn editor(s: &State, t: Theme, form: Form) -> El {
         Form::Note { .. } => "Annotation text",
         Form::Preset(_) => "Preset name",
     };
-    let input = text_input(&s.research.text, UI_BODY)
+    let input = super::input_field(t, &s.research.text, UI_BODY)
         .key(INPUT)
         .label(i18n::tr(title))
         .w_full()
-        .min_w(0.)
         .padding(RELATED_GAP)
-        .radius(CONTROL_RADIUS)
-        .fill(t.field)
-        .border(1., t.border)
-        .color(t.ink)
         .placeholder(i18n::tr(title), t.quiet)
         .on_edit(|s: &mut State| &mut s.research.text);
     let mut controls = row().center_y().gap(ITEM_GAP).flex_wrap();

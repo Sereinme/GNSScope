@@ -217,7 +217,7 @@ def inspect_run(folder, scene, inventory, candidate, end):
             and not any(k.startswith(('replay-status-', 'replay-retry-', 'replay-cancel-')) for k in elements),
             'Wrong or pending replay in final tree')
     cursor = elements['cursor-time']['text']
-    epoch = elements['inspector-epoch']['text']
+    epoch = elements['receiver-status']['text'].removeprefix('Epoch ')
     if scene == 'playback':
         require(elements['play']['label'] == 'Pause replay' and re.fullmatch(r'T \+ 3\.\d{3} s', cursor)
                 and 1 < int(epoch.split()[0]) < 1346, f'Playback did not advance: {cursor}')

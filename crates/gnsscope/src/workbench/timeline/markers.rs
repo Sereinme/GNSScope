@@ -211,6 +211,65 @@ impl Markers {
         self.events.is_empty()
     }
 
+    // Count the same visible events as the scrubber, before pixel clustering.
+    // An unsuccessful trial or a reacquisition detection is not a lock transition.
+    fn lock_counts(&self) -> [usize; 2] {
+        let mut counts = [0; 2];
+        for event in &self.events {
+            match event.incident {
+                Some(Incident::ConfirmedLoss) => counts[0] += 1,
+                Some(Incident::Restored) => counts[1] += 1,
+                _ => {}
+            }
+        }
+        counts
+    }
+
+    pub(super) fn lock_summary(&self, t: Theme) -> Option<El> {
+        let counts = self.lock_counts();
+        if counts == [0; 2] {
+            return None;
+        }
+        let mut legend = row()
+            .key("timeline-event-legend")
+            .pin(Some(0.), Some(0.), None, Some(0.))
+            .center_y()
+            .gap(RELATED_GAP)
+            .transition(Transition::none())
+            .instant_changes()
+            .child(el().key("event-legend").w(1.).h(14.).fill(t.separator));
+        for (incident, count) in [Incident::ConfirmedLoss, Incident::Restored]
+            .into_iter()
+            .zip(counts)
+        {
+            if count == 0 {
+                continue;
+            }
+            let name = i18n::translated(self.language, incident.short());
+            let color = ink(incident.key(), t);
+            legend = legend.child(
+                row()
+                    .center_y()
+                    .gap(ITEM_GAP)
+                    .child(
+                        canvas(
+                            Shape::new().fill([[3.5, 0.], [7., 3.5], [3.5, 7.], [0., 3.5]], color),
+                        )
+                        .size(7., 7.),
+                    )
+                    .child(
+                        literal(format!("{name} {count}"), UI_DETAIL, t.muted)
+                            .key(format!("timeline-{}", incident.key())),
+                    )
+                    .help(
+                        self.language
+                            .choose("Events in the visible time range", "当前时间范围内的事件"),
+                    ),
+            );
+        }
+        Some(legend)
+    }
+
     pub(super) fn draw(&self, mut shape: Shape, t: Theme, width: f32) -> Shape {
         for group in self.layout(width).iter() {
             let x = group.x;
@@ -362,6 +421,29 @@ mod tests {
     }
 
     #[test]
+    fn summary_counts_visible_transitions_before_clustering_and_uses_prior_history() {
+        let run = crate::demo::run();
+        let marks = |range, enabled| {
+            Markers::new(
+                &run,
+                crate::demo::settings(),
+                range,
+                None,
+                enabled,
+                Language::English,
+            )
+        };
+        let full = marks((0, 12_000), true);
+        assert_eq!(full.lock_counts(), [1, 1]);
+        assert_eq!(full.layout(24.).len(), 1);
+        assert_eq!(full.lock_counts(), [1, 1]);
+        assert_eq!(marks((0, 5_199), true).lock_counts(), [0, 0]);
+        assert_eq!(marks((5_200, 1_199), true).lock_counts(), [1, 0]);
+        assert_eq!(marks((5_201, 1_199), true).lock_counts(), [0, 1]);
+        assert_eq!(marks((0, 12_000), false).lock_counts(), [0, 0]);
+    }
+
+    #[test]
     fn lock_metrics_keep_navigation_and_fix_and_skip_unverified_detection() {
         let empty = telemetry(&[], &[]);
         let mixed = telemetry(
@@ -433,6 +515,7 @@ mod tests {
             language: Language::Chinese,
         };
         let first = marks.detail(PLOT_PAD, 0., 114.).unwrap();
+        assert_eq!(marks.lock_counts(), [0, 0]);
         assert_eq!(&*first, "事件 ×4 · 失锁未确认 G16 / FIX … · 0–100 ms");
         assert!(Arc::ptr_eq(
             &first,

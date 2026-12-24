@@ -403,7 +403,9 @@ fn tracking_uses_flat_aligned_sections_and_stable_prn_targets() {
 
         let g03 = element(&rt, "tracking-single-prn-g03").rect;
         let g16 = element(&rt, "tracking-single-prn-g16").rect;
+        assert!(rt.find("tracking-single-restored").is_some());
         tap(&mut rt, "tracking-single-prn-g03");
+        assert!(rt.find("tracking-single-restored").is_none());
         assert_eq!(rt.state.focus_prn, Some(3));
         assert_eq!(element(&rt, "tracking-single-prn-g03").rect, g03);
         assert_eq!(element(&rt, "tracking-single-prn-g16").rect, g16);
@@ -417,6 +419,8 @@ fn hover_seek_zoom_and_prn_switch_share_the_live_readout() {
     tap(&mut rt, "tracking-prn-g16");
     tap(&mut rt, TOGGLE);
     assert_eq!(value(&rt, "tracking-single-prn-value"), "G16");
+    assert!(rt.find("tracking-single-reset").is_none());
+    assert!(rt.find("tracking-single-zoom-out").is_none());
     rt.update(|s, _| s.transport.playing = true);
     for lane in [0.5, 1.5, 2.5, 3.5, 4.3] {
         let (x, y) = point(&rt, 5.22, lane);
@@ -462,6 +466,9 @@ fn hover_seek_zoom_and_prn_switch_share_the_live_readout() {
     assert_eq!(rt.state.diagnostics.single_tracking.x, Some(zoomed));
     tap(&mut rt, "tracking-single-reset");
     assert!(rt.state.diagnostics.single_tracking.x.is_none());
+    assert_eq!(rt.presented_focus_key(), Some("tracking-single-zoom-in"));
+    assert!(rt.find("tracking-single-reset").is_none());
+    assert!(rt.find("tracking-single-zoom-out").is_none());
     tap(&mut rt, "tracking-single-prn-g03");
     assert!(rt.state.focus_prn.is_none());
     assert!(rt.find("tracking-single-canvas").is_none());

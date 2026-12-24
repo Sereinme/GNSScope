@@ -1,7 +1,7 @@
 //! Search and run commands without replacing the current analysis or its scroll views.
 use super::*;
 use crate::preferences::Language;
-use rune::{Key, KeyEvent, text_input};
+use rune::{Key, KeyEvent};
 
 const RESULTS: &str = "commands-scroll";
 const QUERY: &str = "command-query";
@@ -125,7 +125,7 @@ pub(super) fn view(s: &State, t: Theme, cx: &Cx<State>) -> El {
             "搜索命令，或跳转到 G31 PLL、46.999 s…",
         )
     };
-    let mut input = text_input(&s.command, UI_BODY)
+    let mut input = editor(t, &s.command, UI_BODY)
         .key(QUERY)
         .label(i18n::tr("Command search"))
         .controls(RESULTS)
@@ -135,11 +135,8 @@ pub(super) fn view(s: &State, t: Theme, cx: &Cx<State>) -> El {
         ))
         .single_line()
         .grow(1.)
-        .min_w(0.)
         .w(0.)
         .h(32.)
-        .padding(6.)
-        .color(t.ink)
         .placeholder(placeholder, t.quiet)
         .on_edit(|s: &mut State| &mut s.command)
         .on_input_change(|s: &mut State, tx| {
@@ -170,7 +167,7 @@ pub(super) fn view(s: &State, t: Theme, cx: &Cx<State>) -> El {
             }
             if items.is_empty() {
                 list = list.child(
-                    label("No matching commands", UI_BODY, t.muted)
+                    empty_message(t, "No matching commands")
                         .key("command-empty")
                         .role("status")
                         .padding(PANEL_INSET),

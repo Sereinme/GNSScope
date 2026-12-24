@@ -3,10 +3,11 @@ use super::{Data, Id, Interaction, Viewport, marker_inks, show, time_text, value
 use crate::State;
 use crate::i18n;
 use crate::workbench::{
-    CAPTION, CONTROL_RADIUS, GROUP_GAP as SECTION_GAP, ITEM_GAP as CONTROL_GAP, Icon, MONO,
-    RELATED_GAP, SatelliteFocus, Theme, dot, icon_button, icons::marker_button, label, navigation,
+    CAPTION, GROUP_GAP as SECTION_GAP, ITEM_GAP as CONTROL_GAP, Icon, MONO, RELATED_GAP,
+    SatelliteFocus, Theme, activate_button, dot, icon_button, icons::marker_button, label,
+    navigation, value_input,
 };
-use rune::{Align, El, Phase, col, el, row, text_input};
+use rune::{Align, El, Phase, col, el, row};
 
 pub(super) fn toolbar(
     t: Theme,
@@ -33,6 +34,22 @@ pub(super) fn toolbar(
     let y = viewport.y;
     let group = |part: &str| row().key(key(part)).center_y().gap(CONTROL_GAP);
     let zoom = group("zoom-tools")
+        .children((state.x.is_some() || state.y.is_some()).then(|| {
+            activate_button(
+                icon_button(
+                    t,
+                    key("reset"),
+                    "Reset chart view",
+                    Icon::Reset,
+                    false,
+                    false,
+                ),
+                move |s, tx| {
+                    id.edit(s).reset_view();
+                    tx.focus(s.control_key(s.active_side(), id.key()), tx.by_keys());
+                },
+            )
+        }))
         .child(
             icon_button(
                 t,
@@ -44,17 +61,6 @@ pub(super) fn toolbar(
             )
             .checked(state.tool == Tool::Box)
             .on_press(move |s: &mut State| id.edit(s).choose_tool(Tool::Box)),
-        )
-        .child(
-            icon_button(
-                t,
-                key("reset"),
-                "Reset chart view",
-                Icon::Reset,
-                false,
-                false,
-            )
-            .on_press(move |s: &mut State| id.edit(s).reset_view()),
         )
         .child(
             icon_button(
@@ -74,7 +80,24 @@ pub(super) fn toolbar(
                 }
             }),
         );
-    let mut markers = group("marker-tools");
+    let mut markers = group("marker-tools").children((state.markers != [None; 2]).then(|| {
+        activate_button(
+            icon_button(
+                t,
+                key("clear-markers"),
+                "Clear A and B",
+                Icon::Close,
+                false,
+                false,
+            ),
+            move |s, tx| {
+                let chart = id.edit(s);
+                chart.markers = [None; 2];
+                chart.tool = Tool::Seek;
+                tx.focus(s.control_key(s.active_side(), id.key()), tx.by_keys());
+            },
+        )
+    }));
     for ((index, tool, glyph, name, part), ink) in [
         (0, Tool::A, Icon::MarkerA, "Place cursor A", "mark-a"),
         (1, Tool::B, Icon::MarkerB, "Place cursor B", "mark-b"),
@@ -101,21 +124,6 @@ pub(super) fn toolbar(
                 }),
         );
     }
-    markers = markers.child(
-        icon_button(
-            t,
-            key("clear-markers"),
-            "Clear A and B",
-            Icon::Close,
-            false,
-            state.markers == [None; 2],
-        )
-        .on_press(move |s: &mut State| {
-            let chart = id.edit(s);
-            chart.markers = [None; 2];
-            chart.tool = Tool::Seek;
-        }),
-    );
     let mut commands = row()
         .center_y()
         .flex_wrap()
@@ -202,17 +210,12 @@ fn axis(
                 .center_y()
                 .child(label(title, CAPTION, t.muted))
                 .child(
-                    text_input(edit, MONO)
+                    value_input(t, edit)
                         .key(key(part))
                         .label(i18n::tr(title))
-                        .single_line()
+                        .align(Align::End)
                         .w(86.0)
                         .min_w(76.0)
-                        .padding(CONTROL_GAP)
-                        .color(t.ink)
-                        .fill(t.panel)
-                        .border(1.0, t.border)
-                        .radius(CONTROL_RADIUS)
                         .on_edit(move |s: &mut State| {
                             let chart = &mut s.pane_diagnostics_mut(side).charts.plots[id as usize];
                             if low {
@@ -263,139 +266,176 @@ fn axis(
     fields
 }
 
-pub(super) fn legend(
-    t: Theme,
-    id: Id,
-    data: &Data,
-    cursor: usize,
+pub(in crate::workbench::diagnostics) fn tracking_legend(
     pane: &crate::workspace::Analysis<'_>,
+    t: Theme,
+    prns: &[u8],
+    lines: &[super::Line],
+    decimals: usize,
     shadowed: bool,
-    focus: SatelliteFocus,
 ) -> El {
+    use crate::workbench::diagnostics::widgets::prn_button;
+    let id = Id::Tracking;
     let state = &pane.diagnostics.charts.plots[id as usize];
     let side = pane.side;
-    let mut list = row().center_y().flex_wrap().gap(CONTROL_GAP);
-    const TRACKING_VALUE_WIDTH: f32 = 86.0;
-    const FEW_TRACES: usize = 3;
-    let tracking = id == Id::Tracking;
-    let count = data.lines.len();
-    let annotated_width =
-        count as f32 * TRACKING_VALUE_WIDTH + count.saturating_sub(1) as f32 * CONTROL_GAP;
-    let crowded = tracking
-        && count > FEW_TRACES
-        && state.legend_width > 0.0
-        && annotated_width > state.legend_width;
-    let few_visible = data.visible.len() <= FEW_TRACES;
-    if tracking && !shadowed {
-        list = list
-            .w_full()
-            .min_w(0.0)
-            .on_layout_tx(move |s: &mut State, [_, _, width, _], tx| {
-                s.in_pane(side, |s| {
-                    let previous = &mut id.edit(s).legend_width;
-                    let width = width.floor();
-                    if *previous == width {
-                        tx.live_only();
-                    } else {
-                        *previous = width;
-                        tx.instant();
-                    }
-                });
-            });
-    }
-    for line in &data.lines {
-        let series = line.id;
-        let visible = state.visible(series);
-        let compact = crowded && !(visible && (few_visible || focus.selected(series)));
-        let name = i18n::tr(&line.name);
-        let suffix = if tracking {
-            format!("g{series:02}")
+    let prefix = if shadowed {
+        "tracking-inline-prn"
+    } else {
+        "tracking-prn"
+    };
+    let focus = SatelliteFocus::among(pane.focus_prn, prns.iter().copied());
+    let trace_focus = SatelliteFocus::among(
+        pane.focus_prn,
+        lines.iter().filter(|l| state.visible(l.id)).map(|l| l.id),
+    );
+    // Size the whole row together so a first click never moves the second target.
+    const SWATCH: f32 = 26.;
+    const WITH_VALUE: f32 = 78.;
+    let needed = (SWATCH + WITH_VALUE + CONTROL_GAP) * prns.len() as f32 - CONTROL_GAP;
+    let show_values = t.content_width - 2. * crate::workbench::PANEL_INSET >= needed;
+    let width = if show_values { WITH_VALUE } else { 32. };
+    let mut list = row()
+        .key(prefix)
+        .w_full()
+        .min_w(0.)
+        .center_y()
+        .flex_wrap()
+        .gap(CONTROL_GAP);
+    for &prn in prns {
+        let line = lines.iter().find(|line| line.id == prn);
+        let active = focus.selected(prn);
+        let visible = state.visible(prn);
+        let color = crate::workbench::satellite_color(prn, t);
+        let ink = if active {
+            color
         } else {
-            series.to_string()
+            focus.text(prn, t.ink, t)
         };
-        let key = id.element(&format!(
-            "{}legend-{suffix}",
-            if shadowed { "inline-" } else { "" }
-        ));
-        let button = row();
-        let button = if tracking {
-            let width = if compact { 46.0 } else { TRACKING_VALUE_WIDTH };
-            button.w(width).min_w(width)
+        let value = value_text(line.and_then(|l| l.value(pane.cursor())), decimals);
+        let name = format!("G{prn:02}");
+        let detail = format!("{name}  {value} {}", pane.diagnostics.metric.unit());
+        let mut select = prn_button(side, t, prefix, prn, active)
+            .w(width)
+            .min_w(width)
+            .px(CONTROL_GAP)
+            .help(&detail)
+            .help_row(i18n::tr("Select this satellite across pages"))
+            .description(&detail)
+            .child(label(name, MONO, ink));
+        if show_values {
+            select = select.child(
+                label(
+                    value,
+                    super::axis::FONT,
+                    if visible { ink } else { t.quiet },
+                )
+                .key(format!("{prefix}-value-g{prn:02}"))
+                .grow(1.)
+                .min_w(0.)
+                .truncate(),
+            );
+        }
+        // A satellite without this metric can still be selected for inspection.
+        let toggle = if line.is_some() {
+            let suffix = if shadowed { "inline-" } else { "" };
+            let mark = if visible {
+                el().size(14., 2.)
+                    .radius(1.)
+                    .fill(trace_focus.ink(prn, color, t))
+            } else {
+                el().size(8., 8.).radius(4.).border(1., t.quiet)
+            };
+            trace_button(
+                navigation(row(), t, false)
+                    .key(id.element(&format!("{suffix}legend-g{prn:02}")))
+                    .label(format!(
+                        "{} G{prn:02}",
+                        i18n::tr(if visible { "Hide trace" } else { "Show trace" })
+                    ))
+                    .checked(visible)
+                    .center()
+                    .child(mark),
+                id,
+                prn,
+            )
         } else {
-            button
-        };
-        let readout = if compact {
-            name.clone()
-        } else {
-            format!("{} {}", name, value_text(line.value(cursor), data.decimals))
-        };
-        let swatch = if visible {
-            focus.ink(series, line.ink, t)
-        } else {
-            t.quiet.alpha(0.35)
+            el().center().child(label("—", super::axis::FONT, t.quiet))
         };
         list = list.child(
-            navigation(button, t, focus.selected(series))
-                .key(key)
-                .label(&name)
-                .checked(visible)
-                .help(i18n::tr(
-                    "Click to toggle · Double-click to isolate or restore all",
-                ))
+            row()
                 .center_y()
-                .gap(CONTROL_GAP)
-                .pr(CONTROL_GAP)
-                .py(CONTROL_GAP)
-                .child(if tracking {
-                    el().size(8.0, 2.0).min_w(8.0).fill(swatch)
-                } else {
-                    dot(swatch)
-                })
-                .child(
-                    label(
-                        readout,
-                        super::axis::FONT,
-                        if visible {
-                            focus.text(
-                                series,
-                                if focus.selected(series) {
-                                    line.ink
-                                } else {
-                                    t.ink
-                                },
-                                t,
-                            )
-                        } else {
-                            t.quiet
-                        },
-                    )
-                    .truncate(),
-                )
-                .on_press_tx(move |s: &mut State, tx| {
-                    if tx.press_point().is_none() {
-                        id.edit(s).toggle_line(series);
-                    }
-                })
-                .on_drag(move |s: &mut State, drag, _| {
-                    if drag.phase != Phase::Up
-                        || drag.cancelled()
-                        || drag.dx.abs() > 4.0
-                        || drag.dy.abs() > 4.0
-                        || !(0.0..=drag.w).contains(&drag.x)
-                        || !(0.0..=drag.h).contains(&drag.y)
-                    {
-                        return;
-                    }
-                    // Rune counts the whole press run. Each even click completes a pair.
-                    if drag.clicks.is_multiple_of(2) {
-                        id.edit(s).isolate_line(series);
-                    } else {
-                        id.edit(s).toggle_line(series);
-                    }
-                }),
+                .child(toggle.w(SWATCH).min_w(SWATCH).h(22.))
+                .child(select),
         );
     }
     list
+}
+
+pub(super) fn legend(
+    t: Theme,
+    data: &Data,
+    cursor: usize,
+    state: &Interaction,
+    shadowed: bool,
+) -> El {
+    let mut list = row().center_y().flex_wrap().gap(CONTROL_GAP);
+    let prefix = if shadowed { "inline-" } else { "" };
+    for line in &data.lines {
+        let visible = state.visible(line.id);
+        let name = i18n::tr(&line.name);
+        let value = value_text(line.value(cursor), data.decimals);
+        let control = navigation(row(), t, false)
+            .key(data.id.element(&format!("{prefix}legend-{}", line.id)))
+            .label(&name)
+            .checked(visible)
+            .center_y()
+            .gap(CONTROL_GAP)
+            .pr(CONTROL_GAP)
+            .py(CONTROL_GAP)
+            .child(if visible {
+                dot(line.ink)
+            } else {
+                el().size(7., 7.).radius(3.5).border(1., t.quiet)
+            })
+            .child(
+                label(
+                    format!("{name} {value}"),
+                    super::axis::FONT,
+                    if visible { t.ink } else { t.quiet },
+                )
+                .truncate(),
+            );
+        list = list.child(trace_button(control, data.id, line.id));
+    }
+    list
+}
+
+fn trace_button(control: El, id: Id, series: u8) -> El {
+    activate_button(control, move |s, tx| {
+        if tx.press_point().is_none() {
+            id.edit(s).toggle_line(series);
+        }
+    })
+    .help(i18n::tr(
+        "Click to toggle · Double-click to isolate or restore all",
+    ))
+    .on_drag(move |s: &mut State, drag, _| {
+        if drag.phase != Phase::Up
+            || drag.cancelled()
+            || drag.dx.abs() > 4.0
+            || drag.dy.abs() > 4.0
+            || !(0.0..=drag.w).contains(&drag.x)
+            || !(0.0..=drag.h).contains(&drag.y)
+        {
+            return;
+        }
+        // Rune counts the whole press run. Each even click completes a pair.
+        if drag.clicks.is_multiple_of(2) {
+            id.edit(s).isolate_line(series);
+        } else {
+            id.edit(s).toggle_line(series);
+        }
+    })
 }
 
 #[derive(Debug, PartialEq)]

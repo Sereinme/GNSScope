@@ -79,16 +79,13 @@ fn peer_picker(pane: &Analysis<'_>, t: Theme, choices: &[u8]) -> El {
         }
         grid = grid.child(tiles);
     }
-    col()
+    popup(t)
         .key(PEERS)
         .role("menu")
         .label(i18n::tr("Compare another satellite"))
         .w(columns as f32 * (48. + ITEM_GAP) - ITEM_GAP + 2. * (RELATED_GAP + 1.))
         .min_h(0.)
         .padding(RELATED_GAP)
-        .radius(CONTROL_RADIUS)
-        .fill(t.panel)
-        .border(1., t.border)
         .anchored_fit(
             pane.control_key(compare_key(pane.diagnostics.loss.is_some())),
             Side::Bottom,

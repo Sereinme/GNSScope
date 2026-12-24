@@ -458,17 +458,11 @@ fn save(s: &mut State, tx: &mut Tx) {
 }
 
 fn field(t: Theme, key: &'static str, prompt: &'static str, edit: &rune::TextEdit) -> El {
-    text_input(edit, UI_BODY)
+    crate::workbench::input_field(t, edit, UI_BODY)
         .key(key)
         .label(prompt)
         .w_full()
-        .min_w(0.)
         .padding(RELATED_GAP)
-        .radius(CONTROL_RADIUS)
-        .fill(t.field)
-        .border(1., t.border)
-        .color(t.ink)
-        .focus_ring(1., 1., t.cyan)
         .placeholder(prompt, t.quiet)
 }
 

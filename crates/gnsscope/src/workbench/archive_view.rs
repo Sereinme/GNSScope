@@ -8,7 +8,7 @@ use crate::archive::{Outcome, Record, SnapshotSize};
 use crate::i18n;
 use crate::preferences::Language;
 use crate::{ARCHIVE_PAGE_SIZE, Dock, Selection, State, Status};
-use rune::{Color, Cursor, El, col, el, row, text_input};
+use rune::{Color, Cursor, El, col, el, row};
 
 mod controls;
 pub(crate) use controls::open_search;
@@ -252,14 +252,13 @@ fn history(state: &State, t: Theme) -> El {
     history = history.children(organizer::view(state, t));
     if entries.is_empty() {
         history = history.child(
-            label(
+            super::empty_message(
+                t,
                 if total == 0 {
                     "No saved runs yet."
                 } else {
                     "No matching runs."
                 },
-                ROW_LABEL,
-                t.quiet,
             )
             .px(RELATED_GAP)
             .py(6.)

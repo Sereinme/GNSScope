@@ -81,7 +81,7 @@ pub fn heading(t: Theme, title: &str, detail: impl Into<String>) -> El {
 }
 
 pub fn missing(t: Theme, text: impl Into<String>) -> El {
-    label(text, BODY, t.quiet).wrap()
+    crate::workbench::empty_message(t, text)
 }
 
 pub fn stat(t: Theme, name: &str, value: impl Into<String>) -> El {
@@ -199,7 +199,30 @@ pub fn segmented(t: Theme, prefix: &'static str, options: Vec<(&'static str, Act
     bar
 }
 
-/// Channel legend; pressing a PRN selects that satellite for every page.
+/// Selection follows the active pane. Visibility is a separate chart action.
+pub(super) fn prn_button(
+    side: crate::workspace::Side,
+    t: Theme,
+    prefix: &str,
+    prn: u8,
+    active: bool,
+) -> El {
+    let chip = navigation(row(), t, active)
+        .key(format!("{prefix}-g{prn:02}"))
+        .label(format!("{} G{prn:02}", i18n::tr("Satellite")))
+        .checked(active)
+        .a11y_value(if active {
+            i18n::tr("Selected")
+        } else {
+            String::new()
+        })
+        .center_y()
+        .gap(CONTROL_GAP)
+        .h(22.0);
+    let chip = activate_button(chip, move |state, _| Action::Toggle(prn).apply(state));
+    crate::workbench::ContextMenu::satellite(chip, side, prn)
+}
+
 pub fn prn_chips(
     side: crate::workspace::Side,
     selected: Option<u8>,
@@ -213,20 +236,9 @@ pub fn prn_chips(
     for &prn in prns {
         let active = focus.selected(prn);
         let ink = selection_ink(prn);
-        let chip = navigation(row(), t, active)
-            .key(format!("{prefix}-g{prn:02}"))
-            .label(format!("Satellite G{prn:02}"))
-            .checked(active)
-            .a11y_value(if active {
-                i18n::tr("Selected")
-            } else {
-                String::new()
-            })
-            .center_y()
-            .gap(CONTROL_GAP)
+        let chip = prn_button(side, t, prefix, prn, active)
             .w(48.0)
             .min_w(48.0)
-            .h(22.0)
             .pr(CONTROL_GAP)
             .child(dot(focus.ink(
                 prn,
@@ -246,8 +258,7 @@ pub fn prn_chips(
                     focus.text(prn, t.ink, t)
                 },
             ));
-        let chip = activate_button(chip, move |state, _| Action::Toggle(prn).apply(state));
-        chips = chips.child(crate::workbench::ContextMenu::satellite(chip, side, prn));
+        chips = chips.child(chip);
     }
     chips
 }

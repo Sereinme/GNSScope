@@ -377,16 +377,13 @@ fn filter_menu(t: Theme, view: &EventView, rows: &Rows<'_>, lang: Language) -> O
 
     // Give the anchor a preferred height and let its fitted bounds shrink the scroll viewport.
     Some(
-        col()
+        popup(t)
             .key(PICKER)
             .role("menu")
             .w(PICKER_WIDTH)
             .h(height + 2. * RELATED_GAP)
             .min_h(0.)
             .padding(RELATED_GAP)
-            .radius(CONTROL_RADIUS)
-            .fill(t.panel)
-            .border(1., t.border)
             .anchored_fit(key, Side::Bottom, Align::Start, ITEM_GAP)
             .anchored_in("event-list")
             .anchored_round()
@@ -701,13 +698,9 @@ pub(super) fn body(s: &State, t: Theme, cx: &Cx<State>, mut list: El) -> El {
     let total = rows.groups.len();
     if total == 0 {
         list = list.child(filters).children(loss_counts).child(rule).child(
-            literal(
-                lang.choose("No matching events", "没有符合条件的事件"),
-                BODY,
-                t.quiet,
-            )
-            .key("event-no-matches")
-            .py(10.),
+            empty_message(t, lang.choose("No matching events", "没有符合条件的事件"))
+                .key("event-no-matches")
+                .py(10.),
         );
     } else {
         let cursor = s.cursor();
