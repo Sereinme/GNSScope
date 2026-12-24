@@ -229,14 +229,16 @@ The [receiver readiness audit](docs/receiver-readiness-audit.md) reports results
 
 ### Compare GPS L2C fixes with independent truth
 
-The [truth comparison tool](scripts/l2c_accuracy.py) accepts a GPS-L2C export from Rune 0.7.0 or the epoch CSV from the core example. Supply a synchronized antenna trajectory with the header `gps_week,gps_sow,x_m,y_m,z_m`. Use full GPS weeks, seconds of week and WGS84 ECEF coordinates in meters, sorted by strictly increasing time. Run from the repository root with Python 3.12 and NumPy. Choose a new output directory.
+The [truth comparison tool](scripts/l2c_accuracy.py) accepts a GPS-L2C workbench export or the epoch CSV from the core example. Supply a synchronized antenna trajectory with the header `gps_week,gps_sow,x_m,y_m,z_m`. Use full GPS weeks, seconds of week and WGS84 ECEF coordinates in meters, sorted by strictly increasing time. To evaluate velocity, append `vx_mps,vy_mps,vz_mps` in ECEF m/s. Leave all three cells empty when velocity is unavailable. Run from the repository root with Python 3.12 and NumPy. Choose a new output directory.
 
 ```bash
 python3 -B scripts/l2c_accuracy.py --truth-only --epochs l2c.csv \
   --truth truth.csv --max-gap-s 1 --out target/l2c-truth-01
 ```
 
-The tool matches fixes by GPS time and interpolates linearly in ECEF across gaps of at most one second. It never extrapolates. The output `truth.csv` gives the match status and solution minus truth at each epoch. `summary.json` reports ENU, horizontal and 3D errors, with separate coverage fractions for all epochs and for valid fixes. Only the offline comparison reads the truth file.
+The tool matches fixes by GPS time and interpolates linearly in ECEF across gaps of at most one second. It never extrapolates. The output `truth.csv` gives match status and solution minus truth at each epoch. `summary.json` lists missing intervals, ENU, horizontal and 3D errors, and separate coverage for position and velocity. Only the offline comparison reads the truth file.
+
+In the [five-minute TEX-CUP drive](docs/validation/0.8.4/l2c-truth.md), all 934 fixes matched the antenna reference. That covers 62.27% of the 1,500 epochs. The receiver needed 54.2 s for its first fix and later spent 59.2 s with only three measurements.
 
 ## Scope and further reading
 

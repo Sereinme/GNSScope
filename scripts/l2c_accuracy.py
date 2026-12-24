@@ -4,6 +4,7 @@ Truth CSV: gps_week,gps_sow,x_m,y_m,z_m (optional sample,vx_mps,vy_mps,vz_mps).
 
 GPS time is continuous (full week, seconds in [0,604800)); ECEF WGS84 meters.
 Supply only independently established, time-synchronized antenna positions.
+Optional ECEF velocities are in m/s. Leave all three cells blank when unavailable.
 """
 import argparse
 import bisect
@@ -14,6 +15,7 @@ import math
 import sys
 from collections import Counter
 from decimal import Decimal
+from itertools import groupby
 from pathlib import Path
 
 import numpy as np
@@ -21,6 +23,8 @@ import numpy as np
 ROOT = Path('target/rc070/round4')
 SV = ('G03','G10','G25','G26','G28','G29','G31','G32')
 TRUTH_FIELDS = ('gps_week','gps_sow','x_m','y_m','z_m')
+VELOCITY_FIELDS = ('vx_mps','vy_mps','vz_mps')
+COMPONENTS = ('x','y','z','east','north','up','horizontal','3d')
 
 
 def require(condition, message):
@@ -45,14 +49,26 @@ def position(row):
     return xyz
 
 
-def read_table(path):
+def velocity(row):
+    columns = set(VELOCITY_FIELDS).intersection(row)
+    require(not columns or len(columns)==3,'incomplete ECEF velocity header')
+    if not columns:
+        return None
+    values = [row[k] for k in VELOCITY_FIELDS]
+    if all(v is None or v=='' for v in values):
+        return None
+    require(all(v is not None and v!='' for v in values),'incomplete ECEF velocity')
+    return np.array([number(v) for v in values])
+
+
+def read_table(path,optional=()):
     with path.open(newline='',encoding='utf-8-sig') as f:
         reader = csv.DictReader(f,strict=True)
         keys = reader.fieldnames
         require(keys and len(keys)==len(set(keys)) and all(keys), f'{path}: invalid header')
         rows = []
         for r in reader:
-            require(None not in r and all(v and v.strip() for v in r.values()),
+            require(None not in r and all((v and v.strip()) or (k in optional and v=='') for k,v in r.items()),
                     f'{path}:{reader.line_num}: missing or extra field')
             rows.append(r)
     require(rows, f'{path}: empty CSV')
@@ -72,43 +88,47 @@ class Truth:
     def __init__(self,path,max_gap_s):
         require(number(max_gap_s)>0,'max-gap-s must be positive')
         self.gap = Decimal(str(max_gap_s))
-        self.times, self.xyz = [], []
+        self.times, self.xyz, self.velocities = [], [], []
         last_sample = -1
-        for i,r in enumerate(read_table(path),2):
+        for i,r in enumerate(read_table(path,VELOCITY_FIELDS),2):
             require(set(TRUTH_FIELDS)<=set(r),f'{path}: expected {TRUTH_FIELDS}')
             if 'sample' in r:
                 sample = index(r['sample'],'truth sample')
                 require(sample>last_sample,f'{path}:{i}: duplicate or decreasing truth sample')
                 last_sample = sample
-            for k in ('vx_mps','vy_mps','vz_mps'):
-                if k in r:
-                    number(r[k])
+            self.velocities.append(velocity(r))
             t = gps_time(r['gps_week'],r['gps_sow'])
             require(not self.times or t>self.times[-1],f'{path}:{i}: duplicate or decreasing GPS time')
             self.times.append(t)
             self.xyz.append(position(r))
 
     def at(self,week,sow):
+        status,x,gap,_ = self.state_at(week,sow)
+        return status,x,gap
+
+    def state_at(self,week,sow):
         t = gps_time(week,sow)
         j = bisect.bisect_left(self.times,t)
         if j<len(self.times) and self.times[j]==t:
-            return 'exact',self.xyz[j],0.
+            return 'exact',self.xyz[j],0.,self.velocities[j]
         if j==0 or j==len(self.times):
-            return 'outside',None,None
+            return 'outside',None,None,None
         gap = self.times[j]-self.times[j-1]
         if gap>self.gap:
-            return 'gap',None,float(gap)
+            return 'gap',None,float(gap),None
         u = float((t-self.times[j-1])/gap)
-        return 'interpolated',(1-u)*self.xyz[j-1]+u*self.xyz[j],float(gap)
+        a,b = self.velocities[j-1:j+1]
+        v = None if a is None or b is None else (1-u)*a+u*b
+        return 'interpolated',(1-u)*self.xyz[j-1]+u*self.xyz[j],float(gap),v
 
 
-def vector(name,d,rotation):
+def vector(name,d,rotation,unit='m'):
     e,n,u = rotation@d
-    return {f'{name}_{k}_m':float(x) for k,x in zip(
-        ('x','y','z','east','north','up','horizontal','3d'),(*d,e,n,u,math.hypot(e,n),np.linalg.norm(d)))}
+    return {f'{name}_{k}_{unit}':float(x) for k,x in zip(
+        COMPONENTS,(*d,e,n,u,math.hypot(e,n),math.hypot(*d)))}
 
 
-def truth_error(position,truth):
+def truth_rotation(truth):
     # WGS84 geodetic normal at truth. No receiver/reference modules needed.
     x,y,z = truth
     require(0<math.hypot(x,y,z)<math.inf,'invalid truth ECEF')
@@ -120,8 +140,32 @@ def truth_error(position,truth):
         lat = math.atan2(z+n*e2*math.sin(lat),p)
     s,c = math.sin(lat),math.cos(lat)
     sl,cl = math.sin(lon),math.cos(lon)
-    rot = np.array([[-sl,cl,0],[-s*cl,-s*sl,c],[c*cl,c*sl,s]])
-    return vector('error',position-truth,rot)
+    return np.array([[-sl,cl,0],[-s*cl,-s*sl,c],[c*cl,c*sl,s]])
+
+
+def truth_error(position,truth):
+    return vector('error',position-truth,truth_rotation(truth))
+
+
+def compare_truth(fix,truth):
+    status,x,gap,v = truth.state_at(fix['gps_week'],fix['gps_sow'])
+    estimated = velocity(fix)
+    row = dict(status=status,gap_s=gap,velocity_status=status)
+    if estimated is not None:
+        row.update(zip(VELOCITY_FIELDS,estimated))
+    pos = position(fix)
+    if x is None:
+        return row
+    row.update(truth_x_m=x[0],truth_y_m=x[1],truth_z_m=x[2],**truth_error(pos,x))
+    if v is None:
+        row['velocity_status'] = 'missing_truth_velocity'
+    else:
+        row.update(truth_vx_mps=v[0],truth_vy_mps=v[1],truth_vz_mps=v[2])
+        if estimated is None:
+            row['velocity_status'] = 'missing_solution_velocity'
+        else:
+            row.update(vector('velocity_error',estimated-v,truth_rotation(x),'mps'))
+    return row
 
 
 def metrics(values):
@@ -145,13 +189,46 @@ def split(rows):
     return {key:[r for r in rows if r['tail']==flag] for flag,key in enumerate(('interior','tail'))}
 
 
+def error_metrics(rows,prefix):
+    return {k:metrics([r[k] for r in rows]) for k in rows[0] if k.startswith(prefix)} if rows else {}
+
+
+def missing_intervals(rows,field):
+    """Consecutive input epochs only. No invented GPS time for periods without a fix."""
+    result = []
+    for reason,group in groupby(rows,key=lambda r:r[field]):
+        if reason in ('exact','interpolated'):
+            continue
+        part = list(group)
+        result.append(dict(reason=reason,first_sample=part[0]['sample'],last_sample=part[-1]['sample'],
+                           epochs=len(part)))
+    return result
+
+
+def velocity_report(rows):
+    valid = [r for r in rows if r['velocity_status'] in ('exact','interpolated')]
+    fixes = sum(r['status']!='no_fix' for r in rows)
+    solved = sum('vx_mps' in r for r in rows)
+    matched = len(valid)
+    return dict(solutions=solved,matched=matched,
+                fraction_of_epochs=matched/len(rows) if rows else None,
+                fraction_of_fixes=matched/fixes if fixes else None,
+                 fraction_of_velocity_solutions=matched/solved if solved else None,
+                 reasons=dict(Counter(r['velocity_status'] for r in rows)),
+                 missing_intervals=missing_intervals(rows,'velocity_status'),
+                errors=error_metrics(valid,'velocity_error_'))
+
+
 def truth_report(rows):
     answer = {}
     for name,part in {'all':rows,**split(rows)}.items():
         valid = [r for r in part if r['status'] in ('exact','interpolated')]
         answer[name] = dict(expected=len(part),matched=len(valid),coverage=len(valid)/len(part) if part else 0.,
                             reasons=dict(Counter(r['status'] for r in part)),
-                            errors=summarize(valid,('gap_s','truth_x_m','truth_y_m','truth_z_m')))
+                            missing_intervals=missing_intervals(part,'status'),
+                            errors=error_metrics(valid,'error_'))
+        if part and 'velocity_status' in part[0]:
+            answer[name]['velocity'] = velocity_report(part)
     return answer
 
 
@@ -360,11 +437,7 @@ def evaluate(run,out,reference,bank,iq,truth):
                             gps_us=epoch['gps_us'],velocity_mps=epoch['velocity_mps'],
                             same_velocity_mps=cl['same_velocity_mps'],same_drift_mps=cl['same_drift_mps']))
         if truth:
-            status,x,gap = truth.at(fix['gps_week'],fix['gps_sow'])
-            values = dict(**tags,status=status,gap_s=gap)
-            if x is not None:
-                values.update(truth_x_m=x[0],truth_y_m=x[1],truth_z_m=x[2],**truth_error(pos,x))
-            absolute.append(values)
+            absolute.append(dict(**tags,**compare_truth(fix,truth)))
         current = []
         for k in SV:
             a = obs[t,int(k[1:])]
@@ -396,7 +469,9 @@ def evaluate(run,out,reference,bank,iq,truth):
         report['truth'] = dict(status='full' if matched==len(fixes) else 'partial' if matched else 'no_overlap',**coverage)
         fields = list(dict.fromkeys(k for r in absolute for k in r))
         write_csv(out/'truth.csv',[{k:r.get(k) for k in fields} for r in absolute])
-        tables['truth'] = [r for r in absolute if 'error_3d_m' in r]
+        for name,prefix in [('truth','error_'),('truth_velocity','velocity_error_')]:
+            tables[name] = [{k:v for k,v in r.items() if k in ('sample','tail') or k.startswith(prefix)}
+                            for r in absolute if any(k.startswith(prefix) for k in r)]
     return report,tables
 
 
@@ -406,7 +481,7 @@ def paired(before,after,out):
     for name,rows in after.items():
         keys = ('sample','sv') if name in ('signals','changes') else ('sample',)
         old,new = unique(before[name],keys,name),unique(rows,keys,name)
-        if name!='truth':
+        if name not in ('truth','truth_velocity'):
             require(old.keys()==new.keys(),f'{name}: unmatched before/after')
         pairs = []
         for key,r in new.items():
@@ -427,6 +502,7 @@ def paired(before,after,out):
     report = report_tables(out,differences)
     if 'truth' in after:
         report['truth_common_samples'] = len(differences['truth'])
+        report['truth_velocity_common_samples'] = len(differences['truth_velocity'])
     return report
 
 
@@ -504,17 +580,15 @@ def truth_epochs(path,truth):
             require(fix or used==0,f'{label}: used without fix')
             if fix and 'n_sats' in r:
                 require(index(r['n_sats'],'n_sats')==used,f'{label}: used count mismatch')
-        row = dict(epoch=ordinal,sample=int(r['sample']),epoch_status=r['status'],status='no_fix',
+        row = dict(epoch=ordinal,sample=int(r['sample']),epoch_status=r['status'],status='no_fix',velocity_status='no_fix',
                    **{k:r[k] for k in TRUTH_FIELDS})
         if fix:
             t = gps_time(r['gps_week'],r['gps_sow'])
             require(previous is None or t>previous,f'{label}: duplicate or decreasing fix time')
             previous = t
-            pos = position(r)
-            status,x,gap = truth.at(r['gps_week'],r['gps_sow'])
-            row.update(status=status,gap_s=gap)
-            if x is not None:
-                row.update(truth_x_m=x[0],truth_y_m=x[1],truth_z_m=x[2],**truth_error(pos,x))
+            row.update(compare_truth(r,truth))
+        else:
+            require(velocity(r) is None,f'{label}: velocity without fix')
         rows.append(row)
     valid = [r for r in rows if r['status'] in ('exact','interpolated')]
     fixes = sum(r['epoch_status']=='fix' for r in rows)
@@ -522,23 +596,26 @@ def truth_epochs(path,truth):
     coverage = dict(source_rows=source_rows,total_epochs=len(rows),usable_fixes=fixes,matched=matched,
                     fraction_of_epochs=matched/len(rows),fraction_of_fixes=matched/fixes if fixes else None,
                     reasons=dict(Counter(r['status'] for r in rows)),
+                    missing_intervals=missing_intervals(rows,'status'),
                     epoch_statuses=dict(Counter(r['epoch_status'] for r in rows)))
-    errors = {k:metrics([r[k] for r in valid]) for k in valid[0] if k.startswith('error_')} if valid else {}
+    errors = error_metrics(valid,'error_')
     status = ('no_fixes' if not fixes else 'no_overlap' if not matched else
               'full' if matched==fixes else 'partial')
-    return rows,dict(status=status,format='Rune GPS-L2C' if rune else 'gnss-core',coverage=coverage,errors=errors)
+    return rows,dict(status=status,format='Rune GPS-L2C' if rune else 'gnss-core',coverage=coverage,
+                     errors=errors,velocity=velocity_report(rows))
 
 
 def truth_only(args,truth):
     rows,report = truth_epochs(args.epochs,truth)
     report.update(truth_rows=len(truth.times),max_gap_s=args.max_gap_s,
-                  method='GPS time only. Linear ECEF interpolation without extrapolation. ENU at truth, solution minus truth. Coverage status refers to usable fixes.')
+                   method='GPS time only. Linear ECEF interpolation without extrapolation. ENU at truth, solution minus truth. Status covers position fixes. Velocity requires measured components at both endpoints.')
     report['inputs'] = {}
     for path in (args.epochs,args.truth):
         with path.open('rb') as f:
             report['inputs'][str(path)] = hashlib.file_digest(f,'sha256').hexdigest()
     fields = ['epoch','sample','epoch_status','status',*TRUTH_FIELDS,'gap_s','truth_x_m','truth_y_m','truth_z_m',
-              *('error_'+k+'_m' for k in ('x','y','z','east','north','up','horizontal','3d'))]
+              *('error_'+k+'_m' for k in COMPONENTS),'velocity_status',*VELOCITY_FIELDS,
+              *('truth_'+k for k in VELOCITY_FIELDS),*('velocity_error_'+k+'_mps' for k in COMPONENTS)]
     args.out.mkdir(parents=True,exist_ok=False)
     with (args.out/'truth.csv').open('x',newline='') as f:
         writer = csv.DictWriter(f,fieldnames=fields)
