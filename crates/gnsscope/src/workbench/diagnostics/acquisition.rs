@@ -2,11 +2,11 @@
 use super::data::{AcqRow, AcqSort, acquisition_rows, sort_acquisitions};
 use super::widgets::{
     Action, Column, Table, TableRow, card, cell, circle, diamond, event_log, heading, missing,
-    number, stat, table,
+    number, stat, table, table_width,
 };
 use crate::workbench::{
-    GROUP_GAP, ITEM_GAP, MONO, RELATED_GAP, SatelliteFocus, Theme, dot, grid, label, scale_x,
-    scale_y,
+    BODY, GROUP_GAP, ITEM_GAP, MONO, PANEL_INSET, RELATED_GAP, SatelliteFocus, Theme, dot, grid,
+    label, scale_x, scale_y,
 };
 use rune::{El, Shape, canvas_with, col, el, row};
 
@@ -65,11 +65,20 @@ fn overview(state: &crate::workspace::Analysis<'_>, t: Theme, stacked: bool) -> 
                         settings.doppler_max_hz, settings.doppler_step_hz
                     ),
                 ))
-                .child(stat(
-                    t,
-                    "SCANS (RUN)",
-                    run.map_or("—".into(), |run| run.scans.to_string()),
-                )),
+                // The example has per-PRN observations but no receiver scan counter.
+                .children(
+                    (!matches!(
+                        state.displayed_source(),
+                        Some(crate::receiver::Source::Demo)
+                    ))
+                    .then(|| {
+                        stat(
+                            t,
+                            "SCANS (RUN)",
+                            run.map_or("—".into(), |run| run.scans.to_string()),
+                        )
+                    }),
+                ),
         );
 
     let channel_at_cursor = |prn: u8| {
@@ -104,16 +113,38 @@ fn overview(state: &crate::workspace::Analysis<'_>, t: Theme, stacked: bool) -> 
             }
         })
         .collect();
-    let columns = [
-        Column::left("PRN", 38.0).sortable(AcqSort::Prn),
-        Column::right("PEAK/MEAN", 78.0).sortable(AcqSort::Ratio),
-        Column::right("DOPPLER Hz", 86.0).sortable(AcqSort::Doppler),
-        Column::right("CODE chip", 74.0),
-        Column::right("LATEST s", 62.0).sortable(AcqSort::Time),
-        Column::right("SCANS", 52.0),
-        Column::left("RESULT", 72.0),
-        Column::left("CHANNEL", 82.0),
+    let mut columns = [
+        Column::left("PRN", 38.).sortable(AcqSort::Prn),
+        Column::right("PEAK/MEAN", 82.).sortable(AcqSort::Ratio),
+        Column::right("DOPPLER Hz", 86.).sortable(AcqSort::Doppler),
+        Column::right("CODE chip", 62.),
+        Column::right("LATEST s", 68.).sortable(AcqSort::Time),
+        Column::right("SCANS", 46.),
+        Column::right("RESULT", 60.),
+        Column::right("CHANNEL", 82.),
     ];
+    if table_width(&columns) > t.content_width - 2. * PANEL_INSET {
+        columns[1].abbreviate("RATIO", 60.);
+        columns[4].abbreviate("TIME s", 54.);
+    }
+    // Leave room for long recordings and high peaks, even if a very narrow
+    // pane then needs horizontal scrolling. Keep the stored precision.
+    for row in &table_rows {
+        for index in [1, 4, 5] {
+            let width = row.cells[index].text.chars().count() as f32 * 7.5;
+            columns[index].width = columns[index].width.max(width);
+        }
+    }
+    // Fit the complete log beside the plots. A two-column card must not
+    // inherit the minimum table width of the entire analysis pane.
+    let min_log = table_width(&columns) + 2. * PANEL_INSET;
+    let room = t.content_width - GROUP_GAP;
+    let stacked = stacked || room < min_log + 350.;
+    let log_width = if stacked {
+        t.content_width
+    } else {
+        min_log.max(room / 2.)
+    };
     let detected = rows.iter().filter(|row| row.best.detected).count();
     let log = card(t, "acquisition-log")
         .gap(RELATED_GAP)
@@ -123,7 +154,7 @@ fn overview(state: &crate::workspace::Analysis<'_>, t: Theme, stacked: bool) -> 
             format!("{detected} / {} DETECTED · UP TO CURSOR", rows.len()),
         ))
         .child(table(
-            t,
+            Theme { content_width: log_width, ..t },
             Table {
                 key: "acquisition-table",
                 caption: "Acquisition results by satellite",
@@ -154,8 +185,14 @@ fn overview(state: &crate::workspace::Analysis<'_>, t: Theme, stacked: bool) -> 
             .child(
                 row()
                     .gap(GROUP_GAP)
-                    .child(col().min_w(0.0).grow(1.0).child(summary).child(log))
-                    .child(col().min_w(0.0).grow(1.0).child(bars).child(map)),
+                    .child(
+                        col()
+                            .w(log_width)
+                            .min_w(log_width)
+                            .child(summary)
+                            .child(log),
+                    )
+                    .child(col().w(0.).min_w(0.0).grow(1.0).child(bars).child(map)),
             )
             .child(events)
     }
@@ -317,9 +354,12 @@ fn search_map(rows: &[AcqRow], doppler_max: f32, focus: Option<u8>, t: Theme) ->
                 .child(label("0", MONO, t.quiet))
                 .child(label(format!("{span:+.0} Hz"), MONO, t.quiet)),
         )
-        .child(label(
-            "Vertical: 0–1023 chips. Filled = detected, ring = best noise peak.",
-            MONO,
-            t.quiet,
-        ))
+        .child(
+            label(
+                "Vertical: 0–1023 chips. Filled = detected, ring = best noise peak.",
+                BODY,
+                t.muted,
+            )
+            .wrap(),
+        )
 }

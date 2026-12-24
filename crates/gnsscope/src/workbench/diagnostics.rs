@@ -55,17 +55,6 @@ pub(super) fn view(state: &Analysis<'_>, t: Theme, stacked: bool) -> El {
         _ => unreachable!("diagnostics::view serves only the six diagnostic pages"),
     };
     let content = col().key("diagnostics-page").min_w(0.0).fill(t.panel);
-    let mut content = match state.page {
-        crate::Page::Acquisition | crate::Page::Tracking => content.gap(8.0),
-        _ => content,
-    };
-    // The compact title bar already identifies the example as simulated.
-    if !(state.page == crate::Page::Tracking && stacked)
-        && !(state.page == crate::Page::Acquisition && state.diagnostics.acquisition.shows_matrix())
-        && let Some(notice) = widgets::simulated_notice(state, t)
-    {
-        content = content.child(notice);
-    }
     let content = content.child(page);
     if state.page == crate::Page::Tracking && state.diagnostics.single_tracking.active {
         let plot_height = chart::single::plot_height(state);

@@ -4,7 +4,6 @@ use rune::{Align, Cx, Side, Tx};
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum RunMenu {
-    Projects,
     Filters,
     History(i64),
     Queue(usize),
@@ -14,17 +13,21 @@ pub(crate) enum RunMenu {
 impl RunMenu {
     fn key(&self) -> String {
         match self {
-            Self::Projects => "project-switch".into(),
             Self::Filters => "archive-filters".into(),
             Self::History(id) | Self::Confirm { id, .. } => format!("run-more-{id}"),
             Self::Queue(index) => format!("queue-more-{index}"),
         }
     }
 
-    pub(super) fn title(&self, lang: Language) -> String {
+    pub(super) fn title(&self, s: &State) -> String {
+        let lang = s.ui.language;
         match self {
-            Self::Projects => lang.choose("Projects", "项目").into(),
-            Self::Filters => lang.choose("Filter and group runs", "筛选与分组").into(),
+            Self::Filters if s.records.is_empty() => {
+                lang.choose("Manage projects", "管理项目").into()
+            }
+            Self::Filters => lang
+                .choose("Filters, grouping and projects", "筛选、分组与项目")
+                .into(),
             Self::History(id) | Self::Confirm { id, .. } => format!(
                 "{} #{id}",
                 lang.choose("Actions for run", "更多操作 · 分析")
@@ -39,17 +42,10 @@ impl RunMenu {
 
     pub(super) fn trigger(self, s: &State, t: Theme) -> El {
         let open = s.run_menu.as_ref() == Some(&self);
-        let control = icon_button(
-            t,
-            self.key(),
-            &self.title(s.ui.language),
-            Icon::More,
-            open,
-            false,
-        )
-        .radius(NAV_RADIUS)
-        .group_opacity(if open { 1. } else { 0. }, 1.)
-        .expanded(open);
+        let control = icon_button(t, self.key(), &self.title(s), Icon::More, open, false)
+            .radius(NAV_RADIUS)
+            .group_opacity(if open { 1. } else { 0. }, 1.)
+            .expanded(open);
         self.bind(control)
     }
 
@@ -61,8 +57,8 @@ impl RunMenu {
             .preserve_focus_on_press(true);
         activate_button(control, move |s, tx| {
             let target = match self {
+                Self::Filters if s.records.is_empty() => Some("project-new".into()),
                 Self::Filters => Some("archive-all".into()),
-                Self::Projects => Some("project-select-all".into()),
                 _ => self
                     .items(s)
                     .into_iter()
@@ -167,7 +163,7 @@ impl RunMenu {
                     },
                 ),
             ],
-            Self::Confirm { .. } | Self::Projects | Self::Filters => {
+            Self::Confirm { .. } | Self::Filters => {
                 unreachable!("only rows have actions")
             }
         }
@@ -246,27 +242,19 @@ pub(in crate::workbench) fn overlay(s: &State, t: Theme, cx: &Cx<State>) -> Opti
     if let RunMenu::Confirm { id, error } = menu {
         return confirm(s, t, *id, error.as_deref(), cx);
     }
-    let align = if matches!(menu, RunMenu::Projects) {
-        Align::Start
-    } else {
-        Align::End
-    };
     let popup = crate::workbench::popup(t)
         .key("run-actions")
         .role("menu")
         .focus_group()
-        .label(menu.title(s.ui.language))
+        .label(menu.title(s))
         .w(200.)
         .padding(ITEM_GAP)
-        .anchored(menu.key(), Side::Bottom, align, ITEM_GAP)
+        .anchored(menu.key(), Side::Bottom, Align::End, ITEM_GAP)
         .anchored_in("runs-dock")
         .anchored_round()
         .raise()
         .modal_tx(true, RunMenu::dismiss)
         .modal_secondary_repost(false);
-    if matches!(menu, RunMenu::Projects) {
-        return Some(organizer::projects(s, t, popup));
-    }
     if matches!(menu, RunMenu::Filters) {
         return Some(controls::filters(s, t, popup));
     }

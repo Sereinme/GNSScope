@@ -50,7 +50,7 @@ pub(super) fn toolbar(
                 },
             )
         }))
-        .child(
+        .child(activate_button(
             icon_button(
                 t,
                 key("box-zoom"),
@@ -59,10 +59,10 @@ pub(super) fn toolbar(
                 state.tool == Tool::Box,
                 false,
             )
-            .checked(state.tool == Tool::Box)
-            .on_press(move |s: &mut State| id.edit(s).choose_tool(Tool::Box)),
-        )
-        .child(
+            .checked(state.tool == Tool::Box),
+            move |s, _| id.edit(s).choose_tool(Tool::Box),
+        ))
+        .child(activate_button(
             icon_button(
                 t,
                 key("axis"),
@@ -71,15 +71,15 @@ pub(super) fn toolbar(
                 state.show_axis || state.y.is_some(),
                 false,
             )
-            .expanded(state.show_axis)
-            .on_press(move |s: &mut State| {
+            .expanded(state.show_axis),
+            move |s, _| {
                 let chart = id.edit(s);
                 chart.show_axis = !chart.show_axis;
                 if chart.show_axis {
                     chart.seed_y(chart.y.unwrap_or(y));
                 }
-            }),
-        );
+            },
+        ));
     let mut markers = group("marker-tools").children((state.markers != [None; 2]).then(|| {
         activate_button(
             icon_button(
@@ -107,7 +107,7 @@ pub(super) fn toolbar(
     {
         let active = state.tool == tool;
         let placed = state.markers[index].is_some();
-        markers = markers.child(
+        markers = markers.child(activate_button(
             marker_button(t, key(part), name, glyph, ink, placed, active)
                 .a11y_value(i18n::tr(if active {
                     "Awaiting placement"
@@ -117,12 +117,12 @@ pub(super) fn toolbar(
                     "Unset"
                 }))
                 .help_row(i18n::tr("Click the plot or use the current snapshot"))
-                .help_keys(["Enter"])
-                .on_press_tx(move |s: &mut State, tx| {
-                    id.edit(s).choose_tool(tool);
-                    tx.focus(s.control_key(s.active_side(), id.key()), false);
-                }),
-        );
+                .help_keys(["Enter"]),
+            move |s, tx| {
+                id.edit(s).choose_tool(tool);
+                tx.focus(s.control_key(s.active_side(), id.key()), tx.by_keys());
+            },
+        ));
     }
     let mut commands = row()
         .center_y()
@@ -131,12 +131,10 @@ pub(super) fn toolbar(
         .child(zoom)
         .child(markers);
     if !large {
-        commands = commands.child(
-            group("expand-tools").child(
-                icon_button(t, key("expand"), "Expand chart", Icon::Focus, false, false)
-                    .on_press_tx(move |s: &mut State, tx| show(s, id, tx)),
-            ),
-        );
+        commands = commands.child(group("expand-tools").child(activate_button(
+            icon_button(t, key("expand"), "Expand chart", Icon::Focus, false, false),
+            move |s, tx| show(s, id, tx),
+        )));
     }
     let mut header = col().gap(CONTROL_GAP).child(
         row()
@@ -188,18 +186,22 @@ fn axis(
 ) -> El {
     let state = &pane.diagnostics.charts.plots[id as usize];
     let side = pane.side;
-    let mut fields = row().gap(RELATED_GAP).center_y().flex_wrap().child(
-        icon_button(
-            t,
-            key("y-auto"),
-            "Auto Y-axis",
-            Icon::Reset,
-            state.y.is_none(),
-            false,
-        )
-        .checked(state.y.is_none())
-        .on_press(move |s: &mut State| id.edit(s).auto_y()),
-    );
+    let mut fields = row()
+        .gap(RELATED_GAP)
+        .center_y()
+        .flex_wrap()
+        .child(activate_button(
+            icon_button(
+                t,
+                key("y-auto"),
+                "Auto Y-axis",
+                Icon::Reset,
+                state.y.is_none(),
+                false,
+            )
+            .checked(state.y.is_none()),
+            move |s, _| id.edit(s).auto_y(),
+        ));
     for (low, part, title, edit) in [
         (true, "y-min", "Y minimum", &state.lower),
         (false, "y-max", "Y maximum", &state.upper),
@@ -231,7 +233,7 @@ fn axis(
         );
     }
     let range = viewport.y;
-    fields = fields.child(
+    fields = fields.child(activate_button(
         icon_button(
             t,
             key("y-apply"),
@@ -239,9 +241,9 @@ fn axis(
             Icon::Check,
             state.y.is_some(),
             false,
-        )
-        .on_press(move |s: &mut State| id.edit(s).apply_y()),
-    );
+        ),
+        move |s, _| id.edit(s).apply_y(),
+    ));
     fields = fields.child(
         label(
             if state.y.is_none() { "Auto" } else { "Manual" },

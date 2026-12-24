@@ -1,5 +1,6 @@
 //! Transient controls for the saved-run list. Search occupies the title's slot.
 use super::*;
+use crate::projects::Scope;
 use crate::workbench::icons::{command_key, toolbar_button};
 use rune::{Key, KeyEvent, Tx};
 
@@ -62,6 +63,7 @@ pub(super) fn header(s: &State, t: Theme) -> El {
         "搜索项目、录制、运行、备注、日期或编号",
     );
     let mut header = row().key("runs-header").center_y().gap(ITEM_GAP).h(32.);
+    let scope = organizer::scope_name(s);
     let filtered = s.projects.favorites || s.archive_filter.is_some();
     let filters = || {
         let menu = RunMenu::Filters;
@@ -69,10 +71,14 @@ pub(super) fn header(s: &State, t: Theme) -> El {
         let button = icon_button(
             t,
             "archive-filters",
-            &menu.title(lang),
-            Icon::Filters,
-            filtered || s.projects.group_recordings || open,
-            false,
+            &menu.title(s),
+            if s.records.is_empty() {
+                Icon::Folder
+            } else {
+                Icon::Filters
+            },
+            scope.is_some() || filtered || s.projects.group_recordings || open,
+            s.records.is_empty() && s.projects.editor.is_some(),
         );
         menu.bind(button.expanded(open).radius(NAV_RADIUS))
     };
@@ -108,7 +114,7 @@ pub(super) fn header(s: &State, t: Theme) -> El {
             .child(activate_button(close.radius(NAV_RADIUS), close_search));
     } else {
         header = header.child(label("Runs", DOCK_TITLE, t.ink).pl(RELATED_GAP).grow(1.));
-        if !s.records.is_empty() || filtered {
+        if !s.records.is_empty() || (s.archive.is_some() && !s.projects.unavailable) {
             header = header.child(filters());
         }
         if !s.records.is_empty() {
@@ -132,17 +138,21 @@ pub(super) fn header(s: &State, t: Theme) -> El {
             .group_opacity(0., 1.)
             .a11y_hidden(),
     );
-    let actions = col()
-        .key("projects")
-        .gap(ROW_GAP)
-        .child(activate_button(new, |s, _| s.open_draft()))
-        .children((!s.projects.unavailable).then(|| organizer::switch(s, t)));
-    let nav = col()
+    let mut nav = col()
         .padding(RELATED_GAP)
         .pb(if s.compact() { 0. } else { RELATED_GAP })
         .gap(if s.compact() { ITEM_GAP } else { RELATED_GAP })
         .child(header)
-        .child(actions);
+        .child(activate_button(new, |s, _| s.open_draft()));
+    if let Some(name) = scope {
+        let clear = lang.choose("Clear project filter", "清除项目筛选");
+        let chip = filter_chip(t, "project-clear", name, clear);
+        nav = nav.child(activate_button(chip, |s, tx| {
+            s.project_scope(Scope::All);
+            reveal_history(s, tx);
+            tx.return_focus("archive-filters", tx.by_keys());
+        }));
+    }
     if filtered {
         nav.child(clear_filters(s, t))
     } else {
@@ -195,7 +205,11 @@ pub(super) fn tools(s: &State, t: Theme, summary: String) -> El {
         .label(format!("{title} · {summary}"))
         .help(format!("{title}\n{storage}"))
         .child(count.group_opacity(
-            if closed || s.archive_filter.is_some() || s.projects.favorites {
+            if closed
+                || s.archive_filter.is_some()
+                || s.projects.favorites
+                || s.projects.scope != Scope::All
+            {
                 1.
             } else {
                 0.
@@ -217,46 +231,40 @@ fn clear_filters(s: &State, t: Theme) -> El {
         conditions.push(lang.choose("Favorites", "收藏").into());
     }
     let conditions = conditions.join(" · ");
-    let clear = lang.choose("Clear filters", "清除筛选");
-    let reset = row()
-        .key("archive-clear-filters")
-        .role("button")
-        .label(format!("{clear} · {conditions}"))
-        .help(clear)
-        .cursor(Cursor::Pointer)
-        .focusable(true)
-        .focus_ring(1., 0., t.cyan)
-        .center_y()
-        .h(CONTROL_SIZE)
-        .px(RELATED_GAP)
-        .gap(ITEM_GAP)
-        .radius(NAV_RADIUS)
-        .fill(t.cyan.alpha(0.08))
-        .hover(t.cyan.alpha(0.12))
-        .child(
-            literal(conditions, NAV_DETAIL, t.cyan)
-                .min_w(0.)
-                .grow(1.)
-                .truncate(),
-        )
-        .child(Icon::Close.draw(16., t.cyan));
+    let clear = lang.choose("Clear status and favorites", "清除状态和收藏筛选");
+    let reset = filter_chip(t, "archive-clear-filters", &conditions, clear);
     activate_button(reset, |s, tx| {
         s.archive_filter = None;
         s.projects.favorites = false;
         refresh(s);
         reveal_history(s, tx);
-        tx.return_focus(
-            if s.records.is_empty() {
-                "new-analysis"
-            } else {
-                "archive-filters"
-            },
-            tx.by_keys(),
-        );
+        tx.return_focus("archive-filters", tx.by_keys());
     })
 }
 
+fn filter_chip(t: Theme, key: &'static str, name: &str, clear: &str) -> El {
+    let title = format!("{clear} · {name}");
+    navigation(row(), t, true)
+        .key(key)
+        .label(&title)
+        .help(title)
+        .center_y()
+        .h(CONTROL_SIZE)
+        .px(RELATED_GAP)
+        .gap(ITEM_GAP)
+        .child(
+            literal(name, NAV_DETAIL, t.ink)
+                .min_w(0.)
+                .grow(1.)
+                .truncate_middle(),
+        )
+        .child(Icon::Close.draw(14., t.muted))
+}
+
 pub(super) fn filters(s: &State, t: Theme, mut popup: El) -> El {
+    if s.records.is_empty() {
+        return organizer::projects(s, t, popup);
+    }
     let lang = s.ui.language;
     for (outcome, key, title) in [
         (None, "archive-all", lang.choose("All statuses", "全部状态")),
@@ -285,7 +293,7 @@ pub(super) fn filters(s: &State, t: Theme, mut popup: El) -> El {
         lang.choose("Group by recording", "按录制分组"),
         s.projects.group_recordings,
     );
-    popup
+    let popup = popup
         .child(col().py(ITEM_GAP).child(divider(t)))
         .child(activate_button(
             favorites
@@ -307,5 +315,10 @@ pub(super) fn filters(s: &State, t: Theme, mut popup: El) -> El {
                 reveal_history(s, tx);
                 RunMenu::dismiss(s, tx);
             },
-        ))
+        ));
+    if s.projects.unavailable {
+        popup
+    } else {
+        organizer::projects(s, t, popup.child(col().py(ITEM_GAP).child(divider(t))))
+    }
 }

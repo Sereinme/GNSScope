@@ -165,7 +165,7 @@ pub(in crate::workbench) fn report_control(
         s.ui.language
             .choose("Export experiment report · HTML", "导出实验报告 · HTML");
     let button = activate_button(
-        icon_button(
+        icons::labeled_button(
             t,
             "experiments-report-export",
             title,
@@ -187,13 +187,7 @@ pub(in crate::workbench) fn report_control(
             }
         },
     );
-    let mut body = col().min_w(0.).gap(ITEM_GAP).child(
-        row()
-            .center_y()
-            .gap(RELATED_GAP)
-            .child(button)
-            .child(literal(title, UI_DETAIL, t.ink).min_w(0.).wrap()),
-    );
+    let mut body = col().min_w(0.).gap(ITEM_GAP).child(row().child(button));
     if s.paper.owner == OWNER {
         body = progress(s, t, body);
     }
@@ -267,34 +261,21 @@ fn parts(
         None
     };
     let key = format!("{owner}-export");
-    let button = if let Some(short) = compact {
-        let ink = if !enabled {
-            t.quiet
-        } else if open {
-            t.cyan
-        } else {
-            t.muted
-        };
-        navigation(row(), t, open)
-            .key(key)
-            .label(title)
-            .help(title)
-            .disabled(!enabled)
-            .focusable(enabled)
-            .center_y()
-            .gap(ITEM_GAP)
-            .h(28.)
-            .px(8.)
-            .child(Icon::Export.draw(16., ink))
-            .child(literal(short, UI_DETAIL, ink))
-    } else {
-        icon_button(t, key, title, Icon::Export, open, !enabled)
-    };
+    let button = icons::labeled_button(
+        t,
+        key,
+        compact.unwrap_or(title),
+        Icon::Export,
+        open,
+        !enabled,
+    )
+    .label(title)
+    .help(title);
     let toggle = activate_button(button.expanded(open), move |s, tx| {
         s.paper.close();
         if !open {
             s.paper.owner = target.clone();
-            tx.focus_when_shown("paper-svg", false)
+            tx.focus_when_shown("paper-svg", tx.by_keys())
         }
     })
     .on_key(move |s: &mut State, event, _| {
@@ -308,11 +289,7 @@ fn parts(
     let toggle = if compact.is_some() {
         toggle
     } else {
-        row()
-            .center_y()
-            .gap(ITEM_GAP)
-            .child(toggle)
-            .child(literal(title, UI_DETAIL, t.muted).min_w(0.).wrap())
+        row().min_w(0.).child(toggle)
     };
     if !open || !enabled {
         return (toggle, None);
@@ -384,8 +361,9 @@ fn parts(
             .help(help)
             .disabled(disabled)
             .focusable(!disabled)
-            .px(8.)
-            .py(4.)
+            .px(RELATED_GAP)
+            .h(CONTROL_SIZE)
+            .center()
             .child(literal(name, MONO, if disabled { t.quiet } else { t.ink }));
         let get = prepare.clone();
         let stem = owner.clone();
@@ -417,7 +395,7 @@ fn parts(
     let editor = body.on_key_preview(move |s: &mut State, event, tx| {
         if event.key == rune::Key::Escape {
             s.paper.close();
-            tx.focus_when_shown(format!("{owner}-export"), false);
+            tx.return_focus(format!("{owner}-export"), tx.by_keys());
             true
         } else {
             false

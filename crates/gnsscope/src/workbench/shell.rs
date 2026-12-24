@@ -623,8 +623,8 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, widt
     )
     .expanded(runs_open)
     .controls("runs-dock")
-    .help_keys([command_key('B')])
-    .on_press(|s: &mut State| s.toggle_sidebar(Dock::Runs));
+    .help_keys([command_key('B')]);
+    let runs = activate_button(runs, |s, _| s.toggle_sidebar(Dock::Runs));
     let config = icons::toolbar_button(
         t,
         "nav-config",
@@ -639,8 +639,8 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, widt
     )
     .expanded(config_open)
     .controls("configuration-dock")
-    .help_keys([command_key('I')])
-    .on_press(|s: &mut State| s.toggle_sidebar(Dock::Configuration));
+    .help_keys([command_key('I')]);
+    let config = activate_button(config, |s, _| s.toggle_sidebar(Dock::Configuration));
     let run_name = |id| {
         s.projects
             .run_name(id)
@@ -666,6 +666,13 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, widt
     };
     let badge = match s.displayed_source() {
         Some(Source::Demo) => Some("SIMULATED"),
+        _ if s
+            .display_run()
+            .and_then(|run| run.epochs.get(s.cursor()))
+            .is_some_and(|e| e.telemetry.simulated) =>
+        {
+            Some("SIMULATED")
+        }
         Some(Source::Reference | Source::Zero) => Some("SYNTHETIC"),
         _ => None,
     };
@@ -707,7 +714,7 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, widt
     }
     bar = bar.child(tool(runs));
     if compact && secondary {
-        bar = bar.child(tool(
+        bar = bar.child(tool(activate_button(
             icons::toolbar_button(
                 t,
                 "nav-analysis",
@@ -715,13 +722,14 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, widt
                 Icon::Overview,
                 false,
                 false,
-            )
-            .on_press(|s: &mut State| {
+            ),
+            |s, tx| {
                 s.dock = Dock::Analysis;
                 s.experiments_open = false;
                 s.shortcuts = false;
-            }),
-        ));
+                tx.return_focus("nav-runs", tx.by_keys());
+            },
+        )));
     }
     // The ID stays visible even when two long names truncate to the same text.
     let mut heading = row()
@@ -750,14 +758,22 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, widt
             .min_w(0.),
     );
     if let Some(text) = badge {
-        heading = heading.child(
-            label(text, SECTION, t.amber)
-                .key("source-type")
-                .px(if tight { 3. } else { 6. })
-                .py(2.)
-                .radius(CONTROL_RADIUS)
-                .fill(t.amber.alpha(0.10)),
-        );
+        let mut badge = label(text, SECTION, t.amber)
+            .key("source-type")
+            .px(if tight { 3. } else { 6. })
+            .py(2.)
+            .radius(CONTROL_RADIUS)
+            .fill(t.amber.alpha(0.10));
+        if matches!(s.displayed_source(), Some(Source::Demo)) {
+            let detail = i18n::tr(
+                "Example run · Eight GPS channels, with a G16 tracking interruption from 5.2 to 6.4 seconds.",
+            );
+            badge = badge
+                .help(&detail)
+                .description(detail)
+                .help_delay(HELP_DELAY);
+        }
+        heading = heading.child(badge);
     }
     bar = bar.child(heading);
     // CM, L2C and L5 provide a named CSV action beside their diagnostics.
@@ -775,11 +791,11 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, widt
         && s.research.panel.is_none()
         && analysis.is_some_and(|run| !run.epochs.is_empty())
     {
-        bar = bar.child(
+        bar = bar.child(activate_button(
             icons::toolbar_button(t, "export", "Export CSV", Icon::Export, false, false)
-                .help_keys([command_key('E')])
-                .on_press_tx(State::export_csv),
-        );
+                .help_keys([command_key('E')]),
+            State::export_csv,
+        ));
     }
     let experiments = activate_button(
         icons::toolbar_button(
@@ -804,10 +820,10 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, widt
     )
     .expanded(s.shortcuts)
     .controls("command-palette")
-    .help_keys([command_key('K')])
-    .on_press_tx(State::toggle_commands);
+    .help_keys([command_key('K')]);
+    let commands = activate_button(commands, State::toggle_commands);
     let exit_focus = s.focus_layout.as_ref().map(|_| {
-        tool(
+        tool(activate_button(
             icons::toolbar_button(
                 t,
                 "focus-layout",
@@ -816,9 +832,9 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, widt
                 true,
                 false,
             )
-            .checked(true)
-            .on_press(State::toggle_focus_layout),
-        )
+            .checked(true),
+            |s, _| s.toggle_focus_layout(),
+        ))
     });
     col()
         .key("workbench-header")
@@ -841,9 +857,11 @@ fn history_button(s: &State, t: Theme, forward: bool) -> El {
     } else {
         ("navigation-back", "Go back", Icon::Back, '[')
     };
-    icons::toolbar_button(t, key, title, icon, false, !s.can_navigate(forward))
-        .help_keys([command_key(shortcut)])
-        .on_press(move |s: &mut State| s.navigate_history(forward))
+    activate_button(
+        icons::toolbar_button(t, key, title, icon, false, !s.can_navigate(forward))
+            .help_keys([command_key(shortcut)]),
+        move |s, _| s.navigate_history(forward),
+    )
 }
 
 fn page_bar(s: &State, t: Theme, width: f32) -> El {

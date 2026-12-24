@@ -3,10 +3,11 @@
 
 use super::{MONO, Model, SortKey, dot, heading, label, number, panel as instrument_frame};
 use super::{locked, signed, toggle_focus};
-use crate::State;
+use crate::i18n;
 use crate::telemetry::Satellite;
 use crate::workbench::{
-    ITEM_GAP, NAV_DETAIL, PANEL_INSET, navigation, satellite_color, selection_fill,
+    ITEM_GAP, PANEL_INSET, activate_button, empty_message, satellite_color, selection_fill,
+    sort_header,
 };
 use rune::{Color, Cursor, El, col, el, row};
 
@@ -29,15 +30,16 @@ const fn column(key: SortKey, title: &'static str, width: f32, right: bool) -> C
     }
 }
 
-const LIVE: [Column; 8] = [
-    column(SortKey::Prn, "PRN", 54.0, false),
-    column(SortKey::State, "STATE", 100.0, false),
-    column(SortKey::Cn0, "C/N₀ dB-Hz", 90.0, true),
-    column(SortKey::Doppler, "DOPPLER Hz", 90.0, true),
+// The model admits only confirmed locks. A per-row state column and its
+// sort action would have the same value for every satellite.
+const LIVE: [Column; 7] = [
+    column(SortKey::Prn, "PRN", 44.0, false),
+    column(SortKey::Cn0, "C/N₀ dB-Hz", 80.0, true),
+    column(SortKey::Doppler, "DOPPLER Hz", 88.0, true),
     column(SortKey::Range, "PSEUDORANGE m", 118.0, true),
-    column(SortKey::Azimuth, "AZ °", 62.0, true),
-    column(SortKey::Elevation, "EL °", 62.0, true),
-    column(SortKey::Used, "PVT", 60.0, true),
+    column(SortKey::Azimuth, "AZ °", 60.0, true),
+    column(SortKey::Elevation, "EL °", 50.0, true),
+    column(SortKey::Used, "PVT", 44.0, true),
 ];
 const RUN: [Column; 3] = [
     column(SortKey::Mean, "MEAN", 66.0, true),
@@ -57,7 +59,6 @@ impl Entry<'_> {
         let angles = locked::angles(self.sat);
         match key {
             SortKey::Prn => Some(f64::from(self.sat.prn)),
-            SortKey::State => Some(0.0),
             SortKey::Cn0 => self.sat.cn0,
             SortKey::Doppler => self.sat.doppler,
             SortKey::Range => self.sat.pseudorange,
@@ -104,10 +105,23 @@ fn text(value: impl Into<String>, ink: Color, column: &Column) -> El {
 
 pub(super) fn view(m: &Model, full: bool) -> El {
     let t = m.t;
+    let mut live = LIVE;
+    // Keep the last live reading and the first run statistic on opposite
+    // sides of the scroll edge when only the live columns fit.
+    let usable = m.page - 2. * (PANEL_INSET + ROW_INSET);
+    let live_width =
+        live.iter().map(|c| c.width).sum::<f32>() + COLUMN_GAP * (live.len() - 1) as f32;
+    let spare = usable - live_width;
+    if full && spare > 0. && spare < RUN[0].width + COLUMN_GAP {
+        let extra = spare / live.len() as f32;
+        for column in &mut live {
+            column.width += extra;
+        }
+    }
     let columns: Vec<&Column> = if full {
-        LIVE.iter().chain(RUN.iter()).collect()
+        live.iter().chain(RUN.iter()).collect()
     } else {
-        LIVE.iter().collect()
+        live.iter().collect()
     };
     let total = columns.iter().map(|c| c.width).sum::<f32>()
         + COLUMN_GAP * (columns.len() - 1) as f32
@@ -148,45 +162,24 @@ pub(super) fn view(m: &Model, full: bool) -> El {
         .role("row");
     for column in &columns {
         let key = column.key;
-        let active = sort == key;
-        let arrow = if !active {
-            ""
-        } else if descending {
-            " ▼"
-        } else {
-            " ▲"
-        };
-        let head = navigation(row(), t, false)
-            .key(format!("sat-sort-{}", column.title))
-            .label(format!("Sort by {}", column.title))
-            .a11y_value(if active { "Sorted" } else { "" })
-            .w(column.width)
-            .min_w(column.width)
-            .grow(1.0)
-            .h(24.0)
-            .center_y()
-            .child(
-                label(
-                    format!("{}{arrow}", column.title),
-                    NAV_DETAIL,
-                    if active { t.ink } else { t.quiet },
-                )
-                .truncate(),
-            )
-            .on_press(move |state: &mut State| {
-                let overview = &mut state.overview;
-                if overview.sort == key {
-                    overview.descending = !overview.descending;
-                } else {
-                    overview.sort = key;
-                    overview.descending = natural_descending(key);
-                }
-            });
-        header = header.child(if column.right {
-            head.justify_end()
-        } else {
-            head
-        });
+        let head = sort_header(
+            t,
+            column.title,
+            None,
+            column.width,
+            column.right,
+            (sort == key).then_some(descending),
+        )
+        .key(format!("sat-sort-{}", column.title));
+        header = header.child(activate_button(head, move |state, _| {
+            let overview = &mut state.overview;
+            if overview.sort == key {
+                overview.descending = !overview.descending;
+            } else {
+                overview.sort = key;
+                overview.descending = natural_descending(key);
+            }
+        }));
     }
 
     let mut table = col()
@@ -207,7 +200,12 @@ pub(super) fn view(m: &Model, full: bool) -> El {
         let mut line = row()
             .key(format!("sat-g{prn:02}"))
             .role("row")
-            .a11y_value(if selected { "Selected" } else { "" })
+            .label(format!("{} G{prn:02}", i18n::tr("Satellite")))
+            .a11y_value(if selected {
+                i18n::tr("Selected")
+            } else {
+                String::new()
+            })
             .focusable(true)
             .focus_ring(1., 0., t.cyan)
             .cursor(Cursor::Pointer)
@@ -223,7 +221,8 @@ pub(super) fn view(m: &Model, full: bool) -> El {
                 t.field.alpha(0.35)
             })
             .hover(t.ink.alpha(0.055))
-            .on_press(move |state: &mut State| toggle_focus(state, prn));
+            .press(t.ink.alpha(0.10));
+        line = activate_button(line, move |state, _| toggle_focus(state, prn));
         line = super::super::ContextMenu::satellite(line, m.side, prn);
         let values: Vec<El> = columns
             .iter()
@@ -242,10 +241,6 @@ pub(super) fn view(m: &Model, full: bool) -> El {
                                 ink
                             },
                         )),
-                    column,
-                ),
-                SortKey::State => cell(
-                    label(sat.channel.label(), NAV_DETAIL, t.muted).truncate(),
                     column,
                 ),
                 SortKey::Cn0 => text(number(sat.cn0, 1), ink, column),
@@ -270,14 +265,10 @@ pub(super) fn view(m: &Model, full: bool) -> El {
     }
     if entries.is_empty() {
         table = table.child(
-            label(
-                m.missing_lock().unwrap_or(locked::NO_LOCK_AT_CURSOR),
-                MONO,
-                t.quiet,
-            )
-            .py(8.0)
-            .px(ROW_INSET)
-            .key("satellite-lock-empty"),
+            empty_message(t, m.missing_lock().unwrap_or(locked::NO_LOCK_AT_CURSOR))
+                .py(8.0)
+                .px(ROW_INSET)
+                .key("satellite-lock-empty"),
         );
     }
     let tracking = m.tracked();

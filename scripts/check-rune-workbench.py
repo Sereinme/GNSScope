@@ -48,9 +48,9 @@ def check_icon_controls(elements, name):
         assert e['role'] == 'button' and e.get('label') and e.get('help'), (name, key)
         assert min(e['rect'][2:]) >= 24, (name, key, e['rect'])
         assert not any(p == e['path'] or p.startswith(e['path'] + '/') for p in text_paths), (name, key)
-    for key in ('new-analysis', 'project-switch'):
-        if key not in keys:
-            continue
+    assert 'project-switch' not in keys, name
+    if 'new-analysis' in keys:
+        key = 'new-analysis'
         action = keys[key]
         assert action['role'] == 'button' and action.get('label') and action.get('help'), (name, key)
         assert action['rect'][2] > 100 and action['rect'][3] == 28, (name, key, action['rect'])
@@ -248,6 +248,15 @@ def check_acquisition(render, path):
     assert original['acquisition-scan-source']['text'] == 'Simulated scan'
     assert original['acquisition-scan-time']['text'] == 'T + 1.000 s'
     assert original['cursor-time']['text'] == 'T + 4.000 s'
+    assert 'acquisition-scan-selector' not in original
+    repeated = render('matrix-reacquired', 'jump-REACQ', page)
+    assert repeated['acquisition-scan-prn']['text'] == 'G16'
+    assert repeated['acquisition-scan-index']['text'] == '2 / 2'
+    assert repeated['acquisition-scan-previous']['focusable'] and not repeated['acquisition-scan-next']['focusable']
+    first = render('matrix-earlier', 'jump-REACQ', page, 'acquisition-scan-previous')
+    assert first['acquisition-scan-index']['text'] == '1 / 2'
+    assert first['acquisition-scan-time']['text'] == 'T + 1.000 s'
+    assert first['cursor-time']['text'] == 'T + 6.400 s'
     for k in (heat, code, doppler):
         x, y, w, h = original[k]['rect']
         left, top, width, height = original['Acquisition']['rect']
@@ -297,7 +306,23 @@ def check_acquisition(render, path):
     expect(rotated, peak)
     summary = render('matrix-summary', page, 'acquisition-view-overview')
     assert 'acquisition-table' in summary and 'acquisition-log' in summary and heat not in summary
+    visible_in(summary, 'acquisition-table', 'acquisition-table-scroll')
+    sorted_log = render('matrix-sort', page, 'acquisition-view-overview', 'acquisition-table-sort-1')
+    assert sorted_log['acquisition-table-sort-1']['help'].endswith('Descending')
+    assert sorted_log['acq-g11']['rect'][1] < sorted_log['acq-g01']['rect'][1]
+    check_same_rects(summary, sorted_log, 'matrix-sort', ['acquisition-table', 'acquisition-table-sort-1'])
     for size in ('540x520', '1080x760'):
+        log = render('matrix-log-' + size, page, 'acquisition-view-overview', 'acquisition-table-sort-4', size=size)
+        visible_in(log, 'acquisition-table', 'acquisition-table-scroll')
+        assert log['acquisition-table-sort-4']['help'] == 'Sort by LATEST s · Descending'
+        tree = json.loads((path / ('matrix-log-' + size + '.tree.json')).read_text())
+        row_cells = [e for e in tree['elements'] if '/acq-g03/' in e['path'] and e.get('text')]
+        assert [e['text'] for e in row_cells] == ['G03', '3.20×', '-3111', '25.0', '0.500', '1', 'Detected', 'Locked']
+        assert not any(e.get('textCut') for e in row_cells)
+        left, _, width, _ = log['acquisition-table-scroll']['rect']
+        for item in row_cells:
+            x, _, w, _ = item['rect']
+            assert left - TOLERANCE <= x and x + w <= left + width + TOLERANCE, (size, item)
         compact = render('matrix-compact-' + size, *base, size=size)
         expect(compact, peak)
         for key in (heat, code, doppler, 'acquisition-export-grid'):
@@ -1387,7 +1412,7 @@ def check_run_actions(render, path):
         for control in ('archive-find', 'archive-filters'):
             visible_in(idle, control, 'runs-dock')
             assert idle[control]['rect'][2:] == [28, 28], (library, control)
-        for key in ('new-analysis', 'project-switch', 'archive-toggle', 'record-1', 'record-2', 'landmarks-toggle'):
+        for key in ('new-analysis', 'archive-toggle', 'record-1', 'record-2', 'landmarks-toggle'):
             visible_in(idle, key, 'runs-dock')
             assert idle[key]['rect'][3] == 28, (library, key)
         for i in (1, 2):
@@ -1436,7 +1461,7 @@ def check_run_actions(render, path):
         assert search['archive-search']['focused'] and 'archive-find' not in search
         for screen in (hover, selected, search, collapsed):
             check_same_rects(idle, screen, library, ['runs-header', 'new-analysis', 'archive-filters', 'record-1',
-                                                     'record-2', 'run-more-2', 'archive-count', 'project-switch',
+                                                     'record-2', 'run-more-2', 'archive-count',
                                                      'record-name-1', 'record-name-2'])
         starred = show('starred', 'run-more-1', 'run-favorite-1')
         check_same_rects(idle, starred, library, ['record-1', 'record-name-1', 'run-more-1'])
@@ -1456,13 +1481,11 @@ def check_run_actions(render, path):
             dict(t=2.2, type='type', text='#1', every=.025), dict(t=2.5, type='key', name='Escape')], capture_at=2.9)
         assert closed['archive-find']['focused'] and 'archive-search' not in closed
         assert 'archive-clear-filters' in closed and 'record-2' in closed and 'record-1' not in closed
-        projects = show('projects', 'project-switch')
         filters = show('filters', 'archive-filters')
-        for screen, controls in [(projects, ['project-select-all', 'project-select-none', 'project-new']),
-                                 (filters, ['archive-all', 'archive-failed', 'archive-favorites', 'archive-group'])]:
-            assert screen[controls[0]]['focused'] and screen['record-1']['inert']
-            for key in ('run-actions', *controls):
-                visible_in(screen, key, 'runs-dock')
+        assert filters['archive-all']['focused'] and filters['record-1']['inert']
+        assert 'project-list' not in filters and 'project-clear' not in idle
+        for key in ('run-actions', 'archive-all', 'archive-failed', 'archive-favorites', 'archive-group', 'project-new'):
+            visible_in(filters, key, 'runs-dock')
 
         menu = show('menu', 'run-more-2')
         check_dates(menu)
@@ -1496,10 +1519,15 @@ def check_run_actions(render, path):
     library = 'runs-long-queue'
     db = path / (library + '.sqlite3')
     copy_replay_fixture(path / 'demo.sqlite3', db)
+    # The replay fixture contains only runs and display preferences. Let the
+    # workbench create the current project tables before populating the queue.
+    render('runs-queue-initial', library=library)
     settings = json.loads(research_rows(db, 'SELECT settings FROM analysis_runs')[0][0])
     queue = [[{'File': dict(path=f'Ridge/l1ca-recording-north-approach-{i:02}.iq', format='Int8')}, settings]
              for i in range(12)]
     with closing(sqlite3.connect(db)) as c, c:
+        c.executemany('INSERT INTO library_projects(name) VALUES(?)',
+                      [(f'Ridge recording campaign, north approach, station {i}',) for i in range(12)])
         c.executemany('INSERT OR REPLACE INTO workbench_preferences(name,value) VALUES(?,?)',
                       [('pending', json.dumps(queue)), ('layout', json.dumps([True, True, False, 222, 262]))])
     rows = render('runs-queue-idle', library=library)
@@ -1512,7 +1540,7 @@ def check_run_actions(render, path):
     short = render('runs-queue-short', library=library, size='1080x520')
     scrolled = render('runs-queue-scrolled', library=library, size='1080x520', events=[scroll], capture_at=1.1)
     assert scrolled['queue-open-0']['rect'][1] < short['queue-open-0']['rect'][1]
-    check_same_rects(short, scrolled, library, ['new-analysis', 'project-switch', 'archive-find', 'archive-filters'])
+    check_same_rects(short, scrolled, library, ['new-analysis', 'archive-find', 'archive-filters'])
     search = render('runs-queue-search', library=library, size='1080x520', events=[scroll,
                     dict(t=1.2, type='tap', key='archive-find')], capture_at=1.9)
     assert search['archive-search']['focused'] and search['record-1']['rect'][1] < search['queue-open-0']['rect'][1]
@@ -1521,13 +1549,14 @@ def check_run_actions(render, path):
         visible_in(search, key, 'runs-dock')
     # A reveal that stops at the heading leaves its first match below a long queue.
     for action, steps in [('filter', ['archive-filters', 'archive-complete']),
-                          ('project', ['project-switch', 'project-select-none']),
+                          ('project', ['archive-filters', 'project-select-none']),
                           ('reset', ['archive-find', 'archive-filters', 'archive-failed', 'project-reset-filters'])]:
         result = render('runs-queue-' + action, *steps, library=library, size='1080x520')
         visible_in(result, 'archive-toggle', 'runs-scroll')
         visible_in(result, 'record-1', 'runs-scroll')
-        check_same_rects(short, result, library, ['new-analysis', 'project-switch', 'archive-find', 'archive-filters'])
-    editor = render('runs-queue-editor', 'project-switch', 'project-new', library=library, size='1080x520')
+        check_same_rects(short, result, library, ['new-analysis', 'archive-find', 'archive-filters'])
+        assert ('project-clear' in result) == (action == 'project')
+    editor = render('runs-queue-editor', 'archive-filters', 'project-new', library=library, size='1080x520')
     assert editor['config-project-name']['focused']
     for key in ('config-project-name', 'project-save', 'project-cancel'):
         visible_in(editor, key, 'runs-scroll')
@@ -1816,6 +1845,8 @@ def main():
 
         for size in ('540x520', '800x720', '1000x760', '1079x760', '1080x760', '1081x760', '1100x800', '1280x800', '1440x900', '1568x900', '1728x1117'):
             screen = render('overview-' + size, size=size)
+            assert 'sat-sort-STATE' not in screen and screen['sat-sort-PRN']['help'].endswith('Ascending')
+            assert 'simulated-notice' not in screen and 'G16' in screen['source-type']['description']
             assert {'sky-canvas', 'enu-canvas', 'cn0-panel', 'satellite-table', 'timeline'} <= screen.keys(), size
             assert screen['cn0-read-g16']['text'] == '36.2'
             if screen['analysis-dock']['rect'][2] < 769:
@@ -1831,6 +1862,14 @@ def main():
             if size == '1568x900':
                 check_sidebar_drags(render, screen)
                 visible_in(screen, 'sat-g19', 'Overview')
+        for size in ('540x520', '1080x760', '1081x760', '1568x900'):
+            rows = render('observations-sort-' + size, 'view-observations', 'sat-sort-PRN', size=size)
+            assert rows['sat-sort-PRN']['help'].endswith('Descending')
+            assert rows['sat-g31']['rect'][1] < rows['sat-g03']['rect'][1]
+            assert rows['cursor-time']['text'] == 'T + 4.000 s'
+            left, _, width, _ = rows['observations-panel']['rect']
+            x, _, w, _ = rows['sat-sort-PVT']['rect']
+            assert x + w <= left + width - 12 + TOLERANCE, (size, x, w, left, width)
         enter_focus = ('commands', 'command-focus')
         for size in ('540x520', '1080x760', '1568x960'):
             focus = render('focus-' + size, 'view-tracking', 'tracking-prn-g16', *enter_focus,
@@ -1993,12 +2032,28 @@ def main():
             assert modifier + shortcut in tip, (key, tip)
         assert 'Export' in tools['export']['help'] and 'CSV' in tools['export']['help']
         assert {'source-type', 'signal-heading', 'metric', 'play-rate', 'zoom-level'} <= tools.keys()
+        demo_tip = render('example-help', hover='source-type')['source-type']['help']
+        assert all(value in demo_tip for value in ('G16', '5.2', '6.4'))
         for page, key in [('iq', 'spectrum-panel'), ('acquisition', 'acquisition-log'),
                           ('tracking', 'tracking-history-panel'), ('navigation', 'navigation-table'),
                           ('observations', 'observations-panel'), ('position', 'position-series'),
                           ('compare', 'compare-table-panel')]:
             screen = render(page, 'view-' + page)
             assert key in screen and screen['cursor-time']['text'] == 'T + 4.000 s', page
+            assert 'simulated-notice' not in screen and 'position-pin-1' not in screen
+        pinned = render('position-pinned', 'view-position', 'position-pin-0')
+        assert pinned['position-pin-1']['focusable']
+        cleared = render('position-cleared', 'view-position', 'position-pin-0', 'position-pin-1')
+        assert 'position-pin-1' not in cleared and cleared['position-pin-0']['focused']
+        assert cleared['cursor-time']['text'] == 'T + 4.000 s'
+        export = render('spectrum-formats', 'view-iq', 'spectrum-export')
+        for fmt in ('svg', 'pdf', 'png', 'csv', 'json'):
+            control = export['paper-' + fmt]
+            assert control['rect'][3] == 28 and control['focusable'] and control['help']
+        back = render('spectrum-escape', 'view-iq', 'spectrum-export',
+                      events=[dict(t=1.4, type='key', name='Escape')])
+        assert back['spectrum-export']['focused'] and 'paper-svg' not in back
+        assert back['cursor-time']['text'] == 'T + 4.000 s'
         screen = render('pinned', 'view-compare', 'pin-baseline')
         assert 'unpin-baseline' in screen
         assert 'unpin-baseline' not in render('cleared', 'view-compare', 'pin-baseline', 'unpin-baseline')
@@ -2084,7 +2139,13 @@ def main():
             visible_in(draft, k, 'empty-analysis')
         assert 'draft-filename' not in draft
         assert not has_input_estimate(path, 'draft')
-        assert not {'open-iq', 'configure-draft', 'archive-find', 'archive-filters'} & draft.keys()
+        assert not {'open-iq', 'configure-draft', 'archive-find', 'project-switch'} & draft.keys()
+        assert draft['archive-filters']['label'] == 'Manage projects'
+        menu = render('empty-project-menu', 'archive-filters')
+        assert menu['project-new']['focused'] and menu['run-actions']['role'] == 'menu'
+        assert not {'archive-all', 'archive-group', 'archive-favorites', 'project-list'} & menu.keys()
+        closed = render('empty-project-cancel', 'archive-filters', 'project-new', 'project-cancel')
+        assert closed['archive-filters']['focused'] and 'config-project-name' not in closed
         real = render('real-draft', 'new-analysis', 'layout-real', 'format-int8')
         assert real['layout-real']['label'] == 'I only' and 'zero IF' in real['real-input-note']['text']
         assert 'Doppler sign' in real['real-if-hint']['text']

@@ -51,7 +51,6 @@ enum Mode {
 enum SortKey {
     #[default]
     Prn,
-    State,
     Cn0,
     Doppler,
     Range,
@@ -404,7 +403,12 @@ fn tag(text: impl Into<String>, ink: Color, x: f32, y: f32, width: f32, align: A
 fn empty(text: &str, t: Theme) -> El {
     el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .center()
-        .child(super::empty_message(t, text))
+        .child(
+            super::empty_message(t, text)
+                .w_full()
+                .align(Align::Center)
+                .fill(t.field.alpha(0.9)),
+        )
 }
 
 fn kv(name: &str, value: String, ink: Color, t: Theme) -> El {
@@ -498,6 +502,37 @@ mod tests {
                 elevation_deg: 32.0,
                 used: false,
             }),
+        }
+    }
+
+    #[test]
+    fn sky_message_fits_before_the_first_lock() {
+        for language in [Language::English, Language::Chinese] {
+            for size in [(540., 520.), (1080., 760.), (1568., 900.)] {
+                let mut state = State {
+                    width: size.0,
+                    ..State::default()
+                };
+                state.show_example();
+                state.ui.language = language;
+                state.select(0);
+                let mut rt = Runtime::new(state, super::super::view, size, Env::default());
+                rt.frame(0.2);
+                let elements = rt.elements();
+                let sky = elements
+                    .iter()
+                    .find(|e| e.key.as_deref() == Some("sky-lock-empty"))
+                    .unwrap();
+                let note = elements
+                    .iter()
+                    .find(|e| e.path.starts_with(&sky.path) && e.text.is_some())
+                    .unwrap();
+                assert!(
+                    note.rect[0] >= sky.rect[0] - 0.5
+                        && note.rect[0] + note.rect[2] <= sky.rect[0] + sky.rect[2] + 0.5
+                );
+                assert!(note.text_size.unwrap()[0] <= note.rect[2] + 0.5 && !note.text_cut);
+            }
         }
     }
 

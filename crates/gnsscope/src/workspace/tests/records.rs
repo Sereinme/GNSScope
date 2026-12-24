@@ -192,7 +192,7 @@ fn run_search_and_menus_yield_to_project_edits_and_stay_out_of_an_empty_library(
     let mut rt = runtime_state((1568., 900.), restart(&db));
     tap(&mut rt, "archive-find");
     send(&mut rt, Key::Text("#2".into()));
-    tap(&mut rt, "project-switch");
+    tap(&mut rt, "archive-filters");
     send(&mut rt, Key::Up);
     assert_eq!(rt.presented_focus_key(), Some("project-new"));
     send(&mut rt, Key::Enter);
@@ -202,7 +202,7 @@ fn run_search_and_menus_yield_to_project_edits_and_stay_out_of_an_empty_library(
     send(&mut rt, Key::Escape);
     assert!(rt.find("project-editor").is_none());
     assert_eq!(rt.state.archive_query.text, "#2");
-    assert_eq!(rt.presented_focus_key(), Some("project-switch"));
+    assert_eq!(rt.presented_focus_key(), Some("archive-filters"));
     send(&mut rt, Key::Escape);
     assert!(rt.find("archive-search").is_none());
     rt.update(|_, tx| tx.focus("archive-filters", true));
@@ -213,6 +213,74 @@ fn run_search_and_menus_yield_to_project_edits_and_stay_out_of_an_empty_library(
     send(&mut rt, Key::Enter);
     assert_eq!(rt.state.archive_filter, Some(Outcome::Complete));
     assert_eq!(rt.presented_focus_key(), Some("archive-filters"));
+}
+
+#[test]
+fn project_menu_creates_and_renames_in_an_empty_library_without_run_filters() {
+    let db = Archive::at(archive::test_directory("first-project").join("runs.sqlite3")).unwrap();
+    let mut s = restart(&db);
+    s.dock = Dock::Runs;
+    let mut rt = runtime_state((540., 520.), s);
+    assert!(rt.find("project-switch").is_none() && rt.find("archive-find").is_none());
+    tap(&mut rt, "archive-filters");
+    assert!(rt.find("archive-all").is_none() && rt.find("archive-group").is_none());
+    assert_eq!(rt.presented_focus_key(), Some("project-new"));
+    send(&mut rt, Key::Text(" ".into()));
+    send(&mut rt, Key::Enter);
+    assert!(rt.find("project-error").is_some());
+    send(&mut rt, Key::Text("North".into()));
+    send(&mut rt, Key::Enter);
+    assert_eq!(rt.presented_focus_key(), Some("archive-filters"));
+    assert_eq!(rt.state.projects.catalog.names[&1], "North");
+    send(&mut rt, Key::Enter);
+    tap(&mut rt, "project-rename-1");
+    assert_eq!(rt.state.projects.name.text, "North");
+    rt.update(|s, _| s.projects.name = rune::TextEdit::new("North station"));
+    frame(&mut rt);
+    tap(&mut rt, "project-save");
+    assert_eq!(db.project_catalog().unwrap().names[&1], "North station");
+    assert!(db.records().unwrap().is_empty());
+}
+
+#[test]
+fn long_project_list_stays_in_the_dock_and_keyboard_reaches_the_last_item() {
+    let (db, [a, _, _]) = library();
+    for i in 1..=16 {
+        db.write_project(None, &format!("{} {i}", "North ridge ".repeat(8)))
+            .unwrap();
+    }
+    let mut s = restart(&db);
+    s.load_projects();
+    s.test_open_replay(a);
+    s.select(40);
+    s.dock = Dock::Runs;
+    let mut rt = runtime_state((540., 520.), s);
+    tap(&mut rt, "archive-filters");
+    let popup = find(&rt, None, "run-actions");
+    assert_eq!(popup.rect, popup.visible);
+    for _ in 0..4 {
+        if rt.presented_focus_key() == Some("project-select-16") {
+            break;
+        }
+        send(&mut rt, Key::Up);
+    }
+    assert_eq!(rt.presented_focus_key(), Some("project-select-16"));
+    assert_eq!(find(&rt, None, "project-select-16").visible[3], 28.);
+    send(&mut rt, Key::Text(" ".into()));
+    assert!(rt.find("archive-empty").is_some());
+    assert!(
+        find(&rt, None, "project-clear")
+            .help
+            .unwrap()
+            .ends_with(" 16")
+    );
+    tap(&mut rt, "project-clear");
+    assert_eq!(rt.presented_focus_key(), Some("archive-filters"));
+    assert!(rt.find("record-1").is_some() && !rt.state.transport.playing);
+    assert_eq!(
+        (rt.state.completed_run_id(), rt.state.cursor()),
+        (Some(a), 40)
+    );
 }
 
 #[test]
@@ -346,7 +414,9 @@ fn deleting_the_last_run_clears_search_and_returns_focus_to_a_visible_control() 
             assert_eq!(rt.presented_focus_key(), Some("new-analysis"));
         }
         assert!(rt.find("archive-empty").is_some());
-        assert!(rt.find("archive-search").is_none() && rt.find("archive-filters").is_none());
+        assert!(rt.find("archive-search").is_none() && rt.find("archive-find").is_none());
+        tap(&mut rt, "archive-filters");
+        assert!(rt.find("project-new").is_some() && rt.find("archive-all").is_none());
     }
 }
 

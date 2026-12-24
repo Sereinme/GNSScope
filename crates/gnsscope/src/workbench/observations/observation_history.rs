@@ -6,7 +6,8 @@ use crate::preferences::Language;
 use crate::receiver::Epoch;
 use crate::telemetry::{Satellite, Telemetry};
 use crate::workbench::{
-    PLOT_PAD, RELATED_GAP, Theme, grid, locked, satellite_color, scale_x, scale_y,
+    AXIS_LABEL, PLOT_PAD, RELATED_GAP, Theme, empty_message, grid, locked, satellite_color,
+    scale_x, scale_y,
 };
 use rune::{Align, Cursor, El, Phase, Shape, canvas_with, col, row};
 use std::sync::Arc;
@@ -207,7 +208,7 @@ pub(super) fn view(state: &crate::workspace::Analysis<'_>, m: &Model) -> El {
         .min_w(0.0)
         .child(heading(title, detail, t));
     if let Some(message) = m.missing() {
-        return frame.child(label(message, MONO, t.quiet).wrap());
+        return frame.child(empty_message(t, message));
     }
 
     let sample_rate = state.shown_settings().sample_rate_hz.max(1) as f64;
@@ -345,10 +346,20 @@ fn plot(
         .py(PLOT_PAD - 2.0)
         .justify_between()
         .child(
-            label(number(has_samples.then_some(high), decimals), MONO, t.quiet).align(Align::End),
+            label(
+                number(has_samples.then_some(high), decimals),
+                AXIS_LABEL,
+                t.quiet,
+            )
+            .align(Align::End),
         )
         .child(
-            label(number(has_samples.then_some(low), decimals), MONO, t.quiet).align(Align::End),
+            label(
+                number(has_samples.then_some(low), decimals),
+                AXIS_LABEL,
+                t.quiet,
+            )
+            .align(Align::End),
         );
     let time = |sample| {
         let seconds = sample / sample_rate;
@@ -375,8 +386,8 @@ fn plot(
                 .justify_between()
                 .pl(axis_width + RELATED_GAP + PLOT_PAD)
                 .pr(PLOT_PAD)
-                .child(label(time(window.start), MONO, t.quiet))
-                .child(label(time(window.end), MONO, t.quiet)),
+                .child(label(time(window.start), AXIS_LABEL, t.quiet))
+                .child(label(time(window.end), AXIS_LABEL, t.quiet)),
         )
 }
 

@@ -78,6 +78,100 @@ fn runtime_state(size: (f32, f32), state: State) -> Runtime<State> {
     rt
 }
 
+fn activate_key(rt: &mut Runtime<State>, key: &'static str, input: Key) {
+    rt.update(move |_, tx| tx.focus(key, true));
+    frame(rt);
+    assert_eq!(rt.presented_focus_key(), Some(key));
+    send(rt, input);
+    assert!(!rt.state.transport.playing, "{key} started replay");
+}
+
+#[test]
+fn keyboard_sort_selection_and_pins_preserve_the_cursor() {
+    let mut s = preview();
+    s.ui.language = preferences::Language::English;
+    let mut rt = runtime_state((1568., 900.), s);
+    let space = || Key::Text(" ".into());
+    let before = rt.state.cursor();
+    assert!(rt.find("sat-sort-STATE").is_none());
+    let first =
+        |rt: &Runtime<State>| find(rt, None, "sat-g03").rect[1] < find(rt, None, "sat-g31").rect[1];
+    assert!(first(&rt));
+    activate_key(&mut rt, "sat-sort-PRN", space());
+    assert!(!first(&rt));
+    assert_eq!(
+        find(&rt, None, "sat-sort-PRN").help.as_deref(),
+        Some("Sort by PRN · Descending")
+    );
+    activate_key(&mut rt, "sat-sort-PRN", Key::Enter);
+    assert!(first(&rt));
+    activate_key(&mut rt, "sat-g16", space());
+    assert_eq!(rt.state.focus_prn, Some(16));
+    tap(&mut rt, "view-tracking");
+    activate_key(&mut rt, "tracking-single-toggle", space());
+    assert_eq!(
+        find(&rt, None, "tracking-single-prn-value").text.as_deref(),
+        Some("G16")
+    );
+    activate_key(&mut rt, "tracking-single-toggle", Key::Enter);
+    activate_key(&mut rt, "tracking-history-mark-a", space());
+    assert_eq!(rt.presented_focus_key(), Some("tracking-history"));
+    send(&mut rt, Key::Enter);
+    assert_eq!(
+        find(&rt, None, "tracking-history-measure-a")
+            .text
+            .as_deref(),
+        Some("4 s")
+    );
+    tap(&mut rt, "view-position");
+    assert!(rt.find("position-pin-1").is_none());
+    activate_key(&mut rt, "position-pin-0", space());
+    assert!(find(&rt, None, "position-pin-1").focusable);
+    activate_key(&mut rt, "position-pin-1", Key::Enter);
+    assert!(rt.find("position-pin-1").is_none());
+    assert_eq!(rt.presented_focus_key(), Some("position-pin-0"));
+    assert_eq!(rt.state.cursor(), before);
+}
+
+#[test]
+fn replay_boundaries_and_figure_export_keep_keyboard_focus() {
+    let mut rt = runtime_state((1568., 900.), preview());
+    activate_key(&mut rt, "first-epoch", Key::Enter);
+    assert_eq!(rt.state.cursor(), 0);
+    assert_eq!(rt.presented_focus_key(), Some("next-epoch"));
+    for key in ["first-epoch", "prev-epoch"] {
+        assert!(!find(&rt, None, key).focusable);
+    }
+    activate_key(&mut rt, "next-epoch", Key::Text(" ".into()));
+    assert_eq!(rt.state.cursor(), 1);
+    activate_key(&mut rt, "last-epoch", Key::Enter);
+    assert_eq!(rt.state.cursor(), rt.state.last());
+    assert_eq!(rt.presented_focus_key(), Some("prev-epoch"));
+    for key in ["last-epoch", "next-epoch"] {
+        assert!(!find(&rt, None, key).focusable);
+    }
+    activate_key(&mut rt, "prev-epoch", Key::Text(" ".into()));
+    let before = rt.state.cursor();
+    assert_eq!(before + 1, rt.state.last());
+    tap(&mut rt, "view-iq");
+    activate_key(&mut rt, "spectrum-export", Key::Text(" ".into()));
+    assert_eq!(rt.presented_focus_key(), Some("paper-svg"));
+    for key in [
+        "paper-svg",
+        "paper-pdf",
+        "paper-png",
+        "paper-csv",
+        "paper-json",
+    ] {
+        let control = find(&rt, None, key);
+        assert!(control.focusable && control.rect[3] == 28.);
+    }
+    send(&mut rt, Key::Escape);
+    assert!(rt.find("paper-svg").is_none());
+    assert_eq!(rt.presented_focus_key(), Some("spectrum-export"));
+    assert_eq!(rt.state.cursor(), before);
+}
+
 #[test]
 fn u2_keyboard_review_and_zoom_do_not_change_replay_time() {
     let mut state = preview();

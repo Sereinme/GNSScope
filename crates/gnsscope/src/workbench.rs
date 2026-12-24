@@ -272,6 +272,49 @@ fn navigation(control: El, t: Theme, selected: bool) -> El {
         .press(t.ink.alpha(0.10))
 }
 
+/// Keep numeric headings right-aligned with their values when sorting changes.
+fn sort_header(
+    t: Theme,
+    title: &str,
+    short: Option<&str>,
+    width: f32,
+    right: bool,
+    descending: Option<bool>,
+) -> El {
+    let title = i18n::tr(title);
+    let action = format!("{} {title}", i18n::tr("Sort by"));
+    let order = match descending {
+        Some(true) => i18n::tr("Descending"),
+        Some(false) => i18n::tr("Ascending"),
+        None => String::new(),
+    };
+    let ink = if descending.is_some() { t.ink } else { t.quiet };
+    let head = navigation(row(), t, false)
+        .label(&action)
+        .help(if order.is_empty() {
+            action
+        } else {
+            format!("{action} · {order}")
+        })
+        .a11y_value(order)
+        .w(width)
+        .min_w(width)
+        .grow(1.)
+        .h(24.)
+        .center_y()
+        .gap(2.);
+    let arrow = descending.map(|down| if down { Icon::Down } else { Icon::Up }.draw(12., ink));
+    let name = literal(short.map(i18n::tr).unwrap_or(title), UI_DETAIL, ink)
+        .group_color(t.ink)
+        .min_w(0.)
+        .truncate();
+    if right {
+        head.justify_end().children(arrow).child(name)
+    } else {
+        head.child(name).children(arrow)
+    }
+}
+
 fn switch_indicator(t: Theme, enabled: bool) -> El {
     row()
         .center_y()
