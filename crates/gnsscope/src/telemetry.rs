@@ -693,6 +693,8 @@ fn disposition_label(value: PvtCandidateDisposition) -> &'static str {
         PvtCandidateDisposition::Available => "Available",
         PvtCandidateDisposition::NonConverged => "Not converged",
         PvtCandidateDisposition::QualityRejected => "Rejected",
+        PvtCandidateDisposition::NeedFifthSatellite => "Need 5 sats",
+        PvtCandidateDisposition::ColdStartRejected => "No valid start",
         PvtCandidateDisposition::Unavailable => "Unavailable",
     }
 }

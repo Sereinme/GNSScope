@@ -184,6 +184,10 @@ pub enum PvtCandidateDisposition {
     Available,
     NonConverged,
     QualityRejected,
+    /// Four independent ranges fit four unknowns without a redundancy check.
+    NeedFifthSatellite,
+    /// No consistent first fix passed the checks without a position prior.
+    ColdStartRejected,
     Unavailable,
 }
 
@@ -606,6 +610,14 @@ struct AcceptedPosition {
 }
 
 impl ContinuousPvtRunner {
+    /// A complete outage breaks both the carrier smoothing arc and the
+    /// position constraint used for a four-satellite continuation.
+    pub(crate) fn reset_after_outage(&mut self) {
+        if self.last_accepted_position.is_some() {
+            *self = Self::new(self.config.clone());
+        }
+    }
+
     pub fn new(config: ContinuousPvtConfig) -> Self {
         let hatch = config.hatch.clone().map(HatchSmoother::new);
         let kalman = config.kalman.clone().map(PositionVelocityKalman::new);
@@ -686,13 +698,20 @@ impl ContinuousPvtRunner {
                     &wls,
                 )
             },
-            |pseudoranges, ephemerides| match (ambiguity.as_ref(), apriori_ecef) {
-                (Some(config), Some(ecef)) => {
-                    let predicted =
-                        predicted_pseudoranges_for_ambiguity(pseudoranges, ephemerides, ecef);
-                    resolve_integer_ms_ambiguities(pseudoranges, &predicted, config.max_shift_ms)
-                }
-                _ => pseudoranges.to_vec(),
+            |pseudoranges, ephemerides| {
+                let ranges = match (ambiguity.as_ref(), apriori_ecef) {
+                    (Some(config), Some(ecef)) => {
+                        let predicted =
+                            predicted_pseudoranges_for_ambiguity(pseudoranges, ephemerides, ecef);
+                        resolve_integer_ms_ambiguities(
+                            pseudoranges,
+                            &predicted,
+                            config.max_shift_ms,
+                        )
+                    }
+                    _ => pseudoranges.to_vec(),
+                };
+                (ranges, apriori_ecef.is_none())
             },
             |pseudoranges, ephemerides, previous| {
                 let config = ambiguity
@@ -754,7 +773,8 @@ impl ContinuousPvtRunner {
             epochs,
             |_| Cow::Owned(EphemerisMap::new()),
             |pseudoranges, _| solve(pseudoranges),
-            |pseudoranges, _| pseudoranges.to_vec(),
+            // Custom solvers own their observation model and constraints.
+            |pseudoranges, _| (pseudoranges.to_vec(), false),
             |_, _, _| None,
             |pseudoranges, solution, _| velocity(pseudoranges, solution),
         )
@@ -772,7 +792,7 @@ impl ContinuousPvtRunner {
     where
         S: FnMut(&[Pseudorange]) -> Cow<'a, EphemerisMap>,
         F: FnMut(&[Pseudorange], &EphemerisMap) -> PvtSolution,
-        P: FnMut(&[Pseudorange], &EphemerisMap) -> Vec<Pseudorange>,
+        P: FnMut(&[Pseudorange], &EphemerisMap) -> (Vec<Pseudorange>, bool),
         R: FnMut(
             &[Pseudorange],
             &EphemerisMap,
@@ -789,7 +809,8 @@ impl ContinuousPvtRunner {
                 let ephemerides = select_ephemerides(&epoch.pseudoranges);
                 let gps_week =
                     consistent_gps_week(&ephemerides, self.config.gps_week_rollover_reference);
-                let mut raw_pseudoranges = preprocess(&epoch.pseudoranges, &ephemerides);
+                let (mut raw_pseudoranges, no_prior) =
+                    preprocess(&epoch.pseudoranges, &ephemerides);
                 let mut solve_raw =
                     |pseudoranges: &[Pseudorange]| solve(pseudoranges, &ephemerides);
                 let mut raw_solution =
@@ -824,7 +845,21 @@ impl ContinuousPvtRunner {
                         raw_acceptable = true;
                     }
                 }
-                let raw_candidate_disposition = if !raw_solution.converged {
+                // Test the PRNs retained by WLS, after health, elevation and
+                // exclusion checks. Do not seed Hatch, Kalman or the next epoch
+                // with an exactly determined, unaided L1 cold start.
+                let cold = no_prior && last_accepted_position.is_none();
+                let raw_candidate_disposition = if cold
+                    && (raw_solution.n_sats == 4
+                        || (raw_solution.converged
+                            && raw_solution.used_prns.iter().collect::<BTreeSet<_>>().len() < 5))
+                {
+                    raw_solution.converged = false;
+                    PvtCandidateDisposition::NeedFifthSatellite
+                } else if cold && raw_solution.n_sats >= 5 && !raw_acceptable {
+                    raw_solution.converged = false;
+                    PvtCandidateDisposition::ColdStartRejected
+                } else if !raw_solution.converged {
                     PvtCandidateDisposition::NonConverged
                 } else if !raw_acceptable {
                     raw_solution.converged = false;
@@ -2029,6 +2064,87 @@ mod tests {
             assert_cold_start_fix(&results[1], lla);
             assert_cold_start_fix(&results[2], lla);
         }
+    }
+
+    #[test]
+    fn unaided_start_requires_an_independent_fifth_range_before_filter_updates() {
+        let (lla, eph) = cold_start_constellation();
+        let clean = cold_start_epoch(lla, &eph, 12_000.0);
+        let mut four = clean.clone();
+        four.pseudoranges.truncate(4);
+        let mut duplicate = four.clone();
+        duplicate.pseudoranges.push(four.pseudoranges[0]);
+        let mut filtered = eph.clone();
+        for satellite in filtered.values_mut().skip(4) {
+            satellite.sv_health = 1;
+        }
+        let iono = IonoParams::default();
+        let mut runner = ContinuousPvtRunner::new(ContinuousPvtConfig {
+            hatch: Some(Default::default()),
+            kalman: Some(Default::default()),
+            ..Default::default()
+        });
+        for (epoch, map) in [(&four, &eph), (&duplicate, &eph), (&clean, &filtered)] {
+            let result = runner
+                .solve_epochs(std::slice::from_ref(epoch), map, &iono, 0., 0., 0.)
+                .pop()
+                .unwrap();
+            assert_eq!(
+                result.raw_candidate_disposition,
+                PvtCandidateDisposition::NeedFifthSatellite
+            );
+            assert!(!result.to_output().quality.converged);
+            assert!(result.smoothed_solution.is_none() && result.kalman_solution.is_none());
+            assert!(runner.last_accepted_position.is_none());
+            assert_original_pseudoranges(&result, epoch);
+        }
+        let warm = runner.solve_epochs(&[clean, four.clone()], &eph, &iono, 0., 0., 0.);
+        assert!(warm.iter().all(|result| result.raw_solution.converged));
+        runner.reset_after_outage();
+        let resumed = runner.solve_epochs(std::slice::from_ref(&four), &eph, &iono, 0., 0., 0.);
+        assert_eq!(
+            resumed[0].raw_candidate_disposition,
+            PvtCandidateDisposition::NeedFifthSatellite
+        );
+        assert!(!resumed[0].to_output().quality.converged);
+        let mut aided = ContinuousPvtRunner::new(ContinuousPvtConfig::default());
+        assert!(
+            aided.solve_epochs(&[four], &eph, &iono, lla[0], lla[1], lla[2])[0]
+                .raw_solution
+                .converged
+        );
+    }
+
+    #[test]
+    fn inconsistent_five_range_start_cannot_use_the_static_doppler_retry() {
+        let (lla, ephemerides) = cold_start_constellation();
+        let mut epoch = with_integer_ms_offsets(cold_start_epoch(lla, &ephemerides, 12_000.0));
+        epoch.pseudoranges.truncate(5);
+        assert!(doppler_ambiguity_retry(&epoch.pseudoranges, &ephemerides, 2).is_none());
+        let mut config = ContinuousPvtConfig {
+            integer_ms_ambiguity: Some(Default::default()),
+            ..Default::default()
+        };
+        config.wls.raim_max_exclusions = 0;
+        let mut runner = ContinuousPvtRunner::new(config);
+        let result = runner
+            .solve_epochs(
+                std::slice::from_ref(&epoch),
+                &ephemerides,
+                &IonoParams::default(),
+                0.,
+                0.,
+                0.,
+            )
+            .pop()
+            .unwrap();
+        assert_eq!(
+            result.raw_candidate_disposition,
+            PvtCandidateDisposition::ColdStartRejected
+        );
+        assert!(!result.to_output().quality.converged);
+        assert!(runner.last_accepted_position.is_none());
+        assert_original_pseudoranges(&result, &epoch);
     }
 
     #[test]
