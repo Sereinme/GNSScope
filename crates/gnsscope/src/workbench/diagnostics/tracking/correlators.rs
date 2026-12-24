@@ -294,7 +294,7 @@ fn different_record_replaces_cached_correlators_at_the_same_rate() {
 
 #[test]
 fn u4_prompt_magnitude_and_independent_gaps() {
-    let mut s = State::default();
+    let mut s = crate::State::default();
     s.show_example();
     let e = &mut s.run.as_mut().unwrap().epochs[51];
     e.start_sample = 127;

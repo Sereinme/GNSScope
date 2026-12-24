@@ -332,7 +332,7 @@ pub(in crate::workbench::diagnostics) fn toggle(
 ) -> El {
     let active = state.diagnostics.single_tracking.active && state.focus_prn.is_some();
     let disabled = state.focus_prn.is_none();
-    icon_button(
+    let button = icon_button(
         t,
         state.control_key(TOGGLE),
         if active {
@@ -350,25 +350,17 @@ pub(in crate::workbench::diagnostics) fn toggle(
         active,
         disabled,
     )
-    .checked(active)
-    .on_press_tx(|s: &mut State, tx| toggle_mode(s, tx, false))
-    .on_key(|s: &mut State, event, tx| {
-        let activate =
-            event.key == Key::Enter || matches!(&event.key, Key::Text(text) if text == " ");
-        if activate {
-            toggle_mode(s, tx, true);
-        }
-        activate
-    })
+    .checked(active);
+    crate::workbench::activate_button(button, toggle_mode)
 }
 
-fn toggle_mode(state: &mut State, tx: &mut Tx, keyboard: bool) {
+fn toggle_mode(state: &mut State, tx: &mut Tx) {
     if state.focus_prn.is_some() {
         state.navigate(|s| {
             s.diagnostics
                 .set_single_tracking(!s.diagnostics.single_tracking.active)
         });
-        tx.focus_when_shown(state.control_key(state.active_side(), TOGGLE), keyboard);
+        tx.focus_when_shown(state.control_key(state.active_side(), TOGGLE), tx.by_keys());
         tx.instant();
     }
 }

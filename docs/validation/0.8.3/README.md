@@ -1,6 +1,6 @@
 # GNSScope 0.8.3 development preview
 
-These macOS arm64 checks cover successive `0.8.3-dev.1` previews. The latest comparison covers [charts, the timeline and the Inspector](#charts-timeline-and-inspector). Earlier sections retain the screenshots and measurements for their respective builds. The [published 0.8.2 packages](../0.8.2/README.md#published-packages) have their own verification record.
+These macOS arm64 checks cover successive `0.8.3-dev.1` previews. The latest comparison covers [projects in the filter menu](#projects-in-the-filter-menu), [analysis and replay](#analysis-and-replay) and [the packaged build](#workflow-build-verification). Earlier sections retain the screenshots and measurements for their respective builds. The [published 0.8.2 packages](../0.8.2/README.md#published-packages) have their own verification record.
 
 ## One current run
 
@@ -214,3 +214,84 @@ An [independent replay check](../../../scripts/benchmark-replay.py) found 446 fa
 The separate [history script](../../../scripts/benchmark-history.py) now reads the cursor epoch from the status strip, which remains visible when the Inspector follows playback. Its startup and playback checks passed on both builds. The script's shorter playback sequence ended at 3.308 s, epoch 261 of 1,346, in both cases.
 
 To reproduce, use the [benchmark command](#overview-and-replay-performance) with `BASELINE` built at `de93ba0`, `CANDIDATE` built at `4ecc147` and a fresh output directory. These measurements cover this Mac and fixture. They do not measure input-to-display latency or receiver throughput.
+
+## Projects in the filter menu
+
+In **Runs**, open the filter button beside the magnifier to select a project, rename it with the pencil or create one. **Add from history** assigns a recording. Use a run's **…** menu to change its individual assignment. An empty library with a working database offers **Manage projects** and focuses **New project** when opened.
+
+![From left to right, the previous sidebar, the new sidebar, the filter menu and a selected project](../../screenshots/v083/workflow/projects-en.png)
+
+The four panels above use the same eight saved runs. Removing **All projects** moved the list and key events up by **31 pt**. At 1568 × 900 pt the first row moved from y = 198 to 167 pt, the eighth from 415 to 384 pt and the key events heading from 461 to 430 pt. The same shift held across all 12 comparisons at 540, 1080 and 1568 pt in both languages and themes. Dates, status markers, favorites and the row menu retain separate space.
+
+| View | Chinese | English |
+|---|---|---|
+| Runs, menu and active project | [Light](../../screenshots/v083/workflow/projects-zh.png) | [Dark](../../screenshots/v083/workflow/projects-en.png) |
+| 540 × 520 pt, previous and current above, menu and selection below | [Light](../../screenshots/v083/workflow/compact-projects-zh.png) | [Dark](../../screenshots/v083/workflow/compact-projects-en.png) |
+| Previous full window | [Light](../../screenshots/v083/workflow/before-zh.png) | [Dark](../../screenshots/v083/workflow/before-en.png) |
+| Current full window | [Light](../../screenshots/v083/workflow/overview-zh-light.png) · [Dark](../../screenshots/v083/workflow/overview-zh-dark.png) | [Dark](../../screenshots/v083/workflow/overview-en-dark.png) · [Light](../../screenshots/v083/workflow/overview-en-light.png) |
+
+Selecting the project again or clicking **×** beside its name removes just that restriction. Search, status and favorites remain active. A separate **×** clears status and favorites together. The project list scrolls after four rows. [Keyboard tests](../../../crates/gnsscope/src/workspace/tests/records.rs) reached project 16 at 540 × 520 pt and checked focus after saving, cancelling and pressing Esc. [Native tests](../../../scripts/check-rune-workbench.py) covered a long queue, empty library and empty search results. The [restart check](../../../scripts/check-u3-workspace.py) restored project assignments, name, note and favorite without changing completed runs.
+
+## Analysis and replay
+
+The comparison uses [the previous preview](https://github.com/Sereinme/GNSScope/commit/2c629186cf02292182ac7c83a89d3d0270dd1670) and [the new build](https://github.com/Sereinme/GNSScope/commit/33decfaad0719f012d30fc5ff64fda9100ce4d19). Each opened a separate copy of the same library. The full-window pairs below show the previous build on the left and the new build on the right, at **run 1, 4.000 s, epoch 41 of 120**. The simulated example has eight confirmed locks at that instant. Hover over **Simulated** in the title bar for the G16 interruption times. Individual scans retain their source labels.
+
+| Page | What to check |
+|---|---|
+| [Overview](../../screenshots/v083/workflow/overview-zh-light.png) | The seven live columns list confirmed locks. The sky plot contains the [message before the first lock](../../screenshots/v083/workflow/no-lock-en.png) at 0 s. |
+| [Signal](../../screenshots/v083/workflow/iq-zh.png) | Plot controls share the same focus feedback. The level axis keeps its fractional endpoints. |
+| [Acquisition](../../screenshots/v083/workflow/acquisition-zh.png) | The scan selector appears when any PRN has two valid saved grids at or before the cursor. Changing PRN keeps the plots in place. The [summary](../../screenshots/v083/workflow/summary-en.png) sizes the log to its own pane. The simulated example shows per-PRN counts and omits the unavailable receiver total. |
+| [Tracking](../../screenshots/v083/workflow/tracking-en.png) | The raw view retains channel states, including trial tracking and loss. At 1568 × 900 pt the plot moved up 32 pt and stayed 220 pt high. Its dimensions were unchanged in all 20 comparisons. |
+| [Navigation](../../screenshots/v083/workflow/navigation-en.png) | The status column fits **Decoding subframes**. The event table reserves space for time and kind and wraps long details. |
+| [Observations](../../screenshots/v083/workflow/observations-zh.png) | Sort using the same arrow controls as Overview and the acquisition log. Missing values sort last. Scroll horizontally for run mean, peak and visibility at narrow widths. |
+| [Position](../../screenshots/v083/workflow/position-zh.png) | Pin a fix to reveal **Clear pin**. The residual scale stays aligned when an excluded observation carries a cross. |
+| [Compare](../../screenshots/v083/workflow/compare-en.png) | Select the reference candidate and time series using the shared controls. The candidate readings and units are preserved. |
+
+At 540 × 520 pt, all eight acquisition columns and all seven live observation columns fit the sample without horizontal scrolling. **RATIO** and **TIME s** retain the full sorting descriptions. Longer numbers can extend the table horizontally to keep their precision. At 1079 pt the analysis pane fills the window. At 1080 and 1081 pt the sidebars return and the plots move below the log.
+
+| Window width | Previous log / viewport, pt | New log / viewport, pt | Full windows |
+|---|---:|---:|---|
+| 540 | 572 / 516 | 516 / 516 | [Chinese](../../screenshots/v083/workflow/compact-zh.png) · [English](../../screenshots/v083/workflow/compact-en.png), acquisition above observations |
+| 1079 | 1055 / 507.5 | 552 / 552 | [Chinese](../../screenshots/v083/workflow/widths-zh.png) · [English](../../screenshots/v083/workflow/widths-en.png), top row |
+| 1080 | 572 / 556 | 556 / 556 | Middle row |
+| 1081 | 572 / 557 | 557 / 557 | Bottom row |
+| 1568 | 1044 / 502 | 552 / 552 | [English](../../screenshots/v083/workflow/summary-en.png) |
+
+[Keyboard tests](../../../crates/gnsscope/src/workspace/tests.rs) checked sorting, selection, pinning, replay boundaries and focus returning from figure export. Enter and Space activate the focused control. [Acquisition tests](../../../crates/gnsscope/src/workbench/diagnostics/acquisition/tests.rs) checked invalid grids, future scans and focus when reaching either end of the scan list. In the example, selecting G16 gave 36.2 dB-Hz at 4.000 s. The event jumps reached the loss at 5.200 s and recovery at 6.400 s. A/B from 5.1 to 6.4 s measured 1.3 s and included both events. A pinned Inspector stayed at epoch 41 while replay stepped to 4.100 s.
+
+L1 C/A, CM preview, [L2C](../../screenshots/v083/workflow/l2c-en.png) and [L5](../../screenshots/v083/workflow/l5-zh.png) share the five epoch controls. At a boundary, keyboard focus moves to the available direction. In [experiment comparison](../../screenshots/v083/workflow/experiments-en.png), a whole row adds or removes a run. Paging appears above five matches. Removing a selection at the eight-run limit makes other rows available again. L5 comparisons use elapsed recording time. The [figure export panel](../../screenshots/v083/workflow/export-en.png) opens from either the icon or its label. Keyboard focus starts on SVG and Esc returns to the trigger. These four detail images are crops of the packaged recording and export checks at 1×.
+
+### Workflow build verification
+
+The macOS arm64 package passed strict local signature verification. The release executable and the packaged executable shared UUID `407D1BEB-0410-30E5-ADCA-FAA2B900342B`. The packaged executable's SHA-256 was `f2dbd2247e438057b63d08e72c55f9b2741a103e01ec032af12efc8f7ec6a8bd`. The baseline matched the [chart build](#chart-build-verification).
+
+| Check | Result |
+|---|---|
+| Build | Formatting, release Clippy with warnings denied, 616 Rust tests including 382 desktop tests, and 37 Python tests passed. Cargo ignored 46 tests by default. |
+| Native workbench | [481 checks](../../../scripts/check-rune-workbench.py) passed. The separate 2× captures covered 240 matched scenes per build plus 24 new interaction scenes. Rune reported no layout warnings or overlaps with native window controls. The saved run and detail rows were unchanged. The comparison images are reduced to one pixel per point. |
+| Displayed data | Across two languages, two themes and five widths, 8,880 text entries matched in the satellite, acquisition, tracking, navigation, residual and candidate tables. The comparison omitted the redundant lock column in Overview and Observations. It included the three run-wide statistics in Observations. |
+| State and upgrade | All [13 replay cases](../../../scripts/check-replay-interaction.py), [four workspace cases](../../../scripts/check-u3-workspace.py), [release smoke and upgrade from 0.8.2](../../../scripts/check-release-smoke.py) and [V01 and V02 library checks](../../../scripts/check-update-library.py) passed in isolated libraries. |
+| [Exports](../../../scripts/check-u4-export.py) | Five CSV exports matched 11,544 rows. Recomputing the ten-figure HTML report in a second library reproduced all 94,579 bytes. |
+| [L1 C/A](../../../scripts/check-signal-replay.py) and [L2C](../../../scripts/check-l2c-pvt.py) | L1 C/A exported 43,072 rows with signal keys. L2C produced 334 fixes in 549 epochs. Restarting without the original recording reproduced all 4,392 L2C rows byte for byte. |
+| [L5](../../../scripts/check-l5-workbench.py) | The recorded example yielded zero fixes. Of 1,800 channel rows, 798 were waiting for MT10 and 1,002 reported unhealthy MT10. The independent check covered 2,700 bits. All [29 write-failure and 29 integrity checks](../../../scripts/check-l5-write-failures.py) passed without skips. |
+
+Receiver processing and archive formats are unchanged. Healthy recorded L5 positioning and the four checks that require the June 2023 recording in [#11](https://github.com/Sereinme/GNSScope/issues/11) remain unverified. This run covers macOS arm64. Intel Mac, Windows, Linux, physical display scaling, moving between displays and native input method composition still need device checks. [#199](https://github.com/Sereinme/GNSScope/issues/199) tracks icon refinement and press animations separately.
+
+### Workflow replay performance
+
+The [benchmark](../../../scripts/benchmark-overview.py) used the same five-run fixture, two source libraries, IQ file and interaction scripts as the previous comparison. Each process opened a separate copy at 1568 × 900 pt, 1×, 60 fps. The first three scenes used five alternating pairs each. Rapid switching used one pair. Times are CPU milliseconds per frame on this Mac.
+
+| Scene | Previous median p95 | New median p95 | Highest new p95 | Worst new frame |
+|---|---:|---:|---:|---:|
+| Static | 7.482 | 7.301 | 7.453 | 29.554 |
+| Playback | 10.816 | 11.080 | 11.615 | 299.944 |
+| Playback during background analysis | 5.703 | 5.400 | 5.546 | 29.027 |
+| Rapid switching across a background commit | 3.411 | 3.337 | 3.337 | 28.668 |
+
+Both median p95 ratios passed the 1.10 limit, with 0.976 for static frames and 1.024 for playback. The two background scenarios stayed below 12 ms p95 and 100 ms maximum. Static and playback ended at 109.662 s and 3.513 s in every pair. The final request in each of 11 three-click bursts took effect. The background job saved run 6 while the foreground kept run 4 selected. The original five records stayed unchanged.
+
+The second playback pair had a **138.120 ms** maximum on the previous build and **299.944 ms** on the new build. Both exceeded 16.67 ms in four of 300 frames after the first. The other four new playback runs peaked at 28.496 ms or less. The logs show no replay error and do not identify the cause of the long frames. Tracking of display and power effects continues in [#15](https://github.com/Sereinme/GNSScope/issues/15).
+
+A separate five-pair playback repeat used the same executables, fixture digests and inputs. Median p95 was 11.210 ms on the previous build and 11.462 ms on the new build, a ratio of **1.022**. The longest frames were 31.252 ms and 28.377 ms respectively. All ten runs ended at 3.513 s, epoch 285 of 1,346. The table retains the original measurements.
+
+To reproduce, use the [benchmark command](#overview-and-replay-performance) with `BASELINE` built at `2c62918`, `CANDIDATE` built at `33decfa` and a fresh output directory. Use `--scenes playback` alone for the separate playback check.

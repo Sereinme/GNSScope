@@ -241,7 +241,7 @@ pub(super) fn timeline(s: &State, current: u64, end: u64, t: Theme) -> El {
     let divisions = if t.content_width >= 640. { 4 } else { 2 };
     for i in 0..=divisions {
         let time = duration * i as f64 / divisions as f64;
-        ticks = ticks.child(literal(format!("{time:.3} s"), UI_DETAIL, t.muted));
+        ticks = ticks.child(literal(format!("{time:.3} s"), AXIS_LABEL, t.muted));
     }
     let overlay = el()
         .absolute(0., 0.)

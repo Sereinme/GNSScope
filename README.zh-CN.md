@@ -6,11 +6,11 @@ GNSScope 是用 Rust 编写的 **GPS 离线软件接收机**。可分别处理 L
 
 [下载 GNSScope 0.8.2](https://github.com/Sereinme/GNSScope/releases/tag/v0.8.2) · [18 秒模拟演示](docs/screenshots/v080/review-zh.gif) · [版本说明](docs/releases/v0.8.2.md#简体中文) · [备份与回退](#备份与回退)
 
-**0.8.3 开发预览** · 点击左侧记录即可回到上次查看的位置。打开[命令面板](docs/validation/0.8.3/README.md#commands-and-new-analysis)，可以分屏、进入专注布局或跳到指定历元。[查看图表和时间轴的变化](docs/validation/0.8.3/README.md#charts-timeline-and-inspector) · [与 0.8.2 的同历元对照](docs/validation/0.8.3/README.md#one-current-run)。
+**0.8.3 开发预览** · 点击左侧记录即可回到上次查看的位置。[项目管理](docs/validation/0.8.3/README.md#projects-in-the-filter-menu)已移到放大镜旁的筛选菜单。打开[命令面板](docs/validation/0.8.3/README.md#commands-and-new-analysis)可分屏、进入专注布局或跳到指定历元。[查看分析页面](docs/validation/0.8.3/README.md#analysis-and-replay) · [与 0.8.2 的同历元对照](docs/validation/0.8.3/README.md#one-current-run)。
 
 <picture>
-  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/v083/analysis/overview-zh-light.png">
-  <img src="docs/screenshots/v083/analysis/overview-zh-dark.png" alt="GNSScope 0.8.3 开发版在 4.000 秒的天空图、定位结果、载噪比历史和卫星表，时间轴显示一次确认失锁和一次恢复锁定">
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/v083/workflow/overview-zh-light.png">
+  <img src="docs/screenshots/v083/workflow/overview-zh-dark.png" alt="GNSScope 0.8.3 开发版在 4.000 秒的天空图、定位结果、载噪比历史和卫星表，时间轴显示一次确认失锁和一次恢复锁定">
 </picture>
 
 | [GPS L5 · 已定位](#检查-gps-l5-并对照三个频段) | [GPS L5 · 观测量不足](#检查-gps-l5-并对照三个频段) |
@@ -177,7 +177,9 @@ GNSSCOPE_RUNE_LIBRARY=/path/to/copy/rune-runs.sqlite3 \
 
 要检查两次 L1 C/A 运行在某个时刻的差异，先在**对比**页点击**设为参考**，再从**运行记录**选择另一次运行并打开**对比**。这个页面配对的是距各自文件起点相同时间的快照，两个时刻的 GPS 时间可能不同。
 
-可以在左侧按项目整理录制，给各次运行命名、写备注或加收藏。0.8.3 开发版一次显示一条记录。切换后再回来，游标会回到该记录上次查看的历元。查看历史记录时，后台分析继续运行。
+在 0.8.3 开发版中，打开**运行记录 → 筛选、分组与项目**即可新建、重命名或选择项目。空库时点**管理项目**。选中项目后，点**从历史记录归入**整理整段录制。单条记录的 **…** 菜单可改名、写备注、调整项目归属或加收藏。点项目名旁的 **×** 只清除项目筛选，保留搜索词、状态和收藏条件。
+
+工作台一次显示一条记录。切换后再回来，游标会回到该记录上次查看的历元。查看历史记录时，后台分析继续运行。
 
 用[实验对照](crates/gnsscope/README.md#项目与实验对照)检查多组参数对定位的影响。核对绝对误差时，可提供独立的静态天线坐标。若 GPS 时间可核实，L1 C/A 和 L2C 的定位解还可对照带 GPS 时间的 ECEF 轨迹。
 

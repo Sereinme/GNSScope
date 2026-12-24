@@ -10,8 +10,8 @@ use crate::State;
 use crate::i18n;
 use crate::telemetry::{NavDiag, Telemetry};
 use crate::workbench::{
-    CAPTION, CONTROL_RADIUS, GROUP_GAP, ITEM_GAP, Icon, MONO, PANEL_INSET, PLOT_PAD, RELATED_GAP,
-    SatelliteFocus, TITLE, Theme, grid, icon_button, label, locked, scale_x,
+    CONTROL_RADIUS, GROUP_GAP, ITEM_GAP, Icon, MONO, NAV_DETAIL, PANEL_INSET, PLOT_PAD,
+    RELATED_GAP, SatelliteFocus, TITLE, Theme, grid, icon_button, label, locked, scale_x,
 };
 use rune::{El, Shape, canvas_with, col, el, row};
 use std::collections::BTreeMap;
@@ -34,7 +34,7 @@ pub(super) fn view(state: &crate::workspace::Analysis<'_>, t: Theme, stacked: bo
     let rows = rows(state.focus_prn, &channels, t);
     let columns = [
         Column::left("PRN", 38.0),
-        Column::left("STATUS", 118.0),
+        Column::left("STATUS", 136.0),
         Column::right("SYNC ms", 58.0),
         Column::right("SF #", 40.0),
         Column::right("LAST SF", 54.0),
@@ -45,10 +45,8 @@ pub(super) fn view(state: &crate::workspace::Analysis<'_>, t: Theme, stacked: bo
         Column::right("HEALTH", 70.0),
     ];
     // Allow for the table's gutters and a little room beyond the minimum columns.
-    let min_status_width = columns.iter().map(|column| column.width).sum::<f32>()
-        + ITEM_GAP * (columns.len() - 1) as f32
-        + 2.0 * (RELATED_GAP + PANEL_INSET)
-        + GROUP_GAP;
+    let min_status_width =
+        super::widgets::table_width(&columns) + 2.0 * (RELATED_GAP + PANEL_INSET) + GROUP_GAP;
     let side_width = (t.content_width * 0.32).clamp(304.0, 420.0);
     let status_width = t.content_width - COLUMN_RULE - side_width;
     let stacked = stacked || status_width < min_status_width;
@@ -239,7 +237,7 @@ fn global_card(telemetry: Option<&Telemetry>, t: Theme) -> El {
     let parameter = |key, name, value: String| {
         row()
             .gap(RELATED_GAP)
-            .child(label(name, CAPTION, t.quiet).w(116.0).wrap())
+            .child(label(name, NAV_DETAIL, t.quiet).w(116.0).wrap())
             .child(
                 label(value, MONO, t.ink)
                     .key(key)
@@ -385,7 +383,7 @@ fn symbols_card(
         )
         .child(label(
             "Each bar is one 20 ms symbol, newest on the right, scaled to the strongest symbol shown. Sign flips are data bit transitions.",
-            MONO,
+            NAV_DETAIL,
             t.quiet,
         ).wrap())
 }
@@ -470,11 +468,14 @@ fn timeline_card(
                 .child(scrubbable(lane, duration_ms)),
         );
     }
-    card.child(lanes).child(label(
-        "Tick height grows with subframe number (1–5). Amber line is the cursor.",
-        CAPTION,
-        t.quiet,
-    ))
+    card.child(lanes).child(
+        label(
+            "Tick height grows with subframe number (1–5). Amber line is the cursor.",
+            NAV_DETAIL,
+            t.quiet,
+        )
+        .wrap(),
+    )
 }
 
 #[cfg(test)]
@@ -537,6 +538,15 @@ mod tests {
                     })
                     .unwrap();
                 assert_text_visible(tow);
+                let status = elements
+                    .iter()
+                    .find(|element| {
+                        element.path.starts_with(&row_prefix)
+                            && element.text.as_deref()
+                                == Some(language.choose("Decoding subframes", "正在解码子帧"))
+                    })
+                    .unwrap();
+                assert_text_visible(status);
 
                 if size.0 > 540.0 {
                     assert!(table.rect[2] <= viewport.rect[2] + 0.5, "{context:?}");

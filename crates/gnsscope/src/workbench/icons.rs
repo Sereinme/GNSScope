@@ -139,6 +139,37 @@ pub(super) fn icon_button(
     styled_button(t, key, title, icon, style, disabled)
 }
 
+/// The symbol and caption share a single hit target and focus ring.
+pub(super) fn labeled_button(
+    t: Theme,
+    key: impl Into<String>,
+    title: &str,
+    icon: Icon,
+    selected: bool,
+    disabled: bool,
+) -> El {
+    let ink = if disabled {
+        t.quiet
+    } else if selected {
+        t.ink
+    } else {
+        t.muted
+    };
+    navigation(row(), t, selected)
+        .key(key)
+        .label(title)
+        .help(title)
+        .disabled(disabled)
+        .focusable(!disabled)
+        .min_w(0.)
+        .center_y()
+        .gap(ITEM_GAP)
+        .h(CONTROL_SIZE)
+        .px(RELATED_GAP)
+        .child(icon.draw(16., ink))
+        .child(literal(title, UI_DETAIL, ink).min_w(0.).truncate())
+}
+
 pub(super) fn toolbar_button(
     t: Theme,
     key: &'static str,

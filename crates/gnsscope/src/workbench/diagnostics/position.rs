@@ -17,7 +17,7 @@ use crate::telemetry::{SatResidual, Telemetry};
 use crate::workbench::{
     CAPTION, MONO, PLOT_PAD, SatelliteFocus, TITLE, Theme, grid, label, scale_x,
 };
-use rune::{El, Shape, canvas_with, col, el, row};
+use rune::{Align, El, Shape, canvas_with, col, el, row};
 
 pub(super) fn view(
     state: &crate::workspace::Analysis<'_>,
@@ -55,13 +55,25 @@ pub(super) fn view(
     let stats = error_stats(points);
     let here = source.and_then(|index| points.iter().find(|point| point.epoch == index).copied());
 
+    let mut pins = vec![(
+        "Pin cursor",
+        if source.is_some() {
+            Action::Pin
+        } else {
+            Action::None
+        },
+        source.is_some() && pinned == source,
+    )];
+    if pinned.is_some() {
+        pins.push(("Clear pin", Action::Unpin, false));
+    }
     let controls = row()
         .flex_wrap()
         .center_y()
         .gap(8.0)
         .child(segmented(
             t,
-            "position-reference",
+            &state.control_key("position-reference"),
             Reference::ALL
                 .into_iter()
                 .map(|candidate| {
@@ -73,22 +85,7 @@ pub(super) fn view(
                 })
                 .collect(),
         ))
-        .child(segmented(
-            t,
-            "position-pin",
-            vec![
-                (
-                    "Pin cursor",
-                    if source.is_some() {
-                        Action::Pin
-                    } else {
-                        Action::None
-                    },
-                    source.is_some() && pinned == source,
-                ),
-                ("Clear pin", Action::Unpin, false),
-            ],
-        ));
+        .child(segmented(t, &state.control_key("position-pin"), pins));
 
     let epochs = run.epochs.len();
     let aligned = |value: fn(&ErrorPoint) -> f64| {
@@ -451,8 +448,26 @@ fn residual_card(telemetry: Option<&Telemetry>, t: Theme, selected: Option<u8>) 
             .filter(|r| r.residual_m.is_finite() && r.sigma_m.is_finite())
             .map(|r| r.prn),
     );
+    // All bars share the same zero and scale, including rows marked as excluded.
+    let values: Vec<_> = residuals
+        .iter()
+        .map(|residual| {
+            format!(
+                "{:+.1} m · {:+.1}σ{}",
+                residual.residual_m,
+                residual.standardized,
+                if residual.excluded { " ✕" } else { "" }
+            )
+        })
+        .collect();
+    let width = values
+        .iter()
+        .map(|v| v.chars().count())
+        .max()
+        .unwrap_or_default() as f32
+        * 7.5;
     let mut list = col().key("position-residual-list").gap(4.0);
-    for residual in residuals {
+    for (residual, value) in residuals.into_iter().zip(values) {
         let base = if residual.excluded {
             t.danger
         } else if residual.used {
@@ -516,16 +531,11 @@ fn residual_card(telemetry: Option<&Telemetry>, t: Theme, selected: Option<u8>) 
                     .w(32.0),
                 )
                 .child(bar)
-                .child(row().w(120.0).justify_between().child(el()).child(label(
-                    format!(
-                        "{:+.1} m · {:+.1}σ{}",
-                        residual.residual_m,
-                        residual.standardized,
-                        if residual.excluded { " ✕" } else { "" }
-                    ),
-                    MONO,
-                    focus.text(prn, t.ink, t),
-                ))),
+                .child(
+                    label(value, MONO, focus.text(prn, t.ink, t))
+                        .w(width.max(128.))
+                        .align(Align::End),
+                ),
         );
     }
     card.child(list)
@@ -583,6 +593,18 @@ mod tests {
                         .is_some_and(|key| key.starts_with("residual-bar-g"))
             });
             assert!(residuals.rect[1] > node("position-stats").rect[1]);
+            let excluded = elements
+                .iter()
+                .find(|e| {
+                    e.path.starts_with(&residuals.path)
+                        && e.text.as_deref().is_some_and(|s| s.ends_with('✕'))
+                })
+                .unwrap();
+            assert!(excluded.text_size.unwrap()[0] <= excluded.rect[2] + 0.5);
+            assert!(
+                (excluded.rect[0] + excluded.rect[2] - residuals.rect[0] - residuals.rect[2]).abs()
+                    < 0.5
+            );
             if size.0 > 540.0 {
                 let bottom = node("timeline-panel").rect[1];
                 assert!(residuals.rect[0] + residuals.rect[2] <= readout.rect[0]);

@@ -393,12 +393,13 @@ def check_history(tree, ids):
 
 
 def projects(case, data):
-    trees = case.capture('create', [active(1), wait('observations-history'), wait('project-switch'), shot('before'),
-                         'project-switch', wait('project-new'),
+    trees = case.capture('create', [active(1), wait('observations-history'), wait('archive-filters'), shot('before'),
+                         'archive-filters', wait('project-new'),
                          'project-new', wait('config-project-name'), 'config-project-name', type_text(PROJECT),
-                         'project-save', wait('project-saved'), 'project-switch', wait('project-select-1')], loads=(1,))
-    visible(trees['before'], 'projects', 'archive-find', 'archive-filters', 'project-switch')
-    require(not {'archive-search', 'project-new', 'archive-favorites'} & elements(trees['before']).keys(), 'Expanded tools on startup')
+                         'project-save', wait('project-saved'), 'archive-filters', wait('project-select-1')], loads=(1,))
+    visible(trees['before'], 'new-analysis', 'archive-find', 'archive-filters')
+    require(not {'archive-search', 'project-new', 'project-switch', 'project-clear', 'archive-favorites'}
+            & elements(trees['before']).keys(), 'Expanded tools on startup')
     screen = visible(trees['final'], 'project-select-1', 'project-rename-1')
     require(screen['project-select-1']['help'] == PROJECT, 'New project not visible')
     trees = case.capture('edit', [active(1), wait('run-more-3'), 'run-more-3', 'run-edit-3', wait('config-run-note'),
@@ -414,7 +415,7 @@ def projects(case, data):
     # Filters are transient. Reapply each independently after loading the saved catalog.
     trees = case.capture('restart', [active(1), wait('run-more-3'), shot('all'), 'archive-filters', 'archive-favorites',
                          dict(type='move', key='record-3'), shot('favorite'), 'archive-clear-filters',
-                         'project-switch', wait('project-select-1'), 'project-select-1', dict(type='move', key='record-3'),
+                         'archive-filters', wait('project-select-1'), 'project-select-1', dict(type='move', key='record-3'),
                          shot('scope'), 'record-3', active(3), wait('l2c-diagnostics'),
                          'l2c-last'], loads=(1, 3))
     check_history(trees['all'], [1, 2, 3, 4])
@@ -422,7 +423,7 @@ def projects(case, data):
     for point in ('favorite', 'scope'):
         visible(trees[point], 'record-3', 'run-more-3', 'run-starred-3')
         check_history(trees[point], [3])
-    require(elements(trees['scope'])['project-switch']['help'] == PROJECT, 'Wrong project scope')
+    require(elements(trees['scope'])['project-clear']['help'].endswith(PROJECT), 'Wrong project scope')
     check_record(trees['final'], 3, data, len(data[3]['times'])-1)
     require(elements(trees['final'])['signal-heading']['text'] == TITLE, 'Run title missing from header')
     check_catalog(case)

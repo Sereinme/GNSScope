@@ -4,9 +4,9 @@ use crate::State;
 use crate::i18n;
 use crate::telemetry::{event_kind, event_prn};
 use crate::workbench::{
-    BODY, CAPTION, GROUP_GAP as SECTION_GAP, ITEM_GAP as CONTROL_GAP, MONO, NAV_DETAIL,
-    PANEL_INSET as INSET, PLOT_PAD, RELATED_GAP, SatelliteFocus, TITLE, Theme, activate_button,
-    dot, label, navigation, panel, selection_fill,
+    CONTROL_SIZE, GROUP_GAP as SECTION_GAP, ITEM_GAP as CONTROL_GAP, MONO, NAV_DETAIL,
+    PANEL_INSET as INSET, PLOT_PAD, RELATED_GAP, SatelliteFocus, TITLE, Theme, UI_DETAIL,
+    activate_button, dot, label, navigation, panel, selection_fill, sort_header,
 };
 use rune::tok::TextStyle;
 use rune::{Color, Cursor, El, Phase, col, el, row};
@@ -24,6 +24,15 @@ pub enum Action {
     Basis(Basis),
     Pin,
     Unpin,
+}
+
+fn fix_source_at_cursor(state: &State) -> Option<usize> {
+    let run = state.display_run()?;
+    fix_source(
+        run,
+        Timebase::of(run, state.shown_settings()),
+        state.cursor(),
+    )
 }
 
 impl Action {
@@ -50,13 +59,7 @@ impl Action {
             Self::Reference(mode) => state.diagnostics.reference = mode,
             Self::Basis(basis) => state.diagnostics.basis = basis,
             Self::Pin => {
-                if let Some(source) = state.display_run().and_then(|run| {
-                    fix_source(
-                        run,
-                        Timebase::of(run, state.shown_settings()),
-                        state.cursor(),
-                    )
-                }) {
+                if let Some(source) = fix_source_at_cursor(state) {
                     state.diagnostics.pinned = Some(source);
                 }
             }
@@ -135,66 +138,57 @@ pub fn diamond(x: f32, y: f32, radius: f32) -> Vec<[f32; 2]> {
     ]
 }
 
-pub(super) const SIMULATED_DETAIL: &str =
-    "Example run · Eight GPS channels, with a G16 tracking interruption from 5.2 to 6.4 seconds.";
-
-/// Notice for values from the display fixture.
-pub fn simulated_notice(state: &State, t: Theme) -> Option<El> {
-    let simulated = state
-        .display_run()
-        .and_then(|run| run.epochs.get(state.cursor()))
-        .is_some_and(|epoch| epoch.telemetry.simulated);
-    simulated.then(|| {
-        row()
-            .key("simulated-notice")
-            .role("status")
-            .center_y()
-            .gap(RELATED_GAP)
-            .px(INSET)
-            .py(CONTROL_GAP)
-            .child(label(SIMULATED_DETAIL, NAV_DETAIL, t.muted).wrap())
-    })
-}
-
 // ------------------------------------------------------------------ controls
 
-pub fn segmented(t: Theme, prefix: &'static str, options: Vec<(&'static str, Action, bool)>) -> El {
+pub fn segmented(t: Theme, prefix: &str, options: Vec<(&'static str, Action, bool)>) -> El {
     let mut bar = row().key(prefix).flex_wrap().gap(CONTROL_GAP);
     for (index, (title, action, active)) in options.into_iter().enumerate() {
         let enabled = action != Action::None;
-        bar = bar.child(
-            navigation(row(), t, active)
-                .key(format!("{prefix}-{index}"))
-                .label(i18n::tr(title))
-                .checked(active)
-                .a11y_value(if active {
-                    i18n::tr("Selected")
+        let item = navigation(row(), t, active)
+            .key(format!("{prefix}-{index}"))
+            .label(i18n::tr(title))
+            .checked(active)
+            .a11y_value(if active {
+                i18n::tr("Selected")
+            } else {
+                String::new()
+            })
+            .disabled(!enabled)
+            .focusable(enabled)
+            .cursor(if enabled {
+                Cursor::Pointer
+            } else {
+                Cursor::Default
+            })
+            .px(CONTROL_GAP)
+            .h(CONTROL_SIZE)
+            .center_y()
+            .child(label(
+                title,
+                NAV_DETAIL,
+                if active {
+                    t.ink
+                } else if enabled {
+                    t.muted
                 } else {
-                    String::new()
-                })
-                .disabled(!enabled)
-                .focusable(enabled)
-                .cursor(if enabled {
-                    Cursor::Pointer
-                } else {
-                    Cursor::Default
-                })
-                .px(CONTROL_GAP)
-                .h(24.0)
-                .center_y()
-                .child(label(
-                    title,
-                    NAV_DETAIL,
-                    if active {
-                        t.ink
-                    } else if enabled {
-                        t.muted
+                    t.quiet
+                },
+            ));
+        bar = bar.child(if enabled {
+            activate_button(item, move |state, tx| {
+                action.apply(state);
+                if action == Action::Unpin {
+                    let target = if fix_source_at_cursor(state).is_some() {
+                        "position-pin-0"
                     } else {
-                        t.quiet
-                    },
-                ))
-                .on_press(move |state: &mut State| action.apply(state)),
-        );
+                        "position-reference-2"
+                    };
+                    tx.return_focus(state.control_key(state.active_side(), target), tx.by_keys());
+                }
+            })
+        } else {
+            item
+        });
     }
     bar
 }
@@ -267,8 +261,10 @@ pub fn prn_chips(
 
 pub struct Column {
     pub title: &'static str,
+    short: Option<&'static str>,
     pub width: f32,
     pub right: bool,
+    wrap: bool,
     pub sort: Option<AcqSort>,
 }
 
@@ -276,8 +272,10 @@ impl Column {
     pub fn left(title: &'static str, width: f32) -> Self {
         Self {
             title,
+            short: None,
             width,
             right: false,
+            wrap: false,
             sort: None,
         }
     }
@@ -294,6 +292,12 @@ impl Column {
             sort: Some(sort),
             ..self
         }
+    }
+
+    /// Keep the full title for sorting help and assistive technology.
+    pub fn abbreviate(&mut self, short: &'static str, width: f32) {
+        self.short = Some(short);
+        self.width = width;
     }
 }
 
@@ -336,6 +340,11 @@ pub struct Table<'a> {
     pub sorted: Option<(AcqSort, bool)>,
 }
 
+pub(super) fn table_width(columns: &[Column]) -> f32 {
+    columns.iter().map(|column| column.width).sum::<f32>()
+        + CONTROL_GAP * columns.len().saturating_sub(1) as f32
+}
+
 /// Fixed-width cell; numeric cells push their text to the right edge so digits line up.
 fn cell_el(text: String, width: f32, right: bool, style: TextStyle, ink: Color) -> El {
     let content = label(text, style, ink);
@@ -362,45 +371,38 @@ pub fn table(t: Theme, spec: Table<'_>) -> El {
         empty,
         sorted,
     } = spec;
-    let total = columns.iter().map(|column| column.width).sum::<f32>()
-        + CONTROL_GAP * columns.len().saturating_sub(1) as f32;
-    let mut header = row()
-        .role("row")
-        .center_y()
-        .gap(CONTROL_GAP)
-        .py(CONTROL_GAP)
-        .child(
-            el().pin(Some(0.0), None, Some(0.0), Some(0.0))
-                .h(1.0)
-                .fill(t.border),
-        );
+    let total = table_width(columns);
+    let mut header = row().role("row").center_y().gap(CONTROL_GAP).h(24.).child(
+        el().pin(Some(0.0), None, Some(0.0), Some(0.0))
+            .h(1.0)
+            .fill(t.border),
+    );
     for (index, column) in columns.iter().enumerate() {
-        let active = column.sort.is_some() && column.sort == sorted.map(|(sort, _)| sort);
-        let arrow = match sorted {
-            Some((_, descending)) if active => {
-                if descending {
-                    " ▼"
-                } else {
-                    " ▲"
-                }
-            }
-            _ => "",
-        };
-        let mut head = cell_el(
-            format!("{}{arrow}", column.title),
-            column.width,
-            column.right,
-            CAPTION,
-            if active { t.cyan } else { t.quiet },
-        );
-        if let Some(sort) = column.sort {
-            head = activate_button(
-                navigation(head, t, false)
-                    .key(format!("{key}-sort-{index}"))
-                    .label(format!("Sort by {}", column.title)),
+        let head = if let Some(sort) = column.sort {
+            let order = sorted
+                .filter(|(active, _)| *active == sort)
+                .map(|(_, desc)| desc);
+            activate_button(
+                sort_header(
+                    t,
+                    column.title,
+                    column.short,
+                    column.width,
+                    column.right,
+                    order,
+                )
+                .key(format!("{key}-sort-{index}")),
                 move |state, _| Action::Sort(sort).apply(state),
-            );
-        }
+            )
+        } else {
+            cell_el(
+                column.title.into(),
+                column.width,
+                column.right,
+                UI_DETAIL,
+                t.quiet,
+            )
+        };
         header = header.child(head);
     }
     let mut body = col()
@@ -429,13 +431,14 @@ pub fn table(t: Theme, spec: Table<'_>) -> El {
             .py(CONTROL_GAP)
             .fill(selection_fill(t, spec.selected));
         for (value, column) in spec.cells.into_iter().zip(columns) {
-            line = line.child(cell_el(
+            let item = cell_el(
                 value.text,
                 column.width,
                 column.right,
                 MONO,
                 value.ink.unwrap_or(ink),
-            ));
+            );
+            line = line.child(if column.wrap { item.wrap() } else { item });
         }
         if action != Action::None {
             line = activate_button(
@@ -452,7 +455,7 @@ pub fn table(t: Theme, spec: Table<'_>) -> El {
         body = body.child(line);
     }
     if empty_table {
-        body = body.child(label(empty, BODY, t.quiet).py(RELATED_GAP).wrap());
+        body = body.child(missing(t, empty).py(RELATED_GAP));
     }
     col()
         .key(format!("{key}-scroll"))
@@ -558,11 +561,16 @@ pub fn event_log(
             }
         })
         .collect();
-    let columns = [
-        Column::right("TIME", 72.0),
-        Column::left("KIND", 54.0),
-        Column::left("DETAIL", 180.0),
+    // Leave the remaining width to the event description, including on split panes.
+    let mut columns = [
+        Column::left("TIME", 106.0),
+        Column::left("KIND", 68.0),
+        Column {
+            wrap: true,
+            ..Column::left("DETAIL", 180.0)
+        },
     ];
+    columns[2].width += (t.content_width - 2. * INSET - table_width(&columns)).max(0.);
     let detail = match focus {
         Some(prn) => format!("{total} · G{prn:02} + GLOBAL"),
         None => format!("{total} EVENTS"),

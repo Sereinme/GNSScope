@@ -299,7 +299,7 @@ pub(in crate::workbench::diagnostics) fn view(
     .enumerate()
     {
         let ink = marker_inks(t)[index];
-        tools = tools.child(
+        tools = tools.child(activate_button(
             marker_button(
                 t,
                 key.into(),
@@ -316,13 +316,16 @@ pub(in crate::workbench::diagnostics) fn view(
                 "Click a bin, or select one with the arrow keys and press Enter"
             })
             .focusable(!disabled)
-            .disabled(disabled)
-            .on_press_tx(move |state: &mut State, tx| {
+            .disabled(disabled),
+            move |state, tx| {
                 let view = &mut state.diagnostics.charts.spectrum;
                 view.tool = if view.tool == tool { Tool::Seek } else { tool };
-                tx.focus(state.control_key(state.active_side(), "spectrum"), false);
-            }),
-        );
+                tx.focus(
+                    state.control_key(state.active_side(), "spectrum"),
+                    tx.by_keys(),
+                );
+            },
+        ));
     }
     let paint_data = Rc::clone(&data);
     let layout_data = Rc::clone(&data);

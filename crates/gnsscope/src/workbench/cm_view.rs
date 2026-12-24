@@ -190,16 +190,16 @@ pub(super) fn view(s: &State, cm: &Preview, t: Theme) -> El {
                 )
                 .child(literal(cm.key(), MONO, t.muted).key("cm-key"))
                 .child(el().grow(1.))
-                .child(
+                .child(activate_button(
                     button(
                         t,
                         "cm-export",
                         l.choose("Diagnostics CSV", "诊断 CSV"),
                         false,
                         false,
-                    )
-                    .on_press_tx(State::export_csv),
-                ),
+                    ),
+                    State::export_csv,
+                )),
         )
         .child(limits(s, t))
         .child(divider(t));
@@ -236,47 +236,12 @@ pub(super) fn view(s: &State, cm: &Preview, t: Theme) -> El {
                 .center_y()
                 .gap(ITEM_GAP)
                 .flex_wrap()
-                .child(
-                    icon_button(t, "first-epoch", "First epoch", Icon::First, false, i == 0)
-                        .on_press(|s: &mut State| s.select(0)),
-                )
-                .child(
-                    icon_button(
-                        t,
-                        "previous-epoch",
-                        "Previous epoch",
-                        Icon::Previous,
-                        false,
-                        i == 0,
-                    )
-                    .on_press(|s: &mut State| s.select(s.cursor().saturating_sub(1))),
-                )
-                .child(
-                    icons::replay_button(t, s.transport.playing, s.last() == 0)
-                        .on_press(State::play),
-                )
-                .child(
-                    icon_button(
-                        t,
-                        "next-epoch",
-                        "Next epoch",
-                        Icon::Next,
-                        false,
-                        i == s.last(),
-                    )
-                    .on_press(|s: &mut State| s.select(s.cursor() + 1)),
-                )
-                .child(
-                    icon_button(
-                        t,
-                        "last-epoch",
-                        "Last epoch",
-                        Icon::Last,
-                        false,
-                        i == s.last(),
-                    )
-                    .on_press(|s: &mut State| s.select(s.last())),
-                )
+                .child(timeline::epoch_controls(
+                    s,
+                    t,
+                    ITEM_GAP,
+                    ["first-epoch", "previous-epoch", "next-epoch", "last-epoch"],
+                ))
                 .child(
                     literal(
                         format!("{} {index} / {}", l.choose("Epoch", "历元"), cm.epoch_count),

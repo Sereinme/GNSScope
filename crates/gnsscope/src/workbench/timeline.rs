@@ -13,8 +13,53 @@ mod event_tests;
 
 pub(super) const NARROW_CONTROLS_WIDTH: f32 = 700.;
 
+/// L1, CM and CNAV use the same transport, with distinct automation keys.
+pub(super) fn epoch_controls(s: &State, t: Theme, gap: f32, keys: [&'static str; 4]) -> El {
+    let [first, prev, next, last] = keys;
+    let at_start = s.cursor() == 0;
+    let at_end = s.cursor() >= s.last();
+    let step = |key, title, icon, disabled, shortcut: &'static str, action: fn(&mut State)| {
+        let item = icon_button(t, key, title, icon, false, disabled).help_keys([shortcut]);
+        activate_button(item, move |s, tx| {
+            action(s);
+            if tx.by_keys() && (s.cursor() == 0 || s.cursor() == s.last()) {
+                tx.return_focus(if s.cursor() == 0 { next } else { prev }, true);
+            }
+        })
+    };
+    row()
+        .center_y()
+        .gap(gap)
+        .child(step(
+            first,
+            "First epoch",
+            Icon::First,
+            at_start,
+            "Home",
+            |s| s.select(0),
+        ))
+        .child(step(
+            prev,
+            "Previous epoch",
+            Icon::Previous,
+            at_start,
+            "←",
+            |s| s.select(s.cursor().saturating_sub(1)),
+        ))
+        .child(activate_button(
+            icons::replay_button(t, s.transport.playing, s.last() == 0),
+            |s, _| s.play(),
+        ))
+        .child(step(next, "Next epoch", Icon::Next, at_end, "→", |s| {
+            s.select(s.cursor() + 1)
+        }))
+        .child(step(last, "Last epoch", Icon::Last, at_end, "End", |s| {
+            s.select(s.last())
+        }))
+}
+
 pub(super) fn follow_button(s: &State, t: Theme) -> El {
-    icon_button(
+    let button = icon_button(
         t,
         "follow",
         if s.follow {
@@ -26,8 +71,8 @@ pub(super) fn follow_button(s: &State, t: Theme) -> El {
         s.follow,
         false,
     )
-    .checked(s.follow)
-    .on_press(|s: &mut State| {
+    .checked(s.follow);
+    activate_button(button, |s, _| {
         s.follow = !s.follow;
         if s.follow {
             s.transport.playing = false;
@@ -267,73 +312,27 @@ pub(super) fn view(s: &State, t: Theme, width: f32) -> El {
     } else {
         (ITEM_GAP, RELATED_GAP, GROUP_GAP)
     };
-    let replay = row()
-        .key("timeline-replay")
-        .center_y()
-        .gap(control_gap)
-        .child(
-            icon_button(
-                t,
-                "first-epoch",
-                "First epoch",
-                Icon::First,
-                false,
-                selected == 0,
-            )
-            .help_keys(["Home"])
-            .on_press(|s: &mut State| s.select(0)),
-        )
-        .child(
-            icon_button(
-                t,
-                "prev-epoch",
-                "Previous epoch",
-                Icon::Previous,
-                false,
-                selected == 0,
-            )
-            .help_keys(["←"])
-            .on_press(|s: &mut State| s.select(s.cursor().saturating_sub(1))),
-        )
-        .child(icons::replay_button(t, tr.playing, n < 2).on_press(State::play))
-        .child(
-            icon_button(
-                t,
-                "next-epoch",
-                "Next epoch",
-                Icon::Next,
-                false,
-                selected + 1 >= n,
-            )
-            .help_keys(["→"])
-            .on_press(|s: &mut State| s.select(s.cursor() + 1)),
-        )
-        .child(
-            icon_button(
-                t,
-                "last-epoch",
-                "Last epoch",
-                Icon::Last,
-                false,
-                selected + 1 >= n,
-            )
-            .help_keys(["End"])
-            .on_press(|s: &mut State| s.select(s.last())),
-        );
+    let replay = epoch_controls(
+        s,
+        t,
+        control_gap,
+        ["first-epoch", "prev-epoch", "next-epoch", "last-epoch"],
+    )
+    .key("timeline-replay");
     let mut bar = row()
         .center_y()
         .gap(related_gap)
         .child(replay)
-        .child(
+        .child(activate_button(
             button(t, "play-rate", speed, false, false)
                 .label(i18n::tr("Replay speed"))
                 .a11y_value(speed)
                 .help(i18n::tr("Replay speed"))
                 .help_delay(HELP_DELAY)
                 .fill(Color::TRANSPARENT)
-                .min_w(if narrow { 32. } else { 36. })
-                .on_press(|s: &mut State| s.transport.speed = (s.transport.speed + 1) % 5),
-        )
+                .min_w(if narrow { 32. } else { 36. }),
+            |s, _| s.transport.speed = (s.transport.speed + 1) % 5,
+        ))
         .child(readout);
     let extra = if tr.anchor.is_some() { 100. } else { 0. } + if s.busy() { 30. } else { 0. };
     let mut spacer = el()
@@ -348,7 +347,7 @@ pub(super) fn view(s: &State, t: Theme, width: f32) -> El {
     }
     if s.completed_run_id().is_some() && n > 0 {
         let open = s.research.panel == Some(crate::research::Panel::Notes);
-        bar = bar.child(
+        bar = bar.child(activate_button(
             icon_button(
                 t,
                 "timeline-annotations",
@@ -358,15 +357,15 @@ pub(super) fn view(s: &State, t: Theme, width: f32) -> El {
                 false,
             )
             .expanded(open)
-            .a11y_value(s.annotations().len().to_string())
-            .on_press(|s: &mut State| {
+            .a11y_value(s.annotations().len().to_string()),
+            |s, _| {
                 if s.research.panel == Some(crate::research::Panel::Notes) {
                     s.close_research();
                 } else {
                     s.show_research(crate::research::Panel::Notes);
                 }
-            }),
-        );
+            },
+        ));
     }
     bar = bar.child(spacer);
     if !narrow && s.busy() && matches!(s.selection, Selection::Latest) {
@@ -376,7 +375,7 @@ pub(super) fn view(s: &State, t: Theme, width: f32) -> El {
         .key("timeline-reference")
         .center_y()
         .gap(control_gap)
-        .child(
+        .child(activate_button(
             icon_button(
                 t,
                 "reference-time",
@@ -389,15 +388,15 @@ pub(super) fn view(s: &State, t: Theme, width: f32) -> El {
                 tr.anchor.is_some(),
                 false,
             )
-            .checked(tr.anchor.is_some())
-            .on_press(|s: &mut State| {
+            .checked(tr.anchor.is_some()),
+            |s, _| {
                 s.transport.anchor = if s.transport.anchor.is_some() {
                     None
                 } else {
                     Some(s.cursor_ms())
                 }
-            }),
-        );
+            },
+        ));
     if let Some(delta) = delta {
         reference = reference.child(delta);
     }
@@ -411,31 +410,31 @@ pub(super) fn view(s: &State, t: Theme, width: f32) -> El {
     } else {
         metric.title()
     };
-    bar = bar.child(reference).child(
+    bar = bar.child(reference).child(activate_button(
         button(t, "metric", metric_label, false, false)
             .px(4.)
             .label(i18n::tr("Cycle timeline measurement"))
             .a11y_value(i18n::tr(metric.title()))
             .help(i18n::tr("Cycle timeline measurement"))
-            .help_delay(HELP_DELAY)
-            .on_press(|s: &mut State| s.transport.metric = s.transport.metric.next()),
-    );
+            .help_delay(HELP_DELAY),
+        |s, _| s.transport.metric = s.transport.metric.next(),
+    ));
     let zoom = row()
         .key("timeline-zoom")
         .center_y()
         .gap(control_gap)
         .ml(group_gap - related_gap)
-        .child(
-            icon_button(t, "zoom-out", "Zoom out", Icon::Minus, false, tr.level == 0)
-                .on_press(|s: &mut State| s.transport.level = s.transport.level.saturating_sub(1)),
-        )
+        .child(activate_button(
+            icon_button(t, "zoom-out", "Zoom out", Icon::Minus, false, tr.level == 0),
+            |s, _| s.transport.level = s.transport.level.saturating_sub(1),
+        ))
         .child(
             label(format!("{}×", 1u32 << tr.level), MONO, t.muted)
                 .key("zoom-level")
                 .w(if narrow { 30. } else { 34. })
                 .align(rune::Align::Center),
         )
-        .child(
+        .child(activate_button(
             icon_button(
                 t,
                 "zoom-in",
@@ -443,11 +442,11 @@ pub(super) fn view(s: &State, t: Theme, width: f32) -> El {
                 Icon::Plus,
                 false,
                 tr.level >= 8 || span < 4,
-            )
-            .on_press(|s: &mut State| s.transport.level = (s.transport.level + 1).min(8)),
-        );
+            ),
+            |s, _| s.transport.level = (s.transport.level + 1).min(8),
+        ));
     bar = bar
-        .child(
+        .child(activate_button(
             icon_button(
                 t,
                 "events",
@@ -457,9 +456,9 @@ pub(super) fn view(s: &State, t: Theme, width: f32) -> El {
                 false,
             )
             .expanded(tr.event_log)
-            .controls("event-list")
-            .on_press(|s: &mut State| s.set_event_log(!s.transport.event_log)),
-        )
+            .controls("event-list"),
+            |s, _| s.set_event_log(!s.transport.event_log),
+        ))
         .child(zoom);
     col()
         .key("timeline-panel")
@@ -499,7 +498,7 @@ pub(super) fn events(s: &State, t: Theme, cx: &Cx<State>) -> El {
                 .flex_wrap()
                 .child(label("Receiver events", TITLE, t.ink))
                 .child(el().grow(1.))
-                .child(
+                .child(activate_button(
                     icon_button(
                         t,
                         "prev-event",
@@ -508,16 +507,16 @@ pub(super) fn events(s: &State, t: Theme, cx: &Cx<State>) -> El {
                         false,
                         false,
                     )
-                    .help_keys(["Shift", "←"])
-                    .on_press(|s: &mut State| s.step_event(false)),
-                )
-                .child(
+                    .help_keys(["Shift", "←"]),
+                    |s, _| s.step_event(false),
+                ))
+                .child(activate_button(
                     icon_button(t, "next-event", "Next event", Icon::Next, false, false)
-                        .help_keys(["Shift", "→"])
-                        .on_press(|s: &mut State| s.step_event(true)),
-                )
+                        .help_keys(["Shift", "→"]),
+                    |s, _| s.step_event(true),
+                ))
                 .child(input)
-                .child(
+                .child(activate_button(
                     icon_button(
                         t,
                         "jump",
@@ -525,9 +524,9 @@ pub(super) fn events(s: &State, t: Theme, cx: &Cx<State>) -> El {
                         Icon::Follow,
                         false,
                         false,
-                    )
-                    .on_press(State::jump_input),
-                ),
+                    ),
+                    |s, _| s.jump_input(),
+                )),
         );
     event_log::body(s, t, cx, list)
 }

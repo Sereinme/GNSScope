@@ -2,7 +2,7 @@ use super::explorer::{Camera, Mode, matches_grid};
 use super::matrix::{FLOOR_DB, Scan, Span, level, relative, tiles};
 use super::{PLOT_RADIUS, surface};
 use crate::telemetry::AcqGrid;
-use crate::workbench::{BODY, GROUP_GAP, ITEM_GAP, MONO, RELATED_GAP, Theme, label};
+use crate::workbench::{AXIS_LABEL, BODY, GROUP_GAP, ITEM_GAP, MONO, RELATED_GAP, Theme, label};
 use crate::{State, i18n};
 use rune::{
     Color, Cursor, Drag, El, Key, LineCap, Phase, Shape, Tx, canvas, canvas_with, col, el, row,
@@ -457,9 +457,9 @@ fn readout(chart: &Chart, width: f32, language: crate::preferences::Language) ->
         .gap(ITEM_GAP)
         .center_y()
         .child(label(legend, BODY, t.muted))
-        .child(label(low, MONO, t.muted))
+        .child(label(low, AXIS_LABEL, t.muted))
         .child(scale)
-        .child(label(high, MONO, t.muted));
+        .child(label(high, AXIS_LABEL, t.muted));
     // Budget for the longer pinned label and legend, including the sign, full chip
     // range and dB suffix. Use the same break when the pointer or power scale changes.
     let inline_width = match language {
@@ -504,7 +504,7 @@ fn x_ticks(t: Theme, span: Span, single: Option<f64>, divisions: usize) -> El {
     if let Some(value) = single {
         return ticks
             .justify_center()
-            .child(label(tick(value, span), MONO, t.muted));
+            .child(label(tick(value, span), AXIS_LABEL, t.muted));
     }
     let step = 1.0 / divisions as f32;
     for i in 0..=divisions {
@@ -516,7 +516,7 @@ fn x_ticks(t: Theme, span: Span, single: Option<f64>, divisions: usize) -> El {
             (step, row().justify_center())
         };
         let value = tick(span.at(i as f64 / divisions as f64), span);
-        let text = label(&value, MONO, t.muted);
+        let text = label(&value, AXIS_LABEL, t.muted);
         let text = if divisions == 2 {
             text.truncate().help_when_truncated(value)
         } else {
@@ -532,12 +532,12 @@ fn y_ticks(t: Theme, span: Span, height: f32, width: f32, n: usize) -> El {
     if n == 0 {
         return ticks
             .justify_center()
-            .child(label(tick(span.at(0.5), span), MONO, t.muted));
+            .child(label(tick(span.at(0.5), span), AXIS_LABEL, t.muted));
     }
     for i in (0..=n).rev() {
         ticks = ticks.child(label(
             tick(span.at(i as f64 / n as f64), span),
-            MONO,
+            AXIS_LABEL,
             t.muted,
         ));
     }
@@ -628,7 +628,11 @@ fn slice(chart: &Chart, plot: Plot, height: f32) -> El {
         [1.0, 0.5, 0.0]
     };
     for value in powers {
-        vertical = vertical.child(label(value.to_string().replace('-', "−"), MONO, t.muted));
+        vertical = vertical.child(label(
+            value.to_string().replace('-', "−"),
+            AXIS_LABEL,
+            t.muted,
+        ));
     }
     col()
         .min_w(0.0)

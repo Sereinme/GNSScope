@@ -132,7 +132,9 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "MEAN" | "Mean" => "均值",
         "PEAK" | "Peak" => "峰值",
         "SEEN %" => "可见率 %",
-        "Sorted" => "已排序",
+        "Sort by" => "排序依据",
+        "Ascending" => "升序",
+        "Descending" => "降序",
         "Satellite observations" => "卫星观测量",
         "USED" | "Used" => "使用",
         "EXCL" => "排除",
@@ -166,10 +168,10 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "DOPPLER" => "多普勒",
         "SCANS (RUN)" => "总扫描次数",
         "No peak" => "无峰值",
-        "PEAK/MEAN" => "峰均比",
+        "PEAK/MEAN" | "RATIO" => "峰均比",
         "CODE chip" => "码相位 chip",
         "AT s" => "时刻 s",
-        "LATEST s" => "最近 s",
+        "LATEST s" | "TIME s" => "最近 s",
         "SCANS" => "扫描次数",
         "RESULT" => "结果",
         "CHANNEL" => "通道",
@@ -497,16 +499,7 @@ pub(super) fn dynamic(s: &str) -> Option<String> {
     {
         return Some(format!("游标附近的事件 {range} / {total}"));
     }
-    for suffix in [
-        " ↑",
-        " ↓",
-        " ▲",
-        " ▼",
-        "▲",
-        "▼",
-        " · MEAN / MAX",
-        " · TICKS: ACQ / REACQ / LOSS",
-    ] {
+    for suffix in [" ↑", " ↓", " · MEAN / MAX", " · TICKS: ACQ / REACQ / LOSS"] {
         if let Some(label) = s.strip_suffix(suffix) {
             let tail = match suffix {
                 " · MEAN / MAX" => " · 均值 / 最大值",

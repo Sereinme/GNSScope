@@ -318,64 +318,43 @@ pub(super) fn view(s: &State, data: &Snapshot, t: Theme) -> El {
                 )
                 .key("l2c-progress"),
             )
-            .child(
-                icon_button(t, "l2c-cancel", "Cancel analysis", Icon::Stop, false, false)
-                    .on_press(State::cancel),
-            );
+            .child(activate_button(
+                icon_button(
+                    t,
+                    "l2c-cancel",
+                    if s.stopping() {
+                        "Stopping"
+                    } else {
+                        "Cancel analysis"
+                    },
+                    Icon::Stop,
+                    false,
+                    s.stopping(),
+                ),
+                |s, _| s.cancel(),
+            ));
     } else {
-        bar = bar.child(
+        bar = bar.child(activate_button(
             button(
                 t,
                 "l2c-export",
                 l.choose("Export epochs CSV", "导出历元 CSV"),
                 false,
                 false,
-            )
-            .on_press_tx(State::export_csv),
-        );
+            ),
+            State::export_csv,
+        ));
     }
     let controls = row()
         .center_y()
         .gap(ITEM_GAP)
         .flex_wrap()
-        .child(
-            icon_button(t, "l2c-first", "First epoch", Icon::First, false, i == 0)
-                .on_press(|s: &mut State| s.select(0)),
-        )
-        .child(
-            icon_button(
-                t,
-                "l2c-prev",
-                "Previous epoch",
-                Icon::Previous,
-                false,
-                i == 0,
-            )
-            .on_press(|s: &mut State| s.select(s.cursor().saturating_sub(1))),
-        )
-        .child(icons::replay_button(t, s.transport.playing, s.last() == 0).on_press(State::play))
-        .child(
-            icon_button(
-                t,
-                "l2c-next",
-                "Next epoch",
-                Icon::Next,
-                false,
-                i == s.last(),
-            )
-            .on_press(|s: &mut State| s.select(s.cursor() + 1)),
-        )
-        .child(
-            icon_button(
-                t,
-                "l2c-last",
-                "Last epoch",
-                Icon::Last,
-                false,
-                i == s.last(),
-            )
-            .on_press(|s: &mut State| s.select(s.last())),
-        )
+        .child(timeline::epoch_controls(
+            s,
+            t,
+            ITEM_GAP,
+            ["l2c-first", "l2c-prev", "l2c-next", "l2c-last"],
+        ))
         .child(
             literal(
                 format!("{} {} / {}", l.choose("Epoch", "历元"), i + 1, data.len()),
@@ -578,7 +557,11 @@ mod tests {
                     rt.frame(0.4);
                     assert_eq!(
                         rt.help_tooltip().map(|(text, _)| text),
-                        Some(if zh { "下一历元" } else { "Next epoch" })
+                        Some(if zh {
+                            "下一历元 →"
+                        } else {
+                            "Next epoch →"
+                        })
                     );
                     rt.pointer_leave();
                     rt.frame(0.02);
@@ -670,6 +653,33 @@ mod tests {
             assert_eq!(cursor(&rt), "0.800 s");
             send(&mut rt, Key::Home);
             assert_eq!(cursor(&rt), "0.200 s");
+            for (key, action, expected, disabled) in [
+                (
+                    "l2c-last",
+                    Key::Text(" ".into()),
+                    "1.000 s",
+                    ["l2c-next", "l2c-last"],
+                ),
+                (
+                    "l2c-first",
+                    Key::Enter,
+                    "0.200 s",
+                    ["l2c-prev", "l2c-first"],
+                ),
+            ] {
+                rt.update(move |_, tx| tx.focus(key, true));
+                rt.frame(0.2);
+                send(&mut rt, action);
+                assert_eq!(cursor(&rt), expected);
+                assert!(!rt.state.transport.playing);
+                for name in disabled {
+                    assert!(
+                        rt.elements()
+                            .iter()
+                            .any(|n| n.key.as_deref() == Some(name) && !n.focusable)
+                    );
+                }
+            }
         }
         let mut rt = Runtime::new(
             l5_state(l5_run(false), (540., 520.)),
