@@ -36,6 +36,12 @@ At a no-fix epoch, inspect Q5 locks, I5 CRC-valid frames, MT10 health and qualif
 
 ## Workbench
 
+The skippable launch animation holds the dial for 450 ms, draws the orbit and
+pauses on the completed mark before docking it in the title bar. It takes about
+2.8 seconds at normal frame rates. Restoring a saved run continues behind it.
+Click or press Escape to skip the animation without cancelling the restore.
+The startup preference and the system Reduce Motion setting both bypass it.
+
 - **Runs** shows the current job, pending queue, and searchable library. **New analysis**
   opens an editable draft. The [draft](../crates/gnsscope/src/workbench/draft.rs)
   offers file selection, drag and drop, receiver presets and a simulated preview

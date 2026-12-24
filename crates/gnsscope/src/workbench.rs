@@ -451,11 +451,14 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     i18n::render(state.ui.language, || {
         let t = Theme::for_window(state.ui, cx);
         cx.help_look(icons::help_look(t));
-        let feedback = ReplayFeedback::current(state);
-        let launch = state
-            .launch
-            .as_ref()
-            .filter(|_| feedback.is_none() && !t.reduced_motion);
+        // Restoring a saved run starts before the first frame. Let the read finish
+        // behind the cover and show any outstanding status once it is dismissed.
+        let launch = state.launch.as_ref().filter(|_| !t.reduced_motion);
+        let feedback = if launch.is_some() {
+            None
+        } else {
+            ReplayFeedback::current(state)
+        };
         let root = shell::view(state, t, cx, launch.is_some(), feedback);
         // A second request for the same ID can reuse the mounted button.
         if matches!(feedback, Some(ReplayFeedback::Loading(_))) {

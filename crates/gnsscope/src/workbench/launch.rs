@@ -10,6 +10,12 @@ use std::{
 };
 
 const ART: &str = include_str!("../../assets/GNSScope.svg");
+// Keep the artwork's keyframes in their own time base. At normal frame rates
+// the opening dial holds for 450 ms and the completed mark rests for 250 ms.
+const OPENING: f64 = 0.45;
+const SPEED: f64 = 0.8;
+const REST: f64 = 0.25;
+const MARK_READY: f64 = 1.08;
 const DEPART: f32 = 1.14;
 const ARRIVE: f32 = 1.64;
 const END: f32 = 1.68;
@@ -84,9 +90,28 @@ fn position(d: f32) -> [f32; 2] {
     ]
 }
 
+#[derive(Default)]
+struct Clock {
+    last: Option<f64>,
+    elapsed: f64,
+}
+
+impl Clock {
+    fn advance(&mut self, now: f64) {
+        if let Some(last) = self.last.replace(now) {
+            // A slow first draw or a stalled restore must not eat the animation.
+            self.elapsed += (now - last).clamp(0., 0.1);
+        }
+    }
+
+    fn time(&self) -> f32 {
+        let moving = (self.elapsed - OPENING).max(0.) * SPEED;
+        (moving - (moving - MARK_READY).clamp(0., REST * SPEED)) as f32
+    }
+}
+
 pub(crate) struct Launch {
-    origin: Option<f64>,
-    seconds: f32,
+    clock: Clock,
     pixels: Pixels,
     // Only visit colored texels. The high-resolution gradient comes from the SVG.
     sweep: Vec<(usize, f32, u8)>,
@@ -105,6 +130,10 @@ impl Launch {
         {
             return None;
         }
+        Self::animation()
+    }
+
+    pub(crate) fn animation() -> Option<Self> {
         let image = rune::image::png_rgba8(include_bytes!("../../assets/orbit.png")).ok()?;
         let size = image.width();
         let step = 1024. / size as f32;
@@ -125,8 +154,7 @@ impl Launch {
         let pixels = Pixels::new();
         pixels.set(size, size, buffer.clone());
         Some(Self {
-            origin: None,
-            seconds: 0.,
+            clock: Clock::default(),
             pixels,
             sweep,
             buffer,
@@ -135,16 +163,17 @@ impl Launch {
     }
 
     fn head(&self) -> f32 {
-        LENGTH * ease(self.seconds, -0.03, 0.96)
+        LENGTH * ease(self.clock.time(), -0.03, 0.96)
     }
 
     pub(crate) fn advance(&mut self, clock: f64, tx: &mut Tx) -> bool {
-        let then = self.seconds;
-        self.seconds = (clock - *self.origin.get_or_insert(clock)) as f32;
-        if self.seconds >= END {
+        let then = self.clock.time();
+        self.clock.advance(clock);
+        let now = self.clock.time();
+        if now >= END {
             return false;
         }
-        if then < 0.96 && self.seconds != then {
+        if then < 0.96 && now != then {
             // A render still holding the last frame can prevent buffer recycling.
             if self.buffer.is_empty() {
                 let Some((_, _, frame)) = self.pixels.to_rgba() else {
@@ -167,7 +196,7 @@ impl Launch {
     // Coordinates relative to the artboard. The final image uses the cropped
     // master, while the orbit and star still use the original design coordinates.
     fn flight(&self, cx: &Cx<State>) -> [f32; 3] {
-        let p = ease(self.seconds, DEPART, ARRIVE);
+        let p = ease(self.clock.time(), DEPART, ARRIVE);
         let source = [X + ICON_CROP, Y + ICON_CROP, ICON_SIZE];
         if p == 0. {
             return source;
@@ -202,7 +231,7 @@ impl Launch {
 
     pub(super) fn overlay(&self, t: Theme, cx: &Cx<State>) -> El {
         let chrome = cx.chrome_insets();
-        let time = self.seconds;
+        let time = self.clock.time();
         let reveal = ease(time, 0.51, 0.93);
         let [left, top, size] = self.flight(cx);
         let blend = ease(time, 1.24, 1.56);
@@ -390,6 +419,26 @@ mod tests {
     use rune::{ChromeInsets, Env, Runtime};
 
     #[test]
+    fn launch_clock_holds_the_dial_and_wordmark_even_after_a_slow_first_draw() {
+        let mut clock = Clock::default();
+        clock.advance(8.);
+        clock.advance(12.);
+        assert_eq!(clock.time(), 0.);
+        for tick in 1..=272 {
+            clock.advance(12. + tick as f64 / 100.);
+            match tick {
+                1..=34 => assert_eq!(clock.time(), 0.),
+                36..=169 => assert!((0.0..1.08).contains(&clock.time())),
+                170..=195 => assert_eq!(clock.time(), MARK_READY as f32),
+                240 => assert!((DEPART..ARRIVE).contains(&clock.time())),
+                268 => assert!((ARRIVE..END).contains(&clock.time())),
+                272 => assert!(clock.time() >= END),
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
     fn toolbar_thumbnail_keeps_the_master_colors_and_transparent_rim() {
         let (w, h, bytes) = ICON.to_rgba().unwrap();
         assert_eq!((w, h), (112, 112));
@@ -414,14 +463,9 @@ mod tests {
         ] {
             let mut state = State::default();
             state.ui.scheme = scheme;
-            state.launch = Some(Launch {
-                origin: None,
-                seconds: ARRIVE,
-                pixels: Pixels::new(),
-                sweep: Vec::new(),
-                buffer: Vec::new(),
-                size: 0,
-            });
+            let mut launch = Launch::animation().unwrap();
+            launch.clock.elapsed = 2.78;
+            state.launch = Some(launch);
             let mut rt = Runtime::new(
                 state,
                 crate::workbench::view,

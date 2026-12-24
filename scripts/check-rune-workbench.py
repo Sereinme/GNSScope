@@ -2247,16 +2247,19 @@ def main():
                     check_timeline(screen, name, 0, 12_000)
             assert len(backgrounds) == 2, language
 
-        sweep = render('launch-sweep', size='540x520', launch_at=0.40)
-        held = render('launch-held', launch_at=1.18)
+        start = render('launch-start', size='540x520', launch_at=0.05)
+        pause = render('launch-pause', size='540x520', launch_at=0.40)
+        sweep = render('launch-sweep', size='540x520', launch_at=0.95)
+        held = render('launch-held', launch_at=1.92)
+        assert start['launch-star']['rect'] == pause['launch-star']['rect'] != sweep['launch-star']['rect']
         assert held['launch-wordmark']['text'] == 'GNSScope'
         assert held['launch-star']['rect'][2] > sweep['launch-star']['rect'][2]
         if MACOS:
             assert sweep['skip-launch']['rect'][1] >= 44
         # Match the visible SVG canvas, not the smaller titlebar layout slot.
         for size, scale in (('540x520', 1), ('1080x760', 2), ('1568x900', 1)):
-            mid = render('flight-' + size, size=size, scale=scale, launch_at=1.4)
-            dock = render('land-' + size, size=size, scale=scale, launch_at=1.66)
+            mid = render('flight-' + size, size=size, scale=scale, launch_at=2.45)
+            dock = render('land-' + size, size=size, scale=scale, launch_at=2.78)
             x, y, w, h = mid['launch-mark']['rect']
             gx, gy, gw, gh = dock['workbench-glyph']['rect']
             ax, ay, aw, ah = mid['launch-art']['rect']
@@ -2269,13 +2272,22 @@ def main():
                 assert frame['workbench-glyph']['layerOpacity'] == 0, size
                 assert frame['launch-mark']['layerOpacity'] == 1, size
             assert dock['launch-mark']['rect'] == dock['workbench-glyph']['rect'], size
-        for screen in (render('launch-end', launch_at=1.8),
-                       render('launch-skip-flight', 'skip-launch', launch_at=1.55, first_tap=1.4),
+        for screen in (render('launch-end', launch_at=2.95),
+                       render('launch-skip-flight', 'skip-launch', launch_at=2.6, first_tap=2.45),
                        render('launch-esc', launch_at=0.6, escape=True),
                        render('launch-skip', 'skip-launch', launch_at=0.6)):
             assert 'launch-screen' not in screen and 'open-iq' not in screen
             assert screen['workbench-glyph']['layerOpacity'] == 1
             assert screen['cursor-time']['text'] == 'T + 4.000 s'
+        seed = render('launch-seed', 'demo-observations', 'next-epoch')
+        assert seed['cursor-time']['text'] == 'T + 4.100 s'
+        for size in ('540x520', '1568x900'):
+            for at in (1.92, 2.95):
+                # Reopen the same library. render_case intentionally omits saved cursors.
+                restored = render(f'launch-restore-{size}-{at}', size=size, library='launch-seed', launch_at=at)
+                assert ('launch-screen' in restored) == (at == 1.92)
+                assert restored['current-run-1']['text'] == '#1'
+                assert restored['cursor-time']['text'] == seed['cursor-time']['text']
         prefs('disable-launch', 'pref-launch', library='motion')
         assert 'launch-screen' not in render('motion-off', library='motion', launch_at=0.6)
         prefs('enable-launch', 'pref-launch', 'language-zh', 'settings-appearance', 'scheme-light', library='motion')

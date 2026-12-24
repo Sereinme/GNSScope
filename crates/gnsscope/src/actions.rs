@@ -469,10 +469,7 @@ pub(super) fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return event.key != Key::Tab;
     }
-    if s.launch.take().is_some()
-        && s.loading_replay().is_none()
-        && matches!(event.key, Key::Escape | Key::Enter | Key::Text(_))
-    {
+    if s.launch.take().is_some() && matches!(event.key, Key::Escape | Key::Enter | Key::Text(_)) {
         return true;
     }
     if s.shortcuts {
