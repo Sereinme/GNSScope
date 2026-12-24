@@ -2,7 +2,7 @@
 
 [#171](https://github.com/Sereinme/GNSScope/issues/171) · macOS arm64 · Release · [Regression](../../../crates/gnss-core/tests/l1_dynamic_time.rs) · [Fixture generator](../../../scripts/l1_dynamic_fixture.py)
 
-The clean five-satellite recording produced no accepted fix on the original receiver at either of the first two starting samples below. With the corrected bit clock, both starts produced 251 consecutive fixes from second 49 to second 299. Every accepted solution used five satellites. All four runs needed **zero integer-millisecond corrections**. These results describe a controlled simulation.
+The clean five-satellite recording produced no accepted fix on the original receiver at either of the first two starting samples below. With the corrected bit clock, both starts produced 251 consecutive fixes from second 49 to second 299. Every accepted solution used five satellites. All four Raw WLS runs and their four filtered counterparts needed **zero integer-millisecond corrections**. These results describe a controlled simulation.
 
 ## Measurement and decision rules · 核对方法
 
@@ -14,7 +14,7 @@ Without a position prior or a continuing fix, four independent ranges determine 
 
 ## Results · 验证结果
 
-The table reports maxima over every decoded HOW, every raw range and every accepted fix. Offset is in complex samples. File time starts at the chosen offset. Absolute reference time includes the offset. The two unshifted runs matched on ordered event and observation digests.
+The table reports maxima over every decoded HOW, every raw range and every accepted Raw WLS fix with both filters off. Offset is in complex samples. File time starts at the chosen offset. Absolute reference time includes the offset. The two unshifted runs matched on ordered event and observation digests.
 
 | Offset | Read size and execution | HOWs | Ranges | Fixes | First fix | HOW error | Transmit time error | 3D position | 3D velocity | Corrected GPS time error |
 | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -28,6 +28,21 @@ The regression checks the end sample of each integration, common receive time ac
 The loss test drives all five channels to `Lost` immediately after second 60, leaving the IQ unchanged. All five were detected again in the first scan. Fixes cover 41–60 s, 63–65 s and 83–150 s. After the short bridge expired, the receiver waited for fresh time tags. It rejected four-satellite restarts at 77–82 s. The final interval contains 68 consecutive fixes.
 
 无先验的两个完整起点在首解后均连续得到 251 个五星解。偏移 2,537 个样点时，第 43–48 秒的四星候选均提示“冷启动需五星”。强制五星失锁后，第 63–65 秒短暂恢复定位，旧时标到期后暂停，待新电文齐备才从第 83 秒持续出解。全程没有通过放宽质量门限、指定接收机搜索的卫星或输入轨迹来获得定位。
+
+### Workbench filters · 工作台默认滤波
+
+[#235](https://github.com/Sereinme/GNSScope/issues/235) arose when the packaged workbench opened `five.LS4` with carrier smoothing and Kalman enabled. At [f9abc57](https://github.com/Sereinme/GNSScope/commit/f9abc5763c45b1624d3ca86be2a5c7d08581c786), the selected time first exceeded the 100 ns limit at 51 s. The pseudoranges shared a receive time derived from the latest transmit time plus 75 ms. Its offset changes as the satellite moves or another satellite becomes the reference. The Doppler measurements do not include that change.
+
+The streaming receiver now advances both filters by elapsed IQ samples. It measures the common time shift from the first accepted epoch, accounting for GPS week rollover. Hatch removes the shift in metres before integrating Doppler. Kalman removes it in seconds before predicting clock bias. Both restore the current reference for comparison with Raw WLS. A Doppler mean already covers the preceding PVT interval, so Hatch integrates it once. With instantaneous Doppler it uses the trapezoidal rule. A new tracking arc clears the affected satellite's smoother. A complete outage also clears the clock origin.
+
+| Offset | Execution | Selected Kalman fixes | Max 3D position error | Max 3D velocity error | Max corrected GPS time error |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 0 | 1 ms serial | 251 | 7.9298 m | 0.3866 m/s | 19.209 ns |
+| 0 | 37 ms parallel | 251 | 7.9298 m | 0.3866 m/s | 19.209 ns |
+| 2,537 | 13 ms parallel | 251 | 7.7067 m | 0.3853 m/s | 19.965 ns |
+| 37,829,961 | 17 ms parallel, forced loss | 91 | 9.6835 m | 0.3863 m/s | 22.061 ns |
+
+工作台直接导入 299.9 秒的 `five.LS4`，沿用下文的捕获与跟踪参数，保持载波平滑、Kalman 和历元多普勒平均开启。按积分结束样点匹配真值，只统计 `age_ms = 0` 的新解。重启回放后，251 个五星解的原始 WLS 候选与修复前逐历元一致。最终选中解的校正 GPST 误差 RMS 从 590.701 ns 降至 18.583 ns，最大值从 1,493.958 ns 降至 19.209 ns。三维位置误差 RMS 从 5.394 m 降至 5.361 m，速率误差 RMS 约为 0.020 m/s。表中的三维速度误差由核心测试按 ECEF 速度向量计算。
 
 ## Independent reference · 独立参考
 
@@ -55,5 +70,7 @@ The generator verifies all source inputs. Use a fresh output directory with 6 GB
 ## Recording checks · 实录与混合信号
 
 The [CTTC and LabSat 4 workloads](throughput.md) retained their first fixes at 25.1 s and 47 s. CTTC produced 750 fixes in 810 PVT outputs with 3,869 raw observations. LabSat 4 produced 63 in 99 with 827 raw observations. For each input, parallel acquisition, parallel tracking and both together matched serial execution on ordered events, observations, PVT and final state. CTTC passed the 100 s replay and forced-loss checks. After loss of three channels at epoch 79, positioning resumed at epoch 105. The receiver also passed all three native `.LS4` comparisons.
+
+The [benchmark](../../../crates/gnss-core/tests/receiver_benchmark.rs) uses Raw WLS on CTTC and enables both filters on LabSat 4. Relative to the build before #235, all four CTTC digests matched. LabSat 4 retained the same raw observations and final channel state. Its PVT digest changed with the filtered solutions, as did the event digest that includes those solutions. The recordings check continuity and reproducibility. The timing errors above use the independent simulation reference.
 
 The original 300 s simulation with partial spoofing was run separately, with all PRNs eligible and the default acquisition scheduler. It produced 282 candidate epochs, comprising 167 `ColdStartRejected`, 60 `NeedFifthSatellite` and 55 `NonConverged`. No solution was selected. Without a labeled per-satellite scenario and trajectory this observation establishes neither accuracy nor spoofing detection performance. See [#170](https://github.com/Sereinme/GNSScope/issues/170) and [#173](https://github.com/Sereinme/GNSScope/issues/173).

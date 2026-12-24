@@ -147,6 +147,16 @@ impl PositionVelocityKalman {
         position: &PvtSolution,
         velocity: Option<&VelocitySolution>,
     ) -> Option<KalmanSolution> {
+        self.update_with_bias(epoch_time_sow, position, velocity, position.clock_bias_s)
+    }
+
+    pub(super) fn update_with_bias(
+        &mut self,
+        epoch_time_sow: f64,
+        position: &PvtSolution,
+        velocity: Option<&VelocitySolution>,
+        clock_bias_s: f64,
+    ) -> Option<KalmanSolution> {
         if !position.converged {
             return None;
         }
@@ -159,6 +169,7 @@ impl PositionVelocityKalman {
                 position,
                 velocity,
                 measurement_noise,
+                clock_bias_s,
             );
         }
 
@@ -167,7 +178,7 @@ impl PositionVelocityKalman {
             .map(|last| (epoch_time_sow - last).clamp(0.0, 10.0))
             .unwrap_or(0.0);
         self.predict(dt);
-        self.measurement_update(position, velocity, measurement_noise)?;
+        self.measurement_update(position, velocity, measurement_noise, clock_bias_s)?;
         self.last_time_sow = Some(epoch_time_sow);
         Some(self.solution(epoch_time_sow))
     }
@@ -178,11 +189,12 @@ impl PositionVelocityKalman {
         position: &PvtSolution,
         velocity: Option<&VelocitySolution>,
         measurement_noise: KalmanMeasurementNoise,
+        clock_bias_s: f64,
     ) -> Option<KalmanSolution> {
         self.initialization_buffer.push(KalmanInitializationSample {
             epoch_time_sow,
             ecef: position.ecef,
-            clock_bias_m: position.clock_bias_s * C_LIGHT,
+            clock_bias_m: clock_bias_s * C_LIGHT,
             ecef_velocity_mps: velocity
                 .filter(|solution| solution.converged)
                 .map(|solution| solution.ecef_velocity_mps),
@@ -263,6 +275,7 @@ impl PositionVelocityKalman {
         position: &PvtSolution,
         velocity: Option<&VelocitySolution>,
         measurement_noise: KalmanMeasurementNoise,
+        clock_bias_s: f64,
     ) -> Option<()> {
         let has_velocity = velocity.is_some_and(|solution| solution.converged);
         let rows = if has_velocity { 8 } else { 4 };
@@ -282,7 +295,7 @@ impl PositionVelocityKalman {
                 }
             }
         }
-        z[3] = position.clock_bias_s * C_LIGHT;
+        z[3] = clock_bias_s * C_LIGHT;
         h[(3, 6)] = 1.0;
         r[(3, 3)] = measurement_noise.clock_bias_sigma_m.powi(2);
 

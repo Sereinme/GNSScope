@@ -1454,42 +1454,31 @@ impl StreamingPvtRunner {
         if let Some((_, timing)) = &mut self.timing {
             timing.observe_epoch(common_rx_sample, &epoch);
         }
-        let ephemerides = self.nav_state.ephemerides.clone();
-        let ephemeris_catalog = self.nav_state.ephemeris_catalog.clone();
-        let ionosphere = self.nav_state.ionosphere.clone();
-        let mut results = if ephemeris_catalog.is_empty() {
-            self.continuous_pvt.solve_epochs(
-                std::slice::from_ref(&epoch),
-                &ephemerides,
-                &ionosphere,
-                0.0,
-                0.0,
-                0.0,
-            )
-        } else {
-            self.continuous_pvt.solve_epochs_with_catalog(
-                std::slice::from_ref(&epoch),
-                &ephemeris_catalog,
-                &ionosphere,
-                0.0,
-                0.0,
-                0.0,
-            )
+        let sample = crate::pvt::continuous::SampleTime {
+            elapsed_s: common_rx_sample / self.config.sample_rate_hz,
+            doppler_average_s: self.config.average_doppler_over_pvt_epoch.then(|| {
+                self.config.doppler_epoch_window_samples() as f64 / self.config.sample_rate_hz
+            }),
         };
-        results.pop().map(|result| {
-            if let Some((_, timing)) = &mut self.timing {
-                timing.integer_ms_adjustments += epoch
-                    .pseudoranges
-                    .iter()
-                    .zip(&result.raw_pseudoranges)
-                    .filter(|(a, b)| a.pseudorange_m.to_bits() != b.pseudorange_m.to_bits())
-                    .count();
-            }
-            let mut output = result.to_output();
-            output.epoch_index = self.next_pvt_epoch_index;
-            self.next_pvt_epoch_index += 1;
-            output
-        })
+        let result = self.continuous_pvt.solve_streaming_epoch(
+            &epoch,
+            sample,
+            &self.nav_state.ephemerides,
+            &self.nav_state.ephemeris_catalog,
+            &self.nav_state.ionosphere,
+        )?;
+        if let Some((_, timing)) = &mut self.timing {
+            timing.integer_ms_adjustments += epoch
+                .pseudoranges
+                .iter()
+                .zip(&result.raw_pseudoranges)
+                .filter(|(a, b)| a.pseudorange_m.to_bits() != b.pseudorange_m.to_bits())
+                .count();
+        }
+        let mut output = result.to_output();
+        output.epoch_index = self.next_pvt_epoch_index;
+        self.next_pvt_epoch_index += 1;
+        Some(output)
     }
 
     pub fn solve_pvt_epoch_at_latest_sample(&mut self) -> Option<PvtEpochOutput> {
@@ -1693,6 +1682,8 @@ impl StreamingPvtRunner {
             );
             let mut active = ActiveTrackingChannel::new(tracker, now_ms);
             active.prior_edge = prior_edge;
+            // A bridged LNAV edge cannot restore the missing carrier samples.
+            self.continuous_pvt.reset_carrier_arc(result.prn);
             self.active_tracking.insert(result.prn, active);
         }
         self.channels.accept_acquisition(result, now_ms);
