@@ -39,11 +39,12 @@ Gatekeeper may block a downloaded ad-hoc-signed app. After verifying the source
 and checksum, use **System Settings → Privacy & Security → Open Anyway** if macOS
 offers it and local policy permits. Keep system-wide Gatekeeper settings enabled.
 
-For in-app updates from 0.8.1 onward, run the copied `GNSScope.app` from a
-writable parent directory outside `/Volumes`. A raw executable or renamed
-bundle uses **Settings → About → Official download** when a new release is
-available. The [update checks](validation/0.8.1/README.md#updates) describe
-the release attestation and how to locate a retained backup after a timeout.
+Run a copied app from a writable parent directory outside `/Volumes`. The
+0.8.3 preview accepts renamed bundles such as `GNSScope Workbench.app` after
+checking the bundle identifier and executable. Raw binaries, mounted images
+and translocated apps cannot update in place. Use **Settings → Updates** for
+[verification and recovery](validation/0.8.3/README.md#stable-updates). Published
+0.8.1 and 0.8.2 builds expect `GNSScope.app` and keep updates in [About](validation/0.8.1/README.md#updates).
 
 The default run library is
 `~/Library/Application Support/org.GNSScope.GNSScope/rune-runs.sqlite3`.

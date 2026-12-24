@@ -70,12 +70,15 @@ At a no-fix epoch, inspect Q5 locks, I5 CRC-valid frames, MT10 health and qualif
   each point from that satellite's snapshot at its original sample time. Hover
   previews all five rows together. Seeking also moves the global replay cursor.
   Unconfirmed channels contribute no measurements or cached navigation details.
-- **Settings** opens a separate Rune window for language, appearance, and startup
-  preferences. `Palette` defaults to `Graphite` and also offers `ClassicBlue`
+- **Settings** opens a separate 744 × 488 pt Rune window, minimum 490 × 400 pt.
+  General, Appearance, Updates and About stay in the navigation column while
+  the active pane scrolls. Up, Down, Home and End move between sections. Changes
+  save immediately. A failed save keeps the selection and offers **Save again**.
+  `Palette` defaults to `Graphite` and also offers `ClassicBlue`
   (Classic blue). `Scheme` selects System, Light, or Dark independently of the
   palette. The default scheme is Dark, and the accent is a separate preference.
   **About** shows the running Cargo version, platform and architecture locally.
-  It also holds the stable-channel controls and the optional startup check.
+  **Updates** owns the connection, consent, progress and recovery controls.
 
 At widths below 1080 pt, Runs, Analysis, and the right sidebar switch as alternate
 surfaces. On wider windows the two sidebars can be resized or hidden. Focus layout
@@ -380,7 +383,7 @@ require separate checks on the target platform.
 | [`config_view/inspector.rs`](../crates/gnsscope/src/workbench/config_view/inspector.rs), [`diagnostics/inspector.rs`](../crates/gnsscope/src/workbench/diagnostics/inspector.rs) | Render right-sidebar tabs and diagnose the live or pinned snapshot context. Plot-specific readouts use acquisition and chart state. |
 | [`observations/observation_history.rs`](../crates/gnsscope/src/workbench/observations/observation_history.rs), [`timeline/event_log.rs`](../crates/gnsscope/src/workbench/timeline/event_log.rs) | Derive observation availability and history plots, and group and filter saved events. |
 | [`archive.rs`](../crates/gnsscope/src/archive.rs), [`preferences.rs`](../crates/gnsscope/src/preferences.rs), [`layout.rs`](../crates/gnsscope/src/layout.rs) | Store run summaries, completed snapshots, pending jobs, and interface preferences in SQLite. |
-| [`updates.rs`](../crates/gnsscope/src/updates.rs), [`install.rs`](../crates/gnsscope/src/updates/install.rs), [`about.rs`](../crates/gnsscope/src/workbench/preferences_view/about.rs) | Check official stable releases, show progress, verify a package, then handle a confirmed installation after Rune exits. |
+| [`updates.rs`](../crates/gnsscope/src/updates.rs), [`install.rs`](../crates/gnsscope/src/updates/install.rs), [`software.rs`](../crates/gnsscope/src/workbench/preferences_view/software.rs) | Check official stable releases, show progress, verify a package, then handle an authorized installation after Rune exits. |
 
 The receiver owns the selected PVT solution. Timeline navigation, satellite focus,
 plot scales and A/B cursors operate on snapshots and leave receiver outputs and
@@ -417,18 +420,30 @@ annotations, preferences and WAL overhead.
 
 ### Updates and exit
 
-`interface.auto_update` defaults to false, including when older preferences omit
-the field. An enabled desktop checks once at launch on a worker. Headless runs
-skip the startup request. The settings window retains progress when hidden.
-The user confirms downloading and quitting separately. The receiver, replay
-and export paths work without network access or GitHub CLI.
+`interface.auto_update` controls the launch check. `auto_install` independently
+grants automatic download and installation. Both default to false. Enabling
+installation enables checks and disabling checks withdraws both permissions.
+The retained settings window receives worker callbacks even while hidden.
+Headless runs skip automatic requests. Switching routes, withdrawing permission
+or a failed settings write cancels active downloads and invalidates late callbacks.
 
-Before quitting, the workbench checks the active job and queue, comparison and
-export workers, pending save dialogs, replay loading and library errors. It
-checkpoints the current workspace. A failed save leaves the workbench open.
+`update_route` defaults to `GitHub`. Selecting `GhProxy` relays public requests
+through `gh-proxy.com`. The [updater](../crates/gnsscope/src/updates.rs) derives
+asset paths from the validated stable tag and platform. On API throttling it can
+read the public `SHA256SUMS` file. Both routes require the same SHA-256 and
+[local Sigstore checks](../crates/gnsscope/src/updates/provenance.rs) before
+staging. The signed subject must bind this file name to this digest. Attestation
+errors leave the installed copy untouched. Release notes always open on GitHub.
+
+Both windows share one staged package. **Later** clears its install-on-quit flag.
+Before installing, the workbench checks the active job and queue, comparison and
+export workers, pending save dialogs, editors, playback, replay loading and library
+errors. It checkpoints the current workspace. A failed check blocks an explicit
+restart or skips installation on normal quit. The close and quit hooks take the
+package at most once.
 `rune::orderly_exit()` lets `try_run()` return before the installer takes over.
 An installer launch failure triggers a restart with a recovery notice and
-**Official download** in About. The [platform checks](validation/0.8.1/README.md#updates)
+**Official download** in Updates. The [platform checks](validation/0.8.3/README.md#stable-updates)
 cover package selection, verification and recovery.
 
 ### Opening a saved run

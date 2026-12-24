@@ -1,6 +1,6 @@
 # GNSScope 0.8.3 development preview
 
-This review covers [#186](https://github.com/Sereinme/GNSScope/issues/186) and [#189](https://github.com/Sereinme/GNSScope/issues/189) on macOS arm64. The development build is `0.8.3-dev.1`. The [published 0.8.2 packages](../0.8.2/README.md#published-packages) have their own verification record.
+These macOS arm64 checks cover successive `0.8.3-dev.1` previews, starting with [#186](https://github.com/Sereinme/GNSScope/issues/186) and [#189](https://github.com/Sereinme/GNSScope/issues/189). The [published 0.8.2 packages](../0.8.2/README.md#published-packages) have their own verification record.
 
 ## One current run
 
@@ -48,6 +48,43 @@ For [#191](https://github.com/Sereinme/GNSScope/issues/191) the same eight runs 
 | 222 pt, favorites with errors and cancellations, idle and hover | [Light](../../screenshots/v083/markers-zh.png) | [Dark](../../screenshots/v083/markers-en.png) |
 
 The 20 macOS arm64 captures covered both languages in both themes, including menu activation and long names. Every capture preserved `analysis_runs` and `run_details`. The [native checks](../../../scripts/check-rune-workbench.py) exercise filters and actions at 540, 1079, 1080, 1081 and 1568 pt. The [replay test](../../../crates/gnsscope/src/replay/tests.rs) checks the timestamp on a favorite during loading, failure and retry.
+
+## Settings
+
+For [#193](https://github.com/Sereinme/GNSScope/issues/193), **General**, **Appearance**, **Updates** and **About** stay visible while the content scrolls. Use Tab to reach the navigation column and Up, Down, Home or End to change pages. Changes apply immediately. **Save again** retries a failed preference write. Escape closes the window. **Restore defaults** also resets the update route and both permissions.
+
+| Native captures | Chinese, light | English, dark |
+|---|---|---|
+| [Previous preview](https://github.com/Sereinme/GNSScope/commit/79f61cd833ec6bce4dbed8c47c8e14c75fee2f6d) on the left, General on the right, 744 × 488 pt | [Compare](../../screenshots/v083/settings-comparison-zh.png) | [Compare](../../screenshots/v083/settings-comparison.png) |
+| Theme, palette and accent | [Appearance](../../screenshots/v083/appearance-zh.png) | [Appearance](../../screenshots/v083/appearance.png) |
+| Both switches enabled on the optional connection | [Updates](../../screenshots/v083/updates-zh.png) | [Updates](../../screenshots/v083/updates.png) |
+| Version, links and a failed write | [About and retry](../../screenshots/v083/settings-recovery-zh.png) | [About and retry](../../screenshots/v083/settings-recovery.png) |
+| Minimum size, 490 × 400 pt | [All four pages](../../screenshots/v083/settings-compact-zh.png) | [All four pages](../../screenshots/v083/settings-compact.png) |
+| Other theme, default size, new update defaults | [Chinese, dark](../../screenshots/v083/settings-alternate-zh.png) | [English, light](../../screenshots/v083/settings-alternate.png) |
+
+The 38 captures used separate copies of one saved simulation per language. They covered both themes, both sizes, four earlier windows and two rejected SQLite writes. Core controls fit inside the content viewport, the native title bar stayed clear, and `analysis_runs` and `run_details` were unchanged. The [native runner](../../../scripts/check-rune-workbench.py) also checks main-window appearance and restart. The [preference tests](../../../crates/gnsscope/src/preferences.rs) cover keyboard navigation and recovery after a failed write.
+
+## Stable updates
+
+For [#194](https://github.com/Sereinme/GNSScope/issues/194), open **Settings → Updates**. **GitHub direct** is the default. Choosing **gh-proxy** sends requests for public release metadata, packages and attestations to `gh-proxy.com`. Switching connections discards the current offer and staged package. Check again on the selected connection. Release notes open at the official GitHub tag.
+
+New libraries start with both switches off. The previous **Check at launch** preference still permits only a check. **Download and install automatically** enables checks and authorizes installation of a newer stable version on normal quit. **Later** skips that installation for this session. Turning off checks also disables auto-installation. **Quit and install** checks for running or queued work, playback, pending editors, exports and library errors. A blocked automatic installation never interrupts work. [Back up the run library](../../../README.md#back-up-and-roll-back) before upgrading.
+
+Both routes enforce the package name, platform, size limit of 256 MiB and SHA-256. [Sigstore verification](../../../crates/gnsscope/src/updates/provenance.rs) uses bundled trust roots and checks the GitHub-hosted release workflow, repository, owner, tag, event and signed file name and digest. It needs no local GitHub CLI. A throttled metadata request can use the published `SHA256SUMS`. If the attestation is missing, throttled or invalid, installation stops. Retry later, change the connection or review the official release on GitHub. The [offline tests](../../../crates/gnsscope/src/updates/tests.rs) exercise cancellation, obsolete callbacks, revoked permissions, bad lengths and digests, progress and retry.
+
+| Installation | What happens after a successful check | Evidence |
+|---|---|---|
+| Writable macOS `.app` | Stage beside the running copy. Check the signature, identifier, executable and new version. Exchange the bundles on quit and launch the new app. A launch error triggers rollback. If readiness is unconfirmed after 30 seconds, keep the previous app in the hidden sibling `.gnsscope-update-…` directory. | Tested on arm64 with a renamed copy. Raw binaries, mounted images under `/Volumes` and translocated apps need a copied bundle. Intel hardware remains untested. |
+| Windows x86_64 Setup or Linux x86_64 DEB | Recheck the staged package and open Setup or the system package handler. The OS can require confirmation. | Package selection covered locally. Native installation remains untested. |
+| Windows portable ZIP, Linux tar.gz | Download and install manually. Keep the previous copy for recovery. | Package selection covered locally. |
+
+Three explicit online checks covered the checksum fallback and both connections. Each connection downloaded the 21,988,623-byte official `GNSScope-v0.8.2-macos-arm64.dmg`, verified `8d1453ec15078b42409f3dc69887636c4a4a90cfb9937205a0ce4bd98b71d7e6`, verified its release attestation and checked the mounted application. An earlier direct attempt hit a connection timeout and an anonymous API limit. Success depends on the route and available quota.
+
+The [disposable upgrade test](../../../crates/gnsscope/src/updates/install.rs) used the preview's installation code with the official 0.8.1 and 0.8.2 images and an isolated library. Playback, a pending job, **Later** and revocation each prevented the handoff. Calling the close hook twice produced one package. The test exchanged the copies, started the new executable and read `v0.8.2` in About. These tests do not require a public 0.8.3 release.
+
+The local settings package passed strict code signature verification. The release and bundled executables shared UUID `6607DE2C-6A74-3088-8EDE-3740A35F7DF3`. The bundled executable's SHA-256 was `cd758d7d50ee7963929d9661029439bc7921888acba688302fda696db2b17419`. The workspace passed 599 Rust tests including 366 desktop tests, with 46 ignored by default. Formatting, release Clippy with warnings denied and 37 Python tests passed. The desktop keeps its previous JSON number parser separate from Sigstore's feature set to preserve legacy CSV values. The [replay regression](../../../crates/gnsscope/src/replay/tests.rs) checks both those values and exact experiment samples.
+
+The packaged preview passed 455 native rendering checks, release smoke, restart with a library from the published 0.8.2 build, V01 and V02 migration checks, 13 replay scenarios, four workspace scenarios, experiment export, signal replay, L2C and L5 checks with outbound connections blocked. Real L5 positioning still lacks a healthy recording. Only the separate online updater tests contacted the release services.
 
 ## Controls and readings
 

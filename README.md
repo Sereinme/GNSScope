@@ -50,9 +50,11 @@ On Linux, the DEB installs the launcher and GNSScope icons. For a per-user insta
 
 ### Check for updates
 
-Open **Settings → About** to see or copy the running version, OS and architecture, even offline. **Check for updates** looks for a stable release on GitHub. Automatic checks are off by default. If enabled, they run once at launch. Recording paths, IQ and run history stay local.
+In the **0.8.3 development build**, open **Settings → Updates**. **GitHub direct** is the default. If GitHub is hard to reach, choose **gh-proxy** and check again. This sends requests for public release metadata, packages and attestations through `gh-proxy.com`. Recording paths, IQ and run history stay local. **Settings → About** shows the running version, OS and architecture offline. Published 0.8.1 and 0.8.2 builds keep [their original update controls](docs/validation/0.8.1/README.md#updates) in About.
 
-Confirm the download and installation separately. In-app installation requires a matching package, a SHA-256 check and a release workflow attestation verified by GitHub CLI. Finish queued work and exports and [back up your library](#back-up-and-roll-back) first. Portable installations and systems without a working verifier can use **Official download**. See [platform support and verification](docs/validation/0.8.1/README.md#updates). The published 0.8.0 packages predate this feature.
+Both switches start off for a new library. **Check at launch** only checks for stable releases. **Download and install automatically** also enables checking, downloads the matching installer and verifies SHA-256 and the official release workflow locally. The earlier check preference grants no installation permission. You can cancel a download, choose **Later** to skip installation on this quit, or use **Quit and install**. Disabling launch checks turns off automatic installation too.
+
+[Back up your library](#back-up-and-roll-back) first. Pause playback and finish queued work, edits and exports. On a normal quit with no work pending and a successful save, a writable macOS app updates and restarts. Windows Setup and Linux DEB hand off to the system installer, which can request confirmation. Portable ZIP and tar.gz packages require manual installation. See [update checks and recovery](docs/validation/0.8.3/README.md#stable-updates).
 
 ### Try it without an IQ file
 
