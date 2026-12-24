@@ -163,12 +163,62 @@ pub(super) struct Markers {
     events: Vec<Event>,
     range: (usize, usize),
     layout: RefCell<(f32, Vec<Cluster>)>,
+    counts: OnceCell<[usize; 2]>,
     heading: String,
     language: Language,
 }
 
+// Keep one visible interval. The completed run fixes the sample rate, epochs
+// and set of locked PRNs. Geometry is recomputed by layout when width changes.
+#[derive(Default)]
+pub(crate) struct MarkerCache(RefCell<Option<SavedMarkers>>);
+
+struct SavedMarkers {
+    id: i64,
+    locked_only: bool,
+    marks: Rc<Markers>,
+}
+
+impl MarkerCache {
+    pub(super) fn get(
+        &self,
+        state: &State,
+        run: &Run,
+        range: (usize, usize),
+        locked_prns: Option<&[bool; 256]>,
+    ) -> Rc<Markers> {
+        let enabled = state.ui.timeline_events;
+        let language = state.ui.language;
+        let id = state.completed_run_id().filter(|_| enabled);
+        let locked_only = locked_prns.is_some();
+        let mut cache = self.0.borrow_mut();
+        if let Some(saved) = cache.as_ref()
+            && Some(saved.id) == id
+            && saved.locked_only == locked_only
+            && saved.marks.range == range
+            && saved.marks.language == language
+        {
+            return saved.marks.clone();
+        }
+        let marks = Markers::new(
+            run,
+            state.shown_settings(),
+            range,
+            locked_prns,
+            enabled,
+            language,
+        );
+        *cache = id.map(|id| SavedMarkers {
+            id,
+            locked_only,
+            marks: marks.clone(),
+        });
+        marks
+    }
+}
+
 impl Markers {
-    pub(super) fn new(
+    fn new(
         run: &Run,
         cfg: Settings,
         range: (usize, usize),
@@ -195,6 +245,7 @@ impl Markers {
             events,
             range,
             layout: RefCell::new((0., Vec::new())),
+            counts: OnceCell::new(),
             heading: i18n::translated(language, "Events"),
             language,
         })
@@ -214,15 +265,17 @@ impl Markers {
     // Count the same visible events as the scrubber, before pixel clustering.
     // An unsuccessful trial or a reacquisition detection is not a lock transition.
     fn lock_counts(&self) -> [usize; 2] {
-        let mut counts = [0; 2];
-        for event in &self.events {
-            match event.incident {
-                Some(Incident::ConfirmedLoss) => counts[0] += 1,
-                Some(Incident::Restored) => counts[1] += 1,
-                _ => {}
+        *self.counts.get_or_init(|| {
+            let mut counts = [0; 2];
+            for event in &self.events {
+                match event.incident {
+                    Some(Incident::ConfirmedLoss) => counts[0] += 1,
+                    Some(Incident::Restored) => counts[1] += 1,
+                    _ => {}
+                }
             }
-        }
-        counts
+            counts
+        })
     }
 
     pub(super) fn lock_summary(&self, t: Theme) -> Option<El> {
@@ -421,6 +474,43 @@ mod tests {
     }
 
     #[test]
+    fn replay_reuses_only_matching_markers_and_refreshes_live_data() {
+        let mut state = State::default();
+        state.show_example();
+        state.latest_record = Some(1);
+        let get = |s: &State, range, filtered: bool| {
+            let run = s.display_run().unwrap();
+            let locked = filtered.then(|| locked::prns(&run.epochs));
+            s.transport.markers.get(s, run, range, locked.as_ref())
+        };
+        let full = (0, 12_000);
+        let first = get(&state, full, true);
+        assert_eq!(first.lock_counts(), [1, 1]);
+        state.set_index(52);
+        assert!(Rc::ptr_eq(&first, &get(&state, full, true)));
+        let narrow = first.layout(24.).len();
+        assert!(narrow < first.layout(1200.).len());
+        let all = get(&state, full, false);
+        assert!(!Rc::ptr_eq(&first, &all));
+        state.ui.language = Language::Chinese;
+        let translated = get(&state, full, false);
+        assert_eq!(translated.heading, "事件");
+        assert!(!Rc::ptr_eq(&all, &translated));
+        assert_eq!(get(&state, (5_201, 1_199), false).lock_counts(), [0, 1]);
+        state.ui.timeline_events = false;
+        assert!(get(&state, (5_201, 1_199), false).is_empty());
+        state.ui.timeline_events = true;
+        assert_eq!(get(&state, full, true).lock_counts(), [1, 1]);
+        state.latest_record = Some(2);
+        state.run = Some(Run::default());
+        assert!(get(&state, full, true).is_empty());
+        state.latest_record = None;
+        assert!(get(&state, full, true).is_empty());
+        state.run = Some(crate::demo::run());
+        assert_eq!(get(&state, full, true).lock_counts(), [1, 1]);
+    }
+
+    #[test]
     fn summary_counts_visible_transitions_before_clustering_and_uses_prior_history() {
         let run = crate::demo::run();
         let marks = |range, enabled| {
@@ -511,6 +601,7 @@ mod tests {
             events: collect([(0, &epoch, false), (100, &tail, false)], (0, 1000), None),
             range: (0, 1000),
             layout: RefCell::new((0., Vec::new())),
+            counts: OnceCell::new(),
             heading: i18n::translated(Language::Chinese, "Events"),
             language: Language::Chinese,
         };

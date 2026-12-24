@@ -13,6 +13,7 @@ use rune::{Color, Cursor, El, col, el, row};
 mod controls;
 pub(crate) use controls::open_search;
 mod landmarks;
+pub(crate) use landmarks::Landmarks;
 mod library;
 mod menu;
 pub(crate) use menu::RunMenu;
@@ -282,7 +283,7 @@ fn history(state: &State, t: Theme) -> El {
 fn landmarks_view(state: &State, t: Theme, mut list: El) -> El {
     if let Some(run) = state.display_run() {
         let settings = state.shown_settings();
-        let jumps = landmarks::for_run(run);
+        let jumps = state.transport.landmarks.get(state.completed_run_id(), run);
         if !jumps.is_empty() {
             let closed = state.panels.landmarks_closed;
             let head = heading(
@@ -299,7 +300,7 @@ fn landmarks_view(state: &State, t: Theme, mut list: El) -> El {
             }
             let mut items = col();
             let count = jumps.len();
-            for (i, landmarks::Jump { idx, kind, prn }) in jumps.into_iter().enumerate() {
+            for (i, &landmarks::Jump { idx, kind, prn }) in jumps.iter().enumerate() {
                 let (key, title) = kind.display();
                 let visible_title = match kind {
                     landmarks::Kind::Loss => crate::loss::Incident::ConfirmedLoss.short(),

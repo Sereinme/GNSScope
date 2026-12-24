@@ -2,7 +2,7 @@ use crate::receiver::Source;
 use crate::{Dock, Selection, State, Status};
 
 mod archive_view;
-pub(crate) use archive_view::{RunMenu, open_search};
+pub(crate) use archive_view::{Landmarks, RunMenu, open_search};
 mod cm_view;
 pub(crate) mod comparison;
 mod config_view;
@@ -39,7 +39,7 @@ use rune::{
     Color, Cursor, Cx, El, Phase, ScrollSpec, Shape, Transition, canvas, canvas_with, col, el, row,
     text,
 };
-pub(crate) use timeline::Scrub;
+pub(crate) use timeline::{MarkerCache, Scrub};
 
 pub(crate) const TITLEBAR_HEIGHT: f32 = 44.0;
 const PANEL_INSET: f32 = 12.0;

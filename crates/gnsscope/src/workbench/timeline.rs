@@ -2,6 +2,7 @@ use super::*;
 use crate::actions::Metric;
 mod event_log;
 mod markers;
+pub(crate) use markers::MarkerCache;
 use markers::Markers;
 mod ruler;
 use ruler::Ruler;
@@ -135,14 +136,7 @@ pub(super) fn view(s: &State, t: Theme, width: f32) -> El {
         let pad = ((hi - lo) * 0.12).max(if metric == Metric::Pdop { 0.1 } else { 0.5 });
         ((lo - pad).max(0.), hi + pad)
     };
-    let marks = Markers::new(
-        run,
-        cfg,
-        visible,
-        locked_prns.as_ref(),
-        s.ui.timeline_events,
-        s.ui.language,
-    );
+    let marks = tr.markers.get(s, run, visible, locked_prns.as_ref());
     let focus = (start..=start + span)
         .contains(&ms)
         .then(|| (ms - start) as f32 / span as f32);
