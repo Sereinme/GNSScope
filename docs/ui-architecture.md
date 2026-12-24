@@ -391,11 +391,33 @@ selection, typography and keyboard conventions to the existing dependency.
 The [type styles](../crates/gnsscope/src/typography.rs) use 14 pt at weight 560
 for titles, 13 pt at 400 for interface text, 11.5 pt at 400 for detail and 12 pt
 at 450 with tabular digits for measurements. `AXIS_LABEL` is 10.5 pt at 540.
-Icons use a round 1.65-unit stroke on a 20-unit grid, drawn at 16 pt in a 28 pt
-target. The smallest title bar uses 24 pt targets. Navigation uses a neutral fill
-for selection, a stronger fill on press and an accent ring for keyboard focus.
 The palette is at most 560 pt wide and maintains 16 pt side margins in a 540 pt
 window. Its 48 pt search row stays above 32 pt action rows.
+
+### Icon buttons
+
+GNSScope maintains [58 SVG paths](../crates/gnsscope/src/workbench/icons.rs).
+Rune parses each path on first use and draws it with the control's foreground.
+Most outlines use a round 1.65-unit stroke on a 20-unit grid. Play, Pause, Stop,
+More and Theme use solid shapes. A filled side of the window marks an open dock.
+The pin fills when Inspector holds an epoch. Marker borders indicate which tool
+is armed and corner dots identify placed markers.
+
+The usual 16 pt symbol sits in a 28 × 28 pt target. Narrow title bars keep the
+same glyph and reduce target width to 24 pt. `press_feedback` uses Rune's
+`press_scale` and `press_motion` on the button. A press scales the button to
+90% over 65 ms. `with_leading_icon` limits the movement on labeled controls to
+1.5%. Both return to full size over 135 ms with ease-out in each direction.
+Rune keeps the original hit area and layout throughout. A release can change
+the selected tool or replay state immediately. The next press can start during
+the return animation.
+
+`Theme::for_window` reads the system and runtime motion preferences in both
+windows. Reduce Motion keeps the press highlight and skips scaling and the
+highlight fade. Disabled controls are inert and leave the focus order. An
+enabled control shows an accent ring on keyboard focus. Pointer help opens
+after 350 ms. Move the pointer clear of other help targets to see the focused
+control's shortcut. See the [native frame checks](validation/0.8.3/README.md#icon-feedback).
 
 ### Measurement plots
 

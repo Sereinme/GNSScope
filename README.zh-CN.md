@@ -10,7 +10,7 @@ GNSScope 是用 Rust 编写的 **GPS 离线软件接收机**。可分别处理 L
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/v083/workflow/overview-zh-light.png">
-  <img src="docs/screenshots/v083/workflow/overview-zh-dark.png" alt="GNSScope 0.8.3 开发版在 4.000 秒的天空图、定位结果、载噪比历史和卫星表，时间轴显示一次确认失锁和一次恢复锁定">
+  <img src="docs/screenshots/v083/icons/overview-zh-dark.png" alt="GNSScope 0.8.3 开发版在 4.000 秒的天空图、定位结果、载噪比历史和卫星表，时间轴显示一次确认失锁和一次恢复锁定">
 </picture>
 
 | [GPS L5 · 已定位](#检查-gps-l5-并对照三个频段) | [GPS L5 · 观测量不足](#检查-gps-l5-并对照三个频段) |

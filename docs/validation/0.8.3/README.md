@@ -1,6 +1,6 @@
 # GNSScope 0.8.3 development preview
 
-These macOS arm64 checks cover successive `0.8.3-dev.1` previews. The latest comparison covers [projects in the filter menu](#projects-in-the-filter-menu), [analysis and replay](#analysis-and-replay) and [the packaged build](#workflow-build-verification). Earlier sections retain the screenshots and measurements for their respective builds. The [published 0.8.2 packages](../0.8.2/README.md#published-packages) have their own verification record.
+These macOS arm64 checks cover successive `0.8.3-dev.1` previews. See [icon feedback](#icon-feedback), [projects in the filter menu](#projects-in-the-filter-menu), [analysis and replay](#analysis-and-replay) and [stable updates](#stable-updates). Each comparison retains its own screenshots and timings. The [published 0.8.2 packages](../0.8.2/README.md#published-packages) have a separate verification record.
 
 ## One current run
 
@@ -295,3 +295,61 @@ The second playback pair had a **138.120 ms** maximum on the previous build and 
 A separate five-pair playback repeat used the same executables, fixture digests and inputs. Median p95 was 11.210 ms on the previous build and 11.462 ms on the new build, a ratio of **1.022**. The longest frames were 31.252 ms and 28.377 ms respectively. All ten runs ended at 3.513 s, epoch 285 of 1,346. The table retains the original measurements.
 
 To reproduce, use the [benchmark command](#overview-and-replay-performance) with `BASELINE` built at `2c62918`, `CANDIDATE` built at `33decfa` and a fresh output directory. Use `--scenes playback` alone for the separate playback check.
+
+## Icon feedback
+
+The [icon update](https://github.com/Sereinme/GNSScope/commit/fb48983e19b83bf6e68f7ef0b1347cc7b16c6caf) revised 31 of the 58 [GNSScope paths](../../../crates/gnsscope/src/workbench/icons.rs). The examples below are crops of the running application. The first sheet shows one pixel per point, with the [previous build](#workflow-build-verification) above the new build in each theme. The filled side of each dock button follows the open pane. Playback uses solid shapes, a pinned Inspector has a filled pin, and the A and B markers retain their placement dots.
+
+![Before and after in both themes at working size, including sidebars, commands, settings, filters, search, replay, zoom, measurement and pinning](../../screenshots/v083/icons/comparison.png)
+
+The full windows show the saved simulation in [English](../../screenshots/v083/icons/overview-en-dark.png) and [Chinese](../../screenshots/v083/icons/overview-zh-dark.png). At 540 × 520 pt the [English](../../screenshots/v083/icons/compact-en.png) and [Chinese](../../screenshots/v083/icons/compact-zh.png) title bars use 24 × 28 pt targets. The same four buttons measured 28 × 28 pt at 1079, 1080, 1081 and 1568 pt. The replay and measurement buttons stayed 28 × 28 pt.
+
+### Press and release
+
+The sheet uses the original 2× pixels. Each column follows a separate click. On release, the first button changes to Pause, the second pins the current epoch, the third arms marker A and the fourth changes the timeline to 2×. The pointer stays over the control in the last row.
+
+![Hover, press, hold, release and rest for replay, pinning, marker A and timeline zoom in light and dark themes](../../screenshots/v083/icons/motion.png)
+
+The [native check](../../../scripts/check-rune-workbench.py) samples **Next epoch** without settling the animation. The action took effect on release. The center stayed at (360, 788) pt and the neighboring buttons stayed in place.
+
+| Sample | Scale | Visible width | Replay time |
+|---|---:|---:|---:|
+| Before pressing | 1.0000 | 28.00 pt | 4.000 s |
+| 17 ms after pressing | 0.9302 | 26.05 pt | 4.000 s |
+| Held for 100 ms | 0.9000 | 25.20 pt | 4.000 s |
+| 50 ms after release | 0.9535 | 26.70 pt | 4.100 s |
+| 250 ms after release | 1.0000 | 28.00 pt | 4.100 s |
+
+In the [Rune runtime tests](../../../crates/gnsscope/src/workbench/shell.rs), eight clicks 0.5 pt inside the original right edge advanced exactly eight epochs. Dragging off Play before releasing left replay paused. At the first epoch, clicking First or Previous produced no press feedback and left the cursor at zero. Stepping forward restored both controls. With Reduce Motion enabled, Next, Pin and New analysis kept their resting size and switched the highlight on and off without a tween. The [marker test](../../../crates/gnsscope/src/workbench/diagnostics/chart/tests.rs) checked the button center and plot during release, then the button bounds after release.
+
+![The Commands shortcut under the pointer, a keyboard focus ring and Space hint on Play, and inactive controls at the first epoch](../../screenshots/v083/icons/focus.png)
+
+Each language and theme combination contributed 20 intermediate and resting frames, one pointer hint and one keyboard hint, for 88 captures. Tab moved from Previous to Play with the pointer clear of other help targets. The [A/B example](../../screenshots/v083/icons/markers-zh.png) placed markers at 4.000 and 4.100 s. The separate loss and recovery example measured 1.3 s from 5.1 to 6.4 s and counted both events.
+
+### Icon build verification
+
+The macOS arm64 package passed strict local signature verification. Its executable shared UUID `0CC5347C-3FB6-36BC-A31F-355F904965E4` with the release build. Its SHA-256 was `21d1b80802e14d84516d9391d9ffbae1151a34fac97aa63b7a4b2d9a63b2b425`. Desktop checks used isolated libraries with outbound IP connections blocked.
+
+| Check | Result |
+|---|---|
+| Build | Formatting, release Clippy with warnings denied, 620 Rust tests including 386 desktop tests, and 37 Python tests passed. Cargo ignored 46 tests by default. |
+| Layout and content | [485 native checks](../../../scripts/check-rune-workbench.py) passed. In 240 matched full-window scenes and 24 additional pairs, 59,382 text entries including 8,880 table entries matched. The compared element rectangles, keyboard focus and help strings matched. Rune reported no layout warnings or native window control overlaps. Completed run and detail rows were unchanged. |
+| Playback and persistence | [13 replay scenarios](../../../scripts/check-replay-interaction.py), [four workspace cases](../../../scripts/check-u3-workspace.py), [release smoke and upgrade from 0.8.2](../../../scripts/check-release-smoke.py) and [both legacy libraries](../../../scripts/check-update-library.py) passed. |
+| [Export](../../../scripts/check-u4-export.py) | The five CSV files matched 11,544 rows. Recomputing the ten-figure report in a separate library reproduced all 94,579 bytes. |
+| Signal checks | [L1 C/A](../../../scripts/check-signal-replay.py) exported 43,072 rows. [L2C](../../../scripts/check-l2c-pvt.py) produced 334 fixes over 549 epochs and reproduced all 4,392 exported rows after restart. |
+| [L5](../../../scripts/check-l5-workbench.py) | The recorded example produced zero fixes. Of 1,800 channel rows, 798 awaited MT10 and 1,002 reported unhealthy MT10. The reference check covered 2,700 bits. All [29 write-failure and 29 integrity checks](../../../scripts/check-l5-write-failures.py) passed. |
+
+This preview did not exercise Intel Mac, Windows or Linux. Physical display scaling, moving between displays and native input method composition still need device checks. The missing June 2023 recording and healthy L5 positioning remain separate coverage gaps under [#11](https://github.com/Sereinme/GNSScope/issues/11) and [#33](https://github.com/Sereinme/GNSScope/issues/33).
+
+### Icon replay performance
+
+The [same benchmark](#overview-and-replay-performance) compared `4c03481` with `fb48983` in a fresh output directory. All 32 processes used the original input scripts and fixture digests. The first three scenes ran five alternating pairs each and the switching scene ran once per build. Times are CPU milliseconds per frame at 1568 × 900 pt, 1× and 60 fps.
+
+| Scene | Previous median p95 | New median p95 | Highest new p95 | Worst new frame |
+|---|---:|---:|---:|---:|
+| Static | 4.379 | 4.664 | 4.727 | 18.806 |
+| Playback | 7.565 | 7.460 | 7.929 | 19.060 |
+| Playback during background analysis | 4.236 | 4.286 | 4.484 | 18.951 |
+| Rapid switching across a background commit | 3.386 | 3.456 | 3.456 | 17.680 |
+
+The static median p95 rose by 0.285 ms and playback fell by 0.105 ms. Their ratios of 1.065 and 0.986 passed the 1.10 limit. The last static pair was faster than the others on both builds (2.218 and 3.532 ms p95). It remains in the medians. Both background scenes stayed below 12 ms p95 and 100 ms maximum. Each static pair ended at 109.662 s and each playback pair at 3.513 s. All 11 three-click bursts applied their final request. Run 4 stayed selected when the background job saved run 6. These results cover this comparison on one Mac. The earlier [long frames](#workflow-replay-performance) remain unexplained.
