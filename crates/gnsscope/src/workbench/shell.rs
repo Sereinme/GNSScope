@@ -1183,11 +1183,14 @@ fn footer(
         line = line
             .child(el().size(1., 13.).fill(t.separator))
             .child(literal(settings.signal.title(), UI_DETAIL, t.ink).key("run-signal"))
-            .child(label(
-                format!("{:.3} Msps", settings.sample_rate_hz as f64 / 1e6),
-                MONO,
-                t.muted,
-            ));
+            .child(
+                label(
+                    format!("{:.3} Msps", settings.sample_rate_hz as f64 / 1e6),
+                    MONO,
+                    t.muted,
+                )
+                .key("run-sample-rate"),
+            );
     }
     if let Some(r) = s.display_run()
         && let Some(e) = r.epochs.get(s.cursor())

@@ -34,6 +34,7 @@ fn symbol_end(start: f64) -> u64 {
 
 pub(super) fn process(
     path: &Path,
+    search: super::CnavSearch,
     cancelled: &AtomicBool,
     mut emit: impl FnMut(Epoch),
 ) -> io::Result<()> {
@@ -65,19 +66,25 @@ pub(super) fn process(
         result.processed_samples = processed;
         emit(result);
     };
-    multi::track(path, cancelled, |end, symbols| {
-        pending.extend(
-            symbols
-                .iter()
-                .filter(|s| (1..=32).contains(&s.prn) && (0.0..=end as f64).contains(&s.sample))
-                .cloned(),
-        );
-        last = end;
-        while next <= end && !cancelled.load(Ordering::Relaxed) {
-            publish(next, end, &mut pending);
-            next += STEP;
-        }
-    })?;
+    multi::track_configured(
+        path,
+        search,
+        cancelled,
+        |end, symbols| {
+            pending.extend(
+                symbols
+                    .iter()
+                    .filter(|s| (1..=32).contains(&s.prn) && (0.0..=end as f64).contains(&s.sample))
+                    .cloned(),
+            );
+            last = end;
+            while next <= end && !cancelled.load(Ordering::Relaxed) {
+                publish(next, end, &mut pending);
+                next += STEP;
+            }
+        },
+        |_, _| {},
+    )?;
     if last > next - STEP && !cancelled.load(Ordering::Relaxed) {
         publish(last, last, &mut pending);
     }

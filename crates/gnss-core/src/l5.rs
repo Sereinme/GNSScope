@@ -3,7 +3,11 @@ pub mod archive;
 mod position;
 mod search;
 mod track;
-use crate::{nav::cnav::Frame, signal::SignalId};
+use crate::{
+    acquisition::{CnavSearch, L5_SEARCH},
+    nav::cnav::Frame,
+    signal::SignalId,
+};
 use num_complex::Complex32 as Z;
 use rayon::prelude::*;
 pub use search::{search, Peak};
@@ -109,14 +113,13 @@ pub struct Epoch {
     pub velocity: Option<crate::pvt::VelocitySolution>,
 }
 
-const NOMINATION: f64 = 3.4;
 const RELATIVE_FLOOR: f64 = 0.01; // 20 dB in linear peak/mean power
 
-fn floor(peaks: &[Peak]) -> f64 {
+fn floor(peaks: &[Peak], minimum: f64) -> f64 {
     peaks
         .iter()
         .map(|p| p.ratio * RELATIVE_FLOOR)
-        .fold(NOMINATION, f64::max)
+        .fold(minimum, f64::max)
 }
 
 // PCPS normalizes each peak by the mean of MS nonnegative powers. Even
@@ -130,10 +133,13 @@ fn needs_retry_references(ratios: impl IntoIterator<Item = f64>) -> bool {
 
 #[test]
 fn retry_references_at_the_strongest_possible_guard() {
-    let guard = floor(&[Peak {
-        ratio: MS as f64,
-        ..Peak::default()
-    }]);
+    let guard = floor(
+        &[Peak {
+            ratio: MS as f64,
+            ..Peak::default()
+        }],
+        L5_SEARCH.defaults.min_peak_ratio,
+    );
     assert!(!needs_retry_references([]));
     assert!(!needs_retry_references([guard, guard.next_up()]));
     assert!(needs_retry_references([guard, guard.next_down()]));
@@ -145,11 +151,12 @@ fn retry_references_at_the_strongest_possible_guard() {
 fn acquire(
     window: &[Z],
     start: u64,
+    config: CnavSearch,
     peaks: &[Peak],
     pending: &[u8],
     arcs: &[u64; 33],
 ) -> Vec<(Peak, track::Track)> {
-    let threshold = floor(peaks);
+    let threshold = floor(peaks, config.min_peak_ratio);
     let mut admitted: Vec<_> = peaks
         .par_iter()
         .filter(|p| pending.contains(&p.prn) && p.ratio >= threshold)
@@ -157,7 +164,7 @@ fn acquire(
             track::Track::acquire(window, start, p, arcs[p.prn as usize]).map(|t| (p, t))
         })
         .collect();
-    if threshold <= NOMINATION || window.len() < 184 * MS {
+    if threshold <= config.min_peak_ratio || window.len() < 184 * MS {
         return admitted;
     }
     let blocked: Vec<_> = peaks
@@ -206,11 +213,15 @@ fn acquire(
     // adding more references. Keep the single full search for dense sweeps.
     let sparse = blocked.len() < 16;
     let clean = if sparse {
-        search(&residual, &blocked)
+        search::within(&residual, &blocked, config.doppler_max_hz)
     } else {
-        search(&residual, &(1..=32).collect::<Vec<_>>())
+        search::within(
+            &residual,
+            &(1..=32).collect::<Vec<_>>(),
+            config.doppler_max_hz,
+        )
     };
-    let limit = floor(&clean);
+    let limit = floor(&clean, config.min_peak_ratio);
     let confirmation = &window[120 * MS..window.len().min(185 * MS)];
     let mut recovered: Vec<_> = clean
         .par_iter()
@@ -223,7 +234,10 @@ fn acquire(
     if sparse && needs_retry_references(recovered.iter().map(|(p, _)| p.ratio)) {
         // Include admitted sources and subtraction leakage before any Lock.
         let references: Vec<_> = (1..=32).filter(|p| !blocked.contains(p)).collect();
-        let guard = limit.max(floor(&search(&residual, &references)));
+        let guard = floor(
+            &search::within(&residual, &references, config.doppler_max_hz),
+            limit,
+        );
         recovered.retain(|(p, _)| p.ratio >= guard);
     }
     // Another pilot can supply the same cross-code peak in both the residual
@@ -266,10 +280,53 @@ fn acquire(
 /// A bounded receiver. Each callback owns only the events since its predecessor.
 /// Input reads are independent of the fixed 200 ms publication clock.
 pub fn process(
+    input: impl Read,
+    cancel: &AtomicBool,
+    emit: impl FnMut(Epoch) -> io::Result<()>,
+) -> io::Result<u64> {
+    process_with_search(input, L5_SEARCH.defaults, cancel, emit)
+}
+
+fn blind_sweep(start: u64, no_locks: bool, config: CnavSearch) -> bool {
+    no_locks || start.is_multiple_of(u64::from(config.rescan_ms) * MS as u64)
+}
+
+#[test]
+fn configured_sweeps_keep_the_empty_receiver_fallback_and_relative_floor() {
+    let config = CnavSearch {
+        rescan_ms: 2_000,
+        min_peak_ratio: 8.,
+        ..L5_SEARCH.defaults
+    };
+    assert!(blind_sweep(0, false, config));
+    assert!(blind_sweep(FS, true, config));
+    assert!(blind_sweep(FS * 2, false, config));
+    assert!(!blind_sweep(FS * 5, false, config));
+    assert!(blind_sweep(FS * 5, false, L5_SEARCH.defaults));
+    assert_eq!(floor(&[], config.min_peak_ratio), 8.);
+    assert_eq!(
+        floor(
+            &[Peak {
+                ratio: 900.,
+                ..Peak::default()
+            }],
+            config.min_peak_ratio
+        ),
+        9.
+    );
+}
+
+/// Configure blind acquisition. Lost channels and a receiver with no locks
+/// still retry every second. All searches share the same grid and power floor.
+pub fn process_with_search(
     mut input: impl Read,
+    config: CnavSearch,
     cancel: &AtomicBool,
     mut emit: impl FnMut(Epoch) -> io::Result<()>,
 ) -> io::Result<u64> {
+    L5_SEARCH
+        .validate(config)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
     let step = MS * 200;
     let mut bytes = vec![0; step * 2];
     // Reuse the entire publication buffer. Convert disjoint IQ ranges in
@@ -315,7 +372,7 @@ pub fn process(
             });
         let mut events = vec![];
         if start.is_multiple_of(FS) {
-            let sweep = start.is_multiple_of(FS * 5) || tracks.is_empty();
+            let sweep = blind_sweep(start, tracks.is_empty(), config);
             let missing = |p: u8| !tracks.iter().any(|t| t.row.prn == p);
             let pending: Vec<_> = (1..=32)
                 .filter(|&p| missing(p) && (sweep || arcs[p as usize] > 0))
@@ -327,15 +384,15 @@ pub fn process(
             let initial: Vec<_> = (1..=32)
                 .filter(|&p| !pending.is_empty() && (sweep || arcs[p as usize] > 0))
                 .collect();
-            let mut peaks = search(window, &initial);
-            if !sweep && peaks.iter().any(|p| p.ratio >= NOMINATION) {
+            let mut peaks = search::within(window, &initial, config.doppler_max_hz);
+            if !sweep && peaks.iter().any(|p| p.ratio >= config.min_peak_ratio) {
                 let references: Vec<_> = (1..=32).filter(|p| !initial.contains(p)).collect();
-                peaks.extend(search(window, &references));
+                peaks.extend(search::within(window, &references, config.doppler_max_hz));
             }
             if cancel.load(Ordering::Relaxed) {
                 return Err(io::ErrorKind::Interrupted.into());
             }
-            let mut admitted = acquire(window, start, &peaks, &pending, &arcs);
+            let mut admitted = acquire(window, start, config, &peaks, &pending, &arcs);
             for peak in peaks {
                 if !pending.contains(&peak.prn) {
                     continue;

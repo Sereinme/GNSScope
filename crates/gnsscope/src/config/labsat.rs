@@ -225,6 +225,8 @@ impl Draft {
         if signal == self.options.signal {
             return;
         }
+        self.swap_search(self.options.signal);
+        self.swap_search(signal);
         self.options.signal = signal;
         let cm = signal == Signal::Cm;
         self.format = if self.options.l2() {
@@ -232,20 +234,20 @@ impl Draft {
         } else {
             IqFormat::Int16
         };
-        let rate = if self.options.l5() {
-            "30690"
-        } else if self.options.l2() {
-            "10230"
-        } else {
-            "4000"
+        // The status strip falls back to options while a search edit is invalid.
+        self.options.sample_rate_hz = match signal {
+            Signal::L5 => gnss_core::l5::FS as usize,
+            Signal::Cm | Signal::L2c => gnss_core::l2cm::SAMPLE_RATE as usize,
+            Signal::L1 => 4_000_000,
         };
-        self.inputs[Field::Rate as usize] = TextEdit::new(rate);
+        let rate = self.options.value(Field::Rate);
+        self.inputs[Field::Rate as usize] = TextEdit::new(rate.clone());
         self.inputs[Field::If as usize] = TextEdit::new("0");
         self.inputs[Field::Prn as usize] = TextEdit::new(if cm { "28" } else { "0" });
         if !cm && self.inputs[Field::Duration as usize].text == "0" {
             self.inputs[Field::Duration as usize] = TextEdit::new("120000");
         }
-        self.auto_input = Some((rate.into(), "0".into(), self.format));
+        self.auto_input = Some((rate, "0".into(), self.format));
         self.manual_format = false;
     }
 

@@ -6,15 +6,17 @@ use std::sync::Arc;
 
 const N: usize = PERIOD / SLOT;
 pub(super) struct Grid {
+    pub search: CnavSearch,
     forward: Arc<dyn Fft<f32>>,
     inverse: Arc<dyn Fft<f32>>,
     spectra: Vec<F>,
 }
 
 impl Grid {
-    pub fn new() -> Self {
+    pub fn new(search: CnavSearch) -> Self {
         let mut plan = FftPlanner::new();
         Self {
+            search,
             forward: plan.plan_fft_forward(N),
             inverse: plan.plan_fft_inverse(N),
             spectra: vec![F::default(); 4 * N],
@@ -46,7 +48,8 @@ impl Grid {
         let mut work = vec![F::default(); 2 * N];
         let mut scratch = vec![F::default(); self.inverse.get_inplace_scratch_len()];
         let mut best = Seed::default();
-        for bin in -200i32..=200 {
+        let bins = (self.search.doppler_max_hz / L2C_SEARCH.doppler_step_hz) as i32;
+        for bin in -bins..=bins {
             if cancelled.load(Ordering::Relaxed) {
                 return None;
             }
@@ -81,11 +84,11 @@ impl Grid {
             if ratio > best.ratio {
                 best = Seed {
                     delay: (lag * SLOT) as f64,
-                    hz: bin as f64 * 25.,
+                    hz: bin as f64 * L2C_SEARCH.doppler_step_hz as f64,
                     ratio,
                 };
             }
         }
-        (best.ratio >= 15.).then_some(best)
+        (best.ratio >= self.search.min_peak_ratio).then_some(best)
     }
 }

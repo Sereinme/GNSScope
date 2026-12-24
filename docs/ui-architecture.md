@@ -6,6 +6,32 @@ receiver results for live inspection and archived replay. The desktop and storag
 in [ADR-0006](adr/0006-rune-signal-workbench.md) and
 [ADR-0003](adr/0003-sqlite-processing-run-library.md).
 
+## L2C and L5 acquisition settings
+
+In **New analysis**, choose **L2C → Positioning** or **L5**. Edit the coarse
+acquisition search in **Configuration**. The receiver rejects values between
+grid points. Narrowing the search can miss satellites. Raising the minimum
+peak-to-mean power ratio can reject weak signals. A shorter blind rescan
+interval increases work for satellites that have yet to lock.
+
+| Parameter | L2C | L5 |
+| --- | --- | --- |
+| Doppler half-width | 25–10000 Hz in 25 Hz steps, default 5000 Hz | 500–10000 Hz in 500 Hz steps, default 5000 Hz |
+| Min peak / mean | 15–100, default 15 | 3.4–100, default 3.4 |
+| Blind rescan | 160–60000 ms in 160 ms steps, default 11520 ms | 1000–60000 ms in 1000 ms steps, default 5000 ms |
+
+The frequency limit applies to coarse acquisition. Refinement and tracking can
+follow a carrier beyond it. Previously locked channels retain their recovery
+schedule. With no locks, L5 searches all PRNs every second. Both receivers
+process the full recording and publish every 200 ms, including a shorter final
+epoch when necessary.
+
+New runs and queued jobs store the chosen search. **Copy to draft** restores
+the three values and **Run again** creates a separate record. Older L2C and L5
+records use the historical defaults above for display and reruns. Their stored
+L1 placeholders and results remain unchanged. Configurable L2C and L5 JSON
+presets use version 3 so earlier builds reject unsupported settings.
+
 ## Standalone GPS L2C
 
 The signal selector offers **L1 C/A**, **L2C** and **L5**. L2C carries navigation

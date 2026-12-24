@@ -205,13 +205,13 @@ pub fn process_live(
         let Source::File { path, .. } = source else {
             return Err("GPS-L5 requires an IQ file".into());
         };
-        return crate::l2c::process_l5(&path, cancelled, progress);
+        return crate::l2c::process_l5(&path, settings.cnav_search()?, cancelled, progress);
     }
     if settings.l2c() {
         let Source::File { path, .. } = source else {
             return Err("GPS-L2C requires an IQ file".into());
         };
-        return crate::l2c::process(&path, cancelled, progress);
+        return crate::l2c::process(&path, settings.cnav_search()?, cancelled, progress);
     }
     if settings.cm() {
         let Source::File { path, .. } = source else {

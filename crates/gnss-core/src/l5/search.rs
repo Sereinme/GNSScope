@@ -1,4 +1,4 @@
-use super::{code, SignalId, FS, MS, Z};
+use super::{code, SignalId, FS, L5_SEARCH, MS, Z};
 use rayon::prelude::*;
 use rustfft::{Fft, FftPlanner};
 use std::sync::{Arc, OnceLock};
@@ -14,6 +14,10 @@ pub struct Peak {
 /// One millisecond coherent, twelve noncoherent. No NH assumption. Store only
 /// the input spectra and one power row per worker, never a search cube.
 pub fn search(iq: &[Z], prns: &[u8]) -> Vec<Peak> {
+    within(iq, prns, L5_SEARCH.defaults.doppler_max_hz)
+}
+
+pub(super) fn within(iq: &[Z], prns: &[u8], doppler_max_hz: u32) -> Vec<Peak> {
     if prns.is_empty() || iq.len() < 12 * MS || iq[..12 * MS].iter().all(|z| *z == Z::default()) {
         return vec![];
     }
@@ -27,7 +31,8 @@ pub fn search(iq: &[Z], prns: &[u8]) -> Vec<Peak> {
         (planner.plan_fft_forward(MS), planner.plan_fft_inverse(MS))
     });
     // Integer kHz bins are cyclic shifts of either of two input transforms.
-    let spectra = [0., 500.].map(|hz| {
+    let bins = (doppler_max_hz / L5_SEARCH.doppler_step_hz) as i32;
+    let spectra = [0., L5_SEARCH.doppler_step_hz as f64].map(|hz| {
         let mut data = iq[..12 * MS].to_vec();
         if hz != 0. {
             for (i, x) in data.iter_mut().enumerate() {
@@ -59,7 +64,7 @@ pub fn search(iq: &[Z], prns: &[u8]) -> Vec<Peak> {
             let mut row = vec![0f32; MS];
             let mut buf = vec![Z::default(); MS];
             let mut scratch = vec![Z::default(); inv.get_inplace_scratch_len()];
-            for bin in -10i32..=10 {
+            for bin in -bins..=bins {
                 row.fill(0.);
                 let shift = bin.div_euclid(2).rem_euclid(MS as i32) as usize;
                 for x in spectra[bin.rem_euclid(2) as usize].as_chunks::<MS>().0 {
@@ -86,7 +91,7 @@ pub fn search(iq: &[Z], prns: &[u8]) -> Vec<Peak> {
                     best = Peak {
                         prn,
                         delay,
-                        hz: bin as f64 * 500.,
+                        hz: bin as f64 * L5_SEARCH.doppler_step_hz as f64,
                         ratio,
                     };
                 }

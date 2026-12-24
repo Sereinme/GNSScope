@@ -8,7 +8,7 @@ fn differences(a: &Record, b: &Record, l: Language) -> Vec<String> {
             out.push(format!("{label}  {x} → {y} {unit}"))
         }
     };
-    let (x, y) = (a.settings, b.settings);
+    let (x, y) = (a.settings.resolved(), b.settings.resolved());
     compare(
         l.choose("Signal", "信号"),
         x.signal.title().into(),
@@ -22,7 +22,10 @@ fn differences(a: &Record, b: &Record, l: Language) -> Vec<String> {
         "",
     );
     for f in Field::ALL {
-        let (_, title, unit) = f.info();
+        let (_, mut title, unit) = f.info();
+        if x.cnav() && y.cnav() {
+            title = f.title(x.signal);
+        }
         compare(&i18n::translated(l, title), x.value(f), y.value(f), unit);
     }
     let on = |b| {

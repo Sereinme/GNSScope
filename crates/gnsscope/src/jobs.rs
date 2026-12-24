@@ -162,6 +162,7 @@ impl State {
             return;
         }
         self.cancel_replay();
+        let settings = settings.resolved();
         if self.busy() || !self.queue.is_empty() {
             self.queue.push_back((source, settings));
             self.persist_queue();
@@ -199,7 +200,7 @@ impl State {
                 *i = i.saturating_sub(1);
             }
             self.persist_queue();
-            self.launch(source, settings, show);
+            self.launch(source, settings.resolved(), show);
         }
     }
     fn release_latest(&mut self) {
@@ -630,6 +631,57 @@ mod tests {
         let grid_count = |run: &Run| run.epochs[index].telemetry.acq_grids.len();
         assert_eq!(grid_count(s.display_run().unwrap()), count);
         assert_eq!(grid_count(s.run.as_ref().unwrap()), count + 1);
+        Ok(())
+    }
+
+    #[test]
+    fn cnav_queue_survives_restart_copy_and_rerun_without_sharing_draft_edits()
+    -> archive::Result<()> {
+        use crate::config::{Field, Signal};
+        let dir = tempfile::tempdir()?;
+        let db = Archive::at(dir.path().join("runs.sqlite3"))?;
+        let path = dir.path().join("sample.iq");
+        std::fs::write(&path, [0; 4])?;
+        let mut s = State {
+            status: Status::Running,
+            archive: Some(db.clone()),
+            draft_path: Some(path),
+            ..State::default()
+        };
+        s.open_draft();
+        let mut expected = Vec::new();
+        for (signal, inputs) in [
+            (Signal::L2c, ["750", "18.25", "3200"]),
+            (Signal::L5, ["1500", "6.5", "3000"]),
+        ] {
+            s.draft.select_signal(signal);
+            for (field, value) in Field::SEARCH.into_iter().zip(inputs) {
+                s.draft.inputs[field as usize] = TextEdit::new(value);
+            }
+            expected.push(s.draft.settings()?);
+            s.start_file();
+        }
+        let mut restored = State {
+            archive: Some(db),
+            ..State::default()
+        };
+        restored.restore_session();
+        assert_eq!(restored.queue.len(), 2);
+        restored.status = Status::Running;
+        for (index, cfg) in expected.into_iter().enumerate() {
+            restored.open_queue(index);
+            assert_eq!(restored.shown_settings(), cfg);
+            restored.copy_to_draft();
+            assert_eq!(restored.draft.settings()?, cfg);
+            restored.draft.inputs[Field::Threshold as usize] = TextEdit::new("80");
+            assert_eq!(restored.queue[index].1, cfg);
+            restored.selection = Selection::Latest;
+            restored.source = Some(restored.queue[index].0.clone());
+            restored.active_settings = cfg;
+            restored.rerun();
+            assert_eq!(restored.queue.len(), 3 + index);
+            assert_eq!(restored.queue.back().unwrap().1, cfg);
+        }
         Ok(())
     }
 
