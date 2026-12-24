@@ -74,7 +74,9 @@ def main():
         pending = [[json.loads(s), json.loads(c)] for s, c in conn.execute(
             "SELECT source,settings FROM analysis_runs WHERE outcome='Complete' ORDER BY id LIMIT 2")]
         conn.execute('INSERT OR REPLACE INTO workbench_preferences VALUES (?,?)', ('pending', json.dumps(pending)))
-    capture(old, db, 'previous-settings', 'language-zh', 'scheme-light', 'accent-rose', settings=True)
+    previous = capture(old, db, 'previous-settings', 'language-zh', settings=True)
+    appearance = ['settings-appearance'] if 'settings-appearance' in previous else []
+    capture(old, db, 'previous-theme', *appearance, 'scheme-light', 'accent-rose', settings=True)
     ready = qa['wait']('l5-duration')
     last = capture(old, db, 'previous-last', ready, 'l2c-last')
     before = capture(old, db, 'previous', ready, 'l2c-first', 'l2c-next')
@@ -97,13 +99,14 @@ def main():
         for key in keys:
             for field in ('text', 'label'):
                 require(view[key].get(field) == before[key].get(field), f'{name} changed {key}')
-        about = capture(new, db, name + '-about', 'settings-about', 'pref-auto-update', settings=True)
+        about = capture(new, db, name + '-about', 'settings-updates', 'pref-auto-update', 'settings-about', settings=True)
         require(about['about-version']['text'].startswith('v' + version + '  ·  '), 'Unexpected candidate build')
-        require(about['settings-title']['text'] == '关于 GNSScope' and
+        require(about['settings-heading']['text'] == '关于 GNSScope' and
                 about['settings-window']['fill'] == '#f2f2f4ff', 'Language or theme changed')
         actual, values = state(db)
         require(bindings == actual, 'Archive bindings changed')
-        require(json.loads(values['interface']) == dict(expected, auto_update=enabled), 'Preference mismatch')
+        require(json.loads(values['interface']) == dict(expected, auto_update=enabled, auto_install=False,
+                                                       update_route='GitHub'), 'Preference mismatch')
         for key in ('pending', 'experiments.v1'):
             require(values.get(key) == prefs.get(key), f'{key} changed')
         workspace = json.loads(prefs['analysis_workspace'])

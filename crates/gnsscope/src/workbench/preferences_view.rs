@@ -1,8 +1,10 @@
-//! UI for the retained, independently movable Settings window.
+//! Retained, independently movable Settings window. The rail and active
+//! section stay visible while the content scrolls inside the right pane.
 use super::*;
-use crate::preferences::{Accent, Language, Palette, Scheme, SettingsWindow};
+use crate::preferences::{Accent, Language, Palette, Scheme, Section, SettingsWindow};
 use rune::Tx;
-mod about;
+
+mod software;
 
 pub(super) fn gear(t: Theme) -> El {
     icons::toolbar_button(
@@ -17,6 +19,103 @@ pub(super) fn gear(t: Theme) -> El {
     .on_press(State::open_preferences)
 }
 
+const SECTIONS: [(Section, &str, &str, Icon); 4] = [
+    (
+        Section::General,
+        "settings-general",
+        "General",
+        Icon::Settings,
+    ),
+    (
+        Section::Appearance,
+        "settings-appearance",
+        "Appearance",
+        Icon::Theme,
+    ),
+    (
+        Section::Updates,
+        "settings-updates",
+        "Updates",
+        Icon::Update,
+    ),
+    (Section::About, "settings-about", "About", Icon::Info),
+];
+
+fn rail(s: &SettingsWindow, t: Theme, width: f32) -> El {
+    let mut tabs = col()
+        .key("settings-navigation")
+        .role("tablist")
+        .label(i18n::tr("Settings"))
+        .gap(sidebar::ROW_GAP);
+    for (section, key, title, icon) in SECTIONS {
+        let active = section == s.section;
+        let ink = if active { t.ink } else { t.muted };
+        let tab = navigation(row(), t, active)
+            .key(key)
+            .role("tab")
+            .checked(active)
+            .label(i18n::tr(title))
+            .h(32.)
+            .center_y()
+            .px(RELATED_GAP)
+            .gap(RELATED_GAP)
+            .child(icon.draw(16., ink))
+            .child(
+                label(title, if active { NAV_ACTIVE } else { NAV_LABEL }, ink).group_color(t.ink),
+            );
+        tabs = tabs.child(activate_control(tab, move |s: &mut SettingsWindow, _| {
+            s.navigate(section)
+        }));
+    }
+    let tabs = tabs.on_key_preview(|s: &mut SettingsWindow, e, tx| {
+        let Some(i) = SECTIONS
+            .iter()
+            .position(|(_, key, ..)| tx.focused() == Some(*key))
+        else {
+            return false;
+        };
+        let next = match e.key {
+            rune::Key::Down => (i + 1) % SECTIONS.len(),
+            rune::Key::Up => (i + SECTIONS.len() - 1) % SECTIONS.len(),
+            rune::Key::Home => 0,
+            rune::Key::End => SECTIONS.len() - 1,
+            _ => return false,
+        };
+        let (section, key, ..) = SECTIONS[next];
+        s.navigate(section);
+        tx.focus(key, true);
+        true
+    });
+    let can_reset = s.prefs != Preferences::default() || s.failed;
+    col()
+        .w(width)
+        .px(RELATED_GAP)
+        .pb(GROUP_GAP)
+        .gap(GROUP_GAP)
+        .fill(t.chrome)
+        .child(
+            row()
+                .h(28.)
+                .pl(RELATED_GAP)
+                .center_y()
+                .child(label("Settings", sidebar::DOCK_TITLE, t.ink).key("settings-title")),
+        )
+        .child(tabs)
+        .child(el().grow(1.))
+        .child(activate_control(
+            navigation(row(), t, false)
+                .key("settings-reset")
+                .label(i18n::tr("Restore defaults"))
+                .h(CONTROL_SIZE)
+                .px(RELATED_GAP)
+                .center_y()
+                .disabled(!can_reset)
+                .focusable(can_reset)
+                .child(label("Restore defaults", NAV_DETAIL, t.quiet).group_color(t.ink)),
+            |s: &mut SettingsWindow, tx| s.change(tx, |p| *p = Preferences::default()),
+        ))
+}
+
 fn option(key: &'static str, name: &str, active: bool, t: Theme) -> El {
     navigation(row(), t, active)
         .key(key)
@@ -25,225 +124,56 @@ fn option(key: &'static str, name: &str, active: bool, t: Theme) -> El {
         .checked(active)
         .center()
 }
-fn language(t: Theme, ui: Preferences) -> El {
+
+fn choice<T: Copy + Eq + 'static>(
+    t: Theme,
+    key: &'static str,
+    title: &str,
+    selected: T,
+    choices: &[(T, &'static str, &str)],
+    change: fn(&mut Preferences, T),
+) -> El {
     let mut group = row()
-        .key("language")
+        .key(key)
         .role("radiogroup")
-        .label(i18n::tr("Language"))
-        .gap(ITEM_GAP);
-    for (value, key, name) in [
-        (Language::English, "language-en", "English"),
-        (Language::Chinese, "language-zh", "简体中文"),
-    ] {
-        let selected = ui.language == value;
-        group = group.child(
-            option(key, name, selected, t)
-                .w(92.)
-                .h(CONTROL_SIZE)
-                .child(label(name, UI_BODY, if selected { t.ink } else { t.muted }))
-                .on_press_tx(move |s: &mut SettingsWindow, tx| {
-                    s.change(tx, |p| p.language = value)
-                }),
-        );
+        .label(title)
+        .padding(2.)
+        .gap(2.)
+        .radius(8.)
+        .fill(t.ink.alpha(0.055));
+    for &(value, id, name) in choices {
+        let active = value == selected;
+        let control = option(id, name, active, t)
+            .px(12.)
+            .h(CONTROL_SIZE)
+            .fill(if active { t.panel } else { Color::TRANSPARENT })
+            .border(
+                1.,
+                if active {
+                    t.ink.alpha(0.12)
+                } else {
+                    Color::TRANSPARENT
+                },
+            )
+            .child(literal(
+                name,
+                if active { NAV_ACTIVE } else { NAV_LABEL },
+                if active { t.ink } else { t.muted },
+            ));
+        group = group.child(activate_control(
+            control,
+            move |s: &mut SettingsWindow, tx| s.change(tx, |p| change(p, value)),
+        ));
     }
     row()
         .center_y()
         .gap(RELATED_GAP)
-        .child(Icon::Globe.draw(16., t.muted))
-        .child(label("Language", UI_BODY, t.ink).grow(1.))
+        .flex_wrap()
+        .justify_between()
+        .child(literal(title, UI_BODY, t.ink))
         .child(group)
 }
 
-// The sample panel uses the same palette as the selected workbench theme.
-fn thumbnail(kind: Scheme, ui: Preferences) -> El {
-    canvas_with(move |[w, h], _| {
-        if w < 2. || h < 2. {
-            return Shape::new();
-        }
-        let mut shape = Shape::new();
-        let variants = match kind {
-            Scheme::Dark => [(0., w, false), (0., 0., false)],
-            Scheme::Light => [(0., w, true), (0., 0., true)],
-            Scheme::System => [(0., w * 0.5, true), (w * 0.5, w, false)],
-        };
-        for (a, b, light) in variants {
-            if b <= a {
-                continue;
-            }
-            let theme = theme(
-                Preferences {
-                    scheme: if light { Scheme::Light } else { Scheme::Dark },
-                    ..ui
-                },
-                false,
-            );
-            let rect = |mut g: Shape, x0: f32, y0: f32, x1: f32, y1: f32, c: Color| {
-                let left = x0.max(a);
-                let right = x1.min(b);
-                if right > left {
-                    g = g.fill(vec![[left, y0], [right, y0], [right, y1], [left, y1]], c);
-                }
-                g
-            };
-            shape = rect(shape, 0., 0., w, h, theme.base);
-            shape = rect(shape, 0., 0., w, 9., theme.chrome);
-            shape = rect(shape, 0., 9., w, 10., theme.separator);
-            shape = rect(shape, 0., 10., w * 0.24, h, theme.sidebar);
-            shape = rect(shape, w * 0.24, 10., w, h, theme.panel);
-            shape = rect(shape, 4., 15., w * 0.24 - 4., 19., theme.cyan.alpha(0.85));
-            for i in 0..3 {
-                let y = 23. + i as f32 * 6.;
-                shape = rect(shape, 4., y, w * 0.17, y + 2., theme.quiet.alpha(0.63));
-            }
-            for i in 0..3 {
-                let x = 5. + i as f32 * 5.;
-                shape = rect(shape, x, 3., x + 2.8, 5.8, theme.quiet);
-            }
-            shape = rect(shape, w * 0.27, 13., w - 4., h - 4., theme.field);
-            for i in 1..4 {
-                let y = 13. + (h - 17.) * i as f32 / 4.;
-                shape = rect(shape, w * 0.27, y, w - 4., y + 0.8, theme.border);
-            }
-            let signal = (0..=90)
-                .filter_map(|i| {
-                    let u = i as f32 / 90.;
-                    let x = (0.30 + 0.635 * u) * w;
-                    let y =
-                        h * 0.65 - 3.4 * (u * 11.0).sin() - 2.6 * (u * 17. + 0.7).cos() - 6. * u;
-                    (x >= a && x <= b).then_some([x, y])
-                })
-                .collect::<Vec<_>>();
-            if signal.len() > 1 {
-                shape = shape.stroke(signal, 1.7, theme.cyan);
-            }
-        }
-        shape
-    })
-    .w_full()
-    .h(49.)
-    .radius(CONTROL_RADIUS)
-}
-fn appearance(t: Theme, ui: Preferences) -> El {
-    let mut options = row()
-        .key("appearance")
-        .role("radiogroup")
-        .label(i18n::tr("Appearance"))
-        .gap(RELATED_GAP);
-    for (mode, key, title) in [
-        (Scheme::System, "scheme-system", "System"),
-        (Scheme::Light, "scheme-light", "Light"),
-        (Scheme::Dark, "scheme-dark", "Dark"),
-    ] {
-        let active = mode == ui.scheme;
-        let name = i18n::tr(title);
-        let caption = row()
-            .gap(ITEM_GAP)
-            .center()
-            .child(dot(if active { t.cyan } else { t.border }))
-            .child(label(
-                name.clone(),
-                UI_BODY,
-                if active { t.ink } else { t.muted },
-            ));
-        let pick = option(key, &name, active, t)
-            .w(0.)
-            .min_w(0.)
-            .min_h(82.)
-            .grow(1.)
-            .padding(6.)
-            .child(
-                col()
-                    .w_full()
-                    .gap(ITEM_GAP)
-                    .child(thumbnail(mode, ui))
-                    .child(caption),
-            )
-            .on_press_tx(move |s: &mut SettingsWindow, tx| s.change(tx, |p| p.scheme = mode));
-        options = options.child(pick);
-    }
-    options
-}
-
-fn palettes(t: Theme, ui: Preferences) -> El {
-    let title = ui.language.choose("Color palette", "配色方案");
-    let mut choices = row()
-        .key("palette")
-        .role("radiogroup")
-        .label(title)
-        .gap(ITEM_GAP);
-    for (value, key, name) in [
-        (
-            Palette::Graphite,
-            "palette-graphite",
-            ui.language.choose("Graphite", "石墨"),
-        ),
-        (
-            Palette::ClassicBlue,
-            "palette-classic-blue",
-            ui.language.choose("Classic blue", "经典蓝"),
-        ),
-    ] {
-        let active = value == ui.palette;
-        choices = choices.child(
-            option(key, name, active, t)
-                .w(104.)
-                .h(CONTROL_SIZE)
-                .child(literal(name, UI_BODY, if active { t.ink } else { t.muted }))
-                .on_press_tx(move |s: &mut SettingsWindow, tx| s.change(tx, |p| p.palette = value)),
-        );
-    }
-    row()
-        .center_y()
-        .gap(RELATED_GAP)
-        .child(literal(title, UI_BODY, t.ink).grow(1.))
-        .child(choices)
-}
-
-fn accents(t: Theme, ui: Preferences, light: bool) -> El {
-    let colors = [
-        (Accent::Teal, "accent-teal", "Teal"),
-        (Accent::Blue, "accent-blue", "Blue"),
-        (Accent::Violet, "accent-violet", "Violet"),
-        (Accent::Green, "accent-green", "Green"),
-        (Accent::Rose, "accent-rose", "Rose"),
-    ];
-    let mut choices = row()
-        .key("accent")
-        .role("radiogroup")
-        .label(i18n::tr("Accent color"))
-        .gap(RELATED_GAP)
-        .center_y();
-    let mut name = "";
-    for (value, key, title) in colors {
-        let active = ui.accent == value;
-        if active {
-            name = title;
-        }
-        let ink = color(ui.palette.accent_hex(value, light));
-        let mut disc = el().center().size(19., 19.).radius(10.).fill(ink);
-        if active {
-            disc = disc.child(
-                canvas(Shape::new().stroke(vec![[1., 5.], [4., 8.], [10., 1.5]], 1.9, t.base))
-                    .size(11., 10.),
-            );
-        }
-        let title = i18n::tr(title);
-        choices = choices.child(
-            option(key, &title, active, t)
-                .help(title)
-                .help_delay(HELP_DELAY)
-                .size(CONTROL_SIZE, CONTROL_SIZE)
-                .child(disc)
-                .on_press_tx(move |s: &mut SettingsWindow, tx| s.change(tx, |p| p.accent = value)),
-        );
-    }
-    row()
-        .center_y()
-        .gap(RELATED_GAP)
-        .child(label("Accent color", UI_BODY, t.ink).grow(1.))
-        .child(label(name, BODY, t.muted).key("active-accent"))
-        .child(choices)
-}
 fn switch(
     t: Theme,
     key: &'static str,
@@ -252,180 +182,316 @@ fn switch(
     enabled: bool,
     edit: fn(&mut Preferences),
 ) -> El {
-    let toggle = row()
+    let toggle = navigation(row(), t, false)
         .key(key)
         .role("switch")
         .label(i18n::tr(title))
         .checked(enabled)
         .description(i18n::tr(detail))
-        .focusable(true)
-        .cursor(Cursor::Pointer)
-        .focus_ring(1., 2., t.cyan)
-        .radius(CONTROL_RADIUS)
-        .hover(t.ink.alpha(0.08))
         .center_y()
-        .gap(RELATED_GAP)
-        .child(
-            match key {
-                "pref-events" => Icon::Flag,
-                "pref-restore" => Icon::Clock,
-                _ => Icon::Spark,
-            }
-            .draw(16., if enabled { t.cyan } else { t.quiet }),
-        )
+        .py(ITEM_GAP)
+        .gap(PANEL_INSET)
         .child(
             col()
                 .gap(ITEM_GAP)
                 .grow(1.)
                 .min_w(0.)
-                .child(label(title, UI_BODY, t.ink))
-                .child(label(detail, UI_DETAIL, t.muted).wrap()),
+                .child(label(title, UI_BODY, t.ink).wrap())
+                .children((!detail.is_empty()).then(|| label(detail, BODY, t.quiet).wrap())),
         )
-        .child(super::switch_indicator(t, enabled));
+        .child(switch_indicator(t, enabled));
     activate_control(toggle, move |s: &mut SettingsWindow, tx| s.change(tx, edit))
 }
+
+fn general(ui: Preferences, t: Theme, compact: bool) -> El {
+    col()
+        .key("settings-general-page")
+        .gap(if compact { RELATED_GAP } else { GROUP_GAP })
+        .child(choice(
+            t,
+            "language",
+            &i18n::tr("Language"),
+            ui.language,
+            &[
+                (Language::English, "language-en", "English"),
+                (Language::Chinese, "language-zh", "简体中文"),
+            ],
+            |p, v| p.language = v,
+        ))
+        .child(divider(t))
+        .child(switch(
+            t,
+            "pref-restore",
+            "Reopen last run",
+            "Restore the workspace for the last viewed completed run at launch.",
+            ui.restore_run,
+            |p| p.restore_run = !p.restore_run,
+        ))
+        .child(divider(t))
+        .child(switch(
+            t,
+            "pref-events",
+            "Timeline markers",
+            "Show acquisition, tracking and positioning events.",
+            ui.timeline_events,
+            |p| p.timeline_events = !p.timeline_events,
+        ))
+        .child(divider(t))
+        .child(switch(
+            t,
+            "pref-launch",
+            "Launch animation",
+            "Play once at startup. Click or press Esc to skip.",
+            ui.startup_animation,
+            |p| p.startup_animation = !p.startup_animation,
+        ))
+}
+
+// A small workbench in the actual palette, split at the center for System.
+fn sample(ui: Preferences, light: bool) -> El {
+    let t = theme(
+        Preferences {
+            scheme: if light { Scheme::Light } else { Scheme::Dark },
+            ..ui
+        },
+        false,
+    );
+    row()
+        .w(0.)
+        .grow(1.)
+        .h_full()
+        .fill(t.panel)
+        .child(
+            col()
+                .fill(t.sidebar)
+                .w(23.)
+                .padding(4.)
+                .gap(5.)
+                .child(el().h(5.).radius(2.).fill(t.cyan.alpha(0.6)))
+                .child(el().h(3.).radius(1.5).fill(t.quiet.alpha(0.35)))
+                .child(el().h(3.).radius(1.5).fill(t.quiet.alpha(0.35))),
+        )
+        .child(
+            canvas_with(move |[w, h], _| {
+                let points = [0.76, 0.58, 0.63, 0.37, 0.46, 0.25, 0.34, 0.21];
+                Shape::new().stroke(
+                    points
+                        .iter()
+                        .enumerate()
+                        .map(|(i, y)| [i as f32 * w / 7., y * h])
+                        .collect::<Vec<_>>(),
+                    1.6,
+                    t.cyan,
+                )
+            })
+            .min_w(0.)
+            .grow(1.)
+            .h_full(),
+        )
+}
+
+fn appearance(ui: Preferences, t: Theme) -> El {
+    let mut modes = row()
+        .key("appearance")
+        .role("radiogroup")
+        .label(i18n::tr("Theme"))
+        .gap(RELATED_GAP);
+    for (mode, key, title) in [
+        (Scheme::System, "scheme-system", "System"),
+        (Scheme::Light, "scheme-light", "Light"),
+        (Scheme::Dark, "scheme-dark", "Dark"),
+    ] {
+        let active = ui.scheme == mode;
+        let name = i18n::tr(title);
+        let preview = row()
+            .key(format!("{key}-preview"))
+            .h(58.)
+            .w_full()
+            .padding(4.)
+            .radius(CONTROL_RADIUS)
+            .border(
+                if active { 1.5 } else { 1. },
+                if active { t.cyan } else { t.border },
+            )
+            .children((mode != Scheme::Dark).then(|| sample(ui, true)))
+            .children((mode != Scheme::Light).then(|| sample(ui, false)));
+        let tab = option(key, &name, active, t)
+            .w(0.)
+            .min_w(0.)
+            .grow(1.)
+            .fill(Color::TRANSPARENT)
+            .child(
+                col().w_full().gap(RELATED_GAP).child(preview).child(
+                    row()
+                        .center()
+                        .gap(ITEM_GAP)
+                        .children(active.then(|| Icon::Check.draw(13., t.cyan)))
+                        .child(literal(
+                            name,
+                            NAV_LABEL,
+                            if active { t.ink } else { t.muted },
+                        )),
+                ),
+            );
+        modes = modes.child(activate_control(tab, move |s: &mut SettingsWindow, tx| {
+            s.change(tx, |p| p.scheme = mode)
+        }));
+    }
+    let mut accents = row()
+        .key("accent")
+        .role("radiogroup")
+        .label(i18n::tr("Accent color"))
+        .gap(ITEM_GAP);
+    let mut name = "";
+    for (accent, key, title) in [
+        (Accent::Teal, "accent-teal", "Teal"),
+        (Accent::Blue, "accent-blue", "Blue"),
+        (Accent::Violet, "accent-violet", "Violet"),
+        (Accent::Green, "accent-green", "Green"),
+        (Accent::Rose, "accent-rose", "Rose"),
+    ] {
+        let active = ui.accent == accent;
+        if active {
+            name = title;
+        }
+        let ink = color(ui.palette.accent_hex(accent, t.light));
+        let disc = el()
+            .size(20., 20.)
+            .radius(10.)
+            .center()
+            .fill(ink)
+            .children(active.then(|| Icon::Check.draw(14., t.panel)));
+        let control = option(key, &i18n::tr(title), active, t)
+            .help(i18n::tr(title))
+            .help_delay(HELP_DELAY)
+            .size(CONTROL_SIZE, CONTROL_SIZE)
+            .radius(14.)
+            .fill(Color::TRANSPARENT)
+            .border(1., if active { ink } else { Color::TRANSPARENT })
+            .child(disc);
+        accents = accents.child(activate_control(
+            control,
+            move |s: &mut SettingsWindow, tx| s.change(tx, |p| p.accent = accent),
+        ));
+    }
+    let l = ui.language;
+    col()
+        .key("settings-appearance-page")
+        .gap(GROUP_GAP)
+        .child(label("Theme", UI_BODY, t.ink))
+        .child(modes)
+        .child(divider(t))
+        .child(choice(
+            t,
+            "palette",
+            l.choose("Color palette", "配色方案"),
+            ui.palette,
+            &[
+                (
+                    Palette::Graphite,
+                    "palette-graphite",
+                    l.choose("Graphite", "石墨"),
+                ),
+                (
+                    Palette::ClassicBlue,
+                    "palette-classic-blue",
+                    l.choose("Classic blue", "经典蓝"),
+                ),
+            ],
+            |p, v| p.palette = v,
+        ))
+        .child(divider(t))
+        .child(
+            row()
+                .center_y()
+                .gap(RELATED_GAP)
+                .flex_wrap()
+                .child(label("Accent color", UI_BODY, t.ink).grow(1.))
+                .child(label(name, BODY, t.muted).key("active-accent"))
+                .child(accents),
+        )
+}
+
 pub(crate) fn view(s: &SettingsWindow, cx: &mut Cx<SettingsWindow>) -> El {
     let ui = s.prefs;
-    let system_dark = cx.system_dark();
     let chrome = cx.chrome_insets();
-    let palette = theme(ui, system_dark);
+    let palette = theme(ui, cx.system_dark());
     let t = Theme {
         border: palette.separator,
         ..palette
     };
+    let [w, h] = cx.layout_size("settings-window").unwrap_or([744., 488.]);
+    let small = w < 630.;
+    let compact = h - chrome.top < 450.;
+    let (width, padding) = if small { (132., 16.) } else { (172., 32.) };
     cx.help_look(icons::help_look(t));
     i18n::render(ui.language, || {
         let mut header = row()
             .key("settings-titlebar")
-            .h(TITLEBAR_HEIGHT)
-            .center()
-            .px(PANEL_INSET + chrome.leading.max(chrome.trailing))
+            .h(if chrome.height > 0. {
+                TITLEBAR_HEIGHT
+            } else {
+                20.
+            })
             .fill(t.chrome)
-            .child(
-                label(
-                    if s.about {
-                        "About GNSScope"
-                    } else {
-                        "Settings"
-                    },
-                    TITLE,
-                    t.ink,
-                )
-                .key("settings-title"),
-            );
+            .child(el().w(width))
+            .child(el().grow(1.).fill(t.panel));
         if chrome.height > 0. {
             header = header.window_drag();
         }
-        let content = if s.about {
-            about::view(s, t)
-        } else {
-            panel(t)
-                .gap(GROUP_GAP)
-                .child(language(t, ui))
-                .child(
-                    col()
-                        .gap(RELATED_GAP)
-                        .child(divider(t))
-                        .child(label("APPEARANCE", SECTION, t.muted))
-                        .child(appearance(t, ui))
-                        .child(palettes(t, ui))
-                        .child(accents(t, ui, ui.scheme.is_light(system_dark))),
-                )
-                .child(
-                    col()
-                        .gap(RELATED_GAP)
-                        .child(divider(t))
-                        .child(label("WORKSPACE", SECTION, t.muted))
-                        .child(switch(
-                            t,
-                            "pref-events",
-                            "Timeline markers",
-                            "Show acquisition, tracking and positioning events.",
-                            ui.timeline_events,
-                            |p| p.timeline_events = !p.timeline_events,
-                        ))
-                        .child(divider(t))
-                        .child(switch(
-                            t,
-                            "pref-restore",
-                            "Reopen last run",
-                            "Restore the workspace for the last viewed completed run at launch.",
-                            ui.restore_run,
-                            |p| p.restore_run = !p.restore_run,
-                        ))
-                        .child(divider(t))
-                        .child(switch(
-                            t,
-                            "pref-launch",
-                            "Launch animation",
-                            "Play once at startup. Click or press Esc to skip.",
-                            ui.startup_animation,
-                            |p| p.startup_animation = !p.startup_animation,
-                        )),
-                )
+        let (title, scroll, content) = match s.section {
+            Section::General => ("General", "general-scroll", general(ui, t, compact)),
+            Section::Appearance => ("Appearance", "appearance-scroll", appearance(ui, t)),
+            Section::Updates => (
+                "Updates",
+                "updates-scroll",
+                software::updates(s, t, compact),
+            ),
+            Section::About => ("About GNSScope", "about-scroll", software::about(s, t)),
         };
-        let reset = button(
-            t,
-            "settings-reset",
-            "Restore defaults",
-            false,
-            ui == Preferences::default() && !s.failed,
-        )
-        .on_press_tx(|s: &mut SettingsWindow, tx| s.change(tx, |p| *p = Preferences::default()));
-        let status = if s.failed {
-            "Could not save settings"
-        } else {
-            "Changes save automatically"
-        };
-        let footer = row()
-            .key("settings-footer")
-            .center_y()
-            .px(PANEL_INSET)
-            .py(RELATED_GAP)
-            .gap(RELATED_GAP)
-            .fill(t.chrome)
-            .child(if s.about {
-                activate_control(
-                    button(t, "settings-back", "Back to settings", false, false),
-                    |s: &mut SettingsWindow, tx| {
-                        s.about = false;
-                        tx.focus_when_shown("settings-about", true);
-                    },
-                )
-            } else {
-                reset
-            })
+        let page = col()
+            .grow(1.)
+            .min_w(0.)
+            .fill(t.panel)
             .child(
-                label(
-                    if s.about && !s.failed { "" } else { status },
-                    UI_DETAIL,
-                    if s.failed { t.danger } else { t.muted },
-                )
-                .grow(1.)
-                .min_w(0.)
-                .truncate()
-                .role("status"),
+                row().h(28.).px(padding).center_y().child(
+                    label(title, TextStyle::new(20., 590.).tracking(-0.4), t.ink)
+                        .key("settings-heading"),
+                ),
             )
-            .children((!s.about).then(|| {
-                activate_control(
-                    button(t, "settings-about", "About", false, false),
-                    |s: &mut SettingsWindow, tx| {
-                        s.about = true;
-                        s.copied = None;
-                        s.link_failed = false;
-                        tx.focus_when_shown("about-copy", true);
-                    },
-                )
+            .child(scroll_pane(
+                scroll,
+                content
+                    .px(padding)
+                    .pt(if compact { 12. } else { 24. })
+                    .pb(if compact { 10. } else { 20. }),
+            ))
+            .children(s.failed.then(|| {
+                row()
+                    .px(padding)
+                    .py(RELATED_GAP)
+                    .gap(RELATED_GAP)
+                    .center_y()
+                    .child(
+                        label("Could not save settings", BODY, t.danger)
+                            .role("status")
+                            .grow(1.),
+                    )
+                    .child(activate_control(
+                        button(t, "settings-retry", "Save again", false, false),
+                        |s: &mut SettingsWindow, tx| s.change(tx, |_| {}),
+                    ))
             }))
-            .child(
-                button(t, "settings-done", "Done", true, false)
-                    .default_button()
-                    .px(20.)
-                    .on_press_tx(|_: &mut SettingsWindow, tx: &mut Tx| tx.close_window()),
+            .children(
+                (!s.failed && !compact && s.section != Section::About).then(|| {
+                    row().px(padding).py(PANEL_INSET).child(
+                        label("Changes save automatically", UI_DETAIL, t.quiet).role("status"),
+                    )
+                }),
             );
         col()
             .key("settings-window")
-            .on_mount(|_: &mut SettingsWindow, tx| {
+            .on_mount(|_: &mut SettingsWindow, tx: &mut Tx| {
                 let (sans, mono) = crate::typography::FAMILIES;
                 tx.set_font_families(sans, mono);
             })
@@ -434,19 +500,12 @@ pub(crate) fn view(s: &SettingsWindow, cx: &mut Cx<SettingsWindow>) -> El {
             .pt(chrome.top)
             .fill(t.base)
             .child(header)
-            .child(divider(t))
             .child(
-                scroll_pane(
-                    if s.about {
-                        "about-scroll"
-                    } else {
-                        "settings-scroll"
-                    },
-                    content,
-                )
-                .fill(t.panel),
+                row()
+                    .grow(1.)
+                    .min_h(0.)
+                    .child(rail(s, t, width))
+                    .child(page),
             )
-            .child(divider(t))
-            .child(footer)
     })
 }

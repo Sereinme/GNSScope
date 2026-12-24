@@ -473,9 +473,9 @@ def replay(app, epochs, healthy, report):
         for n,symbols in [(15,297),(16,317),(44,877)]:
             c = next(c for c in epochs[n-1]['channels'] if c['prn']==28)
             check(c['pilot']['symbols']==symbols, f'G28 symbols at epoch {n}')
-    app.run('chinese',['language-zh','scheme-light'],True)
+    app.run('chinese',['language-zh','settings-appearance','scheme-light'],True)
     view(app.run('zh',ready)['final'],epochs,end,zh=True)
-    app.run('restore-english',['language-en','scheme-dark'],True)
+    app.run('restore-english',['language-en','settings-appearance','scheme-dark'],True)
 
 
 def truth_check(epochs, path, report):
@@ -772,7 +772,7 @@ def main():
 
     try:
         app = Desktop(out/'desktop',binary,report)
-        app.run('english',['language-en','scheme-dark'],True)
+        app.run('english',['language-en','settings-appearance','scheme-dark'],True)
         snap,tree = create(app,iq,'l5',1)
         epochs,folder = archive(app,snap,args.healthy,args.reference,report)
         test('l5_csv',verify_csv,app.root/'l5/epochs.csv',epochs,True,args.healthy)
