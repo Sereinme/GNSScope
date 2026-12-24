@@ -3,12 +3,14 @@
 </p>
 
 <p align="center">
-  <strong>An offline GPS software receiver for macOS, Windows and Linux.</strong><br>
-  Turn IQ recordings into position, velocity and time. Replay any fix to see which satellites contributed.
+  <strong>A high-performance offline GPS software receiver built with Rust + Rune.</strong><br>
+  Parallel acquisition and tracking. Eight linked views from recorded IQ to position, velocity and time.<br>
+  <strong>109.66 s of GPS data in 15.71 s</strong> · LabSat 4 L1 C/A · Apple M5 Pro · 4 receiver threads
 </p>
 
 <p align="center">
   <a href="https://github.com/Sereinme/GNSScope/releases/latest"><strong>Download</strong></a> ·
+  <a href="#receiver-performance">Benchmarks</a> ·
   <a href="docs/screenshots/v080/review.gif">18-second demo</a> ·
   <a href="GUIDE.md">User guide</a> ·
   <a href="README.zh-CN.md">简体中文</a>
@@ -19,17 +21,30 @@
   <img src="docs/screenshots/home/overview-en-dark.png" width="100%" alt="Built-in simulation at 4 seconds. G16 is selected in the sky view, signal history and inspector. Seven of eight tracked satellites contribute to the fix.">
 </picture>
 
-## What happened to the fix?
+## Why GNSScope?
 
-- **Follow one satellite.** Select a PRN and scrub the timeline. Inspect the [acquisition peak](GUIDE.md#inspect-an-acquisition-peak), tracking loops, decoded navigation data and pseudorange at the same point in the recording.
-- **Compare receiver settings.** Change a parameter and run the same file again. The original result stays intact. [Compare up to eight runs](GUIDE.md#reproduce-an-experiment-report) or measure errors against an independent reference.
-- **Keep the measurements behind the plot.** Export SVG, PDF or PNG alongside CSV samples and JSON settings. Save an offline HTML report and [recompute it](GUIDE.md#reproduce-an-experiment-report) from the run library.
+- **Parallel acquisition and tracking.** The Rust receiver uses Rayon to search multiple PRNs and update active DLL and PLL loops in parallel. It streams large files in a single pass and merges channel results in satellite order for reproducible fixes.
+- **Eight views, one timeline.** Move between [Overview, Signal, Acquisition, Tracking, Navigation, Observations, Position and Compare](GUIDE.md#explore-the-results). Inspect spectra, correlation peaks, pseudoranges and residuals side by side. The native Rune app runs on macOS, Windows and Linux and lets you replay earlier runs while the next file processes.
+- **Compare up to eight runs.** Keep every configuration and result when you rerun a file. Measure errors against independent truth and export vector figures, raw CSV data and [reproducible offline reports](GUIDE.md#reproduce-an-experiment-report).
+
+| [Acquisition · Code phase and Doppler](GUIDE.md#inspect-an-acquisition-peak) | [Tracking · Loss and recovery](GUIDE.md#review-a-loss-event) |
+| --- | --- |
+| <picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/home/acquisition-en-light.png"><img src="docs/screenshots/home/acquisition-en-dark.png" alt="Simulated G16 correlation power and two slices through the acquisition peak"></picture> | <picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/home/tracking-en-light.png"><img src="docs/screenshots/home/tracking-en-dark.png" alt="G16 signal strength, Doppler and tracking loop readouts share a gap above the navigation band"></picture> |
+
+## Receiver performance
+
+| GPS L1 C/A input | Wall time | Speed vs. real time |
+| --- | ---: | ---: |
+| LabSat 4 · 109.66 s at 10.23 Msps, autonomous search | **15.71 s** | **7.0×** |
+| CTTC · 100 s at 4 Msps, five preset PRNs, coarse position and RINEX | **2.11 s** | **47.3×** |
+
+Median of three full receiver runs on an Apple M5 Pro with four workers, excluding rendering and database writes. In the paired LabSat 4 test, parallel acquisition and tracking cut wall time from 64.54 s to 15.29 s, a **4.2× speedup**. [Method and reproduction](docs/validation/0.8.4/throughput.md)
 
 ## Try it without a recording
 
 [Download GNSScope](https://github.com/Sereinme/GNSScope/releases/latest) and open the built-in simulation. Select **G16**, then click **Confirmed loss** at **5.2 s**. Watch the tracked count drop from eight to seven. Jump to **Lock restored** at **6.4 s** and [inspect the gap in Tracking](GUIDE.md#try-it-without-an-iq-file).
 
-For your own data, choose **New analysis** and drop in a recording. The Rust receiver processes one signal per run, entirely on your computer.
+For your own data, choose **New analysis** and drop in a recording. GNSScope processes one signal per run, entirely on your computer.
 
 | Signal | Recording | Analysis |
 | --- | --- | --- |

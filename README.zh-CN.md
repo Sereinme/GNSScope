@@ -3,12 +3,14 @@
 </p>
 
 <p align="center">
-  <strong>适用于 macOS、Windows 和 Linux 的离线 GPS 软件接收机</strong><br>
-  从 IQ 录制文件解算位置、速度和时间。回放任一历元，查看哪些卫星参与了定位。
+  <strong>Rust + Rune 构建的高性能离线 GPS 软件接收机</strong><br>
+  并行捕获与跟踪多颗卫星，从 IQ 录制解算位置、速度和时间，在 8 个联动页面逐星回放。<br>
+  <strong>109.66 秒实录，15.71 秒处理完成</strong> · LabSat 4 L1 C/A · Apple M5 Pro · 4 线程接收机核心
 </p>
 
 <p align="center">
   <a href="https://github.com/Sereinme/GNSScope/releases/latest"><strong>下载正式版</strong></a> ·
+  <a href="#实录处理速度">性能实测</a> ·
   <a href="docs/screenshots/v080/review-zh.gif">18 秒演示</a> ·
   <a href="GUIDE.zh-CN.md">使用指南</a> ·
   <a href="README.md">English</a>
@@ -19,17 +21,30 @@
   <img src="docs/screenshots/home/overview-zh-dark.png" width="100%" alt="内置模拟示例的第 4 秒。天空图、载噪比历史和检查器联动选中 G16，8 颗跟踪卫星中有 7 颗参与定位。">
 </picture>
 
-## 一次定位结果是怎么来的？
+## 为什么用 GNSScope？
 
-- **逐星复盘失锁。** 选中一颗卫星，拖动时间轴游标，对照[捕获峰](GUIDE.zh-CN.md#检查捕获峰)、跟踪环路、导航电文和伪距，查看失锁前后的变化。
-- **用同一段录制对照不同参数。** 修改参数重跑，原有结果完整保留。一次可[对照 2–8 条记录](crates/gnsscope/README.md#项目与实验对照)，也能用独立真值计算定位误差。
-- **从图表复查原始测量值。** 导出 SVG、PDF 或 PNG，同时保留区间 CSV 和 JSON 参数。把实验保存为离线 HTML 报告，之后可从任务库[复算核对](GUIDE.zh-CN.md#复算离线实验报告)。
+- **并行捕获与跟踪。** Rust 接收机用 Rayon 并行搜索多颗卫星，并行更新各通道的 DLL 和 PLL。大文件分块读取，一遍完成从捕获到定位的处理。通道结果按卫星编号合并，保证串并行处理顺序一致。
+- **8 个页面，共用一条时间轴。** 在[总览、信号、捕获、跟踪、导航、观测量、定位和对比](GUIDE.zh-CN.md#八个分析页面)之间切换，或分屏对照相关峰、伪距和定位残差。Rune 原生界面支持 macOS、Windows 和 Linux，后台解算时仍能回放历史记录。
+- **一次对照最多 8 组实验。** 同一段 IQ 换参数重跑，保留每次的配置和结果。用独立真值评估误差，导出矢量图、原始 CSV 和[可复算的离线报告](GUIDE.zh-CN.md#复算离线实验报告)。
+
+| [捕获 · 码相位与多普勒](GUIDE.zh-CN.md#检查捕获峰) | [跟踪 · 失锁与恢复](GUIDE.zh-CN.md#复盘一次失锁) |
+| --- | --- |
+| <picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/home/acquisition-zh-light.png"><img src="docs/screenshots/home/acquisition-zh-dark.png" alt="G16 模拟捕获的二维相关功率和主峰切片"></picture> | <picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/home/tracking-zh-light.png"><img src="docs/screenshots/home/tracking-zh-dark.png" alt="G16 失锁期间载噪比、多普勒和环路读数同时中断，底部显示导航子帧"></picture> |
+
+## 实录处理速度
+
+| GPS L1 C/A 实录 | 处理耗时 | 实时倍率 |
+| --- | ---: | ---: |
+| LabSat 4 · 109.66 秒，10.23 Msps，自主搜索 | **15.71 秒** | **7.0×** |
+| CTTC · 100 秒，4 Msps，指定五星、粗略位置与 RINEX 星历 | **2.11 秒** | **47.3×** |
+
+Apple M5 Pro，4 线程，接收机核心完整处理三次取中位数，不含界面绘制与写库。在同一轮 LabSat 4 对照中，并行捕获与跟踪将处理耗时从 64.54 秒缩短到 15.29 秒，**加速比为 4.2×**。[测试条件和复现方法](docs/validation/0.8.4/throughput.md)
 
 ## 没有录制文件也能试
 
 [下载 GNSScope](https://github.com/Sereinme/GNSScope/releases/latest)，打开内置模拟示例。选中 **G16**，点击 **5.2 秒的「确认失锁」**，跟踪卫星数会从 8 颗降至 7 颗。再跳到 **6.4 秒的「恢复锁定」**，在[跟踪页查看这段缺口](GUIDE.zh-CN.md#没有-iq-文件也能体验回放)。
 
-有自己的录制文件时，点击**新建分析**，将文件拖入窗口。GNSScope 使用 Rust 编写，信号处理和结果存储均在本机完成。
+有自己的录制文件时，点击**新建分析**，将文件拖入窗口。信号处理和结果存储均在本机完成。
 
 | 信号 | 输入规格 | 分析内容 |
 | --- | --- | --- |
