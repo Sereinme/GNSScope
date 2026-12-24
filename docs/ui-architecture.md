@@ -37,14 +37,22 @@ At a no-fix epoch, inspect Q5 locks, I5 CRC-valid frames, MT10 health and qualif
 ## Workbench
 
 - **Runs** shows the current job, pending queue, and searchable library. **New analysis**
-  opens an editable draft titled **Start a new analysis**. Pick or drop an IQ file, review the imported metadata and
-  receiver settings, and start processing. When a job is active, a new request joins
+  opens an editable draft. The [draft](../crates/gnsscope/src/workbench/draft.rs)
+  offers file selection, drag and drop, receiver presets and a simulated preview
+  when idle. Input warnings can appear before a file is selected. After selection,
+  the recording check uses the file length and sample format to show the available
+  duration, analysis window and expected input. Start processing from Configuration
+  or from the draft when the sidebar is hidden. When a job is active, a new request joins
   the queue. Open **…** on a waiting job to move it up, move it down or remove
   it from the queue. When the next job starts, any open queue menu closes.
 - **Analysis** shows Overview, Signal, Acquisition, Tracking, Navigation,
   Observations, Position, and Compare for the selected run. The footer and Runs
   dock report active progress while an archived run is open. Compare shows
   Raw, Smoothed, and Kalman candidates when the selected snapshot contains them.
+  In the built-in example, the **Simulated** badge in the title bar explains the
+  G16 interruption on hover. Individual scans retain their source labels.
+  Overview and Observations list confirmed locks. Tracking shows channel states,
+  including trials and losses. Position offers **Clear pin** after a fix is pinned.
 - **Right sidebar** offers Inspector and Configuration for L1 C/A replay.
   The source, state, saved run ID and available actions stay above the scroll area.
   Configuration shows the saved settings for each signal. Copy to draft seeds
@@ -60,26 +68,50 @@ At a no-fix epoch, inspect Q5 locks, I5 CRC-valid frames, MT10 health and qualif
   same recorded PCPS grid. Each scan has its own PRN, window start time, axes,
   linear power values, and peak indices. The plot pointer operates on recorded
   bins independently of the timeline cursor. The acquisition log still works for
-  older snapshots that hold only the detection statistics.
+  older snapshots that hold only the detection statistics. Paging appears when
+  any PRN has two valid matrices at or before the cursor. Keeping that decision
+  independent of the selected PRN holds the plots still while switching satellites.
+  The log uses its own column widths. The plots move below it when space runs out.
 - **Single-satellite tracking** opens from Tracking for an explicitly selected PRN.
   Four plots and a navigation band share the same time range. The workbench reads
   each point from that satellite's snapshot at its original sample time. Hover
   previews all five rows together. Seeking also moves the global replay cursor.
   Unconfirmed channels contribute no measurements or cached navigation details.
-- **Settings** opens a separate Rune window for language, appearance, and startup
-  preferences. `Palette` defaults to `Graphite` and also offers `ClassicBlue`
+- **Settings** opens a separate 744 × 488 pt Rune window, minimum 490 × 400 pt.
+  General, Appearance, Updates and About stay in the navigation column while
+  the active pane scrolls. Up, Down, Home and End move between sections. Changes
+  save immediately. A failed save keeps the selection and offers **Save again**.
+  `Palette` defaults to `Graphite` and also offers `ClassicBlue`
   (Classic blue). `Scheme` selects System, Light, or Dark independently of the
   palette. The default scheme is Dark, and the accent is a separate preference.
   **About** shows the running Cargo version, platform and architecture locally.
-  It also holds the stable-channel controls and the optional startup check.
+  **Updates** owns the connection, consent, progress and recovery controls.
 
 At widths below 1080 pt, Runs, Analysis, and the right sidebar switch as alternate
 surfaces. On wider windows the two sidebars can be resized or hidden. Focus layout
 temporarily hides the sidebars and restores their previous state when exited. The
 minimum window size is 540 × 520 pt.
 
-The active run tab carries the run ID and name. Back and Forward appear together
-after the first navigation. Analysis pages use text tabs. Open the event list
+Select a run in **Runs** to replace the current analysis. The title bar shows
+one ID and name, even with Runs hidden. Long names truncate in the middle and
+show in full on hover. A draft, a queued job and a live run show their own
+source or action. Back and Forward appear together after the first navigation
+within a run. Compact windows show **Show analysis** to return from a sidebar
+or Experiment comparison. The title bar offers **Export CSV** on Observations
+when at least 560 pt remain after native window controls. **Export observations
+as CSV** is available from Commands or `Cmd+E` (`Ctrl+E` on Windows and Linux)
+across L1 C/A analysis pages. CM, L2C and L5 keep their named CSV buttons
+beside the diagnostics.
+
+The [command palette](../crates/gnsscope/src/workbench/shell/palette.rs) opens
+with `Cmd+K` or `Ctrl+K`. It keeps the existing view mounted under a Rune modal.
+Only the results scroll. Up and Down select an action, Enter runs it, and a
+query edit resets the selection and scroll offset. Esc and outside clicks
+dismiss the palette without acting on the view below. **Split analysis** and
+**Enter focus layout** appear first for L1 C/A runs with snapshots. The title
+bar adds a direct exit button while focus layout is active.
+
+The eight text buttons select analysis pages within the current run. Open the event list
 from the timeline, where **A** marks the reference time. The timeline controls
 replay of the selected run. Pause and Cancel in Runs control the background job.
 For a queued job, **Copy to draft** appears in Configuration when visible and
@@ -90,7 +122,7 @@ of the selected run. At 1000 pt or more of analysis width, both panes share the
 body equally. At smaller widths the pane switcher keeps both pane states and
 shows the active one. The pane heading activates its side, and each close button
 keeps the other side. The split command closes the other side when invoked again.
-Tabs and Commands act on the active pane. The Inspector follows the same pane,
+Page buttons and Commands act on the active pane. The Inspector follows the same pane,
 including its snapshot pin and chart measurements. Both panes borrow the same
 run and use the same timeline. Each pane owns its page, satellite focus,
 single-satellite tracking mode, chart interactions, and layout measurements.
@@ -103,19 +135,34 @@ the stacks alone. A new location after Back clears Forward. Changing the
 selected run clears both stacks. History shortcuts yield to focused editors.
 
 Secondary click, macOS Control-click, the Menu key, or `Shift+F10` on a focused
-analysis tab, satellite item, or event row opens its context menu. The menu is
+analysis page button, satellite item, or event row opens its context menu. The menu is
 anchored in window coordinates and constrained to the window bounds. It offers
-opening a tab in either pane, single-satellite tracking, or locating an event
+opening a page in either pane, single-satellite tracking, or locating an event
 at the shared cursor. Escape or an outside click dismisses it.
 
 ## Projects and experiment comparison
 
 In 0.7.0, a project groups recordings and their processing runs. A file recording is identified by the stored path and sample format. This keeps identical filenames in different directories separate. Renaming a run changes its display name. The source path, settings and receiver output stay in `analysis_runs`. Project and recording membership, individual run overrides, names, notes and favorites live in separate tables. Assigning a whole recording regroups its runs, including previously assigned exceptions.
 
-Each open run tab stores a compact checkpoint. Switching tabs uses the same asynchronous replay loader as opening a history entry. Inactive tabs keep no copy of the receiver snapshot. The `analysis_workspace` preference retains the active session at the version 1 root and records the other tabs in strip order. Startup checks the saved IDs against the local library. Closing a tab leaves the run in the library. A split inside a tab still shows two synchronized views of one run.
+[Version 0.8.3](validation/0.8.3/README.md) replaces the run tab strip with
+direct selection. Choosing the current replay returns from auxiliary views
+without seeking. Choosing a just-finished job enters history, including a
+fresh check of the segmented L5 archive. While a read is pending the previous
+analysis remains usable. Cancelling or failing the read leaves it selected.
+Only the last pending request can replace the view.
 
-In 0.8.2, **New analysis**, the project selector, filters and search stay at the
-top of **Runs** as you scroll. Click the magnifier or press `Cmd+F` on macOS or
+[Checkpoints](../crates/gnsscope/src/workspace/checkpoints.rs) store view state
+by run ID. A checkpoint contains no receiver samples or snapshot payload.
+The current view remains at the version 1 root of `analysis_workspace`.
+Earlier views appear under `checkpoints` in order of use, most recent last.
+The reader accepts a single legacy session, an explicitly closed workspace
+and the previous `tabs` array. The root identifies the old active run, so
+the strip's `active_index` is unnecessary. Startup loads one valid run,
+trying older views only if the preferred one cannot be read. L2C and L5
+resume at the saved cursor. L1 C/A also restores its panes and measurements.
+
+In 0.8.3, **New analysis**, filters and search stay at the top of
+**Runs** as you scroll. Click the magnifier or press `Cmd+F` on macOS or
 `Ctrl+F` on Windows and Linux. Search replaces the heading and focuses the input.
 Results appear above the queue. Search accepts a run name, project, note, file path,
 date or `#ID`. Escape or the close button clears the query and returns focus to
@@ -124,27 +171,31 @@ An open menu or project editor handles Escape first.
 
 **Recent** lists the newest runs first. Within each list, repeated names include
 their run IDs. Searching by `#ID` also shows the ID. The right edge shows a
-short local time for today or a date for older runs. A star, failure, cancellation
-or replay status takes priority over the date. Hover or focus a run to see its
+short local time for today or a date for older runs. Favorites, failures,
+cancellations and replay indicators appear beside it. Hover or focus a run to see its
 full timestamp, source, ID, status and snapshot size. Hover over the section
-heading for library file usage. An empty library hides search and filters.
+heading for library file usage. An empty library offers **Manage projects** when
+the database is available. Search and run filters appear with the first record.
 
-Use the project name to switch or create projects. The filter menu offers status,
-**Favorites only** and **Group by recording**. Changing project or filter brings
-the matching runs into view even below a long queue. Click the active filter
-summary to clear status and favorites together.
+Open [**Filters, grouping and projects**](screenshots/v083/workflow/projects-en.png)
+beside the magnifier to create a project, rename it with the pencil, or select
+one. The project list scrolls after four rows. The same menu offers status,
+**Favorites only** and **Group by recording**. Choosing a project or filter brings
+matches into view even below a long queue. Select the project again or click **×**
+beside its name to remove only that restriction. The other summary clears status
+and favorites together. Saving or dismissing the project editor restores menu focus.
 When the search has no matches, **Show all runs** also clears the query and
 project selection. **Queue**, **Recent** and **Key events** collapse independently.
 Search temporarily hides **Key events**. Select an event to jump to its epoch
 and focus the associated satellite when available.
 
-Hover over a row or move keyboard focus to it to reveal **…** in place of
+Hover over a row or move keyboard focus to it to reveal **…** to the right of
 the timestamp. Tab reaches the menu button. Use it to toggle the favorite star, edit
 the name, notes or project, or choose **Delete analysis…**. Opening the menu
 keeps the current replay selected. Use the arrow keys to move between available
 commands. The confirmation shows the name, ID and start time, with **Cancel**
 focused. Escape returns to the row. Confirming permanently deletes this run's
-results and annotations, closes its tab and removes it from comparisons.
+results and annotations, drops its checkpoint and removes it from comparisons.
 The original IQ file, other runs and previous exports remain available.
 If the library is busy, wait for the write to finish and select **Retry deletion**.
 For a missing L5 archive, restore the matching files and retry. See
@@ -208,12 +259,26 @@ L1 C/A accepts analysis windows of at least 1 ms, including durations above 180 
 
 - **Inspector** reads the selected run at the shared cursor and active pane’s PRN. The pin
   stores the snapshot index and optional PRN for inspection while playback or pane
-  selection changes. Each missing tracking metric keeps its current readout empty.
+  selection changes. The status strip reports the cursor epoch. Pinning adds the
+  snapshot number and confirmed lock count to the Inspector so the two epochs can
+  be compared. Compact windows keep the lock count in the Inspector. Each missing
+  tracking metric keeps its current readout empty.
   Its last valid value, when present, appears on a separate row with the elapsed
   milliseconds since that sample. Acquisition scan and A/B sections read the
   active plot state and continue to update while the epoch context is pinned.
   Each section folds independently. The PRN and channel status remain in the
   Satellite heading so a loss stays visible when its measurements are hidden.
+  The PVT heading always shows the selected solution or **No fix**. Details
+  initially fold only on the unpinned, two-column Overview with no split or
+  auxiliary view. An explicit fold choice overrides that default across pages.
+  The events section appears when the epoch has matching entries.
+- **Tracking** combines satellite selection and trace visibility in one row.
+  In the [G16 example](screenshots/v083/analysis/measure-en.png), the PRN label
+  links pages and the line to its left toggles the trace. An open circle marks
+  a hidden trace. Double-click the line to isolate G16 and again to restore all.
+  Focus either control and press Enter or Space for its single-click action.
+  The single-satellite legend covers the states and recoveries observed for that
+  PRN over the whole run, keeping the key stable as the time window changes.
 - **Observations** counts confirmed-lock satellites with finite C/N₀, Doppler,
   or pseudorange per metric. Pane PRN selection replaces the count plots with
   that satellite's history in the timeline window. A positive PVT age leaves a
@@ -233,7 +298,10 @@ L1 C/A accepts analysis windows of at least 1 ms, including durations above 180 
   filter can also select receiver-wide events.
 - **Spectrum** uses the current snapshot's stored FFT bins. Hover, zoom and A/B
   endpoints operate in frequency, with a separate cursor from replay. Signal keeps
-  an explicit missing state for snapshots without saved FFT data.
+  an explicit missing state for snapshots without saved FFT data. The initial view
+  offers zoom in and A/B placement. Zoom out and reset appear after zooming.
+  The first placed marker reveals the readings and clear action. Peak reset
+  is available while peak hold is on.
 - **Commands** retains text search and accepts diagnostic jumps. An elapsed time
   seeks within the selected run. A GPS PRN with an optional tracking metric jumps to
   the nearest eligible tracking snapshot. `PDOP` opens Position, and `loss` or
@@ -259,6 +327,10 @@ L1 C/A accepts analysis windows of at least 1 ms, including durations above 180 
   `Reacquiring` marks the search after confirmed lock. A redetection still needs
   lock evidence to count as success. A direct `Suspect`-to-`Healthy` transition
   without an intervening loss or reacquisition does not count as reacquisition.
+  With markers enabled and enough space, the [timeline](../crates/gnsscope/src/workbench/timeline/markers.rs)
+  counts confirmed losses and restorations inside the visible interval. Prior
+  history informs classification. Counting precedes pixel clustering. A zero
+  count takes no space. Hover and the event log retain the other event types.
 - **Annotations** are stored per completed run in `run_annotations` and anchored
   by snapshot index, sample index and optional PRN. Loading checks the anchor.
   Timeline markers and list jumps use the saved snapshot. Edits and confirmed
@@ -280,18 +352,98 @@ Use the spacing constants in `workbench.rs` for new controls. Align content at
 12 pt from the edge, keep related controls 4 pt apart, and use 8 pt between
 related rows and 16 pt between groups. Apply the inset once per section. Charts
 share the section background, with grid lines and axes marking their data bounds.
-Small controls use a 4 pt radius. The satellite picker floats above the plots and
+Small controls use a 6 pt radius. The satellite picker floats above the plots and
 keeps its own rounded boundary. Opening it must leave the data coordinates fixed.
 
-The [Runs controls](../crates/gnsscope/src/workbench/archive_view/controls.rs)
-and run tabs adapt the navigation typography and spacing of OpenCode's
-[Rune UI](https://github.com/anomalyco/opencode/tree/a258b4aceb3fbf8db1320445545d0a7ebd911a4b/packages/desktop/crates/opencode-ui).
-The workbench keeps its [pinned Rune revision](../crates/gnsscope/Cargo.toml).
-The OpenCode UI crate depends on `opencode-kit`. Both it and the separate
-[anomaly-rune-ui](https://github.com/anomalyco/anomaly-rune-ui/tree/fbc6a41185356f64129715625be288e5670123b6)
-library target other Rune revisions. The local icon buttons use 16 pt glyphs in 28 pt
-controls. Some title bar buttons narrow to 24 pt below 620 pt to fit the
-window chrome.
+### Shared Rune controls
+
+The [English, dark](screenshots/v083/analysis/controls-en.png) and
+[Chinese, light](screenshots/v083/analysis/controls-zh.png) sheets combine crops
+from the running workbench. The top strip shows Tracking with G16 under the
+pointer. The middle shows Runs, Commands, the Y-axis editor and Configuration.
+The bottom shows the deletion prompt with Cancel focused and the empty draft.
+
+![Real controls in the dark theme, including a PRN tooltip, filters, search without results, a command dialog, numeric fields, switches and a confirmation](screenshots/v083/analysis/controls-en.png)
+
+GNSScope uses Rune's layout, `TextEdit`, help, modal, focus and canvas APIs
+directly at [revision `17fec8d`](../crates/gnsscope/Cargo.toml). The reviewed
+[OpenCode desktop workspace](https://github.com/anomalyco/opencode/blob/a258b4aceb3fbf8db1320445545d0a7ebd911a4b/packages/desktop/Cargo.toml)
+uses `d2a0133`. Its [opencode-ui](https://github.com/anomalyco/opencode/blob/a258b4aceb3fbf8db1320445545d0a7ebd911a4b/packages/desktop/crates/opencode-ui/Cargo.toml)
+also imports the workspace's `opencode-kit` and `opencode-i18n`. The separate
+[anomaly-rune-ui workspace](https://github.com/anomalyco/anomaly-rune-ui/blob/fbc6a41185356f64129715625be288e5670123b6/Cargo.toml)
+uses `080b627`. Elements from different Rune revisions have distinct Rust types.
+The [workbench helpers](../crates/gnsscope/src/workbench.rs) adapt the spacing,
+selection, typography and keyboard conventions to the existing dependency.
+
+| Control | Example in the workbench | What the caller owns |
+|---|---|---|
+| Buttons and help | [Icons](../crates/gnsscope/src/workbench/icons.rs) share `styled_button` across the toolbar, playback and A/B. `help_look(t)` enables pointer and focus help after 350 ms. | Supply the translated action, enabled state and shortcut. Disabled icons leave the focus order. A border indicates a marker awaiting placement and a dot indicates one already placed. |
+| Tabs and filters | [Page tabs](../crates/gnsscope/src/workbench/shell.rs) use `navigation(row(), t, active).role("tab")`. [Chart modes](../crates/gnsscope/src/workbench/diagnostics/widgets.rs) and [event filters](../crates/gnsscope/src/workbench/timeline/event_log.rs) share the selection treatment. | Set the key, accessible label, role and checked state. Use `activate_button` to handle Enter and Space before replay shortcuts. |
+| Table sorting | [Satellite observations](../crates/gnsscope/src/workbench/observations/sats.rs) and the [acquisition log](../crates/gnsscope/src/workbench/diagnostics/acquisition.rs) share `sort_header`. Its 24 pt row places the arrow on the inner side of the label to keep numeric columns aligned. | Supply direction and action. Compact headings keep their full names in help. Sorting leaves the replay time and satellite selection alone. |
+| Replay | [Epoch controls](../crates/gnsscope/src/workbench/timeline.rs) serve L1 C/A, CM preview, L2C and L5. | Keep the signal-specific keys. Disable steps at either end and return keyboard focus to the available direction. |
+| Experiments and export | [Time basis](../crates/gnsscope/src/workbench/comparison/experiments/ui.rs) and [figure export](../crates/gnsscope/src/workbench/paper/panel.rs) use `icons::labeled_button` so the title and icon have one hit area. | A whole run row toggles selection. Show paging beyond five matches. Opening figure options focuses SVG and Escape restores the trigger. |
+| Text editors | [Commands](../crates/gnsscope/src/workbench/shell/palette.rs) uses `editor(t, &s.command, UI_BODY)` in its search row. [Run search](../crates/gnsscope/src/workbench/archive_view/controls.rs), [project names](../crates/gnsscope/src/workbench/archive_view/organizer.rs) and [annotations](../crates/gnsscope/src/workbench/research_view.rs) use `input_field` for a framed field. | Bind the appropriate `TextEdit`, editing callback, line policy, validation and submit action. Search restores focus to the magnifier on Escape. |
+| Numeric input | `value_input(t, edit)` adds a 28 pt single-line monospace field for [Y limits](../crates/gnsscope/src/workbench/diagnostics/chart/controls.rs), [time jumps](../crates/gnsscope/src/workbench/timeline.rs), [receiver settings](../crates/gnsscope/src/workbench/config_view.rs), [experiments](../crates/gnsscope/src/workbench/comparison/experiments/ui.rs) and [figure ranges](../crates/gnsscope/src/workbench/paper/panel.rs). | Supply width, units, parsing and range checks. The Y editor retains the original floating-point value of an untouched bound. |
+| Menus and dialogs | [Run actions and confirmation](../crates/gnsscope/src/workbench/archive_view/menu.rs), [context menus](../crates/gnsscope/src/workbench/context_menu.rs), [acquisition picker](../crates/gnsscope/src/workbench/diagnostics/acquisition/explorer/picker.rs), [loss comparison](../crates/gnsscope/src/workbench/loss_view.rs), Commands and event filters use `popup(t)`. | Set the anchor, `menu`, `dialog` or `alertdialog` role, modal behavior, dismissal and focus return. The popup supplies an 8 pt radius, border, fill and shadow. |
+| Switches | Configuration and [Settings](../crates/gnsscope/src/workbench/preferences_view.rs) use `switch_indicator(t, enabled)` inside the labeled `switch` row. | Bind the checked state and action on the whole row. Draft changes and saved preferences have different owners. |
+| Empty states | [Runs](../crates/gnsscope/src/workbench/archive_view.rs), Commands, event results, [Overview](../crates/gnsscope/src/workbench/observations.rs) and [single-satellite tracking](../crates/gnsscope/src/workbench/diagnostics/chart/single.rs) use `empty_message(t, message)`. | Explain what is missing and add a remedy when available. An empty search offers **Show all runs**. A missing measurement stays `—`. |
+
+The [type styles](../crates/gnsscope/src/typography.rs) use 14 pt at weight 560
+for titles, 13 pt at 400 for interface text, 11.5 pt at 400 for detail and 12 pt
+at 450 with tabular digits for measurements. `AXIS_LABEL` is 10.5 pt at 540.
+The palette is at most 560 pt wide and maintains 16 pt side margins in a 540 pt
+window. Its 48 pt search row stays above 32 pt action rows.
+
+### Icon buttons
+
+GNSScope maintains [58 SVG paths](../crates/gnsscope/src/workbench/icons.rs).
+Rune parses each path on first use and draws it with the control's foreground.
+Most outlines use a round 1.65-unit stroke on a 20-unit grid. Play, Pause, Stop,
+More and Theme use solid shapes. A filled side of the window marks an open dock.
+The pin fills when Inspector holds an epoch. Marker borders indicate which tool
+is armed and corner dots identify placed markers.
+
+The usual 16 pt symbol sits in a 28 × 28 pt target. Narrow title bars keep the
+same glyph and reduce target width to 24 pt. `press_feedback` uses Rune's
+`press_scale` and `press_motion` on the button. A press scales the button to
+90% over 65 ms. `with_leading_icon` limits the movement on labeled controls to
+1.5%. Both return to full size over 135 ms with ease-out in each direction.
+Rune keeps the original hit area and layout throughout. A release can change
+the selected tool or replay state immediately. The next press can start during
+the return animation.
+
+`Theme::for_window` reads the system and runtime motion preferences in both
+windows. Reduce Motion keeps the press highlight and skips scaling and the
+highlight fade. Disabled controls are inert and leave the focus order. An
+enabled control shows an accent ring on keyboard focus. Pointer help opens
+after 350 ms. Move the pointer clear of other help targets to see the focused
+control's shortcut. See the [native frame checks](validation/0.8.3/README.md#icon-feedback).
+
+### Measurement plots
+
+The [tracking legend](../crates/gnsscope/src/workbench/diagnostics/chart/controls.rs)
+uses `prn_button` for selection and `trace_button` for visibility. The former
+also serves Navigation and the single-satellite view. The latter handles the
+other time-series legends. Each tracking entry reserves a 26 pt trace target
+beside a 78 pt label with a reading or a 32 pt label with the PRN alone. Both
+are 22 pt high. The pane width determines the layout before the first click.
+The tooltip retains the value and unit in both layouts.
+
+Time plots and the FFT spectrum share [major grid lines and tick placement](../crates/gnsscope/src/workbench/diagnostics/chart/axis.rs).
+The timeline ruler uses the same label style. Vertical endpoints use
+`Span::bound_text` so a coarse tick step preserves a fractional limit. The
+[interaction state](../crates/gnsscope/src/workbench/diagnostics/chart/interaction.rs)
+keeps zoom, A/B indices and visibility local to each plot. Time measurements
+use original snapshot times and finite values in the inclusive interval. FFT
+markers use saved bins. Workbench drawing code owns satellite colors, gaps,
+event classification, acquisition grids and sky geometry. These controls leave
+the receiver's stored measurements and selected PVT solution unchanged.
+
+At 769 pt of analysis width and above, Overview shows the position readout
+beside C/N₀ history. The history heading carries the mean at the cursor.
+In a single column, six summary values sit in two aligned rows above the sky
+plot. Short viewports fit the labels beside the values when the example guide
+or a second pane reduces the available height.
 
 The [Runs sidebar](../crates/gnsscope/src/workbench/archive_view.rs) follows
 OpenCode's [section spacing](https://github.com/anomalyco/opencode/blob/a258b4aceb3fbf8db1320445545d0a7ebd911a4b/packages/desktop/apps/desktop/src/shell/view/sidebar/section_head.rs).
@@ -301,7 +453,8 @@ Sections are 18 pt apart in a dock and 8 pt apart below 1080 pt. Names use
 the foreground and neutral background while the text stays in place. Headings
 and timestamps use 12 pt text. The fixed header and the list have separate
 layout bounds so scrolling the list leaves the controls in place. See the
-[native comparisons](validation/0.8.2/README.md#single-line-run-navigation).
+[current project menu](validation/0.8.3/README.md#projects-in-the-filter-menu)
+and [earlier navigation comparison](validation/0.8.2/README.md#single-line-run-navigation).
 
 Both sidebars share [navigation rows, headings and selection colors](../crates/gnsscope/src/workbench/sidebar.rs).
 The [right sidebar](../crates/gnsscope/src/workbench/config_view.rs) keeps the tabs
@@ -331,7 +484,7 @@ require separate checks on the target platform.
 | [`config_view/inspector.rs`](../crates/gnsscope/src/workbench/config_view/inspector.rs), [`diagnostics/inspector.rs`](../crates/gnsscope/src/workbench/diagnostics/inspector.rs) | Render right-sidebar tabs and diagnose the live or pinned snapshot context. Plot-specific readouts use acquisition and chart state. |
 | [`observations/observation_history.rs`](../crates/gnsscope/src/workbench/observations/observation_history.rs), [`timeline/event_log.rs`](../crates/gnsscope/src/workbench/timeline/event_log.rs) | Derive observation availability and history plots, and group and filter saved events. |
 | [`archive.rs`](../crates/gnsscope/src/archive.rs), [`preferences.rs`](../crates/gnsscope/src/preferences.rs), [`layout.rs`](../crates/gnsscope/src/layout.rs) | Store run summaries, completed snapshots, pending jobs, and interface preferences in SQLite. |
-| [`updates.rs`](../crates/gnsscope/src/updates.rs), [`install.rs`](../crates/gnsscope/src/updates/install.rs), [`about.rs`](../crates/gnsscope/src/workbench/preferences_view/about.rs) | Check official stable releases, show progress, verify a package, then handle a confirmed installation after Rune exits. |
+| [`updates.rs`](../crates/gnsscope/src/updates.rs), [`install.rs`](../crates/gnsscope/src/updates/install.rs), [`software.rs`](../crates/gnsscope/src/workbench/preferences_view/software.rs) | Check official stable releases, show progress, verify a package, then handle an authorized installation after Rune exits. |
 
 The receiver owns the selected PVT solution. Timeline navigation, satellite focus,
 plot scales and A/B cursors operate on snapshots and leave receiver outputs and
@@ -368,18 +521,30 @@ annotations, preferences and WAL overhead.
 
 ### Updates and exit
 
-`interface.auto_update` defaults to false, including when older preferences omit
-the field. An enabled desktop checks once at launch on a worker. Headless runs
-skip the startup request. The settings window retains progress when hidden.
-The user confirms downloading and quitting separately. The receiver, replay
-and export paths work without network access or GitHub CLI.
+`interface.auto_update` controls the launch check. `auto_install` independently
+grants automatic download and installation. Both default to false. Enabling
+installation enables checks and disabling checks withdraws both permissions.
+The retained settings window receives worker callbacks even while hidden.
+Headless runs skip automatic requests. Switching routes, withdrawing permission
+or a failed settings write cancels active downloads and invalidates late callbacks.
 
-Before quitting, the workbench checks the active job and queue, comparison and
-export workers, pending save dialogs, replay loading and library errors. It
-checkpoints the current workspace. A failed save leaves the workbench open.
+`update_route` defaults to `GitHub`. Selecting `GhProxy` relays public requests
+through `gh-proxy.com`. The [updater](../crates/gnsscope/src/updates.rs) derives
+asset paths from the validated stable tag and platform. On API throttling it can
+read the public `SHA256SUMS` file. Both routes require the same SHA-256 and
+[local Sigstore checks](../crates/gnsscope/src/updates/provenance.rs) before
+staging. The signed subject must bind this file name to this digest. Attestation
+errors leave the installed copy untouched. Release notes always open on GitHub.
+
+Both windows share one staged package. **Later** clears its install-on-quit flag.
+Before installing, the workbench checks the active job and queue, comparison and
+export workers, pending save dialogs, editors, playback, replay loading and library
+errors. It checkpoints the current workspace. A failed check blocks an explicit
+restart or skips installation on normal quit. The close and quit hooks take the
+package at most once.
 `rune::orderly_exit()` lets `try_run()` return before the installer takes over.
 An installer launch failure triggers a restart with a recovery notice and
-**Official download** in About. The [platform checks](validation/0.8.1/README.md#updates)
+**Official download** in Updates. The [platform checks](validation/0.8.3/README.md#stable-updates)
 cover package selection, verification and recovery.
 
 ### Opening a saved run
@@ -403,6 +568,14 @@ view available for inspection and retry.
 
 Each Overview pane caches the times, C/N₀ histories, ENU points and telemetry
 availability of one completed run. Moving the cursor reuses those values.
+The [Runs sidebar](../crates/gnsscope/src/workbench/archive_view/landmarks.rs)
+also reuses the first occurrence of each key event for that run. The
+[timeline](../crates/gnsscope/src/workbench/timeline/markers.rs) keeps one
+interval of classified events and their counts. Changing the run, interval,
+lock filter or language rebuilds the markers. Changing the plot width regroups
+them on screen. Turning off event markers clears this cached interval. Neither
+cache is saved in the workspace.
+
 An active job has no completed run ID, so its preview is recomputed. L1 C/A
 queues at most one progress callback and includes any intervening epochs in
 the next delivery. On completion the receiver thread drops the old preview
@@ -419,7 +592,7 @@ use defaults. Chart zoom, hover, transient menus, active jobs and navigation
 stacks stay local to the session. Annotations keep their separate table.
 
 Discrete navigation checkpoints the preference. If the receiver holds the SQLite
-write lock, a tab change keeps the latest checkpoint in memory. Completion or
+write lock, a run change keeps the latest checkpoint in memory. Completion or
 session close retries the deferred write. Closing saves the current
 completed workspace without replacing it with a pending selection. Startup
 restores a paused view, clamps the cursor and tries other completed records if
@@ -468,7 +641,8 @@ history action handler to a presented loading indicator. Keep missing timestamps
 and superseded requests out of the latency distribution and report their count.
 
 [`benchmark-overview.py`](../scripts/benchmark-overview.py) compares two release
-builds using private copies of a five-run library. It checks the displayed
+builds using private copies of a five-run library. Use `--legacy-baseline` for
+a baseline with the old run tab strip. The benchmark checks the displayed
 cursor, runs five alternating pairs per steady scenario, then exercises rapid
 history requests across a receiver commit. Stack sampling and native-window
 presentation are separate runs. See the [0.8.1 results](validation/0.8.1/README.md#overview-and-replay).

@@ -1,4 +1,4 @@
-//! Stable-channel updates from the official repository and GitHub's asset CDN.
+//! Stable releases over GitHub or a user-selected public mirror.
 //! A release digest checks transport. The workflow attestation authorizes install.
 use crate::{State, preferences::SettingsWindow};
 use semver::Version;
@@ -8,7 +8,7 @@ use std::{
     env, fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -17,6 +17,7 @@ use std::{
 };
 
 mod install;
+mod provenance;
 #[cfg(test)]
 mod tests;
 use install::Staged;
@@ -25,6 +26,22 @@ pub const RELEASES: &str = "https://github.com/Sereinme/GNSScope/releases";
 const LATEST: &str = "https://api.github.com/repos/Sereinme/GNSScope/releases/latest";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const LIMIT: u64 = 256 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, Deserialize)]
+pub enum Route {
+    #[default]
+    GitHub,
+    GhProxy,
+}
+
+impl Route {
+    fn url(self, official: &str) -> String {
+        match self {
+            Self::GitHub => official.to_owned(),
+            Self::GhProxy => format!("https://gh-proxy.com/{official}"),
+        }
+    }
+}
 
 pub fn build_info() -> String {
     format!("GNSScope {}", version_info())
@@ -65,6 +82,7 @@ pub struct Offer {
     pub tag: String,
     pub summary: String,
     asset: Option<Asset>,
+    pub route: Route,
 }
 
 impl Offer {
@@ -74,7 +92,10 @@ impl Offer {
     pub fn download(&self) -> String {
         self.asset.as_ref().map_or_else(
             || self.notes(),
-            |a| format!("{RELEASES}/download/{}/{}", self.tag, a.name),
+            |a| {
+                self.route
+                    .url(&format!("{RELEASES}/download/{}/{}", self.tag, a.name))
+            },
         )
     }
     pub fn can_install(&self) -> bool {
@@ -154,6 +175,7 @@ fn select(release: Release, current: &str, platform: Option<&str>) -> Result<Opt
         tag,
         summary,
         asset,
+        route: Route::default(),
     }))
 }
 
@@ -163,8 +185,8 @@ fn client(seconds: u64, redirects: u32) -> ureq::Agent {
         .max_redirects(redirects)
         .max_redirects_will_error(false)
         .timeout_resolve(Some(Duration::from_secs(10)))
-        .timeout_connect(Some(Duration::from_secs(10)))
-        .timeout_recv_response(Some(Duration::from_secs(20)))
+        .timeout_connect(Some(Duration::from_secs(30)))
+        .timeout_recv_response(Some(Duration::from_secs(35)))
         .timeout_per_read(Some(Duration::from_secs(30)))
         .timeout_global(Some(Duration::from_secs(seconds)))
         .user_agent("GNSScope-update")
@@ -176,17 +198,21 @@ fn client(seconds: u64, redirects: u32) -> ureq::Agent {
 // any truncation discards the entire package and requires a new confirmation.
 fn connect<T>(request: impl Fn() -> Result<T, ureq::Error>) -> Result<T, ureq::Error> {
     match request() {
-        Err(ureq::Error::Timeout(_) | ureq::Error::Io(_) | ureq::Error::ConnectionFailed) => {
-            request()
-        }
+        Err(
+            ureq::Error::Timeout(_)
+            | ureq::Error::Io(_)
+            | ureq::Error::ConnectionFailed
+            | ureq::Error::StatusCode(502..=504),
+        ) => request(),
         result => result,
     }
 }
 
-fn check(current: &str) -> Result<Option<Offer>, ()> {
-    let mut response = match connect(|| client(12, 0).get(LATEST).call()) {
+fn check(current: &str, route: Route) -> Result<Option<Offer>, ()> {
+    let url = route.url(LATEST);
+    let mut response = match connect(|| client(20, 0).get(&url).call()) {
         Ok(response) => response,
-        Err(ureq::Error::StatusCode(403 | 429)) => return check_public_release(current),
+        Err(ureq::Error::StatusCode(403 | 429)) => return check_public_release(current, route),
         Err(_) => return Err(()),
     };
     if response.status() != 200 {
@@ -198,51 +224,69 @@ fn check(current: &str) -> Result<Option<Offer>, ()> {
         .limit(1024 * 1024)
         .read_to_vec()
         .map_err(|_| ())?;
-    select(
+    let mut offer = select(
         serde_json::from_slice(&bytes).map_err(|_| ())?,
         current,
         target(),
-    )
+    )?;
+    if let Some(o) = &mut offer {
+        o.route = route;
+        if route == Route::GhProxy {
+            // Do not present third-party free text as publisher instructions.
+            o.summary.clear();
+        }
+    }
+    Ok(offer)
 }
 
-// Shared networks can exhaust the anonymous API quota. The public stable
-// release permalink and its version-specific checksum file require no login.
-fn check_public_release(current: &str) -> Result<Option<Offer>, ()> {
-    let head =
-        connect(|| client(12, 0).head(format!("{RELEASES}/latest")).call()).map_err(|_| ())?;
-    if !head.status().is_redirection() {
+// The release permalink serves the same public file on both routes even if
+// the anonymous API quota is exhausted. No HTML or redirect parsing is needed.
+fn check_public_release(current: &str, route: Route) -> Result<Option<Offer>, ()> {
+    let url = route.url(&format!("{RELEASES}/latest/download/SHA256SUMS"));
+    let mut response = connect(|| client(30, 4).get(&url).call()).map_err(|_| ())?;
+    if response.status() != 200 {
         return Err(());
     }
-    let tag = head
-        .headers()
-        .get("location")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.strip_prefix(&format!("{RELEASES}/tag/")))
+    let text = response
+        .body_mut()
+        .with_config()
+        .limit(16384)
+        .read_to_string()
+        .map_err(|_| ())?;
+    public_offer(&text, current, route, target().ok_or(())?)
+}
+
+fn public_offer(
+    text: &str,
+    current: &str,
+    route: Route,
+    platform: &str,
+) -> Result<Option<Offer>, ()> {
+    let suffix = format!("-{platform}");
+    let mut names = text
+        .lines()
+        .filter_map(|line| line.split_once("  "))
+        .map(|(_, name)| name)
+        .filter(|name| name.starts_with("GNSScope-v") && name.ends_with(&suffix));
+    let name = names.next().ok_or(())?;
+    if names.next().is_some() {
+        return Err(());
+    }
+    let tag = name
+        .strip_prefix("GNSScope-")
+        .and_then(|n| n.strip_suffix(&suffix))
         .ok_or(())?;
     let release = Release {
         tag_name: tag.to_owned(),
         draft: false,
         prerelease: false,
         body: None,
-        assets: vec![],
+        assets: vec![checksum(text, name).ok_or(())?],
     };
-    let Some(mut offer) = select(release, current, None)? else {
+    let Some(mut offer) = select(release, current, Some(platform))? else {
         return Ok(None);
     };
-    if let Some(platform) = target() {
-        let name = format!("GNSScope-{tag}-{platform}");
-        let url = format!("{RELEASES}/download/{tag}/SHA256SUMS");
-        if let Ok(mut response) = connect(|| client(12, 3).get(&url).call())
-            && response.status() == 200
-            && let Ok(text) = response
-                .body_mut()
-                .with_config()
-                .limit(16384)
-                .read_to_string()
-        {
-            offer.asset = checksum(&text, &name);
-        }
-    }
+    offer.route = route;
     Ok(Some(offer))
 }
 
@@ -283,7 +327,7 @@ fn copy_verified(
     mut progress: impl FnMut(u8),
 ) -> io::Result<()> {
     let digest = asset.sha256().ok_or(io::ErrorKind::InvalidData)?;
-    let size = asset.size.ok_or(io::ErrorKind::InvalidData)?;
+    let size = asset.size.unwrap_or(LIMIT);
     let mut hash = Sha256::new();
     let mut bytes = 0;
     let mut percent = 0;
@@ -299,13 +343,18 @@ fn copy_verified(
         }
         output.write_all(&buffer[..n])?;
         hash.update(&buffer[..n]);
-        let next = (bytes * 100 / size) as u8;
-        if next != percent {
+        let next = if asset.size.is_some() {
+            (bytes * 100 / size) as u8
+        } else {
+            0
+        };
+        if next != percent && next < 100 {
             progress(next);
             percent = next;
         }
     }
-    if bytes != size
+    if bytes == 0
+        || asset.size.is_some_and(|size| bytes != size)
         || hash
             .finalize()
             .iter()
@@ -314,59 +363,16 @@ fn copy_verified(
     {
         return Err(io::ErrorKind::InvalidData.into());
     }
+    progress(100);
     Ok(())
-}
-
-// Never resolve a verifier relative to a recording or a downloaded file.
-fn verifier() -> Option<PathBuf> {
-    #[cfg(windows)]
-    let paths = [PathBuf::from(env::var_os("ProgramFiles")?).join(r"GitHub CLI\gh.exe")];
-    #[cfg(not(windows))]
-    let paths = ["/opt/homebrew/bin/gh", "/usr/bin/gh", "/usr/local/bin/gh"].map(PathBuf::from);
-    paths.into_iter().find(|p| p.is_file())
-}
-
-fn attest(gh: &Path, file: &Path, tag: &str) -> bool {
-    let mut cmd = Command::new(gh);
-    cmd.args(["attestation", "verify"])
-        .arg(file)
-        .args([
-            "--repo",
-            "Sereinme/GNSScope",
-            "--signer-workflow",
-            "Sereinme/GNSScope/.github/workflows/release.yml",
-            "--source-ref",
-        ])
-        .arg(format!("refs/tags/{tag}"))
-        .arg("--deny-self-hosted-runners")
-        .env("GH_HOST", "github.com")
-        .env("GH_PROMPT_DISABLED", "1")
-        .env("GH_NO_UPDATE_NOTIFIER", "1")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x08000000);
-    let Ok(mut child) = cmd.spawn() else {
-        return false;
-    };
-    let start = std::time::Instant::now();
-    while start.elapsed() < Duration::from_secs(60) {
-        match child.try_wait() {
-            Ok(Some(status)) => return status.success(),
-            Err(_) => break,
-            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
-        }
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-    false
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Failure {
-    Verifier,
     Download,
+    Integrity,
+    Proof,
+    RateLimit,
     Authenticity,
     Install,
 }
@@ -384,6 +390,7 @@ fn staging_directory(parent: &Path) -> io::Result<tempfile::TempDir> {
 
 pub struct Download {
     agent: ureq::Agent,
+    proof: ureq::Agent,
     cancelled: AtomicBool,
 }
 
@@ -391,12 +398,14 @@ impl Download {
     fn new() -> Self {
         Self {
             agent: client(900, 3),
+            proof: client(30, 0),
             cancelled: AtomicBool::new(false),
         }
     }
     fn cancel(&self) {
         self.cancelled.store(true, Ordering::Release);
         self.agent.clone().shutdown();
+        self.proof.clone().shutdown();
     }
     pub fn cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Acquire)
@@ -408,20 +417,26 @@ fn prepare(
     download: &Download,
     progress: impl FnMut(u8),
 ) -> Result<Staged, Failure> {
-    let gh = verifier().ok_or(Failure::Verifier)?;
     let asset = offer.asset.as_ref().ok_or(Failure::Download)?;
     let dir = staging_directory(&env::temp_dir()).map_err(|_| Failure::Download)?;
     let file = dir.path().join(&asset.name);
     let mut output = fs::File::create_new(&file).map_err(|_| Failure::Download)?;
     fetch(&download.agent, offer, &mut output, progress)
         .and_then(|_| output.sync_all())
-        .map_err(|_| Failure::Download)?;
+        .map_err(|err| {
+            if err.kind() == io::ErrorKind::InvalidData {
+                Failure::Integrity
+            } else {
+                Failure::Download
+            }
+        })?;
     drop(output);
     if download.cancelled() {
         return Err(Failure::Download);
     }
-    if !attest(&gh, &file, &offer.tag) {
-        return Err(Failure::Authenticity);
+    provenance::verify(offer, download)?;
+    if download.cancelled() {
+        return Err(Failure::Download);
     }
     install::stage(dir, file, offer).map_err(|_| Failure::Install)
 }
@@ -437,7 +452,34 @@ pub enum Status {
     Available(Offer),
     Downloading(Offer, u8, Arc<Download>),
     Blocked(Offer, Failure),
-    Ready(Offer, Staged),
+    Ready(Offer),
+    Installing,
+}
+
+// The two windows share one verified package. Settings can withdraw permission
+// synchronously, even if a quit arrives before the next main-window callback.
+#[derive(Clone, Default)]
+pub(crate) struct Pending(Arc<Mutex<Option<(Staged, bool)>>>);
+
+impl Pending {
+    fn put(&self, staged: Staged, scheduled: bool) {
+        *self.0.lock().unwrap() = Some((staged, scheduled));
+    }
+    pub(crate) fn scheduled(&self) -> bool {
+        self.0
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|(_, scheduled)| *scheduled)
+    }
+    pub(crate) fn schedule(&self, value: bool) {
+        if let Some((_, scheduled)) = &mut *self.0.lock().unwrap() {
+            *scheduled = value;
+        }
+    }
+    fn take(&self) -> Option<Staged> {
+        self.0.lock().unwrap().take().map(|(staged, _)| staged)
+    }
 }
 
 static ON_EXIT: Mutex<Option<Staged>> = Mutex::new(None);
@@ -453,7 +495,7 @@ pub fn after_quit() -> io::Result<()> {
     };
     let executable = env::current_exe()?;
     if let Err(error) = staged.install() {
-        // A GUI launch usually has no visible stderr. Return to About with a
+        // A GUI launch usually has no visible stderr. Return to Updates with a
         // manual recovery path, without passing the old file or script arguments.
         eprintln!("Update could not be installed: {error}");
         Command::new(executable).env(INSTALL_FAILED, "1").spawn()?;
@@ -464,17 +506,20 @@ pub fn after_quit() -> io::Result<()> {
 impl State {
     pub(crate) fn start_updates(&mut self) {
         if previous_install_failed() {
-            self.notice = Some(
+            self.update_notice = Some(
                 self.ui
                     .language
                     .choose(
-                        "Update failed. Open Settings → About for the official download.",
-                        "更新失败。请前往设置 → 关于，使用官方下载。",
+                        "Installation failed. Open Settings → Updates to retry.",
+                        "更新安装失败。请前往设置 → 更新重试。",
                     )
                     .into(),
             );
-        } else if self.ui.auto_update && !rune::is_headless() {
-            self.check_for_updates(true);
+        } else if self.ui.auto_update
+            && !rune::is_headless()
+            && let Some(window) = &self.preferences_window
+        {
+            window.update(|s, _| s.begin_check(true));
         }
     }
 
@@ -485,6 +530,9 @@ impl State {
             || self.save_dialogs != 0
             || !self.queue.is_empty()
             || self.replays.closed
+            || self.transport.playing
+            || self.projects.editor.is_some()
+            || self.research.form.is_some()
             || self.loading_replay().is_some()
             || self.archive_error.is_some()
             || self.archive.is_none()
@@ -492,75 +540,181 @@ impl State {
             return false;
         }
         self.save_workspace();
-        self.flush_deferred_tabs();
+        self.flush_deferred_workspace();
         self.archive_error.is_none()
     }
 
-    fn update_result(&mut self, automatic: bool, result: Result<Option<Offer>, ()>) -> Status {
-        if automatic && !self.ui.auto_update {
-            return Status::Idle;
-        }
-        match result {
-            Ok(Some(offer)) => {
-                if automatic {
-                    self.notice = Some(format!(
-                        "GNSScope {} · {}",
-                        offer.tag,
-                        self.ui.language.choose(
-                            "Update available in Settings → About",
-                            "可在设置 → 关于中更新"
-                        )
-                    ));
-                }
-                if offer.can_install() && !install::supported() {
-                    Status::Blocked(offer, Failure::Install)
-                } else {
-                    Status::Available(offer)
-                }
-            }
-            Ok(None) => Status::Current,
-            Err(_) => Status::Failed,
+    fn take_scheduled_update(&mut self) -> Option<Staged> {
+        if self.ui.auto_update
+            && self.ui.auto_install
+            && self.pending_update.scheduled()
+            && self.can_restart()
+        {
+            self.pending_update.take()
+        } else {
+            None
         }
     }
 
-    pub fn check_for_updates(&self, automatic: bool) {
-        if automatic && !self.ui.auto_update {
+    pub(crate) fn close_workbench(&mut self) {
+        if self.replays.closed {
             return;
         }
-        let (Some(owner), Some(window)) = (self.handle.clone(), self.preferences_window.clone())
-        else {
-            return;
-        };
-        window.update(|s, _| s.update = Status::Checking);
-        let retry = window.clone();
-        if std::thread::Builder::new()
-            .name("update-check".into())
-            .spawn(move || {
-                let result = check(VERSION);
-                owner.update(move |s, _| {
-                    let status = s.update_result(automatic, result);
-                    window.update(move |s, _| s.update = status);
-                });
-            })
-            .is_err()
+        let staged = self.take_scheduled_update();
+        self.finish_session();
+        if let Some(staged) = staged
+            && self.archive_error.is_none()
         {
-            retry.update(|s, _| s.update = Status::Failed);
+            *ON_EXIT.lock().unwrap() = Some(staged);
         }
     }
 }
 
 impl SettingsWindow {
-    pub fn check_now(&mut self) {
-        if matches!(
-            self.update,
-            Status::Checking | Status::Downloading(..) | Status::Ready(..)
-        ) {
+    fn notify_update(&self) {
+        let Some(owner) = &self.owner else {
+            return;
+        };
+        let l = self.prefs.language;
+        let message = match &self.update {
+            Status::Available(o) => format!(
+                "GNSScope {} · {}",
+                o.tag,
+                l.choose(
+                    "Update available in Settings → Updates",
+                    "可在设置 → 更新中查看新版"
+                )
+            ),
+            Status::Ready(o) if self.pending.scheduled() => format!(
+                "GNSScope {} · {}",
+                o.tag,
+                l.choose(
+                    "Will install on quit. Choose Later in Settings → Updates to defer.",
+                    "退出时安装。如需推迟，请在设置 → 更新中选择稍后更新。"
+                )
+            ),
+            Status::Ready(o) => format!(
+                "GNSScope {} · {}",
+                o.tag,
+                l.choose(
+                    "Ready to install in Settings → Updates",
+                    "已准备好，请在设置 → 更新中安装"
+                )
+            ),
+            Status::Blocked(..) | Status::Failed => l
+                .choose(
+                    "Update failed. Retry in Settings → Updates.",
+                    "更新失败，请在设置 → 更新中重试。",
+                )
+                .into(),
+            _ => return,
+        };
+        owner.update(move |s, _| s.update_notice = Some(message));
+    }
+
+    fn clear_update_notice(&self) {
+        if let Some(owner) = &self.owner {
+            owner.update(|s, _| s.update_notice = None);
+        }
+    }
+
+    fn automatic_install(&self) -> bool {
+        self.prefs.auto_update && self.prefs.auto_install && !self.failed
+    }
+
+    pub(crate) fn defer_update(&mut self) {
+        self.clear_update_notice();
+        self.pending.schedule(false);
+        self.update_busy = false;
+    }
+
+    pub(crate) fn update_preferences_changed(&mut self, previous: crate::preferences::Preferences) {
+        if self.failed
+            || self.prefs.update_route != previous.update_route
+            || (previous.auto_update && !self.prefs.auto_update)
+            || (previous.auto_install && !self.prefs.auto_install)
+        {
+            self.defer_update();
+            self.update_request = self.update_request.wrapping_add(1);
+            self.cancel_download();
+            if self.prefs.update_route != previous.update_route {
+                drop(self.pending.take());
+                self.update = Status::Idle;
+            } else if matches!(self.update, Status::Downloading(..) | Status::Checking) {
+                self.update = Status::Idle;
+            }
             return;
         }
-        if let Some(owner) = &self.owner {
-            self.update = Status::Checking;
-            owner.update(|s, _| s.check_for_updates(false));
+        if !previous.auto_install && self.automatic_install() && !rune::is_headless() {
+            match self.update {
+                Status::Ready(_) => {
+                    self.pending.schedule(true);
+                    self.update_busy = false;
+                    self.notify_update();
+                }
+                Status::Available(_) => self.download_update(),
+                _ => self.check_now(),
+            }
         }
+    }
+
+    fn complete_check(&mut self, request: u64, automatic: bool, result: Result<Option<Offer>, ()>) {
+        if request != self.update_request || !matches!(self.update, Status::Checking) {
+            return;
+        }
+        if automatic && !self.prefs.auto_update {
+            self.update = Status::Idle;
+            return;
+        }
+        self.update = match result {
+            Ok(Some(o)) if o.can_install() && !install::supported() => {
+                Status::Blocked(o, Failure::Install)
+            }
+            Ok(Some(o)) => Status::Available(o),
+            Ok(None) => Status::Current,
+            Err(_) => Status::Failed,
+        };
+        if self.automatic_install()
+            && matches!(&self.update, Status::Available(o) if o.can_install())
+        {
+            self.download_update();
+        } else if automatic {
+            self.notify_update();
+        }
+    }
+
+    fn begin_check(&mut self, automatic: bool) {
+        if (automatic && !self.prefs.auto_update)
+            || matches!(
+                self.update,
+                Status::Checking | Status::Installing | Status::Downloading(..) | Status::Ready(..)
+            )
+        {
+            return;
+        }
+        let Some(window) = self.updater.clone() else {
+            return;
+        };
+        self.update_request = self.update_request.wrapping_add(1);
+        let request = self.update_request;
+        self.update = Status::Checking;
+        self.clear_update_notice();
+        self.update_busy = false;
+        let route = self.prefs.update_route;
+        if std::thread::Builder::new()
+            .name("update-check".into())
+            .spawn(move || {
+                let result = check(VERSION, route);
+                window.update(move |s, _| s.complete_check(request, automatic, result));
+            })
+            .is_err()
+        {
+            self.complete_check(request, automatic, Err(()));
+        }
+    }
+
+    pub fn check_now(&mut self) {
+        self.begin_check(false);
     }
 
     pub fn download_update(&mut self) {
@@ -573,10 +727,13 @@ impl SettingsWindow {
         let Some(window) = self.updater.clone() else {
             return;
         };
-        if !offer.can_install() {
+        if !offer.can_install() || offer.route != self.prefs.update_route {
             return;
         }
+        self.update_request = self.update_request.wrapping_add(1);
+        let request = self.update_request;
         let offer = offer.clone();
+        self.clear_update_notice();
         let download = Arc::new(Download::new());
         self.update = Status::Downloading(offer.clone(), 0, download.clone());
         let retry = offer.clone();
@@ -585,36 +742,50 @@ impl SettingsWindow {
             .spawn(move || {
                 let result = prepare(&offer, &download, |percent| {
                     window.update(move |s, _| {
-                        if let Status::Downloading(_, progress, _) = &mut s.update {
+                        if s.update_request == request
+                            && let Status::Downloading(_, progress, _) = &mut s.update
+                        {
                             *progress = percent;
                         }
                     })
                 });
                 window.update(move |s, _| {
-                    s.update = if download.cancelled() {
-                        Status::Available(offer)
-                    } else {
-                        match result {
-                            Ok(staged) => Status::Ready(offer, staged),
-                            Err(e) => Status::Blocked(offer, e),
-                        }
-                    };
+                    if request != s.update_request {
+                        return;
+                    }
+                    if download.cancelled() {
+                        s.update = Status::Available(offer);
+                        return;
+                    }
+                    s.download_complete(offer, result);
                 });
             })
             .is_err()
         {
             self.update = Status::Blocked(retry, Failure::Download);
+            self.notify_update();
         }
     }
 
+    fn download_complete(&mut self, offer: Offer, result: Result<Staged, Failure>) {
+        self.update = match result {
+            Ok(staged) => {
+                self.pending.put(staged, self.automatic_install());
+                Status::Ready(offer)
+            }
+            Err(e) => Status::Blocked(offer, e),
+        };
+        self.notify_update();
+    }
+
     pub fn cancel_download(&mut self) {
-        if let Status::Downloading(_, 0..=99, download) = &self.update {
+        if let Status::Downloading(_, _, download) = &self.update {
             download.cancel();
         }
     }
 
     pub fn install_update(&mut self) {
-        let (Some(owner), Some(window)) = (&self.owner, self.updater.clone()) else {
+        let (Some(owner), Some(window)) = (self.owner.clone(), self.updater.clone()) else {
             return;
         };
         if !matches!(self.update, Status::Ready(..)) {
@@ -624,20 +795,28 @@ impl SettingsWindow {
             self.update_busy = true;
             return;
         }
-        let Status::Ready(offer, staged) = std::mem::take(&mut self.update) else {
+        let Status::Ready(offer) = std::mem::take(&mut self.update) else {
             unreachable!()
         };
-        self.update = Status::Checking;
+        self.update = Status::Installing;
+        self.defer_update();
         owner.update(move |s, tx| {
             if !s.can_restart() {
                 window.update(move |w, _| {
-                    w.update = Status::Ready(offer, staged);
-                    w.update_busy = true;
+                    if matches!(w.update, Status::Installing) {
+                        w.update = Status::Ready(offer);
+                        w.update_busy = true;
+                    }
                 });
                 return;
             }
+            let Some(staged) = s.pending_update.take() else {
+                return;
+            };
             s.finish_session();
-            *ON_EXIT.lock().unwrap() = Some(staged);
+            if s.archive_error.is_none() {
+                *ON_EXIT.lock().unwrap() = Some(staged);
+            }
             tx.quit();
         });
     }

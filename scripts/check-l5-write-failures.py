@@ -48,7 +48,7 @@ check, save, sha = QA['check'], QA['save'], QA['sha']
 wait, dialog, shot = QA['wait'], QA['dialog'], QA['shot']
 labels, screen = QA['labels'], QA['screen']
 FORMATS = ('csv', 'json', 'svg', 'pdf', 'png')
-REPLAY = [wait('run-tab-active-1'), wait('l2c-diagnostics'), 'l2c-last']
+REPLAY = [wait('replay-view-1'), wait('l2c-diagnostics'), 'l2c-last']
 
 
 def new_output(path):
@@ -480,7 +480,7 @@ def new_archives(db, base):
 
 
 def processing_fault(args, folder, base, stage, fault, audit):
-    """Interrupt one live run, then restart, replay the old tab and reprocess."""
+    """Interrupt one live run, then restart, replay the old record and reprocess."""
     with ExitStack() as volume:
         disk = volume.enter_context(DiskImage(folder, 16)) if fault == 'ENOSPC' else None
         db = copy_db(base, disk.mnt if disk else folder)
@@ -528,7 +528,8 @@ def processing_fault(args, folder, base, stage, fault, audit):
                         check(e.errno == errno.EACCES, f'expected EACCES, got {e}')
                         audit['open_errno'] = e.errno
 
-            finish = 'l2c-export' if stage == 'db' else 'retry-analysis'
+            # At this width the visible Configuration pane owns Run again.
+            finish = 'l2c-export' if stage == 'db' else 'rerun'
             live_csv = folder / 'while-faulted.csv'
             actions = [*REPLAY, *QA['draft'](args.iq, 'l5'), wait(finish), shot('failure'),
                        'record-1', *REPLAY, 'l2c-export', dialog(live_csv), wait('notice')]
@@ -566,6 +567,8 @@ def processing_fault(args, folder, base, stage, fault, audit):
                   f'unexpected SQLite diagnosis: {notice}')
         else:
             expected = f'os error {getattr(errno, fault)}'
+            check({'retry-analysis', 'rerun'} & screen(tree).keys() == {'rerun'},
+                  'expected exactly one Run again action in Configuration')
             check(audit['status'] == 'Failed' and
                   any(expected in e.get('text', '') for e in tree['elements']), 'wrong processing error')
             check(set(rows) <= {1, 2}, 'unexpected records')
@@ -591,7 +594,7 @@ def processing_fault(args, folder, base, stage, fault, audit):
         audit['replay'] = replay_csv(args, folder, db, base)
         rid = max(rows) + 1
         actions = QA['draft'](args.iq, 'l5') + [wait(f'record-{rid}'), f'record-{rid}',
-                                               wait(f'run-tab-active-{rid}'), wait('l2c-diagnostics')]
+                                               wait(f'replay-view-{rid}'), wait('l2c-diagnostics')]
         retry = drive(args, folder / 'retry', db, actions)['final']
         check(labels(retry)['run-status'] == 'Replay · Complete', 'retry did not complete')
         after, bindings = inspect_db(db, folder / 'inspect-retry')
@@ -615,10 +618,10 @@ def export_actions(args, folder, db, kind):
         # A spectrum uses the regular figure CSV writer. Comparison CSV uses
         # the separate streaming writer, even though both use the same tray.
         actions = [*REPLAY, 'new-analysis', 'demo-observations', wait('record-2'),
-                   'record-2', wait('run-tab-active-2')]
+                   'record-2', wait('replay-view-2')]
         drive(args, folder / 'demo', db, actions)
-        return [wait('run-tab-active-2'), 'view-iq', 'spectrum-export', wait('paper-csv')]
-    enter = [wait('run-tab-active-2'), 'experiments-toggle', wait('experiments-search')]
+        return [wait('current-run-2'), 'view-iq', 'spectrum-export', wait('paper-csv')]
+    enter = [wait('replay-view-2'), 'experiments-toggle', wait('experiments-search')]
     ready = wait('experiments-prn-0')
     actions = [*REPLAY, *QA['draft'](args.iq, 'l5'), wait('record-2'), 'record-2', *enter,
                'experiments-run-1', 'experiments-run-2', ready]

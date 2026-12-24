@@ -308,7 +308,7 @@ def async_actions(binary, db, demo, report):
 
 
 def delete_sibling(binary, history):
-    """Delete a filtered L1 rerun while the original tab is still selected."""
+    """Delete a filtered L1 rerun while the original is still selected."""
     db = history.parent / 'delete.sqlite3'
     original = records(history)
     iq_digest = digest(IQ)
@@ -343,7 +343,7 @@ def delete_sibling(binary, history):
             comparison = json.loads(prefs)
             assert comparison['ids'] == ids[::-1] and comparison['base'] == ids[-1]
 
-    events = [wait(.1, 'run-tab-active-3'), tap(.6, 'run-tab-2'), wait(.9, 'run-tab-active-2'),
+    events = [wait(.1, 'current-run-3'), tap(.6, 'record-2'), wait(.9, 'current-run-2'),
               tap(1.4, 'experiments-toggle'), tap(1.9, 'experiments-run-3'), tap(2.4, 'experiments-run-2'),
               wait(2.7, 'experiments-prn-0'), tap(3.4, 'experiments-toggle'), tap(4, 'archive-find'),
               dict(t=4.2, type='type', text='#3', every=.025), tap(4.8, 'run-more-3'), tap(5.2, 'run-delete-3'),
@@ -352,23 +352,24 @@ def delete_sibling(binary, history):
     assert 'experiments-remove-3' in elements(trees['compare'])
     assert elements(trees['dialog'])['run-delete-cancel']['focused']
     cancelled = elements(trees['cancel'])
-    assert 'run-tab-3' in cancelled and 'record-2' not in cancelled and 'run-starred-3' in cancelled
+    assert 'current-run-2' in cancelled and 'record-2' not in cancelled and 'run-starred-3' in cancelled
+    assert text(cancelled, 'signal-heading') == 'Pass 2' and 'record-3' in cancelled
     assert text(cancelled, 'inspector-run-id') == '#2' and records(db) == before
     check_rows([2, 3])
 
-    events = [wait(.1, 'run-tab-active-2'), tap(.6, 'archive-find'), dict(t=.9, type='type', text='#3', every=.025),
+    events = [wait(.1, 'current-run-2'), tap(.6, 'archive-find'), dict(t=.9, type='type', text='#3', every=.025),
               tap(1.4, 'run-more-3'), tap(1.9, 'run-delete-3'), tap(2.5, 'run-delete-confirm'),
               dict(t=3.5, close_request=True)]
     trees, log = capture(binary, db, 'delete-confirm', events, dict(removed=3.2, closed=3.9))
     removed = elements(trees['removed'])
     assert text(removed, 'archive-count') == '0 of 2' and 'archive-empty' in removed
-    assert 'run-tab-3' not in removed and 'stage=replay_load record=3' not in log
+    assert 'current-run-2' in removed and 'stage=replay_load record=3' not in log
     assert text(removed, 'inspector-run-id') == '#2' and records(db) == original
     check_rows([2])
     events = [wait(.1, 'jump-TRIAL-FAILED'), tap(1, 'rerun'), wait(1.4, 'record-4', 420)]
     trees, log = capture(binary, db, 'delete-restart', events, dict(reopened=.8, rerun=2.2))
     restored = elements(trees['reopened'])
-    assert 'run-tab-3' not in restored and 'record-3' not in restored and 'run-starred-2' in restored
+    assert 'current-run-2' in restored and 'record-3' not in restored and 'run-starred-2' in restored
     assert text(restored, 'inspector-run-id') == '#2' and text(restored, 'cursor-time') == 'T + 109.662 s'
     assert 'stage=sqlite_commit record=4 result=Complete' in log
     assert records(db) == [*original, (4, *original[1][1:])]

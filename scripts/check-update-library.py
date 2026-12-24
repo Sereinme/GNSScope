@@ -74,7 +74,9 @@ def main():
         pending = [[json.loads(s), json.loads(c)] for s, c in conn.execute(
             "SELECT source,settings FROM analysis_runs WHERE outcome='Complete' ORDER BY id LIMIT 2")]
         conn.execute('INSERT OR REPLACE INTO workbench_preferences VALUES (?,?)', ('pending', json.dumps(pending)))
-    capture(old, db, 'previous-settings', 'language-zh', 'scheme-light', 'accent-rose', settings=True)
+    previous = capture(old, db, 'previous-settings', 'language-zh', settings=True)
+    appearance = ['settings-appearance'] if 'settings-appearance' in previous else []
+    capture(old, db, 'previous-theme', *appearance, 'scheme-light', 'accent-rose', settings=True)
     ready = qa['wait']('l5-duration')
     last = capture(old, db, 'previous-last', ready, 'l2c-last')
     before = capture(old, db, 'previous', ready, 'l2c-first', 'l2c-next')
@@ -85,24 +87,33 @@ def main():
     require(expected['language'] == 'zh-Hans' and expected['scheme'] == 'Light' and expected['accent'] == 'Rose',
             'Previous build did not save the fixture preferences')
     run = json.loads(prefs['analysis_workspace'])['run_id']
-    keys = ['receiver-status', 'cursor-time', 'l5-duration', f'run-tab-active-{run}', 'l5-timeline', 'l2c-status',
+    require(f'run-tab-active-{run}' in before or f'current-run-{run}' in before, 'Previous selection missing')
+    keys = ['receiver-status', 'cursor-time', 'l5-duration', 'l5-timeline', 'l2c-status',
             *(f'queue-open-{i}' for i in range(len(pending)))]
     if 'l5-v01-notice' in before:
         keys.append('l5-v01-notice')
     for name, enabled in [('candidate', True), ('restart', False)]:
         view = capture(new, db, name, ready)
+        require(view[f'current-run-{run}']['text'] == f'#{run}', f'{name} changed selection')
+        require(not any(k.startswith('run-tab') for k in view), f'{name} restored old tabs')
         for key in keys:
             for field in ('text', 'label'):
                 require(view[key].get(field) == before[key].get(field), f'{name} changed {key}')
-        about = capture(new, db, name + '-about', 'settings-about', 'pref-auto-update', settings=True)
+        about = capture(new, db, name + '-about', 'settings-updates', 'pref-auto-update', 'settings-about', settings=True)
         require(about['about-version']['text'].startswith('v' + version + '  ·  '), 'Unexpected candidate build')
-        require(about['settings-title']['text'] == '关于 GNSScope' and
+        require(about['settings-heading']['text'] == '关于 GNSScope' and
                 about['settings-window']['fill'] == '#f2f2f4ff', 'Language or theme changed')
         actual, values = state(db)
         require(bindings == actual, 'Archive bindings changed')
-        require(json.loads(values['interface']) == dict(expected, auto_update=enabled), 'Preference mismatch')
-        for key in ('pending', 'analysis_workspace', 'experiments.v1'):
+        require(json.loads(values['interface']) == dict(expected, auto_update=enabled, auto_install=False,
+                                                       update_route='GitHub'), 'Preference mismatch')
+        for key in ('pending', 'experiments.v1'):
             require(values.get(key) == prefs.get(key), f'{key} changed')
+        workspace = json.loads(prefs['analysis_workspace'])
+        if 'tabs' in workspace:
+            workspace['checkpoints'] = workspace.pop('tabs')
+            workspace.pop('active_index', None)
+        require(json.loads(values['analysis_workspace']) == workspace, 'Saved analysis changed')
         qa['unchanged'](db, original)
         require(archives(db) == files, 'L5 archive files changed')
     end = capture(new, db, 'candidate-last', ready, 'l2c-last')

@@ -9,37 +9,25 @@ pub(super) fn project_name(s: &State, project: Option<i64>) -> &str {
         .unwrap_or_else(|| s.ui.language.choose("Unassigned", "未归组"))
 }
 
-fn scope_name(s: &State, scope: Scope) -> &str {
-    match scope {
-        Scope::All => s.ui.language.choose("All projects", "全部项目"),
-        Scope::Unassigned => project_name(s, None),
-        Scope::Project(id) => project_name(s, Some(id)),
+pub(super) fn scope_name(s: &State) -> Option<&str> {
+    match s.projects.scope {
+        Scope::All => None,
+        Scope::Unassigned => Some(project_name(s, None)),
+        Scope::Project(id) => Some(project_name(s, Some(id))),
     }
 }
 
 pub(super) fn choice(t: Theme, key: impl Into<String>, name: &str, selected: bool) -> El {
-    row()
+    navigation(row(), t, selected)
         .key(key)
-        .role("button")
         .label(name)
         .help(name)
         .checked(selected)
-        .focusable(true)
-        .focus_ring(1., 0., t.cyan)
-        .cursor(Cursor::Pointer)
         .center_y()
         .gap(ITEM_GAP)
-        .h(30.)
+        .h(CONTROL_SIZE)
         .px(RELATED_GAP)
-        .radius(CONTROL_RADIUS)
-        .hover(t.ink.alpha(0.08))
-        .press(t.ink.alpha(0.14))
-        .child(
-            literal(name, UI_BODY, if selected { t.cyan } else { t.ink })
-                .min_w(0.)
-                .grow(1.)
-                .truncate(),
-        )
+        .child(literal(name, UI_BODY, t.ink).min_w(0.).grow(1.).truncate())
         .children(selected.then(|| Icon::Check.draw(16., t.cyan)))
 }
 
@@ -88,17 +76,7 @@ pub(super) fn edit(s: &mut State, tx: &mut Tx, editor: Editor) {
     tx.focus_when_shown(target, true);
 }
 
-pub(super) fn switch(s: &State, t: Theme) -> El {
-    let name = scope_name(s, s.projects.scope);
-    let open = matches!(s.run_menu, Some(RunMenu::Projects));
-    let scope = nav_action(t, Icon::Folder, name, open)
-        .key("project-switch")
-        .expanded(open)
-        .child(Icon::Down.draw(14., t.quiet));
-    RunMenu::Projects.bind(scope)
-}
-
-pub(super) fn projects(s: &State, t: Theme, popup: El) -> El {
+pub(super) fn projects(s: &State, t: Theme, mut popup: El) -> El {
     let title = s.ui.language.choose("New project", "新建项目");
     let disabled = s.projects.editor.is_some();
     let new = choice(t, "project-new", title, false)
@@ -106,12 +84,12 @@ pub(super) fn projects(s: &State, t: Theme, popup: El) -> El {
         .disabled(disabled)
         .focusable(!disabled)
         .child(Icon::Plus.draw(16., t.muted));
-    popup
-        .child(project_list(s, t, false))
-        .child(col().py(ITEM_GAP).child(divider(t)))
-        .child(activate_button(new, |s, tx| {
-            edit(s, tx, Editor::Project(None))
-        }))
+    if !s.projects.catalog.names.is_empty() {
+        popup = popup.child(project_list(s, t, false));
+    }
+    popup.child(activate_button(new, |s, tx| {
+        edit(s, tx, Editor::Project(None))
+    }))
 }
 
 pub(super) fn view(s: &State, t: Theme) -> Option<El> {
@@ -147,7 +125,7 @@ pub(super) fn view(s: &State, t: Theme) -> Option<El> {
             ),
         );
     }
-    if p.scope == Scope::All
+    if !matches!(p.scope, Scope::Project(_))
         && p.adding_to.is_none()
         && p.editor.is_none()
         && p.catalog.skipped == 0
@@ -272,16 +250,10 @@ pub(super) fn view(s: &State, t: Theme) -> Option<El> {
 fn project_list(s: &State, t: Theme, destination: bool) -> El {
     let lang = s.ui.language;
     let mut list = col();
-    let scopes = [Scope::All, Scope::Unassigned]
-        .into_iter()
-        .chain(s.projects.catalog.names.keys().copied().map(Scope::Project));
-    for scope in scopes {
-        let (suffix, id) = match scope {
-            Scope::All if destination => continue,
-            Scope::All => ("all".to_owned(), None),
-            Scope::Unassigned => ("none".to_owned(), None),
-            Scope::Project(id) => (id.to_string(), Some(id)),
-        };
+    let projects = s.projects.catalog.names.keys().copied().map(Some);
+    for id in std::iter::once(None).chain(projects) {
+        let suffix = id.map_or_else(|| "none".to_owned(), |id| id.to_string());
+        let scope = id.map_or(Scope::Unassigned, Scope::Project);
         let (prefix, selected) = if destination {
             ("project-target", s.projects.destination == id)
         } else {
@@ -290,13 +262,13 @@ fn project_list(s: &State, t: Theme, destination: bool) -> El {
         let item = choice(
             t,
             format!("{prefix}-{suffix}"),
-            scope_name(s, scope),
+            project_name(s, id),
             selected,
         )
         .role(if destination {
             "button"
         } else {
-            "menuitemradio"
+            "menuitemcheckbox"
         })
         .min_w(0.)
         .w(0.)
@@ -308,9 +280,10 @@ fn project_list(s: &State, t: Theme, destination: bool) -> El {
                 if destination {
                     s.projects.destination = id;
                     s.projects.choosing = false;
+                    tx.return_focus("project-destination", tx.by_keys());
                 } else {
                     RunMenu::dismiss(s, tx);
-                    s.project_scope(scope);
+                    s.project_scope(if selected { Scope::All } else { scope });
                     controls::reveal_history(s, tx);
                 }
             }));
@@ -332,7 +305,7 @@ fn project_list(s: &State, t: Theme, destination: bool) -> El {
         } else {
             "project-list"
         })
-        .max_h(140.)
+        .max_h(if destination { 140. } else { 4. * CONTROL_SIZE })
         .scroll(ScrollSpec::default())
         .child(list)
 }
@@ -353,9 +326,10 @@ fn form(s: &State, t: Theme, editor: Editor) -> El {
             }
             if s.projects.choosing {
                 s.projects.choosing = false;
+                tx.return_focus("project-destination", tx.by_keys());
             } else {
                 s.projects.close();
-                tx.return_focus("project-switch", tx.by_keys());
+                tx.return_focus("archive-filters", tx.by_keys());
             }
             true
         })
@@ -429,8 +403,8 @@ fn form(s: &State, t: Theme, editor: Editor) -> El {
             form = form.child(
                 literal(
                     lang.choose(
-                        "Create a project from the project menu first.",
-                        "请先从项目菜单新建项目。",
+                        "Finish editing, then create a project in Filters.",
+                        "结束编辑后，可从筛选菜单新建项目。",
                     ),
                     UI_DETAIL,
                     t.muted,
@@ -453,7 +427,7 @@ fn form(s: &State, t: Theme, editor: Editor) -> El {
             .gap(ITEM_GAP)
             .child(activate_button(cancel, |s, tx| {
                 s.projects.close();
-                tx.return_focus("project-switch", tx.by_keys());
+                tx.return_focus("archive-filters", tx.by_keys());
             }))
             .child(activate_button(submit, save)),
     )
@@ -463,24 +437,18 @@ fn form(s: &State, t: Theme, editor: Editor) -> El {
 fn save(s: &mut State, tx: &mut Tx) {
     s.save_project_item();
     if s.projects.editor.is_none() {
-        tx.return_focus("project-switch", tx.by_keys());
+        tx.return_focus("archive-filters", tx.by_keys());
     } else {
         tx.scroll_into_view("project-error");
     }
 }
 
 fn field(t: Theme, key: &'static str, prompt: &'static str, edit: &rune::TextEdit) -> El {
-    text_input(edit, UI_BODY)
+    crate::workbench::input_field(t, edit, UI_BODY)
         .key(key)
         .label(prompt)
         .w_full()
-        .min_w(0.)
         .padding(RELATED_GAP)
-        .radius(CONTROL_RADIUS)
-        .fill(t.field)
-        .border(1., t.border)
-        .color(t.ink)
-        .focus_ring(1., 1., t.cyan)
         .placeholder(prompt, t.quiet)
 }
 

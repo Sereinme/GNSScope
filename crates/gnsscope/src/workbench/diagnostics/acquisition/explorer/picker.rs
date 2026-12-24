@@ -1,9 +1,6 @@
-use crate::workbench::{BODY, CONTROL_RADIUS, ITEM_GAP, Icon, MONO, RELATED_GAP, Theme, label};
+use crate::workbench::{BODY, ITEM_GAP, Icon, MONO, RELATED_GAP, Theme, label, navigation, popup};
 use crate::{State, i18n};
-use rune::{
-    Align, Color, Cursor, El, HasPopup, Key, KeyEvent, ScrollSpec, Side, Transition, Tx, col, el,
-    row,
-};
+use rune::{Align, El, HasPopup, Key, KeyEvent, ScrollSpec, Side, Transition, Tx, col, el, row};
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
@@ -33,14 +30,8 @@ pub(super) fn button(
 ) -> El {
     let value = current.map_or_else(|| "PRN".into(), prn_text);
     let initial = current.filter(|prn| prns.contains(prn));
-    let fill = if open {
-        t.cyan.alpha(0.13)
-    } else {
-        Color::TRANSPARENT
-    };
-    row()
+    navigation(row(), t, open)
         .key(pane.control_key(BUTTON))
-        .role("button")
         .label(i18n::tr(TITLE))
         .a11y_value(value.clone())
         .has_popup(HasPopup::Menu)
@@ -49,16 +40,8 @@ pub(super) fn button(
         .help(i18n::tr(TITLE))
         .size(65.0, 28.0)
         .px(RELATED_GAP)
-        .radius(CONTROL_RADIUS)
         .center_y()
         .justify_between()
-        .fill(fill)
-        .border(1.0, if open { t.cyan.alpha(0.55) } else { t.border })
-        .hover(t.cyan.alpha(0.10))
-        .press(t.cyan.alpha(0.18))
-        .focusable(true)
-        .focus_ring(1.5, 1.0, t.cyan)
-        .cursor(Cursor::Pointer)
         .child(label(value, MONO, t.ink))
         .child(if open { Icon::Up } else { Icon::Down }.draw(12.0, t.muted))
         .on_press_tx(move |s: &mut State, tx| show(s, initial, tx))
@@ -119,25 +102,13 @@ pub(super) fn popover(
         } else {
             t.ink
         };
-        let mut item = row()
+        let mut item = navigation(row(), t, selected)
             .key(option_key(prn))
             .role("menuitemradio")
             .label(title.clone())
             .checked(selected)
-            .focusable(true)
-            .no_focus_ring()
-            .focus_fill(t.cyan.alpha(0.20))
-            .cursor(Cursor::Pointer)
-            .radius(CONTROL_RADIUS)
             .h(29.0)
             .center_y()
-            .fill(if selected {
-                t.cyan.alpha(0.14)
-            } else {
-                Color::TRANSPARENT
-            })
-            .hover(t.cyan.alpha(0.10))
-            .press(t.cyan.alpha(0.20))
             .on_press_tx(move |s: &mut State, tx| select(s, prn, tx))
             .on_key_preview(move |s: &mut State, event, tx| {
                 if !event.mods.cmd
@@ -208,25 +179,13 @@ pub(super) fn popover(
         content = content.child(tiles);
     }
 
-    col()
+    popup(t)
         .key(POPOVER)
         .role("menu")
         .label(i18n::tr(TITLE))
         .w(width)
         .min_h(0.0)
         .padding(RELATED_GAP)
-        .radius(8.0)
-        .fill(if t.light {
-            t.panel
-        } else {
-            t.panel.mix(t.sidebar, 0.55)
-        })
-        .border(1.0, t.border)
-        .shadow(
-            4.0,
-            16.0,
-            Color::BLACK.alpha(if t.light { 0.18 } else { 0.50 }),
-        )
         .anchored_fit(pane.control_key(BUTTON), Side::Bottom, Align::Start, 5.0)
         .anchored_in(if pane.split() {
             pane.side.key()

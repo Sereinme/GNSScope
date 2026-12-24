@@ -1,6 +1,7 @@
 use crate::loss::{History, Incident};
 use crate::receiver::Run;
 use crate::telemetry::{Channel, event_kind, event_prn};
+use std::{cell::RefCell, rc::Rc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Kind {
@@ -40,7 +41,33 @@ pub(super) struct Jump {
     pub prn: Option<u8>,
 }
 
-pub(super) fn for_run(run: &Run) -> Vec<Jump> {
+// The cursor only changes the highlighted row. The targets belong to the saved run.
+#[derive(Default)]
+pub(crate) struct Landmarks(RefCell<Option<SavedLandmarks>>);
+
+struct SavedLandmarks {
+    id: i64,
+    jumps: Rc<[Jump]>,
+}
+
+impl Landmarks {
+    pub(super) fn get(&self, id: Option<i64>, run: &Run) -> Rc<[Jump]> {
+        let mut cache = self.0.borrow_mut();
+        if let Some(saved) = cache.as_ref()
+            && Some(saved.id) == id
+        {
+            return saved.jumps.clone();
+        }
+        let jumps: Rc<[Jump]> = for_run(run).into();
+        *cache = id.map(|id| SavedLandmarks {
+            id,
+            jumps: jumps.clone(),
+        });
+        jumps
+    }
+}
+
+fn for_run(run: &Run) -> Vec<Jump> {
     let mut jumps = Vec::<Jump>::new();
     let mut history = History::default();
     let mut add = |idx, kind, prn| {
@@ -130,6 +157,23 @@ mod tests {
             .into_iter()
             .map(|jump| (jump.idx, jump.kind, jump.prn))
             .collect()
+    }
+
+    #[test]
+    fn saved_landmarks_follow_the_record_and_live_landmarks_follow_new_evidence() {
+        let cache = Landmarks::default();
+        let mut run = Run {
+            epochs: vec![epoch(&["NAV G07"], &[])],
+            ..Run::default()
+        };
+        let first = cache.get(Some(1), &run);
+        assert!(Rc::ptr_eq(&first, &cache.get(Some(1), &run)));
+        run.epochs[0] = epoch(&["FIX Raw"], &[]);
+        assert_eq!(cache.get(Some(2), &run)[0].kind, Fix);
+        assert_eq!(cache.get(None, &run)[0].kind, Fix);
+        run.epochs[0] = epoch(&["ACQ G16"], &[]);
+        assert_eq!(cache.get(None, &run)[0].kind, Acquisition);
+        assert_eq!(first[0].kind, Navigation);
     }
 
     #[test]

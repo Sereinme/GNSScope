@@ -17,33 +17,33 @@ history = runpy.run_path(str(Path(__file__).with_name('benchmark-history.py')))
 tap, wait, save = (history[k] for k in ('tap', 'wait', 'save'))
 
 
-def scenario(scene):
-    events = [wait(.5, 'run-tab-active-1'), tap(.65, 'view-overview'), wait(.9, 'overview')]
+def scenario(scene, marker='current-run-'):
+    events = [wait(.5, marker + '1'), tap(.65, 'view-overview'), wait(.9, 'overview')]
     if scene == 'static':
         return events, 5
     if scene == 'playback':
         return events + [tap(1., 'first-epoch'), tap(1.4, 'play')], 5
     events += [dict(t=1.2, drop_files=dict(paths=[str(history['IQ'])], at=[760, 380])),
                tap(2., 'start-analysis'), wait(2.3, 'runs-progress'), tap(2.6, 'record-2'),
-               wait(3.2, 'run-tab-active-2'), wait(3.3, 'overview'), tap(3.8, 'first-epoch'),
+               wait(3.2, marker + '2'), wait(3.3, 'overview'), tap(3.8, 'first-epoch'),
                tap(4.1, 'play'), wait(5., 'runs-progress')]
     if scene == 'background':
         return events + [wait(8.5, 'runs-progress')], 9
     # Each burst requests three full snapshots. Verify old-view availability
-    # during the read and the selected tab after the last request resolves.
+    # during the read and the selected record after the last request resolves.
     for i, at in enumerate([6., 10., 14., 18., 20., 22., 24., 26., 28., 30.]):
-        events += burst(at, i)
-    events += [wait(32., 'record-6', 90), *burst(32.4, 10)]
+        events += burst(at, i, marker)
+    events += [wait(32., 'record-6', 90), *burst(32.4, 10, marker)]
     return events, 34
 
 
-def burst(at, i):
+def burst(at, i, marker):
     old, new = (2, 4) if i % 2 == 0 else (4, 2)
     return [dict(tap(at + k * .05, f'record-{rid}'), hold=.018)
             for k, rid in enumerate([3, 1, new])] + [
-        dict(t=at+.14, type='mark', name=f'old-{i}', key=f'run-tab-active-{old}', wait_s=.01),
+        dict(t=at+.14, type='mark', name=f'old-{i}', key=f'{marker}{old}', wait_s=.01),
         dict(t=at+.15, type='mark', name=f'visible-{i}', key='overview', wait_s=.01),
-        wait(at+.85, f'run-tab-active-{new}'), wait(at+.9, 'overview')]
+        wait(at+.85, f'{marker}{new}'), wait(at+.9, 'overview')]
 
 
 def presentation(folder, binary, seed):
@@ -64,7 +64,7 @@ def presentation(folder, binary, seed):
     # pointer move and validate every completed switch in the desktop log.
     timeline = []
     for event in events:
-        if event.get('type') == 'move' and event.get('key', '').startswith('run-tab-active-'):
+        if event.get('type') == 'move' and event.get('key', '').startswith('current-run-'):
             timeline.append(dict(t=event['t'] - .2, type='move', key='record-3'))
         event.pop('wait_s', None)
         if event.get('type') == 'mark' and 'key' in event:
@@ -128,11 +128,12 @@ def check_switches(events):
     assert applied == [1, 2, *expected], applied
 
 
-def run(folder, binary, seed, original, scene, profile=False):
+def run(folder, binary, seed, original, scene, profile=False, *, legacy=False):
     folder.mkdir()
     db = folder / 'runs.sqlite3'
     shutil.copyfile(seed, db)
-    events, end = scenario(scene)
+    marker = 'run-tab-active-' if legacy else 'current-run-'
+    events, end = scenario(scene, marker)
     save(folder / 'input.json', events)
     env = dict(os.environ, GNSSCOPE_SPLASH='0', GNSSCOPE_RUNE_LIBRARY=str(db), GNSSCOPE_DESKTOP_TIMING='1')
     cmd = [str(binary), '--size', '1568x900', '--chrome', '--scale', '1', '--realtime',
@@ -165,7 +166,7 @@ def run(folder, binary, seed, original, scene, profile=False):
         assert keys['play']['label'] == ('Play replay' if scene == 'static' else 'Pause replay'), folder
     if scene == 'switch':
         check_switches(events)
-        assert 'record-6' in keys and 'run-tab-active-4' in keys
+        assert 'record-6' in keys and marker + '4' in keys
         assert any(e['stage'] == 'sqlite_commit' and e['result'] == 'Complete' for e in events)
         assert log.index('rune-mark visible-0 ') < log.index('stage=sqlite_commit') < log.index('rune-mark old-10 ')
         with history['readonly'](db) as conn:
@@ -188,6 +189,7 @@ def run(folder, binary, seed, original, scene, profile=False):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--baseline', type=Path, required=True)
+    ap.add_argument('--legacy-baseline', action='store_true', help='The baseline identifies runs with tabs (0.8.2 and earlier)')
     ap.add_argument('--candidate', type=Path, required=True)
     ap.add_argument('--out', type=Path, required=True)
     ap.add_argument('--scenes', nargs='+', choices=['static', 'playback', 'background', 'switch', 'profile', 'presentation'],
@@ -214,7 +216,8 @@ def main():
         for i in range(1 if scene in ('switch', 'profile') else 5):
             for name in list(bins)[::1 if i % 2 == 0 else -1]:
                 path = out / f'{scene}-{name}-{i}'
-                rows[name].append(run(path, bins[name], seed, original, 'background' if scene == 'profile' else scene, scene == 'profile'))
+                rows[name].append(run(path, bins[name], seed, original, 'background' if scene == 'profile' else scene,
+                                      scene == 'profile', legacy=name == 'baseline' and args.legacy_baseline))
         medians = {k: statistics.median(r['p95'] for r in values) for k, values in rows.items()}
         if scene in ('static', 'playback'):
             assert len({r['cursor'] for group in rows.values() for r in group}) == 1, rows

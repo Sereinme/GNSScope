@@ -207,6 +207,56 @@ fn fixture() -> (State, rusqlite::Connection) {
 }
 
 #[test]
+fn favorite_keeps_its_timestamp_through_replay_load_failure_and_retry() {
+    let (mut state, db) = fixture();
+    state
+        .archive
+        .as_ref()
+        .unwrap()
+        .write_run_details(
+            3,
+            &crate::projects::Details {
+                favorite: true,
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    state.load_projects();
+    state.test_open_replay(1);
+    let rx = state.controlled_worker();
+    db.execute("UPDATE analysis_runs SET snapshot='bad' WHERE id=3", [])
+        .unwrap();
+    let mut rt = rune::Runtime::new(
+        state,
+        crate::workbench::view,
+        (1568., 900.),
+        rune::Env::new(true, 2.),
+    );
+    let mut initial = None;
+    for step in 0..4 {
+        match step {
+            1 | 3 => rt.state.open_replay(3),
+            2 => rt.state.drain_replays(&rx),
+            _ => {}
+        }
+        rt.frame(0.1);
+        assert_eq!(
+            rt.state.loading_replay(),
+            matches!(step, 1 | 3).then_some(3)
+        );
+        assert_eq!(rt.state.failed_replay(), (step == 2).then_some(3));
+        let elements = rt.elements();
+        let find = |key| elements.iter().find(|e| e.key.as_deref() == Some(key));
+        let stamp = find("record-time-3").unwrap();
+        assert_eq!(stamp.opacity, 1.);
+        assert_eq!(stamp.rect, *initial.get_or_insert(stamp.rect));
+        assert!(find("run-starred-3").is_some());
+        assert_eq!(find("record-status-3").is_some(), step != 0);
+    }
+}
+
+#[test]
 fn delete_record_drops_a_completed_but_unapplied_replay() {
     let (mut s, _) = fixture();
     s.test_open_replay(1);

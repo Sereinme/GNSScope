@@ -129,6 +129,15 @@ fn spectrum_pointer_zoom_and_markers_leave_replay_cursor_alone() {
             top + height * 0.5,
         )
     };
+    for key in [
+        "spectrum-reset",
+        "spectrum-zoom-out",
+        "spectrum-clear-markers",
+        "spectrum-measurements",
+        "spectrum-peak-reset",
+    ] {
+        assert!(rt.find(key).is_none(), "{key}");
+    }
     let point_a = point(&rt, 4);
     rt.pointer_move(point_a.0, point_a.1);
     rt.frame(0.04);
@@ -182,5 +191,7 @@ fn spectrum_pointer_zoom_and_markers_leave_replay_cursor_alone() {
     let missing = canvas(&rt);
     assert_eq!(missing.rect, old);
     assert!(!missing.focusable);
-    assert_eq!(text(&rt, "spectrum-measure-a"), "—");
+    assert!(rt.find("spectrum-measurements").is_none());
+    assert!(rt.find("spectrum-clear-markers").is_none());
+    assert!(rt.find("spectrum-reset").is_none());
 }

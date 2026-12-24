@@ -22,9 +22,12 @@ impl Span {
         self.high - self.low
     }
 
-    fn bound_text(self, value: f64) -> String {
+    pub(super) fn bound_text(self, value: f64) -> String {
+        if value == 0.0 {
+            return "0".into();
+        }
         let digits = (3.0 - self.width().log10().floor()).max(3.0) as usize;
-        if digits > 8 || value.abs() >= 1e7 || (value != 0.0 && value.abs() < 1e-3) {
+        if digits > 8 || value.abs() >= 1e7 || value.abs() < 1e-3 {
             return format!("{value:e}");
         }
         let text = format!("{value:.digits$}");
@@ -130,7 +133,6 @@ pub(super) struct Interaction {
     last_seek: Option<(Playback, Playback)>,
     pub double_seek_origin: Option<Playback>,
     pub markers: [Option<usize>; 2],
-    pub legend_width: f32,
     hidden: [u64; 4],
     solo: Option<u8>,
     restore_on_double: bool,

@@ -1,5 +1,4 @@
 use super::*;
-use rune::text_input;
 mod summary;
 pub(super) use summary::statistic_labels;
 
@@ -33,15 +32,9 @@ fn name(s: &State, r: &Record) -> String {
         .unwrap_or_else(|| source_title(&r.source))
 }
 fn input(s: &State, t: Theme, i: usize, key: &'static str, hint: &'static str) -> El {
-    text_input(&s.experiments.edits[i], MONO)
+    crate::workbench::value_input(t, &s.experiments.edits[i])
         .key(key)
         .label(hint)
-        .single_line()
-        .color(t.ink)
-        .padding(6.)
-        .radius(CONTROL_RADIUS)
-        .border(1., t.border)
-        .focus_ring(1., 1., t.cyan)
         .placeholder(hint, t.quiet)
         .help(hint)
         .on_edit(move |s: &mut State| &mut s.experiments.edits[i])
@@ -89,16 +82,49 @@ fn history(s: &State, t: Theme) -> El {
                     || r.matches(&q))
         })
         .skip(e.page * PAGE)
-        .take(PAGE + 1)
+        // Look one page ahead so keyboard focus never stays on a disabled arrow.
+        .take(2 * PAGE + 1)
         .collect();
-    let previous = icon_button(
+    let mut search = line().child(input(
+        s,
         t,
-        "experiments-prev",
-        l.choose("Previous page", "上一页"),
-        Icon::Previous,
-        false,
-        e.page == 0,
-    );
+        0,
+        "experiments-search",
+        l.choose("Name, signal or #ID", "名称、信号或编号"),
+    ));
+    if e.page > 0 || entries.len() > PAGE {
+        let previous = icon_button(
+            t,
+            "experiments-prev",
+            l.choose("Previous page", "上一页"),
+            Icon::Previous,
+            false,
+            e.page == 0,
+        );
+        let next = icon_button(
+            t,
+            "experiments-next",
+            l.choose("Next page", "下一页"),
+            Icon::Next,
+            false,
+            entries.len() <= PAGE,
+        );
+        let next_is_last = entries.len() <= 2 * PAGE;
+        search = search
+            .child(activate_button(previous, |s, tx| {
+                s.experiments.page = s.experiments.page.saturating_sub(1);
+                if tx.by_keys() && s.experiments.page == 0 {
+                    tx.return_focus("experiments-next", true);
+                }
+            }))
+            .child(literal((e.page + 1).to_string(), MONO, t.muted))
+            .child(activate_button(next, move |s, tx| {
+                s.experiments.page += 1;
+                if tx.by_keys() && next_is_last {
+                    tx.return_focus("experiments-prev", true);
+                }
+            }));
+    }
     let mut signals = line().flex_wrap();
     for (filter, key, title) in [
         (None, "all", l.choose("All GPS", "全部 GPS")),
@@ -107,19 +133,16 @@ fn history(s: &State, t: Theme) -> El {
         (Some(Signal::L5), "l5", "L5 Q5 / I5"),
     ] {
         let active = e.signal_filter == filter;
-        let item = literal(title, UI_DETAIL, if active { t.cyan } else { t.muted })
+        let item = navigation(row(), t, active)
             .key(format!("experiments-filter-{key}"))
-            .role("button")
             .label(title)
             .checked(active)
-            .focusable(true)
-            .focus_ring(1., 1., t.cyan)
-            .cursor(Cursor::Pointer)
-            .px(8.)
-            .py(4.)
-            .radius(CONTROL_RADIUS)
-            .fill(if active { t.cyan.alpha(0.12) } else { t.field })
-            .hover_fill(t.ink.alpha(0.08))
+            .px(RELATED_GAP)
+            .h(CONTROL_SIZE)
+            .center()
+            .child(
+                literal(title, NAV_DETAIL, if active { t.ink } else { t.muted }).group_color(t.ink),
+            )
             .help(l.choose(
                 "Filter completed runs by GPS signal and stored component",
                 "按 GPS 信号及已存分量筛选已完成运行",
@@ -137,50 +160,13 @@ fn history(s: &State, t: Theme) -> El {
                 .child(literal(format!("{} / {LIMIT}", p.ids.len()), MONO, t.muted)),
         )
         .child(signals)
-        .child(
-            line()
-                .child(input(
-                    s,
-                    t,
-                    0,
-                    "experiments-search",
-                    l.choose("Name, signal or #ID", "名称、信号或编号"),
-                ))
-                .child(if e.page == 0 {
-                    previous
-                } else {
-                    activate_button(previous, |s, _| {
-                        s.experiments.page = s.experiments.page.saturating_sub(1)
-                    })
-                })
-                .child(literal((e.page + 1).to_string(), MONO, t.muted))
-                .child(if entries.len() > PAGE {
-                    action(
-                        t,
-                        "experiments-next",
-                        l.choose("Next page", "下一页"),
-                        Icon::Next,
-                        false,
-                        |s| s.experiments.page += 1,
-                    )
-                } else {
-                    icon_button(
-                        t,
-                        "experiments-next",
-                        l.choose("Next page", "下一页"),
-                        Icon::Next,
-                        false,
-                        true,
-                    )
-                }),
-        )
+        .child(search)
         .child(divider(t));
     let mut runs = col().gap(ITEM_GAP);
     if entries.is_empty() {
-        runs = runs.child(literal(
+        runs = runs.child(empty_message(
+            t,
             l.choose("No matching GPS runs", "没有匹配的 GPS 运行"),
-            UI_DETAIL,
-            t.muted,
         ))
     }
     for r in entries.into_iter().take(PAGE) {
@@ -188,44 +174,50 @@ fn history(s: &State, t: Theme) -> El {
         let picked = p.ids.contains(&id);
         let title = format!("#{id}  {}", name(s, r));
         let disabled = !picked && p.ids.len() == LIMIT;
-        let btn = icon_button(
-            t,
-            format!("experiments-run-{id}"),
-            if picked {
-                l.choose("Remove run", "移除运行")
-            } else {
-                l.choose("Add run", "加入运行")
-            },
-            if picked { Icon::Check } else { Icon::Plus },
-            picked,
-            disabled,
-        );
-        runs = runs.child(
-            line()
-                .child(if disabled {
-                    btn
-                } else {
-                    activate_button(btn, move |s, _| toggle(s, id))
-                })
-                .child(
-                    col()
-                        .min_w(0.)
-                        .grow(1.)
-                        .child(
-                            literal(title.clone(), UI_BODY, t.ink)
-                                .truncate()
-                                .help_when_truncated(title),
+        let action = if disabled {
+            l.choose("Remove a run to add another", "请先移除一条运行记录")
+        } else if picked {
+            l.choose("Remove run", "移除运行")
+        } else {
+            l.choose("Add run", "加入运行")
+        };
+        let icon = if picked { Icon::Check } else { Icon::Plus };
+        let item = if disabled {
+            line().role("button").disabled(true)
+        } else {
+            navigation(line(), t, picked)
+        };
+        let item = item
+            .key(format!("experiments-run-{id}"))
+            .label(format!("{action} · {title}"))
+            .help(format!("{action} · {title}"))
+            .checked(picked)
+            .py(2.)
+            .px(RELATED_GAP)
+            .gap(RELATED_GAP)
+            .child(icon.draw(16., if picked { t.cyan } else { t.quiet }))
+            .child(
+                col()
+                    .min_w(0.)
+                    .grow(1.)
+                    .child(
+                        literal(title, UI_BODY, if disabled { t.quiet } else { t.ink })
+                            .truncate_middle(),
+                    )
+                    .child(
+                        literal(
+                            format!("{} · {}", r.settings.signal.title(), r.date()),
+                            UI_DETAIL,
+                            t.muted,
                         )
-                        .child(
-                            literal(
-                                format!("{} · {}", r.settings.signal.title(), r.date()),
-                                UI_DETAIL,
-                                t.muted,
-                            )
-                            .truncate(),
-                        ),
-                ),
-        );
+                        .truncate(),
+                    ),
+            );
+        runs = runs.child(if disabled {
+            item
+        } else {
+            activate_button(item, move |s, _| toggle(s, id))
+        });
     }
     block.child(runs)
 }
@@ -287,7 +279,7 @@ fn controls(s: &State, t: Theme) -> El {
                     literal(title.clone(), UI_BODY, t.ink)
                         .min_w(0.)
                         .grow(1.)
-                        .truncate()
+                        .truncate_middle()
                         .help_when_truncated(title),
                 )
                 .child(action(
@@ -301,13 +293,24 @@ fn controls(s: &State, t: Theme) -> El {
                         refresh(s, true)
                     },
                 ))
-                .child(action(
-                    t,
-                    format!("experiments-remove-{id}"),
-                    l.choose("Remove run", "移除运行"),
-                    Icon::Close,
-                    false,
-                    move |s| toggle(s, id),
+                .child(activate_button(
+                    icon_button(
+                        t,
+                        format!("experiments-remove-{id}"),
+                        l.choose("Remove run", "移除运行"),
+                        Icon::Close,
+                        false,
+                        false,
+                    ),
+                    move |s, tx| {
+                        toggle(s, id);
+                        let ids = &s.experiments.prefs.ids;
+                        if let Some(other) = ids.get(i).or_else(|| ids.last()) {
+                            tx.return_focus(format!("experiments-remove-{other}"), tx.by_keys());
+                        } else {
+                            tx.return_focus("experiments-search", tx.by_keys());
+                        }
+                    },
                 )),
         );
     }
@@ -356,20 +359,15 @@ fn controls(s: &State, t: Theme) -> El {
             );
             continue;
         }
-        modes = modes.child(
-            line()
-                .child(action(t, key, title, icon, p.gps == gps, move |s| {
-                    if s.experiments.prefs.gps != gps {
-                        s.experiments.prefs.gps = gps;
-                        reset(s)
-                    }
-                }))
-                .child(literal(
-                    title,
-                    UI_DETAIL,
-                    if p.gps == gps { t.ink } else { t.muted },
-                )),
-        );
+        modes = modes.child(activate_button(
+            icons::labeled_button(t, key, title, icon, p.gps == gps, false).checked(p.gps == gps),
+            move |s, _| {
+                if s.experiments.prefs.gps != gps {
+                    s.experiments.prefs.gps = gps;
+                    reset(s)
+                }
+            },
+        ));
     }
     let mut timing = col().gap(ITEM_GAP).child(modes).child(
         line()
@@ -466,18 +464,26 @@ fn controls(s: &State, t: Theme) -> El {
             line()
                 .child(literal(l.choose("Independent truth", "独立真值"), SECTION, t.ink).grow(1.))
                 .child(open)
-                .child(action(
-                    t,
-                    "experiments-clear",
-                    l.choose("Clear truth", "清除真值"),
-                    Icon::Close,
-                    false,
-                    |s| {
-                        s.experiments.input = Input::None;
-                        s.experiments.edits[3] = TextEdit::default();
-                        refresh(s, false)
-                    },
-                )),
+                .children(
+                    (e.input != Input::None || !e.edits[3].text.is_empty()).then(|| {
+                        activate_button(
+                            icon_button(
+                                t,
+                                "experiments-clear",
+                                l.choose("Clear truth", "清除真值"),
+                                Icon::Close,
+                                false,
+                                false,
+                            ),
+                            |s, tx| {
+                                s.experiments.input = Input::None;
+                                s.experiments.edits[3] = TextEdit::default();
+                                refresh(s, false);
+                                tx.return_focus("experiments-xyz", tx.by_keys());
+                            },
+                        )
+                    }),
+                ),
         )
         .child(
             line()
@@ -743,6 +749,93 @@ mod tests {
             ranges: [None; report::PLOTS],
         }));
         state
+    }
+
+    #[test]
+    fn comparison_pages_and_whole_run_rows_follow_the_filter() {
+        let size = (1568., 900.);
+        let mut s = fixture(size, Language::English, Scheme::Dark);
+        s.records
+            .extend((3..=7).map(|id| record(id, Signal::L1, 4_000_000)));
+        let mut rt = Runtime::new(s, crate::workbench::view, size, Env::default());
+        rt.frame(0.2);
+        let click = |rt: &mut Runtime<State>, key: &str| {
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(0.2);
+        };
+        assert!(rt.find("experiments-run-6").is_none());
+        click(&mut rt, "experiments-next");
+        assert!(rt.find("experiments-run-6").is_some());
+        assert!(rt.find("experiments-run-1").is_none());
+        click(&mut rt, "experiments-filter-l1");
+        for key in [
+            "experiments-next",
+            "experiments-prev",
+            "experiments-clear",
+            "experiments-run-1",
+        ] {
+            assert!(rt.find(key).is_none(), "{key}");
+        }
+        let row = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("experiments-run-3"))
+            .unwrap();
+        assert!(row.rect[2] > 240. && row.focusable);
+        click(&mut rt, "experiments-run-3");
+        assert_eq!(rt.state.experiments.prefs.ids, [1, 2, 3]);
+        click(&mut rt, "experiments-run-3");
+        assert_eq!(rt.state.experiments.prefs.ids, [1, 2]);
+    }
+
+    #[test]
+    fn comparison_keyboard_can_page_remove_and_clear_truth_at_the_limit() {
+        use rune::{Key, KeyEvent};
+        let size = (1568., 900.);
+        let mut s = fixture(size, Language::English, Scheme::Dark);
+        s.records
+            .extend((3..=9).map(|id| record(id, Signal::L1, 4_000_000)));
+        s.experiments.prefs.ids = (1..=8).collect();
+        s.experiments.report = None;
+        s.experiments.input = Input::Static([1., 2., 3.]);
+        let mut rt = Runtime::new(s, crate::workbench::view, size, Env::default());
+        rt.frame(0.2);
+        let activate = |rt: &mut Runtime<State>, target: &'static str, key: Key| {
+            rt.update(move |_, tx| tx.focus(target, true));
+            rt.frame(0.2);
+            assert_eq!(rt.presented_focus_key(), Some(target));
+            let event = KeyEvent {
+                key,
+                mods: Default::default(),
+            };
+            rt.key(event.clone());
+            rt.key_up(event);
+            rt.frame(0.2);
+            assert!(!rt.state.transport.playing);
+        };
+        activate(&mut rt, "experiments-next", Key::Enter);
+        assert_eq!(rt.presented_focus_key(), Some("experiments-prev"));
+        let enabled = |rt: &Runtime<State>| {
+            rt.elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some("experiments-run-9"))
+                .unwrap()
+                .focusable
+        };
+        assert!(!enabled(&rt));
+        activate(&mut rt, "experiments-remove-7", Key::Text(" ".into()));
+        assert_eq!(rt.presented_focus_key(), Some("experiments-remove-8"));
+        assert!(enabled(&rt));
+        activate(&mut rt, "experiments-run-9", Key::Enter);
+        assert_eq!(rt.state.experiments.prefs.ids, [1, 2, 3, 4, 5, 6, 8, 9]);
+        activate(&mut rt, "experiments-prev", Key::Text(" ".into()));
+        assert_eq!(rt.presented_focus_key(), Some("experiments-next"));
+        activate(&mut rt, "experiments-clear", Key::Enter);
+        assert_eq!(rt.presented_focus_key(), Some("experiments-xyz"));
+        assert!(rt.find("experiments-clear").is_none());
+        assert!(rt.state.experiments.input == Input::None);
     }
 
     #[test]

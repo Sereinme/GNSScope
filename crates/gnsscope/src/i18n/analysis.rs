@@ -38,6 +38,9 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "Zoom out on time" => "缩小时间轴",
         "No navigation" => "无导航数据",
         "Unconfirmed lock" => "未确认锁定",
+        "Unconfirmed" => "未确认锁定",
+        "No NAV" => "无导航数据",
+        "Restored" => "恢复锁定",
         "Bit sync" => "位同步",
         "Subframes" => "子帧",
         "Ephemeris" => "星历",
@@ -71,6 +74,10 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "Click a snapshot for cursor A" => "点击快照设置游标 A",
         "Click a snapshot for cursor B" => "点击快照设置游标 B",
         "Clear A and B" => "清除游标 A 和 B",
+        "Hide trace" => "隐藏曲线",
+        "Satellite" => "卫星",
+        "Show trace" => "显示曲线",
+        "Select this satellite across pages" => "选择此卫星并联动其他页面",
         "Click to toggle · Double-click to isolate or restore all" => {
             "单击切换显隐，双击独显或恢复全部"
         }
@@ -83,10 +90,11 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "No locked samples for this metric in the run" => "本次运行无确认锁定的此项数据",
         "NO FIX" => "未定位",
         "EPOCH" => "历元",
-        "FIX" => "定位",
-        "USED / TRK" => "使用 / 跟踪",
-        "SPEED m/s" => "速度 m/s",
-        "HEIGHT m" => "高程 m",
+        "Fix" => "定位",
+        "Used / tracked" => "使用 / 跟踪",
+        "Speed m/s" => "速度 m/s",
+        "Height m" => "高程 m",
+        "Mean C/N₀ dB-Hz" => "平均载噪比 dB-Hz",
         "GPS WK · SOW" => "GPS 周 · 周内秒",
         "NO PVT FIX IN THIS RUN" | "NO FIX IN THIS RUN" => "本次运行没有定位解",
         "NO FIX AT CURSOR" => "当前时刻未定位",
@@ -101,32 +109,34 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "BAR cursor" => "当前值",
         "│ run mean" => "│ 平均值",
         "│ run peak" => "│ 峰值",
-        "GPS WEEK" => "GPS 周",
+        "GPS week" => "GPS 周",
         "GPS SOW" => "GPS 周内秒",
         "GPS TOD" => "GPS 日内时",
-        "LATITUDE" => "纬度",
-        "LONGITUDE" => "经度",
-        "HEIGHT" => "高程",
+        "LATITUDE" | "Latitude" => "纬度",
+        "LONGITUDE" | "Longitude" => "经度",
+        "HEIGHT" | "Height" => "高程",
         "EAST" | "East" => "东向",
         "NORTH" | "North" => "北向",
         "UP" | "Up" => "天向",
-        "SPEED" => "速度",
-        "SV USED" => "使用星数",
-        "TRK / VIS" => "跟踪 / 可见",
+        "SPEED" | "Speed" => "速度",
+        "SVs used" => "使用星数",
+        "Trk / vis" => "跟踪 / 可见",
         "No converged PVT fix in this run" => "本次运行无收敛定位解",
         "PVT solution" => "PVT 解算",
-        "FIX AGE" | "PVT AGE" => "定位解时龄",
+        "Fix age" | "PVT AGE" => "定位解时龄",
         "STATE" | "STATUS" => "状态",
         "DOPPLER Hz" => "多普勒 Hz",
         "PSEUDORANGE m" => "伪距 m",
         "AZ °" => "方位角 °",
         "EL °" => "仰角 °",
-        "MEAN" => "均值",
+        "MEAN" | "Mean" => "均值",
         "PEAK" | "Peak" => "峰值",
         "SEEN %" => "可见率 %",
-        "Sorted" => "已排序",
+        "Sort by" => "排序依据",
+        "Ascending" => "升序",
+        "Descending" => "降序",
         "Satellite observations" => "卫星观测量",
-        "USED" => "使用",
+        "USED" | "Used" => "使用",
         "EXCL" => "排除",
         "NO SATELLITE OBSERVATIONS AT CURSOR" => "当前时刻没有卫星观测量",
         "Satellites" | "SATELLITES" => "卫星",
@@ -142,15 +152,15 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "NO GEOMETRY AT CURSOR" => "当前时刻无卫星几何信息",
         "Select a PRN to focus" => "选择卫星以聚焦",
         "NOT REPORTED" => "暂无报告",
-        "AZIMUTH" => "方位角",
-        "ELEVATION" => "仰角",
-        "VISIBLE" => "可见",
-        "MEAN EL" => "平均仰角",
+        "AZIMUTH" | "Azimuth" => "方位角",
+        "ELEVATION" | "Elevation" => "仰角",
+        "Visible" => "可见",
+        "Mean el." => "平均仰角",
         "Used in PVT" => "参与定位",
         "Visible, not used" => "可见，未参与定位",
         "Lost lock" => "失锁",
         "Sky view" => "天空图",
-        "AZ / EL · 15° RINGS" => "方位角 / 仰角 · 每圈 15°",
+        "Az / El · 15° rings" => "方位角 / 仰角 · 每圈 15°",
         "PCPS search" => "PCPS 搜索",
         "RUN SETTINGS" => "运行配置",
         "THRESHOLD" => "门限",
@@ -158,10 +168,10 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "DOPPLER" => "多普勒",
         "SCANS (RUN)" => "总扫描次数",
         "No peak" => "无峰值",
-        "PEAK/MEAN" => "峰均比",
+        "PEAK/MEAN" | "RATIO" => "峰均比",
         "CODE chip" => "码相位 chip",
         "AT s" => "时刻 s",
-        "LATEST s" => "最近 s",
+        "LATEST s" | "TIME s" => "最近 s",
         "SCANS" => "扫描次数",
         "RESULT" => "结果",
         "CHANNEL" => "通道",
@@ -489,16 +499,7 @@ pub(super) fn dynamic(s: &str) -> Option<String> {
     {
         return Some(format!("游标附近的事件 {range} / {total}"));
     }
-    for suffix in [
-        " ↑",
-        " ↓",
-        " ▲",
-        " ▼",
-        "▲",
-        "▼",
-        " · MEAN / MAX",
-        " · TICKS: ACQ / REACQ / LOSS",
-    ] {
+    for suffix in [" ↑", " ↓", " · MEAN / MAX", " · TICKS: ACQ / REACQ / LOSS"] {
         if let Some(label) = s.strip_suffix(suffix) {
             let tail = match suffix {
                 " · MEAN / MAX" => " · 均值 / 最大值",
@@ -544,12 +545,11 @@ pub(super) fn dynamic(s: &str) -> Option<String> {
             word(v).replace("Changed settings · ", "配置差异 · ")
         ));
     }
-    if s.ends_with(" USED") && s.contains(" CH · ") {
-        return Some(
-            s.replace(" CH · ", " 通道 · ")
-                .replace(" TRK · ", " 跟踪 · ")
-                .replace(" USED", " 使用"),
-        );
+    if let Some((tracked, used)) = s
+        .strip_suffix(" used")
+        .and_then(|v| v.split_once(" tracked · "))
+    {
+        return Some(format!("{tracked} 跟踪 · {used} 参与定位"));
     }
     if let Some(v) = s.strip_prefix("No current fix at this epoch. ") {
         return Some(if v.starts_with("The first fix") {

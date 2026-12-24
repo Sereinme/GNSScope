@@ -132,8 +132,11 @@ struct State {
     transport: actions::Transport,
     shortcuts: bool,
     command: TextEdit,
+    command_selection: Option<workbench::CommandAction>,
     ui: preferences::Preferences,
     preferences_window: Option<AppHandle<preferences::SettingsWindow>>,
+    pending_update: updates::Pending,
+    update_notice: Option<String>,
     notice: Option<String>,
     dragging: bool,
     runs_width: f32,
@@ -238,10 +241,13 @@ impl Default for State {
             follow: true,
             shortcuts: false,
             command: TextEdit::default(),
+            command_selection: None,
             notice: None,
             dragging: false,
             ui: Default::default(),
             preferences_window: None,
+            pending_update: Default::default(),
+            update_notice: None,
             runs_width: layout.runs_width,
             config_width: layout.config_width,
             width: 1568.0,
@@ -310,6 +316,14 @@ impl State {
         matches!(self.status, Status::Running)
     }
 
+    fn stopping(&self) -> bool {
+        self.busy()
+            && self
+                .cancellation
+                .as_ref()
+                .is_some_and(|flag| flag.load(Ordering::Relaxed))
+    }
+
     fn refresh_archive(&mut self) {
         let result = match &self.archive {
             Some(archive) => Ok(archive.clone()),
@@ -337,6 +351,14 @@ impl State {
         match &self.selection {
             Selection::History(replay) => Some(replay),
             _ => None,
+        }
+    }
+
+    fn displayed_record_id(&self) -> Option<i64> {
+        match &self.selection {
+            Selection::History(replay) => Some(replay.entry.id),
+            Selection::Latest => self.latest_record,
+            Selection::Draft | Selection::Queued(_) => None,
         }
     }
 
@@ -563,14 +585,15 @@ fn workbench_app(archive: Option<Archive>) -> App<State> {
     spec.poll = Some(actions::poll);
     let app = App::new(spec)
         .color_scheme(ui.scheme.native())
-        .on_close(|s, _| s.finish_session())
-        .on_quit(|s, _| s.finish_session());
+        .on_close(|s, _| s.close_workbench())
+        .on_quit(|s, _| s.close_workbench());
     #[cfg(target_os = "macos")]
     let app = app
         .titlebar(rune::Titlebar::new(workbench::TITLEBAR_HEIGHT))
         .menu_item(preferences::menu_item(ui.language));
     let mut app = presentation::observe(app);
-    let settings = preferences::attach(&mut app, ui, archive.clone());
+    let pending_update = updates::Pending::default();
+    let settings = preferences::attach(&mut app, ui, archive.clone(), pending_update.clone());
     let handle = app.handle();
     app.init(move || {
         let mut state = State {
@@ -578,6 +601,7 @@ fn workbench_app(archive: Option<Archive>) -> App<State> {
             archive,
             ui,
             preferences_window: Some(settings),
+            pending_update,
             ..Default::default()
         };
         state.refresh_archive();

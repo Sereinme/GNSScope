@@ -2,6 +2,12 @@
 
 The [final local checks](#release-build) cover `0.8.2` on macOS arm64. The earlier development checks below used `0.8.2-dev.1` on macOS 27.3 arm64 with Rust 1.100.1, based on [v0.8.1](https://github.com/Sereinme/GNSScope/tree/v0.8.1). Desktop checks used disposable copies of saved processing runs. The [release workflow](../../../.github/workflows/release.yml) checks the platform packages separately.
 
+## Published packages
+
+The [v0.8.2 release](https://github.com/Sereinme/GNSScope/releases/tag/v0.8.2) points to [07f3a22](https://github.com/Sereinme/GNSScope/commit/07f3a2286e1d3c77fad3e584ce1fe0861c697875). The [release workflow](https://github.com/Sereinme/GNSScope/actions/runs/51351430793) passed 60 smoke checks. All six public packages matched `SHA256SUMS` and passed GitHub artifact attestation verification. The Linux and both macOS executables matched the [candidate build](https://github.com/Sereinme/GNSScope/actions/runs/51347211840). The Windows portable executable differed in 24 bytes of linker timestamps and CodeView metadata.
+
+On macOS arm64, both online checks passed, including the stable permalink and fallback checksum path. An isolated upgrade from 0.8.1 exercised atomic replacement, rollback, retry and restart. The downloaded DMG had SHA-256 `8d1453ec15078b42409f3dc69887636c4a4a90cfb9937205a0ce4bd98b71d7e6`. Its executable passed 434 native checks, 13 replay scenarios, four workspace cases and the V01 and V02 library upgrades. All 21 reference images matched pixel for pixel. Offline recomputation reproduced the 94,567-byte experiment report and the 30-minute and two-hour L5 reports.
+
 ## June 2023 LabSat input
 
 For [#12](https://github.com/Sereinme/GNSScope/issues/12), the default test run passed two input checks and reported the four recording-dependent tests as `ignored`. Explicit selection rejected all four with a missing path and again with a 20,460-byte file. The short-read fixture also rejected 255,749 complex samples for a 25 ms request at 10.23 Msps.
@@ -72,7 +78,7 @@ For [#175](https://github.com/Sereinme/GNSScope/issues/175), the first two panel
 | Twelve long filenames in a 222 pt sidebar | [Queue and menu](../../screenshots/v082/runs-queue.png) |
 | Confirmation with Cancel focused | [Chinese](../../screenshots/v082/runs-delete-zh.png) · [English](../../screenshots/v082/runs-delete.png) |
 
-The [native checks](../../../scripts/check-rune-workbench.py) covered 540 × 520, 1079 × 760, 1080 × 760, 1081 × 760 and 1568 × 900 pt. They checked that background controls were inert, cancelling restored the layout, hovering preserved row geometry, and the last queued job's menu stayed inside the sidebar after scrolling. The [keyboard tests](../../../crates/gnsscope/src/workspace/tests/run_tabs.rs) covered arrow navigation, initial focus, Escape and focus restoration.
+The [native checks](../../../scripts/check-rune-workbench.py) covered 540 × 520, 1079 × 760, 1080 × 760, 1081 × 760 and 1568 × 900 pt. They checked that background controls were inert, cancelling restored the layout, hovering preserved row geometry, and the last queued job's menu stayed inside the sidebar after scrolling. The [keyboard tests](https://github.com/Sereinme/GNSScope/blob/07f3a2286e1d3c77fad3e584ce1fe0861c697875/crates/gnsscope/src/workspace/tests/run_tabs.rs) covered arrow navigation, initial focus, Escape and focus restoration.
 
 ### Deletion and recovery
 
@@ -121,7 +127,7 @@ In the two full windows, visible focusable controls above the first saved run fe
 
 ### Interaction checks
 
-- The [keyboard tests](../../../crates/gnsscope/src/workspace/tests/run_tabs.rs) opened search from hidden and focused layouts, checked Escape in menus and project editors, and verified that clearing the query preserved active filters. Deleting the last run reset the search and restored focus to a visible control. Pausing replay and pausing the background job changed their respective states independently.
+- The [keyboard tests](https://github.com/Sereinme/GNSScope/blob/07f3a2286e1d3c77fad3e584ce1fe0861c697875/crates/gnsscope/src/workspace/tests/run_tabs.rs) opened search from hidden and focused layouts, checked Escape in menus and project editors, and verified that clearing the query preserved active filters. Deleting the last run reset the search and restored focus to a visible control. Pausing replay and pausing the background job changed their respective states independently.
 - The [native checks](../../../scripts/check-rune-workbench.py) covered the project and filter menus, favorite placement, hover, no matches and deletion at widths of 540, 1079, 1080, 1081 and 1568 pt. A separate long queue case checked search, scrolling and menu placement. At 540 pt the first timeline drag reached 9.000 s and left a 1 pt gap between the title and the newly visible Back button.
 - In the [replay check](../../../scripts/check-replay-interaction.py) a LabSat 4 L1 C/A job progressed from 23.6% to 36.5% while the saved simulation was open in two panes. The job finished with 1,121,845,248 samples and 1,346 epochs. The same-recording deletion check retained the other run across restart. The [workspace check](../../../scripts/check-u3-workspace.py) verified legacy records, projects, tabs and experiment comparison on copies and confirmed the source library digest was unchanged.
 
@@ -142,7 +148,7 @@ The [540 × 520 pt window](../../screenshots/v082/navigation-window.png) shows a
 
 ### Navigation checks
 
-- [Keyboard tests](../../../crates/gnsscope/src/workspace/tests/run_tabs.rs) covered repeated custom names, focus on a selected row, opening its menu with Space and adding a favorite without moving the title. Search preserved the queue and event sections' collapsed states. Enter and Space reached the G16 loss at 5.200 s and recovery at 6.400 s without starting playback.
+- [Keyboard tests](https://github.com/Sereinme/GNSScope/blob/07f3a2286e1d3c77fad3e584ce1fe0861c697875/crates/gnsscope/src/workspace/tests/run_tabs.rs) covered repeated custom names, focus on a selected row, opening its menu with Space and adding a favorite without moving the title. Search preserved the queue and event sections' collapsed states. Enter and Space reached the G16 loss at 5.200 s and recovery at 6.400 s without starting playback.
 - [Native checks](../../../scripts/check-rune-workbench.py) covered 540, 1079, 1080, 1081 and 1568 pt widths. In a 1080 × 520 pt window, scrolling the long queue kept the four top controls fixed. Selecting a status or project and resetting an empty search each brought the first match into view. The project editor opened with the name field focused and both buttons visible.
 - The [replay check](../../../scripts/check-replay-interaction.py) observed the LabSat 4 L1 C/A job advance from 26.9% to 49.3% during review of the saved simulation. The job completed with 1,121,845,248 samples and 1,346 epochs. Queue changes, retry and deletion of one of two runs from the same recording passed. The [workspace check](../../../scripts/check-u3-workspace.py) restored projects, tabs and comparison state and verified the source library digest.
 

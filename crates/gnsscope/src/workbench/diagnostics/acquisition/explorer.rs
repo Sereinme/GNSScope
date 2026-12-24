@@ -9,10 +9,10 @@ use crate::receiver::Source;
 use crate::telemetry::{AcqGrid, AcqRecord, Telemetry};
 use crate::workbench::{
     BODY, CONTROL_RADIUS, GROUP_GAP, ITEM_GAP, Icon, MONO, PANEL_INSET, RELATED_GAP, Theme,
-    icon_button, label, source_title,
+    activate_button, empty_message, icon_button, label, source_title,
 };
 use crate::{State, i18n};
-use rune::{Cursor, El, col, row};
+use rune::{El, col, row};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -386,6 +386,27 @@ impl<'a> Catalog<'a> {
         }
     }
 
+    // Reserve the same selector space for every PRN at this cursor. Changing
+    // satellite must not reflow the toolbar or move a plot under the pointer.
+    fn needs_selector(&self, explorer: &Explorer) -> bool {
+        // Check the contents only for repeated PRNs. Validation of a large
+        // grid is cached, and a single scan never needs paging.
+        let mut first = [None; 33];
+        self.raw.iter().any(|grid| {
+            if grid.at_ms as usize > self.now || !(1..=32).contains(&grid.prn) {
+                return false;
+            }
+            let slot = &mut first[usize::from(grid.prn)];
+            if let Some(earlier) = *slot
+                && explorer.valid(earlier).is_some()
+            {
+                return explorer.valid(grid).is_some();
+            }
+            *slot = Some(*grid);
+            false
+        })
+    }
+
     fn missing_matrix(&self) -> (&'static str, &'static str, &'static str) {
         let invalid = (
             "The saved PCPS matrix is invalid. Reanalyze the original recording.",
@@ -590,17 +611,15 @@ pub(super) fn view(state: &crate::workspace::Analysis<'_>, t: Theme, stacked: bo
             "Scan summary",
         ),
     ] {
-        segments = segments.child(
-            segment(t, key, title, explorer.mode == mode)
-                .label(i18n::tr(accessible_name))
-                .checked(explorer.mode == mode)
-                .on_press_tx(move |s: &mut State, tx| {
-                    let explorer = &mut s.diagnostics.acquisition;
-                    explorer.mode = mode;
-                    explorer.clear_gesture();
-                    tx.instant();
-                }),
-        );
+        segments = segments.child(activate_button(
+            segment(t, key, title, explorer.mode == mode).label(i18n::tr(accessible_name)),
+            move |s, tx| {
+                let explorer = &mut s.diagnostics.acquisition;
+                explorer.mode = mode;
+                explorer.clear_gesture();
+                tx.instant();
+            },
+        ));
     }
     if !explorer.shows_matrix() {
         return body.child(segments);
@@ -620,8 +639,16 @@ pub(super) fn view(state: &crate::workspace::Analysis<'_>, t: Theme, stacked: bo
             &catalog.prns,
             picking,
         ));
-    if let Some(index) = catalog.current {
-        selectors = selectors.child(scan_selector(t, &catalog, index, explorer.picked.as_ref()));
+    if let Some(index) = catalog.current
+        && catalog.needs_selector(explorer)
+    {
+        selectors = selectors.child(scan_selector(
+            state,
+            t,
+            &catalog,
+            index,
+            explorer.picked.as_ref(),
+        ));
     }
     let mut toolbar = row()
         .key("acquisition-toolbar")
@@ -654,8 +681,7 @@ pub(super) fn view(state: &crate::workspace::Analysis<'_>, t: Theme, stacked: bo
     body = body.child(toolbar);
     let Some(scan) = scan else {
         body = body.child(
-            label(catalog.missing_matrix().0, BODY, t.quiet)
-                .wrap()
+            empty_message(t, catalog.missing_matrix().0)
                 .key("acquisition-matrix-empty")
                 .role("status"),
         );
@@ -672,10 +698,10 @@ pub(super) fn view(state: &crate::workspace::Analysis<'_>, t: Theme, stacked: bo
                         .gap(RELATED_GAP)
                         .center_y()
                         .flex_wrap()
-                        .child(
-                            segment(t, "acquisition-first-scan", "Go to saved scan", false)
-                                .on_press(move |s: &mut State| s.select(index)),
-                        )
+                        .child(activate_button(
+                            segment(t, "acquisition-first-scan", "Go to saved scan", false),
+                            move |s, _| s.select(index),
+                        ))
                         .child(label(scan_time(at_ms), MONO, t.muted)),
                 );
             }
@@ -711,28 +737,18 @@ fn group() -> El {
 }
 
 fn segment(t: Theme, key: impl Into<String>, title: &str, selected: bool) -> El {
-    row()
+    crate::workbench::navigation(row(), t, selected)
         .key(key)
-        .role("button")
         .label(i18n::tr(title))
-        .focusable(true)
-        .h(28.0)
-        .px(8.0)
+        .checked(selected)
+        .h(crate::workbench::CONTROL_SIZE)
+        .px(RELATED_GAP)
         .center()
-        .radius(CONTROL_RADIUS)
-        .cursor(Cursor::Pointer)
-        .hover(t.cyan.alpha(0.12))
-        .press(t.cyan.alpha(0.2))
-        .focus_ring(1.5, 1.0, t.cyan)
-        .fill(if selected {
-            t.cyan.alpha(0.16)
-        } else {
-            rune::Color::TRANSPARENT
-        })
-        .child(label(title, BODY, if selected { t.cyan } else { t.ink }))
+        .child(label(title, BODY, if selected { t.ink } else { t.muted }).group_color(t.ink))
 }
 
 fn scan_selector(
+    pane: &crate::workspace::Analysis<'_>,
     t: Theme,
     catalog: &Catalog<'_>,
     index: usize,
@@ -743,20 +759,34 @@ fn scan_selector(
     let next = scans.get(index + 1).map(|scan| Arc::downgrade(&scan.grid));
     let manual = picked.is_some_and(|picked| matches_grid(picked, &scans[index].grid));
     let following = !manual && index + 1 == scans.len();
+    let prev_key = pane.control_key("acquisition-scan-previous");
+    let next_key = pane.control_key("acquisition-scan-next");
+    let back = prev_key.clone();
+    let forward = next_key.clone();
+    let last = scans.len() - 1;
+    let after_live = if last == 0 {
+        pane.control_key("acquisition-prn")
+    } else {
+        prev_key.clone()
+    };
     group()
         .key("acquisition-scan-selector")
-        .child(
+        .child(activate_button(
             icon_button(
                 t,
-                "acquisition-scan-previous",
+                prev_key,
                 "Previous saved scan",
                 Icon::Previous,
                 false,
                 previous.is_none(),
-            )
-            .radius(CONTROL_RADIUS)
-            .on_press(move |s: &mut State| s.diagnostics.acquisition.pick(previous.clone())),
-        )
+            ),
+            move |s, tx| {
+                s.diagnostics.acquisition.pick(previous.clone());
+                if tx.by_keys() && index == 1 {
+                    tx.return_focus(forward.clone(), true);
+                }
+            },
+        ))
         .child(
             label(scan_index(index, scans.len()), MONO, t.muted)
                 .w(60.0)
@@ -766,31 +796,39 @@ fn scan_selector(
                 .key("acquisition-scan-index")
                 .label(i18n::tr("Saved scan")),
         )
-        .child(
+        .child(activate_button(
             icon_button(
                 t,
-                "acquisition-scan-next",
+                next_key,
                 "Next saved scan",
                 Icon::Next,
                 false,
                 next.is_none(),
-            )
-            .radius(CONTROL_RADIUS)
-            .on_press(move |s: &mut State| s.diagnostics.acquisition.pick(next.clone())),
-        )
-        .child(
+            ),
+            move |s, tx| {
+                s.diagnostics.acquisition.pick(next.clone());
+                if tx.by_keys() && index + 1 == last {
+                    tx.return_focus(back.clone(), true);
+                }
+            },
+        ))
+        .child(activate_button(
             icon_button(
                 t,
-                "acquisition-scan-live",
+                pane.control_key("acquisition-scan-live"),
                 "Follow latest scan at cursor",
                 Icon::Follow,
                 following,
                 following,
             )
-            .radius(CONTROL_RADIUS)
-            .checked(following)
-            .on_press(|s: &mut State| s.diagnostics.acquisition.pick(None)),
-        )
+            .checked(following),
+            move |s, tx| {
+                s.diagnostics.acquisition.pick(None);
+                if tx.by_keys() {
+                    tx.return_focus(after_live.clone(), true);
+                }
+            },
+        ))
 }
 
 fn tools(t: Theme, explorer: &Explorer, scan: &Rc<Scan>) -> El {
@@ -805,22 +843,20 @@ fn tools(t: Theme, explorer: &Explorer, scan: &Rc<Scan>) -> El {
         .gap(RELATED_GAP)
         .child(
             group()
-                .child(
+                .child(activate_button(
                     segment(t, "acquisition-scale-db", "dB", explorer.db)
-                        .checked(explorer.db)
-                        .help(i18n::tr("Relative power in decibels"))
-                        .on_press(|s: &mut State| s.diagnostics.acquisition.db = true),
-                )
-                .child(
+                        .help(i18n::tr("Relative power in decibels")),
+                    |s, _| s.diagnostics.acquisition.db = true,
+                ))
+                .child(activate_button(
                     segment(t, "acquisition-scale-linear", "Linear", !explorer.db)
-                        .checked(!explorer.db)
-                        .help(i18n::tr("Linear relative power"))
-                        .on_press(|s: &mut State| s.diagnostics.acquisition.db = false),
-                ),
+                        .help(i18n::tr("Linear relative power")),
+                    |s, _| s.diagnostics.acquisition.db = false,
+                )),
         )
         .child(
             group()
-                .child(
+                .child(activate_button(
                     icon_button(
                         t,
                         "acquisition-go-peak",
@@ -828,16 +864,15 @@ fn tools(t: Theme, explorer: &Explorer, scan: &Rc<Scan>) -> El {
                         Icon::Capture,
                         false,
                         scan.max == 0.0,
-                    )
-                    .radius(CONTROL_RADIUS)
-                    .on_press(move |s: &mut State| {
+                    ),
+                    move |s, _| {
                         s.diagnostics
                             .acquisition
                             .edit(&peak)
                             .home_peak(&peak, false)
-                    }),
-                )
-                .child(
+                    },
+                ))
+                .child(activate_button(
                     icon_button(
                         t,
                         "acquisition-zoom-peak",
@@ -846,13 +881,10 @@ fn tools(t: Theme, explorer: &Explorer, scan: &Rc<Scan>) -> El {
                         peak_detail,
                         scan.max == 0.0,
                     )
-                    .radius(CONTROL_RADIUS)
-                    .checked(peak_detail)
-                    .on_press(move |s: &mut State| {
-                        s.diagnostics.acquisition.edit(&zoom).home_peak(&zoom, true)
-                    }),
-                )
-                .child(
+                    .checked(peak_detail),
+                    move |s, _| s.diagnostics.acquisition.edit(&zoom).home_peak(&zoom, true),
+                ))
+                .child(activate_button(
                     icon_button(
                         t,
                         "acquisition-reset",
@@ -860,12 +892,9 @@ fn tools(t: Theme, explorer: &Explorer, scan: &Rc<Scan>) -> El {
                         Icon::Reset,
                         false,
                         false,
-                    )
-                    .radius(CONTROL_RADIUS)
-                    .on_press(move |s: &mut State| {
-                        *s.diagnostics.acquisition.edit(&reset) = Camera::full(&reset)
-                    }),
-                ),
+                    ),
+                    move |s, _| *s.diagnostics.acquisition.edit(&reset) = Camera::full(&reset),
+                )),
         )
 }
 

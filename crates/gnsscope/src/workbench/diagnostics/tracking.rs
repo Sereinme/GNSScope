@@ -2,16 +2,16 @@
 use super::chart::{self, Chart, Id, Line, single};
 use super::data::{Metric, Timebase, event_marks, in_phase_fraction, metric_history, prompt_trail};
 use super::widgets::{
-    Action, Column, SIMULATED_DETAIL, Table, TableRow, card, cell, circle, event_ink, heading,
-    missing, number, prn_chips, segmented, signed, split, stat, table,
+    Action, Column, Table, TableRow, card, cell, circle, event_ink, heading, missing, number,
+    segmented, signed, split, stat, table,
 };
 use crate::receiver::{Epoch, Run};
 use crate::telemetry::{Channel, TrackDiag};
+use crate::workbench::activate_button;
 use crate::workbench::{
     GROUP_GAP as SECTION_GAP, ITEM_GAP as CONTROL_GAP, Icon, MONO, PANEL_INSET, PLOT_PAD,
     RELATED_GAP, TITLE, Theme, grid, icon_button, label, locked, satellite_color, scale_x, scale_y,
 };
-use crate::{State, i18n};
 use rune::{El, canvas_with, col, el, row};
 
 const TRAIL: usize = 48;
@@ -69,8 +69,10 @@ pub(super) fn view(
         raw,
         false,
     )
-    .checked(raw)
-    .on_press(|state: &mut State| state.diagnostics.raw_tracking = !state.diagnostics.raw_tracking);
+    .checked(raw);
+    let raw_toggle = activate_button(raw_toggle, |state, _| {
+        state.diagnostics.raw_tracking = !state.diagnostics.raw_tracking
+    });
     let events = super::widgets::event_log(state, t, "tracking-events", &["TRK", "LOSS", "REACQ"]);
     let no_lock = || {
         card(t, "tracking-empty")
@@ -117,15 +119,6 @@ pub(super) fn view(
         },
         options,
     );
-    let chip_key = if shadowed {
-        "tracking-inline-prn"
-    } else {
-        "tracking-prn"
-    };
-    let chips = prn_chips(state.side, state.focus_prn, t, chip_key, &prns, |prn| {
-        satellite_color(prn, t)
-    });
-
     let marks = event_marks(run, &["LOSS", "REACQ", "ACQ"], |id| {
         id.is_none_or(|prn| series.contains_key(&prn) && focus.is_none_or(|focus| focus == prn))
     })
@@ -160,6 +153,7 @@ pub(super) fn view(
             points,
         })
         .collect();
+    let chips = chart::tracking_legend(state, t, &prns, &lines, decimals, shadowed);
     let values = lines
         .iter()
         .flat_map(|line| line.points.iter().flatten().map(|point| point[1]));
@@ -225,10 +219,7 @@ pub(super) fn view(
                 ),
         );
     }
-    let mut title = label("Tracking history", TITLE, t.ink);
-    if stacked && epoch.is_some_and(|epoch| epoch.telemetry.simulated) {
-        title = title.help(i18n::tr(SIMULATED_DETAIL));
-    }
+    let title = label("Tracking history", TITLE, t.ink);
     let history = if prns.is_empty() {
         no_lock()
     } else {

@@ -1,19 +1,19 @@
 use super::sidebar::*;
 use super::{
     CONTROL_RADIUS, CONTROL_SIZE, ITEM_GAP, Icon, MONO, NAV_DETAIL, RELATED_GAP, TITLE, Theme,
-    UI_BODY, UI_DETAIL, button, divider, dot, icon_button, label, scroll_pane,
+    UI_BODY, UI_DETAIL, button, divider, dot, icon_button, icons, label, scroll_pane,
 };
 use super::{ReplayFeedback, activate_button, literal, source_title};
 use crate::archive::{Outcome, Record, SnapshotSize};
 use crate::i18n;
 use crate::preferences::Language;
 use crate::{ARCHIVE_PAGE_SIZE, Dock, Selection, State, Status};
-use rune::{Color, Cursor, El, col, el, row, text_input};
-use std::sync::atomic::Ordering;
+use rune::{Color, Cursor, El, col, el, row};
 
 mod controls;
 pub(crate) use controls::open_search;
 mod landmarks;
+pub(crate) use landmarks::Landmarks;
 mod library;
 mod menu;
 pub(crate) use menu::RunMenu;
@@ -54,17 +54,13 @@ fn list(state: &State, t: Theme) -> El {
     if let Some(source) = &state.source
         && (state.busy() || state.latest_record.is_none())
     {
-        let stopping = state.busy()
-            && state
-                .cancellation
-                .as_ref()
-                .is_some_and(|flag| flag.load(Ordering::Relaxed));
+        let stopping = state.stopping();
         let (title, ink) = match state.status {
             Status::Running if stopping => ("Stopping", t.amber),
             Status::Running if state.paused => ("Paused", t.amber),
             Status::Running => ("Running", t.cyan),
             Status::Complete => ("Complete", t.cyan),
-            Status::Cancelled => ("Cancelled", t.muted),
+            Status::Cancelled => ("Cancelled", t.amber),
             Status::Error(_) => ("Failed", t.danger),
             Status::Ready => ("Preview", t.cyan),
         };
@@ -122,6 +118,9 @@ fn list(state: &State, t: Theme) -> El {
             if !matches!(s.selection, Selection::Latest) {
                 s.reset_cursor();
             }
+            s.experiments_open = false;
+            s.shortcuts = false;
+            s.close_research();
             s.selection = Selection::Latest;
             s.dock = Dock::Analysis;
         });
@@ -254,14 +253,13 @@ fn history(state: &State, t: Theme) -> El {
     history = history.children(organizer::view(state, t));
     if entries.is_empty() {
         history = history.child(
-            label(
+            super::empty_message(
+                t,
                 if total == 0 {
                     "No saved runs yet."
                 } else {
                     "No matching runs."
                 },
-                ROW_LABEL,
-                t.quiet,
             )
             .px(RELATED_GAP)
             .py(6.)
@@ -285,7 +283,7 @@ fn history(state: &State, t: Theme) -> El {
 fn landmarks_view(state: &State, t: Theme, mut list: El) -> El {
     if let Some(run) = state.display_run() {
         let settings = state.shown_settings();
-        let jumps = landmarks::for_run(run);
+        let jumps = state.transport.landmarks.get(state.completed_run_id(), run);
         if !jumps.is_empty() {
             let closed = state.panels.landmarks_closed;
             let head = heading(
@@ -302,7 +300,7 @@ fn landmarks_view(state: &State, t: Theme, mut list: El) -> El {
             }
             let mut items = col();
             let count = jumps.len();
-            for (i, landmarks::Jump { idx, kind, prn }) in jumps.into_iter().enumerate() {
+            for (i, &landmarks::Jump { idx, kind, prn }) in jumps.iter().enumerate() {
                 let (key, title) = kind.display();
                 let visible_title = match kind {
                     landmarks::Kind::Loss => crate::loss::Incident::ConfirmedLoss.short(),
@@ -382,7 +380,7 @@ fn row_ink(t: Theme, selected: bool) -> Color {
 }
 
 fn nav_action(t: Theme, icon: Icon, name: &str, selected: bool) -> El {
-    navigation(row(), t, selected)
+    icons::with_leading_icon(navigation(row(), t, selected), t, icon, t.muted, false)
         .label(name)
         .help(name)
         .help_delay(super::HELP_DELAY)
@@ -390,7 +388,6 @@ fn nav_action(t: Theme, icon: Icon, name: &str, selected: bool) -> El {
         .px(RELATED_GAP)
         .gap(RELATED_GAP)
         .center_y()
-        .child(icon.draw(16., t.muted))
         .child(
             literal(name, ROW_LABEL, t.ink)
                 .min_w(0.)
@@ -449,8 +446,7 @@ fn record_row(
 ) -> El {
     let id = record.id;
     let feedback = ReplayFeedback::current(state).filter(|feedback| feedback.id() == id);
-    let selected = state.history().is_some_and(|r| r.entry.id == id)
-        || (matches!(state.selection, Selection::Latest) && state.latest_record == Some(id));
+    let selected = state.displayed_record_id() == Some(id);
     let size = state
         .archive
         .as_ref()
@@ -493,8 +489,8 @@ fn record_row(
     } else {
         name.to_owned()
     };
-    // The last 28 pt belong to the actions button. Reveal it in place of the
-    // timestamp, keeping the name and its markers still under the pointer.
+    // Keep time inside the replay button. Only the name yields space to a
+    // second marker. The menu has its own hit target even when it is hidden.
     let control = entry_button(t, selected)
         .gap(ITEM_GAP)
         .key(format!("record-{id}"))
@@ -527,30 +523,18 @@ fn record_row(
                 .label(i18n::tr(title))
                 .help(i18n::tr(title))
         }))
+        .children(stamp.map(|time| {
+            row().w(40.).justify_end().child(
+                literal(time, SECONDARY, t.quiet)
+                    .key(format!("record-time-{id}"))
+                    .a11y_hidden(),
+            )
+        }))
         .keyboard_focus_only()
         .preserve_focus_on_press(true);
     entry_row(t, selected)
         .key(format!("record-row-{id}"))
-        .child(activate_button(control, move |s, _| {
-            if matches!(s.selection, Selection::Latest) && s.latest_record == Some(id) {
-                s.cancel_replay();
-                s.dock = Dock::Analysis;
-            } else {
-                s.open_replay(id);
-            }
-        }))
-        .children(
-            stamp
-                .filter(|_| !favorite && mark.is_none() && state.run_menu.as_ref() != Some(&menu))
-                .map(|time| {
-                    literal(time, SECONDARY, t.quiet)
-                        .key(format!("record-time-{id}"))
-                        .pin(None, Some(6.), Some(RELATED_GAP), None)
-                        .inert()
-                        .a11y_hidden()
-                        .group_opacity(1., 0.)
-                }),
-        )
+        .child(activate_button(control, move |s, _| s.open_replay(id)))
         .child(menu.trigger(state, t))
 }
 

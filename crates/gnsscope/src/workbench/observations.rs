@@ -1,14 +1,14 @@
 //! GNSS Overview and the full Observations table.
 //!
-//! The Overview is one dense instrument page: metrics strip, sky view, ENU
-//! trajectory, PVT readout, per-satellite C/N₀ history and a sortable
+//! Overview combines a sky view, ENU trajectory, PVT readout,
+//! per-satellite C/N₀ history and a sortable
 //! satellite table. Everything is derived from the recorded epochs of the
 //! displayed run; a value the receiver did not report is shown as "—", never
 //! substituted.
 
 use super::{
-    CAPTION, GROUP_GAP, ITEM_GAP, MONO, PANEL_INSET, RELATED_GAP, TITLE, Theme, divider, dot,
-    label, locked, panel,
+    CAPTION, GROUP_GAP, ITEM_GAP, MONO, NAV_DETAIL, PANEL_INSET, RELATED_GAP, TITLE, Theme,
+    divider, dot, label, locked, panel,
 };
 use crate::State;
 use crate::receiver::{Epoch, Run};
@@ -27,8 +27,7 @@ mod sats;
 mod sky;
 
 const HEAD: TextStyle = TITLE;
-const VALUE: TextStyle = TextStyle::new(12.5, 620.0).mono().tracking(0.1);
-const NOTE: TextStyle = TextStyle::new(10.0, 650.0).mono().tracking(1.4);
+const VALUE: TextStyle = TextStyle::new(13., 530.).features("'tnum' 1");
 const DEFAULT_PLOT_HEIGHT: f32 = 196.0;
 const MIN_PLOT_HEIGHT: f32 = 168.0;
 const MAX_PLOT_HEIGHT: f32 = 240.0;
@@ -52,7 +51,6 @@ enum Mode {
 enum SortKey {
     #[default]
     Prn,
-    State,
     Cn0,
     Doppler,
     Range,
@@ -129,7 +127,12 @@ fn summary_only_reuses_the_selected_immutable_record() {
     ));
 }
 
-pub(super) fn view(state: &crate::workspace::Analysis<'_>, t: Theme, stacked: bool) -> El {
+pub(super) fn view(
+    state: &crate::workspace::Analysis<'_>,
+    t: Theme,
+    stacked: bool,
+    viewport_height: Option<f32>,
+) -> El {
     let m = Model::new(state, t);
     let page = m.page;
     let left = if page >= 920.0 {
@@ -144,31 +147,32 @@ pub(super) fn view(state: &crate::workspace::Analysis<'_>, t: Theme, stacked: bo
         .clamp(MIN_PLOT_HEIGHT, MAX_PLOT_HEIGHT);
     let sky_width = if stacked { page } else { left } - 2.0 * PANEL_INSET;
     let room_beside_legend = sky_width - SKY_LEGEND_WIDTH - SKY_LEGEND_GAP;
+    // The guide and pane selector sit outside this scroll viewport. Allow 89 pt
+    // for the summary, 39 for the sky heading and 4 above the timeline.
+    let sky_room = viewport_height.unwrap_or(window_height) - 132.;
     let sky_plot = if !stacked {
         plot_height.min(room_beside_legend)
     } else if room_beside_legend >= plot_height {
-        room_beside_legend.min(plot_height + 40.0)
+        room_beside_legend.min(sky_room.clamp(plot_height, plot_height + 40.))
     } else {
         sky_width.clamp(MIN_PLOT_HEIGHT, plot_height)
     };
     let sky = sky::view(&m, sky_plot);
     let enu = enu::view(&m, if stacked { plot_height } else { sky_plot });
     let pvt = pvt::view(&m);
-    let history = history::view(&m);
+    let history = history::view(&m, stacked);
     let table = sats::view(&m, false);
     let root = col()
         .key("overview")
         .w_full()
         .min_w(0.0)
         .fill(t.panel)
-        .on_layout(measure_page(state.side))
-        .child(metrics(&m))
-        .child(divider(Theme {
-            border: t.grid,
-            ..t
-        }));
+        .on_layout(measure_page(state.side));
     if stacked {
-        root.child(sky.w_full())
+        // The PVT and C/N₀ panels are below the fold in a single column.
+        root.child(metrics(&m, sky_room < plot_height))
+            .child(el().w_full().h(1.).fill(t.grid))
+            .child(sky.w_full())
             .child(enu.w_full())
             .child(pvt.w_full())
             .child(history.w_full())
@@ -387,7 +391,7 @@ fn heading(title: &str, detail: impl Into<String>, t: Theme) -> El {
         .flex_wrap()
         .gap(ITEM_GAP)
         .child(label(title, HEAD, t.ink))
-        .child(label(detail, CAPTION, t.quiet).truncate())
+        .child(label(detail, NAV_DETAIL, t.quiet).truncate())
 }
 
 /// Text box placed absolutely inside a sized parent.
@@ -399,7 +403,12 @@ fn tag(text: impl Into<String>, ink: Color, x: f32, y: f32, width: f32, align: A
 fn empty(text: &str, t: Theme) -> El {
     el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .center()
-        .child(label(text, NOTE, t.quiet))
+        .child(
+            super::empty_message(t, text)
+                .w_full()
+                .align(Align::Center)
+                .fill(t.field.alpha(0.9)),
+        )
 }
 
 fn kv(name: &str, value: String, ink: Color, t: Theme) -> El {
@@ -407,7 +416,7 @@ fn kv(name: &str, value: String, ink: Color, t: Theme) -> El {
         .h(18.0)
         .center_y()
         .gap(RELATED_GAP)
-        .child(label(name, CAPTION, t.quiet).w(72.0))
+        .child(label(name, NAV_DETAIL, t.quiet).w(72.0))
         .child(
             label(value, MONO, ink)
                 .grow(1.0)
@@ -417,62 +426,60 @@ fn kv(name: &str, value: String, ink: Color, t: Theme) -> El {
         )
 }
 
-fn metrics(m: &Model) -> El {
+fn metrics(m: &Model, inline: bool) -> El {
     let t = m.t;
     let fix = m.fix;
-    let cell = |name: String, value: String, ink: Color| {
-        col()
-            .gap(ITEM_GAP)
-            .min_w(if m.page < 690. { 122. } else { 96. })
+    let cell = |name: &str, value: String, ink: Color| {
+        let cell = if inline {
+            row().center_y().justify_between()
+        } else {
+            col()
+        };
+        cell.gap(ITEM_GAP)
+            .w(0.)
+            .min_w(0.)
             .grow(1.0)
-            .child(label(name, CAPTION, t.quiet).truncate())
+            .child(label(name, NAV_DETAIL, t.quiet).truncate())
             .child(label(value, VALUE, ink).truncate())
     };
-    let none = |text: &str| {
-        if m.has_run {
-            text.to_owned()
-        } else {
-            "—".into()
-        }
-    };
     let (fix_text, fix_ink) = match fix {
-        Some(fix) => (fix.kind.to_uppercase(), t.cyan),
-        None => (none("NO FIX"), t.quiet),
+        Some(fix) => (fix.kind.clone(), t.ink),
+        None if m.has_run => ("No fix".into(), t.quiet),
+        None => ("—".into(), t.quiet),
     };
-    let used = fix.map_or("—".to_owned(), |fix| fix.used.to_string());
-    let dash = |value: Option<f64>, decimals: usize| number(value, decimals);
-    row()
+    let counts = if m.has_run {
+        let used = fix.map_or_else(|| "—".into(), |f| f.used.to_string());
+        format!("{used} / {}", m.tracked())
+    } else {
+        "—".into()
+    };
+    col()
         .key("overview-metrics")
-        .flex_wrap()
-        .gaps(RELATED_GAP, GROUP_GAP)
+        .gap(if inline { ITEM_GAP } else { RELATED_GAP })
         .px(PANEL_INSET)
         .py(ITEM_GAP)
-        .child(cell("FIX".into(), fix_text, fix_ink))
-        .child(cell(
-            "USED / TRK".into(),
-            if m.has_run {
-                format!("{used} / {}", m.tracked())
-            } else {
-                "—".into()
-            },
-            t.ink,
-        ))
-        .child(cell(
-            "PDOP".into(),
-            dash(fix.and_then(|f| f.pdop), 2),
-            t.ink,
-        ))
-        .child(cell(
-            "SPEED m/s".into(),
-            dash(fix.and_then(|f| f.speed_mps), 2),
-            t.ink,
-        ))
-        .child(cell(
-            "HEIGHT m".into(),
-            dash(fix.map(|f| f.altitude_m), 1),
-            t.ink,
-        ))
-        .child(cell("C/N₀ dB-Hz".into(), dash(m.mean_cn0(), 1), t.ink))
+        .child(
+            row()
+                .gap(GROUP_GAP)
+                .child(cell("Fix", fix_text, fix_ink))
+                .child(cell("Used / tracked", counts, t.ink))
+                .child(cell("PDOP", number(fix.and_then(|f| f.pdop), 2), t.ink)),
+        )
+        .child(
+            row()
+                .gap(GROUP_GAP)
+                .child(cell(
+                    "Speed m/s",
+                    number(fix.and_then(|f| f.speed_mps), 2),
+                    t.ink,
+                ))
+                .child(cell(
+                    "Height m",
+                    number(fix.map(|f| f.altitude_m), 1),
+                    t.ink,
+                ))
+                .child(cell("Mean C/N₀ dB-Hz", number(m.mean_cn0(), 1), t.ink)),
+        )
 }
 
 #[cfg(test)]
@@ -495,6 +502,85 @@ mod tests {
                 elevation_deg: 32.0,
                 used: false,
             }),
+        }
+    }
+
+    #[test]
+    fn sky_message_fits_before_the_first_lock() {
+        for language in [Language::English, Language::Chinese] {
+            for size in [(540., 520.), (1080., 760.), (1568., 900.)] {
+                let mut state = State {
+                    width: size.0,
+                    ..State::default()
+                };
+                state.show_example();
+                state.ui.language = language;
+                state.select(0);
+                let mut rt = Runtime::new(state, super::super::view, size, Env::default());
+                rt.frame(0.2);
+                let elements = rt.elements();
+                let sky = elements
+                    .iter()
+                    .find(|e| e.key.as_deref() == Some("sky-lock-empty"))
+                    .unwrap();
+                let note = elements
+                    .iter()
+                    .find(|e| e.path.starts_with(&sky.path) && e.text.is_some())
+                    .unwrap();
+                assert!(
+                    note.rect[0] >= sky.rect[0] - 0.5
+                        && note.rect[0] + note.rect[2] <= sky.rect[0] + sky.rect[2] + 0.5
+                );
+                assert!(note.text_size.unwrap()[0] <= note.rect[2] + 0.5 && !note.text_cut);
+            }
+        }
+    }
+
+    #[test]
+    fn stacked_overview_keeps_sky_and_three_aligned_metric_columns_in_view() {
+        for language in [Language::English, Language::Chinese] {
+            for size in [(540., 520.), (720., 520.), (1080., 520.), (1081., 760.)] {
+                let mut state = State::default();
+                state.show_example();
+                state.ui.language = language;
+                let mut rt = Runtime::new(state, super::super::view, size, Env::default());
+                for split in [false, true] {
+                    if split {
+                        rt.update(|s, _| s.open_other(Page::Overview, Some(16), false, None));
+                    }
+                    rt.frame(0.3);
+                    rt.settle_all();
+                    rt.frame(0.3);
+                    let elements = rt.elements();
+                    let sky = elements
+                        .iter()
+                        .find(|el| !el.exiting && el.key.as_deref() == Some("sky-canvas"))
+                        .unwrap();
+                    assert!(
+                        sky.visible[3] + 0.5 >= sky.rect[3],
+                        "{language:?} {size:?} split={split}: {:?} {:?}",
+                        sky.rect,
+                        sky.visible
+                    );
+                    let labels: Vec<_> = elements
+                        .iter()
+                        .filter(|el| {
+                            !el.exiting
+                                && el.path.contains("/overview-metrics/")
+                                && el.text.is_some()
+                        })
+                        .collect();
+                    assert_eq!(labels.len(), 12);
+                    for column in [0, 2, 4] {
+                        let first = labels[column].rect;
+                        let second = labels[column + 6].rect;
+                        assert_eq!(first[0], second[0]);
+                        assert!(first[1] + first[3] <= second[1]);
+                        assert_eq!(first[1], labels[0].rect[1]);
+                        assert_eq!(second[1], labels[6].rect[1]);
+                    }
+                }
+            }
         }
     }
 
@@ -610,7 +696,7 @@ mod tests {
         }
         rt.update(|s, _| s.choose_page(Page::Tracking));
         rt.frame(0.3);
-        assert!(has_swatch(&rt, "tracking-prn-g31"));
+        assert!(!has_swatch(&rt, "tracking-prn-g31"));
         assert!(has_swatch(&rt, "tracking-history-legend-g31"));
     }
 
@@ -675,14 +761,13 @@ mod tests {
         assert_eq!(ink(&rt, "tracking-selected-status", "G31"), satellite_ink);
         assert_eq!(ink(&rt, "tracking-prn-g31", "G31"), satellite_ink);
         let legend = node(&rt, "tracking-history-legend-g31");
-        assert!(rt.elements().iter().any(|el| {
-            el.path.starts_with(&legend.path)
-                && el
-                    .text
-                    .as_deref()
-                    .is_some_and(|text| text.starts_with("G31 "))
-                && el.text_color == Some(satellite_ink)
-        }));
+        let select = node(&rt, "tracking-prn-g31");
+        assert_eq!(legend.rect[1], select.rect[1]);
+        assert_eq!(legend.rect[0] + legend.rect[2], select.rect[0]);
+        assert_eq!(
+            node(&rt, "tracking-prn-value-g31").text_color,
+            Some(satellite_ink)
+        );
         assert_eq!(node(&rt, "tracking-history").rect, chart_rect);
         assert_eq!(
             node(&rt, "tracking-selected-status").rect[3],
@@ -910,17 +995,25 @@ mod tests {
                 .iter()
                 .any(|el| !el.exiting && el.text.as_deref() == Some(text))
         };
-        assert!(has_text(&rt, "G27 40.0"));
+        let tracking_value = |rt: &Runtime<State>| {
+            rt.elements()
+                .into_iter()
+                .find(|el| !el.exiting && el.key.as_deref() == Some("tracking-prn-value-g27"))
+                .and_then(|el| el.text)
+                .unwrap()
+        };
+        assert_eq!(tracking_value(&rt), "40.0");
 
         rt.update(|s, _| s.select(1));
         rt.frame(0.2);
         assert_eq!(rt.state.cursor(), 1);
         assert!(has(&rt, "tracking-prn-g27"));
         assert!(!has(&rt, "track-g27"));
-        assert!(!has_text(&rt, "G27 41.0"));
+        assert_eq!(tracking_value(&rt), "—");
         rt.update(|s, _| s.select(2));
         rt.frame(0.2);
-        assert!(has(&rt, "track-g27") && has_text(&rt, "G27 42.0"));
+        assert!(has(&rt, "track-g27"));
+        assert_eq!(tracking_value(&rt), "42.0");
 
         rt.update(|s, _| {
             s.ui.language = Language::Chinese;

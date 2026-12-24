@@ -231,36 +231,155 @@ fn columns(t: Theme, left: El, right: El, stacked_gap: f32) -> El {
     }
 }
 
-pub(super) fn details(s: &State, t: Theme) -> El {
-    let mut body = panel(t).key("draft-check").child(
-        row()
-            .center_y()
-            .gap(ITEM_GAP)
-            .flex_wrap()
-            .child(label("Recording check", TITLE, t.ink).grow(1.))
-            .child(
-                icon_button(
-                    t,
-                    "load-settings",
-                    "Load preset…",
-                    Icon::Folder,
-                    false,
-                    false,
-                )
-                .on_press_tx(load),
-            )
-            .child(
-                icon_button(
-                    t,
-                    "save-settings",
-                    "Save preset…",
-                    Icon::Export,
-                    false,
-                    s.draft.settings().is_err(),
-                )
-                .on_press_tx(save),
+fn presets(s: &State, t: Theme) -> El {
+    row()
+        .center_y()
+        .gap(ITEM_GAP)
+        .child(activate_button(
+            button(t, "load-settings", "Load preset…", false, false),
+            load,
+        ))
+        .child(activate_button(
+            button(
+                t,
+                "save-settings",
+                "Save preset…",
+                false,
+                s.draft.settings().is_err(),
             ),
-    );
+            save,
+        ))
+}
+
+pub(super) fn view(s: &State, t: Theme, configuration_visible: bool, height: f32) -> El {
+    let lang = s.ui.language;
+    let choose = |primary| {
+        activate_button(
+            button(t, "choose-data", "Choose recording…", primary, false)
+                .h(32.)
+                .help(i18n::tr("Choose recording…"))
+                .help_delay(HELP_DELAY)
+                .help_keys([command_key('O')]),
+            State::open_file,
+        )
+    };
+    let title = TextStyle::new(22., 560.).tracking(-0.35);
+    let width = (t.content_width - 2. * GROUP_GAP).clamp(0., 760.);
+    let mut content = col()
+        .key("draft-check")
+        .self_center()
+        .w(width)
+        .gap(GROUP_GAP);
+    if let Some(path) = &s.draft_path {
+        let name = path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy();
+        let hint = if s.busy() {
+            lang.choose(
+                "Review the receiver settings, then queue the analysis.",
+                "检查接收机配置后，将分析加入队列。",
+            )
+        } else {
+            lang.choose(
+                "Review the receiver settings before starting the analysis.",
+                "开始分析前，请核对接收机配置。",
+            )
+        };
+        content = content.pt((height * 0.12).clamp(GROUP_GAP, 96.)).child(
+            col()
+                .gap(RELATED_GAP)
+                .child(
+                    literal(name, title, t.ink)
+                        .key("draft-filename")
+                        .truncate_middle()
+                        .help(path.display().to_string())
+                        .help_delay(HELP_DELAY),
+                )
+                .child(
+                    literal(hint, UI_BODY, t.muted)
+                        .wrap()
+                        .key("empty-analysis-hint"),
+                ),
+        );
+        if !configuration_visible {
+            let invalid = s.draft.file_settings(Some(path)).is_err();
+            let action = if s.busy() {
+                "Queue analysis"
+            } else {
+                "Start analysis"
+            };
+            content = content.child(
+                row()
+                    .center_y()
+                    .gap(RELATED_GAP)
+                    .flex_wrap()
+                    .child(activate_button(
+                        button(t, "launch-file", action, true, invalid).h(32.),
+                        |s, _| s.start_file(),
+                    ))
+                    .child(choose(false)),
+            );
+        }
+        content = content.child(
+            row()
+                .center_y()
+                .flex_wrap()
+                .gap(RELATED_GAP)
+                .child(label("Recording check", TITLE, t.ink).grow(1.))
+                .child(presets(s, t)),
+        );
+    } else {
+        let hint = if s.draft.options.l2() {
+            lang.choose(
+                "Drop an interleaved Int8 I/Q file here.",
+                "将交错 Int8 I/Q 文件拖到这里。",
+            )
+        } else {
+            lang.choose(
+                "Drop an IQ or I-only recording here.",
+                "将 IQ 或单路实采样文件拖到这里。",
+            )
+        };
+        let prompt = lang.choose("Analyze a recording", "分析录制信号");
+        let mut actions = row()
+            .center()
+            .gap(RELATED_GAP)
+            .flex_wrap()
+            .child(choose(true));
+        if !s.busy() {
+            actions = actions.child(activate_button(
+                button(t, "preview-demo", "Explore simulated data", false, false).h(32.),
+                |s, _| s.show_example(),
+            ));
+        }
+        content = content.pt(((height - 200.) * 0.40).max(GROUP_GAP)).child(
+            col()
+                .key("draft-prompt")
+                .items_center()
+                .gap(RELATED_GAP)
+                .child(Icon::Signal.draw(32., t.quiet))
+                .child(literal(prompt, title, t.ink))
+                .child(
+                    literal(hint, UI_BODY, t.muted)
+                        .key("empty-analysis-hint")
+                        .wrap(),
+                )
+                .child(actions.pt(RELATED_GAP))
+                .child(presets(s, t)),
+        );
+    }
+    details(
+        s,
+        Theme {
+            content_width: width,
+            ..t
+        },
+        content.pb(GROUP_GAP),
+    )
+}
+
+fn details(s: &State, t: Theme, mut body: El) -> El {
     let cfg = match s.draft.file_settings(s.draft_path.as_deref()) {
         Ok(v) => v,
         Err(e) => {
@@ -273,6 +392,14 @@ pub(super) fn details(s: &State, t: Theme) -> El {
         }
     };
     let format = s.draft.format;
+    // The draft duration is only a requested limit. Actual coverage needs the file.
+    let Some(path) = &s.draft_path else {
+        return if format.is_real() {
+            body.child(RealIf::check(&cfg).readout(cfg.intermediate_frequency_hz, t))
+        } else {
+            body
+        };
+    };
     let bytes = format.bytes_per_sample();
     let encoding = if format.is_int16() {
         "Int16 LE"
@@ -291,52 +418,49 @@ pub(super) fn details(s: &State, t: Theme) -> El {
             .child(label(title, BODY, t.muted).grow(1.).min_w(0.).truncate())
             .child(label(value, MONO, t.ink))
     };
-    let mut span = cfg.duration_ms as f64 / 1000.;
-    if let Some(path) = &s.draft_path {
-        let m = match path.metadata() {
-            Ok(m) if m.is_file() => m,
-            _ => {
-                return body.child(
-                    label(
-                        "File is unavailable. Choose a readable recording.",
-                        BODY,
-                        t.danger,
-                    )
-                    .wrap(),
-                );
-            }
-        };
-        let available = m.len() / bytes;
-        let duration = available as f64 / cfg.sample_rate_hz as f64;
-        span = cfg.file_samples(available) as f64 / cfg.sample_rate_hz as f64;
-        body = body.child(line(
-            "Input file",
-            format!("{:.2} MiB   /   {duration:.3} s", m.len() as f64 / 1048576.),
-        ));
-        if m.len() % bytes != 0 || m.len() < bytes {
-            body = body.child(
+    let m = match path.metadata() {
+        Ok(m) if m.is_file() => m,
+        _ => {
+            return body.child(
                 label(
-                    "File size is inconsistent with the selected interleaved IQ format.",
+                    "File is unavailable. Choose a readable recording.",
                     BODY,
-                    t.amber,
+                    t.danger,
                 )
                 .wrap(),
             );
         }
-        let fraction = (span / duration.max(0.000001)).min(1.0) as f32;
+    };
+    let available = m.len() / bytes;
+    let duration = available as f64 / cfg.sample_rate_hz as f64;
+    let span = cfg.file_samples(available) as f64 / cfg.sample_rate_hz as f64;
+    body = body.child(line(
+        "Input file",
+        format!("{:.2} MiB   /   {duration:.3} s", m.len() as f64 / 1048576.),
+    ));
+    if m.len() % bytes != 0 || m.len() < bytes {
         body = body.child(
-            canvas_with(move |[w, h], _| {
-                Shape::new().fill(
-                    vec![[0., 0.], [w * fraction, 0.], [w * fraction, h], [0., h]],
-                    t.cyan,
-                )
-            })
-            .w_full()
-            .h(4.)
-            .radius(2.)
-            .fill(t.grid),
+            label(
+                "File size is inconsistent with the selected interleaved IQ format.",
+                BODY,
+                t.amber,
+            )
+            .wrap(),
         );
     }
+    let fraction = (span / duration.max(0.000001)).min(1.0) as f32;
+    body = body.child(
+        canvas_with(move |[w, h], _| {
+            Shape::new().fill(
+                vec![[0., 0.], [w * fraction, 0.], [w * fraction, h], [0., h]],
+                t.cyan,
+            )
+        })
+        .w_full()
+        .h(4.)
+        .radius(2.)
+        .fill(t.grid),
+    );
     let search = if cfg.prn == 0 {
         "All 32 GPS satellites".to_string()
     } else {
@@ -373,7 +497,7 @@ pub(super) fn details(s: &State, t: Theme) -> El {
             .child(summary)
             .child(super::cm_view::limits(s, t));
     }
-    let yes = |flag| if flag { "On" } else { "Off" };
+    let yes = |flag| i18n::tr(if flag { "On" } else { "Off" });
     let receiver = col()
         .gap(ITEM_GAP)
         .child(line("Search", search))
@@ -396,9 +520,7 @@ pub(super) fn details(s: &State, t: Theme) -> El {
                 yes(cfg.enable_kalman)
             ),
         ));
-    body = body
-        .child(divider(t))
-        .child(columns(t, summary, receiver, GROUP_GAP));
+    body = body.child(columns(t, summary, receiver, GROUP_GAP));
     if format.is_real() {
         body = body
             .child(divider(t))

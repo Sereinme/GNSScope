@@ -632,9 +632,8 @@ fn example_opens_on_a_simulated_heatmap_and_keeps_legacy_summary_keys() {
             "{key}"
         );
     }
-    for key in ["acquisition-views", "acquisition-scan-selector"] {
-        assert!(element(&rt, key).border_color.is_none(), "{key}");
-    }
+    assert!(element(&rt, "acquisition-views").border_color.is_none());
+    assert!(rt.find("acquisition-scan-selector").is_none());
     let heatmap = element(&rt, "acquisition-heatmap");
     assert!(heatmap.radius <= 2.0 && heatmap.border_color.is_none());
     let heat = heatmap.rect;
@@ -676,6 +675,123 @@ fn example_opens_on_a_simulated_heatmap_and_keeps_legacy_summary_keys() {
     click(&mut rt, "view-tracking");
     click(&mut rt, "tracking-single-toggle");
     assert_eq!(text(&rt, "tracking-single-prn-value"), "G03");
+    click(&mut rt, "view-acquisition");
+    click(&mut rt, "acquisition-view-2d");
+    rt.update(|s, _| s.select(64));
+    rt.frame(0.2);
+    assert!(
+        element(&rt, "acquisition-scan-selector")
+            .border_color
+            .is_none()
+    );
+    click(&mut rt, "acquisition-prn");
+    click(&mut rt, "acquisition-prn-g16");
+    assert_eq!(text(&rt, "acquisition-scan-index"), "2 / 2");
+}
+
+#[test]
+fn scan_keyboard_focus_follows_the_available_direction() {
+    let mut rt = runtime(fixture(1568.), 900.);
+    rt.update(|_, tx| tx.focus("acquisition-scan-live", true));
+    rt.frame(0.2);
+    for (input, expected, focus) in [
+        (Key::Enter, "2 / 2", "acquisition-scan-previous"),
+        (Key::Text(" ".into()), "1 / 2", "acquisition-scan-next"),
+        (Key::Enter, "2 / 2", "acquisition-scan-previous"),
+    ] {
+        let event = KeyEvent {
+            key: input,
+            mods: Default::default(),
+        };
+        rt.key(event.clone());
+        rt.key_up(event);
+        rt.frame(0.2);
+        assert_eq!(text(&rt, "acquisition-scan-index"), expected);
+        assert_eq!(rt.presented_focus_key(), Some(focus));
+        assert!(!rt.state.transport.playing);
+        assert_eq!(rt.state.cursor(), 2);
+    }
+}
+
+#[test]
+fn scan_summary_keeps_all_columns_and_sort_labels_in_the_log() {
+    use crate::preferences::Language::{Chinese, English};
+    for language in [Chinese, English] {
+        for (width, height) in [
+            (540., 520.),
+            (1079., 760.),
+            (1080., 760.),
+            (1081., 760.),
+            (1568., 900.),
+        ] {
+            let mut s = fixture(width);
+            s.ui.language = language;
+            let mut rt = runtime(s, height);
+            click(&mut rt, "acquisition-view-overview");
+            let log = element(&rt, "acquisition-table-scroll").rect;
+            let table = element(&rt, "acquisition-table").rect;
+            let elements = rt.elements();
+            let note = elements
+                .iter()
+                .find(|el| {
+                    el.path.contains("/acquisition-map-panel/")
+                        && el.text.as_deref().is_some_and(|s| s.contains("1023"))
+                })
+                .unwrap();
+            assert!(note.text_size.unwrap()[0] <= note.rect[2] + 0.5 && !note.text_cut);
+            assert!(
+                (log[2] - table[2]).abs() < 0.5,
+                "{language:?} {width} {log:?} {table:?}"
+            );
+            for i in [0, 1, 2, 4] {
+                click(&mut rt, &format!("acquisition-table-sort-{i}"));
+                assert_eq!(element(&rt, "acquisition-table").rect, table);
+                let nodes = rt.elements();
+                let cells: Vec<_> = nodes
+                    .iter()
+                    .filter(|node| node.path.contains("/acq-g03/") && node.text.is_some())
+                    .collect();
+                assert_eq!(cells.len(), 8);
+                assert!(
+                    cells
+                        .iter()
+                        .any(|node| node.text.as_deref() == Some("9123.00×"))
+                );
+                for node in nodes
+                    .iter()
+                    .filter(|node| node.path.contains("/acquisition-table/") && node.text.is_some())
+                {
+                    assert!(
+                        !node.text_cut && node.rect[0] + node.rect[2] <= log[0] + log[2] + 0.5,
+                        "{language:?} {width} {:?} {:?}",
+                        node.text,
+                        node.rect
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn scan_paging_requires_two_valid_grids_for_one_prn_at_the_cursor() {
+    let mut s = fixture(1568.);
+    let grids = &mut s.run.as_mut().unwrap().epochs[2].telemetry.acq_grids;
+    let mut damaged = grid(3, 220, 10.);
+    Arc::make_mut(&mut damaged).power.clear();
+    grids[0] = damaged;
+    grids.push(grid(16, 275, 10.));
+    let mut rt = runtime(s, 900.);
+    assert!(rt.find("acquisition-scan-selector").is_none());
+    rt.update(|s, _| s.select(3));
+    rt.frame(0.2);
+    assert_eq!(text(&rt, "acquisition-scan-index"), "1 / 1");
+    rt.update(|s, _| s.set_focus_prn(Some(16)));
+    rt.frame(0.2);
+    assert_eq!(text(&rt, "acquisition-scan-index"), "2 / 2");
+    rt.update(|s, _| s.select(2));
+    rt.frame(0.2);
+    assert!(rt.find("acquisition-scan-selector").is_none());
 }
 
 #[test]

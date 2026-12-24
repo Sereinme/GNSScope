@@ -45,7 +45,7 @@ impl Group<'_> {
             .iter()
             .map(|entry| match entry.kind {
                 "FIX" if entry.text.split_whitespace().nth(1) != Some("lost") => 3,
-                // A run tab can leave fewer visible rows than satellites. Keep
+                // Short viewports may show fewer rows than satellites. Keep
                 // the diagnosis button reachable ahead of reacquisition notices.
                 "LOSS" => 2,
                 "FIX" | "NOFIX" | "RECOVERY" | "REACQ" => 1,
@@ -206,20 +206,13 @@ fn close_picker(s: &mut State, tx: &mut Tx) {
 }
 
 fn control(t: Theme, key: impl Into<String>, title: &str, active: bool) -> El {
-    row()
+    navigation(row(), t, active)
         .key(key.into())
-        .role("button")
         .label(title)
-        .focusable(true)
-        .focus_ring(1., 0., t.cyan)
-        .cursor(Cursor::Pointer)
         .center_y()
         .h(FILTER_ROW_HEIGHT)
         .px(RELATED_GAP)
         .gap(ITEM_GAP)
-        .radius(CONTROL_RADIUS)
-        .fill(if active { t.cyan.alpha(0.13) } else { t.field })
-        .hover(t.cyan.alpha(0.10))
 }
 
 fn choice(t: Theme, key: impl Into<String>, title: &str, active: bool) -> El {
@@ -384,16 +377,13 @@ fn filter_menu(t: Theme, view: &EventView, rows: &Rows<'_>, lang: Language) -> O
 
     // Give the anchor a preferred height and let its fitted bounds shrink the scroll viewport.
     Some(
-        col()
+        popup(t)
             .key(PICKER)
             .role("menu")
             .w(PICKER_WIDTH)
             .h(height + 2. * RELATED_GAP)
             .min_h(0.)
             .padding(RELATED_GAP)
-            .radius(CONTROL_RADIUS)
-            .fill(t.panel)
-            .border(1., t.border)
             .anchored_fit(key, Side::Bottom, Align::Start, ITEM_GAP)
             .anchored_in("event-list")
             .anchored_round()
@@ -477,9 +467,8 @@ fn event_row(group: &Group<'_>, ms: usize, s: &State, t: Theme) -> El {
             s.locate_event(epoch, prn);
         }
     };
-    let mut jump = row()
+    let mut jump = navigation(row(), t, false)
         .key(format!("event-{id}"))
-        .role("button")
         .label(format!(
             "{} · {heading}",
             if target_prn.is_some() {
@@ -493,9 +482,6 @@ fn event_row(group: &Group<'_>, ms: usize, s: &State, t: Theme) -> El {
         } else {
             ""
         })
-        .focusable(true)
-        .focus_ring(1., 0., t.cyan)
-        .cursor(Cursor::Pointer)
         .center_y()
         .grow(1.)
         .min_w(0.)
@@ -503,7 +489,6 @@ fn event_row(group: &Group<'_>, ms: usize, s: &State, t: Theme) -> El {
         .px(RELATED_GAP)
         .py(4.)
         .min_h(24.)
-        .hover(t.cyan.alpha(0.10))
         .child(
             literal(time, MONO, t.muted)
                 .key(format!("event-time-{id}"))
@@ -622,7 +607,11 @@ fn event_row(group: &Group<'_>, ms: usize, s: &State, t: Theme) -> El {
     }
     let mut card = col()
         .key(format!("event-group-{id}"))
-        .fill(if active { t.cyan.alpha(0.13) } else { t.field })
+        .fill(if active {
+            selection_fill(t, true)
+        } else {
+            t.field
+        })
         .transition(Transition::none())
         .child(header);
     if !view.raw && expanded {
@@ -709,13 +698,9 @@ pub(super) fn body(s: &State, t: Theme, cx: &Cx<State>, mut list: El) -> El {
     let total = rows.groups.len();
     if total == 0 {
         list = list.child(filters).children(loss_counts).child(rule).child(
-            literal(
-                lang.choose("No matching events", "没有符合条件的事件"),
-                BODY,
-                t.quiet,
-            )
-            .key("event-no-matches")
-            .py(10.),
+            empty_message(t, lang.choose("No matching events", "没有符合条件的事件"))
+                .key("event-no-matches")
+                .py(10.),
         );
     } else {
         let cursor = s.cursor();

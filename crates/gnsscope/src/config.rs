@@ -380,7 +380,7 @@ pub(crate) struct PanelState {
     pub queue_closed: bool,
     pub landmarks_closed: bool,
     pub sections_closed: [bool; 6],
-    pub inspector_closed: [bool; 6],
+    pub inspector_closed: [Option<bool>; 6],
 }
 
 pub struct Draft {

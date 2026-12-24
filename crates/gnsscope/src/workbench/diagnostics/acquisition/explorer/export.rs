@@ -1,7 +1,7 @@
 use super::super::matrix::{Scan, relative};
 use crate::receiver::Source;
 use crate::telemetry::AcqGrid;
-use crate::workbench::{Icon, Theme, icon_button};
+use crate::workbench::{Icon, Theme, activate_button, icon_button};
 use crate::{State, i18n};
 use rune::{El, FileDialogOptions};
 use std::fs::{self, OpenOptions};
@@ -17,15 +17,15 @@ pub(super) fn button(t: Theme, scan: &Scan, source: Option<&Source>) -> El {
     let grid = Arc::clone(&scan.grid);
     let max = scan.max;
     let source = source_label(&grid, source);
-    icon_button(
+    let button = icon_button(
         t,
         "acquisition-export-grid",
         TITLE,
         Icon::Export,
         false,
         false,
-    )
-    .on_press_tx(move |s: &mut State, tx| {
+    );
+    activate_button(button, move |s: &mut State, tx| {
         let options = FileDialogOptions {
             title: i18n::translated(s.ui.language, TITLE),
             file_name: Some(file_name(&grid)),

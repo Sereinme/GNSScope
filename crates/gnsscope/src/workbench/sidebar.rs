@@ -1,7 +1,7 @@
 //! Shared navigation geometry for Runs, Inspector and Configuration.
 use super::*;
 
-pub(super) const NAV_RADIUS: f32 = 6.;
+pub(super) use super::{CONTROL_RADIUS as NAV_RADIUS, navigation, selection_fill};
 pub(super) const CHEVRON_SIZE: f32 = 12.;
 pub(super) const ROW_GAP: f32 = 3.;
 pub(super) const SECTION_GAP: f32 = 18.;
@@ -26,25 +26,4 @@ pub(super) fn heading(t: Theme, key: impl Into<String>, title: &str, closed: boo
         .expanded(!closed)
         .child(chevron(closed, t))
         .child(el().grow(1.))
-}
-
-pub(super) fn selection_fill(t: Theme, selected: bool) -> Color {
-    if selected {
-        t.ink.alpha(if t.light { 0.075 } else { 0.10 })
-    } else {
-        Color::TRANSPARENT
-    }
-}
-
-pub(super) fn navigation(control: El, t: Theme, selected: bool) -> El {
-    control
-        .role("button")
-        .focusable(true)
-        .focus_ring(1., 0., t.cyan)
-        .cursor(Cursor::Pointer)
-        .hover_group()
-        .radius(NAV_RADIUS)
-        .fill(selection_fill(t, selected))
-        .hover(t.ink.alpha(0.055))
-        .press(t.ink.alpha(0.10))
 }

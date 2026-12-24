@@ -2,13 +2,15 @@
 
 **English** · [简体中文](README.zh-CN.md) · [Workbench guide (中文)](crates/gnsscope/README.md) · [Receiver validation](docs/receiver-readiness-audit.md)
 
-GNSScope is an offline Rust software receiver for **recorded GPS signals**. Process L1 C/A, L2C and L5 independently, inspect each satellite's contribution to a fix and export figures with the underlying measurements. In 0.8.2 you can find a run from a compact list, pin a satellite while replay continues and export a reproducible offline experiment report.
+GNSScope is an offline Rust software receiver for **recorded GPS signals**. Process L1 C/A, L2C and L5 independently, inspect each satellite's contribution to a fix and export figures with the underlying measurements.
 
-[Download GNSScope 0.8.2](https://github.com/Sereinme/GNSScope/releases/tag/v0.8.2) · [18-second simulated walkthrough](docs/screenshots/v080/review.gif) · [Release notes](docs/releases/v0.8.2.md#english) · [Backup and rollback](#back-up-and-roll-back)
+[Download the latest stable release](https://github.com/Sereinme/GNSScope/releases/latest) · [18-second simulated walkthrough](docs/screenshots/v080/review.gif) · [0.8.3 release notes](docs/releases/v0.8.3.md#english) · [Backup and rollback](#back-up-and-roll-back)
+
+**New in 0.8.3** · Select a run to resume its saved view. The filter button beside search now opens [projects and filters](docs/validation/0.8.3/README.md#projects-in-the-filter-menu). Use [Commands](docs/validation/0.8.3/README.md#commands-and-new-analysis) to split the view, enter focus layout or jump to an epoch. [See the analysis pages](docs/validation/0.8.3/README.md#analysis-and-replay) · [Compare with 0.8.2](docs/validation/0.8.3/README.md#one-current-run).
 
 <picture>
-  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/v082/inspector-after-light.png">
-  <img src="docs/screenshots/v082/inspector-after.png" alt="GNSScope 0.8.2 with saved runs, the simulated sky and position plots at 4.000 s, and Inspector">
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/v083/icons/overview-en-light.png">
+  <img src="docs/screenshots/v083/icons/overview-en-dark.png" alt="GNSScope 0.8.3 at 4.000 s with the sky plot, position, C/N₀ history, satellite table and one loss and recovery on the timeline">
 </picture>
 
 | [GPS L5 · Position fix](#inspect-gps-l5-and-compare-three-bands) | [GPS L5 · Too few observations](#inspect-gps-l5-and-compare-three-bands) |
@@ -23,7 +25,7 @@ The L5 fixes shown here come from synthetic IQ. The available over-the-air L5 re
 
 ## Run the workbench
 
-[Back up your library](#back-up-and-roll-back) before upgrading. From 0.8.1, open **Settings → About → Check for updates**. For a manual installation, including upgrades from 0.8.0 or earlier, download an [official 0.8.2 package](https://github.com/Sereinme/GNSScope/releases/tag/v0.8.2).
+[Back up your library](#back-up-and-roll-back) before upgrading. From 0.8.1 or 0.8.2, open **Settings → About → Check for updates**. For a manual installation, including upgrades from 0.8.0 or earlier, download an [official package](https://github.com/Sereinme/GNSScope/releases/latest).
 
 - **macOS** — Both the Apple silicon and Intel DMGs require macOS 13.0 or later.
 - **Linux x86_64** — The DEB and `tar.gz` require glibc 2.35 or later (`libc6 >= 2.35` on Debian and Ubuntu) and a working Vulkan driver. CI checked the unpacked packages on Ubuntu 22.04.
@@ -48,9 +50,11 @@ On Linux, the DEB installs the launcher and GNSScope icons. For a per-user insta
 
 ### Check for updates
 
-Open **Settings → About** to see or copy the running version, OS and architecture, even offline. **Check for updates** looks for a stable release on GitHub. Automatic checks are off by default. If enabled, they run once at launch. Recording paths, IQ and run history stay local.
+In 0.8.3, open **Settings → Updates**. **GitHub direct** is the default. If GitHub is hard to reach, choose **gh-proxy** and check again. This sends requests for public release metadata, packages and attestations through `gh-proxy.com`. Recording paths, IQ and run history stay local. **Settings → About** shows the running version, OS and architecture offline. Published 0.8.1 and 0.8.2 builds keep [their original update controls](docs/validation/0.8.1/README.md#updates) in About.
 
-Confirm the download and installation separately. In-app installation requires a matching package, a SHA-256 check and a release workflow attestation verified by GitHub CLI. Finish queued work and exports and [back up your library](#back-up-and-roll-back) first. Portable installations and systems without a working verifier can use **Official download**. See [platform support and verification](docs/validation/0.8.1/README.md#updates). The published 0.8.0 packages predate this feature.
+Both switches start off for a new library. **Check at launch** only checks for stable releases. **Download and install automatically** also enables checking, downloads the matching installer and verifies SHA-256 and the official release workflow locally. The earlier check preference grants no installation permission. You can cancel a download, choose **Later** to skip installation on this quit, or use **Quit and install**. Disabling launch checks turns off automatic installation too.
+
+[Back up your library](#back-up-and-roll-back) first. Pause playback and finish queued work, edits and exports. On a normal quit with no work pending and a successful save, a writable macOS app updates and restarts. Windows Setup and Linux DEB hand off to the system installer, which can request confirmation. Portable ZIP and tar.gz packages require manual installation. See [update checks and recovery](docs/validation/0.8.3/README.md#stable-updates).
 
 ### Try it without an IQ file
 
@@ -58,14 +62,15 @@ An empty library opens a 12-second **SIMULATED** preview. To return to it later,
 
 1. Select **G16** in **Overview**. The sky view, C/N₀ history and satellite table share the selection.
 2. Under **Key events**, choose **Confirmed loss** at **5.2 s**. G16 drops out of the sky view and its C/N₀ trace has a gap. The tracked count falls from eight to seven.
-3. Choose **Lock restored** at **6.4 s**. In **Tracking**, select G16 and choose **Open single-satellite tracking** to inspect the [four synchronized traces](docs/screenshots/v080/single.png).
-4. Return to multi-satellite tracking. Double-click G16 in the value legend to isolate its trace. Click **A**, then the left edge of the gap at **5.1 s**. Click **B**, then the right edge at **6.4 s**. Double-click the plot to expand it and press Esc to return.
+3. Choose **Lock restored** at **6.4 s**. In [Tracking](docs/screenshots/v083/analysis/tracking-en.png), click the **G16** label if it is not already selected. Choose **Open single-satellite tracking** to inspect the [four synchronized traces and navigation band](docs/screenshots/v083/analysis/single-en.png).
+4. Return to multi-satellite tracking. In the preview, click the **short line to the left of G16** to hide or show the trace. Double-click it to isolate G16. Double-click it again to restore all traces.
+5. To [measure the gap](docs/screenshots/v083/analysis/measure-en.png), click **A** and then the last point before the gap at **5.1 s**. Click **B** and then the first point after it at **6.4 s**. Double-click the plot to expand it and press Esc to return.
 
-In [Inspector](docs/screenshots/v082/inspector-panels.png), pin G16 at 4.000 s and jump to the loss. The inspector holds the original epoch while the plots follow the cursor. Unpin to inspect the gap. Collapse **Satellite** to keep the channel status in view while you read the navigation message or position.
+In [Inspector](docs/screenshots/v083/analysis/inspector-en.png), pin G16 at 4.000 s and jump to the loss. The pinned snapshot stays at 41 of 120 while the plots and status bar follow the cursor. Unpin to inspect the gap. When space permits, the timeline shows confirmed losses and recoveries in the visible interval. Hover over a marker for details or open the event log.
 
 *Why does Δt read 1.3 s?* The last valid sample was at 5.1 s, just before the loss event at 5.2 s. Lock returned at 6.4 s. The events are 1.2 s apart and the valid readings are 1.3 s apart. Only those two readings contribute to the mean.
 
-Use the four-corner icon in the title bar to enter focus layout. Click it again to restore the sidebars at their previous widths. See [chart and layout controls](crates/gnsscope/README.md) for more options.
+Open **Commands** (`⌘K` on macOS, `Ctrl+K` on Windows and Linux). Try `G16 PLL` or `6.4 s`. Use ↑ and ↓ to select a result and Enter to run it. Press Esc or click outside to return to your view. Choose **Enter focus layout** to hide both sidebars. The four-corner button then restores their previous widths. For two views of the same run, choose **Split analysis**.
 
 To process a signal through the receiver without a recording, choose **PRN 1 demo**. It generates synthetic single-satellite IQ. **Zero IQ** exercises the receiver with silent input.
 
@@ -73,11 +78,11 @@ To process a signal through the receiver without a recording, choose **PRN 1 dem
 
 Hover over a toolbar icon to see its action and any keyboard shortcut. The analysis tabs keep their names visible.
 
-1. Click **New analysis** in **Runs**. Click **Choose recording…** or drop the file onto the window. Check that **L1 C/A** is selected in [Configuration](docs/screenshots/v082/inspector-draft.png).
+1. In **Runs**, click [New analysis](docs/screenshots/v083/draft.png). Choose a recording or drop it onto the window. Check that **L1 C/A** is selected in **Configuration**. The [recording check](docs/screenshots/v083/recording.png) shows the available duration and expected input for the selected file.
 2. Set **Layout** to **I/Q** for interleaved pairs or **I only** for real samples. Choose signed `Int8` or signed little-endian `Int16 LE`. Enter the recorded **Sample rate** in whole kSps (1023–24000) and **IF offset** in Hz. Each I/Q pair or single real value counts as one sample. Keep the original sample rate for either layout.
 3. Enter a positive **Analysis window** in milliseconds. For five minutes, enter `300000`. Processing starts at the beginning and stops at the requested duration or the end of the file, whichever comes first. Defaults are interleaved `Int16 LE`, 4 Msps, 120 seconds and all GPS PRNs.
 4. Review the recording check, acquisition grid, tracking loops and navigation policy, then select **Start analysis**. Rune can read a matching LabSat INI file. RINEX navigation fallback is opt-in.
-5. Click the download icon in the title bar (**Export CSV**) to save observation snapshots by epoch and satellite. Missing measurements stay blank. `elapsed_ms` is the snapshot time and `pvt_age_ms` is the age of the displayed solution.
+5. Choose **Commands → Export observations as CSV** or press `⌘E` on macOS or `Ctrl+E` on Windows and Linux. On **Observations** the title bar also shows a download button when space permits. Each row identifies an epoch and satellite. Missing measurements stay blank. `elapsed_ms` is the snapshot time and `pvt_age_ms` is the age of the displayed solution.
 
 Use **I only** at a nonzero intermediate frequency (IF) with the sampled signal band clear of its mirror. **Recording check** warns when the Doppler search overlaps its mirror near zero or half the sample rate. Check the actual bandwidth against the recorder settings. At zero IF or `|IF| = sample rate / 2`, the Doppler sign is ambiguous. The tests used generated samples and real-IF data derived from interleaved IQ. An independent I-only capture remains unverified. L2C, L2C CM and L5 require interleaved `Int8` I/Q.
 
@@ -107,9 +112,9 @@ The 59.96 s LabSat 4 over-the-air recording is a negative test only. Six satelli
 ### Back up and roll back
 
 1. **Before upgrading**, finish active jobs, quit GNSScope and close all other writers to the library. Copy the database, any `-wal` and `-shm` files and every adjacent `<database>.l5-<id>/` directory including `epochs/` into one separate backup directory. Preserve all names. Back up the original IQ separately.
-2. **Before rolling back**, stop all writers again. Save the complete 0.8.2 library in a second directory, including its own `-wal` and `-shm` files if present and all `<database>.l5-<id>/` trees. Keep the two backups separate and intact.
-3. Restore the pre-upgrade set into an empty directory. Set `GNSSCOPE_RUNE_LIBRARY` to the restored SQLite **file** and launch the [previous version](docs/releases/v0.8.1.md). Avoid opening the newer library with the older app.
-4. To read runs created in 0.8.2, copy the saved **0.8.2 set** to another empty directory. Point `GNSSCOPE_RUNE_LIBRARY` at that copy's database and launch 0.8.2. Keep both histories. The two libraries do not merge automatically.
+2. **Before rolling back**, stop all writers again. Save the complete 0.8.3 library in a second directory, including its own `-wal` and `-shm` files if present and all `<database>.l5-<id>/` trees. Keep the two backups separate and intact.
+3. Restore the pre-upgrade set into an empty directory. Set `GNSSCOPE_RUNE_LIBRARY` to the restored SQLite **file** and launch the [previous version](docs/releases/v0.8.2.md). Avoid opening the newer library with the older app.
+4. To read runs created in 0.8.3, copy the saved **0.8.3 set** to another empty directory. Point `GNSSCOPE_RUNE_LIBRARY` at that copy's database and launch 0.8.3. Keep both histories. The two libraries do not merge automatically.
 
 **L5 V01** replay and comparison show a read-only notice. The CSV dialog warns of limited integrity checks. V01 checks structure, ownership, the last epoch against SQLite and fields shared with events. It has no payload checksums. An equal-length change to a middle epoch's `q5_coherence` can pass through replay and CSV export undetected. Reprocess the original IQ as a new run for V02 checks. Replay and export preserve completed records. [Archive compatibility](docs/adr/0003-sqlite-processing-run-library.md)
 
@@ -168,9 +173,13 @@ For a completed run, open **Annotations** on the timeline and click **+** to sav
 | Position | Relative displacement, scatter, residuals and satellite exclusions |
 | Compare | Raw, Hatch-smoothed and Kalman candidate solutions, plus differences between runs |
 
-To check two L1 C/A runs at a particular instant, choose **Compare → Pin this run**, then open another run from **HISTORY**. This view pairs snapshots at identical elapsed times from each file’s start. The GPS times can differ.
+To check two L1 C/A runs at a particular instant, choose **Compare → Pin this run**, then select another run in **Runs** and open **Compare**. This view pairs snapshots at identical elapsed times from each file’s start. The GPS times can differ.
 
-Organize recordings into projects in the Runs sidebar. Give each run a short name, add a note or mark it as a favorite. Opening completed runs creates tabs that remember the view and cursor for each run. Use the [experiment comparison](docs/ui-architecture.md#projects-and-experiment-comparison) to compare multiple runs over an interval and inspect changes in receiver settings. For absolute errors, supply independent static antenna coordinates. L1 C/A and L2C fixes with verified GPS times can also be checked against a GPS-timed ECEF trajectory.
+Open **Runs → Filters, grouping and projects** to create, rename or select a project. An empty library offers **Manage projects**. Select **Add from history** to assign a recording. Use **…** on a run to edit its name, notes, project or favorite status. Click **×** beside the project name to search across all projects with the other filters intact.
+
+Switching runs keeps each replay position. To inspect two satellites in the same L1 C/A run, choose **Commands → Split analysis** (`⌘+\` or `Ctrl+\`). Both panes follow the same timeline. A background job keeps running while you review an earlier result.
+
+Use [experiment comparison](docs/ui-architecture.md#projects-and-experiment-comparison) to compare multiple runs over an interval and inspect changes in receiver settings. For absolute errors, supply independent static antenna coordinates. L1 C/A and L2C fixes with verified GPS times can also be checked against a GPS-timed ECEF trajectory.
 
 Open **Settings** with the gear or `⌘,` on macOS to select English or Simplified Chinese, follow the system appearance or choose a theme, and pick one of five accent colors. You can also hide timeline markers or disable reopening the last successful analysis. The separate **Configuration** panel (`⌘I`) controls receiver parameters.
 
@@ -237,5 +246,5 @@ The tool matches fixes by GPS time and interpolates linearly in ECEF across gaps
 - For L1 C/A, **Layout** accepts interleaved **I/Q** or **I only** with signed Int8 or little-endian Int16 LE. I-only input at zero IF or at half the sample rate has an ambiguous Doppler sign. L2C, L2C CM and L5 require interleaved `Int8` I/Q.
 - L1, L2C and L5 run separately. Live SDR input, real-time guarantees and dual-frequency positioning remain out of scope. Comparing recordings across bands by elapsed time does not establish a common clock.
 - Static tests do not establish high-dynamics performance. Absolute accuracy needs a surveyed reference or independent receiver. Resolving UTC from a truncated GPS week requires an absolute week reference.
-- [Roadmap](docs/roadmap.md) · [Changes since 0.8.1](https://github.com/Sereinme/GNSScope/compare/v0.8.1...v0.8.2) · [Domain glossary](CONTEXT.md) · [Architecture decisions](docs/adr/) · [UI architecture](docs/ui-architecture.md)
+- [Roadmap](docs/roadmap.md) · [Changes since 0.8.2](https://github.com/Sereinme/GNSScope/compare/v0.8.2...v0.8.3) · [Domain glossary](CONTEXT.md) · [Architecture decisions](docs/adr/) · [UI architecture](docs/ui-architecture.md)
 - [macOS packaging](docs/macos-packaging.md) · [Release workflow](.github/workflows/release.yml) · [Release downloads](https://github.com/Sereinme/GNSScope/releases) with `SHA256SUMS` for macOS, Windows and Linux

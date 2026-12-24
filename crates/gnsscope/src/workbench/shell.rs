@@ -1,14 +1,14 @@
 use super::*;
 use crate::layout::{COMPACT_WIDTH, CONFIG_WIDTH, RUNS_WIDTH};
 use crate::workspace::Side;
-use rune::{Spring, Tx, text_input};
+use rune::{Spring, Tx};
 
+mod palette;
 mod quick;
-mod run_tabs;
 
 const SIDEBAR_MOTION: Spring = Spring::new(0.30, 0.);
 const SIDEBAR_GRIP_WIDTH: f32 = 6.;
-const TAB_HEIGHT: f32 = 36.;
+const PAGE_BAR_HEIGHT: f32 = CONTROL_SIZE + 2. * ITEM_GAP;
 const SPLIT_MIN_WIDTH: f32 = 1000.;
 const PANE_HEADER_HEIGHT: f32 = 28.;
 
@@ -50,7 +50,7 @@ pub(super) fn view(
             .fill(t.sidebar)
     };
     let config = || {
-        let draft_visible = !compact && !s.shortcuts && !s.experiments_open;
+        let draft_visible = !compact && !s.experiments_open;
         config_view::view(s, sidebar, draft_visible)
             .key("configuration-dock")
             .fill(t.sidebar)
@@ -62,12 +62,6 @@ pub(super) fn view(
             .min_w(0.)
             .min_h(0.)
             .fill(t.panel);
-        if s.shortcuts {
-            return center.child(scroll_pane("commands-scroll", commands(s, t)));
-        }
-        if !compact && let Some(strip) = run_tabs::view(s, t, width) {
-            center = center.child(strip);
-        }
         if s.experiments_open {
             return center.child(comparison::experiments::view(s, t));
         }
@@ -79,14 +73,14 @@ pub(super) fn view(
         }
         if let Some(active) = s.research.panel {
             if s.display_run().is_some() {
-                center = center.child(tabs(s, t, width));
+                center = center.child(page_bar(s, t, width));
             }
             return center.child(research_view::view(s, t, active));
         }
         if s.display_run().is_none_or(|run| run.epochs.is_empty()) {
-            return center.child(scroll_pane("empty-analysis", empty(s, t, right > 0.)));
+            return center.child(scroll_pane("empty-analysis", empty(s, t, right > 0., cx)));
         }
-        center = center.child(tabs(s, t, width));
+        center = center.child(page_bar(s, t, width));
         if !s.split() {
             if compact
                 && guide
@@ -138,8 +132,7 @@ pub(super) fn view(
                 .grow(1.)
                 .motion(SIDEBAR_MOTION)
                 .child(upper);
-            if !s.shortcuts
-                && !s.experiments_open
+            if !s.experiments_open
                 && s.display_run()
                     .is_some_and(|r| r.cm.is_none() && r.l2c.is_none())
             {
@@ -168,7 +161,7 @@ pub(super) fn view(
         })
         .on_drop_files(|s: &mut State, paths, _| {
             s.dragging = false;
-            if s.run_menu.is_some() {
+            if s.run_menu.is_some() || s.shortcuts {
                 return;
             }
             s.launch = None;
@@ -200,21 +193,15 @@ pub(super) fn view(
         .accepts_files(|p| p.is_file())
         .on_drop_hover(|s: &mut State, over, _| {
             s.launch = None;
-            s.dragging = over && s.run_menu.is_none();
+            s.dragging = over && s.run_menu.is_none() && !s.shortcuts;
         })
         .child(header(s, t, cx.chrome_insets(), launching, window_width));
-    if compact
-        && !s.shortcuts
-        && let Some(strip) = run_tabs::view(s, t, window_width)
-    {
-        root = root.child(strip);
-    }
     if resizing {
         root = root.instant_changes();
     }
     for (message, error) in [
         (s.archive_error.as_deref(), true),
-        (s.notice.as_deref(), false),
+        (s.notice.as_deref().or(s.update_notice.as_deref()), false),
     ] {
         let Some(message) = message else { continue };
         let ink = if error { t.danger } else { t.cyan };
@@ -253,8 +240,8 @@ pub(super) fn view(
                     .on_press(move |s: &mut State| {
                         if error {
                             s.archive_error = None;
-                        } else {
-                            s.notice = None;
+                        } else if s.notice.take().is_none() {
+                            s.update_notice = None;
                         }
                     }),
                 ),
@@ -284,6 +271,9 @@ pub(super) fn view(
             chart
         });
     }
+    if s.shortcuts {
+        root = root.child(palette::view(s, t, cx));
+    }
     root
 }
 
@@ -292,9 +282,13 @@ fn analysis_content(s: &State, side: Side, t: Theme, cx: &Cx<State>) -> El {
         return timeline::events(s, t, cx);
     }
     let pane = &s.analysis(side);
-    let stacked = t.content_width - 2. * PANEL_INSET < 745.;
+    let stacked = t.stacked();
+    let key = Page::ALL.iter().find(|p| p.0 == pane.page).unwrap().2;
     let charts = match pane.page {
-        Page::Overview => observations::view(pane, t, stacked),
+        Page::Overview => {
+            let height = cx.layout_size(key).map(|[_, height]| height);
+            observations::view(pane, t, stacked, height)
+        }
         Page::Observations => observations::table(pane, t),
         Page::Compare => col()
             .child(comparison::view(s, t))
@@ -305,7 +299,6 @@ fn analysis_content(s: &State, side: Side, t: Theme, cx: &Cx<State>) -> El {
             .child(diagnostics::view(pane, t, stacked)),
         _ => diagnostics::view(pane, t, stacked),
     };
-    let key = Page::ALL.iter().find(|p| p.0 == pane.page).unwrap().2;
     diagnostics::tracking_scroll(pane, scroll_pane(key, charts).min_w(0.))
 }
 
@@ -321,13 +314,18 @@ fn example_guide(s: &State, t: Theme, sidebar: bool) -> El {
     let action = button(t, "example-choose-data", "Choose recording…", false, false)
         .on_press_tx(State::pick_iq);
     let content = if sidebar {
-        col().child(help).child(action)
+        col().padding(PANEL_INSET).child(help).child(action)
     } else {
-        row().center_y().child(help.grow(1.)).child(action)
+        row()
+            .center_y()
+            .px(PANEL_INSET)
+            .py(ITEM_GAP)
+            .child(help.grow(1.))
+            .child(action)
     };
     col()
         .key("example-guide")
-        .child(content.padding(PANEL_INSET).gap(RELATED_GAP))
+        .child(content.gap(RELATED_GAP))
         .child(el().w_full().h(1.).fill(t.separator))
 }
 
@@ -348,24 +346,18 @@ fn pane_selector(s: &State, side: Side, t: Theme) -> El {
         || i18n::tr(page),
         |prn| format!("{} · G{prn:02}", i18n::tr(page)),
     );
-    let ink = if active { t.cyan } else { t.muted };
-    row()
+    let ink = if active { t.ink } else { t.muted };
+    navigation(row(), t, active)
         .key(key)
-        .role("button")
         .label(format!("{} · {title_text}", i18n::tr(title)))
         .help(i18n::tr(title))
         .help_delay(HELP_DELAY)
         .checked(active)
-        .focusable(true)
-        .focus_ring(1., 0., t.cyan)
-        .cursor(Cursor::Pointer)
         .h(PANE_HEADER_HEIGHT)
         .min_w(0.)
         .px(RELATED_GAP)
         .gap(ITEM_GAP)
         .center_y()
-        .radius(CONTROL_RADIUS)
-        .hover(t.ink.alpha(0.08))
         .child(
             match side {
                 Side::Left => Icon::LeftDock,
@@ -606,8 +598,9 @@ fn toggle_experiments(s: &mut State, tx: &mut Tx) {
 
 fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, width: f32) -> El {
     let compact = width < COMPACT_WIDTH;
-    // Leave room for the source badge and native traffic lights at 540 pt.
-    let tight = width < 620.;
+    // Keep the source badge, record identity and native window controls separate.
+    let tight = width - chrome.leading - chrome.trailing < 560.;
+    let secondary = (compact && s.dock != Dock::Analysis) || s.experiments_open;
     let tool = |button: El| {
         if tight {
             button.w(24.).min_w(24.)
@@ -630,8 +623,8 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, widt
     )
     .expanded(runs_open)
     .controls("runs-dock")
-    .help_keys([command_key('B')])
-    .on_press(|s: &mut State| s.toggle_sidebar(Dock::Runs));
+    .help_keys([command_key('B')]);
+    let runs = activate_button(runs, |s, _| s.toggle_sidebar(Dock::Runs));
     let config = icons::toolbar_button(
         t,
         "nav-config",
@@ -646,33 +639,24 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, widt
     )
     .expanded(config_open)
     .controls("configuration-dock")
-    .help_keys([command_key('I')])
-    .on_press(|s: &mut State| s.toggle_sidebar(Dock::Configuration));
+    .help_keys([command_key('I')]);
+    let config = activate_button(config, |s, _| s.toggle_sidebar(Dock::Configuration));
     let run_name = |id| {
         s.projects
             .run_name(id)
             .map(str::trim)
             .filter(|name| !name.is_empty())
     };
-    // A visible active tab already carries the run ID and name, even in compact mode.
-    let titled_tab = !s.shortcuts
-        && s.completed_run_id()
-            .is_some_and(|id| s.run_tab_ids().any(|tab| tab == id));
+    let record = s.displayed_record_id();
     let title = match &s.selection {
-        _ if titled_tab => String::new(),
         Selection::Draft => i18n::tr("New analysis"),
-        Selection::History(r) => {
-            let name =
-                run_name(r.entry.id).map_or_else(|| source_title(&r.entry.source), str::to_owned);
-            format!("#{} · {name}", r.entry.id)
-        }
         Selection::Queued(i) => format!(
             "{} {:02} · {}",
             i18n::tr("Queued"),
             i + 1,
             s.displayed_source().map_or_else(String::new, source_title)
         ),
-        Selection::Latest => s.latest_record.and_then(run_name).map_or_else(
+        Selection::Latest | Selection::History(_) => record.and_then(run_name).map_or_else(
             || {
                 s.displayed_source()
                     .map_or_else(|| i18n::tr("Signal workbench"), source_title)
@@ -682,6 +666,13 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, widt
     };
     let badge = match s.displayed_source() {
         Some(Source::Demo) => Some("SIMULATED"),
+        _ if s
+            .display_run()
+            .and_then(|run| run.epochs.get(s.cursor()))
+            .is_some_and(|e| e.telemetry.simulated) =>
+        {
+            Some("SIMULATED")
+        }
         Some(Source::Reference | Source::Zero) => Some("SYNTHETIC"),
         _ => None,
     };
@@ -692,7 +683,7 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, widt
         .instant_changes()
         .h(TITLEBAR_HEIGHT)
         .pl(PANEL_INSET + chrome.leading)
-        .pr(PANEL_INSET + chrome.trailing)
+        .pr(if tight { RELATED_GAP } else { PANEL_INSET } + chrome.trailing)
         .center_y()
         .gap(if tight {
             1.
@@ -707,78 +698,104 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, widt
                 .min_w(28.)
                 .layer_opacity(if launching { 0. } else { 1. }),
         );
-    if !compact {
-        bar = bar.child(label("GNSScope", TITLE, t.ink));
-    }
     if chrome.height > 0. {
         bar = bar.window_drag();
     }
-    bar = bar.child(tool(runs));
-    if compact {
+    // Keep the name aligned with the first chart when Runs is docked.
+    let (left, _) = s.docked_sidebar_widths(width);
+    if left > 0. {
+        let room = left - chrome.leading - PANEL_INSET - CONTROL_SIZE * 2. - ITEM_GAP * 3.;
         bar = bar.child(
+            row()
+                .w(room.max(0.))
+                .center_y()
+                .children((room >= 74.).then(|| label("GNSScope", TITLE, t.ink))),
+        );
+    }
+    bar = bar.child(tool(runs));
+    if compact && secondary {
+        bar = bar.child(tool(activate_button(
             icons::toolbar_button(
                 t,
                 "nav-analysis",
                 "Show analysis",
                 Icon::Overview,
-                s.dock == Dock::Analysis,
                 false,
-            )
-            .checked(s.dock == Dock::Analysis)
-            .on_press(|s: &mut State| {
+                false,
+            ),
+            |s, tx| {
                 s.dock = Dock::Analysis;
                 s.experiments_open = false;
-            }),
+                s.shortcuts = false;
+                tx.return_focus("nav-runs", tx.by_keys());
+            },
+        )));
+    }
+    // The ID stays visible even when two long names truncate to the same text.
+    let mut heading = row()
+        .center_y()
+        .gap(if tight { ITEM_GAP } else { RELATED_GAP })
+        .pl(if compact { ITEM_GAP } else { PANEL_INSET })
+        .grow(1.)
+        .min_w(0.);
+    if let Some(id) = record {
+        if s.history().is_some() {
+            heading = heading.key(format!("replay-view-{id}"));
+        }
+        heading = heading.child(
+            literal(format!("#{id}"), NAV_DETAIL, t.quiet)
+                .key(format!("current-run-{id}"))
+                .help(format!("#{id} · {title}"))
+                .help_delay(HELP_DELAY),
         );
     }
-    if badge.is_some() || !titled_tab {
-        bar = bar.child(toolbar_rule(t));
-    }
-    if let Some(text) = badge {
-        bar = bar.child(
-            label(text, SECTION, t.amber)
-                .key("source-type")
-                .px(6.)
-                .py(3.)
-                .radius(5.)
-                .fill(t.amber.alpha(0.10)),
-        );
-    }
-    bar = bar.child(if titled_tab {
-        el().grow(1.)
-    } else {
-        literal(title, NAV_LABEL, t.ink)
+    heading = heading.child(
+        literal(&title, NAV_ACTIVE, t.ink)
             .key("signal-heading")
-            .truncate()
-            .grow(1.)
-            .min_w(0.)
-    });
+            .help(title)
+            .help_delay(HELP_DELAY)
+            .truncate_middle()
+            .min_w(0.),
+    );
+    if let Some(text) = badge {
+        let mut badge = label(text, SECTION, t.amber)
+            .key("source-type")
+            .px(if tight { 3. } else { 6. })
+            .py(2.)
+            .radius(CONTROL_RADIUS)
+            .fill(t.amber.alpha(0.10));
+        if matches!(s.displayed_source(), Some(Source::Demo)) {
+            let detail = i18n::tr(
+                "Example run · Eight GPS channels, with a G16 tracking interruption from 5.2 to 6.4 seconds.",
+            );
+            badge = badge
+                .help(&detail)
+                .description(detail)
+                .help_delay(HELP_DELAY);
+        }
+        heading = heading.child(badge);
+    }
+    bar = bar.child(heading);
+    // CM, L2C and L5 provide a named CSV action beside their diagnostics.
     let analysis = s
         .display_run()
-        .is_some_and(|r| r.cm.is_none() && r.l2c.is_none());
-    if analysis && (s.can_navigate(false) || s.can_navigate(true)) {
+        .filter(|run| !secondary && run.cm.is_none() && run.l2c.is_none());
+    if analysis.is_some() && (s.can_navigate(false) || s.can_navigate(true)) {
         bar = bar
             .child(tool(history_button(s, t, false)))
             .child(tool(history_button(s, t, true)));
     }
-    if compact || s.display_run().is_some() {
-        bar = bar.child(
-            icons::toolbar_button(
-                t,
-                "export",
-                "Export CSV",
-                Icon::Export,
-                false,
-                s.display_run().is_none_or(|run| {
-                    run.len() == 0 && run.cm.is_none()
-                        || (run.l2c.is_some()
-                            && s.busy()
-                            && matches!(s.selection, Selection::Latest))
-                }),
-            )
-            .help_keys([command_key('E')])
-            .on_press_tx(State::export_csv),
-        );
+    if !tight
+        && s.page == Page::Observations
+        && !s.transport.event_log
+        && s.research.panel.is_none()
+        && analysis.is_some_and(|run| !run.epochs.is_empty())
+    {
+        bar = bar.child(activate_button(
+            icons::toolbar_button(t, "export", "Export CSV", Icon::Export, false, false)
+                .help_keys([command_key('E')]),
+            State::export_csv,
+        ));
     }
     let experiments = activate_button(
         icons::toolbar_button(
@@ -796,53 +813,29 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, widt
     let commands = icons::toolbar_button(
         t,
         "commands",
-        if s.shortcuts {
-            "Close commands"
-        } else {
-            "Commands"
-        },
-        if s.shortcuts {
-            Icon::Close
-        } else {
-            Icon::Commands
-        },
+        "Commands",
+        Icon::Commands,
         s.shortcuts,
         false,
     )
     .expanded(s.shortcuts)
-    .controls("commands-scroll")
-    .help_keys([command_key('K')])
-    .on_press_tx(State::toggle_commands);
-    let focused = s.focus_layout.is_some();
-    let focus = icons::toolbar_button(
-        t,
-        "focus-layout",
-        s.focus_layout_action(),
-        Icon::Focus,
-        focused,
-        false,
-    )
-    .checked(focused)
-    .on_press(State::toggle_focus_layout);
-    if analysis {
-        bar = bar.child(
+    .controls("command-palette")
+    .help_keys([command_key('K')]);
+    let commands = activate_button(commands, State::toggle_commands);
+    let exit_focus = s.focus_layout.as_ref().map(|_| {
+        tool(activate_button(
             icons::toolbar_button(
                 t,
-                "split-analysis",
-                if s.split() {
-                    "Close other pane"
-                } else {
-                    "Split analysis"
-                },
-                Icon::Split,
-                s.split(),
-                s.experiments_open,
+                "focus-layout",
+                s.focus_layout_action(),
+                Icon::Focus,
+                true,
+                false,
             )
-            .checked(s.split())
-            .help_keys([command_key('\\')])
-            .on_press(State::toggle_split),
-        );
-    }
+            .checked(true),
+            |s, _| s.toggle_focus_layout(),
+        ))
+    });
     col()
         .key("workbench-header")
         .pt(chrome.top)
@@ -853,7 +846,7 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, widt
                 .child(tool(commands))
                 .child(toolbar_rule(t))
                 .child(tool(config))
-                .child(tool(focus))
+                .children(exit_focus)
                 .child(tool(preferences_view::gear(t))),
         )
 }
@@ -864,26 +857,22 @@ fn history_button(s: &State, t: Theme, forward: bool) -> El {
     } else {
         ("navigation-back", "Go back", Icon::Back, '[')
     };
-    icons::toolbar_button(
-        t,
-        key,
-        title,
-        icon,
-        false,
-        s.experiments_open || !s.can_navigate(forward),
+    activate_button(
+        icons::toolbar_button(t, key, title, icon, false, !s.can_navigate(forward))
+            .help_keys([command_key(shortcut)]),
+        move |s, _| s.navigate_history(forward),
     )
-    .help_keys([command_key(shortcut)])
-    .on_press(move |s: &mut State| s.navigate_history(forward))
 }
 
-fn tabs(s: &State, t: Theme, width: f32) -> El {
+fn page_bar(s: &State, t: Theme, width: f32) -> El {
     let mut bar = row()
         .key("analysis-views")
-        .min_h(TAB_HEIGHT)
+        .min_h(PAGE_BAR_HEIGHT)
         .flex_wrap()
         .center_y()
         .px(PANEL_INSET)
-        .fill(t.chrome)
+        .py(ITEM_GAP)
+        .fill(t.panel)
         .border_sides([0., 0., 1., 0.], t.separator);
     let room = width - 2. * PANEL_INSET;
     let padding = if room < 553. {
@@ -896,54 +885,37 @@ fn tabs(s: &State, t: Theme, width: f32) -> El {
     for (page, key, title) in Page::ALL {
         let active = s.page == page && !s.transport.event_log;
         let ink = if active { t.ink } else { t.muted };
-        let mut tab = row()
+        let control = navigation(row(), t, active)
             .key(key)
             .role("tab")
+            .checked(active)
             .label(i18n::tr(title))
             .a11y_value(if active {
                 i18n::tr("Selected")
             } else {
                 String::new()
             })
-            .focusable(true)
-            .focus_ring(1., -3., t.cyan)
-            .cursor(Cursor::Pointer)
-            .hover(t.ink.alpha(0.08))
-            .press(t.ink.alpha(0.16))
-            .h(TAB_HEIGHT)
-            .gap(ITEM_GAP)
+            .h(CONTROL_SIZE)
             .center()
             .px(padding);
-        if active {
-            tab = tab.child(
-                el().key("tab-underline-slot")
-                    .pin(Some(0.), None, Some(0.), Some(1.))
-                    .h(2.)
-                    .center()
-                    .inert()
-                    .a11y_hidden()
-                    .transition(Transition::none())
-                    .child(
-                        el().key("active-tab-underline")
-                            .size(20., 2.)
-                            .fill(t.cyan)
-                            .transition(Transition::none()),
-                    ),
-            );
-        }
         bar = bar.child(
-            tab.child(label(
-                title,
-                if room < 620. {
-                    TextStyle::new(11.5, if active { 530. } else { 440. })
-                } else if active {
-                    NAV_ACTIVE
-                } else {
-                    NAV_LABEL
-                },
-                ink,
-            ))
-            .on_press(move |s: &mut State| s.choose_page(page))
+            activate_button(
+                control.child(
+                    label(
+                        title,
+                        if room < 620. {
+                            TextStyle::new(11.5, if active { 530. } else { 440. })
+                        } else if active {
+                            NAV_ACTIVE
+                        } else {
+                            NAV_LABEL
+                        },
+                        ink,
+                    )
+                    .group_color(t.ink),
+                ),
+                move |s, _| s.choose_page(page),
+            )
             .on_secondary_press(move |s: &mut State, point, tx| {
                 ContextMenu::page(s, point, page, key, tx);
             }),
@@ -953,31 +925,24 @@ fn tabs(s: &State, t: Theme, width: f32) -> El {
         bar = bar.child(el().grow(1.));
         if let Some(prn) = s.focus_prn {
             bar = bar.child(
-                row()
+                navigation(row(), t, false)
                     .key("clear-prn")
-                    .role("button")
                     .label(format!("{} G{prn:02}", i18n::tr("Clear satellite focus")))
                     .help(i18n::tr("Clear satellite focus"))
                     .help_delay(HELP_DELAY)
-                    .focusable(true)
-                    .cursor(Cursor::Pointer)
-                    .px(7.)
-                    .py(5.)
-                    .radius(6.)
-                    .gap(4.)
+                    .px(RELATED_GAP)
+                    .h(CONTROL_SIZE)
+                    .gap(ITEM_GAP)
                     .center_y()
-                    .focus_ring(1., 1., t.cyan)
-                    .hover(t.cyan.alpha(0.16))
-                    .press(t.cyan.alpha(0.21))
-                    .child(label(format!("G{prn:02}"), MONO, t.cyan))
-                    .child(Icon::Close.draw(16., t.cyan))
+                    .child(label(format!("G{prn:02}"), MONO, satellite_color(prn, t)))
+                    .child(Icon::Close.draw(16., t.muted))
                     .on_press(|s: &mut State| s.set_focus_prn(None)),
             );
         }
     }
     bar
 }
-fn empty(s: &State, t: Theme, configuration_visible: bool) -> El {
+fn empty(s: &State, t: Theme, configuration_visible: bool, cx: &Cx<State>) -> El {
     let lang = s.ui.language;
     let no_observations = lang.choose(
         "No observations are available. Select another run or use Run again to reprocess the recording.",
@@ -1006,29 +971,8 @@ fn empty(s: &State, t: Theme, configuration_visible: bool) -> El {
             ),
         ),
         Selection::Draft => {
-            let draft_hint = match (s.draft_path.is_some(), s.busy()) {
-                (true, true) => lang.choose(
-                    "Review the receiver settings, then queue the analysis.",
-                    "请检查接收机配置，然后将分析加入队列。",
-                ),
-                (true, false) => lang.choose(
-                    "Review the receiver settings, then start the analysis.",
-                    "请检查接收机配置，然后开始分析。",
-                ),
-                (false, true) => lang.choose(
-                    "Choose or drop an IQ or real recording to prepare another analysis.",
-                    "请选择或拖入 IQ 或单路实采样文件，准备下一项分析。",
-                ),
-                (false, false) => lang.choose(
-                    "Choose or drop an IQ or real recording, or explore the simulated example.",
-                    "请选择或拖入 IQ 或单路实采样文件，也可以查看模拟示例。",
-                ),
-            };
-            (
-                "Start a new analysis",
-                s.draft_path.as_ref().map(|path| path.display().to_string()),
-                draft_hint,
-            )
+            let height = cx.layout_size("empty-analysis").map_or(0., |[_, h]| h);
+            return draft::view(s, t, configuration_visible, height);
         }
         Selection::History(r) => (
             r.entry.outcome.label(),
@@ -1070,17 +1014,17 @@ fn empty(s: &State, t: Theme, configuration_visible: bool) -> El {
     if let Some(detail) = detail {
         hero = hero.child(literal(detail, UI_BODY, t.muted).wrap());
     }
-    let hint = if s.shown_settings().l5() && !matches!(s.selection, Selection::Draft) {
+    let hint = if s.shown_settings().l5() {
         lang.choose(
             "GPS-L5 · Q5 pilot / I5 data · File time",
             "GPS-L5 · Q5 导频 / I5 数据 · 录制时间",
         )
-    } else if s.shown_settings().l2c() && !matches!(s.selection, Selection::Draft) {
+    } else if s.shown_settings().l2c() {
         lang.choose(
             "GPS-L2C · Full recording · Broadcast CNAV only",
             "GPS-L2C · 整段录制 · 仅用广播 CNAV",
         )
-    } else if s.shown_settings().cm() && !matches!(s.selection, Selection::Draft) {
+    } else if s.shown_settings().cm() {
         lang.choose(
             "Single-satellite CM preview · Full recording",
             "单星 CM 预览 · 整段录制",
@@ -1111,39 +1055,8 @@ fn empty(s: &State, t: Theme, configuration_visible: bool) -> El {
             .wrap()
             .key("empty-analysis-hint"),
     );
-    let mut actions = row().gap(RELATED_GAP).flex_wrap();
-    if matches!(s.selection, Selection::Draft) {
-        if !configuration_visible || s.draft_path.is_none() {
-            actions = actions.child(
-                button(t, "choose-data", "Choose recording…", true, false)
-                    .help(i18n::tr("Choose recording…"))
-                    .help_delay(HELP_DELAY)
-                    .help_keys([command_key('O')])
-                    .on_press_tx(State::open_file),
-            );
-        }
-        actions = actions.child(
-            button(t, "preview-demo", "Explore simulated data", false, s.busy())
-                .on_press(State::show_example),
-        );
-        if !configuration_visible && s.draft_path.is_some() {
-            actions = actions.child(
-                button(
-                    t,
-                    "launch-file",
-                    if s.busy() {
-                        "Queue analysis"
-                    } else {
-                        "Start analysis"
-                    },
-                    true,
-                    s.draft.file_settings(s.draft_path.as_deref()).is_err(),
-                )
-                .on_press(State::start_file),
-            );
-        }
-    } else if !configuration_visible {
-        actions = actions.child(
+    if !configuration_visible {
+        let mut actions = row().gap(RELATED_GAP).flex_wrap().child(
             icon_button(t, "edit-copy", "Copy to draft", Icon::Copy, false, false)
                 .on_press(State::copy_to_draft),
         );
@@ -1153,16 +1066,9 @@ fn empty(s: &State, t: Theme, configuration_visible: bool) -> El {
                     .on_press(State::rerun),
             );
         }
+        hero = hero.child(actions);
     }
-    hero = hero.child(actions);
-    if matches!(s.selection, Selection::Draft) {
-        col()
-            .child(hero)
-            .child(el().w_full().h(1.).fill(t.separator))
-            .child(draft::details(s, t))
-    } else {
-        hero
-    }
+    hero
 }
 fn replay_feedback(feedback: ReplayFeedback, t: Theme) -> El {
     let id = feedback.id();
@@ -1217,18 +1123,18 @@ fn footer(
     timeline_width: f32,
     feedback: Option<ReplayFeedback>,
 ) -> El {
-    let (name, ink) = if s.busy() {
+    let (name, ink, emphasize) = if s.busy() {
         let ratio = 100. * s.processed as f64 / s.total_samples.max(1) as f64;
-        (
-            format!(
-                "{}  {:.1}%",
-                if s.paused { "Paused" } else { "Processing" },
-                ratio
-            ),
-            t.amber,
-        )
+        let (status, color) = if s.stopping() {
+            ("Stopping", t.amber)
+        } else if s.paused {
+            ("Paused", t.amber)
+        } else {
+            ("Processing", t.cyan)
+        };
+        (format!("{}  {ratio:.1}%", i18n::tr(status)), color, true)
     } else if matches!(s.selection, Selection::Draft) {
-        ("New analysis".into(), t.cyan)
+        ("Draft".into(), t.quiet, false)
     } else if let Some(r) = s.history() {
         (
             format!(
@@ -1236,16 +1142,17 @@ fn footer(
                 i18n::tr("Replay"),
                 i18n::tr(r.entry.outcome.label())
             ),
-            t.cyan,
+            archive_view::outcome_ink(r.entry.outcome, t),
+            r.entry.outcome == crate::Outcome::Failed,
         )
     } else if matches!(s.selection, Selection::Queued(_)) {
-        ("Queued".into(), t.amber)
+        ("Queued".into(), t.amber, false)
     } else {
         match &s.status {
-            Status::Ready => ("Preview".into(), t.cyan),
-            Status::Cancelled => ("Cancelled".into(), t.muted),
-            Status::Error(_) => ("Failed".into(), t.danger),
-            _ => ("Complete".into(), t.cyan),
+            Status::Ready => ("Preview".into(), t.cyan, false),
+            Status::Cancelled => ("Cancelled".into(), t.amber, false),
+            Status::Error(_) => ("Failed".into(), t.danger, true),
+            _ => ("Complete".into(), t.cyan, false),
         }
     };
     let settings = s.shown_settings();
@@ -1257,9 +1164,9 @@ fn footer(
         .gap(RELATED_GAP)
         .fill(t.chrome)
         .border_sides([1., 0., 0., 0.], t.separator)
-        .child(dot(ink))
+        .child(dot(ink).key("run-status-dot"))
         .child(
-            label(name, UI_DETAIL.features("'tnum' 1"), ink)
+            label(name, NAV_DETAIL, if emphasize { ink } else { t.muted })
                 .key("run-status")
                 .role("status"),
         );
@@ -1285,7 +1192,12 @@ fn footer(
             );
         }
         let fix = if let Some(p) = &e.telemetry.position {
-            label(format!("{} used  ·  {}", p.used, p.kind), MONO, t.cyan)
+            let detail = if matches!(s.displayed_source(), Some(Source::Demo)) {
+                format!("{} {}", p.used, s.ui.language.choose("used", "参与定位"))
+            } else {
+                format!("{} used  ·  {}", p.used, p.kind)
+            };
+            label(detail, NAV_DETAIL, t.muted)
         } else {
             label("No fix", UI_DETAIL, t.muted)
         };
@@ -1335,7 +1247,6 @@ fn footer(
         );
     } else if timeline_width < timeline::NARROW_CONTROLS_WIDTH
         && (window_width >= COMPACT_WIDTH || s.dock == Dock::Analysis)
-        && !s.shortcuts
         && !s.experiments_open
         && s.busy()
         && matches!(s.selection, Selection::Latest)
@@ -1366,8 +1277,8 @@ fn footer(
     line
 }
 
-#[derive(Clone, Copy)]
-enum Action {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Action {
     Settings,
     Experiments,
     Inspector,
@@ -1413,27 +1324,22 @@ impl Action {
     }
 }
 fn options(s: &State) -> Vec<(Action, &'static str, String)> {
-    let mut items = vec![
-        (Action::Settings, "Settings…", command_key(',')),
-        (
-            Action::Inspector,
-            "Toggle inspector and configuration",
-            command_key('I'),
-        ),
-        (Action::Open, "Open recording", command_key('O')),
-        (Action::New, "New analysis", command_key('N')),
-        (Action::Theme, "Switch light / dark theme", String::new()),
-        (Action::Reset, "Restore default layout", String::new()),
-        (Action::Focus, s.focus_layout_action(), String::new()),
-    ];
-    if !s.busy() {
+    let mut items = Vec::new();
+    let run = s.display_run();
+    let analysis = run.is_some_and(|r| r.l2c.is_none() && r.cm.is_none() && !r.epochs.is_empty());
+    if analysis {
         items.push((
-            Action::Demo,
-            "Show simulated receiver example",
-            String::new(),
+            Action::Split,
+            if s.split() {
+                "Close other pane"
+            } else {
+                "Split analysis"
+            },
+            command_key('\\'),
         ));
     }
-    if s.display_run().is_some_and(|r| r.l2c.is_some()) {
+    items.push((Action::Focus, s.focus_layout_action(), String::new()));
+    if run.is_some_and(|r| r.l2c.is_some()) {
         if !s.busy() || !matches!(s.selection, Selection::Latest) {
             items.push((
                 Action::Export,
@@ -1447,41 +1353,59 @@ fn options(s: &State) -> Vec<(Action, &'static str, String)> {
                 command_key('E'),
             ));
         }
-    } else if s.display_run().is_some_and(|r| r.cm.is_some()) {
+    } else if run.is_some_and(|r| r.cm.is_some()) {
         items.push((
             Action::Export,
             s.ui.language
                 .choose("Export L2C CM diagnostics", "导出 L2C CM 诊断"),
             command_key('E'),
         ));
-    } else if s.display_run().is_some() {
+    } else if analysis {
         items.extend([
             (
                 Action::Export,
                 "Export observations as CSV",
                 command_key('E'),
             ),
-            (Action::Events, "View event log", String::new()),
             (
-                Action::Split,
-                if s.split() {
-                    "Close other pane"
-                } else {
-                    "Split analysis"
-                },
-                command_key('\\'),
+                Action::ExportKeyed,
+                s.ui.language
+                    .choose("Export CSV with signal keys", "导出带信号标识的 CSV"),
+                String::new(),
             ),
+            (Action::Events, "View event log", String::new()),
         ]);
-        for (i, (page, _, title)) in Page::ALL.iter().enumerate() {
-            items.push((Action::Page(*page), title, command_key(i + 1)));
-        }
+    }
+    if s.completed_run_id().is_some() && !s.shown_settings().l2() {
+        items.push((Action::Annotations, "Annotations", String::new()));
+    }
+    items.push((Action::Experiments, experiments_title(s), String::new()));
+    items.extend([
+        (Action::Open, "Open recording", command_key('O')),
+        (Action::New, "New analysis", command_key('N')),
+    ]);
+    if !s.busy() {
         items.push((
-            Action::ExportKeyed,
-            s.ui.language
-                .choose("Export CSV with signal keys", "导出带信号标识的 CSV"),
+            Action::Demo,
+            "Show simulated receiver example",
             String::new(),
         ));
     }
+    if analysis {
+        for (i, (page, _, title)) in Page::ALL.iter().enumerate() {
+            items.push((Action::Page(*page), title, command_key(i + 1)));
+        }
+    }
+    items.extend([
+        (Action::Settings, "Settings…", command_key(',')),
+        (
+            Action::Inspector,
+            "Toggle inspector and configuration",
+            command_key('I'),
+        ),
+        (Action::Theme, "Switch light / dark theme", String::new()),
+        (Action::Reset, "Restore default layout", String::new()),
+    ]);
     items.push((
         Action::SavePersonalLayout,
         "Save personal layout",
@@ -1497,10 +1421,6 @@ fn options(s: &State) -> Vec<(Action, &'static str, String)> {
     if !s.shown_settings().l2() {
         items.push((Action::Presets, "Workspace presets", String::new()));
     }
-    if s.completed_run_id().is_some() && !s.shown_settings().l2() {
-        items.push((Action::Annotations, "Annotations", String::new()));
-    }
-    items.push((Action::Experiments, experiments_title(s), String::new()));
     let query = s.command.text.to_lowercase();
     let query = query.trim();
     items.retain(|(action, title, _)| {
@@ -1519,14 +1439,11 @@ fn options(s: &State) -> Vec<(Action, &'static str, String)> {
 fn invoke(s: &mut State, action: Action, tx: &mut Tx, light: bool) {
     if matches!(
         action,
-        Action::Quick
-            | Action::Page(_)
-            | Action::Events
-            | Action::Split
-            | Action::Annotations
-            | Action::Presets
+        Action::Page(_) | Action::Events | Action::Split | Action::Annotations | Action::Presets
     ) {
         s.experiments_open = false;
+        s.dock = Dock::Analysis;
+        s.close_research();
     }
     if !matches!(action, Action::Quick) {
         s.shortcuts = false;
@@ -1557,117 +1474,6 @@ fn invoke(s: &mut State, action: Action, tx: &mut Tx, light: bool) {
         Action::Presets => s.show_research(crate::research::Panel::Presets),
     }
 }
-fn commands(s: &State, t: Theme) -> El {
-    let input = text_input(&s.command, UI_BODY)
-        .key("command-query")
-        .w_full()
-        .label(i18n::tr("Command search"))
-        .single_line()
-        .padding(10.)
-        .pl(33.)
-        .radius(7.)
-        .color(t.ink)
-        .fill(t.field)
-        .border(1., t.border)
-        .focus_ring(1., 1., t.cyan)
-        .placeholder(
-            if s.shown_settings().l2() {
-                s.ui.language.choose("Find commands…", "搜索命令…")
-            } else {
-                s.ui.language.choose(
-                    "Find commands, e.g. G31 PLL or 46.999 s…",
-                    "搜索命令，例如 G31 PLL 或 46.999 s…",
-                )
-            },
-            t.quiet,
-        )
-        .on_edit(|s: &mut State| &mut s.command)
-        .on_submit(move |s: &mut State, tx| match quick::resolve(s) {
-            Some(Ok(jump)) => {
-                s.experiments_open = false;
-                jump.apply(s);
-            }
-            Some(Err(_)) => {}
-            None => {
-                if let Some((action, _, _)) = options(s).first() {
-                    invoke(s, *action, tx, t.light);
-                }
-            }
-        });
-    let mut list = panel(t).px(PANEL_INSET).gap(ITEM_GAP).child(
-        el().child(input)
-            .child(Icon::Search.draw(16., t.quiet).absolute(10., 10.)),
-    );
-    match quick::resolve(s) {
-        Some(Ok(jump)) => {
-            return list.child(command_item(
-                t,
-                Action::Quick,
-                "command-jump".into(),
-                jump.title,
-                String::new(),
-            ));
-        }
-        Some(Err(message)) => {
-            return list.child(
-                literal(message, UI_BODY, t.amber)
-                    .key("command-feedback")
-                    .role("status")
-                    .padding(PANEL_INSET)
-                    .wrap(),
-            );
-        }
-        None => {}
-    }
-    let items = options(s);
-    if items.is_empty() {
-        list = list.child(label("No matching commands", UI_BODY, t.muted).padding(12.));
-    }
-    for (i, (action, title, key)) in items.into_iter().enumerate() {
-        let item_key = match action {
-            Action::Experiments => "command-experiments".into(),
-            Action::ExportKeyed => "export-signal-csv".into(),
-            Action::Presets => "open-workspace-presets".into(),
-            Action::Annotations => "open-annotations".into(),
-            Action::SavePersonalLayout => "save-personal-layout".into(),
-            Action::RestorePersonalLayout => "restore-personal-layout".into(),
-            _ => format!("action-{i}"),
-        };
-        list = list.child(command_item(t, action, item_key, i18n::tr(title), key));
-    }
-    list
-}
-
-fn command_item(t: Theme, action: Action, key: String, title: String, shortcut: String) -> El {
-    let mut item = row()
-        .key(key)
-        .role("button")
-        .label(&title)
-        .focusable(true)
-        .cursor(Cursor::Pointer)
-        .px(10.)
-        .py(6.)
-        .center_y()
-        .gap(9.)
-        .radius(6.)
-        .hover(t.cyan.alpha(0.1))
-        .press(t.cyan.alpha(0.18))
-        .focus_ring(1., 0., t.cyan)
-        .child(action.symbol().draw(16., t.muted))
-        .child(literal(title, UI_BODY, t.ink).grow(1.).min_w(0.).wrap())
-        .on_press_tx(move |s: &mut State, tx| invoke(s, action, tx, t.light));
-    if !shortcut.is_empty() {
-        item = item.child(
-            literal(shortcut, MONO, t.muted)
-                .px(6.)
-                .py(2.)
-                .fill(t.field)
-                .radius(4.),
-        );
-    }
-    item
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1751,7 +1557,7 @@ mod tests {
     }
 
     #[test]
-    fn experiments_command_without_records_and_return_by_named_run_tab() {
+    fn experiments_command_without_records_and_return_to_the_named_analysis() {
         let mut s = State::default();
         s.ui.language = Language::Chinese;
         let mut rt = Runtime::new(s, super::super::view, (540., 520.), Env::default());
@@ -1775,13 +1581,13 @@ mod tests {
         settle(&mut rt);
         assert!(!rt.state.experiments_open);
         assert_eq!(
-            element(&rt, "run-tab-name-42").text.as_deref(),
+            element(&rt, "signal-heading").text.as_deref(),
             Some("Trial A")
         );
-        assert!(rt.find("signal-heading").is_none());
+        assert_eq!(element(&rt, "current-run-42").text.as_deref(), Some("#42"));
         tap(&mut rt, "experiments-toggle");
-        assert!(rt.find("run-tab-42").is_some() && rt.find("experiments-scroll").is_some());
-        tap(&mut rt, "run-tab-42");
+        assert!(rt.find("current-run-42").is_some() && rt.find("experiments-scroll").is_some());
+        tap(&mut rt, "nav-analysis");
         assert!(rt.find("timeline-panel").is_some() && !rt.state.experiments_open);
     }
 
@@ -1821,6 +1627,7 @@ mod tests {
                 assert!(!element(&rt, key).text_cut, "{key}");
             }
             assert!(rt.find("timeline-panel").is_none() && rt.find("cm-diagnostics").is_none());
+            assert!(rt.find("export").is_none() && rt.find("split-analysis").is_none());
             tap(&mut rt, "l2c-prev");
             assert_eq!(rt.state.cursor(), 0);
             tap(&mut rt, "l2c-next");
@@ -1833,9 +1640,67 @@ mod tests {
         }
     }
 
+    fn demo_entry(id: i64, outcome: crate::Outcome) -> crate::Record {
+        crate::Record {
+            id,
+            source: Source::Demo,
+            settings: crate::demo::settings(),
+            outcome,
+            started_at: 0,
+            samples: 1,
+            scans: 0,
+            detected: false,
+            message: None,
+        }
+    }
+
+    #[test]
+    fn status_cues_follow_the_selected_record_after_background_processing() {
+        use crate::{Outcome, Replay};
+        for outcome in [Outcome::Complete, Outcome::Failed, Outcome::Cancelled] {
+            let mut state = State::default();
+            state.ui.language = Language::English;
+            state.selection = Selection::History(Box::new(Replay {
+                entry: demo_entry(42, outcome),
+                data: (outcome == Outcome::Complete).then(crate::demo::run),
+                cursor: 0,
+            }));
+            state.status = Status::Running;
+            let t = theme(state.ui, true);
+            let mut rt = Runtime::new(state, super::super::view, (1568., 900.), Env::new(true, 1.));
+            rt.frame(0.2);
+            assert_eq!(element(&rt, "run-status-dot").fill, t.cyan);
+            rt.update(|s, _| s.paused = true);
+            settle(&mut rt);
+            assert_eq!(element(&rt, "run-status-dot").fill, t.amber);
+            rt.update(|s, _| {
+                s.paused = false;
+                s.status = Status::Error("Background job failed".into());
+            });
+            settle(&mut rt);
+            let status = element(&rt, "run-status");
+            assert_eq!(
+                status.text.unwrap(),
+                format!("Replay · {}", outcome.label())
+            );
+            assert_eq!(
+                element(&rt, "run-status-dot").fill,
+                archive_view::outcome_ink(outcome, t)
+            );
+            assert_eq!(
+                status.text_color,
+                Some(if outcome == Outcome::Failed {
+                    t.danger
+                } else {
+                    t.muted
+                })
+            );
+        }
+    }
+
     #[test]
     fn replay_feedback_survives_hidden_history_and_keeps_analysis_interactive() {
-        use crate::archive::{Archive, Outcome, Record, test_directory};
+        use crate::archive::{Archive, Outcome, test_directory};
         // Queue worker wakeups on a separate, unpumped handle so the Runtime can
         // inspect the pending frame without sleeps or a race against SQLite.
         let app = rune::App::new(rune::AppSpec::new(
@@ -1864,17 +1729,7 @@ mod tests {
             state.handle = Some(app.handle());
             state.runs_open = true;
             state.records = [42, 43]
-                .map(|id| Record {
-                    id,
-                    source: Source::Demo,
-                    settings: crate::demo::settings(),
-                    outcome: Outcome::Complete,
-                    started_at: 0,
-                    samples: 1,
-                    scans: 0,
-                    detected: false,
-                    message: None,
-                })
+                .map(|id| demo_entry(id, Outcome::Complete))
                 .to_vec();
             // Missing library forces a scheduling failure on the first request.
             state.open_replay(42);
@@ -2023,7 +1878,15 @@ mod tests {
                     .unwrap()
                     .starts_with(empty_hint)
             );
-            assert!(!element(&rt, "export").focusable);
+            assert!(rt.presented("export").is_none());
+            rt.set_viewport((1080., 760.), 1.);
+            settle(&mut rt);
+            assert!(rt.presented("export").is_none());
+            assert!(
+                !options(&rt.state)
+                    .iter()
+                    .any(|(action, _, _)| matches!(action, Action::Export | Action::Split))
+            );
         }
     }
 
@@ -2121,13 +1984,15 @@ mod tests {
             );
 
             let tab = element(&rt, "view-overview");
-            let line = element(&rt, "active-tab-underline");
-            assert_eq!((tab.fill, tab.radius), (Color::TRANSPARENT, 0.));
+            let selected = selection_fill(theme(rt.state.ui, true), true);
+            assert_eq!((tab.fill, tab.radius), (selected, CONTROL_RADIUS));
             assert!(tab.focusable);
             assert_eq!(tab.rect[0], nav.rect[0] + 12.);
-            assert_eq!(line.rect[2..], [20., 2.]);
-            near(line.rect[0] + 10., tab.rect[0] + tab.rect[2] / 2.);
-            near(bottom(line.rect), bottom(tab.rect) - 1.);
+            assert_eq!(tab.rect[3], CONTROL_SIZE);
+            near(
+                tab.rect[1] - nav.rect[1],
+                bottom(nav.rect) - bottom(tab.rect),
+            );
 
             if width >= COMPACT_WIDTH {
                 let runs = element(&rt, "runs-dock");
@@ -2173,18 +2038,12 @@ mod tests {
                 Some("view-iq")
             );
             assert_eq!(rt.cursor(), Cursor::Pointer);
-            assert!(
-                element(&rt, "active-tab-underline")
-                    .path
-                    .contains("/view-overview/")
-            );
+            assert_eq!(element(&rt, "view-overview").fill, selected);
             tap(&mut rt, "view-iq");
             assert!(rt.state.page == Page::Signal);
-            assert!(
-                element(&rt, "active-tab-underline")
-                    .path
-                    .contains("/view-iq/")
-            );
+            settle(&mut rt);
+            assert_eq!(element(&rt, "view-iq").fill, selected);
+            assert_eq!(element(&rt, "view-overview").fill, Color::TRANSPARENT);
         }
     }
 
@@ -2451,13 +2310,128 @@ mod tests {
         }
     }
 
-    #[test]
-    fn reduced_motion_lands_sidebar_layout_in_one_frame() {
+    fn example_with_motion(reduced: bool) -> Runtime<State> {
         let mut state = State::default();
         state.show_example();
         let mut rt = Runtime::new(state, super::super::view, (1568., 900.), Env::default());
-        rt.set_system_reduced_motion(true);
+        rt.set_system_reduced_motion(reduced);
         rt.frame(0.);
+        rt.frame(0.2);
+        rt
+    }
+
+    #[test]
+    fn epoch_press_keeps_the_edge_live_during_release_and_repeated_clicks() {
+        let mut rt = example_with_motion(false);
+        let next = "next-epoch";
+        let [x, y, w, h] = element(&rt, next).rect;
+        let (x, y) = (x + w - 0.5, y + h / 2.);
+        let previous = rt.presented("play");
+        let start = rt.state.cursor();
+        rt.pointer_down(x, y);
+        rt.frame(0.);
+        rt.frame(0.025);
+        let pressing = element(&rt, next);
+        assert!((0.90..1.).contains(&pressing.scale) && pressing.press > 0.);
+        assert_eq!(rt.state.cursor(), start);
+        rt.frame(0.06);
+        let held = element(&rt, next);
+        assert!(held.scale < pressing.scale && held.press == 1.);
+        assert_eq!(rt.presented("play"), previous);
+        rt.pointer_up(x, y);
+        rt.frame(0.);
+        assert_eq!(rt.state.cursor(), start + 1);
+        rt.frame(0.035);
+        let releasing = element(&rt, next);
+        assert!(held.scale < releasing.scale && releasing.scale < 1.);
+        for step in 2..=8 {
+            rt.pointer_down(x, y);
+            rt.frame(0.018);
+            rt.pointer_up(x, y);
+            rt.frame(0.012);
+            assert_eq!(rt.state.cursor(), start + step);
+            assert_eq!(rt.presented("play"), previous);
+        }
+        rt.frame(0.16);
+        let rest = element(&rt, next);
+        assert_eq!((rest.scale, rest.press), (1., 0.));
+        assert_eq!(rest.rect[2..], [w, h]);
+    }
+
+    #[test]
+    fn disabling_a_held_step_clears_its_feedback_before_it_can_be_used_again() {
+        for reduced in [false, true] {
+            let mut rt = example_with_motion(reduced);
+            let (x, y) = rt.find("first-epoch").unwrap();
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.frame(0.1);
+            rt.pointer_up(x, y);
+            rt.frame(1. / 120.);
+            assert_eq!(rt.state.cursor(), 0);
+            for key in ["first-epoch", "prev-epoch"] {
+                let [x, y, w, h] = element(&rt, key).rect;
+                rt.pointer_down(x + w / 2., y + h / 2.);
+                rt.frame(0.1);
+                let disabled = element(&rt, key);
+                assert!(!disabled.focusable);
+                assert_eq!(
+                    (disabled.scale, disabled.press),
+                    (1., 0.),
+                    "{key}, {reduced}"
+                );
+                rt.pointer_up(x + w / 2., y + h / 2.);
+                rt.frame(0.001);
+                assert_eq!(rt.state.cursor(), 0);
+            }
+            press(&mut rt, "next-epoch");
+            rt.frame(0.001);
+            let enabled = element(&rt, "first-epoch");
+            assert!(enabled.focusable);
+            assert_eq!((enabled.scale, enabled.press), (1., 0.));
+        }
+    }
+
+    #[test]
+    fn reduced_motion_shows_immediate_feedback_without_scaling() {
+        let mut rt = example_with_motion(true);
+        for key in ["next-epoch", "inspector-pin", "new-analysis"] {
+            let cursor = rt.state.cursor();
+            let (x, y) = rt.find(key).unwrap();
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.frame(1. / 120.);
+            let down = element(&rt, key);
+            assert_eq!((down.scale, down.press), (1., 1.), "{key}");
+            rt.pointer_up(x, y);
+            // Commit the action at release, then sample the first animation tick.
+            rt.frame(0.);
+            if key == "next-epoch" {
+                assert_eq!(rt.state.cursor(), cursor + 1);
+            }
+            rt.frame(1. / 120.);
+            let up = element(&rt, key);
+            assert_eq!((up.scale, up.press), (1., 0.), "{key}");
+        }
+    }
+
+    #[test]
+    fn cancelling_a_press_outside_the_icon_does_not_start_playback() {
+        let mut rt = example_with_motion(false);
+        let (x, y) = rt.find("play").unwrap();
+        rt.pointer_down(x, y);
+        rt.frame(0.1);
+        assert!(element(&rt, "play").scale < 1.);
+        rt.pointer_move(x, y - 50.);
+        rt.pointer_up(x, y - 50.);
+        rt.frame(0.16);
+        assert!(!rt.state.transport.playing);
+        assert_eq!(element(&rt, "play").scale, 1.);
+    }
+
+    #[test]
+    fn reduced_motion_lands_sidebar_layout_in_one_frame() {
+        let mut rt = example_with_motion(true);
         for (toggle, slot, pane) in [
             ("nav-runs", "runs-slot", "runs-dock"),
             ("nav-config", "configuration-slot", "configuration-dock"),
@@ -2540,12 +2514,9 @@ mod tests {
             for key in [
                 "workbench-logo",
                 "nav-runs",
-                "nav-analysis",
-                "export",
                 "experiments-toggle",
                 "commands",
                 "nav-config",
-                "focus-layout",
                 "open-settings",
             ] {
                 let ([x, y, w, h], _) = rt.presented(key).unwrap();
@@ -2554,6 +2525,17 @@ mod tests {
                     "{key}"
                 );
             }
+            assert!(rt.presented("nav-analysis").is_none());
+            assert!(rt.presented("export").is_none() && rt.presented("split-analysis").is_none());
+            for shortcut in ['E', '\\'] {
+                assert!(
+                    options(&rt.state)
+                        .iter()
+                        .any(|(_, _, key)| *key == command_key(shortcut))
+                );
+            }
+            tap(&mut rt, "nav-runs");
+            tap(&mut rt, "nav-analysis");
             assert_compact_timeline(&rt, "T + 4.000 s", None);
             let play = element(&rt, "play");
             assert_eq!(play.rect[2..], [28., 28.]);
@@ -2627,7 +2609,8 @@ mod tests {
         let ([_, _, standard_width, _], _) = rt.presented("analysis-dock").unwrap();
         let (configuration, _) = rt.presented("configuration-dock").unwrap();
 
-        tap(&mut rt, "focus-layout");
+        tap(&mut rt, "commands");
+        tap(&mut rt, "command-focus");
         settle(&mut rt);
         assert!(rt.state.focus_layout.is_some());
         assert_eq!(
@@ -2667,7 +2650,8 @@ mod tests {
         state.toggle_sidebar(Dock::Runs);
         let mut rt = Runtime::new(state, super::super::view, (540., 520.), Env::default());
         rt.frame(0.2);
-        tap(&mut rt, "focus-layout");
+        tap(&mut rt, "commands");
+        tap(&mut rt, "command-focus");
         assert!(rt.find("timeline").is_some());
         assert_eq!(
             element(&rt, "focus-layout").help.as_deref(),
@@ -2680,8 +2664,10 @@ mod tests {
         tap(&mut rt, "focus-layout");
         assert!(rt.find("runs-dock").is_some());
         assert!(rt.find("configuration-dock").is_none());
+        assert!(rt.find("focus-layout").is_none());
+        tap(&mut rt, "commands");
         assert_eq!(
-            element(&rt, "focus-layout").help.as_deref(),
+            element(&rt, "command-focus").label.as_deref(),
             Some("进入专注布局")
         );
     }
@@ -2701,13 +2687,15 @@ mod tests {
         tap(&mut rt, "commands");
         rt.update(|s, _| s.command.text = "enter focus".into());
         rt.frame(0.2);
-        tap(&mut rt, "action-0");
+        tap(&mut rt, "command-focus");
         assert!(rt.state.focus_layout.is_some());
 
         tap(&mut rt, "commands");
         rt.update(|s, _| s.command.text = "personal layout".into());
         rt.frame(0.2);
         assert!(rt.find("save-personal-layout").is_some());
+        let restore = element(&rt, "restore-personal-layout");
+        assert_eq!(restore.visible[2..], restore.rect[2..], "{restore:?}");
         tap(&mut rt, "restore-personal-layout");
         settle(&mut rt);
         assert!(rt.state.focus_layout.is_none());

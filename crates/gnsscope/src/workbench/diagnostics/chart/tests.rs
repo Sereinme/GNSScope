@@ -185,6 +185,7 @@ fn enter(rt: &mut Runtime<State>, part: &str, text: &str) {
 #[test]
 fn hover_uses_exact_missing_snapshot_without_seeking_and_wheel_keeps_anchor() {
     let mut rt = runtime();
+    assert!(rt.find("tracking-history-reset").is_none());
     rt.update(|s, _| s.transport.playing = true);
     let (x, y) = at(&rt, 0.35, 0.4);
     rt.pointer_move(x, y);
@@ -203,6 +204,8 @@ fn hover_uses_exact_missing_snapshot_without_seeking_and_wheel_keeps_anchor() {
     assert_eq!(element(&rt, "tracking-history-hover-readout").opacity, 0.0);
     tap(&mut rt, "reset");
     assert!(Id::Tracking.state(&rt.state).x.is_none());
+    assert!(rt.find("tracking-history-reset").is_none());
+    assert_eq!(rt.presented_focus_key(), Some("tracking-history"));
     click_at(&mut rt, 0.37, 0.6);
     assert_eq!(rt.state.cursor(), 2);
     assert!(!rt.state.transport.playing);
@@ -222,9 +225,18 @@ fn hover_uses_exact_missing_snapshot_without_seeking_and_wheel_keeps_anchor() {
 fn markers_follow_irregular_epochs_and_keep_missing_endpoints_empty() {
     let mut rt = runtime();
     let canvas = element(&rt, "tracking-history").rect;
+    let a = element(&rt, "tracking-history-mark-a").rect;
+    assert!(rt.find("tracking-history-clear-markers").is_none());
     tap(&mut rt, "mark-a");
     assert_eq!(element(&rt, "tracking-history").rect, canvas);
     click_at(&mut rt, 0.16, 0.5);
+    // The marker is still releasing. Its centre and the plot must stay fixed.
+    let marker = "tracking-history-mark-a";
+    assert_eq!(rt.find(marker), Some((a[0] + a[2] / 2., a[1] + a[3] / 2.)));
+    assert_eq!(element(&rt, "tracking-history").rect, canvas);
+    rt.frame(0.14);
+    assert_eq!(element(&rt, "tracking-history-mark-a").rect, a);
+    assert!(rt.find("tracking-history-clear-markers").is_some());
     tap(&mut rt, "mark-b");
     click_at(&mut rt, 0.38, 0.5);
     assert_eq!(rt.state.cursor(), 0);
@@ -257,6 +269,9 @@ fn markers_follow_irregular_epochs_and_keep_missing_endpoints_empty() {
     );
     tap(&mut rt, "clear-markers");
     assert_eq!(Id::Tracking.state(&rt.state).markers, [None; 2]);
+    assert!(rt.find("tracking-history-clear-markers").is_none());
+    assert_eq!(rt.presented_focus_key(), Some("tracking-history"));
+    assert_eq!(element(&rt, "tracking-history").rect, canvas);
 }
 
 #[test]
@@ -515,6 +530,27 @@ fn labsat_replay_candidate_trace_draws_each_isolated_epoch() {
 }
 
 #[test]
+fn short_rms_axis_keeps_half_step_limits_distinct_from_the_grid() {
+    let mut rt = runtime_at((1568., 900.));
+    rt.update(|s, _| {
+        s.show_example();
+        s.choose_page(Page::Signal);
+    });
+    rt.frame(0.4);
+    let mut labels: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| !e.exiting && e.path.contains("/iq-level-plot-panel/"))
+        .filter_map(|e| Some((e.rect[1], e.text?.parse::<f64>().ok()?)))
+        .collect();
+    labels.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert_eq!(
+        labels.iter().map(|(_, value)| *value).collect::<Vec<_>>(),
+        [-14.5, -15., -16., -16.5]
+    );
+}
+
+#[test]
 fn box_and_manual_axis_guard_invalid_ranges_and_expanded_returns_with_escape() {
     let mut rt = runtime();
     tap(&mut rt, "box-zoom");
@@ -554,6 +590,44 @@ fn box_and_manual_axis_guard_invalid_ranges_and_expanded_returns_with_escape() {
     assert!(rt.state.diagnostics.charts.expanded.is_none());
     assert_eq!(rt.state.focus_prn, Some(16));
     assert_eq!(Id::Tracking.state(&rt.state).x, Some(range));
+}
+
+#[test]
+fn satellite_selection_and_trace_visibility_have_distinct_keyboard_targets() {
+    for size in [(540., 520.), (1080., 760.), (1568., 900.)] {
+        let mut rt = runtime_at(size);
+        let plot = element(&rt, "tracking-history").rect;
+        let select = element(&rt, "tracking-prn-g24").rect;
+        let toggle = element(&rt, "tracking-history-legend-g24").rect;
+        assert_eq!(toggle[1], select[1]);
+        assert_eq!(toggle[0] + toggle[2], select[0]);
+        for (key, action, focused, visible) in [
+            (
+                "tracking-history-legend-g24",
+                Key::Text(" ".into()),
+                16,
+                false,
+            ),
+            ("tracking-prn-g24", Key::Enter, 24, false),
+            ("tracking-history-legend-g24", Key::Enter, 24, true),
+            ("tracking-prn-g16", Key::Text(" ".into()), 16, true),
+        ] {
+            rt.update(move |_, tx| tx.focus(key, true));
+            rt.frame(0.2);
+            rt.key(KeyEvent {
+                key: action,
+                mods: Mods::default(),
+            });
+            rt.frame(0.2);
+            assert_eq!(rt.state.focus_prn, Some(focused));
+            assert_eq!(Id::Tracking.state(&rt.state).visible(24), visible);
+            assert_eq!(rt.presented_focus_key(), Some(key));
+            assert!(!rt.state.transport.playing);
+            assert_eq!(element(&rt, "tracking-history").rect, plot);
+            assert_eq!(element(&rt, "tracking-prn-g24").rect, select);
+            assert_eq!(element(&rt, "tracking-history-legend-g24").rect, toggle);
+        }
+    }
 }
 
 #[test]

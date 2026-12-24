@@ -1,5 +1,7 @@
 //! Installation only receives a fully downloaded, authenticated package.
 use super::*;
+#[cfg(target_os = "macos")]
+use std::process::Stdio;
 use tempfile::TempDir;
 
 pub struct Staged {
@@ -47,11 +49,19 @@ pub(super) fn unpack(file: &Path, mount: &Path, target: &Path, tag: &str) -> io:
     run(Command::new("/usr/bin/codesign")
         .args(["--verify", "--deep", "--strict"])
         .arg(target))?;
-    for (key, expected) in [
+    check_bundle(target, Some(tag))
+}
+
+#[cfg(target_os = "macos")]
+fn check_bundle(target: &Path, tag: Option<&str>) -> io::Result<()> {
+    let fields = [
         ("CFBundleIdentifier", "org.gnsscope.workbench"),
         ("CFBundleExecutable", "GNSScope"),
-        ("CFBundleShortVersionString", tag.trim_start_matches('v')),
-    ] {
+    ];
+    for (key, expected) in fields
+        .into_iter()
+        .chain(tag.map(|v| ("CFBundleShortVersionString", v.trim_start_matches('v'))))
+    {
         let field = Command::new("/usr/bin/plutil")
             .args(["-extract", key, "raw", "-o", "-"])
             .arg(target.join("Contents/Info.plist"))
@@ -69,10 +79,22 @@ pub(super) fn unpack(file: &Path, mount: &Path, target: &Path, tag: &str) -> io:
 #[cfg(target_os = "macos")]
 fn current_bundle() -> io::Result<PathBuf> {
     let exe = env::current_exe()?.canonicalize()?;
-    if !exe.ends_with("GNSScope.app/Contents/MacOS/GNSScope") || exe.starts_with("/Volumes") {
+    application_at(&exe)
+}
+
+#[cfg(target_os = "macos")]
+fn application_at(exe: &Path) -> io::Result<PathBuf> {
+    let app = exe.ancestors().nth(3).ok_or(io::ErrorKind::Unsupported)?;
+    if !exe.ends_with("Contents/MacOS/GNSScope")
+        || exe.starts_with("/Volumes")
+        || app.extension().is_none_or(|ext| ext != "app")
+        || app
+            .components()
+            .any(|part| part.as_os_str() == "AppTranslocation")
+    {
         return Err(io::ErrorKind::Unsupported.into());
     }
-    Ok(exe.ancestors().nth(3).unwrap().to_owned())
+    Ok(app.to_owned())
 }
 
 pub(super) fn supported() -> bool {
@@ -86,7 +108,12 @@ pub(super) fn supported() -> bool {
 
 #[cfg(target_os = "macos")]
 pub(super) fn stage(dir: TempDir, file: PathBuf, offer: &Offer) -> io::Result<Staged> {
-    let current = current_bundle()?;
+    stage_at(dir, file, offer, current_bundle()?)
+}
+
+#[cfg(target_os = "macos")]
+fn stage_at(dir: TempDir, file: PathBuf, offer: &Offer, current: PathBuf) -> io::Result<Staged> {
+    check_bundle(&current, None)?;
     // Stage beside the installed application so the final exchange is atomic.
     let directory = staging_directory(current.parent().unwrap())?;
     let target = directory.path().join("GNSScope.app");
@@ -292,6 +319,125 @@ fn bundle_exchange_restores_previous_app_on_launch_failure() -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn copied_and_renamed_apps_support_updates_but_mounted_or_translocated_apps_do_not() {
+    for (path, allowed) in [
+        ("/Applications/GNSScope.app", true),
+        ("/Applications/GNSScope Workbench.app", true),
+        ("/Volumes/Installer/GNSScope.app", false),
+        ("/private/new/AppTranslocation/tmp/GNSScope.app", false),
+        ("/Applications/Other", false),
+    ] {
+        assert_eq!(
+            application_at(&Path::new(path).join("Contents/MacOS/GNSScope")).is_ok(),
+            allowed
+        );
+    }
+    assert!(application_at(Path::new("/usr/bin/gnsscope")).is_err());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "two official DMGs, a disposable renamed app and an isolated run library"]
+fn automatic_upgrade_of_disposable_copy() -> io::Result<()> {
+    // The real 0.8.1 → 0.8.2 pair lets development builds exercise the stable
+    // upgrade path without changing the version of the running program.
+    let root = tempfile::tempdir()?;
+    let current = root.path().join("GNSScope Workbench.app");
+    let previous = PathBuf::from(env::var_os("GNSSCOPE_TEST_DMG").unwrap());
+    let next = PathBuf::from(env::var_os("GNSSCOPE_CANDIDATE_DMG").unwrap());
+    let digest = "8d1453ec15078b42409f3dc69887636c4a4a90cfb9937205a0ce4bd98b71d7e6";
+    let name = "GNSScope-v0.8.2-macos-arm64.dmg";
+    let offer = public_offer(
+        &format!("{digest}  {name}"),
+        "0.8.1",
+        Route::GitHub,
+        "macos-arm64.dmg",
+    )
+    .unwrap()
+    .unwrap();
+    let dir = staging_directory(root.path())?;
+    let file = dir.path().join(name);
+    copy_verified(
+        fs::File::open(&next)?,
+        &mut fs::File::create_new(&file)?,
+        offer.asset.as_ref().unwrap(),
+        |_| {},
+    )?;
+    assert!(provenance::authorized(
+        include_str!("v0.8.2.sigstore.json"),
+        &offer.tag,
+        name,
+        digest
+    ));
+    unpack(&previous, &root.path().join("old"), &current, "v0.8.1")?;
+    let staged = stage_at(dir, file, &offer, current.clone())?;
+    let db = root.path().join("runs.sqlite3");
+    let mut main = State {
+        archive: Some(crate::Archive::at(db.clone()).unwrap()),
+        ..Default::default()
+    };
+    let mut settings = SettingsWindow::new();
+    settings.prefs.auto_update = true;
+    settings.prefs.auto_install = true;
+    main.ui = settings.prefs;
+    main.pending_update = settings.pending.clone();
+    settings.download_complete(offer, Ok(staged));
+    assert!(matches!(settings.update, Status::Ready(_)) && main.pending_update.scheduled());
+    main.transport.playing = true;
+    assert!(main.take_scheduled_update().is_none());
+    main.transport.playing = false;
+    main.queue
+        .push_back((crate::Source::Demo, Default::default()));
+    assert!(main.take_scheduled_update().is_none());
+    main.queue.clear();
+    settings.defer_update();
+    assert!(main.take_scheduled_update().is_none());
+    settings.pending.schedule(true);
+    let old = settings.prefs;
+    settings.prefs.auto_install = false;
+    settings.update_preferences_changed(old);
+    assert!(main.take_scheduled_update().is_none());
+    settings.prefs = old;
+    settings.pending.schedule(true);
+    main.close_workbench();
+    main.close_workbench();
+    assert!(main.archive_error.is_none() && main.replays.closed);
+    assert!(settings.pending.take().is_none());
+    let staged = ON_EXIT.lock().unwrap().take().unwrap();
+    let tree = root.path().join("about.json");
+    let script = root.path().join("script.json");
+    fs::write(
+        &script,
+        r#"[{"t":0.2,"type":"tap","key":"settings-about"}]"#,
+    )?;
+    staged.exchange_and_launch(|app| {
+        assert_eq!(app, current);
+        check_bundle(app, Some("v0.8.2"))?;
+        run(Command::new(app.join("Contents/MacOS/GNSScope"))
+            .env("GNSSCOPE_RUNE_LIBRARY", &db)
+            .env("GNSSCOPE_SPLASH", "0")
+            .current_dir(root.path())
+            .args([
+                "--window", "settings", "--size", "548x608", "--at", "1", "--settle", "--script",
+            ])
+            .arg(&script)
+            .arg("--tree")
+            .arg(&tree))?;
+        let data: serde_json::Value = serde_json::from_slice(&fs::read(&tree)?)?;
+        assert!(
+            data["elements"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["key"] == "about-version"
+                    && e["text"].as_str().unwrap().starts_with("v0.8.2  ·"))
+        );
+        Ok(Launch::Ready)
+    })
 }
 
 #[cfg(target_os = "macos")]

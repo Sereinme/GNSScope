@@ -3,7 +3,7 @@ use crate::{Archive, Record, Source, actions, archive, demo, preferences, workbe
 use rune::{App, AppSpec, Env, Key, KeyEvent, PointerButton, Runtime, runtime::ElementInfo};
 use std::path::Path;
 
-mod run_tabs;
+mod records;
 
 fn preview() -> State {
     let mut s = State::default();
@@ -76,6 +76,100 @@ fn runtime_state(size: (f32, f32), state: State) -> Runtime<State> {
         .headless_runtime(size, Env::new(true, 1.));
     frame(&mut rt);
     rt
+}
+
+fn activate_key(rt: &mut Runtime<State>, key: &'static str, input: Key) {
+    rt.update(move |_, tx| tx.focus(key, true));
+    frame(rt);
+    assert_eq!(rt.presented_focus_key(), Some(key));
+    send(rt, input);
+    assert!(!rt.state.transport.playing, "{key} started replay");
+}
+
+#[test]
+fn keyboard_sort_selection_and_pins_preserve_the_cursor() {
+    let mut s = preview();
+    s.ui.language = preferences::Language::English;
+    let mut rt = runtime_state((1568., 900.), s);
+    let space = || Key::Text(" ".into());
+    let before = rt.state.cursor();
+    assert!(rt.find("sat-sort-STATE").is_none());
+    let first =
+        |rt: &Runtime<State>| find(rt, None, "sat-g03").rect[1] < find(rt, None, "sat-g31").rect[1];
+    assert!(first(&rt));
+    activate_key(&mut rt, "sat-sort-PRN", space());
+    assert!(!first(&rt));
+    assert_eq!(
+        find(&rt, None, "sat-sort-PRN").help.as_deref(),
+        Some("Sort by PRN · Descending")
+    );
+    activate_key(&mut rt, "sat-sort-PRN", Key::Enter);
+    assert!(first(&rt));
+    activate_key(&mut rt, "sat-g16", space());
+    assert_eq!(rt.state.focus_prn, Some(16));
+    tap(&mut rt, "view-tracking");
+    activate_key(&mut rt, "tracking-single-toggle", space());
+    assert_eq!(
+        find(&rt, None, "tracking-single-prn-value").text.as_deref(),
+        Some("G16")
+    );
+    activate_key(&mut rt, "tracking-single-toggle", Key::Enter);
+    activate_key(&mut rt, "tracking-history-mark-a", space());
+    assert_eq!(rt.presented_focus_key(), Some("tracking-history"));
+    send(&mut rt, Key::Enter);
+    assert_eq!(
+        find(&rt, None, "tracking-history-measure-a")
+            .text
+            .as_deref(),
+        Some("4 s")
+    );
+    tap(&mut rt, "view-position");
+    assert!(rt.find("position-pin-1").is_none());
+    activate_key(&mut rt, "position-pin-0", space());
+    assert!(find(&rt, None, "position-pin-1").focusable);
+    activate_key(&mut rt, "position-pin-1", Key::Enter);
+    assert!(rt.find("position-pin-1").is_none());
+    assert_eq!(rt.presented_focus_key(), Some("position-pin-0"));
+    assert_eq!(rt.state.cursor(), before);
+}
+
+#[test]
+fn replay_boundaries_and_figure_export_keep_keyboard_focus() {
+    let mut rt = runtime_state((1568., 900.), preview());
+    activate_key(&mut rt, "first-epoch", Key::Enter);
+    assert_eq!(rt.state.cursor(), 0);
+    assert_eq!(rt.presented_focus_key(), Some("next-epoch"));
+    for key in ["first-epoch", "prev-epoch"] {
+        assert!(!find(&rt, None, key).focusable);
+    }
+    activate_key(&mut rt, "next-epoch", Key::Text(" ".into()));
+    assert_eq!(rt.state.cursor(), 1);
+    activate_key(&mut rt, "last-epoch", Key::Enter);
+    assert_eq!(rt.state.cursor(), rt.state.last());
+    assert_eq!(rt.presented_focus_key(), Some("prev-epoch"));
+    for key in ["last-epoch", "next-epoch"] {
+        assert!(!find(&rt, None, key).focusable);
+    }
+    activate_key(&mut rt, "prev-epoch", Key::Text(" ".into()));
+    let before = rt.state.cursor();
+    assert_eq!(before + 1, rt.state.last());
+    tap(&mut rt, "view-iq");
+    activate_key(&mut rt, "spectrum-export", Key::Text(" ".into()));
+    assert_eq!(rt.presented_focus_key(), Some("paper-svg"));
+    for key in [
+        "paper-svg",
+        "paper-pdf",
+        "paper-png",
+        "paper-csv",
+        "paper-json",
+    ] {
+        let control = find(&rt, None, key);
+        assert!(control.focusable && control.rect[3] == 28.);
+    }
+    send(&mut rt, Key::Escape);
+    assert!(rt.find("paper-svg").is_none());
+    assert_eq!(rt.presented_focus_key(), Some("spectrum-export"));
+    assert_eq!(rt.state.cursor(), before);
 }
 
 #[test]
@@ -822,8 +916,8 @@ fn split_routes_pointer_commands_and_inspector_and_survives_resize() {
         assert_compact_switcher(&rt, Side::Right, "Observations", "close-right-pane");
         assert_eq!(rt.state.focus_prn, Some(16));
         assert_eq!(rt.state.cursor_ms(), 4100);
+        assert!(rt.find("split-analysis").is_none());
         for key in [
-            "split-analysis",
             "navigation-back",
             "navigation-forward",
             "analysis-pane-switcher",
@@ -1102,12 +1196,8 @@ fn escape_closes_commands_before_cancelling_a_pending_replay() {
     let mut rt = runtime_state((1568., 900.), state);
     send(&mut rt, Key::Command('k'));
     assert_eq!(rt.presented_focus_key(), Some("command-query"));
-    // Rune releases the text field before Escape reaches the app shortcut.
     send(&mut rt, Key::Escape);
-    assert_ne!(rt.presented_focus_key(), Some("command-query"));
-    assert!(rt.state.shortcuts);
-    assert_eq!(rt.state.loading_replay(), Some(first));
-    send(&mut rt, Key::Escape);
+    assert_eq!(rt.presented_focus_key(), Some("commands"));
     assert!(!rt.state.shortcuts);
     assert_eq!(rt.state.loading_replay(), Some(first));
     send(&mut rt, Key::Escape);
@@ -1159,13 +1249,14 @@ fn headless_close_and_restart_restore_the_completed_workspace() {
     // Both runs have a Tracking button, so wait for the actual replay selection.
     let script = format!(
         r#"[
-        {{"t":0.04,"type":"mark","name":"initial","key":"run-tab-active-{newer}","wait_s":10}},
+        {{"t":0.04,"type":"mark","name":"initial","key":"current-run-{newer}","wait_s":10}},
         {{"t":0.12,"type":"tap","key":"record-{older}"}},
-        {{"t":0.24,"type":"mark","name":"selected","key":"run-tab-active-{older}","wait_s":10}},
+        {{"t":0.24,"type":"mark","name":"selected","key":"current-run-{older}","wait_s":10}},
         {{"t":0.30,"type":"tap","key":"view-tracking","wait_s":10}},
         {{"t":0.48,"type":"tap","key":"tracking-prn-g31"}},
         {{"t":0.66,"type":"tap","key":"tracking-single-toggle"}},
-        {{"t":0.84,"type":"tap","key":"split-analysis"}},
+        {{"t":0.84,"type":"tap","key":"commands"}},
+        {{"t":0.99,"type":"tap","key":"command-split"}},
         {{"t":1.12,"type":"tap","key":"sat-g16"}},
         {{"t":1.35,"type":"tap","key":"play"}},
         {{"t":2.10,"close_request":true}}

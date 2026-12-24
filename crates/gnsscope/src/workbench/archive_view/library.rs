@@ -278,6 +278,8 @@ mod tests {
             );
             rt.frame(0.);
             assert!(rt.find("project-editor").is_none());
+            assert!(rt.find("project-switch").is_none());
+            assert!(rt.find("project-clear").is_none());
             assert!(rt.find("new-analysis").is_some());
             assert!(rt.find("archive-search").is_none());
             assert!(rt.find("recording-groups").is_none());
@@ -285,7 +287,7 @@ mod tests {
             tap(&mut rt, "archive-group");
             assert!(rt.find("recording-toggle-2").is_some());
             assert!(rt.find("recording-toggle-1").is_none());
-            tap(&mut rt, "project-switch");
+            tap(&mut rt, "archive-filters");
             tap(&mut rt, "project-new");
             rt.update(|s, _| s.projects.name = TextEdit::new("北站"));
             rt.frame(0.02);
@@ -294,7 +296,7 @@ mod tests {
             tap(&mut rt, "recording-project-2");
             tap(&mut rt, "project-target-1");
             tap(&mut rt, "project-save");
-            tap(&mut rt, "project-switch");
+            tap(&mut rt, "archive-filters");
             tap(&mut rt, "project-select-1");
             assert!(rt.find("record-1").is_some());
             tap(&mut rt, "project-add-recording");
@@ -323,8 +325,11 @@ mod tests {
                 "record-2",
                 "run-more-2",
                 "run-starred-2",
+                "record-status-2",
+                "record-time-2",
                 "archive-search",
-                "project-switch",
+                "project-clear",
+                "archive-clear-filters",
             ] {
                 let elements = rt.elements();
                 let mut matching = elements.iter().filter(|el| el.key.as_deref() == Some(key));
@@ -335,9 +340,39 @@ mod tests {
                     "{key} {x} {width}"
                 );
             }
+            let elements = rt.elements();
+            let mut end = 0.;
+            for key in [
+                "record-name-2",
+                "run-starred-2",
+                "record-status-2",
+                "record-time-2",
+                "run-more-2",
+            ] {
+                let e = elements
+                    .iter()
+                    .find(|el| el.key.as_deref() == Some(key))
+                    .unwrap();
+                assert!(
+                    e.rect[0] >= end && e.visible[2] == e.rect[2],
+                    "{key}: {e:?}"
+                );
+                end = e.rect[0] + e.rect[2];
+            }
             tap(&mut rt, "archive-filters");
             tap(&mut rt, "archive-group");
             assert!(rt.find("recording-groups").is_none());
+            tap(&mut rt, "archive-filters");
+            tap(&mut rt, "archive-failed");
+            rt.update(|s, _| s.archive_query = TextEdit::new("Signal"));
+            rt.frame(0.2);
+            tap(&mut rt, "project-clear");
+            assert!(rt.state.projects.scope == Scope::All);
+            assert!(rt.state.projects.favorites);
+            assert_eq!(rt.state.archive_filter, Some(Outcome::Failed));
+            assert_eq!(rt.state.archive_query.text, "Signal");
+            assert!(rt.find("project-clear").is_none());
+            assert!(rt.find("record-1").is_none());
             tap(&mut rt, "record-2");
             assert_eq!(rt.state.history().unwrap().entry.id, 2);
             assert!(rt.find("runs-copy-settings").is_none());

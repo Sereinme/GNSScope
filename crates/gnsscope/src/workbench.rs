@@ -2,7 +2,7 @@ use crate::receiver::Source;
 use crate::{Dock, Selection, State, Status};
 
 mod archive_view;
-pub(crate) use archive_view::{RunMenu, open_search};
+pub(crate) use archive_view::{Landmarks, RunMenu, open_search};
 mod cm_view;
 pub(crate) mod comparison;
 mod config_view;
@@ -22,6 +22,7 @@ mod loss_view;
 pub(crate) mod paper;
 mod research_view;
 mod shell;
+pub(crate) use shell::Action as CommandAction;
 mod sidebar;
 use crate::{
     i18n,
@@ -38,21 +39,23 @@ use rune::{
     Color, Cursor, Cx, El, Phase, ScrollSpec, Shape, Transition, canvas, canvas_with, col, el, row,
     text,
 };
-pub(crate) use timeline::Scrub;
+pub(crate) use timeline::{MarkerCache, Scrub};
 
 pub(crate) const TITLEBAR_HEIGHT: f32 = 44.0;
 const PANEL_INSET: f32 = 12.0;
 const ITEM_GAP: f32 = 4.0;
 const RELATED_GAP: f32 = 8.0;
 const GROUP_GAP: f32 = 16.0;
-const CONTROL_RADIUS: f32 = 4.0;
+const CONTROL_RADIUS: f32 = 6.0;
 const CONTROL_SIZE: f32 = 28.;
 const PLOT_PAD: f32 = 7.0;
 const SPECTRUM_FLOOR: f32 = -100.0;
+const AXIS_LABEL: TextStyle = TextStyle::new(10.5, 540.0).mono().tracking(0.08);
 
 #[derive(Clone, Copy)]
 struct Theme {
     light: bool,
+    reduced_motion: bool,
     content_width: f32,
     base: Color,
     panel: Color,
@@ -70,12 +73,26 @@ struct Theme {
     danger: Color,
 }
 
+impl Theme {
+    fn for_window<S: 'static>(ui: Preferences, cx: &Cx<S>) -> Self {
+        Self {
+            reduced_motion: cx.system_reduced_motion() || cx.is_reduced_motion(),
+            ..theme(ui, cx.system_dark())
+        }
+    }
+
+    fn stacked(self) -> bool {
+        self.content_width - 2. * PANEL_INSET < 745.
+    }
+}
+
 fn theme(ui: Preferences, system_dark: bool) -> Theme {
     let light = ui.scheme.is_light(system_dark);
     let accent = color(ui.palette.accent_hex(ui.accent, light));
     match (ui.palette, light) {
         (Palette::Graphite, false) => Theme {
             light,
+            reduced_motion: false,
             content_width: 0.,
             base: color("#111214"),
             panel: color("#17181b"),
@@ -94,6 +111,7 @@ fn theme(ui: Preferences, system_dark: bool) -> Theme {
         },
         (Palette::Graphite, true) => Theme {
             light,
+            reduced_motion: false,
             content_width: 0.,
             base: color("#f2f2f4"),
             panel: color("#ffffff"),
@@ -112,6 +130,7 @@ fn theme(ui: Preferences, system_dark: bool) -> Theme {
         },
         (Palette::ClassicBlue, true) => Theme {
             light,
+            reduced_motion: false,
             content_width: 0.,
             base: color("#e6edf3"),
             panel: color("#fdfefe"),
@@ -130,6 +149,7 @@ fn theme(ui: Preferences, system_dark: bool) -> Theme {
         },
         (Palette::ClassicBlue, false) => Theme {
             light,
+            reduced_motion: false,
             content_width: 0.,
             base: color("#0c121b"),
             panel: color("#131e2b"),
@@ -210,9 +230,103 @@ fn source_title(source: &Source) -> String {
 fn literal(value: impl Into<String>, style: TextStyle, ink: Color) -> El {
     text(value.into()).font(style).color(ink)
 }
+fn editor(t: Theme, edit: &rune::TextEdit, style: TextStyle) -> El {
+    rune::text_input(edit, style)
+        .min_w(0.)
+        .padding(6.)
+        .color(t.ink)
+}
+
+fn input_field(t: Theme, edit: &rune::TextEdit, style: TextStyle) -> El {
+    editor(t, edit, style)
+        .radius(CONTROL_RADIUS)
+        .fill(t.field)
+        .hover(t.ink.alpha(0.055))
+        .border(1., t.border)
+        .focus_ring(1., 0., t.cyan)
+}
+
+fn value_input(t: Theme, edit: &rune::TextEdit) -> El {
+    input_field(t, edit, MONO).single_line().h(CONTROL_SIZE)
+}
+
+fn empty_message(t: Theme, message: impl Into<String>) -> El {
+    label(message, BODY, t.quiet).min_w(0.).wrap()
+}
 fn panel(t: Theme) -> El {
     col().padding(PANEL_INSET).gap(RELATED_GAP).fill(t.panel)
 }
+fn popup(t: Theme) -> El {
+    col().radius(8.).fill(t.chrome).border(1., t.border).shadow(
+        4.,
+        16.,
+        Color::BLACK.alpha(if t.light { 0.16 } else { 0.45 }),
+    )
+}
+fn selection_fill(t: Theme, selected: bool) -> Color {
+    if selected {
+        t.ink.alpha(if t.light { 0.075 } else { 0.10 })
+    } else {
+        Color::TRANSPARENT
+    }
+}
+
+fn navigation(control: El, t: Theme, selected: bool) -> El {
+    control
+        .role("button")
+        .focusable(true)
+        .focus_ring(1., 0., t.cyan)
+        .cursor(Cursor::Pointer)
+        .hover_group()
+        .radius(CONTROL_RADIUS)
+        .fill(selection_fill(t, selected))
+        .hover(t.ink.alpha(0.055))
+        .press(t.ink.alpha(0.10))
+}
+
+/// Keep numeric headings right-aligned with their values when sorting changes.
+fn sort_header(
+    t: Theme,
+    title: &str,
+    short: Option<&str>,
+    width: f32,
+    right: bool,
+    descending: Option<bool>,
+) -> El {
+    let title = i18n::tr(title);
+    let action = format!("{} {title}", i18n::tr("Sort by"));
+    let order = match descending {
+        Some(true) => i18n::tr("Descending"),
+        Some(false) => i18n::tr("Ascending"),
+        None => String::new(),
+    };
+    let ink = if descending.is_some() { t.ink } else { t.quiet };
+    let head = navigation(row(), t, false)
+        .label(&action)
+        .help(if order.is_empty() {
+            action
+        } else {
+            format!("{action} · {order}")
+        })
+        .a11y_value(order)
+        .w(width)
+        .min_w(width)
+        .grow(1.)
+        .h(24.)
+        .center_y()
+        .gap(2.);
+    let arrow = descending.map(|down| if down { Icon::Down } else { Icon::Up }.draw(12., ink));
+    let name = literal(short.map(i18n::tr).unwrap_or(title), UI_DETAIL, ink)
+        .group_color(t.ink)
+        .min_w(0.)
+        .truncate();
+    if right {
+        head.justify_end().children(arrow).child(name)
+    } else {
+        head.child(name).children(arrow)
+    }
+}
+
 fn switch_indicator(t: Theme, enabled: bool) -> El {
     row()
         .center_y()
@@ -269,7 +383,13 @@ fn button(t: Theme, key: &'static str, title: &'static str, accent: bool, disabl
     // Reserve the solid accent for commands that advance the workflow.
     let tool = matches!(
         key,
-        "metric" | "play-rate" | "reference-iq" | "synthetic-iq" | "demo-observations"
+        "metric"
+            | "play-rate"
+            | "reference-iq"
+            | "synthetic-iq"
+            | "demo-observations"
+            | "load-settings"
+            | "save-settings"
     );
     let primary = accent && !disabled;
     let fill = if primary { t.cyan } else { Color::TRANSPARENT };
@@ -283,9 +403,7 @@ fn button(t: Theme, key: &'static str, title: &'static str, accent: bool, disabl
         t.ink
     };
     let icon = match key {
-        "settings-reset" => Some(Icon::Reset),
         "choose-data" => Some(Icon::Folder),
-        "settings-done" => Some(Icon::Check),
         "start-analysis" | "launch-file" => Some(Icon::Play),
         "pin-baseline" => Some(Icon::Pin),
         _ => None,
@@ -304,7 +422,7 @@ fn button(t: Theme, key: &'static str, title: &'static str, accent: bool, disabl
         .center()
         .gap(ITEM_GAP)
         .px(if tool { 7. } else { 11. })
-        .h(26.)
+        .h(CONTROL_SIZE)
         .radius(CONTROL_RADIUS)
         .fill(fill)
         .hover(if disabled {
@@ -323,20 +441,21 @@ fn button(t: Theme, key: &'static str, title: &'static str, accent: bool, disabl
         })
         .focus_ring(1.5, 1., t.cyan);
     if let Some(glyph) = icon {
-        control = control.child(glyph.draw(16., fg));
+        control = icons::with_leading_icon(control, t, glyph, fg, disabled);
     }
-    let font = TextStyle::new(11.5, if primary { 560. } else { 450. });
+    let font = TextStyle::new(12., if primary { 540. } else { 440. }).lh(16.);
     control.child(label(title, font, fg))
 }
 
 pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     i18n::render(state.ui.language, || {
-        let t = theme(state.ui, cx.system_dark());
+        let t = Theme::for_window(state.ui, cx);
         cx.help_look(icons::help_look(t));
         let feedback = ReplayFeedback::current(state);
-        let launch = state.launch.as_ref().filter(|_| {
-            feedback.is_none() && !cx.system_reduced_motion() && !cx.is_reduced_motion()
-        });
+        let launch = state
+            .launch
+            .as_ref()
+            .filter(|_| feedback.is_none() && !t.reduced_motion);
         let root = shell::view(state, t, cx, launch.is_some(), feedback);
         // A second request for the same ID can reuse the mounted button.
         if matches!(feedback, Some(ReplayFeedback::Loading(_))) {

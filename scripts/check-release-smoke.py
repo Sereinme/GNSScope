@@ -115,7 +115,9 @@ def smoke(binary, output, upgrade_stage=None):
         if not resuming:
             capture('prepare-demo', 1, tap('configuration-tab'), tap('demo-observations'), ready,
                     tap('view-tracking'), tap('tracking-prn-g16'), dict(type='key', name='Right'))
-            capture('prepare-settings', 1, tap('language-zh'), tap('scheme-light'), settings=True)
+            general = capture('prepare-settings', 1, tap('language-zh'), settings=True)
+            appearance = [tap('settings-appearance')] if 'settings-appearance' in general else []
+            capture('prepare-theme', 1, *appearance, tap('scheme-light'), settings=True)
         expected = json.loads(evidence.read_bytes()) if resuming else None
         for name in (('upgraded', 'upgraded-restart') if resuming else ('previous',)):
             view = capture(name, 1, ready)
@@ -158,17 +160,22 @@ def smoke(binary, output, upgrade_stage=None):
             and archived[0][2] == 'Complete' and bool(json.loads(archived[0][4])['epochs']),
             'The demo did not produce a complete archived snapshot')
 
-    light = capture('chinese-light-settings', 1.5, tap('language-zh'), tap('scheme-light'), settings=True)
+    light = capture('chinese-light-settings', 1.5, tap('language-zh'), tap('settings-appearance'), tap('scheme-light'), settings=True)
     require(light['settings-window']['fill'] == '#f2f2f4ff' and light['settings-title']['text'] == '设置'
             and visible(light['settings-title'], (640, 640)), 'Chinese light settings did not render')
 
     about = capture('chinese-about', 1.5, tap('settings-about'), settings=True)
     check_about(about)
-    require(json.loads(rows("SELECT value FROM workbench_preferences WHERE name='interface'")[0][0])
-            ['auto_update'] is False, 'Automatic checks must default to off')
+    updates = capture('chinese-updates', 1.5, tap('settings-about'), tap('about-updates'), settings=True)
+    require(updates['update-check']['label'] == '检查更新' and all(visible(updates[k], (640,640))
+            for k in ('pref-auto-update', 'pref-auto-install', 'route-github', 'route-gh-proxy', 'update-check')),
+            'Missing update controls')
+    ui = json.loads(rows("SELECT value FROM workbench_preferences WHERE name='interface'")[0][0])
+    require(not ui['auto_update'] and not ui['auto_install'] and ui['update_route'] == 'GitHub',
+            'Automatic checks, installation and third-party access must default to off')
 
     env['GNSSCOPE_UPDATE_FAILED'] = '1'
-    recovered = capture('update-recovery', 1.5, tap('settings-about'), settings=True)
+    recovered = capture('update-recovery', 1.5, settings=True)
     require('安装失败' in recovered['update-status']['text'] and
             all(visible(recovered[k], (640, 640)) for k in ('update-manual', 'update-check')),
             'Missing recovery options after an installer error')
@@ -229,10 +236,9 @@ def check_about(about):
     version = re.search(r'^version\s*=\s*"([^"]+)"', manifest.read_text(encoding='utf-8'), re.M)[1]
     system = {'darwin': 'macOS', 'win32': 'Windows', 'linux': 'Linux'}[sys.platform]
     require(about['about-version']['text'].startswith(f'v{version}  ·  {system} / ')
-            and about['settings-title']['text'] == '关于 GNSScope'
-            and about['update-check']['label'] == '检查更新'
+            and about['settings-heading']['text'] == '关于 GNSScope'
             and all(visible(about[k], (640, 640)) for k in ('about-version', 'about-copy',
-                    'about-notes', 'pref-auto-update', 'update-check', 'settings-back')),
+                    'about-notes', 'settings-updates', 'about-updates', 'settings-general')),
             'Wrong build or missing offline update controls')
 
 

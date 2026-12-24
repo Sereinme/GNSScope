@@ -40,18 +40,13 @@ fn peer_picker(pane: &Analysis<'_>, t: Theme, choices: &[u8]) -> El {
                 dismiss_peers(s, tx);
             };
             tiles = tiles.child(
-                row()
+                navigation(row(), t, false)
                     .key(keys[i].clone())
                     .role("menuitem")
                     .label(title.clone())
                     .help(title)
-                    .focusable(true)
-                    .focus_ring(1., 0., t.cyan)
-                    .cursor(Cursor::Pointer)
-                    .radius(CONTROL_RADIUS)
-                    .hover(t.cyan.alpha(0.10))
                     .center()
-                    .size(48., 28.)
+                    .size(48., CONTROL_SIZE)
                     .child(literal(format!("G{prn:02}"), MONO, t.ink))
                     .on_press_tx(select)
                     .on_key_preview(move |s: &mut State, event, tx| {
@@ -84,16 +79,13 @@ fn peer_picker(pane: &Analysis<'_>, t: Theme, choices: &[u8]) -> El {
         }
         grid = grid.child(tiles);
     }
-    col()
+    popup(t)
         .key(PEERS)
         .role("menu")
         .label(i18n::tr("Compare another satellite"))
         .w(columns as f32 * (48. + ITEM_GAP) - ITEM_GAP + 2. * (RELATED_GAP + 1.))
         .min_h(0.)
         .padding(RELATED_GAP)
-        .radius(CONTROL_RADIUS)
-        .fill(t.panel)
-        .border(1., t.border)
         .anchored_fit(
             pane.control_key(compare_key(pane.diagnostics.loss.is_some())),
             Side::Bottom,
@@ -188,18 +180,12 @@ pub(super) fn view(
                 (_, crate::loss::Incident::TrialFailed) => Icon::Close,
                 _ => Icon::Trace,
             };
-            row()
-                .role("button")
+            navigation(row(), t, false)
                 .label(i18n::tr(title))
-                .focusable(true)
-                .focus_ring(1., 0., t.cyan)
-                .cursor(Cursor::Pointer)
                 .center()
                 .gap(ITEM_GAP)
-                .h(26.)
+                .h(CONTROL_SIZE)
                 .px(ITEM_GAP)
-                .radius(CONTROL_RADIUS)
-                .hover(t.ink.alpha(0.08))
                 .child(icon.draw(12., t.muted))
         } else {
             button(t, key, title, false, false)

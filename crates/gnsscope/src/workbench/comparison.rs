@@ -97,7 +97,7 @@ fn measurement(base: Option<Sample>, current: Sample, metric: usize) -> [Option<
 }
 
 pub(super) fn view(s: &State, t: Theme) -> El {
-    let mut controls = row().gap(ITEM_GAP).flex_wrap().child(
+    let mut controls = row().gap(ITEM_GAP).flex_wrap().child(activate_button(
         button(
             t,
             "pin-baseline",
@@ -108,16 +108,17 @@ pub(super) fn view(s: &State, t: Theme) -> El {
             },
             s.reference.is_none(),
             s.display_run().is_none(),
-        )
-        .radius(CONTROL_RADIUS)
-        .on_press(Reference::pin),
-    );
+        ),
+        |s, _| Reference::pin(s),
+    ));
     if s.reference.is_some() {
-        controls = controls.child(
-            button(t, "unpin-baseline", "Clear", false, false)
-                .radius(CONTROL_RADIUS)
-                .on_press(|s: &mut State| s.reference = None),
-        );
+        controls = controls.child(activate_button(
+            button(t, "unpin-baseline", "Clear", false, false),
+            |s, tx| {
+                s.reference = None;
+                tx.return_focus("pin-baseline", tx.by_keys());
+            },
+        ));
     }
     let title = label("Run comparison", TITLE, t.ink);
     let heading = if s.reference.is_some() {
@@ -158,7 +159,13 @@ pub(super) fn view(s: &State, t: Theme) -> El {
             .center_y()
             .gap(ITEM_GAP)
             .child(label(tag, MONO, ink))
-            .child(literal(name, MONO, t.ink).min_w(0.0).grow(1.0).truncate())
+            .child(
+                literal(&name, UI_BODY, t.ink)
+                    .min_w(0.0)
+                    .grow(1.0)
+                    .truncate_middle()
+                    .help_when_truncated(name),
+            )
     };
     let baseline = source_row(
         "compare-run-reference",
@@ -205,8 +212,9 @@ pub(super) fn view(s: &State, t: Theme) -> El {
         s.ui.language
             .choose("Next matched snapshot", "下一个匹配快照");
     let jump = |key: &str, title: &str, icon, target: Option<usize>| {
-        icon_button(t, key, title, icon, false, target.is_none()).on_press(
-            move |state: &mut State| {
+        activate_button(
+            icon_button(t, key, title, icon, false, target.is_none()),
+            move |state, _| {
                 if let Some(index) = target {
                     state.select(index);
                 }

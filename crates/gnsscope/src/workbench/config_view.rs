@@ -7,7 +7,7 @@ use crate::config::{Draft, Field, Settings, Signal};
 use crate::receiver::Source;
 use crate::{Outcome, Selection, State, i18n};
 use gnss_core::io::IqFormat;
-use rune::{Align, El, col, row, text_input};
+use rune::{Align, El, col, row};
 
 mod inspector;
 
@@ -638,23 +638,16 @@ fn input(state: &State, field: Field, t: Theme) -> El {
         _ => title,
     };
     let index = field as usize;
-    let editor = text_input(&state.draft.inputs[index], MONO)
+    let editor = super::value_input(t, &state.draft.inputs[index])
         .key(format!("config-{key}"))
         .label(if unit.is_empty() {
             crate::i18n::tr(title)
         } else {
             format!("{} ({unit})", crate::i18n::tr(title))
         })
-        .single_line()
         .align(Align::End)
-        .color(t.ink)
-        .padding(6.)
         .w(76.)
-        .h(CONTROL_SIZE)
-        .radius(NAV_RADIUS)
-        .fill(t.ink.alpha(0.05))
-        .hover(t.ink.alpha(0.09))
-        .focus_ring(1., 0., t.cyan)
+        .min_w(76.)
         .on_edit(move |s: &mut State| &mut s.draft.inputs[index])
         .on_input_change(move |s: &mut State, _| {
             s.draft.mark_manual(field);

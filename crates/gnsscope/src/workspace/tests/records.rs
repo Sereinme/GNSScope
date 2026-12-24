@@ -1,13 +1,9 @@
 use super::*;
 
 fn library() -> (Archive, [i64; 3]) {
-    let db = Archive::at(archive::test_directory("run-tabs").join("runs.sqlite3")).unwrap();
+    let db = Archive::at(archive::test_directory("record-views").join("runs.sqlite3")).unwrap();
     let ids = std::array::from_fn(|_| record(&db));
     (db, ids)
-}
-
-fn ids(s: &State) -> Vec<i64> {
-    s.run_tab_ids().collect()
 }
 
 #[test]
@@ -37,18 +33,24 @@ fn run_names_disambiguate_visible_duplicates_and_survive_keyboard_menu_focus() {
     let help = find(&rt, None, "record-1").help.unwrap();
     assert!(help.contains("#1") && help.contains(&rt.state.history().unwrap().entry.date()));
     let before = find(&rt, None, "record-name-1").rect;
+    let stamp = find(&rt, None, "record-time-1");
     assert_eq!(find(&rt, None, "run-more-1").opacity, 0.);
     rt.update(|_, tx| tx.focus("record-1", true));
     frame(&mut rt);
     assert_eq!(find(&rt, None, "run-more-1").opacity, 1.);
-    assert_eq!(find(&rt, None, "record-time-1").opacity, 0.);
+    assert_eq!(find(&rt, None, "record-time-1").opacity, 1.);
     send(&mut rt, Key::Tab);
     assert_eq!(rt.presented_focus_key(), Some("run-more-1"));
     send(&mut rt, Key::Text(" ".into()));
     assert_eq!(rt.presented_focus_key(), Some("run-favorite-1"));
+    assert_eq!(find(&rt, None, "record-time-1").rect, stamp.rect);
     send(&mut rt, Key::Enter);
     assert!(rt.state.projects.favorite(a));
     assert_eq!(find(&rt, None, "record-name-1").rect, before);
+    let after = find(&rt, None, "record-time-1");
+    assert_eq!(after.text, stamp.text);
+    assert_eq!(after.rect, stamp.rect);
+    assert_eq!(after.opacity, 1.);
     assert!(!rt.state.transport.playing);
     tap(&mut rt, "archive-filters");
     tap(&mut rt, "archive-favorites");
@@ -190,7 +192,7 @@ fn run_search_and_menus_yield_to_project_edits_and_stay_out_of_an_empty_library(
     let mut rt = runtime_state((1568., 900.), restart(&db));
     tap(&mut rt, "archive-find");
     send(&mut rt, Key::Text("#2".into()));
-    tap(&mut rt, "project-switch");
+    tap(&mut rt, "archive-filters");
     send(&mut rt, Key::Up);
     assert_eq!(rt.presented_focus_key(), Some("project-new"));
     send(&mut rt, Key::Enter);
@@ -200,7 +202,7 @@ fn run_search_and_menus_yield_to_project_edits_and_stay_out_of_an_empty_library(
     send(&mut rt, Key::Escape);
     assert!(rt.find("project-editor").is_none());
     assert_eq!(rt.state.archive_query.text, "#2");
-    assert_eq!(rt.presented_focus_key(), Some("project-switch"));
+    assert_eq!(rt.presented_focus_key(), Some("archive-filters"));
     send(&mut rt, Key::Escape);
     assert!(rt.find("archive-search").is_none());
     rt.update(|_, tx| tx.focus("archive-filters", true));
@@ -211,6 +213,74 @@ fn run_search_and_menus_yield_to_project_edits_and_stay_out_of_an_empty_library(
     send(&mut rt, Key::Enter);
     assert_eq!(rt.state.archive_filter, Some(Outcome::Complete));
     assert_eq!(rt.presented_focus_key(), Some("archive-filters"));
+}
+
+#[test]
+fn project_menu_creates_and_renames_in_an_empty_library_without_run_filters() {
+    let db = Archive::at(archive::test_directory("first-project").join("runs.sqlite3")).unwrap();
+    let mut s = restart(&db);
+    s.dock = Dock::Runs;
+    let mut rt = runtime_state((540., 520.), s);
+    assert!(rt.find("project-switch").is_none() && rt.find("archive-find").is_none());
+    tap(&mut rt, "archive-filters");
+    assert!(rt.find("archive-all").is_none() && rt.find("archive-group").is_none());
+    assert_eq!(rt.presented_focus_key(), Some("project-new"));
+    send(&mut rt, Key::Text(" ".into()));
+    send(&mut rt, Key::Enter);
+    assert!(rt.find("project-error").is_some());
+    send(&mut rt, Key::Text("North".into()));
+    send(&mut rt, Key::Enter);
+    assert_eq!(rt.presented_focus_key(), Some("archive-filters"));
+    assert_eq!(rt.state.projects.catalog.names[&1], "North");
+    send(&mut rt, Key::Enter);
+    tap(&mut rt, "project-rename-1");
+    assert_eq!(rt.state.projects.name.text, "North");
+    rt.update(|s, _| s.projects.name = rune::TextEdit::new("North station"));
+    frame(&mut rt);
+    tap(&mut rt, "project-save");
+    assert_eq!(db.project_catalog().unwrap().names[&1], "North station");
+    assert!(db.records().unwrap().is_empty());
+}
+
+#[test]
+fn long_project_list_stays_in_the_dock_and_keyboard_reaches_the_last_item() {
+    let (db, [a, _, _]) = library();
+    for i in 1..=16 {
+        db.write_project(None, &format!("{} {i}", "North ridge ".repeat(8)))
+            .unwrap();
+    }
+    let mut s = restart(&db);
+    s.load_projects();
+    s.test_open_replay(a);
+    s.select(40);
+    s.dock = Dock::Runs;
+    let mut rt = runtime_state((540., 520.), s);
+    tap(&mut rt, "archive-filters");
+    let popup = find(&rt, None, "run-actions");
+    assert_eq!(popup.rect, popup.visible);
+    for _ in 0..4 {
+        if rt.presented_focus_key() == Some("project-select-16") {
+            break;
+        }
+        send(&mut rt, Key::Up);
+    }
+    assert_eq!(rt.presented_focus_key(), Some("project-select-16"));
+    assert_eq!(find(&rt, None, "project-select-16").visible[3], 28.);
+    send(&mut rt, Key::Text(" ".into()));
+    assert!(rt.find("archive-empty").is_some());
+    assert!(
+        find(&rt, None, "project-clear")
+            .help
+            .unwrap()
+            .ends_with(" 16")
+    );
+    tap(&mut rt, "project-clear");
+    assert_eq!(rt.presented_focus_key(), Some("archive-filters"));
+    assert!(rt.find("record-1").is_some() && !rt.state.transport.playing);
+    assert_eq!(
+        (rt.state.completed_run_id(), rt.state.cursor()),
+        (Some(a), 40)
+    );
 }
 
 #[test]
@@ -250,7 +320,7 @@ fn queued_draft_has_one_copy_action_and_one_file_picker_in_each_layout() {
 }
 
 #[test]
-fn delete_record_menu_is_modal_keyboard_safe_and_keeps_the_other_tab() {
+fn delete_record_menu_is_modal_keyboard_safe_and_restores_the_previous_record() {
     for (width, height, language) in [
         (540., 520., preferences::Language::Chinese),
         (1568., 900., preferences::Language::English),
@@ -302,7 +372,8 @@ fn delete_record_menu_is_modal_keyboard_safe_and_keeps_the_other_tab() {
         tap(&mut rt, "run-delete-confirm");
         assert!(rt.state.run_menu.is_none());
         assert_eq!(rt.state.archive_query.text, "#1");
-        assert_eq!(ids(&rt.state), [c, b]);
+        assert!(!rt.state.has_checkpoint(a) && rt.state.has_checkpoint(c));
+        assert_eq!(rt.state.loading_replay(), Some(b));
         assert_eq!(db.records().unwrap().len(), 2);
         let prefs: serde_json::Value =
             serde_json::from_str(&db.preference("experiments.v1").unwrap().unwrap()).unwrap();
@@ -310,7 +381,7 @@ fn delete_record_menu_is_modal_keyboard_safe_and_keeps_the_other_tab() {
         assert_eq!(prefs["base"], b);
         rt.state.finish_session();
         let restored = restart(&db);
-        assert_eq!(ids(&restored), [c, b]);
+        assert!(!restored.has_checkpoint(a) && restored.has_checkpoint(c));
         assert_eq!(restored.completed_run_id(), Some(b));
         assert_eq!(restored.cursor(), 31);
     }
@@ -343,7 +414,9 @@ fn deleting_the_last_run_clears_search_and_returns_focus_to_a_visible_control() 
             assert_eq!(rt.presented_focus_key(), Some("new-analysis"));
         }
         assert!(rt.find("archive-empty").is_some());
-        assert!(rt.find("archive-search").is_none() && rt.find("archive-filters").is_none());
+        assert!(rt.find("archive-search").is_none() && rt.find("archive-find").is_none());
+        tap(&mut rt, "archive-filters");
+        assert!(rt.find("project-new").is_some() && rt.find("archive-all").is_none());
     }
 }
 
@@ -379,7 +452,7 @@ fn delete_record_retries_after_a_busy_write_without_switching_replay() {
     assert!(rt.state.reference.is_none());
     assert_eq!(rt.state.completed_run_id(), Some(b));
     assert_eq!(rt.state.cursor(), 18);
-    assert_eq!(ids(&rt.state), [b]);
+    assert!(!rt.state.has_checkpoint(a) && rt.state.has_checkpoint(b));
     assert_eq!(db.records().unwrap().len(), 1);
 }
 
@@ -458,7 +531,7 @@ fn delete_record_clears_latest_even_for_a_summary_and_leaves_a_draft() {
         db.delete_record(&record).unwrap();
         s.forget_record(record.id);
         assert!(s.latest_record.is_none() && s.source.is_none() && s.run.is_none());
-        assert!(s.records.is_empty() && ids(&s).is_empty());
+        assert!(s.records.is_empty() && !s.has_checkpoint(record.id));
         assert!(matches!(s.selection, Selection::Draft));
         assert!(restart(&db).preview);
     }
@@ -492,8 +565,8 @@ fn update_aborts_before_quit_if_saving_the_current_view_fails() {
 }
 
 #[test]
-fn tab_changes_during_a_snapshot_commit_flush_the_latest_view() {
-    let path = archive::test_directory("tabs-during-commit").join("runs.sqlite3");
+fn changes_during_a_snapshot_commit_flush_the_latest_view() {
+    let path = archive::test_directory("view-during-commit").join("runs.sqlite3");
     let db = Archive::at(path.clone()).unwrap();
     record(&db);
     let mut s = restart(&db);
@@ -509,15 +582,15 @@ fn tab_changes_during_a_snapshot_commit_flush_the_latest_view() {
     }
     tx.commit().unwrap();
     s.status = crate::Status::Complete;
-    s.flush_deferred_tabs();
+    s.flush_deferred_workspace();
     assert_eq!(restart(&db).cursor(), 24);
 }
 
 #[test]
-fn three_tabs_restore_in_order_with_independent_panes_events_and_transport() {
+fn switching_records_restores_independent_panes_events_and_transport() {
     let (db, [a, b, c]) = library();
     let mut s = restart(&db);
-    assert_eq!(ids(&s), [c]);
+    assert_eq!(s.displayed_record_id(), Some(c));
     s.select(54);
     s.open_single_tracking(31);
     s.open_other(Page::Position, Some(16), false, None);
@@ -553,10 +626,13 @@ fn three_tabs_restore_in_order_with_independent_panes_events_and_transport() {
     s.test_open_replay(a);
     s.open_replay(a);
     assert_eq!(s.capture_session(a), other);
-    assert_eq!(ids(&s), [c, a, b]);
     s.finish_session();
+    let json: serde_json::Value =
+        serde_json::from_str(&db.preference(PREFERENCE).unwrap().unwrap()).unwrap();
+    assert!(json.get("tabs").is_none() && json.get("active_index").is_none());
+    assert_eq!(json["run_id"], a);
+    assert_eq!(json["checkpoints"].as_array().unwrap().len(), 2);
     let mut restored = restart(&db);
-    assert_eq!(ids(&restored), [c, a, b]);
     assert_eq!(restored.completed_run_id(), Some(a));
     assert_eq!(restored.capture_session(a), other);
     restored.test_open_replay(c);
@@ -568,41 +644,43 @@ fn three_tabs_restore_in_order_with_independent_panes_events_and_transport() {
 }
 
 #[test]
-fn closing_tabs_chooses_right_then_left_and_remembers_an_empty_strip() {
+fn legacy_empty_workspace_and_saved_views_migrate_without_reopening_other_records() {
     let (db, [a, b, c]) = library();
+    db.remember(PREFERENCE, r#"{"version":1,"closed":true}"#)
+        .unwrap();
     let mut s = restart(&db);
+    assert!(s.preview && s.displayed_record_id().is_none());
     s.test_open_replay(a);
+    s.select(21);
+    let older = s.capture_session(a);
     s.test_open_replay(b);
-    s.test_open_replay(a);
-    s.close_run_tab(a);
-    assert_eq!(ids(&s), [c, b]);
-    assert_eq!(s.loading_replay(), Some(b));
-    s.finish_session();
+    s.select(25);
+    let mut legacy = serde_json::to_value(s.capture_session(b)).unwrap();
+    s.test_open_replay(c);
+    s.select(32);
+    legacy["active_index"] = 1.into();
+    legacy["tabs"] = serde_json::json!([older, s.capture_session(c)]);
+    db.remember(PREFERENCE, &legacy.to_string()).unwrap();
     let mut s = restart(&db);
-    assert_eq!(s.completed_run_id(), Some(b));
-    s.close_run_tab(b);
-    assert_eq!(s.loading_replay(), Some(c));
-    s.finish_session();
-    let mut s = restart(&db);
-    assert_eq!(s.completed_run_id(), Some(c));
-    s.close_run_tab(c);
-    assert!(s.display_run().is_none());
-    assert!(ids(&s).is_empty());
-    s.finish_session();
-    let mut s = restart(&db);
-    assert!(ids(&s).is_empty() && s.preview);
+    assert_eq!((s.displayed_record_id(), s.cursor()), (Some(b), 25));
+    let migrated: serde_json::Value =
+        serde_json::from_str(&db.preference(PREFERENCE).unwrap().unwrap()).unwrap();
+    assert_eq!(migrated["run_id"], b);
+    assert!(migrated.get("tabs").is_none() && migrated.get("active_index").is_none());
     assert_eq!(db.records().unwrap().len(), 3);
     s.test_open_replay(a);
-    assert_eq!(ids(&s), [a]);
+    assert_eq!(s.cursor(), 21);
+    s.test_open_replay(c);
+    assert_eq!(s.cursor(), 32);
 }
 
 #[test]
-fn pending_switch_can_be_cancelled_or_closed_and_draft_keeps_tabs_without_persistence() {
+fn cancelled_requests_and_drafts_preserve_views_without_persistence() {
     let (db, [a, b, c]) = library();
     db.remember("interface", r#"{"restore_run":false}"#)
         .unwrap();
     let mut s = restart(&db);
-    assert!(s.preview && ids(&s).is_empty());
+    assert!(s.preview && s.displayed_record_id().is_none());
     s.test_open_replay(a);
     s.select(23);
     s.test_open_replay(b);
@@ -611,23 +689,25 @@ fn pending_switch_can_be_cancelled_or_closed_and_draft_keeps_tabs_without_persis
     s.open_replay(b);
     assert_eq!(s.loading_replay(), None);
     s.open_replay(a);
-    s.close_run_tab(a);
+    s.cancel_replay();
     assert_eq!(s.loading_replay(), None);
     assert_eq!(s.completed_run_id(), Some(b));
-    assert_eq!(ids(&s), [b]);
+    assert!(s.has_checkpoint(a) && s.has_checkpoint(b));
     s.open_replay(c);
     s.open_draft();
     assert!(matches!(s.selection, Selection::Draft));
-    assert_eq!(ids(&s), [b]);
+    assert!(s.displayed_record_id().is_none() && s.loading_replay().is_none());
     s.test_open_replay(b);
     assert_eq!(s.cursor(), 33);
+    s.test_open_replay(a);
+    assert_eq!(s.cursor(), 23);
     s.finish_session();
     assert!(db.preference(PREFERENCE).unwrap().is_none());
 }
 
 #[test]
-fn legacy_session_and_partial_tab_damage_keep_only_matching_views() {
-    let path = archive::test_directory("damaged-tabs").join("runs.sqlite3");
+fn legacy_session_and_partial_checkpoint_damage_keep_only_matching_views() {
+    let path = archive::test_directory("damaged-views").join("runs.sqlite3");
     let db = Archive::at(path.clone()).unwrap();
     let [a, b, c]: [i64; 3] = std::array::from_fn(|_| record(&db));
     let mut s = restart(&db);
@@ -645,25 +725,25 @@ fn legacy_session_and_partial_tab_damage_keep_only_matching_views() {
     s.finish_session();
     let mut json: serde_json::Value =
         serde_json::from_str(&db.preference(PREFERENCE).unwrap().unwrap()).unwrap();
-    let tabs = json["tabs"].as_array_mut().unwrap();
-    tabs.push(tabs[0].clone());
-    let mut missing = tabs[0].clone();
+    let views = json["checkpoints"].as_array_mut().unwrap();
+    views.push(views[0].clone());
+    let mut missing = views[0].clone();
     missing["run_id"] = 88.into();
-    tabs.push(missing);
-    tabs.push(serde_json::Value::Null);
+    views.push(missing);
+    views.push(serde_json::Value::Null);
     db.remember(PREFERENCE, &json.to_string()).unwrap();
     let connection = rusqlite::Connection::open(path).unwrap();
     connection
         .execute("UPDATE analysis_runs SET snapshot='{' WHERE id=?1", [a])
         .unwrap();
     let s = restart(&db);
-    assert_eq!(ids(&s), [c, b]);
+    assert!(s.has_checkpoint(c) && !s.has_checkpoint(a) && !s.has_checkpoint(88));
     assert_eq!(s.completed_run_id(), Some(b));
     assert_eq!(s.cursor(), 22);
 }
 
 #[test]
-fn completed_latest_reuses_its_tab_after_queue_and_direct_sidebar_selection() {
+fn completed_latest_resumes_after_queue_and_direct_sidebar_selection() {
     let (db, [a, _, c]) = library();
     let mut s = State {
         archive: Some(db.clone()),
@@ -690,17 +770,45 @@ fn completed_latest_reuses_its_tab_after_queue_and_direct_sidebar_selection() {
     s.cancel_replay();
     s.reset_cursor();
     s.selection = Selection::Latest;
-    assert!(s.resume_latest_tab());
-    assert!(!s.resume_latest_tab());
+    assert!(s.resume_latest_view());
+    assert!(!s.resume_latest_view());
     assert_eq!(s.capture_session(c), latest);
     s.save_workspace();
-    assert_eq!(ids(&s), [c, a]);
+    assert!(s.has_checkpoint(c) && s.has_checkpoint(a));
     s.test_open_replay(a);
     assert_eq!(s.cursor(), 75);
 }
 
 #[test]
-fn overflow_controls_switch_to_a_cached_run_without_reordering() {
+fn clicking_the_just_finished_job_enters_replay_at_the_same_epoch() {
+    let (db, [_, _, id]) = library();
+    let mut s = State {
+        records: db.records().unwrap(),
+        archive: Some(db),
+        selection: Selection::Latest,
+        latest_record: Some(id),
+        source: Some(Source::Demo),
+        active_settings: demo::settings(),
+        run: Some(demo::run()),
+        status: crate::Status::Complete,
+        ..Default::default()
+    };
+    s.open_single_tracking(16);
+    s.select(39);
+    s.save_workspace();
+    let view = s.capture_session(id);
+    let mut rt = runtime_state((1568., 900.), s);
+    let heading = format!("current-run-{id}");
+    let replay = format!("replay-view-{id}");
+    assert!(rt.find(&heading).is_some() && rt.find(&replay).is_none());
+    tap(&mut rt, &format!("record-{id}"));
+    assert!(rt.find(&heading).is_some() && rt.find(&replay).is_some());
+    assert_eq!(rt.state.history().unwrap().entry.id, id);
+    assert_eq!(rt.state.capture_session(id), view);
+}
+
+#[test]
+fn sidebar_switches_to_a_cached_run_and_returns_from_experiments() {
     let (db, [a, b, c]) = library();
     let d = record(&db);
     let mut s = restart(&db);
@@ -713,48 +821,95 @@ fn overflow_controls_switch_to_a_cached_run_without_reordering() {
     s.run = Some(demo::run());
     s.latest_record = Some(d);
     s.status = crate::Status::Complete;
-    let mut rt = runtime_state((540., 520.), s);
-    assert_eq!(
-        find(&rt, None, "run-tabs-next").label.as_deref(),
-        Some("下一个运行标签")
-    );
-    tap(&mut rt, "run-tabs-next");
-    assert_eq!(ids(&rt.state), [d, a, b, c]);
+    let mut rt = runtime_state((1568., 900.), s);
+    tap(&mut rt, &format!("record-{d}"));
     assert_eq!(rt.state.completed_run_id(), Some(d));
     assert!(rt.state.loading_replay().is_none());
     assert!(rt.state.history().unwrap().data.is_none());
-    find(&rt, None, &format!("run-tab-active-{d}"));
+    find(&rt, None, &format!("current-run-{d}"));
+    tap(&mut rt, "experiments-toggle");
+    assert!(rt.state.experiments_open);
+    tap(&mut rt, &format!("record-{d}"));
+    assert!(!rt.state.experiments_open && rt.state.loading_replay().is_none());
     assert_eq!(rt.state.cursor_ms(), 4000);
 }
 
 #[test]
-fn compact_run_tabs_keep_focus_navigation_separate_from_replay() {
-    let (db, [a, b, c]) = library();
+fn minimum_window_preserves_duplicate_names_and_ids_with_both_history_arrows() {
+    let (db, [a, b, _]) = library();
+    let name = "北站 · Harbor approach · 2026-12-23 · GPS L1 C/A · antenna comparison.dat";
+    for id in [a, b] {
+        db.write_run_details(
+            id,
+            &crate::projects::Details {
+                name: name.into(),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    }
+    for id in [a, b] {
+        let mut s = restart(&db);
+        s.load_projects();
+        s.test_open_replay(id);
+        let mut rt = runtime_state((540., 520.), s);
+        let mut insets = rune::ChromeInsets::default();
+        insets.leading = 76.;
+        insets.height = 44.;
+        rt.set_chrome_insets(insets);
+        frame(&mut rt);
+        tap(&mut rt, "view-tracking");
+        tap(&mut rt, "tracking-prn-g16");
+        tap(&mut rt, "navigation-back");
+        for inspector in [false, true] {
+            if inspector {
+                tap(&mut rt, "nav-config");
+            }
+            let title = find(&rt, None, "signal-heading");
+            assert_eq!(title.help.as_deref(), Some(name));
+            assert!(title.visible[2] >= 100., "{title:?}");
+            let number = find(&rt, None, &format!("current-run-{id}"));
+            assert_eq!(number.text.unwrap(), format!("#{id}"));
+            assert_eq!(number.visible[2], number.rect[2]);
+            assert!(find(&rt, None, "source-type").visible[2] > 0.);
+            for key in ["navigation-back", "navigation-forward"] {
+                assert_eq!(rt.find(key).is_some(), !inspector);
+            }
+        }
+    }
+}
+
+#[test]
+fn compact_sidebar_keeps_one_title_and_keyboard_navigation_separate_from_replay() {
+    let (db, [a, b, _]) = library();
     let mut s = restart(&db);
     s.test_open_replay(a);
     s.test_open_replay(b);
     s.select(27);
     let mut rt = runtime_state((540., 520.), s);
-    find(&rt, None, "analysis-views");
-    find(&rt, None, "run-tabs");
-    for id in [c, a, b] {
-        for key in [format!("run-tab-{id}"), format!("run-tab-close-{id}")] {
-            let element = find(&rt, None, &key);
-            assert!(element.focusable && element.visible[2] > 0.);
-        }
-    }
-    rt.update(|_, tx| tx.focus(format!("run-tab-{c}"), true));
+    let header = find(&rt, None, "workbench-header").rect;
+    assert_eq!(
+        find(&rt, None, "analysis-views").rect[1],
+        header[1] + header[3]
+    );
+    assert!(!rt.elements().iter().any(|e| {
+        e.key
+            .as_deref()
+            .is_some_and(|key| key.starts_with("run-tab"))
+    }));
+    assert!(find(&rt, None, "current-run-2").visible[2] > 0.);
+    tap(&mut rt, "nav-runs");
+    rt.update(|_, tx| tx.focus("record-1", true));
     frame(&mut rt);
-    send(&mut rt, Key::Right);
-    let key = format!("run-tab-{a}");
-    assert_eq!(rt.presented_focus_key(), Some(key.as_str()));
+    assert_eq!(rt.presented_focus_key(), Some("record-1"));
     assert_eq!(rt.state.cursor(), 27);
     send(&mut rt, Key::Text(" ".into()));
     assert_eq!(rt.state.loading_replay(), Some(a));
     assert!(!rt.state.transport.playing);
-    tap(&mut rt, &format!("run-tab-{b}"));
+    assert_eq!(rt.state.displayed_record_id(), Some(b));
+    tap(&mut rt, &format!("record-{b}"));
     assert_eq!(rt.state.loading_replay(), None);
-    tap(&mut rt, &format!("run-tab-close-{a}"));
-    assert_eq!(ids(&rt.state), [c, b]);
+    assert!(rt.find("analysis-views").is_some());
     assert_eq!(rt.state.cursor(), 27);
 }

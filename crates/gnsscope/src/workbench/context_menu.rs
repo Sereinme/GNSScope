@@ -162,19 +162,15 @@ pub(super) fn view(s: &State, t: Theme, cx: &Cx<State>) -> Option<El> {
         Target::Event { .. } => ("Jump to snapshot", Icon::Clock, "Locate in other pane"),
     };
     let item = |key, title, icon: Icon, other| {
-        row()
+        navigation(row(), t, false)
             .key(key)
             .role("menuitem")
             .label(i18n::tr(title))
-            .focusable(true)
             .focus_ring(1., -1., t.cyan)
-            .cursor(Cursor::Pointer)
             .center_y()
             .gap(RELATED_GAP)
             .px(RELATED_GAP)
             .h(ITEM_HEIGHT)
-            .radius(CONTROL_RADIUS)
-            .hover(t.ink.alpha(0.08))
             .child(icon.draw(16., t.muted))
             .child(label(title, UI_BODY, t.ink).truncate())
             .on_press_tx(move |s: &mut State, tx| ContextMenu::invoke(s, other, tx))
@@ -217,16 +213,13 @@ pub(super) fn view(s: &State, t: Theme, cx: &Cx<State>) -> Option<El> {
                     .h(chrome.height)
             }))
             .child(
-                col()
+                popup(t)
                     .key("workbench-context-menu")
                     .role("menu")
                     .label(i18n::tr("Analysis actions"))
                     .absolute(x, y)
                     .size(menu_width, menu_height)
                     .padding(ITEM_GAP)
-                    .border(1., t.border)
-                    .radius(CONTROL_RADIUS)
-                    .fill(t.chrome)
                     .child(item(FIRST, primary, icon, false))
                     .child(item(SECOND, other, Icon::Split, true)),
             ),
