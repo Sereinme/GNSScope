@@ -2310,13 +2310,128 @@ mod tests {
         }
     }
 
-    #[test]
-    fn reduced_motion_lands_sidebar_layout_in_one_frame() {
+    fn example_with_motion(reduced: bool) -> Runtime<State> {
         let mut state = State::default();
         state.show_example();
         let mut rt = Runtime::new(state, super::super::view, (1568., 900.), Env::default());
-        rt.set_system_reduced_motion(true);
+        rt.set_system_reduced_motion(reduced);
         rt.frame(0.);
+        rt.frame(0.2);
+        rt
+    }
+
+    #[test]
+    fn epoch_press_keeps_the_edge_live_during_release_and_repeated_clicks() {
+        let mut rt = example_with_motion(false);
+        let next = "next-epoch";
+        let [x, y, w, h] = element(&rt, next).rect;
+        let (x, y) = (x + w - 0.5, y + h / 2.);
+        let previous = rt.presented("play");
+        let start = rt.state.cursor();
+        rt.pointer_down(x, y);
+        rt.frame(0.);
+        rt.frame(0.025);
+        let pressing = element(&rt, next);
+        assert!((0.90..1.).contains(&pressing.scale) && pressing.press > 0.);
+        assert_eq!(rt.state.cursor(), start);
+        rt.frame(0.06);
+        let held = element(&rt, next);
+        assert!(held.scale < pressing.scale && held.press == 1.);
+        assert_eq!(rt.presented("play"), previous);
+        rt.pointer_up(x, y);
+        rt.frame(0.);
+        assert_eq!(rt.state.cursor(), start + 1);
+        rt.frame(0.035);
+        let releasing = element(&rt, next);
+        assert!(held.scale < releasing.scale && releasing.scale < 1.);
+        for step in 2..=8 {
+            rt.pointer_down(x, y);
+            rt.frame(0.018);
+            rt.pointer_up(x, y);
+            rt.frame(0.012);
+            assert_eq!(rt.state.cursor(), start + step);
+            assert_eq!(rt.presented("play"), previous);
+        }
+        rt.frame(0.16);
+        let rest = element(&rt, next);
+        assert_eq!((rest.scale, rest.press), (1., 0.));
+        assert_eq!(rest.rect[2..], [w, h]);
+    }
+
+    #[test]
+    fn disabling_a_held_step_clears_its_feedback_before_it_can_be_used_again() {
+        for reduced in [false, true] {
+            let mut rt = example_with_motion(reduced);
+            let (x, y) = rt.find("first-epoch").unwrap();
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.frame(0.1);
+            rt.pointer_up(x, y);
+            rt.frame(1. / 120.);
+            assert_eq!(rt.state.cursor(), 0);
+            for key in ["first-epoch", "prev-epoch"] {
+                let [x, y, w, h] = element(&rt, key).rect;
+                rt.pointer_down(x + w / 2., y + h / 2.);
+                rt.frame(0.1);
+                let disabled = element(&rt, key);
+                assert!(!disabled.focusable);
+                assert_eq!(
+                    (disabled.scale, disabled.press),
+                    (1., 0.),
+                    "{key}, {reduced}"
+                );
+                rt.pointer_up(x + w / 2., y + h / 2.);
+                rt.frame(0.001);
+                assert_eq!(rt.state.cursor(), 0);
+            }
+            press(&mut rt, "next-epoch");
+            rt.frame(0.001);
+            let enabled = element(&rt, "first-epoch");
+            assert!(enabled.focusable);
+            assert_eq!((enabled.scale, enabled.press), (1., 0.));
+        }
+    }
+
+    #[test]
+    fn reduced_motion_shows_immediate_feedback_without_scaling() {
+        let mut rt = example_with_motion(true);
+        for key in ["next-epoch", "inspector-pin", "new-analysis"] {
+            let cursor = rt.state.cursor();
+            let (x, y) = rt.find(key).unwrap();
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.frame(1. / 120.);
+            let down = element(&rt, key);
+            assert_eq!((down.scale, down.press), (1., 1.), "{key}");
+            rt.pointer_up(x, y);
+            // Commit the action at release, then sample the first animation tick.
+            rt.frame(0.);
+            if key == "next-epoch" {
+                assert_eq!(rt.state.cursor(), cursor + 1);
+            }
+            rt.frame(1. / 120.);
+            let up = element(&rt, key);
+            assert_eq!((up.scale, up.press), (1., 0.), "{key}");
+        }
+    }
+
+    #[test]
+    fn cancelling_a_press_outside_the_icon_does_not_start_playback() {
+        let mut rt = example_with_motion(false);
+        let (x, y) = rt.find("play").unwrap();
+        rt.pointer_down(x, y);
+        rt.frame(0.1);
+        assert!(element(&rt, "play").scale < 1.);
+        rt.pointer_move(x, y - 50.);
+        rt.pointer_up(x, y - 50.);
+        rt.frame(0.16);
+        assert!(!rt.state.transport.playing);
+        assert_eq!(element(&rt, "play").scale, 1.);
+    }
+
+    #[test]
+    fn reduced_motion_lands_sidebar_layout_in_one_frame() {
+        let mut rt = example_with_motion(true);
         for (toggle, slot, pane) in [
             ("nav-runs", "runs-slot", "runs-dock"),
             ("nav-config", "configuration-slot", "configuration-dock"),

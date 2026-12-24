@@ -230,6 +230,11 @@ fn markers_follow_irregular_epochs_and_keep_missing_endpoints_empty() {
     tap(&mut rt, "mark-a");
     assert_eq!(element(&rt, "tracking-history").rect, canvas);
     click_at(&mut rt, 0.16, 0.5);
+    // The marker is still releasing. Its centre and the plot must stay fixed.
+    let marker = "tracking-history-mark-a";
+    assert_eq!(rt.find(marker), Some((a[0] + a[2] / 2., a[1] + a[3] / 2.)));
+    assert_eq!(element(&rt, "tracking-history").rect, canvas);
+    rt.frame(0.14);
     assert_eq!(element(&rt, "tracking-history-mark-a").rect, a);
     assert!(rt.find("tracking-history-clear-markers").is_some());
     tap(&mut rt, "mark-b");

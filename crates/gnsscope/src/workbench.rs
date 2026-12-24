@@ -55,6 +55,7 @@ const AXIS_LABEL: TextStyle = TextStyle::new(10.5, 540.0).mono().tracking(0.08);
 #[derive(Clone, Copy)]
 struct Theme {
     light: bool,
+    reduced_motion: bool,
     content_width: f32,
     base: Color,
     panel: Color,
@@ -73,6 +74,13 @@ struct Theme {
 }
 
 impl Theme {
+    fn for_window<S: 'static>(ui: Preferences, cx: &Cx<S>) -> Self {
+        Self {
+            reduced_motion: cx.system_reduced_motion() || cx.is_reduced_motion(),
+            ..theme(ui, cx.system_dark())
+        }
+    }
+
     fn stacked(self) -> bool {
         self.content_width - 2. * PANEL_INSET < 745.
     }
@@ -84,6 +92,7 @@ fn theme(ui: Preferences, system_dark: bool) -> Theme {
     match (ui.palette, light) {
         (Palette::Graphite, false) => Theme {
             light,
+            reduced_motion: false,
             content_width: 0.,
             base: color("#111214"),
             panel: color("#17181b"),
@@ -102,6 +111,7 @@ fn theme(ui: Preferences, system_dark: bool) -> Theme {
         },
         (Palette::Graphite, true) => Theme {
             light,
+            reduced_motion: false,
             content_width: 0.,
             base: color("#f2f2f4"),
             panel: color("#ffffff"),
@@ -120,6 +130,7 @@ fn theme(ui: Preferences, system_dark: bool) -> Theme {
         },
         (Palette::ClassicBlue, true) => Theme {
             light,
+            reduced_motion: false,
             content_width: 0.,
             base: color("#e6edf3"),
             panel: color("#fdfefe"),
@@ -138,6 +149,7 @@ fn theme(ui: Preferences, system_dark: bool) -> Theme {
         },
         (Palette::ClassicBlue, false) => Theme {
             light,
+            reduced_motion: false,
             content_width: 0.,
             base: color("#0c121b"),
             panel: color("#131e2b"),
@@ -429,7 +441,7 @@ fn button(t: Theme, key: &'static str, title: &'static str, accent: bool, disabl
         })
         .focus_ring(1.5, 1., t.cyan);
     if let Some(glyph) = icon {
-        control = control.child(glyph.draw(16., fg));
+        control = icons::with_leading_icon(control, t, glyph, fg, disabled);
     }
     let font = TextStyle::new(12., if primary { 540. } else { 440. }).lh(16.);
     control.child(label(title, font, fg))
@@ -437,12 +449,13 @@ fn button(t: Theme, key: &'static str, title: &'static str, accent: bool, disabl
 
 pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     i18n::render(state.ui.language, || {
-        let t = theme(state.ui, cx.system_dark());
+        let t = Theme::for_window(state.ui, cx);
         cx.help_look(icons::help_look(t));
         let feedback = ReplayFeedback::current(state);
-        let launch = state.launch.as_ref().filter(|_| {
-            feedback.is_none() && !cx.system_reduced_motion() && !cx.is_reduced_motion()
-        });
+        let launch = state
+            .launch
+            .as_ref()
+            .filter(|_| feedback.is_none() && !t.reduced_motion);
         let root = shell::view(state, t, cx, launch.is_some(), feedback);
         // A second request for the same ID can reuse the mounted button.
         if matches!(feedback, Some(ReplayFeedback::Loading(_))) {

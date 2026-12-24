@@ -1,7 +1,7 @@
 use super::sidebar::*;
 use super::{
     CONTROL_RADIUS, CONTROL_SIZE, ITEM_GAP, Icon, MONO, NAV_DETAIL, RELATED_GAP, TITLE, Theme,
-    UI_BODY, UI_DETAIL, button, divider, dot, icon_button, label, scroll_pane,
+    UI_BODY, UI_DETAIL, button, divider, dot, icon_button, icons, label, scroll_pane,
 };
 use super::{ReplayFeedback, activate_button, literal, source_title};
 use crate::archive::{Outcome, Record, SnapshotSize};
@@ -380,7 +380,7 @@ fn row_ink(t: Theme, selected: bool) -> Color {
 }
 
 fn nav_action(t: Theme, icon: Icon, name: &str, selected: bool) -> El {
-    navigation(row(), t, selected)
+    icons::with_leading_icon(navigation(row(), t, selected), t, icon, t.muted, false)
         .label(name)
         .help(name)
         .help_delay(super::HELP_DELAY)
@@ -388,7 +388,6 @@ fn nav_action(t: Theme, icon: Icon, name: &str, selected: bool) -> El {
         .px(RELATED_GAP)
         .gap(RELATED_GAP)
         .center_y()
-        .child(icon.draw(16., t.muted))
         .child(
             literal(name, ROW_LABEL, t.ink)
                 .min_w(0.)

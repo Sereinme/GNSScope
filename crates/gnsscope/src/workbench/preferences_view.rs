@@ -50,7 +50,7 @@ fn rail(s: &SettingsWindow, t: Theme, width: f32) -> El {
     for (section, key, title, icon) in SECTIONS {
         let active = section == s.section;
         let ink = if active { t.ink } else { t.muted };
-        let tab = navigation(row(), t, active)
+        let tab = icons::with_leading_icon(navigation(row(), t, active), t, icon, ink, false)
             .key(key)
             .role("tab")
             .checked(active)
@@ -59,7 +59,6 @@ fn rail(s: &SettingsWindow, t: Theme, width: f32) -> El {
             .center_y()
             .px(RELATED_GAP)
             .gap(RELATED_GAP)
-            .child(icon.draw(16., ink))
             .child(
                 label(title, if active { NAV_ACTIVE } else { NAV_LABEL }, ink).group_color(t.ink),
             );
@@ -415,7 +414,7 @@ fn appearance(ui: Preferences, t: Theme) -> El {
 pub(crate) fn view(s: &SettingsWindow, cx: &mut Cx<SettingsWindow>) -> El {
     let ui = s.prefs;
     let chrome = cx.chrome_insets();
-    let palette = theme(ui, cx.system_dark());
+    let palette = Theme::for_window(ui, cx);
     let t = Theme {
         border: palette.separator,
         ..palette
