@@ -43,7 +43,7 @@ On Linux, the DEB installs the launcher and GNSScope icons. For a per-user insta
 
 ### Check for updates
 
-In 0.8.3, open **Settings → Updates**. **GitHub direct** is the default. If GitHub is hard to reach, choose **gh-proxy** and check again. This sends requests for public release metadata, packages and attestations through `gh-proxy.com`. Recording paths, IQ and run history stay local. **Settings → About** shows the running version, OS and architecture offline. Published 0.8.1 and 0.8.2 builds keep [their original update controls](docs/validation/0.8.1/README.md#updates) in About.
+In 0.8.3 and later, open **Settings → Updates**. **GitHub direct** is the default. If GitHub is hard to reach, choose **gh-proxy** and check again. This sends requests for public release metadata, packages and attestations through `gh-proxy.com`. Recording paths, IQ and run history stay local. **Settings → About** shows the running version, OS and architecture offline. Published 0.8.1 and 0.8.2 builds keep [their original update controls](docs/validation/0.8.1/README.md#updates) in About.
 
 Both switches start off for a new library. **Check at launch** only checks for stable releases. **Download and install automatically** also enables checking, downloads the matching installer and verifies SHA-256 and the official release workflow locally. The earlier check preference grants no installation permission. You can cancel a download, choose **Later** to skip installation on this quit, or use **Quit and install**. Disabling launch checks turns off automatic installation too.
 
@@ -81,11 +81,24 @@ Use **I only** at a nonzero intermediate frequency (IF) with the sampled signal 
 
 You can pause, resume or queue analyses and save receiver settings as JSON presets. Use **Copy to draft** to change settings for a new run. Search by name, date or `#ID` with `Cmd+F` or `Ctrl+F`. To permanently remove one run and its annotations, choose **… → Delete analysis…** and confirm. The original IQ, other runs and exported files stay on disk.
 
+If a cold start shows **Need 5 sats**, four satellites survived the position checks and there is no usable position prior. Wait for another satellite or rerun with a reliable approximate position. A continuing fix can still use four satellites. After a complete loss of ranges, the receiver checks the start conditions again. [Dynamic timing tests](docs/validation/0.8.4/l1-dynamic.md)
+
 ### Import a LabSat 4 recording
 
 Keep `drive.LS4` and `drive.ini` together. Choose the `.LS4` file in **New analysis**. Check the signal, **LS4 · Int8 I/Q**, sample rate and IF offset before starting. L2C opens in multi-satellite positioning mode by default. Select the CM diagnostic for a single satellite. The L2C and L5 rates and IF limits below also apply to unpacked samples.
 
 GNSScope streams four complex samples per 8-byte word directly from the recording. It leaves both files intact. An exported `.dat` already contains interleaved I/Q. Open it directly. Only single-channel, signed 8-bit LS4 is supported. A missing or ambiguous INI, inconsistent layout, incomplete word or length that disagrees with the declared duration blocks processing. Restore the matching pair and reset the recording settings. [Supported fields and full-file checks](docs/validation/0.8.4/labsat4.md)
+
+### Configure L2C and L5 acquisition
+
+Choose **L2C** for multi-satellite positioning or **L5** in **Configuration**. For a single L2C satellite, switch to CM diagnostics and enter its PRN. The following defaults apply to positioning runs.
+
+| Signal | Doppler range (step) | Min peak / mean | Blind rescan (step) |
+| --- | ---: | ---: | ---: |
+| L2C | ±5,000 Hz (25 Hz) | 15× | 11,520 ms (160 ms) |
+| L5 | ±5,000 Hz (500 Hz) | 3.4× | 5,000 ms (1,000 ms) |
+
+Widen the range if the peak is near its edge. Raising the threshold can exclude weak satellites. A shorter interval searches for unlocked satellites more often. With no lock, L5 searches all PRNs every second. Both receivers process the full zero-IF recording and report every 200 ms. Use **Copy to draft** to compare new settings with an existing run. [Limits and validation](crates/gnss-core/src/acquisition/cnav.rs)
 
 ### Inspect GPS L5 and compare three bands
 
@@ -111,9 +124,9 @@ The 59.96 s LabSat 4 recording yielded 54 CRC-valid CNAV frames from six satelli
 ### Back up and roll back
 
 1. **Before upgrading**, finish active jobs, quit GNSScope and close all other writers to the library. Copy the database, any `-wal` and `-shm` files and every adjacent `<database>.l5-<id>/` directory including `epochs/` into one separate backup directory. Preserve all names. Back up the original IQ separately.
-2. **Before rolling back**, stop all writers again. Save the complete 0.8.3 library in a second directory, including its own `-wal` and `-shm` files if present and all `<database>.l5-<id>/` trees. Keep the two backups separate and intact.
-3. Restore the pre-upgrade set into an empty directory. Set `GNSSCOPE_RUNE_LIBRARY` to the restored SQLite **file** and launch the [previous version](docs/releases/v0.8.2.md). Avoid opening the newer library with the older app.
-4. To read runs created in 0.8.3, copy the saved **0.8.3 set** to another empty directory. Point `GNSSCOPE_RUNE_LIBRARY` at that copy's database and launch 0.8.3. Keep both histories. The two libraries do not merge automatically.
+2. **Before rolling back**, stop all writers again. Save the complete upgraded library in a second directory, including its own `-wal` and `-shm` files if present and all `<database>.l5-<id>/` trees. Keep the two backups separate and intact.
+3. Restore the pre-upgrade set into an empty directory. Set `GNSSCOPE_RUNE_LIBRARY` to the restored SQLite **file** and launch the version that created that backup, for example [0.8.3](https://github.com/Sereinme/GNSScope/releases/tag/v0.8.3). Avoid opening the newer library with the older app.
+4. To recover runs created after the upgrade, restore the **second backup** into another empty directory. Point `GNSSCOPE_RUNE_LIBRARY` at that copy's database and launch the newer version. Keep both histories. The two libraries do not merge automatically.
 
 **L5 V01** replay and comparison show a read-only notice. The CSV dialog warns of limited integrity checks. V01 checks structure, ownership, the last epoch against SQLite and fields shared with events. It has no payload checksums. An equal-length change to a middle epoch's `q5_coherence` can pass through replay and CSV export undetected. Reprocess the original IQ as a new run for V02 checks. Replay and export preserve completed records. [Archive compatibility](docs/adr/0003-sqlite-processing-run-library.md)
 
@@ -247,5 +260,5 @@ In the [five-minute TEX-CUP drive](docs/validation/0.8.4/l2c-truth.md), all 934 
 - For L1 C/A, **Layout** accepts interleaved **I/Q** or **I only** with signed Int8 or little-endian Int16 LE. I-only input at zero IF or at half the sample rate has an ambiguous Doppler sign. L2C, L2C CM and L5 require interleaved `Int8` I/Q.
 - L1, L2C and L5 run separately. Live SDR input, real-time guarantees and dual-frequency positioning remain out of scope. Comparing recordings across bands by elapsed time does not establish a common clock.
 - Static tests do not establish high-dynamics performance. Absolute accuracy needs a surveyed reference or independent receiver. Resolving UTC from a truncated GPS week requires an absolute week reference.
-- [Roadmap](docs/roadmap.md) · [Changes since 0.8.2](https://github.com/Sereinme/GNSScope/compare/v0.8.2...v0.8.3) · [Domain glossary](CONTEXT.md) · [Architecture decisions](docs/adr/) · [UI architecture](docs/ui-architecture.md)
+- [Roadmap](docs/roadmap.md) · [Release history](https://github.com/Sereinme/GNSScope/releases) · [Domain glossary](CONTEXT.md) · [Architecture decisions](docs/adr/) · [UI architecture](docs/ui-architecture.md)
 - [macOS packaging](docs/macos-packaging.md) · [Release workflow](.github/workflows/release.yml) · [Release downloads](https://github.com/Sereinme/GNSScope/releases) with `SHA256SUMS` for macOS, Windows and Linux
