@@ -39,8 +39,8 @@ Gatekeeper may block a downloaded ad-hoc-signed app. After verifying the source
 and checksum, use **System Settings → Privacy & Security → Open Anyway** if macOS
 offers it and local policy permits. Keep system-wide Gatekeeper settings enabled.
 
-Run a copied app from a writable parent directory outside `/Volumes`. The
-0.8.3 preview accepts renamed bundles such as `GNSScope Workbench.app` after
+Run a copied app from a writable parent directory outside `/Volumes`.
+Version 0.8.3 accepts renamed bundles such as `GNSScope Workbench.app` after
 checking the bundle identifier and executable. Raw binaries, mounted images
 and translocated apps cannot update in place. Use **Settings → Updates** for
 [verification and recovery](validation/0.8.3/README.md#stable-updates). Published
