@@ -12,7 +12,7 @@ On macOS arm64, both online checks passed, including the stable permalink and fa
 
 For [#12](https://github.com/Sereinme/GNSScope/issues/12), the default test run passed two input checks and reported the four recording-dependent tests as `ignored`. Explicit selection rejected all four with a missing path and again with a 20,460-byte file. The short-read fixture also rejected 255,749 complex samples for a 25 ms request at 10.23 Msps.
 
-The original `Data202306202155(2).dat` was unavailable. The acquisition, tracking, PVT and PCPS benchmark results on that recording remain **unverified** under [#11](https://github.com/Sereinme/GNSScope/issues/11). The [opt-in command](../../../README.md#validation) requires the original 2,670,030,000-byte file. File length and read count alone cannot establish its origin. CTTC and LabSat 4 were available for the separate receiver regression run.
+The original `Data202306202155(2).dat` was unavailable. The acquisition, tracking, PVT and PCPS benchmark results on that recording remain **unverified** under [#11](https://github.com/Sereinme/GNSScope/issues/11). The [opt-in command](../../../GUIDE.md#validation) requires the original 2,670,030,000-byte file. File length and read count alone cannot establish its origin. CTTC and LabSat 4 were available for the separate receiver regression run.
 
 ## Offline experiment reports
 
