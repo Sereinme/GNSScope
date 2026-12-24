@@ -29,7 +29,7 @@ pub(super) fn view(s: &SettingsWindow, t: Theme) -> El {
         Status::Available(o)
         | Status::Downloading(o, ..)
         | Status::Blocked(o, _)
-        | Status::Ready(o, _) => Some(o),
+        | Status::Ready(o) => Some(o),
         _ => None,
     };
     let notes = offer.map_or_else(|| updates::RELEASES.to_owned(), |o| o.notes());
@@ -71,19 +71,22 @@ pub(super) fn view(s: &SettingsWindow, t: Theme) -> El {
     let message = match state {
         Status::Idle => l.choose("Check GitHub for a newer stable release.", "检查 GitHub 上是否有新的正式版。"),
         Status::Checking => l.choose("Checking for updates…", "正在检查更新…"),
+        Status::Installing => l.choose("Preparing to install…", "正在准备安装…"),
         Status::Current => l.choose("No newer stable release is available.", "当前没有更新的正式版。"),
         Status::Failed => l.choose("Could not check for updates. Check your connection and try again.", "无法检查更新，请检查网络后重试。"),
         Status::InstallFailed => l.choose("Could not install the update. Try again or use the official download.", "更新安装失败，请重试或使用官方下载。"),
         Status::Available(o) if !o.can_install() => l.choose("Use the official download for this installation. Keep a copy of the current version.", "当前安装方式请使用官方下载。请保留现有版本的副本。"),
-        Status::Available(_) => l.choose("Download and verify with GitHub CLI before installing.", "下载后通过 GitHub CLI 验证发行来源，确认后再安装。"),
+        Status::Available(_) => l.choose("GNSScope will verify the package and publisher before installation.", "安装前会校验安装包和官方发布来源。"),
         Status::Downloading(..) if cancelling => l.choose("Cancelling download…", "正在取消下载…"),
         Status::Downloading(_, 100, _) => l.choose("Verifying the package and publisher…", "正在验证安装包和发行来源…"),
         Status::Downloading(..) => l.choose("Downloading…", "正在下载…"),
-        Status::Blocked(_, Failure::Verifier) => l.choose("GitHub CLI is unavailable. Use the official download or install GitHub CLI to verify the publisher.", "未找到 GitHub CLI。可使用官方下载，或安装 GitHub CLI 验证发行来源。"),
-        Status::Blocked(_, Failure::Download) => l.choose("Download or integrity check failed. The package was discarded.", "下载或完整性校验失败，已丢弃安装包。"),
+        Status::Blocked(_, Failure::Proof) => l.choose("Could not retrieve the release attestation. Retry or change connection.", "无法获取官方来源证明，请重试或切换更新线路。"),
+        Status::Blocked(_, Failure::Integrity) => l.choose("Package size or SHA-256 mismatch. The package was discarded.", "安装包大小或 SHA-256 不符，已丢弃安装包。"),
+        Status::Blocked(_, Failure::Download) => l.choose("Download failed. Check your connection and disk space.", "下载失败，请检查网络和剩余磁盘空间。"),
         Status::Blocked(_, Failure::Authenticity) => l.choose("Could not verify the release workflow. Installation stopped.", "无法验证官方发布工作流，已停止安装。"),
         Status::Blocked(_, Failure::Install) => l.choose("Cannot update this installation in place. Use the official download.", "当前安装位置无法直接更新，请使用官方下载。"),
-        Status::Ready(..) if s.update_busy => l.choose("Finish queued work and exports, and resolve any library errors before retrying.", "请等待队列和导出完成，确认任务库保存正常后重试。"),
+        Status::Ready(..) if s.update_busy => l.choose("Pause replay, finish work and edits, then check that the library saved before retrying.", "请暂停回放，完成任务、导出和编辑，确认任务库保存正常后重试。"),
+        Status::Ready(..) if s.pending.scheduled() => l.choose("Verified. GNSScope will install this update when you quit if no work is pending.", "验证通过。没有待处理工作时，退出应用将自动安装更新。"),
         Status::Ready(..) => l.choose("Verified. Back up the run library before quitting to install the update.", "验证通过。请先备份解算任务库，再退出并安装更新。"),
     };
     let mut controls = row().flex_wrap().gap(RELATED_GAP);

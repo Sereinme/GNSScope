@@ -94,6 +94,8 @@ pub struct Preferences {
     pub timeline_events: bool,
     pub restore_run: bool,
     pub auto_update: bool,
+    pub auto_install: bool,
+    pub update_route: crate::updates::Route,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -106,6 +108,8 @@ impl Default for Preferences {
             timeline_events: true,
             restore_run: true,
             auto_update: false,
+            auto_install: false,
+            update_route: Default::default(),
         }
     }
 }
@@ -146,6 +150,8 @@ pub struct SettingsWindow {
     pub(crate) owner: Option<AppHandle<State>>,
     pub(crate) updater: Option<AppHandle<Self>>,
     pub update: crate::updates::Status,
+    pub(crate) pending: crate::updates::Pending,
+    pub(crate) update_request: u64,
     pub update_busy: bool,
     pub about: bool,
     pub copied: Option<bool>,
@@ -159,6 +165,8 @@ impl SettingsWindow {
             owner: None,
             failed: false,
             updater: None,
+            pending: Default::default(),
+            update_request: 0,
             update: if crate::updates::previous_install_failed() {
                 crate::updates::Status::InstallFailed
             } else {
@@ -171,13 +179,16 @@ impl SettingsWindow {
         }
     }
     fn sync(&mut self, prefs: Preferences, tx: &mut Tx) {
+        let previous = self.prefs;
         self.prefs = prefs;
+        self.update_preferences_changed(previous);
         tx.set_color_scheme(prefs.scheme.native());
         tx.set_title(prefs.language.choose("Settings", "设置"));
     }
     pub fn change(&mut self, tx: &mut Tx, edit: impl FnOnce(&mut Preferences)) {
         let mut next = self.prefs;
         edit(&mut next);
+        next.auto_install &= next.auto_update;
         if next == self.prefs && !self.failed {
             return;
         }
@@ -204,6 +215,7 @@ pub fn attach(
     app: &mut App<State>,
     prefs: Preferences,
     archive: Option<Archive>,
+    pending: crate::updates::Pending,
 ) -> AppHandle<SettingsWindow> {
     let owner = app.handle();
     let mut spec = AppSpec::new(
@@ -230,6 +242,7 @@ pub fn attach(
         archive,
         owner: Some(owner),
         updater: Some(updater),
+        pending,
         ..SettingsWindow::new()
     });
     let child = WindowSpec::from_app("settings", child).options(WindowOptions {
@@ -319,6 +332,8 @@ mod tests {
             timeline_events: false,
             restore_run: false,
             auto_update: true,
+            auto_install: true,
+            update_route: crate::updates::Route::GhProxy,
         };
         assert!(ui.scheme.is_light(false));
         assert!(!ui.scheme.is_light(true));

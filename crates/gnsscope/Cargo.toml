@@ -13,6 +13,7 @@ swash = "0.2"
 rusqlite = { version = "0.40.1", features = ["bundled"] }
 semver = "1"
 sha2 = "0.11"
+sigstore-verify = { version = "0.18", default-features = false, features = ["aws-lc-rs"] }
 tempfile = "3"
 ureq = { version = "3.6", default-features = false, features = ["rustls"] }
 serde = { version = "1", features = ["derive"] }

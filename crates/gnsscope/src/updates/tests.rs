@@ -32,24 +32,36 @@ fn connection_retries_once_and_cancelled_package_is_discarded() {
 
 #[test]
 fn manual_retry_and_opt_out_during_startup_check() {
-    let mut s = State::default();
+    let mut s = SettingsWindow::new();
     let newer = || select(release("v0.8.1"), "0.8.1-dev.1", None);
-    assert!(matches!(s.update_result(false, Err(())), Status::Failed));
-    assert!(matches!(s.update_result(false, Ok(None)), Status::Current));
+    let complete = |s: &mut SettingsWindow, automatic, result| {
+        s.update = Status::Checking;
+        s.complete_check(s.update_request, automatic, result);
+        std::mem::take(&mut s.update)
+    };
+    assert!(matches!(complete(&mut s, false, Err(())), Status::Failed));
+    assert!(matches!(complete(&mut s, false, Ok(None)), Status::Current));
     assert!(matches!(
-        s.update_result(false, newer()),
+        complete(&mut s, false, newer()),
         Status::Available(_)
     ));
-    assert!(matches!(s.update_result(true, newer()), Status::Idle));
-    assert!(s.notice.is_none());
-    s.ui.auto_update = true;
-    assert!(matches!(s.update_result(true, Err(())), Status::Failed));
-    assert!(s.notice.is_none());
+    assert!(matches!(complete(&mut s, true, newer()), Status::Idle));
+    s.prefs.auto_update = true;
+    assert!(matches!(complete(&mut s, true, Err(())), Status::Failed));
     assert!(matches!(
-        s.update_result(true, newer()),
+        complete(&mut s, true, newer()),
         Status::Available(_)
     ));
-    assert!(s.notice.unwrap().contains("v0.8.1"));
+    s.update = Status::Checking;
+    let previous = s.prefs;
+    s.prefs.update_route = Route::GhProxy;
+    s.update_preferences_changed(previous);
+    assert!(matches!(s.update, Status::Idle));
+    s.update = Status::Checking;
+    s.complete_check(0, true, newer());
+    assert!(matches!(s.update, Status::Checking));
+    s.complete_check(1, true, Ok(None));
+    assert!(matches!(s.update, Status::Current));
 }
 
 #[test]
@@ -72,6 +84,9 @@ fn restart_waits_for_work_and_a_healthy_library() {
     state.paper.busy = true;
     assert!(!state.can_restart());
     state.paper.busy = false;
+    state.transport.playing = true;
+    assert!(!state.can_restart());
+    state.transport.playing = false;
     state.archive_error = Some("Write failed".into());
     assert!(!state.can_restart());
     state.archive_error = None;
@@ -276,23 +291,56 @@ fn rejects_partial_oversized_and_corrupt_downloads() {
 #[test]
 #[ignore = "public GitHub release metadata and package download, no installer"]
 fn live_release_metadata_and_integrity() {
-    let offer = check("0.0.0").unwrap().unwrap();
+    live_download(Route::GitHub);
+}
+
+#[test]
+#[ignore = "public gh-proxy release metadata, package and attestation, no installer"]
+fn live_release_via_gh_proxy() {
+    live_download(Route::GhProxy);
+}
+
+fn live_download(route: Route) {
+    let offer = check("0.0.0", route).unwrap().unwrap();
     let asset = offer.asset.as_ref().unwrap();
-    println!("Checking {}", asset.name);
-    fetch(&Download::new().agent, &offer, &mut io::sink(), |p| {
+    let download = Download::new();
+    assert_eq!(offer.route, route);
+    println!("Checking {route:?} {}", asset.name);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(&asset.name);
+    let mut output = fs::File::create_new(&path).unwrap();
+    fetch(&download.agent, &offer, &mut output, |p| {
         if p.is_multiple_of(10) {
             println!("Downloaded {p}%")
         }
     })
+    .unwrap();
+    drop(output);
+    provenance::verify(&offer, &download).unwrap();
+    println!(
+        "{route:?} verified {} {}",
+        asset.name,
+        asset.sha256().unwrap()
+    );
+    #[cfg(target_os = "macos")]
+    install::unpack(
+        &path,
+        &dir.path().join("mnt"),
+        &dir.path().join("GNSScope.app"),
+        &offer.tag,
+    )
     .unwrap();
 }
 
 #[test]
 #[ignore = "public GitHub stable permalink and SHA256SUMS, no installer"]
 fn live_release_checksum_fallback() {
-    let offer = check_public_release("0.0.0").unwrap().unwrap();
-    let asset = offer.asset.unwrap();
-    println!("{} {}", asset.name, asset.sha256().unwrap());
+    for route in [Route::GitHub, Route::GhProxy] {
+        let offer = check_public_release("0.0.0", route).unwrap().unwrap();
+        assert_eq!(offer.route, route);
+        let asset = offer.asset.unwrap();
+        println!("{route:?} {} {}", asset.name, asset.sha256().unwrap());
+    }
 }
 
 #[test]
@@ -302,6 +350,29 @@ fn checksum_fallback_requires_one_exact_asset_name() {
     assert!(checksum(&line.repeat(2), "expected.dmg").is_none());
     assert!(checksum(&line, "other.dmg").is_none());
     assert!(checksum("invalid  expected.dmg", "expected.dmg").is_none());
+}
+
+#[test]
+fn proxy_keeps_the_official_name_and_rejects_ambiguous_releases() {
+    let line = format!("{}  GNSScope-v0.8.2-macos-arm64.dmg\n", &ABC[7..]);
+    let via = |text: &str| public_offer(text, "0.8.1", Route::GhProxy, "macos-arm64.dmg");
+    let offer = via(&line).unwrap().unwrap();
+    assert_eq!(
+        offer.download(),
+        format!("https://gh-proxy.com/{RELEASES}/download/v0.8.2/GNSScope-v0.8.2-macos-arm64.dmg")
+    );
+    assert_eq!(offer.notes(), format!("{RELEASES}/tag/v0.8.2"));
+    assert_eq!(Route::default().url(LATEST), LATEST);
+    assert!(via(&line.repeat(2)).is_err());
+    assert!(via(&line.replace("0.8.2", "0.8.2/other")).is_err());
+    assert!(
+        via(&line.replace("0.8.2", "0.8.3-dev.1"))
+            .unwrap()
+            .is_none()
+    );
+    let asset = offer.asset.unwrap();
+    copy_verified(&b"abc"[..], &mut io::sink(), &asset, |p| assert_eq!(p, 100)).unwrap();
+    assert!(copy_verified(&b"abcd"[..], &mut io::sink(), &asset, |_| {}).is_err());
 }
 
 #[cfg(target_os = "macos")]

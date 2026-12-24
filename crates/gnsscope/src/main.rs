@@ -135,6 +135,7 @@ struct State {
     command_selection: Option<workbench::CommandAction>,
     ui: preferences::Preferences,
     preferences_window: Option<AppHandle<preferences::SettingsWindow>>,
+    pending_update: updates::Pending,
     notice: Option<String>,
     dragging: bool,
     runs_width: f32,
@@ -244,6 +245,7 @@ impl Default for State {
             dragging: false,
             ui: Default::default(),
             preferences_window: None,
+            pending_update: Default::default(),
             runs_width: layout.runs_width,
             config_width: layout.config_width,
             width: 1568.0,
@@ -581,14 +583,15 @@ fn workbench_app(archive: Option<Archive>) -> App<State> {
     spec.poll = Some(actions::poll);
     let app = App::new(spec)
         .color_scheme(ui.scheme.native())
-        .on_close(|s, _| s.finish_session())
-        .on_quit(|s, _| s.finish_session());
+        .on_close(|s, _| s.close_workbench())
+        .on_quit(|s, _| s.close_workbench());
     #[cfg(target_os = "macos")]
     let app = app
         .titlebar(rune::Titlebar::new(workbench::TITLEBAR_HEIGHT))
         .menu_item(preferences::menu_item(ui.language));
     let mut app = presentation::observe(app);
-    let settings = preferences::attach(&mut app, ui, archive.clone());
+    let pending_update = updates::Pending::default();
+    let settings = preferences::attach(&mut app, ui, archive.clone(), pending_update.clone());
     let handle = app.handle();
     app.init(move || {
         let mut state = State {
@@ -596,6 +599,7 @@ fn workbench_app(archive: Option<Archive>) -> App<State> {
             archive,
             ui,
             preferences_window: Some(settings),
+            pending_update,
             ..Default::default()
         };
         state.refresh_archive();
