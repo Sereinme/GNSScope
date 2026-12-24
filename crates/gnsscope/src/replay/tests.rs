@@ -275,6 +275,56 @@ fn delete_record_drops_a_completed_but_unapplied_replay() {
 }
 
 #[test]
+fn startup_animation_and_replay_restoration_are_independent() {
+    use rune::{Env, Key, KeyEvent, Mods, Runtime};
+    for (skip, reduced, fail) in [
+        (true, false, false),
+        (false, false, true),
+        (false, true, false),
+    ] {
+        let (mut s, db) = fixture();
+        let rx = s.controlled_worker();
+        if fail {
+            db.execute("UPDATE analysis_runs SET snapshot='{'", [])
+                .unwrap();
+        }
+        s.restore_session();
+        s.launch = workbench::Launch::animation();
+        let mut rt = Runtime::new(s, workbench::view, (540., 520.), Env::default());
+        rt.on_key = Some(actions::on_key);
+        rt.set_system_reduced_motion(reduced);
+        rt.frame(0.);
+        assert_eq!(rt.find("launch-screen").is_some(), !reduced);
+        assert_eq!(rt.find("replay-cancel-3").is_some(), reduced);
+        if skip {
+            rt.key(KeyEvent {
+                key: Key::Escape,
+                mods: Mods::default(),
+            });
+            rt.frame(0.02);
+            assert!(rt.find("launch-screen").is_none());
+            assert!(rt.find("replay-cancel-3").is_some());
+        }
+        assert_eq!(rt.state.loading_replay(), Some(3));
+        rt.update(|s, _| s.drain_replays(&rx));
+        rt.frame(0.02);
+        if fail {
+            assert!(rt.find("launch-screen").is_some());
+            rt.key(KeyEvent {
+                key: Key::Escape,
+                mods: Mods::default(),
+            });
+            rt.frame(0.02);
+            assert!(rt.find("replay-retry-1").is_some());
+        } else {
+            assert_eq!(rt.state.completed_run_id(), Some(3));
+            assert_eq!(rt.state.cursor(), 40);
+        }
+        assert!(rt.state.launch.is_none());
+    }
+}
+
+#[test]
 fn startup_close_or_opt_out_suppresses_ready_restore_and_fallback() {
     for close in [true, false] {
         let (mut state, db) = fixture();
