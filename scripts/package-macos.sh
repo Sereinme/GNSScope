@@ -58,7 +58,7 @@ fi
 mkdir -p "$scratch/Workbench.iconset"
 xcrun swift -module-cache-path "$root/target/SwiftModules" crates/gnsscope/macos/WorkbenchIcon.swift "$scratch/Workbench.iconset" >&2
 iconutil -c icns -o "$contents/Resources/Workbench.icns" "$scratch/Workbench.iconset" >&2
-install -m 644 licenses/rune-*.txt "$contents/Resources/"
+install -m 644 licenses/*.txt "$contents/Resources/"
 plutil -lint "$plist" >&2
 codesign --force --sign - --timestamp=none "$scratch/GNSScope.app" >&2
 codesign --verify --deep --strict "$scratch/GNSScope.app" >&2

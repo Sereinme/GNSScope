@@ -4,21 +4,6 @@ use crate::updates::{self, Failure, Route, Status};
 const AUTHOR: &str = "https://github.com/Sereinme";
 const REPOSITORY: &str = "https://github.com/Sereinme/GNSScope";
 
-fn icon(size: f32) -> El {
-    static ICON: std::sync::OnceLock<rune::Pixels> = std::sync::OnceLock::new();
-    let pixels = ICON.get_or_init(|| {
-        let icon = rune::image::png_rgba8(include_bytes!("../../../assets/GNSScope-256.png"))
-            .expect("bundled application icon");
-        let p = rune::Pixels::new();
-        p.set(icon.width(), icon.height(), icon.into_raw());
-        p
-    });
-    el().key("about-icon")
-        .size(size, size)
-        .min_w(size)
-        .pixels(pixels)
-}
-
 fn open_link(control: El, url: String) -> El {
     activate_control(
         control
@@ -48,10 +33,11 @@ fn link(t: Theme, key: &'static str, title: &'static str, url: String) -> El {
 }
 
 fn github_link(t: Theme, l: Language, author: bool, compact: bool) -> El {
+    let size = if compact { 30. } else { 36. };
     let (key, glyph, title, name, url) = if author {
         (
             "about-author",
-            Icon::Author,
+            artwork::avatar(size),
             l.choose("Author", "作者"),
             "Wenhao Li",
             AUTHOR,
@@ -59,7 +45,7 @@ fn github_link(t: Theme, l: Language, author: bool, compact: bool) -> El {
     } else {
         (
             "about-repository",
-            Icon::Repository,
+            artwork::github(size, t.ink),
             l.choose("GitHub repository", "GitHub 项目仓库"),
             "Sereinme/GNSScope",
             REPOSITORY,
@@ -67,10 +53,12 @@ fn github_link(t: Theme, l: Language, author: bool, compact: bool) -> El {
     };
     let mut detail = row()
         .center_y()
-        .gap(RELATED_GAP)
-        .child(literal(name, TITLE, t.ink).key(format!("{key}-name")));
+        .gap(6.)
+        .child(literal(title, NAV_DETAIL, t.muted).key(format!("{key}-title")));
     if author {
-        detail = detail.child(literal("@Sereinme", NAV_DETAIL, t.muted).key("about-handle"));
+        detail = detail
+            .child(literal("·", NAV_DETAIL, t.quiet))
+            .child(literal("@Sereinme", NAV_DETAIL, t.muted).key("about-handle"));
     }
     let control = navigation(row(), t, false)
         .key(key)
@@ -79,21 +67,23 @@ fn github_link(t: Theme, l: Language, author: bool, compact: bool) -> El {
         } else {
             format!("{title} · {name}")
         })
-        .px(PANEL_INSET)
-        .h(if compact { 54. } else { 66. })
+        .px(if compact { 10. } else { 14. })
+        .h(if compact { 58. } else { 72. })
+        .radius(10.)
         .center_y()
-        .gap(PANEL_INSET);
+        .gap(if compact { 10. } else { 14. });
     open_link(
-        icons::with_leading_icon(control, t, glyph, t.muted, false)
+        icons::row_feedback(control, t, false)
+            .child(glyph.key(format!("{key}-icon")).a11y_hidden())
             .child(
                 col()
                     .min_w(0.)
                     .grow(1.)
-                    .gap(ITEM_GAP)
-                    .child(literal(title, UI_DETAIL, t.muted).key(format!("{key}-title")))
+                    .gap(3.)
+                    .child(literal(name, TITLE, t.ink).key(format!("{key}-name")))
                     .child(detail),
             )
-            .child(Icon::External.draw(16., t.muted)),
+            .child(Icon::External.draw(18., t.muted).group_opacity(0.74, 1.)),
         url.to_owned(),
     )
 }
@@ -130,80 +120,76 @@ fn copy_version(s: &SettingsWindow, t: Theme) -> El {
     })
 }
 
-pub(super) fn about(s: &SettingsWindow, t: Theme, small: bool, compact: bool) -> El {
+fn identity(s: &SettingsWindow, t: Theme, small: bool, compact: bool) -> El {
     let l = s.prefs.language;
+    let icon_size = if small { 48. } else { 64. };
+    let wordmark = TextStyle::new(if small { 25. } else { 33. }, 645.).tracking(-0.95);
+    let purpose = if small {
+        l.choose("GPS analysis & replay", "GPS 信号分析与回放")
+    } else {
+        l.choose("GPS signal analysis & replay", "GPS 信号离线分析与回放")
+    };
+    col()
+        .pt(if compact { 2. } else { 10. })
+        .gap(if compact { 12. } else { 18. })
+        .child(
+            row()
+                .key("settings-heading")
+                .role("heading")
+                .label(i18n::tr("About GNSScope"))
+                .center_y()
+                .gap(if small { 10. } else { 14. })
+                .child(artwork::app_icon(icon_size))
+                .child(
+                    col()
+                        .gap(2.)
+                        .child(literal("GNSScope", wordmark, t.ink).key("about-name"))
+                        .child(
+                            literal(purpose, if small { NAV_DETAIL } else { UI_BODY }, t.muted)
+                                .key("about-purpose"),
+                        ),
+                ),
+        )
+        .child(
+            row()
+                .center_y()
+                .gap(6.)
+                .child(
+                    literal(updates::version_info(), NAV_DETAIL, t.muted)
+                        .key("about-version")
+                        .min_w(0.)
+                        .wrap(),
+                )
+                .child(copy_version(s, t)),
+        )
+}
+
+fn about_actions(s: &SettingsWindow, t: Theme, small: bool) -> El {
     let notes = if env!("CARGO_PKG_VERSION_PRE").is_empty() {
         format!("{}/tag/v{}", updates::RELEASES, env!("CARGO_PKG_VERSION"))
     } else {
         updates::RELEASES.to_owned()
     };
-    let gap = if compact {
-        PANEL_INSET
-    } else {
-        GROUP_GAP + RELATED_GAP
-    };
-    let header = row()
-        .center_y()
-        .gap(if small { RELATED_GAP } else { GROUP_GAP })
-        .child(icon(if small { 58. } else { 88. }))
-        .child(
-            col()
-                .min_w(0.)
-                .grow(1.)
-                .gap(ITEM_GAP)
-                .child(
-                    literal("GNSScope", TextStyle::new(23., 610.).tracking(-0.55), t.ink)
-                        .key("about-name"),
-                )
-                .child(
-                    literal(
-                        l.choose(
-                            "Analyze and replay recorded GPS signals.",
-                            "离线分析与回放录制的 GPS 信号。",
-                        ),
-                        UI_BODY,
-                        t.muted,
-                    )
-                    .key("about-purpose")
-                    .wrap(),
-                )
-                .child(
-                    row()
-                        .center_y()
-                        .gap(ITEM_GAP)
-                        .child(
-                            literal(updates::version_info(), MONO, t.muted)
-                                .key("about-version")
-                                .min_w(0.)
-                                .wrap(),
-                        )
-                        .child(copy_version(s, t)),
-                ),
-        );
     col()
-        .key("settings-about-page")
-        .gap(gap)
-        .child(header)
-        .child(
-            col()
-                .key("about-github")
-                .radius(10.)
-                .fill(t.ink.alpha(if t.light { 0.035 } else { 0.045 }))
-                .border(1., t.separator)
-                .padding(ITEM_GAP)
-                .child(github_link(t, l, true, compact))
-                .child(row().px(PANEL_INSET).child(divider(t)))
-                .child(github_link(t, l, false, compact)),
-        )
+        .items_center()
+        .gap(ITEM_GAP)
         .child(
             row()
-                .gap(ITEM_GAP)
-                .flex_wrap()
-                .justify_between()
-                .child(link(t, "about-notes", "Release notes", notes))
+                .center()
+                .gap(if small { ITEM_GAP } else { PANEL_INSET })
+                .child(icons::row_feedback(
+                    link(t, "about-notes", "Release notes", notes),
+                    t,
+                    false,
+                ))
+                .child(el().size(1., 14.).fill(t.separator))
                 .child(activate_control(
-                    button(t, "about-updates", "Update settings", false, false)
-                        .child(Icon::Next.draw(13., t.muted)),
+                    icons::row_feedback(
+                        button(t, "about-updates", "Update settings", false, false),
+                        t,
+                        false,
+                    )
+                    .child(Icon::Next.draw(13., t.muted)),
                     |s: &mut SettingsWindow, tx| {
                         s.navigate(Section::Updates);
                         tx.focus_when_shown("settings-updates", tx.by_keys());
@@ -224,6 +210,32 @@ pub(super) fn about(s: &SettingsWindow, t: Theme, small: bool, compact: bool) ->
             .role("status")
             .wrap()
         }))
+}
+
+pub(super) fn about(s: &SettingsWindow, t: Theme, width: f32, compact: bool) -> El {
+    // Keep the wordmark and its caption in the quiet part of the scene.
+    let small = width < 516.;
+    let l = s.prefs.language;
+    let links = col()
+        .key("about-github")
+        .radius(14.)
+        .fill(t.panel.mix(t.ink, if t.light { 0.044 } else { 0.008 }))
+        .border(1., t.ink.alpha(if t.light { 0.10 } else { 0.08 }))
+        .padding(ITEM_GAP)
+        .child(github_link(t, l, true, compact))
+        .child(
+            row()
+                .pl(if compact { 50. } else { 64. })
+                .pr(14.)
+                .child(divider(t)),
+        )
+        .child(github_link(t, l, false, compact));
+    col()
+        .key("settings-about-page")
+        .gap(if compact { 16. } else { 28. })
+        .child(identity(s, t, small, compact))
+        .child(links)
+        .child(about_actions(s, t, small))
 }
 
 pub(super) fn updates(s: &SettingsWindow, t: Theme, compact: bool) -> El {

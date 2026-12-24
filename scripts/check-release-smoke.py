@@ -236,12 +236,14 @@ def check_about(about):
     version = re.search(r'^version\s*=\s*"([^"]+)"', manifest.read_text(encoding='utf-8'), re.M)[1]
     system = {'darwin': 'macOS', 'win32': 'Windows', 'linux': 'Linux'}[sys.platform]
     require(about['about-version']['text'].startswith(f'v{version}  ·  {system} / ')
-            and about['settings-heading']['text'] == '关于 GNSScope'
+            and about['settings-heading']['label'] == '关于 GNSScope'
+            and about['about-name']['text'] == 'GNSScope'
             and about['about-author-name']['text'] == 'Wenhao Li'
             and about['about-handle']['text'] == '@Sereinme'
             and about['about-author']['help'] == 'https://github.com/Sereinme'
             and about['about-repository']['help'] == 'https://github.com/Sereinme/GNSScope'
-            and all(visible(about[k], (640, 640)) for k in ('about-version', 'about-copy',
+            and all(visible(about[k], (640, 640)) for k in ('about-sky', 'about-icon', 'about-version', 'about-copy',
+                    'about-author-icon', 'about-repository-icon',
                     'about-author', 'about-repository', 'about-repository-name',
                     'about-notes', 'settings-updates', 'about-updates', 'settings-general')),
             'Wrong build, missing author or unavailable About controls')
