@@ -1169,6 +1169,18 @@ def check_inspector(render, path):
                     assert limit in other['range-' + field]['text']
                 assert 'cnav-output' in other and 'config-doppler-step' not in other
                 assert 'config-sample-rate' not in other and 'config-pvt-output-rate-ms' not in other
+                if len(steps) == 1:
+                    x, y, w, h = other['draft-scroll']['rect']
+                    scroll = dict(t=.6 + len(edit + steps) * .55, type='scroll', x=x + w / 2, y=y + h / 2, dy=-2000)
+                    case = f'draft-{width}-{steps[-1]}-timing'
+                    end = render(case, *edit, *steps, events=[scroll], capture_at=scroll['t'] + 1,
+                                 library=f'inspector-{width}', size=f'{width}x520')
+                    check_same_rects(other, end, case, ('draft-scroll', 'draft-footer', 'start-analysis'))
+                    visible_in(end, 'cnav-output', 'draft-scroll')
+                    elements = json.loads((path / (case + '.tree.json')).read_text())['elements']
+                    for value in ('200 ms', '30.69 Msps' if l5 else '10.23 Msps', '500 Hz' if l5 else '25 Hz'):
+                        item, = (e for e in elements if 'draft-scroll/' in e['path'] and e.get('text') == value)
+                        visible_in(dict(end, fixed=item), 'fixed', 'draft-scroll')
             if panel != 'l5-configuration':
                 assert other['signal-l2c']['fill'] != '#00000000'
                 assert (other['l2c-cm-diagnostic']['fill'] != '#00000000') == cm
