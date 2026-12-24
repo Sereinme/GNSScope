@@ -349,4 +349,4 @@ jobs:
           notes=(--generate-notes)
           if [[ -f "$notes_file" ]]; then notes=(--notes-file "$notes_file"); fi
           gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --title "GNSScope ${GITHUB_REF_NAME} · Rune Workbench" "${notes[@]}"
+            --verify-tag --title "GNSScope ${GITHUB_REF_NAME}" "${notes[@]}"
