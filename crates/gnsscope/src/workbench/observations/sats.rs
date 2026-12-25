@@ -6,10 +6,10 @@ use super::{locked, signed, toggle_focus};
 use crate::i18n;
 use crate::telemetry::Satellite;
 use crate::workbench::{
-    ITEM_GAP, PANEL_INSET, activate_button, empty_message, satellite_color, selection_fill,
-    sort_header,
+    ITEM_GAP, PANEL_INSET, activate_button, empty_message, row_fill, satellite_color, sort_header,
+    table_header,
 };
-use rune::{Color, Cursor, El, col, el, row};
+use rune::{Color, Cursor, El, col, row};
 
 const COLUMN_GAP: f32 = 4.0;
 const ROW_INSET: f32 = 4.0;
@@ -154,12 +154,7 @@ pub(super) fn view(m: &Model, full: bool) -> El {
         order.then(a.sat.prn.cmp(&b.sat.prn))
     });
 
-    let mut header = row()
-        .center_y()
-        .gap(COLUMN_GAP)
-        .px(ROW_INSET)
-        .h(24.0)
-        .role("row");
+    let mut header = table_header(t).gap(COLUMN_GAP).px(ROW_INSET);
     for column in &columns {
         let key = column.key;
         let head = sort_header(
@@ -188,8 +183,7 @@ pub(super) fn view(m: &Model, full: bool) -> El {
         .label("Satellite observations")
         .w_full()
         .min_w(total)
-        .child(header)
-        .child(el().w_full().h(1.0).fill(t.grid));
+        .child(header);
     let focus = crate::workbench::SatelliteFocus::among(m.focus, entries.iter().map(|e| e.sat.prn));
     for (index, entry) in entries.iter().enumerate() {
         let sat = entry.sat;
@@ -213,13 +207,8 @@ pub(super) fn view(m: &Model, full: bool) -> El {
             .gap(COLUMN_GAP)
             .px(ROW_INSET)
             .h(22.0)
-            .fill(if selected {
-                selection_fill(t, true)
-            } else if index % 2 == 0 {
-                t.panel
-            } else {
-                t.field.alpha(0.35)
-            })
+            .radius(4.)
+            .fill(row_fill(t, selected, index))
             .hover(t.ink.alpha(0.055))
             .press(t.ink.alpha(0.10));
         line = activate_button(line, move |state, _| toggle_focus(state, prn));

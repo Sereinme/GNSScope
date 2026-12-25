@@ -182,11 +182,9 @@ fn quick_commands_submit_on_the_current_history_in_a_compact_workbench() {
         assert!(rt.state.page == Page::Tracking);
         assert_eq!(rt.state.focus_prn, Some(prn));
         let active = element(&rt, &format!("tracking-metric-{metric}"));
-        assert_eq!(
-            active.fill,
-            selection_fill(theme(rt.state.ui, false), true),
-            "{query}"
-        );
+        let t = theme(rt.state.ui, false);
+        assert_eq!(active.fill, t.panel, "{query}");
+        assert_eq!(active.border_color, Some(t.outline()), "{query}");
     }
     for query in ["46.999", "46.999 s"] {
         jump(&mut rt, query);

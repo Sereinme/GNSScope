@@ -391,6 +391,16 @@ fn prn_readout_and_axis_labels_fit_at_the_compact_breakpoints() {
             legend.rect
         };
         let linear = readout(&rt, "1.0000");
+        let ratio = element(&rt, "acquisition-scan-ratio");
+        let threshold = element(&rt, "acquisition-scan-threshold");
+        assert!(!ratio.text_cut && !threshold.text_cut);
+        assert!(ratio.text.unwrap().ends_with("2.81×"));
+        assert!(threshold.text.unwrap().ends_with(&format!(
+            "{:.2}×",
+            rt.state.shown_settings().acquisition_threshold
+        )));
+        assert_eq!(ratio.rect[1], threshold.rect[1]);
+        assert!(threshold.rect[0] >= ratio.rect[0] + ratio.rect[2]);
         click(&mut rt, "acquisition-scale-db");
         let db = readout(&rt, "0.00 dB");
         assert_eq!(linear[1], db[1], "{width} {language:?}");
@@ -841,6 +851,7 @@ fn scan_selection_respects_time_and_focus_and_never_uses_a_different_scans_peak(
     assert_eq!(text(&rt, "acquisition-scan-time"), "T + 0.250 s");
     assert!(text(&rt, "acquisition-peak").contains("2.5000e2"));
     assert!(rt.find("acquisition-scan-ratio").is_none());
+    assert!(rt.find("acquisition-scan-threshold").is_none());
     assert_eq!(inspector(&rt.state, "Saved scan"), "2 / 2");
     assert_eq!(inspector(&rt.state, "PEAK/MEAN"), "Unavailable");
     click(&mut rt, "acquisition-scan-previous");

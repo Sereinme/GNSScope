@@ -9,8 +9,8 @@ use crate::receiver::{Epoch, Run};
 use crate::telemetry::{Channel, TrackDiag};
 use crate::workbench::activate_button;
 use crate::workbench::{
-    GROUP_GAP as SECTION_GAP, ITEM_GAP as CONTROL_GAP, Icon, MONO, PANEL_INSET, PLOT_PAD,
-    RELATED_GAP, TITLE, Theme, grid, icon_button, label, locked, satellite_color, scale_x, scale_y,
+    ITEM_GAP as CONTROL_GAP, Icon, MONO, PANEL_GAP as SECTION_GAP, PLOT_PAD, RELATED_GAP, TITLE,
+    Theme, badge, grid, icon_button, label, locked, satellite_color, scale_x, scale_y,
 };
 use rune::{El, canvas_with, col, el, row};
 
@@ -94,7 +94,7 @@ pub(super) fn view(
         return col()
             .key("tracking-sections")
             .gap(SECTION_GAP)
-            .fill(t.panel)
+            .fill(t.base)
             .child(no_lock().child(raw_toggle))
             .child(events);
     }
@@ -149,7 +149,7 @@ pub(super) fn view(
             id: prn,
             name: format!("G{prn:02}"),
             ink: crate::workbench::satellite_color(prn, t),
-            width: 1.45,
+            width: if focus == Some(prn) { 2.15 } else { 1.55 },
             points,
         })
         .collect();
@@ -185,11 +185,15 @@ pub(super) fn view(
     let count = epoch.map_or(0, |epoch| {
         locked::satellites(&epoch.telemetry.satellites).count()
     });
-    let mut readout = row()
-        .gap(RELATED_GAP)
-        .center_y()
-        .h(18.0)
-        .child(label(format!("{count} locked"), MONO, t.muted).key("tracking-lock-summary"));
+    let lock_ink = if count == 0 { t.amber } else { t.cyan };
+    let mut readout = row().gap(RELATED_GAP).center_y().h(19.0).child(
+        badge(
+            t,
+            lock_ink,
+            label(format!("{count} locked"), MONO, lock_ink).key("tracking-lock-summary"),
+        )
+        .key("tracking-lock-badge"),
+    );
     if let Some(prn) = focus {
         let status = match active {
             Some(Channel::Tracking) => "Trial",
@@ -208,7 +212,7 @@ pub(super) fn view(
                 .gap(CONTROL_GAP)
                 .child(el().size(1.0, 12.0).fill(t.border))
                 .child(label(format!("G{prn:02}"), MONO, satellite_color(prn, t)))
-                .child(label(status, MONO, ink))
+                .child(badge(t, ink, label(status, MONO, ink)))
                 .child(
                     label(
                         number(current_value.map(f64::from), decimals, ""),
@@ -216,6 +220,10 @@ pub(super) fn view(
                         t.ink,
                     )
                     .key("tracking-selected-value"),
+                )
+                .children(
+                    (!stacked && current_value.is_some())
+                        .then(|| label(metric.unit(), MONO, t.muted).key("tracking-selected-unit")),
                 ),
         );
     }
@@ -343,15 +351,11 @@ pub(super) fn view(
     );
     let trail = selected.map_or_else(Vec::new, |prn| prompt_trail(run, prn, cursor, TRAIL, raw));
     let constellation = constellation_card(selected, trail, t);
-    let details = if stacked {
-        split(true, correlator, constellation)
-    } else {
-        split(false, correlator.px(0.0), constellation.px(0.0)).px(PANEL_INSET)
-    };
+    let details = split(stacked, correlator, constellation);
     col()
         .key("tracking-sections")
         .gap(SECTION_GAP)
-        .fill(t.panel)
+        .fill(t.base)
         .child(history)
         .child(channels)
         .child(details)
@@ -464,7 +468,7 @@ fn correlator_card(prn: Option<u8>, track: Option<&TrackDiag>, t: Theme, spacing
         let mut area = ideal.clone();
         area.extend([[x(1.0), y(0.0)], [x(-1.0), y(0.0)]]);
         shape = shape
-            .fill(area, t.cyan.alpha(0.07))
+            .fill(area, t.cyan.alpha(0.09))
             .stroke(ideal, 1.0, t.quiet);
         for offset in [-spacing, spacing] {
             shape = shape.stroke(
@@ -479,7 +483,9 @@ fn correlator_card(prn: Option<u8>, track: Option<&TrackDiag>, t: Theme, spacing
             (spacing, late, t.amber),
         ];
         for (chips, value, ink) in points {
-            shape = shape.fill(circle(x(chips), y(value), 4.0), ink);
+            shape = shape
+                .fill(circle(x(chips), y(value), 6.0), t.panel)
+                .fill(circle(x(chips), y(value), 4.0), ink);
         }
         shape
     })

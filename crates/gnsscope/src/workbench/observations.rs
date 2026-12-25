@@ -7,8 +7,8 @@
 //! substituted.
 
 use super::{
-    CAPTION, GROUP_GAP, ITEM_GAP, MONO, NAV_DETAIL, PANEL_INSET, RELATED_GAP, TITLE, Theme,
-    divider, dot, label, locked, panel,
+    CAPTION, GROUP_GAP, ITEM_GAP, MONO, NAV_DETAIL, PANEL_GAP, PANEL_INSET, RELATED_GAP, TITLE,
+    Theme, dot, label, locked, panel,
 };
 use crate::State;
 use crate::receiver::{Epoch, Run};
@@ -28,7 +28,7 @@ mod sky;
 
 const HEAD: TextStyle = TITLE;
 const VALUE: TextStyle = TextStyle::new(13., 530.).features("'tnum' 1");
-const DEFAULT_PLOT_HEIGHT: f32 = 196.0;
+const DEFAULT_PLOT_HEIGHT: f32 = 188.0;
 const MIN_PLOT_HEIGHT: f32 = 168.0;
 const MAX_PLOT_HEIGHT: f32 = 240.0;
 const SKY_LEGEND_WIDTH: f32 = 150.0;
@@ -143,13 +143,13 @@ pub(super) fn view(
     let window_height = state.workbench_size.map_or(900.0, |[_, height]| height);
     // Reserve room for the satellite table at standard height. Taller windows
     // give some of the additional space to the plots.
-    let plot_height = (DEFAULT_PLOT_HEIGHT + (window_height - 900.0) * 0.22)
+    let plot_height = (DEFAULT_PLOT_HEIGHT + (window_height - 900.0) * 0.25)
         .clamp(MIN_PLOT_HEIGHT, MAX_PLOT_HEIGHT);
     let sky_width = if stacked { page } else { left } - 2.0 * PANEL_INSET;
     let room_beside_legend = sky_width - SKY_LEGEND_WIDTH - SKY_LEGEND_GAP;
     // The guide and pane selector sit outside this scroll viewport. Allow 89 pt
     // for the summary, 39 for the sky heading and 4 above the timeline.
-    let sky_room = viewport_height.unwrap_or(window_height) - 132.;
+    let sky_room = viewport_height.unwrap_or(window_height) - 132. - PANEL_GAP;
     let sky_plot = if !stacked {
         plot_height.min(room_beside_legend)
     } else if room_beside_legend >= plot_height {
@@ -166,12 +166,12 @@ pub(super) fn view(
         .key("overview")
         .w_full()
         .min_w(0.0)
-        .fill(t.panel)
+        .gap(PANEL_GAP)
+        .fill(t.base)
         .on_layout(measure_page(state.side));
     if stacked {
         // The PVT and C/N₀ panels are below the fold in a single column.
         root.child(metrics(&m, sky_room < plot_height))
-            .child(el().w_full().h(1.).fill(t.grid))
             .child(sky.w_full())
             .child(enu.w_full())
             .child(pvt.w_full())
@@ -180,8 +180,8 @@ pub(super) fn view(
     } else {
         let pair = |a: El, b: El| {
             row()
+                .gap(PANEL_GAP)
                 .child(a.w(left).min_w(left).grow(0.0))
-                .child(el().w(1.0).fill(t.grid))
                 .child(b.min_w(0.0).grow(1.0))
         };
         root.child(pair(sky, enu))
@@ -196,13 +196,10 @@ pub(super) fn table(state: &crate::workspace::Analysis<'_>, t: Theme) -> El {
     col()
         .w_full()
         .min_w(0.0)
-        .fill(t.panel)
+        .fill(t.base)
+        .gap(PANEL_GAP)
         .on_layout(measure_page(state.side))
         .child(sats::view(&m, true))
-        .child(divider(Theme {
-            border: t.grid,
-            ..t
-        }))
         .child(observation_history::view(state, &m))
 }
 
@@ -453,7 +450,7 @@ fn metrics(m: &Model, inline: bool) -> El {
     } else {
         "—".into()
     };
-    col()
+    panel(t)
         .key("overview-metrics")
         .gap(if inline { ITEM_GAP } else { RELATED_GAP })
         .px(PANEL_INSET)
@@ -742,8 +739,8 @@ mod tests {
 
         tap(&mut rt, "view-tracking");
         assert_eq!(rt.state.focus_prn, None);
-        assert_eq!(ink(&rt, "tracking-lock-summary", "8 locked"), t.muted);
-        let summary_height = node(&rt, "tracking-lock-summary").rect[3];
+        assert_eq!(ink(&rt, "tracking-lock-summary", "8 locked"), t.cyan);
+        let summary_height = node(&rt, "tracking-lock-badge").rect[3];
         let chart_rect = node(&rt, "tracking-history").rect;
         assert!(rt.find("tracking-selected-status").is_none());
         assert!(rt.find("tracking-selected-value").is_none());
@@ -784,14 +781,14 @@ mod tests {
         tap(&mut rt, "tracking-prn-g03");
         assert_eq!(rt.state.focus_prn, None);
         assert_eq!(ink(&rt, "tracking-prn-g03", "G03"), t.ink);
-        assert_eq!(ink(&rt, "tracking-lock-summary", "8 locked"), t.muted);
+        assert_eq!(ink(&rt, "tracking-lock-summary", "8 locked"), t.cyan);
         assert!(rt.find("tracking-selected-status").is_none());
         rt.update(|s, _| {
             s.ui.language = Language::Chinese;
             s.goto_ms(5700);
         });
         rt.frame(0.3);
-        assert_eq!(ink(&rt, "tracking-lock-summary", "锁定 7 颗"), t.muted);
+        assert_eq!(ink(&rt, "tracking-lock-summary", "锁定 7 颗"), t.cyan);
         rt.update(|s, _| {
             s.ui.language = Language::English;
             s.goto_ms(10_000);

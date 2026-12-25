@@ -328,8 +328,10 @@ fn narrow_multi_satellite_chart_and_ticks_remain_visible_in_focus_layout() {
 }
 
 #[test]
-fn tracking_uses_flat_aligned_sections_and_stable_prn_targets() {
-    use crate::workbench::{CONTROL_RADIUS, GROUP_GAP as SECTION_GAP, PANEL_INSET as INSET};
+fn tracking_uses_aligned_cards_and_stable_prn_targets() {
+    use crate::workbench::{
+        CONTROL_RADIUS, GROUP_GAP as SECTION_GAP, PANEL_INSET as INSET, PANEL_RADIUS,
+    };
 
     for (language, scheme) in [
         (Language::English, Scheme::Dark),
@@ -337,7 +339,9 @@ fn tracking_uses_flat_aligned_sections_and_stable_prn_targets() {
     ] {
         let mut rt = runtime((1568., 900.), language, scheme);
         let multi = element(&rt, "tracking-history-panel");
-        assert_eq!(element(&rt, "tracking-sections").fill, multi.fill);
+        assert_ne!(element(&rt, "tracking-sections").fill, multi.fill);
+        assert!(multi.border_color.is_some());
+        assert_eq!(multi.radius, PANEL_RADIUS);
         let multi_left = multi.rect[0] + INSET;
         for key in [
             "tracking-history-heading",
@@ -348,16 +352,13 @@ fn tracking_uses_flat_aligned_sections_and_stable_prn_targets() {
         ] {
             assert_eq!(element(&rt, key).rect[0], multi_left, "{key}");
         }
-        for key in [
-            "tracking-history-panel",
-            "tracking-history-plot-panel",
-            "tracking-history-legend-g16",
-        ] {
+        for key in ["tracking-history-plot-panel", "tracking-history-legend-g16"] {
             let node = element(&rt, key);
             assert!(node.border_color.is_none(), "{key}");
         }
         let chart = element(&rt, "tracking-history").rect;
         let prn = element(&rt, "tracking-prn-g16");
+        let group = element(&rt, "tracking-prn-group-g16");
         let other = element(&rt, "tracking-prn-g03");
         assert_eq!(prn.rect[2..], other.rect[2..]);
         assert!(prn.focusable && prn.border_color.is_none());
@@ -370,15 +371,18 @@ fn tracking_uses_flat_aligned_sections_and_stable_prn_targets() {
         let selected = element(&rt, "tracking-prn-g16");
         assert_eq!(rt.state.focus_prn, Some(16));
         assert_eq!(selected.rect, prn.rect);
-        assert_ne!(selected.fill, Color::TRANSPARENT);
+        let selected_group = element(&rt, "tracking-prn-group-g16");
+        assert_eq!(group.rect, selected_group.rect);
+        assert_ne!(group.fill, selected_group.fill);
+        assert_ne!(group.border_color, selected_group.border_color);
         assert!(selected.border_color.is_none());
         assert_eq!(element(&rt, "tracking-history").rect, chart);
 
         tap(&mut rt, TOGGLE);
         rt.frame(0.2);
         let panel = element(&rt, "tracking-single-panel");
-        assert_eq!(panel.radius, 0.0);
-        assert!(panel.border_color.is_none());
+        assert_eq!(panel.radius, PANEL_RADIUS);
+        assert_eq!(panel.border_color, multi.border_color);
         let left = panel.rect[0] + INSET;
         for key in [
             "tracking-single-title",

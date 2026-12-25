@@ -61,7 +61,7 @@ pub(super) fn view(
             .grow(1.)
             .min_w(0.)
             .min_h(0.)
-            .fill(t.panel);
+            .fill(t.base);
         if s.experiments_open {
             return center.child(comparison::experiments::view(s, t));
         }
@@ -283,6 +283,16 @@ fn analysis_content(s: &State, side: Side, t: Theme, cx: &Cx<State>) -> El {
     }
     let pane = &s.analysis(side);
     let stacked = t.stacked();
+    // Keep the narrowest plots and tables at their full measured width.
+    let inset = if t.content_width >= 840. {
+        PANEL_GAP
+    } else {
+        0.
+    };
+    let t = Theme {
+        content_width: t.content_width - 2. * inset,
+        ..t
+    };
     let key = Page::ALL.iter().find(|p| p.0 == pane.page).unwrap().2;
     let charts = match pane.page {
         Page::Overview => {
@@ -291,15 +301,13 @@ fn analysis_content(s: &State, side: Side, t: Theme, cx: &Cx<State>) -> El {
         }
         Page::Observations => observations::table(pane, t),
         Page::Compare => col()
+            .gap(PANEL_GAP)
             .child(comparison::view(s, t))
-            .child(divider(Theme {
-                border: t.separator,
-                ..t
-            }))
             .child(diagnostics::view(pane, t, stacked)),
         _ => diagnostics::view(pane, t, stacked),
     };
-    diagnostics::tracking_scroll(pane, scroll_pane(key, charts).min_w(0.))
+    let scroll = scroll_pane(key, col().min_w(0.).padding(inset).child(charts)).min_w(0.);
+    diagnostics::tracking_scroll(pane, scroll, inset)
 }
 
 fn example_guide(s: &State, t: Theme, sidebar: bool) -> El {
@@ -893,7 +901,7 @@ fn page_bar(s: &State, t: Theme, width: f32) -> El {
     };
     for (page, key, title) in Page::ALL {
         let active = s.page == page && !s.transport.event_log;
-        let ink = if active { t.ink } else { t.muted };
+        let ink = if active { t.cyan } else { t.muted };
         let control = navigation(row(), t, active)
             .key(key)
             .role("tab")
@@ -906,7 +914,9 @@ fn page_bar(s: &State, t: Theme, width: f32) -> El {
             })
             .h(CONTROL_SIZE)
             .center()
-            .px(padding);
+            .px(padding)
+            .gap(ITEM_GAP)
+            .children((room >= 940.).then(|| Icon::page(page).draw(14., ink)));
         bar = bar.child(
             activate_button(
                 control.child(

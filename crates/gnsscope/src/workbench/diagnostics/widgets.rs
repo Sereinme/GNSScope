@@ -4,9 +4,9 @@ use crate::State;
 use crate::i18n;
 use crate::telemetry::{event_kind, event_prn};
 use crate::workbench::{
-    CONTROL_SIZE, GROUP_GAP as SECTION_GAP, ITEM_GAP as CONTROL_GAP, MONO, NAV_DETAIL,
-    PANEL_INSET as INSET, PLOT_PAD, RELATED_GAP, SatelliteFocus, TITLE, Theme, UI_DETAIL,
-    activate_button, dot, label, navigation, panel, selection_fill, sort_header,
+    ITEM_GAP as CONTROL_GAP, MONO, NAV_DETAIL, PANEL_GAP, PANEL_INSET as INSET, PLOT_PAD,
+    RELATED_GAP, SatelliteFocus, TITLE, Theme, UI_DETAIL, activate_button, dot, label, navigation,
+    panel, row_fill, segment_bar, segment_item, sort_header, table_header,
 };
 use rune::tok::TextStyle;
 use rune::{Color, Cursor, El, Phase, col, el, row};
@@ -68,7 +68,7 @@ impl Action {
     }
 }
 
-/// Flat diagnostic section with a single shared content inset.
+/// Share the workbench card surface and inset across analysis pages.
 pub fn card(t: Theme, key: &'static str) -> El {
     panel(t).key(key).min_w(0.0)
 }
@@ -111,10 +111,10 @@ pub fn event_ink(kind: &str, t: Theme) -> Color {
 /// Side by side when there is room, otherwise one above the other.
 pub fn split(stacked: bool, left: El, right: El) -> El {
     if stacked {
-        col().gap(SECTION_GAP).child(left).child(right)
+        col().gap(PANEL_GAP).child(left).child(right)
     } else {
         row()
-            .gap(SECTION_GAP)
+            .gap(PANEL_GAP)
             .child(left.min_w(0.0).grow(1.0))
             .child(right.min_w(0.0).grow(1.0))
     }
@@ -141,10 +141,10 @@ pub fn diamond(x: f32, y: f32, radius: f32) -> Vec<[f32; 2]> {
 // ------------------------------------------------------------------ controls
 
 pub fn segmented(t: Theme, prefix: &str, options: Vec<(&'static str, Action, bool)>) -> El {
-    let mut bar = row().key(prefix).flex_wrap().gap(CONTROL_GAP);
+    let mut bar = segment_bar(t).key(prefix).flex_wrap();
     for (index, (title, action, active)) in options.into_iter().enumerate() {
         let enabled = action != Action::None;
-        let item = navigation(row(), t, active)
+        let item = segment_item(t, active)
             .key(format!("{prefix}-{index}"))
             .label(i18n::tr(title))
             .checked(active)
@@ -160,8 +160,11 @@ pub fn segmented(t: Theme, prefix: &str, options: Vec<(&'static str, Action, boo
             } else {
                 Cursor::Default
             })
-            .px(CONTROL_GAP)
-            .h(CONTROL_SIZE)
+            .px(if t.content_width > 720. {
+                RELATED_GAP
+            } else {
+                CONTROL_GAP
+            })
             .center_y()
             .child(label(
                 title,
@@ -372,11 +375,8 @@ pub fn table(t: Theme, spec: Table<'_>) -> El {
         sorted,
     } = spec;
     let total = table_width(columns);
-    let mut header = row().role("row").center_y().gap(CONTROL_GAP).h(24.).child(
-        el().pin(Some(0.0), None, Some(0.0), Some(0.0))
-            .h(1.0)
-            .fill(t.border),
-    );
+    let gutter = ((t.content_width - 2. * INSET - total) / 2.).clamp(0., CONTROL_GAP);
+    let mut header = table_header(t).px(gutter).gap(CONTROL_GAP);
     for (index, column) in columns.iter().enumerate() {
         let head = if let Some(sort) = column.sort {
             let order = sorted
@@ -417,7 +417,7 @@ pub fn table(t: Theme, spec: Table<'_>) -> El {
         Action::Toggle(prn) if row.selected => Some(prn),
         _ => None,
     }));
-    for spec in rows {
+    for (index, spec) in rows.into_iter().enumerate() {
         let action = spec.action;
         let ink = match action {
             Action::Toggle(prn) => focus.text(prn, t.ink, t),
@@ -427,17 +427,35 @@ pub fn table(t: Theme, spec: Table<'_>) -> El {
             .key(spec.key)
             .role("row")
             .center_y()
+            .px(gutter)
             .gap(CONTROL_GAP)
-            .py(CONTROL_GAP)
-            .fill(selection_fill(t, spec.selected));
-        for (value, column) in spec.cells.into_iter().zip(columns) {
-            let item = cell_el(
-                value.text,
-                column.width,
-                column.right,
-                MONO,
-                value.ink.unwrap_or(ink),
-            );
+            .py(CONTROL_GAP);
+        for (i, (value, column)) in spec.cells.into_iter().zip(columns).enumerate() {
+            let item = if let Action::Toggle(prn) = action
+                && i == 0
+                && column.title == "PRN"
+            {
+                row()
+                    .w(column.width)
+                    .min_w(column.width)
+                    .grow(1.)
+                    .center_y()
+                    .gap(CONTROL_GAP)
+                    .child(dot(focus.ink(
+                        prn,
+                        crate::workbench::satellite_color(prn, t),
+                        t,
+                    )))
+                    .child(label(value.text, MONO, value.ink.unwrap_or(ink)))
+            } else {
+                cell_el(
+                    value.text,
+                    column.width,
+                    column.right,
+                    MONO,
+                    value.ink.unwrap_or(ink),
+                )
+            };
             line = line.child(if column.wrap { item.wrap() } else { item });
         }
         if action != Action::None {
@@ -452,7 +470,7 @@ pub fn table(t: Theme, spec: Table<'_>) -> El {
                 move |state, _| action.apply(state),
             );
         }
-        body = body.child(line);
+        body = body.child(line.radius(4.).fill(row_fill(t, spec.selected, index)));
     }
     if empty_table {
         body = body.child(missing(t, empty).py(RELATED_GAP));

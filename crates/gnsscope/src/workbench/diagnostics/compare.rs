@@ -2,7 +2,6 @@
 use super::chart::{self, Chart, Id, Line};
 use super::data::{Basis, Delta, Timebase, delta, delta_series, nice_range, pvt_age, series_stats};
 use super::position::{axis_step, scatter_reach};
-use super::section_rule;
 use super::widgets::{
     Action, Column, Table, TableRow, card, cell, circle, diamond, event_log, heading, legend,
     missing, number, segmented, stat, table,
@@ -10,8 +9,9 @@ use super::widgets::{
 #[cfg(test)]
 use crate::State;
 use crate::telemetry::Candidate;
+use crate::workbench::PANEL_GAP;
 use crate::workbench::{CAPTION, MONO, PLOT_PAD, TITLE, Theme, grid, label};
-use rune::{Color, El, canvas_with, col, el, row};
+use rune::{Color, El, canvas_with, col, row};
 
 const KINDS: [&str; 3] = ["Raw", "Smoothed", "Kalman"];
 
@@ -122,19 +122,19 @@ pub(super) fn view(
     let events = event_log(state, t, "compare-events", &["FIX"]);
     if stacked {
         col()
+            .gap(PANEL_GAP)
             .child(table_card)
-            .child(section_rule(t))
             .child(series)
             .child(offsets)
             .child(events)
     } else {
         col()
+            .gap(PANEL_GAP)
             .child(table_card)
-            .child(section_rule(t))
             .child(
                 row()
+                    .gap(PANEL_GAP)
                     .child(series.w(0.0).min_w(0.0).grow(1.6))
-                    .child(el().w(1.0).fill(t.grid))
                     .child(offsets.w(0.0).min_w(0.0).grow(1.0)),
             )
             .child(events)

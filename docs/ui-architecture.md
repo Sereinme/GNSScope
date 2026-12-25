@@ -403,10 +403,16 @@ Each sidebar draws a 1 pt divider inside a 6 pt resize target. The header, analy
 views, timeline, and status strip meet at shared edges. Keep these areas square
 and preserve their identities when a sidebar slides or reverses direction.
 
-Use the spacing constants in `workbench.rs` for new controls. Align content at
-12 pt from the edge, keep related controls 4 pt apart, and use 8 pt between
-related rows and 16 pt between groups. Apply the inset once per section. Charts
-share the section background, with grid lines and axes marking their data bounds.
+Use the spacing constants in `workbench.rs` for new controls. Analysis cards use
+an 11 pt radius, a 1 pt outline and a 12 pt content inset. At 840 pt and wider,
+the analysis pane adds an 8 pt outer margin. Keep related controls 4 pt apart,
+with 8 pt between cards and 16 pt between groups. The [shadcn/ui theme](https://ui.shadcn.com/docs/theming)
+informs the surface hierarchy. Rune draws the cards, segmented controls, table
+headings, selection and keyboard focus using the active workbench palette.
+Acquisition pairs the matching scan's peak/mean ratio with the run threshold.
+Tracking groups the trace switch and PRN selection in one outline while keeping
+their click targets independent. Lock counts and channel status remain readable
+as text. Charts share the card background, with grid lines and axes marking their data bounds.
 Small controls use a 6 pt radius. The satellite picker floats above the plots and
 keeps its own rounded boundary. Opening it must leave the data coordinates fixed.
 

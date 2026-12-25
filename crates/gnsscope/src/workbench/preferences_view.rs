@@ -116,8 +116,8 @@ fn rail(s: &SettingsWindow, t: Theme, width: f32) -> El {
         ))
 }
 
-fn option(key: &'static str, name: &str, active: bool, t: Theme) -> El {
-    navigation(row(), t, active)
+fn option(control: El, key: &'static str, name: &str, active: bool) -> El {
+    control
         .key(key)
         .role("radio")
         .label(name)
@@ -133,28 +133,12 @@ fn choice<T: Copy + Eq + 'static>(
     choices: &[(T, &'static str, &str)],
     change: fn(&mut Preferences, T),
 ) -> El {
-    let mut group = row()
-        .key(key)
-        .role("radiogroup")
-        .label(title)
-        .padding(2.)
-        .gap(2.)
-        .radius(8.)
-        .fill(t.ink.alpha(0.055));
+    let mut group = segment_bar(t).key(key).role("radiogroup").label(title);
     for &(value, id, name) in choices {
         let active = value == selected;
-        let control = option(id, name, active, t)
+        let control = option(segment_item(t, active), id, name, active)
             .px(12.)
             .h(CONTROL_SIZE)
-            .fill(if active { t.panel } else { Color::TRANSPARENT })
-            .border(
-                1.,
-                if active {
-                    t.ink.alpha(0.12)
-                } else {
-                    Color::TRANSPARENT
-                },
-            )
             .child(literal(
                 name,
                 if active { NAV_ACTIVE } else { NAV_LABEL },
@@ -315,7 +299,7 @@ fn appearance(ui: Preferences, t: Theme) -> El {
             )
             .children((mode != Scheme::Dark).then(|| sample(ui, true)))
             .children((mode != Scheme::Light).then(|| sample(ui, false)));
-        let tab = option(key, &name, active, t)
+        let tab = option(navigation(row(), t, active), key, &name, active)
             .w(0.)
             .min_w(0.)
             .grow(1.)
@@ -361,7 +345,7 @@ fn appearance(ui: Preferences, t: Theme) -> El {
             .center()
             .fill(ink)
             .children(active.then(|| Icon::Check.draw(14., t.panel)));
-        let control = option(key, &i18n::tr(title), active, t)
+        let control = option(navigation(row(), t, active), key, &i18n::tr(title), active)
             .help(i18n::tr(title))
             .help_delay(HELP_DELAY)
             .size(CONTROL_SIZE, CONTROL_SIZE)
