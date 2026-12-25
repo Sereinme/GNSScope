@@ -1,5 +1,5 @@
 //! Shared CNAV epoch envelope. L5 component measurements are explicitly tagged.
-use crate::receiver::Run;
+use crate::{config::L5Policy, receiver::Run};
 use gnss_core::{acquisition::CnavSearch, l2c, pvt::GpsTime};
 use serde::{Deserialize, Serialize};
 mod indexed;
@@ -64,6 +64,10 @@ impl Default for Snapshot {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Epoch {
+    // An absent policy identifies an older strict L5 epoch or an L2C epoch.
+    // Keep it absent on reserialization to preserve the original CSV schema.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub l5_health_policy: Option<L5Policy>,
     pub sample: u64,
     pub processed_samples: u64,
     pub status: String,
@@ -99,7 +103,15 @@ pub struct Pilot {
     pub nh20: u8,
     pub symbols: u64,
     pub healthy: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub l1_healthy: Option<bool>,
     pub coherence: Number,
+}
+
+impl Pilot {
+    pub fn admitted(&self, policy: L5Policy) -> bool {
+        policy.receiver().admits(self.healthy, self.l1_healthy)
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -189,6 +201,7 @@ impl From<l2c::Epoch> for Epoch {
             })
             .collect();
         Self {
+            l5_health_policy: None,
             sample: e.sample,
             processed_samples: e.processed_samples,
             status: e.status.into(),
@@ -281,9 +294,14 @@ impl Snapshot {
 }
 
 impl Epoch {
+    pub fn policy(&self) -> L5Policy {
+        self.l5_health_policy.unwrap_or_default()
+    }
+
     fn valid(&self, samples: u64, l5: bool, sigma_column: bool) -> bool {
         let e = self;
         e.processed_samples > 0
+            && (l5 || e.l5_health_policy.is_none())
             && e.sample <= e.processed_samples
             && e.processed_samples <= samples
             && matches!(
@@ -301,8 +319,10 @@ impl Epoch {
                         p.nh20 < 20
                             && !c.cm_locked
                             && !c.cl_locked
-                            && (!c.ephemeris || p.healthy == Some(true))
-                            && (!c.used || c.ephemeris)
+                            && p.l1_healthy.is_some()
+                                == (e.l5_health_policy.is_some() && p.healthy.is_some())
+                            && (!c.ephemeris || p.admitted(e.policy()))
+                            && (c.pseudorange_m.is_none() || c.ephemeris)
                     })
                     && c.cl_locked == c.cl_phase.is_some()
                     && c.cl_phase.is_none_or(|phase| phase < 75 && c.cm_locked)
@@ -337,6 +357,13 @@ impl Snapshot {
                 .replace("tx_week,tx_sow", "code_week,code_sow")
                 .replace("ratio,soft", "q5_coherence,i5_soft");
             out.push_str(",l5_healthy,elapsed_s,archive_segment,range_status");
+            if self
+                .epochs
+                .first()
+                .is_some_and(|e| e.l5_health_policy.is_some())
+            {
+                out.push_str(",l1_healthy,l5_health_policy,research_only");
+            }
         }
         out.push_str("\r\n");
         fn text(v: Option<impl ToString>) -> String {
@@ -422,11 +449,18 @@ impl Snapshot {
                     out.push_str(&num(c.and_then(|c| c.sigma_m)));
                 }
                 if self.l5 {
-                    let health = c.and_then(|c| c.pilot.as_ref()?.healthy);
+                    let pilot = c.and_then(|c| c.pilot.as_ref());
+                    let health = pilot.and_then(|p| p.healthy);
                     let reason = match c {
                         None => "no_lock",
-                        Some(_) if health == Some(false) => "unhealthy_mt10",
                         Some(_) if health.is_none() => "awaiting_mt10",
+                        Some(_) if pilot.is_some_and(|p| !p.admitted(e.policy())) => {
+                            if e.policy() == L5Policy::L1Reference {
+                                "unhealthy_l1_mt10"
+                            } else {
+                                "unhealthy_mt10"
+                            }
+                        }
                         Some(r) if !r.ephemeris => "missing_or_stale_cei",
                         Some(r) if r.pseudorange_m.is_none() => "quality_or_time",
                         Some(_) => "available",
@@ -437,6 +471,14 @@ impl Snapshot {
                         e.sample as f64 / gnss_core::l5::FS as f64,
                         (e.sample - 1) / gnss_core::l5::archive::DEFAULT_SPAN
                     ));
+                    if let Some(policy) = e.l5_health_policy {
+                        out.push_str(&format!(
+                            ",{},{},{}",
+                            text(pilot.and_then(|p| p.l1_healthy)),
+                            policy.as_str(),
+                            !policy.strict()
+                        ));
+                    }
                 }
                 out.push_str("\r\n");
             }
@@ -558,7 +600,7 @@ fn write_l5_csv(
     })
 }
 
-fn l5_epoch(e: gnss_core::l5::Epoch) -> Epoch {
+fn l5_epoch(e: gnss_core::l5::Epoch, policy: L5Policy) -> Epoch {
     let mut rows = vec![];
     for c in e.channels {
         let used = e.solution.as_ref().filter(|p| p.used_prns.contains(&c.prn));
@@ -591,6 +633,7 @@ fn l5_epoch(e: gnss_core::l5::Epoch) -> Epoch {
                 nh20: c.nh20,
                 symbols: c.symbols,
                 healthy: c.health,
+                l1_healthy: c.l1_health,
                 coherence: Number(c.coherent),
             }),
             ..Default::default()
@@ -618,12 +661,14 @@ fn l5_epoch(e: gnss_core::l5::Epoch) -> Epoch {
         channels: vec![],
     });
     epoch.channels = rows;
+    epoch.l5_health_policy = Some(policy);
     epoch
 }
 
 pub fn process_l5(
     path: &Path,
     search: CnavSearch,
+    policy: L5Policy,
     cancelled: &AtomicBool,
     mut progress: impl FnMut(usize, &Run),
 ) -> Result<Option<Run>, String> {
@@ -654,15 +699,16 @@ pub fn process_l5(
         })),
         ..Default::default()
     };
-    let result = gnss_core::l5::process_with_search(input, search, cancelled, |e| {
-        writer.epoch(&e)?;
-        run.samples = e.sample as usize;
-        let row = l5_epoch(e);
-        rows.push(row.sample, &serde_json::to_vec(&row)?)?;
-        run.l2c.as_mut().unwrap().epochs = vec![row];
-        progress(run.samples, &run);
-        Ok(())
-    });
+    let result =
+        gnss_core::l5::process_with_policy(input, search, policy.receiver(), cancelled, |e| {
+            writer.epoch(&e)?;
+            run.samples = e.sample as usize;
+            let row = l5_epoch(e, policy);
+            rows.push(row.sample, &serde_json::to_vec(&row)?)?;
+            run.l2c.as_mut().unwrap().epochs = vec![row];
+            progress(run.samples, &run);
+            Ok(())
+        });
     if cancelled.load(Ordering::Acquire) {
         return Ok(None);
     }
@@ -718,6 +764,72 @@ pub(crate) mod tests {
         io::IqFormat,
         pvt::{PvtSatelliteDiagnostic, PvtSolution, VelocitySolution},
     };
+
+    #[test]
+    fn l5_archive_checks_policy_without_rewriting_health_or_claiming_use() {
+        let mut epoch = fixture().l2c.unwrap().epochs.remove(0);
+        epoch.channels = vec![Channel {
+            prn: 10,
+            pilot: Some(Pilot {
+                nh20: 0,
+                symbols: 1800,
+                healthy: Some(false),
+                l1_healthy: Some(true),
+                coherence: Number(0.9),
+            }),
+            frames: 3,
+            ephemeris: true,
+            pseudorange_m: Some(Number(21_000_000.)),
+            ..Default::default()
+        }];
+        epoch.status = "insufficient".into();
+        let csv = |e: &Epoch| {
+            Snapshot {
+                l5: true,
+                epochs: vec![e.clone()],
+                ..Default::default()
+            }
+            .csv()
+        };
+        let valid = |e: &Epoch| e.valid(e.sample, true, true);
+        for policy in [L5Policy::Research, L5Policy::L1Reference] {
+            epoch.l5_health_policy = Some(policy);
+            assert!(valid(&epoch));
+            let output = csv(&epoch);
+            let mut lines = output.lines();
+            let row: std::collections::HashMap<_, _> = lines
+                .next()
+                .unwrap()
+                .split(',')
+                .zip(lines.next().unwrap().split(','))
+                .collect();
+            for (key, value) in [
+                ("l5_healthy", "false"),
+                ("l1_healthy", "true"),
+                ("l5_health_policy", policy.as_str()),
+                ("research_only", "true"),
+                ("range_status", "available"),
+                ("used", "false"),
+            ] {
+                assert_eq!(row[key], value);
+            }
+        }
+        epoch.l5_health_policy = Some(L5Policy::Strict);
+        assert!(!valid(&epoch));
+        epoch.l5_health_policy = Some(L5Policy::L1Reference);
+        epoch.channels[0].pilot.as_mut().unwrap().l1_healthy = Some(false);
+        assert!(!valid(&epoch));
+        epoch.channels[0].ephemeris = false;
+        assert!(!valid(&epoch));
+        epoch.channels[0].pseudorange_m = None;
+        assert!(valid(&epoch));
+        assert!(csv(&epoch).contains(",unhealthy_l1_mt10,false,l1_reference,true"));
+        epoch.channels[0].pilot.as_mut().unwrap().healthy = None;
+        assert!(!valid(&epoch));
+        epoch.channels[0].pilot.as_mut().unwrap().l1_healthy = None;
+        assert!(valid(&epoch));
+        assert!(csv(&epoch).contains(",awaiting_mt10,,l1_reference,true"));
+    }
 
     #[test]
     fn l5_csv_cleans_up_failed_writes_and_protects_existing_files() -> std::io::Result<()> {

@@ -9,9 +9,9 @@ from pathlib import Path
 import l5_accuracy as a
 
 
-def page(prn, healthy=True):
+def page(prn, healthy=True, l1=True):
     # MT10 with a valid CRC, ending at GPS SOW 6.
-    payload = f'10001011{prn:06b}{10:06b}{1:017b}0{2450:013b}00{int(not healthy)}'.ljust(276, '0')
+    payload = f'10001011{prn:06b}{10:06b}{1:017b}0{2450:013b}{int(not l1)}0{int(not healthy)}'.ljust(276, '0')
     crc = 0
     for bit in payload:
         feedback = (crc >> 23) ^ int(bit)
@@ -52,11 +52,11 @@ class L5AccuracyTests(unittest.TestCase):
                               qualified='true', used='true', code_week=2450, code_sow=6.13,
                               pseudorange_m=.07*a.C, doppler_hz=-110) for prn in self.frames]
 
-    def run_audit(self, reference=True):
+    def run_audit(self, reference=True, policy='strict'):
         (self.root/'frames.json').write_text(json.dumps(self.frames))
         write(self.root/'l5/epochs.csv', self.rows)
         write(self.obs, self.expected)
-        return a.audit(self.root, self.truth, self.obs) if reference else a.audit(self.root)
+        return a.audit(self.root, self.truth, self.obs) if reference else a.audit(self.root, policy=policy)
 
     def test_clock_and_contributions(self):
         r = self.run_audit()
@@ -124,6 +124,28 @@ class L5AccuracyTests(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 self.run_audit(False)
             r[key] = old
+
+    def test_opt_in_and_broadcast_flags_are_independent(self):
+        for row in self.rows:
+            row.update(l5_health_policy='l1_reference', research_only='true')
+            if row.get('prn'):
+                self.frames[row['prn']] = [page(row['prn'], False)]
+                row.update(l5_healthy='false', l1_healthy='true')
+        self.assertTrue(self.run_audit(False, 'l1_reference')['research_only'])
+        with self.assertRaisesRegex(ValueError, 'health policy'):
+            self.run_audit(False)
+        self.frames[4] = [page(4, False, False)]
+        with self.assertRaisesRegex(ValueError, 'L1 health'):
+            self.run_audit(False, 'l1_reference')
+        self.rows[-1]['l1_healthy'] = 'false'
+        with self.assertRaisesRegex(ValueError, 'inconsistent ranging'):
+            self.run_audit(False, 'l1_reference')
+        for r in self.rows:
+            r['l5_health_policy'] = 'research'
+        self.assertEqual(self.run_audit(False, 'research')['counts']['used'], 4)
+        self.rows[0]['research_only'] = 'false'
+        with self.assertRaisesRegex(ValueError, 'health policy'):
+            self.run_audit(False, 'research')
 
     def test_unused_qualified_and_unhealthy(self):
         r = dict(self.rows[-1], used='false', residual_m='', residual_mps='')

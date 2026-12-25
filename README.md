@@ -52,7 +52,7 @@ Choose **New analysis** and drop in raw samples or a [LabSat 4 .LS4 recording](G
 | [GPS L2C](GUIDE.md#compare-gps-l2c-fixes-with-independent-truth) | Int8 I/Q, 10.23 Msps, zero IF | Position fixes or CM diagnostics for one satellite |
 | [GPS L5](GUIDE.md#inspect-gps-l5-and-compare-three-bands) | Int8 I/Q, 30.69 Msps, zero IF | Q5 tracking, I5 navigation and health checks before ranging |
 
-[L5 fixes have been demonstrated with synthetic IQ](docs/roadmap.md#gps-l5-validation). Sustained positioning on healthy over-the-air L5 recordings still needs validation.
+L5 defaults to strict health checks. [Two research modes](docs/roadmap.md#gps-l5-validation) produced 167 fixes each on a short sky recording. Sustained positioning on healthy over-the-air L5 remains unverified.
 
 ## Build from source
 

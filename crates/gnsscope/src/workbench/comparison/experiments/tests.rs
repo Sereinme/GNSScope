@@ -352,6 +352,7 @@ fn l2c_receiver_and_transmit_clocks_are_not_gps_time() {
     use crate::l2c::{Channel, Epoch, Number, Snapshot};
     let time = Some((2300, Number(12.)));
     let e = Epoch {
+        l5_health_policy: None,
         sample: 2000,
         processed_samples: 4000,
         status: String::new(),

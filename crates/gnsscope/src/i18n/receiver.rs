@@ -205,6 +205,7 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
             "请确认实采样文件非空，且最后一个采样点完整。"
         }
         "The LabSat 4 INI specifies interleaved I/Q." => "LabSat 4 的 INI 指定了交错 I/Q 布局。",
+        "L5 health policy requires GPS-L5." => "L5 健康检查策略仅适用于 GPS-L5。",
         "GPS-L5 requires full signed Int8 IQ, 30.69 Msps and zero IF." => {
             "GPS-L5 仅支持整段有符号 Int8 IQ、30.69 Msps 和零中频。"
         }

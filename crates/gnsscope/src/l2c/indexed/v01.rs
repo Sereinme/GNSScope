@@ -45,6 +45,7 @@ fn make_copy(change: Change) -> archive::Result<(Archive, Connection, std::path:
     let mut differences = 0;
     for t in [STEP, 2 * STEP, END] {
         let epoch = Epoch {
+            l5_health_policy: None,
             sample: t,
             processed_samples: t,
             status: "tracking".into(),
@@ -62,6 +63,7 @@ fn make_copy(change: Change) -> archive::Result<(Archive, Connection, std::path:
                     nh20: 1,
                     symbols: 20,
                     healthy: None,
+                    l1_healthy: None,
                     coherence: Number(0.95),
                 }),
                 ..Default::default()
@@ -121,6 +123,17 @@ fn make_copy(change: Change) -> archive::Result<(Archive, Connection, std::path:
         ],
     )?;
     Ok((library, db, dir))
+}
+
+#[test]
+fn legacy_l5_cannot_be_relabelled_as_research() -> archive::Result<()> {
+    let (archive, db, _) = make_copy(Change::None)?;
+    let settings = archive.records()?.remove(0).settings;
+    assert!(settings.l5_health_policy.strict());
+    db.execute("UPDATE analysis_runs SET settings=json_set(settings, '$.l5_health_policy', 'research') WHERE id=1", [])?;
+    assert!(archive.load(1).is_err());
+    assert!(archive.read_experiment(1, &AtomicBool::new(false)).is_err());
+    Ok(())
 }
 
 #[test]
@@ -234,11 +247,18 @@ fn v01_replay_and_csv_only_detect_changes_with_independent_evidence() -> archive
             assert!(snapshot.is_l5_v01());
             let expected = if change == Change::None { 0.95 } else { 0.85 };
             let middle = snapshot.at(1).unwrap();
+            assert!(middle.policy().strict() && middle.l5_health_policy.is_none());
             assert_eq!(
                 middle.channels[0].pilot.as_ref().unwrap().coherence.0,
                 expected
             );
             let csv = String::from_utf8(csv)?;
+            assert!(
+                csv.lines()
+                    .next()
+                    .unwrap()
+                    .ends_with(",archive_segment,range_status")
+            );
             let col = csv
                 .lines()
                 .next()

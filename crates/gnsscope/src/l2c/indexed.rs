@@ -53,6 +53,7 @@ pub(super) fn seals(dir: &Path) -> io::Result<Option<[u64; 2]>> {
 pub(crate) struct Indexed {
     events: Reader,
     rows: Reader,
+    policy: Option<super::L5Policy>,
     tail: Vec<u8>,
     legacy: bool,
 }
@@ -77,6 +78,7 @@ impl Snapshot {
         Ok(Indexed {
             events,
             rows,
+            policy: self.epochs[0].l5_health_policy,
             tail: serde_json::to_vec(&self.epochs[0])?,
             legacy: self.seals.is_none(),
         })
@@ -166,7 +168,10 @@ impl Indexed {
                     return Err(invalid());
                 }
                 let epoch: Epoch = serde_json::from_slice(bytes)?;
-                if epoch.sample != sample || !epoch.valid(sample, true, true) {
+                if epoch.sample != sample
+                    || epoch.l5_health_policy != self.policy
+                    || !epoch.valid(sample, true, true)
+                {
                     return Err(invalid());
                 }
                 if sample == end && serde_json::to_vec(&epoch)? != self.tail {

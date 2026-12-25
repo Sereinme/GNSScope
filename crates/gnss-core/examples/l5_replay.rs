@@ -50,6 +50,7 @@ fn synthetic(i: u64) -> Epoch {
             symbols: (i - 1) * 20,
             frames: (i - 1) / 30,
             health: None,
+            l1_health: None,
             ephemeris: false,
             last: None,
             code_time: None,

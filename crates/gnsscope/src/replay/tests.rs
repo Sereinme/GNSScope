@@ -19,6 +19,7 @@ fn l5_failed_history_preserves_prior_view_and_retries_the_original_row() {
     let dir = std::path::PathBuf::from(dir);
     let sample = FS / 5 + 3;
     let row = |t| Epoch {
+        l5_health_policy: None,
         sample: t,
         processed_samples: t,
         status: "tracking".into(),

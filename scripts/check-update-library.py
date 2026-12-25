@@ -92,13 +92,22 @@ def main():
             *(f'queue-open-{i}' for i in range(len(pending)))]
     if 'l5-v01-notice' in before:
         keys.append('l5-v01-notice')
+    # Pre-policy runs and queued L5 jobs must now explicitly identify Strict.
+    strict = '严格模式 · 要求 MT10 第 54 位指示 L5 健康。'
+    labels = {key: before[key].get('label') for key in keys}
+    for i, (_, cfg) in enumerate(pending):
+        if cfg.get('signal') == 'GPS-L5' and 'l5-result-policy' not in before:
+            key = f'queue-open-{i}'
+            require(labels[key].endswith(' · GPS-L5'), 'Unexpected legacy L5 job')
+            labels[key] += ' · ' + strict
     for name, enabled in [('candidate', True), ('restart', False)]:
         view = capture(new, db, name, ready)
         require(view[f'current-run-{run}']['text'] == f'#{run}', f'{name} changed selection')
         require(not any(k.startswith('run-tab') for k in view), f'{name} restored old tabs')
+        require(view['l5-result-policy']['text'] == strict, f'{name} changed legacy L5 health policy')
         for key in keys:
-            for field in ('text', 'label'):
-                require(view[key].get(field) == before[key].get(field), f'{name} changed {key}')
+            require(view[key].get('text') == before[key].get('text') and
+                    view[key].get('label') == labels[key], f'{name} changed {key}')
         about = capture(new, db, name + '-about', 'settings-updates', 'pref-auto-update', 'settings-about', settings=True)
         require(about['about-version']['text'].startswith('v' + version + '  ·  '), 'Unexpected candidate build')
         require(about['settings-heading']['label'] == '关于 GNSScope' and

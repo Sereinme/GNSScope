@@ -341,6 +341,95 @@ fn l5_week_health_polarity_and_expiry() {
 }
 
 #[test]
+fn l5_policy_uses_only_the_selected_mt10_flag_and_preserves_broadcasts() {
+    use gnss_core::l5::HealthPolicy::{L1Reference, Research, Strict};
+    for policy in [Strict, Research, L1Reference] {
+        assert!(!policy.admits(None, Some(true)));
+        for mask in 0..8 {
+            let mut s = Stream {
+                decoder: Decoder::for_l5(28, policy),
+                period: 306900.,
+                ..Stream::new()
+            };
+            let mt10 = |tow, flag| modified(0, &[(21, 17, tow), (52, 3, flag)]);
+            let page = s.clean(mt10(19354, mask)).unwrap();
+            assert_eq!(page.mt10_health(), Some((mask & 1 == 0, mask & 4 == 0)));
+            for i in [1, 2] {
+                let page = s.clean(modified(i, &[(21, 17, 19354 + i as u32)])).unwrap();
+                assert!(page.mt10_health().is_none());
+            }
+            let pass = match policy {
+                Strict => mask & 1 == 0,
+                L1Reference => mask & 4 == 0,
+                Research => true,
+            };
+            assert_eq!(
+                s.decoder.ephemeris().is_some(),
+                pass,
+                "{policy:?} {mask:03b}"
+            );
+            s.clean(mt10(19357, 7)).unwrap();
+            assert_eq!(s.decoder.ephemeris().is_some(), policy == Research);
+            // A rejected page retires the whole set. Later health alone cannot restore it.
+            s.clean(mt10(19358, 0)).unwrap();
+            assert_eq!(s.decoder.ephemeris().is_some(), policy == Research);
+        }
+    }
+}
+
+#[test]
+fn research_policies_require_current_valid_navigation_after_reset() {
+    use gnss_core::l5::HealthPolicy::{L1Reference, Research};
+    for policy in [Research, L1Reference] {
+        let mut s = Stream {
+            decoder: Decoder::for_l5(28, policy),
+            period: 306900.,
+            ..Stream::new()
+        };
+        for bad in [
+            None,
+            Some((0, 66, 5, 16)),
+            Some((0, 38, 1, 1)),
+            Some((1, 39, 11, 403)),
+            Some((2, 128, 13, 4096)),
+            Some((2, 180, 13, 4096)),
+            Some((2, 50, 5, 16)),
+            Some((1, 21, 17, 19357)),
+            Some((0, 9, 6, 27)),
+            Some((0, 277, 1, 1)),
+        ] {
+            s.decoder.push(f64::NAN, 0.);
+            assert!(s.decoder.ephemeris().is_none());
+            for i in 0..3 {
+                let mut edits = vec![(21, 17, 19354 + i as u32)];
+                if i == 0 {
+                    edits.push((52, 3, 1));
+                }
+                if let Some((_, bit, width, value)) = bad.filter(|&(idx, ..)| idx == i) {
+                    edits.push((bit, width, value));
+                }
+                let mut msg = modified(i, &edits);
+                // modified() recomputes the CRC, so corrupt a CRC bit afterwards.
+                if bad == Some((0, 277, 1, 1)) && i == 0 {
+                    msg[276] ^= 1;
+                }
+                s.clean(msg);
+            }
+            assert_eq!(
+                s.decoder.ephemeris().is_some(),
+                bad.is_none(),
+                "{policy:?} {bad:?}"
+            );
+            for _ in 0..1201 {
+                s.decoder.push(s.sample, 0.);
+                s.sample += s.period;
+            }
+            assert!(s.decoder.ephemeris().is_none());
+        }
+    }
+}
+
+#[test]
 fn l5_corrections_expire_and_invalid_isc_blocks_ranging() {
     use gnss_core::nav::cnav::Link;
     let mut s = Stream {

@@ -17,10 +17,11 @@ struct Preset {
 }
 impl Preset {
     fn new(receiver: Settings, format: IqFormat) -> Self {
-        // Older builds must reject real input or a configurable CNAV search
-        // instead of silently changing the meaning of the preset.
+        // Older builds must reject options they cannot reproduce.
         Self {
-            version: if format == IqFormat::Ls4Int8 {
+            version: if !receiver.l5_health_policy.strict() {
+                5
+            } else if format == IqFormat::Ls4Int8 {
                 4
             } else if receiver.cnav() {
                 3
@@ -37,6 +38,7 @@ impl Preset {
     }
 
     fn draft(self) -> Result<Draft, String> {
+        let research = !self.receiver.l5_health_policy.strict();
         let valid = match self.version {
             1 => !self.real && !self.receiver.has_cnav_search,
             2 => self.real && !self.receiver.l2() && !self.receiver.has_cnav_search,
@@ -47,9 +49,13 @@ impl Preset {
                     && !self.real
                     && self.receiver.cnav() == self.receiver.has_cnav_search
             }
+            5 => self.receiver.l5() && self.receiver.has_cnav_search && !self.int16 && !self.real,
             _ => false,
         };
-        if !valid || self.ls4 != (self.version == 4) {
+        if !valid
+            || research != (self.version == 5)
+            || (!research && self.ls4 != (self.version == 4))
+        {
             return Err("Unsupported preset version".into());
         }
         let format = if self.ls4 {
@@ -528,6 +534,13 @@ fn details(s: &State, t: Theme, mut body: El) -> El {
     if cfg.l5() {
         return body
             .child(line("GPS-L5", "Q5 / I5 · NH20 / NH10 · CNAV".into()))
+            .child(
+                line(
+                    s.ui.language.choose("L5 health policy", "L5 健康检查策略"),
+                    cfg.l5_health_policy.title(s.ui.language).into(),
+                )
+                .key("draft-l5-policy"),
+            )
             .child(summary);
     }
     if cfg.l2c() {
@@ -653,6 +666,53 @@ mod tests {
                 load(old).unwrap().settings().unwrap(),
                 draft.settings().unwrap()
             );
+        }
+    }
+
+    #[test]
+    fn l5_research_presets_require_explicit_policy_and_version_five() {
+        use crate::config::{L5Policy, Signal};
+        let mut draft = Draft::default();
+        draft.select_signal(Signal::L5);
+        let strict = draft.settings().unwrap();
+        assert!(strict.l5_health_policy.strict());
+        let legacy = serde_json::to_value(strict).unwrap();
+        assert!(legacy.get("l5_health_policy").is_none());
+        assert_eq!(serde_json::from_value::<Settings>(legacy).unwrap(), strict);
+        for policy in [L5Policy::Research, L5Policy::L1Reference] {
+            draft.options.l5_health_policy = policy;
+            let settings = draft.settings().unwrap();
+            assert_eq!(settings.l5_health_policy, policy);
+            for format in [IqFormat::Int8, IqFormat::Ls4Int8] {
+                let value = serde_json::to_value(Preset::new(settings, format)).unwrap();
+                assert_eq!(value["version"], 5);
+                assert_eq!(value["receiver"]["l5_health_policy"], policy.as_str());
+                let load = |v| serde_json::from_value::<Preset>(v).unwrap().draft();
+                let copy = load(value.clone()).unwrap();
+                assert_eq!(copy.settings().unwrap(), settings);
+                assert_eq!(copy.format, format);
+                for field in ["int16", "real"] {
+                    let mut bad = value.clone();
+                    bad[field] = true.into();
+                    assert!(load(bad).is_err());
+                }
+                let mut bad = value.clone();
+                bad["version"] = if format == IqFormat::Int8 { 3 } else { 4 }.into();
+                assert!(load(bad).is_err());
+                let mut bad = value.clone();
+                bad["receiver"]["signal"] = "GPS-L2C".into();
+                assert!(load(bad).is_err());
+                let mut bad = value;
+                bad["receiver"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("l5_health_policy");
+                assert!(load(bad).is_err());
+            }
+            draft.select_signal(Signal::L2c);
+            assert!(draft.settings().unwrap().l5_health_policy.strict());
+            draft.select_signal(Signal::L5);
+            assert_eq!(draft.settings().unwrap(), strict);
         }
     }
 

@@ -1,11 +1,15 @@
 use super::*;
-use crate::l2c::{Channel, Epoch, Number, Snapshot};
+use crate::{
+    config::L5Policy,
+    l2c::{Channel, Epoch, Number, Snapshot},
+};
 
 mod l5;
 
 fn status(s: &State, e: &Epoch) -> &'static str {
     let l = s.ui.language;
-    if !e.channels.is_empty()
+    if e.policy().strict()
+        && !e.channels.is_empty()
         && e.channels
             .iter()
             .all(|c| c.pilot.as_ref().is_some_and(|p| p.healthy == Some(false)))
@@ -109,8 +113,10 @@ fn satellites(s: &State, e: &Epoch, sigma_column: bool, t: Theme) -> El {
             "CL"
         },
         "CNAV · CRC / MT",
-        if l5 {
-            l.choose("Health", "健康")
+        if e.l5_health_policy.is_some() {
+            l.choose("Healthy L5 / L1", "健康 L5 / L1")
+        } else if l5 {
+            l.choose("L5 health", "L5 健康")
         } else {
             l.choose("Eph.", "星历")
         },
@@ -120,7 +126,25 @@ fn satellites(s: &State, e: &Epoch, sigma_column: bool, t: Theme) -> El {
         l.choose("Used", "入解"),
         l.choose("Residual · m", "残差 · m"),
     ];
-    let widths = [44., 72., 72., 116., 52., 112., 100., 100., 52., 100.];
+    let health_width = if e.l5_health_policy.is_some() {
+        108.
+    } else if l5 {
+        76.
+    } else {
+        52.
+    };
+    let widths = [
+        44.,
+        72.,
+        72.,
+        116.,
+        health_width,
+        112.,
+        100.,
+        100.,
+        52.,
+        100.,
+    ];
     let sigma_width = if sigma_column { 80. } else { 0. };
     let sigma_label = || {
         label("σρ (m)", UI_DETAIL, t.muted)
@@ -160,12 +184,15 @@ fn satellites(s: &State, e: &Epoch, sigma_column: bool, t: Theme) -> El {
                 c.message_type
                     .map_or_else(|| "—".into(), |mt| mt.to_string())
             ),
-            if let Some(p) = &c.pilot {
-                p.healthy.map_or("—", yes)
-            } else {
-                yes(c.ephemeris)
-            }
-            .into(),
+            match &c.pilot {
+                Some(p) if e.l5_health_policy.is_some() => format!(
+                    "{} / {}",
+                    p.healthy.map_or("—", yes),
+                    p.l1_healthy.map_or("—", yes)
+                ),
+                Some(p) => p.healthy.map_or("—", yes).into(),
+                None => yes(c.ephemeris).into(),
+            },
             number(c.pseudorange_m, 3),
             number(c.doppler_hz, 2),
             number(c.cn0_dbhz, 1),
@@ -380,6 +407,20 @@ pub(super) fn view(s: &State, data: &Snapshot, t: Theme) -> El {
         body = body.child(v01_notice(s, t).key("l5-v01-notice"));
     }
     if data.l5 {
+        body = body.child(
+            literal(
+                e.policy().description(l),
+                UI_DETAIL,
+                if e.policy().strict() {
+                    t.muted
+                } else {
+                    t.amber
+                },
+            )
+            .key("l5-result-policy")
+            .role("status")
+            .wrap(),
+        );
         let end = data.epochs.last().map_or(e.sample, |last| last.sample);
         let controls = controls.child(
             literal(format!("/ {:.3} s", l5::seconds(end)), MONO, t.muted).key("l5-duration"),
@@ -388,11 +429,14 @@ pub(super) fn view(s: &State, data: &Snapshot, t: Theme) -> El {
         if !live {
             body = body.child(l5::timeline(s, e.sample, end, t));
         }
-        body = body.child(divider(t));
+        body = body.child(divider(t)).child(l5::summary(s, e, t));
     } else {
         body = body.child(controls);
     }
-    body.child(if data.l5 && e.solution.is_none() { l5::summary(s, e, t) } else { solution(s, e, t) })
+    if !data.l5 || e.solution.is_some() {
+        body = body.child(solution(s, e, t));
+    }
+    body
         .child(divider(t))
         .child(label(
             l.choose("Satellite observations", "卫星观测量"),
@@ -400,7 +444,12 @@ pub(super) fn view(s: &State, data: &Snapshot, t: Theme) -> El {
             t.ink,
         ))
         .child(satellites(s, e, data.sigma_column, t))
-        .child(literal(if data.l5 {l.choose("Q5 pilot C/N₀ · I5 CRC-valid messages. Unhealthy signals are excluded from ranging and PVT.","载噪比来自 Q5 导频，I5 仅计 CRC 通过的消息。不健康信号不参与测距和定位。") }else{l.choose("No FFT or E / |P| / L snapshots in GPS-L2C. Compare C/N₀, residuals and tracks in Run comparison.","GPS-L2C 未保存 FFT 或 E / |P| / L 快照。可在实验对照中查看载噪比、残差与轨迹。")},UI_DETAIL,t.muted).key("l2c-figure-availability").wrap())
+        .child(literal(if data.l5 {
+            l.choose("C/N₀ comes from Q5. Health shows the broadcast MT10 flags. Used marks satellites in the position fix.",
+                     "载噪比来自 Q5 导频。健康状态取自 MT10 广播，入解列表示该星是否参与本历元定位。")
+        } else {
+            l.choose("No FFT or E / |P| / L snapshots in GPS-L2C. Compare C/N₀, residuals and tracks in Run comparison.","GPS-L2C 未保存 FFT 或 E / |P| / L 快照。可在实验对照中查看载噪比、残差与轨迹。")
+        },UI_DETAIL,t.muted).key("l2c-figure-availability").wrap())
 }
 
 #[cfg(test)]
@@ -416,6 +465,7 @@ mod tests {
             .map(|i| {
                 let sample = i * step;
                 Epoch {
+                    l5_health_policy: None,
                     sample,
                     processed_samples: sample,
                     status: if fix { "fix" } else { "insufficient" }.into(),
@@ -445,6 +495,7 @@ mod tests {
                                 nh20: 19,
                                 symbols: 100 * i,
                                 healthy: Some(fix),
+                                l1_healthy: None,
                                 coherence: Number(0.9),
                             }),
                             frames: 9,
@@ -566,6 +617,48 @@ mod tests {
                     rt.pointer_leave();
                     rt.frame(0.02);
                     assert!(rt.help_tooltip().is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn l5_research_fixes_distinguish_health_from_ranging_in_both_languages() {
+        for size in [(540., 520.), (1568., 900.)] {
+            for language in [Language::English, Language::Chinese] {
+                for policy in [L5Policy::Research, L5Policy::L1Reference] {
+                    let mut run = l5_run(true);
+                    let data = run.l2c.as_mut().unwrap();
+                    for e in &mut data.epochs {
+                        e.l5_health_policy = Some(policy);
+                        for c in &mut e.channels {
+                            let p = c.pilot.as_mut().unwrap();
+                            p.healthy = Some(false);
+                            p.l1_healthy = Some(true);
+                        }
+                    }
+                    let mut state = l5_state(run, size);
+                    state.active_settings.l5_health_policy = policy;
+                    state.ui.language = language;
+                    let mut rt = Runtime::new(state, super::super::view, size, Env::default());
+                    rt.frame(0.2);
+                    let elements = rt.elements();
+                    for (key, text) in [
+                        ("l5-result-policy", policy.description(language)),
+                        ("l5-health", language.choose("6 unhealthy", "6 不健康")),
+                        ("l5-ranges", "6"),
+                        ("l2c-status", language.choose("Position fix", "已定位")),
+                    ] {
+                        let el = elements
+                            .iter()
+                            .find(|e| e.key.as_deref() == Some(key))
+                            .unwrap();
+                        assert!(
+                            !el.text_cut && el.text.as_deref() == Some(text),
+                            "{key} {size:?}"
+                        );
+                    }
+                    assert!(rt.find("l5-reason").is_none());
                 }
             }
         }

@@ -209,6 +209,8 @@ impl Draft {
         self.swap_search(self.options.signal);
         self.swap_search(signal);
         self.options.signal = signal;
+        // Research use is an explicit choice within an L5 draft.
+        self.options.l5_health_policy = Default::default();
         let cm = signal == Signal::Cm;
         self.format = if self.format == IqFormat::Ls4Int8 {
             IqFormat::Ls4Int8

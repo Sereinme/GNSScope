@@ -102,11 +102,17 @@ impl Identity {
         }
     }
     pub(super) fn metadata(&self) -> Value {
-        json!({
+        let mut info = json!({
             "id":self.id,"name":self.name,"constellation":"GPS","signal":self.settings.signal.title(),
             "component":self.component(),"source":self.source.name(),"encoding":self.source.format(),
             "source_kind":self.provenance(),"settings":self.settings
-        })
+        });
+        // Missing policy means strict. Keep previously exported reports reproducible.
+        if self.settings.l5() && !self.settings.l5_health_policy.strict() {
+            info["l5_health_policy"] = json!(self.settings.l5_health_policy);
+            info["research_only"] = json!(true);
+        }
+        info
     }
 }
 pub(super) struct Curve {

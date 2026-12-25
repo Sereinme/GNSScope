@@ -206,7 +206,15 @@ fn history(s: &State, t: Theme) -> El {
                     )
                     .child(
                         literal(
-                            format!("{} · {}", r.settings.signal.title(), r.date()),
+                            if r.settings.l5() {
+                                format!(
+                                    "L5 · {} · {}",
+                                    r.settings.l5_health_policy.title(l),
+                                    r.date()
+                                )
+                            } else {
+                                format!("{} · {}", r.settings.signal.title(), r.date())
+                            },
                             UI_DETAIL,
                             t.muted,
                         )

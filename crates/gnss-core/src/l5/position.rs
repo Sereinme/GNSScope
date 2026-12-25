@@ -14,6 +14,7 @@ pub(super) fn epoch(
     tracks: &[track::Track],
     events: Vec<Event>,
     clock: &mut Option<(u64, GpsTime)>,
+    policy: HealthPolicy,
 ) -> Epoch {
     if tracks.is_empty() {
         *clock = None;
@@ -39,7 +40,7 @@ pub(super) fn epoch(
         };
         // The measured code epoch is Q5, even though the message came from I5.
         let Some(isc) = nav.isc_l5q else { continue };
-        if row.health != Some(true)
+        if !policy.admits(row.health, row.l1_health)
             || row.cn0_dbhz < 25.
             || row.coherent < 0.3
             || !(5000.0..5300.0).contains(&nav.eph.sqrt_a)

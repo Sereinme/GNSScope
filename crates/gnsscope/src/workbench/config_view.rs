@@ -3,7 +3,7 @@ use super::{
     CONTROL_SIZE, ITEM_GAP, Icon, MONO, RELATED_GAP, TITLE, Theme, UI_BODY, UI_DETAIL,
     activate_button, button, command_key, icon_button, label, literal, readout_row, scroll_pane,
 };
-use crate::config::{Draft, Field, Settings, Signal};
+use crate::config::{Draft, Field, L5Policy, Settings, Signal};
 use crate::receiver::Source;
 use crate::{Outcome, Selection, State, i18n};
 use gnss_core::{acquisition::SearchProfile, io::IqFormat};
@@ -176,8 +176,8 @@ fn parameters(
         let lang = state.ui.language;
         let description = if l5 {
             lang.choose(
-                "Q5 pilot · I5 data · 6 s CNAV. Position requires four healthy satellites.",
-                "Q5 导频 · I5 数据 · 6 秒 CNAV。定位至少需要四颗健康卫星。",
+                "Q5 pilot · I5 data · 6 s CNAV. A fix requires four qualified ranges from distinct satellites.",
+                "Q5 导频 · I5 数据 · 6 秒 CNAV。定位至少需要四颗独立卫星的合格伪距。",
             )
         } else {
             lang.choose(
@@ -228,17 +228,19 @@ fn parameters(
             config = config.child(item);
         }
         if l5 {
-            config = config.child(
-                literal(
-                    lang.choose(
-                        "With no lock, all PRNs are searched every second.",
-                        "没有锁定卫星时，每秒搜索全部 PRN。",
-                    ),
-                    SECONDARY,
-                    t.muted,
+            config = config
+                .child(
+                    literal(
+                        lang.choose(
+                            "With no lock, all PRNs are searched every second.",
+                            "没有锁定卫星时，每秒搜索全部 PRN。",
+                        ),
+                        SECONDARY,
+                        t.muted,
+                    )
+                    .wrap(),
                 )
-                .wrap(),
-            );
+                .child(l5_health(state, t, settings.l5_health_policy, editing));
         }
         return config
             .child(
@@ -648,6 +650,76 @@ fn signal_selector(state: &State, t: Theme) -> Option<El> {
     None
 }
 
+impl L5Policy {
+    pub(super) fn title(self, l: crate::preferences::Language) -> &'static str {
+        match self {
+            Self::Strict => l.choose("Strict", "严格"),
+            Self::Research => l.choose("Research", "研究"),
+            Self::L1Reference => l.choose("L1 reference", "L1 参考"),
+        }
+    }
+
+    pub(super) fn description(self, l: crate::preferences::Language) -> &'static str {
+        match self {
+            Self::Strict => l.choose(
+                "Strict · Requires healthy L5 (MT10 bit 54).",
+                "严格模式 · 要求 MT10 第 54 位指示 L5 健康。",
+            ),
+            Self::Research => l.choose(
+                "Research only · Allows unhealthy L5 after MT10 is decoded.",
+                "研究模式 · 仅供研究。解出 MT10 后允许使用标为不健康的 L5。",
+            ),
+            Self::L1Reference => l.choose(
+                "L1 reference · Research only. Allows unhealthy L5 if the same MT10 reports healthy L1 (bit 52).",
+                "L1 参考模式 · 仅供研究。同一条 MT10 的第 52 位指示 L1 健康时，允许使用标为不健康的 L5。",
+            ),
+        }
+    }
+}
+
+fn l5_health(state: &State, t: Theme, current: L5Policy, editing: bool) -> El {
+    let l = state.ui.language;
+    let title = l.choose("L5 health policy", "L5 健康检查策略");
+    let mut section = col().gap(ROW_GAP).pt(ITEM_GAP);
+    if editing {
+        let mut choices = row()
+            .key("l5-policy")
+            .role("radiogroup")
+            .label(title)
+            .flex_wrap()
+            .gap(ROW_GAP);
+        for (policy, key) in [
+            (L5Policy::Strict, "l5-policy-strict"),
+            (L5Policy::Research, "l5-policy-research"),
+            (L5Policy::L1Reference, "l5-policy-l1-reference"),
+        ] {
+            let choice = radio(t, key, policy.title(l), policy == current)
+                .description(policy.description(l))
+                .help(policy.description(l))
+                .help_delay(super::HELP_DELAY);
+            choices = choices.child(activate_button(choice, move |s, _| {
+                s.draft.options.l5_health_policy = policy;
+                s.draft_error = None;
+            }));
+        }
+        section = section
+            .child(literal(title, ROW_LABEL, t.ink))
+            .child(choices);
+    } else {
+        section = section.child(readout_row(title, current.title(l), t).key("snapshot-l5-policy"));
+    }
+    section.child(
+        literal(
+            current.description(l),
+            SECONDARY,
+            if current.strict() { t.muted } else { t.amber },
+        )
+        .key("l5-policy-description")
+        .role("status")
+        .wrap(),
+    )
+}
+
 fn l2c_mode(state: &State, t: Theme) -> El {
     let l = state.ui.language;
     let mut modes = row()
@@ -698,6 +770,21 @@ fn draft_footer(state: &State, t: Theme, validation_error: Option<String>) -> El
         .gap(RELATED_GAP);
     if state.draft.options.signal == Signal::L1 {
         footer = footer.child(examples(t));
+    }
+    if state.draft.options.l5() && !state.draft.options.l5_health_policy.strict() {
+        footer = footer.child(
+            literal(
+                state.ui.language.choose(
+                    "Research only · L5 health override",
+                    "仅供研究 · 已放宽 L5 健康检查",
+                ),
+                SECONDARY,
+                t.amber,
+            )
+            .key("l5-research-warning")
+            .role("status")
+            .wrap(),
+        );
     }
     if let Some(error) = validation_error.or_else(|| state.draft_error.clone()) {
         footer = footer.child(
