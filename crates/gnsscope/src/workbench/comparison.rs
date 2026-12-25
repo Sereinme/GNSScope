@@ -120,7 +120,7 @@ pub(super) fn view(s: &State, t: Theme) -> El {
             },
         ));
     }
-    let title = label("Run comparison", TITLE, t.ink);
+    let title = section_title(t, Icon::Compare, "Run comparison");
     let heading = if s.reference.is_some() {
         title
     } else {
@@ -148,7 +148,7 @@ pub(super) fn view(s: &State, t: Theme) -> El {
         .flex_wrap()
         .child(heading)
         .child(controls);
-    let root = panel(t).key("compare-runs").child(head);
+    let root = analysis_section("compare-runs").child(head);
     let Some(reference) = &s.reference else {
         return root;
     };

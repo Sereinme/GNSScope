@@ -61,7 +61,7 @@ pub(super) fn view(
             .grow(1.)
             .min_w(0.)
             .min_h(0.)
-            .fill(t.base);
+            .fill(t.panel);
         if s.experiments_open {
             return center.child(comparison::experiments::view(s, t));
         }
@@ -283,16 +283,6 @@ fn analysis_content(s: &State, side: Side, t: Theme, cx: &Cx<State>) -> El {
     }
     let pane = &s.analysis(side);
     let stacked = t.stacked();
-    // Keep the narrowest plots and tables at their full measured width.
-    let inset = if t.content_width >= 840. {
-        PANEL_GAP
-    } else {
-        0.
-    };
-    let t = Theme {
-        content_width: t.content_width - 2. * inset,
-        ..t
-    };
     let key = Page::ALL.iter().find(|p| p.0 == pane.page).unwrap().2;
     let charts = match pane.page {
         Page::Overview => {
@@ -300,14 +290,13 @@ fn analysis_content(s: &State, side: Side, t: Theme, cx: &Cx<State>) -> El {
             observations::view(pane, t, stacked, height)
         }
         Page::Observations => observations::table(pane, t),
-        Page::Compare => col()
-            .gap(PANEL_GAP)
-            .child(comparison::view(s, t))
-            .child(diagnostics::view(pane, t, stacked)),
+        Page::Compare => section_stack(
+            t,
+            [comparison::view(s, t), diagnostics::view(pane, t, stacked)],
+        ),
         _ => diagnostics::view(pane, t, stacked),
     };
-    let scroll = scroll_pane(key, col().min_w(0.).padding(inset).child(charts)).min_w(0.);
-    diagnostics::tracking_scroll(pane, scroll, inset)
+    diagnostics::tracking_scroll(pane, scroll_pane(key, charts).min_w(0.))
 }
 
 fn example_guide(s: &State, t: Theme, sidebar: bool) -> El {
@@ -1025,10 +1014,8 @@ fn empty(s: &State, t: Theme, configuration_visible: bool, cx: &Cx<State>) -> El
             _ => ("No observations", None, retry_hint),
         },
     };
-    let mut hero = panel(t)
-        .px(PANEL_INSET)
+    let mut hero = panel()
         .py(GROUP_GAP)
-        .gap(RELATED_GAP)
         .child(label(title, TextStyle::new(20., 560.), t.ink));
     if let Some(detail) = detail {
         hero = hero.child(literal(detail, UI_BODY, t.muted).wrap());

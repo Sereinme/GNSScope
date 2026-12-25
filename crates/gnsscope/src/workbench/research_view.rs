@@ -42,8 +42,7 @@ pub(super) fn view(s: &State, t: Theme, active: Panel) -> El {
                 s.close_research();
             }),
         );
-    let mut body = panel(t)
-        .key("research-panel")
+    let mut body = analysis_section("research-panel")
         .min_w(0.)
         .gap(RELATED_GAP)
         .child(header);

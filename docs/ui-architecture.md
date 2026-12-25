@@ -417,18 +417,29 @@ Each sidebar draws a 1 pt divider inside a 6 pt resize target. The header, analy
 views, timeline, and status strip meet at shared edges. Keep these areas square
 and preserve their identities when a sidebar slides or reverses direction.
 
-Use the spacing constants in `workbench.rs` for new controls. Analysis cards use
-an 11 pt radius, a 1 pt outline and a 12 pt content inset. At 840 pt and wider,
-the analysis pane adds an 8 pt outer margin. Keep related controls 4 pt apart,
-with 8 pt between cards and 16 pt between groups. The [shadcn/ui theme](https://ui.shadcn.com/docs/theming)
-informs the surface hierarchy. Rune draws the cards, segmented controls, table
-headings, selection and keyboard focus using the active workbench palette.
+The analysis dock paints one continuous surface across its full width. Keep the
+square corners and column order of 0.8.4. The [shadcn/ui Item](https://ui.shadcn.com/docs/components/radix/item)
+and [Separator](https://ui.shadcn.com/docs/components/radix/separator) inform how
+the workbench identifies each section. `section_title` pairs a 16 pt icon with
+an accessible heading. `heading` adds a quieter reading, unit or time reference.
 Acquisition pairs the matching scan's peak/mean ratio with the run threshold.
-Tracking groups the trace switch and PRN selection in one outline while keeping
-their click targets independent. Lock counts and channel status remain readable
-as text. Charts share the card background, with grid lines and axes marking their data bounds.
-Small controls use a 6 pt radius. The satellite picker floats above the plots and
-keeps its own rounded boundary. Opening it must leave the data coordinates fixed.
+Overview places the ENU origin beside the PVT heading so the satellite table
+has more room. Lock counts and channel status remain readable as text.
+
+Use `analysis_section` with a 12 pt content inset and an 8 pt gap. `section_pair`
+and `section_stack` place a single 1 pt rule between neighbors, including when
+two columns collapse into a stack. The dock supplies the background. Plots may
+use the field color to mark their data bounds. Keep 4 pt between related actions
+and 16 pt between tool groups. The satellite picker floats over the plot with its
+own rounded boundary. Opening it must leave the data coordinates fixed.
+
+The [shared choices](../crates/gnsscope/src/workbench/controls.rs) use 24 pt
+targets with a 6 pt radius. `segment_bar` adds a 2 pt inset on each edge, bringing
+the group to the same 28 pt height as the adjacent tools. `choice_frame` marks
+the selected satellite with the accent outline. A filled or hollow dot records
+trace visibility independently. In Tracking the frame itself is passive. Its
+two adjacent buttons toggle the trace and select the PRN respectively. Both
+retain their positions when the selection changes.
 
 ### Shared Rune controls
 
@@ -453,10 +464,10 @@ selection, typography and keyboard conventions to the existing dependency.
 | Control | Example in the workbench | What the caller owns |
 |---|---|---|
 | Buttons and help | [Icons](../crates/gnsscope/src/workbench/icons.rs) share `styled_button` across the toolbar, playback and A/B. `help_look(t)` enables pointer and focus help after 350 ms. | Supply the translated action, enabled state and shortcut. Disabled icons leave the focus order. A border indicates a marker awaiting placement and a dot indicates one already placed. |
-| Tabs and filters | [Page tabs](../crates/gnsscope/src/workbench/shell.rs) use `navigation(row(), t, active).role("tab")`. [Chart modes](../crates/gnsscope/src/workbench/diagnostics/widgets.rs) and [event filters](../crates/gnsscope/src/workbench/timeline/event_log.rs) share the selection treatment. | Set the key, accessible label, role and checked state. Use `activate_button` to handle Enter and Space before replay shortcuts. |
+| Tabs and filters | [Page tabs](../crates/gnsscope/src/workbench/shell.rs) use `navigation(row(), t, active).role("tab")`. [Chart modes](../crates/gnsscope/src/workbench/diagnostics/widgets.rs), receiver options and preferences use `text_segment` for exclusive choices. | Set the key, accessible label, role and checked state. Use `activate_button` to handle Enter and Space before replay shortcuts. |
 | Table sorting | [Satellite observations](../crates/gnsscope/src/workbench/observations/sats.rs) and the [acquisition log](../crates/gnsscope/src/workbench/diagnostics/acquisition.rs) share `sort_header`. Its 24 pt row places the arrow on the inner side of the label to keep numeric columns aligned. | Supply direction and action. Compact headings keep their full names in help. Sorting leaves the replay time and satellite selection alone. |
 | Replay | [Epoch controls](../crates/gnsscope/src/workbench/timeline.rs) serve L1 C/A, CM preview, L2C and L5. | Keep the signal-specific keys. Disable steps at either end and return keyboard focus to the available direction. |
-| Experiments and export | [Time basis](../crates/gnsscope/src/workbench/comparison/experiments/ui.rs) and [figure export](../crates/gnsscope/src/workbench/paper/panel.rs) use `icons::labeled_button` so the title and icon have one hit area. | A whole run row toggles selection. Show paging beyond five matches. Opening figure options focuses SVG and Escape restores the trigger. |
+| Experiments and export | [Time basis](../crates/gnsscope/src/workbench/comparison/experiments/ui.rs) uses `segment_item` and [figure export](../crates/gnsscope/src/workbench/paper/panel.rs) uses `icons::labeled_button`. The title and icon share a hit area. | A whole run row toggles selection. Show paging beyond five matches. Opening figure options focuses SVG and Escape restores the trigger. |
 | Text editors | [Commands](../crates/gnsscope/src/workbench/shell/palette.rs) uses `editor(t, &s.command, UI_BODY)` in its search row. [Run search](../crates/gnsscope/src/workbench/archive_view/controls.rs), [project names](../crates/gnsscope/src/workbench/archive_view/organizer.rs) and [annotations](../crates/gnsscope/src/workbench/research_view.rs) use `input_field` for a framed field. | Bind the appropriate `TextEdit`, editing callback, line policy, validation and submit action. Search restores focus to the magnifier on Escape. |
 | Numeric input | `value_input(t, edit)` adds a 28 pt single-line monospace field for [Y limits](../crates/gnsscope/src/workbench/diagnostics/chart/controls.rs), [time jumps](../crates/gnsscope/src/workbench/timeline.rs), [receiver settings](../crates/gnsscope/src/workbench/config_view.rs), [experiments](../crates/gnsscope/src/workbench/comparison/experiments/ui.rs) and [figure ranges](../crates/gnsscope/src/workbench/paper/panel.rs). | Supply width, units, parsing and range checks. The Y editor retains the original floating-point value of an untouched bound. |
 | Menus and dialogs | [Run actions and confirmation](../crates/gnsscope/src/workbench/archive_view/menu.rs), [context menus](../crates/gnsscope/src/workbench/context_menu.rs), [acquisition picker](../crates/gnsscope/src/workbench/diagnostics/acquisition/explorer/picker.rs), [loss comparison](../crates/gnsscope/src/workbench/loss_view.rs), Commands and event filters use `popup(t)`. | Set the anchor, `menu`, `dialog` or `alertdialog` role, modal behavior, dismissal and focus return. The popup supplies an 8 pt radius, border, fill and shadow. |
@@ -471,7 +482,7 @@ window. Its 48 pt search row stays above 32 pt action rows.
 
 ### Icon buttons
 
-GNSScope maintains [58 SVG paths](../crates/gnsscope/src/workbench/icons.rs).
+GNSScope maintains its [SVG paths](../crates/gnsscope/src/workbench/icons.rs) in one place.
 Rune parses each path on first use and draws it with the control's foreground.
 Most outlines use a round 1.65-unit stroke on a 20-unit grid. Play, Pause, Stop,
 More and Theme use solid shapes. A filled side of the window marks an open dock.
@@ -499,9 +510,9 @@ control's shortcut. See the [native frame checks](validation/0.8.3/README.md#ico
 The [tracking legend](../crates/gnsscope/src/workbench/diagnostics/chart/controls.rs)
 uses `prn_button` for selection and `trace_button` for visibility. The former
 also serves Navigation and the single-satellite view. The latter handles the
-other time-series legends. Each tracking entry reserves a 26 pt trace target
+other time-series legends. Each tracking entry reserves a 24 pt trace target
 beside a 78 pt label with a reading or a 32 pt label with the PRN alone. Both
-are 22 pt high. The pane width determines the layout before the first click.
+are 24 pt high. The pane width determines the layout before the first click.
 The tooltip retains the value and unit in both layouts.
 
 Time plots and the FFT spectrum share [major grid lines and tick placement](../crates/gnsscope/src/workbench/diagnostics/chart/axis.rs).
@@ -515,7 +526,10 @@ event classification, acquisition grids and sky geometry. These controls leave
 the receiver's stored measurements and selected PVT solution unchanged.
 
 At 769 pt of analysis width and above, Overview shows the position readout
-beside C/N₀ history. The history heading carries the mean at the cursor.
+beside C/N₀ history. The history heading carries the mean at the cursor. The
+overlay legend reserves the reading width through a loss of lock so the next
+satellite stays in place. On the Position page the GPS and UTC values each
+have a 176 pt minimum width and move to separate lines when necessary.
 In a single column, six summary values sit in two aligned rows above the sky
 plot. Short viewports fit the labels beside the values when the example guide
 or a second pane reduces the available height.

@@ -470,7 +470,8 @@ fn prn_picker_is_anchored_and_all_32_choices_fit_without_moving_the_charts() {
         for prn in 1..=32 {
             let item = element(&rt, &format!("acquisition-prn-g{prn:02}"));
             assert_eq!(item.rect, item.visible, "G{prn:02} clipped");
-            assert_eq!(item.rect[2..], [48.0, 29.0]);
+            assert_eq!(item.rect[2..], [48.0, crate::workbench::controls::HEIGHT]);
+            assert_eq!(item.radius, crate::workbench::CONTROL_RADIUS);
             assert!(!item.inert);
         }
         assert_eq!(element(&rt, "acquisition-prn-picker").role, "menu");

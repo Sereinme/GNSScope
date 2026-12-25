@@ -9,8 +9,8 @@ use crate::receiver::Source;
 use crate::telemetry::{AcqGrid, AcqRecord, Telemetry};
 use crate::workbench::{
     BODY, CONTROL_RADIUS, GROUP_GAP, ITEM_GAP, Icon, MONO, PANEL_INSET, RELATED_GAP, Theme,
-    activate_button, badge, empty_message, icon_button, label, segment_bar, segment_item,
-    source_title,
+    activate_button, badge, empty_message, icon_button, label, section_title, segment_bar,
+    source_title, text_segment,
 };
 use crate::{State, i18n};
 use rune::{El, col, row};
@@ -600,7 +600,7 @@ fn legacy_record<'a>(state: &'a State, catalog: &Catalog<'_>) -> Option<(&'a Acq
 
 pub(super) fn view(state: &crate::workspace::Analysis<'_>, t: Theme, stacked: bool) -> El {
     let explorer = &state.diagnostics.acquisition;
-    let mut body = card(t, "acquisition-explorer").gap(RELATED_GAP).min_w(0.0);
+    let mut body = card("acquisition-explorer");
     let mut segments = segment_bar(t).key("acquisition-views");
     for (mode, key, title, accessible_name) in [
         (Mode::Heatmap, "acquisition-view-2d", "2D", "2D heatmap"),
@@ -622,8 +622,18 @@ pub(super) fn view(state: &crate::workspace::Analysis<'_>, t: Theme, stacked: bo
             },
         ));
     }
+    let mut toolbar = row()
+        .key("acquisition-toolbar")
+        .gaps(RELATED_GAP, GROUP_GAP)
+        .center_y()
+        .flex_wrap();
+    // In compact panes keep the plot and its x-axis in view below the controls.
+    if t.content_width >= 720. {
+        toolbar = toolbar.child(section_title(t, Icon::Capture, "Acquisition scan"));
+    }
+    toolbar = toolbar.child(segments);
     if !explorer.shows_matrix() {
-        return body.child(segments);
+        return body.child(toolbar);
     }
 
     let catalog = Catalog::at(state);
@@ -651,13 +661,7 @@ pub(super) fn view(state: &crate::workspace::Analysis<'_>, t: Theme, stacked: bo
             explorer.picked.as_ref(),
         ));
     }
-    let mut toolbar = row()
-        .key("acquisition-toolbar")
-        .gaps(RELATED_GAP, GROUP_GAP)
-        .center_y()
-        .flex_wrap()
-        .child(segments)
-        .child(selectors);
+    toolbar = toolbar.child(selectors);
     if let Some(scan) = scan {
         toolbar = toolbar
             .child(tools(t, explorer, scan))
@@ -738,13 +742,7 @@ fn group() -> El {
 }
 
 fn segment(t: Theme, key: impl Into<String>, title: &str, selected: bool) -> El {
-    segment_item(t, selected)
-        .key(key)
-        .label(i18n::tr(title))
-        .checked(selected)
-        .px(RELATED_GAP)
-        .center()
-        .child(label(title, BODY, if selected { t.ink } else { t.muted }).group_color(t.ink))
+    text_segment(t, key, &i18n::tr(title), selected)
 }
 
 fn scan_selector(

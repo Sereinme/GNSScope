@@ -4,8 +4,8 @@ use crate::State;
 use crate::i18n;
 use crate::workbench::{
     CAPTION, GROUP_GAP as SECTION_GAP, ITEM_GAP as CONTROL_GAP, Icon, MONO, RELATED_GAP,
-    SatelliteFocus, Theme, activate_button, dot, icon_button, icons::marker_button, label,
-    navigation, value_input,
+    SatelliteFocus, Theme, activate_button, choice_chip, choice_frame, controls::choice_target,
+    dot, icon_button, icons::marker_button, label, value_input,
 };
 use rune::{Align, El, Phase, col, el, row};
 
@@ -291,7 +291,7 @@ pub(in crate::workbench::diagnostics) fn tracking_legend(
         lines.iter().filter(|l| state.visible(l.id)).map(|l| l.id),
     );
     // Size the whole row together so a first click never moves the second target.
-    const SWATCH: f32 = 26.;
+    const SWATCH: f32 = crate::workbench::controls::HEIGHT;
     const WITH_VALUE: f32 = 78.;
     let needed = (SWATCH + WITH_VALUE + CONTROL_GAP) * prns.len() as f32 - CONTROL_GAP;
     let show_values = t.content_width - 2. * crate::workbench::PANEL_INSET >= needed;
@@ -340,21 +340,14 @@ pub(in crate::workbench::diagnostics) fn tracking_legend(
         // A satellite without this metric can still be selected for inspection.
         let toggle = if line.is_some() {
             let suffix = if shadowed { "inline-" } else { "" };
-            let mark = if visible {
-                el().size(14., 2.)
-                    .radius(1.)
-                    .fill(trace_focus.ink(prn, color, t))
-            } else {
-                el().size(8., 8.).radius(4.).border(1., t.quiet)
-            };
+            let mark = trace_mark(t, trace_focus.ink(prn, color, t), visible);
             trace_button(
-                navigation(row(), t, false)
+                choice_target(t, visible)
                     .key(id.element(&format!("{suffix}legend-g{prn:02}")))
                     .label(format!(
                         "{} G{prn:02}",
                         i18n::tr(if visible { "Hide trace" } else { "Show trace" })
                     ))
-                    .checked(visible)
                     .center()
                     .child(mark),
                 id,
@@ -364,30 +357,21 @@ pub(in crate::workbench::diagnostics) fn tracking_legend(
             el().center().child(label("—", super::axis::FONT, t.quiet))
         };
         list = list.child(
-            row()
+            choice_frame(row(), t, active)
                 .key(format!("{prefix}-group-g{prn:02}"))
-                .center_y()
-                .radius(crate::workbench::CONTROL_RADIUS)
-                .fill(if active {
-                    color.alpha(0.12)
-                } else if visible {
-                    t.subtle()
-                } else {
-                    t.panel
-                })
-                .border(
-                    1.,
-                    if active {
-                        color.alpha(0.55)
-                    } else {
-                        t.outline()
-                    },
-                )
-                .child(toggle.w(SWATCH).min_w(SWATCH).h(22.))
-                .child(select.fill(rune::Color::TRANSPARENT)),
+                .child(toggle.w(SWATCH).min_w(SWATCH).h(SWATCH))
+                .child(select),
         );
     }
     list
+}
+
+fn trace_mark(t: Theme, ink: rune::Color, visible: bool) -> El {
+    if visible {
+        dot(ink)
+    } else {
+        el().size(7., 7.).radius(3.5).border(1., t.quiet)
+    }
 }
 
 pub(super) fn legend(
@@ -403,19 +387,11 @@ pub(super) fn legend(
         let visible = state.visible(line.id);
         let name = i18n::tr(&line.name);
         let value = value_text(line.value(cursor), data.decimals);
-        let control = navigation(row(), t, false)
+        let control = choice_chip(t, false)
             .key(data.id.element(&format!("{prefix}legend-{}", line.id)))
             .label(&name)
             .checked(visible)
-            .center_y()
-            .gap(CONTROL_GAP)
-            .pr(CONTROL_GAP)
-            .py(CONTROL_GAP)
-            .child(if visible {
-                dot(line.ink)
-            } else {
-                el().size(7., 7.).radius(3.5).border(1., t.quiet)
-            })
+            .child(trace_mark(t, line.ink, visible))
             .child(
                 label(
                     format!("{name} {value}"),

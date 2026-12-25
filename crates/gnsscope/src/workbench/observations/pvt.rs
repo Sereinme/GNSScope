@@ -1,6 +1,6 @@
 //! Compact PVT readout for the cursor epoch (two key/value columns).
 
-use super::{Model, NAV_DETAIL, clock, heading, kv, label, number, panel as instrument_frame};
+use super::{Model, analysis_section, clock, heading, kv, number};
 use rune::{El, col, el, row};
 
 pub(super) fn view(m: &Model) -> El {
@@ -86,10 +86,11 @@ pub(super) fn view(m: &Model) -> El {
         None if m.has_run && m.telemetry => "No converged PVT fix in this run".into(),
         None => String::new(),
     };
-    instrument_frame(t)
-        .key("pvt-panel")
-        .gap(8.0)
-        .child(heading("PVT solution", "", t))
+    analysis_section("pvt-panel")
+        .child(
+            heading(t, super::Icon::Position, "PVT solution", note)
+                .min_h(crate::workbench::CONTROL_SIZE),
+        )
         .child(row().flex_wrap().gaps(8.0, 16.0).child(left).child(right))
         .child(el().w_full().h(1.0).fill(t.grid))
         .child(
@@ -137,5 +138,4 @@ pub(super) fn view(m: &Model) -> El {
                         ),
                 ),
         )
-        .child(label(note, NAV_DETAIL, t.quiet).truncate())
 }

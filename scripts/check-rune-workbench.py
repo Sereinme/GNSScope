@@ -218,6 +218,49 @@ def check_partitions(screen, name, *, modal=False):
         assert 0 <= screen[key]['radius'] <= SEAM_TOLERANCE, (name, key, screen[key]['radius'])
 
 
+def check_analysis_sections(path, name, overview, scan, track, wide):
+    """Measure the rendered rules, heading alignment and shared choice treatment."""
+    def style(node):
+        return node['rect'][3], node['radius'], node['fill'], node.get('borderColor')
+
+    panels = ('sky-plot', 'enu-panel', 'pvt-panel', 'cn0-panel', 'satellites-panel')
+    for view, key in ((overview, 'satellites-panel'), (scan, 'acquisition-explorer'),
+                      (track, 'tracking-history-panel'), (track, 'tracking-channels')):
+        assert view[key]['rect'][::2] == view['analysis-dock']['rect'][::2], (name, key)
+        assert view[key]['radius'] == 0 and not view[key].get('borderColor'), (name, key)
+        assert view[key]['fill'] == '#00000000', (name, key)
+        assert view['cursor-time']['text'] == overview['cursor-time']['text'], (name, key)
+
+    elements = json.loads((path / (name + '.tree.json')).read_bytes())['elements']
+    headings = [e for e in elements if e['role'] == 'heading']
+    for key in panels:
+        node = overview[key]
+        assert node['radius'] == 0 and not node.get('borderColor'), (name, key)
+        title, = [e for e in headings if key in e['path'].split('/')]
+        assert title['text'] and not title.get('textCut'), (name, key)
+        assert title['rect'][0] == node['rect'][0] + 12 + 16 + 6, (name, key)
+
+    x, _, width, _ = overview['analysis-dock']['rect']
+    rules = [e['rect'] for e in elements if e['fill'] not in ('#00000000', overview['analysis-dock']['fill'])]
+    order = ('sky-plot', 'pvt-panel', 'satellites-panel') if wide else panels
+    for top, bottom in zip(order, order[1:]):
+        edge = sum(overview[top]['rect'][1::2])
+        assert overview[bottom]['rect'][1] == edge + 1 and [x, edge, width, 1] in rules, (name, bottom)
+    if wide:
+        for left, right in [('sky-plot', 'enu-panel'), ('pvt-panel', 'cn0-panel')]:
+            start, y, w, h = overview[left]['rect']
+            edge = start + w
+            assert overview[right]['rect'] == [edge + 1, y, x + width - edge - 1, h], (name, right)
+            assert [edge, y, 1, h] in rules, (name, left)
+        visible_in(overview, 'sat-g22', 'Overview')
+        visible_in(track, 'track-g31', 'Tracking')
+
+    selected = style(track['tracking-prn-group-g16'])
+    assert selected[:2] == (24, 6) and selected[3], name
+    for view, key in [(overview, 'cn0-mode-rows'), (scan, 'acquisition-view-2d'), (track, 'tracking-metric-0')]:
+        assert style(view[key]) == selected, (name, key, style(view[key]), selected)
+
+
 def check_same_rects(before, after, name, keys):
     for key in keys:
         first, second = before[key]['rect'], after[key]['rect']
@@ -1125,7 +1168,12 @@ def check_inspector(render, path, quality):
                 assert 'signal-l2cm' not in start and 'l2c-mode' not in start
                 for key in ('signal-l1ca', 'signal-l2c', 'signal-l5'):
                     visible_in(start, key, 'signal-selector')
-                    assert start[key]['rect'][1] == start[first]['rect'][1]
+                    _, sy, _, sh = start[first]['rect']
+                    _, ky, _, kh = start[key]['rect']
+                    inset = 2 if quality else 0
+                    assert (ky, kh) == (sy + inset, sh - 2 * inset), (name, key)
+                    if quality:
+                        assert kh == 24 and start[key]['role'] == 'radio', (name, key)
                     assert start[key]['label'] == start[key]['help']
                 assert not start['start-analysis']['focusable']
             else:
@@ -2352,8 +2400,8 @@ def main():
             return render(name, *taps, library=library, settings=True, size=size, scale=scale)
 
         about_version = prefs('diagnostic-version', 'settings-about', library='diagnostic-version')['about-version']['text']
-        cards = not legacy_update_controls(about_version.split()[0].removeprefix('v'))
-        check_inspector(render_case, path, quality=cards)
+        current_ui = not legacy_update_controls(about_version.split()[0].removeprefix('v'))
+        check_inspector(render_case, path, quality=current_ui)
         check_workspace(render, render_case, path)
         check_research(render, path)
         check_palettes(render, prefs)
@@ -2372,14 +2420,11 @@ def main():
                     assert screen['workbench']['fill'] == settings['settings-window']['fill'], name
                     check_partitions(screen, name)
                     check_timeline(screen, name, 0, 12_000)
-                    if cards:
+                    if current_ui:
                         scan = render_case(name + '-acquisition', 'view-acquisition', size=size, library=case)
                         track = render_case(name + '-tracking', 'view-tracking', 'tracking-prn-g16',
                                             size=size, library=case, hover='workbench-logo', dwell=0.1)
-                        for view, panel in [(scan, 'acquisition-explorer'), (track, 'tracking-history-panel')]:
-                            assert view[panel]['fill'] != view['diagnostics-page']['fill'], name
-                            assert view[panel]['radius'] == 11 and view[panel]['borderColor'], name
-                            assert view['cursor-time']['text'] == screen['cursor-time']['text'], name
+                        check_analysis_sections(path, name, screen, scan, track, size == '1568x900')
                         for key, end in [('acquisition-scan-ratio', '3.20×'), ('acquisition-scan-threshold', '3.00×')]:
                             visible_in(scan, key, 'Acquisition')
                             assert scan[key]['text'].endswith(end) and not scan[key].get('textCut'), name

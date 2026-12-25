@@ -5,8 +5,8 @@ use super::widgets::{
     number, stat, table, table_width,
 };
 use crate::workbench::{
-    BODY, ITEM_GAP, MONO, PANEL_GAP, PANEL_INSET, RELATED_GAP, SatelliteFocus, Theme, dot, grid,
-    label, scale_x, scale_y,
+    BODY, ITEM_GAP, Icon, MONO, PANEL_INSET, RELATED_GAP, SECTION_RULE, SatelliteFocus, Theme, dot,
+    grid, label, scale_x, scale_y, section_pair, section_stack,
 };
 use rune::{El, Shape, canvas_with, col, el, row};
 
@@ -26,11 +26,13 @@ pub(super) fn inspector_rows(state: &crate::State) -> Vec<(String, String)> {
 }
 
 pub(super) fn view(state: &crate::workspace::Analysis<'_>, t: Theme, stacked: bool) -> El {
-    col()
-        .min_w(0.0)
-        .gap(PANEL_GAP)
-        .child(explorer::view(state, t, stacked))
-        .child(overview(state, t, stacked))
+    section_stack(
+        t,
+        [
+            explorer::view(state, t, stacked),
+            overview(state, t, stacked),
+        ],
+    )
 }
 
 fn overview(state: &crate::workspace::Analysis<'_>, t: Theme, stacked: bool) -> El {
@@ -42,9 +44,9 @@ fn overview(state: &crate::workspace::Analysis<'_>, t: Theme, stacked: bool) -> 
     sort_acquisitions(&mut rows, sort.0, sort.1);
     let threshold = settings.acquisition_threshold;
 
-    let summary = card(t, "acquisition-summary")
+    let summary = card("acquisition-summary")
         .gap(RELATED_GAP)
-        .child(heading(t, "PCPS search", "RUN SETTINGS"))
+        .child(heading(t, Icon::Filters, "PCPS search", "RUN SETTINGS"))
         .child(
             row()
                 .gap(RELATED_GAP)
@@ -139,7 +141,7 @@ fn overview(state: &crate::workspace::Analysis<'_>, t: Theme, stacked: bool) -> 
     // Fit the complete log beside the plots. A two-column card must not
     // inherit the minimum table width of the entire analysis pane.
     let min_log = table_width(&columns) + 2. * PANEL_INSET;
-    let room = t.content_width - PANEL_GAP;
+    let room = t.content_width - SECTION_RULE;
     let stacked = stacked || room < min_log + 350.;
     let log_width = if stacked {
         t.content_width
@@ -147,10 +149,11 @@ fn overview(state: &crate::workspace::Analysis<'_>, t: Theme, stacked: bool) -> 
         min_log.max(room / 2.)
     };
     let detected = rows.iter().filter(|row| row.best.detected).count();
-    let log = card(t, "acquisition-log")
+    let log = card("acquisition-log")
         .gap(RELATED_GAP)
         .child(heading(
             t,
+            Icon::Table,
             "Acquisition log",
             format!("{detected} / {} DETECTED · UP TO CURSOR", rows.len()),
         ))
@@ -175,38 +178,16 @@ fn overview(state: &crate::workspace::Analysis<'_>, t: Theme, stacked: bool) -> 
     let map = search_map(&rows, settings.doppler_max_hz as f32, state.focus_prn, t);
     let events = event_log(state, t, "acquisition-events", &["ACQ", "REACQ"]);
     if stacked {
-        col()
-            .gap(PANEL_GAP)
-            .child(summary)
-            .child(log)
-            .child(bars)
-            .child(map)
-            .child(events)
+        section_stack(t, [summary, log, bars, map, events])
     } else {
-        col()
-            .gap(PANEL_GAP)
-            .child(
-                row()
-                    .gap(PANEL_GAP)
-                    .child(
-                        col()
-                            .gap(PANEL_GAP)
-                            .w(log_width)
-                            .min_w(log_width)
-                            .child(summary)
-                            .child(log),
-                    )
-                    .child(
-                        col()
-                            .gap(PANEL_GAP)
-                            .w(0.)
-                            .min_w(0.0)
-                            .grow(1.0)
-                            .child(bars)
-                            .child(map),
-                    ),
-            )
-            .child(events)
+        let columns = section_pair(
+            t,
+            section_stack(t, [summary, log])
+                .w(log_width)
+                .min_w(log_width),
+            section_stack(t, [bars, map]).w(0.).grow(1.0),
+        );
+        section_stack(t, [columns, events])
     }
 }
 
@@ -289,10 +270,11 @@ fn peak_bars(rows: &[AcqRow], threshold: f64, focus: Option<u8>, t: Theme) -> El
     if rows.is_empty() {
         list = list.child(missing(t, "No searched PRNs yet"));
     }
-    card(t, "acquisition-bars")
+    card("acquisition-bars")
         .gap(RELATED_GAP)
         .child(heading(
             t,
+            Icon::Signal,
             "Peak vs threshold",
             format!("THRESHOLD {threshold:.2}×"),
         ))
@@ -357,9 +339,14 @@ fn search_map(rows: &[AcqRow], doppler_max: f32, focus: Option<u8>, t: Theme) ->
     .w_full()
     .h(150.0)
     .radius(PLOT_RADIUS);
-    card(t, "acquisition-map-panel")
+    card("acquisition-map-panel")
         .gap(RELATED_GAP)
-        .child(heading(t, "Search plane", "DOPPLER × CODE PHASE"))
+        .child(heading(
+            t,
+            Icon::Capture,
+            "Search plane",
+            "DOPPLER × CODE PHASE",
+        ))
         .child(map)
         .child(
             row()

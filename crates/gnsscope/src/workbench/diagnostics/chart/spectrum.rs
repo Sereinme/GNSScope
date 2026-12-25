@@ -8,8 +8,8 @@ use crate::i18n;
 use crate::preferences::Language;
 use crate::workbench::diagnostics::widgets::card;
 use crate::workbench::{
-    BODY, ITEM_GAP, Icon, PLOT_PAD, RELATED_GAP, TITLE, Theme, activate_button, icon_button,
-    icons::marker_button, label, literal, scale_x,
+    BODY, ITEM_GAP, Icon, PLOT_PAD, RELATED_GAP, Theme, activate_button, icon_button,
+    icons::marker_button, label, literal, scale_x, section_title,
 };
 use rune::{Cursor, El, Key, Phase, Shape, canvas_with, col, el, row};
 use std::rc::Rc;
@@ -424,14 +424,14 @@ pub(in crate::workbench::diagnostics) fn view(
             ))
     });
     Some(
-        card(t, "spectrum-panel")
+        card("spectrum-panel")
             .child(
                 row()
                     .justify_between()
                     .center_y()
                     .flex_wrap()
                     .gap(RELATED_GAP)
-                    .child(label("Spectrum", TITLE, t.ink))
+                    .child(section_title(t, Icon::Signal, "Spectrum"))
                     .child(tools),
             )
             .child(label("Power per FFT bin (dBFS) · MHz", BODY, t.muted))

@@ -1,4 +1,7 @@
-use crate::workbench::{BODY, ITEM_GAP, Icon, MONO, RELATED_GAP, Theme, label, navigation, popup};
+use crate::workbench::{
+    BODY, CONTROL_SIZE, ITEM_GAP, Icon, MONO, RELATED_GAP, Theme, choice_chip,
+    controls::choice_trigger, label, popup,
+};
 use crate::{State, i18n};
 use rune::{Align, El, HasPopup, Key, KeyEvent, ScrollSpec, Side, Transition, Tx, col, el, row};
 use std::collections::BTreeSet;
@@ -30,8 +33,7 @@ pub(super) fn button(
 ) -> El {
     let value = current.map_or_else(|| "PRN".into(), prn_text);
     let initial = current.filter(|prn| prns.contains(prn));
-    navigation(row(), t, open)
-        .border(1., t.outline())
+    choice_trigger(t, open)
         .key(pane.control_key(BUTTON))
         .label(i18n::tr(TITLE))
         .a11y_value(value.clone())
@@ -39,9 +41,7 @@ pub(super) fn button(
         .controls(POPOVER)
         .expanded(open)
         .help(i18n::tr(TITLE))
-        .size(65.0, 28.0)
-        .px(RELATED_GAP)
-        .center_y()
+        .size(65.0, CONTROL_SIZE)
         .justify_between()
         .child(label(value, MONO, t.ink))
         .child(if open { Icon::Up } else { Icon::Down }.draw(12.0, t.muted))
@@ -103,13 +103,10 @@ pub(super) fn popover(
         } else {
             t.ink
         };
-        let mut item = navigation(row(), t, selected)
+        let mut item = choice_chip(t, selected)
             .key(option_key(prn))
             .role("menuitemradio")
             .label(title.clone())
-            .checked(selected)
-            .h(29.0)
-            .center_y()
             .on_press_tx(move |s: &mut State, tx| select(s, prn, tx))
             .on_key_preview(move |s: &mut State, event, tx| {
                 if !event.mods.cmd
@@ -132,13 +129,14 @@ pub(super) fn popover(
                     Icon::Check
                         .draw(8.0, t.cyan)
                         .key("acquisition-prn-selection-mark")
-                        .absolute(2.0, 10.5),
+                        .absolute(2.0, (crate::workbench::controls::HEIGHT - 8.) / 2.),
                 );
             }
             if is_current {
-                item = item
-                    .border(1.0, t.cyan.alpha(0.48))
-                    .description(i18n::tr("Current PRN"));
+                item = item.description(i18n::tr("Current PRN"));
+                if !selected {
+                    item = item.border(1.0, t.cyan.alpha(0.48));
+                }
             }
         } else {
             let check = if selected {

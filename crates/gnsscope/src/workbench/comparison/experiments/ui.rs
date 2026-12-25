@@ -125,7 +125,7 @@ fn history(s: &State, t: Theme) -> El {
                 }
             }));
     }
-    let mut signals = line().flex_wrap();
+    let mut signals = segment_bar(t).flex_wrap();
     for (filter, key, title) in [
         (None, "all", l.choose("All GPS", "全部 GPS")),
         (Some(Signal::L1), "l1", "L1 C/A"),
@@ -133,17 +133,8 @@ fn history(s: &State, t: Theme) -> El {
         (Some(Signal::L5), "l5", "L5 Q5 / I5"),
     ] {
         let active = e.signal_filter == filter;
-        let item = navigation(row(), t, active)
-            .key(format!("experiments-filter-{key}"))
-            .label(title)
-            .checked(active)
-            .px(RELATED_GAP)
-            .h(CONTROL_SIZE)
-            .center()
-            .child(
-                literal(title, NAV_DETAIL, if active { t.ink } else { t.muted }).group_color(t.ink),
-            )
-            .help(l.choose(
+        let item =
+            text_segment(t, format!("experiments-filter-{key}"), title, active).help(l.choose(
                 "Filter completed runs by GPS signal and stored component",
                 "按 GPS 信号及已存分量筛选已完成运行",
             ));
@@ -152,11 +143,13 @@ fn history(s: &State, t: Theme) -> El {
             s.experiments.page = 0
         }));
     }
-    let block = panel(t)
-        .min_w(0.)
+    let block = panel()
         .child(
             line()
-                .child(literal(l.choose("Completed runs", "已完成运行"), SECTION, t.ink).grow(1.))
+                .child(
+                    section_title(t, Icon::Events, l.choose("Completed runs", "已完成运行"))
+                        .grow(1.),
+                )
                 .child(literal(format!("{} / {LIMIT}", p.ids.len()), MONO, t.muted)),
         )
         .child(signals)
@@ -268,10 +261,10 @@ fn controls(s: &State, t: Theme) -> El {
     let l = s.ui.language;
     let e = &s.experiments;
     let p = &e.prefs;
-    let mut block = panel(t).min_w(0.).child(literal(
+    let mut block = panel().child(section_title(
+        t,
+        Icon::Flag,
         l.choose("Baseline & alignment", "基线与对齐"),
-        SECTION,
-        t.ink,
     ));
     let mut baseline = col().gap(ITEM_GAP);
     for (i, &id) in p.ids.iter().enumerate() {
@@ -333,7 +326,7 @@ fn controls(s: &State, t: Theme) -> El {
         ).wrap())
     }
     block = block.child(baseline);
-    let mut modes = line().flex_wrap();
+    let mut modes = segment_bar(t).flex_wrap();
     let l5 = s
         .records
         .iter()
@@ -367,8 +360,15 @@ fn controls(s: &State, t: Theme) -> El {
             );
             continue;
         }
+        let active = p.gps == gps;
+        let ink = if active { t.ink } else { t.muted };
         modes = modes.child(activate_button(
-            icons::labeled_button(t, key, title, icon, p.gps == gps, false).checked(p.gps == gps),
+            crate::workbench::controls::segment_item(t, active)
+                .key(key)
+                .label(title)
+                .help(title)
+                .child(icon.draw(14., ink))
+                .child(literal(title, NAV_DETAIL, ink).group_color(t.ink)),
             move |s, _| {
                 if s.experiments.prefs.gps != gps {
                     s.experiments.prefs.gps = gps;
@@ -606,30 +606,31 @@ pub(super) fn content(s: &State, t: Theme) -> El {
     let e = &s.experiments;
     let l = s.ui.language;
     let boxes = if e.width >= 820. {
-        row()
-            .gap(GROUP_GAP)
-            .child(history(s, t).w(0.).grow(1.))
-            .child(controls(s, t).w(0.).grow(1.))
+        section_pair(
+            t,
+            history(s, t).w(0.).grow(1.),
+            controls(s, t).w(0.).grow(1.),
+        )
     } else {
-        col()
-            .gap(GROUP_GAP)
-            .child(history(s, t))
-            .child(controls(s, t))
+        section_stack(t, [history(s, t), controls(s, t)])
     };
-    let mut body = col()
+    let body = col()
         .min_w(0.)
-        .padding(PANEL_INSET)
-        .gap(RELATED_GAP)
+        .pb(PANEL_INSET)
         .child(
             line()
-                .child(literal(
+                .px(PANEL_INSET)
+                .py(RELATED_GAP)
+                .child(section_title(
+                    t,
+                    Icon::Compare,
                     l.choose("Run comparison", "多运行实验对照"),
-                    TITLE,
-                    t.ink,
                 ))
                 .child(comparison_help(s, t)),
         )
+        .child(section_rule(t))
         .child(boxes);
+    let mut details = col().min_w(0.).px(PANEL_INSET).gap(RELATED_GAP);
     if e.prefs
         .ids
         .iter()
@@ -639,27 +640,27 @@ pub(super) fn content(s: &State, t: Theme) -> El {
         .windows(2)
         .any(|p| p[0] != p[1])
     {
-        body=body.child(literal(l.choose("Compare the same GPS PRN across L1 C/A, L2C and L5. Elapsed time measures offsets from each file start. L5 uses file time only. No synchronized dual-frequency solution.","同一 GPS PRN 可跨 L1 C/A、L2C 和 L5 对照。录制时间从各文件起点计起，L5 仅支持相对时间，不进行双频联合解算。"),UI_DETAIL,t.muted).key("experiments-signal-timing").wrap());
+        details=details.child(literal(l.choose("Compare the same GPS PRN across L1 C/A, L2C and L5. Elapsed time measures offsets from each file start. L5 uses file time only. No synchronized dual-frequency solution.","同一 GPS PRN 可跨 L1 C/A、L2C 和 L5 对照。录制时间从各文件起点计起，L5 仅支持相对时间，不进行双频联合解算。"),UI_DETAIL,t.muted).key("experiments-signal-timing").wrap());
     }
     if e.save_failed {
-        body = body.child(literal(
+        details = details.child(literal(
             l.choose("Experiment preferences unavailable", "实验偏好读写失败"),
             UI_DETAIL,
             t.amber,
         ))
     }
     if e.busy {
-        body = body.child(literal(
+        details = details.child(literal(
             l.choose("Preparing comparison…", "正在准备对照…"),
             UI_BODY,
             t.cyan,
         ))
     }
     if let Some(err) = e.validation {
-        body = body.child(literal(error(l, err), UI_BODY, t.danger).wrap());
+        details = details.child(literal(error(l, err), UI_BODY, t.danger).wrap());
     }
     if let Some(err) = e.problem {
-        body = body.child(
+        details = details.child(
             line()
                 .child(
                     literal(error(l, err), UI_BODY, t.danger)
@@ -680,15 +681,17 @@ pub(super) fn content(s: &State, t: Theme) -> El {
         )
     }
     if let Some(report) = &e.report {
-        body = body.child(
-            col()
-                .gap(GROUP_GAP)
-                .child(export::publication::control(s, t, report))
-                .child(summary::view(s, t, report))
-                .child(plots::view(s, t, report)),
-        )
+        let summary = col()
+            .gap(GROUP_GAP)
+            .child(export::publication::control(s, t, report))
+            .child(summary::view(s, t, report));
+        return body
+            .child(section_rule(t))
+            .child(details.py(PANEL_INSET).child(summary))
+            .child(section_rule(t))
+            .child(plots::view(s, t, report));
     }
-    body
+    body.child(details)
 }
 
 #[cfg(test)]
