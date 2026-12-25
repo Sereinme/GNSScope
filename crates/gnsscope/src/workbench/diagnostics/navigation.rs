@@ -10,13 +10,11 @@ use crate::State;
 use crate::i18n;
 use crate::telemetry::{NavDiag, Telemetry};
 use crate::workbench::{
-    CONTROL_RADIUS, GROUP_GAP, ITEM_GAP, Icon, MONO, NAV_DETAIL, PANEL_INSET, PLOT_PAD,
+    CONTROL_RADIUS, ITEM_GAP, Icon, MONO, NAV_DETAIL, PANEL_GAP, PANEL_INSET, PLOT_PAD,
     RELATED_GAP, SatelliteFocus, TITLE, Theme, grid, icon_button, label, locked, scale_x,
 };
-use rune::{El, Shape, canvas_with, col, el, row};
+use rune::{El, Shape, canvas_with, col, row};
 use std::collections::BTreeMap;
-
-const COLUMN_RULE: f32 = 1.0;
 
 pub(super) fn view(state: &crate::workspace::Analysis<'_>, t: Theme, stacked: bool) -> El {
     let Some(run) = state.display_run() else {
@@ -46,9 +44,9 @@ pub(super) fn view(state: &crate::workspace::Analysis<'_>, t: Theme, stacked: bo
     ];
     // Allow for the table's gutters and a little room beyond the minimum columns.
     let min_status_width =
-        super::widgets::table_width(&columns) + 2.0 * (RELATED_GAP + PANEL_INSET) + GROUP_GAP;
+        super::widgets::table_width(&columns) + 2.0 * (RELATED_GAP + PANEL_INSET);
     let side_width = (t.content_width * 0.32).clamp(304.0, 420.0);
-    let status_width = t.content_width - COLUMN_RULE - side_width;
+    let status_width = t.content_width - PANEL_GAP - side_width;
     let stacked = stacked || status_width < min_status_width;
     let table_theme = Theme {
         content_width: if stacked {
@@ -109,38 +107,35 @@ pub(super) fn view(state: &crate::workspace::Analysis<'_>, t: Theme, stacked: bo
     let events = event_log(state, t, "navigation-events", &["NAV"]);
     if stacked {
         col()
+            .gap(PANEL_GAP)
             .child(status)
-            .child(section_rule(t))
             .child(global)
-            .child(section_rule(t))
             .child(symbols)
-            .child(section_rule(t))
             .child(timeline)
-            .child(section_rule(t))
             .child(events)
     } else {
         col()
+            .gap(PANEL_GAP)
             .child(
                 row()
+                    .gap(PANEL_GAP)
                     .child(
                         col()
                             .min_w(0.0)
                             .grow(1.0)
+                            .gap(PANEL_GAP)
                             .child(status)
-                            .child(section_rule(t))
                             .child(timeline),
                     )
-                    .child(el().w(COLUMN_RULE).fill(t.grid))
                     .child(
                         col()
                             .w(side_width)
                             .min_w(side_width)
+                            .gap(PANEL_GAP)
                             .child(global)
-                            .child(section_rule(t))
                             .child(symbols),
                     ),
             )
-            .child(section_rule(t))
             .child(events)
     }
 }

@@ -47,6 +47,8 @@ const ITEM_GAP: f32 = 4.0;
 const RELATED_GAP: f32 = 8.0;
 const GROUP_GAP: f32 = 16.0;
 const CONTROL_RADIUS: f32 = 6.0;
+const PANEL_RADIUS: f32 = 11.;
+const PANEL_GAP: f32 = 8.;
 const CONTROL_SIZE: f32 = 28.;
 const PLOT_PAD: f32 = 7.0;
 const SPECTRUM_FLOOR: f32 = -100.0;
@@ -74,6 +76,15 @@ struct Theme {
 }
 
 impl Theme {
+    fn subtle(self) -> Color {
+        self.panel
+            .mix(self.ink, if self.light { 0.065 } else { 0.020 })
+    }
+
+    fn outline(self) -> Color {
+        self.ink.alpha(if self.light { 0.12 } else { 0.10 })
+    }
+
     fn for_window<S: 'static>(ui: Preferences, cx: &Cx<S>) -> Self {
         Self {
             reduced_motion: cx.system_reduced_motion() || cx.is_reduced_motion(),
@@ -242,8 +253,8 @@ fn input_field(t: Theme, edit: &rune::TextEdit, style: TextStyle) -> El {
         .radius(CONTROL_RADIUS)
         .fill(t.field)
         .hover(t.ink.alpha(0.055))
-        .border(1., t.border)
-        .focus_ring(1., 0., t.cyan)
+        .border(1., t.ink.alpha(0.17))
+        .focus_ring(2., 0., t.cyan.alpha(0.80))
 }
 
 fn value_input(t: Theme, edit: &rune::TextEdit) -> El {
@@ -254,7 +265,64 @@ fn empty_message(t: Theme, message: impl Into<String>) -> El {
     label(message, BODY, t.quiet).min_w(0.).wrap()
 }
 fn panel(t: Theme) -> El {
-    col().padding(PANEL_INSET).gap(RELATED_GAP).fill(t.panel)
+    col()
+        .padding(PANEL_INSET)
+        .gap(RELATED_GAP)
+        .fill(t.panel)
+        .radius(PANEL_RADIUS)
+        .border(1., t.outline())
+}
+
+fn segment_bar(t: Theme) -> El {
+    row()
+        .center_y()
+        .gap(2.)
+        .padding(2.)
+        .radius(CONTROL_RADIUS + 2.)
+        .fill(t.subtle())
+}
+
+fn segment_item(t: Theme, selected: bool) -> El {
+    let item = navigation(row(), t, selected).h(CONTROL_SIZE - 4.).center();
+    if selected {
+        item.fill(t.panel).border(1., t.outline()).shadow(
+            1.,
+            2.,
+            Color::BLACK.alpha(if t.light { 0.08 } else { 0.18 }),
+        )
+    } else {
+        item
+    }
+}
+
+fn badge(t: Theme, ink: Color, content: El) -> El {
+    row()
+        .center_y()
+        .gap(ITEM_GAP)
+        .px(6.)
+        .h(19.)
+        .radius(6.)
+        .fill(ink.alpha(if t.light { 0.08 } else { 0.12 }))
+        .child(content)
+}
+
+fn table_header(t: Theme) -> El {
+    row()
+        .role("row")
+        .center_y()
+        .h(24.)
+        .fill(t.subtle())
+        .radius(CONTROL_RADIUS)
+}
+
+fn row_fill(t: Theme, selected: bool, index: usize) -> Color {
+    if selected {
+        selection_fill(t, true)
+    } else if index % 2 == 1 {
+        t.ink.alpha(if t.light { 0.022 } else { 0.029 })
+    } else {
+        Color::TRANSPARENT
+    }
 }
 fn popup(t: Theme) -> El {
     col().radius(8.).fill(t.chrome).border(1., t.border).shadow(
@@ -265,7 +333,7 @@ fn popup(t: Theme) -> El {
 }
 fn selection_fill(t: Theme, selected: bool) -> Color {
     if selected {
-        t.ink.alpha(if t.light { 0.075 } else { 0.10 })
+        t.cyan.alpha(if t.light { 0.095 } else { 0.125 })
     } else {
         Color::TRANSPARENT
     }
@@ -275,7 +343,7 @@ fn navigation(control: El, t: Theme, selected: bool) -> El {
     control
         .role("button")
         .focusable(true)
-        .focus_ring(1., 0., t.cyan)
+        .focus_ring(1.5, 0., t.cyan)
         .cursor(Cursor::Pointer)
         .hover_group()
         .radius(CONTROL_RADIUS)

@@ -2318,6 +2318,8 @@ def main():
         check_palettes(render, prefs)
         check_event_analysis(render_case, prefs, path, recording)
 
+        about_version = prefs('diagnostic-version', 'settings-about', library='diagnostic-version')['about-version']['text']
+        cards = not legacy_update_controls(about_version.split()[0].removeprefix('v'))
         for language, settings_label in [('en', 'Settings…'), ('zh', '设置…')]:
             backgrounds = set()
             for scheme in ('light', 'dark'):
@@ -2331,6 +2333,21 @@ def main():
                     assert screen['workbench']['fill'] == settings['settings-window']['fill'], name
                     check_partitions(screen, name)
                     check_timeline(screen, name, 0, 12_000)
+                    if cards:
+                        scan = render_case(name + '-acquisition', 'view-acquisition', size=size, library=case)
+                        track = render_case(name + '-tracking', 'view-tracking', 'tracking-prn-g16',
+                                            size=size, library=case, hover='workbench-logo', dwell=0.1)
+                        for view, panel in [(scan, 'acquisition-explorer'), (track, 'tracking-history-panel')]:
+                            assert view[panel]['fill'] != view['diagnostics-page']['fill'], name
+                            assert view[panel]['radius'] == 11 and view[panel]['borderColor'], name
+                            assert view['cursor-time']['text'] == screen['cursor-time']['text'], name
+                        for key, end in [('acquisition-scan-ratio', '3.20×'), ('acquisition-scan-threshold', '3.00×')]:
+                            visible_in(scan, key, 'Acquisition')
+                            assert scan[key]['text'].endswith(end) and not scan[key].get('textCut'), name
+                        assert track['tracking-prn-group-g16']['borderColor'] != track['tracking-prn-group-g03']['borderColor']
+                        assert track['tracking-selected-value']['text'] == '36.2', name
+                        if size == '1568x900':
+                            assert track['tracking-selected-unit']['text'] == 'dB-Hz', name
                     for n in (1, 2):
                         toggled = render_case(f'{name}-toggle-{n}', *(['nav-runs'] * n), size=size, library=case)
                         check_same_rects(screen, toggled, name, ('workbench-logo', 'workbench-name'))

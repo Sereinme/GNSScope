@@ -115,7 +115,7 @@ pub(super) fn view(m: &Model, stacked: bool) -> El {
         }
     };
     let switch = {
-        let mut bar = row().gap(4.0);
+        let mut bar = crate::workbench::segment_bar(t);
         for (value, key, title) in [
             (Mode::Rows, "cn0-mode-rows", "Rows"),
             (Mode::Overlay, "cn0-mode-overlay", "Overlay"),
@@ -123,7 +123,7 @@ pub(super) fn view(m: &Model, stacked: bool) -> El {
         ] {
             let active = mode == value;
             bar = bar.child(
-                navigation(row(), t, active)
+                crate::workbench::segment_item(t, active)
                     .key(key)
                     .label(crate::i18n::tr(title))
                     .checked(active)
@@ -133,7 +133,7 @@ pub(super) fn view(m: &Model, stacked: bool) -> El {
                         String::new()
                     })
                     .px(8.0)
-                    .h(24.)
+                    .h(20.)
                     .center_y()
                     .child(
                         label(title, NAV_DETAIL, if active { t.ink } else { t.muted })

@@ -4,7 +4,6 @@ use super::data::{
     ErrorPoint, ErrorStats, Reference, Timebase, error_stats, error_track, event_marks, fix_source,
     fixes, last_fix_before, nice_range, pvt_age,
 };
-use super::section_rule;
 use super::widgets::{
     Action, card, circle, diamond, event_ink, event_log, heading, missing, number, segmented,
     signed, stat,
@@ -14,10 +13,11 @@ use crate::State;
 use crate::i18n;
 use crate::preferences::Language;
 use crate::telemetry::{SatResidual, Telemetry};
+use crate::workbench::PANEL_GAP;
 use crate::workbench::{
     CAPTION, MONO, PLOT_PAD, SatelliteFocus, TITLE, Theme, grid, label, scale_x,
 };
-use rune::{Align, El, Shape, canvas_with, col, el, row};
+use rune::{Align, El, Shape, canvas_with, col, row};
 
 pub(super) fn view(
     state: &crate::workspace::Analysis<'_>,
@@ -159,28 +159,31 @@ pub(super) fn view(
     let residuals = residual_card(telemetry, t, state.focus_prn);
     let measurements = col()
         .min_w(0.0)
+        .gap(PANEL_GAP)
         .child(series)
         .child(summary)
-        .child(section_rule(t))
         .child(residuals);
     let events = event_log(state, t, "position-events", &["FIX", "LOSS", "REACQ"]);
     if stacked {
         col()
+            .gap(PANEL_GAP)
             .child(readout)
-            .child(section_rule(t))
             .child(measurements)
-            .child(section_rule(t))
             .child(scatter)
             .child(events)
     } else {
         col()
+            .gap(PANEL_GAP)
             .child(
-                row()
-                    .child(measurements.grow(1.5))
-                    .child(el().w(1.0).fill(t.grid))
-                    .child(col().min_w(250.0).grow(1.0).child(readout).child(scatter)),
+                row().gap(PANEL_GAP).child(measurements.grow(1.5)).child(
+                    col()
+                        .min_w(250.0)
+                        .grow(1.0)
+                        .gap(PANEL_GAP)
+                        .child(readout)
+                        .child(scatter),
+                ),
             )
-            .child(section_rule(t))
             .child(events)
     }
 }

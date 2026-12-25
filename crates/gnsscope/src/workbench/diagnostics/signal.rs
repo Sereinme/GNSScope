@@ -1,15 +1,15 @@
 //! Signal page: spectrum, front-end (IQ) health and receiver acquisition summary.
 use super::chart::{self, Chart, Id, Line};
 use super::data::{Timebase, nice_range, spectrum_summary};
-use super::section_rule;
 use super::widgets::{card, heading, legend, missing, number, signed, stat};
 use crate::State;
 use crate::telemetry::IqStats;
+use crate::workbench::PANEL_GAP;
 use crate::workbench::{
     BODY, CAPTION, GROUP_GAP, ITEM_GAP, MONO, PLOT_PAD, RELATED_GAP, Theme, dot, grid,
     inspector_panel, label, readout_row, scale_x, scale_y, spectrum_panel,
 };
-use rune::{El, canvas_with, col, el, row};
+use rune::{El, canvas_with, col, row};
 
 pub(super) fn view(
     state: &crate::workspace::Analysis<'_>,
@@ -28,18 +28,26 @@ pub(super) fn view(
     let inspector = inspector_panel(state, t);
     if stacked {
         col()
+            .gap(PANEL_GAP)
             .child(spectrum)
-            .child(section_rule(t))
             .child(front_end)
             .child(history)
             .child(summary)
             .child(inspector)
     } else {
         row()
-            .child(col().min_w(0.0).grow(1.5).child(spectrum).child(history))
-            .child(el().w(1.0).fill(t.grid))
+            .gap(PANEL_GAP)
             .child(
                 col()
+                    .min_w(0.0)
+                    .gap(PANEL_GAP)
+                    .grow(1.5)
+                    .child(spectrum)
+                    .child(history),
+            )
+            .child(
+                col()
+                    .gap(PANEL_GAP)
                     .min_w(250.0)
                     .grow(1.0)
                     .child(front_end)

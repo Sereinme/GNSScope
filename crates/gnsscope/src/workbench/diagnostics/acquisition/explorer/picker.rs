@@ -31,6 +31,7 @@ pub(super) fn button(
     let value = current.map_or_else(|| "PRN".into(), prn_text);
     let initial = current.filter(|prn| prns.contains(prn));
     navigation(row(), t, open)
+        .border(1., t.outline())
         .key(pane.control_key(BUTTON))
         .label(i18n::tr(TITLE))
         .a11y_value(value.clone())

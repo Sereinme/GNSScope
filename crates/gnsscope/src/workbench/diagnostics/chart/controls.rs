@@ -365,9 +365,26 @@ pub(in crate::workbench::diagnostics) fn tracking_legend(
         };
         list = list.child(
             row()
+                .key(format!("{prefix}-group-g{prn:02}"))
                 .center_y()
+                .radius(crate::workbench::CONTROL_RADIUS)
+                .fill(if active {
+                    color.alpha(0.12)
+                } else if visible {
+                    t.subtle()
+                } else {
+                    t.panel
+                })
+                .border(
+                    1.,
+                    if active {
+                        color.alpha(0.55)
+                    } else {
+                        t.outline()
+                    },
+                )
                 .child(toggle.w(SWATCH).min_w(SWATCH).h(22.))
-                .child(select),
+                .child(select.fill(rune::Color::TRANSPARENT)),
         );
     }
     list

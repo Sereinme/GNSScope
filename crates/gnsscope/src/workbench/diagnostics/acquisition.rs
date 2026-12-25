@@ -5,7 +5,7 @@ use super::widgets::{
     number, stat, table, table_width,
 };
 use crate::workbench::{
-    BODY, GROUP_GAP, ITEM_GAP, MONO, PANEL_INSET, RELATED_GAP, SatelliteFocus, Theme, dot, grid,
+    BODY, ITEM_GAP, MONO, PANEL_GAP, PANEL_INSET, RELATED_GAP, SatelliteFocus, Theme, dot, grid,
     label, scale_x, scale_y,
 };
 use rune::{El, Shape, canvas_with, col, el, row};
@@ -28,6 +28,7 @@ pub(super) fn inspector_rows(state: &crate::State) -> Vec<(String, String)> {
 pub(super) fn view(state: &crate::workspace::Analysis<'_>, t: Theme, stacked: bool) -> El {
     col()
         .min_w(0.0)
+        .gap(PANEL_GAP)
         .child(explorer::view(state, t, stacked))
         .child(overview(state, t, stacked))
 }
@@ -138,7 +139,7 @@ fn overview(state: &crate::workspace::Analysis<'_>, t: Theme, stacked: bool) -> 
     // Fit the complete log beside the plots. A two-column card must not
     // inherit the minimum table width of the entire analysis pane.
     let min_log = table_width(&columns) + 2. * PANEL_INSET;
-    let room = t.content_width - GROUP_GAP;
+    let room = t.content_width - PANEL_GAP;
     let stacked = stacked || room < min_log + 350.;
     let log_width = if stacked {
         t.content_width
@@ -175,6 +176,7 @@ fn overview(state: &crate::workspace::Analysis<'_>, t: Theme, stacked: bool) -> 
     let events = event_log(state, t, "acquisition-events", &["ACQ", "REACQ"]);
     if stacked {
         col()
+            .gap(PANEL_GAP)
             .child(summary)
             .child(log)
             .child(bars)
@@ -182,17 +184,27 @@ fn overview(state: &crate::workspace::Analysis<'_>, t: Theme, stacked: bool) -> 
             .child(events)
     } else {
         col()
+            .gap(PANEL_GAP)
             .child(
                 row()
-                    .gap(GROUP_GAP)
+                    .gap(PANEL_GAP)
                     .child(
                         col()
+                            .gap(PANEL_GAP)
                             .w(log_width)
                             .min_w(log_width)
                             .child(summary)
                             .child(log),
                     )
-                    .child(col().w(0.).min_w(0.0).grow(1.0).child(bars).child(map)),
+                    .child(
+                        col()
+                            .gap(PANEL_GAP)
+                            .w(0.)
+                            .min_w(0.0)
+                            .grow(1.0)
+                            .child(bars)
+                            .child(map),
+                    ),
             )
             .child(events)
     }
@@ -227,19 +239,21 @@ fn peak_bars(rows: &[AcqRow], threshold: f64, focus: Option<u8>, t: Theme) -> El
             let end = scale_x((ratio / top).clamp(0.0, 1.0), width);
             let start = scale_x(0.0, width);
             let mid = height * 0.5;
-            let mut shape = Shape::new().fill(
-                vec![
-                    [start, mid - reach],
-                    [end.max(start + 1.0), mid - reach],
-                    [end.max(start + 1.0), mid + reach],
-                    [start, mid + reach],
-                ],
-                ink.alpha(if focus.muted(prn) && !detected {
-                    0.66
-                } else {
-                    0.85
-                }),
-            );
+            let mut shape = Shape::new()
+                .stroke(vec![[start, mid], [scale_x(1., width), mid]], 4., t.grid)
+                .fill(
+                    vec![
+                        [start, mid - reach],
+                        [end.max(start + 1.0), mid - reach],
+                        [end.max(start + 1.0), mid + reach],
+                        [start, mid + reach],
+                    ],
+                    ink.alpha(if focus.muted(prn) && !detected {
+                        0.66
+                    } else {
+                        0.85
+                    }),
+                );
             let line = scale_x(threshold / top, width);
             shape = shape.stroke(vec![[line, 1.0], [line, height - 1.0]], 1.4, t.amber);
             shape
