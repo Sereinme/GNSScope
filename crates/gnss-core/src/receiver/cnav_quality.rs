@@ -30,7 +30,7 @@ impl CnavQuality {
     pub const TRACKING_POWER: RangeInclusive<f64> = 6.0..=100.0;
     pub const RANGE_CN0: RangeInclusive<f64> = 25.0..=60.0;
     pub const FIX_SATELLITES: RangeInclusive<usize> = 4..=32;
-    pub const VELOCITY_RESIDUAL: RangeInclusive<f64> = 0.1..=10.0;
+    pub const VELOCITY_RESIDUAL: RangeInclusive<f64> = 0.01..=10.0;
 
     pub fn validate(self) -> Result<(), &'static str> {
         if !Self::TRACKING_POWER.contains(&self.min_tracking_power) {
@@ -43,7 +43,7 @@ impl CnavQuality {
             return Err("A fix requires 4–32 satellites.");
         }
         if !Self::VELOCITY_RESIDUAL.contains(&self.max_velocity_residual_mps) {
-            return Err("Velocity residual must be 0.1–10 m/s.");
+            return Err("Velocity residual must be 0.01–10 m/s.");
         }
         Ok(())
     }
@@ -59,7 +59,7 @@ fn quality_limits_reject_invalid_values_before_reading_iq() {
         min_tracking_power: 100.,
         min_range_cn0_dbhz: 60.,
         min_fix_satellites: 32,
-        max_velocity_residual_mps: 0.1
+        max_velocity_residual_mps: 0.01
     }
     .validate()
     .is_ok());

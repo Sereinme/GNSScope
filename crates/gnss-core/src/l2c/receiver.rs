@@ -311,7 +311,8 @@ fn epoch(
         // MT30 uploads can differ across satellites in the same epoch.
         satellites.insert(row.prn, (sat, &e.iono));
     }
-    let solution = (ranges.len() >= quality.min_fix_satellites)
+    let enough_satellites = satellites.len() >= quality.min_fix_satellites;
+    let solution = enough_satellites
         .then(|| solve_l2c(&ranges, &satellites))
         .filter(|p| p.n_sats >= quality.min_fix_satellites && acceptable(p));
     let gps_time = solution.as_ref().and_then(|p| {
@@ -323,7 +324,7 @@ fn epoch(
         .and_then(|p| velocity(p, &ranges, data, quality.max_velocity_residual_mps));
     let status = if solution.is_some() {
         "fix"
-    } else if ranges.len() >= quality.min_fix_satellites {
+    } else if enough_satellites {
         "rejected"
     } else if !data.is_empty() {
         "insufficient"

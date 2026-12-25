@@ -542,22 +542,36 @@ fn details(s: &State, t: Theme, mut body: El) -> El {
                 span * cfg.sample_rate_hz as f64 * bytes as f64 / 1048576.
             ),
         ));
-    if cfg.l5() {
-        return body
-            .child(line("GPS-L5", "Q5 / I5 · NH20 / NH10 · CNAV".into()))
-            .child(
+    if cfg.cnav() {
+        let l = s.ui.language;
+        let components = if cfg.l5() {
+            "Q5 / I5 · NH20 / NH10 · CNAV"
+        } else {
+            "CM / CL · CNAV · PVT"
+        };
+        body = body.child(line(cfg.signal.title(), components.into()));
+        if cfg.l5() {
+            body = body.child(
                 line(
-                    s.ui.language.choose("L5 health policy", "L5 健康检查策略"),
-                    cfg.l5_health_policy.title(s.ui.language).into(),
+                    l.choose("L5 health policy", "L5 健康检查策略"),
+                    cfg.l5_health_policy.title(l).into(),
                 )
                 .key("draft-l5-policy"),
-            )
-            .child(summary);
-    }
-    if cfg.l2c() {
-        return body
-            .child(line("GPS-L2C", "CM / CL · CNAV · PVT".into()))
-            .child(summary);
+            );
+        }
+        let mut limits = panel(t).key("draft-cnav-quality").child(literal(
+            l.choose("Quality limits", "质量门限"),
+            TITLE,
+            t.ink,
+        ));
+        for field in crate::config::Field::QUALITY {
+            limits = limits.child(line(field.title(cfg.signal), field.with_unit(cfg)));
+        }
+        let input = panel(t)
+            .key("draft-cnav-input")
+            .child(label("Input", TITLE, t.ink))
+            .child(summary.gap(RELATED_GAP));
+        return body.child(columns(t, input, limits, PANEL_GAP));
     }
     if cfg.cm() {
         return body
@@ -677,6 +691,67 @@ mod tests {
                 load(old).unwrap().settings().unwrap(),
                 draft.settings().unwrap()
             );
+        }
+    }
+
+    #[test]
+    fn cnav_quality_presets_require_complete_limits_and_matching_health_policy() {
+        use crate::config::{L5Policy, Signal};
+        use gnss_core::receiver::CnavQuality;
+        for (signal, policy, version) in [
+            (Signal::L2c, L5Policy::Strict, 6),
+            (Signal::L5, L5Policy::Strict, 6),
+            (Signal::L5, L5Policy::Research, 7),
+            (Signal::L5, L5Policy::L1Reference, 7),
+        ] {
+            let mut draft = Draft::default();
+            draft.select_signal(signal);
+            let settings = Settings {
+                l5_health_policy: policy,
+                cnav_quality: CnavQuality {
+                    min_tracking_power: 7.5,
+                    min_range_cn0_dbhz: 40.,
+                    min_fix_satellites: 6,
+                    max_velocity_residual_mps: 0.02,
+                },
+                ..draft.settings().unwrap()
+            };
+            for format in [IqFormat::Int8, IqFormat::Ls4Int8] {
+                let preset = serde_json::to_value(Preset::new(settings, format)).unwrap();
+                assert_eq!(preset["version"], version);
+                let load = |v| {
+                    serde_json::from_value::<Preset>(v)
+                        .ok()
+                        .and_then(|p| p.draft().ok())
+                };
+                let copy = load(preset.clone()).unwrap();
+                assert_eq!(copy.settings().unwrap(), settings);
+                assert_eq!(copy.format, format);
+                for other in (1..=7).filter(|&n| n != version) {
+                    let mut bad = preset.clone();
+                    bad["version"] = other.into();
+                    assert!(load(bad).is_none());
+                }
+                for field in ["cnav_quality", "has_cnav_search", "l5_health_policy"] {
+                    let mut bad = preset.clone();
+                    if bad["receiver"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove(field)
+                        .is_some()
+                    {
+                        assert!(load(bad).is_none());
+                    }
+                }
+                let mut bad = preset.clone();
+                bad["receiver"]["cnav_quality"]["min_fix_satellites"] = 3.into();
+                assert!(load(bad.clone()).is_none());
+                bad["receiver"]["cnav_quality"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("min_fix_satellites");
+                assert!(load(bad).is_none());
+            }
         }
     }
 

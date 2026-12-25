@@ -91,7 +91,7 @@ Keep `drive.LS4` and `drive.ini` together. Choose the `.LS4` file in **New analy
 
 GNSScope streams four complex samples per 8-byte word directly from the recording. It leaves both files intact. An exported `.dat` already contains interleaved I/Q. Open it directly. Only single-channel, signed 8-bit LS4 is supported. A missing or ambiguous INI, inconsistent layout, incomplete word or length that disagrees with the declared duration blocks processing. Restore the matching pair and reset the recording settings. [Supported fields and full-file checks](docs/validation/0.8.4/labsat4.md)
 
-### Configure L2C and L5 acquisition
+### Configure the L2C and L5 receivers
 
 Choose **L2C** for multi-satellite positioning or **L5** in **Configuration**. For a single L2C satellite, switch to CM diagnostics and enter its PRN. The following defaults apply to positioning runs.
 
@@ -101,6 +101,19 @@ Choose **L2C** for multi-satellite positioning or **L5** in **Configuration**. F
 | L5 | ±5,000 Hz (500 Hz) | 3.4× | 5,000 ms (1,000 ms) |
 
 Widen the range if the peak is near its edge. Raising the threshold can exclude weak satellites. A shorter interval searches for unlocked satellites more often. With no lock, L5 searches all PRNs every second. Both receivers process the full zero-IF recording and report every 200 ms. Use **Copy to draft** to compare new settings with an existing run. [Limits and validation](crates/gnss-core/src/acquisition/cnav.rs)
+
+**Why are there fewer settings than for L1 C/A?** L1 C/A updates its code and carrier loops every millisecond and exposes DLL and PLL bandwidths and correlator spacing. L2C carries data on CM and tracks a CL pilot code spanning 75 intervals of 20 ms. L5 tracks the Q5 pilot with NH20 and decodes I5 data with NH10. Both receivers update tracking every 20 ms and use their own loops and loss recovery. **Fixed input and timing** lists the sample rate, IF and output interval required by each receiver.
+
+Starting with the 0.8.5 development build, **Tracking** and **Ranging and PVT** let you tighten four limits. The draft keeps the two signals' edits separate. Older runs retain their original defaults on replay and rerun.
+
+| Setting | Default | Range | Effect |
+| --- | ---: | ---: | --- |
+| Min power ratio | 6× | 6–100× | Compares prompt power to input energy over 20 ms. Higher values can drop weak signals. The first L2C symbol still requires at least 14×. |
+| Min range C/N₀ | 25 dB-Hz | 25–60 dB-Hz | A weaker signal can still supply tracking and navigation data. Its pseudorange is withheld. |
+| Min satellites | 4 | 4–32 | Counts distinct satellites after outlier exclusions. Two components on one satellite count once. |
+| Velocity residual | 10 m/s | 0.01–10 m/s | Checks each absolute range-rate residual. A failed check leaves velocity and clock drift blank and preserves position and time. |
+
+To see how weak satellites affect a fix, raise only **Min range C/N₀**. Compare `cn0_dbhz`, `pseudorange_m` and `used` in the two CSVs to see which satellites stayed locked, supplied a range and contributed to the fix.
 
 ### Inspect GPS L5 and compare three bands
 
@@ -112,7 +125,7 @@ Select **L5 → L5 health policy** in **Configuration**. All three settings wait
 | **Research** | Accept either L5 flag once MT10 is decoded. |
 | **L1 reference** | L1 must be healthy (bit 52 of the same MT10). Only the L5 file is used. |
 
-**Research and L1 reference are for offline research only.** Both may use signals marked unhealthy. Do not rely on them for safety-critical decisions. All modes retain the same checks on timing, orbit, clock, Q5 corrections, tracking and solution quality. **New analysis** starts with Strict. **Copy to draft**, reruns and presets retain the chosen policy. Non-strict presets require format version 5. Older runs replay as Strict and keep their original CSV columns.
+**Research and L1 reference are for offline research only.** Both may use signals marked unhealthy. Do not rely on them for safety-critical decisions. All modes retain the same checks on timing, orbit, clock, Q5 corrections, tracking and solution quality. **New analysis** starts with Strict. **Copy to draft**, reruns and presets retain the chosen policy. Non-strict presets with default quality limits still use version 5. Custom limits use version 6 for L2C and strict L5, or version 7 for either research policy. Runs without a policy replay as Strict and keep their original CSV columns.
 
 To reproduce the two L5 views above, run the [navigation example](crates/gnss-core/examples/l5_navigation.rs) from the repository root with fresh directory names. The 36 s static case writes about 2.21 GB of healthy synthetic IQ. The optional 90 s moving case adds about 5.52 GB and includes deliberate MT10 health and CRC faults.
 

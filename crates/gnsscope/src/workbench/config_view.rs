@@ -235,7 +235,7 @@ fn parameters(
                     Field::TrackingPower => format!(
                         "{} · {}",
                         range(CnavQuality::TRACKING_POWER),
-                        lang.choose("20 ms power / energy", "20 ms 相关功率与输入能量之比")
+                        lang.choose("20 ms power / energy", "20 ms 相关功率 / 输入能量")
                     ),
                     Field::RangeCn0 => format!(
                         "{} · {}",
@@ -251,7 +251,7 @@ fn parameters(
                     Field::VelocityResidual => format!(
                         "{} · {}",
                         range(CnavQuality::VELOCITY_RESIDUAL),
-                        lang.choose("velocity only", "仅约束速度解")
+                        lang.choose("limit per satellite", "单星上限，仅约束速度解")
                     ),
                     _ => unreachable!(),
                 };
@@ -261,12 +261,7 @@ fn parameters(
                         .wrap(),
                 )
             } else {
-                readout_row(
-                    title,
-                    format!("{} {unit}", settings.value(field)).trim_end(),
-                    t,
-                )
-                .key(format!("snapshot-{key}"))
+                readout_row(title, field.with_unit(settings), t).key(format!("snapshot-{key}"))
             };
             config = config.child(item);
             if l5 && matches!(field, Field::Cold) {
@@ -905,6 +900,8 @@ fn input(state: &State, field: Field, t: Theme) -> El {
         _ => field.title(state.draft.options.signal),
     };
     let index = field as usize;
+    let cnav = state.draft.options.cnav();
+    let width = if cnav { 64. } else { 76. };
     let editor = super::value_input(t, &state.draft.inputs[index])
         .key(format!("config-{key}"))
         .label(if unit.is_empty() {
@@ -913,8 +910,8 @@ fn input(state: &State, field: Field, t: Theme) -> El {
             format!("{} ({unit})", crate::i18n::tr(title))
         })
         .align(Align::End)
-        .w(76.)
-        .min_w(76.)
+        .w(width)
+        .min_w(width)
         .on_edit(move |s: &mut State| &mut s.draft.inputs[index])
         .on_input_change(move |s: &mut State, _| {
             s.draft.mark_manual(field);
@@ -924,13 +921,13 @@ fn input(state: &State, field: Field, t: Theme) -> El {
         .key(format!("config-row-{key}"))
         .center_y()
         .justify_between()
-        .gap(RELATED_GAP)
+        .gap(if cnav { ITEM_GAP } else { RELATED_GAP })
         .child(label(title, ROW_LABEL, t.muted).grow(1.).min_w(0.).wrap())
-        .child(row().center_y().gap(ITEM_GAP).child(editor).child(
-            label(unit, SECONDARY, t.quiet).w(if matches!(field, Field::RangeCn0) {
-                38.
-            } else {
-                30.
-            }),
-        ))
+        .child(
+            row()
+                .center_y()
+                .gap(ITEM_GAP)
+                .child(editor)
+                .child(label(unit, SECONDARY, t.quiet).w(if cnav { 38. } else { 30. })),
+        )
 }

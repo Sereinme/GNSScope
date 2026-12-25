@@ -388,7 +388,7 @@ impl Settings {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Field {
     Rate,
     If,
@@ -417,6 +417,12 @@ pub enum Field {
 }
 
 impl Field {
+    pub const QUALITY: [Self; 4] = [
+        Self::TrackingPower,
+        Self::RangeCn0,
+        Self::FixSatellites,
+        Self::VelocityResidual,
+    ];
     pub const CNAV: [Self; 7] = [
         Self::DopplerMax,
         Self::Threshold,
@@ -426,6 +432,16 @@ impl Field {
         Self::FixSatellites,
         Self::VelocityResidual,
     ];
+
+    pub fn with_unit(self, settings: Settings) -> String {
+        let mut value = settings.value(self);
+        let unit = self.info().2;
+        if !unit.is_empty() {
+            value.push(' ');
+            value.push_str(unit);
+        }
+        value
+    }
 
     pub fn title(self, signal: Signal) -> &'static str {
         match (self, signal) {
@@ -494,10 +510,10 @@ impl Field {
 
     pub fn info(self) -> (&'static str, &'static str, &'static str) {
         match self {
-            Self::TrackingPower => ("tracking-power", "Min prompt power", "×"),
-            Self::RangeCn0 => ("range-cn0", "Range C/N₀", "dB-Hz"),
+            Self::TrackingPower => ("tracking-power", "Min power ratio", "×"),
+            Self::RangeCn0 => ("range-cn0", "Min range C/N₀", "dB-Hz"),
             Self::FixSatellites => ("fix-satellites", "Min satellites", ""),
-            Self::VelocityResidual => ("velocity-residual", "Max residual", "m/s"),
+            Self::VelocityResidual => ("velocity-residual", "Velocity residual", "m/s"),
             Self::Cold => ("cold-interval-ms", "Cold scan", "ms"),
             Self::Reacq => ("reacquisition-interval-ms", "Reacquisition", "ms"),
             Self::Batch => ("prns-per-scan", "PRNs per scan", ""),
@@ -782,13 +798,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cnav_search_edits_are_local_to_each_receiver_and_validated_before_launch() {
+    fn cnav_edits_are_local_to_each_receiver_and_validated_before_launch() {
         let mut draft = Draft::default();
         let l1 = draft.settings().unwrap();
         for (signal, profile) in [(Signal::L2c, L2C_SEARCH), (Signal::L5, L5_SEARCH)] {
             draft.select_signal(signal);
             let original = draft.settings().unwrap();
             assert_eq!(original.cnav_search().unwrap(), profile.defaults);
+            assert_eq!(original.cnav_quality, CnavQuality::default());
             for (field, invalid) in [
                 (Field::DopplerMax, "5000.1"),
                 (Field::DopplerMax, "4999"),
@@ -797,18 +814,39 @@ mod tests {
                 (Field::Cold, "-1"),
                 (Field::Cold, "4001"),
                 (Field::Cold, "4294971296"),
+                (Field::TrackingPower, "NaN"),
+                (Field::TrackingPower, "5.99"),
+                (Field::TrackingPower, "100.1"),
+                (Field::RangeCn0, "24.9"),
+                (Field::RangeCn0, "60.1"),
+                (Field::FixSatellites, "3"),
+                (Field::FixSatellites, "5.5"),
+                (Field::FixSatellites, "33"),
+                (Field::VelocityResidual, "inf"),
+                (Field::VelocityResidual, "0.009"),
+                (Field::VelocityResidual, "10.001"),
             ] {
                 draft.inputs[field as usize] = TextEdit::new(invalid);
                 assert!(draft.settings().is_err());
                 draft.inputs[field as usize] = TextEdit::new(original.value(field));
             }
             draft.inputs[Field::Threshold as usize] = TextEdit::new("invalid");
+            draft.inputs[Field::RangeCn0 as usize] = TextEdit::new("pending");
             draft.select_signal(Signal::Cm);
             assert!(draft.settings().unwrap().cm());
             draft.select_signal(signal);
             assert!(draft.settings().is_err());
             draft.inputs[Field::Threshold as usize] =
                 TextEdit::new(if signal == Signal::L2c { "25" } else { "4.25" });
+            assert_eq!(draft.inputs[Field::RangeCn0 as usize].text, "pending");
+            let values = if signal == Signal::L2c {
+                ["100", "60", "32", "0.01"]
+            } else {
+                ["12.5", "38.5", "6", "0.25"]
+            };
+            for (f, v) in Field::QUALITY.into_iter().zip(values) {
+                draft.inputs[f as usize] = TextEdit::new(v);
+            }
         }
         draft.select_signal(Signal::L1);
         assert_eq!(draft.settings().unwrap(), l1);
@@ -816,9 +854,27 @@ mod tests {
             draft.select_signal(signal);
             let cfg = draft.settings().unwrap();
             assert_eq!(cfg.cnav_search().unwrap().min_peak_ratio, ratio);
+            let quality = cfg.cnav_quality;
+            assert_eq!(
+                quality.min_tracking_power,
+                if cfg.l5() { 12.5 } else { 100. }
+            );
+            assert_eq!(
+                quality.min_range_cn0_dbhz,
+                if cfg.l5() { 38.5 } else { 60. }
+            );
+            assert_eq!(quality.min_fix_satellites, if cfg.l5() { 6 } else { 32 });
+            assert_eq!(
+                quality.max_velocity_residual_mps,
+                if cfg.l5() { 0.25 } else { 0.01 }
+            );
             let mut copy = Draft::new(cfg, IqFormat::Int8);
             assert_eq!(copy.settings().unwrap(), cfg);
             copy.select_signal(Signal::L1);
+            assert_eq!(
+                copy.settings().unwrap().cnav_quality,
+                CnavQuality::default()
+            );
             assert_eq!(
                 copy.settings().unwrap().doppler_step_hz,
                 Settings::default().doppler_step_hz
@@ -842,6 +898,18 @@ mod tests {
             };
             let json = serde_json::to_string(&old).unwrap();
             assert!(!json.contains("has_cnav_search"));
+            assert!(!json.contains("cnav_quality"));
+            let mut legacy = serde_json::to_value(current).unwrap();
+            assert!(legacy.get("cnav_quality").is_none());
+            legacy["min_cn0"] = 55.into();
+            let restored_legacy: Settings = serde_json::from_value(legacy).unwrap();
+            assert_eq!(restored_legacy.cnav_quality, CnavQuality::default());
+            assert_eq!(
+                Draft::new(restored_legacy, IqFormat::Int8)
+                    .settings()
+                    .unwrap(),
+                current
+            );
             let restored: Settings = serde_json::from_str(&json).unwrap();
             assert_eq!(restored.cnav_search().unwrap(), profile.defaults);
             assert_eq!(restored.resolved(), current);

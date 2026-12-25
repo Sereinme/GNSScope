@@ -64,8 +64,15 @@ strict default. The reader checks the policy against the saved settings,
 SQLite tail and each requested epoch. The existing event stream retains the
 raw CNAV bits. An older epoch without a policy is strict and retains its
 original CSV schema. The reader never infers missing L1 flags. Changing the
-policy requires a new run. Non-strict receiver presets use version 5 so an
-older build rejects the preset instead of silently using its default.
+policy requires a new run. Non-strict receiver presets with default quality
+limits use version 5 so older builds reject unsupported policy choices.
+
+From 0.8.5, a run that tightens a [CNAV quality limit](../ui-architecture.md#l2c-and-l5-receiver-settings)
+stores all four limits together under `cnav_quality` in its settings. Absence
+means the historical defaults. No existing row or L5 stream needs rewriting.
+Presets with custom limits use version 6 for L2C and strict L5, or version 7
+for either research policy. The reader rejects missing limits and inconsistent
+policy choices, including version 7 presets without an explicit research policy.
 
 Close all writers before upgrading and again before rolling back. Each time,
 copy the database, any `-wal` and `-shm` files and every `<database>.l5-<id>/`
