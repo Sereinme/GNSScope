@@ -881,54 +881,52 @@ fn page_bar(s: &State, t: Theme, width: f32) -> El {
         .fill(t.panel)
         .border_sides([0., 0., 1., 0.], t.separator);
     let room = width - 2. * PANEL_INSET;
-    let padding = if room < 553. {
-        4.
-    } else if room < 620. {
-        5.
+    let chinese = s.ui.language == crate::preferences::Language::Chinese;
+    let icons = room >= 900. || (chinese && room >= 500.);
+    let padding = if room < 620. {
+        if chinese { 6. } else { ITEM_GAP }
+    } else if room < 664. {
+        RELATED_GAP
     } else {
         10.
     };
+    // Keep a single weight so changing the active English tab cannot move its neighbors.
+    let style = if !chinese && room < 620. {
+        TextStyle::new(11.5, 440.).lh(16.)
+    } else {
+        NAV_LABEL
+    };
+    let mut tabs = segment_bar(t)
+        .key("analysis-tabs")
+        .role("tablist")
+        .label(s.ui.language.choose("Analysis pages", "分析页面"))
+        .min_w(0.)
+        .flex_wrap();
     for (page, key, title) in Page::ALL {
         let active = s.page == page && !s.transport.event_log;
-        let ink = if active { t.cyan } else { t.muted };
-        let control = navigation(row(), t, active)
+        let control = controls::segment_item(t, active)
             .key(key)
             .role("tab")
-            .checked(active)
             .label(i18n::tr(title))
             .a11y_value(if active {
                 i18n::tr("Selected")
             } else {
                 String::new()
             })
-            .h(CONTROL_SIZE)
-            .center()
             .px(padding)
-            .gap(ITEM_GAP)
-            .children((room >= 940.).then(|| Icon::page(page).draw(14., ink)));
-        bar = bar.child(
-            activate_button(
-                control.child(
-                    label(
-                        title,
-                        if room < 620. {
-                            TextStyle::new(11.5, if active { 530. } else { 440. })
-                        } else if active {
-                            NAV_ACTIVE
-                        } else {
-                            NAV_LABEL
-                        },
-                        ink,
-                    )
-                    .group_color(t.ink),
-                ),
-                move |s, _| s.choose_page(page),
+            .children(
+                icons.then(|| Icon::page(page).draw(15., if active { t.cyan } else { t.muted })),
             )
-            .on_secondary_press(move |s: &mut State, point, tx| {
-                ContextMenu::page(s, point, page, key, tx);
-            }),
+            .child(label(title, style, if active { t.ink } else { t.muted }).group_color(t.ink));
+        tabs = tabs.child(
+            activate_button(control, move |s, _| s.choose_page(page)).on_secondary_press(
+                move |s: &mut State, point, tx| {
+                    ContextMenu::page(s, point, page, key, tx);
+                },
+            ),
         );
     }
+    bar = bar.child(tabs);
     if width >= 920. {
         bar = bar.child(el().grow(1.));
         if let Some(prn) = s.focus_prn {
@@ -1992,12 +1990,24 @@ mod tests {
                 (Color::TRANSPARENT, 0., None)
             );
 
+            let tabs = element(&rt, "analysis-tabs");
             let tab = element(&rt, "view-overview");
-            let selected = selection_fill(theme(rt.state.ui, true), true);
+            let selected = element(&rt, "cn0-mode-rows").fill;
+            assert_eq!(tabs.role, "tablist");
+            assert_eq!(tabs.rect[0], nav.rect[0] + PANEL_INSET);
+            assert_eq!(tabs.rect[3], CONTROL_SIZE);
             assert_eq!((tab.fill, tab.radius), (selected, CONTROL_RADIUS));
+            assert_ne!(tab.fill, tabs.fill);
+            assert_eq!(tab.border_color, Some(theme(rt.state.ui, true).outline()));
             assert!(tab.focusable);
-            assert_eq!(tab.rect[0], nav.rect[0] + 12.);
-            assert_eq!(tab.rect[3], CONTROL_SIZE);
+            assert_eq!(tab.rect[0], tabs.rect[0] + 2.);
+            assert_eq!(tab.rect[3], controls::HEIGHT);
+            let before = Page::ALL.map(|(_, key, _)| element(&rt, key).rect);
+            assert!(
+                before
+                    .iter()
+                    .all(|r| r[1] == tab.rect[1] && r[3] == tab.rect[3])
+            );
             near(
                 tab.rect[1] - nav.rect[1],
                 bottom(nav.rect) - bottom(tab.rect),
@@ -2053,6 +2063,7 @@ mod tests {
             settle(&mut rt);
             assert_eq!(element(&rt, "view-iq").fill, selected);
             assert_eq!(element(&rt, "view-overview").fill, Color::TRANSPARENT);
+            assert_eq!(before, Page::ALL.map(|(_, key, _)| element(&rt, key).rect));
         }
     }
 

@@ -211,7 +211,7 @@ pub(super) fn view(m: &Model, full: bool) -> El {
             .fill(row_fill(t, selected, index))
             .hover(t.ink.alpha(0.055))
             .press(t.ink.alpha(0.10));
-        line = activate_button(line, move |state, _| toggle_focus(state, prn));
+        line = activate_button(line, move |state, tx| toggle_focus(state, prn, tx));
         line = super::super::ContextMenu::satellite(line, m.side, prn);
         let values: Vec<El> = columns
             .iter()

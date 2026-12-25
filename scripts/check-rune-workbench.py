@@ -39,7 +39,7 @@ def check_icon_controls(elements, name):
     icons = ('nav-runs', 'nav-config', 'nav-analysis', 'export', 'experiments-toggle', 'commands', 'focus-layout', 'open-settings', 'theme',
              'archive-find', 'archive-close-search', 'archive-filters', 'copy-config', 'rerun',
              'edit-copy', 'retry-analysis', 'events', 'reference-time',
-             'open-iq', 'preset-recording',
+             'open-iq', 'preset-recording', 'cn0-prev', 'cn0-next',
              'first-epoch', 'prev-epoch', 'play', 'next-epoch', 'last-epoch', 'zoom-in', 'zoom-out',
              'runs-pause', 'cancel', 'resume-queue', 'prev-event', 'next-event', 'inspector-pin',
              'loss-review-compare', 'tracking-single-compare', 'tracking-single-zoom-in',
@@ -167,8 +167,12 @@ def check_partitions(screen, name, *, modal=False):
             ('timeline start', tx, ax), ('timeline right', tr, right), ('timeline bottom', tb, status_top)):
         meet(edge, actual, expected)
 
-    tab_inset = edges('view-overview')[0] - vx
+    grouped = 'analysis-tabs' in screen  # Releases through 0.8.4 used separate page buttons.
+    tab_inset = edges('analysis-tabs' if grouped else 'view-overview')[0] - vx
     assert tab_inset > SEAM_TOLERANCE, (name, 'tab inset', tab_inset)
+    if grouped:
+        meet('first tab', edges('view-overview')[0] - vx, tab_inset + 2)
+        meet('tab row', edges('view-compare')[1], edges('view-overview')[1])
     for key in ('timeline-controls', 'timeline'):
         x, _, r, _ = edges(key)
         meet(key + ' left inset', x - tx, tab_inset)
@@ -255,16 +259,107 @@ def check_analysis_sections(path, name, overview, scan, track, wide):
         visible_in(overview, 'sat-g22', 'Overview')
         visible_in(track, 'track-g31', 'Tracking')
 
-    selected = style(track['tracking-prn-group-g16'])
-    assert selected[:2] == (24, 6) and selected[3], name
-    for view, key in [(overview, 'cn0-mode-rows'), (scan, 'acquisition-view-2d'), (track, 'tracking-metric-0')]:
-        assert style(view[key]) == selected, (name, key, style(view[key]), selected)
+    selected = style(overview['cn0-mode-rows'])
+    satellite = style(track['tracking-prn-group-g16'])
+    assert selected[:2] == satellite[:2] == (24, 6) and selected[3] and satellite[3], name
+    assert selected[3] != satellite[3] and selected[2] != overview['cn0-modes']['fill'], name
+    for view, tab, key in [(overview, 'view-overview', 'cn0-mode-rows'),
+                           (scan, 'view-acquisition', 'acquisition-view-2d'),
+                           (track, 'view-tracking', 'tracking-metric-0')]:
+        assert style(view[tab]) == style(view[key]) == selected, (name, tab, key, selected)
+        assert view['analysis-tabs']['fill'] == overview['cn0-modes']['fill'], name
+        shadow, = view[tab]['shadows']
+        assert (shadow['y'], shadow['blur']) == (1, 2) and view[key]['shadows'] == [shadow], (name, tab)
+        pages = [k for k, e in view.items() if e['role'] == 'tab' and '/analysis-tabs/' in e['path']]
+        assert len(pages) == 8 and [k for k in pages if view[k]['fill'] == selected[2]] == [tab], name
+        check_same_rects(overview, view, name, pages)
 
 
 def check_same_rects(before, after, name, keys):
     for key in keys:
         first, second = before[key]['rect'], after[key]['rect']
         assert all(abs(a - b) <= 0.5 for a, b in zip(first, second)), (name, key, first, second)
+
+
+def write_dense_overview(path, count=32):
+    """Make a new simulated replay. Extra locks have C/N₀ only, without geometry or PVT use."""
+    with closing(sqlite3.connect(path / 'demo.sqlite3')) as db:
+        source, settings, saved = db.execute('SELECT source, settings, snapshot FROM analysis_runs').fetchone()
+    run = json.loads(saved)
+    for i, epoch in enumerate(run['epochs']):
+        satellites = epoch['telemetry']['satellites']
+        present = {sat['prn'] for sat in satellites}
+        assert len(present) <= count <= 32
+        extra = sorted(set(range(1, 33)) - present)[:count - len(present)]
+        for prn in extra:
+            level = 31 + prn % 15 + 2 * math.sin(i / 13 + prn)
+            satellites.append(dict(prn=prn, channel='Healthy', cn0=level, doppler=None,
+                                   pseudorange=None, angles=None))
+        satellites.sort(key=lambda sat: sat['prn'])
+    write_event_replay(path, f'dense-{count}', (source, settings, run['samples'], run['scans'], 0, json.dumps(run)))
+
+
+def check_overview_history(render, path):
+    write_dense_overview(path)
+    fixed = ('pvt-panel', 'cn0-panel', 'cn0-modes', 'satellites-panel', 'timeline-panel')
+    for size in ('1269x900', '1568x900'):
+        baseline = render('history-eight-' + size, 'view-overview', library='demo', size=size)
+        assert baseline['cn0-panel']['rect'][3] == baseline['pvt-panel']['rect'][3] == 243, size
+        for mode in ('rows', 'bars', 'overlay'):
+            name = f'history-{mode}-{size}'
+            steps = ('view-overview', 'cn0-mode-' + mode)
+            first = render(name, *steps, library='dense-32', size=size)
+            check_same_rects(baseline, first, name, ('pvt-panel', 'cn0-panel', 'cn0-modes', 'timeline-panel'))
+            assert first['satellites-panel']['rect'][1] == baseline['satellites-panel']['rect'][1], name
+            x, y, w, h = first['cn0-list-scroll']['rect']
+            prefix = 'cn0-chip-' if mode == 'overlay' else 'cn0-label-'
+            visible_in(first, prefix + 'g01', 'cn0-list-scroll')
+            assert first[prefix + 'g32']['rect'][1] >= y + h, name
+            events = [dict(t=1.5, type='scroll', x=x + w / 2, y=y + h / 2, dy=-1000),
+                      dict(t=2.1, type='tap', key=prefix + 'g32'), dict(t=2.5, type='move', key='workbench-logo')]
+            end = render(name + '-last', *steps, library='dense-32', size=size, events=events, capture_at=2.9)
+            visible_in(end, prefix + 'g32', 'cn0-list-scroll')
+            check_same_rects(first, end, name, fixed + ('cn0-axis', 'cn0-list-scroll'))
+            assert end['cursor-time']['text'] == first['cursor-time']['text'], name
+            assert end['inspector-prn']['text'] == 'G32', name
+            assert end['sat-g32']['fill'] != first['sat-g32']['fill'], name
+            assert first['cn0-prev']['opacity'] < first['cn0-next']['opacity'], name
+            assert end['cn0-prev']['opacity'] > end['cn0-next']['opacity'], name
+            if mode != 'bars':
+                chart = 'cn0-overlay' if mode == 'overlay' else 'cn0-chart-g32'
+                x, y, w, h = end[chart]['rect']
+                drag = [dict(t=at, type=kind, x=x + w * fraction, y=y + h / 2) for at, kind, fraction in
+                        [(3., 'down', 1 / 3), (3.2, 'move', .55), (3.4, 'up', .75)]]
+                moved = render(name + '-seek', *steps, library='dense-32', size=size,
+                               events=events + drag, capture_at=3.9)
+                assert moved['cursor-time']['text'] == 'T + 9.000 s' and moved['inspector-prn']['text'] == 'G32'
+                check_same_rects(end, moved, name, fixed + ('cn0-axis', prefix + 'g32', chart))
+            sky = render(name + '-sky', *steps, 'sky-g31', library='dense-32', size=size)
+            visible_in(sky, prefix + 'g31', 'cn0-list-scroll')
+            assert sky['inspector-prn']['text'] == 'G31', name
+            check_same_rects(first, sky, name, fixed + ('cn0-axis',))
+
+    # Both panes contain identical PRN keys. A reveal on the right must leave
+    # the left pane on its second page, even after changing the chart type.
+    def pair(name, *actions):
+        events = [dict(t=.4, type='key', name='\\', cmd=True), dict(t=.9, type='tap', key='view-overview')]
+        for i, node in enumerate(actions):
+            x, y, w, h = node['rect']
+            events.append(dict(t=1.5 + i * .5, type='tap', x=x + w / 2, y=y + h / 2))
+        screen = render(name, 'view-overview', library='dense-32', size='2200x900', events=events,
+                        capture_at=1.7 + len(actions) * .5)
+        assert screen['cursor-time']['text'] == 'T + 4.000 s'
+        elements = json.loads((path / (name + '.tree.json')).read_bytes())['elements']
+        return [{e['key']: e for e in elements if e.get('key') and scope in e['path'].split('/')}
+                for scope in ('analysis-left', 'analysis-right')]
+
+    left, right = pair('history-pair')
+    paged, focused = pair('history-pair-focused', left['cn0-next'], right['sky-g31'], right['cn0-mode-overlay'])
+    visible_in(paged, 'cn0-label-g10', 'cn0-list-scroll')
+    visible_in(focused, 'cn0-chip-g31', 'right-cn0-list-scroll')
+    assert paged['cn0-label-g01']['rect'][1] < left['cn0-list-scroll']['rect'][1]
+    for before, after in [(left, paged), (right, focused)]:
+        check_same_rects(before, after, 'history-pair', ('pvt-panel', 'cn0-panel', 'satellites-panel'))
 
 
 def check_icon_motion(render, before):
@@ -2401,6 +2496,8 @@ def main():
 
         about_version = prefs('diagnostic-version', 'settings-about', library='diagnostic-version')['about-version']['text']
         current_ui = not legacy_update_controls(about_version.split()[0].removeprefix('v'))
+        if current_ui:
+            check_overview_history(render_case, path)
         check_inspector(render_case, path, quality=current_ui)
         check_workspace(render, render_case, path)
         check_research(render, path)

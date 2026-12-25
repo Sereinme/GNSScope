@@ -3,7 +3,7 @@ use super::{
     CONTROL_RADIUS, CONTROL_SIZE, ITEM_GAP, NAV_DETAIL, RELATED_GAP, Theme, icons, literal,
     navigation,
 };
-use rune::{El, row};
+use rune::{Color, El, row};
 
 const INSET: f32 = 2.;
 pub(super) const HEIGHT: f32 = CONTROL_SIZE - 2. * INSET;
@@ -58,7 +58,22 @@ pub(super) fn segment_bar(t: Theme) -> El {
 pub(super) fn segment_item(t: Theme, selected: bool) -> El {
     let item = choice_target(t, selected).center().px(RELATED_GAP);
     if selected {
-        choice_frame(item, t, true)
+        // A single raised surface marks the active mode. Leave the accent
+        // outline to satellite selection and the keyboard focus ring.
+        let surface = if t.light {
+            t.panel
+        } else {
+            t.panel.mix(t.ink, 0.055)
+        };
+        item.fill(surface)
+            .hover(Color::TRANSPARENT)
+            .hover_border(t.ink.alpha(0.18))
+            .border(1., t.outline())
+            .shadow(
+                1.,
+                2.,
+                Color::BLACK.alpha(if t.light { 0.08 } else { 0.18 }),
+            )
     } else {
         item
     }

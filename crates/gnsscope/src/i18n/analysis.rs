@@ -105,6 +105,8 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "Overlay" => "叠加",
         "Bars" => "条形",
         "C/N₀ history" => "载噪比历史",
+        "Previous satellites" => "上一组卫星",
+        "Next satellites" => "下一组卫星",
         "LOST" => "失锁",
         "BAR cursor" => "当前值",
         "│ run mean" => "│ 平均值",

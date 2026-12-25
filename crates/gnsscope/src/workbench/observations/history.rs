@@ -2,31 +2,173 @@
 //! one shared overlay chart, or cursor-value bars.
 
 use super::data::{index_at, nice_step, tick_text};
+use super::pvt::BODY_HEIGHT;
 use super::{CAPTION, MONO, Mode, Model, analysis_section, dot, empty, label, number};
 use super::{tag, toggle_focus};
 use crate::State;
 use crate::workbench::{
-    AXIS_LABEL, ITEM_GAP, NAV_DETAIL, SatelliteFocus, activate_button, choice_chip, navigation,
-    satellite_color, segment_bar, selection_fill, shade_trace, text_segment,
+    AXIS_LABEL, ITEM_GAP, Icon, NAV_DETAIL, RELATED_GAP as GAP, SatelliteFocus, activate_button,
+    choice_chip, controls, icon_button, navigation, satellite_color, segment_bar, selection_fill,
+    shade_trace, text_segment,
 };
-use rune::{Align, Cursor, Drag, El, ScrollSpec, Shape, Tx, canvas_with, col, el, row};
+use crate::workspace::Side;
+use rune::{Align, Cursor, Drag, El, Live, ScrollSpec, Shape, Tx, canvas_with, col, el, row};
 use std::sync::Arc;
 
 const LABEL: f32 = 36.0;
 const READ: f32 = 46.0;
-const OVERLAY_H: f32 = 160.0;
-const GAP: f32 = 8.0;
-const LIST_BUDGET: f32 = 170.0;
+const AXIS_HEIGHT: f32 = 14.;
+const PLOT_HEIGHT: f32 = BODY_HEIGHT - 3. * ITEM_GAP - AXIS_HEIGHT;
+const BAR_KEY_HEIGHT: f32 = 16.;
+const ROW_GAP: f32 = 1.;
+const MIN_ROW_HEIGHT: f32 = 15.;
+const CHIP_WIDTH: f32 = 73.;
 
-fn list_viewport(list: El, count: usize, height: f32) -> El {
-    if count as f32 * (height + 1.0) - 1.0 > LIST_BUDGET {
-        col()
-            .key("cn0-list-scroll")
-            .max_h(LIST_BUDGET)
-            .scroll(ScrollSpec::default())
-            .child(list)
-    } else {
-        list
+fn scroll_key(side: Side) -> &'static str {
+    match side {
+        Side::Left => "cn0-list-scroll",
+        Side::Right => "right-cn0-list-scroll",
+    }
+}
+
+pub(super) fn reveal_focus(state: &State, tx: &mut Tx) {
+    if let Some(prn) = state.focus_prn {
+        let prefix = if state.overview.mode == Mode::Overlay {
+            "chip"
+        } else {
+            "label"
+        };
+        tx.scroll_into_view_in(
+            scroll_key(state.active_side()),
+            format!("cn0-{prefix}-g{prn:02}"),
+        );
+    }
+}
+
+/// Only the PRN rows or the overlay legend scroll. Fit whole rows at both
+/// ends of the viewport and leave the axis and the neighboring PVT in place.
+struct ListLayout {
+    height: f32,
+    row_height: f32,
+    key: &'static str,
+    paging: Option<Paging>,
+}
+
+#[derive(Clone)]
+struct Paging {
+    offset: Live<f32>,
+    previous: Live<f32>,
+    next: Live<f32>,
+}
+
+impl Paging {
+    fn new() -> Self {
+        Self {
+            offset: Live::new(0.),
+            previous: Live::new(0.35),
+            next: Live::new(1.),
+        }
+    }
+}
+
+impl ListLayout {
+    fn new(m: &Model, width: f32) -> Self {
+        let count = m.hist.prns.len();
+        let key = scroll_key(m.side);
+        if m.mode == Mode::Overlay {
+            let columns = ((width + ITEM_GAP) / (CHIP_WIDTH + ITEM_GAP)) as usize;
+            let rows = count.div_ceil(columns.max(1));
+            return Self {
+                height: rows.clamp(1, 2) as f32 * (controls::HEIGHT + ITEM_GAP) - ITEM_GAP,
+                row_height: controls::HEIGHT,
+                paging: (rows > 2).then(Paging::new),
+                key,
+            };
+        }
+        let height = if m.mode == Mode::Bars {
+            PLOT_HEIGHT - GAP - BAR_KEY_HEIGHT
+        } else {
+            PLOT_HEIGHT
+        };
+        let capacity = ((height + ROW_GAP) / (MIN_ROW_HEIGHT + ROW_GAP)) as usize;
+        Self {
+            height,
+            row_height: (height + ROW_GAP) / count.clamp(1, capacity) as f32 - ROW_GAP,
+            paging: (count > capacity).then(Paging::new),
+            key,
+        }
+    }
+
+    fn viewport(&self, list: El) -> El {
+        if let Some(paging) = self.paging.clone() {
+            col()
+                .key(self.key)
+                .h(self.height)
+                .scroll(ScrollSpec::default())
+                .scroll_edge_fade(ITEM_GAP)
+                .on_scroll_offset(move |pos| {
+                    let y = pos.offset[1];
+                    paging.offset.set(y);
+                    paging.previous.set(if y > 0.5 { 1. } else { 0.35 });
+                    paging
+                        .next
+                        .set(if y < pos.max[1] - 0.5 { 1. } else { 0.35 });
+                })
+                .child(list)
+        } else {
+            list
+        }
+    }
+
+    fn tools(&self, m: &Model, switch: El) -> El {
+        let Some(paging) = &self.paging else {
+            return switch;
+        };
+        let mut tools = row().center_y().gap(ITEM_GAP);
+        let scroll_key = self.key;
+        let gap = if m.mode == Mode::Overlay {
+            ITEM_GAP
+        } else {
+            ROW_GAP
+        };
+        let stride = self.row_height + gap;
+        let page = self.height + gap;
+        for (key, title, icon, opacity, down) in [
+            (
+                "cn0-prev",
+                "Previous satellites",
+                Icon::Up,
+                &paging.previous,
+                false,
+            ),
+            (
+                "cn0-next",
+                "Next satellites",
+                Icon::Down,
+                &paging.next,
+                true,
+            ),
+        ] {
+            let offset = paging.offset.clone();
+            tools = tools.child(activate_button(
+                icon_button(m.t, key, title, icon, false, false)
+                    .size(controls::HEIGHT, controls::HEIGHT)
+                    .min_w(controls::HEIGHT)
+                    .live_opacity(opacity)
+                    .wheel_scrolls(scroll_key),
+                move |_, tx| {
+                    // Page by complete rows, including after a partial wheel scroll.
+                    let row = offset.get() / stride;
+                    let y = if down {
+                        row.floor() * stride + page
+                    } else {
+                        row.ceil() * stride - page
+                    };
+                    tx.scroll_to_y(scroll_key, y.max(0.));
+                },
+            ));
+        }
+        tools.child(switch)
     }
 }
 
@@ -97,37 +239,35 @@ fn segments(values: &[Option<f32>]) -> Vec<(usize, usize)> {
     out
 }
 
-pub(super) fn view(m: &Model, stacked: bool) -> El {
+pub(super) fn view(m: &Model, stacked: bool, width: f32) -> El {
     let t = m.t;
     let mode = m.mode;
-    let hist = &m.hist;
-    let body = if hist.prns.is_empty() {
-        el().w_full().h(132.0).fill(t.field).child(
+    let layout = ListLayout::new(m, width);
+    let body = if m.hist.prns.is_empty() {
+        el().w_full().h(BODY_HEIGHT).fill(t.field).child(
             empty(m.missing_lock().unwrap_or("NO C/N₀ OBSERVATIONS"), t).key("cn0-lock-empty"),
         )
     } else {
         match mode {
-            Mode::Rows => rows(m),
-            Mode::Overlay => overlay(m),
-            Mode::Bars => bars(m),
+            Mode::Rows => rows(m, &layout),
+            Mode::Overlay => overlay(m, &layout),
+            Mode::Bars => bars(m, &layout),
         }
     };
-    let switch = {
-        let mut bar = segment_bar(t).key("cn0-modes");
-        for (value, key, title) in [
-            (Mode::Rows, "cn0-mode-rows", "Rows"),
-            (Mode::Overlay, "cn0-mode-overlay", "Overlay"),
-            (Mode::Bars, "cn0-mode-bars", "Bars"),
-        ] {
-            let active = mode == value;
-            bar = bar.child(activate_button(
-                text_segment(t, key, &crate::i18n::tr(title), active),
-                move |state, _| state.overview.mode = value,
-            ));
-        }
-        bar
-    };
-    let detail = if stacked {
+    let spacing = if width < 400. { ITEM_GAP } else { GAP };
+    let mut switch = segment_bar(t).key("cn0-modes");
+    for (value, key, title) in [
+        (Mode::Rows, "cn0-mode-rows", "Rows"),
+        (Mode::Overlay, "cn0-mode-overlay", "Overlay"),
+        (Mode::Bars, "cn0-mode-bars", "Bars"),
+    ] {
+        let item = text_segment(t, key, &crate::i18n::tr(title), mode == value).px(spacing);
+        switch = switch.child(activate_button(item, move |state, tx| {
+            state.overview.mode = value;
+            reveal_focus(state, tx);
+        }));
+    }
+    let detail = if stacked || width < 360. || (width < 440. && layout.paging.is_some()) {
         "dB-Hz".to_owned()
     } else {
         format!(
@@ -142,11 +282,11 @@ pub(super) fn view(m: &Model, stacked: bool) -> El {
                 .center_y()
                 .justify_between()
                 .flex_wrap()
-                .gap(8.0)
+                .gap(spacing)
                 .child(
                     row()
                         .center_y()
-                        .gap(8.0)
+                        .gap(GAP)
                         .child(crate::workbench::section_title(
                             t,
                             super::Icon::Signal,
@@ -154,26 +294,26 @@ pub(super) fn view(m: &Model, stacked: bool) -> El {
                         ))
                         .child(label(detail, NAV_DETAIL, t.quiet).key("cn0-detail")),
                 )
-                .child(switch),
+                .child(layout.tools(m, switch)),
         )
-        .child(body)
+        .child(body.key("cn0-body"))
 }
 
 fn time_axis_row(m: &Model, axis: &Axis, left: f32, right: f32) -> El {
     let t = m.t;
     let w = m.hist_width;
     let side = m.side;
-    let mut strip = el()
-        .h(14.0)
-        .grow(1.0)
-        .min_w(0.0)
-        .on_layout::<State>(move |state, rect| {
-            state.in_pane(side, |s| {
-                if (s.overview.history - rect[2]).abs() > 0.5 {
-                    s.overview.history = rect[2];
-                }
+    let mut strip =
+        el().h(AXIS_HEIGHT)
+            .grow(1.0)
+            .min_w(0.0)
+            .on_layout::<State>(move |state, rect| {
+                state.in_pane(side, |s| {
+                    if (s.overview.history - rect[2]).abs() > 0.5 {
+                        s.overview.history = rect[2];
+                    }
+                });
             });
-        });
     let last = axis.ticks.len().saturating_sub(1);
     for (index, (fraction, text)) in axis.ticks.iter().enumerate() {
         let (x, align) = if index == 0 {
@@ -185,7 +325,11 @@ fn time_axis_row(m: &Model, axis: &Axis, left: f32, right: f32) -> El {
         };
         strip = strip.child(tag(text.clone(), t.quiet, x, 1.0, 44.0, align));
     }
-    let line = row().gap(GAP).child(el().w(left)).child(strip);
+    let line = row()
+        .key("cn0-axis")
+        .gap(GAP)
+        .child(el().w(left))
+        .child(strip);
     if right > 0.0 {
         line.child(el().w(right))
     } else {
@@ -208,7 +352,7 @@ fn tag_cell(m: &Model, prn: u8, height: f32, focus: SatelliteFocus) -> El {
         .h(height)
         .center_y()
         .child(label(format!("G{prn:02}"), MONO, ink));
-    activate_button(control, move |state, _| toggle_focus(state, prn))
+    activate_button(control, move |state, tx| toggle_focus(state, prn, tx))
 }
 
 fn readout(m: &Model, index: usize, prn: u8, focus: SatelliteFocus) -> El {
@@ -228,14 +372,12 @@ fn readout(m: &Model, index: usize, prn: u8, focus: SatelliteFocus) -> El {
         .align(Align::End)
 }
 
-fn rows(m: &Model) -> El {
+fn rows(m: &Model, layout: &ListLayout) -> El {
     let t = m.t;
     let axis = time_axis(m.duration, m.hist_width);
     let grid = fractions(&axis);
-    let n = m.hist.prns.len();
-    // Leave six complete satellite rows above the timeline in the standard demo.
-    let height = (150.0 / n as f32).clamp(15.0, 24.0);
-    let mut list = col().gap(1.0);
+    let height = layout.row_height;
+    let mut list = col().gap(ROW_GAP);
     for (index, &prn) in m.hist.prns.iter().enumerate() {
         let focused = m.cn0_focus.selected(prn);
         list = list.child(
@@ -251,10 +393,10 @@ fn rows(m: &Model) -> El {
         );
     }
     col()
-        .gap(4.0)
-        .padding(4.0)
+        .gap(ITEM_GAP)
+        .padding(ITEM_GAP)
         .fill(t.field)
-        .child(list_viewport(list, n, height))
+        .child(layout.viewport(list))
         .child(time_axis_row(m, &axis, LABEL, READ))
 }
 
@@ -330,8 +472,9 @@ fn spark(m: &Model, index: usize, prn: u8, height: f32, grid: Vec<f32>) -> El {
     .on_drag(scrub(Arc::clone(&m.times), m.duration))
 }
 
-fn overlay(m: &Model) -> El {
+fn overlay(m: &Model, layout: &ListLayout) -> El {
     let t = m.t;
+    let height = PLOT_HEIGHT - GAP - layout.height;
     let (lo, hi) = (m.hist.lo, m.hist.hi);
     let time = time_axis(m.duration, m.hist_width);
     let grid = fractions(&time);
@@ -399,12 +542,12 @@ fn overlay(m: &Model) -> El {
     .key("cn0-overlay")
     .grow(1.0)
     .min_w(0.0)
-    .h(OVERLAY_H)
+    .h(height)
     .cursor(Cursor::Crosshair)
     .on_drag(scrub(Arc::clone(&m.times), m.duration));
-    let mut gutter = el().w(LABEL).h(OVERLAY_H);
+    let mut gutter = el().w(LABEL).h(height);
     for (f, text) in &levels.ticks {
-        let y = OVERLAY_H - 3.0 - f * (OVERLAY_H - 6.0);
+        let y = height - 3.0 - f * (height - 6.0);
         gutter = gutter.child(tag(
             text.clone(),
             t.quiet,
@@ -424,6 +567,7 @@ fn overlay(m: &Model) -> El {
             .key(format!("cn0-chip-g{prn:02}"))
             .label(format!("{} G{prn:02}", crate::i18n::tr("Satellite")))
             .a11y_value(format!("{level} dB-Hz"))
+            .w(CHIP_WIDTH)
             .px(ITEM_GAP)
             .child(dot(m.cn0_focus.ink(prn, satellite_color(prn, t), t)))
             .child(label(format!("G{prn:02}"), MONO, ink))
@@ -437,30 +581,29 @@ fn overlay(m: &Model) -> El {
                 .min_w(27.)
                 .align(Align::End),
             );
-        chips = chips.child(activate_button(chip, move |state, _| {
-            toggle_focus(state, prn)
+        chips = chips.child(activate_button(chip, move |state, tx| {
+            toggle_focus(state, prn, tx)
         }));
     }
     col()
-        .gap(8.0)
+        .gap(GAP)
         .child(
             col()
-                .gap(4.0)
-                .padding(4.0)
+                .gap(ITEM_GAP)
+                .padding(ITEM_GAP)
                 .fill(t.field)
                 .child(row().gap(GAP).child(gutter).child(chart))
                 .child(time_axis_row(m, &time, LABEL, 0.0)),
         )
-        .child(chips)
+        .child(layout.viewport(chips))
 }
 
-fn bars(m: &Model) -> El {
+fn bars(m: &Model, layout: &ListLayout) -> El {
     let t = m.t;
     let (lo, hi) = (m.hist.lo, m.hist.hi);
     let axis = level_axis(lo, hi);
     let grid = fractions(&axis);
-    let n = m.hist.prns.len();
-    let height = (154.0 / n as f32).clamp(15.0, 22.0);
+    let height = layout.row_height;
     let focus = SatelliteFocus::among(
         m.focus,
         m.hist
@@ -470,7 +613,7 @@ fn bars(m: &Model) -> El {
             .zip(&m.hist.series)
             .filter_map(|(prn, values)| values.get(m.cursor).copied().flatten().map(|_| prn)),
     );
-    let mut list = col().gap(1.0);
+    let mut list = col().gap(ROW_GAP);
     for (index, &prn) in m.hist.prns.iter().enumerate() {
         let value = m.hist.series[index].get(m.cursor).copied().flatten();
         let (mean, peak) = (m.hist.mean[index], m.hist.max[index]);
@@ -522,7 +665,7 @@ fn bars(m: &Model) -> El {
         .key(format!("cn0-bar-g{prn:02}"))
         .grow(1.0)
         .min_w(0.0)
-        .h(height);
+        .h(height.min(22.));
         list = list.child(
             row()
                 .key(format!("cn0-g{prn:02}"))
@@ -536,19 +679,21 @@ fn bars(m: &Model) -> El {
         );
     }
     let key = row()
+        .center_y()
+        .min_h(BAR_KEY_HEIGHT)
         .flex_wrap()
-        .gap(8.0)
+        .gap(GAP)
         .child(label("BAR cursor", CAPTION, t.quiet))
         .child(label("│ run mean", CAPTION, t.ink))
         .child(label("│ run peak", CAPTION, t.amber));
     col()
-        .gap(8.0)
+        .gap(GAP)
         .child(
             col()
-                .gap(4.0)
-                .padding(4.0)
+                .gap(ITEM_GAP)
+                .padding(ITEM_GAP)
                 .fill(t.field)
-                .child(list_viewport(list, n, height))
+                .child(layout.viewport(list))
                 .child(time_axis_row(m, &axis, LABEL, READ)),
         )
         .child(key)
