@@ -176,7 +176,7 @@ fn history(s: &State, t: Theme) -> El {
         };
         let icon = if picked { Icon::Check } else { Icon::Plus };
         let item = if disabled {
-            line().role("button").disabled(true)
+            crate::workbench::controls::disable(line().role("button"))
         } else {
             navigation(line(), t, picked)
         };

@@ -86,6 +86,10 @@ impl Theme {
         self.ink.alpha(if self.light { 0.12 } else { 0.10 })
     }
 
+    fn hover_outline(self) -> Color {
+        self.ink.alpha(0.24)
+    }
+
     fn for_window<S: 'static>(ui: Preferences, cx: &Cx<S>) -> Self {
         Self {
             reduced_motion: cx.system_reduced_motion() || cx.is_reduced_motion(),
@@ -242,20 +246,16 @@ fn source_title(source: &Source) -> String {
 fn literal(value: impl Into<String>, style: TextStyle, ink: Color) -> El {
     text(value.into()).font(style).color(ink)
 }
-fn editor(t: Theme, edit: &rune::TextEdit, style: TextStyle) -> El {
+fn input_field(t: Theme, edit: &rune::TextEdit, style: TextStyle) -> El {
     rune::text_input(edit, style)
         .min_w(0.)
         .padding(6.)
         .color(t.ink)
-}
-
-fn input_field(t: Theme, edit: &rune::TextEdit, style: TextStyle) -> El {
-    editor(t, edit, style)
         .radius(CONTROL_RADIUS)
-        .fill(t.field)
-        .hover(t.ink.alpha(0.055))
-        .border(1., t.ink.alpha(0.17))
-        .focus_ring(2., 0., t.cyan.alpha(0.80))
+        .fill(if t.light { t.panel } else { t.field })
+        .border(1., t.outline())
+        .hover_border(t.hover_outline())
+        .focus_ring(1.5, 0., t.cyan)
 }
 
 fn value_input(t: Theme, edit: &rune::TextEdit) -> El {
@@ -363,16 +363,7 @@ fn selection_fill(t: Theme, selected: bool) -> Color {
 }
 
 fn navigation(control: El, t: Theme, selected: bool) -> El {
-    control
-        .role("button")
-        .focusable(true)
-        .focus_ring(1.5, 0., t.cyan)
-        .cursor(Cursor::Pointer)
-        .hover_group()
-        .radius(CONTROL_RADIUS)
-        .fill(selection_fill(t, selected))
-        .hover(t.ink.alpha(0.055))
-        .press(t.ink.alpha(0.10))
+    controls::row_target(control, t, selected).role("button")
 }
 
 /// Keep numeric headings right-aligned with their values when sorting changes.
@@ -425,12 +416,20 @@ fn switch_indicator(t: Theme, enabled: bool) -> El {
         .h(20.)
         .px(3.)
         .radius(10.)
-        .fill(if enabled { t.cyan } else { t.quiet.alpha(0.46) })
+        .border(1., t.outline())
+        .fill(if enabled { t.cyan } else { t.quiet.alpha(0.40) })
         .child(el().w(if enabled { 14. } else { 0. }))
         .child(
             el().size(14., 14.)
                 .radius(7.)
-                .fill(if enabled { t.base } else { t.panel }),
+                .fill(if enabled {
+                    t.base
+                } else if t.light {
+                    t.panel
+                } else {
+                    t.ink
+                })
+                .shadow(1., 2., Color::BLACK.alpha(0.16)),
         )
 }
 fn divider(t: Theme) -> El {
@@ -484,7 +483,6 @@ fn button(t: Theme, key: &'static str, title: &'static str, accent: bool, disabl
     );
     let style = match key {
         _ if accent => ButtonStyle::Primary,
-        "metric" | "play-rate" | "about-notes" | "about-updates" => ButtonStyle::Tool(false),
         "research-confirm-delete" => ButtonStyle::Danger,
         _ => ButtonStyle::Secondary,
     };

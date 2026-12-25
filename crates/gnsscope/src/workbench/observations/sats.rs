@@ -6,10 +6,10 @@ use super::{locked, signed, toggle_focus};
 use crate::i18n;
 use crate::telemetry::Satellite;
 use crate::workbench::{
-    PANEL_INSET, activate_button, empty_message, row_fill, satellite_color, sort_header,
-    table_header,
+    PANEL_INSET, activate_button, controls::row_target, empty_message, row_fill, satellite_color,
+    sort_header, table_header,
 };
-use rune::{Color, Cursor, El, col, row};
+use rune::{Color, El, col, row};
 
 const COLUMN_GAP: f32 = 4.0;
 const ROW_INSET: f32 = 4.0;
@@ -191,7 +191,7 @@ pub(super) fn view(m: &Model, full: bool) -> El {
         let ink = focus.text(prn, t.ink, t);
         let selected = focus.selected(prn);
         let angles = locked::angles(sat);
-        let mut line = row()
+        let mut line = row_target(row(), t, false)
             .key(format!("sat-g{prn:02}"))
             .role("row")
             .label(format!("{} G{prn:02}", i18n::tr("Satellite")))
@@ -200,17 +200,12 @@ pub(super) fn view(m: &Model, full: bool) -> El {
             } else {
                 String::new()
             })
-            .focusable(true)
-            .focus_ring(1., 0., t.cyan)
-            .cursor(Cursor::Pointer)
             .center_y()
             .gap(COLUMN_GAP)
             .px(ROW_INSET)
             .h(22.0)
             .radius(4.)
-            .fill(row_fill(t, selected, index))
-            .hover(t.ink.alpha(0.055))
-            .press(t.ink.alpha(0.10));
+            .fill(row_fill(t, selected, index));
         line = activate_button(line, move |state, tx| toggle_focus(state, prn, tx));
         line = super::super::ContextMenu::satellite(line, m.side, prn);
         let values: Vec<El> = columns

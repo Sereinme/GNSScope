@@ -204,35 +204,27 @@ impl Item {
         } else {
             t.ink
         };
-        let row = row()
+        let row = navigation(row(), t, false)
             .key(self.key)
             .role("menuitem")
             .label(i18n::tr(self.title))
-            .focusable(!self.disabled)
-            .disabled(self.disabled)
             .center_y()
             .gap(RELATED_GAP)
             .px(RELATED_GAP)
             .h(30.)
-            .radius(CONTROL_RADIUS)
+            .focus_ring(1., -1., t.cyan)
             .child(self.icon.draw(16., ink))
             .child(label(self.title, UI_BODY, ink).truncate());
         if self.disabled {
-            return row.layer_opacity(0.65);
+            return crate::workbench::controls::disable(row).layer_opacity(0.65);
         }
         let owner = menu.clone();
-        activate_button(
-            row.cursor(Cursor::Pointer)
-                .hover(ink.alpha(0.08))
-                .press(ink.alpha(0.14))
-                .focus_ring(1., -1., t.cyan),
-            move |s, tx| {
-                // An automatic handoff may have invalidated this queue index.
-                if s.run_menu.as_ref() == Some(&owner) {
-                    (self.action)(s, tx);
-                }
-            },
-        )
+        activate_button(row, move |s, tx| {
+            // An automatic handoff may have invalidated this queue index.
+            if s.run_menu.as_ref() == Some(&owner) {
+                (self.action)(s, tx);
+            }
+        })
     }
 }
 
