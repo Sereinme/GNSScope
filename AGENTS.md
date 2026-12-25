@@ -7,7 +7,7 @@ GNSScope is an offline Rust software receiver and Rune desktop workbench. Each r
 - **Workspace:** `gnsscope` (Rust 2024, Rune) is the only desktop binary and the default Cargo member. The two library crates are `gnss-core` and `gnss-data`.
 - **Entry point:** `crates/gnsscope/src/main.rs`. Use the root lockfile. Desktop releases target `gnsscope` on every platform.
 - **Reference implementation:** GNSS-SDR under `reference/gnss-sdr/` when present.
-- **Current status:** [GitHub Issues](https://github.com/Sereinme/GNSScope/issues) tracks priorities, ownership and completion. See the [roadmap](docs/roadmap.md), [QA guide](docs/qa.md) and [0.8.4 validation](docs/validation/0.8.4/README.md). The receiver readiness audit records an earlier baseline.
+- **Current status:** [GitHub Issues](https://github.com/Sereinme/GNSScope/issues) tracks priorities, ownership and completion. See the [roadmap](docs/roadmap.md), [QA guide](docs/qa.md) and [0.8.5 validation](docs/validation/0.8.5/README.md). The receiver readiness audit records an earlier baseline.
 
 ## Commands
 
