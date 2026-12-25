@@ -6,7 +6,7 @@ receiver results for live inspection and archived replay. The desktop and storag
 in [ADR-0006](adr/0006-rune-signal-workbench.md) and
 [ADR-0003](adr/0003-sqlite-processing-run-library.md).
 
-## L2C and L5 acquisition settings
+## L2C and L5 receiver settings
 
 In **New analysis**, choose **L2C → Positioning** or **L5**. Edit the coarse
 acquisition search in **Configuration**. The receiver rejects values between
@@ -19,6 +19,10 @@ interval increases work for satellites that have yet to lock.
 | Doppler half-width | 25–10000 Hz in 25 Hz steps, default 5000 Hz | 500–10000 Hz in 500 Hz steps, default 5000 Hz |
 | Min peak / mean | 15–100, default 15 | 3.4–100, default 3.4 |
 | Blind rescan | 160–60000 ms in 160 ms steps, default 11520 ms | 1000–60000 ms in 1000 ms steps, default 5000 ms |
+| Min power ratio | 6–100×, default 6×. The first symbol needs at least 14×. | 6–100×, default 6×. Three consecutive power or coherence failures end a tracking segment. |
+| Min range C/N₀ | 25–60 dB-Hz, default 25 | 25–60 dB-Hz, default 25 |
+| Min satellites | 4–32 after exclusions, default 4 | 4–32 after exclusions, default 4 |
+| Velocity residual | 0.01–10 m/s, default 10, inclusive | 0.01–10 m/s, default 10, exclusive |
 
 The frequency limit applies to coarse acquisition. Refinement and tracking can
 follow a carrier beyond it. Previously locked channels retain their recovery
@@ -26,13 +30,23 @@ schedule. With no locks, L5 searches all PRNs every second. Both receivers
 process the full recording and publish every 200 ms, including a shorter final
 epoch when necessary.
 
-New runs and queued jobs store the chosen search. **Copy to draft** restores
-the three values and **Run again** creates a separate record. Older L2C and L5
-records use the historical defaults above for display and reruns. Their stored
-L1 placeholders and results remain unchanged. Configurable L2C and L5 JSON
-presets use version 3. [Preset selection](../crates/gnsscope/src/workbench/draft.rs)
-uses version 4 for packed `.LS4` input and version 5 for either research-only L5
-policy, including packed input. Readers reject unsupported combinations.
+The [quality limits](../crates/gnss-core/src/receiver/cnav_quality.rs) apply to
+the selected signal. Both trackers divide prompt power by input energy over
+20 ms. The C/N₀ limit applies when forming pseudoranges. The receiver checks
+the distinct satellite count before and after solving. A velocity failure
+withholds velocity and clock drift while preserving position and time. The
+last row describes how each receiver treats equality at the configured limit.
+
+New runs and queued jobs store the chosen settings. **Copy to draft** restores
+all seven values and **Run again** creates a separate record. Earlier settings
+without `cnav_quality` retain the original limits. The reader ignores unused
+L1 fields and leaves existing rows and sidecars untouched.
+
+[Presets](../crates/gnsscope/src/workbench/draft.rs) with default limits retain
+version 3 for configurable CNAV search, version 4 for packed `.LS4` and version 5
+for either research-only L5 policy. With custom limits, L2C and strict L5 use
+version 6 and the research policies use version 7 for either input layout.
+The reader checks all four fields together and rejects a missing research policy.
 
 ## Standalone GPS L2C
 

@@ -416,7 +416,7 @@ impl Track {
         row
     }
 
-    pub fn run(&mut self, x: &[Z], base: u64, end: u64) -> Vec<Event> {
+    pub fn run(&mut self, x: &[Z], base: u64, end: u64, min_power: f64) -> Vec<Event> {
         let mut events = vec![];
         while self.next + 20. * MS as f64 + 6. <= end as f64 {
             let mixer = self.hz;
@@ -453,7 +453,7 @@ impl Track {
             // without letting one bad phase vote perturb a healthy NCO.
             let miss = !phase_wins(&prompts, self.row.nh20 as usize, q[1].norm_sqr());
             self.nh_misses = ((self.nh_misses << 1) | u8::from(miss)) & 0b11111;
-            self.bad = if power < 6. || coh < 0.3 {
+            self.bad = if power < min_power || coh < 0.3 {
                 self.bad + 1
             } else {
                 0

@@ -722,11 +722,14 @@ mod tests {
         s.open_draft();
         let mut expected = Vec::new();
         for (signal, inputs) in [
-            (Signal::L2c, ["750", "18.25", "3200"]),
-            (Signal::L5, ["1500", "6.5", "3000"]),
+            (
+                Signal::L2c,
+                ["750", "18.25", "3200", "7.25", "32", "5", "3.75"],
+            ),
+            (Signal::L5, ["1500", "6.5", "3000", "12", "28", "7", "1.5"]),
         ] {
             s.draft.select_signal(signal);
-            for (field, value) in Field::SEARCH.into_iter().zip(inputs) {
+            for (field, value) in Field::CNAV.into_iter().zip(inputs) {
                 s.draft.inputs[field as usize] = TextEdit::new(value);
             }
             expected.push(s.draft.settings()?);
@@ -745,6 +748,7 @@ mod tests {
             restored.copy_to_draft();
             assert_eq!(restored.draft.settings()?, cfg);
             restored.draft.inputs[Field::Threshold as usize] = TextEdit::new("80");
+            restored.draft.inputs[Field::RangeCn0 as usize] = TextEdit::new("55");
             assert_eq!(restored.queue[index].1, cfg);
             restored.selection = Selection::Latest;
             restored.source = Some(restored.queue[index].0.clone());

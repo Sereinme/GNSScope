@@ -3,6 +3,7 @@ mod receiver;
 
 use crate::acquisition::{CnavSearch, L2C_SEARCH};
 use crate::pvt::{GpsTime, Pseudorange, PvtSolution, VelocitySolution};
+use crate::receiver::CnavQuality;
 use std::{io, path::Path, sync::atomic::AtomicBool};
 
 #[derive(Clone, Debug)]
@@ -53,8 +54,20 @@ pub fn process_with_search(
     cancelled: &AtomicBool,
     emit: impl FnMut(Epoch),
 ) -> io::Result<()> {
+    process_configured(path, search, CnavQuality::default(), cancelled, emit)
+}
+
+/// Set this recording's tracking, ranging and solution gates before opening IQ.
+pub fn process_configured(
+    path: &Path,
+    search: CnavSearch,
+    quality: CnavQuality,
+    cancelled: &AtomicBool,
+    emit: impl FnMut(Epoch),
+) -> io::Result<()> {
     L2C_SEARCH
         .validate(search)
+        .and_then(|()| quality.validate())
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-    receiver::process(path, search, cancelled, emit)
+    receiver::process(path, search, quality, cancelled, emit)
 }

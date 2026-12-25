@@ -125,7 +125,13 @@ fn missing_complete_symbol_expires_navigation_until_new_frames() {
         assert!(!lost.ephemeris && eph.is_none() && arc.decoder.ephemeris().is_none());
         assert!(lost.week.is_none() && lost.toe_s.is_none() && lost.transmit_time.is_none());
         assert!(lost.next_tow_s.is_none() && lost.frame_start_sample.is_none());
-        let state = epoch(now, vec![lost], &BTreeMap::new(), &mut None);
+        let state = epoch(
+            now,
+            vec![lost],
+            &BTreeMap::new(),
+            &mut None,
+            CnavQuality::default(),
+        );
         assert_eq!(state.status, "tracking");
         assert!(state.channels[0].measurement.is_none() && state.solution.is_none());
     }
@@ -175,10 +181,18 @@ fn wrong_cl_segment_and_inconsistent_common_receive_time_veto_ranges() {
                 sow: tx.sow + travel,
             },
         ));
-        epoch(end, vec![r], &data, &mut clock).channels[0].measurement
+        epoch(end, vec![r], &data, &mut clock, CnavQuality::default()).channels[0].measurement
     };
     let valid = measure(row.clone(), tx.week, 0.08).unwrap();
     assert!((valid.pseudorange_m - 0.08 * C).abs() < 0.01);
+    let stricter = CnavQuality {
+        min_range_cn0_dbhz: row.cn0_dbhz + 1.,
+        ..Default::default()
+    };
+    let filtered = epoch(end, vec![row.clone()], &data, &mut None, stricter);
+    assert!(filtered.channels[0].measurement.is_none());
+    assert!(filtered.receiver_time.is_none());
+    assert!(filtered.channels[0].locked && filtered.channels[0].ephemeris);
     for dt in [0.024, 0.151] {
         assert!(measure(row.clone(), tx.week, dt).is_none());
     }

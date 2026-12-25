@@ -206,8 +206,8 @@ impl Draft {
         if signal == self.options.signal {
             return;
         }
-        self.swap_search(self.options.signal);
-        self.swap_search(signal);
+        self.swap_cnav(self.options.signal);
+        self.swap_cnav(signal);
         self.options.signal = signal;
         // Research use is an explicit choice within an L5 draft.
         self.options.l5_health_policy = Default::default();
@@ -219,7 +219,7 @@ impl Draft {
         } else {
             IqFormat::Int16
         };
-        // The status strip falls back to options while a search edit is invalid.
+        // The status strip falls back to options while an edit is invalid.
         self.options.sample_rate_hz = match signal {
             Signal::L5 => gnss_core::l5::FS as usize,
             Signal::Cm | Signal::L2c => gnss_core::l2cm::SAMPLE_RATE as usize,

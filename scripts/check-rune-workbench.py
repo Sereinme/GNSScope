@@ -1031,7 +1031,7 @@ def has_input_estimate(path, name):
                for e in elements)
 
 
-def check_inspector(render, path):
+def check_inspector(render, path, quality):
     # A completed playback uses the same shell as preview and exposes the saved settings on demand.
     dock = {'configuration-dock', 'configuration-panel'}
     tabs = {'inspector-tab', 'configuration-tab', 'inspector-pin'}
@@ -1147,6 +1147,9 @@ def check_inspector(render, path):
             elif pane == 'draft':
                 assert end[last]['role'] == 'switch' and end[last]['focusable']
 
+    limits_by_field = {'tracking-power': ('6', '6–100 ×'), 'range-cn0': ('25', '25–60 dB-Hz'),
+                       'fix-satellites': ('4', '4–32'), 'velocity-residual': ('10', '0.01–10 m/s')}
+    assert all('config-' + f not in draft for f in limits_by_field)
     for width, edit in [(540, ('nav-runs', 'new-analysis')), (1080, ('new-analysis',))]:
         for steps, panel in [(('signal-l2c',), 'l2c-configuration'),
                              (('signal-l2c', 'l2c-cm-diagnostic'), 'cm-configuration'),
@@ -1160,7 +1163,7 @@ def check_inspector(render, path):
             assert ('config-prn' in other) == cm and 'signal-l2cm' not in other
             fields = ('doppler-max', 'threshold', 'cold-interval-ms')
             if cm:
-                assert all('config-' + field not in other for field in fields)
+                assert all('config-' + field not in other for field in (*fields, *limits_by_field))
             else:
                 l5 = panel == 'l5-configuration'
                 defaults = ('5000', '3.4', '5000') if l5 else ('5000', '15', '11520')
@@ -1181,6 +1184,23 @@ def check_inspector(render, path):
                                  library=f'inspector-{width}', size=f'{width}x520')
                     check_same_rects(other, end, case, ('draft-scroll', 'draft-footer', 'start-analysis'))
                     visible_in(end, 'cnav-output', 'draft-scroll')
+                    if quality:
+                        for key in ('cnav-timing', 'cnav-loops'):
+                            visible_in(end, key, 'draft-scroll')
+                            assert not end[key].get('textCut')
+                        assert '20 ms' in end['cnav-timing']['text'] and '1 ms' in end['cnav-loops']['text']
+                        dy = y + 32 - other['config-tracking-power']['rect'][1]
+                        middle = render(case + '-quality', *edit, *steps, events=[dict(scroll, dy=dy)],
+                                        capture_at=scroll['t'] + 1, library=f'inspector-{width}', size=f'{width}x520')
+                        check_same_rects(other, middle, case, ('draft-scroll', 'draft-footer', 'start-analysis'))
+                        for field, (value, bounds) in limits_by_field.items():
+                            editor = middle['config-' + field]
+                            assert editor['focusable'] and editor['text'] == value and editor['label']
+                            assert bounds in middle['range-' + field]['text']
+                            assert editor['rect'][3] == middle['config-row-' + field]['rect'][3], field
+                            for prefix in ('config-', 'range-'):
+                                visible_in(middle, prefix + field, 'draft-scroll')
+                                assert not middle[prefix + field].get('textCut')
                     elements = json.loads((path / (case + '.tree.json')).read_bytes())['elements']
                     for value in ('200 ms', '30.69 Msps' if l5 else '10.23 Msps', '500 Hz' if l5 else '25 Hz'):
                         item, = (e for e in elements if 'draft-scroll/' in e['path'] and e.get('text') == value)
@@ -1209,6 +1229,25 @@ def check_inspector(render, path):
         assert 'Doppler' in invalid_search['draft-error']['text']
         assert invalid_search['run-sample-rate']['text'] == ('10.230 Msps' if band == 'l2c' else '30.690 Msps')
         visible_in(invalid_search, 'draft-error', 'draft-footer')
+        if quality:
+            seed = 'inspector-1081' if band == 'l5' else 'inspector-1080'
+            choose = [drop, dict(t=.8, type='tap', key='signal-' + band)]
+            ready = render('draft-limits-' + band, events=choose, capture_at=1.6, library=seed)
+            assert ready['start-analysis']['focusable'] and ready['save-settings']['focusable']
+            for key in ('draft-cnav-input', 'draft-cnav-quality'):
+                visible_in(ready, key, 'empty-analysis')
+            x, y, w, _ = ready['draft-cnav-input']['rect']
+            right, top, width, _ = ready['draft-cnav-quality']['rect']
+            assert x + w < right and y == top and w == width
+            invalid_limit = render('draft-limit-error-' + band, library=seed, capture_at=2.5, events=[
+                *choose, dict(t=1.3, type='tap', key='config-range-cn0'),
+                dict(t=1.5, type='key', name='a', cmd=True), dict(t=1.7, type='type', text='24')])
+            assert not invalid_limit['start-analysis']['focusable'] and not invalid_limit['save-settings']['focusable']
+            error = invalid_limit['draft-error']['text']
+            assert error == invalid_limit['recording-check-error']['text'] and '25–60 dB-Hz' in error
+            assert ('测距载噪比' if band == 'l5' else 'Range C/N₀') in error
+            visible_in(invalid_limit, 'draft-error', 'draft-footer')
+            check_same_rects(ready, invalid_limit, band, ('draft-source', 'start-analysis'))
     valid = render('draft-long', events=[drop], capture_at=1.2, **options)
     assert valid['draft-source']['help'] == raw.name and valid['start-analysis']['focusable']
     assert valid['draft-filename']['text'] == raw.name and valid['draft-filename']['help'] == str(raw)
@@ -2312,14 +2351,14 @@ def main():
         def prefs(name, *taps, size='744x488', library='ui', scale=1):
             return render(name, *taps, library=library, settings=True, size=size, scale=scale)
 
-        check_inspector(render_case, path)
+        about_version = prefs('diagnostic-version', 'settings-about', library='diagnostic-version')['about-version']['text']
+        cards = not legacy_update_controls(about_version.split()[0].removeprefix('v'))
+        check_inspector(render_case, path, quality=cards)
         check_workspace(render, render_case, path)
         check_research(render, path)
         check_palettes(render, prefs)
         check_event_analysis(render_case, prefs, path, recording)
 
-        about_version = prefs('diagnostic-version', 'settings-about', library='diagnostic-version')['about-version']['text']
-        cards = not legacy_update_controls(about_version.split()[0].removeprefix('v'))
         for language, settings_label in [('en', 'Settings…'), ('zh', '设置…')]:
             backgrounds = set()
             for scheme in ('light', 'dark'):

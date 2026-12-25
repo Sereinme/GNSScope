@@ -81,6 +81,13 @@ pub(super) fn summary(s: &State, e: &Epoch, t: Theme) -> El {
         }
     }
     let waiting = locks - healthy - unhealthy;
+    let min = s.shown_settings().cnav_quality.min_fix_satellites;
+    let missing_ranges = format!(
+        "{}{}{}",
+        l.choose("No fix · At least ", "未定位 · 至少需要 "),
+        min,
+        l.choose(" qualified pseudoranges are needed.", " 条合格伪距。")
+    );
     let reason = if locks == 0 {
         l.choose(
             "No Q5 tracking data at this epoch.",
@@ -107,10 +114,7 @@ pub(super) fn summary(s: &State, e: &Epoch, t: Theme) -> El {
             "未定位 · 解未通过质量检查。",
         )
     } else {
-        l.choose(
-            "No fix · At least four qualified pseudoranges are needed.",
-            "未定位 · 至少需要 4 条合格伪距。",
-        )
+        &missing_ranges
     };
     let metric = |key: &'static str, title: &'static str, value: String| {
         row()

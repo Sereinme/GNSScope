@@ -24,6 +24,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+mod cnav_quality;
+pub use cnav_quality::CnavQuality;
 mod lnav_clock;
 use lnav_clock::LnavClock;
 

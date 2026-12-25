@@ -210,6 +210,7 @@ pub fn process_live(
         return crate::l2c::process_l5(
             &path,
             settings.cnav_search()?,
+            settings.cnav_quality,
             settings.l5_health_policy,
             cancelled,
             progress,
@@ -219,7 +220,13 @@ pub fn process_live(
         let Source::File { path, .. } = source else {
             return Err("GPS-L2C requires an IQ file".into());
         };
-        return crate::l2c::process(&path, settings.cnav_search()?, cancelled, progress);
+        return crate::l2c::process(
+            &path,
+            settings.cnav_search()?,
+            settings.cnav_quality,
+            cancelled,
+            progress,
+        );
     }
     if settings.cm() {
         let Source::File { path, .. } = source else {

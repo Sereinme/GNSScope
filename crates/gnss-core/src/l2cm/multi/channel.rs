@@ -27,6 +27,7 @@ impl CmPower {
 
 pub(super) struct Channel {
     prn: u8,
+    min_tracking_power: f64,
     cm: Vec<i8>,
     arc: Option<ArcState>,
     segment: u64,
@@ -97,7 +98,7 @@ fn refine(block: &Block, cm: &[i8], seed: Seed) -> Seed {
 }
 
 impl Channel {
-    pub fn new(prn: u8) -> Self {
+    pub fn new(prn: u8, min_tracking_power: f64) -> Self {
         let cm = code::replica(prn, CHIPS, 2)
             .unwrap()
             .into_iter()
@@ -105,6 +106,7 @@ impl Channel {
             .collect();
         Self {
             prn,
+            min_tracking_power,
             cm,
             arc: None,
             segment: 0,
@@ -148,7 +150,9 @@ impl Channel {
             };
             // Confirm three consecutive symbols before releasing any of them.
             for _ in 0..3 {
-                let Some(symbol) = arc.step(b, &self.cm, self.prn, self.segment) else {
+                let Some(symbol) =
+                    arc.step(b, &self.cm, self.prn, self.segment, self.min_tracking_power)
+                else {
                     self.output.clear();
                     self.retry_at = b.base + STRIDE as u64;
                     return;
@@ -162,7 +166,8 @@ impl Channel {
             if arc.sample.round() + PERIOD as f64 > (b.base + b.count as u64) as f64 {
                 break;
             }
-            let Some(s) = arc.step(b, &self.cm, self.prn, self.segment) else {
+            let Some(s) = arc.step(b, &self.cm, self.prn, self.segment, self.min_tracking_power)
+            else {
                 self.arc = None;
                 self.segment += 1;
                 self.retry_at = b.base + STRIDE as u64;
@@ -187,7 +192,7 @@ fn blind_rescan_interval_does_not_delay_lost_channels() {
     });
     // Zero spectra guarantee a miss and avoid reading any tracking samples.
     for (segment, strides) in [(0, 5), (1, 2)] {
-        let mut channel = Channel::new(1);
+        let mut channel = Channel::new(1, 6.);
         channel.segment = segment;
         channel.process(&block, block.base, Some(&grid), &AtomicBool::new(false));
         let next = block.base + strides * STRIDE as u64;
@@ -203,6 +208,7 @@ impl ArcState {
         cm: &[i8],
         prn: u8,
         segment: u64,
+        min_power: f64,
     ) -> Option<(Symbol, Option<ClCarrier>)> {
         let start = (self.sample.round() - b.base as f64) as usize;
         if start + PERIOD > b.count {
@@ -244,7 +250,8 @@ impl ArcState {
         // Reject a partial dropout even if the remaining half alone gives
         // a large prompt. A single surviving half has coherence squared 0.5.
         let half_power = halves[0].norm_sqr() + halves[1].norm_sqr();
-        if snr < if first { 14. } else { 6. }
+        if snr < min_power
+            || (first && snr < 14.)
             || power < 2. * 0.60 * half_power
             || (!first && innovation.abs() > 1.25)
             || df.abs() > 23.
