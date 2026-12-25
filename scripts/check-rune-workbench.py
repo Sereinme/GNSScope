@@ -50,7 +50,9 @@ def check_icon_controls(elements, name):
             continue
         e = keys[key]
         assert e['role'] == 'button' and e.get('label') and e.get('help'), (name, key)
-        assert min(e['rect'][2:]) >= 24, (name, key, e['rect'])
+        # Rune scales the presented rectangle during a press, keeping the hit target fixed.
+        target = e.get('target', e['rect']) if e['scale'] < 1 else e['rect']
+        assert min(target[2:]) >= 24, (name, key, target)
         assert not any(p == e['path'] or p.startswith(e['path'] + '/') for p in text_paths), (name, key)
     assert 'project-switch' not in keys, name
     if 'new-analysis' in keys:
@@ -384,6 +386,11 @@ def check_settings_motion(render, name, library, size, before):
         assert gear.get('hover', 0) == (phase != 'rest'), (name, phase, gear)
         assert gear.get('press', 0) == (phase == 'held'), (name, phase, gear)
         assert abs(gear['scale'] - (.90 if phase == 'held' else 1)) < .001, (name, phase, gear)
+        for axis in (0, 1):
+            start, extent = idle['rect'][axis::2]
+            position, length = gear['rect'][axis::2]
+            assert abs(length - extent * gear['scale']) < .05, (name, phase, gear)
+            assert abs(position + length / 2 - start - extent / 2) < .05, (name, phase, gear)
         if phase == 'rest':
             for prop in ('fill', 'borderColor', 'shadows', 'rect', 'label'):
                 assert gear[prop] == idle[prop], (name, prop, gear)
