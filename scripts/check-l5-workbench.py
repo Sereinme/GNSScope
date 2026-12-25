@@ -5,6 +5,8 @@ The default profile expects the complete LabSat4 File_L5.dat and File_L2C.dat
 (sibling or explicit --l2c-iq). Add --l1-iq for a third live run and --reference
 for independent Q5_28.csv and I5_cnav.csv. Use --healthy alone with a complete
 healthy synthetic L5 Int8 recording to require actual fixes instead of rejection.
+Use --policy research or --policy l1_reference to check the same LabSat L5
+recording against a new strict run, including presets and a reproducible report.
 Rune drives the desktop controls and supplies scripted file dialog responses.
 """
 
@@ -174,7 +176,7 @@ class Desktop:
         return trees
 
 
-def draft(iq, band):
+def draft(iq, band, policy='strict'):
     actions = ['new-analysis', 'choose-data', dialog(iq)]
     if band=='l5' and not iq.with_suffix('.ini').exists():
         actions.append('signal-l5')
@@ -182,17 +184,41 @@ def draft(iq, band):
         actions.append('signal-l2c')
     if band!='l1':
         actions.append(wait(band+'-configuration'))
+    if band == 'l5' and policy != 'strict':
+        actions += [shot('default'), 'l5-policy-' + policy.replace('_', '-')]
     return actions + [shot('configuration'), 'start-analysis']
 
 
-def create(app, iq, band, rid):
+def check_policy(tree, policy, zh=False, editing=False):
+    s = labels(tree)
+    name = {'strict': ('Strict', '严格'), 'research': ('Research', '研究'),
+            'l1_reference': ('L1 reference', 'L1 参考')}[policy][zh]
+    if editing:
+        check(('l5-research-warning' in s) == (policy != 'strict') and 'l5-policy' in s,
+              f'Wrong draft warning for {policy}')
+        description = s['l5-policy-description']
+    else:
+        check('l5-policy' not in s, 'Editable health policy in replay')
+        description = s['l5-result-policy']
+        if 'l5-policy-description' in s:
+            check('snapshot-l5-policy' in s and s['l5-policy-description'] == description,
+                  'Result and settings policies differ')
+    check(description.startswith(name) and (policy == 'strict' or
+          ('仅供研究' if zh else 'Research only') in description), f'Wrong policy {description}')
+
+
+def create(app, iq, band, rid, policy='strict'):
     # The title already identifies a finished job while its archive is still loading.
-    actions = draft(iq, band) + [wait(f'record-{rid}'), f'record-{rid}', wait(f'replay-view-{rid}')]
+    actions = draft(iq, band, policy) + [wait(f'record-{rid}'), f'record-{rid}', wait(f'replay-view-{rid}')]
     if band != 'l1':
         actions += [wait('l2c-diagnostics'), 'l2c-last', 'l2c-export', dialog(app.root/band/'epochs.csv')]
     trees = app.run(band, actions)
     row = table(app.db)[rid]
     cfg = json.loads(row['settings'])
+    if band == 'l5':
+        check_policy(trees.get('default', trees['configuration']), 'strict', editing=True)
+        check_policy(trees['configuration'], policy, editing=True)
+        check(cfg.get('l5_health_policy', 'strict') == policy, 'Run settings lost the L5 policy')
     check(row['outcome']=='Complete' and row['snapshot'] and row['samples']*2==iq.stat().st_size,
           f'{band} incomplete: {row["outcome"]} {row["samples"]} {row["message"]}')
     check(json.loads(row['source'])['File']==dict(path=str(iq), format='Int8'), 'Unexpected source')
@@ -320,7 +346,7 @@ def frame(row):
                 start_segment=int(float(start)//SPAN), published_segment=(int(t)-1)//SPAN)
 
 
-def archive(app, snap, healthy, reference, report):
+def archive(app, snap, healthy, reference, report, policy='strict'):
     data, n = snap['l2c'], snap['samples']
     check(data['l5'] and isinstance(data['archive_id'],int), 'No indexed L5 snapshot')
     folder = Path(f"{app.db}.l5-{data['archive_id']}")
@@ -349,6 +375,7 @@ def archive(app, snap, healthy, reference, report):
     decoded = []
     for i,(t,payload) in enumerate(blocks(folder/'epochs',n)):
         e = json.loads(payload)
+        check(e['l5_health_policy'] == policy, f'Wrong policy at {t}')
         when,header,channels,sy,fr = epochs[i]
         check(when==t==e['sample']==e['processed_samples'] and len(channels)==len(e['channels'])==int(header[2])
               and (header[3]=='true')==(e['solution'] is not None), f'Archive disagreement at {t}')
@@ -365,11 +392,18 @@ def archive(app, snap, healthy, reference, report):
                 check((c['message_type'],c['next_tow_s'],number(c['frame_start_sample'])) ==
                       ((last['type'],last['next_tow_s'],last['start']) if last else (None,None,None)),
                       f'Last frame mismatch at {t} G{prn:02}')
-                check(pilot['healthy'] is (False if t>=134*STEP else None) and not c['ephemeris'] and not c['used']
-                      and all(c.get(k) is None for k in ('pseudorange_m','sigma_m','residual_m','residual_mps','toe_s')),
+                received = t >= 134*STEP
+                eligible = received and policy != 'strict'
+                used = eligible and prn != 10
+                check(pilot['healthy'] is (False if received else None)
+                      and pilot.get('l1_healthy') is (True if received else None)
+                      and c['ephemeris'] is eligible and c['used'] is used
+                      and all((c.get(k) is not None) == eligible for k in ('pseudorange_m','toe_s'))
+                      and all((c.get(k) is not None) == used for k in ('sigma_m','residual_m','residual_mps')),
                       f'Invalid health/ranging at {t} G{prn:02}')
         if not healthy:
-            check([c['prn'] for c in e['channels']]==list(NH) and all(e[k] is None for k in
+            fix = policy != 'strict' and t >= 134*STEP
+            check([c['prn'] for c in e['channels']]==list(NH) and all((e[k] is not None) == fix for k in
                   ('gps_time','solution','velocity','receiver_time')), f'Unexpected fix/time/channel at {t}')
         decoded.append(e)
     check(len(decoded)==len(epochs) and data['epochs']==decoded[-1:], 'SQLite tail differs from sidecar')
@@ -388,12 +422,13 @@ def archive(app, snap, healthy, reference, report):
             check(6e6<math.hypot(*map(float,e['solution']['ecef']))<7e6, 'Non-terrestrial ECEF')
         report['healthy_fixes'] = len(fixes)
     else:
-        check(not fixes and n==SAMPLES and len(decoded)==300 and counts['frame']==54 and not counts['loss'] and not counts['fix']
+        check(len(fixes)==counts['fix']==(0 if policy=='strict' else 167) and n==SAMPLES
+              and len(decoded)==300 and counts['frame']==54 and not counts['loss']
               and locks==Counter({p:1 for p in NH}) and set(prompts)==set(symbols)==set(frames)==set(NH), 'Wrong six-star run')
         for prn,group in frames.items():
             check(len(prompts[prn])==2998 and symbols[prn]==5995 and len(group)==9 and
                   [f['next_tow_s'] for f in group]==list(range(116388,116437,6)) and
-                  [f['bits'][53] for f in group if f['type']==10]==['1','1'] and
+                  [f['bits'][51:54] for f in group if f['type']==10]==['001','001'] and
                   all(f['start_segment']<f['published_segment'] for f in group), f'CNAV continuity G{prn:02}')
         check([f['type'] for f in frames[28]]==[11,30,33,10,11,30,33,10,11], 'G28 message order')
         if reference:
@@ -433,7 +468,12 @@ def expected_row(i, e, c, l5):
     if l5:
         pilot = c.get('pilot') or {}
         health = pilot.get('healthy')
-        reason = ('no_lock' if not c else 'unhealthy_mt10' if health is False else 'awaiting_mt10' if health is None
+        policy = e.get('l5_health_policy', 'strict')
+        if 'l5_health_policy' in e:
+            row.update(l1_healthy=pilot.get('l1_healthy'), l5_health_policy=policy, research_only=policy!='strict')
+        reason = ('no_lock' if not c else 'awaiting_mt10' if health is None
+                  else 'unhealthy_mt10' if policy == 'strict' and health is False
+                  else 'unhealthy_l1_mt10' if policy == 'l1_reference' and not pilot['l1_healthy']
                   else 'missing_or_stale_cei' if not c['ephemeris'] else 'quality_or_time' if c['pseudorange_m'] is None
                   else 'available')
         row.update(code_week=tx[0],code_sow=tx[1],q5_locked=True if c else None,i5_symbols=pilot.get('symbols'),
@@ -462,8 +502,9 @@ def verify_csv(path, epochs, l5, healthy=False):
                 check(ok, f'{path} epoch {i} PRN {c.get("prn")} {k}: {r[k]!r} expected {cell(v)!r}')
     reasons = Counter(r.get('range_status', r['status']) for r in rows)
     if l5 and not healthy:
-        check(reasons=={'awaiting_mt10':798,'unhealthy_mt10':1002}, reasons)
-        check(Counter(r['status'] for r in rows)=={'tracking':258,'cnav':540,'insufficient':1002}, 'Status counts')
+        strict = epochs[0].get('l5_health_policy', 'strict') == 'strict'
+        check(reasons=={'awaiting_mt10':798, 'unhealthy_mt10' if strict else 'available':1002}, reasons)
+        check(Counter(r['status'] for r in rows)=={'tracking':258,'cnav':540,'insufficient' if strict else 'fix':1002}, 'Status counts')
     return dict(rows=len(rows),sha256=sha(path),counts=reasons)
 
 
@@ -473,7 +514,12 @@ def view(tree, epochs, index, zh=False, l5=True):
     title = '历元' if zh else 'Epoch'
     check(s['receiver-status']==f'{title} {index+1} / {len(epochs)}' and
           s['cursor-time']==f"{e['sample']/(FS if l5 else 10230000):.3f} s", f'Wrong cursor {s["receiver-status"]}')
-    unhealthy = l5 and e['channels'] and all(c['pilot']['healthy'] is False for c in e['channels'])
+    if l5:
+        check_policy(tree, e.get('l5_health_policy', 'strict'), zh)
+        count = sum(c['pseudorange_m'] is not None for c in e['channels'])
+        check(s['l5-ranges'] == (str(count) if e['channels'] else '—'), 'Wrong qualified range count')
+    unhealthy = (l5 and e.get('l5_health_policy', 'strict') == 'strict' and e['channels']
+                 and all(c['pilot']['healthy'] is False for c in e['channels']))
     states = {'tracking':('Tracking','跟踪中'), 'cnav':('Decoding CNAV','解码 CNAV'), 'fix':('Position fix','已定位'),
               'insufficient':('Too few observations','观测量不足'), 'rejected':('Solution rejected','解未通过质量检查')}
     status = ('MT10 · All L5 signals unhealthy','MT10 · 全部 L5 信号不健康') if unhealthy else states[e['status']]
@@ -497,6 +543,8 @@ def view(tree, epochs, index, zh=False, l5=True):
             a,b,health = ('Unlocked','Locked')[c['cm_locked']], ('Unlocked','Locked')[c['cl_locked']], c['ephemeris']
         want = [prn,a,b,f"{c['frames']} / {c['message_type'] if c['message_type'] is not None else '—'}",flag(health),
                 fmt(c['pseudorange_m'],3),fmt(c['doppler_hz'],2),fmt(c['cn0_dbhz'],1),flag(c['used']),fmt(c['residual_m'],3)]
+        if l5 and 'l5_health_policy' in e:
+            want[4] += ' / ' + flag(p.get('l1_healthy'))
         actual = [v['text'] for v in tree['elements'] if v.get('text') and 'l2c-'+prn.lower() in v['path'].split('/')]
         check(actual==want, f'Epoch {index+1} {prn}: {actual} expected {want}')
 
@@ -527,6 +575,47 @@ def replay(app, epochs, healthy, report):
     app.run('chinese',['language-zh','settings-appearance','scheme-light'],True)
     view(app.run('zh',ready)['final'],epochs,end,zh=True)
     app.run('restore-english',['language-en','settings-appearance','scheme-dark'],True)
+
+
+def research_preset(app, policy):
+    path = app.root/'preset/l5.json'
+    trees = app.run('preset', [wait('current-run-1'), wait('l2c-diagnostics'), 'copy-config', shot('copy'),
+                              'save-settings', dialog(path), 'new-analysis', shot('fresh'),
+                              'load-settings', dialog(path)])
+    for name in ('copy', 'fresh', 'final'):
+        check_policy(trees[name], 'strict' if name == 'fresh' else policy, editing=True)
+    preset = json.loads(path.read_text())
+    check(preset['version'] == 5 and preset['receiver']['l5_health_policy'] == policy, 'Wrong preset version')
+
+
+def policy_comparison(app, iq, policy):
+    """Process the same input again in Strict and rebuild the two-run report from history."""
+    tree = app.run('strict', draft(iq, 'l5') + [wait('record-2'), 'record-2', wait('replay-view-2'),
+                                               wait('l2c-diagnostics'), 'l2c-last'])
+    check_policy(tree['configuration'], 'strict', editing=True)
+    check_policy(tree['final'], 'strict')
+    report = app.root/'policies/report.html'
+    tree = app.run('policies', [wait('current-run-2'), 'experiments-toggle', wait('experiments-search'),
+                               'experiments-run-2', 'experiments-run-1', wait('experiments-prn-28'),
+                               'experiments-report-export', dialog(report), wait('paper-status')])['final']
+    title = 'Research' if policy == 'research' else 'L1 reference'
+    check(any(e.get('text', '').strip() == f'L5 health  Strict → {title}' for e in tree['elements']),
+          'Missing health policy difference')
+    html = report.read_text(encoding='utf-8')
+    data = json.loads(html.split('id="gnsscope-results">', 1)[1].split('</script>', 1)[0])
+    strict, study = data['runs']
+    # No PVT attempt in Strict. Comparisons leave its fix statistics unavailable.
+    check(strict['id'] == 2 and study['id'] == 1 and strict['epochs'] == study['epochs'] == 300 and
+          strict['statistics']['fixes'] is None and study['statistics']['fixes'] == 167 and
+          not strict.get('research_only') and study['research_only'] and
+          study['l5_health_policy'] == study['settings']['l5_health_policy'] == policy and
+          f'<p class="warning">#1 · {title}' in html and 'Research only' in html and
+          f'[{policy} · research only]' in html, 'Incorrect policy or fix coverage in the report')
+    rebuilt = report.with_name('rebuilt.html')
+    subprocess.run([app.binary, '--recompute-report', report, rebuilt], check=True, timeout=120,
+                   env=dict(os.environ, GNSSCOPE_RUNE_LIBRARY=str(app.db)))
+    check(rebuilt.read_bytes() == report.read_bytes(), 'Recomputed L5 report differs')
+    return dict(sha256=sha(report), fixes=[None, 167], recomputed=True)
 
 
 def truth_check(epochs, path, report):
@@ -783,18 +872,25 @@ def cancel(app, iq, report):
 
 
 def main():
+    import l5_accuracy
+
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('binary','iq','out','l2c-iq','l1-iq','reference','truth'):
         parser.add_argument('--'+name, type=Path, required=name in ('binary','iq','out'))
     parser.add_argument('--healthy', action='store_true', help='Require healthy synthetic fixes, skip the LabSat comparison')
+    parser.add_argument('--policy', choices=l5_accuracy.POLICIES, default='strict')
     args = parser.parse_args()
+    research = args.policy != 'strict'
+    if research and (args.healthy or args.l1_iq or args.l2c_iq):
+        parser.error('non-strict checks expect only the LabSat L5 recording and optional G28 reference')
     if args.healthy and (args.l1_iq or args.l2c_iq or args.reference) or args.truth and not args.healthy:
         parser.error('--truth requires --healthy, which excludes comparison and G28 reference inputs')
     binary, iq = args.binary.resolve(strict=True), args.iq.resolve(strict=True)
     check(binary.is_file() and os.access(binary,os.X_OK), 'Expected executable gnsscope')
     inputs = {'l5':iq}
     if not args.healthy:
-        inputs['l2c'] = (args.l2c_iq or iq.with_name('File_L2C.dat')).resolve(strict=True)
+        if not research:
+            inputs['l2c'] = (args.l2c_iq or iq.with_name('File_L2C.dat')).resolve(strict=True)
         if args.l1_iq:
             inputs['l1'] = args.l1_iq.resolve(strict=True)
         check(iq.stat().st_size==2*SAMPLES,'Expected the complete LabSat4 L5 recording')
@@ -808,7 +904,7 @@ def main():
     check(not args.out.is_symlink(), 'Output must be a new directory')
     out = args.out.resolve()
     out.mkdir(parents=True,exist_ok=False)
-    report = dict(passed=False, profile='healthy' if args.healthy else 'LabSat4', argv=sys.argv,
+    report = dict(passed=False, profile='healthy' if args.healthy else 'LabSat4', argv=sys.argv, policy=args.policy,
                   script_sha256=sha(Path(__file__)), binary=binary, binary_before=sha(binary),
                   inputs={k:dict(path=p,bytes=p.stat().st_size,mtime=p.stat().st_mtime_ns) for k,p in inputs.items()},
                   failures={}, checks={})
@@ -824,14 +920,18 @@ def main():
     try:
         app = Desktop(out/'desktop',binary,report)
         app.run('english',['language-en','settings-appearance','scheme-dark'],True)
-        snap,tree = create(app,iq,'l5',1)
-        epochs,folder = archive(app,snap,args.healthy,args.reference,report)
+        snap,tree = create(app,iq,'l5',1,args.policy)
+        epochs,folder = archive(app,snap,args.healthy,args.reference,report,args.policy)
         test('l5_csv',verify_csv,app.root/'l5/epochs.csv',epochs,True,args.healthy)
+        test('health_audit', l5_accuracy.audit, app.root, policy=args.policy)
         test('english',view,tree,epochs,len(epochs)-1)
         if args.truth:
             test('truth',truth_check,epochs,args.truth,report)
         test('replay',replay,app,epochs,args.healthy,report)
-        if not args.healthy:
+        if research:
+            test('research_preset', research_preset, app, args.policy)
+            test('policy_comparison', policy_comparison, app, iq, args.policy)
+        elif not args.healthy:
             for band in ('l2c', 'l5'):
                 name = band + '-search'
                 test(name, configured_search, Desktop(out/name, binary, report), inputs[band], band)
@@ -849,7 +949,7 @@ def main():
                 sources[3] = snap['epochs']
             test('comparison',compare,app,sources,report)
         report['completed_rows'] = app.saved
-        check(hashes(app.db)==app.saved and len(app.saved)==len(inputs), 'Completed run integrity failure')
+        check(hashes(app.db)==app.saved and len(app.saved)==len(inputs)+int(research), 'Completed run integrity failure')
         check(report['archive']['files']=={str(p.relative_to(folder)):sha(p) for p in folder.rglob('*') if p.is_file()},
               'L5 archive changed during testing')
         for k,p in inputs.items():

@@ -14,7 +14,7 @@ Start with the [built-in simulation](#try-it-without-an-iq-file), then try [acqu
 | ![I-only draft showing a nonzero IF and a check for mirror overlap](docs/screenshots/v080/i-only.png) | ![Three independent runs compared by elapsed file time](docs/screenshots/v080/comparison.png) |
 | Example settings with no file loaded. At 4 Msps and 1.25 MHz IF, the Doppler search is clear of its mirror. | The three bands run independently, each timed from its own recording start. There is no verified shared clock or combined multi-band fix. |
 
-The L5 fixes shown here come from synthetic IQ. The available over-the-air L5 recording tests rejection of unhealthy signals only. [Validation limits](docs/roadmap.md#gps-l5-validation) · [Screenshots and data sources](docs/screenshots/v080/MANIFEST.md)
+The L5 screenshots use synthetic IQ with strict health checks. [Sky recording and validation limits](docs/roadmap.md#gps-l5-validation) · [Screenshots and data sources](docs/screenshots/v080/MANIFEST.md)
 
 ## Run the workbench
 
@@ -102,6 +102,16 @@ Widen the range if the peak is near its edge. Raising the threshold can exclude 
 
 ### Inspect GPS L5 and compare three bands
 
+Select **L5 → L5 health policy** in **Configuration**. All three settings wait for a valid MT10 from each satellite after acquisition or reacquisition. A zero health bit means healthy.
+
+| Policy | Health requirement |
+| --- | --- |
+| **Strict** (default) | L5 must be healthy (bit 54). Use this for the examples below. |
+| **Research** | Accept either L5 flag once MT10 is decoded. |
+| **L1 reference** | L1 must be healthy (bit 52 of the same MT10). Only the L5 file is used. |
+
+**Research and L1 reference are for offline research only.** Both may use signals marked unhealthy. Do not rely on them for safety-critical decisions. All modes retain the same checks on timing, orbit, clock, Q5 corrections, tracking and solution quality. **New analysis** starts with Strict. **Copy to draft**, reruns and presets retain the chosen policy. Non-strict presets require format version 5. Older runs replay as Strict and keep their original CSV columns.
+
 To reproduce the two L5 views above, run the [navigation example](crates/gnss-core/examples/l5_navigation.rs) from the repository root with fresh directory names. The 36 s static case writes about 2.21 GB of healthy synthetic IQ. The optional 90 s moving case adds about 5.52 GB and includes deliberate MT10 health and CRC faults.
 
 ```sh
@@ -112,14 +122,14 @@ cargo run --release --locked -p gnss-core --example l5_navigation -- dynamic l5m
 1. Click **New analysis → Choose recording…** and open `l5static/File_L5.dat` or your own complete, nonempty file of signed interleaved `Int8` I/Q pairs at 30.69 Msps and zero IF. In **Configuration**, select **L5** and click **Start analysis**. The receiver searches G01–G32 over the whole file without RINEX assistance or an initial position.
 2. Select the first **Position fix** at 19.2 s in the static example. Hover over the timeline to preview file time. Click or release a drag to select the nearest epoch. With the timeline focused, use the arrow keys to step or `Home` and `End` to jump to the first and last epochs.
 3. Repeat with `l5moving/File_L5.dat`. At 45 s, **Too few observations** appears despite six Q5 locks and 42 CRC-valid I5 frames. MT10 excludes G01–G03. Only three qualified ranges remain. Step to 55.2 s to see positioning resume.
-4. Click **Export epochs CSV**, filter by `prn` and `sample`, and check `elapsed_s`, `l5_healthy` and `range_status`. `awaiting_mt10` means health is unknown. `unhealthy_mt10` excludes the signal. `available` means a qualified pseudorange exists. Check `used` to see whether it contributed to the fix.
+4. Click **Export epochs CSV** and filter by `prn` and `sample`. `l5_healthy` and `l1_healthy` show the broadcast flags. `l5_health_policy` and `research_only` identify the run. In `range_status`, `awaiting_mt10` means health is unknown. `unhealthy_mt10` and `unhealthy_l1_mt10` identify the rejecting flag. `available` means a qualified pseudorange exists. Check `used` to see whether it contributed to the fix.
 5. Choose **Experiment comparison** to open **Run comparison**. Select completed L1 C/A, L2C and L5 runs. Under **Baseline & alignment**, flag a baseline, enter start and end seconds under **Elapsed · s** and click **Apply common interval**. Select a shared PRN to compare C/N₀. Including L5 disables absolute GPS alignment and cross-run L5 position pairing. Equal offsets do not establish a shared clock or support a joint fix.
 
 **Check the I/Q convention.** GNSScope reads `I + jQ`. At zero IF, positive Doppler means counterclockwise rotation of the complex carrier. If a known reference has the opposite sign, check the recorder's I/Q order and spectrum setting. Correct a confirmed inversion on a separate copy and start a new analysis. The receiver does not detect inversion automatically. See the [paired L5 tests and recovery steps](docs/validation/0.8.1/receiver.md#recording-orientation).
 
 **What the tests show**
 
-The 59.96 s LabSat 4 recording yielded 54 CRC-valid CNAV frames from six satellites. All 12 MT10 messages set L5 health bit 54 to 1. No signal qualified for ranging and there was no fix. A [five-minute synthetic drive](docs/validation/0.8.4/l5.md) produced 1,405 consecutive six-satellite fixes starting at 19.2 s. Accuracy and sustained positioning on healthy over-the-air L5 remain unverified. [Validation and signal status](docs/roadmap.md#gps-l5-validation)
+The 59.96 s LabSat 4 recording yielded 54 CRC-valid frames from six satellites. All 12 MT10s reported healthy L1 and unhealthy L5. Strict produced no ranges or fixes. Research and L1 reference each produced 167 consecutive five-satellite fixes from 26.8 s. The recording lacks independent position truth. A [five-minute synthetic drive](docs/validation/0.8.4/l5.md) produced 1,405 six-satellite fixes in Strict from 19.2 s. [Validation and signal status](docs/roadmap.md#gps-l5-validation)
 
 ### Back up and roll back
 
@@ -238,7 +248,7 @@ cargo test --release --locked -p gnss-core --no-fail-fast --test labsat_int8_rea
 
 An explicit run fails on missing files, incorrect lengths or short reads. Acquisition and the PCPS benchmark each read 102,300 complex samples, streaming tracking reads 255,750 and the default 90 s PVT run reads 920,700,000. LabSat 4 uses separate recordings.
 
-The [receiver readiness audit](docs/receiver-readiness-audit.md) reports results on static CTTC and LabSat recordings. These files are excluded from Git. Full-file and performance regressions require local data under `data/` and explicit selection of ignored tests in a release build. The simulated preview and UI checks do not establish positioning accuracy. L5 validation uses healthy synthetic IQ and the 59.962557 s LabSat 4 negative recording. See [GPS L5 validation](docs/roadmap.md#gps-l5-validation) for the checks and their limits.
+The [receiver readiness audit](docs/receiver-readiness-audit.md) reports results on static CTTC and LabSat recordings. These files are excluded from Git. Full-file and performance regressions require local data under `data/` and explicit selection of ignored tests in a release build. The simulated preview and UI checks do not establish positioning accuracy. [GPS L5 validation](docs/roadmap.md#gps-l5-validation) covers synthetic IQ and all three health policies on the LabSat 4 recording.
 
 ### Compare GPS L2C fixes with independent truth
 
@@ -256,7 +266,7 @@ In the [five-minute TEX-CUP drive](docs/validation/0.8.4/l2c-truth.md), all 934 
 ## Scope and further reading
 
 - For L1 C/A use the default profile. Choose **L2C** in **Configuration** for standalone GPS L2C positioning. Use a full recording of signed interleaved Int8 I/Q at 10.23 Msps and zero IF. The [L2C receiver](crates/gnss-core/src/l2c.rs) obtains timing, orbit and clock data from CNAV. It needs at least four usable satellites. The separate [GPS L2C CM preview](crates/gnss-core/examples/l2cm_preview.rs) provides single-channel diagnostics only.
-- The [L5 receiver](crates/gnss-core/src/l5.rs) uses Q5 pilot ranging and I5 CNAV. A satellite needs healthy MT10 bit 54 (0), valid ephemeris, Q5 inter-signal correction and adequate tracking quality for a qualified pseudorange. A fix requires qualified observations from at least four distinct satellites. [Try the synthetic examples](#inspect-gps-l5-and-compare-three-bands).
+- The [L5 receiver](crates/gnss-core/src/l5.rs) uses Q5 pilot ranging and I5 CNAV. Each satellite must pass the selected health policy, ephemeris, clock, Q5 inter-signal correction and tracking checks. A fix requires qualified ranges from at least four distinct satellites. [Try the synthetic examples](#inspect-gps-l5-and-compare-three-bands).
 - For L1 C/A, **Layout** accepts interleaved **I/Q** or **I only** with signed Int8 or little-endian Int16 LE. I-only input at zero IF or at half the sample rate has an ambiguous Doppler sign. L2C, L2C CM and L5 require interleaved `Int8` I/Q.
 - L1, L2C and L5 run separately. Live SDR input, real-time guarantees and dual-frequency positioning remain out of scope. Comparing recordings across bands by elapsed time does not establish a common clock.
 - Static tests do not establish high-dynamics performance. Absolute accuracy needs a surveyed reference or independent receiver. Resolving UTC from a truncated GPS week requires an absolute week reference.

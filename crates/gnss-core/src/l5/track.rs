@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    nav::cnav::{Decoder, Link},
+    nav::cnav::Decoder,
     pvt::{normalize_gps_time, GpsTime},
 };
 use std::f64::consts::TAU;
@@ -179,7 +179,7 @@ fn half_khz_alias_with_a_one_sample_pcps_rounding_error() {
             hz: direction * 3000.,
             ratio: 1000.,
         };
-        let track = Track::acquire(&iq, 0, peak, 0).unwrap();
+        let track = Track::acquire(&iq, 0, peak, 0, HealthPolicy::Strict).unwrap();
         assert_eq!((track.hz, track.row.nh20 as usize), (hz, nh));
     }
 }
@@ -264,7 +264,13 @@ impl Track {
         }
     }
 
-    pub fn acquire(x: &[Z], start: u64, p: Peak, segment: u64) -> Option<Self> {
+    pub fn acquire(
+        x: &[Z],
+        start: u64,
+        p: Peak,
+        segment: u64,
+        policy: HealthPolicy,
+    ) -> Option<Self> {
         let replica = |id| {
             code(id, p.prn)
                 .unwrap()
@@ -340,6 +346,7 @@ impl Track {
             symbols: 0,
             frames: 0,
             health: None,
+            l1_health: None,
             ephemeris: false,
             last: None,
             code_time: None,
@@ -360,7 +367,7 @@ impl Track {
             soft: 0.,
             partial: 0,
             origin: 0.,
-            nav: Decoder::for_link(p.prn, Link::L5I),
+            nav: Decoder::for_l5(p.prn, policy),
             anchor: None,
         })
     }
@@ -378,8 +385,9 @@ impl Track {
             self.row.frames += 1;
             self.row.frame_start = Some(f.start_sample);
             self.row.last = Some((f.message_type, f.next_tow_s));
-            if f.message_type == 10 {
-                self.row.health = Some(f.bits[53] == 0);
+            if let Some((l5, l1)) = f.mt10_health() {
+                self.row.health = Some(l5);
+                self.row.l1_health = Some(l1);
                 let week = f.bits[38..51].iter().fold(0u16, |v, &b| v * 2 + b as u16);
                 self.anchor = Some((
                     self.row.symbols - 600,

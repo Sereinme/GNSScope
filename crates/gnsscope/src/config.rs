@@ -4,6 +4,39 @@ use gnss_core::receiver::StreamingPvtConfig;
 use rune::TextEdit;
 use serde::{Deserialize, Serialize};
 
+/// Stable names shared by presets, archived epochs and CSV exports.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum L5Policy {
+    #[default]
+    Strict,
+    Research,
+    L1Reference,
+}
+
+impl L5Policy {
+    pub fn strict(&self) -> bool {
+        *self == Self::Strict
+    }
+
+    pub fn receiver(self) -> gnss_core::l5::HealthPolicy {
+        use gnss_core::l5::HealthPolicy;
+        match self {
+            Self::Strict => HealthPolicy::Strict,
+            Self::Research => HealthPolicy::Research,
+            Self::L1Reference => HealthPolicy::L1Reference,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Strict => "strict",
+            Self::Research => "research",
+            Self::L1Reference => "l1_reference",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Signal {
     #[default]
@@ -45,6 +78,8 @@ impl Signal {
 pub struct Settings {
     #[serde(skip_serializing_if = "Signal::legacy")]
     pub signal: Signal,
+    #[serde(skip_serializing_if = "L5Policy::strict")]
+    pub l5_health_policy: L5Policy,
     // Earlier CNAV records serialized unused L1 defaults in the acquisition
     // fields. Only a marked record uses them for the L2C or L5 receiver.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -87,6 +122,7 @@ impl Default for Settings {
         let config = StreamingPvtConfig::default();
         Self {
             signal: Signal::L1,
+            l5_health_policy: L5Policy::Strict,
             has_cnav_search: false,
             sample_rate_hz: 4_000_000,
             initial_position_lla_deg_m: None,
@@ -178,6 +214,9 @@ impl Settings {
     pub fn check_cnav(self, format: IqFormat) -> Result<(), String> {
         self.cnav_search()?;
         if !self.l5() {
+            if !self.l5_health_policy.strict() {
+                return Err("L5 health policy requires GPS-L5.".into());
+            }
             return self.check_l2c(format);
         }
         if !format.is_iq8()
@@ -554,6 +593,7 @@ impl Draft {
         if let Some(profile) = self.options.signal.search_profile() {
             let settings = Settings {
                 signal: self.options.signal,
+                l5_health_policy: self.options.l5_health_policy,
                 has_cnav_search: true,
                 doppler_max_hz: parse(self, Field::DopplerMax)?,
                 doppler_step_hz: f64::from(profile.doppler_step_hz),

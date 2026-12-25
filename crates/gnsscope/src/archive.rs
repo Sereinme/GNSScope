@@ -601,6 +601,9 @@ impl Archive {
 }
 
 fn validate_signal(run: &Run, settings: Settings, source: &Source, samples: usize) -> Result<()> {
+    if !settings.l5() && !settings.l5_health_policy.strict() {
+        return Err("L5 health policy requires GPS-L5.".into());
+    }
     if settings.cnav() || run.l2c.is_some() {
         if !matches!(source, Source::File { .. })
             || settings.check_cnav(source.encoding()).is_err()
@@ -609,10 +612,14 @@ fn validate_signal(run: &Run, settings: Settings, source: &Source, samples: usiz
             || run.detection.is_some()
             || run.scans != 0
             || samples != run.samples
-            || !run
-                .l2c
-                .as_ref()
-                .is_some_and(|data| data.l5 == settings.l5() && data.valid(samples as u64))
+            || !run.l2c.as_ref().is_some_and(|data| {
+                data.l5 == settings.l5()
+                    && data.valid(samples as u64)
+                    && data
+                        .epochs
+                        .last()
+                        .is_some_and(|e| e.policy() == settings.l5_health_policy)
+            })
         {
             return Err(format!(
                 "Invalid {} snapshot or mismatched settings",

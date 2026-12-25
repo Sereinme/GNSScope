@@ -275,7 +275,15 @@ fn label(k: usize, p: &Prefs, runs: &[Identity], i: usize) -> String {
     } else {
         runs[i].component()
     };
-    format!("#{id} {component}{suffix}")
+    let policy = runs[i].settings.l5_health_policy;
+    if runs[i].settings.l5() && !policy.strict() {
+        format!(
+            "#{id} {component} [{} · research only]{suffix}",
+            policy.as_str()
+        )
+    } else {
+        format!("#{id} {component}{suffix}")
+    }
 }
 impl Epoch {
     fn append(

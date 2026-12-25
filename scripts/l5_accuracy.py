@@ -19,6 +19,7 @@ STEP = FS // 5
 C = 299_792_458
 POSITION = ('x_m', 'y_m', 'z_m')
 VELOCITY = ('vx_mps', 'vy_mps', 'vz_mps')
+POLICIES = ('strict', 'research', 'l1_reference')
 COMMON = ('sample', 'epoch', 'status', 'gps_week', 'gps_sow', 'receiver_week', 'receiver_sow',
           'n_sats', *POSITION, *VELOCITY)
 
@@ -94,13 +95,17 @@ def statistics(errors):
                       max_abs=max(map(abs, v))) for key, v in errors.items() if v}
 
 
-def channel(row, health, reference, truth_time, errors):
+def channel(row, health, reference, truth_time, errors, policy='strict', l1=''):
     key = (row['sample'], row['prn'])
     check(row['q5_locked'] == 'true' and row['l5_healthy'] == health and row['used'] in ('true', 'false')
           and row['ephemeris'] in ('true', 'false'), f'bad Q5, health or use flags at {key}')
     qualified = bool(row['pseudorange_m'])
     used = row['used'] == 'true'
-    reason = ('awaiting_mt10' if not health else 'unhealthy_mt10' if health == 'false' else
+    if 'l1_healthy' in row:
+        check(row['l1_healthy'] == l1, f'bad L1 health at {key}')
+    reason = ('awaiting_mt10' if not health else
+              'unhealthy_mt10' if policy == 'strict' and health == 'false' else
+              'unhealthy_l1_mt10' if policy == 'l1_reference' and l1 != 'true' else
               'missing_or_stale_cei' if row['ephemeris'] == 'false' else
               'available' if qualified else 'quality_or_time')
     check(row['range_status'] == reason and qualified == (reason == 'available') and (not used or qualified),
@@ -113,8 +118,8 @@ def channel(row, health, reference, truth_time, errors):
     for field in ('residual_m', 'residual_mps'):
         if row[field]:
             number(row[field])
-    if health != 'true':
-        check(row['ephemeris'] == 'false', f'ephemeris without healthy MT10 at {key}')
+    if reason in ('awaiting_mt10', 'unhealthy_mt10', 'unhealthy_l1_mt10'):
+        check(row['ephemeris'] == 'false', f'ephemeris without admitted MT10 at {key}')
     if qualified:
         rx = row['receiver_week'], row['receiver_sow']
         flight = elapsed(rx, code)
@@ -163,7 +168,8 @@ def relative_channels(block, refs, residuals, totals):
                 residuals[prn][metric].append(value-common)
 
 
-def audit(desktop, truth=None, observables=None, elapsed_only=False):
+def audit(desktop, truth=None, observables=None, elapsed_only=False, policy='strict'):
+    check(policy in POLICIES, 'unknown health policy')
     check((truth is None) == (observables is None), 'supply both reference tables or neither')
     check(not elapsed_only or truth, 'elapsed mode requires both reference tables')
     positions = keyed(truth, ('sample',), elapsed_only) if truth else {}
@@ -187,9 +193,13 @@ def audit(desktop, truth=None, observables=None, elapsed_only=False):
         ranges = used = velocity_used = 0
         for row in block:
             check(row['signal'] == 'GPS-L5' and all(row[k] == head[k] for k in COMMON), f'group at {sample}')
+            if policy != 'strict' or {'l5_health_policy', 'l1_healthy', 'research_only'}.intersection(row):
+                check(row.get('l5_health_policy') == policy and 'l1_healthy' in row
+                      and row.get('research_only') == str(policy != 'strict').lower(), f'health policy at {sample}')
             if not row['prn']:
                 check(len(block) == 1 and row['range_status'] == 'no_lock' and not row['used']
-                      and not row['pseudorange_m'], f'invalid empty epoch {sample}')
+                      and not row['pseudorange_m'] and not row.get('l5_healthy') and not row.get('l1_healthy'),
+                      f'invalid empty epoch {sample}')
                 totals['no_lock'] += 1
                 continue
             prn = int(row['prn'])
@@ -198,8 +208,8 @@ def audit(desktop, truth=None, observables=None, elapsed_only=False):
             key = sample, prn
             segment = int(row['segment'])
             if prn not in states or states[prn][0] != segment:
-                states[prn] = segment, 0, ''
-            _, n, health = states[prn]
+                states[prn] = segment, 0, '', ''
+            _, n, health, l1 = states[prn]
             event = frames.pop(key, None)
             c = counts[prn]
             if event:
@@ -209,12 +219,13 @@ def audit(desktop, truth=None, observables=None, elapsed_only=False):
                 c['frames'] += 1
                 if event['type'] == 10:
                     health = 'true' if event['bits'][53] == '0' else 'false'
+                    l1 = 'true' if event['bits'][51] == '0' else 'false'
                     c['mt10_healthy' if health == 'true' else 'mt10_unhealthy'] += 1
-            states[prn] = segment, n, health
+            states[prn] = segment, n, health, l1
             check(n == int(row['frames']), f'frame count at {key}')
             check(elapsed_only or not observables or key in refs, f'missing reference channel {key}')
             ref = refs.pop(key) if observables and not elapsed_only else None
-            available, contributes = channel(row, health, ref, truth_time, residuals[prn])
+            available, contributes = channel(row, health, ref, truth_time, residuals[prn], policy, l1)
             c[row['range_status']] += 1
             c['code_times'] += bool(health)
             c['used'] += contributes
@@ -277,6 +288,7 @@ def audit(desktop, truth=None, observables=None, elapsed_only=False):
                 digest.update(chunk)
         digests[str(path)] = digest.hexdigest()
     return dict(duration_s=previous/FS, first_fix_s=first, counts=totals, per_prn=satellites,
+                l5_health_policy=policy, research_only=policy != 'strict',
                 fix_fraction=totals['fixes']/totals['epochs'],
                 eligible_fix_fraction=totals['fixes']/totals['eligible'] if totals['eligible'] else None,
                 reference='elapsed_only' if elapsed_only else 'supplied' if truth else 'unavailable',
@@ -288,11 +300,12 @@ if __name__ == '__main__':
     parser.add_argument('desktop', type=Path)
     parser.add_argument('--truth', type=Path)
     parser.add_argument('--observables', type=Path)
+    parser.add_argument('--policy', choices=POLICIES, default='strict', help='Require this archived L5 health policy')
     parser.add_argument('--elapsed-only', action='store_true',
                         help='GPSWaveformGenerator elapsed_s tables, relative code and range only')
     parser.add_argument('--out', type=Path, required=True, help='new JSON file')
     args = parser.parse_args()
-    report = audit(args.desktop, args.truth, args.observables, args.elapsed_only)
+    report = audit(args.desktop, args.truth, args.observables, args.elapsed_only, args.policy)
     with args.out.open('x') as f:
         json.dump(report, f, indent=2, allow_nan=False)
         f.write('\n')

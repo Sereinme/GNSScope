@@ -175,6 +175,17 @@ pub(super) fn render(
     }
     if r.rows.iter().any(|row| row.index.is_some()) {
         writeln!(out, "<p>{}</p>", l.choose("L5 uses elapsed time only. Only static truth supports L5 position errors. L5 runs cannot be paired with a baseline.", "L5 仅按录制时间对齐，仅支持静态真值误差，不与基线配对。"))?;
+        for run in runs
+            .iter()
+            .filter(|r| r.settings.l5() && !r.settings.l5_health_policy.strict())
+        {
+            writeln!(
+                out,
+                "<p class=\"warning\">#{} · {}</p>",
+                run.id.unwrap_or_default(),
+                run.settings.l5_health_policy.description(l)
+            )?;
+        }
     }
     if r.rows.iter().any(|row| row.index.is_some_and(|i| i.v01)) {
         writeln!(out, "<p class=\"warning\">{}</p>", l.choose("L5 V01 has no payload checksums. Confirm measurements against an independent copy.", "L5 V01 缺少载荷校验和，请用独立副本核对测量值。"))?;

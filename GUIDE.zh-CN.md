@@ -14,7 +14,7 @@ GNSScope 是用 Rust 编写的 **GPS 离线软件接收机**。可分别处理 L
 | ![仅 I 路配置草稿中的非零中频与镜像提示](docs/screenshots/v080/i-only-zh.png) | ![三次独立运行按各自录制起点对照](docs/screenshots/v080/comparison-zh.png) |
 | 配置示例，未载入录制。采样率 4 Msps、中频 1.25 MHz，多普勒搜索范围与镜像分开。 | 三次独立运行按各自录制起点对照。未验证共钟，不做跨频联合解算。 |
 
-图中的 L5 定位结果来自合成 IQ。现有天空实录只用于验证不健康信号的拒解行为。[验证范围](docs/roadmap.zh-CN.md#gps-l5-验证) · [截图与数据来源](docs/screenshots/v080/MANIFEST.md)
+图中的 L5 定位结果来自严格模式下的合成 IQ。[天空实录与验证范围](docs/roadmap.zh-CN.md#gps-l5-验证) · [截图与数据来源](docs/screenshots/v080/MANIFEST.md)
 
 ## 启动工作台
 
@@ -104,6 +104,16 @@ Linux 的 DEB 包会安装桌面入口和 GNSScope 图标。如果从 `tar.gz` �
 
 ### 检查 GPS L5 并对照三个频段
 
+在**接收机配置 → L5 → L5 健康检查策略**中选择模式。每颗卫星捕获或重捕后都要重新收到有效 MT10。健康位为 0 表示健康。
+
+| 策略 | 健康检查条件 |
+| --- | --- |
+| **严格**（默认） | 要求 L5 健康（第 54 位）。下面的示例均使用此模式。 |
+| **研究** | 解出 MT10 后，允许使用标为不健康的 L5。 |
+| **L1 参考** | 要求同一条 MT10 指示 L1 健康（第 52 位），只需 L5 文件。 |
+
+**研究和 L1 参考模式仅供离线研究。** 两者都可能使用标为不健康的 L5 信号，不适用于安全关键决策。三种模式均保留时序、星历、钟差、Q5 校正、跟踪和解算质量检查。**新建分析**默认严格，**复制到草稿**、重新运行和加载预设保留选定的策略。两种非严格策略的预设使用格式版本 5。旧记录按严格模式回放，保留原有 CSV 列。
+
 要复现上方两张 L5 截图，请在仓库根目录运行[导航示例](crates/gnss-core/examples/l5_navigation.rs)，使用尚不存在的输出目录。36 秒静态场景会生成约 2.21 GB 的健康合成 IQ。第二条命令可选，另生成约 5.52 GB 的 90 秒动态合成 IQ，包含人为注入的 MT10 健康位和 CRC 故障。
 
 ```sh
@@ -114,14 +124,14 @@ cargo run --release --locked -p gnss-core --example l5_navigation -- dynamic l5m
 1. 点击**新建分析 → 选择录制文件…**，打开 `l5static/File_L5.dat` 或自己的完整非空录制。输入须为 30.69 Msps、零中频、有符号 `Int8` 交错 I/Q，样本必须成对。在**配置**中选 **L5**，点击**开始分析**。接收机在整段录制中搜索 G01–G32，不使用 RINEX 辅助或初始位置。
 2. 静态示例在 19.2 秒首次显示**已定位**。在时间轴上悬停预览文件时间，单击或拖动后松开可跳到最近历元。时间轴获得焦点后，按方向键逐历元查看，按 `Home` 或 `End` 跳到首末历元。
 3. 用 `l5moving/File_L5.dat` 另做一次分析。45 秒时，六路 Q5 均锁定，42 帧 I5 通过 CRC，页面仍显示**观测量不足**。MT10 将 G01–G03 标为不健康，只剩 3 条合格伪距。移到 55.2 秒可看到恢复定位。
-4. 点击**导出历元 CSV**，按 `prn` 和 `sample` 筛选，核对 `elapsed_s`、`l5_healthy` 和 `range_status`。`awaiting_mt10` 表示健康状态未知，`unhealthy_mt10` 表示不健康，`available` 表示已生成合格伪距。是否入解另看 `used`。
+4. 点击**导出历元 CSV**，按 `prn` 和 `sample` 筛选。`l5_healthy`、`l1_healthy` 表示广播健康状态，`l5_health_policy`、`research_only` 标识策略与用途。`range_status` 中，`awaiting_mt10` 表示健康状态未知，`unhealthy_mt10` 和 `unhealthy_l1_mt10` 分别表示因 L5 或 L1 不健康被拒绝。`available` 表示已生成合格伪距，是否入解另看 `used`。
 5. 点击**实验对照**打开**多运行实验对照**，选取已完成的 L1 C/A、L2C 和 L5 运行。在**基线与对齐**中用旗标设定基线，按**录制时间 · s** 填入起点与终点，点击**应用公共区间**。选取各次运行中都有的 PRN 对照 C/N₀。含 L5 时无法按 GPS 绝对时间对齐，也不能跨运行配对 L5 位置。相同偏移不能证明共钟，不能用于联合定位。
 
 **检查 I/Q 方向**　接收机按 `I + jQ` 读取文件。零中频下，正多普勒对应复载波逆时针旋转。若已知参考信号的多普勒符号相反，请核对录制设备的 I/Q 顺序和频谱方向。确认反转后，在副本上恢复标准方向，再新建分析。接收机不会自动识别反转。详见[配对试验与恢复步骤](docs/validation/0.8.1/receiver.md#recording-orientation)。
 
 **验证范围**
 
-59.96 秒的 LabSat 4 天空实录中，六颗卫星共 54 帧 CNAV 通过 CRC，但 12 条 MT10 的 L5 健康位（第 54 位）均为 1，表示不健康，因此没有合格伪距和定位解。[五分钟动态仿真](docs/validation/0.8.4/l5.md)在 19.2 秒首次定位，随后连续得到 1,405 个六星解。健康天空实录的精度与持续定位能力仍待验证。详见[验证结果与信号状态](docs/roadmap.zh-CN.md#gps-l5-验证)。
+59.96 秒的 LabSat 4 天空实录中，六颗卫星共 54 帧通过 CRC。12 条 MT10 均指示 L1 健康、L5 不健康。严格模式无合格伪距及定位解。研究和 L1 参考模式均在 26.8 秒首次定位，随后连续得到 167 个五星解。该实录缺少独立位置真值。[五分钟动态仿真](docs/validation/0.8.4/l5.md)在严格模式下于 19.2 秒首解，连续得到 1,405 个六星解。详见[验证结果与信号状态](docs/roadmap.zh-CN.md#gps-l5-验证)。
 
 ### 备份与回退
 
@@ -238,7 +248,7 @@ cargo clippy --release --workspace --locked --all-targets -- -D warnings
 
 执行 `cargo test --release --workspace --locked` 可同时运行集成测试。其中 `bit_sync_analysis` 和 `doppler_verify` 需要 `data/2013_04_04_GNSS_SIGNAL_at_CTTC_SPAIN/2013_04_04_GNSS_SIGNAL_at_CTTC_SPAIN.dat`。
 
-[接收机就绪审计](docs/receiver-readiness-audit.md)记录了 CTTC 和 LabSat 静态实录的验证结果。这些数据不随仓库分发。完整文件和性能回归需在本地 `data/` 下准备数据，并在 release 构建中显式选择被忽略的测试。模拟示例和界面检查无法验证实际定位精度。L5 验证使用健康合成 IQ 和 59.962557 秒 LabSat 4 不健康负例实录，检查方法与边界见[GPS L5 验证](docs/roadmap.zh-CN.md#gps-l5-验证)。
+[接收机就绪审计](docs/receiver-readiness-audit.md)记录了 CTTC 和 LabSat 静态实录的验证结果。这些数据不随仓库分发。完整文件和性能回归需在本地 `data/` 下准备数据，并在 release 构建中显式选择被忽略的测试。模拟示例和界面检查无法验证实际定位精度。[GPS L5 验证](docs/roadmap.zh-CN.md#gps-l5-验证)涵盖合成 IQ 及同一份 LabSat 4 实录的三种健康检查策略。
 
 ### 对照 GPS L2C 定位真值
 
@@ -256,7 +266,7 @@ python3 -B scripts/l2c_accuracy.py --truth-only --epochs l2c.csv \
 ## 能力边界与相关文档
 
 - 默认配置用于 GPS L1 C/A 离线定位。在**配置**中选 **L2C** 可进行 L2C 单频自主定位。输入为 10.23 Msps、零中频、有符号 Int8 交错 I/Q 整段录制。[L2C 接收机](crates/gnss-core/src/l2c.rs)从 CNAV 获取时间、星历与钟差，至少需要 4 颗可用卫星。[GPS L2C CM 单星预览](crates/gnss-core/examples/l2cm_preview.rs)仅供诊断。
-- [L5 接收机](crates/gnss-core/src/l5.rs)使用 Q5 导频测距和 I5 CNAV。单颗卫星在 MT10 第 54 位为 0（健康）、星历有效、已应用 Q5 信号间校正且跟踪质量达标时，才能生成合格伪距。至少四颗独立卫星有合格观测才可尝试定位。[运行合成示例](#检查-gps-l5-并对照三个频段)。
+- [L5 接收机](crates/gnss-core/src/l5.rs)使用 Q5 导频测距和 I5 CNAV。单颗卫星须通过所选健康检查以及星历、钟差、Q5 信号间校正和跟踪质量检查。至少四颗独立卫星有合格伪距才可尝试定位。[运行合成示例](#检查-gps-l5-并对照三个频段)。
 - GPS L1 C/A 的**采样布局**可选交错 **I/Q** 或**仅 I 路**，编码均有符号 Int8 或小端 Int16 LE。零中频或中频绝对值等于采样率的一半时，仅 I 路的多普勒正负存在歧义。L2C、L2C CM 和 L5 要求交错 `Int8` I/Q。
 - L1、L2C 和 L5 分开运行。尚未实现双频联合定位、实时 SDR 输入或实时处理时限保证。按录制时间跨频段对照不能证明共钟。
 - 静态数据无法验证高动态性能。评估绝对定位精度需要测量级参考坐标或独立接收机。导航电文只提供截断的 GPS 周时，需要绝对周参考才能确定 UTC 日期。

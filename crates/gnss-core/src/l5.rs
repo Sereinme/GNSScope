@@ -1,5 +1,6 @@
 //! GPS L5 I5 data and Q5 pilot, IS-GPS-705J §§3,20. Absolute complex samples.
 pub mod archive;
+pub use crate::nav::cnav::L5HealthPolicy as HealthPolicy;
 mod position;
 mod search;
 mod track;
@@ -70,7 +71,10 @@ pub struct Channel {
     pub soft: f64,
     pub symbols: u64,
     pub frames: u64,
+    /// Last decoded L5 broadcast flag, independent of the ranging policy.
     pub health: Option<bool>,
+    /// L1 flag from that same I5 MT10, with no external L1 input.
+    pub l1_health: Option<bool>,
     pub ephemeris: bool,
     pub last: Option<(u8, u32)>,
     pub code_time: Option<crate::pvt::GpsTime>,
@@ -155,13 +159,14 @@ fn acquire(
     peaks: &[Peak],
     pending: &[u8],
     arcs: &[u64; 33],
+    policy: HealthPolicy,
 ) -> Vec<(Peak, track::Track)> {
     let threshold = floor(peaks, config.min_peak_ratio);
     let mut admitted: Vec<_> = peaks
         .par_iter()
         .filter(|p| pending.contains(&p.prn) && p.ratio >= threshold)
         .filter_map(|&p| {
-            track::Track::acquire(window, start, p, arcs[p.prn as usize]).map(|t| (p, t))
+            track::Track::acquire(window, start, p, arcs[p.prn as usize], policy).map(|t| (p, t))
         })
         .collect();
     if threshold <= config.min_peak_ratio || window.len() < 184 * MS {
@@ -188,7 +193,7 @@ fn acquire(
             .find(|(p, _)| p.prn == strong.prn)
             .map(|(_, t)| t)
     } else {
-        reference = track::Track::acquire(window, start, strong, 0);
+        reference = track::Track::acquire(window, start, strong, 0, policy);
         reference.as_ref()
     };
     let Some(source) = source else {
@@ -227,7 +232,7 @@ fn acquire(
         .par_iter()
         .filter(|p| blocked.contains(&p.prn) && p.ratio >= limit)
         .filter_map(|&p| {
-            let t = track::Track::acquire(&residual, start, p, arcs[p.prn as usize])?;
+            let t = track::Track::acquire(&residual, start, p, arcs[p.prn as usize], policy)?;
             t.confirms(confirmation, p.delay).then_some((p, t))
         })
         .collect();
@@ -253,7 +258,7 @@ fn acquire(
             } else if p.prn == strong.prn {
                 source
             } else {
-                fresh = track::Track::acquire(window, start, p, 0);
+                fresh = track::Track::acquire(window, start, p, 0, policy);
                 let Some(t) = fresh.as_ref() else { continue };
                 t
             };
@@ -319,8 +324,20 @@ fn configured_sweeps_keep_the_empty_receiver_fallback_and_relative_floor() {
 /// Configure blind acquisition. Lost channels and a receiver with no locks
 /// still retry every second. All searches share the same grid and power floor.
 pub fn process_with_search(
+    input: impl Read,
+    config: CnavSearch,
+    cancel: &AtomicBool,
+    emit: impl FnMut(Epoch) -> io::Result<()>,
+) -> io::Result<u64> {
+    process_with_policy(input, config, HealthPolicy::Strict, cancel, emit)
+}
+
+/// Process a complete recording with a fixed MT10 health policy. Every new
+/// tracking segment must collect its own navigation data before ranging.
+pub fn process_with_policy(
     mut input: impl Read,
     config: CnavSearch,
+    policy: HealthPolicy,
     cancel: &AtomicBool,
     mut emit: impl FnMut(Epoch) -> io::Result<()>,
 ) -> io::Result<u64> {
@@ -392,7 +409,7 @@ pub fn process_with_search(
             if cancel.load(Ordering::Relaxed) {
                 return Err(io::ErrorKind::Interrupted.into());
             }
-            let mut admitted = acquire(window, start, config, &peaks, &pending, &arcs);
+            let mut admitted = acquire(window, start, config, &peaks, &pending, &arcs, policy);
             for peak in peaks {
                 if !pending.contains(&peak.prn) {
                     continue;
@@ -428,7 +445,7 @@ pub fn process_with_search(
         if cancel.load(Ordering::Relaxed) {
             return Err(io::ErrorKind::Interrupted.into());
         }
-        emit(position::epoch(end, &tracks, events, &mut clock))?;
+        emit(position::epoch(end, &tracks, events, &mut clock, policy))?;
         keep = iq.len().min(22 * MS);
         let offset = iq.len() - keep;
         iq.copy_within(offset.., 0);

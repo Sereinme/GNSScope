@@ -1,4 +1,4 @@
-use super::{CnavEphemeris, Ephemeris, Frame, IonoParams, Link, WEEK};
+use super::{CnavEphemeris, Ephemeris, Frame, IonoParams, L5HealthPolicy, Link, WEEK};
 use std::f64::consts::PI;
 
 /// One-based, inclusive MSB positions as printed in Figures 30-1 to 30-3.
@@ -65,14 +65,23 @@ impl Pages {
         };
     }
 
-    pub(super) fn accept(&mut self, frame: &Frame, now: u64, link: Link) -> bool {
+    pub(super) fn accept(
+        &mut self,
+        frame: &Frame,
+        now: u64,
+        link: Link,
+        l5_policy: L5HealthPolicy,
+    ) -> bool {
         let r = Fields(&frame.bits);
         let (toe, top) = match frame.message_type {
             10 => {
-                if r.u(if link == Link::L5I { 54 } else { 53 }, 1) != 0
-                    || r.u(66, 5) == 16
-                    || r.u(206, 33) as f64 * 2f64.powi(-34) > 0.03
-                {
+                let admitted = match link {
+                    Link::L2Cm => r.u(53, 1) == 0,
+                    Link::L5I => frame
+                        .mt10_health()
+                        .is_some_and(|(l5, l1)| l5_policy.admits(Some(l5), Some(l1))),
+                };
+                if !admitted || r.u(66, 5) == 16 || r.u(206, 33) as f64 * 2f64.powi(-34) > 0.03 {
                     return false;
                 }
                 (r.time(71), Some(r.time(55)))

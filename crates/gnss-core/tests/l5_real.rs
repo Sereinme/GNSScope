@@ -1,4 +1,5 @@
 use gnss_core::{
+    acquisition::L5_SEARCH,
     l5::{self, Event},
     signal::{SignalId, SignalKey},
 };
@@ -7,6 +8,109 @@ use std::{
     io::{self, Read, Seek, SeekFrom},
     sync::atomic::AtomicBool,
 };
+
+#[test]
+#[ignore = "requires complete LabSat 4 File_L5.dat in release mode"]
+fn labsat_health_policies() {
+    use l5::HealthPolicy::{L1Reference, Research, Strict};
+    let run = |policy| {
+        let mut fixes = vec![];
+        let mut qualified = 0;
+        let mut n = 0;
+        let mut mt10 = 0;
+        let file = File::open("../../data/labsat4/File_L5.dat").unwrap();
+        l5::process_with_policy(
+            file,
+            L5_SEARCH.defaults,
+            policy,
+            &AtomicBool::new(false),
+            |e| {
+                n += 1;
+                for event in &e.events {
+                    if let Event::Frame(frame) = event {
+                        if frame.mt10_health().is_some() {
+                            assert_eq!(&frame.bits[51..54], &[0, 0, 1]);
+                            mt10 += 1;
+                        }
+                    }
+                }
+                assert_eq!(e.channels.len(), 6);
+                for c in &e.channels {
+                    assert_eq!(c.health, (n >= 134).then_some(false));
+                    assert_eq!(c.l1_health, (n >= 134).then_some(true));
+                    assert_eq!(c.pseudorange_m.is_some(), n >= 134 && policy != Strict);
+                    if c.pseudorange_m.is_some() {
+                        assert!(c.ephemeris && c.l1_health == Some(true) && policy != Strict);
+                        qualified += 1;
+                    }
+                }
+                if let Some(p) = e.solution {
+                    let v = e.velocity.unwrap();
+                    assert_eq!(p.used_prns, [3, 25, 26, 28, 32]);
+                    assert_eq!(v.used_prns, p.used_prns);
+                    // G10 is below the elevation mask, not a RAIM exclusion.
+                    assert!(p.excluded_prns.is_empty());
+                    fixes.push((
+                        e.sample,
+                        p.ecef,
+                        v.ecef_velocity_mps,
+                        e.gps_time.unwrap().sow,
+                    ));
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!((n, mt10), (300, 12));
+        eprintln!("{policy:?} qualified={qualified} fixes={}", fixes.len());
+        (qualified, fixes)
+    };
+    assert_eq!(run(Strict), (0, vec![]));
+    let research = run(Research);
+    assert_eq!(run(L1Reference), research);
+    assert_eq!((research.0, research.1.len()), (1002, 167));
+    assert_eq!(research.1[0].0, 134 * l5::FS / 5);
+    assert_eq!(research.1.last().unwrap().0, 1_840_250_880);
+}
+
+#[test]
+#[ignore = "requires LabSat 4 File_L5.dat, with a gap injected after the first fix"]
+fn l5_reacquisition_waits_for_new_mt10() {
+    let mut file = File::open("../../data/labsat4/File_L5.dat").unwrap();
+    let bytes_per_second = 2 * l5::FS;
+    let before = file.by_ref().take(28 * bytes_per_second);
+    let mut tail = File::open("../../data/labsat4/File_L5.dat").unwrap();
+    tail.seek(SeekFrom::Start(29 * bytes_per_second)).unwrap();
+    let input = before
+        .chain(io::repeat(0).take(bytes_per_second))
+        .chain(tail);
+    let mut previous_fix = false;
+    let mut waiting = false;
+    let mut recovered = false;
+    l5::process_with_policy(
+        input,
+        L5_SEARCH.defaults,
+        l5::HealthPolicy::L1Reference,
+        &AtomicBool::new(false),
+        |e| {
+            if e.sample <= 28 * l5::FS {
+                previous_fix |= e.solution.is_some();
+            } else if e.sample < 254 * l5::FS / 5 {
+                assert!(e.solution.is_none());
+                for c in &e.channels {
+                    assert!(c.segment > 0 && c.health.is_none() && c.l1_health.is_none());
+                    assert!(c.pseudorange_m.is_none() && !c.ephemeris && c.code_time.is_none());
+                    waiting |= c.frames > 0;
+                }
+            } else {
+                recovered |= e.solution.is_some();
+            }
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert!(previous_fix && waiting && recovered);
+}
 
 #[test]
 #[ignore = "requires independent PocketSDR NH and G01–G32 I5/Q5 replicas in L5_REPLICAS"]

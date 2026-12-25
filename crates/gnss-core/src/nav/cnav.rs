@@ -11,6 +11,28 @@ mod viterbi;
 const WEEK: u32 = 604_800;
 const SYMBOLS: u64 = 600;
 
+/// Health gate for one continuous I5 decoder. The two opt-in modes are
+/// for offline research only. Neither changes the transmitted MT10 bits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum L5HealthPolicy {
+    #[default]
+    Strict,
+    Research,
+    L1Reference,
+}
+
+impl L5HealthPolicy {
+    /// `true` means healthy. Both flags come from the same satellite's MT10.
+    /// Older strict archives contain only the L5 flag.
+    pub fn admits(self, l5: Option<bool>, l1: Option<bool>) -> bool {
+        match self {
+            Self::Strict => l5 == Some(true),
+            Self::Research => l5.is_some(),
+            Self::L1Reference => l5.is_some() && l1 == Some(true),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Link {
     #[default]
@@ -42,6 +64,13 @@ pub struct Frame {
     pub bits: [u8; 300],
 }
 
+impl Frame {
+    /// Raw health flags for L5 and L1 respectively (one-based bits 54 and 52).
+    pub fn mt10_health(&self) -> Option<(bool, bool)> {
+        (self.message_type == 10).then(|| (self.bits[53] == 0, self.bits[51] == 0))
+    }
+}
+
 /// Validated orbit, clock and L2C corrections from the same satellite.
 #[derive(Clone, Debug)]
 pub struct CnavEphemeris {
@@ -68,6 +97,7 @@ pub struct CnavEphemeris {
 #[derive(Clone, Debug)]
 pub struct Decoder {
     link: Link,
+    l5_policy: L5HealthPolicy,
     prn: u8,
     count: u64,
     previous: Option<(f64, f64)>,
@@ -82,8 +112,16 @@ impl Decoder {
         Self::for_link(prn, Link::L2Cm)
     }
     pub fn for_link(prn: u8, link: Link) -> Self {
+        Self::start(prn, link, L5HealthPolicy::Strict)
+    }
+    /// Select the policy at channel creation, never on an existing page set.
+    pub fn for_l5(prn: u8, policy: L5HealthPolicy) -> Self {
+        Self::start(prn, Link::L5I, policy)
+    }
+    fn start(prn: u8, link: Link, l5_policy: L5HealthPolicy) -> Self {
         Self {
             link,
+            l5_policy,
             prn,
             count: 0,
             previous: None,
@@ -101,7 +139,7 @@ impl Decoder {
             || self.previous.is_some_and(|(s, _)| sample <= s)
             || (self.link == Link::L5I && !soft.is_finite())
         {
-            *self = Self::for_link(self.prn, self.link);
+            *self = Self::start(self.prn, self.link, self.l5_policy);
             return None;
         }
         let soft = if soft.is_finite() {
@@ -150,7 +188,10 @@ impl Decoder {
             next_tow_s,
             bits,
         };
-        if !self.pages.accept(&frame, self.count, self.link) {
+        if !self
+            .pages
+            .accept(&frame, self.count, self.link, self.l5_policy)
+        {
             self.pages.invalidate();
             // Preserve CRC-valid I5 broadcasts for diagnostics even when their
             // CEI is unusable. No orbit can be assembled from rejected pages.
@@ -162,8 +203,8 @@ impl Decoder {
         Some(frame)
     }
     /// Current self-contained CNAV solution. Require matching MT10, MT11
-    /// and MT30–37 within 48 seconds and MT30 corrections within 288 seconds.
-    /// These conservative limits use Table 30-XII's maximum broadcast intervals.
+    /// and MT30–37 within four message intervals and MT30 corrections within
+    /// 24 intervals. An interval is 6 seconds on I5 and 12 seconds on L2 CM.
     pub fn ephemeris(&self) -> Option<CnavEphemeris> {
         self.pages.solution(self.count, self.link)
     }

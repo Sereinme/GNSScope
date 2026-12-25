@@ -115,6 +115,7 @@ fn prepare_six_channels() {
                     nh20: 1,
                     symbols: i * 20,
                     healthy: None,
+                    l1_healthy: None,
                     coherence: Number(0.95),
                 }),
                 cn0_dbhz: (!i.is_multiple_of(257)).then(|| Number(cn(i, prn))),
@@ -124,6 +125,7 @@ fn prepare_six_channels() {
             })
             .collect();
         let e = Epoch {
+            l5_health_policy: None,
             sample,
             processed_samples: sample,
             channels,
@@ -156,6 +158,7 @@ fn prepare_six_channels() {
                         symbols: i * 20,
                         frames: 0,
                         health: None,
+                        l1_health: None,
                         ephemeris: false,
                         last: None,
                         code_time: None,
