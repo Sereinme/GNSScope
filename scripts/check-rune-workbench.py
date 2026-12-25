@@ -50,7 +50,9 @@ def check_icon_controls(elements, name):
             continue
         e = keys[key]
         assert e['role'] == 'button' and e.get('label') and e.get('help'), (name, key)
-        assert min(e['rect'][2:]) >= 24, (name, key, e['rect'])
+        # Rune scales the presented rectangle during a press, keeping the hit target fixed.
+        target = e.get('target', e['rect']) if e['scale'] < 1 else e['rect']
+        assert min(target[2:]) >= 24, (name, key, target)
         assert not any(p == e['path'] or p.startswith(e['path'] + '/') for p in text_paths), (name, key)
     assert 'project-switch' not in keys, name
     if 'new-analysis' in keys:
@@ -291,12 +293,18 @@ def check_button_styles(render, name, library, size, settings, scan):
             assert view['cursor-time']['text'] == scan['cursor-time']['text'], (name, case)
         return view
 
-    def raised(view, key, height=28):
+    def raised(view, key, height=28, *, selected=True):
         button = view[key]
         assert button['focusable'] and not button['inert'], (name, key)
         assert button['rect'][3] == height, (name, key, button['rect'])
+        reference = scan['acquisition-scale-linear' if selected else 'open-settings']
         for prop in ('fill', 'borderColor', 'radius', 'shadows'):
-            assert button[prop] == scan['acquisition-scale-linear'][prop], (name, key, prop, button)
+            assert button[prop] == reference[prop], (name, key, prop, button)
+
+    def plain(view, key):
+        button = view[key]
+        assert button['fill'] == '#00000000' and not button.get('borderColor'), (name, key)
+        assert not button.get('shadows'), (name, key)
 
     def group(view, key, *icons):
         bar = view[key]
@@ -306,15 +314,28 @@ def check_button_styles(render, name, library, size, settings, scan):
             raised(view, icon, 24)
             assert view[icon]['rect'][1] == bar['rect'][1] + 2, (name, icon)
 
+    gear = scan['open-settings']
+    assert gear['fill'] != '#00000000' and gear['radius'] == 6, (name, gear)
+    assert gear['borderColor'] == scan['acquisition-scale-linear']['borderColor'], name
+    shadow, = gear['shadows']
+    assert (shadow['y'], shadow['blur']) == (1, 2) and not shadow['color'].endswith('00'), name
+    assert not gear.get('checked') and not gear.get('itemSelected'), name
+    for key in ('open-settings', 'commands', 'experiments-toggle', 'acquisition-prn',
+                'acquisition-export-grid', 'next-epoch', 'play-rate', 'zoom-in'):
+        raised(scan, key, selected=False)
     raised(settings, 'settings-appearance', 32)
+    plain(settings, 'settings-general')
+    if settings['settings-reset']['focusable']:
+        raised(settings, 'settings-reset', selected=False)
     group(scan, 'acquisition-zoom-tools', 'acquisition-zoom-peak')
+    plain(scan, 'acquisition-go-peak')
     assert scan['zoom-out']['inert'] and not scan['zoom-out']['focusable'], name
+    assert not scan['zoom-out'].get('shadows'), name
     reset = show('reset', 'view-acquisition', 'acquisition-reset')
     fixed = ('acquisition-scale-linear', 'acquisition-go-peak', 'acquisition-zoom-peak',
              'acquisition-reset', 'acquisition-heatmap', 'timeline-panel')
     check_same_rects(scan, reset, name, fixed)
-    assert reset['acquisition-zoom-peak']['fill'] == '#00000000', name
-    assert not reset['acquisition-zoom-peak'].get('shadows'), name
+    plain(reset, 'acquisition-zoom-peak')
     restored = show('zoom', 'view-acquisition', 'acquisition-reset', 'acquisition-zoom-peak')
     group(restored, 'acquisition-zoom-tools', 'acquisition-zoom-peak')
     check_same_rects(scan, restored, name, fixed)
@@ -328,20 +349,51 @@ def check_button_styles(render, name, library, size, settings, scan):
                                    (config, 'configuration-tab', 'inspector-tab')):
         group(view, 'inspector-tabs', active)
         assert view['inspector-tabs']['role'] == 'tablist' and view[active]['role'] == 'tab', name
-        assert view[active]['itemSelected'] and view[inactive]['fill'] == '#00000000', name
+        assert view[active]['itemSelected'], name
+        plain(view, inactive)
         raised(view, 'nav-config')
         raised(view, 'inspector-pin')
         if not compact:
             raised(view, 'nav-runs')
     track = show('plot-tools', 'view-tracking', 'tracking-history-box-zoom', 'tracking-history-axis', 'reference-time')
     group(track, 'tracking-history-zoom-tools', 'tracking-history-box-zoom', 'tracking-history-axis')
+    for key in ('tracking-history-mark-a', 'tracking-history-mark-b', 'tracking-history-expand'):
+        raised(track, key, selected=False)
+    for key in ('tracking-history-y-min', 'tracking-history-y-max'):
+        assert track[key]['borderColor'] == gear['borderColor'] and track[key]['radius'] == gear['radius'], (name, key)
+        assert not track[key].get('shadows'), (name, key)
     raised(track, 'reference-time')
     spectrum = show('spectrum-tools', 'view-iq', 'spectrum-waterfall', 'spectrum-peak', 'spectrum-export')
     group(spectrum, 'spectrum-history-tools', 'spectrum-waterfall', 'spectrum-peak')
     raised(spectrum, 'spectrum-export')
     for key in ('paper-svg', 'paper-pdf', 'paper-png', 'paper-csv', 'paper-json'):
-        assert spectrum[key]['borderColor'] == scan['acquisition-scale-linear']['borderColor'], (name, key)
-        assert not spectrum[key].get('shadows'), (name, key)
+        raised(spectrum, key, selected=False)
+
+
+def check_settings_motion(render, name, library, size, before):
+    """Exercise the actual title-bar gear in both themes, including the narrow target."""
+    key = 'open-settings'
+    idle = before[key]
+    events = [dict(t=t, type=kind, key=target) for t, kind, target in (
+        (.3, 'move', key), (.5, 'down', key), (.7, 'up', key), (.8, 'move', 'workbench-logo'))]
+    for phase, at in [('hover', .46), ('held', .6), ('rest', 1.2)]:
+        screen = render(f'{name}-gear-{phase}', library=library, size=size, scale=2,
+                        events=[e for e in events if e['t'] <= at], capture_at=at)
+        check_same_rects(before, screen, name, ('commands', 'nav-config', 'analysis-tabs', 'timeline-panel'))
+        assert screen['cursor-time']['text'] == before['cursor-time']['text'], name
+        gear = screen[key]
+        assert gear.get('target', gear['rect']) == idle['rect'], (name, phase, gear)
+        assert gear.get('hover', 0) == (phase != 'rest'), (name, phase, gear)
+        assert gear.get('press', 0) == (phase == 'held'), (name, phase, gear)
+        assert abs(gear['scale'] - (.90 if phase == 'held' else 1)) < .001, (name, phase, gear)
+        for axis in (0, 1):
+            start, extent = idle['rect'][axis::2]
+            position, length = gear['rect'][axis::2]
+            assert abs(length - extent * gear['scale']) < .05, (name, phase, gear)
+            assert abs(position + length / 2 - start - extent / 2) < .05, (name, phase, gear)
+        if phase == 'rest':
+            for prop in ('fill', 'borderColor', 'shadows', 'rect', 'label'):
+                assert gear[prop] == idle[prop], (name, prop, gear)
 
 
 def write_dense_overview(path, count=32):
@@ -1708,7 +1760,7 @@ def replay_steps(db, steps):
     return result
 
 
-def check_run_actions(render, path):
+def check_run_actions(render, path, current_ui):
     """Drive the same menu on both sides of the compact layout breakpoint."""
     for width, height, lang, scheme in [(540, 520, 'zh-Hans', 'Light'), (1079, 760, 'English', 'Dark'),
                                         (1080, 760, 'zh-Hans', 'Dark'), (1081, 760, 'English', 'Light'),
@@ -1737,6 +1789,9 @@ def check_run_actions(render, path):
         for control in ('archive-find', 'archive-filters'):
             visible_in(idle, control, 'runs-dock')
             assert idle[control]['rect'][2:] == [28, 28], (library, control)
+            if current_ui:
+                for prop in ('fill', 'borderColor', 'radius', 'shadows'):
+                    assert idle[control][prop] == idle['open-settings'][prop], (library, control, prop)
         for key in ('new-analysis', 'archive-toggle', 'record-1', 'record-2', 'landmarks-toggle'):
             visible_in(idle, key, 'runs-dock')
             assert idle[key]['rect'][3] == 28, (library, key)
@@ -2551,7 +2606,6 @@ def main():
                 nav_empty = render_case('navigation-unconfirmed', 'view-navigation', library=name)
                 assert nav_empty['navigation-lock-summary']['text'] == '0 locked'
                 assert not any(key.startswith('nav-g') for key in nav_empty)
-        check_run_actions(render, path)
         check_sparse_replay(render_case, path)
 
         def prefs(name, *taps, size='744x488', library='ui', scale=1):
@@ -2559,6 +2613,7 @@ def main():
 
         about_version = prefs('diagnostic-version', 'settings-about', library='diagnostic-version')['about-version']['text']
         current_ui = not legacy_update_controls(about_version.split()[0].removeprefix('v'))
+        check_run_actions(render, path, current_ui)
         if current_ui:
             check_overview_history(render_case, path)
         check_inspector(render_case, path, quality=current_ui)
@@ -2586,6 +2641,7 @@ def main():
                                             size=size, library=case, hover='workbench-logo', dwell=0.1)
                         check_analysis_sections(path, name, screen, scan, track, size == '1568x900')
                         check_button_styles(render_case, name, case, size, settings, scan)
+                        check_settings_motion(render_case, name, case, size, screen)
                         for key, end in [('acquisition-scan-ratio', '3.20×'), ('acquisition-scan-threshold', '3.00×')]:
                             visible_in(scan, key, 'Acquisition')
                             assert scan[key]['text'].endswith(end) and not scan[key].get('textCut'), name

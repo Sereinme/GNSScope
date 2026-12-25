@@ -5,8 +5,8 @@ use crate::i18n;
 use crate::telemetry::{event_kind, event_prn};
 use crate::workbench::{
     ITEM_GAP as CONTROL_GAP, Icon, MONO, NAV_DETAIL, PANEL_INSET as INSET, PLOT_PAD, RELATED_GAP,
-    SatelliteFocus, Theme, UI_DETAIL, activate_button, choice_frame, dot, label, navigation,
-    row_fill, section_pair, section_stack, segment_bar, sort_header, table_header, text_segment,
+    SatelliteFocus, Theme, UI_DETAIL, activate_button, choice_frame, dot, label, row_fill,
+    section_pair, section_stack, segment_bar, sort_header, table_header, text_segment,
 };
 use rune::tok::TextStyle;
 use rune::{Color, Cursor, El, Phase, col, el, row};
@@ -414,13 +414,13 @@ pub fn table(t: Theme, spec: Table<'_>) -> El {
         }
         if action != Action::None {
             line = activate_button(
-                navigation(line, t, spec.selected)
-                    .role("row")
-                    .a11y_value(if spec.selected {
+                crate::workbench::controls::row_target(line, t, false).a11y_value(
+                    if spec.selected {
                         i18n::tr("Selected")
                     } else {
                         String::new()
-                    }),
+                    },
+                ),
                 move |state, _| action.apply(state),
             );
         }

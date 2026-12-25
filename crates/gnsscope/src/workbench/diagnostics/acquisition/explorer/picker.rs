@@ -1,6 +1,7 @@
 use crate::workbench::{
     BODY, CONTROL_SIZE, ITEM_GAP, Icon, MONO, RELATED_GAP, Theme, choice_chip,
-    controls::choice_trigger, label, popup,
+    controls::{choice_trigger, picker_arrow},
+    label, popup,
 };
 use crate::{State, i18n};
 use rune::{Align, El, HasPopup, Key, KeyEvent, ScrollSpec, Side, Transition, Tx, col, el, row};
@@ -44,7 +45,7 @@ pub(super) fn button(
         .size(65.0, CONTROL_SIZE)
         .justify_between()
         .child(label(value, MONO, t.ink))
-        .child(if open { Icon::Up } else { Icon::Down }.draw(12.0, t.muted))
+        .child(picker_arrow(t, open, false))
         .on_press_tx(move |s: &mut State, tx| show(s, initial, tx))
         .on_key_preview(move |s: &mut State, event, tx| {
             if (matches!(event.key, Key::Down | Key::Up | Key::Enter)

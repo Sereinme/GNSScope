@@ -244,7 +244,7 @@ fn clear_filters(s: &State, t: Theme) -> El {
 
 fn filter_chip(t: Theme, key: &'static str, name: &str, clear: &str) -> El {
     let title = format!("{clear} · {name}");
-    ButtonStyle::Tool(true)
+    ButtonStyle::Selected
         .row(t, false)
         .key(key)
         .label(&title)

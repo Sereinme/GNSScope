@@ -476,7 +476,7 @@ selection, typography and keyboard conventions to the existing dependency.
 | Table sorting | [Satellite observations](../crates/gnsscope/src/workbench/observations/sats.rs) and the [acquisition log](../crates/gnsscope/src/workbench/diagnostics/acquisition.rs) share `sort_header`. Its 24 pt row places the arrow on the inner side of the label to keep numeric columns aligned. | Supply direction and action. Compact headings keep their full names in help. Sorting leaves the replay time and satellite selection alone. |
 | Replay | [Epoch controls](../crates/gnsscope/src/workbench/timeline.rs) serve L1 C/A, CM preview, L2C and L5. | Keep the signal-specific keys. Disable steps at either end and return keyboard focus to the available direction. |
 | Experiments and export | [Time basis](../crates/gnsscope/src/workbench/comparison/experiments/ui.rs) uses `segment_item` and [figure export](../crates/gnsscope/src/workbench/paper/panel.rs) uses `icons::labeled_button`. The title and icon share a hit area. | A whole run row toggles selection. Show paging beyond five matches. Opening figure options focuses SVG and Escape restores the trigger. |
-| Text editors | [Commands](../crates/gnsscope/src/workbench/shell/palette.rs) uses `editor(t, &s.command, UI_BODY)` in its search row. [Run search](../crates/gnsscope/src/workbench/archive_view/controls.rs), [project names](../crates/gnsscope/src/workbench/archive_view/organizer.rs) and [annotations](../crates/gnsscope/src/workbench/research_view.rs) use `input_field` for a framed field. | Bind the appropriate `TextEdit`, editing callback, line policy, validation and submit action. Search restores focus to the magnifier on Escape. |
+| Text editors | [Commands](../crates/gnsscope/src/workbench/shell/palette.rs), [run search](../crates/gnsscope/src/workbench/archive_view/controls.rs), [project names](../crates/gnsscope/src/workbench/archive_view/organizer.rs) and [annotations](../crates/gnsscope/src/workbench/research_view.rs) use `input_field`. Fields share the button outline and focus ring but sit flush with the panel. | Bind the appropriate `TextEdit`, editing callback, line policy, validation and submit action. Search restores focus to the magnifier on Escape. |
 | Numeric input | `value_input(t, edit)` adds a 28 pt single-line monospace field for [Y limits](../crates/gnsscope/src/workbench/diagnostics/chart/controls.rs), [time jumps](../crates/gnsscope/src/workbench/timeline.rs), [receiver settings](../crates/gnsscope/src/workbench/config_view.rs), [experiments](../crates/gnsscope/src/workbench/comparison/experiments/ui.rs) and [figure ranges](../crates/gnsscope/src/workbench/paper/panel.rs). | Supply width, units, parsing and range checks. The Y editor retains the original floating-point value of an untouched bound. |
 | Menus and dialogs | [Run actions and confirmation](../crates/gnsscope/src/workbench/archive_view/menu.rs), [context menus](../crates/gnsscope/src/workbench/context_menu.rs), [acquisition picker](../crates/gnsscope/src/workbench/diagnostics/acquisition/explorer/picker.rs), [loss comparison](../crates/gnsscope/src/workbench/loss_view.rs), Commands and event filters use `popup(t)`. | Set the anchor, `menu`, `dialog` or `alertdialog` role, modal behavior, dismissal and focus return. The popup supplies an 8 pt radius, border, fill and shadow. |
 | Switches | Configuration and [Settings](../crates/gnsscope/src/workbench/preferences_view.rs) use `switch_indicator(t, enabled)` inside the labeled `switch` row. | Bind the checked state and action on the whole row. Draft changes and saved preferences have different owners. |
@@ -497,12 +497,23 @@ More and Theme use solid shapes. A filled side of the window marks an open dock.
 The pin fills when Inspector holds an epoch. Marker borders indicate which tool
 is armed and corner dots identify placed markers.
 
-`ButtonStyle::Tool` draws a transparent idle tool or the same raised surface
-as a selected tab. Hover strengthens the outline while preserving the selected
-fill. An active icon takes the accent color. `Secondary` gives text actions
-such as the export formats a flat outline. `Primary` fills Play and the main
-workflow action with the accent. `Danger` marks deletion confirmations. Rows
-in a table or menu retain their own selection tint.
+`ButtonStyle::tool(false)` uses `Secondary` for standalone actions. The Settings
+gear, search, replay steps and export formats have a neutral fill, a 1 pt outline
+and a soft shadow at rest. Hover strengthens the outline. Keyboard focus adds
+a 1.5 pt ring. Disabled tools keep the outline and lose the shadow. The gear
+opens a separate window and returns to its idle appearance after release.
+
+`ButtonStyle::segment(false)` uses `Plain` inside a shared track. Both `tool(true)`
+and `segment(true)` use `Selected` with a stronger shadow and an accent icon.
+`Primary` fills Play and the main workflow action with the accent. `Danger`
+marks deletion confirmations. The A/B tools use a colored rim when armed and
+a corner dot after placement.
+
+Navigation, menus, switches and table rows share pointer and focus feedback.
+Only selected navigation entries and menu choices receive a raised background.
+Table rows keep their alternating fills, selection tint and column alignment
+during a press. A run and its actions menu share one hover region. Both
+Configuration and Settings use the same outlined switch and shadowed thumb.
 
 The usual 16 pt symbol sits in a 28 × 28 pt target. Narrow title bars keep the
 same glyph and reduce target width to 24 pt. `grouped_icon` uses a 28 × 24 pt

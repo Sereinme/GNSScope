@@ -8,7 +8,7 @@ mod artwork;
 mod software;
 
 pub(super) fn gear(t: Theme) -> El {
-    icon_button(
+    let button = icon_button(
         t,
         "open-settings",
         "Settings…",
@@ -16,8 +16,8 @@ pub(super) fn gear(t: Theme) -> El {
         false,
         false,
     )
-    .help_keys([command_key(',')])
-    .on_press(State::open_preferences)
+    .help_keys([command_key(',')]);
+    activate_button(button, |s, _| s.open_preferences())
 }
 
 const SECTIONS: [(Section, &str, &str, Icon); 4] = [
@@ -51,7 +51,7 @@ fn rail(s: &SettingsWindow, t: Theme, width: f32) -> El {
     for (section, key, title, icon) in SECTIONS {
         let active = section == s.section;
         let ink = if active { t.ink } else { t.muted };
-        let tab = ButtonStyle::Tool(active)
+        let tab = ButtonStyle::segment(active)
             .row(t, false)
             .key(key)
             .role("tab")
@@ -102,7 +102,7 @@ fn rail(s: &SettingsWindow, t: Theme, width: f32) -> El {
         .child(tabs)
         .child(el().grow(1.))
         .child(activate_control(
-            ButtonStyle::Tool(false)
+            ButtonStyle::Secondary
                 .row(t, !can_reset)
                 .key("settings-reset")
                 .label(i18n::tr("Restore defaults"))
@@ -111,7 +111,7 @@ fn rail(s: &SettingsWindow, t: Theme, width: f32) -> El {
                     label(
                         "Restore defaults",
                         NAV_DETAIL,
-                        ButtonStyle::Tool(false).ink(t, !can_reset),
+                        ButtonStyle::Secondary.ink(t, !can_reset),
                     )
                     .group_color(t.ink),
                 ),
@@ -283,23 +283,21 @@ fn appearance(ui: Preferences, t: Theme) -> El {
     ] {
         let active = ui.scheme == mode;
         let name = i18n::tr(title);
-        let preview = row()
+        let preview = controls::action_surface(row(), t)
             .key(format!("{key}-preview"))
             .h(58.)
             .w_full()
             .padding(4.)
-            .radius(CONTROL_RADIUS)
             .border(
                 if active { 1.5 } else { 1. },
-                if active { t.cyan } else { t.border },
+                if active { t.cyan } else { t.outline() },
             )
             .children((mode != Scheme::Dark).then(|| sample(ui, true)))
             .children((mode != Scheme::Light).then(|| sample(ui, false)));
-        let tab = option(navigation(row(), t, active), key, &name, active)
+        let tab = option(navigation(row(), t, false), key, &name, active)
             .w(0.)
             .min_w(0.)
             .grow(1.)
-            .fill(Color::TRANSPARENT)
             .child(
                 col().w_full().gap(RELATED_GAP).child(preview).child(
                     row()
@@ -341,7 +339,7 @@ fn appearance(ui: Preferences, t: Theme) -> El {
             .center()
             .fill(ink)
             .children(active.then(|| Icon::Check.draw(14., t.panel)));
-        let control = option(navigation(row(), t, active), key, &i18n::tr(title), active)
+        let control = option(navigation(row(), t, false), key, &i18n::tr(title), active)
             .help(i18n::tr(title))
             .help_delay(HELP_DELAY)
             .size(CONTROL_SIZE, CONTROL_SIZE)

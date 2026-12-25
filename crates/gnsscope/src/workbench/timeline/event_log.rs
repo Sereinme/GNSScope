@@ -226,15 +226,16 @@ fn filter_bar(t: Theme, view: &EventView, lang: Language) -> El {
             EventPicker::Kind => lang.choose("Filter by event type", "按事件类型筛选"),
             EventPicker::Satellite => lang.choose("Filter by satellite", "按卫星筛选"),
         };
-        let trigger = controls::choice_trigger(t, active)
+        let open = view.picker.is_some_and(|open| picker_key(open) == key);
+        let trigger = controls::choice_trigger(t, active || open)
             .key(key)
             .child(literal(title, BODY, t.ink))
             .label(label)
             .a11y_value(title)
             .has_popup(HasPopup::Menu)
             .controls(PICKER)
-            .expanded(view.picker.is_some_and(|open| picker_key(open) == key))
-            .child(Icon::Down.draw(12., t.muted));
+            .expanded(open)
+            .child(controls::picker_arrow(t, open, active));
         activate_button(trigger, move |s, tx| {
             s.transport.events.picker = Some(picker);
             tx.focus(format!("{key}-all"), tx.by_keys());
@@ -260,7 +261,7 @@ fn filter_bar(t: Theme, view: &EventView, lang: Language) -> El {
                 .checked(view.raw)
                 .key("event-raw-order")
                 .label(raw)
-                .child(literal(raw, BODY, t.ink)),
+                .child(literal(raw, BODY, if view.raw { t.cyan } else { t.ink })),
             |s, _| {
                 s.transport.events.raw = !s.transport.events.raw;
                 filter_changed(s);

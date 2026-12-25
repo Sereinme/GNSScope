@@ -60,7 +60,7 @@ fn github_link(t: Theme, l: Language, author: bool, compact: bool) -> El {
             .child(literal("·", NAV_DETAIL, t.quiet))
             .child(literal("@Sereinme", NAV_DETAIL, t.muted).key("about-handle"));
     }
-    let control = ButtonStyle::Tool(false)
+    let control = ButtonStyle::Plain
         .row(t, false)
         .key(key)
         .label(if author {

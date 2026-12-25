@@ -344,7 +344,7 @@ fn pane_selector(s: &State, side: Side, t: Theme) -> El {
         |prn| format!("{} · G{prn:02}", i18n::tr(page)),
     );
     let ink = if active { t.ink } else { t.muted };
-    ButtonStyle::Tool(active)
+    ButtonStyle::segment(active)
         .row(t, false)
         .key(key)
         .label(format!("{} · {title_text}", i18n::tr(title)))
@@ -2343,6 +2343,85 @@ mod tests {
     }
 
     #[test]
+    fn settings_has_an_idle_surface_and_returns_to_it_after_activation() {
+        for reduced in [false, true] {
+            let mut rt = example_with_motion(reduced);
+            let key = "open-settings";
+            let gear = element(&rt, key);
+            let t = theme(rt.state.ui, false);
+            assert_eq!(gear.role, "button");
+            assert_eq!(gear.rect[2..], [CONTROL_SIZE; 2]);
+            assert_eq!(gear.radius, CONTROL_RADIUS);
+            assert_eq!(gear.border_color, Some(t.outline()));
+            assert_ne!(gear.fill, Color::TRANSPARENT);
+            let idle = rt.presented_pose(key).unwrap();
+            assert_eq!(idle.shadows().len(), 1);
+            for other in ["commands", "experiments-toggle", "play-rate", "next-epoch"] {
+                let action = element(&rt, other);
+                assert_eq!(action.fill, gear.fill, "{other}");
+                assert_eq!(action.border_color, gear.border_color, "{other}");
+                assert_eq!(
+                    rt.presented_pose(other).unwrap().shadows(),
+                    idle.shadows(),
+                    "{other}"
+                );
+            }
+            let inactive = element(&rt, "view-iq");
+            assert_eq!(inactive.fill, Color::TRANSPARENT);
+            assert!(inactive.border_color.is_none());
+            assert!(rt.presented_pose("view-iq").unwrap().shadows().is_empty());
+            let fixed = ["commands", "nav-config", "analysis-tabs", "timeline-panel"];
+            let positions = fixed.map(|key| element(&rt, key).rect);
+            let cursor = rt.state.cursor();
+            let (x, y) = rt.find(key).unwrap();
+            rt.pointer_move(x, y);
+            rt.frame(0.2);
+            assert_eq!(rt.cursor(), Cursor::Pointer);
+            rt.pointer_down(x, y);
+            rt.frame(0.);
+            rt.frame(0.1);
+            let held = element(&rt, key);
+            assert_eq!(held.press, 1.);
+            assert!((held.scale - if reduced { 1. } else { 0.9 }).abs() < 0.001);
+            assert_eq!(positions, fixed.map(|key| element(&rt, key).rect));
+            rt.pointer_up(x, y);
+            rt.pointer_leave();
+            settle(&mut rt);
+            let rest = element(&rt, key);
+            assert_eq!((rest.rect, rest.scale, rest.press), (gear.rect, 1., 0.));
+            assert_eq!(
+                (rest.fill, rest.border_color),
+                (gear.fill, gear.border_color)
+            );
+            assert_eq!(rt.presented_pose(key).unwrap().shadows(), idle.shadows());
+            assert_eq!(rt.state.cursor(), cursor);
+        }
+    }
+
+    #[test]
+    fn settings_accepts_keyboard_focus_and_leaves_replay_alone() {
+        let mut rt = example_with_motion(false);
+        rt.on_key = Some(crate::actions::on_key);
+        let cursor = rt.state.cursor();
+        for key in [Key::Text(" ".into()), Key::Enter] {
+            rt.update(|_, tx| tx.focus("open-settings", true));
+            rt.frame(0.2);
+            assert!(element(&rt, "open-settings").focus_visible);
+            rt.key(KeyEvent {
+                key,
+                mods: Mods::default(),
+            });
+            rt.frame(0.2);
+            assert!(!rt.state.transport.playing);
+            assert_eq!(rt.state.cursor(), cursor);
+            assert!(element(&rt, "open-settings").focus_visible);
+        }
+        tap(&mut rt, "commands");
+        assert!(rt.state.shortcuts);
+        assert!(!element(&rt, "open-settings").focusable);
+    }
+
+    #[test]
     fn peak_zoom_and_dock_tabs_keep_their_neighbors_in_place() {
         for reduced in [false, true] {
             let mut rt = example_with_motion(reduced);
@@ -2469,6 +2548,7 @@ mod tests {
                 rt.frame(0.1);
                 let disabled = element(&rt, key);
                 assert!(!disabled.focusable);
+                assert!(rt.presented_pose(key).unwrap().shadows().is_empty());
                 assert_eq!(
                     (disabled.scale, disabled.press),
                     (1., 0.),
@@ -2482,6 +2562,7 @@ mod tests {
             rt.frame(0.001);
             let enabled = element(&rt, "first-epoch");
             assert!(enabled.focusable);
+            assert_eq!(rt.presented_pose("first-epoch").unwrap().shadows().len(), 1);
             assert_eq!((enabled.scale, enabled.press), (1., 0.));
         }
     }

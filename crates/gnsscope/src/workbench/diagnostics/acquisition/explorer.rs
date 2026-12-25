@@ -704,7 +704,13 @@ pub(super) fn view(state: &crate::workspace::Analysis<'_>, t: Theme, stacked: bo
                         .center_y()
                         .flex_wrap()
                         .child(activate_button(
-                            segment(t, "acquisition-first-scan", "Go to saved scan", false),
+                            crate::workbench::button(
+                                t,
+                                "acquisition-first-scan",
+                                "Go to saved scan",
+                                false,
+                                false,
+                            ),
                             move |s, _| s.select(index),
                         ))
                         .child(label(scan_time(at_ms), MONO, t.muted)),

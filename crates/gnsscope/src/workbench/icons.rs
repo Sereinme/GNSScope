@@ -154,10 +154,22 @@ pub(super) fn icon_button(
     selected: bool,
     disabled: bool,
 ) -> El {
+    icon_control(t, key, title, icon, ButtonStyle::tool(selected), disabled)
+}
+
+fn icon_control(
+    t: Theme,
+    key: impl Into<String>,
+    title: &str,
+    icon: Icon,
+    style: ButtonStyle,
+    disabled: bool,
+) -> El {
+    let selected = matches!(style, ButtonStyle::Selected);
     let ink = if selected { t.cyan } else { t.muted };
     let glyph = icon.symbol(16., ink, selected);
     let name = i18n::tr(title);
-    ButtonStyle::Tool(selected)
+    style
         .icon(t, disabled)
         .key(key)
         .label(&name)
@@ -180,7 +192,15 @@ pub(super) fn grouped_icon(
     selected: bool,
     disabled: bool,
 ) -> El {
-    icon_button(t, key, title, icon, selected, disabled).h(controls::HEIGHT)
+    icon_control(
+        t,
+        key,
+        title,
+        icon,
+        ButtonStyle::segment(selected),
+        disabled,
+    )
+    .h(controls::HEIGHT)
 }
 
 /// The symbol and caption share a single hit target and focus ring.
@@ -192,7 +212,7 @@ pub(super) fn labeled_button(
     selected: bool,
     disabled: bool,
 ) -> El {
-    let style = ButtonStyle::Tool(selected);
+    let style = ButtonStyle::tool(selected);
     let ink = style.ink(t, disabled);
     style
         .row(t, disabled)
@@ -235,24 +255,19 @@ pub(super) fn marker_button(
     armed: bool,
 ) -> El {
     let name = i18n::tr(title);
-    let button = ButtonStyle::Tool(false)
+    let mut button = ButtonStyle::tool(armed || placed)
         .icon(t, false)
         .key(key)
         .label(&name)
         .help(name)
         .help_delay(HELP_DELAY)
         .checked(armed)
-        .border(1.0, if armed { ink } else { Color::TRANSPARENT })
-        .fill(if placed {
-            ink.alpha(0.15)
-        } else {
-            Color::TRANSPARENT
-        })
-        .hover(ink.alpha(0.08))
-        .press(ink.alpha(0.16))
         .child(icon.draw(16., ink));
+    if armed {
+        button = button.border(1., ink).hover_border(ink);
+    }
     if placed {
-        button.child(
+        button.fill(ink.alpha(0.15)).child(
             el().size(4.0, 4.0)
                 .radius(2.0)
                 .fill(ink)
