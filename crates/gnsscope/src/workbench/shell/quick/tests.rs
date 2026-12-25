@@ -184,8 +184,12 @@ fn quick_commands_submit_on_the_current_history_in_a_compact_workbench() {
         let active = element(&rt, &format!("tracking-metric-{metric}"));
         let satellite = element(&rt, &format!("tracking-prn-group-g{prn:02}"));
         assert!(active.border_color.is_some(), "{query}");
-        assert_eq!(active.fill, satellite.fill, "{query}");
-        assert_eq!(active.border_color, satellite.border_color, "{query}");
+        assert_eq!(active.fill, element(&rt, "view-tracking").fill, "{query}");
+        assert_ne!(active.border_color, satellite.border_color, "{query}");
+        assert_ne!(
+            satellite.border_color,
+            element(&rt, "tracking-prn-group-g03").border_color
+        );
         for other in (0..4).filter(|&i| i != metric) {
             assert!(
                 element(&rt, &format!("tracking-metric-{other}"))

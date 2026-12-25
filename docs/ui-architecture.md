@@ -435,7 +435,13 @@ own rounded boundary. Opening it must leave the data coordinates fixed.
 
 The [shared choices](../crates/gnsscope/src/workbench/controls.rs) use 24 pt
 targets with a 6 pt radius. `segment_bar` adds a 2 pt inset on each edge, bringing
-the group to the same 28 pt height as the adjacent tools. `choice_frame` marks
+the group to the same 28 pt height as the adjacent tools. Exclusive choices and
+the eight analysis tabs share a neutral track and a raised selection with a
+1 pt outline and a soft shadow. In light mode the selection uses the panel
+surface. In dark mode it is lighter than the track. The active page icon picks
+up the accent. Label weight stays constant so a page change leaves each hit
+target in place. Narrow English layouts omit the page icons before reducing
+the text size. `choice_frame` marks
 the selected satellite with the accent outline. A filled or hollow dot records
 trace visibility independently. In Tracking the frame itself is passive. Its
 two adjacent buttons toggle the trace and select the PRN respectively. Both
@@ -464,7 +470,7 @@ selection, typography and keyboard conventions to the existing dependency.
 | Control | Example in the workbench | What the caller owns |
 |---|---|---|
 | Buttons and help | [Icons](../crates/gnsscope/src/workbench/icons.rs) share `styled_button` across the toolbar, playback and A/B. `help_look(t)` enables pointer and focus help after 350 ms. | Supply the translated action, enabled state and shortcut. Disabled icons leave the focus order. A border indicates a marker awaiting placement and a dot indicates one already placed. |
-| Tabs and filters | [Page tabs](../crates/gnsscope/src/workbench/shell.rs) use `navigation(row(), t, active).role("tab")`. [Chart modes](../crates/gnsscope/src/workbench/diagnostics/widgets.rs), receiver options and preferences use `text_segment` for exclusive choices. | Set the key, accessible label, role and checked state. Use `activate_button` to handle Enter and Space before replay shortcuts. |
+| Tabs and filters | [Page tabs](../crates/gnsscope/src/workbench/shell.rs) use `segment_item(t, active).role("tab")` inside a `tablist`. [Chart modes](../crates/gnsscope/src/workbench/diagnostics/widgets.rs), receiver options and preferences use `text_segment` for exclusive choices. | Set the key, accessible label, role and checked state. Use `activate_button` to handle Enter and Space before replay shortcuts. |
 | Table sorting | [Satellite observations](../crates/gnsscope/src/workbench/observations/sats.rs) and the [acquisition log](../crates/gnsscope/src/workbench/diagnostics/acquisition.rs) share `sort_header`. Its 24 pt row places the arrow on the inner side of the label to keep numeric columns aligned. | Supply direction and action. Compact headings keep their full names in help. Sorting leaves the replay time and satellite selection alone. |
 | Replay | [Epoch controls](../crates/gnsscope/src/workbench/timeline.rs) serve L1 C/A, CM preview, L2C and L5. | Keep the signal-specific keys. Disable steps at either end and return keyboard focus to the available direction. |
 | Experiments and export | [Time basis](../crates/gnsscope/src/workbench/comparison/experiments/ui.rs) uses `segment_item` and [figure export](../crates/gnsscope/src/workbench/paper/panel.rs) uses `icons::labeled_button`. The title and icon share a hit area. | A whole run row toggles selection. Show paging beyond five matches. Opening figure options focuses SVG and Escape restores the trigger. |
@@ -526,9 +532,17 @@ event classification, acquisition grids and sky geometry. These controls leave
 the receiver's stored measurements and selected PVT solution unchanged.
 
 At 769 pt of analysis width and above, Overview shows the position readout
-beside C/N₀ history. The history heading carries the mean at the cursor. The
-overlay legend reserves the reading width through a loss of lock so the next
-satellite stays in place. On the Position page the GPS and UTC values each
+beside C/N₀ history. Both use the 183 pt body height of the PVT readings.
+The history heading shows the mean at the cursor when space allows and keeps
+the unit in compact layouts. Rows and bars fit nine and eight satellites per
+page respectively. The overlay shows all curves and reserves at most two rows
+for its legend. Losing lock leaves the next satellite in place. Wheel input
+and the paging arrows scroll just the overflowing rows or legend, keeping
+the axis, PVT readings and satellite table stationary. Changing the mode or
+selecting a satellite on the sky plot or in the table reveals its entry in
+that pane. The sky plot reserves space for the selected satellite's readings.
+
+On the Position page the GPS and UTC values each
 have a 176 pt minimum width and move to separate lines when necessary.
 In a single column, six summary values sit in two aligned rows above the sky
 plot. Short viewports fit the labels beside the values when the example guide

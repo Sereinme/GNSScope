@@ -390,8 +390,13 @@ fn tracking_uses_flat_sections_and_stable_prn_targets() {
         assert_eq!(group.rect, selected_group.rect);
         assert_ne!(group.fill, selected_group.fill);
         assert_ne!(group.border_color, selected_group.border_color);
-        assert_eq!(selected_group.fill, metric.fill);
-        assert_eq!(selected_group.border_color, metric.border_color);
+        assert_ne!(selected_group.fill, metric.fill);
+        assert_ne!(selected_group.border_color, metric.border_color);
+        assert_eq!(metric.fill, element(&rt, "view-tracking").fill);
+        assert_eq!(
+            metric.border_color,
+            element(&rt, "view-tracking").border_color
+        );
         assert!(selected.border_color.is_none());
         assert_eq!(element(&rt, "tracking-history").rect, chart);
 

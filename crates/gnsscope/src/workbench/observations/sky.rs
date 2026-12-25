@@ -3,7 +3,10 @@
 
 use super::data::runs;
 use super::{CAPTION, Model, analysis_section, kv, label, number, tag, toggle_focus, tone};
-use super::{HEAD, ITEM_GAP, SKY_LEGEND_GAP, SKY_LEGEND_WIDTH, empty, heading, locked};
+use super::{
+    HEAD, ITEM_GAP, READING_HEIGHT, SECTION_RULE, SKY_LEGEND_GAP, SKY_LEGEND_WIDTH, empty, heading,
+    locked,
+};
 use crate::State;
 use crate::workbench::{NAV_DETAIL, satellite_color};
 use rune::{Align, Cursor, El, Phase, Shape, canvas_with, col, el, row};
@@ -207,7 +210,7 @@ pub(super) fn view(m: &Model, size: f32) -> El {
     .size(size, size);
     let hit = marks.clone();
     let chart = chart.key("sky-canvas").cursor(Cursor::Pointer).on_drag(
-        move |state: &mut State, drag, _| {
+        move |state: &mut State, drag, tx| {
             if drag.phase != Phase::Down || drag.cancelled() {
                 return;
             }
@@ -223,7 +226,7 @@ pub(super) fn view(m: &Model, size: f32) -> El {
                         .then_with(|| focus.selected(b.1).cmp(&focus.selected(a.1)))
                 });
             match nearest {
-                Some((_, prn)) => toggle_focus(state, prn),
+                Some((_, prn)) => toggle_focus(state, prn, tx),
                 None => state.set_focus_prn(None),
             }
         },
@@ -310,7 +313,7 @@ pub(super) fn view(m: &Model, size: f32) -> El {
             if right { Align::Start } else { Align::End },
         )
         .key(format!("sky-g{prn:02}"))
-        .on_press(move |state: &mut State| toggle_focus(state, prn));
+        .on_press_tx(move |state: &mut State, tx| toggle_focus(state, prn, tx));
         frame = frame.child(if focus.selected(prn) {
             tag.raise()
         } else {
@@ -346,15 +349,21 @@ pub(super) fn view(m: &Model, size: f32) -> El {
             .child(swatch)
             .child(label(text, NAV_DETAIL, t.muted))
     };
+    // Reserve the same space with and without a selected PRN. Seven readings,
+    // two legend lines and the PRN heading must fit even in the smallest plot.
+    let fixed = 2. * 16. + READING_HEIGHT + SECTION_RULE;
+    let reading = ((size - fixed - 4. * ITEM_GAP) / 7.).clamp(16., READING_HEIGHT);
+    let gap = ((size - fixed - 7. * reading) / 4.).clamp(0., ITEM_GAP);
+    let line = |name: &str, value: String| kv(name, value, t.ink, t).h(reading);
     let focus_card = match m.focus {
         None => label("Select a PRN to focus", NAV_DETAIL, t.quiet),
         Some(prn) => {
             let sat = m.sat(prn);
             let angles = sat.and_then(locked::angles);
             col()
-                .gap(4.0)
                 .child(
                     row()
+                        .h(READING_HEIGHT)
                         .center_y()
                         .justify_between()
                         .child(label(format!("G{prn:02}"), HEAD, t.amber))
@@ -364,56 +373,46 @@ pub(super) fn view(m: &Model, size: f32) -> El {
                             sat.map_or(t.quiet, |s| tone(s.channel, t)),
                         )),
                 )
-                .child(kv(
+                .child(line(
                     "Azimuth",
                     angles.map_or("—".into(), |a| format!("{:.1}°", a.azimuth_deg)),
-                    t.ink,
-                    t,
                 ))
-                .child(kv(
+                .child(line(
                     "Elevation",
                     angles.map_or("—".into(), |a| format!("{:.1}°", a.elevation_deg)),
-                    t.ink,
-                    t,
                 ))
-                .child(kv(
+                .child(line(
                     "C/N₀",
                     format!("{} dB-Hz", number(sat.and_then(|s| s.cn0), 1)),
-                    t.ink,
-                    t,
                 ))
-                .child(kv(
+                .child(line(
                     "PVT",
                     angles
                         .map_or("—", |a| if a.used { "USED" } else { "NOT USED" })
                         .into(),
-                    t.ink,
-                    t,
                 ))
         }
     };
     let side = col()
         .min_w(SKY_LEGEND_WIDTH)
         .grow(1.0)
-        .gap(ITEM_GAP)
+        .gap(gap)
         .child(
             col()
-                .child(kv("Visible", marks.len().to_string(), t.ink, t))
-                .child(kv("Used", used.to_string(), t.ink, t))
-                .child(kv(
+                .child(line("Visible", marks.len().to_string()))
+                .child(line("Used", used.to_string()))
+                .child(line(
                     "Mean el.",
                     mean_elevation.map_or("—".into(), |e| format!("{e:.1}°")),
-                    t.ink,
-                    t,
                 )),
         )
         .child(
             col()
-                .gap(4.0)
+                .gap(gap)
                 .child(legend(t.cyan, true, "Used in PVT"))
                 .child(legend(t.cyan, false, "Visible, not used")),
         )
-        .child(el().h(1.0).w_full().fill(t.grid))
+        .child(el().h(SECTION_RULE).w_full().fill(t.grid))
         .child(focus_card);
     analysis_section("sky-plot")
         .child(heading(
