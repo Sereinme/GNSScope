@@ -36,7 +36,8 @@ fn manual_retry_and_opt_out_during_startup_check() {
     let newer = || select(release("v0.8.1"), "0.8.1-dev.1", None);
     let complete = |s: &mut SettingsWindow, automatic, result| {
         s.update = Status::Checking;
-        s.complete_check(s.update_request, automatic, result);
+        s.launch_update = automatic;
+        s.complete_check(s.update_request, result);
         std::mem::take(&mut s.update)
     };
     assert!(matches!(complete(&mut s, false, Err(())), Status::Failed));
@@ -58,10 +59,37 @@ fn manual_retry_and_opt_out_during_startup_check() {
     s.update_preferences_changed(previous);
     assert!(matches!(s.update, Status::Idle));
     s.update = Status::Checking;
-    s.complete_check(0, true, newer());
+    s.complete_check(0, newer());
     assert!(matches!(s.update, Status::Checking));
-    s.complete_check(1, true, Ok(None));
+    s.complete_check(1, Ok(None));
     assert!(matches!(s.update, Status::Current));
+}
+
+#[test]
+fn check_starts_in_app_download_on_either_route_without_install_preferences() {
+    for route in [Route::GitHub, Route::GhProxy] {
+        let mut offer = select(release("v1.0.0"), "0.8.4", Some("macos-arm64.dmg"))
+            .unwrap()
+            .unwrap();
+        offer.route = route;
+        for (launch, enabled) in [(false, false), (false, true), (true, true), (true, false)] {
+            let mut s = SettingsWindow::new();
+            s.prefs.update_route = route;
+            s.launch_update = launch;
+            s.prefs.auto_update = enabled;
+            s.update = Status::Checking;
+            assert_eq!(
+                s.accept_check(0, Ok(Some(offer.clone())), true),
+                !launch || enabled
+            );
+            assert!(!s.accept_check(0, Ok(Some(offer.clone())), true));
+            s.update = Status::Checking;
+            assert!(!s.accept_check(0, Ok(Some(offer.clone())), false));
+            s.update = Status::Checking;
+            s.failed = true;
+            assert!(!s.accept_check(0, Ok(Some(offer.clone())), true));
+        }
+    }
 }
 
 #[test]
@@ -69,21 +97,25 @@ fn changing_route_revoking_consent_or_failing_to_save_cancels_in_flight_download
     let offer = select(release("v1.0.0"), "0.8.2", Some("macos-arm64.dmg"))
         .unwrap()
         .unwrap();
-    for reason in ["route", "checks", "install", "save"] {
+    for reason in ["route", "checks", "manual", "save"] {
         let mut s = SettingsWindow::new();
         s.prefs.auto_update = true;
-        s.prefs.auto_install = true;
+        s.launch_update = reason != "manual";
         let previous = s.prefs;
         let download = Arc::new(Download::new());
         s.update = Status::Downloading(offer.clone(), 74, download.clone());
         let id = s.update_request;
         match reason {
             "route" => s.prefs.update_route = Route::GhProxy,
-            "checks" => s.prefs.auto_update = false,
-            "install" => s.prefs.auto_install = false,
+            "checks" | "manual" => s.prefs.auto_update = false,
             _ => s.failed = true,
         }
         s.update_preferences_changed(previous);
+        if reason == "manual" {
+            assert!(!download.cancelled() && matches!(s.update, Status::Downloading(..)));
+            assert_eq!(id, s.update_request);
+            continue;
+        }
         assert!(
             download.cancelled() && matches!(s.update, Status::Idle),
             "{reason}"
@@ -160,7 +192,11 @@ fn updates_exposes_only_the_actions_available_at_each_step() {
         for (state, actions) in [
             (Status::Current, "check"),
             (Status::Failed, "check manual"),
-            (Status::Available(offer.clone()), "download manual later"),
+            (Status::Available(offer.clone()), "download later"),
+            (
+                Status::Available(select(release("v1.0.0"), "0.8.0", None).unwrap().unwrap()),
+                "check manual later",
+            ),
             (
                 Status::Downloading(offer.clone(), 51, download.clone()),
                 "cancel",
@@ -169,7 +205,7 @@ fn updates_exposes_only_the_actions_available_at_each_step() {
                 Status::Downloading(offer.clone(), 100, Arc::new(Download::new())),
                 "cancel",
             ),
-            (Status::Ready(offer.clone()), "install manual later"),
+            (Status::Ready(offer.clone()), "install later"),
             (Status::Installing, ""),
             (
                 Status::Blocked(offer.clone(), Failure::RateLimit),
@@ -186,6 +222,8 @@ fn updates_exposes_only_the_actions_available_at_each_step() {
         ] {
             rt.update(move |s, _| s.update = state);
             rt.frame(0.2);
+            assert!(rt.find("pref-auto-update").is_some());
+            assert!(rt.find("pref-auto-install").is_none());
             assert_eq!(
                 rt.find("update-progress").is_some(),
                 matches!(rt.state.update, Status::Downloading(_, 51, _))

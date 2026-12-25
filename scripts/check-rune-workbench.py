@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 
-from qa_common import ROOT, checkpointed, fresh_directory
+from qa_common import ROOT, checkpointed, fresh_directory, legacy_update_controls
 
 if not __debug__:
     raise SystemExit('Native QA requires assertions. Disable -O and PYTHONOPTIMIZE.')
@@ -1863,7 +1863,7 @@ def main():
                 sections = dict(general=('language-en', 'language-zh', 'pref-restore', 'pref-launch', 'pref-events'),
                                 appearance=('scheme-system', 'scheme-light', 'scheme-dark', 'accent-teal', 'accent-rose',
                                             'palette-graphite', 'palette-classic-blue'),
-                                updates=('pref-auto-update', 'pref-auto-install', 'update-status', 'update-check',
+                                updates=('pref-auto-update', 'update-status', 'update-check',
                                          'route-github', 'route-gh-proxy'),
                                 about=('about-icon', 'about-name', 'about-purpose', 'about-version', 'about-copy',
                                        'about-author', 'about-repository', 'about-notes', 'about-updates'))
@@ -2410,18 +2410,23 @@ def main():
             assert all(about[k]['focusable'] for k in ('about-copy', 'about-notes', 'about-updates'))
             updates = prefs(case + '-updates', 'settings-about', 'about-updates', 'pref-auto-update', size='490x400', library=case)
             assert updates['update-check']['label'] == check and 'proxy-disclosure' not in updates
-            assert all(updates[k]['role'] == 'switch' and updates[k]['focusable'] for k in ('pref-auto-update', 'pref-auto-install'))
+            legacy = legacy_update_controls(about['about-version']['text'].split()[0].removeprefix('v'))
+            assert ('pref-auto-install' in updates) == legacy and 'update-manual' not in updates
+            assert updates['pref-auto-update']['role'] == 'switch' and updates['pref-auto-update']['focusable']
             query = "SELECT value FROM workbench_preferences WHERE name='interface'"
             def saved_ui():
                 return json.loads(research_rows(path / (case + '.sqlite3'), query)[0][0])
-            assert saved_ui()['auto_update'] and not saved_ui()['auto_install'] and saved_ui()['update_route'] == 'GitHub'
-            proxy = prefs(case + '-proxy', 'settings-updates', 'route-gh-proxy', 'pref-auto-install', size='490x400', library=case)
-            assert 'gh-proxy.com' in proxy['proxy-disclosure']['text'] and saved_ui()['auto_install']
+            assert saved_ui()['auto_update'] and not saved_ui().get('auto_install') and saved_ui()['update_route'] == 'GitHub'
+            assert ('auto_install' in saved_ui()) == legacy
+            toggle = ['pref-auto-install'] if legacy else []
+            proxy = prefs(case + '-proxy', 'settings-updates', 'route-gh-proxy', *toggle, size='490x400', library=case)
+            assert 'gh-proxy.com' in proxy['proxy-disclosure']['text'] and 'update-manual' not in proxy
+            assert saved_ui().get('auto_install', False) == legacy
             restart = prefs(case + '-restored', 'settings-updates', library=case)
             assert 'proxy-disclosure' in restart and saved_ui()['update_route'] == 'GhProxy'
             back = prefs(case + '-restart', 'settings-updates', 'pref-auto-update', 'route-github', 'settings-general', library=case)
             assert back['settings-title']['text'] == general['settings-title']['text']
-            assert not saved_ui()['auto_update'] and not saved_ui()['auto_install'] and saved_ui()['update_route'] == 'GitHub'
+            assert not saved_ui()['auto_update'] and not saved_ui().get('auto_install') and saved_ui()['update_route'] == 'GitHub'
         colors = set()
         for accent in ('blue', 'green', 'rose', 'violet', 'teal'):
             selected = prefs('accent-' + accent, 'settings-appearance', 'accent-' + accent)

@@ -94,7 +94,6 @@ pub struct Preferences {
     pub timeline_events: bool,
     pub restore_run: bool,
     pub auto_update: bool,
-    pub auto_install: bool,
     pub update_route: crate::updates::Route,
 }
 impl Default for Preferences {
@@ -108,7 +107,6 @@ impl Default for Preferences {
             timeline_events: true,
             restore_run: true,
             auto_update: false,
-            auto_install: false,
             update_route: Default::default(),
         }
     }
@@ -161,6 +159,7 @@ pub struct SettingsWindow {
     pub update: crate::updates::Status,
     pub(crate) pending: crate::updates::Pending,
     pub(crate) update_request: u64,
+    pub(crate) launch_update: bool,
     pub update_busy: bool,
     pub section: Section,
     pub copied: Option<bool>,
@@ -176,6 +175,7 @@ impl SettingsWindow {
             updater: None,
             pending: Default::default(),
             update_request: 0,
+            launch_update: false,
             update: if crate::updates::previous_install_failed() {
                 crate::updates::Status::InstallFailed
             } else {
@@ -197,10 +197,7 @@ impl SettingsWindow {
         self.link_failed = false;
     }
     fn sync(&mut self, prefs: Preferences, failed: bool, tx: &mut Tx) {
-        let mut previous = self.prefs;
-        // A failed write never grants installation. A successful retry is the
-        // first opportunity to start the check requested by the new setting.
-        previous.auto_install &= !self.failed;
+        let previous = self.prefs;
         self.failed = failed;
         self.prefs = prefs;
         self.update_preferences_changed(previous);
@@ -210,7 +207,6 @@ impl SettingsWindow {
     pub fn change(&mut self, tx: &mut Tx, edit: impl FnOnce(&mut Preferences)) {
         let mut next = self.prefs;
         edit(&mut next);
-        next.auto_install &= next.auto_update;
         if next == self.prefs && !self.failed {
             return;
         }
@@ -353,7 +349,6 @@ mod tests {
             timeline_events: false,
             restore_run: false,
             auto_update: true,
-            auto_install: true,
             update_route: crate::updates::Route::GhProxy,
         };
         assert!(ui.scheme.is_light(false));
@@ -616,10 +611,24 @@ mod tests {
     }
 
     #[test]
-    fn legacy_checks_never_grant_install_or_proxy_permission() {
+    fn legacy_install_flag_does_not_override_the_launch_check_or_route() {
         let ui = Preferences::decode(Some(r#"{"auto_update":true}"#), None);
-        assert!(ui.auto_update && !ui.auto_install);
+        assert!(ui.auto_update);
         assert_eq!(ui.update_route, crate::updates::Route::GitHub);
+        for enabled in [false, true] {
+            for install in [false, true] {
+                let json = serde_json::json!({"auto_update":enabled,"auto_install":install,"update_route":"GhProxy"});
+                let ui = Preferences::decode(Some(&json.to_string()), None);
+                assert_eq!(ui.auto_update, enabled);
+                assert_eq!(ui.update_route, crate::updates::Route::GhProxy);
+                assert!(
+                    serde_json::to_value(ui)
+                        .unwrap()
+                        .get("auto_install")
+                        .is_none()
+                );
+            }
+        }
     }
 
     #[test]

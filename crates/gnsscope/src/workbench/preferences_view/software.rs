@@ -258,14 +258,14 @@ pub(super) fn updates(s: &SettingsWindow, t: Theme, compact: bool) -> El {
         Status::Failed | Status::InstallFailed | Status::Blocked(..)
     );
     let message = match state {
-        Status::Idle => l.choose("Check for stable releases only", "仅检查正式版更新"),
+        Status::Idle => l.choose("Stable updates download and verify automatically.", "发现正式版更新后自动下载并验证。"),
         Status::Checking => l.choose("Checking for updates…", "正在检查更新…"),
         Status::Installing => l.choose("Preparing to install…", "正在准备安装…"),
         Status::Current => l.choose("No newer stable release is available.", "当前没有更新的正式版。"),
         Status::Failed => l.choose("Could not check for updates. Retry or change connection.", "无法检查更新，请重试或切换更新线路。"),
         Status::InstallFailed => l.choose("Could not install the update. Try again or use the official download.", "更新安装失败，请重试或使用官方下载。"),
         Status::Available(o) if !o.can_install() => l.choose("This installation needs a manual update. Keep a copy of the current version.", "当前安装方式需要手动更新，请保留现有版本的副本。"),
-        Status::Available(_) => l.choose("GNSScope will verify the package and publisher before installation.", "安装前会校验安装包和官方发布来源。"),
+        Status::Available(_) => l.choose("The update will be verified and installed on quit.", "更新将自动下载、校验，并在退出时安装。"),
         Status::Downloading(..) if cancelling => l.choose("Cancelling download…", "正在取消下载…"),
         Status::Downloading(_, 100, _) => l.choose("Verifying the package and publisher…", "正在验证安装包和发行来源…"),
         Status::Downloading(..) => l.choose("Downloading…", "正在下载…"),
@@ -278,7 +278,7 @@ pub(super) fn updates(s: &SettingsWindow, t: Theme, compact: bool) -> El {
         Status::Blocked(_, Failure::Install) => l.choose("The system installer is unavailable. Use the manual download.", "系统安装程序不可用，请手动下载。"),
         Status::Ready(..) if s.update_busy => l.choose("Pause replay, finish work and edits, then check that the library saved before retrying.", "请暂停回放，完成任务、导出和编辑，确认任务库保存正常后重试。"),
         Status::Ready(..) if s.pending.scheduled() => l.choose("Verified. GNSScope will install this update when you quit if no work is pending.", "验证通过。没有待处理工作时，退出应用将自动安装更新。"),
-        Status::Ready(..) => l.choose("Verified. Back up the run library before quitting to install the update.", "验证通过。请先备份解算任务库，再退出并安装更新。"),
+        Status::Ready(..) => l.choose("Verified. Choose Quit and install when you’re ready.", "验证通过。准备好后可选择“退出并安装”。"),
     };
     let mut controls = row().flex_wrap().gap(RELATED_GAP);
     if ready {
@@ -294,9 +294,9 @@ pub(super) fn updates(s: &SettingsWindow, t: Theme, compact: bool) -> El {
             button(
                 t,
                 "update-download",
-                if error { "Retry" } else { "Download update" },
+                if error { "Retry" } else { "Update now" },
                 true,
-                false,
+                s.failed,
             ),
             |s: &mut SettingsWindow, _| s.download_update(),
         ));
@@ -335,8 +335,8 @@ pub(super) fn updates(s: &SettingsWindow, t: Theme, compact: bool) -> El {
     if let Some(o) = offer
         && !downloading
     {
-        controls = controls
-            .child(link(
+        if !o.can_install() || matches!(state, Status::Blocked(..)) {
+            controls = controls.child(link(
                 t,
                 "update-manual",
                 if via_proxy && !unverified && o.download() != o.notes() {
@@ -345,15 +345,16 @@ pub(super) fn updates(s: &SettingsWindow, t: Theme, compact: bool) -> El {
                     "Official download"
                 },
                 if unverified { o.notes() } else { o.download() },
-            ))
-            .child(activate_control(
-                button(t, "update-later", "Later", false, false),
-                |s: &mut SettingsWindow, tx| {
-                    s.defer_update();
-                    s.navigate(Section::General);
-                    tx.focus_when_shown("settings-general", tx.by_keys());
-                },
             ));
+        }
+        controls = controls.child(activate_control(
+            button(t, "update-later", "Later", false, false),
+            |s: &mut SettingsWindow, tx| {
+                s.defer_update();
+                s.navigate(Section::General);
+                tx.focus_when_shown("settings-general", tx.by_keys());
+            },
+        ));
     }
     let status = if matches!(state, Status::Idle) {
         row()
@@ -387,7 +388,10 @@ pub(super) fn updates(s: &SettingsWindow, t: Theme, compact: bool) -> El {
         |p, v| p.update_route = v,
     );
     let automatic = if cfg!(target_os = "macos") {
-        l.choose("Download and verify in the background. Install and restart on quit when no work is pending.", "后台下载并验证，退出时安装并重启。有任务时推迟安装。")
+        l.choose(
+            "Install and restart on quit when no work is pending. You can cancel or defer.",
+            "空闲时退出将安装并重启。可取消下载或稍后更新。",
+        )
     } else {
         l.choose(
             "Open the system installer on quit. Portable packages require manual installation.",
@@ -414,20 +418,9 @@ pub(super) fn updates(s: &SettingsWindow, t: Theme, compact: bool) -> El {
             t,
             "pref-auto-update",
             "Check at launch",
-            "",
+            automatic,
             s.prefs.auto_update,
             |p| p.auto_update = !p.auto_update,
-        ))
-        .child(switch(
-            t,
-            "pref-auto-install",
-            "Download and install automatically",
-            automatic,
-            s.prefs.auto_install,
-            |p| {
-                p.auto_install = !p.auto_install;
-                p.auto_update |= p.auto_install;
-            },
         ))
 }
 
