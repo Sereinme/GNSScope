@@ -14,13 +14,13 @@ mod event_tests;
 pub(super) const NARROW_CONTROLS_WIDTH: f32 = 700.;
 
 /// L1, CM and CNAV use the same transport, with distinct automation keys.
-pub(super) fn epoch_controls(s: &State, t: Theme, gap: f32, keys: [&'static str; 4]) -> El {
+pub(super) fn epoch_controls(s: &State, t: Theme, compact: bool, keys: [&'static str; 4]) -> El {
     let [first, prev, next, last] = keys;
     let at_start = s.cursor() == 0;
     let at_end = s.cursor() >= s.last();
     let step = |key, title, icon, disabled, shortcut: &'static str, action: fn(&mut State)| {
         let item = icon_button(t, key, title, icon, false, disabled).help_keys([shortcut]);
-        activate_button(item, move |s, tx| {
+        activate_button(controls::toolbar_icon(item, compact), move |s, tx| {
             action(s);
             if tx.by_keys() && (s.cursor() == 0 || s.cursor() == s.last()) {
                 tx.return_focus(if s.cursor() == 0 { next } else { prev }, true);
@@ -29,7 +29,11 @@ pub(super) fn epoch_controls(s: &State, t: Theme, gap: f32, keys: [&'static str;
     };
     row()
         .center_y()
-        .gap(gap)
+        .gap(if compact {
+            controls::TIGHT_GAP
+        } else {
+            ITEM_GAP
+        })
         .child(step(
             first,
             "First epoch",
@@ -304,18 +308,19 @@ pub(super) fn view(s: &State, t: Theme, width: f32) -> El {
         row().child(cursor_time)
     }
     .key("timeline-readout");
-    // The minimum window keeps all replay controls on one row.
+    // Preserve the round play target and reserve space for both time readouts.
+    let tool = |button| controls::toolbar_icon(button, narrow);
     let (control_gap, related_gap, group_gap) = if narrow {
-        (0., 0., 0.)
+        (controls::TIGHT_GAP, controls::TIGHT_GAP, ITEM_GAP)
     } else if width < 780. {
-        (2., ITEM_GAP, RELATED_GAP)
+        (controls::TIGHT_GAP, ITEM_GAP, RELATED_GAP)
     } else {
         (ITEM_GAP, RELATED_GAP, GROUP_GAP)
     };
     let replay = epoch_controls(
         s,
         t,
-        control_gap,
+        width < 780.,
         ["first-epoch", "prev-epoch", "next-epoch", "last-epoch"],
     )
     .key("timeline-replay");
@@ -347,14 +352,14 @@ pub(super) fn view(s: &State, t: Theme, width: f32) -> El {
     if s.completed_run_id().is_some() && n > 0 {
         let open = s.research.panel == Some(crate::research::Panel::Notes);
         bar = bar.child(activate_button(
-            icon_button(
+            tool(icon_button(
                 t,
                 "timeline-annotations",
                 "Annotations",
                 Icon::Note,
                 open || !s.annotations().is_empty(),
                 false,
-            )
+            ))
             .expanded(open)
             .a11y_value(s.annotations().len().to_string()),
             |s, _| {
@@ -375,7 +380,7 @@ pub(super) fn view(s: &State, t: Theme, width: f32) -> El {
         .center_y()
         .gap(control_gap)
         .child(activate_button(
-            icon_button(
+            tool(icon_button(
                 t,
                 "reference-time",
                 if tr.anchor.is_some() {
@@ -386,7 +391,7 @@ pub(super) fn view(s: &State, t: Theme, width: f32) -> El {
                 Icon::MarkerA,
                 tr.anchor.is_some(),
                 false,
-            )
+            ))
             .checked(tr.anchor.is_some()),
             |s, _| {
                 s.transport.anchor = if s.transport.anchor.is_some() {
@@ -399,7 +404,7 @@ pub(super) fn view(s: &State, t: Theme, width: f32) -> El {
     if let Some(delta) = delta {
         reference = reference.child(delta);
     }
-    let metric_label = if narrow && long_window {
+    let metric_label = if narrow && (long_window || s.completed_run_id().is_some()) {
         match metric {
             Metric::Tracking => s.ui.language.choose("Tracked", "跟踪星数"),
             Metric::Power => "dBFS",
@@ -424,7 +429,14 @@ pub(super) fn view(s: &State, t: Theme, width: f32) -> El {
         .gap(control_gap)
         .ml(group_gap - related_gap)
         .child(activate_button(
-            icon_button(t, "zoom-out", "Zoom out", Icon::Minus, false, tr.level == 0),
+            tool(icon_button(
+                t,
+                "zoom-out",
+                "Zoom out",
+                Icon::Minus,
+                false,
+                tr.level == 0,
+            )),
             |s, _| s.transport.level = s.transport.level.saturating_sub(1),
         ))
         .child(
@@ -434,26 +446,26 @@ pub(super) fn view(s: &State, t: Theme, width: f32) -> El {
                 .align(rune::Align::Center),
         )
         .child(activate_button(
-            icon_button(
+            tool(icon_button(
                 t,
                 "zoom-in",
                 "Zoom in",
                 Icon::Plus,
                 false,
                 tr.level >= 8 || span < 4,
-            ),
+            )),
             |s, _| s.transport.level = (s.transport.level + 1).min(8),
         ));
     bar = bar
         .child(activate_button(
-            icon_button(
+            tool(icon_button(
                 t,
                 "events",
                 event_log_action(s),
                 Icon::Events,
                 tr.event_log,
                 false,
-            )
+            ))
             .expanded(tr.event_log)
             .controls("event-list"),
             |s, _| s.set_event_log(!s.transport.event_log),

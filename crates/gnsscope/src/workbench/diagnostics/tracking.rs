@@ -9,8 +9,9 @@ use crate::receiver::{Epoch, Run};
 use crate::telemetry::{Channel, TrackDiag};
 use crate::workbench::activate_button;
 use crate::workbench::{
-    ITEM_GAP as CONTROL_GAP, Icon, MONO, PLOT_PAD, RELATED_GAP, Theme, badge, grid, icon_button,
-    label, locked, satellite_color, scale_x, scale_y, section_stack, section_title,
+    ITEM_GAP as CONTROL_GAP, Icon, KEY_READING, MONO, NAV_DETAIL, PLOT_PAD, READING, READING_LABEL,
+    RELATED_GAP, Theme, badge, grid, icon_button, label, locked, satellite_color, scale_x, scale_y,
+    section_stack, section_title,
 };
 use rune::{El, canvas_with, col, el, row};
 
@@ -185,7 +186,7 @@ pub(super) fn view(
         badge(
             t,
             lock_ink,
-            label(format!("{count} locked"), MONO, lock_ink).key("tracking-lock-summary"),
+            label(format!("{count} locked"), NAV_DETAIL, lock_ink).key("tracking-lock-summary"),
         )
         .key("tracking-lock-badge"),
     );
@@ -206,20 +207,27 @@ pub(super) fn view(
                 .center_y()
                 .gap(CONTROL_GAP)
                 .child(el().size(1.0, 12.0).fill(t.border))
-                .child(label(format!("G{prn:02}"), MONO, satellite_color(prn, t)))
-                .child(badge(t, ink, label(status, MONO, ink)))
+                .child(label(
+                    format!("G{prn:02}"),
+                    READING,
+                    satellite_color(prn, t),
+                ))
+                .child(badge(t, ink, label(status, NAV_DETAIL, ink)))
                 .child(
                     label(
                         number(current_value.map(f64::from), decimals, ""),
-                        MONO,
-                        t.ink,
+                        KEY_READING,
+                        if current_value.is_some() {
+                            t.ink
+                        } else {
+                            t.quiet
+                        },
                     )
                     .key("tracking-selected-value"),
                 )
-                .children(
-                    (!stacked && current_value.is_some())
-                        .then(|| label(metric.unit(), MONO, t.muted).key("tracking-selected-unit")),
-                ),
+                .children(current_value.is_some().then(|| {
+                    label(metric.unit(), READING_LABEL, t.quiet).key("tracking-selected-unit")
+                })),
         );
     }
     let title = section_title(t, Icon::Trace, "Tracking history");

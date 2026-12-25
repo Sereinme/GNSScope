@@ -236,10 +236,11 @@ fn filter_bar(t: Theme, view: &EventView, lang: Language) -> El {
             .controls(PICKER)
             .expanded(open)
             .child(controls::picker_arrow(t, open, active));
-        activate_button(trigger, move |s, tx| {
+        let button = activate_button(trigger, move |s, tx| {
             s.transport.events.picker = Some(picker);
             tx.focus(format!("{key}-all"), tx.by_keys());
-        })
+        });
+        row().key(controls::menu_anchor(key)).child(button)
     };
     let raw = lang.choose("Original order", "原始顺序");
     let kind = view.kind.as_deref().map_or_else(
@@ -390,11 +391,15 @@ fn filter_menu(t: Theme, view: &EventView, rows: &Rows<'_>, lang: Language) -> O
             .h(height + 2. * RELATED_GAP)
             .min_h(0.)
             .padding(RELATED_GAP)
-            .anchored_fit(key, Side::Bottom, Align::Start, ITEM_GAP)
+            .anchored_fit(
+                controls::menu_anchor(key),
+                Side::Bottom,
+                Align::Start,
+                ITEM_GAP,
+            )
             .anchored_in("event-list")
             .anchored_round()
             .raise()
-            .transition(Transition::none())
             .modal_tx(true, close_picker)
             .modal_secondary_repost(false)
             .modal_wheel_outside(true)
@@ -790,10 +795,15 @@ pub(super) fn body(s: &State, t: Theme, cx: &Cx<State>, mut list: El) -> El {
                 }),
         );
     }
-    if let Some(menu) = menu {
-        list = list.child(menu);
-    }
-    list
+    // Event rows must update instantly while scrubbing. Keep the anchored
+    // menu outside that subtree so its entrance can run independently.
+    col()
+        .grow(1.)
+        .min_w(0.)
+        .min_h(0.)
+        .transition(Transition::none())
+        .child(list)
+        .children(menu)
 }
 
 #[cfg(test)]

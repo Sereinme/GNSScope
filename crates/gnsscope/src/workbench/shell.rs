@@ -296,7 +296,8 @@ fn analysis_content(s: &State, side: Side, t: Theme, cx: &Cx<State>) -> El {
         ),
         _ => diagnostics::view(pane, t, stacked),
     };
-    diagnostics::tracking_scroll(pane, scroll_pane(key, charts).min_w(0.))
+    let page = scroll_pane(key, charts).min_w(0.).transition(t.enter(0.72));
+    diagnostics::tracking_scroll(pane, page)
 }
 
 fn example_guide(s: &State, t: Theme, sidebar: bool) -> El {
@@ -599,13 +600,7 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, widt
     // Keep the source badge, record identity and native window controls separate.
     let tight = width - chrome.leading - chrome.trailing < 560.;
     let secondary = (compact && s.dock != Dock::Analysis) || s.experiments_open;
-    let tool = |button: El| {
-        if tight {
-            button.w(24.).min_w(24.)
-        } else {
-            button
-        }
-    };
+    let tool = |button| controls::toolbar_icon(button, tight);
     let (runs_open, config_open) = s.visible_sidebars(compact);
     let runs = icon_button(
         t,
@@ -684,7 +679,7 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, widt
         .pr(if tight { RELATED_GAP } else { PANEL_INSET } + chrome.trailing)
         .center_y()
         .gap(if tight {
-            1.
+            controls::TIGHT_GAP
         } else if compact {
             3.
         } else {
@@ -2343,6 +2338,63 @@ mod tests {
     }
 
     #[test]
+    fn pages_and_menus_enter_in_place_only_once_and_close_immediately() {
+        for reduced in [false, true] {
+            let mut rt = example_with_motion(reduced);
+            rt.on_key = Some(crate::actions::on_key);
+            let timeline = rt.presented("timeline").unwrap();
+            let enter = |rt: &mut Runtime<State>, button: &str, key: &str, hold: f64| {
+                let (x, y) = rt.find(button).unwrap();
+                rt.pointer_down(x, y);
+                rt.frame(hold);
+                rt.pointer_up(x, y);
+                rt.frame(0.);
+                let (rect, start) = rt.presented(key).unwrap();
+                rt.frame(0.035);
+                let (mid, opacity) = rt.presented(key).unwrap();
+                assert_eq!(rect, mid, "{key}");
+                if reduced {
+                    assert_eq!((start, opacity), (1., 1.), "{key}");
+                } else {
+                    assert!(
+                        0. < start && start < opacity && opacity < 1.,
+                        "{key}: {start} to {opacity}"
+                    );
+                }
+                assert_eq!(rt.presented("timeline"), Some(timeline));
+                rect
+            };
+            enter(&mut rt, "view-tracking", "Tracking", 0.);
+            enter(&mut rt, "view-acquisition", "Acquisition", 0.);
+            assert!(rt.find("Tracking").is_none());
+            settle(&mut rt);
+            let plot = rt.presented("acquisition-heatmap").unwrap();
+            press(&mut rt, "next-epoch");
+            rt.frame(0.);
+            assert_eq!(rt.presented("Acquisition").unwrap().1, 1.);
+            assert_eq!(rt.presented("acquisition-heatmap"), Some(plot));
+            for (button, key) in [
+                ("acquisition-prn", "acquisition-prn-picker"),
+                ("commands", "command-layer"),
+                ("event-type-filter", "event-filter-options"),
+            ] {
+                if button == "event-type-filter" {
+                    tap(&mut rt, "events");
+                }
+                let initial = enter(&mut rt, button, key, 0.1);
+                rt.frame(0.18);
+                assert_eq!(rt.presented(key).unwrap().0, initial, "{key}");
+                rt.key(KeyEvent {
+                    key: Key::Escape,
+                    mods: Mods::default(),
+                });
+                rt.frame(0.);
+                assert!(rt.find(key).is_none(), "{key}");
+            }
+        }
+    }
+
+    #[test]
     fn settings_has_an_idle_surface_and_returns_to_it_after_activation() {
         for reduced in [false, true] {
             let mut rt = example_with_motion(reduced);
@@ -2628,16 +2680,31 @@ mod tests {
             h <= 30.,
             "timeline controls must fit on one row, got {h} pt"
         );
+        let mut right = None;
         for key in [
             "first-epoch",
+            "prev-epoch",
             "play",
+            "next-epoch",
+            "last-epoch",
+            "play-rate",
             "cursor-time",
             "reference-time",
             "metric",
             "events",
-            "timeline-zoom",
+            "zoom-out",
+            "zoom-level",
+            "zoom-in",
         ] {
             let ([left, top, width, height], _) = rt.presented(key).unwrap();
+            if let Some(edge) = right {
+                assert!(
+                    left >= edge + controls::TIGHT_GAP - 0.1,
+                    "{key} touches its neighbour"
+                );
+            }
+            assert!(width >= 24., "{key} is only {width} pt wide");
+            right = Some(left + width);
             assert!(
                 left >= x && left + width <= x + w + 0.5 && top >= y && top + height <= y + h,
                 "{key}"

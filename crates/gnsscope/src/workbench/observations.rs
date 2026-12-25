@@ -410,9 +410,9 @@ fn kv(name: &str, value: String, ink: Color, t: Theme) -> El {
         .h(READING_HEIGHT)
         .center_y()
         .gap(RELATED_GAP)
-        .child(label(name, NAV_DETAIL, t.quiet).w(72.0))
+        .child(label(name, super::READING_LABEL, t.quiet).w(72.0))
         .child(
-            label(value, MONO, ink)
+            super::reading(t, crate::i18n::display(value), ink)
                 .grow(1.0)
                 .min_w(0.0)
                 .align(Align::End)

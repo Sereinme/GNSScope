@@ -444,8 +444,8 @@ up the accent. Label weight stays constant so a page change leaves each hit
 target in place. Narrow English layouts omit the page icons before reducing
 the text size. In the right dock, the tabs share one keyboard focus group and
 the snapshot pin remains a separate button. `choice_frame` marks the selected
-satellite with the accent outline. A filled or hollow dot records
-trace visibility independently. In Tracking the frame itself is passive. Its
+satellite with the accent outline. A line with a filled dot indicates a visible
+trace and a hollow dot indicates a hidden trace. In Tracking the frame itself is passive. Its
 two adjacent buttons toggle the trace and select the PRN respectively. Both
 retain their positions when the selection changes.
 
@@ -482,9 +482,13 @@ selection, typography and keyboard conventions to the existing dependency.
 | Switches | Configuration and [Settings](../crates/gnsscope/src/workbench/preferences_view.rs) use `switch_indicator(t, enabled)` inside the labeled `switch` row. | Bind the checked state and action on the whole row. Draft changes and saved preferences have different owners. |
 | Empty states | [Runs](../crates/gnsscope/src/workbench/archive_view.rs), Commands, event results, [Overview](../crates/gnsscope/src/workbench/observations.rs) and [single-satellite tracking](../crates/gnsscope/src/workbench/diagnostics/chart/single.rs) use `empty_message(t, message)`. | Explain what is missing and add a remedy when available. An empty search offers **Show all runs**. A missing measurement stays `—`. |
 
-The [type styles](../crates/gnsscope/src/typography.rs) use 14 pt at weight 560
-for titles, 13 pt at 400 for interface text, 11.5 pt at 400 for detail and 12 pt
-at 450 with tabular digits for measurements. `AXIS_LABEL` is 10.5 pt at 540.
+The [type styles](../crates/gnsscope/src/typography.rs) use 14 pt at weight 610
+for titles, 13 pt at 400 for interface text and 11.5 pt at 400 for detail.
+Tables use 12 pt tabular digits at weight 450. `READING` keeps that size at
+weight 600 in the PVT and Inspector columns. `reading` tones down the unit
+within a single text element so the full value remains available to assistive
+technology. The peak ratio and selected tracking value use 14 pt at weight 630.
+`AXIS_LABEL` is 10.5 pt at weight 500.
 The palette is at most 560 pt wide and maintains 16 pt side margins in a 540 pt
 window. Its 48 pt search row stays above 32 pt action rows.
 
@@ -515,8 +519,9 @@ Table rows keep their alternating fills, selection tint and column alignment
 during a press. A run and its actions menu share one hover region. Both
 Configuration and Settings use the same outlined switch and shadowed thumb.
 
-The usual 16 pt symbol sits in a 28 × 28 pt target. Narrow title bars keep the
-same glyph and reduce target width to 24 pt. `grouped_icon` uses a 28 × 24 pt
+The usual 16 pt symbol sits in a 28 × 28 pt target. Compact title and replay
+bars keep at least 2 pt between controls and reduce icon target width to 24 pt.
+Play retains its 28 pt diameter. `grouped_icon` uses a 28 × 24 pt
 target inside `segment_bar` for acquisition zoom, chart tools and spectrum
 history. Each tool keeps its own action. Box zoom and the axis editor can be
 active together, as can waterfall and peak hold.
@@ -527,6 +532,12 @@ to 90% and labeled controls to 98.5% over 65 ms. Both return to full size over
 Rune keeps the original hit area and layout throughout. A release can change
 the selected tool or replay state immediately. The next press can start during
 the return animation.
+
+Analysis pages and menus fade in at their final coordinates with a 140 ms
+critically damped spring. Each page uses its existing scroll key, so replay
+steps keep the page in place. Menus anchor to a fixed parent while the pressed
+button returns to its normal size. Dismissal is immediate. Reduce Motion shows
+the final surface on the first frame.
 
 `Theme::for_window` reads the system and runtime motion preferences in both
 windows. Reduce Motion keeps the press highlight and skips scaling and the
@@ -546,6 +557,10 @@ are 24 pt high. The pane width determines the layout before the first click.
 The tooltip retains the value and unit in both layouts.
 
 Time plots and the FFT spectrum share [major grid lines and tick placement](../crates/gnsscope/src/workbench/diagnostics/chart/axis.rs).
+Small ticks connect the labels to the axes. The zero line has more contrast
+than the grid. Tracking and C/N₀ history draw a ring at the selected satellite's
+cursor sample. Missing samples leave a gap, including at the cursor. The
+compact Tracking view reserves room for the time labels under the Y editor.
 The timeline ruler uses the same label style. Vertical endpoints use
 `Span::bound_text` so a coarse tick step preserves a fractional limit. The
 [interaction state](../crates/gnsscope/src/workbench/diagnostics/chart/interaction.rs)

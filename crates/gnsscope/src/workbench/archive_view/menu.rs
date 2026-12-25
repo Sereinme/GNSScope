@@ -1,5 +1,6 @@
 use super::*;
 use crate::projects::Editor;
+use crate::workbench::controls::menu_anchor;
 use rune::{Align, Cx, Side, Tx};
 
 #[derive(Clone, PartialEq, Eq)]
@@ -49,12 +50,13 @@ impl RunMenu {
     }
 
     pub(super) fn bind(self, control: El) -> El {
+        let anchor = menu_anchor(&self.key());
         let control = control
             .has_popup(rune::HasPopup::Menu)
             .controls("run-actions")
             .keyboard_focus_only()
             .preserve_focus_on_press(true);
-        activate_button(control, move |s, tx| {
+        let button = activate_button(control, move |s, tx| {
             let target = match self {
                 Self::Filters if s.records.is_empty() => Some("project-new".into()),
                 Self::Filters => Some("archive-all".into()),
@@ -68,7 +70,8 @@ impl RunMenu {
             if let Some(key) = target {
                 tx.focus_when_shown(key, tx.by_keys());
             }
-        })
+        });
+        row().key(anchor).child(button)
     }
 
     pub(crate) fn dismiss(s: &mut State, tx: &mut Tx) {
@@ -240,7 +243,7 @@ pub(in crate::workbench) fn overlay(s: &State, t: Theme, cx: &Cx<State>) -> Opti
         .label(menu.title(s))
         .w(200.)
         .padding(ITEM_GAP)
-        .anchored(menu.key(), Side::Bottom, Align::End, ITEM_GAP)
+        .anchored(menu_anchor(&menu.key()), Side::Bottom, Align::End, ITEM_GAP)
         .anchored_in("runs-dock")
         .anchored_round()
         .raise()

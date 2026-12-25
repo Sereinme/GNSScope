@@ -30,7 +30,8 @@ use crate::{
     i18n,
     preferences::{Palette, Preferences},
     typography::{
-        BODY, CAPTION, MONO, NAV_ACTIVE, NAV_DETAIL, NAV_LABEL, SECTION, TITLE, UI_BODY, UI_DETAIL,
+        BODY, CAPTION, KEY_READING, MONO, NAV_ACTIVE, NAV_DETAIL, NAV_LABEL, READING,
+        READING_LABEL, SECTION, TITLE, UI_BODY, UI_DETAIL,
     },
 };
 mod timeline;
@@ -53,7 +54,10 @@ const SECTION_RULE: f32 = 1.;
 const CONTROL_SIZE: f32 = 28.;
 const PLOT_PAD: f32 = 7.0;
 const SPECTRUM_FLOOR: f32 = -100.0;
-const AXIS_LABEL: TextStyle = TextStyle::new(10.5, 540.0).mono().tracking(0.08);
+const AXIS_LABEL: TextStyle = TextStyle::new(10.5, 500.0)
+    .mono()
+    .features("'tnum' 1")
+    .tracking(0.08);
 
 #[derive(Clone, Copy)]
 struct Theme {
@@ -88,6 +92,26 @@ impl Theme {
 
     fn hover_outline(self) -> Color {
         self.ink.alpha(0.24)
+    }
+
+    // Transparent guides retain their contrast on both panel and field fills.
+    fn plot_grid(self) -> Color {
+        self.ink.alpha(if self.light { 0.072 } else { 0.085 })
+    }
+
+    fn plot_axis(self) -> Color {
+        self.ink.alpha(if self.light { 0.24 } else { 0.22 })
+    }
+
+    /// Only the new keyed surface fades in. The old surface and its input
+    /// targets leave together, even when several tabs are chosen in one frame.
+    fn enter(self, opacity: f32) -> Transition {
+        let mut transition = Transition::none();
+        if !self.reduced_motion {
+            transition.insertion.opacity = opacity;
+            transition.springs.enter = rune::Spring::new(0.14, 0.);
+        }
+        transition
     }
 
     fn for_window<S: 'static>(ui: Preferences, cx: &Cx<S>) -> Self {
@@ -220,6 +244,36 @@ impl SatelliteFocus {
             normal
         }
     }
+
+    /// Separate the sample from the cursor line. A ring also identifies the
+    /// selected trace without relying on hue. Draw only for a reported sample.
+    fn cursor_mark(
+        self,
+        shape: Shape,
+        [x, y]: [f32; 2],
+        prn: u8,
+        ink: Color,
+        background: Color,
+        radius: f32,
+    ) -> Shape {
+        let disk = |shape: Shape, r: f32, color| {
+            shape.rounded_rect([x - r, y - r, r * 2., r * 2.], r, color)
+        };
+        if self.muted(prn) {
+            return disk(shape, radius * 0.64, ink);
+        }
+        let r = if self.selected(prn) {
+            radius * 1.4
+        } else {
+            radius
+        };
+        let shape = disk(disk(shape, r + 1., background), r, ink);
+        if self.selected(prn) {
+            disk(shape, r * 0.4, background)
+        } else {
+            shape
+        }
+    }
 }
 
 fn satellite_gray(t: Theme) -> Color {
@@ -245,6 +299,31 @@ fn source_title(source: &Source) -> String {
 }
 fn literal(value: impl Into<String>, style: TextStyle, ink: Color) -> El {
     text(value.into()).font(style).color(ink)
+}
+
+/// Preserve the original string for accessibility, copying and right alignment.
+/// Only style a unit attached to one number, never a timestamp or compound label.
+fn reading(t: Theme, value: String, ink: Color) -> El {
+    if value == "—" {
+        return literal(value, MONO, t.quiet);
+    }
+    let unit = value.find(|c: char| !c.is_ascii_digit() && !matches!(c, '+' | '-' | '−' | '.'));
+    if unit == Some(0) {
+        return literal(value, MONO, ink);
+    }
+    if let Some(start) = unit.filter(|&start| {
+        matches!(
+            &value[start..],
+            "°" | " m" | " m/s" | " s" | " ms" | " Hz" | " dB-Hz" | " chip" | "×" | " %"
+        )
+    }) {
+        let span = rune::Span::new(start, value.len())
+            .weight(450.)
+            .size(11.)
+            .color(t.quiet);
+        return literal(value, READING, ink).spans([span]);
+    }
+    literal(value, READING, ink)
 }
 fn input_field(t: Theme, edit: &rune::TextEdit, style: TextStyle) -> El {
     rune::text_input(edit, style)
@@ -348,11 +427,16 @@ fn row_fill(t: Theme, selected: bool, index: usize) -> Color {
     }
 }
 fn popup(t: Theme) -> El {
-    col().radius(8.).fill(t.chrome).border(1., t.border).shadow(
-        4.,
-        16.,
-        Color::BLACK.alpha(if t.light { 0.16 } else { 0.45 }),
-    )
+    col()
+        .transition(t.enter(0.45))
+        .radius(8.)
+        .fill(t.chrome)
+        .border(1., t.border)
+        .shadow(
+            4.,
+            16.,
+            Color::BLACK.alpha(if t.light { 0.16 } else { 0.45 }),
+        )
 }
 fn selection_fill(t: Theme, selected: bool) -> Color {
     if selected {
@@ -748,15 +832,19 @@ fn grid(width: f32, height: f32, columns: usize, rows: usize, t: Theme) -> Shape
     for column in 0..=columns {
         let x = scale_x(column as f32 / columns as f32, width);
         let ink = if column == columns / 2 {
-            t.border
+            t.plot_axis()
         } else {
-            t.grid
+            t.plot_grid()
         };
         shape = shape.stroke(vec![[x, PLOT_PAD], [x, height - PLOT_PAD]], 1.0, ink);
     }
     for row in 0..=rows {
         let y = scale_y(row as f32, 0.0, rows as f32, height);
-        shape = shape.stroke(vec![[PLOT_PAD, y], [width - PLOT_PAD, y]], 1.0, t.grid);
+        shape = shape.stroke(
+            vec![[PLOT_PAD, y], [width - PLOT_PAD, y]],
+            1.0,
+            t.plot_grid(),
+        );
     }
     shape
 }

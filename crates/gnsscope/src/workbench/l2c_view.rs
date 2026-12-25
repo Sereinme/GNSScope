@@ -379,7 +379,7 @@ pub(super) fn view(s: &State, data: &Snapshot, t: Theme) -> El {
         .child(timeline::epoch_controls(
             s,
             t,
-            ITEM_GAP,
+            false,
             ["l2c-first", "l2c-prev", "l2c-next", "l2c-last"],
         ))
         .child(

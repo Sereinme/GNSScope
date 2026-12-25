@@ -418,14 +418,19 @@ pub(super) fn view_with_controls(
 ) -> El {
     let id = spec.id;
     let title = spec.title;
+    let interaction = &state.diagnostics.charts.plots[id as usize];
+    let compact_tracking = id == Id::Tracking && !large && t.stacked();
     let height = if large {
         state.diagnostics.charts.expanded_height()
+    } else if compact_tracking && interaction.show_axis {
+        // Reserve 132 pt for the heading, one legend row and both tool rows,
+        // plus 28 pt for the time labels and bottom clearance at 540 × 520.
+        (state.tracking_viewport_height - 160.).clamp(144., spec.height)
     } else {
         spec.height
     };
     let fallback = Span::new(f64::from(spec.range.0), f64::from(spec.range.1));
     let marks = spec.marks.clone();
-    let interaction = &state.diagnostics.charts.plots[id as usize];
     let data = Rc::new(Data::new(state, spec, interaction));
     let x = interaction.x.unwrap_or(data.full);
     let viewport = Viewport {
@@ -498,7 +503,6 @@ pub(super) fn view_with_controls(
     } else {
         el()
     };
-    let compact_tracking = id == Id::Tracking && !large && t.content_width < 745.0;
     let mut body = col()
         .key(id.element(if shadowed {
             "inline-plot-panel"

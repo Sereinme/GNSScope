@@ -243,7 +243,7 @@ pub(super) fn view(s: &State, cm: &Preview, t: Theme) -> El {
                 .child(timeline::epoch_controls(
                     s,
                     t,
-                    ITEM_GAP,
+                    false,
                     ["first-epoch", "previous-epoch", "next-epoch", "last-epoch"],
                 ))
                 .child(
