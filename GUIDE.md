@@ -24,7 +24,7 @@ The L5 screenshots use synthetic IQ with strict health checks. [Sky recording an
 - **Linux x86_64** — The DEB and `tar.gz` require glibc 2.35 or later (`libc6 >= 2.35` on Debian and Ubuntu) and a working Vulkan driver. CI checked the unpacked packages on Ubuntu 22.04.
 - **Windows x64** — The installer and portable ZIP have no publisher signature.
 
-For a manual download, compare the file with `SHA256SUMS` from the same release. The [v0.8.4 package list](docs/validation/0.8.4/README.md#public-checksums--正式包校验值) gives sizes, hashes and build provenance. The [verification command](docs/qa.md#release-verification) checks all six downloads without installing them.
+For a manual download, compare the file with [SHA256SUMS for v0.8.5](https://github.com/Sereinme/GNSScope/releases/download/v0.8.5/SHA256SUMS) or the checksum list for the version you chose. The [verification command](docs/qa.md#release-verification) checks all six downloads without installing them.
 
 The workspace builds one desktop application, [GNSScope on Rune](crates/gnsscope/Cargo.toml). To run from source, install stable Rust and Git, plus Xcode Command Line Tools on macOS. From the repository root, run the following command.
 
@@ -47,7 +47,7 @@ On Linux, the DEB installs the launcher and GNSScope icons. For a per-user insta
 
 In 0.8.3 and later, open **Settings → Updates**. **GitHub direct** is the default. If GitHub is hard to reach, choose **gh-proxy** and check again. This sends requests for public release metadata, packages and attestations through `gh-proxy.com`. Recording paths, IQ and run history stay local. **Settings → About** shows the running version, OS and architecture offline. Published 0.8.1 and 0.8.2 builds keep [their original update controls](docs/validation/0.8.1/README.md#updates) in About.
 
-In the 0.8.5 development build, choose **Check for updates**. On either connection GNSScope downloads a newer stable installer in the app, verifies its SHA-256 and official build provenance, then schedules installation on a safe quit. Choose **Quit and install** to do it now, **Later** to skip this quit, or cancel during download. The only switch, **Check at launch**, starts the same process at launch. It defaults to off and has no effect on manual checks. The selected connection and launch preference carry over from [0.8.3 and 0.8.4](docs/validation/0.8.3/README.md#stable-updates), which had a separate automatic installation switch.
+Choose **Check for updates**. Starting in 0.8.5, GNSScope downloads a newer stable installer on either connection, verifies its SHA-256 and official build provenance, then schedules installation on a safe quit. Choose **Quit and install** to do it now, **Later** to skip this quit, or cancel during download. The only switch, **Check at launch**, starts the same process at launch. It defaults to off and has no effect on manual checks. The selected connection and launch preference carry over from [0.8.3 and 0.8.4](docs/validation/0.8.3/README.md#stable-updates), which had a separate automatic installation switch.
 
 [Back up your library](#back-up-and-roll-back) first. Pause playback and finish queued work, edits and exports. On a normal quit with no work pending and a successful save, a writable macOS app updates and restarts. Windows Setup and Linux DEB hand off to the system installer, which can request confirmation. Portable ZIP and tar.gz packages require manual installation. See [update checks and recovery](docs/validation/0.8.3/README.md#stable-updates).
 
@@ -104,7 +104,7 @@ Widen the range if the peak is near its edge. Raising the threshold can exclude 
 
 **Why are there fewer settings than for L1 C/A?** L1 C/A updates its code and carrier loops every millisecond and exposes DLL and PLL bandwidths and correlator spacing. L2C carries data on CM and tracks a CL pilot code spanning 75 intervals of 20 ms. L5 tracks the Q5 pilot with NH20 and decodes I5 data with NH10. Both receivers update tracking every 20 ms and use their own loops and loss recovery. **Fixed input and timing** lists the sample rate, IF and output interval required by each receiver.
 
-Starting with the 0.8.5 development build, **Tracking** and **Ranging and PVT** let you tighten four limits. The draft keeps the two signals' edits separate. Older runs retain their original defaults on replay and rerun.
+Starting in 0.8.5, **Tracking** and **Ranging and PVT** let you tighten four limits. The draft keeps the two signals' edits separate. Older runs retain their original defaults on replay and rerun.
 
 | Setting | Default | Range | Effect |
 | --- | ---: | ---: | --- |
@@ -153,7 +153,7 @@ The 59.96 s LabSat 4 recording yielded 54 CRC-valid frames from six satellites. 
 3. Restore the pre-upgrade set into an empty directory. Set `GNSSCOPE_RUNE_LIBRARY` to the restored SQLite **file** and launch the version that created that backup, for example [0.8.3](https://github.com/Sereinme/GNSScope/releases/tag/v0.8.3). Avoid opening the newer library with the older app.
 4. To recover runs created after the upgrade, restore the **second backup** into another empty directory. Point `GNSSCOPE_RUNE_LIBRARY` at that copy's database and launch the newer version. Keep both histories. The two libraries do not merge automatically.
 
-Check the selected run and cursor, then seek to the last L5 epoch after restarting. Keep the original IQ and matching `.LS4` INI together for reprocessing. Version 0.8.3 rejects the version 5 L5 research presets. Use 0.8.4 or later to reload them. [Upgrade and rollback results](docs/validation/0.8.4/README.md#stable-app-and-recovery--正式版复验与回退)
+Check the selected run and cursor, then seek to the last L5 epoch after restarting. Keep the original IQ and matching `.LS4` INI together for reprocessing. Version 5 L5 research presets require 0.8.4 or later. Version 6 and 7 presets with custom quality limits require 0.8.5 or later. Keep a copy of the older presets for rollback. [Upgrade and rollback checks](docs/validation/0.8.5/README.md)
 
 **L5 V01** replay and comparison show a read-only notice. The CSV dialog warns of limited integrity checks. V01 checks structure, ownership, the last epoch against SQLite and fields shared with events. It has no payload checksums. An equal-length change to a middle epoch's `q5_coherence` can pass through replay and CSV export undetected. Reprocess the original IQ as a new run for V02 checks. Replay and export preserve completed records. [Archive compatibility](docs/adr/0003-sqlite-processing-run-library.md)
 

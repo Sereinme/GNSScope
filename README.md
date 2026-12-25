@@ -62,4 +62,4 @@ With stable Rust and Git installed, run from the repository root.
 cargo run --release --locked
 ```
 
-[Installation](GUIDE.md#run-the-workbench) · [Backup and rollback](GUIDE.md#back-up-and-roll-back) · [Release checks](docs/validation/0.8.4/README.md) · [Run QA](docs/qa.md) · [Receiver source](crates/gnss-core/) · [Roadmap](docs/roadmap.md)
+[Installation](GUIDE.md#run-the-workbench) · [Backup and rollback](GUIDE.md#back-up-and-roll-back) · [Release checks](docs/validation/0.8.5/README.md) · [Run QA](docs/qa.md) · [Receiver source](crates/gnss-core/) · [Roadmap](docs/roadmap.md)
