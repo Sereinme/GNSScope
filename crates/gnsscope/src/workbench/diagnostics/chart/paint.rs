@@ -275,7 +275,7 @@ mod tests {
                         points: vec![Some([0., 40.]), None, Some([0.2, 50.])],
                     }],
                 },
-                Id::Tracking.state(&state),
+                Id::Tracking.state(state),
             )
         };
         let marks = |data: &Data, cursor| {
