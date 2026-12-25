@@ -11,24 +11,56 @@ struct Preset {
     int16: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     real: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    ls4: bool,
     receiver: Settings,
 }
 impl Preset {
     fn new(receiver: Settings, format: IqFormat) -> Self {
-        // Older builds must reject real input instead of reading it as IQ.
+        // Older builds must reject options they cannot reproduce.
         Self {
-            version: if format.is_real() { 2 } else { 1 },
+            version: if !receiver.l5_health_policy.strict() {
+                5
+            } else if format == IqFormat::Ls4Int8 {
+                4
+            } else if receiver.cnav() {
+                3
+            } else if format.is_real() {
+                2
+            } else {
+                1
+            },
             int16: format.is_int16(),
             real: format.is_real(),
-            receiver,
+            ls4: format == IqFormat::Ls4Int8,
+            receiver: receiver.resolved(),
         }
     }
 
     fn draft(self) -> Result<Draft, String> {
-        if !matches!((self.version, self.real), (1, false) | (2, true)) {
+        let research = !self.receiver.l5_health_policy.strict();
+        let valid = match self.version {
+            1 => !self.real && !self.receiver.has_cnav_search,
+            2 => self.real && !self.receiver.l2() && !self.receiver.has_cnav_search,
+            3 => !self.real && self.receiver.cnav() && self.receiver.has_cnav_search,
+            4 => {
+                self.ls4
+                    && !self.int16
+                    && !self.real
+                    && self.receiver.cnav() == self.receiver.has_cnav_search
+            }
+            5 => self.receiver.l5() && self.receiver.has_cnav_search && !self.int16 && !self.real,
+            _ => false,
+        };
+        if !valid
+            || research != (self.version == 5)
+            || (!research && self.ls4 != (self.version == 4))
+        {
             return Err("Unsupported preset version".into());
         }
-        let format = if self.int16 {
+        let format = if self.ls4 {
+            IqFormat::Ls4Int8
+        } else if self.int16 {
             IqFormat::Int16
         } else {
             IqFormat::Int8
@@ -40,7 +72,19 @@ impl Preset {
         {
             return Err("Invalid initial coordinates".into());
         }
-        let draft = Draft::new(self.receiver, format.with_real(self.real));
+        if self.receiver.cm() {
+            self.receiver.check_cm(format)?;
+        } else if self.receiver.cnav() {
+            self.receiver.check_cnav(format)?;
+        }
+        let draft = Draft::new(
+            self.receiver,
+            if self.real {
+                format.with_real(true)
+            } else {
+                format
+            },
+        );
         draft.settings()?;
         Ok(draft)
     }
@@ -406,7 +450,9 @@ fn details(s: &State, t: Theme, mut body: El) -> El {
     } else {
         "Int8"
     };
-    let layout = if format.is_real() {
+    let layout = if format == IqFormat::Ls4Int8 {
+        "LS4 I/Q"
+    } else if format.is_real() {
         "I only"
     } else {
         "interleaved I/Q"
@@ -469,6 +515,10 @@ fn details(s: &State, t: Theme, mut body: El) -> El {
     let summary = col()
         .gap(ITEM_GAP)
         .child(line("Encoding", format!("{encoding} · {layout}")))
+        .children(
+            (format == IqFormat::Ls4Int8)
+                .then(|| line("IF offset", format!("{} Hz", cfg.intermediate_frequency_hz))),
+        )
         .child(line(
             "Sampling",
             format!("{:.3} Msps", cfg.sample_rate_hz as f64 / 1e6),
@@ -484,6 +534,13 @@ fn details(s: &State, t: Theme, mut body: El) -> El {
     if cfg.l5() {
         return body
             .child(line("GPS-L5", "Q5 / I5 · NH20 / NH10 · CNAV".into()))
+            .child(
+                line(
+                    s.ui.language.choose("L5 health policy", "L5 健康检查策略"),
+                    cfg.l5_health_policy.title(s.ui.language).into(),
+                )
+                .key("draft-l5-policy"),
+            )
             .child(summary);
     }
     if cfg.l2c() {
@@ -582,6 +639,111 @@ mod tests {
     }
 
     #[test]
+    fn cnav_presets_are_versioned_and_check_fixed_fields_before_copying() {
+        use crate::config::Signal;
+        for signal in [Signal::L2c, Signal::L5] {
+            let mut draft = Draft::default();
+            draft.select_signal(signal);
+            let receiver = Settings {
+                acquisition_threshold: 22.5,
+                ..draft.settings().unwrap()
+            };
+            let encoded = serde_json::to_value(Preset::new(receiver, IqFormat::Int8)).unwrap();
+            assert_eq!(encoded["version"], 3);
+            let load = |json| serde_json::from_value::<Preset>(json).unwrap().draft();
+            assert_eq!(load(encoded.clone()).unwrap().settings().unwrap(), receiver);
+            let mut bad = encoded.clone();
+            bad["receiver"]["pvt_output_rate_ms"] = 500.into();
+            assert!(load(bad).is_err());
+            let mut old = encoded;
+            old["version"] = 1.into();
+            assert!(load(old.clone()).is_err());
+            old["receiver"]
+                .as_object_mut()
+                .unwrap()
+                .remove("has_cnav_search");
+            assert_eq!(
+                load(old).unwrap().settings().unwrap(),
+                draft.settings().unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn l5_research_presets_require_explicit_policy_and_version_five() {
+        use crate::config::{L5Policy, Signal};
+        let mut draft = Draft::default();
+        draft.select_signal(Signal::L5);
+        let strict = draft.settings().unwrap();
+        assert!(strict.l5_health_policy.strict());
+        let legacy = serde_json::to_value(strict).unwrap();
+        assert!(legacy.get("l5_health_policy").is_none());
+        assert_eq!(serde_json::from_value::<Settings>(legacy).unwrap(), strict);
+        for policy in [L5Policy::Research, L5Policy::L1Reference] {
+            draft.options.l5_health_policy = policy;
+            let settings = draft.settings().unwrap();
+            assert_eq!(settings.l5_health_policy, policy);
+            for format in [IqFormat::Int8, IqFormat::Ls4Int8] {
+                let value = serde_json::to_value(Preset::new(settings, format)).unwrap();
+                assert_eq!(value["version"], 5);
+                assert_eq!(value["receiver"]["l5_health_policy"], policy.as_str());
+                let load = |v| serde_json::from_value::<Preset>(v).unwrap().draft();
+                let copy = load(value.clone()).unwrap();
+                assert_eq!(copy.settings().unwrap(), settings);
+                assert_eq!(copy.format, format);
+                for field in ["int16", "real"] {
+                    let mut bad = value.clone();
+                    bad[field] = true.into();
+                    assert!(load(bad).is_err());
+                }
+                let mut bad = value.clone();
+                bad["version"] = if format == IqFormat::Int8 { 3 } else { 4 }.into();
+                assert!(load(bad).is_err());
+                let mut bad = value.clone();
+                bad["receiver"]["signal"] = "GPS-L2C".into();
+                assert!(load(bad).is_err());
+                let mut bad = value;
+                bad["receiver"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("l5_health_policy");
+                assert!(load(bad).is_err());
+            }
+            draft.select_signal(Signal::L2c);
+            assert!(draft.settings().unwrap().l5_health_policy.strict());
+            draft.select_signal(Signal::L5);
+            assert_eq!(draft.settings().unwrap(), strict);
+        }
+    }
+
+    #[test]
+    fn packed_presets_keep_signal_and_reject_contradictory_encodings() {
+        use crate::config::Signal;
+        let load = |json| serde_json::from_value::<Preset>(json).unwrap().draft();
+        for signal in [Signal::L1, Signal::L2c, Signal::Cm, Signal::L5] {
+            let mut draft = Draft::default();
+            draft.select_signal(signal);
+            let receiver = draft.settings().unwrap();
+            let json = serde_json::to_value(Preset::new(receiver, IqFormat::Ls4Int8)).unwrap();
+            assert_eq!(json["version"], 4);
+            let restored = load(json.clone()).unwrap();
+            assert_eq!(restored.format, IqFormat::Ls4Int8);
+            assert_eq!(restored.settings().unwrap(), receiver);
+            for (key, value) in [
+                ("ls4", false.into()),
+                ("real", true.into()),
+                ("int16", true.into()),
+                ("version", 1.into()),
+                ("version", 3.into()),
+            ] {
+                let mut bad = json.clone();
+                bad[key] = value;
+                assert!(load(bad).is_err());
+            }
+        }
+    }
+
+    #[test]
     fn presets_keep_layout_and_long_window() {
         let receiver = Settings {
             duration_ms: 3_600_000,
@@ -592,6 +754,7 @@ mod tests {
             IqFormat::Int16,
             IqFormat::RealInt8,
             IqFormat::RealInt16,
+            IqFormat::Ls4Int8,
         ] {
             let value = serde_json::to_value(Preset::new(receiver, format)).unwrap();
             assert_eq!(value.get("real").is_some(), format.is_real());

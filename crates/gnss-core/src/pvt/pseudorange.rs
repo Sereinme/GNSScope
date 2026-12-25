@@ -131,6 +131,13 @@ impl<'a, 'b> ObservablesInputBuilder<'a, 'b> {
     }
 
     pub fn build(self) -> ObservablesInputSet<'a> {
+        self.build_with_measured_phase(|_| false)
+    }
+
+    pub(crate) fn build_with_measured_phase(
+        self,
+        measured: impl Fn(u8) -> bool,
+    ) -> ObservablesInputSet<'a> {
         let mut nco_reference = Vec::new();
         let mut quantized_reference = Vec::new();
         let mut rx_rem_reference = Vec::new();
@@ -156,19 +163,31 @@ impl<'a, 'b> ObservablesInputBuilder<'a, 'b> {
                 continue;
             }
 
+            let measured = measured(snapshot.prn);
+            let mut nco_epoch = snapshot.how_epoch_rx_sample;
             if let Some(interp_tow_sow) =
                 interpolate_tow_sow(snapshot.tow_history, self.common_rx_sample)
             {
-                let how_linear_tow_sow = snapshot.tow_count as f64 * 6.0
-                    + (self.common_rx_sample - snapshot.how_epoch_rx_sample) / self.fs;
-                let delta_ms = (interp_tow_sow - how_linear_tow_sow) * 1000.0;
+                let how_sow = snapshot.tow_count as f64 * 6.0;
+                let how_linear_tow_sow =
+                    how_sow + (self.common_rx_sample - snapshot.how_epoch_rx_sample) / self.fs;
+                let tow = unwrap_sow_near(interp_tow_sow, how_linear_tow_sow);
+                let delta_ms = (tow - how_linear_tow_sow) * 1000.0;
                 tow_history_delta_min_ms = tow_history_delta_min_ms.min(delta_ms);
                 tow_history_delta_max_ms = tow_history_delta_max_ms.max(delta_ms);
+                if measured {
+                    // The fallback adds NCO phase itself. Its reference must
+                    // account for whole codes only, even across a phase wrap.
+                    let codes = ((tow - how_sow - sub_ms_offset(snapshot.code_phase_chips))
+                        / CODE_PERIOD_S)
+                        .round();
+                    nco_epoch = self.common_rx_sample - codes * CODE_PERIOD_S * self.fs;
+                }
             }
 
             nco_reference.push(TrackingObservation {
                 prn: snapshot.prn,
-                how_epoch_rx_sample: snapshot.how_epoch_rx_sample,
+                how_epoch_rx_sample: nco_epoch,
                 tow_count: snapshot.tow_count,
                 code_phase_chips: snapshot.code_phase_chips,
                 rx_sample_offset_samples: 0.0,
@@ -183,7 +202,7 @@ impl<'a, 'b> ObservablesInputBuilder<'a, 'b> {
                     / self.fs;
             quantized_reference.push(TrackingObservation {
                 prn: snapshot.prn,
-                how_epoch_rx_sample: snapshot.how_epoch_rx_sample,
+                how_epoch_rx_sample: nco_epoch,
                 tow_count: snapshot.tow_count,
                 code_phase_chips: quantized_code_phase_chips,
                 rx_sample_offset_samples: 0.0,
@@ -194,7 +213,7 @@ impl<'a, 'b> ObservablesInputBuilder<'a, 'b> {
 
             rx_rem_reference.push(TrackingObservation {
                 prn: snapshot.prn,
-                how_epoch_rx_sample: snapshot.how_epoch_rx_sample,
+                how_epoch_rx_sample: nco_epoch,
                 tow_count: snapshot.tow_count,
                 code_phase_chips: snapshot.code_phase_chips,
                 rx_sample_offset_samples: snapshot.rem_code_phase_samples,
@@ -207,10 +226,11 @@ impl<'a, 'b> ObservablesInputBuilder<'a, 'b> {
                 tow_history_code_phase.push(TowHistoryObservation {
                     prn: snapshot.prn,
                     tow_history: snapshot.tow_history,
-                    rx_sample_offset_samples: code_phase_samples_from_chips(
-                        snapshot.code_phase_chips,
-                        self.fs,
-                    ),
+                    rx_sample_offset_samples: if measured {
+                        0.0
+                    } else {
+                        code_phase_samples_from_chips(snapshot.code_phase_chips, self.fs)
+                    },
                     cn0_db_hz: snapshot.cn0_db_hz,
                     doppler_hz: snapshot.doppler_hz,
                     tracking_jitter_chips: snapshot.tracking_jitter_chips,
@@ -218,8 +238,16 @@ impl<'a, 'b> ObservablesInputBuilder<'a, 'b> {
                 tracking_timestamp.push(TrackingTimestampObservation {
                     prn: snapshot.prn,
                     tow_history: snapshot.tow_history,
-                    tracking_sample_counter: snapshot.tracking_sample_counter,
-                    rem_code_phase_samples: snapshot.rem_code_phase_samples,
+                    tracking_sample_counter: if measured {
+                        self.common_rx_sample.floor() as u64
+                    } else {
+                        snapshot.tracking_sample_counter
+                    },
+                    rem_code_phase_samples: if measured {
+                        self.common_rx_sample.fract()
+                    } else {
+                        snapshot.rem_code_phase_samples
+                    },
                     cn0_db_hz: snapshot.cn0_db_hz,
                     doppler_hz: snapshot.doppler_hz,
                     tracking_jitter_chips: snapshot.tracking_jitter_chips,
@@ -310,7 +338,10 @@ impl<'a> ObservablesBuilder<'a> {
         let (reference_raw_delta_m, reference_centered_delta_m) =
             pseudorange_delta_stats(&reference_pseudoranges, &tracking_pseudoranges);
 
-        if tracking_pseudoranges.len() >= 4 {
+        if tracking_pseudoranges.len() >= 4
+            || (!tracking_pseudoranges.is_empty()
+                && tracking_pseudoranges.len() == reference_pseudoranges.len())
+        {
             ObservablesResult {
                 source: ObservablesSource::TrackingTimestamp,
                 pseudoranges: tracking_pseudoranges,
@@ -1025,6 +1056,47 @@ mod tests {
         assert!((inputs.tracking_timestamp[0].rem_code_phase_samples - 0.25).abs() < 1e-12);
         assert!((inputs.tow_history_delta_min_ms - 0.0).abs() < 1e-9);
         assert!((inputs.tow_history_delta_max_ms - 0.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn measured_phase_is_counted_once_in_tracking_and_nco_fallback() {
+        for phase in [0.001, 0.499, 0.501, 0.999] {
+            let tow = 600.1 + phase * 0.001;
+            let tags = [
+                TowSample {
+                    rx_sample: 399_000.,
+                    tow_sow: tow - 0.001,
+                },
+                TowSample {
+                    rx_sample: 400_000.,
+                    tow_sow: tow,
+                },
+            ];
+            let snapshots = [TrackingChannelSnapshot {
+                prn: 1,
+                tow_count: 100,
+                how_epoch_rx_sample: 300_000. - phase * 1_000.,
+                tracking_sample_counter: 400_000,
+                code_phase_chips: phase * 1023.,
+                rem_code_phase_samples: 0.,
+                tow_history: &tags,
+                cn0_db_hz: 45.,
+                doppler_hz: 1000.,
+                tracking_jitter_chips: 0.,
+            }];
+            let input = ObservablesInputBuilder::new(400_000., 1e6)
+                .with_channel_snapshots(&snapshots)
+                .build_with_measured_phase(|_| true);
+            let tracking = from_tracking_timestamp_common_receive_epoch(
+                &input.tracking_timestamp,
+                400_000.,
+                1e6,
+                0.075,
+            );
+            let nco = from_common_receive_epoch(&input.nco_reference, 400_000., 1e6, 0.075);
+            assert!((tracking[0].transmit_time_sow - tow).abs() < 1e-10);
+            assert!((nco[0].transmit_time_sow - tow).abs() < 1e-10);
+        }
     }
 
     #[test]

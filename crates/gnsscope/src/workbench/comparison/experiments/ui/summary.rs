@@ -8,7 +8,15 @@ fn differences(a: &Record, b: &Record, l: Language) -> Vec<String> {
             out.push(format!("{label}  {x} → {y} {unit}"))
         }
     };
-    let (x, y) = (a.settings, b.settings);
+    let (x, y) = (a.settings.resolved(), b.settings.resolved());
+    if x.l5() && y.l5() {
+        compare(
+            l.choose("L5 health", "L5 健康检查"),
+            x.l5_health_policy.title(l).into(),
+            y.l5_health_policy.title(l).into(),
+            "",
+        );
+    }
     compare(
         l.choose("Signal", "信号"),
         x.signal.title().into(),
@@ -22,7 +30,10 @@ fn differences(a: &Record, b: &Record, l: Language) -> Vec<String> {
         "",
     );
     for f in Field::ALL {
-        let (_, title, unit) = f.info();
+        let (_, mut title, unit) = f.info();
+        if x.cnav() && y.cnav() {
+            title = f.title(x.signal);
+        }
         compare(&i18n::translated(l, title), x.value(f), y.value(f), unit);
     }
     let on = |b| {
@@ -204,6 +215,15 @@ fn table(s: &State, t: Theme, r: &report::Report, i: usize, base: usize) -> El {
         format!("{:.1}%", 100. * a.matched as f64 / a.fixes as f64)
     };
     if let Some(index) = a.index {
+        let policy = record.settings.l5_health_policy;
+        block = block.child(
+            literal(
+                policy.description(l),
+                UI_DETAIL,
+                if policy.strict() { t.muted } else { t.amber },
+            )
+            .wrap(),
+        );
         if index.v01 {
             block = block.child(l2c_view::v01_notice(s, t).key(format!("experiments-v01-{id}")));
         }

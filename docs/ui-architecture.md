@@ -6,7 +6,40 @@ receiver results for live inspection and archived replay. The desktop and storag
 in [ADR-0006](adr/0006-rune-signal-workbench.md) and
 [ADR-0003](adr/0003-sqlite-processing-run-library.md).
 
+## L2C and L5 acquisition settings
+
+In **New analysis**, choose **L2C → Positioning** or **L5**. Edit the coarse
+acquisition search in **Configuration**. The receiver rejects values between
+grid points. Narrowing the search can miss satellites. Raising the minimum
+peak-to-mean power ratio can reject weak signals. A shorter blind rescan
+interval increases work for satellites that have yet to lock.
+
+| Parameter | L2C | L5 |
+| --- | --- | --- |
+| Doppler half-width | 25–10000 Hz in 25 Hz steps, default 5000 Hz | 500–10000 Hz in 500 Hz steps, default 5000 Hz |
+| Min peak / mean | 15–100, default 15 | 3.4–100, default 3.4 |
+| Blind rescan | 160–60000 ms in 160 ms steps, default 11520 ms | 1000–60000 ms in 1000 ms steps, default 5000 ms |
+
+The frequency limit applies to coarse acquisition. Refinement and tracking can
+follow a carrier beyond it. Previously locked channels retain their recovery
+schedule. With no locks, L5 searches all PRNs every second. Both receivers
+process the full recording and publish every 200 ms, including a shorter final
+epoch when necessary.
+
+New runs and queued jobs store the chosen search. **Copy to draft** restores
+the three values and **Run again** creates a separate record. Older L2C and L5
+records use the historical defaults above for display and reruns. Their stored
+L1 placeholders and results remain unchanged. Configurable L2C and L5 JSON
+presets use version 3 so earlier builds reject unsupported settings.
+
 ## Standalone GPS L2C
+
+The signal selector offers **L1 C/A**, **L2C** and **L5**. L2C carries navigation
+data on CM (civil moderate) and a pilot on CL (civil long). Selecting L2C or
+opening a recognized L2C recording defaults to multi-satellite **Positioning**.
+Choose **L2C → CM diagnostic** and a single PRN (1–32) for acquisition and
+tracking without ranging or positioning. Copying or rerunning a saved
+`GPS-L2CM` record retains its mode and PRN.
 
 Choose **L2C** in **Configuration** for a 10.23 Msps zero-IF recording with signed
 interleaved Int8 I/Q. The [desktop adapter](../crates/gnsscope/src/l2c.rs)
@@ -35,6 +68,12 @@ The [L5 timeline](../crates/gnsscope/src/workbench/l2c_view/l5.rs) previews the 
 At a no-fix epoch, inspect Q5 locks, I5 CRC-valid frames, MT10 health and qualified ranges. The status distinguishes no tracking, all signals unhealthy, pending health, rejected solutions and too few qualified ranges. The [LabSat 4 over-the-air test](roadmap.md#gps-l5-validation) is an unhealthy negative case only. All 54 frames passed CRC and all 12 MT10 messages excluded L5 ranging. Healthy synthetic IQ yielded fixes. Accuracy and sustained positioning on healthy over-the-air L5 remain unverified.
 
 ## Workbench
+
+The skippable launch animation holds the dial for 450 ms, draws the orbit and
+pauses on the completed mark before docking it in the title bar. It takes about
+2.8 seconds at normal frame rates. Restoring a saved run continues behind it.
+Click or press Escape to skip the animation without cancelling the restore.
+The startup preference and the system Reduce Motion setting both bypass it.
 
 - **Runs** shows the current job, pending queue, and searchable library. **New analysis**
   opens an editable draft. The [draft](../crates/gnsscope/src/workbench/draft.rs)
@@ -84,7 +123,15 @@ At a no-fix epoch, inspect Q5 locks, I5 CRC-valid frames, MT10 health and qualif
   `Palette` defaults to `Graphite` and also offers `ClassicBlue`
   (Classic blue). `Scheme` selects System, Light, or Dark independently of the
   palette. The default scheme is Dark, and the accent is a separate preference.
-  **About** shows the running Cargo version, platform and architecture locally.
+  **About** pairs the application icon and name with a local illustration of a GPS
+  satellite above Earth. The sky follows the light or dark scheme. The purpose,
+  version, platform, architecture and author are available offline. The copy
+  button beside the version copies the build details. The author's GitHub avatar
+  ships with the app. The [GitHub mark](../licenses/octicons-MIT.txt) identifies the repository.
+  The author row opens [Wenhao Li's GitHub profile](https://github.com/Sereinme),
+  and the repository row opens [Sereinme/GNSScope](https://github.com/Sereinme/GNSScope).
+  Each link shows its destination on hover or keyboard focus. Click it or press
+  Enter or Space to request the browser. **Update settings** stays in the app.
   **Updates** owns the connection, consent, progress and recovery controls.
 
 At widths below 1080 pt, Runs, Analysis, and the right sidebar switch as alternate
@@ -498,7 +545,7 @@ inserts a terminal record when a job completes, fails, or is cancelled. Complete
 jobs carry a serialized `Run` snapshot for replay, and failed or cancelled jobs
 carry summary information. For L5, the snapshot holds the last epoch and references
 [segmented event and epoch files](adr/0003-sqlite-processing-run-library.md) written during processing.
-For [backup and rollback](../README.md#back-up-and-roll-back), close all writers and save the database, any `-wal` and `-shm` files and every `<database>.l5-<id>/` tree together. Preserve the pre-upgrade and post-upgrade sets separately. Use a copy of the newer set to review records created after the upgrade. A process exit
+For [backup and rollback](../GUIDE.md#back-up-and-roll-back), close all writers and save the database, any `-wal` and `-shm` files and every `<database>.l5-<id>/` tree together. Preserve the pre-upgrade and post-upgrade sets separately. Use a copy of the newer set to review records created after the upgrade. A process exit
 before the terminal write leaves no replayable checkpoint for that active job.
 Pending queue entries are stored separately as a preference. The library stores
 source metadata and derived results, while the original IQ stays in its source file.

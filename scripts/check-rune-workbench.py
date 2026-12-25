@@ -64,6 +64,8 @@ def check_titlebar(elements, name):
     keys.update({e['key']: e for e in elements if e.get('key') and e['path'].startswith('workbench/workbench-header/')})
     width, height = keys['workbench']['rect'][2:]
     bar, logo, commands = keys['workbench-titlebar'], keys['workbench-logo'], keys['commands']
+    word = keys['workbench-name']
+    assert word['text'] == 'GNSScope' and word['rect'][2] > 60 and not word.get('textCut'), name
     bar_h = bar['rect'][3]
     assert bar['rect'][1] == 0 and abs(bar_h - 44) <= TOLERANCE and abs(bar['rect'][2] - width) <= TOLERANCE, (name, bar['rect'])
     gear = keys['open-settings']
@@ -102,7 +104,7 @@ def check_titlebar(elements, name):
         assert any(e.get('key') == 'observations-panel' for e in elements), name
     if width == 540:
         assert 'export' not in keys, name
-    row = [keys[k] for k in ('workbench-logo', 'nav-runs', 'nav-analysis', *current, 'signal-heading',
+    row = [keys[k] for k in ('workbench-logo', 'workbench-name', 'nav-runs', 'nav-analysis', *current, 'signal-heading',
                              'source-type', 'navigation-back', 'navigation-forward', 'export',
                              'experiments-toggle', 'commands', 'nav-config', 'focus-layout', 'open-settings') if k in keys]
     for e in row:
@@ -1116,7 +1118,8 @@ def check_inspector(render, path):
             if pane == 'draft':
                 fixed |= {'draft-footer', 'draft-source', 'start-analysis'} | examples
                 assert start['config-row-prn']['rect'][3] == start['config-prn']['rect'][3]
-                for key in ('signal-l1ca', 'signal-l2cm', 'signal-l2c', 'signal-l5'):
+                assert 'signal-l2cm' not in start and 'l2c-mode' not in start
+                for key in ('signal-l1ca', 'signal-l2c', 'signal-l5'):
                     visible_in(start, key, 'signal-selector')
                     assert start[key]['rect'][1] == start[first]['rect'][1]
                     assert start[key]['label'] == start[key]['help']
@@ -1140,18 +1143,68 @@ def check_inspector(render, path):
             elif pane == 'draft':
                 assert end[last]['role'] == 'switch' and end[last]['focusable']
 
-    for key, panel in [('signal-l2cm', 'cm-configuration'), ('signal-l2c', 'l2c-configuration'),
-                       ('signal-l5', 'l5-configuration')]:
-        other = render('draft-' + key, 'new-analysis', key, library='inspector-1080', size='1080x520')
-        visible_in(other, panel, 'draft-scroll')
-        visible_in(other, 'start-analysis', 'draft-footer')
-        assert ('config-prn' in other) == (key == 'signal-l2cm')
-        assert not examples & other.keys()
+    for width, edit in [(540, ('nav-runs', 'new-analysis')), (1080, ('new-analysis',))]:
+        for steps, panel in [(('signal-l2c',), 'l2c-configuration'),
+                             (('signal-l2c', 'l2c-cm-diagnostic'), 'cm-configuration'),
+                             (('signal-l2c', 'l2c-cm-diagnostic', 'l2c-positioning'), 'l2c-configuration'),
+                             (('signal-l5',), 'l5-configuration')]:
+            other = render(f'draft-{width}-{steps[-1]}', *edit, *steps,
+                           library=f'inspector-{width}', size=f'{width}x520')
+            visible_in(other, panel, 'draft-scroll')
+            visible_in(other, 'start-analysis', 'draft-footer')
+            cm = panel == 'cm-configuration'
+            assert ('config-prn' in other) == cm and 'signal-l2cm' not in other
+            fields = ('doppler-max', 'threshold', 'cold-interval-ms')
+            if cm:
+                assert all('config-' + field not in other for field in fields)
+            else:
+                l5 = panel == 'l5-configuration'
+                defaults = ('5000', '3.4', '5000') if l5 else ('5000', '15', '11520')
+                limits = ('500–10000', '3.4–100', '1000–60000') if l5 else ('25–10000', '15–100', '160–60000')
+                for field, value, limit in zip(fields, defaults, limits):
+                    key = 'config-' + field
+                    visible_in(other, key, 'draft-scroll')
+                    visible_in(other, 'range-' + field, 'draft-scroll')
+                    assert other[key]['focusable'] and other[key]['text'] == value
+                    assert limit in other['range-' + field]['text']
+                assert 'cnav-output' in other and 'config-doppler-step' not in other
+                assert 'config-sample-rate' not in other and 'config-pvt-output-rate-ms' not in other
+                if len(steps) == 1:
+                    x, y, w, h = other['draft-scroll']['rect']
+                    scroll = dict(t=.6 + len(edit + steps) * .55, type='scroll', x=x + w / 2, y=y + h / 2, dy=-2000)
+                    case = f'draft-{width}-{steps[-1]}-timing'
+                    end = render(case, *edit, *steps, events=[scroll], capture_at=scroll['t'] + 1,
+                                 library=f'inspector-{width}', size=f'{width}x520')
+                    check_same_rects(other, end, case, ('draft-scroll', 'draft-footer', 'start-analysis'))
+                    visible_in(end, 'cnav-output', 'draft-scroll')
+                    elements = json.loads((path / (case + '.tree.json')).read_text())['elements']
+                    for value in ('200 ms', '30.69 Msps' if l5 else '10.23 Msps', '500 Hz' if l5 else '25 Hz'):
+                        item, = (e for e in elements if 'draft-scroll/' in e['path'] and e.get('text') == value)
+                        visible_in(dict(end, fixed=item), 'fixed', 'draft-scroll')
+            if panel != 'l5-configuration':
+                assert other['signal-l2c']['fill'] != '#00000000'
+                assert (other['l2c-cm-diagnostic']['fill'] != '#00000000') == cm
+                assert (other['l2c-positioning']['fill'] != '#00000000') != cm
+                for k in ('l2c-positioning', 'l2c-cm-diagnostic', 'l2c-components'):
+                    visible_in(other, k, 'draft-scroll')
+                assert all(k in other['l2c-components']['text'] for k in ('CM', 'CL'))
+            else:
+                assert 'l2c-mode' not in other
+            assert not examples & other.keys()
 
     raw = path / ('north-station-' + '采样-' * 12 + '20261223.dat')
     raw.write_bytes(bytes(2048))
     drop = dict(t=.25, drop_files={'paths': [str(raw)], 'at': [650, 250]})
     options = dict(library='inspector-1080', size='1080x520')
+    for band in ('l2c', 'l5'):
+        invalid_search = render('draft-invalid-' + band, events=[drop,
+            dict(t=.8, type='tap', key='signal-' + band), dict(t=1.3, type='tap', key='config-doppler-max'),
+            dict(t=1.5, type='key', name='a', cmd=True), dict(t=1.7, type='type', text='501')],
+            capture_at=2.5, **options)
+        assert not invalid_search['start-analysis']['focusable']
+        assert 'Doppler' in invalid_search['draft-error']['text']
+        assert invalid_search['run-sample-rate']['text'] == ('10.230 Msps' if band == 'l2c' else '30.690 Msps')
+        visible_in(invalid_search, 'draft-error', 'draft-footer')
     valid = render('draft-long', events=[drop], capture_at=1.2, **options)
     assert valid['draft-source']['help'] == raw.name and valid['start-analysis']['focusable']
     assert valid['draft-filename']['text'] == raw.name and valid['draft-filename']['help'] == str(raw)
@@ -1812,7 +1865,8 @@ def main():
                                             'palette-graphite', 'palette-classic-blue'),
                                 updates=('pref-auto-update', 'pref-auto-install', 'update-status', 'update-check',
                                          'route-github', 'route-gh-proxy'),
-                                about=('about-version', 'about-copy', 'about-notes', 'about-updates'))
+                                about=('about-icon', 'about-name', 'about-purpose', 'about-version', 'about-copy',
+                                       'about-author', 'about-repository', 'about-notes', 'about-updates'))
                 active, = (s for s in sections if f'settings-{s}-page' in keys)
                 controls = ('settings-title', 'settings-heading', 'settings-reset', *(f'settings-{s}' for s in sections))
                 for section in sections:
@@ -1821,6 +1875,38 @@ def main():
                     assert (tab['fill'] != '#00000000') == (section == active), (name, section)
                 for control in sections[active]:
                     visible_in(keys, control, active + '-scroll')
+                if active == 'about':
+                    assert keys['settings-heading']['role'] == 'heading'
+                    assert keys['about-name']['text'] == 'GNSScope'
+                    assert not any(e.get('text') in ('About GNSScope', '关于 GNSScope') for e in data['elements'])
+                    visible_in(keys, 'about-sky', 'settings-window')
+                    sky_x, _, sky_w, sky_h = keys['about-sky']['rect']
+                    assert abs(sky_w - 2.5 * sky_h) < TOLERANCE and abs(sky_x + sky_w - w) < TOLERANCE, name
+                    assert sky_x >= keys['about-scroll']['rect'][0] - TOLERANCE, name
+                    # Keep the heading left of the solar arrays, starting at 62% of the artwork.
+                    for key in ('about-icon', 'about-name', 'about-purpose'):
+                        visible_in(keys, key, 'settings-heading')
+                        x, _, width, _ = keys[key]['rect']
+                        assert x + width <= sky_x + 0.62 * sky_w, (name, key)
+                    assert keys['about-author-name']['text'] == 'Wenhao Li'
+                    assert keys['about-handle']['text'] == '@Sereinme'
+                    assert keys['about-repository-name']['text'] == 'Sereinme/GNSScope'
+                    assert keys['about-author-title']['text'] in ('Author', '作者')
+                    assert 'GPS' in keys['about-purpose']['text']
+                    visible_in(keys, 'about-handle', 'about-author')
+                    requested = []
+                    for key, url in [('about-author', 'https://github.com/Sereinme'),
+                                     ('about-repository', 'https://github.com/Sereinme/GNSScope')]:
+                        assert keys[key]['focusable'] and keys[key]['role'] == 'link'
+                        assert keys[key]['help'] == url
+                        visible_in(keys, key + '-icon', key)
+                        x, _, width, height = keys[key + '-icon']['rect']
+                        assert width == height and width >= 28 and x + width < keys[key + '-name']['rect'][0], name
+                        visible_in(keys, key + '-name', key)
+                        visible_in(keys, key + '-title', key)
+                        if key in taps:
+                            requested.append(url)
+                    assert re.findall(r'rune: open_url (\S+)', run.stderr) == requested
                 for key in controls:
                     inside(keys[key], w, h, name)
                 if MACOS:
@@ -2223,8 +2309,8 @@ def main():
         check_run_actions(render, path)
         check_sparse_replay(render_case, path)
 
-        def prefs(name, *taps, size='744x488', library='ui'):
-            return render(name, *taps, library=library, settings=True, size=size)
+        def prefs(name, *taps, size='744x488', library='ui', scale=1):
+            return render(name, *taps, library=library, settings=True, size=size, scale=scale)
 
         check_inspector(render_case, path)
         check_workspace(render, render_case, path)
@@ -2245,18 +2331,26 @@ def main():
                     assert screen['workbench']['fill'] == settings['settings-window']['fill'], name
                     check_partitions(screen, name)
                     check_timeline(screen, name, 0, 12_000)
+                    for n in (1, 2):
+                        toggled = render_case(f'{name}-toggle-{n}', *(['nav-runs'] * n), size=size, library=case)
+                        check_same_rects(screen, toggled, name, ('workbench-logo', 'workbench-name'))
+                        assert toggled['signal-heading']['text'] == screen['signal-heading']['text']
+                        assert toggled['nav-runs']['expanded'] == (screen['nav-runs']['expanded'] ^ (n == 1))
             assert len(backgrounds) == 2, language
 
-        sweep = render('launch-sweep', size='540x520', launch_at=0.40)
-        held = render('launch-held', launch_at=1.18)
+        start = render('launch-start', size='540x520', launch_at=0.05)
+        pause = render('launch-pause', size='540x520', launch_at=0.40)
+        sweep = render('launch-sweep', size='540x520', launch_at=0.95)
+        held = render('launch-held', launch_at=1.92)
+        assert start['launch-star']['rect'] == pause['launch-star']['rect'] != sweep['launch-star']['rect']
         assert held['launch-wordmark']['text'] == 'GNSScope'
         assert held['launch-star']['rect'][2] > sweep['launch-star']['rect'][2]
         if MACOS:
             assert sweep['skip-launch']['rect'][1] >= 44
         # Match the visible SVG canvas, not the smaller titlebar layout slot.
         for size, scale in (('540x520', 1), ('1080x760', 2), ('1568x900', 1)):
-            mid = render('flight-' + size, size=size, scale=scale, launch_at=1.4)
-            dock = render('land-' + size, size=size, scale=scale, launch_at=1.66)
+            mid = render('flight-' + size, size=size, scale=scale, launch_at=2.45)
+            dock = render('land-' + size, size=size, scale=scale, launch_at=2.78)
             x, y, w, h = mid['launch-mark']['rect']
             gx, gy, gw, gh = dock['workbench-glyph']['rect']
             ax, ay, aw, ah = mid['launch-art']['rect']
@@ -2269,13 +2363,22 @@ def main():
                 assert frame['workbench-glyph']['layerOpacity'] == 0, size
                 assert frame['launch-mark']['layerOpacity'] == 1, size
             assert dock['launch-mark']['rect'] == dock['workbench-glyph']['rect'], size
-        for screen in (render('launch-end', launch_at=1.8),
-                       render('launch-skip-flight', 'skip-launch', launch_at=1.55, first_tap=1.4),
+        for screen in (render('launch-end', launch_at=2.95),
+                       render('launch-skip-flight', 'skip-launch', launch_at=2.6, first_tap=2.45),
                        render('launch-esc', launch_at=0.6, escape=True),
                        render('launch-skip', 'skip-launch', launch_at=0.6)):
             assert 'launch-screen' not in screen and 'open-iq' not in screen
             assert screen['workbench-glyph']['layerOpacity'] == 1
             assert screen['cursor-time']['text'] == 'T + 4.000 s'
+        seed = render('launch-seed', 'demo-observations', 'next-epoch')
+        assert seed['cursor-time']['text'] == 'T + 4.100 s'
+        for size in ('540x520', '1568x900'):
+            for at in (1.92, 2.95):
+                # Reopen the same library. render_case intentionally omits saved cursors.
+                restored = render(f'launch-restore-{size}-{at}', size=size, library='launch-seed', launch_at=at)
+                assert ('launch-screen' in restored) == (at == 1.92)
+                assert restored['current-run-1']['text'] == '#1'
+                assert restored['cursor-time']['text'] == seed['cursor-time']['text']
         prefs('disable-launch', 'pref-launch', library='motion')
         assert 'launch-screen' not in render('motion-off', library='motion', launch_at=0.6)
         prefs('enable-launch', 'pref-launch', 'language-zh', 'settings-appearance', 'scheme-light', library='motion')
@@ -2285,13 +2388,25 @@ def main():
         assert default['settings-title']['text'] == 'Settings'
         assert prefs('appearance-default', 'settings-appearance')['active-accent']['text'] == 'Teal'
         prefs('small-settings', size='490x400')
+        for language in ('en', 'zh'):
+            for scheme in ('light', 'dark'):
+                lib = f'credits-{language}-{scheme}'
+                for size in ('744x488', '490x400'):
+                    view = prefs(lib + '-' + size, 'language-' + language, 'settings-appearance',
+                                 'scheme-' + scheme, 'settings-about', size=size, library=lib)
+                    assert view['about-author-title']['text'] == ('作者' if language == 'zh' else 'Author')
+                    retina = prefs(lib + '-' + size + '-2x', 'settings-about', size=size, library=lib, scale=2)
+                    assert retina['about-sky']['rect'] == view['about-sky']['rect']
+                    assert retina['settings-heading']['label'] == view['settings-heading']['label']
+                for key in ('about-author', 'about-repository'):
+                    prefs(lib + '-' + key, 'settings-about', key, library=lib, size='490x400')
         for language, scheme, title, check in [('en', 'dark', 'About GNSScope', 'Check for updates'),
                                                ('zh', 'light', '关于 GNSScope', '检查更新')]:
             case = f'about-{language}'
             general = prefs(case + '-initial', 'language-' + language, 'settings-appearance', 'scheme-' + scheme, library=case)
             about = prefs(case, 'settings-about', size='490x400', library=case)
             assert about['settings-window']['fill'] == general['settings-window']['fill']
-            assert about['settings-heading']['text'] == title
+            assert about['settings-heading']['label'] == title
             assert all(about[k]['focusable'] for k in ('about-copy', 'about-notes', 'about-updates'))
             updates = prefs(case + '-updates', 'settings-about', 'about-updates', 'pref-auto-update', size='490x400', library=case)
             assert updates['update-check']['label'] == check and 'proxy-disclosure' not in updates

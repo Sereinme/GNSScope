@@ -19,6 +19,7 @@ fn l5_failed_history_preserves_prior_view_and_retries_the_original_row() {
     let dir = std::path::PathBuf::from(dir);
     let sample = FS / 5 + 3;
     let row = |t| Epoch {
+        l5_health_policy: None,
         sample: t,
         processed_samples: t,
         status: "tracking".into(),
@@ -272,6 +273,56 @@ fn delete_record_drops_a_completed_but_unapplied_replay() {
     assert_eq!(s.cursor(), 23);
     assert_eq!(s.loading_replay(), None);
     assert_eq!(s.failed_replay(), None);
+}
+
+#[test]
+fn startup_animation_and_replay_restoration_are_independent() {
+    use rune::{Env, Key, KeyEvent, Mods, Runtime};
+    for (skip, reduced, fail) in [
+        (true, false, false),
+        (false, false, true),
+        (false, true, false),
+    ] {
+        let (mut s, db) = fixture();
+        let rx = s.controlled_worker();
+        if fail {
+            db.execute("UPDATE analysis_runs SET snapshot='{'", [])
+                .unwrap();
+        }
+        s.restore_session();
+        s.launch = workbench::Launch::animation();
+        let mut rt = Runtime::new(s, workbench::view, (540., 520.), Env::default());
+        rt.on_key = Some(actions::on_key);
+        rt.set_system_reduced_motion(reduced);
+        rt.frame(0.);
+        assert_eq!(rt.find("launch-screen").is_some(), !reduced);
+        assert_eq!(rt.find("replay-cancel-3").is_some(), reduced);
+        if skip {
+            rt.key(KeyEvent {
+                key: Key::Escape,
+                mods: Mods::default(),
+            });
+            rt.frame(0.02);
+            assert!(rt.find("launch-screen").is_none());
+            assert!(rt.find("replay-cancel-3").is_some());
+        }
+        assert_eq!(rt.state.loading_replay(), Some(3));
+        rt.update(|s, _| s.drain_replays(&rx));
+        rt.frame(0.02);
+        if fail {
+            assert!(rt.find("launch-screen").is_some());
+            rt.key(KeyEvent {
+                key: Key::Escape,
+                mods: Mods::default(),
+            });
+            rt.frame(0.02);
+            assert!(rt.find("replay-retry-1").is_some());
+        } else {
+            assert_eq!(rt.state.completed_run_id(), Some(3));
+            assert_eq!(rt.state.cursor(), 40);
+        }
+        assert!(rt.state.launch.is_none());
+    }
 }
 
 #[test]

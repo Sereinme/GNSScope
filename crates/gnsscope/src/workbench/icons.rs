@@ -68,6 +68,7 @@ outlines! {
     Follow => "M16 3V17 M3 10H12 M8 6L12 10L8 14",
     Clock => "M18 10A8 8 0 1 1 2 10A8 8 0 1 1 18 10Z M10 5.5V10L13.5 12",
     Info => "M18 10A8 8 0 1 1 2 10A8 8 0 1 1 18 10Z M10 9V14 M10 6V6.2",
+    External => "M5 15L15 5 M6.5 5H15V13.5",
     Theme => "M10 2A8 8 0 1 1 10 18A8 8 0 1 1 10 2Z M10 3.65A6.35 6.35 0 0 0 10 16.35Z",
     Focus => "M3 8V5Q3 3 5 3H8 M12 3H15Q17 3 17 5V8 M17 12V15Q17 17 15 17H12 M8 17H5Q3 17 3 15V12",
     SaveLayout => "M4 3H14L17 6V16Q17 17 16 17H4Q3 17 3 16V4Q3 3 4 3Z M6 3V8H13V3 M6 17V12H14V17",
@@ -144,6 +145,10 @@ fn press_feedback(button: El, t: Theme, scale: f32, disabled: bool) -> El {
 }
 
 /// Use a smaller movement on wide controls so captions stay legible.
+pub(super) fn row_feedback(button: El, t: Theme, disabled: bool) -> El {
+    press_feedback(button, t, 0.985, disabled)
+}
+
 pub(super) fn with_leading_icon(
     button: El,
     t: Theme,
@@ -151,7 +156,7 @@ pub(super) fn with_leading_icon(
     ink: Color,
     disabled: bool,
 ) -> El {
-    press_feedback(button, t, 0.985, disabled).child(icon.draw(16., ink))
+    row_feedback(button, t, disabled).child(icon.draw(16., ink))
 }
 
 pub(super) fn help_look(t: Theme) -> rune::HelpLook {

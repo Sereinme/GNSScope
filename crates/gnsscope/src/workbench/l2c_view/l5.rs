@@ -61,35 +61,42 @@ pub(super) fn summary(s: &State, e: &Epoch, t: Theme) -> El {
     let mut locks = 0;
     let mut frames = 0u128;
     let mut healthy = 0;
-    let mut rejected = 0;
+    let mut unhealthy = 0;
+    let mut admitted = 0;
     let mut ranges = 0;
     for c in &e.channels {
         let Some(p) = &c.pilot else { continue };
         locks += 1;
         frames += u128::from(c.frames);
         match p.healthy {
-            Some(true) => {
-                healthy += 1;
-                if c.ephemeris && c.pseudorange_m.is_some_and(|n| n.0.is_finite() && n.0 > 0.) {
-                    ranges += 1;
-                }
-            }
-            Some(false) => rejected += 1,
+            Some(true) => healthy += 1,
+            Some(false) => unhealthy += 1,
             None => (),
         }
+        if p.admitted(e.policy()) {
+            admitted += 1;
+            if c.ephemeris && c.pseudorange_m.is_some_and(|n| n.0.is_finite() && n.0 > 0.) {
+                ranges += 1;
+            }
+        }
     }
-    let waiting = locks - healthy - rejected;
+    let waiting = locks - healthy - unhealthy;
     let reason = if locks == 0 {
         l.choose(
             "No Q5 tracking data at this epoch.",
             "本历元没有 Q5 跟踪数据。",
         )
-    } else if rejected == locks {
+    } else if admitted == 0 && waiting == 0 && e.policy() == L5Policy::L1Reference {
+        l.choose(
+            "No fix · MT10 reports unhealthy L1 on every tracked satellite.",
+            "未定位 · 所有跟踪卫星的 MT10 均指示 L1 不健康。",
+        )
+    } else if admitted == 0 && waiting == 0 {
         l.choose(
             "No fix · MT10 excludes all tracked signals from ranging.",
             "未定位 · MT10 将全部跟踪信号标为不健康，无法用于测距。",
         )
-    } else if healthy == 0 {
+    } else if admitted == 0 {
         l.choose(
             "No fix · Waiting for MT10 to confirm signal health.",
             "未定位 · 等待 MT10 确认信号健康状态。",
@@ -115,7 +122,7 @@ pub(super) fn summary(s: &State, e: &Epoch, t: Theme) -> El {
     let mut health = Vec::new();
     for (count, title) in [
         (healthy, l.choose("healthy", "健康")),
-        (rejected, l.choose("unhealthy", "不健康")),
+        (unhealthy, l.choose("unhealthy", "不健康")),
         (waiting, l.choose("pending", "等待")),
     ] {
         if count > 0 {
@@ -135,12 +142,15 @@ pub(super) fn summary(s: &State, e: &Epoch, t: Theme) -> El {
             l.choose("I5 CRC-valid frames", "I5 校验通过帧"),
             frames.to_string(),
         ))
-        .child(metric("l5-health", "MT10", health.join(" · ")))
+        .child(metric("l5-health", "MT10 · L5", health.join(" · ")))
         .child(metric(
             "l5-ranges",
             l.choose("Qualified ranges", "合格伪距"),
             ranges.to_string(),
         ));
+    if e.solution.is_some() {
+        return metrics;
+    }
     let mut missing = row().flex_wrap().gap(GROUP_GAP);
     for (key, name) in [
         ("l2c-position", l.choose("Position", "位置")),
@@ -340,6 +350,7 @@ mod tests {
                 l5: true,
                 archive_id: Some(1),
                 epochs: vec![Epoch {
+                    l5_health_policy: None,
                     sample: end,
                     processed_samples: end,
                     status: "tracking".into(),

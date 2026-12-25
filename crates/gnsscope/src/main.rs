@@ -401,6 +401,8 @@ impl State {
     }
 
     fn open_draft(&mut self) {
+        // A fresh analysis always requires an explicit research opt-in.
+        self.draft.options.l5_health_policy = Default::default();
         self.cancel_replay();
         self.reset_cursor();
         self.selection = Selection::Draft;
@@ -415,11 +417,12 @@ impl State {
             Some(Source::File { path, .. }) => Some(path.clone()),
             _ => None,
         };
-        self.draft = Draft::new(self.shown_settings(), format);
+        let settings = self.shown_settings();
+        self.open_draft();
+        self.draft = Draft::new(settings, format);
         if let Some(path) = &self.draft_path {
             self.draft.bind_recording(path);
         }
-        self.open_draft();
     }
 
     fn start_demo(&mut self) {

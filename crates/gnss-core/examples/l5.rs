@@ -8,7 +8,8 @@ use std::{
 };
 fn main() -> io::Result<()> {
     let mut args = std::env::args_os().skip(1);
-    let mut input = File::open(args.next().expect("IQ file"))?;
+    let path = PathBuf::from(args.next().expect("IQ file"));
+    let mut input = gnss_core::io::labsat::Recording::cnav(&path, true)?;
     let dir = PathBuf::from(args.next().expect("new output directory"));
     std::fs::create_dir(&dir)?;
     let file = |s: &str| File::create_new(dir.join(s)).map(BufWriter::new);
@@ -43,7 +44,7 @@ fn main() -> io::Result<()> {
     }
     let mut archive =
         l5::archive::Writer::create(&dir.join("segments"), l5::archive::DEFAULT_SPAN)?;
-    let expected = input.metadata()?.len() / 2;
+    let expected = input.byte_len() / 2;
     let n = l5::process(input, &AtomicBool::new(false), |e| {
         archive.epoch(&e)?;
         for ev in e.events {

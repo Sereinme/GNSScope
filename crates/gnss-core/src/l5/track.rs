@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    nav::cnav::{Decoder, Link},
+    nav::cnav::Decoder,
     pvt::{normalize_gps_time, GpsTime},
 };
 use std::f64::consts::TAU;
@@ -66,10 +66,18 @@ fn correlate<const FULL: bool>(
     (out, energy as f64)
 }
 
+#[derive(Clone, Copy)]
+struct Pilot {
+    nh: usize,
+    hz: f64,
+    power: f32,
+    coherent_fraction: f32,
+}
+
 // The Q5 replica should fit NH20 better than a repeated I5 secondary code.
 // Score both over identical 20 ms windows, including the adjacent carrier
 // hypotheses. A wrong code can have a convincing peak at a *different* bin.
-fn sync(prompts: &[Z; 100], nh10_peak: &mut f32) -> Option<(usize, f64, f32)> {
+fn sync(prompts: &[Z; 100], nh10_peak: &mut f32) -> Option<Pilot> {
     let total = prompts.iter().map(|z| z.norm_sqr()).sum::<f32>();
     let mut best = (0, 0., 0.);
     let mut scores = [0f32; 20];
@@ -107,7 +115,12 @@ fn sync(prompts: &[Z; 100], nh10_peak: &mut f32) -> Option<(usize, f64, f32)> {
         }
     }
     scores[best.0] = 0.;
-    (best.2 > 4. * total && best.2 > 1.25 * scores.into_iter().fold(0., f32::max)).then_some(best)
+    (best.2 > 4. * total && best.2 > 1.25 * scores.into_iter().fold(0., f32::max)).then(|| Pilot {
+        nh: best.0,
+        hz: best.1,
+        power: best.2,
+        coherent_fraction: best.2 / (20. * total),
+    })
 }
 
 // Unlike a scalar coherence threshold, competing NH phases can identify
@@ -126,17 +139,48 @@ fn phase_wins(prompts: &[Z; 20], nh: usize, power: f32) -> bool {
 fn all_secondary_offsets_and_absent_pilot() {
     let detect = |prompts: &[Z; 100]| {
         let mut other = 0.;
-        sync(prompts, &mut other).filter(|&(_, _, p)| p > other)
+        sync(prompts, &mut other).filter(|p| p.power > other)
     };
     assert!(detect(&[Z::default(); 100]).is_none());
     assert!(detect(&[Z::new(1., 0.); 100]).is_none());
     for n in 0..20 {
         let prompts =
             std::array::from_fn(|j| phasor(0.08 * j as f64) * (-NH20[(j + n) % 20] as f32));
-        let (offset, hz, _) = detect(&prompts).unwrap();
-        assert_eq!((offset, hz), (n, 80.));
+        let pilot = detect(&prompts).unwrap();
+        assert_eq!((pilot.nh, pilot.hz), (n, 80.));
         let wrong = std::array::from_fn(|j| phasor(-0.12 * j as f64) * NH10[(j + n) % 10] as f32);
         assert!(detect(&wrong).is_none());
+    }
+}
+
+#[test]
+fn half_khz_alias_with_a_one_sample_pcps_rounding_error() {
+    // PCPS integrates the first 12 ms. At 2.84 kHz the code drifts by
+    // almost one sample in that interval, before NH confirmation begins.
+    for (prn, direction, nh) in [(8, -1., 2), (19, 1., 16)] {
+        let q = code(SignalId::GpsL5Q, prn).unwrap();
+        let hz = direction * 2840.;
+        let lag = 1217;
+        let mut iq = vec![Z::default(); 122 * MS];
+        let step = phasor(hz / FS as f64);
+        for (ms, block) in iq.as_chunks_mut::<MS>().0.iter_mut().enumerate() {
+            let mut carrier = phasor(ms as f64 * hz / 1000.);
+            for (k, sample) in block.iter_mut().enumerate() {
+                let t = ((ms * MS + k) as f64 - lag as f64) * (1. + hz / RF);
+                let at = (t.round() as isize + (20 * MS) as isize) as usize;
+                let sign = NH20[(nh + at / MS) % 20];
+                *sample = carrier * f32::from(q[at % MS / 3] * sign);
+                carrier *= step;
+            }
+        }
+        let peak = Peak {
+            prn,
+            delay: (lag as f64 - direction) as usize,
+            hz: direction * 3000.,
+            ratio: 1000.,
+        };
+        let track = Track::acquire(&iq, 0, peak, 0, HealthPolicy::Strict).unwrap();
+        assert_eq!((track.hz, track.row.nh20 as usize), (hz, nh));
     }
 }
 
@@ -220,7 +264,13 @@ impl Track {
         }
     }
 
-    pub fn acquire(x: &[Z], start: u64, p: Peak, segment: u64) -> Option<Self> {
+    pub fn acquire(
+        x: &[Z],
+        start: u64,
+        p: Peak,
+        segment: u64,
+        policy: HealthPolicy,
+    ) -> Option<Self> {
         let replica = |id| {
             code(id, p.prn)
                 .unwrap()
@@ -233,9 +283,9 @@ impl Track {
         let lag = if p.delay == 0 { MS } else { p.delay };
         // An NH phase shifted by ten chips can imitate a half-kHz offset.
         // Re-mix both adjacent bins and compare coherent pilot power.
-        let mut winner = None;
+        let mut candidates = [None; 3];
         let mut nh10_peak = 0.;
-        for hz in [p.hz, p.hz - 500., p.hz + 500.] {
+        for (candidate, hz) in candidates.iter_mut().zip([p.hz, p.hz - 500., p.hz + 500.]) {
             let mut prompts = [Z::default(); 100];
             // Leave the PCPS interval out. A complete NH20 period preserves
             // the phase at the first tracked primary-code boundary.
@@ -251,13 +301,12 @@ impl Track {
                 );
                 *prompt = z[1];
             }
-            if let Some((nh, df, power)) = sync(&prompts, &mut nh10_peak) {
-                if winner.is_none_or(|(_, _, v)| power > v) {
-                    winner = Some((nh, hz + df, power));
-                }
-            }
+            *candidate = sync(&prompts, &mut nh10_peak).map(|s| Pilot { hz: hz + s.hz, ..s });
         }
-        let (nh, hz, power) = winner?;
+        let pilots = candidates.into_iter().flatten();
+        let strongest = pilots
+            .clone()
+            .reduce(|a, b| if b.power > a.power { b } else { a })?;
         // A chance fit among the many phase/frequency trials can be strong
         // relative to the prompt sequence but weak relative to the input.
         // Apply the tracking power floor over all five periods before Lock.
@@ -266,9 +315,24 @@ impl Track {
             .iter()
             .map(|z| f64::from(z.norm_sqr()))
             .sum();
-        if power <= nh10_peak || f64::from(power) < 6. * energy {
+        let clears_gates = |s: &Pilot| s.power > nh10_peak && f64::from(s.power) >= 6. * energy;
+        if !clears_gates(&strongest) {
             return None;
         }
+        // Bin-specific code rates round to different sample boundaries. An
+        // alias can therefore have more prompt energy even though the true
+        // NH phase explains more of its own energy. Resolve only this pair,
+        // allowing one 10 Hz residual step, after both clear the raw gates.
+        let mut winner = strongest;
+        for other in pilots.filter(clears_gates) {
+            if strongest.nh.abs_diff(other.nh) == 10
+                && ((strongest.hz - other.hz).abs() - 500.).abs() <= 10.
+                && other.coherent_fraction > winner.coherent_fraction
+            {
+                winner = other;
+            }
+        }
+        let Pilot { nh, hz, .. } = winner;
         let next = (start + lag as u64) as f64;
         let row = Channel {
             prn: p.prn,
@@ -282,6 +346,7 @@ impl Track {
             symbols: 0,
             frames: 0,
             health: None,
+            l1_health: None,
             ephemeris: false,
             last: None,
             code_time: None,
@@ -302,7 +367,7 @@ impl Track {
             soft: 0.,
             partial: 0,
             origin: 0.,
-            nav: Decoder::for_link(p.prn, Link::L5I),
+            nav: Decoder::for_l5(p.prn, policy),
             anchor: None,
         })
     }
@@ -320,8 +385,9 @@ impl Track {
             self.row.frames += 1;
             self.row.frame_start = Some(f.start_sample);
             self.row.last = Some((f.message_type, f.next_tow_s));
-            if f.message_type == 10 {
-                self.row.health = Some(f.bits[53] == 0);
+            if let Some((l5, l1)) = f.mt10_health() {
+                self.row.health = Some(l5);
+                self.row.l1_health = Some(l1);
                 let week = f.bits[38..51].iter().fold(0u16, |v, &b| v * 2 + b as u16);
                 self.anchor = Some((
                     self.row.symbols - 600,

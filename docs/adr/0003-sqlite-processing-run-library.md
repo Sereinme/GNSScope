@@ -58,13 +58,22 @@ checksums. Even a successful `--verify` on each stream cannot establish the
 original value. Use an independent copy to check it. Reprocessing the original
 IQ creates a new V02 run and leaves the existing history intact.
 
+Since 0.8.4, each new L5 epoch records the selected `l5_health_policy` and
+the L1 and L5 flags from the same MT10 when known. Run settings omit the
+strict default. The reader checks the policy against the saved settings,
+SQLite tail and each requested epoch. The existing event stream retains the
+raw CNAV bits. An older epoch without a policy is strict and retains its
+original CSV schema. The reader never infers missing L1 flags. Changing the
+policy requires a new run. Non-strict receiver presets use version 5 so an
+older build rejects the preset instead of silently using its default.
+
 Close all writers before upgrading and again before rolling back. Each time,
 copy the database, any `-wal` and `-shm` files and every `<database>.l5-<id>/`
 tree, including `epochs/`, to a separate directory. Preserve names and keep IQ
 separately. Restore each set into its own empty working directory. Point
 `GNSSCOPE_RUNE_LIBRARY` at the restored pre-upgrade database for the old app
 and at the saved 0.8.0 library's working copy for newer runs. Preserve both
-histories. See the [rollback steps](../../README.md#back-up-and-roll-back).
+histories. See the [rollback steps](../../GUIDE.md#back-up-and-roll-back).
 
 To exercise the index without IQ, use a fresh directory from the
 repository root. These commands generate synthetic publications, verify the

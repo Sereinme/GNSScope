@@ -184,6 +184,10 @@ pub enum PvtCandidateDisposition {
     Available,
     NonConverged,
     QualityRejected,
+    /// Four independent ranges fit four unknowns without a redundancy check.
+    NeedFifthSatellite,
+    /// No consistent first fix passed the checks without a position prior.
+    ColdStartRejected,
     Unavailable,
 }
 
@@ -597,6 +601,34 @@ pub struct ContinuousPvtRunner {
     hatch: Option<HatchSmoother>,
     kalman: Option<PositionVelocityKalman>,
     last_accepted_position: Option<AcceptedPosition>,
+    sample_clock_origin: Option<f64>,
+}
+
+/// Time since the first IQ sample and the trailing Doppler window, if used.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SampleTime {
+    pub elapsed_s: f64,
+    pub doppler_average_s: Option<f64>,
+}
+
+/// An L1 epoch uses the latest transmit time plus a nominal flight time as
+/// its receiver clock. This origin moves even with a perfect oscillator.
+/// Doppler advances on the IQ sample clock, so remove the common offset for
+/// both filters and restore it before comparing candidates in the same epoch.
+#[derive(Debug, Clone, Copy)]
+struct FilterEpoch {
+    sample: SampleTime,
+    offset_s: f64,
+}
+
+impl FilterEpoch {
+    fn new(origin: &mut Option<f64>, sample: SampleTime, receive_time_sow: f64) -> Self {
+        let start = *origin.get_or_insert(receive_time_sow - sample.elapsed_s);
+        Self {
+            sample,
+            offset_s: wrapped_gps_time_delta_s(receive_time_sow, start + sample.elapsed_s),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -606,6 +638,20 @@ struct AcceptedPosition {
 }
 
 impl ContinuousPvtRunner {
+    pub(crate) fn reset_carrier_arc(&mut self, prn: u8) {
+        if let Some(hatch) = &mut self.hatch {
+            hatch.reset_prn(prn);
+        }
+    }
+
+    /// A complete outage breaks both the carrier smoothing arc and the
+    /// position constraint used for a four-satellite continuation.
+    pub(crate) fn reset_after_outage(&mut self) {
+        if self.last_accepted_position.is_some() {
+            *self = Self::new(self.config.clone());
+        }
+    }
+
     pub fn new(config: ContinuousPvtConfig) -> Self {
         let hatch = config.hatch.clone().map(HatchSmoother::new);
         let kalman = config.kalman.clone().map(PositionVelocityKalman::new);
@@ -614,7 +660,32 @@ impl ContinuousPvtRunner {
             hatch,
             kalman,
             last_accepted_position: None,
+            sample_clock_origin: None,
         }
+    }
+
+    pub(crate) fn solve_streaming_epoch(
+        &mut self,
+        epoch: &PseudorangeEpoch,
+        sample: SampleTime,
+        ephemerides: &EphemerisMap,
+        catalog: &EphemerisCatalog,
+        iono: &IonoParams,
+    ) -> Option<ContinuousPvtEpochResult> {
+        let selection = self.config.ephemeris_selection.clone();
+        self.solve_epochs_with_ephemerides(
+            std::iter::once((epoch, Some(sample))),
+            |ranges| {
+                if catalog.is_empty() {
+                    Cow::Borrowed(ephemerides)
+                } else {
+                    Cow::Owned(ephemeris_map_for_pseudoranges(ranges, catalog, &selection))
+                }
+            },
+            iono,
+            [0.; 3],
+        )
+        .pop()
     }
 
     pub fn solve_epochs(
@@ -627,7 +698,7 @@ impl ContinuousPvtRunner {
         rx_alt_m: f64,
     ) -> Vec<ContinuousPvtEpochResult> {
         self.solve_epochs_with_ephemerides(
-            epochs,
+            epochs.iter().map(|epoch| (epoch, None)),
             |_| Cow::Borrowed(ephemerides),
             iono,
             [rx_lat_rad, rx_lon_rad, rx_alt_m],
@@ -645,7 +716,7 @@ impl ContinuousPvtRunner {
     ) -> Vec<ContinuousPvtEpochResult> {
         let selection_config = self.config.ephemeris_selection.clone();
         self.solve_epochs_with_ephemerides(
-            epochs,
+            epochs.iter().map(|epoch| (epoch, None)),
             |pseudoranges| {
                 Cow::Owned(ephemeris_map_for_pseudoranges(
                     pseudoranges,
@@ -658,9 +729,9 @@ impl ContinuousPvtRunner {
         )
     }
 
-    fn solve_epochs_with_ephemerides<'a>(
+    fn solve_epochs_with_ephemerides<'a, 'e>(
         &mut self,
-        epochs: &[PseudorangeEpoch],
+        epochs: impl Iterator<Item = (&'e PseudorangeEpoch, Option<SampleTime>)>,
         select_ephemerides: impl FnMut(&[Pseudorange]) -> Cow<'a, EphemerisMap>,
         iono: &IonoParams,
         rx_lla: [f64; 3],
@@ -686,13 +757,20 @@ impl ContinuousPvtRunner {
                     &wls,
                 )
             },
-            |pseudoranges, ephemerides| match (ambiguity.as_ref(), apriori_ecef) {
-                (Some(config), Some(ecef)) => {
-                    let predicted =
-                        predicted_pseudoranges_for_ambiguity(pseudoranges, ephemerides, ecef);
-                    resolve_integer_ms_ambiguities(pseudoranges, &predicted, config.max_shift_ms)
-                }
-                _ => pseudoranges.to_vec(),
+            |pseudoranges, ephemerides| {
+                let ranges = match (ambiguity.as_ref(), apriori_ecef) {
+                    (Some(config), Some(ecef)) => {
+                        let predicted =
+                            predicted_pseudoranges_for_ambiguity(pseudoranges, ephemerides, ecef);
+                        resolve_integer_ms_ambiguities(
+                            pseudoranges,
+                            &predicted,
+                            config.max_shift_ms,
+                        )
+                    }
+                    _ => pseudoranges.to_vec(),
+                };
+                (ranges, apriori_ecef.is_none())
             },
             |pseudoranges, ephemerides, previous| {
                 let config = ambiguity
@@ -751,18 +829,19 @@ impl ContinuousPvtRunner {
         V: FnMut(&[Pseudorange], &PvtSolution) -> Option<VelocitySolution>,
     {
         self.solve_epochs_inner(
-            epochs,
+            epochs.iter().map(|epoch| (epoch, None)),
             |_| Cow::Owned(EphemerisMap::new()),
             |pseudoranges, _| solve(pseudoranges),
-            |pseudoranges, _| pseudoranges.to_vec(),
+            // Custom solvers own their observation model and constraints.
+            |pseudoranges, _| (pseudoranges.to_vec(), false),
             |_, _, _| None,
             |pseudoranges, solution, _| velocity(pseudoranges, solution),
         )
     }
 
-    fn solve_epochs_inner<'a, S, F, P, R, V>(
+    fn solve_epochs_inner<'a, 'e, S, F, P, R, V>(
         &mut self,
-        epochs: &[PseudorangeEpoch],
+        epochs: impl Iterator<Item = (&'e PseudorangeEpoch, Option<SampleTime>)>,
         mut select_ephemerides: S,
         mut solve: F,
         mut preprocess: P,
@@ -772,7 +851,7 @@ impl ContinuousPvtRunner {
     where
         S: FnMut(&[Pseudorange]) -> Cow<'a, EphemerisMap>,
         F: FnMut(&[Pseudorange], &EphemerisMap) -> PvtSolution,
-        P: FnMut(&[Pseudorange], &EphemerisMap) -> Vec<Pseudorange>,
+        P: FnMut(&[Pseudorange], &EphemerisMap) -> (Vec<Pseudorange>, bool),
         R: FnMut(
             &[Pseudorange],
             &EphemerisMap,
@@ -783,13 +862,13 @@ impl ContinuousPvtRunner {
         let position_quality = self.config.position_quality.clone();
         let mut last_accepted_position = self.last_accepted_position;
         let results = epochs
-            .iter()
             .enumerate()
-            .map(|(epoch_index, epoch)| {
+            .map(|(epoch_index, (epoch, sample_time))| {
                 let ephemerides = select_ephemerides(&epoch.pseudoranges);
                 let gps_week =
                     consistent_gps_week(&ephemerides, self.config.gps_week_rollover_reference);
-                let mut raw_pseudoranges = preprocess(&epoch.pseudoranges, &ephemerides);
+                let (mut raw_pseudoranges, no_prior) =
+                    preprocess(&epoch.pseudoranges, &ephemerides);
                 let mut solve_raw =
                     |pseudoranges: &[Pseudorange]| solve(pseudoranges, &ephemerides);
                 let mut raw_solution =
@@ -824,7 +903,21 @@ impl ContinuousPvtRunner {
                         raw_acceptable = true;
                     }
                 }
-                let raw_candidate_disposition = if !raw_solution.converged {
+                // Test the PRNs retained by WLS, after health, elevation and
+                // exclusion checks. Do not seed Hatch, Kalman or the next epoch
+                // with an exactly determined, unaided L1 cold start.
+                let cold = no_prior && last_accepted_position.is_none();
+                let raw_candidate_disposition = if cold
+                    && (raw_solution.n_sats == 4
+                        || (raw_solution.converged
+                            && raw_solution.used_prns.iter().collect::<BTreeSet<_>>().len() < 5))
+                {
+                    raw_solution.converged = false;
+                    PvtCandidateDisposition::NeedFifthSatellite
+                } else if cold && raw_solution.n_sats >= 5 && !raw_acceptable {
+                    raw_solution.converged = false;
+                    PvtCandidateDisposition::ColdStartRejected
+                } else if !raw_solution.converged {
                     PvtCandidateDisposition::NonConverged
                 } else if !raw_acceptable {
                     raw_solution.converged = false;
@@ -847,6 +940,13 @@ impl ContinuousPvtRunner {
                 let raw_velocity_solution = raw_velocity.accepted;
                 let raw_velocity_for_kalman = raw_velocity.kalman;
 
+                let filter_epoch = sample_time
+                    .zip(receive_time_sow)
+                    .filter(|_| raw_solution.converged)
+                    .map(|(sample, rx)| {
+                        FilterEpoch::new(&mut self.sample_clock_origin, sample, rx)
+                    });
+
                 let (
                     smoothed_pseudoranges,
                     smoothed_solution,
@@ -856,7 +956,12 @@ impl ContinuousPvtRunner {
                     smoothed_velocity_for_kalman,
                 ) = match self.hatch.as_mut() {
                     Some(hatch) if raw_solution.converged => {
-                        let smoothed = hatch.smooth_epoch(&raw_pseudoranges);
+                        let smoothed = match filter_epoch {
+                            Some(t) => {
+                                hatch.smooth_epoch_at(&raw_pseudoranges, t.sample, t.offset_s)
+                            }
+                            None => hatch.smooth_epoch(&raw_pseudoranges),
+                        };
                         let smoothed_ephemerides = select_ephemerides(&smoothed);
                         let mut solve_smoothed = |pseudoranges: &[Pseudorange]| {
                             solve(pseudoranges, &smoothed_ephemerides)
@@ -921,6 +1026,7 @@ impl ContinuousPvtRunner {
                 };
                 let kalman_solution = update_kalman(
                     self.kalman.as_mut(),
+                    filter_epoch,
                     &raw_pseudoranges,
                     &raw_solution,
                     raw_velocity_for_kalman.as_ref(),
@@ -998,6 +1104,7 @@ fn ephemeris_map_for_pseudoranges(
 
 fn update_kalman(
     kalman: Option<&mut PositionVelocityKalman>,
+    filter_epoch: Option<FilterEpoch>,
     raw_pseudoranges: &[Pseudorange],
     raw_solution: &PvtSolution,
     raw_velocity: Option<&VelocitySolution>,
@@ -1010,7 +1117,18 @@ fn update_kalman(
         Some(solution) if solution.converged => (solution, smoothed_velocity.or(raw_velocity)),
         _ => (raw_solution, raw_velocity),
     };
-    kalman.update(epoch_time_sow, position, velocity)
+    let Some(t) = filter_epoch else {
+        return kalman.update(epoch_time_sow, position, velocity);
+    };
+    let mut result = kalman.update_with_bias(
+        t.sample.elapsed_s,
+        position,
+        velocity,
+        position.clock_bias_s - t.offset_s,
+    )?;
+    result.clock_bias_s += t.offset_s;
+    result.epoch_time_sow = epoch_time_sow;
+    Some(result)
 }
 
 fn has_apriori(rx_lat_rad: f64, rx_lon_rad: f64, rx_alt_m: f64) -> bool {
@@ -1272,6 +1390,92 @@ mod tests {
     use super::*;
     use crate::nav::ephemeris::ephemeris_catalog_from_map;
     use crate::pvt::PvtSatelliteDiagnostic;
+
+    #[test]
+    fn reacquisition_starts_a_new_carrier_arc_only_for_the_affected_prn() {
+        let mut runner = ContinuousPvtRunner::new(ContinuousPvtConfig {
+            hatch: Some(Default::default()),
+            ..Default::default()
+        });
+        let first = four_prns(20_000_000., 100.);
+        runner.hatch.as_mut().unwrap().smooth_epoch(&first);
+        runner.reset_carrier_arc(2);
+        let next = four_prns(20_000_100., 101.);
+        let result = runner.hatch.as_mut().unwrap().smooth_epoch(&next);
+        for (range, original) in result.iter().zip(&next) {
+            assert_eq!(
+                range.pseudorange_m == original.pseudorange_m,
+                range.prn == 2
+            );
+        }
+    }
+
+    #[test]
+    fn sample_clock_preserves_drift_across_anchor_changes_and_week_rollover() {
+        // The physical clock gains 12 m/s. The much larger reference shifts
+        // move all code ranges together but have no Doppler counterpart.
+        let drift = 12.0;
+        for hatch in [None, Some(HatchConfig::default())] {
+            let mut runner = ContinuousPvtRunner::new(ContinuousPvtConfig {
+                hatch,
+                kalman: Some(Default::default()),
+                ..Default::default()
+            });
+            for (elapsed, shift) in [(0., 0.), (0.2, 0.002), (0.7, -0.001), (1.5, 0.004)] {
+                let bias = 0.005 + elapsed * drift / C_LIGHT + shift;
+                let gps = wrap_gps_sow(604_799.5 + elapsed - elapsed * drift / C_LIGHT);
+                let rx = wrap_gps_sow(gps + bias);
+                let mut ranges = four_prns(20e6 + C_LIGHT * bias, rx);
+                for range in &mut ranges {
+                    range.doppler_hz = -drift * 1_575_420_000. / C_LIGHT;
+                    range.transmit_time_sow = wrap_gps_sow(rx - range.pseudorange_m / C_LIGHT);
+                }
+                let epoch = PseudorangeEpoch {
+                    pseudoranges: ranges,
+                };
+                let result = runner
+                    .solve_epochs_inner(
+                        std::iter::once((
+                            &epoch,
+                            Some(SampleTime {
+                                elapsed_s: 37.25 + elapsed,
+                                doppler_average_s: None,
+                            }),
+                        )),
+                        |_| Cow::Owned(EphemerisMap::new()),
+                        |ranges, _| PvtSolution {
+                            clock_bias_s: (ranges[0].pseudorange_m - 20_001_000.) / C_LIGHT,
+                            ..solved(4)
+                        },
+                        |ranges, _| (ranges.to_vec(), false),
+                        |_, _, _| None,
+                        |_, _, _| {
+                            Some(VelocitySolution {
+                                clock_drift_mps: drift,
+                                clock_drift_sps: drift / C_LIGHT,
+                                ..velocity_solution(4, 0.)
+                            })
+                        },
+                    )
+                    .pop()
+                    .unwrap();
+                assert_original_pseudoranges(&result, &epoch);
+                let kalman = result.kalman_solution.as_ref().unwrap();
+                assert_eq!(kalman.epoch_time_sow, rx);
+                assert!((kalman.clock_drift_sps * C_LIGHT - drift).abs() < 0.05);
+                let output = result.to_output();
+                assert_eq!(output.solution_kind, PvtEpochSolutionKind::Kalman);
+                assert_eq!(output.time.receiver_time_sow, Some(rx));
+                assert!((output.time.corrected_gps_time_sow.unwrap() - gps).abs() < 1e-9);
+                for candidate in output.candidates {
+                    assert!((candidate.receiver_clock_bias_s - bias).abs() < 1e-9);
+                }
+            }
+            assert!(runner.sample_clock_origin.is_some());
+            runner.reset_after_outage();
+            assert!(runner.sample_clock_origin.is_none());
+        }
+    }
 
     #[test]
     fn test_continuous_runner_solves_raw_and_smoothed_epochs() {
@@ -2029,6 +2233,87 @@ mod tests {
             assert_cold_start_fix(&results[1], lla);
             assert_cold_start_fix(&results[2], lla);
         }
+    }
+
+    #[test]
+    fn unaided_start_requires_an_independent_fifth_range_before_filter_updates() {
+        let (lla, eph) = cold_start_constellation();
+        let clean = cold_start_epoch(lla, &eph, 12_000.0);
+        let mut four = clean.clone();
+        four.pseudoranges.truncate(4);
+        let mut duplicate = four.clone();
+        duplicate.pseudoranges.push(four.pseudoranges[0]);
+        let mut filtered = eph.clone();
+        for satellite in filtered.values_mut().skip(4) {
+            satellite.sv_health = 1;
+        }
+        let iono = IonoParams::default();
+        let mut runner = ContinuousPvtRunner::new(ContinuousPvtConfig {
+            hatch: Some(Default::default()),
+            kalman: Some(Default::default()),
+            ..Default::default()
+        });
+        for (epoch, map) in [(&four, &eph), (&duplicate, &eph), (&clean, &filtered)] {
+            let result = runner
+                .solve_epochs(std::slice::from_ref(epoch), map, &iono, 0., 0., 0.)
+                .pop()
+                .unwrap();
+            assert_eq!(
+                result.raw_candidate_disposition,
+                PvtCandidateDisposition::NeedFifthSatellite
+            );
+            assert!(!result.to_output().quality.converged);
+            assert!(result.smoothed_solution.is_none() && result.kalman_solution.is_none());
+            assert!(runner.last_accepted_position.is_none());
+            assert_original_pseudoranges(&result, epoch);
+        }
+        let warm = runner.solve_epochs(&[clean, four.clone()], &eph, &iono, 0., 0., 0.);
+        assert!(warm.iter().all(|result| result.raw_solution.converged));
+        runner.reset_after_outage();
+        let resumed = runner.solve_epochs(std::slice::from_ref(&four), &eph, &iono, 0., 0., 0.);
+        assert_eq!(
+            resumed[0].raw_candidate_disposition,
+            PvtCandidateDisposition::NeedFifthSatellite
+        );
+        assert!(!resumed[0].to_output().quality.converged);
+        let mut aided = ContinuousPvtRunner::new(ContinuousPvtConfig::default());
+        assert!(
+            aided.solve_epochs(&[four], &eph, &iono, lla[0], lla[1], lla[2])[0]
+                .raw_solution
+                .converged
+        );
+    }
+
+    #[test]
+    fn inconsistent_five_range_start_cannot_use_the_static_doppler_retry() {
+        let (lla, ephemerides) = cold_start_constellation();
+        let mut epoch = with_integer_ms_offsets(cold_start_epoch(lla, &ephemerides, 12_000.0));
+        epoch.pseudoranges.truncate(5);
+        assert!(doppler_ambiguity_retry(&epoch.pseudoranges, &ephemerides, 2).is_none());
+        let mut config = ContinuousPvtConfig {
+            integer_ms_ambiguity: Some(Default::default()),
+            ..Default::default()
+        };
+        config.wls.raim_max_exclusions = 0;
+        let mut runner = ContinuousPvtRunner::new(config);
+        let result = runner
+            .solve_epochs(
+                std::slice::from_ref(&epoch),
+                &ephemerides,
+                &IonoParams::default(),
+                0.,
+                0.,
+                0.,
+            )
+            .pop()
+            .unwrap();
+        assert_eq!(
+            result.raw_candidate_disposition,
+            PvtCandidateDisposition::ColdStartRejected
+        );
+        assert!(!result.to_output().quality.converged);
+        assert!(runner.last_accepted_position.is_none());
+        assert_original_pseudoranges(&result, &epoch);
     }
 
     #[test]

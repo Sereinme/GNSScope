@@ -5,7 +5,7 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "Reacquiring" => "重捕获中",
         "Suspect" => "可疑",
         "detected" => "已捕获",
-        "none" => "无",
+        "none" | "NONE" => "无",
         "256-POINT FFT" => "256 点 FFT",
         "RAW" => "原始解",
         "SMOOTHED" => "平滑解",
@@ -255,6 +255,8 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "Kalman" => "卡尔曼解",
         "Available" => "可用",
         "Not converged" => "未收敛",
+        "Need 5 sats" => "冷启动需五星",
+        "No valid start" => "冷启动未通过",
         "Rejected" => "已拒绝",
         "Unavailable" => "不可用",
         "Candidate comparison" => "候选解对比",
@@ -463,6 +465,19 @@ fn word(s: &str) -> &str {
         .unwrap_or(s)
 }
 pub(super) fn dynamic(s: &str) -> Option<String> {
+    if let Some(basis) = s
+        .strip_prefix("No epoch has both a ")
+        .and_then(|rest| rest.strip_suffix(" basis and another converged candidate."))
+    {
+        let reference = match basis {
+            "selected" => "最终选中解",
+            "raw" => "原始解",
+            "smoothed" => "平滑解",
+            "kalman" => "卡尔曼解",
+            _ => return None,
+        };
+        return Some(format!("没有历元同时包含{reference}和其他收敛的候选解。"));
+    }
     if let Some(count) = s.strip_suffix(" locked")
         && count.parse::<usize>().is_ok()
     {

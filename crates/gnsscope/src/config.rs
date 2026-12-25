@@ -1,7 +1,41 @@
+use gnss_core::acquisition::{CnavSearch, L2C_SEARCH, L5_SEARCH, SearchProfile};
 use gnss_core::io::IqFormat;
 use gnss_core::receiver::StreamingPvtConfig;
 use rune::TextEdit;
 use serde::{Deserialize, Serialize};
+
+/// Stable names shared by presets, archived epochs and CSV exports.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum L5Policy {
+    #[default]
+    Strict,
+    Research,
+    L1Reference,
+}
+
+impl L5Policy {
+    pub fn strict(&self) -> bool {
+        *self == Self::Strict
+    }
+
+    pub fn receiver(self) -> gnss_core::l5::HealthPolicy {
+        use gnss_core::l5::HealthPolicy;
+        match self {
+            Self::Strict => HealthPolicy::Strict,
+            Self::Research => HealthPolicy::Research,
+            Self::L1Reference => HealthPolicy::L1Reference,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Strict => "strict",
+            Self::Research => "research",
+            Self::L1Reference => "l1_reference",
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Signal {
@@ -17,6 +51,14 @@ pub enum Signal {
 }
 
 impl Signal {
+    pub fn search_profile(self) -> Option<SearchProfile> {
+        match self {
+            Self::L2c => Some(L2C_SEARCH),
+            Self::L5 => Some(L5_SEARCH),
+            Self::L1 | Self::Cm => None,
+        }
+    }
+
     fn legacy(&self) -> bool {
         *self == Self::L1
     }
@@ -36,6 +78,12 @@ impl Signal {
 pub struct Settings {
     #[serde(skip_serializing_if = "Signal::legacy")]
     pub signal: Signal,
+    #[serde(skip_serializing_if = "L5Policy::strict")]
+    pub l5_health_policy: L5Policy,
+    // Earlier CNAV records serialized unused L1 defaults in the acquisition
+    // fields. Only a marked record uses them for the L2C or L5 receiver.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub has_cnav_search: bool,
     pub initial_position_lla_deg_m: Option<[f64; 3]>,
     pub enable_carrier_smoothing: bool,
     pub enable_kalman: bool,
@@ -74,6 +122,8 @@ impl Default for Settings {
         let config = StreamingPvtConfig::default();
         Self {
             signal: Signal::L1,
+            l5_health_policy: L5Policy::Strict,
+            has_cnav_search: false,
             sample_rate_hz: 4_000_000,
             initial_position_lla_deg_m: None,
             enable_carrier_smoothing: false,
@@ -114,13 +164,62 @@ impl Settings {
         self.signal == Signal::L5
     }
     pub fn cnav(self) -> bool {
-        self.l2c() || self.l5()
+        self.signal.search_profile().is_some()
     }
+
+    /// Resolve a copy for display or a new job. Never rewrite the source record.
+    pub fn resolved(self) -> Self {
+        let Some(profile) = self.signal.search_profile() else {
+            return self;
+        };
+        if self.has_cnav_search {
+            return self;
+        }
+        Self {
+            has_cnav_search: true,
+            doppler_max_hz: f64::from(profile.defaults.doppler_max_hz),
+            doppler_step_hz: f64::from(profile.doppler_step_hz),
+            acquisition_threshold: profile.defaults.min_peak_ratio,
+            cold_interval_ms: u64::from(profile.defaults.rescan_ms),
+            pvt_output_rate_ms: 200,
+            ..self
+        }
+    }
+
+    pub fn cnav_search(self) -> Result<CnavSearch, String> {
+        let profile = self
+            .signal
+            .search_profile()
+            .ok_or("Expected a CNAV receiver.")?;
+        let s = self.resolved();
+        if s.doppler_step_hz != f64::from(profile.doppler_step_hz) || s.pvt_output_rate_ms != 200 {
+            return Err("The CNAV search step and output interval are fixed.".into());
+        }
+        let doppler_max_hz = s.doppler_max_hz as u32;
+        if f64::from(doppler_max_hz) != s.doppler_max_hz {
+            return Err("Select a Doppler range on the acquisition grid.".into());
+        }
+        let search = CnavSearch {
+            doppler_max_hz,
+            min_peak_ratio: s.acquisition_threshold,
+            rescan_ms: s
+                .cold_interval_ms
+                .try_into()
+                .map_err(|_| "Select a rescan interval aligned to the receiver clock.")?,
+        };
+        profile.validate(search)?;
+        Ok(search)
+    }
+
     pub fn check_cnav(self, format: IqFormat) -> Result<(), String> {
+        self.cnav_search()?;
         if !self.l5() {
+            if !self.l5_health_policy.strict() {
+                return Err("L5 health policy requires GPS-L5.".into());
+            }
             return self.check_l2c(format);
         }
-        if format != IqFormat::Int8
+        if !format.is_iq8()
             || self.sample_rate_hz != gnss_core::l5::FS as usize
             || self.intermediate_frequency_hz != 0.
             || self.prn != 0
@@ -143,7 +242,7 @@ impl Settings {
 
     pub fn check_l2c(self, format: IqFormat) -> Result<(), String> {
         if !self.l2c()
-            || format != IqFormat::Int8
+            || !format.is_iq8()
             || self.sample_rate_hz != 10_230_000
             || self.intermediate_frequency_hz != 0.0
         {
@@ -165,7 +264,7 @@ impl Settings {
     }
 
     pub fn check_cm(self, format: IqFormat) -> Result<(), String> {
-        if format != IqFormat::Int8
+        if !format.is_iq8()
             || self.sample_rate_hz != gnss_core::l2cm::SAMPLE_RATE as usize
             || self.intermediate_frequency_hz != 0.0
         {
@@ -291,6 +390,16 @@ pub enum Field {
 }
 
 impl Field {
+    pub const SEARCH: [Self; 3] = [Self::DopplerMax, Self::Threshold, Self::Cold];
+
+    pub fn title(self, signal: Signal) -> &'static str {
+        match (self, signal) {
+            (Self::Cold, Signal::L2c | Signal::L5) => "Blind rescan",
+            (Self::Threshold, Signal::L2c | Signal::L5) => "Min peak / mean",
+            (Self::Prn, Signal::Cm) => "PRN (1–32)",
+            _ => self.info().1,
+        }
+    }
     pub const GROUPS: [(&'static str, &'static [Field]); 4] = [
         ("Input", &[Self::Rate, Self::If, Self::Duration]),
         (
@@ -390,6 +499,9 @@ pub struct Draft {
     auto_input: Option<(String, String, IqFormat)>,
     pub format: IqFormat,
     pub inputs: [TextEdit; Field::ALL.len()],
+    // Exchange just the three shared editors when changing signals, retaining
+    // unfinished edits (even invalid text) independently for each receiver.
+    search_inputs: [[TextEdit; Field::SEARCH.len()]; 2],
 }
 
 impl Default for Draft {
@@ -419,13 +531,44 @@ impl Default for Draft {
 
 impl Draft {
     pub fn new(settings: Settings, format: IqFormat) -> Self {
-        Self {
+        let defaults = Settings::default();
+        let mut draft = Self {
             format,
             options: settings,
             recording: None,
             manual_format: false,
             auto_input: None,
             inputs: Field::ALL.map(|field| TextEdit::new(settings.value(field))),
+            search_inputs: [Signal::L2c, Signal::L5].map(|signal| {
+                let cfg = if settings.signal == signal {
+                    settings
+                } else {
+                    Settings { signal, ..defaults }
+                };
+                Field::SEARCH.map(|field| TextEdit::new(cfg.resolved().value(field)))
+            }),
+        };
+        if settings.cnav() {
+            // The fixed CNAV grid and publication clock are not L1 defaults.
+            for field in Field::SEARCH
+                .into_iter()
+                .chain([Field::DopplerStep, Field::Pvt])
+            {
+                draft.inputs[field as usize] = TextEdit::new(defaults.value(field));
+            }
+            draft.swap_search(settings.signal);
+        }
+        draft
+    }
+
+    fn swap_search(&mut self, signal: Signal) {
+        let inputs = match signal {
+            Signal::L2c => &mut self.search_inputs[0],
+            Signal::L5 => &mut self.search_inputs[1],
+            _ => return,
+        };
+        for (field, other) in Field::SEARCH.into_iter().zip(inputs) {
+            std::mem::swap(&mut self.inputs[field as usize], other);
         }
     }
 
@@ -438,13 +581,25 @@ impl Draft {
                 .text
                 .trim()
                 .parse()
-                .map_err(|_| format!("Enter a valid {}.", field.info().1.to_lowercase()))
+                .map_err(|_| {
+                    format!(
+                        "Enter a valid {}.",
+                        field.title(draft.options.signal).to_lowercase()
+                    )
+                })
         }
         let rate: usize = parse(self, Field::Rate)?;
         let offset: f64 = parse(self, Field::If)?;
-        if self.options.cnav() {
+        if let Some(profile) = self.options.signal.search_profile() {
             let settings = Settings {
                 signal: self.options.signal,
+                l5_health_policy: self.options.l5_health_policy,
+                has_cnav_search: true,
+                doppler_max_hz: parse(self, Field::DopplerMax)?,
+                doppler_step_hz: f64::from(profile.doppler_step_hz),
+                acquisition_threshold: parse(self, Field::Threshold)?,
+                cold_interval_ms: parse(self, Field::Cold)?,
+                pvt_output_rate_ms: 200,
                 prn: 0,
                 duration_ms: 0,
                 sample_rate_hz: rate.saturating_mul(1000),
@@ -547,6 +702,7 @@ impl Draft {
             return Err("PVT interval must be 1–60000.".into());
         }
         Ok(Settings {
+            has_cnav_search: false,
             cold_interval_ms,
             reacquisition_interval_ms,
             prns_per_scan,
@@ -575,6 +731,90 @@ impl Draft {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cnav_search_edits_are_local_to_each_receiver_and_validated_before_launch() {
+        let mut draft = Draft::default();
+        let l1 = draft.settings().unwrap();
+        for (signal, profile) in [(Signal::L2c, L2C_SEARCH), (Signal::L5, L5_SEARCH)] {
+            draft.select_signal(signal);
+            let original = draft.settings().unwrap();
+            assert_eq!(original.cnav_search().unwrap(), profile.defaults);
+            for (field, invalid) in [
+                (Field::DopplerMax, "5000.1"),
+                (Field::DopplerMax, "4999"),
+                (Field::Threshold, "NaN"),
+                (Field::Threshold, "1"),
+                (Field::Cold, "-1"),
+                (Field::Cold, "4001"),
+                (Field::Cold, "4294971296"),
+            ] {
+                draft.inputs[field as usize] = TextEdit::new(invalid);
+                assert!(draft.settings().is_err());
+                draft.inputs[field as usize] = TextEdit::new(original.value(field));
+            }
+            draft.inputs[Field::Threshold as usize] = TextEdit::new("invalid");
+            draft.select_signal(Signal::Cm);
+            assert!(draft.settings().unwrap().cm());
+            draft.select_signal(signal);
+            assert!(draft.settings().is_err());
+            draft.inputs[Field::Threshold as usize] =
+                TextEdit::new(if signal == Signal::L2c { "25" } else { "4.25" });
+        }
+        draft.select_signal(Signal::L1);
+        assert_eq!(draft.settings().unwrap(), l1);
+        for (signal, ratio) in [(Signal::L2c, 25.), (Signal::L5, 4.25)] {
+            draft.select_signal(signal);
+            let cfg = draft.settings().unwrap();
+            assert_eq!(cfg.cnav_search().unwrap().min_peak_ratio, ratio);
+            let mut copy = Draft::new(cfg, IqFormat::Int8);
+            assert_eq!(copy.settings().unwrap(), cfg);
+            copy.select_signal(Signal::L1);
+            assert_eq!(
+                copy.settings().unwrap().doppler_step_hz,
+                Settings::default().doppler_step_hz
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_cnav_settings_use_historical_searches_without_rewriting_l1_fields() {
+        for (signal, profile) in [(Signal::L2c, L2C_SEARCH), (Signal::L5, L5_SEARCH)] {
+            let mut draft = Draft::default();
+            draft.select_signal(signal);
+            let current = draft.settings().unwrap();
+            let old = Settings {
+                signal,
+                sample_rate_hz: current.sample_rate_hz,
+                duration_ms: 0,
+                prn: 0,
+                auto_discover_colocated_nav: false,
+                ..Settings::default()
+            };
+            let json = serde_json::to_string(&old).unwrap();
+            assert!(!json.contains("has_cnav_search"));
+            let restored: Settings = serde_json::from_str(&json).unwrap();
+            assert_eq!(restored.cnav_search().unwrap(), profile.defaults);
+            assert_eq!(restored.resolved(), current);
+            assert_eq!(
+                Draft::new(restored, IqFormat::Int8).settings().unwrap(),
+                current
+            );
+            assert_eq!(serde_json::to_string(&restored).unwrap(), json);
+            for bad in [
+                Settings {
+                    doppler_step_hz: 100.,
+                    ..current
+                },
+                Settings {
+                    pvt_output_rate_ms: 1000,
+                    ..current
+                },
+            ] {
+                assert!(bad.check_cnav(IqFormat::Int8).is_err());
+            }
+        }
+    }
 
     #[test]
     fn legacy_snapshot_and_recording_presets_are_distinct() {

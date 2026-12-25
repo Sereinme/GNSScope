@@ -162,6 +162,7 @@ impl State {
             return;
         }
         self.cancel_replay();
+        let settings = settings.resolved();
         if self.busy() || !self.queue.is_empty() {
             self.queue.push_back((source, settings));
             self.persist_queue();
@@ -199,7 +200,7 @@ impl State {
                 *i = i.saturating_sub(1);
             }
             self.persist_queue();
-            self.launch(source, settings, show);
+            self.launch(source, settings.resolved(), show);
         }
     }
     fn release_latest(&mut self) {
@@ -429,6 +430,77 @@ mod tests {
     use gnss_core::io::IqFormat;
 
     #[test]
+    fn packed_ls4_survives_queue_restart_replay_and_draft_copy() -> archive::Result<()> {
+        let dir = archive::test_directory("ls4-restart");
+        std::fs::create_dir_all(&dir)?;
+        let db = dir.join("runs.sqlite3");
+        let path = dir.join("test.LS4");
+        std::fs::write(&path, vec![0; 40 * 2 * 5000])?;
+        std::fs::write(
+            path.with_extension("ini"),
+            "#LS4 config file\n[config]\nOP_MODE=LS4\nCHN=1\nQUA=8\nQUAN_A=8\nSFT=16\nSMP=5000000\nSMP_OFFSET=0\nBW_DIV_A=1\n[channel A]\nCFA=1575420000\nBUF_SIZE_A=8\n",
+        )?;
+        let open = || -> archive::Result<State> {
+            Ok(State {
+                archive: Some(Archive::at(db.clone())?),
+                ..State::default()
+            })
+        };
+        let mut state = open()?;
+        state.draft.select_file(&path);
+        let settings = state.draft.file_settings(Some(&path))?;
+        let source = Source::File {
+            path: path.clone(),
+            format: state.draft.format,
+        };
+        state.queue.push_back((source.clone(), settings));
+        state.persist_queue();
+        drop(state);
+        let mut state = open()?;
+        state.restore_session();
+        assert_eq!(state.queue[0], (source.clone(), settings));
+        state.open_queue(0);
+        state.copy_to_draft();
+        assert_eq!(state.draft.format, IqFormat::Ls4Int8);
+        let mut progress = 0;
+        let run = receiver::process(source.clone(), settings, &AtomicBool::new(false), |n| {
+            progress = n
+        })?
+        .unwrap();
+        assert_eq!((progress, run.samples), (200_000, 200_000));
+        let mut record = Record {
+            id: 0,
+            source,
+            settings,
+            outcome: Outcome::Complete,
+            started_at: 1,
+            samples: progress,
+            scans: run.scans,
+            detected: false,
+            message: None,
+        };
+        state
+            .archive
+            .as_ref()
+            .unwrap()
+            .save(&mut record, Some(&run))?;
+        drop(state);
+        let mut state = open()?;
+        state.refresh_archive();
+        state.test_open_replay(record.id);
+        assert_eq!(state.displayed_source(), Some(&record.source));
+        state.copy_to_draft();
+        assert_eq!(state.draft.format, IqFormat::Ls4Int8);
+        assert_eq!(
+            state.draft.file_settings(state.draft_path.as_deref())?,
+            settings
+        );
+        drop(state);
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
     fn real_recording_past_three_minutes_keeps_queue_progress_and_history() -> archive::Result<()> {
         let dir = archive::test_directory("long-real");
         let db = Archive::at(dir.join("runs.sqlite3"))?;
@@ -630,6 +702,57 @@ mod tests {
         let grid_count = |run: &Run| run.epochs[index].telemetry.acq_grids.len();
         assert_eq!(grid_count(s.display_run().unwrap()), count);
         assert_eq!(grid_count(s.run.as_ref().unwrap()), count + 1);
+        Ok(())
+    }
+
+    #[test]
+    fn cnav_queue_survives_restart_copy_and_rerun_without_sharing_draft_edits()
+    -> archive::Result<()> {
+        use crate::config::{Field, Signal};
+        let dir = tempfile::tempdir()?;
+        let db = Archive::at(dir.path().join("runs.sqlite3"))?;
+        let path = dir.path().join("sample.iq");
+        std::fs::write(&path, [0; 4])?;
+        let mut s = State {
+            status: Status::Running,
+            archive: Some(db.clone()),
+            draft_path: Some(path),
+            ..State::default()
+        };
+        s.open_draft();
+        let mut expected = Vec::new();
+        for (signal, inputs) in [
+            (Signal::L2c, ["750", "18.25", "3200"]),
+            (Signal::L5, ["1500", "6.5", "3000"]),
+        ] {
+            s.draft.select_signal(signal);
+            for (field, value) in Field::SEARCH.into_iter().zip(inputs) {
+                s.draft.inputs[field as usize] = TextEdit::new(value);
+            }
+            expected.push(s.draft.settings()?);
+            s.start_file();
+        }
+        let mut restored = State {
+            archive: Some(db),
+            ..State::default()
+        };
+        restored.restore_session();
+        assert_eq!(restored.queue.len(), 2);
+        restored.status = Status::Running;
+        for (index, cfg) in expected.into_iter().enumerate() {
+            restored.open_queue(index);
+            assert_eq!(restored.shown_settings(), cfg);
+            restored.copy_to_draft();
+            assert_eq!(restored.draft.settings()?, cfg);
+            restored.draft.inputs[Field::Threshold as usize] = TextEdit::new("80");
+            assert_eq!(restored.queue[index].1, cfg);
+            restored.selection = Selection::Latest;
+            restored.source = Some(restored.queue[index].0.clone());
+            restored.active_settings = cfg;
+            restored.rerun();
+            assert_eq!(restored.queue.len(), 3 + index);
+            assert_eq!(restored.queue.back().unwrap().1, cfg);
+        }
         Ok(())
     }
 

@@ -4,6 +4,7 @@ use super::*;
 use crate::preferences::{Accent, Language, Palette, Scheme, Section, SettingsWindow};
 use rune::Tx;
 
+mod artwork;
 mod software;
 
 pub(super) fn gear(t: Theme) -> El {
@@ -423,6 +424,8 @@ pub(crate) fn view(s: &SettingsWindow, cx: &mut Cx<SettingsWindow>) -> El {
     let small = w < 630.;
     let compact = h - chrome.top < 450.;
     let (width, padding) = if small { (132., 16.) } else { (172., 32.) };
+    let about = s.section == Section::About;
+    let surface = if about { Color::TRANSPARENT } else { t.panel };
     cx.help_look(icons::help_look(t));
     i18n::render(ui.language, || {
         let mut header = row()
@@ -432,9 +435,9 @@ pub(crate) fn view(s: &SettingsWindow, cx: &mut Cx<SettingsWindow>) -> El {
             } else {
                 20.
             })
-            .fill(t.chrome)
-            .child(el().w(width))
-            .child(el().grow(1.).fill(t.panel));
+            .fill(if about { Color::TRANSPARENT } else { t.chrome })
+            .child(el().w(width).fill(t.chrome))
+            .child(el().grow(1.).fill(surface));
         if chrome.height > 0. {
             header = header.window_drag();
         }
@@ -446,18 +449,22 @@ pub(crate) fn view(s: &SettingsWindow, cx: &mut Cx<SettingsWindow>) -> El {
                 "updates-scroll",
                 software::updates(s, t, compact),
             ),
-            Section::About => ("About GNSScope", "about-scroll", software::about(s, t)),
+            Section::About => (
+                "About",
+                "about-scroll",
+                software::about(s, t, w - width, compact),
+            ),
         };
         let page = col()
             .grow(1.)
             .min_w(0.)
-            .fill(t.panel)
-            .child(
+            .fill(surface)
+            .children((!about).then(|| {
                 row().h(28.).px(padding).center_y().child(
                     label(title, TextStyle::new(20., 590.).tracking(-0.4), t.ink)
                         .key("settings-heading"),
-                ),
-            )
+                )
+            }))
             .child(scroll_pane(
                 scroll,
                 content
@@ -481,13 +488,12 @@ pub(crate) fn view(s: &SettingsWindow, cx: &mut Cx<SettingsWindow>) -> El {
                         |s: &mut SettingsWindow, tx| s.change(tx, |_| {}),
                     ))
             }))
-            .children(
-                (!s.failed && !compact && s.section != Section::About).then(|| {
-                    row().px(padding).py(PANEL_INSET).child(
-                        label("Changes save automatically", UI_DETAIL, t.quiet).role("status"),
-                    )
-                }),
-            );
+            .children((!s.failed && !compact && !about).then(|| {
+                row()
+                    .px(padding)
+                    .py(PANEL_INSET)
+                    .child(label("Changes save automatically", UI_DETAIL, t.quiet).role("status"))
+            }));
         col()
             .key("settings-window")
             .on_mount(|_: &mut SettingsWindow, tx: &mut Tx| {
@@ -498,6 +504,7 @@ pub(crate) fn view(s: &SettingsWindow, cx: &mut Cx<SettingsWindow>) -> El {
             .h_full()
             .pt(chrome.top)
             .fill(t.base)
+            .children(about.then(|| artwork::backdrop(t, width, compact)))
             .child(header)
             .child(
                 row()

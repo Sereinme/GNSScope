@@ -182,7 +182,12 @@ fn list(state: &State, t: Theme) -> El {
         if !closed {
             let mut items = col().gap(ROW_GAP);
             for (index, (source, settings)) in state.queue.iter().enumerate() {
-                let span = if settings.cnav() {
+                let span = if settings.l5() {
+                    format!(
+                        "GPS-L5 · {}",
+                        settings.l5_health_policy.description(state.ui.language)
+                    )
+                } else if settings.cnav() {
                     settings.signal.title().to_owned()
                 } else if settings.cm() {
                     format!("L2C CM · G{:02}", settings.prn)
@@ -459,6 +464,10 @@ fn record_row(
     };
     let date = record.date();
     let mut help = library::run_help(state, record, &date);
+    if record.settings.l5() {
+        help.push('\n');
+        help.push_str(record.settings.l5_health_policy.description(lang));
+    }
     help.push_str(&format!("\n{size_label}"));
     if let Some(bytes) = bytes {
         help.push_str(&format!(" ({bytes} {})", lang.choose("bytes", "字节")));
@@ -479,6 +488,9 @@ fn record_row(
     let favorite = state.projects.favorite(id);
     let starred = lang.choose("Favorite", "已收藏");
     let mut status = i18n::tr(title);
+    if record.settings.l5() && !record.settings.l5_health_policy.strict() {
+        status.push_str(lang.choose(" · Research only", " · 仅供研究"));
+    }
     if favorite {
         status.push_str(&format!(" · {starred}"));
     }

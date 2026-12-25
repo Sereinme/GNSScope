@@ -24,6 +24,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+mod lnav_clock;
+use lnav_clock::LnavClock;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReceiverChannelState {
     Absent,
@@ -1052,7 +1055,8 @@ struct ActiveTrackingChannel {
     nav: NavDecoder,
     collector: EphemerisCollector,
     bit_boundary: Option<usize>,
-    nav_symbol_accumulator: Vec<f64>,
+    clock: LnavClock,
+    prior_edge: Option<TowSample>,
     doppler_history: VecDeque<DopplerHistorySample>,
     previous_tracking_output: Option<TrackingOutput>,
     latest_tracking_output: Option<TrackingOutput>,
@@ -1067,7 +1071,8 @@ impl ActiveTrackingChannel {
             nav: NavDecoder::new(),
             collector: EphemerisCollector::new(),
             bit_boundary: None,
-            nav_symbol_accumulator: Vec::with_capacity(20),
+            clock: LnavClock::default(),
+            prior_edge: None,
             doppler_history: VecDeque::new(),
             previous_tracking_output: None,
             latest_tracking_output: None,
@@ -1080,7 +1085,11 @@ impl ActiveTrackingChannel {
 
     fn set_bit_boundary(&mut self, boundary: usize, sync_start_ms: u64) {
         self.bit_boundary = Some(boundary % 20);
-        self.nav_symbol_accumulator.clear();
+        let elapsed = self
+            .bit_sync
+            .locked()
+            .then(|| (self.bit_sync.current_phase() + 19 - boundary % 20) % 20);
+        self.clock.synchronize(elapsed);
         self.tracker
             .set_bit_boundary_from_sync(boundary, sync_start_ms as usize);
     }
@@ -1170,9 +1179,8 @@ fn interpolate_tracking_doppler(
     current: &TrackingOutput,
     common_rx_sample: f64,
 ) -> Option<f64> {
-    let previous_rx_sample =
-        previous.tracking_sample_counter as f64 + previous.rem_code_phase_samples;
-    let current_rx_sample = current.tracking_sample_counter as f64 + current.rem_code_phase_samples;
+    let previous_rx_sample = previous.sample_counter as f64;
+    let current_rx_sample = current.sample_counter as f64;
     if current_rx_sample <= previous_rx_sample
         || !(previous_rx_sample..=current_rx_sample).contains(&common_rx_sample)
     {
@@ -1200,6 +1208,8 @@ pub struct StreamingTiming {
     pub nav_merge: Duration,
     pub pvt: Duration,
     pub raw_observations: usize,
+    /// Count individual code-period corrections retained by the PVT solver.
+    pub integer_ms_adjustments: usize,
     observation_digest: DefaultHasher,
     pub snapshot: Duration,
     /// Signal millisecond and elapsed time since enable_timing().
@@ -1382,14 +1392,23 @@ impl StreamingPvtRunner {
                             })
                     })
                     .unwrap_or(output.carrier_doppler_hz);
+                let (counter, rem, history) = match active.clock.tags.as_ref() {
+                    Some(tags) => (output.sample_counter, 0.0, tags.as_slice()),
+                    None if active.prior_edge.is_some() => return None,
+                    None => (
+                        output.tracking_sample_counter,
+                        output.rem_code_phase_samples,
+                        nav.tow_history.as_slice(),
+                    ),
+                };
                 Some(TrackingChannelSnapshot {
                     prn,
                     tow_count: nav.last_tow_count?,
                     how_epoch_rx_sample: nav.last_subframe_sample? as f64,
                     code_phase_chips: output.code_phase_chips,
-                    tracking_sample_counter: output.tracking_sample_counter,
-                    rem_code_phase_samples: output.rem_code_phase_samples,
-                    tow_history: nav.tow_history.as_slice(),
+                    tracking_sample_counter: counter,
+                    rem_code_phase_samples: rem,
+                    tow_history: history,
                     cn0_db_hz: output.cn0_db_hz,
                     doppler_hz,
                     tracking_jitter_chips: output.dll_error.abs(),
@@ -1402,7 +1421,11 @@ impl StreamingPvtRunner {
         let snapshots = self.tracking_channel_snapshots_at(common_rx_sample);
         ObservablesInputBuilder::new(common_rx_sample, self.config.sample_rate_hz)
             .with_channel_snapshots(&snapshots)
-            .build()
+            .build_with_measured_phase(|prn| {
+                self.active_tracking
+                    .get(&prn)
+                    .is_some_and(|active| active.clock.tags.is_some())
+            })
     }
 
     pub fn observables_input_at_latest_sample(&self) -> ObservablesInputSet<'_> {
@@ -1424,32 +1447,38 @@ impl StreamingPvtRunner {
     }
 
     pub fn solve_pvt_epoch_at(&mut self, common_rx_sample: f64) -> Option<PvtEpochOutput> {
-        let epoch = self.pseudorange_epoch_at(common_rx_sample)?;
+        let Some(epoch) = self.pseudorange_epoch_at(common_rx_sample) else {
+            self.continuous_pvt.reset_after_outage();
+            return None;
+        };
         if let Some((_, timing)) = &mut self.timing {
             timing.observe_epoch(common_rx_sample, &epoch);
         }
-        let ephemerides = self.nav_state.ephemerides.clone();
-        let ephemeris_catalog = self.nav_state.ephemeris_catalog.clone();
-        let ionosphere = self.nav_state.ionosphere.clone();
-        let mut results = if ephemeris_catalog.is_empty() {
-            self.continuous_pvt
-                .solve_epochs(&[epoch], &ephemerides, &ionosphere, 0.0, 0.0, 0.0)
-        } else {
-            self.continuous_pvt.solve_epochs_with_catalog(
-                &[epoch],
-                &ephemeris_catalog,
-                &ionosphere,
-                0.0,
-                0.0,
-                0.0,
-            )
+        let sample = crate::pvt::continuous::SampleTime {
+            elapsed_s: common_rx_sample / self.config.sample_rate_hz,
+            doppler_average_s: self.config.average_doppler_over_pvt_epoch.then(|| {
+                self.config.doppler_epoch_window_samples() as f64 / self.config.sample_rate_hz
+            }),
         };
-        results.pop().map(|result| {
-            let mut output = result.to_output();
-            output.epoch_index = self.next_pvt_epoch_index;
-            self.next_pvt_epoch_index += 1;
-            output
-        })
+        let result = self.continuous_pvt.solve_streaming_epoch(
+            &epoch,
+            sample,
+            &self.nav_state.ephemerides,
+            &self.nav_state.ephemeris_catalog,
+            &self.nav_state.ionosphere,
+        )?;
+        if let Some((_, timing)) = &mut self.timing {
+            timing.integer_ms_adjustments += epoch
+                .pseudoranges
+                .iter()
+                .zip(&result.raw_pseudoranges)
+                .filter(|(a, b)| a.pseudorange_m.to_bits() != b.pseudorange_m.to_bits())
+                .count();
+        }
+        let mut output = result.to_output();
+        output.epoch_index = self.next_pvt_epoch_index;
+        self.next_pvt_epoch_index += 1;
+        Some(output)
     }
 
     pub fn solve_pvt_epoch_at_latest_sample(&mut self) -> Option<PvtEpochOutput> {
@@ -1616,15 +1645,46 @@ impl StreamingPvtRunner {
 
     pub fn accept_acquisition(&mut self, result: AcquisitionResult, now_ms: u64) {
         if result.detected {
+            // A scan names the start of its whole search window. Tracking
+            // consumes only its final millisecond as the first integration.
+            let first_sample = self
+                .acquisition_ring
+                .next_sample_index()
+                .saturating_sub(self.config.samples_per_ms() as u64)
+                .max(result.sample_index);
+            let prior_edge = self
+                .nav_state
+                .tow_history(result.prn)
+                .and_then(|h| h.last().copied());
+            // The fresh PCPS detection still determines the ambiguity bin.
+            // On a brief outage its centre can be half a step away from the
+            // carrier. Reuse the recent lock only inside that same bin.
+            let doppler = self
+                .channels
+                .channel(result.prn)
+                .filter(|c| c.state.needs_reacquisition())
+                .and_then(|c| c.last_doppler_hz)
+                .filter(|hz| {
+                    prior_edge.is_some_and(|edge| {
+                        let age = first_sample as f64 - edge.rx_sample;
+                        (0.0..=self.config.sample_rate_hz).contains(&age)
+                            && (hz - result.doppler_hz).abs()
+                                <= self.config.acquisition.doppler_step_hz * 0.5
+                    })
+                })
+                .unwrap_or(result.doppler_hz);
             let tracker = DllPllTracking::new(
                 (result.prn - 1) as usize,
-                result.doppler_hz,
+                doppler,
                 result.code_phase_chips,
                 self.tracking_config(),
-                result.sample_index,
+                first_sample,
             );
-            self.active_tracking
-                .insert(result.prn, ActiveTrackingChannel::new(tracker, now_ms));
+            let mut active = ActiveTrackingChannel::new(tracker, now_ms);
+            active.prior_edge = prior_edge;
+            // A bridged LNAV edge cannot restore the missing carrier samples.
+            self.continuous_pvt.reset_carrier_arc(result.prn);
+            self.active_tracking.insert(result.prn, active);
         }
         self.channels.accept_acquisition(result, now_ms);
     }
@@ -1914,7 +1974,12 @@ impl StreamingPvtRunner {
             self.nav_state
                 .channels
                 .iter()
-                .filter_map(|(&prn, channel)| (!channel.tow_history.is_empty()).then_some(prn)),
+                .filter_map(|(&prn, channel)| {
+                    let waiting = self.active_tracking.get(&prn).is_some_and(|active| {
+                        active.prior_edge.is_some() && active.clock.tags.is_none()
+                    });
+                    (!waiting && !channel.tow_history.is_empty()).then_some(prn)
+                }),
         )
     }
 
@@ -2003,8 +2068,22 @@ fn finish_tracking_channel_step(
         context.nav_tow_tag_latency_ms,
         context.samples_per_ms,
     );
+    if active.nav.tow_set() {
+        active.clock.measure(
+            output.sample_counter,
+            active.nav.tow_at_current_symbol_ms(),
+            context.nav_tow_tag_latency_ms,
+        );
+    } else if let Some(edge) = active.prior_edge {
+        active.clock.coast(
+            edge,
+            output.sample_counter,
+            output.code_phase_chips,
+            context.samples_per_ms,
+        );
+    }
     let nav_elapsed = start.map_or(Duration::ZERO, |start| start.elapsed());
-    let output_rx_sample = output.tracking_sample_counter as f64 + output.rem_code_phase_samples;
+    let output_rx_sample = output.sample_counter as f64;
     active.doppler_history.push_back(DopplerHistorySample {
         rx_sample: output_rx_sample,
         doppler_hz: output.carrier_doppler_hz,
@@ -2043,23 +2122,17 @@ fn process_nav_symbol(
         return Vec::new();
     }
 
-    active.nav_symbol_accumulator.push(prompt_i);
-    if active.nav_symbol_accumulator.len() < 20 {
+    let Some(symbol) = active.clock.push(prompt_i, output.code_phase_chips) else {
         return Vec::new();
-    }
-
-    let symbol: f64 = active.nav_symbol_accumulator.iter().sum();
-    active.nav_symbol_accumulator.clear();
+    };
     let decoded = active.nav.feed_symbol(symbol);
     let decoded_tow_sow = active
         .nav
         .tow_set()
         .then(|| active.nav.tow_at_current_symbol_ms() as f64 * 1e-3);
-    let rx_sample = decoded_tow_sow.map(|_| {
-        output
-            .sample_counter
-            .saturating_sub((nav_tow_tag_latency_ms * samples_per_ms) as u64) as f64
-    });
+    let edge = output.sample_counter as f64
+        - (active.clock.offset_ms() + nav_tow_tag_latency_ms as f64) * samples_per_ms as f64;
+    let rx_sample = decoded_tow_sow.map(|_| edge);
     let mut events = vec![StreamingPvtEvent::NavSymbolReady(StreamingNavSymbol {
         prn,
         now_ms,
@@ -2069,7 +2142,8 @@ fn process_nav_symbol(
     })];
 
     if decoded {
-        let subframe_rx_sample = output.sample_counter;
+        active.prior_edge = None;
+        let subframe_rx_sample = edge.round() as u64;
         let ephemeris = active.collector.feed(prn, &active.nav.words).map(Box::new);
         let ionosphere = parse_iono(&active.nav.words);
         events.push(StreamingPvtEvent::NavSubframeDecoded(Box::new(
@@ -3395,10 +3469,10 @@ mod tests {
 
     #[test]
     fn streaming_runner_interpolates_doppler_to_common_receive_epoch() {
-        let previous = tracking_output(4_000, 4_000, 1_000.0);
-        let current = tracking_output(8_000, 8_000, 1_200.0);
+        let previous = tracking_output(4_000, 7_999, 1_000.0);
+        let current = tracking_output(8_000, 8_001, 1_200.0);
 
-        let doppler = interpolate_tracking_doppler(&previous, &current, 6_000.25)
+        let doppler = interpolate_tracking_doppler(&previous, &current, 6_000.0)
             .expect("common epoch is bracketed");
 
         assert!((doppler - 1_100.0).abs() < 1e-12);

@@ -235,11 +235,15 @@ fn draft_controls_edit_a_copy_and_reset_reveals_signal_choices() {
     assert_eq!(rt.presented("start-analysis").unwrap().0, bottom);
     activate(&mut rt, "preset-recording", Key::Enter);
     assert_eq!(rt.presented("signal-selector").unwrap().0, signals);
-    activate(&mut rt, "signal-l2cm", Key::Enter);
+    assert!(rt.find("l2c-mode").is_none());
+    activate(&mut rt, "signal-l2c", Key::Enter);
+    assert!(rt.state.shown_settings().l2c());
+    activate(&mut rt, "l2c-cm-diagnostic", Key::Enter);
     assert!(rt.find("config-prn").is_some() && rt.find("config-sample-rate").is_none());
-    activate(&mut rt, "signal-l2c", Key::Text(" ".into()));
+    activate(&mut rt, "l2c-positioning", Key::Text(" ".into()));
     assert!(rt.find("l2c-configuration").is_some());
     activate(&mut rt, "signal-l5", Key::Enter);
+    assert!(rt.find("l2c-mode").is_none());
     assert!(rt.find("l5-configuration").is_some() && rt.find("example-actions").is_none());
     assert_eq!(rt.state.queue.len(), 1);
 }

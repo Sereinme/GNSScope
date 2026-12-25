@@ -1,5 +1,6 @@
 //! Streaming GPS L2C tracking for 10.23 Msps signed interleaved IQ.
 use super::{code, CHIP, PERIOD, SAMPLE_RATE, SPEC};
+use crate::acquisition::{CnavSearch, L2C_SEARCH};
 use num_complex::Complex64 as C;
 use rayon::prelude::*;
 use std::{
@@ -21,6 +22,7 @@ const DLL_RADIUS_SAMPLES: usize = 1;
 pub(crate) const DLL_SPACING_SLOTS: f64 = (2 * DLL_RADIUS_SAMPLES) as f64 / SLOT as f64;
 const CHIPS: usize = PERIOD / CHIP;
 const STRIDE: usize = 8 * PERIOD;
+const _: () = assert!(STRIDE as u64 == SAMPLE_RATE * L2C_SEARCH.rescan_step_ms as u64 / 1_000);
 const LOOKAHEAD: usize = 4 * PERIOD;
 
 #[derive(Default, Clone, Copy)]
@@ -143,6 +145,16 @@ pub struct ClCarrier {
 pub fn track_with_carrier(
     path: &Path,
     cancelled: &AtomicBool,
+    emit: impl FnMut(u64, &[Symbol]),
+    carrier: impl FnMut(&Symbol, ClCarrier),
+) -> io::Result<()> {
+    track_configured(path, L2C_SEARCH.defaults, cancelled, emit, carrier)
+}
+
+pub(crate) fn track_configured(
+    path: &Path,
+    search: CnavSearch,
+    cancelled: &AtomicBool,
     mut emit: impl FnMut(u64, &[Symbol]),
     mut carrier: impl FnMut(&Symbol, ClCarrier),
 ) -> io::Result<()> {
@@ -154,8 +166,8 @@ pub fn track_with_carrier(
         }
     };
     check()?;
-    let mut file = std::fs::File::open(path)?;
-    let bytes = file.metadata()?.len();
+    let mut file = crate::io::labsat::Recording::cnav(path, false)?;
+    let bytes = file.byte_len();
     if bytes % 2 != 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -170,7 +182,7 @@ pub fn track_with_carrier(
         count: 0,
     };
     let mut raw = vec![0; 2 * capacity];
-    let mut grid = acquire::Grid::new();
+    let mut grid = acquire::Grid::new(search);
     let mut channels: Vec<_> = (1..=32).map(Channel::new).collect();
     let mut batch = Vec::new();
     let mut symbols = Vec::new();

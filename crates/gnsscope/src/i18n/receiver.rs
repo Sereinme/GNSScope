@@ -169,6 +169,8 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "ACQUISITION" => "捕获",
         "TRACKING" => "跟踪",
         "Cold scan" => "冷启动扫描间隔",
+        "Blind rescan" | "blind rescan" => "盲搜间隔",
+        "Min peak / mean" | "min peak / mean" => "峰均比门限",
         "PRNs per scan" => "每轮搜索星数",
         "Early / late" => "早晚码间距",
         "C/N0 samples" => "载噪比样本数",
@@ -181,7 +183,7 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "Analysis window" => "分析时长",
         "GPS PRN (0 = all)" => "GPS PRN（0 全部）",
         "PRN (0 = all)" => "PRN（0=全部）",
-        "PRN (1–32)" => "PRN（1–32）",
+        "PRN (1–32)" | "prn (1–32)" => "PRN（1–32）",
         "Integration" => "积分时间",
         "Peak / mean" => "峰均比",
         "Doppler range ±" => "多普勒范围 ±",
@@ -191,11 +193,19 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "PLL bandwidth" => "PLL 带宽",
         "Sample rate must be 1023–24000 kSps." => "采样率应为 1023–24000 kSps。",
         "LabSat 4 INI" => "LabSat 4 配对 INI",
+        gnss_core::io::labsat::MISSING => "请在 .LS4 文件旁放置唯一一份与录制同名的 INI 文件。",
+        gnss_core::io::labsat::TRUNCATED => {
+            "请核对 .LS4 文件长度和 INI 标注的时长，确保每个 8 字节数据块完整。"
+        }
+        gnss_core::io::labsat::CONFLICT => {
+            "当前设置与 .LS4 元数据冲突，请重新选择录制文件并核对同名 INI。"
+        }
         "Select the IQ recording beside the INI file." => "请选择与 INI 配对的 IQ 录制文件。",
         "Select a nonempty file of complete real samples." => {
             "请确认实采样文件非空，且最后一个采样点完整。"
         }
         "The LabSat 4 INI specifies interleaved I/Q." => "LabSat 4 的 INI 指定了交错 I/Q 布局。",
+        "L5 health policy requires GPS-L5." => "L5 健康检查策略仅适用于 GPS-L5。",
         "GPS-L5 requires full signed Int8 IQ, 30.69 Msps and zero IF." => {
             "GPS-L5 仅支持整段有符号 Int8 IQ、30.69 Msps 和零中频。"
         }
@@ -219,6 +229,9 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         }
         "Select one GPS PRN from 1 to 32." => "请选择一颗 GPS 卫星（PRN 1–32）。",
         "Signal conflicts with the recording INI." => "所选信号与录制文件的 INI 不符。",
+        "This LabSat 4 recording requires GPS L5. Reset the recording settings." => {
+            "这段 LabSat 4 录制使用 GPS L5，请重置录制设置。"
+        }
         "Check the signal selection against the recording name." => {
             "请核对信号选择与录制文件名是否一致。"
         }
@@ -239,6 +252,16 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         }
         "Integration window must be 1–40 ms." => "积分时间应为 1–40 ms。",
         "Peak / mean threshold must be 1–100." => "峰均比门限应为 1–100。",
+        "Select a Doppler range on the acquisition grid." => {
+            "多普勒范围应在标明的区间内，且为频率步长的整数倍。"
+        }
+        "Peak / mean is outside the supported range." => "峰均比门限超出标明的范围。",
+        "Select a rescan interval aligned to the receiver clock." => {
+            "盲搜间隔应在标明的区间内，且为时间步长的整数倍。"
+        }
+        "The CNAV search step and output interval are fixed." => {
+            "CNAV 接收机的频率步长和输出间隔固定。"
+        }
         "Doppler range must be 1–100000 Hz." => "多普勒范围应为 1–100000 Hz。",
         "Doppler step must be positive and allow at most 201 search bins." => {
             "多普勒步长应为正数，搜索频点不能超过 201 个。"
@@ -262,21 +285,13 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
 }
 
 pub(super) fn dynamic(s: &str) -> Option<String> {
-    if s.starts_with("Unsupported LabSat 4 band")
+    if (s.starts_with("Unsupported LabSat 4 band") || s.starts_with("This LabSat 4 recording"))
         && let Some((band, rate)) = s.split_once('\n')
     {
         return Some(format!(
             "{}\n{}",
             super::chinese(band)?,
             super::chinese(rate)?
-        ));
-    }
-    if let Some(band) = s
-        .strip_prefix("Unsupported LabSat 4 band: ")
-        .and_then(|s| s.strip_suffix(". Select GPS L1 C/A or L2C CM."))
-    {
-        return Some(format!(
-            "不支持 LabSat 4 的 {band} 频段。请选择 GPS L1 C/A 或 L2C CM。"
         ));
     }
     if let Some(hz) = s

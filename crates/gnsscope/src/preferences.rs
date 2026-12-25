@@ -432,7 +432,13 @@ mod tests {
                 rt.frame(0.2);
                 assert_eq!(rt.state.section, section);
                 if section == Section::About {
-                    for item in ["about-copy", "about-notes", "about-updates"] {
+                    for item in [
+                        "about-copy",
+                        "about-author",
+                        "about-repository",
+                        "about-notes",
+                        "about-updates",
+                    ] {
                         assert!(
                             rt.elements()
                                 .iter()
@@ -443,6 +449,144 @@ mod tests {
             }
             assert!(!rt.state.failed);
             assert_eq!(Preferences::load(Some(&db)).auto_update, !initial);
+        }
+    }
+
+    #[test]
+    fn about_activates_exactly_one_link_and_copies_version_only_on_request() {
+        use rune::{Env, KeyEvent, Runtime};
+        fn activate(rt: &mut Runtime<SettingsWindow>, key: &'static str, press: Key) {
+            rt.update(move |_, tx| tx.focus(key, true));
+            rt.frame(0.2);
+            assert_eq!(rt.presented_focus_key(), Some(key));
+            let event = KeyEvent {
+                key: press,
+                mods: Default::default(),
+            };
+            rt.key(event.clone());
+            rt.key_up(event);
+            for _ in 0..4 {
+                rt.frame(0.1);
+            }
+        }
+
+        for language in [Language::English, Language::Chinese] {
+            let mut settings = SettingsWindow::new();
+            settings.prefs.language = language;
+            settings.navigate(Section::About);
+            let mut rt = Runtime::new(
+                settings,
+                workbench::preferences_view::view,
+                (490., 400.),
+                Env::new(true, 2.),
+            );
+            let clipboard = rune::clipboard::memory();
+            rt.use_clipboard(&clipboard);
+            rt.set_full_keyboard_access(true);
+            rt.frame(0.);
+            rt.frame(0.2);
+            assert!(rt.take_url_requests().is_empty());
+            assert_eq!(clipboard.revision(), 0);
+            let notes = if env!("CARGO_PKG_VERSION_PRE").is_empty() {
+                format!(
+                    "{}/tag/v{}",
+                    crate::updates::RELEASES,
+                    env!("CARGO_PKG_VERSION")
+                )
+            } else {
+                crate::updates::RELEASES.to_string()
+            };
+            rt.update(|s, _| s.link_failed = true);
+            rt.frame(0.2);
+            assert!(rt.find("about-error").is_some());
+            for (key, press, url) in [
+                ("about-author", Key::Enter, "https://github.com/Sereinme"),
+                (
+                    "about-repository",
+                    Key::Text(" ".into()),
+                    "https://github.com/Sereinme/GNSScope",
+                ),
+                ("about-notes", Key::Enter, notes.as_str()),
+            ] {
+                activate(&mut rt, key, press);
+                assert_eq!(rt.take_url_requests(), [url]);
+                assert!(!rt.state.link_failed);
+                assert_eq!(rt.state.section, Section::About);
+            }
+            rt.update(|s, _| s.link_failed = true);
+            clipboard.fail_writes(Some("unavailable"));
+            activate(&mut rt, "about-copy", Key::Enter);
+            assert_eq!(rt.state.copied, Some(false));
+            assert!(!rt.state.link_failed);
+            assert!(rt.find("about-error").is_some());
+            clipboard.fail_writes(None);
+            activate(&mut rt, "about-copy", Key::Text(" ".into()));
+            assert_eq!(rt.state.copied, Some(true));
+            assert!(rt.find("about-error").is_none());
+            let controls = rt.elements();
+            let copy = controls
+                .iter()
+                .find(|e| e.key.as_deref() == Some("about-copy"))
+                .unwrap();
+            assert_eq!(
+                copy.label.as_deref(),
+                Some(language.choose("Copy version info", "复制版本信息"))
+            );
+            assert_eq!(
+                clipboard.text().unwrap().as_str(),
+                crate::updates::build_info()
+            );
+            assert_eq!(clipboard.revision(), 1);
+            activate(&mut rt, "about-updates", Key::Enter);
+            assert_eq!(rt.state.section, Section::Updates);
+            assert_eq!(rt.presented_focus_key(), Some("settings-updates"));
+            assert!(rt.take_url_requests().is_empty());
+            assert!(!rt.state.update_busy);
+        }
+    }
+
+    #[test]
+    fn about_icons_press_their_link_and_respect_reduced_motion() {
+        use rune::{Env, Runtime};
+
+        for reduced in [false, true] {
+            let mut rt = Runtime::new(
+                SettingsWindow {
+                    section: Section::About,
+                    ..SettingsWindow::new()
+                },
+                workbench::preferences_view::view,
+                (490., 400.),
+                Env::new(true, 2.),
+            );
+            rt.set_system_reduced_motion(reduced);
+            rt.frame(0.);
+            rt.frame(0.2);
+            for (key, url) in [
+                ("about-author", "https://github.com/Sereinme"),
+                ("about-repository", "https://github.com/Sereinme/GNSScope"),
+            ] {
+                let (x, y) = rt.find(&format!("{key}-icon")).unwrap();
+                let feedback = |rt: &Runtime<SettingsWindow>| {
+                    let item = rt
+                        .elements()
+                        .into_iter()
+                        .find(|e| e.key.as_deref() == Some(key))
+                        .unwrap();
+                    (item.scale, item.press)
+                };
+                rt.pointer_down(x, y);
+                rt.frame(0.1);
+                let (scale, press) = feedback(&rt);
+                assert_eq!(press, 1.);
+                assert_eq!(scale < 1., !reduced);
+                assert!(rt.take_url_requests().is_empty());
+                rt.pointer_up(x, y);
+                rt.frame(0.);
+                rt.frame(0.2);
+                assert_eq!(feedback(&rt), (1., 0.));
+                assert_eq!(rt.take_url_requests(), [url]);
+            }
         }
     }
 

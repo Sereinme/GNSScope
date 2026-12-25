@@ -1,94 +1,241 @@
 use super::*;
 use crate::updates::{self, Failure, Route, Status};
 
-fn icon() -> El {
-    static ICON: std::sync::OnceLock<rune::Pixels> = std::sync::OnceLock::new();
-    let pixels = ICON.get_or_init(|| {
-        let icon = rune::image::png_rgba8(include_bytes!("../../../assets/GNSScope-256.png"))
-            .expect("bundled application icon");
-        let p = rune::Pixels::new();
-        p.set(icon.width(), icon.height(), icon.into_raw());
-        p
-    });
-    el().size(72., 72.).pixels(pixels)
-}
+const AUTHOR: &str = "https://github.com/Sereinme";
+const REPOSITORY: &str = "https://github.com/Sereinme/GNSScope";
 
-fn link(t: Theme, key: &'static str, title: &'static str, url: String) -> El {
+fn open_link(control: El, url: String) -> El {
     activate_control(
-        button(t, key, title, false, false),
+        control
+            .role("link")
+            .description(&url)
+            .help(&url)
+            .help_delay(HELP_DELAY),
         move |s: &mut SettingsWindow, tx| {
-            s.link_failed = tx.open_url(&url).is_err();
+            let section = s.section;
+            s.copied = None;
+            s.link_failed = tx
+                .open_url_then(&url, move |s: &mut SettingsWindow, result, _| {
+                    if s.section == section {
+                        s.link_failed = result.is_err();
+                    }
+                })
+                .is_err();
         },
     )
 }
 
-pub(super) fn about(s: &SettingsWindow, t: Theme) -> El {
+fn link(t: Theme, key: &'static str, title: &'static str, url: String) -> El {
+    open_link(
+        button(t, key, title, false, false).child(Icon::External.draw(13., t.muted)),
+        url,
+    )
+}
+
+fn github_link(t: Theme, l: Language, author: bool, compact: bool) -> El {
+    let size = if compact { 30. } else { 36. };
+    let (key, glyph, title, name, url) = if author {
+        (
+            "about-author",
+            artwork::avatar(size),
+            l.choose("Author", "作者"),
+            "Wenhao Li",
+            AUTHOR,
+        )
+    } else {
+        (
+            "about-repository",
+            artwork::github(size, t.ink),
+            l.choose("GitHub repository", "GitHub 项目仓库"),
+            "Sereinme/GNSScope",
+            REPOSITORY,
+        )
+    };
+    let mut detail = row()
+        .center_y()
+        .gap(6.)
+        .child(literal(title, NAV_DETAIL, t.muted).key(format!("{key}-title")));
+    if author {
+        detail = detail
+            .child(literal("·", NAV_DETAIL, t.quiet))
+            .child(literal("@Sereinme", NAV_DETAIL, t.muted).key("about-handle"));
+    }
+    let control = navigation(row(), t, false)
+        .key(key)
+        .label(if author {
+            format!("{title} · {name} · @Sereinme · GitHub")
+        } else {
+            format!("{title} · {name}")
+        })
+        .px(if compact { 10. } else { 14. })
+        .h(if compact { 58. } else { 72. })
+        .radius(10.)
+        .center_y()
+        .gap(if compact { 10. } else { 14. });
+    open_link(
+        icons::row_feedback(control, t, false)
+            .child(glyph.key(format!("{key}-icon")).a11y_hidden())
+            .child(
+                col()
+                    .min_w(0.)
+                    .grow(1.)
+                    .gap(3.)
+                    .child(literal(name, TITLE, t.ink).key(format!("{key}-name")))
+                    .child(detail),
+            )
+            .child(Icon::External.draw(18., t.muted).group_opacity(0.74, 1.)),
+        url.to_owned(),
+    )
+}
+
+fn copy_version(s: &SettingsWindow, t: Theme) -> El {
+    let icon = if s.copied == Some(true) {
+        Icon::Check
+    } else {
+        Icon::Copy
+    };
+    let mut control = icon_button(t, "about-copy", "Copy version info", icon, false, false);
+    if s.copied == Some(true) {
+        control = control.help(i18n::tr("Copied"));
+    }
+    activate_control(control, |s: &mut SettingsWindow, tx| {
+        s.link_failed = false;
+        tx.copy_then(
+            updates::build_info(),
+            |s: &mut SettingsWindow, result, tx| {
+                if s.section == Section::About {
+                    s.copied = Some(result.is_ok());
+                    let message = if result.is_ok() {
+                        "Copied"
+                    } else {
+                        "Copy failed"
+                    };
+                    tx.announce(
+                        i18n::translated(s.prefs.language, message),
+                        rune::LiveRegion::Polite,
+                    );
+                }
+            },
+        );
+    })
+}
+
+fn identity(s: &SettingsWindow, t: Theme, small: bool, compact: bool) -> El {
     let l = s.prefs.language;
-    let notes = format!("{}/tag/v{}", updates::RELEASES, env!("CARGO_PKG_VERSION"));
+    let icon_size = if small { 48. } else { 64. };
+    let wordmark = TextStyle::new(if small { 25. } else { 33. }, 645.).tracking(-0.95);
+    let purpose = if small {
+        l.choose("GPS analysis & replay", "GPS 信号分析与回放")
+    } else {
+        l.choose("GPS signal analysis & replay", "GPS 信号离线分析与回放")
+    };
+    col()
+        .pt(if compact { 2. } else { 10. })
+        .gap(if compact { 12. } else { 18. })
+        .child(
+            row()
+                .key("settings-heading")
+                .role("heading")
+                .label(i18n::tr("About GNSScope"))
+                .center_y()
+                .gap(if small { 10. } else { 14. })
+                .child(artwork::app_icon(icon_size))
+                .child(
+                    col()
+                        .gap(2.)
+                        .child(literal("GNSScope", wordmark, t.ink).key("about-name"))
+                        .child(
+                            literal(purpose, if small { NAV_DETAIL } else { UI_BODY }, t.muted)
+                                .key("about-purpose"),
+                        ),
+                ),
+        )
+        .child(
+            row()
+                .center_y()
+                .gap(6.)
+                .child(
+                    literal(updates::version_info(), NAV_DETAIL, t.muted)
+                        .key("about-version")
+                        .min_w(0.)
+                        .wrap(),
+                )
+                .child(copy_version(s, t)),
+        )
+}
+
+fn about_actions(s: &SettingsWindow, t: Theme, small: bool) -> El {
     let notes = if env!("CARGO_PKG_VERSION_PRE").is_empty() {
-        notes
+        format!("{}/tag/v{}", updates::RELEASES, env!("CARGO_PKG_VERSION"))
     } else {
         updates::RELEASES.to_owned()
     };
-    let copy = match s.copied {
-        Some(true) => "Copied",
-        Some(false) => "Copy failed",
-        None => "Copy version info",
-    };
-    let header = row().center_y().gap(GROUP_GAP).child(icon()).child(
-        col()
-            .min_w(0.)
-            .grow(1.)
-            .gap(RELATED_GAP)
-            .child(literal("GNSScope", TextStyle::new(18., 580.), t.ink))
-            .child(
-                literal(updates::version_info(), MONO, t.muted)
-                    .key("about-version")
-                    .wrap(),
-            ),
-    );
     col()
-        .key("settings-about-page")
-        .gap(GROUP_GAP)
-        .child(header)
-        .child(
-            literal(
-                l.choose(
-                    "Offline GNSS signal analysis and replay.",
-                    "离线 GNSS 信号分析与回放。",
-                ),
-                UI_BODY,
-                t.muted,
-            )
-            .wrap(),
-        )
-        .child(divider(t))
+        .items_center()
+        .gap(ITEM_GAP)
         .child(
             row()
-                .gap(ITEM_GAP)
-                .flex_wrap()
-                .child(activate_control(
-                    button(t, "about-copy", copy, false, false),
-                    |_: &mut SettingsWindow, tx| {
-                        tx.copy_then(
-                            updates::build_info(),
-                            |s: &mut SettingsWindow, result, _| s.copied = Some(result.is_ok()),
-                        );
-                    },
+                .center()
+                .gap(if small { ITEM_GAP } else { PANEL_INSET })
+                .child(icons::row_feedback(
+                    link(t, "about-notes", "Release notes", notes),
+                    t,
+                    false,
                 ))
-                .child(link(t, "about-notes", "Release notes", notes))
+                .child(el().size(1., 14.).fill(t.separator))
                 .child(activate_control(
-                    button(t, "about-updates", "Update settings", false, false),
+                    icons::row_feedback(
+                        button(t, "about-updates", "Update settings", false, false),
+                        t,
+                        false,
+                    )
+                    .child(Icon::Next.draw(13., t.muted)),
                     |s: &mut SettingsWindow, tx| {
                         s.navigate(Section::Updates);
                         tx.focus_when_shown("settings-updates", tx.by_keys());
                     },
                 )),
         )
-        .children(
-            s.link_failed
-                .then(|| label("Could not open browser", UI_DETAIL, t.danger).role("status")),
+        .children((s.link_failed || s.copied == Some(false)).then(|| {
+            label(
+                if s.link_failed {
+                    "Could not open browser"
+                } else {
+                    "Copy failed"
+                },
+                UI_DETAIL,
+                t.danger,
+            )
+            .key("about-error")
+            .role("status")
+            .wrap()
+        }))
+}
+
+pub(super) fn about(s: &SettingsWindow, t: Theme, width: f32, compact: bool) -> El {
+    // Keep the wordmark and its caption in the quiet part of the scene.
+    let small = width < 516.;
+    let l = s.prefs.language;
+    let links = col()
+        .key("about-github")
+        .radius(14.)
+        .fill(t.panel.mix(t.ink, if t.light { 0.044 } else { 0.008 }))
+        .border(1., t.ink.alpha(if t.light { 0.10 } else { 0.08 }))
+        .padding(ITEM_GAP)
+        .child(github_link(t, l, true, compact))
+        .child(
+            row()
+                .pl(if compact { 50. } else { 64. })
+                .pr(14.)
+                .child(divider(t)),
         )
+        .child(github_link(t, l, false, compact));
+    col()
+        .key("settings-about-page")
+        .gap(if compact { 16. } else { 28. })
+        .child(identity(s, t, small, compact))
+        .child(links)
+        .child(about_actions(s, t, small))
 }
 
 pub(super) fn updates(s: &SettingsWindow, t: Theme, compact: bool) -> El {

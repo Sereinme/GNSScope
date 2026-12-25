@@ -37,6 +37,9 @@ jobs:
   macos:
     name: Rune · macOS ${{ matrix.arch }}
     needs: version
+    permissions:
+      contents: read
+      attestations: read
     strategy:
       fail-fast: false
       matrix:
@@ -57,6 +60,8 @@ jobs:
         run: cargo test --release --locked -p gnsscope -p gnss-core --lib --bins
       - name: Check the public stable release and download integrity
         if: matrix.arch == 'arm64' && github.event_name == 'workflow_dispatch'
+        env:
+          GNSSCOPE_TEST_ATTESTATIONS_TOKEN: ${{ github.token }}
         run: cargo test --release --locked -p gnsscope --bin gnsscope live_release_ -- --ignored --nocapture --test-threads=1
       - name: Build and verify disk image
         shell: bash
@@ -228,8 +233,8 @@ jobs:
           $portable = Join-Path $env:RUNNER_TEMP "GNSScope-v$env:GNSSCOPE_VERSION-windows-x86_64"
           New-Item -ItemType Directory -Force "$portable/licenses" | Out-Null
           Copy-Item $sourceExe (Join-Path $portable GNSScope.exe)
-          Copy-Item README.md, README.zh-CN.md $portable
-          Copy-Item licenses/rune-*.txt "$portable/licenses"
+          Copy-Item README.md, README.zh-CN.md, GUIDE.md, GUIDE.zh-CN.md $portable
+          Copy-Item licenses/*.txt "$portable/licenses"
           $zip = "target/release/dist/GNSScope-v$env:GNSSCOPE_VERSION-windows-x86_64-portable.zip"
           Compress-Archive -Path "$portable\*" -DestinationPath $zip
           Expand-Archive -Path $zip -DestinationPath "$env:RUNNER_TEMP/check"

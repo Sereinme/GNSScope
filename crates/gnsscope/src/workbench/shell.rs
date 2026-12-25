@@ -701,18 +701,18 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, widt
     if chrome.height > 0. {
         bar = bar.window_drag();
     }
-    // Keep the name aligned with the first chart when Runs is docked.
+    // The dock may add space before the toggle for chart alignment. The
+    // wordmark always keeps its intrinsic width, including in focus mode.
     let (left, _) = s.docked_sidebar_widths(width);
-    if left > 0. {
-        let room = left - chrome.leading - PANEL_INSET - CONTROL_SIZE * 2. - ITEM_GAP * 3.;
-        bar = bar.child(
-            row()
-                .w(room.max(0.))
-                .center_y()
-                .children((room >= 74.).then(|| label("GNSScope", TITLE, t.ink))),
-        );
-    }
-    bar = bar.child(tool(runs));
+    let room = left - chrome.leading - PANEL_INSET - CONTROL_SIZE * 2. - ITEM_GAP * 3.;
+    bar = bar
+        .child(
+            row().min_w(room.max(0.)).pr(ITEM_GAP).center_y().child(
+                literal("GNSScope", if tight { NAV_ACTIVE } else { TITLE }, t.ink)
+                    .key("workbench-name"),
+            ),
+        )
+        .child(tool(runs));
     if compact && secondary {
         bar = bar.child(tool(activate_button(
             icons::toolbar_button(
@@ -758,8 +758,15 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, widt
             .min_w(0.),
     );
     if let Some(text) = badge {
-        let mut badge = label(text, SECTION, t.amber)
+        // Leave room for both history arrows and a distinguishable file name.
+        let caption = match text {
+            "SIMULATED" if tight && record.is_some() => s.ui.language.choose("SIM", "模拟"),
+            "SYNTHETIC" if tight && record.is_some() => s.ui.language.choose("SYN", "合成"),
+            _ => text,
+        };
+        let mut badge = label(caption, SECTION, t.amber)
             .key("source-type")
+            .label(i18n::tr(text))
             .px(if tight { 3. } else { 6. })
             .py(2.)
             .radius(CONTROL_RADIUS)
@@ -772,6 +779,8 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, widt
                 .help(&detail)
                 .description(detail)
                 .help_delay(HELP_DELAY);
+        } else if caption != text {
+            badge = badge.help(i18n::tr(text)).help_delay(HELP_DELAY);
         }
         heading = heading.child(badge);
     }
@@ -1174,11 +1183,14 @@ fn footer(
         line = line
             .child(el().size(1., 13.).fill(t.separator))
             .child(literal(settings.signal.title(), UI_DETAIL, t.ink).key("run-signal"))
-            .child(label(
-                format!("{:.3} Msps", settings.sample_rate_hz as f64 / 1e6),
-                MONO,
-                t.muted,
-            ));
+            .child(
+                label(
+                    format!("{:.3} Msps", settings.sample_rate_hz as f64 / 1e6),
+                    MONO,
+                    t.muted,
+                )
+                .key("run-sample-rate"),
+            );
     }
     if let Some(r) = s.display_run()
         && let Some(e) = r.epochs.get(s.cursor())
@@ -2493,6 +2505,75 @@ mod tests {
             );
             assert!((reference_delta.rect[0] - cursor_time.rect[0]).abs() < 0.5);
             assert!(reference_delta.rect[1] >= cursor_time.rect[1] + cursor_time.rect[3] - 0.5);
+        }
+    }
+
+    #[test]
+    fn sidebar_changes_keep_the_wordmark_and_the_current_record() {
+        let name = "北站 · Long recording name with repeated measurements ".repeat(4);
+        for size in [(540., 520.), (1080., 760.), (1568., 900.)] {
+            for language in [Language::English, Language::Chinese] {
+                let mut state = State::default();
+                state.ui.language = language;
+                state.show_example();
+                state.latest_record = Some(12345);
+                state
+                    .projects
+                    .catalog
+                    .details
+                    .entry(12345)
+                    .or_default()
+                    .name = name.clone();
+                let mut rt = Runtime::new(state, super::super::view, size, Env::default());
+                rt.on_key = Some(crate::actions::on_key);
+                let mut chrome = ChromeInsets::default();
+                chrome.leading = 76.;
+                chrome.height = TITLEBAR_HEIGHT;
+                rt.set_chrome_insets(chrome);
+                rt.frame(0.);
+                tap(&mut rt, "next-epoch");
+                let origin = element(&rt, "workbench-name").rect;
+                for step in 0..=6 {
+                    match step {
+                        1 | 2 => tap(&mut rt, "nav-runs"),
+                        3 | 4 => rt.key(KeyEvent {
+                            key: Key::Command('b'),
+                            mods: Mods::default(),
+                        }),
+                        5 | 6 => rt.update(|s, _| s.toggle_focus_layout()),
+                        _ => (),
+                    }
+                    rt.frame(0.2);
+                    let word = element(&rt, "workbench-name");
+                    assert_eq!(word.text.as_deref(), Some("GNSScope"));
+                    assert_eq!(word.rect, origin);
+                    assert!(!word.text_cut && word.rect[2] > 60.);
+                    assert_eq!(
+                        element(&rt, "signal-heading").help.as_deref(),
+                        Some(name.trim())
+                    );
+                    let mut edge = 76.;
+                    for key in [
+                        "workbench-logo",
+                        "workbench-name",
+                        "nav-runs",
+                        "current-run-12345",
+                        "signal-heading",
+                        "source-type",
+                        "experiments-toggle",
+                        "commands",
+                        "nav-config",
+                        "open-settings",
+                    ] {
+                        let [x, _, w, _] = element(&rt, key).rect;
+                        assert!(
+                            x >= edge - 0.5 && w > 0. && x + w <= size.0,
+                            "{key} {size:?} {step} {x} {w} {edge}"
+                        );
+                        edge = x + w;
+                    }
+                }
+            }
         }
     }
 

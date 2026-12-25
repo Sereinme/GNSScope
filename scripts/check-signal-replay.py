@@ -293,7 +293,8 @@ def check_cm_csv(path, cm):
 def check_cm(binary, db, original, report):
     audit = report['cm'] = dict(signal_key='GPS-L2CM-G28')
     events = [tap(.25, 'new-analysis'), dict(t=.85, drop_files=dict(paths=[str(IQ)], at=[760, 380])),
-              tap(1.85, 'start-analysis'), dict(t=2.4, type='move', key='record-2', wait_s=420),
+              tap(1.35, 'l2c-cm-diagnostic'), tap(1.85, 'start-analysis'),
+              dict(t=2.4, type='move', key='record-2', wait_s=420),
               tap(3, 'record-2')]
     _, _, saved, _ = launch(binary, db, 'process-cm', events, original, audit, record_id=2, wait_for_selection=True)
     cm = cm_snapshot(saved[1])

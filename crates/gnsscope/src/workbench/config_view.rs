@@ -3,10 +3,10 @@ use super::{
     CONTROL_SIZE, ITEM_GAP, Icon, MONO, RELATED_GAP, TITLE, Theme, UI_BODY, UI_DETAIL,
     activate_button, button, command_key, icon_button, label, literal, readout_row, scroll_pane,
 };
-use crate::config::{Draft, Field, Settings, Signal};
+use crate::config::{Draft, Field, L5Policy, Settings, Signal};
 use crate::receiver::Source;
 use crate::{Outcome, Selection, State, i18n};
-use gnss_core::io::IqFormat;
+use gnss_core::{acquisition::SearchProfile, io::IqFormat};
 use rune::{Align, El, col, row};
 
 mod inspector;
@@ -160,21 +160,32 @@ fn parameters(
     real_if: Option<super::draft::RealIf>,
 ) -> El {
     let mut config = col().gap(if state.compact() { RELATED_GAP } else { 12. });
-    if settings.cnav() {
+    let packed = if editing {
+        state.draft.format == IqFormat::Ls4Int8
+    } else {
+        state
+            .displayed_source()
+            .is_some_and(|source| source.encoding() == IqFormat::Ls4Int8)
+    };
+    if packed {
+        config = config.child(readout_row("Layout", "LS4 · Int8 I/Q", t).key("ls4-layout"));
+    }
+    if let Some(profile) = settings.signal.search_profile() {
+        let settings = settings.resolved();
         let l5 = settings.l5();
         let lang = state.ui.language;
         let description = if l5 {
             lang.choose(
-                "Q5 pilot · I5 data · 6 s CNAV. Position requires four healthy satellites.",
-                "Q5 导频 · I5 数据 · 6 秒 CNAV。定位至少需要四颗健康卫星。",
+                "Q5 pilot · I5 data · 6 s CNAV. A fix requires four qualified ranges from distinct satellites.",
+                "Q5 导频 · I5 数据 · 6 秒 CNAV。定位至少需要四颗独立卫星的合格伪距。",
             )
         } else {
             lang.choose(
-                "Multi-satellite positioning · Full recording",
-                "多星自主定位 · 整段录制",
+                "Positioning uses only the navigation data in this recording.",
+                "定位仅使用本段录制中的导航电文。",
             )
         };
-        return config
+        config = config
             .px(RELATED_GAP)
             .pt(RELATED_GAP)
             .gap(RELATED_GAP)
@@ -183,6 +194,63 @@ fn parameters(
             } else {
                 "l2c-configuration"
             }))
+            .children((editing && !l5).then(|| l2c_mode(state, t)))
+            .child(label("Acquisition", ROW_LABEL, t.ink).pt(ITEM_GAP));
+        for field in Field::SEARCH {
+            let (key, _, unit) = field.info();
+            let title = field.title(settings.signal);
+            let item = if editing {
+                let grid = |step, max| {
+                    format!(
+                        "{step}–{max} {unit} · {} {step} {unit}",
+                        lang.choose("step", "步长")
+                    )
+                };
+                let hint = match field {
+                    Field::DopplerMax => grid(profile.doppler_step_hz, SearchProfile::MAX_HZ),
+                    Field::Cold => grid(profile.rescan_step_ms, SearchProfile::MAX_RESCAN_MS),
+                    Field::Threshold => format!(
+                        "{}–{} ×",
+                        profile.defaults.min_peak_ratio,
+                        SearchProfile::MAX_RATIO
+                    ),
+                    _ => unreachable!(),
+                };
+                col().gap(ROW_GAP).child(input(state, field, t)).child(
+                    literal(hint, SECONDARY, t.muted)
+                        .key(format!("range-{key}"))
+                        .wrap(),
+                )
+            } else {
+                readout_row(title, format!("{} {unit}", settings.value(field)), t)
+                    .key(format!("snapshot-{key}"))
+            };
+            config = config.child(item);
+        }
+        if l5 {
+            config = config
+                .child(
+                    literal(
+                        lang.choose(
+                            "With no lock, all PRNs are searched every second.",
+                            "没有锁定卫星时，每秒搜索全部 PRN。",
+                        ),
+                        SECONDARY,
+                        t.muted,
+                    )
+                    .wrap(),
+                )
+                .child(l5_health(state, t, settings.l5_health_policy, editing));
+        }
+        return config
+            .child(
+                literal(
+                    lang.choose("Fixed input and timing", "固定输入与时序"),
+                    ROW_LABEL,
+                    t.ink,
+                )
+                .pt(RELATED_GAP * 2.),
+            )
             .child(readout_row(
                 "I/Q",
                 lang.choose("Signed Int8", "有符号 Int8"),
@@ -194,6 +262,20 @@ fn parameters(
                 t,
             ))
             .child(readout_row("IF offset", "0 Hz", t))
+            .child(readout_row(
+                "Doppler step",
+                format!("{} Hz", profile.doppler_step_hz),
+                t,
+            ))
+            .child(
+                readout_row(lang.choose("Output interval", "输出间隔"), "200 ms", t)
+                    .key("cnav-output"),
+            )
+            .child(readout_row(
+                "Window",
+                lang.choose("Full recording", "整段录制"),
+                t,
+            ))
             .child(readout_row(
                 lang.choose("Tracking", "跟踪"),
                 if l5 { "Q5 / I5" } else { "CM / CL" },
@@ -212,7 +294,19 @@ fn parameters(
             .px(RELATED_GAP)
             .pt(RELATED_GAP)
             .gap(RELATED_GAP)
-            .child(label("GPS L2C CM", TITLE, t.ink).key("cm-configuration"))
+            .child(
+                label(
+                    if editing {
+                        Signal::L2c.title()
+                    } else {
+                        Signal::Cm.title()
+                    },
+                    TITLE,
+                    t.ink,
+                )
+                .key("cm-configuration"),
+            )
+            .children(editing.then(|| l2c_mode(state, t)))
             .child(if editing {
                 input(state, Field::Prn, t)
             } else {
@@ -262,7 +356,7 @@ fn parameters(
         let mut content = col()
             .px(RELATED_GAP)
             .gap(if editing { ITEM_GAP } else { 7. });
-        if index == 0 && editing {
+        if index == 0 && editing && !packed {
             let current = state.draft.format;
             for (title, choices) in [
                 (
@@ -530,7 +624,6 @@ fn signal_selector(state: &State, t: Theme) -> Option<El> {
             .label(i18n::tr("Signal"));
         for (signal, key, name) in [
             (Signal::L1, "signal-l1ca", "L1 C/A"),
-            (Signal::Cm, "signal-l2cm", "L2C CM"),
             (Signal::L2c, "signal-l2c", "L2C"),
             (Signal::L5, "signal-l5", "L5"),
         ] {
@@ -539,21 +632,134 @@ fn signal_selector(state: &State, t: Theme) -> Option<El> {
             {
                 continue;
             }
-            let selected = signal == state.draft.options.signal;
-            signals = signals.child(activate_button(
-                radio(t, key, name, selected)
-                    .label(signal.title())
-                    .help(signal.title())
-                    .help_delay(super::HELP_DELAY),
-                move |s, _| {
+            let selected = signal == state.draft.options.signal
+                || (signal == Signal::L2c && state.draft.options.cm());
+            let mut choice = radio(t, key, name, selected).label(signal.title());
+            if !selected || signal == Signal::L1 {
+                choice = choice.help(signal.title()).help_delay(super::HELP_DELAY);
+            }
+            signals = signals.child(activate_button(choice, move |s, _| {
+                if !selected {
                     s.draft.select_signal(signal);
                     s.draft_error = None;
-                },
-            ));
+                }
+            }));
         }
         return Some(signals);
     }
     None
+}
+
+impl L5Policy {
+    pub(super) fn title(self, l: crate::preferences::Language) -> &'static str {
+        match self {
+            Self::Strict => l.choose("Strict", "严格"),
+            Self::Research => l.choose("Research", "研究"),
+            Self::L1Reference => l.choose("L1 reference", "L1 参考"),
+        }
+    }
+
+    pub(super) fn description(self, l: crate::preferences::Language) -> &'static str {
+        match self {
+            Self::Strict => l.choose(
+                "Strict · Requires healthy L5 (MT10 bit 54).",
+                "严格模式 · 要求 MT10 第 54 位指示 L5 健康。",
+            ),
+            Self::Research => l.choose(
+                "Research only · Allows unhealthy L5 after MT10 is decoded.",
+                "研究模式 · 仅供研究。解出 MT10 后允许使用标为不健康的 L5。",
+            ),
+            Self::L1Reference => l.choose(
+                "L1 reference · Research only. Allows unhealthy L5 if the same MT10 reports healthy L1 (bit 52).",
+                "L1 参考模式 · 仅供研究。同一条 MT10 的第 52 位指示 L1 健康时，允许使用标为不健康的 L5。",
+            ),
+        }
+    }
+}
+
+fn l5_health(state: &State, t: Theme, current: L5Policy, editing: bool) -> El {
+    let l = state.ui.language;
+    let title = l.choose("L5 health policy", "L5 健康检查策略");
+    let mut section = col().gap(ROW_GAP).pt(ITEM_GAP);
+    if editing {
+        let mut choices = row()
+            .key("l5-policy")
+            .role("radiogroup")
+            .label(title)
+            .flex_wrap()
+            .gap(ROW_GAP);
+        for (policy, key) in [
+            (L5Policy::Strict, "l5-policy-strict"),
+            (L5Policy::Research, "l5-policy-research"),
+            (L5Policy::L1Reference, "l5-policy-l1-reference"),
+        ] {
+            let choice = radio(t, key, policy.title(l), policy == current)
+                .description(policy.description(l))
+                .help(policy.description(l))
+                .help_delay(super::HELP_DELAY);
+            choices = choices.child(activate_button(choice, move |s, _| {
+                s.draft.options.l5_health_policy = policy;
+                s.draft_error = None;
+            }));
+        }
+        section = section
+            .child(literal(title, ROW_LABEL, t.ink))
+            .child(choices);
+    } else {
+        section = section.child(readout_row(title, current.title(l), t).key("snapshot-l5-policy"));
+    }
+    section.child(
+        literal(
+            current.description(l),
+            SECONDARY,
+            if current.strict() { t.muted } else { t.amber },
+        )
+        .key("l5-policy-description")
+        .role("status")
+        .wrap(),
+    )
+}
+
+fn l2c_mode(state: &State, t: Theme) -> El {
+    let l = state.ui.language;
+    let mut modes = row()
+        .key("l2c-mode")
+        .role("radiogroup")
+        .label(l.choose("L2C mode", "L2C 模式"))
+        .flex_wrap()
+        .gap(ROW_GAP);
+    for (signal, key, name) in [
+        (
+            Signal::L2c,
+            "l2c-positioning",
+            l.choose("Positioning", "多星定位"),
+        ),
+        (
+            Signal::Cm,
+            "l2c-cm-diagnostic",
+            l.choose("CM diagnostic", "CM 单星诊断"),
+        ),
+    ] {
+        modes = modes.child(activate_button(
+            radio(t, key, name, state.draft.options.signal == signal),
+            move |s, _| {
+                s.draft.select_signal(signal);
+                s.draft_error = None;
+            },
+        ));
+    }
+    col().gap(ROW_GAP).child(modes).child(
+        literal(
+            l.choose(
+                "L2C uses CM for data and CL for the pilot.",
+                "L2C 的 CM 分量承载导航数据，CL 是导频。",
+            ),
+            SECONDARY,
+            t.muted,
+        )
+        .key("l2c-components")
+        .wrap(),
+    )
 }
 
 fn draft_footer(state: &State, t: Theme, validation_error: Option<String>) -> El {
@@ -564,6 +770,21 @@ fn draft_footer(state: &State, t: Theme, validation_error: Option<String>) -> El
         .gap(RELATED_GAP);
     if state.draft.options.signal == Signal::L1 {
         footer = footer.child(examples(t));
+    }
+    if state.draft.options.l5() && !state.draft.options.l5_health_policy.strict() {
+        footer = footer.child(
+            literal(
+                state.ui.language.choose(
+                    "Research only · L5 health override",
+                    "仅供研究 · 已放宽 L5 健康检查",
+                ),
+                SECONDARY,
+                t.amber,
+            )
+            .key("l5-research-warning")
+            .role("status")
+            .wrap(),
+        );
     }
     if let Some(error) = validation_error.or_else(|| state.draft_error.clone()) {
         footer = footer.child(
@@ -631,11 +852,10 @@ fn examples(t: Theme) -> El {
 }
 
 fn input(state: &State, field: Field, t: Theme) -> El {
-    let (key, title, unit) = field.info();
+    let (key, _, unit) = field.info();
     let title = match field {
-        Field::Prn if state.draft.options.cm() => "PRN (1–32)",
-        Field::Prn => "PRN (0 = all)",
-        _ => title,
+        Field::Prn if !state.draft.options.cm() => "PRN (0 = all)",
+        _ => field.title(state.draft.options.signal),
     };
     let index = field as usize;
     let editor = super::value_input(t, &state.draft.inputs[index])
