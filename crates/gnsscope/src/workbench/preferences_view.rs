@@ -136,14 +136,7 @@ fn choice<T: Copy + Eq + 'static>(
     let mut group = segment_bar(t).key(key).role("radiogroup").label(title);
     for &(value, id, name) in choices {
         let active = value == selected;
-        let control = option(segment_item(t, active), id, name, active)
-            .px(12.)
-            .h(CONTROL_SIZE)
-            .child(literal(
-                name,
-                if active { NAV_ACTIVE } else { NAV_LABEL },
-                if active { t.ink } else { t.muted },
-            ));
+        let control = text_segment(t, id, name, active).role("radio");
         group = group.child(activate_control(
             control,
             move |s: &mut SettingsWindow, tx| s.change(tx, |p| change(p, value)),

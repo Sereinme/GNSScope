@@ -7,6 +7,8 @@ mod cm_view;
 pub(crate) mod comparison;
 mod config_view;
 mod context_menu;
+mod controls;
+use controls::{choice_chip, choice_frame, segment_bar, text_segment};
 mod l2c_view;
 pub(crate) use context_menu::ContextMenu;
 pub(crate) mod diagnostics;
@@ -47,8 +49,7 @@ const ITEM_GAP: f32 = 4.0;
 const RELATED_GAP: f32 = 8.0;
 const GROUP_GAP: f32 = 16.0;
 const CONTROL_RADIUS: f32 = 6.0;
-const PANEL_RADIUS: f32 = 11.;
-const PANEL_GAP: f32 = 8.;
+const SECTION_RULE: f32 = 1.;
 const CONTROL_SIZE: f32 = 28.;
 const PLOT_PAD: f32 = 7.0;
 const SPECTRUM_FLOOR: f32 = -100.0;
@@ -264,35 +265,57 @@ fn value_input(t: Theme, edit: &rune::TextEdit) -> El {
 fn empty_message(t: Theme, message: impl Into<String>) -> El {
     label(message, BODY, t.quiet).min_w(0.).wrap()
 }
-fn panel(t: Theme) -> El {
-    col()
-        .padding(PANEL_INSET)
-        .gap(RELATED_GAP)
-        .fill(t.panel)
-        .radius(PANEL_RADIUS)
-        .border(1., t.outline())
+// The analysis dock paints a single surface. Two adjacent insets supply the
+// entire space between instruments, even when columns collapse into a stack.
+fn panel() -> El {
+    col().min_w(0.).padding(PANEL_INSET).gap(RELATED_GAP)
 }
 
-fn segment_bar(t: Theme) -> El {
+fn analysis_section(key: &'static str) -> El {
+    panel().key(key)
+}
+
+fn section_title(t: Theme, icon: Icon, title: impl Into<String>) -> El {
     row()
         .center_y()
-        .gap(2.)
-        .padding(2.)
-        .radius(CONTROL_RADIUS + 2.)
-        .fill(t.subtle())
+        .gap(6.)
+        .min_h(20.)
+        .child(icon.draw(16., t.muted))
+        .child(label(title, TITLE, t.ink).role("heading"))
 }
 
-fn segment_item(t: Theme, selected: bool) -> El {
-    let item = navigation(row(), t, selected).h(CONTROL_SIZE - 4.).center();
-    if selected {
-        item.fill(t.panel).border(1., t.outline()).shadow(
-            1.,
-            2.,
-            Color::BLACK.alpha(if t.light { 0.08 } else { 0.18 }),
-        )
-    } else {
-        item
+fn heading(t: Theme, icon: Icon, title: &str, detail: impl Into<String>) -> El {
+    let detail = detail.into();
+    row()
+        .center_y()
+        .justify_between()
+        .flex_wrap()
+        .gaps(ITEM_GAP, RELATED_GAP)
+        .child(section_title(t, icon, title))
+        .children((!detail.is_empty()).then(|| label(detail, NAV_DETAIL, t.quiet).wrap()))
+}
+
+fn section_rule(t: Theme) -> El {
+    el().w_full().h(SECTION_RULE).fill(t.grid)
+}
+
+fn section_stack(t: Theme, sections: impl IntoIterator<Item = El>) -> El {
+    let mut stack = col().min_w(0.);
+    for (i, section) in sections.into_iter().enumerate() {
+        if i != 0 {
+            stack = stack.child(section_rule(t));
+        }
+        stack = stack.child(section);
     }
+    stack
+}
+
+fn section_pair(t: Theme, left: El, right: El) -> El {
+    row()
+        .min_w(0.)
+        .child(left)
+        .child(el().w(SECTION_RULE).fill(t.grid))
+        .child(right)
 }
 
 fn badge(t: Theme, ink: Color, content: El) -> El {
@@ -301,7 +324,7 @@ fn badge(t: Theme, ink: Color, content: El) -> El {
         .gap(ITEM_GAP)
         .px(6.)
         .h(19.)
-        .radius(6.)
+        .radius(CONTROL_RADIUS)
         .fill(ink.alpha(if t.light { 0.08 } else { 0.12 }))
         .child(content)
 }
@@ -638,8 +661,7 @@ fn spectrum_panel(state: &State, t: Theme, compact: bool) -> El {
                     t,
                 )),
         );
-    panel(t)
-        .key("spectrum-panel")
+    analysis_section("spectrum-panel")
         .child(
             row()
                 .justify_between()
@@ -648,7 +670,7 @@ fn spectrum_panel(state: &State, t: Theme, compact: bool) -> El {
                 .child(
                     col()
                         .gap(ITEM_GAP)
-                        .child(label("Spectrum", TITLE, t.ink))
+                        .child(section_title(t, Icon::Signal, "Spectrum"))
                         .child(label("Power per FFT bin (dBFS) · MHz", BODY, t.muted)),
                 )
                 .child(label("256-POINT FFT", CAPTION, t.cyan)),
@@ -697,9 +719,8 @@ fn inspector_panel(state: &State, t: Theme) -> El {
             )
         },
     );
-    panel(t)
-        .key("inspector-panel")
-        .child(label("Receiver", TITLE, t.ink))
+    analysis_section("inspector-panel")
+        .child(section_title(t, Icon::Filters, "Receiver"))
         .child(
             row()
                 .center_y()

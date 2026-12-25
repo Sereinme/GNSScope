@@ -2,9 +2,7 @@
 //! paths over the run, and click-to-focus markers.
 
 use super::data::runs;
-use super::{
-    CAPTION, Model, kv, label, number, panel as instrument_frame, tag, toggle_focus, tone,
-};
+use super::{CAPTION, Model, analysis_section, kv, label, number, tag, toggle_focus, tone};
 use super::{HEAD, ITEM_GAP, SKY_LEGEND_GAP, SKY_LEGEND_WIDTH, empty, heading, locked};
 use crate::State;
 use crate::workbench::{NAV_DETAIL, satellite_color};
@@ -417,10 +415,13 @@ pub(super) fn view(m: &Model, size: f32) -> El {
         )
         .child(el().h(1.0).w_full().fill(t.grid))
         .child(focus_card);
-    instrument_frame(t)
-        .key("sky-plot")
-        .gap(8.0)
-        .child(heading("Sky view", "Az / El · 15° rings", t))
+    analysis_section("sky-plot")
+        .child(heading(
+            t,
+            super::Icon::Sky,
+            "Sky view",
+            "Az / El · 15° rings",
+        ))
         .child(
             row()
                 .flex_wrap()

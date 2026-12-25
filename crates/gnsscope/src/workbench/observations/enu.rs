@@ -2,7 +2,7 @@
 //! scale on both axes, nice 1-2-5 grid with unit-labelled axes.
 
 use super::data::{nice_step, tick_text};
-use super::{CAPTION, Model, empty, heading, label, panel as instrument_frame, signed, tag};
+use super::{CAPTION, Model, analysis_section, empty, heading, label, signed, tag};
 use crate::State;
 use rune::{Align, Cursor, El, Phase, Shape, canvas_with, el};
 use std::sync::Arc;
@@ -292,10 +292,8 @@ pub(super) fn view(m: &Model, h: f32) -> El {
         _ if m.has_run && m.telemetry => "NO FIX AT CURSOR".into(),
         _ => "REF = FIRST FIX".into(),
     };
-    instrument_frame(t)
-        .key("enu-panel")
-        .gap(8.0)
-        .child(heading("ENU trajectory", readout, t))
+    analysis_section("enu-panel")
+        .child(heading(t, super::Icon::Route, "ENU trajectory", readout))
         .child(frame)
 }
 

@@ -425,7 +425,12 @@ pub(in crate::workbench::diagnostics) fn view(
                 .center_y()
                 .gap(RELATED_GAP)
                 .child(
-                    label("Single-satellite tracking", TITLE, t.ink).key("tracking-single-title"),
+                    crate::workbench::section_title(
+                        t,
+                        Icon::SingleTracking,
+                        "Single-satellite tracking",
+                    )
+                    .key("tracking-single-title"),
                 )
                 .child(label(format!("G{prn:02}"), TITLE, ink).key("tracking-single-prn-value")),
         )
@@ -552,7 +557,7 @@ pub(in crate::workbench::diagnostics) fn view(
                 .child(el().w(AXIS).min_w(AXIS))
                 .child(ticks),
         );
-    card(t, "tracking-single-panel")
+    card("tracking-single-panel")
         .gap(if own_loss.is_some() {
             RELATED_GAP
         } else {

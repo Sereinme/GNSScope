@@ -362,11 +362,13 @@ pub(super) fn expanded(state: &State, content: El, t: Theme, chrome: f32, id: Id
     // Measure the wrapped legend, controls and statistics separately from the plot.
     // The scroll area remains available when even a minimum-height plot cannot fit.
     let plot_height = state.diagnostics.charts.expanded_height();
-    let content = content
-        .pt(18.0)
-        .on_layout(move |s: &mut State, [_, _, _, total]| {
-            s.diagnostics.charts.controls_height = (total - plot_height).max(0.0);
-        });
+    let content =
+        content
+            .fill(t.panel)
+            .pt(18.0)
+            .on_layout(move |s: &mut State, [_, _, _, total]| {
+                s.diagnostics.charts.controls_height = (total - plot_height).max(0.0);
+            });
     let scroll = crate::workbench::scroll_pane("expanded-chart-scroll", content).on_layout(
         |s: &mut State, [_, _, _, height]| {
             s.diagnostics.charts.viewport_height = height;

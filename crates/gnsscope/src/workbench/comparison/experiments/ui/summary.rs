@@ -107,17 +107,7 @@ fn differences(a: &Record, b: &Record, l: Language) -> Vec<String> {
 }
 
 fn choice(t: Theme, key: String, title: &str, help: &str, active: bool) -> El {
-    navigation(
-        literal(title, NAV_DETAIL, if active { t.ink } else { t.muted }),
-        t,
-        active,
-    )
-    .key(key)
-    .label(title)
-    .checked(active)
-    .help(help)
-    .px(RELATED_GAP)
-    .py(ITEM_GAP)
+    text_segment(t, key, title, active).help(help)
 }
 
 fn file_origin(s: &State, t: Theme, id: i64) -> El {
@@ -126,11 +116,12 @@ fn file_origin(s: &State, t: Theme, id: i64) -> El {
         "Label this file in the HTML report. The declaration lasts until removal or restart. The saved run stays unchanged.",
         "为 HTML 报告声明文件来源。移除运行或重启后清除声明，已保存的运行保持不变。",
     );
-    let mut origins = line().flex_wrap().child(literal(
+    let origins = line().flex_wrap().child(literal(
         l.choose("File origin", "文件来源"),
         UI_DETAIL,
         t.muted,
     ));
+    let mut choices = segment_bar(t).flex_wrap();
     for (value, key, title) in [
         (None, "unknown", l.choose("Unknown", "未核实")),
         (
@@ -152,7 +143,7 @@ fn file_origin(s: &State, t: Theme, id: i64) -> El {
             help,
             active,
         );
-        origins = origins.child(activate_button(button, move |s, _| {
+        choices = choices.child(activate_button(button, move |s, _| {
             let origins = &mut s.experiments.prefs.declared;
             if let Some(value) = value {
                 origins.insert(id, value);
@@ -162,7 +153,7 @@ fn file_origin(s: &State, t: Theme, id: i64) -> El {
             s.paper.close();
         }));
     }
-    origins
+    origins.child(choices)
 }
 
 fn table(s: &State, t: Theme, r: &report::Report, i: usize, base: usize) -> El {
@@ -173,7 +164,7 @@ fn table(s: &State, t: Theme, r: &report::Report, i: usize, base: usize) -> El {
     let rec = |id: i64| s.records.iter().find(|r| r.id == id);
     let Some(record) = rec(id) else { return col() };
     let heading = format!("#{id}  {}", name(s, record));
-    let mut block = panel(t).gap(ITEM_GAP).min_w(0.).child(
+    let mut block = panel().gap(ITEM_GAP).child(
         line()
             .child(dot(plots::ink(i, t)))
             .child(
@@ -403,17 +394,11 @@ pub(super) fn view(s: &State, t: Theme, r: &report::Report) -> El {
             |n| format!("G{n:02}"),
         );
         let picked = prn == p.prn;
-        let button = navigation(
-            literal(&title, MONO, if picked { t.ink } else { t.muted }),
-            t,
-            picked,
-        )
-        .key(format!("experiments-prn-{}", prn.unwrap_or(0)))
-        .label(&title)
-        .help(title)
-        .checked(picked)
-        .px(RELATED_GAP)
-        .py(ITEM_GAP);
+        let button = choice_chip(t, picked)
+            .key(format!("experiments-prn-{}", prn.unwrap_or(0)))
+            .label(&title)
+            .help(&title)
+            .child(literal(title, MONO, if picked { t.ink } else { t.muted }));
         prns = prns.child(activate_button(button, move |s, _| {
             s.experiments.prefs.prn = prn;
             refresh(s, true)
@@ -425,11 +410,12 @@ pub(super) fn view(s: &State, t: Theme, r: &report::Report) -> El {
         .any(|record| p.ids.contains(&record.id) && record.settings.signal == Signal::L2c)
     {
         let help=l.choose("Filter L2C channel metrics by recorded lock flags. No separate CL C/N0 or PVT recomputation.","按已记录的锁定标志筛选 L2C 通道指标。没有单独的 CL 载噪比，也不重新解算 PVT。");
-        let mut components = line().flex_wrap().child(literal(
+        let components = line().flex_wrap().child(literal(
             l.choose("L2C channel filter", "L2C 通道筛选"),
             UI_DETAIL,
             t.muted,
         ));
+        let mut choices = segment_bar(t).flex_wrap();
         for (require, key, title) in [
             (false, "cm", l.choose("CM tracking", "CM 跟踪")),
             (true, "cm-cl", l.choose("CM + CL locked", "CM + CL 均锁定")),
@@ -442,12 +428,12 @@ pub(super) fn view(s: &State, t: Theme, r: &report::Report) -> El {
                 help,
                 active,
             );
-            components = components.child(activate_button(button, move |s, _| {
+            choices = choices.child(activate_button(button, move |s, _| {
                 s.experiments.prefs.require_cl = require;
                 refresh(s, false)
             }));
         }
-        head = head.child(components);
+        head = head.child(components.child(choices));
     }
     let (alignment, ink) = if p.gps {
         (

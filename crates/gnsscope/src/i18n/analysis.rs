@@ -189,6 +189,7 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "2D heatmap" => "二维热图",
         "3D surface" => "三维曲面",
         "Scan summary" => "扫描概览",
+        "Acquisition scan" => "捕获扫描",
         "Choose matrix PRN" => "选择矩阵卫星",
         "Current PRN" => "当前卫星",
         "The first saved scan is ahead of the replay cursor. Move the cursor forward to view it." => {

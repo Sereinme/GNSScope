@@ -1,12 +1,12 @@
 //! Sortable satellite table. The Overview shows the live columns; the
 //! Observations page adds run-wide statistics from the C/N₀ history.
 
-use super::{MONO, Model, SortKey, dot, heading, label, number, panel as instrument_frame};
+use super::{MONO, Model, SortKey, analysis_section, dot, heading, label, number};
 use super::{locked, signed, toggle_focus};
 use crate::i18n;
 use crate::telemetry::Satellite;
 use crate::workbench::{
-    ITEM_GAP, PANEL_INSET, activate_button, empty_message, row_fill, satellite_color, sort_header,
+    PANEL_INSET, activate_button, empty_message, row_fill, satellite_color, sort_header,
     table_header,
 };
 use rune::{Color, Cursor, El, col, row};
@@ -271,21 +271,20 @@ pub(super) fn view(m: &Model, full: bool) -> El {
     } else {
         frame
     };
-    instrument_frame(t)
-        .key(if full {
-            "observations-panel"
+    analysis_section(if full {
+        "observations-panel"
+    } else {
+        "satellites-panel"
+    })
+    .child(heading(
+        t,
+        super::Icon::Table,
+        if full {
+            "Satellite observations"
         } else {
-            "satellites-panel"
-        })
-        .gap(ITEM_GAP)
-        .child(heading(
-            if full {
-                "Satellite observations"
-            } else {
-                "Satellites"
-            },
-            format!("{tracking} tracked · {used} used"),
-            t,
-        ))
-        .child(frame.child(table))
+            "Satellites"
+        },
+        format!("{tracking} tracked · {used} used"),
+    ))
+    .child(frame.child(table))
 }

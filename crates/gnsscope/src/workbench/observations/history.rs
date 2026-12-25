@@ -2,14 +2,12 @@
 //! one shared overlay chart, or cursor-value bars.
 
 use super::data::{index_at, nice_step, tick_text};
-use super::{
-    CAPTION, HEAD, MONO, Mode, Model, dot, empty, label, number, panel as instrument_frame,
-};
+use super::{CAPTION, MONO, Mode, Model, analysis_section, dot, empty, label, number};
 use super::{tag, toggle_focus};
 use crate::State;
 use crate::workbench::{
-    NAV_DETAIL, SatelliteFocus, activate_button, navigation, satellite_color, selection_fill,
-    shade_trace,
+    AXIS_LABEL, ITEM_GAP, NAV_DETAIL, SatelliteFocus, activate_button, choice_chip, navigation,
+    satellite_color, segment_bar, selection_fill, shade_trace, text_segment,
 };
 use rune::{Align, Cursor, Drag, El, ScrollSpec, Shape, Tx, canvas_with, col, el, row};
 use std::sync::Arc;
@@ -115,32 +113,17 @@ pub(super) fn view(m: &Model, stacked: bool) -> El {
         }
     };
     let switch = {
-        let mut bar = crate::workbench::segment_bar(t);
+        let mut bar = segment_bar(t).key("cn0-modes");
         for (value, key, title) in [
             (Mode::Rows, "cn0-mode-rows", "Rows"),
             (Mode::Overlay, "cn0-mode-overlay", "Overlay"),
             (Mode::Bars, "cn0-mode-bars", "Bars"),
         ] {
             let active = mode == value;
-            bar = bar.child(
-                crate::workbench::segment_item(t, active)
-                    .key(key)
-                    .label(crate::i18n::tr(title))
-                    .checked(active)
-                    .a11y_value(if active {
-                        crate::i18n::tr("Selected")
-                    } else {
-                        String::new()
-                    })
-                    .px(8.0)
-                    .h(20.)
-                    .center_y()
-                    .child(
-                        label(title, NAV_DETAIL, if active { t.ink } else { t.muted })
-                            .group_color(t.ink),
-                    )
-                    .on_press(move |state: &mut State| state.overview.mode = value),
-            );
+            bar = bar.child(activate_button(
+                text_segment(t, key, &crate::i18n::tr(title), active),
+                move |state, _| state.overview.mode = value,
+            ));
         }
         bar
     };
@@ -153,9 +136,7 @@ pub(super) fn view(m: &Model, stacked: bool) -> El {
             number(m.mean_cn0(), 1)
         )
     };
-    instrument_frame(t)
-        .key("cn0-panel")
-        .gap(8.0)
+    analysis_section("cn0-panel")
         .child(
             row()
                 .center_y()
@@ -166,7 +147,11 @@ pub(super) fn view(m: &Model, stacked: bool) -> El {
                     row()
                         .center_y()
                         .gap(8.0)
-                        .child(label("C/N₀ history", HEAD, t.ink))
+                        .child(crate::workbench::section_title(
+                            t,
+                            super::Icon::Signal,
+                            "C/N₀ history",
+                        ))
                         .child(label(detail, NAV_DETAIL, t.quiet).key("cn0-detail")),
                 )
                 .child(switch),
@@ -217,7 +202,7 @@ fn tag_cell(m: &Model, prn: u8, height: f32, focus: SatelliteFocus) -> El {
     };
     let control = navigation(row(), t, false)
         .key(format!("cn0-label-g{prn:02}"))
-        .label(format!("Focus G{prn:02}"))
+        .label(format!("{} G{prn:02}", crate::i18n::tr("Satellite")))
         .checked(m.cn0_focus.selected(prn))
         .w(LABEL)
         .h(height)
@@ -248,7 +233,8 @@ fn rows(m: &Model) -> El {
     let axis = time_axis(m.duration, m.hist_width);
     let grid = fractions(&axis);
     let n = m.hist.prns.len();
-    let height = (154.0 / n as f32).clamp(15.0, 24.0);
+    // Leave six complete satellite rows above the timeline in the standard demo.
+    let height = (150.0 / n as f32).clamp(15.0, 24.0);
     let mut list = col().gap(1.0);
     for (index, &prn) in m.hist.prns.iter().enumerate() {
         let focused = m.cn0_focus.selected(prn);
@@ -428,31 +414,29 @@ fn overlay(m: &Model) -> El {
             Align::End,
         ));
     }
-    let mut chips = row().flex_wrap().gap(4.0);
+    let mut chips = row().flex_wrap().gap(ITEM_GAP);
     for (index, &prn) in m.hist.prns.iter().enumerate() {
         let value = m.hist.series[index].get(m.cursor).copied().flatten();
         let focused = m.cn0_focus.selected(prn);
-        let chip = navigation(row(), t, focused)
+        let level = value.map_or_else(|| "—".to_owned(), |v| format!("{v:.1}"));
+        let ink = m.cn0_focus.text(prn, t.ink, t);
+        let chip = choice_chip(t, focused)
             .key(format!("cn0-chip-g{prn:02}"))
-            .label(format!("Focus G{prn:02}"))
-            .checked(focused)
-            .center_y()
-            .gap(4.0)
-            .px(6.0)
-            .py(4.0)
+            .label(format!("{} G{prn:02}", crate::i18n::tr("Satellite")))
+            .a11y_value(format!("{level} dB-Hz"))
+            .px(ITEM_GAP)
             .child(dot(m.cn0_focus.ink(prn, satellite_color(prn, t), t)))
-            .child(label(
-                format!(
-                    "G{prn:02} {}",
-                    value.map_or("—".into(), |v| format!("{v:.1}"))
-                ),
-                MONO,
-                if value.is_some() {
-                    m.cn0_focus.text(prn, t.ink, t)
-                } else {
-                    t.quiet
-                },
-            ));
+            .child(label(format!("G{prn:02}"), MONO, ink))
+            // Keep the space for a two-digit reading through a loss of lock.
+            .child(
+                label(
+                    level,
+                    AXIS_LABEL,
+                    if value.is_some() { ink } else { t.quiet },
+                )
+                .min_w(27.)
+                .align(Align::End),
+            );
         chips = chips.child(activate_button(chip, move |state, _| {
             toggle_focus(state, prn)
         }));

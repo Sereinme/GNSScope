@@ -381,7 +381,7 @@ pub(super) fn view(s: &State, t: Theme, configuration_visible: bool, height: f32
                 .center_y()
                 .flex_wrap()
                 .gap(RELATED_GAP)
-                .child(label("Recording check", TITLE, t.ink).grow(1.))
+                .child(section_title(t, Icon::Check, "Recording check").grow(1.))
                 .child(presets(s, t)),
         );
     } else {
@@ -559,19 +559,23 @@ fn details(s: &State, t: Theme, mut body: El) -> El {
                 .key("draft-l5-policy"),
             );
         }
-        let mut limits = panel(t).key("draft-cnav-quality").child(literal(
+        let mut limits = analysis_section("draft-cnav-quality").child(section_title(
+            t,
+            Icon::Filters,
             l.choose("Quality limits", "质量门限"),
-            TITLE,
-            t.ink,
         ));
         for field in crate::config::Field::QUALITY {
             limits = limits.child(line(field.title(cfg.signal), field.with_unit(cfg)));
         }
-        let input = panel(t)
-            .key("draft-cnav-input")
-            .child(label("Input", TITLE, t.ink))
+        let input = analysis_section("draft-cnav-input")
+            .child(section_title(t, Icon::Signal, "Input"))
             .child(summary.gap(RELATED_GAP));
-        return body.child(columns(t, input, limits, PANEL_GAP));
+        let fields = if t.content_width >= 640. {
+            section_pair(t, input.grow(1.), limits.grow(1.))
+        } else {
+            section_stack(t, [input, limits])
+        };
+        return body.child(col().child(section_rule(t)).child(fields));
     }
     if cfg.cm() {
         return body

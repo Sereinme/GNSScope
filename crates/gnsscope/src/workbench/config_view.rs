@@ -2,6 +2,7 @@ use super::sidebar::{self, DOCK_TITLE, NAV_RADIUS, ROW_GAP, ROW_LABEL, SECONDARY
 use super::{
     CONTROL_SIZE, ITEM_GAP, Icon, MONO, RELATED_GAP, TITLE, Theme, UI_BODY, UI_DETAIL,
     activate_button, button, command_key, icon_button, label, literal, readout_row, scroll_pane,
+    segment_bar, text_segment,
 };
 use crate::config::{Draft, Field, L5Policy, Settings, Signal};
 use crate::receiver::Source;
@@ -424,10 +425,7 @@ fn parameters(
                     ],
                 ),
             ] {
-                let mut buttons = row()
-                    .center_y()
-                    .gap(ITEM_GAP)
-                    .child(label(title, UI_BODY, t.muted).grow(1.0));
+                let mut buttons = segment_bar(t).role("radiogroup").label(i18n::tr(title));
                 for (format, key, name) in choices {
                     let selected = current == format;
                     let mut choice = radio(t, key, name, selected);
@@ -443,7 +441,14 @@ fn parameters(
                         }
                     }));
                 }
-                content = content.child(buttons);
+                content = content.child(
+                    row()
+                        .center_y()
+                        .flex_wrap()
+                        .gap(ITEM_GAP)
+                        .child(label(title, UI_BODY, t.muted).grow(1.0))
+                        .child(buttons),
+                );
             }
         }
         for &field in fields {
@@ -645,22 +650,13 @@ fn draft_header(state: &State, t: Theme, draft_visible: bool) -> El {
 }
 
 fn radio(t: Theme, key: &'static str, title: &'static str, selected: bool) -> El {
-    sidebar::navigation(row(), t, selected)
-        .key(key)
-        .role("radio")
-        .checked(selected)
-        .label(i18n::tr(title))
-        .center()
-        .h(CONTROL_SIZE)
-        .px(7.)
-        .child(label(title, SECONDARY, if selected { t.ink } else { t.muted }).group_color(t.ink))
+    text_segment(t, key, &i18n::tr(title), selected).role("radio")
 }
 
 fn signal_selector(state: &State, t: Theme) -> Option<El> {
     if !state.draft.has_metadata() || state.draft.options.l2() {
-        let mut signals = row()
+        let mut signals = segment_bar(t)
             .flex_wrap()
-            .gap(ROW_GAP)
             .key("signal-selector")
             .role("radiogroup")
             .label(i18n::tr("Signal"));
@@ -724,12 +720,11 @@ fn l5_health(state: &State, t: Theme, current: L5Policy, editing: bool) -> El {
     let title = l.choose("L5 health policy", "L5 健康检查策略");
     let mut section = col().gap(ROW_GAP).pt(ITEM_GAP);
     if editing {
-        let mut choices = row()
+        let mut choices = segment_bar(t)
             .key("l5-policy")
             .role("radiogroup")
             .label(title)
-            .flex_wrap()
-            .gap(ROW_GAP);
+            .flex_wrap();
         for (policy, key) in [
             (L5Policy::Strict, "l5-policy-strict"),
             (L5Policy::Research, "l5-policy-research"),
@@ -764,12 +759,11 @@ fn l5_health(state: &State, t: Theme, current: L5Policy, editing: bool) -> El {
 
 fn l2c_mode(state: &State, t: Theme) -> El {
     let l = state.ui.language;
-    let mut modes = row()
+    let mut modes = segment_bar(t)
         .key("l2c-mode")
         .role("radiogroup")
         .label(l.choose("L2C mode", "L2C 模式"))
-        .flex_wrap()
-        .gap(ROW_GAP);
+        .flex_wrap();
     for (signal, key, name) in [
         (
             Signal::L2c,

@@ -7,8 +7,8 @@
 //! substituted.
 
 use super::{
-    CAPTION, GROUP_GAP, ITEM_GAP, MONO, NAV_DETAIL, PANEL_GAP, PANEL_INSET, RELATED_GAP, TITLE,
-    Theme, dot, label, locked, panel,
+    CAPTION, GROUP_GAP, ITEM_GAP, Icon, MONO, NAV_DETAIL, PANEL_INSET, RELATED_GAP, SECTION_RULE,
+    TITLE, Theme, analysis_section, dot, heading, label, locked, section_pair, section_stack,
 };
 use crate::State;
 use crate::receiver::{Epoch, Run};
@@ -28,7 +28,7 @@ mod sky;
 
 const HEAD: TextStyle = TITLE;
 const VALUE: TextStyle = TextStyle::new(13., 530.).features("'tnum' 1");
-const DEFAULT_PLOT_HEIGHT: f32 = 188.0;
+const DEFAULT_PLOT_HEIGHT: f32 = 196.0;
 const MIN_PLOT_HEIGHT: f32 = 168.0;
 const MAX_PLOT_HEIGHT: f32 = 240.0;
 const SKY_LEGEND_WIDTH: f32 = 150.0;
@@ -143,13 +143,18 @@ pub(super) fn view(
     let window_height = state.workbench_size.map_or(900.0, |[_, height]| height);
     // Reserve room for the satellite table at standard height. Taller windows
     // give some of the additional space to the plots.
-    let plot_height = (DEFAULT_PLOT_HEIGHT + (window_height - 900.0) * 0.25)
+    let plot_height = (DEFAULT_PLOT_HEIGHT + (window_height - 900.0) * 0.22)
         .clamp(MIN_PLOT_HEIGHT, MAX_PLOT_HEIGHT);
     let sky_width = if stacked { page } else { left } - 2.0 * PANEL_INSET;
     let room_beside_legend = sky_width - SKY_LEGEND_WIDTH - SKY_LEGEND_GAP;
-    // The guide and pane selector sit outside this scroll viewport. Allow 89 pt
-    // for the summary, 39 for the sky heading and 4 above the timeline.
-    let sky_room = viewport_height.unwrap_or(window_height) - 132. - PANEL_GAP;
+    // The summary, heading and top inset precede the plot in compact mode.
+    let sky_room = viewport_height.unwrap_or(window_height)
+        - 89.
+        - SECTION_RULE
+        - PANEL_INSET
+        - 20.
+        - RELATED_GAP
+        - ITEM_GAP;
     let sky_plot = if !stacked {
         plot_height.min(room_beside_legend)
     } else if room_beside_legend >= plot_height {
@@ -162,45 +167,38 @@ pub(super) fn view(
     let pvt = pvt::view(&m);
     let history = history::view(&m, stacked);
     let table = sats::view(&m, false);
-    let root = col()
-        .key("overview")
-        .w_full()
-        .min_w(0.0)
-        .gap(PANEL_GAP)
-        .fill(t.base)
-        .on_layout(measure_page(state.side));
-    if stacked {
+    let root = if stacked {
         // The PVT and C/N₀ panels are below the fold in a single column.
-        root.child(metrics(&m, sky_room < plot_height))
-            .child(sky.w_full())
-            .child(enu.w_full())
-            .child(pvt.w_full())
-            .child(history.w_full())
-            .child(table.w_full())
+        section_stack(
+            t,
+            [
+                metrics(&m, sky_room < plot_height),
+                sky,
+                enu,
+                pvt,
+                history,
+                table,
+            ],
+        )
     } else {
-        let pair = |a: El, b: El| {
-            row()
-                .gap(PANEL_GAP)
-                .child(a.w(left).min_w(left).grow(0.0))
-                .child(b.min_w(0.0).grow(1.0))
-        };
-        root.child(pair(sky, enu))
-            .child(pair(pvt, history))
-            .child(table.w_full())
-    }
+        let pair =
+            |a: El, b: El| section_pair(t, a.w(left).min_w(left).grow(0.0), b.min_w(0.0).grow(1.0));
+        section_stack(t, [pair(sky, enu), pair(pvt, history), table])
+    };
+    root.key("overview")
+        .w_full()
+        .on_layout(measure_page(state.side))
 }
 
 /// Current observations and the corresponding history for the shared selection.
 pub(super) fn table(state: &crate::workspace::Analysis<'_>, t: Theme) -> El {
     let m = Model::new(state, t);
-    col()
-        .w_full()
-        .min_w(0.0)
-        .fill(t.base)
-        .gap(PANEL_GAP)
-        .on_layout(measure_page(state.side))
-        .child(sats::view(&m, true))
-        .child(observation_history::view(state, &m))
+    section_stack(
+        t,
+        [sats::view(&m, true), observation_history::view(state, &m)],
+    )
+    .w_full()
+    .on_layout(measure_page(state.side))
 }
 
 fn measure_page(side: crate::workspace::Side) -> impl Fn(&mut State, [f32; 4]) {
@@ -381,16 +379,6 @@ fn clock(ms: f32) -> String {
     }
 }
 
-fn heading(title: &str, detail: impl Into<String>, t: Theme) -> El {
-    row()
-        .center_y()
-        .justify_between()
-        .flex_wrap()
-        .gap(ITEM_GAP)
-        .child(label(title, HEAD, t.ink))
-        .child(label(detail, NAV_DETAIL, t.quiet).truncate())
-}
-
 /// Text box placed absolutely inside a sized parent.
 fn tag(text: impl Into<String>, ink: Color, x: f32, y: f32, width: f32, align: Align) -> El {
     label(text, MONO, ink).w(width).align(align).absolute(x, y)
@@ -450,10 +438,8 @@ fn metrics(m: &Model, inline: bool) -> El {
     } else {
         "—".into()
     };
-    panel(t)
-        .key("overview-metrics")
+    analysis_section("overview-metrics")
         .gap(if inline { ITEM_GAP } else { RELATED_GAP })
-        .px(PANEL_INSET)
         .py(ITEM_GAP)
         .child(
             row()
@@ -698,6 +684,47 @@ mod tests {
     }
 
     #[test]
+    fn overview_overlay_keeps_the_legend_in_place_through_a_loss_of_lock() {
+        let mut state = State {
+            width: 1568.,
+            ..State::default()
+        };
+        state.show_example();
+        state.overview.mode = Mode::Overlay;
+        let mut rt = Runtime::new(state, super::super::view, (1568., 900.), Env::default());
+        let mut baseline = None;
+        for ms in [4000, 5700, 7000] {
+            rt.update(|s, _| s.goto_ms(ms));
+            rt.frame(0.3);
+            rt.settle_all();
+            rt.frame(0.3);
+            let elements = rt.elements();
+            let chips: Vec<_> = elements
+                .iter()
+                .filter(|el| {
+                    !el.exiting
+                        && el
+                            .key
+                            .as_deref()
+                            .is_some_and(|k| k.starts_with("cn0-chip-g"))
+                })
+                .map(|el| el.rect)
+                .collect();
+            assert_eq!(chips.len(), 8);
+            assert!(chips.iter().all(
+                |rect| rect[1] == chips[0][1] && rect[3] == crate::workbench::controls::HEIGHT
+            ));
+            assert_eq!(baseline.get_or_insert_with(|| chips.clone()), &chips);
+            assert_eq!(
+                elements.iter().any(|el| !el.exiting
+                    && el.path.contains("cn0-chip-g16/")
+                    && el.text.as_deref() == Some("—")),
+                ms == 5700
+            );
+        }
+    }
+
+    #[test]
     fn explicit_focus_follows_the_prn_across_pages_and_modes() {
         let mut state = State {
             width: 1600.,
@@ -806,16 +833,7 @@ mod tests {
             rt.update(|s, _| s.overview.mode = mode);
             rt.frame(0.3);
             if mode == Mode::Overlay {
-                let chip = node(&rt, key);
-                assert!(rt.elements().iter().any(|el| {
-                    !el.exiting
-                        && el.path.starts_with(&chip.path)
-                        && el
-                            .text
-                            .as_deref()
-                            .is_some_and(|text| text.starts_with("G03 "))
-                        && el.text_color == Some(muted)
-                }));
+                assert_eq!(ink(&rt, key, "G03"), muted);
             } else {
                 assert_eq!(node(&rt, key).text_color, Some(muted));
             }

@@ -168,14 +168,11 @@ pub(super) fn view(
     large: bool,
 ) -> El {
     let l = s.ui.language;
-    let mut block = card(
-        t,
-        if large {
-            "correlator-expanded"
-        } else {
-            "correlator-series"
-        },
-    );
+    let mut block = card(if large {
+        "correlator-expanded"
+    } else {
+        "correlator-series"
+    });
     let Some(prn) = selected else {
         return block.child(
             literal(
@@ -195,7 +192,11 @@ pub(super) fn view(
             .correlators
             .samples(run, s.completed_run_id(), prn, raw, hz);
     let title = l.choose("Correlators over time", "相关器时序");
-    block = block.child(literal(format!("{title} · G{prn:02}"), TITLE, t.ink));
+    block = block.child(section_title(
+        t,
+        Icon::Trace,
+        format!("{title} · G{prn:02}"),
+    ));
     if available {
         let lines = NAMES
             .into_iter()

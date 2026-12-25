@@ -29,9 +29,12 @@ fn draw(s: &State, t: Theme, report: &Arc<Report>, k: usize, title: &str, height
     let e = &s.experiments;
     let l = s.ui.language;
     let p = &e.prefs;
-    let mut chart = panel(t)
-        .min_w(0.)
-        .child(literal(title, SECTION, t.ink).wrap());
+    let icon = if k == TRAJECTORY {
+        Icon::Route
+    } else {
+        Icon::Trace
+    };
+    let mut chart = panel().child(section_title(t, icon, title));
     let Some([left, right, bottom, top]) = report.ranges[k] else {
         return chart.child(literal(
             l.choose("No samples in this interval", "此区间没有样本"),
@@ -171,11 +174,11 @@ pub(super) fn view(s: &State, t: Theme, r: &Arc<Report>) -> El {
         }
     };
     let trajectory = chart(TRAJECTORY, TRACE_HEIGHT);
-    let mut out = col().gap(GROUP_GAP);
     if e.width < 840. {
-        return out
-            .child(trajectory)
-            .children((0..TRAJECTORY).map(|k| chart(k, TRACE_HEIGHT)));
+        return section_stack(
+            t,
+            std::iter::once(trajectory).chain((0..TRAJECTORY).map(|k| chart(k, TRACE_HEIGHT))),
+        );
     }
 
     // Prefer height and PDOP. Use available traces when a recording lacks either.
@@ -183,35 +186,33 @@ pub(super) fn view(s: &State, t: Theme, r: &Arc<Report>) -> El {
         .into_iter()
         .filter(|&k| r.ranges[k].is_some());
     let mut remaining: Vec<_> = (0..TRAJECTORY).collect();
+    let mut rows = Vec::new();
     if r.ranges[TRAJECTORY].is_some()
         && let (Some(a), Some(b)) = (available.next(), available.next())
     {
-        let width = ((e.width - 2. * PANEL_INSET - GROUP_GAP) * 0.46).min(560.);
-        // Allow for the second title, legend, axes and the gap between panels.
+        let width = ((e.width - SECTION_RULE) * 0.46).min(560.);
+        // Allow for the second title, legend and axes.
         let height = ((width - 2. * PANEL_INSET - 108.) / 2.).max(112.);
-        let trends = col()
+        let trends = section_stack(t, [chart(a, height), chart(b, height)])
             .w(0.)
             .min_w(0.)
-            .grow(1.)
-            .gap(GROUP_GAP)
-            .child(chart(a, height))
-            .child(chart(b, height));
-        out = out.child(
-            row()
-                .gap(GROUP_GAP)
-                .child(trajectory.w(width))
-                .child(trends),
-        );
+            .grow(1.);
+        rows.push(section_pair(t, trajectory.w(width), trends));
         remaining.retain(|&k| k != a && k != b);
     } else {
-        out = out.child(trajectory);
+        rows.push(trajectory);
     }
     for group in remaining.chunks(2) {
-        out = out.child(
-            row()
-                .gap(GROUP_GAP)
-                .children(group.iter().map(|&k| chart(k, TRACE_HEIGHT).w(0.).grow(1.))),
-        );
+        let left = chart(group[0], TRACE_HEIGHT);
+        rows.push(if let Some(&right) = group.get(1) {
+            section_pair(
+                t,
+                left.w(0.).grow(1.),
+                chart(right, TRACE_HEIGHT).w(0.).grow(1.),
+            )
+        } else {
+            left
+        });
     }
-    out
+    section_stack(t, rows)
 }
