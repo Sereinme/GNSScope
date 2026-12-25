@@ -1,10 +1,10 @@
 # GNSScope 0.8.4 validation · 候选版验收
 
-The [manual build](https://github.com/Sereinme/GNSScope/actions/runs/51742963083) of `0.8.4-dev.1` passed **66 smoke checks across six packages** on 25 December 2026 UTC. All four targets passed the upgrade from 0.8.0. The workflow skipped publication. The [bilingual release notes](../../releases/v0.8.4.md) and their download links target the future stable tag.
+The [manual build](https://github.com/Sereinme/GNSScope/actions/runs/51742963083) of `0.8.4-dev.1` passed **66 smoke checks across six packages** on 25 December 2026 UTC. All four targets passed the upgrade from 0.8.0. The workflow skipped publication. For the stable packages and their checksums, see the [v0.8.4 release notes](../../releases/v0.8.4.md). [#245](https://github.com/Sereinme/GNSScope/issues/245) tracks verification of the public downloads.
 
 [Receiver results](#receiver-results--接收机验证) · [Candidate packages](#cross-platform-candidate--跨平台候选包) · [Local checks](#local-checks--本机构建) · [Upgrade and recovery](#upgrade-and-recovery--升级与回退)
 
-**发布前仍需完成 [#33](https://github.com/Sereinme/GNSScope/issues/33)。** 现有天空实录的六颗卫星均广播 L5 不健康，严格模式无解。研究和 L1 参考模式均于 26.8 秒首解，随后各获得 167 个连续五星解。[抽查的 15 份 DLR 文件](l5.md#broadcast-health-checks--广播健康位复核)共含 5,017 条 GPS CNAV 记录，L5 健康位均为 1。实测定位精度仍待带独立真值、健康广播和完整星历的 5–15 分钟天空实录验证。
+**健康 L5 长实录验证已延期，由 [#33](https://github.com/Sereinme/GNSScope/issues/33) 继续跟踪。** 现有天空实录的六颗卫星均广播 L5 不健康，严格模式无解。研究和 L1 参考模式均于 26.8 秒首解，随后各获得 167 个连续五星解。[抽查的 15 份 DLR 文件](l5.md#broadcast-health-checks--广播健康位复核)共含 5,017 条 GPS CNAV 记录，L5 健康位均为 1。实测定位精度仍待带独立真值、健康广播和完整星历的 5–15 分钟天空实录验证。
 
 ## Receiver results · 接收机验证
 
