@@ -582,21 +582,29 @@ fn slice(chart: &Chart, plot: Plot, height: f32) -> El {
             [w * 0.5, y(0.0)],
             0.8,
             LineCap::Butt,
-            t.grid,
+            t.plot_grid(),
         );
         for power in [0.0, 0.5, 1.0] {
-            shape = shape.line([0.0, y(power)], [w, y(power)], 0.8, LineCap::Butt, t.grid);
+            let ink = if power == 0. {
+                t.plot_axis()
+            } else {
+                t.plot_grid()
+            };
+            shape = shape.line([0.0, y(power)], [w, y(power)], 1., LineCap::Butt, ink);
         }
         if let Some(&[x, y]) = points.first().filter(|_| points.len() == 1) {
             shape = shape.rect([x - 1.5, y - 1.5, 3.0, 3.0], t.cyan);
         } else {
-            shape = shape.stroke(points, 1.35, t.cyan);
+            shape = shape.stroke(points, 1.65, t.cyan);
         }
         if (0.0..=1.0).contains(&crosshair) {
             let x = crosshair as f32 * w;
             shape = shape.line([x, 0.0], [x, h], 0.8, LineCap::Butt, t.ink.alpha(0.52));
             if has_power {
-                shape = shape.rect([x - 1.5, y(amplitude) - 1.5, 3.0, 3.0], t.ink);
+                let y = y(amplitude);
+                shape = shape
+                    .rounded_rect([x - 3., y - 3., 6., 6.], 3., t.panel)
+                    .rounded_rect([x - 1.8, y - 1.8, 3.6, 3.6], 1.8, t.ink);
             }
         }
         if let Some(x) = peak_x {

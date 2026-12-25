@@ -1,10 +1,10 @@
 use crate::workbench::{
     BODY, CONTROL_SIZE, ITEM_GAP, Icon, MONO, RELATED_GAP, Theme, choice_chip,
-    controls::{choice_trigger, picker_arrow},
+    controls::{choice_trigger, menu_anchor, picker_arrow},
     label, popup,
 };
 use crate::{State, i18n};
-use rune::{Align, El, HasPopup, Key, KeyEvent, ScrollSpec, Side, Transition, Tx, col, el, row};
+use rune::{Align, El, HasPopup, Key, KeyEvent, ScrollSpec, Side, Tx, col, el, row};
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
@@ -34,7 +34,7 @@ pub(super) fn button(
 ) -> El {
     let value = current.map_or_else(|| "PRN".into(), prn_text);
     let initial = current.filter(|prn| prns.contains(prn));
-    choice_trigger(t, open)
+    let trigger = choice_trigger(t, open)
         .key(pane.control_key(BUTTON))
         .label(i18n::tr(TITLE))
         .a11y_value(value.clone())
@@ -61,7 +61,10 @@ pub(super) fn button(
             } else {
                 false
             }
-        })
+        });
+    row()
+        .key(menu_anchor(&pane.control_key(BUTTON)))
+        .child(trigger)
 }
 
 fn show(s: &mut State, initial: Option<u8>, tx: &mut Tx) {
@@ -186,7 +189,12 @@ pub(super) fn popover(
         .w(width)
         .min_h(0.0)
         .padding(RELATED_GAP)
-        .anchored_fit(pane.control_key(BUTTON), Side::Bottom, Align::Start, 5.0)
+        .anchored_fit(
+            menu_anchor(&pane.control_key(BUTTON)),
+            Side::Bottom,
+            Align::Start,
+            5.0,
+        )
         .anchored_in(if pane.split() {
             pane.side.key()
         } else {
@@ -194,7 +202,6 @@ pub(super) fn popover(
         })
         .anchored_round()
         .raise()
-        .transition(Transition::opacity())
         .modal_tx(true, dismiss)
         .modal_secondary_repost(false)
         .modal_wheel_outside(true)

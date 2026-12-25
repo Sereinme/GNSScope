@@ -110,20 +110,28 @@ pub(super) fn view(m: &Model, h: f32) -> El {
             1.0,
             t.border,
         );
-        // Grid; zero axes brighter.
+        // Give the reference axes more contrast than the distance grid.
         let mut k = (e_lo / step).ceil();
         while k * step <= e_hi {
             let x = v.at(k * step, 0.0)[0];
-            let ink = if k == 0.0 { t.border } else { t.grid };
-            shape = shape.stroke(vec![[x, v.y0], [x, v.y1]], 1.0, ink);
+            let ink = if k == 0.0 {
+                t.plot_axis()
+            } else {
+                t.plot_grid()
+            };
+            shape = shape.stroke(vec![[x, v.y0], [x, v.y1]], 0.85, ink);
             shape = shape.stroke(vec![[x, v.y1], [x, v.y1 + 4.0]], 1.0, t.quiet);
             k += 1.0;
         }
         let mut k = (n_lo / step).ceil();
         while k * step <= n_hi {
             let y = v.at(0.0, k * step)[1];
-            let ink = if k == 0.0 { t.border } else { t.grid };
-            shape = shape.stroke(vec![[v.x0, y], [v.x1, y]], 1.0, ink);
+            let ink = if k == 0.0 {
+                t.plot_axis()
+            } else {
+                t.plot_grid()
+            };
+            shape = shape.stroke(vec![[v.x0, y], [v.x1, y]], 0.85, ink);
             shape = shape.stroke(vec![[v.x0 - 4.0, y], [v.x0, y]], 1.0, t.quiet);
             k += 1.0;
         }
@@ -174,7 +182,9 @@ pub(super) fn view(m: &Model, h: f32) -> El {
                 .stroke(vec![[p[0], v.y0], [p[0], v.y1]], 1.0, ink.alpha(0.22));
             shape = if live {
                 shape
+                    .fill(ring(p, 5.6), t.field)
                     .fill(ring(p, 4.2), ink)
+                    .fill(ring(p, 1.6), t.field)
                     .stroke(ring(p, 8.0), 1.0, ink.alpha(0.5))
             } else {
                 shape

@@ -4,7 +4,7 @@ use crate::State;
 use crate::i18n;
 use crate::telemetry::{event_kind, event_prn};
 use crate::workbench::{
-    ITEM_GAP as CONTROL_GAP, Icon, MONO, NAV_DETAIL, PANEL_INSET as INSET, PLOT_PAD, RELATED_GAP,
+    ITEM_GAP as CONTROL_GAP, Icon, MONO, PANEL_INSET as INSET, PLOT_PAD, RELATED_GAP,
     SatelliteFocus, Theme, UI_DETAIL, activate_button, choice_frame, dot, label, row_fill,
     section_pair, section_stack, segment_bar, sort_header, table_header, text_segment,
 };
@@ -79,8 +79,12 @@ pub fn stat(t: Theme, name: &str, value: impl Into<String>) -> El {
         .gap(CONTROL_GAP)
         .grow(1.0)
         .min_w(0.0)
-        .child(label(name, NAV_DETAIL, t.quiet))
-        .child(label(value, MONO, t.ink))
+        .child(label(name, crate::workbench::READING_LABEL, t.quiet))
+        .child(crate::workbench::reading(
+            t,
+            crate::i18n::display(value.into()),
+            t.ink,
+        ))
 }
 
 pub fn number(value: Option<f64>, decimals: usize, unit: &str) -> String {

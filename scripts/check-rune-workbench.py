@@ -319,6 +319,14 @@ def check_button_styles(render, name, library, size, settings, scan):
     assert gear['borderColor'] == scan['acquisition-scale-linear']['borderColor'], name
     shadow, = gear['shadows']
     assert (shadow['y'], shadow['blur']) == (1, 2) and not shadow['color'].endswith('00'), name
+    selected_shadow, = scan['acquisition-scale-linear']['shadows']
+    assert int(shadow['color'][-2:], 16) < int(selected_shadow['color'][-2:], 16), name
+    for buttons in [('experiments-toggle', 'commands', 'nav-config', 'open-settings'),
+                    ('first-epoch', 'prev-epoch', 'play', 'next-epoch', 'last-epoch', 'play-rate'),
+                    ('reference-time', 'metric', 'events', 'zoom-out', 'zoom-level', 'zoom-in')]:
+        for first, second in zip(buttons, buttons[1:]):
+            left, _, width, _ = scan[first]['rect']
+            assert scan[second]['rect'][0] - left - width >= 1.95, (name, first, second)
     assert not gear.get('checked') and not gear.get('itemSelected'), name
     for key in ('open-settings', 'commands', 'experiments-toggle', 'acquisition-prn',
                 'acquisition-export-grid', 'next-epoch', 'play-rate', 'zoom-in'):
@@ -356,6 +364,8 @@ def check_button_styles(render, name, library, size, settings, scan):
         if not compact:
             raised(view, 'nav-runs')
     track = show('plot-tools', 'view-tracking', 'tracking-history-box-zoom', 'tracking-history-axis', 'reference-time')
+    visible_in(track, 'tracking-history-tick-0', 'Tracking')
+    visible_in(track, 'tracking-history-unit', 'Tracking')
     group(track, 'tracking-history-zoom-tools', 'tracking-history-box-zoom', 'tracking-history-axis')
     for key in ('tracking-history-mark-a', 'tracking-history-mark-b', 'tracking-history-expand'):
         raised(track, key, selected=False)
@@ -394,6 +404,22 @@ def check_settings_motion(render, name, library, size, before):
         if phase == 'rest':
             for prop in ('fill', 'borderColor', 'shadows', 'rect', 'label'):
                 assert gear[prop] == idle[prop], (name, prop, gear)
+
+
+def check_page_motion(render, name, library, size, before):
+    """Sample the page and menu during release and after the trigger recovers."""
+    for action, surface, fixed in [('view-tracking', 'Tracking', 'tracking-history'),
+                                   ('acquisition-prn', 'acquisition-prn-picker', 'acquisition-heatmap')]:
+        events = [dict(t=t, type=kind, key=action) for t, kind in
+                  [(1., 'move'), (1.3, 'down'), (1.5, 'up')]]
+        early, late = [render(f'{name}-{surface}-{ms}', 'view-acquisition', library=library,
+                              size=size, events=events, capture_at=1.5 + ms / 1000)
+                       for ms in (17, 350)]
+        assert 0 < early[surface]['opacity'] < late[surface]['opacity'] == 1, (name, surface)
+        check_same_rects(early, late, name, (surface, fixed, 'timeline-panel'))
+        for frame in (early, late):
+            assert frame['cursor-time']['text'] == before['cursor-time']['text'], (name, surface)
+            assert frame['receiver-status']['text'] == before['receiver-status']['text'], name
 
 
 def write_dense_overview(path, count=32):
@@ -2642,13 +2668,19 @@ def main():
                         check_analysis_sections(path, name, screen, scan, track, size == '1568x900')
                         check_button_styles(render_case, name, case, size, settings, scan)
                         check_settings_motion(render_case, name, case, size, screen)
+                        check_page_motion(render_case, name, case, size, screen)
                         for key, end in [('acquisition-scan-ratio', '3.20×'), ('acquisition-scan-threshold', '3.00×')]:
                             visible_in(scan, key, 'Acquisition')
                             assert scan[key]['text'].endswith(end) and not scan[key].get('textCut'), name
                         assert track['tracking-prn-group-g16']['borderColor'] != track['tracking-prn-group-g03']['borderColor']
                         assert track['tracking-selected-value']['text'] == '36.2', name
-                        if size == '1568x900':
-                            assert track['tracking-selected-unit']['text'] == 'dB-Hz', name
+                        value, unit = track['tracking-selected-value'], track['tracking-selected-unit']
+                        assert unit['text'] == 'dB-Hz' and value['color'] != unit['color'], name
+                        for prop in ('size', 'weight'):
+                            assert value['textStyle'][prop] > unit['textStyle'][prop], (name, prop)
+                        for key in ('tracking-selected-unit', 'tracking-selected-value'):
+                            visible_in(track, key, 'tracking-history-heading')
+                            assert not track[key].get('textCut'), (name, key)
                     for n in (1, 2):
                         toggled = render_case(f'{name}-toggle-{n}', *(['nav-runs'] * n), size=size, library=case)
                         check_same_rects(screen, toggled, name, ('workbench-logo', 'workbench-name'))

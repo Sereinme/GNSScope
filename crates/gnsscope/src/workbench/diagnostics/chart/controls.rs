@@ -3,10 +3,10 @@ use super::{Data, Id, Interaction, Viewport, marker_inks, show, time_text, value
 use crate::State;
 use crate::i18n;
 use crate::workbench::{
-    CAPTION, GROUP_GAP as SECTION_GAP, ITEM_GAP as CONTROL_GAP, Icon, MONO, RELATED_GAP,
+    CAPTION, GROUP_GAP as SECTION_GAP, ITEM_GAP as CONTROL_GAP, Icon, MONO, READING, RELATED_GAP,
     SatelliteFocus, Theme, activate_button, choice_chip, choice_frame,
     controls::choice_target,
-    dot, icon_button,
+    icon_button,
     icons::{grouped_icon, marker_button},
     label, segment_bar, value_input,
 };
@@ -327,15 +327,22 @@ pub(in crate::workbench::diagnostics) fn tracking_legend(
             .help(&detail)
             .help_row(i18n::tr("Select this satellite across pages"))
             .description(&detail)
-            .child(label(name, MONO, ink));
+            .child(label(name, if active { READING } else { MONO }, ink));
         if show_values {
             select = select.child(
                 label(
                     value,
                     super::axis::FONT,
-                    if visible { ink } else { t.quiet },
+                    if visible && active {
+                        ink
+                    } else if visible {
+                        t.muted
+                    } else {
+                        t.quiet
+                    },
                 )
                 .key(format!("{prefix}-value-g{prn:02}"))
+                .align(Align::End)
                 .grow(1.)
                 .min_w(0.)
                 .truncate(),
@@ -371,10 +378,12 @@ pub(in crate::workbench::diagnostics) fn tracking_legend(
 }
 
 fn trace_mark(t: Theme, ink: rune::Color, visible: bool) -> El {
+    let mark = el().size(16., 8.).center();
     if visible {
-        dot(ink)
+        mark.child(el().size(16., 1.5).radius(0.75).fill(ink))
+            .child(el().size(6., 6.).radius(3.).fill(ink).absolute(5., 1.))
     } else {
-        el().size(7., 7.).radius(3.5).border(1., t.quiet)
+        mark.child(el().size(7., 7.).radius(3.5).border(1., t.quiet))
     }
 }
 

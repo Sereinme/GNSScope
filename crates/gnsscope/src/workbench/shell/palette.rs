@@ -236,6 +236,7 @@ pub(super) fn view(s: &State, t: Theme, cx: &Cx<State>) -> El {
         );
     col()
         .key("command-layer")
+        .transition(t.enter(0.45))
         .pin(Some(0.), Some(top), Some(0.), Some(0.))
         .raise()
         .items_center()

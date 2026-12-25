@@ -323,6 +323,14 @@ fn narrow_multi_satellite_chart_and_ticks_remain_visible_in_focus_layout() {
     }
     let toggle = element(&rt, TOGGLE);
     assert_eq!(toggle.visible[3], toggle.rect[3]);
+    tap(&mut rt, "tracking-history-axis");
+    rt.frame(0.5);
+    let tick = element(&rt, "tracking-history-tick-0");
+    assert_eq!(tick.rect, tick.visible);
+    assert!(element(&rt, "tracking-history").visible[3] >= 144.);
+    tap(&mut rt, "tracking-history-axis");
+    rt.frame(0.5);
+    assert_eq!(element(&rt, "tracking-history").rect, chart.rect);
     tap(&mut rt, TOGGLE);
     assert!(rt.find("tracking-single-canvas").is_some());
 }

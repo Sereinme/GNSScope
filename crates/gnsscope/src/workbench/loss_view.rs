@@ -3,7 +3,7 @@ use crate::loss::{Evidence, Loss, PriorSnapshot};
 use crate::receiver::Run;
 use crate::telemetry::Channel;
 use crate::workspace::Analysis;
-use rune::{Align, HasPopup, Key, ScrollSpec, Side, Transition, Tx};
+use rune::{Align, HasPopup, Key, ScrollSpec, Side, Tx};
 
 fn compare_key(review: bool) -> &'static str {
     if review {
@@ -87,7 +87,7 @@ fn peer_picker(pane: &Analysis<'_>, t: Theme, choices: &[u8]) -> El {
         .min_h(0.)
         .padding(RELATED_GAP)
         .anchored_fit(
-            pane.control_key(compare_key(pane.diagnostics.loss.is_some())),
+            controls::menu_anchor(&pane.control_key(compare_key(pane.diagnostics.loss.is_some()))),
             Side::Bottom,
             Align::End,
             ITEM_GAP,
@@ -99,7 +99,6 @@ fn peer_picker(pane: &Analysis<'_>, t: Theme, choices: &[u8]) -> El {
         })
         .anchored_round()
         .raise()
-        .transition(Transition::none())
         .modal_tx(true, dismiss_peers)
         .modal_secondary_repost(false)
         .modal_wheel_outside(true)
@@ -121,6 +120,7 @@ pub(super) fn compare_button(pane: &Analysis<'_>, t: Theme, choices: &[u8]) -> E
         "Compare another satellite"
     };
     let key = pane.control_key(compare_key(pane.diagnostics.loss.is_some()));
+    let anchor = controls::menu_anchor(&key);
     let button = icon_button(t, key, title, Icon::Split, picking, choices.is_empty())
         .expanded(picking)
         .has_popup(HasPopup::Menu)
@@ -134,6 +134,7 @@ pub(super) fn compare_button(pane: &Analysis<'_>, t: Theme, choices: &[u8]) -> E
         tx.focus(initial.clone(), tx.by_keys());
     });
     row()
+        .key(anchor)
         .child(button)
         .children(picking.then(|| peer_picker(pane, t, choices)))
 }

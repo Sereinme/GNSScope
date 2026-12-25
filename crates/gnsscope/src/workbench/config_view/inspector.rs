@@ -538,7 +538,7 @@ fn value_row(t: Theme, key: impl Into<String>, name: &str, value: impl Into<Stri
         .min_w(0.)
         .child(literal(name, SECONDARY, t.muted).grow(1.).min_w(56.).wrap())
         .child(
-            literal(value, MONO.lh(16.), t.ink)
+            crate::workbench::reading(t, value.into(), t.ink)
                 .key(key)
                 .max_w(150.)
                 .min_w(0.)

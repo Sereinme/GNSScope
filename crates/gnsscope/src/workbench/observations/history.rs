@@ -7,9 +7,9 @@ use super::{CAPTION, MONO, Mode, Model, analysis_section, dot, empty, label, num
 use super::{tag, toggle_focus};
 use crate::State;
 use crate::workbench::{
-    AXIS_LABEL, ITEM_GAP, Icon, NAV_DETAIL, RELATED_GAP as GAP, SatelliteFocus, activate_button,
-    choice_chip, controls, icon_button, navigation, satellite_color, segment_bar, selection_fill,
-    shade_trace, text_segment,
+    AXIS_LABEL, ITEM_GAP, Icon, NAV_DETAIL, READING, RELATED_GAP as GAP, SatelliteFocus,
+    activate_button, choice_chip, controls, icon_button, navigation, satellite_color, segment_bar,
+    selection_fill, shade_trace, text_segment,
 };
 use crate::workspace::Side;
 use rune::{Align, Cursor, Drag, El, Live, ScrollSpec, Shape, Tx, canvas_with, col, el, row};
@@ -351,7 +351,11 @@ fn tag_cell(m: &Model, prn: u8, height: f32, focus: SatelliteFocus) -> El {
         .w(LABEL)
         .h(height)
         .center_y()
-        .child(label(format!("G{prn:02}"), MONO, ink));
+        .child(label(
+            format!("G{prn:02}"),
+            if focus.selected(prn) { READING } else { MONO },
+            ink,
+        ));
     activate_button(control, move |state, tx| toggle_focus(state, prn, tx))
 }
 
@@ -366,7 +370,7 @@ fn readout(m: &Model, index: usize, prn: u8, focus: SatelliteFocus) -> El {
         None if m.lost_at_cursor[usize::from(prn)] => ("LOST".to_owned(), t.danger),
         None => ("—".to_owned(), t.quiet),
     };
-    label(text, MONO, ink)
+    label(text, if focus.muted(prn) { MONO } else { READING }, ink)
         .key(format!("cn0-read-g{prn:02}"))
         .w(READ)
         .align(Align::End)
@@ -405,9 +409,10 @@ fn spark(m: &Model, index: usize, prn: u8, height: f32, grid: Vec<f32>) -> El {
     let hist = Arc::clone(&m.hist);
     let times = Arc::clone(&m.times);
     let (duration, lo, hi, cursor) = (m.duration, m.hist.lo, m.hist.hi, m.cursor);
-    let dim = m.cn0_focus.muted(prn);
-    let focused = m.cn0_focus.selected(prn);
-    let ink = m.cn0_focus.ink(prn, satellite_color(prn, t), t);
+    let focus = m.cn0_focus;
+    let dim = focus.muted(prn);
+    let focused = focus.selected(prn);
+    let ink = focus.ink(prn, satellite_color(prn, t), t);
     canvas_with(move |[w, h], _| {
         if w < 1.0 || h < 1.0 {
             return Shape::new();
@@ -415,9 +420,9 @@ fn spark(m: &Model, index: usize, prn: u8, height: f32, grid: Vec<f32>) -> El {
         let mut s = Shape::new();
         for f in &grid {
             let x = (f * w).clamp(0.5, w - 0.5);
-            s = s.stroke(vec![[x, 0.0], [x, h]], 1.0, t.grid.alpha(0.5));
+            s = s.stroke(vec![[x, 0.0], [x, h]], 0.75, t.plot_grid());
         }
-        s = s.stroke(vec![[0.0, h - 0.5], [w, h - 0.5]], 1.0, t.grid);
+        s = s.stroke(vec![[0.0, h - 0.5], [w, h - 0.5]], 0.75, t.plot_grid());
         let x_of = |k: usize| (times[k] / duration).clamp(0.0, 1.0) * (w - 1.0) + 0.5;
         let y_of = |v: f32| h - 2.0 - ((v - lo) / (hi - lo)).clamp(0.0, 1.0) * (h - 4.0);
         let values = &hist.series[index];
@@ -446,7 +451,7 @@ fn spark(m: &Model, index: usize, prn: u8, height: f32, grid: Vec<f32>) -> El {
                     } else {
                         1.3
                     };
-                    s = shade_trace(s, &line, h - 1., ink.alpha(if dim { 0.07 } else { 0.10 }))
+                    s = shade_trace(s, &line, h - 1., ink.alpha(if dim { 0.035 } else { 0.07 }))
                         .stroke(line, width, ink);
                 }
             }
@@ -456,10 +461,7 @@ fn spark(m: &Model, index: usize, prn: u8, height: f32, grid: Vec<f32>) -> El {
             s = s.stroke(vec![[x, 0.0], [x, h]], 1.2, t.amber.alpha(0.9));
             if let Some(v) = values[cursor] {
                 let y = y_of(v);
-                s = s.fill(
-                    vec![[x - 2.8, y], [x, y - 2.8], [x + 2.8, y], [x, y + 2.8]],
-                    ink,
-                );
+                s = focus.cursor_mark(s, [x, y], prn, ink, t.field, 2.1);
             }
         }
         s
@@ -492,11 +494,11 @@ fn overlay(m: &Model, layout: &ListLayout) -> El {
         let x_of = |k: usize| (times[k] / duration).clamp(0.0, 1.0) * (w - 1.0) + 0.5;
         for f in &grid {
             let x = (f * w).clamp(0.5, w - 0.5);
-            s = s.stroke(vec![[x, 0.0], [x, h]], 1.0, t.grid.alpha(0.5));
+            s = s.stroke(vec![[x, 0.0], [x, h]], 0.75, t.plot_grid());
         }
         for f in &level_lines {
             let y = h - 3.0 - f * (h - 6.0);
-            s = s.stroke(vec![[0.0, y], [w, y]], 1.0, t.grid);
+            s = s.stroke(vec![[0.0, y], [w, y]], 1.0, t.plot_grid());
         }
         let mut order: Vec<_> = hist.prns.iter().zip(&hist.series).collect();
         order.sort_by_key(|(prn, _)| focus.selected(**prn));
@@ -530,10 +532,7 @@ fn overlay(m: &Model, layout: &ListLayout) -> El {
                 if let Some(v) = values[cursor] {
                     let y = y_of(v);
                     let ink = focus.ink(*prn, satellite_color(*prn, t), t);
-                    s = s.fill(
-                        vec![[x - 3.0, y], [x, y - 3.0], [x + 3.0, y], [x, y + 3.0]],
-                        ink,
-                    );
+                    s = focus.cursor_mark(s, [x, y], *prn, ink, t.field, 2.8);
                 }
             }
         }
@@ -639,7 +638,7 @@ fn bars(m: &Model, layout: &ListLayout) -> El {
             );
             for f in &grid {
                 let x = (f * w).clamp(0.5, w - 0.5);
-                s = s.stroke(vec![[x, 0.0], [x, h]], 1.0, t.grid.alpha(0.6));
+                s = s.stroke(vec![[x, 0.0], [x, h]], 0.75, t.plot_grid());
             }
             if let Some(v) = value {
                 let x = x_of(v);

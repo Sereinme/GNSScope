@@ -8,9 +8,9 @@ use crate::preferences::Language;
 use crate::receiver::Source;
 use crate::telemetry::{AcqGrid, AcqRecord, Telemetry};
 use crate::workbench::{
-    BODY, CONTROL_RADIUS, GROUP_GAP, ITEM_GAP, Icon, MONO, PANEL_INSET, RELATED_GAP, Theme,
-    activate_button, badge, empty_message, icon_button, icons::grouped_icon, label, section_title,
-    segment_bar, source_title, text_segment,
+    BODY, CONTROL_RADIUS, GROUP_GAP, ITEM_GAP, Icon, KEY_READING, MONO, NAV_DETAIL, PANEL_INSET,
+    READING, READING_LABEL, RELATED_GAP, Theme, activate_button, badge, empty_message, icon_button,
+    icons::grouped_icon, label, section_title, segment_bar, source_title, text_segment,
 };
 use crate::{State, i18n};
 use rune::{El, col, row};
@@ -943,6 +943,21 @@ fn detection_status(record: Option<&AcqRecord>) -> &'static str {
     }
 }
 
+fn scan_metric(t: Theme, name: &str, value: &str, primary: bool) -> El {
+    let caption = i18n::tr(name);
+    let text = format!("{caption}  {value}");
+    let digits = rune::Span::new(text.len() - value.len(), text.len())
+        .mono()
+        .size(KEY_READING.size)
+        .weight(if primary {
+            KEY_READING.weight
+        } else {
+            MONO.weight
+        })
+        .color(if primary { t.ink } else { t.muted });
+    crate::workbench::literal(text, READING_LABEL.lh(15.), t.quiet).spans([digits])
+}
+
 fn scan_details(state: &State, t: Theme, scan: &Scan, record: Option<&AcqRecord>) -> El {
     let grid = &scan.grid;
     let [r, c] = scan.peak();
@@ -971,7 +986,7 @@ fn scan_details(state: &State, t: Theme, scan: &Scan, record: Option<&AcqRecord>
         .child(
             label(
                 format!("G{:02}", grid.prn),
-                MONO,
+                READING,
                 crate::workbench::satellite_color(grid.prn, t),
             )
             .key("acquisition-scan-prn"),
@@ -988,7 +1003,7 @@ fn scan_details(state: &State, t: Theme, scan: &Scan, record: Option<&AcqRecord>
     let mut result = row().gap(RELATED_GAP).center_y().flex_wrap().child(badge(
         t,
         ink,
-        label(status, BODY, ink)
+        label(status, NAV_DETAIL, ink)
             .key("acquisition-scan-status")
             .truncate()
             .help_when_truncated(i18n::tr(status)),
@@ -996,19 +1011,13 @@ fn scan_details(state: &State, t: Theme, scan: &Scan, record: Option<&AcqRecord>
     if scan.max > 0.0
         && let Some(ratio) = peak_ratio(record)
     {
-        result = result.child(
-            label(format!("{}  {ratio}", i18n::tr("PEAK/MEAN")), MONO, t.ink)
-                .key("acquisition-scan-ratio"),
-        );
+        result =
+            result.child(scan_metric(t, "PEAK/MEAN", &ratio, true).key("acquisition-scan-ratio"));
         let threshold = state.shown_settings().acquisition_threshold;
         if threshold.is_finite() && threshold > 0. {
             result = result.child(
-                label(
-                    format!("{}  {threshold:.2}×", i18n::tr("THRESHOLD")),
-                    MONO,
-                    t.muted,
-                )
-                .key("acquisition-scan-threshold"),
+                scan_metric(t, "THRESHOLD", &format!("{threshold:.2}×"), false)
+                    .key("acquisition-scan-threshold"),
             );
         }
     }

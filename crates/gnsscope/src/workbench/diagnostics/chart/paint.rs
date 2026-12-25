@@ -3,7 +3,7 @@ use super::{
     interaction::{Gesture, Tool},
     marker_inks,
 };
-use crate::workbench::diagnostics::widgets::{circle, diamond};
+use crate::workbench::diagnostics::widgets::diamond;
 use crate::workbench::{PLOT_PAD, SatelliteFocus, Theme, scale_x};
 use rune::{Color, Shape};
 use std::ops::Range;
@@ -191,12 +191,17 @@ pub(super) fn plot(t: Theme, [width, height]: [f32; 2], frame: Frame<'_>) -> Sha
         }
     }
     if let Some(x) = mark_x(cursor) {
-        shape = shape.stroke([[x, PLOT_PAD], [x, height - PLOT_PAD]], 1.3, t.amber);
+        shape = shape.stroke(
+            [[x, PLOT_PAD], [x, height - PLOT_PAD]],
+            1.2,
+            t.amber.alpha(0.82),
+        );
         for i in draw_order() {
             let line = &data.lines[i];
             if let Some(value) = line.value(cursor).filter(|&v| viewport.y.contains(v)) {
-                let [x, y] = pixel(position(cursor, value));
-                shape = shape.fill(circle(x, y, 3.0), focus.ink(line.id, line.ink, t));
+                let point = pixel(position(cursor, value));
+                let ink = focus.ink(line.id, line.ink, t);
+                shape = focus.cursor_mark(shape, point, line.id, ink, t.panel, 2.8);
             }
         }
     }
@@ -241,6 +246,78 @@ mod tests {
         assert_eq!(clip([-1., -1.], [2., 2.]), Some([[0., 0.], [1., 1.]]));
         assert_eq!(clip([0., 2.], [1., 2.]), None);
         assert_eq!(clip([-1., 0.5], [0.5, 0.5]), Some([[0., 0.5], [0.5, 0.5]]));
+    }
+
+    #[test]
+    fn cursor_ring_tracks_the_sample_and_disappears_in_gaps_or_outside_the_axis() {
+        use super::super::Span;
+        let mut state = State::default();
+        state.show_example();
+        state.focus_prn = Some(16);
+        let t = crate::workbench::theme(state.ui, true);
+        let make_data = |state: &State| {
+            Data::new(
+                &state.analysis(state.active_side()),
+                Chart {
+                    id: Id::Tracking,
+                    title: "C/N₀",
+                    unit: "dB-Hz",
+                    decimals: 1,
+                    height: 174.,
+                    range: (20., 60.),
+                    selected_line: Some(16),
+                    marks: vec![],
+                    lines: vec![Line {
+                        id: 16,
+                        name: "G16".into(),
+                        ink: t.cyan,
+                        width: 1.5,
+                        points: vec![Some([0., 40.]), None, Some([0.2, 50.])],
+                    }],
+                },
+                Id::Tracking.state(&state),
+            )
+        };
+        let marks = |data: &Data, cursor| {
+            let viewport = Viewport {
+                x: Span::new(0., 0.4),
+                y: Span::new(30., 45.),
+            };
+            plot(
+                t,
+                [420., 174.],
+                Frame {
+                    data,
+                    viewport,
+                    cursor,
+                    markers: [None; 2],
+                    events: &[],
+                    gesture: None,
+                    focus: trace_focus(data, viewport),
+                },
+            )
+            .ops
+            .into_iter()
+            .filter_map(|op| match op {
+                Op::Rect { rect, color, .. } => Some((rect, color)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+        };
+        let data = make_data(&state);
+        let ring = marks(&data, 0);
+        assert_eq!(
+            ring.iter().map(|m| m.1).collect::<Vec<_>>(),
+            [t.panel, t.cyan, t.panel]
+        );
+        for ([x, y, w, h], _) in ring {
+            assert!((x + w / 2. - PLOT_PAD).abs() < 0.001);
+            assert!((y + h / 2. - scale_x(1. / 3., 174.)).abs() < 0.001);
+        }
+        assert!(marks(&data, 1).is_empty());
+        assert!(marks(&data, 2).is_empty());
+        Id::Tracking.edit(&mut state).toggle_line(16);
+        assert!(marks(&make_data(&state), 0).is_empty());
     }
 
     #[test]

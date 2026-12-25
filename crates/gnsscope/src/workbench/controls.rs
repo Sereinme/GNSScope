@@ -4,6 +4,22 @@ use rune::{Anim, Color, Cursor, Curve, Easing, El, row};
 
 const INSET: f32 = 2.;
 pub(super) const HEIGHT: f32 = CONTROL_SIZE - 2. * INSET;
+pub(super) const TIGHT_GAP: f32 = 2.;
+
+/// Keep the full height in dense title and transport bars.
+pub(super) fn toolbar_icon(button: El, compact: bool) -> El {
+    if compact {
+        button.w(24.).min_w(24.)
+    } else {
+        button
+    }
+}
+
+// Rune anchors follow the presented rectangle. A stationary parent keeps the
+// menu in place while its trigger springs back from the pressed scale.
+pub(super) fn menu_anchor(key: &str) -> String {
+    format!("{key}-anchor")
+}
 
 /// Standalone actions have a visible edge at rest. On a shared track only the
 /// selected item gets its own surface. Plain targets also serve compound controls.
@@ -38,8 +54,8 @@ impl ButtonStyle {
             return t.quiet.mix(t.panel, 0.28);
         }
         match self {
-            Self::Plain => t.muted,
-            Self::Selected | Self::Secondary => t.ink,
+            Self::Plain | Self::Secondary => t.muted,
+            Self::Selected => t.ink,
             Self::Primary => {
                 if t.light {
                     t.panel
@@ -116,9 +132,9 @@ impl ButtonStyle {
 
 fn surface(control: El, t: Theme, selected: bool) -> El {
     let (fill, shadow) = match (t.light, selected) {
-        (true, false) => (t.panel, 0.055),
+        (true, false) => (t.panel, 0.025),
         (true, true) => (t.panel, 0.08),
-        (false, false) => (t.subtle(), 0.12),
+        (false, false) => (t.panel.mix(t.ink, 0.012), 0.065),
         (false, true) => (t.panel.mix(t.ink, 0.055), 0.18),
     };
     control
