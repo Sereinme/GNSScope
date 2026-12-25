@@ -2,7 +2,7 @@
 use super::*;
 use crate::{
     receiver::Epoch,
-    workbench::{MONO, UI_DETAIL, activate_button, paper},
+    workbench::{MONO, UI_DETAIL, activate_button, icons::grouped_icon, paper, segment_bar},
     workspace::Analysis,
 };
 use rune::Color;
@@ -503,7 +503,7 @@ pub(super) fn view(s: &Analysis<'_>, t: Theme, h: Arc<History>, x: Span, data: &
             .as_ref()
             .is_some_and(|b| b.iter().any(|v| v.is_finite()))
     });
-    let mut tools = row().gap(4.).center_y().flex_wrap();
+    let mut history_tools = segment_bar(t).key(s.control_key("spectrum-history-tools"));
     for (i, (key, icon, title, active)) in [
         (
             "spectrum-waterfall",
@@ -548,19 +548,29 @@ pub(super) fn view(s: &Analysis<'_>, t: Theme, h: Arc<History>, x: Span, data: &
         if (i == 2 && !peak) || (i == 4 && !water) || (i == 3 && !water && !peak) {
             continue;
         }
-        let button = icon_button(t, s.control_key(key), title, icon, active, false).checked(active);
+        let button = grouped_icon(t, s.control_key(key), title, icon, active, false);
+        let button = if i < 2 {
+            button.checked(active)
+        } else {
+            button
+        };
         let button = if i < 3 {
             button.help_keys([["W", "P", "R"][i]])
         } else {
             button
         };
-        tools = tools.child(activate_button(button, move |s, _| {
+        history_tools = history_tools.child(activate_button(button, move |s, _| {
             let cursor = s.cursor();
             let v = &mut s.pane_diagnostics_mut(side).charts.spectrum.history;
             v.action(i, cursor);
             s.paper.close();
         }));
     }
+    let mut tools = row()
+        .gap(ITEM_GAP)
+        .center_y()
+        .flex_wrap()
+        .child(history_tools);
     if water || peak {
         tools = tools.child(literal(
             format!(

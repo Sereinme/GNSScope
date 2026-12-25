@@ -148,10 +148,7 @@ pub fn segmented(t: Theme, prefix: &str, options: Vec<(&'static str, Action, boo
                 }
             })
         } else {
-            item.disabled(true)
-                .focusable(false)
-                .cursor(Cursor::Default)
-                .opacity(0.7)
+            crate::workbench::controls::disable(item).opacity(0.7)
         });
     }
     bar

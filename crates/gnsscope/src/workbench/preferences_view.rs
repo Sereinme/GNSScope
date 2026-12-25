@@ -8,7 +8,7 @@ mod artwork;
 mod software;
 
 pub(super) fn gear(t: Theme) -> El {
-    icons::toolbar_button(
+    icon_button(
         t,
         "open-settings",
         "Settings…",
@@ -51,18 +51,17 @@ fn rail(s: &SettingsWindow, t: Theme, width: f32) -> El {
     for (section, key, title, icon) in SECTIONS {
         let active = section == s.section;
         let ink = if active { t.ink } else { t.muted };
-        let tab = icons::with_leading_icon(navigation(row(), t, active), t, icon, ink, false)
+        let tab = ButtonStyle::Tool(active)
+            .row(t, false)
             .key(key)
             .role("tab")
             .checked(active)
             .label(i18n::tr(title))
             .h(32.)
-            .center_y()
             .px(RELATED_GAP)
             .gap(RELATED_GAP)
-            .child(
-                label(title, if active { NAV_ACTIVE } else { NAV_LABEL }, ink).group_color(t.ink),
-            );
+            .child(icon.draw(16., if active { t.cyan } else { ink }))
+            .child(label(title, NAV_LABEL, ink).group_color(t.ink));
         tabs = tabs.child(activate_control(tab, move |s: &mut SettingsWindow, _| {
             s.navigate(section)
         }));
@@ -103,15 +102,19 @@ fn rail(s: &SettingsWindow, t: Theme, width: f32) -> El {
         .child(tabs)
         .child(el().grow(1.))
         .child(activate_control(
-            navigation(row(), t, false)
+            ButtonStyle::Tool(false)
+                .row(t, !can_reset)
                 .key("settings-reset")
                 .label(i18n::tr("Restore defaults"))
-                .h(CONTROL_SIZE)
                 .px(RELATED_GAP)
-                .center_y()
-                .disabled(!can_reset)
-                .focusable(can_reset)
-                .child(label("Restore defaults", NAV_DETAIL, t.quiet).group_color(t.ink)),
+                .child(
+                    label(
+                        "Restore defaults",
+                        NAV_DETAIL,
+                        ButtonStyle::Tool(false).ink(t, !can_reset),
+                    )
+                    .group_color(t.ink),
+                ),
             |s: &mut SettingsWindow, tx| s.change(tx, |p| *p = Preferences::default()),
         ))
 }

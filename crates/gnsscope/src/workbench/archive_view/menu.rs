@@ -43,7 +43,6 @@ impl RunMenu {
     pub(super) fn trigger(self, s: &State, t: Theme) -> El {
         let open = s.run_menu.as_ref() == Some(&self);
         let control = icon_button(t, self.key(), &self.title(s), Icon::More, open, false)
-            .radius(NAV_RADIUS)
             .group_opacity(if open { 1. } else { 0. }, 1.)
             .expanded(open);
         self.bind(control)
@@ -290,20 +289,13 @@ fn confirm(s: &State, t: Theme, id: i64, error: Option<&str>, cx: &Cx<State>) ->
         lang.choose("Delete analysis", "删除分析记录")
     };
     let remove = activate_button(
-        row()
-            .role("button")
+        ButtonStyle::Danger
+            .row(t, false)
             .key("run-delete-confirm")
             .label(delete)
-            .cursor(Cursor::Pointer)
-            .focusable(true)
-            .focus_ring(1.5, 1., t.danger)
             .h(30.)
             .center()
             .px(12.)
-            .radius(CONTROL_RADIUS)
-            .fill(t.danger.alpha(0.12))
-            .hover(t.danger.alpha(0.18))
-            .press(t.danger.alpha(0.24))
             .child(literal(delete, UI_BODY, t.danger)),
         move |s, tx| delete_record(s, tx, id),
     );

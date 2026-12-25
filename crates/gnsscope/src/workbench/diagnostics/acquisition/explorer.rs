@@ -9,8 +9,8 @@ use crate::receiver::Source;
 use crate::telemetry::{AcqGrid, AcqRecord, Telemetry};
 use crate::workbench::{
     BODY, CONTROL_RADIUS, GROUP_GAP, ITEM_GAP, Icon, MONO, PANEL_INSET, RELATED_GAP, Theme,
-    activate_button, badge, empty_message, icon_button, label, section_title, segment_bar,
-    source_title, text_segment,
+    activate_button, badge, empty_message, icon_button, icons::grouped_icon, label, section_title,
+    segment_bar, source_title, text_segment,
 };
 use crate::{State, i18n};
 use rune::{El, col, row};
@@ -853,9 +853,10 @@ fn tools(t: Theme, explorer: &Explorer, scan: &Rc<Scan>) -> El {
                 )),
         )
         .child(
-            group()
+            segment_bar(t)
+                .key("acquisition-zoom-tools")
                 .child(activate_button(
-                    icon_button(
+                    grouped_icon(
                         t,
                         "acquisition-go-peak",
                         "Locate main peak",
@@ -871,7 +872,7 @@ fn tools(t: Theme, explorer: &Explorer, scan: &Rc<Scan>) -> El {
                     },
                 ))
                 .child(activate_button(
-                    icon_button(
+                    grouped_icon(
                         t,
                         "acquisition-zoom-peak",
                         "Zoom around main peak",
@@ -883,7 +884,7 @@ fn tools(t: Theme, explorer: &Explorer, scan: &Rc<Scan>) -> El {
                     move |s, _| s.diagnostics.acquisition.edit(&zoom).home_peak(&zoom, true),
                 ))
                 .child(activate_button(
-                    icon_button(
+                    grouped_icon(
                         t,
                         "acquisition-reset",
                         "Reset chart view",

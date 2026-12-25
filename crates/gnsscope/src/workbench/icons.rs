@@ -1,7 +1,7 @@
 //! Workbench symbols share a 20 pt drawing grid and use the control's foreground.
 //! Keep the parsed outlines between frames, including while replay is running.
 use super::*;
-use rune::{Anim, Curve, Easing, LineCap, Path};
+use rune::{LineCap, Path};
 use std::sync::LazyLock;
 
 macro_rules! outlines {
@@ -129,39 +129,6 @@ impl Icon {
 
 pub(super) const HELP_DELAY: f64 = 0.35;
 
-// Keep Rune's press tracks mounted across an enabled → disabled change. A step
-// can reach the end of a recording on release and must clear both tracks then.
-fn press_feedback(button: El, t: Theme, scale: f32, disabled: bool) -> El {
-    let button = button.press_scale(scale);
-    if disabled {
-        // Rune's disabled flag excludes focus but still permits pointer handlers.
-        return button.inert().press_motion(Anim::INSTANT, Anim::INSTANT);
-    }
-    if t.reduced_motion {
-        // Rune suppresses scaling in Reduce Motion. Skip the highlight fade too.
-        return button.press_motion(Anim::INSTANT, Anim::INSTANT);
-    }
-    button.press_motion(
-        Curve::tween(0.065, Easing::EASE_OUT),
-        Curve::tween(0.135, Easing::EASE_OUT),
-    )
-}
-
-/// Use a smaller movement on wide controls so captions stay legible.
-pub(super) fn row_feedback(button: El, t: Theme, disabled: bool) -> El {
-    press_feedback(button, t, 0.985, disabled)
-}
-
-pub(super) fn with_leading_icon(
-    button: El,
-    t: Theme,
-    icon: Icon,
-    ink: Color,
-    disabled: bool,
-) -> El {
-    row_feedback(button, t, disabled).child(icon.draw(16., ink))
-}
-
 pub(super) fn help_look(t: Theme) -> rune::HelpLook {
     // An explicit look uses Rune's timer on macOS as well.
     rune::HelpLook::system(!t.light)
@@ -187,12 +154,33 @@ pub(super) fn icon_button(
     selected: bool,
     disabled: bool,
 ) -> El {
-    let style = if selected {
-        ButtonStyle::Selected
-    } else {
-        ButtonStyle::Quiet
-    };
-    styled_button(t, key, title, icon, style, disabled)
+    let ink = if selected { t.cyan } else { t.muted };
+    let glyph = icon.symbol(16., ink, selected);
+    let name = i18n::tr(title);
+    ButtonStyle::Tool(selected)
+        .icon(t, disabled)
+        .key(key)
+        .label(&name)
+        .help(name)
+        .help_delay(HELP_DELAY)
+        .child(if disabled {
+            glyph.layer_opacity(0.42)
+        } else {
+            glyph
+        })
+}
+
+/// Match the inset and height of adjacent text segments without reducing the
+/// horizontal target or changing a command into a radio option.
+pub(super) fn grouped_icon(
+    t: Theme,
+    key: impl Into<String>,
+    title: &str,
+    icon: Icon,
+    selected: bool,
+    disabled: bool,
+) -> El {
+    icon_button(t, key, title, icon, selected, disabled).h(controls::HEIGHT)
 }
 
 /// The symbol and caption share a single hit target and focus ring.
@@ -204,44 +192,19 @@ pub(super) fn labeled_button(
     selected: bool,
     disabled: bool,
 ) -> El {
-    let ink = if disabled {
-        t.quiet
-    } else if selected {
-        t.ink
-    } else {
-        t.muted
-    };
-    let button = navigation(row(), t, selected)
+    let style = ButtonStyle::Tool(selected);
+    let ink = style.ink(t, disabled);
+    style
+        .row(t, disabled)
         .key(key)
         .label(title)
         .help(title)
-        .disabled(disabled)
-        .focusable(!disabled)
+        .help_delay(HELP_DELAY)
         .min_w(0.)
-        .center_y()
         .gap(ITEM_GAP)
-        .h(CONTROL_SIZE)
-        .px(RELATED_GAP);
-    with_leading_icon(button, t, icon, ink, disabled)
+        .px(RELATED_GAP)
+        .child(icon.draw(16., if selected && !disabled { t.cyan } else { ink }))
         .child(literal(title, UI_DETAIL, ink).min_w(0.).truncate())
-}
-
-pub(super) fn toolbar_button(
-    t: Theme,
-    key: &'static str,
-    title: &str,
-    icon: Icon,
-    selected: bool,
-    disabled: bool,
-) -> El {
-    styled_button(
-        t,
-        key,
-        title,
-        icon,
-        ButtonStyle::Toolbar(selected),
-        disabled,
-    )
 }
 
 pub(super) fn replay_button(t: Theme, playing: bool, disabled: bool) -> El {
@@ -250,8 +213,16 @@ pub(super) fn replay_button(t: Theme, playing: bool, disabled: bool) -> El {
     } else {
         ("Play replay", Icon::Play)
     };
-    styled_button(t, "play", title, icon, ButtonStyle::Primary, disabled)
+    let name = i18n::tr(title);
+    ButtonStyle::Primary
+        .icon(t, disabled)
+        .key("play")
+        .radius(CONTROL_SIZE / 2.)
+        .label(&name)
+        .help(name)
+        .help_delay(HELP_DELAY)
         .help_keys([i18n::tr("Space")])
+        .child(icon.draw(16., ButtonStyle::Primary.ink(t, disabled)))
 }
 
 pub(super) fn marker_button(
@@ -263,9 +234,23 @@ pub(super) fn marker_button(
     placed: bool,
     armed: bool,
 ) -> El {
-    let button = styled_button(t, key, title, icon, ButtonStyle::Marker(ink, placed), false)
+    let name = i18n::tr(title);
+    let button = ButtonStyle::Tool(false)
+        .icon(t, false)
+        .key(key)
+        .label(&name)
+        .help(name)
+        .help_delay(HELP_DELAY)
         .checked(armed)
-        .border(1.0, if armed { ink } else { Color::TRANSPARENT });
+        .border(1.0, if armed { ink } else { Color::TRANSPARENT })
+        .fill(if placed {
+            ink.alpha(0.15)
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(ink.alpha(0.08))
+        .press(ink.alpha(0.16))
+        .child(icon.draw(16., ink));
     if placed {
         button.child(
             el().size(4.0, 4.0)
@@ -276,90 +261,6 @@ pub(super) fn marker_button(
     } else {
         button
     }
-}
-
-enum ButtonStyle {
-    Quiet,
-    Selected,
-    Toolbar(bool),
-    Primary,
-    Marker(Color, bool),
-}
-
-fn styled_button(
-    t: Theme,
-    key: impl Into<String>,
-    title: &str,
-    icon: Icon,
-    style: ButtonStyle,
-    disabled: bool,
-) -> El {
-    let name = i18n::tr(title);
-    let (ink, fill, hover, press) = match style {
-        ButtonStyle::Quiet => (
-            t.muted,
-            Color::TRANSPARENT,
-            t.ink.alpha(0.08),
-            t.ink.alpha(0.16),
-        ),
-        ButtonStyle::Selected => (
-            t.ink,
-            selection_fill(t, true),
-            t.ink.alpha(0.12),
-            t.ink.alpha(0.16),
-        ),
-        ButtonStyle::Toolbar(selected) => (
-            if selected { t.ink } else { t.muted },
-            selection_fill(t, selected),
-            t.ink.alpha(if selected { 0.12 } else { 0.055 }),
-            t.ink.alpha(0.16),
-        ),
-        ButtonStyle::Marker(ink, placed) => (
-            ink,
-            if placed {
-                ink.alpha(0.15)
-            } else {
-                Color::TRANSPARENT
-            },
-            ink.alpha(0.19),
-            ink.alpha(0.27),
-        ),
-        ButtonStyle::Primary if disabled => (t.muted, t.grid, t.grid, t.grid),
-        ButtonStyle::Primary => (
-            if t.light { t.panel } else { t.base },
-            t.cyan,
-            t.cyan.mix(t.ink, 0.13),
-            t.cyan.mix(if t.light { t.ink } else { t.base }, 0.21),
-        ),
-    };
-    let primary = matches!(style, ButtonStyle::Primary);
-    let selected = matches!(style, ButtonStyle::Selected | ButtonStyle::Toolbar(true));
-    let glyph = icon.symbol(16., ink, selected);
-    let button = el()
-        .key(key)
-        .role("button")
-        .label(&name)
-        .help(name)
-        .help_delay(HELP_DELAY)
-        .disabled(disabled)
-        .focusable(!disabled)
-        .no_window_drag()
-        .size(CONTROL_SIZE, CONTROL_SIZE)
-        .min_w(CONTROL_SIZE)
-        .center()
-        .radius(if primary { 14. } else { CONTROL_RADIUS })
-        .fill(fill);
-    let button = press_feedback(button, t, 0.90, disabled);
-    if disabled {
-        return button.child(glyph.layer_opacity(0.42));
-    }
-    button
-        .cursor(Cursor::Pointer)
-        .focus_ring(1.5, if primary { 1. } else { 0. }, t.cyan)
-        .hover_group()
-        .hover_fill(hover)
-        .press_fill(press)
-        .child(glyph)
 }
 
 pub(super) fn disclosure(closed: bool, t: Theme) -> El {

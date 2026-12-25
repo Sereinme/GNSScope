@@ -191,6 +191,18 @@ fn spectrum_pointer_zoom_and_markers_leave_replay_cursor_alone() {
     let missing = canvas(&rt);
     assert_eq!(missing.rect, old);
     assert!(!missing.focusable);
+    for key in ["spectrum-mark-a", "spectrum-mark-b"] {
+        let marker = rt
+            .elements()
+            .into_iter()
+            .find(|node| node.key.as_deref() == Some(key))
+            .unwrap();
+        assert!(marker.inert && !marker.focusable);
+        let [x, y, w, h] = marker.rect;
+        click(&mut rt, (x + w / 2., y + h / 2.));
+        assert!(rt.state.diagnostics.charts.spectrum.tool == Tool::Seek);
+        assert_eq!(rt.state.cursor(), original);
+    }
     assert!(rt.find("spectrum-measurements").is_none());
     assert!(rt.find("spectrum-clear-markers").is_none());
     assert!(rt.find("spectrum-reset").is_none());

@@ -195,10 +195,10 @@ pub(super) fn view(s: &State, t: Theme, cx: &Cx<State>) -> El {
             }
         }
     }
-    let close = navigation(row(), t, false)
+    let close = ButtonStyle::Tool(false)
+        .row(t, false)
         .key("close-commands")
         .label(i18n::tr("Close commands"))
-        .h(CONTROL_SIZE)
         .px(RELATED_GAP)
         .center()
         .child(literal("Esc", NAV_DETAIL, t.quiet));
