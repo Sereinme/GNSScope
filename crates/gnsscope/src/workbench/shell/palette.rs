@@ -125,7 +125,7 @@ pub(super) fn view(s: &State, t: Theme, cx: &Cx<State>) -> El {
             "搜索命令，或跳转到 G31 PLL、46.999 s…",
         )
     };
-    let mut input = editor(t, &s.command, UI_BODY)
+    let mut input = input_field(t, &s.command, UI_BODY)
         .key(QUERY)
         .label(i18n::tr("Command search"))
         .controls(RESULTS)
@@ -195,10 +195,10 @@ pub(super) fn view(s: &State, t: Theme, cx: &Cx<State>) -> El {
             }
         }
     }
-    let close = navigation(row(), t, false)
+    let close = ButtonStyle::Secondary
+        .row(t, false)
         .key("close-commands")
         .label(i18n::tr("Close commands"))
-        .h(CONTROL_SIZE)
         .px(RELATED_GAP)
         .center()
         .child(literal("Esc", NAV_DETAIL, t.quiet));
@@ -236,6 +236,7 @@ pub(super) fn view(s: &State, t: Theme, cx: &Cx<State>) -> El {
         );
     col()
         .key("command-layer")
+        .transition(t.enter(0.45))
         .pin(Some(0.), Some(top), Some(0.), Some(0.))
         .raise()
         .items_center()
@@ -259,7 +260,11 @@ fn item(t: Theme, action: Action, title: String, shortcut: String, selected: boo
                 s.command_selection = Some(action);
             }
         })
-        .child(action.symbol().draw(16., t.muted))
+        .child(
+            action
+                .symbol()
+                .draw(16., if selected { t.cyan } else { t.muted }),
+        )
         .child(literal(title, UI_BODY, t.ink).grow(1.).min_w(0.).wrap())
         .children((!shortcut.is_empty()).then(|| literal(shortcut, NAV_DETAIL, t.quiet)));
     activate_button(control, move |s, tx| invoke(s, action, tx, t.light))

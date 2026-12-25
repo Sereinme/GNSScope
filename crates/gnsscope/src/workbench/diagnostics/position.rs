@@ -4,7 +4,6 @@ use super::data::{
     ErrorPoint, ErrorStats, Reference, Timebase, error_stats, error_track, event_marks, fix_source,
     fixes, last_fix_before, nice_range, pvt_age,
 };
-use super::section_rule;
 use super::widgets::{
     Action, card, circle, diamond, event_ink, event_log, heading, missing, number, segmented,
     signed, stat,
@@ -15,9 +14,10 @@ use crate::i18n;
 use crate::preferences::Language;
 use crate::telemetry::{SatResidual, Telemetry};
 use crate::workbench::{
-    CAPTION, MONO, PLOT_PAD, SatelliteFocus, TITLE, Theme, grid, label, scale_x,
+    CAPTION, Icon, MONO, PLOT_PAD, RELATED_GAP, SatelliteFocus, Theme, grid, label, scale_x,
+    section_pair, section_stack, section_title,
 };
-use rune::{Align, El, Shape, canvas_with, col, el, row};
+use rune::{Align, El, Shape, canvas_with, col, row};
 
 pub(super) fn view(
     state: &crate::workspace::Analysis<'_>,
@@ -26,8 +26,8 @@ pub(super) fn view(
     expanded: Option<Id>,
 ) -> El {
     let Some(run) = state.display_run() else {
-        return card(t, "position-empty")
-            .child(heading(t, "Position", "NO DATA"))
+        return card("position-empty")
+            .child(heading(t, Icon::Position, "Position", "NO DATA"))
             .child(missing(t, "Open a recording or run the example"));
     };
     let settings = state.shown_settings();
@@ -37,13 +37,19 @@ pub(super) fn view(
     let telemetry = epoch.map(|epoch| &epoch.telemetry);
     let all_fixes = fixes(run, base);
     if all_fixes.is_empty() && telemetry.is_none_or(|telemetry| telemetry.position.is_none()) {
-        return card(t, "position-empty")
-            .child(heading(t, "Position", "NO FIX IN THIS RUN"))
+        let empty = card("position-empty")
+            .child(heading(t, Icon::Position, "Position", "NO FIX IN THIS RUN"))
             .child(missing(
                 t,
                 "A fix needs at least four healthy channels with decoded ephemeris and time. Check the Tracking and Navigation pages for what is missing.",
-            ))
-            .child(event_log(state, t, "position-events", &["FIX", "LOSS"]));
+            ));
+        return section_stack(
+            t,
+            [
+                empty,
+                event_log(state, t, "position-events", &["FIX", "LOSS"]),
+            ],
+        );
     }
     let mode = state.diagnostics.reference;
     let pinned = state.diagnostics.pinned;
@@ -106,8 +112,8 @@ pub(super) fn view(
         .map(|(x, kind)| (x, event_ink(&kind, t)))
         .collect();
     let title = "Error over time";
-    let series = card(t, "position-series")
-        .child(controls)
+    let series = card("position-series")
+        .child(heading(t, Icon::Route, title, "ENU · m"))
         .child(chart::view_with_controls(
             state,
             t,
@@ -127,7 +133,7 @@ pub(super) fn view(
                 marks,
             },
             expanded == Some(Id::Position),
-            Some(heading(t, title, "ENU · m")),
+            Some(controls),
         ))
         .child(if let Some(track) = &track {
             let reference = match (state.ui.language, track.reference.strip_prefix("fix pinned at ")) {
@@ -157,31 +163,17 @@ pub(super) fn view(
     let readout = cursor_card(telemetry, here, source_ms, &all_fixes, cursor, t);
     let summary = stats_card(all_fixes.len(), stats.as_ref(), t);
     let residuals = residual_card(telemetry, t, state.focus_prn);
-    let measurements = col()
-        .min_w(0.0)
-        .child(series)
-        .child(summary)
-        .child(section_rule(t))
-        .child(residuals);
+    let measurements = section_stack(t, [series, summary, residuals]);
     let events = event_log(state, t, "position-events", &["FIX", "LOSS", "REACQ"]);
     if stacked {
-        col()
-            .child(readout)
-            .child(section_rule(t))
-            .child(measurements)
-            .child(section_rule(t))
-            .child(scatter)
-            .child(events)
+        section_stack(t, [readout, measurements, scatter, events])
     } else {
-        col()
-            .child(
-                row()
-                    .child(measurements.grow(1.5))
-                    .child(el().w(1.0).fill(t.grid))
-                    .child(col().min_w(250.0).grow(1.0).child(readout).child(scatter)),
-            )
-            .child(section_rule(t))
-            .child(events)
+        let columns = section_pair(
+            t,
+            measurements.grow(1.5),
+            section_stack(t, [readout, scatter]).min_w(250.0).grow(1.0),
+        );
+        section_stack(t, [columns, events])
     }
 }
 
@@ -267,10 +259,11 @@ fn scatter_card(
     .w_full()
     .h(190.0)
     .fill(t.field);
-    card(t, "position-scatter-panel")
+    card("position-scatter-panel")
         .child(
             heading(
                 t,
+                Icon::Scatter,
                 "Horizontal scatter",
                 format!("N ↑ · E → · r = {reach:.0} m"),
             )
@@ -299,7 +292,7 @@ fn cursor_card(
     cursor: usize,
     t: Theme,
 ) -> El {
-    let card = card(t, "position-cursor").child(label("Fix at cursor", TITLE, t.ink));
+    let card = card("position-cursor").child(section_title(t, Icon::Position, "Fix at cursor"));
     let Some(fix) = telemetry.and_then(|telemetry| telemetry.position.as_ref()) else {
         let earlier = last_fix_before(all, cursor).map_or_else(
             || "The first fix comes later in this run.".to_owned(),
@@ -308,6 +301,14 @@ fn cursor_card(
         return card.child(missing(t, earlier));
     };
     let age = telemetry.and_then(pvt_age);
+    // Reserve the same column width as the Overview PVT readout. A UTC stamp
+    // with milliseconds needs 23 monospaced characters on a single line.
+    const TIME_WIDTH: f32 = 176.;
+    let gps = match (fix.gps_week, fix.gps_time) {
+        (Some(week), Some(sow)) => format!("wk {week} {sow:.3} s"),
+        (None, Some(sow)) => format!("SOW {sow:.3} s"),
+        _ => "—".into(),
+    };
     card.child(
         row()
             .gap(8.0)
@@ -382,23 +383,22 @@ fn cursor_card(
                 signed(fix.clock_bias_s.map(|bias| bias * 1.0e6), 2, " µs"),
             )),
     )
-    .child(stat(
-        t,
-        "GPS / UTC",
-        format!(
-            "{} · {}",
-            match (fix.gps_week, fix.gps_time) {
-                (Some(week), Some(sow)) => format!("wk {week} {sow:.3} s"),
-                (None, Some(sow)) => format!("SOW {sow:.3} s"),
-                _ => "—".into(),
-            },
-            fix.utc.as_deref().unwrap_or("—")
-        ),
-    ))
+    .child(
+        row()
+            .flex_wrap()
+            .gap(RELATED_GAP)
+            .child(stat(t, "GPS", gps).key("position-gps").min_w(TIME_WIDTH))
+            .child(
+                stat(t, "UTC", fix.utc.as_deref().unwrap_or("—"))
+                    .key("position-utc")
+                    .min_w(TIME_WIDTH),
+            ),
+    )
 }
 
 fn stats_card(count: usize, stats: Option<&ErrorStats>, t: Theme) -> El {
-    let card = card(t, "position-stats").child(heading(t, "Run statistics", "ALL FIXES"));
+    let card =
+        card("position-stats").child(heading(t, Icon::Overview, "Run statistics", "ALL FIXES"));
     let Some(stats) = stats else {
         return card.child(stat(t, "FIXES", count.to_string()));
     };
@@ -427,8 +427,12 @@ fn stats_card(count: usize, stats: Option<&ErrorStats>, t: Theme) -> El {
 }
 
 fn residual_card(telemetry: Option<&Telemetry>, t: Theme, selected: Option<u8>) -> El {
-    let card =
-        card(t, "position-residuals").child(heading(t, "Pseudorange residuals", "AT CURSOR · m"));
+    let card = card("position-residuals").child(heading(
+        t,
+        Icon::Signal,
+        "Pseudorange residuals",
+        "AT CURSOR · m",
+    ));
     let residuals: Vec<SatResidual> =
         telemetry.map_or_else(Vec::new, |telemetry| telemetry.residuals.clone());
     if residuals.is_empty() {
@@ -549,6 +553,57 @@ mod tests {
     use crate::i18n;
     use crate::preferences::{Language, Scheme};
     use rune::{Env, Runtime};
+
+    #[test]
+    fn cursor_times_wrap_as_complete_readings_at_the_two_column_breakpoint() {
+        for language in [Language::English, Language::Chinese] {
+            for (width, wrapped) in [(1268., false), (1269., true), (1368., true), (1568., false)] {
+                let mut state = State {
+                    width,
+                    ..State::default()
+                };
+                state.show_example();
+                state.page = Page::Position;
+                state.ui.language = language;
+                let mut rt = Runtime::new(
+                    state,
+                    crate::workbench::view,
+                    (width, 1100.),
+                    Env::default(),
+                );
+                rt.frame(0.3);
+                rt.settle_all();
+                rt.frame(0.3);
+                let elements = rt.elements();
+                let reading = |key: &str, expected: &str| {
+                    let text = elements
+                        .iter()
+                        .find(|el| {
+                            !el.exiting
+                                && el.path.contains(key)
+                                && el.text.as_deref() == Some(expected)
+                        })
+                        .unwrap();
+                    let [w, h] = text.text_size.unwrap();
+                    assert!(
+                        w <= text.visible[2] + 0.5 && h <= text.visible[3] + 0.5 && !text.text_cut,
+                        "{language:?} {width}: {expected} needs {w} × {h}, got {:?}",
+                        text.visible
+                    );
+                    text.rect
+                };
+                let gps = reading("position-gps/", "wk 2447 172804.000 s");
+                let utc = reading("position-utc/", "2026-11-30 23:59:46.000");
+                if wrapped {
+                    assert_eq!(gps[0], utc[0]);
+                    assert!(gps[1] + gps[3] <= utc[1]);
+                } else {
+                    assert_eq!(gps[1], utc[1]);
+                    assert!(gps[0] + gps[2] + RELATED_GAP <= utc[0] + 0.5);
+                }
+            }
+        }
+    }
 
     #[test]
     fn positioning_keeps_residual_bars_in_the_first_screen_with_docks_open() {
@@ -678,12 +733,33 @@ mod tests {
                         .filter(|element| element.text.as_deref() == Some(title.as_str()))
                         .collect();
                     assert_eq!(titled.len(), 1, "{id:?} {language:?} expanded={expanded}");
-                    assert!(titled[0].path.contains(&toolbar));
+                    let heading = titled[0];
+                    assert_eq!(heading.role, "heading");
                     assert!(titled[0].visible[3] + 0.5 >= titled[0].rect[3]);
-                    assert!(chart.clone().any(|element| element.path.contains(&toolbar)
-                        && element.text.as_deref() == Some(units.as_str())));
+                    let detail = chart
+                        .clone()
+                        .find(|element| element.text.as_deref() == Some(units.as_str()))
+                        .unwrap();
+                    assert!(detail.rect[0] >= heading.rect[0] + heading.rect[2]);
+                    assert!(
+                        (detail.rect[1] + detail.rect[3] / 2.
+                            - heading.rect[1]
+                            - heading.rect[3] / 2.)
+                            .abs()
+                            <= 0.5
+                    );
+                    let bar = chart
+                        .clone()
+                        .find(|element| element.key.as_deref() == Some(toolbar.as_str()))
+                        .unwrap();
+                    if page == Page::Position {
+                        assert!(heading.rect[1] + heading.rect[3] <= bar.rect[1]);
+                    } else {
+                        assert!(heading.path.contains(&toolbar));
+                    }
                     let control = format!("{plot}-mark-a");
-                    assert!(chart.any(|element| element.key.as_deref() == Some(control.as_str())));
+                    assert!(chart.any(|element| element.path.contains(&toolbar)
+                        && element.key.as_deref() == Some(control.as_str())));
                 }
             }
         }

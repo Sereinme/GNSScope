@@ -197,36 +197,67 @@ pub(super) fn grid(mut shape: Shape, t: Theme, x: Span, y: Option<Span>, rect: [
         return shape;
     }
     let bottom = top + height - PLOT_PAD;
+    // Both strokes are translucent. Skip grid lines under the left and bottom
+    // axes, keeping the short ticks at those coordinates.
     for value in Ticks::horizontal(x, width).values() {
         let px = scale_x(x.fraction(value) as f32, width);
-        shape = shape.stroke([[px, top + PLOT_PAD], [px, bottom]], 1.0, t.grid.alpha(0.8));
+        if px - PLOT_PAD >= 1. {
+            shape = shape.stroke([[px, top + PLOT_PAD], [px, bottom]], 0.75, t.plot_grid());
+        }
+        shape = shape.stroke([[px, bottom], [px, bottom + 3.]], 1., t.plot_axis());
     }
     if let Some(y) = y {
         for value in Ticks::vertical(y, height).values() {
             let py = top + scale_x((1.0 - y.fraction(value)) as f32, height);
-            shape = shape.stroke(
-                [[PLOT_PAD, py], [width - PLOT_PAD, py]],
-                1.0,
-                t.grid.alpha(0.8),
-            );
+            if bottom - py >= 1. {
+                let ink = if value == 0. {
+                    t.plot_axis()
+                } else {
+                    t.plot_grid()
+                };
+                shape = shape.stroke([[PLOT_PAD, py], [width - PLOT_PAD, py]], 1., ink);
+            }
+            shape = shape.stroke([[PLOT_PAD - 3., py], [PLOT_PAD, py]], 1., t.plot_axis());
         }
     }
     shape
         .stroke(
             [[PLOT_PAD, top + PLOT_PAD], [PLOT_PAD, bottom]],
             1.0,
-            t.border,
+            t.plot_axis(),
         )
         .stroke(
             [[PLOT_PAD, bottom], [width - PLOT_PAD, bottom]],
             1.0,
-            t.border,
+            t.plot_axis(),
         )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grid_draws_each_axis_only_once_at_zero() {
+        use rune::shape::Op;
+        let t = crate::workbench::theme(Default::default(), true);
+        let span = Span::new(0., 10.);
+        let plot = grid(Shape::new(), t, span, Some(span), [414., 10., 214.]);
+        let left = [PLOT_PAD, 10. + PLOT_PAD];
+        let origin = [PLOT_PAD, 224. - PLOT_PAD];
+        let right = [414. - PLOT_PAD, origin[1]];
+        for axis in [[left, origin], [origin, right]] {
+            let colors: Vec<_> = plot
+                .ops
+                .iter()
+                .filter_map(|op| match op {
+                    Op::Stroke { points, color, .. } if points.as_slice() == axis => Some(*color),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(colors, [t.plot_axis()]);
+        }
+    }
 
     #[test]
     fn decimal_grid_stays_stable_off_origin_and_after_zoom() {

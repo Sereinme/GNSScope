@@ -182,11 +182,22 @@ fn quick_commands_submit_on_the_current_history_in_a_compact_workbench() {
         assert!(rt.state.page == Page::Tracking);
         assert_eq!(rt.state.focus_prn, Some(prn));
         let active = element(&rt, &format!("tracking-metric-{metric}"));
-        assert_eq!(
-            active.fill,
-            selection_fill(theme(rt.state.ui, false), true),
-            "{query}"
+        let satellite = element(&rt, &format!("tracking-prn-group-g{prn:02}"));
+        assert!(active.border_color.is_some(), "{query}");
+        assert_eq!(active.fill, element(&rt, "view-tracking").fill, "{query}");
+        assert_ne!(active.border_color, satellite.border_color, "{query}");
+        assert_ne!(
+            satellite.border_color,
+            element(&rt, "tracking-prn-group-g03").border_color
         );
+        for other in (0..4).filter(|&i| i != metric) {
+            assert!(
+                element(&rt, &format!("tracking-metric-{other}"))
+                    .border_color
+                    .is_none(),
+                "{query}"
+            );
+        }
     }
     for query in ["46.999", "46.999 s"] {
         jump(&mut rt, query);

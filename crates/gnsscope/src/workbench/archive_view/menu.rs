@@ -1,5 +1,6 @@
 use super::*;
 use crate::projects::Editor;
+use crate::workbench::controls::menu_anchor;
 use rune::{Align, Cx, Side, Tx};
 
 #[derive(Clone, PartialEq, Eq)]
@@ -43,19 +44,19 @@ impl RunMenu {
     pub(super) fn trigger(self, s: &State, t: Theme) -> El {
         let open = s.run_menu.as_ref() == Some(&self);
         let control = icon_button(t, self.key(), &self.title(s), Icon::More, open, false)
-            .radius(NAV_RADIUS)
             .group_opacity(if open { 1. } else { 0. }, 1.)
             .expanded(open);
         self.bind(control)
     }
 
     pub(super) fn bind(self, control: El) -> El {
+        let anchor = menu_anchor(&self.key());
         let control = control
             .has_popup(rune::HasPopup::Menu)
             .controls("run-actions")
             .keyboard_focus_only()
             .preserve_focus_on_press(true);
-        activate_button(control, move |s, tx| {
+        let button = activate_button(control, move |s, tx| {
             let target = match self {
                 Self::Filters if s.records.is_empty() => Some("project-new".into()),
                 Self::Filters => Some("archive-all".into()),
@@ -69,7 +70,8 @@ impl RunMenu {
             if let Some(key) = target {
                 tx.focus_when_shown(key, tx.by_keys());
             }
-        })
+        });
+        row().key(anchor).child(button)
     }
 
     pub(crate) fn dismiss(s: &mut State, tx: &mut Tx) {
@@ -205,35 +207,27 @@ impl Item {
         } else {
             t.ink
         };
-        let row = row()
+        let row = navigation(row(), t, false)
             .key(self.key)
             .role("menuitem")
             .label(i18n::tr(self.title))
-            .focusable(!self.disabled)
-            .disabled(self.disabled)
             .center_y()
             .gap(RELATED_GAP)
             .px(RELATED_GAP)
             .h(30.)
-            .radius(CONTROL_RADIUS)
+            .focus_ring(1., -1., t.cyan)
             .child(self.icon.draw(16., ink))
             .child(label(self.title, UI_BODY, ink).truncate());
         if self.disabled {
-            return row.layer_opacity(0.65);
+            return crate::workbench::controls::disable(row).layer_opacity(0.65);
         }
         let owner = menu.clone();
-        activate_button(
-            row.cursor(Cursor::Pointer)
-                .hover(ink.alpha(0.08))
-                .press(ink.alpha(0.14))
-                .focus_ring(1., -1., t.cyan),
-            move |s, tx| {
-                // An automatic handoff may have invalidated this queue index.
-                if s.run_menu.as_ref() == Some(&owner) {
-                    (self.action)(s, tx);
-                }
-            },
-        )
+        activate_button(row, move |s, tx| {
+            // An automatic handoff may have invalidated this queue index.
+            if s.run_menu.as_ref() == Some(&owner) {
+                (self.action)(s, tx);
+            }
+        })
     }
 }
 
@@ -249,7 +243,7 @@ pub(in crate::workbench) fn overlay(s: &State, t: Theme, cx: &Cx<State>) -> Opti
         .label(menu.title(s))
         .w(200.)
         .padding(ITEM_GAP)
-        .anchored(menu.key(), Side::Bottom, Align::End, ITEM_GAP)
+        .anchored(menu_anchor(&menu.key()), Side::Bottom, Align::End, ITEM_GAP)
         .anchored_in("runs-dock")
         .anchored_round()
         .raise()
@@ -290,20 +284,13 @@ fn confirm(s: &State, t: Theme, id: i64, error: Option<&str>, cx: &Cx<State>) ->
         lang.choose("Delete analysis", "删除分析记录")
     };
     let remove = activate_button(
-        row()
-            .role("button")
+        ButtonStyle::Danger
+            .row(t, false)
             .key("run-delete-confirm")
             .label(delete)
-            .cursor(Cursor::Pointer)
-            .focusable(true)
-            .focus_ring(1.5, 1., t.danger)
             .h(30.)
             .center()
             .px(12.)
-            .radius(CONTROL_RADIUS)
-            .fill(t.danger.alpha(0.12))
-            .hover(t.danger.alpha(0.18))
-            .press(t.danger.alpha(0.24))
             .child(literal(delete, UI_BODY, t.danger)),
         move |s, tx| delete_record(s, tx, id),
     );

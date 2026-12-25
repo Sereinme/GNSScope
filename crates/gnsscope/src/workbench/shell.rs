@@ -290,16 +290,14 @@ fn analysis_content(s: &State, side: Side, t: Theme, cx: &Cx<State>) -> El {
             observations::view(pane, t, stacked, height)
         }
         Page::Observations => observations::table(pane, t),
-        Page::Compare => col()
-            .child(comparison::view(s, t))
-            .child(divider(Theme {
-                border: t.separator,
-                ..t
-            }))
-            .child(diagnostics::view(pane, t, stacked)),
+        Page::Compare => section_stack(
+            t,
+            [comparison::view(s, t), diagnostics::view(pane, t, stacked)],
+        ),
         _ => diagnostics::view(pane, t, stacked),
     };
-    diagnostics::tracking_scroll(pane, scroll_pane(key, charts).min_w(0.))
+    let page = scroll_pane(key, charts).min_w(0.).transition(t.enter(0.72));
+    diagnostics::tracking_scroll(pane, page)
 }
 
 fn example_guide(s: &State, t: Theme, sidebar: bool) -> El {
@@ -347,7 +345,8 @@ fn pane_selector(s: &State, side: Side, t: Theme) -> El {
         |prn| format!("{} · G{prn:02}", i18n::tr(page)),
     );
     let ink = if active { t.ink } else { t.muted };
-    navigation(row(), t, active)
+    ButtonStyle::segment(active)
+        .row(t, false)
         .key(key)
         .label(format!("{} · {title_text}", i18n::tr(title)))
         .help(i18n::tr(title))
@@ -363,7 +362,7 @@ fn pane_selector(s: &State, side: Side, t: Theme) -> El {
                 Side::Left => Icon::LeftDock,
                 Side::Right => Icon::RightDock,
             }
-            .draw(16., ink),
+            .draw(16., if active { t.cyan } else { ink }),
         )
         .child(literal(title_text, UI_BODY, ink).truncate())
         .on_press(move |s: &mut State| s.activate_side(side))
@@ -601,15 +600,9 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, widt
     // Keep the source badge, record identity and native window controls separate.
     let tight = width - chrome.leading - chrome.trailing < 560.;
     let secondary = (compact && s.dock != Dock::Analysis) || s.experiments_open;
-    let tool = |button: El| {
-        if tight {
-            button.w(24.).min_w(24.)
-        } else {
-            button
-        }
-    };
+    let tool = |button| controls::toolbar_icon(button, tight);
     let (runs_open, config_open) = s.visible_sidebars(compact);
-    let runs = icons::toolbar_button(
+    let runs = icon_button(
         t,
         "nav-runs",
         if runs_open {
@@ -625,7 +618,7 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, widt
     .controls("runs-dock")
     .help_keys([command_key('B')]);
     let runs = activate_button(runs, |s, _| s.toggle_sidebar(Dock::Runs));
-    let config = icons::toolbar_button(
+    let config = icon_button(
         t,
         "nav-config",
         if config_open {
@@ -686,7 +679,7 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, widt
         .pr(if tight { RELATED_GAP } else { PANEL_INSET } + chrome.trailing)
         .center_y()
         .gap(if tight {
-            1.
+            controls::TIGHT_GAP
         } else if compact {
             3.
         } else {
@@ -715,7 +708,7 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, widt
         .child(tool(runs));
     if compact && secondary {
         bar = bar.child(tool(activate_button(
-            icons::toolbar_button(
+            icon_button(
                 t,
                 "nav-analysis",
                 "Show analysis",
@@ -801,13 +794,13 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, widt
         && analysis.is_some_and(|run| !run.epochs.is_empty())
     {
         bar = bar.child(activate_button(
-            icons::toolbar_button(t, "export", "Export CSV", Icon::Export, false, false)
+            icon_button(t, "export", "Export CSV", Icon::Export, false, false)
                 .help_keys([command_key('E')]),
             State::export_csv,
         ));
     }
     let experiments = activate_button(
-        icons::toolbar_button(
+        icon_button(
             t,
             "experiments-toggle",
             experiments_title(s),
@@ -819,7 +812,7 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, widt
         .controls("experiments-scroll"),
         toggle_experiments,
     );
-    let commands = icons::toolbar_button(
+    let commands = icon_button(
         t,
         "commands",
         "Commands",
@@ -833,7 +826,7 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, widt
     let commands = activate_button(commands, State::toggle_commands);
     let exit_focus = s.focus_layout.as_ref().map(|_| {
         tool(activate_button(
-            icons::toolbar_button(
+            icon_button(
                 t,
                 "focus-layout",
                 s.focus_layout_action(),
@@ -867,7 +860,7 @@ fn history_button(s: &State, t: Theme, forward: bool) -> El {
         ("navigation-back", "Go back", Icon::Back, '[')
     };
     activate_button(
-        icons::toolbar_button(t, key, title, icon, false, !s.can_navigate(forward))
+        icon_button(t, key, title, icon, false, !s.can_navigate(forward))
             .help_keys([command_key(shortcut)]),
         move |s, _| s.navigate_history(forward),
     )
@@ -884,57 +877,58 @@ fn page_bar(s: &State, t: Theme, width: f32) -> El {
         .fill(t.panel)
         .border_sides([0., 0., 1., 0.], t.separator);
     let room = width - 2. * PANEL_INSET;
-    let padding = if room < 553. {
-        4.
-    } else if room < 620. {
-        5.
+    let chinese = s.ui.language == crate::preferences::Language::Chinese;
+    let icons = room >= 900. || (chinese && room >= 500.);
+    let padding = if room < 620. {
+        if chinese { 6. } else { ITEM_GAP }
+    } else if room < 664. {
+        RELATED_GAP
     } else {
         10.
     };
+    // Keep a single weight so changing the active English tab cannot move its neighbors.
+    let style = if !chinese && room < 620. {
+        TextStyle::new(11.5, 440.).lh(16.)
+    } else {
+        NAV_LABEL
+    };
+    let mut tabs = segment_bar(t)
+        .key("analysis-tabs")
+        .role("tablist")
+        .label(s.ui.language.choose("Analysis pages", "分析页面"))
+        .min_w(0.)
+        .flex_wrap();
     for (page, key, title) in Page::ALL {
         let active = s.page == page && !s.transport.event_log;
-        let ink = if active { t.ink } else { t.muted };
-        let control = navigation(row(), t, active)
+        let control = controls::segment_item(t, active)
             .key(key)
             .role("tab")
-            .checked(active)
             .label(i18n::tr(title))
             .a11y_value(if active {
                 i18n::tr("Selected")
             } else {
                 String::new()
             })
-            .h(CONTROL_SIZE)
-            .center()
-            .px(padding);
-        bar = bar.child(
-            activate_button(
-                control.child(
-                    label(
-                        title,
-                        if room < 620. {
-                            TextStyle::new(11.5, if active { 530. } else { 440. })
-                        } else if active {
-                            NAV_ACTIVE
-                        } else {
-                            NAV_LABEL
-                        },
-                        ink,
-                    )
-                    .group_color(t.ink),
-                ),
-                move |s, _| s.choose_page(page),
+            .px(padding)
+            .children(
+                icons.then(|| Icon::page(page).draw(15., if active { t.cyan } else { t.muted })),
             )
-            .on_secondary_press(move |s: &mut State, point, tx| {
-                ContextMenu::page(s, point, page, key, tx);
-            }),
+            .child(label(title, style, if active { t.ink } else { t.muted }).group_color(t.ink));
+        tabs = tabs.child(
+            activate_button(control, move |s, _| s.choose_page(page)).on_secondary_press(
+                move |s: &mut State, point, tx| {
+                    ContextMenu::page(s, point, page, key, tx);
+                },
+            ),
         );
     }
+    bar = bar.child(tabs);
     if width >= 920. {
         bar = bar.child(el().grow(1.));
         if let Some(prn) = s.focus_prn {
             bar = bar.child(
-                navigation(row(), t, false)
+                ButtonStyle::Secondary
+                    .row(t, false)
                     .key("clear-prn")
                     .label(format!("{} G{prn:02}", i18n::tr("Clear satellite focus")))
                     .help(i18n::tr("Clear satellite focus"))
@@ -1015,10 +1009,8 @@ fn empty(s: &State, t: Theme, configuration_visible: bool, cx: &Cx<State>) -> El
             _ => ("No observations", None, retry_hint),
         },
     };
-    let mut hero = panel(t)
-        .px(PANEL_INSET)
+    let mut hero = panel()
         .py(GROUP_GAP)
-        .gap(RELATED_GAP)
         .child(label(title, TextStyle::new(20., 560.), t.ink));
     if let Some(detail) = detail {
         hero = hero.child(literal(detail, UI_BODY, t.muted).wrap());
@@ -1995,12 +1987,24 @@ mod tests {
                 (Color::TRANSPARENT, 0., None)
             );
 
+            let tabs = element(&rt, "analysis-tabs");
             let tab = element(&rt, "view-overview");
-            let selected = selection_fill(theme(rt.state.ui, true), true);
+            let selected = element(&rt, "cn0-mode-rows").fill;
+            assert_eq!(tabs.role, "tablist");
+            assert_eq!(tabs.rect[0], nav.rect[0] + PANEL_INSET);
+            assert_eq!(tabs.rect[3], CONTROL_SIZE);
             assert_eq!((tab.fill, tab.radius), (selected, CONTROL_RADIUS));
+            assert_ne!(tab.fill, tabs.fill);
+            assert_eq!(tab.border_color, Some(theme(rt.state.ui, true).outline()));
             assert!(tab.focusable);
-            assert_eq!(tab.rect[0], nav.rect[0] + 12.);
-            assert_eq!(tab.rect[3], CONTROL_SIZE);
+            assert_eq!(tab.rect[0], tabs.rect[0] + 2.);
+            assert_eq!(tab.rect[3], controls::HEIGHT);
+            let before = Page::ALL.map(|(_, key, _)| element(&rt, key).rect);
+            assert!(
+                before
+                    .iter()
+                    .all(|r| r[1] == tab.rect[1] && r[3] == tab.rect[3])
+            );
             near(
                 tab.rect[1] - nav.rect[1],
                 bottom(nav.rect) - bottom(tab.rect),
@@ -2056,6 +2060,7 @@ mod tests {
             settle(&mut rt);
             assert_eq!(element(&rt, "view-iq").fill, selected);
             assert_eq!(element(&rt, "view-overview").fill, Color::TRANSPARENT);
+            assert_eq!(before, Page::ALL.map(|(_, key, _)| element(&rt, key).rect));
         }
     }
 
@@ -2333,6 +2338,214 @@ mod tests {
     }
 
     #[test]
+    fn pages_and_menus_enter_in_place_only_once_and_close_immediately() {
+        for reduced in [false, true] {
+            let mut rt = example_with_motion(reduced);
+            rt.on_key = Some(crate::actions::on_key);
+            let timeline = rt.presented("timeline").unwrap();
+            let enter = |rt: &mut Runtime<State>, button: &str, key: &str, hold: f64| {
+                let (x, y) = rt.find(button).unwrap();
+                rt.pointer_down(x, y);
+                rt.frame(hold);
+                rt.pointer_up(x, y);
+                rt.frame(0.);
+                let (rect, start) = rt.presented(key).unwrap();
+                rt.frame(0.035);
+                let (mid, opacity) = rt.presented(key).unwrap();
+                assert_eq!(rect, mid, "{key}");
+                if reduced {
+                    assert_eq!((start, opacity), (1., 1.), "{key}");
+                } else {
+                    assert!(
+                        0. < start && start < opacity && opacity < 1.,
+                        "{key}: {start} to {opacity}"
+                    );
+                }
+                assert_eq!(rt.presented("timeline"), Some(timeline));
+                rect
+            };
+            enter(&mut rt, "view-tracking", "Tracking", 0.);
+            enter(&mut rt, "view-acquisition", "Acquisition", 0.);
+            assert!(rt.find("Tracking").is_none());
+            settle(&mut rt);
+            let plot = rt.presented("acquisition-heatmap").unwrap();
+            press(&mut rt, "next-epoch");
+            rt.frame(0.);
+            assert_eq!(rt.presented("Acquisition").unwrap().1, 1.);
+            assert_eq!(rt.presented("acquisition-heatmap"), Some(plot));
+            for (button, key) in [
+                ("acquisition-prn", "acquisition-prn-picker"),
+                ("commands", "command-layer"),
+                ("event-type-filter", "event-filter-options"),
+            ] {
+                if button == "event-type-filter" {
+                    tap(&mut rt, "events");
+                }
+                let initial = enter(&mut rt, button, key, 0.1);
+                rt.frame(0.18);
+                assert_eq!(rt.presented(key).unwrap().0, initial, "{key}");
+                rt.key(KeyEvent {
+                    key: Key::Escape,
+                    mods: Mods::default(),
+                });
+                rt.frame(0.);
+                assert!(rt.find(key).is_none(), "{key}");
+            }
+        }
+    }
+
+    #[test]
+    fn settings_has_an_idle_surface_and_returns_to_it_after_activation() {
+        for reduced in [false, true] {
+            let mut rt = example_with_motion(reduced);
+            let key = "open-settings";
+            let gear = element(&rt, key);
+            let t = theme(rt.state.ui, false);
+            assert_eq!(gear.role, "button");
+            assert_eq!(gear.rect[2..], [CONTROL_SIZE; 2]);
+            assert_eq!(gear.radius, CONTROL_RADIUS);
+            assert_eq!(gear.border_color, Some(t.outline()));
+            assert_ne!(gear.fill, Color::TRANSPARENT);
+            let idle = rt.presented_pose(key).unwrap();
+            assert_eq!(idle.shadows().len(), 1);
+            for other in ["commands", "experiments-toggle", "play-rate", "next-epoch"] {
+                let action = element(&rt, other);
+                assert_eq!(action.fill, gear.fill, "{other}");
+                assert_eq!(action.border_color, gear.border_color, "{other}");
+                assert_eq!(
+                    rt.presented_pose(other).unwrap().shadows(),
+                    idle.shadows(),
+                    "{other}"
+                );
+            }
+            let inactive = element(&rt, "view-iq");
+            assert_eq!(inactive.fill, Color::TRANSPARENT);
+            assert!(inactive.border_color.is_none());
+            assert!(rt.presented_pose("view-iq").unwrap().shadows().is_empty());
+            let fixed = ["commands", "nav-config", "analysis-tabs", "timeline-panel"];
+            let positions = fixed.map(|key| element(&rt, key).rect);
+            let cursor = rt.state.cursor();
+            let (x, y) = rt.find(key).unwrap();
+            rt.pointer_move(x, y);
+            rt.frame(0.2);
+            assert_eq!(rt.cursor(), Cursor::Pointer);
+            rt.pointer_down(x, y);
+            rt.frame(0.);
+            rt.frame(0.1);
+            let held = element(&rt, key);
+            assert_eq!(held.press, 1.);
+            assert!((held.scale - if reduced { 1. } else { 0.9 }).abs() < 0.001);
+            assert_eq!(positions, fixed.map(|key| element(&rt, key).rect));
+            rt.pointer_up(x, y);
+            rt.pointer_leave();
+            settle(&mut rt);
+            let rest = element(&rt, key);
+            assert_eq!((rest.rect, rest.scale, rest.press), (gear.rect, 1., 0.));
+            assert_eq!(
+                (rest.fill, rest.border_color),
+                (gear.fill, gear.border_color)
+            );
+            assert_eq!(rt.presented_pose(key).unwrap().shadows(), idle.shadows());
+            assert_eq!(rt.state.cursor(), cursor);
+        }
+    }
+
+    #[test]
+    fn settings_accepts_keyboard_focus_and_leaves_replay_alone() {
+        let mut rt = example_with_motion(false);
+        rt.on_key = Some(crate::actions::on_key);
+        let cursor = rt.state.cursor();
+        for key in [Key::Text(" ".into()), Key::Enter] {
+            rt.update(|_, tx| tx.focus("open-settings", true));
+            rt.frame(0.2);
+            assert!(element(&rt, "open-settings").focus_visible);
+            rt.key(KeyEvent {
+                key,
+                mods: Mods::default(),
+            });
+            rt.frame(0.2);
+            assert!(!rt.state.transport.playing);
+            assert_eq!(rt.state.cursor(), cursor);
+            assert!(element(&rt, "open-settings").focus_visible);
+        }
+        tap(&mut rt, "commands");
+        assert!(rt.state.shortcuts);
+        assert!(!element(&rt, "open-settings").focusable);
+    }
+
+    #[test]
+    fn peak_zoom_and_dock_tabs_keep_their_neighbors_in_place() {
+        for reduced in [false, true] {
+            let mut rt = example_with_motion(reduced);
+            let cursor = rt.state.cursor();
+            tap(&mut rt, "view-acquisition");
+            settle(&mut rt);
+            let peak = "acquisition-zoom-peak";
+            let selected = element(&rt, "acquisition-scale-linear").fill;
+            let fixed = [
+                "acquisition-go-peak",
+                "acquisition-reset",
+                "inspector-pin",
+                "timeline-panel",
+            ];
+            let positions = fixed.map(|key| element(&rt, key).rect);
+            assert_eq!(element(&rt, peak).fill, selected);
+            tap(&mut rt, "acquisition-reset");
+            settle(&mut rt);
+            assert_eq!(element(&rt, peak).fill, Color::TRANSPARENT);
+            for (key, scale) in [(peak, 0.90), ("configuration-tab", 0.985)] {
+                let (x, y) = rt.find(key).unwrap();
+                rt.pointer_move(x, y);
+                rt.frame(0.2);
+                assert_eq!(rt.cursor(), Cursor::Pointer);
+                rt.pointer_down(x, y);
+                rt.frame(0.);
+                rt.frame(0.1);
+                let held = element(&rt, key);
+                assert_eq!(held.press, 1.);
+                assert!((held.scale - if reduced { 1. } else { scale }).abs() < 0.001);
+                assert_eq!(positions, fixed.map(|key| element(&rt, key).rect));
+                rt.pointer_up(x, y);
+                settle(&mut rt);
+                let active = element(&rt, key);
+                assert_eq!(
+                    (active.fill, active.scale, active.press),
+                    (selected, 1., 0.)
+                );
+                assert_eq!(positions, fixed.map(|key| element(&rt, key).rect));
+                assert_eq!(rt.state.cursor(), cursor);
+            }
+        }
+    }
+
+    #[test]
+    fn dock_tab_arrows_and_activation_do_not_drive_replay() {
+        let mut rt = example_with_motion(false);
+        rt.on_key = Some(crate::actions::on_key);
+        let cursor = rt.state.cursor();
+        rt.update(|_, tx| tx.focus("inspector-tab", true));
+        rt.frame(0.2);
+        for (arrow, key, activate) in [
+            (Key::Right, "configuration-tab", Key::Text(" ".into())),
+            (Key::Left, "inspector-tab", Key::Enter),
+        ] {
+            for action in [arrow, activate] {
+                rt.key(KeyEvent {
+                    key: action,
+                    mods: Mods::default(),
+                });
+                rt.frame(0.2);
+                assert!(element(&rt, key).focus_visible, "{key}");
+                assert_eq!(rt.state.cursor(), cursor);
+            }
+            assert_eq!(
+                rt.state.diagnostics.inspector.configuration,
+                key == "configuration-tab"
+            );
+        }
+    }
+
+    #[test]
     fn epoch_press_keeps_the_edge_live_during_release_and_repeated_clicks() {
         let mut rt = example_with_motion(false);
         let next = "next-epoch";
@@ -2387,6 +2600,7 @@ mod tests {
                 rt.frame(0.1);
                 let disabled = element(&rt, key);
                 assert!(!disabled.focusable);
+                assert!(rt.presented_pose(key).unwrap().shadows().is_empty());
                 assert_eq!(
                     (disabled.scale, disabled.press),
                     (1., 0.),
@@ -2400,6 +2614,7 @@ mod tests {
             rt.frame(0.001);
             let enabled = element(&rt, "first-epoch");
             assert!(enabled.focusable);
+            assert_eq!(rt.presented_pose("first-epoch").unwrap().shadows().len(), 1);
             assert_eq!((enabled.scale, enabled.press), (1., 0.));
         }
     }
@@ -2465,16 +2680,31 @@ mod tests {
             h <= 30.,
             "timeline controls must fit on one row, got {h} pt"
         );
+        let mut right = None;
         for key in [
             "first-epoch",
+            "prev-epoch",
             "play",
+            "next-epoch",
+            "last-epoch",
+            "play-rate",
             "cursor-time",
             "reference-time",
             "metric",
             "events",
-            "timeline-zoom",
+            "zoom-out",
+            "zoom-level",
+            "zoom-in",
         ] {
             let ([left, top, width, height], _) = rt.presented(key).unwrap();
+            if let Some(edge) = right {
+                assert!(
+                    left >= edge + controls::TIGHT_GAP - 0.1,
+                    "{key} touches its neighbour"
+                );
+            }
+            assert!(width >= 24., "{key} is only {width} pt wide");
+            right = Some(left + width);
             assert!(
                 left >= x && left + width <= x + w + 0.5 && top >= y && top + height <= y + h,
                 "{key}"

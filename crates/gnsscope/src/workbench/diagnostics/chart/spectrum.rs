@@ -8,8 +8,8 @@ use crate::i18n;
 use crate::preferences::Language;
 use crate::workbench::diagnostics::widgets::card;
 use crate::workbench::{
-    BODY, ITEM_GAP, Icon, PLOT_PAD, RELATED_GAP, TITLE, Theme, activate_button, icon_button,
-    icons::marker_button, label, literal, scale_x,
+    BODY, ITEM_GAP, Icon, PLOT_PAD, RELATED_GAP, Theme, activate_button, icon_button,
+    icons::marker_button, label, literal, scale_x, section_title,
 };
 use rune::{Cursor, El, Key, Phase, Shape, canvas_with, col, el, row};
 use std::rc::Rc;
@@ -299,33 +299,33 @@ pub(in crate::workbench::diagnostics) fn view(
     .enumerate()
     {
         let ink = marker_inks(t)[index];
-        tools = tools.child(activate_button(
-            marker_button(
-                t,
-                key.into(),
-                title,
-                icon,
-                ink,
-                markers[index].is_some(),
-                view.tool == tool,
-            )
-            .help_keys(["Enter"])
-            .help_row(if state.ui.language == Language::Chinese {
-                "点击频点，或用方向键选择后按 Enter"
-            } else {
-                "Click a bin, or select one with the arrow keys and press Enter"
-            })
-            .focusable(!disabled)
-            .disabled(disabled),
-            move |state, tx| {
+        let marker = marker_button(
+            t,
+            key.into(),
+            title,
+            icon,
+            ink,
+            markers[index].is_some(),
+            view.tool == tool,
+        )
+        .help_keys(["Enter"])
+        .help_row(if state.ui.language == Language::Chinese {
+            "点击频点，或用方向键选择后按 Enter"
+        } else {
+            "Click a bin, or select one with the arrow keys and press Enter"
+        });
+        tools = tools.child(if disabled {
+            crate::workbench::controls::disable(marker).layer_opacity(0.42)
+        } else {
+            activate_button(marker, move |state, tx| {
                 let view = &mut state.diagnostics.charts.spectrum;
                 view.tool = if view.tool == tool { Tool::Seek } else { tool };
                 tx.focus(
                     state.control_key(state.active_side(), "spectrum"),
                     tx.by_keys(),
                 );
-            },
-        ));
+            })
+        });
     }
     let paint_data = Rc::clone(&data);
     let layout_data = Rc::clone(&data);
@@ -424,14 +424,14 @@ pub(in crate::workbench::diagnostics) fn view(
             ))
     });
     Some(
-        card(t, "spectrum-panel")
+        card("spectrum-panel")
             .child(
                 row()
                     .justify_between()
                     .center_y()
                     .flex_wrap()
                     .gap(RELATED_GAP)
-                    .child(label("Spectrum", TITLE, t.ink))
+                    .child(section_title(t, Icon::Signal, "Spectrum"))
                     .child(tools),
             )
             .child(label("Power per FFT bin (dBFS) · MHz", BODY, t.muted))

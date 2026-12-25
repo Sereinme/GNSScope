@@ -9,8 +9,9 @@ use crate::receiver::{Epoch, Run};
 use crate::telemetry::{Channel, TrackDiag};
 use crate::workbench::activate_button;
 use crate::workbench::{
-    GROUP_GAP as SECTION_GAP, ITEM_GAP as CONTROL_GAP, Icon, MONO, PANEL_INSET, PLOT_PAD,
-    RELATED_GAP, TITLE, Theme, grid, icon_button, label, locked, satellite_color, scale_x, scale_y,
+    ITEM_GAP as CONTROL_GAP, Icon, KEY_READING, MONO, NAV_DETAIL, PLOT_PAD, READING, READING_LABEL,
+    RELATED_GAP, Theme, badge, grid, icon_button, label, locked, satellite_color, scale_x, scale_y,
+    section_stack, section_title,
 };
 use rune::{El, canvas_with, col, el, row};
 
@@ -37,8 +38,8 @@ pub(super) fn view(
     expanded: Option<Id>,
 ) -> El {
     let Some(run) = state.display_run() else {
-        return card(t, "tracking-empty")
-            .child(heading(t, "Tracking", "NO DATA"))
+        return card("tracking-empty")
+            .child(heading(t, Icon::Trace, "Tracking", "NO DATA"))
             .child(missing(t, "Open a recording or run the example"));
     };
     if expanded.is_none()
@@ -75,14 +76,14 @@ pub(super) fn view(
     });
     let events = super::widgets::event_log(state, t, "tracking-events", &["TRK", "LOSS", "REACQ"]);
     let no_lock = || {
-        card(t, "tracking-empty")
+        card("tracking-empty")
             .child(
                 row()
                     .center_y()
                     .justify_between()
                     .flex_wrap()
                     .gap(RELATED_GAP)
-                    .child(heading(t, "Tracking", locked::NO_LOCK))
+                    .child(heading(t, Icon::Trace, "Tracking", locked::NO_LOCK))
                     .child(single::toggle(state, t)),
             )
             .child(missing(
@@ -91,12 +92,7 @@ pub(super) fn view(
             ))
     };
     if prns.is_empty() && !raw {
-        return col()
-            .key("tracking-sections")
-            .gap(SECTION_GAP)
-            .fill(t.panel)
-            .child(no_lock().child(raw_toggle))
-            .child(events);
+        return section_stack(t, [no_lock().child(raw_toggle), events]).key("tracking-sections");
     }
 
     let options = Metric::ALL
@@ -149,7 +145,7 @@ pub(super) fn view(
             id: prn,
             name: format!("G{prn:02}"),
             ink: crate::workbench::satellite_color(prn, t),
-            width: 1.45,
+            width: if focus == Some(prn) { 2.15 } else { 1.55 },
             points,
         })
         .collect();
@@ -185,11 +181,15 @@ pub(super) fn view(
     let count = epoch.map_or(0, |epoch| {
         locked::satellites(&epoch.telemetry.satellites).count()
     });
-    let mut readout = row()
-        .gap(RELATED_GAP)
-        .center_y()
-        .h(18.0)
-        .child(label(format!("{count} locked"), MONO, t.muted).key("tracking-lock-summary"));
+    let lock_ink = if count == 0 { t.amber } else { t.cyan };
+    let mut readout = row().gap(RELATED_GAP).center_y().h(19.0).child(
+        badge(
+            t,
+            lock_ink,
+            label(format!("{count} locked"), NAV_DETAIL, lock_ink).key("tracking-lock-summary"),
+        )
+        .key("tracking-lock-badge"),
+    );
     if let Some(prn) = focus {
         let status = match active {
             Some(Channel::Tracking) => "Trial",
@@ -207,45 +207,55 @@ pub(super) fn view(
                 .center_y()
                 .gap(CONTROL_GAP)
                 .child(el().size(1.0, 12.0).fill(t.border))
-                .child(label(format!("G{prn:02}"), MONO, satellite_color(prn, t)))
-                .child(label(status, MONO, ink))
+                .child(label(
+                    format!("G{prn:02}"),
+                    READING,
+                    satellite_color(prn, t),
+                ))
+                .child(badge(t, ink, label(status, NAV_DETAIL, ink)))
                 .child(
                     label(
                         number(current_value.map(f64::from), decimals, ""),
-                        MONO,
-                        t.ink,
+                        KEY_READING,
+                        if current_value.is_some() {
+                            t.ink
+                        } else {
+                            t.quiet
+                        },
                     )
                     .key("tracking-selected-value"),
-                ),
+                )
+                .children(current_value.is_some().then(|| {
+                    label(metric.unit(), READING_LABEL, t.quiet).key("tracking-selected-unit")
+                })),
         );
     }
-    let title = label("Tracking history", TITLE, t.ink);
-    let history = if prns.is_empty() {
-        no_lock()
-    } else {
-        card(t, "tracking-history-panel")
-            .gap(if stacked { CONTROL_GAP } else { RELATED_GAP })
-            .child(
-                row()
-                    .key("tracking-history-heading")
-                    .center_y()
-                    .justify_between()
-                    .flex_wrap()
-                    .gap(RELATED_GAP)
-                    .child(title)
-                    .child(if expanded.is_none() && !shadowed {
-                        row()
-                            .center_y()
-                            .gap(CONTROL_GAP)
-                            .child(readout)
-                            .child(single::toggle(state, t).h(18.0))
-                    } else {
-                        readout
-                    }),
-            )
-            .child(chips)
-            .child(history)
-    };
+    let title = section_title(t, Icon::Trace, "Tracking history");
+    let history =
+        if prns.is_empty() {
+            no_lock()
+        } else {
+            card("tracking-history-panel")
+                .gap(if stacked { CONTROL_GAP } else { RELATED_GAP })
+                .child(
+                    row()
+                        .key("tracking-history-heading")
+                        .center_y()
+                        .justify_between()
+                        .flex_wrap()
+                        .gap(RELATED_GAP)
+                        .child(title)
+                        .child(if expanded.is_none() && !shadowed {
+                            row().center_y().gap(CONTROL_GAP).child(readout).child(
+                                single::toggle(state, t).h(crate::workbench::controls::HEIGHT),
+                            )
+                        } else {
+                            readout
+                        }),
+                )
+                .child(chips)
+                .child(history)
+        };
     if expanded == Some(Id::Tracking) {
         return history;
     }
@@ -262,7 +272,7 @@ pub(super) fn view(
         Column::right("CODE chip", 74.0),
         Column::right("BIT ms", 50.0),
     ];
-    let channels = card(t, "tracking-channels")
+    let channels = card("tracking-channels")
         .child(
             row()
                 .center_y()
@@ -271,6 +281,7 @@ pub(super) fn view(
                 .gap(RELATED_GAP)
                 .child(heading(
                     t,
+                    Icon::Table,
                     if raw {
                         "Raw channel diagnostics"
                     } else {
@@ -343,20 +354,8 @@ pub(super) fn view(
     );
     let trail = selected.map_or_else(Vec::new, |prn| prompt_trail(run, prn, cursor, TRAIL, raw));
     let constellation = constellation_card(selected, trail, t);
-    let details = if stacked {
-        split(true, correlator, constellation)
-    } else {
-        split(false, correlator.px(0.0), constellation.px(0.0)).px(PANEL_INSET)
-    };
-    col()
-        .key("tracking-sections")
-        .gap(SECTION_GAP)
-        .fill(t.panel)
-        .child(history)
-        .child(channels)
-        .child(details)
-        .child(time_series)
-        .child(events)
+    let details = split(t, stacked, correlator, constellation);
+    section_stack(t, [history, channels, details, time_series, events]).key("tracking-sections")
 }
 
 fn table_rows(epoch: Option<&Epoch>, t: Theme, raw: bool, focus: Option<u8>) -> Vec<TableRow> {
@@ -438,7 +437,7 @@ fn table_rows(epoch: Option<&Epoch>, t: Theme, raw: bool, focus: Option<u8>) -> 
 
 fn correlator_card(prn: Option<u8>, track: Option<&TrackDiag>, t: Theme, spacing: f32) -> El {
     let title = prn.map_or("—".into(), |prn| format!("G{prn:02}"));
-    let card = card(t, "tracking-correlator").child(heading(t, "Correlators", title));
+    let card = card("tracking-correlator").child(heading(t, Icon::Signal, "Correlators", title));
     let Some(track) = track.filter(|track| {
         [track.prompt[0], track.prompt[1], track.early, track.late]
             .into_iter()
@@ -464,7 +463,7 @@ fn correlator_card(prn: Option<u8>, track: Option<&TrackDiag>, t: Theme, spacing
         let mut area = ideal.clone();
         area.extend([[x(1.0), y(0.0)], [x(-1.0), y(0.0)]]);
         shape = shape
-            .fill(area, t.cyan.alpha(0.07))
+            .fill(area, t.cyan.alpha(0.09))
             .stroke(ideal, 1.0, t.quiet);
         for offset in [-spacing, spacing] {
             shape = shape.stroke(
@@ -479,7 +478,9 @@ fn correlator_card(prn: Option<u8>, track: Option<&TrackDiag>, t: Theme, spacing
             (spacing, late, t.amber),
         ];
         for (chips, value, ink) in points {
-            shape = shape.fill(circle(x(chips), y(value), 4.0), ink);
+            shape = shape
+                .fill(circle(x(chips), y(value), 6.0), t.panel)
+                .fill(circle(x(chips), y(value), 4.0), ink);
         }
         shape
     })
@@ -527,7 +528,8 @@ fn correlator_card(prn: Option<u8>, track: Option<&TrackDiag>, t: Theme, spacing
 
 fn constellation_card(prn: Option<u8>, trail: Vec<[f32; 2]>, t: Theme) -> El {
     let title = prn.map_or("—".into(), |prn| format!("G{prn:02}"));
-    let card = card(t, "tracking-constellation").child(heading(t, "Prompt phase", title));
+    let card =
+        card("tracking-constellation").child(heading(t, Icon::Scatter, "Prompt phase", title));
     if trail.is_empty() {
         return card.child(missing(
             t,

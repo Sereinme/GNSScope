@@ -3,9 +3,12 @@ use super::{Data, Id, Interaction, Viewport, marker_inks, show, time_text, value
 use crate::State;
 use crate::i18n;
 use crate::workbench::{
-    CAPTION, GROUP_GAP as SECTION_GAP, ITEM_GAP as CONTROL_GAP, Icon, MONO, RELATED_GAP,
-    SatelliteFocus, Theme, activate_button, dot, icon_button, icons::marker_button, label,
-    navigation, value_input,
+    CAPTION, GROUP_GAP as SECTION_GAP, ITEM_GAP as CONTROL_GAP, Icon, MONO, READING, RELATED_GAP,
+    SatelliteFocus, Theme, activate_button, choice_chip, choice_frame,
+    controls::choice_target,
+    icon_button,
+    icons::{grouped_icon, marker_button},
+    label, segment_bar, value_input,
 };
 use rune::{Align, El, Phase, col, el, row};
 
@@ -33,10 +36,11 @@ pub(super) fn toolbar(
     };
     let y = viewport.y;
     let group = |part: &str| row().key(key(part)).center_y().gap(CONTROL_GAP);
-    let zoom = group("zoom-tools")
+    let zoom = segment_bar(t)
+        .key(key("zoom-tools"))
         .children((state.x.is_some() || state.y.is_some()).then(|| {
             activate_button(
-                icon_button(
+                grouped_icon(
                     t,
                     key("reset"),
                     "Reset chart view",
@@ -51,7 +55,7 @@ pub(super) fn toolbar(
             )
         }))
         .child(activate_button(
-            icon_button(
+            grouped_icon(
                 t,
                 key("box-zoom"),
                 "Drag a zoom box",
@@ -63,7 +67,7 @@ pub(super) fn toolbar(
             move |s, _| id.edit(s).choose_tool(Tool::Box),
         ))
         .child(activate_button(
-            icon_button(
+            grouped_icon(
                 t,
                 key("axis"),
                 "Y-axis limits",
@@ -291,7 +295,7 @@ pub(in crate::workbench::diagnostics) fn tracking_legend(
         lines.iter().filter(|l| state.visible(l.id)).map(|l| l.id),
     );
     // Size the whole row together so a first click never moves the second target.
-    const SWATCH: f32 = 26.;
+    const SWATCH: f32 = crate::workbench::controls::HEIGHT;
     const WITH_VALUE: f32 = 78.;
     let needed = (SWATCH + WITH_VALUE + CONTROL_GAP) * prns.len() as f32 - CONTROL_GAP;
     let show_values = t.content_width - 2. * crate::workbench::PANEL_INSET >= needed;
@@ -323,15 +327,22 @@ pub(in crate::workbench::diagnostics) fn tracking_legend(
             .help(&detail)
             .help_row(i18n::tr("Select this satellite across pages"))
             .description(&detail)
-            .child(label(name, MONO, ink));
+            .child(label(name, if active { READING } else { MONO }, ink));
         if show_values {
             select = select.child(
                 label(
                     value,
                     super::axis::FONT,
-                    if visible { ink } else { t.quiet },
+                    if visible && active {
+                        ink
+                    } else if visible {
+                        t.muted
+                    } else {
+                        t.quiet
+                    },
                 )
                 .key(format!("{prefix}-value-g{prn:02}"))
+                .align(Align::End)
                 .grow(1.)
                 .min_w(0.)
                 .truncate(),
@@ -340,21 +351,14 @@ pub(in crate::workbench::diagnostics) fn tracking_legend(
         // A satellite without this metric can still be selected for inspection.
         let toggle = if line.is_some() {
             let suffix = if shadowed { "inline-" } else { "" };
-            let mark = if visible {
-                el().size(14., 2.)
-                    .radius(1.)
-                    .fill(trace_focus.ink(prn, color, t))
-            } else {
-                el().size(8., 8.).radius(4.).border(1., t.quiet)
-            };
+            let mark = trace_mark(t, trace_focus.ink(prn, color, t), visible);
             trace_button(
-                navigation(row(), t, false)
+                choice_target(t, visible)
                     .key(id.element(&format!("{suffix}legend-g{prn:02}")))
                     .label(format!(
                         "{} G{prn:02}",
                         i18n::tr(if visible { "Hide trace" } else { "Show trace" })
                     ))
-                    .checked(visible)
                     .center()
                     .child(mark),
                 id,
@@ -364,13 +368,23 @@ pub(in crate::workbench::diagnostics) fn tracking_legend(
             el().center().child(label("—", super::axis::FONT, t.quiet))
         };
         list = list.child(
-            row()
-                .center_y()
-                .child(toggle.w(SWATCH).min_w(SWATCH).h(22.))
+            choice_frame(row(), t, active)
+                .key(format!("{prefix}-group-g{prn:02}"))
+                .child(toggle.w(SWATCH).min_w(SWATCH).h(SWATCH))
                 .child(select),
         );
     }
     list
+}
+
+fn trace_mark(t: Theme, ink: rune::Color, visible: bool) -> El {
+    let mark = el().size(16., 8.).center();
+    if visible {
+        mark.child(el().size(16., 1.5).radius(0.75).fill(ink))
+            .child(el().size(6., 6.).radius(3.).fill(ink).absolute(5., 1.))
+    } else {
+        mark.child(el().size(7., 7.).radius(3.5).border(1., t.quiet))
+    }
 }
 
 pub(super) fn legend(
@@ -386,19 +400,11 @@ pub(super) fn legend(
         let visible = state.visible(line.id);
         let name = i18n::tr(&line.name);
         let value = value_text(line.value(cursor), data.decimals);
-        let control = navigation(row(), t, false)
+        let control = choice_chip(t, false)
             .key(data.id.element(&format!("{prefix}legend-{}", line.id)))
             .label(&name)
             .checked(visible)
-            .center_y()
-            .gap(CONTROL_GAP)
-            .pr(CONTROL_GAP)
-            .py(CONTROL_GAP)
-            .child(if visible {
-                dot(line.ink)
-            } else {
-                el().size(7., 7.).radius(3.5).border(1., t.quiet)
-            })
+            .child(trace_mark(t, line.ink, visible))
             .child(
                 label(
                     format!("{name} {value}"),

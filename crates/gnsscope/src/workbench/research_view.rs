@@ -42,8 +42,7 @@ pub(super) fn view(s: &State, t: Theme, active: Panel) -> El {
                 s.close_research();
             }),
         );
-    let mut body = panel(t)
-        .key("research-panel")
+    let mut body = analysis_section("research-panel")
         .min_w(0.)
         .gap(RELATED_GAP)
         .child(header);
@@ -79,9 +78,12 @@ pub(super) fn view(s: &State, t: Theme, active: Panel) -> El {
             for saved in &s.research.presets {
                 let id = saved.id;
                 let apply = entry(t, format!("preset-apply-{id}"), &saved.name, None)
-                    .disabled(s.display_run().is_none())
-                    .help(i18n::tr("Apply workspace preset"))
-                    .on_press(move |s: &mut State| s.apply_workspace_preset(id));
+                    .help(i18n::tr("Apply workspace preset"));
+                let apply = if s.display_run().is_some() {
+                    apply.on_press(move |s: &mut State| s.apply_workspace_preset(id))
+                } else {
+                    controls::disable(apply).opacity(0.7)
+                };
                 list = list.child(research_row(s, t, active, id, apply));
             }
         }

@@ -323,13 +323,24 @@ fn narrow_multi_satellite_chart_and_ticks_remain_visible_in_focus_layout() {
     }
     let toggle = element(&rt, TOGGLE);
     assert_eq!(toggle.visible[3], toggle.rect[3]);
+    tap(&mut rt, "tracking-history-axis");
+    rt.frame(0.5);
+    let tick = element(&rt, "tracking-history-tick-0");
+    assert_eq!(tick.rect, tick.visible);
+    assert!(element(&rt, "tracking-history").visible[3] >= 144.);
+    tap(&mut rt, "tracking-history-axis");
+    rt.frame(0.5);
+    assert_eq!(element(&rt, "tracking-history").rect, chart.rect);
     tap(&mut rt, TOGGLE);
     assert!(rt.find("tracking-single-canvas").is_some());
 }
 
 #[test]
-fn tracking_uses_flat_aligned_sections_and_stable_prn_targets() {
-    use crate::workbench::{CONTROL_RADIUS, GROUP_GAP as SECTION_GAP, PANEL_INSET as INSET};
+fn tracking_uses_flat_sections_and_stable_prn_targets() {
+    use crate::workbench::{
+        CONTROL_RADIUS, GROUP_GAP as SECTION_GAP, PANEL_INSET as INSET, SECTION_RULE,
+        controls::HEIGHT,
+    };
 
     for (language, scheme) in [
         (Language::English, Scheme::Dark),
@@ -337,7 +348,19 @@ fn tracking_uses_flat_aligned_sections_and_stable_prn_targets() {
     ] {
         let mut rt = runtime((1568., 900.), language, scheme);
         let multi = element(&rt, "tracking-history-panel");
-        assert_eq!(element(&rt, "tracking-sections").fill, multi.fill);
+        let dock = element(&rt, "analysis-dock").rect;
+        let channels = element(&rt, "tracking-channels");
+        assert_eq!(
+            channels.rect[1] - multi.rect[1] - multi.rect[3],
+            SECTION_RULE
+        );
+        for section in [&multi, &channels] {
+            assert_eq!(section.rect[0], dock[0]);
+            assert_eq!(section.rect[2], dock[2]);
+            assert_eq!(section.fill, Color::TRANSPARENT);
+            assert!(section.border_color.is_none());
+            assert_eq!(section.radius, 0.);
+        }
         let multi_left = multi.rect[0] + INSET;
         for key in [
             "tracking-history-heading",
@@ -348,16 +371,17 @@ fn tracking_uses_flat_aligned_sections_and_stable_prn_targets() {
         ] {
             assert_eq!(element(&rt, key).rect[0], multi_left, "{key}");
         }
-        for key in [
-            "tracking-history-panel",
-            "tracking-history-plot-panel",
-            "tracking-history-legend-g16",
-        ] {
+        for key in ["tracking-history-plot-panel", "tracking-history-legend-g16"] {
             let node = element(&rt, key);
             assert!(node.border_color.is_none(), "{key}");
         }
         let chart = element(&rt, "tracking-history").rect;
         let prn = element(&rt, "tracking-prn-g16");
+        let group = element(&rt, "tracking-prn-group-g16");
+        let metric = element(&rt, "tracking-metric-0");
+        assert_eq!(group.rect[3], HEIGHT);
+        assert_eq!(metric.rect[3], HEIGHT);
+        assert_eq!(group.radius, metric.radius);
         let other = element(&rt, "tracking-prn-g03");
         assert_eq!(prn.rect[2..], other.rect[2..]);
         assert!(prn.focusable && prn.border_color.is_none());
@@ -370,15 +394,25 @@ fn tracking_uses_flat_aligned_sections_and_stable_prn_targets() {
         let selected = element(&rt, "tracking-prn-g16");
         assert_eq!(rt.state.focus_prn, Some(16));
         assert_eq!(selected.rect, prn.rect);
-        assert_ne!(selected.fill, Color::TRANSPARENT);
+        let selected_group = element(&rt, "tracking-prn-group-g16");
+        assert_eq!(group.rect, selected_group.rect);
+        assert_ne!(group.fill, selected_group.fill);
+        assert_ne!(group.border_color, selected_group.border_color);
+        assert_ne!(selected_group.fill, metric.fill);
+        assert_ne!(selected_group.border_color, metric.border_color);
+        assert_eq!(metric.fill, element(&rt, "view-tracking").fill);
+        assert_eq!(
+            metric.border_color,
+            element(&rt, "view-tracking").border_color
+        );
         assert!(selected.border_color.is_none());
         assert_eq!(element(&rt, "tracking-history").rect, chart);
 
         tap(&mut rt, TOGGLE);
         rt.frame(0.2);
         let panel = element(&rt, "tracking-single-panel");
-        assert_eq!(panel.radius, 0.0);
-        assert!(panel.border_color.is_none());
+        assert_eq!(panel.radius, 0.);
+        assert_eq!(panel.border_color, multi.border_color);
         let left = panel.rect[0] + INSET;
         for key in [
             "tracking-single-title",
@@ -402,11 +436,19 @@ fn tracking_uses_flat_aligned_sections_and_stable_prn_targets() {
         assert_eq!(canvas[1] - prns[1] - prns[3], SECTION_GAP);
 
         let g03 = element(&rt, "tracking-single-prn-g03").rect;
-        let g16 = element(&rt, "tracking-single-prn-g16").rect;
+        let single = element(&rt, "tracking-single-prn-g16");
+        assert_eq!(single.fill, selected_group.fill);
+        assert_eq!(single.border_color, selected_group.border_color);
+        assert_eq!(single.rect[3], HEIGHT);
+        let g16 = single.rect;
         assert!(rt.find("tracking-single-restored").is_some());
         tap(&mut rt, "tracking-single-prn-g03");
         assert!(rt.find("tracking-single-restored").is_none());
         assert_eq!(rt.state.focus_prn, Some(3));
+        // Rune reports the visual press scale while the release animation runs.
+        rt.pointer_leave();
+        rt.settle_all();
+        rt.frame(0.2);
         assert_eq!(element(&rt, "tracking-single-prn-g03").rect, g03);
         assert_eq!(element(&rt, "tracking-single-prn-g16").rect, g16);
         assert_eq!(element(&rt, "tracking-single-canvas").rect, canvas);

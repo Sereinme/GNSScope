@@ -1,6 +1,6 @@
 //! Shared CNAV epoch envelope. L5 component measurements are explicitly tagged.
 use crate::{config::L5Policy, receiver::Run};
-use gnss_core::{acquisition::CnavSearch, l2c, pvt::GpsTime};
+use gnss_core::{acquisition::CnavSearch, l2c, pvt::GpsTime, receiver::CnavQuality};
 use serde::{Deserialize, Serialize};
 mod indexed;
 pub(crate) use indexed::open_l5;
@@ -600,7 +600,7 @@ fn write_l5_csv(
     })
 }
 
-fn l5_epoch(e: gnss_core::l5::Epoch, policy: L5Policy) -> Epoch {
+fn l5_epoch(e: gnss_core::l5::Epoch, policy: L5Policy, min_fix_satellites: usize) -> Epoch {
     let mut rows = vec![];
     for c in e.channels {
         let used = e.solution.as_ref().filter(|p| p.used_prns.contains(&c.prn));
@@ -641,7 +641,7 @@ fn l5_epoch(e: gnss_core::l5::Epoch, policy: L5Policy) -> Epoch {
     }
     let status = if e.solution.is_some() {
         "fix"
-    } else if rows.iter().filter(|r| r.pseudorange_m.is_some()).count() >= 4 {
+    } else if rows.iter().filter(|r| r.pseudorange_m.is_some()).count() >= min_fix_satellites {
         "rejected"
     } else if rows.iter().any(|r| r.week.is_some()) {
         "insufficient"
@@ -668,6 +668,7 @@ fn l5_epoch(e: gnss_core::l5::Epoch, policy: L5Policy) -> Epoch {
 pub fn process_l5(
     path: &Path,
     search: CnavSearch,
+    quality: CnavQuality,
     policy: L5Policy,
     cancelled: &AtomicBool,
     mut progress: impl FnMut(usize, &Run),
@@ -699,16 +700,22 @@ pub fn process_l5(
         })),
         ..Default::default()
     };
-    let result =
-        gnss_core::l5::process_with_policy(input, search, policy.receiver(), cancelled, |e| {
+    let result = gnss_core::l5::process_configured(
+        input,
+        search,
+        quality,
+        policy.receiver(),
+        cancelled,
+        |e| {
             writer.epoch(&e)?;
             run.samples = e.sample as usize;
-            let row = l5_epoch(e, policy);
+            let row = l5_epoch(e, policy, quality.min_fix_satellites);
             rows.push(row.sample, &serde_json::to_vec(&row)?)?;
             run.l2c.as_mut().unwrap().epochs = vec![row];
             progress(run.samples, &run);
             Ok(())
-        });
+        },
+    );
     if cancelled.load(Ordering::Acquire) {
         return Ok(None);
     }
@@ -729,6 +736,7 @@ pub fn process_l5(
 pub fn process(
     path: &Path,
     search: CnavSearch,
+    quality: CnavQuality,
     cancelled: &AtomicBool,
     mut progress: impl FnMut(usize, &Run),
 ) -> Result<Option<Run>, String> {
@@ -740,7 +748,7 @@ pub fn process(
         l2c: Some(Box::default()),
         ..Run::default()
     };
-    let result = l2c::process_with_search(path, search, cancelled, |epoch| {
+    let result = l2c::process_configured(path, search, quality, cancelled, |epoch| {
         run.samples = epoch.processed_samples as usize;
         run.l2c.as_mut().unwrap().epochs.push(epoch.into());
         progress(run.samples, &run);

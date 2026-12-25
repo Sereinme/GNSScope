@@ -2,7 +2,6 @@
 use super::chart::{self, Chart, Id, Line};
 use super::data::{Basis, Delta, Timebase, delta, delta_series, nice_range, pvt_age, series_stats};
 use super::position::{axis_step, scatter_reach};
-use super::section_rule;
 use super::widgets::{
     Action, Column, Table, TableRow, card, cell, circle, diamond, event_log, heading, legend,
     missing, number, segmented, stat, table,
@@ -10,8 +9,9 @@ use super::widgets::{
 #[cfg(test)]
 use crate::State;
 use crate::telemetry::Candidate;
-use crate::workbench::{CAPTION, MONO, PLOT_PAD, TITLE, Theme, grid, label};
-use rune::{Color, El, canvas_with, col, el, row};
+use crate::workbench::{CAPTION, Icon, MONO, PLOT_PAD, Theme, grid, label, section_title};
+use crate::workbench::{section_pair, section_stack};
+use rune::{Color, El, canvas_with, row};
 
 const KINDS: [&str; 3] = ["Raw", "Smoothed", "Kalman"];
 
@@ -32,8 +32,8 @@ pub(super) fn view(
     expanded: Option<Id>,
 ) -> El {
     let Some(run) = state.display_run() else {
-        return card(t, "compare-empty")
-            .child(heading(t, "Candidate comparison", "NO DATA"))
+        return card("compare-empty")
+            .child(heading(t, Icon::Compare, "Candidate comparison", "NO DATA"))
             .child(missing(t, "Open a recording or run the example"));
     };
     let base = Timebase::of(run, state.shown_settings());
@@ -45,13 +45,19 @@ pub(super) fn view(
         .iter()
         .any(|epoch| !epoch.telemetry.candidates.is_empty());
     if !any {
-        return card(t, "compare-empty")
-            .child(heading(t, "Candidate comparison", "NO PVT CANDIDATES"))
+        let empty = card("compare-empty")
+            .child(heading(t, Icon::Compare, "Candidate comparison", "NO PVT CANDIDATES"))
             .child(missing(
                 t,
                 "No PVT epoch produced candidate solutions in this run, or it was saved before candidates were recorded.",
-            ))
-            .child(event_log(state, t, "compare-events", &["FIX", "LOSS"]));
+            ));
+        return section_stack(
+            t,
+            [
+                empty,
+                event_log(state, t, "compare-events", &["FIX", "LOSS"]),
+            ],
+        );
     }
     let basis = state.diagnostics.basis;
     let series = series_card(state, run, base, basis, t, expanded == Some(Id::Compare));
@@ -105,14 +111,14 @@ pub(super) fn view(
             label(format!("{caption} · {age}"), CAPTION, t.quiet).key("compare-candidate-age"),
         );
     }
-    let table_card = card(t, "compare-table-panel")
+    let table_card = card("compare-table-panel")
         .child(
             row()
                 .center_y()
                 .flex_wrap()
                 .justify_between()
                 .gap(8.0)
-                .child(label("Candidates at cursor", TITLE, t.ink))
+                .child(section_title(t, Icon::Table, "Candidates at cursor"))
                 .child(status),
         )
         .child(controls)
@@ -121,23 +127,10 @@ pub(super) fn view(
     let offsets = offsets_card(candidates, reference, t);
     let events = event_log(state, t, "compare-events", &["FIX"]);
     if stacked {
-        col()
-            .child(table_card)
-            .child(section_rule(t))
-            .child(series)
-            .child(offsets)
-            .child(events)
+        section_stack(t, [table_card, series, offsets, events])
     } else {
-        col()
-            .child(table_card)
-            .child(section_rule(t))
-            .child(
-                row()
-                    .child(series.w(0.0).min_w(0.0).grow(1.6))
-                    .child(el().w(1.0).fill(t.grid))
-                    .child(offsets.w(0.0).min_w(0.0).grow(1.0)),
-            )
-            .child(events)
+        let columns = section_pair(t, series.w(0.0).grow(1.6), offsets.w(0.0).grow(1.0));
+        section_stack(t, [table_card, columns, events])
     }
 }
 
@@ -225,7 +218,12 @@ fn candidate_table(
 }
 
 fn offsets_card(candidates: &[Candidate], reference: Option<&Candidate>, t: Theme) -> El {
-    let card = card(t, "compare-offsets").child(heading(t, "Relative offsets", "EAST / NORTH · m"));
+    let card = card("compare-offsets").child(heading(
+        t,
+        Icon::Scatter,
+        "Relative offsets",
+        "EAST / NORTH · m",
+    ));
     let Some(base) = reference else {
         return card.child(missing(
             t,
@@ -315,20 +313,22 @@ fn series_card(
 ) -> El {
     let title = "Difference over time";
     let units = "HORIZONTAL · m";
-    let card = card(t, "compare-series");
+    let card = card("compare-series");
     let series: Vec<_> = KINDS
         .into_iter()
         .map(|kind| (kind, delta_series(run, kind, basis, base)))
         .filter(|(_, points)| points.iter().any(Option::is_some))
         .collect();
     if series.is_empty() {
-        return card.child(heading(t, title, units)).child(missing(
-            t,
-            format!(
-                "No epoch has both a {} basis and another converged candidate.",
-                basis.label().to_lowercase()
-            ),
-        ));
+        return card
+            .child(heading(t, Icon::Trace, title, units))
+            .child(missing(
+                t,
+                format!(
+                    "No epoch has both a {} basis and another converged candidate.",
+                    basis.label().to_lowercase()
+                ),
+            ));
     }
     let top = series
         .iter()
@@ -378,7 +378,7 @@ fn series_card(
             marks: Vec::new(),
         },
         large,
-        Some(heading(t, title, units)),
+        Some(heading(t, Icon::Trace, title, units)),
     ))
     .child(summary)
 }

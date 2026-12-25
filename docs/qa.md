@@ -29,6 +29,7 @@ python3 -B scripts/qa.py desktop
 | `l1-dynamic`, `ls4` | Explicit release regressions for cold starts and packed input | [Five-satellite motion and reference ranges](validation/0.8.4/l1-dynamic.md) and [three paired recordings](validation/0.8.4/labsat4.md). Run either check independently. |
 | `s1` | Independent L2C CM and L5 Q5 acquisition, tracking and G28 navigation | Bash, `shasum`, NumPy, SciPy, pinned PocketSDR reference and both LabSat 4 IQ files. Compares eight complete CSV files. |
 | `l2c-full` | `l2c`, `l2c-ui`, `l2c-core`, `l2c-export` | macOS desktop, matching `l2c_pvt`, L2C recording and legacy fixtures. Checks restart with IQ offline and runs negative controls against fresh CSVs. |
+| `cnav-quality` | One change per run, preset reload and exact CSV rerun | macOS, 0.8.5 or later and both complete LabSat 4 recordings. L2C uses the default policy. L5 explicitly uses Research to exercise ranging on this unhealthy recording. |
 | `s4` | Independent L2C CNAV, range, position and velocity comparison | NumPy, SciPy and the eight-satellite reference. Combine with `l2c-core` or `l2c-full` for fresh CSVs. Standalone use requires `--epochs` and `--obs`. |
 | `l5` | `l5-strict`, `l5-research`, `l5-l1-reference` | macOS and the short L5 sky recording. The strict profile also exercises L2C comparison. `--reference DIR` adds the independent G28 checks. |
 | `l5-healthy` | Strict synthetic input, replay and optional truth checks | macOS, `--healthy-iq FILE`, optional `--truth CSV`. Include truth for error estimates. |
@@ -77,6 +78,7 @@ python3 -B scripts/qa.py --plan rust-workspace receiver l1-dynamic ls4 l2c-full 
 python3 -B scripts/qa.py rust-workspace receiver
 python3 -B scripts/qa.py l1-dynamic ls4
 python3 -B scripts/qa.py l2c-full s4 --out target/qa/l2c-01
+python3 -B scripts/qa.py cnav-quality
 python3 -B scripts/qa.py l5 --reference target/rc070/signals
 ```
 

@@ -1,7 +1,6 @@
 //! Signal page: spectrum, front-end (IQ) health and receiver acquisition summary.
 use super::chart::{self, Chart, Id, Line};
 use super::data::{Timebase, nice_range, spectrum_summary};
-use super::section_rule;
 use super::widgets::{card, heading, legend, missing, number, signed, stat};
 use crate::State;
 use crate::telemetry::IqStats;
@@ -9,7 +8,8 @@ use crate::workbench::{
     BODY, CAPTION, GROUP_GAP, ITEM_GAP, MONO, PLOT_PAD, RELATED_GAP, Theme, dot, grid,
     inspector_panel, label, readout_row, scale_x, scale_y, spectrum_panel,
 };
-use rune::{El, canvas_with, col, el, row};
+use crate::workbench::{Icon, section_pair, section_stack};
+use rune::{El, canvas_with, col, row};
 
 pub(super) fn view(
     state: &crate::workspace::Analysis<'_>,
@@ -27,25 +27,15 @@ pub(super) fn view(
     let summary = spectrum_card(state, t);
     let inspector = inspector_panel(state, t);
     if stacked {
-        col()
-            .child(spectrum)
-            .child(section_rule(t))
-            .child(front_end)
-            .child(history)
-            .child(summary)
-            .child(inspector)
+        section_stack(t, [spectrum, front_end, history, summary, inspector])
     } else {
-        row()
-            .child(col().min_w(0.0).grow(1.5).child(spectrum).child(history))
-            .child(el().w(1.0).fill(t.grid))
-            .child(
-                col()
-                    .min_w(250.0)
-                    .grow(1.0)
-                    .child(front_end)
-                    .child(summary)
-                    .child(inspector),
-            )
+        section_pair(
+            t,
+            section_stack(t, [spectrum, history]).grow(1.5),
+            section_stack(t, [front_end, summary, inspector])
+                .min_w(250.0)
+                .grow(1.0),
+        )
     }
 }
 
@@ -101,7 +91,7 @@ fn front_end_card(state: &State, t: Theme) -> El {
         .displayed_source()
         .is_some_and(|s| s.encoding().is_real());
     let title = if real { "Real input" } else { "IQ front end" };
-    let card = card(t, "iq-front-end").child(heading(t, title, "AT CURSOR"));
+    let card = card("iq-front-end").child(heading(t, Icon::Signal, title, "AT CURSOR"));
     let Some(epoch) = epoch else {
         return card.child(missing(t, "Open a recording or run the example"));
     };
@@ -195,8 +185,9 @@ fn history_card(state: &crate::workspace::Analysis<'_>, t: Theme, expanded: Opti
     let real = state
         .displayed_source()
         .is_some_and(|s| s.encoding().is_real());
-    let card = card(t, "iq-history").child(heading(
+    let card = card("iq-history").child(heading(
         t,
+        Icon::Trace,
         "Front-end history",
         if real { "I" } else { "I / Q" },
     ));
@@ -325,7 +316,8 @@ fn history_card(state: &crate::workspace::Analysis<'_>, t: Theme, expanded: Opti
 }
 
 fn spectrum_card(state: &State, t: Theme) -> El {
-    let card = card(t, "spectrum-summary").child(heading(t, "Spectrum summary", "AT CURSOR"));
+    let card =
+        card("spectrum-summary").child(heading(t, Icon::Overview, "Spectrum summary", "AT CURSOR"));
     let epoch = state
         .display_run()
         .and_then(|run| run.epochs.get(state.cursor()));

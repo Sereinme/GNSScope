@@ -1,7 +1,7 @@
 //! Shared navigation geometry for Runs, Inspector and Configuration.
 use super::*;
 
-pub(super) use super::{CONTROL_RADIUS as NAV_RADIUS, navigation, selection_fill};
+pub(super) use super::navigation;
 pub(super) const CHEVRON_SIZE: f32 = 12.;
 pub(super) const ROW_GAP: f32 = 3.;
 pub(super) const SECTION_GAP: f32 = 18.;

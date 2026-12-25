@@ -1,7 +1,7 @@
 //! Transient controls for the saved-run list. Search occupies the title's slot.
 use super::*;
 use crate::projects::Scope;
-use crate::workbench::icons::{command_key, toolbar_button};
+use crate::workbench::icons::command_key;
 use rune::{Key, KeyEvent, Tx};
 
 pub(super) fn searching(s: &State) -> bool {
@@ -80,7 +80,7 @@ pub(super) fn header(s: &State, t: Theme) -> El {
             scope.is_some() || filtered || s.projects.group_recordings || open,
             s.records.is_empty() && s.projects.editor.is_some(),
         );
-        menu.bind(button.expanded(open).radius(NAV_RADIUS))
+        menu.bind(button.expanded(open))
     };
     if searching(s) {
         let query = crate::workbench::input_field(t, &s.archive_query, ROW_LABEL)
@@ -98,7 +98,7 @@ pub(super) fn header(s: &State, t: Theme) -> El {
                 refresh(s);
                 tx.scroll_to_instant(SCROLL, 0., 0.);
             });
-        let close = toolbar_button(
+        let close = icon_button(
             t,
             "archive-close-search",
             lang.choose("Close search", "关闭搜索"),
@@ -111,18 +111,18 @@ pub(super) fn header(s: &State, t: Theme) -> El {
         header = header
             .child(query)
             .child(filters())
-            .child(activate_button(close.radius(NAV_RADIUS), close_search));
+            .child(activate_button(close, close_search));
     } else {
         header = header.child(label("Runs", DOCK_TITLE, t.ink).pl(RELATED_GAP).grow(1.));
         if !s.records.is_empty() || (s.archive.is_some() && !s.projects.unavailable) {
             header = header.child(filters());
         }
         if !s.records.is_empty() {
-            let find = toolbar_button(t, "archive-find", "Search runs", Icon::Search, false, false)
+            let find = icon_button(t, "archive-find", "Search runs", Icon::Search, false, false)
                 .controls("archive-search")
                 .help_keys([command_key('F')])
                 .help_row(hint);
-            header = header.child(activate_button(find.radius(NAV_RADIUS), open_search));
+            header = header.child(activate_button(find, open_search));
         }
     }
     let new = nav_action(
@@ -244,12 +244,11 @@ fn clear_filters(s: &State, t: Theme) -> El {
 
 fn filter_chip(t: Theme, key: &'static str, name: &str, clear: &str) -> El {
     let title = format!("{clear} · {name}");
-    navigation(row(), t, true)
+    ButtonStyle::Selected
+        .row(t, false)
         .key(key)
         .label(&title)
         .help(title)
-        .center_y()
-        .h(CONTROL_SIZE)
         .px(RELATED_GAP)
         .gap(ITEM_GAP)
         .child(
@@ -287,6 +286,11 @@ pub(super) fn filters(s: &State, t: Theme, mut popup: El) -> El {
         lang.choose("Favorites only", "仅看收藏"),
         s.projects.favorites,
     );
+    let favorites = if s.projects.unavailable {
+        crate::workbench::controls::disable(favorites).opacity(0.7)
+    } else {
+        favorites
+    };
     let grouped = organizer::choice(
         t,
         "archive-group",
@@ -296,10 +300,7 @@ pub(super) fn filters(s: &State, t: Theme, mut popup: El) -> El {
     let popup = popup
         .child(col().py(ITEM_GAP).child(divider(t)))
         .child(activate_button(
-            favorites
-                .role("menuitemcheckbox")
-                .disabled(s.projects.unavailable)
-                .focusable(!s.projects.unavailable),
+            favorites.role("menuitemcheckbox"),
             |s, tx| {
                 s.projects.favorites = !s.projects.favorites;
                 refresh(s);

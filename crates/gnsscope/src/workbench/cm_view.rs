@@ -32,7 +32,11 @@ pub(super) fn summary(s: &State, cm: &Preview, t: Theme) -> El {
     let mut body = col()
         .gap(RELATED_GAP)
         .child(divider(t))
-        .child(label(l.choose("Full recording", "整段统计"), TITLE, t.ink))
+        .child(section_title(
+            t,
+            Icon::Overview,
+            l.choose("Full recording", "整段统计"),
+        ))
         .child(
             readout_row(l.choose("Final state", "结束状态"), status(s, cm.state), t)
                 .key("cm-final-state"),
@@ -176,8 +180,7 @@ fn plot(
 
 pub(super) fn view(s: &State, cm: &Preview, t: Theme) -> El {
     let l = s.ui.language;
-    let mut body = panel(t)
-        .gap(RELATED_GAP)
+    let mut body = panel()
         .key("cm-diagnostics")
         .child(
             row()
@@ -186,6 +189,7 @@ pub(super) fn view(s: &State, cm: &Preview, t: Theme) -> El {
                 .flex_wrap()
                 .child(
                     literal(format!("GPS L2C CM   /   G{:02}", cm.prn), TITLE, t.ink)
+                        .role("heading")
                         .key("cm-identity"),
                 )
                 .child(literal(cm.key(), MONO, t.muted).key("cm-key"))
@@ -239,7 +243,7 @@ pub(super) fn view(s: &State, cm: &Preview, t: Theme) -> El {
                 .child(timeline::epoch_controls(
                     s,
                     t,
-                    ITEM_GAP,
+                    false,
                     ["first-epoch", "previous-epoch", "next-epoch", "last-epoch"],
                 ))
                 .child(
@@ -301,12 +305,16 @@ pub(super) fn view(s: &State, cm: &Preview, t: Theme) -> El {
         body = body
             .child(readings)
             .child(divider(t))
-            .child(label(l.choose("Doppler · Hz", "多普勒 · Hz"), TITLE, t.ink))
+            .child(section_title(
+                t,
+                Icon::Trace,
+                l.choose("Doppler · Hz", "多普勒 · Hz"),
+            ))
             .child(plot(cm, e, "cm-doppler-chart", |e| e.doppler_hz, t))
-            .child(label(
+            .child(section_title(
+                t,
+                Icon::Signal,
                 l.choose("Prompt power ratio · linear", "提示相关功率比 · 线性"),
-                TITLE,
-                t.ink,
             ))
             .child(plot(cm, e, "cm-ratio-chart", |e| e.ratio, t))
             .child(
@@ -339,7 +347,7 @@ pub(super) fn view(s: &State, cm: &Preview, t: Theme) -> El {
     );
     body = body
         .child(divider(t))
-        .child(label(l.choose("Events", "事件"), TITLE, t.ink))
+        .child(section_title(t, Icon::Events, l.choose("Events", "事件")))
         .child(literal(timing, UI_DETAIL, t.muted).wrap());
     for (i, event) in cm.events.iter().enumerate() {
         let (title, ink) = match event.kind {

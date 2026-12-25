@@ -1,4 +1,4 @@
-use super::{Channel, Epoch};
+use super::{Channel, CnavQuality, Epoch};
 use crate::{
     l2cm::{
         multi::{self, Symbol},
@@ -35,6 +35,7 @@ fn symbol_end(start: f64) -> u64 {
 pub(super) fn process(
     path: &Path,
     search: super::CnavSearch,
+    quality: CnavQuality,
     cancelled: &AtomicBool,
     mut emit: impl FnMut(Epoch),
 ) -> io::Result<()> {
@@ -62,13 +63,14 @@ pub(super) fn process(
                 row
             })
             .collect();
-        let mut result = epoch(end, channels, &data, &mut clock);
+        let mut result = epoch(end, channels, &data, &mut clock, quality);
         result.processed_samples = processed;
         emit(result);
     };
     multi::track_configured(
         path,
         search,
+        quality.min_tracking_power,
         cancelled,
         |end, symbols| {
             pending.extend(
@@ -238,11 +240,11 @@ fn difference(a: GpsTime, b: GpsTime) -> f64 {
     (f64::from(a.week) - f64::from(b.week)) * WEEK + (a.sow - b.sow)
 }
 
-fn valid(row: &Channel, e: &CnavEphemeris, tx: GpsTime) -> bool {
+fn valid(row: &Channel, e: &CnavEphemeris, tx: GpsTime, min_cn0: f64) -> bool {
     let eph = &e.eph;
     let fresh = |t: f64| ((tx.sow - t + WEEK / 2.0).rem_euclid(WEEK) - WEEK / 2.0).abs() <= 7200.0;
     row.locked
-        && row.cn0_dbhz >= 25.0
+        && row.cn0_dbhz >= min_cn0
         && row.cn0_dbhz.is_finite()
         && row.doppler_hz.abs() < 12_000.0
         && eph.prn == row.prn
@@ -260,6 +262,7 @@ fn epoch(
     mut channels: Vec<Channel>,
     data: &BTreeMap<u8, (CnavEphemeris, f64)>,
     clock: &mut Option<(u64, GpsTime)>,
+    quality: CnavQuality,
 ) -> Epoch {
     let mut ranges = Vec::new();
     let mut satellites = BTreeMap::new();
@@ -269,7 +272,7 @@ fn epoch(
         let (Some(tx), Some((e, jitter))) = (row.transmit_time, data.get(&row.prn)) else {
             continue;
         };
-        if !valid(row, e, tx) {
+        if !valid(row, e, tx, quality.min_range_cn0_dbhz) {
             continue;
         }
         let mut t = tx.sow;
@@ -308,17 +311,20 @@ fn epoch(
         // MT30 uploads can differ across satellites in the same epoch.
         satellites.insert(row.prn, (sat, &e.iono));
     }
-    let solution = (ranges.len() >= 4)
+    let enough_satellites = satellites.len() >= quality.min_fix_satellites;
+    let solution = enough_satellites
         .then(|| solve_l2c(&ranges, &satellites))
-        .filter(acceptable);
+        .filter(|p| p.n_sats >= quality.min_fix_satellites && acceptable(p));
     let gps_time = solution.as_ref().and_then(|p| {
         let rx = receiver_time?;
         normalize_gps_time(rx.week, rx.sow - p.clock_bias_s)
     });
-    let velocity = solution.as_ref().and_then(|p| velocity(p, &ranges, data));
+    let velocity = solution
+        .as_ref()
+        .and_then(|p| velocity(p, &ranges, data, quality.max_velocity_residual_mps));
     let status = if solution.is_some() {
         "fix"
-    } else if ranges.len() >= 4 {
+    } else if enough_satellites {
         "rejected"
     } else if !data.is_empty() {
         "insufficient"
@@ -343,6 +349,7 @@ fn velocity(
     p: &PvtSolution,
     ranges: &[Pseudorange],
     data: &BTreeMap<u8, (CnavEphemeris, f64)>,
+    max_residual: f64,
 ) -> Option<VelocitySolution> {
     let observations: Vec<_> = ranges
         .iter()
@@ -369,7 +376,7 @@ fn velocity(
     (v.converged
         && v.clock_drift_mps.abs() < 3000.0
         && v.ecef_velocity_mps.iter().all(|x| x.abs() < 1000.0)
-        && v.residuals_mps.iter().all(|x| x.abs() <= 10.0))
+        && v.residuals_mps.iter().all(|x| x.abs() <= max_residual))
     .then_some(v)
 }
 

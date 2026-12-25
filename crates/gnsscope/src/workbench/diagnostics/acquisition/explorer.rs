@@ -8,8 +8,9 @@ use crate::preferences::Language;
 use crate::receiver::Source;
 use crate::telemetry::{AcqGrid, AcqRecord, Telemetry};
 use crate::workbench::{
-    BODY, CONTROL_RADIUS, GROUP_GAP, ITEM_GAP, Icon, MONO, PANEL_INSET, RELATED_GAP, Theme,
-    activate_button, empty_message, icon_button, label, source_title,
+    BODY, CONTROL_RADIUS, GROUP_GAP, ITEM_GAP, Icon, KEY_READING, MONO, NAV_DETAIL, PANEL_INSET,
+    READING, READING_LABEL, RELATED_GAP, Theme, activate_button, badge, empty_message, icon_button,
+    icons::grouped_icon, label, section_title, segment_bar, source_title, text_segment,
 };
 use crate::{State, i18n};
 use rune::{El, col, row};
@@ -599,8 +600,8 @@ fn legacy_record<'a>(state: &'a State, catalog: &Catalog<'_>) -> Option<(&'a Acq
 
 pub(super) fn view(state: &crate::workspace::Analysis<'_>, t: Theme, stacked: bool) -> El {
     let explorer = &state.diagnostics.acquisition;
-    let mut body = card(t, "acquisition-explorer").gap(RELATED_GAP).min_w(0.0);
-    let mut segments = group().key("acquisition-views");
+    let mut body = card("acquisition-explorer");
+    let mut segments = segment_bar(t).key("acquisition-views");
     for (mode, key, title, accessible_name) in [
         (Mode::Heatmap, "acquisition-view-2d", "2D", "2D heatmap"),
         (Mode::Surface, "acquisition-view-3d", "3D", "3D surface"),
@@ -621,8 +622,18 @@ pub(super) fn view(state: &crate::workspace::Analysis<'_>, t: Theme, stacked: bo
             },
         ));
     }
+    let mut toolbar = row()
+        .key("acquisition-toolbar")
+        .gaps(RELATED_GAP, GROUP_GAP)
+        .center_y()
+        .flex_wrap();
+    // In compact panes keep the plot and its x-axis in view below the controls.
+    if t.content_width >= 720. {
+        toolbar = toolbar.child(section_title(t, Icon::Capture, "Acquisition scan"));
+    }
+    toolbar = toolbar.child(segments);
     if !explorer.shows_matrix() {
-        return body.child(segments);
+        return body.child(toolbar);
     }
 
     let catalog = Catalog::at(state);
@@ -650,13 +661,7 @@ pub(super) fn view(state: &crate::workspace::Analysis<'_>, t: Theme, stacked: bo
             explorer.picked.as_ref(),
         ));
     }
-    let mut toolbar = row()
-        .key("acquisition-toolbar")
-        .gaps(RELATED_GAP, GROUP_GAP)
-        .center_y()
-        .flex_wrap()
-        .child(segments)
-        .child(selectors);
+    toolbar = toolbar.child(selectors);
     if let Some(scan) = scan {
         toolbar = toolbar
             .child(tools(t, explorer, scan))
@@ -699,7 +704,13 @@ pub(super) fn view(state: &crate::workspace::Analysis<'_>, t: Theme, stacked: bo
                         .center_y()
                         .flex_wrap()
                         .child(activate_button(
-                            segment(t, "acquisition-first-scan", "Go to saved scan", false),
+                            crate::workbench::button(
+                                t,
+                                "acquisition-first-scan",
+                                "Go to saved scan",
+                                false,
+                                false,
+                            ),
                             move |s, _| s.select(index),
                         ))
                         .child(label(scan_time(at_ms), MONO, t.muted)),
@@ -737,14 +748,7 @@ fn group() -> El {
 }
 
 fn segment(t: Theme, key: impl Into<String>, title: &str, selected: bool) -> El {
-    crate::workbench::navigation(row(), t, selected)
-        .key(key)
-        .label(i18n::tr(title))
-        .checked(selected)
-        .h(crate::workbench::CONTROL_SIZE)
-        .px(RELATED_GAP)
-        .center()
-        .child(label(title, BODY, if selected { t.ink } else { t.muted }).group_color(t.ink))
+    text_segment(t, key, &i18n::tr(title), selected)
 }
 
 fn scan_selector(
@@ -842,7 +846,7 @@ fn tools(t: Theme, explorer: &Explorer, scan: &Rc<Scan>) -> El {
         .center_y()
         .gap(RELATED_GAP)
         .child(
-            group()
+            segment_bar(t)
                 .child(activate_button(
                     segment(t, "acquisition-scale-db", "dB", explorer.db)
                         .help(i18n::tr("Relative power in decibels")),
@@ -855,9 +859,10 @@ fn tools(t: Theme, explorer: &Explorer, scan: &Rc<Scan>) -> El {
                 )),
         )
         .child(
-            group()
+            segment_bar(t)
+                .key("acquisition-zoom-tools")
                 .child(activate_button(
-                    icon_button(
+                    grouped_icon(
                         t,
                         "acquisition-go-peak",
                         "Locate main peak",
@@ -873,7 +878,7 @@ fn tools(t: Theme, explorer: &Explorer, scan: &Rc<Scan>) -> El {
                     },
                 ))
                 .child(activate_button(
-                    icon_button(
+                    grouped_icon(
                         t,
                         "acquisition-zoom-peak",
                         "Zoom around main peak",
@@ -885,7 +890,7 @@ fn tools(t: Theme, explorer: &Explorer, scan: &Rc<Scan>) -> El {
                     move |s, _| s.diagnostics.acquisition.edit(&zoom).home_peak(&zoom, true),
                 ))
                 .child(activate_button(
-                    icon_button(
+                    grouped_icon(
                         t,
                         "acquisition-reset",
                         "Reset chart view",
@@ -938,6 +943,21 @@ fn detection_status(record: Option<&AcqRecord>) -> &'static str {
     }
 }
 
+fn scan_metric(t: Theme, name: &str, value: &str, primary: bool) -> El {
+    let caption = i18n::tr(name);
+    let text = format!("{caption}  {value}");
+    let digits = rune::Span::new(text.len() - value.len(), text.len())
+        .mono()
+        .size(KEY_READING.size)
+        .weight(if primary {
+            KEY_READING.weight
+        } else {
+            MONO.weight
+        })
+        .color(if primary { t.ink } else { t.muted });
+    crate::workbench::literal(text, READING_LABEL.lh(15.), t.quiet).spans([digits])
+}
+
 fn scan_details(state: &State, t: Theme, scan: &Scan, record: Option<&AcqRecord>) -> El {
     let grid = &scan.grid;
     let [r, c] = scan.peak();
@@ -963,8 +983,15 @@ fn scan_details(state: &State, t: Theme, scan: &Scan, record: Option<&AcqRecord>
         .key("acquisition-scan-details")
         .center_y()
         .gap(RELATED_GAP)
-        .child(label(format!("G{:02}", grid.prn), MONO, t.ink).key("acquisition-scan-prn"))
-        .child(label(scan_time(grid.at_ms), MONO, t.ink).key("acquisition-scan-time"))
+        .child(
+            label(
+                format!("G{:02}", grid.prn),
+                READING,
+                crate::workbench::satellite_color(grid.prn, t),
+            )
+            .key("acquisition-scan-prn"),
+        )
+        .child(label(scan_time(grid.at_ms), MONO, t.muted).key("acquisition-scan-time"))
         .child(source_label.key("acquisition-scan-source"));
     let status = detection_status(record);
     let ink = match record {
@@ -972,25 +999,37 @@ fn scan_details(state: &State, t: Theme, scan: &Scan, record: Option<&AcqRecord>
         Some(_) => t.amber,
         None => t.quiet,
     };
-    let compact = panel_width(t) < 560.0;
-    let mut result = row().gap(RELATED_GAP).center_y().shrink().child(
-        label(status, BODY, ink)
+    let compact = panel_width(t) < 710.0;
+    let mut result = row().gap(RELATED_GAP).center_y().flex_wrap().child(badge(
+        t,
+        ink,
+        label(status, NAV_DETAIL, ink)
             .key("acquisition-scan-status")
             .truncate()
             .help_when_truncated(i18n::tr(status)),
-    );
+    ));
     if scan.max > 0.0
         && let Some(ratio) = peak_ratio(record)
     {
-        result = result.child(
-            label(format!("{}  {ratio}", i18n::tr("PEAK/MEAN")), MONO, t.muted)
-                .key("acquisition-scan-ratio"),
-        );
+        result =
+            result.child(scan_metric(t, "PEAK/MEAN", &ratio, true).key("acquisition-scan-ratio"));
+        let threshold = state.shown_settings().acquisition_threshold;
+        if threshold.is_finite() && threshold > 0. {
+            result = result.child(
+                scan_metric(t, "THRESHOLD", &format!("{threshold:.2}×"), false)
+                    .key("acquisition-scan-threshold"),
+            );
+        }
     }
     let details = if compact {
         col().gap(ITEM_GAP).child(metadata).child(result)
     } else {
-        col().gap(ITEM_GAP).child(metadata.child(result))
+        col().gap(ITEM_GAP).child(
+            metadata
+                .flex_wrap()
+                .child(rune::el().grow(1.))
+                .child(result),
+        )
     };
     details.child(
         label(&peak, MONO, if scan.max > 0.0 { t.ink } else { t.quiet })

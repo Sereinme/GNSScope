@@ -8,7 +8,7 @@ mod artwork;
 mod software;
 
 pub(super) fn gear(t: Theme) -> El {
-    icons::toolbar_button(
+    let button = icon_button(
         t,
         "open-settings",
         "Settings…",
@@ -16,8 +16,8 @@ pub(super) fn gear(t: Theme) -> El {
         false,
         false,
     )
-    .help_keys([command_key(',')])
-    .on_press(State::open_preferences)
+    .help_keys([command_key(',')]);
+    activate_button(button, |s, _| s.open_preferences())
 }
 
 const SECTIONS: [(Section, &str, &str, Icon); 4] = [
@@ -51,18 +51,17 @@ fn rail(s: &SettingsWindow, t: Theme, width: f32) -> El {
     for (section, key, title, icon) in SECTIONS {
         let active = section == s.section;
         let ink = if active { t.ink } else { t.muted };
-        let tab = icons::with_leading_icon(navigation(row(), t, active), t, icon, ink, false)
+        let tab = ButtonStyle::segment(active)
+            .row(t, false)
             .key(key)
             .role("tab")
             .checked(active)
             .label(i18n::tr(title))
             .h(32.)
-            .center_y()
             .px(RELATED_GAP)
             .gap(RELATED_GAP)
-            .child(
-                label(title, if active { NAV_ACTIVE } else { NAV_LABEL }, ink).group_color(t.ink),
-            );
+            .child(icon.draw(16., if active { t.cyan } else { ink }))
+            .child(label(title, NAV_LABEL, ink).group_color(t.ink));
         tabs = tabs.child(activate_control(tab, move |s: &mut SettingsWindow, _| {
             s.navigate(section)
         }));
@@ -103,21 +102,25 @@ fn rail(s: &SettingsWindow, t: Theme, width: f32) -> El {
         .child(tabs)
         .child(el().grow(1.))
         .child(activate_control(
-            navigation(row(), t, false)
+            ButtonStyle::Secondary
+                .row(t, !can_reset)
                 .key("settings-reset")
                 .label(i18n::tr("Restore defaults"))
-                .h(CONTROL_SIZE)
                 .px(RELATED_GAP)
-                .center_y()
-                .disabled(!can_reset)
-                .focusable(can_reset)
-                .child(label("Restore defaults", NAV_DETAIL, t.quiet).group_color(t.ink)),
+                .child(
+                    label(
+                        "Restore defaults",
+                        NAV_DETAIL,
+                        ButtonStyle::Secondary.ink(t, !can_reset),
+                    )
+                    .group_color(t.ink),
+                ),
             |s: &mut SettingsWindow, tx| s.change(tx, |p| *p = Preferences::default()),
         ))
 }
 
-fn option(key: &'static str, name: &str, active: bool, t: Theme) -> El {
-    navigation(row(), t, active)
+fn option(control: El, key: &'static str, name: &str, active: bool) -> El {
+    control
         .key(key)
         .role("radio")
         .label(name)
@@ -133,33 +136,10 @@ fn choice<T: Copy + Eq + 'static>(
     choices: &[(T, &'static str, &str)],
     change: fn(&mut Preferences, T),
 ) -> El {
-    let mut group = row()
-        .key(key)
-        .role("radiogroup")
-        .label(title)
-        .padding(2.)
-        .gap(2.)
-        .radius(8.)
-        .fill(t.ink.alpha(0.055));
+    let mut group = segment_bar(t).key(key).role("radiogroup").label(title);
     for &(value, id, name) in choices {
         let active = value == selected;
-        let control = option(id, name, active, t)
-            .px(12.)
-            .h(CONTROL_SIZE)
-            .fill(if active { t.panel } else { Color::TRANSPARENT })
-            .border(
-                1.,
-                if active {
-                    t.ink.alpha(0.12)
-                } else {
-                    Color::TRANSPARENT
-                },
-            )
-            .child(literal(
-                name,
-                if active { NAV_ACTIVE } else { NAV_LABEL },
-                if active { t.ink } else { t.muted },
-            ));
+        let control = text_segment(t, id, name, active).role("radio");
         group = group.child(activate_control(
             control,
             move |s: &mut SettingsWindow, tx| s.change(tx, |p| change(p, value)),
@@ -303,23 +283,21 @@ fn appearance(ui: Preferences, t: Theme) -> El {
     ] {
         let active = ui.scheme == mode;
         let name = i18n::tr(title);
-        let preview = row()
+        let preview = controls::action_surface(row(), t)
             .key(format!("{key}-preview"))
             .h(58.)
             .w_full()
             .padding(4.)
-            .radius(CONTROL_RADIUS)
             .border(
                 if active { 1.5 } else { 1. },
-                if active { t.cyan } else { t.border },
+                if active { t.cyan } else { t.outline() },
             )
             .children((mode != Scheme::Dark).then(|| sample(ui, true)))
             .children((mode != Scheme::Light).then(|| sample(ui, false)));
-        let tab = option(key, &name, active, t)
+        let tab = option(navigation(row(), t, false), key, &name, active)
             .w(0.)
             .min_w(0.)
             .grow(1.)
-            .fill(Color::TRANSPARENT)
             .child(
                 col().w_full().gap(RELATED_GAP).child(preview).child(
                     row()
@@ -361,7 +339,7 @@ fn appearance(ui: Preferences, t: Theme) -> El {
             .center()
             .fill(ink)
             .children(active.then(|| Icon::Check.draw(14., t.panel)));
-        let control = option(key, &i18n::tr(title), active, t)
+        let control = option(navigation(row(), t, false), key, &i18n::tr(title), active)
             .help(i18n::tr(title))
             .help_delay(HELP_DELAY)
             .size(CONTROL_SIZE, CONTROL_SIZE)

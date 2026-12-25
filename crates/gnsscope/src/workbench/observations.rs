@@ -7,8 +7,8 @@
 //! substituted.
 
 use super::{
-    CAPTION, GROUP_GAP, ITEM_GAP, MONO, NAV_DETAIL, PANEL_INSET, RELATED_GAP, TITLE, Theme,
-    divider, dot, label, locked, panel,
+    CAPTION, GROUP_GAP, ITEM_GAP, Icon, MONO, NAV_DETAIL, PANEL_INSET, RELATED_GAP, SECTION_RULE,
+    TITLE, Theme, analysis_section, dot, heading, label, locked, section_pair, section_stack,
 };
 use crate::State;
 use crate::receiver::{Epoch, Run};
@@ -35,8 +35,9 @@ const SKY_LEGEND_WIDTH: f32 = 150.0;
 const SKY_LEGEND_GAP: f32 = 16.0;
 const WIDE_COLUMN: f32 = 430.0;
 const NARROW_COLUMN: f32 = 392.0;
+const READING_HEIGHT: f32 = 18.;
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Mode {
     /// One independent micro-curve per satellite.
     #[default]
@@ -147,9 +148,14 @@ pub(super) fn view(
         .clamp(MIN_PLOT_HEIGHT, MAX_PLOT_HEIGHT);
     let sky_width = if stacked { page } else { left } - 2.0 * PANEL_INSET;
     let room_beside_legend = sky_width - SKY_LEGEND_WIDTH - SKY_LEGEND_GAP;
-    // The guide and pane selector sit outside this scroll viewport. Allow 89 pt
-    // for the summary, 39 for the sky heading and 4 above the timeline.
-    let sky_room = viewport_height.unwrap_or(window_height) - 132.;
+    // The summary, heading and top inset precede the plot in compact mode.
+    let sky_room = viewport_height.unwrap_or(window_height)
+        - 89.
+        - SECTION_RULE
+        - PANEL_INSET
+        - 20.
+        - RELATED_GAP
+        - ITEM_GAP;
     let sky_plot = if !stacked {
         plot_height.min(room_beside_legend)
     } else if room_beside_legend >= plot_height {
@@ -160,50 +166,45 @@ pub(super) fn view(
     let sky = sky::view(&m, sky_plot);
     let enu = enu::view(&m, if stacked { plot_height } else { sky_plot });
     let pvt = pvt::view(&m);
-    let history = history::view(&m, stacked);
-    let table = sats::view(&m, false);
-    let root = col()
-        .key("overview")
-        .w_full()
-        .min_w(0.0)
-        .fill(t.panel)
-        .on_layout(measure_page(state.side));
-    if stacked {
-        // The PVT and C/N₀ panels are below the fold in a single column.
-        root.child(metrics(&m, sky_room < plot_height))
-            .child(el().w_full().h(1.).fill(t.grid))
-            .child(sky.w_full())
-            .child(enu.w_full())
-            .child(pvt.w_full())
-            .child(history.w_full())
-            .child(table.w_full())
+    let history_width = if stacked {
+        page
     } else {
-        let pair = |a: El, b: El| {
-            row()
-                .child(a.w(left).min_w(left).grow(0.0))
-                .child(el().w(1.0).fill(t.grid))
-                .child(b.min_w(0.0).grow(1.0))
-        };
-        root.child(pair(sky, enu))
-            .child(pair(pvt, history))
-            .child(table.w_full())
-    }
+        page - left - SECTION_RULE
+    } - 2. * PANEL_INSET;
+    let history = history::view(&m, stacked, history_width);
+    let table = sats::view(&m, false);
+    let root = if stacked {
+        // The PVT and C/N₀ panels are below the fold in a single column.
+        section_stack(
+            t,
+            [
+                metrics(&m, sky_room < plot_height),
+                sky,
+                enu,
+                pvt,
+                history,
+                table,
+            ],
+        )
+    } else {
+        let pair =
+            |a: El, b: El| section_pair(t, a.w(left).min_w(left).grow(0.0), b.min_w(0.0).grow(1.0));
+        section_stack(t, [pair(sky, enu), pair(pvt, history), table])
+    };
+    root.key("overview")
+        .w_full()
+        .on_layout(measure_page(state.side))
 }
 
 /// Current observations and the corresponding history for the shared selection.
 pub(super) fn table(state: &crate::workspace::Analysis<'_>, t: Theme) -> El {
     let m = Model::new(state, t);
-    col()
-        .w_full()
-        .min_w(0.0)
-        .fill(t.panel)
-        .on_layout(measure_page(state.side))
-        .child(sats::view(&m, true))
-        .child(divider(Theme {
-            border: t.grid,
-            ..t
-        }))
-        .child(observation_history::view(state, &m))
+    section_stack(
+        t,
+        [sats::view(&m, true), observation_history::view(state, &m)],
+    )
+    .w_full()
+    .on_layout(measure_page(state.side))
 }
 
 fn measure_page(side: crate::workspace::Side) -> impl Fn(&mut State, [f32; 4]) {
@@ -360,8 +361,11 @@ fn tone(channel: Channel, t: Theme) -> Color {
     }
 }
 
-fn toggle_focus(state: &mut State, prn: u8) {
+fn toggle_focus(state: &mut State, prn: u8, tx: &mut rune::Tx) {
     state.set_focus_prn((state.focus_prn != Some(prn)).then_some(prn));
+    if state.page == crate::Page::Overview {
+        history::reveal_focus(state, tx);
+    }
 }
 
 fn number(value: Option<f64>, decimals: usize) -> String {
@@ -384,16 +388,6 @@ fn clock(ms: f32) -> String {
     }
 }
 
-fn heading(title: &str, detail: impl Into<String>, t: Theme) -> El {
-    row()
-        .center_y()
-        .justify_between()
-        .flex_wrap()
-        .gap(ITEM_GAP)
-        .child(label(title, HEAD, t.ink))
-        .child(label(detail, NAV_DETAIL, t.quiet).truncate())
-}
-
 /// Text box placed absolutely inside a sized parent.
 fn tag(text: impl Into<String>, ink: Color, x: f32, y: f32, width: f32, align: Align) -> El {
     label(text, MONO, ink).w(width).align(align).absolute(x, y)
@@ -413,12 +407,12 @@ fn empty(text: &str, t: Theme) -> El {
 
 fn kv(name: &str, value: String, ink: Color, t: Theme) -> El {
     row()
-        .h(18.0)
+        .h(READING_HEIGHT)
         .center_y()
         .gap(RELATED_GAP)
-        .child(label(name, NAV_DETAIL, t.quiet).w(72.0))
+        .child(label(name, super::READING_LABEL, t.quiet).w(72.0))
         .child(
-            label(value, MONO, ink)
+            super::reading(t, crate::i18n::display(value), ink)
                 .grow(1.0)
                 .min_w(0.0)
                 .align(Align::End)
@@ -453,10 +447,8 @@ fn metrics(m: &Model, inline: bool) -> El {
     } else {
         "—".into()
     };
-    col()
-        .key("overview-metrics")
+    analysis_section("overview-metrics")
         .gap(if inline { ITEM_GAP } else { RELATED_GAP })
-        .px(PANEL_INSET)
         .py(ITEM_GAP)
         .child(
             row()
@@ -645,6 +637,167 @@ mod tests {
     }
 
     #[test]
+    fn history_keeps_the_pvt_height_and_table_edge_across_counts_and_modes() {
+        use crate::preferences::Scheme;
+
+        for (width, language, scheme) in [
+            (540., Language::English, Scheme::Dark),
+            (1269., Language::English, Scheme::Light),
+            (1269., Language::Chinese, Scheme::Dark),
+            (1568., Language::Chinese, Scheme::Light),
+        ] {
+            let mut state = State::default();
+            state.show_example();
+            state.ui.language = language;
+            state.ui.scheme = scheme;
+            let mut rt = Runtime::new(state, super::super::view, (width, 900.), Env::default());
+            let mut baseline = None;
+            for count in [0, 1, 8, 12, 16, 32] {
+                rt.update(|s, _| {
+                    let sats: Vec<_> = (1..=count)
+                        .map(|prn| satellite(prn, Channel::Healthy, 40.))
+                        .collect();
+                    for epoch in &mut s.run.as_mut().unwrap().epochs {
+                        epoch.telemetry.satellites.clone_from(&sats);
+                    }
+                });
+                for mode in [Mode::Rows, Mode::Overlay, Mode::Bars] {
+                    rt.update(|s, _| s.overview.mode = mode);
+                    rt.frame(0.3);
+                    rt.settle_all();
+                    rt.frame(0.3);
+                    let elements = rt.elements();
+                    let rect = |key: &str| {
+                        elements
+                            .iter()
+                            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                            .unwrap_or_else(|| panic!("missing {key}"))
+                            .rect
+                    };
+                    let pvt = rect("pvt-panel");
+                    let panel = rect("cn0-panel");
+                    let table = rect("satellites-panel");
+                    let body = rect("cn0-body");
+                    let case = format!("{width} {language:?}, {count} PRNs, {mode:?}");
+                    assert_eq!(body[3], pvt::BODY_HEIGHT, "{case}");
+                    assert_eq!(panel[3], pvt[3], "{case}");
+                    assert_eq!(
+                        body[1] + body[3] + PANEL_INSET,
+                        panel[1] + panel[3],
+                        "{case}"
+                    );
+                    assert_eq!(panel[1] + panel[3] + SECTION_RULE, table[1], "{case}");
+                    if width == 540. {
+                        assert_eq!(pvt[1] + pvt[3] + SECTION_RULE, panel[1], "{case}");
+                    } else {
+                        assert_eq!(pvt[1], panel[1], "{case}");
+                    }
+                    assert_eq!(*baseline.get_or_insert(table[1]), table[1], "{case}");
+                    if count > 0 {
+                        let last = if mode == Mode::Overlay {
+                            "chip"
+                        } else {
+                            "label"
+                        };
+                        let end = rect(&format!("cn0-{last}-g{count:02}"));
+                        let overflow = end[1] + end[3] > body[1] + body[3] + 0.5;
+                        assert_eq!(rt.find("cn0-next").is_some(), overflow, "{case}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn paging_shows_every_prn_and_keeps_the_selection_through_mode_changes() {
+        let mut state = State::default();
+        state.show_example();
+        for epoch in &mut state.run.as_mut().unwrap().epochs {
+            epoch.telemetry.satellites = (1..=32)
+                .map(|prn| satellite(prn, Channel::Healthy, 40.))
+                .collect();
+        }
+        let mut rt = Runtime::new(state, super::super::view, (1269., 900.), Env::default());
+        let settle = |rt: &mut Runtime<State>| {
+            rt.frame(0.3);
+            rt.settle_all();
+            rt.frame(0.3);
+        };
+        let tap = |rt: &mut Runtime<State>, key: &str| {
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.pointer_leave();
+            settle(rt);
+        };
+        settle(&mut rt);
+        let rect = |rt: &Runtime<State>, key: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                .unwrap()
+                .rect
+        };
+        let fixed = |rt: &Runtime<State>| {
+            ["pvt-panel", "satellites-panel", "timeline-panel"].map(|k| rect(rt, k))
+        };
+        let before = fixed(&rt);
+        let cursor = rt.state.cursor();
+        for (mode, prefix) in [("rows", "label"), ("overlay", "chip"), ("bars", "label")] {
+            tap(&mut rt, &format!("cn0-mode-{mode}"));
+            let axis = rect(&rt, "cn0-axis");
+            let [x, y, w, h] = rect(&rt, "cn0-list-scroll");
+            let visible = |rt: &Runtime<State>| {
+                rt.elements()
+                    .into_iter()
+                    .filter(|e| !e.exiting && e.visible[3] >= e.rect[3] - 0.1)
+                    .filter_map(|e| {
+                        e.key?
+                            .strip_prefix(&format!("cn0-{prefix}-g"))?
+                            .parse::<u8>()
+                            .ok()
+                    })
+                    .collect::<std::collections::BTreeSet<_>>()
+            };
+            if rt.state.focus_prn.is_some() {
+                assert!(visible(&rt).contains(&32), "{mode}");
+                tap(&mut rt, &format!("cn0-{prefix}-g32"));
+                assert_eq!(rt.state.focus_prn, None);
+            }
+            rt.wheel(x + w / 2., y + h / 2., 1000.);
+            settle(&mut rt);
+            let mut seen = visible(&rt);
+            assert!(seen.contains(&1), "{mode} {seen:?}");
+            for _ in 0..4 {
+                if seen.contains(&32) {
+                    break;
+                }
+                tap(&mut rt, "cn0-next");
+                seen.extend(visible(&rt));
+            }
+            assert_eq!(seen, (1..=32).collect(), "{mode}");
+            tap(&mut rt, "cn0-prev");
+            assert!(!visible(&rt).contains(&32), "{mode}");
+            rt.wheel(x + w / 2., y + h / 2., -1000.);
+            settle(&mut rt);
+            assert!(visible(&rt).contains(&32), "{mode}");
+            assert_eq!(rect(&rt, "cn0-axis"), axis);
+            assert_eq!(fixed(&rt), before);
+            tap(&mut rt, &format!("cn0-{prefix}-g32"));
+            assert_eq!(rt.state.focus_prn, Some(32));
+            assert_eq!(rt.state.cursor(), cursor);
+            assert_eq!(fixed(&rt), before);
+            tap(&mut rt, "sat-g01");
+            assert!(visible(&rt).contains(&1), "{mode}");
+            tap(&mut rt, "sat-sort-PRN");
+            tap(&mut rt, "sat-g32");
+            assert!(visible(&rt).contains(&32), "{mode}");
+            tap(&mut rt, "sat-sort-PRN");
+            assert_eq!(fixed(&rt), before);
+        }
+    }
+
+    #[test]
     fn overview_and_tracking_share_the_light_satellite_color() {
         use crate::preferences::Scheme;
         use crate::workbench::{satellite_color, theme};
@@ -701,6 +854,47 @@ mod tests {
     }
 
     #[test]
+    fn overview_overlay_keeps_the_legend_in_place_through_a_loss_of_lock() {
+        let mut state = State {
+            width: 1568.,
+            ..State::default()
+        };
+        state.show_example();
+        state.overview.mode = Mode::Overlay;
+        let mut rt = Runtime::new(state, super::super::view, (1568., 900.), Env::default());
+        let mut baseline = None;
+        for ms in [4000, 5700, 7000] {
+            rt.update(|s, _| s.goto_ms(ms));
+            rt.frame(0.3);
+            rt.settle_all();
+            rt.frame(0.3);
+            let elements = rt.elements();
+            let chips: Vec<_> = elements
+                .iter()
+                .filter(|el| {
+                    !el.exiting
+                        && el
+                            .key
+                            .as_deref()
+                            .is_some_and(|k| k.starts_with("cn0-chip-g"))
+                })
+                .map(|el| el.rect)
+                .collect();
+            assert_eq!(chips.len(), 8);
+            assert!(chips.iter().all(
+                |rect| rect[1] == chips[0][1] && rect[3] == crate::workbench::controls::HEIGHT
+            ));
+            assert_eq!(baseline.get_or_insert_with(|| chips.clone()), &chips);
+            assert_eq!(
+                elements.iter().any(|el| !el.exiting
+                    && el.path.contains("cn0-chip-g16/")
+                    && el.text.as_deref() == Some("—")),
+                ms == 5700
+            );
+        }
+    }
+
+    #[test]
     fn explicit_focus_follows_the_prn_across_pages_and_modes() {
         let mut state = State {
             width: 1600.,
@@ -742,8 +936,8 @@ mod tests {
 
         tap(&mut rt, "view-tracking");
         assert_eq!(rt.state.focus_prn, None);
-        assert_eq!(ink(&rt, "tracking-lock-summary", "8 locked"), t.muted);
-        let summary_height = node(&rt, "tracking-lock-summary").rect[3];
+        assert_eq!(ink(&rt, "tracking-lock-summary", "8 locked"), t.cyan);
+        let summary_height = node(&rt, "tracking-lock-badge").rect[3];
         let chart_rect = node(&rt, "tracking-history").rect;
         assert!(rt.find("tracking-selected-status").is_none());
         assert!(rt.find("tracking-selected-value").is_none());
@@ -784,14 +978,14 @@ mod tests {
         tap(&mut rt, "tracking-prn-g03");
         assert_eq!(rt.state.focus_prn, None);
         assert_eq!(ink(&rt, "tracking-prn-g03", "G03"), t.ink);
-        assert_eq!(ink(&rt, "tracking-lock-summary", "8 locked"), t.muted);
+        assert_eq!(ink(&rt, "tracking-lock-summary", "8 locked"), t.cyan);
         assert!(rt.find("tracking-selected-status").is_none());
         rt.update(|s, _| {
             s.ui.language = Language::Chinese;
             s.goto_ms(5700);
         });
         rt.frame(0.3);
-        assert_eq!(ink(&rt, "tracking-lock-summary", "锁定 7 颗"), t.muted);
+        assert_eq!(ink(&rt, "tracking-lock-summary", "锁定 7 颗"), t.cyan);
         rt.update(|s, _| {
             s.ui.language = Language::English;
             s.goto_ms(10_000);
@@ -809,16 +1003,7 @@ mod tests {
             rt.update(|s, _| s.overview.mode = mode);
             rt.frame(0.3);
             if mode == Mode::Overlay {
-                let chip = node(&rt, key);
-                assert!(rt.elements().iter().any(|el| {
-                    !el.exiting
-                        && el.path.starts_with(&chip.path)
-                        && el
-                            .text
-                            .as_deref()
-                            .is_some_and(|text| text.starts_with("G03 "))
-                        && el.text_color == Some(muted)
-                }));
+                assert_eq!(ink(&rt, key, "G03"), muted);
             } else {
                 assert_eq!(node(&rt, key).text_color, Some(muted));
             }

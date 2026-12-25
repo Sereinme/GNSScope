@@ -8,7 +8,7 @@ use crate::workspace::Analysis;
 pub(crate) use data::Metric as TrackingMetric;
 use data::{AcqSort, Basis, Metric, Reference};
 pub(crate) use measurements::Measurements;
-use rune::{El, col, el};
+use rune::{El, col};
 
 mod acquisition;
 mod chart;
@@ -54,8 +54,7 @@ pub(super) fn view(state: &Analysis<'_>, t: Theme, stacked: bool) -> El {
         #[allow(unreachable_patterns)]
         _ => unreachable!("diagnostics::view serves only the six diagnostic pages"),
     };
-    let content = col().key("diagnostics-page").min_w(0.0).fill(t.panel);
-    let content = content.child(page);
+    let content = col().key("diagnostics-page").min_w(0.0).child(page);
     if state.page == crate::Page::Tracking && state.diagnostics.single_tracking.active {
         let plot_height = chart::single::plot_height(state);
         let side = state.side;
@@ -69,10 +68,6 @@ pub(super) fn view(state: &Analysis<'_>, t: Theme, stacked: bool) -> El {
     } else {
         content
     }
-}
-
-fn section_rule(t: Theme) -> El {
-    el().w_full().h(1.0).fill(t.grid)
 }
 
 pub(super) fn tracking_scroll(state: &Analysis<'_>, scroll: El) -> El {

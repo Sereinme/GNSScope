@@ -1,6 +1,6 @@
 //! Recorded observations in the replay time window.
 
-use super::{CAPTION, MONO, Model, data::runs, heading, label, number, panel};
+use super::{CAPTION, MONO, Model, analysis_section, data::runs, heading, label, number};
 use crate::State;
 use crate::preferences::Language;
 use crate::receiver::Epoch;
@@ -203,10 +203,12 @@ pub(super) fn view(state: &crate::workspace::Analysis<'_>, m: &Model) -> El {
         },
         |prn| format!("G{prn:02}"),
     );
-    let frame = panel(t)
-        .key("observations-history")
-        .min_w(0.0)
-        .child(heading(title, detail, t));
+    let frame = analysis_section("observations-history").child(heading(
+        t,
+        super::Icon::Trace,
+        title,
+        detail,
+    ));
     if let Some(message) = m.missing() {
         return frame.child(empty_message(t, message));
     }

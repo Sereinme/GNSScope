@@ -1,12 +1,13 @@
-use super::sidebar::{self, DOCK_TITLE, NAV_RADIUS, ROW_GAP, ROW_LABEL, SECONDARY};
+use super::sidebar::{self, DOCK_TITLE, ROW_GAP, ROW_LABEL, SECONDARY};
 use super::{
     CONTROL_SIZE, ITEM_GAP, Icon, MONO, RELATED_GAP, TITLE, Theme, UI_BODY, UI_DETAIL,
     activate_button, button, command_key, icon_button, label, literal, readout_row, scroll_pane,
+    segment_bar, text_segment,
 };
 use crate::config::{Draft, Field, L5Policy, Settings, Signal};
 use crate::receiver::Source;
 use crate::{Outcome, Selection, State, i18n};
-use gnss_core::{acquisition::SearchProfile, io::IqFormat};
+use gnss_core::{acquisition::SearchProfile, io::IqFormat, receiver::CnavQuality};
 use rune::{Align, El, col, row};
 
 mod inspector;
@@ -120,8 +121,7 @@ fn run_header(state: &State, t: Theme, inspecting: bool) -> El {
         .pl(RELATED_GAP)
         .child(identity)
         .child(activate_button(
-            icon_button(t, "copy-config", "Copy to draft", Icon::Copy, false, false)
-                .radius(NAV_RADIUS),
+            icon_button(t, "copy-config", "Copy to draft", Icon::Copy, false, false),
             |s, _| s.copy_to_draft(),
         ));
     if matches!(state.selection, Selection::History(_))
@@ -133,7 +133,7 @@ fn run_header(state: &State, t: Theme, inspecting: bool) -> El {
             "Run again"
         };
         line = line.child(activate_button(
-            icon_button(t, "rerun", title, Icon::Reset, false, false).radius(NAV_RADIUS),
+            icon_button(t, "rerun", title, Icon::Reset, false, false),
             |s, _| s.rerun(),
         ));
     }
@@ -176,13 +176,13 @@ fn parameters(
         let lang = state.ui.language;
         let description = if l5 {
             lang.choose(
-                "Q5 pilot · I5 data · 6 s CNAV. A fix requires four qualified ranges from distinct satellites.",
-                "Q5 导频 · I5 数据 · 6 秒 CNAV。定位至少需要四颗独立卫星的合格伪距。",
+                "Q5 tracks the pilot over NH20. I5 carries CNAV on NH10. The receiver uses fixed 20 ms tracking steps and 6 s messages.",
+                "Q5 导频按 NH20 跟踪，I5 数据按 NH10 解调。跟踪步长固定为 20 ms，CNAV 每帧 6 秒。",
             )
         } else {
             lang.choose(
-                "Positioning uses only the navigation data in this recording.",
-                "定位仅使用本段录制中的导航电文。",
+                "CM carries one symbol every 20 ms. CL supplies the 1.5 s pilot code. The receiver tracks in 20 ms steps and decodes 12 s CNAV messages.",
+                "CM 每 20 ms 传输一个符号，CL 导频码周期为 1.5 秒。跟踪步长固定为 20 ms，CNAV 每帧 12 秒。",
             )
         };
         config = config
@@ -196,7 +196,23 @@ fn parameters(
             }))
             .children((editing && !l5).then(|| l2c_mode(state, t)))
             .child(label("Acquisition", ROW_LABEL, t.ink).pt(ITEM_GAP));
-        for field in Field::SEARCH {
+        for field in Field::CNAV {
+            match field {
+                Field::TrackingPower => {
+                    config = config.child(label("Tracking", ROW_LABEL, t.ink).pt(ITEM_GAP));
+                }
+                Field::RangeCn0 => {
+                    config = config.child(
+                        literal(
+                            lang.choose("Ranging and PVT", "测距与定位"),
+                            ROW_LABEL,
+                            t.ink,
+                        )
+                        .pt(ITEM_GAP),
+                    );
+                }
+                _ => {}
+            }
             let (key, _, unit) = field.info();
             let title = field.title(settings.signal);
             let item = if editing {
@@ -206,6 +222,8 @@ fn parameters(
                         lang.choose("step", "步长")
                     )
                 };
+                let range =
+                    |r: std::ops::RangeInclusive<f64>| format!("{}–{} {unit}", r.start(), r.end());
                 let hint = match field {
                     Field::DopplerMax => grid(profile.doppler_step_hz, SearchProfile::MAX_HZ),
                     Field::Cold => grid(profile.rescan_step_ms, SearchProfile::MAX_RESCAN_MS),
@@ -213,6 +231,27 @@ fn parameters(
                         "{}–{} ×",
                         profile.defaults.min_peak_ratio,
                         SearchProfile::MAX_RATIO
+                    ),
+                    Field::TrackingPower => format!(
+                        "{} · {}",
+                        range(CnavQuality::TRACKING_POWER),
+                        lang.choose("20 ms power / energy", "20 ms 相关功率 / 输入能量")
+                    ),
+                    Field::RangeCn0 => format!(
+                        "{} · {}",
+                        range(CnavQuality::RANGE_CN0),
+                        lang.choose("minimum for a range", "伪距准入下限")
+                    ),
+                    Field::FixSatellites => format!(
+                        "{}–{} · {}",
+                        CnavQuality::FIX_SATELLITES.start(),
+                        CnavQuality::FIX_SATELLITES.end(),
+                        lang.choose("after exclusions", "剔除异常值后的卫星数")
+                    ),
+                    Field::VelocityResidual => format!(
+                        "{} · {}",
+                        range(CnavQuality::VELOCITY_RESIDUAL),
+                        lang.choose("limit per satellite", "单星上限，仅约束速度解")
                     ),
                     _ => unreachable!(),
                 };
@@ -222,25 +261,24 @@ fn parameters(
                         .wrap(),
                 )
             } else {
-                readout_row(title, format!("{} {unit}", settings.value(field)), t)
-                    .key(format!("snapshot-{key}"))
+                readout_row(title, field.with_unit(settings), t).key(format!("snapshot-{key}"))
             };
             config = config.child(item);
-        }
-        if l5 {
-            config = config
-                .child(
-                    literal(
-                        lang.choose(
-                            "With no lock, all PRNs are searched every second.",
-                            "没有锁定卫星时，每秒搜索全部 PRN。",
-                        ),
-                        SECONDARY,
-                        t.muted,
+            if l5 && matches!(field, Field::Cold) {
+                config = config
+                    .child(
+                        literal(
+                            lang.choose(
+                                "With no lock, all PRNs are searched every second.",
+                                "没有锁定卫星时，每秒搜索全部 PRN。",
+                            ),
+                            SECONDARY,
+                            t.muted,
+                        )
+                        .wrap(),
                     )
-                    .wrap(),
-                )
-                .child(l5_health(state, t, settings.l5_health_policy, editing));
+                    .child(l5_health(state, t, settings.l5_health_policy, editing));
+            }
         }
         return config
             .child(
@@ -286,7 +324,11 @@ fn parameters(
                 lang.choose("CNAV only", "仅 CNAV"),
                 t,
             ))
-            .child(literal(description, UI_BODY, t.muted).wrap());
+            .child(literal(description, UI_BODY, t.muted).key("cnav-timing").wrap())
+            .child(literal(lang.choose(
+                "L1 C/A loop settings apply to its 1 ms tracker. This receiver uses its own code and carrier loops.",
+                "L1 C/A 的环路设置适用于其 1 ms 跟踪器。本信号使用独立的码环和载波环。"
+            ), SECONDARY, t.muted).key("cnav-loops").wrap());
     }
     if settings.cm() {
         let lang = state.ui.language;
@@ -382,10 +424,7 @@ fn parameters(
                     ],
                 ),
             ] {
-                let mut buttons = row()
-                    .center_y()
-                    .gap(ITEM_GAP)
-                    .child(label(title, UI_BODY, t.muted).grow(1.0));
+                let mut buttons = segment_bar(t).role("radiogroup").label(i18n::tr(title));
                 for (format, key, name) in choices {
                     let selected = current == format;
                     let mut choice = radio(t, key, name, selected);
@@ -401,7 +440,14 @@ fn parameters(
                         }
                     }));
                 }
-                content = content.child(buttons);
+                content = content.child(
+                    row()
+                        .center_y()
+                        .flex_wrap()
+                        .gap(ITEM_GAP)
+                        .child(label(title, UI_BODY, t.muted).grow(1.0))
+                        .child(buttons),
+                );
             }
         }
         for &field in fields {
@@ -555,7 +601,6 @@ fn draft_header(state: &State, t: Theme, draft_visible: bool) -> El {
                             false,
                             false,
                         )
-                        .radius(NAV_RADIUS)
                         .help_keys([command_key('O')]),
                         State::open_file,
                     )
@@ -568,8 +613,7 @@ fn draft_header(state: &State, t: Theme, draft_visible: bool) -> El {
                         Icon::Reset,
                         false,
                         false,
-                    )
-                    .radius(NAV_RADIUS),
+                    ),
                     |s, tx| {
                         s.draft = Draft::default();
                         if let Some(path) = &s.draft_path {
@@ -603,22 +647,13 @@ fn draft_header(state: &State, t: Theme, draft_visible: bool) -> El {
 }
 
 fn radio(t: Theme, key: &'static str, title: &'static str, selected: bool) -> El {
-    sidebar::navigation(row(), t, selected)
-        .key(key)
-        .role("radio")
-        .checked(selected)
-        .label(i18n::tr(title))
-        .center()
-        .h(CONTROL_SIZE)
-        .px(7.)
-        .child(label(title, SECONDARY, if selected { t.ink } else { t.muted }).group_color(t.ink))
+    text_segment(t, key, &i18n::tr(title), selected).role("radio")
 }
 
 fn signal_selector(state: &State, t: Theme) -> Option<El> {
     if !state.draft.has_metadata() || state.draft.options.l2() {
-        let mut signals = row()
+        let mut signals = segment_bar(t)
             .flex_wrap()
-            .gap(ROW_GAP)
             .key("signal-selector")
             .role("radiogroup")
             .label(i18n::tr("Signal"));
@@ -682,12 +717,11 @@ fn l5_health(state: &State, t: Theme, current: L5Policy, editing: bool) -> El {
     let title = l.choose("L5 health policy", "L5 健康检查策略");
     let mut section = col().gap(ROW_GAP).pt(ITEM_GAP);
     if editing {
-        let mut choices = row()
+        let mut choices = segment_bar(t)
             .key("l5-policy")
             .role("radiogroup")
             .label(title)
-            .flex_wrap()
-            .gap(ROW_GAP);
+            .flex_wrap();
         for (policy, key) in [
             (L5Policy::Strict, "l5-policy-strict"),
             (L5Policy::Research, "l5-policy-research"),
@@ -722,12 +756,11 @@ fn l5_health(state: &State, t: Theme, current: L5Policy, editing: bool) -> El {
 
 fn l2c_mode(state: &State, t: Theme) -> El {
     let l = state.ui.language;
-    let mut modes = row()
+    let mut modes = segment_bar(t)
         .key("l2c-mode")
         .role("radiogroup")
         .label(l.choose("L2C mode", "L2C 模式"))
-        .flex_wrap()
-        .gap(ROW_GAP);
+        .flex_wrap();
     for (signal, key, name) in [
         (
             Signal::L2c,
@@ -800,11 +833,9 @@ fn draft_footer(state: &State, t: Theme, validation_error: Option<String>) -> El
     } else {
         "Start analysis"
     };
-    let start = button(t, "start-analysis", title, true, disabled)
-        .h(32.)
-        .radius(8.);
+    let start = button(t, "start-analysis", title, true, disabled).h(32.);
     footer.child(if disabled {
-        start.fill(t.ink.alpha(0.05))
+        start
     } else {
         activate_button(start, |s, _| s.start_file())
     })
@@ -839,9 +870,7 @@ fn examples(t: Theme) -> El {
         let example = button(t, key, title, false, false)
             .label(i18n::tr(help))
             .help(i18n::tr(help))
-            .help_delay(super::HELP_DELAY)
-            .h(CONTROL_SIZE)
-            .radius(NAV_RADIUS);
+            .help_delay(super::HELP_DELAY);
         list = list.child(activate_button(example, move |s, _| match source {
             Source::Demo if matches!(s.selection, Selection::Draft) => s.start_demo(),
             Source::Demo => s.start(Source::Demo, crate::demo::settings()),
@@ -858,6 +887,8 @@ fn input(state: &State, field: Field, t: Theme) -> El {
         _ => field.title(state.draft.options.signal),
     };
     let index = field as usize;
+    let cnav = state.draft.options.cnav();
+    let width = if cnav { 64. } else { 76. };
     let editor = super::value_input(t, &state.draft.inputs[index])
         .key(format!("config-{key}"))
         .label(if unit.is_empty() {
@@ -866,8 +897,8 @@ fn input(state: &State, field: Field, t: Theme) -> El {
             format!("{} ({unit})", crate::i18n::tr(title))
         })
         .align(Align::End)
-        .w(76.)
-        .min_w(76.)
+        .w(width)
+        .min_w(width)
         .on_edit(move |s: &mut State| &mut s.draft.inputs[index])
         .on_input_change(move |s: &mut State, _| {
             s.draft.mark_manual(field);
@@ -877,13 +908,13 @@ fn input(state: &State, field: Field, t: Theme) -> El {
         .key(format!("config-row-{key}"))
         .center_y()
         .justify_between()
-        .gap(RELATED_GAP)
+        .gap(if cnav { ITEM_GAP } else { RELATED_GAP })
         .child(label(title, ROW_LABEL, t.muted).grow(1.).min_w(0.).wrap())
         .child(
             row()
                 .center_y()
                 .gap(ITEM_GAP)
                 .child(editor)
-                .child(label(unit, SECONDARY, t.quiet).w(30.)),
+                .child(label(unit, SECONDARY, t.quiet).w(if cnav { 38. } else { 30. })),
         )
 }

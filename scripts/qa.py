@@ -95,6 +95,7 @@ def catalog(args, out):
         'long-exports': Check((*PYTHON, SCRIPTS / 'benchmark-comparison-export.py', '--out', out / 'long-exports'),
                               mac=True, summary='long'),
         'l2c': desktop('l2c', 'l2c-pvt', files=(*legacy, qa.MIXED)),
+        'cnav-quality': desktop('cnav-quality', 'cnav-quality', '--l2c', l2, '--l5', l5, files=(l2, l5)),
         'l2c-ui': desktop('l2c-ui', 'l2c-interaction', '--library', db, files=(l2, l2.with_suffix('.ini'), db),
                           dependencies=('l2c',) if full else ()),
         'l2c-core': Check((args.l2c_core, l2, out / 'obs.csv'), (l2,), (args.l2c_core,), summary='core'),

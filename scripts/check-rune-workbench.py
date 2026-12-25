@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 
-from qa_common import ROOT, checkpointed, fresh_directory
+from qa_common import ROOT, checkpointed, fresh_directory, legacy_update_controls
 
 if not __debug__:
     raise SystemExit('Native QA requires assertions. Disable -O and PYTHONOPTIMIZE.')
@@ -39,7 +39,7 @@ def check_icon_controls(elements, name):
     icons = ('nav-runs', 'nav-config', 'nav-analysis', 'export', 'experiments-toggle', 'commands', 'focus-layout', 'open-settings', 'theme',
              'archive-find', 'archive-close-search', 'archive-filters', 'copy-config', 'rerun',
              'edit-copy', 'retry-analysis', 'events', 'reference-time',
-             'open-iq', 'preset-recording',
+             'open-iq', 'preset-recording', 'cn0-prev', 'cn0-next',
              'first-epoch', 'prev-epoch', 'play', 'next-epoch', 'last-epoch', 'zoom-in', 'zoom-out',
              'runs-pause', 'cancel', 'resume-queue', 'prev-event', 'next-event', 'inspector-pin',
              'loss-review-compare', 'tracking-single-compare', 'tracking-single-zoom-in',
@@ -50,7 +50,9 @@ def check_icon_controls(elements, name):
             continue
         e = keys[key]
         assert e['role'] == 'button' and e.get('label') and e.get('help'), (name, key)
-        assert min(e['rect'][2:]) >= 24, (name, key, e['rect'])
+        # Rune scales the presented rectangle during a press, keeping the hit target fixed.
+        target = e.get('target', e['rect']) if e['scale'] < 1 else e['rect']
+        assert min(target[2:]) >= 24, (name, key, target)
         assert not any(p == e['path'] or p.startswith(e['path'] + '/') for p in text_paths), (name, key)
     assert 'project-switch' not in keys, name
     if 'new-analysis' in keys:
@@ -167,8 +169,12 @@ def check_partitions(screen, name, *, modal=False):
             ('timeline start', tx, ax), ('timeline right', tr, right), ('timeline bottom', tb, status_top)):
         meet(edge, actual, expected)
 
-    tab_inset = edges('view-overview')[0] - vx
+    grouped = 'analysis-tabs' in screen  # Releases through 0.8.4 used separate page buttons.
+    tab_inset = edges('analysis-tabs' if grouped else 'view-overview')[0] - vx
     assert tab_inset > SEAM_TOLERANCE, (name, 'tab inset', tab_inset)
+    if grouped:
+        meet('first tab', edges('view-overview')[0] - vx, tab_inset + 2)
+        meet('tab row', edges('view-compare')[1], edges('view-overview')[1])
     for key in ('timeline-controls', 'timeline'):
         x, _, r, _ = edges(key)
         meet(key + ' left inset', x - tx, tab_inset)
@@ -218,10 +224,283 @@ def check_partitions(screen, name, *, modal=False):
         assert 0 <= screen[key]['radius'] <= SEAM_TOLERANCE, (name, key, screen[key]['radius'])
 
 
+def check_analysis_sections(path, name, overview, scan, track, wide):
+    """Measure the rendered rules, heading alignment and shared choice treatment."""
+    def style(node):
+        return node['rect'][3], node['radius'], node['fill'], node.get('borderColor')
+
+    panels = ('sky-plot', 'enu-panel', 'pvt-panel', 'cn0-panel', 'satellites-panel')
+    for view, key in ((overview, 'satellites-panel'), (scan, 'acquisition-explorer'),
+                      (track, 'tracking-history-panel'), (track, 'tracking-channels')):
+        assert view[key]['rect'][::2] == view['analysis-dock']['rect'][::2], (name, key)
+        assert view[key]['radius'] == 0 and not view[key].get('borderColor'), (name, key)
+        assert view[key]['fill'] == '#00000000', (name, key)
+        assert view['cursor-time']['text'] == overview['cursor-time']['text'], (name, key)
+
+    elements = json.loads((path / (name + '.tree.json')).read_bytes())['elements']
+    headings = [e for e in elements if e['role'] == 'heading']
+    for key in panels:
+        node = overview[key]
+        assert node['radius'] == 0 and not node.get('borderColor'), (name, key)
+        title, = [e for e in headings if key in e['path'].split('/')]
+        assert title['text'] and not title.get('textCut'), (name, key)
+        assert title['rect'][0] == node['rect'][0] + 12 + 16 + 6, (name, key)
+
+    x, _, width, _ = overview['analysis-dock']['rect']
+    rules = [e['rect'] for e in elements if e['fill'] not in ('#00000000', overview['analysis-dock']['fill'])]
+    order = ('sky-plot', 'pvt-panel', 'satellites-panel') if wide else panels
+    for top, bottom in zip(order, order[1:]):
+        edge = sum(overview[top]['rect'][1::2])
+        assert overview[bottom]['rect'][1] == edge + 1 and [x, edge, width, 1] in rules, (name, bottom)
+    if wide:
+        for left, right in [('sky-plot', 'enu-panel'), ('pvt-panel', 'cn0-panel')]:
+            start, y, w, h = overview[left]['rect']
+            edge = start + w
+            assert overview[right]['rect'] == [edge + 1, y, x + width - edge - 1, h], (name, right)
+            assert [edge, y, 1, h] in rules, (name, left)
+        visible_in(overview, 'sat-g22', 'Overview')
+        visible_in(track, 'track-g31', 'Tracking')
+
+    selected = style(overview['cn0-mode-rows'])
+    satellite = style(track['tracking-prn-group-g16'])
+    assert selected[:2] == satellite[:2] == (24, 6) and selected[3] and satellite[3], name
+    assert selected[3] != satellite[3] and selected[2] != overview['cn0-modes']['fill'], name
+    for view, tab, key in [(overview, 'view-overview', 'cn0-mode-rows'),
+                           (scan, 'view-acquisition', 'acquisition-view-2d'),
+                           (track, 'view-tracking', 'tracking-metric-0')]:
+        assert style(view[tab]) == style(view[key]) == selected, (name, tab, key, selected)
+        assert view['analysis-tabs']['fill'] == overview['cn0-modes']['fill'], name
+        shadow, = view[tab]['shadows']
+        assert (shadow['y'], shadow['blur']) == (1, 2) and view[key]['shadows'] == [shadow], (name, tab)
+        pages = [k for k, e in view.items() if e['role'] == 'tab' and '/analysis-tabs/' in e['path']]
+        assert len(pages) == 8 and [k for k in pages if view[k]['fill'] == selected[2]] == [tab], name
+        check_same_rects(overview, view, name, pages)
+
+
 def check_same_rects(before, after, name, keys):
     for key in keys:
         first, second = before[key]['rect'], after[key]['rect']
         assert all(abs(a - b) <= 0.5 for a, b in zip(first, second)), (name, key, first, second)
+
+
+def check_button_styles(render, name, library, size, settings, scan):
+    """Compare live controls with the active page tab after moving off the target."""
+    def show(case, *actions):
+        leave = dict(t=0.55 * len(actions), type='move', key='workbench-logo')
+        view = render(f'{name}-{case}', *actions, library=library, size=size, events=[leave])
+        assert view['receiver-status']['text'] == scan['receiver-status']['text'], (name, case)
+        if 'cursor-time' in view:
+            assert view['cursor-time']['text'] == scan['cursor-time']['text'], (name, case)
+        return view
+
+    def raised(view, key, height=28, *, selected=True):
+        button = view[key]
+        assert button['focusable'] and not button['inert'], (name, key)
+        assert button['rect'][3] == height, (name, key, button['rect'])
+        reference = scan['acquisition-scale-linear' if selected else 'open-settings']
+        for prop in ('fill', 'borderColor', 'radius', 'shadows'):
+            assert button[prop] == reference[prop], (name, key, prop, button)
+
+    def plain(view, key):
+        button = view[key]
+        assert button['fill'] == '#00000000' and not button.get('borderColor'), (name, key)
+        assert not button.get('shadows'), (name, key)
+
+    def group(view, key, *icons):
+        bar = view[key]
+        assert bar['fill'] == scan['analysis-tabs']['fill'] and bar['rect'][3] == 28, (name, key)
+        for icon in icons:
+            visible_in(view, icon, key)
+            raised(view, icon, 24)
+            assert view[icon]['rect'][1] == bar['rect'][1] + 2, (name, icon)
+
+    gear = scan['open-settings']
+    assert gear['fill'] != '#00000000' and gear['radius'] == 6, (name, gear)
+    assert gear['borderColor'] == scan['acquisition-scale-linear']['borderColor'], name
+    shadow, = gear['shadows']
+    assert (shadow['y'], shadow['blur']) == (1, 2) and not shadow['color'].endswith('00'), name
+    selected_shadow, = scan['acquisition-scale-linear']['shadows']
+    assert int(shadow['color'][-2:], 16) < int(selected_shadow['color'][-2:], 16), name
+    for buttons in [('experiments-toggle', 'commands', 'nav-config', 'open-settings'),
+                    ('first-epoch', 'prev-epoch', 'play', 'next-epoch', 'last-epoch', 'play-rate'),
+                    ('reference-time', 'metric', 'events', 'zoom-out', 'zoom-level', 'zoom-in')]:
+        for first, second in zip(buttons, buttons[1:]):
+            left, _, width, _ = scan[first]['rect']
+            assert scan[second]['rect'][0] - left - width >= 1.95, (name, first, second)
+    assert not gear.get('checked') and not gear.get('itemSelected'), name
+    for key in ('open-settings', 'commands', 'experiments-toggle', 'acquisition-prn',
+                'acquisition-export-grid', 'next-epoch', 'play-rate', 'zoom-in'):
+        raised(scan, key, selected=False)
+    raised(settings, 'settings-appearance', 32)
+    plain(settings, 'settings-general')
+    if settings['settings-reset']['focusable']:
+        raised(settings, 'settings-reset', selected=False)
+    group(scan, 'acquisition-zoom-tools', 'acquisition-zoom-peak')
+    plain(scan, 'acquisition-go-peak')
+    assert scan['zoom-out']['inert'] and not scan['zoom-out']['focusable'], name
+    assert not scan['zoom-out'].get('shadows'), name
+    reset = show('reset', 'view-acquisition', 'acquisition-reset')
+    fixed = ('acquisition-scale-linear', 'acquisition-go-peak', 'acquisition-zoom-peak',
+             'acquisition-reset', 'acquisition-heatmap', 'timeline-panel')
+    check_same_rects(scan, reset, name, fixed)
+    plain(reset, 'acquisition-zoom-peak')
+    restored = show('zoom', 'view-acquisition', 'acquisition-reset', 'acquisition-zoom-peak')
+    group(restored, 'acquisition-zoom-tools', 'acquisition-zoom-peak')
+    check_same_rects(scan, restored, name, fixed)
+
+    compact = scan['workbench']['rect'][2] < COMPACT_WIDTH
+    open_dock = ('nav-config',) if compact else ()
+    inspector = show('inspector', *open_dock, 'inspector-pin')
+    config = show('config', *open_dock, 'inspector-pin', 'configuration-tab')
+    check_same_rects(inspector, config, name, ('inspector-tabs', 'inspector-tab', 'configuration-tab', 'inspector-pin'))
+    for view, active, inactive in ((inspector, 'inspector-tab', 'configuration-tab'),
+                                   (config, 'configuration-tab', 'inspector-tab')):
+        group(view, 'inspector-tabs', active)
+        assert view['inspector-tabs']['role'] == 'tablist' and view[active]['role'] == 'tab', name
+        assert view[active]['itemSelected'], name
+        plain(view, inactive)
+        raised(view, 'nav-config')
+        raised(view, 'inspector-pin')
+        if not compact:
+            raised(view, 'nav-runs')
+    track = show('plot-tools', 'view-tracking', 'tracking-history-box-zoom', 'tracking-history-axis', 'reference-time')
+    visible_in(track, 'tracking-history-tick-0', 'Tracking')
+    visible_in(track, 'tracking-history-unit', 'Tracking')
+    group(track, 'tracking-history-zoom-tools', 'tracking-history-box-zoom', 'tracking-history-axis')
+    for key in ('tracking-history-mark-a', 'tracking-history-mark-b', 'tracking-history-expand'):
+        raised(track, key, selected=False)
+    for key in ('tracking-history-y-min', 'tracking-history-y-max'):
+        assert track[key]['borderColor'] == gear['borderColor'] and track[key]['radius'] == gear['radius'], (name, key)
+        assert not track[key].get('shadows'), (name, key)
+    raised(track, 'reference-time')
+    spectrum = show('spectrum-tools', 'view-iq', 'spectrum-waterfall', 'spectrum-peak', 'spectrum-export')
+    group(spectrum, 'spectrum-history-tools', 'spectrum-waterfall', 'spectrum-peak')
+    raised(spectrum, 'spectrum-export')
+    for key in ('paper-svg', 'paper-pdf', 'paper-png', 'paper-csv', 'paper-json'):
+        raised(spectrum, key, selected=False)
+
+
+def check_settings_motion(render, name, library, size, before):
+    """Exercise the actual title-bar gear in both themes, including the narrow target."""
+    key = 'open-settings'
+    idle = before[key]
+    events = [dict(t=t, type=kind, key=target) for t, kind, target in (
+        (.3, 'move', key), (.5, 'down', key), (.7, 'up', key), (.8, 'move', 'workbench-logo'))]
+    for phase, at in [('hover', .46), ('held', .6), ('rest', 1.2)]:
+        screen = render(f'{name}-gear-{phase}', library=library, size=size, scale=2,
+                        events=[e for e in events if e['t'] <= at], capture_at=at)
+        check_same_rects(before, screen, name, ('commands', 'nav-config', 'analysis-tabs', 'timeline-panel'))
+        assert screen['cursor-time']['text'] == before['cursor-time']['text'], name
+        gear = screen[key]
+        assert gear.get('target', gear['rect']) == idle['rect'], (name, phase, gear)
+        assert gear.get('hover', 0) == (phase != 'rest'), (name, phase, gear)
+        assert gear.get('press', 0) == (phase == 'held'), (name, phase, gear)
+        assert abs(gear['scale'] - (.90 if phase == 'held' else 1)) < .001, (name, phase, gear)
+        for axis in (0, 1):
+            start, extent = idle['rect'][axis::2]
+            position, length = gear['rect'][axis::2]
+            assert abs(length - extent * gear['scale']) < .05, (name, phase, gear)
+            assert abs(position + length / 2 - start - extent / 2) < .05, (name, phase, gear)
+        if phase == 'rest':
+            for prop in ('fill', 'borderColor', 'shadows', 'rect', 'label'):
+                assert gear[prop] == idle[prop], (name, prop, gear)
+
+
+def check_page_motion(render, name, library, size, before):
+    """Sample the page and menu during release and after the trigger recovers."""
+    for action, surface, fixed in [('view-tracking', 'Tracking', 'tracking-history'),
+                                   ('acquisition-prn', 'acquisition-prn-picker', 'acquisition-heatmap')]:
+        events = [dict(t=t, type=kind, key=action) for t, kind in
+                  [(1., 'move'), (1.3, 'down'), (1.5, 'up')]]
+        early, late = [render(f'{name}-{surface}-{ms}', 'view-acquisition', library=library,
+                              size=size, events=events, capture_at=1.5 + ms / 1000)
+                       for ms in (17, 350)]
+        assert 0 < early[surface]['opacity'] < late[surface]['opacity'] == 1, (name, surface)
+        check_same_rects(early, late, name, (surface, fixed, 'timeline-panel'))
+        for frame in (early, late):
+            assert frame['cursor-time']['text'] == before['cursor-time']['text'], (name, surface)
+            assert frame['receiver-status']['text'] == before['receiver-status']['text'], name
+
+
+def write_dense_overview(path, count=32):
+    """Make a new simulated replay. Extra locks have C/N₀ only, without geometry or PVT use."""
+    with closing(sqlite3.connect(path / 'demo.sqlite3')) as db:
+        source, settings, saved = db.execute('SELECT source, settings, snapshot FROM analysis_runs').fetchone()
+    run = json.loads(saved)
+    for i, epoch in enumerate(run['epochs']):
+        satellites = epoch['telemetry']['satellites']
+        present = {sat['prn'] for sat in satellites}
+        assert len(present) <= count <= 32
+        extra = sorted(set(range(1, 33)) - present)[:count - len(present)]
+        for prn in extra:
+            level = 31 + prn % 15 + 2 * math.sin(i / 13 + prn)
+            satellites.append(dict(prn=prn, channel='Healthy', cn0=level, doppler=None,
+                                   pseudorange=None, angles=None))
+        satellites.sort(key=lambda sat: sat['prn'])
+    write_event_replay(path, f'dense-{count}', (source, settings, run['samples'], run['scans'], 0, json.dumps(run)))
+
+
+def check_overview_history(render, path):
+    write_dense_overview(path)
+    fixed = ('pvt-panel', 'cn0-panel', 'cn0-modes', 'satellites-panel', 'timeline-panel')
+    for size in ('1269x900', '1568x900'):
+        baseline = render('history-eight-' + size, 'view-overview', library='demo', size=size)
+        assert baseline['cn0-panel']['rect'][3] == baseline['pvt-panel']['rect'][3] == 243, size
+        for mode in ('rows', 'bars', 'overlay'):
+            name = f'history-{mode}-{size}'
+            steps = ('view-overview', 'cn0-mode-' + mode)
+            first = render(name, *steps, library='dense-32', size=size)
+            check_same_rects(baseline, first, name, ('pvt-panel', 'cn0-panel', 'cn0-modes', 'timeline-panel'))
+            assert first['satellites-panel']['rect'][1] == baseline['satellites-panel']['rect'][1], name
+            x, y, w, h = first['cn0-list-scroll']['rect']
+            prefix = 'cn0-chip-' if mode == 'overlay' else 'cn0-label-'
+            visible_in(first, prefix + 'g01', 'cn0-list-scroll')
+            assert first[prefix + 'g32']['rect'][1] >= y + h, name
+            events = [dict(t=1.5, type='scroll', x=x + w / 2, y=y + h / 2, dy=-1000),
+                      dict(t=2.1, type='tap', key=prefix + 'g32'), dict(t=2.5, type='move', key='workbench-logo')]
+            end = render(name + '-last', *steps, library='dense-32', size=size, events=events, capture_at=2.9)
+            visible_in(end, prefix + 'g32', 'cn0-list-scroll')
+            check_same_rects(first, end, name, fixed + ('cn0-axis', 'cn0-list-scroll'))
+            assert end['cursor-time']['text'] == first['cursor-time']['text'], name
+            assert end['inspector-prn']['text'] == 'G32', name
+            assert end['sat-g32']['fill'] != first['sat-g32']['fill'], name
+            assert first['cn0-prev']['opacity'] < first['cn0-next']['opacity'], name
+            assert end['cn0-prev']['opacity'] > end['cn0-next']['opacity'], name
+            if mode != 'bars':
+                chart = 'cn0-overlay' if mode == 'overlay' else 'cn0-chart-g32'
+                x, y, w, h = end[chart]['rect']
+                drag = [dict(t=at, type=kind, x=x + w * fraction, y=y + h / 2) for at, kind, fraction in
+                        [(3., 'down', 1 / 3), (3.2, 'move', .55), (3.4, 'up', .75)]]
+                moved = render(name + '-seek', *steps, library='dense-32', size=size,
+                               events=events + drag, capture_at=3.9)
+                assert moved['cursor-time']['text'] == 'T + 9.000 s' and moved['inspector-prn']['text'] == 'G32'
+                check_same_rects(end, moved, name, fixed + ('cn0-axis', prefix + 'g32', chart))
+            sky = render(name + '-sky', *steps, 'sky-g31', library='dense-32', size=size)
+            visible_in(sky, prefix + 'g31', 'cn0-list-scroll')
+            assert sky['inspector-prn']['text'] == 'G31', name
+            check_same_rects(first, sky, name, fixed + ('cn0-axis',))
+
+    # Both panes contain identical PRN keys. A reveal on the right must leave
+    # the left pane on its second page, even after changing the chart type.
+    def pair(name, *actions):
+        events = [dict(t=.4, type='key', name='\\', cmd=True), dict(t=.9, type='tap', key='view-overview')]
+        for i, node in enumerate(actions):
+            x, y, w, h = node['rect']
+            events.append(dict(t=1.5 + i * .5, type='tap', x=x + w / 2, y=y + h / 2))
+        screen = render(name, 'view-overview', library='dense-32', size='2200x900', events=events,
+                        capture_at=1.7 + len(actions) * .5)
+        assert screen['cursor-time']['text'] == 'T + 4.000 s'
+        elements = json.loads((path / (name + '.tree.json')).read_bytes())['elements']
+        return [{e['key']: e for e in elements if e.get('key') and scope in e['path'].split('/')}
+                for scope in ('analysis-left', 'analysis-right')]
+
+    left, right = pair('history-pair')
+    paged, focused = pair('history-pair-focused', left['cn0-next'], right['sky-g31'], right['cn0-mode-overlay'])
+    visible_in(paged, 'cn0-label-g10', 'cn0-list-scroll')
+    visible_in(focused, 'cn0-chip-g31', 'right-cn0-list-scroll')
+    assert paged['cn0-label-g01']['rect'][1] < left['cn0-list-scroll']['rect'][1]
+    for before, after in [(left, paged), (right, focused)]:
+        check_same_rects(before, after, 'history-pair', ('pvt-panel', 'cn0-panel', 'satellites-panel'))
 
 
 def check_icon_motion(render, before):
@@ -1031,7 +1310,7 @@ def has_input_estimate(path, name):
                for e in elements)
 
 
-def check_inspector(render, path):
+def check_inspector(render, path, quality):
     # A completed playback uses the same shell as preview and exposes the saved settings on demand.
     dock = {'configuration-dock', 'configuration-panel'}
     tabs = {'inspector-tab', 'configuration-tab', 'inspector-pin'}
@@ -1125,7 +1404,12 @@ def check_inspector(render, path):
                 assert 'signal-l2cm' not in start and 'l2c-mode' not in start
                 for key in ('signal-l1ca', 'signal-l2c', 'signal-l5'):
                     visible_in(start, key, 'signal-selector')
-                    assert start[key]['rect'][1] == start[first]['rect'][1]
+                    _, sy, _, sh = start[first]['rect']
+                    _, ky, _, kh = start[key]['rect']
+                    inset = 2 if quality else 0
+                    assert (ky, kh) == (sy + inset, sh - 2 * inset), (name, key)
+                    if quality:
+                        assert kh == 24 and start[key]['role'] == 'radio', (name, key)
                     assert start[key]['label'] == start[key]['help']
                 assert not start['start-analysis']['focusable']
             else:
@@ -1147,6 +1431,9 @@ def check_inspector(render, path):
             elif pane == 'draft':
                 assert end[last]['role'] == 'switch' and end[last]['focusable']
 
+    limits_by_field = {'tracking-power': ('6', '6–100 ×'), 'range-cn0': ('25', '25–60 dB-Hz'),
+                       'fix-satellites': ('4', '4–32'), 'velocity-residual': ('10', '0.01–10 m/s')}
+    assert all('config-' + f not in draft for f in limits_by_field)
     for width, edit in [(540, ('nav-runs', 'new-analysis')), (1080, ('new-analysis',))]:
         for steps, panel in [(('signal-l2c',), 'l2c-configuration'),
                              (('signal-l2c', 'l2c-cm-diagnostic'), 'cm-configuration'),
@@ -1160,7 +1447,7 @@ def check_inspector(render, path):
             assert ('config-prn' in other) == cm and 'signal-l2cm' not in other
             fields = ('doppler-max', 'threshold', 'cold-interval-ms')
             if cm:
-                assert all('config-' + field not in other for field in fields)
+                assert all('config-' + field not in other for field in (*fields, *limits_by_field))
             else:
                 l5 = panel == 'l5-configuration'
                 defaults = ('5000', '3.4', '5000') if l5 else ('5000', '15', '11520')
@@ -1181,6 +1468,23 @@ def check_inspector(render, path):
                                  library=f'inspector-{width}', size=f'{width}x520')
                     check_same_rects(other, end, case, ('draft-scroll', 'draft-footer', 'start-analysis'))
                     visible_in(end, 'cnav-output', 'draft-scroll')
+                    if quality:
+                        for key in ('cnav-timing', 'cnav-loops'):
+                            visible_in(end, key, 'draft-scroll')
+                            assert not end[key].get('textCut')
+                        assert '20 ms' in end['cnav-timing']['text'] and '1 ms' in end['cnav-loops']['text']
+                        dy = y + 32 - other['config-tracking-power']['rect'][1]
+                        middle = render(case + '-quality', *edit, *steps, events=[dict(scroll, dy=dy)],
+                                        capture_at=scroll['t'] + 1, library=f'inspector-{width}', size=f'{width}x520')
+                        check_same_rects(other, middle, case, ('draft-scroll', 'draft-footer', 'start-analysis'))
+                        for field, (value, bounds) in limits_by_field.items():
+                            editor = middle['config-' + field]
+                            assert editor['focusable'] and editor['text'] == value and editor['label']
+                            assert bounds in middle['range-' + field]['text']
+                            assert editor['rect'][3] == middle['config-row-' + field]['rect'][3], field
+                            for prefix in ('config-', 'range-'):
+                                visible_in(middle, prefix + field, 'draft-scroll')
+                                assert not middle[prefix + field].get('textCut')
                     elements = json.loads((path / (case + '.tree.json')).read_bytes())['elements']
                     for value in ('200 ms', '30.69 Msps' if l5 else '10.23 Msps', '500 Hz' if l5 else '25 Hz'):
                         item, = (e for e in elements if 'draft-scroll/' in e['path'] and e.get('text') == value)
@@ -1209,6 +1513,25 @@ def check_inspector(render, path):
         assert 'Doppler' in invalid_search['draft-error']['text']
         assert invalid_search['run-sample-rate']['text'] == ('10.230 Msps' if band == 'l2c' else '30.690 Msps')
         visible_in(invalid_search, 'draft-error', 'draft-footer')
+        if quality:
+            seed = 'inspector-1081' if band == 'l5' else 'inspector-1080'
+            choose = [drop, dict(t=.8, type='tap', key='signal-' + band)]
+            ready = render('draft-limits-' + band, events=choose, capture_at=1.6, library=seed)
+            assert ready['start-analysis']['focusable'] and ready['save-settings']['focusable']
+            for key in ('draft-cnav-input', 'draft-cnav-quality'):
+                visible_in(ready, key, 'empty-analysis')
+            x, y, w, _ = ready['draft-cnav-input']['rect']
+            right, top, width, _ = ready['draft-cnav-quality']['rect']
+            assert x + w < right and y == top and w == width
+            invalid_limit = render('draft-limit-error-' + band, library=seed, capture_at=2.5, events=[
+                *choose, dict(t=1.3, type='tap', key='config-range-cn0'),
+                dict(t=1.5, type='key', name='a', cmd=True), dict(t=1.7, type='type', text='24')])
+            assert not invalid_limit['start-analysis']['focusable'] and not invalid_limit['save-settings']['focusable']
+            error = invalid_limit['draft-error']['text']
+            assert error == invalid_limit['recording-check-error']['text'] and '25–60 dB-Hz' in error
+            assert ('测距载噪比' if band == 'l5' else 'Range C/N₀') in error
+            visible_in(invalid_limit, 'draft-error', 'draft-footer')
+            check_same_rects(ready, invalid_limit, band, ('draft-source', 'start-analysis'))
     valid = render('draft-long', events=[drop], capture_at=1.2, **options)
     assert valid['draft-source']['help'] == raw.name and valid['start-analysis']['focusable']
     assert valid['draft-filename']['text'] == raw.name and valid['draft-filename']['help'] == str(raw)
@@ -1463,7 +1786,7 @@ def replay_steps(db, steps):
     return result
 
 
-def check_run_actions(render, path):
+def check_run_actions(render, path, current_ui):
     """Drive the same menu on both sides of the compact layout breakpoint."""
     for width, height, lang, scheme in [(540, 520, 'zh-Hans', 'Light'), (1079, 760, 'English', 'Dark'),
                                         (1080, 760, 'zh-Hans', 'Dark'), (1081, 760, 'English', 'Light'),
@@ -1492,6 +1815,9 @@ def check_run_actions(render, path):
         for control in ('archive-find', 'archive-filters'):
             visible_in(idle, control, 'runs-dock')
             assert idle[control]['rect'][2:] == [28, 28], (library, control)
+            if current_ui:
+                for prop in ('fill', 'borderColor', 'radius', 'shadows'):
+                    assert idle[control][prop] == idle['open-settings'][prop], (library, control, prop)
         for key in ('new-analysis', 'archive-toggle', 'record-1', 'record-2', 'landmarks-toggle'):
             visible_in(idle, key, 'runs-dock')
             assert idle[key]['rect'][3] == 28, (library, key)
@@ -1863,7 +2189,7 @@ def main():
                 sections = dict(general=('language-en', 'language-zh', 'pref-restore', 'pref-launch', 'pref-events'),
                                 appearance=('scheme-system', 'scheme-light', 'scheme-dark', 'accent-teal', 'accent-rose',
                                             'palette-graphite', 'palette-classic-blue'),
-                                updates=('pref-auto-update', 'pref-auto-install', 'update-status', 'update-check',
+                                updates=('pref-auto-update', 'update-status', 'update-check',
                                          'route-github', 'route-gh-proxy'),
                                 about=('about-icon', 'about-name', 'about-purpose', 'about-version', 'about-copy',
                                        'about-author', 'about-repository', 'about-notes', 'about-updates'))
@@ -2306,13 +2632,17 @@ def main():
                 nav_empty = render_case('navigation-unconfirmed', 'view-navigation', library=name)
                 assert nav_empty['navigation-lock-summary']['text'] == '0 locked'
                 assert not any(key.startswith('nav-g') for key in nav_empty)
-        check_run_actions(render, path)
         check_sparse_replay(render_case, path)
 
         def prefs(name, *taps, size='744x488', library='ui', scale=1):
             return render(name, *taps, library=library, settings=True, size=size, scale=scale)
 
-        check_inspector(render_case, path)
+        about_version = prefs('diagnostic-version', 'settings-about', library='diagnostic-version')['about-version']['text']
+        current_ui = not legacy_update_controls(about_version.split()[0].removeprefix('v'))
+        check_run_actions(render, path, current_ui)
+        if current_ui:
+            check_overview_history(render_case, path)
+        check_inspector(render_case, path, quality=current_ui)
         check_workspace(render, render_case, path)
         check_research(render, path)
         check_palettes(render, prefs)
@@ -2331,6 +2661,26 @@ def main():
                     assert screen['workbench']['fill'] == settings['settings-window']['fill'], name
                     check_partitions(screen, name)
                     check_timeline(screen, name, 0, 12_000)
+                    if current_ui:
+                        scan = render_case(name + '-acquisition', 'view-acquisition', size=size, library=case)
+                        track = render_case(name + '-tracking', 'view-tracking', 'tracking-prn-g16',
+                                            size=size, library=case, hover='workbench-logo', dwell=0.1)
+                        check_analysis_sections(path, name, screen, scan, track, size == '1568x900')
+                        check_button_styles(render_case, name, case, size, settings, scan)
+                        check_settings_motion(render_case, name, case, size, screen)
+                        check_page_motion(render_case, name, case, size, screen)
+                        for key, end in [('acquisition-scan-ratio', '3.20×'), ('acquisition-scan-threshold', '3.00×')]:
+                            visible_in(scan, key, 'Acquisition')
+                            assert scan[key]['text'].endswith(end) and not scan[key].get('textCut'), name
+                        assert track['tracking-prn-group-g16']['borderColor'] != track['tracking-prn-group-g03']['borderColor']
+                        assert track['tracking-selected-value']['text'] == '36.2', name
+                        value, unit = track['tracking-selected-value'], track['tracking-selected-unit']
+                        assert unit['text'] == 'dB-Hz' and value['color'] != unit['color'], name
+                        for prop in ('size', 'weight'):
+                            assert value['textStyle'][prop] > unit['textStyle'][prop], (name, prop)
+                        for key in ('tracking-selected-unit', 'tracking-selected-value'):
+                            visible_in(track, key, 'tracking-history-heading')
+                            assert not track[key].get('textCut'), (name, key)
                     for n in (1, 2):
                         toggled = render_case(f'{name}-toggle-{n}', *(['nav-runs'] * n), size=size, library=case)
                         check_same_rects(screen, toggled, name, ('workbench-logo', 'workbench-name'))
@@ -2410,18 +2760,23 @@ def main():
             assert all(about[k]['focusable'] for k in ('about-copy', 'about-notes', 'about-updates'))
             updates = prefs(case + '-updates', 'settings-about', 'about-updates', 'pref-auto-update', size='490x400', library=case)
             assert updates['update-check']['label'] == check and 'proxy-disclosure' not in updates
-            assert all(updates[k]['role'] == 'switch' and updates[k]['focusable'] for k in ('pref-auto-update', 'pref-auto-install'))
+            legacy = legacy_update_controls(about['about-version']['text'].split()[0].removeprefix('v'))
+            assert ('pref-auto-install' in updates) == legacy and 'update-manual' not in updates
+            assert updates['pref-auto-update']['role'] == 'switch' and updates['pref-auto-update']['focusable']
             query = "SELECT value FROM workbench_preferences WHERE name='interface'"
             def saved_ui():
                 return json.loads(research_rows(path / (case + '.sqlite3'), query)[0][0])
-            assert saved_ui()['auto_update'] and not saved_ui()['auto_install'] and saved_ui()['update_route'] == 'GitHub'
-            proxy = prefs(case + '-proxy', 'settings-updates', 'route-gh-proxy', 'pref-auto-install', size='490x400', library=case)
-            assert 'gh-proxy.com' in proxy['proxy-disclosure']['text'] and saved_ui()['auto_install']
+            assert saved_ui()['auto_update'] and not saved_ui().get('auto_install') and saved_ui()['update_route'] == 'GitHub'
+            assert ('auto_install' in saved_ui()) == legacy
+            toggle = ['pref-auto-install'] if legacy else []
+            proxy = prefs(case + '-proxy', 'settings-updates', 'route-gh-proxy', *toggle, size='490x400', library=case)
+            assert 'gh-proxy.com' in proxy['proxy-disclosure']['text'] and 'update-manual' not in proxy
+            assert saved_ui().get('auto_install', False) == legacy
             restart = prefs(case + '-restored', 'settings-updates', library=case)
             assert 'proxy-disclosure' in restart and saved_ui()['update_route'] == 'GhProxy'
             back = prefs(case + '-restart', 'settings-updates', 'pref-auto-update', 'route-github', 'settings-general', library=case)
             assert back['settings-title']['text'] == general['settings-title']['text']
-            assert not saved_ui()['auto_update'] and not saved_ui()['auto_install'] and saved_ui()['update_route'] == 'GitHub'
+            assert not saved_ui()['auto_update'] and not saved_ui().get('auto_install') and saved_ui()['update_route'] == 'GitHub'
         colors = set()
         for accent in ('blue', 'green', 'rose', 'violet', 'teal'):
             selected = prefs('accent-' + accent, 'settings-appearance', 'accent-' + accent)

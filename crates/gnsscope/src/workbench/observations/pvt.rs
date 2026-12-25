@@ -1,7 +1,15 @@
 //! Compact PVT readout for the cursor epoch (two key/value columns).
 
-use super::{Model, NAV_DETAIL, clock, heading, kv, label, number, panel as instrument_frame};
+use super::{
+    ITEM_GAP, Model, READING_HEIGHT, RELATED_GAP, SECTION_RULE, analysis_section, clock, heading,
+    kv, number,
+};
 use rune::{El, col, el, row};
+
+// The adjacent history has the same space as seven readings, a rule, and
+// two quality rows. Its contents must never resize the pair during replay.
+pub(super) const BODY_HEIGHT: f32 =
+    9. * READING_HEIGHT + 2. * RELATED_GAP + SECTION_RULE + ITEM_GAP;
 
 pub(super) fn view(m: &Model) -> El {
     let t = m.t;
@@ -86,15 +94,16 @@ pub(super) fn view(m: &Model) -> El {
         None if m.has_run && m.telemetry => "No converged PVT fix in this run".into(),
         None => String::new(),
     };
-    instrument_frame(t)
-        .key("pvt-panel")
-        .gap(8.0)
-        .child(heading("PVT solution", "", t))
+    analysis_section("pvt-panel")
+        .child(
+            heading(t, super::Icon::Position, "PVT solution", note)
+                .min_h(crate::workbench::CONTROL_SIZE),
+        )
         .child(row().flex_wrap().gaps(8.0, 16.0).child(left).child(right))
-        .child(el().w_full().h(1.0).fill(t.grid))
+        .child(el().w_full().h(SECTION_RULE).fill(t.grid))
         .child(
             col()
-                .gap(4.0)
+                .gap(ITEM_GAP)
                 .child(
                     row()
                         .gaps(4.0, 16.0)
@@ -137,5 +146,4 @@ pub(super) fn view(m: &Model) -> El {
                         ),
                 ),
         )
-        .child(label(note, NAV_DETAIL, t.quiet).truncate())
 }

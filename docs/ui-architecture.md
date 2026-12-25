@@ -6,7 +6,7 @@ receiver results for live inspection and archived replay. The desktop and storag
 in [ADR-0006](adr/0006-rune-signal-workbench.md) and
 [ADR-0003](adr/0003-sqlite-processing-run-library.md).
 
-## L2C and L5 acquisition settings
+## L2C and L5 receiver settings
 
 In **New analysis**, choose **L2C → Positioning** or **L5**. Edit the coarse
 acquisition search in **Configuration**. The receiver rejects values between
@@ -19,6 +19,10 @@ interval increases work for satellites that have yet to lock.
 | Doppler half-width | 25–10000 Hz in 25 Hz steps, default 5000 Hz | 500–10000 Hz in 500 Hz steps, default 5000 Hz |
 | Min peak / mean | 15–100, default 15 | 3.4–100, default 3.4 |
 | Blind rescan | 160–60000 ms in 160 ms steps, default 11520 ms | 1000–60000 ms in 1000 ms steps, default 5000 ms |
+| Min power ratio | 6–100×, default 6×. The first symbol needs at least 14×. | 6–100×, default 6×. Three consecutive power or coherence failures end a tracking segment. |
+| Min range C/N₀ | 25–60 dB-Hz, default 25 | 25–60 dB-Hz, default 25 |
+| Min satellites | 4–32 after exclusions, default 4 | 4–32 after exclusions, default 4 |
+| Velocity residual | 0.01–10 m/s, default 10, inclusive | 0.01–10 m/s, default 10, exclusive |
 
 The frequency limit applies to coarse acquisition. Refinement and tracking can
 follow a carrier beyond it. Previously locked channels retain their recovery
@@ -26,13 +30,23 @@ schedule. With no locks, L5 searches all PRNs every second. Both receivers
 process the full recording and publish every 200 ms, including a shorter final
 epoch when necessary.
 
-New runs and queued jobs store the chosen search. **Copy to draft** restores
-the three values and **Run again** creates a separate record. Older L2C and L5
-records use the historical defaults above for display and reruns. Their stored
-L1 placeholders and results remain unchanged. Configurable L2C and L5 JSON
-presets use version 3. [Preset selection](../crates/gnsscope/src/workbench/draft.rs)
-uses version 4 for packed `.LS4` input and version 5 for either research-only L5
-policy, including packed input. Readers reject unsupported combinations.
+The [quality limits](../crates/gnss-core/src/receiver/cnav_quality.rs) apply to
+the selected signal. Both trackers divide prompt power by input energy over
+20 ms. The C/N₀ limit applies when forming pseudoranges. The receiver checks
+the distinct satellite count before and after solving. A velocity failure
+withholds velocity and clock drift while preserving position and time. The
+last row describes how each receiver treats equality at the configured limit.
+
+New runs and queued jobs store the chosen settings. **Copy to draft** restores
+all seven values and **Run again** creates a separate record. Earlier settings
+without `cnav_quality` retain the original limits. The reader ignores unused
+L1 fields and leaves existing rows and sidecars untouched.
+
+[Presets](../crates/gnsscope/src/workbench/draft.rs) with default limits retain
+version 3 for configurable CNAV search, version 4 for packed `.LS4` and version 5
+for either research-only L5 policy. With custom limits, L2C and strict L5 use
+version 6 and the research policies use version 7 for either input layout.
+The reader checks all four fields together and rejects a missing research policy.
 
 ## Standalone GPS L2C
 
@@ -403,12 +417,37 @@ Each sidebar draws a 1 pt divider inside a 6 pt resize target. The header, analy
 views, timeline, and status strip meet at shared edges. Keep these areas square
 and preserve their identities when a sidebar slides or reverses direction.
 
-Use the spacing constants in `workbench.rs` for new controls. Align content at
-12 pt from the edge, keep related controls 4 pt apart, and use 8 pt between
-related rows and 16 pt between groups. Apply the inset once per section. Charts
-share the section background, with grid lines and axes marking their data bounds.
-Small controls use a 6 pt radius. The satellite picker floats above the plots and
-keeps its own rounded boundary. Opening it must leave the data coordinates fixed.
+The analysis dock paints one continuous surface across its full width. Keep the
+square corners and column order of 0.8.4. The [shadcn/ui Item](https://ui.shadcn.com/docs/components/radix/item)
+and [Separator](https://ui.shadcn.com/docs/components/radix/separator) inform how
+the workbench identifies each section. `section_title` pairs a 16 pt icon with
+an accessible heading. `heading` adds a quieter reading, unit or time reference.
+Acquisition pairs the matching scan's peak/mean ratio with the run threshold.
+Overview places the ENU origin beside the PVT heading so the satellite table
+has more room. Lock counts and channel status remain readable as text.
+
+Use `analysis_section` with a 12 pt content inset and an 8 pt gap. `section_pair`
+and `section_stack` place a single 1 pt rule between neighbors, including when
+two columns collapse into a stack. The dock supplies the background. Plots may
+use the field color to mark their data bounds. Keep 4 pt between related actions
+and 16 pt between tool groups. The satellite picker floats over the plot with its
+own rounded boundary. Opening it must leave the data coordinates fixed.
+
+The [shared choices](../crates/gnsscope/src/workbench/controls.rs) use 24 pt
+targets with a 6 pt radius. `segment_bar` adds a 2 pt inset on each edge, bringing
+the group to the same 28 pt height as the adjacent tools. Exclusive choices,
+the eight analysis tabs and the Inspector and Configuration tabs share a neutral
+track and a raised selection with a
+1 pt outline and a soft shadow. In light mode the selection uses the panel
+surface. In dark mode it is lighter than the track. The active page icon picks
+up the accent. Label weight stays constant so a page change leaves each hit
+target in place. Narrow English layouts omit the page icons before reducing
+the text size. In the right dock, the tabs share one keyboard focus group and
+the snapshot pin remains a separate button. `choice_frame` marks the selected
+satellite with the accent outline. A line with a filled dot indicates a visible
+trace and a hollow dot indicates a hidden trace. In Tracking the frame itself is passive. Its
+two adjacent buttons toggle the trace and select the PRN respectively. Both
+retain their positions when the selection changes.
 
 ### Shared Rune controls
 
@@ -432,40 +471,73 @@ selection, typography and keyboard conventions to the existing dependency.
 
 | Control | Example in the workbench | What the caller owns |
 |---|---|---|
-| Buttons and help | [Icons](../crates/gnsscope/src/workbench/icons.rs) share `styled_button` across the toolbar, playback and A/B. `help_look(t)` enables pointer and focus help after 350 ms. | Supply the translated action, enabled state and shortcut. Disabled icons leave the focus order. A border indicates a marker awaiting placement and a dot indicates one already placed. |
-| Tabs and filters | [Page tabs](../crates/gnsscope/src/workbench/shell.rs) use `navigation(row(), t, active).role("tab")`. [Chart modes](../crates/gnsscope/src/workbench/diagnostics/widgets.rs) and [event filters](../crates/gnsscope/src/workbench/timeline/event_log.rs) share the selection treatment. | Set the key, accessible label, role and checked state. Use `activate_button` to handle Enter and Space before replay shortcuts. |
+| Buttons and help | [Icons](../crates/gnsscope/src/workbench/icons.rs) and text actions use [ButtonStyle](../crates/gnsscope/src/workbench/controls.rs). `help_look(t)` enables pointer and focus help after 350 ms. | Supply the translated action, enabled state and shortcut. Disabled icons leave the focus order. A border indicates a marker awaiting placement and a dot indicates one already placed. |
+| Tabs and filters | [Page tabs](../crates/gnsscope/src/workbench/shell.rs) use `segment_item(t, active).role("tab")` inside a `tablist`. [Chart modes](../crates/gnsscope/src/workbench/diagnostics/widgets.rs), receiver options and preferences use `text_segment` for exclusive choices. | Set the key, accessible label, role and checked state. Use `activate_button` to handle Enter and Space before replay shortcuts. |
 | Table sorting | [Satellite observations](../crates/gnsscope/src/workbench/observations/sats.rs) and the [acquisition log](../crates/gnsscope/src/workbench/diagnostics/acquisition.rs) share `sort_header`. Its 24 pt row places the arrow on the inner side of the label to keep numeric columns aligned. | Supply direction and action. Compact headings keep their full names in help. Sorting leaves the replay time and satellite selection alone. |
 | Replay | [Epoch controls](../crates/gnsscope/src/workbench/timeline.rs) serve L1 C/A, CM preview, L2C and L5. | Keep the signal-specific keys. Disable steps at either end and return keyboard focus to the available direction. |
-| Experiments and export | [Time basis](../crates/gnsscope/src/workbench/comparison/experiments/ui.rs) and [figure export](../crates/gnsscope/src/workbench/paper/panel.rs) use `icons::labeled_button` so the title and icon have one hit area. | A whole run row toggles selection. Show paging beyond five matches. Opening figure options focuses SVG and Escape restores the trigger. |
-| Text editors | [Commands](../crates/gnsscope/src/workbench/shell/palette.rs) uses `editor(t, &s.command, UI_BODY)` in its search row. [Run search](../crates/gnsscope/src/workbench/archive_view/controls.rs), [project names](../crates/gnsscope/src/workbench/archive_view/organizer.rs) and [annotations](../crates/gnsscope/src/workbench/research_view.rs) use `input_field` for a framed field. | Bind the appropriate `TextEdit`, editing callback, line policy, validation and submit action. Search restores focus to the magnifier on Escape. |
+| Experiments and export | [Time basis](../crates/gnsscope/src/workbench/comparison/experiments/ui.rs) uses `segment_item` and [figure export](../crates/gnsscope/src/workbench/paper/panel.rs) uses `icons::labeled_button`. The title and icon share a hit area. | A whole run row toggles selection. Show paging beyond five matches. Opening figure options focuses SVG and Escape restores the trigger. |
+| Text editors | [Commands](../crates/gnsscope/src/workbench/shell/palette.rs), [run search](../crates/gnsscope/src/workbench/archive_view/controls.rs), [project names](../crates/gnsscope/src/workbench/archive_view/organizer.rs) and [annotations](../crates/gnsscope/src/workbench/research_view.rs) use `input_field`. Fields share the button outline and focus ring but sit flush with the panel. | Bind the appropriate `TextEdit`, editing callback, line policy, validation and submit action. Search restores focus to the magnifier on Escape. |
 | Numeric input | `value_input(t, edit)` adds a 28 pt single-line monospace field for [Y limits](../crates/gnsscope/src/workbench/diagnostics/chart/controls.rs), [time jumps](../crates/gnsscope/src/workbench/timeline.rs), [receiver settings](../crates/gnsscope/src/workbench/config_view.rs), [experiments](../crates/gnsscope/src/workbench/comparison/experiments/ui.rs) and [figure ranges](../crates/gnsscope/src/workbench/paper/panel.rs). | Supply width, units, parsing and range checks. The Y editor retains the original floating-point value of an untouched bound. |
 | Menus and dialogs | [Run actions and confirmation](../crates/gnsscope/src/workbench/archive_view/menu.rs), [context menus](../crates/gnsscope/src/workbench/context_menu.rs), [acquisition picker](../crates/gnsscope/src/workbench/diagnostics/acquisition/explorer/picker.rs), [loss comparison](../crates/gnsscope/src/workbench/loss_view.rs), Commands and event filters use `popup(t)`. | Set the anchor, `menu`, `dialog` or `alertdialog` role, modal behavior, dismissal and focus return. The popup supplies an 8 pt radius, border, fill and shadow. |
 | Switches | Configuration and [Settings](../crates/gnsscope/src/workbench/preferences_view.rs) use `switch_indicator(t, enabled)` inside the labeled `switch` row. | Bind the checked state and action on the whole row. Draft changes and saved preferences have different owners. |
 | Empty states | [Runs](../crates/gnsscope/src/workbench/archive_view.rs), Commands, event results, [Overview](../crates/gnsscope/src/workbench/observations.rs) and [single-satellite tracking](../crates/gnsscope/src/workbench/diagnostics/chart/single.rs) use `empty_message(t, message)`. | Explain what is missing and add a remedy when available. An empty search offers **Show all runs**. A missing measurement stays `—`. |
 
-The [type styles](../crates/gnsscope/src/typography.rs) use 14 pt at weight 560
-for titles, 13 pt at 400 for interface text, 11.5 pt at 400 for detail and 12 pt
-at 450 with tabular digits for measurements. `AXIS_LABEL` is 10.5 pt at 540.
+The [type styles](../crates/gnsscope/src/typography.rs) use 14 pt at weight 610
+for titles, 13 pt at 400 for interface text and 11.5 pt at 400 for detail.
+Tables use 12 pt tabular digits at weight 450. `READING` keeps that size at
+weight 600 in the PVT and Inspector columns. `reading` tones down the unit
+within a single text element so the full value remains available to assistive
+technology. The peak ratio and selected tracking value use 14 pt at weight 630.
+`AXIS_LABEL` is 10.5 pt at weight 500.
 The palette is at most 560 pt wide and maintains 16 pt side margins in a 540 pt
 window. Its 48 pt search row stays above 32 pt action rows.
 
 ### Icon buttons
 
-GNSScope maintains [58 SVG paths](../crates/gnsscope/src/workbench/icons.rs).
+GNSScope maintains its [SVG paths](../crates/gnsscope/src/workbench/icons.rs) in one place.
 Rune parses each path on first use and draws it with the control's foreground.
 Most outlines use a round 1.65-unit stroke on a 20-unit grid. Play, Pause, Stop,
 More and Theme use solid shapes. A filled side of the window marks an open dock.
 The pin fills when Inspector holds an epoch. Marker borders indicate which tool
 is armed and corner dots identify placed markers.
 
-The usual 16 pt symbol sits in a 28 × 28 pt target. Narrow title bars keep the
-same glyph and reduce target width to 24 pt. `press_feedback` uses Rune's
-`press_scale` and `press_motion` on the button. A press scales the button to
-90% over 65 ms. `with_leading_icon` limits the movement on labeled controls to
-1.5%. Both return to full size over 135 ms with ease-out in each direction.
+`ButtonStyle::tool(false)` uses `Secondary` for standalone actions. The Settings
+gear, search, replay steps and export formats have a neutral fill, a 1 pt outline
+and a soft shadow at rest. Hover strengthens the outline. Keyboard focus adds
+a 1.5 pt ring. Disabled tools keep the outline and lose the shadow. The gear
+opens a separate window and returns to its idle appearance after release.
+
+`ButtonStyle::segment(false)` uses `Plain` inside a shared track. Both `tool(true)`
+and `segment(true)` use `Selected` with a stronger shadow and an accent icon.
+`Primary` fills Play and the main workflow action with the accent. `Danger`
+marks deletion confirmations. The A/B tools use a colored rim when armed and
+a corner dot after placement.
+
+Navigation, menus, switches and table rows share pointer and focus feedback.
+Only selected navigation entries and menu choices receive a raised background.
+Table rows keep their alternating fills, selection tint and column alignment
+during a press. A run and its actions menu share one hover region. Both
+Configuration and Settings use the same outlined switch and shadowed thumb.
+
+The usual 16 pt symbol sits in a 28 × 28 pt target. Compact title and replay
+bars keep at least 2 pt between controls and reduce icon target width to 24 pt.
+Play retains its 28 pt diameter. `grouped_icon` uses a 28 × 24 pt
+target inside `segment_bar` for acquisition zoom, chart tools and spectrum
+history. Each tool keeps its own action. Box zoom and the axis editor can be
+active together, as can waterfall and peak hold.
+
+The shared button uses Rune's `press_scale` and `press_motion` to shrink icons
+to 90% and labeled controls to 98.5% over 65 ms. Both return to full size over
+135 ms with ease-out in each direction.
 Rune keeps the original hit area and layout throughout. A release can change
 the selected tool or replay state immediately. The next press can start during
 the return animation.
+
+Analysis pages and menus fade in at their final coordinates with a 140 ms
+critically damped spring. Each page uses its existing scroll key, so replay
+steps keep the page in place. Menus anchor to a fixed parent while the pressed
+button returns to its normal size. Dismissal is immediate. Reduce Motion shows
+the final surface on the first frame.
 
 `Theme::for_window` reads the system and runtime motion preferences in both
 windows. Reduce Motion keeps the press highlight and skips scaling and the
@@ -479,12 +551,16 @@ control's shortcut. See the [native frame checks](validation/0.8.3/README.md#ico
 The [tracking legend](../crates/gnsscope/src/workbench/diagnostics/chart/controls.rs)
 uses `prn_button` for selection and `trace_button` for visibility. The former
 also serves Navigation and the single-satellite view. The latter handles the
-other time-series legends. Each tracking entry reserves a 26 pt trace target
+other time-series legends. Each tracking entry reserves a 24 pt trace target
 beside a 78 pt label with a reading or a 32 pt label with the PRN alone. Both
-are 22 pt high. The pane width determines the layout before the first click.
+are 24 pt high. The pane width determines the layout before the first click.
 The tooltip retains the value and unit in both layouts.
 
 Time plots and the FFT spectrum share [major grid lines and tick placement](../crates/gnsscope/src/workbench/diagnostics/chart/axis.rs).
+Small ticks connect the labels to the axes. The zero line has more contrast
+than the grid. Tracking and C/N₀ history draw a ring at the selected satellite's
+cursor sample. Missing samples leave a gap, including at the cursor. The
+compact Tracking view reserves room for the time labels under the Y editor.
 The timeline ruler uses the same label style. Vertical endpoints use
 `Span::bound_text` so a coarse tick step preserves a fractional limit. The
 [interaction state](../crates/gnsscope/src/workbench/diagnostics/chart/interaction.rs)
@@ -495,7 +571,18 @@ event classification, acquisition grids and sky geometry. These controls leave
 the receiver's stored measurements and selected PVT solution unchanged.
 
 At 769 pt of analysis width and above, Overview shows the position readout
-beside C/N₀ history. The history heading carries the mean at the cursor.
+beside C/N₀ history. Both use the 183 pt body height of the PVT readings.
+The history heading shows the mean at the cursor when space allows and keeps
+the unit in compact layouts. Rows and bars fit nine and eight satellites per
+page respectively. The overlay shows all curves and reserves at most two rows
+for its legend. Losing lock leaves the next satellite in place. Wheel input
+and the paging arrows scroll just the overflowing rows or legend, keeping
+the axis, PVT readings and satellite table stationary. Changing the mode or
+selecting a satellite on the sky plot or in the table reveals its entry in
+that pane. The sky plot reserves space for the selected satellite's readings.
+
+On the Position page the GPS and UTC values each
+have a 176 pt minimum width and move to separate lines when necessary.
 In a single column, six summary values sit in two aligned rows above the sky
 plot. Short viewports fit the labels beside the values when the example guide
 or a second pane reduces the available height.
@@ -576,12 +663,14 @@ annotations, preferences and WAL overhead.
 
 ### Updates and exit
 
-`interface.auto_update` controls the launch check. `auto_install` independently
-grants automatic download and installation. Both default to false. Enabling
-installation enables checks and disabling checks withdraws both permissions.
+`interface.auto_update` controls the launch check and defaults to false. Manual
+and enabled launch checks download a supported stable update, verify it and
+schedule it for a safe quit. Old `auto_install` values are ignored. Switching
+off launch checks stops only an update started at launch. Switching routes or
+a failed settings write cancels the download and invalidates late callbacks.
 The retained settings window receives worker callbacks even while hidden.
-Headless runs skip automatic requests. Switching routes, withdrawing permission
-or a failed settings write cancels active downloads and invalidates late callbacks.
+Headless runs skip automatic requests. Browser downloads appear only for
+unsupported packages or recovery after an error.
 
 `update_route` defaults to `GitHub`. Selecting `GhProxy` relays public requests
 through `gh-proxy.com`. The [updater](../crates/gnsscope/src/updates.rs) derives

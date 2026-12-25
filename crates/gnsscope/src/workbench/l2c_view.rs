@@ -314,10 +314,10 @@ pub(super) fn view(s: &State, data: &Snapshot, t: Theme) -> El {
         .center_y()
         .gap(RELATED_GAP)
         .flex_wrap()
-        .child(literal(
+        .child(section_title(
+            t,
+            Icon::Signal,
             if data.l5 { "GPS-L5" } else { "GPS-L2C" },
-            TITLE,
-            t.ink,
         ))
         .child(
             literal(
@@ -379,7 +379,7 @@ pub(super) fn view(s: &State, data: &Snapshot, t: Theme) -> El {
         .child(timeline::epoch_controls(
             s,
             t,
-            ITEM_GAP,
+            false,
             ["l2c-first", "l2c-prev", "l2c-next", "l2c-last"],
         ))
         .child(
@@ -402,7 +402,9 @@ pub(super) fn view(s: &State, data: &Snapshot, t: Theme) -> El {
             )
             .key("cursor-time"),
         );
-    let mut body = panel(t).key("l2c-diagnostics").child(bar).child(divider(t));
+    let mut body = analysis_section("l2c-diagnostics")
+        .child(bar)
+        .child(divider(t));
     if data.is_l5_v01() {
         body = body.child(v01_notice(s, t).key("l5-v01-notice"));
     }
@@ -434,15 +436,14 @@ pub(super) fn view(s: &State, data: &Snapshot, t: Theme) -> El {
         body = body.child(controls);
     }
     if !data.l5 || e.solution.is_some() {
-        body = body.child(solution(s, e, t));
+        body = body
+            .child(section_rule(t))
+            .child(section_title(t, Icon::Position, "PVT solution"))
+            .child(solution(s, e, t));
     }
     body
-        .child(divider(t))
-        .child(label(
-            l.choose("Satellite observations", "卫星观测量"),
-            TITLE,
-            t.ink,
-        ))
+        .child(section_rule(t))
+        .child(section_title(t, Icon::Table, l.choose("Satellite observations", "卫星观测量")))
         .child(satellites(s, e, data.sigma_column, t))
         .child(literal(if data.l5 {
             l.choose("C/N₀ comes from Q5. Health shows the broadcast MT10 flags. Used marks satellites in the position fix.",

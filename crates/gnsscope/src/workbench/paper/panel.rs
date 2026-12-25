@@ -355,16 +355,15 @@ fn parts(
             "png" => l.choose("High resolution PNG", "高分辨率 PNG"),
             _ => l.choose("Vector figure on white", "白底矢量论文图"),
         };
-        let button = navigation(el(), t, false)
+        let button = ButtonStyle::Secondary
+            .row(t, disabled)
             .key(format!("paper-{ext}"))
             .label(&name)
             .help(help)
-            .disabled(disabled)
-            .focusable(!disabled)
+            .help_delay(HELP_DELAY)
             .px(RELATED_GAP)
-            .h(CONTROL_SIZE)
             .center()
-            .child(literal(name, MONO, if disabled { t.quiet } else { t.ink }));
+            .child(literal(name, MONO, ButtonStyle::Secondary.ink(t, disabled)));
         let get = prepare.clone();
         let stem = owner.clone();
         formats = formats.child(activate_button(button, move |s, tx| {

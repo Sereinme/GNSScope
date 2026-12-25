@@ -1,6 +1,5 @@
 //! Navigation page: bit sync, subframes, ephemeris and the time they provide.
 use super::data::{Timebase, subframe_arrivals};
-use super::section_rule;
 use super::widgets::{
     Action, Column, Table, TableRow, card, cell, event_log, heading, missing, prn_chips,
     scrubbable, stat, table,
@@ -9,19 +8,19 @@ use super::widgets::{
 use crate::State;
 use crate::i18n;
 use crate::telemetry::{NavDiag, Telemetry};
+use crate::workbench::section_rule;
 use crate::workbench::{
-    CONTROL_RADIUS, GROUP_GAP, ITEM_GAP, Icon, MONO, NAV_DETAIL, PANEL_INSET, PLOT_PAD,
-    RELATED_GAP, SatelliteFocus, TITLE, Theme, grid, icon_button, label, locked, scale_x,
+    CONTROL_RADIUS, ITEM_GAP, Icon, MONO, NAV_DETAIL, PANEL_INSET, PLOT_PAD, RELATED_GAP,
+    SECTION_RULE, SatelliteFocus, Theme, grid, icon_button, label, locked, scale_x, section_pair,
+    section_stack, section_title,
 };
-use rune::{El, Shape, canvas_with, col, el, row};
+use rune::{El, Shape, canvas_with, col, row};
 use std::collections::BTreeMap;
-
-const COLUMN_RULE: f32 = 1.0;
 
 pub(super) fn view(state: &crate::workspace::Analysis<'_>, t: Theme, stacked: bool) -> El {
     let Some(run) = state.display_run() else {
-        return card(t, "navigation-empty")
-            .child(heading(t, "Navigation", "NO DATA"))
+        return card("navigation-empty")
+            .child(heading(t, Icon::Navigate, "Navigation", "NO DATA"))
             .child(missing(t, "Open a recording or run the example"));
     };
     let base = Timebase::of(run, state.shown_settings());
@@ -46,9 +45,9 @@ pub(super) fn view(state: &crate::workspace::Analysis<'_>, t: Theme, stacked: bo
     ];
     // Allow for the table's gutters and a little room beyond the minimum columns.
     let min_status_width =
-        super::widgets::table_width(&columns) + 2.0 * (RELATED_GAP + PANEL_INSET) + GROUP_GAP;
+        super::widgets::table_width(&columns) + 2.0 * (RELATED_GAP + PANEL_INSET);
     let side_width = (t.content_width * 0.32).clamp(304.0, 420.0);
-    let status_width = t.content_width - COLUMN_RULE - side_width;
+    let status_width = t.content_width - SECTION_RULE - side_width;
     let stacked = stacked || status_width < min_status_width;
     let table_theme = Theme {
         content_width: if stacked {
@@ -58,7 +57,7 @@ pub(super) fn view(state: &crate::workspace::Analysis<'_>, t: Theme, stacked: bo
         },
         ..t
     };
-    let status = card(t, "navigation-channels")
+    let status = card("navigation-channels")
         .child(
             row()
                 .key("navigation-channels-heading")
@@ -66,7 +65,7 @@ pub(super) fn view(state: &crate::workspace::Analysis<'_>, t: Theme, stacked: bo
                 .justify_between()
                 .flex_wrap()
                 .gap(RELATED_GAP)
-                .child(label("Navigation message", TITLE, t.ink))
+                .child(section_title(t, Icon::Navigate, "Navigation message"))
                 .child(
                     row()
                         .center_y()
@@ -108,40 +107,16 @@ pub(super) fn view(state: &crate::workspace::Analysis<'_>, t: Theme, stacked: bo
     );
     let events = event_log(state, t, "navigation-events", &["NAV"]);
     if stacked {
-        col()
-            .child(status)
-            .child(section_rule(t))
-            .child(global)
-            .child(section_rule(t))
-            .child(symbols)
-            .child(section_rule(t))
-            .child(timeline)
-            .child(section_rule(t))
-            .child(events)
+        section_stack(t, [status, global, symbols, timeline, events])
     } else {
-        col()
-            .child(
-                row()
-                    .child(
-                        col()
-                            .min_w(0.0)
-                            .grow(1.0)
-                            .child(status)
-                            .child(section_rule(t))
-                            .child(timeline),
-                    )
-                    .child(el().w(COLUMN_RULE).fill(t.grid))
-                    .child(
-                        col()
-                            .w(side_width)
-                            .min_w(side_width)
-                            .child(global)
-                            .child(section_rule(t))
-                            .child(symbols),
-                    ),
-            )
-            .child(section_rule(t))
-            .child(events)
+        let columns = section_pair(
+            t,
+            section_stack(t, [status, timeline]).grow(1.0),
+            section_stack(t, [global, symbols])
+                .w(side_width)
+                .min_w(side_width),
+        );
+        section_stack(t, [columns, events])
     }
 }
 
@@ -215,7 +190,8 @@ fn rows(
 }
 
 fn global_card(telemetry: Option<&Telemetry>, t: Theme) -> El {
-    let card = card(t, "navigation-global").child(heading(t, "Decoded parameters", "AT CURSOR"));
+    let card =
+        card("navigation-global").child(heading(t, Icon::Table, "Decoded parameters", "AT CURSOR"));
     let Some(telemetry) = telemetry else {
         return card.child(missing(t, "Open a recording or run the example"));
     };
@@ -323,7 +299,7 @@ fn symbols_card(
 ) -> El {
     let (candidates, nav) = soft_symbols(channels, focus_prn);
     let title = nav.map_or("—".into(), |nav| format!("G{:02}", nav.prn));
-    let card = card(t, "navigation-symbols").child(heading(t, "Soft symbols", title));
+    let card = card("navigation-symbols").child(heading(t, Icon::Signal, "Soft symbols", title));
     let Some(nav) = nav else {
         return card.child(missing(
             t,
@@ -395,8 +371,12 @@ fn timeline_card(
     cursor_x: Option<f32>,
     duration_ms: usize,
 ) -> El {
-    let card =
-        card(t, "navigation-timeline").child(heading(t, "Subframe arrivals", "DRAG TO SCRUB"));
+    let card = card("navigation-timeline").child(heading(
+        t,
+        Icon::Clock,
+        "Subframe arrivals",
+        "DRAG TO SCRUB",
+    ));
     if arrivals.is_empty() {
         return card.child(missing(
             t,

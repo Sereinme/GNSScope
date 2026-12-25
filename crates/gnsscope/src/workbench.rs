@@ -7,6 +7,8 @@ mod cm_view;
 pub(crate) mod comparison;
 mod config_view;
 mod context_menu;
+mod controls;
+use controls::{ButtonStyle, choice_chip, choice_frame, segment_bar, text_segment};
 mod l2c_view;
 pub(crate) use context_menu::ContextMenu;
 pub(crate) mod diagnostics;
@@ -28,7 +30,8 @@ use crate::{
     i18n,
     preferences::{Palette, Preferences},
     typography::{
-        BODY, CAPTION, MONO, NAV_ACTIVE, NAV_DETAIL, NAV_LABEL, SECTION, TITLE, UI_BODY, UI_DETAIL,
+        BODY, CAPTION, KEY_READING, MONO, NAV_ACTIVE, NAV_DETAIL, NAV_LABEL, READING,
+        READING_LABEL, SECTION, TITLE, UI_BODY, UI_DETAIL,
     },
 };
 mod timeline;
@@ -47,10 +50,14 @@ const ITEM_GAP: f32 = 4.0;
 const RELATED_GAP: f32 = 8.0;
 const GROUP_GAP: f32 = 16.0;
 const CONTROL_RADIUS: f32 = 6.0;
+const SECTION_RULE: f32 = 1.;
 const CONTROL_SIZE: f32 = 28.;
 const PLOT_PAD: f32 = 7.0;
 const SPECTRUM_FLOOR: f32 = -100.0;
-const AXIS_LABEL: TextStyle = TextStyle::new(10.5, 540.0).mono().tracking(0.08);
+const AXIS_LABEL: TextStyle = TextStyle::new(10.5, 500.0)
+    .mono()
+    .features("'tnum' 1")
+    .tracking(0.08);
 
 #[derive(Clone, Copy)]
 struct Theme {
@@ -74,6 +81,39 @@ struct Theme {
 }
 
 impl Theme {
+    fn subtle(self) -> Color {
+        self.panel
+            .mix(self.ink, if self.light { 0.065 } else { 0.020 })
+    }
+
+    fn outline(self) -> Color {
+        self.ink.alpha(if self.light { 0.12 } else { 0.10 })
+    }
+
+    fn hover_outline(self) -> Color {
+        self.ink.alpha(0.24)
+    }
+
+    // Transparent guides retain their contrast on both panel and field fills.
+    fn plot_grid(self) -> Color {
+        self.ink.alpha(if self.light { 0.072 } else { 0.085 })
+    }
+
+    fn plot_axis(self) -> Color {
+        self.ink.alpha(if self.light { 0.24 } else { 0.22 })
+    }
+
+    /// Only the new keyed surface fades in. The old surface and its input
+    /// targets leave together, even when several tabs are chosen in one frame.
+    fn enter(self, opacity: f32) -> Transition {
+        let mut transition = Transition::none();
+        if !self.reduced_motion {
+            transition.insertion.opacity = opacity;
+            transition.springs.enter = rune::Spring::new(0.14, 0.);
+        }
+        transition
+    }
+
     fn for_window<S: 'static>(ui: Preferences, cx: &Cx<S>) -> Self {
         Self {
             reduced_motion: cx.system_reduced_motion() || cx.is_reduced_motion(),
@@ -204,6 +244,36 @@ impl SatelliteFocus {
             normal
         }
     }
+
+    /// Separate the sample from the cursor line. A ring also identifies the
+    /// selected trace without relying on hue. Draw only for a reported sample.
+    fn cursor_mark(
+        self,
+        shape: Shape,
+        [x, y]: [f32; 2],
+        prn: u8,
+        ink: Color,
+        background: Color,
+        radius: f32,
+    ) -> Shape {
+        let disk = |shape: Shape, r: f32, color| {
+            shape.rounded_rect([x - r, y - r, r * 2., r * 2.], r, color)
+        };
+        if self.muted(prn) {
+            return disk(shape, radius * 0.64, ink);
+        }
+        let r = if self.selected(prn) {
+            radius * 1.4
+        } else {
+            radius
+        };
+        let shape = disk(disk(shape, r + 1., background), r, ink);
+        if self.selected(prn) {
+            disk(shape, r * 0.4, background)
+        } else {
+            shape
+        }
+    }
 }
 
 fn satellite_gray(t: Theme) -> Color {
@@ -230,20 +300,41 @@ fn source_title(source: &Source) -> String {
 fn literal(value: impl Into<String>, style: TextStyle, ink: Color) -> El {
     text(value.into()).font(style).color(ink)
 }
-fn editor(t: Theme, edit: &rune::TextEdit, style: TextStyle) -> El {
+
+/// Preserve the original string for accessibility, copying and right alignment.
+/// Only style a unit attached to one number, never a timestamp or compound label.
+fn reading(t: Theme, value: String, ink: Color) -> El {
+    if value == "—" {
+        return literal(value, MONO, t.quiet);
+    }
+    let unit = value.find(|c: char| !c.is_ascii_digit() && !matches!(c, '+' | '-' | '−' | '.'));
+    if unit == Some(0) {
+        return literal(value, MONO, ink);
+    }
+    if let Some(start) = unit.filter(|&start| {
+        matches!(
+            &value[start..],
+            "°" | " m" | " m/s" | " s" | " ms" | " Hz" | " dB-Hz" | " chip" | "×" | " %"
+        )
+    }) {
+        let span = rune::Span::new(start, value.len())
+            .weight(450.)
+            .size(11.)
+            .color(t.quiet);
+        return literal(value, READING, ink).spans([span]);
+    }
+    literal(value, READING, ink)
+}
+fn input_field(t: Theme, edit: &rune::TextEdit, style: TextStyle) -> El {
     rune::text_input(edit, style)
         .min_w(0.)
         .padding(6.)
         .color(t.ink)
-}
-
-fn input_field(t: Theme, edit: &rune::TextEdit, style: TextStyle) -> El {
-    editor(t, edit, style)
         .radius(CONTROL_RADIUS)
-        .fill(t.field)
-        .hover(t.ink.alpha(0.055))
-        .border(1., t.border)
-        .focus_ring(1., 0., t.cyan)
+        .fill(if t.light { t.panel } else { t.field })
+        .border(1., t.outline())
+        .hover_border(t.hover_outline())
+        .focus_ring(1.5, 0., t.cyan)
 }
 
 fn value_input(t: Theme, edit: &rune::TextEdit) -> El {
@@ -253,35 +344,110 @@ fn value_input(t: Theme, edit: &rune::TextEdit) -> El {
 fn empty_message(t: Theme, message: impl Into<String>) -> El {
     label(message, BODY, t.quiet).min_w(0.).wrap()
 }
-fn panel(t: Theme) -> El {
-    col().padding(PANEL_INSET).gap(RELATED_GAP).fill(t.panel)
+// The analysis dock paints a single surface. Two adjacent insets supply the
+// entire space between instruments, even when columns collapse into a stack.
+fn panel() -> El {
+    col().min_w(0.).padding(PANEL_INSET).gap(RELATED_GAP)
+}
+
+fn analysis_section(key: &'static str) -> El {
+    panel().key(key)
+}
+
+fn section_title(t: Theme, icon: Icon, title: impl Into<String>) -> El {
+    row()
+        .center_y()
+        .gap(6.)
+        .min_h(20.)
+        .child(icon.draw(16., t.muted))
+        .child(label(title, TITLE, t.ink).role("heading"))
+}
+
+fn heading(t: Theme, icon: Icon, title: &str, detail: impl Into<String>) -> El {
+    let detail = detail.into();
+    row()
+        .center_y()
+        .justify_between()
+        .flex_wrap()
+        .gaps(ITEM_GAP, RELATED_GAP)
+        .child(section_title(t, icon, title))
+        .children((!detail.is_empty()).then(|| label(detail, NAV_DETAIL, t.quiet).wrap()))
+}
+
+fn section_rule(t: Theme) -> El {
+    el().w_full().h(SECTION_RULE).fill(t.grid)
+}
+
+fn section_stack(t: Theme, sections: impl IntoIterator<Item = El>) -> El {
+    let mut stack = col().min_w(0.);
+    for (i, section) in sections.into_iter().enumerate() {
+        if i != 0 {
+            stack = stack.child(section_rule(t));
+        }
+        stack = stack.child(section);
+    }
+    stack
+}
+
+fn section_pair(t: Theme, left: El, right: El) -> El {
+    row()
+        .min_w(0.)
+        .child(left)
+        .child(el().w(SECTION_RULE).fill(t.grid))
+        .child(right)
+}
+
+fn badge(t: Theme, ink: Color, content: El) -> El {
+    row()
+        .center_y()
+        .gap(ITEM_GAP)
+        .px(6.)
+        .h(19.)
+        .radius(CONTROL_RADIUS)
+        .fill(ink.alpha(if t.light { 0.08 } else { 0.12 }))
+        .child(content)
+}
+
+fn table_header(t: Theme) -> El {
+    row()
+        .role("row")
+        .center_y()
+        .h(24.)
+        .fill(t.subtle())
+        .radius(CONTROL_RADIUS)
+}
+
+fn row_fill(t: Theme, selected: bool, index: usize) -> Color {
+    if selected {
+        selection_fill(t, true)
+    } else if index % 2 == 1 {
+        t.ink.alpha(if t.light { 0.022 } else { 0.029 })
+    } else {
+        Color::TRANSPARENT
+    }
 }
 fn popup(t: Theme) -> El {
-    col().radius(8.).fill(t.chrome).border(1., t.border).shadow(
-        4.,
-        16.,
-        Color::BLACK.alpha(if t.light { 0.16 } else { 0.45 }),
-    )
+    col()
+        .transition(t.enter(0.45))
+        .radius(8.)
+        .fill(t.chrome)
+        .border(1., t.border)
+        .shadow(
+            4.,
+            16.,
+            Color::BLACK.alpha(if t.light { 0.16 } else { 0.45 }),
+        )
 }
 fn selection_fill(t: Theme, selected: bool) -> Color {
     if selected {
-        t.ink.alpha(if t.light { 0.075 } else { 0.10 })
+        t.cyan.alpha(if t.light { 0.095 } else { 0.125 })
     } else {
         Color::TRANSPARENT
     }
 }
 
 fn navigation(control: El, t: Theme, selected: bool) -> El {
-    control
-        .role("button")
-        .focusable(true)
-        .focus_ring(1., 0., t.cyan)
-        .cursor(Cursor::Pointer)
-        .hover_group()
-        .radius(CONTROL_RADIUS)
-        .fill(selection_fill(t, selected))
-        .hover(t.ink.alpha(0.055))
-        .press(t.ink.alpha(0.10))
+    controls::row_target(control, t, selected).role("button")
 }
 
 /// Keep numeric headings right-aligned with their values when sorting changes.
@@ -334,12 +500,20 @@ fn switch_indicator(t: Theme, enabled: bool) -> El {
         .h(20.)
         .px(3.)
         .radius(10.)
-        .fill(if enabled { t.cyan } else { t.quiet.alpha(0.46) })
+        .border(1., t.outline())
+        .fill(if enabled { t.cyan } else { t.quiet.alpha(0.40) })
         .child(el().w(if enabled { 14. } else { 0. }))
         .child(
             el().size(14., 14.)
                 .radius(7.)
-                .fill(if enabled { t.base } else { t.panel }),
+                .fill(if enabled {
+                    t.base
+                } else if t.light {
+                    t.panel
+                } else {
+                    t.ink
+                })
+                .shadow(1., 2., Color::BLACK.alpha(0.16)),
         )
 }
 fn divider(t: Theme) -> El {
@@ -391,59 +565,27 @@ fn button(t: Theme, key: &'static str, title: &'static str, accent: bool, disabl
             | "load-settings"
             | "save-settings"
     );
-    let primary = accent && !disabled;
-    let fill = if primary { t.cyan } else { Color::TRANSPARENT };
-    let fg = if disabled {
-        t.quiet.mix(t.panel, 0.28)
-    } else if primary {
-        if t.light { t.panel } else { t.base }
-    } else if tool {
-        t.muted
-    } else {
-        t.ink
+    let style = match key {
+        _ if accent => ButtonStyle::Primary,
+        "research-confirm-delete" => ButtonStyle::Danger,
+        _ => ButtonStyle::Secondary,
     };
+    let fg = style.ink(t, disabled);
     let icon = match key {
         "choose-data" => Some(Icon::Folder),
         "start-analysis" | "launch-file" => Some(Icon::Play),
         "pin-baseline" => Some(Icon::Pin),
         _ => None,
     };
-    let mut control = row()
+    let control = style
+        .row(t, disabled)
         .key(key)
-        .role("button")
         .label(i18n::tr(title))
-        .disabled(disabled)
-        .focusable(!disabled)
-        .cursor(if disabled {
-            Cursor::Default
-        } else {
-            Cursor::Pointer
-        })
         .center()
         .gap(ITEM_GAP)
         .px(if tool { 7. } else { 11. })
-        .h(CONTROL_SIZE)
-        .radius(CONTROL_RADIUS)
-        .fill(fill)
-        .hover(if disabled {
-            fill
-        } else if primary {
-            t.cyan.mix(t.ink, 0.10)
-        } else {
-            t.ink.alpha(0.08)
-        })
-        .press(if disabled {
-            fill
-        } else if primary {
-            t.cyan.mix(t.base, 0.14)
-        } else {
-            t.ink.alpha(0.16)
-        })
-        .focus_ring(1.5, 1., t.cyan);
-    if let Some(glyph) = icon {
-        control = icons::with_leading_icon(control, t, glyph, fg, disabled);
-    }
-    let font = TextStyle::new(12., if primary { 540. } else { 440. }).lh(16.);
+        .children(icon.map(|glyph| glyph.draw(16., fg)));
+    let font = TextStyle::new(12., if accent { 540. } else { 440. }).lh(16.);
     control.child(label(title, font, fg))
 }
 
@@ -570,8 +712,7 @@ fn spectrum_panel(state: &State, t: Theme, compact: bool) -> El {
                     t,
                 )),
         );
-    panel(t)
-        .key("spectrum-panel")
+    analysis_section("spectrum-panel")
         .child(
             row()
                 .justify_between()
@@ -580,7 +721,7 @@ fn spectrum_panel(state: &State, t: Theme, compact: bool) -> El {
                 .child(
                     col()
                         .gap(ITEM_GAP)
-                        .child(label("Spectrum", TITLE, t.ink))
+                        .child(section_title(t, Icon::Signal, "Spectrum"))
                         .child(label("Power per FFT bin (dBFS) · MHz", BODY, t.muted)),
                 )
                 .child(label("256-POINT FFT", CAPTION, t.cyan)),
@@ -629,9 +770,8 @@ fn inspector_panel(state: &State, t: Theme) -> El {
             )
         },
     );
-    panel(t)
-        .key("inspector-panel")
-        .child(label("Receiver", TITLE, t.ink))
+    analysis_section("inspector-panel")
+        .child(section_title(t, Icon::Filters, "Receiver"))
         .child(
             row()
                 .center_y()
@@ -692,15 +832,19 @@ fn grid(width: f32, height: f32, columns: usize, rows: usize, t: Theme) -> Shape
     for column in 0..=columns {
         let x = scale_x(column as f32 / columns as f32, width);
         let ink = if column == columns / 2 {
-            t.border
+            t.plot_axis()
         } else {
-            t.grid
+            t.plot_grid()
         };
         shape = shape.stroke(vec![[x, PLOT_PAD], [x, height - PLOT_PAD]], 1.0, ink);
     }
     for row in 0..=rows {
         let y = scale_y(row as f32, 0.0, rows as f32, height);
-        shape = shape.stroke(vec![[PLOT_PAD, y], [width - PLOT_PAD, y]], 1.0, t.grid);
+        shape = shape.stroke(
+            vec![[PLOT_PAD, y], [width - PLOT_PAD, y]],
+            1.0,
+            t.plot_grid(),
+        );
     }
     shape
 }

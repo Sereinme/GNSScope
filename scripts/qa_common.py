@@ -121,6 +121,11 @@ def valid_version(value):
     return isinstance(value, str) and SEMVER.fullmatch(value) is not None
 
 
+def legacy_update_controls(version):
+    """0.8.3 and 0.8.4 exposed a separate installation switch."""
+    return version.split('-', 1)[0].split('+', 1)[0] in ('0.8.3', '0.8.4')
+
+
 def manifest_version(path=MANIFEST):
     """Read a literal [package] version without requiring tomllib on Python 3.9."""
     path = Path(path)

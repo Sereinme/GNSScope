@@ -1,14 +1,14 @@
 use super::sidebar::*;
 use super::{
-    CONTROL_RADIUS, CONTROL_SIZE, ITEM_GAP, Icon, MONO, NAV_DETAIL, RELATED_GAP, TITLE, Theme,
-    UI_BODY, UI_DETAIL, button, divider, dot, icon_button, icons, label, scroll_pane,
+    ButtonStyle, CONTROL_SIZE, ITEM_GAP, Icon, MONO, NAV_DETAIL, RELATED_GAP, TITLE, Theme,
+    UI_BODY, UI_DETAIL, button, divider, dot, icon_button, label, scroll_pane,
 };
 use super::{ReplayFeedback, activate_button, literal, source_title};
 use crate::archive::{Outcome, Record, SnapshotSize};
 use crate::i18n;
 use crate::preferences::Language;
 use crate::{ARCHIVE_PAGE_SIZE, Dock, Selection, State, Status};
-use rune::{Color, Cursor, El, col, el, row};
+use rune::{Color, El, col, el, row};
 
 mod controls;
 pub(crate) use controls::open_search;
@@ -372,12 +372,7 @@ fn event_marker(t: Theme, selected: bool, first: bool, last: bool) -> El {
 }
 
 fn entry_row(t: Theme, selected: bool) -> El {
-    row()
-        .center_y()
-        .hover_group()
-        .radius(NAV_RADIUS)
-        .hover(t.ink.alpha(0.055))
-        .fill(selection_fill(t, selected))
+    super::controls::navigation_surface(row().center_y().hover_group(), t, selected)
 }
 
 fn row_ink(t: Theme, selected: bool) -> Color {
@@ -385,14 +380,14 @@ fn row_ink(t: Theme, selected: bool) -> Color {
 }
 
 fn nav_action(t: Theme, icon: Icon, name: &str, selected: bool) -> El {
-    icons::with_leading_icon(navigation(row(), t, selected), t, icon, t.muted, false)
+    ButtonStyle::tool(selected)
+        .row(t, false)
+        .child(icon.draw(16., if selected { t.cyan } else { t.muted }))
         .label(name)
         .help(name)
         .help_delay(super::HELP_DELAY)
-        .h(CONTROL_SIZE)
         .px(RELATED_GAP)
         .gap(RELATED_GAP)
-        .center_y()
         .child(
             literal(name, ROW_LABEL, t.ink)
                 .min_w(0.)
@@ -402,7 +397,8 @@ fn nav_action(t: Theme, icon: Icon, name: &str, selected: bool) -> El {
 }
 
 fn entry_button(t: Theme, selected: bool) -> El {
-    row()
+    // Hover belongs to the whole entry, including the adjacent actions menu.
+    super::controls::row_action(row(), t)
         .center_y()
         .min_w(0.)
         .w(0.)
@@ -413,14 +409,9 @@ fn entry_button(t: Theme, selected: bool) -> El {
         } else {
             String::new()
         })
-        .focusable(true)
-        .focus_ring(1.0, 0., t.cyan)
-        .cursor(Cursor::Pointer)
         .gap(RELATED_GAP)
         .pl(RELATED_GAP)
         .h(CONTROL_SIZE)
-        .radius(NAV_RADIUS)
-        .press(t.ink.alpha(0.10))
 }
 fn status(name: &str, ink: Color) -> El {
     row()
