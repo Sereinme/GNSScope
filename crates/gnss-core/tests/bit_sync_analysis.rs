@@ -7,6 +7,9 @@ use gnss_data::gps_l1ca::{CODE_LENGTH, PRN_CODES};
 use num_complex::Complex;
 use std::f64::consts::TAU;
 
+#[path = "support/cttc.rs"]
+mod cttc;
+
 const FS: f64 = 4_000_000.0;
 const PREAMBLE_BITS: [u8; 8] = [1, 0, 0, 0, 1, 0, 1, 1];
 
@@ -285,10 +288,8 @@ fn test_synthetic_subframe_decode() {
 fn test_real_data_nav_sync() {
     use gnss_core::acquisition::{PcpsAcquisition, PcpsConfig};
     use gnss_core::io::{IqFormat, IqReader};
-    const DATA_FILE: &str =
-        "../../data/2013_04_04_GNSS_SIGNAL_at_CTTC_SPAIN/2013_04_04_GNSS_SIGNAL_at_CTTC_SPAIN.dat";
     let spm = FS as usize / 1000;
-    let mut reader = IqReader::open(DATA_FILE, IqFormat::Int16).unwrap();
+    let mut reader = IqReader::open(cttc::recording(), IqFormat::Int16).unwrap();
     let total = (30.0 * FS) as usize;
     let mut signal = vec![Complex::new(0.0, 0.0); total];
     reader.read(&mut signal, total).unwrap();

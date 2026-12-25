@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
 """One release pass, no A/B aggregation. Run from any directory with Python 3 on macOS/Linux."""
 import argparse
-import datetime
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,25 +10,15 @@ import subprocess
 import sys
 import time
 
-ROOT = Path(__file__).resolve().parents[1]
-OUT = ROOT / 'target/rc070/bench'
-CTTC = '2013_04_04_GNSS_SIGNAL_at_CTTC_SPAIN'
+from qa_common import LABSAT, LABSAT_L1_SHA256, ROOT, checkpointed, cttc_iq, digest, new_output
+
 MODES = ('serial', 'acq', 'track', 'both')
 FILES = {
-    'cttc': (ROOT / 'target/rc060/verified/data' / CTTC / (CTTC + '.dat'),
+    'cttc': (cttc_iq(),
              '6489a6630784478f144f20bf872848410dee3b54a20fd8d1bdd9258afccf2976'),
     'nav': ('brdc0940.13n', '60ca01fd56d7fe0a1d0bdeb83c6b6f0a93067cb151dfcfffc4bb7bfe3e2e9077'),
-    'labsat4': (ROOT / 'data/labsat4/File_L1C(A).dat',
-                '62abc88b72299d633a75377330a7a3658fa84f327dd629220f49edabf27fe65b'),
+    'labsat4': (LABSAT / 'File_L1C(A).dat', LABSAT_L1_SHA256),
 }
-
-
-def digest(path):
-    sha = hashlib.sha256()
-    with path.open('rb') as source:
-        for block in iter(lambda: source.read(4 << 20), b''):
-            sha.update(block)
-    return sha.hexdigest()
 
 
 def command(*args):
@@ -48,6 +36,7 @@ def build(env):
 
 def labsat_reference(path):
     """Compare saved channel transitions with the bounded event list in a closed 0.6 library."""
+    checkpointed(path)
     uri = path.resolve().as_uri() + '?mode=ro&immutable=1'
     db = sqlite3.connect(uri, uri=True)
     try:
@@ -115,7 +104,7 @@ def measure(binary, test, mode, folder, env):
 
 
 def run(args, folder, report):
-    env = dict(os.environ, CARGO_TARGET_DIR=str(OUT / 'build'), B1_THREADS=str(args.threads),
+    env = dict(os.environ, B1_THREADS=str(args.threads),
                B1_SCANS=str(args.scans), B1_TRACK_MS=str(args.track_ms))
     env.pop('B1_MS', None)
     if args.ms is not None:
@@ -229,11 +218,11 @@ def main():
     parser.add_argument('--track-ms', type=int, default=10000)
     parser.add_argument('--ms', type=int, help='stream prefix in ms (default EOF including partial ms)')
     parser.add_argument('--reference-library', help='read-only comparison with a closed 0.6 LabSat 4 SQLite library')
+    parser.add_argument('--out', help='new directory below target/qa (default: generated)')
     args = parser.parse_args()
     if any(n <= 0 for n in (args.threads, args.scans, args.track_ms)) or (args.ms is not None and args.ms < 10):
         parser.error('positive counts and at least 10 ms required')
-    folder = OUT / datetime.datetime.now().strftime('%Y%m%d-%H%M%S-%f')
-    folder.mkdir(parents=True)
+    folder = new_output(args.out, ROOT / 'target/rc070/bench', prefix='receiver-')
     print(folder, flush=True)
     report = dict(status='FAILED', settings=vars(args), inputs={}, runs=[], platform=platform.platform(),
                   logical_cpus=os.cpu_count(), profile='release --locked --offline', grids_retained=False,

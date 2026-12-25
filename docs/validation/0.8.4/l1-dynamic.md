@@ -59,7 +59,7 @@ python3 -B scripts/l1_dynamic_fixture.py target/gps-sdr-sim target/l1-truth --pa
 GNSSCOPE_L1_DYNAMIC="$PWD/target/l1-truth" cargo test --release --locked -p gnss-core --test l1_dynamic_time -- --ignored --nocapture
 ```
 
-The generator verifies all source inputs. Use a fresh output directory with 6 GB available for the optional packed copy. SHA-256 values from the local reproduction follow.
+The generator verifies all source inputs. Use a fresh output directory with 6 GB available for the optional packed copy. The [QA launcher](../../qa.md#receiver-and-exports) runs the same regression with `python3 -B scripts/qa.py l1-dynamic`. It picks up `target/l1-truth/` by default or reads `GNSSCOPE_L1_DYNAMIC`. SHA-256 values from the local reproduction follow.
 
 | File | SHA-256 |
 | --- | --- |

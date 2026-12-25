@@ -11,12 +11,10 @@ import subprocess
 import sys
 import time
 
-ROOT = Path(__file__).resolve().parents[1]
+from qa_common import L1, LABSAT, LEGACY as B1, QA_ROOT, ROOT, cttc_iq, qa_path
+
 BASE = ROOT / 'target/rc080/r2-perf3'
-B1 = ROOT / 'target/rc070'
-CT = '2013_04_04_GNSS_SIGNAL_at_CTTC_SPAIN'
-FILES = {'lab': ROOT/'data/labsat4/File_L1C(A).dat',
-         'cttc': ROOT/'target/rc060/verified/data'/CT/(CT+'.dat')}
+FILES = {'lab': LABSAT/'File_L1C(A).dat', 'cttc': cttc_iq()}
 DRIVER = '''#![allow(dead_code, unused_imports)]
 mod archive; mod config; mod demo; mod telemetry; mod receiver;
 use std::{env, time::Instant, sync::atomic::AtomicBool};
@@ -173,7 +171,7 @@ def campaign(out, versions, pairs, datasets):
     save(out/'manifest.json',dict(iq=hashes,versions=versions,pairs=pairs,binaries=fingerprint,
                                   threads=4,host=os.uname(),rust=subprocess.check_output(['rustc','-Vv'],text=True),
                                   cpu=subprocess.check_output(['sysctl','-n','machdep.cpu.brand_string'],text=True)))
-    reference = {'lab':snapshot(ROOT/'target/rc060/pass6/l1.sqlite3')}
+    reference = {'lab':snapshot(L1)}
     report = {}
     for data in datasets:
         runs = []
@@ -264,7 +262,7 @@ def audit(name, folder, modes):
 def main():
     global BASE
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--snapshot', help='new or existing snapshot group below r2-perf3')
+    parser.add_argument('--snapshot', help='snapshot group name, new groups go under target/qa/perf3')
     parser.add_argument('--prepare',action='store_true',help='freeze and build a new snapshot group')
     parser.add_argument('--versions',nargs='+',default=['v06','v07','dev'],choices=['v06','first','v07','dev','opt'])
     parser.add_argument('--audit',choices=['dev','opt','v07'])
@@ -277,7 +275,9 @@ def main():
         if value is not None and (not value or value in ('.','..') or Path(value).name!=value):
             parser.error('Expected a single new directory name')
     if args.snapshot:
-        BASE = BASE/args.snapshot
+        old = BASE / args.snapshot
+        current = QA_ROOT / 'perf3' / args.snapshot
+        BASE = qa_path(old, BASE) if old.exists() and not current.exists() else qa_path(current)
     if len(set(args.versions))!=len(args.versions):
         parser.error('Use distinct versions')
     if args.prepare:

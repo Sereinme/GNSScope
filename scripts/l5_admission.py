@@ -9,6 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import l5_pfa as plan
+from qa_common import fresh_directory
 
 
 def batch(binary, trials, stem):
@@ -93,7 +94,7 @@ def main():
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--compare', nargs=2, type=Path, metavar=('BASELINE', 'CANDIDATE'))
     args = parser.parse_args()
-    args.out.mkdir(parents=True, exist_ok=False)
+    args.out = fresh_directory(args.out)
     trials = plan.build_trials()
     controls = [trials['C'][559], trials['F'][277], *trials['G']]
     rows = batch(args.binary, controls, args.out / 'controls')

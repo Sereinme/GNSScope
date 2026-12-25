@@ -1,7 +1,7 @@
 """Exercise GPS-L2C record 3 in a supplied Rune build, using disposable library copies.
 
 python3 -B scripts/check-l2c-interaction.py --binary PATH --library PATH \
-    --out target/rc070/round4/qa/interaction-01
+    --out target/qa/interaction-01
 """
 
 import argparse
@@ -14,6 +14,8 @@ import time
 import traceback
 from itertools import product
 from pathlib import Path
+
+from qa_common import new_output
 
 HERE = Path(__file__).resolve()
 pvt = runpy.run_path(str(HERE.with_name('check-l2c-pvt.py')))
@@ -189,13 +191,11 @@ def main():
         parser.add_argument('--' + arg, required=True, type=Path)
     args = parser.parse_args()
     binary, source = args.binary.resolve(strict=True), args.library.resolve(strict=True)
-    out = args.out.resolve()
     require(sys.platform == 'darwin' and binary.is_file() and os.access(binary, os.X_OK), 'Need macOS Rune executable')
     require(__debug__, 'Run without -O so shared Rune capture assertions remain enabled')
-    require(QA.resolve() == QA and QA in out.parents, f'Use a fresh directory under {QA}')
     require(source.is_file(), 'Missing source library')
     pvt['old']['checkpointed'](source)
-    out.mkdir(parents=True, exist_ok=False)
+    out = new_output(args.out, QA)
     report = dict(passed=False, started=time.time(), argv=sys.argv, cases={}, failures={})
     try:
         inputs = [source, IQ, IQ.with_suffix('.ini'), HERE]

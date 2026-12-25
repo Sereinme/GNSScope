@@ -1,8 +1,7 @@
 """Rune U3 workspace acceptance on private copies of the four-run pre-U3 library.
 
 python3 -B scripts/check-u3-workspace.py --binary PATH \
-    --library target/rc070/round4/qa/round5-verified/runs.sqlite3 \
-    --out target/rc070/round6/workspace-01
+    --library PATH_TO_FOUR_RUN_FIXTURE --out target/qa/workspace-01
 """
 
 import argparse
@@ -20,8 +19,9 @@ import traceback
 from contextlib import closing
 from pathlib import Path
 
+from qa_common import ROOT, checkpointed, digest, four_run_digest, new_output, require, save
+
 HERE = Path(__file__).resolve()
-ROOT = HERE.parents[1]
 OUTPUT = ROOT / 'target/rc070/round6'
 SIZE = (1800, 1100)
 PROJECT = 'U3 LabSat'
@@ -29,35 +29,10 @@ TITLE = 'Pilot baseline'
 NOTE = 'Check CNAV onset'
 
 
-def require(ok, message):
-    if not ok:
-        raise ValueError(message)
-
-
-def save(path, data):
-    with path.open('x', encoding='utf-8') as f:
-        json.dump(data, f, indent=2, ensure_ascii=False, allow_nan=False)
-        f.write('\n')
-
-
-def digest(path):
-    h = hashlib.sha256()
-    with path.open('rb') as f:
-        for chunk in iter(lambda: f.read(4 << 20), b''):
-            h.update(chunk)
-    return h.hexdigest()
-
-
 def identity(binary):
     uuid = subprocess.check_output(['/usr/bin/dwarfdump', '--uuid', binary], text=True).strip()
     require(uuid.startswith('UUID:'), 'Missing Mach-O UUID')
     return dict(path=str(binary), sha256=digest(binary), uuid=uuid, bytes=binary.stat().st_size)
-
-
-def checkpointed(path):
-    for suffix in ('-wal', '-journal'):
-        sidecar = Path(str(path) + suffix)
-        require(not sidecar.exists() or not sidecar.stat().st_size, f'Uncheckpointed library {sidecar}')
 
 
 def readonly(path):
@@ -482,15 +457,11 @@ def main():
         parser.add_argument('--'+flag, type=Path, required=True)
     args = parser.parse_args()
     binary, source = args.binary.resolve(strict=True), args.library.resolve(strict=True)
-    out = args.out.resolve()
     require(sys.platform == 'darwin' and binary.is_file() and os.access(binary, os.X_OK), 'Need macOS Rune binary')
-    require(source.is_file() and source == ROOT / 'target/rc070/round4/qa/round5-verified/runs.sqlite3',
-            'Use the round5-verified four-run fixture')
-    require(OUTPUT.resolve() == OUTPUT and OUTPUT in out.parents, f'Use a new directory under {OUTPUT}')
-    checkpointed(source)
-    out.mkdir(parents=True, exist_ok=False)
+    source_sha = four_run_digest(source)
+    out = new_output(args.out, OUTPUT)
     report = dict(passed=False, started=time.time(), argv=sys.argv, python=sys.version, script_sha256=digest(HERE),
-                  library=str(source), source_sha256=digest(source), cases={}, failures={})
+                  library=str(source), source_sha256=source_sha, cases={}, failures={})
     try:
         report['binary'] = identity(binary)
         original = report['original'] = records(source)

@@ -28,10 +28,9 @@ use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
-const DATA_FILE: &str =
-    "../../data/2013_04_04_GNSS_SIGNAL_at_CTTC_SPAIN/2013_04_04_GNSS_SIGNAL_at_CTTC_SPAIN.dat";
-const NMEA_FILE: &str =
-    "../../data/2013_04_04_GNSS_SIGNAL_at_CTTC_SPAIN/2013_04_04_GNSS_SIGNAL_at_CTTC_SPAIN.nmea";
+#[path = "support/cttc.rs"]
+mod cttc;
+
 const FS: f64 = 4_000_000.0;
 const CTTC_PRNS: &[u8] = &[1, 11, 17, 20, 32];
 const REF_LAT: f64 = 41.2747;
@@ -94,12 +93,13 @@ struct TrackingStepReport {
 
 #[test]
 fn test_pvt_e2e() {
-    let data_path = Path::new(DATA_FILE);
+    let recording = cttc::recording();
+    let data_path = recording.as_path();
     if !data_path.exists() {
         eprintln!("SKIP: real data not present");
         return;
     }
-    let nmea_speeds_knots = nmea_rmc_speeds_knots(Path::new(NMEA_FILE));
+    let nmea_speeds_knots = nmea_rmc_speeds_knots(&data_path.with_extension("nmea"));
     assert!(
         !nmea_speeds_knots.is_empty(),
         "GNSS-SDR NMEA fixture contains no GPRMC speed records"

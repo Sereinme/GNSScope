@@ -400,8 +400,12 @@ GPSB   1.2288E+05  1.6384E+05 -1.9661E+05 -2.6214E+05       IONOSPHERIC CORR
 
     #[test]
     fn test_repository_cttc_brdc_nav_loads_when_present() {
-        let repo_brdc = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../data/2013_04_04_GNSS_SIGNAL_at_CTTC_SPAIN/brdc0940.13n");
+        let repo_brdc = env::var_os("GNSSCOPE_CTTC_IQ")
+            .map(|path| PathBuf::from(path).with_file_name("brdc0940.13n"))
+            .unwrap_or_else(|| {
+                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../data/2013_04_04_GNSS_SIGNAL_at_CTTC_SPAIN/brdc0940.13n")
+            });
         if !repo_brdc.exists() {
             return;
         }

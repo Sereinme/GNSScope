@@ -6,14 +6,14 @@ use gnss_core::io::{IqFormat, IqReader};
 use gnss_core::tracking::{DllPllTracking, TrackingConfig};
 use num_complex::Complex;
 use std::f64::consts::TAU;
-use std::path::Path;
 
-const DATA_FILE: &str =
-    "../../data/2013_04_04_GNSS_SIGNAL_at_CTTC_SPAIN/2013_04_04_GNSS_SIGNAL_at_CTTC_SPAIN.dat";
+#[path = "support/cttc.rs"]
+mod cttc;
+
 const FS: f64 = 4_000_000.0;
 
 fn load_and_acquire(seconds: f64) -> (Vec<Complex<f64>>, usize, f64) {
-    let data_path = Path::new(DATA_FILE);
+    let data_path = cttc::recording();
     assert!(data_path.exists(), "real data missing");
     let mut reader = IqReader::open(data_path, IqFormat::Int16).unwrap();
     let spm = FS as usize / 1000;
@@ -247,7 +247,7 @@ fn test_clean_pll_pullin() {
 /// If acq code phase is stable but tracker drifts, the tracker's code NCO is wrong.
 #[test]
 fn test_acq_code_phase_stability() {
-    let data_path = Path::new(DATA_FILE);
+    let data_path = cttc::recording();
     assert!(data_path.exists(), "real data missing");
     let mut reader = IqReader::open(data_path, IqFormat::Int16).unwrap();
     let spm = FS as usize / 1000;

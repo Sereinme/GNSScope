@@ -10,24 +10,10 @@ use gnss_core::receiver::{
     StreamingPvtEvent, StreamingPvtRunner,
 };
 use std::collections::BTreeSet;
-use std::path::PathBuf;
 use std::time::Instant;
 
-const DATA_FILE: &str =
-    "../../data/2013_04_04_GNSS_SIGNAL_at_CTTC_SPAIN/2013_04_04_GNSS_SIGNAL_at_CTTC_SPAIN.dat";
-
-fn cttc_path() -> PathBuf {
-    if let Some(path) = std::env::var_os("GNSSCOPE_CTTC_IQ") {
-        let path = PathBuf::from(path);
-        assert!(
-            path.is_file(),
-            "missing requested CTTC IQ: {}",
-            path.display()
-        );
-        return path;
-    }
-    DATA_FILE.into()
-}
+#[path = "support/cttc.rs"]
+mod cttc;
 
 fn mean_and_population_sigma(values: &[f64]) -> (f64, f64) {
     let mean = values.iter().sum::<f64>() / values.len() as f64;
@@ -49,7 +35,7 @@ fn moving_average(values: &[f64], depth: usize) -> Vec<f64> {
 
 #[test]
 fn test_streaming_runner_real_data_smoke() {
-    let data_path = cttc_path();
+    let data_path = cttc::recording();
     if !data_path.exists() {
         eprintln!("SKIP: real data not present");
         return;
@@ -117,7 +103,7 @@ fn test_streaming_runner_real_data_smoke() {
     eprintln!(
         "streamed {max_ms} ms in {:.3} s ({:.2}x real time), parallel_tracking={parallel_tracking}",
         elapsed.as_secs_f64(),
-        elapsed.as_secs_f64() * 1000.0 / max_ms as f64,
+        max_ms as f64 / 1000.0 / elapsed.as_secs_f64(),
     );
     eprintln!("event counts: {:?}", summary.event_counts);
     if let Some(output) = summary.latest_pvt_output.as_ref() {
@@ -225,7 +211,7 @@ fn test_streaming_runner_real_data_smoke() {
 #[test]
 #[ignore = "runs the complete 100 second CTTC capture twice; use a release build"]
 fn test_streaming_runner_complete_real_pvt_stream_matches_serial_and_parallel() {
-    let data_path = cttc_path();
+    let data_path = cttc::recording();
     assert!(data_path.is_file(), "SKIP: missing CTTC IQ {data_path:?}");
 
     let run = |parallel: bool| {
@@ -272,7 +258,7 @@ fn test_streaming_runner_complete_real_pvt_stream_matches_serial_and_parallel() 
 
 #[test]
 fn test_streaming_runner_real_data_reacquires_forced_lost_channel() {
-    let data_path = cttc_path();
+    let data_path = cttc::recording();
     if !data_path.exists() {
         eprintln!("SKIP: real data not present");
         return;
@@ -356,7 +342,7 @@ fn test_streaming_runner_real_data_reacquires_forced_lost_channel() {
 #[test]
 #[ignore = "requires 31 seconds of real CTTC IQ; run in release mode"]
 fn test_streaming_runner_real_data_resumes_pvt_after_multi_channel_reacquisition() {
-    let data_path = cttc_path();
+    let data_path = cttc::recording();
     assert!(data_path.is_file(), "SKIP: missing CTTC IQ {data_path:?}");
 
     let mut config = StreamingPvtConfig::cttc_spain_real_data(&data_path);

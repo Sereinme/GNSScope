@@ -7,17 +7,20 @@ use gnss_core::acquisition::{PcpsAcquisition, PcpsConfig};
 use gnss_core::io::{IqFormat, IqReader};
 use gnss_data::gps_l1ca::PRN_COUNT;
 use num_complex::Complex;
-use std::path::Path;
-const DATA_FILE: &str =
-    "../../data/2013_04_04_GNSS_SIGNAL_at_CTTC_SPAIN/2013_04_04_GNSS_SIGNAL_at_CTTC_SPAIN.dat";
+
+#[path = "support/cttc.rs"]
+mod cttc;
+
 const FS: f64 = 4_000_000.0;
 
 #[test]
 fn test_real_data_acquisition() {
-    // Check if data file exists
-    let data_path = Path::new(DATA_FILE);
+    let data_path = cttc::recording();
     if !data_path.exists() {
-        eprintln!("SKIP: Real IQ data not available at {}", DATA_FILE);
+        eprintln!(
+            "SKIP: Real IQ data not available at {}",
+            data_path.display()
+        );
         eprintln!("Download from: https://sourceforge.net/projects/gnss-sdr/files/data/");
         eprintln!("Extract: tar -xzf data/cttc_spain.tar.gz -C data/");
         return;
@@ -78,7 +81,7 @@ fn test_real_data_acquisition() {
 
 #[test]
 fn test_real_data_acquisition_with_noncoherent_integration() {
-    let data_path = Path::new(DATA_FILE);
+    let data_path = cttc::recording();
     if !data_path.exists() {
         eprintln!("SKIP: Real IQ data not available");
         return;

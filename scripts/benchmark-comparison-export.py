@@ -12,6 +12,8 @@ import subprocess
 import sys
 from xml.etree import ElementTree
 
+from qa_common import fresh_directory
+
 MODULE = 'workbench::comparison::experiments::indexed_tests::'
 PRNS = (3, 10, 25, 26, 28, 32)
 
@@ -103,10 +105,10 @@ def measure(binary, folder, seconds):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out', type=Path, required=True)
-    folder = parser.parse_args().out.resolve()
+    args = parser.parse_args()
     if sys.platform != 'darwin' or not __debug__:
         parser.error('Use macOS with Python assertions enabled')
-    folder.mkdir(parents=True)
+    folder = fresh_directory(args.out)
     binary = executable()
     results = {s: measure(binary, folder / str(s), s) for s in (1800, 7200)}
     (folder / 'report.json').write_text(json.dumps(results, indent=2) + '\n')

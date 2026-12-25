@@ -1,7 +1,7 @@
 """Offline LabSat L2C pilot audit. Run from the GNSScope root with Python 3.12 and NumPy.
 
-../Competition/b04-v25/.venv/bin/python -B scripts/l2c_pilot_check.py \
-    --symbols target/rc070/round4/final/symbols.csv --out target/rc070/round5/pilot/baseline
+python3 -B scripts/l2c_pilot_check.py \
+    --symbols target/rc070/round4/final/symbols.csv --out target/qa/pilot-01
 
 Optionally pass --cl-carrier for the diagnostic CSV from the same l2c_tracking run.
 One row per independent CM interval, including CL acquisition. Phases are cycles.
@@ -25,13 +25,15 @@ for key in ('OPENBLAS_NUM_THREADS', 'VECLIB_MAXIMUM_THREADS', 'OMP_NUM_THREADS',
 
 import numpy as np
 
+from qa_common import FIXTURES, LABSAT, LEGACY, digest as sha, new_output, require
+
 HERE = Path(__file__).resolve()
 ROOT = HERE.parents[1]
 BASE = ROOT / 'target/rc070'
 OUT = BASE / 'round5/pilot'
-REF = BASE / 'round4/reference'
-IQ = ROOT / 'data/labsat4/File_L2C.dat'
-POCKET = BASE / 'signals/pocket.py'
+REF = LEGACY / 'round4/reference'
+IQ = LABSAT / 'File_L2C.dat'
+POCKET = LEGACY / 'signals/pocket.py'
 PIN = {
     IQ: 'bced9044874d8809a7bbc17201ce4ff15d8afbd0f4052bebbe9e6a3f0087173c',
     POCKET: '5d7ebdb0fd2877def070521d5ef8d6eeb236cee6ee4324b5d6cbc59a73aa6200',
@@ -52,16 +54,6 @@ LIMIT = dict(timing_samples=1.5, step_samples=1.5, power_min=16., margin_min=2.5
 CARRIER_LIMIT = dict(count_cycles=.04, step_cycles=.04, split_hz=6., step_minus_split_cycles=.20,
                      # CSV rounding: 6 decimals in Hz and 9 in cycles, over ~20 ms.
                      csv_consistency_cycles=1.25e-8)
-
-
-def require(ok, message):
-    if not ok:
-        raise ValueError(message)
-
-
-def sha(path):
-    with path.open('rb') as f:
-        return hashlib.file_digest(f, 'sha256').hexdigest()
 
 
 def csv_rows(path):
@@ -103,7 +95,7 @@ def centered(x, width):
 def reference(prn, manifest):
     paths = [REF / f'G{prn:02}_{k}.csv' for k in ('track', 'frames')]
     for p in paths:
-        require(sha(p) == manifest[str(p.relative_to(ROOT))], f'Changed reference {p}')
+        require(sha(p) == manifest[p.relative_to(FIXTURES).as_posix()], f'Changed reference {p}')
     track, frames = (list(csv_rows(p)) for p in paths)
     block = np.arange(len(track))
     require(np.array_equal(block, [int(r['block']) for r in track]), 'CM reference gap')
@@ -524,10 +516,9 @@ def main():
     parser.add_argument('--cl-carrier', type=Path, help='CL phase CSV paired with --symbols')
     parser.add_argument('--out', type=Path, required=True)
     args = parser.parse_args()
-    path, out = args.symbols.resolve(strict=True), args.out.resolve()
+    path = args.symbols.resolve(strict=True)
     carrier_path = args.cl_carrier.resolve(strict=True) if args.cl_carrier else None
-    require(OUT.resolve() == OUT and OUT in out.parents, f'Use a new directory below {OUT}')
-    out.mkdir(parents=True, exist_ok=False)
+    out = new_output(args.out, OUT)
     start = time.monotonic()
     report = dict(passed=False, argv=sys.argv, python=sys.version, numpy=np.__version__, batch=BATCH,
                   inputs={}, satellites={}, controls={}, failures={}, limits=LIMIT, fs=FS, period=N,

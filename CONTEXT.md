@@ -6,7 +6,8 @@
 
 ## 信号处理流程
 
-- **IQ 文件**（IQ file）按 `I0, Q0, I1, Q1, …` 交错存储，每对 I/Q 对应一个采样时刻。GPS L1 C/A 支持有符号 `Int8` 和小端有符号 `Int16`。测试数据集使用 GNSS-SDR 的 `2013_04_04_GNSS_SIGNAL_at_CTTC_SPAIN`（100s GPS L1 C/A, 4 Msps, 零中频, 16-bit interleaved）。
+- **IQ 文件**（IQ file）的交错采样顺序为 `I0, Q0, I1, Q1, …`，每对 I/Q 对应一个采样时刻。GPS L1 C/A 支持有符号 `Int8` 和小端有符号 `Int16`。CTTC 回归使用 GNSS-SDR 的 `2013_04_04_GNSS_SIGNAL_at_CTTC_SPAIN`（100 秒 GPS L1 C/A，4 Msps，零中频，16 位交错采样）。
+- **LabSat 4 原生录制**（LabSat 4 native recording）指单通道、有符号 8 位 I/Q 的 `.LS4` 文件及同目录下唯一的同名 INI。读取时逐个反转 8 字节块内的字节顺序，还原按时间排列的四对 I/Q。导出的 `.dat` 已按采样顺序排列。两种文件均按复样本计数，见[成对输入验证](docs/validation/0.8.4/labsat4.md)。
 - **单路实采样**（I only）按 `I0, I1, …` 存储，每个标量对应一个采样时刻。仅 GPS L1 C/A 支持，编码与交错 I/Q 相同。接收机以原采样率将 `(I, 0)` 送入混频器。非零中频下，采样信号频带与镜像分开时可用。零中频或中频绝对值等于采样率的一半时，多普勒正负存在镜像歧义。GPS-L2C、GPS L2C CM 和 GPS-L5 仍要求交错 `Int8` I/Q。
 - **采样率**（sample rate, fs）是每秒的采样时刻数。工作台按整数 kSps 输入，并用 Msps 显示。
 - **中频**（intermediate frequency, IF）：ADC 采样后的残余载波频率，零中频时为 0 Hz。

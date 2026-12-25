@@ -28,6 +28,8 @@ from collections import Counter, defaultdict
 from contextlib import closing
 from pathlib import Path
 
+from qa_common import checkpointed, digest as sha, fresh_directory, require as check
+
 FS = 30_690_000
 STEP = FS // 5
 SPAN = 3 * FS
@@ -36,29 +38,14 @@ NH = {3: 17, 10: 9, 25: 18, 26: 1, 28: 3, 32: 2}
 SIZE = (1800, 1100)
 
 
-def check(ok, why):
-    if not ok:
-        raise ValueError(why)
-
-
 def save(path, obj):
     with path.open('x', encoding='utf-8') as f:
         json.dump(obj, f, indent=2, ensure_ascii=False, allow_nan=False, default=str)
         f.write('\n')
 
 
-def sha(path):
-    h = hashlib.sha256()
-    with path.open('rb') as f:
-        for chunk in iter(lambda: f.read(4 << 20), b''):
-            h.update(chunk)
-    return h.hexdigest()
-
-
 def table(db):
-    for ext in ('-wal', '-journal'):
-        p = Path(str(db)+ext)
-        check(not p.exists() or p.stat().st_size == 0, f'Uncheckpointed {p}')
+    checkpointed(db)
     with closing(sqlite3.connect(db.as_uri()+'?mode=ro&immutable=1', uri=True)) as conn:
         conn.row_factory = sqlite3.Row
         return {r['id']: dict(r) for r in conn.execute('SELECT * FROM analysis_runs ORDER BY id')}
@@ -901,9 +888,7 @@ def main():
             check((args.reference/name).is_file(), f'Missing {name}')
     if args.truth:
         check(args.truth.is_file(),'Missing truth CSV')
-    check(not args.out.is_symlink(), 'Output must be a new directory')
-    out = args.out.resolve()
-    out.mkdir(parents=True,exist_ok=False)
+    out = fresh_directory(args.out)
     report = dict(passed=False, profile='healthy' if args.healthy else 'LabSat4', argv=sys.argv, policy=args.policy,
                   script_sha256=sha(Path(__file__)), binary=binary, binary_before=sha(binary),
                   inputs={k:dict(path=p,bytes=p.stat().st_size,mtime=p.stat().st_mtime_ns) for k,p in inputs.items()},

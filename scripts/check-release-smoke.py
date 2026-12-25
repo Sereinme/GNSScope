@@ -6,13 +6,14 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import sqlite3
 import struct
 import subprocess
 import sys
 import time
 from contextlib import closing
+
+from qa_common import fresh_directory, resolve_version
 
 
 # Rune 17fec8d draws every virtual frame through --at, even for a single --snap.
@@ -42,7 +43,7 @@ def visible(item, size):
             and x + w <= size[0] + 1 and y + h <= size[1] + 1)
 
 
-def smoke(binary, output, upgrade_stage=None):
+def smoke(binary, output, upgrade_stage=None, expected_version=None):
     workspace = output / '验收 space'
     resuming = upgrade_stage == 'verify'
     workspace.mkdir(exist_ok=resuming)
@@ -138,7 +139,7 @@ def smoke(binary, output, upgrade_stage=None):
         if not resuming:
             return
         about = capture('upgraded-about', 1, tap('settings-about'), settings=True)
-        check_about(about)
+        check_about(about, expected_version)
         print(f"Upgrade and restart passed on {about['about-version']['text']}", flush=True)
         return
 
@@ -165,7 +166,7 @@ def smoke(binary, output, upgrade_stage=None):
             and visible(light['settings-title'], (640, 640)), 'Chinese light settings did not render')
 
     about = capture('chinese-about', 1.5, tap('settings-about'), settings=True)
-    check_about(about)
+    check_about(about, expected_version)
     updates = capture('chinese-updates', 1.5, tap('settings-about'), tap('about-updates'), settings=True)
     require(updates['update-check']['label'] == '检查更新' and all(visible(updates[k], (640,640))
             for k in ('pref-auto-update', 'pref-auto-install', 'route-github', 'route-gh-proxy', 'update-check')),
@@ -231,9 +232,8 @@ def smoke(binary, output, upgrade_stage=None):
     require(rows(note_query) == notes, 'The saved annotation changed after restart')
 
 
-def check_about(about):
-    manifest = Path(__file__).resolve().parents[1] / 'crates/gnsscope/Cargo.toml'
-    version = re.search(r'^version\s*=\s*"([^"]+)"', manifest.read_text(encoding='utf-8'), re.M)[1]
+def check_about(about, expected_version=None):
+    version, _ = resolve_version(expected_version)
     system = {'darwin': 'macOS', 'win32': 'Windows', 'linux': 'Linux'}[sys.platform]
     require(about['about-version']['text'].startswith(f'v{version}  ·  {system} / ')
             and about['settings-heading']['label'] == '关于 GNSScope'
@@ -252,18 +252,21 @@ def check_about(about):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary', type=Path, required=True)
+    parser.add_argument('--expect-version', help='Expected version in About, defaults to the desktop manifest')
     parser.add_argument('--output-dir', type=Path, required=True, help='A fresh directory, reused only for verification')
     parser.add_argument('--upgrade-stage', choices=('prepare', 'verify'),
                         help='Prepare with the old installed app, then verify in the same directory after upgrading')
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
     require(binary.is_file(), f'Not an executable file: {binary}')
-    output = args.output_dir.resolve()
+    resolve_version(args.expect_version)
     if args.upgrade_stage == 'verify':
+        require(not args.output_dir.is_symlink(), 'Refusing symlinked upgrade directory')
+        output = args.output_dir.resolve(strict=True)
         require((output / '验收 space' / 'pre-upgrade.json').is_file(), 'Missing prepared upgrade fixture')
     else:
-        output.mkdir(parents=True)
-    smoke(binary, output, args.upgrade_stage)
+        output = fresh_directory(args.output_dir)
+    smoke(binary, output, args.upgrade_stage, args.expect_version)
     print(f'GNSScope release smoke passed. Artifacts: {output}', flush=True)
 
 

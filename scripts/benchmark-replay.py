@@ -14,34 +14,15 @@ from collections import Counter
 from contextlib import closing
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-IQ_SHA = '62abc88b72299d633a75377330a7a3658fa84f327dd629220f49edabf27fe65b'
+from qa_common import (LABSAT, LABSAT_L1_SHA256 as IQ_SHA, ROOT, checkpointed, digest,
+                       fresh_directory, replay_metadata, require, save)
+
 BASE_SHA = '27e75e33dca6132cf44db3d894ffb83d991bb8f19361bc2ba27afe2d28d20095'
 VERSIONS = ('baseline', 'candidate')
 
 
-def require(ok, message):
-    if not ok:
-        raise ValueError(message)
-
-
-def digest(path):
-    sha = hashlib.sha256()
-    with path.open('rb') as src:
-        for block in iter(lambda: src.read(4 << 20), b''):
-            sha.update(block)
-    return sha.hexdigest()
-
-
-def save(path, data):
-    with path.open('x', encoding='utf-8') as f:
-        json.dump(data, f, indent=2, ensure_ascii=False)
-        f.write('\n')
-
-
 def snapshot(path):
-    wal = Path(str(path) + '-wal')
-    require(not wal.exists() or not wal.stat().st_size, f'Uncheckpointed WAL: {path}')
+    checkpointed(path)
     with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro&immutable=1', uri=True)) as db:
         row, = db.execute('SELECT id,outcome,samples,scans,settings,CAST(snapshot AS BLOB) FROM analysis_runs')
     require(row[:4] == (1, 'Complete', 1121845248, 116) and row[4] and row[5], f'Bad run: {path}')
@@ -160,19 +141,20 @@ def main():
         parser.add_argument('--' + name, type=Path, required=True)
     parser.add_argument('--baseline-sha256', default=BASE_SHA)
     parser.add_argument('--candidate-sha256')
-    parser.add_argument('--input', type=Path, default=ROOT / 'data/labsat4/File_L1C(A).dat')
+    parser.add_argument('--input', type=Path, default=LABSAT / 'File_L1C(A).dat')
     parser.add_argument('--pairs', type=int, default=5)
     parser.add_argument('--out', type=Path, required=True)
     args = parser.parse_args()
-    out, iq = args.out.absolute(), args.input.resolve()
+    out, iq = args.out.absolute(), args.input.absolute()
     require(args.pairs > 0 and not out.exists(), 'Use positive --pairs and a new --out directory')
     paths = {v: getattr(args, v).resolve() for v in VERSIONS}
     paths['input'] = iq
+    paths['ini'] = replay_metadata(iq)
     hashes = {key: digest(path) for key, path in paths.items()}
     require(hashes['input'] == IQ_SHA and hashes['baseline'] == args.baseline_sha256, 'IQ or baseline SHA-256 mismatch')
     require(hashes['baseline'] != hashes['candidate'] and args.candidate_sha256 in (None, hashes['candidate']),
             'Unexpected or identical candidate SHA-256')
-    out.mkdir(parents=True)
+    out = fresh_directory(out)
     save(out / 'manifest.json', dict(pairs=args.pairs, sha256=hashes))
     reference, rows, errors = None, [], []
     for pair in range(args.pairs + 1):

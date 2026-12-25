@@ -18,11 +18,13 @@ GNSScope 是用 Rust 编写的 **GPS 离线软件接收机**。可分别处理 L
 
 ## 启动工作台
 
-升级前请先[备份解算任务库](#备份与回退)。从 0.8.1 或 0.8.2 升级时，可打开**设置 → 关于 → 检查更新**。手动安装或从 0.8.0 及更早版本升级时，请下载[官方发行包](https://github.com/Sereinme/GNSScope/releases/latest)。
+升级前请先[备份解算任务库](#备份与回退)。从 0.8.3 起，打开**[设置 → 更新](#检查更新)**即可检查新版本。0.8.1 和 0.8.2 的入口在**设置 → 关于 → 检查更新**，验证安装包需要 GitHub CLI。使用 0.8.0 及更早版本、便携版或需要手动安装时，请下载[官方发行包](https://github.com/Sereinme/GNSScope/releases/latest)。
 
-- **macOS**　Apple 芯片和 Intel 两个 DMG 均需 macOS 13.0 或更新版本。
+- **macOS**　Apple 芯片和 Intel 两个 DMG 均需 macOS 13.0 或更新版本。应用使用临时签名，未经 Apple 公证。[安装步骤](docs/macos-packaging.md#install-and-open)
 - **Linux x86_64**　DEB 和 `tar.gz` 均需 glibc 2.35 或更新版本（Debian 和 Ubuntu 上为 `libc6 >= 2.35`）以及可用的 Vulkan 驱动。本次 CI 在 Ubuntu 22.04 上解包验证。
 - **Windows x64**　安装版和便携 ZIP 均无发布者签名。
+
+手动下载后，请用同一版本的 `SHA256SUMS` 核对文件。[v0.8.4 正式包清单](docs/validation/0.8.4/README.md#public-checksums--正式包校验值)列出了文件大小、校验值和构建来源。使用[发行验证命令](docs/qa.md#release-verification)可以一次核对六个包，过程中不会安装或启动应用。
 
 [Rune 工作台](crates/gnsscope/Cargo.toml)是仓库中唯一的桌面应用。如需从源码运行，请先安装稳定版 Rust 和 Git，macOS 还需要 Xcode Command Line Tools。在仓库根目录运行以下命令。
 
@@ -58,7 +60,7 @@ Linux 的 DEB 包会安装桌面入口和 GNSScope 图标。如果从 `tar.gz` �
 1. 在**总览**中选中 G16，观察天空图、载噪比曲线和卫星表如何联动。
 2. 点击左侧**关键事件**中的**确认失锁**，时间轴跳到 **5.2 秒**。G16 从天空图中消失，载噪比曲线出现缺口，跟踪星数从 8 降为 7。
 3. 点击**恢复锁定**跳到 **6.4 秒**，切到[跟踪](docs/screenshots/v083/analysis/tracking-zh.png)页。如果 G16 尚未选中，点击它的编号。点击**打开单星同步诊断**，查看[四条同步曲线和导航状态带](docs/screenshots/v083/analysis/single-zh.png)。
-4. 返回多星跟踪。开发版中，单击 **G16 编号左侧的短线**可隐藏或显示曲线，双击可单独查看 G16，再次双击恢复全部。
+4. 返回多星跟踪。单击 **G16 编号左侧的短线**可隐藏或显示曲线，双击可单独查看 G16，再次双击恢复全部。
 5. [测量缺口](docs/screenshots/v083/analysis/measure-zh.png)时，点 **A**，再点缺口前最后一个有效点 **5.1 秒**。点 **B**，再点恢复后的第一个有效点 **6.4 秒**。双击图表可以展开大图，按 Esc 返回。
 
 在 4.000 秒时选中 G16，点[检查器](docs/screenshots/v083/analysis/inspector-zh.png)顶部的图钉，再跳到失锁时刻。图表和状态栏跟随游标，右栏仍显示第 41 个快照的读数。再次点图钉即可查看失锁时的缺测项。宽窗时间轴会列出可见范围内确认失锁和恢复锁定的次数。悬停在标记上可查看详情，完整记录见事件日志。
@@ -139,6 +141,8 @@ cargo run --release --locked -p gnss-core --example l5_navigation -- dynamic l5m
 2. **回退前**，再次关闭所有写入程序。另建目录，完整备份升级后的数据库、仍存在的 `-wal` 和 `-shm` 文件及全部 `<数据库文件名>.l5-<id>/` 目录。两套备份分别保存，不混用文件。
 3. 将升级前的整套备份复制到空目录，把 `GNSSCOPE_RUNE_LIBRARY` 指向恢复出的 SQLite **文件**，再启动备份时使用的版本，例如 [0.8.3](https://github.com/Sereinme/GNSScope/releases/tag/v0.8.3)。不要用旧版打开新版库。
 4. 要查看升级后新增的记录，将**第二套备份**复制到另一个空目录，把 `GNSSCOPE_RUNE_LIBRARY` 改为该副本的数据库文件路径，再启动新版。请保留两边的历史，两个库不会自动合并。
+
+重启后核对所选记录和回放位置，再跳到 L5 末历元。需要重新处理时，请把 `.LS4` 和同名 INI 一起保留。0.8.3 会拒绝格式版本为 5 的 L5 研究预设，请用 0.8.4 或更新版本载入。[升级与回退实测](docs/validation/0.8.4/README.md#stable-app-and-recovery--正式版复验与回退)
 
 **L5 V01** 在回放和实验对照中显示只读提示，CSV 导出对话框提示「仅能部分核验」。工作台会检查结构和归属，用 SQLite 核对末历元，并核对与事件共有的字段。V01 没有内容校验和，中间历元的 `q5_coherence` 等字段发生等长改动时，回放与 CSV 导出都可能漏检。需要 V02 校验时，请用原始 IQ 新建一次分析。回放和导出均保留已完成记录。详见[归档兼容性](docs/adr/0003-sqlite-processing-run-library.md)。
 
@@ -229,16 +233,16 @@ GNSSCOPE_RUNE_LIBRARY=/path/to/copy/rune-runs.sqlite3 \
 
 ## 验证
 
-在仓库根目录执行以下工作台检查。最后一条是 macOS 原生界面回归测试，需要 Python 3 和上文生成的 `.app`，测试会使用临时数据库。
+在仓库根目录运行[统一 QA 入口](docs/qa.md)。使用 Python 3.9 或更新版本及本地构建的工作台，即可在隔离库中检查启动、设置、原生渲染、历史和导出。内置示例无需录制文件。
 
 ```sh
-cargo test --release --locked
-cargo fmt -p gnsscope --check
-cargo clippy --release --locked --all-targets -- -D warnings
-python3 -B scripts/check-rune-workbench.py
+cargo build --release --locked
+python3 -B scripts/qa.py --list
+python3 -B scripts/qa.py --plan desktop
+python3 -B scripts/qa.py desktop
 ```
 
-以下命令检查工作台、接收机核心和 PRN 码表，单元测试无需外部实录。
+`--plan` 只做预检。实际运行会打印本次 `target/qa/` 下的新目录，保留 `summary.json`、日志和渲染证据。检查发行包时用 `--binary` 指向包内可执行文件。`python3 -B scripts/qa.py source` 可一次执行格式、Clippy、Rust 库与二进制测试及 Python 单测，需要 Python 3.11 或更新版本、NumPy 和 SciPy。只检查 Rust 时可用以下命令。
 
 ```sh
 cargo test --release --workspace --locked --lib --bins
@@ -246,9 +250,13 @@ cargo fmt --all --check
 cargo clippy --release --workspace --locked --all-targets -- -D warnings
 ```
 
-执行 `cargo test --release --workspace --locked` 可同时运行集成测试。其中 `bit_sync_analysis` 和 `doppler_verify` 需要 `data/2013_04_04_GNSS_SIGNAL_at_CTTC_SPAIN/2013_04_04_GNSS_SIGNAL_at_CTTC_SPAIN.dat`。
+`python3 -B scripts/qa.py rust-workspace` 包含集成测试。将 CTTC 实录放在 `data/2013_04_04_GNSS_SIGNAL_at_CTTC_SPAIN/2013_04_04_GNSS_SIGNAL_at_CTTC_SPAIN.dat`，也可用 `GNSSCOPE_CTTC_IQ` 指定绝对路径。同目录需放置同名 `.nmea` 和 `brdc0940.13n`。加选 `receiver` 可验证整段流式处理、失锁恢复以及 CTTC 与 LabSat 4 的四种串并行组合。
 
-[接收机就绪审计](docs/receiver-readiness-audit.md)记录了 CTTC 和 LabSat 静态实录的验证结果。这些数据不随仓库分发。完整文件和性能回归需在本地 `data/` 下准备数据，并在 release 构建中显式选择被忽略的测试。模拟示例和界面检查无法验证实际定位精度。[GPS L5 验证](docs/roadmap.zh-CN.md#gps-l5-验证)涵盖合成 IQ 及同一份 LabSat 4 实录的三种健康检查策略。
+可单独选择 `l1-dynamic` 检查动态冷启动，选择 `ls4` 逐样本对照三频成对输入。`l2c-core s4` 可在不启动工作台的情况下复算 L2C。运行 `history` 时，请把 L1 C/A 和 L2C 的原始 INI 与同名 IQ 一起放入[夹具目录](docs/qa.md#fixtures)。
+
+2023 年 6 月 LabSat 的四项专项默认忽略。用 `GNSSCOPE_LABSAT_2023_IQ` 指向原始的 2,670,030,000 字节 Int8 IQ，或放在 `data/202306202155/Data202306202155(2).dat`，再运行 `python3 -B scripts/qa.py labsat-2023`。缺文件会标记为 `missing`。LabSat 4 实录无法替代这组输入。
+
+[接收机就绪审计](docs/receiver-readiness-audit.md)记录了早期 CTTC 和 LabSat 静态实录的验证结果。这些数据不随仓库分发。完整文件和性能回归需要对应的本地录制。选择相应 QA 分组，即可在 release 构建中运行默认忽略的专项。模拟示例和界面检查无法验证实际定位精度。[GPS L5 验证](docs/roadmap.zh-CN.md#gps-l5-验证)涵盖合成 IQ 及同一份 LabSat 4 实录的三种健康检查策略。
 
 ### 对照 GPS L2C 定位真值
 

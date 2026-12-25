@@ -1,6 +1,6 @@
 # GNSScope 下一阶段路线图
 
-基于 [v0.8.1](releases/v0.8.1.md) · 2026-12-22 · [项目版本计划](roadmap.md)
+基于 [v0.8.4](releases/v0.8.4.md#简体中文) · 2026-12-25 · [项目版本计划](roadmap.md) · [QA 指南](qa.md) · [正式版验收](validation/0.8.4/README.md#public-release--正式发布)
 
 > 自 2026-12-21 起，任务、优先级、负责人和完成状态统一在 [GitHub Issues](https://github.com/Sereinme/GNSScope/issues?q=is%3Aissue%20label%3Aroadmap) 维护。下文保留各阶段的原始背景、依赖、风险与验收指标。各阶段的当前范围见 [Milestones](https://github.com/Sereinme/GNSScope/milestones)。
 >
@@ -8,7 +8,7 @@
 >
 > 早期接收机记录 · [M0](https://github.com/Sereinme/GNSScope/milestone/9?closed=1) · [M1](https://github.com/Sereinme/GNSScope/milestone/10?closed=1) · [M2](https://github.com/Sereinme/GNSScope/milestone/11?closed=1)
 
-**0.8.1 增加了更新检查，改进了 L5 锁定判决、总览回放和长时实验对照导出。** 健康 L5 实录定位与共钟多频对照仍待数据。0.9.x 分批补齐 GPS L1C、北斗 B1I 和联合定位。每个信号按证据单独标明支持到了哪一步。
+**0.8.4 已发布。** 支持单通道 LabSat 4 原生导入、L2C 和 L5 捕获配置以及三种 L5 健康检查策略，修复了 L1 C/A 冷启动对时偏差。每次运行处理一个信号系列。健康 L5 长实录和共钟多频对照仍待数据。下表保留原有阶段目标，实际交付以各版验收记录为准。
 
 这里的 GPS L2 指民用 **L2C（CM/CL）**。GPS L1C 与已支持的 GPS L1 C/A 分开计。版本是排期建议，百分比和时延均为拟定验收目标，实际收益要在固定环境复测。
 
@@ -24,7 +24,7 @@
 
 **长期规划，暂未指定交付版本。** 数据提供者已确认一段 300 秒仿真录制含部分欺骗信号，具体信号分量和受影响时段仍待核实。一次对照中，第 109 秒新增三颗卫星参与解算，八星 Raw WLS 伪距残差 RMS 达 33.95 km，同一历元仅用早期五颗星时为 7.19 m。断解时刻只能说明接收机此时遇到观测冲突，无法据此确定欺骗起点或判定哪组信号真实。
 
-0.8.x 分别跟踪 [LabSat 4 输入解包 #172](https://github.com/Sereinme/GNSScope/issues/172) 和 [动态冷启动整毫秒对时 #171](https://github.com/Sereinme/GNSScope/issues/171)。这两类接收机问题也会导致无解，需作为欺骗检测的误警对照。
+0.8.4 已完成 [LabSat 4 成对输入验证](validation/0.8.4/labsat4.md)（[#172](https://github.com/Sereinme/GNSScope/issues/172)）和[干净动态冷启动对时验证](validation/0.8.4/l1-dynamic.md)（[#171](https://github.com/Sereinme/GNSScope/issues/171)）。两组回归保留为误警对照，含部分欺骗信号的仿真仍需独立标注。
 
 1. **场景标注与对照 [#170](https://github.com/Sereinme/GNSScope/issues/170)**。按信号分量和时间区间建立独立标注，保留来源未知的区间。无欺骗对照覆盖正常运动、新星加入、失锁重捕和多径。
 2. **检测告警与回放 [#173](https://github.com/Sereinme/GNSScope/issues/173)**。即使没有定位解，也能回看告警对应的逐星时标、伪距和多普勒证据。诊断功能不改变接收机的最终选中解。在独立验收场景中统计漏检、误警、告警时延和未判定区间占比。
@@ -36,7 +36,7 @@
 
 - **天空实录，默认严格模式。** 在 59.962557 秒的 LabSat 4 实录中，G03、G10、G25、G26、G28、G32 每星解出 9 帧，共 54 帧通过 CNAV CRC。G28 的 2,700 位与独立参考全部一致。12 条 MT10 均指示 L1 健康、L5 不健康。1,800 行通道数据中，798 行等待 MT10，另 1,002 行从 26.8 秒起因 L5 不健康被拒绝。仍能查看诊断码时标，无合格伪距或定位解。
 - **仅供研究的实录定位。** [研究和 L1 参考模式](validation/0.8.4/l5.md#health-policies--健康检查策略)在同一文件中各生成 1,002 条合格伪距，从 26.8 秒起连续获得 167 个五星位置和速度解。G10 仰角低于 5°，未入解。两种策略都保留 L5 不健康的广播状态。该短实录缺少独立天线真值。
-- **待验证范围。** 截至 2026-12-25，GPS.gov 将 [L5 列为预运行信号](https://www.gps.gov/new-civil-signals)，并说明 [CNAV 的 L5 健康位设为不健康](https://www.gps.gov/civil-navigation-cnav-message)。本次核查的公开候选中，未找到同时具备健康广播、独立真值和 5–15 分钟单频 L5 IQ 实录的数据。[任务 #33](https://github.com/Sereinme/GNSScope/issues/33) 继续跟踪健康天空实录的精度与持续定位能力。
+- **延期验证。** 截至 2026-12-25，GPS.gov 将 [L5 列为预运行信号](https://www.gps.gov/new-civil-signals)，并说明 [CNAV 的 L5 健康位设为不健康](https://www.gps.gov/civil-navigation-cnav-message)。[#33](https://github.com/Sereinme/GNSScope/issues/33) 暂未指定交付版本。需取得 5–15 分钟 L5 天空 IQ，至少四颗卫星同时具备健康广播和完整有效星历，并有独立逐星观测、时间及天线真值。本次核查的公开候选均未满足条件。
 - **五分钟动态仿真。** [逐星验证](validation/0.8.4/l5.md)按发射端参考核对码时标、多普勒、伪距和入解状态。包含冷启动在内共 1,500 个历元，满足条件的 1,405 个历元全部获得六星位置和速度解。
 - **合成 IQ。** 六星静态（36 秒）和动态（90 秒）场景均在 19.2 秒首次定位，分别解出 85/85 和 115/115 个合格历元，误出解均为零。动态场景跨 GPS 周界。MT10 健康位故障使合格伪距减至 3 条，31.2 秒停解，55.2 秒恢复。MT11 校验失败导致星历过期，61.2 秒停解，85.2 秒恢复。位置 RMS 为静态 0.231 米、动态 0.242 米，仅适用于这两组未加入噪声和多径的合成场景。
 - **实验对照。** LabSat 4 的 L2C 与 L5 两份录制相隔约 165 秒，每个文件独立从零计时。含 L5 时仅可按录制时间对照，无法按 GPS 绝对时间对齐、跨运行配对 L5 位置或联合定位。有效解仍可单独对照静态真值。区间包含两端，保留末尾不足 200 ms 的历元。G28 在 L5 全程有 300 个发布历元，3 至 5 秒有 11 个。选星只筛选通道统计。缺测统计量及其差值在 JSON 中为 `null`，CSV 留空，实测零值保留 `0`。未记录定位尝试时，解数和定位率均不可用。按窗口读取 L5 时，全程解数也留空。
@@ -54,20 +54,20 @@
 
 ### 复现 L5 结果
 
-从仓库根目录执行，输出名称须未被占用。两份 IQ 共约 7.74 GB。[导航示例](../crates/gnss-core/examples/l5_navigation.rs)在各场景目录写入 `File_L5.dat` 和 `validation/{truth,ranges}.csv`。第一条命令在 macOS 上运行[归档检查](../scripts/l5_archive_check.py)，计时依赖 `time -l`。使用新的字母数字名称，需要已缓存的离线 Cargo 依赖、rustfmt 和 Clippy。默认生成 V01 样本，缺少 `sandbox-exec` 时跳过禁止硬链接测试。[短归档示例](adr/0003-sqlite-processing-run-library.md)只需 Cargo 及项目依赖。
+从仓库根目录执行，输出名称须未被占用。两份 IQ 共约 7.74 GB。[导航示例](../crates/gnss-core/examples/l5_navigation.rs)在各场景目录写入 `File_L5.dat` 和 `validation/{truth,ranges}.csv`。第一条命令在 macOS 上用当前源码运行[归档检查](qa.md#replay-and-upgrades)，需要已缓存的 Cargo 依赖、Git、rustfmt、Clippy、`time -l` 和 `sandbox-exec`。默认生成 V01 样本。[短归档示例](adr/0003-sqlite-processing-run-library.md)只需 Cargo 及项目依赖。
 
 ```sh
-python3 -B scripts/l5_archive_check.py replay01
+python3 -B scripts/qa.py l5-archive
 cargo test --locked -p gnss-core --test l5_navigation
-cargo run --release --locked -p gnss-core --example l5_navigation -- static l5static
-cargo run --release --locked -p gnss-core --example l5_navigation -- dynamic l5moving
+cargo run --release --locked -p gnss-core --example l5_navigation -- static target/qa/l5static
+cargo run --release --locked -p gnss-core --example l5_navigation -- dynamic target/qa/l5moving
 ```
 
 生成静态场景后，可在原生桌面会话中用 Python 3.9+ 运行[工作台检查](../scripts/check-l5-workbench.py)。脚本使用隔离库，`--healthy` 检查定位与回放，跳过实录对照。默认模式依赖指定的完整 LabSat 4 L5 和 L2C 实录，加 `--l1-iq` 可检查三频。[研究策略对照](validation/0.8.4/l5.md#reproduction--复现)只需 L5 文件，分别指定 `--policy research` 和 `--policy l1_reference`。独立核对 G28 还需通过 `--reference` 指定含 `Q5_28.csv` 和 `I5_cnav.csv` 的目录。
 
 ```sh
 cargo build --release --locked -p gnsscope
-python3 -B scripts/check-l5-workbench.py --binary target/release/gnsscope --healthy --iq l5static/File_L5.dat --truth l5static/validation/truth.csv --out l5desktop
+python3 -B scripts/qa.py l5-healthy --healthy-iq target/qa/l5static/File_L5.dat --truth target/qa/l5static/validation/truth.csv
 ```
 
 ## 0.7.0 实现与验证
@@ -129,7 +129,7 @@ LabSat 4 实录保持 43.2 s 首定位和连续 334 个八星解，伪距残差 
 
 [0.8.2](releases/v0.8.2.md) 已精简左右侧栏，并支持离线导出和复算实验报告。[0.8.3](releases/v0.8.3.md#简体中文) 移除运行标签栏，点击左侧记录直接切换当前分析。保留同一记录的同步分屏、跨记录实验对照和后台队列。[验证记录](validation/0.8.3/README.md)涵盖切换、回放、工作区恢复和更新。
 
-[0.8.4](releases/v0.8.4.md#简体中文) 支持直接读取单通道 LabSat 4 录制、调整 L2C 和 L5 捕获参数，并修复 L1 C/A 对时偏差。L5 默认严格检查广播健康位。[候选版验收](validation/0.8.4/README.md)分别列出实录和仿真结果。健康 L5 长实录验证延期至取得配套数据后进行。
+[0.8.4 正式版验收](validation/0.8.4/README.md#public-release--正式发布)覆盖四个平台、六个安装包、66 项冒烟检查、四条升级路径和六份构建来源证明。[接收机验证](validation/0.8.4/README.md#receiver-results--接收机验证)分别列出实录和仿真结果。L5 默认严格检查广播健康位。
 
 | 编号与目标 | 关键工作 | 预期收益与验收 | 依赖 | 主要风险与应对 |
 | --- | --- | --- | --- | --- |
@@ -149,6 +149,8 @@ LabSat 4 实录保持 43.2 s 首定位和连续 334 个八星解，伪距残差 
 | P2 · PERF5 评估 SIMD 或 GPU | 在至少两种真实信号上重新剖析。仅对持续占主导的相关器或 FFT 做平台专项原型，保留可移植路径。 | 包含数据搬运的整文件耗时再降低 ≥10% 且通过等价回归才合入，否则保留测量结论。 | PERF3，至少两种经实录验证的信号 | 浮点归约顺序、首调成本和平台差异。按硬件分别验收，默认路径可回退。 |
 
 ## 验收方法
+
+当前版本请从[统一 QA 入口](qa.md)选择任务，先执行 `python3 -B scripts/qa.py --list` 和 `python3 -B scripts/qa.py --plan source desktop`。每轮输出独立保存在 `target/qa/`。以下命令记录早期基准和专项对照，复现时须使用相应版本与输入。
 
 ### 首轮验证入口
 

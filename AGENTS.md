@@ -1,13 +1,13 @@
 # GNSScope
 
-GNSScope is an offline GPS L1 C/A software receiver and analysis desktop application written in Rust. It processes recorded Int8 or Int16 interleaved IQ files through acquisition, tracking, navigation-message decoding, observables, continuous PVT, and GUI persistence/visualization. Live SDR input is not implemented.
+GNSScope is an offline Rust software receiver and Rune desktop workbench. Each run processes a single GPS signal family, L1 C/A, L2C or L5. The workbench reads recorded samples, including supported single-channel LabSat 4 `.LS4` files with a matching INI. Live SDR input and joint multi-frequency positioning remain outside the implemented scope.
 
 ## Project
 
 - **Workspace:** `gnsscope` (Rust 2024, Rune) is the only desktop binary and the default Cargo member. The two library crates are `gnss-core` and `gnss-data`.
 - **Entry point:** `crates/gnsscope/src/main.rs`. Use the root lockfile. Desktop releases target `gnsscope` on every platform.
 - **Reference implementation:** GNSS-SDR under `reference/gnss-sdr/` when present.
-- **Current status:** M0-M2 are implemented. [GitHub Issues](https://github.com/Sereinme/GNSScope/issues) tracks priorities, ownership and completion. `docs/roadmap.md` and `docs/receiver-readiness-audit.md` preserve design context and verification evidence.
+- **Current status:** [GitHub Issues](https://github.com/Sereinme/GNSScope/issues) tracks priorities, ownership and completion. See the [roadmap](docs/roadmap.md), [QA guide](docs/qa.md) and [0.8.4 validation](docs/validation/0.8.4/README.md). The receiver readiness audit records an earlier baseline.
 
 ## Commands
 
@@ -15,15 +15,18 @@ GNSScope is an offline GPS L1 C/A software receiver and analysis desktop applica
 cargo run --locked
 cargo build --release --locked
 cargo test --locked -p gnsscope
-cargo test --workspace --locked
+cargo test --release --workspace --locked --lib --bins
 cargo test --locked -p gnss-core --lib
 ./scripts/package-rune-macos.sh  # macOS
-python3 -B scripts/check-rune-workbench.py  # macOS, after packaging
+python3 -B scripts/qa.py --list
+python3 -B scripts/qa.py --plan source desktop
+python3 -B scripts/qa.py source desktop  # after build, Python 3.11+ with NumPy and SciPy
+python3 -B scripts/qa.py rust-workspace receiver  # requires recordings
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-Real-data regressions require the gitignored datasets under `data/`; some long release regressions are marked `#[ignore]` and must be selected explicitly. A green default test run without those datasets is not full receiver validation.
+Select relevant groups from [the project QA skill](.opencode/skills/gnsscope-rune-qa/SKILL.md). The launcher uses fresh `target/qa/` outputs. Set `GNSSCOPE_QA_FIXTURES` to relocate the fixture tree. Real-data regressions require gitignored recordings and some `#[ignore]` tests need explicit selection. Report missing inputs, unrun checks and ignored tests separately.
 
 ## Architecture
 
@@ -33,7 +36,7 @@ Real-data regressions require the gitignored datasets under `data/`; some long r
 
 The receiver is a bounded, single-pass file-streaming pipeline. Acquisition and active-channel tracking can run in parallel, but state and events are merged deterministically by PRN and PVT epochs advance serially. Preserve absolute sample indices and per-channel NCO continuity across chunks.
 
-ADR-0002's signal trait abstraction is accepted design intent but remains deferred: production code currently uses concrete GPS L1 C/A types. Do not describe multi-signal support as implemented.
+[ADR-0002](docs/adr/0002-signal-trait-abstraction.md) defines `SignalId`, component timing and `SignalKey`. Count distinct satellites for PVT. Preserve run and time origin across comparisons. L5 defaults to `strict`. Keep original MT10 flags, selected policy, range qualification and actual use separate. Both `research` and `l1_reference` are for offline research only.
 
 ## Current Priorities
 

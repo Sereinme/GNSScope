@@ -1,6 +1,6 @@
 """Independent MT30 audit for the 109.66 s GNSScope L2 recording.
 
-Run with ../Competition/b04-v25/.venv/bin/python -B scripts/l2c_bias_audit.py
+Run with Python 3 and NumPy using python3 -B scripts/l2c_bias_audit.py
 from GNSScope. Use --run for an equivalent later export of this recording.
 No receiver or reference-solver imports. Raw frames are checked against CM
 decisions, then used to predict the exported code-to-GPS time difference and
@@ -18,8 +18,8 @@ from pathlib import Path
 
 import numpy as np
 
+from qa_common import LEGACY as RC, QA_ROOT, qa_path
 
-RC = Path(__file__).resolve().parents[1] / 'target/rc070'
 PRNS = (3, 10, 25, 26, 28, 29, 31, 32)
 SAMPLES = [*range(2_046_000, 1_121_845_248, 2_046_000), 1_121_845_248]
 FS, L2, C = 10_230_000, 1_227_600_000, 299_792_458.0
@@ -388,8 +388,8 @@ def main():
     parser.add_argument('--name', default=datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ'))
     args = parser.parse_args()
     check(re.fullmatch('[A-Za-z0-9][A-Za-z0-9_-]*',args.name), 'invalid output directory name')
-    out = RC/'round5/bias'/args.name
-    check(not out.exists() and out.resolve() == out, 'output must be new and local')
+    out = qa_path(QA_ROOT/'l2c-bias'/args.name)
+    check(not out.exists(), 'output must be new')
     hashes = {}
     inputs = {p: (table(args.reference/f'G{p:02}_frames.csv', hashes),
                   table(args.reference/f'G{p:02}_track.csv', hashes)) for p in PRNS}

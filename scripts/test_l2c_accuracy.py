@@ -15,10 +15,9 @@ import l2c_accuracy as a
 class AccuracyTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        base = Path('target/rc070/round5/accuracy')
-        base.mkdir(parents=True,exist_ok=True)
-        cls.directory = Path(tempfile.mkdtemp(dir=base,prefix='tests-'))
-        print('Synthetic fixtures:',cls.directory)
+        fixtures = tempfile.TemporaryDirectory(prefix='l2c-accuracy-')
+        cls.addClassCleanup(fixtures.cleanup)
+        cls.directory = Path(fixtures.name)
 
     def fixture(self,text):
         with tempfile.NamedTemporaryFile(mode='x',dir=self.directory,suffix='.csv',delete=False) as f:

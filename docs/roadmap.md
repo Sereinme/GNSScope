@@ -1,6 +1,6 @@
 # GNSScope Roadmap
 
-Updated 2026-12-22 · [中文任务、依赖与验收指标](roadmap.zh-CN.md)
+Updated 2026-12-25 · [中文任务、依赖与验收指标](roadmap.zh-CN.md) · [Run QA](qa.md) · [0.8.4 release checks](validation/0.8.4/README.md#public-release--正式发布)
 
 > Since 2026-12-21, [GitHub Issues](https://github.com/Sereinme/GNSScope/issues?q=is%3Aissue%20label%3Aroadmap) tracks work, owners, priorities and completion. The dated notes below preserve the original rationale and acceptance criteria. See [Milestones](https://github.com/Sereinme/GNSScope/milestones) for phase scope.
 >
@@ -10,8 +10,9 @@ Updated 2026-12-22 · [中文任务、依赖与验收指标](roadmap.zh-CN.md)
 
 ## Release sequence
 
-[v0.6.0](releases/v0.6.0.md) brings synchronized satellite diagnostics, acquisition
-surfaces and experiment review to the [v0.5.0](releases/v0.5.0.md) workbench.
+[v0.8.4](releases/v0.8.4.md#english) adds single-channel LabSat 4 import,
+L2C and L5 acquisition controls and three L5 health policies. It corrects
+L1 C/A cold-start timing. The workbench processes one signal family per run.
 The workspace contains the
 Rune desktop app `gnsscope` at `crates/gnsscope`, the receiver library `gnss-core`,
 and the GPS L1 C/A code tables in `gnss-data`. Run `cargo run --locked` or
@@ -31,7 +32,7 @@ and the GPS L1 C/A code tables in `gnss-data`. Run `cargo run --locked` or
 
 This longer-term work has no target release. The data provider confirmed that a 300 s simulated recording contains spoofed signals. In one run, the receiver lost its fix at 109 s when three more satellites entered the solution. The Raw WLS pseudorange residual RMS was 33.95 km with all eight satellites and 7.19 m with the original five at the same epoch. The comparison shows a conflict between observations. Identifying the affected signals and the onset of spoofing requires independent evidence.
 
-Use [LabSat 4 decoding errors](https://github.com/Sereinme/GNSScope/issues/172) and [integer-millisecond timing errors during cold starts in motion](https://github.com/Sereinme/GNSScope/issues/171) as false-alarm controls. Both can prevent a fix and are tracked in v0.8.x.
+Use the v0.8.4 [paired LabSat 4 inputs](validation/0.8.4/labsat4.md) and [clean dynamic cold starts](validation/0.8.4/l1-dynamic.md) as false-alarm controls. These regressions closed [#172](https://github.com/Sereinme/GNSScope/issues/172) and [#171](https://github.com/Sereinme/GNSScope/issues/171). The mixed simulation still needs independent labels.
 
 1. **Reference data ([#170](https://github.com/Sereinme/GNSScope/issues/170)).** Establish independent labels by signal component and time interval. Include clean motion, late satellite admission, reacquisition and multipath. Leave unverified intervals unlabelled.
 2. **Detection and replay ([#173](https://github.com/Sereinme/GNSScope/issues/173)).** Show the timing, pseudorange and Doppler evidence behind each alert, including epochs without a fix. Preserve the selected PVT solution. Measure missed detections, false alarms, alert latency and the fraction of unclassified intervals on held-out scenarios.
@@ -43,7 +44,7 @@ Use [LabSat 4 decoding errors](https://github.com/Sereinme/GNSScope/issues/172) 
 
 - **Sky recording, strict default.** The 59.962557 s LabSat 4 recording yielded nine CRC-valid I5 frames each from G03, G10, G25, G26, G28 and G32. All 2,700 G28 bits matched an independent reference. All 12 MT10s reported healthy L1 and unhealthy L5. Of 1,800 channel rows, 798 awaited MT10 and 1,002 were rejected from 26.8 s onward. Diagnostic code times remained available. There were no qualified ranges or fixes.
 - **Research-only positioning.** On the same IQ, [Research and L1 reference](validation/0.8.4/l5.md#health-policies--健康检查策略) each yielded 1,002 ranges and 167 consecutive five-satellite position and velocity solutions from 26.8 s. G10 remained below the 5° elevation mask. Both policies preserved the unhealthy L5 flags. This short recording has no independent antenna truth.
-- **Open validation.** As of 2026-12-25, GPS.gov lists [L5 as pre-operational](https://www.gps.gov/new-civil-signals) and [its CNAV health flag as unhealthy](https://www.gps.gov/civil-navigation-cnav-message). Among the publicly accessible candidates checked, none combined healthy broadcasts, independent truth and a 5–15 minute single-band L5 IQ recording. [Issue #33](https://github.com/Sereinme/GNSScope/issues/33) tracks accuracy and sustained positioning on healthy over-the-air L5.
+- **Deferred validation.** As of 2026-12-25, GPS.gov lists [L5 as pre-operational](https://www.gps.gov/new-civil-signals) and [its CNAV health flag as unhealthy](https://www.gps.gov/civil-navigation-cnav-message). [Issue #33](https://github.com/Sereinme/GNSScope/issues/33) has no assigned release. Resume with 5–15 minutes of L5 sky IQ, overlapping healthy broadcasts and valid ephemerides for at least four satellites, plus independent per-satellite observations, timing and antenna truth. None of the public candidates checked met these requirements.
 - **Five-minute synthetic run.** The [per-satellite comparison](validation/0.8.4/l5.md) checks code time, signed Doppler, ranges and PVT use against transmitter predictions. All 1,405 eligible epochs had six-satellite position and velocity fixes. The full recording contains 1,500 epochs including startup.
 - **Synthetic IQ.** The six-satellite static (36 s) and moving (90 s) cases first fixed at 19.2 s and solved 85/85 and 115/115 eligible epochs respectively, with zero false fixes. The moving case crossed a GPS week boundary. An MT10 health fault left three qualified ranges from 31.2 s until recovery at 55.2 s. An MT11 CRC fault led to expired ephemerides and no fixes from 61.2 s until recovery at 85.2 s. Position RMS was 0.231 m static and 0.242 m moving. These values apply only to the synthetic cases without added noise or multipath.
 - **Comparison.** The LabSat 4 L2C and L5 files have a roughly 165 s gap. Each file starts at its own zero. With L5, elapsed time is the only comparison mode. There is no absolute GPS alignment, cross-run L5 position pairing or joint fix. Independent static truth can evaluate individual fixes. Windows include both endpoints and the final short epoch. G28 has 300 L5 publications overall and 11 from 3 to 5 s. PRN selection filters channel statistics. Missing statistics and differences are `null` in JSON and blank in CSV. A measured zero stays `0`. Without a recorded PVT attempt, fix count and rate are unavailable. Window queries leave L5 full-run fix totals unset.
@@ -61,20 +62,20 @@ Use [LabSat 4 decoding errors](https://github.com/Sereinme/GNSScope/issues/172) 
 
 #### Reproduce the L5 results
 
-Run from the repository root with fresh output names. Both IQ files together require about 7.74 GB. The [navigation example](../crates/gnss-core/examples/l5_navigation.rs) writes `File_L5.dat` and `validation/{truth,ranges}.csv` per case. The first command runs the [archive check](../scripts/l5_archive_check.py) on macOS (`time -l`). It uses a fresh alphanumeric name, cached offline Cargo dependencies, rustfmt and Clippy. It generates a V01 fixture by default and skips the hard-link denial test without `sandbox-exec`. The [short replay example](adr/0003-sqlite-processing-run-library.md) needs only Cargo and its dependencies.
+Run from the repository root with fresh output names. Both IQ files together require about 7.74 GB. The [navigation example](../crates/gnss-core/examples/l5_navigation.rs) writes `File_L5.dat` and `validation/{truth,ranges}.csv` per case. The [archive check](qa.md#replay-and-upgrades) tests current sources on macOS with cached Cargo dependencies, Git, rustfmt, Clippy, `time -l` and `sandbox-exec`. It generates a V01 fixture by default. The [short replay example](adr/0003-sqlite-processing-run-library.md) needs only Cargo and its dependencies.
 
 ```sh
-python3 -B scripts/l5_archive_check.py replay01
+python3 -B scripts/qa.py l5-archive
 cargo test --locked -p gnss-core --test l5_navigation
-cargo run --release --locked -p gnss-core --example l5_navigation -- static l5static
-cargo run --release --locked -p gnss-core --example l5_navigation -- dynamic l5moving
+cargo run --release --locked -p gnss-core --example l5_navigation -- static target/qa/l5static
+cargo run --release --locked -p gnss-core --example l5_navigation -- dynamic target/qa/l5moving
 ```
 
 For a native desktop session, run the [workbench check](../scripts/check-l5-workbench.py) with Python 3.9+ after generating the static case. It uses an isolated library. `--healthy` checks fixes and replay and skips the recording comparison. The default profile requires the complete LabSat 4 L5 and L2C captures. `--l1-iq` adds the third band. The [research profiles](validation/0.8.4/l5.md#reproduction--复现) use `--policy research` or `--policy l1_reference` on the L5 file alone. Independent G28 checks require `--reference` with `Q5_28.csv` and `I5_cnav.csv`.
 
 ```sh
 cargo build --release --locked -p gnsscope
-python3 -B scripts/check-l5-workbench.py --binary target/release/gnsscope --healthy --iq l5static/File_L5.dat --truth l5static/validation/truth.csv --out l5desktop
+python3 -B scripts/qa.py l5-healthy --healthy-iq target/qa/l5static/File_L5.dat --truth target/qa/l5static/validation/truth.csv
 ```
 
 ### Where to start
@@ -258,7 +259,7 @@ selection in Runs. Each record retains its own replay position. Split views
 share one timeline, and experiment comparison can still span multiple runs.
 [Version 0.8.4](validation/0.8.4/README.md) reads single-channel LabSat 4
 recordings directly, adds L2C and L5 acquisition controls and corrects L1 C/A
-timing. Strict L5 health checks remain the default.
+timing. Strict L5 health checks remain the default. The [public release](validation/0.8.4/README.md#public-release--正式发布) passed 66 smoke checks on six packages, four platform upgrades and six build provenance checks.
 
 Evaluate a `gnss-app` application-layer boundary as the workflow and window model
 grow. Record its responsibilities before introducing a crate or changing the

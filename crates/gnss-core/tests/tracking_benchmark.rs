@@ -4,17 +4,17 @@ use gnss_core::io::{IqFormat, IqReader};
 use gnss_core::tracking::{DllPllTracking, TrackingConfig};
 use num_complex::Complex;
 use std::hint::black_box;
-use std::path::Path;
 use std::time::Instant;
 
-const DATA_FILE: &str =
-    "../../data/2013_04_04_GNSS_SIGNAL_at_CTTC_SPAIN/2013_04_04_GNSS_SIGNAL_at_CTTC_SPAIN.dat";
+#[path = "support/cttc.rs"]
+mod cttc;
+
 const FS: f64 = 4_000_000.0;
 
 #[test]
 #[ignore = "isolated tracking throughput benchmark; use a release build"]
 fn benchmark_tracking_correlator_on_real_iq() {
-    let data_path = Path::new(DATA_FILE);
+    let data_path = cttc::recording();
     assert!(
         data_path.is_file(),
         "SKIP: missing benchmark IQ {}",

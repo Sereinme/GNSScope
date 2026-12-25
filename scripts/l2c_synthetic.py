@@ -1,14 +1,13 @@
 """Offline eight-SV GPS L2C truth fixture. Run from the repository root with Python -B.
 
-  scripts/l2c_synthetic.py generate --out target/rc070/round5/sim/drive [--seed INT] [--cn0-offset-db DB]
-  scripts/l2c_synthetic.py verify --input target/rc070/round5/sim/drive \
-      --out target/rc070/round5/sim/frozen [--binary PATH] [--strict]
+  scripts/l2c_synthetic.py generate --out target/qa/drive [--seed INT] [--cn0-offset-db DB]
+  scripts/l2c_synthetic.py verify --input target/qa/drive \
+      --out target/qa/drive-check --binary target/release/examples/l2c_pvt [--strict]
 
 Only verify launches a receiver. The generator consumes CNAV bits, never track or fix files.
 """
 import argparse
 import ast
-import hashlib
 import json
 import math
 from collections import deque
@@ -23,9 +22,10 @@ import s1_reference
 from s1_cnav import decode as viterbi
 import s4_reference_pvt as ref
 
-ROOT = Path(__file__).resolve().parents[1]
+from qa_common import FIXTURES, LEGACY, ROOT, digest, new_output, qa_path, require, save
+
 SIM = ROOT / 'target/rc070/round5/sim'
-R4 = ROOT / 'target/rc070/round4'
+R4 = LEGACY / 'round4'
 FROZEN = R4 / 'clean-build/release/examples/l2c_pvt'
 PRNS = (3, 10, 25, 26, 28, 29, 31, 32)
 FS, RF, N = 10_230_000, 1_227_600_000, 204_600
@@ -36,22 +36,6 @@ ENU = ref.enu(math.radians(LAT), math.radians(LON))
 E2 = 6.6943799901413165e-3
 RADIUS = 6378137 / math.sqrt(1 - E2 * ENU[2, 2]**2)
 ORIGIN = (RADIUS + HEIGHT) * ENU[2] - [0, 0, RADIUS * E2 * ENU[2, 2]]
-
-
-def require(ok, reason):
-    if not ok:
-        raise ValueError(reason)
-
-
-def digest(path):
-    with path.open('rb') as f:
-        return hashlib.file_digest(f, 'sha256').hexdigest()
-
-
-def save(path, data):
-    with path.open('x') as f:
-        json.dump(data, f, indent=2, allow_nan=False)
-        f.write('\n')
 
 
 def trajectory(t):
@@ -78,7 +62,7 @@ def pocket():
 
 def navigation(prn, checksums):
     path = R4 / f'reference/G{prn:02}_frames.csv'
-    require(digest(path) == checksums[str(path.relative_to(ROOT))], f'Changed frames: {path}')
+    require(digest(path) == checksums[path.relative_to(FIXTURES).as_posix()], f'Changed frames: {path}')
     frames = ref.load_frames(path)  # checks CRC-24Q and header against each row
     start = frames[0]['next_tow_s'] - 12
     require(start % 12 == 0 and start + 12*len(frames) > T0 + DURATION and start + 1 < T0,
@@ -397,15 +381,12 @@ def main():
     for cmd in (gen, test):
         cmd.add_argument('--out', type=Path, required=True)
     args = parser.parse_args()
-    out = args.out.resolve()
-    require(Path.cwd() == ROOT and SIM.resolve() == SIM and SIM in out.parents,
-            f'Run at repository root with new output below {SIM}')
-    out.mkdir(parents=True, exist_ok=False)
+    require(Path.cwd() == ROOT, 'Run at repository root')
+    out = new_output(args.out, SIM)
     if args.action == 'generate':
         generate(out, args.workers, args.seed, args.cn0_offset_db)
     else:
-        folder = args.input.resolve(strict=True)
-        require(SIM in folder.parents, 'Expected synthetic input below sim/')
+        folder = qa_path(args.input, SIM).resolve(strict=True)
         verify(folder, out, args.binary.resolve(strict=True), args.strict)
 
 

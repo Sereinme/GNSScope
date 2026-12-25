@@ -9,11 +9,13 @@ import numpy as np
 from scipy.fft import fft, ifft
 from s1_reference import read_reference
 
+if not __debug__:
+    raise SystemExit('Signal reference QA requires assertions. Disable -O and PYTHONOPTIMIZE.')
+
 BASE = Path('target/rc070/signals')
 ROOT = BASE/os.environ.get('S1_RUN', '.')
-if not ROOT.resolve().is_relative_to(BASE.resolve()):
-    raise ValueError('S1_RUN must be within target/rc070/signals')
-ROOT.mkdir(parents=True, exist_ok=True)
+if not any(ROOT.resolve().is_relative_to(base.resolve()) for base in (BASE, Path('target/qa'))):
+    raise ValueError('S1_RUN must be within target/qa or target/rc070/signals')
 # IS-GPS-200N Table 3-IIa and IS-GPS-705J Table 3-Ia, SV codes 1..32.
 CM = [int(x, 8) for x in '''742417664 756014035 002747144 066265724 601403471
 703232733 124510070 617316361 047541621 733031046 713512145 024437606
@@ -73,7 +75,7 @@ class Search:
     def __init__(self, q):
         self.q = q
         self.label = 'Q5' if q else 'CM'
-        self.file = Path('data/labsat4')/('File_L5.dat' if q else 'File_L2C.dat')
+        self.file = Path(os.environ.get('GNSSCOPE_QA_FIXTURES', '.'))/'data/labsat4'/('File_L5.dat' if q else 'File_L2C.dat')
         self.fs = 30690000 if q else 10230000
         self.n = 30690 if q else 204600
         self.dec = 1 if q else 5
@@ -113,6 +115,7 @@ class Search:
 
 
 if __name__ == '__main__':
+    ROOT.mkdir(parents=True, exist_ok=True)
     for q in (False, True):
         s = Search(q)
         with (ROOT/f'{s.label}_pcps.csv').open('x') as out:

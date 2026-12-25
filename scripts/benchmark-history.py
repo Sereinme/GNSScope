@@ -18,14 +18,14 @@ from itertools import groupby
 from contextlib import closing
 from pathlib import Path
 
+from qa_common import DEMO, L1, LABSAT, LEGACY, checkpointed, new_output, replay_metadata
+
 replay = runpy.run_path(str(Path(__file__).with_name('benchmark-replay.py')))
 ROOT = replay['ROOT']
 require, digest, save, tap = (replay[k] for k in ('require', 'digest', 'save', 'tap'))
-BASE = ROOT / 'target/rc070/round2/clean-build/release/gnsscope'
+BASE = LEGACY / 'round2/clean-build/release/gnsscope'
 OUT = ROOT / 'target/rc070/round3/dev-bench'
-L1 = ROOT / 'target/rc060/pass6/l1.sqlite3'
-DEMO = ROOT / 'target/rc060/v05/seed.sqlite3'
-IQ = ROOT / 'data/labsat4/File_L1C(A).dat'
+IQ = LABSAT / 'File_L1C(A).dat'
 EXPECTED = dict(baseline='c25cb3f3566b648c55753643759ff8fa092fc2449a6a288329e6d8363872c301',
                 l1='09b4ff2b0870849c4e9d3abf18d90596442382d3b6ed71c33b4f9422e6629ed8',
                 demo='6265e1088be1ec997a833e3ecb3fb02408ef5972179597247aeebd24e08fa0ba',
@@ -36,8 +36,7 @@ TARGETS = dict(startup=[1], static=[1], playback=[1], switch=[1, 3, 2, 4, 3],
 
 
 def readonly(path):
-    wal = Path(str(path) + '-wal')
-    require(not wal.exists() or not wal.stat().st_size, f'Uncheckpointed WAL: {path}')
+    checkpointed(path)
     return closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro&immutable=1', uri=True))
 
 
@@ -279,11 +278,8 @@ def main():
     parser.add_argument('--background-seconds', type=int, default=28)
     parser.add_argument('--out', type=Path, required=True)
     args = parser.parse_args()
-    out = args.out.resolve()
-    require(out.is_relative_to(OUT.resolve()) and out != OUT.resolve() and not out.exists(),
-            f'Choose a new directory below {OUT}')
     require(args.background_seconds >= 28, 'Background window must be at least 28 seconds')
-    paths = dict(baseline=BASE, l1=L1, demo=DEMO, iq=IQ)
+    paths = dict(baseline=BASE, l1=L1, demo=DEMO, iq=IQ, ini=replay_metadata(IQ))
     versions = ['baseline']
     if args.candidate:
         paths['candidate'] = args.candidate.resolve()
@@ -293,7 +289,7 @@ def main():
     if args.candidate:
         require(hashes['candidate'] != hashes['baseline'] and args.candidate_sha256 in (None, hashes['candidate']),
                 'Identical or unexpected candidate')
-    out.mkdir(parents=True)
+    out = new_output(args.out, OUT)
     seed = out / 'seed.sqlite3'
     inventory = fixture(seed)
     save(out / 'manifest.json', dict(argv=sys.argv, platform=platform.platform(), started=datetime.datetime.now().isoformat(),

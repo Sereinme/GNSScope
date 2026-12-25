@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Paired #34 supplement, run from the repository root with python3 -B."""
+"""Paired #34 supplement. Use a fresh --out or --analyze to recheck saved measurements."""
+import argparse
 import hashlib
 import json
 import os
 import subprocess
-import sys
 import tempfile
 from dataclasses import replace
 from pathlib import Path
@@ -12,7 +12,6 @@ from pathlib import Path
 import l5_pfa as p
 
 REV = '40342fecb02a20c3a66d66ffdf40dc0455ec8803'
-OUT = Path('target/l5-integration').resolve()
 LEVELS = (0, 34, 36, 40)
 LENGTHS = (12, 6, 18)
 
@@ -34,7 +33,7 @@ def plan_text(ms, trials):
     return p.plan_text(trials + probes)
 
 
-def measure(src, trials):
+def measure(src, trials, out):
     # Never patch the checkout. The 12 ms build uses the original archive verbatim.
     archive = subprocess.check_output(['git', 'archive', REV, 'Cargo.toml', 'Cargo.lock', 'crates'])
     subprocess.run(['tar', '-xf', '-', '-C', src], input=archive, check=True)
@@ -52,15 +51,15 @@ def measure(src, trials):
                         '-p', 'gnss-core', '--example', 'l5_pfa', '--target-dir', target],
                        cwd=src, check=True)
         binary = target / 'release/examples/l5_pfa'
-        plan = OUT / f'{ms}.plan'
+        plan = out / f'{ms}.plan'
         plan.write_text(plan_text(ms, trials))
-        subprocess.run([binary, 'batch', plan, OUT / f'{ms}.jsonl'], check=True,
+        subprocess.run([binary, 'batch', plan, out / f'{ms}.jsonl'], check=True,
                        env=dict(os.environ, RAYON_NUM_THREADS='2'))
 
 
-def score(ms, trials):
-    assert (OUT / f'{ms}.plan').read_text() == plan_text(ms, trials)
-    rows = [json.loads(line) for line in (OUT / f'{ms}.jsonl').read_text().splitlines()]
+def score(ms, trials, out):
+    assert (out / f'{ms}.plan').read_text() == plan_text(ms, trials)
+    rows = [json.loads(line) for line in (out / f'{ms}.jsonl').read_text().splitlines()]
     assert len(rows) == 128 and all(r['id'] == i for i, r in enumerate(rows))
     probes = iter(rows[len(trials):])
     for t, r in zip(trials, rows):
@@ -107,8 +106,15 @@ def summarize(rows):
 
 
 def main():
-    if not __debug__ or sys.argv[1:] not in ([], ['--analyze']):
-        raise SystemExit('usage: python3 -B scripts/l5_pfa_integration.py [--analyze]')
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--out', type=Path, default=Path('target/l5-integration'))
+    parser.add_argument('--analyze', action='store_true')
+    args = parser.parse_args()
+    if not __debug__:
+        parser.error('Paired checks require Python assertions')
+    out = args.out.absolute()
+    if out != out.resolve() or (args.analyze and not out.is_dir()) or (not args.analyze and out.exists()):
+        parser.error('Choose a new output directory, or an existing directory with --analyze. Avoid symlinks.')
     assert (p.NOMINATION, p.RELATIVE_FLOOR, p.DELAY_TOL_SAMPLES,
             p.PCPS_FREQ_TOL_HZ, p.LOCK_FREQ_TOL_HZ) == (3.4, 0.01, 3, 250, 100)
     trials = list(streams())
@@ -116,13 +122,13 @@ def main():
     assert digest == '7af74fa945c692bb9989b21c36fcbc74768f6c3e05c88f1022a590a6fa20b0da'
     seeds = {t.seed for t in trials}
     assert len(seeds) == 80 and seeds.isdisjoint(t.seed for b in p.build_trials().values() for t in b)
-    OUT.mkdir(parents=True, exist_ok=True)
-    if len(sys.argv) == 1:
-        with tempfile.TemporaryDirectory(dir=OUT) as src:
-            measure(Path(src), trials)
+    if not args.analyze:
+        out.mkdir(parents=True)
+        with tempfile.TemporaryDirectory(dir=out) as src:
+            measure(Path(src), trials, out)
     summary = {}
     for ms in LENGTHS:
-        rows = list(score(ms, trials))
+        rows = list(score(ms, trials, out))
         levels = dict(zip(LEVELS, summarize(rows)))
         summary[ms] = dict(rows=rows, levels=levels)
         if ms != 12:
@@ -131,8 +137,15 @@ def main():
                 for key in ('hit', 'matched'):
                     levels[c][key]['gained'] = sum(r[key] and not b[key] for r, b in pairs)
                     levels[c][key]['lost'] = sum(b[key] and not r[key] for r, b in pairs)
-        print(ms, 'ms', p.digest_file(OUT / f'{ms}.jsonl'))
-    (OUT / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n')
+        print(ms, 'ms', p.digest_file(out / f'{ms}.jsonl'))
+    report = out / 'summary.json'
+    text = json.dumps(summary, indent=2) + '\n'
+    if args.analyze and report.exists():
+        if json.loads(report.read_bytes()) != json.loads(text):
+            raise SystemExit('Recomputed summary changed. Existing evidence was preserved.')
+    else:
+        with report.open('x') as f:
+            f.write(text)
 
 
 if __name__ == '__main__':

@@ -12,7 +12,8 @@ SHA256 = '5d7ebdb0fd2877def070521d5ef8d6eeb236cee6ee4324b5d6cbc59a73aa6200'
 
 
 def read_reference(fetch=False):
-    path = Path(os.environ.get('S1_REFERENCE', DEFAULT))
+    local = DEFAULT if fetch else Path(os.environ.get('GNSSCOPE_QA_FIXTURES', '.')) / DEFAULT
+    path = Path(os.environ.get('S1_REFERENCE', local))
     download = not path.exists() and not path.is_symlink()
     if download:
         if not fetch or path != DEFAULT:
