@@ -20,7 +20,6 @@ from pathlib import Path
 
 import numpy as np
 
-ROOT = Path('target/rc070/round4')
 SV = ('G03','G10','G25','G26','G28','G29','G31','G32')
 TRUTH_FIELDS = ('gps_week','gps_sow','x_m','y_m','z_m')
 VELOCITY_FIELDS = ('vx_mps','vy_mps','vz_mps')
@@ -609,6 +608,7 @@ def truth_only(args,truth):
     rows,report = truth_epochs(args.epochs,truth)
     report.update(truth_rows=len(truth.times),max_gap_s=args.max_gap_s,
                    method='GPS time only. Linear ECEF interpolation without extrapolation. ENU at truth, solution minus truth. Status covers position fixes. Velocity requires measured components at both endpoints.')
+    # Keep --truth-only usable under python -I without the project modules.
     report['inputs'] = {}
     for path in (args.epochs,args.truth):
         with path.open('rb') as f:
@@ -650,12 +650,13 @@ def main(argv=None):
             require(args.epochs.resolve()!=args.truth.resolve(),'epochs and truth must be separate files')
             return truth_only(args,Truth(args.truth,args.max_gap_s))
         import s4_reference_compare as check
-        from s4_reference import FS
+        from qa_common import fresh_directory
+        from s4_reference import BASE, FS
         from s4_reference_pvt import channels
-        args.run = args.run or ROOT/'final'
-        args.reference = args.reference or ROOT/'reference'
+        args.run = args.run or BASE.parent/'final'
+        args.reference = args.reference or BASE
         truth = Truth(args.truth,args.max_gap_s) if args.truth else None
-        args.out.mkdir(parents=True,exist_ok=False)
+        args.out = fresh_directory(args.out)
         bank = channels(args.reference)
         require(tuple(bank)==SV,'unexpected reference constellation')
         origin = math.ceil(np.median([e['block0_sv_s']-s[0]/FS for e,s in bank.values()]))

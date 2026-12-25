@@ -14,12 +14,12 @@ import numpy as np
 import l2c_accuracy as accuracy
 import s4_reference_compare as check
 from l2c_accuracy import require
+from qa_common import LEGACY, ROOT, new_output
 from s1_signals import replicas
 from s4_reference import BASE, FS, IQ, N, RF, read_csv
 from s4_reference_pvt import C, channels, enu, geodetic, solve, write_csv
 
 
-ROOT = Path('target/rc070/round5/timing')
 METHODS = ('s4', 'code_slope', 'doppler')
 WINDOW = 51  # 50 symbol spacings, one second, offline just like the S4 fit
 
@@ -217,12 +217,11 @@ def main():
     parser.add_argument('--reference', type=Path, default=BASE)
     parser.add_argument('--iq', type=Path, default=IQ)
     parser.add_argument('--before', type=Path, default=BASE.parent/'final')
-    parser.add_argument('--after', type=Path, default=ROOT.parent/'tracking-only')
-    parser.add_argument('--out', type=Path, required=True, help='new directory under round5/timing')
+    parser.add_argument('--after', type=Path, default=LEGACY/'round5/tracking-only')
+    parser.add_argument('--out', type=Path, required=True, help='new directory under target/qa')
     args = parser.parse_args()
     tests = controls()
-    require(args.out.resolve().is_relative_to(ROOT.resolve()), 'output must be under round5/timing')
-    args.out.mkdir(parents=True, exist_ok=False)
+    args.out = new_output(args.out, ROOT/'target/rc070/round5/timing')
     banks, evidence = references(args.reference, args.iq, args.out)
     samples = [*range(216*(FS//5), check.END, FS//5), check.END]
     iq = snapshots(banks, samples)

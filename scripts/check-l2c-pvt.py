@@ -1,6 +1,6 @@
-"""macOS Rune GPS-L2C acceptance. Use a fresh directory below target/rc070/round4/qa.
+"""macOS Rune GPS-L2C acceptance. Use a fresh directory below target/qa.
 
-python3 -B scripts/check-l2c-pvt.py --binary PATH --out target/rc070/round4/qa/run01
+python3 -B scripts/check-l2c-pvt.py --binary PATH --out target/qa/l2c-01
 """
 
 import argparse
@@ -20,13 +20,13 @@ from itertools import groupby, zip_longest
 from pathlib import Path
 from statistics import fmean
 
+from qa_common import MIXED, MIXED_SHA256, ROOT, digest, new_output, require, save
+
 HERE = Path(__file__).resolve()
-ROOT = HERE.parents[1]
 QA = ROOT / 'target/rc070/round4/qa'
 REPLAY = HERE.with_name('check-signal-replay.py')
 old = runpy.run_path(str(REPLAY))
-require, digest, save, tap = (old[k] for k in ('require', 'digest', 'save', 'tap'))
-MIXED = ROOT / 'target/rc070/round3/dev-interaction/final/signal/v06/runs.sqlite3'
+tap = old['tap']
 RATE = 10_230_000
 
 
@@ -64,7 +64,7 @@ def legacy(binary, out, report):
     report['original'] = record_hashes(db)
     l1, cm = old['records'](db)
     require([l1] == old['records'](old['L1']), 'Unexpected mixed L1 record')
-    snapshot = old['cm_snapshot'](cm)
+    snapshot = old['cm_snapshot'](cm, frozen_copy=report['inputs'][str(MIXED)] == MIXED_SHA256)
     _, path, _, _ = old['launch'](binary, db, 'legacy-cm', [tap(.25, 'record-2'), tap(.8, 'last-epoch')],
                                   [l1, cm], report, export_key='cm-export', record_id=2)
     report['legacy-cm'].update(old['check_cm_csv'](path, snapshot))
@@ -419,10 +419,9 @@ def main():
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--iq', type=Path, default=old['IQ'])
     args = parser.parse_args()
-    binary, iq, out = args.binary.resolve(strict=True), args.iq.resolve(strict=True), args.out.resolve()
+    binary, iq = args.binary.resolve(strict=True), args.iq.resolve(strict=True)
     require(sys.platform == 'darwin' and binary.is_file() and os.access(binary, os.X_OK), 'Need macOS Rune binary')
-    require(QA.resolve() == QA and QA in out.parents, f'Use a fresh output directory below {QA}')
-    out.mkdir(parents=True, exist_ok=False)
+    out = new_output(args.out, QA)
     report = dict(passed=False, argv=sys.argv, platform=platform.platform(), python=sys.version, started=time.time())
     try:
         report['binary'] = identity(binary)
@@ -433,8 +432,8 @@ def main():
         require(iq.is_file() and iq.stat().st_size > 0 and iq.stat().st_size % 2 == 0, 'Need complete Int8 IQ pairs')
         inputs = [iq, HERE, REPLAY, ROOT / 'Cargo.lock', MIXED, old['L1'], old['DEMO'], old['BASE'], old['CM']]
         report['inputs'] = {str(p): digest(p) for p in inputs}
-        if iq == old['IQ']:
-            require(report['inputs'][str(iq)] == old['FIXTURES'][iq], 'Default LabSat recording changed')
+        if iq == old['IQ'].resolve():
+            require(report['inputs'][str(iq)] == old['FIXTURES'][old['IQ']], 'Default LabSat recording changed')
         db = legacy(binary, out, report)
         saved = run_case(binary, db, report['original'], report, iq)
         saved = run_case(binary, db, saved, report)

@@ -1,5 +1,5 @@
-"""Run with a fresh run name. Optionally set L5_ARCHIVE_V01 to the original desktop fixture."""
-import hashlib
+"""Check the current archive implementation on macOS. Set L5_ARCHIVE_V01 for a recorded fixture."""
+import argparse
 import json
 import os
 from pathlib import Path
@@ -8,16 +8,14 @@ import struct
 import subprocess
 import sys
 
-ROOT = Path(__file__).resolve().parents[1]
+from qa_common import ROOT, digest, new_output, save
+
 AREA = ROOT / 'target/rc080/r2-archive'
 CORE = 'crates/gnss-core/'
 
 
-def digest(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def freeze(out):
+def legacy_base():
+    """Keep the original round-two baseline available to named historical runs."""
     base = AREA / 'base'
     if not base.exists():
         base.mkdir(parents=True)
@@ -28,10 +26,22 @@ def freeze(out):
                 shutil.copy2(ROOT / name, base / name)
         (AREA / 'base.json').write_text(json.dumps({str(p.relative_to(base)): digest(p)
                                                    for p in base.rglob('*') if p.is_file()}, indent=2))
+    return base, json.loads((AREA / 'base.json').read_text())
+
+
+def freeze(out, legacy):
     source = out / 'source'
-    original = json.loads((AREA / 'base.json').read_text())
+    if legacy:
+        base, original = legacy_base()
+    else:
+        # Use this checkout's sources and lockfile together, even when an old base is present.
+        base = ROOT
+        files = subprocess.check_output(['git', 'ls-files', '-co', '--exclude-standard', '-z', '--',
+                                         'Cargo.toml', 'Cargo.lock', 'crates'], cwd=ROOT)
+        original = {p: digest(ROOT / p) for p in files.decode().split('\0') if p and (ROOT / p).is_file()}
     owned = [CORE + 'src/l5/archive.rs', CORE + 'examples/l5_replay.rs',
-             CORE + 'tests/l5_archive.rs', 'scripts/l5_archive_check.py', 'scripts/l5_archive_bench.py']
+             CORE + 'tests/l5_archive.rs', 'scripts/l5_archive_check.py', 'scripts/l5_archive_bench.py',
+             'scripts/qa_common.py']
     hashes = {}
     for name in sorted(set(original) | set(owned)):
         src = (ROOT if name in owned else base) / name
@@ -63,12 +73,19 @@ def legacy_fixture(out):
     return root
 
 
-def main(name):
-    if not name.isalnum():
-        raise ValueError('use a fresh alphanumeric run name')
-    out = AREA / name
-    out.mkdir(parents=True)
-    source, hashes = freeze(out)
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument('name', nargs='?', help='historical round-two run name, uses the frozen baseline')
+    group.add_argument('--out', type=Path, help='new directory under target/qa for a current-source check')
+    args = parser.parse_args()
+    if sys.platform != 'darwin':
+        parser.error('macOS time -l is required')
+    if args.name is not None and not args.name.isalnum():
+        parser.error('use a fresh alphanumeric run name')
+    out = new_output(AREA / args.name, AREA) if args.name else new_output(args.out, prefix='archive-')
+    print(out, flush=True)
+    source, hashes = freeze(out, bool(args.name))
     (out / 'tmp').mkdir()
     supplied = os.environ.get('L5_ARCHIVE_V01')
     legacy = Path(supplied).resolve() if supplied else legacy_fixture(out)
@@ -85,14 +102,16 @@ def main(name):
         'compat': ['cargo', 'test', *flags, '--test', 'l5_real', 'indexed_windows_and_incomplete_segments'],
         'build': ['cargo', 'build', *flags, '--example', 'l5_replay'],
     }
+    skipped = []
     if not Path('/usr/bin/sandbox-exec').is_file():
+        skipped.append('deny_hard_links')
         tasks['test'].extend(['--skip', 'deny_hard_links'])
         print('sandbox-exec unavailable, skipping hard link denial test')
     (out / 'commands.json').write_text(json.dumps(tasks, indent=2))
     failed = []
-    for key, args in tasks.items():
+    for key, command in tasks.items():
         with (out / (key + '.log')).open('x') as log:
-            result = subprocess.run(args, cwd=source, env=env, stdout=log, stderr=subprocess.STDOUT)
+            result = subprocess.run(command, cwd=source, env=env, stdout=log, stderr=subprocess.STDOUT)
         print(key, result.returncode, flush=True)
         if result.returncode:
             failed.append(key)
@@ -106,7 +125,9 @@ def main(name):
                    cwd=source, env=env, check=True)
     if any(digest(source / p) != h for p, h in hashes.items()):
         raise RuntimeError('snapshot changed during benchmark')
+    save(out / 'summary.json', dict(passed=True, complete=not skipped, skipped=skipped, legacy_base=bool(args.name),
+                                    generated_v01=not supplied, binary_sha256=digest(binary)))
 
 
 if __name__ == '__main__':
-    main(sys.argv[1])
+    main()

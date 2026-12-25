@@ -1,7 +1,6 @@
 """Strict local LabSat L2C CSV comparison. All differences are export minus IQ reference."""
 import argparse
 import csv
-import hashlib
 import json
 import math
 import sys
@@ -9,6 +8,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 import numpy as np
+from qa_common import digest, fresh_directory
 from s4_reference import FS, N, RF, load_frames, read_csv
 from s4_reference_pvt import C, WE, channels, enu, geodetic, observe, satellite, solve, write_csv
 
@@ -25,11 +25,6 @@ OBS = ('sample prn symbol_sample segment cm cl cl_phase cn0_dbhz doppler_hz rati
        'frames type frame_start next_tow_s week toe_s code_week code_sow tx_sow '
        'pseudorange_m used residual_m az_rad el_rad iono_m tropo_m sigma_m residual_mps').split()
 END = 1121845248  # complex samples in the SHA-256 pinned S1 capture
-
-
-def digest(path):
-    with path.open('rb') as f:
-        return hashlib.file_digest(f,'sha256').hexdigest()
 
 
 def rows(path, required):
@@ -463,8 +458,8 @@ def main():
         parser.add_argument('--'+name,type=Path,required=True)
     args = parser.parse_args()
     try:
-        args.out.mkdir(parents=True,exist_ok=False)
-    except OSError as exc:
+        args.out = fresh_directory(args.out)
+    except (OSError, ValueError) as exc:
         parser.error(str(exc))
     report,errors = {},[]
     try:

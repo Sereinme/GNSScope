@@ -18,11 +18,13 @@ The L5 screenshots use synthetic IQ with strict health checks. [Sky recording an
 
 ## Run the workbench
 
-[Back up your library](#back-up-and-roll-back) before upgrading. From 0.8.1 or 0.8.2, open **Settings → About → Check for updates**. For a manual installation, including upgrades from 0.8.0 or earlier, download an [official package](https://github.com/Sereinme/GNSScope/releases/latest).
+[Back up your library](#back-up-and-roll-back) before upgrading. In 0.8.3 and later, open **[Settings → Updates](#check-for-updates)**. In 0.8.1 and 0.8.2, open **Settings → About → Check for updates** and use GitHub CLI for verification. For 0.8.0 and earlier, portable builds or a manual installation, download an [official package](https://github.com/Sereinme/GNSScope/releases/latest).
 
-- **macOS** — Both the Apple silicon and Intel DMGs require macOS 13.0 or later.
+- **macOS** — Both the Apple silicon and Intel DMGs require macOS 13.0 or later. The apps have ad hoc signatures and lack Apple notarization. [Installation steps](docs/macos-packaging.md#install-and-open)
 - **Linux x86_64** — The DEB and `tar.gz` require glibc 2.35 or later (`libc6 >= 2.35` on Debian and Ubuntu) and a working Vulkan driver. CI checked the unpacked packages on Ubuntu 22.04.
 - **Windows x64** — The installer and portable ZIP have no publisher signature.
+
+For a manual download, compare the file with `SHA256SUMS` from the same release. The [v0.8.4 package list](docs/validation/0.8.4/README.md#public-checksums--正式包校验值) gives sizes, hashes and build provenance. The [verification command](docs/qa.md#release-verification) checks all six downloads without installing them.
 
 The workspace builds one desktop application, [GNSScope on Rune](crates/gnsscope/Cargo.toml). To run from source, install stable Rust and Git, plus Xcode Command Line Tools on macOS. From the repository root, run the following command.
 
@@ -138,6 +140,8 @@ The 59.96 s LabSat 4 recording yielded 54 CRC-valid frames from six satellites. 
 3. Restore the pre-upgrade set into an empty directory. Set `GNSSCOPE_RUNE_LIBRARY` to the restored SQLite **file** and launch the version that created that backup, for example [0.8.3](https://github.com/Sereinme/GNSScope/releases/tag/v0.8.3). Avoid opening the newer library with the older app.
 4. To recover runs created after the upgrade, restore the **second backup** into another empty directory. Point `GNSSCOPE_RUNE_LIBRARY` at that copy's database and launch the newer version. Keep both histories. The two libraries do not merge automatically.
 
+Check the selected run and cursor, then seek to the last L5 epoch after restarting. Keep the original IQ and matching `.LS4` INI together for reprocessing. Version 0.8.3 rejects the version 5 L5 research presets. Use 0.8.4 or later to reload them. [Upgrade and rollback results](docs/validation/0.8.4/README.md#stable-app-and-recovery--正式版复验与回退)
+
 **L5 V01** replay and comparison show a read-only notice. The CSV dialog warns of limited integrity checks. V01 checks structure, ownership, the last epoch against SQLite and fields shared with events. It has no payload checksums. An equal-length change to a middle epoch's `q5_coherence` can pass through replay and CSV export undetected. Reprocess the original IQ as a new run for V02 checks. Replay and export preserve completed records. [Archive compatibility](docs/adr/0003-sqlite-processing-run-library.md)
 
 ## Reproduce a figure
@@ -221,16 +225,16 @@ The workbench saves analysis results and preferences in `rune-runs.sqlite3`. Set
 
 ## Validation
 
-Run the workbench checks from the repository root. The macOS rendering checks require Python 3 and the app bundle built above. They use temporary databases.
+Run the [QA launcher](docs/qa.md) from the repository root. With Python 3.9+ and a local desktop build, the following checks exercise startup, settings, rendering, history and export with isolated databases. The built-in example requires no IQ file.
 
 ```sh
-cargo test --release --locked
-cargo fmt -p gnsscope --check
-cargo clippy --release --locked --all-targets -- -D warnings
-python3 -B scripts/check-rune-workbench.py
+cargo build --release --locked
+python3 -B scripts/qa.py --list
+python3 -B scripts/qa.py --plan desktop
+python3 -B scripts/qa.py desktop
 ```
 
-To check the workbench, receiver and PRN tables without external recordings, run the unit tests for all libraries and binaries.
+`--plan` checks prerequisites only. The run prints a fresh `target/qa/` directory containing `summary.json`, logs and render evidence. For a packaged build, add `--binary` with the actual executable path. Use `python3 -B scripts/qa.py source` for formatting, Clippy, Rust library and binary tests and the Python suite. It needs Python 3.11+ with NumPy and SciPy. For Rust alone use the following commands.
 
 ```sh
 cargo test --release --workspace --locked --lib --bins
@@ -238,17 +242,19 @@ cargo fmt --all --check
 cargo clippy --release --workspace --locked --all-targets -- -D warnings
 ```
 
-Use `cargo test --release --workspace --locked` to include integration tests. The `bit_sync_analysis` and `doppler_verify` suites require `data/2013_04_04_GNSS_SIGNAL_at_CTTC_SPAIN/2013_04_04_GNSS_SIGNAL_at_CTTC_SPAIN.dat`.
+`python3 -B scripts/qa.py rust-workspace` includes integration tests. Place the CTTC recording at `data/2013_04_04_GNSS_SIGNAL_at_CTTC_SPAIN/2013_04_04_GNSS_SIGNAL_at_CTTC_SPAIN.dat` or set `GNSSCOPE_CTTC_IQ` to its absolute path. Keep the matching `.nmea` and `brdc0940.13n` beside it. Add `receiver` for full streaming recovery and four serial and parallel modes on CTTC and LabSat 4.
+
+Select `l1-dynamic` for moving cold starts or `ls4` for sample-by-sample comparisons on all three bands. Use `l2c-core s4` for an independent L2C comparison without the desktop. For `history`, keep the original L1 C/A and L2C INI files beside their matching IQ in the [fixture directory](docs/qa.md#fixtures).
 
 The four June 2023 LabSat checks are opt-in. The default test summary lists them as `ignored` even when the file is present. Set `GNSSCOPE_LABSAT_2023_IQ` to the absolute path of the original 2,670,030,000-byte Int8 IQ recording or place it at `data/202306202155/Data202306202155(2).dat`. Run all four with
 
 ```sh
-cargo test --release --locked -p gnss-core --no-fail-fast --test labsat_int8_real --test acquisition_benchmark -- --ignored --nocapture
+python3 -B scripts/qa.py labsat-2023
 ```
 
-An explicit run fails on missing files, incorrect lengths or short reads. Acquisition and the PCPS benchmark each read 102,300 complex samples, streaming tracking reads 255,750 and the default 90 s PVT run reads 920,700,000. LabSat 4 uses separate recordings.
+The launcher reports a missing recording separately from a failed length check or short read. Acquisition and the PCPS benchmark each read 102,300 complex samples, streaming tracking reads 255,750 and the default 90 s PVT run reads 920,700,000. LabSat 4 uses separate recordings.
 
-The [receiver readiness audit](docs/receiver-readiness-audit.md) reports results on static CTTC and LabSat recordings. These files are excluded from Git. Full-file and performance regressions require local data under `data/` and explicit selection of ignored tests in a release build. The simulated preview and UI checks do not establish positioning accuracy. [GPS L5 validation](docs/roadmap.md#gps-l5-validation) covers synthetic IQ and all three health policies on the LabSat 4 recording.
+The [receiver readiness audit](docs/receiver-readiness-audit.md) reports earlier results on static CTTC and LabSat recordings. These files are excluded from Git. Full-file and performance regressions require the corresponding local recordings. Select the relevant QA groups to run opt-in tests in a release build. The simulated preview and UI checks do not establish positioning accuracy. [GPS L5 validation](docs/roadmap.md#gps-l5-validation) covers synthetic IQ and all three health policies on the LabSat 4 recording.
 
 ### Compare GPS L2C fixes with independent truth
 

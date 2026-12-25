@@ -74,6 +74,8 @@ python3 -B scripts/l5_pfa_integration.py
 python3 -B scripts/l5_pfa_integration.py --analyze
 ```
 
+The [current runner](../../scripts/l5_pfa_integration.py) also accepts `--out target/qa/paired-01` on both commands. Use a new directory for each measurement. With `--analyze`, it recomputes the scores, compares an existing `summary.json` and preserves the original on disagreement. The pinned sources, plan and scoring rules remain the same.
+
 The script archives the pinned Rust sources under `target/l5-integration/`,
 builds offline in release mode with two jobs and runs with two Rayon threads.
 In `search.rs` the minimum length, zero test and FFT input slice all use the

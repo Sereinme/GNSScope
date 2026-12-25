@@ -8,10 +8,10 @@ import platform
 import shutil
 import statistics
 import subprocess
-import tempfile
 
-ROOT = Path(__file__).resolve().parents[1]
-FROZEN = ROOT / 'target/rc070/final/frozen'
+from qa_common import LABSAT, LEGACY, ROOT, new_output
+
+FROZEN = LEGACY / 'final/frozen'
 OUT = ROOT / 'target/rc070/round2/perf2'
 ACQ = Path('crates/gnss-core/src/acquisition')
 TEST = Path('crates/gnss-core/tests/perf2.rs')
@@ -73,20 +73,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('mode', choices=['check', 'quick', 'formal'])
     parser.add_argument('--scans', type=int, default=3, help='scans per warmed process (B1 default 3)')
+    parser.add_argument('--out', type=Path, help='new directory under target/qa (default: generated)')
     args = parser.parse_args()
     if args.scans < 1:
         parser.error('scans must be positive')
-    iq = Path(os.getenv('GNSSCOPE_LABSAT4_IQ', ROOT / 'data/labsat4/File_L1C(A).dat')).resolve(strict=True)
+    iq = Path(os.getenv('GNSSCOPE_LABSAT4_IQ', LABSAT / 'File_L1C(A).dat')).resolve(strict=True)
     if iq.stat().st_size != 1_121_845_248 * 2 or digest(iq, 409200) != '0b63a3b5b8678251c1afe03044721f8a8e9fb4230a4adb1b9de30b61facf411c':
         raise ValueError('Expected LabSat 4 L1 recording and verified 20 ms prefix')
-    OUT.mkdir(parents=True, exist_ok=True)
-    folder = Path(tempfile.mkdtemp(prefix=args.mode + '-', dir=OUT))
+    folder = new_output(args.out, OUT, prefix='perf2-' + args.mode + '-')
     print(folder, flush=True)
     info = dict(mode=args.mode, platform=platform.platform(), cpu=platform.processor(),
                 rustc=subprocess.check_output(['rustc', '-Vv'], text=True), threads=4,
                 iq=str(iq), iq_10ms_sha256=digest(iq, 204600), scans=args.scans, warmup=1,
                 rustflags=os.getenv('RUSTFLAGS'), load=os.getloadavg(),
-                sha256={str(f.relative_to(ROOT)): digest(f) for f in [ROOT / TEST, ROOT / 'Cargo.lock',
+                sha256={os.path.relpath(f, ROOT): digest(f) for f in [ROOT / TEST, ROOT / 'Cargo.lock',
                         *sorted((ROOT / ACQ).rglob('*.rs')), *sorted((FROZEN / ACQ).rglob('*.rs'))]})
     (folder / 'environment.json').write_text(json.dumps(info, indent=2))
     sides = ['base', 'candidate']

@@ -1,18 +1,18 @@
 """S4 offline LabSat L2C evidence. Only S1 CM PCPS peaks seed the channels."""
 import argparse
 import csv
-import hashlib
 import json
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
+from qa_common import LABSAT, LEGACY, digest, fresh_directory
 from s1_cnav import check, crc
 from s1_signals import reference
 
-BASE = Path('target/rc070/round4/reference')
-IQ = Path('data/labsat4/File_L2C.dat')
-SEEDS = Path('target/rc070/signals/CM_pcps.csv')
+BASE = LEGACY / 'round4/reference'
+IQ = LABSAT / 'File_L2C.dat'
+SEEDS = LEGACY / 'signals/CM_pcps.csv'
 FS, N, RF = 10230000, 204600, 1227600000
 HEADER = 'block sample fractional_sample doppler_hz prompt_ratio coherence polarity_change phase_error_rad'
 FRAME = 'block sample skip invert path_cost prn type next_tow_s alert crc_remainder bits'
@@ -137,9 +137,7 @@ def availability(out):
             ready_sample=ready,ready_s=ready/FS if ready else None,
             first_issue_blocks={k:r['block'] for k,r in first[1].items()} if first else {})
     starts = sorted(c['ready_sample'] for c in channels.values() if c['ready_sample'])
-    with IQ.open('rb') as data:
-        digest = hashlib.file_digest(data,'sha256').hexdigest()
-    meta = dict(input=str(IQ),sha256=digest,
+    meta = dict(input=str(IQ),sha256=digest(IQ),
         sample_rate_hz=FS,signals=channels,usable_count=len(starts),
         first_four_s=starts[3]/FS if len(starts)>=4 else None,
         common_start_s=max(starts)/FS if starts else None,
@@ -157,9 +155,9 @@ def availability(out):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('--out',type=Path,default=BASE)
+    parser.add_argument('--out',type=Path,default=Path('target/rc070/round4/reference'))
     args = parser.parse_args()
-    args.out.mkdir(parents=True,exist_ok=True)
+    args.out = fresh_directory(args.out, allow_empty=True)
     seeds = read_csv(SEEDS)
     selected = [r for r in seeds if r['start_s']=='0' and
                 sum(x['prn']==r['prn'] and x['pass']=='1' for x in seeds)==3]

@@ -1,7 +1,7 @@
 """Check U4 comparison exports through Rune using the round-five recording library.
 
 Run from the project root with --binary, --library and a fresh --out below
-target/rc070/round8. The native save dialog response is scripted. No receiver
+target/qa. The native save dialog response is scripted. No receiver
 reruns, injected preferences or synthetic observations are used. The five
 exported JSON reports must carry the package version of the build under test
 (crates/gnsscope/Cargo.toml), or the version passed with --expect-version for
@@ -26,30 +26,21 @@ import zlib
 from collections import Counter
 from pathlib import Path
 
+from qa_common import (MANIFEST, ROOT, VersionError, digest, four_run_digest, manifest_version,
+                       new_output, require, resolve_version, save, valid_version)
+
+# Preserve the offline version-checking API used by the U4 regression suite.
+__all__ = ('MANIFEST', 'ROOT', 'VersionError', 'manifest_version', 'resolve_version', 'valid_version',
+           'EXPORT_NAMES', 'read_version', 'capture_version', 'check_versions')
+
 HERE = Path(__file__).resolve()
-ROOT = HERE.parents[1]
 ROUND = ROOT / 'target/rc070/round8'
-SOURCE = ROOT / 'target/rc070/round4/qa/round5-verified/runs.sqlite3'
-MANIFEST = ROOT / 'crates/gnsscope/Cargo.toml'
 EXPORTS = [('cn0',1,True,True), ('residual',2,False,True), ('height',3,False,True),
            ('trajectory',9,False,True), ('rms',2,False,False)]
 EXPORT_NAMES = tuple(name for name, *_ in EXPORTS)
-# SemVer 2.0.0 as used by Cargo package versions, including prerelease and build metadata.
-_NUM = r'(?:0|[1-9][0-9]*)'
-_PRE = r'(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
-_BUILD = r'[0-9A-Za-z-]+'
-SEMVER = re.compile(rf'^{_NUM}\.{_NUM}\.{_NUM}(?:-{_PRE}(?:\.{_PRE})*)?(?:\+{_BUILD}(?:\.{_BUILD})*)?$')
-
-
-class VersionError(ValueError):
-    def __init__(self, key, message):
-        super().__init__(message)
-        self.key = key
-
 
 # Reuse the audited isolated launcher, typed SQLite fingerprints and evidence format.
 qa = runpy.run_path(str(HERE.with_name('check-u3-workspace.py')))
-require, save, digest = qa['require'], qa['save'], qa['digest']
 wait, shot, text = qa['wait'], qa['shot'], qa['type_text']
 elements, visible = qa['elements'], qa['visible']
 ENTER = [qa['active'](1), wait('observations-history'), 'experiments-toggle', wait('experiments-search')]
@@ -59,53 +50,6 @@ CROP = [40, 70]
 PRN = 28
 UNITS = ('Locked channels (count)', 'C/N0 (dB-Hz)', 'Residual (m)', 'Height (m)', 'Speed (m/s)',
          'PDOP (unitless)', 'East (m)', 'North (m)', 'Up (m)', 'North (m)')
-
-
-def valid_version(value):
-    return isinstance(value, str) and SEMVER.fullmatch(value) is not None
-
-
-def manifest_version(path):
-    """Read [package] version from Cargo.toml without tomllib (Python 3.9 compatible)."""
-    path = Path(path)
-    if not path.is_file():
-        raise VersionError('version-missing:cargo-toml', f'Missing manifest {path}')
-    section, values = None, []
-    for number, raw in enumerate(path.read_text(encoding='utf-8').splitlines(), 1):
-        line = raw.strip()
-        if not line or line.startswith('#'):
-            continue
-        if line.startswith('['):
-            if not line.endswith(']'):
-                raise VersionError('version-invalid:cargo-toml', f'Malformed section header at line {number}')
-            section = line[1:-1].strip()
-            continue
-        if section != 'package':
-            continue
-        match = re.fullmatch(r'version\s*=\s*(.*)', line)
-        if not match:
-            continue
-        rest = match.group(1).strip()
-        quoted = re.fullmatch(r'"([^"\\]*)"\s*(?:#.*)?', rest) or re.fullmatch(r"'([^']*)'\s*(?:#.*)?", rest)
-        if not quoted:
-            raise VersionError('version-invalid:cargo-toml', f'Non-string or malformed version at line {number}: {line}')
-        values.append(quoted.group(1))
-    if not values:
-        raise VersionError('version-missing:cargo-toml', 'No [package] version in manifest')
-    if len(values) > 1:
-        raise VersionError('version-invalid:cargo-toml', f'Duplicate [package] version entries: {values}')
-    if not valid_version(values[0]):
-        raise VersionError('version-invalid:cargo-toml', f'Invalid package version {values[0]!r}')
-    return values[0]
-
-
-def resolve_version(explicit, manifest=MANIFEST):
-    """Return (expected_version, source) where source is explicit or cargo-toml."""
-    if explicit is not None:
-        if not valid_version(explicit):
-            raise VersionError('version-invalid:expected', f'Invalid --expect-version value {explicit!r}')
-        return explicit, 'explicit'
-    return manifest_version(manifest), 'cargo-toml'
 
 
 def read_version(path):
@@ -433,7 +377,7 @@ def experiment_report(case, runs, version):
             got = actual[name]
             require(want == got or (want is not None and got is not None and
                     math.isclose(got, want, rel_tol=2e-13, abs_tol=1e-14)), f'#{rid} {name} {got} != {want}')
-    other = qa['copy_db'](SOURCE, case.db.parent.parent/'recompute', case.report['source_sha256'])
+    other = qa['copy_db'](Path(case.report['library']), case.db.parent.parent/'recompute', case.report['source_sha256'])
     verified = other.parent / 'verified.html'
     command = [str(case.binary), '--recompute-report', str(path), str(verified)]
     env = dict(os.environ, GNSSCOPE_RUNE_LIBRARY=str(other))
@@ -531,13 +475,11 @@ def main():
     parser.add_argument('--expect-version', help='Expected package version; default: gnsscope '
                         '[package] version in crates/gnsscope/Cargo.toml of the build under test')
     args = parser.parse_args()
-    binary, src, out = args.binary.resolve(strict=True), args.library.resolve(strict=True), args.out.resolve()
-    require(src == SOURCE and src.is_file(), 'Expected the project round-five library')
-    require(ROUND.resolve() == ROUND and ROUND in out.parents, 'Use a new directory under round8')
-    require(ROOT in binary.parents and binary.is_file() and os.access(binary, os.X_OK), 'Expected project binary')
-    qa['checkpointed'](src)
-    out.mkdir(exist_ok=False, parents=True)
-    report = dict(passed=False, argv=sys.argv, binary=qa['identity'](binary), library=str(src), source_sha256=digest(src),
+    binary, src = args.binary.resolve(strict=True), args.library.resolve(strict=True)
+    require(sys.platform == 'darwin' and binary.is_file() and os.access(binary, os.X_OK), 'Need macOS Rune binary')
+    source_sha = four_run_digest(src)
+    out = new_output(args.out, ROUND)
+    report = dict(passed=False, argv=sys.argv, binary=qa['identity'](binary), library=str(src), source_sha256=source_sha,
                   script_sha256=digest(HERE), launcher_sha256=digest(HERE.with_name('check-u3-workspace.py')),
                   expected_version=None, expected_source=None, failures={}, exports={})
     original = report['original'] = qa['records'](src)

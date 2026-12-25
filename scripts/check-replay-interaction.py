@@ -2,7 +2,6 @@
 import argparse
 from contextlib import closing
 import json
-import os
 from pathlib import Path
 import runpy
 import select
@@ -10,11 +9,13 @@ import shutil
 import sqlite3
 import subprocess
 
+from qa_common import LABSAT, LABSAT_L1_SHA256, new_output, replay_metadata, require
+
 HERE = Path(__file__).resolve().parent
 signal = runpy.run_path(str(HERE / 'check-signal-replay.py'))
 workbench = runpy.run_path(str(HERE / 'check-rune-workbench.py'))
 save, digest, records = (signal[k] for k in ('save', 'digest', 'records'))
-IQ = HERE.parent / 'data/labsat4/File_L1C(A).dat'
+IQ = LABSAT / 'File_L1C(A).dat'
 WIDE = '1568x900'
 SMALL = '540x520'
 
@@ -172,6 +173,9 @@ def concurrent(binary, db):
     trees, log = capture(binary, db, 'background', events, dict(focus=5.4, menu=6, loss=6.8, gap=8.6,
                           restored=9.25, before=10.8, after=11.8, final=12.8))
     assert elements(trees['focus'])['loss-review-event']['focused']
+    for point in ('loss', 'before'):
+        screen = elements(trees[point])
+        assert 'runs-progress' in screen, (point, screen.get('run-status', {}).get('text'), 'Expected active L1 processing')
     progress = [float(text(elements(trees[n]), 'runs-progress').rstrip('%')) for n in ('loss', 'before')]
     assert 0 <= progress[0] < progress[1] < 100, progress
     assert trees['focus']['tooltip']['text'] == 'Compare another satellite'
@@ -311,7 +315,6 @@ def delete_sibling(binary, history):
     """Delete a filtered L1 rerun while the original is still selected."""
     db = history.parent / 'delete.sqlite3'
     original = records(history)
-    iq_digest = digest(IQ)
     shutil.copyfile(history, db)
     events = [wait(.1, 'jump-TRIAL-FAILED'), tap(.6, 'rerun'), wait(.9, 'record-3', 420),
               dict(t=2, close_request=True)]
@@ -374,7 +377,7 @@ def delete_sibling(binary, history):
     assert 'stage=sqlite_commit record=4 result=Complete' in log
     assert records(db) == [*original, (4, *original[1][1:])]
     check_rows([2])
-    assert records(history) == original and digest(IQ) == iq_digest
+    assert records(history) == original
 
 
 def main():
@@ -383,12 +386,15 @@ def main():
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--baseline', action='store_true', help='Explicitly skip controls absent from round two')
     args = parser.parse_args()
-    binary, out = args.binary.resolve(strict=True), args.out.resolve()
-    if not __debug__ or signal['OUTPUT'] not in out.parents or signal['OUTPUT'].resolve() != signal['OUTPUT']:
-        parser.error('Enable assertions and choose a new directory below ' + str(signal['OUTPUT']))
-    out.mkdir(parents=True)
+    binary = args.binary.resolve(strict=True)
+    if not __debug__:
+        parser.error('Replay QA requires assertions. Disable -O and PYTHONOPTIMIZE.')
+    out = new_output(args.out, signal['OUTPUT'])
     report = dict(binary=str(binary), sha256=digest(binary), baseline=args.baseline, passed=[], skipped=[])
     try:
+        ini = replay_metadata(IQ)
+        report['inputs'] = {str(p): digest(p) for p in (IQ, ini)}
+        require(report['inputs'][str(IQ)] == LABSAT_L1_SHA256, 'Expected the full LabSat 4 L1 C/A recording')
         db = out / 'runs.sqlite3'
         demo = concurrent(binary, db)
         report['passed'].append('background')
@@ -405,6 +411,7 @@ def main():
             delete_sibling(binary, out / 'history.sqlite3')
             report['passed'].append('delete-sibling')
         assert digest(binary) == report['sha256']
+        require(all(digest(p) == report['inputs'][str(p)] for p in (IQ, ini)), 'L1 input changed during replay')
     except Exception as exc:
         report['error'] = repr(exc)
         raise

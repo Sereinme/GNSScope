@@ -13,11 +13,13 @@ import subprocess
 import threading
 import time
 
+from qa_common import FIXTURES, L1, LABSAT, QA_ROOT, new_output, replay_metadata
+
 replay = runpy.run_path(str(Path(__file__).with_name('benchmark-replay.py')))
 ROOT, save, sha, require = (replay[k] for k in ('ROOT', 'save', 'digest', 'require'))
 OUT = ROOT/'target/rc080/r2-perf3'
-IQ = ROOT/'data/labsat4/File_L1C(A).dat'
-OLD = ROOT/'target/rc060/pass6/macos/target/release/gnsscope'
+IQ = LABSAT/'File_L1C(A).dat'
+OLD = FIXTURES/'target/rc060/pass6/macos/target/release/gnsscope'
 POLL_S = .01
 
 
@@ -147,16 +149,17 @@ def main():
     p.add_argument('--candidate',required=True,type=Path)
     p.add_argument('--candidate-sha256',required=True)
     p.add_argument('--probe',action='store_true',help='One diagnostic pair without warmup')
-    p.add_argument('--out',default='desktop-'+str(time.time_ns()))
+    p.add_argument('--out', default=str(QA_ROOT / ('desktop-' + str(time.time_ns()))),
+                   help='fresh path under target/qa or a legacy r2-perf3 run name')
     args = p.parse_args()
-    out = (OUT/args.out).resolve()
-    require(out.parent==OUT.resolve(),'Use a fresh subdirectory of r2-perf3')
-    out.mkdir()
+    path = Path(args.out)
+    replay_metadata(IQ)
+    out = new_output(OUT / path if path.name == args.out else path, OUT)
     paths = dict(old=OLD,new=args.candidate.resolve())
     hashes = {n:sha(path) for n,path in paths.items()}
     require(hashes['old']==replay['BASE_SHA'] and hashes['new']==args.candidate_sha256
             and hashes['old']!=hashes['new'] and sha(IQ)==replay['IQ_SHA'],'Hash mismatch')
-    ref = replay['snapshot'](ROOT/'target/rc060/pass6/l1.sqlite3')
+    ref = replay['snapshot'](L1)
     save(out/'loss.json',replay['reconcile'](ref[5]))
     rows = []
     for i in ([1] if args.probe else range(6)):

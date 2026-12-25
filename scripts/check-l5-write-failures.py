@@ -5,7 +5,7 @@ Use Python 3.9+ as an unprivileged user. Example from the project root:
 
   cargo build --release --locked --offline -p gnsscope --bin gnsscope \
     -p gnss-core --example l5_replay --example l5_navigation
-  python3 -B scripts/check-l5-write-failures.py --out target/faults-1 \
+  python3 -B scripts/check-l5-write-failures.py --out target/qa/faults-1 \
     --gnsscope target/release/gnsscope
 
 The output must be new and below this project's target/. Each case creates its
@@ -39,7 +39,7 @@ import traceback
 from contextlib import ExitStack, closing, contextmanager, nullcontext
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+from qa_common import ROOT, new_output
 HDIUTIL = Path('/usr/bin/hdiutil')
 MIB = 1 << 20
 SECONDS = 2
@@ -49,16 +49,6 @@ wait, dialog, shot = QA['wait'], QA['dialog'], QA['shot']
 labels, screen = QA['labels'], QA['screen']
 FORMATS = ('csv', 'json', 'svg', 'pdf', 'png')
 REPLAY = [wait('replay-view-1'), wait('l2c-diagnostics'), 'l2c-last']
-
-
-def new_output(path):
-    """Never adopt an existing directory or follow an output symlink."""
-    path = path.absolute()
-    target = ROOT / 'target'
-    check(target in path.parents and '..' not in path.parts, 'choose a fresh directory below target/')
-    check(path.resolve() == path, 'refusing a symlink in the output path')
-    path.mkdir(mode=0o700, parents=True, exist_ok=False)
-    return path
 
 
 def fingerprint(path):
@@ -857,7 +847,7 @@ def main():
         if getattr(args, name):
             setattr(args, name, getattr(args, name).resolve())
     try:
-        args.out = new_output(args.out)
+        args.out = new_output(args.out, ROOT / 'target')
     except (OSError, ValueError) as error:
         parser.error(str(error))
     # Unwind the active process, permissions, reservation and image on TERM.

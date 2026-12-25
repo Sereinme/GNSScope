@@ -1,6 +1,6 @@
 """macOS Rune signal replay regression. Use --legacy-only for the round-one binary.
 
-python3 -B scripts/check-signal-replay.py --binary PATH --out target/rc070/round3/dev-interaction/NEW
+python3 -B scripts/check-signal-replay.py --binary PATH --out target/qa/signals-01
 The full check returns from CM record 2 to L1 and verifies both the default and signal-keyed exports.
 """
 
@@ -18,13 +18,11 @@ from contextlib import closing
 from itertools import zip_longest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+from qa_common import (CM, DEMO, L1, LABSAT, OBSERVATIONS as BASE, ROOT,
+                       checkpointed, digest, new_output, require, save)
+
 OUTPUT = ROOT / 'target/rc070/round3/dev-interaction'
-DEMO = ROOT / 'target/rc060/v05/seed.sqlite3'
-L1 = ROOT / 'target/rc060/pass6/l1.sqlite3'
-BASE = ROOT / 'target/rc070/final/replay/export-candidate/observations.csv'
-CM = ROOT / 'target/rc070/signals/CM_28.csv'
-IQ = ROOT / 'data/labsat4/File_L2C.dat'
+IQ = LABSAT / 'File_L2C.dat'
 FIXTURES = {
     DEMO: '6265e1088be1ec997a833e3ecb3fb02408ef5972179597247aeebd24e08fa0ba',
     L1: '09b4ff2b0870849c4e9d3abf18d90596442382d3b6ed71c33b4f9422e6629ed8',
@@ -33,31 +31,6 @@ FIXTURES = {
     IQ: 'bced9044874d8809a7bbc17201ce4ff15d8afbd0f4052bebbe9e6a3f0087173c',
     IQ.with_suffix('.ini'): 'a926d90a285af043cfd21c0cebe14cd5a660d0de309fe9ae9c016c5ecdb6be81',
 }
-
-
-def require(condition, message):
-    if not condition:
-        raise ValueError(message)
-
-
-def digest(path):
-    sha = hashlib.sha256()
-    with path.open('rb') as f:
-        for block in iter(lambda: f.read(4 << 20), b''):
-            sha.update(block)
-    return sha.hexdigest()
-
-
-def save(path, data):
-    with path.open('x', encoding='utf-8') as f:
-        json.dump(data, f, indent=2, ensure_ascii=False, allow_nan=False)
-        f.write('\n')
-
-
-def checkpointed(path):
-    for suffix in ('-wal', '-journal'):
-        sidecar = Path(str(path) + suffix)
-        require(not sidecar.exists() or not sidecar.stat().st_size, f'Uncheckpointed {sidecar}')
 
 
 def records(path):
@@ -214,12 +187,14 @@ def legacy(binary, out, seed, report):
     return db, original
 
 
-def cm_snapshot(row):
+def cm_snapshot(row, *, frozen_copy=False):
     require(row[:2] == (2, 'Complete') and row[3] == 1121845248, 'Incomplete CM recording')
     # A linked worktree can reach the original recording through a different path.
     source = json.loads(row[2])
     recorded = Path(source['File']['path'])
-    require(source == {'File': {'path': str(recorded), 'format': 'Int8'}} and recorded.samefile(IQ),
+    # Only the digest-pinned legacy database may contain a path from another machine.
+    matches = recorded.name == IQ.name if frozen_copy else recorded.samefile(IQ)
+    require(source == {'File': {'path': str(recorded), 'format': 'Int8'}} and matches,
             'Wrong CM source')
     settings, run = map(json.loads, row[-2:])
     require((settings['signal'], settings['prn'], settings['sample_rate_hz'], settings['intermediate_frequency_hz'])
@@ -329,10 +304,9 @@ def main():
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--legacy-only', action='store_true', help='Only verify the default 0.5 and 0.6 exports')
     args = parser.parse_args()
-    binary, out = args.binary.resolve(strict=True), args.out.resolve()
+    binary = args.binary.resolve(strict=True)
     require(sys.platform == 'darwin' and binary.is_file() and os.access(binary, os.X_OK), 'Need macOS Rune binary')
-    require(OUTPUT == OUTPUT.resolve() and OUTPUT in out.parents, f'Use a new directory under {OUTPUT}')
-    out.mkdir(parents=True, exist_ok=False)
+    out = new_output(args.out, OUTPUT)
     report = dict(binary=str(binary), binary_sha256=digest(binary), legacy_only=args.legacy_only, passed=False)
     inputs = [DEMO, L1, BASE] if args.legacy_only else list(FIXTURES)
     try:

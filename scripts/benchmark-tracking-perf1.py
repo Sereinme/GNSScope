@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
 """Compare the frozen B1 tracker and working PERF1 sources with one identical probe."""
 import argparse
-import datetime
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,26 +10,16 @@ import statistics
 import subprocess
 import sys
 
-ROOT = Path(__file__).resolve().parents[1]
-OUT = ROOT / 'target/rc070/round2/perf1'
-FROZEN = ROOT / 'target/rc070/final/frozen'
+from qa_common import LABSAT, LABSAT_L1_SHA256, LEGACY, ROOT, cttc_iq, digest as sha, new_output
+
+FROZEN = LEGACY / 'final/frozen'
 CORE = Path('crates/gnss-core')
 PROBE = CORE / 'tests/tracking_perf1_benchmark.rs'
-CTTC = '2013_04_04_GNSS_SIGNAL_at_CTTC_SPAIN'
 FILES = {
-    'cttc': (ROOT / 'target/rc060/verified/data' / CTTC / (CTTC + '.dat'),
+    'cttc': (cttc_iq(),
              '6489a6630784478f144f20bf872848410dee3b54a20fd8d1bdd9258afccf2976'),
-    'labsat4': (ROOT / 'data/labsat4/File_L1C(A).dat',
-                '62abc88b72299d633a75377330a7a3658fa84f327dd629220f49edabf27fe65b'),
+    'labsat4': (Path(os.environ.get('GNSSCOPE_LABSAT4_IQ', LABSAT / 'File_L1C(A).dat')).resolve(), LABSAT_L1_SHA256),
 }
-
-
-def sha(path):
-    digest = hashlib.sha256()
-    with path.open('rb') as source:
-        for block in iter(lambda: source.read(4 << 20), b''):
-            digest.update(block)
-    return digest.hexdigest()
 
 
 def build(folder, side, report):
@@ -118,13 +106,13 @@ def main():
     parser.add_argument('--pairs', type=int, default=5)
     parser.add_argument('--ms', type=int, default=3000)
     parser.add_argument('--warm', type=int, default=2100)
+    parser.add_argument('--out', help='new directory below target/qa (default: generated)')
     args = parser.parse_args()
     if args.pairs < 5 or args.ms < 1 or args.warm < 1:
         parser.error('Use >=5 pairs or --quick, and positive measured/warmup durations')
     if args.quick:
         args.pairs = 1
-    folder = OUT / datetime.datetime.now().strftime('%Y%m%d-%H%M%S-%f')
-    folder.mkdir(parents=True)
+    folder = new_output(args.out, ROOT / 'target/rc070/round2/perf1', prefix='tracking-')
     print(folder, flush=True)
     report = dict(settings=vars(args), status='FAILED', builds={}, loads={}, runs={}, inputs={},
                   measurements={}, machine=platform.platform(), rustc=subprocess.check_output(['rustc', '-Vv'], text=True),

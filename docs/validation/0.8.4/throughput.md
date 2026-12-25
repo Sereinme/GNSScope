@@ -20,7 +20,7 @@ The first four columns come from one series. Serial time divided by parallel tim
 
 ## Reproduce · 复现
 
-Use the exact local inputs identified by [the script](../../../scripts/benchmark-receiver.py). Place the RINEX file beside the CTTC IQ. The benchmark writes a separate `report.json` and logs for each invocation under `target/rc070/bench/`.
+Use the exact local inputs identified by [the script](../../../scripts/benchmark-receiver.py). Place the RINEX file beside the CTTC IQ. The current benchmark prints a fresh `target/qa/receiver-…/` directory per invocation with `report.json` and logs. The tagged script used `target/rc070/bench/`. Use [`qa.py stream`](../../qa.md#receiver-and-exports) for one equivalence pass. The timing table needs the two extra parallel runs below.
 
 ```sh
 export GNSSCOPE_CTTC_IQ=/path/to/2013_04_04_GNSS_SIGNAL_at_CTTC_SPAIN.dat

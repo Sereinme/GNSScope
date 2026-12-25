@@ -5,16 +5,17 @@ from contextlib import closing
 import json
 import os
 from pathlib import Path
-import re
 import runpy
 import shutil
 import sqlite3
 import subprocess
 import sys
 
+from qa_common import digest, fresh_directory, require, resolve_version, save
+
 HERE = Path(__file__).resolve()
 qa = runpy.run_path(str(HERE.with_name('check-u3-workspace.py')))
-readonly, digest, require, save = (qa[k] for k in ('readonly', 'digest', 'require', 'save'))
+readonly = qa['readonly']
 
 
 def archives(path):
@@ -54,16 +55,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for flag in ('previous', 'binary', 'library', 'out'):
         parser.add_argument('--' + flag, required=True, type=Path)
+    parser.add_argument('--expect-version', help='Expected candidate version, defaults to the desktop manifest')
     args = parser.parse_args()
     old, new, source = (p.resolve(strict=True) for p in (args.previous, args.binary, args.library))
-    out = args.out.resolve()
-    manifest = HERE.parents[1] / 'crates/gnsscope/Cargo.toml'
-    version = re.search(r'^version\s*=\s*"([^"]+)"', manifest.read_text(), re.M)[1]
+    version, _ = resolve_version(args.expect_version)
     original = qa['records'](source)
     files = archives(source)
     require(files and original, 'Expected a closed test library with L5 sidecars and L5 selected')
     sha = digest(source)
-    out.mkdir(parents=True)
+    out = fresh_directory(args.out)
     db = out / source.name
     shutil.copyfile(source, db)
     require(digest(db) == sha, 'Library copy mismatch')
@@ -130,6 +130,7 @@ def main():
         require(end[key]['text'] == last[key]['text'], f'Last epoch changed {key}')
     qa['unchanged'](db, original)
     require(archives(db) == files, 'Seeking modified a sidecar')
+    qa['checkpointed'](source)
     require(digest(source) == sha and archives(source) == files, 'Source fixture changed')
     save(out / 'summary.json', dict(previous=digest(old), candidate=digest(new), version=version,
          source=sha, records=original, sidecars=files, queued=len(pending), active=run,

@@ -1,6 +1,5 @@
 """Read S4 outputs. Check frames, timing, orbit/clock and independent position closure."""
 import argparse
-import hashlib
 import json
 import platform
 from pathlib import Path
@@ -9,6 +8,7 @@ import numpy as np
 import scipy
 from scipy.optimize import least_squares
 
+from qa_common import digest
 from s4_reference import BASE, FS, IQ, N, RF, SEEDS, load_frames, read_csv
 from s4_reference_pvt import C, channels, observe, solve, wrap, write_csv
 
@@ -29,8 +29,7 @@ def check(folder):
     summary = json.loads((folder/'solution.json').read_text())
     hashes = {}
     for path in [IQ,SEEDS,SEEDS.parent/'IS-GPS-200N.pdf.txt',SEEDS.parent/'pocket.py']:
-        with path.open('rb') as f:
-            hashes[str(path)] = hashlib.file_digest(f,'sha256').hexdigest()
+        hashes[str(path)] = digest(path)
     require(hashes[str(IQ)]==availability['sha256']=='bced9044874d8809a7bbc17201ce4ff15d8afbd0f4052bebbe9e6a3f0087173c','IQ')
     require(hashes[str(SEEDS)]=='5b8ba4e54b3d14a4a6ac0874e67dcf65369beeb3e04a7f896fd281d5b64ffa86','PCPS')
     bank = channels(folder)

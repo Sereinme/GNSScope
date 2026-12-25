@@ -5,20 +5,13 @@ including the same examples/l5_acquisition.rs, and build both with
 `cargo build --locked --offline --release -p gnss-core --example l5_acquisition`.
 """
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
 import statistics
 import subprocess
 
-
-def digest(path):
-    h = hashlib.sha256()
-    with path.open('rb') as f:
-        for chunk in iter(lambda: f.read(1 << 20), b''):
-            h.update(chunk)
-    return h.hexdigest()
+from qa_common import digest, fresh_directory
 
 
 def main():
@@ -37,7 +30,7 @@ def main():
     report = dict(threads=args.threads, iq=str(args.iq), sha256=digest(args.iq),
                   binaries={k: dict(path=str(v), sha256=digest(v)) for k,v in binaries.items()},
                   runs=[], medians={})
-    args.out.mkdir(parents=True, exist_ok=False)
+    args.out = fresh_directory(args.out)
     modes = ('matrix', 'holdout', 'bench') if args.recovery else ('scan', 'bench')
     if args.recovery:
         report['replicas_sha256'] = digest(Path(env['L5_REPLICAS']))

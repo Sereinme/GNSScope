@@ -18,7 +18,7 @@ The [opt-in regression](../../../crates/gnss-core/tests/labsat4_packed.rs) compa
 
 L2C 与 L5 使用 GPSWaveformGenerator 输出的成对文件。L1 使用独立 GPS-SDR-SIM 生成的干净动态五星 IQ，另按每 8 字节反序制作测试副本。L1 导入对照给两种输入提供相同的粗略位置，保证同时覆盖有解和无解时段。这里的结果只说明输入与接收机输出一致。动态无先验冷启动和天空实录精度分别验收。
 
-The [downloaded arm64 app](README.md#downloaded-arm64-app--下载版复验) also processed a packed copy of the 59.962557 s L5 sky recording. We reversed each eight-byte word of `File_L5.dat` and copied its INI. The resulting `.LS4` file had SHA-256 `8404f45eed17f1b41ea1f2246b595041b3ffc3461326b876edb27fb1f05a69a2`. This check reused the same samples and adds no independent sky data.
+The [downloaded arm64 candidate](README.md#downloaded-arm64-app--下载版复验) and [stable build](README.md#stable-app-and-recovery--正式版复验与回退) also processed a packed copy of the 59.962557 s L5 sky recording. We reversed each eight-byte word of `File_L5.dat` and copied its INI. The resulting `.LS4` file had SHA-256 `8404f45eed17f1b41ea1f2246b595041b3ffc3461326b876edb27fb1f05a69a2`. This check reused the same samples and adds no independent sky data.
 
 三种策略分别保存并重新载入预设后处理这份副本。严格模式无解，研究和 L1 参考模式各获得 167 个解。每种策略的事件流、历元数据、54 帧电文和 1,800 行 CSV 均与对应的 `.dat` 结果逐字节一致。移开 `.LS4` 后重启，三次回放均能恢复到末历元，中英文显示正确，重新导出的 CSV 与移开文件前一致。
 
@@ -28,4 +28,4 @@ export GNSSCOPE_LS4_L1=/path/to/five.LS4
 cargo test --locked --release -p gnss-core --test labsat4_packed -- --ignored --nocapture --test-threads=1
 ```
 
-L2C and L5 expect `GPS_L2C_STATIC_200S_10P23MSPS_IQ8` and `GPS_L5_STATIC_200S_30P69MSPS_IQ8`, each with `.LS4`, `.ini` and `.dat` extensions. L1 expects the same three extensions beside the specified file. An unset variable prints `SKIP`. A requested pair with missing files fails. IQ is local and excluded from the repository.
+L2C and L5 expect `GPS_L2C_STATIC_200S_10P23MSPS_IQ8` and `GPS_L5_STATIC_200S_30P69MSPS_IQ8`, each with `.LS4`, `.ini` and `.dat` extensions. L1 expects the same three extensions beside the specified file. An unset variable prints `SKIP` in the direct Cargo run. A requested pair with missing files fails. The [QA launcher](../../qa.md#fixtures) checks the complete set with `python3 -B scripts/qa.py ls4` and rejects skipped cases. IQ is local and excluded from the repository.

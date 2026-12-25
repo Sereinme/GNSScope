@@ -1,6 +1,7 @@
 """Read-only acceptance of the two local S1 recordings. No receiver imports."""
 import csv
 import hashlib
+import os
 import platform
 import statistics
 import sys
@@ -42,7 +43,8 @@ def manifest(folder):
 def preflight(folder):
     manifest(folder)
     for name, (_, samples) in INPUTS.items():
-        require(Path(name).stat().st_size == samples*2, f'{name} size mismatch')
+        require((Path(os.environ.get('GNSSCOPE_QA_FIXTURES', '.')) / name).stat().st_size == samples*2,
+                f'{name} size mismatch')
 
 
 def load(folder, name):

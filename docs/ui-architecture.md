@@ -30,7 +30,9 @@ New runs and queued jobs store the chosen search. **Copy to draft** restores
 the three values and **Run again** creates a separate record. Older L2C and L5
 records use the historical defaults above for display and reruns. Their stored
 L1 placeholders and results remain unchanged. Configurable L2C and L5 JSON
-presets use version 3 so earlier builds reject unsupported settings.
+presets use version 3. [Preset selection](../crates/gnsscope/src/workbench/draft.rs)
+uses version 4 for packed `.LS4` input and version 5 for either research-only L5
+policy, including packed input. Readers reject unsupported combinations.
 
 ## Standalone GPS L2C
 
@@ -61,11 +63,15 @@ New snapshots carry a `sigma_column` flag so a new run with zero fixes still exp
 
 ## Standalone GPS L5
 
-Click **New analysis → Choose recording…**, select **L5** in **Configuration** and click **Start analysis**. The input must be a complete nonempty file of signed interleaved `Int8` I/Q pairs at 30.69 Msps and zero IF. The receiver searches G01–G32 independently of L1 C/A and L2C. It uses Q5 pilot tracking and I5 CNAV without RINEX or an initial position. A qualified range requires healthy MT10 bit 54 (0), valid ephemeris, Q5 inter-signal correction and adequate tracking quality. At least four distinct satellites must supply qualified observations before the receiver can attempt a fix.
+Click **New analysis → Choose recording…**, select **L5** in **Configuration** and click **Start analysis**. Use a complete, nonempty file of signed interleaved `Int8` I/Q pairs at 30.69 Msps and zero IF. The receiver searches G01–G32 independently of L1 C/A and L2C. It uses Q5 pilot tracking and I5 CNAV without RINEX or an initial position.
+
+The [health policy](validation/0.8.4/l5.md#health-policies--健康检查策略) applies to the current MT10 for each satellite. **Strict** is the default and requires L5 bit 54 to be zero. **Research** accepts either value. **L1 reference** requires bit 52 to be zero in that same MT10. It needs no L1 file. The latter two modes are for offline research only. Every mode checks tracking, time, orbit and clock data and applies the Q5 inter-signal correction. At least four distinct satellites must supply qualified observations before the receiver can attempt a fix.
+
+New [epoch CSVs](../crates/gnsscope/src/l2c.rs) retain `l5_healthy` and append `l1_healthy`, `l5_health_policy` and `research_only`. `range_status` explains whether a range was available. The receiver can exclude an available range from the fix, so check `used` separately. Older archives keep the original columns and replay under Strict. A rerun copies the saved policy and creates a separate record.
 
 The [L5 timeline](../crates/gnsscope/src/workbench/l2c_view/l5.rs) previews the nearest publication time on hover and commits the selection on release. With focus, left or up moves back one epoch, right or down moves forward, and `Home` and `End` select the first and last epochs. Publication is every 200 ms with a short final epoch when needed. Click **Export epochs CSV** to inspect `sample` (complex samples consumed) and `elapsed_s = sample / 30690000` (time from this file's start).
 
-At a no-fix epoch, inspect Q5 locks, I5 CRC-valid frames, MT10 health and qualified ranges. The status distinguishes no tracking, all signals unhealthy, pending health, rejected solutions and too few qualified ranges. The [LabSat 4 over-the-air test](roadmap.md#gps-l5-validation) is an unhealthy negative case only. All 54 frames passed CRC and all 12 MT10 messages excluded L5 ranging. Healthy synthetic IQ yielded fixes. Accuracy and sustained positioning on healthy over-the-air L5 remain unverified.
+At a no-fix epoch, inspect Q5 locks, I5 CRC-valid frames, MT10 health, the policy and qualified ranges. In the [LabSat 4 sky recording](roadmap.md#gps-l5-validation), all 54 frames passed CRC and all 12 MT10 messages marked L5 unhealthy. Strict produced no fixes. Each research policy gave 167 consecutive five-satellite fixes. [#33](https://github.com/Sereinme/GNSScope/issues/33) remains deferred pending healthy sky IQ and independent truth.
 
 ## Workbench
 
@@ -271,7 +277,7 @@ The writer visits each selected L5 window once for all ten plots after the compa
 3. The command reads completed runs without migrating the library or processing IQ again. It prefers the original run ID when the start time, sample count and filename match. A unique metadata match allows a changed ID. Missing or ambiguous records fail. The reader checks snapshot digests and applies normal L5 validation to the selected window. SQLite may create temporary WAL support files beside a copy.
 4. A new file appears only if the entire regenerated HTML matches the input byte for byte. Changes to the rendering code or arithmetic can prevent a match even between development builds with the same version string. A match confirms reproducibility against the supplied library. It cannot authenticate a user declaration, prove the independence of a reference or establish the integrity of every V01 payload.
 
-The [U4 check](../scripts/check-u4-export.py) accepts `--experiment-report` to compare each run's 17 statistics and all ten traces against independent calculations and to reproduce the HTML from an unmigrated copy. See the [report checks](validation/0.8.2/README.md#offline-experiment-reports).
+The [U4 check](../scripts/check-u4-export.py) accepts `--experiment-report` to compare each run's 17 statistics and all ten traces against independent calculations and to reproduce the HTML from an unmigrated copy of the supplied library. `python3 -B scripts/qa.py exports` includes this check. For L5, review the policy and research warning alongside the original broadcast flags in the epoch export. See the [report checks](validation/0.8.2/README.md#offline-experiment-reports).
 
 ## Research figures
 
@@ -301,6 +307,8 @@ For a saved L5 V01 run, replay and the comparison summary show a **Read-only** n
 For GPS L1 C/A, the draft accepts interleaved **I/Q** or **I only** real samples in signed `Int8` or `Int16 LE`. It mixes each real sample as `(I, 0)` at the original rate. Enter integer kSps (1023–24000) and a signed IF in Hz within the Nyquist interval. I-only input needs a nonzero IF and separate sampled signal and mirror bands to resolve the Doppler sign. At zero IF or `|IF| = sample rate / 2` the sign is ambiguous. Near either boundary, [Recording check](../crates/gnsscope/src/workbench/draft.rs) warns when the Doppler search overlaps its mirror. The actual front-end bandwidth must be checked independently. Tests used generated samples and real-IF samples derived from interleaved IQ. Independently acquired I-only recordings remain unverified.
 
 L1 C/A accepts analysis windows of at least 1 ms, including durations above 180 s. Processing stops at the requested duration or EOF. L2C, L2C CM and L5 use complete recordings of interleaved `Int8` I/Q. Saved receiver presets record the layout. Older presets use interleaved I/Q.
+
+For [single-channel LabSat 4](validation/0.8.4/labsat4.md), keep one matching INI beside the `.LS4` file. The reader validates the recording and reverses each eight-byte word during streaming. The queue, draft and saved run distinguish packed input from a `.dat` export. Replay reads the archived result. Reprocessing needs the original recording and its metadata.
 
 ## Replay diagnostics
 
@@ -591,8 +599,8 @@ restart or skips installation on normal quit. The close and quit hooks take the
 package at most once.
 `rune::orderly_exit()` lets `try_run()` return before the installer takes over.
 An installer launch failure triggers a restart with a recovery notice and
-**Official download** in Updates. The [platform checks](validation/0.8.3/README.md#stable-updates)
-cover package selection, verification and recovery.
+**Official download** in Updates. See the [platform checks](validation/0.8.3/README.md#stable-updates)
+and the [0.8.3 to 0.8.4 upgrade and recovery](validation/0.8.4/README.md#stable-app-and-recovery--正式版复验与回退).
 
 ### Opening a saved run
 
@@ -650,29 +658,26 @@ with a retry action. Completed rows and CSV values stay immutable.
 ## Verification
 
 Use `cargo test --locked -p gnsscope` for workbench and receiver-adapter tests.
+After `cargo build --release --locked`, run `python3 -B scripts/qa.py desktop`.
+Add `--binary PATH` for a [packaged executable](macos-packaging.md). Each run
+retains screenshots, element trees, scripts, private libraries and logs in a
+fresh directory under `target/qa/`. The [QA guide](qa.md) lists the fixtures,
+platform requirements and manual checks.
 
-The [workspace check](../scripts/check-u3-workspace.py) takes `--binary`, a checkpointed pre-U3 `--library` and a fresh `--out` directory under `target/rc070/round6`. The fixture is the mixed four-run library produced by the [L2C desktop check](../scripts/check-l2c-pvt.py) before project support. It contains L1, CM, L2C and zero-input runs. The workspace check uses private copies and compares each original row after interaction. Copies of an L2C record test selection and restart with identical settings. Use separate receiver runs to evaluate parameter changes.
-After `cargo build --release --locked`, run `python3 -B scripts/check-rune-workbench.py --binary target/release/gnsscope --output-dir target/workbench-review` to exercise the native interface directly. Choose a new or empty output directory for each run. It retains screenshots, element trees, interaction scripts, and isolated libraries even on failure. See the [macOS workflow](macos-packaging.md) for the packaged application.
-
-For a real receiver job alongside a saved two-pane analysis, use
-[`check-replay-interaction.py`](../scripts/check-replay-interaction.py).
-[`check-signal-replay.py`](../scripts/check-signal-replay.py) verifies old library
-copies and L1 and CM exports across restart. Pass `--binary` and a new `--out`
-under `target/rc070/round3/dev-interaction/` to each. The scripts retain their
-isolated libraries, actions, element trees and images.
-
-The macOS [L2C run check](../scripts/check-l2c-pvt.py) takes `--binary` and a new
-`--out` under `target/rc070/round4/qa/`. It uses the LabSat 4 L2C recording, the
-previous pass's mixed L1/CM library and its original L1, demo and CM fixtures.
-It processes an isolated copy with no navigation file, moves that copy offline,
-then reopens the result and checks the exported bytes. It repeats the test with
-zero IQ. Pass the resulting `runs.sqlite3` as `--library` to the
-[L2C interaction check](../scripts/check-l2c-interaction.py), along with the same
-`--binary` and a new `--out`. This checks first-fix navigation, playback,
-restoration, scrolling and cancellation in separate copies.
+- `history` checks a [background job beside two panes](../scripts/check-replay-interaction.py),
+  [L1 and CM replay](../scripts/check-signal-replay.py), [workspace changes](../scripts/check-u3-workspace.py)
+  and exports. The last two use checkpointed copies of a frozen four-run library
+  and compare the original rows after interaction. Use separate receiver runs
+  to evaluate parameter changes.
+- `l2c-full` processes an [isolated L2C copy](../scripts/check-l2c-pvt.py) without a
+  navigation file. It checks playback with IQ offline, zero input, first-fix navigation,
+  scrolling and cancellation. It compares the resulting CSV with fresh `l2c_pvt`
+  output from the matching build, including sigma and negative controls.
+- `l5`, `l5-healthy`, `l5-archive`, `l5-faults` and `upgrade` separate sky data,
+  synthetic truth, long archives, failure handling and V01/V02 restarts.
 
 [`benchmark-history.py`](../scripts/benchmark-history.py) accepts `--candidate`
-and a new `--out` below `target/rc070/round3/dev-bench/`. It needs the frozen
+and a new `--out` below `target/qa/`. It needs the frozen
 second-round executable, two seed libraries and the LabSat 4 L1 file. It runs
 one warmup and five alternating pairs across six scenarios. Use
 [`replay-flamegraph.py`](../scripts/replay-flamegraph.py) to convert macOS

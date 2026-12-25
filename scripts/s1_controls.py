@@ -36,6 +36,7 @@ def controls(s, w):
 
 
 if __name__ == '__main__':
+    ROOT.mkdir(parents=True, exist_ok=True)
     with (ROOT/'controls.csv').open('x') as f:
         writer = csv.writer(f)
         writer.writerow('signal case prns input_sample input_hz best_prn lag hz ratio threshold detections ok'.split())

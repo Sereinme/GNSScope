@@ -13,6 +13,8 @@ import sys
 import threading
 from collections import Counter
 
+from qa_common import fresh_directory
+
 history = runpy.run_path(str(Path(__file__).with_name('benchmark-history.py')))
 tap, wait, save = (history[k] for k in ('tap', 'wait', 'save'))
 
@@ -197,8 +199,7 @@ def main():
     args = ap.parse_args()
     if not __debug__ or sys.platform != 'darwin':
         ap.error('Use macOS with Python assertions enabled')
-    out = args.out.resolve()
-    out.mkdir(parents=True, exist_ok=False)
+    out = fresh_directory(args.out)
     seed = out / 'seed.sqlite3'
     original = history['fixture'](seed)
     bins = {'baseline': args.baseline.resolve(), 'candidate': args.candidate.resolve()}

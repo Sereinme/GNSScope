@@ -4,15 +4,15 @@ use gnss_core::acquisition::{PcpsAcquisition, PcpsConfig};
 use gnss_core::io::{IqFormat, IqReader};
 use gnss_core::tracking::{DllPllTracking, TrackingConfig};
 use num_complex::Complex;
-use std::path::Path;
 
-const DATA_FILE: &str =
-    "../../data/2013_04_04_GNSS_SIGNAL_at_CTTC_SPAIN/2013_04_04_GNSS_SIGNAL_at_CTTC_SPAIN.dat";
+#[path = "support/cttc.rs"]
+mod cttc;
+
 const FS: f64 = 4_000_000.0;
 
 #[test]
 fn test_fine_doppler_search() {
-    let data_path = Path::new(DATA_FILE);
+    let data_path = cttc::recording();
     if !data_path.exists() {
         eprintln!("SKIP");
         return;

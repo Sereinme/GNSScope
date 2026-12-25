@@ -13,7 +13,11 @@ import subprocess
 import sys
 import tempfile
 
-ROOT = Path(__file__).resolve().parents[1]
+from qa_common import ROOT, checkpointed, fresh_directory
+
+if not __debug__:
+    raise SystemExit('Native QA requires assertions. Disable -O and PYTHONOPTIMIZE.')
+
 BINARY = ROOT / 'artifacts/GNSScope Workbench.app/Contents/MacOS/GNSScope'
 
 # --chrome places the native traffic lights at x=16..76 (pitch 23, width 14).
@@ -291,7 +295,7 @@ def check_acquisition(render, path):
     dest = path / 'G16.csv'
     render('matrix-save', *base, 'acquisition-zoom-peak', 'acquisition-export-grid',
            events=[dict(t=3.95, type='file-dialog', path=str(dest))])
-    with dest.open(newline='') as file:
+    with dest.open(encoding='utf-8', newline='') as file:
         rows = list(csv.DictReader(file))
     assert {(r['source'], r['prn'], r['window_start_ms']) for r in rows} == {('simulated', '16', '1000')}
     cells = {(float(r['doppler_hz']), float(r['code_phase_chips'])): float(r['power']) for r in rows}
@@ -340,7 +344,7 @@ def check_acquisition(render, path):
         log = render('matrix-log-' + size, page, 'acquisition-view-overview', 'acquisition-table-sort-4', size=size)
         visible_in(log, 'acquisition-table', 'acquisition-table-scroll')
         assert log['acquisition-table-sort-4']['help'] == 'Sort by LATEST s · Descending'
-        tree = json.loads((path / ('matrix-log-' + size + '.tree.json')).read_text())
+        tree = json.loads((path / ('matrix-log-' + size + '.tree.json')).read_bytes())
         row_cells = [e for e in tree['elements'] if '/acq-g03/' in e['path'] and e.get('text')]
         assert [e['text'] for e in row_cells] == ['G03', '3.20×', '-3111', '25.0', '0.500', '1', 'Detected', 'Locked']
         assert not any(e.get('textCut') for e in row_cells)
@@ -512,7 +516,7 @@ def check_real_input(render, path):
     replay = render('real-signal', 'view-iq', library='real-file')
     assert {'iq-level-legend-0', 'iq-dc-legend-0'} <= replay.keys()
     assert not {'iq-level-legend-1', 'iq-dc-legend-1'} & replay.keys()
-    texts = {e.get('text') for e in json.loads((path / 'real-signal.tree.json').read_text())['elements']}
+    texts = {e.get('text') for e in json.loads((path / 'real-signal.tree.json').read_bytes())['elements']}
     assert {'RMS I', 'Real input'} <= texts and not {'I/Q gain', 'Quadrature', 'RMS I / Q'} & texts
 
 
@@ -733,7 +737,7 @@ def check_loss_review(render, path, recording):
         compared_name = name + '-comparison'
         compared = render(compared_name, library='event-recording', size=size, events=comparison, capture_at=4.50)
         assert compared['cursor-time']['text'] == 'T + 47.187 s'
-        elements = json.loads((path / (compared_name + '.tree.json')).read_text())['elements']
+        elements = json.loads((path / (compared_name + '.tree.json')).read_bytes())['elements']
         for control in ('timeline', 'cursor-time'):
             assert sum(e.get('key') == control for e in elements) == 1, control
         sides = [('right', 'G16')]
@@ -865,7 +869,7 @@ def check_event_comparison(render, path):
     def capture(name, *taps, **options):
         name = 'u2-' + name
         screen = render(name, *taps, library='demo', **options)
-        elements = json.loads((path / (name + '.tree.json')).read_text())['elements']
+        elements = json.loads((path / (name + '.tree.json')).read_bytes())['elements']
         assert sum(e.get('key') == 'cursor-time' for e in elements) == 1
         panes = {side: {e['key']: e for e in elements if e.get('key') and
                         'analysis-' + side in e['path'].split('/')[:-1]} for side in ('left', 'right')}
@@ -1022,7 +1026,7 @@ def check_event_analysis(render, prefs, path, recording):
 
 
 def has_input_estimate(path, name):
-    elements = json.loads((path / (name + '.tree.json')).read_text())['elements']
+    elements = json.loads((path / (name + '.tree.json')).read_bytes())['elements']
     return any(e.get('text') in ('Expected input', '预计读取') and '/draft-check/' in e['path']
                for e in elements)
 
@@ -1177,7 +1181,7 @@ def check_inspector(render, path):
                                  library=f'inspector-{width}', size=f'{width}x520')
                     check_same_rects(other, end, case, ('draft-scroll', 'draft-footer', 'start-analysis'))
                     visible_in(end, 'cnav-output', 'draft-scroll')
-                    elements = json.loads((path / (case + '.tree.json')).read_text())['elements']
+                    elements = json.loads((path / (case + '.tree.json')).read_bytes())['elements']
                     for value in ('200 ms', '30.69 Msps' if l5 else '10.23 Msps', '500 Hz' if l5 else '25 Hz'):
                         item, = (e for e in elements if 'draft-scroll/' in e['path'] and e.get('text') == value)
                         visible_in(dict(end, fixed=item), 'fixed', 'draft-scroll')
@@ -1235,7 +1239,7 @@ def check_workspace(render, render_case, path):
         events = [dict(step, t=0.25 + i * 0.65) for i, step in enumerate(steps)]
         run = render_case if fresh else render
         screen = run(name, library=library, size=size, events=events, capture_at=0.9 + len(steps) * 0.65)
-        elements = json.loads((path / (name + '.tree.json')).read_text())['elements']
+        elements = json.loads((path / (name + '.tree.json')).read_bytes())['elements']
         return screen, elements
 
     def pane_element(elements, scope, name):
@@ -1775,17 +1779,16 @@ def main():
                         help='Check LOSS evidence and replay for the recording ending at 109.662 s in this read-only library')
     args = parser.parse_args()
     binary = args.binary.resolve()
+    if not binary.is_file() or not os.access(binary, os.X_OK):
+        parser.error(f'Expected an executable GNSScope binary: {binary}')
     if args.output_dir is None:
         target = ROOT / 'target'
         target.mkdir(exist_ok=True)
         artifacts = tempfile.TemporaryDirectory(dir=target, prefix='rune-check-')
     else:
         try:
-            output = args.output_dir.resolve()
-            output.mkdir(parents=True, exist_ok=True)
-            if any(output.iterdir()):
-                parser.error(f'--output-dir must be empty: {output}')
-        except OSError as error:
+            output = fresh_directory(args.output_dir, allow_empty=True)
+        except (OSError, ValueError) as error:
             parser.error(f'cannot use --output-dir: {error}')
         print(f'Keeping native check artifacts in {output}', flush=True)
         artifacts = nullcontext(output)
@@ -1795,10 +1798,7 @@ def main():
         recording = None
         if args.event_replay_library is not None:
             seed = args.event_replay_library.resolve(strict=True)
-            for suffix in ('-wal', '-journal'):
-                sidecar = Path(str(seed) + suffix)
-                if sidecar.exists() and sidecar.stat().st_size:
-                    parser.error(f'Uncheckpointed replay fixture: {sidecar}')
+            checkpointed(seed)
             copy = path / 'event-source.sqlite3'
             with seed.open('rb') as src, copy.open('xb') as dest:
                 shutil.copyfileobj(src, dest)
@@ -1847,10 +1847,10 @@ def main():
                 command.extend(['--window', 'settings'])
             if MACOS:
                 command.append('--chrome')
-            run = subprocess.run(command, check=True, env=env, timeout=40, stderr=subprocess.PIPE, text=True)
+            run = subprocess.run(command, check=True, env=env, timeout=40, stderr=subprocess.PIPE, encoding='utf-8')
             if MACOS:
                 assert ', 0 overlapping elements' in run.stderr, (name, run.stderr)
-            data = json.loads(tree.read_text())
+            data = json.loads(tree.read_bytes())
             assert not data['warnings'], (name, data['warnings'])
             for element in data['elements']:
                 assert element.get('key') not in ('open-recording', 'open-compact'), name
@@ -2300,7 +2300,7 @@ def main():
                 assert 'tracking-empty' in unconfirmed and 'tracking-prn-g01' not in unconfirmed
                 raw = render_case('unconfirmed-raw', 'view-tracking', 'tracking-raw-toggle', library=name)
                 assert 'track-raw-g01' in raw and 'tracking-history' not in raw
-                elements = json.loads((path / 'unconfirmed-raw.tree.json').read_text())['elements']
+                elements = json.loads((path / 'unconfirmed-raw.tree.json').read_bytes())['elements']
                 assert any(e.get('text') == 'Trial' and 'track-raw-g01' in e['path'].split('/')[:-1]
                            for e in elements)
                 nav_empty = render_case('navigation-unconfirmed', 'view-navigation', library=name)
@@ -2488,7 +2488,7 @@ def main():
         assert zh_draft['choose-data']['label'] == '选择录制文件…'
         assert zh_draft['layout-real']['label'] == '仅 I 路' and '零中频' in zh_draft['real-input-note']['text']
         assert '多普勒正负' in zh_draft['real-if-hint']['text']
-        assert not json.loads((path / 'zh-new.tree.json').read_text()).get('tooltip')
+        assert not json.loads((path / 'zh-new.tree.json').read_bytes()).get('tooltip')
         check_real_if(render_case, 'zh', library='ui')
         compact = render_case('zh-compact', size='540x520', library='ui')
         assert compact['open-settings']['label'] == '设置…'
