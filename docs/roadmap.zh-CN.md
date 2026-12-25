@@ -1,6 +1,6 @@
 # GNSScope 下一阶段路线图
 
-基于 [v0.8.4](releases/v0.8.4.md#简体中文) · 2026-12-25 · [项目版本计划](roadmap.md) · [QA 指南](qa.md) · [正式版验收](validation/0.8.4/README.md#public-release--正式发布)
+基于 [v0.8.5](releases/v0.8.5.md#简体中文) · 2026-12-26 · [项目版本计划](roadmap.md) · [QA 指南](qa.md) · [正式版验收](validation/0.8.5/README.md#public-release--正式发布)
 
 > 自 2026-12-21 起，任务、优先级、负责人和完成状态统一在 [GitHub Issues](https://github.com/Sereinme/GNSScope/issues?q=is%3Aissue%20label%3Aroadmap) 维护。下文保留各阶段的原始背景、依赖、风险与验收指标。各阶段的当前范围见 [Milestones](https://github.com/Sereinme/GNSScope/milestones)。
 >
@@ -8,7 +8,7 @@
 >
 > 早期接收机记录 · [M0](https://github.com/Sereinme/GNSScope/milestone/9?closed=1) · [M1](https://github.com/Sereinme/GNSScope/milestone/10?closed=1) · [M2](https://github.com/Sereinme/GNSScope/milestone/11?closed=1)
 
-**0.8.4 已发布。** 支持单通道 LabSat 4 原生导入、L2C 和 L5 捕获配置以及三种 L5 健康检查策略，修复了 L1 C/A 冷启动对时偏差。每次运行处理一个信号系列。健康 L5 长实录和共钟多频对照仍待数据。下表保留原有阶段目标，实际交付以各版验收记录为准。
+**0.8.5** 支持在应用内下载并校验更新，分别配置 L2C 和 L5 的质量门限。跟踪图在回放时标出选中卫星的测量值，缺测处保留断点。每次运行处理一个信号系列。健康 L5 长实录和共钟多频对照仍待数据。下表保留原有阶段目标，实际交付以各版验收记录为准。
 
 这里的 GPS L2 指民用 **L2C（CM/CL）**。GPS L1C 与已支持的 GPS L1 C/A 分开计。版本是排期建议，百分比和时延均为拟定验收目标，实际收益要在固定环境复测。
 
@@ -130,6 +130,8 @@ LabSat 4 实录保持 43.2 s 首定位和连续 334 个八星解，伪距残差 
 [0.8.2](releases/v0.8.2.md) 已精简左右侧栏，并支持离线导出和复算实验报告。[0.8.3](releases/v0.8.3.md#简体中文) 移除运行标签栏，点击左侧记录直接切换当前分析。保留同一记录的同步分屏、跨记录实验对照和后台队列。[验证记录](validation/0.8.3/README.md)涵盖切换、回放、工作区恢复和更新。
 
 [0.8.4 正式版验收](validation/0.8.4/README.md#public-release--正式发布)覆盖四个平台、六个安装包、66 项冒烟检查、四条升级路径和六份构建来源证明。[接收机验证](validation/0.8.4/README.md#receiver-results--接收机验证)分别列出实录和仿真结果。L5 默认严格检查广播健康位。
+
+[0.8.5 质量门限验证](validation/0.8.5/README.md#quality-limits--分信号质量门限)逐项检查跟踪、测距、定位和速度门限。在默认门限下，L2C 实录和三种 L5 健康策略的实录历元 CSV 均与 0.8.4 逐字节一致。[升级与回退](validation/0.8.5/README.md#upgrade-and-recovery--升级与回退)记录两套旧库、预设格式和恢复结果。
 
 | 编号与目标 | 关键工作 | 预期收益与验收 | 依赖 | 主要风险与应对 |
 | --- | --- | --- | --- | --- |
