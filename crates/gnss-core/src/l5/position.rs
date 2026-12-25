@@ -15,6 +15,7 @@ pub(super) fn epoch(
     events: Vec<Event>,
     clock: &mut Option<(u64, GpsTime)>,
     policy: HealthPolicy,
+    quality: CnavQuality,
 ) -> Epoch {
     if tracks.is_empty() {
         *clock = None;
@@ -41,7 +42,8 @@ pub(super) fn epoch(
         // The measured code epoch is Q5, even though the message came from I5.
         let Some(isc) = nav.isc_l5q else { continue };
         if !policy.admits(row.health, row.l1_health)
-            || row.cn0_dbhz < 25.
+            || !row.cn0_dbhz.is_finite()
+            || row.cn0_dbhz < quality.min_range_cn0_dbhz
             || row.coherent < 0.3
             || !(5000.0..5300.0).contains(&nav.eph.sqrt_a)
         {
@@ -88,15 +90,19 @@ pub(super) fn epoch(
             satellite_clock_drift_sps: b.clock_correction_s - a.clock_correction_s,
         });
     }
-    if satellites.len() >= 4 {
+    if satellites.len() >= quality.min_fix_satellites {
         let p = solve_l5(&ranges, &satellites);
-        if l2c_acceptable(&p) {
+        if p.n_sats >= quality.min_fix_satellites && l2c_acceptable(&p) {
             rates.retain(|r| p.used_prns.contains(&r.prn));
             for r in &mut rates {
                 r.line_of_sight = std::array::from_fn(|i| r.satellite_ecef[i] - p.ecef[i]);
             }
             let v = solve_at_wavelength(&rates, p.ecef, C / RF, RangeRateModel::L2c);
-            if v.converged && v.residuals_mps.iter().all(|r| r.abs() < 10.) {
+            if v.converged
+                && v.residuals_mps
+                    .iter()
+                    .all(|r| r.abs() < quality.max_velocity_residual_mps)
+            {
                 e.velocity = Some(v);
             }
             e.gps_time = e

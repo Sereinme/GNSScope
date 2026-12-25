@@ -148,12 +148,20 @@ pub fn track_with_carrier(
     emit: impl FnMut(u64, &[Symbol]),
     carrier: impl FnMut(&Symbol, ClCarrier),
 ) -> io::Result<()> {
-    track_configured(path, L2C_SEARCH.defaults, cancelled, emit, carrier)
+    track_configured(
+        path,
+        L2C_SEARCH.defaults,
+        crate::receiver::CnavQuality::default().min_tracking_power,
+        cancelled,
+        emit,
+        carrier,
+    )
 }
 
 pub(crate) fn track_configured(
     path: &Path,
     search: CnavSearch,
+    min_tracking_power: f64,
     cancelled: &AtomicBool,
     mut emit: impl FnMut(u64, &[Symbol]),
     mut carrier: impl FnMut(&Symbol, ClCarrier),
@@ -183,7 +191,9 @@ pub(crate) fn track_configured(
     };
     let mut raw = vec![0; 2 * capacity];
     let mut grid = acquire::Grid::new(search);
-    let mut channels: Vec<_> = (1..=32).map(Channel::new).collect();
+    let mut channels: Vec<_> = (1..=32)
+        .map(|prn| Channel::new(prn, min_tracking_power))
+        .collect();
     let mut batch = Vec::new();
     let mut symbols = Vec::new();
     loop {

@@ -7,6 +7,7 @@ mod track;
 use crate::{
     acquisition::{CnavSearch, L5_SEARCH},
     nav::cnav::Frame,
+    receiver::CnavQuality,
     signal::SignalId,
 };
 use num_complex::Complex32 as Z;
@@ -335,14 +336,27 @@ pub fn process_with_search(
 /// Process a complete recording with a fixed MT10 health policy. Every new
 /// tracking segment must collect its own navigation data before ranging.
 pub fn process_with_policy(
+    input: impl Read,
+    config: CnavSearch,
+    policy: HealthPolicy,
+    cancel: &AtomicBool,
+    emit: impl FnMut(Epoch) -> io::Result<()>,
+) -> io::Result<u64> {
+    process_configured(input, config, CnavQuality::default(), policy, cancel, emit)
+}
+
+/// Apply per-run quality limits without changing acquisition confirmation or MT10.
+pub fn process_configured(
     mut input: impl Read,
     config: CnavSearch,
+    quality: CnavQuality,
     policy: HealthPolicy,
     cancel: &AtomicBool,
     mut emit: impl FnMut(Epoch) -> io::Result<()>,
 ) -> io::Result<u64> {
     L5_SEARCH
         .validate(config)
+        .and_then(|()| quality.validate())
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
     let step = MS * 200;
     let mut bytes = vec![0; step * 2];
@@ -436,7 +450,7 @@ pub fn process_with_policy(
         }
         let updates: Vec<_> = tracks
             .par_iter_mut()
-            .map(|t| t.run(iq, base, end))
+            .map(|t| t.run(iq, base, end, quality.min_tracking_power))
             .collect();
         for v in updates {
             events.extend(v);
@@ -445,7 +459,9 @@ pub fn process_with_policy(
         if cancel.load(Ordering::Relaxed) {
             return Err(io::ErrorKind::Interrupted.into());
         }
-        emit(position::epoch(end, &tracks, events, &mut clock, policy))?;
+        emit(position::epoch(
+            end, &tracks, events, &mut clock, policy, quality,
+        ))?;
         keep = iq.len().min(22 * MS);
         let offset = iq.len() - keep;
         iq.copy_within(offset.., 0);
