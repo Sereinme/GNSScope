@@ -1,6 +1,6 @@
 use gnss_core::acquisition::{CnavSearch, L2C_SEARCH, L5_SEARCH, SearchProfile};
 use gnss_core::io::IqFormat;
-use gnss_core::receiver::StreamingPvtConfig;
+use gnss_core::receiver::{CnavQuality, StreamingPvtConfig};
 use rune::TextEdit;
 use serde::{Deserialize, Serialize};
 
@@ -73,6 +73,21 @@ impl Signal {
     }
 }
 
+// Keep serialization in the desktop. Older records omit this entire object,
+// including runs with L1-only min_cn0 fields. A partial object is invalid.
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "CnavQuality", deny_unknown_fields)]
+struct QualityFields {
+    min_tracking_power: f64,
+    min_range_cn0_dbhz: f64,
+    min_fix_satellites: usize,
+    max_velocity_residual_mps: f64,
+}
+
+fn default_quality(quality: &CnavQuality) -> bool {
+    *quality == CnavQuality::default()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -84,6 +99,8 @@ pub struct Settings {
     // fields. Only a marked record uses them for the L2C or L5 receiver.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub has_cnav_search: bool,
+    #[serde(with = "QualityFields", skip_serializing_if = "default_quality")]
+    pub cnav_quality: CnavQuality,
     pub initial_position_lla_deg_m: Option<[f64; 3]>,
     pub enable_carrier_smoothing: bool,
     pub enable_kalman: bool,
@@ -124,6 +141,7 @@ impl Default for Settings {
             signal: Signal::L1,
             l5_health_policy: L5Policy::Strict,
             has_cnav_search: false,
+            cnav_quality: CnavQuality::default(),
             sample_rate_hz: 4_000_000,
             initial_position_lla_deg_m: None,
             enable_carrier_smoothing: false,
@@ -213,6 +231,7 @@ impl Settings {
 
     pub fn check_cnav(self, format: IqFormat) -> Result<(), String> {
         self.cnav_search()?;
+        self.cnav_quality.validate()?;
         if !self.l5() {
             if !self.l5_health_policy.strict() {
                 return Err("L5 health policy requires GPS-L5.".into());
@@ -341,6 +360,10 @@ impl Settings {
 
     pub fn value(self, field: Field) -> String {
         match field {
+            Field::TrackingPower => self.cnav_quality.min_tracking_power.to_string(),
+            Field::RangeCn0 => self.cnav_quality.min_range_cn0_dbhz.to_string(),
+            Field::FixSatellites => self.cnav_quality.min_fix_satellites.to_string(),
+            Field::VelocityResidual => self.cnav_quality.max_velocity_residual_mps.to_string(),
             Field::Cold => self.cold_interval_ms.to_string(),
             Field::Reacq => self.reacquisition_interval_ms.to_string(),
             Field::Batch => self.prns_per_scan.to_string(),
@@ -387,10 +410,22 @@ pub enum Field {
     MinCn0,
     Probation,
     Pvt,
+    TrackingPower,
+    RangeCn0,
+    FixSatellites,
+    VelocityResidual,
 }
 
 impl Field {
-    pub const SEARCH: [Self; 3] = [Self::DopplerMax, Self::Threshold, Self::Cold];
+    pub const CNAV: [Self; 7] = [
+        Self::DopplerMax,
+        Self::Threshold,
+        Self::Cold,
+        Self::TrackingPower,
+        Self::RangeCn0,
+        Self::FixSatellites,
+        Self::VelocityResidual,
+    ];
 
     pub fn title(self, signal: Signal) -> &'static str {
         match (self, signal) {
@@ -430,7 +465,7 @@ impl Field {
         ),
         ("PVT", &[Self::Pvt]),
     ];
-    pub const ALL: [Field; 20] = [
+    pub const ALL: [Field; 24] = [
         Self::Rate,
         Self::If,
         Self::Duration,
@@ -451,10 +486,18 @@ impl Field {
         Self::MinCn0,
         Self::Probation,
         Self::Pvt,
+        Self::TrackingPower,
+        Self::RangeCn0,
+        Self::FixSatellites,
+        Self::VelocityResidual,
     ];
 
     pub fn info(self) -> (&'static str, &'static str, &'static str) {
         match self {
+            Self::TrackingPower => ("tracking-power", "Min prompt power", "×"),
+            Self::RangeCn0 => ("range-cn0", "Range C/N₀", "dB-Hz"),
+            Self::FixSatellites => ("fix-satellites", "Min satellites", ""),
+            Self::VelocityResidual => ("velocity-residual", "Max residual", "m/s"),
             Self::Cold => ("cold-interval-ms", "Cold scan", "ms"),
             Self::Reacq => ("reacquisition-interval-ms", "Reacquisition", "ms"),
             Self::Batch => ("prns-per-scan", "PRNs per scan", ""),
@@ -499,9 +542,8 @@ pub struct Draft {
     auto_input: Option<(String, String, IqFormat)>,
     pub format: IqFormat,
     pub inputs: [TextEdit; Field::ALL.len()],
-    // Exchange just the three shared editors when changing signals, retaining
-    // unfinished edits (even invalid text) independently for each receiver.
-    search_inputs: [[TextEdit; Field::SEARCH.len()]; 2],
+    // Keep unfinished edits, including invalid text, local to each receiver.
+    cnav_inputs: [[TextEdit; Field::CNAV.len()]; 2],
 }
 
 impl Default for Draft {
@@ -539,35 +581,35 @@ impl Draft {
             manual_format: false,
             auto_input: None,
             inputs: Field::ALL.map(|field| TextEdit::new(settings.value(field))),
-            search_inputs: [Signal::L2c, Signal::L5].map(|signal| {
+            cnav_inputs: [Signal::L2c, Signal::L5].map(|signal| {
                 let cfg = if settings.signal == signal {
                     settings
                 } else {
                     Settings { signal, ..defaults }
                 };
-                Field::SEARCH.map(|field| TextEdit::new(cfg.resolved().value(field)))
+                Field::CNAV.map(|field| TextEdit::new(cfg.resolved().value(field)))
             }),
         };
         if settings.cnav() {
             // The fixed CNAV grid and publication clock are not L1 defaults.
-            for field in Field::SEARCH
+            for field in Field::CNAV
                 .into_iter()
                 .chain([Field::DopplerStep, Field::Pvt])
             {
                 draft.inputs[field as usize] = TextEdit::new(defaults.value(field));
             }
-            draft.swap_search(settings.signal);
+            draft.swap_cnav(settings.signal);
         }
         draft
     }
 
-    fn swap_search(&mut self, signal: Signal) {
+    fn swap_cnav(&mut self, signal: Signal) {
         let inputs = match signal {
-            Signal::L2c => &mut self.search_inputs[0],
-            Signal::L5 => &mut self.search_inputs[1],
+            Signal::L2c => &mut self.cnav_inputs[0],
+            Signal::L5 => &mut self.cnav_inputs[1],
             _ => return,
         };
-        for (field, other) in Field::SEARCH.into_iter().zip(inputs) {
+        for (field, other) in Field::CNAV.into_iter().zip(inputs) {
             std::mem::swap(&mut self.inputs[field as usize], other);
         }
     }
@@ -595,6 +637,12 @@ impl Draft {
                 signal: self.options.signal,
                 l5_health_policy: self.options.l5_health_policy,
                 has_cnav_search: true,
+                cnav_quality: CnavQuality {
+                    min_tracking_power: parse(self, Field::TrackingPower)?,
+                    min_range_cn0_dbhz: parse(self, Field::RangeCn0)?,
+                    min_fix_satellites: parse(self, Field::FixSatellites)?,
+                    max_velocity_residual_mps: parse(self, Field::VelocityResidual)?,
+                },
                 doppler_max_hz: parse(self, Field::DopplerMax)?,
                 doppler_step_hz: f64::from(profile.doppler_step_hz),
                 acquisition_threshold: parse(self, Field::Threshold)?,
@@ -703,6 +751,7 @@ impl Draft {
         }
         Ok(Settings {
             has_cnav_search: false,
+            cnav_quality: CnavQuality::default(),
             cold_interval_ms,
             reacquisition_interval_ms,
             prns_per_scan,
@@ -838,7 +887,7 @@ mod tests {
 
     #[test]
     fn invalid_fields_are_rejected_before_launch() {
-        for field in Field::ALL {
+        for &field in Field::GROUPS.iter().flat_map(|(_, fields)| *fields) {
             let mut draft = Draft::default();
             draft.inputs[field as usize] = TextEdit::new("NaN");
             assert!(draft.settings().is_err(), "{}", field.info().0);

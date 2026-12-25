@@ -19,7 +19,14 @@ impl Preset {
     fn new(receiver: Settings, format: IqFormat) -> Self {
         // Older builds must reject options they cannot reproduce.
         Self {
-            version: if !receiver.l5_health_policy.strict() {
+            version: if receiver.cnav_quality != Default::default() {
+                // Keep research opt-in explicit, even if the policy is omitted in a damaged file.
+                if receiver.l5_health_policy.strict() {
+                    6
+                } else {
+                    7
+                }
+            } else if !receiver.l5_health_policy.strict() {
                 5
             } else if format == IqFormat::Ls4Int8 {
                 4
@@ -50,11 +57,15 @@ impl Preset {
                     && self.receiver.cnav() == self.receiver.has_cnav_search
             }
             5 => self.receiver.l5() && self.receiver.has_cnav_search && !self.int16 && !self.real,
+            6 | 7 => {
+                self.receiver.cnav() && self.receiver.has_cnav_search && !self.int16 && !self.real
+            }
             _ => false,
         };
         if !valid
-            || research != (self.version == 5)
-            || (!research && self.ls4 != (self.version == 4))
+            || research != matches!(self.version, 5 | 7)
+            || (self.receiver.cnav_quality != Default::default()) != matches!(self.version, 6 | 7)
+            || (self.version <= 4 && self.ls4 != (self.version == 4))
         {
             return Err("Unsupported preset version".into());
         }

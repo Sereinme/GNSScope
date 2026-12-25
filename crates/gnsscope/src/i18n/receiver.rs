@@ -171,6 +171,10 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "Cold scan" => "冷启动扫描间隔",
         "Blind rescan" | "blind rescan" => "盲搜间隔",
         "Min peak / mean" | "min peak / mean" => "峰均比门限",
+        "Min prompt power" | "min prompt power" => "跟踪功率门限",
+        "Range C/N₀" | "range c/n₀" => "测距载噪比",
+        "Min satellites" | "min satellites" => "定位最少卫星数",
+        "Max residual" | "max residual" => "速度残差上限",
         "PRNs per scan" => "每轮搜索星数",
         "Early / late" => "早晚码间距",
         "C/N0 samples" => "载噪比样本数",
@@ -256,6 +260,10 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
             "多普勒范围应在标明的区间内，且为频率步长的整数倍。"
         }
         "Peak / mean is outside the supported range." => "峰均比门限超出标明的范围。",
+        "Tracking power must be 6–100 ×." => "跟踪功率门限应为 6–100 倍。",
+        "Range C/N₀ must be 25–60 dB-Hz." => "测距载噪比下限应为 25–60 dB-Hz。",
+        "A fix requires 4–32 satellites." => "定位最少卫星数应为 4–32 之间的整数。",
+        "Velocity residual must be 0.1–10 m/s." => "速度残差上限应为 0.1–10 m/s。",
         "Select a rescan interval aligned to the receiver clock." => {
             "盲搜间隔应在标明的区间内，且为时间步长的整数倍。"
         }
