@@ -4,8 +4,11 @@ use crate::State;
 use crate::i18n;
 use crate::workbench::{
     CAPTION, GROUP_GAP as SECTION_GAP, ITEM_GAP as CONTROL_GAP, Icon, MONO, RELATED_GAP,
-    SatelliteFocus, Theme, activate_button, choice_chip, choice_frame, controls::choice_target,
-    dot, icon_button, icons::marker_button, label, value_input,
+    SatelliteFocus, Theme, activate_button, choice_chip, choice_frame,
+    controls::choice_target,
+    dot, icon_button,
+    icons::{grouped_icon, marker_button},
+    label, segment_bar, value_input,
 };
 use rune::{Align, El, Phase, col, el, row};
 
@@ -33,10 +36,11 @@ pub(super) fn toolbar(
     };
     let y = viewport.y;
     let group = |part: &str| row().key(key(part)).center_y().gap(CONTROL_GAP);
-    let zoom = group("zoom-tools")
+    let zoom = segment_bar(t)
+        .key(key("zoom-tools"))
         .children((state.x.is_some() || state.y.is_some()).then(|| {
             activate_button(
-                icon_button(
+                grouped_icon(
                     t,
                     key("reset"),
                     "Reset chart view",
@@ -51,7 +55,7 @@ pub(super) fn toolbar(
             )
         }))
         .child(activate_button(
-            icon_button(
+            grouped_icon(
                 t,
                 key("box-zoom"),
                 "Drag a zoom box",
@@ -63,7 +67,7 @@ pub(super) fn toolbar(
             move |s, _| id.edit(s).choose_tool(Tool::Box),
         ))
         .child(activate_button(
-            icon_button(
+            grouped_icon(
                 t,
                 key("axis"),
                 "Y-axis limits",

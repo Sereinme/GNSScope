@@ -1,4 +1,4 @@
-use super::sidebar::{self, DOCK_TITLE, NAV_RADIUS, ROW_GAP, ROW_LABEL, SECONDARY};
+use super::sidebar::{self, DOCK_TITLE, ROW_GAP, ROW_LABEL, SECONDARY};
 use super::{
     CONTROL_SIZE, ITEM_GAP, Icon, MONO, RELATED_GAP, TITLE, Theme, UI_BODY, UI_DETAIL,
     activate_button, button, command_key, icon_button, label, literal, readout_row, scroll_pane,
@@ -121,8 +121,7 @@ fn run_header(state: &State, t: Theme, inspecting: bool) -> El {
         .pl(RELATED_GAP)
         .child(identity)
         .child(activate_button(
-            icon_button(t, "copy-config", "Copy to draft", Icon::Copy, false, false)
-                .radius(NAV_RADIUS),
+            icon_button(t, "copy-config", "Copy to draft", Icon::Copy, false, false),
             |s, _| s.copy_to_draft(),
         ));
     if matches!(state.selection, Selection::History(_))
@@ -134,7 +133,7 @@ fn run_header(state: &State, t: Theme, inspecting: bool) -> El {
             "Run again"
         };
         line = line.child(activate_button(
-            icon_button(t, "rerun", title, Icon::Reset, false, false).radius(NAV_RADIUS),
+            icon_button(t, "rerun", title, Icon::Reset, false, false),
             |s, _| s.rerun(),
         ));
     }
@@ -602,7 +601,6 @@ fn draft_header(state: &State, t: Theme, draft_visible: bool) -> El {
                             false,
                             false,
                         )
-                        .radius(NAV_RADIUS)
                         .help_keys([command_key('O')]),
                         State::open_file,
                     )
@@ -615,8 +613,7 @@ fn draft_header(state: &State, t: Theme, draft_visible: bool) -> El {
                         Icon::Reset,
                         false,
                         false,
-                    )
-                    .radius(NAV_RADIUS),
+                    ),
                     |s, tx| {
                         s.draft = Draft::default();
                         if let Some(path) = &s.draft_path {
@@ -836,11 +833,9 @@ fn draft_footer(state: &State, t: Theme, validation_error: Option<String>) -> El
     } else {
         "Start analysis"
     };
-    let start = button(t, "start-analysis", title, true, disabled)
-        .h(32.)
-        .radius(8.);
+    let start = button(t, "start-analysis", title, true, disabled).h(32.);
     footer.child(if disabled {
-        start.fill(t.ink.alpha(0.05))
+        start
     } else {
         activate_button(start, |s, _| s.start_file())
     })
@@ -875,9 +870,7 @@ fn examples(t: Theme) -> El {
         let example = button(t, key, title, false, false)
             .label(i18n::tr(help))
             .help(i18n::tr(help))
-            .help_delay(super::HELP_DELAY)
-            .h(CONTROL_SIZE)
-            .radius(NAV_RADIUS);
+            .help_delay(super::HELP_DELAY);
         list = list.child(activate_button(example, move |s, _| match source {
             Source::Demo if matches!(s.selection, Selection::Draft) => s.start_demo(),
             Source::Demo => s.start(Source::Demo, crate::demo::settings()),

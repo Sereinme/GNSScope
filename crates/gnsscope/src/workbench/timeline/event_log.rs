@@ -256,7 +256,8 @@ fn filter_bar(t: Theme, view: &EventView, lang: Language) -> El {
             view.satellite != EventSatellite::All,
         ))
         .child(activate_button(
-            choice_chip(t, view.raw)
+            controls::choice_trigger(t, view.raw)
+                .checked(view.raw)
                 .key("event-raw-order")
                 .label(raw)
                 .child(literal(raw, BODY, t.ink)),

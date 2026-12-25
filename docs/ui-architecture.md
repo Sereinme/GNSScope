@@ -435,14 +435,16 @@ own rounded boundary. Opening it must leave the data coordinates fixed.
 
 The [shared choices](../crates/gnsscope/src/workbench/controls.rs) use 24 pt
 targets with a 6 pt radius. `segment_bar` adds a 2 pt inset on each edge, bringing
-the group to the same 28 pt height as the adjacent tools. Exclusive choices and
-the eight analysis tabs share a neutral track and a raised selection with a
+the group to the same 28 pt height as the adjacent tools. Exclusive choices,
+the eight analysis tabs and the Inspector and Configuration tabs share a neutral
+track and a raised selection with a
 1 pt outline and a soft shadow. In light mode the selection uses the panel
 surface. In dark mode it is lighter than the track. The active page icon picks
 up the accent. Label weight stays constant so a page change leaves each hit
 target in place. Narrow English layouts omit the page icons before reducing
-the text size. `choice_frame` marks
-the selected satellite with the accent outline. A filled or hollow dot records
+the text size. In the right dock, the tabs share one keyboard focus group and
+the snapshot pin remains a separate button. `choice_frame` marks the selected
+satellite with the accent outline. A filled or hollow dot records
 trace visibility independently. In Tracking the frame itself is passive. Its
 two adjacent buttons toggle the trace and select the PRN respectively. Both
 retain their positions when the selection changes.
@@ -469,7 +471,7 @@ selection, typography and keyboard conventions to the existing dependency.
 
 | Control | Example in the workbench | What the caller owns |
 |---|---|---|
-| Buttons and help | [Icons](../crates/gnsscope/src/workbench/icons.rs) share `styled_button` across the toolbar, playback and A/B. `help_look(t)` enables pointer and focus help after 350 ms. | Supply the translated action, enabled state and shortcut. Disabled icons leave the focus order. A border indicates a marker awaiting placement and a dot indicates one already placed. |
+| Buttons and help | [Icons](../crates/gnsscope/src/workbench/icons.rs) and text actions use [ButtonStyle](../crates/gnsscope/src/workbench/controls.rs). `help_look(t)` enables pointer and focus help after 350 ms. | Supply the translated action, enabled state and shortcut. Disabled icons leave the focus order. A border indicates a marker awaiting placement and a dot indicates one already placed. |
 | Tabs and filters | [Page tabs](../crates/gnsscope/src/workbench/shell.rs) use `segment_item(t, active).role("tab")` inside a `tablist`. [Chart modes](../crates/gnsscope/src/workbench/diagnostics/widgets.rs), receiver options and preferences use `text_segment` for exclusive choices. | Set the key, accessible label, role and checked state. Use `activate_button` to handle Enter and Space before replay shortcuts. |
 | Table sorting | [Satellite observations](../crates/gnsscope/src/workbench/observations/sats.rs) and the [acquisition log](../crates/gnsscope/src/workbench/diagnostics/acquisition.rs) share `sort_header`. Its 24 pt row places the arrow on the inner side of the label to keep numeric columns aligned. | Supply direction and action. Compact headings keep their full names in help. Sorting leaves the replay time and satellite selection alone. |
 | Replay | [Epoch controls](../crates/gnsscope/src/workbench/timeline.rs) serve L1 C/A, CM preview, L2C and L5. | Keep the signal-specific keys. Disable steps at either end and return keyboard focus to the available direction. |
@@ -495,11 +497,22 @@ More and Theme use solid shapes. A filled side of the window marks an open dock.
 The pin fills when Inspector holds an epoch. Marker borders indicate which tool
 is armed and corner dots identify placed markers.
 
+`ButtonStyle::Tool` draws a transparent idle tool or the same raised surface
+as a selected tab. Hover strengthens the outline while preserving the selected
+fill. An active icon takes the accent color. `Secondary` gives text actions
+such as the export formats a flat outline. `Primary` fills Play and the main
+workflow action with the accent. `Danger` marks deletion confirmations. Rows
+in a table or menu retain their own selection tint.
+
 The usual 16 pt symbol sits in a 28 × 28 pt target. Narrow title bars keep the
-same glyph and reduce target width to 24 pt. `press_feedback` uses Rune's
-`press_scale` and `press_motion` on the button. A press scales the button to
-90% over 65 ms. `with_leading_icon` limits the movement on labeled controls to
-1.5%. Both return to full size over 135 ms with ease-out in each direction.
+same glyph and reduce target width to 24 pt. `grouped_icon` uses a 28 × 24 pt
+target inside `segment_bar` for acquisition zoom, chart tools and spectrum
+history. Each tool keeps its own action. Box zoom and the axis editor can be
+active together, as can waterfall and peak hold.
+
+The shared button uses Rune's `press_scale` and `press_motion` to shrink icons
+to 90% and labeled controls to 98.5% over 65 ms. Both return to full size over
+135 ms with ease-out in each direction.
 Rune keeps the original hit area and layout throughout. A release can change
 the selected tool or replay state immediately. The next press can start during
 the return animation.

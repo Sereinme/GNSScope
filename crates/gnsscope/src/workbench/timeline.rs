@@ -329,7 +329,6 @@ pub(super) fn view(s: &State, t: Theme, width: f32) -> El {
                 .a11y_value(speed)
                 .help(i18n::tr("Replay speed"))
                 .help_delay(HELP_DELAY)
-                .fill(Color::TRANSPARENT)
                 .min_w(if narrow { 32. } else { 36. }),
             |s, _| s.transport.speed = (s.transport.speed + 1) % 5,
         ))

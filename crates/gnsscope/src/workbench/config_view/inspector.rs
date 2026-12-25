@@ -12,14 +12,11 @@ pub(super) fn tabs(state: &State, run: &Run, t: Theme) -> El {
     let language = state.ui.language;
     let inspector = &state.diagnostics.inspector;
     let pinned = inspector.pinned();
-    let mut tabs = row()
+    let mut tabs = segment_bar(t)
         .key("inspector-tabs")
         .role("tablist")
         .label(language.choose("Right dock", "右侧栏"))
-        .focus_group()
-        .center_y()
-        .gap(ROW_GAP)
-        .grow(1.);
+        .focus_group();
     for (configuration, key, name) in [
         (
             false,
@@ -33,22 +30,9 @@ pub(super) fn tabs(state: &State, run: &Run, t: Theme) -> El {
         ),
     ] {
         let active = configuration == inspector.configuration;
-        let tab = sidebar::navigation(row(), t, active)
-            .key(key)
+        let tab = text_segment(t, key, name, active)
             .role("tab")
-            .label(name)
-            .a11y_value(if active {
-                language.choose("Selected", "已选中")
-            } else {
-                ""
-            })
-            .focus_selected(active)
-            .h(CONTROL_SIZE)
-            .px(RELATED_GAP)
-            .center()
-            .child(
-                literal(name, ROW_LABEL, if active { t.ink } else { t.muted }).group_color(t.ink),
-            );
+            .focus_selected(active);
         tabs = tabs.child(activate_button(tab, move |s, _| {
             s.diagnostics.inspector.configuration = configuration;
         }));
@@ -66,7 +50,6 @@ pub(super) fn tabs(state: &State, run: &Run, t: Theme) -> El {
         pinned,
         disabled,
     )
-    .radius(NAV_RADIUS)
     .checked(pinned)
     .help_row(language.choose(
         "Hold this epoch and satellite in the inspector",
@@ -79,6 +62,7 @@ pub(super) fn tabs(state: &State, run: &Run, t: Theme) -> El {
     row()
         .h(32.)
         .center_y()
+        .justify_between()
         .gap(ITEM_GAP)
         .child(tabs)
         .child(if disabled {

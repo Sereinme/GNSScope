@@ -281,6 +281,69 @@ def check_same_rects(before, after, name, keys):
         assert all(abs(a - b) <= 0.5 for a, b in zip(first, second)), (name, key, first, second)
 
 
+def check_button_styles(render, name, library, size, settings, scan):
+    """Compare live controls with the active page tab after moving off the target."""
+    def show(case, *actions):
+        leave = dict(t=0.55 * len(actions), type='move', key='workbench-logo')
+        view = render(f'{name}-{case}', *actions, library=library, size=size, events=[leave])
+        assert view['receiver-status']['text'] == scan['receiver-status']['text'], (name, case)
+        if 'cursor-time' in view:
+            assert view['cursor-time']['text'] == scan['cursor-time']['text'], (name, case)
+        return view
+
+    def raised(view, key, height=28):
+        button = view[key]
+        assert button['focusable'] and not button['inert'], (name, key)
+        assert button['rect'][3] == height, (name, key, button['rect'])
+        for prop in ('fill', 'borderColor', 'radius', 'shadows'):
+            assert button[prop] == scan['acquisition-scale-linear'][prop], (name, key, prop, button)
+
+    def group(view, key, *icons):
+        bar = view[key]
+        assert bar['fill'] == scan['analysis-tabs']['fill'] and bar['rect'][3] == 28, (name, key)
+        for icon in icons:
+            visible_in(view, icon, key)
+            raised(view, icon, 24)
+            assert view[icon]['rect'][1] == bar['rect'][1] + 2, (name, icon)
+
+    raised(settings, 'settings-appearance', 32)
+    group(scan, 'acquisition-zoom-tools', 'acquisition-zoom-peak')
+    assert scan['zoom-out']['inert'] and not scan['zoom-out']['focusable'], name
+    reset = show('reset', 'view-acquisition', 'acquisition-reset')
+    fixed = ('acquisition-scale-linear', 'acquisition-go-peak', 'acquisition-zoom-peak',
+             'acquisition-reset', 'acquisition-heatmap', 'timeline-panel')
+    check_same_rects(scan, reset, name, fixed)
+    assert reset['acquisition-zoom-peak']['fill'] == '#00000000', name
+    assert not reset['acquisition-zoom-peak'].get('shadows'), name
+    restored = show('zoom', 'view-acquisition', 'acquisition-reset', 'acquisition-zoom-peak')
+    group(restored, 'acquisition-zoom-tools', 'acquisition-zoom-peak')
+    check_same_rects(scan, restored, name, fixed)
+
+    compact = scan['workbench']['rect'][2] < COMPACT_WIDTH
+    open_dock = ('nav-config',) if compact else ()
+    inspector = show('inspector', *open_dock, 'inspector-pin')
+    config = show('config', *open_dock, 'inspector-pin', 'configuration-tab')
+    check_same_rects(inspector, config, name, ('inspector-tabs', 'inspector-tab', 'configuration-tab', 'inspector-pin'))
+    for view, active, inactive in ((inspector, 'inspector-tab', 'configuration-tab'),
+                                   (config, 'configuration-tab', 'inspector-tab')):
+        group(view, 'inspector-tabs', active)
+        assert view['inspector-tabs']['role'] == 'tablist' and view[active]['role'] == 'tab', name
+        assert view[active]['itemSelected'] and view[inactive]['fill'] == '#00000000', name
+        raised(view, 'nav-config')
+        raised(view, 'inspector-pin')
+        if not compact:
+            raised(view, 'nav-runs')
+    track = show('plot-tools', 'view-tracking', 'tracking-history-box-zoom', 'tracking-history-axis', 'reference-time')
+    group(track, 'tracking-history-zoom-tools', 'tracking-history-box-zoom', 'tracking-history-axis')
+    raised(track, 'reference-time')
+    spectrum = show('spectrum-tools', 'view-iq', 'spectrum-waterfall', 'spectrum-peak', 'spectrum-export')
+    group(spectrum, 'spectrum-history-tools', 'spectrum-waterfall', 'spectrum-peak')
+    raised(spectrum, 'spectrum-export')
+    for key in ('paper-svg', 'paper-pdf', 'paper-png', 'paper-csv', 'paper-json'):
+        assert spectrum[key]['borderColor'] == scan['acquisition-scale-linear']['borderColor'], (name, key)
+        assert not spectrum[key].get('shadows'), (name, key)
+
+
 def write_dense_overview(path, count=32):
     """Make a new simulated replay. Extra locks have C/N₀ only, without geometry or PVT use."""
     with closing(sqlite3.connect(path / 'demo.sqlite3')) as db:
@@ -2522,6 +2585,7 @@ def main():
                         track = render_case(name + '-tracking', 'view-tracking', 'tracking-prn-g16',
                                             size=size, library=case, hover='workbench-logo', dwell=0.1)
                         check_analysis_sections(path, name, screen, scan, track, size == '1568x900')
+                        check_button_styles(render_case, name, case, size, settings, scan)
                         for key, end in [('acquisition-scan-ratio', '3.20×'), ('acquisition-scan-threshold', '3.00×')]:
                             visible_in(scan, key, 'Acquisition')
                             assert scan[key]['text'].endswith(end) and not scan[key].get('textCut'), name

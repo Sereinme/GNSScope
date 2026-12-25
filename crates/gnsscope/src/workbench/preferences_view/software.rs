@@ -60,7 +60,8 @@ fn github_link(t: Theme, l: Language, author: bool, compact: bool) -> El {
             .child(literal("·", NAV_DETAIL, t.quiet))
             .child(literal("@Sereinme", NAV_DETAIL, t.muted).key("about-handle"));
     }
-    let control = navigation(row(), t, false)
+    let control = ButtonStyle::Tool(false)
+        .row(t, false)
         .key(key)
         .label(if author {
             format!("{title} · {name} · @Sereinme · GitHub")
@@ -73,7 +74,7 @@ fn github_link(t: Theme, l: Language, author: bool, compact: bool) -> El {
         .center_y()
         .gap(if compact { 10. } else { 14. });
     open_link(
-        icons::row_feedback(control, t, false)
+        control
             .child(glyph.key(format!("{key}-icon")).a11y_hidden())
             .child(
                 col()
@@ -177,19 +178,11 @@ fn about_actions(s: &SettingsWindow, t: Theme, small: bool) -> El {
             row()
                 .center()
                 .gap(if small { ITEM_GAP } else { PANEL_INSET })
-                .child(icons::row_feedback(
-                    link(t, "about-notes", "Release notes", notes),
-                    t,
-                    false,
-                ))
+                .child(link(t, "about-notes", "Release notes", notes))
                 .child(el().size(1., 14.).fill(t.separator))
                 .child(activate_control(
-                    icons::row_feedback(
-                        button(t, "about-updates", "Update settings", false, false),
-                        t,
-                        false,
-                    )
-                    .child(Icon::Next.draw(13., t.muted)),
+                    button(t, "about-updates", "Update settings", false, false)
+                        .child(Icon::Next.draw(13., t.muted)),
                     |s: &mut SettingsWindow, tx| {
                         s.navigate(Section::Updates);
                         tx.focus_when_shown("settings-updates", tx.by_keys());

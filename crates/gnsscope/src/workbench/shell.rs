@@ -344,7 +344,8 @@ fn pane_selector(s: &State, side: Side, t: Theme) -> El {
         |prn| format!("{} · G{prn:02}", i18n::tr(page)),
     );
     let ink = if active { t.ink } else { t.muted };
-    navigation(row(), t, active)
+    ButtonStyle::Tool(active)
+        .row(t, false)
         .key(key)
         .label(format!("{} · {title_text}", i18n::tr(title)))
         .help(i18n::tr(title))
@@ -360,7 +361,7 @@ fn pane_selector(s: &State, side: Side, t: Theme) -> El {
                 Side::Left => Icon::LeftDock,
                 Side::Right => Icon::RightDock,
             }
-            .draw(16., ink),
+            .draw(16., if active { t.cyan } else { ink }),
         )
         .child(literal(title_text, UI_BODY, ink).truncate())
         .on_press(move |s: &mut State| s.activate_side(side))
@@ -606,7 +607,7 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, widt
         }
     };
     let (runs_open, config_open) = s.visible_sidebars(compact);
-    let runs = icons::toolbar_button(
+    let runs = icon_button(
         t,
         "nav-runs",
         if runs_open {
@@ -622,7 +623,7 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, widt
     .controls("runs-dock")
     .help_keys([command_key('B')]);
     let runs = activate_button(runs, |s, _| s.toggle_sidebar(Dock::Runs));
-    let config = icons::toolbar_button(
+    let config = icon_button(
         t,
         "nav-config",
         if config_open {
@@ -712,7 +713,7 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, widt
         .child(tool(runs));
     if compact && secondary {
         bar = bar.child(tool(activate_button(
-            icons::toolbar_button(
+            icon_button(
                 t,
                 "nav-analysis",
                 "Show analysis",
@@ -798,13 +799,13 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, widt
         && analysis.is_some_and(|run| !run.epochs.is_empty())
     {
         bar = bar.child(activate_button(
-            icons::toolbar_button(t, "export", "Export CSV", Icon::Export, false, false)
+            icon_button(t, "export", "Export CSV", Icon::Export, false, false)
                 .help_keys([command_key('E')]),
             State::export_csv,
         ));
     }
     let experiments = activate_button(
-        icons::toolbar_button(
+        icon_button(
             t,
             "experiments-toggle",
             experiments_title(s),
@@ -816,7 +817,7 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, widt
         .controls("experiments-scroll"),
         toggle_experiments,
     );
-    let commands = icons::toolbar_button(
+    let commands = icon_button(
         t,
         "commands",
         "Commands",
@@ -830,7 +831,7 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, widt
     let commands = activate_button(commands, State::toggle_commands);
     let exit_focus = s.focus_layout.as_ref().map(|_| {
         tool(activate_button(
-            icons::toolbar_button(
+            icon_button(
                 t,
                 "focus-layout",
                 s.focus_layout_action(),
@@ -864,7 +865,7 @@ fn history_button(s: &State, t: Theme, forward: bool) -> El {
         ("navigation-back", "Go back", Icon::Back, '[')
     };
     activate_button(
-        icons::toolbar_button(t, key, title, icon, false, !s.can_navigate(forward))
+        icon_button(t, key, title, icon, false, !s.can_navigate(forward))
             .help_keys([command_key(shortcut)]),
         move |s, _| s.navigate_history(forward),
     )
@@ -931,7 +932,8 @@ fn page_bar(s: &State, t: Theme, width: f32) -> El {
         bar = bar.child(el().grow(1.));
         if let Some(prn) = s.focus_prn {
             bar = bar.child(
-                navigation(row(), t, false)
+                ButtonStyle::Secondary
+                    .row(t, false)
                     .key("clear-prn")
                     .label(format!("{} G{prn:02}", i18n::tr("Clear satellite focus")))
                     .help(i18n::tr("Clear satellite focus"))
@@ -2338,6 +2340,78 @@ mod tests {
         rt.frame(0.);
         rt.frame(0.2);
         rt
+    }
+
+    #[test]
+    fn peak_zoom_and_dock_tabs_keep_their_neighbors_in_place() {
+        for reduced in [false, true] {
+            let mut rt = example_with_motion(reduced);
+            let cursor = rt.state.cursor();
+            tap(&mut rt, "view-acquisition");
+            settle(&mut rt);
+            let peak = "acquisition-zoom-peak";
+            let selected = element(&rt, "acquisition-scale-linear").fill;
+            let fixed = [
+                "acquisition-go-peak",
+                "acquisition-reset",
+                "inspector-pin",
+                "timeline-panel",
+            ];
+            let positions = fixed.map(|key| element(&rt, key).rect);
+            assert_eq!(element(&rt, peak).fill, selected);
+            tap(&mut rt, "acquisition-reset");
+            settle(&mut rt);
+            assert_eq!(element(&rt, peak).fill, Color::TRANSPARENT);
+            for (key, scale) in [(peak, 0.90), ("configuration-tab", 0.985)] {
+                let (x, y) = rt.find(key).unwrap();
+                rt.pointer_move(x, y);
+                rt.frame(0.2);
+                assert_eq!(rt.cursor(), Cursor::Pointer);
+                rt.pointer_down(x, y);
+                rt.frame(0.);
+                rt.frame(0.1);
+                let held = element(&rt, key);
+                assert_eq!(held.press, 1.);
+                assert!((held.scale - if reduced { 1. } else { scale }).abs() < 0.001);
+                assert_eq!(positions, fixed.map(|key| element(&rt, key).rect));
+                rt.pointer_up(x, y);
+                settle(&mut rt);
+                let active = element(&rt, key);
+                assert_eq!(
+                    (active.fill, active.scale, active.press),
+                    (selected, 1., 0.)
+                );
+                assert_eq!(positions, fixed.map(|key| element(&rt, key).rect));
+                assert_eq!(rt.state.cursor(), cursor);
+            }
+        }
+    }
+
+    #[test]
+    fn dock_tab_arrows_and_activation_do_not_drive_replay() {
+        let mut rt = example_with_motion(false);
+        rt.on_key = Some(crate::actions::on_key);
+        let cursor = rt.state.cursor();
+        rt.update(|_, tx| tx.focus("inspector-tab", true));
+        rt.frame(0.2);
+        for (arrow, key, activate) in [
+            (Key::Right, "configuration-tab", Key::Text(" ".into())),
+            (Key::Left, "inspector-tab", Key::Enter),
+        ] {
+            for action in [arrow, activate] {
+                rt.key(KeyEvent {
+                    key: action,
+                    mods: Mods::default(),
+                });
+                rt.frame(0.2);
+                assert!(element(&rt, key).focus_visible, "{key}");
+                assert_eq!(rt.state.cursor(), cursor);
+            }
+            assert_eq!(
+                rt.state.diagnostics.inspector.configuration,
+                key == "configuration-tab"
+            );
+        }
     }
 
     #[test]

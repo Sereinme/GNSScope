@@ -81,9 +81,12 @@ pub(super) fn projects(s: &State, t: Theme, mut popup: El) -> El {
     let disabled = s.projects.editor.is_some();
     let new = choice(t, "project-new", title, false)
         .role("menuitem")
-        .disabled(disabled)
-        .focusable(!disabled)
         .child(Icon::Plus.draw(16., t.muted));
+    let new = if disabled {
+        crate::workbench::controls::disable(new).opacity(0.7)
+    } else {
+        new
+    };
     if !s.projects.catalog.names.is_empty() {
         popup = popup.child(project_list(s, t, false));
     }

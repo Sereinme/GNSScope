@@ -8,7 +8,7 @@ pub(crate) mod comparison;
 mod config_view;
 mod context_menu;
 mod controls;
-use controls::{choice_chip, choice_frame, segment_bar, text_segment};
+use controls::{ButtonStyle, choice_chip, choice_frame, segment_bar, text_segment};
 mod l2c_view;
 pub(crate) use context_menu::ContextMenu;
 pub(crate) mod diagnostics;
@@ -482,59 +482,28 @@ fn button(t: Theme, key: &'static str, title: &'static str, accent: bool, disabl
             | "load-settings"
             | "save-settings"
     );
-    let primary = accent && !disabled;
-    let fill = if primary { t.cyan } else { Color::TRANSPARENT };
-    let fg = if disabled {
-        t.quiet.mix(t.panel, 0.28)
-    } else if primary {
-        if t.light { t.panel } else { t.base }
-    } else if tool {
-        t.muted
-    } else {
-        t.ink
+    let style = match key {
+        _ if accent => ButtonStyle::Primary,
+        "metric" | "play-rate" | "about-notes" | "about-updates" => ButtonStyle::Tool(false),
+        "research-confirm-delete" => ButtonStyle::Danger,
+        _ => ButtonStyle::Secondary,
     };
+    let fg = style.ink(t, disabled);
     let icon = match key {
         "choose-data" => Some(Icon::Folder),
         "start-analysis" | "launch-file" => Some(Icon::Play),
         "pin-baseline" => Some(Icon::Pin),
         _ => None,
     };
-    let mut control = row()
+    let control = style
+        .row(t, disabled)
         .key(key)
-        .role("button")
         .label(i18n::tr(title))
-        .disabled(disabled)
-        .focusable(!disabled)
-        .cursor(if disabled {
-            Cursor::Default
-        } else {
-            Cursor::Pointer
-        })
         .center()
         .gap(ITEM_GAP)
         .px(if tool { 7. } else { 11. })
-        .h(CONTROL_SIZE)
-        .radius(CONTROL_RADIUS)
-        .fill(fill)
-        .hover(if disabled {
-            fill
-        } else if primary {
-            t.cyan.mix(t.ink, 0.10)
-        } else {
-            t.ink.alpha(0.08)
-        })
-        .press(if disabled {
-            fill
-        } else if primary {
-            t.cyan.mix(t.base, 0.14)
-        } else {
-            t.ink.alpha(0.16)
-        })
-        .focus_ring(1.5, 1., t.cyan);
-    if let Some(glyph) = icon {
-        control = icons::with_leading_icon(control, t, glyph, fg, disabled);
-    }
-    let font = TextStyle::new(12., if primary { 540. } else { 440. }).lh(16.);
+        .children(icon.map(|glyph| glyph.draw(16., fg)));
+    let font = TextStyle::new(12., if accent { 540. } else { 440. }).lh(16.);
     control.child(label(title, font, fg))
 }
 

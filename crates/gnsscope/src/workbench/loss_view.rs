@@ -180,11 +180,11 @@ pub(super) fn view(
                 (_, crate::loss::Incident::TrialFailed) => Icon::Close,
                 _ => Icon::Trace,
             };
-            navigation(row(), t, false)
+            ButtonStyle::Secondary
+                .row(t, false)
                 .label(i18n::tr(title))
                 .center()
                 .gap(ITEM_GAP)
-                .h(CONTROL_SIZE)
                 .px(ITEM_GAP)
                 .child(icon.draw(12., t.muted))
         } else {
