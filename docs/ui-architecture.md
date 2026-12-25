@@ -576,12 +576,14 @@ annotations, preferences and WAL overhead.
 
 ### Updates and exit
 
-`interface.auto_update` controls the launch check. `auto_install` independently
-grants automatic download and installation. Both default to false. Enabling
-installation enables checks and disabling checks withdraws both permissions.
+`interface.auto_update` controls the launch check and defaults to false. Manual
+and enabled launch checks download a supported stable update, verify it and
+schedule it for a safe quit. Old `auto_install` values are ignored. Switching
+off launch checks stops only an update started at launch. Switching routes or
+a failed settings write cancels the download and invalidates late callbacks.
 The retained settings window receives worker callbacks even while hidden.
-Headless runs skip automatic requests. Switching routes, withdrawing permission
-or a failed settings write cancels active downloads and invalidates late callbacks.
+Headless runs skip automatic requests. Browser downloads appear only for
+unsupported packages or recovery after an error.
 
 `update_route` defaults to `GitHub`. Selecting `GhProxy` relays public requests
 through `gh-proxy.com`. The [updater](../crates/gnsscope/src/updates.rs) derives

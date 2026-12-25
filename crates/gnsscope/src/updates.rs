@@ -545,11 +545,7 @@ impl State {
     }
 
     fn take_scheduled_update(&mut self) -> Option<Staged> {
-        if self.ui.auto_update
-            && self.ui.auto_install
-            && self.pending_update.scheduled()
-            && self.can_restart()
-        {
+        if self.pending_update.scheduled() && self.can_restart() {
             self.pending_update.take()
         } else {
             None
@@ -618,10 +614,6 @@ impl SettingsWindow {
         }
     }
 
-    fn automatic_install(&self) -> bool {
-        self.prefs.auto_update && self.prefs.auto_install && !self.failed
-    }
-
     pub(crate) fn defer_update(&mut self) {
         self.clear_update_notice();
         self.pending.schedule(false);
@@ -631,8 +623,7 @@ impl SettingsWindow {
     pub(crate) fn update_preferences_changed(&mut self, previous: crate::preferences::Preferences) {
         if self.failed
             || self.prefs.update_route != previous.update_route
-            || (previous.auto_update && !self.prefs.auto_update)
-            || (previous.auto_install && !self.prefs.auto_install)
+            || (self.launch_update && previous.auto_update && !self.prefs.auto_update)
         {
             self.defer_update();
             self.update_request = self.update_request.wrapping_add(1);
@@ -643,44 +634,43 @@ impl SettingsWindow {
             } else if matches!(self.update, Status::Downloading(..) | Status::Checking) {
                 self.update = Status::Idle;
             }
-            return;
-        }
-        if !previous.auto_install && self.automatic_install() && !rune::is_headless() {
-            match self.update {
-                Status::Ready(_) => {
-                    self.pending.schedule(true);
-                    self.update_busy = false;
-                    self.notify_update();
-                }
-                Status::Available(_) => self.download_update(),
-                _ => self.check_now(),
-            }
         }
     }
 
-    fn complete_check(&mut self, request: u64, automatic: bool, result: Result<Option<Offer>, ()>) {
-        if request != self.update_request || !matches!(self.update, Status::Checking) {
-            return;
+    fn complete_check(&mut self, request: u64, result: Result<Option<Offer>, ()>) {
+        if self.accept_check(request, result, install::supported()) {
+            self.begin_download();
         }
-        if automatic && !self.prefs.auto_update {
+    }
+
+    // Only a current, installable offer on the selected route may start a download.
+    fn accept_check(
+        &mut self,
+        request: u64,
+        result: Result<Option<Offer>, ()>,
+        supported: bool,
+    ) -> bool {
+        if request != self.update_request || !matches!(self.update, Status::Checking) {
+            return false;
+        }
+        if self.launch_update && !self.prefs.auto_update {
             self.update = Status::Idle;
-            return;
+            return false;
         }
         self.update = match result {
-            Ok(Some(o)) if o.can_install() && !install::supported() => {
-                Status::Blocked(o, Failure::Install)
-            }
+            Ok(Some(o)) if o.route != self.prefs.update_route => Status::Idle,
+            Ok(Some(o)) if o.can_install() && !supported => Status::Blocked(o, Failure::Install),
             Ok(Some(o)) => Status::Available(o),
             Ok(None) => Status::Current,
             Err(_) => Status::Failed,
         };
-        if self.automatic_install()
-            && matches!(&self.update, Status::Available(o) if o.can_install())
-        {
-            self.download_update();
-        } else if automatic {
+        if !self.failed && matches!(&self.update, Status::Available(o) if o.can_install()) {
+            return true;
+        }
+        if self.launch_update {
             self.notify_update();
         }
+        false
     }
 
     fn begin_check(&mut self, automatic: bool) {
@@ -697,6 +687,7 @@ impl SettingsWindow {
         };
         self.update_request = self.update_request.wrapping_add(1);
         let request = self.update_request;
+        self.launch_update = automatic;
         self.update = Status::Checking;
         self.clear_update_notice();
         self.update_busy = false;
@@ -705,11 +696,11 @@ impl SettingsWindow {
             .name("update-check".into())
             .spawn(move || {
                 let result = check(VERSION, route);
-                window.update(move |s, _| s.complete_check(request, automatic, result));
+                window.update(move |s, _| s.complete_check(request, result));
             })
             .is_err()
         {
-            self.complete_check(request, automatic, Err(()));
+            self.complete_check(request, Err(()));
         }
     }
 
@@ -718,7 +709,12 @@ impl SettingsWindow {
     }
 
     pub fn download_update(&mut self) {
-        if matches!(self.update, Status::Blocked(_, Failure::Install)) {
+        self.launch_update = false;
+        self.begin_download();
+    }
+
+    fn begin_download(&mut self) {
+        if self.failed || matches!(self.update, Status::Blocked(_, Failure::Install)) {
             return;
         }
         let (Status::Available(offer) | Status::Blocked(offer, _)) = &self.update else {
@@ -770,7 +766,7 @@ impl SettingsWindow {
     fn download_complete(&mut self, offer: Offer, result: Result<Staged, Failure>) {
         self.update = match result {
             Ok(staged) => {
-                self.pending.put(staged, self.automatic_install());
+                self.pending.put(staged, !self.failed);
                 Status::Ready(offer)
             }
             Err(e) => Status::Blocked(offer, e),

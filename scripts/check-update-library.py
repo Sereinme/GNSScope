@@ -11,7 +11,7 @@ import sqlite3
 import subprocess
 import sys
 
-from qa_common import digest, fresh_directory, require, resolve_version, save
+from qa_common import digest, fresh_directory, legacy_update_controls, require, resolve_version, save
 
 HERE = Path(__file__).resolve()
 qa = runpy.run_path(str(HERE.with_name('check-u3-workspace.py')))
@@ -114,8 +114,10 @@ def main():
                 about['settings-window']['fill'] == '#f2f2f4ff', 'Language or theme changed')
         actual, values = state(db)
         require(bindings == actual, 'Archive bindings changed')
-        require(json.loads(values['interface']) == dict(expected, auto_update=enabled, auto_install=False,
-                                                       update_route='GitHub'), 'Preference mismatch')
+        updated = dict(expected, auto_update=enabled, auto_install=False, update_route='GitHub')
+        if not legacy_update_controls(version):
+            del updated['auto_install']
+        require(json.loads(values['interface']) == updated, 'Preference mismatch')
         for key in ('pending', 'experiments.v1'):
             require(values.get(key) == prefs.get(key), f'{key} changed')
         workspace = json.loads(prefs['analysis_workspace'])

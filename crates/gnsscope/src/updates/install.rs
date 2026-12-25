@@ -381,8 +381,7 @@ fn automatic_upgrade_of_disposable_copy() -> io::Result<()> {
         ..Default::default()
     };
     let mut settings = SettingsWindow::new();
-    settings.prefs.auto_update = true;
-    settings.prefs.auto_install = true;
+    assert!(!settings.prefs.auto_update);
     main.ui = settings.prefs;
     main.pending_update = settings.pending.clone();
     settings.download_complete(offer, Ok(staged));
@@ -398,10 +397,10 @@ fn automatic_upgrade_of_disposable_copy() -> io::Result<()> {
     assert!(main.take_scheduled_update().is_none());
     settings.pending.schedule(true);
     let old = settings.prefs;
-    settings.prefs.auto_install = false;
+    settings.failed = true;
     settings.update_preferences_changed(old);
     assert!(main.take_scheduled_update().is_none());
-    settings.prefs = old;
+    settings.failed = false;
     settings.pending.schedule(true);
     main.close_workbench();
     main.close_workbench();

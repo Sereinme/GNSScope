@@ -13,7 +13,7 @@ import sys
 import time
 from contextlib import closing
 
-from qa_common import fresh_directory, resolve_version
+from qa_common import fresh_directory, legacy_update_controls, resolve_version
 
 
 # Rune 17fec8d draws every virtual frame through --at, even for a single --snap.
@@ -168,12 +168,15 @@ def smoke(binary, output, upgrade_stage=None, expected_version=None):
     about = capture('chinese-about', 1.5, tap('settings-about'), settings=True)
     check_about(about, expected_version)
     updates = capture('chinese-updates', 1.5, tap('settings-about'), tap('about-updates'), settings=True)
+    legacy = legacy_update_controls(resolve_version(expected_version)[0])
     require(updates['update-check']['label'] == '检查更新' and all(visible(updates[k], (640,640))
-            for k in ('pref-auto-update', 'pref-auto-install', 'route-github', 'route-gh-proxy', 'update-check')),
+            for k in ('pref-auto-update', 'route-github', 'route-gh-proxy', 'update-check'))
+            and ('pref-auto-install' in updates) == legacy and 'update-manual' not in updates,
             'Missing update controls')
     ui = json.loads(rows("SELECT value FROM workbench_preferences WHERE name='interface'")[0][0])
-    require(not ui['auto_update'] and not ui['auto_install'] and ui['update_route'] == 'GitHub',
-            'Automatic checks, installation and third-party access must default to off')
+    require(not ui['auto_update'] and ui['update_route'] == 'GitHub'
+            and ('auto_install' in ui) == legacy and not ui.get('auto_install'),
+            'Unexpected launch, installation or proxy preferences')
 
     env['GNSSCOPE_UPDATE_FAILED'] = '1'
     recovered = capture('update-recovery', 1.5, settings=True)
