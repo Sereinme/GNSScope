@@ -7,17 +7,69 @@ enum Notice {
     Saved(String),
     Failed(String),
     Cancelled,
+    Summary(String, bool),
 }
+const PRESET_KEY: &str = "paper.preset.v1";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Preset {
+    axes: String,
+    options: Options,
+}
+
+impl Preset {
+    fn valid(&self) -> bool {
+        let o = self.options;
+        SIZES.contains(&[o.width, o.height])
+            && [o.x, o.y]
+                .into_iter()
+                .flatten()
+                .all(|[a, b]| a < b && (b - a).is_finite())
+    }
+}
+
+impl State {
+    pub(crate) fn restore_figure_preset(&mut self) {
+        self.paper.preset = self
+            .archive
+            .as_ref()
+            .and_then(|db| db.preference(PRESET_KEY).ok().flatten())
+            .and_then(|json| serde_json::from_str::<Preset>(&json).ok())
+            .filter(Preset::valid);
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Panel {
     owner: String,
     fields: [TextEdit; 4],
     size: usize,
+    style: Style,
+    preset: Option<Preset>,
     pub(crate) busy: bool,
     cancel: Option<std::sync::Arc<AtomicBool>>,
     notice: Option<Notice>,
 }
 impl Panel {
+    fn apply(&mut self, axes: &str) -> bool {
+        let Some(preset) = &self.preset else {
+            return false;
+        };
+        let o = preset.options;
+        self.size = SIZES
+            .iter()
+            .position(|size| *size == [o.width, o.height])
+            .unwrap_or(0);
+        self.style = o.style;
+        if axes != preset.axes {
+            return false;
+        }
+        self.fields = std::array::from_fn(|index| {
+            let range = [o.x, o.y][index / 2];
+            TextEdit::new(range.map_or_else(String::new, |r| r[index % 2].to_string()))
+        });
+        true
+    }
     pub(crate) fn close(&mut self) {
         self.owner.clear();
         self.fields = Default::default();
@@ -35,6 +87,7 @@ impl Panel {
         };
         let [width, height] = SIZES[self.size];
         Some(Options {
+            style: self.style,
             width,
             height,
             x: range(0)?,
@@ -58,7 +111,13 @@ fn export(
         return;
     };
     let l = s.ui.language;
-    let (title, name) = if ext == "html" {
+    let batch = matches!(job, Export::Batch(_));
+    let (title, name) = if batch {
+        (
+            l.choose("Save a new batch manifest", "保存新的批量导出清单"),
+            format!("GNSScope-{stem}-batch.json"),
+        )
+    } else if ext == "html" {
         (
             l.choose("Export experiment report", "导出实验报告"),
             format!("GNSScope-{stem}.html"),
@@ -106,19 +165,45 @@ fn export(
         }
         s.paper.busy = true;
         let cancel = std::sync::Arc::<AtomicBool>::default();
-        s.paper.cancel = matches!(job, Export::Stream(_)).then(|| cancel.clone());
+        s.paper.cancel = (!matches!(job, Export::Figure(_))).then(|| cancel.clone());
         let worker = std::thread::Builder::new()
             .name("paper-export".into())
             .spawn(move || {
                 let result = match job {
-                    Export::Figure(make) => save(&path, ext, make(), options),
+                    Export::Figure(make) => save(&path, ext, make(), options).map(|_| None),
                     Export::Stream(write) => {
-                        publish(&path, &cancel, |out| write(out, options, &cancel))
+                        publish(&path, &cancel, |out| write(out, options, &cancel)).map(|_| None)
                     }
+                    Export::Batch(plan) => plan.run(&path, options, &cancel).map(Some),
                 };
                 handle.update(move |s, _| {
                     s.paper.busy = false;
                     s.paper.cancel = None;
+                    if let Ok(Some(counts)) = &result {
+                        let batch::Counts {
+                            saved,
+                            conflict,
+                            failed,
+                            cancelled,
+                        } = counts;
+                        let name = path.file_name().unwrap_or_default().to_string_lossy();
+                        let message = format!(
+                            "{name} · {saved} {} · {conflict} {} · {failed} {} · {cancelled} {}",
+                            l.choose("saved", "已保存"),
+                            l.choose("conflicts", "冲突"),
+                            l.choose("failed", "失败"),
+                            l.choose("cancelled", "已取消")
+                        );
+                        if s.paper.owner == origin {
+                            s.paper.notice = Some(Notice::Summary(
+                                message,
+                                *conflict + *failed + *cancelled > 0,
+                            ));
+                        } else {
+                            s.notice = Some(message);
+                        }
+                        return;
+                    }
                     if result
                         .as_ref()
                         .is_err_and(|e| e.kind() == io::ErrorKind::Interrupted)
@@ -133,7 +218,7 @@ fn export(
                     }
                     if s.paper.owner != origin {
                         s.notice = Some(match &result {
-                            Ok(()) => format!(
+                            Ok(_) => format!(
                                 "{} · {}",
                                 l.choose("Saved", "已保存"),
                                 path.file_name().unwrap_or_default().to_string_lossy()
@@ -143,7 +228,16 @@ fn export(
                         return;
                     }
                     s.paper.notice = Some(match result {
-                        Ok(()) => Notice::Saved(path.display().to_string()),
+                        Ok(_) => Notice::Saved(path.display().to_string()),
+                        Err(e) if batch && e.kind() == io::ErrorKind::AlreadyExists => {
+                            Notice::Failed(
+                                l.choose(
+                                    "Manifest exists. Choose a new name.",
+                                    "清单已存在，请换一个文件名。",
+                                )
+                                .into(),
+                            )
+                        }
                         Err(e) => Notice::Failed(e.to_string()),
                     })
                 });
@@ -178,6 +272,7 @@ pub(in crate::workbench) fn report_control(
                 s.paper.close();
                 s.paper.owner = OWNER.into();
                 let options = Options {
+                    style: Default::default(),
                     width: SIZES[0][0],
                     height: SIZES[0][1],
                     x: None,
@@ -214,29 +309,62 @@ pub(in crate::workbench) fn tray_parts(
     enabled: bool,
     prepare: impl Fn(&State) -> Job + 'static,
 ) -> (El, Option<El>) {
-    parts(s, t, owner, units, defaults, enabled, move |s, _| {
-        Export::Figure(prepare(s))
-    })
+    let axes = owner.strip_prefix("right-").unwrap_or(&owner).to_owned();
+    parts(
+        s,
+        t,
+        Target {
+            owner,
+            axes,
+            plots: 0,
+        },
+        units,
+        defaults,
+        enabled,
+        move |s, fmt| {
+            if fmt == "batch" {
+                Export::Batch(batch::Plan::Figure(prepare(s)))
+            } else {
+                Export::Figure(prepare(s))
+            }
+        },
+    )
 }
 pub(in crate::workbench) fn comparison_tray(
     s: &State,
     t: Theme,
     owner: String,
     units: &str,
+    axes: String,
+    plots: usize,
     prepare: impl Fn(&State, &'static str) -> Export + 'static,
 ) -> El {
-    let (button, editor) = parts(s, t, owner, units, [None, None], true, prepare);
+    let (button, editor) = parts(
+        s,
+        t,
+        Target { owner, axes, plots },
+        units,
+        [None, None],
+        true,
+        prepare,
+    );
     col().min_w(0.).gap(ITEM_GAP).child(button).children(editor)
+}
+struct Target {
+    owner: String,
+    axes: String,
+    plots: usize,
 }
 fn parts(
     s: &State,
     t: Theme,
-    owner: String,
+    target: Target,
     units: &str,
     defaults: [Option<Range>; 2],
     enabled: bool,
     prepare: impl Fn(&State, &'static str) -> Export + 'static,
 ) -> (El, Option<El>) {
+    let Target { owner, axes, plots } = target;
     let p = &s.paper;
     let l = s.ui.language;
     let open = p.owner == owner;
@@ -338,7 +466,7 @@ fn parts(
         body = body.child(fields)
     }
     let options = p.options(defaults);
-    let mut formats = row().gap(ITEM_GAP).flex_wrap();
+    let mut formats = option_row(t, l.choose("Export", "导出"));
     let prepare = Rc::new(prepare);
     for ext in ["svg", "pdf", "png", "csv", "json"] {
         let name = ext.to_uppercase();
@@ -375,6 +503,58 @@ fn parts(
         }));
     }
     body = progress(s, t, body.child(formats));
+    body = styling(s, t, body, axes, options);
+    let mut batches = option_row(t, l.choose("Batch", "批量"));
+    for (scope, key, name) in [
+        (
+            "batch",
+            "paper-batch",
+            l.choose("All 5 formats", "全部 5 种格式").to_owned(),
+        ),
+        (
+            "plots",
+            "paper-plots",
+            format!("{plots} {} · SVG", l.choose("plots", "张图")),
+        ),
+    ] {
+        if scope == "plots" && plots == 0 {
+            continue;
+        }
+        let disabled = p.busy || options.is_none();
+        let action = ButtonStyle::Secondary
+            .row(t, disabled)
+            .key(key)
+            .label(&name)
+            .px(RELATED_GAP)
+            .center()
+            .child(literal(
+                name,
+                UI_DETAIL,
+                ButtonStyle::Secondary.ink(t, disabled),
+            ));
+        let get = prepare.clone();
+        let stem = owner.clone();
+        batches = batches.child(activate_button(action, move |s, tx| {
+            if let Some(o) = options
+                && !s.paper.busy
+            {
+                export(s, tx, &stem, "json", o, get(s, scope));
+            }
+        }));
+    }
+    body = body.child(batches);
+    let hint = if plots == 0 {
+        l.choose(
+            "Batch saves this figure beside a new JSON manifest. Existing files are skipped.",
+            "批量导出当前图，文件与新建的 JSON 清单同目录。跳过已有文件。",
+        )
+    } else {
+        l.choose(
+            "Save this plot in five formats or all available plots as SVG. Only time plots share X. Choose a new JSON manifest. Existing files are skipped.",
+            "导出当前图的五种格式，或将全部可用图导出为 SVG。仅时间图共享横轴。新建 JSON 清单，跳过已有文件。",
+        )
+    };
+    body = body.child(literal(hint, UI_DETAIL, t.muted).wrap());
     let info = if options.is_none() {
         l.choose(
             "Enter both limits, minimum < maximum.",
@@ -403,6 +583,106 @@ fn parts(
     (toggle, Some(editor))
 }
 
+fn option_row(t: Theme, title: &str) -> El {
+    row()
+        .flex_wrap()
+        .gap(ITEM_GAP)
+        .center_y()
+        .child(literal(title, UI_DETAIL, t.muted).w(52.))
+}
+
+fn styling(s: &State, t: Theme, body: El, axes: String, options: Option<Options>) -> El {
+    let l = s.ui.language;
+    let p = &s.paper;
+    let mut style = option_row(t, l.choose("Style", "样式"));
+    for (key, name, checked) in [
+        (
+            "paper-mono",
+            l.choose("Grayscale", "灰度"),
+            p.style.monochrome,
+        ),
+        (
+            "paper-bold",
+            l.choose("Bold lines", "加粗曲线"),
+            p.style.bold,
+        ),
+        ("paper-grid", l.choose("Grid", "网格"), !p.style.hide_grid),
+    ] {
+        let toggle = text_segment(t, key, name, checked)
+            .role("checkbox")
+            .checked(checked);
+        style = style.child(activate_button(toggle, move |s, _| {
+            let v = &mut s.paper.style;
+            match key {
+                "paper-mono" => v.monochrome = !v.monochrome,
+                "paper-bold" => v.bold = !v.bold,
+                _ => v.hide_grid = !v.hide_grid,
+            }
+        }));
+    }
+    let save_key = axes.clone();
+    let save = button(
+        t,
+        "paper-preset-save",
+        l.choose("Save preset", "保存预设"),
+        false,
+        options.is_none(),
+    );
+    let apply = button(
+        t,
+        "paper-preset-apply",
+        l.choose("Apply preset", "应用预设"),
+        false,
+        p.preset.is_none(),
+    );
+    let reset = button(t, "paper-reset", l.choose("Reset", "重置"), false, false);
+    let controls = option_row(t, l.choose("Preset", "预设"))
+        .child(activate_button(save, move |s, _| {
+            let Some(options) = options else { return };
+            let preset = Preset {
+                axes: save_key.clone(),
+                options,
+            };
+            let saved = s.archive.as_ref().is_some_and(|db| {
+                serde_json::to_string(&preset)
+                    .is_ok_and(|value| db.remember(PRESET_KEY, &value).is_ok())
+            });
+            s.paper.preset = Some(preset);
+            let text = if saved {
+                l.choose("Figure preset saved", "已保存图表预设")
+            } else {
+                l.choose(
+                    "Preset available for this session only",
+                    "预设仅在本次使用期间有效",
+                )
+            };
+            s.paper.notice = Some(Notice::Summary(text.into(), !saved));
+        }))
+        .child(activate_button(apply, move |s, _| {
+            if s.paper.preset.is_none() {
+                return;
+            }
+            let text = if s.paper.apply(&axes) {
+                l.choose("Preset applied", "已应用预设")
+            } else {
+                l.choose(
+                    "Different axes. Applied size and style only.",
+                    "坐标轴不同，仅应用尺寸和样式。",
+                )
+            };
+            s.paper.notice = Some(Notice::Summary(text.into(), false));
+        }))
+        .child(activate_button(reset, |s, _| {
+            s.paper.size = 0;
+            s.paper.style = Style::default();
+            s.paper.fields = Default::default();
+            s.paper.notice = None;
+        }));
+    body.child(el().h(1.).w_full().fill(t.separator))
+        .child(style)
+        .child(controls)
+}
+
 fn progress(s: &State, t: Theme, mut body: El) -> El {
     let p = &s.paper;
     let l = s.ui.language;
@@ -428,6 +708,12 @@ fn progress(s: &State, t: Theme, mut body: El) -> El {
         );
     } else if let Some(notice) = &p.notice {
         let (prefix, msg, summary, color) = match notice {
+            Notice::Summary(message, warning) => (
+                "",
+                message.as_str(),
+                message.as_str(),
+                if *warning { t.amber } else { t.cyan },
+            ),
             Notice::Saved(path) => (
                 l.choose("Saved", "已保存"),
                 path.as_str(),
@@ -453,15 +739,59 @@ fn progress(s: &State, t: Theme, mut body: El) -> El {
                 )
             }
         };
+        let status = |value: &str| {
+            if prefix.is_empty() {
+                value.to_owned()
+            } else {
+                format!("{prefix} · {value}")
+            }
+        };
         body = body.child(
-            literal(format!("{prefix} · {summary}"), UI_DETAIL, color)
+            literal(status(summary), UI_DETAIL, color)
                 .key("paper-status")
                 .role("status")
                 .min_w(0.)
                 .w_full()
                 .wrap()
-                .help(format!("{prefix} · {msg}")),
+                .help(status(msg)),
         );
     }
     body
+}
+
+#[test]
+fn figure_preset_reuses_only_matching_axes_and_valid_sizes() {
+    let mut p = Panel::default();
+    let defaults = [Some([10., 20.]), Some([-1., 1.])];
+    p.style.bold = true;
+    p.size = 2;
+    let options = p.options(defaults).unwrap();
+    p.preset = Some(Preset {
+        axes: "sqm".into(),
+        options,
+    });
+    p.size = 0;
+    p.style = Style::default();
+    p.close();
+    assert!(p.apply("sqm"));
+    assert_eq!(p.options([None; 2]), Some(options));
+    p.close();
+    p.fields[0] = TextEdit::new("0");
+    p.fields[1] = TextEdit::new("1");
+    assert!(!p.apply("correlator"));
+    assert_eq!(
+        p.options([None; 2]),
+        Some(Options {
+            x: Some([0., 1.]),
+            y: None,
+            ..options
+        })
+    );
+    let preset = p.preset.as_mut().unwrap();
+    assert!(preset.valid());
+    preset.options.x = Some([1., 1.]);
+    assert!(!preset.valid());
+    preset.options.x = None;
+    preset.options.width = u32::MAX;
+    assert!(!preset.valid());
 }

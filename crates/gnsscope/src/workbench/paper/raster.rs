@@ -78,7 +78,7 @@ pub(super) fn png(s: &Scene, out: &mut impl Write) -> io::Result<()> {
                         let mut p = img.placement;
                         p.left += pen.round() as i32;
                         p.top = (y * k).round() as i32 - p.top;
-                        blend(&mut pix, s.size, p, &img.data, [31, 43, 56]);
+                        blend(&mut pix, s.size, p, &img.data, s.text_ink);
                     }
                     pen += metrics.advance_width(id);
                 }

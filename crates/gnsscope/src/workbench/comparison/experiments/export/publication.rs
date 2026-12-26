@@ -16,6 +16,11 @@ mod tests;
 const SCHEMA: &str = "GNSScope.experiment.v1";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const OPTIONS: paper::Options = paper::Options {
+    style: paper::Style {
+        monochrome: false,
+        bold: false,
+        hide_grid: false,
+    },
     width: 2400,
     height: 1500,
     x: None,

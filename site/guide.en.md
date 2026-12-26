@@ -62,7 +62,7 @@ Open the simulated receiver from Commands for a 12 s, eight-satellite preview ou
 
 ## L1 C/A settings {#l1}
 
-Defaults below apply to a **new v0.8.5 draft**. Recording metadata, JSON presets or copied settings can supply other values. **Reset recording** restores defaults and reads the file metadata again. [Analyze a recording](../GUIDE.md#analyze-an-l1-ca-recording)
+Defaults below apply to a **new v0.8.6 draft**. Recording metadata, JSON presets or copied settings can supply other values. **Reset recording** restores defaults and reads the file metadata again. [Analyze a recording](../GUIDE.md#analyze-an-l1-ca-recording)
 
 ### Input {#input}
 
@@ -167,6 +167,8 @@ The draft retains separate settings for each signal. Paired values are **L2C / L
 | Independent truth | ECEF or CSV | Enter static WGS84 X, Y, Z in meters. L1 C/A and L2C also accept GPS-timed trajectories, with interpolation across gaps ≤ 2 s and no extrapolation. |
 | File origin | Unverified | A declaration of recorded or simulated data applies to the current HTML report only. |
 | Axis limits and size | Auto limits | Enter both bounds per axis. Time (s) and frequency (Hz) also filter CSV. Choose SVG, PDF or 300 dpi PNG. |
+| Figure preset | Color, regular lines, grid | Save one preset per library. Apply size and style across figures. Axis limits require a matching chart and time basis. |
+| Batch | New JSON manifest | Save the current plot in all five formats or up to ten comparison plots as SVG. Existing files are skipped. [Check a batch](../GUIDE.md#reuse-a-figure-preset-and-export-a-batch) |
 
 `Cmd+E` or `Ctrl+E` exports L1 C/A observations to CSV. `elapsed_ms` measures time since file start. `pvt_age_ms` measures the age of the displayed fix. Plot exports include interval CSV and settings JSON. [Check the figure data](../GUIDE.md#reproduce-a-figure) · [Recompute a report](../GUIDE.md#reproduce-an-experiment-report)
 

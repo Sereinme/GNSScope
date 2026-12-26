@@ -14,11 +14,12 @@ fn dash(i: usize) -> String {
 pub(super) fn svg(s: &Scene, w: &mut impl Write) -> io::Result<()> {
     writeln!(
         w,
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}in\" height=\"{}in\" viewBox=\"0 0 {} {}\" font-family=\"Arial,Helvetica,sans-serif\" fill=\"#1f2b38\">",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}in\" height=\"{}in\" viewBox=\"0 0 {} {}\" font-family=\"Arial,Helvetica,sans-serif\" fill=\"{}\">",
         s.size[0] as f64 / 300.,
         s.size[1] as f64 / 300.,
         s.w,
-        s.h
+        s.h,
+        hex(s.text_ink)
     )?;
     for op in &s.ops {
         match op {
@@ -79,7 +80,8 @@ pub(super) fn pdf(s: &Scene, w: &mut impl Write) -> io::Result<()> {
                     .replace(')', "\\)");
                 writeln!(
                     stream,
-                    "0.12 0.17 0.22 rg BT /F1 {size} Tf {x:.4} {:.4} Td ({text}) Tj ET",
+                    "{} rg BT /F1 {size} Tf {x:.4} {:.4} Td ({text}) Tj ET",
+                    rgb(s.text_ink),
                     s.h - y
                 )?;
             }

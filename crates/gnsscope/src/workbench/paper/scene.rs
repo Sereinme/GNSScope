@@ -29,6 +29,7 @@ pub(super) enum Op {
     Text(Pt, String, f32),
 }
 pub(super) struct Scene {
+    pub text_ink: Ink,
     pub w: f32,
     pub h: f32,
     pub size: [u32; 2],
@@ -132,18 +133,21 @@ pub(super) fn axis(unit: &str, [lo, hi]: Range) -> (String, Vec<(f32, String)>) 
 }
 
 // Darken the bright end for printing on paper. The scale bar uses the same ramp.
-fn print_ink(db: f64, limits: Range) -> Ink {
+fn print_ink(db: f64, limits: Range, monochrome: bool) -> Ink {
+    if monochrome {
+        return [(238. - 210. * scale(limits, db).clamp(0., 1.)) as u8; 3];
+    }
     let [r, g, b] = thermal(db, limits);
     [r.saturating_sub(r / 7), g.saturating_sub(g / 4), b]
 }
 fn scale([a, b]: Range, n: f64) -> f64 {
     (n - a) / (b - a)
 }
-fn path(ops: &mut Vec<Op>, pts: &mut Vec<Pt>, color: Ink, i: usize) {
+fn path(ops: &mut Vec<Op>, pts: &mut Vec<Pt>, color: Ink, width: f32, i: usize) {
     match pts.as_slice() {
         [] => (),
         [[x, y]] => ops.push(Op::Rect([x - 1.7, y - 1.7, 3.4, 3.4], color)),
-        _ => ops.push(Op::Path(std::mem::take(pts), color, 1.7, i)),
+        _ => ops.push(Op::Path(std::mem::take(pts), color, width, i)),
     }
     pts.clear();
 }
@@ -166,6 +170,14 @@ fn clip(a: [f64; 2], b: [f64; 2]) -> Option<[[f64; 2]; 2]> {
     (lo <= hi).then(|| [lo, hi].map(|u| std::array::from_fn(|i| a[i] + u * (b[i] - a[i]))))
 }
 pub(super) fn layout(doc: &Document, o: Options) -> io::Result<Scene> {
+    let color = |i: usize| {
+        if o.style.monochrome {
+            [32; 3]
+        } else {
+            COLORS[i]
+        }
+    };
+    let stroke: f32 = if o.style.bold { 2.6 } else { 1.7 };
     let curves: Vec<_> = doc.curves.iter().filter(|c| !c.raw_only).collect();
     let points = || {
         curves
@@ -182,6 +194,7 @@ pub(super) fn layout(doc: &Document, o: Options) -> io::Result<Scene> {
     let w = 720.;
     let h = w * o.height as f32 / o.width as f32;
     let mut s = Scene {
+        text_ink: if o.style.monochrome { [40; 3] } else { TEXT },
         w,
         h,
         size: [o.width, o.height],
@@ -212,8 +225,8 @@ pub(super) fn layout(doc: &Document, o: Options) -> io::Result<Scene> {
         let y = 49. + (i / cols) as f32 * 18.;
         s.ops.push(Op::Path(
             vec![[x, y - 4.], [x + 25., y - 4.]],
-            COLORS[i],
-            2.,
+            color(i),
+            stroke.max(2.),
             i,
         ));
         let mut label = c.label.clone();
@@ -248,12 +261,16 @@ pub(super) fn layout(doc: &Document, o: Options) -> io::Result<Scene> {
     s.text(left, h - 13., xlabel, 12.);
     for (t, xv) in xticks {
         let x = left + t * width;
-        s.line([x, top], [x, top + height], GRID);
+        if o.style.hide_grid {
+            s.line([x, top + height], [x, top + height + 4.], TEXT);
+        } else {
+            s.line([x, top], [x, top + height], GRID);
+        }
         s.text(x - xv.len() as f32 * 3., top + height + 19., xv, 11.);
     }
     for (t, yv) in yticks {
         let y = top + (1. - t) * height;
-        if doc.heat.is_some() {
+        if doc.heat.is_some() || o.style.hide_grid {
             s.line([left - 4., y], [left, y], TEXT);
         } else {
             s.line([left, y], [left + width, y], GRID);
@@ -273,7 +290,7 @@ pub(super) fn layout(doc: &Document, o: Options) -> io::Result<Scene> {
                     12.,
                     height / 100. + 0.2,
                 ],
-                print_ink(db, heat.limits),
+                print_ink(db, heat.limits, o.style.monochrome),
             ));
         }
         for i in 0..=4 {
@@ -311,8 +328,10 @@ pub(super) fn layout(doc: &Document, o: Options) -> io::Result<Scene> {
                 let [a, b] = pixel([xx(x - heat.step * 0.5), yy(y + marker * 0.5)]);
                 let [c, f] = pixel([xx(x + heat.step * 0.5), yy(y - marker * 0.5)]);
                 if c > a && f > b {
-                    s.ops
-                        .push(Op::Rect([a, b, c - a, f - b], print_ink(z, heat.limits)))
+                    s.ops.push(Op::Rect(
+                        [a, b, c - a, f - b],
+                        print_ink(z, heat.limits, o.style.monochrome),
+                    ))
                 }
             }
         }
@@ -328,7 +347,7 @@ pub(super) fn layout(doc: &Document, o: Options) -> io::Result<Scene> {
                     d.x.zip(d.y)
                         .map(|(x, y)| [scale([x0, x1], x), scale([y0, y1], y)]);
                 if d.split || next.is_none() {
-                    path(&mut s.ops, &mut pts, COLORS[i], i);
+                    path(&mut s.ops, &mut pts, color(i), stroke, i);
                     prev = None
                 }
                 if let Some(b) = next {
@@ -336,7 +355,7 @@ pub(super) fn layout(doc: &Document, o: Options) -> io::Result<Scene> {
                         if let Some([start, end]) = clip(a, b) {
                             let start = pixel(start);
                             if pts.last() != Some(&start) {
-                                path(&mut s.ops, &mut pts, COLORS[i], i);
+                                path(&mut s.ops, &mut pts, color(i), stroke, i);
                                 pts.push(start)
                             }
                             let end = pixel(end);
@@ -344,7 +363,7 @@ pub(super) fn layout(doc: &Document, o: Options) -> io::Result<Scene> {
                                 pts.push(end)
                             }
                         } else {
-                            path(&mut s.ops, &mut pts, COLORS[i], i)
+                            path(&mut s.ops, &mut pts, color(i), stroke, i)
                         }
                     } else if b.iter().all(|n| (0.0..=1.).contains(n)) {
                         pts.push(pixel(b))
@@ -352,10 +371,18 @@ pub(super) fn layout(doc: &Document, o: Options) -> io::Result<Scene> {
                 }
                 prev = next;
             }
-            path(&mut s.ops, &mut pts, COLORS[i], i);
+            path(&mut s.ops, &mut pts, color(i), stroke, i);
         }
     }
     s.line([left, top], [left, top + height], TEXT);
     s.line([left, top + height], [left + width, top + height], TEXT);
+    if o.style.monochrome {
+        for op in &mut s.ops {
+            match op {
+                Op::Path(_, ink, ..) | Op::Rect(_, ink) => *ink = [ink[1]; 3],
+                Op::Text(..) => (),
+            }
+        }
+    }
     Ok(s)
 }

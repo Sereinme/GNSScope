@@ -40,11 +40,123 @@ fn sample() -> Document {
     }
 }
 const OPT: Options = Options {
+    style: Style {
+        monochrome: false,
+        bold: false,
+        hide_grid: false,
+    },
     width: 2400,
     height: 1500,
     x: None,
     y: None,
 };
+
+#[test]
+fn batch_preserves_conflicts_and_reports_each_failure_and_cancellation() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = dir.path().join("实验.json");
+    let prior = dir.path().join("实验-cn0.pdf");
+    std::fs::write(&prior, "previous").unwrap();
+    let cancel = AtomicBool::default();
+    let plot = batch::Plot {
+        slug: "cn0",
+        keep_axes: [true; 2],
+        write: Box::new(|out, fmt, _, stop| match fmt {
+            "json" => out.write_all(b"{}"),
+            "svg" => out.write_all(b"complete"),
+            "png" => {
+                out.write_all(b"partial")?;
+                Err(io::ErrorKind::StorageFull.into())
+            }
+            "csv" => {
+                stop.store(true, Ordering::Release);
+                out.write_all(b"stopped")
+            }
+            _ => panic!("must skip the existing PDF"),
+        }),
+    };
+    let result = batch::Plan::Experiments {
+        all: false,
+        plots: vec![plot],
+    }
+    .run(&manifest, OPT, &cancel)
+    .unwrap();
+    assert_eq!(
+        result,
+        batch::Counts {
+            saved: 1,
+            conflict: 1,
+            failed: 1,
+            cancelled: 2
+        }
+    );
+    let report: Value = serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    assert_eq!(
+        report["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["status"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["saved", "conflict", "failed", "cancelled", "cancelled"]
+    );
+    assert_eq!(std::fs::read_to_string(&prior).unwrap(), "previous");
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("实验-cn0.svg")).unwrap(),
+        "complete"
+    );
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 3);
+    let result = batch::Plan::Figure(Box::new(|| panic!("manifest already exists")))
+        .run(&manifest, OPT, &cancel);
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+}
+
+#[test]
+fn batch_matches_single_export_and_uses_one_selection_in_all_five_formats() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = dir.path().join("figure.json");
+    let options = Options {
+        style: Style {
+            monochrome: true,
+            bold: true,
+            hide_grid: true,
+        },
+        x: Some([1., 4.]),
+        ..OPT
+    };
+    let plan = batch::Plan::Figure(Box::new(sample));
+    let result = plan
+        .run(&manifest, options, &AtomicBool::default())
+        .unwrap();
+    assert_eq!(result.saved, 5);
+    let batch: Value = serde_json::from_slice(&std::fs::read(manifest).unwrap()).unwrap();
+    let report = &batch["figures"][0]["report"];
+    assert_eq!(report["x_unit"], "Time (s)");
+    assert_eq!(report["series"][0]["time_bounds"][0]["sample"], 1);
+    assert_eq!(report["style"], json!(options.style));
+    for format in ["json", "csv", "svg", "pdf", "png"] {
+        let single = dir.path().join(format!("single.{format}"));
+        save(&single, format, sample(), options).unwrap();
+        assert!(
+            std::fs::read(&single).unwrap()
+                == std::fs::read(dir.path().join(format!("figure-figure.{format}"))).unwrap()
+        );
+    }
+    let scene = scene::layout(&sample(), options).unwrap();
+    assert!(
+        scene
+            .ops
+            .iter()
+            .any(|op| matches!(op, scene::Op::Path(_, _, 2.6, _)))
+    );
+    for op in scene.ops {
+        let ink = match op {
+            scene::Op::Path(_, ink, ..) | scene::Op::Rect(_, ink) => ink,
+            scene::Op::Text(..) => scene.text_ink,
+        };
+        assert_eq!(ink, [ink[0]; 3]);
+    }
+}
 
 #[test]
 fn frequency_ticks_use_display_units_and_preserve_native_bounds() {

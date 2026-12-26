@@ -168,6 +168,13 @@ In the built-in simulation, open **Signal**. Press `W` for the [waterfall](docs/
 3. For `|E| = 8`, `|P| = 10`, `|L| = 4`, **Δ ratio** is `(8 − 4) / 10 = +0.4`. The table shows `(8 − 4) / (8 + 4) = +33.3%`. With signed `IE = −5`, `IP = −6` and `IL = −2`, **Delta (I)** is `+0.5` and **Ratio (I)** is `7/6`. All three SQM traces require confirmed lock. These values describe the correlation shape and cannot identify a cause on their own.
 4. Use **Export saved correlation taps** for delay, magnitude and signed I/Q. Export **Signal quality** separately for the time series. The [worked example](docs/validation/0.8.6/tracking.md) pairs two frames with an export. Old runs, sampling turned off and the 32 MiB per-run numeric limit leave only the original taps. A valid amplitude Δ ratio remains available. Reprocess the original IQ to obtain additional taps in a new run.
 
+### Reuse a figure preset and export a batch
+
+1. Open the export control beside a C/N₀ plot in **Run comparison**. Set X to 40–70 s and Y to 20–55 dB-Hz. Choose a size, toggle **Grayscale**, **Bold lines** or **Grid**, then select **Save preset**. Saving replaces the one figure preset in this library. **Reset** clears the current edits and leaves the saved preset available.
+2. Restart and choose **Apply preset** on another C/N₀ plot with the same time basis. A matching plot restores both ranges. On another metric or time basis only size and style apply. Check the time origin before comparing two recordings.
+3. Choose **All 5 formats** and give the JSON manifest a new name, such as `trial.json`. The same folder receives `trial-cn0.svg`, `.pdf`, `.png`, `.csv` and `.json`. The numbered **plots · SVG** button exports every available comparison plot, up to ten. Other time plots share the chosen time range and use automatic Y limits. The trajectory keeps its own axes in meters. Starting from the trajectory leaves the time plots on the full comparison interval.
+4. Open the manifest to check each file, its status, the units, settings and first and last samples per series. A conflict leaves the existing file untouched. Cancelling keeps completed files and lists unfinished items as cancelled. Use a fresh manifest name to retry. A single-file export follows the normal save dialog.
+
 **Run comparison** reduces dense figures to the output resolution. The JSON report counts every selected epoch and CSV retains individual measurements. See the [long-recording checks](docs/validation/0.8.1/README.md#research-exports).
 
 ### Reproduce an experiment report
