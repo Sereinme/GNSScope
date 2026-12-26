@@ -2,7 +2,7 @@
 
 [Home](README.md) · [简体中文](GUIDE.zh-CN.md) · [Views and parameters](https://sereinme.github.io/GNSScope/guide/) · [Install](#run-the-workbench) · [First recording](#analyze-an-l1-ca-recording) · [Backup](#back-up-and-roll-back) · [Validation](#validation)
 
-GNSScope is an offline Rust software receiver for recorded signals. Each run processes one GPS signal family (L1 C/A, L1C, L2C or L5) or BeiDou B1I. The 0.8.7 development build adds L1C and B1I.
+GNSScope is an offline Rust software receiver for recorded signals. Each run processes one GPS signal family (L1 C/A, L1C, L2C or L5) or BeiDou B1I. [B1I and L1C](#inspect-beidou-b1i-and-gps-l1c) require 0.8.7 or later.
 
 Start with the [built-in simulation](#try-it-without-an-iq-file), then try [acquisition](#inspect-an-acquisition-peak), [loss of lock](#review-a-loss-event) or [an offline experiment report](#reproduce-an-experiment-report).
 
@@ -104,7 +104,7 @@ Completed runs retain their selection and cursor with the IQ offline. **Copy to 
 
 Choose **L2C** or **L5** in **Configuration**. Set **Analysis window** to 0 for the whole recording or enter a duration in milliseconds from the start of the file. Set **PRN** to 0 for all satellites or 1–32 to inspect one channel. A single satellite cannot supply a position. L2C also has a separate CM diagnostic mode. The following defaults apply to the CNAV receivers.
 
-In the 0.8.7 development build both positioning modes accept interleaved **I/Q** or **I only** with signed `Int8` or little-endian `Int16 LE`. Without an INI, choose the recorded layout and encoding, enter the original rate in whole kSps and set the signed IF in Hz to the carrier frequency minus the recording center frequency. The default is zero-IF interleaved `Int8`. Each I/Q pair or real value counts as one file sample.
+Starting in 0.8.7 both positioning modes accept interleaved **I/Q** or **I only** with signed `Int8` or little-endian `Int16 LE`. Without an INI, choose the recorded layout and encoding, enter the original rate in whole kSps and set the signed IF in Hz to the carrier frequency minus the recording center frequency. The default is zero-IF interleaved `Int8`. Each I/Q pair or real value counts as one file sample.
 
 | Input and acquisition | L2C | L5 |
 | --- | --- | --- |
@@ -343,6 +343,7 @@ In the [five-minute TEX-CUP drive](docs/validation/0.8.4/l2c-truth.md), all 934 
 
 ## Scope and further reading
 
+- [BeiDou B1I](docs/validation/0.8.7/b1i.md) and [GPS L1C](docs/validation/0.8.7/l1c.md) require signed Int8 I/Q. Check broadcast health and range eligibility separately. A decoded message can still have inconsistent timing. The G28 sky recording verified L1C tracking and overlay synchronization. The L1C position tests use simulated signals.
 - For L1 C/A use the default profile. Choose **L2C** in **Configuration** for standalone GPS L2C positioning. The [L2C receiver](crates/gnss-core/src/l2c.rs) obtains timing, orbit and clock data from CNAV. It needs at least four usable satellites. The separate [GPS L2C CM preview](crates/gnss-core/examples/l2cm_preview.rs) provides single-channel diagnostics only.
 - The [L5 receiver](crates/gnss-core/src/l5.rs) uses Q5 pilot ranging and I5 CNAV. Each satellite must pass the selected health policy, ephemeris, clock, Q5 inter-signal correction and tracking checks. A fix requires qualified ranges from at least four distinct satellites. [Try the synthetic examples](#inspect-gps-l5-and-compare-three-bands).
 - For L1 C/A, L2C positioning and L5, **Layout** accepts interleaved **I/Q** or **I only** with signed Int8 or little-endian Int16 LE. Check IF and mirror separation for I-only recordings.

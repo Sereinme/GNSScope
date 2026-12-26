@@ -1,8 +1,8 @@
 # GNSScope user guide
 
-**New analysis → Choose recording → Configuration → Start analysis**. Each run processes one GPS signal. Completed results are read-only. Use **Copy to draft** to change settings and run again.
+**New analysis → Choose recording → Configuration → Start analysis**. Each run processes one signal family. Completed results are read-only. Use **Copy to draft** to change settings and run again. Check your version in **Settings → About**. B1I, L1C and the extended L2C and L5 settings require 0.8.7 or later.
 
-[Installation](#install) · [Simulation](#demo) · [L1 C/A settings](#l1) · [L2C / L5 settings](#cnav) · [Full tutorials](../GUIDE.md)
+[Installation](#install) · [Simulation](#demo) · [L1 C/A](#l1) · [B1I / L1C](#components) · [L2C / L5](#cnav) · [Full tutorials](../GUIDE.md)
 
 ## Analysis views {#views}
 
@@ -122,19 +122,31 @@ Defaults below apply to a **new v0.8.6 draft**. Recording metadata, JSON presets
 
 An L1 C/A cold start without a reliable position prior requires **five satellites**. Four can suffice with a prior or during continuous positioning. Losing all ranges reinstates the cold-start check.
 
+## BeiDou B1I and GPS L1C {#components}
+
+Select **B1I** or **L1C** explicitly. GPS L1C and L1 C/A share the 1575.42 MHz carrier. A filename alone cannot distinguish them. Use interleaved signed `Int8` I/Q or a supported single-channel LabSat 4 recording with its matching INI. [Process a recording and inspect each satellite](../GUIDE.md#inspect-beidou-b1i-and-gps-l1c)
+
+| Parameter | Default | Purpose and limits |
+| --- | --- | --- |
+| B1I / L1C sample rate | 6250 / 10230 kSps | Whole kSps from 4092 to 40000. Enter the signed IF in Hz and keep the search inside the sampled band. |
+| B1I / L1C PRNs | 0 | Use 0 for all satellites, one number or a comma-separated list of distinct numbers. BeiDou accepts 1–63 and GPS accepts 1–32. |
+| B1I / L1C duration | 0 ms | Use 0 for the whole file or specify a duration from the start. The last epoch can be shorter than 200 ms. |
+
+Enter `C06`, `G28` or `10.4 s` in **Commands**. B1I decodes D1 or D2 in BeiDou time. GPS L1CD provides CNAV-2. A synchronized L1CP pilot can supply the range when its bias is known. Each satellite contributes at most one range. Check **Latest message**, **Broadcast health** and the reason beside the satellite name. A healthy message can still fail a timing check. In the exported CSV, `range_status` describes eligibility and `used` records participation in the fix.
+
 ## L2C and L5 {#cnav}
 
-Both multi-satellite modes read the full signed `Int8` interleaved I/Q file at zero IF. They search G01–G32 autonomously, track in 20 ms steps and publish every 200 ms. They use neither RINEX nor a position prior. [Configuration example](../GUIDE.md#configure-the-l2c-and-l5-receivers)
+The defaults process the full file as interleaved signed `Int8` I/Q at zero IF, search G01–G32, track in 20 ms steps and publish every 200 ms. Both modes use the broadcast CNAV messages without RINEX or a position prior. In 0.8.7, select I/Q or real **I only**, `Int8` or `Int16 LE`, the original sample rate and signed IF. For real input, keep the signal and its image separate. Set PRN to 0 for all satellites or 1–32 for one channel. [Configuration example](../GUIDE.md#configure-the-l2c-and-l5-receivers)
 
 ### L2C and CM diagnostic {#l2c}
 
-**L2C** requires 10.23 Msps and defaults to multi-satellite positioning. CM carries one symbol per 20 ms. CL repeats every 1.5 s. Each CNAV message lasts 12 s. Check CM/CL lock, CRC, ephemeris, pseudorange and inclusion in the fix. [Check L2C against truth](../GUIDE.md#compare-gps-l2c-fixes-with-independent-truth)
+**L2C** positioning accepts 2500–32000 kSps in 0.8.7 and tracks at 10.23 Msps. CM carries one symbol per 20 ms. CL repeats every 1.5 s. Each CNAV message lasts 12 s. Check CM/CL lock, CRC, ephemeris, pseudorange and inclusion in the fix. [Check L2C against truth](../GUIDE.md#compare-gps-l2c-fixes-with-independent-truth)
 
-**CM diagnostic** takes the same input and one PRN from 1–32, initially 28. Inspect code delay, Doppler, Prompt power ratio, coherence and phase residual. Three consecutive valid epochs confirm lock. CM alone provides no CL, CNAV, ranges or PVT. Replay and diagnostics CSV cover only retained recent details.
+**CM diagnostic** requires at least 40 ms of interleaved `Int8` I/Q at 10.23 Msps and zero IF. Choose one PRN from 1–32, initially 28. Inspect code delay, Doppler, Prompt power ratio, coherence and phase residual. Three consecutive valid epochs confirm lock. CM alone provides no CL, CNAV, ranges or PVT. Replay and diagnostics CSV cover only retained recent details.
 
 ### L5 health policy {#l5}
 
-**L5** requires 30.69 Msps. Check Q5 pilot lock and NH20 phase, then I5 symbols, CRC-valid CNAV messages (6 s each) and qualified ranges. Each reacquisition requires fresh MT10 data. A zero health bit indicates healthy status.
+**L5** accepts 22000–80000 kSps in 0.8.7 and tracks at 30.69 Msps. Check Q5 pilot lock and NH20 phase, then I5 symbols, CRC-valid CNAV messages (6 s each) and qualified ranges. Each reacquisition requires fresh MT10 data. A zero health bit indicates healthy status.
 
 - **Strict** `strict` (default) requires healthy L5 in MT10 bit 54.
 - **Research** `research` permits L5 marked unhealthy.
@@ -148,13 +160,32 @@ The draft retains separate settings for each signal. Paired values are **L2C / L
 
 | Parameter | Default | Purpose and limits |
 | --- | --- | --- |
-| Doppler range ± (L2C / L5) | ±5000 Hz | Minimum half-width and step 25 / 500 Hz, maximum 10000 Hz. Widen for larger frequency offsets. |
+| Doppler range ± (L2C / L5) | ±5000 Hz | Use a positive multiple of the selected step up to 10000 Hz. Widen for larger frequency offsets. |
+| CNAV Doppler step | 25 / 500 Hz | L2C accepts 5, 10 or 25 Hz. L5 accepts 125, 250 or 500 Hz. |
+| CNAV integration | 40 / 12 ms | Sum powers over complete periods. CM accepts 20, 40 or 60 ms. Q5 accepts 4–20 ms. |
+| CNAV PRNs per scan | 32 | Rotate through 1–32 candidates per scan. L5 checks interference references separately. |
 | Min peak / mean | 15 / 3.4× | From the signal default to 100×. Raise to send fewer weak peaks to confirmation. |
-| Blind rescan | 11520 / 5000 ms | Minimum and step 160 / 1000 ms, maximum 60000 ms. Sets the interval for unlocked satellites. With no lock, L5 searches all PRNs every second. |
+| Blind rescan | 11520 / 5000 ms | Minimum and step 160 / 1000 ms, maximum 60000 ms. With no lock, L5 schedules a blind scan every second. |
+| CNAV reacquisition | 320 / 1000 ms | The first retry follows loss of lock at the next opportunity. Subsequent retries use this interval and the same steps as blind scans. |
 | Min power ratio | 6× | 6–100×. Prompt power divided by input energy over 20 ms. The first L2C symbol still requires at least 14×. |
 | Min range C/N₀ | 25 dB-Hz | 25–60 dB-Hz. Below this limit, tracking and navigation continue but the range is withheld. |
 | Min satellites | 4 | 4–32 distinct satellites after exclusions. Two components from one satellite count once. |
 | Velocity residual | 10 m/s | 0.01–10 m/s. Bound the absolute range-rate residual per satellite. A failure withholds velocity and clock drift while preserving position and time. |
+
+### Tracking and positioning in 0.8.7 {#cnav-tracking}
+
+| Parameter | Default | Purpose and limits |
+| --- | --- | --- |
+| Code gain | 0.09 / 0.32 | 0.01–0.35. Controls code correction and range weight. Carrier aiding starts on. |
+| Carrier gain | 0.52 / 0.32 | 0.1–0.8. Corrects phase on L2C and frequency on L5. Both loop gains are dimensionless. |
+| Tap radius | 1 sample | Distance from Prompt to either tap at the tracking rate. L2C accepts 1–4 samples and L5 accepts 1–2. |
+| CNAV lock threshold | 0.6 / 0.3 | CM checks squared coherence across its half-windows (0.6–1). Q5 checks coherence (0.3–1). |
+| CNAV confirmation | 3 CM / 5 NH20 | L2C requires 3–7 consecutive good symbols and loses lock on one failure. L5 confirms over five NH20 periods and drops after 1–3 failures, initially 3. |
+| CNAV C/N₀ | 1 sample, α 0.06 / 1 | Average 1–100 linear estimates before smoothing. Set α to 0.01–1 and the tracking minimum to 0–60 dB-Hz, initially 0. |
+| CNAV correlation profile | Off | Measure CM at ±1 or ±1.5 chips, or Q5 at ±1 or ±2 chips. Enable before processing. |
+| CNAV PVT interval | 200 ms | 20–3000 ms in 20 ms steps. Optional mean Doppler starts off. File sample numbers keep the input rate. |
+| CNAV Hatch and Kalman | Off | Both require a valid raw solution. RAIM exclusion starts on. |
+| CNAV parallel processing | On | Control acquisition and tracking separately. Positioning proceeds in epoch order. |
 
 ## Experiment comparison and export {#experiments}
 
