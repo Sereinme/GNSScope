@@ -26,6 +26,12 @@ use std::time::{Duration, Instant};
 
 mod cnav_quality;
 pub use cnav_quality::CnavQuality;
+mod cnav_config;
+pub(crate) use cnav_config::PowerWindow;
+pub use cnav_config::{CnavConfig, CnavLoops, CnavProfile};
+pub mod b1i;
+pub mod component;
+pub mod l1c;
 mod lnav_clock;
 use lnav_clock::LnavClock;
 

@@ -3,6 +3,7 @@
 mod actions;
 mod archive;
 mod cm;
+mod components;
 mod config;
 mod demo;
 mod i18n;

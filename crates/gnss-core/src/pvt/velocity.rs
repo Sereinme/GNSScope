@@ -18,6 +18,7 @@ const OMEGA_E: f64 = 7.292_115_146_7e-5;
 pub(crate) enum RangeRateModel {
     LegacyL1,
     L2c,
+    B1i,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -290,8 +291,13 @@ fn predicted_range_rate(
         }
         // Differentiate the position solver's first-order range correction
         // omega/c * (xs * yr - ys * xr) in the receive frame.
-        RangeRateModel::L2c => {
-            OMEGA_E / C_LIGHT
+        RangeRateModel::L2c | RangeRateModel::B1i => {
+            let rate = if matches!(model, RangeRateModel::B1i) {
+                super::satpos::OMEGA_BDS
+            } else {
+                OMEGA_E
+            };
+            rate / C_LIGHT
                 * (observation.satellite_velocity_mps[0] * receiver_ecef[1]
                     + observation.satellite_ecef[0] * receiver_velocity_mps[1]
                     - observation.satellite_velocity_mps[1] * receiver_ecef[0]

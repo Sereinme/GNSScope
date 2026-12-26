@@ -33,7 +33,7 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "First lock" => "首次锁定",
         "First fix" => "首次定位",
         "Loss of lock" => "失锁",
-        "Reacquisition" => "重捕获",
+        "Reacquisition" | "reacquisition" => "重捕获",
         "Reacq. started" => "开始重捕",
         "Reacq. succeeded" => "重捕成功",
         "Paused" => "已暂停",
@@ -170,29 +170,51 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "TRACKING" => "跟踪",
         "Cold scan" => "冷启动扫描间隔",
         "Blind rescan" | "blind rescan" => "盲搜间隔",
+        "Code gain" | "code gain" => "码环增益",
+        "Carrier gain" | "carrier gain" => "载波环增益",
+        "Tap radius" | "tap radius" => "早迟半间距",
+        "samp" => "采样点",
         "Min peak / mean" | "min peak / mean" => "峰均比门限",
         "Min power ratio" | "min power ratio" => "跟踪功率门限",
         "Min range C/N₀" | "min range c/n₀" => "测距载噪比下限",
+        "Min track C/N₀" | "min track c/n₀" => "跟踪载噪比下限",
+        "Min coherence" | "min coherence" => "相干度下限",
+        "CM coherence²" | "cm coherence²" => "CM 相干度平方",
+        "Q5 coherence" | "q5 coherence" => "Q5 相干度",
+        "Confirm periods" | "confirm periods" => "确认周期数",
+        "Loss periods" | "loss periods" => "失锁周期数",
         "Min satellites" | "min satellites" => "定位最少卫星数",
         "Velocity residual" | "velocity residual" => "速度残差上限",
         "PRNs per scan" => "每轮搜索星数",
         "Early / late" => "早晚码间距",
         "C/N0 samples" => "载噪比样本数",
-        "C/N0 alpha" => "载噪比平滑系数",
+        "C/N0 alpha" | "c/n0 alpha" => "载噪比平滑系数",
         "Min PLL lock" => "PLL 锁定门限",
         "Min C/N0" => "载噪比下限",
         "Probation" => "锁定确认时长",
         "Sample rate" | "sample rate" => "采样率",
         "IF offset" | "if offset" => "中频偏移",
-        "Analysis window" => "分析时长",
-        "GPS PRN (0 = all)" => "GPS PRN（0 全部）",
+        "Analysis window" | "analysis window" => "分析时长",
+        "GPS PRN (0 = all)" | "gps prn (0 = all)" => "GPS PRN（0 全部）",
         "PRN (0 = all)" => "PRN（0=全部）",
+        "BDS PRN (0 = all)" => "北斗 PRN（0 全部）",
+        "Enter 0 or distinct BeiDou PRNs from 1 to 63." => {
+            "请输入 0 或不重复的北斗卫星号（1–63）。"
+        }
+        "Enter 0 or distinct GPS PRNs from 1 to 32." => "请输入 0 或不重复的 GPS 卫星号（1–32）。",
+        "Invalid B1I or L1C receiver settings." => "请检查 B1I 或 L1C 接收机参数。",
+        "Expected 4092–40000 kSps in whole kSps" => "采样率应为 4092–40000 kSps 的整数。",
+        "The carrier search reaches Nyquist" => "中频绝对值与搜索半宽之和必须小于采样率的一半。",
+        "Invalid component acquisition grid or threshold" => {
+            "请检查多普勒搜索范围、步长和峰均比门限。"
+        }
+        "Invalid component retry interval or chunk size" => "请检查重捕间隔和读取块长度。",
         "PRN (1–32)" | "prn (1–32)" => "PRN（1–32）",
-        "Integration" => "积分时间",
+        "Integration" | "integration" => "积分时间",
         "Peak / mean" => "峰均比",
         "Doppler range ±" => "多普勒范围 ±",
         "doppler range ±" => "多普勒范围",
-        "Doppler step" => "多普勒步长",
+        "Doppler step" | "doppler step" => "多普勒步长",
         "DLL bandwidth" => "DLL 带宽",
         "PLL bandwidth" => "PLL 带宽",
         "Sample rate must be 1023–24000 kSps." => "采样率应为 1023–24000 kSps。",
@@ -210,8 +232,9 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         }
         "The LabSat 4 INI specifies interleaved I/Q." => "LabSat 4 的 INI 指定了交错 I/Q 布局。",
         "L5 health policy requires GPS-L5." => "L5 健康检查策略仅适用于 GPS-L5。",
-        "GPS-L5 requires full signed Int8 IQ, 30.69 Msps and zero IF." => {
-            "GPS-L5 仅支持整段有符号 Int8 IQ、30.69 Msps 和零中频。"
+        // Earlier runs can retain the old native-only input errors in SQLite.
+        "GPS-L5 requires signed Int8 IQ, 30.69 Msps and zero IF." => {
+            "GPS-L5 仅支持有符号 Int8 IQ、30.69 Msps 和零中频。"
         }
         "GPS-L5 requires a nonempty file of complete IQ pairs." => {
             "GPS-L5 需要非空且包含完整 IQ 对的文件。"
@@ -222,9 +245,49 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "GPS-L2C requires a nonempty file of complete IQ pairs." => {
             "GPS-L2C 需要非空且采样对完整的 IQ 文件。"
         }
-        "GPS-L2C requires a full autonomous multi-satellite run." => {
-            "GPS-L2C 需要整段录制进行多星自主定位。"
+        "GPS-L2C requires autonomous navigation." => "GPS-L2C 需要自主导航。",
+        "Inconsistent CNAV receiver settings." => "CNAV 接收机设置不一致。",
+        "CNAV requires autonomous navigation." => "CNAV 需要自主导航。",
+        "Q5 correlation taps are one third of a chip apart." => "Q5 相关峰采样间隔为三分之一码片。",
+        "CNAV requires a whole number of kSps." => "CNAV 采样率应为整数 kSps。",
+        "Select a nonempty recording of complete samples." => "请选择包含完整采样的非空录制文件。",
+        "L5 sample rate must be 22000–80000 kSps." => "L5 采样率应为 22000–80000 kSps。",
+        "L2C sample rate must be 2500–32000 kSps." => "L2C 采样率应为 2500–32000 kSps。",
+        "Keep the L5 IF at least 10.24 MHz from Nyquist and, for real samples, from DC." => {
+            "L5 中频与奈奎斯特频率至少相距 10.24 MHz，实采样时与零频也须保持这一间隔。"
         }
+        "Keep the L2C IF at least 1.033 MHz from Nyquist and, for real samples, from DC." => {
+            "L2C 中频与奈奎斯特频率至少相距 1.033 MHz，实采样时与零频也须保持这一间隔。"
+        }
+        "CNAV output must be 20–3000 ms in steps of 20 ms." => {
+            "CNAV 输出间隔应为 20–3000 ms，步长 20 ms。"
+        }
+        "Use 1–32 PRNs per scan." => "每轮搜索星数应为 1–32。",
+        "Use 1–100 C/N₀ samples and a tracking minimum of 0–60 dB-Hz." => {
+            "载噪比样本数应为 1–100，跟踪下限应为 0–60 dB-Hz。"
+        }
+        "CM squared coherence must be 0.6–1." => "CM 相干度平方应为 0.6–1。",
+        "Q5 coherence must be 0.3–1." => "Q5 相干度应为 0.3–1。",
+        "L2C requires 3–7 confirmation periods and immediate loss on a bad symbol." => {
+            "L2C 需要连续 3–7 个周期确认，出现不合格符号即失锁。"
+        }
+        "L5 requires five NH20 periods and a loss threshold of 1–3 periods." => {
+            "L5 需要 5 个 NH20 周期确认，失锁门限应为 1–3 个周期。"
+        }
+        "Invalid CNAV integration time." => "CNAV 积分时间无效。",
+        "L2C Doppler step must be 5, 10 or 25 Hz." => "L2C 多普勒步长应为 5、10 或 25 Hz。",
+        "L5 Doppler step must be 125, 250 or 500 Hz." => "L5 多普勒步长应为 125、250 或 500 Hz。",
+        "L2C integration must be 20, 40 or 60 ms." => "L2C 积分时间应为 20、40 或 60 ms。",
+        "L5 integration must be 4–20 ms." => "L5 积分时间应为 4–20 ms。",
+        "Reacquisition must align with the receiver clock and be at most 60000 ms." => {
+            "重捕间隔须为调度步长的整数倍，且不超过 60000 ms。"
+        }
+        "Code gain must be 0.01–0.35." => "码环增益应为 0.01–0.35。",
+        "Carrier gain must be 0.1–0.8." => "载波环增益应为 0.1–0.8。",
+        "Use 1–4 samples for L2C or 1–2 samples for L5 tap spacing." => {
+            "早迟半间距应为 1–4 个采样点（L2C）或 1–2 个采样点（L5）。"
+        }
+        "CNAV C/N0 alpha must be 0.01–1." => "CNAV 载噪比平滑系数应为 0.01–1。",
         "L2C CM requires signed Int8 IQ, 10.23 Msps and zero IF." => {
             "L2C CM 仅支持有符号 Int8 IQ、10.23 Msps 和零中频。"
         }
@@ -250,7 +313,6 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "Analysis window exceeds the supported sample count." => {
             "分析时长对应的采样点数超出支持范围。"
         }
-        "analysis window" => "分析时长",
         "GPS PRN must be 0–32 (0 searches all satellites)." => {
             "GPS PRN 应为 0–32，0 表示搜索全部卫星。"
         }

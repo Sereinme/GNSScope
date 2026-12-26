@@ -6,6 +6,28 @@ use crate::nav::ephemeris::IonoParams;
 
 const C_LIGHT: f64 = 299_792_458.0;
 
+/// BDS-SIS-ICD-B1I 3.0 §5.2.4.7. Geographic pierce point on a 375 km
+/// shell, BDT seconds and a cosine with a bounded period.
+pub(crate) fn b1i_iono(iono: &IonoParams, lat: f64, lon: f64, az: f64, el: f64, bdt: f64) -> f64 {
+    use std::f64::consts::{FRAC_PI_2, PI, TAU};
+    let z = 6378. / (6378. + 375.) * el.cos();
+    let psi = FRAC_PI_2 - el - z.asin();
+    let phi = (lat.sin() * psi.cos() + lat.cos() * psi.sin() * az.cos())
+        .clamp(-1., 1.)
+        .asin();
+    let lambda = lon + (psi.sin() * az.sin() / phi.cos()).clamp(-1., 1.).asin();
+    let t = (bdt + lambda * 43200. / PI).rem_euclid(86400.) - 50400.;
+    let x = phi.abs() / PI;
+    let polynomial = |[a, b, c, d]: [f64; 4]| a + x * (b + x * (c + x * d));
+    let period = polynomial(iono.beta).clamp(72000., 172800.);
+    let day = if t.abs() < period / 4. {
+        polynomial(iono.alpha).max(0.) * (TAU * t / period).cos()
+    } else {
+        0.
+    };
+    C_LIGHT * (5e-9 + day) / (1. - z * z).sqrt()
+}
+
 /// Klobuchar ionospheric delay [m]. Standard 8-parameter α/β model.
 ///
 /// Inputs:
@@ -27,7 +49,11 @@ pub fn klobuchar_iono(iono: &IonoParams, lat: f64, lon: f64, az: f64, el: f64, g
 
 /// §20.3.3.5.2.5 uses radians for the trigonometric functions of azimuth.
 pub(crate) fn l2c_iono(iono: &IonoParams, lat: f64, lon: f64, az: f64, el: f64, gpst: f64) -> f64 {
-    klobuchar(iono, lat, lon, az, el, gpst, 1.57) * (77.0_f64 / 60.0).powi(2)
+    l1c_iono(iono, lat, lon, az, el, gpst) * (77.0_f64 / 60.0).powi(2)
+}
+
+pub(crate) fn l1c_iono(iono: &IonoParams, lat: f64, lon: f64, az: f64, el: f64, gpst: f64) -> f64 {
+    klobuchar(iono, lat, lon, az, el, gpst, 1.57)
 }
 
 fn klobuchar(iono: &IonoParams, lat: f64, lon: f64, a: f64, el: f64, gpst: f64, limit: f64) -> f64 {
@@ -126,6 +152,29 @@ pub fn saastamoinen_trop(lat: f64, h: f64, el: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn b1i_uses_absolute_geographic_latitude_and_bdt_local_time() {
+        let iono = IonoParams {
+            valid: true,
+            alpha: [1e-8, 4e-8, 0., 0.],
+            beta: [0.; 4],
+        };
+        for lat in [-0.25, 0.25] {
+            let delay = |t| {
+                b1i_iono(
+                    &iono,
+                    lat * std::f64::consts::PI,
+                    std::f64::consts::FRAC_PI_2,
+                    0.,
+                    std::f64::consts::FRAC_PI_2,
+                    t,
+                )
+            };
+            assert!((delay(28800.) - C_LIGHT * 25e-9).abs() < 1e-10);
+            assert!((delay(86400.) - C_LIGHT * 5e-9).abs() < 1e-10);
+        }
+    }
 
     #[test]
     fn test_klobuchar_typical_range() {

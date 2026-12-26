@@ -325,7 +325,7 @@ impl State {
         replay.cursor = self.replay_run(&replay).map_or(0, |run| {
             if matches!(replay.entry.source, Source::Demo) {
                 run.index_at_ms(4000, replay.entry.settings)
-            } else if run.l2c.is_some() {
+            } else if run.l2c.is_some() || run.components.is_some() {
                 run.len().saturating_sub(1)
             } else {
                 run.detection

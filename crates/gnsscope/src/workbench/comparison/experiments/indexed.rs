@@ -5,19 +5,40 @@ use super::{
     report,
 };
 use crate::l2c::{Snapshot, open_l5};
-use gnss_core::l5::FS;
 use std::{
     collections::BTreeSet,
     io,
     sync::atomic::{AtomicBool, Ordering},
 };
 
-const STEP: u64 = FS / 5;
 #[derive(Clone, Copy)]
 pub(super) struct Window {
     pub archive: u64,
     pub end: u64,
+    pub step: u64,
+    pub rate: u64,
     pub v01: bool,
+}
+
+#[test]
+fn window_bounds_keep_one_sample_tail_separate_at_a_non_native_rate() {
+    let rate = 61_380_000;
+    let step = rate / 1000 * 140;
+    let end = 23 * step + 1;
+    let window = Window {
+        archive: 1,
+        end,
+        rate,
+        step,
+        v01: false,
+    };
+    let full = (end - 1) as f64 / rate as f64;
+    let tail = end as f64 / rate as f64;
+    assert_eq!(window.bounds([full, full]), (22 * step, end - 1));
+    assert_eq!(window.bounds([tail, tail]), (end - 1, end));
+    assert_eq!(window.bounds([3., tail]), (21 * step, end));
+    assert_eq!(window.bounds([2.94, 3.08]), (20 * step, 22 * step));
+    assert_eq!(window.series().end, tail);
 }
 impl Window {
     pub fn new(run: &Run) -> Option<Self> {
@@ -28,15 +49,20 @@ impl Window {
         Some(Self {
             archive: s.archive_id?,
             end: run.samples as u64,
+            step: s.step(),
+            rate: s.rate(),
             v01: s.is_l5_v01(),
         })
+    }
+    pub fn gap(self) -> f64 {
+        self.step as f64 / self.rate as f64 * 1.6
     }
     pub fn series(self) -> Series {
         Series {
             index: Some(self),
-            end: self.end as f64 / FS as f64,
-            gap: 0.32,
-            fix_gap: 0.32,
+            end: self.end as f64 / self.rate as f64,
+            gap: self.gap(),
+            fix_gap: self.gap(),
             ..Default::default()
         }
     }
@@ -44,17 +70,17 @@ impl Window {
     // as the statistics code. A rounded seconds * FS may miss a boundary.
     fn bounds(self, [a, b]: report::Window) -> (u64, u64) {
         let partition = |t: f64, inclusive: bool| {
-            let (mut lo, mut hi) = (0, self.end.div_ceil(STEP));
+            let (mut lo, mut hi) = (0, self.end.div_ceil(self.step));
             while lo < hi {
                 let mid = lo + (hi - lo) / 2;
-                let seconds = ((mid + 1) * STEP).min(self.end) as f64 / FS as f64;
+                let seconds = ((mid + 1) * self.step).min(self.end) as f64 / self.rate as f64;
                 if seconds < t || (inclusive && seconds == t) {
                     lo = mid + 1
                 } else {
                     hi = mid
                 }
             }
-            (lo * STEP).min(self.end)
+            (lo * self.step).min(self.end)
         };
         (partition(a, false), partition(b, true))
     }
@@ -81,7 +107,8 @@ impl Window {
     ) -> io::Result<usize> {
         let mut reader = open_l5(self.archive)?;
         let invalid = || io::Error::other("Invalid L5 comparison window");
-        if reader.samples() != self.end {
+        if reader.samples() != self.end || reader.step() != self.step || reader.rate() != self.rate
+        {
             return Err(invalid());
         }
         let (from, through) = self.bounds(window);
@@ -92,6 +119,8 @@ impl Window {
         let mut count = 0;
         let mut check = Snapshot {
             l5: true,
+            rate_hz: Some(self.rate),
+            output_ms: Some((self.step / (self.rate / 1000)) as u32),
             archive_id: Some(self.archive),
             ..Default::default()
         };
@@ -101,12 +130,12 @@ impl Window {
             if cancel.load(Ordering::Relaxed) {
                 return Err(io::ErrorKind::Interrupted.into());
             }
-            let stop = (previous + STEP * 150).min(through);
+            let stop = (previous + self.step * 150).min(through);
             reader.visit(previous, stop, |sample, bytes| {
                 if cancel.load(Ordering::Relaxed) {
                     return Err(io::ErrorKind::Interrupted.into());
                 }
-                if sample != (previous + STEP).min(self.end) {
+                if sample != (previous + self.step).min(self.end) {
                     return Err(invalid());
                 }
                 check.epochs.clear();
@@ -115,7 +144,14 @@ impl Window {
                 if epoch.sample != sample || !check.valid(sample) {
                     return Err(invalid());
                 }
-                emit(&Sample::cnav(epoch, FS as f64, prn, false, true, prns))?;
+                emit(&Sample::cnav(
+                    epoch,
+                    self.rate as f64,
+                    prn,
+                    false,
+                    true,
+                    prns,
+                ))?;
                 previous = sample;
                 count += 1;
                 Ok(())

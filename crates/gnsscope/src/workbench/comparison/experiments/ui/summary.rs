@@ -1,7 +1,7 @@
 use super::*;
 use crate::config::Field;
 
-fn differences(a: &Record, b: &Record, l: Language) -> Vec<String> {
+pub(super) fn differences(a: &Record, b: &Record, l: Language) -> Vec<String> {
     let mut out = vec![];
     let mut compare = |label: &str, x: String, y: String, unit: &str| {
         if x != y {
@@ -29,14 +29,35 @@ fn differences(a: &Record, b: &Record, l: Language) -> Vec<String> {
         b.source.format().into(),
         "",
     );
+    compare(
+        l.choose("Correlation profile", "相关峰采样"),
+        x.profile_grid.detail(x.signal, l),
+        y.profile_grid.detail(y.signal, l),
+        "",
+    );
     for f in Field::ALL {
         let (_, mut title, unit) = f.info();
-        if Field::QUALITY.contains(&f) && !(x.cnav() && y.cnav()) {
-            // L1 and CM do not have a CNAV quality gate to compare.
+        if (Field::QUALITY.contains(&f)
+            || matches!(
+                f,
+                Field::CodeGain
+                    | Field::CarrierGain
+                    | Field::TapRadius
+                    | Field::Coherence
+                    | Field::Confirmation
+                    | Field::LossPeriods
+            ))
+            && !(x.cnav() && y.cnav())
+        {
             continue;
         }
         if x.cnav() && y.cnav() {
-            title = f.title(x.signal);
+            if !Field::CNAV.contains(&f) {
+                continue;
+            }
+            if x.signal == y.signal {
+                title = f.title(x.signal);
+            }
         }
         compare(&i18n::translated(l, title), x.value(f), y.value(f), unit);
     }

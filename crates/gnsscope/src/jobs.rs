@@ -266,6 +266,30 @@ impl State {
                             return;
                         }
                         report = Instant::now();
+                        if let Some(data) = &run.components {
+                            if !pending.swap(true, Ordering::AcqRel) {
+                                let pending = pending.clone();
+                                let epochs = data.epochs[delivered..].to_vec();
+                                delivered = data.epochs.len();
+                                handle.update(move |s, _| {
+                                    if s.replays.closed {
+                                        return;
+                                    }
+                                    s.processed = samples;
+                                    let partial = s.run.get_or_insert_with(Run::default);
+                                    partial.samples = samples;
+                                    let snapshot = partial.components.get_or_insert_with(|| {
+                                        Box::new(crate::components::Snapshot::new(settings))
+                                    });
+                                    snapshot.epochs.extend(epochs);
+                                    if s.follow {
+                                        s.selected = snapshot.epochs.len().saturating_sub(1);
+                                    }
+                                    pending.store(false, Ordering::Release);
+                                });
+                            }
+                            return;
+                        }
                         if let Some(data) = &run.l2c {
                             if !pending.swap(true, Ordering::AcqRel) {
                                 let pending = pending.clone();
@@ -275,6 +299,8 @@ impl State {
                                     data.epochs[delivered..].to_vec()
                                 };
                                 let l5 = data.l5;
+                                let output_ms = data.output_ms;
+                                let rate_hz = data.rate_hz;
                                 delivered = data.epochs.len();
                                 handle.update(move |s, _| {
                                     if s.replays.closed {
@@ -285,6 +311,8 @@ impl State {
                                     partial.samples = samples;
                                     let data = partial.l2c.get_or_insert_with(Box::default);
                                     data.l5 = l5;
+                                    data.output_ms = output_ms;
+                                    data.rate_hz = rate_hz;
                                     if l5 {
                                         data.epochs.clear();
                                     }
@@ -354,6 +382,11 @@ impl State {
                     scans: run.as_ref().map_or(0, |r| r.scans),
                     detected: run.as_ref().is_some_and(|r| {
                         r.detection.is_some()
+                            || r.components.as_ref().is_some_and(|d| {
+                                d.epochs.iter().any(|e| {
+                                    e.sats.iter().any(crate::components::Satellite::locked)
+                                })
+                            })
                             || r.cm.as_ref().is_some_and(|cm| cm.candidates > 0)
                             || r.l2c.as_ref().is_some_and(|d| {
                                 d.epochs.iter().any(|e| {
@@ -428,6 +461,111 @@ impl State {
 mod tests {
     use super::*;
     use gnss_core::io::IqFormat;
+
+    #[test]
+    fn component_queue_and_offline_replay_isolate_the_same_prn_and_partial_tail()
+    -> archive::Result<()> {
+        use crate::config::Signal;
+        let dir = archive::test_directory("component-replay");
+        let open = || -> archive::Result<State> {
+            Ok(State {
+                archive: Some(Archive::at(dir.join("runs.sqlite3"))?),
+                ..Default::default()
+            })
+        };
+        let mut state = open()?;
+        let path = dir.join("same.iq");
+        let samples = 1_004_096;
+        std::fs::write(&path, vec![0; 2 * samples])?;
+        let source = Source::File {
+            path: path.clone(),
+            format: IqFormat::Int8,
+        };
+        for signal in [Signal::B1i, Signal::L1c] {
+            let cfg = Settings {
+                sample_rate_hz: 5_000_000,
+                prn: 6,
+                doppler_max_hz: 500.,
+                ..Settings::component_defaults(signal)
+            };
+            state.queue.push_back((source.clone(), cfg));
+        }
+        state.persist_queue();
+        drop(state);
+        let mut state = open()?;
+        state.restore_session();
+        assert_eq!(state.queue.len(), 2);
+        for index in 0..2 {
+            let (source, cfg) = state.queue[index].clone();
+            state.open_queue(index);
+            state.copy_to_draft();
+            assert_eq!(state.draft.file_settings(Some(&path))?, cfg);
+            let cancel = AtomicBool::new(false);
+            let mut progress = vec![];
+            let mut run =
+                receiver::process(source.clone(), cfg, &cancel, |count| progress.push(count))?
+                    .unwrap();
+            assert_eq!(progress, [1_000_000, samples]);
+            assert_eq!((run.len(), run.duration_ms(cfg)), (2, 201));
+            assert_eq!(run.epoch_ms(1, cfg), 201);
+            assert_eq!(run.index_at_ms(200, cfg), 0);
+            assert_eq!(run.index_at_ms(201, cfg), 1);
+            let mut record = Record {
+                id: 0,
+                source,
+                settings: cfg,
+                outcome: Outcome::Complete,
+                started_at: 1,
+                samples,
+                scans: 0,
+                detected: false,
+                message: None,
+            };
+            let db = state.archive.as_ref().unwrap();
+            db.save(&mut record, Some(&run))?;
+            let d = run.components.as_mut().unwrap();
+            assert!(
+                d.epochs
+                    .iter()
+                    .all(|e| e.stage() == 0 && e.receiver.is_none())
+            );
+            let csv = d.csv(cfg);
+            assert_eq!(csv.lines().count(), 3);
+            assert!(csv.contains(if index == 0 {
+                ",C06,BDS-B1I-D1,"
+            } else {
+                ",G06,GPS-L1CD,"
+            }));
+            assert_eq!(
+                db.load(record.id)?.unwrap().components.unwrap().csv(cfg),
+                csv
+            );
+            d.epochs[1].sats[0].used = true;
+            assert!(!d.valid(cfg, samples));
+            d.epochs[1].sats[0].used = false;
+            d.epochs[1].sats[0].data.component = "GPS-L1CA".into();
+            assert!(db.save(&mut record, Some(&run)).is_err());
+            cancel.store(true, Ordering::Release);
+            assert!(receiver::process(record.source, cfg, &cancel, |_| panic!())?.is_none());
+        }
+        drop(state);
+        std::fs::remove_file(&path)?;
+        let mut state = open()?;
+        state.refresh_archive();
+        for (id, bds, cursor) in [(1, true, 1), (2, false, 1), (1, true, 0)] {
+            state.test_open_replay(id);
+            assert_eq!(state.shown_settings().bds(), bds);
+            assert_eq!(state.display_run().unwrap().len(), 2);
+            assert_eq!(state.cursor(), cursor);
+            assert_eq!(state.focus_prn, (cursor == 0).then_some(6));
+            state.set_focus_prn(Some(6));
+            state.select(0);
+            state.save_workspace();
+        }
+        drop(state);
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
 
     #[test]
     fn packed_ls4_survives_queue_restart_replay_and_draft_copy() -> archive::Result<()> {
@@ -724,9 +862,20 @@ mod tests {
         for (signal, inputs) in [
             (
                 Signal::L2c,
-                ["750", "18.25", "3200", "7.25", "32", "5", "3.75"],
+                [
+                    "1450", "10230", "0", "7", "60", "750", "10", "18.25", "3200", "480", "4",
+                    "0.15", "0.33", "3", "0.5", "3", "20", "0.67", "5", "1", "7.25", "32", "5",
+                    "3.75", "140",
+                ],
             ),
-            (Signal::L5, ["1500", "6.5", "3000", "12", "28", "7", "1.5"]),
+            (
+                Signal::L5,
+                [
+                    "2310", "30690", "0", "3", "16", "1500", "250", "6.5", "3000", "2000", "6",
+                    "0.22", "0.5", "2", "0.44", "5", "17", "0.48", "5", "2", "12", "28", "7",
+                    "1.5", "460",
+                ],
+            ),
         ] {
             s.draft.select_signal(signal);
             for (field, value) in Field::CNAV.into_iter().zip(inputs) {

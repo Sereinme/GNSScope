@@ -8,7 +8,7 @@
 
 - **IQ 文件**（IQ file）的交错采样顺序为 `I0, Q0, I1, Q1, …`，每对 I/Q 对应一个采样时刻。GPS L1 C/A 支持有符号 `Int8` 和小端有符号 `Int16`。CTTC 回归使用 GNSS-SDR 的 `2013_04_04_GNSS_SIGNAL_at_CTTC_SPAIN`（100 秒 GPS L1 C/A，4 Msps，零中频，16 位交错采样）。
 - **LabSat 4 原生录制**（LabSat 4 native recording）指单通道、有符号 8 位 I/Q 的 `.LS4` 文件及同目录下唯一的同名 INI。读取时逐个反转 8 字节块内的字节顺序，还原按时间排列的四对 I/Q。导出的 `.dat` 已按采样顺序排列。两种文件均按复样本计数，见[成对输入验证](docs/validation/0.8.4/labsat4.md)。
-- **单路实采样**（I only）按 `I0, I1, …` 存储，每个标量对应一个采样时刻。仅 GPS L1 C/A 支持，编码与交错 I/Q 相同。接收机以原采样率将 `(I, 0)` 送入混频器。非零中频下，采样信号频带与镜像分开时可用。零中频或中频绝对值等于采样率的一半时，多普勒正负存在镜像歧义。GPS-L2C、GPS L2C CM 和 GPS-L5 仍要求交错 `Int8` I/Q。
+- **单路实采样**（I only）按 `I0, I1, …` 存储，每个标量对应一个采样时刻。GPS L1 C/A、L2C 定位和 L5 支持与交错 I/Q 相同的有符号 Int8 和小端 Int16 LE。接收机以原采样率将 `(I, 0)` 送入混频器。非零中频下，采样信号频带与镜像分开时可用。零中频或中频绝对值等于采样率的一半时，多普勒正负存在镜像歧义。L2C CM 单星预览、GPS L1C 和北斗 B1I 仍要求交错 `Int8` I/Q。
 - **采样率**（sample rate, fs）是每秒的采样时刻数。工作台按整数 kSps 输入，并用 Msps 显示。
 - **中频**（intermediate frequency, IF）：ADC 采样后的残余载波频率，零中频时为 0 Hz。
 - **环路带宽**（loop bandwidth）：跟踪环路（DLL/PLL）的噪声带宽，单位 Hz。
@@ -61,8 +61,13 @@
 - **离线接收机**（offline receiver）：从本地 IQ 文件读取数据进行后处理，不做实时流式处理。采用**分段流式流水线**架构（见 ADR-0001）——IQ 文件按固定大小 chunk 分段读取，单遍遍历，每 chunk 内所有通道并行处理。
 - **多通道并行处理**（multi-channel parallel）：所有 32 颗 GPS L1 C/A 卫星（PRN 1-32）同时捕获和跟踪。每个活跃通道维护独立的跟踪状态。
 - **通道**（channel）处理一颗卫星的一种信号分量。同一记录中按 `SignalKey` 区分信号与 PRN，按 `SatelliteId` 统计独立卫星，见 [ADR-0002](docs/adr/0002-signal-trait-abstraction.md)。GPS L1 C/A 支持从捕获到定位。GPS L2C CM 单星预览支持捕获、跟踪和重捕，按 20 ms 码周期更新。重捕候选需经跟踪确认才算恢复。`sample` 表示码起点，`decision_sample_exclusive` 表示判决所需输入区间的右端点（不含）。
-- **GPS L2C 单频自主定位**（standalone GPS L2C PVT）在配置和导出中使用 `GPS-L2C`。CM 携带编码符号，CL 为长码导频，两者同星只计一次。取 CM 符号的绝对样点与通过校验的 CNAV 时间建立联系，对齐到全星共用的接收时刻。只有本段电文提供的有效星历和钟差才可用于解算。`sample` 是观测时刻，`processed_samples` 是当前处理批次的进度。两者都按复采样点计。旧 `GPS-L2CM` 记录只保留单星诊断。
-- **GPS L5 单频自主定位**（standalone GPS L5 PVT）在配置和导出中使用 `GPS-L5`。Q5 导频用于捕获、跟踪和测码，I5 携带 CNAV，两者同星只计一次。运行须为整段、非空、有符号 `Int8` 交错 I/Q，30.69 Msps、零中频，搜索 G01–G32，不设时长、RINEX 辅助或初始位置。L5 每 200 ms 发布一次，文件末尾保留短历元；`sample` 是发布时已消费的复样本数，`elapsed_s = sample / 30690000`。各文件采样原点独立，不能据此推断共钟。
+- **GPS L1C** 的 L1CD 数据分量采用 BOC(1,1)，L1CP 导频分量采用 TMBOC(6,1,4/33)，覆盖码为 L1CO。两者主码周期均为 10 ms。与同频的 GPS L1 C/A 分开记录。
+- **CNAV-2** 是 GPS L1CD 上的导航电文。每帧 18 秒，SF1 的 TOI 指向下一帧。SF2 传输周数、ITOW、星历、钟差、L1C 健康及分量偏差，SF3 第 1 页包含电离层参数。L1CP 只提供导频观测。优先采用覆盖码与数据时标一致且偏差已知的导频，单颗卫星最多提供一条伪距。`receiver_time` 是接收机时刻，`system_time` 是定位后扣除接收机钟差的 GPS 时刻。
+- **北斗 B1I** 的主码周期为 1 ms。D1 每个 20 ms 符号叠加 NH20，D2 每个符号持续 2 ms。北斗使用 Cxx 卫星标识和 BDT 时标。
+- **GPS L2C 单频自主定位**（standalone GPS L2C PVT）在配置和导出中使用 `GPS-L2C`。CM 携带编码符号，CL 为长码导频，两者同星只计一次。取 CM 符号的绝对样点与通过校验的 CNAV 时间建立联系，对齐到全星共用的接收时刻。`sample` 是观测时刻，`processed_samples` 是当前处理批次的进度。旧 `GPS-L2CM` 记录只保留单星诊断。
+- **GPS L5 单频自主定位**（standalone GPS L5 PVT）在配置和导出中使用 `GPS-L5`。Q5 导频用于捕获、跟踪和测码，I5 携带 CNAV，两者同星只计一次。单星选择和每轮 PRN 预算限制候选接纳与输出，仍保留其他 PRN 的干扰检查。
+- **CNAV 接收机配置**（CNAV receiver settings）分别用于 GPS L2C 和 GPS L5。默认处理整段录制和 G01–G32，也可从文件开头限定毫秒数或指定单颗卫星。两条链路每 20 ms 更新跟踪环路，码环和载波环使用无量纲增益，早迟半间距按内部跟踪采样点表示。只使用本连续段的电文时标、星历、健康和偏差，不读外部导航文件或初始位置。
+- **文件采样时钟**（file sample clock）以文件起点为零，交错数据每对 I/Q、实采样每个标量计一次。CNAV 定位内部跟踪频率为 L2C 10.23 Msps、L5 30.69 Msps。发布、进度、归档、回放和对照都用原文件时钟，`elapsed_s = sample / rate_hz`。输出间隔 20–3000 ms，步长 20 ms，默认 200 ms。末尾保留短历元。各文件采样原点独立，不能据此推断共钟。
 - **广播健康状态**（broadcast health）取自同星 I5 CNAV MT10。按 IS-GPS-705 从 1 起算，第 54 位表示 L5，第 52 位表示 L1。0 表示健康，1 表示不健康。`l5_healthy` 和 `l1_healthy` 分别保存两项判读，尚未解出时留空。通过 CRC 不代表健康。
 - **L5 健康检查策略**（L5 health policy）在一次运行中固定。默认 `strict` 要求 L5 健康。`research` 允许使用标为不健康的 L5。`l1_reference` 要求同一条 MT10 指示 L1 健康，无需 L1 文件。后两者均标记 `research_only=true`。三种策略都等待本次连续跟踪段的 MT10，失锁后重新判定。旧记录按严格模式读取。
 - **合格伪距**（qualified pseudorange）要求通过所选健康检查，并满足跟踪质量、时标、星历、钟差和 Q5 信号间校正要求。`range_status` 区分 `no_lock`、`awaiting_mt10`、`unhealthy_mt10`（严格模式拒绝）、`unhealthy_l1_mt10`（L1 参考模式拒绝）、`missing_or_stale_cei`、`quality_or_time` 和 `available`。只有 `available` 表示存在合格伪距。至少四颗独立卫星有合格伪距才可尝试定位，实际入解另看 `used`。

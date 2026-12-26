@@ -1,6 +1,9 @@
 //! Streaming GPS L2C tracking for 10.23 Msps signed interleaved IQ.
 use super::{code, CHIP, PERIOD, SAMPLE_RATE, SPEC};
-use crate::acquisition::{CnavSearch, L2C_SEARCH};
+use crate::{
+    acquisition::L2C_SEARCH,
+    receiver::{CnavConfig, CnavLoops},
+};
 use num_complex::Complex64 as C;
 use rayon::prelude::*;
 use std::{
@@ -15,11 +18,10 @@ mod pilot;
 use channel::Channel;
 
 const SLOT: usize = CHIP / 2;
-// For a unit-slope discriminator at 50 Hz, one-sided bandwidth is 25 g/(2-g).
-pub(crate) const DLL_GAIN: f64 = 0.09;
-const DLL_RADIUS_SAMPLES: usize = 1;
-/// Full steady-state early-to-late separation in TDM slots.
-pub(crate) const DLL_SPACING_SLOTS: f64 = (2 * DLL_RADIUS_SAMPLES) as f64 / SLOT as f64;
+/// Full early-to-late separation in TDM slots, also used by the range weights.
+pub(crate) fn dll_spacing_slots(loops: CnavLoops) -> f64 {
+    (2 * loops.tap_radius_samples) as f64 / SLOT as f64
+}
 const CHIPS: usize = PERIOD / CHIP;
 const STRIDE: usize = 8 * PERIOD;
 const _: () = assert!(STRIDE as u64 == SAMPLE_RATE * L2C_SEARCH.rescan_step_ms as u64 / 1_000);
@@ -32,11 +34,12 @@ struct Seed {
     ratio: f64,
 }
 
-// Modular prefix sums are exact for a ten-sample slot (at most 1280).
+// Modular prefix sums are exact for ten samples, including the fixed-point
+// representation of a mixed or resampled 16-bit input.
 // One pass over IQ supplies all early/late, data and pilot integrations.
 struct Block {
     base: u64,
-    prefix: Vec<[i16; 2]>,
+    prefix: Vec<[i32; 2]>,
     count: usize,
 }
 
@@ -60,8 +63,8 @@ impl Block {
             .iter()
             .zip(&mut self.prefix[self.count + 1..])
         {
-            s[0] = s[0].wrapping_add(i as i8 as i16);
-            s[1] = s[1].wrapping_add(q as i8 as i16);
+            s[0] = s[0].wrapping_add(i as i8 as i32);
+            s[1] = s[1].wrapping_add(q as i8 as i32);
             *v = s;
         }
         self.count += raw.len() / 2;
@@ -95,6 +98,7 @@ impl Edges {
 
 #[derive(Clone, Debug)]
 pub struct Symbol {
+    pub profile: Vec<f64>,
     pub prn: u8,
     /// Absolute fractional complex sample of the leading CM chip edge.
     pub sample: f64,
@@ -148,10 +152,15 @@ pub fn track_with_carrier(
     emit: impl FnMut(u64, &[Symbol]),
     carrier: impl FnMut(&Symbol, ClCarrier),
 ) -> io::Result<()> {
+    if cancelled.load(Ordering::Relaxed) {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
+    let (source, grid) =
+        crate::io::cnav::CnavInput::native(path, false).open(path, false, CnavConfig::l2c())?;
     track_configured(
-        path,
-        L2C_SEARCH.defaults,
-        crate::receiver::CnavQuality::default().min_tracking_power,
+        source,
+        grid.ticks,
+        CnavConfig::l2c(),
         cancelled,
         emit,
         carrier,
@@ -159,9 +168,9 @@ pub fn track_with_carrier(
 }
 
 pub(crate) fn track_configured(
-    path: &Path,
-    search: CnavSearch,
-    min_tracking_power: f64,
+    mut file: crate::io::cnav::Source<'_>,
+    total: u64,
+    config: CnavConfig,
     cancelled: &AtomicBool,
     mut emit: impl FnMut(u64, &[Symbol]),
     mut carrier: impl FnMut(&Symbol, ClCarrier),
@@ -174,51 +183,79 @@ pub(crate) fn track_configured(
         }
     };
     check()?;
-    let mut file = crate::io::labsat::Recording::cnav(path, false)?;
-    let bytes = file.byte_len();
-    if bytes % 2 != 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "incomplete L2C IQ pair",
-        ));
-    }
-    let total = bytes / 2;
     let capacity = STRIDE + LOOKAHEAD;
     let mut block = Block {
         base: 0,
         prefix: vec![[0; 2]; capacity + 1],
         count: 0,
     };
-    let mut raw = vec![0; 2 * capacity];
-    let mut grid = acquire::Grid::new(search);
+    let mut mixed = vec![num_complex::Complex32::default(); 32_768];
+    let mut grid = acquire::Grid::new(config);
     let mut channels: Vec<_> = (1..=32)
-        .map(|prn| Channel::new(prn, min_tracking_power))
+        .filter(|&prn| config.selects(prn))
+        .map(|prn| Channel::new(prn, config))
         .collect();
     let mut batch = Vec::new();
     let mut symbols = Vec::new();
+    let mut cursor = 0;
     loop {
         check()?;
         let size = (total - block.base).min(capacity as u64) as usize;
-        let input = &mut raw[..2 * (size - block.count)];
-        file.read_exact(input)?;
-        block.append(input);
+        if let crate::io::cnav::Source::Native(input, raw) = &mut file {
+            raw.resize(2 * (size - block.count), 0);
+            input.read_exact(raw)?;
+            block.append(raw);
+        } else {
+            while block.count < size {
+                let n = mixed.len().min(size - block.count);
+                if file.read(&mut mixed[..n], false, cancelled)? != n {
+                    return Err(io::ErrorKind::UnexpectedEof.into());
+                }
+                let mut sum = block.prefix[block.count];
+                for z in &mixed[..n] {
+                    sum[0] = sum[0].wrapping_add((z.re * 256.).round() as i32);
+                    sum[1] = sum[1].wrapping_add((z.im * 256.).round() as i32);
+                    block.count += 1;
+                    block.prefix[block.count] = sum;
+                }
+            }
+        }
         let end = block.base + size as u64;
         let limit = if end == total {
             end
         } else {
             block.base + STRIDE as u64
         };
-        let search = size >= 3 * PERIOD
-            && channels.iter().any(|c| c.due(block.base))
-            && block.prefix[1..=2 * PERIOD]
+        let mut pending: Vec<_> = channels
+            .iter()
+            .filter(|c| c.due(block.base))
+            .map(|c| c.prn)
+            .collect();
+        let search = size >= config.confirmation * PERIOD
+            && !pending.is_empty()
+            && block.prefix[1..=grid.periods * PERIOD]
                 .iter()
                 .any(|s| *s != block.prefix[0]);
         if search {
+            config.nominate(&mut pending, &mut cursor);
             grid.prepare(&block);
+            let acquire = |c: &mut Channel| {
+                if pending.contains(&c.prn) {
+                    c.acquire(&block, &grid, cancelled);
+                }
+            };
+            if config.parallel_acquisition {
+                channels.par_iter_mut().for_each(acquire);
+            } else {
+                channels.iter_mut().for_each(acquire);
+            }
         }
-        channels
-            .par_iter_mut()
-            .for_each(|c| c.process(&block, limit, search.then_some(&grid), cancelled));
+        let track = |c: &mut Channel| c.track(&block, limit, cancelled);
+        if config.parallel_tracking {
+            channels.par_iter_mut().for_each(track);
+        } else {
+            channels.iter_mut().for_each(track);
+        }
         check()?;
         for c in &mut channels {
             batch.append(&mut c.output);
@@ -226,7 +263,7 @@ pub(crate) fn track_configured(
         batch.sort_unstable_by(|(a, _), (b, _)| {
             a.sample.total_cmp(&b.sample).then(a.prn.cmp(&b.prn))
         });
-        // A tracked start can move by at most DLL_GAIN * (2 + 0.5) samples
+        // A tracked start can move by at most 0.35 * (2 + 0.5) samples
         // after the DLL correction. Keep the boundary until both sides are
         // ordered, even if two satellites straddle the same sample.
         let ready = if limit == total {

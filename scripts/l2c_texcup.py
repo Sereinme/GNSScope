@@ -270,6 +270,69 @@ def intervals(comparison):
     print(json.dumps(answer, indent=2, allow_nan=False))
 
 
+def cm_publications(symbols, epochs):
+    """Reconstruct the default 200 ms publication schedule from completed CM windows."""
+    period, step = FS // 50, FS // 5
+    channels = defaultdict(list)
+    for row in symbols:
+        prn, segment, start = int(row['prn']), int(row['segment']), float(row['sample'])
+        track = channels[prn]
+        require(row['locked'] == 'true' and 0 <= start < epochs * step, 'invalid CM symbol')
+        ordinal = 1
+        if track:
+            _, prev, origin, count = track[-1]
+            require(start > origin and segment in (prev, prev + 1), 'unordered CM track')
+            if segment == prev:
+                require(abs(start - origin - period) < 1, 'gap in continuous CM track')
+                ordinal = count + 1
+            else:
+                require(count >= 3, 'unconfirmed CM track')
+        # The Rust tracker rounds a nonnegative origin to the nearest sample, ties up.
+        track.append((math.floor(start + .5) + period, segment, start, ordinal))
+
+    expected, pending = {}, {}
+    for prn, track in channels.items():
+        require(track[-1][3] >= 3 and track[-1][0] <= epochs * step, 'incomplete CM track')
+        i = 0
+        for sample in range(step, epochs * step + 1, step):
+            while i < len(track) and track[i][0] <= sample:
+                i += 1
+            if not i:
+                continue
+            _, segment, start, count = track[i - 1]
+            if count < 3:
+                first = i - count
+                pending[sample, prn] = track[first + 2][0] - sample
+            else:
+                # Unlocked rows keep the last CM origin until another segment starts.
+                expected[sample, prn] = segment, start
+    return expected, pending
+
+
+def check_publications(rows, expected):
+    keys = iter(sorted(expected))
+    for row in rows:
+        key = int(row['sample']), int(row['prn'])
+        require(next(keys, None) == key, f'unexpected publication order or satellite at {key}')
+        segment, start = expected[key]
+        require(int(row['segment']) == segment and abs(float(row['symbol_sample']) - start) < 1e-6,
+                f'wrong CM segment or origin at {key}')
+    require(next(keys, None) is None, 'truncated publication list')
+
+
+def admission(symbols, observations):
+    """Check the May 9 lane 1 recording with default L2C settings, independent of PVT."""
+    with symbols.open() as f:
+        expected, pending = cm_publications(csv.DictReader(f), 1500)
+    require({n for _, n in expected} == {1, 4, 7, 8, 9, 17, 30} and len(expected) == 10481
+            and len(pending) == 19, 'unexpected coverage for the May 9 excerpt')
+    with observations.open() as f:
+        check_publications(csv.DictReader(f), expected)
+    withheld = [{'epoch': s // (FS // 5), 'prn': n, 'remaining_samples': pending[s, n]}
+                for s, n in sorted(pending)]
+    print(json.dumps(dict(rows=len(expected), awaiting_confirmation=withheld), indent=2))
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(required=True)
@@ -289,6 +352,10 @@ if __name__ == '__main__':
     summary = sub.add_parser('intervals')
     summary.add_argument('comparison', type=Path, help='truth.csv written by l2c_accuracy.py --truth-only')
     summary.set_defaults(func=intervals)
+    publication = sub.add_parser('admission')
+    publication.add_argument('symbols', type=Path, help='symbols.csv written by l2c_tracking')
+    publication.add_argument('observations', type=Path, help='l2c_pvt observations or Rune satellite CSV')
+    publication.set_defaults(func=admission)
     args = parser.parse_args()
     func = vars(args).pop('func')
     func(**vars(args))

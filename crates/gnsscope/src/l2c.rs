@@ -1,6 +1,6 @@
 //! Shared CNAV epoch envelope. L5 component measurements are explicitly tagged.
 use crate::{config::L5Policy, receiver::Run};
-use gnss_core::{acquisition::CnavSearch, l2c, pvt::GpsTime, receiver::CnavQuality};
+use gnss_core::{io::cnav::CnavInput, l2c, pvt::GpsTime, receiver::CnavConfig};
 use serde::{Deserialize, Serialize};
 mod indexed;
 pub(crate) use indexed::open_l5;
@@ -22,7 +22,7 @@ impl TryFrom<String> for Number {
             .ok()
             .filter(|v| v.is_finite())
             .map(Self)
-            .ok_or("invalid GPS-L2C number")
+            .ok_or("invalid receiver number")
     }
 }
 impl From<Number> for String {
@@ -33,6 +33,10 @@ impl From<Number> for String {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Snapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_hz: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_ms: Option<u32>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub l5: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -52,6 +56,8 @@ pub struct Snapshot {
 impl Default for Snapshot {
     fn default() -> Self {
         Self {
+            rate_hz: None,
+            output_ms: None,
             l5: false,
             archive_id: None,
             seals: None,
@@ -64,6 +70,11 @@ impl Default for Snapshot {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Epoch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidates: Option<Box<Candidates>>,
+    /// Radius and step in tracking samples, also present before first lock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_grid: Option<(usize, usize)>,
     // An absent policy identifies an older strict L5 epoch or an L2C epoch.
     // Keep it absent on reserialization to preserve the original CSV schema.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -76,6 +87,27 @@ pub struct Epoch {
     pub solution: Option<Position>,
     pub velocity: Option<Velocity>,
     pub channels: Vec<Channel>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Candidates {
+    pub raw: Option<Position>,
+    pub smoothed: Option<Position>,
+    pub kalman_selected: bool,
+}
+
+impl Candidates {
+    pub fn selected(&self) -> &'static str {
+        if self.kalman_selected {
+            "Kalman"
+        } else if self.smoothed.is_some() {
+            "Hatch WLS"
+        } else if self.raw.is_some() {
+            "Raw WLS"
+        } else {
+            ""
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -116,6 +148,8 @@ impl Pilot {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Channel {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub profile: Vec<Number>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pilot: Option<Pilot>,
     pub prn: u8,
@@ -165,6 +199,7 @@ impl From<l2c::Epoch> for Epoch {
                 let m = c.measurement.as_ref();
                 let used_solution = e.solution.as_ref().filter(|p| p.used_prns.contains(&c.prn));
                 Channel {
+                    profile: c.profile.into_iter().map(Number).collect(),
                     pilot: None,
                     prn: c.prn,
                     cm_locked: c.locked,
@@ -201,6 +236,14 @@ impl From<l2c::Epoch> for Epoch {
             })
             .collect();
         Self {
+            candidates: e.candidates.map(|c| {
+                Box::new(Candidates {
+                    raw: c.raw.map(Into::into),
+                    smoothed: c.smoothed.map(Into::into),
+                    kalman_selected: c.kalman_selected,
+                })
+            }),
+            profile_grid: None,
             l5_health_policy: None,
             sample: e.sample,
             processed_samples: e.processed_samples,
@@ -208,32 +251,66 @@ impl From<l2c::Epoch> for Epoch {
             channels,
             receiver_time: e.receiver_time.map(time),
             gps_time: e.gps_time.map(time),
-            solution: e.solution.map(|p| Position {
-                lla_deg_m: [p.lla[0].to_degrees(), p.lla[1].to_degrees(), p.lla[2]].map(Number),
-                ecef: p.ecef.map(Number),
-                clock_bias_s: Number(p.clock_bias_s),
-                n_sats: p.n_sats,
-                gdop: Number(p.gdop),
-                pdop: Number(p.pdop),
-                hdop: Number(p.hdop),
-                vdop: Number(p.vdop),
-                residual_rms_m: Number(p.residual_rms_m),
-            }),
-            velocity: e.velocity.map(|v| Velocity {
-                ecef_mps: v.ecef_velocity_mps.map(Number),
-                enu_mps: v.enu_velocity_mps.map(Number),
-                clock_drift_sps: Number(v.clock_drift_sps),
-            }),
+            solution: e.solution.map(Into::into),
+            velocity: e.velocity.map(Into::into),
+        }
+    }
+}
+
+impl From<gnss_core::pvt::PvtSolution> for Position {
+    fn from(p: gnss_core::pvt::PvtSolution) -> Self {
+        Self {
+            lla_deg_m: [p.lla[0].to_degrees(), p.lla[1].to_degrees(), p.lla[2]].map(Number),
+            ecef: p.ecef.map(Number),
+            clock_bias_s: Number(p.clock_bias_s),
+            n_sats: p.n_sats,
+            gdop: Number(p.gdop),
+            pdop: Number(p.pdop),
+            hdop: Number(p.hdop),
+            vdop: Number(p.vdop),
+            residual_rms_m: Number(p.residual_rms_m),
+        }
+    }
+}
+
+impl From<gnss_core::pvt::VelocitySolution> for Velocity {
+    fn from(v: gnss_core::pvt::VelocitySolution) -> Self {
+        Self {
+            ecef_mps: v.ecef_velocity_mps.map(Number),
+            enu_mps: v.enu_velocity_mps.map(Number),
+            clock_drift_sps: Number(v.clock_drift_sps),
         }
     }
 }
 
 impl Snapshot {
+    pub fn interval_ms(&self) -> u32 {
+        self.output_ms.unwrap_or(CnavConfig::DEFAULT_OUTPUT_MS)
+    }
+    pub fn rate(&self) -> u64 {
+        self.rate_hz.unwrap_or(if self.l5 {
+            gnss_core::l5::FS
+        } else {
+            gnss_core::l2cm::SAMPLE_RATE
+        })
+    }
+    pub fn step(&self) -> u64 {
+        (self.rate() / 1000)
+            .max(1)
+            .saturating_mul(u64::from(self.interval_ms().max(1)))
+    }
+    pub fn sample_at(&self, index: usize) -> Option<u64> {
+        if self.archive_id.is_none() {
+            return Some(self.epochs.get(index)?.sample);
+        }
+        let end = self.epochs.last()?.sample;
+        (index < self.len()).then(|| ((index as u64 + 1) * self.step()).min(end))
+    }
     pub fn len(&self) -> usize {
         if self.archive_id.is_some() {
             self.epochs
                 .last()
-                .map_or(0, |e| e.sample.div_ceil(gnss_core::l5::FS / 5) as usize)
+                .map_or(0, |e| e.sample.div_ceil(self.step()) as usize)
         } else {
             self.epochs.len()
         }
@@ -246,11 +323,11 @@ impl Snapshot {
             return None;
         }
         let end = self.epochs.last()?.sample;
-        let from = i as u64 * (gnss_core::l5::FS / 5);
+        let from = i as u64 * self.step();
         let mut row = None;
         self.reader()
             .ok()?
-            .epochs(from, end.min(from + gnss_core::l5::FS / 5), |e| {
+            .epochs(from, end.min(from + self.step()), |e| {
                 row = Some(e);
                 Ok(())
             })
@@ -270,7 +347,10 @@ impl Snapshot {
         }
     }
     pub fn valid(&self, samples: u64) -> bool {
-        self.l5 == self.archive_id.is_some()
+        CnavConfig::valid_output(self.interval_ms())
+            && self.rate().is_multiple_of(1000)
+            && (2_500_000..=80_000_000).contains(&self.rate())
+            && self.l5 == self.archive_id.is_some()
             && if self.l5 {
                 self.archive_id != Some(0)
                     && self.sigma_column
@@ -278,6 +358,11 @@ impl Snapshot {
                     && self.epochs[0].sample == samples
             } else {
                 self.seals.is_none()
+                    && (self.output_ms.is_none() && self.rate_hz.is_none()
+                        || (self.epochs.len() as u64 == samples.div_ceil(self.step())
+                            && self.epochs.iter().enumerate().all(|(i, e)| {
+                                e.sample == ((i as u64 + 1) * self.step()).min(samples)
+                            })))
             }
             && self
                 .epochs
@@ -311,9 +396,27 @@ impl Epoch {
             && (e.status == "fix") == e.solution.is_some()
             && e.gps_time.is_some() == e.solution.is_some()
             && (e.velocity.is_none() || e.solution.is_some())
+            && e.candidates.as_ref().is_none_or(|c| {
+                c.raw.is_some() == e.solution.is_some()
+                    && (c.smoothed.is_none() || c.raw.is_some())
+                    && (!c.kalman_selected || e.velocity.is_some())
+            })
+            && e.profile_grid.is_none_or(|grid| {
+                if l5 {
+                    matches!(grid, (3 | 6, 1))
+                } else {
+                    matches!(grid, (20 | 30, 1 | 2))
+                }
+            })
             && e.channels.windows(2).all(|w| w[0].prn < w[1].prn)
             && e.channels.iter().all(|c| {
                 (1..=32).contains(&c.prn)
+                    && (c.profile.is_empty()
+                        || (c.cm_locked || l5)
+                            && e.profile_grid.is_some_and(|(radius, step)| {
+                                c.profile.len() == 2 * radius / step + 1
+                                    && c.profile.iter().all(|v| (0.0..=1.).contains(&v.0))
+                            }))
                     && l5 == c.pilot.is_some()
                     && c.pilot.as_ref().is_none_or(|p| {
                         p.nh20 < 20
@@ -364,6 +467,16 @@ impl Snapshot {
             {
                 out.push_str(",l1_healthy,l5_health_policy,research_only");
             }
+        }
+        if self.epochs.first().is_some_and(|e| e.candidates.is_some()) {
+            out.push_str(",selected_pvt,raw_x_m,raw_y_m,raw_z_m,raw_bias_s,raw_rms_m,hatch_x_m,hatch_y_m,hatch_z_m,hatch_bias_s,hatch_rms_m");
+        }
+        if self
+            .epochs
+            .first()
+            .is_some_and(|e| e.profile_grid.is_some())
+        {
+            out.push_str(",profile_step_chips,profile_magnitude");
         }
         out.push_str("\r\n");
         fn text(v: Option<impl ToString>) -> String {
@@ -468,8 +581,8 @@ impl Snapshot {
                     out.push_str(&format!(
                         ",{},{},{},{reason}",
                         text(health),
-                        e.sample as f64 / gnss_core::l5::FS as f64,
-                        (e.sample - 1) / gnss_core::l5::archive::DEFAULT_SPAN
+                        e.sample as f64 / self.rate() as f64,
+                        (e.sample - 1) / (self.rate() * 3)
                     ));
                     if let Some(policy) = e.l5_health_policy {
                         out.push_str(&format!(
@@ -478,6 +591,35 @@ impl Snapshot {
                             policy.as_str(),
                             !policy.strict()
                         ));
+                    }
+                }
+                if let Some(fits) = &e.candidates {
+                    out.push(',');
+                    out.push_str(fits.selected());
+                    for fit in [fits.raw.as_ref(), fits.smoothed.as_ref()] {
+                        for k in 0..3 {
+                            out.push(',');
+                            out.push_str(&num(fit.map(|p| p.ecef[k])));
+                        }
+                        out.push_str(&format!(
+                            ",{},{}",
+                            num(fit.map(|p| p.clock_bias_s)),
+                            num(fit.map(|p| p.residual_rms_m))
+                        ));
+                    }
+                }
+                if let Some((_, step)) = e.profile_grid {
+                    out.push_str(&format!(
+                        ",{},",
+                        step as f64 / if self.l5 { 3. } else { 20. }
+                    ));
+                    if let Some(c) = c {
+                        for (k, v) in c.profile.iter().enumerate() {
+                            if k != 0 {
+                                out.push(' ');
+                            }
+                            out.push_str(&String::from(*v));
+                        }
                     }
                 }
                 out.push_str("\r\n");
@@ -583,8 +725,10 @@ fn write_l5_csv(
     file: &mut impl std::io::Write,
 ) -> std::io::Result<()> {
     let mut i = 0;
+    let rate = reader.rate();
     reader.epochs(0, reader.samples(), |e| {
         let text = Snapshot {
+            rate_hz: Some(rate),
             l5: true,
             epochs: vec![e],
             ..Default::default()
@@ -605,6 +749,7 @@ fn l5_epoch(e: gnss_core::l5::Epoch, policy: L5Policy, min_fix_satellites: usize
     for c in e.channels {
         let used = e.solution.as_ref().filter(|p| p.used_prns.contains(&c.prn));
         rows.push(Channel {
+            profile: c.profile.into_iter().map(Number).collect(),
             prn: c.prn,
             segment: c.segment,
             symbol_sample: finite(c.sample),
@@ -651,6 +796,7 @@ fn l5_epoch(e: gnss_core::l5::Epoch, policy: L5Policy, min_fix_satellites: usize
         "tracking"
     };
     let mut epoch = Epoch::from(l2c::Epoch {
+        candidates: e.candidates,
         sample: e.sample,
         processed_samples: e.sample,
         status,
@@ -667,8 +813,8 @@ fn l5_epoch(e: gnss_core::l5::Epoch, policy: L5Policy, min_fix_satellites: usize
 
 pub fn process_l5(
     path: &Path,
-    search: CnavSearch,
-    quality: CnavQuality,
+    input: CnavInput,
+    config: CnavConfig,
     policy: L5Policy,
     cancelled: &AtomicBool,
     mut progress: impl FnMut(usize, &Run),
@@ -676,46 +822,50 @@ pub fn process_l5(
     if cancelled.load(Ordering::Acquire) {
         return Ok(None);
     }
-    let input = gnss_core::io::labsat::Recording::cnav(path, true).map_err(|e| e.to_string())?;
-    let count = input.byte_len() / 2;
+    let count = (path.metadata().map_err(|e| e.to_string())?.len()
+        / input.format.bytes_per_sample())
+    .min(config.sample_limit(input.rate_hz));
     let id = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|e| e.to_string())?
         .as_nanos() as u64;
-    let mut writer = gnss_core::l5::archive::Writer::create(
+    let step = input.rate_hz / 1000 * u64::from(config.output_ms);
+    let mut writer = gnss_core::l5::archive::Writer::with_clock(
         &segment_dir(id)?,
-        gnss_core::l5::archive::DEFAULT_SPAN,
+        input.rate_hz * 3,
+        step,
+        input.rate_hz,
     )
     .map_err(|e| e.to_string())?;
-    let mut rows = gnss_core::l5::archive::Writer::create(
+    let mut rows = gnss_core::l5::archive::Writer::with_clock(
         &segment_dir(id)?.join("epochs"),
-        gnss_core::l5::archive::DEFAULT_SPAN,
+        input.rate_hz * 3,
+        step,
+        input.rate_hz,
     )
     .map_err(|e| e.to_string())?;
     let mut run = Run {
         l2c: Some(Box::new(Snapshot {
             l5: true,
             archive_id: Some(id),
+            rate_hz: (input.rate_hz != gnss_core::l5::FS).then_some(input.rate_hz),
+            output_ms: (config.output_ms != CnavConfig::DEFAULT_OUTPUT_MS)
+                .then_some(config.output_ms),
             ..Default::default()
         })),
         ..Default::default()
     };
-    let result = gnss_core::l5::process_configured(
-        input,
-        search,
-        quality,
-        policy.receiver(),
-        cancelled,
-        |e| {
+    let result =
+        gnss_core::l5::process_recording(path, input, config, policy.receiver(), cancelled, |e| {
             writer.epoch(&e)?;
             run.samples = e.sample as usize;
-            let row = l5_epoch(e, policy, quality.min_fix_satellites);
+            let mut row = l5_epoch(e, policy, config.quality.min_fix_satellites);
+            row.profile_grid = config.profile.grid(true);
             rows.push(row.sample, &serde_json::to_vec(&row)?)?;
             run.l2c.as_mut().unwrap().epochs = vec![row];
             progress(run.samples, &run);
             Ok(())
-        },
-    );
+        });
     if cancelled.load(Ordering::Acquire) {
         return Ok(None);
     }
@@ -726,7 +876,7 @@ pub fn process_l5(
     rows.finish(count).map_err(|e| e.to_string())?;
     writer.finish(count).map_err(|e| e.to_string())?;
     let data = run.l2c.as_mut().unwrap();
-    data.seals = indexed::seals(&segment_dir(id)?).map_err(|e| e.to_string())?;
+    data.seals = indexed::seals(&segment_dir(id)?, input.rate_hz).map_err(|e| e.to_string())?;
     if data.seals.is_none() {
         return Err("Missing GPS-L5 seals".into());
     }
@@ -735,22 +885,31 @@ pub fn process_l5(
 
 pub fn process(
     path: &Path,
-    search: CnavSearch,
-    quality: CnavQuality,
+    input: CnavInput,
+    config: CnavConfig,
     cancelled: &AtomicBool,
     mut progress: impl FnMut(usize, &Run),
 ) -> Result<Option<Run>, String> {
     if cancelled.load(Ordering::Acquire) {
         return Ok(None);
     }
-    let samples = path.metadata().map_err(|e| e.to_string())?.len() / 2;
+    let samples = (path.metadata().map_err(|e| e.to_string())?.len()
+        / input.format.bytes_per_sample())
+    .min(config.sample_limit(input.rate_hz));
     let mut run = Run {
-        l2c: Some(Box::default()),
+        l2c: Some(Box::new(Snapshot {
+            rate_hz: (input.rate_hz != gnss_core::l2cm::SAMPLE_RATE).then_some(input.rate_hz),
+            output_ms: (config.output_ms != CnavConfig::DEFAULT_OUTPUT_MS)
+                .then_some(config.output_ms),
+            ..Default::default()
+        })),
         ..Run::default()
     };
-    let result = l2c::process_configured(path, search, quality, cancelled, |epoch| {
+    let result = l2c::process_recording(path, input, config, cancelled, |epoch| {
         run.samples = epoch.processed_samples as usize;
-        run.l2c.as_mut().unwrap().epochs.push(epoch.into());
+        let mut row = Epoch::from(epoch);
+        row.profile_grid = config.profile.grid(false);
+        run.l2c.as_mut().unwrap().epochs.push(row);
         progress(run.samples, &run);
     });
     if cancelled.load(Ordering::Acquire) {
@@ -916,6 +1075,7 @@ pub(crate) mod tests {
 
     pub(crate) fn fixture() -> Run {
         let mut input = l2c::Epoch {
+            candidates: None,
             sample: 2_046_000,
             processed_samples: 2_046_000,
             channels: vec![],
@@ -971,6 +1131,7 @@ pub(crate) mod tests {
         input.channels = [5, 8, 12, 23, 28]
             .into_iter()
             .map(|prn| l2c::Channel {
+                profile: vec![],
                 prn,
                 sample: 5_900_000.,
                 segment: 1,
@@ -1039,6 +1200,15 @@ pub(crate) mod tests {
         assert_ne!(record.id, original);
         record.settings.signal = Signal::L1;
         assert!(db.save(&mut record, Some(&run)).is_err());
+        for (field, value) in [
+            (crate::config::Field::Duration, "599"),
+            (crate::config::Field::Prn, "5"),
+        ] {
+            draft.inputs[field as usize] = rune::TextEdit::new(value);
+            record.settings = draft.settings()?;
+            assert!(db.save(&mut record, Some(&run)).is_err());
+            draft.inputs[field as usize] = rune::TextEdit::new("0");
+        }
         record.settings = settings;
         assert!(db.save(&mut record, Some(&Run::default())).is_err());
         let db = Archive::at(path)?;

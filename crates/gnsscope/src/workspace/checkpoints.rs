@@ -54,7 +54,15 @@ impl Checkpoint {
     }
 
     fn apply(self, s: &mut State) {
-        if s.shown_settings().l2() {
+        if !s.shown_settings().l1ca() {
+            if s.shown_settings().components() {
+                s.focus_prn = self
+                    .session
+                    .location
+                    .left
+                    .prn
+                    .filter(|p| s.shown_settings().prns().contains(p));
+            }
             s.seek(self.session.location.cursor);
             return;
         }
