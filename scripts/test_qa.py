@@ -1,4 +1,5 @@
 """Offline QA launcher regression tests. No desktop, actual runs or recordings needed."""
+import importlib
 import io
 import json
 import os
@@ -109,6 +110,33 @@ class QaTests(unittest.TestCase):
         self.out.mkdir(parents=True)
         with patch('sys.stderr', io.StringIO()), self.assertRaises(SystemExit):
             qa.main(['--plan', 'native', '--out', str(self.out)])
+
+    def test_windows_frame_plan_only_runs_on_windows(self):
+        args = ['--plan', 'windows-frame', '--binary', sys.executable]
+        with patch('sys.stdout', new_callable=io.StringIO) as output, patch.object(subprocess, 'run') as run:
+            with patch.object(sys, 'platform', 'darwin'):
+                self.assertEqual(qa.main(args), 2)
+            with patch.object(sys, 'platform', 'win32'):
+                self.assertEqual(qa.main(args), 0)
+            self.assertIn('requires Windows', output.getvalue())
+            self.assertIn('windows-frame ready', output.getvalue())
+            run.assert_not_called()
+
+    def test_windows_icon_read_waits_for_startup_but_window_actions_fail_fast(self):
+        frame = importlib.import_module('check-windows-frame')
+        with patch.object(frame, 'user', create=True) as user:
+            send = user.SendMessageTimeoutW
+            for size in (0, 1):
+                frame.message(1, frame.WM_GETICON, size)
+                self.assertEqual(send.call_args.args[4:6], (frame.SMTO_ERRORONEXIT, 35000))
+            for event in (frame.WM_NCHITTEST, frame.WM_NCLBUTTONDOWN, frame.WM_NCLBUTTONUP):
+                frame.message(1, event)
+                self.assertEqual(send.call_args.args[4:6], (frame.SMTO_ABORTIFHUNG, 5000))
+            send.reset_mock()
+            send.return_value = 0
+            with self.assertRaisesRegex(ValueError, '0x7f within 35000 ms'):
+                frame.message(1, frame.WM_GETICON)
+            send.assert_called_once()
 
     def test_invalid_fixture_never_launches(self):
         wrong = self.root / 'wrong.sqlite3'

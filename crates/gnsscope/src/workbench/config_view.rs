@@ -4,7 +4,7 @@ use super::{
     activate_button, button, command_key, icon_button, label, literal, readout_row, scroll_pane,
     segment_bar, text_segment,
 };
-use crate::config::{Draft, Field, L5Policy, Settings, Signal};
+use crate::config::{Draft, Field, L5Policy, ProfileGrid, Settings, Signal};
 use crate::receiver::Source;
 use crate::{Outcome, Selection, State, i18n};
 use gnss_core::{acquisition::SearchProfile, io::IqFormat, receiver::CnavQuality};
@@ -26,7 +26,11 @@ pub(super) fn view(state: &State, t: Theme, draft_visible: bool) -> El {
     let mut content = col()
         .key("configuration-panel")
         .px(RELATED_GAP)
-        .pb(RELATED_GAP)
+        .pb(if inspecting.is_some() {
+            0.
+        } else {
+            RELATED_GAP
+        })
         .gap(RELATED_GAP);
     let mut footer = None;
     let mut real_if = None;
@@ -427,7 +431,7 @@ fn parameters(
                 let mut buttons = segment_bar(t).role("radiogroup").label(i18n::tr(title));
                 for (format, key, name) in choices {
                     let selected = current == format;
-                    let mut choice = radio(t, key, name, selected);
+                    let mut choice = radio(t, title, key, name, selected);
                     if key == "layout-real" && !selected {
                         choice = choice
                             .help(crate::i18n::tr(super::draft::REAL_IF_HELP))
@@ -470,6 +474,9 @@ fn parameters(
                 content = content.child(advice.hint(t));
             }
         }
+        if index == 2 {
+            content = content.child(profile_controls(state, t, settings.profile_grid, editing));
+        }
         if index == 3
             && let Some([lat, lon, alt]) = settings.initial_position_lla_deg_m
         {
@@ -497,7 +504,7 @@ fn parameters(
                     .gap(RELATED_GAP)
                     .min_h(CONTROL_SIZE)
                     .child(label(title, ROW_LABEL, t.muted).grow(1.).min_w(0.).wrap())
-                    .child(super::switch_indicator(t, enabled));
+                    .child(super::switch_indicator(t, key, enabled));
                 activate_button(toggle, move |s, _| {
                     if matches!(s.selection, Selection::Draft) {
                         let flag = access(&mut s.draft.options);
@@ -646,8 +653,91 @@ fn draft_header(state: &State, t: Theme, draft_visible: bool) -> El {
     header
 }
 
-fn radio(t: Theme, key: &'static str, title: &'static str, selected: bool) -> El {
-    text_segment(t, key, &i18n::tr(title), selected).role("radio")
+fn profile_controls(state: &State, t: Theme, grid: ProfileGrid, editing: bool) -> El {
+    use ProfileGrid::*;
+    let l = state.ui.language;
+    let title = l.choose("Correlation profile", "相关峰采样");
+    let detail = if grid.off() {
+        l.choose("E / P / L only", "仅 E / P / L").to_string()
+    } else {
+        format!(
+            "{} · ±{:.1} / {:.2} chip · 1 ms",
+            grid.delays().len(),
+            grid.radius(),
+            grid.step()
+        )
+    };
+    if !editing {
+        return readout_row(title, detail, t).key("snapshot-profile");
+    }
+    let mut body = col().gap(ITEM_GAP).child(literal(title, UI_BODY, t.ink));
+    for (group, heading, items) in [
+        (
+            "profile-range",
+            l.choose("Range (chip)", "范围 (chip)"),
+            vec![
+                ("profile-off", l.choose("Off", "关闭"), Off),
+                (
+                    "profile-one",
+                    "±1",
+                    if grid.step() < 0.1 { Fine } else { Standard },
+                ),
+                (
+                    "profile-wide",
+                    "±1.5",
+                    if grid.step() < 0.1 { WideFine } else { Wide },
+                ),
+            ],
+        ),
+        (
+            "profile-step",
+            l.choose("Step (chip)", "间隔 (chip)"),
+            vec![
+                (
+                    "profile-standard",
+                    "0.10",
+                    if grid.radius() == 1. { Standard } else { Wide },
+                ),
+                (
+                    "profile-fine",
+                    "0.05",
+                    if grid.radius() == 1. { Fine } else { WideFine },
+                ),
+            ],
+        ),
+    ] {
+        let mut choices = segment_bar(t).role("radiogroup").label(heading);
+        for (key, name, value) in items {
+            choices = choices.child(activate_button(
+                radio(t, group, key, name, grid == value),
+                move |s, _| {
+                    if matches!(s.selection, Selection::Draft) {
+                        s.draft.options.profile_grid = value;
+                    }
+                },
+            ));
+        }
+        body = body.child(
+            row()
+                .center_y()
+                .flex_wrap()
+                .gap(ITEM_GAP)
+                .child(literal(heading, SECONDARY, t.muted).grow(1.))
+                .child(choices),
+        );
+        if grid.off() {
+            break;
+        }
+    }
+    body.child(
+        literal(detail, SECONDARY, t.muted)
+            .wrap()
+            .key("profile-description"),
+    )
+}
+
+fn radio(t: Theme, group: &str, key: &str, title: &str, selected: bool) -> El {
+    text_segment(t, group, key, &i18n::tr(title), selected).role("radio")
 }
 
 fn signal_selector(state: &State, t: Theme) -> Option<El> {
@@ -669,7 +759,7 @@ fn signal_selector(state: &State, t: Theme) -> Option<El> {
             }
             let selected = signal == state.draft.options.signal
                 || (signal == Signal::L2c && state.draft.options.cm());
-            let mut choice = radio(t, key, name, selected).label(signal.title());
+            let mut choice = radio(t, "signal-selector", key, name, selected).label(signal.title());
             if !selected || signal == Signal::L1 {
                 choice = choice.help(signal.title()).help_delay(super::HELP_DELAY);
             }
@@ -727,7 +817,7 @@ fn l5_health(state: &State, t: Theme, current: L5Policy, editing: bool) -> El {
             (L5Policy::Research, "l5-policy-research"),
             (L5Policy::L1Reference, "l5-policy-l1-reference"),
         ] {
-            let choice = radio(t, key, policy.title(l), policy == current)
+            let choice = radio(t, "l5-policy", key, policy.title(l), policy == current)
                 .description(policy.description(l))
                 .help(policy.description(l))
                 .help_delay(super::HELP_DELAY);
@@ -774,7 +864,13 @@ fn l2c_mode(state: &State, t: Theme) -> El {
         ),
     ] {
         modes = modes.child(activate_button(
-            radio(t, key, name, state.draft.options.signal == signal),
+            radio(
+                t,
+                "l2c-mode",
+                key,
+                name,
+                state.draft.options.signal == signal,
+            ),
             move |s, _| {
                 s.draft.select_signal(signal);
                 s.draft_error = None;

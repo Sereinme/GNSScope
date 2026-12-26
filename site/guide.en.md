@@ -26,7 +26,9 @@ Select a PRN and a saved PCPS scan. Locate the main peak on the heat map or surf
 
 Find a loss of lock. C/N₀ (dB-Hz) measures signal strength, PLL lock indicates carrier coherence and DLL error (chips) measures code misalignment. Inspect Early, Prompt, Late and Prompt I/Q for changes in peak shape and phase. The single-satellite view aligns loop measurements with navigation state.
 
-In **Correlators**, the gray triangle is an ideal reference. The dots show measured magnitudes E, P and L at −d, 0 and +d, scaled to the largest of the three. The Early / late setting gives d in chips. Positive `(E−L)/(E+L)` means Early is stronger, negative means Late is stronger. `E−L %` gives the same ratio as a percentage. Three samples cannot resolve the full peak shape.
+In **Correlators**, select a PRN and move the cursor. Each dot on the solid curve comes from the same 1 ms integration. The horizontal axis gives the delay from Prompt in chips. Magnitudes are divided by the largest displayed sample. The three large dots mark Early, Prompt and Late at −d, 0 and +d. **Ideal** adds a dashed reference. Older runs may contain just three dots. Reprocess the recording to capture the full profile.
+
+**Signal quality** plots dimensionless `Δ ratio = (|E| − |L|) / |P|`. A positive value means Early is stronger. `Delta (I)` and `Ratio (I)` divide the difference and sum of signed Early and Late I by Prompt I. Missing inputs, unconfirmed lock and near-zero denominators leave gaps. `E−L %` uses the sum of the two magnitudes as its denominator. DLL error is in chips. [Check a measured profile](../GUIDE.md#inspect-a-tracking-profile)
 
 **Show locked channels only** leaves gaps during loss. **Show raw channels** includes trials. `LOSS` can follow a failed trial. `REACQ` marks a search. Check subsequent samples for confirmed recovery. [Watch the replay](../GUIDE.md#from-an-event-to-the-tracking-loop) · [Review a loss](../GUIDE.md#review-a-loss-event)
 
@@ -60,7 +62,7 @@ Open the simulated receiver from Commands for a 12 s, eight-satellite preview ou
 
 ## L1 C/A settings {#l1}
 
-Defaults below apply to a **new v0.8.5 draft**. Recording metadata, JSON presets or copied settings can supply other values. **Reset recording** restores defaults and reads the file metadata again. [Analyze a recording](../GUIDE.md#analyze-an-l1-ca-recording)
+Defaults below apply to a **new v0.8.6 draft**. Recording metadata, JSON presets or copied settings can supply other values. **Reset recording** restores defaults and reads the file metadata again. [Analyze a recording](../GUIDE.md#analyze-an-l1-ca-recording)
 
 ### Input {#input}
 
@@ -95,6 +97,7 @@ Defaults below apply to a **new v0.8.5 draft**. Recording metadata, JSON presets
 | DLL bandwidth | 4 Hz | 0.05–100 Hz. A wider code loop follows changing delays faster and admits more noise. |
 | PLL bandwidth | 50 Hz | 0.05–100 Hz. A wider carrier loop follows faster phase changes at the cost of greater phase jitter. |
 | Early / late | 0.5 chip | 0.05–1 chip. Offset of each tap from Prompt. Sets where the DLL samples the correlation peak. |
+| Correlation profile | ±1 chip, 0.10 chip step | Choose ±1 or ±1.5 chips and 0.10 or 0.05 chip spacing. Off keeps the three loop taps. The 32 MiB limit applies to added numeric samples per run. |
 | C/N0 samples | 20 | 2–1000 Prompt samples for C/N₀ and lock estimation. The window is capped at 20 once bit boundaries are known. |
 | C/N0 alpha | 0.1 | 0–1. Weight of the latest estimate in exponential smoothing. Larger values respond faster. 1 uses the new estimate directly. |
 | Min PLL lock | 0.65 | 0–1. Higher values require greater carrier phase coherence. |
@@ -164,6 +167,8 @@ The draft retains separate settings for each signal. Paired values are **L2C / L
 | Independent truth | ECEF or CSV | Enter static WGS84 X, Y, Z in meters. L1 C/A and L2C also accept GPS-timed trajectories, with interpolation across gaps ≤ 2 s and no extrapolation. |
 | File origin | Unverified | A declaration of recorded or simulated data applies to the current HTML report only. |
 | Axis limits and size | Auto limits | Enter both bounds per axis. Time (s) and frequency (Hz) also filter CSV. Choose SVG, PDF or 300 dpi PNG. |
+| Figure preset | Color, regular lines, grid | Save one preset per library. Apply size and style across figures. Axis limits require a matching chart and time basis. |
+| Batch | New JSON manifest | Save the current plot in all five formats or up to ten comparison plots as SVG. Existing files are skipped. [Check a batch](../GUIDE.md#reuse-a-figure-preset-and-export-a-batch) |
 
 `Cmd+E` or `Ctrl+E` exports L1 C/A observations to CSV. `elapsed_ms` measures time since file start. `pvt_age_ms` measures the age of the displayed fix. Plot exports include interval CSV and settings JSON. [Check the figure data](../GUIDE.md#reproduce-a-figure) · [Recompute a report](../GUIDE.md#reproduce-an-experiment-report)
 

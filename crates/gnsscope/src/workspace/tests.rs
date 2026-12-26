@@ -1039,6 +1039,50 @@ fn context_menu_accepts_secondary_clicks_keyboard_and_outside_dismissal() {
 }
 
 #[test]
+fn tracking_metric_slides_only_in_the_active_pane_and_compact_tabs_share_one_track() {
+    let mut s = preview();
+    s.choose_page(Page::Tracking);
+    s.open_other(Page::Tracking, None, false, None);
+    let mut rt = runtime_state((1568., 900.), s);
+    let left = |rt: &Runtime<State>| find(rt, Some(Side::Left), "tracking-metric-0-selection").rect;
+    let right = |rt: &Runtime<State>, key| find(rt, Some(Side::Right), key).rect;
+    let fixed = left(&rt);
+    let start = right(&rt, "tracking-metric-0-selection");
+    let end = right(&rt, "tracking-metric-1");
+    let cursor = rt.state.cursor();
+    let [x, y, w, h] = end;
+    rt.pointer_down(x + w / 2., y + h / 2.);
+    rt.pointer_up(x + w / 2., y + h / 2.);
+    rt.frame(0.);
+    let selection = "tracking-metric-1-selection";
+    assert_eq!(right(&rt, selection), start);
+    rt.frame(0.06);
+    let mid = right(&rt, selection);
+    assert!(start[0] < mid[0] && mid[0] < end[0]);
+    assert_eq!(left(&rt), fixed);
+    frame(&mut rt);
+    assert_eq!(right(&rt, selection), end);
+
+    rt.set_viewport((540., 520.), 1.);
+    frame(&mut rt);
+    let from = find(&rt, None, "activate-right-pane-selection").rect;
+    let to = find(&rt, None, "activate-left-pane").rect;
+    let (x, y) = rt.find("activate-left-pane").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.);
+    assert_eq!(rt.state.active_side(), Side::Left);
+    let key = "activate-left-pane-selection";
+    assert_eq!(find(&rt, None, key).rect, from);
+    rt.frame(0.06);
+    let mid = find(&rt, None, key).rect;
+    assert!(to[0] < mid[0] && mid[0] < from[0]);
+    frame(&mut rt);
+    assert_eq!(find(&rt, None, key).rect, to);
+    assert_eq!(rt.state.cursor(), cursor);
+}
+
+#[test]
 fn duplicate_tracking_pages_keep_marker_input_and_satellite_focus_local() {
     let db = Archive::at(archive::test_directory("pane-markers").join("runs.sqlite3")).unwrap();
     record(&db);

@@ -106,10 +106,6 @@ fn differences(a: &Record, b: &Record, l: Language) -> Vec<String> {
     out
 }
 
-fn choice(t: Theme, key: String, title: &str, help: &str, active: bool) -> El {
-    text_segment(t, key, title, active).help(help)
-}
-
 fn file_origin(s: &State, t: Theme, id: i64) -> El {
     let l = s.ui.language;
     let help = l.choose(
@@ -122,6 +118,7 @@ fn file_origin(s: &State, t: Theme, id: i64) -> El {
         t.muted,
     ));
     let mut choices = segment_bar(t).flex_wrap();
+    let group = format!("experiments-origin-{id}");
     for (value, key, title) in [
         (None, "unknown", l.choose("Unknown", "未核实")),
         (
@@ -136,13 +133,7 @@ fn file_origin(s: &State, t: Theme, id: i64) -> El {
         ),
     ] {
         let active = s.experiments.prefs.declared.get(&id).copied() == value;
-        let button = choice(
-            t,
-            format!("experiments-origin-{id}-{key}"),
-            title,
-            help,
-            active,
-        );
+        let button = text_segment(t, &group, format!("{group}-{key}"), title, active).help(help);
         choices = choices.child(activate_button(button, move |s, _| {
             let origins = &mut s.experiments.prefs.declared;
             if let Some(value) = value {
@@ -421,13 +412,14 @@ pub(super) fn view(s: &State, t: Theme, r: &report::Report) -> El {
             (true, "cm-cl", l.choose("CM + CL locked", "CM + CL 均锁定")),
         ] {
             let active = p.require_cl == require;
-            let button = choice(
+            let button = text_segment(
                 t,
+                "experiments-component",
                 format!("experiments-component-{key}"),
                 title,
-                help,
                 active,
-            );
+            )
+            .help(help);
             choices = choices.child(activate_button(button, move |s, _| {
                 s.experiments.prefs.require_cl = require;
                 refresh(s, false)

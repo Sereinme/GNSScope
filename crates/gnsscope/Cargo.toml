@@ -1,8 +1,11 @@
 [package]
 name = "gnsscope"
-version = "0.8.5"
+version = "0.8.6"
 edition = "2024"
 publish = false
+
+[build-dependencies]
+find-msvc-tools = "0.1.9"
 
 [dependencies]
 chrono = "0.4"
@@ -16,7 +19,7 @@ sha2 = "0.11"
 sigstore-verify = { version = "0.18", default-features = false, features = ["aws-lc-rs"] }
 tempfile = "3"
 ureq = { version = "3.6", default-features = false, features = ["rustls"] }
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 # Pin the same upstream 1.0.151 source separately. Cargo otherwise unifies
 # Sigstore's float_roundtrip with the legacy snapshot reader and changes CSVs.
 # Experiments borrow exact decimal tokens independently via raw_value.

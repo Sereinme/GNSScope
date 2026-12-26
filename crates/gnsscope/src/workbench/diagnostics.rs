@@ -29,6 +29,7 @@ pub(crate) struct DiagnosticsState {
     pub(super) choose_tracking_peer: bool,
     metric: Metric,
     raw_tracking: bool,
+    ideal_profile: bool,
     correlators: tracking::CorrelatorCache,
     single_tracking: chart::single::Interaction,
     charts: chart::Charts,

@@ -45,6 +45,8 @@ use rune::{
 pub(crate) use timeline::{MarkerCache, Scrub};
 
 pub(crate) const TITLEBAR_HEIGHT: f32 = 44.0;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(crate) const TITLEBAR: rune::Titlebar = rune::Titlebar::new(TITLEBAR_HEIGHT);
 const PANEL_INSET: f32 = 12.0;
 const ITEM_GAP: f32 = 4.0;
 const RELATED_GAP: f32 = 8.0;
@@ -114,11 +116,14 @@ impl Theme {
         transition
     }
 
-    fn for_window<S: 'static>(ui: Preferences, cx: &Cx<S>) -> Self {
-        Self {
+    fn for_window<S: 'static>(ui: Preferences, cx: &mut Cx<S>) -> Self {
+        let palette = Self {
             reduced_motion: cx.system_reduced_motion() || cx.is_reduced_motion(),
             ..theme(ui, cx.system_dark())
-        }
+        };
+        // Window controls follow the chosen application theme, even when the OS differs.
+        cx.caption_color(palette.ink);
+        palette
     }
 
     fn stacked(self) -> bool {
@@ -493,28 +498,40 @@ fn sort_header(
     }
 }
 
-fn switch_indicator(t: Theme, enabled: bool) -> El {
+fn switch_indicator(t: Theme, key: &str, enabled: bool) -> El {
+    // A dark-to-light thumb would disappear halfway through the track's
+    // colour change. Keep the thumb bright across the entire slide.
+    let on = if t.light {
+        t.cyan
+    } else {
+        t.cyan.mix(t.base, 0.58)
+    };
+    let mut thumb = el()
+        .key(format!("{key}-thumb"))
+        .absolute(if enabled { 17. } else { 3. }, 3.)
+        .size(14., 14.)
+        .radius(7.)
+        .fill(if t.light { t.panel } else { t.ink })
+        .shadow(1., 2., Color::BLACK.alpha(0.16))
+        .transition(Transition::none());
+    // The configuration dock normally snaps its contents while resizing.
+    // Only the thumb's local frame needs to animate inside the fixed track.
+    if !t.reduced_motion {
+        thumb = thumb
+            .animated_changes()
+            .frame_motion(rune::Curve::tween(0.15, rune::Easing::EASE_OUT));
+    } else {
+        thumb = thumb.instant_changes();
+    }
     row()
-        .center_y()
-        .w(34.)
-        .h(20.)
-        .px(3.)
+        .key(format!("{key}-track"))
+        .inert()
+        .a11y_hidden()
+        .size(34., 20.)
         .radius(10.)
         .border(1., t.outline())
-        .fill(if enabled { t.cyan } else { t.quiet.alpha(0.40) })
-        .child(el().w(if enabled { 14. } else { 0. }))
-        .child(
-            el().size(14., 14.)
-                .radius(7.)
-                .fill(if enabled {
-                    t.base
-                } else if t.light {
-                    t.panel
-                } else {
-                    t.ink
-                })
-                .shadow(1., 2., Color::BLACK.alpha(0.16)),
-        )
+        .fill(if enabled { on } else { t.quiet.alpha(0.40) })
+        .child(thumb)
 }
 fn divider(t: Theme) -> El {
     el().w_full().h(1.0).fill(t.border)

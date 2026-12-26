@@ -119,6 +119,7 @@ fn u4_raw_export_survives_decimation_and_sub_microsecond_gps() {
         runs: vec![identity()],
     };
     let options = paper::Options {
+        style: Default::default(),
         width: 2400,
         height: 1500,
         x: None,
@@ -718,6 +719,7 @@ impl Selection<'_> {
 }
 pub(super) fn tray(s: &State, t: Theme, r: &Arc<report::Report>, k: usize) -> El {
     let (mut x, y) = units(k, &s.experiments.prefs);
+    let axes = format!("{k}/{x}/{y}");
     if k != 9 && r.gps_bounds.is_some() {
         x = s.ui.language.choose(x, "距 GPS 公共起点 (s)")
     }
@@ -727,6 +729,8 @@ pub(super) fn tray(s: &State, t: Theme, r: &Arc<report::Report>, k: usize) -> El
         t,
         format!("experiments-plot-{k}"),
         &format!("X · {x}   Y · {y}"),
+        axes,
+        r.ranges.iter().flatten().count(),
         move |s, format| {
             let prefs = s.experiments.prefs.clone();
             let input = s.experiments.input.clone();
@@ -756,6 +760,44 @@ pub(super) fn tray(s: &State, t: Theme, r: &Arc<report::Report>, k: usize) -> El
                     }
                 })
                 .collect();
+            if matches!(format, "batch" | "plots") {
+                let all = format == "plots";
+                let plots = [
+                    "locks",
+                    "cn0",
+                    "residual",
+                    "height",
+                    "speed",
+                    "pdop",
+                    "east",
+                    "north",
+                    "up",
+                    "trajectory",
+                ]
+                .into_iter()
+                .enumerate()
+                .filter(|&(i, _)| if all { r.ranges[i].is_some() } else { i == k })
+                .map(|(i, slug)| {
+                    let (report, prefs, input, runs) =
+                        (r.clone(), prefs.clone(), input.clone(), runs.clone());
+                    paper::batch::Plot {
+                        slug,
+                        keep_axes: [i == k || (i != 9 && k != 9), i == k],
+                        write: Box::new(move |out, fmt, options, cancel| {
+                            Selection {
+                                metric: i,
+                                report: &report,
+                                prefs: &prefs,
+                                input: &input,
+                                runs: runs.clone(),
+                            }
+                            .write(out, fmt, options, cancel)
+                        }),
+                    }
+                })
+                .collect();
+                return paper::Export::Batch(paper::batch::Plan::Experiments { all, plots });
+            }
             paper::Export::Stream(Box::new(move |out, options, cancel| {
                 Selection {
                     metric: k,

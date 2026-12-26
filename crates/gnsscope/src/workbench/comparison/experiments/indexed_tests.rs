@@ -323,6 +323,7 @@ fn measure_six_channels() {
         let timer = Instant::now();
         if matches!(mode.as_str(), "svg" | "pdf" | "png" | "json" | "json-full") {
             let options = crate::workbench::paper::Options {
+                style: Default::default(),
                 width: 2400,
                 height: 1500,
                 x: None,
@@ -498,6 +499,7 @@ fn verified_recording_windows() {
         };
         let d = export::document(1, &r, &p, vec![identity()], &Input::None);
         let options = crate::workbench::paper::Options {
+            style: Default::default(),
             width: 2400,
             height: 1500,
             x: None,

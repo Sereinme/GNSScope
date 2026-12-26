@@ -7,6 +7,7 @@ use std::{
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
 };
+pub(super) mod batch;
 mod panel;
 mod raster;
 mod scene;
@@ -22,6 +23,7 @@ type StreamJob = Box<dyn FnOnce(&mut dyn Write, Options, &AtomicBool) -> io::Res
 pub(super) enum Export {
     Figure(Job),
     Stream(StreamJob),
+    Batch(batch::Plan),
 }
 pub(super) type Range = [f64; 2];
 #[derive(Clone, Copy, Default)]
@@ -139,12 +141,20 @@ pub(super) struct Document {
     pub equal: bool,
     pub details: Value,
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct Style {
+    pub monochrome: bool,
+    pub bold: bool,
+    pub hide_grid: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Options {
     pub width: u32,
     pub height: u32,
     pub x: Option<Range>,
     pub y: Option<Range>,
+    pub style: Style,
 }
 pub(super) struct Csv<'a> {
     pub runs: &'a [Identity],
@@ -226,6 +236,8 @@ impl Csv<'_> {
                 num(d.y),
                 if c.raw_only && self.y == "Residual RMS (m)" {
                     "Signed residual (m)"
+                } else if c.raw_only && self.x == "Code delay (chip)" {
+                    "Signed component (receiver units)"
                 } else {
                     self.y
                 },
@@ -290,7 +302,7 @@ impl Document {
     }
     pub(super) fn report_with(&self, o: Options, curves: Vec<Value>) -> Value {
         let runs: Vec<_> = self.runs.iter().map(Identity::metadata).collect();
-        json!({"schema":"GNSScope.figure.v1","version":env!("CARGO_PKG_VERSION"),"title":self.title,"runs":runs,"series":curves,"baseline_id":self.baseline,"time_basis":self.clock,"x_unit":self.x,"y_unit":self.y,"power_unit":self.heat.as_ref().map(|_|"dBFS/bin"),"x_limits":o.x,"y_limits":o.y,"size_px":[o.width,o.height],"dpi":300,"selection":self.details,"missing_policy":"not_sampled = no observation at this snapshot, missing = unavailable value, break_before = segment boundary. Empty fields are not zero. No uniform resampling.","timing":"Elapsed = sample / archived sample rate. Elapsed alignment does not establish synchronization. Absolute matching requires complete corrected GPS week and SOW. No cross-frequency fusion.","source_note":"file_unverified may include synthetic IQ. Simulation cannot be inferred from file names."})
+        json!({"schema":"GNSScope.figure.v1","version":env!("CARGO_PKG_VERSION"),"title":self.title,"runs":runs,"series":curves,"baseline_id":self.baseline,"time_basis":self.clock,"x_unit":self.x,"y_unit":self.y,"power_unit":self.heat.as_ref().map(|_|"dBFS/bin"),"x_limits":o.x,"y_limits":o.y,"size_px":[o.width,o.height],"dpi":300,"style":o.style,"selection":self.details,"missing_policy":"not_sampled = no observation at this snapshot, missing = unavailable value, break_before = segment boundary. Empty fields are not zero. No uniform resampling.","timing":"Elapsed = sample / archived sample rate. Elapsed alignment does not establish synchronization. Absolute matching requires complete corrected GPS week and SOW. No cross-frequency fusion.","source_note":"file_unverified may include synthetic IQ. Simulation cannot be inferred from file names."})
     }
 }
 pub(super) fn within(v: Option<f64>, limits: Option<Range>) -> bool {
@@ -305,14 +317,22 @@ fn save(path: &Path, format: &str, mut doc: Document, options: Options) -> io::R
     if doc.curves.iter().all(|c| c.rows.is_empty()) {
         return Err(io::Error::other("Empty interval"));
     }
-    publish(path, &AtomicBool::new(false), |mut out| {
-        match format {
-            "csv" => doc.csv(&mut out)?,
-            "json" => serde_json::to_writer_pretty(&mut out, &doc.report(options))?,
-            _ => render(&doc, format, options, &mut out)?,
-        }
-        Ok(())
+    publish(path, &AtomicBool::new(false), |out| {
+        write_document(&doc, format, options, out)
     })
+}
+fn write_document(
+    doc: &Document,
+    format: &str,
+    options: Options,
+    mut out: &mut dyn Write,
+) -> io::Result<()> {
+    match format {
+        "csv" => doc.csv(&mut out)?,
+        "json" => serde_json::to_writer_pretty(&mut out, &doc.report(options))?,
+        _ => render(doc, format, options, out)?,
+    }
+    Ok(())
 }
 pub(super) fn render(
     doc: &Document,

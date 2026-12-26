@@ -77,6 +77,7 @@ pub(super) fn view(
         .child(label("DIFFERENCES FROM", CAPTION, t.quiet))
         .child(segmented(
             t,
+            state.side.key(),
             "compare-basis",
             Basis::ALL
                 .into_iter()

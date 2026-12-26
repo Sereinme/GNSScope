@@ -309,6 +309,8 @@ pub fn install_native(lang: Language) {
                 Label::Redo => "重做",
                 Label::Close => "关闭",
                 Label::Minimize => "最小化",
+                Label::Maximize => "最大化",
+                Label::Restore => "还原",
                 Label::Zoom => "缩放",
                 Label::BringAllToFront => "前置全部窗口",
                 Label::Menu("Edit") => "编辑",

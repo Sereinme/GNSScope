@@ -10,11 +10,14 @@ use gnss_data::gps_l1ca::{CODE_LENGTH, PRN_CODES};
 use num_complex::Complex;
 use rayon::prelude::*;
 use rustfft::{Fft, FftPlanner};
+use std::cell::RefCell;
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
 mod inverse;
 use inverse::BatchedInverse;
+
+const POWER_CELLS: usize = (128 << 20) / size_of::<f64>();
 
 /// Result of an acquisition attempt for a single satellite.
 #[derive(Debug, Clone)]
@@ -35,6 +38,7 @@ pub struct AcquisitionResult {
 
 /// Borrowed, non-coherently accumulated PCPS power for one acquisition result.
 /// Columns follow ascending receiver code phase, with circular wrap at 1023 chips.
+/// Read in row order when possible. Oversized grids recompute a row on a cache miss.
 pub struct AcquisitionPower<'a> {
     pub doppler_hz: &'a [f64],
     pub cols: usize,
@@ -110,15 +114,23 @@ pub struct PcpsAcquisition {
 
 impl PcpsAcquisition {
     pub fn new(config: PcpsConfig) -> Self {
+        Self::try_new(config).expect("unsupported PCPS row length")
+    }
+
+    /// Reject an impossible single FFT row before planning or allocating scratch.
+    pub fn try_new(config: PcpsConfig) -> Result<Self, &'static str> {
         let fft_size = (config.fs * config.coherent_integration_ms / 1000.0) as usize;
+        if !(1..=POWER_CELLS).contains(&fft_size) {
+            return Err("PCPS requires 1–16777216 samples per coherent window (128 MiB power row)");
+        }
         let mut fft_planner = FftPlanner::new();
-        Self {
+        Ok(Self {
             config,
             fft_forward: fft_planner.plan_fft_forward(fft_size),
             fft_inverse: fft_planner.plan_fft_inverse(fft_size),
             scratch: Vec::new(),
             batched: BatchedInverse::shared(&mut fft_planner, fft_size),
-        }
+        })
     }
 
     /// Acquire a single PRN on the given signal samples.
@@ -218,10 +230,11 @@ impl PcpsAcquisition {
         );
 
         let bins = self.doppler_bins();
-        let budget = (128 << 20) / size_of::<f64>() / n;
+        let budget = POWER_CELLS / n;
         // A callback may read an arbitrary cell. Keep complete grids only for
         // the current PRN batch. Peak searches recycle one row per worker.
         let workers = threads.min(bins.len()).min((budget / prns.len()).max(1));
+        let retain = observe.is_some() && bins.len() <= budget;
         let batch = if observe.is_some() {
             (budget / bins.len()).max(1)
         } else {
@@ -252,13 +265,10 @@ impl PcpsAcquisition {
                 bins: &bins,
             };
             let stride = group.len() * n;
-            let rows = if observe.is_some() {
-                bins.len()
-            } else {
-                workers
-            };
+            let rows = if retain { bins.len() } else { workers };
+            debug_assert!(rows * stride <= POWER_CELLS);
             let mut power = vec![0.0; rows * stride];
-            let peaks = scan.run(&mut self.scratch, &mut power, observe.is_some());
+            let peaks = scan.run(&mut self.scratch, &mut power, retain);
             for (i, (&prn, peak)) in group.iter().zip(peaks).enumerate() {
                 let result = AcquisitionResult {
                     prn: (prn + 1) as u8,
@@ -269,6 +279,10 @@ impl PcpsAcquisition {
                     detected: peak.ratio > self.config.threshold,
                 };
                 if let Some(callback) = observe.as_deref_mut() {
+                    // An oversized grid has a single PRN. Reuse the first worker's
+                    // row and FFT scratch after the global peak reduction. The
+                    // observer can revisit any cell, including across the wrap.
+                    let cache = RefCell::new((None, &mut self.scratch[0], &mut power));
                     callback(
                         &result,
                         AcquisitionPower {
@@ -276,7 +290,18 @@ impl PcpsAcquisition {
                             cols: n,
                             peak_row: peak.row,
                             peak_col: (n - peak.lag) % n,
-                            magnitude: &|row, lag| power[row * stride + i * n + lag],
+                            magnitude: &|row, lag| {
+                                let mut cache = cache.borrow_mut();
+                                let (loaded, scratch, power) = &mut *cache;
+                                if retain {
+                                    return power[row * stride + i * n + lag];
+                                }
+                                if *loaded != Some(row) {
+                                    scan.row(row, scratch, &mut power[..n], &mut [Peak::EMPTY]);
+                                    *loaded = Some(row);
+                                }
+                                power[lag]
+                            },
                         },
                     );
                 }

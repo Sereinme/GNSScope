@@ -26,7 +26,7 @@ import zlib
 from collections import Counter
 from pathlib import Path
 
-from qa_common import (MANIFEST, ROOT, VersionError, digest, four_run_digest, manifest_version,
+from qa_common import (MANIFEST, ROOT, VersionError, choice_surface, digest, four_run_digest, manifest_version,
                        new_output, require, resolve_version, save, valid_version)
 
 # Preserve the offline version-checking API used by the U4 regression suite.
@@ -110,7 +110,9 @@ def select(case):
         shot('both'), 'experiments-component-cm', READY], loads=(1,))
     a, b = 'experiments-component-cm', 'experiments-component-cm-cl'
     both, cm = [visible(tree[k], a, b, f'experiments-prn-{PRN}') for k in ('both', 'final')]
-    require(both[b]['fill'] == cm[a]['fill'] != both[a]['fill'] == cm[b]['fill'], 'Component selection did not switch')
+    require(choice_surface(both, b)['fill'] == choice_surface(cm, a)['fill'] != '#00000000'
+            and choice_surface(both, a)['fill'] == choice_surface(cm, b)['fill'] == '#00000000',
+            'Component selection did not switch')
     p = qa['preference'](case.db, 'experiments.v1')
     require(p['ids'] == [1, 3] and p['base'] == 1 and p['prn'] == PRN and not p['gps'] and p['window'] == WINDOW, p)
     case.report['selection'] = p
@@ -140,6 +142,69 @@ def export(case, screen, name, k, both, single):
         notice = visible(trees[fmt], 'paper-'+fmt, 'paper-status')['paper-status']['help']
         require(notice in ('Saved · '+str(path), '已保存 · '+str(path)) and path.stat().st_size > 0, notice)
     return paths
+
+
+def batch_exports(case, screen, version):
+    """Save a preset, restart, then compare both batch scopes against the selected chart."""
+    x, y, w, h = screen['experiments-scroll']['rect']
+    key = 'experiments-plot-1-export'
+    top = screen[key]['rect'][1]
+    enter = [*ENTER, READY, dict(type='scroll', x=x+w/2, y=y+h/2, dy=y+h*.18-top), key, wait('paper-svg')]
+    style = dict(monochrome=True, bold=True, hide_grid=True)
+    save_actions = ['paper-axis-x-min', text('40'), 'paper-axis-x-max', text('70'),
+                    'paper-axis-y-min', text('20'), 'paper-axis-y-max', text('55'),
+                    'paper-mono', 'paper-bold', 'paper-grid', 'paper-preset-save', wait('paper-status')]
+    saved = case.capture('preset', [*enter, *save_actions], loads=(1,))
+    visible(saved['final'], 'paper-preset-save', 'paper-batch', 'paper-plots', 'paper-status')
+    prefs = qa['preference'](case.db, 'paper.preset.v1')
+    require(prefs['options'] == dict(width=2400, height=1500, x=CROP, y=[20,55], style=style), prefs)
+    folder = case.db.parent / 'batch'
+    current, all_plots = folder/'图表 1.json', folder/'plots.json'
+    collision = case.db.parent / 'conflict-height.svg'
+    collision.write_bytes(b'preserve this file')
+    conflicts = case.db.parent / 'conflict.json'
+    actions = [*enter, 'paper-preset-apply', wait('paper-status'), shot('applied')]
+    for control, path, stage in [('paper-batch', current, 'current'), ('paper-plots', all_plots, 'plots'),
+                                 ('paper-plots', conflicts, 'conflicts'), ('paper-batch', current, 'existing')]:
+        actions.extend([control, dict(type='file-dialog', path=str(path)), wait('paper-status'), shot(stage)])
+    trees = case.capture('batch', actions, loads=(1,))
+    for stage in ('applied', 'current', 'plots', 'conflicts', 'existing'):
+        visible(trees[stage], 'paper-status', 'paper-preset-apply', 'paper-batch', 'paper-plots')
+    notice = elements(trees['existing'])['paper-status']['help']
+    require('Manifest exists' in notice or '清单已存在' in notice, notice)
+    one, many, partial = [json.loads(path.read_text()) for path in (current, all_plots, conflicts)]
+    for manifest in (one, many, partial):
+        require(manifest['schema'] == 'GNSScope.batch.v1' and manifest['version'] == version
+                and manifest['overwrite'] is False, 'Wrong manifest header')
+        require(all(f['report']['style'] == style for f in manifest['figures']), 'Lost preset after restart')
+    require(one['counts'] == dict(saved=5, conflict=0, failed=0, cancelled=0), one['items'])
+    paths = {i['format']: folder / i['file'] for i in one['items']}
+    figures(paths)
+    current_report = json.loads(paths['json'].read_text())
+    require(current_report == one['figures'][0]['report'], 'Different standalone and embedded reports')
+    require(current_report['x_limits'] == CROP and current_report['y_limits'] == [20,55], 'Lost manual axes')
+    with paths['csv'].open(newline='') as data:
+        rows = list(csv.DictReader(data))
+    require(rows and all(40 <= float(r['elapsed_s']) <= 70 for r in rows), 'Wrong CSV interval')
+    require(sum(s['samples'] for s in current_report['series']) == len(rows), 'Wrong sample counts')
+    plots = {p['id']: p['report'] for p in many['figures']}
+    require(len(plots) == sum(bool(re.fullmatch('experiments-plot-[0-9]+-export', k)) for k in screen),
+            'Batch selection differs from the available charts')
+    require(many['counts'] == dict(saved=len(plots), conflict=0, failed=0, cancelled=0), many['items'])
+    for item in many['items']:
+        slug, path = item['figure'], folder / item['file']
+        metadata = plots[slug]
+        require(metadata['x_limits'] == (None if slug == 'trajectory' else CROP), slug)
+        require(metadata['y_limits'] == ([20,55] if slug == 'cn0' else None), slug)
+        require(metadata['x_unit'] == ('East (m)' if slug == 'trajectory' else 'Elapsed time (s)'), slug)
+        require(ET.parse(path).getroot().tag == '{http://www.w3.org/2000/svg}svg', slug)
+        if slug == 'cn0':
+            require(path.read_bytes() == paths['svg'].read_bytes() and metadata == current_report,
+                    'Current and multi-plot exports differ')
+    require(partial['counts'] == dict(saved=len(plots)-1, conflict=1, failed=0, cancelled=0)
+            and [i['file'] for i in partial['items'] if i['status'] == 'conflict'] == [collision.name]
+            and collision.read_bytes() == b'preserve this file', 'File conflict mishandled')
+    return dict(preset=prefs, rows=len(rows), plots=len(plots), conflicts=1, restarted=True, figures=True)
 
 
 def load(db):
@@ -505,6 +570,11 @@ def main():
             report['component_counts'] = dict(Counter(f"cm={c['cm_locked']} cl={c['cl_locked']}" for e in runs[3][2]
                                                       for c in e['channels'] if c['prn']==PRN))
             screen = select(case)
+            if tuple(map(int, expected.split('-')[0].split('+')[0].split('.'))) >= (0, 8, 6):
+                try:
+                    report['batch'] = batch_exports(case, screen, expected)
+                except Exception:
+                    failure('batch')
             if args.experiment_report:
                 try:
                     report['experiment_report'] = experiment_report(case, runs, expected)

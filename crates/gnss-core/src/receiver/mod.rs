@@ -265,6 +265,13 @@ impl ChannelManager {
         channel.state
     }
 
+    /// Inspect every transition in PRN order without materializing a snapshot.
+    pub fn states(&self) -> impl ExactSizeIterator<Item = (u8, ReceiverChannelState)> + '_ {
+        self.channels
+            .values()
+            .map(|channel| (channel.prn, channel.state))
+    }
+
     pub fn pvt_eligible_prns(&self) -> Vec<u8> {
         self.channels
             .iter()
@@ -273,17 +280,24 @@ impl ChannelManager {
     }
 
     pub fn snapshots(&self, active_tracking_prns: &[u8]) -> Vec<ReceiverChannelSnapshot> {
+        self.snapshot_iter(|prn| active_tracking_prns.binary_search(&prn).is_ok())
+            .collect()
+    }
+
+    fn snapshot_iter<'a>(
+        &'a self,
+        active: impl Fn(u8) -> bool + 'a,
+    ) -> impl ExactSizeIterator<Item = ReceiverChannelSnapshot> + 'a {
         self.channels
             .values()
-            .map(|channel| ReceiverChannelSnapshot {
+            .map(move |channel| ReceiverChannelSnapshot {
                 prn: channel.prn,
                 state: channel.state,
                 last_doppler_hz: channel.last_doppler_hz,
                 last_update_ms: channel.last_update_ms,
                 pvt_eligible: channel.state.pvt_eligible(),
-                tracking_active: active_tracking_prns.binary_search(&channel.prn).is_ok(),
+                tracking_active: active(channel.prn),
             })
-            .collect()
     }
 
     pub fn reacquisition_prns(&self) -> Vec<u8> {
@@ -1245,6 +1259,12 @@ impl StreamingTiming {
     }
 }
 
+/// Diagnostic correlations for one channel in the last L1 C/A window.
+pub struct TrackingProfile {
+    pub sides_i: [f64; 2],
+    pub taps: Vec<Complex<f64>>,
+}
+
 pub struct StreamingPvtRunner {
     timing: Option<(Instant, StreamingTiming)>,
     config: StreamingPvtConfig,
@@ -1331,12 +1351,39 @@ impl StreamingPvtRunner {
             next_pvt_output_ms: self.next_pvt_output_ms,
             pvt_output_rate_ms: self.config.pvt_output_rate_ms,
             average_doppler_over_pvt_epoch: self.config.average_doppler_over_pvt_epoch,
-            channels: self.channels.snapshots(&self.active_tracking_prns()),
+            channels: self.channel_snapshots().collect(),
         }
+    }
+
+    pub fn channel_snapshots(&self) -> impl ExactSizeIterator<Item = ReceiverChannelSnapshot> + '_ {
+        self.channels
+            .snapshot_iter(|prn| self.active_tracking.get(&prn).is_some())
     }
 
     pub fn active_tracking_prns(&self) -> Vec<u8> {
         self.active_tracking.prns().collect()
+    }
+
+    /// Supply the last tracking window unchanged. Results stay in request order,
+    /// including gaps for channels without a replica at this absolute sample.
+    pub fn tracking_profiles(
+        &self,
+        prns: &[u8],
+        start: u64,
+        samples: &[Complex<f64>],
+        delays: &[f64],
+    ) -> Vec<Option<TrackingProfile>> {
+        let channels = &self.active_tracking;
+        let read = |prn: &u8| {
+            let (sides_i, taps) = channels.get(prn)?.tracker.monitor(start, samples, delays)?;
+            Some(TrackingProfile { sides_i, taps })
+        };
+        if self.config.parallel_tracking && prns.len() > 1 {
+            self.parallel_pool
+                .install(|| prns.par_iter().map(read).collect())
+        } else {
+            prns.iter().map(read).collect()
+        }
     }
 
     pub fn nav_state(&self) -> &StreamingNavState {
@@ -3066,6 +3113,12 @@ mod tests {
         );
         assert_eq!(runner.active_tracking_prns(), vec![prn]);
         let snapshot = runner.state_snapshot();
+        let legacy = runner.channels().snapshots(&runner.active_tracking_prns());
+        assert_eq!(legacy, snapshot.channels);
+        assert!(runner
+            .channels()
+            .states()
+            .eq(legacy.iter().map(|c| (c.prn, c.state))));
         let channel = snapshot
             .channels
             .iter()

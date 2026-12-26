@@ -15,7 +15,7 @@ import traceback
 from itertools import product
 from pathlib import Path
 
-from qa_common import new_output
+from qa_common import choice_surface, new_output
 
 HERE = Path(__file__).resolve()
 pvt = runpy.run_path(str(HERE.with_name('check-l2c-pvt.py')))
@@ -155,8 +155,9 @@ def cancel_case(binary, db, original, audit):
     trees, log = capture(binary, db, 'background', events, dict(ini=1.85, ready=2.7, live=3.55, done=4.8))
     ini, ready, live, done = map(elements, trees.values())
     require(ini['draft-source']['text'] == IQ.name and 'signal-l2cm' not in ini
-            and ini['signal-l2c']['fill'] != '#00000000' and ini['l2c-positioning']['fill'] != '#00000000'
-            and ini['l2c-cm-diagnostic']['fill'] == '#00000000' and 'l2c-configuration' in ini
+            and choice_surface(ini, 'signal-l2c')['fill'] != '#00000000'
+            and choice_surface(ini, 'l2c-positioning')['fill'] != '#00000000'
+            and choice_surface(ini, 'l2c-cm-diagnostic')['fill'] == '#00000000' and 'l2c-configuration' in ini
             and any(e.get('text') == 'LabSat 4 INI' for e in trees['ini']['elements']), 'LabSat INI not detected')
     require(ready['l2c-configuration']['text'] == ready['run-signal']['text'] == 'GPS-L2C', 'Failed to select GPS-L2C')
     progress = live['l2c-progress']['text']

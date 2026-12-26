@@ -91,6 +91,7 @@ pub struct TrackingOutput {
 
 type Taps = (Complex<f64>, Complex<f64>, Complex<f64>);
 
+#[derive(Clone, Copy)]
 struct CorrelationParams {
     carrier: Complex<f64>,
     rotation: Complex<f64>,
@@ -111,6 +112,9 @@ impl CorrelationParams {
 }
 
 pub struct DllPllTracking {
+    // Only the just-consumed window can be inspected. No IQ is retained.
+    replica: Option<(u64, f64, CorrelationParams)>,
+    sides_i: [f64; 2],
     config: TrackingConfig,
     chips: Box<[f64; CODE_LENGTH]>,
     t: f64,
@@ -182,6 +186,8 @@ impl DllPllTracking {
             (0.0, doppler_hz)
         };
         Self {
+            replica: None,
+            sides_i: [0.; 2],
             config: config.clone(),
             // A chip is exactly +1 or -1. Expand once, outside the sample loop.
             chips: Box::new(PRN_CODES[prn].map(f64::from)),
@@ -224,6 +230,7 @@ impl DllPllTracking {
     }
 
     fn finish_ms(&mut self, (e, p, l): Taps) -> TrackingOutput {
+        self.sides_i = [e.re, l.re];
         let spc_chips = self.config.early_late_spc;
         // Coherent accumulator (N ms before loop update)
         self.coh_early += e;
@@ -391,18 +398,69 @@ impl DllPllTracking {
         [a.process(samples), b.process(samples)]
     }
 
-    fn correlation_params(&self) -> CorrelationParams {
+    fn correlation_params(&mut self) -> CorrelationParams {
         let fs = self.config.fs;
         // Keep the conversion through sample spacing for bitwise compatibility.
         let spc_s = self.config.early_late_spc * fs / self.code_freq_chips_per_s;
         let (s, c) = (TAU * self.carrier_phase_rad).sin_cos();
         let (ds, dc) = (TAU * self.carrier_freq_hz / fs).sin_cos();
-        CorrelationParams {
+        let params = CorrelationParams {
             carrier: Complex::new(c, -s),
             rotation: Complex::new(dc, -ds),
             step: self.code_freq_chips_per_s / fs,
             spacing: spc_s / fs * self.code_freq_chips_per_s,
+        };
+        self.replica = Some((self.sample_counter, self.code_phase_chips, params));
+        params
+    }
+
+    /// Integrate extra monitoring taps on demand, using the exact replica at
+    /// the start of the last tracking window. Negative delay follows Early.
+    pub(crate) fn monitor(
+        &self,
+        start: u64,
+        samples: &[Complex<f64>],
+        delays: &[f64],
+    ) -> Option<([f64; 2], Vec<Complex<f64>>)> {
+        let (stamp, mut phase, params) = self.replica?;
+        if start != stamp
+            || samples.len() as u64 != self.sample_counter.checked_sub(stamp)?
+            || samples.is_empty()
+            || !(1..=81).contains(&delays.len())
+            || !delays.iter().all(|d| (-2.0..=2.0).contains(d))
+        {
+            return None;
         }
+        let mut carrier = params.carrier;
+        let mut taps = vec![Complex::default(); delays.len()];
+        let len = CODE_LENGTH as f64;
+        for block in samples.chunks(CARRIER_RENORMALIZATION_INTERVAL_SAMPLES) {
+            for sample in block {
+                let wiped = complex_mul_fma(*sample, carrier);
+                for (tap, delay) in taps.iter_mut().zip(delays) {
+                    let p = phase + delay;
+                    let wrapped = if p < 0. {
+                        p + len
+                    } else if p >= len {
+                        p - len
+                    } else {
+                        p
+                    };
+                    // A tiny negative phase may round to a full period on wrap.
+                    let index = wrapped as usize;
+                    *tap += wiped * self.chips[if index == CODE_LENGTH { 0 } else { index }];
+                }
+                phase += params.step;
+                if phase >= len {
+                    phase -= len;
+                }
+                carrier = complex_mul_fma(carrier, params.rotation);
+            }
+            if block.len() == CARRIER_RENORMALIZATION_INTERVAL_SAMPLES {
+                carrier /= carrier.norm();
+            }
+        }
+        Some((self.sides_i, taps))
     }
 
     fn advance_carrier(&mut self, samples: usize) {
@@ -558,6 +616,91 @@ impl DllPllTracking {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_matches_loop_and_detects_a_delayed_replica_without_advancing_ncos() {
+        let n = CODE_LENGTH * 8;
+        let config = TrackingConfig {
+            fs: n as f64 * 1000.,
+            ..Default::default()
+        };
+        let delays: Vec<_> = (-12..=12).map(|x| x as f64 / 8.).collect();
+        for echo in [0., 0.8] {
+            let mut tracker = DllPllTracking::new(3, 0., 0., config.clone(), 81);
+            let mut control = DllPllTracking::new(3, 0., 0., config.clone(), 81);
+            let chip = |i: usize| f64::from(PRN_CODES[3][(i / 8) % CODE_LENGTH]);
+            let samples: Vec<_> = (0..n)
+                .map(|i| Complex::new(chip(i) + echo * chip(i + n - 10), 0.))
+                .collect();
+            let out = tracker.process(&samples);
+            assert_eq!(out, control.process(&samples));
+            assert!(tracker.monitor(80, &samples, &delays).is_none());
+            assert!(tracker.monitor(81, &samples[..n - 1], &delays).is_none());
+            let (_, a) = tracker.monitor(81, &samples, &delays).unwrap();
+            assert_eq!(a[12], out.prompt);
+            assert_eq!(a[8].norm(), out.early_mag);
+            assert_eq!(a[16].norm(), out.late_mag);
+            if echo == 0. {
+                assert!(a.iter().eq(a.iter().rev()));
+            } else {
+                assert!(a[2].norm() > a[1].norm() && a[2].norm() > a[3].norm());
+                assert!(a[2].norm() > 5. * a[22].norm());
+            }
+            assert_eq!(tracker.process(&samples), control.process(&samples));
+            assert!(tracker.monitor(81, &samples, &delays).is_none());
+        }
+    }
+
+    #[test]
+    #[ignore = "set GNSSCOPE_LABSAT4_IQ to the LabSat 4 L1 Int8 IQ recording"]
+    fn profile_real_iq_matches_independent_direct_sum() {
+        use crate::io::{IqFormat, IqReader};
+        let path = std::path::PathBuf::from(std::env::var_os("GNSSCOPE_LABSAT4_IQ").unwrap());
+        let mut input = IqReader::open(&path, IqFormat::Int8).unwrap();
+        let n = 10_230;
+        let fs = n as f64 * 1000.;
+        let mut samples = vec![Complex::default(); n];
+        let config = TrackingConfig {
+            fs,
+            ..Default::default()
+        };
+        let mut acq = crate::acquisition::PcpsAcquisition::new(crate::acquisition::PcpsConfig {
+            fs,
+            ..Default::default()
+        });
+        assert_eq!(input.read(&mut samples, n).unwrap(), n);
+        let hit = acq.acquire(30, &samples);
+        assert!(hit.detected);
+        let mut tracker = DllPllTracking::new(30, hit.doppler_hz, hit.code_phase_chips, config, 0);
+        let delays: Vec<_> = (-30..=30).map(|k| k as f64 * 0.05).collect();
+        let mut max_error = 0.0f64;
+        for k in 0..12 {
+            if k > 0 {
+                assert_eq!(input.read(&mut samples, n).unwrap(), n);
+            }
+            let (initial, step) = (tracker.code_phase_chips, tracker.code_freq() / fs);
+            let (phase, freq) = (tracker.carrier_phase_rad(), tracker.carrier_freq_hz());
+            let output = tracker.process(&samples);
+            let (_, taps) = tracker.monitor((k * n) as u64, &samples, &delays).unwrap();
+            assert_eq!(taps[30], output.prompt);
+            for (delay, tap) in delays.iter().zip(taps) {
+                let mut code = initial;
+                let mut sum = Complex::<f64>::default();
+                for (j, x) in samples.iter().enumerate() {
+                    let pos = ((code + delay).floor() as isize).rem_euclid(CODE_LENGTH as isize);
+                    let angle = -TAU * (phase + j as f64 * freq / fs);
+                    sum += *x * Complex::from_polar(f64::from(PRN_CODES[30][pos as usize]), angle);
+                    code += step;
+                    if code >= CODE_LENGTH as f64 {
+                        code -= CODE_LENGTH as f64;
+                    }
+                }
+                max_error = max_error.max((tap - sum).norm());
+            }
+        }
+        println!("G31, 732 complex taps, max absolute error {max_error:e}");
+        assert!(max_error < 1e-6);
+    }
 
     #[test]
     fn paired_correlations_match_scalar_at_wrap_and_renormalization() {

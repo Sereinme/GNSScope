@@ -4,6 +4,43 @@ use gnss_core::receiver::{CnavQuality, StreamingPvtConfig};
 use rune::TextEdit;
 use serde::{Deserialize, Serialize};
 
+/// Absent in pre-0.8.6 records. A new L1 draft explicitly selects Standard.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProfileGrid {
+    #[default]
+    Off,
+    Standard,
+    Wide,
+    Fine,
+    WideFine,
+}
+
+impl ProfileGrid {
+    pub fn off(&self) -> bool {
+        *self == Self::Off
+    }
+    pub fn step(self) -> f64 {
+        if matches!(self, Self::Fine | Self::WideFine) {
+            0.05
+        } else {
+            0.1
+        }
+    }
+    pub fn radius(self) -> f64 {
+        if matches!(self, Self::Wide | Self::WideFine) {
+            1.5
+        } else {
+            1.
+        }
+    }
+    pub fn delays(self) -> impl ExactSizeIterator<Item = f64> {
+        let n = (self.radius() / self.step()).round() as i32;
+        let count = if self.off() { 0 } else { (2 * n + 1) as usize };
+        (0..count).map(move |i| (i as i32 - n) as f64 * self.step())
+    }
+}
+
 /// Stable names shared by presets, archived epochs and CSV exports.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -116,6 +153,8 @@ pub struct Settings {
     pub reacquisition_interval_ms: u64,
     pub prns_per_scan: usize,
     pub spacing_chips: f64,
+    #[serde(skip_serializing_if = "ProfileGrid::off")]
+    pub profile_grid: ProfileGrid,
     pub cn0_samples: usize,
     pub cn0_alpha: f64,
     pub min_pll_lock: f64,
@@ -158,6 +197,7 @@ impl Default for Settings {
             reacquisition_interval_ms: config.acquisition.reacq_interval_ms,
             prns_per_scan: config.acquisition.max_acq_prns_per_scan,
             spacing_chips: config.tracking.early_late_spc,
+            profile_grid: ProfileGrid::Off,
             cn0_samples: config.tracking.cn0_samples,
             cn0_alpha: config.tracking.cn0_smoother_alpha,
             min_pll_lock: config.channel_admission.min_pll_lock_metric,
@@ -566,6 +606,7 @@ impl Default for Draft {
     fn default() -> Self {
         let settings = Settings {
             duration_ms: 120_000,
+            profile_grid: ProfileGrid::Standard,
             prn: 0,
             doppler_step_hz: 250.0,
             enable_carrier_smoothing: true,

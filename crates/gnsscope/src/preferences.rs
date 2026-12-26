@@ -201,6 +201,10 @@ impl SettingsWindow {
         self.failed = failed;
         self.prefs = prefs;
         self.update_preferences_changed(previous);
+        // The settings frame can redraw before the workbench processes its update.
+        if previous.language != prefs.language {
+            i18n::install_native(prefs.language);
+        }
         tx.set_color_scheme(prefs.scheme.native());
         tx.set_title(prefs.language.choose("Settings", "设置"));
     }
@@ -222,6 +226,7 @@ impl SettingsWindow {
                         next.language
                             .choose("GNSScope · Signal Workbench", "GNSScope · 信号工作台"),
                     );
+                    #[cfg(target_os = "macos")]
                     s.localize_menus();
                 }
             });
@@ -267,8 +272,8 @@ pub fn attach(
         visible: false,
         ..Default::default()
     });
-    #[cfg(target_os = "macos")]
-    let child = child.titlebar(rune::Titlebar::new(workbench::TITLEBAR_HEIGHT));
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    let child = child.titlebar(workbench::TITLEBAR);
     app.window(child).0
 }
 
@@ -290,9 +295,8 @@ impl State {
             window.open();
         }
     }
-    pub fn localize_menus(&self) {
-        i18n::install_native(self.ui.language);
-        #[cfg(target_os = "macos")]
+    #[cfg(target_os = "macos")]
+    fn localize_menus(&self) {
         if let Some(handle) = &self.handle
             && let Err(e) = handle.set_menu([menu_item(self.ui.language)])
         {

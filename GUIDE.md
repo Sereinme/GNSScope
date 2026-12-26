@@ -24,7 +24,7 @@ The L5 screenshots use synthetic IQ with strict health checks. [Sky recording an
 - **Linux x86_64** — The DEB and `tar.gz` require glibc 2.35 or later (`libc6 >= 2.35` on Debian and Ubuntu) and a working Vulkan driver. CI checked the unpacked packages on Ubuntu 22.04.
 - **Windows x64** — The installer and portable ZIP have no publisher signature.
 
-For a manual download, compare the file with [SHA256SUMS for v0.8.5](https://github.com/Sereinme/GNSScope/releases/download/v0.8.5/SHA256SUMS) or the checksum list for the version you chose. The [verification command](docs/qa.md#release-verification) checks all six downloads without installing them.
+For a manual download, compare the file with [SHA256SUMS for v0.8.6](https://github.com/Sereinme/GNSScope/releases/download/v0.8.6/SHA256SUMS) or the checksum list for the version you chose. The [verification command](docs/qa.md#release-verification) checks all six downloads without installing them.
 
 The workspace builds one desktop application, [GNSScope on Rune](crates/gnsscope/Cargo.toml). To run from source, install stable Rust and Git, plus Xcode Command Line Tools on macOS. From the repository root, run the following command.
 
@@ -160,6 +160,20 @@ Check the selected run and cursor, then seek to the last L5 epoch after restarti
 ## Reproduce a figure
 
 In the built-in simulation, open **Signal**. Press `W` for the [waterfall](docs/screenshots/v080/waterfall.png) and `P` for **Peak hold**. Hover to inspect a bin's frequency, sample time and power. In **Tracking**, select G16 and follow its correlator magnitudes across the loss of lock. Use the export control beside a plot to save SVG, PDF, 300 dpi PNG, interval CSV or a JSON settings report. See [export semantics](docs/ui-architecture.md#research-figures) for units and missing samples.
+
+### Inspect a tracking profile
+
+1. Start a new GPS L1 C/A file analysis. Under **Tracking**, keep **Correlation profile** at ±1 chip and 0.10 chip spacing for 21 complex samples per stored channel and epoch. Choose ±1.5 chips to see farther out, or 0.05 chip spacing for a finer grid. The widest fine grid stores 61 samples. The loop spacing is independent.
+2. Select a locked PRN in **Tracking** and scroll to **Correlators**. Pause processing or replay and step one saved epoch. Check the sample number in the inspector and the time above the plot. Spacing between snapshots can vary. Each profile integrates 1 ms of the original IQ. The solid line joins measured magnitudes scaled to the largest visible tap. **Ideal** adds a dashed triangle. Three dots alone show the stored loop taps.
+3. For `|E| = 8`, `|P| = 10`, `|L| = 4`, **Δ ratio** is `(8 − 4) / 10 = +0.4`. The table shows `(8 − 4) / (8 + 4) = +33.3%`. With signed `IE = −5`, `IP = −6` and `IL = −2`, **Delta (I)** is `+0.5` and **Ratio (I)** is `7/6`. All three SQM traces require confirmed lock. These values describe the correlation shape and cannot identify a cause on their own.
+4. Use **Export saved correlation taps** for delay, magnitude and signed I/Q. Export **Signal quality** separately for the time series. The [worked example](docs/validation/0.8.6/tracking.md) pairs two frames with an export. Old runs, sampling turned off and the 32 MiB per-run numeric limit leave only the original taps. A valid amplitude Δ ratio remains available. Reprocess the original IQ to obtain additional taps in a new run.
+
+### Reuse a figure preset and export a batch
+
+1. Open the export control beside a C/N₀ plot in **Run comparison**. Set X to 40–70 s and Y to 20–55 dB-Hz. Choose a size, toggle **Grayscale**, **Bold lines** or **Grid**, then select **Save preset**. Saving replaces the one figure preset in this library. **Reset** clears the current edits and leaves the saved preset available.
+2. Restart and choose **Apply preset** on another C/N₀ plot with the same time basis. A matching plot restores both ranges. On another metric or time basis only size and style apply. Check the time origin before comparing two recordings.
+3. Choose **All 5 formats** and give the JSON manifest a new name, such as `trial.json`. The same folder receives `trial-cn0.svg`, `.pdf`, `.png`, `.csv` and `.json`. The numbered **plots · SVG** button exports every available comparison plot, up to ten. Other time plots share the chosen time range and use automatic Y limits. The trajectory keeps its own axes in meters. Starting from the trajectory leaves the time plots on the full comparison interval.
+4. Open the manifest to check each file, its status, the units, settings and first and last samples per series. A conflict leaves the existing file untouched. Cancelling keeps completed files and lists unfinished items as cancelled. Use a fresh manifest name to retry. A single-file export follows the normal save dialog.
 
 **Run comparison** reduces dense figures to the output resolution. The JSON report counts every selected epoch and CSV retains individual measurements. See the [long-recording checks](docs/validation/0.8.1/README.md#research-exports).
 

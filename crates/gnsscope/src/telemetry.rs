@@ -205,6 +205,10 @@ impl IqStats {
 /// Correlator state of one tracked channel at a stored epoch.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TrackDiag {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<Arc<Profile>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub profile_limited: bool,
     pub prn: u8,
     /// Prompt correlator output (I, Q) in receiver units.
     pub prompt: [f32; 2],
@@ -214,6 +218,48 @@ pub struct TrackDiag {
     pub dll_error: f32,
     pub pll_lock: f32,
     pub ms_in_bit: u8,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Profile {
+    pub grid: crate::config::ProfileGrid,
+    pub sides_i: [f32; 2],
+    pub iq: Vec<[f32; 2]>,
+}
+
+impl TrackDiag {
+    pub fn measured(&self) -> Option<&Profile> {
+        self.profile.as_deref().filter(|p| {
+            !p.grid.off()
+                && p.iq.len() == p.grid.delays().len()
+                && p.iq
+                    .iter()
+                    .flatten()
+                    .chain(&p.sides_i)
+                    .all(|v| v.is_finite())
+        })
+    }
+
+    /// Dimensionless amplitude asymmetry, in-phase Delta and in-phase Ratio.
+    /// The caller must check the receiver's lock at this exact epoch.
+    pub fn sqm(&self) -> [Option<f64>; 3] {
+        let [i, q] = self.prompt.map(f64::from);
+        let (e, l) = (f64::from(self.early), f64::from(self.late));
+        let p = i.hypot(q);
+        if ![p, e, l].iter().all(|v| v.is_finite() && *v >= 0.) {
+            return [None; 3];
+        }
+        let floor = 1e-6 * p.max(e).max(l).max(1.);
+        let mut result = [(p > floor).then(|| (e - l) / p), None, None];
+        if i.abs() > floor
+            && let Some(profile) = self.measured()
+        {
+            let [ei, li] = profile.sides_i.map(f64::from);
+            result[1] = Some((ei - li) / i);
+            result[2] = Some((ei + li) / i);
+        }
+        result
+    }
 }
 
 /// Best result of the acquisition scans for one PRN since the previous stored epoch.
@@ -467,12 +513,10 @@ impl Telemetry {
         extras: Extras,
     ) -> Self {
         let observations = runner.pseudorange_epoch_at_latest_sample();
-        let snapshot = runner.state_snapshot();
         let mut current = BTreeSet::new();
         let mut tracks = Vec::new();
-        let satellites = snapshot
-            .channels
-            .into_iter()
+        let satellites = runner
+            .channel_snapshots()
             .map(|snap| {
                 let tracked = tracking[snap.prn as usize].filter(|_| snap.tracking_active);
                 let observable = observations.as_ref().and_then(|epoch| {
@@ -676,6 +720,8 @@ fn track_diag(entry: &StreamingTrackingUpdate) -> Option<TrackDiag> {
         .iter()
         .all(|value| value.is_finite())
         .then_some(TrackDiag {
+            profile: None,
+            profile_limited: false,
             prn: entry.prn,
             prompt: [output.prompt.re as f32, output.prompt.im as f32],
             early: output.early_mag as f32,

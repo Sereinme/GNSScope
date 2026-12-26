@@ -202,25 +202,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Link the application icon into the Rune executable
-        shell: pwsh
+      - name: Build the Rune executable with the application icon
         env:
-          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
-        run: |
-          $rc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\rc.exe" | Sort-Object FullName -Descending | Select-Object -First 1
-          if (-not $rc) { throw 'Windows SDK resource compiler not found' }
-          $res = Join-Path $env:RUNNER_TEMP 'GNSScope.res'
-          Push-Location packaging/windows
-          & $rc.FullName /nologo /fo $res GNSScope.rc
-          if ($LASTEXITCODE -ne 0) { throw 'Icon compilation failed' }
-          Pop-Location
           # Keep the static CRT flag off host build scripts and procedural macros.
-          cargo rustc --locked --release --target x86_64-pc-windows-msvc -p gnsscope --bin gnsscope -- "-Clink-arg=$res"
-          if ($LASTEXITCODE -ne 0) { throw 'Rune build failed' }
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
+        run: cargo build --locked --release --target x86_64-pc-windows-msvc -p gnsscope --bin gnsscope
       - name: Check Windows update selection and installer integrity
         env:
           CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
-        run: 'cargo test --release --locked --target x86_64-pc-windows-msvc -p gnsscope --bin gnsscope updates::'
+        run: 'cargo test --release --locked --target x86_64-pc-windows-msvc -p gnsscope --bin gnsscope -- updates:: windows_titlebar'
       - name: Build installer and portable archive
         shell: pwsh
         run: |
@@ -270,12 +260,20 @@ jobs:
             if ($imports -match '^\s*(vcruntime|msvcp|msvcr|concrt|vcomp)\d\S*\.dll\s*$') { throw "External MSVC runtime required by $exe" }
           }
           $installed = Join-Path $env:RUNNER_TEMP 'installed'
-          $process = Start-Process -FilePath $setup.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/DIR=$installed" -PassThru -Wait
+          $process = Start-Process -FilePath $setup.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/TASKS=desktopicon',"/DIR=$installed" -PassThru -Wait
           if ($process.ExitCode -ne 0) { throw "Silent install exited $($process.ExitCode)" }
           $installedExe = Join-Path $installed 'GNSScope.exe'
           if (-not (Test-Path $installedExe)) { throw 'Silent install did not place GNSScope.exe' }
           if (-not (Test-Path (Join-Path $installed 'unins000.dat'))) { throw 'Missing Inno Setup update marker' }
           if ((Get-FileHash $installedExe).Hash -ne (Get-FileHash $env:GNSSCOPE_EXE).Hash) { throw 'Installed executable differs from built executable' }
+          $shell = New-Object -ComObject WScript.Shell
+          foreach ($folder in 'Programs', 'DesktopDirectory') {
+            $link = Join-Path ([Environment]::GetFolderPath($folder)) 'GNSScope.lnk'
+            if (-not (Test-Path $link)) { throw "Missing $folder shortcut" }
+            $shortcut = $shell.CreateShortcut($link)
+            if ($shortcut.TargetPath -ne $installedExe -or ($shortcut.IconLocation -replace ',\s*0$', '') -ne $installedExe) { throw "Wrong $folder shortcut or icon" }
+            Write-Host "$folder shortcut targets the installed application and its first icon"
+          }
           python -B scripts/check-release-smoke.py --binary $installedExe --upgrade-stage verify --output-dir "$env:RUNNER_TEMP/upgrade-windows"
       - name: Run Windows release smoke (headless)
         # Headless --snap needs no interactive desktop; Rune selects the software WARP
@@ -285,6 +283,23 @@ jobs:
           python -B scripts/check-release-smoke.py --binary "$env:RUNNER_TEMP/check/GNSScope.exe" --output-dir "$env:RUNNER_TEMP/smoke-windows"
           if ($LASTEXITCODE -ne 0) { throw 'Windows portable smoke failed' }
           python -B scripts/check-release-smoke.py --binary "$env:RUNNER_TEMP/installed/GNSScope.exe" --output-dir "$env:RUNNER_TEMP/smoke-windows-installed"
+      - name: Verify Windows title bars and live window icons
+        shell: pwsh
+        run: |
+          foreach ($kind in 'check', 'installed') {
+            python -X utf8 -B scripts/check-windows-frame.py --binary "$env:RUNNER_TEMP/$kind/GNSScope.exe" --output-dir "$env:RUNNER_TEMP/windows-frame/$kind"
+            if ($LASTEXITCODE -ne 0) { throw "Windows frame verification failed for $kind" }
+          }
+      - name: Save candidate title bar evidence
+        if: always() && github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-frame
+          path: |
+            ${{ runner.temp }}/windows-frame/*/*.png
+            ${{ runner.temp }}/windows-frame/*/*.json
+            ${{ runner.temp }}/windows-frame/*/window.log
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
           name: gnsscope-windows-x86_64

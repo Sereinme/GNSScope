@@ -181,6 +181,7 @@ const MAX_EVENT_EPOCHS: usize = 500;
 /// Acquisition records kept in one run; later scans keep only detections.
 const MAX_ACQ_RECORDS: usize = 1_200;
 const ACQ_PER_EPOCH: usize = 12;
+const PROFILE_BYTES: usize = 32 << 20;
 
 #[cfg(test)]
 pub fn process(
@@ -246,7 +247,7 @@ pub fn process_live(
         progress(samples, &run);
         return Ok(Some(run));
     }
-    run_receiver(source, settings, cancelled, progress)
+    run_receiver(source, settings, cancelled, progress, PROFILE_BYTES)
 }
 
 /// Events and acquisition results gathered since the last stored epoch.
@@ -335,6 +336,7 @@ fn run_receiver(
     settings: Settings,
     cancelled: &AtomicBool,
     mut progress: impl FnMut(usize, &Run),
+    profile_bytes: usize,
 ) -> Result<Option<Run>, String> {
     let mut config = settings.receiver();
     let samples_per_ms = settings.samples_per_ms();
@@ -369,6 +371,10 @@ fn run_receiver(
     let mut event_epochs = 0;
     let mut acquisition_records = 0;
     let mut grid_capture = GridCapture::default();
+    let delays: Vec<_> = settings.profile_grid.delays().collect();
+    // Bound added complex f32 payload even at a 1 ms PVT interval. Live
+    // updates share the arrays with the worker through Arc.
+    let mut profiles_left = profile_bytes / ((delays.len() + 1) * size_of::<[f32; 2]>());
 
     for ms in 0..max_ms {
         if cancelled.load(Ordering::Relaxed) {
@@ -490,11 +496,11 @@ fn run_receiver(
                 _ => {}
             }
         }
-        for snap in runner.state_snapshot().channels {
-            let now = Channel::from(snap.state);
-            let before = std::mem::replace(&mut previous[usize::from(snap.prn)], now);
+        for (prn, state) in runner.channels().states() {
+            let now = Channel::from(state);
+            let before = std::mem::replace(&mut previous[usize::from(prn)], now);
             if now != before
-                && let Some(text) = transition(snap.prn, before, now)
+                && let Some(text) = transition(prn, before, now)
             {
                 pending.event(text);
             }
@@ -524,7 +530,31 @@ fn run_receiver(
                 events: std::mem::take(&mut pending.events),
                 nav: nav.snapshot(),
             };
-            let telemetry = Telemetry::capture_with(&runner, &tracking, pvt, extras);
+            let mut telemetry = Telemetry::capture_with(&runner, &tracking, pvt, extras);
+            if !delays.is_empty() && count == samples_per_ms {
+                let count = profiles_left.min(telemetry.tracks.len());
+                let (included, limited) = telemetry.tracks.split_at_mut(count);
+                for track in limited {
+                    track.profile_limited = true;
+                }
+                let prns: Vec<_> = included.iter().map(|v| v.prn).collect();
+                let profiles =
+                    runner.tracking_profiles(&prns, run.samples as u64, samples, &delays);
+                for (track, result) in included.iter_mut().zip(profiles) {
+                    if let Some(result) = result {
+                        profiles_left -= 1;
+                        track.profile = Some(std::sync::Arc::new(crate::telemetry::Profile {
+                            grid: settings.profile_grid,
+                            sides_i: result.sides_i.map(|v| v as f32),
+                            iq: result
+                                .taps
+                                .into_iter()
+                                .map(|c| [c.re as f32, c.im as f32])
+                                .collect(),
+                        }));
+                    }
+                }
+            }
             run.epochs.push(Epoch {
                 start_sample: run.samples,
                 samples: count,
@@ -630,6 +660,164 @@ fn reference_sample(index: usize, settings: Settings, noise: &mut u32) -> Comple
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_limit_keeps_whole_profiles_and_marks_every_subsequent_gap() {
+        use crate::config::ProfileGrid;
+        let settings = Settings {
+            profile_grid: ProfileGrid::Standard,
+            ..Default::default()
+        };
+        let run = run_receiver(
+            Source::Reference,
+            settings,
+            &AtomicBool::new(false),
+            |_, _| {},
+            2 * 22 * size_of::<[f32; 2]>() - 1,
+        )
+        .unwrap()
+        .unwrap();
+        let replay: Run = serde_json::from_slice(&serde_json::to_vec(&run).unwrap()).unwrap();
+        let mut tracks = replay.epochs.iter().flat_map(|e| &e.telemetry.tracks);
+        let first = tracks.next().unwrap();
+        assert_eq!(first.measured().unwrap().iq.len(), 21);
+        assert!(!first.profile_limited);
+        let rest: Vec<_> = tracks.collect();
+        assert!(!rest.is_empty());
+        assert!(
+            rest.iter()
+                .all(|t| t.profile_limited && t.profile.is_none() && t.sqm()[1..] == [None, None])
+        );
+    }
+
+    #[test]
+    fn profile_sampling_preserves_every_epoch_and_old_snapshots() {
+        use crate::config::ProfileGrid;
+        let run = |profile_grid| {
+            process(
+                Source::Reference,
+                Settings {
+                    profile_grid,
+                    ..Default::default()
+                },
+                &AtomicBool::new(false),
+                |_| {},
+            )
+            .unwrap()
+            .unwrap()
+        };
+        let legacy = serde_json::to_vec(&run(ProfileGrid::Off)).unwrap();
+        let old: Run = serde_json::from_slice(&legacy).unwrap();
+        assert!(
+            old.epochs
+                .iter()
+                .flat_map(|e| &e.telemetry.tracks)
+                .all(|v| v.profile.is_none())
+        );
+        for grid in [
+            ProfileGrid::Standard,
+            ProfileGrid::Wide,
+            ProfileGrid::Fine,
+            ProfileGrid::WideFine,
+        ] {
+            let mut current = run(grid);
+            let encoded = serde_json::to_vec(&current).unwrap();
+            let replay: Run = serde_json::from_slice(&encoded).unwrap();
+            let tracks: Vec<_> = replay
+                .epochs
+                .iter()
+                .flat_map(|e| &e.telemetry.tracks)
+                .collect();
+            assert!(!tracks.is_empty());
+            for track in tracks {
+                let p = track.measured().unwrap();
+                assert_eq!(p.grid, grid);
+                assert_eq!(p.iq[p.iq.len() / 2], track.prompt);
+            }
+            for track in current
+                .epochs
+                .iter_mut()
+                .flat_map(|e| &mut e.telemetry.tracks)
+            {
+                track.profile = None;
+            }
+            assert_eq!(serde_json::to_vec(&current).unwrap(), legacy);
+        }
+    }
+
+    #[test]
+    #[ignore = "set GNSSCOPE_LABSAT4_IQ to the LabSat 4 L1 Int8 IQ recording"]
+    fn profile_labsat_serial_parallel_and_off_match() {
+        use crate::config::ProfileGrid;
+        let path = PathBuf::from(std::env::var_os("GNSSCOPE_LABSAT4_IQ").unwrap());
+        let run = |profile_grid, parallel| {
+            let settings = Settings {
+                profile_grid,
+                parallel_acquisition: parallel,
+                parallel_tracking: parallel,
+                sample_rate_hz: 10_230_000,
+                ..crate::Draft::default().settings().unwrap()
+            };
+            let start = std::time::Instant::now();
+            let output = process(
+                Source::File {
+                    path: path.clone(),
+                    format: IqFormat::Int8,
+                },
+                settings,
+                &AtomicBool::new(false),
+                |_| {},
+            )
+            .unwrap()
+            .unwrap();
+            let elapsed = start.elapsed();
+            let bytes = serde_json::to_vec(&output).unwrap().len();
+            let profiles = output
+                .epochs
+                .iter()
+                .flat_map(|e| &e.telemetry.tracks)
+                .filter(|v| v.measured().is_some())
+                .count();
+            println!(
+                "{profile_grid:?} parallel={parallel} time={elapsed:?} bytes={bytes} profiles={profiles} epochs={} fixes={}",
+                output.epochs.len(),
+                output
+                    .epochs
+                    .iter()
+                    .filter(|e| e.telemetry.position.is_some())
+                    .count()
+            );
+            assert_eq!(profiles > 0, !profile_grid.off());
+            output
+        };
+        let baseline = run(ProfileGrid::Off, true);
+        let mut monitored = run(ProfileGrid::Standard, true);
+        if std::env::var_os("GNSSCOPE_PROFILE_TIMINGS").is_some() {
+            for grid in [
+                ProfileGrid::Standard,
+                ProfileGrid::Off,
+                ProfileGrid::Off,
+                ProfileGrid::Standard,
+            ] {
+                let reference = if grid.off() { &baseline } else { &monitored };
+                assert!(
+                    serde_json::to_vec(&run(grid, true)).unwrap()
+                        == serde_json::to_vec(reference).unwrap()
+                );
+            }
+        }
+        let serial = run(ProfileGrid::Standard, false);
+        assert!(serde_json::to_vec(&monitored).unwrap() == serde_json::to_vec(&serial).unwrap());
+        for track in monitored
+            .epochs
+            .iter_mut()
+            .flat_map(|e| &mut e.telemetry.tracks)
+        {
+            let p = track.profile.take().unwrap();
+            assert_eq!(p.iq[10], track.prompt);
+        }
+        assert!(serde_json::to_vec(&monitored).unwrap() == serde_json::to_vec(&baseline).unwrap());
+    }
 
     #[test]
     fn reference_yields_a_real_capture_and_measured_spectrum() {

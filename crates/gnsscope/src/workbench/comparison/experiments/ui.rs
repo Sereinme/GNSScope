@@ -133,11 +133,17 @@ fn history(s: &State, t: Theme) -> El {
         (Some(Signal::L5), "l5", "L5 Q5 / I5"),
     ] {
         let active = e.signal_filter == filter;
-        let item =
-            text_segment(t, format!("experiments-filter-{key}"), title, active).help(l.choose(
-                "Filter completed runs by GPS signal and stored component",
-                "按 GPS 信号及已存分量筛选已完成运行",
-            ));
+        let item = text_segment(
+            t,
+            "experiments-filter",
+            format!("experiments-filter-{key}"),
+            title,
+            active,
+        )
+        .help(l.choose(
+            "Filter completed runs by GPS signal and stored component",
+            "按 GPS 信号及已存分量筛选已完成运行",
+        ));
         signals = signals.child(activate_button(item, move |s, _| {
             s.experiments.signal_filter = filter;
             s.experiments.page = 0
@@ -362,13 +368,13 @@ fn controls(s: &State, t: Theme) -> El {
         }
         let active = p.gps == gps;
         let ink = if active { t.ink } else { t.muted };
+        let item = crate::workbench::controls::segment_target(t)
+            .label(title)
+            .help(title)
+            .child(icon.draw(14., ink))
+            .child(literal(title, NAV_DETAIL, ink).group_color(t.ink));
         modes = modes.child(activate_button(
-            crate::workbench::controls::segment_item(t, active)
-                .key(key)
-                .label(title)
-                .help(title)
-                .child(icon.draw(14., ink))
-                .child(literal(title, NAV_DETAIL, ink).group_color(t.ink)),
+            crate::workbench::controls::sliding(item, t, "experiments-time", key, active),
             move |s, _| {
                 if s.experiments.prefs.gps != gps {
                     s.experiments.prefs.gps = gps;

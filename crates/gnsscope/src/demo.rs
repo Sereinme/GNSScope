@@ -253,6 +253,8 @@ pub fn run() -> Run {
                         let prompt = amplitude * correlation(one_chip[lane], wobble);
                         let angle = 0.1 * (time * 2.1 + phase).sin();
                         tracks.push(TrackDiag {
+                            profile: None,
+                            profile_limited: false,
                             prn,
                             prompt: [(prompt * angle.cos()) as f32, (prompt * angle.sin()) as f32],
                             early: early as f32,
