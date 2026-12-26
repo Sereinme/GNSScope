@@ -131,6 +131,8 @@ The variables above stand for actual executable and fixture paths. Check the sel
 
 ## Release verification
 
+The [0.8.7 candidate report](validation/0.8.7/README.md) records the manual build, receiver checks, previous-version updater tests and missing inputs. It lists candidate package hashes separately from public release checksums.
+
 Run the [release checklist](releases/README.md) against the actual tag. A current `gh` with `attestation verify` and read access to GitHub is required. The following example uses the reviewed 0.8.6 commit and works after a newer version becomes Latest.
 
 ```sh

@@ -99,6 +99,18 @@ python3 -B scripts/l2c_texcup.py admission target/texcup/rx1/symbols.csv target/
 python3 -B scripts/l2c_texcup.py admission target/texcup/rx1/symbols.csv "$DESKTOP"
 ```
 
+## 新旧预设互读
+
+用 0.8.6 正式包和 [0.8.7 候选包](README.md)分别打开新建分析，共启动 20 次，均使用隔离库。先核对导入前后的源文件，再检查界面和另存的 JSON。旧格式中继承自 L1 C/A 的一部分字段过去未参与 CNAV 计算。[新版预设](../../adr/0003-sqlite-processing-run-library.md#cnav-clocks-and-saved-settings-in-087)区分实际生效的参数和这些旧值。例如，旧文件的捕获窗写作 10 ms，重新保存后 L2C 为 40 ms，L5 为 12 ms。原文件和已完成记录保持不变。
+
+| 预设 | 核对方法与结果 |
+| --- | --- |
+| L2C 版本 3、L5 版本 5 | 在 0.8.6 导出，候选版载入再保存。确认默认值按接收机实际行为写出，L5 保留 L1 参考策略。 |
+| L2C 版本 6、L5 版本 7 | 两个版本分别修改速度残差上限，交换预设并另存。另存结果均与读取方自己生成的文件逐字节相同。四次重跑均处理完整 LabSat 4 录制，L5 使用研究策略。 |
+| L2C、L5 版本 8 和 13 | 将新版跟踪设置和变采样率设置分别交给 0.8.6。四次均提示不支持此版本，库中未创建记录。 |
+
+四次重跑的逐星 CSV 均与上表速度残差门限用例逐字节相同。L2C 的 SHA-256 为 `15b2235cdce32f92ac2eecac89b5c9a35a72aad3362fbe9844fea323007116cf`，L5 为 `c245c8d43295c28958a36933d63e96fdbf5d15f0d2ab713bb29988811c0b250e`。
+
 ## 滤波、归档与边界
 
 [`cnav-filters`](../../../scripts/check-cnav-filters.py) 将启用 Hatch 和 Kalman 的运行与未滤波运行逐行对照。原始 WLS、每星伪距、入解集合和健康策略一致。L2C 保留 334 次定位，其中 333 次有通过检查的 Hatch 候选。严格 L5 天空实录始终没有合格伪距。动态仿真保留 115 次定位，112 次有 Hatch 候选，三个连续区间分别从原始解开始。无原始解时不补点。Kalman 选中时，几何与残差取自输入的 WLS 解。
