@@ -1,3 +1,4 @@
+pub mod b1i;
 pub mod cnav;
 pub mod decoder;
 pub mod ephemeris;

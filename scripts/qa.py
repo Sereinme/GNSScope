@@ -47,6 +47,12 @@ def catalog(args, out):
     l5 = qa.LABSAT / 'File_L5.dat'
     component = BUILD / 'examples' / ('component_iq' + EXE)
     component_check = (*PYTHON, SCRIPTS / 'check-component-iq.py', '--binary', component)
+    b1i = BUILD / 'examples' / ('b1i_pvt' + EXE)
+    b1i_dir = Path(os.environ.get('GNSSCOPE_B1I_DIR', qa.FIXTURES / 'data/b1i')).resolve()
+    sjtu = b1i_dir / 'SJTU_Beidou2-B1.dat'
+    bkg = b1i_dir / 'BRDC00WRD_R_20172400000_01D_CN.rnx.gz'
+    fgi = Path(os.environ.get('GNSSCOPE_FGI_B1I', b1i_dir / 'rawData_BeiDouB1_Chapter5_7.dat')).resolve()
+    b1i_check = (*PYTHON, SCRIPTS / 'check-b1i.py', '--binary', b1i)
     pocket = Path(os.environ.get('S1_REFERENCE', qa.LEGACY / 'signals/pocket.py'))
     legacy = (qa.DEMO, qa.L1, qa.OBSERVATIONS, qa.CM, l2)
     version = ('--expect-version', args.expect_version) if args.expect_version else ()
@@ -136,6 +142,12 @@ def catalog(args, out):
                               (pocket,), (component,), summary='json'),
         'l1c-sky': Check((*component_check, '--sky', l1, '--out', out / 'l1c-sky'),
                          (pocket, l1, l1.with_suffix('.ini')), (component,), summary='json'),
+        'b1i-sjtu': Check((*b1i_check, '--case', 'sjtu', '--input', sjtu, '--out', out / 'b1i-sjtu'),
+                          (sjtu, sjtu.with_suffix('.sdrx')), (b1i,), summary='json'),
+        'b1i-fgi': Check((*b1i_check, '--case', 'fgi', '--input', fgi, '--out', out / 'b1i-fgi'),
+                         (fgi,), (b1i,), summary='json'),
+        'b1i-rollover': Check((*b1i_check, '--case', 'rollover', '--input', bkg, '--out', out / 'b1i-rollover'),
+                              (bkg, pocket), (b1i,), summary='json'),
         'l1-dynamic': ignored('l1_dynamic_time', tuple(dynamic / f for f in ('five.dat', 'circle.csv', 'five.csv')), 1),
         'ls4': ignored('labsat4_packed', tuple(p.with_suffix(s) for p in pairs for s in ('.LS4', '.dat', '.ini')), 3),
         'labsat-2023': Check(('cargo', 'test', '--release', '--locked', '-p', 'gnss-core', '--no-fail-fast',
@@ -189,9 +201,9 @@ def prerequisites(name, check, planned=()):
         missing.append('hdiutil')
     if name == 's1':
         missing.extend(tool for tool in ('bash', 'shasum') if not shutil.which(tool))
-    if name in ('python', 's1', 's4'):
+    if name in ('python', 's1', 's4', 'b1i-sjtu', 'b1i-fgi'):
         missing.extend(module for module in ('numpy', 'scipy') if not importlib.util.find_spec(module))
-    if name in ('component-codes', 'component-iq', 'l1c-sky') and not importlib.util.find_spec('numpy'):
+    if name in ('component-codes', 'component-iq', 'l1c-sky', 'b1i-rollover') and not importlib.util.find_spec('numpy'):
         missing.append('numpy')
     if name == 'python' and sys.version_info < (3, 11):
         missing.append('Python 3.11+')

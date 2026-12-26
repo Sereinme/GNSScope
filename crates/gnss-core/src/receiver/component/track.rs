@@ -54,7 +54,7 @@ impl Channel {
         let t = n as f64 / fs;
         let chip = fs / f64::from(spec.code_rate_hz);
         let boc = spec.family == SignalFamily::L1C;
-        let tap = (chip * if boc { 0.10 } else { 0.25 }).round().max(1.) as i32;
+        let tap = cfg.tap_samples() as i32;
         let freq = (cfg.if_hz + self.hz) / fs;
         let mut osc = Z::from_polar(1., -TAU * (self.phase.fract() + freq * (start - self.next)));
         let rot = Z::from_polar(1., -TAU * freq);
@@ -155,6 +155,10 @@ impl Channel {
         let soft = z.re.signum() * snr.sqrt();
         let (secondary_index, pilot_polarity) = if state == State::Locked {
             self.secondary.push(cfg.key, soft.signum() as i8)
+        } else if state == State::Weak && spec.family == SignalFamily::B1I {
+            // A weak but complete primary period is an erasure. It advances
+            // NH20 time without voting for a sign or steering either loop.
+            self.secondary.push(cfg.key, 0)
         } else {
             self.secondary = Default::default();
             (None, None)

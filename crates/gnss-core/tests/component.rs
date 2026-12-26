@@ -1,5 +1,5 @@
 use gnss_core::{
-    receiver::component::{process, Config, State},
+    receiver::component::{process, process_bank, Config, State},
     signal::{Replica, SignalId, SignalKey},
 };
 use std::{
@@ -16,6 +16,79 @@ fn config() -> Config {
         retry_ms: 8,
         ..Config::new(SignalKey::b1i(6).unwrap(), FS)
     }
+}
+
+#[test]
+fn bank_orders_decisions_across_chunk_sizes_and_worker_modes() {
+    let input = samples();
+    let cancel = AtomicBool::new(false);
+    // An ideal, noiseless C06 has unusually strong cross-correlations on
+    // C01 and C12 at the same Doppler. Neither may establish a lock.
+    let keys = [
+        config().key,
+        SignalKey::b1i(1).unwrap(),
+        SignalKey::b1i(12).unwrap(),
+    ];
+    let mut baseline = vec![];
+    for parallel in [false, true] {
+        let cfg = Config {
+            chunk_samples: if parallel { 12281 } else { 524288 },
+            ..config()
+        };
+        let mut all = vec![];
+        let result = process_bank(&input[..], cfg, &keys, parallel, &cancel, |rows, at| {
+            assert!(rows.iter().all(|e| e.decision_sample_exclusive <= at));
+            all.extend_from_slice(rows);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            (result[0].locks, result[1].locks, result[2].locks),
+            (2, 0, 0)
+        );
+        let key =
+            |e: &gnss_core::receiver::component::Update| (e.decision_sample_exclusive, e.key.prn());
+        assert!(all.windows(2).all(|w| key(&w[0]) < key(&w[1])));
+        if parallel {
+            assert_eq!(all, baseline);
+        } else {
+            baseline = all;
+        }
+    }
+    for bad in [
+        vec![],
+        vec![keys[0], keys[0]],
+        vec![keys[0], SignalKey::new(SignalId::GpsL1Cp, 6).unwrap()],
+    ] {
+        assert_eq!(
+            process_bank(
+                io::empty(),
+                config(),
+                &bad,
+                true,
+                &cancel,
+                |_, _| unreachable!()
+            )
+            .unwrap_err()
+            .kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+    let mut odd = Vec::new();
+    process_bank(Split(&input), config(), &keys, false, &cancel, |rows, _| {
+        odd.extend_from_slice(rows);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(odd, baseline);
+    let err = process_bank(&input[..], config(), &keys, true, &cancel, |rows, _| {
+        if rows.iter().any(|r| r.state == State::Locked) {
+            cancel.store(true, Ordering::Release);
+        }
+        Ok(())
+    })
+    .unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::Interrupted);
 }
 
 // Force odd short reads independently of the requested chunk size.
