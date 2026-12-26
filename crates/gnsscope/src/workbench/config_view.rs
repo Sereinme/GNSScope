@@ -198,24 +198,29 @@ fn parameters(
             } else {
                 "l2c-configuration"
             }))
-            .children((editing && !l5).then(|| l2c_mode(state, t)))
-            .child(label("Acquisition", ROW_LABEL, t.ink).pt(ITEM_GAP));
+            .children((editing && !l5).then(|| l2c_mode(state, t)));
+        let mut closed = false;
         for field in Field::CNAV {
-            match field {
-                Field::TrackingPower => {
-                    config = config.child(label("Tracking", ROW_LABEL, t.ink).pt(ITEM_GAP));
-                }
-                Field::RangeCn0 => {
-                    config = config.child(
-                        literal(
-                            lang.choose("Ranging and PVT", "测距与定位"),
-                            ROW_LABEL,
-                            t.ink,
-                        )
-                        .pt(ITEM_GAP),
-                    );
-                }
-                _ => {}
+            // The explicit L5 policy stays visible even with acquisition collapsed.
+            if l5 && matches!(field, Field::CodeGain) {
+                config = config.child(l5_health(state, t, settings.l5_health_policy, editing));
+            }
+            let section = match field {
+                Field::Duration => Some((0, "input", lang.choose("Input", "输入"))),
+                Field::Prn => Some((1, "acquisition", lang.choose("Acquisition", "捕获"))),
+                Field::CodeGain => Some((2, "tracking", lang.choose("Tracking", "跟踪"))),
+                Field::RangeCn0 => Some((3, "pvt", lang.choose("Ranging and PVT", "测距与定位"))),
+                _ => None,
+            };
+            if let Some((index, key, name)) = section {
+                closed = state.panels.sections_closed[index];
+                let toggle = sidebar::heading(t, format!("config-section-{key}"), name, closed);
+                config = config.child(activate_button(toggle, move |s, _| {
+                    s.panels.sections_closed[index] = !closed
+                }));
+            }
+            if closed {
+                continue;
             }
             let (key, _, unit) = field.info();
             let title = field.title(settings.signal);
@@ -229,8 +234,52 @@ fn parameters(
                 let range =
                     |r: std::ops::RangeInclusive<f64>| format!("{}–{} {unit}", r.start(), r.end());
                 let hint = match field {
-                    Field::DopplerMax => grid(profile.doppler_step_hz, SearchProfile::MAX_HZ),
-                    Field::Cold => grid(profile.rescan_step_ms, SearchProfile::MAX_RESCAN_MS),
+                    Field::Duration => lang
+                        .choose("0 uses the entire recording", "0 表示处理整段录制")
+                        .into(),
+                    Field::Prn => lang
+                        .choose(
+                            "0–32 · A single PRN cannot give a fix",
+                            "0–32 · 单星无法定位",
+                        )
+                        .into(),
+                    Field::Integration => if l5 { "4–20 ms" } else { "20 / 40 / 60 ms" }.into(),
+                    Field::DopplerMax => grid(
+                        state.draft.inputs[Field::DopplerStep as usize]
+                            .text
+                            .trim()
+                            .parse::<u32>()
+                            .ok()
+                            .filter(|v| *v > 0)
+                            .unwrap_or(profile.doppler_step_hz),
+                        SearchProfile::MAX_HZ,
+                    ),
+                    Field::DopplerStep => if l5 {
+                        "125 / 250 / 500 Hz"
+                    } else {
+                        "5 / 10 / 25 Hz"
+                    }
+                    .into(),
+                    Field::Cold | Field::Reacq => {
+                        grid(profile.rescan_step_ms, SearchProfile::MAX_RESCAN_MS)
+                    }
+                    Field::CodeGain => "0.01–0.35".into(),
+                    Field::CarrierGain => format!(
+                        "0.1–0.8 · {}",
+                        if l5 {
+                            lang.choose("frequency correction", "频率修正")
+                        } else {
+                            lang.choose("phase correction", "相位修正")
+                        }
+                    ),
+                    Field::TapRadius => format!(
+                        "1–{} · {}",
+                        if l5 { 2 } else { 4 },
+                        lang.choose("samples on each side", "准时点两侧各自的采样数")
+                    ),
+                    Field::Alpha => lang
+                        .choose("0.01–1 · 1 disables smoothing", "0.01–1 · 1 关闭平滑")
+                        .into(),
                     Field::Threshold => format!(
                         "{}–{} ×",
                         profile.defaults.min_peak_ratio,
@@ -268,20 +317,19 @@ fn parameters(
                 readout_row(title, field.with_unit(settings), t).key(format!("snapshot-{key}"))
             };
             config = config.child(item);
-            if l5 && matches!(field, Field::Cold) {
+            if l5 && matches!(field, Field::Reacq) {
                 config = config
                     .child(
                         literal(
                             lang.choose(
-                                "With no lock, all PRNs are searched every second.",
-                                "没有锁定卫星时，每秒搜索全部 PRN。",
+                                "With no lock, blind scans run every second. Other PRNs remain interference references.",
+                                "无锁定时每秒盲搜。单星模式仍使用其他 PRN 检查干扰。",
                             ),
                             SECONDARY,
                             t.muted,
                         )
                         .wrap(),
-                    )
-                    .child(l5_health(state, t, settings.l5_health_policy, editing));
+                    );
             }
         }
         return config
@@ -304,20 +352,10 @@ fn parameters(
                 t,
             ))
             .child(readout_row("IF offset", "0 Hz", t))
-            .child(readout_row(
-                "Doppler step",
-                format!("{} Hz", profile.doppler_step_hz),
-                t,
-            ))
             .child(
                 readout_row(lang.choose("Output interval", "输出间隔"), "200 ms", t)
                     .key("cnav-output"),
             )
-            .child(readout_row(
-                "Window",
-                lang.choose("Full recording", "整段录制"),
-                t,
-            ))
             .child(readout_row(
                 lang.choose("Tracking", "跟踪"),
                 if l5 { "Q5 / I5" } else { "CM / CL" },
@@ -330,8 +368,8 @@ fn parameters(
             ))
             .child(literal(description, UI_BODY, t.muted).key("cnav-timing").wrap())
             .child(literal(lang.choose(
-                "L1 C/A loop settings apply to its 1 ms tracker. This receiver uses its own code and carrier loops.",
-                "L1 C/A 的环路设置适用于其 1 ms 跟踪器。本信号使用独立的码环和载波环。"
+                "Gains are the fractions of each correction applied every 20 ms. A tap radius of 1 gives two samples between early and late.",
+                "增益表示每 20 ms 采用的误差修正比例。半间距为 1 时，早迟两个相关器相距 2 个采样点。"
             ), SECONDARY, t.muted).key("cnav-loops").wrap());
     }
     if settings.cm() {

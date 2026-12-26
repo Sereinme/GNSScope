@@ -15,8 +15,9 @@ pub(super) fn epoch(
     events: Vec<Event>,
     clock: &mut Option<(u64, GpsTime)>,
     policy: HealthPolicy,
-    quality: CnavQuality,
+    config: CnavConfig,
 ) -> Epoch {
+    let quality = config.quality;
     if tracks.is_empty() {
         *clock = None;
     }
@@ -91,7 +92,7 @@ pub(super) fn epoch(
         });
     }
     if satellites.len() >= quality.min_fix_satellites {
-        let p = solve_l5(&ranges, &satellites);
+        let p = solve_l5(&ranges, &satellites, config.loops);
         if p.n_sats >= quality.min_fix_satellites && l2c_acceptable(&p) {
             rates.retain(|r| p.used_prns.contains(&r.prn));
             for r in &mut rates {

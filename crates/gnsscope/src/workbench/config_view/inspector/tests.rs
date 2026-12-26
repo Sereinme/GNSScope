@@ -182,6 +182,10 @@ fn pvt_details_follow_the_page_until_the_user_expands_or_folds_them() {
     assert_eq!(text(&rt, "inspector-epoch"), "1 / 4");
 }
 
+fn space() -> Key {
+    Key::Text(" ".into())
+}
+
 #[test]
 fn folded_satellite_keeps_channel_warnings_and_pin_across_configuration() {
     let mut rt = runtime(Language::English);
@@ -192,7 +196,6 @@ fn folded_satellite_keeps_channel_warnings_and_pin_across_configuration() {
         replay.data.as_mut().unwrap().epochs[0].telemetry.satellites[0].channel = Channel::Lost;
     });
     settle(&mut rt);
-    let space = || Key::Text(" ".into());
     activate(&mut rt, "inspector-satellite-toggle", space());
     assert!(rt.find("inspector-cn0").is_none());
     assert_eq!(text(&rt, "inspector-channel"), "Lost");
@@ -244,7 +247,16 @@ fn draft_controls_edit_a_copy_and_reset_reveals_signal_choices() {
     assert!(rt.find("config-prn").is_some() && rt.find("config-sample-rate").is_none());
     activate(&mut rt, "l2c-positioning", Key::Text(" ".into()));
     assert!(rt.find("l2c-configuration").is_some());
+    assert!(rt.find("config-code-gain").is_some());
+    activate(&mut rt, "config-section-tracking", space());
+    assert!(rt.find("config-code-gain").is_none());
+    assert!(rt.find("config-integration").is_some());
+    activate(&mut rt, "config-section-tracking", Key::Enter);
     activate(&mut rt, "signal-l5", Key::Enter);
+    activate(&mut rt, "config-section-acquisition", space());
+    assert!(rt.find("config-prn").is_none());
+    assert!(rt.find("l5-policy").is_some() && rt.find("config-tap-radius").is_some());
+    activate(&mut rt, "config-section-acquisition", space());
     assert!(rt.find("l2c-mode").is_none());
     assert!(rt.find("l5-configuration").is_some() && rt.find("example-actions").is_none());
     assert_eq!(rt.state.queue.len(), 1);

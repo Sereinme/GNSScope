@@ -1346,7 +1346,7 @@ def has_input_estimate(path, name):
                for e in elements)
 
 
-def check_inspector(render, path, quality):
+def check_inspector(render, path, quality, tuning):
     # A completed playback uses the same shell as preview and exposes the saved settings on demand.
     dock = {'configuration-dock', 'configuration-panel'}
     tabs = {'inspector-tab', 'configuration-tab', 'inspector-pin'}
@@ -1480,7 +1480,7 @@ def check_inspector(render, path, quality):
             visible_in(other, panel, 'draft-scroll')
             visible_in(other, 'start-analysis', 'draft-footer')
             cm = panel == 'cm-configuration'
-            assert ('config-prn' in other) == cm and 'signal-l2cm' not in other
+            assert ('config-prn' in other) == (cm or tuning) and 'signal-l2cm' not in other
             fields = ('doppler-max', 'threshold', 'cold-interval-ms')
             if cm:
                 assert all('config-' + field not in other for field in (*fields, *limits_by_field))
@@ -1488,13 +1488,28 @@ def check_inspector(render, path, quality):
                 l5 = panel == 'l5-configuration'
                 defaults = ('5000', '3.4', '5000') if l5 else ('5000', '15', '11520')
                 limits = ('500–10000', '3.4–100', '1000–60000') if l5 else ('25–10000', '15–100', '160–60000')
+                search_view = other
+                if tuning:
+                    for field, value in {'duration': '0', 'prn': '0', 'integration': '12' if l5 else '40',
+                                         'doppler-step': '500' if l5 else '25', 'tap-radius': '1',
+                                         'reacquisition-interval-ms': '1000' if l5 else '320',
+                                         'code-gain': '0.32' if l5 else '0.09', 'carrier-gain': '0.32' if l5 else '0.52',
+                                         'cn0-alpha': '1' if l5 else '0.06'}.items():
+                        editor = other['config-' + field]
+                        assert editor['focusable'] and editor['text'] == value and editor['label'], field
+                        assert other['range-' + field]['text']
+                    x, y, w, h = other['draft-scroll']['rect']
+                    scroll = dict(t=.6 + len(edit + steps) * .55, type='scroll', x=x + w/2, y=y + h/2,
+                                  dy=y + 16 - other['config-doppler-max']['rect'][1])
+                    search_view = render(f'draft-{width}-{steps[-1]}-grid', *edit, *steps, events=[scroll],
+                                         capture_at=scroll['t'] + 1, library=f'inspector-{width}', size=f'{width}x520')
                 for field, value, limit in zip(fields, defaults, limits):
                     key = 'config-' + field
-                    visible_in(other, key, 'draft-scroll')
-                    visible_in(other, 'range-' + field, 'draft-scroll')
+                    visible_in(search_view, key, 'draft-scroll')
+                    visible_in(search_view, 'range-' + field, 'draft-scroll')
                     assert other[key]['focusable'] and other[key]['text'] == value
                     assert limit in other['range-' + field]['text']
-                assert 'cnav-output' in other and 'config-doppler-step' not in other
+                assert 'cnav-output' in other and ('config-doppler-step' in other) == tuning
                 assert 'config-sample-rate' not in other and 'config-pvt-output-rate-ms' not in other
                 if len(steps) == 1:
                     x, y, w, h = other['draft-scroll']['rect']
@@ -1508,7 +1523,7 @@ def check_inspector(render, path, quality):
                         for key in ('cnav-timing', 'cnav-loops'):
                             visible_in(end, key, 'draft-scroll')
                             assert not end[key].get('textCut')
-                        assert '20 ms' in end['cnav-timing']['text'] and '1 ms' in end['cnav-loops']['text']
+                        assert '20 ms' in end['cnav-timing']['text'] and ('20 ms' if tuning else '1 ms') in end['cnav-loops']['text']
                         dy = y + 32 - other['config-tracking-power']['rect'][1]
                         middle = render(case + '-quality', *edit, *steps, events=[dict(scroll, dy=dy)],
                                         capture_at=scroll['t'] + 1, library=f'inspector-{width}', size=f'{width}x520')
@@ -1522,7 +1537,10 @@ def check_inspector(render, path, quality):
                                 visible_in(middle, prefix + field, 'draft-scroll')
                                 assert not middle[prefix + field].get('textCut')
                     elements = json.loads((path / (case + '.tree.json')).read_bytes())['elements']
-                    for value in ('200 ms', '30.69 Msps' if l5 else '10.23 Msps', '500 Hz' if l5 else '25 Hz'):
+                    fixed = ['200 ms', '30.69 Msps' if l5 else '10.23 Msps']
+                    if not tuning:
+                        fixed.append('500 Hz' if l5 else '25 Hz')
+                    for value in fixed:
                         item, = (e for e in elements if 'draft-scroll/' in e['path'] and e.get('text') == value)
                         visible_in(dict(end, fixed=item), 'fixed', 'draft-scroll')
             if panel != 'l5-configuration':
@@ -1541,8 +1559,9 @@ def check_inspector(render, path, quality):
     drop = dict(t=.25, drop_files={'paths': [str(raw)], 'at': [650, 250]})
     options = dict(library='inspector-1080', size='1080x520')
     for band in ('l2c', 'l5'):
+        grid_scroll = [dict(t=1.0, type='scroll', x=950, y=290, dy=-190)] if tuning else []
         invalid_search = render('draft-invalid-' + band, events=[drop,
-            dict(t=.8, type='tap', key='signal-' + band), dict(t=1.3, type='tap', key='config-doppler-max'),
+            dict(t=.8, type='tap', key='signal-' + band), *grid_scroll, dict(t=1.3, type='tap', key='config-doppler-max'),
             dict(t=1.5, type='key', name='a', cmd=True), dict(t=1.7, type='type', text='501')],
             capture_at=2.5, **options)
         assert not invalid_search['start-analysis']['focusable']
@@ -1559,8 +1578,10 @@ def check_inspector(render, path, quality):
             x, y, w, _ = ready['draft-cnav-input']['rect']
             right, top, width, _ = ready['draft-cnav-quality']['rect']
             assert x + w < right and y == top and w == width
+            x, y, w, h = ready['draft-scroll']['rect']
+            pan = dict(t=1., type='scroll', x=x + w/2, y=y + h/2, dy=y + h/2 - ready['config-range-cn0']['rect'][1])
             invalid_limit = render('draft-limit-error-' + band, library=seed, capture_at=2.5, events=[
-                *choose, dict(t=1.3, type='tap', key='config-range-cn0'),
+                *choose, pan, dict(t=1.3, type='tap', key='config-range-cn0'),
                 dict(t=1.5, type='key', name='a', cmd=True), dict(t=1.7, type='type', text='24')])
             assert not invalid_limit['start-analysis']['focusable'] and not invalid_limit['save-settings']['focusable']
             error = invalid_limit['draft-error']['text']
@@ -2681,7 +2702,7 @@ def main():
         check_run_actions(render, path, current_ui)
         if current_ui:
             check_overview_history(render_case, path)
-        check_inspector(render_case, path, quality=current_ui)
+        check_inspector(render_case, path, quality=current_ui, tuning=tuple(map(int, re.match(r'\d+\.\d+\.\d+', version)[0].split('.'))) >= (0, 8, 7))
         check_workspace(render, render_case, path)
         check_research(render, path)
         check_palettes(render, prefs)

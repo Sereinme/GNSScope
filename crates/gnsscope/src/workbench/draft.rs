@@ -19,7 +19,10 @@ impl Preset {
     fn new(receiver: Settings, format: IqFormat) -> Self {
         // Older builds must reject options they cannot reproduce.
         Self {
-            version: if receiver.cnav_quality != Default::default() {
+            version: if receiver.cnav_tuning.is_some() {
+                8 + u8::from(!receiver.l5_health_policy.strict())
+                    + 2 * u8::from(receiver.cnav_quality != Default::default())
+            } else if receiver.cnav_quality != Default::default() {
                 // Keep research opt-in explicit, even if the policy is omitted in a damaged file.
                 if receiver.l5_health_policy.strict() {
                     6
@@ -57,14 +60,16 @@ impl Preset {
                     && self.receiver.cnav() == self.receiver.has_cnav_search
             }
             5 => self.receiver.l5() && self.receiver.has_cnav_search && !self.int16 && !self.real,
-            6 | 7 => {
+            6..=11 => {
                 self.receiver.cnav() && self.receiver.has_cnav_search && !self.int16 && !self.real
             }
             _ => false,
         };
         if !valid
-            || research != matches!(self.version, 5 | 7)
-            || (self.receiver.cnav_quality != Default::default()) != matches!(self.version, 6 | 7)
+            || research != matches!(self.version, 5 | 7 | 9 | 11)
+            || self.receiver.cnav_tuning.is_some() != matches!(self.version, 8..=11)
+            || (self.receiver.cnav_quality != Default::default())
+                != matches!(self.version, 6 | 7 | 10 | 11)
             || (self.version <= 4 && self.ls4 != (self.version == 4))
         {
             return Err("Unsupported preset version".into());
@@ -550,6 +555,10 @@ fn details(s: &State, t: Theme, mut body: El) -> El {
             "CM / CL · CNAV · PVT"
         };
         body = body.child(line(cfg.signal.title(), components.into()));
+        let summary = summary.child(line("Search", search));
+        if cfg.prn != 0 {
+            body = body.child(label("Short or single-channel runs are for signal inspection. Use all PRNs and a longer recording for a position fix.", BODY, t.muted).wrap());
+        }
         if cfg.l5() {
             body = body.child(
                 line(
@@ -695,6 +704,60 @@ mod tests {
                 load(old).unwrap().settings().unwrap(),
                 draft.settings().unwrap()
             );
+        }
+    }
+
+    #[test]
+    fn tuned_cnav_presets_keep_loops_quality_policy_and_format_together() {
+        use crate::config::{Field, L5Policy, Signal};
+        for (signal, policy, version) in [
+            (Signal::L2c, L5Policy::Strict, 8),
+            (Signal::L5, L5Policy::Strict, 8),
+            (Signal::L5, L5Policy::Research, 9),
+            (Signal::L5, L5Policy::L1Reference, 9),
+        ] {
+            let mut draft = Draft::default();
+            draft.select_signal(signal);
+            draft.options.l5_health_policy = policy;
+            draft.inputs[Field::CodeGain as usize] = rune::TextEdit::new("0.2");
+            for (power, v) in [("6", version), ("8", version + 2)] {
+                draft.inputs[Field::TrackingPower as usize] = rune::TextEdit::new(power);
+                let cfg = draft.settings().unwrap();
+                for format in [IqFormat::Int8, IqFormat::Ls4Int8] {
+                    let raw = serde_json::to_value(Preset::new(cfg, format)).unwrap();
+                    let load = |v| {
+                        serde_json::from_value::<Preset>(v)
+                            .ok()
+                            .and_then(|p| p.draft().ok())
+                    };
+                    assert_eq!(raw["version"], v);
+                    let restored = load(raw.clone()).unwrap();
+                    assert_eq!(restored.format, format);
+                    assert_eq!(restored.settings().unwrap(), cfg);
+                    for key in [
+                        "cnav_tuning",
+                        "cnav_quality",
+                        "l5_health_policy",
+                        "has_cnav_search",
+                    ] {
+                        let mut bad = raw.clone();
+                        if bad["receiver"]
+                            .as_object_mut()
+                            .unwrap()
+                            .remove(key)
+                            .is_some()
+                        {
+                            assert!(load(bad).is_none());
+                        }
+                    }
+                    let mut bad = raw.clone();
+                    bad["receiver"]["cnav_tuning"]["tap_radius_samples"] = 0.into();
+                    assert!(load(bad).is_none());
+                    let mut bad = raw;
+                    bad["version"] = 3.into();
+                    assert!(load(bad).is_none());
+                }
+            }
         }
     }
 

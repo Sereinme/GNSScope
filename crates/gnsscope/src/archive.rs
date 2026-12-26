@@ -612,9 +612,15 @@ fn validate_signal(run: &Run, settings: Settings, source: &Source, samples: usiz
             || run.detection.is_some()
             || run.scans != 0
             || samples != run.samples
+            || settings.file_samples(samples as u64) != samples
             || !run.l2c.as_ref().is_some_and(|data| {
                 data.l5 == settings.l5()
                     && data.valid(samples as u64)
+                    && (settings.prn == 0
+                        || data.epochs.iter().all(|epoch| {
+                            epoch.solution.is_none()
+                                && epoch.channels.iter().all(|c| c.prn == settings.prn)
+                        }))
                     && data
                         .epochs
                         .last()

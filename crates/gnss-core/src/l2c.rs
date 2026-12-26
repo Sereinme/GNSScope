@@ -3,7 +3,7 @@ mod receiver;
 
 use crate::acquisition::{CnavSearch, L2C_SEARCH};
 use crate::pvt::{GpsTime, Pseudorange, PvtSolution, VelocitySolution};
-use crate::receiver::CnavQuality;
+use crate::receiver::{CnavConfig, CnavQuality};
 use std::{io, path::Path, sync::atomic::AtomicBool};
 
 #[derive(Clone, Debug)]
@@ -65,9 +65,24 @@ pub fn process_configured(
     cancelled: &AtomicBool,
     emit: impl FnMut(Epoch),
 ) -> io::Result<()> {
-    L2C_SEARCH
-        .validate(search)
-        .and_then(|()| quality.validate())
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-    receiver::process(path, search, quality, cancelled, emit)
+    process_with_config(
+        path,
+        CnavConfig {
+            search,
+            quality,
+            ..CnavConfig::l2c()
+        },
+        cancelled,
+        emit,
+    )
+}
+
+pub fn process_with_config(
+    path: &Path,
+    config: CnavConfig,
+    cancelled: &AtomicBool,
+    emit: impl FnMut(Epoch),
+) -> io::Result<()> {
+    config.validate_l2c().map_err(CnavConfig::invalid)?;
+    receiver::process(path, config, cancelled, emit)
 }

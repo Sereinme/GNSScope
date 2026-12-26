@@ -9,6 +9,7 @@ use crate::pvt::atmosphere::{klobuchar_iono, saastamoinen_trop};
 use crate::pvt::coords::{ecef_to_lla, lla_to_ecef, Ecef};
 use crate::pvt::pseudorange::Pseudorange;
 use crate::pvt::satpos::satellite_position;
+use crate::receiver::CnavLoops;
 use nalgebra::{DMatrix, DVector, Matrix3, Matrix4, Vector4};
 
 const C_LIGHT: f64 = 299_792_458.0;
@@ -232,7 +233,7 @@ pub fn solve_wls_with_config(
 #[derive(Clone, Copy)]
 enum L2cWeights {
     Screening,
-    Cm,
+    Cm(CnavLoops),
     Q5,
 }
 
@@ -276,21 +277,68 @@ fn l2c_screening_config() -> WlsConfig {
     }
 }
 
+fn q5_config(loops: CnavLoops) -> WlsConfig {
+    // Preserve the historical Q5 calibration at the nominal setting. Only
+    // scale its thermal variance. A one-pole loop passes g/(2-g) of white
+    // input variance. Of three samples per chip, E and L share one at r=1
+    // and none at r=2, so the difference variance scales as 2 or 3.
+    let relative =
+        |c: CnavLoops| c.dll_gain / (2. - c.dll_gain) * (2 * c.tap_radius_samples).min(3) as f64;
+    let mut cfg = WlsConfig::default();
+    cfg.dll_noise_bandwidth_hz *= relative(loops) / relative(CnavLoops::L5);
+    cfg
+}
+
+#[test]
+fn q5_weight_preserves_calibration_and_follows_the_tracking_loop() {
+    let nominal = CnavLoops::L5;
+    let thermal = |c| dll_thermal_jitter_sigma_m(45., &q5_config(c));
+    assert_eq!(
+        thermal(nominal),
+        dll_thermal_jitter_sigma_m(45., &WlsConfig::default())
+    );
+    assert!(
+        thermal(CnavLoops {
+            dll_gain: 0.1,
+            ..nominal
+        }) < thermal(nominal)
+    );
+    assert!(
+        (thermal(CnavLoops {
+            tap_radius_samples: 2,
+            ..nominal
+        }) / thermal(nominal)
+            - 1.5_f64.sqrt())
+        .abs()
+            < 1e-12
+    );
+}
+
 pub(crate) fn solve_l5(
     ranges: &[Pseudorange],
     satellites: &std::collections::BTreeMap<u8, (super::SatPos, &IonoParams)>,
+    loops: CnavLoops,
 ) -> PvtSolution {
     solve_model(
         ranges,
         Model::L2c(satellites, L2cWeights::Q5),
         [0.; 3],
-        &WlsConfig::default(),
+        &q5_config(loops),
     )
 }
 
-pub(crate) fn solve_l2c(
+#[cfg(test)]
+fn solve_l2c(
     ranges: &[Pseudorange],
     satellites: &std::collections::BTreeMap<u8, (super::SatPos, &IonoParams)>,
+) -> PvtSolution {
+    solve_l2c_with_loops(ranges, satellites, CnavLoops::L2C)
+}
+
+pub(crate) fn solve_l2c_with_loops(
+    ranges: &[Pseudorange],
+    satellites: &std::collections::BTreeMap<u8, (super::SatPos, &IonoParams)>,
+    loops: CnavLoops,
 ) -> PvtSolution {
     let config = l2c_screening_config();
     let screened = solve_model(
@@ -309,7 +357,7 @@ pub(crate) fn solve_l2c(
     // so covariance, residuals and per-channel weights describe that fit.
     let cm = solve_wls_once(
         ranges,
-        Model::L2c(satellites, L2cWeights::Cm),
+        Model::L2c(satellites, L2cWeights::Cm(loops)),
         0.0,
         0.0,
         0.0,
@@ -513,7 +561,8 @@ fn solve_wls_once(
                     config.apply_ionosphere && iono.valid,
                     config,
                 ),
-                Model::L2c(_, L2cWeights::Cm) => l2c_weights::sigma(
+                Model::L2c(_, L2cWeights::Cm(loops)) => l2c_weights::sigma(
+                    loops,
                     pr.cn0_db_hz,
                     apply_atmosphere.then_some(el),
                     config.apply_ionosphere && iono.valid,
@@ -1042,7 +1091,7 @@ mod tests {
                     (ion - d.iono_delay_m).abs() < 1e-10 && (trop - d.tropo_delay_m).abs() < 1e-10
                 );
                 let sigma = if cm {
-                    l2c_weights::sigma(pr.cn0_db_hz, Some(el), true)
+                    l2c_weights::sigma(CnavLoops::L2C, pr.cn0_db_hz, Some(el), true)
                 } else {
                     pseudorange_sigma_model(pr.cn0_db_hz, 0.002, Some(el), true, &cfg)
                 }
@@ -1126,7 +1175,8 @@ mod tests {
         let mut p = solve_l2c(&ranges, &sats);
         assert!(clean_l2c_fit(&p, &ranges, &cfg));
         for d in &p.satellite_diagnostics {
-            let sigma = l2c_weights::sigma(45., Some(d.elevation_rad), false).total_m;
+            let sigma =
+                l2c_weights::sigma(CnavLoops::L2C, 45., Some(d.elevation_rad), false).total_m;
             assert_eq!(d.pseudorange_sigma_m, sigma);
             assert_eq!(d.weight, 1. / (sigma * sigma));
         }

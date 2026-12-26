@@ -62,7 +62,8 @@
 - **多通道并行处理**（multi-channel parallel）：所有 32 颗 GPS L1 C/A 卫星（PRN 1-32）同时捕获和跟踪。每个活跃通道维护独立的跟踪状态。
 - **通道**（channel）处理一颗卫星的一种信号分量。同一记录中按 `SignalKey` 区分信号与 PRN，按 `SatelliteId` 统计独立卫星，见 [ADR-0002](docs/adr/0002-signal-trait-abstraction.md)。GPS L1 C/A 支持从捕获到定位。GPS L2C CM 单星预览支持捕获、跟踪和重捕，按 20 ms 码周期更新。重捕候选需经跟踪确认才算恢复。`sample` 表示码起点，`decision_sample_exclusive` 表示判决所需输入区间的右端点（不含）。
 - **GPS L2C 单频自主定位**（standalone GPS L2C PVT）在配置和导出中使用 `GPS-L2C`。CM 携带编码符号，CL 为长码导频，两者同星只计一次。取 CM 符号的绝对样点与通过校验的 CNAV 时间建立联系，对齐到全星共用的接收时刻。只有本段电文提供的有效星历和钟差才可用于解算。`sample` 是观测时刻，`processed_samples` 是当前处理批次的进度。两者都按复采样点计。旧 `GPS-L2CM` 记录只保留单星诊断。
-- **GPS L5 单频自主定位**（standalone GPS L5 PVT）在配置和导出中使用 `GPS-L5`。Q5 导频用于捕获、跟踪和测码，I5 携带 CNAV，两者同星只计一次。运行须为整段、非空、有符号 `Int8` 交错 I/Q，30.69 Msps、零中频，搜索 G01–G32，不设时长、RINEX 辅助或初始位置。L5 每 200 ms 发布一次，文件末尾保留短历元；`sample` 是发布时已消费的复样本数，`elapsed_s = sample / 30690000`。各文件采样原点独立，不能据此推断共钟。
+- **GPS L5 单频自主定位**（standalone GPS L5 PVT）在配置和导出中使用 `GPS-L5`。Q5 导频用于捕获、跟踪和测码，I5 携带 CNAV，两者同星只计一次。输入为非空、有符号 `Int8` 交错 I/Q，30.69 Msps、零中频，不使用 RINEX 辅助或初始位置。L5 每 200 ms 发布一次，末尾保留短历元。`sample` 是发布时已消费的复样本数，`elapsed_s = sample / 30690000`。各文件采样原点独立，不能据此推断共钟。
+- **CNAV 接收机配置**（CNAV receiver settings）分别用于 GPS L2C 和 GPS L5。默认处理整段录制和 G01–G32，也可从文件开头限定毫秒数或指定单颗卫星。单星模式下 L5 保留其他 PRN 的干扰检查。两条链路每 20 ms 更新跟踪环路，码环和载波环使用无量纲增益，早迟半间距按采样点表示。
 - **广播健康状态**（broadcast health）取自同星 I5 CNAV MT10。按 IS-GPS-705 从 1 起算，第 54 位表示 L5，第 52 位表示 L1。0 表示健康，1 表示不健康。`l5_healthy` 和 `l1_healthy` 分别保存两项判读，尚未解出时留空。通过 CRC 不代表健康。
 - **L5 健康检查策略**（L5 health policy）在一次运行中固定。默认 `strict` 要求 L5 健康。`research` 允许使用标为不健康的 L5。`l1_reference` 要求同一条 MT10 指示 L1 健康，无需 L1 文件。后两者均标记 `research_only=true`。三种策略都等待本次连续跟踪段的 MT10，失锁后重新判定。旧记录按严格模式读取。
 - **合格伪距**（qualified pseudorange）要求通过所选健康检查，并满足跟踪质量、时标、星历、钟差和 Q5 信号间校正要求。`range_status` 区分 `no_lock`、`awaiting_mt10`、`unhealthy_mt10`（严格模式拒绝）、`unhealthy_l1_mt10`（L1 参考模式拒绝）、`missing_or_stale_cei`、`quality_or_time` 和 `available`。只有 `available` 表示存在合格伪距。至少四颗独立卫星有合格伪距才可尝试定位，实际入解另看 `used`。

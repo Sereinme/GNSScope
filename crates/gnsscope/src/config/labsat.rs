@@ -211,7 +211,6 @@ impl Draft {
         self.options.signal = signal;
         // Research use is an explicit choice within an L5 draft.
         self.options.l5_health_policy = Default::default();
-        let cm = signal == Signal::Cm;
         self.format = if self.format == IqFormat::Ls4Int8 {
             IqFormat::Ls4Int8
         } else if self.options.l2() {
@@ -228,8 +227,7 @@ impl Draft {
         let rate = self.options.value(Field::Rate);
         self.inputs[Field::Rate as usize] = TextEdit::new(rate.clone());
         self.inputs[Field::If as usize] = TextEdit::new("0");
-        self.inputs[Field::Prn as usize] = TextEdit::new(if cm { "28" } else { "0" });
-        if !cm && self.inputs[Field::Duration as usize].text == "0" {
+        if signal == Signal::L1 && self.inputs[Field::Duration as usize].text == "0" {
             self.inputs[Field::Duration as usize] = TextEdit::new("120000");
         }
         self.auto_input = Some((rate, "0".into(), self.format));
@@ -400,7 +398,7 @@ impl Draft {
                     return Some("Signal conflicts with the recording INI.".into());
                 }
                 (input.sample_rate_hz != gnss_core::l5::FS)
-                    .then(|| "GPS-L5 requires full signed Int8 IQ, 30.69 Msps and zero IF.".into())
+                    .then(|| "GPS-L5 requires signed Int8 IQ, 30.69 Msps and zero IF.".into())
             }
             Some(Metadata::Ls4(Some(input))) if self.options.l2c() => {
                 if input.center_hz != GPS_L2_HZ {

@@ -39,7 +39,8 @@ def collect(app, recording, band):
              ('velocity-residual', 0.1 if l5 else 0.02)]
     for rid, (field, value) in enumerate(edits, 2):
         path = app.root / field / 'epochs.csv'
-        actions = ['record-1', ui.wait('replay-view-1'), 'copy-config', 'config-' + field,
+        actions = ['record-1', ui.wait('replay-view-1'), 'copy-config',
+                   dict(type='scroll', x=1670, y=620, dy=-470), 'config-' + field,
                    dict(type='key', name='a', cmd=True), dict(type='type', text=str(value)),
                    ui.shot('edit'), 'start-analysis', ui.wait(f'record-{rid}'), f'record-{rid}',
                    ui.wait(f'replay-view-{rid}'), ui.wait('l2c-diagnostics'), 'l2c-last', 'l2c-export', ui.dialog(path)]
