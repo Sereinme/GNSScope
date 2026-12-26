@@ -169,6 +169,63 @@ mod tests {
     use gnss_data::gps_l1ca::PRN_CODES;
 
     #[test]
+    fn oversized_grid_replays_exact_rows_and_keeps_the_circular_peak() {
+        let config = PcpsConfig {
+            fs: 20_460_000.,
+            doppler_step: 50.,
+            doppler_max: 20_500.,
+            ..Default::default()
+        };
+        let n = 20_460;
+        let samples: Vec<_> = (0..n)
+            .map(|i| Complex::new(f64::from(PRN_CODES[5][((i + 1) / 20) % CODE_LENGTH]), 0.))
+            .collect();
+        assert!(PcpsAcquisition::try_new(PcpsConfig { fs: 17e9, ..config }).is_err());
+        let mut acq = PcpsAcquisition::new(config);
+        let baseline = acq.acquire_at_sample(5, &samples, 91);
+        let mut observed = false;
+        acq.acquire_many_observing_power(
+            &[5],
+            &samples,
+            91,
+            1,
+            Some(&mut |result, search| {
+                observed = true;
+                assert!(search.doppler_hz.len() * n * 8 > 128 << 20);
+                assert_eq!((search.peak_row, search.peak_col), (410, 1));
+                assert_eq!(result.sample_index, 91);
+                assert_eq!(result.code_phase_chips, baseline.code_phase_chips);
+                assert_eq!(result.peak_to_mean, baseline.peak_to_mean);
+                let peak = search.power(410, 1);
+                let mean = (0..n)
+                    .filter(|&col| (4..n - 1).contains(&col))
+                    .map(|col| search.power(410, col))
+                    .sum::<f64>()
+                    / (n - 5) as f64;
+                assert!((peak / mean / result.peak_to_mean - 1.).abs() < 1e-11);
+                let grid = extract_grid(result.prn, 0, &search).unwrap();
+                assert_eq!(
+                    grid.code_chips[grid.peak_col],
+                    result.code_phase_chips as f32
+                );
+                assert_eq!(grid.doppler_hz[grid.peak_row], 0.);
+                assert_eq!(search.power(410, 1), peak);
+                for row in [820, 0, 410, 820] {
+                    for col in [0, 1, 2, n - 1] {
+                        let x = search.code_phase_chips(col) as f32;
+                        let index = grid.code_chips.iter().position(|v| *v == x).unwrap();
+                        assert_eq!(
+                            grid.power[row * grid.code_chips.len() + index],
+                            search.power(row, col) as f32
+                        );
+                    }
+                }
+            }),
+        );
+        assert!(observed);
+    }
+
+    #[test]
     fn large_pcps_grid_keeps_original_samples_and_circular_peak_neighborhood() {
         let config = PcpsConfig {
             fs: 10_230_000.0,
