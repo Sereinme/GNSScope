@@ -32,9 +32,11 @@ python3 -B scripts/qa.py desktop
 | `s1` | Independent L2C CM and L5 Q5 acquisition, tracking and G28 navigation | Bash, `shasum`, NumPy, SciPy, pinned PocketSDR reference and both LabSat 4 IQ files. Compares eight complete CSV files. |
 | `component-codes` | Full B1I, L1CD and L1CP code and waveform comparison, including NH20 and L1CO | Cargo with cached dependencies, NumPy and the pinned S1 `pocket.py` (or `S1_REFERENCE`). Runs offline. Compares 63 BeiDou and 64 GPS component keys before any IQ processing. |
 | `component-iq` | Independent noisy B1I D1/D2 and L1CD/L1CP IQ, missing samples, reacquisition and BOC peak recovery | NumPy, pinned `pocket.py` and the release `component_iq` example. Generates its own signed Int8 samples, including co-channel and C/A-only controls. |
-| `l1c-sky` | LabSat G28 full replay and independent acquisition and L1CO correlation | Same dependencies plus the original LabSat L1 IQ and INI. The data sign is constant in this recording. [Scope and reproduction](validation/0.8.7/components.md). |
+| `l1c-sky` | LabSat G28 replay, independent acquisition, L1CO correlation and co-channel C/A time check | Same dependencies plus the original LabSat L1 IQ and INI. The L1CD sign is constant. The C/A time is used only to check the recording. [Scope and reproduction](validation/0.8.7/components.md). |
 | `l1c-motion` | Eight moving-receiver L1C signals, CNAV-2, individual component biases, ranges and PVT | Python 3.11+, NumPy, SciPy, `l1c_pvt`, pinned `pocket.py`, `GNSSCOPE_CNAV2_LDPC` and the S4 frame files with manifest. [Reproduction](validation/0.8.7/l1c.md). |
 | `l1c-no-nav` | Full LabSat G28 negative control for false frames, ranges and fixes | `l1c_pvt`, original LabSat L1 IQ and INI. Compares serial and parallel CSVs including the short tail. |
+| `l1c-skydel` | GPS L1C reception on external Skydel IQ, 72 CNAV-2 frames and rejection of inconsistent broadcast timing | Python 3.11+, NumPy, SciPy, `l1c_pvt` and the three [FGI-GSRx files](validation/0.8.7/skydel.md). Compares both components over 119 s and checks all 120 s for false ranges or fixes. |
+| `l1c-skydel-ui` | Twelve-satellite Rune replay, partial frame availability, health, timing conflict and offline CSV | macOS, Pillow and the original Skydel IQ. Select `l1c-skydel` in the same run or use `--component-results DIR` with the parent directory of the completed check. |
 | `b1i-sjtu`, `b1i-fgi` | BeiDou B1I sky data, D1/D2 and stand-alone PVT in Shanghai, two seconds of tracking in Finland | NumPy, SciPy, `b1i_pvt`, original IF and SJTU XML. Put the files in `data/b1i` or set `GNSSCOPE_B1I_DIR`. [Inputs and limits](validation/0.8.7/b1i.md). |
 | `b1i-fgi-full` | Finnish D1 sky recording, MEO and IGSO fixes, C07 loss and reacquisition, C13 health and independent open-loop C11 demodulation | NumPy, SciPy, `b1i_pvt`, pinned `pocket.py` and the [full 1,595,736,064-byte recording](validation/0.8.7/b1i.md#芬兰实录). Both FGI cases accept `GNSSCOPE_FGI_B1I`. The short case reads only 52,000,000 bytes. |
 | `b1i-fgi-ui` | Rune row comparison, BDT, MEO ranges, reacquisition and health after restart with the IQ offline | macOS and Pillow. Include `b1i-fgi-full` or supply `--component-results DIR` pointing to its parent output directory. No LabSat recording is needed. |
@@ -81,15 +83,18 @@ Inputs are private and excluded from Git. `GNSSCOPE_QA_FIXTURES` can point to a 
 | `workspace` and `exports` | `target/rc070/round4/qa/round5-verified/runs.sqlite3` or `--library PATH`. The pre-project fixture has L1, CM, L2C and zero-input runs. Its [SHA-256](../scripts/qa_common.py) must match even after relocation. |
 | Independent references | `target/rc070/signals/pocket.py` for `s1`. [The resolver](../scripts/s1_reference.py) checks the pinned hash. The direct [S1 replay](../scripts/s1_replay.sh) accepts `--reference PATH` or explicit `--fetch-reference`. Use its `Q5_28.csv` and `I5_cnav.csv` for `l5 --reference`. |
 | S4 reference | `target/rc070/round4/reference/` or `--s4-reference DIR`. Keep `availability.json`, the `Gxx_frames.csv` and `Gxx_track.csv` pairs for G03, G10, G25, G26, G28, G29, G31 and G32, and the original `manifest.sha256` when available. |
+| FGI Skydel L1C simulation | Put `skydelL1band_290923.iq`, `skydelL1band_290923_results.mat` and `param_skydelL1band_290923.txt` in `data/l1c/` or set `GNSSCOPE_FGI_L1C` to their directory. The [comparison](../scripts/l1c_skydel.py) verifies sizes and SHA-256 before parsing the MAT file. The receiver reads only the IQ. |
 
-`s1` compares exact bytes using a baseline from Python 3.12.16, NumPy 2.5.5 and SciPy 1.18.1. Investigate version or floating-point differences before replacing a baseline. The recordings have a 164.68 s gap. Matching PRNs do not establish a shared clock.
+`s1` compares exact bytes using a baseline from Python 3.12.16, NumPy 2.5.5 and SciPy 1.18.1. Investigate version or floating-point differences before replacing a baseline. The recordings have a 164.68 s gap. Matching PRNs do not establish a shared clock. The [four-signal inventory](validation/0.8.7/inputs.md) separates capture metadata from broadcast time and lists positive and negative controls for each signal.
 
 ### Receiver and exports
 
 ```sh
 cargo build --release --locked -p gnss-core --example l2c_pvt --example l5_navigation --example l5_replay
-cargo build --release --locked -p gnss-core --example component_iq
+cargo build --release --locked -p gnss-core --example component_iq --example l1c_pvt --example b1i_pvt
 python3 -B scripts/qa.py component-codes component-iq l1c-sky
+python3 -B scripts/qa.py --plan l1c-skydel l1c-skydel-ui
+python3 -B scripts/qa.py l1c-skydel l1c-skydel-ui
 python3 -B scripts/qa.py --plan rust-workspace receiver l1-dynamic ls4 l2c-full s4 l5
 python3 -B scripts/qa.py rust-workspace receiver
 python3 -B scripts/qa.py l1-dynamic ls4

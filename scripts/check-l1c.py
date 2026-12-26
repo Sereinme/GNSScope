@@ -137,7 +137,9 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--binary', type=Path, required=True)
     p.add_argument('--out', type=Path, required=True)
-    p.add_argument('--sky', type=Path)
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument('--sky', type=Path)
+    mode.add_argument('--skydel', type=Path)
     p.add_argument('--reference', type=Path)
     p.add_argument('--ldpc', type=Path)
     args = p.parse_args()
@@ -145,6 +147,11 @@ def main():
     if args.sky:
         iq = args.sky
         result = no_nav(args.binary, iq, out)
+    elif args.skydel:
+        import l1c_skydel as fgi
+        iq, reference = fgi.load(args.skydel)
+        result = fgi.verify(reference, *replay(args.binary, iq, out, fgi.FS, 0, fgi.PRNS, 5000))
+        result['csv_sha256'] = {p.name: qa.digest(p) for p in (out/'parallel').glob('*.csv')}
     else:
         import l1c_simulation as sim
         iq = out/'l1c.iq'

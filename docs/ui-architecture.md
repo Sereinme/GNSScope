@@ -21,7 +21,9 @@ each requested satellite even during search and loss. Its latest message is
 scoped to the data track's continuous segment. L1CP has an independent segment
 and overlay index. A missing observation stays empty in the CSV. Playback,
 timeline gestures and exports read the same stored sample indices. See the
-[desktop checks](validation/0.8.7/workbench.md) for the four reference inputs.
+[desktop checks](validation/0.8.7/workbench.md) for the reference inputs. A
+satellite can broadcast a healthy flag and still fail the timing check, as in
+the [external L1C simulation](validation/0.8.7/skydel.md).
 
 ## L2C and L5 receiver settings
 

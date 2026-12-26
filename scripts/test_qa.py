@@ -164,7 +164,7 @@ class QaTests(unittest.TestCase):
 
     def test_invalid_cli_is_rejected_early(self):
         for args in (['no-such-check'], ['smoke', '--expect-version', 'v1.2.3'], ['--out', str(self.root)],
-                     ['b1i-fgi-ui', 'b1i-fgi'], ['component-ui', 'b1i-fgi-full'],
+                     ['b1i-fgi-ui', 'b1i-fgi'], ['component-ui', 'b1i-fgi-full'], ['l1c-skydel-ui', 'l1c-motion'],
                      ['l2c-full', '--epochs', 'stale.csv'], ['l2c-full', 'l2c-ui'],
                      ['l2c-core', 's4', '--obs', 'stale.csv'], ['l5', '--truth', 'wrong.csv'],
                      ['s4', '--reference', 'wrong-dir']):
@@ -208,6 +208,28 @@ class QaTests(unittest.TestCase):
             self.assertIn('frames.csv', output.getvalue())
             (folder / 'parallel/frames.csv').touch()
             self.assertEqual(qa.main(args), 0)
+        self.assertFalse(common.QA_ROOT.exists())
+
+    def test_skydel_requires_complete_iq_and_independent_results_before_replay(self):
+        binary = self.root / 'examples' / ('l1c_pvt' + qa.EXE)
+        binary.parent.mkdir()
+        binary.touch(mode=0o700)
+        sizes = {name: (n, '') for n, name in enumerate(common.FGI_L1C, 4)}
+        iq, mat, params = (self.root / name for name in sizes)
+        params.write_bytes(b'p'*6)
+        args = ['--plan', 'l1c-skydel-ui', 'l1c-skydel', '--binary', sys.executable]
+        with patch.dict(os.environ, GNSSCOPE_FGI_L1C=str(self.root)), patch.object(qa, 'BUILD', self.root), \
+                patch.object(sys, 'platform', 'darwin'), patch.object(qa.importlib.util, 'find_spec'), \
+                patch.object(common, 'FGI_L1C', sizes), patch.object(subprocess, 'run') as run:
+            for n, m, code in [(4, None, 2), (4, 4, 2), (3, 5, 2), (5, 5, 1), (4, 5, 0)]:
+                iq.write_bytes(b'i'*n)
+                if m is not None:
+                    mat.write_bytes(b'm'*m)
+                with self.subTest(n=n, m=m), patch('sys.stdout', new_callable=io.StringIO) as output:
+                    self.assertEqual(qa.main(args), code)
+                    self.assertEqual(output.getvalue().splitlines()[-1], 'l1c-skydel-ui ' +
+                                     ('not_run requires l1c-skydel' if code else 'ready'))
+            run.assert_not_called()
         self.assertFalse(common.QA_ROOT.exists())
 
     def test_full_l2c_plan_requires_external_fixtures_only(self):
