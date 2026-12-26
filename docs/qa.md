@@ -16,7 +16,7 @@ cargo build --release --locked -p gnsscope
 python3 -B scripts/qa.py desktop
 ```
 
-`source` is the default. You can combine groups and individual checks in one invocation. Repeated checks run once. The launcher preserves selection order except when a comparison needs fresh output from `l2c-core`. Run `l2c-full` without naming its component checks or supplying saved CSVs. Use `--fail-fast` to stop at the first unavailable or failed check. By default independent checks continue.
+`source` is the default. You can combine groups and individual checks in one invocation. Repeated checks run once. Comparisons and desktop checks that need fresh core results run after their producers. Run `l2c-full` without naming its component checks or supplying saved CSVs. Use `--fail-fast` to stop at the first unavailable or failed check. By default independent checks continue.
 
 | Select | What runs | Inputs and scope |
 | --- | --- | --- |
@@ -36,6 +36,8 @@ python3 -B scripts/qa.py desktop
 | `l1c-motion` | Eight moving-receiver L1C signals, CNAV-2, individual component biases, ranges and PVT | Python 3.11+, NumPy, SciPy, `l1c_pvt`, pinned `pocket.py`, `GNSSCOPE_CNAV2_LDPC` and the S4 frame files with manifest. [Reproduction](validation/0.8.7/l1c.md). |
 | `l1c-no-nav` | Full LabSat G28 negative control for false frames, ranges and fixes | `l1c_pvt`, original LabSat L1 IQ and INI. Compares serial and parallel CSVs including the short tail. |
 | `b1i-sjtu`, `b1i-fgi` | BeiDou B1I sky data, D1/D2 and stand-alone PVT in Shanghai, two seconds of tracking in Finland | NumPy, SciPy, `b1i_pvt`, original IF and SJTU XML. Put the files in `data/b1i` or set `GNSSCOPE_B1I_DIR`. [Inputs and limits](validation/0.8.7/b1i.md). |
+| `b1i-fgi-full` | Finnish D1 sky recording, MEO and IGSO fixes, C07 loss and reacquisition, C13 health and independent open-loop C11 demodulation | NumPy, SciPy, `b1i_pvt`, pinned `pocket.py` and the [full 1,595,736,064-byte recording](validation/0.8.7/b1i.md#芬兰实录). Both FGI cases accept `GNSSCOPE_FGI_B1I`. The short case reads only 52,000,000 bytes. |
+| `b1i-fgi-ui` | Rune row comparison, BDT, MEO ranges, reacquisition and health after restart with the IQ offline | macOS and Pillow. Include `b1i-fgi-full` or supply `--component-results DIR` pointing to its parent output directory. No LabSat recording is needed. |
 | `b1i-rollover` | Synthetic D1 IQ with BCH errors, unhealthy and inconsistent satellites, MEO and IGSO ranges and PVT over a BDT week boundary | NumPy, `b1i_pvt`, pinned `pocket.py` and [BKG 2017/240 BDS NAV](validation/0.8.7/b1i.md). Only the independent transmitter reads the NAV file. |
 | `component-ui` | Rune B1I and L1C runs, keyboard navigation, offline replay, queue, presets and row-by-row CSV comparison | macOS, Pillow, LabSat L1 IQ and INI. Supply `--component-results DIR` containing successful `l1c-motion`, `l1c-no-nav`, `b1i-sjtu` and `b1i-rollover` outputs, or select all four checks in the same invocation. [Acceptance](validation/0.8.7/workbench.md). |
 | `l2c-full` | `l2c`, `l2c-ui`, `l2c-core`, `l2c-export` | macOS desktop, matching `l2c_pvt`, L2C recording and legacy fixtures. Checks restart with IQ offline and runs negative controls against fresh CSVs. |

@@ -30,12 +30,18 @@ C = 299792458.
 RF = 1561098000.
 
 
-def convert(raw, iq, packed):
+def convert(raw, iq, case):
     """Mix the real quarter-rate IF, keeping all 80 filter history samples."""
     from scipy.signal import firwin, upfirdn
-    n = 749899776 if packed else 52000000
+    packed = case == 'sjtu'
+    n, expected = {
+        'sjtu': (749899776, 'c7d9f786dc2f6f388cd9b8cc994943a2ed6920d1954143ce24daef1262581194'),
+        'fgi': (qa.FGI_B1I_PREFIX, '63512d0e8c6a52086a7cb65452deb6f1c9e3360e4ed69377e1b30079d7a19010'),
+        'fgi-full': (qa.FGI_B1I_BYTES, '777b162cc26ea94581784cef9de949ecd121448d49371ffaf3076f269266b117'),
+    }[case]
+    if case != 'fgi':
+        require(raw.stat().st_size == n, f'{case} size')
     if packed:
-        require(raw.stat().st_size == n, 'SJTU size')
         require(qa.digest(raw.with_suffix('.sdrx')) ==
                 '066db3b25db3c9ff4673dfc53592bf6853dd90e08ea2357f008846d815848c04', 'SJTU XML')
     sha = hashlib.sha256()
@@ -54,8 +60,7 @@ def convert(raw, iq, packed):
             y = upfirdn(taps, np.concatenate((tail, z)), down=4)[20:20+z.size//4]
             tail = z[-80:].copy()
             np.clip(np.rint(y.view(np.float64)*20), -128, 127).astype(np.int8).tofile(dst)
-    require(sha.hexdigest() == ('c7d9f786dc2f6f388cd9b8cc994943a2ed6920d1954143ce24daef1262581194' if packed else
-                                '63512d0e8c6a52086a7cb65452deb6f1c9e3360e4ed69377e1b30079d7a19010'), 'IF digest')
+    require(sha.hexdigest() == expected, 'IF digest')
     return sha.hexdigest()
 
 
@@ -102,11 +107,21 @@ def replay(binary, iq, out, prns, fs, offset):
     return frames, epochs, obs
 
 
-def shanghai(frames, epochs, obs):
-    phi, lam, h = math.radians(31.025035), math.radians(121.439447), 36.31
+def reference_ecef(latitude, longitude, h):
+    phi, lam = math.radians(latitude), math.radians(longitude)
     e2 = .00669437999014132
     n = 6378137 / math.sqrt(1 - e2*math.sin(phi)**2)
-    xml = [(n+h)*math.cos(phi)*math.cos(lam), (n+h)*math.cos(phi)*math.sin(lam), (n*(1-e2)+h)*math.sin(phi)]
+    return [(n+h)*math.cos(phi)*math.cos(lam), (n+h)*math.cos(phi)*math.sin(lam), (n*(1-e2)+h)*math.sin(phi)]
+
+
+def code_doppler(rows, fs):
+    return max(abs(float(v['pseudorange_m']) - float(u['pseudorange_m']) +
+                   (int(v['sample'])-int(u['sample']))/fs*float(v['doppler_hz'])*C/RF)
+               for u, v in zip(rows, rows[1:]))
+
+
+def shanghai(frames, epochs, obs):
+    xml = reference_ecef(31.025035, 121.439447, 36.31)
     fixes = [r for r in epochs if r['x_m']]
     require(Counter(r['used'] for r in epochs) == {'0': 201, '4': 47, '6': 1, '8': 51}, 'Fix coverage')
     require(all(r['bdt_week'] == '608' and abs(float(r['bdt_sow'])-float(r['elapsed_s'])-115897.947897) < .00001
@@ -128,12 +143,10 @@ def shanghai(frames, epochs, obs):
         require(de < .001 and dc < 1e-14, (sat, de, dc))
         rows = [r for r in obs if r['satellite'] == sat and r['used'] == 'true']
         require(len(rows) == (52 if sat in ('C01', 'C03') else 51 if geo else 99), sat)
-        diff = [abs(float(v['pseudorange_m']) - float(u['pseudorange_m']) +
-                    (int(v['sample'])-int(u['sample']))/6250000*float(v['doppler_hz'])*C/RF)
-                for u, v in zip(rows, rows[1:])]
-        require(max(diff) < 1.5, (sat, 'Doppler sign or scale'))
+        diff = code_doppler(rows, 6250000)
+        require(diff < 1.5, (sat, 'Doppler sign or scale'))
         stats[sat] = dict(orbit=b['orbit'], frames=len(nav), used=len(rows), ecef_difference_m=de,
-                          clock_difference_s=dc, max_code_doppler_difference_m=max(diff))
+                          clock_difference_s=dc, max_code_doppler_difference_m=diff)
     require(all(not r['pseudorange_m'] for r in obs if r['satellite'] not in SJTU), 'C05/C07 false range')
     require(len({f['segment'] for f in frames if f['satellite'] == 'C05'}) > 1 and
             all(r['state'] == 'Miss' for r in obs if r['satellite'] == 'C07'), 'Negative controls')
@@ -149,6 +162,56 @@ def finland(frames, epochs, obs):
         require(len(hz) >= 5 and abs(median(hz)-expected) < 5, sat)
         result[sat] = dict(locked_epochs=len(hz), median_doppler_hz=median(hz))
     return dict(satellites=result, seconds=2, frames=0, fixes=0)
+
+
+def finland_full(iq, frames, epochs, obs):
+    import b1i_fgi as fgi
+    require(len(epochs) == 307 and int(epochs[-1]['sample']) == qa.FGI_B1I_BYTES//4, 'FGI tail')
+    require(len(frames) == 53 and all(f['corrected'] == '0' for f in frames), 'FGI D1 coverage')
+    fixes = [e for e in epochs if e['x_m']]
+    require(fixes == epochs[123:] and Counter(e['used'] for e in fixes) == {'4': 90, '5': 94}, 'FGI fixes')
+    require(all(e['available'] == e['used'] and float(e['elapsed_s']) == int(e['sample'])/fgi.FS
+                for e in epochs), 'FGI coverage or time')
+    require(all(e['bdt_week'] == '421' and abs(float(e['bdt_sow'])-float(e['elapsed_s'])-466133.681486) < .00005
+                for e in fixes), 'FGI BDT')
+    reference = reference_ecef(60.161086788889, 24.545448080556, 54.1640000026673)
+    distance = [math.dist(reference, xyz(e)) for e in fixes]
+    speed = [math.hypot(*(float(e[k]) for k in ('ve_mps', 'vn_mps', 'vu_mps'))) for e in fixes]
+    require(median(distance) < 9 and max(distance) < 16 and max(speed) < 1., 'FGI position or velocity')
+    stats = {}
+    for sat in FGI:
+        nav = [f for f in frames if f['satellite'] == sat]
+        rows = [r for r in obs if r['satellite'] == sat]
+        stats[sat] = fgi.navigation(sat, nav)
+        used = [r for r in rows if r['used'] == 'true']
+        require(all(bool(r['pseudorange_m']) == (r['used'] == 'true') for r in rows), sat)
+        segments = Counter(r['segment'] for r in rows)
+        stats[sat].update(used=len(used), status=Counter(r['status'] for r in rows), segments=segments)
+        expected = {'C07': {'0': 218, '1': 89}, 'C13': {'0': 74, '1': 188, '2': 45}}
+        require(segments == expected.get(sat, {'0': 307}), (sat, 'tracking segments', segments))
+        if sat == 'C13':
+            require(not used and stats[sat]['status']['Unhealthy'] == 60 and
+                    all((r['sat_h1'] == 'true') == (r['status'] == 'Unhealthy') for r in rows), sat)
+            require([i for i, r in enumerate(rows, 1) if r['sat_h1']] == [*range(64, 75), *range(214, 263)],
+                    'C13 health carried across a loss')
+            continue
+        if sat == 'C07':
+            require([int(r['sample']) for r in used] == [int(e['sample']) for e in fixes
+                    if float(e['elapsed_s']) <= 43.6 and float(e['elapsed_s']) != 31.2], sat)
+            require(all(not r['orbit'] and not r['sat_h1'] and not r['pseudorange_m'] for r in rows
+                        if r['segment'] != '0'), 'C07 used a stale ephemeris after loss')
+            require([(rows[i-1]['state'], rows[i-1]['status']) for i in (156, 219, 236)] ==
+                    [('Weak', 'NoLock'), ('Miss', 'NoLock'), ('Locked', 'AwaitingTime')], 'C07 reacquisition')
+        else:
+            require(len(used) == len(fixes), sat)
+        diff = code_doppler(used, fgi.FS)
+        require(diff < 1.5, (sat, 'Doppler sign or scale', diff))
+        stats[sat]['max_code_doppler_difference_m'] = diff
+    reference_frames = fgi.c11_reference(iq, [f for f in frames if f['satellite'] == 'C11'])
+    return dict(satellites=stats, c11_open_loop=reference_frames, frames=len(frames), epochs=len(epochs),
+                seconds=float(epochs[-1]['elapsed_s']), fixes=len(fixes), first_s=float(fixes[0]['elapsed_s']),
+                used_ranges=sum(int(e['used']) for e in fixes), max_speed_mps=max(speed),
+                median_reference_distance_m=median(distance), max_reference_distance_m=max(distance))
 
 
 def rollover(args, out, iq):
@@ -198,7 +261,7 @@ def main():
     p.add_argument('--binary', type=Path, required=True)
     p.add_argument('--input', type=Path, required=True)
     p.add_argument('--out', type=Path, required=True)
-    p.add_argument('--case', choices=('sjtu', 'fgi', 'rollover'), required=True)
+    p.add_argument('--case', choices=('sjtu', 'fgi', 'fgi-full', 'rollover'), required=True)
     args = p.parse_args()
     out = qa.fresh_directory(args.out)
     iq = out/'b1i.iq'
@@ -207,12 +270,18 @@ def main():
         report = rollover(args, out, iq)
     else:
         packed = args.case == 'sjtu'
-        source_hash = convert(args.input, iq, packed)
+        source_hash = convert(args.input, iq, args.case)
         prns = [1, 2, 3, 4, 5, 6, 7, 8, 9, 13] if packed else [7, 9, 10, 11, 13, 14]
         results = replay(args.binary, iq, out, prns, 6250000 if packed else 6500000, 0)
-        report = (shanghai if packed else finland)(*results)
+        if args.case == 'fgi-full':
+            report = finland_full(iq, *results)
+        else:
+            report = (shanghai if packed else finland)(*results)
+    iq_hash = qa.digest(iq)
+    if args.case == 'fgi-full':
+        require(iq_hash == '0ef15c6e79c1155ba6745e9dbda8d881469accc5ab2f0fe8827fe1d1768d857d', 'FGI IQ digest')
     qa.save(out/'summary.json', dict(passed=True, case=args.case, input_slice_sha256=source_hash,
-                                    iq_sha256=qa.digest(iq), identical_csv=3, **report))
+                                     iq_sha256=iq_hash, identical_csv=3, **report))
 
 
 if __name__ == '__main__':

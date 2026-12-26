@@ -164,12 +164,50 @@ class QaTests(unittest.TestCase):
 
     def test_invalid_cli_is_rejected_early(self):
         for args in (['no-such-check'], ['smoke', '--expect-version', 'v1.2.3'], ['--out', str(self.root)],
+                     ['b1i-fgi-ui', 'b1i-fgi'], ['component-ui', 'b1i-fgi-full'],
                      ['l2c-full', '--epochs', 'stale.csv'], ['l2c-full', 'l2c-ui'],
                      ['l2c-core', 's4', '--obs', 'stale.csv'], ['l5', '--truth', 'wrong.csv'],
                      ['s4', '--reference', 'wrong-dir']):
             with self.subTest(args=args), patch('sys.stderr', io.StringIO()), self.assertRaises(SystemExit) as error:
                 qa.main(args)
             self.assertEqual(error.exception.code, 2)
+        self.assertFalse(common.QA_ROOT.exists())
+
+    def test_fgi_short_input_never_counts_as_full_or_unblocks_desktop(self):
+        raw = self.root / 'input.dat'
+        pocket = self.root / 'pocket.py'
+        pocket.touch()
+        binary = self.root / 'examples' / ('b1i_pvt' + qa.EXE)
+        binary.parent.mkdir()
+        binary.touch(mode=0o700)
+        env = dict(GNSSCOPE_FGI_B1I=str(raw), S1_REFERENCE=str(pocket))
+        args = ['--plan', 'b1i-fgi-ui', 'b1i-fgi', 'b1i-fgi-full', '--binary', sys.executable]
+        with patch.dict(os.environ, env), patch.object(qa, 'BUILD', self.root), patch.object(sys, 'platform', 'darwin'), \
+                patch.object(common, 'FGI_B1I_PREFIX', 4), patch.object(common, 'FGI_B1I_BYTES', 8), \
+                patch.object(qa.importlib.util, 'find_spec'), patch.object(subprocess, 'run') as run:
+            for size, code, status in [(3, 2, 'missing'), (4, 2, 'missing'), (8, 0, 'ready'), (9, 1, 'failed')]:
+                raw.write_bytes(bytes(size))
+                with self.subTest(size=size), patch('sys.stdout', new_callable=io.StringIO) as output:
+                    self.assertEqual(qa.main(args), code)
+                    lines = output.getvalue().splitlines()
+                    self.assertTrue(lines[0].startswith('b1i-fgi ' + ('ready' if size >= 4 else 'missing')))
+                    self.assertTrue(lines[1].startswith('b1i-fgi-full ' + status))
+                    self.assertEqual(lines[2], 'b1i-fgi-ui ' + ('not_run requires b1i-fgi-full' if code else 'ready'))
+            run.assert_not_called()
+        self.assertFalse(common.QA_ROOT.exists())
+
+    def test_fgi_desktop_plan_accepts_only_its_own_saved_inputs(self):
+        folder = self.root / 'b1i-fgi-full'
+        (folder / 'parallel').mkdir(parents=True)
+        for name in ('summary.json', 'b1i.iq', 'parallel/epochs.csv', 'parallel/observations.csv'):
+            (folder / name).touch()
+        args = ['--plan', 'b1i-fgi-ui', '--binary', sys.executable, '--component-results', str(self.root)]
+        with patch.object(sys, 'platform', 'darwin'), patch.object(qa.importlib.util, 'find_spec'), \
+                patch('sys.stdout', new_callable=io.StringIO) as output:
+            self.assertEqual(qa.main(args), 2)
+            self.assertIn('frames.csv', output.getvalue())
+            (folder / 'parallel/frames.csv').touch()
+            self.assertEqual(qa.main(args), 0)
         self.assertFalse(common.QA_ROOT.exists())
 
     def test_full_l2c_plan_requires_external_fixtures_only(self):
