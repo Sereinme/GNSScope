@@ -190,11 +190,18 @@ footer a { gap: 5px; }
 }
 @media (max-width: 1150px) {
   .wrap { width: 90%; }
+  nav { gap: 16px; }
+  .tools { gap: 16px; }
+  .github { padding-inline: 11px; }
   .sky img { width: 112%; top: 90px; mask-image: linear-gradient(transparent, black 16%, black 80%, transparent), linear-gradient(90deg, transparent 30%, black 62%); }
   .hero p { max-width: 49%; }
   .packages, .bands { gap: 15px; }
   .packages > div { padding: 20px 20px 8px; }
   .performance { gap: 5%; }
+}
+@media (min-width: 921px) and (max-width: 1030px) {
+  .github span { display: none; }
+  nav { gap: 14px; font-size: 13px; }
 }
 @media (max-width: 920px) {
   .wrap { width: 91%; }

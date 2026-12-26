@@ -13,7 +13,8 @@
   <a href="https://github.com/Sereinme/GNSScope/releases/latest"><strong>Download</strong></a> ·
   <a href="#receiver-performance">Benchmarks</a> ·
   <a href="docs/screenshots/v080/review.gif">18-second demo</a> ·
-  <a href="GUIDE.md">User guide</a> ·
+  <a href="https://sereinme.github.io/GNSScope/guide/">User guide</a> ·
+  <a href="https://sereinme.github.io/GNSScope/changelog/">Changelog</a> ·
   <a href="README.zh-CN.md">简体中文</a>
 </p>
 

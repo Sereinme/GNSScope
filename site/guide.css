@@ -66,6 +66,33 @@ article { min-width: 0; max-width: 800px; }
 .gallery img { margin-block: 8px; cursor: zoom-in; }
 .gallery figcaption { display: block; padding: 0; font-weight: 400; font-size: 14px; line-height: 1.55; }
 
+/* Technical reference */
+.reference, .reference:lang(zh-CN), .history:lang(zh-CN) { line-height: 1.75; }
+.reference h2, .history h2 { margin-top: 32px; padding-top: 28px; font-size: 28px; }
+.reference h3 { margin-top: 27px; font-size: 20px; }
+.reference p { margin-top: 9px; }
+.reference h3:has(.screenshot) { display: flex; justify-content: space-between; }
+.reference .screenshot { font-size: 13px; letter-spacing: 0; font-weight: 500; padding-block: 6px; }
+.reference a[id]:target, .reference tr:target { background: #17413f; outline: 2px solid var(--aqua); outline-offset: -2px; }
+.reference table { margin: 15px 0 18px; table-layout: fixed; border-block: 1px solid var(--line); }
+.reference :is(td,th) { min-width: 0; padding: 11px 12px; white-space: normal; overflow-wrap: anywhere; }
+.reference th:first-child { width: 23%; }
+.reference th:nth-child(2) { width: 19%; }
+.reference td:nth-child(2) { color: var(--aqua); font-variant-numeric: tabular-nums; }
+.reference tr:nth-child(even):not(:target) { background: #b7d6fd06; }
+.reference tr { scroll-margin-top: 42px; }
+
+/* Version links remain usable without search or scripting. */
+.chapters .version, .history h2, .history .notes { display: flex; align-items: center; gap: 12px; }
+.history h2 { flex-wrap: wrap; }
+.history h2 a { color: inherit; text-decoration: none; }
+.history h2 a:hover { color: var(--aqua); }
+.history h2 span { color: var(--aqua); font-size: 13px; font-weight: 560; background: #75f3de10; padding: 4px 9px; border-radius: 6px; letter-spacing: 0; }
+time { margin-left: auto; font: 13px/1.6 var(--mono); color: var(--muted); letter-spacing: 0; }
+.history time { font-size: 15px; }
+.history .notes { width: fit-content; gap: 6px; margin-top: 12px; font-size: 14px; text-decoration: none; font-weight: 530; }
+.history .notes svg { width: 15px; height: 15px; }
+
 @media (max-width: 920px) {
   :root { scroll-padding-top: 70px; }
   header { z-index: 2; }
@@ -86,4 +113,15 @@ article { min-width: 0; max-width: 800px; }
   .prose h2 { font-size: 26px; padding-top: 26px; margin-top: 32px; }
   .prose h3 { font-size: 21px; }
   .gallery { grid-template-columns: 1fr; }
+  .reference table, .reference tbody { display: block; }
+  .reference thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .reference tr { display: grid; grid-template-columns: 1fr auto; align-items: baseline; gap: 5px 14px; padding: 14px 10px; border-top: 1px solid var(--line); }
+  .reference td { border: 0; padding: 0; }
+  .reference td:first-child { font-size: 15px; font-weight: 620; }
+  .reference td:nth-child(2) { font-size: 13px; max-width: 11em; text-align: right; }
+  .reference td:nth-child(2)::before { content: attr(data-label) ' '; color: var(--muted); }
+  .reference td:last-child { grid-column: 1 / -1; }
+  .history h2 { gap: 8px; font-size: 23px; }
+  .history h2 span { padding: 3px 6px; font-size: 12px; }
+  .history time { font-size: 13px; }
 }

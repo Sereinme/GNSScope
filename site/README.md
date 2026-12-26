@@ -10,17 +10,25 @@ Run these commands from the repository root with Python 3.11+ and an authenticat
 python3 -m venv target/pages-env
 target/pages-env/bin/python -m pip install --require-hashes --only-binary=:all: -r site/requirements.txt
 gh api repos/Sereinme/GNSScope/releases/latest > target/pages-release.json
-target/pages-env/bin/python -B site/build.py target/pages-release.json
+gh api --paginate --slurp 'repos/Sereinme/GNSScope/releases?per_page=100' > target/pages-history.json
+target/pages-env/bin/python -B -m unittest discover -s site
+target/pages-env/bin/python -B site/build.py target/pages-release.json target/pages-history.json
 python3 -m http.server 8000 --bind 127.0.0.1 --directory target/pages
 ```
 
-Open `http://127.0.0.1:8000/GNSScope/`. Check both languages at phone and desktop widths, keyboard navigation, zoom, the eight preview views, guide search, chapter links and both download routes.
+Open `http://127.0.0.1:8000/GNSScope/`. Check both languages at phone and desktop widths, keyboard navigation, zoom, the eight preview views, parameter search, tutorial links, version permalinks and both download routes.
 
 ## Downloads and guides
 
 The builder validates the six package URLs, their SHA-256 digests and the `SHA256SUMS` URL against GitHub's release metadata. Download links default to `https://gh-proxy.com/` followed by the original URL. Selecting GitHub direct removes that prefix for all seven downloads. The displayed hashes come directly from GitHub at build time. The public site makes no API requests. If the release format changes, update the file mapping in `build.py` and both sets of installation notes.
 
-Edit [GUIDE.md](../GUIDE.md) or [GUIDE.zh-CN.md](../GUIDE.zh-CN.md) to update `/GNSScope/guide/` or `/GNSScope/zh/guide/`. Python-Markdown generates the headings and chapter links. The build copies linked images and the demo from `docs/screenshots/`, groups the opening screenshot table into figures and checks local files and section anchors across all four pages. Keep each set of screenshot titles, images and captions in three consecutive table rows. When renaming sections, check the matching `*Anchor` keys in `en.json` and `zh.json`.
+Edit [guide.en.md](guide.en.md) and [guide.zh.md](guide.zh.md) together for `/guide/` and `/zh/guide/`. Keep the same heading IDs in both languages. The eight view IDs also select the corresponding screenshots. Each three-column reference table provides a name, default or value, and purpose. Search links to the matching row. Check defaults against a fresh desktop draft and signal-specific configuration when the receiver changes.
+
+[GUIDE.md](../GUIDE.md) and [GUIDE.zh-CN.md](../GUIDE.zh-CN.md) supply the longer `/tutorial/` pages. Reference links to their sections also serve as bookmarks for the previous guides. The build copies linked images and the demo from `docs/screenshots/`, groups the opening screenshot table into figures and checks local files and section anchors across all eight pages. Keep each set of screenshot titles, images and captions in three consecutive table rows.
+
+## Changelog
+
+The history comes from all pages of published stable `vX.Y.Z` GitHub releases sorted by publication time in UTC. `/releases/latest` determines the Latest badge and downloads. New versions use the plain English and Simplified Chinese opening lines before the first section in the [release notes](../docs/releases/README.md). [changelog.json](changelog.json) provides concise bilingual summaries for older or nonstandard notes. Each version links to the original GitHub release and has a shared fragment such as `#v0.8.5`. Drafts and prereleases stay off the site.
 
 ## Assets
 

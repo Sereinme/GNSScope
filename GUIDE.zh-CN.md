@@ -1,6 +1,6 @@
-# GNSScope 使用指南
+# GNSScope 操作教程
 
-[项目首页](README.zh-CN.md) · [English](GUIDE.md) · [安装](#启动工作台) · [分析录制](#分析自己的-l1-ca-录制文件) · [备份](#备份与回退) · [验证](#验证)
+[项目首页](README.zh-CN.md) · [English](GUIDE.md) · [页面与参数手册](https://sereinme.github.io/GNSScope/zh/guide/) · [安装](#启动工作台) · [分析录制](#分析自己的-l1-ca-录制文件) · [备份](#备份与回退) · [验证](#验证)
 
 GNSScope 是用 Rust 编写的 **GPS 离线软件接收机**。可分别处理 L1 C/A、L2C 和 L5 录制，查看哪些卫星参与了定位，导出图表和原始观测量。
 

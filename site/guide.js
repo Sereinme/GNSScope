@@ -24,35 +24,64 @@ toc.addEventListener('keydown', event => {
   }
 });
 
-const sections = links.map(link => link.textContent);
+// Index parameter rows separately. A query can match multiple settings in one section.
+const entries = links.map(link => ({title: link.textContent, body: '', target: link.hash}));
 let position = 0;
 for (const block of document.querySelector('.prose').children) {
   if (block.matches('h2,h3')) position++;
-  else sections[position] += ' ' + block.textContent.replace(/\s+/g, ' ');
+  else if (block.matches('.reference table')) {
+    for (const row of block.tBodies[0].rows) {
+      entries.push({title: row.cells[0].textContent, target: '#' + row.id,
+        body: row.cells[1].textContent + ' · ' + row.cells[2].textContent});
+    }
+  } else entries[position].body += ' ' + block.textContent.replace(/\s+/g, ' ');
 }
+const normalize = text => text.toLowerCase().replaceAll('₀', '0').replaceAll('\u00a0', ' ');
 search.parentElement.hidden = false;
 search.addEventListener('input', () => {
-  const query = search.value.trim().toLowerCase();
-  links.forEach((link, index) => {
-    const text = sections[index];
-    const match = text.toLowerCase().indexOf(query);
-    link.hidden = match === -1;
-    link.querySelector('small')?.remove();
-    if (match > 0 && match >= link.textContent.length) {
-      const result = document.createElement('small');
-      const hit = document.createElement('mark');
-      hit.textContent = text.slice(match, match + query.length);
-      result.append('…' + text.slice(Math.max(0, match - 24), match), hit,
-        text.slice(match + query.length, match + query.length + 35) + '…');
-      link.append(result);
-    }
-  });
-  chapters.querySelector('p').hidden = links.some(link => !link.hidden);
+  const query = normalize(search.value.trim());
+  for (const link of links) link.hidden = !!query;
+  for (const result of chapters.querySelectorAll('.result')) result.remove();
+  const status = chapters.querySelector('p');
+  status.hidden = true;
   chapters.scrollTop = 0;
+  if (!query) return;
+  const results = [];
+  for (const {title, body, target} of entries) {
+    const label = normalize(title);
+    const inTitle = label.includes(query);
+    const start = normalize(body).indexOf(query);
+    if (!inTitle && start < 0) continue;
+    const link = document.createElement('a');
+    link.href = target;
+    link.className = 'result';
+    link.textContent = title;
+    if (!inTitle) {
+      const snippet = document.createElement('small');
+      const hit = document.createElement('mark');
+      hit.textContent = body.slice(start, start + query.length);
+      snippet.append('…' + body.slice(Math.max(0, start - 24), start), hit,
+        body.slice(start + query.length, start + query.length + 35) + '…');
+      link.append(snippet);
+    }
+    results.push({link, rank: label === query ? 0 : inTitle ? 1 : 2});
+  }
+  results.sort((a, b) => a.rank - b.rank);
+  status.hidden = results.length > 0;
+  chapters.append(...results.map(item => item.link));
 });
 search.addEventListener('keydown', event => {
-  if (event.key === 'Enter' && !event.isComposing) links.find(link => !link.hidden)?.click();
+  if (event.key === 'Enter' && !event.isComposing) chapters.querySelector('a:not([hidden])')?.click();
 });
+
+// Reference sections and version permalinks share IDs in both languages.
+function matchLanguageLink() {
+  const target = document.querySelector('.reference :target, .history h2:target');
+  const section = target && headings.findLast(h => h === target || h.compareDocumentPosition(target) & Node.DOCUMENT_POSITION_FOLLOWING);
+  document.querySelector('.language').hash = section?.id || '';
+}
+window.addEventListener('hashchange', matchLanguageLink);
+matchLanguageLink();
 
 let active;
 function highlight() {

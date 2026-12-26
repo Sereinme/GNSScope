@@ -1,9 +1,10 @@
-"""Build the bilingual project site and user guides from the latest stable release."""
+"""Build the bilingual site from stable GitHub releases and local Markdown."""
 
 import json
 import re
 import shutil
 import sys
+from datetime import datetime, timezone
 from html import escape
 from pathlib import Path
 from string import Template
@@ -19,11 +20,12 @@ REPO = 'https://github.com/Sereinme/GNSScope'
 HOME = 'https://sereinme.github.io/GNSScope/'
 PROXY = 'https://gh-proxy.com/'
 VIEWS = ('overview', 'iq', 'acquisition', 'tracking', 'navigation', 'observations', 'position', 'compare')
+TAG = re.compile(r'v[0-9]+\.[0-9]+\.[0-9]+')
 
 
 def release_links(release):
     tag = release['tag_name']
-    if release['draft'] or release['prerelease'] or not re.fullmatch(r'v\d+\.\d+\.\d+', tag):
+    if release['draft'] or release['prerelease'] or not TAG.fullmatch(tag):
         raise ValueError('Expected a stable release')
     files = {
         'apple': 'macos-arm64.dmg', 'intel': 'macos-x86_64.dmg',
@@ -46,6 +48,52 @@ def release_links(release):
                 raise ValueError(f'Missing SHA-256 for {name}')
             digests.append(f'<dt>{name}</dt><dd>{digest[7:]}</dd>')
     return dict(links, proxy=PROXY, digests=''.join(digests), tag=tag, release=f'{REPO}/releases/tag/{tag}')
+
+
+def release_history(pages, latest):
+    """Read gh --paginate --slurp output. GitHub's Latest designation is independent of date."""
+    summaries = json.loads((SITE / 'changelog.json').read_text(encoding='utf-8'))
+    releases = {}
+    for page in pages:
+        for release in page:
+            tag = release['tag_name']
+            if release['draft'] or release['prerelease'] or not TAG.fullmatch(tag):
+                continue
+            published = datetime.fromisoformat(release['published_at']).astimezone(timezone.utc)
+            if tag in releases:
+                raise ValueError(f'Duplicate release {tag}')
+            if tag in summaries:
+                summary = summaries[tag]
+            else:
+                # New releases open with plain English and Chinese lines (docs/releases/README.md).
+                intro = (release['body'] or '').split('##', 1)[0]
+                lines = [s.strip() for s in intro.splitlines() if s.strip() and not s.startswith('#')]
+                chinese = re.compile(r'[\u4e00-\u9fff]')
+                summary = {'en': ' '.join(s for s in lines if not chinese.search(s)),
+                           'zh': ' '.join(s for s in lines if chinese.search(s))}
+            if not all(summary[lang].strip() for lang in ('en', 'zh')):
+                raise ValueError(f'Provide a bilingual opening or add {tag} to site/changelog.json')
+            releases[tag] = (published, summary)
+    if latest not in releases:
+        raise ValueError(f'Current release {latest} missing from history')
+    return sorted(releases.items(), key=lambda entry: entry[1][0], reverse=True)
+
+
+def changelog(history, lang, latest, text):
+    chapters = []
+    entries = []
+    for tag, (published, summary) in history:
+        date = published.date().isoformat()
+        badge = f'<span>{text["latest"]}</span>' if tag == latest else ''
+        time = f'<time datetime="{date}">{date}</time>'
+        chapters.append(f'<a class="version" href="#{tag}">{tag} {time}</a>')
+        entries.append(f'<h2 id="{tag}"><a href="#{tag}">{tag}</a>{badge}{time}</h2>'
+                       f'<p>{escape(summary[lang])}</p>'
+                       f'<a class="notes" href="{REPO}/releases/tag/{tag}">{text["notes"]} · {tag}'
+                       '<svg aria-hidden="true"><use href="#arrow"/></svg></a>')
+    return dict(chapters='\n'.join(chapters), original=f'{REPO}/releases', icon='history',
+                article=f'<div class="prose history"><p>{text["changelogDescription"]}</p>{"".join(entries)}</div>',
+                search=text['searchVersions'], noResults=text['noVersions'], contents=text['versions'])
 
 
 def guide_link(url, base, links):
@@ -82,10 +130,9 @@ def examples(table, title):
     return details
 
 
-def manual(source, base, links, text):
-    # Use the checked-in guide as the only source of instructions and figures.
+def manual(source, base, links, text, lang, reference=False):
     md = (ROOT / source).read_text(encoding='utf-8').replace('<details>', '<details markdown="1">')
-    html = markdown.markdown(md, extensions=['tables', 'fenced_code', 'md_in_html', 'toc'],
+    html = markdown.markdown(md, extensions=['tables', 'fenced_code', 'md_in_html', 'attr_list', 'toc'],
                              extension_configs={'toc': {'slugify': slugify_unicode}})
     doc = ET.fromstring(f'<div class="prose">{html}</div>')
     # The website supplies the title, home link, language switch and chapter navigation.
@@ -93,6 +140,10 @@ def manual(source, base, links, text):
     home = doc.find('p/a')
     if home is not None and home.get('href') in ('README.md', 'README.zh-CN.md'):
         doc.remove(doc.find('p'))
+    if reference:
+        doc.set('class', 'prose reference')
+        if [h.get('id') for h in doc.findall('h3') if h.get('id') in VIEWS] != list(VIEWS):
+            raise ValueError(f'Missing or out-of-order workbench views in {source}')
     contents = []
     for el in doc:
         if el.tag in ('h2', 'h3'):
@@ -100,7 +151,14 @@ def manual(source, base, links, text):
             contents.append(f'<a class="level-{el.tag}" href="#{el.attrib["id"]}">{title}</a>')
     for anchor in doc.iter('a'):
         url = anchor.attrib['href']
-        # The manual's verification example follows the package offered on this site.
+        if reference and url.startswith(('../GUIDE.md', '../GUIDE.zh-CN.md')):
+            # Keep previous /guide/#... bookmarks on the corresponding tutorial links.
+            section = url.partition('#')[2]
+            anchor.set('href', '../tutorial/' + (f'#{section}' if section else ''))
+            if section:
+                anchor.set('id', section)
+            continue
+        # The tutorial's verification example follows the package offered on this site.
         if url.startswith(f'{REPO}/releases/download/') and url.endswith('/SHA256SUMS'):
             anchor.text = f"{links['tag']} SHA256SUMS · gh-proxy"
             url = links['sums']
@@ -111,12 +169,22 @@ def manual(source, base, links, text):
     # Walk backwards so grouping a gallery with its source note keeps indices stable.
     for index in reversed(range(len(doc))):
         el = doc[index]
-        if el.tag == 'table' and el.find('.//img') is not None:
+        if reference and el.tag == 'h3' and el.get('id') in VIEWS:
+            url = f'{base}assets/{el.get("id")}-{lang}.webp'
+            ET.SubElement(el, 'a', {'class': 'screenshot', 'href': url,
+                                    'aria-label': f'{el.text} · {text["screenshot"]}'}).text = text['screenshot']
+        elif el.tag == 'table' and el.find('.//img') is not None:
             doc[index] = examples(el, text['examples'])
             note = doc[index + 1] if index + 1 < len(doc) else None
             if note is not None and any(a.get('href', '').endswith('/MANIFEST.md') for a in note.iter('a')):
                 doc[index].append(note)
                 doc.remove(note)
+        elif reference and el.tag == 'table':
+            # A named row can be linked directly from a search hit, even on small screens.
+            for row in el.findall('tbody/tr'):
+                key = slugify_unicode(''.join(row[0].itertext()), '-')
+                row.set('id', f'param-{key}')
+                row[1].set('data-label', el.find('thead/tr/th[2]').text)
         elif el.tag in ('pre', 'table'):
             wrapper = ET.Element('div', {'class': 'scroll', 'tabindex': '0'})
             wrapper.append(el)
@@ -129,7 +197,7 @@ def template(name, values):
     return Template((SITE / name).read_text(encoding='utf-8')).substitute(values)
 
 
-def render(lang, links):
+def render(lang, links, history):
     zh = lang == 'zh'
     text = json.loads((SITE / f'{lang}.json').read_text(encoding='utf-8'))
     prefix = '../' if zh else './'
@@ -147,7 +215,8 @@ def render(lang, links):
         **{key: escape(value) for key, value in text.items()}, **links,
         repo=REPO, home=HOME, base=prefix, lang=lang, locale='zh-CN' if zh else 'en',
         alternate='../' if zh else 'zh/', canonical=HOME + ('zh/' if zh else ''),
-        guide='guide/', front='', active='', path='', extraStyle='', script='preview',
+        guide='guide/', changelog='changelog/', front='', guideActive='', changelogActive='',
+        path='', extraStyle='', script='preview',
         tabs='\n                '.join(tabs), first=escape(views['overview'][0]),
         caption=escape(views['overview'][1]),
     )
@@ -160,21 +229,42 @@ def render(lang, links):
     (folder / 'index.html').write_text(page, encoding='utf-8')
 
     base = '../../' if zh else '../'
-    source = 'GUIDE.zh-CN.md' if zh else 'GUIDE.md'
-    context.update(manual(source, base, links, text), base=base, front='../', guide='#top',
-                   active=' aria-current="page"', path='guide/', script='guide',
-                   extraStyle=f'<link rel="stylesheet" href="{base}guide.css">',
-                   title=context['guideTitle'], description=context['guideDescription'],
-                   canonical=context['canonical'] + 'guide/',
-                   alternate=base + ('guide/' if zh else 'zh/guide/'))
-    context['content'] = template('guide.html', context)
-    (folder / 'guide').mkdir(exist_ok=True)
-    (folder / 'guide/index.html').write_text(template('layout.html', context), encoding='utf-8')
+
+    def article(name, values):
+        path = name + '/'
+        data = dict(context, base=base, front='../', guide='../guide/', changelog='../changelog/',
+                    path=path, script='guide', icon='book', pageLabel=context[name + 'Label'],
+                    extraStyle=f'<link rel="stylesheet" href="{base}guide.css">',
+                    title=context[name + 'Title'], description=context[name + 'Description'],
+                    canonical=context['canonical'] + path, alternate=base + ('' if zh else 'zh/') + path)
+        if name != 'tutorial':
+            data[name] = '#top'
+            data[name + 'Active'] = ' aria-current="page"'
+        data.update(values)
+        data['content'] = template('guide.html', data)
+        (folder / path).mkdir(exist_ok=True)
+        (folder / path / 'index.html').write_text(template('layout.html', data), encoding='utf-8')
+
+    tutorial = 'GUIDE.zh-CN.md' if zh else 'GUIDE.md'
+    article('tutorial', dict(manual(tutorial, base, links, text, lang), search=context['searchTutorial']))
+    article('guide', manual(f'site/guide.{lang}.md', base, links, text, lang, reference=True))
+    article('changelog', changelog(history, lang, links['tag'], context))
 
 
 def check_links():
     pages = {file: file.read_text(encoding='utf-8') for file in OUT.rglob('index.html')}
+    reference = re.compile(r'<h[23] id="([^"]+)"')
+    if reference.findall(pages[OUT / 'guide/index.html']) != reference.findall(pages[OUT / 'zh/guide/index.html']):
+        raise ValueError('Guide sections must align across languages')
     for file, page in pages.items():
+        ids = re.findall(r' id="([^"]+)"', page)
+        if len(ids) != len(set(ids)):
+            raise ValueError(f'{file}: duplicate ids {set(i for i in ids if ids.count(i) > 1)}')
+        if file.parent.name == 'guide':
+            tutorial = pages[file.parent.parent / 'tutorial/index.html']
+            for key in reference.findall(tutorial):
+                if key not in ids:
+                    raise ValueError(f'{file}: missing previous guide section #{key}')
         for url in re.findall(r'(?:src|href)="([^"]+)"', page):
             if url.startswith('https://'):
                 continue
@@ -190,6 +280,7 @@ def check_links():
 
 def main():
     links = release_links(json.loads(Path(sys.argv[1]).read_text(encoding='utf-8')))
+    history = release_history(json.loads(Path(sys.argv[2]).read_text(encoding='utf-8')), links['tag'])
     assets = OUT / 'assets'
     assets.mkdir(parents=True, exist_ok=True)
     for name in ('GNSScope.svg', 'about-night.png'):
@@ -198,10 +289,10 @@ def main():
         shutil.copyfile(SITE / 'assets' / name, assets / name)
     for name in ('site.css', 'guide.css', 'menu.js', 'preview.js', 'guide.js'):
         shutil.copyfile(SITE / name, OUT / name)
-    render('zh', links)
-    render('en', links)
+    render('zh', links, history)
+    render('en', links, history)
     check_links()
-    print(f"Built English and Chinese home pages and user guides for {links['tag']} in {OUT}")
+    print(f"Built both languages for {links['tag']} with {len(history)} releases in {OUT}")
 
 
 if __name__ == '__main__':
