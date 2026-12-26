@@ -18,6 +18,8 @@ python3 -m http.server 8000 --bind 127.0.0.1 --directory target/pages
 
 Open `http://127.0.0.1:8000/GNSScope/`. Check both languages at phone and desktop widths, keyboard navigation, zoom, the eight preview views, parameter search, tutorial links, version permalinks and both download routes.
 
+Open `/GNSScope/zh/guide/#tracking` and `/GNSScope/changelog/#v0.8.5` in fresh tabs. Switch languages twice on each page. The section or version should stay selected even before the first click in the contents list.
+
 ## Downloads and guides
 
 The builder validates the six package URLs, their SHA-256 digests and the `SHA256SUMS` URL against GitHub's release metadata. Download links default to `https://gh-proxy.com/` followed by the original URL. Selecting GitHub direct removes that prefix for all seven downloads. The displayed hashes come directly from GitHub at build time. The public site makes no API requests. If the release format changes, update the file mapping in `build.py` and both sets of installation notes.
