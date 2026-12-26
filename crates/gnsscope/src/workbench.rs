@@ -45,6 +45,8 @@ use rune::{
 pub(crate) use timeline::{MarkerCache, Scrub};
 
 pub(crate) const TITLEBAR_HEIGHT: f32 = 44.0;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(crate) const TITLEBAR: rune::Titlebar = rune::Titlebar::new(TITLEBAR_HEIGHT);
 const PANEL_INSET: f32 = 12.0;
 const ITEM_GAP: f32 = 4.0;
 const RELATED_GAP: f32 = 8.0;
@@ -114,11 +116,14 @@ impl Theme {
         transition
     }
 
-    fn for_window<S: 'static>(ui: Preferences, cx: &Cx<S>) -> Self {
-        Self {
+    fn for_window<S: 'static>(ui: Preferences, cx: &mut Cx<S>) -> Self {
+        let palette = Self {
             reduced_motion: cx.system_reduced_motion() || cx.is_reduced_motion(),
             ..theme(ui, cx.system_dark())
-        }
+        };
+        // Window controls follow the chosen application theme, even when the OS differs.
+        cx.caption_color(palette.ink);
+        palette
     }
 
     fn stacked(self) -> bool {

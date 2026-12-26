@@ -602,7 +602,11 @@ fn toggle_experiments(s: &mut State, tx: &mut Tx) {
 fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, width: f32) -> El {
     let compact = width < COMPACT_WIDTH;
     // Keep the source badge, record identity and native window controls separate.
-    let tight = width - chrome.leading - chrome.trailing < 560.;
+    let available = width - chrome.leading - chrome.trailing;
+    let tight = available < 560.;
+    // With three Windows caption buttons a 540 pt window leaves about 401 pt.
+    // Keep the wordmark and run on separate lines inside the same drag band.
+    let stacked = available < 460.;
     let secondary = (compact && s.dock != Dock::Analysis) || s.experiments_open;
     let tool = |button| controls::toolbar_icon(button, tight);
     let (runs_open, config_open) = s.visible_sidebars(compact);
@@ -673,7 +677,7 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, widt
         Some(Source::Reference | Source::Zero) => Some("SYNTHETIC"),
         _ => None,
     };
-    // AppKit owns the traffic lights. Only the first row shares their space.
+    // Reserve the system controls' edge only in the title row, including at fractional DPI.
     let mut bar = row()
         .key("workbench-titlebar")
         // Make room for Back and Forward on the same frame as the first seek.
@@ -698,20 +702,10 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, widt
     if chrome.height > 0. {
         bar = bar.window_drag();
     }
-    // The dock may add space before the toggle for chart alignment. The
-    // wordmark always keeps its intrinsic width, including in focus mode.
-    let (left, _) = s.docked_sidebar_widths(width);
-    let room = left - chrome.leading - PANEL_INSET - CONTROL_SIZE * 2. - ITEM_GAP * 3.;
-    bar = bar
-        .child(
-            row().min_w(room.max(0.)).pr(ITEM_GAP).center_y().child(
-                literal("GNSScope", if tight { NAV_ACTIVE } else { TITLE }, t.ink)
-                    .key("workbench-name"),
-            ),
-        )
-        .child(tool(runs));
-    if compact && secondary {
-        bar = bar.child(tool(activate_button(
+    let word =
+        literal("GNSScope", if tight { NAV_ACTIVE } else { TITLE }, t.ink).key("workbench-name");
+    let analysis_button = (compact && secondary).then(|| {
+        tool(activate_button(
             icon_button(
                 t,
                 "nav-analysis",
@@ -726,14 +720,12 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, widt
                 s.shortcuts = false;
                 tx.return_focus("nav-runs", tx.by_keys());
             },
-        )));
-    }
+        ))
+    });
     // The ID stays visible even when two long names truncate to the same text.
     let mut heading = row()
         .center_y()
         .gap(if tight { ITEM_GAP } else { RELATED_GAP })
-        .pl(if compact { ITEM_GAP } else { PANEL_INSET })
-        .grow(1.)
         .min_w(0.);
     if let Some(id) = record {
         if s.history().is_some() {
@@ -747,18 +739,22 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, widt
         );
     }
     heading = heading.child(
-        literal(&title, NAV_ACTIVE, t.ink)
-            .key("signal-heading")
-            .help(title)
-            .help_delay(HELP_DELAY)
-            .truncate_middle()
-            .min_w(0.),
+        literal(
+            &title,
+            if stacked { NAV_DETAIL } else { NAV_ACTIVE },
+            if stacked { t.muted } else { t.ink },
+        )
+        .key("signal-heading")
+        .help(title)
+        .help_delay(HELP_DELAY)
+        .truncate_middle()
+        .min_w(0.),
     );
-    if let Some(text) = badge {
+    let badge = badge.map(|text| {
         // Leave room for both history arrows and a distinguishable file name.
         let caption = match text {
-            "SIMULATED" if tight && record.is_some() => s.ui.language.choose("SIM", "模拟"),
-            "SYNTHETIC" if tight && record.is_some() => s.ui.language.choose("SYN", "合成"),
+            "SIMULATED" if stacked || tight && record.is_some() => s.ui.language.choose("SIM", "模拟"),
+            "SYNTHETIC" if stacked || tight && record.is_some() => s.ui.language.choose("SYN", "合成"),
             _ => text,
         };
         let mut badge = label(caption, SECTION, t.amber)
@@ -779,9 +775,41 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, widt
         } else if caption != text {
             badge = badge.help(i18n::tr(text)).help_delay(HELP_DELAY);
         }
-        heading = heading.child(badge);
+        badge
+    });
+    if stacked {
+        bar = bar
+            .child(
+                col()
+                    .grow(1.)
+                    .min_w(0.)
+                    .px(ITEM_GAP)
+                    .child(row().center_y().gap(ITEM_GAP).child(word).children(badge))
+                    .child(heading),
+            )
+            .child(tool(runs))
+            .children(analysis_button);
+    } else {
+        // Align the sidebar toggle with the chart when the dock is visible.
+        let (left, _) = s.docked_sidebar_widths(width);
+        let room = left - chrome.leading - PANEL_INSET - CONTROL_SIZE * 2. - ITEM_GAP * 3.;
+        bar = bar
+            .child(
+                row()
+                    .min_w(room.max(0.))
+                    .pr(ITEM_GAP)
+                    .center_y()
+                    .child(word),
+            )
+            .child(tool(runs))
+            .children(analysis_button)
+            .child(
+                heading
+                    .pl(if compact { ITEM_GAP } else { PANEL_INSET })
+                    .grow(1.)
+                    .children(badge),
+            );
     }
-    bar = bar.child(heading);
     // CM, L2C and L5 provide a named CSV action beside their diagnostics.
     let analysis = s
         .display_run()
@@ -2819,6 +2847,107 @@ mod tests {
                         edge = x + w;
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn windows_titlebar_keeps_replay_and_focus_controls_clear_of_the_caption() {
+        for (width, scale) in [
+            (540., 1.25_f32),
+            (597., 1.),
+            (598., 1.),
+            (599., 1.),
+            (697., 1.),
+            (698., 1.),
+            (699., 1.),
+            (1080., 2.),
+            (1568., 1.5),
+        ] {
+            let mut chrome = ChromeInsets::default();
+            chrome.height = TITLEBAR_HEIGHT;
+            chrome.trailing = 3. * (rune::Titlebar::CAPTION_BUTTON_WIDTH * scale).round() / scale;
+            for language in [Language::English, Language::Chinese] {
+                let mut state = State::default();
+                state.ui.language = language;
+                state.show_example();
+                state.latest_record = Some(12345);
+                let name = "北站 · Long recording name with repeated measurements ".repeat(4);
+                state
+                    .projects
+                    .catalog
+                    .details
+                    .entry(12345)
+                    .or_default()
+                    .name = name.clone();
+                let mut rt = Runtime::new(
+                    state,
+                    super::super::view,
+                    (width, if width >= COMPACT_WIDTH { 900. } else { 520. }),
+                    Env::new(language == Language::English, scale),
+                );
+                rt.set_chrome_insets(chrome);
+                rt.frame(0.);
+                tap(&mut rt, "next-epoch");
+                rt.update(|s, _| s.toggle_focus_layout());
+                rt.frame(0.2);
+                let mut rects: Vec<(&str, [f32; 4])> = Vec::new();
+                for key in [
+                    "workbench-logo",
+                    "workbench-name",
+                    "nav-runs",
+                    "current-run-12345",
+                    "signal-heading",
+                    "source-type",
+                    "navigation-back",
+                    "navigation-forward",
+                    "experiments-toggle",
+                    "commands",
+                    "nav-config",
+                    "focus-layout",
+                    "open-settings",
+                ] {
+                    let item = element(&rt, key);
+                    let [x, y, w, h] = item.rect;
+                    assert!(
+                        x >= 0. && w > 0. && x + w <= width - chrome.trailing,
+                        "{key} at {width}: {:?}",
+                        item.rect
+                    );
+                    assert!(y >= 0. && y + h <= chrome.height);
+                    if key == "signal-heading" {
+                        assert!(w >= 24., "title at {width}: {w}");
+                        assert_eq!(item.help.as_deref(), Some(name.trim()));
+                    } else {
+                        assert!(!item.text_cut, "{key} at {width}");
+                    }
+                    for (other, [a, b, c, d]) in &rects {
+                        assert!(
+                            x + w <= *a + 0.5
+                                || a + c <= x + 0.5
+                                || y + h <= *b + 0.5
+                                || b + d <= y + 0.5,
+                            "{key} overlaps {other} at {width}"
+                        );
+                    }
+                    rects.push((key, item.rect));
+                }
+                tap(&mut rt, "focus-layout");
+                assert!(rt.state.focus_layout.is_none());
+                let before = rt.state.visible_sidebars(width < COMPACT_WIDTH).0;
+                tap(&mut rt, "nav-runs");
+                assert!(rt.take_titlebar_action().is_none());
+                assert_ne!(rt.state.visible_sidebars(width < COMPACT_WIDTH).0, before);
+                rt.pointer_down(26., 22.);
+                rt.pointer_move(38., 22.);
+                assert_eq!(rt.take_titlebar_action(), Some(rune::TitlebarAction::Drag));
+                rt.pointer_up(38., 22.);
+                rt.pointer_down(26., 22.);
+                assert_eq!(
+                    rt.take_titlebar_action(),
+                    Some(rune::TitlebarAction::DoubleClick)
+                );
+                rt.pointer_up(26., 22.);
             }
         }
     }

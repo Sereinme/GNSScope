@@ -551,6 +551,9 @@ fn main() -> Result<(), String> {
         rune::set_app_id(LINUX_APP_ID);
         rune::set_app_icon(LINUX_ICON)?;
     }
+    // Rune needs the icon group from GNSScope.rc before either HWND is created.
+    #[cfg(target_os = "windows")]
+    rune::set_app_icon_resource(1);
     // Rune's default fast exit skips both the installer and TempDir cleanup.
     rune::orderly_exit();
     workbench_app(Archive::open().ok()).try_run()?;
@@ -590,10 +593,10 @@ fn workbench_app(archive: Option<Archive>) -> App<State> {
         .color_scheme(ui.scheme.native())
         .on_close(|s, _| s.close_workbench())
         .on_quit(|s, _| s.close_workbench());
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    let app = app.titlebar(workbench::TITLEBAR);
     #[cfg(target_os = "macos")]
-    let app = app
-        .titlebar(rune::Titlebar::new(workbench::TITLEBAR_HEIGHT))
-        .menu_item(preferences::menu_item(ui.language));
+    let app = app.menu_item(preferences::menu_item(ui.language));
     let mut app = presentation::observe(app);
     let pending_update = updates::Pending::default();
     let settings = preferences::attach(&mut app, ui, archive.clone(), pending_update.clone());
