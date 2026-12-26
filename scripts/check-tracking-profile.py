@@ -9,6 +9,7 @@ import runpy
 import shutil
 import sqlite3
 from contextlib import closing
+from decimal import Decimal
 from pathlib import Path
 
 from qa_common import digest, new_output, save
@@ -207,8 +208,30 @@ def main():
                             wait(3.3 + i, "paper-status"),
                         ]
                     )
-                render(key, actions, 6.0)
-                meta = json.loads((root / (key + ".json")).read_text())
+                manifest = root / (key + "-batch.json")
+                actions.extend(
+                    [
+                        tap(6.0, "paper-batch"),
+                        {"t": 6.1, "type": "file-dialog", "path": str(manifest)},
+                        wait(6.3, "paper-status"),
+                    ]
+                )
+                render(key, actions, 7.0)
+                batch = json.loads(manifest.read_text(), parse_float=Decimal)
+                assert batch["counts"] == {"saved": 5, "conflict": 0, "failed": 0, "cancelled": 0}
+                assert batch["scope"] == "current_figure" and not batch["overwrite"]
+                (figure,) = batch["figures"]
+                report = (root / (key + ".json")).read_text()
+                assert figure["report"] == json.loads(report, parse_float=Decimal)
+                assert {item["format"] for item in batch["items"]} == {"csv", "json", "svg", "png", "pdf"}
+                for item in batch["items"]:
+                    fmt = item["format"]
+                    assert item["status"] == "saved" and item["file"] == f"{key}-batch-figure.{fmt}"
+                    file = root / item["file"]
+                    assert file.stat().st_size > 0
+                    if fmt in ("csv", "json", "svg"):
+                        assert file.read_bytes() == (root / f"{key}.{fmt}").read_bytes()
+                meta = json.loads(report)
                 assert meta["runs"][0]["id"] == 2
                 assert "<svg" in (root / (key + ".svg")).read_text()
                 with (root / (key + ".csv")).open() as f:
