@@ -32,6 +32,8 @@ and the GPS L1 C/A code tables in `gnss-data`. Run `cargo run --locked` or
 
 ### 0.8.7 receiver work
 
+The [candidate report](validation/0.8.7/README.md) covers the five signal families, package checks on four platforms, upgrades, rollback and outstanding data needs. See the [draft release notes](releases/v0.8.7.md#english) for changes to settings and saved runs.
+
 The [L2C and L5 controls](../GUIDE.md#configure-the-l2c-and-l5-receivers) cover file layout, rate, IF, acquisition, tracking, measured correlation taps, positioning, filtering and independent execution switches. Both receivers keep their 20 ms loop clocks and publish every 20–3000 ms. L5 defaults to Strict. [Regression checks](validation/0.8.7/cnav.md) compare recordings, presets, archives, exports and prior releases. [External CNAV assistance](https://github.com/Sereinme/GNSScope/issues/323) and positioning from OBS and NAV alone are separate 0.9.x items.
 
 The [workbench](validation/0.8.7/workbench.md) processes one signal family per run. [B1I](validation/0.8.7/b1i.md) produced 99 fixes in Shanghai with IGSO and GEO satellites and 184 in Finland with IGSO and MEO satellites. Synthetic IQ covers the BDT week rollover. [GPS L1C](validation/0.8.7/l1c.md) has independent CNAV-2 vectors and moving-receiver IQ fixes. The [G28 sky recording](validation/0.8.7/components.md) verifies L1CD and L1CP tracking alongside L1 C/A and pilot overlay synchronization. Its constant data sign precludes a CNAV-2 fix.

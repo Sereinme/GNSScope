@@ -47,7 +47,7 @@ python3 -B scripts/qa.py l1c-skydel l1c-skydel-ui
 
 ## 兼容性与边界
 
-- `source rust-workspace` 通过格式、Clippy、665 项 Rust 库和二进制测试（忽略 14 项）、110 项 Python 测试（跳过 0 项）。工作区合计 740 项通过、60 项忽略，包含前述 Rust 测试。另选 `receiver l1-dynamic ls4` 通过 CTTC 4 项、流式 8 次、动态 L1 C/A 1 项和三频配对输入 3 项。
+- `source rust-workspace` 通过格式、Clippy、665 项 Rust 库和二进制测试（忽略 14 项）。工作区合计 740 项通过、60 项忽略，包含前述 Rust 测试。新增 [TEX-CUP 重捕检查](cnav.md#tex-cup-重捕与天线真值)后，Python 测试共 112 项通过，零跳过。另选 `receiver l1-dynamic ls4` 通过 CTTC 4 项、流式 8 次、动态 L1 C/A 1 项和三频配对输入 3 项。
 - 从 0.8.6 正式可执行文件 `772a08cd30b1a1817785e8453b275b90ba45f9b9dcbd2b1ebf097140baed5f21` 升级两套隔离库。V01 保留 5 条记录、2 个队列项，V02 保留 1 条记录、1 个队列项。两库分别核对 6 个归档文件，重启恢复各自第 2 个历元，末历元分别为 300 和 10。`l5-faults` 通过 29 项检查，未跳过用例。
 
 自动化覆盖 Rune 的输入事件和文件对话框替身。系统输入法、原生对话框、实际拖放及屏幕缩放仍按 #85–#87 在实体设备验收。上海 XML 和芬兰配套参数的坐标仅作距离参考。L1C 仿真精度不能用于推断天空实录精度。[有效 CNAV-2 天空录制](https://github.com/Sereinme/GNSScope/issues/331)、[2023 年 6 月录制](https://github.com/Sereinme/GNSScope/issues/11)和[健康 L5 天空实录及独立真值](https://github.com/Sereinme/GNSScope/issues/33)仍待补充。
