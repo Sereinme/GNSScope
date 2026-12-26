@@ -10,7 +10,7 @@
 
 ### 信号身份
 
-`gnss_core::signal` 用 `SignalId` 枚举有效组合。`spec()` 返回值类型 `SignalSpec`，其中 `Constellation`、`SignalFamily`、`Component` 分别表示星座、信号和分量。`SignalKey::new(signal, prn)` 校验当前支持的 G01–G32。一次解算任务记录内，捕获、跟踪、事件和观测量按完整键区分。跨记录还需保留记录身份和时间基准。按 `key.satellite()` 投影到 `SatelliteId`（星座和 PRN）后再统计独立卫星。
+`gnss_core::signal` 用 `SignalId` 枚举有效组合。`spec()` 返回值类型 `SignalSpec`，其中 `Constellation`、`SignalFamily`、`Component` 分别表示星座、信号和分量。`SignalKey::new(signal, prn)` 校验 GPS G01–G32 和北斗 C01–C63 的分量与 PRN 组合。一次解算任务记录内，捕获、跟踪、事件和观测量按完整键区分。跨记录还需保留记录身份和时间基准。按 `key.satellite()` 投影到 `SatelliteId`（星座和 PRN）后再统计独立卫星。
 
 | `SignalId` | `as_str()` | 载波频率 Hz | 分量码速率 chip/s | 码长 chip | 码周期 ms | 默认相干积分 ms | 符号 ms | 二级码 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
@@ -18,8 +18,20 @@
 | `GpsL2Cm` | `GPS-L2CM` | 1,227,600,000 | 511,500 | 10,230 | 20 | 20 | 20 | 无 |
 | `GpsL5I` | `GPS-L5I` | 1,176,450,000 | 10,230,000 | 10,230 | 1 | 1 | 10 | NH10 |
 | `GpsL5Q` | `GPS-L5Q` | 1,176,450,000 | 10,230,000 | 10,230 | 1 | 1 | 20 | NH20 |
+| `GpsL1Cd` | `GPS-L1CD` | 1,575,420,000 | 1,023,000 | 10,230 | 10 | 10 | 10 | 无 |
+| `GpsL1Cp` | `GPS-L1CP` | 1,575,420,000 | 1,023,000 | 10,230 | 10 | 10 | 10 | 1,800 码片 L1CO |
+| `BdsB1ID1` | `BDS-B1I-D1` | 1,561,098,000 | 2,046,000 | 2,046 | 1 | 1 | 20 | NH20 |
+| `BdsB1ID2` | `BDS-B1I-D2` | 1,561,098,000 | 2,046,000 | 2,046 | 1 | 1 | 2 | 无 |
 
 按 IS-GPS-200 的 CM/CL 时分复用定义，CM 码速率只计算 CM 码片。波形处理另需区分交错时隙。CM 的 20 ms 对应编码后的发射符号。默认积分窗用于标称调度，实际相干积分需考虑符号同步和多普勒残差。
+
+### GPS L1C 与北斗 B1I 分量
+
+按 IS-GPS-800，L1CD 采用 BOC(1,1)，L1CP 采用 TMBOC(6,1,4/33)。每 33 个主码码片中从零计数的 0、4、6、29 使用 BOC(6,1)。L1CP 的 10 ms 为一个覆盖码码片，完整 L1CO 为 18 s。`SignalSpec::secondary_code` 仅包含全体 PRN 共用的二级码。接收机用 `SignalKey::secondary_code()` 获取当前卫星的实际序列。L1 C/A 与 L1C 共用载频，按不同信号系列处理。
+
+按 BDS-SIS-ICD-B1I 及本次验证的 PRN 分配，`SignalKey::b1i` 为 C01–C05、C59–C63 选择 D2，为 C06–C58 选择 D1。此处只确定预期符号节拍，电文同步和轨道仍须独立核验。C01 和 G01 分别计星，同一 G01 的 L1CD、L1CP 和 L1 C/A 只计一颗卫星。
+
+[`Replica`](../../crates/gnss-core/src/signal/codes.rs) 分开主码与调制波形。一个主码码片对应 B1I、L1CD、L1CP 各 1、2、12 个等长片段。`component-codes` [逐点检查](../qa.md)每颗卫星的完整周期和二级码。此检查不涉及接收机锁定、电文或定位。
 
 ### 绝对采样序号和 NCO
 

@@ -127,6 +127,8 @@ def catalog(args, out):
                         (*recording, Path(os.environ.get('GNSSCOPE_LABSAT4_IQ', l1)).resolve()), summary='stream'),
         's1': Check(('bash', SCRIPTS / 's1_replay.sh', '--reference', qa.LEGACY / 'signals/pocket.py'),
                     (l2, l5, qa.LEGACY / 'signals/pocket.py'), summary='s1'),
+        'component-codes': Check((*PYTHON, SCRIPTS / 'component_reference.py', '--out', out / 'component-codes'),
+                                 (Path(os.environ.get('S1_REFERENCE', qa.LEGACY / 'signals/pocket.py')),), summary='json'),
         'l1-dynamic': ignored('l1_dynamic_time', tuple(dynamic / f for f in ('five.dat', 'circle.csv', 'five.csv')), 1),
         'ls4': ignored('labsat4_packed', tuple(p.with_suffix(s) for p in pairs for s in ('.LS4', '.dat', '.ini')), 3),
         'labsat-2023': Check(('cargo', 'test', '--release', '--locked', '-p', 'gnss-core', '--no-fail-fast',
@@ -167,7 +169,7 @@ def prerequisites(name, check, planned=()):
         if arg is None:
             flag = check.command[i - 1]
             missing.append(aliases.get((name, flag), flag))
-    if (check.command[0] == 'cargo' or name in ('stream', 'long-exports', 'l5-archive')) and not shutil.which('cargo'):
+    if (check.command[0] == 'cargo' or name in ('stream', 'long-exports', 'l5-archive', 'component-codes')) and not shutil.which('cargo'):
         missing.append('cargo')
     if name in ('stream', 'l2c', 'l5-archive') and not shutil.which('git'):
         missing.append('git')
@@ -182,6 +184,8 @@ def prerequisites(name, check, planned=()):
         missing.extend(tool for tool in ('bash', 'shasum') if not shutil.which(tool))
     if name in ('python', 's1', 's4'):
         missing.extend(module for module in ('numpy', 'scipy') if not importlib.util.find_spec(module))
+    if name == 'component-codes' and not importlib.util.find_spec('numpy'):
+        missing.append('numpy')
     if name == 'python' and sys.version_info < (3, 11):
         missing.append('Python 3.11+')
     if missing:
