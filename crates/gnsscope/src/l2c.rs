@@ -22,7 +22,7 @@ impl TryFrom<String> for Number {
             .ok()
             .filter(|v| v.is_finite())
             .map(Self)
-            .ok_or("invalid GPS-L2C number")
+            .ok_or("invalid receiver number")
     }
 }
 impl From<Number> for String {
@@ -208,22 +208,34 @@ impl From<l2c::Epoch> for Epoch {
             channels,
             receiver_time: e.receiver_time.map(time),
             gps_time: e.gps_time.map(time),
-            solution: e.solution.map(|p| Position {
-                lla_deg_m: [p.lla[0].to_degrees(), p.lla[1].to_degrees(), p.lla[2]].map(Number),
-                ecef: p.ecef.map(Number),
-                clock_bias_s: Number(p.clock_bias_s),
-                n_sats: p.n_sats,
-                gdop: Number(p.gdop),
-                pdop: Number(p.pdop),
-                hdop: Number(p.hdop),
-                vdop: Number(p.vdop),
-                residual_rms_m: Number(p.residual_rms_m),
-            }),
-            velocity: e.velocity.map(|v| Velocity {
-                ecef_mps: v.ecef_velocity_mps.map(Number),
-                enu_mps: v.enu_velocity_mps.map(Number),
-                clock_drift_sps: Number(v.clock_drift_sps),
-            }),
+            solution: e.solution.map(Into::into),
+            velocity: e.velocity.map(Into::into),
+        }
+    }
+}
+
+impl From<gnss_core::pvt::PvtSolution> for Position {
+    fn from(p: gnss_core::pvt::PvtSolution) -> Self {
+        Self {
+            lla_deg_m: [p.lla[0].to_degrees(), p.lla[1].to_degrees(), p.lla[2]].map(Number),
+            ecef: p.ecef.map(Number),
+            clock_bias_s: Number(p.clock_bias_s),
+            n_sats: p.n_sats,
+            gdop: Number(p.gdop),
+            pdop: Number(p.pdop),
+            hdop: Number(p.hdop),
+            vdop: Number(p.vdop),
+            residual_rms_m: Number(p.residual_rms_m),
+        }
+    }
+}
+
+impl From<gnss_core::pvt::VelocitySolution> for Velocity {
+    fn from(v: gnss_core::pvt::VelocitySolution) -> Self {
+        Self {
+            ecef_mps: v.ecef_velocity_mps.map(Number),
+            enu_mps: v.enu_velocity_mps.map(Number),
+            clock_drift_sps: Number(v.clock_drift_sps),
         }
     }
 }

@@ -140,6 +140,16 @@ impl State {
             return;
         };
         let i = self.cursor();
+        if let Some(data) = &run.components {
+            let changed = |&j: &usize| data.epochs[j].stage() != data.epochs[j - 1].stage();
+            let target = if forward {
+                (i + 1..run.len()).find(changed).unwrap_or(self.last())
+            } else {
+                (1..i).rev().find(changed).unwrap_or(0)
+            };
+            self.select(target);
+            return;
+        }
         if let Some(data) = &run.l2c {
             let changed =
                 |&j: &usize| data.at(j).map(|e| e.status) != data.at(j - 1).map(|e| e.status);
@@ -243,6 +253,23 @@ impl State {
     }
 
     fn export_selected(&mut self, tx: &mut Tx, keyed: bool) {
+        if let Some(data) = self.display_run().and_then(|run| run.components.as_deref()) {
+            if self.busy() && matches!(self.selection, Selection::Latest) {
+                return;
+            }
+            let settings = self.shown_settings();
+            let csv = data.csv(settings);
+            let options = FileDialogOptions {
+                title: settings.component_export_title(self.ui.language).into(),
+                file_name: Some(format!("GNSScope-{}.csv", settings.signal.title())),
+                ..Default::default()
+            }
+            .filter("CSV", &["csv"]);
+            self.save_dialog(tx, options, move |s, result| {
+                s.report_export(result, |path| std::fs::write(path, csv));
+            });
+            return;
+        }
         if let Some(data) = self.display_run().and_then(|run| run.l2c.as_deref()) {
             if self.busy() && matches!(self.selection, Selection::Latest) {
                 return;
@@ -488,7 +515,7 @@ pub(super) fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Command(']') | Key::BrowserForward if analysis_keys => {
             s.navigate_history(true);
         }
-        Key::Command('\\') if analysis_keys && !s.shown_settings().l2() => s.toggle_split(),
+        Key::Command('\\') if analysis_keys && s.shown_settings().l1ca() => s.toggle_split(),
         Key::Command('k') => s.toggle_commands(tx),
         Key::Command('f')
             if !s.records.is_empty()
@@ -505,7 +532,7 @@ pub(super) fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Command('b') => s.toggle_sidebar(Dock::Runs),
         Key::Command(',') => s.open_preferences(),
         Key::Command('i') => s.toggle_sidebar(Dock::Configuration),
-        Key::Command(c @ '1'..='8') if !s.shown_settings().l2() && !experiment_editor(tx) => {
+        Key::Command(c @ '1'..='8') if s.shown_settings().l1ca() && !experiment_editor(tx) => {
             s.choose_page(Page::ALL[*c as usize - '1' as usize].0)
         }
         Key::Escape => {

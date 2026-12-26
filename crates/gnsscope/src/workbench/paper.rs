@@ -92,6 +92,8 @@ impl Identity {
             Signal::L2c => "L2C CM+CL",
             Signal::L5 => "L5 Q5 pilot / I5 data",
             Signal::Cm => "L2C CM",
+            Signal::B1i => "B1I D1 / D2",
+            Signal::L1c => "L1CD / L1CP",
         }
     }
     pub(super) fn provenance(&self) -> &'static str {
@@ -105,7 +107,7 @@ impl Identity {
     }
     pub(super) fn metadata(&self) -> Value {
         let mut info = json!({
-            "id":self.id,"name":self.name,"constellation":"GPS","signal":self.settings.signal.title(),
+            "id":self.id,"name":self.name,"constellation":if self.settings.bds(){"BDS"}else{"GPS"},"signal":self.settings.signal.title(),
             "component":self.component(),"source":self.source.name(),"encoding":self.source.format(),
             "source_kind":self.provenance(),"settings":self.settings
         });
@@ -217,8 +219,9 @@ impl Csv<'_> {
                     .unwrap_or_default();
             writeln!(
                 w,
-                "{},GPS,{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
                 num(r.id),
+                if r.settings.bds() { "BDS" } else { "GPS" },
                 r.settings.signal.title(),
                 r.component(),
                 r.provenance(),

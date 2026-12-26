@@ -85,6 +85,10 @@ pub enum Signal {
     L2c,
     #[serde(rename = "GPS-L5")]
     L5,
+    #[serde(rename = "GPS-L1C")]
+    L1c,
+    #[serde(rename = "BDS-B1I")]
+    B1i,
 }
 
 impl Signal {
@@ -92,7 +96,7 @@ impl Signal {
         match self {
             Self::L2c => Some(L2C_SEARCH),
             Self::L5 => Some(L5_SEARCH),
-            Self::L1 | Self::Cm => None,
+            Self::L1 | Self::Cm | Self::L1c | Self::B1i => None,
         }
     }
 
@@ -106,6 +110,8 @@ impl Signal {
             Self::Cm => "GPS L2C CM",
             Self::L2c => "GPS-L2C",
             Self::L5 => "GPS-L5",
+            Self::L1c => "GPS-L1C",
+            Self::B1i => "BDS-B1I",
         }
     }
 }
@@ -150,6 +156,8 @@ impl From<CnavLoops> for CnavTuning {
 pub struct Settings {
     #[serde(skip_serializing_if = "Signal::legacy")]
     pub signal: Signal,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub component_prns: Option<u64>,
     #[serde(skip_serializing_if = "L5Policy::strict")]
     pub l5_health_policy: L5Policy,
     // Earlier CNAV records serialized unused L1 defaults in the acquisition
@@ -200,6 +208,7 @@ impl Default for Settings {
         let config = StreamingPvtConfig::default();
         Self {
             signal: Signal::L1,
+            component_prns: None,
             l5_health_policy: L5Policy::Strict,
             has_cnav_search: false,
             cnav_quality: CnavQuality::default(),
@@ -368,8 +377,8 @@ impl Settings {
         self.signal == Signal::L2c
     }
 
-    pub fn l2(self) -> bool {
-        self.signal != Signal::L1
+    pub fn l1ca(self) -> bool {
+        self.signal == Signal::L1
     }
 
     pub fn check_l2c(self, format: IqFormat) -> Result<(), String> {
@@ -462,7 +471,7 @@ impl Settings {
     /// Sample count for progress, preview and processing, including a partial final ms.
     pub fn file_samples(self, available: u64) -> usize {
         let available = usize::try_from(available).unwrap_or(usize::MAX);
-        if self.cm() || self.cnav() && self.duration_ms == 0 {
+        if self.cm() || (self.cnav() || self.components()) && self.duration_ms == 0 {
             available
         } else {
             available.min(self.samples_per_ms().saturating_mul(self.duration_ms))
@@ -491,6 +500,7 @@ impl Settings {
             Field::Rate => (self.sample_rate_hz as f64 / 1000.0).to_string(),
             Field::If => self.intermediate_frequency_hz.to_string(),
             Field::Duration => self.duration_ms.to_string(),
+            Field::Prn if self.components() && self.component_prns.is_some() => self.prn_list(),
             Field::Prn => self.prn.to_string(),
             Field::Integration => self.acquisition_window_ms.to_string(),
             Field::Threshold => self.acquisition_threshold.to_string(),
@@ -534,6 +544,15 @@ pub enum Field {
 }
 
 impl Field {
+    pub const COMPONENT: [Self; 7] = [
+        Self::Rate,
+        Self::If,
+        Self::Duration,
+        Self::Prn,
+        Self::DopplerMax,
+        Self::Threshold,
+        Self::Reacq,
+    ];
     pub const QUALITY: [Self; 4] = [
         Self::TrackingPower,
         Self::RangeCn0,
@@ -572,8 +591,11 @@ impl Field {
     pub fn title(self, signal: Signal) -> &'static str {
         match (self, signal) {
             (Self::Cold, Signal::L2c | Signal::L5) => "Blind rescan",
-            (Self::Threshold, Signal::L2c | Signal::L5) => "Min peak / mean",
+            (Self::Threshold, Signal::L2c | Signal::L5 | Signal::B1i | Signal::L1c) => {
+                "Min peak / mean"
+            }
             (Self::Prn, Signal::Cm) => "PRN (1–32)",
+            (Self::Prn, Signal::B1i) => "BDS PRN (0 = all)",
             _ => self.info().1,
         }
     }
@@ -670,6 +692,7 @@ impl Field {
     }
 }
 
+mod components;
 mod labsat;
 const SAMPLE_RATE_KSPS: std::ops::RangeInclusive<usize> = 1_023..=24_000;
 
@@ -692,6 +715,8 @@ pub struct Draft {
     pub inputs: [TextEdit; Field::ALL.len()],
     // Keep unfinished edits, including invalid text, local to each receiver.
     cnav_inputs: [[TextEdit; Field::CNAV.len()]; 2],
+    component_inputs: [[TextEdit; Field::COMPONENT.len()]; 2],
+    pub component_parallel: [bool; 2],
     cm_prn: TextEdit,
 }
 
@@ -732,6 +757,16 @@ impl Draft {
             auto_input: None,
             inputs: Field::ALL.map(|field| TextEdit::new(settings.value(field))),
             cm_prn: TextEdit::new(if settings.cm() { "0" } else { "28" }),
+            component_parallel: [Signal::L1c, Signal::B1i]
+                .map(|signal| settings.signal != signal || settings.parallel_tracking),
+            component_inputs: [Signal::L1c, Signal::B1i].map(|signal| {
+                let cfg = if settings.signal == signal {
+                    settings
+                } else {
+                    Settings::component_defaults(signal)
+                };
+                Field::COMPONENT.map(|field| TextEdit::new(cfg.value(field)))
+            }),
             cnav_inputs: [Signal::L2c, Signal::L5].map(|signal| {
                 let cfg = if settings.signal == signal {
                     settings
@@ -746,7 +781,17 @@ impl Draft {
                 Field::CNAV.map(|field| TextEdit::new(cfg.resolved().value(field)))
             }),
         };
-        if settings.cnav() {
+        if settings.components() {
+            let l1 = Settings {
+                duration_ms: 120_000,
+                prn: 0,
+                ..defaults
+            };
+            for f in Field::COMPONENT {
+                draft.inputs[f as usize] = TextEdit::new(l1.value(f));
+            }
+            draft.swap_editors(settings.signal);
+        } else if settings.cnav() {
             // Keep the L1 editors independent when copying a CNAV run.
             let l1 = Settings {
                 prn: 0,
@@ -756,13 +801,23 @@ impl Draft {
             for field in Field::CNAV.into_iter().chain([Field::Pvt]) {
                 draft.inputs[field as usize] = TextEdit::new(l1.value(field));
             }
-            draft.swap_cnav(settings.signal);
+            draft.swap_editors(settings.signal);
         }
         draft
     }
 
-    fn swap_cnav(&mut self, signal: Signal) {
+    fn swap_editors(&mut self, signal: Signal) {
         let inputs = match signal {
+            Signal::L1c | Signal::B1i => {
+                let index = usize::from(signal == Signal::B1i);
+                for (field, other) in Field::COMPONENT
+                    .into_iter()
+                    .zip(&mut self.component_inputs[index])
+                {
+                    std::mem::swap(&mut self.inputs[field as usize], other);
+                }
+                return;
+            }
             Signal::Cm => {
                 std::mem::swap(&mut self.inputs[Field::Prn as usize], &mut self.cm_prn);
                 return;
@@ -794,6 +849,23 @@ impl Draft {
         }
         let rate: usize = parse(self, Field::Rate)?;
         let offset: f64 = parse(self, Field::If)?;
+        if self.options.components() {
+            let parallel = self.component_parallel[usize::from(self.options.bds())];
+            let mut settings = Settings {
+                sample_rate_hz: rate.saturating_mul(1000),
+                intermediate_frequency_hz: offset,
+                duration_ms: parse(self, Field::Duration)?,
+                doppler_max_hz: parse(self, Field::DopplerMax)?,
+                acquisition_threshold: parse(self, Field::Threshold)?,
+                reacquisition_interval_ms: parse(self, Field::Reacq)?,
+                parallel_acquisition: parallel,
+                parallel_tracking: parallel,
+                ..Settings::component_defaults(self.options.signal)
+            };
+            settings.set_prns(&self.inputs[Field::Prn as usize].text)?;
+            settings.component_config(self.format)?;
+            return Ok(settings);
+        }
         if self.options.cnav() {
             let mut settings = Settings {
                 signal: self.options.signal,
@@ -931,6 +1003,7 @@ impl Draft {
             return Err("PVT interval must be 1–60000.".into());
         }
         Ok(Settings {
+            component_prns: None,
             has_cnav_search: false,
             cnav_quality: CnavQuality::default(),
             cnav_tuning: None,

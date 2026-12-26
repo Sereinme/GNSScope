@@ -1,6 +1,6 @@
 # GNSScope
 
-GNSScope is an offline Rust software receiver and Rune desktop workbench. Each run processes a single GPS signal family, L1 C/A, L2C or L5. The workbench reads recorded samples, including supported single-channel LabSat 4 `.LS4` files with a matching INI. Live SDR input and joint multi-frequency positioning remain outside the implemented scope.
+GNSScope is an offline Rust software receiver and Rune desktop workbench. Each run processes one GPS signal family (L1 C/A, L1C, L2C or L5) or BeiDou B1I. The workbench reads recorded samples, including supported single-channel LabSat 4 `.LS4` files with a matching INI. Live SDR input and joint positioning remain outside the implemented scope.
 
 ## Project
 

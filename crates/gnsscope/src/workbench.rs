@@ -5,6 +5,7 @@ mod archive_view;
 pub(crate) use archive_view::{Landmarks, RunMenu, open_search};
 mod cm_view;
 pub(crate) mod comparison;
+mod component_view;
 mod config_view;
 mod context_menu;
 mod controls;

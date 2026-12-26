@@ -56,6 +56,13 @@ def catalog(args, out):
     bkg = b1i_dir / 'BRDC00WRD_R_20172400000_01D_CN.rnx.gz'
     fgi = Path(os.environ.get('GNSSCOPE_FGI_B1I', b1i_dir / 'rawData_BeiDouB1_Chapter5_7.dat')).resolve()
     b1i_check = (*PYTHON, SCRIPTS / 'check-b1i.py', '--binary', b1i)
+    cases = ('l1c-motion', 'b1i-sjtu', 'b1i-rollover', 'l1c-no-nav')
+    evidence = args.component_results or out
+    component_files = [evidence / case / f'{case[:3]}.iq' for case in cases[:-1]]
+    for case in cases:
+        component_files.append(evidence / case / 'summary.json')
+        component_files.extend(evidence / case / 'parallel' / name
+                               for name in ('epochs.csv', 'observations.csv', 'frames.csv'))
     pocket = Path(os.environ.get('S1_REFERENCE', qa.LEGACY / 'signals/pocket.py'))
     legacy = (qa.DEMO, qa.L1, qa.OBSERVATIONS, qa.CM, l2)
     version = ('--expect-version', args.expect_version) if args.expect_version else ()
@@ -155,6 +162,9 @@ def catalog(args, out):
                          (fgi,), (b1i,), summary='json'),
         'b1i-rollover': Check((*b1i_check, '--case', 'rollover', '--input', bkg, '--out', out / 'b1i-rollover'),
                               (bkg, pocket), (b1i,), summary='json'),
+        'component-ui': desktop('component-ui', 'component-workbench', '--results', evidence, '--sky', l1,
+                                files=(l1, l1.with_suffix('.ini'), *component_files),
+                                dependencies=() if args.component_results else tuple(c for c in cases if c in args.checks)),
         'l1-dynamic': ignored('l1_dynamic_time', tuple(dynamic / f for f in ('five.dat', 'circle.csv', 'five.csv')), 1),
         'ls4': ignored('labsat4_packed', tuple(p.with_suffix(s) for p in pairs for s in ('.LS4', '.dat', '.ini')), 3),
         'labsat-2023': Check(('cargo', 'test', '--release', '--locked', '-p', 'gnss-core', '--no-fail-fast',
@@ -212,6 +222,8 @@ def prerequisites(name, check, planned=()):
         missing.extend(module for module in ('numpy', 'scipy') if not importlib.util.find_spec(module))
     if name in ('component-codes', 'component-iq', 'l1c-sky', 'b1i-rollover') and not importlib.util.find_spec('numpy'):
         missing.append('numpy')
+    if name == 'component-ui' and not importlib.util.find_spec('PIL'):
+        missing.append('Pillow')
     if name in ('python', 'l1c-motion') and sys.version_info < (3, 11):
         missing.append('Python 3.11+')
     if missing:
@@ -381,6 +393,7 @@ def main(argv=None):
     parser.add_argument('--healthy-iq', type=Path, help='l5-healthy: synthetic Int8 L5 recording')
     parser.add_argument('--truth', type=Path, help='l5-healthy: also check independent truth CSV')
     parser.add_argument('--reference', type=Path, help='l5: also compare the G28 reference files')
+    parser.add_argument('--component-results', type=Path, help='component-ui: completed l1c-motion, l1c-no-nav, b1i-sjtu and b1i-rollover results')
     parser.add_argument('--l5-replay', type=Path, default=BUILD / 'examples' / ('l5_replay' + EXE))
     args = parser.parse_args(argv)
     if not __debug__:
@@ -407,6 +420,12 @@ def main(argv=None):
     unknown = [key for key in selected if key not in checks]
     if unknown:
         parser.error('Unknown checks: ' + ', '.join(unknown) + '. Use --list.')
+    if 'component-ui' in selected and not args.component_results:
+        required = ('l1c-motion', 'b1i-sjtu', 'b1i-rollover', 'l1c-no-nav')
+        if not set(required).issubset(selected):
+            parser.error('Supply --component-results or include ' + ' '.join(required) + ' with component-ui.')
+        selected.remove('component-ui')
+        selected.append('component-ui')
     if (args.truth or args.healthy_iq) and 'l5-healthy' not in selected:
         parser.error('--truth and --healthy-iq require l5-healthy.')
     if args.reference and not set(selected).intersection(GROUPS['l5']):

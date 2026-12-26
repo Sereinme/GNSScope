@@ -97,6 +97,8 @@ pub struct Detection {
 #[derive(Default, Debug, Serialize, Deserialize)]
 pub struct Run {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub components: Option<Box<crate::components::Snapshot>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub l2c: Option<Box<crate::l2c::Snapshot>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cm: Option<Box<crate::cm::Preview>>,
@@ -108,6 +110,9 @@ pub struct Run {
 
 impl Run {
     pub fn len(&self) -> usize {
+        if let Some(data) = &self.components {
+            return data.epochs.len();
+        }
         if let Some(data) = &self.l2c {
             return data.len();
         }
@@ -117,6 +122,11 @@ impl Run {
     }
 
     pub fn epoch_ms(&self, index: usize, settings: Settings) -> usize {
+        if let Some(data) = &self.components {
+            return data.epochs.get(index).map_or(0, |e| {
+                (e.sample as usize).div_ceil(settings.samples_per_ms())
+            });
+        }
         if let Some(data) = &self.l2c {
             if data.archive_id.is_some() {
                 return ((index + 1) * 200).min(self.samples / settings.samples_per_ms());
@@ -138,7 +148,7 @@ impl Run {
     }
 
     pub fn duration_ms(&self, settings: Settings) -> usize {
-        if self.cm.is_some() || self.l2c.is_some() {
+        if self.cm.is_some() || self.l2c.is_some() || self.components.is_some() {
             return self.samples.div_ceil(settings.samples_per_ms());
         }
         self.epochs.last().map_or(1, |epoch| {
@@ -149,6 +159,13 @@ impl Run {
     }
 
     pub fn index_at_ms(&self, ms: usize, settings: Settings) -> usize {
+        if let Some(data) = &self.components {
+            let sample = ms.saturating_mul(settings.samples_per_ms());
+            return data
+                .epochs
+                .partition_point(|e| e.sample <= sample as u64)
+                .saturating_sub(1);
+        }
         if let Some(data) = &self.l2c {
             if data.archive_id.is_some() {
                 return if ms >= self.samples / settings.samples_per_ms() {
@@ -203,6 +220,12 @@ pub fn process_live(
 ) -> Result<Option<Run>, String> {
     if let Source::File { path, format } = &source {
         crate::Draft::validate_file(path, settings, *format)?;
+    }
+    if settings.components() {
+        let Source::File { path, format } = source else {
+            return Err("Select an IQ recording.".into());
+        };
+        return crate::components::process(&path, format, settings, cancelled, progress);
     }
     if settings.l5() {
         let Source::File { path, .. } = source else {

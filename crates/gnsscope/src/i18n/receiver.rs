@@ -191,6 +191,18 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "Analysis window" | "analysis window" => "分析时长",
         "GPS PRN (0 = all)" | "gps prn (0 = all)" => "GPS PRN（0 全部）",
         "PRN (0 = all)" => "PRN（0=全部）",
+        "BDS PRN (0 = all)" => "北斗 PRN（0 全部）",
+        "Enter 0 or distinct BeiDou PRNs from 1 to 63." => {
+            "请输入 0 或不重复的北斗卫星号（1–63）。"
+        }
+        "Enter 0 or distinct GPS PRNs from 1 to 32." => "请输入 0 或不重复的 GPS 卫星号（1–32）。",
+        "Invalid B1I or L1C receiver settings." => "请检查 B1I 或 L1C 接收机参数。",
+        "Expected 4092–40000 kSps in whole kSps" => "采样率应为 4092–40000 kSps 的整数。",
+        "The carrier search reaches Nyquist" => "中频绝对值与搜索半宽之和必须小于采样率的一半。",
+        "Invalid component acquisition grid or threshold" => {
+            "请检查多普勒搜索范围、步长和峰均比门限。"
+        }
+        "Invalid component retry interval or chunk size" => "请检查重捕间隔和读取块长度。",
         "PRN (1–32)" | "prn (1–32)" => "PRN（1–32）",
         "Integration" | "integration" => "积分时间",
         "Peak / mean" => "峰均比",

@@ -150,7 +150,9 @@ pub struct Recording {
 }
 
 impl Recording {
-    pub(crate) fn open(path: &Path, packed: bool) -> io::Result<Self> {
+    /// Read chronological bytes after the caller has checked the selected
+    /// signal's carrier, sample rate and IF against the recording metadata.
+    pub fn open(path: &Path, packed: bool) -> io::Result<Self> {
         if packed != LabSat4::packed(path) {
             return Err(invalid(CONFLICT));
         }

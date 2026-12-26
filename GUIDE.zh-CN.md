@@ -2,7 +2,7 @@
 
 [项目首页](README.zh-CN.md) · [English](GUIDE.md) · [页面与参数手册](https://sereinme.github.io/GNSScope/zh/guide/) · [安装](#启动工作台) · [分析录制](#分析自己的-l1-ca-录制文件) · [备份](#备份与回退) · [验证](#验证)
 
-GNSScope 是用 Rust 编写的 **GPS 离线软件接收机**。可分别处理 L1 C/A、L2C 和 L5 录制，查看哪些卫星参与了定位，导出图表和原始观测量。
+GNSScope 是用 Rust 编写的离线软件接收机。每次任务独立处理 GPS L1 C/A、L1C、L2C、L5 或北斗 B1I 中的一种信号。L1C 与 B1I 从 0.8.7 开发版开始支持。
 
 从[内置模拟示例](#没有-iq-文件也能体验回放)开始，试着[检查捕获峰](#检查捕获峰)、[复盘一次失锁](#复盘一次失锁)，或[复算离线实验报告](#复算离线实验报告)。
 
@@ -92,6 +92,15 @@ Linux 的 DEB 包会安装桌面入口和 GNSScope 图标。如果从 `tar.gz` �
 把 `drive.LS4` 和 `drive.ini` 放在同一目录，在**新建分析**中选择 `.LS4` 文件。开始前核对信号、**LS4 · Int8 I/Q**、采样率和中频偏移。L2C 默认进入多星定位，也可切换到 CM 单星诊断。解包后的 L2C 和 L5 仍须满足各自的采样率和零中频要求。
 
 工作台支持单通道、有符号 8 位 I/Q 的 LS4 布局，按每 8 字节 4 个复样本流式读取，保留原文件。已导出的 `.dat` 按普通交错 I/Q 读取。同名 INI 缺失或不唯一、参数冲突、末块不完整或文件长度与声明时长不符时，工作台会阻止运行。恢复配对文件后，重置录制设置即可。[支持的字段与全文件验证](docs/validation/0.8.4/labsat4.md)
+
+### 检查北斗 B1I 与 GPS L1C
+
+1. 在**新建分析**中打开有符号 Int8 交错 I/Q 文件，或配有同名 INI 的受支持单通道 `.LS4`，选择 **B1I** 或 **L1C**。GPS L1 C/A 和 L1C 共用载频。即使文件名是 `File_L1C(A).dat`，也要按实际波形选择信号。
+2. 按整数 kSps 填写采样率（4092–40000），按 Hz 填写带符号中频。LabSat 输入需要与 INI 一致，整个多普勒搜索区间应在采样频带以内。分析时长填 0 处理整段。**PRN** 可填 0、单个编号或逗号分隔的不重复列表，北斗 1–63，GPS 1–32。各信号分别保留草稿，B1I 和 L1C 的参数预设使用版本 12。
+3. 点击卫星，或在**命令**面板输入 `C06`、`G28` 等卫星号，输入 `10.4 s` 可跳到对应录制时间。B1I 使用北斗时 BDT，区分 D1 和 D2。L1C 使用 GPS 时间，从 L1CD 解码 CNAV-2，L1CP 在覆盖码同步并通过信号偏差等检查后可用于测距。每颗卫星最多贡献一条伪距。
+4. 点击**导出历元 CSV**。每 200 ms 输出一次，每颗所选卫星一行，末尾不足一个周期也保留。`frames` 为当前数据跟踪段的已确认电文数。`range_status` 表示测距资格，`used` 表示实际入解，缺测留空。`receiver_sow` 含接收机钟差，`system_sow` 仅在定位成功时提供，发射时刻也按 `time_scale` 指定的时标读取。
+
+原始 IQ 离线时仍可回放已完成记录并恢复选星和游标。**复制到草稿**可编辑参数，重新运行会读取原始录制并新建记录。[工作台验收](docs/validation/0.8.7/workbench.md)分别覆盖北斗实录定位、北斗跨周、L1C 仿真定位和锁定 L1CO 但无有效 CNAV-2 的天空实录。
 
 ### 设置 L2C 和 L5 接收机参数
 
@@ -313,7 +322,7 @@ python3 -B scripts/l2c_accuracy.py --truth-only --epochs l2c.csv \
 - 默认配置用于 GPS L1 C/A 离线定位。在**配置**中选 **L2C** 可进行 L2C 单频自主定位。输入为 10.23 Msps、零中频、有符号 Int8 交错 I/Q 整段录制。[L2C 接收机](crates/gnss-core/src/l2c.rs)从 CNAV 获取时间、星历与钟差，至少需要 4 颗可用卫星。[GPS L2C CM 单星预览](crates/gnss-core/examples/l2cm_preview.rs)仅供诊断。
 - [L5 接收机](crates/gnss-core/src/l5.rs)使用 Q5 导频测距和 I5 CNAV。单颗卫星须通过所选健康检查以及星历、钟差、Q5 信号间校正和跟踪质量检查。至少四颗独立卫星有合格伪距才可尝试定位。[运行合成示例](#检查-gps-l5-并对照三个频段)。
 - GPS L1 C/A 的**采样布局**可选交错 **I/Q** 或**仅 I 路**，编码均有符号 Int8 或小端 Int16 LE。零中频或中频绝对值等于采样率的一半时，仅 I 路的多普勒正负存在歧义。L2C、L2C CM 和 L5 要求交错 `Int8` I/Q。
-- L1、L2C 和 L5 分开运行。尚未实现双频联合定位、实时 SDR 输入或实时处理时限保证。按录制时间跨频段对照不能证明共钟。
+- 每次任务独立处理一种信号。实验对照支持 GPS L1 C/A、L2C 和 L5。尚未实现联合定位、实时 SDR 输入或实时处理时限保证。按录制时间跨频段对照不能证明共钟。
 - 静态数据无法验证高动态性能。评估绝对定位精度需要测量级参考坐标或独立接收机。导航电文只提供截断的 GPS 周时，需要绝对周参考才能确定 UTC 日期。
 - [项目路线图](docs/roadmap.zh-CN.md) · [发行历史](https://github.com/Sereinme/GNSScope/releases) · [领域术语表](CONTEXT.md) · [架构决策记录](docs/adr/) · [界面架构](docs/ui-architecture.md)
 - [macOS 打包说明](docs/macos-packaging.md) · [发布流程](.github/workflows/release.yml) · [macOS、Windows 和 Linux 安装包及 SHA256SUMS 校验文件](https://github.com/Sereinme/GNSScope/releases)

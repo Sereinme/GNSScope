@@ -601,6 +601,24 @@ impl Archive {
 }
 
 fn validate_signal(run: &Run, settings: Settings, source: &Source, samples: usize) -> Result<()> {
+    if settings.components() || run.components.is_some() || settings.component_prns.is_some() {
+        if !matches!(source, Source::File { .. })
+            || settings.component_config(source.encoding()).is_err()
+            || samples != run.samples
+            || run.scans != 0
+            || run.cm.is_some()
+            || run.l2c.is_some()
+            || !run.epochs.is_empty()
+            || run.detection.is_some()
+            || !run
+                .components
+                .as_ref()
+                .is_some_and(|d| d.valid(settings, samples))
+        {
+            return Err("Invalid B1I or L1C snapshot or mismatched settings".into());
+        }
+        return Ok(());
+    }
     if !settings.l5() && !settings.l5_health_policy.strict() {
         return Err("L5 health policy requires GPS-L5.".into());
     }

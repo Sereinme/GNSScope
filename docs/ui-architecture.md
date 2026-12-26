@@ -1,10 +1,27 @@
 # GNSScope UI Architecture
 
 `gnsscope` is the Rune Signal Workbench at [`crates/gnsscope`](../crates/gnsscope/Cargo.toml).
-It processes recorded GPS L1 C/A, GPS L2C or GPS L5 IQ through `gnss-core` and presents
+It processes recorded GPS L1 C/A, L1C, L2C, L5 or BeiDou B1I IQ through `gnss-core` and presents
 receiver results for live inspection and archived replay. The desktop and storage choices are recorded
 in [ADR-0006](adr/0006-rune-signal-workbench.md) and
 [ADR-0003](adr/0003-sqlite-processing-run-library.md).
+
+## BeiDou B1I and GPS L1C
+
+The [component view](../crates/gnsscope/src/workbench/component_view.rs) shows
+one satellite at a time. The file clock is common to all channels in the run.
+Navigation and PVT use BDT for B1I and GPS time for L1C. Gxx and Cxx commands
+resolve only inside the displayed constellation and the saved PRN selection.
+The receiver decides which component supplied a range. The UI counts distinct
+satellites and preserves the distinction between a lock, a decoded message,
+a qualified range and actual use in a fix.
+
+The [inline snapshot](../crates/gnsscope/src/components.rs) keeps a row for
+each requested satellite even during search and loss. Its latest message is
+scoped to the data track's continuous segment. L1CP has an independent segment
+and overlay index. A missing observation stays empty in the CSV. Playback,
+timeline gestures and exports read the same stored sample indices. See the
+[desktop checks](validation/0.8.7/workbench.md) for the four reference inputs.
 
 ## L2C and L5 receiver settings
 
@@ -50,7 +67,7 @@ The reader checks all four fields together and rejects a missing research policy
 
 ## Standalone GPS L2C
 
-The signal selector offers **L1 C/A**, **L2C** and **L5**. L2C carries navigation
+The signal selector offers **L1 C/A**, **L1C**, **L2C**, **L5** and **B1I**. L2C carries navigation
 data on CM (civil moderate) and a pilot on CL (civil long). Selecting L2C or
 opening a recognized L2C recording defaults to multi-satellite **Positioning**.
 Choose **L2C → CM diagnostic** and a single PRN (1–32) for acquisition and
