@@ -112,15 +112,15 @@ The variables above stand for actual executable and fixture paths. Check the sel
 
 ## Release verification
 
-Run the [release checklist](releases/README.md) against the actual tag. A current `gh` with `attestation verify` and read access to GitHub is required. The following example uses the reviewed 0.8.5 commit and works after a newer version becomes Latest.
+Run the [release checklist](releases/README.md) against the actual tag. A current `gh` with `attestation verify` and read access to GitHub is required. The following example uses the reviewed 0.8.6 commit and works after a newer version becomes Latest.
 
 ```sh
-python3 -B scripts/verify_release.py --tag v0.8.5 --commit 903006694c92649ca19e0b57dfd588ba860e3a83
+python3 -B scripts/verify_release.py --tag v0.8.6 --commit dea07e2238711761466c0ad51f2a38f284062abc
 ```
 
 With a trusted local tag you can omit `--commit`. Omit `--tag` to use the stable desktop manifest version. Add `--require-latest` at publication. The [verifier](../scripts/verify_release.py) checks the public title, stable status, tag commit, precise asset set, sizes, GitHub digests and `SHA256SUMS`. For each package it requires verified provenance for the same six subjects, source, tag push, release workflow and GitHub-hosted runner. It rechecks the tag and asset identities after download. It never installs or runs the downloads. `target/qa/release-…/` retains metadata, downloads, proof JSON and a summary. A partial transfer stays in a separate `.part` file.
 
-Compare the [published evidence](validation/0.8.5/README.md#public-release--正式发布) with the Actions archives and verify the platform signatures and version fields separately. Run installer, simulated failure and rollback checks on disposable installations. The [project skill](../.opencode/skills/gnsscope-rune-qa/SKILL.md) summarizes the review steps.
+Compare the [published evidence](validation/0.8.6/README.md#public-release--正式发布) with the Actions archives and verify the platform signatures and version fields separately. Run installer, simulated failure and rollback checks on disposable installations. The [project skill](../.opencode/skills/gnsscope-rune-qa/SKILL.md) summarizes the review steps.
 
 ## Device checks
 

@@ -155,7 +155,7 @@ cargo run --release --locked -p gnss-core --example l5_navigation -- dynamic l5m
 3. 将升级前的整套备份复制到空目录，把 `GNSSCOPE_RUNE_LIBRARY` 指向恢复出的 SQLite **文件**，再启动备份时使用的版本，例如 [0.8.3](https://github.com/Sereinme/GNSScope/releases/tag/v0.8.3)。不要用旧版打开新版库。
 4. 要查看升级后新增的记录，将**第二套备份**复制到另一个空目录，把 `GNSSCOPE_RUNE_LIBRARY` 改为该副本的数据库文件路径，再启动新版。请保留两边的历史，两个库不会自动合并。
 
-重启后核对所选记录和回放位置，再跳到 L5 末历元。需要重新处理时，请把 `.LS4` 和同名 INI 一起保留。版本 5 的 L5 研究预设需要 0.8.4 或更新版本。自定义质量门限的版本 6 和 7 预设需要 0.8.5 或更新版本。为便于回退，请另存旧预设。[升级与回退验证](docs/validation/0.8.5/README.md)
+重启后核对所选记录和回放位置，再跳到 L5 末历元。需要重新处理时，请把 `.LS4` 和同名 INI 一起保留。版本 5 的 L5 研究预设需要 0.8.4 或更新版本。自定义质量门限的版本 6 和 7 预设需要 0.8.5 或更新版本。为便于回退，请另存旧预设。[升级与回退验证](docs/validation/0.8.6/README.md#stable-app-and-recovery--正式版复验与回退)
 
 **L5 V01** 在回放和实验对照中显示只读提示，CSV 导出对话框提示「仅能部分核验」。工作台会检查结构和归属，用 SQLite 核对末历元，并核对与事件共有的字段。V01 没有内容校验和，中间历元的 `q5_coherence` 等字段发生等长改动时，回放与 CSV 导出都可能漏检。需要 V02 校验时，请用原始 IQ 新建一次分析。回放和导出均保留已完成记录。详见[归档兼容性](docs/adr/0003-sqlite-processing-run-library.md)。
 
