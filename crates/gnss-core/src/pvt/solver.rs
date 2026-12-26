@@ -240,6 +240,7 @@ enum L2cWeights {
 #[derive(Clone, Copy)]
 enum Model<'a> {
     Legacy(&'a EphemerisMap, &'a IonoParams),
+    L1c(&'a std::collections::BTreeMap<u8, (super::SatPos, &'a IonoParams)>),
     B1i(&'a std::collections::BTreeMap<u8, (super::SatPos, &'a IonoParams)>),
     L2c(
         &'a std::collections::BTreeMap<u8, (super::SatPos, &'a IonoParams)>,
@@ -260,6 +261,19 @@ pub(crate) fn solve_b1i(
         ..Default::default()
     };
     solve_model(ranges, Model::B1i(satellites), [0.; 3], &cfg)
+}
+
+pub(crate) fn solve_l1c(
+    ranges: &[Pseudorange],
+    satellites: &std::collections::BTreeMap<u8, (super::SatPos, &IonoParams)>,
+    spacing_chips: f64,
+) -> PvtSolution {
+    let cfg = WlsConfig {
+        dll_coherent_integration_s: 0.010,
+        dll_early_late_spacing_chips: spacing_chips,
+        ..Default::default()
+    };
+    solve_model(ranges, Model::L1c(satellites), [0.; 3], &cfg)
 }
 
 pub(crate) fn l2c_acceptable(p: &PvtSolution) -> bool {
@@ -488,7 +502,7 @@ fn solve_wls_once(
                     }
                     (satellite_position(eph, t_sv), iono)
                 }
-                Model::L2c(map, _) | Model::B1i(map) => {
+                Model::L2c(map, _) | Model::B1i(map) | Model::L1c(map) => {
                     let Some(sat) = map.get(&pr.prn) else {
                         continue;
                     };
@@ -500,7 +514,7 @@ fn solve_wls_once(
             // transmit frame to the receive frame.
             let tau = match model {
                 Model::Legacy(..) => pr.pseudorange_m / C_LIGHT,
-                Model::L2c(..) | Model::B1i(..) => {
+                Model::L2c(..) | Model::B1i(..) | Model::L1c(..) => {
                     (pr.pseudorange_m - x[3]) / C_LIGHT + sat.clock_correction_s
                 }
             };
@@ -543,6 +557,9 @@ fn solve_wls_once(
             let iono_m = if apply_atmosphere && config.apply_ionosphere && iono.valid {
                 match model {
                     Model::Legacy(..) => klobuchar_iono(iono, lat_r, lon_r, az, el, t_sv),
+                    Model::L1c(..) => {
+                        super::atmosphere::l1c_iono(iono, lat_r, lon_r, az, el, t_sv + tau)
+                    }
                     Model::B1i(..) => {
                         super::atmosphere::b1i_iono(iono, lat_r, lon_r, az, el, t_sv + tau)
                     }
@@ -580,13 +597,15 @@ fn solve_wls_once(
                     config,
                     C_LIGHT / 2_046_000.,
                 ),
-                Model::Legacy(..) | Model::L2c(_, L2cWeights::Q5) => pseudorange_sigma_model(
-                    pr.cn0_db_hz,
-                    pr.tracking_jitter_chips,
-                    apply_atmosphere.then_some(el),
-                    config.apply_ionosphere && iono.valid,
-                    config,
-                ),
+                Model::Legacy(..) | Model::L1c(..) | Model::L2c(_, L2cWeights::Q5) => {
+                    pseudorange_sigma_model(
+                        pr.cn0_db_hz,
+                        pr.tracking_jitter_chips,
+                        apply_atmosphere.then_some(el),
+                        config.apply_ionosphere && iono.valid,
+                        config,
+                    )
+                }
                 Model::L2c(_, L2cWeights::Screening) => pseudorange_sigma_model(
                     pr.cn0_db_hz,
                     2.0 * pr.tracking_jitter_chips,

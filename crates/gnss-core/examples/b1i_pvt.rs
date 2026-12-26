@@ -1,52 +1,20 @@
 //! Stream B1I IQ to epoch and per-satellite CSV diagnostics.
-use gnss_core::{
-    receiver::{b1i, component::Config},
-    signal::SignalKey,
-};
-use std::{
-    fs::{self, File},
-    io::{self, BufWriter, Write},
-    path::PathBuf,
-    sync::atomic::AtomicBool,
-};
-
-fn field<T: ToString>(v: Option<T>) -> String {
-    v.map(|n| n.to_string()).unwrap_or_default()
-}
+#[path = "common/iq.rs"]
+mod iq;
+use gnss_core::{receiver::b1i, signal::SignalKey};
+use iq::{field, Run};
+use std::{io::Write, sync::atomic::AtomicBool};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let a: Vec<_> = std::env::args_os().skip(1).collect();
-    let usage="expected IQ_PATH OUT_DIR FS_HZ IF_HZ PRNS_CSV [serial|parallel [CHUNK_SAMPLES [DOPPLER_MAX_HZ]]]";
-    if !(5..=8).contains(&a.len()) {
-        return Err(usage.into());
-    }
-    let arg = |i: usize| a[i].to_str().ok_or(usage);
-    let prns = arg(4)?
-        .split(',')
-        .map(str::parse::<u8>)
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut cfg = Config::new(SignalKey::b1i(prns[0]).ok_or(usage)?, arg(2)?.parse()?);
-    cfg.if_hz = arg(3)?.parse()?;
-    let parallel = match a.get(5).map(|v| v.to_str()) {
-        None | Some(Some("parallel")) => true,
-        Some(Some("serial")) => false,
-        _ => return Err(usage.into()),
-    };
-    if a.len() > 6 {
-        cfg.chunk_samples = arg(6)?.parse()?;
-    }
-    if a.len() > 7 {
-        cfg.doppler_max_hz = arg(7)?.parse()?;
-    }
-    cfg.validate()?;
-    let file = File::open(&a[0])?;
-    let out = PathBuf::from(&a[1]);
-    fs::create_dir(&out)?;
-    let writer =
-        |name: &str| -> io::Result<_> { Ok(BufWriter::new(File::create_new(out.join(name))?)) };
-    let mut epochs = writer("epochs.csv")?;
-    let mut obs = writer("observations.csv")?;
-    let mut nav = writer("frames.csv")?;
+    let Run {
+        cfg,
+        file,
+        prns,
+        parallel,
+        mut epochs,
+        mut obs,
+        mut nav,
+    } = iq::parse(SignalKey::b1i)?;
     writeln!(epochs,"sample,elapsed_s,receiver_week,receiver_sow,bdt_week,bdt_sow,available,used,x_m,y_m,z_m,latitude_deg,longitude_deg,height_m,clock_s,gdop,rms_m,ve_mps,vn_mps,vu_mps")?;
     writeln!(obs,"sample,satellite,component,segment,state,origin,cn0_db_hz,doppler_hz,orbit,sat_h1,ura_index,status,used,pseudorange_m,tx_week,tx_sow,x_m,y_m,z_m,clock_s")?;
     writeln!(nav,"decision_sample_exclusive,satellite,segment,start_sample,id,page,bdt_start_ms,corrected,inverted,orbit,bdt_week,toe_s,tgd1_s,tgd2_s,sent_sow,sat_h1,ura_index,aodc,aode,x_m,y_m,z_m,clock_s")?;

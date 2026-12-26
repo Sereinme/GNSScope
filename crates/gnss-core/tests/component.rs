@@ -10,6 +10,65 @@ use std::{
 const FS: u32 = 8_184_000;
 const N: usize = 8184;
 
+#[test]
+fn l1c_counts_satellites_once_validates_before_iq_and_honours_cancel_at_the_tail() {
+    use gnss_core::receiver::l1c;
+    let mut cfg = Config::new(SignalKey::new(SignalId::GpsL1Cd, 28).unwrap(), 4_092_000);
+    cfg.duration_ms = 213;
+    let stop = AtomicBool::new(false);
+    for prns in [&[][..], &[0], &[33], &[1, 1]] {
+        let err = l1c::process(
+            io::empty(),
+            cfg,
+            prns,
+            false,
+            &stop,
+            |_, _| unreachable!(),
+            |_| unreachable!(),
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    }
+    for cancel in [false, true] {
+        let mut epochs = vec![];
+        let s = l1c::process(
+            io::repeat(0),
+            cfg,
+            &[28, 1],
+            true,
+            &stop,
+            |_, _| unreachable!(),
+            |e| {
+                assert_eq!(
+                    e.observations
+                        .iter()
+                        .map(|r| r.data.key.prn())
+                        .collect::<Vec<_>>(),
+                    [1, 28]
+                );
+                assert!(e
+                    .observations
+                    .iter()
+                    .all(|r| r.data.key.satellite() == r.pilot.key.satellite()
+                        && !r.used
+                        && r.range.is_none()));
+                assert!(e.receiver_time.is_none() && e.position.is_none());
+                epochs.push(e.sample);
+                if cancel && epochs.len() == 2 {
+                    stop.store(true, Ordering::Release);
+                }
+                Ok(())
+            },
+        );
+        assert_eq!(epochs, [4092 * 200, 4092 * 213]);
+        if cancel {
+            assert_eq!(s.unwrap_err().kind(), io::ErrorKind::Interrupted);
+        } else {
+            assert_eq!(s.unwrap().len(), 4);
+        }
+    }
+}
+
 fn config() -> Config {
     Config {
         doppler_max_hz: 1000,
