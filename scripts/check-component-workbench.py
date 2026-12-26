@@ -9,7 +9,7 @@ import traceback
 
 from PIL import Image
 
-from qa_common import digest, fresh_directory, require
+from qa_common import FGI_L1C, FGI_L1C_IQ, digest, fresh_directory, require
 
 ui = import_module('check-l5-workbench')
 edit = import_module('check-cnav-tuning').edit
@@ -20,6 +20,7 @@ CASES = {
     'b1i-sjtu': (6250, 0, 6000, '1,2,3,4,5,6,7,8,9,13', 99, 'C06'),
     'b1i-rollover': (5000, -170375, 6000, '6,7,8,9,10,11,13,14', 66, 'C14'),
     'l1c-no-nav': (10230, 0, 1500, '28', 0, 'G28'),
+    'l1c-skydel': (25000, 0, 5000, '4,5,9,11,12,18,20,25,26,28,29,31', 0, 'G04'),
     'b1i-fgi-full': (6500, 0, 6000, '7,9,10,11,13,14', 184, 'C11'),
 }
 STANDARD = ('l1c-motion', 'b1i-sjtu', 'b1i-rollover', 'l1c-no-nav')
@@ -137,6 +138,12 @@ def exercise(app, case, rid, iq, folder):
     if case == 'b1i-fgi-full':
         require(proof['case'] == 'fgi-full' and proof['identical_csv'] == 3 and proof['used_ranges'] == 830,
                 'Missing full FGI receiver evidence')
+    if case == 'l1c-skydel':
+        require(proof['case'] == 'skydel' and proof['identical_csv'] == 3 and
+                proof['iq_sha256'] == FGI_L1C[FGI_L1C_IQ][1] and
+                proof['frames'] == proof['reference_frames'] == 72 and proof['ranges'] == proof['fixes'] == 0 and
+                proof['csv_sha256'] == {name: digest(folder/'parallel'/name) for name in
+                                        ('observations.csv', 'epochs.csv', 'frames.csv')}, 'Missing Skydel evidence')
     actions = draft(iq, case) + [ui.wait(f'record-{rid}'), f'record-{rid}', ui.wait(f'replay-view-{rid}'),
                                  'component-last', ui.shot('last'), 'component-export', ui.dialog(path)]
     views = app.run(case, actions + command(sat), size=WIDE)
@@ -155,11 +162,46 @@ def exercise(app, case, rid, iq, folder):
     require(screen['component-'+sat]['role'] == 'radio' and screen['component-picker']['role'] == 'radiogroup'
             and screen['component-timeline']['role'] == 'slider' and 'config-prn' not in screen, case)
     require(('component-position' in screen) == bool(fixes) and ('component-pilot' in screen) == (sat[0] == 'G'), case)
-    if not fixes:
+    if case == 'l1c-skydel':
+        skydel_labels(labels, sat, '120.000000', 12, 273)
+    elif not fixes:
         require(labels['component-nav'] == labels['component-range'] == labels['component-system'] == '—'
                 and 'L1CO' in labels['component-pilot'] and labels['component-decoded'] == '0', case)
     visible(app, case, tree, ['component-status', 'component-data', 'component-export', 'component-'+sat, 'cursor-time'])
     return compare(case, folder, path)
+
+
+def skydel_labels(labels, sat, elapsed, decoded, toi):
+    require(labels['component-satellite'] == sat and labels['cursor-time'] == elapsed+' s' and
+            labels['component-time-scale'] == 'GPS' and 'L1CO' in labels['component-pilot'] and
+            labels['component-status'] == ('Navigation decoded' if decoded else 'Tracking') and
+            labels['component-decoded'] == str(decoded) and labels['component-used'] == 'Not used' and
+            labels['component-ranges'] == labels['component-fix-count'] == '0' and
+            all(labels['component-'+key] == '—' for key in ('receiver', 'system', 'tx', 'range')),
+            (elapsed, sat, 'Unexpected timing, ranges or status'))
+    if toi is None:
+        require(labels['component-nav'] == labels['component-health'] == '—' and
+                labels['component-qualification'] == 'Awaiting CNAV-2', (elapsed, sat))
+    else:
+        prefix = f'CNAV-2 · TOI {toi} · page {toi-266}   {429606+18*(toi-268)}.000 s'
+        require(labels['component-nav'].startswith(prefix) and labels['component-health'] == 'Healthy' and
+                labels['component-qualification'] == 'Time mismatch', (elapsed, sat, prefix))
+
+
+def skydel_replay(app):
+    # The first twelve frame decisions straddle a 200 ms publication.
+    path = app.root/'offline'/'epochs.csv'
+    actions = [ui.wait('replay-view-1'), ui.shot('tail')]
+    actions += command('23.4 s') + [ui.shot('tracking')] + command('23.6 s') + [ui.shot('waiting')]
+    actions += command('G31') + [ui.shot('decoded')] + command('23.8 s') + command('G04') + [ui.shot('all')]
+    views = app.run('offline', actions + ['component-export', ui.dialog(path)], size=WIDE)
+    for key, sat, elapsed, n, toi in [('tail', 'G04', '120.000000', 12, 273),
+                                      ('tracking', 'G04', '23.400000', 0, None),
+                                      ('waiting', 'G04', '23.600000', 8, None),
+                                      ('decoded', 'G31', '23.600000', 8, 268),
+                                      ('all', 'G04', '23.800000', 12, 268)]:
+        skydel_labels(ui.labels(views[key]), sat, elapsed, n, toi)
+    require(path.read_bytes() == (app.root/'l1c-skydel/epochs.csv').read_bytes(), 'Offline Skydel export')
 
 
 def replay(app):
@@ -253,6 +295,7 @@ def main():
         parser.add_argument('--'+key, type=Path, required=True)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--sky', type=Path)
+    mode.add_argument('--skydel', type=Path)
     mode.add_argument('--fgi', action='store_true')
     args = parser.parse_args()
     out = fresh_directory(args.out)
@@ -262,25 +305,31 @@ def main():
     # Only rename links in our private directory when taking IQ offline.
     inputs = out/'iq'
     inputs.mkdir()
-    cases = ('b1i-fgi-full',) if args.fgi else STANDARD
+    cases = ('l1c-skydel',) if args.skydel else ('b1i-fgi-full',) if args.fgi else STANDARD
     for name in cases:
         if name == 'l1c-no-nav':
             continue
-        (inputs/f'{name}.iq').symlink_to((args.results/name/f'{name[:3]}.iq').resolve(strict=True))
+        source = args.skydel or args.results/name/f'{name[:3]}.iq'
+        (inputs/f'{name}.iq').symlink_to(source.resolve(strict=True))
     try:
         app.run('english', ['language-en'], settings=True)
         for rid, name in enumerate(cases, 1):
             iq = args.sky if name == 'l1c-no-nav' else inputs/f'{name}.iq'
             report['cases'][name] = exercise(app, name, rid, iq, args.results/name)
         inputs.rename(out/'offline-iq')
-        if args.fgi:
+        if args.skydel:
+            before = ui.table(app.db)[1]
+            skydel_replay(app)
+            after = ui.table(app.db)[1]
+            require(all(before[k] == after[k] for k in ('settings', 'snapshot')), 'Skydel record changed')
+        elif args.fgi:
             fgi_replay(app)
         else:
             replay(app)
     except Exception:
         report['failures']['replay'] = traceback.format_exc()
         traceback.print_exc()
-    if not args.fgi:
+    if args.sky:
         try:
             queue(ui.Desktop(out/'jobs', binary, report), args.results/'l1c-motion/l1c.iq', args.results/'b1i-sjtu/b1i.iq')
         except Exception:

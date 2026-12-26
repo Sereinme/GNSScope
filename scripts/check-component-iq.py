@@ -38,6 +38,57 @@ def locked(rows):
     return [r for r in rows if r['state'] == 'Locked']
 
 
+def lnav_words(bits):
+    """IS-GPS-200N Table 20-XIV. Word 10 leaves D29* and D30* at zero."""
+    masks = (0xbb1f3480, 0x5d8f9a40, 0xaec7cd00, 0x5763e680, 0x6bb1f340, 0x8b7a89c0)
+    words, carry = [], 0
+    for i in range(0, 300, 30):
+        word = (carry << 30) | int(bits[i:i+30], 2)
+        if carry & 1:
+            word ^= 0x3fffffc0
+        carry = word & 3
+        for bit, mask in enumerate(masks):
+            if bin(word & mask).count('1') % 2 != (word >> (5-bit)) & 1:
+                return None
+        words.append((word >> 6) & 0xffffff)
+    return words if not carry else None
+
+
+def ca_timing(path, env, peak):
+    """Date the G28 recording from co-channel C/A alone, without aiding L1C."""
+    fs, n = 10230000, 10230
+    lag, fine = peak['delay_samples'], peak['doppler_hz']
+    replica = env['gen_code_L1CA'](28).repeat(10)
+    osc = (np.exp(-2j*np.pi*fine*np.arange(n)/fs)*replica).astype(np.complex64)
+    z = np.empty(18000, dtype=complex)
+    with path.open('rb') as f:
+        for i in range(0, len(z), 10):
+            f.seek(2*(lag+i*n+round(-i*n*fine/1575420000)))
+            iq = np.fromfile(f, dtype=np.int8, count=20*n).astype(np.float32).view(np.complex64)
+            z[i:i+10] = np.sum(iq.reshape(10, n)*osc, axis=1)
+    z *= np.exp(-2j*np.pi*fine*np.arange(len(z))*.001)
+    phase = np.unwrap(np.angle(np.convolve(z*z, np.ones(11), 'same')))/2
+    prompt = (z*np.exp(-1j*phase)).real
+    symbols = [prompt[i:i+17980].reshape(-1, 20).sum(axis=1) for i in range(20)]
+    ix = int(np.argmax(np.sum(np.square(symbols), axis=1)))
+    frames = []
+    for polarity in (-1, 1):
+        bits = ''.join(map(str, (symbols[ix]*polarity < 0).astype(int)))
+        for i in range(len(bits)-299):
+            if not bits.startswith('10001011', i):
+                continue
+            raw = bits[i:i+300]
+            words = lnav_words(raw)
+            if words:
+                require(all(lnav_words(f'{int(raw, 2) ^ (1 << b):0300b}') is None for b in range(300)),
+                        'Undetected LNAV word error')
+                sf = (words[1] >> 2) & 7
+                frames.append((20*i+ix, sf, (words[1] >> 7)*6, words[2] >> 14 if sf == 1 else None))
+    require(frames == [(4508, 5, 115950, None), (10508, 1, 115956, 387)], ('G28 LNAV', frames))
+    tick, _, tow, _ = frames[0]
+    return dict(frames=frames, tx_sow_at_zero=tow-6-tick/1000-lag/fs, rejected_bit_flips=600)
+
+
 def independent_l1(path, env):
     """Four circular 10 ms FFTs, then open-loop carrier removal over 18 s."""
     fs, n = 10230000, 102300
@@ -76,7 +127,9 @@ def independent_l1(path, env):
     ix = int(scores.argmax())
     require(scores[ix] == 1800 and np.partition(scores, -2)[-2] < 150, 'Ambiguous G28 overlay')
     hz = fine + np.polyfit(np.arange(len(z))*.01, phase, 1)[0]/(2*np.pi)
-    return dict(peaks=peaks, overlay_phase=ix, matched_chips=1800, mean_hz=float(hz))
+    ca = ca_timing(path, env, peaks['L1CA'])
+    require(round((ca['tx_sow_at_zero']+lag/fs)*100) % 1800 == ix, 'G28 C/A and L1CO clocks disagree')
+    return dict(peaks=peaks, ca=ca, overlay_phase=ix, matched_chips=1800, mean_hz=float(hz))
 
 
 def sky(binary, out, env, path):

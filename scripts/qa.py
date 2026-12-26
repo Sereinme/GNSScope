@@ -49,6 +49,9 @@ def catalog(args, out):
     component_check = (*PYTHON, SCRIPTS / 'check-component-iq.py', '--binary', component)
     l1c = BUILD / 'examples' / ('l1c_pvt' + EXE)
     l1c_check = (*PYTHON, SCRIPTS / 'check-l1c.py', '--binary', l1c)
+    skydel = Path(os.environ.get('GNSSCOPE_FGI_L1C', qa.FIXTURES / 'data/l1c')).resolve()
+    skydel_iq = skydel / qa.FGI_L1C_IQ
+    skydel_files = tuple(skydel / name for name in qa.FGI_L1C)
     ldpc = Path(os.environ.get('GNSSCOPE_CNAV2_LDPC', qa.LEGACY / 'signals/sdr_ldpc.c')).resolve()
     b1i = BUILD / 'examples' / ('b1i_pvt' + EXE)
     b1i_dir = Path(os.environ.get('GNSSCOPE_B1I_DIR', qa.FIXTURES / 'data/b1i')).resolve()
@@ -61,7 +64,7 @@ def catalog(args, out):
 
     def component_files(names):
         for case in names:
-            if case != 'l1c-no-nav':
+            if case not in ('l1c-no-nav', 'l1c-skydel'):
                 yield evidence / case / f'{case[:3]}.iq'
             yield evidence / case / 'summary.json'
             for name in ('epochs.csv', 'observations.csv', 'frames.csv'):
@@ -163,6 +166,12 @@ def catalog(args, out):
                             (ldpc, pocket, s4 / 'manifest.sha256', *reference_files[::2]), (l1c,), summary='json'),
         'l1c-no-nav': Check((*l1c_check, '--sky', l1, '--out', out / 'l1c-no-nav'),
                             (l1, l1.with_suffix('.ini')), (l1c,), summary='json'),
+        'l1c-skydel': Check((*l1c_check, '--skydel', skydel, '--out', out / 'l1c-skydel'),
+                            skydel_files, (l1c,), summary='json'),
+        'l1c-skydel-ui': desktop('l1c-skydel-ui', 'component-workbench', '--results', evidence,
+                                 '--skydel', skydel_iq,
+                                 files=(skydel_iq, *component_files(('l1c-skydel',))),
+                                 dependencies=() if args.component_results else ('l1c-skydel',)),
         'b1i-sjtu': Check((*b1i_check, '--case', 'sjtu', '--input', sjtu, '--out', out / 'b1i-sjtu'),
                           (sjtu, sjtu.with_suffix('.sdrx')), (b1i,), summary='json'),
         'b1i-fgi': Check((*b1i_check, '--case', 'fgi', '--input', fgi, '--out', out / 'b1i-fgi'),
@@ -230,16 +239,22 @@ def prerequisites(name, check, planned=()):
         missing.append('hdiutil')
     if name == 's1':
         missing.extend(tool for tool in ('bash', 'shasum') if not shutil.which(tool))
-    if name in ('python', 's1', 's4', 'b1i-sjtu', 'b1i-fgi', 'b1i-fgi-full', 'l1c-motion'):
+    if name in ('python', 's1', 's4', 'b1i-sjtu', 'b1i-fgi', 'b1i-fgi-full', 'l1c-motion', 'l1c-skydel'):
         missing.extend(module for module in ('numpy', 'scipy') if not importlib.util.find_spec(module))
     if name in ('component-codes', 'component-iq', 'l1c-sky', 'b1i-rollover') and not importlib.util.find_spec('numpy'):
         missing.append('numpy')
-    if name in ('component-ui', 'b1i-fgi-ui') and not importlib.util.find_spec('PIL'):
+    if name in ('component-ui', 'b1i-fgi-ui', 'l1c-skydel-ui') and not importlib.util.find_spec('PIL'):
         missing.append('Pillow')
-    if name in ('python', 'l1c-motion') and sys.version_info < (3, 11):
+    if name in ('python', 'l1c-motion', 'l1c-skydel') and sys.version_info < (3, 11):
         missing.append('Python 3.11+')
     if missing:
         return 'missing', missing
+    if name in ('l1c-skydel', 'l1c-skydel-ui'):
+        for path in check.files:
+            if path.name in qa.FGI_L1C:
+                size, expected = path.stat().st_size, qa.FGI_L1C[path.name][0]
+                if size != expected:
+                    return ('missing' if size < expected else 'failed'), [f'{path} has {size} bytes, need {expected}']
     if name in ('b1i-fgi', 'b1i-fgi-full'):
         size = check.files[0].stat().st_size
         minimum = qa.FGI_B1I_PREFIX if name == 'b1i-fgi' else qa.FGI_B1I_BYTES
@@ -412,7 +427,7 @@ def main(argv=None):
     parser.add_argument('--healthy-iq', type=Path, help='l5-healthy or cnav-filters: synthetic Int8 L5 recording')
     parser.add_argument('--truth', type=Path, help='Check independent truth CSV, required for cnav-filters')
     parser.add_argument('--reference', type=Path, help='l5: also compare the G28 reference files')
-    parser.add_argument('--component-results', type=Path, help='Prior core check results for component-ui or b1i-fgi-ui')
+    parser.add_argument('--component-results', type=Path, help='Prior core results for component-ui, b1i-fgi-ui or l1c-skydel-ui')
     parser.add_argument('--l5-replay', type=Path, default=BUILD / 'examples' / ('l5_replay' + EXE))
     args = parser.parse_args(argv)
     if not __debug__:
@@ -439,7 +454,7 @@ def main(argv=None):
     unknown = [key for key in selected if key not in checks]
     if unknown:
         parser.error('Unknown checks: ' + ', '.join(unknown) + '. Use --list.')
-    for name in ('component-ui', 'b1i-fgi-ui'):
+    for name in ('component-ui', 'b1i-fgi-ui', 'l1c-skydel-ui'):
         if name in selected and not args.component_results:
             required = checks[name].dependencies
             if not set(required).issubset(selected):

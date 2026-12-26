@@ -36,6 +36,8 @@ The [L2C and L5 controls](../GUIDE.md#configure-the-l2c-and-l5-receivers) cover 
 
 The [workbench](validation/0.8.7/workbench.md) processes one signal family per run. [B1I](validation/0.8.7/b1i.md) produced 99 fixes in Shanghai with IGSO and GEO satellites and 184 in Finland with IGSO and MEO satellites. Synthetic IQ covers the BDT week rollover. [GPS L1C](validation/0.8.7/l1c.md) has independent CNAV-2 vectors and moving-receiver IQ fixes. The [G28 sky recording](validation/0.8.7/components.md) verifies L1CD and L1CP tracking alongside L1 C/A and pilot overlay synchronization. Its constant data sign precludes a CNAV-2 fix.
 
+The [FGI Skydel simulation](validation/0.8.7/skydel.md) provides a separate L1C check. All 72 CNAV-2 frames agreed with the FGI-GSRx reference. The broadcast prediction time followed transmission, so the receiver withheld all ranges even though every satellite reported healthy L1C.
+
 ### GPS L1 C/A spoofing detection and observation isolation
 
 This longer-term work has no target release. The data provider confirmed that a 300 s simulated recording contains spoofed signals. In one run, the receiver lost its fix at 109 s when three more satellites entered the solution. The Raw WLS pseudorange residual RMS was 33.95 km with all eight satellites and 7.19 m with the original five at the same epoch. The comparison shows a conflict between observations. Identifying the affected signals and the onset of spoofing requires independent evidence.
@@ -292,13 +294,13 @@ unavailable for that comparison. [Release notes](releases/v0.5.0.md)
 
 GPS L2 here means civil L2C. Keep existing GPS L1 C/A results unchanged.
 Independent checks confirmed L2C CM at 10.23 Msps and L5 Q5/I5 at 30.69 Msps
-from separate LabSat 4 recordings. The original S1 checks ran outside the Rust receiver.
-Qualify separate evidence for L1C and B1I.
+from separate LabSat 4 recordings. The [four-signal input inventory](validation/0.8.7/inputs.md)
+records the independent controls, conflicting timestamps and the stages verified for each signal.
 
 ### 2.1 Define and prove the signal-processing seam
 
-- [ADR-0002](adr/0002-signal-trait-abstraction.md) now covers L1 C/A, L2C CM and
-  L5 I5/Q5 keys and clocks. Production receivers still use concrete types.
+- [ADR-0002](adr/0002-signal-trait-abstraction.md) covers L1 C/A, L1CD/L1CP, L2C CM,
+  L5 I5/Q5 and B1I D1/D2 keys and clocks. Production receivers still use concrete types.
 - Model constellation, signal, space vehicle, RF frequency, code/data/pilot components,
   modulation, primary and secondary codes, symbol cadence, navigation-message family,
   and time system explicitly.
