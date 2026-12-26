@@ -26,7 +26,7 @@ import zlib
 from collections import Counter
 from pathlib import Path
 
-from qa_common import (MANIFEST, ROOT, VersionError, digest, four_run_digest, manifest_version,
+from qa_common import (MANIFEST, ROOT, VersionError, choice_surface, digest, four_run_digest, manifest_version,
                        new_output, require, resolve_version, save, valid_version)
 
 # Preserve the offline version-checking API used by the U4 regression suite.
@@ -110,7 +110,9 @@ def select(case):
         shot('both'), 'experiments-component-cm', READY], loads=(1,))
     a, b = 'experiments-component-cm', 'experiments-component-cm-cl'
     both, cm = [visible(tree[k], a, b, f'experiments-prn-{PRN}') for k in ('both', 'final')]
-    require(both[b]['fill'] == cm[a]['fill'] != both[a]['fill'] == cm[b]['fill'], 'Component selection did not switch')
+    require(choice_surface(both, b)['fill'] == choice_surface(cm, a)['fill'] != '#00000000'
+            and choice_surface(both, a)['fill'] == choice_surface(cm, b)['fill'] == '#00000000',
+            'Component selection did not switch')
     p = qa['preference'](case.db, 'experiments.v1')
     require(p['ids'] == [1, 3] and p['base'] == 1 and p['prn'] == PRN and not p['gps'] and p['window'] == WINDOW, p)
     case.report['selection'] = p

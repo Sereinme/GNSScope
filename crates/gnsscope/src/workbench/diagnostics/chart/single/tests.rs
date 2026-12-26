@@ -378,7 +378,7 @@ fn tracking_uses_flat_sections_and_stable_prn_targets() {
         let chart = element(&rt, "tracking-history").rect;
         let prn = element(&rt, "tracking-prn-g16");
         let group = element(&rt, "tracking-prn-group-g16");
-        let metric = element(&rt, "tracking-metric-0");
+        let metric = element(&rt, "tracking-metric-0-selection");
         assert_eq!(group.rect[3], HEIGHT);
         assert_eq!(metric.rect[3], HEIGHT);
         assert_eq!(group.radius, metric.radius);
@@ -400,10 +400,10 @@ fn tracking_uses_flat_sections_and_stable_prn_targets() {
         assert_ne!(group.border_color, selected_group.border_color);
         assert_ne!(selected_group.fill, metric.fill);
         assert_ne!(selected_group.border_color, metric.border_color);
-        assert_eq!(metric.fill, element(&rt, "view-tracking").fill);
+        assert_eq!(metric.fill, element(&rt, "view-tracking-selection").fill);
         assert_eq!(
             metric.border_color,
-            element(&rt, "view-tracking").border_color
+            element(&rt, "view-tracking-selection").border_color
         );
         assert!(selected.border_color.is_none());
         assert_eq!(element(&rt, "tracking-history").rect, chart);

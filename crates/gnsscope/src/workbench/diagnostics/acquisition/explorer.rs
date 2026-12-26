@@ -602,6 +602,7 @@ pub(super) fn view(state: &crate::workspace::Analysis<'_>, t: Theme, stacked: bo
     let explorer = &state.diagnostics.acquisition;
     let mut body = card("acquisition-explorer");
     let mut segments = segment_bar(t).key("acquisition-views");
+    let group = state.control_key("acquisition-views");
     for (mode, key, title, accessible_name) in [
         (Mode::Heatmap, "acquisition-view-2d", "2D", "2D heatmap"),
         (Mode::Surface, "acquisition-view-3d", "3D", "3D surface"),
@@ -613,12 +614,11 @@ pub(super) fn view(state: &crate::workspace::Analysis<'_>, t: Theme, stacked: bo
         ),
     ] {
         segments = segments.child(activate_button(
-            segment(t, key, title, explorer.mode == mode).label(i18n::tr(accessible_name)),
-            move |s, tx| {
+            segment(t, &group, key, title, explorer.mode == mode).label(i18n::tr(accessible_name)),
+            move |s, _| {
                 let explorer = &mut s.diagnostics.acquisition;
                 explorer.mode = mode;
                 explorer.clear_gesture();
-                tx.instant();
             },
         ));
     }
@@ -664,7 +664,12 @@ pub(super) fn view(state: &crate::workspace::Analysis<'_>, t: Theme, stacked: bo
     toolbar = toolbar.child(selectors);
     if let Some(scan) = scan {
         toolbar = toolbar
-            .child(tools(t, explorer, scan))
+            .child(tools(
+                t,
+                explorer,
+                scan,
+                &state.control_key("acquisition-scale"),
+            ))
             .child(export::button(t, scan, state.displayed_source()).radius(CONTROL_RADIUS));
     }
     // Keep the popover after the scan content so mounting it never changes the
@@ -747,8 +752,8 @@ fn group() -> El {
     row().center_y().gap(ITEM_GAP)
 }
 
-fn segment(t: Theme, key: impl Into<String>, title: &str, selected: bool) -> El {
-    text_segment(t, key, &i18n::tr(title), selected)
+fn segment(t: Theme, group: &str, key: &str, title: &str, selected: bool) -> El {
+    text_segment(t, group, key, &i18n::tr(title), selected)
 }
 
 fn scan_selector(
@@ -835,7 +840,7 @@ fn scan_selector(
         ))
 }
 
-fn tools(t: Theme, explorer: &Explorer, scan: &Rc<Scan>) -> El {
+fn tools(t: Theme, explorer: &Explorer, scan: &Rc<Scan>, scale_group: &str) -> El {
     let peak = Rc::clone(scan);
     let zoom = Rc::clone(scan);
     let reset = Rc::clone(scan);
@@ -848,13 +853,19 @@ fn tools(t: Theme, explorer: &Explorer, scan: &Rc<Scan>) -> El {
         .child(
             segment_bar(t)
                 .child(activate_button(
-                    segment(t, "acquisition-scale-db", "dB", explorer.db)
+                    segment(t, scale_group, "acquisition-scale-db", "dB", explorer.db)
                         .help(i18n::tr("Relative power in decibels")),
                     |s, _| s.diagnostics.acquisition.db = true,
                 ))
                 .child(activate_button(
-                    segment(t, "acquisition-scale-linear", "Linear", !explorer.db)
-                        .help(i18n::tr("Linear relative power")),
+                    segment(
+                        t,
+                        scale_group,
+                        "acquisition-scale-linear",
+                        "Linear",
+                        !explorer.db,
+                    )
+                    .help(i18n::tr("Linear relative power")),
                     |s, _| s.diagnostics.acquisition.db = false,
                 )),
         )

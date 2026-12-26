@@ -108,6 +108,11 @@ pub(super) fn view(
     let shadowed = expanded.is_none() && state.diagnostics.charts.expanded == Some(Id::Tracking);
     let metrics = segmented(
         t,
+        if expanded.is_some() {
+            "expanded"
+        } else {
+            state.side.key()
+        },
         if shadowed {
             "tracking-inline-metric"
         } else {
@@ -448,7 +453,7 @@ fn correlator_card(
     t: Theme,
     spacing: f32,
 ) -> El {
-    use crate::workbench::{UI_DETAIL, literal, text_segment};
+    use crate::workbench::{UI_DETAIL, controls::text_toggle, literal};
     let lang = state.ui.language;
     let epoch = state
         .display_run()
@@ -531,8 +536,7 @@ fn correlator_card(
     } else {
         format!("{source} · E / P / L")
     };
-    let reference =
-        text_segment(t, "profile-ideal", lang.choose("Ideal", "理想峰"), ideal).checked(ideal);
+    let reference = text_toggle(t, "profile-ideal", lang.choose("Ideal", "理想峰"), ideal);
     card = card.child(
         row()
             .center_y()

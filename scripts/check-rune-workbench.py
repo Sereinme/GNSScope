@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 
-from qa_common import ROOT, checkpointed, fresh_directory, legacy_update_controls
+from qa_common import ROOT, checkpointed, choice_surface, fresh_directory, legacy_update_controls
 
 if not __debug__:
     raise SystemExit('Native QA requires assertions. Disable -O and PYTHONOPTIMIZE.')
@@ -224,6 +224,17 @@ def check_partitions(screen, name, *, modal=False):
         assert 0 <= screen[key]['radius'] <= SEAM_TOLERANCE, (name, key, screen[key]['radius'])
 
 
+def selection(view, key):
+    target, indicator = view[key], choice_surface(view, key)
+    if indicator is target:
+        assert target['fill'] != '#00000000', key
+        return target
+    assert indicator['inert'] and not indicator['focusable'] and not indicator.get('exiting'), key
+    assert indicator['rect'] == target['rect'] and indicator['fill'] != '#00000000', key
+    assert target['fill'] == '#00000000' and not target.get('shadows'), key
+    return indicator
+
+
 def check_analysis_sections(path, name, overview, scan, track, wide):
     """Measure the rendered rules, heading alignment and shared choice treatment."""
     def style(node):
@@ -261,19 +272,20 @@ def check_analysis_sections(path, name, overview, scan, track, wide):
         visible_in(overview, 'sat-g22', 'Overview')
         visible_in(track, 'track-g31', 'Tracking')
 
-    selected = style(overview['cn0-mode-rows'])
+    selected = style(selection(overview, 'cn0-mode-rows'))
     satellite = style(track['tracking-prn-group-g16'])
     assert selected[:2] == satellite[:2] == (24, 6) and selected[3] and satellite[3], name
     assert selected[3] != satellite[3] and selected[2] != overview['cn0-modes']['fill'], name
     for view, tab, key in [(overview, 'view-overview', 'cn0-mode-rows'),
                            (scan, 'view-acquisition', 'acquisition-view-2d'),
                            (track, 'view-tracking', 'tracking-metric-0')]:
-        assert style(view[tab]) == style(view[key]) == selected, (name, tab, key, selected)
+        page, choice = selection(view, tab), selection(view, key)
+        assert style(page) == style(choice) == selected, (name, tab, key, selected)
         assert view['analysis-tabs']['fill'] == overview['cn0-modes']['fill'], name
-        shadow, = view[tab]['shadows']
-        assert (shadow['y'], shadow['blur']) == (1, 2) and view[key]['shadows'] == [shadow], (name, tab)
+        shadow, = page['shadows']
+        assert (shadow['y'], shadow['blur']) == (1, 2) and choice['shadows'] == [shadow], (name, tab)
         pages = [k for k, e in view.items() if e['role'] == 'tab' and '/analysis-tabs/' in e['path']]
-        assert len(pages) == 8 and [k for k in pages if view[k]['fill'] == selected[2]] == [tab], name
+        assert len(pages) == 8 and [k for k in pages if choice_surface(view, k)['fill'] == selected[2]] == [tab], name
         check_same_rects(overview, view, name, pages)
 
 
@@ -297,12 +309,15 @@ def check_button_styles(render, name, library, size, settings, scan):
         button = view[key]
         assert button['focusable'] and not button['inert'], (name, key)
         assert button['rect'][3] == height, (name, key, button['rect'])
-        reference = scan['acquisition-scale-linear' if selected else 'open-settings']
+        reference = selection(scan, 'acquisition-scale-linear') if selected else scan['open-settings']
+        if key + '-selection' in view:
+            button = selection(view, key)
         for prop in ('fill', 'borderColor', 'radius', 'shadows'):
             assert button[prop] == reference[prop], (name, key, prop, button)
 
     def plain(view, key):
         button = view[key]
+        assert key + '-selection' not in view, (name, key)
         assert button['fill'] == '#00000000' and not button.get('borderColor'), (name, key)
         assert not button.get('shadows'), (name, key)
 
@@ -316,10 +331,11 @@ def check_button_styles(render, name, library, size, settings, scan):
 
     gear = scan['open-settings']
     assert gear['fill'] != '#00000000' and gear['radius'] == 6, (name, gear)
-    assert gear['borderColor'] == scan['acquisition-scale-linear']['borderColor'], name
+    scale = selection(scan, 'acquisition-scale-linear')
+    assert gear['borderColor'] == scale['borderColor'], name
     shadow, = gear['shadows']
     assert (shadow['y'], shadow['blur']) == (1, 2) and not shadow['color'].endswith('00'), name
-    selected_shadow, = scan['acquisition-scale-linear']['shadows']
+    selected_shadow, = scale['shadows']
     assert int(shadow['color'][-2:], 16) < int(selected_shadow['color'][-2:], 16), name
     for buttons in [('experiments-toggle', 'commands', 'nav-config', 'open-settings'),
                     ('first-epoch', 'prev-epoch', 'play', 'next-epoch', 'last-epoch', 'play-rate'),
@@ -406,7 +422,7 @@ def check_settings_motion(render, name, library, size, before):
                 assert gear[prop] == idle[prop], (name, prop, gear)
 
 
-def check_page_motion(render, name, library, size, before):
+def check_page_motion(render, name, library, size, before, sliding):
     """Sample the page and menu during release and after the trigger recovers."""
     for action, surface, fixed in [('view-tracking', 'Tracking', 'tracking-history'),
                                    ('acquisition-prn', 'acquisition-prn-picker', 'acquisition-heatmap')]:
@@ -417,6 +433,15 @@ def check_page_motion(render, name, library, size, before):
                        for ms in (17, 350)]
         assert 0 < early[surface]['opacity'] < late[surface]['opacity'] == 1, (name, surface)
         check_same_rects(early, late, name, (surface, fixed, 'timeline-panel'))
+        if sliding and action == 'view-tracking':
+            previous = 'view-acquisition'
+            moving = early[action + '-selection']
+            landed = selection(late, action)
+            assert early[previous]['rect'][0] < moving['rect'][0] < landed['rect'][0], name
+            assert moving['opacity'] == 1 and moving['inert'], name
+            assert previous + '-selection' not in early, name
+            assert early[action].get('target', early[action]['rect']) == late[action]['rect'], name
+            check_same_rects(early, late, name, ('analysis-tabs', previous, 'view-navigation'))
         for frame in (early, late):
             assert frame['cursor-time']['text'] == before['cursor-time']['text'], (name, surface)
             assert frame['receiver-status']['text'] == before['receiver-status']['text'], name
@@ -1490,9 +1515,9 @@ def check_inspector(render, path, quality):
                         item, = (e for e in elements if 'draft-scroll/' in e['path'] and e.get('text') == value)
                         visible_in(dict(end, fixed=item), 'fixed', 'draft-scroll')
             if panel != 'l5-configuration':
-                assert other['signal-l2c']['fill'] != '#00000000'
-                assert (other['l2c-cm-diagnostic']['fill'] != '#00000000') == cm
-                assert (other['l2c-positioning']['fill'] != '#00000000') != cm
+                selection(other, 'signal-l2c')
+                selection(other, 'l2c-cm-diagnostic' if cm else 'l2c-positioning')
+                assert choice_surface(other, 'l2c-positioning' if cm else 'l2c-cm-diagnostic')['fill'] == '#00000000'
                 for k in ('l2c-positioning', 'l2c-cm-diagnostic', 'l2c-components'):
                     visible_in(other, k, 'draft-scroll')
                 assert all(k in other['l2c-components']['text'] for k in ('CM', 'CL'))
@@ -2198,7 +2223,8 @@ def main():
                 for section in sections:
                     tab = keys['settings-' + section]
                     assert tab['role'] == 'tab' and tab['focusable'], name
-                    assert (tab['fill'] != '#00000000') == (section == active), (name, section)
+                    selected = choice_surface(keys, tab['key'])['fill'] != '#00000000'
+                    assert selected == (section == active), (name, section)
                 for control in sections[active]:
                     visible_in(keys, control, active + '-scroll')
                 if active == 'about':
@@ -2638,7 +2664,9 @@ def main():
             return render(name, *taps, library=library, settings=True, size=size, scale=scale)
 
         about_version = prefs('diagnostic-version', 'settings-about', library='diagnostic-version')['about-version']['text']
-        current_ui = not legacy_update_controls(about_version.split()[0].removeprefix('v'))
+        version = about_version.split()[0].removeprefix('v')
+        current_ui = not legacy_update_controls(version)
+        sliding = tuple(map(int, version.split('-')[0].split('+')[0].split('.'))) >= (0, 8, 6)
         check_run_actions(render, path, current_ui)
         if current_ui:
             check_overview_history(render_case, path)
@@ -2668,7 +2696,7 @@ def main():
                         check_analysis_sections(path, name, screen, scan, track, size == '1568x900')
                         check_button_styles(render_case, name, case, size, settings, scan)
                         check_settings_motion(render_case, name, case, size, screen)
-                        check_page_motion(render_case, name, case, size, screen)
+                        check_page_motion(render_case, name, case, size, screen, sliding)
                         for key, end in [('acquisition-scan-ratio', '3.20×'), ('acquisition-scan-threshold', '3.00×')]:
                             visible_in(scan, key, 'Acquisition')
                             assert scan[key]['text'].endswith(end) and not scan[key].get('textCut'), name

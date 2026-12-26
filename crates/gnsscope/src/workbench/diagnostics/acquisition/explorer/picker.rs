@@ -184,6 +184,7 @@ pub(super) fn popover(
 
     popup(t)
         .key(POPOVER)
+        .animated_changes()
         .role("menu")
         .label(i18n::tr(TITLE))
         .w(width)

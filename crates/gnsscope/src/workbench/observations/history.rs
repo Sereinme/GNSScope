@@ -256,12 +256,13 @@ pub(super) fn view(m: &Model, stacked: bool, width: f32) -> El {
     };
     let spacing = if width < 400. { ITEM_GAP } else { GAP };
     let mut switch = segment_bar(t).key("cn0-modes");
+    let group = format!("{}-cn0-modes", m.side.key());
     for (value, key, title) in [
         (Mode::Rows, "cn0-mode-rows", "Rows"),
         (Mode::Overlay, "cn0-mode-overlay", "Overlay"),
         (Mode::Bars, "cn0-mode-bars", "Bars"),
     ] {
-        let item = text_segment(t, key, &crate::i18n::tr(title), mode == value).px(spacing);
+        let item = text_segment(t, &group, key, &crate::i18n::tr(title), mode == value).px(spacing);
         switch = switch.child(activate_button(item, move |state, tx| {
             state.overview.mode = value;
             reveal_focus(state, tx);

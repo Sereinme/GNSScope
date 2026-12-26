@@ -128,17 +128,28 @@ pub fn diamond(x: f32, y: f32, radius: f32) -> Vec<[f32; 2]> {
 
 // ------------------------------------------------------------------ controls
 
-pub fn segmented(t: Theme, prefix: &str, options: Vec<(&'static str, Action, bool)>) -> El {
+pub fn segmented(
+    t: Theme,
+    scope: &str,
+    prefix: &str,
+    options: Vec<(&'static str, Action, bool)>,
+) -> El {
     let mut bar = segment_bar(t).key(prefix).flex_wrap();
+    let group = format!("{scope}-{prefix}");
     for (index, (title, action, active)) in options.into_iter().enumerate() {
         let enabled = action != Action::None;
-        let item = text_segment(t, format!("{prefix}-{index}"), &i18n::tr(title), active).px(
-            if t.content_width > 720. {
-                RELATED_GAP
-            } else {
-                CONTROL_GAP
-            },
-        );
+        let item = text_segment(
+            t,
+            &group,
+            format!("{prefix}-{index}"),
+            &i18n::tr(title),
+            active,
+        )
+        .px(if t.content_width > 720. {
+            RELATED_GAP
+        } else {
+            CONTROL_GAP
+        });
         bar = bar.child(if enabled {
             activate_button(item, move |state, tx| {
                 action.apply(state);
