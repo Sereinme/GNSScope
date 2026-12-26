@@ -24,7 +24,7 @@ The L5 screenshots use synthetic IQ with strict health checks. [Sky recording an
 - **Linux x86_64** — The DEB and `tar.gz` require glibc 2.35 or later (`libc6 >= 2.35` on Debian and Ubuntu) and a working Vulkan driver. CI checked the unpacked packages on Ubuntu 22.04.
 - **Windows x64** — The installer and portable ZIP have no publisher signature.
 
-For a manual download, compare the file with [SHA256SUMS for v0.8.5](https://github.com/Sereinme/GNSScope/releases/download/v0.8.5/SHA256SUMS) or the checksum list for the version you chose. The [verification command](docs/qa.md#release-verification) checks all six downloads without installing them.
+For a manual download, compare the file with [SHA256SUMS for v0.8.6](https://github.com/Sereinme/GNSScope/releases/download/v0.8.6/SHA256SUMS) or the checksum list for the version you chose. The [verification command](docs/qa.md#release-verification) checks all six downloads without installing them.
 
 The workspace builds one desktop application, [GNSScope on Rune](crates/gnsscope/Cargo.toml). To run from source, install stable Rust and Git, plus Xcode Command Line Tools on macOS. From the repository root, run the following command.
 
