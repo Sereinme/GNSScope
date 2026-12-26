@@ -81,7 +81,8 @@ function matchLanguageLink() {
   document.querySelector('.language').hash = section?.id || '';
 }
 window.addEventListener('hashchange', matchLanguageLink);
-matchLanguageLink();
+// On direct navigation the deferred script can run before the browser sets :target.
+window.addEventListener('pageshow', matchLanguageLink);
 
 let active;
 function highlight() {
