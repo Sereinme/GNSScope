@@ -45,6 +45,9 @@ def catalog(args, out):
     l1 = qa.LABSAT / 'File_L1C(A).dat'
     l2 = qa.LABSAT / 'File_L2C.dat'
     l5 = qa.LABSAT / 'File_L5.dat'
+    component = BUILD / 'examples' / ('component_iq' + EXE)
+    component_check = (*PYTHON, SCRIPTS / 'check-component-iq.py', '--binary', component)
+    pocket = Path(os.environ.get('S1_REFERENCE', qa.LEGACY / 'signals/pocket.py'))
     legacy = (qa.DEMO, qa.L1, qa.OBSERVATIONS, qa.CM, l2)
     version = ('--expect-version', args.expect_version) if args.expect_version else ()
     events = ('--event-replay-library', args.event_replay_library) if args.event_replay_library else ()
@@ -128,7 +131,11 @@ def catalog(args, out):
         's1': Check(('bash', SCRIPTS / 's1_replay.sh', '--reference', qa.LEGACY / 'signals/pocket.py'),
                     (l2, l5, qa.LEGACY / 'signals/pocket.py'), summary='s1'),
         'component-codes': Check((*PYTHON, SCRIPTS / 'component_reference.py', '--out', out / 'component-codes'),
-                                 (Path(os.environ.get('S1_REFERENCE', qa.LEGACY / 'signals/pocket.py')),), summary='json'),
+                                 (pocket,), summary='json'),
+        'component-iq': Check((*component_check, '--out', out / 'component-iq'),
+                              (pocket,), (component,), summary='json'),
+        'l1c-sky': Check((*component_check, '--sky', l1, '--out', out / 'l1c-sky'),
+                         (pocket, l1, l1.with_suffix('.ini')), (component,), summary='json'),
         'l1-dynamic': ignored('l1_dynamic_time', tuple(dynamic / f for f in ('five.dat', 'circle.csv', 'five.csv')), 1),
         'ls4': ignored('labsat4_packed', tuple(p.with_suffix(s) for p in pairs for s in ('.LS4', '.dat', '.ini')), 3),
         'labsat-2023': Check(('cargo', 'test', '--release', '--locked', '-p', 'gnss-core', '--no-fail-fast',
@@ -184,7 +191,7 @@ def prerequisites(name, check, planned=()):
         missing.extend(tool for tool in ('bash', 'shasum') if not shutil.which(tool))
     if name in ('python', 's1', 's4'):
         missing.extend(module for module in ('numpy', 'scipy') if not importlib.util.find_spec(module))
-    if name == 'component-codes' and not importlib.util.find_spec('numpy'):
+    if name in ('component-codes', 'component-iq', 'l1c-sky') and not importlib.util.find_spec('numpy'):
         missing.append('numpy')
     if name == 'python' and sys.version_info < (3, 11):
         missing.append('Python 3.11+')

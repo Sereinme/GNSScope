@@ -31,6 +31,8 @@ python3 -B scripts/qa.py desktop
 | `l1-dynamic`, `ls4` | Explicit release regressions for cold starts and packed input | [Five-satellite motion and reference ranges](validation/0.8.4/l1-dynamic.md) and [three paired recordings](validation/0.8.4/labsat4.md). Run either check independently. |
 | `s1` | Independent L2C CM and L5 Q5 acquisition, tracking and G28 navigation | Bash, `shasum`, NumPy, SciPy, pinned PocketSDR reference and both LabSat 4 IQ files. Compares eight complete CSV files. |
 | `component-codes` | Full B1I, L1CD and L1CP code and waveform comparison, including NH20 and L1CO | Cargo with cached dependencies, NumPy and the pinned S1 `pocket.py` (or `S1_REFERENCE`). Runs offline. Compares 63 BeiDou and 64 GPS component keys before any IQ processing. |
+| `component-iq` | Independent noisy B1I D1/D2 and L1CD/L1CP IQ, missing samples, reacquisition and BOC peak recovery | NumPy, pinned `pocket.py` and the release `component_iq` example. Generates its own signed Int8 samples, including co-channel and C/A-only controls. |
+| `l1c-sky` | LabSat G28 full replay and independent acquisition and L1CO correlation | Same dependencies plus the original LabSat L1 IQ and INI. The data sign is constant in this recording. [Scope and reproduction](validation/0.8.7/components.md). |
 | `l2c-full` | `l2c`, `l2c-ui`, `l2c-core`, `l2c-export` | macOS desktop, matching `l2c_pvt`, L2C recording and legacy fixtures. Checks restart with IQ offline and runs negative controls against fresh CSVs. |
 | `cnav-quality` | One change per run, preset reload and exact CSV rerun | macOS, 0.8.5 or later and both complete LabSat 4 recordings. L2C uses the default policy. L5 explicitly uses Research to exercise ranging on this unhealthy recording. |
 | `cnav-tuning` | Single-channel G28 with a 627 ms window, per-loop edits, acquisition changes, short final epoch, preset and rerun | macOS, 0.8.7 or later and the two LabSat 4 recordings. Also run `cargo test --release --locked -p gnss-core --test cnav_config -- --include-ignored` for the L5 outage and L2C loop checks. |
@@ -78,6 +80,8 @@ Inputs are private and excluded from Git. `GNSSCOPE_QA_FIXTURES` can point to a 
 
 ```sh
 cargo build --release --locked -p gnss-core --example l2c_pvt --example l5_navigation --example l5_replay
+cargo build --release --locked -p gnss-core --example component_iq
+python3 -B scripts/qa.py component-codes component-iq l1c-sky
 python3 -B scripts/qa.py --plan rust-workspace receiver l1-dynamic ls4 l2c-full s4 l5
 python3 -B scripts/qa.py rust-workspace receiver
 python3 -B scripts/qa.py l1-dynamic ls4

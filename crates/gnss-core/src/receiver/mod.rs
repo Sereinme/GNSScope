@@ -28,6 +28,7 @@ mod cnav_quality;
 pub use cnav_quality::CnavQuality;
 mod cnav_config;
 pub use cnav_config::{CnavConfig, CnavLoops};
+pub mod component;
 mod lnav_clock;
 use lnav_clock::LnavClock;
 
