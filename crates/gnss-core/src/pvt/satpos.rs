@@ -40,12 +40,22 @@ pub(crate) fn cnav_position_with_isc(
     t: f64,
     isc: f64,
 ) -> SatPos {
-    let eph = &cnav.eph;
+    modern_gps_position(&cnav.eph, cnav.a_dot, cnav.delta_n_dot, t, isc)
+}
+
+/// Shared CNAV and CNAV-2 orbit. The caller selects the signal-specific ISC.
+pub(crate) fn modern_gps_position(
+    eph: &Ephemeris,
+    a_dot: f64,
+    delta_n_dot: f64,
+    t: f64,
+    isc: f64,
+) -> SatPos {
     let a0 = eph.sqrt_a * eph.sqrt_a;
     let tk = gps_time_diff(t, eph.toe);
     let n0 = (MU_GPS / a0.powi(3)).sqrt();
-    let mk = eph.m0 + (n0 + eph.delta_n + 0.5 * cnav.delta_n_dot * tk) * tk;
-    let mut sat = propagate(eph, t, tk, a0 + cnav.a_dot * tk, mk, Model::Gps);
+    let mk = eph.m0 + (n0 + eph.delta_n + 0.5 * delta_n_dot * tk) * tk;
+    let mut sat = propagate(eph, t, tk, a0 + a_dot * tk, mk, Model::Gps);
     // §30.3.3.3.1.1. The shared clock model already subtracts raw TGD.
     sat.clock_correction_s += isc;
     sat

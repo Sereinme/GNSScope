@@ -1,8 +1,22 @@
 pub mod b1i;
 pub mod cnav;
+pub mod cnav2;
 pub mod decoder;
 pub mod ephemeris;
 pub mod source;
+
+/// MSB first, including the transmitted CRC. CNAV and both CNAV-2 blocks
+/// share the CRC-24Q polynomial and a zero initial state.
+fn crc24q_valid(bits: &[u8]) -> bool {
+    let mut crc = 0u32;
+    for &bit in bits {
+        crc = (crc << 1) | u32::from(bit);
+        if crc & (1 << 24) != 0 {
+            crc ^= 0x1864cfb;
+        }
+    }
+    crc == 0
+}
 
 pub use decoder::NavDecoder;
 pub use ephemeris::{

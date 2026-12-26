@@ -336,3 +336,45 @@ pub fn process_bank(
         base = next;
     }
 }
+
+pub(super) enum Decision<'a> {
+    Update(&'a Update),
+    Epoch(u64),
+}
+
+/// Publish only after every component at the epoch's right edge has been
+/// merged. No later decision may contribute, even if the input read ahead.
+pub(super) fn timed_bank(
+    input: impl Read,
+    front: Config,
+    keys: &[SignalKey],
+    parallel: bool,
+    cancel: &AtomicBool,
+    mut emit: impl FnMut(Decision<'_>) -> io::Result<()>,
+) -> io::Result<Vec<Summary>> {
+    let period = front.samples(200);
+    let mut next = period;
+    let result = process_bank(input, front, keys, parallel, cancel, |rows, watermark| {
+        for row in rows {
+            check(cancel)?;
+            while next < row.decision_sample_exclusive {
+                emit(Decision::Epoch(next))?;
+                check(cancel)?;
+                next += period;
+            }
+            emit(Decision::Update(row))?;
+        }
+        while next <= watermark {
+            check(cancel)?;
+            emit(Decision::Epoch(next))?;
+            next += period;
+        }
+        Ok(())
+    })?;
+    check(cancel)?;
+    if result[0].samples > next - period {
+        emit(Decision::Epoch(result[0].samples))?;
+    }
+    check(cancel)?;
+    Ok(result)
+}

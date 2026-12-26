@@ -99,17 +99,10 @@ pub fn process(
         .collect();
     channels.sort_unstable_by_key(|c| c.key.prn());
     let mut solver = position::Solver::new(front);
-    let period = u64::from(front.sample_rate_hz) / 5;
-    let mut next = period;
-    let result =
-        component::process_bank(input, front, &keys, parallel, cancel, |rows, watermark| {
-            for row in rows {
-                component::check(cancel)?;
-                while next < row.decision_sample_exclusive {
-                    publish(solver.epoch(next, &channels))?;
-                    component::check(cancel)?;
-                    next += period;
-                }
+    component::timed_bank(input, front, &keys, parallel, cancel, |decision| {
+        match decision {
+            component::Decision::Epoch(sample) => publish(solver.epoch(sample, &channels))?,
+            component::Decision::Update(row) => {
                 let i = channels
                     .binary_search_by_key(&row.key.prn(), |c| c.key.prn())
                     .unwrap();
@@ -117,15 +110,7 @@ pub fn process(
                     message(&m, row.decision_sample_exclusive)?;
                 }
             }
-            while next <= watermark {
-                component::check(cancel)?;
-                publish(solver.epoch(next, &channels))?;
-                next += period;
-            }
-            Ok(())
-        })?;
-    if result[0].samples > next - period {
-        publish(solver.epoch(result[0].samples, &channels))?;
-    }
-    Ok(result)
+        }
+        Ok(())
+    })
 }

@@ -49,7 +49,11 @@ pub fn klobuchar_iono(iono: &IonoParams, lat: f64, lon: f64, az: f64, el: f64, g
 
 /// §20.3.3.5.2.5 uses radians for the trigonometric functions of azimuth.
 pub(crate) fn l2c_iono(iono: &IonoParams, lat: f64, lon: f64, az: f64, el: f64, gpst: f64) -> f64 {
-    klobuchar(iono, lat, lon, az, el, gpst, 1.57) * (77.0_f64 / 60.0).powi(2)
+    l1c_iono(iono, lat, lon, az, el, gpst) * (77.0_f64 / 60.0).powi(2)
+}
+
+pub(crate) fn l1c_iono(iono: &IonoParams, lat: f64, lon: f64, az: f64, el: f64, gpst: f64) -> f64 {
+    klobuchar(iono, lat, lon, az, el, gpst, 1.57)
 }
 
 fn klobuchar(iono: &IonoParams, lat: f64, lon: f64, a: f64, el: f64, gpst: f64, limit: f64) -> f64 {

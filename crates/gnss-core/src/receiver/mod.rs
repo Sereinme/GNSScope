@@ -30,6 +30,7 @@ mod cnav_config;
 pub use cnav_config::{CnavConfig, CnavLoops};
 pub mod b1i;
 pub mod component;
+pub mod l1c;
 mod lnav_clock;
 use lnav_clock::LnavClock;
 
