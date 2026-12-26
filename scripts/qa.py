@@ -88,6 +88,8 @@ def catalog(args, out):
         'smoke': desktop('smoke', 'release-smoke', *version, mac=False, output='--output-dir', summary='smoke'),
         'native': desktop('native', 'rune-workbench', *events, files=events[1:], mac=False,
                           output='--output-dir', summary='native'),
+        'windows-frame': desktop('windows-frame', 'windows-frame', mac=False, output='--output-dir',
+                                 files=(qa.ROOT / 'packaging/windows/GNSScope.ico',)),
         'replay': desktop('replay', 'replay-interaction', files=(l1, l1.with_suffix('.ini'))),
         'profile': desktop('profile', 'tracking-profile', '--library', args.profile_library, files=(args.profile_library,)),
         'signals': desktop('signals', 'signal-replay', files=(*legacy, l2.with_suffix('.ini'))),
@@ -152,6 +154,8 @@ def packed_inputs(check):
 
 
 def prerequisites(name, check, planned=()):
+    if name == 'windows-frame' and sys.platform != 'win32':
+        return 'not_run', ['requires Windows']
     if (check.mac and sys.platform != 'darwin') or (name in ('stream', 's1') and os.name != 'posix'):
         return 'not_run', ['requires macOS' if check.mac else 'requires POSIX']
     missing = [str(p) for p in (*check.files, *check.executables) if p is not None and p not in planned and not p.is_file()]
@@ -364,6 +368,8 @@ def main(argv=None):
                      'unittest discover' if key == 'python' else
                      check.command[0].name if key == 'l2c-core' else Path(check.command[2]).name)
             platform = ' (macOS)' if check.mac else ' (POSIX)' if key in ('s1', 'stream') else ''
+            if key == 'windows-frame':
+                platform = ' (Windows)'
             print(f'{key:18} {label}{platform}')
         return 0
     selected = list(dict.fromkeys(key for group in args.checks or ['source'] for key in GROUPS.get(group, (group,))))

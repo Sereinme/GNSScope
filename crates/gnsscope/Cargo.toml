@@ -4,6 +4,9 @@ version = "0.8.6"
 edition = "2024"
 publish = false
 
+[build-dependencies]
+find-msvc-tools = "0.1.9"
+
 [dependencies]
 chrono = "0.4"
 directories = "6"

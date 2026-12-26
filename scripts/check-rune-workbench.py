@@ -67,7 +67,8 @@ def check_icon_controls(elements, name):
 def check_titlebar(elements, name):
     """Keep the title and tools clear of each other and the platform window buttons."""
     keys = {e['key']: e for e in elements if e.get('key') in ('workbench', 'workbench-header')}
-    keys.update({e['key']: e for e in elements if e.get('key') and e['path'].startswith('workbench/workbench-header/')})
+    header = keys['workbench-header']['path'] + '/'
+    keys.update({e['key']: e for e in elements if e.get('key') and e['path'].startswith(header)})
     width, height = keys['workbench']['rect'][2:]
     bar, logo, commands = keys['workbench-titlebar'], keys['workbench-logo'], keys['commands']
     word = keys['workbench-name']
@@ -113,10 +114,20 @@ def check_titlebar(elements, name):
     row = [keys[k] for k in ('workbench-logo', 'workbench-name', 'nav-runs', 'nav-analysis', *current, 'signal-heading',
                              'source-type', 'navigation-back', 'navigation-forward', 'export',
                              'experiments-toggle', 'commands', 'nav-config', 'focus-layout', 'open-settings') if k in keys]
+    edge = next((e['rect'][0] for e in elements if e.get('key') == 'rune-caption'), width)
     for e in row:
-        inside(e, width, bar_h, name)
-    for left, right in zip(row, row[1:]):
-        assert left['rect'][0] + left['rect'][2] <= right['rect'][0] + TOLERANCE, (name, left['key'], right['key'])
+        inside(e, edge, bar_h, name)
+    if edge < 460:
+        # Windows stacks the recording under the wordmark within the same drag band.
+        assert keys['signal-heading']['rect'][1] >= word['rect'][1] + word['rect'][3] - TOLERANCE, name
+        tools = [e for e in row if e['key'] not in (*current, 'signal-heading', 'source-type', 'workbench-name')]
+        rows = [[tools[0], *[keys[k] for k in line if k in keys], *tools[1:]]
+                for line in [('workbench-name', 'source-type'), (*current, 'signal-heading')]]
+    else:
+        rows = [row]
+    for items in rows:
+        for left, right in zip(items, items[1:]):
+            assert left['rect'][0] + left['rect'][2] <= right['rect'][0] + TOLERANCE, (name, left['key'], right['key'])
 
 
 def check_timeline(screen, name, start_ms, span_ms):

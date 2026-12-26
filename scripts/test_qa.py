@@ -110,6 +110,17 @@ class QaTests(unittest.TestCase):
         with patch('sys.stderr', io.StringIO()), self.assertRaises(SystemExit):
             qa.main(['--plan', 'native', '--out', str(self.out)])
 
+    def test_windows_frame_plan_only_runs_on_windows(self):
+        args = ['--plan', 'windows-frame', '--binary', sys.executable]
+        with patch('sys.stdout', new_callable=io.StringIO) as output, patch.object(subprocess, 'run') as run:
+            with patch.object(sys, 'platform', 'darwin'):
+                self.assertEqual(qa.main(args), 2)
+            with patch.object(sys, 'platform', 'win32'):
+                self.assertEqual(qa.main(args), 0)
+            self.assertIn('requires Windows', output.getvalue())
+            self.assertIn('windows-frame ready', output.getvalue())
+            run.assert_not_called()
+
     def test_invalid_fixture_never_launches(self):
         wrong = self.root / 'wrong.sqlite3'
         wrong.write_bytes(b'not the frozen library')
