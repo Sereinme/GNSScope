@@ -128,13 +128,9 @@ impl Run {
             });
         }
         if let Some(data) = &self.l2c {
-            if data.archive_id.is_some() {
-                return ((index + 1) * 200).min(self.samples / settings.samples_per_ms());
-            }
             return data
-                .epochs
-                .get(index)
-                .map_or(0, |e| e.sample as usize / settings.samples_per_ms());
+                .sample_at(index)
+                .map_or(0, |n| (n as usize).div_ceil(settings.samples_per_ms()));
         }
         if let Some(cm) = &self.cm {
             return cm
@@ -167,16 +163,17 @@ impl Run {
                 .saturating_sub(1);
         }
         if let Some(data) = &self.l2c {
+            let sample = ms.saturating_mul(settings.samples_per_ms()) as u64;
             if data.archive_id.is_some() {
-                return if ms >= self.samples / settings.samples_per_ms() {
-                    data.len() - 1
+                return if sample >= self.samples as u64 {
+                    data.len().saturating_sub(1)
                 } else {
-                    (ms / 200).saturating_sub(1)
+                    (sample / data.step()).saturating_sub(1) as usize
                 };
             }
             return data
                 .epochs
-                .partition_point(|e| e.sample as usize / settings.samples_per_ms() <= ms)
+                .partition_point(|e| e.sample <= sample)
                 .saturating_sub(1);
         }
         if let Some(cm) = &self.cm {
@@ -228,11 +225,12 @@ pub fn process_live(
         return crate::components::process(&path, format, settings, cancelled, progress);
     }
     if settings.l5() {
-        let Source::File { path, .. } = source else {
+        let Source::File { path, format } = source else {
             return Err("GPS-L5 requires an IQ file".into());
         };
         return crate::l2c::process_l5(
             &path,
+            settings.cnav_input(format),
             settings.cnav_config()?,
             settings.l5_health_policy,
             cancelled,
@@ -240,10 +238,16 @@ pub fn process_live(
         );
     }
     if settings.l2c() {
-        let Source::File { path, .. } = source else {
+        let Source::File { path, format } = source else {
             return Err("GPS-L2C requires an IQ file".into());
         };
-        return crate::l2c::process(&path, settings.cnav_config()?, cancelled, progress);
+        return crate::l2c::process(
+            &path,
+            settings.cnav_input(format),
+            settings.cnav_config()?,
+            cancelled,
+            progress,
+        );
     }
     if settings.cm() {
         let Source::File { path, .. } = source else {

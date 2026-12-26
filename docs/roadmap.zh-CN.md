@@ -49,7 +49,7 @@
 **0.8.0 的其他检查**
 
 - **L1 C/A 性能。** 对照 0.8.0 开发版与 v0.6.0，同机四线程，两组桌面程序各预热一次。交替进行五组 Release 对照，109.662 秒 LabSat 4 L1 整文件耗时降低至少 35.13%，100 秒 CTTC 降低至少 31.17%。峰值 RSS 分别变化 +0.059% 和 −0.62%，24 次快照逐字节一致。
-- GPS L1 C/A **仅 I 路**使用生成的样本和从交错 IQ 转换的实中频数据验证，尚未验证独立采集的单路实中频录制。填写原采样率和非零中频，确保信号频带与镜像分开。多普勒搜索范围提示无法核实实际带宽。零中频或中频绝对值等于采样率的一半时，多普勒正负存在歧义。L1 C/A 分析窗最小 1 ms，可超过 180 秒，达到设定时长或文件末尾时停止。L2C、L2C CM 和 L5 要求完整的交错 `Int8` I/Q 录制。
+- GPS L1 C/A **仅 I 路**使用生成的样本和从交错 IQ 转换的实中频数据验证，尚未验证独立采集的单路实中频录制。填写原采样率和非零中频，确保信号频带与镜像分开。多普勒搜索范围提示无法核实实际带宽。零中频或中频绝对值等于采样率的一半时，多普勒正负存在歧义。L1 C/A 分析窗最小 1 ms，可超过 180 秒，达到设定时长或文件末尾时停止。0.8.7 的 L2C 和 L5 定位也支持单路实中频。CM 单星诊断仍要求整段交错 `Int8` I/Q。
 - Linux DEB 安装启动器和 GNSScope 图标，Wayland 通过 `io.gnsscope.desktop` 关联窗口。压缩包安装步骤见[启动工作台](../GUIDE.zh-CN.md#启动工作台)。
 - [U4 导出检查器](../scripts/check-u4-export.py)默认从 `crates/gnsscope/Cargo.toml` 读取预期版本。验证 0.7.0 历史二进制时可传入 `--expect-version 0.7.0`。五组导出中任一版本非法、缺失或不一致均判失败。
 
@@ -145,9 +145,9 @@ LabSat 4 实录保持 43.2 s 首定位和连续 334 个八星解，伪距残差 
 
 ### 0.8.7 接收机开发
 
-对照 L1 C/A 逐项验收[输入、捕获与重捕](https://github.com/Sereinme/GNSScope/issues/311)、[跟踪与权重](https://github.com/Sereinme/GNSScope/issues/312)、[诊断、定位与执行选项](https://github.com/Sereinme/GNSScope/issues/313)。每个可调值均需在接收机中生效。保留 CM/CL、I5/Q5 的实际时序和 L5 严格默认策略，说明各体制独有的限制。分别核对默认结果、非默认参数、模板、队列和旧记录。
+[L2C 与 L5 参数对照](../GUIDE.zh-CN.md#设置-l2c-和-l5-接收机参数)覆盖文件布局、采样率、中频、捕获、跟踪、实测相关峰、定位、滤波与并行执行。两个频段保留 20 ms 环路时钟，定位输出间隔可设为 20–3000 ms。L5 默认严格。[复验记录](validation/0.8.7/cnav.md)核对实录、预设、旧库、回放和导出。
 
-新信号按独立向量、仿真和天空实录分别报告验证阶段。[工作台](https://github.com/Sereinme/GNSScope/issues/314)按信号和分量标注来源，同一卫星的不同分量只计一颗卫星。
+[工作台](validation/0.8.7/workbench.md)每次处理一种信号，同星分量只计一颗卫星。[北斗 B1I](validation/0.8.7/b1i.md)已验证 D1、GEO D2 实录定位和 BDT 跨周仿真。[GPS L1C](validation/0.8.7/l1c.md)已验证独立 CNAV-2 向量和运动仿真定位。[G28 实录](validation/0.8.7/components.md)验证与 L1 C/A 同频时的双分量跟踪和导频覆盖码同步，数据全程同号，无法验证实录 CNAV-2 定位。
 
 | 编号与目标 | 关键工作 | 预期收益与验收 | 依赖 | 主要风险与应对 |
 | --- | --- | --- | --- | --- |
@@ -156,7 +156,7 @@ LabSat 4 实录保持 43.2 s 首定位和连续 334 个八星解，伪距残差 
 
 ## 远期 · 0.9.x
 
-仅有 RINEX 观测量与广播星历文件时，按[观测历元直接定位](https://github.com/Sereinme/GNSScope/issues/283)，使用[独立的导入、诊断与回放界面](https://github.com/Sereinme/GNSScope/issues/284)。这一流程无需 IQ 文件，保留现有 IQ 解算任务的 RINEX 广播星历回退功能。
+仅有 RINEX 观测量与广播星历文件时，按[观测历元直接定位](https://github.com/Sereinme/GNSScope/issues/283)，使用[独立的导入、诊断与回放界面](https://github.com/Sereinme/GNSScope/issues/284)。这一流程无需 IQ 文件。现有 L1 C/A 录制文件解算保留 RINEX 广播星历回退功能。[L2C 与 L5 外部导航辅助](https://github.com/Sereinme/GNSScope/issues/323)单独跟踪，需要完整的 CNAV 健康、分量偏差和轨道变化率。
 
 | 编号与目标 | 关键工作 | 预期收益与验收 | 依赖 | 主要风险与应对 |
 | --- | --- | --- | --- | --- |

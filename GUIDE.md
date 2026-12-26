@@ -79,7 +79,7 @@ Hover over a toolbar icon to see its action and any keyboard shortcut. The analy
 4. Review the recording check, acquisition grid, tracking loops and navigation policy, then select **Start analysis**. Rune can read a matching LabSat INI file. RINEX navigation fallback is opt-in.
 5. Choose **Commands → Export observations as CSV** or press `⌘E` on macOS or `Ctrl+E` on Windows and Linux. On **Observations** the title bar also shows a download button when space permits. Each row identifies an epoch and satellite. Missing measurements stay blank. `elapsed_ms` is the snapshot time and `pvt_age_ms` is the age of the displayed solution.
 
-Use **I only** at a nonzero intermediate frequency (IF) with the sampled signal band clear of its mirror. **Recording check** warns when the Doppler search overlaps its mirror near zero or half the sample rate. Check the actual bandwidth against the recorder settings. At zero IF or `|IF| = sample rate / 2`, the Doppler sign is ambiguous. The tests used generated samples and real-IF data derived from interleaved IQ. An independent I-only capture remains unverified. L2C, L2C CM and L5 require interleaved `Int8` I/Q.
+Use **I only** at a nonzero intermediate frequency (IF) with the sampled signal band clear of its mirror. **Recording check** warns when the Doppler search overlaps its mirror near zero or half the sample rate. Check the actual bandwidth against the recorder settings. At zero IF or `|IF| = sample rate / 2`, the Doppler sign is ambiguous. The tests used generated samples and real-IF data derived from interleaved IQ. An independent I-only capture remains unverified. [L2C and L5 input limits](#configure-the-l2c-and-l5-receivers) depend on the band.
 
 You can pause, resume or queue analyses and save receiver settings as JSON presets. Use **Copy to draft** to change settings for a new run. Search by name, date or `#ID` with `Cmd+F` or `Ctrl+F`. To permanently remove one run and its annotations, choose **… → Delete analysis…** and confirm. The original IQ, other runs and exported files stay on disk.
 
@@ -104,6 +104,16 @@ Completed runs retain their selection and cursor with the IQ offline. **Copy to 
 
 Choose **L2C** or **L5** in **Configuration**. Set **Analysis window** to 0 for the whole recording or enter a duration in milliseconds from the start of the file. Set **PRN** to 0 for all satellites or 1–32 to inspect one channel. A single satellite cannot supply a position. L2C also has a separate CM diagnostic mode. The following defaults apply to the CNAV receivers.
 
+In the 0.8.7 development build both positioning modes accept interleaved **I/Q** or **I only** with signed `Int8` or little-endian `Int16 LE`. Without an INI, choose the recorded layout and encoding, enter the original rate in whole kSps and set the signed IF in Hz to the carrier frequency minus the recording center frequency. The default is zero-IF interleaved `Int8`. Each I/Q pair or real value counts as one file sample.
+
+| Input and acquisition | L2C | L5 |
+| --- | --- | --- |
+| File sample rate, with the tracking rate as default | 2500–32000 kSps, default 10230 | 22000–80000 kSps, default 30690 |
+| Minimum IF distance from Nyquist, also from DC for real samples | 1.033 MHz | 10.24 MHz |
+| PRNs per scan | 1–32 in rotation, default 32 | 1–32 in rotation, default 32. Interference references are checked separately. |
+
+An L5 recording at 61380 kSps with a real IF of −15345000 Hz can use **I only**. Check the actual bandwidth and spectrum orientation first. The separate **CM diagnostic** requires at least 40 ms of interleaved `Int8` at 10.23 Msps and zero IF.
+
 | Signal | Doppler range (step) | Min peak / mean | Blind rescan (step) |
 | --- | ---: | ---: | ---: |
 | L2C | ±5,000 Hz (25 Hz) | 15× | 11,520 ms (160 ms) |
@@ -121,7 +131,21 @@ Widen the range if the peak is near its edge. Choose a multiple of the Doppler s
 | Tap radius | 1 sample | 1 sample | 1–4 samples for L2C or 1–2 for L5, from prompt to either tap. |
 | C/N0 alpha | 0.06 | 1 | 0.01–1. Weight of the new linear estimate. Set 1 to disable smoothing. |
 
-L2C uses CM and the 1.5 s CL pilot. L5 tracks Q5 with NH20 and decodes I5 with NH10. Both apply dimensionless gains every 20 ms. L1 C/A uses bandwidths in Hz at 1 ms intervals. Both CNAV receivers still require zero-IF signed Int8 I/Q at 10.23 Msps (L2C) or 30.69 Msps (L5). They report every 200 ms and retain a shorter final epoch. Use **Copy to draft** to change one value at a time. [Receiver limits](crates/gnss-core/src/receiver/cnav_config.rs)
+L2C uses CM and the 1.5 s CL pilot. L5 tracks Q5 with NH20 and decodes I5 with NH10. Both apply dimensionless gains every 20 ms. L1 C/A uses bandwidths in Hz at 1 ms intervals. Tap radius counts samples at the internal tracking rate. Use **Copy to draft** to change one value at a time. [Receiver limits](crates/gnss-core/src/receiver/cnav_config.rs)
+
+| Setting in L1 C/A | L2C positioning | L5 positioning |
+| --- | --- | --- |
+| Lock, confirmation and loss | Squared coherence between CM half-windows 0.6–1, default 0.6. Require 3–7 consecutive good symbols, default 3. A bad symbol ends the arc. | Q5 coherence 0.3–1, default 0.3. Confirm over five NH20 periods. Lose lock after 1–3 consecutive failures, default 3. |
+| C/N₀ samples and tracking minimum | 1–100 samples, default 1. Average linear power every 20 ms before smoothing with α. Tracking minimum 0–60 dB-Hz, default 0. | Same as L2C. Ranging has a separate minimum. |
+| Carrier aiding | On by default. Doppler advances the code phase. | Same as L2C. Carrier tracking continues with aiding off. |
+| Correlation profile | Off by default. Measure a CM symbol at ±1 or ±1.5 chips in 0.1 or 0.05 chip steps. | Off by default. Measure a 1 ms Q5 primary period at ±1 or ±2 chips. Three tracking samples per chip give a fixed ⅓ chip step. |
+| PVT interval and mean Doppler | 20–3000 ms in 20 ms steps, default 200 ms. Optional averaging uses valid updates in this interval. Default off. | Same as L2C. New acquisitions appear only after the confirmation window. |
+| Hatch, Kalman and RAIM | Smoothing and filtering default off. RAIM exclusion defaults on. Residual and satellite count checks remain active with exclusion off. | Same as L2C, subject to the selected MT10 policy. |
+| Parallel acquisition and tracking | Independent switches, both on by default. | Same as L2C. |
+
+Both receivers use CNAV timing and symbol counts from the current tracking arc to identify code periods. They skip L1 C/A integer-millisecond recovery. The current GPS RINEX 2/3 catalog lacks the full signal biases, health flags and orbit rates. Both receivers ignore adjacent navigation files, environment paths and position priors. [External navigation assistance #323](https://github.com/Sereinme/GNSScope/issues/323) tracks this separately. Positioning from OBS and navigation files alone and its interface are planned for 0.9.x.
+
+The receiver retains a short final epoch. Divide `sample` by the file sample rate for elapsed seconds. Enabling profiles adds `profile_step_chips` and peak-normalized `profile_magnitude` in increasing delay order to the CSV. With either filter enabled, `raw_*` and `hatch_*` retain accepted candidates and `selected_pvt` identifies the output. When Kalman is selected, satellite geometry and residuals describe its WLS input. The filters leave gaps where the raw fit failed. [Verification](docs/validation/0.8.7/cnav.md)
 
 Starting in 0.8.5, **Tracking** and **Ranging and PVT** let you tighten four limits. The draft keeps the two signals' edits separate. Older runs retain their original defaults on replay and rerun.
 
@@ -144,7 +168,7 @@ Select **L5 → L5 health policy** in **Configuration**. All three settings wait
 | **Research** | Accept either L5 flag once MT10 is decoded. |
 | **L1 reference** | L1 must be healthy (bit 52 of the same MT10). Only the L5 file is used. |
 
-**Research and L1 reference are for offline research only.** Both may use signals marked unhealthy. Do not rely on them for safety-critical decisions. All modes retain the same checks on timing, orbit, clock, Q5 corrections, tracking and solution quality. **New analysis** starts with Strict. **Copy to draft**, reruns and presets retain the chosen policy. Non-strict presets with default quality limits still use version 5. Custom limits use version 6 for L2C and strict L5, or version 7 for either research policy. Runs without a policy replay as Strict and keep their original CSV columns.
+**Research and L1 reference are for offline research only.** Both may use signals marked unhealthy. Do not rely on them for safety-critical decisions. All modes retain the same checks on timing, orbit, clock, Q5 corrections, tracking and solution quality. **New analysis** starts with Strict. **Copy to draft**, reruns and presets retain the chosen policy. For settings supported by 0.8.6, non-strict presets with default quality limits still use version 5. Custom limits use version 6 for L2C and strict L5, or version 7 for either research policy. Runs without a policy replay as Strict and keep their original CSV columns.
 
 To reproduce the two L5 views above, run the [navigation example](crates/gnss-core/examples/l5_navigation.rs) from the repository root with fresh directory names. The 36 s static case writes about 2.21 GB of healthy synthetic IQ. The optional 90 s moving case adds about 5.52 GB and includes deliberate MT10 health and CRC faults.
 
@@ -153,7 +177,7 @@ cargo run --release --locked -p gnss-core --example l5_navigation -- static l5st
 cargo run --release --locked -p gnss-core --example l5_navigation -- dynamic l5moving
 ```
 
-1. Click **New analysis → Choose recording…** and open `l5static/File_L5.dat` or your own complete, nonempty file of signed interleaved `Int8` I/Q pairs at 30.69 Msps and zero IF. In **Configuration**, select **L5** and click **Start analysis**. The receiver searches G01–G32 over the whole file without RINEX assistance or an initial position.
+1. Click **New analysis → Choose recording…** and open `l5static/File_L5.dat`. In **Configuration**, select **L5**, keep the example's signed interleaved `Int8` I/Q at 30.69 Msps, zero IF and Strict, then click **Start analysis**. The receiver searches G01–G32 over the whole file without RINEX assistance or an initial position.
 2. Select the first **Position fix** at 19.2 s in the static example. Hover over the timeline to preview file time. Click or release a drag to select the nearest epoch. With the timeline focused, use the arrow keys to step or `Home` and `End` to jump to the first and last epochs.
 3. Repeat with `l5moving/File_L5.dat`. At 45 s, **Too few observations** appears despite six Q5 locks and 42 CRC-valid I5 frames. MT10 excludes G01–G03. Only three qualified ranges remain. Step to 55.2 s to see positioning resume.
 4. Click **Export epochs CSV** and filter by `prn` and `sample`. `l5_healthy` and `l1_healthy` show the broadcast flags. `l5_health_policy` and `research_only` identify the run. In `range_status`, `awaiting_mt10` means health is unknown. `unhealthy_mt10` and `unhealthy_l1_mt10` identify the rejecting flag. `available` means a qualified pseudorange exists. Check `used` to see whether it contributed to the fix.
@@ -174,7 +198,9 @@ The 59.96 s LabSat 4 recording yielded 54 CRC-valid frames from six satellites. 
 
 Check the selected run and cursor, then seek to the last L5 epoch after restarting. Keep the original IQ and matching `.LS4` INI together for reprocessing. Version 5 L5 research presets require 0.8.4 or later. Version 6 and 7 presets with custom quality limits require 0.8.5 or later. Keep a copy of the older presets for rollback. [Upgrade and rollback checks](docs/validation/0.8.6/README.md#stable-app-and-recovery--正式版复验与回退)
 
-**L5 V01** replay and comparison show a read-only notice. The CSV dialog warns of limited integrity checks. V01 checks structure, ownership, the last epoch against SQLite and fields shared with events. It has no payload checksums. An equal-length change to a middle epoch's `q5_coherence` can pass through replay and CSV export undetected. Reprocess the original IQ as a new run for V02 checks. Replay and export preserve completed records. [Archive compatibility](docs/adr/0003-sqlite-processing-run-library.md)
+0.8.7 uses preset versions 8–11 for acquisition and loop tuning, and 13–16 for expanded input, tracking, PVT and execution options. Settings that older versions can reproduce keep the corresponding earlier format. L5 still writes V02 at 30.69 Msps and 200 ms. A change to either value selects V03. Preserve both libraries and all sidecars before rollback.
+
+**L5 V01** replay and comparison show a read-only notice. The CSV dialog warns of limited integrity checks. V01 checks structure, ownership, the last epoch against SQLite and fields shared with events. It has no payload checksums. An equal-length change to a middle epoch's `q5_coherence` can pass through replay and CSV export undetected. Reprocess the original IQ as a new run for payload checks. Replay and export preserve completed records. [Archive compatibility](docs/adr/0003-sqlite-processing-run-library.md)
 
 ## Reproduce a figure
 
@@ -317,9 +343,9 @@ In the [five-minute TEX-CUP drive](docs/validation/0.8.4/l2c-truth.md), all 934 
 
 ## Scope and further reading
 
-- For L1 C/A use the default profile. Choose **L2C** in **Configuration** for standalone GPS L2C positioning. Use a full recording of signed interleaved Int8 I/Q at 10.23 Msps and zero IF. The [L2C receiver](crates/gnss-core/src/l2c.rs) obtains timing, orbit and clock data from CNAV. It needs at least four usable satellites. The separate [GPS L2C CM preview](crates/gnss-core/examples/l2cm_preview.rs) provides single-channel diagnostics only.
+- For L1 C/A use the default profile. Choose **L2C** in **Configuration** for standalone GPS L2C positioning. The [L2C receiver](crates/gnss-core/src/l2c.rs) obtains timing, orbit and clock data from CNAV. It needs at least four usable satellites. The separate [GPS L2C CM preview](crates/gnss-core/examples/l2cm_preview.rs) provides single-channel diagnostics only.
 - The [L5 receiver](crates/gnss-core/src/l5.rs) uses Q5 pilot ranging and I5 CNAV. Each satellite must pass the selected health policy, ephemeris, clock, Q5 inter-signal correction and tracking checks. A fix requires qualified ranges from at least four distinct satellites. [Try the synthetic examples](#inspect-gps-l5-and-compare-three-bands).
-- For L1 C/A, **Layout** accepts interleaved **I/Q** or **I only** with signed Int8 or little-endian Int16 LE. I-only input at zero IF or at half the sample rate has an ambiguous Doppler sign. L2C, L2C CM and L5 require interleaved `Int8` I/Q.
+- For L1 C/A, L2C positioning and L5, **Layout** accepts interleaved **I/Q** or **I only** with signed Int8 or little-endian Int16 LE. Check IF and mirror separation for I-only recordings.
 - Each run processes one family. The comparison workspace accepts GPS L1 C/A, L2C and L5 runs. Live SDR input, real-time guarantees and joint positioning remain out of scope. Comparing recordings by elapsed time does not establish a common clock.
 - Static tests do not establish high-dynamics performance. Absolute accuracy needs a surveyed reference or independent receiver. Resolving UTC from a truncated GPS week requires an absolute week reference.
 - [Roadmap](docs/roadmap.md) · [Release history](https://github.com/Sereinme/GNSScope/releases) · [Domain glossary](CONTEXT.md) · [Architecture decisions](docs/adr/) · [UI architecture](docs/ui-architecture.md)

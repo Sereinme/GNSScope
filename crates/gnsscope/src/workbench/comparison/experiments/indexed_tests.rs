@@ -53,7 +53,7 @@ fn clock_switch_drops_absolute_bounds_and_restores_relative_selection() {
 
 #[test]
 fn bounded_plot_retains_missing_break_and_extrema() {
-    let mut stream = report::Stream::new([0., 7200.], None, None, None);
+    let mut stream = report::Stream::new([0., 7200.], None, None, None, 0.32);
     for i in 1..=36000 {
         let mut s = data::Sample {
             elapsed: i as f64 / 5.,
@@ -85,6 +85,8 @@ fn locator() -> indexed::Window {
     indexed::Window {
         archive: std::env::var("COMPARE_ARCHIVE").map_or(n, |id| id.parse().unwrap()),
         end: n * FS,
+        step: STEP,
+        rate: FS,
         v01: false,
     }
 }
@@ -126,6 +128,8 @@ fn prepare_six_channels() {
             .collect();
         let e = Epoch {
             l5_health_policy: None,
+            candidates: None,
+            profile_grid: None,
             sample,
             processed_samples: sample,
             channels,
@@ -137,6 +141,7 @@ fn prepare_six_channels() {
         };
         events
             .epoch(&gnss_core::l5::Epoch {
+                candidates: None,
                 sample,
                 events: vec![],
                 solution: None,
@@ -147,6 +152,7 @@ fn prepare_six_channels() {
                     .channels
                     .iter()
                     .map(|c| gnss_core::l5::Channel {
+                        profile: vec![],
                         prn: c.prn,
                         segment: 0,
                         sample: sample as f64,

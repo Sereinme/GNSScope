@@ -47,6 +47,37 @@ fn solution(s: &State, e: &Epoch, t: Theme) -> El {
         |[Number(x), Number(y), Number(z)]: [Number; 3]| format!("{x:.3}   {y:.3}   {z:.3}");
     col()
         .gap(RELATED_GAP)
+        .children(e.candidates.as_ref().filter(|c| c.raw.is_some()).map(|c| {
+            let mut fits = col()
+                .gap(RELATED_GAP)
+                .child(value(
+                    "cnav-selected",
+                    l.choose("Selected", "选中解"),
+                    Some(c.selected().into()),
+                ))
+                .child(value(
+                    "cnav-raw",
+                    "Raw WLS · m",
+                    c.raw.as_ref().map(|p| triple(p.ecef)),
+                ));
+            if let Some(p) = &c.smoothed {
+                fits = fits.child(value("cnav-hatch", "Hatch WLS · m", Some(triple(p.ecef))));
+            }
+            if c.kalman_selected {
+                fits = fits.child(
+                    literal(
+                        l.choose(
+                            "Geometry and residuals refer to the WLS input to Kalman.",
+                            "卫星几何和残差取自送入 Kalman 的 WLS 解。",
+                        ),
+                        UI_DETAIL,
+                        t.muted,
+                    )
+                    .wrap(),
+                );
+            }
+            fits
+        }))
         .child(value(
             "l2c-position",
             l.choose("Lat / Lon / Height", "纬度 / 经度 / 高程"),
@@ -99,6 +130,80 @@ fn solution(s: &State, e: &Epoch, t: Theme) -> El {
             l.choose("Used / RMS", "入解数 / RMS"),
             p.map(|p| format!("{}   /   {:.3} m", p.n_sats, p.residual_rms_m.0)),
         ))
+}
+
+fn profiles(s: &State, e: &Epoch, fifth: bool, t: Theme) -> Option<El> {
+    let (radius, step) = e.profile_grid?;
+    let l = s.ui.language;
+    let per_chip = if fifth { 3.0 } else { 20.0 };
+    let name = if fifth { "Q5 · 1 ms" } else { "CM · 20 ms" };
+    let mut body = col()
+        .gap(RELATED_GAP)
+        .key("cnav-profiles")
+        .child(section_rule(t))
+        .child(section_title(
+            t,
+            Icon::Signal,
+            l.choose("Measured correlation", "实测相关峰"),
+        ))
+        .child(
+            literal(
+                format!(
+                    "{name} · ±{:.1} chip · Δ {:.3} chip · {}",
+                    radius as f64 / per_chip,
+                    step as f64 / per_chip,
+                    l.choose("Magnitude / peak", "幅度 / 峰值")
+                ),
+                UI_DETAIL,
+                t.muted,
+            )
+            .wrap(),
+        );
+    let mut any = false;
+    for c in &e.channels {
+        if c.profile.is_empty() {
+            continue;
+        }
+        any = true;
+        let taps = c.profile.clone();
+        let peak = taps
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.0.total_cmp(&b.1.0))
+            .unwrap()
+            .0;
+        let delay = ((peak * step) as f64 - radius as f64) / per_chip;
+        let plot = canvas_with(move |[w, h], _| {
+            let trace: Vec<_> = taps
+                .iter()
+                .enumerate()
+                .map(|(i, v)| {
+                    [
+                        scale_x(i as f32 / (taps.len() - 1) as f32, w),
+                        scale_y(v.0 as f32, 0., 1., h),
+                    ]
+                })
+                .collect();
+            let mut graph = profile(grid(w, h, 4, 2, t), trace.clone(), h, t.cyan);
+            for [x, y] in trace {
+                graph = graph.rounded_rect([x - 1.5, y - 1.5, 3., 3.], 1.5, t.cyan);
+            }
+            graph
+        })
+        .h(66.)
+        .grow(1.)
+        .min_w(0.)
+        .key(format!("cnav-profile-g{:02}", c.prn));
+        body = body.child(
+            row()
+                .center_y()
+                .gap(RELATED_GAP)
+                .child(literal(format!("G{:02}", c.prn), MONO, t.ink))
+                .child(plot)
+                .child(literal(format!("{delay:+.3} chip"), MONO, t.muted)),
+        );
+    }
+    any.then_some(body)
 }
 
 fn satellites(s: &State, e: &Epoch, sigma_column: bool, t: Theme) -> El {
@@ -393,10 +498,7 @@ pub(super) fn view(s: &State, data: &Snapshot, t: Theme) -> El {
         .child(el().grow(1.))
         .child(
             literal(
-                format!(
-                    "{:.3} s",
-                    e.sample as f64 / if data.l5 { 30_690_000. } else { 10_230_000. }
-                ),
+                format!("{} s", l5::seconds(e.sample, data.rate(), data.step())),
                 MONO,
                 t.ink,
             )
@@ -425,7 +527,12 @@ pub(super) fn view(s: &State, data: &Snapshot, t: Theme) -> El {
         );
         let end = data.epochs.last().map_or(e.sample, |last| last.sample);
         let controls = controls.child(
-            literal(format!("/ {:.3} s", l5::seconds(end)), MONO, t.muted).key("l5-duration"),
+            literal(
+                format!("/ {:.3} s", end as f64 / data.rate() as f64),
+                MONO,
+                t.muted,
+            )
+            .key("l5-duration"),
         );
         body = body.child(controls);
         if !live {
@@ -434,6 +541,10 @@ pub(super) fn view(s: &State, data: &Snapshot, t: Theme) -> El {
         body = body.child(divider(t)).child(l5::summary(s, e, t));
     } else {
         body = body.child(controls);
+        if !live {
+            let end = data.epochs.last().map_or(e.sample, |last| last.sample);
+            body = body.child(l5::timeline(s, e.sample, end, t));
+        }
     }
     if !data.l5 || e.solution.is_some() {
         body = body
@@ -445,9 +556,12 @@ pub(super) fn view(s: &State, data: &Snapshot, t: Theme) -> El {
         .child(section_rule(t))
         .child(section_title(t, Icon::Table, l.choose("Satellite observations", "卫星观测量")))
         .child(satellites(s, e, data.sigma_column, t))
+        .children(profiles(s, e, data.l5, t))
         .child(literal(if data.l5 {
             l.choose("C/N₀ comes from Q5. Health shows the broadcast MT10 flags. Used marks satellites in the position fix.",
                      "载噪比来自 Q5 导频。健康状态取自 MT10 广播，入解列表示该星是否参与本历元定位。")
+        } else if e.profile_grid.is_some() {
+            l.choose("Each trace uses one complete CM symbol. The centre line is the tracking prompt.", "每条曲线取一个完整 CM 符号，中心线为跟踪准时点。")
         } else {
             l.choose("No FFT or E / |P| / L snapshots in GPS-L2C. Compare C/N₀, residuals and tracks in Run comparison.","GPS-L2C 未保存 FFT 或 E / |P| / L 快照。可在实验对照中查看载噪比、残差与轨迹。")
         },UI_DETAIL,t.muted).key("l2c-figure-availability").wrap())
@@ -467,6 +581,8 @@ mod tests {
                 let sample = i * step;
                 Epoch {
                     l5_health_policy: None,
+                    candidates: None,
+                    profile_grid: None,
                     sample,
                     processed_samples: sample,
                     status: if fix { "fix" } else { "insufficient" }.into(),

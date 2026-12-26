@@ -49,13 +49,19 @@ struct HatchState {
 #[derive(Debug, Clone)]
 pub struct HatchSmoother {
     config: HatchConfig,
+    wavelength_m: f64,
     states: HashMap<u8, HatchState>,
 }
 
 impl HatchSmoother {
     pub fn new(config: HatchConfig) -> Self {
+        Self::at_carrier(config, GPS_L1_HZ)
+    }
+
+    pub(super) fn at_carrier(config: HatchConfig, carrier_hz: f64) -> Self {
         Self {
             config,
+            wavelength_m: C_LIGHT / carrier_hz,
             states: HashMap::new(),
         }
     }
@@ -130,7 +136,6 @@ impl HatchSmoother {
             return pr.pseudorange_m;
         }
 
-        let lambda_m = C_LIGHT / GPS_L1_HZ;
         // A trailing mean already integrates this interval. Averaging it
         // with the previous mean introduces a half-epoch lag under motion.
         let doppler_avg_hz = if doppler_average_s.is_some() {
@@ -138,7 +143,7 @@ impl HatchSmoother {
         } else {
             0.5 * (prev.last_doppler_hz + pr.doppler_hz)
         };
-        let carrier_delta_m = -lambda_m * doppler_avg_hz * dt;
+        let carrier_delta_m = -self.wavelength_m * doppler_avg_hz * dt;
         let predicted = prev.smoothed_pseudorange_m + carrier_delta_m;
         let divergence_m = pr.pseudorange_m - predicted;
         if divergence_m.abs() > self.config.divergence_reset_threshold_m {

@@ -1509,36 +1509,70 @@ def check_inspector(render, path, quality, tuning):
                     visible_in(search_view, 'range-' + field, 'draft-scroll')
                     assert other[key]['focusable'] and other[key]['text'] == value
                     assert limit in other['range-' + field]['text']
-                assert 'cnav-output' in other and ('config-doppler-step' in other) == tuning
-                assert 'config-sample-rate' not in other and 'config-pvt-output-rate-ms' not in other
+                assert ('config-doppler-step' in other) == tuning
+                if tuning:
+                    extra = {'sample-rate': '30690' if l5 else '10230', 'intermediate-frequency': '0',
+                             'prns-per-scan': '32', 'cn0-samples': '1', 'min-cn0': '0',
+                             'coherence': '0.3' if l5 else '0.6', 'pvt-output-rate-ms': '200',
+                             'loss-periods' if l5 else 'confirmation': '3'}
+                    for field, value in extra.items():
+                        editor = other['config-' + field]
+                        assert editor['focusable'] and editor['text'] == value and editor['label'], field
+                        assert other['range-' + field]['text']
+                    fixed_gate = 'confirmation' if l5 else 'loss-periods'
+                    assert 'snapshot-' + fixed_gate in other and 'config-' + fixed_gate not in other
+                    for key in ('layout-iq', 'layout-real', 'format-int8', 'format-int16'):
+                        assert other[key]['focusable'], key
+                    selection(other, 'profile-off')
+                    for key, default in [('hatch', False), ('kalman', False), ('carrier-aiding', True), ('raim', True), ('average-doppler', False),
+                                         ('parallel-acquisition', True), ('parallel-tracking', True)]:
+                        toggle = other['config-' + key]
+                        # Rune's rendered tree omits the checked state. Verify the
+                        # actual switch thumb against the midpoint of its track.
+                        x, _, w, _ = other[key+'-track']['rect']
+                        tx, _, tw, _ = other[key+'-thumb']['rect']
+                        assert toggle['role'] == 'switch' and toggle['focusable'] and toggle['label'], key
+                        assert (tx + tw / 2 > x + w / 2) == default, key
+                    assert 'config-integer-ms' not in other and 'config-rinex-adjacent' not in other
+                else:
+                    assert 'cnav-output' in other and 'config-sample-rate' not in other and 'config-pvt-output-rate-ms' not in other
                 if len(steps) == 1:
                     x, y, w, h = other['draft-scroll']['rect']
-                    scroll = dict(t=.6 + len(edit + steps) * .55, type='scroll', x=x + w / 2, y=y + h / 2, dy=-2000)
+                    scroll = dict(t=.6 + len(edit + steps) * .55, type='scroll', x=x + w / 2, y=y + h / 2, dy=-5000)
                     case = f'draft-{width}-{steps[-1]}-timing'
                     end = render(case, *edit, *steps, events=[scroll], capture_at=scroll['t'] + 1,
                                  library=f'inspector-{width}', size=f'{width}x520')
                     check_same_rects(other, end, case, ('draft-scroll', 'draft-footer', 'start-analysis'))
-                    visible_in(end, 'cnav-output', 'draft-scroll')
+                    if not tuning:
+                        visible_in(end, 'cnav-output', 'draft-scroll')
                     if quality:
                         for key in ('cnav-timing', 'cnav-loops'):
                             visible_in(end, key, 'draft-scroll')
                             assert not end[key].get('textCut')
                         assert '20 ms' in end['cnav-timing']['text'] and ('20 ms' if tuning else '1 ms') in end['cnav-loops']['text']
-                        dy = y + 32 - other['config-tracking-power']['rect'][1]
+                        dy = y + 32 - other['config-range-cn0' if tuning else 'config-tracking-power']['rect'][1]
                         middle = render(case + '-quality', *edit, *steps, events=[dict(scroll, dy=dy)],
                                         capture_at=scroll['t'] + 1, library=f'inspector-{width}', size=f'{width}x520')
                         check_same_rects(other, middle, case, ('draft-scroll', 'draft-footer', 'start-analysis'))
+                        if tuning:
+                            dy = y + 16 - other['config-tracking-power']['rect'][1]
+                            tracking = render(case + '-tracking', *edit, *steps, events=[dict(scroll, dy=dy)],
+                                              capture_at=scroll['t']+1, library=f'inspector-{width}', size=f'{width}x520')
+                            for key in ('profile-one', 'profile-wide', 'profile-description', 'config-carrier-aiding'):
+                                visible_in(tracking, key, 'draft-scroll')
                         for field, (value, bounds) in limits_by_field.items():
-                            editor = middle['config-' + field]
+                            view = tracking if tuning and field == 'tracking-power' else middle
+                            editor = view['config-' + field]
                             assert editor['focusable'] and editor['text'] == value and editor['label']
-                            assert bounds in middle['range-' + field]['text']
-                            assert editor['rect'][3] == middle['config-row-' + field]['rect'][3], field
+                            assert bounds in view['range-' + field]['text']
+                            assert editor['rect'][3] == view['config-row-' + field]['rect'][3], field
                             for prefix in ('config-', 'range-'):
-                                visible_in(middle, prefix + field, 'draft-scroll')
-                                assert not middle[prefix + field].get('textCut')
+                                visible_in(view, prefix + field, 'draft-scroll')
+                                assert not view[prefix + field].get('textCut')
                     elements = json.loads((path / (case + '.tree.json')).read_bytes())['elements']
-                    fixed = ['200 ms', '30.69 Msps' if l5 else '10.23 Msps']
+                    fixed = ['30.69 Msps' if l5 else '10.23 Msps']
                     if not tuning:
+                        fixed.append('200 ms')
                         fixed.append('500 Hz' if l5 else '25 Hz')
                     for value in fixed:
                         item, = (e for e in elements if 'draft-scroll/' in e['path'] and e.get('text') == value)
@@ -1559,7 +1593,7 @@ def check_inspector(render, path, quality, tuning):
     drop = dict(t=.25, drop_files={'paths': [str(raw)], 'at': [650, 250]})
     options = dict(library='inspector-1080', size='1080x520')
     for band in ('l2c', 'l5'):
-        grid_scroll = [dict(t=1.0, type='scroll', x=950, y=290, dy=-190)] if tuning else []
+        grid_scroll = [dict(t=1.0, type='scroll', x=950, y=290, dy=-440)] if tuning else []
         invalid_search = render('draft-invalid-' + band, events=[drop,
             dict(t=.8, type='tap', key='signal-' + band), *grid_scroll, dict(t=1.3, type='tap', key='config-doppler-max'),
             dict(t=1.5, type='key', name='a', cmd=True), dict(t=1.7, type='type', text='501')],

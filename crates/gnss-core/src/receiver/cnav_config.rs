@@ -4,6 +4,49 @@ use super::CnavQuality;
 use crate::acquisition::{CnavSearch, SearchProfile, L2C_SEARCH, L5_SEARCH};
 use std::io;
 
+/// Independent correlation magnitudes on the native sample grid. No
+/// interpolated taps. CM has 20 samples per CM chip, Q5 has three.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CnavProfile {
+    #[default]
+    Off,
+    Standard,
+    Wide,
+    Fine,
+    WideFine,
+}
+
+impl CnavProfile {
+    pub fn grid(self, fifth: bool) -> Option<(usize, usize)> {
+        use CnavProfile::*;
+        match (self, fifth) {
+            (Standard, false) => Some((20, 2)),
+            (Wide, false) => Some((30, 2)),
+            (Fine, false) => Some((20, 1)),
+            (WideFine, false) => Some((30, 1)),
+            (Standard, true) => Some((3, 1)),
+            (Wide, true) => Some((6, 1)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn measure(self, fifth: bool, mut magnitude: impl FnMut(isize) -> f64) -> Vec<f64> {
+        let Some((radius, step)) = self.grid(fifth) else {
+            return Vec::new();
+        };
+        let mut taps: Vec<_> = (0..=2 * radius)
+            .step_by(step)
+            .map(|i| magnitude(i as isize - radius as isize))
+            .collect();
+        let peak = taps.iter().copied().fold(0., f64::max);
+        if !peak.is_finite() || peak <= 0. {
+            return Vec::new();
+        }
+        taps.iter_mut().for_each(|v| *v /= peak);
+        taps
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CnavLoops {
     /// Steady-state fraction of the measured delay error applied every 20 ms.
@@ -45,9 +88,37 @@ pub struct CnavConfig {
     /// Interval between searches for a previously tracked satellite.
     pub retry_ms: u32,
     pub loops: CnavLoops,
+    /// Publication clock in file time. Tracking still advances every 20 ms.
+    pub output_ms: u32,
+    /// Round-robin limit on nominated PRNs. Interference references are separate.
+    pub prns_per_scan: usize,
+    pub parallel_acquisition: bool,
+    pub parallel_tracking: bool,
+    pub raim: bool,
+    pub hatch: bool,
+    pub kalman: bool,
+    pub profile: CnavProfile,
+    pub average_doppler: bool,
+    pub carrier_aiding: bool,
+    /// Mean linear power over this many complete tracking steps, before the IIR.
+    pub cn0_window: usize,
+    /// CM half-window squared coherence, or Q5 coherent amplitude fraction.
+    pub min_coherence: f64,
+    pub min_tracking_cn0: f64,
+    /// CM symbols required for admission or Q5 NH20 periods for confirmation.
+    pub confirmation: usize,
+    /// Consecutive low-power or incoherent periods before loss.
+    pub loss_periods: u8,
 }
 
 impl CnavConfig {
+    pub const DEFAULT_OUTPUT_MS: u32 = 200;
+    pub const MAX_OUTPUT_MS: u32 = 3_000;
+
+    pub fn valid_output(ms: u32) -> bool {
+        (20..=Self::MAX_OUTPUT_MS).contains(&ms) && ms.is_multiple_of(20)
+    }
+
     pub fn l2c() -> Self {
         Self {
             search: L2C_SEARCH.defaults,
@@ -58,6 +129,21 @@ impl CnavConfig {
             integration_ms: 40,
             retry_ms: 320,
             loops: CnavLoops::L2C,
+            output_ms: Self::DEFAULT_OUTPUT_MS,
+            prns_per_scan: 32,
+            parallel_acquisition: true,
+            parallel_tracking: true,
+            raim: true,
+            hatch: false,
+            kalman: false,
+            profile: CnavProfile::Off,
+            average_doppler: false,
+            carrier_aiding: true,
+            cn0_window: 1,
+            min_coherence: 0.60,
+            min_tracking_cn0: 0.,
+            confirmation: 3,
+            loss_periods: 1,
         }
     }
 
@@ -71,10 +157,22 @@ impl CnavConfig {
             integration_ms: 12,
             retry_ms: 1_000,
             loops: CnavLoops::L5,
+            min_coherence: 0.3,
+            confirmation: 5,
+            loss_periods: 3,
+            ..Self::l2c()
         }
     }
 
     pub fn validate_l2c(self) -> Result<(), &'static str> {
+        if !(3..=7).contains(&self.confirmation) || self.loss_periods != 1 {
+            return Err(
+                "L2C requires 3–7 confirmation periods and immediate loss on a bad symbol.",
+            );
+        }
+        if !(0.6..=1.).contains(&self.min_coherence) {
+            return Err("CM squared coherence must be 0.6–1.");
+        }
         if !matches!(self.doppler_step_hz, 5 | 10 | 25) {
             return Err("L2C Doppler step must be 5, 10 or 25 Hz.");
         }
@@ -85,6 +183,15 @@ impl CnavConfig {
     }
 
     pub fn validate_l5(self) -> Result<(), &'static str> {
+        if matches!(self.profile, CnavProfile::Fine | CnavProfile::WideFine) {
+            return Err("Q5 correlation taps are one third of a chip apart.");
+        }
+        if self.confirmation != 5 || !(1..=3).contains(&self.loss_periods) {
+            return Err("L5 requires five NH20 periods and a loss threshold of 1–3 periods.");
+        }
+        if !(0.3..=1.).contains(&self.min_coherence) {
+            return Err("Q5 coherence must be 0.3–1.");
+        }
         if !matches!(self.doppler_step_hz, 125 | 250 | 500) {
             return Err("L5 Doppler step must be 125, 250 or 500 Hz.");
         }
@@ -98,6 +205,15 @@ impl CnavConfig {
     fn validate(self, profile: SearchProfile, max_radius: usize) -> Result<(), &'static str> {
         profile.validate_grid(self.search, self.doppler_step_hz)?;
         self.quality.validate()?;
+        if !Self::valid_output(self.output_ms) {
+            return Err("CNAV output must be 20–3000 ms in steps of 20 ms.");
+        }
+        if !(1..=32).contains(&self.prns_per_scan) {
+            return Err("Use 1–32 PRNs per scan.");
+        }
+        if !(1..=100).contains(&self.cn0_window) || !(0.0..=60.).contains(&self.min_tracking_cn0) {
+            return Err("Use 1–100 C/N₀ samples and a tracking minimum of 0–60 dB-Hz.");
+        }
         if self.prn > 32 {
             return Err("GPS PRN must be 0–32 (0 searches all satellites).");
         }
@@ -140,4 +256,49 @@ impl CnavConfig {
     pub(crate) fn selects(self, prn: u8) -> bool {
         self.prn == 0 || self.prn == prn
     }
+
+    pub(crate) fn nominate(self, pending: &mut Vec<u8>, cursor: &mut u8) {
+        if pending.len() > self.prns_per_scan {
+            let start = pending.partition_point(|p| *p <= *cursor);
+            pending.rotate_left(start);
+            pending.truncate(self.prns_per_scan);
+            *cursor = *pending.last().unwrap();
+            pending.sort_unstable();
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct PowerWindow {
+    samples: std::collections::VecDeque<f64>,
+}
+
+impl PowerWindow {
+    pub(crate) fn mean(&mut self, estimate: f64, width: usize) -> f64 {
+        if width == 1 {
+            return estimate;
+        }
+        if self.samples.len() == width {
+            self.samples.pop_front();
+        }
+        self.samples.push_back(estimate);
+        self.samples.iter().sum::<f64>() / self.samples.len() as f64
+    }
+}
+
+#[test]
+fn budget_rotates_pending_prns_and_never_reorders_results() {
+    let mut cfg = CnavConfig::l5();
+    cfg.prns_per_scan = 3;
+    let mut cursor = 0;
+    for expected in [[1, 2, 5], [6, 8, 9], [1, 2, 32], [5, 6, 8]] {
+        let mut pending = vec![1, 2, 5, 6, 8, 9, 32];
+        cfg.nominate(&mut pending, &mut cursor);
+        assert_eq!(pending, expected);
+    }
+    let mut window = PowerWindow::default();
+    assert_eq!(
+        [1., 3., 7., 10.].map(|x| window.mean(x, 2)),
+        [1., 2., 5., 8.5]
+    );
 }

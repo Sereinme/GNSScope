@@ -112,6 +112,7 @@ impl Settings {
             || self.doppler_max_hz != f64::from(self.doppler_max_hz as u32)
             || self.has_cnav_search
             || self.cnav_tuning.is_some()
+            || self.cnav_admission.is_some()
             || self.cnav_quality != Default::default()
             || !self.l5_health_policy.strict()
             || self.initial_position_lla_deg_m.is_some()

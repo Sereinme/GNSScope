@@ -299,6 +299,8 @@ impl State {
                                     data.epochs[delivered..].to_vec()
                                 };
                                 let l5 = data.l5;
+                                let output_ms = data.output_ms;
+                                let rate_hz = data.rate_hz;
                                 delivered = data.epochs.len();
                                 handle.update(move |s, _| {
                                     if s.replays.closed {
@@ -309,6 +311,8 @@ impl State {
                                     partial.samples = samples;
                                     let data = partial.l2c.get_or_insert_with(Box::default);
                                     data.l5 = l5;
+                                    data.output_ms = output_ms;
+                                    data.rate_hz = rate_hz;
                                     if l5 {
                                         data.epochs.clear();
                                     }
@@ -859,15 +863,17 @@ mod tests {
             (
                 Signal::L2c,
                 [
-                    "1450", "7", "60", "750", "10", "18.25", "3200", "480", "0.15", "0.33", "3",
-                    "0.5", "7.25", "32", "5", "3.75",
+                    "1450", "10230", "0", "7", "60", "750", "10", "18.25", "3200", "480", "4",
+                    "0.15", "0.33", "3", "0.5", "3", "20", "0.67", "5", "1", "7.25", "32", "5",
+                    "3.75", "140",
                 ],
             ),
             (
                 Signal::L5,
                 [
-                    "2310", "3", "16", "1500", "250", "6.5", "3000", "2000", "0.22", "0.5", "2",
-                    "0.44", "12", "28", "7", "1.5",
+                    "2310", "30690", "0", "3", "16", "1500", "250", "6.5", "3000", "2000", "6",
+                    "0.22", "0.5", "2", "0.44", "5", "17", "0.48", "5", "2", "12", "28", "7",
+                    "1.5", "460",
                 ],
             ),
         ] {
