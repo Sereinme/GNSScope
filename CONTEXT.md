@@ -61,6 +61,8 @@
 - **离线接收机**（offline receiver）：从本地 IQ 文件读取数据进行后处理，不做实时流式处理。采用**分段流式流水线**架构（见 ADR-0001）——IQ 文件按固定大小 chunk 分段读取，单遍遍历，每 chunk 内所有通道并行处理。
 - **多通道并行处理**（multi-channel parallel）：所有 32 颗 GPS L1 C/A 卫星（PRN 1-32）同时捕获和跟踪。每个活跃通道维护独立的跟踪状态。
 - **通道**（channel）处理一颗卫星的一种信号分量。同一记录中按 `SignalKey` 区分信号与 PRN，按 `SatelliteId` 统计独立卫星，见 [ADR-0002](docs/adr/0002-signal-trait-abstraction.md)。GPS L1 C/A 支持从捕获到定位。GPS L2C CM 单星预览支持捕获、跟踪和重捕，按 20 ms 码周期更新。重捕候选需经跟踪确认才算恢复。`sample` 表示码起点，`decision_sample_exclusive` 表示判决所需输入区间的右端点（不含）。
+- **GPS L1C** 的 L1CD 数据分量采用 BOC(1,1)，L1CP 导频分量采用 TMBOC(6,1,4/33)，覆盖码为 L1CO。两者主码周期均为 10 ms。与同频的 GPS L1 C/A 分开记录。
+- **北斗 B1I** 的主码周期为 1 ms。D1 每个 20 ms 符号叠加 NH20，D2 每个符号持续 2 ms。北斗使用 Cxx 卫星标识和 BDT 时标。
 - **GPS L2C 单频自主定位**（standalone GPS L2C PVT）在配置和导出中使用 `GPS-L2C`。CM 携带编码符号，CL 为长码导频，两者同星只计一次。取 CM 符号的绝对样点与通过校验的 CNAV 时间建立联系，对齐到全星共用的接收时刻。只有本段电文提供的有效星历和钟差才可用于解算。`sample` 是观测时刻，`processed_samples` 是当前处理批次的进度。两者都按复采样点计。旧 `GPS-L2CM` 记录只保留单星诊断。
 - **GPS L5 单频自主定位**（standalone GPS L5 PVT）在配置和导出中使用 `GPS-L5`。Q5 导频用于捕获、跟踪和测码，I5 携带 CNAV，两者同星只计一次。输入为非空、有符号 `Int8` 交错 I/Q，30.69 Msps、零中频，不使用 RINEX 辅助或初始位置。L5 每 200 ms 发布一次，末尾保留短历元。`sample` 是发布时已消费的复样本数，`elapsed_s = sample / 30690000`。各文件采样原点独立，不能据此推断共钟。
 - **CNAV 接收机配置**（CNAV receiver settings）分别用于 GPS L2C 和 GPS L5。默认处理整段录制和 G01–G32，也可从文件开头限定毫秒数或指定单颗卫星。单星模式下 L5 保留其他 PRN 的干扰检查。两条链路每 20 ms 更新跟踪环路，码环和载波环使用无量纲增益，早迟半间距按采样点表示。
