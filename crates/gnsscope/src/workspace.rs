@@ -363,7 +363,14 @@ impl State {
                 s.diagnostics.leave_page();
             }
             s.page = view.page;
-            s.set_focus_prn(view.prn.filter(|prn| (1..=32).contains(prn)));
+            s.set_focus_prn(view.prn.filter(|prn| {
+                let cfg = s.shown_settings();
+                if cfg.components() {
+                    cfg.prns().contains(prn)
+                } else {
+                    (1..=32).contains(prn)
+                }
+            }));
             s.diagnostics.set_single_tracking(
                 view.page == Page::Tracking && s.focus_prn.is_some() && view.single_tracking,
             );

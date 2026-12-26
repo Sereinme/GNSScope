@@ -19,7 +19,9 @@ impl Preset {
     fn new(receiver: Settings, format: IqFormat) -> Self {
         // Older builds must reject options they cannot reproduce.
         Self {
-            version: if receiver.cnav_tuning.is_some() {
+            version: if receiver.components() {
+                12
+            } else if receiver.cnav_tuning.is_some() {
                 8 + u8::from(!receiver.l5_health_policy.strict())
                     + 2 * u8::from(receiver.cnav_quality != Default::default())
             } else if receiver.cnav_quality != Default::default() {
@@ -51,7 +53,7 @@ impl Preset {
         let research = !self.receiver.l5_health_policy.strict();
         let valid = match self.version {
             1 => !self.real && !self.receiver.has_cnav_search,
-            2 => self.real && !self.receiver.l2() && !self.receiver.has_cnav_search,
+            2 => self.real && self.receiver.l1ca() && !self.receiver.has_cnav_search,
             3 => !self.real && self.receiver.cnav() && self.receiver.has_cnav_search,
             4 => {
                 self.ls4
@@ -63,9 +65,12 @@ impl Preset {
             6..=11 => {
                 self.receiver.cnav() && self.receiver.has_cnav_search && !self.int16 && !self.real
             }
+            12 => self.receiver.components() && !self.int16 && !self.real,
             _ => false,
         };
         if !valid
+            || self.receiver.components() != (self.version == 12)
+            || (self.receiver.component_prns.is_some() && self.version != 12)
             || research != matches!(self.version, 5 | 7 | 9 | 11)
             || self.receiver.cnav_tuning.is_some() != matches!(self.version, 8..=11)
             || (self.receiver.cnav_quality != Default::default())
@@ -88,7 +93,9 @@ impl Preset {
         {
             return Err("Invalid initial coordinates".into());
         }
-        if self.receiver.cm() {
+        if self.receiver.components() {
+            self.receiver.component_config(format)?;
+        } else if self.receiver.cm() {
             self.receiver.check_cm(format)?;
         } else if self.receiver.cnav() {
             self.receiver.check_cnav(format)?;
@@ -390,7 +397,7 @@ pub(super) fn view(s: &State, t: Theme, configuration_visible: bool, height: f32
                 .child(presets(s, t)),
         );
     } else {
-        let hint = if s.draft.options.l2() {
+        let hint = if !s.draft.options.l1ca() {
             lang.choose(
                 "Drop an interleaved Int8 I/Q file here.",
                 "将交错 Int8 I/Q 文件拖到这里。",
@@ -532,7 +539,7 @@ fn details(s: &State, t: Theme, mut body: El) -> El {
         .gap(ITEM_GAP)
         .child(line("Encoding", format!("{encoding} · {layout}")))
         .children(
-            (format == IqFormat::Ls4Int8)
+            (format == IqFormat::Ls4Int8 || cfg.components())
                 .then(|| line("IF offset", format!("{} Hz", cfg.intermediate_frequency_hz))),
         )
         .child(line(
@@ -547,6 +554,42 @@ fn details(s: &State, t: Theme, mut body: El) -> El {
                 span * cfg.sample_rate_hz as f64 * bytes as f64 / 1048576.
             ),
         ));
+    if cfg.components() {
+        let l = s.ui.language;
+        let identity = if cfg.bds() {
+            "BDS-B1I · D1 / D2 · BDT"
+        } else {
+            "GPS-L1C · L1CD / L1CP · CNAV-2"
+        };
+        let prns = cfg.prns();
+        let sats = prns
+            .iter()
+            .map(|&p| cfg.satellite(p))
+            .collect::<Vec<_>>()
+            .join("  ");
+        let hint = l.choose(
+            "A fix needs at least four satellites with valid broadcast data and ranges.",
+            "定位至少需要四颗卫星具备有效广播星历和合格伪距。",
+        );
+        return body
+            .child(section_rule(t))
+            .child(
+                literal(identity, TITLE, t.ink)
+                    .wrap()
+                    .key("component-draft"),
+            )
+            .child(summary)
+            .child(line(
+                l.choose("Satellite count", "卫星数"),
+                prns.len().to_string(),
+            ))
+            .child(
+                literal(sats, MONO, t.muted)
+                    .wrap()
+                    .key("component-selection"),
+            )
+            .child(literal(hint, UI_DETAIL, t.muted).wrap());
+    }
     if cfg.cnav() {
         let l = s.ui.language;
         let components = if cfg.l5() {
@@ -635,6 +678,66 @@ fn details(s: &State, t: Theme, mut body: El) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn component_presets_require_matching_identity_prns_and_layout() {
+        use crate::config::{Field, Signal};
+        let mut d = Draft::default();
+        d.select_signal(Signal::L1c);
+        d.inputs[Field::Prn as usize] = rune::TextEdit::new("3,32");
+        d.inputs[Field::If as usize] = rune::TextEdit::new("95625");
+        d.component_parallel[0] = false;
+        let gps = d.settings().unwrap();
+        d.select_signal(Signal::B1i);
+        for invalid in ["", "2,2", "0,6", "64", "1,", "-1"] {
+            d.inputs[Field::Prn as usize] = rune::TextEdit::new(invalid);
+            assert!(d.settings().is_err());
+        }
+        d.inputs[Field::Prn as usize] = rune::TextEdit::new("63, 6, 1");
+        let bds = d.settings().unwrap();
+        assert_eq!(bds.prns(), [1, 6, 63]);
+        assert!(bds.parallel_tracking);
+        d.select_signal(Signal::L1c);
+        assert_eq!(d.settings().unwrap(), gps);
+        for settings in [gps, bds] {
+            for format in [IqFormat::Int8, IqFormat::Ls4Int8] {
+                let p = Preset::new(settings, format);
+                assert_eq!(p.version, 12);
+                let raw = serde_json::to_string(&p).unwrap();
+                let copy = serde_json::from_str::<Preset>(&raw)
+                    .unwrap()
+                    .draft()
+                    .unwrap();
+                assert_eq!(copy.format, format);
+                assert_eq!(copy.settings().unwrap(), settings);
+                let mut broken = Preset::new(settings, format);
+                broken.version = 1;
+                assert!(broken.draft().is_err());
+            }
+            for f in [IqFormat::RealInt8, IqFormat::RealInt16, IqFormat::Int16] {
+                assert!(Preset::new(settings, f).draft().is_err());
+            }
+            for mask in [0, 1, 1u64 << 63 | 3] {
+                assert!(
+                    Preset::new(
+                        Settings {
+                            component_prns: Some(mask),
+                            ..settings
+                        },
+                        IqFormat::Int8
+                    )
+                    .draft()
+                    .is_err()
+                );
+            }
+        }
+        d.inputs[Field::Prn as usize] = rune::TextEdit::new("33");
+        assert!(d.settings().is_err());
+        d.select_signal(Signal::B1i);
+        assert_eq!(d.settings().unwrap(), bds);
+        d.select_signal(Signal::L1c);
+        assert!(d.settings().is_err());
+    }
 
     #[test]
     fn real_if_advice_tracks_both_edges_of_the_sampled_band() {

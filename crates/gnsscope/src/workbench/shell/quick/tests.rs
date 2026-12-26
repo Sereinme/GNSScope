@@ -80,6 +80,41 @@ fn jump(rt: &mut Runtime<State>, value: &str) {
 }
 
 #[test]
+fn component_search_keeps_time_and_rejects_a_different_constellation() {
+    use crate::components::Snapshot;
+    use crate::config::{Settings, Signal};
+    for (signal, language, size, query, other) in [
+        (Signal::B1i, Language::Chinese, (540., 520.), "c63", "G06"),
+        (Signal::L1c, Language::English, (1568., 900.), "G28", "C28"),
+    ] {
+        let cfg = Settings::component_defaults(signal);
+        let data = Snapshot::new(cfg);
+        let mut s = State {
+            selection: Selection::Latest,
+            active_settings: cfg,
+            run: Some(crate::receiver::Run {
+                samples: cfg.sample_rate_hz,
+                components: Some(Box::new(data)),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        s.ui.language = language;
+        let mut rt = Runtime::new(s, crate::workbench::view, size, Env::default());
+        rt.on_key = Some(crate::actions::on_key);
+        settle(&mut rt);
+        jump(&mut rt, query);
+        let prn = query[1..].parse::<u8>().unwrap();
+        assert_eq!(rt.state.focus_prn, Some(prn));
+        type_command(&mut rt, other);
+        press_key(&mut rt, Key::Enter);
+        assert!(rt.state.shortcuts && rt.find("command-feedback").is_some());
+        assert_eq!(rt.state.focus_prn, Some(prn));
+        assert_eq!(rt.state.cursor(), 0);
+    }
+}
+
+#[test]
 fn palette_arrows_reveal_the_active_result_and_typing_resets_the_selection() {
     for (lang, size) in [
         (Language::English, (540., 520.)),

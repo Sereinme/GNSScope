@@ -1438,7 +1438,7 @@ def check_inspector(render, path, quality, tuning):
                 fixed |= {'draft-footer', 'draft-source', 'start-analysis'} | examples
                 assert start['config-row-prn']['rect'][3] == start['config-prn']['rect'][3]
                 assert 'signal-l2cm' not in start and 'l2c-mode' not in start
-                for key in ('signal-l1ca', 'signal-l2c', 'signal-l5'):
+                for key in ('signal-l1ca', 'signal-l1c', 'signal-l2c', 'signal-l5', 'signal-b1i'):
                     visible_in(start, key, 'signal-selector')
                     _, sy, _, sh = start[first]['rect']
                     _, ky, _, kh = start[key]['rect']

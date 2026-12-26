@@ -4,7 +4,7 @@ use crate::{
     l2c::{Channel, Epoch, Number, Snapshot},
 };
 
-mod l5;
+pub(super) mod l5;
 
 fn status(s: &State, e: &Epoch) -> &'static str {
     let l = s.ui.language;

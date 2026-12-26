@@ -2,7 +2,7 @@
 
 [Home](README.md) · [简体中文](GUIDE.zh-CN.md) · [Views and parameters](https://sereinme.github.io/GNSScope/guide/) · [Install](#run-the-workbench) · [First recording](#analyze-an-l1-ca-recording) · [Backup](#back-up-and-roll-back) · [Validation](#validation)
 
-GNSScope is an offline Rust software receiver for **recorded GPS signals**. Process L1 C/A, L2C and L5 independently, inspect each satellite's contribution to a fix and export figures with the underlying measurements.
+GNSScope is an offline Rust software receiver for recorded signals. Each run processes one GPS signal family (L1 C/A, L1C, L2C or L5) or BeiDou B1I. The 0.8.7 development build adds L1C and B1I.
 
 Start with the [built-in simulation](#try-it-without-an-iq-file), then try [acquisition](#inspect-an-acquisition-peak), [loss of lock](#review-a-loss-event) or [an offline experiment report](#reproduce-an-experiment-report).
 
@@ -90,6 +90,15 @@ If a cold start shows **Need 5 sats**, four satellites survived the position che
 Keep `drive.LS4` and `drive.ini` together. Choose the `.LS4` file in **New analysis**. Check the signal, **LS4 · Int8 I/Q**, sample rate and IF offset before starting. L2C opens in multi-satellite positioning mode by default. Select the CM diagnostic for a single satellite. The L2C and L5 rates and IF limits below also apply to unpacked samples.
 
 GNSScope streams four complex samples per 8-byte word directly from the recording. It leaves both files intact. An exported `.dat` already contains interleaved I/Q. Open it directly. Only single-channel, signed 8-bit LS4 is supported. A missing or ambiguous INI, inconsistent layout, incomplete word or length that disagrees with the declared duration blocks processing. Restore the matching pair and reset the recording settings. [Supported fields and full-file checks](docs/validation/0.8.4/labsat4.md)
+
+### Inspect BeiDou B1I and GPS L1C
+
+1. In **New analysis**, open signed Int8 interleaved I/Q or a supported single-channel `.LS4` with its INI. Select **B1I** or **L1C**. GPS L1 C/A and L1C share a carrier. Choose the waveform explicitly even when the file is named `File_L1C(A).dat`.
+2. Enter the recording rate in whole kSps (4092–40000) and the signed IF in Hz. For LabSat, check these against the INI. The full Doppler search must fit inside the sampled band. Set the window to 0 for the whole file. For **PRN**, enter 0, one number or a comma-separated list of distinct numbers. Use 1–63 for BeiDou and 1–32 for GPS. Each signal keeps its own draft. B1I and L1C presets use version 12.
+3. Select a satellite or open **Commands** and enter `C06`, `G28` or a file time such as `10.4 s`. B1I uses BDT and displays D1 or D2. L1C uses GPS time. L1CD supplies CNAV-2. The receiver can use L1CP after L1CO synchronization and signal bias checks. Each satellite contributes at most one range.
+4. **Export epochs CSV** writes one row per selected satellite every 200 ms and at a short final epoch. `frames` counts confirmed messages on the current data segment. `range_status` records eligibility and `used` records actual participation. Missing measurements stay empty. `receiver_sow` includes receiver clock bias. `system_sow` requires a fix. The satellite transmit time uses the scale in `time_scale`.
+
+Completed runs retain their selection and cursor with the IQ offline. **Copy to draft** lets you change the settings. A rerun reads the recording and creates a separate record. The [workbench checks](docs/validation/0.8.7/workbench.md) cover B1I sky fixes, a week boundary, simulated L1C navigation and a sky recording with L1CO lock but no verified CNAV-2.
 
 ### Configure the L2C and L5 receivers
 
@@ -311,7 +320,7 @@ In the [five-minute TEX-CUP drive](docs/validation/0.8.4/l2c-truth.md), all 934 
 - For L1 C/A use the default profile. Choose **L2C** in **Configuration** for standalone GPS L2C positioning. Use a full recording of signed interleaved Int8 I/Q at 10.23 Msps and zero IF. The [L2C receiver](crates/gnss-core/src/l2c.rs) obtains timing, orbit and clock data from CNAV. It needs at least four usable satellites. The separate [GPS L2C CM preview](crates/gnss-core/examples/l2cm_preview.rs) provides single-channel diagnostics only.
 - The [L5 receiver](crates/gnss-core/src/l5.rs) uses Q5 pilot ranging and I5 CNAV. Each satellite must pass the selected health policy, ephemeris, clock, Q5 inter-signal correction and tracking checks. A fix requires qualified ranges from at least four distinct satellites. [Try the synthetic examples](#inspect-gps-l5-and-compare-three-bands).
 - For L1 C/A, **Layout** accepts interleaved **I/Q** or **I only** with signed Int8 or little-endian Int16 LE. I-only input at zero IF or at half the sample rate has an ambiguous Doppler sign. L2C, L2C CM and L5 require interleaved `Int8` I/Q.
-- L1, L2C and L5 run separately. Live SDR input, real-time guarantees and dual-frequency positioning remain out of scope. Comparing recordings across bands by elapsed time does not establish a common clock.
+- Each run processes one family. The comparison workspace accepts GPS L1 C/A, L2C and L5 runs. Live SDR input, real-time guarantees and joint positioning remain out of scope. Comparing recordings by elapsed time does not establish a common clock.
 - Static tests do not establish high-dynamics performance. Absolute accuracy needs a surveyed reference or independent receiver. Resolving UTC from a truncated GPS week requires an absolute week reference.
 - [Roadmap](docs/roadmap.md) · [Release history](https://github.com/Sereinme/GNSScope/releases) · [Domain glossary](CONTEXT.md) · [Architecture decisions](docs/adr/) · [UI architecture](docs/ui-architecture.md)
 - [macOS packaging](docs/macos-packaging.md) · [Release workflow](.github/workflows/release.yml) · [Release downloads](https://github.com/Sereinme/GNSScope/releases) with `SHA256SUMS` for macOS, Windows and Linux

@@ -15,9 +15,7 @@ mod inspector;
 pub(super) fn view(state: &State, t: Theme, draft_visible: bool) -> El {
     let editing = matches!(state.selection, Selection::Draft);
     let settings = state.shown_settings();
-    let run = state
-        .display_run()
-        .filter(|_| !settings.cm() && !settings.cnav());
+    let run = state.display_run().filter(|_| settings.l1ca());
     let inspecting = run.filter(|_| !state.diagnostics.inspector.configuration);
     let mut header = col()
         .key("configuration-header")
@@ -55,8 +53,7 @@ pub(super) fn view(state: &State, t: Theme, draft_visible: bool) -> El {
         header = header.child(run_header(state, t, inspecting.is_some()));
     }
     if !editing
-        && !settings.cm()
-        && !settings.cnav()
+        && settings.l1ca()
         && (inspecting.is_none() || state.preview && matches!(state.selection, Selection::Latest))
     {
         content = content.child(examples(t));
@@ -173,6 +170,9 @@ fn parameters(
     };
     if packed {
         config = config.child(readout_row("Layout", "LS4 · Int8 I/Q", t).key("ls4-layout"));
+    }
+    if settings.components() {
+        return component_parameters(state, t, settings, editing, config);
     }
     if let Some(profile) = settings.signal.search_profile() {
         let settings = settings.resolved();
@@ -778,39 +778,186 @@ fn radio(t: Theme, group: &str, key: &str, title: &str, selected: bool) -> El {
     text_segment(t, group, key, &i18n::tr(title), selected).role("radio")
 }
 
-fn signal_selector(state: &State, t: Theme) -> Option<El> {
-    if !state.draft.has_metadata() || state.draft.options.l2() {
-        let mut signals = segment_bar(t)
-            .flex_wrap()
-            .key("signal-selector")
-            .role("radiogroup")
-            .label(i18n::tr("Signal"));
-        for (signal, key, name) in [
-            (Signal::L1, "signal-l1ca", "L1 C/A"),
-            (Signal::L2c, "signal-l2c", "L2C"),
-            (Signal::L5, "signal-l5", "L5"),
-        ] {
-            if state.draft.has_metadata()
-                && (signal == Signal::L1 || (signal == Signal::L5) != state.draft.options.l5())
-            {
-                continue;
-            }
-            let selected = signal == state.draft.options.signal
-                || (signal == Signal::L2c && state.draft.options.cm());
-            let mut choice = radio(t, "signal-selector", key, name, selected).label(signal.title());
-            if !selected || signal == Signal::L1 {
-                choice = choice.help(signal.title()).help_delay(super::HELP_DELAY);
-            }
-            signals = signals.child(activate_button(choice, move |s, _| {
-                if !selected {
-                    s.draft.select_signal(signal);
-                    s.draft_error = None;
-                }
-            }));
-        }
-        return Some(signals);
+fn component_parameters(
+    state: &State,
+    t: Theme,
+    settings: Settings,
+    editing: bool,
+    mut content: El,
+) -> El {
+    let l = state.ui.language;
+    let bds = settings.bds();
+    let mode = if bds {
+        l.choose(
+            "D1 · NH20, 20 ms symbols. D2 · 2 ms symbols. Time in BDT.",
+            "D1 叠加 NH20，符号长 20 ms。D2 符号长 2 ms。使用北斗时 BDT。",
+        )
+    } else {
+        l.choose(
+            "L1CD carries CNAV-2. L1CP uses L1CO. Each satellite contributes at most one range.",
+            "L1CD 承载 CNAV-2，L1CP 使用 L1CO 覆盖码。每颗卫星最多提供一条伪距。",
+        )
+    };
+    content = content
+        .child(literal(settings.signal.title(), TITLE, t.ink).key("component-signal"))
+        .child(literal(mode, UI_DETAIL, t.muted).wrap())
+        .child(readout_row(
+            "I/Q",
+            l.choose("Signed Int8", "有符号 Int8"),
+            t,
+        ));
+    for f in Field::COMPONENT {
+        let (key, _, _) = f.info();
+        let hint = match f {
+            Field::Rate => "4092–40000 kSps",
+            Field::Duration => l.choose("0 processes the full recording", "0 表示整段录制"),
+            Field::Prn if bds => l.choose(
+                "C01–C63 · 0 or a list such as 1,6,11",
+                "C01–C63 · 输入 0 或列表，如 1,6,11",
+            ),
+            Field::Prn => l.choose(
+                "G01–G32 · 0 or a list such as 3,28",
+                "G01–G32 · 输入 0 或列表，如 3,28",
+            ),
+            Field::DopplerMax if bds => "500–10000 Hz · Δ 500 Hz",
+            Field::DopplerMax => "50–10000 Hz · Δ 50 Hz",
+            Field::Threshold => "8–100 ×",
+            Field::Reacq if bds => "3–60000 ms",
+            Field::Reacq => "30–60000 ms",
+            _ => "",
+        };
+        content = if editing {
+            content.child(
+                col()
+                    .gap(ROW_GAP)
+                    .child(input(state, f, t))
+                    .children((!hint.is_empty()).then(|| literal(hint, SECONDARY, t.muted).wrap())),
+            )
+        } else if f == Field::Duration && settings.duration_ms == 0 {
+            content.child(
+                readout_row(
+                    f.title(settings.signal),
+                    l.choose("Full recording", "整段录制"),
+                    t,
+                )
+                .key("snapshot-duration"),
+            )
+        } else if f == Field::Prn {
+            content.child(
+                literal(
+                    settings
+                        .prns()
+                        .into_iter()
+                        .map(|p| settings.satellite(p))
+                        .collect::<Vec<_>>()
+                        .join("  "),
+                    MONO,
+                    t.ink,
+                )
+                .wrap()
+                .key("snapshot-prn"),
+            )
+        } else {
+            content.child(
+                readout_row(f.title(settings.signal), f.with_unit(settings), t)
+                    .key(format!("snapshot-{key}")),
+            )
+        };
     }
-    None
+    let index = usize::from(bds);
+    let title = l.choose("Parallel channels", "通道并行处理");
+    let control = if editing {
+        let on = state.draft.component_parallel[index];
+        activate_button(
+            sidebar::navigation(row(), t, false)
+                .key("config-component-parallel")
+                .role("switch")
+                .label(title)
+                .checked(on)
+                .center_y()
+                .justify_between()
+                .min_h(CONTROL_SIZE)
+                .child(literal(title, ROW_LABEL, t.muted))
+                .child(super::switch_indicator(t, "component-parallel", on)),
+            move |s, _| {
+                s.draft.component_parallel[index] = !on;
+            },
+        )
+    } else {
+        readout_row(
+            title,
+            if settings.parallel_tracking {
+                "On"
+            } else {
+                "Off"
+            },
+            t,
+        )
+        .key("snapshot-component-parallel")
+    };
+    content
+        .child(control)
+        .child(readout_row(
+            "Doppler step",
+            if bds { "500 Hz" } else { "50 Hz" },
+            t,
+        ))
+        .child(readout_row(
+            l.choose("Code period", "码周期"),
+            if bds { "1 ms" } else { "10 ms" },
+            t,
+        ))
+        .child(readout_row(
+            l.choose("Output interval", "输出间隔"),
+            "200 ms",
+            t,
+        ))
+        .child(
+            literal(
+                l.choose(
+                    "Broadcast ephemeris only. A lock does not guarantee valid navigation data.",
+                    "仅使用本段广播星历。锁定后仍需验证导航电文。",
+                ),
+                UI_DETAIL,
+                t.muted,
+            )
+            .wrap(),
+        )
+}
+
+fn signal_selector(state: &State, t: Theme) -> Option<El> {
+    let choices = [
+        (Signal::L1, "signal-l1ca", "L1 C/A"),
+        (Signal::L1c, "signal-l1c", "L1C"),
+        (Signal::L2c, "signal-l2c", "L2C"),
+        (Signal::L5, "signal-l5", "L5"),
+        (Signal::B1i, "signal-b1i", "B1I"),
+    ];
+    let mut allowed = choices
+        .into_iter()
+        .filter(|(signal, _, _)| state.draft.allows_signal(*signal))
+        .peekable();
+    allowed.peek()?;
+    let mut signals = segment_bar(t)
+        .flex_wrap()
+        .key("signal-selector")
+        .role("radiogroup")
+        .label(i18n::tr("Signal"));
+    for (signal, key, name) in allowed {
+        let selected = signal == state.draft.options.signal
+            || (signal == Signal::L2c && state.draft.options.cm());
+        let mut choice = radio(t, "signal-selector", key, name, selected).label(signal.title());
+        if !selected || signal == Signal::L1 {
+            choice = choice.help(signal.title()).help_delay(super::HELP_DELAY);
+        }
+        signals = signals.child(activate_button(choice, move |s, _| {
+            if !selected {
+                s.draft.select_signal(signal);
+                s.draft_error = None;
+            }
+        }));
+    }
+    Some(signals)
 }
 
 impl L5Policy {
@@ -1017,12 +1164,20 @@ fn examples(t: Theme) -> El {
 fn input(state: &State, field: Field, t: Theme) -> El {
     let (key, _, unit) = field.info();
     let title = match field {
-        Field::Prn if !state.draft.options.cm() => "PRN (0 = all)",
+        Field::Prn if !state.draft.options.cm() && !state.draft.options.components() => {
+            "PRN (0 = all)"
+        }
         _ => field.title(state.draft.options.signal),
     };
     let index = field as usize;
     let cnav = state.draft.options.cnav();
-    let width = if cnav { 64. } else { 76. };
+    let width = if state.draft.options.components() && field == Field::Prn {
+        110.
+    } else if cnav {
+        64.
+    } else {
+        76.
+    };
     let editor = super::value_input(t, &state.draft.inputs[index])
         .key(format!("config-{key}"))
         .label(if unit.is_empty() {

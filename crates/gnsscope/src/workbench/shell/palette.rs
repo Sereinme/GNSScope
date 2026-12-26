@@ -117,7 +117,19 @@ pub(super) fn view(s: &State, t: Theme, cx: &Cx<State>) -> El {
     let room = (height - top - 2. * GROUP_GAP).max(0.);
     let list_height = (room - 48.).clamp(0., 392.);
     let offset = ((room - list_height - 48.) * 0.28).max(0.) + GROUP_GAP;
-    let placeholder = if s.shown_settings().l2() || s.display_run().is_none() {
+    let placeholder = if s.shown_settings().components() && s.display_run().is_some() {
+        if s.shown_settings().bds() {
+            lang.choose(
+                "Find commands or jump to C06, 42 s…",
+                "搜索命令，或跳转到 C06、42 s…",
+            )
+        } else {
+            lang.choose(
+                "Find commands or jump to G28, 20 s…",
+                "搜索命令，或跳转到 G28、20 s…",
+            )
+        }
+    } else if !s.shown_settings().l1ca() || s.display_run().is_none() {
         lang.choose("Find commands…", "搜索命令…")
     } else {
         lang.choose(

@@ -21,6 +21,12 @@ fn sample_at(data: &Snapshot, index: usize) -> Option<u64> {
 // index_at_ms is a floor lookup for playback. Its EOF test also rounds down,
 // so compare both neighbours in samples even when the candidate is the tail.
 fn nearest(run: &Run, settings: Settings, target: u64) -> Option<(usize, u64)> {
+    if let Some(data) = &run.components {
+        let i = data.epochs.partition_point(|e| e.sample < target);
+        return (i.saturating_sub(1)..=i)
+            .filter_map(|j| Some((j, data.epochs.get(j)?.sample)))
+            .min_by_key(|&(_, sample)| sample.abs_diff(target));
+    }
     let data = run.l2c.as_deref().filter(|d| d.l5)?;
     let last = data.len().checked_sub(1)?;
     let ms = (target / (FS / 1000)) as usize;
@@ -204,7 +210,10 @@ impl Preview {
             return;
         };
         let x = scale_x((sample as f64 / end as f64) as f32, width);
-        self.time.set(format!("{:.3} s", seconds(sample)));
+        self.time.set(format!(
+            "{:.3} s",
+            sample as f64 / s.shown_settings().sample_rate_hz as f64
+        ));
         self.offset
             .set([(x - BADGE / 2.).clamp(0., (width - BADGE).max(0.)), 0.]);
         self.line.set([x, 0.]);
@@ -213,7 +222,7 @@ impl Preview {
     }
 }
 
-pub(super) fn timeline(s: &State, current: u64, end: u64, t: Theme) -> El {
+pub(in crate::workbench) fn timeline(s: &State, current: u64, end: u64, t: Theme) -> El {
     let l = s.ui.language;
     let preview = Rc::new(Preview {
         ticks: Live::new(1.),
@@ -225,7 +234,13 @@ pub(super) fn timeline(s: &State, current: u64, end: u64, t: Theme) -> El {
     let hover = preview.clone();
     let leave = preview.clone();
     let run_id = s.completed_run_id();
-    let duration = seconds(end);
+    let rate = s.shown_settings().sample_rate_hz as f64;
+    let duration = end as f64 / rate;
+    let prefix = if s.shown_settings().components() {
+        "component"
+    } else {
+        "l5"
+    };
     let progress = (current as f64 / end.max(1) as f64).clamp(0., 1.) as f32;
     let graph = canvas_with(move |[w, _], _| {
         let start = PLOT_PAD;
@@ -270,7 +285,7 @@ pub(super) fn timeline(s: &State, current: u64, end: u64, t: Theme) -> El {
                 .live_offset(&preview.line),
         )
         .child(
-            el().key("l5-preview")
+            el().key(format!("{prefix}-preview"))
                 .absolute(0., 19.)
                 .size(BADGE, 20.)
                 .center()
@@ -280,13 +295,13 @@ pub(super) fn timeline(s: &State, current: u64, end: u64, t: Theme) -> El {
                 .live_offset(&preview.offset)
                 .child(
                     literal("", MONO, t.cyan)
-                        .key("l5-preview-time")
+                        .key(format!("{prefix}-preview-time"))
                         .w(100.)
                         .live_text(&preview.time),
                 ),
         );
     col()
-        .key("l5-timeline")
+        .key(format!("{prefix}-timeline"))
         .role("slider")
         .w_full()
         .h(40.)
@@ -295,7 +310,7 @@ pub(super) fn timeline(s: &State, current: u64, end: u64, t: Theme) -> El {
             "Click or drag to seek · Arrow keys step between epochs",
             "点击或拖动跳到最近历元 · 方向键切换历元",
         ))
-        .a11y_value(format!("{:.3} / {duration:.3} s", seconds(current)))
+        .a11y_value(format!("{:.3} / {duration:.3} s", current as f64 / rate))
         .focusable(true)
         .focus_ring(1., 1., t.cyan)
         .cursor(Cursor::ResizeEw)
