@@ -1,4 +1,4 @@
-"""Replay four independently checked B1I/L1C inputs in a private Rune library."""
+"""Replay independently checked B1I/L1C inputs in a private Rune library."""
 import argparse
 from collections import defaultdict
 from importlib import import_module
@@ -20,7 +20,9 @@ CASES = {
     'b1i-sjtu': (6250, 0, 6000, '1,2,3,4,5,6,7,8,9,13', 99, 'C06'),
     'b1i-rollover': (5000, -170375, 6000, '6,7,8,9,10,11,13,14', 66, 'C14'),
     'l1c-no-nav': (10230, 0, 1500, '28', 0, 'G28'),
+    'b1i-fgi-full': (6500, 0, 6000, '7,9,10,11,13,14', 184, 'C11'),
 }
+STANDARD = ('l1c-motion', 'b1i-sjtu', 'b1i-rollover', 'l1c-no-nav')
 
 
 def command(query):
@@ -52,7 +54,9 @@ def message(frames, case):
             # and D2 SF1 page 1 carry a week. The simulation deliberately offsets C13.
             week = ''
             if f['id'] == '1' and f['page'] in ('', '1'):
-                week = 607 if case == 'b1i-rollover' and f['satellite'] == 'C13' else 608
+                week = 421 if case == 'b1i-fgi-full' else 608
+                if case == 'b1i-rollover' and f['satellite'] == 'C13':
+                    week -= 1
             fields.update(frame_week=week, frame_sow=format(int(f['bdt_start_ms'])/1000, '.12g'),
                           subframe=f['id'], corrected=f['corrected'])
         else:
@@ -130,6 +134,9 @@ def exercise(app, case, rid, iq, folder):
     path = app.root/case/'epochs.csv'
     proof = json.loads((folder/'summary.json').read_bytes())
     require(proof['passed'] and digest(iq) == proof['iq_sha256'], case)
+    if case == 'b1i-fgi-full':
+        require(proof['case'] == 'fgi-full' and proof['identical_csv'] == 3 and proof['used_ranges'] == 830,
+                'Missing full FGI receiver evidence')
     actions = draft(iq, case) + [ui.wait(f'record-{rid}'), f'record-{rid}', ui.wait(f'replay-view-{rid}'),
                                  'component-last', ui.shot('last'), 'component-export', ui.dialog(path)]
     views = app.run(case, actions + command(sat), size=WIDE)
@@ -156,9 +163,7 @@ def exercise(app, case, rid, iq, folder):
 
 
 def replay(app):
-    for rid, case in enumerate(CASES, 1):
-        if rid > 2:
-            break
+    for rid, case in enumerate(STANDARD[:2], 1):
         sat = CASES[case][-1]
         preset = app.root/f'copy-{rid}'/'preset.json'
         views = app.run(f'copy-{rid}', [f'record-{rid}', ui.wait(f'replay-view-{rid}'), 'copy-config',
@@ -221,10 +226,34 @@ def queue(app, gps, bds):
             [('C06', t*6250) for t in (200, 400, 600, 627)], 'Queued PRN and tail')
 
 
+def fgi_replay(app):
+    path = app.root/'offline'/'epochs.csv'
+    actions = [ui.wait('replay-view-1'), ui.shot('tail')]
+    actions += command('24.8 s') + command('C14') + [ui.shot('meo')]
+    actions += command('48 s') + command('C07') + [ui.shot('reacquired')] + command('C13') + [ui.shot('unhealthy')]
+    views = app.run('offline', actions + ['component-export', ui.dialog(path)], size=WIDE)
+    for key, sat, elapsed, status, health in [
+        ('tail', 'C11', '61.374464', 'Qualified', 'Healthy   URA 0   MEO'),
+        ('meo', 'C14', '24.800000', 'Qualified', 'Healthy   URA 0   MEO'),
+        ('reacquired', 'C07', '48.000000', 'Awaiting time', '—'),
+        ('unhealthy', 'C13', '48.000000', 'Unhealthy', 'Unhealthy   URA 0'),
+    ]:
+        labels = ui.labels(views[key])
+        used = status == 'Qualified'
+        require(labels['component-satellite'] == sat and labels['cursor-time'] == elapsed+' s' and
+                labels['component-system'].startswith('421   ') and labels['component-health'] == health and
+                labels['component-qualification'] == status and (labels['component-range'] != '—') == used and
+                labels['component-used'] == ('Used in fix' if used else 'Not used'), (key, sat))
+    require(path.read_bytes() == (app.root/'b1i-fgi-full/epochs.csv').read_bytes(), 'Offline FGI export')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for key in ('binary', 'results', 'sky', 'out'):
+    for key in ('binary', 'results', 'out'):
         parser.add_argument('--'+key, type=Path, required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--sky', type=Path)
+    mode.add_argument('--fgi', action='store_true')
     args = parser.parse_args()
     out = fresh_directory(args.out)
     binary = args.binary.resolve(strict=True)
@@ -233,23 +262,30 @@ def main():
     # Only rename links in our private directory when taking IQ offline.
     inputs = out/'iq'
     inputs.mkdir()
-    for name in list(CASES)[:3]:
+    cases = ('b1i-fgi-full',) if args.fgi else STANDARD
+    for name in cases:
+        if name == 'l1c-no-nav':
+            continue
         (inputs/f'{name}.iq').symlink_to((args.results/name/f'{name[:3]}.iq').resolve(strict=True))
     try:
         app.run('english', ['language-en'], settings=True)
-        for rid, name in enumerate(CASES, 1):
+        for rid, name in enumerate(cases, 1):
             iq = args.sky if name == 'l1c-no-nav' else inputs/f'{name}.iq'
             report['cases'][name] = exercise(app, name, rid, iq, args.results/name)
         inputs.rename(out/'offline-iq')
-        replay(app)
+        if args.fgi:
+            fgi_replay(app)
+        else:
+            replay(app)
     except Exception:
         report['failures']['replay'] = traceback.format_exc()
         traceback.print_exc()
-    try:
-        queue(ui.Desktop(out/'jobs', binary, report), args.results/'l1c-motion/l1c.iq', args.results/'b1i-sjtu/b1i.iq')
-    except Exception:
-        report['failures']['jobs'] = traceback.format_exc()
-        traceback.print_exc()
+    if not args.fgi:
+        try:
+            queue(ui.Desktop(out/'jobs', binary, report), args.results/'l1c-motion/l1c.iq', args.results/'b1i-sjtu/b1i.iq')
+        except Exception:
+            report['failures']['jobs'] = traceback.format_exc()
+            traceback.print_exc()
     report['passed'] = not report['failures'] and digest(binary) == report['binary_sha256']
     ui.save(out/'summary.json', report)
     return int(not report['passed'])

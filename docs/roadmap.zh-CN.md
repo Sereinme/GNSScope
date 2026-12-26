@@ -147,7 +147,7 @@ LabSat 4 实录保持 43.2 s 首定位和连续 334 个八星解，伪距残差 
 
 [L2C 与 L5 参数对照](../GUIDE.zh-CN.md#设置-l2c-和-l5-接收机参数)覆盖文件布局、采样率、中频、捕获、跟踪、实测相关峰、定位、滤波与并行执行。两个频段保留 20 ms 环路时钟，定位输出间隔可设为 20–3000 ms。L5 默认严格。[复验记录](validation/0.8.7/cnav.md)核对实录、预设、旧库、回放和导出。
 
-[工作台](validation/0.8.7/workbench.md)每次处理一种信号，同星分量只计一颗卫星。[北斗 B1I](validation/0.8.7/b1i.md)已验证 D1、GEO D2 实录定位和 BDT 跨周仿真。[GPS L1C](validation/0.8.7/l1c.md)已验证独立 CNAV-2 向量和运动仿真定位。[G28 实录](validation/0.8.7/components.md)验证与 L1 C/A 同频时的双分量跟踪和导频覆盖码同步，数据全程同号，无法验证实录 CNAV-2 定位。
+[工作台](validation/0.8.7/workbench.md)每次处理一种信号，同星分量只计一颗卫星。[北斗 B1I](validation/0.8.7/b1i.md)在上海实录中由 IGSO、GEO 贡献 99 次定位，在芬兰实录中由 IGSO、MEO 贡献 184 次定位，另用仿真验证 BDT 跨周。[GPS L1C](validation/0.8.7/l1c.md)已验证独立 CNAV-2 向量和运动仿真定位。[G28 实录](validation/0.8.7/components.md)验证与 L1 C/A 同频时的双分量跟踪和导频覆盖码同步，数据全程同号，无法验证实录 CNAV-2 定位。
 
 | 编号与目标 | 关键工作 | 预期收益与验收 | 依赖 | 主要风险与应对 |
 | --- | --- | --- | --- | --- |
