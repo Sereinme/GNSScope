@@ -2,47 +2,48 @@
 
 [Bilingual release notes](../../releases/v0.8.6.md) · [Release checklist](../../releases/README.md) · [QA commands](../../qa.md) · [Rollup #289](https://github.com/Sereinme/GNSScope/pull/289)
 
-All six packages passed [candidate review #287](https://github.com/Sereinme/GNSScope/issues/287). The download links in the release notes target the eventual stable tag. [0.8.5](https://github.com/Sereinme/GNSScope/releases/tag/v0.8.5) remained the public release throughout testing.
+This report covers the rebuild after [#297](https://github.com/Sereinme/GNSScope/issues/297). The [earlier report and checksums](https://github.com/Sereinme/GNSScope/blob/a4c1882de0a11f8dd185b563a6eb996e4855bf6d/docs/validation/0.8.6/README.md) apply to the packages reviewed in [#287](https://github.com/Sereinme/GNSScope/issues/287). The release notes link to the future stable tag. [0.8.5](https://github.com/Sereinme/GNSScope/releases/tag/v0.8.5) remained the public release throughout testing.
 
 ## Candidate build · 候选构建
 
-On 2026-12-26 the [manual workflow, attempt 1](https://github.com/Sereinme/GNSScope/actions/runs/51924462450/attempts/1) built [ec8d154](https://github.com/Sereinme/GNSScope/commit/ec8d154683009137e059c7e4545851c0d1816b58) from `dev/0.8.6`. The version check and all four platform jobs passed. The workflow skipped publication. Each package passed the same 11 headless smoke checks, for 66 in total. The installed upgrade checks used 0.8.0 as their starting point.
+On 2026-12-26 the [manual workflow, attempt 1](https://github.com/Sereinme/GNSScope/actions/runs/51950529121/attempts/1) built [3b2c367](https://github.com/Sereinme/GNSScope/commit/3b2c367fdea0ae06798e3aacdbf2c416e2d47ef0) from `dev/0.8.6`. The version check and all four platform jobs passed. The workflow skipped publication. Each package passed the same 11 headless smoke checks, for 66 in total. The installed upgrade checks used 0.8.0 as their starting point.
 
 四个平台的六个候选包均通过校验，合计完成 66 项启动检查和四条从 0.8.0 升级的路径。macOS 两个版本均通过临时签名校验，未经 Apple 公证。Windows 包无发布者签名。Linux 需要 glibc 2.35 或更高版本及 Vulkan。
 
 | Platform job | Packages | Smoke checks | Upgrade and restart |
 | --- | --- | ---: | --- |
-| [macOS arm64](https://github.com/Sereinme/GNSScope/actions/runs/51924462450/job/160539195194) | DMG | 11 | Replaced an isolated app and checked the version in About. |
-| [macOS x86_64](https://github.com/Sereinme/GNSScope/actions/runs/51924462450/job/160539195200) | DMG | 11 | Repeated the exchange and About check on Intel. |
-| [Windows x86_64](https://github.com/Sereinme/GNSScope/actions/runs/51924462450/job/160539195279) | Installer, ZIP | 22 | Installed with Inno Setup and verified the saved view after two launches. |
-| [Linux x86_64](https://github.com/Sereinme/GNSScope/actions/runs/51924462450/job/160539195252) | DEB, tar.gz | 22 | Upgraded with APT on Ubuntu 22.04 and verified the saved view after two launches. |
+| [macOS arm64](https://github.com/Sereinme/GNSScope/actions/runs/51950529121/job/160621239594) | DMG | 11 | Replaced an isolated app and checked the version in About. |
+| [macOS x86_64](https://github.com/Sereinme/GNSScope/actions/runs/51950529121/job/160621239665) | DMG | 11 | Repeated the exchange and About check on Intel. |
+| [Windows x86_64](https://github.com/Sereinme/GNSScope/actions/runs/51950529121/job/160621239536) | Installer, ZIP | 22 | Installed with Inno Setup and verified the saved view after two launches. |
+| [Linux x86_64](https://github.com/Sereinme/GNSScope/actions/runs/51950529121/job/160621239604) | DEB, tar.gz | 22 | Upgraded with APT on Ubuntu 22.04 and verified the saved view after two launches. |
 
 We matched the four archive digests to GitHub and compared the six extracted files byte for byte with the local candidate copies. Both macOS 13+ apps passed strict ad hoc signature checks. They lack Apple notarization. The Windows installer and portable ZIP carried the same unsigned x64 executable. Both Linux packages carried the same x86_64 executable and require glibc 2.35 or later and Vulkan.
 
 ### Candidate checksums · 候选包校验值
 
-下表仅适用于本次手动构建。候选包的 `SHA256SUMS` 为 615 字节，SHA-256 为 `b51f68d8084896d6492036bf3664e3aa7b8447b457f26b347a6cab272141e8e8`。工作流归档保留七天。本轮未创建 `v0.8.6` 标签、公开发行或正式构建来源证明。正式发布后须另行核验公开下载及其校验清单。
+下表仅适用于 `3b2c367` 的手动构建。六个文件与上一轮同名，合计 135,304,896 字节。候选包的 `SHA256SUMS` 为 615 字节，SHA-256 为 `12803f4cda6d6d8682ce8d77a85f0ecc6cb80ca37c41c52677b8bcb0513ba3a2`。工作流归档保留七天。本轮未创建 `v0.8.6` 标签、公开发行或正式构建来源证明。正式发布后须另行核验公开下载及其校验清单。
 
 | File | Bytes | SHA-256 |
 | --- | ---: | --- |
-| `GNSScope-v0.8.6-macos-arm64.dmg` | 25,170,651 | `921abe2f95eb9d3b95c3431a3cefc0fa2663430a11f63e999b432fb12d0911e2` |
-| `GNSScope-v0.8.6-macos-x86_64.dmg` | 27,151,094 | `f200e71b60bcd5914762411a2439bba5301cdd81c62d562f23b8992a5220bcc3` |
-| `GNSScope-v0.8.6-windows-x86_64-setup.exe` | 15,917,980 | `97c1c8052387e49938ce9048f72a5ef272bc12c135d3821679c5cdd5c9403bd7` |
-| `GNSScope-v0.8.6-windows-x86_64-portable.zip` | 20,162,622 | `9d04017e3761c628a822c34b428347efa789334db0cb551e1faa75c5b3826ac9` |
-| `GNSScope-v0.8.6-linux-x86_64.deb` | 20,387,670 | `42a56f931e33627b6e3a6ca18583e62f61c6c90e8812eac1920a9a3b5fcb6b8d` |
-| `GNSScope-v0.8.6-linux-x86_64.tar.gz` | 26,460,778 | `f5db3dd31d960d41cbd1be4f85fd79cffa72e5ebec09a4b32e6b7b66df3b14a2` |
+| `GNSScope-v0.8.6-macos-arm64.dmg` | 25,142,628 | `75e5a8af4ff04eaa8239d68ebbf42c6eb3630c21881c8270fd34675aa0a5871f` |
+| `GNSScope-v0.8.6-macos-x86_64.dmg` | 27,177,984 | `3a9728cc15cc32f6a60e534028e5130b77af12003fc9946c7d1617614d0cbe02` |
+| `GNSScope-v0.8.6-windows-x86_64-setup.exe` | 15,926,392 | `08e9a5ca67239fe263ca12e54a1c5a74f557d53aba352bba21428bf42566d008` |
+| `GNSScope-v0.8.6-windows-x86_64-portable.zip` | 20,174,620 | `d176d0867f15f8187c21d774e6000b3c625ba8b241c45b9573a1962215d78709` |
+| `GNSScope-v0.8.6-linux-x86_64.deb` | 20,407,894 | `8f39e25e8ec5235471dadb5ab9c767b833b89b3c68d5feaa2105491454289a04` |
+| `GNSScope-v0.8.6-linux-x86_64.tar.gz` | 26,475,378 | `aa0358821640798402ff74eeb157a71f3e0ad5476feb06b4256191c8e088d28c` |
 
 These hashes cover the manual build only. The [public verification procedure](../../qa.md#release-verification) requires the tagged build and its attestations. We compared all 13 existing tags, 13 releases and 91 assets with their pre-build metadata. All were unchanged.
 
 ## Apple silicon app · 候选应用复验
 
-The [packaged macOS arm64 executable](https://github.com/Sereinme/GNSScope/actions/runs/51924462450/job/160539195194) had UUID `2DD27E0F-569F-353F-A362-D7D9894D4BCF` and SHA-256 `65490203d8f8613393f62a5b3e67d0caf012c3f5811e4c9aa970ff5de02014eb`. It passed 11 smoke checks on a read-only DMG with outbound IP blocked. The following checks used isolated copies of this app and the processing run libraries.
+The [packaged macOS arm64 executable](https://github.com/Sereinme/GNSScope/actions/runs/51950529121/job/160621239594) had UUID `64F2DED6-5AAA-35D1-96BC-C586423186C7` and SHA-256 `3e04c9cb05c2b22ceae51f578ad2b1b8bd336530b45661ba4cb6bdfda9859350`. It passed 11 smoke checks on a read-only DMG with outbound IP blocked. The following checks used isolated copies of this app and the processing run libraries.
 
 | Check | Result |
 | --- | --- |
+| [Sliding controls](#sliding-controls--按钮滑动反馈) | The selected control regions in all 1,824 frames matched the local build pixel for pixel. During rapid reversals, the indicator moved toward the latest target and the accessibility tree reported the new selection on release. |
 | [Tracking](tracking.md#packaged-app--候选包复验) | G31 advanced during processing, held the same sample across two paused frames and resumed at a later sample. With sampling off, the full LabSat 4 snapshot matched 0.8.5 byte for byte. All four grids reproduced the same values at common offsets. |
 | [Batch precision](https://github.com/Sereinme/GNSScope/issues/294) | The earlier [build](https://github.com/Sereinme/GNSScope/actions/runs/51922854758) was superseded. In the new build all 20 files for G31 and G28 matched the local build. Each batch manifest preserved the exact figure JSON, including Ratio (I) `0.9210541985440631`. |
-| Workbench | Of 698 native renders, 523 matched the local build pixel for pixel. The only differences in the other 175 fell within the bounds of timestamps, test paths and their tooltips. All 13 replay and four workspace cases passed. |
+| Workbench | Of 698 native renders, 525 matched the local build pixel for pixel. The only differences in the other 173 fell within the bounds of timestamps, test paths and their tooltips. All 13 replay and four workspace cases passed. |
 | Data and reports | All 18 receiver CSVs matched 0.8.5. The 36 experiment files matched the local 0.8.6 build, including the ten-figure HTML report. Four offline report recomputations across the two builds reproduced the originals. |
 | [Packed input](../0.8.4/labsat4.md) | The L1 C/A, L2C and L5 simulations produced 251, 700 and 790 fixes respectively. The 200 s L5 reference covered 789 of the 790 fixes. The packed and unpacked L5 epoch CSVs matched. |
 | [TEX-CUP L2C](../0.8.4/l2c-truth.md) | The independent antenna reference covered all 934 solved epochs out of 1,500. The remaining 566 epochs had no position solution. The 3D position and velocity RMS errors were 8.730 m and 0.1183 m/s. |
@@ -61,22 +62,24 @@ Using the actual six files and a local release description, an isolated build of
 
 在 Apple 芯片 Mac 上，使用 0.8.5 正式版的独立副本测试升级。交换应用后模拟启动失败，更新器自动恢复了原版，程序逐字节一致并通过签名校验。再次升级至候选版并重启，跟踪页仍选中 G16，回放位置为 4.100 秒，“关于”页显示 0.8.6。整个过程使用本地安装包，禁止对外联网。
 
-The updater tests downloaded the public [0.8.5 arm64 DMG](../0.8.5/README.md#public-checksums--正式包校验值), verified its SHA-256 and provenance and unpacked it in a temporary directory. The GitHub route succeeded both directly and with the configured macOS HTTPS proxy. An earlier direct attempt hit a rate limit during the attestation query, and the next attempt failed to retrieve release metadata. The final direct test passed in 221 s. The gh-proxy download and both checksum fallbacks also passed.
+The [arm64 workflow](https://github.com/Sereinme/GNSScope/actions/runs/51950529121/job/160621239594) downloaded the public [0.8.5 arm64 DMG](../0.8.5/README.md#public-checksums--正式包校验值) from GitHub and through gh-proxy, verified the digest and provenance, and unpacked it in a temporary directory. Both checksum fallbacks passed. On the local Mac, direct requests to GitHub initially timed out. The final direct test completed the download, verified the digest and provenance, and unpacked the app in 762 s. The same checks passed through the configured macOS HTTPS proxy and through gh-proxy.
 
-在隔离的设置页中，0.8.5 和候选版分别通过 GitHub 直连、经系统 HTTPS 代理访问 GitHub 和 gh-proxy 检查更新，六次都显示当前没有更新的正式版。两套 L5 解算任务库分别从[升级前、升级后的独立备份](../../../GUIDE.zh-CN.md#备份与回退)恢复，旧版回到第 2 个历元（0.400 秒），候选版回到第 3 个历元（0.600 秒）。重启后记录内容及两套归档均与各自备份一致。
+在隔离的设置页中，0.8.5 和候选版分别通过 GitHub 直连、经系统 HTTPS 代理访问 GitHub 和 gh-proxy 检查更新，六次都显示当前没有更新的正式版。本机直连 GitHub 曾多次连接超时。最后一次直连测试完成了 0.8.5 安装包下载、摘要及来源验证和解包，耗时 762 秒。系统 HTTPS 代理、gh-proxy 和 GitHub 托管构建机也都通过了这些检查。
+
+两套 L5 解算任务库分别从[升级前、升级后的独立备份](../../../GUIDE.zh-CN.md#备份与回退)恢复，旧版回到第 2 个历元（0.400 秒），候选版回到第 3 个历元（0.600 秒）。重启后记录内容及两套归档均与各自备份一致。
 
 ## Local checks · 本机构建
 
-The [candidate source](https://github.com/Sereinme/GNSScope/commit/ec8d154683009137e059c7e4545851c0d1816b58) includes [bounded PCPS and snapshot changes](https://github.com/Sereinme/GNSScope/pull/290), [tracking and acquisition](https://github.com/Sereinme/GNSScope/pull/291), [figure export](https://github.com/Sereinme/GNSScope/pull/292) and [exact JSON in batch manifests](https://github.com/Sereinme/GNSScope/pull/295). The local release executable on macOS 27.3.1 arm64 had SHA-256 `ff7830dbff34f31d1e756378853aa06203e0eca44407b76293eaf3e82d29d66f` before packaging.
+The [candidate source](https://github.com/Sereinme/GNSScope/commit/3b2c367fdea0ae06798e3aacdbf2c416e2d47ef0) includes [bounded PCPS and snapshot changes](https://github.com/Sereinme/GNSScope/pull/290), [tracking and acquisition](https://github.com/Sereinme/GNSScope/pull/291), [figure export](https://github.com/Sereinme/GNSScope/pull/292), [exact JSON in batch manifests](https://github.com/Sereinme/GNSScope/pull/295) and [sliding controls](https://github.com/Sereinme/GNSScope/pull/298). The local release executable on macOS 27.3.1 arm64 had SHA-256 `bafe7abbefcb38da30d1284f015f1e2649035687c9dd50b10192a95f1bd05c26` before packaging.
 
 | Check | Result |
 | --- | --- |
-| Source | Formatting and Clippy passed. The workspace passed 679 tests including 619 library and binary tests. Python passed 100 tests with 0 skipped. Both language editions built and all three site tests passed. |
-| Opt-in checks | Cargo ignored 54 tests by default. Separate runs during development passed 38 receiver and 12 desktop tests. Four require the June 2023 recording. |
-| Workbench | 11 smoke renders and 698 native renders passed, including recorded loss events. The 18 viewport sizes covered 392,784 elements and 199,648 accessibility nodes without layout warnings. All 13 replay and four workspace scenarios passed, as did signal replay, profile and export checks on disposable copies. |
+| Source | Formatting and Clippy passed. The workspace passed 684 tests including 624 library and binary tests. Python passed 100 tests with 0 skipped. Both language editions built and all three site tests passed. |
+| Opt-in checks | Cargo ignored 54 tests by default. Separate runs on this revision passed 38 receiver and 12 desktop tests. Four require the June 2023 recording. |
+| Workbench | 11 smoke renders and 698 native renders passed, including recorded loss events. The 18 viewport sizes covered 394,171 elements and 199,712 accessibility nodes without layout warnings. All 13 replay and four workspace scenarios passed, as did signal replay, profile and export checks on disposable copies. |
 | L1 C/A | [Measured G31 profiles](tracking.md) matched independent direct integration across 732 complex samples. Serial and parallel snapshots matched. Removing new fields reproduced the original output. Dynamic cold start, all three packed input pairs, four CTTC checks and eight stream runs passed. |
-| Acquisition | A single 821 × 20,460 grid exceeded the 128 MiB power-cell budget. Peak, circular exclusion, grid coordinates and random row access matched the reference. The isolated process reached 33,292,288 bytes peak RSS. |
-| L2C | Desktop and receiver agreed on 549 epochs and 4,392 rows. Checks covered 48 exact fields and 33 negative cases. The separate reference matched 64 frames, 2,672 ranges and 334 fixes. The L2C and L5 quality checks and independent S1 replay passed. |
+| Acquisition | A single 821 × 20,460 grid exceeded the 128 MiB power-cell budget. Peak, circular exclusion, grid coordinates and random row access matched the reference. In three isolated runs of the [grid regression](../../../crates/gnsscope/src/receiver/acq_grids.rs), peak process RSS ranged from 32,718,848 to 32,735,232 bytes. |
+| L2C | Desktop and receiver agreed on 549 epochs and 4,392 rows. Checks covered 48 exact fields and 33 negative cases. The separate reference matched 64 frames, 2,672 ranges and 334 fixes. The L2C and L5 quality checks and independent S1 replay passed. All eight L2C interaction cases, cancellation and restart passed on both 0.8.5 and 0.8.6. |
 | L5 | On the short LabSat 4 sky recording, Strict yielded zero fixes. Research and L1 reference each yielded 167. Both are offline research policies. On healthy simulated signals, Strict yielded 85 static fixes and 115 dynamic fixes. Maximum differences from simulated truth were 0.345 m, 0.096 m/s and 0.486 ns or less for the static case, and 0.354 m, 0.086 m/s and 0.525 ns or less for the dynamic case. |
 | Storage | The 30 minute and 2 hour synthetic archive checks passed. All 29 fault scenarios and 29 integrity checks passed with fixed copies of the executables. No fault case was skipped. |
 | Compatibility | The V01 and V02 copies retained 5 and 1 completed runs, 2 and 1 queued jobs, and six sidecar files each. On both versions, replay resumed at epoch 2 and reached epoch 300 or 10 respectively. Preset versions 3 and 5 loaded in 0.8.6. Versions 6 and 7 round-tripped between 0.8.5 and 0.8.6 byte for byte. |
@@ -87,13 +90,17 @@ The [candidate source](https://github.com/Sereinme/GNSScope/commit/ec8d154683009
 
 [Issue #297](https://github.com/Sereinme/GNSScope/issues/297) covers the selection background and switch thumb. The [implementation](https://github.com/Sereinme/GNSScope/pull/298) keeps the label and hit target in place. The background travels for 180 ms and the switch thumb for 150 ms. The selected value changes on activation. Reduce Motion moves both to their destination immediately.
 
+在 1568 × 900 的英文深色窗口中，从 Overview 切换到 Tracking。松开鼠标 50 ms 后，上一轮候选包的两处背景仍在原位，不透明度分别为 59% 和 41%。新包只有一块不透明的选中背景，左边缘从 252.00 点滑到 463.70 点，最终停在 535.91 点。下图两列的 12 个截图片段均与新包对应帧逐像素一致。
+
 ![Six native frames showing the Chinese analysis tabs and the English acquisition view selector](sliding-controls.png)
 
 左列为 540 × 520 窗口的“总览 → 跟踪”，右列为 1568 × 900 窗口的“2D → Scan summary”。从上到下依次为松开前一帧、松开当帧，以及约 17、50、83、183 ms 后的画面。左侧背景的横坐标从 14.00 点移至 190.77 点，右侧背景的宽度从 32.38 点变为 100.07 点。
 
 We rendered 20 consecutive frames at 60 Hz and 2× scale in each of 64 cases. Both languages and both themes covered forward and reverse tab changes, acquisition modes, settings navigation, language and switches at two sizes. The wide workbench also covered the inspector, signal selection, C/N₀ views and tracking metrics. All 1,280 frames showed one visible indicator in the tested group. The checks compared its pixels with its presented bounds, checked visible text in 4,960 label regions and verified the selection in the accessibility tree on the release frame. Entering About kept the sidebar mounted.
 
-The [control tests](../../../crates/gnsscope/src/workbench/controls/tests.rs) exercise interrupted slides, repeated clicks, replay steps, keyboard focus, both kinds of switches and Reduce Motion. The [split view test](../../../crates/gnsscope/src/workspace/tests.rs) changes the tracking metric in one pane while checking the other, then switches panes at minimum width. To reproduce the desktop checks, run `cargo build --release --locked -p gnsscope` and `python3 -B scripts/qa.py source desktop`. The additional pixel sweep used the same native renderer with `--frames 20 --fps 60 --start 1.45 --scale 2` and pointer release at 1.5 s.
+快速连点另以 120 Hz 采样。在两种语言、两种主题和两种窗口尺寸下，每隔约 67 ms 依次切换到“对比”“总览”“观测量”和“信号”，最后重复点击已选中的“信号”页。共检查 8 组、544 帧。每次改向后的前八帧，选中背景与最新目标的距离逐帧缩短。每帧只有一个可见的选中背景，无障碍树同步报告当前页签。这里的 60 Hz 和 120 Hz 是离屏渲染的采样频率，未测量实体显示器的帧率。
+
+The [control tests](../../../crates/gnsscope/src/workbench/controls/tests.rs) exercise interrupted slides, repeated clicks, replay steps, keyboard focus, both kinds of switches and Reduce Motion. The [split view test](../../../crates/gnsscope/src/workspace/tests.rs) changes the tracking metric in one pane while checking the other, then switches panes at minimum width. To reproduce the desktop checks, run `cargo build --release --locked -p gnsscope` and `python3 -B scripts/qa.py source desktop`. The additional pixel sweep used the same native renderer with `--frames 20 --fps 60 --start 1.45 --scale 2` and pointer release at 1.5 s. The rapid reversal check sampled 68 frames at 120 Hz. The first four releases were eight frames apart. A repeat click followed 30 frames later. These are offscreen sampling rates.
 
 ## Research figures · 科研图表
 
@@ -103,7 +110,7 @@ The [native export check](../../../scripts/check-u4-export.py) restored a G28 pr
 | --- | --- |
 | ![Research export controls](figure-preset.png) | ![G28 C/N₀ on separate elapsed recording clocks](g28-cn0.png) |
 
-The 2 hour synthetic comparison produced identical 53,641,147-byte CSVs. Peak process RSS was 11,272,192 bytes for streaming and 55,902,208 bytes for the full document. These figures describe the single-file export benchmark. Batch output writes one file at a time.
+The 2 hour synthetic comparison produced identical 53,641,147-byte CSVs. Peak process RSS was 11,419,648 bytes for streaming and 54,493,184 bytes for the full document. These figures describe the single-file export benchmark. Batch output writes one file at a time.
 
 重启后恢复 G28 图表预设，核对了 770 行数据、五种单图格式及十张对照图。两次导出的 C/N₀ 矢量图完全一致。两段录制按各自文件起点计时，不能据此推断共钟。既有文件、冲突清单、磁盘写满和中途取消均有单独检查。
 

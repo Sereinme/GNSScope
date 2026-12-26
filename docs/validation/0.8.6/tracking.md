@@ -37,20 +37,20 @@ To reproduce the first Δ ratio, take the `y` values from the first three data r
 - The LabSat 4 L1 file contains 1,121,845,248 complex Int8 samples at 10.23 Msps. The standard grid yielded 22,369 profiles over 1,346 stored epochs, 489 of which have a position. Serial and parallel snapshots matched byte for byte. Removing the optional profile fields reproduced the complete sampling-off snapshot, including events, original tracking and PVT. JSON grew from 49,740,973 to 61,741,283 bytes (+12,000,310 bytes, 24.1%).
 - On the first 3 s of that file, we saved and reloaded the receiver preset for each grid before processing. Each of the 21, 31, 41 and 61 point grids produced 21,245 profiles over 899 epochs. All 446,145 complex taps at shared offsets matched exactly. Every center tap matched Prompt. With sampling off, the preset and decoded snapshot matched 0.8.5.
 - Each additional profile stores two signed Early/Late `f32` values and 21, 31, 41 or 61 complex `f32` pairs. The 32 MiB budget covers these values per run. It excludes JSON encoding, allocation overhead and previous measurements. Profiles are stored whole in epoch and channel order. Once the budget is exhausted, subsequent tracks carry `profile_limited`. A small-budget regression exercises that exact boundary. The receiver never archives IQ.
-- The [Rune check](../../../scripts/check-tracking-profile.py) verified processing, pause, resume, playback, PRN switch, single step, time ruler drag, two panes, 540 × 520 and 1568 × 900, both languages, both themes, the ideal overlay and the inspector. The local build held sample 186472440 across two paused frames. The replay export comprised 66 correlation rows and 4,038 SQM rows. A pre-feature copy retained the three original taps. The settings and snapshot digests were unchanged in both copies.
+- The [Rune check](../../../scripts/check-tracking-profile.py) verified processing, pause, resume, playback, PRN switch, single step, time ruler drag, two panes, 540 × 520 and 1568 × 900, both languages, both themes, the ideal overlay and the inspector. During live processing the local build held sample `54137160` across two paused frames and advanced to `99251460` after resuming. The replay export comprised 66 correlation rows and 4,038 SQM rows. A pre-feature copy retained the three original taps. The settings and snapshot digests were unchanged in both copies.
 - At 2.081 s, G31 lacked a confirmed lock. The normal view disabled tap export. Raw channels exposed the measured taps with all three SQM values set to `null` in JSON. Stepping to 2.085 s restored a confirmed lock and Δ ratio `+0.09031`. The first and final stored epochs had no G31 taps and displayed a separate missing-sample message.
 - We tested single steps at window widths of 999–1,001, 1,079–1,081 and 1,499–1,501 pixels. When G31 and G28 appeared side by side, both panes showed the same absolute sample. Narrow analysis areas displayed the pane switcher. Switching on the ideal reference left all five exported files for each of the profile and SQM charts byte-identical.
 
 ### Packaged app · 候选包复验
 
-The [arm64 candidate](https://github.com/Sereinme/GNSScope/actions/runs/51924462450/job/160539195194) processed the full recording in a copy of a 0.8.5 library. With sampling off, the saved settings and snapshot matched the original bytes. With 21 points, removing the 22,369 new `profile` fields recovered the same snapshot. After restart the two original records and both new runs remained intact.
+The [arm64 candidate](https://github.com/Sereinme/GNSScope/actions/runs/51950529121/job/160621239594) processed the full recording in a copy of a 0.8.5 library. With sampling off, the saved settings and snapshot matched the original bytes. With 21 points, removing the 22,369 new `profile` fields recovered the same snapshot. After restart the two original records and both new runs remained intact.
 
 | G31 during processing | Elapsed time | Absolute sample | Δ ratio |
 | --- | ---: | ---: | ---: |
-| Running | 2.037 s | 20838510 | −0.06869 |
-| Running | 2.095 s | 21431850 | −0.06760 |
-| Paused, two frames | 2.379 s | 24337170 | +0.19299 |
-| Resumed | 3.946 s | 40367580 | +0.01029 |
+| Running | 2.034 s | 20807820 | +0.04416 |
+| Running | 2.059 s | 21063570 | −0.01125 |
+| Paused, two frames | 2.059 s | 21063570 | −0.01125 |
+| Resumed | 2.646 s | 27068580 | +0.08776 |
 
 表中各帧取自候选包处理文件时的界面。按绝对样本号回查已完成记录，检查器和 SQM 读数均与对应历元一致。暂停位置取决于处理进度。对前三秒实录另做五次回放，选中 G31 在 2.999 秒的同一积分窗，每次导出五种格式。
 
@@ -77,7 +77,7 @@ For each satellite, the three series cover the same 1,346 epochs. We matched the
 
 ### Processing time · 处理时间
 
-In a repeat on the same Mac and recording, median parallel processing time rose from 15.696 s to 16.891 s with the default 21 point grid (+7.6%). We alternated the order of the two runs in each pair. The standard grid took 68.551 s in serial mode. Every repeat produced the same snapshot for its grid.
+The measurements below predate the [control changes](https://github.com/Sereinme/GNSScope/pull/298). The receiver code stayed unchanged. On the same Mac and recording, median parallel processing time rose from 15.696 s to 16.891 s with the default 21 point grid (+7.6%). We alternated the order of the two runs in each pair. The standard grid took 68.551 s in serial mode. Every repeat produced the same snapshot for its grid.
 
 | Parallel processing | Pair 1 (s) | Pair 2 (s) | Pair 3 (s) | Median (s) |
 | --- | ---: | ---: | ---: | ---: |
@@ -86,7 +86,7 @@ In a repeat on the same Mac and recording, median parallel processing time rose 
 
 An earlier series overlapped other checks. Paired times were 22.34, 21.55 and 26.62 s with sampling off and 17.63, 20.41 and 27.70 s with the standard grid. The serial run took 95.74 s. We excluded these runs from the medians above.
 
-同一台 Mac 上按相反顺序交替测量，三轮并行处理的中位耗时从 15.696 秒增至 16.891 秒，约增加 7.6%。该结果仅适用于本机和这段实录。早期与其他验收任务并行运行的数据单独列出，未计入表内中位数。
+表中数据取自控件调整前的独立测时。同一台 Mac 上按相反顺序交替测量，三轮并行处理的中位耗时从 15.696 秒增至 16.891 秒，约增加 7.6%。该结果仅适用于本机和这段实录。调整控件后再次验证了串并行快照一致性。与其他验收任务同时进行的测试均未计入中位数。
 
 ## Reproduce · 复现
 
