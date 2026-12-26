@@ -729,6 +729,37 @@ mod tests {
         }
     }
 
+    #[test]
+    fn profile_only_changes_appear_in_the_correct_tracking_units() {
+        use crate::config::ProfileGrid;
+        for (signal, grid, expected) in [
+            (
+                Signal::L2c,
+                ProfileGrid::WideFine,
+                "CM · 61 · ±1.5 / 0.05 chip · 20 ms",
+            ),
+            (
+                Signal::L5,
+                ProfileGrid::Wide,
+                "Q5 · 13 · ±2 / ⅓ chip · 1 ms",
+            ),
+        ] {
+            let mut draft = crate::Draft::default();
+            draft.select_signal(signal);
+            let mut base = record(1, signal, 0);
+            base.settings = draft.settings().unwrap();
+            draft.cnav_switches[usize::from(signal == Signal::L5)].profile_grid = grid;
+            let mut edited = record(2, signal, 0);
+            edited.settings = draft.settings().unwrap();
+            for language in [Language::Chinese, Language::English] {
+                let changes = summary::differences(&base, &edited, language);
+                assert_eq!(changes.len(), 1, "{changes:?}");
+                assert!(changes[0].contains(expected));
+                assert!(changes[0].contains(language.choose("Correlation profile", "相关峰采样")));
+            }
+        }
+    }
+
     fn fixture(size: (f32, f32), language: Language, scheme: Scheme) -> State {
         let mut state = State {
             width: size.0,
@@ -754,6 +785,8 @@ mod tests {
                     index: Some(indexed::Window {
                         archive: 42,
                         end: gnss_core::l5::FS,
+                        step: gnss_core::l5::FS / 5,
+                        rate: gnss_core::l5::FS,
                         v01: true,
                     }),
                     stats: [Some(1.0); report::STATS],

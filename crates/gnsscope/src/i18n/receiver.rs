@@ -177,6 +177,12 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "Min peak / mean" | "min peak / mean" => "峰均比门限",
         "Min power ratio" | "min power ratio" => "跟踪功率门限",
         "Min range C/N₀" | "min range c/n₀" => "测距载噪比下限",
+        "Min track C/N₀" | "min track c/n₀" => "跟踪载噪比下限",
+        "Min coherence" | "min coherence" => "相干度下限",
+        "CM coherence²" | "cm coherence²" => "CM 相干度平方",
+        "Q5 coherence" | "q5 coherence" => "Q5 相干度",
+        "Confirm periods" | "confirm periods" => "确认周期数",
+        "Loss periods" | "loss periods" => "失锁周期数",
         "Min satellites" | "min satellites" => "定位最少卫星数",
         "Velocity residual" | "velocity residual" => "速度残差上限",
         "PRNs per scan" => "每轮搜索星数",
@@ -226,6 +232,7 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         }
         "The LabSat 4 INI specifies interleaved I/Q." => "LabSat 4 的 INI 指定了交错 I/Q 布局。",
         "L5 health policy requires GPS-L5." => "L5 健康检查策略仅适用于 GPS-L5。",
+        // Earlier runs can retain the old native-only input errors in SQLite.
         "GPS-L5 requires signed Int8 IQ, 30.69 Msps and zero IF." => {
             "GPS-L5 仅支持有符号 Int8 IQ、30.69 Msps 和零中频。"
         }
@@ -240,6 +247,33 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         }
         "GPS-L2C requires autonomous navigation." => "GPS-L2C 需要自主导航。",
         "Inconsistent CNAV receiver settings." => "CNAV 接收机设置不一致。",
+        "CNAV requires autonomous navigation." => "CNAV 需要自主导航。",
+        "Q5 correlation taps are one third of a chip apart." => "Q5 相关峰采样间隔为三分之一码片。",
+        "CNAV requires a whole number of kSps." => "CNAV 采样率应为整数 kSps。",
+        "Select a nonempty recording of complete samples." => "请选择包含完整采样的非空录制文件。",
+        "L5 sample rate must be 22000–80000 kSps." => "L5 采样率应为 22000–80000 kSps。",
+        "L2C sample rate must be 2500–32000 kSps." => "L2C 采样率应为 2500–32000 kSps。",
+        "Keep the L5 IF at least 10.24 MHz from Nyquist and, for real samples, from DC." => {
+            "L5 中频与奈奎斯特频率至少相距 10.24 MHz，实采样时与零频也须保持这一间隔。"
+        }
+        "Keep the L2C IF at least 1.033 MHz from Nyquist and, for real samples, from DC." => {
+            "L2C 中频与奈奎斯特频率至少相距 1.033 MHz，实采样时与零频也须保持这一间隔。"
+        }
+        "CNAV output must be 20–3000 ms in steps of 20 ms." => {
+            "CNAV 输出间隔应为 20–3000 ms，步长 20 ms。"
+        }
+        "Use 1–32 PRNs per scan." => "每轮搜索星数应为 1–32。",
+        "Use 1–100 C/N₀ samples and a tracking minimum of 0–60 dB-Hz." => {
+            "载噪比样本数应为 1–100，跟踪下限应为 0–60 dB-Hz。"
+        }
+        "CM squared coherence must be 0.6–1." => "CM 相干度平方应为 0.6–1。",
+        "Q5 coherence must be 0.3–1." => "Q5 相干度应为 0.3–1。",
+        "L2C requires 3–7 confirmation periods and immediate loss on a bad symbol." => {
+            "L2C 需要连续 3–7 个周期确认，出现不合格符号即失锁。"
+        }
+        "L5 requires five NH20 periods and a loss threshold of 1–3 periods." => {
+            "L5 需要 5 个 NH20 周期确认，失锁门限应为 1–3 个周期。"
+        }
         "Invalid CNAV integration time." => "CNAV 积分时间无效。",
         "L2C Doppler step must be 5, 10 or 25 Hz." => "L2C 多普勒步长应为 5、10 或 25 Hz。",
         "L5 Doppler step must be 125, 250 or 500 Hz." => "L5 多普勒步长应为 125、250 或 500 Hz。",

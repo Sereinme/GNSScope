@@ -40,7 +40,8 @@ python3 -B scripts/qa.py desktop
 | `component-ui` | Rune B1I and L1C runs, keyboard navigation, offline replay, queue, presets and row-by-row CSV comparison | macOS, Pillow, LabSat L1 IQ and INI. Supply `--component-results DIR` containing successful `l1c-motion`, `l1c-no-nav`, `b1i-sjtu` and `b1i-rollover` outputs, or select all four checks in the same invocation. [Acceptance](validation/0.8.7/workbench.md). |
 | `l2c-full` | `l2c`, `l2c-ui`, `l2c-core`, `l2c-export` | macOS desktop, matching `l2c_pvt`, L2C recording and legacy fixtures. Checks restart with IQ offline and runs negative controls against fresh CSVs. |
 | `cnav-quality` | One change per run, preset reload and exact CSV rerun | macOS, 0.8.5 or later and both complete LabSat 4 recordings. L2C uses the default policy. L5 explicitly uses Research to exercise ranging on this unhealthy recording. |
-| `cnav-tuning` | Single-channel G28 with a 627 ms window, per-loop edits, acquisition changes, short final epoch, preset and rerun | macOS, 0.8.7 or later and the two LabSat 4 recordings. Also run `cargo test --release --locked -p gnss-core --test cnav_config -- --include-ignored` for the L5 outage and L2C loop checks. |
+| `cnav-tuning` | G28 over 627 ms, then converted real IF, 140 ms publications, measured taps, one-sample tail, preset, restart, comparison and serial rerun | macOS, 0.8.7 or later and the two LabSat 4 recordings. Also run `cargo test --release --locked -p gnss-core --test cnav_config -- --include-ignored` for outages, tracking, input clocks and independent execution modes. |
+| `cnav-filters` | Raw, Hatch and Kalman solutions, actual admission, residuals, strict health, reset at interruptions and matching offline export | macOS, both LabSat 4 files, plus `--healthy-iq FILE --truth CSV` from the [dynamic L5 fault simulation](validation/0.8.7/cnav.md). The static case has no recovery interval. |
 | `s4` | Independent L2C CNAV, range, position and velocity comparison | NumPy, SciPy and the eight-satellite reference. Combine with `l2c-core` or `l2c-full` for fresh CSVs. Standalone use requires `--epochs` and `--obs`. |
 | `l5` | `l5-strict`, `l5-research`, `l5-l1-reference` | macOS and the short L5 sky recording. The strict profile also exercises L2C comparison. `--reference DIR` adds the independent G28 checks. |
 | `l5-healthy` | Strict synthetic input, replay and optional truth checks | macOS, `--healthy-iq FILE`, optional `--truth CSV`. Include truth for error estimates. |
@@ -91,7 +92,7 @@ python3 -B scripts/qa.py --plan rust-workspace receiver l1-dynamic ls4 l2c-full 
 python3 -B scripts/qa.py rust-workspace receiver
 python3 -B scripts/qa.py l1-dynamic ls4
 python3 -B scripts/qa.py l2c-full s4 --out target/qa/l2c-01
-python3 -B scripts/qa.py cnav-quality
+python3 -B scripts/qa.py cnav-quality cnav-tuning
 python3 -B scripts/qa.py l5 --reference target/rc070/signals
 ```
 
@@ -119,7 +120,7 @@ python3 -B scripts/qa.py upgrade --previous "$OLD_EXE" --binary "$NEW_EXE" --upg
 python3 -B scripts/qa.py l5-archive long-exports l5-faults
 ```
 
-The variables above stand for actual executable and fixture paths. Check the selected run, replay cursor, preferences, queued jobs and sidecar bytes after restart. `l5-archive` snapshots current sources and generates a V01 fixture by default. To exercise a matching legacy archive set `L5_ARCHIVE_V01` to the directory containing `complete` and `epochs/complete`. A positional name passed directly to `l5_archive_check.py` selects the historical round-two baseline. [ADR-0003](adr/0003-sqlite-processing-run-library.md) explains V01 integrity limits and V02 verification.
+The variables above stand for actual executable and fixture paths. Check the selected run, replay cursor, preferences, queued jobs and sidecar bytes after restart. `l5-archive` snapshots current sources and generates a V01 fixture by default. To exercise a matching legacy archive set `L5_ARCHIVE_V01` to the directory containing `complete` and `epochs/complete`. A positional name passed directly to `l5_archive_check.py` selects the historical round-two baseline. [ADR-0003](adr/0003-sqlite-processing-run-library.md) explains V01 integrity limits, V02 verification and the V03 file clock. `cnav-tuning` exercises V03 across a three-second boundary.
 
 ## Release verification
 

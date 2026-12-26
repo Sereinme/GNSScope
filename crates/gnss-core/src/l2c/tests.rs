@@ -1,5 +1,6 @@
 use super::*;
 use crate::nav::ephemeris::{Ephemeris, IonoParams};
+use crate::pvt::solver::l2c_acceptable as acceptable;
 use crate::pvt::{atmosphere::saastamoinen_trop, coords::WGS84_A, SatPos};
 
 fn iono() -> IonoParams {
@@ -13,6 +14,7 @@ fn iono() -> IonoParams {
 #[test]
 fn sunday_last_frame_slip_and_reacquisition() {
     let mut s = Symbol {
+        profile: vec![],
         prn: 1,
         sample: 599.0 * SYMBOL * FS,
         soft: 1.0,
@@ -80,6 +82,7 @@ fn decoded_arc() -> Arc {
         "8b71e25cf0c075732991abd2805e2801ec0ffa0337fcdfe90b03fffe2e06fef883000736215",
     ];
     let mut s = Symbol {
+        profile: vec![],
         prn: 28,
         sample: 4_300_000_001.25,
         soft: 1.0,
@@ -129,8 +132,9 @@ fn missing_complete_symbol_expires_navigation_until_new_frames() {
             now,
             vec![lost],
             &BTreeMap::new(),
-            &mut None,
+            &mut CnavPvt::default(),
             CnavConfig::l2c(),
+            0.,
         );
         assert_eq!(state.status, "tracking");
         assert!(state.channels[0].measurement.is_none() && state.solution.is_none());
@@ -174,20 +178,28 @@ fn wrong_cl_segment_and_inconsistent_common_receive_time_veto_ranges() {
     let tx = row.transmit_time.unwrap();
     let data = BTreeMap::from([(row.prn, (eph.unwrap(), 0.0))]);
     let measure = |r: Channel, week, travel| {
-        let mut clock = Some((
+        let mut pvt = CnavPvt::default();
+        pvt.clock = Some((
             end,
             GpsTime {
                 week,
                 sow: tx.sow + travel,
             },
         ));
-        epoch(end, vec![r], &data, &mut clock, CnavConfig::l2c()).channels[0].measurement
+        epoch(end, vec![r], &data, &mut pvt, CnavConfig::l2c(), 0.).channels[0].measurement
     };
     let valid = measure(row.clone(), tx.week, 0.08).unwrap();
     assert!((valid.pseudorange_m - 0.08 * C).abs() < 0.01);
     let mut stricter = CnavConfig::l2c();
     stricter.quality.min_range_cn0_dbhz = row.cn0_dbhz + 1.;
-    let filtered = epoch(end, vec![row.clone()], &data, &mut None, stricter);
+    let filtered = epoch(
+        end,
+        vec![row.clone()],
+        &data,
+        &mut CnavPvt::default(),
+        stricter,
+        0.,
+    );
     assert!(filtered.channels[0].measurement.is_none());
     assert!(filtered.receiver_time.is_none());
     assert!(filtered.channels[0].locked && filtered.channels[0].ephemeris);
@@ -238,14 +250,14 @@ fn cnav_rates_clock_and_week_crossover() {
 #[test]
 fn synthetic_sagnac_l2_delay_geometry_and_doppler() {
     synthetic_geometry(L2, |ranges, sats| {
-        solve_l2c_with_loops(ranges, sats, CnavConfig::l2c().loops)
+        solve_l2c_with_loops(ranges, sats, CnavConfig::l2c())
     });
 }
 
 #[test]
 fn synthetic_l5_geometry_and_doppler() {
     synthetic_geometry(1_176_450_000., |ranges, sats| {
-        crate::pvt::solver::solve_l5(ranges, sats, CnavConfig::l5().loops)
+        crate::pvt::solver::solve_l5(ranges, sats, CnavConfig::l5())
     });
 }
 

@@ -6,6 +6,7 @@ use crate::{
 use std::f64::consts::TAU;
 
 pub(super) struct Track {
+    profile: Vec<f64>,
     pub row: Channel,
     pub lost: bool,
     i: Vec<f32>,
@@ -14,6 +15,9 @@ pub(super) struct Track {
     phase: f64,
     hz: f64,
     cn0_linear: Option<f64>,
+    power_window: crate::receiver::PowerWindow,
+    hz_sum: f64,
+    hz_count: u32,
     bad: u8,
     nh_misses: u8,
     soft: f64,
@@ -338,6 +342,7 @@ impl Track {
         let Pilot { nh, hz, .. } = winner;
         let next = (start + lag as u64) as f64;
         let row = Channel {
+            profile: Vec::new(),
             prn: p.prn,
             segment,
             sample: next,
@@ -359,6 +364,7 @@ impl Track {
         };
         Some(Self {
             row,
+            profile: Vec::new(),
             lost: false,
             i,
             q,
@@ -366,6 +372,9 @@ impl Track {
             phase: 0.,
             hz,
             cn0_linear: None,
+            power_window: Default::default(),
+            hz_sum: 0.,
+            hz_count: 0,
             bad: 0,
             nh_misses: 0,
             soft: 0.,
@@ -407,14 +416,20 @@ impl Track {
         self.partial = 0;
     }
 
-    pub fn snapshot(&self, end: u64) -> Channel {
+    pub fn snapshot(&mut self, end: u64, correction_s: f64) -> Channel {
         let mut row = self.row.clone();
+        row.profile.clone_from(&self.profile);
+        if self.hz_count > 0 {
+            row.doppler_hz = self.hz_sum / f64::from(self.hz_count);
+            self.hz_count = 0;
+            self.hz_sum = 0.;
+        }
         row.toe_s = self.nav.ephemeris().map(|e| e.eph.toe);
         row.ephemeris = row.toe_s.is_some();
         if let Some((index, time)) = self.anchor {
             let elapsed = (row.symbols - index) as f64 * 0.01
                 + self.partial as f64 * 0.001
-                + (end as f64 - self.next) / FS as f64 * (1. + self.hz / RF);
+                + ((end as f64 - self.next) / FS as f64 + correction_s) * (1. + self.hz / RF);
             row.code_time = normalize_gps_time(time.week, time.sow + elapsed);
         }
         row
@@ -425,7 +440,8 @@ impl Track {
         let mut events = vec![];
         while self.next + 20. * MS as f64 + 6. <= end as f64 {
             let mixer = self.hz;
-            let period = MS as f64 * (1. - mixer / RF);
+            let aiding_hz = if config.carrier_aiding { mixer } else { 0. };
+            let period = MS as f64 * (1. - aiding_hz / RF);
             // At high negative Doppler, the last code can drift past the
             // nominal guard. Wait for its complete late tap in the next read.
             if (self.next + 19. * period).round() + (MS + loops.tap_radius_samples) as f64
@@ -486,12 +502,23 @@ impl Track {
             // without letting one bad phase vote perturb a healthy NCO.
             let miss = !phase_wins(&prompts, self.row.nh20 as usize, q[1].norm_sqr());
             self.nh_misses = ((self.nh_misses << 1) | u8::from(miss)) & 0b11111;
-            self.bad = if power < config.quality.min_tracking_power || coh < 0.3 {
+            let estimate = self
+                .power_window
+                .mean((power - 1.).max(0.02) / 0.02, config.cn0_window);
+            let smoothed = self.cn0_linear.map_or(estimate, |old| {
+                (1. - loops.cn0_alpha) * old + loops.cn0_alpha * estimate
+            });
+            self.cn0_linear = Some(smoothed);
+            self.row.cn0_dbhz = 10. * smoothed.log10();
+            self.bad = if power < config.quality.min_tracking_power
+                || coh < config.min_coherence
+                || self.row.cn0_dbhz < config.min_tracking_cn0
+            {
                 self.bad + 1
             } else {
                 0
             };
-            if self.bad >= 3 || self.nh_misses.count_ones() >= 3 || energy == 0. {
+            if self.bad >= config.loss_periods || self.nh_misses.count_ones() >= 3 || energy == 0. {
                 self.lost = true;
                 events.push(Event::Loss {
                     sample: self.next.round() as u64,
@@ -500,6 +527,25 @@ impl Track {
                 break;
             }
             let [early, _, late] = q.map(|z| z.norm() as f64);
+            // A single complete Q5 primary period has constant NH sign. Use
+            // equal support at every delay, including near the start of IQ.
+            self.profile = config.profile.measure(true, |delay| {
+                let start =
+                    (self.next.round() as usize - base as usize + 6).wrapping_add_signed(delay);
+                let mut carrier = Z::new(1., 0.);
+                let rot = phasor(-3. * mixer / FS as f64);
+                let mut sum = Z::default();
+                for (triple, sign) in x[start..]
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .zip(&self.q[2..self.q.len() - 2])
+                {
+                    sum += (triple[0] + triple[1] + triple[2]) * *sign * carrier;
+                    carrier *= rot;
+                }
+                f64::from(sum.norm())
+            });
             let slope = (3 - loops.tap_radius_samples) as f64;
             let err =
                 (slope * (late - early) / (late + early).max(1.) + quant / 20.).clamp(-1., 1.);
@@ -508,13 +554,11 @@ impl Track {
                 self.hz += loops.carrier_gain * df;
             }
             self.row.doppler_hz = self.hz;
+            if config.average_doppler && self.bad == 0 {
+                self.hz_sum += self.hz;
+                self.hz_count += 1;
+            }
             self.row.coherent = coh;
-            let estimate = (power - 1.).max(0.02) / 0.02;
-            let smoothed = self.cn0_linear.map_or(estimate, |old| {
-                (1. - loops.cn0_alpha) * old + loops.cn0_alpha * estimate
-            });
-            self.cn0_linear = Some(smoothed);
-            self.row.cn0_dbhz = 10. * smoothed.log10();
             self.row.sample = self.next;
             for (j, d) in data.into_iter().enumerate() {
                 let n = (self.row.nh20 as usize + j) % 10;

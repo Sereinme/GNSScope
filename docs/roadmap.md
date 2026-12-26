@@ -32,9 +32,9 @@ and the GPS L1 C/A code tables in `gnss-data`. Run `cargo run --locked` or
 
 ### 0.8.7 receiver work
 
-Compare each L2C and L5 option with its L1 C/A counterpart, from input and acquisition through tracking, positioning and execution. Verify that non-default settings change the intended calculation and that old runs keep their original settings and results. Preserve CM/CL and I5/Q5 timing and the strict L5 default. Explain signal-specific limits alongside each setting.
+The [L2C and L5 controls](../GUIDE.md#configure-the-l2c-and-l5-receivers) cover file layout, rate, IF, acquisition, tracking, measured correlation taps, positioning, filtering and independent execution switches. Both receivers keep their 20 ms loop clocks and publish every 20–3000 ms. L5 defaults to Strict. [Regression checks](validation/0.8.7/cnav.md) compare recordings, presets, archives, exports and prior releases. [External CNAV assistance](https://github.com/Sereinme/GNSScope/issues/323) and positioning from OBS and NAV alone are separate 0.9.x items.
 
-Validate the new signals one stage at a time. Compare [B1I D1](https://github.com/Sereinme/GNSScope/issues/71) and [GEO D2](https://github.com/Sereinme/GNSScope/issues/72) separately, with explicit BeiDou time and orbit type. For [L1CD and L1CP](https://github.com/Sereinme/GNSScope/issues/68), test same-frequency L1 C/A interference, side peaks and overlay synchronization before verifying [CNAV-2](https://github.com/Sereinme/GNSScope/issues/69). Report independent vectors, simulations, sky recordings and contributions to a fix separately. Each run processes one signal family.
+The [workbench](validation/0.8.7/workbench.md) processes one signal family per run. [B1I](validation/0.8.7/b1i.md) has recorded D1 and GEO D2 fixes and a synthetic BDT week rollover. [GPS L1C](validation/0.8.7/l1c.md) has independent CNAV-2 vectors and moving-receiver IQ fixes. The [G28 sky recording](validation/0.8.7/components.md) verifies L1CD and L1CP tracking alongside L1 C/A and pilot overlay synchronization. Its constant data sign precludes a CNAV-2 fix.
 
 ### GPS L1 C/A spoofing detection and observation isolation
 
@@ -64,7 +64,7 @@ Use the v0.8.4 [paired LabSat 4 inputs](validation/0.8.4/labsat4.md) and [clean 
 **Other 0.8.0 checks**
 
 - **L1 C/A performance.** The 0.8.0 development build and v0.6.0 ran on the same machine with four threads. Both desktop builds were warmed once. Five alternating release pairs reported whole-file time reductions of at least 35.13% for the 109.662 s LabSat 4 L1 recording and at least 31.17% for the 100 s CTTC recording. Peak RSS changed by +0.059% and −0.62%. All 24 snapshots were byte-identical.
-- GPS L1 C/A **I only** tests used generated samples and real-IF data derived from interleaved IQ. Independent I-only recordings remain unverified. Use the recorded rate and a nonzero IF with separate signal and mirror bands. The Doppler search warning cannot establish the actual bandwidth. At zero IF or `|IF| = sample rate / 2`, the Doppler sign is ambiguous. L1 C/A accepts windows from 1 ms through durations above 180 s and stops at the requested duration or EOF. L2C, L2C CM and L5 require complete interleaved `Int8` I/Q recordings.
+- GPS L1 C/A **I only** tests used generated samples and real-IF data derived from interleaved IQ. Independent I-only recordings remain unverified. Use the recorded rate and a nonzero IF with separate signal and mirror bands. The Doppler search warning cannot establish the actual bandwidth. At zero IF or `|IF| = sample rate / 2`, the Doppler sign is ambiguous. L1 C/A accepts windows from 1 ms through durations above 180 s and stops at the requested duration or EOF. The 0.8.7 L2C and L5 positioning paths also accept real IF. The CM diagnostic still needs full interleaved `Int8` I/Q.
 - The Linux DEB installs the launcher and icons. Wayland associates the window through `io.gnsscope.desktop`. The [installation guide](../GUIDE.md#run-the-workbench) covers the tarball.
 - The [U4 export check](../scripts/check-u4-export.py) reads the expected version from `crates/gnsscope/Cargo.toml` or accepts `--expect-version 0.7.0` for a matching historical binary. An invalid, missing or mismatched version in any of the five exports fails the check.
 
@@ -200,7 +200,7 @@ checks with the [history benchmark](../scripts/benchmark-history.py) and the
   [CM and CL tracker](../crates/gnss-core/src/l2cm/multi.rs),
   [CNAV decoder](../crates/gnss-core/src/nav/cnav.rs) and
   [standalone PVT](../crates/gnss-core/src/l2c.rs). The [L5 receiver](../crates/gnss-core/src/l5.rs)
-  uses Q5 ranging and I5 CNAV in a separate run. GPS L1 C/A also accepts I-only
+  uses Q5 ranging and I5 CNAV in a separate run. All three positioning paths accept I-only
   real-sample input. Input layout does not change the signal identity. Mixed
   PVT and dual-frequency positioning remain open.
 

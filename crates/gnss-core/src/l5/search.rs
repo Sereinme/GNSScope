@@ -73,63 +73,66 @@ pub(super) fn within(iq: &[Z], prns: &[u8], config: CnavConfig) -> Vec<Peak> {
             data
         })
         .collect();
-    prns.par_iter()
-        .filter_map(|&prn| {
-            let replica = CODES.get(prn.checked_sub(1)? as usize)?.get_or_init(|| {
-                let mut replica: Vec<_> = code(SignalId::GpsL5Q, prn)
-                    .unwrap()
-                    .into_iter()
-                    .flat_map(|x| [Z::new(x as f32, 0.); 3])
-                    .collect();
-                fft.process(&mut replica);
-                replica.iter_mut().for_each(|z| *z = z.conj());
-                replica
-            });
-            let mut best = Peak {
-                prn,
-                ..Peak::default()
-            };
-            let mut row = vec![0f32; MS];
-            let mut buf = vec![Z::default(); MS];
-            let mut scratch = vec![Z::default(); inv.get_inplace_scratch_len()];
-            for bin in -bins..=bins {
-                row.fill(0.);
-                let shift = bin.div_euclid(subdivisions).rem_euclid(MS as i32) as usize;
-                for x in spectra[bin.rem_euclid(subdivisions) as usize]
-                    .as_chunks::<MS>()
-                    .0
-                {
-                    let cut = MS - shift;
-                    multiply(&mut buf[..cut], &replica[..cut], &x[shift..]);
-                    multiply(&mut buf[cut..], &replica[cut..], &x[..shift]);
-                    inv.process_with_scratch(&mut buf, &mut scratch);
-                    for (p, z) in row.iter_mut().zip(&buf) {
-                        *p += z.norm_sqr();
-                    }
-                }
-                let mut delay = 0;
-                let mut power = 0.;
-                let mut sum = 0.;
-                for (j, &p) in row.iter().enumerate() {
-                    sum += p as f64;
-                    if p >= power {
-                        power = p;
-                        delay = j;
-                    }
-                }
-                let ratio = power as f64 * MS as f64 / sum;
-                if ratio > best.ratio {
-                    best = Peak {
-                        prn,
-                        delay,
-                        hz: bin as f64 * config.doppler_step_hz as f64,
-                        ratio,
-                    };
+    let search = |&prn: &u8| {
+        let replica = CODES.get(prn.checked_sub(1)? as usize)?.get_or_init(|| {
+            let mut replica: Vec<_> = code(SignalId::GpsL5Q, prn)
+                .unwrap()
+                .into_iter()
+                .flat_map(|x| [Z::new(x as f32, 0.); 3])
+                .collect();
+            fft.process(&mut replica);
+            replica.iter_mut().for_each(|z| *z = z.conj());
+            replica
+        });
+        let mut best = Peak {
+            prn,
+            ..Peak::default()
+        };
+        let mut row = vec![0f32; MS];
+        let mut buf = vec![Z::default(); MS];
+        let mut scratch = vec![Z::default(); inv.get_inplace_scratch_len()];
+        for bin in -bins..=bins {
+            row.fill(0.);
+            let shift = bin.div_euclid(subdivisions).rem_euclid(MS as i32) as usize;
+            for x in spectra[bin.rem_euclid(subdivisions) as usize]
+                .as_chunks::<MS>()
+                .0
+            {
+                let cut = MS - shift;
+                multiply(&mut buf[..cut], &replica[..cut], &x[shift..]);
+                multiply(&mut buf[cut..], &replica[cut..], &x[..shift]);
+                inv.process_with_scratch(&mut buf, &mut scratch);
+                for (p, z) in row.iter_mut().zip(&buf) {
+                    *p += z.norm_sqr();
                 }
             }
-            Some(best)
-        })
-        .collect()
+            let mut delay = 0;
+            let mut power = 0.;
+            let mut sum = 0.;
+            for (j, &p) in row.iter().enumerate() {
+                sum += p as f64;
+                if p >= power {
+                    power = p;
+                    delay = j;
+                }
+            }
+            let ratio = power as f64 * MS as f64 / sum;
+            if ratio > best.ratio {
+                best = Peak {
+                    prn,
+                    delay,
+                    hz: bin as f64 * config.doppler_step_hz as f64,
+                    ratio,
+                };
+            }
+        }
+        Some(best)
+    };
+    if config.parallel_acquisition {
+        prns.par_iter().filter_map(search).collect()
+    } else {
+        prns.iter().filter_map(search).collect()
+    }
 }
 
 fn multiply(dst: &mut [Z], a: &[Z], b: &[Z]) {

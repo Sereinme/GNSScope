@@ -30,10 +30,13 @@ pub(super) struct Ls4Input {
 
 impl Ls4Input {
     fn offset(self, signal: Signal) -> Option<f64> {
-        if signal != Signal::B1i {
-            return self.l1_offset();
-        }
-        let hz = B1I_HZ - self.center_hz as f64;
+        let carrier = match signal {
+            Signal::L2c => GPS_L2_HZ as f64,
+            Signal::L5 => GPS_L5_HZ as f64,
+            Signal::B1i => B1I_HZ,
+            _ => return self.l1_offset(),
+        };
+        let hz = carrier - self.center_hz as f64;
         (hz.abs() < self.sample_rate_hz as f64 / 2.).then_some(hz)
     }
     fn from_layout(layout: LabSat4, packed: bool) -> Self {
@@ -210,8 +213,7 @@ impl Draft {
         match self.recording {
             None => true,
             Some(Metadata::Ls4(Some(input))) => match signal {
-                Signal::L5 => input.center_hz == GPS_L5_HZ,
-                Signal::L2c | Signal::Cm => input.center_hz == GPS_L2_HZ,
+                Signal::Cm => input.center_hz == GPS_L2_HZ,
                 _ => input.offset(signal).is_some(),
             },
             Some(Metadata::LabSat3w(_)) => matches!(signal, Signal::L1 | Signal::L1c),
@@ -227,7 +229,10 @@ impl Draft {
         if signal == self.options.signal {
             return;
         }
-        let old_components = self.options.components();
+        let old_cnav = self.options.cnav();
+        if old_cnav && !self.has_metadata() && self.format != IqFormat::Ls4Int8 {
+            self.cnav_formats[usize::from(self.options.l5())] = self.format;
+        }
         self.swap_editors(self.options.signal);
         self.swap_editors(signal);
         self.options.signal = signal;
@@ -235,6 +240,8 @@ impl Draft {
         self.options.l5_health_policy = Default::default();
         self.format = if self.format == IqFormat::Ls4Int8 {
             IqFormat::Ls4Int8
+        } else if self.options.cnav() && !self.has_metadata() {
+            self.cnav_formats[usize::from(self.options.l5())]
         } else if !self.options.l1ca() || self.has_metadata() {
             IqFormat::Int8
         } else {
@@ -255,10 +262,15 @@ impl Draft {
             Some(Metadata::LabSat3w(input)) if self.allows_signal(signal) => {
                 (input.rate.to_string(), input.offset.to_string())
             }
-            _ if self.options.components() || (old_components && signal == Signal::L1) => (
-                self.inputs[Field::Rate as usize].text.clone(),
-                self.inputs[Field::If as usize].text.clone(),
-            ),
+            _ if self.options.components()
+                || self.options.cnav()
+                || (signal == Signal::L1 && self.recording.is_none()) =>
+            {
+                (
+                    self.inputs[Field::Rate as usize].text.clone(),
+                    self.inputs[Field::If as usize].text.clone(),
+                )
+            }
             _ => (self.options.value(Field::Rate), "0".into()),
         };
         self.inputs[Field::Rate as usize] = TextEdit::new(rate.clone());
@@ -331,7 +343,13 @@ impl Draft {
                 settings.check_cnav(format)?;
             }
             let info = path.metadata().map_err(|e| e.to_string())?;
-            if !info.is_file() || info.len() == 0 || info.len() % 2 != 0 {
+            if !info.is_file()
+                || info.len() == 0
+                || !info.len().is_multiple_of(format.bytes_per_sample())
+            {
+                if !format.is_iq8() {
+                    return Err("Select a nonempty recording of complete samples.".into());
+                }
                 return Err(format!(
                     "{} requires a nonempty file of complete IQ pairs.",
                     settings.signal.title()
@@ -466,19 +484,26 @@ impl Draft {
                     .ok()
                     != Some(input.offset))
             .then(|| "Signal conflicts with the recording INI.".into()),
-            Some(Metadata::Ls4(Some(input))) if self.options.l5() => {
-                if input.center_hz != GPS_L5_HZ {
-                    return Some("Signal conflicts with the recording INI.".into());
+            Some(Metadata::Ls4(Some(input))) if self.options.cnav() => {
+                if !input.sample_rate_hz.is_multiple_of(1000) {
+                    return Some("CNAV requires a whole number of kSps.".into());
                 }
-                (input.sample_rate_hz != gnss_core::l5::FS)
-                    .then(|| "GPS-L5 requires signed Int8 IQ, 30.69 Msps and zero IF.".into())
-            }
-            Some(Metadata::Ls4(Some(input))) if self.options.l2c() => {
-                if input.center_hz != GPS_L2_HZ {
-                    return Some("Signal conflicts with the recording INI.".into());
-                }
-                (input.sample_rate_hz != 10_230_000)
-                    .then(|| "GPS-L2C requires signed Int8 IQ, 10.23 Msps and zero IF.".into())
+                (!self.format.is_iq8()
+                    || self.inputs[Field::Rate as usize]
+                        .text
+                        .trim()
+                        .parse::<u64>()
+                        .ok()
+                        != Some(input.sample_rate_hz / 1000)
+                    || input.offset(self.options.signal).is_none_or(|v| {
+                        self.inputs[Field::If as usize]
+                            .text
+                            .trim()
+                            .parse::<f64>()
+                            .ok()
+                            != Some(v)
+                    }))
+                .then(|| "Signal conflicts with the recording INI.".into())
             }
             Some(Metadata::Ls4(Some(input))) => input.error().or_else(|| {
                 ((input.center_hz == GPS_L2_HZ) != self.options.cm())
@@ -498,7 +523,8 @@ impl Draft {
     fn apply_metadata(&mut self, metadata: Option<Metadata>) {
         let was_auto_band = self.recording.is_some() && (self.options.cnav() || self.options.cm());
         self.recording = metadata;
-        if matches!(metadata, Some(Metadata::Ls4(Some(input))) if input.center_hz==GPS_L5_HZ) {
+        if matches!(metadata, Some(Metadata::Ls4(Some(input))) if input.offset(Signal::L5).is_some())
+        {
             if !self.manual_format
                 && self
                     .auto_input
@@ -507,11 +533,11 @@ impl Draft {
             {
                 self.select_signal(Signal::L5);
             }
-        } else if matches!(metadata, Some(Metadata::Ls4(Some(input))) if input.center_hz == GPS_L2_HZ)
+        } else if matches!(metadata, Some(Metadata::Ls4(Some(input))) if input.offset(Signal::L2c).is_some())
         {
             // The INI identifies the carrier. Only an explicit diagnostic choice
             // or a copied single-satellite record should select CM alone.
-            if !self.options.cm() {
+            if !self.options.cm() || !self.allows_signal(Signal::Cm) {
                 self.select_signal(Signal::L2c);
             }
         } else if matches!(metadata, Some(Metadata::Ls4(Some(input))) if input.center_hz as f64 == B1I_HZ || (input.l1_offset().is_none() && input.offset(Signal::B1i).is_some()))
@@ -770,6 +796,50 @@ BUF_SIZE_C=0
     }
 
     #[test]
+    fn cnav_binds_non_native_rate_signed_if_and_iq_layout_to_the_sidecar() {
+        for (signal, rate, center, offset) in [
+            (Signal::L2c, 8_000_000, 1_227_300_000, 300_000.),
+            (Signal::L5, 32_000_000, 1_176_750_000, -300_000.),
+        ] {
+            for (name, format) in [
+                ("band.LS4", IqFormat::Ls4Int8),
+                ("band.dat", IqFormat::Int8),
+            ] {
+                let files = FixtureDir::new();
+                let path = files.write(name, [0; 128]);
+                let ini = LS4
+                    .replace("1575420000", &center.to_string())
+                    .replace("10230000", &rate.to_string());
+                files.write("band.ini", &ini);
+                let mut d = Draft::default();
+                d.select_file(&path);
+                let cfg = d.file_settings(Some(&path)).unwrap();
+                assert_eq!(
+                    (
+                        cfg.signal,
+                        d.format,
+                        cfg.sample_rate_hz,
+                        cfg.intermediate_frequency_hz
+                    ),
+                    (signal, format, rate, offset)
+                );
+                assert!(cfg.cnav_admission.is_some());
+                Draft::validate_file(&path, cfg, format).unwrap();
+                for bad in [IqFormat::RealInt8, IqFormat::Int16, IqFormat::RealInt16] {
+                    assert!(Draft::validate_file(&path, cfg, bad).is_err());
+                }
+                for changed in [
+                    ini.replace(&center.to_string(), &(center + 1).to_string()),
+                    ini.replace(&rate.to_string(), &(rate + 1000).to_string()),
+                ] {
+                    files.write("band.ini", changed);
+                    assert!(Draft::validate_file(&path, cfg, format).is_err());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn packed_errors_block_queue_and_reach_both_languages() {
         let files = FixtureDir::new();
         let path = files.write("sample.LS4", [0; 14]);
@@ -853,7 +923,12 @@ BUF_SIZE_C=0
         let settings = draft.settings().unwrap();
         assert!(settings.l2c() && settings.prn == 0);
         draft.apply_metadata(Metadata::parse(&l2.replace("10230000", "10230001"), true));
-        assert!(draft.settings().unwrap_err().contains("GPS-L2C requires"));
+        assert!(
+            draft
+                .settings()
+                .unwrap_err()
+                .contains("whole number of kSps")
+        );
         draft.apply_metadata(Metadata::parse(&l2, true));
         draft.select_signal(Signal::Cm);
         assert_eq!(draft.settings().unwrap().prn, 28);
@@ -983,16 +1058,11 @@ BUF_SIZE_C=0
         for (field, value, english, chinese) in [
             (
                 "1575420000",
-                "1227600001",
+                "1327600001",
                 "Unsupported LabSat 4 band",
                 "不支持此 LabSat 4 频段",
             ),
-            (
-                "1575420000",
-                "1176450000",
-                "GPS-L5 requires",
-                "GPS-L5 仅支持",
-            ),
+            ("1575420000", "1176450000", "L5 sample rate", "L5 采样率"),
             (
                 "10230000",
                 "30690000",
@@ -1028,22 +1098,22 @@ BUF_SIZE_C=0
         files.write(
             "lower-band.ini",
             LS4.replace("1575420000", "1227600000")
-                .replace("10230000", "10231000"),
+                .replace("10230000", "2499000"),
         );
         let l5 = files.write("upper-band.dat", [0; 4]);
-        files.write("upper-band.ini", ls4_l5().replace("30690000", "30691000"));
+        files.write("upper-band.ini", ls4_l5().replace("30690000", "21999000"));
         for (path, rate, band_expected, rate_expected) in [
             (
                 &l2,
-                "10231",
-                ["GPS-L2C requires", "GPS-L2C 仅支持"],
-                Some(["10.23 Msps", "10.23 Msps"]),
+                "2499",
+                ["L2C sample rate", "L2C 采样率"],
+                Some(["2500–32000", "2500–32000"]),
             ),
             (
                 &l5,
-                "30691",
-                ["GPS-L5 requires", "GPS-L5 仅支持"],
-                Some(["30.69 Msps", "30.69 Msps"]),
+                "21999",
+                ["L5 sample rate", "L5 采样率"],
+                Some(["22000–80000", "22000–80000"]),
             ),
         ] {
             for (index, language) in [Language::English, Language::Chinese]

@@ -119,6 +119,9 @@ def catalog(args, out):
         'l2c': desktop('l2c', 'l2c-pvt', files=(*legacy, qa.MIXED)),
         'cnav-quality': desktop('cnav-quality', 'cnav-quality', '--l2c', l2, '--l5', l5, files=(l2, l5)),
         'cnav-tuning': desktop('cnav-tuning', 'cnav-tuning', '--l2c', l2, '--l5', l5, files=(l2, l5)),
+        'cnav-filters': desktop('cnav-filters', 'cnav-filters', '--l2c', l2, '--l5', l5,
+                                '--healthy-iq', args.healthy_iq, '--truth', args.truth,
+                                files=(l2, l5, args.healthy_iq, args.truth)),
         'l2c-ui': desktop('l2c-ui', 'l2c-interaction', '--library', db, files=(l2, l2.with_suffix('.ini'), db),
                           dependencies=('l2c',) if full else ()),
         'l2c-core': Check((args.l2c_core, l2, out / 'obs.csv'), (l2,), (args.l2c_core,), summary='core'),
@@ -390,8 +393,8 @@ def main(argv=None):
         parser.add_argument('--' + flag, type=Path, help='saved L2C ' + flag + ' CSV')
     parser.add_argument('--previous', type=Path, help='upgrade: previous executable')
     parser.add_argument('--upgrade-library', type=Path, help='upgrade: closed L5 fixture with sidecars')
-    parser.add_argument('--healthy-iq', type=Path, help='l5-healthy: synthetic Int8 L5 recording')
-    parser.add_argument('--truth', type=Path, help='l5-healthy: also check independent truth CSV')
+    parser.add_argument('--healthy-iq', type=Path, help='l5-healthy or cnav-filters: synthetic Int8 L5 recording')
+    parser.add_argument('--truth', type=Path, help='Check independent truth CSV, required for cnav-filters')
     parser.add_argument('--reference', type=Path, help='l5: also compare the G28 reference files')
     parser.add_argument('--component-results', type=Path, help='component-ui: completed l1c-motion, l1c-no-nav, b1i-sjtu and b1i-rollover results')
     parser.add_argument('--l5-replay', type=Path, default=BUILD / 'examples' / ('l5_replay' + EXE))
@@ -426,8 +429,8 @@ def main(argv=None):
             parser.error('Supply --component-results or include ' + ' '.join(required) + ' with component-ui.')
         selected.remove('component-ui')
         selected.append('component-ui')
-    if (args.truth or args.healthy_iq) and 'l5-healthy' not in selected:
-        parser.error('--truth and --healthy-iq require l5-healthy.')
+    if (args.truth or args.healthy_iq) and not {'l5-healthy', 'cnav-filters'}.intersection(selected):
+        parser.error('--truth and --healthy-iq require l5-healthy or cnav-filters.')
     if args.reference and not set(selected).intersection(GROUPS['l5']):
         parser.error('--reference requires a sky L5 check. Use --s4-reference for s4.')
     if 'l2c-full' in args.checks:

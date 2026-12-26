@@ -1288,7 +1288,7 @@ fn wrapped_gps_time_delta_s(current_sow: f64, previous_sow: f64) -> f64 {
     }
 }
 
-fn smoothed_solution_is_acceptable(
+pub(super) fn smoothed_solution_is_acceptable(
     raw_solution: &PvtSolution,
     smoothed_solution: &PvtSolution,
     config: &HatchConfig,

@@ -26,7 +26,7 @@ impl CmPower {
 }
 
 pub(super) struct Channel {
-    prn: u8,
+    pub(super) prn: u8,
     config: CnavConfig,
     cm: Vec<i8>,
     arc: Option<ArcState>,
@@ -42,6 +42,7 @@ struct ArcState {
     hz: f64,
     ratio: f64,
     cn0: f64,
+    power_window: crate::receiver::PowerWindow,
     pilot: pilot::Pilot,
     // CL origin and unwrapped NCO radians at the next integration center.
     cl_nco: Option<(f64, f64)>,
@@ -118,15 +119,8 @@ impl Channel {
         self.arc.is_none() && base >= self.retry_at
     }
 
-    pub fn process(
-        &mut self,
-        b: &Block,
-        limit: u64,
-        grid: Option<&acquire::Grid>,
-        cancel: &AtomicBool,
-    ) {
+    pub fn acquire(&mut self, b: &Block, grid: &acquire::Grid, cancel: &AtomicBool) {
         if self.due(b.base) {
-            let Some(grid) = grid else { return };
             // Group blind scans so inactive PRNs share the FFT. A previously
             // locked PRN keeps its own retry cadence after a miss.
             let strides = if self.segment > 0 {
@@ -145,11 +139,12 @@ impl Channel {
                 hz: seed.hz,
                 ratio: seed.ratio,
                 cn0: 0.,
+                power_window: Default::default(),
                 pilot: pilot::Pilot::new(self.prn),
                 cl_nco: None,
             };
-            // Confirm three consecutive symbols before releasing any of them.
-            for _ in 0..3 {
+            // The first block holds up to seven complete symbols at any code phase.
+            for _ in 0..self.config.confirmation {
                 let Some(symbol) = arc.step(b, &self.cm, self.prn, self.segment, &self.config)
                 else {
                     self.output.clear();
@@ -160,6 +155,9 @@ impl Channel {
             }
             self.arc = Some(arc);
         }
+    }
+
+    pub fn track(&mut self, b: &Block, limit: u64, cancel: &AtomicBool) {
         let Some(arc) = self.arc.as_mut() else { return };
         while arc.sample < limit as f64 && !cancel.load(Ordering::Relaxed) {
             if arc.sample.round() + PERIOD as f64 > (b.base + b.count as u64) as f64 {
@@ -191,7 +189,7 @@ fn blind_rescan_interval_does_not_delay_lost_channels() {
     for (segment, retry_ms, strides) in [(0, 320, 5), (1, 320, 2), (1, 640, 4)] {
         let mut channel = Channel::new(1, CnavConfig { retry_ms, ..config });
         channel.segment = segment;
-        channel.process(&block, block.base, Some(&grid), &AtomicBool::new(false));
+        channel.acquire(&block, &grid, &AtomicBool::new(false));
         let next = block.base + strides * STRIDE as u64;
         assert!(!channel.due(next - 1));
         assert!(channel.due(next));
@@ -250,7 +248,7 @@ impl ArcState {
         let half_power = halves[0].norm_sqr() + halves[1].norm_sqr();
         if snr < config.quality.min_tracking_power
             || (first && snr < 14.)
-            || power < 2. * 0.60 * half_power
+            || power < 2. * config.min_coherence * half_power
             || (!first && innovation.abs() > 1.25)
             || df.abs() > 23.
         {
@@ -265,16 +263,34 @@ impl ArcState {
         let delta = edges.error(pilot.as_ref().map(|p| &p.edges), radius) - drift;
         let error = start as f64 + b.base as f64 + delta.clamp(-2., 2.) - self.sample;
         let sample = (self.sample + error * if first { 1. } else { loops.dll_gain }).max(0.);
-        let estimate = cm_power.cn0().max(1.);
+        let estimate = self
+            .power_window
+            .mean(cm_power.cn0().max(1.), config.cn0_window);
         self.cn0 = if first {
             estimate
         } else {
             (1. - loops.cn0_alpha) * self.cn0 + loops.cn0_alpha * estimate
         };
+        if 10. * self.cn0.log10() < config.min_tracking_cn0 {
+            return None;
+        }
+        // Use the same aligned CM integration as tracking. Drop two chips at
+        // either end for every tap so no delay crosses a data transition.
+        let profile = config.profile.measure(false, |delay| {
+            let mut osc = C::from_polar(1., -origin) * rot * rot;
+            let mut z = C::default();
+            for (i, &sign) in cm.iter().enumerate().take(CHIPS - 2).skip(2) {
+                let j = (start + i * CHIP).wrapping_add_signed(delay);
+                z += b.slot(j) * osc * f64::from(sign);
+                osc *= rot;
+            }
+            z.norm()
+        });
         if !first {
             self.hz += 0.075 * phase_error / (TAU * 0.02) + 0.015 * df;
         }
-        let next = sample + PERIOD as f64 * (1. - self.hz / SPEC.carrier_hz as f64);
+        let aiding_hz = if config.carrier_aiding { self.hz } else { 0. };
+        let next = sample + PERIOD as f64 * (1. - aiding_hz / SPEC.carrier_hz as f64);
         let advance = phase_error * if first { 1. } else { loops.carrier_gain }
             + TAU * self.hz * (next - self.sample) / SAMPLE_RATE as f64;
         let previous = self.cl_nco.take();
@@ -298,6 +314,7 @@ impl ArcState {
         self.sample = next;
         Some((
             Symbol {
+                profile,
                 prn,
                 sample,
                 soft: if first {

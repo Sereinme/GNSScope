@@ -9,7 +9,7 @@ use crate::pvt::atmosphere::{klobuchar_iono, saastamoinen_trop};
 use crate::pvt::coords::{ecef_to_lla, lla_to_ecef, Ecef};
 use crate::pvt::pseudorange::Pseudorange;
 use crate::pvt::satpos::satellite_position;
-use crate::receiver::CnavLoops;
+use crate::receiver::{CnavConfig, CnavLoops};
 use nalgebra::{DMatrix, DVector, Matrix3, Matrix4, Vector4};
 
 const C_LIGHT: f64 = 299_792_458.0;
@@ -347,13 +347,17 @@ fn q5_weight_preserves_calibration_and_follows_the_tracking_loop() {
 pub(crate) fn solve_l5(
     ranges: &[Pseudorange],
     satellites: &std::collections::BTreeMap<u8, (super::SatPos, &IonoParams)>,
-    loops: CnavLoops,
+    options: CnavConfig,
 ) -> PvtSolution {
+    let mut config = q5_config(options.loops);
+    if !options.raim {
+        config.raim_max_exclusions = 0;
+    }
     solve_model(
         ranges,
         Model::L2c(satellites, L2cWeights::Q5),
         [0.; 3],
-        &q5_config(loops),
+        &config,
     )
 }
 
@@ -362,23 +366,26 @@ fn solve_l2c(
     ranges: &[Pseudorange],
     satellites: &std::collections::BTreeMap<u8, (super::SatPos, &IonoParams)>,
 ) -> PvtSolution {
-    solve_l2c_with_loops(ranges, satellites, CnavLoops::L2C)
+    solve_l2c_with_loops(ranges, satellites, CnavConfig::l2c())
 }
 
 pub(crate) fn solve_l2c_with_loops(
     ranges: &[Pseudorange],
     satellites: &std::collections::BTreeMap<u8, (super::SatPos, &IonoParams)>,
-    loops: CnavLoops,
+    options: CnavConfig,
 ) -> PvtSolution {
-    let config = l2c_screening_config();
+    let mut config = l2c_screening_config();
+    let redundancy = config.raim_max_exclusions;
+    if !options.raim {
+        config.raim_max_exclusions = 0;
+    }
     let screened = solve_model(
         ranges,
         Model::L2c(satellites, L2cWeights::Screening),
         [0.0; 3],
         &config,
     );
-    if ranges.len() <= 4 + config.raim_max_exclusions || !clean_l2c_fit(&screened, ranges, &config)
-    {
+    if ranges.len() <= 4 + redundancy || !clean_l2c_fit(&screened, ranges, &config) {
         return screened;
     }
 
@@ -387,7 +394,7 @@ pub(crate) fn solve_l2c_with_loops(
     // so covariance, residuals and per-channel weights describe that fit.
     let cm = solve_wls_once(
         ranges,
-        Model::L2c(satellites, L2cWeights::Cm(loops)),
+        Model::L2c(satellites, L2cWeights::Cm(options.loops)),
         0.0,
         0.0,
         0.0,
@@ -1264,6 +1271,35 @@ mod tests {
         ranges[0].pseudorange_m += 180.;
         let old = screen(&ranges);
         assert_eq!(old.excluded_prns, [1]);
+        for fifth in [false, true] {
+            let solve = |raim| {
+                if fifth {
+                    solve_l5(
+                        &ranges,
+                        &sats,
+                        CnavConfig {
+                            raim,
+                            ..CnavConfig::l5()
+                        },
+                    )
+                } else {
+                    solve_l2c_with_loops(
+                        &ranges,
+                        &sats,
+                        CnavConfig {
+                            raim,
+                            ..CnavConfig::l2c()
+                        },
+                    )
+                }
+            };
+            let protected = solve(true);
+            assert_eq!(protected.excluded_prns, [1]);
+            assert!(l2c_acceptable(&protected));
+            let unprotected = solve(false);
+            assert!(unprotected.excluded_prns.is_empty());
+            assert!(!l2c_acceptable(&unprotected));
+        }
         let guarded = solve_l2c(&ranges, &sats);
         assert_eq!(guarded.excluded_prns, old.excluded_prns);
         assert_eq!(guarded.ecef, old.ecef);

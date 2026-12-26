@@ -1,20 +1,75 @@
 //! Desktop L5 runs publish an event stream and an epoch stream. The SQLite
 //! tail is independent evidence even for V01, which has no payload checksums.
 use super::{Epoch, Number, Snapshot, sidecar};
-use gnss_core::l5::{
-    FS,
-    archive::{DEFAULT_SPAN, Reader},
-};
+use gnss_core::l5::archive::Reader;
+#[cfg(test)]
+use gnss_core::l5::{FS, archive::DEFAULT_SPAN};
 use std::{
     io::{self, Read, Write},
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
 };
 
+#[cfg(test)]
 const STEP: u64 = FS / 5;
 
 #[cfg(test)]
 mod v01;
+
+#[test]
+fn replay_checks_each_stream_clock_even_with_a_matching_tail_and_seal_tags() -> io::Result<()> {
+    use gnss_core::l5::archive::Writer;
+    let root = crate::archive::test_directory("clock");
+    std::fs::create_dir_all(&root)?;
+    let library = root.join("runs.sqlite3");
+    // A one-sample file gives all the clocks the same publication and payload.
+    let tail = Epoch {
+        sample: 1,
+        processed_samples: 1,
+        status: "tracking".into(),
+        l5_health_policy: None,
+        candidates: None,
+        profile_grid: None,
+        receiver_time: None,
+        gps_time: None,
+        solution: None,
+        velocity: None,
+        channels: vec![],
+    };
+    let rate = 2 * FS;
+    let clock = (rate, STEP);
+    for (i, (events, rows)) in [
+        (clock, clock),
+        (clock, (rate, STEP * 2)),
+        ((rate, STEP * 2), clock),
+        (clock, (FS, STEP)),
+        ((FS, STEP), clock),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = i as u64 + 1;
+        let dir = sidecar(&library, id);
+        let write = |path: &Path, (hz, step), bytes: &[u8]| -> io::Result<()> {
+            let mut writer = Writer::with_clock(path, rate * 3, step, hz)?;
+            writer.push(1, bytes)?;
+            writer.finish(1)
+        };
+        write(&dir, events, b"1,epoch,0,false\n")?;
+        write(&dir.join("epochs"), rows, &serde_json::to_vec(&tail)?)?;
+        let snapshot = Snapshot {
+            l5: true,
+            archive_id: Some(id),
+            rate_hz: Some(rate),
+            output_ms: Some(100),
+            seals: seals(&dir, rate)?,
+            epochs: vec![tail.clone()],
+            ..Default::default()
+        };
+        assert_eq!(snapshot.check_archive(&library, None).is_ok(), i == 0);
+    }
+    std::fs::remove_dir_all(root)
+}
 
 fn invalid() -> io::Error {
     io::Error::new(
@@ -25,12 +80,12 @@ fn invalid() -> io::Error {
 
 // Reader::open validates each seal's CRC and terminal index. Keep the two
 // independent seal tags in order, so replacing even an entire archive fails.
-pub(super) fn seals(dir: &Path) -> io::Result<Option<[u64; 2]>> {
-    fn tag(path: &Path) -> io::Result<Option<u64>> {
+pub(super) fn seals(dir: &Path, rate: u64) -> io::Result<Option<[u64; 2]>> {
+    fn tag(path: &Path, rate: u64) -> io::Result<Option<u64>> {
         let mut file = std::fs::File::open(path.join("complete"))?;
         let mut header = [0; 32];
         file.read_exact(&mut header)?;
-        if header[8..16] != DEFAULT_SPAN.to_le_bytes() {
+        if header[8..16] != (rate * 3).to_le_bytes() {
             return Err(invalid());
         }
         match (&header[..8], file.metadata()?.len()) {
@@ -40,10 +95,15 @@ pub(super) fn seals(dir: &Path) -> io::Result<Option<[u64; 2]>> {
                 file.read_exact(&mut suffix)?;
                 Ok(Some(u64::from_le_bytes(suffix[8..].try_into().unwrap())))
             }
+            (b"GNSL5V03", 64) => {
+                let mut suffix = [0; 32];
+                file.read_exact(&mut suffix)?;
+                Ok(Some(u64::from_le_bytes(suffix[24..].try_into().unwrap())))
+            }
             _ => Err(invalid()),
         }
     }
-    match (tag(dir)?, tag(&dir.join("epochs"))?) {
+    match (tag(dir, rate)?, tag(&dir.join("epochs"), rate)?) {
         (None, None) => Ok(None),
         (Some(a), Some(b)) => Ok(Some([a, b])),
         _ => Err(invalid()),
@@ -54,6 +114,8 @@ pub(crate) struct Indexed {
     events: Reader,
     rows: Reader,
     policy: Option<super::L5Policy>,
+    profile_grid: Option<(usize, usize)>,
+    candidates: bool,
     tail: Vec<u8>,
     legacy: bool,
 }
@@ -70,8 +132,12 @@ impl Snapshot {
         let events = Reader::open(&dir)?;
         let rows = Reader::open(&dir.join("epochs"))?;
         if events.samples() != rows.samples()
+            || events.rate() != self.rate()
+            || rows.rate() != self.rate()
+            || events.step() != self.step()
+            || rows.step() != self.step()
             || !self.valid(rows.samples())
-            || seals(&dir)? != self.seals
+            || seals(&dir, self.rate())? != self.seals
         {
             return Err(invalid());
         }
@@ -79,6 +145,8 @@ impl Snapshot {
             events,
             rows,
             policy: self.epochs[0].l5_health_policy,
+            profile_grid: self.epochs[0].profile_grid,
+            candidates: self.epochs[0].candidates.is_some(),
             tail: serde_json::to_vec(&self.epochs[0])?,
             legacy: self.seals.is_none(),
         })
@@ -104,13 +172,13 @@ impl Snapshot {
         let mut from = if replay.is_some() {
             0
         } else {
-            (end - 1) / STEP * STEP
+            (end - 1) / self.step() * self.step()
         };
         while from < end {
             if replay.is_some_and(|c| c.load(Ordering::Acquire)) {
                 return Err(io::ErrorKind::Interrupted.into());
             }
-            let through = (from + DEFAULT_SPAN * 10).min(end);
+            let through = (from + self.rate() * 30).min(end);
             reader.epochs(from, through, |_| Ok(()))?;
             from = through;
         }
@@ -125,6 +193,12 @@ pub(crate) fn open_l5(id: u64) -> io::Result<Indexed> {
 }
 
 impl Indexed {
+    pub(crate) fn rate(&self) -> u64 {
+        self.rows.rate()
+    }
+    pub(crate) fn step(&self) -> u64 {
+        self.rows.step()
+    }
     pub(crate) fn samples(&self) -> u64 {
         self.rows.samples()
     }
@@ -154,22 +228,26 @@ impl Indexed {
         mut emit: impl FnMut(Epoch, &[u8]) -> io::Result<()>,
     ) -> io::Result<()> {
         let end = self.samples();
+        let step = self.step();
         if from >= through || through > end {
             return Err(invalid());
         }
         // Stage one 3 s block at most. Do not hand a mismatched publication to
         // the UI or a streaming exporter before the independent checks pass.
         while from < through {
-            let stop = ((from / DEFAULT_SPAN + 1) * DEFAULT_SPAN).min(through);
-            let mut previous = from / STEP * STEP;
+            let span = self.rate() * 3;
+            let stop = ((from / span + 1) * span).min(through);
+            let mut previous = from / step * step;
             let mut block = Vec::new();
             self.rows.visit(from, stop, |sample, bytes| {
-                if sample != (previous + STEP).min(end) {
+                if sample != (previous + step).min(end) {
                     return Err(invalid());
                 }
                 let epoch: Epoch = serde_json::from_slice(bytes)?;
                 if epoch.sample != sample
                     || epoch.l5_health_policy != self.policy
+                    || epoch.profile_grid != self.profile_grid
+                    || epoch.candidates.is_some() != self.candidates
                     || !epoch.valid(sample, true, true)
                 {
                     return Err(invalid());
@@ -181,7 +259,7 @@ impl Indexed {
                 previous = sample;
                 Ok(())
             })?;
-            if previous != if stop == end { end } else { stop / STEP * STEP } {
+            if previous != if stop == end { end } else { stop / step * step } {
                 return Err(invalid());
             }
             let mut epochs = block.iter();

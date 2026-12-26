@@ -6,6 +6,8 @@
 //! per segment: begin, end, first sample, last sample, records CRC, entry CRC.
 //! The entry CRC also covers the archive nonce, span and zero-based ordinal.
 //! `complete` contains magic, span, last sample, byte length, nonce, CRC.
+//! Non-default clocks use V03, adding a sample step and file rate before the seal CRC.
+//! All nonterminal V03 samples must follow that grid exactly.
 //! CRC-64/ECMA-182 detects accidental corruption, not malicious re-signing.
 //! A visit costs two passes over the intersected segments (V01 adds one
 //! neighbor per side), independent of the number of other segments. A caller
@@ -23,6 +25,14 @@ const LIMIT: usize = 4 * 1024 * 1024;
 const STEP: u64 = FS / 5;
 const ENTRY: u64 = 48;
 const V2: &[u8; 8] = b"GNSL5V02";
+const V3: &[u8; 8] = b"GNSL5V03";
+
+fn valid_step(step: u64, rate: u64) -> bool {
+    (22_000_000..=80_000_000).contains(&rate)
+        && rate.is_multiple_of(1000)
+        && (rate / 50..=rate * 3).contains(&step)
+        && step.is_multiple_of(rate / 50)
+}
 
 const TABLE: [u64; 256] = {
     let mut table = [0; 256];
@@ -96,6 +106,8 @@ pub struct Writer {
     index: BufWriter<File>,
     data: BufWriter<File>,
     span: u64,
+    step: u64,
+    rate: u64,
     last: u64,
     segment: u64,
     offset: u64,
@@ -108,7 +120,14 @@ pub struct Writer {
 impl Writer {
     /// Creates a new directory exclusively, never resuming an interrupted run.
     pub fn create(dir: &Path, span: u64) -> io::Result<Self> {
-        if span < STEP {
+        Self::with_step(dir, span, STEP)
+    }
+    /// Step and span count file samples. This constructor assumes the native rate.
+    pub fn with_step(dir: &Path, span: u64, step: u64) -> io::Result<Self> {
+        Self::with_clock(dir, span, step, FS)
+    }
+    pub fn with_clock(dir: &Path, span: u64, step: u64, rate: u64) -> io::Result<Self> {
+        if !valid_step(step, rate) || span < step {
             return Err(invalid());
         }
         fs::create_dir(dir)?;
@@ -117,6 +136,8 @@ impl Writer {
             index: BufWriter::new(File::create_new(dir.join("offsets"))?),
             data: BufWriter::new(File::create_new(dir.join("records"))?),
             span,
+            step,
+            rate,
             last: 0,
             segment: 0,
             offset: 0,
@@ -157,7 +178,8 @@ impl Writer {
         }
         self.failed = true;
         if sample <= self.last
-            || sample - self.last > STEP
+            || sample - self.last > self.step
+            || (self.step != STEP || self.rate != FS) && !self.last.is_multiple_of(self.step)
             || payload.len() > LIMIT
             || payload.is_empty()
         {
@@ -295,26 +317,36 @@ impl Writer {
             self.last,
             self.offset,
             Some(self.nonce),
+            self.step,
+            self.rate,
         )?
         .verify()?;
         #[cfg(unix)]
         sync_directory(&self.dir)?;
         // Exclusive creation reserves the name, not the commit. A reader
-        // requires the exact V02 length and a valid trailing CRC. Never retry
+        // requires the exact seal length and a valid trailing CRC. Never retry
         // by truncating or replacing a competing or interrupted marker.
         let mut f = File::create_new(self.dir.join("complete"))?;
+        let magic = if self.step == STEP && self.rate == FS {
+            V2
+        } else {
+            V3
+        };
         let fields = [
-            u64::from_le_bytes(*V2),
+            u64::from_le_bytes(*magic),
             self.span,
             self.last,
             self.offset,
             self.nonce,
+            self.step,
+            self.rate,
         ];
-        write_words(&mut f, &fields)?;
+        let fields = &fields[..if magic == V2 { 5 } else { 7 }];
+        write_words(&mut f, fields)?;
         f.sync_all()?;
         // Publication occurs when the checksum is fully visible. A later
         // sync error means durability is unknown, not permission to overwrite.
-        write_words(&mut f, &[checksum(&fields)])?;
+        write_words(&mut f, &[checksum(fields)])?;
         f.sync_all()?;
         #[cfg(unix)]
         sync_directory(&self.dir)?;
@@ -343,6 +375,8 @@ pub struct Reader {
     index: BufReader<File>,
     data: BufReader<File>,
     span: u64,
+    step: u64,
+    rate: u64,
     last: u64,
     size: u64,
     nonce: Option<u64>,
@@ -364,27 +398,47 @@ impl Reader {
         let mut magic = [0; 8];
         f.read_exact(&mut magic)?;
         let (span, last, size) = (word(&mut f)?, word(&mut f)?, word(&mut f)?);
-        let nonce = match (&magic, f.metadata()?.len()) {
-            (b"GNSL5V01", 32) => None,
-            (V2, 48) => {
+        let (nonce, step, rate) = match (&magic, f.metadata()?.len()) {
+            (b"GNSL5V01", 32) => (None, STEP, FS),
+            (V2, 48) | (V3, 64) => {
                 let id = word(&mut f)?;
-                if word(&mut f)? != checksum(&[u64::from_le_bytes(magic), span, last, size, id]) {
+                let step = if &magic == V3 { word(&mut f)? } else { STEP };
+                let rate = if &magic == V3 { word(&mut f)? } else { FS };
+                let fields = [u64::from_le_bytes(magic), span, last, size, id, step, rate];
+                if (&magic == V3 && step == STEP && rate == FS)
+                    || word(&mut f)? != checksum(&fields[..if &magic == V2 { 5 } else { 7 }])
+                {
                     return Err(invalid());
                 }
-                Some(id)
+                (Some(id), step, rate)
             }
             _ => return Err(invalid()),
         };
-        Self::files(dir, span, last, size, nonce)
+        Self::files(dir, span, last, size, nonce, step, rate)
     }
-    fn files(dir: &Path, span: u64, last: u64, size: u64, nonce: Option<u64>) -> io::Result<Self> {
-        if span < STEP || last == 0 || size < 17 || size > i64::MAX as u64 {
+    fn files(
+        dir: &Path,
+        span: u64,
+        last: u64,
+        size: u64,
+        nonce: Option<u64>,
+        step: u64,
+        rate: u64,
+    ) -> io::Result<Self> {
+        if !valid_step(step, rate)
+            || span < step
+            || last == 0
+            || size < 17
+            || size > i64::MAX as u64
+        {
             return Err(invalid());
         }
         let mut reader = Self {
             index: BufReader::new(File::open(dir.join("offsets"))?),
             data: BufReader::new(File::open(dir.join("records"))?),
             span,
+            step,
+            rate,
             last,
             size,
             nonce,
@@ -454,12 +508,26 @@ impl Reader {
     pub fn samples(&self) -> u64 {
         self.last
     }
+    pub fn step(&self) -> u64 {
+        self.step
+    }
+    pub fn rate(&self) -> u64 {
+        self.rate
+    }
+    fn valid_next(&self, prev: u64, next: u64) -> bool {
+        next > prev
+            && next - prev <= self.step
+            && next <= self.last
+            && ((self.step == STEP && self.rate == FS)
+                || (prev.is_multiple_of(self.step)
+                    && (next == self.last || next.is_multiple_of(self.step))))
+    }
     /// Full sequential integrity check, including segments outside any viewport.
     pub fn verify(&mut self) -> io::Result<()> {
         self.lengths()?;
         self.scan(0, self.last, None)
     }
-    /// Query (from, through] in complex samples. Validate every touched segment
+    /// Query (from, through] in file samples. Validate every touched segment
     /// and its boundaries before emitting anything. A successful visit makes no
     /// integrity claim about distant segments. Use `verify` for that purpose.
     pub fn visit(
@@ -507,9 +575,7 @@ impl Reader {
                 }
                 let t = word(&mut self.data)?;
                 let len = word(&mut self.data)?;
-                if t <= prev
-                    || t - prev > STEP
-                    || t > self.last
+                if !self.valid_next(prev, t)
                     || (t - 1) / self.span != i
                     || !(1..=LIMIT as u64).contains(&len)
                     || len > s.end - pos - 16
@@ -542,9 +608,7 @@ impl Reader {
             let right = self.entry(stop + 1)?;
             let next = word(&mut self.data)?;
             if right.begin != pos
-                || next <= prev
-                || next - prev > STEP
-                || next > self.last
+                || !self.valid_next(prev, next)
                 || (next - 1) / self.span != stop + 1
                 || (self.nonce.is_some() && next != right.first)
             {
