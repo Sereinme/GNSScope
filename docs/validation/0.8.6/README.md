@@ -83,6 +83,18 @@ The [candidate source](https://github.com/Sereinme/GNSScope/commit/ec8d154683009
 
 实录中，G31 在 2.081 秒未确认锁定，原始通道可查看相关点，三项 SQM 均留空。单步至 2.085 秒，Δ ratio 恢复为 +0.09031。相邻历元的峰形变化及两颗卫星的逐行复算见[相关峰验收](tracking.md)。全段实录默认保存 22,369 条峰形，快照体积增加 24.1%。在本机三轮交错测试中，并行处理耗时中位数增加约 7.6%。
 
+## Sliding controls · 按钮滑动反馈
+
+[Issue #297](https://github.com/Sereinme/GNSScope/issues/297) covers the selection background and switch thumb. The [implementation](https://github.com/Sereinme/GNSScope/pull/298) keeps the label and hit target in place. The background travels for 180 ms and the switch thumb for 150 ms. The selected value changes on activation. Reduce Motion moves both to their destination immediately.
+
+![Six native frames showing the Chinese analysis tabs and the English acquisition view selector](sliding-controls.png)
+
+左列为 540 × 520 窗口的“总览 → 跟踪”，右列为 1568 × 900 窗口的“2D → Scan summary”。从上到下依次为松开前一帧、松开当帧，以及约 17、50、83、183 ms 后的画面。左侧背景的横坐标从 14.00 点移至 190.77 点，右侧背景的宽度从 32.38 点变为 100.07 点。
+
+We rendered 20 consecutive frames at 60 Hz and 2× scale in each of 64 cases. Both languages and both themes covered forward and reverse tab changes, acquisition modes, settings navigation, language and switches at two sizes. The wide workbench also covered the inspector, signal selection, C/N₀ views and tracking metrics. All 1,280 frames showed one visible indicator in the tested group. The checks compared its pixels with its presented bounds, checked visible text in 4,960 label regions and verified the selection in the accessibility tree on the release frame. Entering About kept the sidebar mounted.
+
+The [control tests](../../../crates/gnsscope/src/workbench/controls/tests.rs) exercise interrupted slides, repeated clicks, replay steps, keyboard focus, both kinds of switches and Reduce Motion. The [split view test](../../../crates/gnsscope/src/workspace/tests.rs) changes the tracking metric in one pane while checking the other, then switches panes at minimum width. To reproduce the desktop checks, run `cargo build --release --locked -p gnsscope` and `python3 -B scripts/qa.py source desktop`. The additional pixel sweep used the same native renderer with `--frames 20 --fps 60 --start 1.45 --scale 2` and pointer release at 1.5 s.
+
 ## Research figures · 科研图表
 
 The [native export check](../../../scripts/check-u4-export.py) restored a G28 preset after restart. It used 40–70 s on X, 20–55 dB-Hz on Y, grayscale, bold lines and no grid. The five-format export included 770 CSV rows. A separate batch produced ten SVG files. The C/N₀ SVGs matched byte for byte. The trajectory retained meter axes. A second batch preserved an existing height plot, recorded one conflict and wrote nine files. A pre-existing manifest stopped the batch. Unit tests covered write failures and cancellation. Recomputing the ten-figure HTML report reproduced every byte.

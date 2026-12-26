@@ -30,7 +30,7 @@ pub(super) fn tabs(state: &State, run: &Run, t: Theme) -> El {
         ),
     ] {
         let active = configuration == inspector.configuration;
-        let tab = text_segment(t, key, name, active)
+        let tab = text_segment(t, "inspector-tabs", key, name, active)
             .role("tab")
             .focus_selected(active);
         tabs = tabs.child(activate_button(tab, move |s, _| {

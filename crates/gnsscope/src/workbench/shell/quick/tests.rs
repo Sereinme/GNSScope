@@ -181,16 +181,24 @@ fn quick_commands_submit_on_the_current_history_in_a_compact_workbench() {
         jump(&mut rt, query);
         assert!(rt.state.page == Page::Tracking);
         assert_eq!(rt.state.focus_prn, Some(prn));
-        let active = element(&rt, &format!("tracking-metric-{metric}"));
+        let active = element(&rt, &format!("tracking-metric-{metric}-selection"));
         let satellite = element(&rt, &format!("tracking-prn-group-g{prn:02}"));
         assert!(active.border_color.is_some(), "{query}");
-        assert_eq!(active.fill, element(&rt, "view-tracking").fill, "{query}");
+        assert_eq!(
+            active.fill,
+            element(&rt, "view-tracking-selection").fill,
+            "{query}"
+        );
         assert_ne!(active.border_color, satellite.border_color, "{query}");
         assert_ne!(
             satellite.border_color,
             element(&rt, "tracking-prn-group-g03").border_color
         );
         for other in (0..4).filter(|&i| i != metric) {
+            assert!(
+                rt.presented(&format!("tracking-metric-{other}-selection"))
+                    .is_none()
+            );
             assert!(
                 element(&rt, &format!("tracking-metric-{other}"))
                     .border_color

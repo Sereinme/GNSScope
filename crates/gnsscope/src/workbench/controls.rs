@@ -1,6 +1,9 @@
 //! Workbench buttons, exclusive choices, independent legend items and PRNs.
 use super::{CONTROL_RADIUS, CONTROL_SIZE, ITEM_GAP, NAV_DETAIL, RELATED_GAP, Theme, literal};
-use rune::{Anim, Color, Cursor, Curve, Easing, El, row};
+use rune::{Anim, Color, Cursor, Curve, Easing, El, Transition, el, row};
+
+#[cfg(test)]
+mod tests;
 
 const INSET: f32 = 2.;
 pub(super) const HEIGHT: f32 = CONTROL_SIZE - 2. * INSET;
@@ -247,20 +250,67 @@ pub(super) fn segment_bar(t: Theme) -> El {
         .fill(t.subtle())
 }
 
-pub(super) fn segment_item(t: Theme, selected: bool) -> El {
-    ButtonStyle::segment(selected)
+fn segment_item(t: Theme, style: ButtonStyle) -> El {
+    style
         .row(t, false)
-        .checked(selected)
         .h(HEIGHT)
         .gap(ITEM_GAP)
         .center()
         .px(RELATED_GAP)
 }
 
-/// Callers supply the localized label and the action, including keyboard routing.
-pub(super) fn text_segment(t: Theme, key: impl Into<String>, title: &str, selected: bool) -> El {
-    segment_item(t, selected)
+/// Rune matches across the window, so each simultaneous group (including the
+/// other analysis pane) needs its own id. Only the decoration changes parents.
+/// Append it last to keep unkeyed labels and icons at their original indices.
+pub(super) fn sliding(
+    control: El,
+    t: Theme,
+    group: &str,
+    key: impl Into<String>,
+    selected: bool,
+) -> El {
+    let key = key.into();
+    let control = control.checked(selected);
+    if !selected {
+        return control
+            .key(key)
+            .hover(t.ink.alpha(0.035))
+            .press(t.ink.alpha(0.055));
+    }
+    let mut indicator = surface(el(), t, true)
+        .key(format!("{key}-selection"))
+        .absolute(0., 0.)
+        .w_full()
+        .h_full()
+        .inert()
+        .a11y_hidden()
+        .transition(Transition::none())
+        .paint_order(-1);
+    if !t.reduced_motion {
+        // Rune carries the previous velocity into a handover. Ease out early
+        // enough for a second click to redirect a long slide promptly.
+        indicator = indicator
+            .animated_changes()
+            .matched(group)
+            .matched_in_place()
+            .matched_motion(Curve::tween(0.18, Easing::cubic(0.25, 0.65, 0.4, 1.)));
+    }
+    // Paint the destination underneath its siblings too, so a slide in either
+    // direction stays behind every label, even across wrapped rows.
+    control
         .key(key)
+        .hover(Color::TRANSPARENT)
+        .press(Color::TRANSPARENT)
+        .paint_order(-1)
+        .child(indicator)
+}
+
+pub(super) fn segment_target(t: Theme) -> El {
+    segment_item(t, ButtonStyle::Plain)
+}
+
+fn labeled(control: El, t: Theme, title: &str, selected: bool) -> El {
+    control
         .label(title)
         .a11y_value(if selected {
             crate::i18n::tr("Selected")
@@ -270,4 +320,32 @@ pub(super) fn text_segment(t: Theme, key: impl Into<String>, title: &str, select
         .child(
             literal(title, NAV_DETAIL, if selected { t.ink } else { t.muted }).group_color(t.ink),
         )
+}
+
+/// Independent checkboxes can be on together and have no shared selection.
+pub(super) fn text_toggle(t: Theme, key: &str, title: &str, checked: bool) -> El {
+    labeled(
+        segment_item(t, ButtonStyle::segment(checked)),
+        t,
+        title,
+        checked,
+    )
+    .key(key)
+    .checked(checked)
+}
+
+pub(super) fn text_segment(
+    t: Theme,
+    group: &str,
+    key: impl Into<String>,
+    title: &str,
+    selected: bool,
+) -> El {
+    sliding(
+        labeled(segment_target(t), t, title, selected),
+        t,
+        group,
+        key,
+        selected,
+    )
 }

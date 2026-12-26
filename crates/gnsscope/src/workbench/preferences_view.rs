@@ -51,17 +51,16 @@ fn rail(s: &SettingsWindow, t: Theme, width: f32) -> El {
     for (section, key, title, icon) in SECTIONS {
         let active = section == s.section;
         let ink = if active { t.ink } else { t.muted };
-        let tab = ButtonStyle::segment(active)
+        let tab = ButtonStyle::Plain
             .row(t, false)
-            .key(key)
             .role("tab")
-            .checked(active)
             .label(i18n::tr(title))
             .h(32.)
             .px(RELATED_GAP)
             .gap(RELATED_GAP)
             .child(icon.draw(16., if active { t.cyan } else { ink }))
             .child(label(title, NAV_LABEL, ink).group_color(t.ink));
+        let tab = controls::sliding(tab, t, "settings-navigation", key, active);
         tabs = tabs.child(activate_control(tab, move |s: &mut SettingsWindow, _| {
             s.navigate(section)
         }));
@@ -139,7 +138,7 @@ fn choice<T: Copy + Eq + 'static>(
     let mut group = segment_bar(t).key(key).role("radiogroup").label(title);
     for &(value, id, name) in choices {
         let active = value == selected;
-        let control = text_segment(t, id, name, active).role("radio");
+        let control = text_segment(t, key, id, name, active).role("radio");
         group = group.child(activate_control(
             control,
             move |s: &mut SettingsWindow, tx| s.change(tx, |p| change(p, value)),
@@ -179,7 +178,7 @@ fn switch(
                 .child(label(title, UI_BODY, t.ink).wrap())
                 .children((!detail.is_empty()).then(|| label(detail, BODY, t.quiet).wrap())),
         )
-        .child(switch_indicator(t, enabled));
+        .child(switch_indicator(t, key, enabled));
     activate_control(toggle, move |s: &mut SettingsWindow, tx| s.change(tx, edit))
 }
 
@@ -486,6 +485,8 @@ pub(crate) fn view(s: &SettingsWindow, cx: &mut Cx<SettingsWindow>) -> El {
             .child(header)
             .child(
                 row()
+                    // The About backdrop inserts a sibling before this row.
+                    .key("settings-content")
                     .grow(1.)
                     .min_h(0.)
                     .child(rail(s, t, width))

@@ -608,9 +608,8 @@ fn styling(s: &State, t: Theme, body: El, axes: String, options: Option<Options>
         ),
         ("paper-grid", l.choose("Grid", "网格"), !p.style.hide_grid),
     ] {
-        let toggle = text_segment(t, key, name, checked)
-            .role("checkbox")
-            .checked(checked);
+        let toggle =
+            crate::workbench::controls::text_toggle(t, key, name, checked).role("checkbox");
         style = style.child(activate_button(toggle, move |s, _| {
             let v = &mut s.paper.style;
             match key {

@@ -327,7 +327,7 @@ fn example_guide(s: &State, t: Theme, sidebar: bool) -> El {
         .child(el().w_full().h(1.).fill(t.separator))
 }
 
-fn pane_selector(s: &State, side: Side, t: Theme) -> El {
+fn pane_selector(s: &State, side: Side, t: Theme, switcher: bool) -> El {
     let pane = s.analysis(side);
     let active = s.active_side() == side;
     let (key, title) = match side {
@@ -345,13 +345,12 @@ fn pane_selector(s: &State, side: Side, t: Theme) -> El {
         |prn| format!("{} · G{prn:02}", i18n::tr(page)),
     );
     let ink = if active { t.ink } else { t.muted };
-    ButtonStyle::segment(active)
+    // Wide panes have separate clipped headers. The compact switcher shares a track.
+    let control = ButtonStyle::segment(active && !switcher)
         .row(t, false)
-        .key(key)
         .label(format!("{} · {title_text}", i18n::tr(title)))
         .help(i18n::tr(title))
         .help_delay(HELP_DELAY)
-        .checked(active)
         .h(PANE_HEADER_HEIGHT)
         .min_w(0.)
         .px(RELATED_GAP)
@@ -365,7 +364,12 @@ fn pane_selector(s: &State, side: Side, t: Theme) -> El {
             .draw(16., if active { t.cyan } else { ink }),
         )
         .child(literal(title_text, UI_BODY, ink).truncate())
-        .on_press(move |s: &mut State| s.activate_side(side))
+        .on_press(move |s: &mut State| s.activate_side(side));
+    if switcher {
+        controls::sliding(control, t, "analysis-pane-switcher", key, active)
+    } else {
+        control.key(key).checked(active)
+    }
 }
 
 fn pane_bar(s: &State, side: Side, t: Theme, switcher: bool) -> El {
@@ -382,11 +386,11 @@ fn pane_bar(s: &State, side: Side, t: Theme, switcher: bool) -> El {
         .border_sides([0., 0., 1., 0.], t.separator);
     let bar = if switcher {
         bar.key("analysis-pane-switcher")
-            .child(pane_selector(s, Side::Left, t).shrink())
-            .child(pane_selector(s, Side::Right, t).shrink())
+            .child(pane_selector(s, Side::Left, t, true).shrink())
+            .child(pane_selector(s, Side::Right, t, true).shrink())
             .child(el().grow(1.))
     } else {
-        bar.child(pane_selector(s, side, t).grow(1.))
+        bar.child(pane_selector(s, side, t, false).grow(1.))
     };
     bar.children(s.analysis(side).focus_prn.map(|_| {
         icon_button(
@@ -900,8 +904,7 @@ fn page_bar(s: &State, t: Theme, width: f32) -> El {
         .flex_wrap();
     for (page, key, title) in Page::ALL {
         let active = s.page == page && !s.transport.event_log;
-        let control = controls::segment_item(t, active)
-            .key(key)
+        let control = controls::segment_target(t)
             .role("tab")
             .label(i18n::tr(title))
             .a11y_value(if active {
@@ -914,6 +917,7 @@ fn page_bar(s: &State, t: Theme, width: f32) -> El {
                 icons.then(|| Icon::page(page).draw(15., if active { t.cyan } else { t.muted })),
             )
             .child(label(title, style, if active { t.ink } else { t.muted }).group_color(t.ink));
+        let control = controls::sliding(control, t, "analysis-tabs", key, active);
         tabs = tabs.child(
             activate_button(control, move |s, _| s.choose_page(page)).on_secondary_press(
                 move |s: &mut State, point, tx| {
@@ -1989,13 +1993,22 @@ mod tests {
 
             let tabs = element(&rt, "analysis-tabs");
             let tab = element(&rt, "view-overview");
-            let selected = element(&rt, "cn0-mode-rows").fill;
+            let selected = element(&rt, "cn0-mode-rows-selection").fill;
+            let indicator = element(&rt, "view-overview-selection");
+            assert_eq!(indicator.rect, tab.rect);
+            assert!(indicator.inert && !indicator.focusable);
             assert_eq!(tabs.role, "tablist");
             assert_eq!(tabs.rect[0], nav.rect[0] + PANEL_INSET);
             assert_eq!(tabs.rect[3], CONTROL_SIZE);
-            assert_eq!((tab.fill, tab.radius), (selected, CONTROL_RADIUS));
-            assert_ne!(tab.fill, tabs.fill);
-            assert_eq!(tab.border_color, Some(theme(rt.state.ui, true).outline()));
+            assert_eq!(
+                (indicator.fill, indicator.radius),
+                (selected, CONTROL_RADIUS)
+            );
+            assert_ne!(indicator.fill, tabs.fill);
+            assert_eq!(
+                indicator.border_color,
+                Some(theme(rt.state.ui, true).outline())
+            );
             assert!(tab.focusable);
             assert_eq!(tab.rect[0], tabs.rect[0] + 2.);
             assert_eq!(tab.rect[3], controls::HEIGHT);
@@ -2054,11 +2067,12 @@ mod tests {
                 Some("view-iq")
             );
             assert_eq!(rt.cursor(), Cursor::Pointer);
-            assert_eq!(element(&rt, "view-overview").fill, selected);
+            assert_eq!(element(&rt, "view-overview-selection").fill, selected);
             tap(&mut rt, "view-iq");
             assert!(rt.state.page == Page::Signal);
             settle(&mut rt);
-            assert_eq!(element(&rt, "view-iq").fill, selected);
+            assert_eq!(element(&rt, "view-iq-selection").fill, selected);
+            assert!(rt.presented("view-overview-selection").is_none());
             assert_eq!(element(&rt, "view-overview").fill, Color::TRANSPARENT);
             assert_eq!(before, Page::ALL.map(|(_, key, _)| element(&rt, key).rect));
         }
@@ -2481,7 +2495,7 @@ mod tests {
             tap(&mut rt, "view-acquisition");
             settle(&mut rt);
             let peak = "acquisition-zoom-peak";
-            let selected = element(&rt, "acquisition-scale-linear").fill;
+            let selected = element(&rt, "acquisition-scale-linear-selection").fill;
             let fixed = [
                 "acquisition-go-peak",
                 "acquisition-reset",
@@ -2508,10 +2522,12 @@ mod tests {
                 rt.pointer_up(x, y);
                 settle(&mut rt);
                 let active = element(&rt, key);
-                assert_eq!(
-                    (active.fill, active.scale, active.press),
-                    (selected, 1., 0.)
-                );
+                let fill = if key == peak {
+                    active.fill
+                } else {
+                    element(&rt, "configuration-tab-selection").fill
+                };
+                assert_eq!((fill, active.scale, active.press), (selected, 1., 0.));
                 assert_eq!(positions, fixed.map(|key| element(&rt, key).rect));
                 assert_eq!(rt.state.cursor(), cursor);
             }

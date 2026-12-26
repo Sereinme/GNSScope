@@ -73,12 +73,18 @@ pub(super) fn view(
     if pinned.is_some() {
         pins.push(("Clear pin", Action::Unpin, false));
     }
+    let scope = if expanded.is_some() {
+        "expanded"
+    } else {
+        state.side.key()
+    };
     let controls = row()
         .flex_wrap()
         .center_y()
         .gap(8.0)
         .child(segmented(
             t,
+            scope,
             &state.control_key("position-reference"),
             Reference::ALL
                 .into_iter()
@@ -91,7 +97,12 @@ pub(super) fn view(
                 })
                 .collect(),
         ))
-        .child(segmented(t, &state.control_key("position-pin"), pins));
+        .child(segmented(
+            t,
+            scope,
+            &state.control_key("position-pin"),
+            pins,
+        ));
 
     let epochs = run.epochs.len();
     let aligned = |value: fn(&ErrorPoint) -> f64| {

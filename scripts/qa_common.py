@@ -126,6 +126,11 @@ def legacy_update_controls(version):
     return version.split('-', 1)[0].split('+', 1)[0] in ('0.8.3', '0.8.4')
 
 
+def choice_surface(view, key):
+    """Before 0.8.6 the button painted its own selection background."""
+    return view.get(key + '-selection', view[key])
+
+
 def manifest_version(path=MANIFEST):
     """Read a literal [package] version without requiring tomllib on Python 3.9."""
     path = Path(path)

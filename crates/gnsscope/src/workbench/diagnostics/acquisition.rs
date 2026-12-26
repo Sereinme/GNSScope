@@ -26,6 +26,8 @@ pub(super) fn inspector_rows(state: &crate::State) -> Vec<(String, String)> {
 }
 
 pub(super) fn view(state: &crate::workspace::Analysis<'_>, t: Theme, stacked: bool) -> El {
+    // Replace the matrix and summary atomically without cancelling motion in
+    // the toolbar, the satellite picker or other panes in the same window.
     section_stack(
         t,
         [
@@ -33,6 +35,7 @@ pub(super) fn view(state: &crate::workspace::Analysis<'_>, t: Theme, stacked: bo
             overview(state, t, stacked),
         ],
     )
+    .instant_changes()
 }
 
 fn overview(state: &crate::workspace::Analysis<'_>, t: Theme, stacked: bool) -> El {
