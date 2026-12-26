@@ -265,6 +265,13 @@ impl ChannelManager {
         channel.state
     }
 
+    /// Inspect every transition in PRN order without materializing a snapshot.
+    pub fn states(&self) -> impl ExactSizeIterator<Item = (u8, ReceiverChannelState)> + '_ {
+        self.channels
+            .values()
+            .map(|channel| (channel.prn, channel.state))
+    }
+
     pub fn pvt_eligible_prns(&self) -> Vec<u8> {
         self.channels
             .iter()
@@ -273,17 +280,24 @@ impl ChannelManager {
     }
 
     pub fn snapshots(&self, active_tracking_prns: &[u8]) -> Vec<ReceiverChannelSnapshot> {
+        self.snapshot_iter(|prn| active_tracking_prns.binary_search(&prn).is_ok())
+            .collect()
+    }
+
+    fn snapshot_iter<'a>(
+        &'a self,
+        active: impl Fn(u8) -> bool + 'a,
+    ) -> impl ExactSizeIterator<Item = ReceiverChannelSnapshot> + 'a {
         self.channels
             .values()
-            .map(|channel| ReceiverChannelSnapshot {
+            .map(move |channel| ReceiverChannelSnapshot {
                 prn: channel.prn,
                 state: channel.state,
                 last_doppler_hz: channel.last_doppler_hz,
                 last_update_ms: channel.last_update_ms,
                 pvt_eligible: channel.state.pvt_eligible(),
-                tracking_active: active_tracking_prns.binary_search(&channel.prn).is_ok(),
+                tracking_active: active(channel.prn),
             })
-            .collect()
     }
 
     pub fn reacquisition_prns(&self) -> Vec<u8> {
@@ -1331,8 +1345,13 @@ impl StreamingPvtRunner {
             next_pvt_output_ms: self.next_pvt_output_ms,
             pvt_output_rate_ms: self.config.pvt_output_rate_ms,
             average_doppler_over_pvt_epoch: self.config.average_doppler_over_pvt_epoch,
-            channels: self.channels.snapshots(&self.active_tracking_prns()),
+            channels: self.channel_snapshots().collect(),
         }
+    }
+
+    pub fn channel_snapshots(&self) -> impl ExactSizeIterator<Item = ReceiverChannelSnapshot> + '_ {
+        self.channels
+            .snapshot_iter(|prn| self.active_tracking.get(&prn).is_some())
     }
 
     pub fn active_tracking_prns(&self) -> Vec<u8> {
@@ -3066,6 +3085,12 @@ mod tests {
         );
         assert_eq!(runner.active_tracking_prns(), vec![prn]);
         let snapshot = runner.state_snapshot();
+        let legacy = runner.channels().snapshots(&runner.active_tracking_prns());
+        assert_eq!(legacy, snapshot.channels);
+        assert!(runner
+            .channels()
+            .states()
+            .eq(legacy.iter().map(|c| (c.prn, c.state))));
         let channel = snapshot
             .channels
             .iter()

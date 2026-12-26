@@ -490,11 +490,11 @@ fn run_receiver(
                 _ => {}
             }
         }
-        for snap in runner.state_snapshot().channels {
-            let now = Channel::from(snap.state);
-            let before = std::mem::replace(&mut previous[usize::from(snap.prn)], now);
+        for (prn, state) in runner.channels().states() {
+            let now = Channel::from(state);
+            let before = std::mem::replace(&mut previous[usize::from(prn)], now);
             if now != before
-                && let Some(text) = transition(snap.prn, before, now)
+                && let Some(text) = transition(prn, before, now)
             {
                 pending.event(text);
             }

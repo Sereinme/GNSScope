@@ -467,12 +467,10 @@ impl Telemetry {
         extras: Extras,
     ) -> Self {
         let observations = runner.pseudorange_epoch_at_latest_sample();
-        let snapshot = runner.state_snapshot();
         let mut current = BTreeSet::new();
         let mut tracks = Vec::new();
-        let satellites = snapshot
-            .channels
-            .into_iter()
+        let satellites = runner
+            .channel_snapshots()
             .map(|snap| {
                 let tracked = tracking[snap.prn as usize].filter(|_| snap.tracking_active);
                 let observable = observations.as_ref().and_then(|epoch| {
