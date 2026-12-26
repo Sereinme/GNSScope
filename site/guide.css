@@ -1,0 +1,89 @@
+body { background: radial-gradient(ellipse 85% 680px at 70% 0, #112943, transparent 90%); }
+header { border-bottom: 1px solid var(--line); }
+main { display: grid; grid-template-columns: clamp(238px, 21vw, 286px) minmax(0, 1fr); gap: clamp(36px, 5vw, 72px); padding-block: 48px 76px; }
+aside { position: sticky; top: 24px; align-self: start; }
+.toc { font-size: 14px; }
+.toc summary { font-weight: 620; align-items: center; gap: 10px; padding-block: 5px 16px; cursor: pointer; display: flex; }
+.toc summary::-webkit-details-marker { display: none; }
+.toc summary svg { color: var(--aqua); }
+.toc summary::after { content: ''; margin-left: auto; margin-right: 6px; width: 7px; height: 7px; border: solid var(--muted); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
+.toc[open] summary::after { transform: rotate(225deg); }
+.search { display: flex; align-items: center; gap: 9px; border-radius: 9px; background: #17253a; border: 1px solid #adcff633; padding: 0 11px; color: var(--muted); margin-bottom: 17px; }
+.search:focus-within { border-color: var(--aqua); }
+.search input { color: var(--ink); font: inherit; padding: 10px 0; border: 0; outline: 0; background: none; width: 100%; }
+.search input::placeholder { color: var(--muted); }
+.search svg { width: 16px; }
+.chapters mark { color: var(--aqua); background: #75f3de18; }
+.chapters a, .prose a { transition: none; }
+.chapters { display: grid; gap: 2px; max-height: calc(100dvh - 156px); overflow-y: auto; scrollbar-width: thin; scrollbar-color: #395069 transparent; }
+.chapters a { display: block; padding: 7px 12px; border-left: 2px solid transparent; font-weight: 560; line-height: 1.45; outline-offset: -3px; }
+.chapters .level-h3 { color: #b3c6da; font-weight: 440; padding-left: 24px; border-left-color: var(--line); }
+.chapters a:hover { color: var(--ink); background: #ffffff08; }
+.chapters a[aria-current] { color: var(--aqua); background: #6aefd911; border-color: var(--aqua); }
+.chapters small, .chapters p { color: var(--muted); font-size: 13px; display: block; margin-top: 6px; overflow-wrap: anywhere; font-weight: 400; }
+
+article { min-width: 0; max-width: 800px; }
+.guide-heading, .guide-heading a, .guide-heading h1, .guide-end { display: flex; align-items: center; }
+.guide-heading, .guide-end { flex-wrap: wrap; justify-content: space-between; gap: 14px; }
+.guide-heading h1 { font-size: clamp(36px, 3.6vw, 50px); letter-spacing: -.045em; margin: 0; gap: 16px; }
+.guide-heading h1 svg { color: var(--aqua); width: .95em; height: .95em; stroke-width: 1.55; }
+.guide-heading a { color: var(--aqua); background: #63dfc80b; border: 1px solid #69efdf40; border-radius: 9px; padding: 8px 13px; font-weight: 550; font-size: 14px; gap: 8px; }
+.guide-heading a:hover { background: #60ffe620; }
+.guide-end { margin-top: 40px; border-top: 1px solid var(--line); padding-top: 22px; }
+.prose { font-size: 16px; line-height: 1.8; overflow-wrap: anywhere; color: #c4d3e5; }
+.prose:lang(zh-CN) { line-height: 1.95; }
+.prose :is(h2,h3,strong) { color: var(--ink); }
+.prose h2 { padding-top: 40px; margin-top: 46px; border-top: 1px solid var(--line); font-size: 32px; line-height: 1.32; letter-spacing: -.032em; }
+.prose h3 { margin-top: 38px; line-height: 1.4; display: block; }
+.prose :is(h2,h3):target { color: var(--aqua); }
+.prose :is(h2,h3):lang(zh-CN) { letter-spacing: 0; }
+.prose strong { font-weight: 610; }
+.prose p, .prose ul, .prose ol { margin: 16px 0 0; }
+.prose > p:first-child { font-size: 18px; color: #dfebfa; margin-top: 24px; }
+.prose ul, .prose ol { padding-left: 1.55em; }
+.prose li { margin-top: 10px; padding-left: .3em; }
+.prose li::marker { color: var(--aqua); font-weight: 570; }
+.prose a { color: var(--aqua); text-decoration: underline; text-underline-offset: .22em; text-decoration-color: #63cdbd70; }
+.prose a:hover { color: #befff6; text-decoration-color: currentColor; }
+.prose code { font: .88em/1.6 var(--mono); background: #18293f; border-radius: 5px; padding: .15em .35em; color: #d5e6ff; }
+.prose pre { margin: 0; padding: 16px 20px; line-height: 1.55; }
+.prose pre code { color: #adf6e6; background: transparent; padding: 0; }
+.scroll { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; margin-top: 20px; background: #0c1727; }
+.prose table { border-collapse: collapse; width: 100%; text-align: left; font-size: 14px; line-height: 1.65; overflow-wrap: normal; }
+.prose th, .prose td { padding: 12px 15px; vertical-align: top; min-width: 8em; }
+.prose th { background: #172941; color: #f2f7ff; font-weight: 570; white-space: nowrap; }
+.prose td { border-top: 1px solid var(--line); }
+.prose td:first-child { color: #edf6ff; font-weight: 540; }
+.prose details { margin-top: 22px; border: 1px solid var(--line); background: #11223780; border-radius: 12px; }
+.prose summary { cursor: pointer; padding: 12px 18px; color: #d8eaff; font-size: 15px; font-weight: 555; }
+.prose summary::marker { color: var(--aqua); }
+.prose summary:hover { color: var(--aqua); }
+.prose details p { margin: 0 16px 16px; }
+.prose img { width: 100%; height: auto; border-radius: 7px; }
+.gallery { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 24px; padding: 8px 18px 22px; }
+.gallery + p { color: var(--muted); font-size: 14px; }
+.gallery figure { font-weight: 550; font-size: 15px; }
+.gallery img { margin-block: 8px; cursor: zoom-in; }
+.gallery figcaption { display: block; padding: 0; font-weight: 400; font-size: 14px; line-height: 1.55; }
+
+@media (max-width: 920px) {
+  :root { scroll-padding-top: 70px; }
+  header { z-index: 2; }
+  main { display: block; padding: 0 0 48px; }
+  article { margin: 30px auto 0; }
+  aside { top: 0; z-index: 1; }
+  .toc { background: #0d1c2e; border-radius: 0 0 11px 11px; box-shadow: 0 1px 0 var(--line); }
+  .toc summary { padding: 12px 15px; }
+  .search input { font-size: 16px; }
+  .toc-panel { position: absolute; background: #0d1c2e; border-radius: 0 0 12px 12px; width: 100%; padding: 0 12px 12px; box-shadow: 0 20px 25px #0006; }
+  .chapters { max-height: min(55dvh, 460px); }
+  .chapters a { padding-block: 10px; }
+}
+@media (max-width: 600px) {
+  .guide-heading h1 { font-size: 30px; gap: 9px; }
+  .guide-heading a { font-size: 12px; gap: 6px; padding: 7px 9px; }
+  .prose, .prose > p:first-child { font-size: 16px; }
+  .prose h2 { font-size: 26px; padding-top: 26px; margin-top: 32px; }
+  .prose h3 { font-size: 21px; }
+  .gallery { grid-template-columns: 1fr; }
+}

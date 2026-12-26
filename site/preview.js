@@ -1,26 +1,15 @@
-const menu = document.querySelector('.menu');
-const nav = document.querySelector('#nav');
-const header = document.querySelector('header');
-menu.hidden = false;
-
-function setMenu(open) {
-  menu.setAttribute('aria-expanded', String(open));
-  if (open) nav.querySelector('a').focus();
+// The static HTML already has usable proxy links, even before scripts load.
+const routes = document.querySelector('.routes fieldset');
+const proxy = routes.querySelector('input[checked]').value;
+const downloads = [...document.querySelectorAll(`#downloads a[href^="${proxy}"]`)]
+  .map(link => [link, link.href.slice(proxy.length)]);
+function applyRoute() {
+  const prefix = routes.querySelector('input:checked').value;
+  for (const [link, url] of downloads) link.href = prefix + url;
 }
-
-menu.addEventListener('click', () => setMenu(menu.getAttribute('aria-expanded') !== 'true'));
-document.addEventListener('click', event => {
-  if (!menu.contains(event.target)) setMenu(false);
-});
-header.addEventListener('keydown', event => {
-  if (event.key === 'Escape' && menu.getAttribute('aria-expanded') === 'true') {
-    setMenu(false);
-    menu.focus();
-  }
-});
-header.addEventListener('focusout', event => {
-  if (event.relatedTarget && !header.contains(event.relatedTarget)) setMenu(false);
-});
+routes.addEventListener('change', applyRoute);
+window.addEventListener('pageshow', applyRoute);
+routes.hidden = false;
 
 const preview = document.querySelector('#workbench');
 const tabs = [...preview.querySelectorAll('.tabs a')];
