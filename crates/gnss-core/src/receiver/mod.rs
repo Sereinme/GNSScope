@@ -26,6 +26,8 @@ use std::time::{Duration, Instant};
 
 mod cnav_quality;
 pub use cnav_quality::CnavQuality;
+mod cnav_config;
+pub use cnav_config::{CnavConfig, CnavLoops};
 mod lnav_clock;
 use lnav_clock::LnavClock;
 

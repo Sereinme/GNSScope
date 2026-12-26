@@ -13,6 +13,7 @@ pub(super) struct Track {
     next: f64,
     phase: f64,
     hz: f64,
+    cn0_linear: Option<f64>,
     bad: u8,
     nh_misses: u8,
     soft: f64,
@@ -28,7 +29,7 @@ fn phasor(turns: f64) -> Z {
 
 // Correlate one primary period. One mixer value per five chips (midpoint),
 // shared between early, prompt, late and the quadrature data component.
-fn correlate<const FULL: bool>(
+fn correlate<const FULL: bool, const R: usize>(
     input: &[Z],
     q: &[f32],
     i: &[f32],
@@ -40,7 +41,7 @@ fn correlate<const FULL: bool>(
     let mut carrier = phasor(-phase - 7. * hz / FS as f64);
     let step = phasor(-15. * hz / FS as f64);
     for ((x, q), i) in input
-        .windows(17)
+        .windows(15 + 2 * R)
         .step_by(15)
         .zip(q.as_chunks::<5>().0)
         .zip(i.as_chunks::<5>().0)
@@ -49,12 +50,14 @@ fn correlate<const FULL: bool>(
         for j in 0..5 {
             let a = 3 * j;
             let c = q[j];
-            let p = x[a + 1] + x[a + 2] + x[a + 3];
+            let k = a + R;
+            let p = x[k] + x[k + 1] + x[k + 2];
             s[1] += p * c;
             if FULL {
-                energy += x[a + 1].norm_sqr() + x[a + 2].norm_sqr() + x[a + 3].norm_sqr();
+                energy += x[k].norm_sqr() + x[k + 1].norm_sqr() + x[k + 2].norm_sqr();
                 s[0] += (x[a] + x[a + 1] + x[a + 2]) * c;
-                s[2] += (x[a + 2] + x[a + 3] + x[a + 4]) * c;
+                let l = k + R;
+                s[2] += (x[l] + x[l + 1] + x[l + 2]) * c;
                 s[3] += p * i[j];
             }
         }
@@ -203,7 +206,7 @@ impl Track {
                 let Some(samples) = x.get(local - 1..local + MS + 1) else {
                     return false;
                 };
-                let (taps, p) = correlate::<true>(
+                let (taps, p) = correlate::<true, 1>(
                     samples,
                     &self.q,
                     &self.i,
@@ -292,7 +295,7 @@ impl Track {
             for (k, prompt) in prompts.iter_mut().enumerate() {
                 let j = k + 20;
                 let at = (lag as f64 + j as f64 * MS as f64 * (1. - hz / RF)).round() as usize;
-                let (z, _) = correlate::<false>(
+                let (z, _) = correlate::<false, 1>(
                     x.get(at - 1..at + MS + 1)?,
                     &q,
                     &i,
@@ -362,6 +365,7 @@ impl Track {
             next,
             phase: 0.,
             hz,
+            cn0_linear: None,
             bad: 0,
             nh_misses: 0,
             soft: 0.,
@@ -416,11 +420,19 @@ impl Track {
         row
     }
 
-    pub fn run(&mut self, x: &[Z], base: u64, end: u64, min_power: f64) -> Vec<Event> {
+    pub fn run(&mut self, x: &[Z], base: u64, end: u64, config: &CnavConfig) -> Vec<Event> {
+        let loops = config.loops;
         let mut events = vec![];
         while self.next + 20. * MS as f64 + 6. <= end as f64 {
             let mixer = self.hz;
             let period = MS as f64 * (1. - mixer / RF);
+            // At high negative Doppler, the last code can drift past the
+            // nominal guard. Wait for its complete late tap in the next read.
+            if (self.next + 19. * period).round() + (MS + loops.tap_radius_samples) as f64
+                > end as f64
+            {
+                break;
+            }
             let mut q = [Z::default(); 3];
             let mut halves = [Z::default(); 2];
             let mut data = [Z::default(); 20];
@@ -434,8 +446,29 @@ impl Track {
                 quant += sample - offset;
                 let at = sample as usize - base as usize;
                 let phase = self.phase + (sample - self.next) * self.hz / FS as f64;
-                let (z, p) =
-                    correlate::<true>(&x[at - 1..at + MS + 1], &self.q, &self.i, phase, self.hz);
+                // The first origin may be one sample from the file boundary.
+                // Pad only its unavailable early tap, never the prompt or data.
+                let (z, p) = match loops.tap_radius_samples {
+                    1 => correlate::<true, 1>(
+                        &x[at - 1..at + MS + 1],
+                        &self.q,
+                        &self.i,
+                        phase,
+                        self.hz,
+                    ),
+                    _ if at >= 2 => correlate::<true, 2>(
+                        &x[at - 2..at + MS + 2],
+                        &self.q,
+                        &self.i,
+                        phase,
+                        self.hz,
+                    ),
+                    _ => {
+                        let mut first = vec![Z::default(); 2 - at];
+                        first.extend_from_slice(&x[..at + MS + 2]);
+                        correlate::<true, 2>(&first, &self.q, &self.i, phase, self.hz)
+                    }
+                };
                 let n = (self.row.nh20 as usize + j) % 20;
                 for k in 0..3 {
                     q[k] += z[k] * NH20[n] as f32;
@@ -453,7 +486,7 @@ impl Track {
             // without letting one bad phase vote perturb a healthy NCO.
             let miss = !phase_wins(&prompts, self.row.nh20 as usize, q[1].norm_sqr());
             self.nh_misses = ((self.nh_misses << 1) | u8::from(miss)) & 0b11111;
-            self.bad = if power < min_power || coh < 0.3 {
+            self.bad = if power < config.quality.min_tracking_power || coh < 0.3 {
                 self.bad + 1
             } else {
                 0
@@ -467,14 +500,21 @@ impl Track {
                 break;
             }
             let [early, _, late] = q.map(|z| z.norm() as f64);
-            let err = (2. * (late - early) / (late + early).max(1.) + quant / 20.).clamp(-1., 1.);
+            let slope = (3 - loops.tap_radius_samples) as f64;
+            let err =
+                (slope * (late - early) / (late + early).max(1.) + quant / 20.).clamp(-1., 1.);
             let df = (halves[1] * halves[0].conj()).arg() as f64 / (TAU * 0.01);
             if self.bad == 0 {
-                self.hz += 0.32 * df;
+                self.hz += loops.carrier_gain * df;
             }
             self.row.doppler_hz = self.hz;
             self.row.coherent = coh;
-            self.row.cn0_dbhz = 10. * ((power - 1.).max(0.02) / 0.02).log10();
+            let estimate = (power - 1.).max(0.02) / 0.02;
+            let smoothed = self.cn0_linear.map_or(estimate, |old| {
+                (1. - loops.cn0_alpha) * old + loops.cn0_alpha * estimate
+            });
+            self.cn0_linear = Some(smoothed);
+            self.row.cn0_dbhz = 10. * smoothed.log10();
             self.row.sample = self.next;
             for (j, d) in data.into_iter().enumerate() {
                 let n = (self.row.nh20 as usize + j) % 10;
@@ -491,7 +531,12 @@ impl Track {
                 }
             }
             events.push(Event::Prompt(self.row.clone()));
-            let advance = period * 20. + if self.bad == 0 { 0.32 * err } else { 0. };
+            let advance = period * 20.
+                + if self.bad == 0 {
+                    loops.dll_gain * err
+                } else {
+                    0.
+                };
             self.phase = (self.phase + advance * mixer / FS as f64).rem_euclid(1.);
             self.next += advance;
         }

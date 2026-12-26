@@ -31,8 +31,10 @@ fn differences(a: &Record, b: &Record, l: Language) -> Vec<String> {
     );
     for f in Field::ALL {
         let (_, mut title, unit) = f.info();
-        if Field::QUALITY.contains(&f) && !(x.cnav() && y.cnav()) {
-            // L1 and CM do not have a CNAV quality gate to compare.
+        if (Field::QUALITY.contains(&f)
+            || matches!(f, Field::CodeGain | Field::CarrierGain | Field::TapRadius))
+            && !(x.cnav() && y.cnav())
+        {
             continue;
         }
         if x.cnav() && y.cnav() {

@@ -1,6 +1,6 @@
 //! Shared CNAV epoch envelope. L5 component measurements are explicitly tagged.
 use crate::{config::L5Policy, receiver::Run};
-use gnss_core::{acquisition::CnavSearch, l2c, pvt::GpsTime, receiver::CnavQuality};
+use gnss_core::{l2c, pvt::GpsTime, receiver::CnavConfig};
 use serde::{Deserialize, Serialize};
 mod indexed;
 pub(crate) use indexed::open_l5;
@@ -667,8 +667,7 @@ fn l5_epoch(e: gnss_core::l5::Epoch, policy: L5Policy, min_fix_satellites: usize
 
 pub fn process_l5(
     path: &Path,
-    search: CnavSearch,
-    quality: CnavQuality,
+    config: CnavConfig,
     policy: L5Policy,
     cancelled: &AtomicBool,
     mut progress: impl FnMut(usize, &Run),
@@ -677,7 +676,7 @@ pub fn process_l5(
         return Ok(None);
     }
     let input = gnss_core::io::labsat::Recording::cnav(path, true).map_err(|e| e.to_string())?;
-    let count = input.byte_len() / 2;
+    let count = (input.byte_len() / 2).min(config.sample_limit(gnss_core::l5::FS));
     let id = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|e| e.to_string())?
@@ -700,22 +699,16 @@ pub fn process_l5(
         })),
         ..Default::default()
     };
-    let result = gnss_core::l5::process_configured(
-        input,
-        search,
-        quality,
-        policy.receiver(),
-        cancelled,
-        |e| {
+    let result =
+        gnss_core::l5::process_with_config(input, config, policy.receiver(), cancelled, |e| {
             writer.epoch(&e)?;
             run.samples = e.sample as usize;
-            let row = l5_epoch(e, policy, quality.min_fix_satellites);
+            let row = l5_epoch(e, policy, config.quality.min_fix_satellites);
             rows.push(row.sample, &serde_json::to_vec(&row)?)?;
             run.l2c.as_mut().unwrap().epochs = vec![row];
             progress(run.samples, &run);
             Ok(())
-        },
-    );
+        });
     if cancelled.load(Ordering::Acquire) {
         return Ok(None);
     }
@@ -735,20 +728,20 @@ pub fn process_l5(
 
 pub fn process(
     path: &Path,
-    search: CnavSearch,
-    quality: CnavQuality,
+    config: CnavConfig,
     cancelled: &AtomicBool,
     mut progress: impl FnMut(usize, &Run),
 ) -> Result<Option<Run>, String> {
     if cancelled.load(Ordering::Acquire) {
         return Ok(None);
     }
-    let samples = path.metadata().map_err(|e| e.to_string())?.len() / 2;
+    let samples = (path.metadata().map_err(|e| e.to_string())?.len() / 2)
+        .min(config.sample_limit(gnss_core::l2cm::SAMPLE_RATE));
     let mut run = Run {
         l2c: Some(Box::default()),
         ..Run::default()
     };
-    let result = l2c::process_configured(path, search, quality, cancelled, |epoch| {
+    let result = l2c::process_with_config(path, config, cancelled, |epoch| {
         run.samples = epoch.processed_samples as usize;
         run.l2c.as_mut().unwrap().epochs.push(epoch.into());
         progress(run.samples, &run);
@@ -1039,6 +1032,15 @@ pub(crate) mod tests {
         assert_ne!(record.id, original);
         record.settings.signal = Signal::L1;
         assert!(db.save(&mut record, Some(&run)).is_err());
+        for (field, value) in [
+            (crate::config::Field::Duration, "599"),
+            (crate::config::Field::Prn, "5"),
+        ] {
+            draft.inputs[field as usize] = rune::TextEdit::new(value);
+            record.settings = draft.settings()?;
+            assert!(db.save(&mut record, Some(&run)).is_err());
+            draft.inputs[field as usize] = rune::TextEdit::new("0");
+        }
         record.settings = settings;
         assert!(db.save(&mut record, Some(&Run::default())).is_err());
         let db = Archive::at(path)?;

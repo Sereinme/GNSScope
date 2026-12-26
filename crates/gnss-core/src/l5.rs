@@ -7,7 +7,7 @@ mod track;
 use crate::{
     acquisition::{CnavSearch, L5_SEARCH},
     nav::cnav::Frame,
-    receiver::CnavQuality,
+    receiver::{CnavConfig, CnavQuality},
     signal::SignalId,
 };
 use num_complex::Complex32 as Z;
@@ -156,13 +156,13 @@ fn retry_references_at_the_strongest_possible_guard() {
 fn acquire(
     window: &[Z],
     start: u64,
-    config: CnavSearch,
+    config: CnavConfig,
     peaks: &[Peak],
     pending: &[u8],
     arcs: &[u64; 33],
     policy: HealthPolicy,
 ) -> Vec<(Peak, track::Track)> {
-    let threshold = floor(peaks, config.min_peak_ratio);
+    let threshold = floor(peaks, config.search.min_peak_ratio);
     let mut admitted: Vec<_> = peaks
         .par_iter()
         .filter(|p| pending.contains(&p.prn) && p.ratio >= threshold)
@@ -170,7 +170,7 @@ fn acquire(
             track::Track::acquire(window, start, p, arcs[p.prn as usize], policy).map(|t| (p, t))
         })
         .collect();
-    if threshold <= config.min_peak_ratio || window.len() < 184 * MS {
+    if threshold <= config.search.min_peak_ratio || window.len() < 184 * MS {
         return admitted;
     }
     let blocked: Vec<_> = peaks
@@ -205,7 +205,7 @@ fn acquire(
     // A noiseless single source leaves only roundoff. Do not normalize that
     // residue into a second, arbitrarily strong acquisition.
     let energy = |v: &[Z]| {
-        v[..12 * MS]
+        v[..config.integration_ms as usize * MS]
             .iter()
             .map(|z| z.norm_sqr() as f64)
             .sum::<f64>()
@@ -219,15 +219,11 @@ fn acquire(
     // adding more references. Keep the single full search for dense sweeps.
     let sparse = blocked.len() < 16;
     let clean = if sparse {
-        search::within(&residual, &blocked, config.doppler_max_hz)
+        search::within(&residual, &blocked, config)
     } else {
-        search::within(
-            &residual,
-            &(1..=32).collect::<Vec<_>>(),
-            config.doppler_max_hz,
-        )
+        search::within(&residual, &(1..=32).collect::<Vec<_>>(), config)
     };
-    let limit = floor(&clean, config.min_peak_ratio);
+    let limit = floor(&clean, config.search.min_peak_ratio);
     let confirmation = &window[120 * MS..window.len().min(185 * MS)];
     let mut recovered: Vec<_> = clean
         .par_iter()
@@ -240,10 +236,7 @@ fn acquire(
     if sparse && needs_retry_references(recovered.iter().map(|(p, _)| p.ratio)) {
         // Include admitted sources and subtraction leakage before any Lock.
         let references: Vec<_> = (1..=32).filter(|p| !blocked.contains(p)).collect();
-        let guard = floor(
-            &search::within(&residual, &references, config.doppler_max_hz),
-            limit,
-        );
+        let guard = floor(&search::within(&residual, &references, config), limit);
         recovered.retain(|(p, _)| p.ratio >= guard);
     }
     // Another pilot can supply the same cross-code peak in both the residual
@@ -347,17 +340,37 @@ pub fn process_with_policy(
 
 /// Apply per-run quality limits without changing acquisition confirmation or MT10.
 pub fn process_configured(
-    mut input: impl Read,
+    input: impl Read,
     config: CnavSearch,
     quality: CnavQuality,
     policy: HealthPolicy,
     cancel: &AtomicBool,
+    emit: impl FnMut(Epoch) -> io::Result<()>,
+) -> io::Result<u64> {
+    process_with_config(
+        input,
+        CnavConfig {
+            search: config,
+            quality,
+            ..CnavConfig::l5()
+        },
+        policy,
+        cancel,
+        emit,
+    )
+}
+
+/// A selected satellite limits admissions and output. Reference-only searches
+/// still cover all 32 PRNs to reject leakage from a stronger pilot.
+pub fn process_with_config(
+    input: impl Read,
+    config: CnavConfig,
+    policy: HealthPolicy,
+    cancel: &AtomicBool,
     mut emit: impl FnMut(Epoch) -> io::Result<()>,
 ) -> io::Result<u64> {
-    L5_SEARCH
-        .validate(config)
-        .and_then(|()| quality.validate())
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+    config.validate_l5().map_err(CnavConfig::invalid)?;
+    let mut input = input.take(config.sample_limit(FS).saturating_mul(2));
     let step = MS * 200;
     let mut bytes = vec![0; step * 2];
     // Reuse the entire publication buffer. Convert disjoint IQ ranges in
@@ -366,6 +379,7 @@ pub fn process_configured(
     let mut keep = 0;
     let mut tracks: Vec<track::Track> = vec![];
     let mut arcs = [0u64; 33];
+    let mut retry_at = [0u64; 33];
     let mut end = 0u64;
     let mut base = 0;
     let mut clock = None;
@@ -403,10 +417,15 @@ pub fn process_configured(
             });
         let mut events = vec![];
         if start.is_multiple_of(FS) {
-            let sweep = blind_sweep(start, tracks.is_empty(), config);
+            let sweep = blind_sweep(start, tracks.is_empty(), config.search);
             let missing = |p: u8| !tracks.iter().any(|t| t.row.prn == p);
             let pending: Vec<_> = (1..=32)
-                .filter(|&p| missing(p) && (sweep || arcs[p as usize] > 0))
+                .filter(|&p| {
+                    config.selects(p)
+                        && missing(p)
+                        && (sweep || arcs[p as usize] > 0)
+                        && start >= retry_at[p as usize]
+                })
                 .collect();
             let window = &iq[(start - base) as usize..];
             // Always include active PRNs alongside retries. A previously
@@ -415,15 +434,24 @@ pub fn process_configured(
             let initial: Vec<_> = (1..=32)
                 .filter(|&p| !pending.is_empty() && (sweep || arcs[p as usize] > 0))
                 .collect();
-            let mut peaks = search::within(window, &initial, config.doppler_max_hz);
-            if !sweep && peaks.iter().any(|p| p.ratio >= config.min_peak_ratio) {
+            let mut peaks = search::within(window, &initial, config);
+            if !sweep
+                && peaks
+                    .iter()
+                    .any(|p| p.ratio >= config.search.min_peak_ratio)
+            {
                 let references: Vec<_> = (1..=32).filter(|p| !initial.contains(p)).collect();
-                peaks.extend(search::within(window, &references, config.doppler_max_hz));
+                peaks.extend(search::within(window, &references, config));
             }
             if cancel.load(Ordering::Relaxed) {
                 return Err(io::ErrorKind::Interrupted.into());
             }
             let mut admitted = acquire(window, start, config, &peaks, &pending, &arcs, policy);
+            for &prn in &pending {
+                if arcs[prn as usize] > 0 {
+                    retry_at[prn as usize] = start + u64::from(config.retry_ms) * MS as u64;
+                }
+            }
             for peak in peaks {
                 if !pending.contains(&peak.prn) {
                     continue;
@@ -443,6 +471,7 @@ pub fn process_configured(
                         segment: *segment,
                     });
                     tracks.push(t);
+                    retry_at[peak.prn as usize] = 0;
                     *segment += 1;
                 }
             }
@@ -450,7 +479,7 @@ pub fn process_configured(
         }
         let updates: Vec<_> = tracks
             .par_iter_mut()
-            .map(|t| t.run(iq, base, end, quality.min_tracking_power))
+            .map(|t| t.run(iq, base, end, &config))
             .collect();
         for v in updates {
             events.extend(v);
@@ -460,7 +489,7 @@ pub fn process_configured(
             return Err(io::ErrorKind::Interrupted.into());
         }
         emit(position::epoch(
-            end, &tracks, events, &mut clock, policy, quality,
+            end, &tracks, events, &mut clock, policy, config,
         ))?;
         keep = iq.len().min(22 * MS);
         let offset = iq.len() - keep;

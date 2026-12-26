@@ -93,16 +93,26 @@ GNSScope streams four complex samples per 8-byte word directly from the recordin
 
 ### Configure the L2C and L5 receivers
 
-Choose **L2C** for multi-satellite positioning or **L5** in **Configuration**. For a single L2C satellite, switch to CM diagnostics and enter its PRN. The following defaults apply to positioning runs.
+Choose **L2C** or **L5** in **Configuration**. Set **Analysis window** to 0 for the whole recording or enter a duration in milliseconds from the start of the file. Set **PRN** to 0 for all satellites or 1–32 to inspect one channel. A single satellite cannot supply a position. L2C also has a separate CM diagnostic mode. The following defaults apply to the CNAV receivers.
 
 | Signal | Doppler range (step) | Min peak / mean | Blind rescan (step) |
 | --- | ---: | ---: | ---: |
 | L2C | ±5,000 Hz (25 Hz) | 15× | 11,520 ms (160 ms) |
 | L5 | ±5,000 Hz (500 Hz) | 3.4× | 5,000 ms (1,000 ms) |
 
-Widen the range if the peak is near its edge. Raising the threshold can exclude weak satellites. A shorter interval searches for unlocked satellites more often. With no lock, L5 searches all PRNs every second. Both receivers process the full zero-IF recording and report every 200 ms. Use **Copy to draft** to compare new settings with an existing run. [Limits and validation](crates/gnss-core/src/acquisition/cnav.rs)
+Widen the range if the peak is near its edge. Choose a multiple of the Doppler step, up to 10,000 Hz. Raising the threshold can exclude weak satellites. L5 uses a one-second blind scan when no satellite is locked. In single-channel mode, it still checks other PRNs for interference. A lost channel retries at the next scheduling opportunity. The reacquisition interval controls later searches after a miss. Blind and retry intervals must be multiples of 160 ms for L2C or 1,000 ms for L5, up to 60,000 ms.
 
-**Why are there fewer settings than for L1 C/A?** L1 C/A updates its code and carrier loops every millisecond and exposes DLL and PLL bandwidths and correlator spacing. L2C carries data on CM and tracks a CL pilot code spanning 75 intervals of 20 ms. L5 tracks the Q5 pilot with NH20 and decodes I5 data with NH10. Both receivers update tracking every 20 ms and use their own loops and loss recovery. **Fixed input and timing** lists the sample rate, IF and output interval required by each receiver.
+| Setting | L2C default | L5 default | Allowed values |
+| --- | ---: | ---: | --- |
+| Integration | 40 ms | 12 ms | Sum powers from complete CM periods (20, 40 or 60 ms total) or Q5 periods (4–20 ms total). |
+| Doppler step | 25 Hz | 500 Hz | L2C 5, 10 or 25 Hz. L5 125, 250 or 500 Hz. |
+| Reacquisition | 320 ms | 1,000 ms | One or more scheduling steps, as above. |
+| Code gain | 0.09 | 0.32 | 0.01–0.35. Adjusts the fraction of the code error applied to the next step and affects range weighting. |
+| Carrier gain | 0.52 | 0.32 | 0.1–0.8. L2C corrects phase and L5 corrects frequency. |
+| Tap radius | 1 sample | 1 sample | 1–4 samples for L2C or 1–2 for L5, from prompt to either tap. |
+| C/N0 alpha | 0.06 | 1 | 0.01–1. Weight of the new linear estimate. Set 1 to disable smoothing. |
+
+L2C uses CM and the 1.5 s CL pilot. L5 tracks Q5 with NH20 and decodes I5 with NH10. Both apply dimensionless gains every 20 ms. L1 C/A uses bandwidths in Hz at 1 ms intervals. Both CNAV receivers still require zero-IF signed Int8 I/Q at 10.23 Msps (L2C) or 30.69 Msps (L5). They report every 200 ms and retain a shorter final epoch. Use **Copy to draft** to change one value at a time. [Receiver limits](crates/gnss-core/src/receiver/cnav_config.rs)
 
 Starting in 0.8.5, **Tracking** and **Ranging and PVT** let you tighten four limits. The draft keeps the two signals' edits separate. Older runs retain their original defaults on replay and rerun.
 

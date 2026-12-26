@@ -1,6 +1,9 @@
 //! Streaming GPS L2C tracking for 10.23 Msps signed interleaved IQ.
 use super::{code, CHIP, PERIOD, SAMPLE_RATE, SPEC};
-use crate::acquisition::{CnavSearch, L2C_SEARCH};
+use crate::{
+    acquisition::L2C_SEARCH,
+    receiver::{CnavConfig, CnavLoops},
+};
 use num_complex::Complex64 as C;
 use rayon::prelude::*;
 use std::{
@@ -15,11 +18,10 @@ mod pilot;
 use channel::Channel;
 
 const SLOT: usize = CHIP / 2;
-// For a unit-slope discriminator at 50 Hz, one-sided bandwidth is 25 g/(2-g).
-pub(crate) const DLL_GAIN: f64 = 0.09;
-const DLL_RADIUS_SAMPLES: usize = 1;
-/// Full steady-state early-to-late separation in TDM slots.
-pub(crate) const DLL_SPACING_SLOTS: f64 = (2 * DLL_RADIUS_SAMPLES) as f64 / SLOT as f64;
+/// Full early-to-late separation in TDM slots, also used by the range weights.
+pub(crate) fn dll_spacing_slots(loops: CnavLoops) -> f64 {
+    (2 * loops.tap_radius_samples) as f64 / SLOT as f64
+}
 const CHIPS: usize = PERIOD / CHIP;
 const STRIDE: usize = 8 * PERIOD;
 const _: () = assert!(STRIDE as u64 == SAMPLE_RATE * L2C_SEARCH.rescan_step_ms as u64 / 1_000);
@@ -148,20 +150,12 @@ pub fn track_with_carrier(
     emit: impl FnMut(u64, &[Symbol]),
     carrier: impl FnMut(&Symbol, ClCarrier),
 ) -> io::Result<()> {
-    track_configured(
-        path,
-        L2C_SEARCH.defaults,
-        crate::receiver::CnavQuality::default().min_tracking_power,
-        cancelled,
-        emit,
-        carrier,
-    )
+    track_configured(path, CnavConfig::l2c(), cancelled, emit, carrier)
 }
 
 pub(crate) fn track_configured(
     path: &Path,
-    search: CnavSearch,
-    min_tracking_power: f64,
+    config: CnavConfig,
     cancelled: &AtomicBool,
     mut emit: impl FnMut(u64, &[Symbol]),
     mut carrier: impl FnMut(&Symbol, ClCarrier),
@@ -182,7 +176,7 @@ pub(crate) fn track_configured(
             "incomplete L2C IQ pair",
         ));
     }
-    let total = bytes / 2;
+    let total = (bytes / 2).min(config.sample_limit(SAMPLE_RATE));
     let capacity = STRIDE + LOOKAHEAD;
     let mut block = Block {
         base: 0,
@@ -190,9 +184,10 @@ pub(crate) fn track_configured(
         count: 0,
     };
     let mut raw = vec![0; 2 * capacity];
-    let mut grid = acquire::Grid::new(search);
+    let mut grid = acquire::Grid::new(config);
     let mut channels: Vec<_> = (1..=32)
-        .map(|prn| Channel::new(prn, min_tracking_power))
+        .filter(|&prn| config.selects(prn))
+        .map(|prn| Channel::new(prn, config))
         .collect();
     let mut batch = Vec::new();
     let mut symbols = Vec::new();
@@ -210,7 +205,7 @@ pub(crate) fn track_configured(
         };
         let search = size >= 3 * PERIOD
             && channels.iter().any(|c| c.due(block.base))
-            && block.prefix[1..=2 * PERIOD]
+            && block.prefix[1..=grid.periods * PERIOD]
                 .iter()
                 .any(|s| *s != block.prefix[0]);
         if search {
@@ -226,7 +221,7 @@ pub(crate) fn track_configured(
         batch.sort_unstable_by(|(a, _), (b, _)| {
             a.sample.total_cmp(&b.sample).then(a.prn.cmp(&b.prn))
         });
-        // A tracked start can move by at most DLL_GAIN * (2 + 0.5) samples
+        // A tracked start can move by at most 0.35 * (2 + 0.5) samples
         // after the DLL correction. Keep the boundary until both sides are
         // ordered, even if two satellites straddle the same sample.
         let ready = if limit == total {

@@ -1,4 +1,4 @@
-use super::{Channel, CnavQuality, Epoch};
+use super::{Channel, CnavConfig, Epoch};
 use crate::{
     l2cm::{
         multi::{self, Symbol},
@@ -8,7 +8,7 @@ use crate::{
     pvt::{
         normalize_gps_time,
         satpos::cnav_position,
-        solver::{l2c_acceptable as acceptable, solve_l2c},
+        solver::{l2c_acceptable as acceptable, solve_l2c_with_loops},
         velocity::{solve_at_wavelength, RangeRateModel},
         DopplerVelocityObservation, GpsTime, Pseudorange, PvtSolution, VelocitySolution,
     },
@@ -34,8 +34,7 @@ fn symbol_end(start: f64) -> u64 {
 
 pub(super) fn process(
     path: &Path,
-    search: super::CnavSearch,
-    quality: CnavQuality,
+    config: CnavConfig,
     cancelled: &AtomicBool,
     mut emit: impl FnMut(Epoch),
 ) -> io::Result<()> {
@@ -63,14 +62,13 @@ pub(super) fn process(
                 row
             })
             .collect();
-        let mut result = epoch(end, channels, &data, &mut clock, quality);
+        let mut result = epoch(end, channels, &data, &mut clock, config);
         result.processed_samples = processed;
         emit(result);
     };
     multi::track_configured(
         path,
-        search,
-        quality.min_tracking_power,
+        config,
         cancelled,
         |end, symbols| {
             pending.extend(
@@ -262,8 +260,9 @@ fn epoch(
     mut channels: Vec<Channel>,
     data: &BTreeMap<u8, (CnavEphemeris, f64)>,
     clock: &mut Option<(u64, GpsTime)>,
-    quality: CnavQuality,
+    config: CnavConfig,
 ) -> Epoch {
+    let quality = config.quality;
     let mut ranges = Vec::new();
     let mut satellites = BTreeMap::new();
     let mut receiver_time = clock
@@ -313,7 +312,7 @@ fn epoch(
     }
     let enough_satellites = satellites.len() >= quality.min_fix_satellites;
     let solution = enough_satellites
-        .then(|| solve_l2c(&ranges, &satellites))
+        .then(|| solve_l2c_with_loops(&ranges, &satellites, config.loops))
         .filter(|p| p.n_sats >= quality.min_fix_satellites && acceptable(p));
     let gps_time = solution.as_ref().and_then(|p| {
         let rx = receiver_time?;
