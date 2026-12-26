@@ -37,20 +37,20 @@ To reproduce the first Δ ratio, take the `y` values from the first three data r
 - The LabSat 4 L1 file contains 1,121,845,248 complex Int8 samples at 10.23 Msps. The standard grid yielded 22,369 profiles over 1,346 stored epochs, 489 of which have a position. Serial and parallel snapshots matched byte for byte. Removing the optional profile fields reproduced the complete sampling-off snapshot, including events, original tracking and PVT. JSON grew from 49,740,973 to 61,741,283 bytes (+12,000,310 bytes, 24.1%).
 - On the first 3 s of that file, we saved and reloaded the receiver preset for each grid before processing. Each of the 21, 31, 41 and 61 point grids produced 21,245 profiles over 899 epochs. All 446,145 complex taps at shared offsets matched exactly. Every center tap matched Prompt. With sampling off, the preset and decoded snapshot matched 0.8.5.
 - Each additional profile stores two signed Early/Late `f32` values and 21, 31, 41 or 61 complex `f32` pairs. The 32 MiB budget covers these values per run. It excludes JSON encoding, allocation overhead and previous measurements. Profiles are stored whole in epoch and channel order. Once the budget is exhausted, subsequent tracks carry `profile_limited`. A small-budget regression exercises that exact boundary. The receiver never archives IQ.
-- The [Rune check](../../../scripts/check-tracking-profile.py) verified processing, pause, resume, playback, PRN switch, single step, time ruler drag, two panes, 540 × 520 and 1568 × 900, both languages, both themes, the ideal overlay and the inspector. During live processing the local build held sample `54137160` across two paused frames and advanced to `99251460` after resuming. The replay export comprised 66 correlation rows and 4,038 SQM rows. A pre-feature copy retained the three original taps. The settings and snapshot digests were unchanged in both copies.
+- The [Rune check](../../../scripts/check-tracking-profile.py) verified processing, pause, resume, playback, PRN switch, single step, time ruler drag, two panes, 540 × 520 and 1568 × 900, both languages, both themes, the ideal overlay and the inspector. During live processing the local build held sample `76694310` across two paused frames and advanced to `143209770` after resuming. The replay export comprised 66 correlation rows and 4,038 SQM rows. A pre-feature copy retained the three original taps. The settings and snapshot digests were unchanged in both copies.
 - At 2.081 s, G31 lacked a confirmed lock. The normal view disabled tap export. Raw channels exposed the measured taps with all three SQM values set to `null` in JSON. Stepping to 2.085 s restored a confirmed lock and Δ ratio `+0.09031`. The first and final stored epochs had no G31 taps and displayed a separate missing-sample message.
 - We tested single steps at window widths of 999–1,001, 1,079–1,081 and 1,499–1,501 pixels. When G31 and G28 appeared side by side, both panes showed the same absolute sample. Narrow analysis areas displayed the pane switcher. Switching on the ideal reference left all five exported files for each of the profile and SQM charts byte-identical.
 
 ### Packaged app · 候选包复验
 
-The [arm64 candidate](https://github.com/Sereinme/GNSScope/actions/runs/51950529121/job/160621239594) processed the full recording in a copy of a 0.8.5 library. With sampling off, the saved settings and snapshot matched the original bytes. With 21 points, removing the 22,369 new `profile` fields recovered the same snapshot. After restart the two original records and both new runs remained intact.
+The [arm64 candidate](https://github.com/Sereinme/GNSScope/actions/runs/51967028522/job/160673130903) processed the full recording in a copy of a 0.8.5 library. With sampling off, the saved settings and snapshot matched the original bytes. With 21 points, removing the 22,369 new `profile` fields recovered the same snapshot. After restart the two original records and both new runs remained intact.
 
 | G31 during processing | Elapsed time | Absolute sample | Δ ratio |
 | --- | ---: | ---: | ---: |
-| Running | 2.034 s | 20807820 | +0.04416 |
-| Running | 2.059 s | 21063570 | −0.01125 |
-| Paused, two frames | 2.059 s | 21063570 | −0.01125 |
-| Resumed | 2.646 s | 27068580 | +0.08776 |
+| Running | 2.037 s | 20838510 | −0.06869 |
+| Running | 2.634 s | 26945820 | −0.05505 |
+| Paused, two frames | 3.089 s | 31600470 | +0.13010 |
+| Resumed | 3.834 s | 39221820 | −0.13550 |
 
 表中各帧取自候选包处理文件时的界面。按绝对样本号回查已完成记录，检查器和 SQM 读数均与对应历元一致。暂停位置取决于处理进度。对前三秒实录另做五次回放，选中 G31 在 2.999 秒的同一积分窗，每次导出五种格式。
 
