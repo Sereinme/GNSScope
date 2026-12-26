@@ -610,6 +610,7 @@ fn workbench_app(archive: Option<Archive>) -> App<State> {
         state.refresh_archive();
         state.load_projects();
         state.restore_experiments();
+        state.restore_figure_preset();
         state.restore_session();
         state.load_personal_layout();
         state.launch = workbench::Launch::start(ui.startup_animation);

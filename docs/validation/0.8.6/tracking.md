@@ -34,6 +34,12 @@ For each channel, use the original code and carrier replica at the start sample.
 - Each additional profile stores two signed Early/Late `f32` values and 21, 31, 41 or 61 complex `f32` pairs. The 32 MiB budget covers these values per run. It excludes JSON encoding, allocation overhead and previous measurements. Profiles are stored whole in epoch and channel order. Once the budget is exhausted, subsequent tracks carry `profile_limited`. A small-budget regression exercises that exact boundary. The receiver never archives IQ.
 - The [Rune check](../../../scripts/check-tracking-profile.py) verified processing, pause, resume, playback, PRN switch, single step, time ruler drag, two panes, 540 × 520 and 1568 × 900, both languages, both themes, the ideal overlay and the inspector. A real processing pause held sample 186472440 across two frames. The replay export comprised 66 correlation rows and 4,038 SQM rows. A pre-feature copy retained the three original taps. The settings and snapshot digests were unchanged in both copies.
 
+### Processing time · 处理时间
+
+Three interleaved pairs on the same Mac took 22.34, 21.55 and 26.62 s with sampling off and 17.63, 20.41 and 27.70 s with the standard grid. Serial processing with the grid took 95.74 s. Other checks ran concurrently. These timings show the observed spread under load and do not establish a speedup or a fixed cost. The snapshot sizes above were identical across repeats.
+
+同一台 Mac 上交错测量三轮，关闭采样用时 21.55–26.62 秒，默认采样用时 17.63–27.70 秒。期间有其他验收任务运行，无法用这组时间推断加速或固定开销。各轮保存的字节数一致。
+
 ## Reproduce · 复现
 
 Use a fresh output directory for each run. See [QA fixtures](../../qa.md#fixtures) for the recordings. Timing depends on machine load and the stored epoch count.
