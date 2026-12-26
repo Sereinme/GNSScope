@@ -3,8 +3,8 @@
 </p>
 
 <p align="center">
-  <strong>A high-performance offline GPS software receiver built with Rust + Rune.</strong><br>
-  Parallel acquisition and tracking. Eight linked views from recorded IQ to position, velocity and time.<br>
+  <strong>An offline GPS and BeiDou software receiver built with Rust + Rune.</strong><br>
+  Process recorded IQ, replay each satellite and inspect its contribution to position, velocity and time.<br>
   <strong>109.66 s of GPS data in 15.71 s</strong> · LabSat 4 L1 C/A · Apple M5 Pro · 4 receiver threads
 </p>
 
@@ -26,7 +26,7 @@
 ## Why GNSScope?
 
 - **Parallel acquisition and tracking.** The Rust receiver uses Rayon to search multiple PRNs and update active DLL and PLL loops in parallel. It streams large files in a single pass and merges channel results in satellite order for reproducible fixes.
-- **Eight views, one timeline.** Move between [Overview, Signal, Acquisition, Tracking, Navigation, Observations, Position and Compare](GUIDE.md#explore-the-results). Inspect spectra, correlation peaks, pseudoranges and residuals side by side. The native Rune app runs on macOS, Windows and Linux and lets you replay earlier runs while the next file processes.
+- **Eight views, one timeline.** In an L1 C/A run, move between [Overview, Signal, Acquisition, Tracking, Navigation, Observations, Position and Compare](GUIDE.md#explore-the-results). Inspect spectra, correlation peaks, pseudoranges and residuals side by side. The native Rune app runs on macOS, Windows and Linux and lets you replay earlier runs while the next file processes.
 - **Compare up to eight runs.** Keep every configuration and result when you rerun a file. Measure errors against independent truth and export vector figures, raw CSV data and [reproducible offline reports](GUIDE.md#reproduce-an-experiment-report).
 
 | [Acquisition · Code phase and Doppler](GUIDE.md#inspect-an-acquisition-peak) | [Tracking · Loss and recovery](GUIDE.md#review-a-loss-event) |
@@ -46,13 +46,19 @@ Median of three full receiver runs on an Apple M5 Pro with four workers, excludi
 
 [Download GNSScope](https://github.com/Sereinme/GNSScope/releases/latest) and open the built-in simulation. Select **G16**, then click **Confirmed loss** at **5.2 s**. Watch the tracked count drop from eight to seven. Jump to **Lock restored** at **6.4 s** and [inspect the gap in Tracking](GUIDE.md#try-it-without-an-iq-file).
 
-Choose **New analysis** and drop in raw samples or a [LabSat 4 .LS4 recording](GUIDE.md#import-a-labsat-4-recording). GNSScope processes one signal per run, entirely on your computer.
+Choose **New analysis** and drop in raw samples or a [LabSat 4 .LS4 recording](GUIDE.md#import-a-labsat-4-recording). GNSScope processes one signal per run, entirely on your computer. B1I, L1C and the expanded L2C and L5 settings require version 0.8.7 or later.
 
 | Signal | Recording | Analysis |
 | --- | --- | --- |
 | [GPS L1 C/A](GUIDE.md#analyze-an-l1-ca-recording) | Int8 or Int16 LE, I/Q or real IF | Acquisition through positioning and loss-of-lock review |
-| [GPS L2C](GUIDE.md#compare-gps-l2c-fixes-with-independent-truth) | Int8 I/Q, 10.23 Msps, zero IF | Position fixes or CM diagnostics for one satellite |
-| [GPS L5](GUIDE.md#inspect-gps-l5-and-compare-three-bands) | Int8 I/Q, 30.69 Msps, zero IF | Q5 tracking, I5 navigation and health checks before ranging |
+| [GPS L1C](GUIDE.md#inspect-beidou-b1i-and-gps-l1c) | Int8 I/Q, 4092–40000 kSps | L1CD and L1CP tracking, CNAV-2 and one range per satellite at most |
+| [GPS L2C](GUIDE.md#compare-gps-l2c-fixes-with-independent-truth) | Int8 or Int16 LE, I/Q or real IF, 2500–32000 kSps | CM/CL positioning or a separate single-channel CM diagnostic |
+| [GPS L5](GUIDE.md#inspect-gps-l5-and-compare-three-bands) | Int8 or Int16 LE, I/Q or real IF, 22000–80000 kSps | Q5 tracking, I5 navigation and health checks before ranging |
+| [BeiDou B1I](GUIDE.md#inspect-beidou-b1i-and-gps-l1c) | Int8 I/Q, 4092–40000 kSps | D1 and D2 decoding, BeiDou time and stand-alone positioning |
+
+GPS L1 C/A and L1C share a carrier. Select the waveform explicitly. Enter whole kSps and the signed IF for [L2C and L5 positioning](GUIDE.md#configure-the-l2c-and-l5-receivers). The separate CM diagnostic requires zero-IF Int8 I/Q at 10.23 Msps.
+
+[BeiDou sky recordings](docs/validation/0.8.7/b1i.md) yielded fixes in Shanghai and Finland. [GPS L1C positioning](docs/validation/0.8.7/l1c.md) was verified in simulation. The G28 sky recording confirmed tracking and overlay synchronization only.
 
 L5 defaults to strict health checks. [Two research modes](docs/roadmap.md#gps-l5-validation) produced 167 fixes each on a short sky recording. Sustained positioning on healthy over-the-air L5 remains unverified.
 
