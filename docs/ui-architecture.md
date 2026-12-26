@@ -695,7 +695,7 @@ package at most once.
 `rune::orderly_exit()` lets `try_run()` return before the installer takes over.
 An installer launch failure triggers a restart with a recovery notice and
 **Official download** in Updates. See the [platform checks](validation/0.8.3/README.md#stable-updates)
-and the [0.8.4 to 0.8.5 upgrade and recovery](validation/0.8.5/README.md#stable-app-and-recovery--正式版复验与回退).
+and the [0.8.6 upgrade and recovery checks](validation/0.8.6/README.md#stable-app-and-recovery--正式版复验与回退).
 
 ### Opening a saved run
 

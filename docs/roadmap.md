@@ -1,6 +1,6 @@
 # GNSScope Roadmap
 
-Updated 2026-12-26 · [中文任务、依赖与验收指标](roadmap.zh-CN.md) · [Run QA](qa.md) · [0.8.5 release checks](validation/0.8.5/README.md#public-release--正式发布)
+Updated 2026-12-27 · [中文任务、依赖与验收指标](roadmap.zh-CN.md) · [Run QA](qa.md) · [0.8.6 release checks](validation/0.8.6/README.md#public-release--正式发布)
 
 > Since 2026-12-21, [GitHub Issues](https://github.com/Sereinme/GNSScope/issues?q=is%3Aissue%20label%3Aroadmap) tracks work, owners, priorities and completion. The dated notes below preserve the original rationale and acceptance criteria. See [Milestones](https://github.com/Sereinme/GNSScope/milestones) for phase scope.
 >
@@ -10,9 +10,9 @@ Updated 2026-12-26 · [中文任务、依赖与验收指标](roadmap.zh-CN.md) �
 
 ## Release sequence
 
-[v0.8.5](releases/v0.8.5.md#english) downloads and verifies updates in the app.
-It adds separate L2C and L5 quality limits and improves how the workbench
-shows a selected satellite and missing measurements during replay.
+[v0.8.6](releases/v0.8.6.md#english) shows the selected satellite’s measured
+L1 C/A correlation peak and Δ ratio during processing and replay. It adds
+figure presets, batch export and an integrated Windows title bar.
 Each run processes one signal family. L5 defaults to Strict.
 The workspace contains the
 Rune desktop app `gnsscope` at `crates/gnsscope`, the receiver library `gnss-core`,
@@ -25,7 +25,7 @@ and the GPS L1 C/A code tables in `gnss-data`. Run `cargo run --locked` or
 | v0.5.0 | Inspect tracking samples with a crosshair, zoom around a point or interval, isolate satellite traces, measure between two snapshots, adjust the vertical scale and expand the plot or focus the workbench. Distinguish the first trial from the first confirmed lock. | Released |
 | v0.6.0 | Inspect synchronized single-satellite tracking and navigation, review raw loss evidence, view recorded PCPS grids, and revisit completed runs with split analysis, named workspace presets and annotations. | [0.6.0 release notes](releases/v0.6.0.md) |
 | v0.7.0 | Process L2C independently, organize recordings and tabs, compare up to eight runs with independent truth, and export diagnostic figures with data and settings. | [0.7.0 release notes](releases/v0.7.0.md) |
-| v0.8.x | Process GPS L5 independently, inspect why an epoch has no fix, compare three bands by elapsed time, export reproducible reports and check for stable updates. Healthy recorded L5 positioning and common-clock comparison remain open. | [0.8.0](releases/v0.8.0.md) · [0.8.1](releases/v0.8.1.md) · [0.8.2](releases/v0.8.2.md) · [0.8.3](releases/v0.8.3.md) · [0.8.4](releases/v0.8.4.md#english) · [0.8.5](releases/v0.8.5.md#english) |
+| v0.8.x | Process GPS L5 independently, inspect why an epoch has no fix, compare three bands by elapsed time, export reproducible reports and check for stable updates. Healthy recorded L5 positioning and common-clock comparison remain open. | [0.8.0](releases/v0.8.0.md) · [0.8.1](releases/v0.8.1.md) · [0.8.2](releases/v0.8.2.md) · [0.8.3](releases/v0.8.3.md) · [0.8.4](releases/v0.8.4.md#english) · [0.8.5](releases/v0.8.5.md#english) · [0.8.6](releases/v0.8.6.md#english) |
 | v0.9.x | Validate GPS L1C and BeiDou B1I, synchronized inputs and mixed solutions in stages. Trace a position back to individual observations. Verify bounded processing on long recordings. | Proposed |
 | v1.0.0 | Reproduce real-data results on supported platforms and verify history compatibility, interaction consistency and performance. | Planned |
 
@@ -263,6 +263,8 @@ recordings directly, adds L2C and L5 acquisition controls and corrects L1 C/A
 timing. Strict L5 health checks remain the default. The [public release](validation/0.8.4/README.md#public-release--正式发布) passed 66 smoke checks on six packages, four platform upgrades and six build provenance checks.
 
 [Version 0.8.5](validation/0.8.5/README.md) adds four [quality limits](validation/0.8.5/README.md#quality-limits--分信号质量门限) per signal for L2C and L5. With default limits, the L2C recording and all three L5 health policies produced the same epoch CSVs as 0.8.4.
+
+[Version 0.8.6](validation/0.8.6/README.md) samples the [L1 C/A correlation profile](validation/0.8.6/tracking.md) at 21 delays by default. The workbench records the absolute sample index so readers can match the plot to the exported data. Older runs keep their original taps. A new run captures the full profile from the IQ file.
 
 Evaluate a `gnss-app` application-layer boundary as the workflow and window model
 grow. Record its responsibilities before introducing a crate or changing the

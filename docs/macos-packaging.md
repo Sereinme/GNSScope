@@ -34,7 +34,7 @@ First launch from a downloaded DMG requires a separate macOS check.
 
 Use macOS 13 or later and choose the DMG for Apple silicon (`arm64`) or Intel
 (`x86_64`). Compare `shasum -a 256 FILE.dmg` with the corresponding entry in
-`SHA256SUMS` from the same release. See the [0.8.5 checksums](validation/0.8.5/README.md#public-checksums--正式包校验值)
+`SHA256SUMS` from the same release. See the [0.8.6 checksums](validation/0.8.6/README.md#public-checksums--正式包校验值)
 and [build provenance](qa.md#release-verification). Mount the
 DMG, drag `GNSScope.app` to Applications, and open the copied app from Finder.
 Gatekeeper may block a downloaded ad-hoc-signed app. After verifying the source
@@ -45,7 +45,7 @@ Run a copied app from a writable parent directory outside `/Volumes`.
 Since 0.8.3 the updater accepts renamed bundles such as `GNSScope Workbench.app` after
 checking the bundle identifier and executable. Raw binaries, mounted images
 and translocated apps cannot update in place. Use **Settings → Updates** for
-[verification and recovery](validation/0.8.5/README.md#stable-app-and-recovery--正式版复验与回退). Published
+[verification and recovery](validation/0.8.6/README.md#stable-app-and-recovery--正式版复验与回退). Published
 0.8.1 and 0.8.2 builds expect `GNSScope.app` and keep updates in [About](validation/0.8.1/README.md#updates).
 
 The default run library is
