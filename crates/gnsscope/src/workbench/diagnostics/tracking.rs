@@ -322,6 +322,9 @@ pub(super) fn view(
         selected
     };
     let selected = state.focus_prn.or(selected);
+    if expanded == Some(Id::Sqm) {
+        return correlators::sqm_view(state, t, run, selected, true);
+    }
     let time_series = correlators::view(
         state,
         t,
@@ -342,6 +345,7 @@ pub(super) fn view(
         }
     });
     let correlator = correlator_card(
+        state,
         selected,
         track,
         t,
@@ -355,7 +359,9 @@ pub(super) fn view(
     let trail = selected.map_or_else(Vec::new, |prn| prompt_trail(run, prn, cursor, TRAIL, raw));
     let constellation = constellation_card(selected, trail, t);
     let details = split(t, stacked, correlator, constellation);
-    section_stack(t, [history, channels, details, time_series, events]).key("tracking-sections")
+    let sqm = correlators::sqm_view(state, t, run, selected, false);
+    section_stack(t, [history, channels, details, sqm, time_series, events])
+        .key("tracking-sections")
 }
 
 fn table_rows(epoch: Option<&Epoch>, t: Theme, raw: bool, focus: Option<u8>) -> Vec<TableRow> {
@@ -435,21 +441,150 @@ fn table_rows(epoch: Option<&Epoch>, t: Theme, raw: bool, focus: Option<u8>) -> 
         .collect()
 }
 
-fn correlator_card(prn: Option<u8>, track: Option<&TrackDiag>, t: Theme, spacing: f32) -> El {
+fn correlator_card(
+    state: &crate::workspace::Analysis<'_>,
+    prn: Option<u8>,
+    track: Option<&TrackDiag>,
+    t: Theme,
+    spacing: f32,
+) -> El {
+    use crate::workbench::{UI_DETAIL, literal, text_segment};
+    let lang = state.ui.language;
+    let epoch = state
+        .display_run()
+        .and_then(|r| r.epochs.get(state.cursor()));
+    let locked = epoch
+        .zip(prn)
+        .and_then(|(e, p)| locked::track_at(e, p))
+        .is_some();
+    let simulated = epoch.is_some_and(|e| e.telemetry.simulated)
+        || matches!(
+            state.displayed_source(),
+            Some(crate::receiver::Source::Reference)
+        );
     let title = prn.map_or("—".into(), |prn| format!("G{prn:02}"));
-    let card = card("tracking-correlator").child(heading(t, Icon::Signal, "Correlators", title));
+    let mut card =
+        card("tracking-correlator").child(heading(t, Icon::Signal, "Correlators", title));
+    if let Some(e) = epoch {
+        let secs = e.start_sample as f64 / state.shown_settings().sample_rate_hz.max(1) as f64;
+        card = card.child(
+            literal(
+                format!(
+                    "{secs:.6} s  ·  {} {}",
+                    lang.choose("sample", "样本"),
+                    e.start_sample
+                ),
+                MONO,
+                t.muted,
+            )
+            .wrap()
+            .key("profile-time"),
+        );
+    }
     let Some(track) = track.filter(|track| {
         [track.prompt[0], track.prompt[1], track.early, track.late]
             .into_iter()
             .all(f32::is_finite)
     }) else {
-        return card.child(missing(
-            t,
-            "No correlator output for this satellite at the cursor. The channel was not tracking, or the run predates diagnostics.",
-        ));
+        let excluded = epoch
+            .zip(prn)
+            .is_some_and(|(e, p)| e.telemetry.tracks.iter().any(|v| v.prn == p));
+        return card.child(
+            literal(
+                if excluded {
+                    lang.choose(
+                        "No confirmed lock. Raw channels can show the unqualified taps.",
+                        "此历元未确认锁定。选择原始通道可查看未通过筛选的相关点。",
+                    )
+                } else {
+                    lang.choose(
+                        "No correlator samples at this epoch.",
+                        "该历元没有可用的相关器采样。",
+                    )
+                },
+                UI_DETAIL,
+                t.muted,
+            )
+            .wrap()
+            .key("profile-gap"),
+        );
     };
+    let profile = track.measured();
+    let radius = profile.map_or(1., |p| p.grid.radius() as f32);
+    let measured: Vec<_> = profile
+        .into_iter()
+        .flat_map(|p| p.grid.delays().zip(&p.iq))
+        .map(|(d, [i, q])| (d as f32, i.hypot(*q)))
+        .collect();
+    let ideal = state.diagnostics.ideal_profile;
+    let source = if simulated {
+        lang.choose("Simulation", "模拟")
+    } else {
+        lang.choose("Measured", "实测")
+    };
+    let legend = if let Some(p) = profile {
+        format!(
+            "{source} · {} × {:.2} chip · 1 ms",
+            p.iq.len(),
+            p.grid.step()
+        )
+    } else {
+        format!("{source} · E / P / L")
+    };
+    let reference =
+        text_segment(t, "profile-ideal", lang.choose("Ideal", "理想峰"), ideal).checked(ideal);
+    card = card.child(
+        row()
+            .center_y()
+            .flex_wrap()
+            .gap(RELATED_GAP)
+            .child(
+                literal(legend, UI_DETAIL, t.cyan)
+                    .key("profile-legend")
+                    .grow(1.),
+            )
+            .child(activate_button(reference, |s, _| {
+                s.diagnostics.ideal_profile = !s.diagnostics.ideal_profile
+            })),
+    );
+    if profile.is_none() || !locked {
+        let reason = if !locked {
+            lang.choose(
+                "Unconfirmed lock · SQM unavailable",
+                "未确认锁定 · SQM 不可用",
+            )
+        } else if track.profile_limited {
+            lang.choose(
+                "Three taps only · 32 MiB profile limit reached",
+                "仅有三点 · 峰形已达 32 MiB 保存上限",
+            )
+        } else if simulated {
+            lang.choose(
+                "This example stores three simulated taps.",
+                "此示例仅保存三个模拟相关点。",
+            )
+        } else if state.shown_settings().profile_grid.off() {
+            lang.choose(
+                "Three taps only · profile off or legacy run",
+                "仅有三点 · 采样已关闭或来自旧记录",
+            )
+        } else {
+            lang.choose(
+                "No profile for this integration window",
+                "本积分窗的峰形缺测",
+            )
+        };
+        card = card.child(
+            literal(reason, UI_DETAIL, t.muted)
+                .wrap()
+                .key("profile-reason"),
+        );
+    }
     let prompt = f64::from(track.prompt[0]).hypot(f64::from(track.prompt[1])) as f32;
-    let scale = prompt
+    let scale = measured
+        .iter()
+        .map(|v| v.1)
+        .fold(prompt, f32::max)
         .max(track.early)
         .max(track.late)
         .max(f32::MIN_POSITIVE);
@@ -457,14 +592,33 @@ fn correlator_card(prn: Option<u8>, track: Option<&TrackDiag>, t: Theme, spacing
     let apex = prompt / scale;
     let plot = canvas_with(move |[width, height], _| {
         let mut shape = grid(width, height, 8, 4, t);
-        let x = |chips: f32| scale_x((chips + 1.0) * 0.5, width);
+        let x = |chips: f32| scale_x((chips / radius + 1.0) * 0.5, width);
         let y = |value: f32| scale_y(value, 0.0, 1.05, height);
-        let ideal = vec![[x(-1.0), y(0.0)], [x(0.0), y(1.0)], [x(1.0), y(0.0)]];
-        let mut area = ideal.clone();
-        area.extend([[x(1.0), y(0.0)], [x(-1.0), y(0.0)]]);
-        shape = shape
-            .fill(area, t.cyan.alpha(0.09))
-            .stroke(ideal, 1.0, t.quiet);
+        if ideal {
+            for i in -20..20 {
+                let a = i as f32 * 0.05;
+                let b = a + 0.028;
+                shape = shape.stroke(
+                    [[x(a), y(1. - a.abs())], [x(b), y(1. - b.abs())]],
+                    1.3,
+                    t.muted,
+                );
+            }
+        }
+        if !measured.is_empty() {
+            let line: Vec<_> = measured
+                .iter()
+                .map(|&(d, m)| [x(d), y(m / scale)])
+                .collect();
+            let mut area = line.clone();
+            area.extend([[x(radius), y(0.)], [x(-radius), y(0.)]]);
+            shape = shape
+                .fill(area, t.cyan.alpha(0.09))
+                .stroke(line.clone(), 1.65, t.cyan);
+            for [a, b] in line {
+                shape = shape.fill(circle(a, b, 1.9), t.cyan);
+            }
+        }
         for offset in [-spacing, spacing] {
             shape = shape.stroke(
                 vec![[x(offset), PLOT_PAD], [x(offset), height - PLOT_PAD]],
@@ -486,16 +640,38 @@ fn correlator_card(prn: Option<u8>, track: Option<&TrackDiag>, t: Theme, spacing
     })
     .key("correlator-plot")
     .w_full()
-    .h(130.0);
+    .h(158.0);
     let total = track.early + track.late;
+    let [delta_ratio, delta, ratio] = if locked { track.sqm() } else { [None; 3] };
+    let normalization = lang.choose("Magnitude / peak", "幅度 / 峰值");
+    let reference = if ideal {
+        lang.choose(" · dashed ideal", " · 虚线为理想峰")
+    } else {
+        ""
+    };
     card.child(plot)
         .child(
             row()
                 .justify_between()
                 .px(7.0)
-                .child(label("−1 chip", MONO, t.quiet))
+                .child(label(format!("−{radius} chip"), MONO, t.muted))
                 .child(label("E ← 0 → L", MONO, t.quiet))
-                .child(label("+1 chip", MONO, t.quiet)),
+                .child(label(format!("+{radius} chip"), MONO, t.muted)),
+        )
+        .child(
+            literal(
+                format!("{normalization} · E/L ±{spacing:.2} chip{reference}"),
+                UI_DETAIL,
+                t.muted,
+            )
+            .wrap(),
+        )
+        .child(
+            row()
+                .gap(RELATED_GAP)
+                .child(stat(t, "Δ ratio", signed(delta_ratio, 4, "")).key("profile-delta-ratio"))
+                .child(stat(t, "Delta (I)", signed(delta, 4, "")))
+                .child(stat(t, "Ratio (I)", signed(ratio, 4, ""))),
         )
         .child(
             row()
@@ -516,14 +692,40 @@ fn correlator_card(prn: Option<u8>, track: Option<&TrackDiag>, t: Theme, spacing
                         "—".into()
                     },
                 ))
-                .child(stat(t, "DLL ERROR", signed(Some(f64::from(track.dll_error)).filter(|v| v.is_finite()), 3, " chip")))
-                .child(stat(t, "PLL LOCK", number(Some(f64::from(track.pll_lock)).filter(|v| v.is_finite()), 2, ""))),
+                .child(stat(
+                    t,
+                    "DLL ERROR",
+                    signed(
+                        Some(f64::from(track.dll_error)).filter(|v| v.is_finite()),
+                        3,
+                        " chip",
+                    ),
+                ))
+                .child(stat(
+                    t,
+                    "PLL LOCK",
+                    number(
+                        Some(f64::from(track.pll_lock)).filter(|v| v.is_finite()),
+                        2,
+                        "",
+                    ),
+                )),
         )
-        .child(label(
-            format!("Normalized E/P/L · ±{spacing:.2} chip spacing. Grey line shows ideal correlation."),
-            MONO,
-            t.quiet,
-        ).wrap())
+        .child(
+            literal(
+                if locked && delta_ratio.is_none() {
+                    lang.choose(
+                        "Δ ratio unavailable · Prompt missing or near zero",
+                        "Δ ratio 不可用 · Prompt 缺测或接近零",
+                    )
+                } else {
+                    "Δ ratio = (|E| − |L|) / |P|"
+                },
+                UI_DETAIL,
+                t.muted,
+            )
+            .wrap(),
+        )
 }
 
 fn constellation_card(prn: Option<u8>, trail: Vec<[f32; 2]>, t: Theme) -> El {

@@ -245,7 +245,7 @@ fn parts(
     } else if owner.ends_with("spectrum") {
         l.choose("Export spectrum", "导出频谱")
     } else if owner.ends_with("correlator-taps") {
-        l.choose("Export three measured taps", "导出三个实测相关点")
+        l.choose("Export saved correlation taps", "导出已保存的相关点")
     } else {
         l.choose(
             "Export figure, raw CSV or report",

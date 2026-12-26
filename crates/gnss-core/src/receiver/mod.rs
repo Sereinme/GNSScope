@@ -1259,6 +1259,12 @@ impl StreamingTiming {
     }
 }
 
+/// Diagnostic correlations for one channel in the last L1 C/A window.
+pub struct TrackingProfile {
+    pub sides_i: [f64; 2],
+    pub taps: Vec<Complex<f64>>,
+}
+
 pub struct StreamingPvtRunner {
     timing: Option<(Instant, StreamingTiming)>,
     config: StreamingPvtConfig,
@@ -1356,6 +1362,28 @@ impl StreamingPvtRunner {
 
     pub fn active_tracking_prns(&self) -> Vec<u8> {
         self.active_tracking.prns().collect()
+    }
+
+    /// Supply the last tracking window unchanged. Results stay in request order,
+    /// including gaps for channels without a replica at this absolute sample.
+    pub fn tracking_profiles(
+        &self,
+        prns: &[u8],
+        start: u64,
+        samples: &[Complex<f64>],
+        delays: &[f64],
+    ) -> Vec<Option<TrackingProfile>> {
+        let channels = &self.active_tracking;
+        let read = |prn: &u8| {
+            let (sides_i, taps) = channels.get(prn)?.tracker.monitor(start, samples, delays)?;
+            Some(TrackingProfile { sides_i, taps })
+        };
+        if self.config.parallel_tracking && prns.len() > 1 {
+            self.parallel_pool
+                .install(|| prns.par_iter().map(read).collect())
+        } else {
+            prns.iter().map(read).collect()
+        }
     }
 
     pub fn nav_state(&self) -> &StreamingNavState {

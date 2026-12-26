@@ -119,7 +119,7 @@ fn reference(state: &State, run: &Run, base: Timebase, id: Id) -> Option<Series>
             .collect()
     };
     match id {
-        Id::Correlator => None, // E, |P| and L are read together in their chart.
+        Id::Correlator | Id::Sqm => None, // All series are read together in their chart.
         Id::Tracking => {
             let metric = state.diagnostics.metric;
             let mut history = metric_history(run, metric, base);

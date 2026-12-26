@@ -426,7 +426,7 @@ fn readout(chart: &Chart, width: f32, language: crate::preferences::Language) ->
         "Pinned cursor"
     });
     let readout = format!(
-        "{mode_label}  {:+.3} Hz · {:.4} chip · {value}",
+        "{mode_label} ○  {:+.3} Hz · {:.4} chip · {value}",
         scan.grid.doppler_hz[r], scan.grid.code_chips[c]
     );
     let legend = if *db {
@@ -447,8 +447,7 @@ fn readout(chart: &Chart, width: f32, language: crate::preferences::Language) ->
     .radius(PLOT_RADIUS);
     let value = label(&readout, MONO, t.ink)
         .key("acquisition-cursor-readout")
-        .truncate()
-        .help_when_truncated(readout);
+        .wrap();
     let legend = row()
         .key("acquisition-color-scale")
         .help(i18n::tr(
@@ -560,9 +559,9 @@ fn slice(chart: &Chart, plot: Plot, height: f32) -> El {
     let fixed_axis = |[r, c]: [usize; 2]| if axis == 0 { c } else { r };
     let fixed = fixed_axis(point);
     let detail = if axis == 1 {
-        format!("{:+.3} Hz", scan.grid.doppler_hz[fixed])
+        format!("@ {:+.3} Hz", scan.grid.doppler_hz[fixed])
     } else {
-        format!("{:.4} chip", scan.grid.code_chips[fixed])
+        format!("@ {:.4} chip", scan.grid.code_chips[fixed])
     };
     let scan = Rc::clone(scan);
     let crosshair = span.fraction(f64::from(scan.values(axis)[point[axis]]));

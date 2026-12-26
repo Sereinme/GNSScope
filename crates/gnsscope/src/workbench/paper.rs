@@ -226,6 +226,8 @@ impl Csv<'_> {
                 num(d.y),
                 if c.raw_only && self.y == "Residual RMS (m)" {
                     "Signed residual (m)"
+                } else if c.raw_only && self.x == "Code delay (chip)" {
+                    "Signed component (receiver units)"
                 } else {
                     self.y
                 },

@@ -1,0 +1,254 @@
+{
+  "baseline_id": null,
+  "dpi": 300,
+  "missing_policy": "not_sampled = no observation at this snapshot, missing = unavailable value, break_before = segment boundary. Empty fields are not zero. No uniform resampling.",
+  "power_unit": null,
+  "runs": [
+    {
+      "component": "L1 C/A",
+      "constellation": "GPS",
+      "encoding": "Int8 IQ",
+      "id": 2,
+      "name": "File_L1C(A).dat",
+      "settings": {
+        "acquisition_threshold": 3.0,
+        "acquisition_window_ms": 10,
+        "auto_discover_colocated_nav": false,
+        "average_doppler_over_pvt_epoch": true,
+        "carrier_aiding": true,
+        "cn0_alpha": 0.1,
+        "cn0_samples": 20,
+        "cold_interval_ms": 10000,
+        "dll_bandwidth_hz": 4.0,
+        "doppler_max_hz": 10000.0,
+        "doppler_step_hz": 250.0,
+        "duration_ms": 120000,
+        "enable_carrier_smoothing": true,
+        "enable_integer_ms_ambiguity_resolution": true,
+        "enable_kalman": true,
+        "enable_raim": false,
+        "initial_position_lla_deg_m": null,
+        "intermediate_frequency_hz": 0.0,
+        "min_cn0": 25.0,
+        "min_pll_lock": 0.65,
+        "parallel_acquisition": true,
+        "parallel_tracking": true,
+        "pll_bandwidth_hz": 50.0,
+        "prn": 0,
+        "prns_per_scan": 4,
+        "probation_epochs": 3,
+        "profile_grid": "standard",
+        "pvt_output_rate_ms": 1000,
+        "reacquisition_interval_ms": 1000,
+        "sample_rate_hz": 10230000,
+        "spacing_chips": 0.5,
+        "use_rinex_nav_environment": false
+      },
+      "signal": "GPS L1 C/A",
+      "source": "File_L1C(A).dat",
+      "source_kind": "file_unverified"
+    }
+  ],
+  "schema": "GNSScope.figure.v1",
+  "selection": {
+    "confirmed_lock": true,
+    "epoch_index": 900,
+    "prn": 31,
+    "profile": {
+      "early_late_i": [
+        -27150.560546875,
+        -21973.33984375
+      ],
+      "half_range_chip": 1.0,
+      "integration_ms": 1,
+      "normalization": "none",
+      "offset": "negative Early, positive Late",
+      "step_chip": 0.1
+    },
+    "profile_limited": false,
+    "prompt": "hypot(prompt_i, prompt_q)",
+    "raw_tracking": false,
+    "sqm": {
+      "delta_i": 0.0970708927321367,
+      "delta_ratio": 0.10569405215244536,
+      "ratio_i": 0.9210541985440631
+    },
+    "taps": {
+      "delay_chips": [
+        -0.5,
+        0.0,
+        0.5
+      ],
+      "normalized": false,
+      "sample": 536860170
+    }
+  },
+  "series": [
+    {
+      "breaks": 1,
+      "input_only": false,
+      "name": "E",
+      "prns": [
+        31
+      ],
+      "run_index": 0,
+      "samples": 1,
+      "status": {
+        "observed": 1
+      },
+      "time_bounds": [
+        {
+          "elapsed_s": 52.479,
+          "gps_week_sow": null,
+          "sample": 536860170
+        },
+        {
+          "elapsed_s": 52.479,
+          "gps_week_sow": null,
+          "sample": 536860170
+        }
+      ]
+    },
+    {
+      "breaks": 1,
+      "input_only": false,
+      "name": "|P|",
+      "prns": [
+        31
+      ],
+      "run_index": 0,
+      "samples": 1,
+      "status": {
+        "observed": 1
+      },
+      "time_bounds": [
+        {
+          "elapsed_s": 52.479,
+          "gps_week_sow": null,
+          "sample": 536860170
+        },
+        {
+          "elapsed_s": 52.479,
+          "gps_week_sow": null,
+          "sample": 536860170
+        }
+      ]
+    },
+    {
+      "breaks": 1,
+      "input_only": false,
+      "name": "L",
+      "prns": [
+        31
+      ],
+      "run_index": 0,
+      "samples": 1,
+      "status": {
+        "observed": 1
+      },
+      "time_bounds": [
+        {
+          "elapsed_s": 52.479,
+          "gps_week_sow": null,
+          "sample": 536860170
+        },
+        {
+          "elapsed_s": 52.479,
+          "gps_week_sow": null,
+          "sample": 536860170
+        }
+      ]
+    },
+    {
+      "breaks": 1,
+      "input_only": false,
+      "name": "Magnitude",
+      "prns": [
+        31
+      ],
+      "run_index": 0,
+      "samples": 21,
+      "status": {
+        "observed": 21
+      },
+      "time_bounds": [
+        {
+          "elapsed_s": 52.479,
+          "gps_week_sow": null,
+          "sample": 536860170
+        },
+        {
+          "elapsed_s": 52.479,
+          "gps_week_sow": null,
+          "sample": 536860170
+        }
+      ]
+    },
+    {
+      "breaks": 1,
+      "input_only": true,
+      "name": "I",
+      "prns": [
+        31
+      ],
+      "run_index": 0,
+      "samples": 21,
+      "status": {
+        "observed": 21
+      },
+      "time_bounds": [
+        {
+          "elapsed_s": 52.479,
+          "gps_week_sow": null,
+          "sample": 536860170
+        },
+        {
+          "elapsed_s": 52.479,
+          "gps_week_sow": null,
+          "sample": 536860170
+        }
+      ]
+    },
+    {
+      "breaks": 1,
+      "input_only": true,
+      "name": "Q",
+      "prns": [
+        31
+      ],
+      "run_index": 0,
+      "samples": 21,
+      "status": {
+        "observed": 21
+      },
+      "time_bounds": [
+        {
+          "elapsed_s": 52.479,
+          "gps_week_sow": null,
+          "sample": 536860170
+        },
+        {
+          "elapsed_s": 52.479,
+          "gps_week_sow": null,
+          "sample": 536860170
+        }
+      ]
+    }
+  ],
+  "size_px": [
+    2400,
+    1500
+  ],
+  "source_note": "file_unverified may include synthetic IQ. Simulation cannot be inferred from file names.",
+  "time_basis": "recording_elapsed",
+  "timing": "Elapsed = sample / archived sample rate. Elapsed alignment does not establish synchronization. Absolute matching requires complete corrected GPS week and SOW. No cross-frequency fusion.",
+  "title": "GPS L1 C/A   /   G31 discrete taps   /   52.479000000 s",
+  "version": "0.8.6",
+  "x_limits": [
+    -1.0,
+    1.0
+  ],
+  "x_unit": "Code delay (chip)",
+  "y_limits": null,
+  "y_unit": "Magnitude (receiver units)"
+}

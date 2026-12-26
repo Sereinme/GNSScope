@@ -4,7 +4,7 @@ use super::{
     activate_button, button, command_key, icon_button, label, literal, readout_row, scroll_pane,
     segment_bar, text_segment,
 };
-use crate::config::{Draft, Field, L5Policy, Settings, Signal};
+use crate::config::{Draft, Field, L5Policy, ProfileGrid, Settings, Signal};
 use crate::receiver::Source;
 use crate::{Outcome, Selection, State, i18n};
 use gnss_core::{acquisition::SearchProfile, io::IqFormat, receiver::CnavQuality};
@@ -26,7 +26,11 @@ pub(super) fn view(state: &State, t: Theme, draft_visible: bool) -> El {
     let mut content = col()
         .key("configuration-panel")
         .px(RELATED_GAP)
-        .pb(RELATED_GAP)
+        .pb(if inspecting.is_some() {
+            0.
+        } else {
+            RELATED_GAP
+        })
         .gap(RELATED_GAP);
     let mut footer = None;
     let mut real_if = None;
@@ -470,6 +474,9 @@ fn parameters(
                 content = content.child(advice.hint(t));
             }
         }
+        if index == 2 {
+            content = content.child(profile_controls(state, t, settings.profile_grid, editing));
+        }
         if index == 3
             && let Some([lat, lon, alt]) = settings.initial_position_lla_deg_m
         {
@@ -644,6 +651,87 @@ fn draft_header(state: &State, t: Theme, draft_visible: bool) -> El {
             header.child(label(state.draft.recording_label(), SECONDARY, t.quiet).px(RELATED_GAP));
     }
     header
+}
+
+fn profile_controls(state: &State, t: Theme, grid: ProfileGrid, editing: bool) -> El {
+    use ProfileGrid::*;
+    let l = state.ui.language;
+    let title = l.choose("Correlation profile", "相关峰采样");
+    let detail = if grid.off() {
+        l.choose("E / P / L only", "仅 E / P / L").to_string()
+    } else {
+        format!(
+            "{} · ±{:.1} / {:.2} chip · 1 ms",
+            grid.delays().len(),
+            grid.radius(),
+            grid.step()
+        )
+    };
+    if !editing {
+        return readout_row(title, detail, t).key("snapshot-profile");
+    }
+    let mut body = col().gap(ITEM_GAP).child(literal(title, UI_BODY, t.ink));
+    for (heading, items) in [
+        (
+            l.choose("Range (chip)", "范围 (chip)"),
+            vec![
+                ("profile-off", l.choose("Off", "关闭"), Off),
+                (
+                    "profile-one",
+                    "±1",
+                    if grid.step() < 0.1 { Fine } else { Standard },
+                ),
+                (
+                    "profile-wide",
+                    "±1.5",
+                    if grid.step() < 0.1 { WideFine } else { Wide },
+                ),
+            ],
+        ),
+        (
+            l.choose("Step (chip)", "间隔 (chip)"),
+            vec![
+                (
+                    "profile-standard",
+                    "0.10",
+                    if grid.radius() == 1. { Standard } else { Wide },
+                ),
+                (
+                    "profile-fine",
+                    "0.05",
+                    if grid.radius() == 1. { Fine } else { WideFine },
+                ),
+            ],
+        ),
+    ] {
+        let mut choices = segment_bar(t).role("radiogroup").label(heading);
+        for (key, name, value) in items {
+            choices = choices.child(activate_button(
+                radio(t, key, name, grid == value),
+                move |s, _| {
+                    if matches!(s.selection, Selection::Draft) {
+                        s.draft.options.profile_grid = value;
+                    }
+                },
+            ));
+        }
+        body = body.child(
+            row()
+                .center_y()
+                .flex_wrap()
+                .gap(ITEM_GAP)
+                .child(literal(heading, SECONDARY, t.muted).grow(1.))
+                .child(choices),
+        );
+        if grid.off() {
+            break;
+        }
+    }
+    body.child(
+        literal(detail, SECONDARY, t.muted)
+            .wrap()
+            .key("profile-description"),
+    )
 }
 
 fn radio(t: Theme, key: &'static str, title: &'static str, selected: bool) -> El {
