@@ -57,6 +57,34 @@ class TexcupTests(unittest.TestCase):
         result = t.differences([{(1, 1): 3, (1, 2): 9, (1, 3): 90}, {(1, 1): 5, (1, 2): 5}], range(2))
         self.assertEqual(result, [dict(pairs=1, rms_cycles=6), dict(pairs=1, rms_cycles=0)])
 
+    def test_cm_confirmation_uses_the_third_window_end(self):
+        step, period = t.FS // 5, t.FS // 50
+        symbols = [dict(prn=n, segment=0, sample=step - i*period + offset, locked='true')
+                   for i in (3, 2, 1) for n, offset in [(4, .49), (8, .5)]]
+        # PRN 4 restarts just in time to finish a single new symbol by epoch 2.
+        symbols.extend(dict(prn=4, segment=1, sample=2*step + i*period, locked='true')
+                       for i in (-1, 0, 1))
+        expected, pending = t.cm_publications(symbols, 3)
+        self.assertEqual(pending, {(step, 8): 1, (2*step, 4): 2*period})
+        self.assertEqual(expected[step, 4], (0, step - period + .49))
+        self.assertEqual(expected[3*step, 4], (1, 2*step + period))
+        self.assertEqual(expected[3*step, 8], expected[2*step, 8])
+        with self.assertRaises(ValueError):
+            t.cm_publications(symbols[:-1], 3)
+        with self.assertRaises(ValueError):
+            t.cm_publications(symbols + [symbols[-1]], 3)
+
+    def test_reject_early_duplicate_truncated_or_stale_observations(self):
+        step = t.FS // 5
+        expected = {(step, 4): (0, 11.), (2*step, 4): (1, 12.)}
+        a = dict(sample=step, prn=4, segment=0, symbol_sample=11.)
+        b = dict(sample=2*step, prn=4, segment=1, symbol_sample=12.)
+        t.check_publications([a, b], expected)
+        for rows in ([a, dict(a, prn=8), b], [a, a, b], [b, a], [a],
+                     [a, dict(b, segment=0)], [a, dict(b, symbol_sample=11.)]):
+            with self.assertRaises(ValueError):
+                t.check_publications(rows, expected)
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
