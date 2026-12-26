@@ -240,6 +240,11 @@
     1500
   ],
   "source_note": "file_unverified may include synthetic IQ. Simulation cannot be inferred from file names.",
+  "style": {
+    "bold": false,
+    "hide_grid": false,
+    "monochrome": false
+  },
   "time_basis": "recording_elapsed",
   "timing": "Elapsed = sample / archived sample rate. Elapsed alignment does not establish synchronization. Absolute matching requires complete corrected GPS week and SOW. No cross-frequency fusion.",
   "title": "GPS L1 C/A   /   G31 discrete taps   /   52.479000000 s",

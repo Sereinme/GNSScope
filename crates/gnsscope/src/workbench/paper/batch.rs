@@ -1,5 +1,6 @@
 //! One immutable selection per chart. Only the current file is staged on disk.
 use super::*;
+use serde_json::value::RawValue;
 use std::fs;
 
 type Writer = dyn Fn(&mut dyn Write, &str, Options, &AtomicBool) -> io::Result<()> + Send;
@@ -21,6 +22,25 @@ pub(super) struct Counts {
     pub conflict: usize,
     pub failed: usize,
     pub cancelled: usize,
+}
+
+#[derive(serde::Serialize)]
+struct Figure {
+    id: &'static str,
+    options: Options,
+    // Re-parsing a report into Value can round measurements a second time.
+    report: Option<Box<RawValue>>,
+}
+
+#[derive(serde::Serialize)]
+struct Manifest {
+    schema: &'static str,
+    version: &'static str,
+    scope: &'static str,
+    overwrite: bool,
+    figures: Vec<Figure>,
+    items: Vec<Value>,
+    counts: Counts,
 }
 
 fn free(path: &Path) -> io::Result<()> {
@@ -105,10 +125,9 @@ impl Plan {
                 Err(io::ErrorKind::Interrupted.into())
             } else {
                 (plot.write)(&mut report, "json", opts, cancel).and_then(|()| {
-                    serde_json::from_slice::<Value>(&report).map_err(io::Error::other)
+                    serde_json::from_slice::<Box<RawValue>>(&report).map_err(io::Error::other)
                 })
             };
-            figures.push(json!({"id":plot.slug,"options":opts,"report":metadata.as_ref().ok()}));
             for &format in formats {
                 let mut filename = stem.to_os_string();
                 filename.push(format!("-{}.{format}", plot.slug));
@@ -152,14 +171,29 @@ impl Plan {
                     "status":status,"error":result.err().map(|e|e.to_string())}),
                 );
             }
+            figures.push(Figure {
+                id: plot.slug,
+                options: opts,
+                report: metadata.ok(),
+            });
         }
-        let manifest = json!({"schema":"GNSScope.batch.v1", "version":env!("CARGO_PKG_VERSION"),
-            "scope":if all {"available_experiment_plots"} else {"current_figure"},
-            "overwrite":false, "figures":figures, "items":items, "counts":counts});
+        let manifest = Manifest {
+            schema: "GNSScope.batch.v1",
+            version: env!("CARGO_PKG_VERSION"),
+            scope: if all {
+                "available_experiment_plots"
+            } else {
+                "current_figure"
+            },
+            overwrite: false,
+            figures,
+            items,
+            counts,
+        };
         // Cancellation stops data files. The final accounting is still useful.
         publish_new(path, &AtomicBool::new(false), |out| {
             serde_json::to_writer_pretty(out, &manifest).map_err(io::Error::other)
         })?;
-        Ok(counts)
+        Ok(manifest.counts)
     }
 }

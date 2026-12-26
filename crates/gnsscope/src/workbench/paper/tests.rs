@@ -112,6 +112,30 @@ fn batch_preserves_conflicts_and_reports_each_failure_and_cancellation() {
 }
 
 #[test]
+fn batch_embeds_the_original_report_without_rounding_sqm() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = dir.path().join("profiles.json");
+    // A second float parse changed the last digit of this G31 measurement.
+    let original = r#"{"sqm":{"ratio_i":0.9210541985440631},"sample":536860170}"#;
+    let plan = batch::Plan::Experiments {
+        all: true,
+        plots: vec![batch::Plot {
+            slug: "g31",
+            keep_axes: [true; 2],
+            write: Box::new(move |out, fmt, _, _| match fmt {
+                "json" => out.write_all(original.as_bytes()),
+                "svg" => out.write_all(b"<svg/>"),
+                _ => unreachable!(),
+            }),
+        }],
+    };
+    let counts = plan.run(&manifest, OPT, &AtomicBool::default()).unwrap();
+    assert_eq!(counts.saved, 1);
+    let text = std::fs::read_to_string(manifest).unwrap();
+    assert!(text.contains(original));
+}
+
+#[test]
 fn batch_matches_single_export_and_uses_one_selection_in_all_five_formats() {
     let dir = tempfile::tempdir().unwrap();
     let manifest = dir.path().join("figure.json");
