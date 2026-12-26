@@ -57,15 +57,27 @@ impl Grid {
         }
     }
 
-    pub fn find(&mut self, iq: &[[u8; 2]], cfg: Config, cancel: &AtomicBool) -> io::Result<Peak> {
+    pub fn find(
+        &mut self,
+        iq: &[[u8; 2]],
+        cfg: Config,
+        cancel: &AtomicBool,
+        pilot: Option<(f64, f64)>,
+    ) -> io::Result<Peak> {
         let n = self.power.len();
         let mut best = Peak::default();
         if iq.iter().all(|x| *x == [0, 0]) {
             return Ok(best);
         }
-        let rot = Complex64::from_polar(1., -TAU * cfg.if_hz / f64::from(cfg.sample_rate_hz));
+        let center = pilot.map_or(0., |(hz, _)| hz);
+        let step = -TAU * (cfg.if_hz + center) / f64::from(cfg.sample_rate_hz);
+        let rot = Complex64::from_polar(1., step);
         for (start, spec) in [0, n].into_iter().zip(self.spectra.chunks_exact_mut(2 * n)) {
-            let mut osc = Complex64::new(1., 0.);
+            let mut osc = if pilot.is_some() {
+                Complex64::from_polar(1., step * start as f64)
+            } else {
+                Complex64::new(1., 0.)
+            };
             for (z, &[i, q]) in spec.iter_mut().zip(&iq[start..]) {
                 let mixed = Complex64::new(i as i8 as f64, q as i8 as f64) * osc;
                 *z = Z::new(mixed.re as f32, mixed.im as f32);
@@ -74,6 +86,9 @@ impl Grid {
         }
         self.forward
             .process_with_scratch(&mut self.spectra, &mut self.scratch);
+        if let Some((hz, origin)) = pilot {
+            return self.guided(cfg, cancel, hz, origin);
+        }
         let bins = (cfg.doppler_max_hz / cfg.step_hz()) as i32;
         for bin in -bins..=bins {
             check(cancel)?;
@@ -103,26 +118,69 @@ impl Grid {
             }
             let ratio = f64::from(self.power[lag]) * n as f64 / sum.max(1.);
             if ratio > best.ratio {
-                // An intense B1I signal can exceed the peak/mean threshold
-                // on other PRNs. Require 3 dB separation from independent
-                // code delays in the winning row, excluding one chip on
-                // either side (also across the cyclic delay boundary).
+                // A strong B1I signal or an isolated L1C pilot can exceed
+                // the threshold on a different code. A blind peak must also
+                // beat independent delays in the same row by 3 dB.
                 let spec = cfg.key.signal().spec();
-                let distinct =
-                    if spec.family == super::SignalFamily::B1I && ratio >= cfg.min_peak_ratio {
-                        let chip = n.div_ceil(spec.code_length as usize);
-                        self.power.iter().enumerate().all(|(i, &value)| {
-                            let d = i.abs_diff(lag);
-                            d.min(n - d) < chip || value * 2. <= self.power[lag]
-                        })
-                    } else {
-                        true
-                    };
+                let chip = n.div_ceil(spec.code_length as usize);
+                let distinct = ratio >= cfg.min_peak_ratio
+                    && self.power.iter().enumerate().all(|(i, &value)| {
+                        let d = i.abs_diff(lag);
+                        d.min(n - d) < chip || value * 2. <= self.power[lag]
+                    });
                 best = Peak {
                     lag,
                     hz: f64::from(bin) * f64::from(cfg.step_hz()),
                     ratio,
                     distinct,
+                };
+            }
+        }
+        Ok(best)
+    }
+
+    /// With pilot Doppler removed the two complete data symbols can add
+    /// coherently. Test both possible relative signs, each against its own
+    /// full-row mean. No pilot power or sign contributes to the result.
+    fn guided(
+        &mut self,
+        cfg: Config,
+        cancel: &AtomicBool,
+        hz: f64,
+        origin: f64,
+    ) -> io::Result<Peak> {
+        let n = self.power.len();
+        let spec = cfg.key.signal().spec();
+        let period = n as f64 * (1. - hz / spec.carrier_hz as f64);
+        let chip = n as f64 / f64::from(spec.code_length);
+        let (a, b) = self.spectra.split_at(2 * n);
+        let mut best = Peak::default();
+        for sign in [1., -1.] {
+            check(cancel)?;
+            for (i, z) in self.work.iter_mut().enumerate() {
+                *z = (a[i] + b[i] * sign) * self.code[i];
+            }
+            self.inverse
+                .process_with_scratch(&mut self.work, &mut self.scratch);
+            let mut sum = 0.;
+            let mut max = 0.;
+            let mut lag = 0;
+            for (i, z) in self.work[..n].iter().enumerate() {
+                let power = f64::from(z.norm_sqr());
+                sum += power;
+                let d = i as f64 - origin;
+                if power > max && (d - (d / period).round() * period).abs() < 0.25 * chip {
+                    lag = i;
+                    max = power;
+                }
+            }
+            let ratio = max * n as f64 / sum.max(1.);
+            if ratio > best.ratio {
+                best = Peak {
+                    lag,
+                    hz,
+                    ratio,
+                    distinct: true,
                 };
             }
         }

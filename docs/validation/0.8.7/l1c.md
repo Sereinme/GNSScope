@@ -16,12 +16,22 @@ python3 -B scripts/qa.py l1c-motion l1c-no-nav
 
 ## 译码与时间
 
-按 IS-GPS-800F 分开处理 52 符号的 SF1 和 1,748 符号的交织块。帧首和下一帧首的 TOI 必须连续且极性相同，各容许至多两个错误或擦除。按 38 × 46 去交织，SF2 和 SF3 分别通过 LDPC 校验和 CRC-24Q，另核对 SF3 的发射 PRN。空码块即使余数为零也拒绝。完整弱周期作为擦除，缺少周期或重捕会清空帧窗口和时间锚点。
+按 IS-GPS-800F 分开处理 52 符号的 SF1 和 1,748 符号的交织块。帧首和下一帧首的 TOI 必须连续且极性相同。初次同步和中断恢复时，每个帧头的错符号和擦除合计不得超过两个。完整弱周期仅在满足[同星导频辅助条件](components.md#同星导频辅助)时保留实测 L1CD 软符号，其余作为擦除。缺少周期或重捕会清空帧窗口和时间锚点。
+
+上一帧校验通过后，仅在相隔恰好 1,800 个连续符号、TOI 也与预测一致的下一帧，允许两个帧头中的一个按 `2 × 错符号数 + 已知擦除数 ≤ 4` 判定。另一个仍须满足原条件。两种极性的[边界测试](../../../crates/gnss-core/src/nav/cnav2/tests.rs)均接受四个擦除、两个擦除加一处错误，拒绝五个擦除、三个擦除加一处错误、三个错误。冷启动时这五组输入均被拒绝。擦除不补符号，`sf1_errors` 记录当前帧头的错误和擦除总数。
+
+按 38 × 46 去交织，SF2 和 SF3 分别通过 LDPC 校验和 CRC-24Q，另核对 SF3 的发射 PRN。空码块即使余数为零也拒绝。解码后还要用完整周号和周秒检查时间连续性，TOI 相邻无法掩盖 ITOW 跳变。
 
 ITOW 每两小时递增一次。TOI 指示下一帧，当前帧从 `7200 × ITOW + 18 × ((TOI + 399) mod 400)` 秒开始。确认要收到 1,852 个周期，最后一个周期起点距帧首 18.51 s，判决在该窗结束后可用。与 [PocketSDR 时间换算](https://github.com/tomojitakasu/PocketSDR/blob/696404b6712cb8e7e9bb85b6b14e089bbc90e88e/src/sdr_nav.c#L726-L755)对照。测试涵盖两种极性、TOI 回绕、整周边界、ITOW 突变、失锁重捕、健康更新和导频覆盖码冲突。
 
 - [PocketSDR 独立码字](https://github.com/tomojitakasu/PocketSDR/blob/696404b6712cb8e7e9bb85b6b14e089bbc90e88e/test/python/sdr_ldpc_test.py)分别改动 7 和 5 个硬判决后恢复原始信息位。两条码字只用于纠错验证。另构造 LDPC 合法、CRC 错误的码字验证拒绝路径。[表格与向量许可](../../../licenses/PocketSDR-BSD-2-Clause.txt)。
 - [GNSSTk](https://github.com/SGL-UT/gnsstk/tree/55ea33448ed76b3ec0dae3f28aea70e3574c26ca) 的 `CNav2TestDataDef.hpp` 与 `PNBGPSCNav2DataFactory_T.cpp` 提供 G04 的 SF2、SF3 和参考字段。外部时间为 GPS 第 2049 周 345600 s，测试补入对应的 TOI 1。Toe 351000 s，Top 321300 s，URA ED −3，NED0 −4，TGD、ISC L1CP、ISC L1CD 分别为 −302、−27、−12 乘以 2⁻³⁵ s。原始 L1C 健康位为 1，拒绝测距。
+
+## 弱信号复验
+
+在 [FGI 的 Skydel 仿真](https://doi.org/10.23729/81073294-7c15-4bf5-b592-deb8dc618d7c)中，改动前对 G04、G12、G31 的前 25 秒试验里，G04 的 L1CD 搜索 74 次，首个已锁定输出在 14.4 s，错过 TOI 268。改动后独立搜索和同星导频辅助合计 3 次，在 0.6 s 已输出锁定，恢复了首帧。G18 原先在约 18.54 s 出现载波半周跳变，收窄低功率时的载波环后恢复 TOI 268。G09 在 TOI 273 的帧头有三个已知擦除，影响与之相邻的两帧。按已确认的边界区分擦除与错符号后，两帧都通过校验。
+
+完整并行处理 120 秒 IQ，12 颗卫星各恢复 6 帧。各星 SF2 广播的预测时刻晚于播发时刻，保留 `TimeMismatch`，没有伪距或定位。这个用例验证电文与拒解。下述运动仿真单独验证有效星历下的测距和定位。
 
 ## 动态含噪 IQ
 

@@ -1,10 +1,10 @@
-//! Single-component B1I / L1C reception. All positions count complex samples
+//! B1I / L1C component reception. All positions count complex samples
 //! from the start of the file. A candidate alone never establishes a lock.
 mod search;
 mod secondary;
 mod track;
 
-use crate::signal::{Replica, SignalFamily, SignalKey};
+use crate::signal::{Replica, SignalFamily, SignalId, SignalKey};
 use rayon::prelude::*;
 use std::{
     io::{self, Read},
@@ -122,6 +122,9 @@ pub struct Tracking {
     pub power: f64,
     /// Signed prompt normalized by sqrt(input energy). Unknown BPSK polarity.
     pub soft: f64,
+    /// A weak L1CD period retained for demodulation only. No range or code
+    /// measurement may be formed from the pilot prediction in that period.
+    pub pilot_aided_symbol: bool,
     /// Continuous carrier replica at the prompt origin, including IF.
     pub carrier_cycles: f64,
     pub phase_error_rad: f64,
@@ -175,8 +178,10 @@ struct Channel {
     grid: search::Grid,
     track: Option<track::Channel>,
     scan: u64,
+    guided_attempts: u8,
     summary: Summary,
     rows: Vec<Update>,
+    previous: Option<Update>,
 }
 
 impl Channel {
@@ -192,8 +197,10 @@ impl Channel {
             local,
             track: None,
             scan: 0,
+            guided_attempts: 0,
             summary: Summary::default(),
             rows: vec![],
+            previous: None,
         }
     }
 
@@ -204,7 +211,26 @@ impl Channel {
             .map_or((self.scan, 3 * n), |t| (t.start(), n))
     }
 
-    fn advance(&mut self, base: u64, iq: &[[u8; 2]], cancel: &AtomicBool) -> io::Result<()> {
+    /// The pilot may have processed the entire read already. Only use a
+    /// confirmed decision available at this exact data-window boundary.
+    fn pilot_at(&self, end: u64) -> Option<&Update> {
+        let index = self
+            .rows
+            .partition_point(|r| r.decision_sample_exclusive <= end);
+        let row = self.rows[..index].last().or(self.previous.as_ref())?;
+        (row.state == State::Locked
+            && end - row.decision_sample_exclusive <= self.local.len() as u64 + 2
+            && row.doppler_hz.abs() <= f64::from(self.config.doppler_max_hz))
+        .then_some(row)
+    }
+
+    fn advance(
+        &mut self,
+        base: u64,
+        iq: &[[u8; 2]],
+        cancel: &AtomicBool,
+        pilot: Option<&Channel>,
+    ) -> io::Result<()> {
         let config = self.config;
         self.summary.samples = base + iq.len() as u64;
         loop {
@@ -216,10 +242,12 @@ impl Channel {
             check(cancel)?;
             let offset = (start - base) as usize;
             let window = &iq[offset..offset + count];
+            let aid = pilot.and_then(|p| p.pilot_at(end));
             let row = if let Some(t) = &mut self.track {
-                let row = t.step(window, &self.local, config, end);
+                let row = t.step(window, &self.local, config, end, aid);
                 match row.state {
                     State::Locked => {
+                        self.guided_attempts = 0;
                         self.summary.locks = row.segment + 1;
                         self.summary.locked_periods += 1;
                     }
@@ -232,8 +260,19 @@ impl Channel {
                 }
                 row
             } else {
+                // The first scan is always blind. A retry can use same-SV
+                // L1CP, but still needs a separate L1CD peak and four
+                // disjoint data confirmations. Periodically scan the full
+                // grid in case the pilot is tracking a different path.
+                let guide = aid.filter(|_| self.summary.searches != 0 && self.guided_attempts < 15);
+                self.guided_attempts = guide.map_or(0, |_| self.guided_attempts + 1);
                 self.summary.searches += 1;
-                let peak = self.grid.find(window, config, cancel)?;
+                let peak = self.grid.find(
+                    window,
+                    config,
+                    cancel,
+                    guide.map(|r| (r.doppler_hz, r.sample - start as f64)),
+                )?;
                 let hit = peak.distinct && peak.ratio >= config.min_peak_ratio;
                 let row = Update {
                     key: config.key,
@@ -287,6 +326,16 @@ pub fn process_bank(
         .iter()
         .map(|&key| Channel::new(Config { key, ..config }))
         .collect();
+    channels.sort_by_key(|c| c.config.key.signal() != SignalId::GpsL1Cp);
+    let pilots = channels.partition_point(|c| c.config.key.signal() == SignalId::GpsL1Cp);
+    let partners: Vec<_> = channels[pilots..]
+        .iter()
+        .map(|c| {
+            channels[..pilots]
+                .iter()
+                .position(|p| p.config.key.prn() == c.config.key.prn())
+        })
+        .collect();
     let n = config.samples(spec.period_ms) as usize;
     let limit = if config.duration_ms == 0 {
         u64::MAX
@@ -311,21 +360,34 @@ pub fn process_bank(
                     "Expected complete Int8 IQ pairs",
                 ));
             }
+            channels.sort_by_key(|c| keys.iter().position(|k| k == &c.config.key).unwrap());
             return Ok(channels.into_iter().map(|c| c.summary).collect());
         }
         buf.extend_from_slice(&bytes[..read]);
         let iq = buf.as_chunks::<2>().0;
         let watermark = base + iq.len() as u64;
-        let advance = |c: &mut Channel| c.advance(base, iq, cancel);
-        if parallel && channels.len() > 1 {
-            channels.par_iter_mut().try_for_each(advance)?;
+        let (pilot, other) = channels.split_at_mut(pilots);
+        let advance = |c: &mut Channel| c.advance(base, iq, cancel, None);
+        if parallel && pilot.len() > 1 {
+            pilot.par_iter_mut().try_for_each(advance)?;
         } else {
-            channels.iter_mut().try_for_each(advance)?;
+            pilot.iter_mut().try_for_each(advance)?;
+        }
+        let advance = |(c, index): (&mut Channel, &Option<usize>)| {
+            c.advance(base, iq, cancel, index.map(|i| &pilot[i]))
+        };
+        if parallel && other.len() > 1 {
+            other.par_iter_mut().zip(&partners).try_for_each(advance)?;
+        } else {
+            other.iter_mut().zip(&partners).try_for_each(advance)?;
         }
         rows.clear();
         let mut next = watermark;
         for c in &mut channels {
             next = next.min(c.window().0);
+            if let Some(row) = c.rows.last() {
+                c.previous = Some(*row);
+            }
             rows.append(&mut c.rows);
         }
         rows.sort_unstable_by_key(|r| (r.decision_sample_exclusive, r.key.prn(), r.key.signal()));

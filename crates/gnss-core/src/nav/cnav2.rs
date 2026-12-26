@@ -135,7 +135,7 @@ pub struct Decoder {
     samples: VecDeque<(f64, f32)>,
     segment: Option<u64>,
     count: u64,
-    mark: Option<(u64, GpsTime)>,
+    mark: Option<(u64, GpsTime, u16)>,
 }
 
 impl Decoder {
@@ -167,8 +167,8 @@ impl Decoder {
             })
     }
 
-    /// Supply every primary period. A complete weak period is a zero-LLR
-    /// erasure. Missing samples or reacquisition discard the entire window.
+    /// A weak period without a measured, pilot-aided L1CD symbol is a
+    /// zero-LLR erasure. Missing samples or reacquisition discard the window.
     pub fn push(&mut self, row: &Update) -> Option<Message> {
         let Some(t) = row.tracking.filter(|t| {
             matches!(row.state, State::Locked | State::Weak)
@@ -185,7 +185,7 @@ impl Decoder {
             self.clear();
         }
         self.segment = Some(row.segment);
-        let soft = if row.state == State::Weak {
+        let soft = if row.state == State::Weak && !t.pilot_aided_symbol {
             0.
         } else {
             t.soft.clamp(-100., 100.) as f32
@@ -210,15 +210,28 @@ impl Decoder {
         let (a, ea) = word(0usize);
         let (b, eb) = word(FRAME);
         let mask = (1u64 << HEADER) - 1;
+        let predicted = self.mark.and_then(|(at, _, toi)| {
+            (self.count - at == FRAME as u64).then_some((usize::from(toi) + 1) % HEADERS.len())
+        });
         for (toi, &h) in HEADERS.iter().enumerate() {
             let distance = (a ^ h).count_ones();
-            if (3..=49).contains(&distance) {
+            if (5..=47).contains(&distance) {
                 continue;
             }
             let inverted = distance > 26;
             let flip = if inverted { mask } else { 0 };
             let errors = ((a ^ h ^ flip) | ea).count_ones();
-            if errors > 2 || ((b ^ HEADERS[(toi + 1) % 400] ^ flip) | eb).count_ones() > 2 {
+            let next = ((b ^ HEADERS[(toi + 1) % HEADERS.len()] ^ flip) | eb).count_ones();
+            // At an independently established boundary only, allow one of
+            // the two headers to spend its two-error budget on known erasures.
+            // A wrong sign costs two, an absent sign one. Acquisition and
+            // recovery after any gap still require both original checks.
+            if errors.max(next) > 2
+                && (predicted != Some(toi)
+                    || errors.min(next) > 2
+                    || 2 * errors - ea.count_ones() > 4
+                    || 2 * next - eb.count_ones() > 4)
+            {
                 continue;
             }
             let coded = std::array::from_fn(|i| {
@@ -235,10 +248,10 @@ impl Decoder {
             let Some(broadcast) = fields::decode(self.key, toi as u16, &sf2, &sf3) else {
                 continue;
             };
-            let continuous_time = self.mark.is_none_or(|(at, t)| {
+            let continuous_time = self.mark.is_none_or(|(at, t, _)| {
                 (difference(broadcast.start, t) - (self.count - at) as f64 / 100.).abs() < 0.0001
             });
-            self.mark = Some((self.count, broadcast.start));
+            self.mark = Some((self.count, broadcast.start, broadcast.toi));
             return Some(Message {
                 broadcast,
                 sample: self.samples[0].0,

@@ -282,6 +282,7 @@ fn stream(prn: u8, prefix: usize, fault: Option<(usize, usize, State)>) -> Vec<M
             doppler_hz: 0.,
             tracking: Some(Tracking {
                 soft,
+                pilot_aided_symbol: false,
                 power: soft * soft,
                 carrier_cycles: 0.,
                 phase_error_rad: 0.,

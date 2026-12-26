@@ -153,6 +153,7 @@ pub(crate) fn prompt(i: usize, bit: u8) -> Update {
         tracking: Some(Tracking {
             power: 100.,
             soft: 10. - 20. * f64::from(bit),
+            pilot_aided_symbol: false,
             carrier_cycles: 0.,
             phase_error_rad: 0.,
             code_error_samples: 0.,
@@ -210,6 +211,47 @@ pub(crate) fn week_boundary() -> Vec<u8> {
         stream.extend_from_slice(&coded_frame(toi, &a)[HEADER..]);
     }
     stream
+}
+
+#[test]
+fn known_erasures_only_extend_one_header_at_the_next_verified_boundary() {
+    // The middle header ends the second candidate and starts the third.
+    // Its erased symbols include zeroes and ones under both polarities.
+    let stream = week_boundary();
+    for inverted in [0, 1] {
+        for (erased, wrong, accepted) in [
+            (4, 0, true),
+            (2, 1, true),
+            (5, 0, false),
+            (3, 1, false),
+            (0, 3, false),
+        ] {
+            for cold in [false, true] {
+                let mut rx = Decoder::new(data(), 6250000).unwrap();
+                let mut received = Vec::new();
+                for (i, &bit) in stream.iter().enumerate().skip(if cold { FRAME } else { 0 }) {
+                    let j = i.wrapping_sub(2 * FRAME);
+                    let flip = (erased..erased + wrong).contains(&j);
+                    let mut row = prompt(i, bit ^ inverted ^ u8::from(flip));
+                    if j < erased {
+                        row.state = State::Weak;
+                    }
+                    if let Some(m) = rx.push(&row) {
+                        assert!(m.continuous_time);
+                        received.push((m.broadcast.toi, m.corrected[0]));
+                    }
+                }
+                let expected = if cold {
+                    vec![]
+                } else if accepted {
+                    vec![(0, 0), (1, 0), (2, (erased + wrong) as u16)]
+                } else {
+                    vec![(0, 0)]
+                };
+                assert_eq!(received, expected, "{inverted} {erased} {wrong} {cold}");
+            }
+        }
+    }
 }
 
 #[test]

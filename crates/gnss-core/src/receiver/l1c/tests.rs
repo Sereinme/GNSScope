@@ -11,6 +11,25 @@ fn channel() -> Channel {
 }
 
 #[test]
+fn weak_symbols_can_complete_a_message_without_supplying_a_range() {
+    for aided in [false, true] {
+        let mut ch = channel();
+        for (i, &bit) in week_boundary()[..1852].iter().enumerate() {
+            let mut row = prompt(i, bit);
+            if matches!(i, 0 | 3 | 11 | 1851) {
+                row.state = State::Weak;
+                row.tracking.as_mut().unwrap().pilot_aided_symbol = aided;
+            }
+            ch.update(&row);
+        }
+        assert_eq!(ch.broadcast().is_some(), aided);
+        let (obs, code) = ch.snapshot(1852 * 62500);
+        assert_eq!(obs.status, RangeStatus::NoLock);
+        assert!(code.is_none() && obs.data.origin.is_none());
+    }
+}
+
+#[test]
 fn data_week_and_health_are_authoritative_across_pilot_changes() {
     let mut ch = channel();
     let mut count = 0;
@@ -43,6 +62,13 @@ fn data_week_and_health_are_authoritative_across_pilot_changes() {
         assert_eq!(cp.key, pilot.key);
         assert_eq!(cd.time, cp.time);
         pilot.tracking.as_mut().unwrap().secondary_index = Some(52);
+        pilot.segment += 1;
+        ch.update(&pilot);
+        assert_eq!(ch.snapshot(at).0.status, RangeStatus::ComponentMismatch);
+        // Even with the correct overlay, a displaced pilot path cannot
+        // supply a range or override an inconsistent data observation.
+        pilot.tracking.as_mut().unwrap().secondary_index = Some(51);
+        pilot.sample -= 12.;
         pilot.segment += 1;
         ch.update(&pilot);
         assert_eq!(ch.snapshot(at).0.status, RangeStatus::ComponentMismatch);
