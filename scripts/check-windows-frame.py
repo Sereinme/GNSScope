@@ -17,6 +17,7 @@ from qa_common import ROOT, digest, fresh_directory, require, save
 ICON = ROOT / 'packaging/windows/GNSScope.ico'
 WM_GETICON, WM_NCHITTEST = 0x7F, 0x84
 WM_NCLBUTTONDOWN, WM_NCLBUTTONUP = 0xA1, 0xA2
+WM_LBUTTONDOWN, WM_LBUTTONUP, MK_LBUTTON = 0x201, 0x202, 1
 HTCLIENT, HTCAPTION, HTMINBUTTON, HTMAXBUTTON, HTTOP, HTCLOSE = 1, 2, 8, 9, 12, 20
 
 
@@ -73,6 +74,9 @@ def layouts(binary, output, env):
                 x, y, bw, bh = keys[key]['rect']
                 require(0 < bw <= edge - x and 0 <= y < y + bh <= 44, f'{name}: {key} outside title bar')
             require(not keys['workbench-name'].get('textCut'), f'{name}: clipped wordmark')
+            gx, gy = gear_point(int(width * scale + .5), scale)
+            x, y, bw, bh = keys['open-settings']['rect']
+            require(x < gx / scale < x + bw and y < gy / scale < y + bh, f'{name}: miss on settings button')
         require(png.stat().st_size > 4096, f'{name}: missing render')
         frames[name] = dict(size=size, scale=scale, labels=labels, caption=keys['rune-caption']['rect'],
                             light=light, sha256=digest(png))
@@ -129,10 +133,28 @@ def client(hwnd):
     return rect.right, user.GetDpiForWindow(hwnd) / 96
 
 
+def coordinates(x, y):
+    return (x & 65535) | ((y & 65535) << 16)
+
+
 def position(hwnd, x, y):
     point = w.POINT(x, y)
     require(user.ClientToScreen(hwnd, c.byref(point)), 'Missing window origin')
-    return (point.x & 65535) | ((point.y & 65535) << 16)
+    return coordinates(point.x, point.y)
+
+
+def gear_point(width, scale):
+    # 24 pt from the caption is inside the gear in both compact and wide layouts.
+    return width - 3 * int(46 * scale + .5) - round(24 * scale), round(22 * scale)
+
+
+def open_settings(hwnd):
+    # Rune 17fec8d starts --window-script on GPU acquisition. Software-only runners can
+    # stay on the CPU painter indefinitely. Send the gear its real client coordinates.
+    x, y = gear_point(*client(hwnd))
+    require(message(hwnd, WM_NCHITTEST, 0, position(hwnd, x, y)) == HTCLIENT, 'Gear drags window')
+    for event, buttons in ((WM_LBUTTONDOWN, MK_LBUTTON), (WM_LBUTTONUP, 0)):
+        require(user.PostMessageW(hwnd, event, buttons, coordinates(x, y)), 'Could not click Settings')
 
 
 def caption(hwnd, hit, click=False):
@@ -158,12 +180,9 @@ def live_windows(binary, output, env):
             icons[size] = pixels(reference, size)
         finally:
             user.DestroyIcon(w.HICON(reference))
-    script = output / 'open-settings.json'
-    save(script, [dict(t=.75, type='tap', key='open-settings')])
     result = {}
     with (output / 'window.log').open('xb') as log:
-        process = subprocess.Popen([binary, '--window-script', script], cwd=output, env=env,
-                                   stdout=log, stderr=subprocess.STDOUT)
+        process = subprocess.Popen([binary], cwd=output, env=env, stdout=log, stderr=subprocess.STDOUT)
 
         def wait_for(test, description):
             deadline = time.monotonic() + 35
@@ -174,7 +193,7 @@ def live_windows(binary, output, env):
                 time.sleep(.1)
             raise RuntimeError(f'Failed to {description}, exit status {process.poll()}')
 
-        def windows():
+        def window(key):
             found = {}
 
             @c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
@@ -192,21 +211,25 @@ def live_windows(binary, output, env):
                 return True
 
             user.EnumWindows(visit, 0)
-            return found if len(found) == 2 else None
+            return found.get(key)
+
+        def ready(key):
+            hwnd = wait_for(lambda: window(key), f'open {key}')
+            width, scale = client(hwnd)
+            print(f'{key}: visible, client width {width}, scale {scale}', flush=True)
+            hashes = {s: pixels(message(hwnd, WM_GETICON, i), s) for i, s in enumerate(icons)}
+            require(hashes == icons, f'{key}: unexpected window artwork {hashes}')
+            print(f'{key}: 32 px and 128 px window icons match the ICO', flush=True)
+            point = position(hwnd, width // 2, round(22 * scale))
+            wait_for(lambda: message(hwnd, WM_NCHITTEST, 0, point) == HTCAPTION, f'find {key} drag area')
+            result[key] = dict(width=width, scale=scale, icons=hashes, actions=['drag-hit'])
+            return hwnd
 
         try:
-            handles = wait_for(windows, 'open workbench and settings')
-            for key in ('settings', 'workbench'):
-                hwnd = handles[key]
-                width, scale = client(hwnd)
-                hashes = {s: pixels(message(hwnd, WM_GETICON, i), s) for i, s in enumerate(icons)}
-                require(hashes == icons, f'{key}: unexpected window artwork {hashes}')
-                y = round(22 * scale)
-                wait_for(lambda: message(hwnd, WM_NCHITTEST, 0, position(hwnd, width // 2, y)) == HTCAPTION,
-                         f'find {key} drag area')
-                if key == 'workbench':
-                    gear = width - 3 * int(46 * scale + .5) - round(24 * scale)
-                    require(message(hwnd, WM_NCHITTEST, 0, position(hwnd, gear, y)) == HTCLIENT, 'Gear drags window')
+            workbench = ready('workbench')
+            open_settings(workbench)
+            settings = ready('settings')
+            for key, hwnd in (('settings', settings), ('workbench', workbench)):
                 if user.IsZoomed(hwnd):
                     caption(hwnd, HTMAXBUTTON, True)
                     wait_for(lambda: not user.IsZoomed(hwnd), 'leave initial maximized state')
@@ -225,8 +248,7 @@ def live_windows(binary, output, env):
                     wait_for(lambda: not user.IsWindowVisible(hwnd), 'close settings')
                 else:
                     require(process.wait(timeout=30) == 0, 'Abnormal exit from workbench')
-                result[key] = dict(width=width, scale=scale, icons=hashes,
-                                   actions=['drag-hit', 'resize-hit', 'maximize', 'restore', 'minimize', 'close'])
+                result[key]['actions'].extend(['resize-hit', 'maximize', 'restore', 'minimize', 'close'])
                 print(f'{key}: HWND icons and caption controls passed', flush=True)
         finally:
             if process.poll() is None:
