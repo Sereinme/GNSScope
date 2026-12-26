@@ -13,7 +13,8 @@
   <a href="https://github.com/Sereinme/GNSScope/releases/latest"><strong>下载正式版</strong></a> ·
   <a href="#实录处理速度">性能实测</a> ·
   <a href="docs/screenshots/v080/review-zh.gif">18 秒演示</a> ·
-  <a href="GUIDE.zh-CN.md">使用指南</a> ·
+  <a href="https://sereinme.github.io/GNSScope/zh/guide/">使用手册</a> ·
+  <a href="https://sereinme.github.io/GNSScope/zh/changelog/">更新日志</a> ·
   <a href="README.md">English</a>
 </p>
 

@@ -45,13 +45,16 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/pages"
           "$RUNNER_TEMP/pages/bin/python" -m pip install --require-hashes --only-binary=:all: -r site/requirements.txt
-      - name: Read the current stable release
+      - name: Read the current stable release and release history
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh api repos/Sereinme/GNSScope/releases/latest > "$RUNNER_TEMP/release.json"
+        run: |
+          gh api repos/Sereinme/GNSScope/releases/latest > "$RUNNER_TEMP/release.json"
+          gh api --paginate --slurp 'repos/Sereinme/GNSScope/releases?per_page=100' > "$RUNNER_TEMP/history.json"
       - name: Build both languages and validate links, screenshots and release files
         run: |
-          "$RUNNER_TEMP/pages/bin/python" -B site/build.py "$RUNNER_TEMP/release.json"
+          "$RUNNER_TEMP/pages/bin/python" -B -m unittest discover -s site
+          "$RUNNER_TEMP/pages/bin/python" -B site/build.py "$RUNNER_TEMP/release.json" "$RUNNER_TEMP/history.json"
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         if: github.ref == 'refs/heads/main'
         with:

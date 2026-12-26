@@ -7,7 +7,7 @@
             <input type="search" aria-label="$search" placeholder="$search" autocomplete="off">
           </label>
           <div class="chapters" role="navigation" aria-label="$contents">
-            <a href="#intro">$guideLabel</a>
+            <a href="#intro">$pageLabel</a>
             $chapters
             <p role="status" hidden>$noResults</p>
           </div>
@@ -16,7 +16,7 @@
     </aside>
     <article>
       <div class="guide-heading">
-        <h1 id="intro"><svg aria-hidden="true"><use href="#book"/></svg>$guideLabel</h1>
+        <h1 id="intro"><svg aria-hidden="true"><use href="#$icon"/></svg>$pageLabel</h1>
         <a href="../#downloads"><svg aria-hidden="true"><use href="#down"/></svg>$download $tag</a>
       </div>
       $article

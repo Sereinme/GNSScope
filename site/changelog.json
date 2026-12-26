@@ -1,0 +1,54 @@
+{
+  "v0.8.5": {
+    "en": "Checking for updates now downloads and verifies the package on supported installations. L2C and L5 have separate limits for tracking power, range C/N₀, satellite count and velocity residuals. Tracking plots mark the selected satellite at the cursor and leave gaps for missing samples.",
+    "zh": "支持应用内安装的版本在检查更新时自动下载并校验安装包。L2C 和 L5 可分别设置跟踪功率、测距载噪比、最少卫星数和速度残差门限。跟踪图标出所选卫星与游标的交点，缺测处断线。"
+  },
+  "v0.8.4": {
+    "en": "Open single-channel LabSat 4 .LS4 recordings with a matching INI. Adjust acquisition for L2C and L5 and select an L5 health policy. Fixed L1 C/A timing after code wrap or a brief loss of lock. A cold start without a position prior now requires five satellites.",
+    "zh": "支持直接读取带同名 INI 的单通道 LabSat 4 .LS4 文件。可调节 L2C、L5 捕获参数和 L5 健康检查策略。修复 L1 C/A 码相位回绕或短暂失锁后的对时偏差，无位置先验时冷启动需五颗卫星。"
+  },
+  "v0.8.3": {
+    "en": "Each run remembers its replay position and measurements. Settings → Updates verifies SHA-256 and build provenance in the app, with a choice of GitHub or gh-proxy. Commands can jump to an epoch or split the view.",
+    "zh": "每条记录分别保存回放位置和测量状态。「设置 → 更新」支持在应用内校验 SHA-256 和构建来源，可选 GitHub 直连或 gh-proxy。命令面板支持跳转历元和分屏。"
+  },
+  "v0.8.2": {
+    "en": "Find runs by name, date or ID. Pin Inspector readings while moving the replay cursor and copy a saved configuration to a draft. Export an offline HTML experiment report that can be recomputed from the saved runs.",
+    "zh": "可按名称、日期或编号查找记录，固定检查器读数后移动回放游标，也可将历史配置复制到草稿。新增离线 HTML 实验报告，可从已保存的记录复算。"
+  },
+  "v0.8.1": {
+    "en": "Added update checks in Settings → About. L5 checks the Q5 pilot sequence and signal strength before confirming lock. Overview reuses saved plot data and long comparison exports preserve gaps and extrema.",
+    "zh": "在「设置 → 关于」增加更新检查。L5 确认锁定前核对 Q5 导频序列与信号强度。总览复用已有图表数据，长时实验对照导出保留曲线缺口和极值。"
+  },
+  "v0.8.0": {
+    "en": "Added standalone GPS L5 processing with Q5 tracking, I5 CNAV and reasons for rejected ranges. Compare independent L1 C/A, L2C and L5 runs by elapsed file time. L1 C/A also accepts real IF samples.",
+    "zh": "新增 GPS L5 单频处理，显示 Q5 跟踪、I5 CNAV 和伪距被拒原因。可按各自文件起点对照 L1 C/A、L2C、L5 三次独立运行。L1 C/A 增加仅 I 路实中频输入。"
+  },
+  "v0.7.0": {
+    "en": "Added standalone GPS L2C positioning with CM, CL and CNAV. Organize runs into projects, compare up to eight runs or use independent truth. Export figures with CSV measurements and JSON settings.",
+    "zh": "新增基于 CM、CL 和 CNAV 的 GPS L2C 单频定位。支持项目管理、最多八次运行对照及独立真值对比。可随图表导出 CSV 观测量和 JSON 参数。"
+  },
+  "v0.6.0": {
+    "en": "Inspect PCPS heat maps, surfaces and slices. Link tracking and navigation in a single-satellite view, compare two panes at one epoch and annotate loss and recovery events.",
+    "zh": "支持查看 PCPS 热力图、三维曲面及切片。单星诊断联动跟踪与导航状态，可分屏查看同一历元，在失锁与恢复处添加标注。"
+  },
+  "v0.5.0": {
+    "en": "Use A/B cursors to measure time, changes in signal level and statistics over valid samples. Zoom around the pointer, set vertical limits or expand a plot for closer inspection.",
+    "zh": "新增 A/B 双游标，可测量时间差、信号变化量并统计区间内的有效样本。支持围绕指针缩放、设置纵轴范围和展开图表。"
+  },
+  "v0.4.0": {
+    "en": "Tracking plots and counts now use confirmed locks. Suspect samples, loss and reacquisition leave gaps. The raw channel table retains trial tracking readings.",
+    "zh": "跟踪曲线和星数统计统一采用确认锁定状态。可疑、失锁及重捕获期间保留缺口，原始通道表仍可查看试跟踪读数。"
+  },
+  "v0.3.0": {
+    "en": "Drag the timeline to seek or hover to preview a time. The toolbar shows actions and shortcuts on focus. A matching INI supplies settings for supported LabSat 4 .dat exports.",
+    "zh": "时间轴支持拖动定位和悬停预览。工具栏聚焦时显示操作名与快捷键。打开受支持的 LabSat 4 导出文件 .dat 时，可从同名 INI 读取参数。"
+  },
+  "v0.2.0": {
+    "en": "The Rune workbench became the default on macOS, Windows and Linux. Eight linked views share a timeline and satellite selection. Try the built-in simulation or drop an L1 C/A recording into the window.",
+    "zh": "macOS、Windows 和 Linux 默认使用 Rune 工作台。八个分析页面共享时间轴和选星状态，可体验内置八星模拟或拖入 L1 C/A 录制文件。"
+  },
+  "v0.1.0": {
+    "en": "The first public desktop build processed GPS L1 C/A recordings from PCPS acquisition through tracking, NAV decoding and PVT. It included a processing queue, SQLite run history and replay.",
+    "zh": "首个公开桌面发行版支持离线处理 GPS L1 C/A 录制，涵盖 PCPS 捕获、跟踪、NAV 解码和 PVT 解算，提供任务队列、SQLite 历史记录与回放。"
+  }
+}

@@ -1,0 +1,189 @@
+# GNSScope user guide
+
+**New analysis → Choose recording → Configuration → Start analysis**. Each run processes one GPS signal. Completed results are read-only. Use **Copy to draft** to change settings and run again.
+
+[Installation](#install) · [Simulation](#demo) · [L1 C/A settings](#l1) · [L2C / L5 settings](#cnav) · [Full tutorials](../GUIDE.md)
+
+## Analysis views {#views}
+
+The [eight views](../GUIDE.md#explore-the-results) share one replay epoch in L1 C/A runs and the simulation. L2C, single-channel CM and L5 have [dedicated views](#l2c).
+
+### Overview {#overview}
+
+Check whether the receiver has a fix. The sky plot shows azimuth and elevation. C/N₀ history shows signal strength by satellite. **Tracked** counts confirmed locks. **Used** counts satellites contributing to the position, velocity and time (PVT) solution. Select a PRN to follow it across plots.
+
+### Signal {#iq}
+
+Check input quality. RMS and peak show amplitude, clipping indicates saturation, and DC offset, I/Q gain imbalance and quadrature error reveal front-end issues. The spectrum shows power per FFT bin in dBFS. The noise floor is the median bin. DC spur measures the center bin above that floor.
+
+Press `W` for a waterfall of 16, 32, 64 or 128 frames. `P` holds each bin’s peak. `R` restarts accumulation at the cursor. Blank rows indicate missing frames.
+
+### Acquisition {#acquisition}
+
+Select a PRN and a saved PCPS scan. Locate the main peak on the heat map or surface. Code phase (chips) and Doppler (Hz) initialize tracking. Slices show the peak along each axis, relative to maximum power in linear units or dB. The peak/mean threshold controls detection. Older runs may retain only the peak. [Inspect a peak](../GUIDE.md#inspect-an-acquisition-peak)
+
+### Tracking {#tracking}
+
+Find a loss of lock. C/N₀ (dB-Hz) measures signal strength, PLL lock indicates carrier coherence and DLL error (chips) measures code misalignment. Inspect Early, Prompt, Late and Prompt I/Q for changes in peak shape and phase. The single-satellite view aligns loop measurements with navigation state.
+
+In **Correlators**, the gray triangle is an ideal reference. The dots show measured magnitudes E, P and L at −d, 0 and +d, scaled to the largest of the three. The Early / late setting gives d in chips. Positive `(E−L)/(E+L)` means Early is stronger, negative means Late is stronger. `E−L %` gives the same ratio as a percentage. Three samples cannot resolve the full peak shape.
+
+**Show locked channels only** leaves gaps during loss. **Show raw channels** includes trials. `LOSS` can follow a failed trial. `REACQ` marks a search. Check subsequent samples for confirmed recovery. [Watch the replay](../GUIDE.md#from-an-event-to-the-tracking-loop) · [Review a loss](../GUIDE.md#review-a-loss-event)
+
+### Navigation {#navigation}
+
+When a locked channel has no range, inspect bit sync, soft symbols, subframe IDs, GPS time of week (TOW) and satellite health. AGE measures time since the last subframe. IODE identifies the ephemeris issue and TOE is its reference time. Broadcast ephemeris needs subframes 1–3, each lasting 6 s.
+
+### Observations {#observations}
+
+Read pseudorange (m), Doppler (Hz), C/N₀, azimuth and elevation by epoch and PRN. Clock bias affects pseudorange. Radial motion and clock drift affect Doppler. Check `used` for inclusion in the fix. Blanks and dashes indicate missing measurements.
+
+### Position {#position}
+
+Read latitude, longitude, height, Earth-centered Earth-fixed (ECEF) coordinates, local east/north/up (ENU) motion, velocity, clock bias and drift. Offsets use the run median by default. Alternatives are the first fix, a pinned fix or a linear trend. Higher DOP indicates greater error amplification by satellite geometry. Range residuals and their RMS measure fit. Absolute accuracy requires independent truth.
+
+### Compare {#compare}
+
+Compare raw weighted least squares (WLS), Hatch-smoothed WLS and Kalman candidates. Offsets use the selected solution by default or a candidate of your choice. **Set as reference** and open a second L1 C/A run to pair snapshots at the same elapsed file time. Use [Experiment comparison](#experiments) for more runs or independent truth.
+
+## Runs and replay {#runs}
+
+**Runs** searches names, dates and `#ID`. Filter by project, status or favorite. Reorder queued work or pause, resume or cancel the active job. Replay continues independently. Deleting a run removes its annotations and archive. The original IQ and exports stay on disk.
+
+**Timeline** seeks by dragging or steps by epoch with the arrow keys. Select an event or annotation to jump there. Pin Inspector to hold a reading. Split panes share time and select satellites independently. Use `Cmd+K` or `Ctrl+K` to search Commands for `G16 PLL` or `6.4 s`.
+
+**Charts** support wheel zoom, box zoom and automatic or manual vertical limits. Click a legend swatch to toggle a trace or double-click to isolate it. A/B cursors report elapsed time, change in value and statistics over valid samples.
+
+### Simulation {#demo}
+
+Open the simulated receiver from Commands for a 12 s, eight-satellite preview outside run history. G16 loses lock at 5.2 s and returns at 6.4 s. Its last valid reading was at 5.1 s, so the A/B interval is 1.3 s. **PRN 1 demo** generates synthetic IQ. **Zero IQ** tests silent input. [Follow G16](../GUIDE.md#try-it-without-an-iq-file)
+
+## L1 C/A settings {#l1}
+
+Defaults below apply to a **new v0.8.5 draft**. Recording metadata, JSON presets or copied settings can supply other values. **Reset recording** restores defaults and reads the file metadata again. [Analyze a recording](../GUIDE.md#analyze-an-l1-ca-recording)
+
+### Input {#input}
+
+| Parameter | Default | Purpose and limits |
+| --- | --- | --- |
+| Layout | I/Q | Count each interleaved `I,Q` pair as one sample. I only counts each real value. Check separation from the spectral mirror. |
+| Encoding | Int16 LE | Signed `Int8` uses one byte per component. Signed little-endian `Int16 LE` uses two. |
+| Sample rate | 4000 kSps | Integer, 1023–24000 kSps. Sets the time and frequency scales. Use the recorded rate for I only too. |
+| IF offset | 0 Hz | Residual carrier frequency, up to half the sample rate in either direction. With I only, Doppler sign is ambiguous at zero IF or Nyquist. |
+| Analysis window | 120000 ms | Positive integer. Read from the start until this duration or end of file, whichever comes first. |
+| Initial position | None | Coarse latitude, longitude (degrees) and height (m) from supported metadata or a preset, used for cold start. |
+
+[Native LabSat 4 recordings](../GUIDE.md#import-a-labsat-4-recording) require single-channel signed 8-bit I/Q and exactly one matching INI beside the `.LS4` file. Read exported `.dat` files as ordinary interleaved I/Q.
+
+### Acquisition settings {#acq-settings}
+
+| Parameter | Default | Purpose and limits |
+| --- | --- | --- |
+| PRN | 0 | 0 searches G01–G32. Select 1–32 to inspect one satellite. A single satellite cannot yield a fix. |
+| Integration | 10 ms | 1–40 ms. Noncoherently sum 1 ms correlations. Longer windows can improve weak-signal detection at higher cost. |
+| Peak / mean | 3× | 1–100×. Raising the detection threshold reduces false alarms and may miss weak satellites. |
+| Doppler range ± | 10000 Hz | 1–100000 Hz. Increase this search half-width if peaks approach the edge. |
+| Doppler step | 250 Hz | 1 Hz to the half-width. Half-width divided by step must be ≤ 100. Smaller steps give a finer grid, up to 201 bins. |
+| Cold scan | 10000 ms | 1–600000 ms. Shorter intervals search more often for satellites still awaiting acquisition. |
+| Reacquisition | 1000 ms | 1–600000 ms. Sets the interval between searches after loss of lock. |
+| PRNs per scan | 4 | 1–32. Larger batches cover the PRN list faster and increase work per scan. |
+
+### Tracking settings {#loop-settings}
+
+| Parameter | Default | Purpose and limits |
+| --- | --- | --- |
+| DLL bandwidth | 4 Hz | 0.05–100 Hz. A wider code loop follows changing delays faster and admits more noise. |
+| PLL bandwidth | 50 Hz | 0.05–100 Hz. A wider carrier loop follows faster phase changes at the cost of greater phase jitter. |
+| Early / late | 0.5 chip | 0.05–1 chip. Offset of each tap from Prompt. Sets where the DLL samples the correlation peak. |
+| C/N0 samples | 20 | 2–1000 Prompt samples for C/N₀ and lock estimation. The window is capped at 20 once bit boundaries are known. |
+| C/N0 alpha | 0.1 | 0–1. Weight of the latest estimate in exponential smoothing. Larger values respond faster. 1 uses the new estimate directly. |
+| Min PLL lock | 0.65 | 0–1. Higher values require greater carrier phase coherence. |
+| Min C/N0 | 25 dB-Hz | 0–80 dB-Hz. Samples below this level fail the channel health check. |
+| Probation | 3 ms | 1–1000 ms. Consecutive passing samples required to confirm tracking. Longer periods delay admission. |
+| Carrier aiding | On | Use carrier Doppler to estimate code rate changes and help the DLL follow motion. |
+
+### PVT, RINEX and processing {#pvt-settings}
+
+| Parameter | Default | Purpose and limits |
+| --- | --- | --- |
+| PVT interval | 1000 ms | 1–60000 ms. Sets the time between solution attempts. A fix still requires enough valid ranges. |
+| Hatch smoothing | On | Smooth code ranges with carrier changes to produce a smoothed WLS candidate. |
+| Kalman filter | On | Estimate motion and clock state across epochs for a filtered candidate. |
+| Integer ms resolution | On | Resolve whole-millisecond ambiguities in pseudoranges to correct code-period offsets. |
+| RAIM exclusion | Off | Use redundant measurements to attempt outlier exclusion. This may reduce the satellite count. |
+| Average Doppler | On | Average Doppler over the PVT interval to reduce velocity noise. |
+| Adjacent RINEX | Off | Search the recording directory for uncompressed `.nav`, `.rnx` or `.YYn` files as fallback navigation data. |
+| Environment path | Off | Try the navigation file in `GNSSCOPE_RINEX_NAV` before searching beside the recording. |
+| Parallel acquisition | On | Search PRNs on multiple threads, increasing CPU use during acquisition. |
+| Parallel tracking | On | Update active channels concurrently, merge by PRN and solve PVT in epoch order. |
+
+An L1 C/A cold start without a reliable position prior requires **five satellites**. Four can suffice with a prior or during continuous positioning. Losing all ranges reinstates the cold-start check.
+
+## L2C and L5 {#cnav}
+
+Both multi-satellite modes read the full signed `Int8` interleaved I/Q file at zero IF. They search G01–G32 autonomously, track in 20 ms steps and publish every 200 ms. They use neither RINEX nor a position prior. [Configuration example](../GUIDE.md#configure-the-l2c-and-l5-receivers)
+
+### L2C and CM diagnostic {#l2c}
+
+**L2C** requires 10.23 Msps and defaults to multi-satellite positioning. CM carries one symbol per 20 ms. CL repeats every 1.5 s. Each CNAV message lasts 12 s. Check CM/CL lock, CRC, ephemeris, pseudorange and inclusion in the fix. [Check L2C against truth](../GUIDE.md#compare-gps-l2c-fixes-with-independent-truth)
+
+**CM diagnostic** takes the same input and one PRN from 1–32, initially 28. Inspect code delay, Doppler, Prompt power ratio, coherence and phase residual. Three consecutive valid epochs confirm lock. CM alone provides no CL, CNAV, ranges or PVT. Replay and diagnostics CSV cover only retained recent details.
+
+### L5 health policy {#l5}
+
+**L5** requires 30.69 Msps. Check Q5 pilot lock and NH20 phase, then I5 symbols, CRC-valid CNAV messages (6 s each) and qualified ranges. Each reacquisition requires fresh MT10 data. A zero health bit indicates healthy status.
+
+- **Strict** `strict` (default) requires healthy L5 in MT10 bit 54.
+- **Research** `research` permits L5 marked unhealthy.
+- **L1 reference** `l1_reference` requires healthy L1 in bit 52 of the same MT10. It needs only the L5 file.
+
+The latter two policies are **for offline research only**. Sustained positioning on healthy L5 sky recordings remains unverified. In epochs CSV, `l5_healthy` and `l1_healthy` preserve broadcast status. `l5_health_policy` records the policy, `range_status=available` indicates a qualified range and `used` indicates actual use. [Diagnose a missing fix](../GUIDE.md#inspect-gps-l5-and-compare-three-bands)
+
+### Acquisition and quality limits {#limits}
+
+The draft retains separate settings for each signal. Paired values are **L2C / L5**. Ranges and intervals must be whole multiples of the corresponding step.
+
+| Parameter | Default | Purpose and limits |
+| --- | --- | --- |
+| Doppler range ± (L2C / L5) | ±5000 Hz | Minimum half-width and step 25 / 500 Hz, maximum 10000 Hz. Widen for larger frequency offsets. |
+| Min peak / mean | 15 / 3.4× | From the signal default to 100×. Raise to send fewer weak peaks to confirmation. |
+| Blind rescan | 11520 / 5000 ms | Minimum and step 160 / 1000 ms, maximum 60000 ms. Sets the interval for unlocked satellites. With no lock, L5 searches all PRNs every second. |
+| Min power ratio | 6× | 6–100×. Prompt power divided by input energy over 20 ms. The first L2C symbol still requires at least 14×. |
+| Min range C/N₀ | 25 dB-Hz | 25–60 dB-Hz. Below this limit, tracking and navigation continue but the range is withheld. |
+| Min satellites | 4 | 4–32 distinct satellites after exclusions. Two components from one satellite count once. |
+| Velocity residual | 10 m/s | 0.01–10 m/s. Bound the absolute range-rate residual per satellite. A failure withholds velocity and clock drift while preserving position and time. |
+
+## Experiment comparison and export {#experiments}
+
+| Parameter | Value | Purpose |
+| --- | --- | --- |
+| Baseline | 2–8 runs | Flag a reference. Δ is current minus baseline. One run suffices with independent truth. |
+| Time basis | Elapsed or GPS seconds | Elapsed starts at each file’s first sample. GPS seconds equal `week × 604800 + TOW`, with 1 ms tolerance for baseline matching. L5 allows elapsed time only, without cross-run L5 position pairing or joint fixes. |
+| Start and end | Seconds | Both endpoints count. Use 0 ≤ start < end. Full overlap restores the largest common interval. |
+| Signal, component, PRN | Saved channels | Filter channel metrics. CM/CL applies to L2C only. Filtering preserves the original position solution. |
+| Independent truth | ECEF or CSV | Enter static WGS84 X, Y, Z in meters. L1 C/A and L2C also accept GPS-timed trajectories, with interpolation across gaps ≤ 2 s and no extrapolation. |
+| File origin | Unverified | A declaration of recorded or simulated data applies to the current HTML report only. |
+| Axis limits and size | Auto limits | Enter both bounds per axis. Time (s) and frequency (Hz) also filter CSV. Choose SVG, PDF or 300 dpi PNG. |
+
+`Cmd+E` or `Ctrl+E` exports L1 C/A observations to CSV. `elapsed_ms` measures time since file start. `pvt_age_ms` measures the age of the displayed fix. Plot exports include interval CSV and settings JSON. [Check the figure data](../GUIDE.md#reproduce-a-figure) · [Recompute a report](../GUIDE.md#reproduce-an-experiment-report)
+
+## Installation and settings {#install}
+
+Choose a [download](https://github.com/Sereinme/GNSScope/releases/latest) and verify its SHA-256. The macOS 13+ DMGs lack Apple notarization. Both Windows x64 packages are unsigned. Linux x86_64 requires glibc 2.35+ and Vulkan. [Installation steps](../GUIDE.md#run-the-workbench)
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| General · Language | English | Switch between English and Simplified Chinese immediately. |
+| Reopen last run | On | Restore the last completed run viewed, replay position and split-pane selections, with playback paused. |
+| Timeline markers | On | Show acquisition, tracking and positioning events. |
+| Launch animation | On | Play once at startup. Click or press Esc to skip. |
+| Appearance · Theme | Dark | Select Dark, Light or System. |
+| Color palette | Graphite | Switch between Graphite and Classic blue. |
+| Accent color | Teal | Choose the color of selections and highlighted controls. |
+| Updates · Check at launch | Off | Check when the app opens. Supported installations download, verify and schedule updates for normal quit. Choose Later to defer. |
+| Connection | GitHub direct | The app also offers gh-proxy. The website defaults to gh-proxy with a direct option. Update portable builds manually. |
+| About | Read-only | View or copy the version, system and architecture, or open the author profile and repository. |
+
+Before upgrading, close all writers. Back up `rune-runs.sqlite3`, any `-wal` and `-shm` files and adjacent `<database>.l5-<id>/` directories together. Save IQ and INI files separately. For rollback, point `GNSSCOPE_RUNE_LIBRARY` to the database file in a copy of the pre-upgrade backup. [Check for updates](../GUIDE.md#check-for-updates) · [Backup and rollback](../GUIDE.md#back-up-and-roll-back)
+
+[Source layout](../GUIDE.md#receiver-and-source-layout) · [Validation](../GUIDE.md#validation) · [Scope](../GUIDE.md#scope-and-further-reading)

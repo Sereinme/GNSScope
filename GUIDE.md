@@ -1,6 +1,6 @@
-# GNSScope user guide
+# GNSScope tutorials
 
-[Home](README.md) · [简体中文](GUIDE.zh-CN.md) · [Install](#run-the-workbench) · [First recording](#analyze-an-l1-ca-recording) · [Backup](#back-up-and-roll-back) · [Validation](#validation)
+[Home](README.md) · [简体中文](GUIDE.zh-CN.md) · [Views and parameters](https://sereinme.github.io/GNSScope/guide/) · [Install](#run-the-workbench) · [First recording](#analyze-an-l1-ca-recording) · [Backup](#back-up-and-roll-back) · [Validation](#validation)
 
 GNSScope is an offline Rust software receiver for **recorded GPS signals**. Process L1 C/A, L2C and L5 independently, inspect each satellite's contribution to a fix and export figures with the underlying measurements.
 
