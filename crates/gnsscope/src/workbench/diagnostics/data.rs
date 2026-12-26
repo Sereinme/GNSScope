@@ -1088,6 +1088,8 @@ pub(super) mod tests {
                 Telemetry {
                     satellites: vec![candidate, sat, satellite(24, None)],
                     tracks: vec![TrackDiag {
+                        profile: None,
+                        profile_limited: false,
                         prn: 22,
                         prompt: [3.0, 0.0],
                         early: 1.0,
@@ -1155,6 +1157,8 @@ pub(super) mod tests {
                     Telemetry {
                         satellites: vec![satellite(9, None)],
                         tracks: vec![TrackDiag {
+                            profile: None,
+                            profile_limited: false,
                             prn: 9,
                             prompt: [100.0 * (index as f32 + 1.0), 20.0],
                             early: 0.0,

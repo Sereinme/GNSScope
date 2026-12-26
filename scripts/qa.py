@@ -89,6 +89,7 @@ def catalog(args, out):
         'native': desktop('native', 'rune-workbench', *events, files=events[1:], mac=False,
                           output='--output-dir', summary='native'),
         'replay': desktop('replay', 'replay-interaction', files=(l1, l1.with_suffix('.ini'))),
+        'profile': desktop('profile', 'tracking-profile', '--library', args.profile_library, files=(args.profile_library,)),
         'signals': desktop('signals', 'signal-replay', files=(*legacy, l2.with_suffix('.ini'))),
         'workspace': desktop('workspace', 'u3-workspace', '--library', library, files=(library,)),
         'exports': desktop('exports', 'u4-export', '--library', library, '--experiment-report', *version, files=(library,)),
@@ -155,6 +156,7 @@ def prerequisites(name, check, planned=()):
         return 'not_run', ['requires macOS' if check.mac else 'requires POSIX']
     missing = [str(p) for p in (*check.files, *check.executables) if p is not None and p not in planned and not p.is_file()]
     aliases = {('upgrade', '--library'): '--upgrade-library', ('l2c-ui', '--library'): '--l2c-library',
+               ('profile', '--library'): '--profile-library',
                ('l5-healthy', '--iq'): '--healthy-iq', ('s4', '--observations'): '--obs'}
     for i, arg in enumerate(check.command):
         if arg is None:
@@ -330,6 +332,7 @@ def main(argv=None):
     parser.add_argument('--binary', type=Path, default=BUILD / ('gnsscope' + EXE), help='executable for desktop checks')
     parser.add_argument('--expect-version', help='override manifest version for smoke, upgrade and exports')
     parser.add_argument('--event-replay-library', type=Path, help='native: also check the 109.662 s LOSS fixture')
+    parser.add_argument('--profile-library', type=Path, help='profile: copied replay/history.sqlite3 with LabSat L1 in run 2')
     parser.add_argument('--library', type=Path, default=qa.FOUR_RUN, help='workspace and exports: frozen four-run library')
     parser.add_argument('--l2c-library', type=Path, help='l2c-ui: runs.sqlite3 from l2c')
     parser.add_argument('--l2c-core', type=Path, default=BUILD / 'examples' / ('l2c_pvt' + EXE),

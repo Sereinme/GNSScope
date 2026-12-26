@@ -1,0 +1,7 @@
+run_id,constellation,signal,component,source_kind,prn,series,role,time_basis,sample,elapsed_s,gps_week,gps_sow,bin,x,x_unit,y,y_unit,power_dbfs,status,break_before,ecef_x_m,ecef_y_m,ecef_z_m,prompt_i,prompt_q,baseline_id
+2,GPS,GPS L1 C/A,L1 C/A,file_unverified,31,Delta ratio,trace,recording_elapsed,536860170,52.479,,,,52.479,Elapsed time (s),0.10569405215244536,SQM (dimensionless),,observed,false,,,,-53334.4296875,8073.23046875,
+2,GPS,GPS L1 C/A,L1 C/A,file_unverified,31,Delta ratio,trace,recording_elapsed,538363980,52.626,,,,52.626,Elapsed time (s),0.25369877734255136,SQM (dimensionless),,observed,false,,,,-48430.19140625,-1526.6322021484375,
+2,GPS,GPS L1 C/A,L1 C/A,file_unverified,31,Delta (I),trace,recording_elapsed,536860170,52.479,,,,52.479,Elapsed time (s),0.0970708927321367,SQM (dimensionless),,observed,false,,,,-53334.4296875,8073.23046875,
+2,GPS,GPS L1 C/A,L1 C/A,file_unverified,31,Delta (I),trace,recording_elapsed,538363980,52.626,,,,52.626,Elapsed time (s),0.2475490858338383,SQM (dimensionless),,observed,false,,,,-48430.19140625,-1526.6322021484375,
+2,GPS,GPS L1 C/A,L1 C/A,file_unverified,31,Ratio (I),trace,recording_elapsed,536860170,52.479,,,,52.479,Elapsed time (s),0.9210541985440631,SQM (dimensionless),,observed,false,,,,-53334.4296875,8073.23046875,
+2,GPS,GPS L1 C/A,L1 C/A,file_unverified,31,Ratio (I),trace,recording_elapsed,538363980,52.626,,,,52.626,Elapsed time (s),1.0621495791824718,SQM (dimensionless),,observed,false,,,,-48430.19140625,-1526.6322021484375,

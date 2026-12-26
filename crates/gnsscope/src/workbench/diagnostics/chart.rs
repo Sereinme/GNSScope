@@ -31,6 +31,7 @@ pub(super) enum Id {
     Position,
     Compare,
     Correlator,
+    Sqm,
 }
 
 impl Id {
@@ -42,6 +43,7 @@ impl Id {
             Self::Position => "position-enu",
             Self::Compare => "compare-differences",
             Self::Correlator => "correlator-history",
+            Self::Sqm => "sqm-history",
         }
     }
 
@@ -52,7 +54,7 @@ impl Id {
 
 #[derive(Default)]
 pub(super) struct Charts {
-    plots: [Interaction; 6],
+    plots: [Interaction; 7],
     pub(super) spectrum: spectrum::Interaction,
     pub(super) expanded: Option<Id>,
     viewport_height: f32,
@@ -63,8 +65,8 @@ pub(super) use controls::tracking_legend;
 pub(super) use inspector::inspector_rows;
 
 impl Charts {
-    pub(super) fn correlator_limits(&self) -> [Option<[f64; 2]>; 2] {
-        let v = &self.plots[Id::Correlator as usize];
+    pub(super) fn limits(&self, id: Id) -> [Option<[f64; 2]>; 2] {
+        let v = &self.plots[id as usize];
         [v.x, v.y].map(|s| s.map(|r| [r.low, r.high]))
     }
     pub(super) fn markers(&self, id: Id) -> [Option<usize>; 2] {
@@ -303,7 +305,7 @@ fn update_hover(hover: &Hover, data: &Data, viewport: Viewport, point: Pointer) 
         point.height,
     );
     let mut text = time_text(data.times[index]);
-    if data.id == Id::Correlator {
+    if matches!(data.id, Id::Correlator | Id::Sqm) {
         text = format!("{:.9} s", data.times[index]);
         for &i in &data.visible {
             let line = &data.lines[i];

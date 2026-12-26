@@ -161,6 +161,13 @@ Check the selected run and cursor, then seek to the last L5 epoch after restarti
 
 In the built-in simulation, open **Signal**. Press `W` for the [waterfall](docs/screenshots/v080/waterfall.png) and `P` for **Peak hold**. Hover to inspect a bin's frequency, sample time and power. In **Tracking**, select G16 and follow its correlator magnitudes across the loss of lock. Use the export control beside a plot to save SVG, PDF, 300 dpi PNG, interval CSV or a JSON settings report. See [export semantics](docs/ui-architecture.md#research-figures) for units and missing samples.
 
+### Inspect a tracking profile
+
+1. Start a new GPS L1 C/A file analysis. Under **Tracking**, keep **Correlation profile** at ±1 chip and 0.10 chip spacing for 21 complex samples per stored channel and epoch. Choose ±1.5 chips to see farther out, or 0.05 chip spacing for a finer grid. The widest fine grid stores 61 samples. The loop spacing is independent.
+2. Select a locked PRN in **Tracking** and scroll to **Correlators**. Pause processing or replay and step one saved epoch. Check the sample number in the inspector and the time above the plot. Spacing between snapshots can vary. Each profile integrates 1 ms of the original IQ. The solid line joins measured magnitudes scaled to the largest visible tap. **Ideal** adds a dashed triangle. Three dots alone show the stored loop taps.
+3. For `|E| = 8`, `|P| = 10`, `|L| = 4`, **Δ ratio** is `(8 − 4) / 10 = +0.4`. The table shows `(8 − 4) / (8 + 4) = +33.3%`. With signed `IE = −5`, `IP = −6` and `IL = −2`, **Delta (I)** is `+0.5` and **Ratio (I)** is `7/6`. All three SQM traces require confirmed lock. These values describe the correlation shape and cannot identify a cause on their own.
+4. Use **Export saved correlation taps** for delay, magnitude and signed I/Q. Export **Signal quality** separately for the time series. The [worked example](docs/validation/0.8.6/tracking.md) pairs two frames with an export. Old runs, sampling turned off and the 32 MiB per-run numeric limit leave only the original taps. A valid amplitude Δ ratio remains available. Reprocess the original IQ to obtain additional taps in a new run.
+
 **Run comparison** reduces dense figures to the output resolution. The JSON report counts every selected epoch and CSV retains individual measurements. See the [long-recording checks](docs/validation/0.8.1/README.md#research-exports).
 
 ### Reproduce an experiment report

@@ -249,6 +249,66 @@ fn satellite(
             ));
         }
     }
+    let track = sat
+        .filter(|sat| locked::is_locked(sat))
+        .and_then(|_| telem.tracks.iter().find(|v| v.prn == prn));
+    let sqm = track.map_or([None; 3], |track| track.sqm());
+    if let Some(epoch) = run.epochs.get(ctx.index) {
+        card = card.child(value_row(
+            t,
+            "inspector-sample",
+            l.choose("Start sample", "起始样本"),
+            epoch.start_sample.to_string(),
+        ));
+    }
+    for ((key, name), value) in [
+        ("delta-ratio", "Δ ratio"),
+        ("delta-i", "Delta (I)"),
+        ("ratio-i", "Ratio (I)"),
+    ]
+    .into_iter()
+    .zip(sqm)
+    {
+        card = card.child(value_row(
+            t,
+            format!("inspector-{key}"),
+            name,
+            number(value, 5, ""),
+        ));
+    }
+    if let Some(profile) = track.and_then(|v| v.measured()) {
+        card = card.child(value_row(
+            t,
+            "inspector-taps",
+            if telem.simulated
+                || matches!(
+                    state.displayed_source(),
+                    Some(crate::receiver::Source::Reference)
+                )
+            {
+                l.choose("Simulated", "模拟采样")
+            } else {
+                l.choose("Measured", "实测采样")
+            },
+            format!("{} × {:.2} chip", profile.iq.len(), profile.grid.step()),
+        ));
+    } else if let Some(track) = track {
+        let reason = if track.profile_limited {
+            l.choose("Limit reached", "已达上限")
+        } else if telem.simulated {
+            l.choose("Simulated E/P/L", "模拟 E/P/L")
+        } else if state.shown_settings().profile_grid.off() {
+            l.choose("E/P/L only", "仅 E/P/L")
+        } else {
+            l.choose("Missing", "缺测")
+        };
+        card = card.child(value_row(
+            t,
+            "inspector-taps",
+            l.choose("Delay grid", "延迟采样"),
+            reason,
+        ));
+    }
     let angles = sat
         .filter(|sat| locked::is_locked(sat))
         .and_then(locked::angles);

@@ -30,6 +30,8 @@ fn replay_fixture(settings: Settings) -> Run {
             tracks: cn0
                 .into_iter()
                 .map(|_| TrackDiag {
+                    profile: None,
+                    profile_limited: false,
                     prn: 31,
                     prompt: [1., 0.],
                     early: 1.,

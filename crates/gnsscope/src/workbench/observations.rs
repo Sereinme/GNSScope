@@ -1102,6 +1102,8 @@ mod tests {
                             satellite(27, channel, 40. + i as f64),
                         ],
                         tracks: vec![TrackDiag {
+                            profile: None,
+                            profile_limited: false,
                             prn: 2,
                             prompt: [3.0, 0.5],
                             early: 2.0,

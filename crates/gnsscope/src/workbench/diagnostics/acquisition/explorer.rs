@@ -969,11 +969,11 @@ fn scan_details(state: &State, t: Theme, scan: &Scan, record: Option<&AcqRecord>
     }
     let peak = if scan.max > 0.0 {
         format!(
-            "{}  {:+.3} Hz · {:.4} chip · {} {}",
+            "◇ {}  {:+.3} Hz · {:.4} chip · {} {}",
             i18n::tr("Main peak"),
             grid.doppler_hz[r],
             grid.code_chips[c],
-            i18n::tr("Power"),
+            state.ui.language.choose("Linear power", "线性功率"),
             peak_power(scan.max)
         )
     } else {
@@ -1034,7 +1034,6 @@ fn scan_details(state: &State, t: Theme, scan: &Scan, record: Option<&AcqRecord>
     details.child(
         label(&peak, MONO, if scan.max > 0.0 { t.ink } else { t.quiet })
             .key("acquisition-peak")
-            .truncate()
-            .help_when_truncated(peak),
+            .wrap(),
     )
 }
