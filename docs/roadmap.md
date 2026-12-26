@@ -26,8 +26,15 @@ and the GPS L1 C/A code tables in `gnss-data`. Run `cargo run --locked` or
 | v0.6.0 | Inspect synchronized single-satellite tracking and navigation, review raw loss evidence, view recorded PCPS grids, and revisit completed runs with split analysis, named workspace presets and annotations. | [0.6.0 release notes](releases/v0.6.0.md) |
 | v0.7.0 | Process L2C independently, organize recordings and tabs, compare up to eight runs with independent truth, and export diagnostic figures with data and settings. | [0.7.0 release notes](releases/v0.7.0.md) |
 | v0.8.x | Process GPS L5 independently, inspect why an epoch has no fix, compare three bands by elapsed time, export reproducible reports and check for stable updates. Healthy recorded L5 positioning and common-clock comparison remain open. | [0.8.0](releases/v0.8.0.md) · [0.8.1](releases/v0.8.1.md) · [0.8.2](releases/v0.8.2.md) · [0.8.3](releases/v0.8.3.md) · [0.8.4](releases/v0.8.4.md#english) · [0.8.5](releases/v0.8.5.md#english) · [0.8.6](releases/v0.8.6.md#english) |
-| v0.9.x | Validate GPS L1C and BeiDou B1I, synchronized inputs and mixed solutions in stages. Trace a position back to individual observations. Verify bounded processing on long recordings. | Proposed |
+| v0.8.7 | Configure L2C and L5 with the same depth as L1 C/A. Process BeiDou B1I and GPS L1C separately from recorded IQ. | [In development](https://github.com/Sereinme/GNSScope/issues/308) |
+| v0.9.x | Compute positions directly from RINEX observations and broadcast ephemerides in a dedicated workflow. Validate synchronized inputs, dual-frequency and mixed solutions, observation provenance and bounded processing on long recordings. | [OBS + NAV](https://github.com/Sereinme/GNSScope/issues/283) · [Workbench](https://github.com/Sereinme/GNSScope/issues/284) |
 | v1.0.0 | Reproduce real-data results on supported platforms and verify history compatibility, interaction consistency and performance. | Planned |
+
+### 0.8.7 receiver work
+
+Compare each L2C and L5 option with its L1 C/A counterpart, from input and acquisition through tracking, positioning and execution. Verify that non-default settings change the intended calculation and that old runs keep their original settings and results. Preserve CM/CL and I5/Q5 timing and the strict L5 default. Explain signal-specific limits alongside each setting.
+
+Validate the new signals one stage at a time. Compare [B1I D1](https://github.com/Sereinme/GNSScope/issues/71) and [GEO D2](https://github.com/Sereinme/GNSScope/issues/72) separately, with explicit BeiDou time and orbit type. For [L1CD and L1CP](https://github.com/Sereinme/GNSScope/issues/68), test same-frequency L1 C/A interference, side peaks and overlay synchronization before verifying [CNAV-2](https://github.com/Sereinme/GNSScope/issues/69). Report independent vectors, simulations, sky recordings and contributions to a fix separately. Each run processes one signal family.
 
 ### GPS L1 C/A spoofing detection and observation isolation
 
