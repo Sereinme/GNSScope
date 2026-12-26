@@ -240,10 +240,26 @@ enum L2cWeights {
 #[derive(Clone, Copy)]
 enum Model<'a> {
     Legacy(&'a EphemerisMap, &'a IonoParams),
+    B1i(&'a std::collections::BTreeMap<u8, (super::SatPos, &'a IonoParams)>),
     L2c(
         &'a std::collections::BTreeMap<u8, (super::SatPos, &'a IonoParams)>,
         L2cWeights,
     ),
+}
+
+/// Only prequalified BeiDou satellites, already propagated in BDT. Both
+/// SOW fields of this internal set are also expressed in BDT.
+pub(crate) fn solve_b1i(
+    ranges: &[Pseudorange],
+    satellites: &std::collections::BTreeMap<u8, (super::SatPos, &IonoParams)>,
+    spacing_chips: f64,
+) -> PvtSolution {
+    let cfg = WlsConfig {
+        dll_coherent_integration_s: 0.001,
+        dll_early_late_spacing_chips: spacing_chips,
+        ..Default::default()
+    };
+    solve_model(ranges, Model::B1i(satellites), [0.; 3], &cfg)
 }
 
 pub(crate) fn l2c_acceptable(p: &PvtSolution) -> bool {
@@ -460,7 +476,7 @@ fn solve_wls_once(
             if excluded_prns.contains(&pr.prn) {
                 continue;
             }
-            // Satellite position at transmit time (already GPS system time).
+            // Transmit time in the constellation's system time.
             let t_sv = pr.transmit_time_sow;
             let (sat, iono) = match model {
                 Model::Legacy(map, iono) => {
@@ -472,7 +488,7 @@ fn solve_wls_once(
                     }
                     (satellite_position(eph, t_sv), iono)
                 }
-                Model::L2c(map, _) => {
+                Model::L2c(map, _) | Model::B1i(map) => {
                     let Some(sat) = map.get(&pr.prn) else {
                         continue;
                     };
@@ -484,9 +500,15 @@ fn solve_wls_once(
             // transmit frame to the receive frame.
             let tau = match model {
                 Model::Legacy(..) => pr.pseudorange_m / C_LIGHT,
-                Model::L2c(..) => (pr.pseudorange_m - x[3]) / C_LIGHT + sat.clock_correction_s,
+                Model::L2c(..) | Model::B1i(..) => {
+                    (pr.pseudorange_m - x[3]) / C_LIGHT + sat.clock_correction_s
+                }
             };
-            let theta = OMEGA_E * tau;
+            let theta = if matches!(model, Model::B1i(_)) {
+                super::satpos::OMEGA_BDS
+            } else {
+                OMEGA_E
+            } * tau;
             let cos_th = theta.cos();
             let sin_th = theta.sin();
             let xs = sat.ecef[0];
@@ -521,6 +543,9 @@ fn solve_wls_once(
             let iono_m = if apply_atmosphere && config.apply_ionosphere && iono.valid {
                 match model {
                     Model::Legacy(..) => klobuchar_iono(iono, lat_r, lon_r, az, el, t_sv),
+                    Model::B1i(..) => {
+                        super::atmosphere::b1i_iono(iono, lat_r, lon_r, az, el, t_sv + tau)
+                    }
                     Model::L2c(_, L2cWeights::Q5) => {
                         super::atmosphere::l2c_iono(iono, lat_r, lon_r, az, el, t_sv + tau)
                             * (120f64 / 115.).powi(2)
@@ -547,6 +572,14 @@ fn solve_wls_once(
             let resid = pr_corrected - predicted;
 
             let sigma_model = match model {
+                Model::B1i(_) => sigma_at_chip_length(
+                    pr.cn0_db_hz,
+                    pr.tracking_jitter_chips,
+                    apply_atmosphere.then_some(el),
+                    config.apply_ionosphere && iono.valid,
+                    config,
+                    C_LIGHT / 2_046_000.,
+                ),
                 Model::Legacy(..) | Model::L2c(_, L2cWeights::Q5) => pseudorange_sigma_model(
                     pr.cn0_db_hz,
                     pr.tracking_jitter_chips,
@@ -912,7 +945,25 @@ fn pseudorange_sigma_model(
     iono_valid: bool,
     config: &WlsConfig,
 ) -> PseudorangeSigmaModel {
-    let cn0_m = dll_thermal_jitter_sigma_m(cn0_db_hz, config);
+    sigma_at_chip_length(
+        cn0_db_hz,
+        tracking_jitter_chips,
+        elevation_rad,
+        iono_valid,
+        config,
+        GPS_L1_CA_CHIP_M,
+    )
+}
+
+fn sigma_at_chip_length(
+    cn0_db_hz: f64,
+    tracking_jitter_chips: f64,
+    elevation_rad: Option<f64>,
+    iono_valid: bool,
+    config: &WlsConfig,
+    chip_m: f64,
+) -> PseudorangeSigmaModel {
+    let cn0_m = thermal_at_chip_length(cn0_db_hz, config, chip_m);
     let cn0_ratio = cn0_linear_sigma_ratio(cn0_db_hz, config);
     let code_floor_m = pseudorange_sigma_from_cn0(cn0_db_hz, config);
     let elevation_m = elevation_rad
@@ -927,7 +978,7 @@ fn pseudorange_sigma_model(
             .map(|el| el.sin().clamp(0.25, 1.0))
             .unwrap_or(1.0);
     let observed_tracking_jitter_m = if tracking_jitter_chips.is_finite() {
-        tracking_jitter_chips.abs() * GPS_L1_CA_CHIP_M
+        tracking_jitter_chips.abs() * chip_m
     } else {
         0.0
     };
@@ -959,7 +1010,12 @@ fn pseudorange_sigma_from_cn0(cn0_db_hz: f64, config: &WlsConfig) -> f64 {
     )
 }
 
+#[cfg(test)]
 fn dll_thermal_jitter_sigma_m(cn0_db_hz: f64, config: &WlsConfig) -> f64 {
+    thermal_at_chip_length(cn0_db_hz, config, GPS_L1_CA_CHIP_M)
+}
+
+fn thermal_at_chip_length(cn0_db_hz: f64, config: &WlsConfig, chip_m: f64) -> f64 {
     let cn0_hz = 10.0_f64.powf(cn0_db_hz / 10.0);
     let bandwidth_hz = config.dll_noise_bandwidth_hz.max(1e-6);
     let integration_s = config.dll_coherent_integration_s.max(1e-6);
@@ -967,7 +1023,7 @@ fn dll_thermal_jitter_sigma_m(cn0_db_hz: f64, config: &WlsConfig) -> f64 {
     let discriminator_slope = (2.0 * spacing_chips).max(1e-6);
     let jitter_chips = (bandwidth_hz / cn0_hz * (1.0 + 2.0 / (integration_s * cn0_hz))).sqrt()
         / discriminator_slope;
-    (jitter_chips * GPS_L1_CA_CHIP_M).clamp(
+    (jitter_chips * chip_m).clamp(
         config.pseudorange_sigma_min_m,
         config.pseudorange_sigma_max_m,
     )

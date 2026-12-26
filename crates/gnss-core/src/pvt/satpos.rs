@@ -27,7 +27,7 @@ pub fn satellite_position(eph: &Ephemeris, t: f64) -> SatPos {
     let tk = gps_time_diff(t, eph.toe); // time from ephemeris ref
     let n = n0 + eph.delta_n; // corrected mean motion
     let mk = eph.m0 + n * tk; // mean anomaly
-    propagate(eph, t, tk, a, mk)
+    propagate(eph, t, tk, a, mk, Model::Gps)
 }
 
 /// IS-GPS-200N Table 30-II. Mean motion uses A0, radius uses Ak.
@@ -45,13 +45,28 @@ pub(crate) fn cnav_position_with_isc(
     let tk = gps_time_diff(t, eph.toe);
     let n0 = (MU_GPS / a0.powi(3)).sqrt();
     let mk = eph.m0 + (n0 + eph.delta_n + 0.5 * cnav.delta_n_dot * tk) * tk;
-    let mut sat = propagate(eph, t, tk, a0 + cnav.a_dot * tk, mk);
+    let mut sat = propagate(eph, t, tk, a0 + cnav.a_dot * tk, mk, Model::Gps);
     // §30.3.3.3.1.1. The shared clock model already subtracts raw TGD.
     sat.clock_correction_s += isc;
     sat
 }
 
-fn propagate(eph: &Ephemeris, t: f64, tk: f64, a: f64, mk: f64) -> SatPos {
+const MU_BDS: f64 = 3.986_004_418e14;
+pub(super) const OMEGA_BDS: f64 = 7.292_115e-5;
+
+enum Model {
+    Gps,
+    BeiDou { geo: bool },
+}
+
+pub(crate) fn b1i_position(eph: &Ephemeris, t: f64, geo: bool) -> SatPos {
+    let a = eph.sqrt_a * eph.sqrt_a;
+    let tk = gps_time_diff(t, eph.toe);
+    let mk = eph.m0 + ((MU_BDS / a.powi(3)).sqrt() + eph.delta_n) * tk;
+    propagate(eph, t, tk, a, mk, Model::BeiDou { geo })
+}
+
+fn propagate(eph: &Ephemeris, t: f64, tk: f64, a: f64, mk: f64, model: Model) -> SatPos {
     // Solve Kepler's equation: M = E - e·sin(E). Newton iteration.
     let mut e = mk;
     for _ in 0..30 {
@@ -83,7 +98,16 @@ fn propagate(eph: &Ephemeris, t: f64, tk: f64, a: f64, mk: f64) -> SatPos {
     let y_op = r * u.sin();
 
     // Corrected longitude of ascending node (with Earth rotation)
-    let omega = eph.omega0 + (eph.omega_dot - OMEGA_E) * tk - OMEGA_E * eph.toe;
+    let (mu, rotation, geo) = match model {
+        Model::Gps => (MU_GPS, OMEGA_E, false),
+        Model::BeiDou { geo } => (MU_BDS, OMEGA_BDS, geo),
+    };
+    let node_rate = if geo {
+        eph.omega_dot
+    } else {
+        eph.omega_dot - rotation
+    };
+    let omega = eph.omega0 + node_rate * tk - rotation * eph.toe;
     let cos_om = omega.cos();
     let sin_om = omega.sin();
     let cos_i = i.cos();
@@ -92,14 +116,28 @@ fn propagate(eph: &Ephemeris, t: f64, tk: f64, a: f64, mk: f64) -> SatPos {
     let x = x_op * cos_om - y_op * cos_i * sin_om;
     let y = x_op * sin_om + y_op * cos_i * cos_om;
     let z = y_op * sin_i;
+    // The GEO orbital plane is defined in a frame tilted by -5 degrees.
+    // Apply the inclination rotation before rotating about the polar axis.
+    let ecef = if geo {
+        let (s, c) = (-5f64).to_radians().sin_cos();
+        let (st, ct) = (rotation * tk).sin_cos();
+        let rotated_y = y * c + z * s;
+        [
+            x * ct + rotated_y * st,
+            -x * st + rotated_y * ct,
+            z * c - y * s,
+        ]
+    } else {
+        [x, y, z]
+    };
 
     // Satellite clock correction (with relativistic term)
     let tk_clock = gps_time_diff(t, eph.toc);
-    let dt_rel = -2.0 * (MU_GPS * a).sqrt() * eph.eccentricity * sin_e / (C_LIGHT * C_LIGHT);
+    let dt_rel = -2.0 * (mu * a).sqrt() * eph.eccentricity * sin_e / (C_LIGHT * C_LIGHT);
     let dt_sv = eph.af0 + eph.af1 * tk_clock + eph.af2 * tk_clock * tk_clock + dt_rel - eph.tgd;
 
     SatPos {
-        ecef: [x, y, z],
+        ecef,
         clock_correction_s: dt_sv,
         eccentric_anomaly: ek,
     }

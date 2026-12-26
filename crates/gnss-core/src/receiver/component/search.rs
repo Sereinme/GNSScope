@@ -12,6 +12,7 @@ pub(super) struct Peak {
     pub lag: usize,
     pub hz: f64,
     pub ratio: f64,
+    pub distinct: bool,
 }
 
 /// Linear correlation at every possible primary-code origin. Two overlapping
@@ -102,10 +103,26 @@ impl Grid {
             }
             let ratio = f64::from(self.power[lag]) * n as f64 / sum.max(1.);
             if ratio > best.ratio {
+                // An intense B1I signal can exceed the peak/mean threshold
+                // on other PRNs. Require 3 dB separation from independent
+                // code delays in the winning row, excluding one chip on
+                // either side (also across the cyclic delay boundary).
+                let spec = cfg.key.signal().spec();
+                let distinct =
+                    if spec.family == super::SignalFamily::B1I && ratio >= cfg.min_peak_ratio {
+                        let chip = n.div_ceil(spec.code_length as usize);
+                        self.power.iter().enumerate().all(|(i, &value)| {
+                            let d = i.abs_diff(lag);
+                            d.min(n - d) < chip || value * 2. <= self.power[lag]
+                        })
+                    } else {
+                        true
+                    };
                 best = Peak {
                     lag,
                     hz: f64::from(bin) * f64::from(cfg.step_hz()),
                     ratio,
+                    distinct,
                 };
             }
         }

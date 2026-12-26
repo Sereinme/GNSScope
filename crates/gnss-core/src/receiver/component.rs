@@ -5,6 +5,7 @@ mod secondary;
 mod track;
 
 use crate::signal::{Replica, SignalFamily, SignalKey};
+use rayon::prelude::*;
 use std::{
     io::{self, Read},
     sync::atomic::{AtomicBool, Ordering},
@@ -40,6 +41,17 @@ impl Config {
 
     pub fn step_hz(self) -> u32 {
         500 / self.key.signal().spec().period_ms
+    }
+
+    pub(super) fn tap_samples(self) -> u32 {
+        let spec = self.key.signal().spec();
+        let chip = f64::from(self.sample_rate_hz) / f64::from(spec.code_rate_hz);
+        let fraction = if spec.family == SignalFamily::L1C {
+            0.10
+        } else {
+            0.25
+        };
+        (chip * fraction).round().max(1.) as u32
     }
 
     fn samples(self, ms: u32) -> u64 {
@@ -131,7 +143,7 @@ pub struct Summary {
     pub locked_periods: u64,
 }
 
-fn check(cancel: &AtomicBool) -> io::Result<()> {
+pub(super) fn check(cancel: &AtomicBool) -> io::Result<()> {
     if cancel.load(Ordering::Relaxed) {
         Err(io::ErrorKind::Interrupted.into())
     } else {
@@ -147,98 +159,180 @@ pub fn process(
     cancel: &AtomicBool,
     mut emit: impl FnMut(Update) -> io::Result<()>,
 ) -> io::Result<Summary> {
+    let summaries = process_bank(input, config, &[config.key], false, cancel, |rows, _| {
+        for &row in rows {
+            check(cancel)?;
+            emit(row)?;
+        }
+        Ok(())
+    })?;
+    Ok(summaries[0])
+}
+
+struct Channel {
+    config: Config,
+    local: Vec<i8>,
+    grid: search::Grid,
+    track: Option<track::Channel>,
+    scan: u64,
+    summary: Summary,
+    rows: Vec<Update>,
+}
+
+impl Channel {
+    fn new(config: Config) -> Self {
+        let n = config.samples(config.key.signal().spec().period_ms) as usize;
+        let r = Replica::new(config.key).expect("validated component");
+        let local: Vec<_> = (0..n)
+            .map(|i| r.waveform[(i as u64 * r.waveform.len() as u64 / n as u64) as usize])
+            .collect();
+        Self {
+            config,
+            grid: search::Grid::new(&local),
+            local,
+            track: None,
+            scan: 0,
+            summary: Summary::default(),
+            rows: vec![],
+        }
+    }
+
+    fn window(&self) -> (u64, usize) {
+        let n = self.local.len();
+        self.track
+            .as_ref()
+            .map_or((self.scan, 3 * n), |t| (t.start(), n))
+    }
+
+    fn advance(&mut self, base: u64, iq: &[[u8; 2]], cancel: &AtomicBool) -> io::Result<()> {
+        let config = self.config;
+        self.summary.samples = base + iq.len() as u64;
+        loop {
+            let (start, count) = self.window();
+            let end = start + count as u64;
+            if end > self.summary.samples {
+                return Ok(());
+            }
+            check(cancel)?;
+            let offset = (start - base) as usize;
+            let window = &iq[offset..offset + count];
+            let row = if let Some(t) = &mut self.track {
+                let row = t.step(window, &self.local, config, end);
+                match row.state {
+                    State::Locked => {
+                        self.summary.locks = row.segment + 1;
+                        self.summary.locked_periods += 1;
+                    }
+                    State::Lost | State::Rejected => {
+                        self.summary.losses += u64::from(row.state == State::Lost);
+                        self.scan = end;
+                        self.track = None;
+                    }
+                    _ => {}
+                }
+                row
+            } else {
+                self.summary.searches += 1;
+                let peak = self.grid.find(window, config, cancel)?;
+                let hit = peak.distinct && peak.ratio >= config.min_peak_ratio;
+                let row = Update {
+                    key: config.key,
+                    segment: self.summary.locks,
+                    sample: (self.scan + if hit { peak.lag as u64 } else { 0 }) as f64,
+                    decision_sample_exclusive: end,
+                    state: if hit { State::Candidate } else { State::Miss },
+                    doppler_hz: peak.hz,
+                    peak_ratio: peak.ratio,
+                    tracking: None,
+                };
+                if hit {
+                    self.track = Some(track::Channel::new(row, self.local.len()));
+                } else {
+                    self.scan += config.samples(config.retry_ms);
+                }
+                row
+            };
+            self.rows.push(row);
+        }
+    }
+}
+
+/// One bounded input pass for a bank of components of one signal family.
+/// Config supplies the common front end. Results follow decision time, PRN,
+/// then component. The callback watermark includes only complete IQ pairs.
+/// Summaries follow input key order, regardless of worker scheduling.
+pub fn process_bank(
+    input: impl Read,
+    config: Config,
+    keys: &[SignalKey],
+    parallel: bool,
+    cancel: &AtomicBool,
+    mut emit: impl FnMut(&[Update], u64) -> io::Result<()>,
+) -> io::Result<Vec<Summary>> {
     config.validate()?;
     check(cancel)?;
     let spec = config.key.signal().spec();
-    let n = config.samples(spec.period_ms) as usize;
-    let r = Replica::new(config.key).expect("validated component");
-    let local: Vec<_> = (0..n)
-        .map(|i| r.waveform[(i as u64 * r.waveform.len() as u64 / n as u64) as usize])
+    if keys.is_empty()
+        || keys
+            .iter()
+            .enumerate()
+            .any(|(i, key)| key.signal().spec().family != spec.family || keys[..i].contains(key))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Expected distinct components of one signal family",
+        ));
+    }
+    let mut channels: Vec<_> = keys
+        .iter()
+        .map(|&key| Channel::new(Config { key, ..config }))
         .collect();
-    let mut grid = search::Grid::new(&local);
-    let mut track: Option<track::Channel> = None;
+    let n = config.samples(spec.period_ms) as usize;
     let limit = if config.duration_ms == 0 {
         u64::MAX
     } else {
         2 * config.samples(config.duration_ms)
     };
     let mut input = input.take(limit);
-    let mut summary = Summary::default();
     let mut bytes = vec![0; 2 * config.chunk_samples];
     let mut buf = Vec::<u8>::with_capacity(2 * (3 * n + config.chunk_samples));
-    let (mut base, mut scan) = (0u64, 0u64);
+    let mut base = 0u64;
+    let mut rows = Vec::new();
     loop {
         check(cancel)?;
-        let (start, count) = track.as_ref().map_or((scan, 3 * n), |t| (t.start(), n));
-        let end = start + count as u64;
-        // Retain overlap when Doppler advances the next code boundary. File reads
-        // may even split an IQ pair. Only whole pairs advance the watermark.
-        if summary.samples < end {
-            let drop = start.min(summary.samples) - base;
-            if drop > 0 {
-                buf.drain(..2 * drop as usize);
-                base += drop;
-            }
-            let read = match input.read(&mut bytes) {
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                other => other?,
-            };
-            if read == 0 {
-                if !buf.len().is_multiple_of(2) || summary.samples == 0 {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "Expected complete Int8 IQ pairs",
-                    ));
-                }
-                return Ok(summary);
-            }
-            buf.extend_from_slice(&bytes[..read]);
-            summary.samples = base + (buf.len() / 2) as u64;
-            continue;
-        }
-        let offset = 2 * (start - base) as usize;
-        let iq = buf[offset..offset + 2 * count].as_chunks::<2>().0;
-        let row = if let Some(t) = &mut track {
-            let row = t.step(iq, &local, config, end);
-            match row.state {
-                State::Locked => {
-                    summary.locks = row.segment + 1;
-                    summary.locked_periods += 1;
-                }
-                State::Lost | State::Rejected => {
-                    summary.losses += u64::from(row.state == State::Lost);
-                    scan = end;
-                    track = None;
-                }
-                _ => {}
-            }
-            row
-        } else {
-            summary.searches += 1;
-            let peak = grid.find(iq, config, cancel)?;
-            let hit = peak.ratio >= config.min_peak_ratio;
-            let row = Update {
-                key: config.key,
-                segment: summary.locks,
-                sample: if hit {
-                    (scan + peak.lag as u64) as f64
-                } else {
-                    scan as f64
-                },
-                decision_sample_exclusive: end,
-                state: if hit { State::Candidate } else { State::Miss },
-                doppler_hz: peak.hz,
-                peak_ratio: peak.ratio,
-                tracking: None,
-            };
-            if hit {
-                track = Some(track::Channel::new(row, n));
-            } else {
-                scan += config.samples(config.retry_ms);
-            }
-            row
+        let read = match input.read(&mut bytes) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            other => other?,
         };
+        if read == 0 {
+            if !buf.len().is_multiple_of(2) || channels[0].summary.samples == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Expected complete Int8 IQ pairs",
+                ));
+            }
+            return Ok(channels.into_iter().map(|c| c.summary).collect());
+        }
+        buf.extend_from_slice(&bytes[..read]);
+        let iq = buf.as_chunks::<2>().0;
+        let watermark = base + iq.len() as u64;
+        let advance = |c: &mut Channel| c.advance(base, iq, cancel);
+        if parallel && channels.len() > 1 {
+            channels.par_iter_mut().try_for_each(advance)?;
+        } else {
+            channels.iter_mut().try_for_each(advance)?;
+        }
+        rows.clear();
+        let mut next = watermark;
+        for c in &mut channels {
+            next = next.min(c.window().0);
+            rows.append(&mut c.rows);
+        }
+        rows.sort_unstable_by_key(|r| (r.decision_sample_exclusive, r.key.prn(), r.key.signal()));
         check(cancel)?;
-        emit(row)?;
+        emit(&rows, watermark)?;
+        // Keep the earliest overlap, including any unmatched final I byte.
+        buf.drain(..2 * (next - base) as usize);
+        base = next;
     }
 }
