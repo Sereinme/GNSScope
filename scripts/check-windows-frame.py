@@ -19,6 +19,8 @@ WM_GETICON, WM_NCHITTEST = 0x7F, 0x84
 WM_NCLBUTTONDOWN, WM_NCLBUTTONUP = 0xA1, 0xA2
 WM_LBUTTONDOWN, WM_LBUTTONUP, MK_LBUTTON = 0x201, 0x202, 1
 HTCLIENT, HTCAPTION, HTMINBUTTON, HTMAXBUTTON, HTTOP, HTCLOSE = 1, 2, 8, 9, 12, 20
+SMTO_ABORTIFHUNG, SMTO_ERRORONEXIT = 0x02, 0x20
+WINDOW_TIMEOUT_SECONDS = 35
 
 
 def artwork(binary):
@@ -121,9 +123,15 @@ def pixels(handle, size):
 
 
 def message(hwnd, msg, param=0, point=0):
+    # The first icon query can arrive while a newly visible window is still rendering.
+    # SMTO_ABORTIFHUNG would cut off the startup allowance after five seconds.
+    if msg == WM_GETICON:
+        flags, timeout = SMTO_ERRORONEXIT, WINDOW_TIMEOUT_SECONDS * 1000
+    else:
+        flags, timeout = SMTO_ABORTIFHUNG, 5000
     result = c.c_size_t()
-    require(user.SendMessageTimeoutW(hwnd, msg, w.WPARAM(param), w.LPARAM(point), 2, 5000, c.byref(result)),
-            f'Window did not answer {msg:#x}')
+    require(user.SendMessageTimeoutW(hwnd, msg, w.WPARAM(param), w.LPARAM(point), flags, timeout, c.byref(result)),
+            f'Window did not answer {msg:#x} within {timeout} ms')
     return result.value
 
 
@@ -185,7 +193,7 @@ def live_windows(binary, output, env):
         process = subprocess.Popen([binary], cwd=output, env=env, stdout=log, stderr=subprocess.STDOUT)
 
         def wait_for(test, description):
-            deadline = time.monotonic() + 35
+            deadline = time.monotonic() + WINDOW_TIMEOUT_SECONDS
             while process.poll() is None and time.monotonic() < deadline:
                 value = test()
                 if value:
