@@ -3,10 +3,22 @@ name: Project website
 on:
   pull_request:
     branches: [main]
-    paths: ['site/**', '.github/workflows/pages.yml', 'crates/gnsscope/assets/about-night.png', 'crates/gnsscope/assets/GNSScope.svg']
+    paths:
+      - 'site/**'
+      - '.github/workflows/pages.yml'
+      - 'GUIDE*.md'
+      - 'docs/screenshots/**'
+      - 'crates/gnsscope/assets/about-night.png'
+      - 'crates/gnsscope/assets/GNSScope.svg'
   push:
     branches: [main]
-    paths: ['site/**', '.github/workflows/pages.yml', 'crates/gnsscope/assets/about-night.png', 'crates/gnsscope/assets/GNSScope.svg']
+    paths:
+      - 'site/**'
+      - '.github/workflows/pages.yml'
+      - 'GUIDE*.md'
+      - 'docs/screenshots/**'
+      - 'crates/gnsscope/assets/about-night.png'
+      - 'crates/gnsscope/assets/GNSScope.svg'
   workflow_run:
     workflows: [Release]
     types: [completed]
@@ -27,13 +39,19 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             site
+            docs/screenshots
             crates/gnsscope/assets
+      - name: Install the Markdown renderer
+        run: |
+          python3 -m venv "$RUNNER_TEMP/pages"
+          "$RUNNER_TEMP/pages/bin/python" -m pip install --require-hashes --only-binary=:all: -r site/requirements.txt
       - name: Read the current stable release
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh api repos/Sereinme/GNSScope/releases/latest > "$RUNNER_TEMP/release.json"
-      - name: Build both languages and validate download links
-        run: python3 -B site/build.py "$RUNNER_TEMP/release.json"
+      - name: Build both languages and validate links, screenshots and release files
+        run: |
+          "$RUNNER_TEMP/pages/bin/python" -B site/build.py "$RUNNER_TEMP/release.json"
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         if: github.ref == 'refs/heads/main'
         with:
