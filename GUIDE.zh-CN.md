@@ -24,7 +24,7 @@ GNSScope 是用 Rust 编写的 **GPS 离线软件接收机**。可分别处理 L
 - **Linux x86_64**　DEB 和 `tar.gz` 均需 glibc 2.35 或更新版本（Debian 和 Ubuntu 上为 `libc6 >= 2.35`）以及可用的 Vulkan 驱动。本次 CI 在 Ubuntu 22.04 上解包验证。
 - **Windows x64**　安装版和便携 ZIP 均无发布者签名。
 
-手动下载后，请用 [v0.8.5 校验清单](https://github.com/Sereinme/GNSScope/releases/download/v0.8.5/SHA256SUMS)或所下载版本的 `SHA256SUMS` 核对文件。使用[发行验证命令](docs/qa.md#release-verification)可以一次核对六个包，过程中不会安装或启动应用。
+手动下载后，请用 [v0.8.6 校验清单](https://github.com/Sereinme/GNSScope/releases/download/v0.8.6/SHA256SUMS)或所下载版本的 `SHA256SUMS` 核对文件。使用[发行验证命令](docs/qa.md#release-verification)可以一次核对六个包，过程中不会安装或启动应用。
 
 [Rune 工作台](crates/gnsscope/Cargo.toml)是仓库中唯一的桌面应用。如需从源码运行，请先安装稳定版 Rust 和 Git，macOS 还需要 Xcode Command Line Tools。在仓库根目录运行以下命令。
 
