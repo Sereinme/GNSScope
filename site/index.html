@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="$locale">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>$title</title>
+  <meta name="description" content="$description">
+  <meta name="theme-color" content="#080f1b">
+  <link rel="canonical" href="$canonical">
+  <link rel="alternate" hreflang="en" href="$home">
+  <link rel="alternate" hreflang="zh-CN" href="${home}zh/">
+  <link rel="alternate" hreflang="x-default" href="$home">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="$title">
+  <meta property="og:description" content="$description">
+  <meta property="og:url" content="$canonical">
+  <meta property="og:image" content="${home}assets/about-night.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="${base}assets/GNSScope.svg" type="image/svg+xml">
+  <link rel="preload" href="${base}assets/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="${base}site.css">
+  <script src="${base}preview.js" defer></script>
+</head>
+<body id="top">
+  <a class="skip" href="#main">$skip</a>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></symbol>
+    <symbol id="down" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></symbol>
+    <symbol id="right" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
+    <symbol id="book" viewBox="0 0 24 24"><path d="M12 6Q8 3 2 4v15q6-1 10 2 4-3 10-2V4q-6-1-10 2v15"/></symbol>
+    <symbol id="globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><ellipse cx="12" cy="12" rx="4.2" ry="9.5"/><path d="M2.5 12h19"/></symbol>
+    <symbol id="expand" viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/></symbol>
+    <symbol id="magnify" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6M7 10h6"/></symbol>
+    <symbol id="x" viewBox="0 0 24 24"><path d="m5 5 14 14M19 5 5 19"/></symbol>
+  </svg>
+  <header class="wrap">
+    <a class="brand" href="#top"><img src="${base}assets/GNSScope.svg" width="40" height="40" alt="">GNSScope</a>
+    <nav id="nav" aria-label="$navigation">
+      <a href="#workbench">$workbench</a>
+      <a href="#signals">$signals</a>
+      <a href="#performance">$benchmarks</a>
+      <a href="#downloads">$downloads</a>
+    </nav>
+    <div class="tools">
+      <a class="language" href="$alternate" lang="$other" hreflang="$other"><svg aria-hidden="true"><use href="#globe"/></svg>$language</a>
+      <a class="github" href="$repo" aria-label="GitHub"><svg class="mark" aria-hidden="true"><use href="${base}assets/brands.svg#github"/></svg><span>GitHub</span></a>
+      <button class="menu" aria-label="$menu" aria-expanded="false" aria-controls="nav" hidden>
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
+      </button>
+    </div>
+  </header>
+  <main class="wrap" id="main">
+    <section class="hero" aria-labelledby="headline">
+      <div class="sky" aria-hidden="true">
+        <img src="${base}assets/about-night.png" width="1200" height="480" alt="" fetchpriority="high">
+      </div>
+      <a class="release" href="$release"><span>$tag</span>$notes<svg aria-hidden="true"><use href="#right"/></svg></a>
+      <h1 id="headline">$headline<br><span>$accent</span></h1>
+      <p>$intro</p>
+      <div class="actions">
+        <a class="primary" href="#downloads"><svg aria-hidden="true"><use href="#down"/></svg>$download</a>
+        <a class="secondary" href="$guide"><svg aria-hidden="true"><use href="#book"/></svg>$guideLabel</a>
+      </div>
+      <div class="os">
+        <span><svg class="mark" aria-hidden="true"><use href="${base}assets/brands.svg#apple"/></svg>macOS</span>
+        <span><svg class="mark" aria-hidden="true"><use href="${base}assets/brands.svg#windows"/></svg>Windows</span>
+        <span><svg class="mark" aria-hidden="true"><use href="${base}assets/brands.svg#linux"/></svg>Linux</span>
+      </div>
+    </section>
+
+    <figure id="workbench" aria-label="$preview">
+      <div class="frame">
+        <div class="screen">
+          <a class="open" aria-label="$full" href="${base}assets/overview-${lang}.webp">
+            <img id="shot" src="${base}assets/overview-${lang}.webp" width="2880" height="1704" alt="$first — $caption">
+          </a>
+          <div class="tabs" role="group" aria-label="$workbench">
+            $tabs
+          </div>
+        </div>
+      </div>
+      <figcaption>
+        <div class="view" aria-live="polite" aria-atomic="true">
+          <span class="index">01 / 08</span>
+          <strong>$first</strong>
+          <span class="caption">$caption</span>
+        </div>
+        <div class="controls" hidden>
+          <button class="prev" aria-label="$previous"><svg aria-hidden="true"><use href="#right"/></svg></button>
+          <button class="next" aria-label="$next"><svg aria-hidden="true"><use href="#right"/></svg></button>
+          <button class="expand" aria-label="$full"><svg aria-hidden="true"><use href="#expand"/></svg></button>
+        </div>
+      </figcaption>
+      <dialog aria-label="$preview">
+        <div class="bar">
+          <strong aria-live="polite">$first</strong>
+          <button class="prev" aria-label="$previous"><svg aria-hidden="true"><use href="#right"/></svg></button>
+          <button class="next" aria-label="$next"><svg aria-hidden="true"><use href="#right"/></svg></button>
+          <button class="magnify" aria-label="$zoomLabel" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><use href="#magnify"/><path d="M10 7v6"/></svg></button>
+          <button class="close" aria-label="$close" autofocus><svg aria-hidden="true"><use href="#x"/></svg></button>
+        </div>
+        <div class="zoom" tabindex="0" role="region" aria-label="$workbench"><img width="2880" height="1704" alt=""></div>
+      </dialog>
+    </figure>
+
+    <section class="section" id="signals" aria-labelledby="signal-title">
+      <div class="section-heading">
+        <div><h2 id="signal-title">$signalTitle</h2><p>$signalCopy</p></div>
+        <a class="more" href="$guide#$demoAnchor">$previewLink<svg aria-hidden="true"><use href="#arrow"/></svg></a>
+      </div>
+      <div class="bands">
+        <a href="$guide#$l1Anchor">
+          <span class="frequency">1575.42 MHz</span><h3>GPS L1 C/A<svg aria-hidden="true"><use href="#arrow"/></svg></h3>
+          <p>$l1</p>
+        </a>
+        <a href="$guide#$l2Anchor">
+          <span class="frequency">1227.60 MHz</span><h3>GPS L2C<svg aria-hidden="true"><use href="#arrow"/></svg></h3>
+          <p>$l2</p>
+        </a>
+        <a href="$guide#$l5Anchor">
+          <span class="frequency">1176.45 MHz</span><h3>GPS L5<svg aria-hidden="true"><use href="#arrow"/></svg></h3>
+          <p>$l5</p>
+        </a>
+      </div>
+      <a class="status" href="$repo/issues/33">$l5Status <span>#33</span></a>
+    </section>
+
+    <section class="section performance" id="performance" aria-labelledby="speed-title">
+      <div>
+        <h2 id="speed-title">$speedTitle</h2>
+        <p>$speedCopy</p>
+        <a class="more" href="$repo/blob/main/docs/validation/0.8.4/throughput.md">$method<svg aria-hidden="true"><use href="#arrow"/></svg></a>
+      </div>
+      <dl class="times">
+        <div><dt>LabSat 4</dt><dd>$lab<small>$labDetail</small></dd><dd class="speed">7.0×<small>$realTime</small></dd></div>
+        <div><dt>CTTC</dt><dd>$cttc<small>$cttcDetail</small></dd><dd class="speed">47.3×<small>$realTime</small></dd></div>
+      </dl>
+    </section>
+
+    <section class="section downloads" id="downloads" aria-labelledby="download-title">
+      <div class="section-heading">
+        <h2 id="download-title">$getApp <span>$tag</span></h2>
+        <a class="more" href="$guide#$installAnchor">$install<svg aria-hidden="true"><use href="#arrow"/></svg></a>
+      </div>
+      <div class="packages">
+        <div>
+          <h3><svg class="mark" aria-hidden="true"><use href="${base}assets/brands.svg#apple"/></svg>macOS <small>13+</small></h3>
+          <p>$macNote</p>
+          <a href="$apple">Apple silicon · DMG<svg aria-hidden="true"><use href="#down"/></svg></a>
+          <a href="$intel">Intel · DMG<svg aria-hidden="true"><use href="#down"/></svg></a>
+        </div>
+        <div>
+          <h3><svg class="mark" aria-hidden="true"><use href="${base}assets/brands.svg#windows"/></svg>Windows <small>x64</small></h3>
+          <p>$winNote</p>
+          <a href="$setup">$installer · EXE<svg aria-hidden="true"><use href="#down"/></svg></a>
+          <a href="$zip">$portable<svg aria-hidden="true"><use href="#down"/></svg></a>
+        </div>
+        <div>
+          <h3><svg class="mark" aria-hidden="true"><use href="${base}assets/brands.svg#linux"/></svg>Linux <small>x86_64</small></h3>
+          <p>$linuxNote</p>
+          <a href="$deb">DEB<svg aria-hidden="true"><use href="#down"/></svg></a>
+          <a href="$tar">tar.gz<svg aria-hidden="true"><use href="#down"/></svg></a>
+        </div>
+      </div>
+      <div class="checks">
+        <a href="$sums">SHA256SUMS</a><a href="$repo/attestations">$proof</a><a href="$release">$notes</a>
+      </div>
+    </section>
+  </main>
+  <footer class="wrap">
+    <a class="brand" href="#top" aria-label="GNSScope · $back"><img src="${base}assets/GNSScope.svg" width="32" height="32" alt="">GNSScope</a>
+    <a href="$repo/tree/main/crates/gnsscope">Rust + Rune</a>
+    <a href="$guide">$guideLabel</a>
+    <a href="$repo/issues">$issues</a>
+    <a href="$repo">GitHub <svg aria-hidden="true"><use href="#arrow"/></svg></a>
+  </footer>
+</body>
+</html>
