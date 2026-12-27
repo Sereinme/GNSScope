@@ -115,6 +115,14 @@ impl Audit {
             return;
         }
         assert_eq!(p.quality.n_sats, 5);
+        assert_eq!(p.time.gps_week, None);
+        assert_eq!(p.time.utc, None);
+        assert_eq!(
+            p.time.week_ambiguity,
+            Some(gnss_core::pvt::continuous::WeekAmbiguity::Truncated(
+                2190 % 1024
+            ))
+        );
         if filtered {
             assert_eq!(p.solution_kind, PvtEpochSolutionKind::Kalman);
             assert_eq!(p.candidates.len(), 3);
