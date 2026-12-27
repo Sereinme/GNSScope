@@ -1211,7 +1211,7 @@ version = "0.1.0"
 
 [[package]]
 name = "gnsscope"
-version = "0.8.7"
+version = "0.8.8"
 dependencies = [
  "chrono",
  "directories",
