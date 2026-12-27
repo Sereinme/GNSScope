@@ -1,12 +1,26 @@
 # GPS L1 C/A 跟踪相关峰与九星 C/N₀
 
-[峰形显示 #335](https://github.com/Sereinme/GNSScope/issues/335) · [间歇空白 #336](https://github.com/Sereinme/GNSScope/issues/336) · [操作指南](../../../GUIDE.zh-CN.md#复核跟踪相关峰) · [0.8.7 候选版验收](README.md)
+[总览断线 #339](https://github.com/Sereinme/GNSScope/issues/339) · [峰形布局 #338](https://github.com/Sereinme/GNSScope/issues/338) · [首次修复 #337](https://github.com/Sereinme/GNSScope/pull/337) · [操作指南](../../../GUIDE.zh-CN.md#复核跟踪相关峰) · [0.8.7 候选版验收](README.md)
 
 LabSat 4 实录中，九颗卫星在 **2.020 s** 首次同时确认锁定。此后保存了 1,318 个历元。修复后，每颗星的每个保存历元都有 C/N₀ 和同窗的 21 点实测峰形，共 **11,862 个读数，缺测 0 个**。接收机对完整录制的 1,910,004 次通道更新逐次检查，确认失锁 0 次。另有 446 次试跟踪结束，均发生在相应通道确认锁定之前。
 
+## 总览的载噪比历史
+
+在 52.479 s 暂停回放。原先游标标记的底色遮住了细线，逐星曲线在同一列出现空隙。现在分行和叠加图都先画游标，再画曲线和实心采样点。分行图去掉了窄间隔填充产生的竖纹。下图截取同一记录的 G16、G25、G26、G28、G29 五行，按原像素放大四倍。
+
+| [首次修复后](https://github.com/Sereinme/GNSScope/commit/5e6dab258d4e6aa83a76e540acbf3ab87ae9e354) | 本次总览修复后 |
+| --- | --- |
+| ![实心标记外的底色遮住曲线](overview-cursor-before.png) | ![曲线穿过游标，采样点保持可见](overview-cursor-after.png) |
+
+处理期间，输入进度可能领先于最新保存的历元。总览横轴现在随最新历元推进，进度仍按已读样本计算。处理完成后，横轴覆盖完整录制。缺测、`LOSS`、`REACQ` 和 `TRK Gxx start` 都会断开该星的曲线。即使两个有效历元之间发生了失锁和重捕，两端的值也只分别显示。示例中 G16 在 5.1 s 为 37.4 dB-Hz，5.2–6.3 s 留空，6.4 s 从 39.9 dB-Hz 开始新的一段。
+
+G16 在 **5.009 s** 进入弱跟踪。此前载噪比历史显示 `35.7*`，天空图选星区却显示暂无报告，卫星表也少了一行。现在三处都显示同一读数。该星的方位角、仰角、多普勒、伪距和定位使用情况留空。此刻 8 颗卫星确认锁定，平均 C/N₀ 为 43.5 dB-Hz。
+
+[![G16 弱跟踪时，总览三处显示 35.7*，锁定星数仍为 8](overview-cn0.png)](overview-cn0.png)
+
 ## 逐帧看峰形
 
-在**跟踪**页选中 G31，把游标移到 52.479 s。多星和单星视图使用相同的起始样本 `536860170`。实线连接该星在同一 1 ms 积分窗内的复相关幅度。默认网格范围为 ±1 码片，步长 0.10 码片。大圆点标记早、即时、晚支路。**理想峰**开关只控制虚线。两图的 Δ ratio 均为 `+0.1057`，检查器显示 `+0.10569`。可用[环路幅度和带符号的 I/Q](../0.8.6/tracking.md#reading-the-values--复核读数)复算。
+在**跟踪**页选中 G31，把游标移到 52.479 s。多星和单星视图使用相同的起始样本 `536860170`。青色实线连接同一 1 ms 积分窗的复相关幅度，按图中最大幅度归一化。默认网格范围为 ±1 码片，步长 0.10 码片。琥珀色菱形标出超前（E）和滞后（L）支路，青色大圆点标出即时（P）支路。**理想峰**开关只控制三角形虚线。两图的 Δ ratio 均为 `+0.1057`，表示超前支路较强。检查器显示 `+0.10569`。可用[环路幅度和带符号的 I/Q](../0.8.6/tracking.md#reading-the-values--复核读数)复算。
 
 | 多星跟踪 | 单星同步诊断，叠加理想峰 |
 | --- | --- |
@@ -18,7 +32,7 @@ LabSat 4 实录中，九颗卫星在 **2.020 s** 首次同时确认锁定。此�
 | --- | --- |
 | ![G16 早支路一侧抬高，SQM 留空](tracking-weak.png) | ![G16 恢复确认锁定，Δ ratio 为 −0.1813](tracking-recovered.png) |
 
-## 空白从哪里来
+## 首次修复处理的三类空白
 
 | 修复前的表现 | 复查结果与处理 |
 | --- | --- |
@@ -42,7 +56,22 @@ LabSat 4 实录中，九颗卫星在 **2.020 s** 首次同时确认锁定。此�
 
 ## 复验范围
 
-使用 `data/labsat4/File_L1C(A).dat` 和同名 INI，交错 Int8 I/Q、10.23 Msps、零中频，共 1,121,845,248 个复样本。输入 SHA-256 为 `62abc88b72299d633a75377330a7a3658fa84f327dd629220f49edabf27fe65b`。两次使用相同的默认配置和独立的解算任务库。下列结果来自 macOS arm64 本地 release 构建，程序 SHA-256 为 `e519eec3d5b852b8818c330b6ceb9e5cef71454a45293c4a770043d87cdd8752`。[原候选构建](https://github.com/Sereinme/GNSScope/actions/runs/52015482024/attempts/1)未包含这次修复。
+使用 `data/labsat4/File_L1C(A).dat` 和同名 INI，交错 Int8 I/Q、10.23 Msps、零中频，共 1,121,845,248 个复样本。输入 SHA-256 为 `62abc88b72299d633a75377330a7a3658fa84f327dd629220f49edabf27fe65b`。各次使用相同的默认配置和独立的解算任务库。[原候选构建](https://github.com/Sereinme/GNSScope/actions/runs/52015482024/attempts/1)早于两轮修复。
+
+### 总览与峰形布局
+
+本次 macOS arm64 本地 release 构建的 SHA-256 为 `7973905a5a8e22be4a7ab59343ee3c7fa1db8960fcda0256cc35496f8bfecdb5`。用首次修复后的程序和本次程序分别处理同一份 IQ，两次 `analysis_runs.snapshot` 的 61,754,147 字节完全相同，SHA-256 均为 `84c7917a61cbc87b860047865d2200711e8351f24ff0290ad62fc988ca5b9072`，包含 63 次独立定位解。
+
+- 在 1,568 × 900、1 倍缩放下，以每秒 5 帧分别截取 98 帧原生分行图，含处理过程和完成画面。每行从该星首次锁定后的第一个完整像素列检查至当前游标。逐列取各像素 RGB 最大通道差的最大值，小于 12 则记为低对比度空隙。每轮 882 条逐星曲线中，出现空隙的由 760 条降至 0 条，最小通道差由 4 增至 42。游标距右边界的最大空白由 8 像素降至 0 像素。该检查只衡量这份连续录制的绘图效果。
+- 选中 G16，检查弱跟踪、恢复及示例失锁后 0.12 s 的画面。天空图标记、叠加图星号和相关峰读数随历元切换，不再残留上一帧的状态。另验中英文、深浅主题、双栏、1 倍和 2 倍缩放。宽 1,280 时将窗口高度从 758 调至 762，Δ ratio 下沿始终距可视区底部 29 点。540 × 520 聚焦布局保留 174 点高的跟踪历史图和完整时间刻度。
+- 总览和跟踪页各回放 1,318 个历元，分别核对 11,862 个读数、359 个弱跟踪标记及每帧锁定星数。总览另验卫星表、选星读数和跨星均值。跟踪页另验 G16 的实测峰、Δ ratio 和 E/P/L 标签位置。处理期间在样本 `153439770` 暂停，切换分行、叠加、条形三种模式，G31 始终为 46.0 dB-Hz。继续后游标随新历元前进，末帧为 `1121832030`。
+- 在 0.8.5、原候选和新记录中分别复查原先发生缺测的 21 个历元，每份核对 189 个总览读数。两份旧记录各保留 47 个空值，新记录缺测 0 个。旧三点记录只导出 3 行，标准网格导出 66 行，SQM 时序各 4,038 行。三份记录的原始设置和快照均未改写。
+- 格式、Clippy、747 项 Rust 工作区测试、112 项 Python 测试、3 项官网测试及双语网站构建通过。工作台通过 11 项启动检查，新旧实录库各通过 708 个原生渲染场景。另验 13 个回放用例、4 个工作区用例、历史信号及导出。
+- 本轮另行选跑了默认忽略的 60 项中的 11 项，全部通过。G31 的 732 个复相关值与独立求和结果的最大绝对误差为 `4.021 × 10⁻¹⁰`。标准网格串并行快照一致，关闭峰形采样后接收结果一致。CTTC 和 LabSat 4 各四种执行组合均与各自的串行结果一致。另验 L1 事件、强制失锁与重捕、五星动态和三项 LS4 对照。其余 49 项未运行，其中 4 项缺少 [2023 年录制](https://github.com/Sereinme/GNSScope/issues/11)。
+
+### 首次修复
+
+对应 [#335](https://github.com/Sereinme/GNSScope/issues/335) 和 [#336](https://github.com/Sereinme/GNSScope/issues/336)。macOS arm64 本地 release 构建的 SHA-256 为 `e519eec3d5b852b8818c330b6ceb9e5cef71454a45293c4a770043d87cdd8752`。
 
 - 逐字段对照修复前后的 1,346 个保存历元。末帧之前仅 38 个原来缺测的 C/N₀ 有变化。全部通道状态、保存事件和 63 次独立定位解相同。489 个快照带有位置，其中包含沿用最近一次解的快照。末帧提前 1 ms，所用位置的时龄从 663 ms 变为 662 ms。
 - 在原生多星页逐帧核对 1,318 个保存历元的 11,862 个读数和锁定计数。1,005 帧九星均确认锁定，313 帧含弱跟踪。359 个弱跟踪读数全部带星号。选中 G16 时，峰形与 Δ ratio 的位置全程固定。另用中文界面重放原记录缺值的全部 21 帧，核对九星的 189 个显示值。
@@ -52,7 +81,7 @@ LabSat 4 实录中，九颗卫星在 **2.020 s** 首次同时确认锁定。此�
 
 ## 复现
 
-按 [QA 环境说明](../../qa.md)准备依赖和本地录制。每次使用新的输出目录。`--live` 会在隔离库中重新处理整段录制。
+按 [QA 环境说明](../../qa.md)准备依赖和本地录制。每次使用新的输出目录。`--every-epoch` 在新记录的总览和跟踪页分别单步回放。`--live` 会在隔离库中重新处理整段录制，检查暂停、切换显示模式和继续。旧库复验只运行 `profile`，保留原始缺测。上面的像素统计来自单独的原生截图对照。
 
 ```sh
 export GNSSCOPE_LABSAT4_IQ="$PWD/data/labsat4/File_L1C(A).dat"
@@ -62,6 +91,6 @@ cargo test --release --locked -p gnss-core --lib profile_real_iq_matches_indepen
 cargo test --release --locked -p gnsscope profile_labsat_serial_parallel_and_off_match -- --ignored --nocapture
 cargo test --release --locked -p gnss-core --test signal labsat_l1_streaming_event_identities -- --ignored --nocapture
 python3 -B scripts/qa.py --out target/qa/l1-check source rust-workspace receiver l1-dynamic ls4 history
-python3 -B scripts/check-tracking-profile.py --binary target/release/gnsscope --library target/qa/l1-check/replay/history.sqlite3 --out target/qa/l1-live --live
+python3 -B scripts/check-tracking-profile.py --binary target/release/gnsscope --library target/qa/l1-check/replay/history.sqlite3 --out target/qa/l1-live --every-epoch --live
 python3 -B scripts/qa.py --event-replay-library target/qa/l1-live/live.sqlite3 desktop
 ```
