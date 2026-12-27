@@ -46,7 +46,7 @@ Read pseudorange (m), Doppler (Hz), C/N₀, azimuth and elevation by epoch and P
 
 Read latitude, longitude, height, Earth-centered Earth-fixed (ECEF) coordinates, local east/north/up (ENU) motion, velocity, clock bias and drift. Offsets use the run median by default. Alternatives are the first fix, a pinned fix or a linear trend. Higher DOP indicates greater error amplification by satellite geometry. Range residuals and their RMS measure fit. Absolute accuracy requires independent truth.
 
-The 0.8.8 development build displays **UTC** for the clock-corrected fix in all five signal families. For L1 C/A, **Overview → PVT solution** shows the GPS week, seconds of week and UTC together. LNAV broadcasts 10 bits of the week, repeating every 1024 weeks. If **Need reference week** appears, enable matching RINEX fallback or enter a GPS reference week in [PVT settings](#pvt-settings) and run again. For **Week conflict**, check the reference and navigation file. BeiDou B1I retains its BDT readings. UTC shows `—` when there is no fix. [Read the GPS week and UTC](../GUIDE.md#read-the-gps-week-and-utc)
+The 0.8.8 development build displays **UTC** for the clock-corrected fix in all five signal families. For L1 C/A, **Overview → PVT solution** shows the GPS week, seconds of week and UTC together. LNAV broadcasts 10 bits of the week, repeating every 1024 weeks. If **Need reference week** appears, choose **Recording date** under [PVT → Week source](#pvt-settings) and run again. An approximate date is enough. For **Week conflict**, check the INI, reference and navigation file. BeiDou B1I retains its BDT readings. UTC shows `—` when there is no fix. [Read the GPS week and UTC](../GUIDE.md#read-the-gps-week-and-utc)
 
 ### Compare {#compare}
 
@@ -114,7 +114,9 @@ Defaults below apply to a **new v0.8.6 draft**. Recording metadata, JSON presets
 | Parameter | Default | Purpose and limits |
 | --- | --- | --- |
 | PVT interval | 1000 ms | 1–60000 ms. Sets the time between solution attempts. A fix still requires enough valid ranges. |
-| GPS ref. week | Blank | Optional in 0.8.8. Enter a full GPS week (0–65535) within 511 weeks of the recording. Leave blank if the date is unknown. |
+| Week source | Auto | In 0.8.8, check `UTC` or `UTC_LOCK_TIME` in the matching INI and matching broadcast issues in a companion RINEX navigation file. The week check works independently of navigation fallback. |
+| Recording date | — | Pick an approximate date or type `YYYY-MM-DD`. For a recording from 2026, try `2026-07-01` to preview week `2425`. |
+| Manual week | — | Enter a full GPS week (0–65535). Keep the reference date or week within 511 weeks of the recording. |
 | Hatch smoothing | On | Smooth code ranges with carrier changes to produce a smoothed WLS candidate. |
 | Kalman filter | On | Estimate motion and clock state across epochs for a filtered candidate. |
 | Integer ms resolution | On | Resolve whole-millisecond ambiguities in pseudoranges to correct code-period offsets. |
