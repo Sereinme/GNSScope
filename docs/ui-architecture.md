@@ -747,6 +747,21 @@ errors. It checkpoints the current workspace. A failed check blocks an explicit
 restart or skips installation on normal quit. The close and quit hooks take the
 package at most once.
 `rune::orderly_exit()` lets `try_run()` return before the installer takes over.
+On Windows the installed app rechecks the package and passes its own directory
+and `/GNSSCOPEUPDATE=1` to [Inno Setup](../packaging/windows/GNSScope.iss).
+Setup waits up to ten seconds for write access to the old executable. It leaves
+other sessions running and never requests a system restart. Only a successful
+in-app update opens the new workbench automatically. Ordinary silent installs
+leave it closed, and manual installs retain the launch checkbox.
+
+Through 0.8.7 the updater passed no arguments. To recognize this first upgrade,
+Setup checks the exact package name and temporary directory pattern, the registered
+per-user version and the existing installation files. It then advances through
+Setup with the previous options. The client still verifies the download and its
+provenance before launch.
+The [Windows release check](../scripts/check-windows-update.ps1) exercises both
+forms of the handoff and checks the running executable and saved workspace.
+
 An installer launch failure triggers a restart with a recovery notice and
 **Official download** in Updates. See the [platform checks](validation/0.8.3/README.md#stable-updates)
 and the [0.8.7 upgrade and recovery checks](validation/0.8.7/README.md#stable-app-and-recovery--正式版复验与回退).

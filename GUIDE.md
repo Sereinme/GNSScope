@@ -49,7 +49,10 @@ In 0.8.3 and later, open **Settings → Updates**. **GitHub direct** is the defa
 
 Choose **Check for updates**. Starting in 0.8.5, GNSScope downloads a newer stable installer on either connection, verifies its SHA-256 and official build provenance, then schedules installation on a safe quit. Choose **Quit and install** to do it now, **Later** to skip this quit, or cancel during download. The only switch, **Check at launch**, starts the same process at launch. It defaults to off and has no effect on manual checks. The selected connection and launch preference carry over from [0.8.3 and 0.8.4](docs/validation/0.8.3/README.md#stable-updates), which had a separate automatic installation switch.
 
-[Back up your library](#back-up-and-roll-back) first. Pause playback and finish queued work, edits and exports. On a normal quit with no work pending and a successful save, a writable macOS app updates and restarts. Windows Setup and Linux DEB hand off to the system installer, which can request confirmation. Portable ZIP and tar.gz packages require manual installation. See [update checks and recovery](docs/validation/0.8.3/README.md#stable-updates).
+[Back up your library](#back-up-and-roll-back) first. Pause playback and finish queued work, edits and exports. On quit, GNSScope checks for pending work and confirms that the library was saved.
+
+- **Windows installer** builds updating to 0.8.8 or later need just one click on **Quit and install**. Setup updates the existing folder and opens the new version automatically, without a wizard. A scheduled update also runs on normal quit. If the executable is in use, close other GNSScope windows and retry. Opening the installer manually still gives you the setup options. Windows may display a security prompt.
+- On **macOS**, a writable app updates and restarts automatically. **Linux DEB** opens the system installer, which may request confirmation. Portable ZIP and tar.gz packages require manual installation. See [update checks and recovery](docs/validation/0.8.3/README.md#stable-updates).
 
 ### Try it without an IQ file
 
