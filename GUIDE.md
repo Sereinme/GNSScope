@@ -209,7 +209,7 @@ In the built-in simulation, open **Signal**. Press `W` for the [waterfall](docs/
 ### Inspect a tracking profile
 
 1. Start a new GPS L1 C/A file analysis. Under **Tracking**, keep **Correlation profile** at ±1 chip and 0.10 chip spacing for 21 complex samples per stored channel and epoch. Choose ±1.5 chips to see farther out, or 0.05 chip spacing for a finer grid. The widest fine grid stores 61 samples. The loop spacing is independent.
-2. Select a locked PRN in **Tracking** and scroll to **Correlators**. Pause processing or replay and step one saved epoch. Check the sample number in the inspector and the time above the plot. Spacing between snapshots can vary. Each profile integrates 1 ms of the original IQ. The solid line joins measured magnitudes scaled to the largest visible tap. **Ideal** adds a dashed triangle. Three dots alone show the stored loop taps.
+2. Select a locked PRN in **Tracking**. Both the multi-satellite and single-satellite views show the **Tracking correlation peak** and Δ ratio. Scroll down in a narrow pane. Pause processing or step through replay and check the time and start sample above the plot. The solid line joins measured magnitudes from one 1 ms window, scaled to the largest visible tap. Three large dots mark Early, Prompt and Late. Turn on **Ideal** to compare the peak location, slopes and any secondary peaks against a dashed triangle.
 3. For `|E| = 8`, `|P| = 10`, `|L| = 4`, **Δ ratio** is `(8 − 4) / 10 = +0.4`. The table shows `(8 − 4) / (8 + 4) = +33.3%`. With signed `IE = −5`, `IP = −6` and `IL = −2`, **Delta (I)** is `+0.5` and **Ratio (I)** is `7/6`. All three SQM traces require confirmed lock. These values describe the correlation shape and cannot identify a cause on their own.
 4. Use **Export saved correlation taps** for delay, magnitude and signed I/Q. Export **Signal quality** separately for the time series. The [worked example](docs/validation/0.8.6/tracking.md) pairs two frames with an export. Old runs, sampling turned off and the 32 MiB per-run numeric limit leave only the original taps. A valid amplitude Δ ratio remains available. Reprocess the original IQ to obtain additional taps in a new run.
 
@@ -244,7 +244,9 @@ For a moving reference, append the original trajectory CSV after `verified.html`
 
 </details>
 
-A tracking trial may produce C/N₀ and Doppler readings. The plots and mean use confirmed samples only. Open the raw channel table to inspect trials. The event log preserves raw `LOSS` entries and distinguishes failed trials, confirmed loss and insufficient evidence.
+After a GPS L1 C/A channel confirms lock, **Weak tracking** can still yield C/N₀ and a measured peak. An amber asterisk flags weak readings in Overview and Tracking. The lock count, mean across locked satellites and SQM still require confirmed lock. Open the raw channel table to inspect trials. Loss or reacquisition leaves a gap in the per-satellite traces until the channel confirms lock again. The event log distinguishes failed trials, confirmed loss and insufficient evidence for raw `LOSS` entries.
+
+During bit synchronization, the same tracker retains its smoothed C/N₀ until the first complete aligned window, then starts a fresh estimate. New runs end on the last full 1 ms integration. The sample count and progress include any shorter tail. Older runs retain their original gaps. Reprocessing the IQ creates a new run. [LabSat 4 nine-satellite check](docs/validation/0.8.7/tracking.md)
 
 ## Inspect an acquisition peak
 
