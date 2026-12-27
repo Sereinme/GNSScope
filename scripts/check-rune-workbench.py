@@ -254,7 +254,15 @@ def check_analysis_sections(path, name, overview, scan, track, wide):
     panels = ('sky-plot', 'enu-panel', 'pvt-panel', 'cn0-panel', 'satellites-panel')
     for view, key in ((overview, 'satellites-panel'), (scan, 'acquisition-explorer'),
                       (track, 'tracking-history-panel'), (track, 'tracking-channels')):
-        assert view[key]['rect'][::2] == view['analysis-dock']['rect'][::2], (name, key)
+        if wide and key == 'tracking-channels':
+            left, top, width, _ = view[key]['rect']
+            x, y, w, _ = view['tracking-correlator']['rect']
+            assert y == top and abs(x - left - width - 1) < TOLERANCE
+            assert left == view['analysis-dock']['rect'][0]
+            assert abs(x + w - left - view['analysis-dock']['rect'][2]) < TOLERANCE
+            visible_in(view, 'correlator-plot', 'Tracking')
+        else:
+            assert view[key]['rect'][::2] == view['analysis-dock']['rect'][::2], (name, key)
         assert view[key]['radius'] == 0 and not view[key].get('borderColor'), (name, key)
         assert view[key]['fill'] == '#00000000', (name, key)
         assert view['cursor-time']['text'] == overview['cursor-time']['text'], (name, key)
@@ -689,6 +697,9 @@ def check_single_satellite(render):
     assert 'select a satellite' in unselected[toggle]['help'].lower()
     frame = render('single-g16', *taps)
     assert frame['tracking-single-prn-value']['text'] == 'G16'
+    for key in ('correlator-plot', 'profile-delta-ratio'):
+        visible_in(frame, key, 'Tracking')
+    assert 'Simulation' in frame['profile-legend']['text']
     assert 'tracking-single-restored' in frame
     assert readings(frame) == ['36.2', '-380', '0.948', '0.030']
     assert 'SF5' in frame['tracking-single-nav-detail']['text']
@@ -713,8 +724,10 @@ def check_single_satellite(render):
     lost = render('single-loss', 'jump-LOSS', 'view-tracking', toggle)
     assert lost['cursor-time']['text'] == 'T + 5.200 s' and readings(lost) == ['—'] * 4
     assert lost['tracking-single-nav-value']['text'] == 'Loss of lock'
+    assert 'profile-gap' in lost and 'correlator-plot' not in lost
     relocked = render('single-reacquired', 'jump-REACQ', 'view-tracking', toggle)
     assert relocked['cursor-time']['text'] == 'T + 6.400 s'
+    assert 'correlator-plot' in relocked and 'profile-gap' not in relocked
     assert readings(relocked) == ['39.9', '-371', '0.967', '-0.030']
     other = render('single-switch', *taps, 'tracking-single-prn-g31')
     assert other['tracking-single-prn-value']['text'] == 'G31'
@@ -884,20 +897,20 @@ def write_event_replay(path, library, row):
                       VALUES (?, ?, 'Complete', 0, ?, ?, ?, ?)""", row)
 
 
-def check_end_events(render, library, epoch, offset):
+def check_end_events(render, library, epoch, offset, endpoint='109.662 s'):
     messages = epoch['telemetry']['events']
     base = ('last-epoch', 'events')
     ids = {prn: [offset + i for i, text in enumerate(messages) if text.split()[:2] == ['TRK', prn]]
            for prn in ('G10', 'G16')}
     assert {prn: len(group) for prn, group in ids.items()} == {'G10': 10, 'G16': 6}
     grouped = render(library + '-grouped', *base, library=library)
-    assert grouped['cursor-time']['text'] == 'T + 109.662 s'
+    assert grouped['cursor-time']['text'] == f'T + {endpoint}'
     assert len(messages) == 16
     active = []
     for prn, group in ids.items():
         first = group[0]
         visible_in(grouped, f'event-{first}', 'event-rows')
-        assert grouped[f'event-time-{first}']['text'] == '109.662 s'
+        assert grouped[f'event-time-{first}']['text'] == endpoint
         assert grouped[f'event-satellite-{first}']['text'] == prn
         # Only the final recovery can be confirmed by this saved channel state.
         transitions = [messages[i - offset].split()[2] for i in group]
@@ -994,11 +1007,11 @@ def load_event_recording(library):
         for record in records:
             run = json.loads(record[-1])
             times = snapshot_times(run, record[1])
-            if times and times[-1] == 109_662:
+            if times and times[-1] in (109_661, 109_662):
                 assert 'File' in json.loads(record[0]), record[0]
                 check_recorded_loss(run, times)
                 return record, run
-    raise AssertionError(f'No complete recording ending at 109.662 s in {library}')
+    raise AssertionError(f'No complete LabSat L1 recording ending at 109.661 or 109.662 s in {library}')
 
 
 def loss_review_key(run, index, prn):
@@ -1247,7 +1260,9 @@ def check_event_comparison(render, path):
         visible_in(pane, 'tracking-single-prn-value', 'Tracking')
         visible_in(pane, 'tracking-single-cn0-value', 'Tracking')
         x, y, w, h = pane['Tracking']['rect']
-        scroll = dict(t=4.7, type='scroll', x=x + 12, y=y + h / 2, dy=-520)
+        # Stop at the navigation lane, before the following correlation peak.
+        nav_end = sum(pane['tracking-single-nav-value']['rect'][1::2])
+        scroll = dict(t=4.7, type='scroll', x=x + 12, y=y + h / 2, dy=y + h - 36 - nav_end)
         _, scrolled = capture('compact-scroll-' + side, events=[*steps, scroll], capture_at=5.35, size='540x520')
         visible_in(scrolled[side], 'tracking-single-dll-error-value', 'Tracking')
         visible_in(scrolled[side], 'tracking-single-nav-value', 'Tracking')
@@ -1331,12 +1346,13 @@ def check_event_analysis(render, prefs, path, recording):
     if recording is not None:
         record, run = recording
         write_event_replay(path, 'event-recording', record)
+        endpoint = f'{snapshot_times(run, record[1])[-1] / 1000:.3f} s'
         real_groups = check_end_events(render, 'event-recording', run['epochs'][-1],
-                                       sum(len(epoch['telemetry']['events']) for epoch in run['epochs'][:-1]))
+                                       sum(len(epoch['telemetry']['events']) for epoch in run['epochs'][:-1]), endpoint)
         last = render('event-recording-jump', 'last-epoch', 'events', f'event-{real_groups["G16"]}',
                       library='event-recording')
-        assert last['cursor-time']['text'] == 'T + 109.662 s' and 'event-list' not in last
-        assert last['inspector-prn']['text'] == 'G16' and last['inspector-time']['text'] == '109.662 s'
+        assert last['cursor-time']['text'] == f'T + {endpoint}' and 'event-list' not in last
+        assert last['inspector-prn']['text'] == 'G16' and last['inspector-time']['text'] == endpoint
         check_loss_review(render, path, recording)
 
 
@@ -2193,7 +2209,7 @@ def main():
     parser.add_argument('--u2-only', action='store_true', help='Run the saved-example event comparison checks only')
     parser.add_argument('--output-dir', type=Path, help='Keep artifacts in a new or empty directory, even on failure')
     parser.add_argument('--event-replay-library', type=Path,
-                        help='Check LOSS evidence and replay for the recording ending at 109.662 s in this read-only library')
+                        help='Check LOSS evidence and replay for the complete LabSat L1 recording in this read-only library')
     args = parser.parse_args()
     binary = args.binary.resolve()
     if not binary.is_file() or not os.access(binary, os.X_OK):

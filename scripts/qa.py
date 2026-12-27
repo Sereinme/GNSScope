@@ -412,7 +412,7 @@ def main(argv=None):
     parser.add_argument('--out', type=Path, help='fresh directory under target/qa (default: generated)')
     parser.add_argument('--binary', type=Path, default=BUILD / ('gnsscope' + EXE), help='executable for desktop checks')
     parser.add_argument('--expect-version', help='override manifest version for smoke, upgrade and exports')
-    parser.add_argument('--event-replay-library', type=Path, help='native: also check the 109.662 s LOSS fixture')
+    parser.add_argument('--event-replay-library', type=Path, help='native: also check the complete LabSat L1 LOSS fixture')
     parser.add_argument('--profile-library', type=Path, help='profile: copied replay/history.sqlite3 with LabSat L1 in run 2')
     parser.add_argument('--library', type=Path, default=qa.FOUR_RUN, help='workspace and exports: frozen four-run library')
     parser.add_argument('--l2c-library', type=Path, help='l2c-ui: runs.sqlite3 from l2c')
