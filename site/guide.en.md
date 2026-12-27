@@ -46,6 +46,8 @@ Read pseudorange (m), Doppler (Hz), C/N₀, azimuth and elevation by epoch and P
 
 Read latitude, longitude, height, Earth-centered Earth-fixed (ECEF) coordinates, local east/north/up (ENU) motion, velocity, clock bias and drift. Offsets use the run median by default. Alternatives are the first fix, a pinned fix or a linear trend. Higher DOP indicates greater error amplification by satellite geometry. Range residuals and their RMS measure fit. Absolute accuracy requires independent truth.
 
+The 0.8.8 development build displays **UTC** for the clock-corrected fix in all five signal families. For L1 C/A, **Overview → PVT solution** shows the GPS week, seconds of week and UTC together. LNAV broadcasts 10 bits of the week, repeating every 1024 weeks. If **Need reference week** appears, enable matching RINEX fallback or enter a GPS reference week in [PVT settings](#pvt-settings) and run again. For **Week conflict**, check the reference and navigation file. BeiDou B1I retains its BDT readings. UTC shows `—` when there is no fix. [Read the GPS week and UTC](../GUIDE.md#read-the-gps-week-and-utc)
+
 ### Compare {#compare}
 
 Compare raw weighted least squares (WLS), Hatch-smoothed WLS and Kalman candidates. Offsets use the selected solution by default or a candidate of your choice. **Set as reference** and open a second L1 C/A run to pair snapshots at the same elapsed file time. Use [Experiment comparison](#experiments) for more runs or independent truth.
@@ -112,6 +114,7 @@ Defaults below apply to a **new v0.8.6 draft**. Recording metadata, JSON presets
 | Parameter | Default | Purpose and limits |
 | --- | --- | --- |
 | PVT interval | 1000 ms | 1–60000 ms. Sets the time between solution attempts. A fix still requires enough valid ranges. |
+| GPS ref. week | Blank | Optional in 0.8.8. Enter a full GPS week (0–65535) within 511 weeks of the recording. Leave blank if the date is unknown. |
 | Hatch smoothing | On | Smooth code ranges with carrier changes to produce a smoothed WLS candidate. |
 | Kalman filter | On | Estimate motion and clock state across epochs for a filtered candidate. |
 | Integer ms resolution | On | Resolve whole-millisecond ambiguities in pseudoranges to correct code-period offsets. |
@@ -146,11 +149,15 @@ The defaults process the full file as interleaved signed `Int8` I/Q at zero IF, 
 
 ### L2C and CM diagnostic {#l2c}
 
+In 0.8.8, use **Input → Mode** to select **Multi-SV** positioning (default) or **CM diagnostic**.
+
 **L2C** positioning accepts 2500–32000 kSps in 0.8.7 and tracks at 10.23 Msps. CM carries one symbol per 20 ms. CL repeats every 1.5 s. Each CNAV message lasts 12 s. Check CM/CL lock, CRC, ephemeris, pseudorange and inclusion in the fix. [Check L2C against truth](../GUIDE.md#compare-gps-l2c-fixes-with-independent-truth)
 
 **CM diagnostic** requires at least 40 ms of interleaved `Int8` I/Q at 10.23 Msps and zero IF. Choose one PRN from 1–32, initially 28. Inspect code delay, Doppler, Prompt power ratio, coherence and phase residual. Three consecutive valid epochs confirm lock. CM alone provides no CL, CNAV, ranges or PVT. Replay and diagnostics CSV cover only retained recent details.
 
 ### L5 health policy {#l5}
+
+In 0.8.8, open the **L5 health policy** dropdown under **Input**. Use the arrow keys to move, `Enter` to confirm or `Esc` to cancel. Completed runs retain their original policy.
 
 **L5** accepts 22000–80000 kSps in 0.8.7 and tracks at 30.69 Msps. Check Q5 pilot lock and NH20 phase, then I5 symbols, CRC-valid CNAV messages (6 s each) and qualified ranges. Each reacquisition requires fresh MT10 data. A zero health bit indicates healthy status.
 

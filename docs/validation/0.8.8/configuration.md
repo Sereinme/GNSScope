@@ -10,9 +10,33 @@
 
 在 540 × 520、1080 × 520 和 1568 × 900 下，分别用中文和英文执行[原生配置检查](../../../scripts/check-rune-workbench.py)。以 L1 C/A 为基准，比对信号选择器、输入区、折叠标题、文本框和开关的实际坐标。检查上下滚动、折叠、可访问名称、取值提示和文字裁切。信号名保留在选择器和无障碍分组中。分组内的字段按接收机能力显示。
 
-- [L2C 模式与 L5 健康检查策略](https://github.com/Sereinme/GNSScope/issues/353)的选择框与采样布局、编码的选择框右对齐，宽度随中英文选项调整。首尾按钮与底色边缘各留 2 像素。切换多星定位与 CM 单星诊断、切换三种健康策略后，分别核对按钮位置和选中状态。L5 默认为严格策略，两种研究策略保留独立说明和警告。
+- [L2C 模式与 L5 健康检查策略](https://github.com/Sereinme/GNSScope/issues/356)各有一个普通字重的标签，选择框与采样布局、编码右对齐。L2C 的「模式」旁保留多星定位与 CM 单星诊断两个选项。L5 使用单行下拉框，默认为严格策略，两种研究策略保留说明和警告。完成的记录显示运行时选项。
+- 在 540、1079、1080 和 1568 pt 窗宽下额外核对中英文共 40 个选中状态。标签字重为 400，选择框随内容调整宽度，文字没有裁切。另检查下拉框打开时的焦点、方向键、确认、取消和关闭后的焦点恢复。
 - B1I 和 L1C 各有 22 个可编辑数值或卫星列表字段、7 个开关，另可选择采样布局、编码和相关峰网格。录制元数据指定的格式、采样率和中频受文件约束。两者只使用广播星历。
 - 从 0.8.7 的任务库副本离线打开四条已完成记录，导出的历元 CSV 与旧版逐字节一致，原记录字段保持不变。复制旧记录和加载相应版本 12 预设得到同样的接收机参数。新保存的 B1I 和 L1C 预设使用版本 17。
+
+## 定位历元与 UTC
+
+[PVT 时间 #355](https://github.com/Sereinme/GNSScope/issues/355) · [GPS 周号 #116](https://github.com/Sereinme/GNSScope/issues/116) · [操作说明](../../../GUIDE.zh-CN.md#读取-gps-周和-utc) · [English comparison](pvt-en.png)
+
+下图截取同一份 [LabSat 4 L1 C/A 录制](../0.8.7/inputs.md#天空实录)的最后一次定位。左侧未设置参考周，右侧在新任务中明确指定 `2435`。两次分析均从首个样本开始，独立处理 L1 C/A。
+
+![同一定位历元，左侧显示广播周号 387 和需参考周，右侧显示完整周号 2435 和 UTC](pvt-zh.png)
+
+LNAV 的周号只有 10 位。`2435` 与 `1411` 除以 1024 的余数均为 `387`，因此仅凭本段 L1 C/A 电文无法确定日期。所选参考周来自这组录制的独立 L2C、L5 电文核对，作为测试输入手动填写。三份 INI 中的 `DATE` 与电文冲突。接收机不读取其他信号的结果来补全周号，也不按 INI 日期、系统时间或文件修改时间推定日期。
+
+[实录对照脚本](../../../scripts/check-l1-clock.py)逐快照核对样本索引和已选定位解。两次各处理 1,121,845,248 对样本，生成 1,346 个快照。其中 489 个快照带定位解，共 63 个不同的定位历元。除周号和 UTC 外，定位解各字段均相同。输入 `2435` 后首末 UTC 为 `2026-09-07 08:12:48.560` 和 `2026-09-07 08:13:50.560`。重启回放后，总览、定位、导航和检查器显示一致。版本 18 预设可恢复参考周，原记录保持不变。
+
+另在任务库副本中将参考周设为 `1923`，它与 `1411`、`2435` 都相差 512 周。重新分析后，总览显示「周号冲突」，切换到英文重启后显示 `Week conflict`。完整周和 UTC 均为空，仍有 63 次定位，489 个带定位解的快照中，周内秒、位置和钟差与未设置参考周时一致。
+
+| 验证输入 | 时间读数与边界 |
+| --- | --- |
+| [CTTC 实录](../../../crates/gnss-core/tests/streaming_runner_real.rs)与 [L1 C/A 动态仿真](../../../crates/gnss-core/tests/l1_dynamic_time.rs) | 匹配的 RINEX 星历给出完整 GPS 周 `1734` 和 UTC。无辅助动态仿真保留 `142`（10 位）及钟差校正后的周内秒。 |
+| [L2C 实录](../../../scripts/check-l2c-pvt.py)与 [L5 回放](../../../scripts/check-l5-workbench.py) | 按解算 GPST 独立换算 UTC。L5 实录严格策略为 0 次定位，UTC 显示 `—`。两种离线研究策略各 167 次定位。健康信号动态仿真有 115 次定位。 |
+| [B1I 与 L1C](../../../scripts/check-component-workbench.py) | 用已核对的系统时 CSV 复算末历元 UTC。芬兰和上海录制的 BDT 与 UTC 分别相差 2 和 4 秒。另核对 B1I 跨周仿真、L1C 动态仿真和无定位输入。 |
+| [周号判定](../../../crates/gnss-core/src/pvt/continuous.rs)与[毫秒舍入](../../../crates/gnsscope/src/workbench/fix_time.rs) | 覆盖 1023 到 0 的翻转、钟差跨周、相差 512 周的歧义、RINEX 与 LNAV 或参考周冲突、2016 年末的 `23:59:60` 和旧快照。冲突时不输出绝对日期。 |
+
+闰秒由[时间转换测试](../../../crates/gnss-core/src/pvt/time.rs)和显示测试覆盖。[跨闰秒的端到端 IQ 验证 #99](https://github.com/Sereinme/GNSScope/issues/99)仍未完成。
 
 ## 默认结果与参数生效检查
 
@@ -39,12 +63,14 @@
 cargo build --release --locked -p gnsscope
 cargo build --release --locked -p gnss-core --example component_iq --example b1i_pvt --example l1c_pvt --example l2c_pvt
 cargo test --release --locked -p gnss-core --test component
-python3 -B scripts/qa.py source desktop
+python3 -B scripts/qa.py source rust-workspace desktop
+GNSSCOPE_L1_DYNAMIC="$PWD/data/l1ca/motion" python3 -B scripts/qa.py receiver l1-dynamic ls4
+python3 -B scripts/qa.py l1-clock history
 python3 -B scripts/qa.py component-codes component-iq l1c-sky l1c-motion l1c-no-nav \
   b1i-sjtu b1i-rollover b1i-fgi-full l1c-skydel component-ui b1i-fgi-ui l1c-skydel-ui
 python3 -B scripts/qa.py --healthy-iq data/l5/dynamic/File_L5.dat \
   --truth data/l5/dynamic/validation/truth.csv --reference data/reference/s1 \
-  cnav-quality cnav-filters cnav-tuning history l2c-full l5 l5-healthy
+  cnav-quality cnav-filters cnav-tuning l2c-full s4 l5 l5-healthy
 ```
 
 以上检查覆盖本地接收机、工作台和导出。L1C 定位采用动态仿真。实机缩放、系统输入法及各平台发行包需要另行验证。
