@@ -688,9 +688,13 @@ mod tests {
         assert_eq!((progress, run.samples), (samples, samples));
         assert_eq!(run.duration_ms(settings), 180_002);
         let last = run.index_at_ms(180_001, settings);
-        assert_eq!(run.epochs[last].start_sample, samples - 17);
-        assert_eq!(run.epochs[last].samples, 17);
-        assert_eq!(run.epoch_ms(last, settings), 180_001);
+        assert_eq!(last + 1, run.epochs.len());
+        assert_eq!(run.epochs[last].samples, settings.samples_per_ms());
+        assert_eq!(
+            run.epochs[last].start_sample + run.epochs[last].samples,
+            samples - 17
+        );
+        assert_eq!(run.epoch_ms(last, settings), 180_000);
         let mut entry = Record {
             id: 0,
             source,
@@ -706,7 +710,10 @@ mod tests {
         std::fs::remove_file(&path)?;
         state.refresh_archive();
         state.test_open_replay(entry.id);
-        assert_eq!(state.display_run().unwrap().samples, samples);
+        let restored = state.display_run().unwrap();
+        assert_eq!(restored.samples, samples);
+        assert_eq!(restored.duration_ms(settings), 180_002);
+        assert_eq!(restored.epoch_ms(last, settings), 180_000);
         assert_eq!(
             state.displayed_source().unwrap().encoding(),
             IqFormat::RealInt8
