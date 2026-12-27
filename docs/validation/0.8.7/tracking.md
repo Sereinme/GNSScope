@@ -1,6 +1,6 @@
 # GPS L1 C/A 跟踪相关峰与九星 C/N₀
 
-[总览断线 #339](https://github.com/Sereinme/GNSScope/issues/339) · [峰形布局 #338](https://github.com/Sereinme/GNSScope/issues/338) · [首次修复 #337](https://github.com/Sereinme/GNSScope/pull/337) · [操作指南](../../../GUIDE.zh-CN.md#复核跟踪相关峰) · [0.8.7 候选版验收](README.md)
+[总览断线 #339](https://github.com/Sereinme/GNSScope/issues/339) · [峰形布局 #338](https://github.com/Sereinme/GNSScope/issues/338) · [首次修复 #337](https://github.com/Sereinme/GNSScope/pull/337) · [操作指南](../../../GUIDE.zh-CN.md#复核跟踪相关峰) · [0.8.7 正式版复验](README.md#stable-app-and-recovery--正式版复验与回退)
 
 LabSat 4 实录中，九颗卫星在 **2.020 s** 首次同时确认锁定。此后保存了 1,318 个历元。修复后，每颗星的每个保存历元都有 C/N₀ 和同窗的 21 点实测峰形，共 **11,862 个读数，缺测 0 个**。接收机对完整录制的 1,910,004 次通道更新逐次检查，确认失锁 0 次。另有 446 次试跟踪结束，均发生在相应通道确认锁定之前。
 
