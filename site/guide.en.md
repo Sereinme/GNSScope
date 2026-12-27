@@ -12,6 +12,8 @@ The [eight views](../GUIDE.md#explore-the-results) share one replay epoch in L1 
 
 Check whether the receiver has a fix. The sky plot shows azimuth and elevation. C/N₀ history shows signal strength by satellite. **Tracked** counts confirmed locks. **Used** counts satellites contributing to the position, velocity and time (PVT) solution. Select a PRN to follow it across plots.
 
+Rows and Overlay plot C/N₀ at the recorded times. The Bars view shows the value at the cursor. An amber asterisk marks a valid reading during weak tracking across all three modes, the sky readout and the Overview table. Missing samples, loss and reacquisition break the line.
+
 ### Signal {#iq}
 
 Check input quality. RMS and peak show amplitude, clipping indicates saturation, and DC offset, I/Q gain imbalance and quadrature error reveal front-end issues. The spectrum shows power per FFT bin in dBFS. The noise floor is the median bin. DC spur measures the center bin above that floor.
@@ -26,7 +28,7 @@ Select a PRN and a saved PCPS scan. Locate the main peak on the heat map or surf
 
 Find a loss of lock. C/N₀ (dB-Hz) measures signal strength, PLL lock indicates carrier coherence and DLL error (chips) measures code misalignment. Inspect Early, Prompt, Late and Prompt I/Q for changes in peak shape and phase. The single-satellite view aligns loop measurements with navigation state.
 
-In **Correlators**, select a PRN and move the cursor. Each dot on the solid curve comes from the same 1 ms integration. The horizontal axis gives the delay from Prompt in chips. Magnitudes are divided by the largest displayed sample. The three large dots mark Early, Prompt and Late at −d, 0 and +d. **Ideal** adds a dashed reference. Older runs may contain just three dots. Reprocess the recording to capture the full profile.
+Select a PRN to see the **Tracking correlation peak** in either tracking view. Each dot on the solid curve comes from the same 1 ms integration. The horizontal axis gives the delay from Prompt in chips. Magnitudes are divided by the largest displayed sample. Amber diamonds mark Early (E) and Late (L). A teal dot marks Prompt (P). Turn on **Ideal** to compare the measured shape with the dashed reference and check Δ ratio below the plot. If only three taps were saved, reprocess the recording to capture the full profile.
 
 **Signal quality** plots dimensionless `Δ ratio = (|E| − |L|) / |P|`. A positive value means Early is stronger. `Delta (I)` and `Ratio (I)` divide the difference and sum of signed Early and Late I by Prompt I. Missing inputs, unconfirmed lock and near-zero denominators leave gaps. `E−L %` uses the sum of the two magnitudes as its denominator. DLL error is in chips. [Check a measured profile](../GUIDE.md#inspect-a-tracking-profile)
 

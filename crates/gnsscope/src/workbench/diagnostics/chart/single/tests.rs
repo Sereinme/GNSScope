@@ -363,6 +363,61 @@ fn narrow_multi_satellite_chart_and_ticks_remain_visible_in_focus_layout() {
 }
 
 #[test]
+fn peak_labels_fit_the_full_delay_range_and_keep_delta_in_view() {
+    use crate::{config::ProfileGrid, telemetry::Profile};
+    for (size, language, scheme) in [
+        ((1280., 759.), Language::Chinese, Scheme::Light),
+        ((1460., 760.), Language::English, Scheme::Dark),
+    ] {
+        let mut rt = runtime(size, language, scheme);
+        tap(&mut rt, "tracking-prn-g16");
+        for (grid, spacing) in [(ProfileGrid::WideFine, 0.05), (ProfileGrid::Standard, 1.)] {
+            rt.update(|s, _| {
+                s.active_settings.spacing_chips = spacing;
+                let i = s.cursor();
+                let tracks = &mut s.run.as_mut().unwrap().epochs[i].telemetry.tracks;
+                let track = tracks.iter_mut().find(|t| t.prn == 16).unwrap();
+                track.profile = Some(std::sync::Arc::new(Profile {
+                    grid,
+                    sides_i: [0.; 2],
+                    iq: vec![[0.; 2]; grid.delays().len()],
+                }));
+            });
+            rt.frame(0.3);
+            rt.settle_all();
+            rt.frame(0.2);
+            for key in [
+                "profile-legend",
+                "profile-prn",
+                "profile-delta-value",
+                "profile-direction",
+                "correlator-plot",
+            ] {
+                let node = element(&rt, key);
+                assert_eq!(node.rect, node.visible, "{key} at {size:?}");
+                assert!(!node.text_cut, "{key}");
+            }
+            let [x, y, w, _] = element(&rt, "profile-canvas").rect;
+            let [e, p, l] = ["E", "P", "L"].map(|name| {
+                let mark = element(&rt, &format!("profile-tap-{name}"));
+                assert_eq!(mark.rect[1], y);
+                assert!(!mark.text_cut);
+                mark.rect[0] + mark.rect[2] / 2.
+            });
+            assert!(e >= x && l <= x + w && e + 12. < p && p + 12. < l);
+            assert!((p - x - w / 2.).abs() < 0.1);
+            if spacing == 1. {
+                assert!(
+                    (e - x - PLOT_PAD).abs() < 0.1 && (x + w - PLOT_PAD - l).abs() < 0.1,
+                    "canvas {x}..{}, tap labels {e}, {p}, {l}",
+                    x + w
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn tracking_uses_flat_sections_and_stable_prn_targets() {
     use crate::workbench::{
         CONTROL_RADIUS, GROUP_GAP as SECTION_GAP, PANEL_INSET as INSET, SECTION_RULE,

@@ -4,12 +4,20 @@
 use crate::receiver::Epoch;
 use crate::workbench::locked;
 use std::collections::BTreeMap;
+use std::ops::Range;
+
+/// Keep the cursor lookup aligned with the epochs and cache drawable ranges
+/// separately. An interruption between snapshots need not erase either value.
+pub(super) struct Cn0Series {
+    pub values: Vec<Option<f32>>,
+    pub spans: Vec<Range<usize>>,
+}
 
 /// Per-PRN C/N₀ series aligned to the run's epochs.
 pub(super) struct History {
     pub first_lock: [Option<usize>; 256],
     pub prns: Vec<u8>,
-    pub series: Vec<Vec<Option<f32>>>,
+    pub series: Vec<Cn0Series>,
     pub mean: Vec<f32>,
     pub max: Vec<f32>,
     pub seen: Vec<f32>,
@@ -22,6 +30,12 @@ impl History {
         let mut first_lock = [None; 256];
         let mut by_prn = BTreeMap::new();
         for (k, epoch) in epochs.iter().enumerate() {
+            let mut reset = [false; 256];
+            for event in &epoch.telemetry.events {
+                if let Some(prn) = locked::segment_break(event) {
+                    reset[usize::from(prn)] = true;
+                }
+            }
             for sat in &epoch.telemetry.satellites {
                 let cn0 = if locked::is_locked(sat) {
                     first_lock[usize::from(sat.prn)].get_or_insert(k);
@@ -30,9 +44,21 @@ impl History {
                     locked::weak_cn0(epochs, k, sat)
                 };
                 if let Some(value) = cn0.map(|v| v as f32).filter(|v| v.is_finite()) {
-                    by_prn
-                        .entry(sat.prn)
-                        .or_insert_with(|| vec![None; epochs.len()])[k] = Some(value);
+                    let line = by_prn.entry(sat.prn).or_insert_with(|| Cn0Series {
+                        values: vec![None; epochs.len()],
+                        spans: vec![],
+                    });
+                    if line.values[k].replace(value).is_some() {
+                        continue;
+                    }
+                    if let Some(span) = line.spans.last_mut()
+                        && span.end == k
+                        && !reset[usize::from(sat.prn)]
+                    {
+                        span.end += 1;
+                    } else {
+                        line.spans.push(k..k + 1);
+                    }
                 }
             }
         }
@@ -42,7 +68,7 @@ impl History {
         let mut seen = vec![];
         let (mut min_all, mut max_all) = (f32::INFINITY, f32::NEG_INFINITY);
         for line in &series {
-            let values: Vec<f32> = line.iter().flatten().copied().collect();
+            let values: Vec<f32> = line.values.iter().flatten().copied().collect();
             let sum: f32 = values.iter().sum();
             mean.push(sum / values.len().max(1) as f32);
             let peak = values.iter().copied().fold(f32::NEG_INFINITY, f32::max);
@@ -76,6 +102,28 @@ impl History {
     pub fn index(&self, prn: u8) -> Option<usize> {
         self.prns.binary_search(&prn).ok()
     }
+}
+
+#[test]
+fn buffered_restarts_break_only_the_affected_trace_and_keep_both_readings() {
+    let mut epochs = crate::demo::run().epochs[40..46].to_vec();
+    for (e, event) in epochs.iter_mut().zip([
+        "TRK G16 locked",
+        "TRK G16 weak",
+        "TRK G16 recovered",
+        "LOSS G16",
+        "REACQ G16",
+        "TRK G16 start",
+    ]) {
+        e.telemetry.events = vec![event.into()];
+    }
+    let history = History::new(&epochs);
+    let g16 = &history.series[history.index(16).unwrap()];
+    assert!(g16.values.iter().all(Option::is_some));
+    assert_eq!(g16.spans, [0..3, 3..4, 4..5, 5..6]);
+    let g03 = &history.series[history.index(3).unwrap()];
+    assert_eq!(g03.spans.len(), 1);
+    assert_eq!(g03.spans[0], 0..6);
 }
 
 /// Local east/north/up of every PVT fix relative to the run's first valid fix.

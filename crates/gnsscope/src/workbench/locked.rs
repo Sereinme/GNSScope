@@ -10,6 +10,16 @@ pub(super) fn is_locked(sat: &Satellite) -> bool {
     sat.channel == Channel::Healthy
 }
 
+/// Events are buffered before a snapshot. A new tracking segment may already
+/// be locked by the time the receiver saves the next set of channel values.
+pub(super) fn segment_break(event: &str) -> Option<u8> {
+    match event_kind(event) {
+        "LOSS" | "REACQ" => event_prn(event),
+        "TRK" if event.split_whitespace().nth(2) == Some("start") => event_prn(event),
+        _ => None,
+    }
+}
+
 /// A suspect channel can still deliver current measurements. Require a track
 /// at this epoch and a continuous segment back to its last confirmed lock.
 pub(super) fn weak_track(epochs: &[Epoch], index: usize, sat: &Satellite) -> bool {
@@ -32,12 +42,11 @@ pub(super) fn weak_track(epochs: &[Epoch], index: usize, sat: &Satellite) -> boo
             Some(Channel::Suspect) => {}
             _ => return false,
         }
-        if data.events.iter().any(|event| {
-            event_prn(event) == Some(sat.prn)
-                && (matches!(event_kind(event), "LOSS" | "REACQ")
-                    || (event_kind(event) == "TRK"
-                        && event.split_whitespace().nth(2) == Some("start")))
-        }) {
+        if data
+            .events
+            .iter()
+            .any(|event| segment_break(event) == Some(sat.prn))
+        {
             return false;
         }
     }

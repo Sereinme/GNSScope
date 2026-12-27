@@ -263,6 +263,14 @@ impl<'a> Model<'a> {
                     && hist.first_lock[prn].is_some_and(|first| first < cursor);
             }
         }
+        // During processing the input counter can be a whole reporting stride
+        // ahead of the newest snapshot. End the live plot at that snapshot,
+        // including while paused or inspecting an earlier epoch.
+        let duration = if state.busy() && matches!(state.selection, crate::Selection::Latest) {
+            times.last().copied().unwrap_or_default().max(1.)
+        } else {
+            run.map_or(1, |run| run.duration_ms(settings)).max(1) as f32
+        };
         let overview = &state.overview;
         let page = if overview.page > 1.0 {
             overview.page
@@ -275,7 +283,7 @@ impl<'a> Model<'a> {
             epochs,
             has_run: !epochs.is_empty(),
             times,
-            duration: run.map_or(1, |run| run.duration_ms(settings)).max(1) as f32,
+            duration,
             cursor,
             focus: state
                 .focus_prn
@@ -311,6 +319,13 @@ impl<'a> Model<'a> {
 
     fn sat(&self, prn: u8) -> Option<&Satellite> {
         self.sats.iter().copied().find(|sat| sat.prn == prn)
+    }
+
+    /// History has already checked the current tap and continuous lock segment.
+    /// A weak reading licenses only this value, never geometry or PVT use.
+    fn weak_cn0(&self, prn: u8) -> Option<f32> {
+        let value = self.hist.series[self.hist.index(prn)?].values[self.cursor]?;
+        self.sat(prn).is_none().then_some(value)
     }
 
     /// Why a panel is empty, or `None` when data is present.
@@ -1125,7 +1140,8 @@ mod tests {
             super::super::theme(state.ui, true),
         );
         assert_eq!(model.hist.prns, [27]);
-        assert_eq!(model.hist.series[0], [Some(40.), None, Some(42.)]);
+        assert_eq!(model.hist.series[0].values, [Some(40.), None, Some(42.)]);
+        assert_eq!(model.hist.series[0].spans, [0..1, 2..3]);
         assert_eq!(model.hist.mean, [41.]);
         assert_eq!(model.hist.max, [42.]);
         assert_eq!(model.hist.seen, [2. / 3.]);
@@ -1219,8 +1235,44 @@ mod tests {
         rt.update(|s, _| s.choose_page(Page::Overview));
         rt.frame(0.2);
         assert!(readout_is(&rt, "41.0*"));
+        rt.update(|s, _| s.run.as_mut().unwrap().samples = samples * 5);
+        for mode in [Mode::Rows, Mode::Overlay, Mode::Bars] {
+            rt.update(|s, _| s.overview.mode = mode);
+            rt.frame(0.2);
+            let m = Model::new(
+                &rt.state.analysis(rt.state.active_side()),
+                super::super::theme(rt.state.ui, true),
+            );
+            assert_eq!(m.duration, 200.);
+            assert_eq!(m.hist.series[0].values, [Some(40.), Some(41.), Some(42.)]);
+            assert_eq!(
+                m.hist.series[0].spans.as_slice(),
+                std::slice::from_ref(&(0..3))
+            );
+            assert_eq!((m.tracked(), m.visible(), m.mean_cn0()), (0, 0, None));
+            assert!(has(&rt, "sat-g27") && !has(&rt, "sky-g27"));
+            for (key, expected) in [
+                ("sky-focus-status", "Weak tracking"),
+                ("sky-focus-cn0", "41.0* dB-Hz"),
+                ("sat-cn0-g27", "41.0*"),
+            ] {
+                assert!(
+                    rt.elements().iter().any(|e| !e.exiting
+                        && e.key.as_deref() == Some(key)
+                        && e.text.as_deref() == Some(expected)
+                        && !e.text_cut),
+                    "{key}"
+                );
+            }
+            if mode == Mode::Overlay {
+                assert!(readout_is(&rt, "41.0") && has(&rt, "cn0-weak-g27"));
+            } else {
+                assert!(readout_is(&rt, "41.0*"));
+            }
+        }
         rt.update(|s, _| s.choose_page(Page::Observations));
         rt.frame(0.2);
+        assert!(!has(&rt, "sat-g27"));
         assert!(rt.elements().iter().any(|el| !el.exiting
             && el.key.as_deref() == Some("observations-history-cn0-value")
             && el.text.as_deref() == Some("41.0")));
