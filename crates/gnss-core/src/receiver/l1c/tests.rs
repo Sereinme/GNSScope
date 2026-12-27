@@ -11,6 +11,38 @@ fn channel() -> Channel {
 }
 
 #[test]
+fn shortest_epoch_averages_two_complete_periods_and_resets_on_a_peak_jump() {
+    let mut cfg = Config::new(prompt(0, 0).key, 6_250_000);
+    cfg.output_ms = 20;
+    let mut averaged = Track::new(cfg.key);
+    let mut instantaneous = Track::new(cfg.key);
+    for i in 0..4 {
+        let mut row = prompt(i, 0);
+        row.sample -= i as f64 * 0.1;
+        row.doppler_hz = 15.;
+        let tracking = row.tracking.as_mut().unwrap();
+        tracking.carrier_cycles = i as f64 * 0.25;
+        if i == 3 {
+            tracking.peak_shift_samples = 3;
+        }
+        averaged.update(&row, cfg);
+        instantaneous.update(
+            &row,
+            Config {
+                average_doppler: false,
+                ..cfg
+            },
+        );
+        assert_eq!(instantaneous.view.doppler_hz, Some(15.));
+        if i == 2 {
+            assert!((averaged.view.doppler_hz.unwrap() - 25.).abs() < 0.001);
+        } else {
+            assert_eq!(averaged.view.doppler_hz, Some(15.));
+        }
+    }
+}
+
+#[test]
 fn weak_symbols_can_complete_a_message_without_supplying_a_range() {
     for aided in [false, true] {
         let mut ch = channel();

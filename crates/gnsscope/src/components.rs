@@ -82,6 +82,8 @@ pub struct Track {
     pub cn0: Option<Number>,
     pub doppler: Option<Number>,
     pub overlay: Option<u16>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub profile: Vec<f32>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -132,6 +134,7 @@ impl From<l1c::Component> for Track {
             cn0: c.cn0_db_hz.map(Number),
             doppler: c.doppler_hz.map(Number),
             overlay: c.overlay,
+            profile: c.profile.map_or_else(Vec::new, |p| p.magnitudes().to_vec()),
         }
     }
 }
@@ -200,6 +203,7 @@ impl From<b1i::Observation> for Satellite {
                 cn0: r.cn0_db_hz.map(Number),
                 doppler: r.doppler_hz.map(Number),
                 overlay: None,
+                profile: r.profile.map_or_else(Vec::new, |p| p.magnitudes().to_vec()),
             },
             pilot: None,
             nav: None,
@@ -280,7 +284,7 @@ pub fn process(
 ) -> Result<Option<Run>, String> {
     let cfg = s.component_config(format)?;
     let iq = Recording::open(path, format == IqFormat::Ls4Int8).map_err(|e| e.to_string())?;
-    let expected = s.file_samples(iq.byte_len() / 2);
+    let expected = s.file_samples(iq.byte_len() / format.bytes_per_sample());
     let mut run = Run {
         components: Some(Box::new(Snapshot::new(s))),
         ..Default::default()

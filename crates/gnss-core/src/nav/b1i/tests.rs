@@ -290,6 +290,7 @@ fn stream(prn: u8, prefix: usize, fault: Option<(usize, usize, State)>) -> Vec<M
                 peak_shift_samples: 0,
                 secondary_index: nh.map(|_| ix as u16),
                 pilot_polarity: None,
+                profile: None,
             }),
         };
         if let Some(msg) = decoder.push(&row) {

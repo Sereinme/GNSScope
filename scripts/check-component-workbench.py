@@ -157,8 +157,12 @@ def exercise(app, case, rid, iq, folder):
     require(cfg['signal'] == signal and cfg['sample_rate_hz'] == rate*1000 and cfg['intermediate_frequency_hz'] == offset, cfg)
     tree = views['final']
     screen, labels = ui.screen(tree), ui.labels(tree)
-    require(labels['component-satellite'] == sat and labels['component-signal'] == signal and
-            labels['snapshot-prn'].split() == [f'{sat[0]}{int(p):02}' for p in prns.split(',')], case)
+    panel = screen[case[:3]+'-configuration']
+    prn_row = screen['snapshot-prn']
+    saved_prns = prn_row.get('text') or next(e['text'] for e in tree['elements']
+        if e['path'].startswith(prn_row['path']+'/') and re.fullmatch(r'[CG]\d{2}', e.get('text', '')))
+    require(labels['component-satellite'] == sat and panel['label'] == signal and not panel.get('text')
+            and saved_prns.split() == [f'{sat[0]}{int(p):02}' for p in prns.split(',')], case)
     require(screen['component-'+sat]['role'] == 'radio' and screen['component-picker']['role'] == 'radiogroup'
             and screen['component-timeline']['role'] == 'slider' and 'config-prn' not in screen, case)
     require(('component-position' in screen) == bool(fixes) and ('component-pilot' in screen) == (sat[0] == 'G'), case)
@@ -211,7 +215,7 @@ def replay(app):
         views = app.run(f'copy-{rid}', [f'record-{rid}', ui.wait(f'replay-view-{rid}'), 'copy-config',
                                         'save-settings', ui.dialog(preset), 'new-analysis', 'load-settings', ui.dialog(preset)])
         p = json.loads(preset.read_bytes())
-        require(p['version'] == 12 and p['receiver'] == json.loads(ui.table(app.db)[rid]['settings']), case)
+        require(p['version'] == 17 and p['receiver'] == json.loads(ui.table(app.db)[rid]['settings']), case)
         require(ui.labels(views['final'])['config-prn'] == CASES[case][3], case)
         tree = app.run(f'select-{rid}', [f'record-{rid}', ui.wait('component-diagnostics')] + command(sat)
                        + command('10.4 s'), size=WIDE)['final']
@@ -266,6 +270,96 @@ def queue(app, gps, bds):
     require(path.read_bytes() == (app.root/'queue'/'epochs.csv').read_bytes(), 'Rerun CSV')
     require([(r['satellite'], int(r['sample'])) for r in ui.read_csv(path)] ==
             [('C06', t*6250) for t in (200, 400, 600, 627)], 'Queued PRN and tail')
+
+
+def tuned(app, case, iq):
+    """Follow non-default settings from the editor through replay and export."""
+    app.run('english', ['language-en'], settings=True)
+    bds = case.startswith('b1i')
+    sat = CASES[case][-1]
+    actions = draft(iq, case)[:-2] + edit('duration', 627) + edit('prn', int(sat[1:]))
+    actions += edit('integration', 3 if bds else 30) + edit('doppler-step', 250 if bds else 25)
+    actions += edit('cold-interval-ms', 100) + edit('reacquisition-interval-ms', 150)
+    layout = app.run('layout', actions, close=False)['final']
+    actions += [ui.reveal_setting(layout, 'config-code-gain')]
+    actions += edit('code-gain', 0.2) + edit('cn0-samples', 30) + edit('confirmation', 5)
+    actions += ['profile-wide', 'profile-fine', 'config-carrier-aiding'] + edit('pvt-output-rate-ms', 140)
+    actions += ['config-hatch', 'config-kalman', 'config-raim', 'config-average-doppler',
+                ui.reveal_setting(layout, 'config-parallel-acquisition'), 'config-parallel-acquisition']
+    path = app.root/'run'/'epochs.csv'
+    actions += ['start-analysis', ui.wait('record-1'), 'record-1', ui.wait('replay-view-1'),
+                'component-last', 'component-export', ui.dialog(path)] + command('0.42 s')
+    views = app.run('run', actions)
+    controls = ui.screen(views['final'])
+    record = ui.table(app.db)[1]
+    cfg = json.loads(record['settings'])
+    require(record['outcome'] == 'Complete' and record['samples'] == 627*6250, (case, record['message']))
+    require(cfg['prn'] == int(sat[1:]) and cfg['profile_grid'] == 'wide_fine' and cfg['pvt_output_rate_ms'] == 140
+            and cfg['acquisition_window_ms'] == (3 if bds else 30) and cfg['doppler_step_hz'] == (250 if bds else 25)
+            and cfg['cold_interval_ms'] == 100 and cfg['reacquisition_interval_ms'] == 150 and cfg['cn0_samples'] == 30
+            and cfg['component_tuning']['code_gain'] == 0.2 and cfg['component_tuning']['confirmation'] == 5
+            and not cfg['carrier_aiding'] and not cfg['enable_raim'] and cfg['enable_kalman']
+            and not cfg['enable_carrier_smoothing'] and not cfg['average_doppler_over_pvt_epoch']
+            and not cfg['parallel_acquisition'] and cfg['parallel_tracking'], cfg)
+    require('component-data-profile' in controls and ('component-pilot-profile' in controls) != bds
+            and 'snapshot-profile' in controls and 'config-hatch' not in controls, case)
+    rows = ui.read_csv(path)
+    require([int(r['sample']) for r in rows] == [t*6250 for t in (140, 280, 420, 560, 627)], case)
+    for r in rows[:-1]:
+        require(r['satellite'] == sat and not r['x_m'] and float(r['profile_step_chips']) == .05, case)
+        for key in ('data_profile', 'pilot_profile'):
+            taps = list(map(float, r[key].split()))
+            if bds and key == 'pilot_profile':
+                require(not taps, case)
+            else:
+                require(len(taps) == 61 and 0 <= min(taps) < max(taps) == 1, (case, key, r['sample']))
+    preset, export = (app.root/'restart'/name for name in ('preset.json', 'epochs.csv'))
+    actions = [ui.wait('replay-view-1'), ui.shot('restored'), 'component-export', ui.dialog(export),
+               'copy-config', 'save-settings', ui.dialog(preset), 'new-analysis', 'load-settings', ui.dialog(preset)]
+    views = app.run('restart', actions)
+    require(ui.labels(views['restored'])['cursor-time'] == '0.420000 s' and export.read_bytes() == path.read_bytes(), case)
+    saved = json.loads(preset.read_bytes())
+    require(saved['version'] == 17 and saved['receiver'] == cfg and
+            ui.labels(views['final'])['config-pvt-output-rate-ms'] == '140', case)
+    # With the same input and tuning a deliberately unreachable lock threshold
+    # must also suppress every measured tap, including at a short final epoch.
+    rejected = app.root/'threshold'/'epochs.csv'
+    actions = ['record-1', ui.wait('replay-view-1'), 'copy-config', ui.reveal_setting(layout, 'config-min-cn0')]
+    actions += edit('min-cn0', 80) + ['start-analysis', ui.wait('record-2'), 'record-2', ui.wait('replay-view-2'),
+                                     'component-export', ui.dialog(rejected)]
+    app.run('threshold', actions)
+    dropped = ui.read_csv(rejected)
+    require(json.loads(ui.table(app.db)[2]['settings']) == dict(cfg, min_cn0=80) and
+            [r['sample'] for r in dropped] == [r['sample'] for r in rows] and
+            all(not any(r[k] for k in ('data_origin', 'pilot_origin', 'data_profile', 'pilot_profile', 'x_m'))
+                for r in dropped), (case, 'lock threshold'))
+
+    # Use all satellites and the full recording so Kalman sees genuine fixes.
+    # Compare to the independently checked, unfiltered receiver at every epoch.
+    filtered = app.root/'kalman'/'epochs.csv'
+    actions = draft(iq, case)[:-2] + [ui.reveal_setting(layout, 'config-kalman'), 'config-kalman',
+                                     'config-parallel-acquisition', 'start-analysis', ui.wait('record-3'),
+                                     'record-3', ui.wait('replay-view-3'), 'component-export', ui.dialog(filtered)]
+    app.run('kalman', actions)
+    flags = json.loads(ui.table(app.db)[3]['settings'])
+    require(flags['enable_kalman'] and not flags['parallel_acquisition'] and flags['parallel_tracking'], case)
+    baseline = iq.parent/'parallel'
+    epochs = {r['sample']: r for r in ui.read_csv(baseline/'epochs.csv')}
+    changed = set()
+    for r, obs in zip(ui.read_csv(filtered), ui.read_csv(baseline/'observations.csv'), strict=True):
+        e = epochs[r['sample']]
+        require(all(r[k] == obs[k] for k in ('sample', 'satellite', 'pseudorange_m', 'used')) and
+                all(r[k] == e[k] for k in ('available', 'receiver_sow', 'gdop', 'rms_m')) and
+                bool(r['x_m']) == bool(e['x_m']) and bool(r['ve_mps']) == bool(e['ve_mps']),
+                (case, 'filter changed measurements or coverage', r['epoch']))
+        if r['x_m'] != e['x_m']:
+            require(r['ve_mps'], (case, 'filter without velocity'))
+            changed.add(r['sample'])
+    require(changed, (case, 'no filtered position'))
+    after = ui.table(app.db)[1]
+    require(all(record[k] == after[k] for k in ('settings', 'snapshot')), 'Tuned run changed')
+    return dict(epochs=len(rows), satellite=sat, csv_sha256=digest(path), filtered_changes=len(changed),
+                threshold_epochs=len(dropped))
 
 
 def fgi_replay(app):
@@ -330,6 +424,14 @@ def main():
         report['failures']['replay'] = traceback.format_exc()
         traceback.print_exc()
     if args.sky:
+        for case in STANDARD[:2]:
+            name = 'tuned-'+case
+            try:
+                report['cases'][name] = tuned(ui.Desktop(out/name, binary, report), case,
+                                               args.results/case/f'{case[:3]}.iq')
+            except Exception:
+                report['failures'][name] = traceback.format_exc()
+                traceback.print_exc()
         try:
             queue(ui.Desktop(out/'jobs', binary, report), args.results/'l1c-motion/l1c.iq', args.results/'b1i-sjtu/b1i.iq')
         except Exception:

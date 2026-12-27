@@ -34,6 +34,7 @@ impl Track {
                 cn0_db_hz: None,
                 doppler_hz: None,
                 overlay: None,
+                profile: None,
             },
             periods: 0,
             good: 0,
@@ -44,7 +45,8 @@ impl Track {
         }
     }
 
-    fn update(&mut self, row: &Update, fs: f64, if_hz: f64) {
+    fn update(&mut self, row: &Update, cfg: Config) {
+        let fs = f64::from(cfg.sample_rate_hz);
         if row.segment != self.view.segment || !matches!(row.state, State::Locked | State::Weak) {
             *self = Self::new(row.key);
         }
@@ -59,6 +61,7 @@ impl Track {
             self.view.doppler_hz = None;
             self.view.cn0_db_hz = None;
             self.view.overlay = None;
+            self.view.profile = None;
             return;
         }
         let t = row.tracking.unwrap();
@@ -69,39 +72,45 @@ impl Track {
             self.phase.clear();
         }
         self.good += 1;
-        let phase = t.carrier_cycles - if_hz * row.sample / fs;
+        let phase = t.carrier_cycles - cfg.if_hz * row.sample / fs;
         // The fixed-rate local replica measures mean code lag over 10 ms.
         // A positive Doppler advances code, so the lag at the leading edge
         // exceeds that mean by half a window of carrier-aided code drift.
         let edge = row.sample + 0.005 * row.doppler_hz * fs / RF;
         let residual = edge - self.periods as f64 * (fs / 100.) + phase * fs / RF;
         self.delay += (residual - self.delay) / self.good.min(500) as f64;
-        self.power += (t.power - self.power) / self.good.min(100) as f64;
+        cfg.tracking
+            .update_power(&mut self.power, t.power, self.good);
         self.jitter += (t.code_error_samples.powi(2) - self.jitter) / self.good.min(100) as f64;
         self.phase.push_back((row.sample, phase));
         while self
             .phase
             .front()
-            .is_some_and(|&(at, _)| row.sample - at > 0.201 * fs)
+            .is_some_and(|&(at, _)| row.sample - at > (f64::from(cfg.output_ms + 1) / 1000.) * fs)
         {
             self.phase.pop_front();
         }
         let (at, cycles) = self.phase[0];
-        let hz = if row.sample - at > 0.02 * fs {
+        let hz = if cfg.average_doppler && cfg.can_average(row.sample - at) {
             (phase - cycles) * fs / (row.sample - at)
         } else {
             row.doppler_hz
         };
-        self.view.origin = Some(edge + (self.delay - residual));
+        self.view.origin = Some(if cfg.hatch {
+            edge + (self.delay - residual)
+        } else {
+            edge
+        });
         self.view.doppler_hz = Some(hz);
         self.view.cn0_db_hz = Some(10. * ((self.power - 1.).max(0.001) * 100.).log10());
         self.view.overlay = t.secondary_index;
+        self.view.profile = t.profile;
     }
 }
 
 pub(super) struct Channel {
     fs: f64,
-    if_hz: f64,
+    config: Config,
     data: Track,
     pilot: Track,
     nav: Decoder,
@@ -122,7 +131,7 @@ impl Channel {
     pub fn new(d: SignalKey, p: SignalKey, cfg: Config) -> Self {
         Self {
             fs: f64::from(cfg.sample_rate_hz),
-            if_hz: cfg.if_hz,
+            config: cfg,
             data: Track::new(d),
             pilot: Track::new(p),
             nav: Decoder::new(d, cfg.sample_rate_hz).unwrap(),
@@ -140,7 +149,7 @@ impl Channel {
 
     pub fn update(&mut self, row: &Update) -> Option<Message> {
         if row.key.signal() == SignalId::GpsL1Cp {
-            self.pilot.update(row, self.fs, self.if_hz);
+            self.pilot.update(row, self.config);
             return None;
         }
         if !self.nav.continues(row) || !matches!(row.state, State::Locked | State::Weak) {
@@ -149,7 +158,7 @@ impl Channel {
             self.time_conflict = false;
             self.iono = Default::default();
         }
-        self.data.update(row, self.fs, self.if_hz);
+        self.data.update(row, self.config);
         let m = self.nav.push(row)?;
         self.time_conflict = !m.continuous_time;
         if self.time_conflict || m.broadcast.unhealthy {
@@ -201,12 +210,17 @@ impl Channel {
         let sow = b.start.sow + delta + offset + dt * (1. + doppler / RF);
         let time = normalize_gps_time(b.start.week, sow).ok_or(Rejected(Gate::TimeMismatch))?;
         b.position(v.key.signal(), time).map_err(Rejected)?;
+        let count = if self.config.hatch {
+            track.good.min(500)
+        } else {
+            1
+        };
         Ok(Code {
             time,
             key: v.key,
             cn0: v.cn0_db_hz.ok_or(NoLock)?,
             doppler,
-            jitter: (track.jitter / track.good.min(500) as f64).sqrt() * 1_023_000. / self.fs,
+            jitter: (track.jitter / count as f64).sqrt() * 1_023_000. / self.fs,
         })
     }
 

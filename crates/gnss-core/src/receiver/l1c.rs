@@ -36,6 +36,7 @@ pub struct Component {
     pub cn0_db_hz: Option<f64>,
     pub doppler_hz: Option<f64>,
     pub overlay: Option<u16>,
+    pub profile: Option<component::Profile>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -68,7 +69,7 @@ pub struct Epoch {
     pub velocity: Option<VelocitySolution>,
 }
 
-/// Read signed interleaved Int8 I,Q. The two summaries per requested satellite
+/// Read signed samples in the configured format. The two summaries per requested satellite
 /// follow input PRN order, data then pilot. Epoch rows are sorted by PRN.
 pub fn process(
     input: impl Read,

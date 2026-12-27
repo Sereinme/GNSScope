@@ -15,7 +15,14 @@ impl Snapshot {
         {
             return false;
         }
-        let step = s.samples_per_ms() * 200;
+        let Some(step) = s
+            .samples_per_ms()
+            .checked_mul(s.pvt_output_rate_ms as usize)
+            .filter(|&n| n > 0)
+        else {
+            return false;
+        };
+        let taps = s.resolved().profile_grid.delays().len();
         let prns = s.prns();
         !prns.is_empty()
             && self.epochs.len() == samples.div_ceil(step)
@@ -39,15 +46,24 @@ impl Snapshot {
                                 })
                         })
                     && e.sats.len() == prns.len()
-                    && e.sats
-                        .iter()
-                        .zip(&prns)
-                        .all(|(r, &p)| r.prn == p && r.valid(s.bds(), e))
+                    && e.sats.iter().zip(&prns).all(|(r, &p)| {
+                        r.prn == p
+                            && r.valid(s.bds(), e)
+                            && r.data.valid_profile(taps)
+                            && r.pilot.as_ref().is_none_or(|t| t.valid_profile(taps))
+                    })
             })
     }
 }
 
 impl Track {
+    fn valid_profile(&self, taps: usize) -> bool {
+        self.profile.is_empty()
+            || (self.origin.is_some()
+                && self.profile.len() == taps
+                && self.profile.contains(&1.)
+                && self.profile.iter().all(|p| (0.0..=1.).contains(p)))
+    }
     fn valid(&self, signal: SignalId, sample: u64) -> bool {
         let locked = self.state == State::Locked;
         self.component == signal.as_str()
@@ -178,6 +194,7 @@ mod tests {
             cn0: Some(Number(43.)),
             doppler: Some(Number(-250.)),
             overlay,
+            profile: vec![],
         };
         let data = track(SignalId::GpsL1Cd, 2, None);
         let pilot = track(SignalId::GpsL1Cp, 4, Some(15));

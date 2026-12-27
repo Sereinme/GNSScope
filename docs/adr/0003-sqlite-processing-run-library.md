@@ -112,6 +112,21 @@ the CNAV receivers ignored. [Preset versions](../ui-architecture.md#l2c-and-l5-r
 protect older readers. B1I and L1C store their own inline component snapshots.
 For rollback, open a separate copy of the pre-upgrade library in the old app.
 
+## B1I and L1C settings in 0.8.8
+
+Version 17 presets and new B1I and L1C runs store `component_tuning` alongside
+the common receiver settings. Version 12 presets and earlier component runs
+lack this marker. When opening them, the reader applies the saved retry interval
+to cold scans and restores the receiver defaults for previously unused fields.
+It resolves a copy for display or reprocessing and leaves the stored row intact.
+
+The inline snapshot uses the original file's sample clock. Each complete epoch
+spans `sample_rate_hz / 1000 × pvt_output_rate_ms` samples. The final epoch can
+be shorter. An optional `profile` on a locked component contains the normalized
+correlation magnitudes measured for that component. The reader checks the tap
+count against the saved grid and leaves absent measurements empty. Export adds
+the profile columns only for runs that enabled sampling.
+
 ## Removing a processing run in 0.8.2
 
 The user can explicitly delete one terminal processing run. The [deletion

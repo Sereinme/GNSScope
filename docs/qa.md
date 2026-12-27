@@ -2,7 +2,7 @@
 
 [Choose checks](#choose-checks) · [Fixtures](#fixtures) · [Replay and upgrades](#replay-and-upgrades) · [Release verification](#release-verification) · [Device checks](#device-checks)
 
-从仓库根目录运行 [`scripts/qa.py`](../scripts/qa.py)。先用 `--plan` 检查输入，去掉该选项才会执行。每次运行都会打印独立目录，保留日志和 `summary.json`。`ready` 仅表示预检通过。缺少实录、依赖或实机环境时，请单独列出未完成项。
+从仓库根目录运行 [`scripts/qa.py`](../scripts/qa.py)。先用 `--plan` 检查输入，去掉该选项才会执行。每次运行都会打印独立目录，保留日志和 `summary.json`。`ready` 仅表示预检通过。缺少实录、依赖或实机环境时，请单独列出未完成项。见 [0.8.8 五种信号配置页对照与复验](validation/0.8.8/configuration.md)。
 
 ## Choose checks
 
@@ -41,7 +41,7 @@ python3 -B scripts/qa.py desktop
 | `b1i-fgi-full` | Finnish D1 sky recording, MEO and IGSO fixes, C07 loss and reacquisition, C13 health and independent open-loop C11 demodulation | NumPy, SciPy, `b1i_pvt`, pinned `pocket.py` and the [full 1,595,736,064-byte recording](validation/0.8.7/b1i.md#芬兰实录). Both FGI cases accept `GNSSCOPE_FGI_B1I`. The short case reads only 52,000,000 bytes. |
 | `b1i-fgi-ui` | Rune row comparison, BDT, MEO ranges, reacquisition and health after restart with the IQ offline | macOS and Pillow. Include `b1i-fgi-full` or supply `--component-results DIR` pointing to its parent output directory. No LabSat recording is needed. |
 | `b1i-rollover` | Synthetic D1 IQ with BCH errors, unhealthy and inconsistent satellites, MEO and IGSO ranges and PVT over a BDT week boundary | NumPy, `b1i_pvt`, pinned `pocket.py` and [BKG 2017/240 BDS NAV](validation/0.8.7/b1i.md). Only the independent transmitter reads the NAV file. |
-| `component-ui` | Rune B1I and L1C runs, keyboard navigation, offline replay, queue, presets and row-by-row CSV comparison | macOS, Pillow, LabSat L1 IQ and INI. Supply `--component-results DIR` containing successful `l1c-motion`, `l1c-no-nav`, `b1i-sjtu` and `b1i-rollover` outputs, or select all four checks in the same invocation. [Acceptance](validation/0.8.7/workbench.md). |
+| `component-ui` | Rune B1I and L1C runs, keyboard navigation, offline replay, queue, presets and row-by-row CSV comparison. Also checks lock rejection, measured profiles, a 140 ms clock with a short final epoch, and filtered positions against the same raw ranges. | macOS, Pillow, LabSat L1 IQ and INI. Supply `--component-results DIR` containing successful `l1c-motion`, `l1c-no-nav`, `b1i-sjtu` and `b1i-rollover` outputs, or select all four checks in the same invocation. [Original acceptance](validation/0.8.7/workbench.md). |
 | `l2c-full` | `l2c`, `l2c-ui`, `l2c-core`, `l2c-export` | macOS desktop, matching `l2c_pvt`, L2C recording and legacy fixtures. Checks restart with IQ offline and runs negative controls against fresh CSVs. |
 | `cnav-quality` | One change per run, preset reload and exact CSV rerun | macOS, 0.8.5 or later and both complete LabSat 4 recordings. L2C uses the default policy. L5 explicitly uses Research to exercise ranging on this unhealthy recording. |
 | `cnav-tuning` | G28 over 627 ms, then converted real IF, 140 ms publications, measured taps, one-sample tail, preset, restart, comparison and serial rerun | macOS, 0.8.7 or later and the two LabSat 4 recordings. Also run `cargo test --release --locked -p gnss-core --test cnav_config -- --include-ignored` for outages, tracking, input clocks and independent execution modes. |

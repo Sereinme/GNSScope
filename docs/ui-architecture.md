@@ -8,6 +8,10 @@ in [ADR-0006](adr/0006-rune-signal-workbench.md) and
 
 ## BeiDou B1I and GPS L1C
 
+The [configuration panel](../crates/gnsscope/src/workbench/config_view.rs) uses the same section order, headings, insets and controls for all five signals. The selector identifies the signal in a draft. Each group also carries its accessible name. A read-only snapshot uses the same field order. Supported input ranges appear in field help and accessible descriptions. The L2C mode and L5 health choices are part of Input.
+
+In 0.8.8 the component receivers accept signed Int8 or little-endian Int16, interleaved I/Q or real IF. LabSat metadata still constrains the layout, rate and IF. The [receiver](../crates/gnss-core/src/receiver/component.rs) integrates one to four whole primary codes and counts distinct PRNs in a scan. Its 20–3000 ms output interval advances in primary periods (1 ms for B1I and 10 ms for L1C), with a final epoch at the actual sample count. Profiles are optional. The CSV appends `profile_step_chips`, `data_profile` and `pilot_profile` only when enabled. Missing measurements are blank.
+
 The [component view](../crates/gnsscope/src/workbench/component_view.rs) shows
 one satellite at a time. The file clock is common to all channels in the run.
 Navigation and PVT use BDT for B1I and GPS time for L1C. Gxx and Cxx commands
@@ -95,8 +99,7 @@ rows and sidecars untouched.
 legacy search, packed input, L5 policies and quality limits. Custom acquisition
 or loop options use 8–11. Extended input, tracking, PVT and execution options
 use 13–16. In each four-version group, add 1 for either research-only policy
-and 2 for custom quality limits. Version 12 belongs to B1I and L1C. The reader
-checks the version against the saved fields and policy.
+and 2 for custom quality limits. Version 12 stores the original B1I and L1C settings. Version 17 adds `component_tuning` and the extended receiver controls. Without that marker, the reader restores the original component defaults and applies the saved retry interval to cold scans too. This keeps unused L1 C/A values in historical records from affecting replay or reruns. The reader checks the version against the saved fields and policy.
 
 ## Standalone GPS L2C
 
@@ -376,7 +379,7 @@ For a saved L5 V01 run, replay and the comparison summary show a **Read-only** n
 
 For GPS L1 C/A, the draft accepts interleaved **I/Q** or **I only** real samples in signed `Int8` or `Int16 LE`. It mixes each real sample as `(I, 0)` at the original rate. Enter integer kSps (1023–24000) and a signed IF in Hz within the Nyquist interval. I-only input needs a nonzero IF and separate sampled signal and mirror bands to resolve the Doppler sign. At zero IF or `|IF| = sample rate / 2` the sign is ambiguous. Near either boundary, [Recording check](../crates/gnsscope/src/workbench/draft.rs) warns when the Doppler search overlaps its mirror. The actual front-end bandwidth must be checked independently. Tests used generated samples and real-IF samples derived from interleaved IQ. Independently acquired I-only recordings remain unverified.
 
-L1 C/A accepts analysis windows of at least 1 ms, including durations above 180 s. L1 C/A, L2C positioning and L5 stop at the requested duration or EOF. The CM diagnostic reads the full recording of interleaved `Int8` I/Q. Saved receiver presets record the layout. Older presets use interleaved I/Q.
+L1 C/A accepts analysis windows of at least 1 ms, including durations above 180 s. All five receivers stop at the requested duration or EOF. B1I, L1C, L2C positioning and L5 also accept zero for the full recording. The CM diagnostic reads the full recording of interleaved `Int8` I/Q. Saved receiver presets record the layout. Older presets use interleaved I/Q.
 
 For [single-channel LabSat 4](validation/0.8.4/labsat4.md), keep one matching INI beside the `.LS4` file. The reader validates the recording and reverses each eight-byte word during streaming. The queue, draft and saved run distinguish packed input from a `.dat` export. Replay reads the archived result. Reprocessing needs the original recording and its metadata.
 

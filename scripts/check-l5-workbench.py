@@ -102,6 +102,13 @@ def labels(tree):
     return {k: v.get('text') for k, v in screen(tree).items()}
 
 
+def reveal_setting(tree, key):
+    """Position a field using the actual draft viewport and section layout."""
+    controls = screen(tree)
+    x, y, w, h = controls['draft-scroll']['rect']
+    return dict(type='scroll', x=x+w/2, y=y+h/2, dy=y+16-controls[key]['rect'][1])
+
+
 class Desktop:
     def __init__(self, root, binary, report):
         root.mkdir()

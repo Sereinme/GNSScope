@@ -17,6 +17,7 @@ struct Arc {
     health: Option<(bool, u8)>,
     broadcast: Option<Broadcast>,
     power: f64,
+    profile: Option<crate::receiver::component::Profile>,
     delay: Option<f64>,
     origin: f64,
     doppler: f64,
@@ -27,7 +28,7 @@ struct Arc {
 pub(super) struct Channel {
     pub key: SignalKey,
     fs: f64,
-    if_hz: f64,
+    config: Config,
     nav: Decoder,
     segment: u64,
     state: State,
@@ -73,7 +74,7 @@ impl Channel {
         Self {
             key,
             fs: f64::from(cfg.sample_rate_hz),
-            if_hz: cfg.if_hz,
+            config: cfg,
             nav: Decoder::new(key, cfg.sample_rate_hz).unwrap(),
             segment: 0,
             state: State::Miss,
@@ -104,26 +105,32 @@ impl Channel {
         }
         let t = row.tracking.as_ref()?;
         let fs = self.fs;
-        let phase = t.carrier_cycles - self.if_hz * row.sample / fs;
+        let cfg = self.config;
+        a.profile = t.profile;
+        let phase = t.carrier_cycles - cfg.if_hz * row.sample / fs;
         let residual = row.sample - a.count as f64 * (fs / 1000.) + phase * fs / RF;
         // Carrier smoothing in samples. The unknown constant integer/half
         // cycles cancel inside each arc. Reacquisition resets the average.
         let gain = 1. / (a.count.min(500) as f64);
         let delay = a.delay.get_or_insert(residual);
         *delay += gain * (residual - *delay);
-        a.origin = row.sample + (*delay - residual);
-        a.power += (t.power - a.power) / (a.count.min(100) as f64);
+        a.origin = if cfg.hatch {
+            row.sample + (*delay - residual)
+        } else {
+            row.sample
+        };
+        cfg.tracking.update_power(&mut a.power, t.power, a.count);
         a.jitter += (t.code_error_samples.powi(2) - a.jitter) / (a.count.min(100) as f64);
         a.phase.push_back((row.sample, phase));
         while a
             .phase
             .front()
-            .is_some_and(|&(at, _)| row.sample - at > fs * 0.201)
+            .is_some_and(|&(at, _)| row.sample - at > fs * (f64::from(cfg.output_ms + 1) / 1000.))
         {
             a.phase.pop_front();
         }
         a.doppler = match a.phase.front() {
-            Some(&(at, cycles)) if row.sample - at > 0.02 * fs => {
+            Some(&(at, cycles)) if cfg.average_doppler && cfg.can_average(row.sample - at) => {
                 (phase - cycles) * fs / (row.sample - at)
             }
             _ => row.doppler_hz,
@@ -146,6 +153,7 @@ impl Channel {
             segment: self.segment,
             state: self.state,
             sample: locked.then_some(a.origin),
+            profile: a.profile.filter(|_| locked),
             doppler_hz: locked.then_some(a.doppler),
             cn0_db_hz: locked.then(|| 10. * ((a.power - 1.).max(0.001) * 1000.).log10()),
             orbit: self.broadcast().map(Broadcast::orbit),
@@ -177,6 +185,11 @@ impl Channel {
     }
 
     pub fn jitter_chips(&self) -> f64 {
-        (self.arc.jitter / self.arc.count.clamp(1, 500) as f64).sqrt() * 2_046_000. / self.fs
+        let count = if self.config.hatch {
+            self.arc.count.clamp(1, 500)
+        } else {
+            1
+        };
+        (self.arc.jitter / count as f64).sqrt() * 2_046_000. / self.fs
     }
 }

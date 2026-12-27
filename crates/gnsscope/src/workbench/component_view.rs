@@ -177,6 +177,40 @@ fn selected(s: &State, sat: &Satellite, t: Theme) -> El {
             detail.push_str(&format!("   L1CO {n}"));
         }
         content = content.child(reading(t, key, &track.component, detail));
+        if !track.profile.is_empty() {
+            let taps = track.profile.clone();
+            let grid_desc = cfg.profile_grid.detail(cfg.signal, l);
+            content = content
+                .child(
+                    literal(
+                        format!(
+                            "{} · {grid_desc}",
+                            l.choose("Measured correlation", "实测相关峰")
+                        ),
+                        UI_DETAIL,
+                        t.muted,
+                    )
+                    .wrap(),
+                )
+                .child(
+                    canvas_with(move |[w, h], _| {
+                        let trace = taps
+                            .iter()
+                            .enumerate()
+                            .map(|(i, &v)| {
+                                [
+                                    scale_x(i as f32 / (taps.len() - 1) as f32, w),
+                                    scale_y(v, 0., 1., h),
+                                ]
+                            })
+                            .collect();
+                        profile(grid(w, h, 4, 2, t), trace, h, t.cyan)
+                    })
+                    .key(format!("{key}-profile"))
+                    .w_full()
+                    .h(66.),
+                );
+        }
     }
     let mut nav = "—".to_owned();
     if let Some(f) = &sat.nav {
