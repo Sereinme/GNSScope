@@ -58,6 +58,23 @@ pub fn bdt_to_gps_time(week: u16, sow: f64) -> Option<GpsTime> {
     normalize_gps_time(week.checked_add(1356)?, sow + 14.)
 }
 
+/// Whole POSIX seconds from a UTC recording timestamp. Use the same leap
+/// table as the solution clock, including the last seconds of a GPS week.
+pub fn gps_time_from_unix_utc(seconds: i64) -> Option<GpsTime> {
+    let leap = LEAP_SECONDS
+        .iter()
+        .find(|&&(y, m, d, _)| seconds >= unix_seconds_at_utc_midnight(y, m, d))
+        .map_or(0, |&(_, _, _, offset)| offset);
+    let elapsed = seconds
+        .checked_sub(GPS_EPOCH_UNIX_SECONDS as i64)?
+        .checked_add(i64::from(leap))?;
+    let week = u16::try_from(elapsed.div_euclid(604_800)).ok()?;
+    Some(GpsTime {
+        week,
+        sow: elapsed.rem_euclid(604_800) as f64,
+    })
+}
+
 /// POSIX repeats the following midnight during an inserted second. Preserve
 /// 23:59:60 in the calendar value so that UTC labels remain unambiguous.
 pub fn gps_time_to_utc(week: u16, sow: f64) -> Option<(f64, UtcDateTime)> {
@@ -131,6 +148,28 @@ fn civil_from_days(days_since_unix_epoch: i64) -> (i32, u8, u8) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recording_timestamp_round_trip_at_gps_week_boundaries() {
+        for (week, sow) in [
+            (0, 0.),
+            (1734, 368663.),
+            (1930, 16.),
+            (1930, 18.),
+            (2047, 604799.),
+            (2048, 0.),
+            (65535, 604799.),
+        ] {
+            let (seconds, _) = gps_time_to_utc(week, sow).unwrap();
+            assert_eq!(
+                gps_time_from_unix_utc(seconds as i64),
+                Some(GpsTime { week, sow })
+            );
+        }
+        for seconds in [i64::MIN, 315_964_799, i64::MAX] {
+            assert!(gps_time_from_unix_utc(seconds).is_none());
+        }
+    }
 
     #[test]
     fn cttc_gps_time_converts_to_utc_with_2013_leap_offset() {

@@ -94,10 +94,21 @@ In 0.8.8, all five signal families can show **UTC** to the millisecond for the s
 
 L1 C/A broadcasts only the low 10 bits of the GPS week in LNAV. They repeat every 1024 weeks. The receiver can solve for position and SOW while the calendar date remains ambiguous.
 
-- If you see `387 (10-bit)` and **Need reference week**, use a trusted recording date to enter a full GPS week within 511 weeks of the recording under **Configuration → L1 C/A → PVT → GPS ref. week**. For a completed run, choose **Copy to draft**, then start a new analysis. A matching RINEX navigation file can also supply the full week when fallback is enabled.
-- Leave the field blank if the date is unknown. An incorrect reference can shift the date by 1024 weeks. If you see **Week conflict**, check the reference and navigation file. The position and SOW remain available. A dash indicates a missing reading.
+Choose **Configuration → L1 C/A → PVT → Week source**. For a completed run, choose **Copy to draft** and start a new analysis after changing the setting.
 
-In the [recording comparison](docs/validation/0.8.8/configuration.md#定位历元与-utc), the explicit reference `2435` resolves the broadcast value `387` to week `2435`. This reference is specific to the example. GNSScope never guesses the week from the computer clock, file modification time or another signal's results.
+| Mode | When to use it |
+| --- | --- |
+| **Auto** (default) | Select a recording to preview the reference week from `UTC` or `UTC_LOCK_TIME` in its INI. The receiver can also check a companion RINEX navigation file after decoding LNAV. |
+| **Recording date** | Pick an approximate date on the calendar or type `YYYY-MM-DD`, starting at `1980-01-06`. The reference week appears below. If you only know the year, choose July 1 of that year. |
+| **Manual week** | Enter the full GPS week (0–65535) when you know it, for example from a simulation. |
+
+An approximate date or manual week within 511 weeks of the recording is enough. In the [recording comparison](docs/validation/0.8.8/configuration.md#定位历元与-utc), choosing `2026-07-01` gives reference week `2425`. The receiver combines it with broadcast week `387` to resolve week `2435`. The signal still determines the exact time of the fix.
+
+Auto reads explicit UTC fields in a single INI beside the recording with the same base name, such as `UTC=2026-09-07T08:12:00Z` or `UTC_LOCK_TIME=2026-09-07 08:12:48`. It ignores plain `DATE` and `TIME`, the computer clock, file modification time and other signals.
+
+Even with navigation fallback off, Auto can check a single adjacent uncompressed RINEX 2 or 3 navigation file (up to 16 MiB) against decoded broadcast ephemerides. Matching records supply only the week. Auto presets look up the time again for each file. Recording date and Manual week presets keep your input.
+
+If you see `387 (10-bit)` and **Need reference week**, choose an approximate recording date. Keep Auto if the date is unknown. An incorrect reference can shift the date by 1024 weeks. For **Week conflict**, check the INI, date, reference week and navigation file. The position and SOW remain available. A dash indicates a missing reading.
 
 ### Import a LabSat 4 recording
 

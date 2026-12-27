@@ -162,6 +162,12 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "Doppler" => "多普勒",
         "PVT interval" | "pvt interval" => "定位间隔",
         "GPS reference week" | "gps reference week" => "GPS 参考周",
+        "Enter a valid recording date from 1980-01-06 (YYYY-MM-DD)." => {
+            "请输入有效的录制日期（YYYY-MM-DD），最早为 1980-01-06。"
+        }
+        "Recording time changed. Reselect the recording to refresh its INI." => {
+            "录制时间已变化。请重新选择录制文件以刷新 INI。"
+        }
         "Hatch  /  Kalman" => "Hatch / 卡尔曼",
         "Short or single-channel runs are for signal inspection. Use all PRNs and a longer recording for a position fix." => {
             "短时或单星运行适合信号检查。定位请使用全部 PRN 和更长的录制文件。"

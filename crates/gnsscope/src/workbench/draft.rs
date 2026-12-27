@@ -1,4 +1,5 @@
 use super::*;
+use crate::config::{RecordingTime, WeekMode};
 use crate::{Draft, Settings};
 use gnss_core::io::IqFormat;
 use rune::{FileDialogOptions, Tx};
@@ -16,10 +17,17 @@ struct Preset {
     receiver: Settings,
 }
 impl Preset {
-    fn new(receiver: Settings, format: IqFormat) -> Self {
+    fn new(mut receiver: Settings, format: IqFormat) -> Self {
+        // A preset can move between recordings. Only a user-supplied date or
+        // reference week is portable. Automatic timestamps stay in the run.
+        if receiver.week_mode() == WeekMode::Auto {
+            receiver.recording_time = None;
+        }
         // Older builds must reject options they cannot reproduce.
         Self {
-            version: if receiver.gps_week_rollover_reference.is_some() {
+            version: if receiver.recording_time.is_some() {
+                19
+            } else if receiver.gps_week_rollover_reference.is_some() {
                 18
             } else if receiver.components() {
                 17
@@ -77,7 +85,7 @@ impl Preset {
             }
             12 => self.receiver.components() && !self.int16 && !self.real,
             17 => self.receiver.components() && !(self.ls4 && (self.real || self.int16)),
-            18 => {
+            18 | 19 => {
                 self.receiver.l1ca()
                     && !self.receiver.has_cnav_search
                     && !(self.ls4 && (self.real || self.int16))
@@ -85,6 +93,10 @@ impl Preset {
             _ => false,
         };
         if !valid
+            || !matches!(
+                (self.version, self.receiver.recording_time),
+                (19, Some(RecordingTime::Date(_))) | (0..=18, None)
+            )
             || self.receiver.gps_week_rollover_reference.is_some() != (self.version == 18)
             || self.receiver.components() != matches!(self.version, 12 | 17)
             || self.receiver.component_tuning.is_some() != (self.version == 17)
@@ -675,7 +687,7 @@ fn details(s: &State, t: Theme, mut body: El) -> El {
             format!("{} ms", cfg.pvt_output_rate_ms),
         ))
         .children(
-            cfg.gps_week_rollover_reference
+            cfg.reference_week()
                 .map(|week| line("GPS reference week", week.to_string())),
         )
         .child(line(
@@ -1199,12 +1211,50 @@ mod tests {
     }
 
     #[test]
+    fn date_preset_keeps_explicit_input_but_automatic_presets_never_bind_a_recording() {
+        let settings = Settings::default();
+        let date = RecordingTime::Date("2026-07-01".parse().unwrap());
+        let utc = RecordingTime::Utc("2026-09-07T08:12:48".parse().unwrap());
+        for format in [IqFormat::Int16, IqFormat::RealInt8, IqFormat::Ls4Int8] {
+            let dated = Settings {
+                recording_time: Some(date),
+                ..settings
+            };
+            let preset = Preset::new(dated, format);
+            assert_eq!(preset.version, 19);
+            let json = serde_json::to_string(&preset).unwrap();
+            let decode = || serde_json::from_str::<Preset>(&json).unwrap();
+            let copy = decode().draft().unwrap();
+            assert_eq!(copy.week_mode, WeekMode::Date);
+            assert_eq!(copy.settings().unwrap(), dated);
+            let mut damaged = decode();
+            damaged.receiver.gps_week_rollover_reference = Some(2425);
+            assert!(damaged.draft().is_err());
+            for time in [None, Some(utc), Some(RecordingTime::Conflict)] {
+                let mut forged = decode();
+                forged.receiver.recording_time = time;
+                assert!(forged.draft().is_err());
+                let auto = Preset::new(
+                    Settings {
+                        recording_time: time,
+                        ..settings
+                    },
+                    format,
+                );
+                assert_eq!(auto.receiver, settings);
+                assert_eq!(auto.draft().unwrap().week_mode, WeekMode::Auto);
+            }
+        }
+    }
+
+    #[test]
     fn gps_reference_week_is_optional_and_only_applies_to_l1_ca() {
         use crate::config::{Field, Signal};
         let mut d = Draft::default();
         let original = d.settings().unwrap();
         let index = Field::Week as usize;
         assert!(d.inputs[index].text.is_empty());
+        d.week_mode = WeekMode::Manual;
         for bad in ["65536", "1.5", "-1", "NaN"] {
             d.inputs[index] = rune::TextEdit::new(bad);
             assert!(d.settings().is_err());
@@ -1243,6 +1293,8 @@ mod tests {
             assert!(old.draft().is_err());
         }
         d.inputs[index] = rune::TextEdit::new(" ");
+        assert!(d.settings().is_err());
+        d.week_mode = WeekMode::Auto;
         assert_eq!(d.settings().unwrap(), original);
     }
 

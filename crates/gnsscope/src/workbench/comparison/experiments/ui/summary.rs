@@ -9,6 +9,28 @@ pub(super) fn differences(a: &Record, b: &Record, l: Language) -> Vec<String> {
         }
     };
     let (x, y) = (a.settings.resolved(), b.settings.resolved());
+    if x.l1ca() && y.l1ca() {
+        let source = |s: crate::Settings| {
+            let mode = s.week_mode().title(l);
+            match s.recording_time {
+                Some(crate::config::RecordingTime::Date(date)) => format!("{mode} · {date}"),
+                Some(crate::config::RecordingTime::Utc(time)) => format!("{mode} · UTC {time}"),
+                Some(crate::config::RecordingTime::UtcLockTime(time)) => {
+                    format!("{mode} · UTC_LOCK_TIME {time}")
+                }
+                Some(crate::config::RecordingTime::Conflict) => {
+                    format!("{mode} · {}", l.choose("Week conflict", "周号冲突"))
+                }
+                None => mode.into(),
+            }
+        };
+        compare(
+            l.choose("Week source", "周号来源"),
+            source(x),
+            source(y),
+            "",
+        );
+    }
     if x.l5() && y.l5() {
         compare(
             l.choose("L5 health", "L5 健康检查"),

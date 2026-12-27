@@ -8,7 +8,7 @@ publish = false
 find-msvc-tools = "0.1.9"
 
 [dependencies]
-chrono = "0.4"
+chrono = { version = "0.4", features = ["serde"] }
 directories = "6"
 fontique = "0.12"
 png = "0.18"

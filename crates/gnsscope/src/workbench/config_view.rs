@@ -13,6 +13,7 @@ use rune::{Align, El, col, row};
 mod hints;
 mod inspector;
 mod policy;
+mod week;
 
 pub(super) fn view(state: &State, t: Theme, draft_visible: bool) -> El {
     let editing = matches!(state.selection, Selection::Draft);
@@ -81,10 +82,20 @@ pub(super) fn view(state: &State, t: Theme, draft_visible: bool) -> El {
         .children(footer)
         .children(
             (editing
-                && settings.l5()
-                && !state.panels.sections_closed[0]
-                && state.panels.l5_policy_open)
+                && state.panels.config_menu_open
+                && (settings.l5() && !state.panels.sections_closed[0]
+                    || settings.l1ca() && !state.panels.sections_closed[3]))
                 .then(|| policy::menu(state, t)),
+        )
+        .children(
+            if editing && settings.l1ca() && !state.panels.sections_closed[3] {
+                state
+                    .panels
+                    .calendar
+                    .map(|date| week::calendar(state, t, date))
+            } else {
+                None
+            },
         )
 }
 
@@ -291,6 +302,9 @@ fn parameters(
             };
             content = content.child(profile_controls(state, t, grid, editing, settings.signal));
         }
+        if index == 3 && settings.l1ca() {
+            content = content.child(week::controls(state, t, settings, editing));
+        }
         if index == 3
             && settings.l1ca()
             && let Some([lat, lon, alt]) = settings.initial_position_lla_deg_m
@@ -333,7 +347,6 @@ fn snapshot_field(t: Theme, settings: Settings, field: Field) -> El {
             .child(literal(list, MONO, t.ink).key(key).wrap());
     }
     let value = match field {
-        Field::Week if settings.gps_week_rollover_reference.is_none() => "—".into(),
         Field::Prn if settings.prn == 0 => i18n::tr("All"),
         Field::Prn if settings.components() || settings.cm() => settings.satellite(settings.prn),
         Field::Duration if settings.duration_ms == 0 => i18n::tr("Full recording"),
@@ -783,7 +796,7 @@ fn l5_health(state: &State, t: Theme, current: L5Policy, editing: bool) -> El {
                     .key("l5-policy-label")
                     .grow(1.),
             )
-            .child(policy::trigger(state, t, current))
+            .child(policy::trigger(state, t))
     } else {
         readout_row(title, current.title(l), t).key("snapshot-l5-policy")
     };
@@ -949,13 +962,6 @@ fn input(state: &State, field: Field, t: Theme) -> El {
             s.draft.mark_manual(field);
             s.draft_error = None;
         });
-    // Rune places a placeholder at the empty caret. Keep it inside the field
-    // while aligning entered numbers with the other receiver settings.
-    if field == Field::Week && state.draft.inputs[index].text.is_empty() {
-        editor = editor
-            .align(Align::Start)
-            .placeholder(state.ui.language.choose("Optional", "可选"), t.quiet);
-    }
     if let Some(hint) = hints::field(state, field) {
         editor = editor
             .description(&hint)

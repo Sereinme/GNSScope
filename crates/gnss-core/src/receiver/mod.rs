@@ -864,6 +864,8 @@ pub struct StreamingNavState {
     pub ionosphere: IonoParams,
     pub ionosphere_source: Option<String>,
     pub rinex_nav_source: Option<String>,
+    /// A verified copy of an LNAV issue used only to check or expand its week.
+    pub rinex_week_source: Option<String>,
     pub channels: BTreeMap<u8, StreamingChannelNavState>,
 }
 
@@ -1282,6 +1284,7 @@ pub struct StreamingPvtRunner {
     active_tracking: ActiveTrackingChannels,
     tracking_steps: Vec<Option<StreamingTrackingStepResult>>,
     nav_state: StreamingNavState,
+    week_catalog: Option<crate::nav::RinexEphemerisFallback>,
     continuous_pvt: ContinuousPvtRunner,
     next_pvt_output_ms: u64,
     next_pvt_epoch_index: usize,
@@ -1329,6 +1332,7 @@ impl StreamingPvtRunner {
             active_tracking: ActiveTrackingChannels::default(),
             tracking_steps: Vec::new(),
             nav_state: StreamingNavState::default(),
+            week_catalog: None,
             continuous_pvt,
             next_pvt_output_ms,
             next_pvt_epoch_index: 0,
@@ -1394,6 +1398,18 @@ impl StreamingPvtRunner {
 
     pub fn nav_state(&self) -> &StreamingNavState {
         &self.nav_state
+    }
+
+    /// Opt in to checking the date against matching LNAV issues only. The
+    /// existing RINEX fallback, when active, already checks its selected orbits.
+    pub fn identify_week_from_adjacent_nav(&mut self) {
+        if self.nav_state.ephemeris_catalog.is_empty() {
+            self.week_catalog = self
+                .config
+                .iq_path
+                .as_deref()
+                .and_then(crate::nav::source::adjacent_week_catalog);
+        }
     }
 
     pub fn load_configured_rinex_nav_for_iq_path(&mut self, iq_path: &Path) -> bool {
@@ -1515,13 +1531,22 @@ impl StreamingPvtRunner {
                 self.config.doppler_epoch_window_samples() as f64 / self.config.sample_rate_hz
             }),
         };
-        let result = self.continuous_pvt.solve_streaming_epoch(
+        let mut result = self.continuous_pvt.solve_streaming_epoch(
             &epoch,
             sample,
             &self.nav_state.ephemerides,
             &self.nav_state.ephemeris_catalog,
             &self.nav_state.ionosphere,
         )?;
+        if let Some(file) = &self.week_catalog {
+            let matched = result.match_rinex_week(
+                &self.nav_state.ephemerides,
+                &file.catalog,
+                &self.config.continuous_pvt.ephemeris_selection,
+            );
+            self.nav_state.rinex_week_source =
+                matched.then(|| file.candidate.path.display().to_string());
+        }
         if let Some((_, timing)) = &mut self.timing {
             timing.integer_ms_adjustments += epoch
                 .pseudoranges

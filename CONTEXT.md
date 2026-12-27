@@ -25,6 +25,8 @@
 - **多普勒频率**（doppler frequency）：卫星与接收机相对运动造成的载波频率偏移，典型范围 ±10 kHz。
 - **捕获检测**（acquisition detection）：PCPS 结果中峰值/均值比超过设定阈值则判定信号存在，阈值由期望虚警率 PFA 推导。
 - **PVT 解算**（PVT solution）：利用至少 4 颗卫星的伪距和多普勒测量，通过**加权最小二乘**（Weighted Least Squares, WLS）求解接收机位置（Position）、速度（Velocity）和时间（Time）。权重基于各卫星跟踪通道输出的 **C/N₀**（载噪比越高，权重越大）。
+
+- **GPS 参考周**（GPS reference week）用于将 L1 C/A 的 10 位 LNAV 广播周号展开为完整 GPS 周号。周号来源可选自动识别、指定录制日期或手动参考周。参考周可以与定位历元所在周不同。UTC 取自扣除接收机钟差后的解算历元。依据不足时保留截断周号，周号冲突时保留位置和周内秒。见[实录对照](docs/validation/0.8.8/configuration.md#定位历元与-utc)。
 - **PVT 候选解**（PVT candidate）：同一 PVT epoch 内由 Raw WLS、载波平滑 WLS（Smoothed）或 Kalman 产生的可比较解。候选解包含位置、速度、钟差、质量和卫星诊断；候选解存在不表示它被接收机采用。
 - **最终选中解**（selected PVT solution）：接收机在一个 PVT epoch 内按质量门限和 `Kalman > Smoothed WLS > Raw WLS` 优先级自动选择的输出。GUI 默认曲线只展示最终选中解；历史结果中的选择不可由界面改写。
 - **候选解比较**（candidate comparison）：针对当前选中 epoch 的只读专家诊断视图，对比 Raw、Smoothed 和 Kalman 候选解及其相对差值、可用状态和拒绝信息。它不改变最终选中解，也不触发重新处理。

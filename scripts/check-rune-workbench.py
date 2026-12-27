@@ -1388,6 +1388,54 @@ def check_signal_configuration(render, path):
             if key in view:
                 assert abs(right - sum(view[key]['rect'][::2])) < 0.5, (group, key)
 
+    def week_controls(view):
+        title = '周号来源' if lang == 'zh' else 'Week source'
+        date, manual = 'config-recording-date', 'config-gps-week-reference'
+        assert view['week-source-value']['text'] == ('自动识别' if lang == 'zh' else 'Auto')
+        assert date not in view and manual not in view and 'reference-week-preview' not in view
+        x, y, w, h = view['draft-scroll']['rect']
+        start = .6 + len(taps) * .55
+
+        def exercise(name, *actions):
+            events = [dict(t=start, type='scroll', x=x+w/2, y=y+h/2, dy=y+16-view['week-source']['rect'][1])]
+            for i, action in enumerate(actions, 1):
+                event = dict(type='tap', key=action) if isinstance(action, str) else action
+                events.append(dict(t=start+.55*i, **event))
+            result = render(case+'-week-'+name, *taps, events=events, capture_at=events[-1]['t']+.8, **options)
+            labeled_choice(result, 'week-source', title)
+            assert not result['week-source-value'].get('textCut')
+            return result
+
+        opened = exercise('menu', 'week-source')
+        visible_in(opened, 'week-source-menu', 'configuration-dock')
+        assert opened['week-source-auto']['focused']
+        for key in ('week-source-auto', 'week-source-date', 'week-source-manual'):
+            visible_in(opened, key, 'week-source-menu')
+            assert opened[key]['role'] == 'menuitemradio' and opened[key]['description']
+        entered = exercise('manual', 'week-source', 'week-source-manual')
+        visible_in(entered, manual, 'draft-scroll')
+        assert date not in entered and entered[manual]['rect'][::2] == view['config-prn']['rect'][::2]
+        assert entered['week-source']['focused'] and entered[manual]['help'] == entered[manual]['description']
+        keys = ['week-source', dict(type='key', name='Down'), dict(type='key', name='Enter'), date]
+        empty = exercise('cancel-empty', *keys, 'pick-recording-date', dict(type='key', name='Escape'))
+        assert not empty[date].get('text') and 'reference-week-preview' not in empty
+        assert 'recording-calendar' not in empty and empty['pick-recording-date']['focused']
+        invalid = exercise('invalid', *keys, dict(type='type', text='2026-02-29'))
+        assert 'draft-error' in invalid and 'reference-week-preview' not in invalid
+        assert '1980-01-06' in invalid['draft-error']['text'] and not invalid['draft-error'].get('textCut')
+        keys.extend([dict(type='type', text='2026-08-01'), 'pick-recording-date'])
+        calendar = exercise('calendar', *keys)
+        visible_in(calendar, 'recording-calendar', 'configuration-dock')
+        assert calendar['calendar-2026-08-01']['focused'] and calendar['calendar-month']['text'] == '2026-08'
+        for day in range(1, 32):
+            visible_in(calendar, f'calendar-2026-08-{day:02}', 'recording-calendar')
+        for action in ('Escape', 'Enter'):
+            result = exercise(action, *keys, dict(type='key', name='Left'), dict(type='key', name=action))
+            assert 'recording-calendar' not in result and result['pick-recording-date']['focused']
+            assert result[date]['text'] == ('2026-08-01' if action == 'Escape' else '2026-07-31')
+            assert manual not in result and 'draft-error' not in result and not result[date].get('textCut')
+            visible_in(result, 'reference-week-preview', 'draft-scroll')
+
     modes = ('l2c-positioning', 'l2c-cm-diagnostic')
     policies = ('l5-policy-strict', 'l5-policy-research', 'l5-policy-l1-reference')
     inputs = ['sample-rate', 'intermediate-frequency', 'duration']
@@ -1448,9 +1496,9 @@ def check_signal_configuration(render, path):
                         expected = key != 'kalman' and (not cnav or key not in ('hatch', 'average-doppler'))
                         assert (tx + tw/2 > x + w/2) == expected, (case, key)
                 if ca:
-                    assert 'config-gps-week-reference' in screen
+                    week_controls(screen)
                     continue
-                assert 'config-gps-week-reference' not in screen
+                assert not {'week-source', 'config-recording-date', 'config-gps-week-reference'}.intersection(screen)
                 assert 'config-integer-ms' not in screen and 'config-rinex-adjacent' not in screen
                 selection(screen, 'profile-off')
                 values = dict(zip(['sample-rate', *search[1:], 'code-gain', 'carrier-gain', 'cn0-samples', 'cn0-alpha'],

@@ -127,6 +127,21 @@ correlation magnitudes measured for that component. The reader checks the tap
 count against the saved grid and leaves absent measurements empty. Export adds
 the profile columns only for runs that enabled sampling.
 
+## L1 C/A week sources in 0.8.8
+
+`gps_week_rollover_reference` keeps its version 18 meaning for a manually
+entered week. The optional `recording_time` in a run stores a chosen date,
+the UTC or UTC lock time found in the recording's INI, or an INI conflict.
+When both fields are absent the run has no explicit rollover reference.
+Only the chosen date travels with a version 19 preset. Auto presets keep
+the earlier format and resolve metadata for the selected file.
+
+The saved position carries the full or truncated week, any conflict flag
+and the clock-corrected time. A matching RINEX file used solely to identify
+the week is recorded separately from navigation fallback in `NavGlobal`.
+Replay uses the saved values even if the original files have moved. Copying
+to a draft binds the current INI again and leaves the completed run unchanged.
+
 ## Removing a processing run in 0.8.2
 
 The user can explicitly delete one terminal processing run. The [deletion
