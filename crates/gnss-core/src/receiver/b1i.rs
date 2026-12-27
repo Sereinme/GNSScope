@@ -46,6 +46,7 @@ pub struct Observation {
     pub sample: Option<f64>,
     pub cn0_db_hz: Option<f64>,
     pub doppler_hz: Option<f64>,
+    pub profile: Option<component::Profile>,
     pub sat_h1: Option<bool>,
     pub ura_index: Option<u8>,
     pub orbit: Option<Orbit>,
@@ -56,7 +57,7 @@ pub struct Observation {
 
 #[derive(Debug, Clone)]
 pub struct Epoch {
-    /// Exclusive end of the input used, in complex samples.
+    /// Exclusive end of the input used, in sample instants.
     pub sample: u64,
     /// Common reading of the receiver clock, before subtracting clock bias.
     pub receiver_time: Option<Bdt>,

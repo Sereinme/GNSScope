@@ -1,5 +1,7 @@
 use gnss_core::{
+    io::IqFormat,
     receiver::component::{process, process_bank, Config, State},
+    receiver::CnavProfile,
     signal::{Replica, SignalId, SignalKey},
 };
 use std::{
@@ -200,6 +202,43 @@ fn paired_retries_use_only_past_same_satellite_pilots_and_still_confirm_data() {
             [c, s].map(|v| (v * f64::from(x)).round() as i8 as u8)
         })
         .collect();
+    // A guided retry must tolerate alternating symbols at every supported
+    // integration length. The pilot cannot shorten data confirmation.
+    for integration_ms in [10, 30, 40] {
+        let mut front = Config {
+            integration_ms,
+            duration_ms: 230,
+            ..cfg
+        };
+        front.tracking.confirmation = 5;
+        let mut rows = vec![];
+        process_bank(
+            &iq[..],
+            front,
+            &[d, p],
+            true,
+            &AtomicBool::new(false),
+            |updates, _| {
+                rows.extend(updates.iter().filter(|r| r.key == d).copied());
+                Ok(())
+            },
+        )
+        .unwrap();
+        let first = rows
+            .iter()
+            .position(|row| row.state == State::Locked)
+            .unwrap();
+        let hit = rows[first - 5];
+        assert_eq!(hit.state, State::Candidate);
+        assert!((hit.doppler_hz - 12.).abs() < 2.);
+        assert_eq!(
+            hit.decision_sample_exclusive,
+            u64::from(110 + integration_ms) * 4092
+        );
+        assert!(rows[first - 4..first]
+            .iter()
+            .all(|r| r.state == State::Confirming));
+    }
     let mut baseline = None;
     for (parallel, chunk_samples) in [(false, 1_048_576), (true, 65537), (false, 1703)] {
         let mut keys = [d, p, SignalKey::new(SignalId::GpsL1Cd, 19).unwrap()];
@@ -267,8 +306,9 @@ fn bank_orders_decisions_across_chunk_sizes_and_worker_modes() {
         SignalKey::b1i(12).unwrap(),
     ];
     let mut baseline = vec![];
-    for parallel in [false, true] {
+    for (acquisition, parallel) in [(false, false), (true, true), (true, false), (false, true)] {
         let cfg = Config {
+            parallel_acquisition: Some(acquisition),
             chunk_samples: if parallel { 12281 } else { 524288 },
             ..config()
         };
@@ -286,10 +326,10 @@ fn bank_orders_decisions_across_chunk_sizes_and_worker_modes() {
         let key =
             |e: &gnss_core::receiver::component::Update| (e.decision_sample_exclusive, e.key.prn());
         assert!(all.windows(2).all(|w| key(&w[0]) < key(&w[1])));
-        if parallel {
-            assert_eq!(all, baseline);
-        } else {
+        if baseline.is_empty() {
             baseline = all;
+        } else {
+            assert_eq!(all, baseline);
         }
     }
     for bad in [
@@ -352,6 +392,206 @@ fn samples() -> Vec<u8> {
             [x as u8, 0]
         })
         .collect()
+}
+
+#[test]
+fn a_lost_channel_cannot_double_the_prn_budget_at_a_cold_scan() {
+    let keys = [config().key, SignalKey::b1i(7).unwrap()];
+    let input = samples();
+    let mut baseline = None;
+    for (parallel, chunk_samples) in [(false, 3 * N), (true, 60 * N)] {
+        let cfg = Config {
+            cold_ms: Some(8),
+            retry_ms: 12,
+            prns_per_scan: 1,
+            parallel_acquisition: Some(!parallel),
+            chunk_samples,
+            ..config()
+        };
+        let mut scans = vec![];
+        let summary = process_bank(
+            &input[..],
+            cfg,
+            &keys,
+            parallel,
+            &AtomicBool::new(false),
+            |rows, _| {
+                for r in rows.iter().filter(|r| r.tracking.is_none()) {
+                    let ms = (r.decision_sample_exclusive / N as u64) - 3;
+                    scans.push((ms, r.key.prn()));
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!((summary[0].locks, summary[0].losses), (2, 1));
+        assert!(
+            scans.contains(&(24, 7)) && scans.contains(&(25, 6)),
+            "{scans:?}"
+        );
+        assert!(scans.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        assert_eq!(baseline.get_or_insert_with(|| scans.clone()), &scans);
+    }
+}
+
+#[test]
+fn cold_scan_rotates_distinct_prns_and_keeps_each_l1c_pair_together() {
+    let keys: Vec<_> = [28, 1, 7]
+        .into_iter()
+        .flat_map(|prn| {
+            [SignalId::GpsL1Cd, SignalId::GpsL1Cp]
+                .map(|signal| SignalKey::new(signal, prn).unwrap())
+        })
+        .collect();
+    let cfg = Config {
+        prns_per_scan: 2,
+        integration_ms: 30,
+        cold_ms: Some(50),
+        retry_ms: 75,
+        duration_ms: 190,
+        parallel_acquisition: Some(true),
+        ..Config::new(keys[0], 4_092_000)
+    };
+    let mut scans = vec![];
+    process_bank(
+        io::repeat(0),
+        cfg,
+        &keys,
+        false,
+        &AtomicBool::new(false),
+        |rows, _| {
+            for r in rows {
+                assert_eq!(r.state, State::Miss);
+                assert_eq!(r.decision_sample_exclusive, r.sample as u64 + 40 * 4092);
+                scans.push((r.sample as u64 / 4092, r.key.prn()));
+            }
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        scans,
+        [
+            (0, 1),
+            (0, 1),
+            (0, 7),
+            (0, 7),
+            (50, 28),
+            (50, 28),
+            (100, 1),
+            (100, 1),
+            (100, 7),
+            (100, 7),
+            (150, 28),
+            (150, 28)
+        ]
+    );
+}
+
+#[test]
+fn dwell_fine_doppler_lock_gates_and_profiles_use_the_configured_periods() {
+    let cancel = AtomicBool::new(false);
+    for (key, hz) in [
+        (config().key, -125.),
+        (SignalKey::new(SignalId::GpsL1Cd, 28).unwrap(), 10.),
+    ] {
+        let period = key.signal().spec().period_ms;
+        let mut cfg = Config {
+            integration_ms: 3 * period,
+            doppler_max_hz: if period == 1 { 375 } else { 30 },
+            doppler_step_hz: if period == 1 { 125 } else { 10 },
+            output_ms: 20,
+            profile: CnavProfile::WideFine,
+            ..Config::new(key, FS)
+        };
+        cfg.tracking.confirmation = 6;
+        let n = N * period as usize;
+        let wave = Replica::new(key).unwrap().waveform;
+        let input: Vec<u8> = (0..n * 21)
+            .flat_map(|i| {
+                let phase = std::f64::consts::TAU * hz * i as f64 / f64::from(FS);
+                let c = f64::from(wave[(i % n) * wave.len() / n]) * 90.;
+                [phase.cos(), phase.sin()].map(|a| (a * c).round() as i8 as u8)
+            })
+            .collect();
+        let mut rows = vec![];
+        process(&input[..], cfg, &cancel, |row| {
+            rows.push(row);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(rows[0].state, State::Candidate);
+        assert_eq!(rows[0].doppler_hz, hz);
+        assert_eq!(rows[0].decision_sample_exclusive, 4 * n as u64);
+        assert_eq!(rows[1].decision_sample_exclusive, 5 * n as u64);
+        assert!(rows[1..6].iter().all(|r| r.state == State::Confirming));
+        assert_eq!(rows[6].state, State::Locked);
+        let taps = rows.iter().find_map(|r| r.tracking?.profile).unwrap();
+        assert_eq!(taps.magnitudes().len(), 61);
+        assert_eq!(taps.magnitudes()[30], 1.);
+        assert!(taps.magnitudes()[0] < 0.2);
+        cfg.tracking.min_cn0 = 80.;
+        assert_eq!(
+            process(&input[..], cfg, &cancel, |_| Ok(())).unwrap().locks,
+            0
+        );
+    }
+}
+
+#[test]
+fn real_if_and_iq_keep_the_sample_clock_across_partial_int16_words() {
+    for key in [
+        config().key,
+        SignalKey::new(SignalId::GpsL1Cd, 28).unwrap(),
+        SignalKey::new(SignalId::GpsL1Cp, 28).unwrap(),
+    ] {
+        check_input_formats(key);
+    }
+}
+
+fn check_input_formats(key: SignalKey) {
+    let mut cfg = Config::new(key, 12_276_000);
+    cfg.if_hz = -3_069_000.;
+    cfg.doppler_max_hz = cfg.doppler_step_hz;
+    let code = Replica::new(key).unwrap().waveform;
+    let period = 12_276 * key.signal().spec().period_ms as usize;
+    let count = period * 10 + 1;
+    let cancel = AtomicBool::new(false);
+    for format in [
+        IqFormat::Int8,
+        IqFormat::Int16,
+        IqFormat::RealInt8,
+        IqFormat::RealInt16,
+    ] {
+        cfg.format = format;
+        let mut bytes = vec![];
+        for i in 0..count {
+            let x = code[(i % period) * code.len() / period] * 60;
+            let pair = [[x, 0], [0, -x], [-x, 0], [0, x]][i % 4];
+            for &v in &pair[..if format.is_real() { 1 } else { 2 }] {
+                if format.is_int16() {
+                    bytes.extend((i16::from(v) * 256).to_le_bytes());
+                } else {
+                    bytes.push(v as u8);
+                }
+            }
+        }
+        let got = process(Split(&bytes), cfg, &cancel, |_| Ok(())).unwrap();
+        assert_eq!(
+            (got.samples, got.locks),
+            (count as u64, 1),
+            "{key:?} {format:?}"
+        );
+        if format.bytes_per_sample() > 1 {
+            bytes.pop();
+            assert_eq!(
+                process(Split(&bytes), cfg, &cancel, |_| Ok(()))
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+    }
 }
 
 #[test]

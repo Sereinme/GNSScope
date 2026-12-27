@@ -160,6 +160,7 @@ pub(crate) fn prompt(i: usize, bit: u8) -> Update {
             peak_shift_samples: 0,
             secondary_index: None,
             pilot_polarity: None,
+            profile: None,
         }),
     }
 }
