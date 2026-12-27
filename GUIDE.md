@@ -24,7 +24,7 @@ The L5 screenshots use synthetic IQ with strict health checks. [Sky recording an
 - **Linux x86_64** — The DEB and `tar.gz` require glibc 2.35 or later (`libc6 >= 2.35` on Debian and Ubuntu) and a working Vulkan driver. CI checked the unpacked packages on Ubuntu 22.04.
 - **Windows x64** — The installer and portable ZIP have no publisher signature.
 
-For a manual download, compare the file with [SHA256SUMS for v0.8.6](https://github.com/Sereinme/GNSScope/releases/download/v0.8.6/SHA256SUMS) or the checksum list for the version you chose. The [verification command](docs/qa.md#release-verification) checks all six downloads without installing them.
+For a manual download, use the checksum list from the same release as the package. For 0.8.7, see [SHA256SUMS](https://github.com/Sereinme/GNSScope/releases/download/v0.8.7/SHA256SUMS). The [verification command](docs/qa.md#release-verification) checks all six downloads without installing them.
 
 The workspace builds one desktop application, [GNSScope on Rune](crates/gnsscope/Cargo.toml). To run from source, install stable Rust and Git, plus Xcode Command Line Tools on macOS. From the repository root, run the following command.
 
@@ -196,7 +196,7 @@ The 59.96 s LabSat 4 recording yielded 54 CRC-valid frames from six satellites. 
 3. Restore the pre-upgrade set into an empty directory. Set `GNSSCOPE_RUNE_LIBRARY` to the restored SQLite **file** and launch the version that created that backup, for example [0.8.3](https://github.com/Sereinme/GNSScope/releases/tag/v0.8.3). Avoid opening the newer library with the older app.
 4. To recover runs created after the upgrade, restore the **second backup** into another empty directory. Point `GNSSCOPE_RUNE_LIBRARY` at that copy's database and launch the newer version. Keep both histories. The two libraries do not merge automatically.
 
-Check the selected run and cursor, then seek to the last L5 epoch after restarting. Keep the original IQ and matching `.LS4` INI together for reprocessing. Version 5 L5 research presets require 0.8.4 or later. Version 6 and 7 presets with custom quality limits require 0.8.5 or later. Keep a copy of the older presets for rollback. [Upgrade and rollback checks](docs/validation/0.8.6/README.md#stable-app-and-recovery--正式版复验与回退)
+Check the selected run and cursor, then seek to the last L5 epoch after restarting. Keep the original IQ and matching `.LS4` INI together for reprocessing. Version 5 L5 research presets require 0.8.4 or later. Version 6 and 7 presets with custom quality limits require 0.8.5 or later. Keep a copy of the older presets for rollback. [Upgrade and rollback checks](docs/validation/0.8.7/README.md#预设升级与回退)
 
 0.8.7 uses preset versions 8–11 for acquisition and loop tuning, and 13–16 for expanded input, tracking, PVT and execution options. Settings that older versions can reproduce keep the corresponding earlier format. L5 still writes V02 at 30.69 Msps and 200 ms. A change to either value selects V03. Preserve both libraries and all sidecars before rollback.
 

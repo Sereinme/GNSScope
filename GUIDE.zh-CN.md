@@ -24,7 +24,7 @@ GNSScope 是用 Rust 编写的离线软件接收机。每次任务独立处理 G
 - **Linux x86_64**　DEB 和 `tar.gz` 均需 glibc 2.35 或更新版本（Debian 和 Ubuntu 上为 `libc6 >= 2.35`）以及可用的 Vulkan 驱动。本次 CI 在 Ubuntu 22.04 上解包验证。
 - **Windows x64**　安装版和便携 ZIP 均无发布者签名。
 
-手动下载后，请用 [v0.8.6 校验清单](https://github.com/Sereinme/GNSScope/releases/download/v0.8.6/SHA256SUMS)或所下载版本的 `SHA256SUMS` 核对文件。使用[发行验证命令](docs/qa.md#release-verification)可以一次核对六个包，过程中不会安装或启动应用。
+手动下载后，请用同一版本的校验清单核对文件。0.8.7 的清单见 [SHA256SUMS](https://github.com/Sereinme/GNSScope/releases/download/v0.8.7/SHA256SUMS)。使用[发行验证命令](docs/qa.md#release-verification)可以一次核对六个包，过程中不会安装或启动应用。
 
 [Rune 工作台](crates/gnsscope/Cargo.toml)是仓库中唯一的桌面应用。如需从源码运行，请先安装稳定版 Rust 和 Git，macOS 还需要 Xcode Command Line Tools。在仓库根目录运行以下命令。
 
@@ -198,7 +198,7 @@ cargo run --release --locked -p gnss-core --example l5_navigation -- dynamic l5m
 3. 将升级前的整套备份复制到空目录，把 `GNSSCOPE_RUNE_LIBRARY` 指向恢复出的 SQLite **文件**，再启动备份时使用的版本，例如 [0.8.3](https://github.com/Sereinme/GNSScope/releases/tag/v0.8.3)。不要用旧版打开新版库。
 4. 要查看升级后新增的记录，将**第二套备份**复制到另一个空目录，把 `GNSSCOPE_RUNE_LIBRARY` 改为该副本的数据库文件路径，再启动新版。请保留两边的历史，两个库不会自动合并。
 
-重启后核对所选记录和回放位置，再跳到 L5 末历元。需要重新处理时，请把 `.LS4` 和同名 INI 一起保留。版本 5 的 L5 研究预设需要 0.8.4 或更新版本。自定义质量门限的版本 6 和 7 预设需要 0.8.5 或更新版本。为便于回退，请另存旧预设。[升级与回退验证](docs/validation/0.8.6/README.md#stable-app-and-recovery--正式版复验与回退)
+重启后核对所选记录和回放位置，再跳到 L5 末历元。需要重新处理时，请把 `.LS4` 和同名 INI 一起保留。版本 5 的 L5 研究预设需要 0.8.4 或更新版本。自定义质量门限的版本 6 和 7 预设需要 0.8.5 或更新版本。为便于回退，请另存旧预设。[升级与回退验证](docs/validation/0.8.7/README.md#预设升级与回退)
 
 0.8.7 新增的捕获和环路参数使用版本 8–11 预设，扩展输入、跟踪、定位和执行参数使用版本 13–16。使用旧版能复现的设置时仍保存相应旧格式。L5 在 30.69 Msps、200 ms 间隔下继续写 V02，改变其中任一项后写 V03。回退前请保留两套完整的库和附属目录。
 

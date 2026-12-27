@@ -70,4 +70,4 @@ L5 默认严格检查健康位。[两种研究策略](docs/roadmap.zh-CN.md#gps-
 cargo run --release --locked
 ```
 
-[安装说明](GUIDE.zh-CN.md#启动工作台) · [备份与回退](GUIDE.zh-CN.md#备份与回退) · [发行验证](docs/validation/0.8.6/README.md#public-release--正式发布) · [运行 QA](GUIDE.zh-CN.md#验证) · [接收机源码](crates/gnss-core/) · [路线图](docs/roadmap.zh-CN.md)
+[安装说明](GUIDE.zh-CN.md#启动工作台) · [备份与回退](GUIDE.zh-CN.md#备份与回退) · [发行验证](docs/validation/0.8.7/README.md) · [运行 QA](GUIDE.zh-CN.md#验证) · [接收机源码](crates/gnss-core/) · [路线图](docs/roadmap.zh-CN.md)
