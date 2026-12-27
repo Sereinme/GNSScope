@@ -224,6 +224,8 @@ pub struct Settings {
     pub initial_position_lla_deg_m: Option<[f64; 3]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gps_week_rollover_reference: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recording_time: Option<RecordingTime>,
     pub enable_carrier_smoothing: bool,
     pub enable_kalman: bool,
     pub enable_integer_ms_ambiguity_resolution: bool,
@@ -273,6 +275,7 @@ impl Default for Settings {
             sample_rate_hz: 4_000_000,
             initial_position_lla_deg_m: None,
             gps_week_rollover_reference: None,
+            recording_time: None,
             enable_carrier_smoothing: false,
             enable_kalman: false,
             enable_integer_ms_ambiguity_resolution: false,
@@ -537,7 +540,8 @@ impl Settings {
         config.rinex_nav.auto_discover_colocated = self.auto_discover_colocated_nav;
         config.rinex_nav.use_environment = self.use_rinex_nav_environment;
         let pvt = &mut config.continuous_pvt;
-        pvt.gps_week_rollover_reference = self.gps_week_rollover_reference;
+        pvt.gps_week_rollover_reference = self.reference_week();
+        pvt.recording_time = self.recording_time.and_then(RecordingTime::check);
         pvt.hatch = self.enable_carrier_smoothing.then(Default::default);
         pvt.kalman = self.enable_kalman.then(Default::default);
         pvt.integer_ms_ambiguity = self
@@ -803,7 +807,6 @@ impl Field {
                 TrackingPower,
             ],
             (Signal::L2c | Signal::L5, 3) => &[Pvt, RangeCn0, FixSatellites, VelocityResidual],
-            (Signal::L1, 3) => &[Pvt, Week],
             (_, 0..=3) => Self::GROUPS[index].1,
             _ => &[],
         }
@@ -881,11 +884,14 @@ impl Field {
 
 mod components;
 mod labsat;
+mod week;
+pub(crate) use week::{RecordingTime, WeekMode, date_week};
 const SAMPLE_RATE_KSPS: std::ops::RangeInclusive<usize> = 1_023..=24_000;
 
 #[derive(Default)]
 pub(crate) struct PanelState {
-    pub l5_policy_open: bool,
+    pub config_menu_open: bool,
+    pub calendar: Option<chrono::NaiveDate>,
     pub history_closed: bool,
     pub search_open: bool,
     pub queue_closed: bool,
@@ -897,6 +903,9 @@ pub(crate) struct PanelState {
 pub struct Draft {
     pub options: Settings,
     recording: Option<labsat::Metadata>,
+    pub week_mode: WeekMode,
+    pub recording_date: TextEdit,
+    pub detected_time: Option<RecordingTime>,
     manual_format: bool,
     auto_input: Option<(String, String, IqFormat)>,
     pub format: IqFormat,
@@ -974,6 +983,14 @@ impl Draft {
                 ..l1
             },
             recording: None,
+            week_mode: l1.week_mode(),
+            recording_date: TextEdit::new(match l1.recording_time {
+                Some(RecordingTime::Date(date)) => date.to_string(),
+                _ => String::new(),
+            }),
+            detected_time: l1
+                .recording_time
+                .filter(|_| l1.week_mode() == WeekMode::Auto),
             manual_format: false,
             auto_input: None,
             inputs: Field::ALL.map(|field| TextEdit::new(l1.value(field))),
@@ -1275,12 +1292,19 @@ impl Draft {
         if !(1..=60000).contains(&pvt_output_rate_ms) {
             return Err("PVT interval must be 1–60000.".into());
         }
-        let gps_week_rollover_reference =
-            (!self.inputs[Field::Week as usize].text.trim().is_empty())
-                .then(|| parse(self, Field::Week))
-                .transpose()?;
+        let (recording_time, gps_week_rollover_reference) = match self.week_mode {
+            WeekMode::Auto => (self.detected_time, None),
+            WeekMode::Date => (
+                Some(RecordingTime::Date(self.date().ok_or(
+                    "Enter a valid recording date from 1980-01-06 (YYYY-MM-DD).",
+                )?)),
+                None,
+            ),
+            WeekMode::Manual => (None, Some(parse(self, Field::Week)?)),
+        };
         Ok(Settings {
             gps_week_rollover_reference,
+            recording_time,
             component_prns: None,
             component_tuning: None,
             has_cnav_search: false,

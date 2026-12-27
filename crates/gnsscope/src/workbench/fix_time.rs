@@ -35,7 +35,7 @@ impl FixTime {
         let mut gps = format!("SOW {sow}");
         let mut help = "UTC at the clock-corrected solution epoch.";
         let utc = if fix.week_conflict {
-            help = "The week sources disagree or the reference is ambiguous. Check the navigation file and GPS reference week.";
+            help = "Check the recording date, reference week and navigation file. The week sources disagree or the reference is ambiguous.";
             i18n::tr("Week conflict")
         } else if let Some(absolute) = full {
             week = absolute.to_string();
@@ -63,7 +63,7 @@ impl FixTime {
                 week = format!("{low} ({})", i18n::tr("10-bit"));
                 gps = format!("{week} {sow}");
             }
-            help = "LNAV repeats every 1024 weeks. Set GPS reference week under PVT in a new run to resolve UTC.";
+            help = "LNAV repeats every 1024 weeks. Choose a recording date or reference week under PVT and run again to resolve UTC.";
             fix.utc
                 .clone()
                 .unwrap_or_else(|| i18n::tr("Need reference week"))

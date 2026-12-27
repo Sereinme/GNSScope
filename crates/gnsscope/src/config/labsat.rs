@@ -1,4 +1,6 @@
-use super::{Draft, Field, IqFormat, SAMPLE_RATE_KSPS, Settings, Signal, TextEdit};
+use super::{
+    Draft, Field, IqFormat, RecordingTime, SAMPLE_RATE_KSPS, Settings, Signal, TextEdit, WeekMode,
+};
 use gnss_core::io::labsat::{self, LabSat4};
 use std::{fs, path::Path};
 
@@ -146,15 +148,21 @@ impl Metadata {
         })
     }
 
-    fn adjacent(path: &Path) -> Option<Self> {
+    fn adjacent(path: &Path) -> Option<(Option<Self>, Option<RecordingTime>)> {
         if LabSat4::packed(path) {
-            return Some(match LabSat4::inspect(path) {
-                Ok(layout) => Self::Ls4(Some(Ls4Input::from_layout(layout, true))),
-                Err(error) => Self::InvalidPacked(match error.to_string().as_str() {
-                    labsat::TRUNCATED => labsat::TRUNCATED,
-                    labsat::UNSUPPORTED => labsat::UNSUPPORTED,
-                    _ => labsat::MISSING,
-                }),
+            return Some(match LabSat4::inspect_with_ini(path) {
+                Ok((layout, text)) => (
+                    Some(Self::Ls4(Some(Ls4Input::from_layout(layout, true)))),
+                    RecordingTime::parse(&text),
+                ),
+                Err(error) => (
+                    Some(Self::InvalidPacked(match error.to_string().as_str() {
+                        labsat::TRUNCATED => labsat::TRUNCATED,
+                        labsat::UNSUPPORTED => labsat::UNSUPPORTED,
+                        _ => labsat::MISSING,
+                    })),
+                    None,
+                ),
             });
         }
         let dir = path
@@ -177,13 +185,13 @@ impl Metadata {
         });
         if let Some(ini) = matches.next() {
             if matches.next().is_some() {
-                return Some(Self::Ls4(None));
+                return Some((Some(Self::Ls4(None)), None));
             }
             let is_dat = path
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("dat"));
             let text = Self::read_ini(ini)?;
-            return Self::parse(&text, is_dat);
+            return Some((Self::parse(&text, is_dat), RecordingTime::parse(&text)));
         }
 
         // An LS4 header makes the directory ambiguous even if its layout is unsupported.
@@ -196,7 +204,7 @@ impl Metadata {
                 None => {}
             }
         }
-        legacy
+        Some((legacy, None))
     }
 
     fn read_ini(path: &Path) -> Option<String> {
@@ -222,7 +230,7 @@ impl Draft {
     }
 
     pub fn bind_recording(&mut self, path: &Path) {
-        self.recording = Metadata::adjacent(path);
+        (self.recording, self.detected_time) = Metadata::adjacent(path).unwrap_or_default();
     }
 
     pub fn select_signal(&mut self, signal: Signal) {
@@ -285,6 +293,14 @@ impl Draft {
         draft.bind_recording(path);
         if let Some(error) = draft.input_error() {
             return Err(error);
+        }
+        if settings.l1ca()
+            && settings.week_mode() == WeekMode::Auto
+            && draft.detected_time != settings.recording_time
+        {
+            return Err(
+                "Recording time changed. Reselect the recording to refresh its INI.".into(),
+            );
         }
         Self::check_recording(path, settings, format)
     }
@@ -386,7 +402,8 @@ impl Draft {
     }
 
     pub fn select_file(&mut self, path: &Path) {
-        let metadata = Metadata::adjacent(path);
+        let (metadata, time) = Metadata::adjacent(path).unwrap_or_default();
+        self.detected_time = time;
         // A new packed recording owns its physical layout, even after a manual edit
         // or a copied run. Keep the receiver search and explicit CM selection.
         if LabSat4::packed(path) || self.format == IqFormat::Ls4Int8 {
@@ -408,6 +425,7 @@ impl Draft {
 
     pub(crate) fn use_preset(&mut self, mut preset: Self) {
         preset.recording = self.recording;
+        preset.detected_time = self.detected_time;
         *self = preset;
     }
 
@@ -666,6 +684,65 @@ BUF_SIZE_C=0
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn only_the_selected_file_supplies_automatic_time_including_after_copy_and_preset() {
+        let dir = FixtureDir::new();
+        let packed = dir.write("recording.LS4", [0; 128]);
+        let exported = dir.write("recording.dat", [0; 128]);
+        let plain = dir.write("other.iq", [0; 128]);
+        let ini = dir.write(
+            "recording.INI",
+            format!("{LS4}[notes]\nUTC=2026-12-18T02:32:40Z\n"),
+        );
+        let mut draft = Draft::default();
+        for path in [&packed, &exported] {
+            draft.select_file(path);
+            let cfg = draft.settings().unwrap();
+            assert_eq!(cfg.week_mode(), WeekMode::Auto);
+            assert_eq!(cfg.reference_week(), Some(2449));
+            assert!(cfg.receiver().continuous_pvt.recording_time.is_some());
+            assert!(matches!(cfg.recording_time, Some(RecordingTime::Utc(_))));
+            Draft::validate_file(path, cfg, draft.format).unwrap();
+            let saved = serde_json::to_string(&cfg).unwrap();
+            let mut copy = Draft::new(serde_json::from_str(&saved).unwrap(), draft.format);
+            copy.bind_recording(path);
+            assert_eq!(copy.settings().unwrap(), cfg);
+            copy.use_preset(Draft::new(
+                Settings {
+                    recording_time: None,
+                    ..cfg
+                },
+                draft.format,
+            ));
+            assert_eq!(copy.settings().unwrap().reference_week(), Some(2449));
+            copy.bind_recording(&plain);
+            assert_eq!(copy.settings().unwrap().reference_week(), None);
+            draft.select_signal(Signal::L1c);
+            assert_eq!(draft.settings().unwrap().recording_time, None);
+            draft.select_signal(Signal::L1);
+            draft.select_file(&plain);
+            assert_eq!(draft.settings().unwrap().reference_week(), None);
+        }
+        draft.select_file(&packed);
+        let original = draft.settings().unwrap();
+        fs::write(
+            &ini,
+            format!("{LS4}[notes]\nUTC_LOCK_TIME=2026-09-07 08:15:12"),
+        )
+        .unwrap();
+        assert!(
+            Draft::validate_file(&packed, original, draft.format)
+                .unwrap_err()
+                .contains("Recording time changed")
+        );
+        draft.select_file(&packed);
+        assert_eq!(draft.settings().unwrap().reference_week(), Some(2435));
+        assert_eq!(original.reference_week(), Some(2449));
+        fs::write(&ini, format!("{LS4}[notes]\nDATE=19/11/2021\nTIME=17:22")).unwrap();
+        draft.select_file(&packed);
+        assert_eq!(draft.settings().unwrap().reference_week(), None);
     }
 
     #[test]

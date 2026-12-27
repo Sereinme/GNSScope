@@ -512,6 +512,7 @@ pub fn run() -> Run {
                         ionosphere: false,
                         ionosphere_source: None,
                         rinex_source: None,
+                        rinex_week_source: None,
                         ephemerides: 0,
                     }),
                     residuals,

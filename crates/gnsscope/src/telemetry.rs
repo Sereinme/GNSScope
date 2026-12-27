@@ -334,6 +334,8 @@ pub struct NavGlobal {
     pub ionosphere: bool,
     pub ionosphere_source: Option<String>,
     pub rinex_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rinex_week_source: Option<String>,
     pub ephemerides: usize,
 }
 
@@ -662,6 +664,7 @@ impl Telemetry {
                     ionosphere: state.ionosphere.valid,
                     ionosphere_source: state.ionosphere_source.clone(),
                     rinex_source: state.rinex_nav_source.clone(),
+                    rinex_week_source: state.rinex_week_source.clone(),
                     ephemerides: state.ephemerides.len(),
                 }
             }),
