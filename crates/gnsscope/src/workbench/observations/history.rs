@@ -1,7 +1,7 @@
 //! Per-satellite C/N₀ history: independent micro-curves on a real-time axis,
 //! one shared overlay chart, or cursor-value bars.
 
-use super::data::{index_at, nice_step, tick_text};
+use super::data::{Cn0Series, index_at, nice_step, tick_text};
 use super::pvt::BODY_HEIGHT;
 use super::{CAPTION, MONO, Mode, Model, analysis_section, dot, empty, label, number};
 use super::{tag, toggle_focus};
@@ -9,10 +9,12 @@ use crate::State;
 use crate::workbench::{
     AXIS_LABEL, ITEM_GAP, Icon, NAV_DETAIL, READING, RELATED_GAP as GAP, SatelliteFocus,
     activate_button, choice_chip, controls, icon_button, navigation, satellite_color, segment_bar,
-    selection_fill, shade_trace, text_segment,
+    selection_fill, text_segment,
 };
 use crate::workspace::Side;
-use rune::{Align, Cursor, Drag, El, Live, ScrollSpec, Shape, Tx, canvas_with, col, el, row};
+use rune::{
+    Align, Color, Cursor, Drag, El, Live, ScrollSpec, Shape, Tx, canvas_with, col, el, row,
+};
 use std::sync::Arc;
 
 const LABEL: f32 = 36.0;
@@ -184,7 +186,12 @@ fn time_axis(duration: f32, width: f32) -> Axis {
     let mut ticks = vec![];
     let mut k = 0.0;
     while k * step <= total + 1e-9 {
-        ticks.push(((k * step / total) as f32, tick_text(k * step, step)));
+        let text = if k == 0. {
+            if ms { "0 ms" } else { "0 s" }.to_owned()
+        } else {
+            tick_text(k * step, step)
+        };
+        ticks.push(((k * step / total) as f32, text));
         k += 1.0;
     }
     Axis { ticks }
@@ -222,21 +229,67 @@ fn scrub(times: Arc<Vec<f32>>, duration: f32) -> impl Fn(&mut State, &mut Drag, 
     }
 }
 
-fn segments(values: &[Option<f32>]) -> Vec<(usize, usize)> {
-    let mut out = vec![];
-    let mut start = None;
-    for k in 0..=values.len() {
-        let present = values.get(k).copied().flatten().is_some();
-        match (present, start) {
-            (true, None) => start = Some(k),
-            (false, Some(a)) => {
-                out.push((a, k));
-                start = None;
-            }
-            _ => {}
-        }
+/// Both views keep the cursor behind the trace. A background-coloured disk
+/// around a sample cuts a visible hole in a one-point-wide sparkline.
+fn trace(
+    mut shape: Shape,
+    series: &Cn0Series,
+    point: impl Fn(usize, f32) -> [f32; 2],
+    cursor: usize,
+    ink: Color,
+    width: f32,
+) -> Shape {
+    for span in &series.spans {
+        let line: Vec<_> = span
+            .clone()
+            .filter_map(|i| series.values[i].map(|v| point(i, v)))
+            .collect();
+        shape = match line.as_slice() {
+            &[[x, y]] => shape.fill([[x - 2., y], [x, y - 2.], [x + 2., y], [x, y + 2.]], ink),
+            _ => shape.stroke(line, width, ink),
+        };
     }
-    out
+    if let Some(&Some(v)) = series.values.get(cursor) {
+        let [x, y] = point(cursor, v);
+        let r = 1.65 * width;
+        shape = shape.rounded_rect([x - r, y - r, r * 2., r * 2.], r, ink);
+    }
+    shape
+}
+
+#[test]
+fn irregular_samples_keep_their_time_and_the_cursor_never_erases_the_line() {
+    use rune::shape::Op;
+    let times = [0., 2., 2.1, 149., 190., 210., 230.];
+    let series = Cn0Series {
+        values: vec![None, Some(41.), Some(35.), Some(43.), None, Some(44.), None],
+        spans: vec![1..4, 5..6],
+    };
+    let paint = |cursor| {
+        trace(
+            Shape::new(),
+            &series,
+            |i, v| [times[i], v],
+            cursor,
+            Color::WHITE,
+            1.45,
+        )
+    };
+    let gap = paint(4);
+    assert_eq!(gap.ops.len(), 2);
+    assert!(
+        matches!(&gap.ops[0], Op::Stroke { points, .. } if points == &[[2.,41.], [2.1,35.], [149.,43.]])
+    );
+    assert!(matches!(&gap.ops[1], Op::Fill { points, .. } if points[0] == [208., 44.]));
+    let current = paint(2);
+    assert_eq!(current.ops[..2], gap.ops);
+    assert!(matches!(
+        &current.ops[2..],
+        [Op::Rect {
+            color: Color::WHITE,
+            ..
+        }]
+    ));
 }
 
 pub(super) fn view(m: &Model, stacked: bool, width: f32) -> El {
@@ -362,7 +415,7 @@ fn tag_cell(m: &Model, prn: u8, height: f32, focus: SatelliteFocus) -> El {
 
 fn readout(m: &Model, index: usize, prn: u8, focus: SatelliteFocus) -> El {
     let t = m.t;
-    let value = m.hist.series[index].get(m.cursor).copied().flatten();
+    let value = m.hist.series[index].values[m.cursor];
     let (text, ink) = match value {
         Some(v) if m.sat(prn).is_none() => (format!("{v:.1}*"), t.amber),
         Some(v) => (
@@ -432,46 +485,27 @@ fn spark(m: &Model, index: usize, prn: u8, height: f32, grid: Vec<f32>) -> El {
         s = s.stroke(vec![[0.0, h - 0.5], [w, h - 0.5]], 0.75, t.plot_grid());
         let x_of = |k: usize| (times[k] / duration).clamp(0.0, 1.0) * (w - 1.0) + 0.5;
         let y_of = |v: f32| h - 2.0 - ((v - lo) / (hi - lo)).clamp(0.0, 1.0) * (h - 4.0);
-        let values = &hist.series[index];
-        for (a, b) in segments(values) {
-            let line: Vec<[f32; 2]> = (a..b)
-                .filter_map(|k| Some([x_of(k), y_of(values[k]?)]))
-                .collect();
-            match line.as_slice() {
-                [] => {}
-                [p] => {
-                    s = s.fill(
-                        vec![
-                            [p[0] - 2.0, p[1]],
-                            [p[0], p[1] - 2.0],
-                            [p[0] + 2.0, p[1]],
-                            [p[0], p[1] + 2.0],
-                        ],
-                        ink,
-                    );
-                }
-                _ => {
-                    let width = if focused {
-                        1.9
-                    } else if dim {
-                        0.9
-                    } else {
-                        1.3
-                    };
-                    s = shade_trace(s, &line, h - 1., ink.alpha(if dim { 0.035 } else { 0.07 }))
-                        .stroke(line, width, ink);
-                }
-            }
-        }
-        if cursor < values.len() {
+        if cursor < times.len() {
             let x = x_of(cursor);
-            s = s.stroke(vec![[x, 0.0], [x, h]], 1.2, t.amber.alpha(0.9));
-            if let Some(v) = values[cursor] {
-                let y = y_of(v);
-                s = focus.cursor_mark(s, [x, y], prn, ink, t.field, 2.1);
-            }
+            s = s.stroke([[x, 0.], [x, h]], 1.2, t.amber.alpha(0.9));
         }
-        s
+        // At this scale, shading hundreds of subpixel intervals creates
+        // vertical stripes. Keep every measured point in the stroke instead.
+        let width = if focused {
+            1.9
+        } else if dim {
+            1.2
+        } else {
+            1.45
+        };
+        trace(
+            s,
+            &hist.series[index],
+            |i, v| [x_of(i), y_of(v)],
+            cursor,
+            ink,
+            width,
+        )
     })
     .key(format!("cn0-chart-g{prn:02}"))
     .grow(1.0)
@@ -507,10 +541,13 @@ fn overlay(m: &Model, layout: &ListLayout) -> El {
             let y = h - 3.0 - f * (h - 6.0);
             s = s.stroke(vec![[0.0, y], [w, y]], 1.0, t.plot_grid());
         }
+        if cursor < times.len() {
+            let x = x_of(cursor);
+            s = s.stroke([[x, 0.], [x, h]], 1.2, t.amber.alpha(0.9));
+        }
         let mut order: Vec<_> = hist.prns.iter().zip(&hist.series).collect();
         order.sort_by_key(|(prn, _)| focus.selected(**prn));
-        for (prn, values) in order.iter().copied() {
-            let prn = *prn;
+        for (&prn, series) in order {
             let ink = focus.ink(prn, satellite_color(prn, t).alpha(0.92), t);
             let width = if focus.selected(prn) {
                 2.2
@@ -519,29 +556,7 @@ fn overlay(m: &Model, layout: &ListLayout) -> El {
             } else {
                 1.2
             };
-            for (a, b) in segments(values) {
-                let line: Vec<[f32; 2]> = (a..b)
-                    .filter_map(|k| Some([x_of(k), y_of(values[k]?)]))
-                    .collect();
-                match line.as_slice() {
-                    [] => {}
-                    &[[x, y]] => {
-                        s = s.fill([[x - 2., y], [x, y - 2.], [x + 2., y], [x, y + 2.]], ink);
-                    }
-                    _ => s = s.stroke(line, width, ink),
-                }
-            }
-        }
-        if cursor < times.len() {
-            let x = x_of(cursor);
-            s = s.stroke(vec![[x, 0.0], [x, h]], 1.2, t.amber.alpha(0.9));
-            for (prn, values) in order {
-                if let Some(v) = values[cursor] {
-                    let y = y_of(v);
-                    let ink = focus.ink(*prn, satellite_color(*prn, t), t);
-                    s = focus.cursor_mark(s, [x, y], *prn, ink, t.field, 2.8);
-                }
-            }
+            s = trace(s, series, |i, v| [x_of(i), y_of(v)], cursor, ink, width);
         }
         s
     })
@@ -565,22 +580,31 @@ fn overlay(m: &Model, layout: &ListLayout) -> El {
     }
     let mut chips = row().flex_wrap().gap(ITEM_GAP);
     for (index, &prn) in m.hist.prns.iter().enumerate() {
-        let value = m.hist.series[index].get(m.cursor).copied().flatten();
+        let value = m.hist.series[index].values[m.cursor];
         let focused = m.cn0_focus.selected(prn);
         let level = value.map_or_else(|| "—".to_owned(), |v| format!("{v:.1}"));
         let weak = value.is_some() && m.sat(prn).is_none();
         let ink = m.cn0_focus.text(prn, t.ink, t);
+        // Swap the marker with the reading, without a cross-fade or a shift in the digits.
+        let marker = if weak {
+            label("*", AXIS_LABEL, t.amber)
+                .key(format!("cn0-weak-g{prn:02}"))
+                .w(7.)
+                .align(Align::Center)
+        } else {
+            dot(m.cn0_focus.ink(prn, satellite_color(prn, t), t))
+        };
         let chip = choice_chip(t, focused)
             .key(format!("cn0-chip-g{prn:02}"))
             .label(format!("{} G{prn:02}", crate::i18n::tr("Satellite")))
-            .a11y_value(format!("{level} dB-Hz"))
+            .a11y_value(if weak {
+                format!("{level} dB-Hz · {}", crate::i18n::tr("Weak tracking"))
+            } else {
+                format!("{level} dB-Hz")
+            })
             .w(CHIP_WIDTH)
             .px(ITEM_GAP)
-            .child(if weak {
-                label("*", AXIS_LABEL, t.amber)
-            } else {
-                dot(m.cn0_focus.ink(prn, satellite_color(prn, t), t))
-            })
+            .child(marker.transition(rune::Transition::none()))
             .child(label(format!("G{prn:02}"), MONO, ink))
             // Keep the space for a two-digit reading through a loss of lock.
             .child(
@@ -595,6 +619,7 @@ fn overlay(m: &Model, layout: &ListLayout) -> El {
                         t.quiet
                     },
                 )
+                .key(format!("cn0-read-g{prn:02}"))
                 .min_w(27.)
                 .align(Align::End),
             );
@@ -633,11 +658,11 @@ fn bars(m: &Model, layout: &ListLayout) -> El {
             .iter()
             .copied()
             .zip(&m.hist.series)
-            .filter_map(|(prn, values)| values.get(m.cursor).copied().flatten().map(|_| prn)),
+            .filter_map(|(prn, series)| series.values[m.cursor].map(|_| prn)),
     );
     let mut list = col().gap(ROW_GAP);
     for (index, &prn) in m.hist.prns.iter().enumerate() {
-        let value = m.hist.series[index].get(m.cursor).copied().flatten();
+        let value = m.hist.series[index].values[m.cursor];
         let (mean, peak) = (m.hist.mean[index], m.hist.max[index]);
         let ink = focus.ink(prn, satellite_color(prn, t), t);
         let dim = focus.muted(prn);

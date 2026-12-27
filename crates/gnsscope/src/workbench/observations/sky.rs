@@ -313,6 +313,9 @@ pub(super) fn view(m: &Model, size: f32) -> El {
             if right { Align::Start } else { Align::End },
         )
         .key(format!("sky-g{prn:02}"))
+        // The canvas switches epochs immediately. Avoid a fading label at a
+        // coordinate that no longer has a confirmed satellite underneath it.
+        .transition(rune::Transition::none())
         .on_press_tx(move |state: &mut State, tx| toggle_focus(state, prn, tx));
         frame = frame.child(if focus.selected(prn) {
             tag.raise()
@@ -360,6 +363,15 @@ pub(super) fn view(m: &Model, size: f32) -> El {
         Some(prn) => {
             let sat = m.sat(prn);
             let angles = sat.and_then(locked::angles);
+            let weak = m.weak_cn0(prn);
+            let (status, status_ink) = if weak.is_some() {
+                ("Weak tracking", t.amber)
+            } else {
+                (
+                    sat.map_or("NOT REPORTED", |s| s.channel.label()),
+                    sat.map_or(t.quiet, |s| tone(s.channel, t)),
+                )
+            };
             col()
                 .child(
                     row()
@@ -367,11 +379,7 @@ pub(super) fn view(m: &Model, size: f32) -> El {
                         .center_y()
                         .justify_between()
                         .child(label(format!("G{prn:02}"), HEAD, t.amber))
-                        .child(label(
-                            sat.map_or("NOT REPORTED", |s| s.channel.label()),
-                            CAPTION,
-                            sat.map_or(t.quiet, |s| tone(s.channel, t)),
-                        )),
+                        .child(label(status, CAPTION, status_ink).key("sky-focus-status")),
                 )
                 .child(line(
                     "Azimuth",
@@ -381,10 +389,24 @@ pub(super) fn view(m: &Model, size: f32) -> El {
                     "Elevation",
                     angles.map_or("—".into(), |a| format!("{:.1}°", a.elevation_deg)),
                 ))
-                .child(line(
-                    "C/N₀",
-                    format!("{} dB-Hz", number(sat.and_then(|s| s.cn0), 1)),
-                ))
+                .child(
+                    row()
+                        .h(reading)
+                        .center_y()
+                        .justify_between()
+                        .child(label("C/N₀", super::super::READING_LABEL, t.quiet))
+                        .child(
+                            super::super::reading(
+                                t,
+                                weak.map_or_else(
+                                    || format!("{} dB-Hz", number(sat.and_then(|s| s.cn0), 1)),
+                                    |value| format!("{value:.1}* dB-Hz"),
+                                ),
+                                if weak.is_some() { t.amber } else { t.ink },
+                            )
+                            .key("sky-focus-cn0"),
+                        ),
+                )
                 .child(line(
                     "PVT",
                     angles
