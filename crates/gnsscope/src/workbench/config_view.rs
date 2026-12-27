@@ -768,6 +768,7 @@ fn l5_health(state: &State, t: Theme, current: L5Policy, editing: bool) -> El {
     let mut section = col().gap(ROW_GAP).pt(ITEM_GAP);
     if editing {
         let mut choices = segment_bar(t)
+            .self_end()
             .key("l5-policy")
             .role("radiogroup")
             .label(title)
@@ -807,6 +808,7 @@ fn l5_health(state: &State, t: Theme, current: L5Policy, editing: bool) -> El {
 fn l2c_mode(state: &State, t: Theme) -> El {
     let l = state.ui.language;
     let mut modes = segment_bar(t)
+        .self_end()
         .key("l2c-mode")
         .role("radiogroup")
         .label(l.choose("L2C mode", "L2C 模式"))

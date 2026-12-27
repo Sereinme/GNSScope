@@ -1364,6 +1364,22 @@ def has_input_estimate(path, name):
 
 def check_signal_configuration(render, path):
     """Compare native controls with the L1 C/A layout, including at minimum dock width."""
+    def compact_choices(view, group, keys):
+        visible_in(view, group, 'draft-scroll')
+        x, _, w, _ = view[group]['rect']
+        assert abs(x + w - sum(view['config-row-prn']['rect'][::2])) < 0.5, group
+        for key in keys:
+            visible_in(view, key, group)
+            assert view[key]['role'] == 'radio' and view[key]['focusable'], key
+        # Keep both insets tight and line up with the layout and encoding choices.
+        right = max(sum(view[key]['rect'][::2]) for key in keys)
+        assert abs(view[keys[0]]['rect'][0] - x - 2) < 0.5 and abs(x + w - right - 2) < 0.5, (group, x, w, right)
+        for key in ('layout-real', 'format-int16'):
+            if key in view:
+                assert abs(right - sum(view[key]['rect'][::2])) < 0.5, (group, key)
+
+    modes = ('l2c-positioning', 'l2c-cm-diagnostic')
+    policies = ('l5-policy-strict', 'l5-policy-research', 'l5-policy-l1-reference')
     inputs = ['sample-rate', 'intermediate-frequency', 'duration']
     search = ['prn', 'integration', 'threshold', 'doppler-max', 'doppler-step', 'cold-interval-ms',
               'reacquisition-interval-ms', 'prns-per-scan']
@@ -1441,9 +1457,18 @@ def check_signal_configuration(render, path):
                                    'cold-interval-ms': '1000–60000' if fifth else '160–60000'})
                     assert '20 ms' in screen['signal-timing']['text']
                     if fifth:
+                        compact_choices(screen, 'l5-policy', policies)
                         selection(screen, 'l5-policy-strict')
                         assert 'MT10' in screen['l5-policy-description']['text']
+                        if height == 900:
+                            for policy in policies[1:]:
+                                changed = render(case+'-'+policy, *taps, policy, **options)
+                                selection(changed, policy)
+                                check_same_rects(screen, changed, case, ['l5-policy', *policies])
+                                assert changed['l5-policy-description']['text'] == changed[policy]['description']
+                                assert 'l5-research-warning' in changed
                     else:
+                        compact_choices(screen, 'l2c-mode', modes)
                         selection(screen, 'l2c-positioning')
                         assert all(k in screen['l2c-mode']['help'] for k in ('CM', 'CL'))
                 else:
@@ -1474,11 +1499,13 @@ def check_signal_configuration(render, path):
                 assert folded['config-prn']['text'] == screen['config-prn']['text'] and folded['config-section-acquisition']['expanded']
                 if band == 'l2c' and height == 900:
                     cm = render(case+'-cm', *taps, 'l2c-cm-diagnostic', **options)
+                    compact_choices(cm, 'l2c-mode', modes)
                     selection(cm, 'l2c-cm-diagnostic')
                     assert 'cm-configuration' in cm and 'config-prn' in cm and 'config-section-tracking' not in cm
                     back = render(case+'-back', *taps, 'l2c-cm-diagnostic', 'l2c-positioning', **options)
                     selection(back, 'l2c-positioning')
-                    check_same_rects(screen, back, case, ['config-prn', 'config-section-input', 'config-code-gain'])
+                    check_same_rects(screen, back, case,
+                                     ['config-prn', 'config-section-input', 'config-code-gain', 'l2c-mode', *modes])
 
 
 def check_inspector(render, path, quality, tuning, parity):
