@@ -90,6 +90,7 @@ enum Nav {
     #[default]
     Missing,
     Unlocked,
+    Suspect,
     Lost,
     NoNavigation,
     Bits,
@@ -102,6 +103,7 @@ impl Nav {
         match self {
             Self::Missing => "—",
             Self::Unlocked => "Unconfirmed lock",
+            Self::Suspect => "Weak tracking",
             Self::Lost => "Loss of lock",
             Self::NoNavigation => "No navigation",
             Self::Bits => "Bit sync",
@@ -114,6 +116,7 @@ impl Nav {
         match self {
             Self::Missing => (0.0, Color::TRANSPARENT),
             Self::Unlocked => (5.0, t.quiet.alpha(0.55)),
+            Self::Suspect => (7.0, t.amber),
             Self::Lost => (19.0, t.danger),
             Self::NoNavigation => (9.0, t.muted),
             Self::Bits => (13.0, t.amber),
@@ -247,9 +250,15 @@ impl Data {
                         _ => None,
                     })
             };
+            let mut sample = Sample::at(epoch, sat, frame.interrupted(prn));
+            if let Some(sat) = sat.filter(|s| locked::weak_track(&run.epochs, index, s)) {
+                sample.values[Metric::Cn0 as usize] =
+                    Metric::Cn0.value(sat, None).filter(|v| *v > 0.);
+                sample.nav = Nav::Suspect;
+            }
             epochs.push(Snapshot {
                 start: epoch.start_sample,
-                sample: Sample::at(epoch, sat, frame.interrupted(prn)),
+                sample,
                 loss,
                 reacquisition: frame.recovered(prn).is_some(),
                 incident,
@@ -557,7 +566,17 @@ pub(in crate::workbench::diagnostics) fn view(
                 .child(el().w(AXIS).min_w(AXIS))
                 .child(ticks),
         );
+    // Only the chart's controls consume its vertical budget. The correlation
+    // peak is a separate section, possibly below this panel on narrow panes.
+    let side = state.side;
     card("tracking-single-panel")
+        .on_layout_tx(move |s: &mut State, [_, _, _, panel_height], tx| {
+            s.in_pane(side, |s| {
+                s.diagnostics
+                    .single_tracking
+                    .measure_controls(panel_height - height, tx);
+            });
+        })
         .gap(if own_loss.is_some() {
             RELATED_GAP
         } else {
@@ -651,6 +670,7 @@ fn legend(t: Theme, data: &Data) -> Option<El> {
         .key("tracking-single-nav-legend");
     for status in [
         Nav::Unlocked,
+        Nav::Suspect,
         Nav::Lost,
         Nav::NoNavigation,
         Nav::Bits,

@@ -55,20 +55,7 @@ pub(super) fn view(state: &Analysis<'_>, t: Theme, stacked: bool) -> El {
         #[allow(unreachable_patterns)]
         _ => unreachable!("diagnostics::view serves only the six diagnostic pages"),
     };
-    let content = col().key("diagnostics-page").min_w(0.0).child(page);
-    if state.page == crate::Page::Tracking && state.diagnostics.single_tracking.active {
-        let plot_height = chart::single::plot_height(state);
-        let side = state.side;
-        content.on_layout_tx(move |s: &mut State, [_, _, _, height], tx| {
-            s.in_pane(side, |s| {
-                s.diagnostics
-                    .single_tracking
-                    .measure_controls(height - plot_height, tx);
-            });
-        })
-    } else {
-        content
-    }
+    col().key("diagnostics-page").min_w(0.0).child(page)
 }
 
 pub(super) fn tracking_scroll(state: &Analysis<'_>, scroll: El) -> El {

@@ -157,6 +157,11 @@ fn inspector_pin_keeps_snapshot_and_prn_and_unpin_reveals_the_tracking_gap() {
             format!("{prior} · 147 ms")
         );
     }
+    rt.update(|s, _| s.select(2));
+    settle(&mut rt);
+    assert_eq!(text(&rt, "inspector-channel"), "Weak tracking");
+    assert_eq!(text(&rt, "inspector-cn0"), "66.0 dB-Hz");
+    assert_eq!(text(&rt, "inspector-pll"), MISSING);
 }
 
 #[test]

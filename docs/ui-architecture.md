@@ -183,7 +183,9 @@ The startup preference and the system Reduce Motion setting both bypass it.
   Four plots and a navigation band share the same time range. The workbench reads
   each point from that satellite's snapshot at its original sample time. Hover
   previews all five rows together. Seeking also moves the global replay cursor.
-  Unconfirmed channels contribute no measurements or cached navigation details.
+  A weak channel in an uninterrupted, previously confirmed track may still show
+  its own C/N₀ and measured profile. The other lanes and cached navigation details
+  stay empty until lock is confirmed. Trial, lost and reacquiring channels leave gaps.
 - **Settings** opens a separate 744 × 488 pt Rune window, minimum 490 × 400 pt.
   General, Appearance, Updates and About stay in the navigation column while
   the active pane scrolls. Up, Down, Home and End move between sections. Changes
@@ -402,6 +404,10 @@ For [single-channel LabSat 4](validation/0.8.4/labsat4.md), keep one matching IN
   Focus either control and press Enter or Space for its single-click action.
   The single-satellite legend covers the states and recoveries observed for that
   PRN over the whole run, keeping the key stable as the time window changes.
+  Both layouts show the same measured delay grid and loop taps at the shared
+  cursor. A narrow pane stacks the peak below the historical plot. A missing
+  grid leaves only the discrete loop taps. SQM requires confirmed lock even
+  when a weak channel has a measured profile or raw diagnostics are open.
 - **Observations** counts confirmed-lock satellites with finite C/N₀, Doppler,
   or pseudorange per metric. Pane PRN selection replaces the count plots with
   that satellite's history in the timeline window. A positive PVT age leaves a

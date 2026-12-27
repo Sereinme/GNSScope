@@ -596,6 +596,8 @@ fn box_and_manual_axis_guard_invalid_ranges_and_expanded_returns_with_escape() {
 fn satellite_selection_and_trace_visibility_have_distinct_keyboard_targets() {
     for size in [(540., 520.), (1080., 760.), (1568., 900.)] {
         let mut rt = runtime_at(size);
+        // Apply the measured tracking viewport before recording the baseline.
+        rt.frame(0.2);
         let plot = element(&rt, "tracking-history").rect;
         let select = element(&rt, "tracking-prn-g24").rect;
         let toggle = element(&rt, "tracking-history-legend-g24").rect;

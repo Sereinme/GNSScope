@@ -4,6 +4,8 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "Acquiring" => "捕获中",
         "Reacquiring" => "重捕获中",
         "Suspect" => "可疑",
+        "Weak tracking" => "弱跟踪",
+        "Tracking correlation peak" => "跟踪相关峰",
         "detected" => "已捕获",
         "none" | "NONE" => "无",
         "256-POINT FFT" => "256 点 FFT",
@@ -23,7 +25,7 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
             "可在捕获页或原始诊断中查看通道活动。"
         }
         "Show raw channels" => "显示原始通道",
-        "Show locked channels only" => "仅显示锁定通道",
+        "Show tracked channels only" => "仅显示跟踪通道",
         "Trial" => "试跟踪",
         "Tracking history" => "跟踪历史",
         "Single-satellite tracking" => "单星同步诊断",

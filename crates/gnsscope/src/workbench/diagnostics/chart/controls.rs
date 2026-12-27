@@ -317,9 +317,18 @@ pub(in crate::workbench::diagnostics) fn tracking_legend(
         } else {
             focus.text(prn, t.ink, t)
         };
-        let value = value_text(line.and_then(|l| l.value(pane.cursor())), decimals);
+        let reading = line.and_then(|l| l.value(pane.cursor()));
+        let weak = reading.is_some()
+            && pane.display_run().is_some_and(|r| {
+                crate::workbench::locked::weak_cn0_at(&r.epochs, pane.cursor(), prn).is_some()
+            });
+        let value = value_text(reading, decimals);
         let name = format!("G{prn:02}");
-        let detail = format!("{name}  {value} {}", pane.diagnostics.metric.unit());
+        let mut detail = format!("{name}  {value} {}", pane.diagnostics.metric.unit());
+        if weak {
+            detail.push_str(" · ");
+            detail.push_str(&i18n::tr("Weak tracking"));
+        }
         let mut select = prn_button(side, t, prefix, prn, active)
             .w(width)
             .min_w(width)
@@ -331,9 +340,11 @@ pub(in crate::workbench::diagnostics) fn tracking_legend(
         if show_values {
             select = select.child(
                 label(
-                    value,
+                    if weak { format!("{value}*") } else { value },
                     super::axis::FONT,
-                    if visible && active {
+                    if weak {
+                        t.amber
+                    } else if visible && active {
                         ink
                     } else if visible {
                         t.muted

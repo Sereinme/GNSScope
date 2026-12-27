@@ -4,6 +4,8 @@
 
 本页记录 `dev/0.8.7` 的候选包及源码复验。验收时的公开稳定版为 [0.8.6](https://github.com/Sereinme/GNSScope/releases/tag/v0.8.6)。候选包和正式包可能同名，请按对应构建分别校验。发行说明中的 0.8.7 标签和下载链接待正式发布后核验。
 
+**候选构建后的修复**见 [GPS L1 C/A 跟踪相关峰与九星 C/N₀ 复验](tracking.md)。下列四平台候选包生成于该修复之前。该页单独记录修复后的本地构建、实录和界面截图。
+
 [信号与定位证据](#信号与定位证据) · [原有 GPS 信号](#三种原有-gps-信号) · [桌面与归档](#源码桌面与归档) · [候选包校验值](#候选构建与校验值) · [升级与回退](#预设升级与回退) · [未覆盖项](#未覆盖项)
 
 **Candidate scope.** The workbench processes one signal family per run. BeiDou B1I produced fixes on two sky recordings. GPS L1C positioning was tested in a moving-receiver simulation. The available L1C sky recording established tracking and overlay synchronization only. The external Skydel simulation provided 72 independently checked frames, all with inconsistent broadcast timing. The receiver withheld all ranges on that input.
@@ -30,6 +32,7 @@
 | 输入与检查 | 结果 |
 | --- | --- |
 | L1 C/A，CTTC 和 LabSat 4 | 各用四种执行组合。CTTC 3,869 条观测、810 历元、750 次收敛，首次定位 25.1 s。LabSat 4 为 827 条、99 历元、63 次收敛，首次定位 47 s。各自的有序观测、事件、定位和最终状态摘要相同 |
+| [L1 C/A，跟踪页与 C/N₀](tracking.md) | 修复后源码复验。LabSat 4 首次九星锁定后，1,318 个保存历元共 11,862 个 C/N₀ 读数，缺测 0 个，弱跟踪 359 个，确认失锁 0 次。多星与单星页显示同一积分窗的实测相关峰 |
 | [L1 C/A，五星运动仿真](../0.8.4/l1-dynamic.md) | 候选包读取原生 LS4，49–299 s 共 251 个定位历元，三维位置和速度误差的均方根为 5.361 m 和 0.0200 m/s |
 | L2C，LabSat 4 | 549 历元、4,392 行、每行精确核对 48 项字段，33 项负例通过。S4 独立核对 64 帧、2,672 条伪距和 334 次定位 |
 | [L2C，TEX-CUP 实录](cnav.md#tex-cup-重捕与天线真值) | 1,500 历元、934 次定位与速度全部对照独立天线真值。重捕时少了 19 行提前公布的锁定。99,400 个 CM 符号和 10,481 行共有记录均与基线相同 |

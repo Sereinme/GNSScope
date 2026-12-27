@@ -364,6 +364,7 @@ fn readout(m: &Model, index: usize, prn: u8, focus: SatelliteFocus) -> El {
     let t = m.t;
     let value = m.hist.series[index].get(m.cursor).copied().flatten();
     let (text, ink) = match value {
+        Some(v) if m.sat(prn).is_none() => (format!("{v:.1}*"), t.amber),
         Some(v) => (
             number(Some(f64::from(v)), 1),
             focus.text(prn, satellite_color(prn, t), t),
@@ -371,10 +372,15 @@ fn readout(m: &Model, index: usize, prn: u8, focus: SatelliteFocus) -> El {
         None if m.lost_at_cursor[usize::from(prn)] => ("LOST".to_owned(), t.danger),
         None => ("—".to_owned(), t.quiet),
     };
-    label(text, if focus.muted(prn) { MONO } else { READING }, ink)
+    let reading = label(text, if focus.muted(prn) { MONO } else { READING }, ink)
         .key(format!("cn0-read-g{prn:02}"))
         .w(READ)
-        .align(Align::End)
+        .align(Align::End);
+    if value.is_some() && m.sat(prn).is_none() {
+        reading.help(crate::i18n::tr("Weak tracking"))
+    } else {
+        reading
+    }
 }
 
 fn rows(m: &Model, layout: &ListLayout) -> El {
@@ -562,6 +568,7 @@ fn overlay(m: &Model, layout: &ListLayout) -> El {
         let value = m.hist.series[index].get(m.cursor).copied().flatten();
         let focused = m.cn0_focus.selected(prn);
         let level = value.map_or_else(|| "—".to_owned(), |v| format!("{v:.1}"));
+        let weak = value.is_some() && m.sat(prn).is_none();
         let ink = m.cn0_focus.text(prn, t.ink, t);
         let chip = choice_chip(t, focused)
             .key(format!("cn0-chip-g{prn:02}"))
@@ -569,18 +576,33 @@ fn overlay(m: &Model, layout: &ListLayout) -> El {
             .a11y_value(format!("{level} dB-Hz"))
             .w(CHIP_WIDTH)
             .px(ITEM_GAP)
-            .child(dot(m.cn0_focus.ink(prn, satellite_color(prn, t), t)))
+            .child(if weak {
+                label("*", AXIS_LABEL, t.amber)
+            } else {
+                dot(m.cn0_focus.ink(prn, satellite_color(prn, t), t))
+            })
             .child(label(format!("G{prn:02}"), MONO, ink))
             // Keep the space for a two-digit reading through a loss of lock.
             .child(
                 label(
                     level,
                     AXIS_LABEL,
-                    if value.is_some() { ink } else { t.quiet },
+                    if weak {
+                        t.amber
+                    } else if value.is_some() {
+                        ink
+                    } else {
+                        t.quiet
+                    },
                 )
                 .min_w(27.)
                 .align(Align::End),
             );
+        let chip = if weak {
+            chip.help(crate::i18n::tr("Weak tracking"))
+        } else {
+            chip
+        };
         chips = chips.child(activate_button(chip, move |state, tx| {
             toggle_focus(state, prn, tx)
         }));

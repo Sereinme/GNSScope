@@ -178,11 +178,16 @@ fn loss_and_recovery_require_confirmed_lock_and_ignore_suspect_and_reacq_events(
         marks,
         [(6, true, false), (9, false, true), (10, true, true)]
     );
-    for i in [1, 2, 4, 7, 8] {
+    for i in [1, 2, 7, 8] {
         assert_eq!(data.epochs[i].sample.nav, Nav::Unlocked);
         assert_eq!(data.epochs[i].sample.values, [None; 4]);
         assert_eq!(data.epochs[i].sample.iode, None);
     }
+    let weak = data.epochs[4].sample;
+    assert_eq!(weak.nav, Nav::Suspect);
+    assert!(weak.values[0].is_some());
+    assert_eq!(weak.values[1..], [None; 3]);
+    assert_eq!(weak.iode, None);
     assert_eq!(data.epochs[6].sample.nav, Nav::Lost);
     assert_eq!(data.epochs[9].sample.nav, Nav::Ephemeris);
     let last = data.navigation.last().unwrap();
@@ -280,10 +285,11 @@ fn sparse_recording_hover_and_seek_use_the_same_nearest_snapshot() {
     tap(&mut rt, TOGGLE);
     rt.update(|s, _| s.diagnostics.single_tracking.x = Some(Span::new(54.3, 54.8)));
     rt.frame(0.2);
+    let peak = element(&rt, "correlator-plot").rect;
     for (i, (hover, time, expected)) in [
         (54.34, "54.304 s", "40.0"),
         (54.44, "54.451 s", "41.0"),
-        (54.49, "54.463 s", "—"),
+        (54.49, "54.463 s", "42.0"),
         (54.61, "54.598 s", "43.0"),
         (54.72, "54.745 s", "44.0"),
     ]
@@ -295,9 +301,30 @@ fn sparse_recording_hover_and_seek_use_the_same_nearest_snapshot() {
         rt.frame(0.02);
         assert_eq!(value(&rt, "tracking-single-time-value"), time);
         assert_eq!(value(&rt, "tracking-single-cn0-value"), expected);
+        if i == 2 {
+            assert_eq!(value(&rt, "tracking-single-nav-value"), "Weak tracking");
+        }
         click(&mut rt, p);
         assert_eq!(rt.state.cursor(), i);
+        assert_eq!(element(&rt, "correlator-plot").rect, peak);
     }
+
+    rt.update(|s, _| {
+        let epoch = &mut s.run.as_mut().unwrap().epochs[2];
+        epoch
+            .telemetry
+            .satellites
+            .iter_mut()
+            .find(|s| s.prn == 31)
+            .unwrap()
+            .cn0 = None;
+        s.select(2);
+        s.diagnostics.single_tracking.clear_pointer();
+    });
+    rt.frame(0.2);
+    assert_eq!(value(&rt, "tracking-single-cn0-value"), "—");
+    assert_eq!(value(&rt, "tracking-single-nav-value"), "Weak tracking");
+    assert_eq!(element(&rt, "correlator-plot").rect, peak);
 
     let viewport = element(&rt, "Tracking").rect;
     let panel = element(&rt, "tracking-single-panel").rect;
@@ -350,13 +377,24 @@ fn tracking_uses_flat_sections_and_stable_prn_targets() {
         let multi = element(&rt, "tracking-history-panel");
         let dock = element(&rt, "analysis-dock").rect;
         let channels = element(&rt, "tracking-channels");
+        let peak = element(&rt, "tracking-correlator");
+        assert_eq!(channels.rect[1], peak.rect[1]);
+        assert_eq!(channels.rect[0], dock[0]);
+        assert_eq!(multi.rect[0], dock[0]);
+        assert_eq!(multi.rect[2], dock[2]);
+        assert_eq!(
+            peak.rect[0],
+            channels.rect[0] + channels.rect[2] + SECTION_RULE
+        );
+        assert_eq!(peak.rect[0] + peak.rect[2], dock[0] + dock[2]);
+        let plot = element(&rt, "correlator-plot");
+        assert_eq!(plot.rect[0], peak.rect[0] + INSET);
+        assert_eq!(plot.rect, plot.visible);
         assert_eq!(
             channels.rect[1] - multi.rect[1] - multi.rect[3],
             SECTION_RULE
         );
-        for section in [&multi, &channels] {
-            assert_eq!(section.rect[0], dock[0]);
-            assert_eq!(section.rect[2], dock[2]);
+        for section in [&multi, &channels, &peak] {
             assert_eq!(section.fill, Color::TRANSPARENT);
             assert!(section.border_color.is_none());
             assert_eq!(section.radius, 0.);
@@ -367,7 +405,6 @@ fn tracking_uses_flat_sections_and_stable_prn_targets() {
             "tracking-prn",
             "tracking-history-plot-panel",
             "tracking-table",
-            "correlator-plot",
         ] {
             assert_eq!(element(&rt, key).rect[0], multi_left, "{key}");
         }
@@ -411,6 +448,10 @@ fn tracking_uses_flat_sections_and_stable_prn_targets() {
         tap(&mut rt, TOGGLE);
         rt.frame(0.2);
         let panel = element(&rt, "tracking-single-panel");
+        let profile = element(&rt, "correlator-plot");
+        assert_eq!(profile.rect, profile.visible);
+        assert!(profile.rect[0] > panel.rect[0] + panel.rect[2]);
+        assert!(rt.find("profile-delta-ratio").is_some());
         assert_eq!(panel.radius, 0.);
         assert_eq!(panel.border_color, multi.border_color);
         let left = panel.rect[0] + INSET;
@@ -491,6 +532,8 @@ fn hover_seek_zoom_and_prn_switch_share_the_live_readout() {
     }
     click(&mut rt, shifted);
     assert_eq!(rt.state.cursor(), 52);
+    assert!(rt.find("profile-gap").is_some());
+    assert!(rt.find("correlator-plot").is_none());
     assert!(!rt.state.transport.playing);
     let end = point(&rt, 6.42, 1.5);
     rt.pointer_down(shifted.0, shifted.1);
@@ -573,6 +616,10 @@ fn default_viewport_shows_the_canvas_and_narrow_viewport_scrolls_to_navigation()
                 rt.state.diagnostics.single_tracking.controls_height
             );
             assert_eq!(canvas.visible[3], canvas.rect[3]);
+            for key in ["correlator-plot", "profile-delta-ratio"] {
+                let item = element(&rt, key);
+                assert_eq!(item.visible, item.rect, "{size:?} {key}");
+            }
             assert!(canvas.rect[3] > MIN_HEIGHT);
             let expected = canvas.rect[1] + 3.0 * lane_height(canvas.rect[3]) + PLOT_PAD;
             let tick = element(&rt, "tracking-single-dll-error-max").rect;
@@ -584,10 +631,17 @@ fn default_viewport_shows_the_canvas_and_narrow_viewport_scrolls_to_navigation()
             assert!(viewport.scroll_axes[1]);
             let [x, y, _, h] = viewport.rect;
             rt.pointer_move(x + 15.0, y + h / 2.0);
-            rt.wheel_event(WheelEvent::new(0., -450.).at(x + 15.0, y + h / 2.0));
+            rt.wheel_event(WheelEvent::new(0., -h / 2.).at(x + 15.0, y + h / 2.0));
             rt.frame(0.4);
             let nav = element(&rt, "tracking-single-nav-value");
             assert_eq!(nav.visible[3], nav.rect[3], "{nav:?}");
+            let top = element(&rt, "correlator-plot").rect[1];
+            rt.wheel_event(WheelEvent::new(0., y + 8. - top).at(x + 15., y + h / 2.));
+            rt.frame(0.4);
+            for key in ["correlator-plot", "profile-delta-ratio"] {
+                let item = element(&rt, key);
+                assert_eq!(item.visible, item.rect, "{key}");
+            }
         }
     }
 }

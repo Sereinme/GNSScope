@@ -99,6 +99,18 @@ fn observations(telemetry: &Telemetry, focus: Option<u8>) -> Values {
     counts
 }
 
+// Only the selected PRN can expose an unqualified reading. Availability
+// across satellites continues to count confirmed observations exclusively.
+fn at_cursor(epochs: &[Epoch], index: usize, focus: Option<u8>) -> Values {
+    let mut values = observations(&epochs[index].telemetry, focus);
+    if let Some(prn) = focus
+        && values[Metric::Cn0 as usize].is_none()
+    {
+        values[Metric::Cn0 as usize] = locked::weak_cn0_at(epochs, index, prn);
+    }
+    values
+}
+
 #[derive(Clone, Copy)]
 struct Window {
     // Sample coordinates. Convert to seconds only for the tick labels.
@@ -163,7 +175,7 @@ fn snapshots(epochs: &[Epoch], window: Window, focus: Option<u8>) -> Vec<Snapsho
         .map(|(offset, epoch)| Snapshot {
             index: first + offset,
             start_sample: epoch.start_sample,
-            values: observations(&epoch.telemetry, focus),
+            values: at_cursor(epochs, first + offset, focus),
         })
         .collect()
 }
@@ -201,7 +213,13 @@ pub(super) fn view(state: &crate::workspace::Analysis<'_>, m: &Model) -> El {
                 .choose("Satellites per metric", "各指标可用卫星数")
                 .to_owned()
         },
-        |prn| format!("G{prn:02}"),
+        |prn| {
+            if locked::weak_cn0_at(m.epochs, m.cursor, prn).is_some() {
+                format!("G{prn:02} · {}", crate::i18n::tr("Weak tracking"))
+            } else {
+                format!("G{prn:02}")
+            }
+        },
     );
     let frame = analysis_section("observations-history").child(heading(
         t,
@@ -220,7 +238,7 @@ pub(super) fn view(state: &crate::workspace::Analysis<'_>, m: &Model) -> El {
     let start_sample = m.epochs[m.cursor].start_sample;
     let window = Window::at_cursor(end, start_sample as f64, state.transport.level);
     let history = Arc::new(snapshots(m.epochs, window, focus));
-    let current = observations(&m.epochs[m.cursor].telemetry, focus);
+    let current = at_cursor(m.epochs, m.cursor, focus);
     let cards = Metric::ALL.map(|metric| {
         plot(
             metric,

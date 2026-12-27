@@ -372,7 +372,9 @@ impl DllPllTracking {
     fn set_absolute_bit_boundary(&mut self, boundary: usize) {
         self.bit_boundary = Some(boundary % 20);
         self.cn0_prompt_buffer.clear();
-        self.cn0_smoothed_db_hz = None;
+        // Bit synchronization does not interrupt tracking. Keep reporting this
+        // tracker's estimate while we accumulate the first aligned window.
+        // Admission still waits for a complete window, as on a cold start.
         self.health_metrics_initialized = false;
     }
 
@@ -534,8 +536,12 @@ impl DllPllTracking {
             self.cn0_prompt_buffer.pop_front();
         }
         self.cn0_prompt_buffer.push_back(prompt);
-        self.health_metrics_initialized =
-            self.health_metrics_initialized || self.cn0_prompt_buffer.len() >= cn0_samples;
+        if !self.health_metrics_initialized && self.cn0_prompt_buffer.len() == cn0_samples {
+            // Do not mix a pre-sync estimate into the aligned smoother or
+            // retain it if the first complete window has no usable power.
+            self.cn0_smoothed_db_hz = None;
+            self.health_metrics_initialized = true;
+        }
 
         if let Some(cn0_db_hz) = self.compute_cn0_nwpr() {
             let alpha = self.config.cn0_smoother_alpha.clamp(0.0, 1.0);
@@ -806,6 +812,49 @@ mod tests {
             (second_bit_cn0 - 50.0).abs() < 1.0,
             "second bit C/N0 = {second_bit_cn0:.3}"
         );
+    }
+
+    #[test]
+    fn cn0_realigns_without_a_dropout_or_carrying_bias_into_the_first_bit() {
+        let make = || DllPllTracking::new(0, 0.0, 0.0, TrackingConfig::default(), 0);
+        let mut tracker = make();
+        let mut fresh = make();
+        let mut silent = make();
+        let prompt =
+            |i: u8, noise: f64| Complex::new(1., if i.is_multiple_of(2) { noise } else { -noise });
+        for i in 0..20 {
+            for t in [&mut tracker, &mut silent] {
+                t.update_cn0(prompt(i, 0.1));
+            }
+        }
+        let before = tracker.compute_cn0();
+        assert!(before > 0.);
+        for t in [&mut tracker, &mut silent, &mut fresh] {
+            t.set_bit_boundary_from_sync(7, 10);
+        }
+        // First a partial bit, then a complete one with the opposite polarity.
+        for i in 1..40 {
+            for t in [&mut tracker, &mut silent, &mut fresh] {
+                t.ms_within_bit = i % 20;
+            }
+            let p = if i < 20 {
+                prompt(i, 0.1)
+            } else {
+                -prompt(i, 0.3)
+            };
+            tracker.update_cn0(p);
+            fresh.update_cn0(p);
+            silent.update_cn0(Complex::default());
+            if i < 39 {
+                assert!(!tracker.health_metrics_ready());
+                assert_eq!(tracker.compute_cn0(), before);
+                assert_eq!(fresh.compute_cn0(), 0.);
+            }
+        }
+        assert!(tracker.health_metrics_ready());
+        assert!(tracker.compute_cn0() > 0. && tracker.compute_cn0() < before);
+        assert_eq!(tracker.compute_cn0(), fresh.compute_cn0());
+        assert_eq!(silent.compute_cn0(), 0.);
     }
 
     #[test]

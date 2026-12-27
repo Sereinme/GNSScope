@@ -70,10 +70,15 @@ pub(in crate::workbench) fn tracking(
     context: Context,
     prn: u8,
 ) -> [TrackingValue; 4] {
-    let current = run
+    let mut current = run
         .epochs
         .get(context.index)
         .map_or([None; 4], |epoch| measurements(epoch, prn));
+    // A weak reading belongs only to this cursor. The separate last-valid
+    // rows below still search confirmed snapshots exclusively.
+    if let Some(value) = locked::weak_cn0_at(&run.epochs, context.index, prn) {
+        current[Metric::Cn0 as usize] = Some(value as f32);
+    }
     let l = state.ui.language;
     let mut values = std::array::from_fn(|i| {
         let metric = Metric::ALL[i];
