@@ -175,6 +175,7 @@ pub(super) fn summary(s: &State, e: &Epoch, t: Theme) -> El {
         ("l2c-ecef", "ECEF"),
         ("l2c-velocity", l.choose("Velocity", "速度")),
         ("l2c-time", "GPS"),
+        ("l2c-utc", "UTC"),
         ("l2c-clock", l.choose("Clock", "钟差")),
         ("l2c-dop", "DOP"),
         ("l2c-quality", "RMS"),

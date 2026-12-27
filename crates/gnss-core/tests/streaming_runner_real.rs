@@ -252,6 +252,15 @@ fn test_streaming_runner_complete_real_pvt_stream_matches_serial_and_parallel() 
     let (parallel_outputs, parallel_counts) = run(true);
 
     assert!(!serial_outputs.is_empty(), "CTTC must produce PVT outputs");
+    for fix in serial_outputs.iter().filter(|o| o.quality.converged) {
+        assert_eq!(fix.time.gps_week, Some(1734));
+        assert_eq!(fix.time.week_ambiguity, None);
+        let utc = fix.time.utc.expect("CTTC RINEX clock");
+        assert_eq!((utc.year, utc.month, utc.day, utc.hour), (2013, 4, 4, 6));
+        let sow = fix.time.corrected_gps_time_sow.unwrap();
+        let utc_day = 6. * 3600. + f64::from(utc.minute) * 60. + utc.second;
+        assert!((sow - 4. * 86400. - 16. - utc_day).abs() < 1e-9);
+    }
     assert_eq!(serial_counts, parallel_counts);
     assert_eq!(serial_outputs, parallel_outputs);
 }

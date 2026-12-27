@@ -43,7 +43,7 @@ pub fn normalize_gps_time(week: u16, sow: f64) -> Option<GpsTime> {
         return None;
     }
     let week_delta = (sow / GPS_WEEK_SECONDS).floor() as i64;
-    let normalized_week = i64::from(week) + week_delta;
+    let normalized_week = i64::from(week).checked_add(week_delta)?;
     if !(0..=i64::from(u16::MAX)).contains(&normalized_week) {
         return None;
     }
@@ -53,19 +53,34 @@ pub fn normalize_gps_time(week: u16, sow: f64) -> Option<GpsTime> {
     })
 }
 
+/// BDT started on 2006-01-01 UTC, at GPS week 1356, SOW 14.
+pub fn bdt_to_gps_time(week: u16, sow: f64) -> Option<GpsTime> {
+    normalize_gps_time(week.checked_add(1356)?, sow + 14.)
+}
+
+/// POSIX repeats the following midnight during an inserted second. Preserve
+/// 23:59:60 in the calendar value so that UTC labels remain unambiguous.
 pub fn gps_time_to_utc(week: u16, sow: f64) -> Option<(f64, UtcDateTime)> {
     let gps = normalize_gps_time(week, sow)?;
-    let gps_unix_seconds =
-        GPS_EPOCH_UNIX_SECONDS + f64::from(gps.week) * GPS_WEEK_SECONDS + gps.sow;
-    let leap_seconds = LEAP_SECONDS
-        .iter()
-        .find_map(|&(year, month, day, offset)| {
-            let transition_utc = unix_seconds_at_utc_midnight(year, month, day) as f64;
-            (gps_unix_seconds >= transition_utc + f64::from(offset)).then_some(offset)
-        })
-        .unwrap_or(0);
-    let utc_unix_seconds = gps_unix_seconds - f64::from(leap_seconds);
-    Some((utc_unix_seconds, utc_date_time_from_unix(utc_unix_seconds)))
+    let whole = GPS_EPOCH_UNIX_SECONDS + f64::from(gps.week) * GPS_WEEK_SECONDS + gps.sow.floor();
+    let fraction = gps.sow.fract();
+    let mut unix = whole;
+    for &(year, month, day, offset) in LEAP_SECONDS {
+        let midnight = unix_seconds_at_utc_midnight(year, month, day) as f64;
+        let transition = midnight + f64::from(offset);
+        if whole == transition - 1. {
+            let mut utc = utc_date_time_from_unix(midnight - 1.);
+            utc.second = 60. + fraction;
+            return Some((midnight + fraction, utc));
+        }
+        if whole >= transition {
+            unix -= f64::from(offset);
+            break;
+        }
+    }
+    let mut utc = utc_date_time_from_unix(unix);
+    utc.second += fraction;
+    Some((unix + fraction, utc))
 }
 
 fn unix_seconds_at_utc_midnight(year: i32, month: u8, day: u8) -> i64 {
@@ -139,5 +154,41 @@ mod tests {
                 sow: 604_799.75,
             })
         );
+    }
+
+    #[test]
+    fn bdt_epoch_and_both_sides_of_the_2016_leap_second() {
+        let epoch = bdt_to_gps_time(0, 0.).unwrap();
+        assert_eq!(
+            epoch,
+            GpsTime {
+                week: 1356,
+                sow: 14.
+            }
+        );
+        let (_, utc) = gps_time_to_utc(epoch.week, epoch.sow).unwrap();
+        assert_eq!((utc.year, utc.month, utc.day, utc.second), (2006, 1, 1, 0.));
+        assert_eq!(
+            bdt_to_gps_time(573, 604_799.5),
+            Some(GpsTime {
+                week: 1930,
+                sow: 13.5
+            })
+        );
+        for (sow, day, h, m, sec) in [
+            (16.75, 31, 23, 59, 59.75),
+            (17.25, 31, 23, 59, 60.25),
+            (18., 1, 0, 0, 0.),
+        ] {
+            let (_, utc) = gps_time_to_utc(1930, sow).unwrap();
+            assert_eq!(
+                (utc.day, utc.hour, utc.minute, utc.second),
+                (day, h, m, sec)
+            );
+            let gps = bdt_to_gps_time(574, sow - 14.).unwrap();
+            assert_eq!(gps_time_to_utc(gps.week, gps.sow).unwrap().1, utc);
+        }
+        assert_eq!(bdt_to_gps_time(u16::MAX, 0.), None);
+        assert_eq!(gps_time_to_utc(1, f64::MAX), None);
     }
 }

@@ -222,6 +222,8 @@ pub struct Settings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cnav_admission: Option<CnavAdmission>,
     pub initial_position_lla_deg_m: Option<[f64; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gps_week_rollover_reference: Option<u16>,
     pub enable_carrier_smoothing: bool,
     pub enable_kalman: bool,
     pub enable_integer_ms_ambiguity_resolution: bool,
@@ -270,6 +272,7 @@ impl Default for Settings {
             cnav_admission: None,
             sample_rate_hz: 4_000_000,
             initial_position_lla_deg_m: None,
+            gps_week_rollover_reference: None,
             enable_carrier_smoothing: false,
             enable_kalman: false,
             enable_integer_ms_ambiguity_resolution: false,
@@ -534,6 +537,7 @@ impl Settings {
         config.rinex_nav.auto_discover_colocated = self.auto_discover_colocated_nav;
         config.rinex_nav.use_environment = self.use_rinex_nav_environment;
         let pvt = &mut config.continuous_pvt;
+        pvt.gps_week_rollover_reference = self.gps_week_rollover_reference;
         pvt.hatch = self.enable_carrier_smoothing.then(Default::default);
         pvt.kalman = self.enable_kalman.then(Default::default);
         pvt.integer_ms_ambiguity = self
@@ -601,6 +605,10 @@ impl Settings {
             Field::MinCn0 => self.min_cn0.to_string(),
             Field::Probation => self.probation_epochs.to_string(),
             Field::Pvt => self.pvt_output_rate_ms.to_string(),
+            Field::Week => self
+                .gps_week_rollover_reference
+                .map(|w| w.to_string())
+                .unwrap_or_default(),
             Field::Rate => (self.sample_rate_hz as f64 / 1000.0).to_string(),
             Field::If => self.intermediate_frequency_hz.to_string(),
             Field::Duration => self.duration_ms.to_string(),
@@ -648,6 +656,7 @@ pub enum Field {
     Coherence,
     Confirmation,
     LossPeriods,
+    Week,
 }
 
 impl Field {
@@ -794,11 +803,12 @@ impl Field {
                 TrackingPower,
             ],
             (Signal::L2c | Signal::L5, 3) => &[Pvt, RangeCn0, FixSatellites, VelocityResidual],
+            (Signal::L1, 3) => &[Pvt, Week],
             (_, 0..=3) => Self::GROUPS[index].1,
             _ => &[],
         }
     }
-    pub const ALL: [Field; 30] = [
+    pub const ALL: [Field; 31] = [
         Self::Rate,
         Self::If,
         Self::Duration,
@@ -829,6 +839,7 @@ impl Field {
         Self::Coherence,
         Self::Confirmation,
         Self::LossPeriods,
+        Self::Week,
     ];
 
     pub fn info(self) -> (&'static str, &'static str, &'static str) {
@@ -853,6 +864,7 @@ impl Field {
             Self::MinCn0 => ("min-cn0", "Min C/N0", "dBHz"),
             Self::Probation => ("probation-epochs", "Probation", "ms"),
             Self::Pvt => ("pvt-output-rate-ms", "PVT interval", "ms"),
+            Self::Week => ("gps-week-reference", "GPS reference week", ""),
             Self::Rate => ("sample-rate", "Sample rate", "kSps"),
             Self::If => ("intermediate-frequency", "IF offset", "Hz"),
             Self::Duration => ("duration", "Analysis window", "ms"),
@@ -873,6 +885,7 @@ const SAMPLE_RATE_KSPS: std::ops::RangeInclusive<usize> = 1_023..=24_000;
 
 #[derive(Default)]
 pub(crate) struct PanelState {
+    pub l5_policy_open: bool,
     pub history_closed: bool,
     pub search_open: bool,
     pub queue_closed: bool,
@@ -1262,7 +1275,12 @@ impl Draft {
         if !(1..=60000).contains(&pvt_output_rate_ms) {
             return Err("PVT interval must be 1–60000.".into());
         }
+        let gps_week_rollover_reference =
+            (!self.inputs[Field::Week as usize].text.trim().is_empty())
+                .then(|| parse(self, Field::Week))
+                .transpose()?;
         Ok(Settings {
+            gps_week_rollover_reference,
             component_prns: None,
             component_tuning: None,
             has_cnav_search: false,

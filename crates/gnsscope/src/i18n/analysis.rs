@@ -114,6 +114,17 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "│ run mean" => "│ 平均值",
         "│ run peak" => "│ 峰值",
         "GPS week" => "GPS 周",
+        "10-bit" => "10 位",
+        "Need reference week" => "需参考周",
+        "Week conflict" => "周号冲突",
+        "Solution time was not recorded." => "此记录未保存解算时间。",
+        "UTC at the clock-corrected solution epoch." => "扣除接收机钟差后的解算历元 UTC 时间。",
+        "The week sources disagree or the reference is ambiguous. Check the navigation file and GPS reference week." => {
+            "周号不一致或参考周有歧义。请核对导航文件和 GPS 参考周。"
+        }
+        "LNAV repeats every 1024 weeks. Set GPS reference week under PVT in a new run to resolve UTC." => {
+            "LNAV 周号每 1024 周重复一次。请在新任务的 PVT 分组中填写 GPS 参考周，重新解算以确定 UTC。"
+        }
         "GPS SOW" => "GPS 周内秒",
         "GPS TOD" => "GPS 日内时",
         "LATITUDE" | "Latitude" => "纬度",

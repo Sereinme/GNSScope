@@ -75,7 +75,8 @@ def check_screen(tree, epochs, index, zh, scheme, playing=False):
     require(s['play']['help'].startswith(help_text), f'Unexpected transport {s["play"]["help"]}')
     viewport = s['l2c-scroll']['rect']
     for key in ('play', 'cursor-time', 'receiver-status', 'l2c-first', 'l2c-prev', 'l2c-next', 'l2c-last',
-                'l2c-status', 'l2c-export', 'l2c-position', 'l2c-velocity', 'l2c-clock', 'l2c-dop', 'l2c-quality'):
+                'l2c-status', 'l2c-export', 'l2c-position', 'l2c-velocity', 'l2c-time', 'l2c-utc',
+                'l2c-clock', 'l2c-dop', 'l2c-quality'):
         require(inside(s[key]['rect'], viewport), f'{key} clipped: {s[key]["rect"]} in {viewport}')
     pvt['check_view'](labels, epoch)
     check_satellites(tree, epoch, zh, tree['viewport'][0] == 540)

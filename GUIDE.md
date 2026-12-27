@@ -88,6 +88,17 @@ You can pause, resume or queue analyses and save receiver settings as JSON prese
 
 If a cold start shows **Need 5 sats**, four satellites survived the position checks and there is no usable position prior. Wait for another satellite or rerun with a reliable approximate position. A continuing fix can still use four satellites. After a complete loss of ranges, the receiver checks the start conditions again. [Dynamic timing tests](docs/validation/0.8.4/l1-dynamic.md)
 
+### Read the GPS week and UTC
+
+In 0.8.8, all five signal families can show **UTC** to the millisecond for the selected fix. The receiver removes its clock bias before conversion. BeiDou B1I also shows BeiDou time (BDT). For L1 C/A, open **Overview → PVT solution** and look below GPS week and seconds of week (SOW). Several replay snapshots may share a fix. **Fix age** gives the time between that fix and the cursor.
+
+L1 C/A broadcasts only the low 10 bits of the GPS week in LNAV. They repeat every 1024 weeks. The receiver can solve for position and SOW while the calendar date remains ambiguous.
+
+- If you see `387 (10-bit)` and **Need reference week**, use a trusted recording date to enter a full GPS week within 511 weeks of the recording under **Configuration → L1 C/A → PVT → GPS ref. week**. For a completed run, choose **Copy to draft**, then start a new analysis. A matching RINEX navigation file can also supply the full week when fallback is enabled.
+- Leave the field blank if the date is unknown. An incorrect reference can shift the date by 1024 weeks. If you see **Week conflict**, check the reference and navigation file. The position and SOW remain available. A dash indicates a missing reading.
+
+In the [recording comparison](docs/validation/0.8.8/configuration.md#定位历元与-utc), the explicit reference `2435` resolves the broadcast value `387` to week `2435`. This reference is specific to the example. GNSScope never guesses the week from the computer clock, file modification time or another signal's results.
+
 ### Import a LabSat 4 recording
 
 Keep `drive.LS4` and `drive.ini` together. Choose the `.LS4` file in **New analysis**. Check the signal, **LS4 · Int8 I/Q**, sample rate and IF offset before starting. L2C opens in multi-satellite positioning mode by default. Select the CM diagnostic for a single satellite. The L2C and L5 rates and IF limits below also apply to unpacked samples.
@@ -118,7 +129,7 @@ Completed runs retain their selection and cursor with the IQ offline. **Copy to 
 
 ### Configure the L2C and L5 receivers
 
-Choose **L2C** or **L5** in **Configuration**. Set **Analysis window** to 0 for the whole recording or enter a duration in milliseconds from the start of the file. Set **PRN** to 0 for all satellites or 1–32 to inspect one channel. A single satellite cannot supply a position. L2C also has a separate CM diagnostic mode. The following defaults apply to the CNAV receivers.
+Choose **L2C** or **L5** in **Configuration**. Set **Analysis window** to 0 for the whole recording or enter a duration in milliseconds from the start of the file. Set **PRN** to 0 for all satellites or 1–32 to inspect one channel. A single satellite cannot supply a position. In 0.8.8, use **L2C → Input → Mode** to switch between **Multi-SV** positioning and **CM diagnostic**. The following defaults apply to the CNAV receivers.
 
 Starting in 0.8.7 both positioning modes accept interleaved **I/Q** or **I only** with signed `Int8` or little-endian `Int16 LE`. Without an INI, choose the recorded layout and encoding, enter the original rate in whole kSps and set the signed IF in Hz to the carrier frequency minus the recording center frequency. The default is zero-IF interleaved `Int8`. Each I/Q pair or real value counts as one file sample.
 
@@ -176,7 +187,7 @@ To see how weak satellites affect a fix, raise only **Min range C/N₀**. Compar
 
 ### Inspect GPS L5 and compare three bands
 
-Select **L5 → L5 health policy** in **Configuration**. All three settings wait for a valid MT10 from each satellite after acquisition or reacquisition. A zero health bit means healthy.
+Select **L5 → Input → L5 health policy** in **Configuration**. In the 0.8.8 dropdown, use the arrow keys to move, `Enter` to confirm or `Esc` to cancel. All three settings wait for a valid MT10 from each satellite after acquisition or reacquisition. A zero health bit means healthy.
 
 | Policy | Health requirement |
 | --- | --- |

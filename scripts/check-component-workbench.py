@@ -1,6 +1,7 @@
 """Replay independently checked B1I/L1C inputs in a private Rune library."""
 import argparse
 from collections import defaultdict
+from datetime import datetime, timedelta
 from importlib import import_module
 import json
 from pathlib import Path
@@ -166,6 +167,19 @@ def exercise(app, case, rid, iq, folder):
     require(screen['component-'+sat]['role'] == 'radio' and screen['component-picker']['role'] == 'radiogroup'
             and screen['component-timeline']['role'] == 'slider' and 'config-prn' not in screen, case)
     require(('component-position' in screen) == bool(fixes) and ('component-pilot' in screen) == (sat[0] == 'G'), case)
+    # Use the independently checked system time, not the uncorrected receiver clock.
+    # FGI is from 2014, before the 2015 and 2016 leap seconds.
+    expected = '—'
+    if fixes:
+        last = ui.read_csv(folder/'parallel/epochs.csv')[-1]
+        bds = sat[0] == 'C'
+        scale = 'bdt' if bds else 'gps'
+        epoch = datetime(2006, 1, 1) if bds else datetime(1980, 1, 6)
+        offset = (2 if case == 'b1i-fgi-full' else 4) if bds else 18
+        utc = epoch + timedelta(weeks=int(last[scale+'_week']), seconds=-offset,
+                                milliseconds=round(float(last[scale+'_sow'])*1000))
+        expected = utc.isoformat(' ', timespec='milliseconds')
+    require(labels['component-utc'] == expected, (case, expected, labels['component-utc']))
     if case == 'l1c-skydel':
         skydel_labels(labels, sat, '120.000000', 12, 273)
     elif not fixes:

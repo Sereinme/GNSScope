@@ -29,9 +29,17 @@ timeline gestures and exports read the same stored sample indices. See the
 satellite can broadcast a healthy flag and still fail the timing check, as in
 the [external L1C simulation](validation/0.8.7/skydel.md).
 
+## Time of the selected fix
+
+The L1 C/A [PVT runner](../crates/gnss-core/src/pvt/continuous.rs) checks the ephemerides for the current pseudoranges. The LNAV week refers to subframe 1. Its HOW identifies the next subframe in six-second units. A RINEX GPS week refers to Toe and must agree with the calendar date of Toc, allowing adjacent weeks near rollover. The runner relates those epochs to reception before comparing week numbers. It then subtracts the selected solution's clock bias and normalizes across the week boundary. Conflicting weeks suppress absolute time while leaving the ranging and WLS inputs unchanged.
+
+The L1 C/A **GPS ref. week** field supplies an optional full week within 511 weeks of the recording. A 512-week tie is ambiguous. The run settings and version 18 presets retain `gps_week_rollover_reference`. A blank field preserves the previous preset format. Without a full week, `gps_week_mod_1024` records a consistent truncated solution week. `week_conflict` distinguishes contradictory evidence. Both are optional in older snapshots. The [shared readout](../crates/gnsscope/src/workbench/fix_time.rs) can display a unanimous raw broadcast week from an older snapshot without assigning a date or changing its contents.
+
+Overview, Position, Navigation and the Inspector follow the same saved solution epoch. L2C and L5 use corrected `gps_time`. L1C and B1I use `system` in their respective time scales. [BDT conversion](../crates/gnss-core/src/pvt/time.rs) adds 1356 weeks and 14 seconds to reach GPS time. For display the workbench rounds to milliseconds on the continuous GPS scale, then applies the leap-second table, including `23:59:60`. The timeline still measures elapsed time from each file's first sample.
+
 ## L2C and L5 receiver settings
 
-In **New analysis**, choose **L2C → Positioning** or **L5**. Both accept
+In **New analysis**, choose **L2C → Mode → Multi-SV** or **L5**. Both accept
 signed Int8 and little-endian Int16 in interleaved I/Q or I-only recordings.
 Packed `.LS4` requires a matching INI and one signed Int8 I/Q channel.
 Use integer kSps and a signed IF in Hz (carrier minus recording center).
@@ -105,8 +113,8 @@ and 2 for custom quality limits. Version 12 stores the original B1I and L1C sett
 
 The signal selector offers **L1 C/A**, **L1C**, **L2C**, **L5** and **B1I**. L2C carries navigation
 data on CM (civil moderate) and a pilot on CL (civil long). Selecting L2C or
-opening a recognized L2C recording defaults to multi-satellite **Positioning**.
-Choose **L2C → CM diagnostic** and a single PRN (1–32) for acquisition and
+opening a recognized L2C recording defaults to **Multi-SV** positioning.
+Choose **L2C → Mode → CM diagnostic** and a single PRN (1–32) for acquisition and
 tracking without ranging or positioning. Copying or rerunning a saved
 `GPS-L2CM` record retains its mode and PRN.
 
@@ -127,6 +135,8 @@ For new GPS-L2C records the satellite table shows `σρ (m)` next to the code re
 New snapshots carry a `sigma_column` flag so a new run with zero fixes still exports the trailing `sigma_m` column. A snapshot without the flag retains its original column set. Opening a prior recording never recomputes a weight from today's settings. The [export check](../scripts/check-l2c-export.py) compares each sample and satellite against the corresponding core result. Pass `--require-sigma` for the new format. `GPS-L2CM` keeps its single-satellite preview and original export format.
 
 ## Standalone GPS L5
+
+The [L5 health policy dropdown](../crates/gnsscope/src/workbench/config_view/policy.rs) and the L2C mode selector share the regular label weight and right edge of the layout and encoding controls. Opening the menu focuses the current policy. Escape restores focus without changing it. Completed runs show the saved value as a read-only row.
 
 Click **New analysis → Choose recording…**, select **L5** in **Configuration** and click **Start analysis**. The default input is signed interleaved `Int8` I/Q at 30.69 Msps and zero IF. The receiver uses Q5 pilot tracking and I5 CNAV without RINEX or an initial position.
 
@@ -644,8 +654,9 @@ the axis, PVT readings and satellite table stationary. Changing the mode or
 selecting a satellite on the sky plot or in the table reveals its entry in
 that pane. The sky plot reserves space for the selected satellite's readings.
 
-On the Position page the GPS and UTC values each
-have a 176 pt minimum width and move to separate lines when necessary.
+On the Position page the GPS and UTC values each have a 176 pt minimum width.
+GPS readings longer than 23 characters use 200 pt to fit the 10-bit week marker.
+The values move to separate lines when necessary.
 In a single column, six summary values sit in two aligned rows above the sky
 plot. Short viewports fit the labels beside the values when the example guide
 or a second pane reduces the available height.

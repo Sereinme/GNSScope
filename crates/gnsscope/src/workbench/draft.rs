@@ -19,7 +19,9 @@ impl Preset {
     fn new(receiver: Settings, format: IqFormat) -> Self {
         // Older builds must reject options they cannot reproduce.
         Self {
-            version: if receiver.components() {
+            version: if receiver.gps_week_rollover_reference.is_some() {
+                18
+            } else if receiver.components() {
                 17
             } else if receiver.cnav_admission.is_some() {
                 13 + u8::from(!receiver.l5_health_policy.strict())
@@ -75,9 +77,15 @@ impl Preset {
             }
             12 => self.receiver.components() && !self.int16 && !self.real,
             17 => self.receiver.components() && !(self.ls4 && (self.real || self.int16)),
+            18 => {
+                self.receiver.l1ca()
+                    && !self.receiver.has_cnav_search
+                    && !(self.ls4 && (self.real || self.int16))
+            }
             _ => false,
         };
         if !valid
+            || self.receiver.gps_week_rollover_reference.is_some() != (self.version == 18)
             || self.receiver.components() != matches!(self.version, 12 | 17)
             || self.receiver.component_tuning.is_some() != (self.version == 17)
             || (self.receiver.component_prns.is_some() && !self.receiver.components())
@@ -666,6 +674,10 @@ fn details(s: &State, t: Theme, mut body: El) -> El {
             "PVT interval",
             format!("{} ms", cfg.pvt_output_rate_ms),
         ))
+        .children(
+            cfg.gps_week_rollover_reference
+                .map(|week| line("GPS reference week", week.to_string())),
+        )
         .child(line(
             "Hatch  /  Kalman",
             format!(
@@ -1184,6 +1196,54 @@ mod tests {
                 assert!(load(bad).is_err());
             }
         }
+    }
+
+    #[test]
+    fn gps_reference_week_is_optional_and_only_applies_to_l1_ca() {
+        use crate::config::{Field, Signal};
+        let mut d = Draft::default();
+        let original = d.settings().unwrap();
+        let index = Field::Week as usize;
+        assert!(d.inputs[index].text.is_empty());
+        for bad in ["65536", "1.5", "-1", "NaN"] {
+            d.inputs[index] = rune::TextEdit::new(bad);
+            assert!(d.settings().is_err());
+        }
+        d.inputs[index] = rune::TextEdit::new("2435");
+        for signal in [
+            Signal::L1c,
+            Signal::B1i,
+            Signal::Cm,
+            Signal::L5,
+            Signal::L2c,
+        ] {
+            d.select_signal(signal);
+            assert_eq!(d.settings().unwrap().gps_week_rollover_reference, None);
+        }
+        d.select_signal(Signal::L1);
+        let settings = d.settings().unwrap();
+        assert_eq!(
+            settings
+                .receiver()
+                .continuous_pvt
+                .gps_week_rollover_reference,
+            Some(2435)
+        );
+        for format in [IqFormat::Int16, IqFormat::RealInt8, IqFormat::Ls4Int8] {
+            let preset = Preset::new(settings, format);
+            assert_eq!(preset.version, 18);
+            let bytes = serde_json::to_vec(&preset).unwrap();
+            let decode = || serde_json::from_slice::<Preset>(&bytes).unwrap();
+            assert_eq!(decode().draft().unwrap().settings().unwrap(), settings);
+            let mut missing = decode();
+            missing.receiver.gps_week_rollover_reference = None;
+            assert!(missing.draft().is_err());
+            let mut old = decode();
+            old.version = Preset::new(original, format).version;
+            assert!(old.draft().is_err());
+        }
+        d.inputs[index] = rune::TextEdit::new(" ");
+        assert_eq!(d.settings().unwrap(), original);
     }
 
     #[test]

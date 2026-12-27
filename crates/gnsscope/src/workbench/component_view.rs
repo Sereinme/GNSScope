@@ -23,7 +23,16 @@ fn time(value: Option<(u16, Number)>) -> String {
 
 fn solution(s: &State, e: &Epoch, t: Theme) -> El {
     let l = s.ui.language;
-    let scale = s.shown_settings().time_scale();
+    let settings = s.shown_settings();
+    let scale = settings.time_scale();
+    let utc = e.system.and_then(|(week, Number(sow))| {
+        if settings.bds() {
+            let gps = gnss_core::pvt::time::bdt_to_gps_time(week, sow)?;
+            crate::telemetry::utc_stamp(gps.week, gps.sow)
+        } else {
+            crate::telemetry::utc_stamp(week, sow)
+        }
+    });
     let mut rows = col()
         .gap(ROW_GAP)
         .child(reading(
@@ -37,6 +46,12 @@ fn solution(s: &State, e: &Epoch, t: Theme) -> El {
             "component-system",
             &format!("{scale} {}", l.choose("week / SOW", "周 / 周内秒")),
             time(e.system),
+        ))
+        .child(reading(
+            t,
+            "component-utc",
+            "UTC",
+            utc.as_deref().unwrap_or("—"),
         ));
     if let Some(p) = &e.position {
         let [lat, lon, h] = p.lla_deg_m;

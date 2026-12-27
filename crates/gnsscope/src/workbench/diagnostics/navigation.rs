@@ -202,12 +202,9 @@ fn global_card(telemetry: Option<&Telemetry>, t: Theme) -> El {
         ));
     };
     let position = telemetry.position.as_ref();
+    let time = crate::workbench::fix_time::FixTime::at(Some(telemetry));
     let clock = match position {
-        Some(fix) => {
-            let week = fix.gps_week.map_or("—".into(), |week| week.to_string());
-            let sow = fix.gps_time.map_or("—".into(), |sow| format!("{sow:.3} s"));
-            format!("Week {week} · {sow}")
-        }
+        Some(_) => format!("Week {} · {}", time.week, time.sow),
         None => "Needs a position fix".into(),
     };
     let parameter = |key, name, value: String| {
@@ -259,13 +256,7 @@ fn global_card(telemetry: Option<&Telemetry>, t: Theme) -> El {
         col()
             .gap(ITEM_GAP)
             .child(parameter("navigation-gps-time", "GPS TIME", clock))
-            .child(parameter(
-                "navigation-utc",
-                "UTC",
-                position
-                    .and_then(|fix| fix.utc.clone())
-                    .unwrap_or_else(|| "—".into()),
-            ))
+            .child(parameter("navigation-utc", "UTC", time.utc).help(time.help))
             .child(parameter(
                 "navigation-pvt-age",
                 "PVT AGE",

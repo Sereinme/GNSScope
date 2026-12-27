@@ -1364,10 +1364,20 @@ def has_input_estimate(path, name):
 
 def check_signal_configuration(render, path):
     """Compare native controls with the L1 C/A layout, including at minimum dock width."""
-    def compact_choices(view, group, keys):
+    def labeled_choice(view, group, expected):
+        label = group + '-label'
+        visible_in(view, label, 'draft-scroll')
         visible_in(view, group, 'draft-scroll')
+        x, y, w, h = view[group]['rect']
+        lx, ly, lw, lh = view[label]['rect']
+        left, _, width, _ = view['config-row-prn']['rect']
+        assert view[label]['text'] == expected and view[label]['textStyle']['weight'] == 400
+        assert abs(lx-left) < .5 and lx+lw < x and abs(ly+lh/2-y-h/2) < .5, (group, lx, ly, x, y)
+        assert abs(x+w-left-width) < .5 and not view[label].get('textCut'), group
+
+    def compact_choices(view, group, keys):
+        labeled_choice(view, group, '模式' if lang == 'zh' else 'Mode')
         x, _, w, _ = view[group]['rect']
-        assert abs(x + w - sum(view['config-row-prn']['rect'][::2])) < 0.5, group
         for key in keys:
             visible_in(view, key, group)
             assert view[key]['role'] == 'radio' and view[key]['focusable'], key
@@ -1438,7 +1448,9 @@ def check_signal_configuration(render, path):
                         expected = key != 'kalman' and (not cnav or key not in ('hatch', 'average-doppler'))
                         assert (tx + tw/2 > x + w/2) == expected, (case, key)
                 if ca:
+                    assert 'config-gps-week-reference' in screen
                     continue
+                assert 'config-gps-week-reference' not in screen
                 assert 'config-integer-ms' not in screen and 'config-rinex-adjacent' not in screen
                 selection(screen, 'profile-off')
                 values = dict(zip(['sample-rate', *search[1:], 'code-gain', 'carrier-gain', 'cn0-samples', 'cn0-alpha'],
@@ -1457,16 +1469,33 @@ def check_signal_configuration(render, path):
                                    'cold-interval-ms': '1000–60000' if fifth else '160–60000'})
                     assert '20 ms' in screen['signal-timing']['text']
                     if fifth:
-                        compact_choices(screen, 'l5-policy', policies)
-                        selection(screen, 'l5-policy-strict')
+                        title = 'L5 健康检查策略' if lang == 'zh' else 'L5 health policy'
+                        labeled_choice(screen, 'l5-policy', title)
+                        assert screen['l5-policy']['role'] == 'button' and not screen['l5-policy']['expanded']
+                        assert screen['l5-policy-value']['text'] == ('严格' if lang == 'zh' else 'Strict')
+                        assert 'l5-policy-menu' not in screen and 'l5-research-warning' not in screen
                         assert 'MT10' in screen['l5-policy-description']['text']
-                        if height == 900:
-                            for policy in policies[1:]:
-                                changed = render(case+'-'+policy, *taps, policy, **options)
-                                selection(changed, policy)
-                                check_same_rects(screen, changed, case, ['l5-policy', *policies])
-                                assert changed['l5-policy-description']['text'] == changed[policy]['description']
-                                assert 'l5-research-warning' in changed
+                        opened = render(case+'-menu', *taps, 'l5-policy', **options)
+                        visible_in(opened, 'l5-policy-menu', 'configuration-dock')
+                        assert opened['l5-policy']['expanded'] and opened['l5-policy-menu']['role'] == 'menu'
+                        assert opened[policies[0]]['focused'] and opened['signal-l2c']['inert']
+                        for policy in policies:
+                            visible_in(opened, policy, 'l5-policy-menu')
+                            assert opened[policy]['role'] == 'menuitemradio' and opened[policy]['focusable']
+                        for policy in policies[1:]:
+                            changed = render(case+'-'+policy, *taps, 'l5-policy', policy, **options)
+                            labeled_choice(changed, 'l5-policy', title)
+                            assert 'l5-policy-menu' not in changed and changed['l5-policy']['focused']
+                            assert changed['l5-policy-value']['text'] == opened[policy]['label']
+                            assert changed['l5-policy-description']['text'] == opened[policy]['description']
+                            assert 'l5-research-warning' in changed
+                        for action in ('Escape', 'Enter'):
+                            at = .55 * (len(taps) + 1) + .25
+                            events = [dict(type='key', t=at, name='Down'), dict(type='key', t=at+.25, name=action)]
+                            closed = render(case+'-'+action, *taps, 'l5-policy', events=events, capture_at=at+1, **options)
+                            selected = policies[int(action == 'Enter')]
+                            assert 'l5-policy-menu' not in closed and closed['l5-policy']['focused']
+                            assert closed['l5-policy-value']['text'] == opened[selected]['label']
                     else:
                         compact_choices(screen, 'l2c-mode', modes)
                         selection(screen, 'l2c-positioning')
@@ -2536,6 +2565,7 @@ def main():
 
         for size in ('540x520', '800x720', '1000x760', '1079x760', '1080x760', '1081x760', '1100x800', '1280x800', '1440x900', '1568x900', '1728x1117'):
             screen = render('overview-' + size, size=size)
+            assert screen['pvt-utc']['text'] == '2026-11-30 23:59:46.000' and not screen['pvt-utc'].get('textCut'), size
             assert 'sat-sort-STATE' not in screen and screen['sat-sort-PRN']['help'].endswith('Ascending')
             assert 'simulated-notice' not in screen and 'G16' in screen['source-type']['description']
             assert {'sky-canvas', 'enu-canvas', 'cn0-panel', 'satellite-table', 'timeline'} <= screen.keys(), size

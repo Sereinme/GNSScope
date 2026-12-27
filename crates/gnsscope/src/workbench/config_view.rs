@@ -12,6 +12,7 @@ use rune::{Align, El, col, row};
 
 mod hints;
 mod inspector;
+mod policy;
 
 pub(super) fn view(state: &State, t: Theme, draft_visible: bool) -> El {
     let editing = matches!(state.selection, Selection::Draft);
@@ -78,6 +79,13 @@ pub(super) fn view(state: &State, t: Theme, draft_visible: bool) -> El {
         .child(header)
         .child(scroll_pane(key, content.child(body)))
         .children(footer)
+        .children(
+            (editing
+                && settings.l5()
+                && !state.panels.sections_closed[0]
+                && state.panels.l5_policy_open)
+                .then(|| policy::menu(state, t)),
+        )
 }
 
 fn run_header(state: &State, t: Theme, inspecting: bool) -> El {
@@ -262,8 +270,8 @@ fn parameters(
                 content = content.child(advice.hint(t));
             }
         }
-        if index == 0 && editing && (settings.l2c() || settings.cm()) {
-            content = content.child(l2c_mode(state, t));
+        if index == 0 && (settings.l2c() || settings.cm()) {
+            content = content.child(l2c_mode(state, t, settings.signal, editing));
         }
         if index == 0 && settings.l5() {
             content = content.child(l5_health(state, t, settings.l5_health_policy, editing));
@@ -325,6 +333,7 @@ fn snapshot_field(t: Theme, settings: Settings, field: Field) -> El {
             .child(literal(list, MONO, t.ink).key(key).wrap());
     }
     let value = match field {
+        Field::Week if settings.gps_week_rollover_reference.is_none() => "—".into(),
         Field::Prn if settings.prn == 0 => i18n::tr("All"),
         Field::Prn if settings.components() || settings.cm() => settings.satellite(settings.prn),
         Field::Duration if settings.duration_ms == 0 => i18n::tr("Full recording"),
@@ -764,36 +773,21 @@ impl L5Policy {
 
 fn l5_health(state: &State, t: Theme, current: L5Policy, editing: bool) -> El {
     let l = state.ui.language;
-    let title = l.choose("L5 health policy", "L5 健康检查策略");
-    let mut section = col().gap(ROW_GAP).pt(ITEM_GAP);
-    if editing {
-        let mut choices = segment_bar(t)
-            .self_end()
-            .key("l5-policy")
-            .role("radiogroup")
-            .label(title)
-            .flex_wrap();
-        for (policy, key) in [
-            (L5Policy::Strict, "l5-policy-strict"),
-            (L5Policy::Research, "l5-policy-research"),
-            (L5Policy::L1Reference, "l5-policy-l1-reference"),
-        ] {
-            let choice = radio(t, "l5-policy", key, policy.title(l), policy == current)
-                .description(policy.description(l))
-                .help(policy.description(l))
-                .help_delay(super::HELP_DELAY);
-            choices = choices.child(activate_button(choice, move |s, _| {
-                s.draft.options.l5_health_policy = policy;
-                s.draft_error = None;
-            }));
-        }
-        section = section
-            .child(literal(title, ROW_LABEL, t.ink))
-            .child(choices);
+    let title = policy::title(l);
+    let field = if editing {
+        row()
+            .center_y()
+            .gap(ITEM_GAP)
+            .child(
+                literal(title, UI_BODY, t.muted)
+                    .key("l5-policy-label")
+                    .grow(1.),
+            )
+            .child(policy::trigger(state, t, current))
     } else {
-        section = section.child(readout_row(title, current.title(l), t).key("snapshot-l5-policy"));
-    }
-    section.child(
+        readout_row(title, current.title(l), t).key("snapshot-l5-policy")
+    };
+    col().gap(ROW_GAP).child(field).child(
         literal(
             current.description(l),
             SECONDARY,
@@ -805,44 +799,45 @@ fn l5_health(state: &State, t: Theme, current: L5Policy, editing: bool) -> El {
     )
 }
 
-fn l2c_mode(state: &State, t: Theme) -> El {
+fn l2c_mode(state: &State, t: Theme, current: Signal, editing: bool) -> El {
     let l = state.ui.language;
+    let title = l.choose("Mode", "模式");
+    let positioning = l.choose("Multi-SV", "多星定位");
+    let diagnostic = l.choose("CM diagnostic", "CM 单星诊断");
+    if !editing {
+        return readout_row(
+            title,
+            if current == Signal::Cm {
+                diagnostic
+            } else {
+                positioning
+            },
+            t,
+        )
+        .key("snapshot-l2c-mode");
+    }
     let mut modes = segment_bar(t)
-        .self_end()
         .key("l2c-mode")
         .role("radiogroup")
-        .label(l.choose("L2C mode", "L2C 模式"))
-        .flex_wrap();
+        .label(l.choose("L2C mode", "L2C 模式"));
     for (signal, key, name) in [
-        (
-            Signal::L2c,
-            "l2c-positioning",
-            l.choose("Positioning", "多星定位"),
-        ),
-        (
-            Signal::Cm,
-            "l2c-cm-diagnostic",
-            l.choose("CM diagnostic", "CM 单星诊断"),
-        ),
+        (Signal::L2c, "l2c-positioning", positioning),
+        (Signal::Cm, "l2c-cm-diagnostic", diagnostic),
     ] {
         modes = modes.child(activate_button(
-            radio(
-                t,
-                "l2c-mode",
-                key,
-                name,
-                state.draft.options.signal == signal,
-            ),
+            radio(t, "l2c-mode", key, name, current == signal),
             move |s, _| {
                 s.draft.select_signal(signal);
                 s.draft_error = None;
             },
         ));
     }
-    modes.help(l.choose(
-        "CM carries data and CL is the pilot.",
-        "CM 承载导航数据，CL 是导频。",
-    ))
+    row().center_y().gap(ITEM_GAP)
+        .child(literal(title, UI_BODY, t.muted).key("l2c-mode-label").grow(1.))
+        .child(modes.help(l.choose(
+            "Multi-satellite positioning or single-satellite CM diagnostics. CM carries data and CL is the pilot.",
+            "多星定位或 CM 单星诊断。CM 承载导航数据，CL 是导频。",
+        )))
 }
 
 fn draft_footer(state: &State, t: Theme, validation_error: Option<String>) -> El {
@@ -954,18 +949,30 @@ fn input(state: &State, field: Field, t: Theme) -> El {
             s.draft.mark_manual(field);
             s.draft_error = None;
         });
+    // Rune places a placeholder at the empty caret. Keep it inside the field
+    // while aligning entered numbers with the other receiver settings.
+    if field == Field::Week && state.draft.inputs[index].text.is_empty() {
+        editor = editor
+            .align(Align::Start)
+            .placeholder(state.ui.language.choose("Optional", "可选"), t.quiet);
+    }
     if let Some(hint) = hints::field(state, field) {
         editor = editor
             .description(&hint)
             .help(hint)
             .help_delay(super::HELP_DELAY);
     }
+    let caption = if field == Field::Week {
+        state.ui.language.choose("GPS ref. week", "GPS 参考周")
+    } else {
+        title
+    };
     row()
         .key(format!("config-row-{key}"))
         .center_y()
         .justify_between()
         .gap(RELATED_GAP)
-        .child(label(title, ROW_LABEL, t.muted).grow(1.).min_w(0.).wrap())
+        .child(label(caption, ROW_LABEL, t.muted).grow(1.).min_w(0.).wrap())
         .child(
             row()
                 .center_y()
