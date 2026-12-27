@@ -70,13 +70,6 @@ impl Trellis {
             0x74 => bits.iter_mut().for_each(|b| *b ^= 1),
             _ => return None,
         }
-        let mut crc = 0u32;
-        for &bit in &bits {
-            crc = (crc << 1) | u32::from(bit);
-            if crc & (1 << 24) != 0 {
-                crc ^= 0x1864cfb;
-            }
-        }
-        (crc == 0).then(|| (self.history[0].0, bits))
+        super::super::crc24q_valid(&bits).then(|| (self.history[0].0, bits))
     }
 }

@@ -19,7 +19,15 @@ impl Preset {
     fn new(receiver: Settings, format: IqFormat) -> Self {
         // Older builds must reject options they cannot reproduce.
         Self {
-            version: if receiver.cnav_quality != Default::default() {
+            version: if receiver.components() {
+                12
+            } else if receiver.cnav_admission.is_some() {
+                13 + u8::from(!receiver.l5_health_policy.strict())
+                    + 2 * u8::from(receiver.cnav_quality != Default::default())
+            } else if receiver.cnav_tuning.is_some() {
+                8 + u8::from(!receiver.l5_health_policy.strict())
+                    + 2 * u8::from(receiver.cnav_quality != Default::default())
+            } else if receiver.cnav_quality != Default::default() {
                 // Keep research opt-in explicit, even if the policy is omitted in a damaged file.
                 if receiver.l5_health_policy.strict() {
                     6
@@ -48,7 +56,7 @@ impl Preset {
         let research = !self.receiver.l5_health_policy.strict();
         let valid = match self.version {
             1 => !self.real && !self.receiver.has_cnav_search,
-            2 => self.real && !self.receiver.l2() && !self.receiver.has_cnav_search,
+            2 => self.real && self.receiver.l1ca() && !self.receiver.has_cnav_search,
             3 => !self.real && self.receiver.cnav() && self.receiver.has_cnav_search,
             4 => {
                 self.ls4
@@ -57,14 +65,25 @@ impl Preset {
                     && self.receiver.cnav() == self.receiver.has_cnav_search
             }
             5 => self.receiver.l5() && self.receiver.has_cnav_search && !self.int16 && !self.real,
-            6 | 7 => {
+            6..=11 => {
                 self.receiver.cnav() && self.receiver.has_cnav_search && !self.int16 && !self.real
             }
+            13..=16 => {
+                self.receiver.cnav()
+                    && self.receiver.has_cnav_search
+                    && !(self.ls4 && (self.real || self.int16))
+            }
+            12 => self.receiver.components() && !self.int16 && !self.real,
             _ => false,
         };
         if !valid
-            || research != matches!(self.version, 5 | 7)
-            || (self.receiver.cnav_quality != Default::default()) != matches!(self.version, 6 | 7)
+            || self.receiver.components() != (self.version == 12)
+            || (self.receiver.component_prns.is_some() && self.version != 12)
+            || research != matches!(self.version, 5 | 7 | 9 | 11 | 14 | 16)
+            || self.receiver.cnav_tuning.is_some() != matches!(self.version, 8..=11 | 13..=16)
+            || self.receiver.cnav_admission.is_some() != matches!(self.version, 13..=16)
+            || (self.receiver.cnav_quality != Default::default())
+                != matches!(self.version, 6 | 7 | 10 | 11 | 15 | 16)
             || (self.version <= 4 && self.ls4 != (self.version == 4))
         {
             return Err("Unsupported preset version".into());
@@ -76,6 +95,11 @@ impl Preset {
         } else {
             IqFormat::Int8
         };
+        let format = if self.real {
+            format.with_real(true)
+        } else {
+            format
+        };
         if let Some([lat, lon, h]) = self.receiver.initial_position_lla_deg_m
             && (!(-90.0..=90.0).contains(&lat)
                 || !(-180.0..=180.0).contains(&lon)
@@ -83,19 +107,14 @@ impl Preset {
         {
             return Err("Invalid initial coordinates".into());
         }
-        if self.receiver.cm() {
+        if self.receiver.components() {
+            self.receiver.component_config(format)?;
+        } else if self.receiver.cm() {
             self.receiver.check_cm(format)?;
         } else if self.receiver.cnav() {
             self.receiver.check_cnav(format)?;
         }
-        let draft = Draft::new(
-            self.receiver,
-            if self.real {
-                format.with_real(true)
-            } else {
-                format
-            },
-        );
+        let draft = Draft::new(self.receiver, format);
         draft.settings()?;
         Ok(draft)
     }
@@ -385,7 +404,7 @@ pub(super) fn view(s: &State, t: Theme, configuration_visible: bool, height: f32
                 .child(presets(s, t)),
         );
     } else {
-        let hint = if s.draft.options.l2() {
+        let hint = if !s.draft.options.l1ca() {
             lang.choose(
                 "Drop an interleaved Int8 I/Q file here.",
                 "将交错 Int8 I/Q 文件拖到这里。",
@@ -527,7 +546,7 @@ fn details(s: &State, t: Theme, mut body: El) -> El {
         .gap(ITEM_GAP)
         .child(line("Encoding", format!("{encoding} · {layout}")))
         .children(
-            (format == IqFormat::Ls4Int8)
+            (format == IqFormat::Ls4Int8 || cfg.components() || cfg.cnav())
                 .then(|| line("IF offset", format!("{} Hz", cfg.intermediate_frequency_hz))),
         )
         .child(line(
@@ -542,6 +561,42 @@ fn details(s: &State, t: Theme, mut body: El) -> El {
                 span * cfg.sample_rate_hz as f64 * bytes as f64 / 1048576.
             ),
         ));
+    if cfg.components() {
+        let l = s.ui.language;
+        let identity = if cfg.bds() {
+            "BDS-B1I · D1 / D2 · BDT"
+        } else {
+            "GPS-L1C · L1CD / L1CP · CNAV-2"
+        };
+        let prns = cfg.prns();
+        let sats = prns
+            .iter()
+            .map(|&p| cfg.satellite(p))
+            .collect::<Vec<_>>()
+            .join("  ");
+        let hint = l.choose(
+            "A fix needs at least four satellites with valid broadcast data and ranges.",
+            "定位至少需要四颗卫星具备有效广播星历和合格伪距。",
+        );
+        return body
+            .child(section_rule(t))
+            .child(
+                literal(identity, TITLE, t.ink)
+                    .wrap()
+                    .key("component-draft"),
+            )
+            .child(summary)
+            .child(line(
+                l.choose("Satellite count", "卫星数"),
+                prns.len().to_string(),
+            ))
+            .child(
+                literal(sats, MONO, t.muted)
+                    .wrap()
+                    .key("component-selection"),
+            )
+            .child(literal(hint, UI_DETAIL, t.muted).wrap());
+    }
     if cfg.cnav() {
         let l = s.ui.language;
         let components = if cfg.l5() {
@@ -550,6 +605,13 @@ fn details(s: &State, t: Theme, mut body: El) -> El {
             "CM / CL · CNAV · PVT"
         };
         body = body.child(line(cfg.signal.title(), components.into()));
+        let summary = summary.child(line("Search", search)).child(line(
+            "PVT interval",
+            format!("{} ms", cfg.pvt_output_rate_ms),
+        ));
+        if cfg.prn != 0 {
+            body = body.child(label("Short or single-channel runs are for signal inspection. Use all PRNs and a longer recording for a position fix.", BODY, t.muted).wrap());
+        }
         if cfg.l5() {
             body = body.child(
                 line(
@@ -628,6 +690,66 @@ mod tests {
     use super::*;
 
     #[test]
+    fn component_presets_require_matching_identity_prns_and_layout() {
+        use crate::config::{Field, Signal};
+        let mut d = Draft::default();
+        d.select_signal(Signal::L1c);
+        d.inputs[Field::Prn as usize] = rune::TextEdit::new("3,32");
+        d.inputs[Field::If as usize] = rune::TextEdit::new("95625");
+        d.component_parallel[0] = false;
+        let gps = d.settings().unwrap();
+        d.select_signal(Signal::B1i);
+        for invalid in ["", "2,2", "0,6", "64", "1,", "-1"] {
+            d.inputs[Field::Prn as usize] = rune::TextEdit::new(invalid);
+            assert!(d.settings().is_err());
+        }
+        d.inputs[Field::Prn as usize] = rune::TextEdit::new("63, 6, 1");
+        let bds = d.settings().unwrap();
+        assert_eq!(bds.prns(), [1, 6, 63]);
+        assert!(bds.parallel_tracking);
+        d.select_signal(Signal::L1c);
+        assert_eq!(d.settings().unwrap(), gps);
+        for settings in [gps, bds] {
+            for format in [IqFormat::Int8, IqFormat::Ls4Int8] {
+                let p = Preset::new(settings, format);
+                assert_eq!(p.version, 12);
+                let raw = serde_json::to_string(&p).unwrap();
+                let copy = serde_json::from_str::<Preset>(&raw)
+                    .unwrap()
+                    .draft()
+                    .unwrap();
+                assert_eq!(copy.format, format);
+                assert_eq!(copy.settings().unwrap(), settings);
+                let mut broken = Preset::new(settings, format);
+                broken.version = 1;
+                assert!(broken.draft().is_err());
+            }
+            for f in [IqFormat::RealInt8, IqFormat::RealInt16, IqFormat::Int16] {
+                assert!(Preset::new(settings, f).draft().is_err());
+            }
+            for mask in [0, 1, 1u64 << 63 | 3] {
+                assert!(
+                    Preset::new(
+                        Settings {
+                            component_prns: Some(mask),
+                            ..settings
+                        },
+                        IqFormat::Int8
+                    )
+                    .draft()
+                    .is_err()
+                );
+            }
+        }
+        d.inputs[Field::Prn as usize] = rune::TextEdit::new("33");
+        assert!(d.settings().is_err());
+        d.select_signal(Signal::B1i);
+        assert_eq!(d.settings().unwrap(), bds);
+        d.select_signal(Signal::L1c);
+        assert!(d.settings().is_err());
+    }
+
+    #[test]
     fn real_if_advice_tracks_both_edges_of_the_sampled_band() {
         let mut cfg = Settings {
             sample_rate_hz: 10_230_000,
@@ -695,6 +817,169 @@ mod tests {
                 load(old).unwrap().settings().unwrap(),
                 draft.settings().unwrap()
             );
+        }
+    }
+
+    #[test]
+    fn extended_cnav_presets_require_consistent_policy_layout_and_gates() {
+        use crate::config::{Field, L5Policy, ProfileGrid, Signal};
+        let restore = |json| {
+            serde_json::from_value::<Preset>(json)
+                .ok()
+                .and_then(|p| p.draft().ok())
+        };
+        for (signal, policy, version, ksps) in [
+            (Signal::L2c, L5Policy::Strict, 13, "12000"),
+            (Signal::L5, L5Policy::Strict, 13, "50000"),
+            (Signal::L5, L5Policy::Research, 14, "50000"),
+            (Signal::L5, L5Policy::L1Reference, 14, "50000"),
+        ] {
+            let mut d = Draft::default();
+            d.select_signal(signal);
+            d.options.l5_health_policy = policy;
+            for (field, value) in [
+                (Field::Pvt, "140"),
+                (Field::Rate, ksps),
+                (
+                    Field::If,
+                    if signal == Signal::L5 {
+                        "-12000000"
+                    } else {
+                        "2500000"
+                    },
+                ),
+                (Field::Batch, "7"),
+                (Field::Cn0, "9"),
+                (Field::MinCn0, "22.5"),
+                (Field::Coherence, "0.75"),
+            ] {
+                d.inputs[field as usize] = rune::TextEdit::new(value);
+            }
+            let flags = &mut d.cnav_switches[usize::from(signal == Signal::L5)];
+            flags.enable_raim = false;
+            flags.enable_carrier_smoothing = true;
+            flags.enable_kalman = true;
+            flags.carrier_aiding = false;
+            flags.average_doppler_over_pvt_epoch = true;
+            flags.parallel_acquisition = false;
+            flags.profile_grid = ProfileGrid::Wide;
+            for (quality, v) in [("6", version), ("7.25", version + 2)] {
+                d.inputs[Field::TrackingPower as usize] = rune::TextEdit::new(quality);
+                for format in [
+                    IqFormat::Int8,
+                    IqFormat::Int16,
+                    IqFormat::RealInt8,
+                    IqFormat::RealInt16,
+                    IqFormat::Ls4Int8,
+                ] {
+                    d.set_format(format);
+                    let cfg = d.settings().unwrap();
+                    let options = cfg.cnav_config().unwrap();
+                    assert!(
+                        options.hatch && options.kalman && options.average_doppler && !options.raim
+                    );
+                    assert!(
+                        !options.carrier_aiding
+                            && !options.parallel_acquisition
+                            && options.parallel_tracking
+                    );
+                    assert_eq!(
+                        (options.output_ms, options.cn0_window, options.prns_per_scan),
+                        (140, 9, 7)
+                    );
+                    let raw = serde_json::to_value(Preset::new(cfg, format)).unwrap();
+                    assert_eq!(raw["version"], v);
+                    let draft = restore(raw.clone()).unwrap();
+                    assert_eq!((draft.settings().unwrap(), draft.format), (cfg, format));
+                    for key in [
+                        "cnav_admission",
+                        "cnav_tuning",
+                        "l5_health_policy",
+                        "cnav_quality",
+                    ] {
+                        let mut bad = raw.clone();
+                        if bad["receiver"]
+                            .as_object_mut()
+                            .unwrap()
+                            .remove(key)
+                            .is_some()
+                        {
+                            assert!(restore(bad).is_none(), "{key}");
+                        }
+                    }
+                    for (field, val) in [
+                        ("pvt_output_rate_ms", 121),
+                        ("prns_per_scan", 33),
+                        ("cn0_samples", 0),
+                        ("min_cn0", 61),
+                    ] {
+                        let mut bad = raw.clone();
+                        bad["receiver"][field] = val.into();
+                        assert!(restore(bad).is_none(), "{field}");
+                    }
+                    let mut bad = raw.clone();
+                    bad["receiver"]["cnav_admission"]["loss_periods"] = 4.into();
+                    assert!(restore(bad).is_none());
+                    let mut bad = raw;
+                    bad["ls4"] = true.into();
+                    bad["real"] = true.into();
+                    assert!(restore(bad).is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tuned_cnav_presets_keep_loops_quality_policy_and_format_together() {
+        use crate::config::{Field, L5Policy, Signal};
+        for (signal, policy, version) in [
+            (Signal::L2c, L5Policy::Strict, 8),
+            (Signal::L5, L5Policy::Strict, 8),
+            (Signal::L5, L5Policy::Research, 9),
+            (Signal::L5, L5Policy::L1Reference, 9),
+        ] {
+            let mut draft = Draft::default();
+            draft.select_signal(signal);
+            draft.options.l5_health_policy = policy;
+            draft.inputs[Field::CodeGain as usize] = rune::TextEdit::new("0.2");
+            for (power, v) in [("6", version), ("8", version + 2)] {
+                draft.inputs[Field::TrackingPower as usize] = rune::TextEdit::new(power);
+                let cfg = draft.settings().unwrap();
+                for format in [IqFormat::Int8, IqFormat::Ls4Int8] {
+                    let raw = serde_json::to_value(Preset::new(cfg, format)).unwrap();
+                    let load = |v| {
+                        serde_json::from_value::<Preset>(v)
+                            .ok()
+                            .and_then(|p| p.draft().ok())
+                    };
+                    assert_eq!(raw["version"], v);
+                    let restored = load(raw.clone()).unwrap();
+                    assert_eq!(restored.format, format);
+                    assert_eq!(restored.settings().unwrap(), cfg);
+                    for key in [
+                        "cnav_tuning",
+                        "cnav_quality",
+                        "l5_health_policy",
+                        "has_cnav_search",
+                    ] {
+                        let mut bad = raw.clone();
+                        if bad["receiver"]
+                            .as_object_mut()
+                            .unwrap()
+                            .remove(key)
+                            .is_some()
+                        {
+                            assert!(load(bad).is_none());
+                        }
+                    }
+                    let mut bad = raw.clone();
+                    bad["receiver"]["cnav_tuning"]["tap_radius_samples"] = 0.into();
+                    assert!(load(bad).is_none());
+                    let mut bad = raw;
+                    bad["version"] = 3.into();
+                    assert!(load(bad).is_none());
+                }
+            }
         }
     }
 

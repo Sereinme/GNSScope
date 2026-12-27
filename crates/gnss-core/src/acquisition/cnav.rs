@@ -45,8 +45,13 @@ impl SearchProfile {
 
     /// Validate before reading IQ. Reject off-grid values instead of rounding them.
     pub fn validate(self, search: CnavSearch) -> Result<(), &'static str> {
-        if !(self.doppler_step_hz..=Self::MAX_HZ).contains(&search.doppler_max_hz)
-            || !search.doppler_max_hz.is_multiple_of(self.doppler_step_hz)
+        self.validate_grid(search, self.doppler_step_hz)
+    }
+
+    pub(crate) fn validate_grid(self, search: CnavSearch, step: u32) -> Result<(), &'static str> {
+        if step == 0
+            || !(step..=Self::MAX_HZ).contains(&search.doppler_max_hz)
+            || !search.doppler_max_hz.is_multiple_of(step)
         {
             return Err("Select a Doppler range on the acquisition grid.");
         }

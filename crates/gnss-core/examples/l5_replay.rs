@@ -1,5 +1,5 @@
 //! l5_replay DIRECTORY [FROM_MS [THROUGH_MS] | --verify | --synthetic SECONDS]
-//! --samples FROM THROUGH uses exact complex samples. --bench FROM THROUGH N
+//! --samples FROM THROUGH uses exact file samples. --bench FROM THROUGH N
 //! measures repeated visits on one reader, excluding process startup.
 use gnss_core::l5::{
     archive::{Reader, Writer, DEFAULT_SPAN},
@@ -20,9 +20,6 @@ fn bad() -> io::Error {
 fn number(s: &str) -> io::Result<u64> {
     s.parse().map_err(|_| bad())
 }
-fn ms(s: &str) -> io::Result<u64> {
-    number(s)?.checked_mul(FS / 1000).ok_or_else(bad)
-}
 
 // Synthetic telemetry only. Use the same record encoder, event ordering and
 // rates as the receiver. No simulated page is input to navigation or PVT.
@@ -36,9 +33,11 @@ fn synthetic(i: u64) -> Epoch {
         gps_time: None,
         receiver_time: None,
         velocity: None,
+        candidates: None,
     };
     for prn in [3, 10, 25, 26, 28, 32] {
         let mut c = Channel {
+            profile: Vec::new(),
             prn,
             segment: 0,
             sample: 0.,
@@ -140,6 +139,7 @@ fn main() -> io::Result<()> {
         }
     }
     let mut reader = Reader::open(&dir)?;
+    let ms = |s: &str| number(s)?.checked_mul(reader.rate() / 1000).ok_or_else(bad);
     let (from, through) = match args.as_slice() {
         [] => (0, reader.samples()),
         [v] if v == "--verify" => return reader.verify(),

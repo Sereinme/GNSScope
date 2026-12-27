@@ -1,4 +1,4 @@
-use super::{Channel, CnavQuality, Epoch};
+use super::{Channel, CnavConfig, Epoch};
 use crate::{
     l2cm::{
         multi::{self, Symbol},
@@ -8,16 +8,15 @@ use crate::{
     pvt::{
         normalize_gps_time,
         satpos::cnav_position,
-        solver::{l2c_acceptable as acceptable, solve_l2c},
+        solver::solve_l2c_with_loops,
         velocity::{solve_at_wavelength, RangeRateModel},
-        DopplerVelocityObservation, GpsTime, Pseudorange, PvtSolution, VelocitySolution,
+        CnavPvt, DopplerVelocityObservation, GpsTime, Pseudorange, PvtSolution, VelocitySolution,
     },
     signal::SignalId,
 };
 use std::{
     collections::{BTreeMap, VecDeque},
     io,
-    path::Path,
     sync::atomic::{AtomicBool, Ordering},
 };
 
@@ -33,44 +32,65 @@ fn symbol_end(start: f64) -> u64 {
 }
 
 pub(super) fn process(
-    path: &Path,
-    search: super::CnavSearch,
-    quality: CnavQuality,
+    source: crate::io::cnav::Source<'_>,
+    grid: crate::io::cnav::Clock,
+    config: CnavConfig,
     cancelled: &AtomicBool,
     mut emit: impl FnMut(Epoch),
 ) -> io::Result<()> {
     let mut arcs = BTreeMap::<u8, Arc>::new();
-    let mut clock = None;
-    const STEP: u64 = SAMPLE_RATE / 5;
-    let mut next = STEP;
+    let mut pvt = CnavPvt::default();
+    let step = SAMPLE_RATE / 1000 * u64::from(config.output_ms);
+    let mut next = step;
     let mut last = 0;
     let mut pending = VecDeque::<Symbol>::new();
     let mut publish = |end: u64, processed: u64, pending: &mut VecDeque<Symbol>| {
         // The tracker may integrate across a batch boundary. Do not consume
         // such a symbol (including a frame's final parity) before its end.
         while let Some(s) = pending.pop_front_if(|s| symbol_end(s.sample) <= end) {
-            let arc = arcs.entry(s.prn).or_insert_with(|| Arc::new(&s));
+            let arc = arcs.entry(s.prn).or_insert_with(|| Arc {
+                carrier_aiding: config.carrier_aiding,
+                ..Arc::new(&s)
+            });
             arc.push(&s);
         }
         let mut data = BTreeMap::new();
         let channels = arcs
             .values_mut()
-            .map(|arc| {
-                let (row, eph) = arc.row(end, pending);
+            .filter_map(|arc| {
+                // Don't expose the first prompt while admission still depends
+                // on future CM symbols in this block.
+                arc.correction_s = grid.correction(end);
+                let (mut row, eph) = arc.row(end, pending);
+                if config.average_doppler && row.locked && arc.hz_count != 0 {
+                    row.doppler_hz = arc.hz_sum / f64::from(arc.hz_count);
+                }
+                arc.hz_sum = 0.;
+                arc.hz_count = 0;
+                if row.locked && arc.count < config.confirmation as u64 {
+                    return None;
+                }
                 if let Some(e) = eph {
                     data.insert(row.prn, (e, arc.jitter_chips));
                 }
-                row
+                Some(row)
             })
             .collect();
-        let mut result = epoch(end, channels, &data, &mut clock, quality);
-        result.processed_samples = processed;
+        let mut result = epoch(end, channels, &data, &mut pvt, config, grid.correction(end));
+        result.processed_samples = grid.at(processed);
+        result.sample = grid.at(end);
+        if grid.scaled() {
+            for c in &mut result.channels {
+                c.sample = grid.fractional(c.sample);
+                c.frame_start_sample = c.frame_start_sample.map(|s| grid.fractional(s));
+            }
+        }
         emit(result);
     };
     multi::track_configured(
-        path,
-        search,
-        quality.min_tracking_power,
+        source,
+        grid.ticks,
+        config,
         cancelled,
         |end, symbols| {
             pending.extend(
@@ -82,12 +102,12 @@ pub(super) fn process(
             last = end;
             while next <= end && !cancelled.load(Ordering::Relaxed) {
                 publish(next, end, &mut pending);
-                next += STEP;
+                next += step;
             }
         },
         |_, _| {},
     )?;
-    if last > next - STEP && !cancelled.load(Ordering::Relaxed) {
+    if last > next - step && !cancelled.load(Ordering::Relaxed) {
         publish(last, last, &mut pending);
     }
     if cancelled.load(Ordering::Relaxed) {
@@ -98,6 +118,10 @@ pub(super) fn process(
 
 struct Arc {
     last: Symbol,
+    correction_s: f64,
+    carrier_aiding: bool,
+    hz_sum: f64,
+    hz_count: u32,
     jitter_chips: f64,
     decoder: Decoder,
     count: u64,
@@ -113,6 +137,10 @@ impl Arc {
     fn new(s: &Symbol) -> Self {
         Self {
             last: s.clone(),
+            correction_s: 0.,
+            carrier_aiding: true,
+            hz_sum: 0.,
+            hz_count: 0,
             jitter_chips: 0.0,
             decoder: Decoder::new(s.prn),
             count: 0,
@@ -129,6 +157,8 @@ impl Arc {
         self.last.locked = false;
         self.decoder = Decoder::new(self.last.prn);
         self.count = 0;
+        self.hz_sum = 0.;
+        self.hz_count = 0;
         self.jitter_chips = 0.0;
         self.frame = None;
         self.anchor = None;
@@ -156,6 +186,8 @@ impl Arc {
             return;
         }
         self.count += 1;
+        self.hz_sum += s.doppler_hz;
+        self.hz_count += 1;
         if let Some(frame) = self.decoder.push(s.sample, s.soft) {
             self.accept(frame);
         }
@@ -178,7 +210,12 @@ impl Arc {
     fn row(&mut self, end: u64, pending: &VecDeque<Symbol>) -> (Channel, Option<CnavEphemeris>) {
         // Mirror multi's carrier-aided next origin and rounded integration
         // window. A partial next symbol at EOF is still a valid open arc.
-        let next = self.last.sample + PERIOD as f64 * (1.0 - self.last.doppler_hz / L2);
+        let aiding_hz = if self.carrier_aiding {
+            self.last.doppler_hz
+        } else {
+            0.
+        };
+        let next = self.last.sample + PERIOD as f64 * (1.0 - aiding_hz / L2);
         let deadline = symbol_end(next);
         // A DLL correction can move the queued origin across a rounding
         // boundary. Only its timing matters here, never its soft decision.
@@ -195,7 +232,7 @@ impl Arc {
             self.invalidate();
         }
         let s = &self.last;
-        let dt = (end as f64 - s.sample) / FS;
+        let dt = (end as f64 - s.sample) / FS + self.correction_s;
         let locked = s.locked && symbol_end(s.sample) <= end;
         let transmit_time = self.anchor.and_then(|(first, t)| {
             let symbols = self.count - 1 - first;
@@ -212,6 +249,11 @@ impl Arc {
         let eph = transmit_time.and_then(|_| self.decoder.ephemeris());
         let frame = self.frame.as_ref();
         let row = Channel {
+            profile: if locked {
+                s.profile.clone()
+            } else {
+                Vec::new()
+            },
             prn: s.prn,
             sample: s.sample,
             segment: s.segment,
@@ -261,13 +303,17 @@ fn epoch(
     end: u64,
     mut channels: Vec<Channel>,
     data: &BTreeMap<u8, (CnavEphemeris, f64)>,
-    clock: &mut Option<(u64, GpsTime)>,
-    quality: CnavQuality,
+    pvt: &mut CnavPvt,
+    config: CnavConfig,
+    correction_s: f64,
 ) -> Epoch {
+    let quality = config.quality;
     let mut ranges = Vec::new();
     let mut satellites = BTreeMap::new();
-    let mut receiver_time = clock
-        .and_then(|(sample, t)| normalize_gps_time(t.week, t.sow + (end - sample) as f64 / FS));
+    let clock = &mut pvt.clock;
+    let mut receiver_time = clock.and_then(|(sample, t)| {
+        normalize_gps_time(t.week, t.sow + (end - sample) as f64 / FS + correction_s)
+    });
     for row in &mut channels {
         let (Some(tx), Some((e, jitter))) = (row.transmit_time, data.get(&row.prn)) else {
             continue;
@@ -312,16 +358,19 @@ fn epoch(
         satellites.insert(row.prn, (sat, &e.iono));
     }
     let enough_satellites = satellites.len() >= quality.min_fix_satellites;
-    let solution = enough_satellites
-        .then(|| solve_l2c(&ranges, &satellites))
-        .filter(|p| p.n_sats >= quality.min_fix_satellites && acceptable(p));
+    let output = pvt.solve(
+        config,
+        (end as f64 / FS + correction_s, L2),
+        &ranges,
+        channels.iter().map(|r| (r.prn, r.segment)),
+        |input| solve_l2c_with_loops(input, &satellites, config),
+        |p| velocity(p, &ranges, data, quality.max_velocity_residual_mps),
+    );
+    let solution = output.solution;
     let gps_time = solution.as_ref().and_then(|p| {
         let rx = receiver_time?;
         normalize_gps_time(rx.week, rx.sow - p.clock_bias_s)
     });
-    let velocity = solution
-        .as_ref()
-        .and_then(|p| velocity(p, &ranges, data, quality.max_velocity_residual_mps));
     let status = if solution.is_some() {
         "fix"
     } else if enough_satellites {
@@ -341,7 +390,8 @@ fn epoch(
         receiver_time,
         gps_time,
         solution,
-        velocity,
+        velocity: output.velocity,
+        candidates: output.candidates,
     }
 }
 

@@ -31,6 +31,7 @@ impl<'de, const RESEARCH: bool> Visitor<'de> for Snapshot<'_, RESEARCH> {
     }
     fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Run, M::Error> {
         let mut l2c = None;
+        let mut components = None;
         let (mut cm, mut samples, mut scans, mut detection, mut epochs) =
             (None, None, None, None, None);
         while let Some(key) = map.next_key::<String>()? {
@@ -38,6 +39,7 @@ impl<'de, const RESEARCH: bool> Visitor<'de> for Snapshot<'_, RESEARCH> {
                 return Err(M::Error::custom("Replay cancelled"));
             }
             match key.as_str() {
+                "components" if components.is_none() => components = Some(map.next_value()?),
                 "l2c" if l2c.is_none() => l2c = Some(map.next_value()?),
                 "cm" if cm.is_none() => cm = Some(map.next_value()?),
                 "samples" if samples.is_none() => samples = Some(map.next_value()?),
@@ -46,7 +48,7 @@ impl<'de, const RESEARCH: bool> Visitor<'de> for Snapshot<'_, RESEARCH> {
                 "epochs" if epochs.is_none() => {
                     epochs = Some(map.next_value_seed(Epochs::<RESEARCH>(self.0))?)
                 }
-                "l2c" | "cm" | "samples" | "scans" | "detection" | "epochs" => {
+                "components" | "l2c" | "cm" | "samples" | "scans" | "detection" | "epochs" => {
                     return Err(M::Error::custom(format!("duplicate field {key}")));
                 }
                 _ => {
@@ -55,6 +57,7 @@ impl<'de, const RESEARCH: bool> Visitor<'de> for Snapshot<'_, RESEARCH> {
             }
         }
         Ok(Run {
+            components: components.flatten(),
             l2c: l2c.flatten(),
             cm: cm.flatten(),
             samples: samples.ok_or_else(|| M::Error::missing_field("samples"))?,

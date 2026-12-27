@@ -2,33 +2,40 @@ use super::*;
 use crate::pvt::{
     normalize_gps_time,
     satpos::cnav_position_with_isc,
-    solver::{l2c_acceptable, solve_l5},
+    solver::solve_l5,
     velocity::{solve_at_wavelength, RangeRateModel},
-    DopplerVelocityObservation, GpsTime, Pseudorange,
+    CnavPvt, DopplerVelocityObservation, Pseudorange,
 };
 use std::collections::BTreeMap;
 const C: f64 = 299_792_458.;
 
 pub(super) fn epoch(
     sample: u64,
-    tracks: &[track::Track],
+    tracks: &mut [track::Track],
     events: Vec<Event>,
-    clock: &mut Option<(u64, GpsTime)>,
+    pvt: &mut CnavPvt,
     policy: HealthPolicy,
-    quality: CnavQuality,
+    config: CnavConfig,
+    correction_s: f64,
 ) -> Epoch {
-    if tracks.is_empty() {
-        *clock = None;
-    }
+    let quality = config.quality;
+    let clock = &mut pvt.clock;
     let mut e = Epoch {
         sample,
-        channels: tracks.iter().map(|t| t.snapshot(sample)).collect(),
+        channels: tracks
+            .iter_mut()
+            .map(|t| t.snapshot(sample, correction_s))
+            .collect(),
         events,
         solution: None,
         velocity: None,
+        candidates: None,
         gps_time: None,
         receiver_time: clock.and_then(|(at, t)| {
-            normalize_gps_time(t.week, t.sow + (sample - at) as f64 / FS as f64)
+            normalize_gps_time(
+                t.week,
+                t.sow + (sample - at) as f64 / FS as f64 + correction_s,
+            )
         }),
     };
     let mut ranges = vec![];
@@ -44,7 +51,8 @@ pub(super) fn epoch(
         if !policy.admits(row.health, row.l1_health)
             || !row.cn0_dbhz.is_finite()
             || row.cn0_dbhz < quality.min_range_cn0_dbhz
-            || row.coherent < 0.3
+            || row.coherent < config.min_coherence
+            || row.cn0_dbhz < config.min_tracking_cn0
             || !(5000.0..5300.0).contains(&nav.eph.sqrt_a)
         {
             continue;
@@ -90,26 +98,31 @@ pub(super) fn epoch(
             satellite_clock_drift_sps: b.clock_correction_s - a.clock_correction_s,
         });
     }
-    if satellites.len() >= quality.min_fix_satellites {
-        let p = solve_l5(&ranges, &satellites);
-        if p.n_sats >= quality.min_fix_satellites && l2c_acceptable(&p) {
+    let output = pvt.solve(
+        config,
+        (sample as f64 / FS as f64 + correction_s, RF),
+        &ranges,
+        e.channels.iter().map(|r| (r.prn, r.segment)),
+        |input| solve_l5(input, &satellites, config),
+        |p| {
             rates.retain(|r| p.used_prns.contains(&r.prn));
             for r in &mut rates {
                 r.line_of_sight = std::array::from_fn(|i| r.satellite_ecef[i] - p.ecef[i]);
             }
             let v = solve_at_wavelength(&rates, p.ecef, C / RF, RangeRateModel::L2c);
-            if v.converged
+            (v.converged
                 && v.residuals_mps
                     .iter()
-                    .all(|r| r.abs() < quality.max_velocity_residual_mps)
-            {
-                e.velocity = Some(v);
-            }
-            e.gps_time = e
-                .receiver_time
-                .and_then(|r| normalize_gps_time(r.week, r.sow - p.clock_bias_s));
-            e.solution = Some(p);
-        }
-    }
+                    .all(|r| r.abs() < quality.max_velocity_residual_mps))
+            .then_some(v)
+        },
+    );
+    e.gps_time = output.solution.as_ref().and_then(|p| {
+        let r = e.receiver_time?;
+        normalize_gps_time(r.week, r.sow - p.clock_bias_s)
+    });
+    e.solution = output.solution;
+    e.velocity = output.velocity;
+    e.candidates = output.candidates;
     e
 }

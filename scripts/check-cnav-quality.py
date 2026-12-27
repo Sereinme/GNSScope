@@ -39,7 +39,8 @@ def collect(app, recording, band):
              ('velocity-residual', 0.1 if l5 else 0.02)]
     for rid, (field, value) in enumerate(edits, 2):
         path = app.root / field / 'epochs.csv'
-        actions = ['record-1', ui.wait('replay-view-1'), 'copy-config', 'config-' + field,
+        actions = ['record-1', ui.wait('replay-view-1'), 'copy-config',
+                   dict(type='scroll', x=1670, y=620, dy=-1040), 'config-' + field,
                    dict(type='key', name='a', cmd=True), dict(type='type', text=str(value)),
                    ui.shot('edit'), 'start-analysis', ui.wait(f'record-{rid}'), f'record-{rid}',
                    ui.wait(f'replay-view-{rid}'), ui.wait('l2c-diagnostics'), 'l2c-last', 'l2c-export', ui.dialog(path)]
@@ -97,6 +98,15 @@ def compare(runs, band):
         return {(r['sample'], r['prn']) for r in rows if r[lock] == 'true'}
 
     require(locks(runs['tracking-power']) < locks(baseline), 'No weaker channel filtered')
+    if not l5:
+        # On the LabSat capture G29 starts a new arc less than 60 ms before
+        # these publications. Three complete CM symbols are still required.
+        rows = {int(r['epoch']): r for r in runs['tracking-power'] if r['prn'] == '29'}
+        for epoch in [309, 417, 441, 485]:
+            require(epoch not in rows, ('Premature CM reacquisition', epoch))
+            require(rows[epoch + 1][lock] == 'true' and
+                    int(rows[epoch + 1]['segment']) == int(rows[epoch - 1]['segment']) + 1,
+                    ('Missing confirmed CM reacquisition', epoch + 1))
     fixed = ['sample', 'prn', lock, 'frames', 'cn0_dbhz', 'doppler_hz', 'ephemeris']
     if l5:
         fixed.extend(['l1_healthy', 'l5_healthy', 'l5_health_policy'])

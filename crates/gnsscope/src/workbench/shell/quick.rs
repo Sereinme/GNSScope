@@ -39,6 +39,7 @@ pub(super) struct Jump {
 }
 
 enum Target {
+    Component(u8),
     Tracking {
         prn: u8,
         metric: Option<Metric>,
@@ -64,6 +65,7 @@ impl Jump {
     fn apply_jump(self, s: &mut State) {
         s.shortcuts = false;
         match self.target {
+            Target::Component(prn) => s.set_focus_prn(Some(prn)),
             Target::Tracking { prn, metric, epoch } => {
                 s.choose_page(Page::Tracking);
                 s.select(epoch);
@@ -163,7 +165,47 @@ fn parse(text: &str, language: Language) -> Option<Result<Query, &'static str>> 
 }
 
 pub(super) fn resolve(s: &State) -> Option<Result<Jump, String>> {
-    if s.shown_settings().l2() {
+    if s.shown_settings().components() {
+        let settings = s.shown_settings();
+        let language = s.ui.language;
+        let run = s.display_run()?;
+        let command = s.command.text.trim().to_ascii_uppercase();
+        if let Some(digits) = command
+            .strip_prefix(['G', 'C'])
+            .filter(|d| d.starts_with(|c: char| c.is_ascii_digit()))
+        {
+            let prn = digits.parse::<u8>().ok().filter(|p| {
+                digits.len() <= 2
+                    && settings.prns().contains(p)
+                    && command.starts_with(if settings.bds() { 'C' } else { 'G' })
+            });
+            return Some(
+                prn.map(|p| Jump {
+                    target: Target::Component(p),
+                    title: format!("{} · {}", settings.signal.title(), settings.satellite(p)),
+                })
+                .ok_or_else(|| {
+                    language
+                        .choose("Satellite is not in this run.", "当前任务未选择这颗卫星。")
+                        .into()
+                }),
+            );
+        }
+        return match parse(&command, language)? {
+            Ok(Query::Time(seconds)) if seconds <= run.duration_ms(settings) as f64 / 1000. => {
+                Some(Ok(Jump {
+                    target: Target::Time((1000. * seconds).round() as usize),
+                    title: format!("{seconds:.3} s"),
+                }))
+            }
+            Ok(Query::Time(_)) => Some(Err(language
+                .choose("Time is outside this run.", "时间超出当前任务范围。")
+                .into())),
+            Err(message) => Some(Err(message.into())),
+            _ => None,
+        };
+    }
+    if !s.shown_settings().l1ca() {
         return None;
     }
     let language = s.ui.language;

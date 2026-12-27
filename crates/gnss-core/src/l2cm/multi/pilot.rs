@@ -82,6 +82,7 @@ impl Pilot {
         start: usize,
         hz: f64,
         phase: f64,
+        radius: usize,
     ) -> Option<Verified> {
         if self.retry > 0 {
             self.retry -= 1;
@@ -99,12 +100,7 @@ impl Pilot {
             // Only the predicted segment can pass the third confirmation.
             // Drop these taps if the independent CL decision below fails.
             if self.streak >= 2 && i > 0 && i + 1 < CHIPS {
-                edges.add(
-                    block,
-                    j,
-                    DLL_RADIUS_SAMPLES,
-                    osc * self.code[offset + i] as f64,
-                );
+                edges.add(block, j, radius, osc * self.code[offset + i] as f64);
             }
             noise += x.norm_sqr();
             osc *= rot;

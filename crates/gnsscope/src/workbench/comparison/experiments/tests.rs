@@ -353,6 +353,8 @@ fn l2c_receiver_and_transmit_clocks_are_not_gps_time() {
     let time = Some((2300, Number(12.)));
     let e = Epoch {
         l5_health_policy: None,
+        candidates: None,
+        profile_grid: None,
         sample: 2000,
         processed_samples: 4000,
         status: String::new(),

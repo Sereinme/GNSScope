@@ -254,7 +254,15 @@ def check_analysis_sections(path, name, overview, scan, track, wide):
     panels = ('sky-plot', 'enu-panel', 'pvt-panel', 'cn0-panel', 'satellites-panel')
     for view, key in ((overview, 'satellites-panel'), (scan, 'acquisition-explorer'),
                       (track, 'tracking-history-panel'), (track, 'tracking-channels')):
-        assert view[key]['rect'][::2] == view['analysis-dock']['rect'][::2], (name, key)
+        if wide and key == 'tracking-channels':
+            left, top, width, _ = view[key]['rect']
+            x, y, w, _ = view['tracking-correlator']['rect']
+            assert y == top and abs(x - left - width - 1) < TOLERANCE
+            assert left == view['analysis-dock']['rect'][0]
+            assert abs(x + w - left - view['analysis-dock']['rect'][2]) < TOLERANCE
+            visible_in(view, 'correlator-plot', 'Tracking')
+        else:
+            assert view[key]['rect'][::2] == view['analysis-dock']['rect'][::2], (name, key)
         assert view[key]['radius'] == 0 and not view[key].get('borderColor'), (name, key)
         assert view[key]['fill'] == '#00000000', (name, key)
         assert view['cursor-time']['text'] == overview['cursor-time']['text'], (name, key)
@@ -689,6 +697,9 @@ def check_single_satellite(render):
     assert 'select a satellite' in unselected[toggle]['help'].lower()
     frame = render('single-g16', *taps)
     assert frame['tracking-single-prn-value']['text'] == 'G16'
+    for key in ('correlator-plot', 'profile-delta-ratio'):
+        visible_in(frame, key, 'Tracking')
+    assert 'Simulation' in frame['profile-legend']['text']
     assert 'tracking-single-restored' in frame
     assert readings(frame) == ['36.2', '-380', '0.948', '0.030']
     assert 'SF5' in frame['tracking-single-nav-detail']['text']
@@ -713,8 +724,10 @@ def check_single_satellite(render):
     lost = render('single-loss', 'jump-LOSS', 'view-tracking', toggle)
     assert lost['cursor-time']['text'] == 'T + 5.200 s' and readings(lost) == ['—'] * 4
     assert lost['tracking-single-nav-value']['text'] == 'Loss of lock'
+    assert 'profile-gap' in lost and 'correlator-plot' not in lost
     relocked = render('single-reacquired', 'jump-REACQ', 'view-tracking', toggle)
     assert relocked['cursor-time']['text'] == 'T + 6.400 s'
+    assert 'correlator-plot' in relocked and 'profile-gap' not in relocked
     assert readings(relocked) == ['39.9', '-371', '0.967', '-0.030']
     other = render('single-switch', *taps, 'tracking-single-prn-g31')
     assert other['tracking-single-prn-value']['text'] == 'G31'
@@ -884,20 +897,20 @@ def write_event_replay(path, library, row):
                       VALUES (?, ?, 'Complete', 0, ?, ?, ?, ?)""", row)
 
 
-def check_end_events(render, library, epoch, offset):
+def check_end_events(render, library, epoch, offset, endpoint='109.662 s'):
     messages = epoch['telemetry']['events']
     base = ('last-epoch', 'events')
     ids = {prn: [offset + i for i, text in enumerate(messages) if text.split()[:2] == ['TRK', prn]]
            for prn in ('G10', 'G16')}
     assert {prn: len(group) for prn, group in ids.items()} == {'G10': 10, 'G16': 6}
     grouped = render(library + '-grouped', *base, library=library)
-    assert grouped['cursor-time']['text'] == 'T + 109.662 s'
+    assert grouped['cursor-time']['text'] == f'T + {endpoint}'
     assert len(messages) == 16
     active = []
     for prn, group in ids.items():
         first = group[0]
         visible_in(grouped, f'event-{first}', 'event-rows')
-        assert grouped[f'event-time-{first}']['text'] == '109.662 s'
+        assert grouped[f'event-time-{first}']['text'] == endpoint
         assert grouped[f'event-satellite-{first}']['text'] == prn
         # Only the final recovery can be confirmed by this saved channel state.
         transitions = [messages[i - offset].split()[2] for i in group]
@@ -994,11 +1007,11 @@ def load_event_recording(library):
         for record in records:
             run = json.loads(record[-1])
             times = snapshot_times(run, record[1])
-            if times and times[-1] == 109_662:
+            if times and times[-1] in (109_661, 109_662):
                 assert 'File' in json.loads(record[0]), record[0]
                 check_recorded_loss(run, times)
                 return record, run
-    raise AssertionError(f'No complete recording ending at 109.662 s in {library}')
+    raise AssertionError(f'No complete LabSat L1 recording ending at 109.661 or 109.662 s in {library}')
 
 
 def loss_review_key(run, index, prn):
@@ -1247,7 +1260,9 @@ def check_event_comparison(render, path):
         visible_in(pane, 'tracking-single-prn-value', 'Tracking')
         visible_in(pane, 'tracking-single-cn0-value', 'Tracking')
         x, y, w, h = pane['Tracking']['rect']
-        scroll = dict(t=4.7, type='scroll', x=x + 12, y=y + h / 2, dy=-520)
+        # Stop at the navigation lane, before the following correlation peak.
+        nav_end = sum(pane['tracking-single-nav-value']['rect'][1::2])
+        scroll = dict(t=4.7, type='scroll', x=x + 12, y=y + h / 2, dy=y + h - 36 - nav_end)
         _, scrolled = capture('compact-scroll-' + side, events=[*steps, scroll], capture_at=5.35, size='540x520')
         visible_in(scrolled[side], 'tracking-single-dll-error-value', 'Tracking')
         visible_in(scrolled[side], 'tracking-single-nav-value', 'Tracking')
@@ -1331,12 +1346,13 @@ def check_event_analysis(render, prefs, path, recording):
     if recording is not None:
         record, run = recording
         write_event_replay(path, 'event-recording', record)
+        endpoint = f'{snapshot_times(run, record[1])[-1] / 1000:.3f} s'
         real_groups = check_end_events(render, 'event-recording', run['epochs'][-1],
-                                       sum(len(epoch['telemetry']['events']) for epoch in run['epochs'][:-1]))
+                                       sum(len(epoch['telemetry']['events']) for epoch in run['epochs'][:-1]), endpoint)
         last = render('event-recording-jump', 'last-epoch', 'events', f'event-{real_groups["G16"]}',
                       library='event-recording')
-        assert last['cursor-time']['text'] == 'T + 109.662 s' and 'event-list' not in last
-        assert last['inspector-prn']['text'] == 'G16' and last['inspector-time']['text'] == '109.662 s'
+        assert last['cursor-time']['text'] == f'T + {endpoint}' and 'event-list' not in last
+        assert last['inspector-prn']['text'] == 'G16' and last['inspector-time']['text'] == endpoint
         check_loss_review(render, path, recording)
 
 
@@ -1346,7 +1362,7 @@ def has_input_estimate(path, name):
                for e in elements)
 
 
-def check_inspector(render, path, quality):
+def check_inspector(render, path, quality, tuning):
     # A completed playback uses the same shell as preview and exposes the saved settings on demand.
     dock = {'configuration-dock', 'configuration-panel'}
     tabs = {'inspector-tab', 'configuration-tab', 'inspector-pin'}
@@ -1438,7 +1454,7 @@ def check_inspector(render, path, quality):
                 fixed |= {'draft-footer', 'draft-source', 'start-analysis'} | examples
                 assert start['config-row-prn']['rect'][3] == start['config-prn']['rect'][3]
                 assert 'signal-l2cm' not in start and 'l2c-mode' not in start
-                for key in ('signal-l1ca', 'signal-l2c', 'signal-l5'):
+                for key in ('signal-l1ca', 'signal-l1c', 'signal-l2c', 'signal-l5', 'signal-b1i'):
                     visible_in(start, key, 'signal-selector')
                     _, sy, _, sh = start[first]['rect']
                     _, ky, _, kh = start[key]['rect']
@@ -1480,7 +1496,7 @@ def check_inspector(render, path, quality):
             visible_in(other, panel, 'draft-scroll')
             visible_in(other, 'start-analysis', 'draft-footer')
             cm = panel == 'cm-configuration'
-            assert ('config-prn' in other) == cm and 'signal-l2cm' not in other
+            assert ('config-prn' in other) == (cm or tuning) and 'signal-l2cm' not in other
             fields = ('doppler-max', 'threshold', 'cold-interval-ms')
             if cm:
                 assert all('config-' + field not in other for field in (*fields, *limits_by_field))
@@ -1488,41 +1504,93 @@ def check_inspector(render, path, quality):
                 l5 = panel == 'l5-configuration'
                 defaults = ('5000', '3.4', '5000') if l5 else ('5000', '15', '11520')
                 limits = ('500–10000', '3.4–100', '1000–60000') if l5 else ('25–10000', '15–100', '160–60000')
+                search_view = other
+                if tuning:
+                    for field, value in {'duration': '0', 'prn': '0', 'integration': '12' if l5 else '40',
+                                         'doppler-step': '500' if l5 else '25', 'tap-radius': '1',
+                                         'reacquisition-interval-ms': '1000' if l5 else '320',
+                                         'code-gain': '0.32' if l5 else '0.09', 'carrier-gain': '0.32' if l5 else '0.52',
+                                         'cn0-alpha': '1' if l5 else '0.06'}.items():
+                        editor = other['config-' + field]
+                        assert editor['focusable'] and editor['text'] == value and editor['label'], field
+                        assert other['range-' + field]['text']
+                    x, y, w, h = other['draft-scroll']['rect']
+                    scroll = dict(t=.6 + len(edit + steps) * .55, type='scroll', x=x + w/2, y=y + h/2,
+                                  dy=y + 16 - other['config-doppler-max']['rect'][1])
+                    search_view = render(f'draft-{width}-{steps[-1]}-grid', *edit, *steps, events=[scroll],
+                                         capture_at=scroll['t'] + 1, library=f'inspector-{width}', size=f'{width}x520')
                 for field, value, limit in zip(fields, defaults, limits):
                     key = 'config-' + field
-                    visible_in(other, key, 'draft-scroll')
-                    visible_in(other, 'range-' + field, 'draft-scroll')
+                    visible_in(search_view, key, 'draft-scroll')
+                    visible_in(search_view, 'range-' + field, 'draft-scroll')
                     assert other[key]['focusable'] and other[key]['text'] == value
                     assert limit in other['range-' + field]['text']
-                assert 'cnav-output' in other and 'config-doppler-step' not in other
-                assert 'config-sample-rate' not in other and 'config-pvt-output-rate-ms' not in other
+                assert ('config-doppler-step' in other) == tuning
+                if tuning:
+                    extra = {'sample-rate': '30690' if l5 else '10230', 'intermediate-frequency': '0',
+                             'prns-per-scan': '32', 'cn0-samples': '1', 'min-cn0': '0',
+                             'coherence': '0.3' if l5 else '0.6', 'pvt-output-rate-ms': '200',
+                             'loss-periods' if l5 else 'confirmation': '3'}
+                    for field, value in extra.items():
+                        editor = other['config-' + field]
+                        assert editor['focusable'] and editor['text'] == value and editor['label'], field
+                        assert other['range-' + field]['text']
+                    fixed_gate = 'confirmation' if l5 else 'loss-periods'
+                    assert 'snapshot-' + fixed_gate in other and 'config-' + fixed_gate not in other
+                    for key in ('layout-iq', 'layout-real', 'format-int8', 'format-int16'):
+                        assert other[key]['focusable'], key
+                    selection(other, 'profile-off')
+                    for key, default in [('hatch', False), ('kalman', False), ('carrier-aiding', True), ('raim', True), ('average-doppler', False),
+                                         ('parallel-acquisition', True), ('parallel-tracking', True)]:
+                        toggle = other['config-' + key]
+                        # Rune's rendered tree omits the checked state. Verify the
+                        # actual switch thumb against the midpoint of its track.
+                        x, _, w, _ = other[key+'-track']['rect']
+                        tx, _, tw, _ = other[key+'-thumb']['rect']
+                        assert toggle['role'] == 'switch' and toggle['focusable'] and toggle['label'], key
+                        assert (tx + tw / 2 > x + w / 2) == default, key
+                    assert 'config-integer-ms' not in other and 'config-rinex-adjacent' not in other
+                else:
+                    assert 'cnav-output' in other and 'config-sample-rate' not in other and 'config-pvt-output-rate-ms' not in other
                 if len(steps) == 1:
                     x, y, w, h = other['draft-scroll']['rect']
-                    scroll = dict(t=.6 + len(edit + steps) * .55, type='scroll', x=x + w / 2, y=y + h / 2, dy=-2000)
+                    scroll = dict(t=.6 + len(edit + steps) * .55, type='scroll', x=x + w / 2, y=y + h / 2, dy=-5000)
                     case = f'draft-{width}-{steps[-1]}-timing'
                     end = render(case, *edit, *steps, events=[scroll], capture_at=scroll['t'] + 1,
                                  library=f'inspector-{width}', size=f'{width}x520')
                     check_same_rects(other, end, case, ('draft-scroll', 'draft-footer', 'start-analysis'))
-                    visible_in(end, 'cnav-output', 'draft-scroll')
+                    if not tuning:
+                        visible_in(end, 'cnav-output', 'draft-scroll')
                     if quality:
                         for key in ('cnav-timing', 'cnav-loops'):
                             visible_in(end, key, 'draft-scroll')
                             assert not end[key].get('textCut')
-                        assert '20 ms' in end['cnav-timing']['text'] and '1 ms' in end['cnav-loops']['text']
-                        dy = y + 32 - other['config-tracking-power']['rect'][1]
+                        assert '20 ms' in end['cnav-timing']['text'] and ('20 ms' if tuning else '1 ms') in end['cnav-loops']['text']
+                        dy = y + 32 - other['config-range-cn0' if tuning else 'config-tracking-power']['rect'][1]
                         middle = render(case + '-quality', *edit, *steps, events=[dict(scroll, dy=dy)],
                                         capture_at=scroll['t'] + 1, library=f'inspector-{width}', size=f'{width}x520')
                         check_same_rects(other, middle, case, ('draft-scroll', 'draft-footer', 'start-analysis'))
+                        if tuning:
+                            dy = y + 16 - other['config-tracking-power']['rect'][1]
+                            tracking = render(case + '-tracking', *edit, *steps, events=[dict(scroll, dy=dy)],
+                                              capture_at=scroll['t']+1, library=f'inspector-{width}', size=f'{width}x520')
+                            for key in ('profile-one', 'profile-wide', 'profile-description', 'config-carrier-aiding'):
+                                visible_in(tracking, key, 'draft-scroll')
                         for field, (value, bounds) in limits_by_field.items():
-                            editor = middle['config-' + field]
+                            view = tracking if tuning and field == 'tracking-power' else middle
+                            editor = view['config-' + field]
                             assert editor['focusable'] and editor['text'] == value and editor['label']
-                            assert bounds in middle['range-' + field]['text']
-                            assert editor['rect'][3] == middle['config-row-' + field]['rect'][3], field
+                            assert bounds in view['range-' + field]['text']
+                            assert editor['rect'][3] == view['config-row-' + field]['rect'][3], field
                             for prefix in ('config-', 'range-'):
-                                visible_in(middle, prefix + field, 'draft-scroll')
-                                assert not middle[prefix + field].get('textCut')
+                                visible_in(view, prefix + field, 'draft-scroll')
+                                assert not view[prefix + field].get('textCut')
                     elements = json.loads((path / (case + '.tree.json')).read_bytes())['elements']
-                    for value in ('200 ms', '30.69 Msps' if l5 else '10.23 Msps', '500 Hz' if l5 else '25 Hz'):
+                    fixed = ['30.69 Msps' if l5 else '10.23 Msps']
+                    if not tuning:
+                        fixed.append('200 ms')
+                        fixed.append('500 Hz' if l5 else '25 Hz')
+                    for value in fixed:
                         item, = (e for e in elements if 'draft-scroll/' in e['path'] and e.get('text') == value)
                         visible_in(dict(end, fixed=item), 'fixed', 'draft-scroll')
             if panel != 'l5-configuration':
@@ -1541,8 +1609,9 @@ def check_inspector(render, path, quality):
     drop = dict(t=.25, drop_files={'paths': [str(raw)], 'at': [650, 250]})
     options = dict(library='inspector-1080', size='1080x520')
     for band in ('l2c', 'l5'):
+        grid_scroll = [dict(t=1.0, type='scroll', x=950, y=290, dy=-440)] if tuning else []
         invalid_search = render('draft-invalid-' + band, events=[drop,
-            dict(t=.8, type='tap', key='signal-' + band), dict(t=1.3, type='tap', key='config-doppler-max'),
+            dict(t=.8, type='tap', key='signal-' + band), *grid_scroll, dict(t=1.3, type='tap', key='config-doppler-max'),
             dict(t=1.5, type='key', name='a', cmd=True), dict(t=1.7, type='type', text='501')],
             capture_at=2.5, **options)
         assert not invalid_search['start-analysis']['focusable']
@@ -1559,8 +1628,10 @@ def check_inspector(render, path, quality):
             x, y, w, _ = ready['draft-cnav-input']['rect']
             right, top, width, _ = ready['draft-cnav-quality']['rect']
             assert x + w < right and y == top and w == width
+            x, y, w, h = ready['draft-scroll']['rect']
+            pan = dict(t=1., type='scroll', x=x + w/2, y=y + h/2, dy=y + h/2 - ready['config-range-cn0']['rect'][1])
             invalid_limit = render('draft-limit-error-' + band, library=seed, capture_at=2.5, events=[
-                *choose, dict(t=1.3, type='tap', key='config-range-cn0'),
+                *choose, pan, dict(t=1.3, type='tap', key='config-range-cn0'),
                 dict(t=1.5, type='key', name='a', cmd=True), dict(t=1.7, type='type', text='24')])
             assert not invalid_limit['start-analysis']['focusable'] and not invalid_limit['save-settings']['focusable']
             error = invalid_limit['draft-error']['text']
@@ -2138,7 +2209,7 @@ def main():
     parser.add_argument('--u2-only', action='store_true', help='Run the saved-example event comparison checks only')
     parser.add_argument('--output-dir', type=Path, help='Keep artifacts in a new or empty directory, even on failure')
     parser.add_argument('--event-replay-library', type=Path,
-                        help='Check LOSS evidence and replay for the recording ending at 109.662 s in this read-only library')
+                        help='Check LOSS evidence and replay for the complete LabSat L1 recording in this read-only library')
     args = parser.parse_args()
     binary = args.binary.resolve()
     if not binary.is_file() or not os.access(binary, os.X_OK):
@@ -2681,7 +2752,7 @@ def main():
         check_run_actions(render, path, current_ui)
         if current_ui:
             check_overview_history(render_case, path)
-        check_inspector(render_case, path, quality=current_ui)
+        check_inspector(render_case, path, quality=current_ui, tuning=tuple(map(int, re.match(r'\d+\.\d+\.\d+', version)[0].split('.'))) >= (0, 8, 7))
         check_workspace(render, render_case, path)
         check_research(render, path)
         check_palettes(render, prefs)

@@ -128,7 +128,12 @@ pub fn metric_history(run: &Run, metric: Metric, base: Timebase) -> BTreeMap<u8,
             }
         }
         let x = base.x(epoch);
-        for sat in locked::satellites(&epoch.telemetry.satellites) {
+        for sat in &epoch.telemetry.satellites {
+            if !locked::is_locked(sat)
+                && (metric != Metric::Cn0 || locked::weak_cn0(&run.epochs, index, sat).is_none())
+            {
+                continue;
+            }
             let points = history
                 .entry(sat.prn)
                 .or_insert_with(|| vec![None; run.epochs.len()]);
@@ -1125,6 +1130,47 @@ pub(super) mod tests {
         assert!(prompt_trail(&run, 22, 3, 10, false).is_empty());
         assert_eq!(prompt_trail(&run, 22, 6, 10, false).len(), 2);
         assert_eq!(prompt_trail(&run, 22, 6, 10, true).len(), 7);
+    }
+
+    #[test]
+    fn weak_readings_need_present_data_and_uninterrupted_confirmed_tracking() {
+        let mut frame = crate::demo::run().epochs[40].clone();
+        let prn = 31;
+        frame.telemetry.events.clear();
+        let mut run = run_of(vec![frame.clone()]);
+        let sat = frame
+            .telemetry
+            .satellites
+            .iter_mut()
+            .find(|s| s.prn == prn)
+            .unwrap();
+        assert!(locked::is_locked(sat));
+        sat.channel = Channel::Suspect;
+        sat.cn0 = Some(33.5);
+        frame.telemetry.events.push("TRK G31 weak".into());
+        run.epochs.extend([frame.clone(), frame.clone()]);
+        let series = |r: &Run| metric_history(r, Metric::Cn0, base_for(r))[&prn].clone();
+        assert_eq!(series(&run)[2].unwrap()[1], 33.5);
+        assert!(locked::track_at(&run.epochs[2], prn).is_none());
+        assert!(locked::mean_cn0(&frame.telemetry.satellites, Some(prn)).is_none());
+        for event in ["LOSS G31", "REACQ G31 searching", "TRK G31 start"] {
+            run.epochs[1].telemetry.events = vec![event.into()];
+            assert_eq!(&series(&run)[1..], &[None, None]);
+        }
+        run.epochs[1].telemetry.events = vec!["LOSS G03".into()];
+        for value in [None, Some(0.), Some(f64::NAN), Some(f64::INFINITY)] {
+            run.epochs[1]
+                .telemetry
+                .satellites
+                .iter_mut()
+                .find(|s| s.prn == prn)
+                .unwrap()
+                .cn0 = value;
+            assert_eq!(series(&run)[1], None);
+            assert_eq!(series(&run)[2].unwrap()[1], 33.5);
+        }
+        run.epochs[2].telemetry.tracks.clear();
+        assert_eq!(series(&run)[2], None);
     }
 
     #[test]

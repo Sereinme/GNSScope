@@ -65,6 +65,12 @@ pub(super) fn view(
         if s.experiments_open {
             return center.child(comparison::experiments::view(s, t));
         }
+        if let Some(data) = s.display_run().and_then(|run| run.components.as_deref()) {
+            return center.child(scroll_pane(
+                "component-scroll",
+                component_view::view(s, data, t),
+            ));
+        }
         if let Some(data) = s.display_run().and_then(|run| run.l2c.as_deref()) {
             return center.child(scroll_pane("l2c-scroll", l2c_view::view(s, data, t)));
         }
@@ -134,7 +140,7 @@ pub(super) fn view(
                 .child(upper);
             if !s.experiments_open
                 && s.display_run()
-                    .is_some_and(|r| r.cm.is_none() && r.l2c.is_none())
+                    .is_some_and(|r| r.cm.is_none() && r.l2c.is_none() && r.components.is_none())
             {
                 main = main.child(timeline::view(s, t, timeline_width));
             }
@@ -811,9 +817,9 @@ fn header(s: &State, t: Theme, chrome: rune::ChromeInsets, launching: bool, widt
             );
     }
     // CM, L2C and L5 provide a named CSV action beside their diagnostics.
-    let analysis = s
-        .display_run()
-        .filter(|run| !secondary && run.cm.is_none() && run.l2c.is_none());
+    let analysis = s.display_run().filter(|run| {
+        !secondary && run.cm.is_none() && run.l2c.is_none() && run.components.is_none()
+    });
     if analysis.is_some() && (s.can_navigate(false) || s.can_navigate(true)) {
         bar = bar
             .child(tool(history_button(s, t, false)))
@@ -1047,7 +1053,13 @@ fn empty(s: &State, t: Theme, configuration_visible: bool, cx: &Cx<State>) -> El
     if let Some(detail) = detail {
         hero = hero.child(literal(detail, UI_BODY, t.muted).wrap());
     }
-    let hint = if s.shown_settings().l5() {
+    let hint = if s.shown_settings().components() {
+        if s.shown_settings().bds() {
+            lang.choose("BeiDou B1I · D1 / D2 · BDT", "北斗 B1I · D1 / D2 · 北斗时")
+        } else {
+            "GPS L1C · L1CD / L1CP · CNAV-2"
+        }
+    } else if s.shown_settings().l5() {
         lang.choose(
             "GPS-L5 · Q5 pilot / I5 data · File time",
             "GPS-L5 · Q5 导频 / I5 数据 · 录制时间",
@@ -1375,11 +1387,13 @@ fn options(s: &State) -> Vec<(Action, &'static str, String)> {
         ));
     }
     items.push((Action::Focus, s.focus_layout_action(), String::new()));
-    if run.is_some_and(|r| r.l2c.is_some()) {
+    if run.is_some_and(|r| r.l2c.is_some() || r.components.is_some()) {
         if !s.busy() || !matches!(s.selection, Selection::Latest) {
             items.push((
                 Action::Export,
-                if s.shown_settings().l5() {
+                if s.shown_settings().components() {
+                    s.shown_settings().component_export_title(s.ui.language)
+                } else if s.shown_settings().l5() {
                     s.ui.language
                         .choose("Export GPS-L5 epochs", "导出 GPS-L5 历元")
                 } else {
@@ -1412,7 +1426,7 @@ fn options(s: &State) -> Vec<(Action, &'static str, String)> {
             (Action::Events, "View event log", String::new()),
         ]);
     }
-    if s.completed_run_id().is_some() && !s.shown_settings().l2() {
+    if s.completed_run_id().is_some() && s.shown_settings().l1ca() {
         items.push((Action::Annotations, "Annotations", String::new()));
     }
     items.push((Action::Experiments, experiments_title(s), String::new()));
@@ -1454,7 +1468,7 @@ fn options(s: &State) -> Vec<(Action, &'static str, String)> {
             String::new(),
         ));
     }
-    if !s.shown_settings().l2() {
+    if s.shown_settings().l1ca() {
         items.push((Action::Presets, "Workspace presets", String::new()));
     }
     let query = s.command.text.to_lowercase();

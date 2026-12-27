@@ -1,32 +1,25 @@
-//! GPS-L5 publishes at 5 Hz and once more at EOF for a partial block.
+//! Sample-based seeking for inline and indexed runs, including a partial tail.
 use super::*;
 use crate::{Settings, receiver::Run};
+#[cfg(test)]
 use gnss_core::l5::FS;
 use rune::{Live, LiveText};
 use std::rc::Rc;
 
-pub(super) fn seconds(sample: u64) -> f64 {
-    sample as f64 / FS as f64
-}
-
-fn sample_at(data: &Snapshot, index: usize) -> Option<u64> {
-    if data.archive_id.is_some() {
-        let end = data.epochs.last()?.sample;
-        Some(((index as u64 + 1).saturating_mul(FS / 5)).min(end))
-    } else {
-        Some(data.epochs.get(index)?.sample)
-    }
-}
-
-// index_at_ms is a floor lookup for playback. Its EOF test also rounds down,
-// so compare both neighbours in samples even when the candidate is the tail.
+// Floor lookup is in milliseconds. Resolve ties and partial tails in samples.
 fn nearest(run: &Run, settings: Settings, target: u64) -> Option<(usize, u64)> {
-    let data = run.l2c.as_deref().filter(|d| d.l5)?;
+    if let Some(data) = &run.components {
+        let i = data.epochs.partition_point(|e| e.sample < target);
+        return (i.saturating_sub(1)..=i)
+            .filter_map(|j| Some((j, data.epochs.get(j)?.sample)))
+            .min_by_key(|&(_, sample)| sample.abs_diff(target));
+    }
+    let data = run.l2c.as_deref()?;
     let last = data.len().checked_sub(1)?;
-    let ms = (target / (FS / 1000)) as usize;
+    let ms = target as usize / settings.samples_per_ms();
     let i = run.index_at_ms(ms, settings).min(last);
     (i.saturating_sub(1)..=(i + 1).min(last))
-        .filter_map(|j| Some((j, sample_at(data, j)?)))
+        .filter_map(|j| Some((j, data.sample_at(j)?)))
         .min_by_key(|&(_, sample)| sample.abs_diff(target))
 }
 
@@ -42,7 +35,28 @@ fn point(s: &State, end: u64, x: f32, width: f32) -> Option<(usize, u64)> {
     )
 }
 
-const BADGE: f32 = 116.;
+const BADGE: f32 = 148.;
+
+// The last publication can be a single sample after the last full step.
+// At up to 80 Msps eight decimals distinguish these two positions.
+pub(super) fn seconds(sample: u64, rate: u64, step: u64) -> String {
+    let remainder = sample % step;
+    let precision = if remainder != 0 && remainder * 2000 <= rate {
+        8
+    } else {
+        3
+    };
+    format!("{:.*}", precision, sample as f64 / rate as f64)
+}
+
+fn time_label(s: &State, sample: u64) -> String {
+    let rate = s.shown_settings().sample_rate_hz as u64;
+    if let Some(data) = s.display_run().and_then(|run| run.l2c.as_ref()) {
+        seconds(sample, rate, data.step())
+    } else {
+        format!("{:.3}", sample as f64 / rate as f64)
+    }
+}
 
 // Focused timeline keyboard control: step by publication, jump to either end.
 fn keyboard_target(key: &rune::Key, current: usize, last: usize) -> Option<usize> {
@@ -204,7 +218,7 @@ impl Preview {
             return;
         };
         let x = scale_x((sample as f64 / end as f64) as f32, width);
-        self.time.set(format!("{:.3} s", seconds(sample)));
+        self.time.set(format!("{} s", time_label(s, sample)));
         self.offset
             .set([(x - BADGE / 2.).clamp(0., (width - BADGE).max(0.)), 0.]);
         self.line.set([x, 0.]);
@@ -213,7 +227,7 @@ impl Preview {
     }
 }
 
-pub(super) fn timeline(s: &State, current: u64, end: u64, t: Theme) -> El {
+pub(in crate::workbench) fn timeline(s: &State, current: u64, end: u64, t: Theme) -> El {
     let l = s.ui.language;
     let preview = Rc::new(Preview {
         ticks: Live::new(1.),
@@ -225,7 +239,15 @@ pub(super) fn timeline(s: &State, current: u64, end: u64, t: Theme) -> El {
     let hover = preview.clone();
     let leave = preview.clone();
     let run_id = s.completed_run_id();
-    let duration = seconds(end);
+    let rate = s.shown_settings().sample_rate_hz as f64;
+    let duration = end as f64 / rate;
+    let prefix = if s.shown_settings().components() {
+        "component"
+    } else if s.shown_settings().l2c() {
+        "l2c"
+    } else {
+        "l5"
+    };
     let progress = (current as f64 / end.max(1) as f64).clamp(0., 1.) as f32;
     let graph = canvas_with(move |[w, _], _| {
         let start = PLOT_PAD;
@@ -255,7 +277,12 @@ pub(super) fn timeline(s: &State, current: u64, end: u64, t: Theme) -> El {
     let divisions = if t.content_width >= 640. { 4 } else { 2 };
     for i in 0..=divisions {
         let time = duration * i as f64 / divisions as f64;
-        ticks = ticks.child(literal(format!("{time:.3} s"), AXIS_LABEL, t.muted));
+        let tick = if i == divisions {
+            time_label(s, end)
+        } else {
+            format!("{time:.3}")
+        };
+        ticks = ticks.child(literal(format!("{tick} s"), AXIS_LABEL, t.muted));
     }
     let overlay = el()
         .absolute(0., 0.)
@@ -270,7 +297,7 @@ pub(super) fn timeline(s: &State, current: u64, end: u64, t: Theme) -> El {
                 .live_offset(&preview.line),
         )
         .child(
-            el().key("l5-preview")
+            el().key(format!("{prefix}-preview"))
                 .absolute(0., 19.)
                 .size(BADGE, 20.)
                 .center()
@@ -280,13 +307,13 @@ pub(super) fn timeline(s: &State, current: u64, end: u64, t: Theme) -> El {
                 .live_offset(&preview.offset)
                 .child(
                     literal("", MONO, t.cyan)
-                        .key("l5-preview-time")
-                        .w(100.)
+                        .key(format!("{prefix}-preview-time"))
+                        .w(BADGE - 12.)
                         .live_text(&preview.time),
                 ),
         );
     col()
-        .key("l5-timeline")
+        .key(format!("{prefix}-timeline"))
         .role("slider")
         .w_full()
         .h(40.)
@@ -295,7 +322,11 @@ pub(super) fn timeline(s: &State, current: u64, end: u64, t: Theme) -> El {
             "Click or drag to seek · Arrow keys step between epochs",
             "点击或拖动跳到最近历元 · 方向键切换历元",
         ))
-        .a11y_value(format!("{:.3} / {duration:.3} s", seconds(current)))
+        .a11y_value(format!(
+            "{} / {} s",
+            time_label(s, current),
+            time_label(s, end)
+        ))
         .focusable(true)
         .focus_ring(1., 1., t.cyan)
         .cursor(Cursor::ResizeEw)
@@ -355,6 +386,8 @@ mod tests {
                 archive_id: Some(1),
                 epochs: vec![Epoch {
                     l5_health_policy: None,
+                    candidates: None,
+                    profile_grid: None,
                     sample: end,
                     processed_samples: end,
                     status: "tracking".into(),
@@ -377,6 +410,15 @@ mod tests {
             },
             target,
         )
+    }
+
+    #[test]
+    fn submillisecond_tail_has_a_distinct_readout() {
+        let rate = 80_000_000;
+        let step = 140 * (rate / 1000);
+        assert_eq!(seconds(step, rate, step), "0.140");
+        assert_eq!(seconds(step + 1, rate, step), "0.14000001");
+        assert_eq!(seconds(step + rate / 1000, rate, step), "0.141");
     }
 
     #[test]

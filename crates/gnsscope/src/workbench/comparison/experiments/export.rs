@@ -352,7 +352,8 @@ fn visit(
 ) -> io::Result<()> {
     let row = &r.rows[i];
     if let Some(index) = row.index {
-        let mut stream = report::Stream::new(r.window, r.origin, r.static_reference(), p.prn);
+        let mut stream =
+            report::Stream::new(r.window, r.origin, r.static_reference(), p.prn, index.gap());
         let count = index.try_visit(r.window, p.prn, cancel, &mut Default::default(), |s| {
             // Input curves carry the epoch stamp and signed channel values only.
             if inputs_only {

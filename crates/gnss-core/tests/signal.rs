@@ -6,13 +6,97 @@ use gnss_core::receiver::{
 use gnss_core::signal::{
     l1_ca_event_keys, ClockError, Component, Constellation, L1CaIdentity, SignalClock,
     SignalFamily,
-    SignalId::{GpsL1Ca, GpsL2Cm},
+    SignalId::{BdsB1ID1, BdsB1ID2, GpsL1Ca, GpsL1Cd, GpsL1Cp, GpsL2Cm},
     SignalKey,
 };
 use std::collections::{BTreeSet, HashSet};
 
 const L1: SignalKey = SignalKey::new(GpsL1Ca, 28).unwrap();
 const CM: SignalKey = SignalKey::new(GpsL2Cm, 28).unwrap();
+
+#[test]
+fn component_and_satellite_identities_do_not_alias() {
+    for prn in 0..=u8::MAX {
+        let d1 = (6..=58).contains(&prn);
+        let d2 = (1..=5).contains(&prn) || (59..=63).contains(&prn);
+        assert_eq!(SignalKey::new(BdsB1ID1, prn).is_some(), d1);
+        assert_eq!(SignalKey::new(BdsB1ID2, prn).is_some(), d2);
+        assert_eq!(SignalKey::b1i(prn).is_some(), d1 || d2);
+        for id in [GpsL1Cd, GpsL1Cp] {
+            assert_eq!(SignalKey::new(id, prn).is_some(), (1..=32).contains(&prn));
+        }
+    }
+    let gps = [GpsL1Ca, GpsL1Cd, GpsL1Cp].map(|id| SignalKey::new(id, 1).unwrap());
+    let bds = SignalKey::b1i(1).unwrap();
+    assert_eq!(HashSet::from(gps).len(), 3);
+    let mut sats = HashSet::from(gps.map(|k| k.satellite()));
+    assert_eq!(sats.len(), 1);
+    assert!(sats.insert(bds.satellite()));
+    assert_eq!(bds.satellite().constellation, Constellation::BeiDou);
+    assert_eq!(bds.signal().spec().carrier_hz, 1_561_098_000);
+    assert_eq!(gps[1].signal().spec().carrier_hz, 1_575_420_000);
+    assert_eq!(gps[2].secondary_code().unwrap().len(), 1800);
+    assert_ne!(
+        gps[2].secondary_code(),
+        SignalKey::new(GpsL1Cp, 2).unwrap().secondary_code()
+    );
+    assert!(gps[1].secondary_code().is_none() && bds.secondary_code().is_none());
+    assert_eq!(
+        SignalKey::b1i(6).unwrap().secondary_code().unwrap().len(),
+        20
+    );
+}
+
+#[test]
+fn complete_primary_and_overlay_endpoints() {
+    use gnss_core::signal::Replica;
+    let pack = |x: &[i8]| x.iter().fold(0u32, |n, c| (n << 1) | u32::from(*c < 0));
+    let check = |chips: &[i8], head, tail| {
+        assert_eq!(
+            (pack(&chips[..32]), pack(&chips[chips.len() - 32..])),
+            (head, tail)
+        );
+    };
+    for (id, prn, parts, head, tail) in [
+        (GpsL1Cd, 1, 2, 0xfc0315a3, 0x43a933a6),
+        (GpsL1Cp, 1, 12, 0x17d43780, 0x2b40f7e2),
+        (BdsB1ID2, 1, 1, 0x65b6cdd4, 0xa3147435),
+        (BdsB1ID1, 6, 1, 0x6a4409c5, 0xe0850fc7),
+        (BdsB1ID2, 63, 1, 0xf1ed21b1, 0x0e9bcf82),
+    ] {
+        let key = SignalKey::new(id, prn).unwrap();
+        let r = Replica::new(key).unwrap();
+        check(&r.primary, head, tail);
+        assert_eq!(r.primary.len(), id.spec().code_length as usize);
+        assert_eq!(r.waveform.len(), parts * r.primary.len());
+        for (i, (&chip, sub)) in r
+            .primary
+            .iter()
+            .zip(r.waveform.chunks_exact(parts))
+            .enumerate()
+        {
+            let edges = sub.windows(2).filter(|p| p[0] != p[1]).count();
+            assert_eq!(chip, sub[0]);
+            assert_eq!(
+                edges,
+                match parts {
+                    1 => 0,
+                    12 if matches!(i % 33, 0 | 4 | 6 | 29) => 11,
+                    _ => 1,
+                }
+            );
+        }
+    }
+    check(
+        SignalKey::new(GpsL1Cp, 1)
+            .unwrap()
+            .secondary_code()
+            .unwrap(),
+        0xd6d0ec50,
+        0x43dd4908,
+    );
+    assert!(Replica::new(L1).is_none());
+}
 
 #[test]
 fn two_channels_one_satellite() {
@@ -45,7 +129,14 @@ fn two_channels_one_satellite() {
 
 #[test]
 fn fractional_windows_do_not_drift_or_complete_early() {
-    for (key, windows) in [(L1, 1000), (CM, 50)] {
+    for (key, windows, symbols) in [
+        (L1, 1000, 50),
+        (CM, 50, 50),
+        (SignalKey::b1i(6).unwrap(), 1000, 50),
+        (SignalKey::b1i(59).unwrap(), 1000, 500),
+        (SignalKey::new(GpsL1Cd, 1).unwrap(), 100, 100),
+        (SignalKey::new(GpsL1Cp, 32).unwrap(), 100, 100),
+    ] {
         let mut c = SignalClock::new(key, 4_000_003, 0, -125_000).unwrap();
         for n in 1..=windows {
             let len = c.integration().samples_to_boundary();
@@ -56,7 +147,7 @@ fn fractional_windows_do_not_drift_or_complete_early() {
             assert_eq!(c.code_period(), c.integration());
             assert_eq!(c.sample_index() as u128, (4_000_003 * n).div_ceil(windows));
         }
-        assert_eq!(c.symbol().completed, 50);
+        assert_eq!(c.symbol().completed, symbols);
         assert_eq!(c.symbol().remainder, 0);
         assert_eq!(c.code_phase_chips(), 0.0);
         assert_eq!(c.carrier_phase_cycles(), 0.875);
@@ -81,7 +172,14 @@ fn exact_cm_boundary_and_phase_continuous_retune() {
 
 #[test]
 fn arbitrary_chunks_and_large_absolute_offsets_are_exact() {
-    for key in [L1, CM] {
+    for key in [
+        L1,
+        CM,
+        SignalKey::b1i(6).unwrap(),
+        SignalKey::b1i(1).unwrap(),
+        SignalKey::new(GpsL1Cd, 32).unwrap(),
+        SignalKey::new(GpsL1Cp, 32).unwrap(),
+    ] {
         let start = (1 << 55) + 17;
         let mut split = SignalClock::new(key, 10_230_017, start, -1_234_567_891).unwrap();
         let mut whole = SignalClock::new(key, 10_230_017, 0, -1_234_567_891).unwrap();

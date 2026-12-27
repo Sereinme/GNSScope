@@ -1,13 +1,15 @@
-//! Standalone GPS L2C CM/CL and CNAV receiver. All samples count complex IQ pairs.
+//! Standalone GPS L2C CM/CL and CNAV receiver. Samples count file time instants.
 mod receiver;
 
 use crate::acquisition::{CnavSearch, L2C_SEARCH};
 use crate::pvt::{GpsTime, Pseudorange, PvtSolution, VelocitySolution};
-use crate::receiver::CnavQuality;
+use crate::receiver::{CnavConfig, CnavQuality};
 use std::{io, path::Path, sync::atomic::AtomicBool};
 
 #[derive(Clone, Debug)]
 pub struct Channel {
+    /// CM correlation magnitude, normalized to the strongest measured tap.
+    pub profile: Vec<f64>,
     pub prn: u8,
     pub sample: f64,
     pub segment: u64,
@@ -41,6 +43,7 @@ pub struct Epoch {
     pub gps_time: Option<GpsTime>,
     pub solution: Option<PvtSolution>,
     pub velocity: Option<VelocitySolution>,
+    pub candidates: Option<Box<crate::pvt::CnavCandidates>>,
 }
 
 pub fn process(path: &Path, cancelled: &AtomicBool, emit: impl FnMut(Epoch)) -> io::Result<()> {
@@ -65,9 +68,46 @@ pub fn process_configured(
     cancelled: &AtomicBool,
     emit: impl FnMut(Epoch),
 ) -> io::Result<()> {
-    L2C_SEARCH
-        .validate(search)
-        .and_then(|()| quality.validate())
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-    receiver::process(path, search, quality, cancelled, emit)
+    process_with_config(
+        path,
+        CnavConfig {
+            search,
+            quality,
+            ..CnavConfig::l2c()
+        },
+        cancelled,
+        emit,
+    )
+}
+
+pub fn process_with_config(
+    path: &Path,
+    config: CnavConfig,
+    cancelled: &AtomicBool,
+    emit: impl FnMut(Epoch),
+) -> io::Result<()> {
+    process_recording(
+        path,
+        crate::io::cnav::CnavInput::native(path, false),
+        config,
+        cancelled,
+        emit,
+    )
+}
+
+/// Explicit file layout, sample rate and IF. Epoch and channel samples use
+/// the file's original sampling clock even when the internal grid differs.
+pub fn process_recording(
+    path: &Path,
+    input: crate::io::cnav::CnavInput,
+    config: CnavConfig,
+    cancelled: &AtomicBool,
+    emit: impl FnMut(Epoch),
+) -> io::Result<()> {
+    config.validate_l2c().map_err(CnavConfig::invalid)?;
+    if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
+    let (source, grid) = input.open(path, false, config)?;
+    receiver::process(source, grid, config, cancelled, emit)
 }

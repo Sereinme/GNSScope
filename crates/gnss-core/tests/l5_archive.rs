@@ -27,6 +27,100 @@ fn put(b: &mut [u8], at: usize, x: u64) {
 fn word(b: &[u8], at: usize) -> u64 {
     u64::from_le_bytes(b[at..at + 8].try_into().unwrap())
 }
+
+#[test]
+fn file_rate_is_sealed_even_when_step_matches_the_native_clock() {
+    let rate = 2 * FS;
+    let p = path();
+    let mut writer = Writer::with_clock(&p, rate * 3, STEP, rate).unwrap();
+    for t in [STEP, 2 * STEP, 2 * STEP + 1] {
+        writer.push(t, &[1]).unwrap();
+    }
+    writer.finish(2 * STEP + 1).unwrap();
+    let mut reader = Reader::open(&p).unwrap();
+    assert_eq!((reader.step(), reader.rate()), (STEP, rate));
+    reader.verify().unwrap();
+    let seal = p.join("complete");
+    let original = fs::read(&seal).unwrap();
+    assert_eq!(word(&original, 48), rate);
+    for (step, hz) in [(STEP, FS), (STEP, rate - 1), (0, rate), (STEP - 1, rate)] {
+        let mut bytes = original.clone();
+        put(&mut bytes, 40, step);
+        put(&mut bytes, 48, hz);
+        let checksum = crc(&bytes[..56]);
+        put(&mut bytes, 56, checksum);
+        fs::write(&seal, bytes).unwrap();
+        assert!(Reader::open(&p).is_err());
+    }
+    // A valid, freshly sealed interval is still inconsistent with these records.
+    let mut bytes = original;
+    put(&mut bytes, 40, 2 * STEP);
+    let checksum = crc(&bytes[..56]);
+    put(&mut bytes, 56, checksum);
+    fs::write(&seal, bytes).unwrap();
+    assert!(Reader::open(&p).unwrap().verify().is_err());
+    fs::remove_dir_all(p).unwrap();
+}
+
+#[test]
+fn variable_clock_binds_the_step_and_checks_non_aligned_segments() {
+    for ms in [20, 140, 460, 2980, 3000] {
+        let step = FS / 1000 * ms;
+        let p = path();
+        let mut w = Writer::with_step(&p, DEFAULT_SPAN, step).unwrap();
+        let end = (DEFAULT_SPAN * 4 / step + 1) * step + 1;
+        let times: Vec<_> = (1..=end.div_ceil(step))
+            .map(|n| (n * step).min(end))
+            .collect();
+        for &t in &times {
+            w.push(t, &t.to_le_bytes()).unwrap();
+        }
+        w.finish(end).unwrap();
+        let marker = fs::read(p.join("complete")).unwrap();
+        assert_eq!(&marker[..8], b"GNSL5V03");
+        assert_eq!(marker.len(), 64);
+        assert_eq!(word(&marker, 40), step);
+        assert_eq!(word(&marker, 48), FS);
+        assert_eq!(word(&marker, 56), crc(&marker[..56]));
+        let mut r = Reader::open(&p).unwrap();
+        assert_eq!(r.step(), step);
+        r.verify().unwrap();
+        for (from, through) in [
+            (0, end),
+            (end - 1, end),
+            (DEFAULT_SPAN - 1, DEFAULT_SPAN + 1),
+            (DEFAULT_SPAN, DEFAULT_SPAN * 3 + 1),
+        ] {
+            let mut seen = vec![];
+            r.visit(from, through, |t, b| {
+                assert_eq!(t, word(b, 0));
+                seen.push(t);
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(
+                seen,
+                times
+                    .iter()
+                    .copied()
+                    .filter(|&t| t > from && t <= through)
+                    .collect::<Vec<_>>()
+            );
+        }
+        mutate(&p, "complete", |b| b[40] ^= 1);
+        assert!(Reader::open(&p).is_err());
+        fs::remove_dir_all(p).unwrap();
+    }
+    let p = path();
+    for step in [0, FS / 50 - 1, DEFAULT_SPAN + FS / 50] {
+        assert!(Writer::with_step(&p, DEFAULT_SPAN, step).is_err());
+    }
+    let mut w = Writer::with_step(&p, DEFAULT_SPAN, FS / 50).unwrap();
+    w.push(1, &[1]).unwrap();
+    assert!(w.push(2, &[1]).is_err());
+    assert!(w.finish(2).is_err());
+    fs::remove_dir_all(p).unwrap();
+}
 // Independent bit-at-a-time ECMA recurrence, including the standard check vector.
 fn crc(bytes: &[u8]) -> u64 {
     let mut r = 0;

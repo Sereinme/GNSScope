@@ -1,4 +1,4 @@
-//! GPS L5 I5 data and Q5 pilot, IS-GPS-705J §§3,20. Absolute complex samples.
+//! GPS L5 I5 data and Q5 pilot, IS-GPS-705J §§3,20. Absolute file samples.
 pub mod archive;
 pub use crate::nav::cnav::L5HealthPolicy as HealthPolicy;
 mod position;
@@ -6,8 +6,9 @@ mod search;
 mod track;
 use crate::{
     acquisition::{CnavSearch, L5_SEARCH},
+    io::cnav::{Clock, CnavInput, Source},
     nav::cnav::Frame,
-    receiver::CnavQuality,
+    receiver::{CnavConfig, CnavQuality},
     signal::SignalId,
 };
 use num_complex::Complex32 as Z;
@@ -62,6 +63,8 @@ pub fn code(signal: SignalId, prn: u8) -> Option<Vec<i8>> {
 
 #[derive(Clone, Debug)]
 pub struct Channel {
+    /// Q5 correlation magnitude at the first primary period of this prompt.
+    pub profile: Vec<f64>,
     pub prn: u8,
     pub segment: u64,
     pub sample: f64,
@@ -116,6 +119,7 @@ pub struct Epoch {
     pub gps_time: Option<crate::pvt::GpsTime>,
     pub receiver_time: Option<crate::pvt::GpsTime>,
     pub velocity: Option<crate::pvt::VelocitySolution>,
+    pub candidates: Option<Box<crate::pvt::CnavCandidates>>,
 }
 
 const RELATIVE_FLOOR: f64 = 0.01; // 20 dB in linear peak/mean power
@@ -156,21 +160,25 @@ fn retry_references_at_the_strongest_possible_guard() {
 fn acquire(
     window: &[Z],
     start: u64,
-    config: CnavSearch,
+    config: CnavConfig,
     peaks: &[Peak],
     pending: &[u8],
     arcs: &[u64; 33],
     policy: HealthPolicy,
 ) -> Vec<(Peak, track::Track)> {
-    let threshold = floor(peaks, config.min_peak_ratio);
-    let mut admitted: Vec<_> = peaks
-        .par_iter()
-        .filter(|p| pending.contains(&p.prn) && p.ratio >= threshold)
-        .filter_map(|&p| {
-            track::Track::acquire(window, start, p, arcs[p.prn as usize], policy).map(|t| (p, t))
-        })
-        .collect();
-    if threshold <= config.min_peak_ratio || window.len() < 184 * MS {
+    let threshold = floor(peaks, config.search.min_peak_ratio);
+    let confirm = |&p: &Peak| {
+        if !pending.contains(&p.prn) || p.ratio < threshold {
+            return None;
+        }
+        track::Track::acquire(window, start, p, arcs[p.prn as usize], policy).map(|t| (p, t))
+    };
+    let mut admitted: Vec<_> = if config.parallel_acquisition {
+        peaks.par_iter().filter_map(confirm).collect()
+    } else {
+        peaks.iter().filter_map(confirm).collect()
+    };
+    if threshold <= config.search.min_peak_ratio || window.len() < 184 * MS {
         return admitted;
     }
     let blocked: Vec<_> = peaks
@@ -205,7 +213,7 @@ fn acquire(
     // A noiseless single source leaves only roundoff. Do not normalize that
     // residue into a second, arbitrarily strong acquisition.
     let energy = |v: &[Z]| {
-        v[..12 * MS]
+        v[..config.integration_ms as usize * MS]
             .iter()
             .map(|z| z.norm_sqr() as f64)
             .sum::<f64>()
@@ -219,31 +227,28 @@ fn acquire(
     // adding more references. Keep the single full search for dense sweeps.
     let sparse = blocked.len() < 16;
     let clean = if sparse {
-        search::within(&residual, &blocked, config.doppler_max_hz)
+        search::within(&residual, &blocked, config)
     } else {
-        search::within(
-            &residual,
-            &(1..=32).collect::<Vec<_>>(),
-            config.doppler_max_hz,
-        )
+        search::within(&residual, &(1..=32).collect::<Vec<_>>(), config)
     };
-    let limit = floor(&clean, config.min_peak_ratio);
+    let limit = floor(&clean, config.search.min_peak_ratio);
     let confirmation = &window[120 * MS..window.len().min(185 * MS)];
-    let mut recovered: Vec<_> = clean
-        .par_iter()
-        .filter(|p| blocked.contains(&p.prn) && p.ratio >= limit)
-        .filter_map(|&p| {
-            let t = track::Track::acquire(&residual, start, p, arcs[p.prn as usize], policy)?;
-            t.confirms(confirmation, p.delay).then_some((p, t))
-        })
-        .collect();
+    let recover = |&p: &Peak| {
+        if !blocked.contains(&p.prn) || p.ratio < limit {
+            return None;
+        }
+        let t = track::Track::acquire(&residual, start, p, arcs[p.prn as usize], policy)?;
+        t.confirms(confirmation, p.delay).then_some((p, t))
+    };
+    let mut recovered: Vec<_> = if config.parallel_acquisition {
+        clean.par_iter().filter_map(recover).collect()
+    } else {
+        clean.iter().filter_map(recover).collect()
+    };
     if sparse && needs_retry_references(recovered.iter().map(|(p, _)| p.ratio)) {
         // Include admitted sources and subtraction leakage before any Lock.
         let references: Vec<_> = (1..=32).filter(|p| !blocked.contains(p)).collect();
-        let guard = floor(
-            &search::within(&residual, &references, config.doppler_max_hz),
-            limit,
-        );
+        let guard = floor(&search::within(&residual, &references, config), limit);
         recovered.retain(|(p, _)| p.ratio >= guard);
     }
     // Another pilot can supply the same cross-code peak in both the residual
@@ -284,7 +289,7 @@ fn acquire(
 }
 
 /// A bounded receiver. Each callback owns only the events since its predecessor.
-/// Input reads are independent of the fixed 200 ms publication clock.
+/// The default publication interval is 200 ms.
 pub fn process(
     input: impl Read,
     cancel: &AtomicBool,
@@ -347,41 +352,125 @@ pub fn process_with_policy(
 
 /// Apply per-run quality limits without changing acquisition confirmation or MT10.
 pub fn process_configured(
-    mut input: impl Read,
+    input: impl Read,
     config: CnavSearch,
     quality: CnavQuality,
     policy: HealthPolicy,
     cancel: &AtomicBool,
+    emit: impl FnMut(Epoch) -> io::Result<()>,
+) -> io::Result<u64> {
+    process_with_config(
+        input,
+        CnavConfig {
+            search: config,
+            quality,
+            ..CnavConfig::l5()
+        },
+        policy,
+        cancel,
+        emit,
+    )
+}
+
+/// A selected satellite limits admissions and output. Reference-only searches
+/// still cover all 32 PRNs to reject leakage from a stronger pilot.
+pub fn process_with_config(
+    input: impl Read,
+    config: CnavConfig,
+    policy: HealthPolicy,
+    cancel: &AtomicBool,
+    emit: impl FnMut(Epoch) -> io::Result<()>,
+) -> io::Result<u64> {
+    config.validate_l5().map_err(CnavConfig::invalid)?;
+    let input = input.take(config.sample_limit(FS).saturating_mul(2));
+    process_blocks(
+        Source::native(input),
+        Clock::native_l5(),
+        config,
+        policy,
+        cancel,
+        emit,
+    )
+}
+
+/// Process a recording with explicit layout, rate and IF. All reported sample
+/// positions refer to the original file, including delays on search events.
+pub fn process_recording(
+    path: &std::path::Path,
+    input: CnavInput,
+    config: CnavConfig,
+    policy: HealthPolicy,
+    cancel: &AtomicBool,
+    emit: impl FnMut(Epoch) -> io::Result<()>,
+) -> io::Result<u64> {
+    config.validate_l5().map_err(CnavConfig::invalid)?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
+    let (source, clock) = input.open(path, true, config)?;
+    process_blocks(source, clock, config, policy, cancel, emit)
+}
+
+impl Epoch {
+    fn file_clock(mut self, grid: Clock) -> Self {
+        if !grid.scaled() {
+            return self;
+        }
+        self.sample = grid.at(self.sample);
+        let scale = |c: &mut Channel| {
+            c.sample = grid.fractional(c.sample);
+            c.frame_start = c.frame_start.map(|s| grid.fractional(s));
+        };
+        self.channels.iter_mut().for_each(scale);
+        for event in &mut self.events {
+            match event {
+                Event::Lock { sample, .. } | Event::Loss { sample, .. } => {
+                    *sample = grid.at(*sample)
+                }
+                Event::Search { sample, peak } => {
+                    *sample = grid.at(*sample);
+                    peak.delay = grid.at(peak.delay as u64) as usize;
+                }
+                Event::Symbol { sample, .. } => *sample = grid.fractional(*sample),
+                Event::Frame(f) => f.start_sample = grid.fractional(f.start_sample),
+                Event::Prompt(row) => scale(row),
+            }
+        }
+        self
+    }
+}
+
+fn process_blocks(
+    mut input: Source<'_>,
+    grid: Clock,
+    config: CnavConfig,
+    policy: HealthPolicy,
+    cancel: &AtomicBool,
     mut emit: impl FnMut(Epoch) -> io::Result<()>,
 ) -> io::Result<u64> {
-    L5_SEARCH
-        .validate(config)
-        .and_then(|()| quality.validate())
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-    let step = MS * 200;
-    let mut bytes = vec![0; step * 2];
-    // Reuse the entire publication buffer. Convert disjoint IQ ranges in
-    // parallel while leaving the preceding tracking overlap untouched.
-    let mut buffer = vec![Z::default(); step + MS * 22];
+    // A blind acquisition can require 185 ms of untouched samples. Preserve
+    // its read window even for faster output, and reveal new locks only at
+    // the end of that window. Existing tracks can publish within a read.
+    const BLOCK: usize = MS * 200;
+    let step = u64::from(config.output_ms) * MS as u64;
+    let mut next = step;
+    let mut events = Vec::new();
+    let mut cursor = 0;
+    let mut buffer = vec![Z::default(); BLOCK + MS * 22];
     let mut keep = 0;
     let mut tracks: Vec<track::Track> = vec![];
     let mut arcs = [0u64; 33];
+    let mut retry_at = [0u64; 33];
     let mut end = 0u64;
     let mut base = 0;
-    let mut clock = None;
+    let mut pvt = crate::pvt::CnavPvt::default();
     loop {
-        let mut count = 0;
-        while count < bytes.len() {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(io::ErrorKind::Interrupted.into());
-            }
-            let n = input.read(&mut bytes[count..])?;
-            if n == 0 {
-                break;
-            }
-            count += n;
-        }
-        if count % 2 != 0 || (count == 0 && end == 0) {
+        let count = input.read(
+            &mut buffer[keep..keep + BLOCK],
+            config.parallel_tracking,
+            cancel,
+        )?;
+        if count == 0 && end == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "expected complete L5 IQ pairs",
@@ -391,23 +480,22 @@ pub fn process_configured(
             break;
         }
         let start = end;
-        end += count as u64 / 2;
-        let iq = &mut buffer[..keep + count / 2];
-        iq[keep..]
-            .par_chunks_mut(MS)
-            .zip(bytes[..count].par_chunks(2 * MS))
-            .for_each(|(dst, src)| {
-                for (z, p) in dst.iter_mut().zip(src.as_chunks::<2>().0) {
-                    *z = Z::new(p[0] as i8 as f32, p[1] as i8 as f32);
-                }
-            });
-        let mut events = vec![];
+        end += count as u64;
+        let iq = &mut buffer[..keep + count];
+        let mut acquisitions = vec![];
+        let mut fresh = vec![];
         if start.is_multiple_of(FS) {
-            let sweep = blind_sweep(start, tracks.is_empty(), config);
+            let sweep = blind_sweep(start, tracks.is_empty(), config.search);
             let missing = |p: u8| !tracks.iter().any(|t| t.row.prn == p);
-            let pending: Vec<_> = (1..=32)
-                .filter(|&p| missing(p) && (sweep || arcs[p as usize] > 0))
+            let mut pending: Vec<_> = (1..=32)
+                .filter(|&p| {
+                    config.selects(p)
+                        && missing(p)
+                        && (sweep || arcs[p as usize] > 0)
+                        && start >= retry_at[p as usize]
+                })
                 .collect();
+            config.nominate(&mut pending, &mut cursor);
             let window = &iq[(start - base) as usize..];
             // Always include active PRNs alongside retries. A previously
             // unseen interferer can rise between blind sweeps, so complete
@@ -415,20 +503,29 @@ pub fn process_configured(
             let initial: Vec<_> = (1..=32)
                 .filter(|&p| !pending.is_empty() && (sweep || arcs[p as usize] > 0))
                 .collect();
-            let mut peaks = search::within(window, &initial, config.doppler_max_hz);
-            if !sweep && peaks.iter().any(|p| p.ratio >= config.min_peak_ratio) {
+            let mut peaks = search::within(window, &initial, config);
+            if !sweep
+                && peaks
+                    .iter()
+                    .any(|p| p.ratio >= config.search.min_peak_ratio)
+            {
                 let references: Vec<_> = (1..=32).filter(|p| !initial.contains(p)).collect();
-                peaks.extend(search::within(window, &references, config.doppler_max_hz));
+                peaks.extend(search::within(window, &references, config));
             }
             if cancel.load(Ordering::Relaxed) {
                 return Err(io::ErrorKind::Interrupted.into());
             }
             let mut admitted = acquire(window, start, config, &peaks, &pending, &arcs, policy);
+            for &prn in &pending {
+                if arcs[prn as usize] > 0 {
+                    retry_at[prn as usize] = start + u64::from(config.retry_ms) * MS as u64;
+                }
+            }
             for peak in peaks {
                 if !pending.contains(&peak.prn) {
                     continue;
                 }
-                events.push(Event::Search {
+                acquisitions.push(Event::Search {
                     sample: start,
                     peak,
                 });
@@ -437,38 +534,84 @@ pub fn process_configured(
                 // confirmed delay, which may come from the residual search.
                 if let Some(i) = admitted.iter().position(|(p, _)| p.prn == peak.prn) {
                     let (seed, t) = admitted.swap_remove(i);
-                    events.push(Event::Lock {
+                    acquisitions.push(Event::Lock {
                         sample: start + seed.delay as u64,
                         prn: peak.prn,
                         segment: *segment,
                     });
-                    tracks.push(t);
+                    fresh.push(t);
+                    retry_at[peak.prn as usize] = 0;
                     *segment += 1;
                 }
             }
-            tracks.sort_by_key(|t| t.row.prn);
         }
-        let updates: Vec<_> = tracks
-            .par_iter_mut()
-            .map(|t| t.run(iq, base, end, quality.min_tracking_power))
-            .collect();
-        for v in updates {
-            events.extend(v);
+        loop {
+            let through = next.min(end);
+            if through == end {
+                events.append(&mut acquisitions);
+                tracks.append(&mut fresh);
+                tracks.sort_by_key(|t| t.row.prn);
+            }
+            let advance = |t: &mut track::Track| t.run(iq, base, through, &config);
+            if config.parallel_tracking {
+                let updates: Vec<_> = tracks.par_iter_mut().map(advance).collect();
+                events.extend(updates.into_iter().flatten());
+            } else {
+                events.extend(tracks.iter_mut().flat_map(advance));
+            }
+            tracks.retain(|t| !t.lost);
+            if tracks.is_empty() {
+                pvt = Default::default();
+            }
+            if cancel.load(Ordering::Relaxed) {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            if through == next {
+                emit(
+                    position::epoch(
+                        through,
+                        &mut tracks,
+                        std::mem::take(&mut events),
+                        &mut pvt,
+                        policy,
+                        config,
+                        grid.correction(through),
+                    )
+                    .file_clock(grid),
+                )?;
+                next += step;
+            }
+            if through == end {
+                break;
+            }
         }
-        tracks.retain(|t| !t.lost);
-        if cancel.load(Ordering::Relaxed) {
-            return Err(io::ErrorKind::Interrupted.into());
-        }
-        emit(position::epoch(
-            end, &tracks, events, &mut clock, policy, quality,
-        ))?;
         keep = iq.len().min(22 * MS);
         let offset = iq.len() - keep;
         iq.copy_within(offset.., 0);
         base = end - keep as u64;
-        if count < bytes.len() {
+        if count < BLOCK {
             break;
         }
     }
-    Ok(end)
+    if end > next - step {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        emit(
+            position::epoch(
+                end,
+                &mut tracks,
+                events,
+                &mut pvt,
+                policy,
+                config,
+                grid.correction(end),
+            )
+            .file_clock(grid),
+        )?;
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
+    Ok(grid.at(end))
 }

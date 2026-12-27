@@ -16,7 +16,7 @@ cargo build --release --locked -p gnsscope
 python3 -B scripts/qa.py desktop
 ```
 
-`source` is the default. You can combine groups and individual checks in one invocation. Repeated checks run once. The launcher preserves selection order except when a comparison needs fresh output from `l2c-core`. Run `l2c-full` without naming its component checks or supplying saved CSVs. Use `--fail-fast` to stop at the first unavailable or failed check. By default independent checks continue.
+`source` is the default. You can combine groups and individual checks in one invocation. Repeated checks run once. Comparisons and desktop checks that need fresh core results run after their producers. Run `l2c-full` without naming its component checks or supplying saved CSVs. Use `--fail-fast` to stop at the first unavailable or failed check. By default independent checks continue.
 
 | Select | What runs | Inputs and scope |
 | --- | --- | --- |
@@ -25,13 +25,27 @@ python3 -B scripts/qa.py desktop
 | `desktop` | `smoke`, `native` | Release executable and Rune rendering support. Exercises startup, settings, scripted drop, history, Unicode export and layout. Optional `--event-replay-library` adds recorded LOSS checks. |
 | `windows-frame` | Windows workbench and Settings | On Windows run `python -B scripts/qa.py windows-frame --binary PATH` on the installed and extracted executables separately. Checks the seven embedded sizes, renders both title bars at 100–200% scale, opens both windows and compares their `WM_GETICON` bitmaps to the ICO. Sends hit tests and window button messages to this process only. Physical drag and cross-display behavior remain device checks. |
 | `history` | `replay`, `signals`, `workspace`, `exports` | macOS, LabSat 4 L1 C/A and L2C IQ with matching INI files, plus the frozen baselines below. Covers background work, queue, record changes, restart and export recomputation. |
-| `profile` | L1 C/A correlation profile and SQM | Use `--profile-library PATH` with `replay/history.sqlite3` from a completed `replay` check. Checks both legacy and measured records on disposable copies. [Run the file-processing check](validation/0.8.6/tracking.md) separately with `--live`. |
+| `profile` | Overview C/N₀, L1 C/A correlation profile, SQM and weak tracking | Use `--profile-library PATH` with `replay/history.sqlite3` from a completed `replay` check. Run once per legacy or measured library. The check uses a disposable copy. For a new library, the [nine-satellite recording check](validation/0.8.7/tracking.md) also supports `--every-epoch` for native replay and `--live` for IQ processing with pause and resume. |
 | `receiver` | `cttc`, `stream` | CTTC full 100 s streaming and forced recovery, then CTTC and LabSat 4 L1 in four modes on macOS or Linux. Compare ordered observations, events, PVT and final state. |
 | `labsat-2023` | Four opt-in acquisition, tracking, PVT and benchmark tests | Original June 2023 Int8 recording, 2,670,030,000 bytes. [#11](https://github.com/Sereinme/GNSScope/issues/11) tracks the missing input. |
 | `l1-dynamic`, `ls4` | Explicit release regressions for cold starts and packed input | [Five-satellite motion and reference ranges](validation/0.8.4/l1-dynamic.md) and [three paired recordings](validation/0.8.4/labsat4.md). Run either check independently. |
 | `s1` | Independent L2C CM and L5 Q5 acquisition, tracking and G28 navigation | Bash, `shasum`, NumPy, SciPy, pinned PocketSDR reference and both LabSat 4 IQ files. Compares eight complete CSV files. |
+| `component-codes` | Full B1I, L1CD and L1CP code and waveform comparison, including NH20 and L1CO | Cargo with cached dependencies, NumPy and the pinned S1 `pocket.py` (or `S1_REFERENCE`). Runs offline. Compares 63 BeiDou and 64 GPS component keys before any IQ processing. |
+| `component-iq` | Independent noisy B1I D1/D2 and L1CD/L1CP IQ, missing samples, reacquisition and BOC peak recovery | NumPy, pinned `pocket.py` and the release `component_iq` example. Generates its own signed Int8 samples, including co-channel and C/A-only controls. |
+| `l1c-sky` | LabSat G28 replay, independent acquisition, L1CO correlation and co-channel C/A time check | Same dependencies plus the original LabSat L1 IQ and INI. The L1CD sign is constant. The C/A time is used only to check the recording. [Scope and reproduction](validation/0.8.7/components.md). |
+| `l1c-motion` | Eight moving-receiver L1C signals, CNAV-2, individual component biases, ranges and PVT | Python 3.11+, NumPy, SciPy, `l1c_pvt`, pinned `pocket.py`, `GNSSCOPE_CNAV2_LDPC` and the S4 frame files with manifest. [Reproduction](validation/0.8.7/l1c.md). |
+| `l1c-no-nav` | Full LabSat G28 negative control for false frames, ranges and fixes | `l1c_pvt`, original LabSat L1 IQ and INI. Compares serial and parallel CSVs including the short tail. |
+| `l1c-skydel` | GPS L1C reception on external Skydel IQ, 72 CNAV-2 frames and rejection of inconsistent broadcast timing | Python 3.11+, NumPy, SciPy, `l1c_pvt` and the three [FGI-GSRx files](validation/0.8.7/skydel.md). Compares both components over 119 s and checks all 120 s for false ranges or fixes. |
+| `l1c-skydel-ui` | Twelve-satellite Rune replay, partial frame availability, health, timing conflict and offline CSV | macOS, Pillow and the original Skydel IQ. Select `l1c-skydel` in the same run or use `--component-results DIR` with the parent directory of the completed check. |
+| `b1i-sjtu`, `b1i-fgi` | BeiDou B1I sky data, D1/D2 and stand-alone PVT in Shanghai, two seconds of tracking in Finland | NumPy, SciPy, `b1i_pvt`, original IF and SJTU XML. Put the files in `data/b1i` or set `GNSSCOPE_B1I_DIR`. [Inputs and limits](validation/0.8.7/b1i.md). |
+| `b1i-fgi-full` | Finnish D1 sky recording, MEO and IGSO fixes, C07 loss and reacquisition, C13 health and independent open-loop C11 demodulation | NumPy, SciPy, `b1i_pvt`, pinned `pocket.py` and the [full 1,595,736,064-byte recording](validation/0.8.7/b1i.md#芬兰实录). Both FGI cases accept `GNSSCOPE_FGI_B1I`. The short case reads only 52,000,000 bytes. |
+| `b1i-fgi-ui` | Rune row comparison, BDT, MEO ranges, reacquisition and health after restart with the IQ offline | macOS and Pillow. Include `b1i-fgi-full` or supply `--component-results DIR` pointing to its parent output directory. No LabSat recording is needed. |
+| `b1i-rollover` | Synthetic D1 IQ with BCH errors, unhealthy and inconsistent satellites, MEO and IGSO ranges and PVT over a BDT week boundary | NumPy, `b1i_pvt`, pinned `pocket.py` and [BKG 2017/240 BDS NAV](validation/0.8.7/b1i.md). Only the independent transmitter reads the NAV file. |
+| `component-ui` | Rune B1I and L1C runs, keyboard navigation, offline replay, queue, presets and row-by-row CSV comparison | macOS, Pillow, LabSat L1 IQ and INI. Supply `--component-results DIR` containing successful `l1c-motion`, `l1c-no-nav`, `b1i-sjtu` and `b1i-rollover` outputs, or select all four checks in the same invocation. [Acceptance](validation/0.8.7/workbench.md). |
 | `l2c-full` | `l2c`, `l2c-ui`, `l2c-core`, `l2c-export` | macOS desktop, matching `l2c_pvt`, L2C recording and legacy fixtures. Checks restart with IQ offline and runs negative controls against fresh CSVs. |
 | `cnav-quality` | One change per run, preset reload and exact CSV rerun | macOS, 0.8.5 or later and both complete LabSat 4 recordings. L2C uses the default policy. L5 explicitly uses Research to exercise ranging on this unhealthy recording. |
+| `cnav-tuning` | G28 over 627 ms, then converted real IF, 140 ms publications, measured taps, one-sample tail, preset, restart, comparison and serial rerun | macOS, 0.8.7 or later and the two LabSat 4 recordings. Also run `cargo test --release --locked -p gnss-core --test cnav_config -- --include-ignored` for outages, tracking, input clocks and independent execution modes. |
+| `cnav-filters` | Raw, Hatch and Kalman solutions, actual admission, residuals, strict health, reset at interruptions and matching offline export | macOS, both LabSat 4 files, plus `--healthy-iq FILE --truth CSV` from the [dynamic L5 fault simulation](validation/0.8.7/cnav.md). The static case has no recovery interval. |
 | `s4` | Independent L2C CNAV, range, position and velocity comparison | NumPy, SciPy and the eight-satellite reference. Combine with `l2c-core` or `l2c-full` for fresh CSVs. Standalone use requires `--epochs` and `--obs`. |
 | `l5` | `l5-strict`, `l5-research`, `l5-l1-reference` | macOS and the short L5 sky recording. The strict profile also exercises L2C comparison. `--reference DIR` adds the independent G28 checks. |
 | `l5-healthy` | Strict synthetic input, replay and optional truth checks | macOS, `--healthy-iq FILE`, optional `--truth CSV`. Include truth for error estimates. |
@@ -64,23 +78,28 @@ Inputs are private and excluded from Git. `GNSSCOPE_QA_FIXTURES` can point to a 
 | CTTC | `data/2013_04_04_GNSS_SIGNAL_at_CTTC_SPAIN/` with the same-stem `.dat` and `.nmea`, plus `brdc0940.13n`. The launcher also recognizes `target/rc060/verified/data/` as a fallback. `GNSSCOPE_CTTC_IQ` takes priority. |
 | LabSat 4 | `data/labsat4/File_L1C(A).dat`, `File_L1C(A).ini`, `File_L2C.dat`, `File_L2C.ini` and `File_L5.dat`. Keep the original L1 INI for `replay` so the desktop selects Int8 at 10.23 Msps. `GNSSCOPE_LABSAT4_IQ` overrides L1 for `stream`, which reads IQ directly. |
 | June 2023 | `data/202306202155/Data202306202155(2).dat` or `GNSSCOPE_LABSAT_2023_IQ`. LabSat 4 has a different format and duration. |
-| Dynamic L1 and packed pairs | `target/l1-truth/` or `GNSSCOPE_L1_DYNAMIC` with `circle.csv`, `five.csv` and `five.dat`. Packed tests use the `five.LS4` pair there or `GNSSCOPE_LS4_L1`, plus `data/gps_sim/` or `GNSSCOPE_LS4_DIR`. Preserve each matching INI. |
+| Dynamic L1 and packed pairs | Set `GNSSCOPE_L1_DYNAMIC="$PWD/data/l1ca/motion"` for `circle.csv`, `five.csv` and `five.dat`. The legacy default is `target/l1-truth/`. Packed tests use the `five.LS4` pair there or `GNSSCOPE_LS4_L1`, plus `data/gps_sim/` or `GNSSCOPE_LS4_DIR`. Preserve each matching INI. |
 | `signals` and `l2c` | `target/rc060/v05/seed.sqlite3`, `target/rc060/pass6/l1.sqlite3`, `target/rc070/final/replay/export-candidate/observations.csv` and `target/rc070/signals/CM_28.csv`. L2C also needs `target/rc070/round3/dev-interaction/final/signal/v06/runs.sqlite3`. |
 | `workspace` and `exports` | `target/rc070/round4/qa/round5-verified/runs.sqlite3` or `--library PATH`. The pre-project fixture has L1, CM, L2C and zero-input runs. Its [SHA-256](../scripts/qa_common.py) must match even after relocation. |
 | Independent references | `target/rc070/signals/pocket.py` for `s1`. [The resolver](../scripts/s1_reference.py) checks the pinned hash. The direct [S1 replay](../scripts/s1_replay.sh) accepts `--reference PATH` or explicit `--fetch-reference`. Use its `Q5_28.csv` and `I5_cnav.csv` for `l5 --reference`. |
 | S4 reference | `target/rc070/round4/reference/` or `--s4-reference DIR`. Keep `availability.json`, the `Gxx_frames.csv` and `Gxx_track.csv` pairs for G03, G10, G25, G26, G28, G29, G31 and G32, and the original `manifest.sha256` when available. |
+| FGI Skydel L1C simulation | Put `skydelL1band_290923.iq`, `skydelL1band_290923_results.mat` and `param_skydelL1band_290923.txt` in `data/l1c/` or set `GNSSCOPE_FGI_L1C` to their directory. The [comparison](../scripts/l1c_skydel.py) verifies sizes and SHA-256 before parsing the MAT file. The receiver reads only the IQ. |
 
-`s1` compares exact bytes using a baseline from Python 3.12.16, NumPy 2.5.5 and SciPy 1.18.1. Investigate version or floating-point differences before replacing a baseline. The recordings have a 164.68 s gap. Matching PRNs do not establish a shared clock.
+`s1` compares exact bytes using a baseline from Python 3.12.16, NumPy 2.5.5 and SciPy 1.18.1. Investigate version or floating-point differences before replacing a baseline. The recordings have a 164.68 s gap. Matching PRNs do not establish a shared clock. The [four-signal inventory](validation/0.8.7/inputs.md) separates capture metadata from broadcast time and lists positive and negative controls for each signal.
 
 ### Receiver and exports
 
 ```sh
 cargo build --release --locked -p gnss-core --example l2c_pvt --example l5_navigation --example l5_replay
+cargo build --release --locked -p gnss-core --example component_iq --example l1c_pvt --example b1i_pvt
+python3 -B scripts/qa.py component-codes component-iq l1c-sky
+python3 -B scripts/qa.py --plan l1c-skydel l1c-skydel-ui
+python3 -B scripts/qa.py l1c-skydel l1c-skydel-ui
 python3 -B scripts/qa.py --plan rust-workspace receiver l1-dynamic ls4 l2c-full s4 l5
 python3 -B scripts/qa.py rust-workspace receiver
 python3 -B scripts/qa.py l1-dynamic ls4
 python3 -B scripts/qa.py l2c-full s4 --out target/qa/l2c-01
-python3 -B scripts/qa.py cnav-quality
+python3 -B scripts/qa.py cnav-quality cnav-tuning
 python3 -B scripts/qa.py l5 --reference target/rc070/signals
 ```
 
@@ -108,9 +127,11 @@ python3 -B scripts/qa.py upgrade --previous "$OLD_EXE" --binary "$NEW_EXE" --upg
 python3 -B scripts/qa.py l5-archive long-exports l5-faults
 ```
 
-The variables above stand for actual executable and fixture paths. Check the selected run, replay cursor, preferences, queued jobs and sidecar bytes after restart. `l5-archive` snapshots current sources and generates a V01 fixture by default. To exercise a matching legacy archive set `L5_ARCHIVE_V01` to the directory containing `complete` and `epochs/complete`. A positional name passed directly to `l5_archive_check.py` selects the historical round-two baseline. [ADR-0003](adr/0003-sqlite-processing-run-library.md) explains V01 integrity limits and V02 verification.
+The variables above stand for actual executable and fixture paths. Check the selected run, replay cursor, preferences, queued jobs and sidecar bytes after restart. `l5-archive` snapshots current sources and generates a V01 fixture by default. To exercise a matching legacy archive set `L5_ARCHIVE_V01` to the directory containing `complete` and `epochs/complete`. A positional name passed directly to `l5_archive_check.py` selects the historical round-two baseline. [ADR-0003](adr/0003-sqlite-processing-run-library.md) explains V01 integrity limits, V02 verification and the V03 file clock. `cnav-tuning` exercises V03 across a three-second boundary.
 
 ## Release verification
+
+The [0.8.7 candidate report](validation/0.8.7/README.md) records the manual build, receiver checks, previous-version updater tests and missing inputs. It lists candidate package hashes separately from public release checksums.
 
 Run the [release checklist](releases/README.md) against the actual tag. A current `gh` with `attestation verify` and read access to GitHub is required. The following example uses the reviewed 0.8.6 commit and works after a newer version becomes Latest.
 

@@ -141,6 +141,12 @@ h3 { font-size: 23px; font-weight: 590; letter-spacing: -.03em; display: flex; g
 .bands a { padding: 24px 10px 8px 0; border-top: 1px solid #648f9d78; --band: #77efda; }
 .bands a:nth-child(2) { --band: #7dccff; }
 .bands a:nth-child(3) { --band: #b2adff; }
+.bands a:nth-child(4) { --band: #ffd39a; }
+@media (min-width: 721px) {
+  .bands { grid-template-columns: repeat(6, 1fr); }
+  .bands a { grid-column: span 2; }
+  .bands a:nth-child(n+4) { grid-column: span 3; }
+}
 .bands a:hover { border-color: var(--band); }
 .frequency { display: flex; align-items: center; gap: 10px; color: var(--band); }
 .frequency::before { content: ''; height: 8px; width: 8px; border-radius: 50%; background-color: currentColor; }

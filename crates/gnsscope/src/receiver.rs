@@ -97,6 +97,8 @@ pub struct Detection {
 #[derive(Default, Debug, Serialize, Deserialize)]
 pub struct Run {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub components: Option<Box<crate::components::Snapshot>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub l2c: Option<Box<crate::l2c::Snapshot>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cm: Option<Box<crate::cm::Preview>>,
@@ -108,6 +110,9 @@ pub struct Run {
 
 impl Run {
     pub fn len(&self) -> usize {
+        if let Some(data) = &self.components {
+            return data.epochs.len();
+        }
         if let Some(data) = &self.l2c {
             return data.len();
         }
@@ -117,14 +122,15 @@ impl Run {
     }
 
     pub fn epoch_ms(&self, index: usize, settings: Settings) -> usize {
+        if let Some(data) = &self.components {
+            return data.epochs.get(index).map_or(0, |e| {
+                (e.sample as usize).div_ceil(settings.samples_per_ms())
+            });
+        }
         if let Some(data) = &self.l2c {
-            if data.archive_id.is_some() {
-                return ((index + 1) * 200).min(self.samples / settings.samples_per_ms());
-            }
             return data
-                .epochs
-                .get(index)
-                .map_or(0, |e| e.sample as usize / settings.samples_per_ms());
+                .sample_at(index)
+                .map_or(0, |n| (n as usize).div_ceil(settings.samples_per_ms()));
         }
         if let Some(cm) = &self.cm {
             return cm
@@ -138,28 +144,37 @@ impl Run {
     }
 
     pub fn duration_ms(&self, settings: Settings) -> usize {
-        if self.cm.is_some() || self.l2c.is_some() {
+        if self.cm.is_some() || self.l2c.is_some() || self.components.is_some() {
             return self.samples.div_ceil(settings.samples_per_ms());
         }
         self.epochs.last().map_or(1, |epoch| {
-            (epoch.start_sample + epoch.samples)
+            self.samples
+                .max(epoch.start_sample + epoch.samples)
                 .div_ceil(settings.samples_per_ms())
                 .max(1)
         })
     }
 
     pub fn index_at_ms(&self, ms: usize, settings: Settings) -> usize {
+        if let Some(data) = &self.components {
+            let sample = ms.saturating_mul(settings.samples_per_ms());
+            return data
+                .epochs
+                .partition_point(|e| e.sample <= sample as u64)
+                .saturating_sub(1);
+        }
         if let Some(data) = &self.l2c {
+            let sample = ms.saturating_mul(settings.samples_per_ms()) as u64;
             if data.archive_id.is_some() {
-                return if ms >= self.samples / settings.samples_per_ms() {
-                    data.len() - 1
+                return if sample >= self.samples as u64 {
+                    data.len().saturating_sub(1)
                 } else {
-                    (ms / 200).saturating_sub(1)
+                    (sample / data.step()).saturating_sub(1) as usize
                 };
             }
             return data
                 .epochs
-                .partition_point(|e| e.sample as usize / settings.samples_per_ms() <= ms)
+                .partition_point(|e| e.sample <= sample)
                 .saturating_sub(1);
         }
         if let Some(cm) = &self.cm {
@@ -204,27 +219,33 @@ pub fn process_live(
     if let Source::File { path, format } = &source {
         crate::Draft::validate_file(path, settings, *format)?;
     }
+    if settings.components() {
+        let Source::File { path, format } = source else {
+            return Err("Select an IQ recording.".into());
+        };
+        return crate::components::process(&path, format, settings, cancelled, progress);
+    }
     if settings.l5() {
-        let Source::File { path, .. } = source else {
+        let Source::File { path, format } = source else {
             return Err("GPS-L5 requires an IQ file".into());
         };
         return crate::l2c::process_l5(
             &path,
-            settings.cnav_search()?,
-            settings.cnav_quality,
+            settings.cnav_input(format),
+            settings.cnav_config()?,
             settings.l5_health_policy,
             cancelled,
             progress,
         );
     }
     if settings.l2c() {
-        let Source::File { path, .. } = source else {
+        let Source::File { path, format } = source else {
             return Err("GPS-L2C requires an IQ file".into());
         };
         return crate::l2c::process(
             &path,
-            settings.cnav_search()?,
-            settings.cnav_quality,
+            settings.cnav_input(format),
+            settings.cnav_config()?,
             cancelled,
             progress,
         );
@@ -352,11 +373,14 @@ fn run_receiver(
         None
     };
     let mut runner = StreamingPvtRunner::new(config);
-    let max_ms = reader.as_ref().map_or(settings.duration_ms, |reader| {
-        settings
-            .file_samples(reader.total_samples())
-            .div_ceil(samples_per_ms)
-    });
+    let sample_count = reader.as_ref().map_or_else(
+        || settings.duration_ms.saturating_mul(samples_per_ms),
+        |reader| settings.file_samples(reader.total_samples()),
+    );
+    let max_ms = sample_count.div_ceil(samples_per_ms);
+    // Store the last full integration even when it falls between display
+    // strides. An input shorter than 1 ms still gets its IQ-only snapshot.
+    let last_epoch = (sample_count / samples_per_ms).saturating_sub(1);
     let stride = max_ms.div_ceil(MAX_DISPLAY_EPOCHS).max(1);
     let mut run = Run::default();
     let mut samples = vec![Complex::default(); samples_per_ms];
@@ -505,13 +529,11 @@ fn run_receiver(
                 pending.event(text);
             }
         }
-        let routine = ms.is_multiple_of(stride)
-            || ms + 1 == max_ms
-            || count < samples_per_ms
-            || acquired
-            || new_pvt;
+        let routine = ms.is_multiple_of(stride) || ms == last_epoch || acquired || new_pvt;
         let forced = !routine && !pending.events.is_empty() && event_epochs < MAX_EVENT_EPOCHS;
-        if routine || forced {
+        // Consume and count the sub-ms tail without publishing an empty
+        // tracking batch as a new epoch over all of the active channels.
+        if ms <= last_epoch && (routine || forced) {
             event_epochs += usize::from(forced);
             let (rms_dbfs, spectrum_dbfs) = measure(samples);
             let pvt = latest_pvt
@@ -778,20 +800,69 @@ mod tests {
                 .flat_map(|e| &e.telemetry.tracks)
                 .filter(|v| v.measured().is_some())
                 .count();
+            let positions = output
+                .epochs
+                .iter()
+                .filter(|e| e.telemetry.position.is_some());
+            let with_position = positions.clone().count();
+            let fixes = positions
+                .filter(|e| e.telemetry.pvt_age_ms == Some(0))
+                .count();
             println!(
-                "{profile_grid:?} parallel={parallel} time={elapsed:?} bytes={bytes} profiles={profiles} epochs={} fixes={}",
-                output.epochs.len(),
-                output
-                    .epochs
-                    .iter()
-                    .filter(|e| e.telemetry.position.is_some())
-                    .count()
+                "{profile_grid:?} parallel={parallel} time={elapsed:?} bytes={bytes} profiles={profiles} epochs={} with_position={with_position} fixes={fixes}",
+                output.epochs.len()
             );
+            assert_eq!((with_position, fixes), (489, 63));
             assert_eq!(profiles > 0, !profile_grid.off());
             output
         };
         let baseline = run(ProfileGrid::Off, true);
         let mut monitored = run(ProfileGrid::Standard, true);
+        let prns = [3, 10, 16, 25, 26, 28, 29, 31, 32];
+        let first = monitored
+            .epochs
+            .iter()
+            .position(|epoch| {
+                prns.iter().all(|prn| {
+                    epoch
+                        .telemetry
+                        .satellites
+                        .iter()
+                        .any(|s| s.prn == *prn && s.channel == Channel::Healthy)
+                })
+            })
+            .expect("all nine channels must reach confirmed lock");
+        assert_eq!(monitored.epochs[first].start_sample, 2_020 * 10_230);
+        assert_eq!(monitored.epochs.len() - first, 1_318);
+        for epoch in &monitored.epochs[first..] {
+            for prn in prns {
+                let sat = epoch
+                    .telemetry
+                    .satellites
+                    .iter()
+                    .find(|s| s.prn == prn)
+                    .unwrap();
+                assert!(matches!(sat.channel, Channel::Healthy | Channel::Suspect));
+                assert!(
+                    sat.cn0.is_some_and(|v| v.is_finite() && v > 0.),
+                    "G{prn:02} at {}",
+                    epoch.start_sample
+                );
+                assert!(
+                    epoch
+                        .telemetry
+                        .tracks
+                        .iter()
+                        .any(|t| t.prn == prn && t.measured().is_some())
+                );
+            }
+        }
+        let last = monitored.epochs.last().unwrap();
+        assert_eq!(last.samples, 10_230);
+        assert_eq!(
+            last.start_sample + last.samples,
+            monitored.samples / 10_230 * 10_230
+        );
         if std::env::var_os("GNSSCOPE_PROFILE_TIMINGS").is_some() {
             for grid in [
                 ProfileGrid::Standard,
@@ -856,6 +927,37 @@ mod tests {
     }
 
     #[test]
+    fn input_shorter_than_one_integration_still_reports_iq() {
+        let path = std::env::temp_dir().join(format!(
+            "gnsscope-short-{}-{}.iq",
+            std::process::id(),
+            chrono::Utc::now().timestamp_micros()
+        ));
+        std::fs::File::create_new(&path)
+            .unwrap()
+            .set_len(34)
+            .unwrap();
+        let source = Source::File {
+            path: path.clone(),
+            format: IqFormat::Int8,
+        };
+        let settings = Settings {
+            auto_discover_colocated_nav: false,
+            ..Settings::default()
+        };
+        let result = process(source, settings, &AtomicBool::new(false), |_| {});
+        std::fs::remove_file(path).unwrap();
+        let run = result.unwrap().unwrap();
+        assert_eq!(
+            (run.samples, run.duration_ms(settings), run.epochs.len()),
+            (17, 1, 1)
+        );
+        let epoch = &run.epochs[0];
+        assert_eq!((epoch.start_sample, epoch.samples), (0, 17));
+        assert!(epoch.telemetry.iq.is_some() && epoch.telemetry.tracks.is_empty());
+    }
+
+    #[test]
     fn iq_and_real_if_files_acquire_track_and_stop_at_eof() {
         for format in [
             IqFormat::Int8,
@@ -868,7 +970,8 @@ mod tests {
                 intermediate_frequency_hz: if format.is_real() { 1_000_000.0 } else { 0.0 },
                 ..Settings::default()
             };
-            let count = 34 * settings.samples_per_ms();
+            let tail = if format.is_int16() { 0 } else { 17 };
+            let count = 34 * settings.samples_per_ms() + tail;
             let mut noise = 0x3a87_961b_u32;
             let mut bytes = Vec::new();
             for index in 0..count {
@@ -902,7 +1005,14 @@ mod tests {
             std::fs::remove_file(path).unwrap();
             let run = result.unwrap().unwrap();
             assert_eq!((last, run.samples), (count, count));
-            assert_eq!(run.duration_ms(settings), 34);
+            assert_eq!(
+                run.duration_ms(settings),
+                count.div_ceil(settings.samples_per_ms())
+            );
+            assert_eq!(run.epochs.len(), 34);
+            let end = run.epochs.last().unwrap();
+            assert_eq!(end.samples, settings.samples_per_ms());
+            assert_eq!(end.start_sample + end.samples, count - tail);
             let hit = run.detection.expect("G01 acquired from file");
             assert!((hit.doppler_hz - DEMO_DOPPLER_HZ).abs() <= 500.);
             assert!((hit.code_phase - DEMO_CODE_PHASE as f64).abs() < 2.0);

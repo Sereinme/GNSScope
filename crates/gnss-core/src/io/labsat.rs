@@ -150,7 +150,9 @@ pub struct Recording {
 }
 
 impl Recording {
-    pub(crate) fn open(path: &Path, packed: bool) -> io::Result<Self> {
+    /// Read chronological bytes after the caller has checked the selected
+    /// signal's carrier, sample rate and IF against the recording metadata.
+    pub fn open(path: &Path, packed: bool) -> io::Result<Self> {
         if packed != LabSat4::packed(path) {
             return Err(invalid(CONFLICT));
         }
@@ -172,7 +174,7 @@ impl Recording {
         })
     }
 
-    /// The two CNAV receivers have fixed zero-IF inputs, including the CM preview.
+    /// Native zero-IF path used by legacy callers and the CM preview.
     pub fn cnav(path: &Path, l5: bool) -> io::Result<Self> {
         let packed = LabSat4::packed(path);
         if packed {

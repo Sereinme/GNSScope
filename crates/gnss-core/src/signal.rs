@@ -1,10 +1,13 @@
 //! Signal identity, nominal timing and per-channel replica phase.
 
 use crate::{acquisition, pvt, receiver};
+mod codes;
+pub use codes::Replica;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub enum Constellation {
     Gps,
+    BeiDou,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -18,6 +21,8 @@ pub enum SignalFamily {
     L1Ca,
     L2C,
     L5,
+    L1C,
+    B1I,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -26,6 +31,9 @@ pub enum Component {
     Cm,
     I5,
     Q5,
+    L1Cd,
+    L1Cp,
+    B1I,
 }
 
 /// Only valid constellation, signal and component combinations have IDs.
@@ -35,6 +43,10 @@ pub enum SignalId {
     GpsL2Cm,
     GpsL5I,
     GpsL5Q,
+    GpsL1Cd,
+    GpsL1Cp,
+    BdsB1ID1,
+    BdsB1ID2,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -47,6 +59,7 @@ pub struct SignalSpec {
     pub code_rate_hz: u32,
     pub code_length: u32,
     pub period_ms: u32,
+    /// Fixed secondary codes only. Use `SignalKey::secondary_code` for L1CO.
     pub secondary_code: Option<&'static [i8]>,
     /// Default coherent integration window.
     pub integration_ms: u32,
@@ -61,11 +74,46 @@ impl SignalId {
             Self::GpsL2Cm => "GPS-L2CM",
             Self::GpsL5I => "GPS-L5I",
             Self::GpsL5Q => "GPS-L5Q",
+            Self::GpsL1Cd => "GPS-L1CD",
+            Self::GpsL1Cp => "GPS-L1CP",
+            Self::BdsB1ID1 => "BDS-B1I-D1",
+            Self::BdsB1ID2 => "BDS-B1I-D2",
         }
     }
 
     pub const fn spec(self) -> SignalSpec {
         match self {
+            Self::GpsL1Cd | Self::GpsL1Cp => SignalSpec {
+                constellation: Constellation::Gps,
+                family: SignalFamily::L1C,
+                component: if matches!(self, Self::GpsL1Cp) {
+                    Component::L1Cp
+                } else {
+                    Component::L1Cd
+                },
+                carrier_hz: 1_575_420_000,
+                code_rate_hz: 1_023_000,
+                code_length: 10_230,
+                period_ms: 10,
+                secondary_code: None,
+                integration_ms: 10,
+                symbol_ms: 10, // CNAV-2 symbol or a single L1CO chip.
+            },
+            Self::BdsB1ID1 | Self::BdsB1ID2 => {
+                let d1 = matches!(self, Self::BdsB1ID1);
+                SignalSpec {
+                    constellation: Constellation::BeiDou,
+                    family: SignalFamily::B1I,
+                    component: Component::B1I,
+                    carrier_hz: 1_561_098_000,
+                    code_rate_hz: 2_046_000,
+                    code_length: 2_046,
+                    period_ms: 1,
+                    secondary_code: if d1 { Some(&crate::l5::NH20) } else { None },
+                    integration_ms: 1,
+                    symbol_ms: if d1 { 20 } else { 2 },
+                }
+            }
             Self::GpsL5I | Self::GpsL5Q => {
                 let pilot = matches!(self, Self::GpsL5Q);
                 SignalSpec {
@@ -113,7 +161,7 @@ impl SignalId {
     }
 }
 
-/// A channel key within one recording. The current GPS roster is G01..G32.
+/// A channel key within one recording. GPS G01..G32 and BeiDou C01..C63.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct SignalKey {
     signal: SignalId,
@@ -122,10 +170,34 @@ pub struct SignalKey {
 
 impl SignalKey {
     pub const fn new(signal: SignalId, prn: u8) -> Option<Self> {
-        if prn == 0 || prn > 32 {
-            return None;
+        match signal {
+            SignalId::BdsB1ID1 if !matches!(prn, 6..=58) => None,
+            SignalId::BdsB1ID2 if !matches!(prn, 1..=5 | 59..=63) => None,
+            SignalId::BdsB1ID1 | SignalId::BdsB1ID2 => Some(Self { signal, prn }),
+            _ if prn == 0 || prn > 32 => None,
+            _ => Some(Self { signal, prn }),
         }
-        Some(Self { signal, prn })
+    }
+
+    /// Nominal B1I assignment by PRN. This does not establish navigation sync.
+    pub const fn b1i(prn: u8) -> Option<Self> {
+        Self::new(
+            if matches!(prn, 6..=58) {
+                SignalId::BdsB1ID1
+            } else {
+                SignalId::BdsB1ID2
+            },
+            prn,
+        )
+    }
+
+    /// One sign per primary period. The pilot overlay is satellite specific.
+    pub fn secondary_code(self) -> Option<&'static [i8]> {
+        if self.signal == SignalId::GpsL1Cp {
+            Some(codes::overlay(usize::from(self.prn - 1)))
+        } else {
+            self.signal.spec().secondary_code
+        }
     }
 
     pub const fn signal(self) -> SignalId {

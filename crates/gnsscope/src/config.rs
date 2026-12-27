@@ -1,6 +1,6 @@
 use gnss_core::acquisition::{CnavSearch, L2C_SEARCH, L5_SEARCH, SearchProfile};
 use gnss_core::io::IqFormat;
-use gnss_core::receiver::{CnavQuality, StreamingPvtConfig};
+use gnss_core::receiver::{CnavConfig, CnavLoops, CnavQuality, StreamingPvtConfig};
 use rune::TextEdit;
 use serde::{Deserialize, Serialize};
 
@@ -17,6 +17,16 @@ pub enum ProfileGrid {
 }
 
 impl ProfileGrid {
+    pub fn cnav(self) -> gnss_core::receiver::CnavProfile {
+        use gnss_core::receiver::CnavProfile as Grid;
+        match self {
+            Self::Off => Grid::Off,
+            Self::Standard => Grid::Standard,
+            Self::Wide => Grid::Wide,
+            Self::Fine => Grid::Fine,
+            Self::WideFine => Grid::WideFine,
+        }
+    }
     pub fn off(&self) -> bool {
         *self == Self::Off
     }
@@ -85,14 +95,25 @@ pub enum Signal {
     L2c,
     #[serde(rename = "GPS-L5")]
     L5,
+    #[serde(rename = "GPS-L1C")]
+    L1c,
+    #[serde(rename = "BDS-B1I")]
+    B1i,
 }
 
 impl Signal {
+    fn native_rate(self) -> u64 {
+        if self == Self::L5 {
+            gnss_core::l5::FS
+        } else {
+            gnss_core::l2cm::SAMPLE_RATE
+        }
+    }
     pub fn search_profile(self) -> Option<SearchProfile> {
         match self {
             Self::L2c => Some(L2C_SEARCH),
             Self::L5 => Some(L5_SEARCH),
-            Self::L1 | Self::Cm => None,
+            Self::L1 | Self::Cm | Self::L1c | Self::B1i => None,
         }
     }
 
@@ -106,6 +127,8 @@ impl Signal {
             Self::Cm => "GPS L2C CM",
             Self::L2c => "GPS-L2C",
             Self::L5 => "GPS-L5",
+            Self::L1c => "GPS-L1C",
+            Self::B1i => "BDS-B1I",
         }
     }
 }
@@ -125,11 +148,53 @@ fn default_quality(quality: &CnavQuality) -> bool {
     *quality == CnavQuality::default()
 }
 
+// Level gains and sample offsets are distinct from L1 bandwidths and chips.
+// Presence also marks integration, retry and alpha as actual CNAV settings.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CnavTuning {
+    dll_gain: f64,
+    carrier_gain: f64,
+    tap_radius_samples: usize,
+}
+
+impl From<CnavLoops> for CnavTuning {
+    fn from(loops: CnavLoops) -> Self {
+        Self {
+            dll_gain: loops.dll_gain,
+            carrier_gain: loops.carrier_gain,
+            tap_radius_samples: loops.tap_radius_samples,
+        }
+    }
+}
+
+// Older records contain unrelated L1 values for the power window, scan
+// budget and execution flags. Only this extension opts in to those fields.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CnavAdmission {
+    min_coherence: f64,
+    confirmation: usize,
+    loss_periods: u8,
+}
+
+impl From<CnavConfig> for CnavAdmission {
+    fn from(c: CnavConfig) -> Self {
+        Self {
+            min_coherence: c.min_coherence,
+            confirmation: c.confirmation,
+            loss_periods: c.loss_periods,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     #[serde(skip_serializing_if = "Signal::legacy")]
     pub signal: Signal,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub component_prns: Option<u64>,
     #[serde(skip_serializing_if = "L5Policy::strict")]
     pub l5_health_policy: L5Policy,
     // Earlier CNAV records serialized unused L1 defaults in the acquisition
@@ -138,6 +203,10 @@ pub struct Settings {
     pub has_cnav_search: bool,
     #[serde(with = "QualityFields", skip_serializing_if = "default_quality")]
     pub cnav_quality: CnavQuality,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cnav_tuning: Option<CnavTuning>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cnav_admission: Option<CnavAdmission>,
     pub initial_position_lla_deg_m: Option<[f64; 3]>,
     pub enable_carrier_smoothing: bool,
     pub enable_kalman: bool,
@@ -178,9 +247,12 @@ impl Default for Settings {
         let config = StreamingPvtConfig::default();
         Self {
             signal: Signal::L1,
+            component_prns: None,
             l5_health_policy: L5Policy::Strict,
             has_cnav_search: false,
             cnav_quality: CnavQuality::default(),
+            cnav_tuning: None,
+            cnav_admission: None,
             sample_rate_hz: 4_000_000,
             initial_position_lla_deg_m: None,
             enable_carrier_smoothing: false,
@@ -230,31 +302,77 @@ impl Settings {
         let Some(profile) = self.signal.search_profile() else {
             return self;
         };
-        if self.has_cnav_search {
-            return self;
+        let mut s = self;
+        if !s.has_cnav_search {
+            s.has_cnav_search = true;
+            s.doppler_max_hz = f64::from(profile.defaults.doppler_max_hz);
+            s.doppler_step_hz = f64::from(profile.doppler_step_hz);
+            s.acquisition_threshold = profile.defaults.min_peak_ratio;
+            s.cold_interval_ms = u64::from(profile.defaults.rescan_ms);
+            s.pvt_output_rate_ms = 200;
         }
-        Self {
-            has_cnav_search: true,
-            doppler_max_hz: f64::from(profile.defaults.doppler_max_hz),
-            doppler_step_hz: f64::from(profile.doppler_step_hz),
-            acquisition_threshold: profile.defaults.min_peak_ratio,
-            cold_interval_ms: u64::from(profile.defaults.rescan_ms),
-            pvt_output_rate_ms: 200,
-            ..self
+        if s.cnav_tuning.is_none() {
+            let defaults = s.cnav_defaults();
+            s.acquisition_window_ms = defaults.integration_ms as usize;
+            s.reacquisition_interval_ms = defaults.retry_ms.into();
+            s.cn0_alpha = defaults.loops.cn0_alpha;
+        }
+        if s.cnav_admission.is_none() {
+            let c = s.cnav_defaults();
+            s.cn0_samples = c.cn0_window;
+            s.min_cn0 = c.min_tracking_cn0;
+            s.prns_per_scan = c.prns_per_scan;
+            s.parallel_acquisition = c.parallel_acquisition;
+            s.parallel_tracking = c.parallel_tracking;
+            s.enable_raim = c.raim;
+            s.enable_carrier_smoothing = c.hatch;
+            s.enable_kalman = c.kalman;
+            s.profile_grid = ProfileGrid::Off;
+            s.average_doppler_over_pvt_epoch = c.average_doppler;
+            s.carrier_aiding = c.carrier_aiding;
+        }
+        s
+    }
+
+    fn cnav_defaults(self) -> CnavConfig {
+        if self.l5() {
+            CnavConfig::l5()
+        } else {
+            CnavConfig::l2c()
         }
     }
 
-    pub fn cnav_search(self) -> Result<CnavSearch, String> {
+    fn tuning(self) -> CnavTuning {
+        self.cnav_tuning
+            .unwrap_or_else(|| self.cnav_defaults().loops.into())
+    }
+
+    fn admission(self) -> CnavAdmission {
+        self.cnav_admission
+            .unwrap_or_else(|| self.cnav_defaults().into())
+    }
+
+    pub fn cnav_config(self) -> Result<CnavConfig, String> {
         let profile = self
             .signal
             .search_profile()
             .ok_or("Expected a CNAV receiver.")?;
         let s = self.resolved();
-        if s.doppler_step_hz != f64::from(profile.doppler_step_hz) || s.pvt_output_rate_ms != 200 {
-            return Err("The CNAV search step and output interval are fixed.".into());
+        if (self.cnav_admission.is_none() && s.pvt_output_rate_ms != 200)
+            || (self.cnav_admission.is_some()
+                && (self.cnav_tuning.is_none() || !self.has_cnav_search))
+            || (self.cnav_tuning.is_none()
+                && (s.doppler_step_hz != f64::from(profile.doppler_step_hz)
+                    || s.duration_ms != 0
+                    || s.prn != 0))
+        {
+            return Err("Inconsistent CNAV receiver settings.".into());
         }
         let doppler_max_hz = s.doppler_max_hz as u32;
-        if f64::from(doppler_max_hz) != s.doppler_max_hz {
+        let doppler_step_hz = s.doppler_step_hz as u32;
+        if f64::from(doppler_max_hz) != s.doppler_max_hz
+            || f64::from(doppler_step_hz) != s.doppler_step_hz
+        {
             return Err("Select a Doppler range on the acquisition grid.".into());
         }
         let search = CnavSearch {
@@ -265,57 +383,92 @@ impl Settings {
                 .try_into()
                 .map_err(|_| "Select a rescan interval aligned to the receiver clock.")?,
         };
-        profile.validate(search)?;
-        Ok(search)
+        let tuning = s.tuning();
+        let gates = s.admission();
+        let config = CnavConfig {
+            search,
+            output_ms: s
+                .pvt_output_rate_ms
+                .try_into()
+                .map_err(|_| "CNAV output must be 20–3000 ms in steps of 20 ms.")?,
+            prns_per_scan: s.prns_per_scan,
+            cn0_window: s.cn0_samples,
+            min_tracking_cn0: s.min_cn0,
+            min_coherence: gates.min_coherence,
+            confirmation: gates.confirmation,
+            loss_periods: gates.loss_periods,
+            parallel_acquisition: s.parallel_acquisition,
+            parallel_tracking: s.parallel_tracking,
+            raim: s.enable_raim,
+            hatch: s.enable_carrier_smoothing,
+            kalman: s.enable_kalman,
+            profile: s.profile_grid.cnav(),
+            average_doppler: s.average_doppler_over_pvt_epoch,
+            carrier_aiding: s.carrier_aiding,
+            quality: s.cnav_quality,
+            prn: s.prn,
+            doppler_step_hz,
+            duration_ms: s
+                .duration_ms
+                .try_into()
+                .map_err(|_| "Analysis window exceeds the supported sample count.")?,
+            integration_ms: s
+                .acquisition_window_ms
+                .try_into()
+                .map_err(|_| "Invalid CNAV integration time.")?,
+            retry_ms: s.reacquisition_interval_ms.try_into().map_err(
+                |_| "Reacquisition must align with the receiver clock and be at most 60000 ms.",
+            )?,
+            loops: CnavLoops {
+                dll_gain: tuning.dll_gain,
+                carrier_gain: tuning.carrier_gain,
+                tap_radius_samples: tuning.tap_radius_samples,
+                cn0_alpha: s.cn0_alpha,
+            },
+        };
+        if s.l5() {
+            config.validate_l5()?
+        } else {
+            config.validate_l2c()?
+        }
+        Ok(config)
     }
 
     pub fn check_cnav(self, format: IqFormat) -> Result<(), String> {
-        self.cnav_search()?;
-        self.cnav_quality.validate()?;
-        if !self.l5() {
-            if !self.l5_health_policy.strict() {
-                return Err("L5 health policy requires GPS-L5.".into());
-            }
-            return self.check_l2c(format);
+        self.cnav_config()?;
+        if !self.l5() && !self.l5_health_policy.strict() {
+            return Err("L5 health policy requires GPS-L5.".into());
         }
-        if !format.is_iq8()
-            || self.sample_rate_hz != gnss_core::l5::FS as usize
-            || self.intermediate_frequency_hz != 0.
-            || self.prn != 0
-            || self.duration_ms != 0
-            || self.auto_discover_colocated_nav
+        if self.cnav_admission.is_none() && !self.native_input(format) {
+            return Err("Inconsistent CNAV receiver settings.".into());
+        }
+        self.cnav_input(format).validate(self.l5())?;
+        if self.auto_discover_colocated_nav
             || self.use_rinex_nav_environment
             || self.initial_position_lla_deg_m.is_some()
         {
-            return Err("GPS-L5 requires full signed Int8 IQ, 30.69 Msps and zero IF.".into());
+            return Err("CNAV requires autonomous navigation.".into());
         }
         Ok(())
+    }
+    pub fn cnav_input(self, format: IqFormat) -> gnss_core::io::cnav::CnavInput {
+        gnss_core::io::cnav::CnavInput {
+            rate_hz: self.sample_rate_hz as u64,
+            if_hz: self.intermediate_frequency_hz,
+            format,
+        }
+    }
+    fn native_input(self, format: IqFormat) -> bool {
+        format.is_iq8()
+            && self.intermediate_frequency_hz == 0.
+            && self.sample_rate_hz as u64 == self.signal.native_rate()
     }
     pub fn l2c(self) -> bool {
         self.signal == Signal::L2c
     }
 
-    pub fn l2(self) -> bool {
-        self.signal != Signal::L1
-    }
-
-    pub fn check_l2c(self, format: IqFormat) -> Result<(), String> {
-        if !self.l2c()
-            || !format.is_iq8()
-            || self.sample_rate_hz != 10_230_000
-            || self.intermediate_frequency_hz != 0.0
-        {
-            return Err("GPS-L2C requires signed Int8 IQ, 10.23 Msps and zero IF.".into());
-        }
-        if self.prn != 0
-            || self.duration_ms != 0
-            || self.auto_discover_colocated_nav
-            || self.use_rinex_nav_environment
-            || self.initial_position_lla_deg_m.is_some()
-        {
-            return Err("GPS-L2C requires a full autonomous multi-satellite run.".into());
-        }
-        Ok(())
+    pub fn l1ca(self) -> bool {
+        self.signal == Signal::L1
     }
 
     pub fn cm(self) -> bool {
@@ -391,7 +544,7 @@ impl Settings {
     /// Sample count for progress, preview and processing, including a partial final ms.
     pub fn file_samples(self, available: u64) -> usize {
         let available = usize::try_from(available).unwrap_or(usize::MAX);
-        if self.l2() {
+        if self.cm() || (self.cnav() || self.components()) && self.duration_ms == 0 {
             available
         } else {
             available.min(self.samples_per_ms().saturating_mul(self.duration_ms))
@@ -400,6 +553,12 @@ impl Settings {
 
     pub fn value(self, field: Field) -> String {
         match field {
+            Field::Coherence => self.admission().min_coherence.to_string(),
+            Field::Confirmation => self.admission().confirmation.to_string(),
+            Field::LossPeriods => self.admission().loss_periods.to_string(),
+            Field::CodeGain => self.tuning().dll_gain.to_string(),
+            Field::CarrierGain => self.tuning().carrier_gain.to_string(),
+            Field::TapRadius => self.tuning().tap_radius_samples.to_string(),
             Field::TrackingPower => self.cnav_quality.min_tracking_power.to_string(),
             Field::RangeCn0 => self.cnav_quality.min_range_cn0_dbhz.to_string(),
             Field::FixSatellites => self.cnav_quality.min_fix_satellites.to_string(),
@@ -417,6 +576,7 @@ impl Settings {
             Field::Rate => (self.sample_rate_hz as f64 / 1000.0).to_string(),
             Field::If => self.intermediate_frequency_hz.to_string(),
             Field::Duration => self.duration_ms.to_string(),
+            Field::Prn if self.components() && self.component_prns.is_some() => self.prn_list(),
             Field::Prn => self.prn.to_string(),
             Field::Integration => self.acquisition_window_ms.to_string(),
             Field::Threshold => self.acquisition_threshold.to_string(),
@@ -454,23 +614,56 @@ pub enum Field {
     RangeCn0,
     FixSatellites,
     VelocityResidual,
+    CodeGain,
+    CarrierGain,
+    TapRadius,
+    Coherence,
+    Confirmation,
+    LossPeriods,
 }
 
 impl Field {
+    pub const COMPONENT: [Self; 7] = [
+        Self::Rate,
+        Self::If,
+        Self::Duration,
+        Self::Prn,
+        Self::DopplerMax,
+        Self::Threshold,
+        Self::Reacq,
+    ];
     pub const QUALITY: [Self; 4] = [
         Self::TrackingPower,
         Self::RangeCn0,
         Self::FixSatellites,
         Self::VelocityResidual,
     ];
-    pub const CNAV: [Self; 7] = [
+    pub const CNAV: [Self; 25] = [
+        Self::Duration,
+        Self::Rate,
+        Self::If,
+        Self::Prn,
+        Self::Integration,
         Self::DopplerMax,
+        Self::DopplerStep,
         Self::Threshold,
         Self::Cold,
+        Self::Reacq,
+        Self::Batch,
+        Self::CodeGain,
+        Self::CarrierGain,
+        Self::TapRadius,
+        Self::Alpha,
+        Self::Cn0,
+        Self::MinCn0,
+        Self::Coherence,
+        Self::Confirmation,
+        Self::LossPeriods,
         Self::TrackingPower,
         Self::RangeCn0,
         Self::FixSatellites,
         Self::VelocityResidual,
+        Self::Pvt,
     ];
 
     pub fn with_unit(self, settings: Settings) -> String {
@@ -485,9 +678,15 @@ impl Field {
 
     pub fn title(self, signal: Signal) -> &'static str {
         match (self, signal) {
+            (Self::Coherence, Signal::L2c) => "CM coherence²",
+            (Self::Coherence, Signal::L5) => "Q5 coherence",
+            (Self::MinCn0, Signal::L2c | Signal::L5) => "Min track C/N₀",
             (Self::Cold, Signal::L2c | Signal::L5) => "Blind rescan",
-            (Self::Threshold, Signal::L2c | Signal::L5) => "Min peak / mean",
+            (Self::Threshold, Signal::L2c | Signal::L5 | Signal::B1i | Signal::L1c) => {
+                "Min peak / mean"
+            }
             (Self::Prn, Signal::Cm) => "PRN (1–32)",
+            (Self::Prn, Signal::B1i) => "BDS PRN (0 = all)",
             _ => self.info().1,
         }
     }
@@ -521,7 +720,7 @@ impl Field {
         ),
         ("PVT", &[Self::Pvt]),
     ];
-    pub const ALL: [Field; 24] = [
+    pub const ALL: [Field; 30] = [
         Self::Rate,
         Self::If,
         Self::Duration,
@@ -546,10 +745,22 @@ impl Field {
         Self::RangeCn0,
         Self::FixSatellites,
         Self::VelocityResidual,
+        Self::CodeGain,
+        Self::CarrierGain,
+        Self::TapRadius,
+        Self::Coherence,
+        Self::Confirmation,
+        Self::LossPeriods,
     ];
 
     pub fn info(self) -> (&'static str, &'static str, &'static str) {
         match self {
+            Self::Coherence => ("coherence", "Min coherence", ""),
+            Self::Confirmation => ("confirmation", "Confirm periods", ""),
+            Self::LossPeriods => ("loss-periods", "Loss periods", ""),
+            Self::CodeGain => ("code-gain", "Code gain", ""),
+            Self::CarrierGain => ("carrier-gain", "Carrier gain", ""),
+            Self::TapRadius => ("tap-radius", "Tap radius", "samp"),
             Self::TrackingPower => ("tracking-power", "Min power ratio", "×"),
             Self::RangeCn0 => ("range-cn0", "Min range C/N₀", "dB-Hz"),
             Self::FixSatellites => ("fix-satellites", "Min satellites", ""),
@@ -578,6 +789,7 @@ impl Field {
     }
 }
 
+mod components;
 mod labsat;
 const SAMPLE_RATE_KSPS: std::ops::RangeInclusive<usize> = 1_023..=24_000;
 
@@ -600,6 +812,11 @@ pub struct Draft {
     pub inputs: [TextEdit; Field::ALL.len()],
     // Keep unfinished edits, including invalid text, local to each receiver.
     cnav_inputs: [[TextEdit; Field::CNAV.len()]; 2],
+    pub cnav_switches: [Settings; 2],
+    cnav_formats: [IqFormat; 2],
+    component_inputs: [[TextEdit; Field::COMPONENT.len()]; 2],
+    pub component_parallel: [bool; 2],
+    cm_inputs: [TextEdit; 3],
 }
 
 impl Default for Draft {
@@ -638,30 +855,97 @@ impl Draft {
             manual_format: false,
             auto_input: None,
             inputs: Field::ALL.map(|field| TextEdit::new(settings.value(field))),
+            cm_inputs: if settings.cm() {
+                ["0", "4000", "0"]
+            } else {
+                ["28", "10230", "0"]
+            }
+            .map(TextEdit::new),
+            cnav_formats: [Signal::L2c, Signal::L5].map(|signal| {
+                if settings.signal == signal && format != IqFormat::Ls4Int8 {
+                    format
+                } else {
+                    IqFormat::Int8
+                }
+            }),
+            cnav_switches: [Signal::L2c, Signal::L5].map(|signal| {
+                if signal == settings.signal {
+                    settings.resolved()
+                } else {
+                    Settings { signal, ..defaults }.resolved()
+                }
+            }),
+            component_parallel: [Signal::L1c, Signal::B1i]
+                .map(|signal| settings.signal != signal || settings.parallel_tracking),
+            component_inputs: [Signal::L1c, Signal::B1i].map(|signal| {
+                let cfg = if settings.signal == signal {
+                    settings
+                } else {
+                    Settings::component_defaults(signal)
+                };
+                Field::COMPONENT.map(|field| TextEdit::new(cfg.value(field)))
+            }),
             cnav_inputs: [Signal::L2c, Signal::L5].map(|signal| {
                 let cfg = if settings.signal == signal {
                     settings
                 } else {
-                    Settings { signal, ..defaults }
+                    Settings {
+                        signal,
+                        sample_rate_hz: signal.native_rate() as usize,
+                        duration_ms: 0,
+                        prn: 0,
+                        ..defaults
+                    }
                 };
                 Field::CNAV.map(|field| TextEdit::new(cfg.resolved().value(field)))
             }),
         };
-        if settings.cnav() {
-            // The fixed CNAV grid and publication clock are not L1 defaults.
-            for field in Field::CNAV
-                .into_iter()
-                .chain([Field::DopplerStep, Field::Pvt])
-            {
-                draft.inputs[field as usize] = TextEdit::new(defaults.value(field));
+        if settings.components() {
+            let l1 = Settings {
+                duration_ms: 120_000,
+                prn: 0,
+                ..defaults
+            };
+            for f in Field::COMPONENT {
+                draft.inputs[f as usize] = TextEdit::new(l1.value(f));
             }
-            draft.swap_cnav(settings.signal);
+            draft.swap_editors(settings.signal);
+        } else if settings.cnav() {
+            // Keep the L1 editors independent when copying a CNAV run.
+            let l1 = Settings {
+                prn: 0,
+                duration_ms: 120_000,
+                ..defaults
+            };
+            for field in Field::CNAV {
+                draft.inputs[field as usize] = TextEdit::new(l1.value(field));
+            }
+            draft.swap_editors(settings.signal);
         }
         draft
     }
 
-    fn swap_cnav(&mut self, signal: Signal) {
+    fn swap_editors(&mut self, signal: Signal) {
         let inputs = match signal {
+            Signal::L1c | Signal::B1i => {
+                let index = usize::from(signal == Signal::B1i);
+                for (field, other) in Field::COMPONENT
+                    .into_iter()
+                    .zip(&mut self.component_inputs[index])
+                {
+                    std::mem::swap(&mut self.inputs[field as usize], other);
+                }
+                return;
+            }
+            Signal::Cm => {
+                for (field, other) in [Field::Prn, Field::Rate, Field::If]
+                    .into_iter()
+                    .zip(&mut self.cm_inputs)
+                {
+                    std::mem::swap(&mut self.inputs[field as usize], other);
+                }
+                return;
+            }
             Signal::L2c => &mut self.cnav_inputs[0],
             Signal::L5 => &mut self.cnav_inputs[1],
             _ => return,
@@ -689,11 +973,53 @@ impl Draft {
         }
         let rate: usize = parse(self, Field::Rate)?;
         let offset: f64 = parse(self, Field::If)?;
-        if let Some(profile) = self.options.signal.search_profile() {
-            let settings = Settings {
+        if self.options.components() {
+            let parallel = self.component_parallel[usize::from(self.options.bds())];
+            let mut settings = Settings {
+                sample_rate_hz: rate.saturating_mul(1000),
+                intermediate_frequency_hz: offset,
+                duration_ms: parse(self, Field::Duration)?,
+                doppler_max_hz: parse(self, Field::DopplerMax)?,
+                acquisition_threshold: parse(self, Field::Threshold)?,
+                reacquisition_interval_ms: parse(self, Field::Reacq)?,
+                parallel_acquisition: parallel,
+                parallel_tracking: parallel,
+                ..Settings::component_defaults(self.options.signal)
+            };
+            settings.set_prns(&self.inputs[Field::Prn as usize].text)?;
+            settings.component_config(self.format)?;
+            return Ok(settings);
+        }
+        if self.options.cnav() {
+            let flags = self.cnav_switches[usize::from(self.options.l5())];
+            let mut settings = Settings {
                 signal: self.options.signal,
                 l5_health_policy: self.options.l5_health_policy,
                 has_cnav_search: true,
+                cnav_admission: Some(CnavAdmission {
+                    min_coherence: parse(self, Field::Coherence)?,
+                    confirmation: parse(self, Field::Confirmation)?,
+                    loss_periods: parse(self, Field::LossPeriods)?,
+                }),
+                prns_per_scan: parse(self, Field::Batch)?,
+                cn0_samples: parse(self, Field::Cn0)?,
+                min_cn0: parse(self, Field::MinCn0)?,
+                parallel_acquisition: flags.parallel_acquisition,
+                parallel_tracking: flags.parallel_tracking,
+                carrier_aiding: flags.carrier_aiding,
+                enable_raim: flags.enable_raim,
+                enable_carrier_smoothing: flags.enable_carrier_smoothing,
+                enable_kalman: flags.enable_kalman,
+                profile_grid: flags.profile_grid,
+                average_doppler_over_pvt_epoch: flags.average_doppler_over_pvt_epoch,
+                cnav_tuning: Some(CnavTuning {
+                    dll_gain: parse(self, Field::CodeGain)?,
+                    carrier_gain: parse(self, Field::CarrierGain)?,
+                    tap_radius_samples: parse(self, Field::TapRadius)?,
+                }),
+                cn0_alpha: parse(self, Field::Alpha)?,
+                acquisition_window_ms: parse(self, Field::Integration)?,
+                reacquisition_interval_ms: parse(self, Field::Reacq)?,
                 cnav_quality: CnavQuality {
                     min_tracking_power: parse(self, Field::TrackingPower)?,
                     min_range_cn0_dbhz: parse(self, Field::RangeCn0)?,
@@ -701,12 +1027,12 @@ impl Draft {
                     max_velocity_residual_mps: parse(self, Field::VelocityResidual)?,
                 },
                 doppler_max_hz: parse(self, Field::DopplerMax)?,
-                doppler_step_hz: f64::from(profile.doppler_step_hz),
+                doppler_step_hz: parse(self, Field::DopplerStep)?,
                 acquisition_threshold: parse(self, Field::Threshold)?,
                 cold_interval_ms: parse(self, Field::Cold)?,
-                pvt_output_rate_ms: 200,
-                prn: 0,
-                duration_ms: 0,
+                pvt_output_rate_ms: parse(self, Field::Pvt)?,
+                prn: parse(self, Field::Prn)?,
+                duration_ms: parse(self, Field::Duration)?,
                 sample_rate_hz: rate.saturating_mul(1000),
                 intermediate_frequency_hz: offset,
                 auto_discover_colocated_nav: false,
@@ -714,6 +1040,28 @@ impl Draft {
                 ..Settings::default()
             };
             settings.check_cnav(self.format)?;
+            // Preserve the older preset versions when older builds can replay all values.
+            let cfg = settings.cnav_config()?;
+            let legacy = Settings {
+                cnav_admission: None,
+                pvt_output_rate_ms: 200,
+                ..settings
+            };
+            if settings.native_input(self.format)
+                && legacy.cnav_config().is_ok_and(|old| old == cfg)
+            {
+                settings.cnav_admission = None;
+            }
+            if settings.cnav_admission.is_none()
+                && cfg
+                    == (CnavConfig {
+                        search: cfg.search,
+                        quality: cfg.quality,
+                        ..settings.cnav_defaults()
+                    })
+            {
+                settings.cnav_tuning = None;
+            }
             return Ok(settings);
         }
         if self.options.cm() {
@@ -807,8 +1155,11 @@ impl Draft {
             return Err("PVT interval must be 1–60000.".into());
         }
         Ok(Settings {
+            component_prns: None,
             has_cnav_search: false,
             cnav_quality: CnavQuality::default(),
+            cnav_tuning: None,
+            cnav_admission: None,
             cold_interval_ms,
             reacquisition_interval_ms,
             prns_per_scan,
@@ -845,9 +1196,25 @@ mod tests {
         for (signal, profile) in [(Signal::L2c, L2C_SEARCH), (Signal::L5, L5_SEARCH)] {
             draft.select_signal(signal);
             let original = draft.settings().unwrap();
-            assert_eq!(original.cnav_search().unwrap(), profile.defaults);
+            assert_eq!(original.cnav_config().unwrap().search, profile.defaults);
             assert_eq!(original.cnav_quality, CnavQuality::default());
             for (field, invalid) in [
+                (Field::Prn, "33"),
+                (Field::Duration, "4294967296"),
+                (Field::DopplerStep, "25.5"),
+                (Field::DopplerStep, "0"),
+                (Field::DopplerStep, "100"),
+                (Field::Integration, "21"),
+                (Field::Integration, "0"),
+                (Field::Reacq, "1601"),
+                (Field::Reacq, "61000"),
+                (Field::CodeGain, "NaN"),
+                (Field::CodeGain, "0.36"),
+                (Field::CarrierGain, "0.0999"),
+                (Field::TapRadius, if original.l5() { "3" } else { "5" }),
+                (Field::TapRadius, "0"),
+                (Field::Alpha, "0"),
+                (Field::Alpha, "1.01"),
                 (Field::DopplerMax, "5000.1"),
                 (Field::DopplerMax, "4999"),
                 (Field::Threshold, "NaN"),
@@ -894,7 +1261,7 @@ mod tests {
         for (signal, ratio) in [(Signal::L2c, 25.), (Signal::L5, 4.25)] {
             draft.select_signal(signal);
             let cfg = draft.settings().unwrap();
-            assert_eq!(cfg.cnav_search().unwrap().min_peak_ratio, ratio);
+            assert_eq!(cfg.cnav_config().unwrap().search.min_peak_ratio, ratio);
             let quality = cfg.cnav_quality;
             assert_eq!(
                 quality.min_tracking_power,
@@ -924,6 +1291,99 @@ mod tests {
     }
 
     #[test]
+    fn cnav_tuning_and_single_prn_are_isolated_from_l1_and_cm() {
+        let mut d = Draft::default();
+        d.inputs[Field::Prn as usize] = TextEdit::new("11");
+        let l1 = d.settings().unwrap();
+        for (signal, mut expected, step, period, retry) in [
+            (Signal::L2c, CnavConfig::l2c(), 10, 60, 640),
+            (Signal::L5, CnavConfig::l5(), 125, 18, 3000),
+        ] {
+            d.select_signal(signal);
+            assert_eq!(d.settings().unwrap().cnav_config().unwrap(), expected);
+            expected.prn = 28;
+            expected.duration_ms = 419;
+            expected.doppler_step_hz = step;
+            expected.search.doppler_max_hz = step * 7;
+            expected.integration_ms = period;
+            expected.retry_ms = retry;
+            expected.loops = CnavLoops {
+                dll_gain: 0.13,
+                carrier_gain: 0.62,
+                tap_radius_samples: 2,
+                cn0_alpha: 0.4,
+            };
+            for (field, value) in [
+                (Field::Prn, 28),
+                (Field::Duration, 419),
+                (Field::DopplerStep, step),
+                (Field::DopplerMax, step * 7),
+                (Field::Reacq, retry),
+                (Field::Integration, period),
+                (Field::TapRadius, 2),
+            ] {
+                d.inputs[field as usize] = TextEdit::new(value.to_string());
+            }
+            for (field, value) in [
+                (Field::CodeGain, "0.13"),
+                (Field::CarrierGain, "0.62"),
+                (Field::Alpha, "0.4"),
+            ] {
+                d.inputs[field as usize] = TextEdit::new(value);
+            }
+            let cfg = d.settings().unwrap();
+            assert_eq!(cfg.cnav_config().unwrap(), expected);
+            assert_eq!(cfg.file_samples(u64::MAX), 419 * cfg.samples_per_ms());
+            assert_eq!(cfg.file_samples(32767), 32767);
+            d.select_signal(Signal::Cm);
+            d.inputs[Field::Prn as usize] = TextEdit::new("13");
+            assert_eq!(d.settings().unwrap().prn, 13);
+            d.select_signal(signal);
+            assert_eq!(d.settings().unwrap(), cfg);
+        }
+        d.select_signal(Signal::L1);
+        assert_eq!(d.settings().unwrap(), l1);
+    }
+
+    #[test]
+    fn legacy_and_per_band_cnav_switches_do_not_leak_across_drafts() {
+        let mut d = Draft::default();
+        d.select_signal(Signal::L2c);
+        let mut old = d.settings().unwrap();
+        old.parallel_tracking = false;
+        old.enable_carrier_smoothing = true;
+        old.enable_kalman = true;
+        old.carrier_aiding = false;
+        old.enable_raim = false;
+        old.average_doppler_over_pvt_epoch = true;
+        old.profile_grid = ProfileGrid::Fine;
+        old.prns_per_scan = 0;
+        old.cn0_samples = 0;
+        assert_eq!(old.cnav_config().unwrap(), CnavConfig::l2c());
+        assert!(old.check_cnav(IqFormat::Int16).is_err());
+        d.set_format(IqFormat::RealInt16);
+        d.inputs[Field::Rate as usize] = TextEdit::new("8000");
+        d.inputs[Field::If as usize] = TextEdit::new("-2000000");
+        d.cnav_switches[0].profile_grid = ProfileGrid::WideFine;
+        d.cnav_switches[0].enable_kalman = true;
+        let l2 = d.settings().unwrap();
+        assert!(l2.cnav_admission.is_some());
+        for other in [Signal::L5, Signal::L1c, Signal::Cm, Signal::L1] {
+            d.select_signal(other);
+            if other == Signal::L5 {
+                assert_eq!(d.format, IqFormat::Int8);
+                assert_eq!(
+                    d.settings().unwrap().cnav_config().unwrap(),
+                    CnavConfig::l5()
+                );
+            }
+            d.select_signal(Signal::L2c);
+            assert_eq!(d.format, IqFormat::RealInt16);
+            assert_eq!(d.settings().unwrap(), l2);
+        }
+    }
+
+    #[test]
     fn legacy_cnav_settings_use_historical_searches_without_rewriting_l1_fields() {
         for (signal, profile) in [(Signal::L2c, L2C_SEARCH), (Signal::L5, L5_SEARCH)] {
             let mut draft = Draft::default();
@@ -943,6 +1403,9 @@ mod tests {
             let mut legacy = serde_json::to_value(current).unwrap();
             assert!(legacy.get("cnav_quality").is_none());
             legacy["min_cn0"] = 55.into();
+            legacy["cn0_alpha"] = 0.8.into();
+            legacy["acquisition_window_ms"] = 1.into();
+            legacy["reacquisition_interval_ms"] = 1.into();
             let restored_legacy: Settings = serde_json::from_value(legacy).unwrap();
             assert_eq!(restored_legacy.cnav_quality, CnavQuality::default());
             assert_eq!(
@@ -952,7 +1415,7 @@ mod tests {
                 current
             );
             let restored: Settings = serde_json::from_str(&json).unwrap();
-            assert_eq!(restored.cnav_search().unwrap(), profile.defaults);
+            assert_eq!(restored.cnav_config().unwrap().search, profile.defaults);
             assert_eq!(restored.resolved(), current);
             assert_eq!(
                 Draft::new(restored, IqFormat::Int8).settings().unwrap(),

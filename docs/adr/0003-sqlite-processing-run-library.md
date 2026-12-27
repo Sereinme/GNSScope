@@ -34,7 +34,7 @@ epoch and binds the archive ID, both seal tags, source, settings and start time 
 point and are not automatically cleaned up. Completed runs remain immutable.
 
 The [reader](../../crates/gnss-core/src/l5/archive.rs) indexes publication time
-in absolute complex samples, by default every three seconds. A query returns
+in absolute file samples, by default every three seconds. A query returns
 `(from, through]`. A frame belongs to the publication that exposed it even when
 its first symbol falls in an earlier segment. The comparison UI converts its
 inclusive elapsed-time interval to these bounds and retains a short final epoch.
@@ -56,7 +56,7 @@ field such as `cn0_dbhz` can therefore be detected. A middle epoch's
 valid value can pass both replay and CSV export because V01 has no payload
 checksums. Even a successful `--verify` on each stream cannot establish the
 original value. Use an independent copy to check it. Reprocessing the original
-IQ creates a new V02 run and leaves the existing history intact.
+IQ creates a new run with payload checks and leaves the existing history intact.
 
 Since 0.8.4, each new L5 epoch records the selected `l5_health_policy` and
 the L1 and L5 flags from the same MT10 when known. Run settings omit the
@@ -91,6 +91,26 @@ cargo run --release --locked -p gnss-core --example l5_replay -- l5events --synt
 cargo run --release --locked -p gnss-core --example l5_replay -- l5events --verify
 cargo run --release --locked -p gnss-core --example l5_replay -- l5events 2900 3100
 ```
+
+## CNAV clocks and saved settings in 0.8.7
+
+The L5 writer keeps V02 at 30.69 Msps with 200 ms publications. Any other
+file rate or publication interval uses V03, including a different rate with
+the same sample step. The `GNSL5V03` seal has 64 bytes. The first 40 follow
+the V02 layout. Little-endian u64 fields at offsets 40, 48 and 56 hold the
+sample step, file rate in Hz and CRC-64/ECMA over the preceding 56 bytes.
+Record and index formats stay unchanged. The reader checks both streams
+against the snapshot clock and seal tags. All regular publications land on
+integer steps from sample zero. Only the last interval may be shorter.
+Segments cover `(3k, 3k + 3]` seconds even when a step crosses a boundary.
+
+The inline L2C snapshot and L5 tail omit default `rate_hz` and `output_ms`.
+Enabled filters or measured taps carry an epoch marker even before a lock
+or fix. Replay never synthesizes candidates or taps. `cnav_tuning` and
+`cnav_admission` distinguish the active options from earlier L1 fields that
+the CNAV receivers ignored. [Preset versions](../ui-architecture.md#l2c-and-l5-receiver-settings)
+protect older readers. B1I and L1C store their own inline component snapshots.
+For rollback, open a separate copy of the pre-upgrade library in the old app.
 
 ## Removing a processing run in 0.8.2
 

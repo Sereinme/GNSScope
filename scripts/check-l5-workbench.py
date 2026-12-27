@@ -110,7 +110,7 @@ class Desktop:
         self.audit = report.setdefault('launches', {})
         self.saved = {}
 
-    def run(self, name, actions, settings=False, close=True, realtime=False):
+    def run(self, name, actions, settings=False, close=True, realtime=False, size=SIZE):
         folder = self.root/name
         folder.mkdir()
         print(folder, flush=True)
@@ -125,7 +125,7 @@ class Desktop:
                    XDG_CACHE_HOME=str(home/'cache'), PATH='/usr/bin:/bin', LC_ALL='C',
                    GNSSCOPE_RUNE_LIBRARY=str(self.db), RUNE_OPEN_INACTIVE='1', RAYON_NUM_THREADS='4',
                    GNSSCOPE_SPLASH='0', GNSSCOPE_DESKTOP_TIMING='1')
-        cmd = [str(self.binary), '--size', '%dx%d' % SIZE, '--scale', '1', '--chrome', '--script', 'script.json',
+        cmd = [str(self.binary), '--size', '%dx%d' % size, '--scale', '1', '--chrome', '--script', 'script.json',
                '--at', str(points['final']), '--tree', 'tree.json', '--snap', 'screen.png']
         if len(points)>1:
             cmd += ['--tree-at', ','.join(map(str, list(points.values())[:-1]))]
@@ -151,7 +151,7 @@ class Desktop:
             file = folder/('tree.json' if key=='final' else f'tree.{i}.json')
             tree = trees[key] = json.loads(file.read_text())
             audit['warnings'][key] = tree['warnings']
-            check(tree['viewport']==list(SIZE) and tree['scale']==1, f'Wrong viewport {name}')
+            check(tree['viewport']==list(size) and tree['scale']==1, f'Wrong viewport {name}')
         check(not any(audit['warnings'].values()), f'{name}: {audit["warnings"]}')
         check(re.findall(r'(\d+) overlapping elements', log)==['0'], f'Chrome overlap or missing report {name}')
         png = folder/'screen.png'

@@ -30,8 +30,6 @@ const fn column(key: SortKey, title: &'static str, width: f32, right: bool) -> C
     }
 }
 
-// The model admits only confirmed locks. A per-row state column and its
-// sort action would have the same value for every satellite.
 const LIVE: [Column; 7] = [
     column(SortKey::Prn, "PRN", 44.0, false),
     column(SortKey::Cn0, "C/N₀ dB-Hz", 80.0, true),
@@ -48,7 +46,9 @@ const RUN: [Column; 3] = [
 ];
 
 struct Entry<'a> {
-    sat: &'a Satellite,
+    prn: u8,
+    confirmed: Option<&'a Satellite>,
+    cn0: Option<f64>,
     mean: Option<f32>,
     peak: Option<f32>,
     seen: Option<f32>,
@@ -56,12 +56,12 @@ struct Entry<'a> {
 
 impl Entry<'_> {
     fn value(&self, key: SortKey) -> Option<f64> {
-        let angles = locked::angles(self.sat);
+        let angles = self.confirmed.and_then(locked::angles);
         match key {
-            SortKey::Prn => Some(f64::from(self.sat.prn)),
-            SortKey::Cn0 => self.sat.cn0,
-            SortKey::Doppler => self.sat.doppler,
-            SortKey::Range => self.sat.pseudorange,
+            SortKey::Prn => Some(f64::from(self.prn)),
+            SortKey::Cn0 => self.cn0,
+            SortKey::Doppler => self.confirmed?.doppler,
+            SortKey::Range => self.confirmed?.pseudorange,
             SortKey::Azimuth => angles.map(|a| a.azimuth_deg),
             SortKey::Elevation => angles.map(|a| a.elevation_deg),
             SortKey::Used => angles.map(|a| if a.used { 1.0 } else { 0.0 }),
@@ -126,14 +126,23 @@ pub(super) fn view(m: &Model, full: bool) -> El {
     let total = columns.iter().map(|c| c.width).sum::<f32>()
         + COLUMN_GAP * (columns.len() - 1) as f32
         + 2.0 * ROW_INSET;
-    let mut entries: Vec<Entry> = m
-        .sats
-        .iter()
-        .copied()
-        .map(|sat| {
-            let index = m.hist.index(sat.prn);
+    // Keep the Overview rows steady when a channel still reports C/N₀.
+    // The full Observations table retains its confirmed-only scope.
+    let confirmed = m.sats.iter().map(|&sat| (sat.prn, Some(sat), sat.cn0));
+    let weak = m.hist.prns.iter().copied().filter_map(|prn| {
+        if full {
+            return None;
+        }
+        Some((prn, None, Some(f64::from(m.weak_cn0(prn)?))))
+    });
+    let mut entries: Vec<Entry> = confirmed
+        .chain(weak)
+        .map(|(prn, confirmed, cn0)| {
+            let index = m.hist.index(prn);
             Entry {
-                sat,
+                prn,
+                confirmed,
+                cn0,
                 mean: index.map(|i| m.hist.mean[i]),
                 peak: index.map(|i| m.hist.max[i]),
                 seen: index.map(|i| m.hist.seen[i] * 100.0),
@@ -151,7 +160,7 @@ pub(super) fn view(m: &Model, full: bool) -> El {
             (None, Some(_)) => std::cmp::Ordering::Greater,
             (None, None) => std::cmp::Ordering::Equal,
         };
-        order.then(a.sat.prn.cmp(&b.sat.prn))
+        order.then(a.prn.cmp(&b.prn))
     });
 
     let mut header = table_header(t).gap(COLUMN_GAP).px(ROW_INSET);
@@ -184,15 +193,15 @@ pub(super) fn view(m: &Model, full: bool) -> El {
         .w_full()
         .min_w(total)
         .child(header);
-    let focus = crate::workbench::SatelliteFocus::among(m.focus, entries.iter().map(|e| e.sat.prn));
+    let focus = crate::workbench::SatelliteFocus::among(m.focus, entries.iter().map(|e| e.prn));
     for (index, entry) in entries.iter().enumerate() {
-        let sat = entry.sat;
-        let prn = sat.prn;
+        let prn = entry.prn;
         let ink = focus.text(prn, t.ink, t);
         let selected = focus.selected(prn);
-        let angles = locked::angles(sat);
+        let angles = entry.confirmed.and_then(locked::angles);
         let mut line = row_target(row(), t, false)
             .key(format!("sat-g{prn:02}"))
+            .transition(rune::Transition::none())
             .role("row")
             .label(format!("{} G{prn:02}", i18n::tr("Satellite")))
             .a11y_value(if selected {
@@ -227,9 +236,25 @@ pub(super) fn view(m: &Model, full: bool) -> El {
                         )),
                     column,
                 ),
-                SortKey::Cn0 => text(number(sat.cn0, 1), ink, column),
-                SortKey::Doppler => text(signed(sat.doppler, 1), ink, column),
-                SortKey::Range => text(number(sat.pseudorange, 1), ink, column),
+                SortKey::Cn0 => {
+                    let mut value = number(entry.cn0, 1);
+                    let weak = entry.confirmed.is_none();
+                    if weak {
+                        value.push('*');
+                    }
+                    let reading = label(value, MONO, if weak { t.amber } else { ink })
+                        .key(format!("sat-cn0-g{prn:02}"));
+                    cell(
+                        if weak {
+                            reading.help(i18n::tr("Weak tracking"))
+                        } else {
+                            reading
+                        },
+                        column,
+                    )
+                }
+                SortKey::Doppler => text(signed(entry.value(column.key), 1), ink, column),
+                SortKey::Range => text(number(entry.value(column.key), 1), ink, column),
                 SortKey::Azimuth => text(number(angles.map(|a| a.azimuth_deg), 1), ink, column),
                 SortKey::Elevation => text(number(angles.map(|a| a.elevation_deg), 1), ink, column),
                 SortKey::Used => match angles {
@@ -256,10 +281,15 @@ pub(super) fn view(m: &Model, full: bool) -> El {
         );
     }
     let tracking = m.tracked();
-    let used = entries
+    let used = m
+        .sats
         .iter()
-        .filter(|e| locked::angles(e.sat).is_some_and(|a| a.used))
+        .filter(|s| locked::angles(s).is_some_and(|a| a.used))
         .count();
+    let mut summary = i18n::display(format!("{tracking} tracked · {used} used"));
+    if entries.len() > tracking {
+        summary.push_str(&format!(" · * {}", i18n::tr("Weak tracking")));
+    }
     let frame = col().min_w(0.0);
     let frame = if m.page < total + 2.0 * PANEL_INSET {
         frame.scroll_xy()
@@ -279,7 +309,7 @@ pub(super) fn view(m: &Model, full: bool) -> El {
         } else {
             "Satellites"
         },
-        format!("{tracking} tracked · {used} used"),
+        summary,
     ))
     .child(frame.child(table))
 }

@@ -156,7 +156,7 @@ def focus(tree, expected):
     assert focused[0].get('help')
 
 
-def concurrent(binary, db):
+def concurrent(binary, db, baseline=False):
     capture(binary, db, 'save-demo', [tap(.25, 'demo-observations'), wait(.6, 'record-1')], {'saved': 1.1})
     row, = records(db)
     assert row[:3] == (1, 'Complete', '"Demo"')
@@ -193,7 +193,14 @@ def concurrent(binary, db):
     old, new = records(db)
     assert old == row and new[:2] == (2, 'Complete') and new[3] == IQ.stat().st_size // 2 == 1121845248
     assert json.loads(new[2]) == {'File': {'path': str(IQ), 'format': 'Int8'}}
-    assert json.loads(new[-2])['sample_rate_hz'] == 10230000 and len(json.loads(new[-1])['epochs']) == 1346
+    epochs = json.loads(new[-1])['epochs']
+    assert json.loads(new[-2])['sample_rate_hz'] == 10230000 and len(epochs) == 1346
+    if not baseline:
+        # All samples count toward progress. The final 2,988 form no integration.
+        last = epochs[-1]
+        assert last['samples'] == 10230 and last['start_sample'] + 10230 == new[3] - 2988
+        locked = [s for s in last['telemetry']['satellites'] if s['channel'] == 'Healthy']
+        assert len(locked) == 9 and all(s['cn0'] and s['doppler'] is not None for s in locked)
     assert 'stage=sqlite_commit record=2 result=Complete' in log and 'stage=ui_final_callback record=2 result=Complete' in log
     save(db.parent / 'background' / 'evidence.json', dict(progress_percent=progress, samples=new[3],
          demo=signal['fingerprint'](old), l1=signal['fingerprint'](new), actions=[loss, 'loss-review-compare', 'loss-compare-g31']))
@@ -237,7 +244,7 @@ def restart(binary, db, demo):
     assert records(copy) == original == records(db)
 
 
-def history(binary, db):
+def history(binary, db, baseline=False):
     original = records(db)
     copy = db.parent / 'history.sqlite3'
     shutil.copyfile(db, copy)
@@ -251,7 +258,8 @@ def history(binary, db):
     again, _ = capture(binary, copy, 'restart-l1', [wait(.1, 'jump-TRIAL-FAILED')], dict(reopen=1))
     for tree in (trees['l1'], trees['closed'], again['reopen']):
         s = elements(tree)
-        assert text(s, 'inspector-run-id') == '#2' and text(s, 'cursor-time') == 'T + 109.662 s'
+        assert text(s, 'inspector-run-id') == '#2'
+        assert text(s, 'cursor-time') == ('T + 109.662 s' if baseline else 'T + 109.661 s')
     assert text(elements(trees['demo']), 'inspector-run-id') == '#1'
     assert records(copy) == original
     # Exercise startup fallback with the preferred record damaged only in a disposable copy.
@@ -306,7 +314,7 @@ def async_actions(binary, db, demo, report):
     workbench['visible_in'](failed, 'replay-retry-2', 'status-strip')
     assert failed['replay-retry-2']['help'] == 'Retry loading replay #2 Space'
     assert 'stage=replay_load record=2 result=error' in log and 'stage=replay_load record=2 result=sqlite' in log
-    assert text(retried, 'inspector-run-id') == '#2' and text(retried, 'cursor-time') == 'T + 109.662 s'
+    assert text(retried, 'inspector-run-id') == '#2' and text(retried, 'cursor-time') == 'T + 109.661 s'
     assert 'replay-retry-2' not in retried and records(copy) == original
     report['passed'].append('failure-retry')
 
@@ -373,7 +381,7 @@ def delete_sibling(binary, history):
     trees, log = capture(binary, db, 'delete-restart', events, dict(reopened=.8, rerun=2.2))
     restored = elements(trees['reopened'])
     assert 'current-run-2' in restored and 'record-3' not in restored and 'run-starred-2' in restored
-    assert text(restored, 'inspector-run-id') == '#2' and text(restored, 'cursor-time') == 'T + 109.662 s'
+    assert text(restored, 'inspector-run-id') == '#2' and text(restored, 'cursor-time') == 'T + 109.661 s'
     assert 'stage=sqlite_commit record=4 result=Complete' in log
     assert records(db) == [*original, (4, *original[1][1:])]
     check_rows([2])
@@ -396,13 +404,13 @@ def main():
         report['inputs'] = {str(p): digest(p) for p in (IQ, ini)}
         require(report['inputs'][str(IQ)] == LABSAT_L1_SHA256, 'Expected the full LabSat 4 L1 C/A recording')
         db = out / 'runs.sqlite3'
-        demo = concurrent(binary, db)
+        demo = concurrent(binary, db, args.baseline)
         report['passed'].append('background')
         queue(binary, out / 'queue.sqlite3')
         report['passed'].append('queue')
         restart(binary, db, demo)
         report['passed'].extend(['restart', 'chinese'])
-        history(binary, db)
+        history(binary, db, args.baseline)
         report['passed'].extend(['history', 'restart-l1', 'fallback'])
         if args.baseline:
             report['skipped'].extend(['cancel', 'switch-back', 'new-run', 'close-loading', 'failure-retry', 'delete-sibling'])

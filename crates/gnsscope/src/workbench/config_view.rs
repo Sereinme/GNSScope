@@ -15,9 +15,7 @@ mod inspector;
 pub(super) fn view(state: &State, t: Theme, draft_visible: bool) -> El {
     let editing = matches!(state.selection, Selection::Draft);
     let settings = state.shown_settings();
-    let run = state
-        .display_run()
-        .filter(|_| !settings.cm() && !settings.cnav());
+    let run = state.display_run().filter(|_| settings.l1ca());
     let inspecting = run.filter(|_| !state.diagnostics.inspector.configuration);
     let mut header = col()
         .key("configuration-header")
@@ -55,8 +53,7 @@ pub(super) fn view(state: &State, t: Theme, draft_visible: bool) -> El {
         header = header.child(run_header(state, t, inspecting.is_some()));
     }
     if !editing
-        && !settings.cm()
-        && !settings.cnav()
+        && settings.l1ca()
         && (inspecting.is_none() || state.preview && matches!(state.selection, Selection::Latest))
     {
         content = content.child(examples(t));
@@ -174,6 +171,9 @@ fn parameters(
     if packed {
         config = config.child(readout_row("Layout", "LS4 · Int8 I/Q", t).key("ls4-layout"));
     }
+    if settings.components() {
+        return component_parameters(state, t, settings, editing, config);
+    }
     if let Some(profile) = settings.signal.search_profile() {
         let settings = settings.resolved();
         let l5 = settings.l5();
@@ -198,28 +198,42 @@ fn parameters(
             } else {
                 "l2c-configuration"
             }))
-            .children((editing && !l5).then(|| l2c_mode(state, t)))
-            .child(label("Acquisition", ROW_LABEL, t.ink).pt(ITEM_GAP));
+            .children((editing && !l5).then(|| l2c_mode(state, t)));
+        let mut closed = false;
         for field in Field::CNAV {
-            match field {
-                Field::TrackingPower => {
-                    config = config.child(label("Tracking", ROW_LABEL, t.ink).pt(ITEM_GAP));
-                }
-                Field::RangeCn0 => {
-                    config = config.child(
-                        literal(
-                            lang.choose("Ranging and PVT", "测距与定位"),
-                            ROW_LABEL,
-                            t.ink,
-                        )
-                        .pt(ITEM_GAP),
-                    );
-                }
-                _ => {}
+            // The explicit L5 policy stays visible even with acquisition collapsed.
+            if l5 && matches!(field, Field::CodeGain) {
+                config = config.child(l5_health(state, t, settings.l5_health_policy, editing));
+            }
+            let section = match field {
+                Field::Duration => Some((0, "input", lang.choose("Input", "输入"))),
+                Field::Prn => Some((1, "acquisition", lang.choose("Acquisition", "捕获"))),
+                Field::CodeGain => Some((2, "tracking", lang.choose("Tracking", "跟踪"))),
+                Field::RangeCn0 => Some((3, "pvt", lang.choose("Ranging and PVT", "测距与定位"))),
+                _ => None,
+            };
+            if let Some((index, key, name)) = section {
+                closed = state.panels.sections_closed[index];
+                let toggle = sidebar::heading(t, format!("config-section-{key}"), name, closed);
+                config = config.child(activate_button(toggle, move |s, _| {
+                    s.panels.sections_closed[index] = !closed
+                }));
+            }
+            if closed {
+                continue;
+            }
+            if field == Field::Rate && editing && !packed && !state.draft.has_metadata() {
+                config = encoding_controls(config, state.draft.format, t);
             }
             let (key, _, unit) = field.info();
             let title = field.title(settings.signal);
-            let item = if editing {
+            let fixed = matches!(
+                (field, l5),
+                (Field::Confirmation, true) | (Field::LossPeriods, false)
+            ) || editing
+                && state.draft.has_metadata()
+                && matches!(field, Field::Rate | Field::If);
+            let item = if editing && !fixed {
                 let grid = |step, max| {
                     format!(
                         "{step}–{max} {unit} · {} {step} {unit}",
@@ -229,8 +243,83 @@ fn parameters(
                 let range =
                     |r: std::ops::RangeInclusive<f64>| format!("{}–{} {unit}", r.start(), r.end());
                 let hint = match field {
-                    Field::DopplerMax => grid(profile.doppler_step_hz, SearchProfile::MAX_HZ),
-                    Field::Cold => grid(profile.rescan_step_ms, SearchProfile::MAX_RESCAN_MS),
+                    Field::Rate => if l5 {
+                        "22000–80000 kSps"
+                    } else {
+                        "2500–32000 kSps"
+                    }
+                    .into(),
+                    Field::If => {
+                        if state.draft.format.is_real() {
+                            lang.choose(
+                                "Signed IF · Keep the image outside the signal band",
+                                "有符号中频 · 镜像须位于信号带外",
+                            )
+                            .into()
+                        } else {
+                            lang.choose("Carrier minus recording centre", "载频减去录制中心频率")
+                                .into()
+                        }
+                    }
+                    Field::Duration => lang
+                        .choose("0 uses the entire recording", "0 表示处理整段录制")
+                        .into(),
+                    Field::Prn => lang
+                        .choose(
+                            "0–32 · A single PRN cannot give a fix",
+                            "0–32 · 单星无法定位",
+                        )
+                        .into(),
+                    Field::Integration => if l5 { "4–20 ms" } else { "20 / 40 / 60 ms" }.into(),
+                    Field::DopplerMax => grid(
+                        state.draft.inputs[Field::DopplerStep as usize]
+                            .text
+                            .trim()
+                            .parse::<u32>()
+                            .ok()
+                            .filter(|v| *v > 0)
+                            .unwrap_or(profile.doppler_step_hz),
+                        SearchProfile::MAX_HZ,
+                    ),
+                    Field::DopplerStep => if l5 {
+                        "125 / 250 / 500 Hz"
+                    } else {
+                        "5 / 10 / 25 Hz"
+                    }
+                    .into(),
+                    Field::Cold | Field::Reacq => {
+                        grid(profile.rescan_step_ms, SearchProfile::MAX_RESCAN_MS)
+                    }
+                    Field::Batch => lang.choose("1–32 · Round robin", "1–32 · 轮换搜索").into(),
+                    Field::Cn0 => lang
+                        .choose("1–100 · 20 ms per sample", "1–100 · 每个样本 20 ms")
+                        .into(),
+                    Field::MinCn0 => "0–60 dB-Hz".into(),
+                    Field::Coherence => if l5 { "0.3–1" } else { "0.6–1" }.into(),
+                    Field::Confirmation => lang
+                        .choose("3–7 consecutive CM symbols", "连续 3–7 个 CM 符号")
+                        .into(),
+                    Field::LossPeriods => lang
+                        .choose("1–3 consecutive failures", "连续 1–3 个不合格周期")
+                        .into(),
+                    Field::Pvt => grid(20, gnss_core::receiver::CnavConfig::MAX_OUTPUT_MS),
+                    Field::CodeGain => "0.01–0.35".into(),
+                    Field::CarrierGain => format!(
+                        "0.1–0.8 · {}",
+                        if l5 {
+                            lang.choose("frequency correction", "频率修正")
+                        } else {
+                            lang.choose("phase correction", "相位修正")
+                        }
+                    ),
+                    Field::TapRadius => format!(
+                        "1–{} · {}",
+                        if l5 { 2 } else { 4 },
+                        lang.choose("samples on each side", "准时点两侧各自的采样数")
+                    ),
+                    Field::Alpha => lang
+                        .choose("0.01–1 · 1 disables smoothing", "0.01–1 · 1 关闭平滑")
+                        .into(),
                     Field::Threshold => format!(
                         "{}–{} ×",
                         profile.defaults.min_peak_ratio,
@@ -268,54 +357,66 @@ fn parameters(
                 readout_row(title, field.with_unit(settings), t).key(format!("snapshot-{key}"))
             };
             config = config.child(item);
-            if l5 && matches!(field, Field::Cold) {
+            if field == Field::TrackingPower {
+                let grid = if editing {
+                    state.draft.cnav_switches[usize::from(l5)].profile_grid
+                } else {
+                    settings.profile_grid
+                };
+                config = config.child(profile_controls(state, t, grid, editing, settings.signal));
+            }
+            let group = match field {
+                Field::TrackingPower => 2,
+                Field::Pvt => 3,
+                _ => 0,
+            };
+            for &option in switches(group) {
+                if option.0 != "integer-ms" {
+                    config = config.child(switch_row(state, t, settings, editing, option));
+                }
+            }
+            if l5 && matches!(field, Field::Reacq) {
                 config = config
                     .child(
                         literal(
                             lang.choose(
-                                "With no lock, all PRNs are searched every second.",
-                                "没有锁定卫星时，每秒搜索全部 PRN。",
+                                "With no lock, blind scans run every second. Other PRNs remain interference references.",
+                                "无锁定时每秒盲搜。单星模式仍使用其他 PRN 检查干扰。",
                             ),
                             SECONDARY,
                             t.muted,
                         )
                         .wrap(),
-                    )
-                    .child(l5_health(state, t, settings.l5_health_policy, editing));
+                    );
+            }
+        }
+        let closed = state.panels.sections_closed[5];
+        let toggle = sidebar::heading(
+            t,
+            "config-section-execution",
+            lang.choose("Execution", "执行"),
+            closed,
+        );
+        config = config.child(activate_button(toggle, move |s, _| {
+            s.panels.sections_closed[5] = !closed
+        }));
+        if !closed {
+            for &option in switches(5) {
+                config = config.child(switch_row(state, t, settings, editing, option));
             }
         }
         return config
             .child(
                 literal(
-                    lang.choose("Fixed input and timing", "固定输入与时序"),
+                    lang.choose("Receiver timing", "接收机时序"),
                     ROW_LABEL,
                     t.ink,
                 )
                 .pt(RELATED_GAP * 2.),
             )
             .child(readout_row(
-                "I/Q",
-                lang.choose("Signed Int8", "有符号 Int8"),
-                t,
-            ))
-            .child(readout_row(
-                "Sampling",
+                lang.choose("Tracking grid", "跟踪采样率"),
                 if l5 { "30.69 Msps" } else { "10.23 Msps" },
-                t,
-            ))
-            .child(readout_row("IF offset", "0 Hz", t))
-            .child(readout_row(
-                "Doppler step",
-                format!("{} Hz", profile.doppler_step_hz),
-                t,
-            ))
-            .child(
-                readout_row(lang.choose("Output interval", "输出间隔"), "200 ms", t)
-                    .key("cnav-output"),
-            )
-            .child(readout_row(
-                "Window",
-                lang.choose("Full recording", "整段录制"),
                 t,
             ))
             .child(readout_row(
@@ -330,8 +431,8 @@ fn parameters(
             ))
             .child(literal(description, UI_BODY, t.muted).key("cnav-timing").wrap())
             .child(literal(lang.choose(
-                "L1 C/A loop settings apply to its 1 ms tracker. This receiver uses its own code and carrier loops.",
-                "L1 C/A 的环路设置适用于其 1 ms 跟踪器。本信号使用独立的码环和载波环。"
+                "Gains are the fractions of each correction applied every 20 ms. A tap radius of 1 gives two samples between early and late.",
+                "增益表示每 20 ms 采用的误差修正比例。半间距为 1 时，早迟两个相关器相距 2 个采样点。"
             ), SECONDARY, t.muted).key("cnav-loops").wrap());
     }
     if settings.cm() {
@@ -403,56 +504,7 @@ fn parameters(
             .px(RELATED_GAP)
             .gap(if editing { ITEM_GAP } else { 7. });
         if index == 0 && editing && !packed {
-            let current = state.draft.format;
-            for (title, choices) in [
-                (
-                    "Layout",
-                    [
-                        (current.with_real(false), "layout-iq", "I/Q"),
-                        (current.with_real(true), "layout-real", "I only"),
-                    ],
-                ),
-                (
-                    "Encoding",
-                    [
-                        (
-                            IqFormat::Int8.with_real(current.is_real()),
-                            "format-int8",
-                            "Int8",
-                        ),
-                        (
-                            IqFormat::Int16.with_real(current.is_real()),
-                            "format-int16",
-                            "Int16 LE",
-                        ),
-                    ],
-                ),
-            ] {
-                let mut buttons = segment_bar(t).role("radiogroup").label(i18n::tr(title));
-                for (format, key, name) in choices {
-                    let selected = current == format;
-                    let mut choice = radio(t, title, key, name, selected);
-                    if key == "layout-real" && !selected {
-                        choice = choice
-                            .help(crate::i18n::tr(super::draft::REAL_IF_HELP))
-                            .help_delay(super::HELP_DELAY);
-                    }
-                    buttons = buttons.child(activate_button(choice, move |s, _| {
-                        if matches!(s.selection, Selection::Draft) {
-                            s.draft.set_format(format);
-                            s.draft_error = None;
-                        }
-                    }));
-                }
-                content = content.child(
-                    row()
-                        .center_y()
-                        .flex_wrap()
-                        .gap(ITEM_GAP)
-                        .child(label(title, UI_BODY, t.muted).grow(1.0))
-                        .child(buttons),
-                );
-            }
+            content = encoding_controls(content, state.draft.format, t);
         }
         for &field in fields {
             let (key, title, unit) = field.info();
@@ -475,7 +527,13 @@ fn parameters(
             }
         }
         if index == 2 {
-            content = content.child(profile_controls(state, t, settings.profile_grid, editing));
+            content = content.child(profile_controls(
+                state,
+                t,
+                settings.profile_grid,
+                editing,
+                settings.signal,
+            ));
         }
         if index == 3
             && let Some([lat, lon, alt]) = settings.initial_position_lla_deg_m
@@ -489,33 +547,8 @@ fn parameters(
                 .wrap(),
             );
         }
-        for &(key, title, access) in switches(index) {
-            let mut current = settings;
-            let enabled = *access(&mut current);
-            let value = if enabled { "On" } else { "Off" };
-            let control = if editing {
-                let toggle = sidebar::navigation(row(), t, false)
-                    .key(format!("config-{key}"))
-                    .role("switch")
-                    .label(crate::i18n::tr(title))
-                    .checked(enabled)
-                    .center_y()
-                    .justify_between()
-                    .gap(RELATED_GAP)
-                    .min_h(CONTROL_SIZE)
-                    .child(label(title, ROW_LABEL, t.muted).grow(1.).min_w(0.).wrap())
-                    .child(super::switch_indicator(t, key, enabled));
-                activate_button(toggle, move |s, _| {
-                    if matches!(s.selection, Selection::Draft) {
-                        let flag = access(&mut s.draft.options);
-                        *flag = !*flag;
-                        s.draft_error = None;
-                    }
-                })
-            } else {
-                readout_row(title, value, t).key(format!("snapshot-{key}"))
-            };
-            content = content.child(control);
+        for &option in switches(index) {
+            content = content.child(switch_row(state, t, settings, editing, option));
         }
         if index == 4 {
             content = content.child(
@@ -538,7 +571,99 @@ fn parameters(
     config
 }
 
+fn encoding_controls(mut content: El, current: IqFormat, t: Theme) -> El {
+    for (title, choices) in [
+        (
+            "Layout",
+            [
+                (current.with_real(false), "layout-iq", "I/Q"),
+                (current.with_real(true), "layout-real", "I only"),
+            ],
+        ),
+        (
+            "Encoding",
+            [
+                (
+                    IqFormat::Int8.with_real(current.is_real()),
+                    "format-int8",
+                    "Int8",
+                ),
+                (
+                    IqFormat::Int16.with_real(current.is_real()),
+                    "format-int16",
+                    "Int16 LE",
+                ),
+            ],
+        ),
+    ] {
+        let mut buttons = segment_bar(t).role("radiogroup").label(i18n::tr(title));
+        for (format, key, name) in choices {
+            let selected = current == format;
+            let mut choice = radio(t, title, key, name, selected);
+            if key == "layout-real" && !selected {
+                choice = choice
+                    .help(crate::i18n::tr(super::draft::REAL_IF_HELP))
+                    .help_delay(super::HELP_DELAY);
+            }
+            buttons = buttons.child(activate_button(choice, move |s, _| {
+                if matches!(s.selection, Selection::Draft) {
+                    s.draft.set_format(format);
+                    s.draft_error = None;
+                }
+            }));
+        }
+        content = content.child(
+            row()
+                .center_y()
+                .flex_wrap()
+                .gap(ITEM_GAP)
+                .child(label(title, UI_BODY, t.muted).grow(1.0))
+                .child(buttons),
+        );
+    }
+    content
+}
+
 type Switch = (&'static str, &'static str, fn(&mut Settings) -> &mut bool);
+fn switch_row(
+    state: &State,
+    t: Theme,
+    mut settings: Settings,
+    editing: bool,
+    (key, title, access): Switch,
+) -> El {
+    if editing && settings.cnav() {
+        settings = state.draft.cnav_switches[usize::from(settings.l5())];
+    }
+    let enabled = *access(&mut settings);
+    if !editing {
+        return readout_row(title, if enabled { "On" } else { "Off" }, t)
+            .key(format!("snapshot-{key}"));
+    }
+    let toggle = sidebar::navigation(row(), t, false)
+        .key(format!("config-{key}"))
+        .role("switch")
+        .label(crate::i18n::tr(title))
+        .checked(enabled)
+        .center_y()
+        .justify_between()
+        .gap(RELATED_GAP)
+        .min_h(CONTROL_SIZE)
+        .child(label(title, ROW_LABEL, t.muted).grow(1.).min_w(0.).wrap())
+        .child(super::switch_indicator(t, key, enabled));
+    activate_button(toggle, move |s, _| {
+        if matches!(s.selection, Selection::Draft) {
+            let draft = &mut s.draft;
+            let flag = if draft.options.cnav() {
+                access(&mut draft.cnav_switches[usize::from(draft.options.l5())])
+            } else {
+                access(&mut draft.options)
+            };
+            *flag = !*flag;
+            s.draft_error = None;
+        }
+    })
+}
 fn switches(section: usize) -> &'static [Switch] {
     match section {
         2 => &[("carrier-aiding", "Carrier aiding", |s| {
@@ -653,22 +778,51 @@ fn draft_header(state: &State, t: Theme, draft_visible: bool) -> El {
     header
 }
 
-fn profile_controls(state: &State, t: Theme, grid: ProfileGrid, editing: bool) -> El {
+impl ProfileGrid {
+    pub(super) fn detail(self, signal: Signal, l: crate::preferences::Language) -> String {
+        if self.off() {
+            return l.choose("E / P / L only", "仅 E / P / L").into();
+        }
+        if signal == Signal::L5 {
+            let radius = if self == Self::Wide { 2 } else { 1 };
+            return format!("Q5 · {} · ±{radius} / ⅓ chip · 1 ms", radius * 6 + 1);
+        }
+        let (component, ms) = if signal == Signal::L2c {
+            ("CM · ", 20)
+        } else {
+            ("", 1)
+        };
+        format!(
+            "{component}{} · ±{:.1} / {:.2} chip · {ms} ms",
+            self.delays().len(),
+            self.radius(),
+            self.step()
+        )
+    }
+}
+
+fn profile_controls(
+    state: &State,
+    t: Theme,
+    grid: ProfileGrid,
+    editing: bool,
+    signal: Signal,
+) -> El {
     use ProfileGrid::*;
     let l = state.ui.language;
     let title = l.choose("Correlation profile", "相关峰采样");
-    let detail = if grid.off() {
-        l.choose("E / P / L only", "仅 E / P / L").to_string()
-    } else {
-        format!(
-            "{} · ±{:.1} / {:.2} chip · 1 ms",
-            grid.delays().len(),
-            grid.radius(),
-            grid.step()
-        )
-    };
+    let fifth = signal == Signal::L5;
+    let detail = grid.detail(signal, l);
     if !editing {
-        return readout_row(title, detail, t).key("snapshot-profile");
+        return col()
+            .key("snapshot-profile")
+            .gap(ITEM_GAP)
+            .child(literal(title, UI_BODY, t.muted).key("snapshot-profile-title"))
+            .child(
+                literal(detail, SECONDARY, t.ink)
+                    .key("snapshot-profile-value")
+                    .wrap(),
+            );
     }
     let mut body = col().gap(ITEM_GAP).child(literal(title, UI_BODY, t.ink));
     for (group, heading, items) in [
@@ -684,7 +838,7 @@ fn profile_controls(state: &State, t: Theme, grid: ProfileGrid, editing: bool) -
                 ),
                 (
                     "profile-wide",
-                    "±1.5",
+                    if fifth { "±2" } else { "±1.5" },
                     if grid.step() < 0.1 { WideFine } else { Wide },
                 ),
             ],
@@ -712,7 +866,11 @@ fn profile_controls(state: &State, t: Theme, grid: ProfileGrid, editing: bool) -
                 radio(t, group, key, name, grid == value),
                 move |s, _| {
                     if matches!(s.selection, Selection::Draft) {
-                        s.draft.options.profile_grid = value;
+                        if signal.search_profile().is_some() {
+                            s.draft.cnav_switches[usize::from(fifth)].profile_grid = value;
+                        } else {
+                            s.draft.options.profile_grid = value;
+                        }
                     }
                 },
             ));
@@ -725,7 +883,7 @@ fn profile_controls(state: &State, t: Theme, grid: ProfileGrid, editing: bool) -
                 .child(literal(heading, SECONDARY, t.muted).grow(1.))
                 .child(choices),
         );
-        if grid.off() {
+        if grid.off() || fifth {
             break;
         }
     }
@@ -740,39 +898,186 @@ fn radio(t: Theme, group: &str, key: &str, title: &str, selected: bool) -> El {
     text_segment(t, group, key, &i18n::tr(title), selected).role("radio")
 }
 
-fn signal_selector(state: &State, t: Theme) -> Option<El> {
-    if !state.draft.has_metadata() || state.draft.options.l2() {
-        let mut signals = segment_bar(t)
-            .flex_wrap()
-            .key("signal-selector")
-            .role("radiogroup")
-            .label(i18n::tr("Signal"));
-        for (signal, key, name) in [
-            (Signal::L1, "signal-l1ca", "L1 C/A"),
-            (Signal::L2c, "signal-l2c", "L2C"),
-            (Signal::L5, "signal-l5", "L5"),
-        ] {
-            if state.draft.has_metadata()
-                && (signal == Signal::L1 || (signal == Signal::L5) != state.draft.options.l5())
-            {
-                continue;
-            }
-            let selected = signal == state.draft.options.signal
-                || (signal == Signal::L2c && state.draft.options.cm());
-            let mut choice = radio(t, "signal-selector", key, name, selected).label(signal.title());
-            if !selected || signal == Signal::L1 {
-                choice = choice.help(signal.title()).help_delay(super::HELP_DELAY);
-            }
-            signals = signals.child(activate_button(choice, move |s, _| {
-                if !selected {
-                    s.draft.select_signal(signal);
-                    s.draft_error = None;
-                }
-            }));
-        }
-        return Some(signals);
+fn component_parameters(
+    state: &State,
+    t: Theme,
+    settings: Settings,
+    editing: bool,
+    mut content: El,
+) -> El {
+    let l = state.ui.language;
+    let bds = settings.bds();
+    let mode = if bds {
+        l.choose(
+            "D1 · NH20, 20 ms symbols. D2 · 2 ms symbols. Time in BDT.",
+            "D1 叠加 NH20，符号长 20 ms。D2 符号长 2 ms。使用北斗时 BDT。",
+        )
+    } else {
+        l.choose(
+            "L1CD carries CNAV-2. L1CP uses L1CO. Each satellite contributes at most one range.",
+            "L1CD 承载 CNAV-2，L1CP 使用 L1CO 覆盖码。每颗卫星最多提供一条伪距。",
+        )
+    };
+    content = content
+        .child(literal(settings.signal.title(), TITLE, t.ink).key("component-signal"))
+        .child(literal(mode, UI_DETAIL, t.muted).wrap())
+        .child(readout_row(
+            "I/Q",
+            l.choose("Signed Int8", "有符号 Int8"),
+            t,
+        ));
+    for f in Field::COMPONENT {
+        let (key, _, _) = f.info();
+        let hint = match f {
+            Field::Rate => "4092–40000 kSps",
+            Field::Duration => l.choose("0 processes the full recording", "0 表示整段录制"),
+            Field::Prn if bds => l.choose(
+                "C01–C63 · 0 or a list such as 1,6,11",
+                "C01–C63 · 输入 0 或列表，如 1,6,11",
+            ),
+            Field::Prn => l.choose(
+                "G01–G32 · 0 or a list such as 3,28",
+                "G01–G32 · 输入 0 或列表，如 3,28",
+            ),
+            Field::DopplerMax if bds => "500–10000 Hz · Δ 500 Hz",
+            Field::DopplerMax => "50–10000 Hz · Δ 50 Hz",
+            Field::Threshold => "8–100 ×",
+            Field::Reacq if bds => "3–60000 ms",
+            Field::Reacq => "30–60000 ms",
+            _ => "",
+        };
+        content = if editing {
+            content.child(
+                col()
+                    .gap(ROW_GAP)
+                    .child(input(state, f, t))
+                    .children((!hint.is_empty()).then(|| literal(hint, SECONDARY, t.muted).wrap())),
+            )
+        } else if f == Field::Duration && settings.duration_ms == 0 {
+            content.child(
+                readout_row(
+                    f.title(settings.signal),
+                    l.choose("Full recording", "整段录制"),
+                    t,
+                )
+                .key("snapshot-duration"),
+            )
+        } else if f == Field::Prn {
+            content.child(
+                literal(
+                    settings
+                        .prns()
+                        .into_iter()
+                        .map(|p| settings.satellite(p))
+                        .collect::<Vec<_>>()
+                        .join("  "),
+                    MONO,
+                    t.ink,
+                )
+                .wrap()
+                .key("snapshot-prn"),
+            )
+        } else {
+            content.child(
+                readout_row(f.title(settings.signal), f.with_unit(settings), t)
+                    .key(format!("snapshot-{key}")),
+            )
+        };
     }
-    None
+    let index = usize::from(bds);
+    let title = l.choose("Parallel channels", "通道并行处理");
+    let control = if editing {
+        let on = state.draft.component_parallel[index];
+        activate_button(
+            sidebar::navigation(row(), t, false)
+                .key("config-component-parallel")
+                .role("switch")
+                .label(title)
+                .checked(on)
+                .center_y()
+                .justify_between()
+                .min_h(CONTROL_SIZE)
+                .child(literal(title, ROW_LABEL, t.muted))
+                .child(super::switch_indicator(t, "component-parallel", on)),
+            move |s, _| {
+                s.draft.component_parallel[index] = !on;
+            },
+        )
+    } else {
+        readout_row(
+            title,
+            if settings.parallel_tracking {
+                "On"
+            } else {
+                "Off"
+            },
+            t,
+        )
+        .key("snapshot-component-parallel")
+    };
+    content
+        .child(control)
+        .child(readout_row(
+            "Doppler step",
+            if bds { "500 Hz" } else { "50 Hz" },
+            t,
+        ))
+        .child(readout_row(
+            l.choose("Code period", "码周期"),
+            if bds { "1 ms" } else { "10 ms" },
+            t,
+        ))
+        .child(readout_row(
+            l.choose("Output interval", "输出间隔"),
+            "200 ms",
+            t,
+        ))
+        .child(
+            literal(
+                l.choose(
+                    "Broadcast ephemeris only. A lock does not guarantee valid navigation data.",
+                    "仅使用本段广播星历。锁定后仍需验证导航电文。",
+                ),
+                UI_DETAIL,
+                t.muted,
+            )
+            .wrap(),
+        )
+}
+
+fn signal_selector(state: &State, t: Theme) -> Option<El> {
+    let choices = [
+        (Signal::L1, "signal-l1ca", "L1 C/A"),
+        (Signal::L1c, "signal-l1c", "L1C"),
+        (Signal::L2c, "signal-l2c", "L2C"),
+        (Signal::L5, "signal-l5", "L5"),
+        (Signal::B1i, "signal-b1i", "B1I"),
+    ];
+    let mut allowed = choices
+        .into_iter()
+        .filter(|(signal, _, _)| state.draft.allows_signal(*signal))
+        .peekable();
+    allowed.peek()?;
+    let mut signals = segment_bar(t)
+        .flex_wrap()
+        .key("signal-selector")
+        .role("radiogroup")
+        .label(i18n::tr("Signal"));
+    for (signal, key, name) in allowed {
+        let selected = signal == state.draft.options.signal
+            || (signal == Signal::L2c && state.draft.options.cm());
+        let mut choice = radio(t, "signal-selector", key, name, selected).label(signal.title());
+        if !selected || signal == Signal::L1 {
+            choice = choice.help(signal.title()).help_delay(super::HELP_DELAY);
+        }
+        signals = signals.child(activate_button(choice, move |s, _| {
+            if !selected {
+                s.draft.select_signal(signal);
+                s.draft_error = None;
+            }
+        }));
+    }
+    Some(signals)
 }
 
 impl L5Policy {
@@ -979,12 +1284,20 @@ fn examples(t: Theme) -> El {
 fn input(state: &State, field: Field, t: Theme) -> El {
     let (key, _, unit) = field.info();
     let title = match field {
-        Field::Prn if !state.draft.options.cm() => "PRN (0 = all)",
+        Field::Prn if !state.draft.options.cm() && !state.draft.options.components() => {
+            "PRN (0 = all)"
+        }
         _ => field.title(state.draft.options.signal),
     };
     let index = field as usize;
     let cnav = state.draft.options.cnav();
-    let width = if cnav { 64. } else { 76. };
+    let width = if state.draft.options.components() && field == Field::Prn {
+        110.
+    } else if cnav {
+        64.
+    } else {
+        76.
+    };
     let editor = super::value_input(t, &state.draft.inputs[index])
         .key(format!("config-{key}"))
         .label(if unit.is_empty() {

@@ -601,6 +601,27 @@ impl Archive {
 }
 
 fn validate_signal(run: &Run, settings: Settings, source: &Source, samples: usize) -> Result<()> {
+    if settings.cnav_admission.is_some() && !settings.cnav() {
+        return Err("CNAV options require L2C or L5".into());
+    }
+    if settings.components() || run.components.is_some() || settings.component_prns.is_some() {
+        if !matches!(source, Source::File { .. })
+            || settings.component_config(source.encoding()).is_err()
+            || samples != run.samples
+            || run.scans != 0
+            || run.cm.is_some()
+            || run.l2c.is_some()
+            || !run.epochs.is_empty()
+            || run.detection.is_some()
+            || !run
+                .components
+                .as_ref()
+                .is_some_and(|d| d.valid(settings, samples))
+        {
+            return Err("Invalid B1I or L1C snapshot or mismatched settings".into());
+        }
+        return Ok(());
+    }
     if !settings.l5() && !settings.l5_health_policy.strict() {
         return Err("L5 health policy requires GPS-L5.".into());
     }
@@ -612,9 +633,27 @@ fn validate_signal(run: &Run, settings: Settings, source: &Source, samples: usiz
             || run.detection.is_some()
             || run.scans != 0
             || samples != run.samples
+            || settings.file_samples(samples as u64) != samples
             || !run.l2c.as_ref().is_some_and(|data| {
                 data.l5 == settings.l5()
+                    && data.rate() == settings.sample_rate_hz as u64
+                    && u64::from(data.interval_ms()) == settings.resolved().pvt_output_rate_ms
                     && data.valid(samples as u64)
+                    && data.epochs.iter().all(|e| {
+                        let cfg = settings.resolved();
+                        e.profile_grid == cfg.profile_grid.cnav().grid(data.l5)
+                            && e.candidates.is_some()
+                                == (cfg.enable_carrier_smoothing || cfg.enable_kalman)
+                            && e.candidates.as_ref().is_none_or(|c| {
+                                (!c.kalman_selected || cfg.enable_kalman)
+                                    && (c.smoothed.is_none() || cfg.enable_carrier_smoothing)
+                            })
+                    })
+                    && (settings.prn == 0
+                        || data.epochs.iter().all(|epoch| {
+                            epoch.solution.is_none()
+                                && epoch.channels.iter().all(|c| c.prn == settings.prn)
+                        }))
                     && data
                         .epochs
                         .last()

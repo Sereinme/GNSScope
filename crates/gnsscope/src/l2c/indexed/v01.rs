@@ -46,6 +46,8 @@ fn make_copy(change: Change) -> archive::Result<(Archive, Connection, std::path:
     for t in [STEP, 2 * STEP, END] {
         let epoch = Epoch {
             l5_health_policy: None,
+            candidates: None,
+            profile_grid: None,
             sample: t,
             processed_samples: t,
             status: "tracking".into(),

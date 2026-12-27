@@ -236,7 +236,13 @@ pub(super) fn compute(
             let mut moments = [Moments::default(); 10];
             let mut attempts = 0;
             let reference = truth.and_then(|t| t.at(None));
-            let mut stream = Stream::new(report.window, report.origin, reference, prefs.prn);
+            let mut stream = Stream::new(
+                report.window,
+                report.origin,
+                reference,
+                prefs.prn,
+                index.gap(),
+            );
             row.publications = index
                 .visit(report.window, prefs.prn, cancel, &mut report.prns, |r| {
                     let epoch = stream.push(r);
@@ -425,12 +431,19 @@ struct Column {
     slot: usize,
 }
 impl Column {
-    fn add(&mut self, trace: &mut Trace, slot: usize, time: Time, point: Option<[f64; 2]>) {
+    fn add(
+        &mut self,
+        trace: &mut Trace,
+        slot: usize,
+        time: Time,
+        point: Option<[f64; 2]>,
+        gap: f64,
+    ) {
         if self.slot != slot {
             self.start = trace.points.len();
             self.slot = slot;
         }
-        trace.push(Some(time), point, 0.32);
+        trace.push(Some(time), point, gap);
         let bin = &mut trace.points[self.start..];
         if bin.len() <= 6 {
             return;
@@ -469,6 +482,7 @@ pub(super) struct Stream {
     origin: Option<Point>,
     reference: Option<Point>,
     single: bool,
+    gap: f64,
 }
 impl Stream {
     #[cfg(test)]
@@ -480,6 +494,7 @@ impl Stream {
         origin: Option<Point>,
         reference: Option<Point>,
         prn: Option<u8>,
+        gap: f64,
     ) -> Self {
         Self {
             plots: Default::default(),
@@ -488,6 +503,7 @@ impl Stream {
             origin,
             reference,
             single: prn.is_some(),
+            gap,
         }
     }
     pub fn push(&mut self, r: &Sample) -> export::Epoch {
@@ -510,6 +526,7 @@ impl Stream {
                 slot,
                 Time::Elapsed(r.elapsed),
                 x.zip(y).map(|(x, y)| [x, y]),
+                self.gap,
             );
             epoch.split[k] = trace.segment != before;
         }

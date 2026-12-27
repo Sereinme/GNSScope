@@ -1,3 +1,4 @@
+pub mod cnav;
 pub mod labsat;
 pub mod reader;
 pub mod resample;

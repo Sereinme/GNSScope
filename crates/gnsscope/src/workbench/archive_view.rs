@@ -187,7 +187,7 @@ fn list(state: &State, t: Theme) -> El {
                         "GPS-L5 · {}",
                         settings.l5_health_policy.description(state.ui.language)
                     )
-                } else if settings.cnav() {
+                } else if settings.cnav() || settings.components() {
                     settings.signal.title().to_owned()
                 } else if settings.cm() {
                     format!("L2C CM · G{:02}", settings.prn)
@@ -421,7 +421,7 @@ fn status(name: &str, ink: Color) -> El {
         .child(label(name, UI_DETAIL, ink))
 }
 fn run_title(source: &crate::Source, settings: crate::Settings) -> String {
-    if settings.cnav() {
+    if settings.cnav() || settings.components() {
         format!("{} · {}", settings.signal.title(), source_title(source))
     } else if settings.cm() {
         format!("L2C CM · G{:02} · {}", settings.prn, source_title(source))
