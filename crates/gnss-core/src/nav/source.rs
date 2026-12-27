@@ -5,6 +5,7 @@ use crate::nav::ephemeris::{
 };
 use std::env;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 pub const DEFAULT_RINEX_NAV_ENV: &str = "GNSSCOPE_RINEX_NAV";
@@ -138,6 +139,55 @@ pub struct RinexIonoFallback {
 pub struct RinexEphemerisFallback {
     pub catalog: EphemerisCatalog,
     pub candidate: RinexNavCandidate,
+}
+
+/// Week identification is independent of navigation fallback. Never select a
+/// file by directory order, or read observation data as a navigation catalog.
+pub(crate) fn adjacent_week_catalog(iq_path: &Path) -> Option<RinexEphemerisFallback> {
+    let directory = iq_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut matches = discover_colocated_rinex_nav_paths(directory)
+        .into_iter()
+        .filter(|path| {
+            let mut header = [0; 80];
+            fs::File::open(path)
+                .and_then(|mut file| file.read_exact(&mut header))
+                .is_ok()
+                && header[20] == b'N'
+                && header[60..].starts_with(b"RINEX VERSION / TYPE")
+                && std::str::from_utf8(&header[..9])
+                    .ok()
+                    .and_then(|version| version.trim().parse::<f64>().ok())
+                    .is_some_and(|v| (2.0..4.0).contains(&v))
+        });
+    let path = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    // Bound the additional work on an unselected file in the IQ directory.
+    const MAX_NAV_BYTES: u64 = 16 * 1024 * 1024;
+    let file = fs::File::open(&path).ok()?;
+    if file.metadata().ok()?.len() > MAX_NAV_BYTES {
+        return None;
+    }
+    let mut contents = String::new();
+    file.take(MAX_NAV_BYTES + 1)
+        .read_to_string(&mut contents)
+        .ok()?;
+    if contents.len() as u64 > MAX_NAV_BYTES {
+        return None;
+    }
+    let catalog = parse_rinex_ephemeris_catalog(&contents);
+    (!catalog.is_empty()).then_some(RinexEphemerisFallback {
+        catalog,
+        candidate: RinexNavCandidate {
+            path,
+            source_kind: RinexNavSourceKind::Colocated,
+            source_label: "rinex-week".into(),
+        },
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -307,6 +357,58 @@ GPSB   1.2288E+05  1.6384E+05 -1.9661E+05 -2.6214E+05       IONOSPHERIC CORR
             .expect("discovered colocated RINEX nav should load");
         let _ = fs::remove_dir_all(&directory);
         assert!(loaded.iono.expect("GPS ionosphere should be present").valid);
+    }
+
+    #[test]
+    fn week_discovery_requires_one_supported_navigation_file_and_ignores_observations() {
+        let directory = env::temp_dir().join(format!(
+            "gnsscope-rinex-week-{}-{}",
+            std::process::id(),
+            fastrand::u64(..)
+        ));
+        fs::create_dir(&directory).unwrap();
+        let iq = directory.join("capture.dat");
+        let nav = directory.join("mixed.rnx");
+        // Copy one known GPS issue to RINEX 3 after a four-line GLONASS record.
+        let mut lines = rinex2_single_ephemeris_fixture().lines().skip(2);
+        let mut text = String::from("     3.04           N: GNSS NAV DATA    M: MIXED            RINEX VERSION / TYPE\nEND OF HEADER\nR01 2013 04 04 00 00 00\n    0\n    0\n    0\nG01 2013 04 04 00 00 00");
+        text.push_str(&lines.next().unwrap()[22..]);
+        for line in lines {
+            text.push_str("\n ");
+            text.push_str(line);
+        }
+        fs::write(
+            directory.join("obs.rnx"),
+            text.replace("N: GNSS NAV DATA", "O: OBSERVATIONS "),
+        )
+        .unwrap();
+        fs::write(directory.join("other.rnx"), text.replace("3.04", "4.00")).unwrap();
+        fs::write(directory.join("compressed.nav.gz"), &text).unwrap();
+        assert!(adjacent_week_catalog(&iq).is_none());
+        fs::write(&nav, text).unwrap();
+        let selected = adjacent_week_catalog(&iq).unwrap();
+        assert_eq!(selected.candidate.path, nav);
+        let gps = &selected.catalog[&1][0];
+        let expected = &parse_rinex_ephemeris_catalog(rinex2_single_ephemeris_fixture())[&1][0];
+        assert_eq!(gps.week_number, 1734);
+        assert!(!gps.week_number_conflict);
+        assert_eq!(
+            (gps.toe, gps.toc, gps.tow, gps.iodc, gps.iode),
+            (
+                expected.toe,
+                expected.toc,
+                expected.tow,
+                expected.iodc,
+                expected.iode
+            )
+        );
+        assert_eq!(
+            (gps.m0, gps.af0, gps.sqrt_a),
+            (expected.m0, expected.af0, expected.sqrt_a)
+        );
+        fs::copy(&nav, directory.join("another.nav")).unwrap();
+        assert!(adjacent_week_catalog(&iq).is_none());
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

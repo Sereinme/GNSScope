@@ -126,7 +126,9 @@ pub fn parse_rinex_ephemeris_catalog(contents: &str) -> EphemerisCatalog {
 
     let mut catalog = EphemerisCatalog::new();
     while let Some(first_line) = lines.next() {
-        if first_line.trim().is_empty() {
+        // In a mixed RINEX 3 file other systems can have shorter records.
+        // Only consume seven continuation lines after a GPS record header.
+        if first_line.trim().is_empty() || (version >= 3.0 && !first_line.starts_with('G')) {
             continue;
         }
         let continuation: Vec<&str> = lines.by_ref().take(7).collect();
@@ -147,15 +149,17 @@ fn parse_rinex_ephemeris_record(
     version: f64,
 ) -> Option<Ephemeris> {
     let first = parse_rinex_first_line(first_line, version)?;
-    let row1 = parse_rinex_float_fields(continuation[0], 3, 4)?;
-    let row2 = parse_rinex_float_fields(continuation[1], 3, 4)?;
-    let row3 = parse_rinex_float_fields(continuation[2], 3, 4)?;
-    let row4 = parse_rinex_float_fields(continuation[3], 3, 4)?;
-    let row5 = parse_rinex_float_fields(continuation[4], 3, 4)?;
-    let row6 = parse_rinex_float_fields(continuation[5], 3, 4)?;
+    let offset = if version >= 3.0 { 4 } else { 3 };
+    let row = |i: usize| parse_rinex_float_fields(continuation[i], offset, 4);
+    let row1 = row(0)?;
+    let row2 = row(1)?;
+    let row3 = row(2)?;
+    let row4 = row(3)?;
+    let row5 = row(4)?;
+    let row6 = row(5)?;
     // RINEX 2.10 files may end the GPS record after transmission time.
     // Fit interval and spare fields can be omitted or padded with spaces.
-    let transmission_time = parse_f64_field(continuation[6], 3, 22)?;
+    let transmission_time = parse_f64_field(continuation[6], offset, offset + 19)?;
     if !transmission_time.is_finite() {
         return None;
     }
@@ -580,7 +584,7 @@ pub fn ephemeris_catalog_from_map(map: &EphemerisMap) -> EphemerisCatalog {
         .collect()
 }
 
-fn ephemeris_candidate_is_usable(
+pub(crate) fn ephemeris_candidate_is_usable(
     eph: &Ephemeris,
     transmit_time_sow: f64,
     config: &EphemerisSelectionConfig,

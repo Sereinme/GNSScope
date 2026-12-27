@@ -209,6 +209,50 @@ fn test_streaming_runner_real_data_smoke() {
 }
 
 #[test]
+#[ignore = "compares two broadcast-only CTTC runs with and without a RINEX week check"]
+fn automatic_week_does_not_enable_navigation_fallback() {
+    use gnss_core::pvt::continuous::WeekAmbiguity;
+    let path = cttc::recording();
+    let run = |check_week| {
+        let mut runner = StreamingPvtRunner::new(StreamingPvtConfig::cttc_spain_real_data(&path));
+        if check_week {
+            runner.identify_week_from_adjacent_nav();
+        }
+        let mut fixes = Vec::new();
+        runner
+            .stream_iq_file_until_ms(100_000, |step| {
+                for event in step.events {
+                    if let StreamingPvtEvent::PvtOutput(output) = event {
+                        if output.quality.converged {
+                            fixes.push(*output);
+                        }
+                    }
+                }
+            })
+            .unwrap();
+        let nav = runner.nav_state();
+        assert!(nav.ephemeris_catalog.is_empty() && nav.rinex_nav_source.is_none());
+        assert_eq!(nav.rinex_week_source.is_some(), check_week);
+        fixes
+    };
+    let original = run(false);
+    let dated = run(true);
+    assert!(!original.is_empty());
+    assert_eq!(original.len(), dated.len());
+    for (raw, mut resolved) in original.into_iter().zip(dated) {
+        assert_eq!(raw.time.week_ambiguity, Some(WeekAmbiguity::Truncated(710)));
+        assert_eq!(resolved.time.gps_week, Some(1734));
+        let utc = resolved.time.utc.unwrap();
+        assert_eq!((utc.year, utc.month, utc.day), (2013, 4, 4));
+        resolved.time.gps_week = None;
+        resolved.time.week_ambiguity = raw.time.week_ambiguity;
+        resolved.time.utc = None;
+        resolved.time.utc_unix_seconds = None;
+        assert_eq!(resolved, raw);
+    }
+}
+
+#[test]
 #[ignore = "runs the complete 100 second CTTC capture twice; use a release build"]
 fn test_streaming_runner_complete_real_pvt_stream_matches_serial_and_parallel() {
     let data_path = cttc::recording();
