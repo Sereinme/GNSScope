@@ -1203,6 +1203,30 @@ mod tests {
         assert_eq!(tracking_value(&rt), "42.0");
 
         rt.update(|s, _| {
+            let telemetry = &mut s.run.as_mut().unwrap().epochs[1].telemetry;
+            telemetry.satellites[1].channel = Channel::Suspect;
+            let mut track = telemetry.tracks[0].clone();
+            track.prn = 27;
+            telemetry.tracks.push(track);
+            s.select(1);
+            s.set_focus_prn(Some(27));
+        });
+        rt.frame(0.2);
+        assert!(has(&rt, "track-g27") && has_text(&rt, "Weak tracking"));
+        assert!(has(&rt, "correlator-plot"));
+        assert_eq!(tracking_value(&rt), "41.0*");
+        assert!(has_text(&rt, "0 locked"));
+        rt.update(|s, _| s.choose_page(Page::Overview));
+        rt.frame(0.2);
+        assert!(readout_is(&rt, "41.0*"));
+        rt.update(|s, _| s.choose_page(Page::Observations));
+        rt.frame(0.2);
+        assert!(rt.elements().iter().any(|el| !el.exiting
+            && el.key.as_deref() == Some("observations-history-cn0-value")
+            && el.text.as_deref() == Some("41.0")));
+        rt.update(|s, _| {
+            s.choose_page(Page::Tracking);
+            s.set_focus_prn(Some(2));
             s.ui.language = Language::Chinese;
             s.transport.metric = Metric::Cn0;
             for epoch in &mut s.run.as_mut().unwrap().epochs {
@@ -1232,7 +1256,7 @@ mod tests {
         assert!(!has(&rt, "tracking-prn-g02") && !has(&rt, "tracking-history"));
         assert!(has_text(&rt, "试跟踪"));
         let on = toggle(&rt);
-        assert_eq!(on.label.as_deref(), Some("仅显示锁定通道"));
+        assert_eq!(on.label.as_deref(), Some("仅显示跟踪通道"));
         assert_eq!(on.help, on.label);
         assert_ne!(on.fill, off.fill);
         rt.update(|s, _| s.ui.language = Language::English);
@@ -1240,7 +1264,7 @@ mod tests {
         assert!(has_text(&rt, "Trial"));
         assert_eq!(
             toggle(&rt).help.as_deref(),
-            Some("Show locked channels only")
+            Some("Show tracked channels only")
         );
     }
 }

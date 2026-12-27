@@ -22,9 +22,14 @@ impl History {
         let mut first_lock = [None; 256];
         let mut by_prn = BTreeMap::new();
         for (k, epoch) in epochs.iter().enumerate() {
-            for sat in locked::satellites(&epoch.telemetry.satellites) {
-                first_lock[usize::from(sat.prn)].get_or_insert(k);
-                if let Some(value) = sat.cn0.map(|v| v as f32).filter(|v| v.is_finite()) {
+            for sat in &epoch.telemetry.satellites {
+                let cn0 = if locked::is_locked(sat) {
+                    first_lock[usize::from(sat.prn)].get_or_insert(k);
+                    sat.cn0
+                } else {
+                    locked::weak_cn0(epochs, k, sat)
+                };
+                if let Some(value) = cn0.map(|v| v as f32).filter(|v| v.is_finite()) {
                     by_prn
                         .entry(sat.prn)
                         .or_insert_with(|| vec![None; epochs.len()])[k] = Some(value);

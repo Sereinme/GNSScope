@@ -114,13 +114,20 @@ fn window(duration: usize, cursor: usize, level: u32) -> (usize, usize) {
         .min(duration.saturating_sub(span));
     (start, span)
 }
-fn metric_value(e: &crate::receiver::Epoch, metric: Metric, prn: Option<u8>) -> Option<f32> {
+fn metric_value(
+    epochs: &[crate::receiver::Epoch],
+    index: usize,
+    metric: Metric,
+    prn: Option<u8>,
+) -> Option<f32> {
+    let e = &epochs[index];
     let svs = &e.telemetry.satellites;
     match metric {
         Metric::Power => Some(e.rms_dbfs),
         Metric::Tracking => locked::count(svs).map(|count| count as f32),
         Metric::Pdop => e.telemetry.position.as_ref()?.pdop.map(|p| p as f32),
         Metric::Cn0 => locked::mean_cn0(svs, prn)
+            .or_else(|| locked::weak_cn0_at(epochs, index, prn?))
             .map(|v| v as f32)
             .filter(|v| v.is_finite()),
     }
@@ -163,14 +170,14 @@ pub(super) fn view(s: &State, t: Theme, width: f32) -> El {
         .epochs
         .iter()
         .enumerate()
-        .filter_map(|(i, e)| {
+        .filter_map(|(i, _)| {
             let time = run.epoch_ms(i, cfg);
             if time < start || time > start + span {
                 return None;
             }
             Some((
                 (time - start) as f32 / span as f32,
-                metric_value(e, metric, locked_focus),
+                metric_value(&run.epochs, i, metric, locked_focus),
             ))
         })
         .collect();

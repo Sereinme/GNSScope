@@ -206,11 +206,21 @@ fn channel_status(l: Language, prn: u8, telem: &Telemetry, t: Theme) -> El {
     let sat = telem.satellites.iter().find(|sat| sat.prn == prn);
     let status = sat.map_or_else(
         || MISSING.into(),
-        |sat| i18n::translated(l, sat.channel.label()),
+        |sat| {
+            i18n::translated(
+                l,
+                if sat.channel == Channel::Suspect {
+                    "Weak tracking"
+                } else {
+                    sat.channel.label()
+                },
+            )
+        },
     );
     let status_ink = match sat.map(|sat| sat.channel) {
         Some(Channel::Healthy) => t.cyan,
-        Some(Channel::Lost | Channel::Suspect) => t.danger,
+        Some(Channel::Lost) => t.danger,
+        Some(Channel::Suspect) => t.amber,
         _ => t.muted,
     };
     row()
@@ -250,9 +260,11 @@ fn satellite(
         }
     }
     let track = sat
-        .filter(|sat| locked::is_locked(sat))
+        .filter(|sat| locked::is_locked(sat) || locked::weak_track(&run.epochs, ctx.index, sat))
         .and_then(|_| telem.tracks.iter().find(|v| v.prn == prn));
-    let sqm = track.map_or([None; 3], |track| track.sqm());
+    let sqm = track
+        .filter(|_| sat.is_some_and(locked::is_locked))
+        .map_or([None; 3], |track| track.sqm());
     if let Some(epoch) = run.epochs.get(ctx.index) {
         card = card.child(value_row(
             t,
