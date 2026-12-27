@@ -406,8 +406,17 @@ GPSB   1.2288E+05  1.6384E+05 -1.9661E+05 -2.6214E+05       IONOSPHERIC CORR
             (gps.m0, gps.af0, gps.sqrt_a),
             (expected.m0, expected.af0, expected.sqrt_a)
         );
-        fs::copy(&nav, directory.join("another.nav")).unwrap();
+        let second = directory.join("another.nav");
+        fs::copy(&nav, &second).unwrap();
         assert!(adjacent_week_catalog(&iq).is_none());
+        fs::remove_file(second).unwrap();
+
+        let file = fs::OpenOptions::new().write(true).open(&nav).unwrap();
+        file.set_len(16 * 1024 * 1024).unwrap();
+        assert!(adjacent_week_catalog(&iq).is_some());
+        file.set_len(16 * 1024 * 1024 + 1).unwrap();
+        assert!(adjacent_week_catalog(&iq).is_none());
+        drop(file);
         fs::remove_dir_all(directory).unwrap();
     }
 
