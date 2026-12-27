@@ -1,6 +1,6 @@
 # GNSScope user guide
 
-**New analysis → Choose recording → Configuration → Start analysis**. Each run processes one signal family. Completed results are read-only. Use **Copy to draft** to change settings and run again. Check your version in **Settings → About**. B1I, L1C and the extended L2C and L5 settings require 0.8.7 or later.
+**New analysis → Choose recording → Configuration → Start analysis**. Each run processes one signal family. Completed results are read-only. Use **Copy to draft** to change settings and run again. Check your version in **Settings → About**. Version 0.8.7 introduced B1I and L1C and expanded the L2C and L5 settings. The 0.8.8 development build adds the extended B1I and L1C controls.
 
 [Installation](#install) · [Simulation](#demo) · [L1 C/A](#l1) · [B1I / L1C](#components) · [L2C / L5](#cnav) · [Full tutorials](../GUIDE.md)
 
@@ -126,13 +126,17 @@ An L1 C/A cold start without a reliable position prior requires **five satellite
 
 ## BeiDou B1I and GPS L1C {#components}
 
-Select **B1I** or **L1C** explicitly. GPS L1C and L1 C/A share the 1575.42 MHz carrier. A filename alone cannot distinguish them. Use interleaved signed `Int8` I/Q or a supported single-channel LabSat 4 recording with its matching INI. [Process a recording and inspect each satellite](../GUIDE.md#inspect-beidou-b1i-and-gps-l1c)
+Select **B1I** or **L1C** explicitly. GPS L1C and L1 C/A share the 1575.42 MHz carrier. A filename alone cannot distinguish them. Version 0.8.7 accepts interleaved signed `Int8` I/Q or a supported single-channel LabSat 4 recording with its matching INI. The 0.8.8 development build adds `Int16 LE` and real **I only** at both bit depths. Keep the real IF at least 2.046 MHz plus the Doppler half-width away from DC and Nyquist. [Process a recording and inspect each satellite](../GUIDE.md#inspect-beidou-b1i-and-gps-l1c)
 
 | Parameter | Default | Purpose and limits |
 | --- | --- | --- |
 | B1I / L1C sample rate | 6250 / 10230 kSps | Whole kSps from 4092 to 40000. Enter the signed IF in Hz and keep the search inside the sampled band. |
 | B1I / L1C PRNs | 0 | Use 0 for all satellites, one number or a comma-separated list of distinct numbers. BeiDou accepts 1–63 and GPS accepts 1–32. |
-| B1I / L1C duration | 0 ms | Use 0 for the whole file or specify a duration from the start. The last epoch can be shorter than 200 ms. |
+| B1I / L1C duration | 0 ms | Use 0 for the whole file or specify a duration from the start. The last epoch may be shorter than the PVT interval. |
+| B1I / L1C integration | 2 / 20 ms | In 0.8.8 choose 1–4 complete primary codes of 1 / 10 ms each. |
+| B1I / L1C PVT interval | 200 ms | In 0.8.8 choose 20–3000 ms in steps of 1 / 10 ms. |
+
+In 0.8.8 the five signals share the L1 C/A configuration layout. Set loop gains and lock thresholds under **Tracking**. **Processing options** has independent switches for parallel acquisition and tracking. New B1I and L1C presets use version 17. Version 12 presets retain the original defaults.
 
 Enter `C06`, `G28` or `10.4 s` in **Commands**. B1I decodes D1 or D2 in BeiDou time. GPS L1CD provides CNAV-2. A synchronized L1CP pilot can supply the range when its bias is known. Each satellite contributes at most one range. Check **Latest message**, **Broadcast health** and the reason beside the satellite name. A healthy message can still fail a timing check. In the exported CSV, `range_status` describes eligibility and `used` records participation in the fix.
 

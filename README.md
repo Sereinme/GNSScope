@@ -46,15 +46,15 @@ Median of three full receiver runs on an Apple M5 Pro with four workers, excludi
 
 [Download GNSScope](https://github.com/Sereinme/GNSScope/releases/latest) and open the built-in simulation. Select **G16**, then click **Confirmed loss** at **5.2 s**. Watch the tracked count drop from eight to seven. Jump to **Lock restored** at **6.4 s** and [inspect the gap in Tracking](GUIDE.md#try-it-without-an-iq-file).
 
-Choose **New analysis** and drop in raw samples or a [LabSat 4 .LS4 recording](GUIDE.md#import-a-labsat-4-recording). GNSScope processes one signal per run, entirely on your computer. B1I, L1C and the expanded L2C and L5 settings require version 0.8.7 or later.
+Choose **New analysis** and drop in raw samples or a [LabSat 4 .LS4 recording](GUIDE.md#import-a-labsat-4-recording). GNSScope processes one signal per run, entirely on your computer. Version 0.8.7 introduced B1I and L1C with Int8 I/Q. The 0.8.8 development branch adds their extended inputs and receiver controls and uses the same configuration layout for all five signals.
 
 | Signal | Recording | Analysis |
 | --- | --- | --- |
 | [GPS L1 C/A](GUIDE.md#analyze-an-l1-ca-recording) | Int8 or Int16 LE, I/Q or real IF | Acquisition through positioning and loss-of-lock review |
-| [GPS L1C](GUIDE.md#inspect-beidou-b1i-and-gps-l1c) | Int8 I/Q, 4092–40000 kSps | L1CD and L1CP tracking, CNAV-2 and one range per satellite at most |
+| [GPS L1C](GUIDE.md#inspect-beidou-b1i-and-gps-l1c) | Int8 or Int16 LE, I/Q or real IF, 4092–40000 kSps | L1CD and L1CP tracking, CNAV-2 and one range per satellite at most |
 | [GPS L2C](GUIDE.md#compare-gps-l2c-fixes-with-independent-truth) | Int8 or Int16 LE, I/Q or real IF, 2500–32000 kSps | CM/CL positioning or a separate single-channel CM diagnostic |
 | [GPS L5](GUIDE.md#inspect-gps-l5-and-compare-three-bands) | Int8 or Int16 LE, I/Q or real IF, 22000–80000 kSps | Q5 tracking, I5 navigation and health checks before ranging |
-| [BeiDou B1I](GUIDE.md#inspect-beidou-b1i-and-gps-l1c) | Int8 I/Q, 4092–40000 kSps | D1 and D2 decoding, BeiDou time and stand-alone positioning |
+| [BeiDou B1I](GUIDE.md#inspect-beidou-b1i-and-gps-l1c) | Int8 or Int16 LE, I/Q or real IF, 4092–40000 kSps | D1 and D2 decoding, BeiDou time and stand-alone positioning |
 
 GPS L1 C/A and L1C share a carrier. Select the waveform explicitly. Enter whole kSps and the signed IF for [L2C and L5 positioning](GUIDE.md#configure-the-l2c-and-l5-receivers). The separate CM diagnostic requires zero-IF Int8 I/Q at 10.23 Msps.
 

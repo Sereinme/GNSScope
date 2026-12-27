@@ -46,15 +46,15 @@ Apple M5 Pro，4 线程，接收机核心完整处理三次取中位数，不含
 
 [下载 GNSScope](https://github.com/Sereinme/GNSScope/releases/latest)，打开内置模拟示例。选中 **G16**，点击 **5.2 秒的「确认失锁」**，跟踪卫星数会从 8 颗降至 7 颗。再跳到 **6.4 秒的「恢复锁定」**，在[跟踪页查看这段缺口](GUIDE.zh-CN.md#没有-iq-文件也能体验回放)。
 
-点击**新建分析**，拖入原始采样文件或 [LabSat 4 的 .LS4 录制](GUIDE.zh-CN.md#导入-labsat-4-录制)。每次独立处理一种信号，信号处理和结果存储均在本机完成。B1I、L1C 和 L2C、L5 的扩展参数需要 0.8.7 或更高版本。
+点击**新建分析**，拖入原始采样文件或 [LabSat 4 的 .LS4 录制](GUIDE.zh-CN.md#导入-labsat-4-录制)。每次独立处理一种信号，信号处理和结果存储均在本机完成。0.8.7 已支持 B1I 和 L1C 的 Int8 交错 I/Q 输入。0.8.8 开发版扩展了两者的输入格式和接收机参数，五种信号共用同一套配置布局。
 
 | 信号 | 输入规格 | 分析内容 |
 | --- | --- | --- |
 | [GPS L1 C/A](GUIDE.zh-CN.md#分析自己的-l1-ca-录制文件) | Int8 或 Int16 LE，交错 I/Q 或单路实中频 | 从捕获到定位，逐星复盘失锁与恢复 |
-| [GPS L1C](GUIDE.zh-CN.md#检查北斗-b1i-与-gps-l1c) | Int8 交错 I/Q，4092–40000 kSps | 跟踪 L1CD、L1CP，解码 CNAV-2，每颗卫星最多贡献一条伪距 |
+| [GPS L1C](GUIDE.zh-CN.md#检查北斗-b1i-与-gps-l1c) | Int8 或 Int16 LE，交错 I/Q 或单路实中频，4092–40000 kSps | 跟踪 L1CD、L1CP，解码 CNAV-2，每颗卫星最多贡献一条伪距 |
 | [GPS L2C](GUIDE.zh-CN.md#对照-gps-l2c-定位真值) | Int8 或 Int16 LE，交错 I/Q 或单路实中频，2500–32000 kSps | CM/CL 定位或独立的 CM 单星诊断 |
 | [GPS L5](GUIDE.zh-CN.md#检查-gps-l5-并对照三个频段) | Int8 或 Int16 LE，交错 I/Q 或单路实中频，22000–80000 kSps | 跟踪 Q5、解码 I5，测距前检查信号健康状态 |
-| [北斗 B1I](GUIDE.zh-CN.md#检查北斗-b1i-与-gps-l1c) | Int8 交错 I/Q，4092–40000 kSps | 解码 D1 和 D2，恢复北斗时并独立定位 |
+| [北斗 B1I](GUIDE.zh-CN.md#检查北斗-b1i-与-gps-l1c) | Int8 或 Int16 LE，交错 I/Q 或单路实中频，4092–40000 kSps | 解码 D1 和 D2，恢复北斗时并独立定位 |
 
 GPS L1 C/A 与 L1C 同频，请按实际波形选择。[L2C 和 L5 定位](GUIDE.zh-CN.md#设置-l2c-和-l5-接收机参数)按整数 kSps 和带符号中频配置。独立的 CM 单星诊断仍要求 10.23 Msps、零中频 Int8 交错 I/Q。
 

@@ -96,10 +96,23 @@ GNSScope streams four complex samples per 8-byte word directly from the recordin
 
 ### Inspect BeiDou B1I and GPS L1C
 
-1. In **New analysis**, open signed Int8 interleaved I/Q or a supported single-channel `.LS4` with its INI. Select **B1I** or **L1C**. GPS L1 C/A and L1C share a carrier. Choose the waveform explicitly even when the file is named `File_L1C(A).dat`.
-2. Enter the recording rate in whole kSps (4092–40000) and the signed IF in Hz. For LabSat, check these against the INI. The full Doppler search must fit inside the sampled band. Set the window to 0 for the whole file. For **PRN**, enter 0, one number or a comma-separated list of distinct numbers. Use 1–63 for BeiDou and 1–32 for GPS. Each signal keeps its own draft. B1I and L1C presets use version 12.
+1. In **New analysis**, select **B1I** or **L1C**. GPS L1 C/A and L1C share a carrier. Choose the waveform explicitly even when the file is named `File_L1C(A).dat`. Both accept signed Int8 interleaved I/Q or a supported single-channel `.LS4` with its INI. Starting with 0.8.8, raw recordings also support signed Int16 LE and **I only** at either bit depth.
+2. Enter the recording rate in whole kSps (4092–40000) and the signed IF in Hz. LabSat settings must match the INI. The full Doppler search must fit inside the sampled band. For real IF, leave at least 2.046 MHz plus the Doppler half-width between the carrier and both DC and Nyquist. Set the window to 0 for the whole file. For **PRN**, enter 0, one number or a comma-separated list of distinct numbers. Use 1–63 for BeiDou and 1–32 for GPS.
 3. Select a satellite or open **Commands** and enter `C06`, `G28` or a file time such as `10.4 s`. B1I uses BDT and displays D1 or D2. L1C uses GPS time. L1CD supplies CNAV-2. The receiver can use L1CP after L1CO synchronization and signal bias checks. Each satellite contributes at most one range.
-4. **Export epochs CSV** writes one row per selected satellite every 200 ms and at a short final epoch. `frames` counts confirmed messages on the current data segment. `range_status` records eligibility and `used` records actual participation. Missing measurements stay empty. `receiver_sow` includes receiver clock bias. `system_sow` requires a fix. The satellite transmit time uses the scale in `time_scale`.
+4. **Export epochs CSV** writes one row per selected satellite at each PVT interval (default 200 ms), including a short final epoch. `frames` counts confirmed messages on the current data segment. `range_status` records eligibility and `used` records actual participation. Missing measurements stay empty. `receiver_sow` includes receiver clock bias. `system_sow` requires a fix. The satellite transmit time uses the scale in `time_scale`.
+
+In 0.8.8, the five signals share the L1 C/A configuration layout. Hover over an input or focus it with the keyboard to see the supported values. The signal selector preserves unfinished edits, layout and encoding separately. B1I and L1C use version 17 presets. Version 12 presets and completed 0.8.7 runs retain their original receiver defaults.
+
+| Setting | B1I | L1C |
+| --- | --- | --- |
+| Acquisition integration | 1–4 ms, default 2 | 10, 20, 30 or 40 ms, default 20 |
+| Doppler step | 125, 250 or 500 Hz, default 500 | 10, 25 or 50 Hz, default 50 |
+| Cold scan and reacquisition | At least integration + 1 ms | At least integration + 10 ms |
+| PRNs per scan | 1–63 | 1–32, data and pilot together |
+| Early/late spacing per side | 0.05–0.5 chip, default 0.25 | 0.05–0.2 chip, default 0.10 |
+| PVT interval | 20–3000 ms in 1 ms steps | 20–3000 ms in 10 ms steps |
+
+Acquisition sums the power of complete primary codes. Tracking uses code and carrier gains, with spacing rounded to at least one input sample per side. Confirmation needs 4–20 consecutive good periods. Set the loss threshold to 1–3 missed periods. A gap with no signal energy ends the lock immediately. **Correlation profile** adds measured, peak-normalized magnitudes to the satellite view and CSV. The default is off. Carrier aiding, Hatch smoothing, RAIM exclusion and Doppler averaging start enabled. Kalman filtering starts disabled and requires a qualified position and velocity. Acquisition and tracking can run in parallel independently. These modes use broadcast navigation only.
 
 Completed runs retain their selection and cursor with the IQ offline. **Copy to draft** lets you change the settings. A rerun reads the recording and creates a separate record. The [workbench checks](docs/validation/0.8.7/workbench.md) cover B1I sky fixes, a week boundary, simulated L1C navigation and a sky recording with L1CO lock but no verified CNAV-2.
 
@@ -150,7 +163,7 @@ Both receivers use CNAV timing and symbol counts from the current tracking arc t
 
 The receiver retains a short final epoch. Divide `sample` by the file sample rate for elapsed seconds. Enabling profiles adds `profile_step_chips` and peak-normalized `profile_magnitude` in increasing delay order to the CSV. With either filter enabled, `raw_*` and `hatch_*` retain accepted candidates and `selected_pvt` identifies the output. When Kalman is selected, satellite geometry and residuals describe its WLS input. The filters leave gaps where the raw fit failed. [Verification](docs/validation/0.8.7/cnav.md)
 
-Starting in 0.8.5, **Tracking** and **Ranging and PVT** let you tighten four limits. The draft keeps the two signals' edits separate. Older runs retain their original defaults on replay and rerun.
+Use **Tracking** and **PVT** (**Ranging and PVT** in versions 0.8.5–0.8.7) to tighten four limits. The draft keeps the two signals' edits separate. Older runs retain their original defaults on replay and rerun.
 
 | Setting | Default | Range | Effect |
 | --- | ---: | ---: | --- |
@@ -350,10 +363,10 @@ In the [five-minute TEX-CUP drive](docs/validation/0.8.4/l2c-truth.md), all 934 
 
 ## Scope and further reading
 
-- [BeiDou B1I](docs/validation/0.8.7/b1i.md) and [GPS L1C](docs/validation/0.8.7/l1c.md) require signed Int8 I/Q. Check broadcast health and range eligibility separately. A decoded message can still have inconsistent timing. The G28 sky recording verified L1C tracking and overlay synchronization. The L1C position tests use simulated signals.
+- The 0.8.7 [BeiDou B1I](docs/validation/0.8.7/b1i.md) and [GPS L1C](docs/validation/0.8.7/l1c.md) receiver checks used signed Int8 I/Q. Check broadcast health and range eligibility separately. A decoded message can still have inconsistent timing. The G28 sky recording verified L1C tracking and overlay synchronization. The L1C position tests use simulated signals.
 - For L1 C/A use the default profile. Choose **L2C** in **Configuration** for standalone GPS L2C positioning. The [L2C receiver](crates/gnss-core/src/l2c.rs) obtains timing, orbit and clock data from CNAV. It needs at least four usable satellites. The separate [GPS L2C CM preview](crates/gnss-core/examples/l2cm_preview.rs) provides single-channel diagnostics only.
 - The [L5 receiver](crates/gnss-core/src/l5.rs) uses Q5 pilot ranging and I5 CNAV. Each satellite must pass the selected health policy, ephemeris, clock, Q5 inter-signal correction and tracking checks. A fix requires qualified ranges from at least four distinct satellites. [Try the synthetic examples](#inspect-gps-l5-and-compare-three-bands).
-- For L1 C/A, L2C positioning and L5, **Layout** accepts interleaved **I/Q** or **I only** with signed Int8 or little-endian Int16 LE. Check IF and mirror separation for I-only recordings.
+- For L1 C/A, L2C positioning and L5, **Layout** accepts interleaved **I/Q** or **I only** with signed Int8 or little-endian Int16 LE. Version 0.8.8 adds the same options for B1I and L1C. Check IF and mirror separation for I-only recordings.
 - Each run processes one family. The comparison workspace accepts GPS L1 C/A, L2C and L5 runs. Live SDR input, real-time guarantees and joint positioning remain out of scope. Comparing recordings by elapsed time does not establish a common clock.
 - Static tests do not establish high-dynamics performance. Absolute accuracy needs a surveyed reference or independent receiver. Resolving UTC from a truncated GPS week requires an absolute week reference.
 - [Roadmap](docs/roadmap.md) · [Release history](https://github.com/Sereinme/GNSScope/releases) · [Domain glossary](CONTEXT.md) · [Architecture decisions](docs/adr/) · [UI architecture](docs/ui-architecture.md)
