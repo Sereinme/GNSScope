@@ -25,14 +25,19 @@ function Confirm-UpdatedWorkbench {
         if ($apps.Count -gt 1) { throw 'Duplicate GNSScope launches' }
         if ($apps.Count -eq 1 -and $apps[0].MainWindowTitle -like 'GNSScope*') {
             $app = $apps[0]
+            # Get-Process attaches by PID. Retain a handle before the process
+            # exits so .NET can still read its exit code after WaitForExit.
+            $null = $app.Handle
             if ($app.Path -ne $program -or (Get-FileHash $app.Path).Hash -ne $expected -or
                 (Get-ItemProperty $key).DisplayVersion -ne $env:GNSSCOPE_VERSION) {
                 throw 'Wrong automatic restart path, version or executable'
             }
+            if (!$app.WaitForInputIdle(30000)) { throw 'Updated workbench did not become interactive' }
             Write-Host "One visible workbench at $($app.Path), version $env:GNSSCOPE_VERSION, SHA-256 $expected"
-            if (!$app.CloseMainWindow() -or !$app.WaitForExit(30000) -or $app.ExitCode -ne 0) {
-                throw 'Updated workbench failed to close normally'
-            }
+            if (!$app.CloseMainWindow()) { throw 'Updated workbench did not accept a close request' }
+            if (!$app.WaitForExit(30000)) { throw 'Updated workbench timed out on exit' }
+            if ($app.ExitCode -ne 0) { throw "Updated workbench exit code '$($app.ExitCode)'" }
+            Write-Host "Updated workbench exit code $($app.ExitCode)"
             return
         }
     } while ([DateTime]::UtcNow -lt $deadline)
