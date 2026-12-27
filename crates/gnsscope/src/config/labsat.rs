@@ -229,9 +229,8 @@ impl Draft {
         if signal == self.options.signal {
             return;
         }
-        let old_cnav = self.options.cnav();
-        if old_cnav && !self.has_metadata() && self.format != IqFormat::Ls4Int8 {
-            self.cnav_formats[usize::from(self.options.l5())] = self.format;
+        if !self.has_metadata() && self.format != IqFormat::Ls4Int8 {
+            self.formats[self.options.signal as usize] = self.format;
         }
         self.swap_editors(self.options.signal);
         self.swap_editors(signal);
@@ -240,12 +239,10 @@ impl Draft {
         self.options.l5_health_policy = Default::default();
         self.format = if self.format == IqFormat::Ls4Int8 {
             IqFormat::Ls4Int8
-        } else if self.options.cnav() && !self.has_metadata() {
-            self.cnav_formats[usize::from(self.options.l5())]
-        } else if !self.options.l1ca() || self.has_metadata() {
+        } else if self.has_metadata() || self.options.cm() {
             IqFormat::Int8
         } else {
-            IqFormat::Int16
+            self.formats[signal as usize]
         };
         // The status strip falls back to options while an edit is invalid.
         self.options.sample_rate_hz = match signal {
@@ -275,9 +272,6 @@ impl Draft {
         };
         self.inputs[Field::Rate as usize] = TextEdit::new(rate.clone());
         self.inputs[Field::If as usize] = TextEdit::new(offset.clone());
-        if signal == Signal::L1 && self.inputs[Field::Duration as usize].text == "0" {
-            self.inputs[Field::Duration as usize] = TextEdit::new("120000");
-        }
         self.auto_input = Some((rate, offset, self.format));
         self.manual_format = false;
     }
@@ -452,6 +446,11 @@ impl Draft {
             }
             Some(Metadata::Ls4(Some(_))) if self.format.is_real() => {
                 Some("The LabSat 4 INI specifies interleaved I/Q.".into())
+            }
+            Some(Metadata::Ls4(Some(_)) | Metadata::LabSat3w(_))
+                if self.options.components() && !self.format.is_iq8() =>
+            {
+                Some("Signal conflicts with the recording INI.".into())
             }
             Some(Metadata::Ls4(Some(input))) if self.options.components() => (self.inputs
                 [Field::Rate as usize]

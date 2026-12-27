@@ -1362,7 +1362,126 @@ def has_input_estimate(path, name):
                for e in elements)
 
 
-def check_inspector(render, path, quality, tuning):
+def check_signal_configuration(render, path):
+    """Compare native controls with the L1 C/A layout, including at minimum dock width."""
+    inputs = ['sample-rate', 'intermediate-frequency', 'duration']
+    search = ['prn', 'integration', 'threshold', 'doppler-max', 'doppler-step', 'cold-interval-ms',
+              'reacquisition-interval-ms', 'prns-per-scan']
+    toggles = ['carrier-aiding', 'hatch', 'kalman', 'raim', 'average-doppler',
+               'parallel-acquisition', 'parallel-tracking']
+    bands = {'l1ca': 'GPS L1 C/A', 'l1c': 'GPS-L1C', 'b1i': 'BDS-B1I', 'l2c': 'GPS-L2C', 'l5': 'GPS-L5'}
+    defaults = {
+        'l1c': (10230, 20, 16, 5000, 50, 200, 200, 32, 0.18, 0.6, 100, 1),
+        'b1i': (6250, 2, 16, 6000, 500, 200, 200, 63, 0.18, 0.6, 100, 1),
+        'l2c': (10230, 40, 15, 5000, 25, 11520, 320, 32, 0.09, 0.52, 1, 0.06),
+        'l5': (30690, 12, 3.4, 5000, 500, 5000, 1000, 32, 0.32, 0.32, 1, 1),
+    }
+    for width, height in [(540, 520), (1080, 520), (1568, 900)]:
+        for lang, seed in [('en', 1080), ('zh', 1081)]:
+            options = dict(library=f'inspector-{seed}', size=f'{width}x{height}')
+            edit = ('nav-runs', 'new-analysis') if width < COMPACT_WIDTH else ('new-analysis',)
+            name = f'config-{width}-{lang}'
+            base = render(name+'-l1ca', *edit, **options)
+            for band, title in bands.items():
+                ca = band == 'l1ca'
+                cnav = band in ('l2c', 'l5')
+                case = name+'-'+band
+                taps = edit if ca else (*edit, 'signal-'+band)
+                screen = base if ca else render(case, *taps, **options)
+                panel = screen[band+'-configuration']
+                assert panel['role'] == 'group' and panel['label'] == title and not panel.get('text'), case
+                assert panel['rect'][1] == screen['config-section-input']['rect'][1], case
+                check_same_rects(base, screen, case, ['signal-selector', 'config-section-input',
+                    'layout-iq', 'layout-real', 'format-int8', 'format-int16', *('config-'+k for k in inputs)])
+                selection(screen, 'signal-'+band)
+                visible_in(screen, 'start-analysis', 'draft-footer')
+                sections = ['input', 'acquisition', 'tracking', 'pvt', 'rinex' if ca else 'navigation', 'processing']
+                headings = [screen['config-section-'+k] for k in sections]
+                assert all(h['expanded'] and h['focusable'] and h['rect'][::2] == panel['rect'][::2] for h in headings)
+                assert all(a['rect'][1] < b['rect'][1] for a, b in zip(headings, headings[1:]))
+                for group, fields in [('input', inputs), ('acquisition', search)]:
+                    for field in fields:
+                        key = 'config-'+field
+                        item = screen[key]
+                        assert f'config-content-{group}/' in item['path'] and item['rect'][::2] == base[key]['rect'][::2]
+                        assert item['rect'][1] - screen['config-section-'+group]['rect'][1] == (
+                            base[key]['rect'][1] - base['config-section-'+group]['rect'][1]), (case, key)
+                for key, row in screen.items():
+                    if key.startswith('config-row-'):
+                        box = screen[key.replace('config-row-', 'config-')]
+                        assert row['rect'][::2] == base['config-row-prn']['rect'][::2], (case, key)
+                        assert box['rect'][::2] == base['config-prn']['rect'][::2] and box['focusable'] and box['label']
+                        assert not box.get('textCut') and box.get('help') and box['help'] == box['description'], (case, key)
+                for key in toggles:
+                    toggle = screen['config-'+key]
+                    assert toggle['role'] == 'switch' and toggle['focusable'] and toggle['label']
+                    assert toggle['rect'][::2] == base['config-'+key]['rect'][::2], (case, key)
+                    if not ca:
+                        x, _, w, _ = screen[key+'-track']['rect']
+                        tx, _, tw, _ = screen[key+'-thumb']['rect']
+                        expected = key != 'kalman' and (not cnav or key not in ('hatch', 'average-doppler'))
+                        assert (tx + tw/2 > x + w/2) == expected, (case, key)
+                if ca:
+                    continue
+                assert 'config-integer-ms' not in screen and 'config-rinex-adjacent' not in screen
+                selection(screen, 'profile-off')
+                values = dict(zip(['sample-rate', *search[1:], 'code-gain', 'carrier-gain', 'cn0-samples', 'cn0-alpha'],
+                                  defaults[band], strict=True))
+                values.update({'duration': 0, 'intermediate-frequency': 0, 'prn': 0, 'min-cn0': 0,
+                               'tracking-power': 6, 'pvt-output-rate-ms': 200})
+                bounds = {'tracking-power': '6–100 ×'}
+                if cnav:
+                    fifth = band == 'l5'
+                    gate = 'confirmation' if fifth else 'loss-periods'
+                    assert 'snapshot-'+gate in screen and 'config-'+gate not in screen
+                    values.update({'tap-radius': 1, 'coherence': 0.3 if fifth else 0.6, 'loss-periods' if fifth else 'confirmation': 3,
+                                   'range-cn0': 25, 'fix-satellites': 4, 'velocity-residual': 10})
+                    bounds.update({'range-cn0': '25–60 dB-Hz', 'fix-satellites': '4–32', 'velocity-residual': '0.01–10 m/s',
+                                   'doppler-max': '500–10000' if fifth else '25–10000', 'threshold': '3.4–100' if fifth else '15–100',
+                                   'cold-interval-ms': '1000–60000' if fifth else '160–60000'})
+                    assert '20 ms' in screen['signal-timing']['text']
+                    if fifth:
+                        selection(screen, 'l5-policy-strict')
+                        assert 'MT10' in screen['l5-policy-description']['text']
+                    else:
+                        selection(screen, 'l2c-positioning')
+                        assert all(k in screen['l2c-mode']['help'] for k in ('CM', 'CL'))
+                else:
+                    values.update({'spacing-chips': 0.25 if band == 'b1i' else 0.1, 'min-pll-lock': 0,
+                                   'confirmation': 4, 'loss-periods': 3})
+                    bounds.update({'prn': 'C01–C63' if band == 'b1i' else 'G01–G32', 'threshold': '8–100'})
+                for field, v in values.items():
+                    box = screen['config-'+field]
+                    assert box['text'] == str(v) and bounds.get(field, '') in box['help'], (case, field, box)
+                x, y, w, h = screen['draft-scroll']['rect']
+                for section, keys in [('search', ['config-threshold', 'config-doppler-max', 'config-cold-interval-ms']),
+                                      ('tracking', ['config-tracking-power', 'profile-one', 'profile-wide', 'profile-description', 'config-carrier-aiding']),
+                                      ('pvt', ['config-pvt-output-rate-ms', 'config-kalman', 'config-average-doppler']),
+                                      ('tail', ['signal-timing', 'config-parallel-acquisition', 'config-parallel-tracking'])]:
+                    if width == 1080 and section != 'tail':
+                        continue
+                    if section == 'pvt' and cnav:
+                        keys.extend(['config-range-cn0', 'config-fix-satellites', 'config-velocity-residual'])
+                    dy = y+6-screen[keys[0]]['rect'][1] if section != 'tail' else -5000
+                    scroll = dict(t=.6+len(taps)*.55, type='scroll', x=x+w/2, y=y+h/2, dy=dy)
+                    view = render(case+'-'+section, *taps, events=[scroll], capture_at=scroll['t']+1, **options)
+                    check_same_rects(screen, view, case, ['draft-scroll', 'draft-footer', 'start-analysis'])
+                    for key in keys:
+                        visible_in(view, key, 'draft-scroll')
+                        assert not view[key].get('textCut'), (case, key)
+                folded = render(case+'-folded', *taps, 'config-section-input', **options)
+                assert not folded['config-section-input']['expanded'] and 'config-sample-rate' not in folded
+                assert folded['config-prn']['text'] == screen['config-prn']['text'] and folded['config-section-acquisition']['expanded']
+                if band == 'l2c' and height == 900:
+                    cm = render(case+'-cm', *taps, 'l2c-cm-diagnostic', **options)
+                    selection(cm, 'l2c-cm-diagnostic')
+                    assert 'cm-configuration' in cm and 'config-prn' in cm and 'config-section-tracking' not in cm
+                    back = render(case+'-back', *taps, 'l2c-cm-diagnostic', 'l2c-positioning', **options)
+                    selection(back, 'l2c-positioning')
+                    check_same_rects(screen, back, case, ['config-prn', 'config-section-input', 'config-code-gain'])
+
+
+def check_inspector(render, path, quality, tuning, parity):
     # A completed playback uses the same shell as preview and exposes the saved settings on demand.
     dock = {'configuration-dock', 'configuration-panel'}
     tabs = {'inspector-tab', 'configuration-tab', 'inspector-pin'}
@@ -1486,7 +1605,9 @@ def check_inspector(render, path, quality, tuning):
     limits_by_field = {'tracking-power': ('6', '6–100 ×'), 'range-cn0': ('25', '25–60 dB-Hz'),
                        'fix-satellites': ('4', '4–32'), 'velocity-residual': ('10', '0.01–10 m/s')}
     assert all('config-' + f not in draft for f in limits_by_field)
-    for width, edit in [(540, ('nav-runs', 'new-analysis')), (1080, ('new-analysis',))]:
+    if parity:
+        check_signal_configuration(render, path)
+    for width, edit in [] if parity else [(540, ('nav-runs', 'new-analysis')), (1080, ('new-analysis',))]:
         for steps, panel in [(('signal-l2c',), 'l2c-configuration'),
                              (('signal-l2c', 'l2c-cm-diagnostic'), 'cm-configuration'),
                              (('signal-l2c', 'l2c-cm-diagnostic', 'l2c-positioning'), 'l2c-configuration'),
@@ -1609,7 +1730,7 @@ def check_inspector(render, path, quality, tuning):
     drop = dict(t=.25, drop_files={'paths': [str(raw)], 'at': [650, 250]})
     options = dict(library='inspector-1080', size='1080x520')
     for band in ('l2c', 'l5'):
-        grid_scroll = [dict(t=1.0, type='scroll', x=950, y=290, dy=-440)] if tuning else []
+        grid_scroll = [dict(t=1.0, type='scroll', x=950, y=290, dy=-270 if parity else -440)] if tuning else []
         invalid_search = render('draft-invalid-' + band, events=[drop,
             dict(t=.8, type='tap', key='signal-' + band), *grid_scroll, dict(t=1.3, type='tap', key='config-doppler-max'),
             dict(t=1.5, type='key', name='a', cmd=True), dict(t=1.7, type='type', text='501')],
@@ -2752,7 +2873,8 @@ def main():
         check_run_actions(render, path, current_ui)
         if current_ui:
             check_overview_history(render_case, path)
-        check_inspector(render_case, path, quality=current_ui, tuning=tuple(map(int, re.match(r'\d+\.\d+\.\d+', version)[0].split('.'))) >= (0, 8, 7))
+        release = tuple(map(int, re.match(r'\d+\.\d+\.\d+', version)[0].split('.')))
+        check_inspector(render_case, path, quality=current_ui, tuning=release >= (0, 8, 7), parity=release >= (0, 8, 8))
         check_workspace(render, render_case, path)
         check_research(render, path)
         check_palettes(render, prefs)

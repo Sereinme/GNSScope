@@ -69,7 +69,12 @@ impl Snapshot {
             "data_component,data_segment,data_state,data_origin,data_cn0_dbhz,data_doppler_hz,pilot_component,pilot_segment,pilot_state,pilot_origin,pilot_cn0_dbhz,pilot_doppler_hz,l1co,",
             "frames,decision_sample_exclusive,frame_start_sample,frame_week,frame_sow,subframe,page,toi,corrected,unhealthy,ura_index,orbit,range_status,used,range_component,pseudorange_m,tx_week,tx_sow,sv_x_m,sv_y_m,sv_z_m,sv_clock_s,doppler_hz\n"
         );
-        let mut out = String::from(header);
+        let grid = settings.resolved().profile_grid;
+        let mut out = String::from(header.trim_end());
+        if !grid.off() {
+            out.push_str(",profile_step_chips,data_profile,pilot_profile");
+        }
+        out.push('\n');
         for (i, e) in self.epochs.iter().enumerate() {
             let p = e.position.as_ref();
             let v = e.velocity.as_ref();
@@ -135,6 +140,20 @@ impl Snapshot {
                     number(sat.ranging_track().and_then(|c| c.doppler)),
                 ]);
                 debug_assert_eq!(row.len(), header.split(',').count());
+                if !grid.off() {
+                    let profile = |t: &Track| {
+                        t.profile
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    };
+                    row.extend([
+                        grid.step().to_string(),
+                        profile(&sat.data),
+                        sat.pilot.as_ref().map_or_else(String::new, profile),
+                    ]);
+                }
                 out.push_str(&row.join(","));
                 out.push('\n');
             }

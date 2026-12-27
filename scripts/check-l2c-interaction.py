@@ -159,7 +159,8 @@ def cancel_case(binary, db, original, audit):
             and choice_surface(ini, 'l2c-positioning')['fill'] != '#00000000'
             and choice_surface(ini, 'l2c-cm-diagnostic')['fill'] == '#00000000' and 'l2c-configuration' in ini
             and any(e.get('text') == 'LabSat 4 INI' for e in trees['ini']['elements']), 'LabSat INI not detected')
-    require(ready['l2c-configuration']['text'] == ready['run-signal']['text'] == 'GPS-L2C', 'Failed to select GPS-L2C')
+    require(ready['l2c-configuration']['label'] == ready['run-signal']['text'] == 'GPS-L2C'
+            and not ready['l2c-configuration'].get('text'), 'Failed to select GPS-L2C')
     progress = live['l2c-progress']['text']
     audit.update(record=record, ini=True, selected=ready['run-signal']['text'], live_progress=progress,
                  status=done['run-status']['text'])

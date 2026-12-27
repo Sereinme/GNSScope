@@ -604,7 +604,11 @@ fn validate_signal(run: &Run, settings: Settings, source: &Source, samples: usiz
     if settings.cnav_admission.is_some() && !settings.cnav() {
         return Err("CNAV options require L2C or L5".into());
     }
-    if settings.components() || run.components.is_some() || settings.component_prns.is_some() {
+    if settings.components()
+        || run.components.is_some()
+        || settings.component_prns.is_some()
+        || settings.component_tuning.is_some()
+    {
         if !matches!(source, Source::File { .. })
             || settings.component_config(source.encoding()).is_err()
             || samples != run.samples
