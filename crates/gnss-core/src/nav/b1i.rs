@@ -1,8 +1,13 @@
 //! BeiDou B1I navigation, BDS-SIS-ICD-B1I 3.0 §5. D1 and D2 carry different
 //! time scales within a frame, but both broadcast seconds of the BDT week.
 mod orbit;
+mod rinex;
 mod symbols;
 pub use orbit::{Broadcast, Orbit};
+pub use rinex::{
+    load_optional_rinex_catalog, parse_rinex_catalog, select_rinex_ephemeris, RinexCatalog,
+    RinexEphemeris, RinexFallback,
+};
 pub use symbols::Decoder;
 
 use crate::{

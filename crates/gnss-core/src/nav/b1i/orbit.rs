@@ -13,6 +13,17 @@ pub enum Orbit {
     Geo,
 }
 
+impl Orbit {
+    pub(super) fn from_b1i(d2: bool, sqrt_a: f64) -> Option<Self> {
+        match (d2, sqrt_a) {
+            (true, 6200.0..=6700.0) => Some(Self::Geo),
+            (false, 6200.0..=6700.0) => Some(Self::Igso),
+            (false, 4900.0..=5500.0) => Some(Self::Meo),
+            _ => None,
+        }
+    }
+}
+
 /// A complete B1I broadcast. The internal Kepler elements are in BDT. Do not
 /// expose them to GPS-only callers or silently reinterpret a Cxx as a Gxx.
 #[derive(Clone, Debug)]
@@ -131,12 +142,7 @@ impl Broadcast {
         if e.toc != e.toe || e.toe >= f64::from(WEEK) || e.eccentricity >= 0.1 {
             return None;
         }
-        let orbit = match (geo, e.sqrt_a) {
-            (true, 6200.0..=6700.0) => Orbit::Geo,
-            (false, 6200.0..=6700.0) => Orbit::Igso,
-            (false, 4900.0..=5500.0) => Orbit::Meo,
-            _ => return None,
-        };
+        let orbit = Orbit::from_b1i(geo, e.sqrt_a)?;
         let sent = Bdt {
             week: e.week_number,
             sow: f64::from(a.sow()),
