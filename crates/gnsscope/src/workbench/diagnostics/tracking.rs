@@ -11,24 +11,30 @@ use crate::workbench::activate_button;
 use crate::workbench::{
     ITEM_GAP as CONTROL_GAP, Icon, KEY_READING, MONO, NAV_DETAIL, PANEL_INSET, PLOT_PAD, READING,
     READING_LABEL, RELATED_GAP, SECTION_RULE, Theme, badge, grid, icon_button, label, locked,
-    satellite_color, scale_x, scale_y, section_pair, section_stack, section_title,
+    satellite_color, section_pair, section_stack, section_title,
 };
 use rune::{El, canvas_with, col, el, row};
 
 const TRAIL: usize = 48;
 mod correlators;
+mod peak;
 pub(super) use correlators::CorrelatorCache;
 
-// A single row of satellite controls, time axis, peak metadata and Δ ratio
-// take about 290 pt. On shorter panes retain readable plots and allow scrolling.
+// Keep the compact history and its time ticks together at minimum window size.
+// Outside the plots, controls, axes and Δ ratio need 260 pt in the stacked
+// layout and 290 pt when the tracking and correlation panels share a row.
 fn plot_heights(viewport: f32, stacked: bool) -> (f32, f32) {
-    let max_history = if stacked { 174. } else { 220. };
-    let available = viewport - 290.;
-    if available < 144. + 116. {
-        return (max_history, 158.);
+    // Rune measures the scroll pane after its first layout. Use the normal
+    // desktop heights until then so a selection cannot expand the history.
+    if viewport <= 0. {
+        return (if stacked { 174. } else { 220. }, 158.);
     }
-    let peak = (available - 144.).min(158.);
-    ((available - peak).min(max_history), peak)
+    if stacked {
+        return (174., (viewport - 260. - 174.).clamp(116., 158.));
+    }
+    let available = viewport - 290.;
+    let peak = (available - 144.).clamp(104., 158.);
+    ((available - peak).clamp(144., 220.), peak)
 }
 
 pub(super) fn selected_metric_prn(
@@ -510,7 +516,7 @@ fn correlator_card(
     t: Theme,
     spacing: f32,
 ) -> El {
-    use crate::workbench::{UI_DETAIL, controls::text_toggle, literal};
+    use crate::workbench::{UI_DETAIL, divider, literal, reading};
     let lang = state.ui.language;
     let epoch = state
         .display_run()
@@ -524,29 +530,37 @@ fn correlator_card(
             state.displayed_source(),
             Some(crate::receiver::Source::Reference)
         );
-    let title = prn.map_or("—".into(), |prn| format!("G{prn:02}"));
-    let mut card = card("tracking-correlator").gap(CONTROL_GAP).child(heading(
-        t,
-        Icon::Signal,
-        "Tracking correlation peak",
-        title,
-    ));
-    if let Some(e) = epoch {
-        let secs = e.start_sample as f64 / state.shown_settings().sample_rate_hz.max(1) as f64;
-        card = card.child(
-            literal(
-                format!(
-                    "{secs:.6} s  ·  {} {}",
-                    lang.choose("sample", "样本"),
-                    e.start_sample
-                ),
-                MONO,
-                t.muted,
-            )
-            .wrap()
-            .key("profile-time"),
-        );
-    }
+    let secs =
+        epoch.map(|e| e.start_sample as f64 / state.shown_settings().sample_rate_hz.max(1) as f64);
+    let header = row()
+        .center_y()
+        .flex_wrap()
+        .justify_between()
+        .gap(CONTROL_GAP)
+        .child(
+            row()
+                .center_y()
+                .gap(RELATED_GAP)
+                .child(section_title(t, Icon::Signal, "Tracking correlation peak"))
+                .children(prn.map(|p| {
+                    label(format!("G{p:02}"), READING, satellite_color(p, t)).key("profile-prn")
+                })),
+        )
+        .children(secs.map(|s| reading(t, format!("{s:.3} s"), t.muted).key("profile-clock")));
+    let stamp = epoch.zip(secs).map(|(e, s)| {
+        literal(
+            format!(
+                "{s:.6} s  ·  {} {}",
+                lang.choose("sample", "样本"),
+                e.start_sample
+            ),
+            MONO,
+            t.quiet,
+        )
+        .key("profile-time")
+        .wrap()
+    });
+    let card = card("tracking-correlator").gap(RELATED_GAP).child(header);
     let Some(track) = track.filter(|track| {
         [track.prompt[0], track.prompt[1], track.early, track.late]
             .into_iter()
@@ -555,7 +569,7 @@ fn correlator_card(
         let excluded = epoch
             .zip(prn)
             .is_some_and(|(e, p)| e.telemetry.tracks.iter().any(|v| v.prn == p));
-        return card.child(
+        return card.children(stamp).child(
             literal(
                 if excluded {
                     lang.choose(
@@ -572,17 +586,11 @@ fn correlator_card(
                 t.muted,
             )
             .wrap()
+            .transition(rune::Transition::none())
             .key("profile-gap"),
         );
     };
     let profile = track.measured();
-    let radius = profile.map_or(1., |p| p.grid.radius() as f32);
-    let measured: Vec<_> = profile
-        .into_iter()
-        .flat_map(|p| p.grid.delays().zip(&p.iq))
-        .map(|(d, [i, q])| (d as f32, i.hypot(*q)))
-        .collect();
-    let ideal = state.diagnostics.ideal_profile;
     let source = if simulated {
         lang.choose("Simulation", "模拟")
     } else {
@@ -600,29 +608,9 @@ fn correlator_card(
             lang.choose("E / P / L only", "仅 E / P / L")
         )
     };
-    let reference = text_toggle(t, "profile-ideal", lang.choose("Ideal", "理想峰"), ideal);
-    card = card.child(
-        row()
-            .center_y()
-            .flex_wrap()
-            .gap(RELATED_GAP)
-            .child(
-                literal(legend, UI_DETAIL, t.cyan)
-                    .key("profile-legend")
-                    .grow(1.),
-            )
-            .child(activate_button(reference, |s, _| {
-                s.diagnostics.ideal_profile = !s.diagnostics.ideal_profile
-            })),
-    );
     // Keep the plot and Δ ratio stationary through weak/healthy transitions.
-    let notice = (profile.is_none() || !locked).then(|| {
-        let reason = if !locked {
-            lang.choose(
-                "Unconfirmed lock · SQM unavailable",
-                "未确认锁定 · SQM 不可用",
-            )
-        } else if track.profile_limited {
+    let notice = profile.is_none().then(|| {
+        let reason = if track.profile_limited {
             lang.choose(
                 "Three taps only · 32 MiB profile limit reached",
                 "仅有三点 · 峰形已达 32 MiB 保存上限",
@@ -645,159 +633,138 @@ fn correlator_card(
         };
         literal(reason, UI_DETAIL, t.muted)
             .wrap()
-            .key("profile-reason")
+            .transition(rune::Transition::none())
+            .key(if locked {
+                "profile-reason"
+            } else {
+                "profile-grid-reason"
+            })
     });
-    let prompt = f64::from(track.prompt[0]).hypot(f64::from(track.prompt[1])) as f32;
-    let scale = measured
-        .iter()
-        .map(|v| v.1)
-        .fold(prompt, f32::max)
-        .max(track.early)
-        .max(track.late)
-        .max(f32::MIN_POSITIVE);
-    let (early, late) = (track.early / scale, track.late / scale);
-    let apex = prompt / scale;
-    let plot = canvas_with(move |[width, height], _| {
-        let mut shape = grid(width, height, 8, 4, t);
-        let x = |chips: f32| scale_x((chips / radius + 1.0) * 0.5, width);
-        let y = |value: f32| scale_y(value, 0.0, 1.05, height);
-        if ideal {
-            for i in -20..20 {
-                let a = i as f32 * 0.05;
-                let b = a + 0.028;
-                shape = shape.stroke(
-                    [[x(a), y(1. - a.abs())], [x(b), y(1. - b.abs())]],
-                    1.3,
-                    t.muted,
-                );
-            }
-        }
-        if !measured.is_empty() {
-            let line: Vec<_> = measured
-                .iter()
-                .map(|&(d, m)| [x(d), y(m / scale)])
-                .collect();
-            let mut area = line.clone();
-            area.extend([[x(radius), y(0.)], [x(-radius), y(0.)]]);
-            shape = shape
-                .fill(area, t.cyan.alpha(0.09))
-                .stroke(line.clone(), 1.65, t.cyan);
-            for [a, b] in line {
-                shape = shape.fill(circle(a, b, 1.9), t.cyan);
-            }
-        }
-        for offset in [-spacing, spacing] {
-            shape = shape.stroke(
-                vec![[x(offset), PLOT_PAD], [x(offset), height - PLOT_PAD]],
-                1.0,
-                t.border,
-            );
-        }
-        let points = [
-            (-spacing, early, t.amber),
-            (0.0, apex, t.cyan),
-            (spacing, late, t.amber),
-        ];
-        for (chips, value, ink) in points {
-            shape = shape
-                .fill(circle(x(chips), y(value), 6.0), t.panel)
-                .fill(circle(x(chips), y(value), 4.0), ink);
-        }
-        shape
-    })
-    .key("correlator-plot")
-    .w_full()
-    .h(if state.diagnostics.single_tracking.active {
-        158.
+    let height = if state.diagnostics.single_tracking.active {
+        (state.tracking_viewport_height - 338.).clamp(168., 280.)
     } else {
         plot_heights(state.tracking_viewport_height, t.stacked()).1
-    });
+    };
+    let plot = peak::plot(t, track, spacing, height, state.diagnostics.ideal_profile);
+    let [i, q] = track.prompt.map(f64::from);
+    let prompt = i.hypot(q);
     let total = track.early + track.late;
     let [delta_ratio, delta, ratio] = if locked { track.sqm() } else { [None; 3] };
     let normalization = lang.choose("Magnitude / peak", "幅度 / 峰值");
-    let reference = if ideal {
-        lang.choose(" · dashed ideal", " · 虚线为理想峰")
-    } else {
-        ""
+    let formula = "Δ ratio = (|E| − |L|) / |P|";
+    let direction = match delta_ratio {
+        Some(d) if d > 0. => lang.choose("Early stronger", "超前支路较强"),
+        Some(d) if d < 0. => lang.choose("Late stronger", "滞后支路较强"),
+        Some(_) => lang.choose("Equal magnitudes", "两侧幅度相同"),
+        None if locked => lang.choose("Prompt missing or near zero", "即时支路缺测或接近零"),
+        None => lang.choose("Unconfirmed · SQM unavailable", "未确认锁定 · SQM 不可用"),
     };
-    card.child(plot)
+    let asymmetry = row()
+        .center_y()
+        .justify_between()
+        .flex_wrap()
+        .gap(CONTROL_GAP)
         .child(
             row()
-                .justify_between()
-                .px(7.0)
-                .child(label(format!("−{radius} chip"), MONO, t.muted))
-                .child(label("E ← 0 → L", MONO, t.quiet))
-                .child(label(format!("+{radius} chip"), MONO, t.muted)),
-        )
-        .child(
-            row()
+                .key("profile-delta-ratio")
+                .h(22.)
+                .center_y()
                 .gap(RELATED_GAP)
-                .child(stat(t, "Δ ratio", signed(delta_ratio, 4, "")).key("profile-delta-ratio"))
-                .child(stat(t, "Delta (I)", signed(delta, 4, "")))
-                .child(stat(t, "Ratio (I)", signed(ratio, 4, ""))),
-        )
-        .children(notice)
-        .child(
-            literal(
-                format!("{normalization} · E/L ±{spacing:.2} chip{reference}"),
-                UI_DETAIL,
-                t.muted,
-            )
-            .wrap(),
-        )
-        .child(
-            row()
-                .gap(RELATED_GAP)
-                .child(stat(t, "PROMPT", format!("{prompt:.0}")))
-                .child(stat(t, "EARLY", format!("{:.0}", track.early)))
-                .child(stat(t, "LATE", format!("{:.0}", track.late))),
-        )
-        .child(
-            row()
-                .gap(RELATED_GAP)
-                .child(stat(
-                    t,
-                    "(E−L)/(E+L)",
-                    if total > 0.0 {
-                        format!("{:+.3}", (track.early - track.late) / total)
-                    } else {
-                        "—".into()
-                    },
-                ))
-                .child(stat(
-                    t,
-                    "DLL ERROR",
-                    signed(
-                        Some(f64::from(track.dll_error)).filter(|v| v.is_finite()),
-                        3,
-                        " chip",
-                    ),
-                ))
-                .child(stat(
-                    t,
-                    "PLL LOCK",
-                    number(
-                        Some(f64::from(track.pll_lock)).filter(|v| v.is_finite()),
-                        2,
-                        "",
-                    ),
-                )),
-        )
-        .child(
-            literal(
-                if locked && delta_ratio.is_none() {
-                    lang.choose(
-                        "Δ ratio unavailable · Prompt missing or near zero",
-                        "Δ ratio 不可用 · Prompt 缺测或接近零",
+                .help(formula)
+                .child(label("Δ ratio", NAV_DETAIL, t.ink))
+                .child(
+                    literal(
+                        signed(delta_ratio, 4, ""),
+                        KEY_READING,
+                        if delta_ratio.is_some() {
+                            t.cyan
+                        } else {
+                            t.quiet
+                        },
                     )
-                } else {
-                    "Δ ratio = (|E| − |L|) / |P|"
-                },
-                UI_DETAIL,
-                t.muted,
-            )
-            .wrap(),
+                    .key("profile-delta-value")
+                    .w(78.),
+                ),
         )
+        .child(
+            literal(
+                direction,
+                NAV_DETAIL,
+                if locked { t.muted } else { t.amber },
+            )
+            .transition(rune::Transition::none())
+            .key(if locked {
+                "profile-direction"
+            } else {
+                "profile-reason"
+            }),
+        );
+    let equal = |name, value| stat(t, name, value).w(0.);
+    let taps = row()
+        .gap(RELATED_GAP)
+        .child(equal("EARLY", format!("{:.0}", track.early)))
+        .child(equal("PROMPT", format!("{prompt:.0}")))
+        .child(equal("LATE", format!("{:.0}", track.late)));
+    let ratios = row()
+        .gap(RELATED_GAP)
+        .child(equal("Delta (I)", signed(delta, 4, "")))
+        .child(equal("Ratio (I)", signed(ratio, 4, "")))
+        .child(equal(
+            "(E−L)/(E+L)",
+            if total > 0. {
+                format!("{:+.3}", (track.early - track.late) / total)
+            } else {
+                "—".into()
+            },
+        ));
+    let metric = |name, value| {
+        row()
+            .center_y()
+            .gap(RELATED_GAP)
+            .child(label(name, READING_LABEL, t.quiet))
+            .child(reading(t, value, t.ink))
+    };
+    let loops = row()
+        .justify_between()
+        .flex_wrap()
+        .gap(RELATED_GAP)
+        .child(metric(
+            "DLL ERROR",
+            signed(
+                Some(f64::from(track.dll_error)).filter(|v| v.is_finite()),
+                3,
+                " chip",
+            ),
+        ))
+        .child(metric(
+            "PLL LOCK",
+            number(
+                Some(f64::from(track.pll_lock)).filter(|v| v.is_finite()),
+                2,
+                "",
+            ),
+        ));
+    // Remove the entire measurement group at a gap. A fading Δ ratio or legend
+    // would otherwise refer to the previous window under the new timestamp.
+    let measurements = col()
+        .key("profile-measurements")
+        .transition(rune::Transition::none())
+        .gap(RELATED_GAP)
+        .child(peak::legend(state, t, legend, profile.is_some()))
+        .child(plot)
+        .child(asymmetry)
+        .children(notice)
+        .child(literal(
+            format!("{normalization} · E/L ±{spacing:.2} chip"),
+            UI_DETAIL,
+            t.quiet,
+        ))
+        .child(divider(t))
+        .child(taps)
+        .child(ratios)
+        .child(loops)
+        .child(divider(t));
+    card.child(measurements).children(stamp)
 }
 
 fn constellation_card(prn: Option<u8>, trail: Vec<[f32; 2]>, t: Theme) -> El {
