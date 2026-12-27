@@ -38,6 +38,10 @@ pub(super) fn field(state: &State, field: Field) -> Option<String> {
                 Field::MinCn0 => "0–80 dB-Hz",
                 Field::Probation => "1–1000 ms",
                 Field::Pvt => "1–60000 ms",
+                Field::Week => l.choose(
+                    "0–65535 · Enter a full GPS week within 511 weeks of the recording to resolve the 10-bit week. Leave blank if unknown.",
+                    "0–65535 · 输入与录制日期相差不超过 511 周的完整 GPS 周号，用于展开 10 位广播周号。未知时留空。",
+                ),
                 _ => return None,
             }
             .into(),

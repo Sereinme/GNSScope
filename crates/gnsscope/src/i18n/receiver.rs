@@ -161,6 +161,7 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "Search" => "搜索范围",
         "Doppler" => "多普勒",
         "PVT interval" | "pvt interval" => "定位间隔",
+        "GPS reference week" | "gps reference week" => "GPS 参考周",
         "Hatch  /  Kalman" => "Hatch / 卡尔曼",
         "Short or single-channel runs are for signal inspection. Use all PRNs and a longer recording for a position fix." => {
             "短时或单星运行适合信号检查。定位请使用全部 PRN 和更长的录制文件。"

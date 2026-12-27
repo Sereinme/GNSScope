@@ -151,13 +151,15 @@ class QaTests(unittest.TestCase):
         iq = self.root / 'File_L1C(A).dat'
         iq.touch()
         ini = iq.with_suffix('.ini')
-        args = ['--plan', 'replay', '--binary', sys.executable]
+        args = ['--plan', 'replay', 'l1-clock', '--binary', sys.executable]
         with patch.object(sys, 'platform', 'darwin'), patch.object(common, 'LABSAT', self.root), \
                 patch('sys.stdout', new_callable=io.StringIO) as output:
             self.assertEqual(qa.main(args), 2)
             self.assertIn('File_L1C(A).ini', output.getvalue())
+            self.assertIn('l1-clock missing', output.getvalue())
             ini.write_bytes(b'wrong format')
             self.assertEqual(qa.main(args), 1)
+            self.assertIn('l1-clock failed', output.getvalue())
             with patch.object(common, 'LABSAT_L1_INI_SHA256', common.digest(ini)):
                 self.assertEqual(qa.main(args), 0)
         self.assertFalse(common.QA_ROOT.exists())

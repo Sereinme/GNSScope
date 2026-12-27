@@ -14,6 +14,7 @@ mod l2c_view;
 pub(crate) use context_menu::ContextMenu;
 pub(crate) mod diagnostics;
 mod draft;
+mod fix_time;
 mod icons;
 use icons::{HELP_DELAY, Icon, command_key, icon_button};
 mod launch;

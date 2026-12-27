@@ -1,5 +1,7 @@
 use gnss_core::io::IqFormat;
-use gnss_core::pvt::{PvtCandidateDisposition, PvtEpochOutput, UtcDateTime};
+use gnss_core::pvt::{
+    PvtCandidateDisposition, PvtEpochOutput, continuous::WeekAmbiguity, gps_time_to_utc,
+};
 use gnss_core::receiver::{ReceiverChannelState, StreamingPvtRunner, StreamingTrackingUpdate};
 use rustfft::num_complex::Complex;
 use serde::{Deserialize, Serialize};
@@ -84,6 +86,10 @@ pub struct Position {
     pub pdop: Option<f64>,
     pub used: usize,
     pub gps_week: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gps_week_mod_1024: Option<u16>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub week_conflict: bool,
     pub gps_time: Option<f64>,
     /// Receiver-fixed Cartesian position [m].
     #[serde(default)]
@@ -563,6 +569,11 @@ impl Telemetry {
                 pdop: finite(fix.quality.pdop).filter(|value| *value > 0.0),
                 used: fix.quality.n_sats,
                 gps_week: fix.time.gps_week,
+                gps_week_mod_1024: match fix.time.week_ambiguity {
+                    Some(WeekAmbiguity::Truncated(week)) => Some(week),
+                    _ => None,
+                },
+                week_conflict: fix.time.week_ambiguity == Some(WeekAmbiguity::Conflict),
                 gps_time: fix.time.corrected_gps_time_sow.and_then(finite),
                 ecef: finite3(fix.ecef),
                 hdop: finite(fix.quality.hdop).filter(|value| *value > 0.0),
@@ -572,7 +583,11 @@ impl Telemetry {
                 residual_rms_m: finite(fix.quality.residual_rms_m),
                 clock_bias_s: finite(fix.time.receiver_clock_bias_s),
                 age_ms: extras.pvt_age_ms,
-                utc: fix.time.utc.as_ref().map(format_utc),
+                utc: fix
+                    .time
+                    .gps_week
+                    .zip(fix.time.corrected_gps_time_sow)
+                    .and_then(|(week, sow)| utc_stamp(week, sow)),
             })
         });
         let residuals = pvt
@@ -745,11 +760,14 @@ fn disposition_label(value: PvtCandidateDisposition) -> &'static str {
     }
 }
 
-fn format_utc(utc: &UtcDateTime) -> String {
-    format!(
+/// Round on the continuous GPS scale so milliseconds carry through midnight
+/// and the leap second before formatting the calendar fields.
+pub(crate) fn utc_stamp(week: u16, sow: f64) -> Option<String> {
+    let (_, utc) = gps_time_to_utc(week, (sow * 1000.).round() / 1000.)?;
+    Some(format!(
         "{:04}-{:02}-{:02} {:02}:{:02}:{:06.3}",
         utc.year, utc.month, utc.day, utc.hour, utc.minute, utc.second
-    )
+    ))
 }
 
 fn finite(value: f64) -> Option<f64> {

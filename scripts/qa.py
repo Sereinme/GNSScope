@@ -117,6 +117,7 @@ def catalog(args, out):
         'windows-frame': desktop('windows-frame', 'windows-frame', mac=False, output='--output-dir',
                                  files=(qa.ROOT / 'packaging/windows/GNSScope.ico',)),
         'replay': desktop('replay', 'replay-interaction', files=(l1, l1.with_suffix('.ini'))),
+        'l1-clock': desktop('l1-clock', 'l1-clock', files=(l1, l1.with_suffix('.ini'))),
         'profile': desktop('profile', 'tracking-profile', '--library', args.profile_library, files=(args.profile_library,)),
         'signals': desktop('signals', 'signal-replay', files=(*legacy, l2.with_suffix('.ini'))),
         'workspace': desktop('workspace', 'u3-workspace', '--library', library, files=(library,)),
@@ -270,7 +271,7 @@ def prerequisites(name, check, planned=()):
             qa.checkpointed(path)
     if name in ('workspace', 'exports'):
         qa.four_run_digest(check.files[0])
-    if name == 'replay':
+    if name in ('replay', 'l1-clock'):
         qa.replay_metadata(check.files[0])
     if name == 'upgrade':
         db = check.files[0].resolve()

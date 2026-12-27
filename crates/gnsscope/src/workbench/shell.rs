@@ -1670,6 +1670,7 @@ mod tests {
                 "l2c-position",
                 "l2c-velocity",
                 "l2c-time",
+                "l2c-utc",
                 "l2c-dop",
                 "l2c-g28",
                 "l2c-export",

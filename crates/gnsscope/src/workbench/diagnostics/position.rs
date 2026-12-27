@@ -312,13 +312,14 @@ fn cursor_card(
         return card.child(missing(t, earlier));
     };
     let age = telemetry.and_then(pvt_age);
-    // Reserve the same column width as the Overview PVT readout. A UTC stamp
-    // with milliseconds needs 23 monospaced characters on a single line.
+    // Reserve 23 monospaced characters for UTC and up to 26 for a GPS
+    // reading with an explicit 10-bit week marker.
     const TIME_WIDTH: f32 = 176.;
-    let gps = match (fix.gps_week, fix.gps_time) {
-        (Some(week), Some(sow)) => format!("wk {week} {sow:.3} s"),
-        (None, Some(sow)) => format!("SOW {sow:.3} s"),
-        _ => "—".into(),
+    let time = crate::workbench::fix_time::FixTime::at(telemetry);
+    let gps_width = if time.gps.chars().count() > 23 {
+        200.
+    } else {
+        TIME_WIDTH
     };
     card.child(
         row()
@@ -398,9 +399,14 @@ fn cursor_card(
         row()
             .flex_wrap()
             .gap(RELATED_GAP)
-            .child(stat(t, "GPS", gps).key("position-gps").min_w(TIME_WIDTH))
             .child(
-                stat(t, "UTC", fix.utc.as_deref().unwrap_or("—"))
+                stat(t, "GPS", time.gps)
+                    .key("position-gps")
+                    .min_w(gps_width),
+            )
+            .child(
+                stat(t, "UTC", time.utc)
+                    .help(time.help)
                     .key("position-utc")
                     .min_w(TIME_WIDTH),
             ),
