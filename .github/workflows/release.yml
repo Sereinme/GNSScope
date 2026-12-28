@@ -15,7 +15,50 @@ env:
   CARGO_TARGET_DIR: ${{ github.workspace }}/target
 
 jobs:
+  visual:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/qa/089-visual'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+        percent: [100, 125, 150, 200]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: gnsscope-${{ runner.os == 'Windows' && 'windows' || 'linux' }}-x86_64
+          github-token: ${{ github.token }}
+          run-id: 52260073103
+          path: ${{ runner.temp }}/candidate
+      - name: Set up Linux rasterization and CJK fonts
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk libx11-xcb1 libxkbcommon-x11-0 libvulkan1 mesa-vulkan-drivers libgl1-mesa-dri
+      - name: Inspect all analysis and settings pages
+        env:
+          GNSSCOPE_TEST_HOST: ${{ runner.environment }}
+        run: python -X utf8 -B scripts/visual-pages.py ${{ matrix.percent }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: visual-${{ matrix.os }}-${{ matrix.percent }}
+          path: |
+            target/qa/visual/**/*.json
+            target/qa/visual/**/*.png
+            target/qa/visual/**/*.log
+          retention-days: 7
+          if-no-files-found: error
+
   version:
+    if: github.ref != 'refs/heads/qa/089-visual'
     name: Check Rune release version
     runs-on: ubuntu-24.04
     outputs:
