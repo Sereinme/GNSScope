@@ -229,18 +229,20 @@ def modal(title,path=None,deny=False):
             labels=[v['name'] for v in items if v['name']]
             log('native-refusal',title=describe(reply),labels=labels)
             assert any(word in ' '.join(labels).lower() for word in ('permission','access','denied','write','administrator','privilege'))
-            no,=[i for i in items if i['role']=='ControlType.Button' and i['name']=='No' and i['enabled']]
-            assert 'Documents folder' in ' '.join(labels)
-            pos=w.POINT(*no['center'])
-            def valid():
-                target=w.HWND(user.WindowFromPoint(pos))
-                return owned(target) and (target.value==reply.value or user.IsChild(reply,target))
-            assert valid() and user.SetCursorPos(pos.x,pos.y)
-            time.sleep(.12)
-            assert valid()
-            send(reply,[Input(0,Payload(mouse=Mouse(flags=i))) for i in (2,4)])
-            log('declined',button=no['name'],center=no['center'])
+            assert 'Documents folder' in ' '.join(labels) and {'Yes','No'} <= set(labels)
+            def enabled_no():
+                assert user.GetForegroundWindow()==reply.value and owned(reply)
+                reader.stdin.write(str(reply.value)+'\n')
+                reader.stdin.flush()
+                controls=json.loads(reader.stdout.readline())
+                choices=[i for i in controls if i['name']=='No' and i['enabled']]
+                return choices[0] if len(choices)==1 else None
+            log('choices',items=[i for i in items if i['name'] in ('Yes','No')])
+            no=frame.wait_for(app,enabled_no,'enabled No option')
+            log('enabled-no',item=no)
+            keys(reply,18,ord('N'))
             dest=await_window(lambda h:h.value in (hwnd.value,panel.value) and user.IsWindowEnabled(h),'dismiss refusal')
+            log('declined',button=no['name'],returned=describe(dest))
             if dest.value==panel.value:
                 keys(panel,27)
             refused=True
