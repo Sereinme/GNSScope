@@ -212,8 +212,51 @@ def modal(title,path=None):
         log('typed',matches=text(field)==str(path),name=Path(text(field)).name)
         assert editor().value==field.value and text(field)==str(path)
         keys(panel,13)
-    await_window(lambda h: h.value==hwnd.value and not user.IsWindowVisible(panel),'restore workbench focus')
-    log('returned',title=title,accepted=bool(path))
+    def focused(h):
+        if h.value!=hwnd.value or user.IsWindow(panel) or not user.IsWindowEnabled(h):return False
+        info=ThreadInfo(size=c.sizeof(ThreadInfo))
+        return (user.GetGUIThreadInfo(owned(h),c.byref(info)) and info.focus==hwnd.value and
+                not any(user.GetAsyncKeyState(k)&0x8000 for k in (13,17,27)))
+    await_window(focused,'restore workbench focus')
+    log('returned',title=title,accepted=bool(path),focused=True)
+
+
+def drag(paths):
+    assert all(p.parent==data and p.is_file() for p in paths)
+    src=subprocess.Popen(['powershell.exe','-NoProfile','-NonInteractive','-Sta','-File',
+                          Path(__file__).with_name('picker-source.ps1'),*paths],stdout=subprocess.PIPE,encoding='ascii')
+    try:
+        source=w.HWND(int(src.stdout.readline()))
+        pid=w.DWORD()
+        user.GetWindowThreadProcessId(source,c.byref(pid))
+        assert pid.value==src.pid
+        start=w.POINT(60,24)
+        end=w.POINT(420,250)
+        assert user.ClientToScreen(source,c.byref(start)) and user.ClientToScreen(hwnd,c.byref(end))
+        assert user.WindowFromPoint(start)==source.value and user.WindowFromPoint(end)==hwnd.value and owned(hwnd)
+        assert user.SetCursorPos(start.x,start.y)
+        time.sleep(.2)
+        def button(flags):
+            packet=Input(0,Payload(mouse=Mouse(flags=flags)))
+            assert user.SendInput(1,c.byref(packet),c.sizeof(Input))==1
+        assert user.WindowFromPoint(start)==source.value
+        button(2)
+        try:
+            time.sleep(.25)
+            for i in range(1,26):
+                assert user.SetCursorPos(start.x+(end.x-start.x)*i//25,start.y+(end.y-start.y)*i//25)
+                time.sleep(.035)
+            time.sleep(.3)
+            assert user.WindowFromPoint(end)==hwnd.value and owned(hwnd)
+        finally:
+            button(4)
+        reply=src.communicate(timeout=10)[0].strip()
+        log('drag',files=[p.name for p in paths],result=reply)
+        assert src.returncode==0 and reply=='Copy'
+    finally:
+        if src.poll() is None:
+            src.kill()
+            src.wait()
 
 
 def run():
@@ -225,6 +268,7 @@ def run():
     observe('replay-cancel',lambda s,n: 'timeline-annotations' in s and 'clear-draft' not in s)
     keys(hwnd,17,ord('E'))
     modal(export)
+    observe('save-cancel',lambda s,n:'timeline-annotations' in s and 'T + 4.000 s' in n)
     assert list(root.glob('*.csv')) == [root/'reference.csv']
     out = root/'观测 数据.csv'
     keys(hwnd,17,ord('E'))
@@ -248,6 +292,8 @@ def run():
             if error:
                 return not s['start-analysis']['enabled'] and 'draft-error' in s and error in s['draft-error']['name']
             return (s['start-analysis']['enabled'] and not {'signal-selector','draft-error'} & s.keys() and
+                    not s['signal-readout']['focusable'] and 'INI' in s['signal-readout']['name'] and
+                    (band!='GPS-L5' or s['l5-policy-value']['name']=='Strict') and
                     band in names and 'LabSat 4 INI' in names and ('l2c-cm-diagnostic' in s)==(band=='GPS-L2C'))
         state = observe(label,check)
         assert state['open-iq']['enabled'] and state['clear-draft']['enabled']
@@ -267,6 +313,11 @@ def run():
     state = observe('clear-again',lambda s,n:'clear-draft-confirm' in s)
     click(state['clear-draft-confirm'])
     observe('cleared',empty)
+    drag([l2.with_suffix('.ini'),l2])
+    observe('drop-pair',lambda s,n:l2.name in n and 'GPS-L2C' in n and 'l2c-cm-diagnostic' in s and s['start-analysis']['enabled'])
+    drag([l5])
+    observe('drop-replace',lambda s,n:l5.name in n and 'GPS-L5' in n and 'l2c-cm-diagnostic' not in s and
+            'l5-policy-value' in s and s['l5-policy-value']['name']=='Strict' and s['start-analysis']['enabled'])
 
 
 l2 = fixture('实测界面 L2C.dat',10230000,1227600000,818400)
