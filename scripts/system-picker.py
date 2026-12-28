@@ -165,6 +165,7 @@ def click(item):
 
 def observe(stage, predicate):
     end = time.monotonic()+18
+    last = None
     while True:
         assert app.poll() is None
         reader.stdin.write('tree\n')
@@ -175,7 +176,10 @@ def observe(stage, predicate):
         keyed = {r['key']:r for r in items if r['key']}
         names = {r['name'] for r in items}
         focus = [r['key'] for r in items if r['focused']]
-        ok = predicate(keyed,names)
+        matched = predicate(keyed,names)
+        current = [r for r in items if r['role']!='ControlType.ToolTip']
+        ok = matched and current==last
+        last = current if matched else None
         if ok or time.monotonic() > end:
             log('tree',stage=stage,matched=bool(ok),focused=focus,items=items)
             assert ok, (stage, sorted(keyed), sorted(n for n in names if n)[:65])
@@ -291,16 +295,16 @@ def run():
                 return False
             if error:
                 return not s['start-analysis']['enabled'] and 'draft-error' in s and error in s['draft-error']['name']
-            return (s['start-analysis']['enabled'] and not {'signal-selector','draft-error'} & s.keys() and
+            return (s['start-analysis']['enabled'] and 'signal-readout' in s and not {'signal-selector','draft-error'} & s.keys() and
                     not s['signal-readout']['focusable'] and 'INI' in s['signal-readout']['name'] and
-                    (band!='GPS-L5' or s['l5-policy-value']['name']=='Strict') and
+                    (band!='GPS-L5' or ('l5-policy-value' in s and s['l5-policy-value']['name']=='Strict')) and
                     band in names and 'LabSat 4 INI' in names and ('l2c-cm-diagnostic' in s)==(band=='GPS-L2C'))
         state = observe(label,check)
         assert state['open-iq']['enabled'] and state['clear-draft']['enabled']
     select('first',l2,'GPS-L2C')
     keys(hwnd,17,ord('O'))
     modal(picker)
-    state = observe('change-cancel',lambda s,n: l2.name in n and 'GPS-L2C' in n and 'l2c-cm-diagnostic' in s and s['start-analysis']['enabled'])
+    state = observe('change-cancel',lambda s,n: l2.name in n and 'GPS-L2C' in n and {'l2c-cm-diagnostic','start-analysis'}<=s.keys() and s['start-analysis']['enabled'])
     select('replace',l5,'GPS-L5')
     select('odd-iq',odd,error='complete IQ pairs')
     select('wrong-file',l2.with_suffix('.ini'),error='beside the INI')
@@ -314,10 +318,10 @@ def run():
     click(state['clear-draft-confirm'])
     observe('cleared',empty)
     drag([l2.with_suffix('.ini'),l2])
-    observe('drop-pair',lambda s,n:l2.name in n and 'GPS-L2C' in n and 'l2c-cm-diagnostic' in s and s['start-analysis']['enabled'])
+    observe('drop-pair',lambda s,n:l2.name in n and 'GPS-L2C' in n and {'l2c-cm-diagnostic','start-analysis'}<=s.keys() and s['start-analysis']['enabled'])
     drag([l5])
     observe('drop-replace',lambda s,n:l5.name in n and 'GPS-L5' in n and 'l2c-cm-diagnostic' not in s and
-            'l5-policy-value' in s and s['l5-policy-value']['name']=='Strict' and s['start-analysis']['enabled'])
+            {'l5-policy-value','start-analysis'}<=s.keys() and s['l5-policy-value']['name']=='Strict' and s['start-analysis']['enabled'])
 
 
 l2 = fixture('实测界面 L2C.dat',10230000,1227600000,818400)
