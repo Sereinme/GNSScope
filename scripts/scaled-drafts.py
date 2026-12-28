@@ -18,18 +18,18 @@ def unpack(before=False):
     package = Path(os.environ['RUNNER_TEMP'])/('before' if before else 'candidate')
     if sys.platform == 'win32':
         src = package/'GNSScope-v0.8.9-windows-x86_64-portable.zip'
-        assert digest(src)=='2f42a3c32cab1b75272f9012213638210ef2a704d91651fc469b0711297ee788'
+        assert digest(src)=='13e0473b7c044d75ca0fbe19eef670646ea10eee2bb9e60fc4ed514955581323'
         with zipfile.ZipFile(src) as z:
             z.extractall(package/'portable')
         exe = package/'portable/GNSScope.exe'
-        assert digest(exe)=='c2698ac9eeaa318dcf7edbf421bb11057fc366eeb2eac402b5d72bd5f49fb892'
+        assert digest(exe)=='5b24d21a1b1aa789531b82505f3fbb6493bbfe17a08a2ad2799e51acf68d02d3'
     else:
         assert sys.platform == 'linux'
         src = package/'GNSScope-v0.8.9-linux-x86_64.deb'
-        assert digest(src)==('20803e1cd1a1254ec9c9576a1bb226924861d88edae32d23264ed229e87be38e' if before else '1645af2edd57af1f10ec826cb0981a6639d57b47023176f728346095756e43d3')
+        assert digest(src)==('20803e1cd1a1254ec9c9576a1bb226924861d88edae32d23264ed229e87be38e' if before else '224cf035e2db5a53f57bd504c5a7a07f3ec7200abce1281925d8b24e47b95de6')
         subprocess.run(['dpkg-deb','--extract',src,package/'extracted'],check=True)
         exe = package/'extracted/usr/bin/gnsscope'
-        assert digest(exe)==('7d8e705705ad1430a6ba9d4645f9f74eff8dda080509b337818fcebc1e3f9115' if before else '4cf42556e5d51ac121b7cc7a55dab6af0c23dafb493f07ac113751df5526a300')
+        assert digest(exe)==('7d8e705705ad1430a6ba9d4645f9f74eff8dda080509b337818fcebc1e3f9115' if before else 'b53e360fedb345357e5f6ade17ee3ef1b6cba6611c69b5c9a46eb04204a40d6b')
         if before:return exe
         os.environ['XDG_RUNTIME_DIR'] = str(out/'xdg')
         (out/'xdg').mkdir(mode=0o700)
@@ -180,6 +180,45 @@ def keyboard(exe,db,scale,lang,size,before=False):
     return dict(views=len(focus),image=digest(path/'l1.png'),group=group,first=a,last=b)
 
 
+def sidebars(exe,db,scale,lang,size):
+    w,h=size
+    path=db.parent/str(w)/'restore'
+    path.mkdir()
+    start=(['nav-runs'] if w<1080 else [])+['new-analysis',draft.drop(draft.L1),'signal-l1c']
+    steps=start+[dict(type='key',name=k,cmd=True,ctrl=sys.platform!='darwin') for k in 'ibbi']
+    events=[dict(dict(type='tap',key=k,wait_s=20) if isinstance(k,str) else k,t=.25+i*.75) for i,k in enumerate(steps)]
+    ui.save(path/'script.json',wait_for_inspection(events))
+    args=[exe,'--size',f'{w}x{h}','--scale',str(scale),'--fps','4','--settle','--script','script.json',
+          '--at',str(len(events)*.75+.5),'--tree','tree.json','--tree-at',','.join(str(e['t']+.5) for e in events[-5:-1]),'--snap','restored.png']
+    if sys.platform=='darwin':args.append('--chrome')
+    with (path/'render.log').open('xb') as log:
+        subprocess.run(args,cwd=path,env=dict(os.environ,GNSSCOPE_RUNE_LIBRARY=str(db),GNSSCOPE_SPLASH='0'),
+                       stdout=log,stderr=log,check=True,timeout=170)
+    wide=w>=1080
+    states=[]
+    for i,(left,right) in enumerate([(wide,True),(wide,False),(not wide,False),(wide,False),(wide,True)]):
+        t=json.loads((path/('tree.json' if i==4 else f'tree.{i}.json')).read_bytes())
+        assert not t['warnings'] and t['scale']==scale and all(abs(x-y)<1 for x,y in zip(t['viewport'],size))
+        keys=ui.screen(t)
+        ax={v['key']:v for v in draft.accessible(t['accessibility']) if v.get('key')}
+        for key,dock,shown in [('nav-runs','runs-dock',left),('nav-config','configuration-dock',right)]:
+            assert (dock in keys)==shown,(i,dock,list(k for k in keys if k.endswith('-dock')))
+            button=ax[key]
+            assert button['role']=='button' and button['name']==keys[key]['label']
+            assert ('expanded' if shown else 'collapsed') in button['states']
+            assert ('collapse' if shown else 'expand') in button['actions']
+            assert (dock in button.get('controls',[]))==shown
+            if shown:assert draft.inside(keys[dock],keys['workbench'])
+        if right:
+            assert keys['draft-source']['text']==draft.L1.name and keys['signal-l1c']['itemSelected']
+            assert 'checked' in ax['signal-l1c']['states'] and 'unchecked' in ax['signal-l1ca']['states']
+            assert 'signal-l1c-selection' in keys and 'signal-l1ca-selection' not in keys
+            draft.verify(t,draft.L1,lang=='zh')
+        states.append({k:keys[k]['rect'] for k in ('configuration-dock','runs-dock','analysis-dock','signal-l1c','draft-scroll') if k in keys})
+    assert states[0]==states[4] and states[1]==states[3]
+    return dict(views=len(states),states=states,image=digest(path/'restored.png'))
+
+
 def run(exe,scale,styles=('zh-light','en-dark','en-light','zh-dark'),data=None,previous=None):
     if data is None:data=inputs()
     before={f.name:digest(f) for f in data.iterdir()}
@@ -195,6 +234,7 @@ def run(exe,scale,styles=('zh-light','en-dark','en-light','zh-dark'),data=None,p
                 report['good'][name]=render(exe,db,scale,lang,theme,size,size[0]==744)
                 if size[0]!=744:
                     report['good'][name]['keys']=keyboard(exe,db,scale,lang,size)
+                    report['good'][name]['restore']=sidebars(exe,db,scale,lang,size)
                     if previous:report['good'][name]['before']=keyboard(previous,db,scale,lang,size,True)
             except Exception:
                 report['errors'][name]=traceback.format_exc()
