@@ -46,7 +46,7 @@ Median of three full receiver runs on an Apple M5 Pro with four workers, excludi
 
 [Download GNSScope](https://github.com/Sereinme/GNSScope/releases/latest) and open the built-in simulation. Select **G16**, then click **Confirmed loss** at **5.2 s**. Watch the tracked count drop from eight to seven. Jump to **Lock restored** at **6.4 s** and [inspect the gap in Tracking](GUIDE.md#try-it-without-an-iq-file).
 
-Choose **New analysis** and drop in raw samples or a [LabSat 4 .LS4 recording](GUIDE.md#import-a-labsat-4-recording). GNSScope processes one signal family per run on your computer. [Version 0.8.8](docs/releases/v0.8.8.md) gives all five signals the same configuration layout. For B1I and L1C, you can now select Int16 LE or real IF and tune the receiver.
+Choose **New analysis** and drop in raw samples or a [LabSat 4 .LS4 recording](GUIDE.md#import-a-labsat-4-recording). In [0.8.9](docs/releases/v0.8.9.md#english), the picker opens with no file selected. Choose **Continue draft** to [resume an edit](GUIDE.md#start-or-continue-a-draft) in the same window. GNSScope processes one signal family per run on your computer.
 
 To see when a fix occurred, open **Overview**. If GPS L1 C/A shows **Need reference week**, choose **PVT → Week source → Recording date**, enter an approximate date and run again. [Read the GPS week and UTC](GUIDE.md#read-the-gps-week-and-utc)
 
@@ -72,4 +72,4 @@ With stable Rust and Git installed, run from the repository root.
 cargo run --release --locked
 ```
 
-[Installation](GUIDE.md#run-the-workbench) · [Backup and rollback](GUIDE.md#back-up-and-roll-back) · [Release checks](docs/validation/0.8.8/README.md#public-release--正式发布) · [Run QA](docs/qa.md) · [Receiver source](crates/gnss-core/) · [Roadmap](docs/roadmap.md)
+[Installation](GUIDE.md#run-the-workbench) · [Backup and rollback](GUIDE.md#back-up-and-roll-back) · [Release checks](docs/validation/0.8.9/README.md) · [Run QA](docs/qa.md) · [Receiver source](crates/gnss-core/) · [Roadmap](docs/roadmap.md)

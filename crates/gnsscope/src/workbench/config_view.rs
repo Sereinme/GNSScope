@@ -1,10 +1,10 @@
 use super::sidebar::{self, DOCK_TITLE, ROW_GAP, ROW_LABEL, SECONDARY};
 use super::{
     CONTROL_SIZE, ITEM_GAP, Icon, MONO, RELATED_GAP, TITLE, Theme, UI_BODY, UI_DETAIL,
-    activate_button, button, command_key, icon_button, label, literal, readout_row, scroll_pane,
-    segment_bar, text_segment,
+    activate_button, activate_choice, button, icon_button, label, literal, readout_row,
+    scroll_pane, segment_bar, text_segment,
 };
-use crate::config::{Draft, Field, L5Policy, ProfileGrid, Settings, Signal};
+use crate::config::{Field, L5Policy, ProfileGrid, Settings, Signal};
 use crate::receiver::Source;
 use crate::{Outcome, Selection, State, i18n};
 use gnss_core::{acquisition::SearchProfile, io::IqFormat, receiver::CnavQuality};
@@ -15,7 +15,7 @@ mod inspector;
 mod policy;
 mod week;
 
-pub(super) fn view(state: &State, t: Theme, draft_visible: bool) -> El {
+pub(super) fn view(state: &State, t: Theme, draft_visible: bool, dock_width: f32) -> El {
     let editing = matches!(state.selection, Selection::Draft);
     let settings = state.shown_settings();
     let run = state.display_run().filter(|_| settings.l1ca());
@@ -36,12 +36,21 @@ pub(super) fn view(state: &State, t: Theme, draft_visible: bool) -> El {
     let mut footer = None;
     let mut real_if = None;
     if editing {
-        let validation = state.draft.file_settings(state.draft_path.as_deref());
+        let validation = state.recording_details().map(|(settings, _)| settings);
         if state.draft.format.is_real() {
             real_if = validation.as_ref().ok().map(super::draft::RealIf::check);
         }
         header = header.child(draft_header(state, t, draft_visible));
-        content = content.children(signal_selector(state, t));
+        if state.waiting_for_recording() {
+            return col()
+                .transition(rune::Transition::none())
+                .min_h(0.)
+                .grow(1.)
+                .child(header)
+                .child(content.grow(1.))
+                .child(draft_footer(state, t, validation.err()));
+        }
+        content = content.child(signal_selector(state, t));
         footer = Some(draft_footer(state, t, validation.err()));
     } else {
         if let Some(run) = run {
@@ -71,7 +80,13 @@ pub(super) fn view(state: &State, t: Theme, draft_visible: bool) -> El {
         } else {
             "snapshot-scroll"
         };
-        (key, parameters(state, t, settings, editing, real_if))
+        // Only parameter labels depend on dock width. The inspector checks
+        // how much space the overview has for the same PVT measurements.
+        let dock = Theme {
+            content_width: dock_width,
+            ..t
+        };
+        (key, parameters(state, dock, settings, editing, real_if))
     };
     col()
         .transition(rune::Transition::none())
@@ -438,7 +453,7 @@ fn encoding_controls(mut content: El, current: IqFormat, t: Theme) -> El {
                     .help(crate::i18n::tr(super::draft::REAL_IF_HELP))
                     .help_delay(super::HELP_DELAY);
             }
-            buttons = buttons.child(activate_button(choice, move |s, _| {
+            buttons = buttons.child(activate_choice(choice, move |s, _| {
                 if matches!(s.selection, Selection::Draft) {
                     s.draft.set_format(format);
                     s.draft_error = None;
@@ -551,35 +566,17 @@ fn draft_header(state: &State, t: Theme, draft_visible: bool) -> El {
                 .gap(ITEM_GAP)
                 .child(label("Configuration", DOCK_TITLE, t.ink).grow(1.))
                 .child(label("Draft", SECONDARY, t.amber).key("config-mode"))
-                .children((!draft_visible || state.draft_path.is_some()).then(|| {
-                    activate_button(
-                        icon_button(
-                            t,
-                            "open-iq",
-                            "Choose recording…",
-                            Icon::Folder,
-                            false,
-                            false,
-                        )
-                        .help_keys([command_key('O')]),
-                        State::open_file,
-                    )
-                }))
                 .child(activate_button(
                     icon_button(
                         t,
                         "preset-recording",
-                        "Reset recording",
+                        "Reset parameters",
                         Icon::Reset,
                         false,
                         false,
                     ),
                     |s, tx| {
-                        s.draft = Draft::default();
-                        if let Some(path) = &s.draft_path {
-                            s.draft.select_file(path);
-                        }
-                        s.draft_error = None;
+                        s.reset_recording();
                         tx.scroll_to_instant("draft-scroll", 0., 0.);
                     },
                 )),
@@ -599,9 +596,37 @@ fn draft_header(state: &State, t: Theme, draft_visible: bool) -> El {
             .truncate_middle()
             .help_when_truncated(source),
         );
-    if state.draft.has_metadata() {
+    if !state.waiting_for_recording() && state.draft.has_metadata() {
         header =
             header.child(label(state.draft.recording_label(), SECONDARY, t.quiet).px(RELATED_GAP));
+    }
+    if !draft_visible {
+        header = if state.draft_path.is_some() {
+            // The INI label can arrive one frame after the controls gain focus.
+            header.child(super::draft::file_actions(t).key("draft-file-actions"))
+        } else {
+            header
+                .child(
+                    row()
+                        .center_y()
+                        .gap(RELATED_GAP)
+                        .child(super::draft::choose(t, false, true))
+                        .child(
+                            literal(
+                                state
+                                    .ui
+                                    .language
+                                    .choose("or drop a recording here", "或将录制文件拖到这里"),
+                                SECONDARY,
+                                t.muted,
+                            )
+                            .wrap()
+                            .min_w(0.)
+                            .grow(1.),
+                        ),
+                )
+                .children(super::draft::resume(state, t))
+        };
     }
     header
 }
@@ -690,7 +715,7 @@ fn profile_controls(
     ] {
         let mut choices = segment_bar(t).role("radiogroup").label(heading);
         for (key, name, value) in items {
-            choices = choices.child(activate_button(
+            choices = choices.child(activate_choice(
                 radio(t, group, key, name, grid == value),
                 move |s, _| {
                     if matches!(s.selection, Selection::Draft) {
@@ -722,7 +747,7 @@ fn radio(t: Theme, group: &str, key: &str, title: &str, selected: bool) -> El {
     text_segment(t, group, key, &i18n::tr(title), selected).role("radio")
 }
 
-fn signal_selector(state: &State, t: Theme) -> Option<El> {
+fn signal_selector(state: &State, t: Theme) -> El {
     let choices = [
         (Signal::L1, "signal-l1ca", "L1 C/A"),
         (Signal::L1c, "signal-l1c", "L1C"),
@@ -732,29 +757,79 @@ fn signal_selector(state: &State, t: Theme) -> Option<El> {
     ];
     let mut allowed = choices
         .into_iter()
-        .filter(|(signal, _, _)| state.draft.allows_signal(*signal))
-        .peekable();
-    allowed.peek()?;
+        .filter(|(signal, _, _)| state.draft.allows_signal(*signal));
+    let Some(first) = allowed.next() else {
+        return readout_row("Signal", i18n::tr("Unavailable"), t)
+            .px(RELATED_GAP)
+            .key("signal-unavailable");
+    };
+    let Some(second) = allowed.next() else {
+        let signal = first.0;
+        let matches = state.draft.options.signal == signal
+            || (signal == Signal::L2c && state.draft.options.cm());
+        let value = signal.title();
+        let reason = state.ui.language.choose(
+            "Only this signal is available in the band specified by the recording INI.",
+            "配套 INI 指定的录制频段仅支持这一种信号。",
+        );
+        let line = readout_row(
+            if matches {
+                "Signal"
+            } else {
+                "Available signal"
+            },
+            value,
+            t,
+        )
+        .key("signal-readout")
+        .help(reason)
+        .help_delay(super::HELP_DELAY)
+        .description(reason);
+        return col()
+            .px(RELATED_GAP)
+            .gap(ITEM_GAP)
+            .child(line)
+            .children((!matches).then(|| {
+                literal(
+                    state.ui.language.choose(
+                        "Settings conflict. Reset parameters or change the file.",
+                        "配置与录制不符，请重置参数或更换文件。",
+                    ),
+                    SECONDARY,
+                    t.danger,
+                )
+                .wrap()
+                .role("status")
+            }));
+    };
+    // All five abbreviations fit the inspector. Wrapping can put L1C on a
+    // second line when fractional font metrics round the two-choice bar down.
     let mut signals = segment_bar(t)
-        .flex_wrap()
         .key("signal-selector")
         .role("radiogroup")
         .label(i18n::tr("Signal"));
-    for (signal, key, name) in allowed {
+    for (signal, key, name) in [first, second].into_iter().chain(allowed) {
         let selected = signal == state.draft.options.signal
             || (signal == Signal::L2c && state.draft.options.cm());
-        let mut choice = radio(t, "signal-selector", key, name, selected).label(signal.title());
+        let mut choice = radio(t, "signal-selector", key, name, selected)
+            .px(4.)
+            .label(signal.title());
         if !selected || signal == Signal::L1 {
             choice = choice.help(signal.title()).help_delay(super::HELP_DELAY);
         }
-        signals = signals.child(activate_button(choice, move |s, _| {
+        signals = signals.child(activate_choice(choice, move |s, _| {
             if !selected {
                 s.draft.select_signal(signal);
                 s.draft_error = None;
             }
         }));
     }
-    Some(signals)
+    row()
+        .center_y()
+        .px(RELATED_GAP)
+        .gap(ITEM_GAP)
+        .child(label("Signal", UI_BODY, t.muted).grow(1.))
+        .child(signals)
 }
 
 impl L5Policy {
@@ -837,7 +912,7 @@ fn l2c_mode(state: &State, t: Theme, current: Signal, editing: bool) -> El {
         (Signal::L2c, "l2c-positioning", positioning),
         (Signal::Cm, "l2c-cm-diagnostic", diagnostic),
     ] {
-        modes = modes.child(activate_button(
+        modes = modes.child(activate_choice(
             radio(t, "l2c-mode", key, name, current == signal),
             move |s, _| {
                 s.draft.select_signal(signal);
@@ -859,10 +934,13 @@ fn draft_footer(state: &State, t: Theme, validation_error: Option<String>) -> El
         .key("draft-footer")
         .padding(RELATED_GAP)
         .gap(RELATED_GAP);
-    if state.draft.options.signal == Signal::L1 {
+    if !state.waiting_for_recording() && state.draft.options.signal == Signal::L1 {
         footer = footer.child(examples(t));
     }
-    if state.draft.options.l5() && !state.draft.options.l5_health_policy.strict() {
+    if !state.waiting_for_recording()
+        && state.draft.options.l5()
+        && !state.draft.options.l5_health_policy.strict()
+    {
         footer = footer.child(
             literal(
                 state.ui.language.choose(
@@ -878,8 +956,13 @@ fn draft_footer(state: &State, t: Theme, validation_error: Option<String>) -> El
         );
     }
     if let Some(error) = validation_error.or_else(|| state.draft_error.clone()) {
+        let ink = if state.inspection.checking() {
+            t.muted
+        } else {
+            t.danger
+        };
         footer = footer.child(
-            label(error, SECONDARY, t.danger)
+            label(error, SECONDARY, ink)
                 .px(RELATED_GAP)
                 .key("draft-error")
                 .role("status")
@@ -931,8 +1014,12 @@ fn examples(t: Theme) -> El {
             .help_delay(super::HELP_DELAY);
         list = list.child(activate_button(example, move |s, _| match source {
             Source::Demo if matches!(s.selection, Selection::Draft) => s.start_demo(),
-            Source::Demo => s.start(Source::Demo, crate::demo::settings()),
-            _ => s.start(source.clone(), Settings::default()),
+            Source::Demo => {
+                s.start(Source::Demo, crate::demo::settings());
+            }
+            _ => {
+                s.start(source.clone(), Settings::default());
+            }
         }));
     }
     list
@@ -940,7 +1027,6 @@ fn examples(t: Theme) -> El {
 
 fn input(state: &State, field: Field, t: Theme) -> El {
     let (key, _, unit) = field.info();
-    let short_unit = if unit == "dB-Hz" { "dBHz" } else { unit };
     let title = match field {
         Field::Prn if !state.draft.options.cm() => "PRN (0 = all)",
         _ => field.title(state.draft.options.signal),
@@ -973,17 +1059,29 @@ fn input(state: &State, field: Field, t: Theme) -> El {
     } else {
         title
     };
+    // At 250 pt the editor and its unit leave 101 pt for the caption. A
+    // 13 pt DejaVu Sans “Doppler range ±” needs 109 pt, even without padding.
+    let (caption_style, gap) = if t.content_width < 262. {
+        (SECONDARY, ROW_GAP)
+    } else {
+        (ROW_LABEL, ITEM_GAP)
+    };
     row()
         .key(format!("config-row-{key}"))
         .center_y()
         .justify_between()
-        .gap(RELATED_GAP)
-        .child(label(caption, ROW_LABEL, t.muted).grow(1.).min_w(0.).wrap())
+        .gap(gap)
+        .child(
+            label(caption, caption_style, t.muted)
+                .grow(1.)
+                .min_w(0.)
+                .wrap(),
+        )
         .child(
             row()
                 .center_y()
-                .gap(ITEM_GAP)
+                .gap(gap)
                 .child(editor)
-                .child(label(short_unit, SECONDARY, t.quiet).w(30.)),
+                .child(label(unit, super::READING_LABEL, t.quiet).w(35.)),
         )
 }

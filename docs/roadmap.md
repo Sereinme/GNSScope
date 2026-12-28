@@ -1,6 +1,6 @@
 # GNSScope Roadmap
 
-Updated 2026-12-28 · [中文任务、依赖与验收指标](roadmap.zh-CN.md) · [Run QA](qa.md) · [0.8.8 release checks](validation/0.8.8/README.md#public-release--正式发布)
+Updated 2026-12-28 · [中文任务、依赖与验收指标](roadmap.zh-CN.md) · [Run QA](qa.md) · [0.8.9 release checks](validation/0.8.9/README.md)
 
 > Since 2026-12-21, [GitHub Issues](https://github.com/Sereinme/GNSScope/issues?q=is%3Aissue%20label%3Aroadmap) tracks work, owners, priorities and completion. The dated notes below preserve the original rationale and acceptance criteria. See [Milestones](https://github.com/Sereinme/GNSScope/milestones) for phase scope.
 >
@@ -10,7 +10,7 @@ Updated 2026-12-28 · [中文任务、依赖与验收指标](roadmap.zh-CN.md) �
 
 ## Release sequence
 
-[v0.8.8](releases/v0.8.8.md#english) processes one signal family per run.
+[v0.8.9](releases/v0.8.9.md#english) processes one signal family per run.
 Choose GPS L1 C/A, L1C, L2C, L5 or BeiDou B1I. L5 defaults to Strict.
 The [L1 C/A checks](validation/0.8.7/tracking.md) cover measured correlation
 peaks, Δ ratio and C/N₀ continuity through weak tracking. Missing samples
@@ -30,6 +30,7 @@ and the GPS L1 C/A code tables in `gnss-data`. Run `cargo run --locked` or
 | v0.8.x | Process GPS L5 independently, inspect why an epoch has no fix, compare three bands by elapsed time, export reproducible reports and check for stable updates. Healthy recorded L5 positioning and common-clock comparison remain open. | [0.8.0](releases/v0.8.0.md) · [0.8.1](releases/v0.8.1.md) · [0.8.2](releases/v0.8.2.md) · [0.8.3](releases/v0.8.3.md) · [0.8.4](releases/v0.8.4.md#english) · [0.8.5](releases/v0.8.5.md#english) · [0.8.6](releases/v0.8.6.md#english) |
 | v0.8.7 | Configure L2C and L5 acquisition, tracking and positioning. Process BeiDou B1I and GPS L1C separately from recorded IQ. | [0.8.7 release notes](releases/v0.8.7.md#english) · [Scope #308](https://github.com/Sereinme/GNSScope/issues/308) |
 | v0.8.8 | Configure all five signal families in the same layout, read UTC for dated fixes and update installed Windows copies in place. | [0.8.8 release notes](releases/v0.8.8.md#english) · [Configuration and timing](validation/0.8.8/configuration.md) |
+| v0.8.9 | Start a new analysis, resume a draft in the same window, switch recordings during file checks and read all columns in a narrow view. | [0.8.9 release notes](releases/v0.8.9.md#english) · [Cross-platform review](validation/0.8.9/review/README.md) |
 | v0.9.x | Compute positions directly from RINEX observations and broadcast ephemerides in a dedicated workflow. Validate synchronized inputs, dual-frequency and mixed solutions, observation provenance and bounded processing on long recordings. | [OBS + NAV](https://github.com/Sereinme/GNSScope/issues/283) · [Workbench](https://github.com/Sereinme/GNSScope/issues/284) |
 | v1.0.0 | Reproduce real-data results on supported platforms and verify history compatibility, interaction consistency and performance. | Planned |
 

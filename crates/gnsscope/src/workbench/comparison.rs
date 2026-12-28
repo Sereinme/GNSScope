@@ -37,7 +37,7 @@ impl Sample {
 }
 pub(crate) struct Reference {
     run_id: Option<i64>,
-    name: String,
+    source: Source,
     settings: Settings,
     samples: Vec<Sample>,
 }
@@ -47,16 +47,12 @@ impl Reference {
             return;
         };
         let settings = s.shown_settings();
-        let id = s
-            .history()
-            .map_or_else(|| "Current".to_string(), |h| format!("#{}", h.entry.id));
-        let name = format!("{id} · {} · {}", source.name(), source.format());
         let samples = (0..r.epochs.len())
             .filter_map(|i| Sample::at(r, i, settings))
             .collect();
         s.reference = Some(Self {
             run_id: s.completed_run_id(),
-            name,
+            source: source.clone(),
             settings,
             samples,
         });
@@ -94,6 +90,20 @@ fn measurement(base: Option<Sample>, current: Sample, metric: usize) -> [Option<
     let a = base.and_then(|sample| sample.values[metric]);
     let b = current.values[metric];
     [a, b, a.zip(b).map(|(a, b)| b - a)]
+}
+
+// Render both sides in the current language, even if the reference was pinned
+// before a language change. A recording name is always literal.
+fn source_caption(run_id: Option<i64>, source: Option<&Source>) -> String {
+    let id = run_id.map_or_else(|| i18n::tr("Current"), |id| format!("#{id}"));
+    match source {
+        Some(source) => format!(
+            "{id} · {} · {}",
+            source_title(source),
+            i18n::tr(source.format())
+        ),
+        None => id,
+    }
 }
 
 pub(super) fn view(s: &State, t: Theme) -> El {
@@ -170,10 +180,7 @@ pub(super) fn view(s: &State, t: Theme) -> El {
     let baseline = source_row(
         "compare-run-reference",
         "A",
-        reference.name.strip_prefix("Current · ").map_or_else(
-            || reference.name.clone(),
-            |name| format!("{} · {name}", i18n::tr("Current")),
-        ),
+        source_caption(reference.run_id, Some(&reference.source)),
         t.cyan,
     );
     let settings = s.shown_settings();
@@ -185,12 +192,7 @@ pub(super) fn view(s: &State, t: Theme) -> El {
         return root.child(baseline);
     };
     let base = reference.aligned(current.ms);
-    let id = s
-        .history()
-        .map_or_else(|| i18n::tr("Current"), |h| format!("#{}", h.entry.id));
-    let current_source = s.displayed_source().map_or(id.clone(), |source| {
-        format!("{id} · {} · {}", source.name(), source.format())
-    });
+    let current_source = source_caption(s.completed_run_id(), s.displayed_source());
     let sources = if t.content_width >= 800.0 {
         row()
             .gap(GROUP_GAP)
@@ -297,26 +299,36 @@ fn measurement_table(
             .align(rune::Align::End)
             .truncate()
     };
-    let header = row()
+    let header = table_header(t)
+        .px(ITEM_GAP)
         .gap(ITEM_GAP)
-        .center_y()
-        .child(el().w(0.0).min_w(0.0).grow(2.0))
+        .child(
+            label("Metric", UI_DETAIL, t.muted)
+                .w(0.)
+                .min_w(0.)
+                .grow(2.0),
+        )
         .child(label_cell("A".into(), t.cyan, 1.0))
         .child(label_cell("B".into(), t.ink, 1.0))
         .child(label_cell("B − A".into(), t.amber, 1.0));
     let mut table = col()
+        .role("table")
+        .label(i18n::tr("Run comparison"))
         .min_w(0.0)
         .grow(1.0)
         .gap(ITEM_GAP)
-        .child(header)
-        .child(el().w_full().h(1.0).fill(t.grid));
-    for i in indices {
+        .child(header);
+    for (row_index, i) in indices.enumerate() {
         let (title, digits) = METRICS[i];
         let [a, b, delta] = measurement(base, current, i);
         let render = |x: Option<f64>| x.map_or_else(|| "—".into(), |x| format!("{x:.digits$}"));
         let delta = delta.map_or_else(|| "—".into(), |x| format!("{x:+.digits$}"));
         table = table.child(
             row()
+                .role("row")
+                .min_h(22.)
+                .px(ITEM_GAP)
+                .fill(row_fill(t, false, row_index))
                 .gap(ITEM_GAP)
                 .center_y()
                 .child(
@@ -342,6 +354,24 @@ mod tests {
     use crate::receiver::Epoch;
     use crate::telemetry::Telemetry;
     use rune::{Env, Runtime};
+
+    #[test]
+    fn comparison_localizes_built_in_sources_but_keeps_filenames_literal() {
+        let file = Source::File {
+            path: "Satellite & PVT demo".into(),
+            format: gnss_core::io::IqFormat::RealInt8,
+        };
+        i18n::render(Language::Chinese, || {
+            assert_eq!(
+                source_caption(Some(1), Some(&Source::Demo)),
+                "#1 · 卫星与定位示例 · 模拟观测量"
+            );
+            assert_eq!(
+                source_caption(None, Some(&file)),
+                "当前 · Satellite & PVT demo · Int8 仅 I 路"
+            );
+        });
+    }
 
     #[test]
     fn reference_does_not_interpolate_or_extrapolate() {
@@ -379,7 +409,7 @@ mod tests {
         let b = run_at([40, 60, 120], settings_b);
         let reference = Reference {
             run_id: None,
-            name: "A".into(),
+            source: Source::Demo,
             settings: settings_a,
             samples: (0..3)
                 .map(|index| {
@@ -467,6 +497,29 @@ mod tests {
                 Some("T + 4.200 s")
             );
             assert_eq!(node(&rt, "compare-run-delta-0").text.as_deref(), Some("+0"));
+            for (locale, caption) in [
+                (Language::Chinese, "当前 · 卫星与定位示例 · 模拟观测量"),
+                (
+                    Language::English,
+                    "Current · Satellite & PVT demo · Simulated observations",
+                ),
+            ] {
+                rt.update(move |s, _| s.ui.language = locale);
+                rt.frame(0.3);
+                rt.settle_all();
+                rt.frame(0.3);
+                for key in ["compare-run-reference", "compare-run-current"] {
+                    let row = node(&rt, key);
+                    assert!(
+                        rt.elements().iter().any(|e| !e.exiting
+                            && e.path.starts_with(&row.path)
+                            && e.text.as_deref() == Some(caption)),
+                        "{key} {caption}"
+                    );
+                }
+                assert_eq!(rt.state.cursor(), 2);
+                assert_eq!(node(&rt, "compare-run-delta-0").text.as_deref(), Some("+0"));
+            }
             let plot = node(&rt, "compare-differences");
             let scatter = node(&rt, "compare-offset-plot");
             if size.0 > 540.0 {

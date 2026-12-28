@@ -225,10 +225,6 @@ impl State {
         self.shortcuts = false;
         tx.return_focus("commands", tx.by_keys());
     }
-    pub fn pick_iq(&mut self, tx: &mut Tx) {
-        self.open_draft();
-        self.open_file(tx);
-    }
     pub fn export_csv(&mut self, tx: &mut Tx) {
         self.export_selected(tx, false);
     }
@@ -453,6 +449,7 @@ fn observations_csv(run: &Run, settings: Settings, source: &str, keyed: bool) ->
 }
 
 pub(super) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
+    s.refresh_recording();
     let resumed = s.resume_latest_view();
     if resumed {
         s.save_workspace();
@@ -526,8 +523,8 @@ pub(super) fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         {
             workbench::open_search(s, tx)
         }
-        Key::Command('o') => s.pick_iq(tx),
-        Key::Command('n') => s.open_draft(),
+        Key::Command('o') => s.open_file(tx),
+        Key::Command('n') => s.new_analysis(tx),
         Key::Command('e') => s.export_csv(tx),
         Key::Command('b') => s.toggle_sidebar(Dock::Runs),
         Key::Command(',') => s.open_preferences(),

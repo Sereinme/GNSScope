@@ -28,6 +28,7 @@ mod research_view;
 mod shell;
 pub(crate) use shell::Action as CommandAction;
 mod sidebar;
+mod table;
 use crate::{
     i18n,
     preferences::{Palette, Preferences},
@@ -246,9 +247,21 @@ impl SatelliteFocus {
 
     fn text(self, prn: u8, normal: Color, t: Theme) -> Color {
         if self.muted(prn) {
-            t.ink.mix(satellite_gray(t), 0.55)
+            if t.light {
+                t.quiet
+            } else {
+                t.ink.mix(satellite_gray(t), 0.55)
+            }
         } else {
             normal
+        }
+    }
+
+    fn prn_text(self, prn: u8, normal: Color, t: Theme) -> Color {
+        if self.selected(prn) {
+            satellite_color(prn, t)
+        } else {
+            self.text(prn, normal, t)
         }
     }
 
@@ -379,6 +392,17 @@ fn heading(t: Theme, icon: Icon, title: &str, detail: impl Into<String>) -> El {
         .gaps(ITEM_GAP, RELATED_GAP)
         .child(section_title(t, icon, title))
         .children((!detail.is_empty()).then(|| label(detail, NAV_DETAIL, t.quiet).wrap()))
+}
+
+fn satellite_heading(t: Theme, icon: Icon, title: &str, prn: Option<u8>) -> El {
+    let Some(prn) = prn else {
+        return heading(t, icon, title, "—");
+    };
+    heading(t, icon, title, "").child(label(
+        format!("G{prn:02}"),
+        NAV_DETAIL,
+        satellite_color(prn, t),
+    ))
 }
 
 fn section_rule(t: Theme) -> El {
@@ -554,22 +578,52 @@ fn activate_control<S: 'static>(
     control: El,
     action: impl Fn(&mut S, &mut rune::Tx) + Clone + 'static,
 ) -> El {
-    control
-        .on_press_tx(action.clone())
-        .on_key_preview(move |s: &mut S, event, tx| {
-            if event.mods.cmd || event.mods.ctrl || event.mods.alt || event.mods.shift {
-                return false;
+    activation_keys(control.on_press_tx(action.clone()), action)
+}
+
+// Rune also sends a press when arrows move focus to a tab or radio. Browsing
+// must not edit a draft or replace the selected analysis. Pointer and assistive
+// clicks use the press handler, Enter and Space use the key handler below.
+fn confirm_choice<S: 'static>(
+    control: El,
+    action: impl Fn(&mut S, &mut rune::Tx) + Clone + 'static,
+) -> El {
+    let click = action.clone();
+    activation_keys(
+        control.on_press_tx(move |s, tx| {
+            if !tx.by_keys() {
+                click(s, tx);
             }
-            if event.key == rune::Key::Enter
-                || matches!(&event.key, rune::Key::Text(text) if text == " ")
-            {
-                if !tx.key_repeat() {
-                    action(s, tx);
-                }
-                return true;
+        }),
+        action,
+    )
+}
+
+fn activate_choice(
+    control: El,
+    action: impl Fn(&mut State, &mut rune::Tx) + Clone + 'static,
+) -> El {
+    confirm_choice(control, action)
+}
+
+fn activation_keys<S: 'static>(
+    control: El,
+    action: impl Fn(&mut S, &mut rune::Tx) + 'static,
+) -> El {
+    control.on_key_preview(move |s: &mut S, event, tx| {
+        if event.mods.cmd || event.mods.ctrl || event.mods.alt || event.mods.shift {
+            return false;
+        }
+        if event.key == rune::Key::Enter
+            || matches!(&event.key, rune::Key::Text(text) if text == " ")
+        {
+            if !tx.key_repeat() {
+                action(s, tx);
             }
-            false
-        })
+            return true;
+        }
+        false
+    })
 }
 
 fn button(t: Theme, key: &'static str, title: &'static str, accent: bool, disabled: bool) -> El {
@@ -586,13 +640,14 @@ fn button(t: Theme, key: &'static str, title: &'static str, accent: bool, disabl
     );
     let style = match key {
         _ if accent => ButtonStyle::Primary,
-        "research-confirm-delete" => ButtonStyle::Danger,
+        "research-confirm-delete" | "clear-draft-confirm" => ButtonStyle::Danger,
         _ => ButtonStyle::Secondary,
     };
     let fg = style.ink(t, disabled);
     let icon = match key {
-        "choose-data" => Some(Icon::Folder),
+        "choose-data" | "open-iq" => Some(Icon::Folder),
         "start-analysis" | "launch-file" => Some(Icon::Play),
+        "l2c-export" | "component-export" | "cm-export" => Some(Icon::Export),
         "pin-baseline" => Some(Icon::Pin),
         _ => None,
     };
@@ -606,6 +661,43 @@ fn button(t: Theme, key: &'static str, title: &'static str, accent: bool, disabl
         .children(icon.map(|glyph| glyph.draw(16., fg)));
     let font = TextStyle::new(12., if accent { 540. } else { 440. }).lh(16.);
     control.child(label(title, font, fg))
+}
+
+fn confirmation(
+    s: &State,
+    t: Theme,
+    cx: &Cx<State>,
+    key: &'static str,
+    title: &str,
+    content: impl FnOnce(El) -> El,
+) -> El {
+    let chrome = cx.chrome_insets();
+    let panel = popup(t)
+        .key(key)
+        .role("alertdialog")
+        .label(title)
+        .modal_tx(true, RunMenu::dismiss)
+        .modal_secondary_repost(false)
+        .w((s.width - 32.).clamp(180., 392.))
+        .padding(18.)
+        .gap(14.)
+        .child(
+            row()
+                .center_y()
+                .gap(RELATED_GAP)
+                .child(Icon::Trash.draw(18., t.danger))
+                .child(literal(title, TITLE, t.ink)),
+        );
+    el().pin(
+        Some(0.),
+        Some(chrome.top + chrome.height),
+        Some(0.),
+        Some(0.),
+    )
+    .raise()
+    .center()
+    .fill(Color::BLACK.alpha(0.28))
+    .child(content(panel))
 }
 
 pub fn view(state: &State, cx: &mut Cx<State>) -> El {
@@ -972,7 +1064,8 @@ mod theme_tests {
                         false,
                     );
                     for surface in [t.base, t.panel, t.chrome, t.sidebar, t.field] {
-                        for ink in [t.ink, t.muted, t.quiet, t.cyan] {
+                        let other_prn = SatelliteFocus(Some(16)).text(3, t.ink, t);
+                        for ink in [t.ink, t.muted, t.quiet, t.cyan, other_prn] {
                             assert!(
                                 contrast(ink, surface) >= 4.5,
                                 "{palette:?} {scheme:?} {accent:?}: {ink:?} on {surface:?}"

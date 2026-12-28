@@ -1,6 +1,7 @@
 const menu = document.querySelector('.menu');
 const nav = document.querySelector('#nav');
 const header = document.querySelector('header');
+const compactHeader = window.matchMedia('(max-width: 920px)');
 menu.hidden = false;
 
 function setMenu(open) {
@@ -9,6 +10,13 @@ function setMenu(open) {
 }
 
 menu.addEventListener('click', () => setMenu(menu.getAttribute('aria-expanded') !== 'true'));
+compactHeader.addEventListener('change', () => {
+  const inNav = nav.contains(document.activeElement);
+  const onMenu = document.activeElement === menu;
+  setMenu(false);
+  if (compactHeader.matches && inNav) menu.focus();
+  if (!compactHeader.matches && onMenu) nav.querySelector('a').focus();
+});
 document.addEventListener('click', event => {
   if (!menu.contains(event.target)) setMenu(false);
 });
@@ -19,5 +27,6 @@ header.addEventListener('keydown', event => {
   }
 });
 header.addEventListener('focusout', event => {
-  if (event.relatedTarget && !header.contains(event.relatedTarget)) setMenu(false);
+  const next = event.relatedTarget;
+  if (next && next !== menu && !nav.contains(next)) setMenu(false);
 });

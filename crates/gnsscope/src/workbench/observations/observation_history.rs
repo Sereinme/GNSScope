@@ -202,31 +202,27 @@ pub(super) fn view(state: &crate::workspace::Analysis<'_>, m: &Model) -> El {
     let t = m.t;
     let language = state.ui.language;
     let focus = state.focus_prn;
-    let title = if focus.is_some() {
-        language.choose("Observation history", "观测量历史")
+    let header = if let Some(prn) = focus {
+        let title = language.choose("Observation history", "观测量历史");
+        if locked::weak_cn0_at(m.epochs, m.cursor, prn).is_some() {
+            let detail = format!("G{prn:02} · {}", crate::i18n::tr("Weak tracking"));
+            heading(t, super::Icon::Trace, title, "").child(
+                label(detail, crate::workbench::NAV_DETAIL, t.amber)
+                    .spans([rune::Span::new(0, 3).color(satellite_color(prn, t))])
+                    .wrap(),
+            )
+        } else {
+            crate::workbench::satellite_heading(t, super::Icon::Trace, title, focus)
+        }
     } else {
-        language.choose("Observation availability", "观测量可用性")
+        heading(
+            t,
+            super::Icon::Trace,
+            language.choose("Observation availability", "观测量可用性"),
+            language.choose("Satellites per metric", "各指标可用卫星数"),
+        )
     };
-    let detail = focus.map_or_else(
-        || {
-            language
-                .choose("Satellites per metric", "各指标可用卫星数")
-                .to_owned()
-        },
-        |prn| {
-            if locked::weak_cn0_at(m.epochs, m.cursor, prn).is_some() {
-                format!("G{prn:02} · {}", crate::i18n::tr("Weak tracking"))
-            } else {
-                format!("G{prn:02}")
-            }
-        },
-    );
-    let frame = analysis_section("observations-history").child(heading(
-        t,
-        super::Icon::Trace,
-        title,
-        detail,
-    ));
+    let frame = analysis_section("observations-history").child(header);
     if let Some(message) = m.missing() {
         return frame.child(empty_message(t, message));
     }

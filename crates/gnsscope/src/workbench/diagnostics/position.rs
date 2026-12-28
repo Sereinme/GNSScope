@@ -86,6 +86,7 @@ pub(super) fn view(
             t,
             scope,
             &state.control_key("position-reference"),
+            "Position reference",
             Reference::ALL
                 .into_iter()
                 .map(|candidate| {
@@ -101,6 +102,7 @@ pub(super) fn view(
             t,
             scope,
             &state.control_key("position-pin"),
+            "Pin cursor",
             pins,
         ));
 
@@ -539,18 +541,7 @@ fn residual_card(telemetry: Option<&Telemetry>, t: Theme, selected: Option<u8>) 
             row()
                 .center_y()
                 .gap(8.0)
-                .child(
-                    label(
-                        format!("G{prn:02}"),
-                        MONO,
-                        if focus.selected(prn) {
-                            t.amber
-                        } else {
-                            focus.text(prn, base, t)
-                        },
-                    )
-                    .w(32.0),
-                )
+                .child(label(format!("G{prn:02}"), MONO, focus.prn_text(prn, base, t)).w(32.0))
                 .child(bar)
                 .child(
                     label(value, MONO, focus.text(prn, t.ink, t))

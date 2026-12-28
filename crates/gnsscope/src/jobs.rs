@@ -88,6 +88,7 @@ impl State {
         self.remember("pending", self.queue.clone());
     }
     pub(super) fn reset_cursor(&mut self) {
+        self.inspection.cancel_submission();
         self.reset_workspace();
         self.retire_replay();
         self.reset_research();
@@ -157,9 +158,10 @@ impl State {
         self.paused = !self.paused;
         self.pause_flag.store(self.paused, Ordering::Release);
     }
-    pub(super) fn start(&mut self, source: Source, settings: Settings) {
-        if self.replays.closed {
-            return;
+    /// Return whether the job took ownership of the submitted settings.
+    pub(super) fn start(&mut self, source: Source, settings: Settings) -> bool {
+        if self.replays.closed || (!self.busy() && self.handle.is_none()) {
+            return false;
         }
         self.cancel_replay();
         let settings = settings.resolved();
@@ -176,6 +178,7 @@ impl State {
         } else {
             self.launch(source, settings, true);
         }
+        true
     }
     pub(super) fn next_job(&mut self) {
         if !self.busy() && !self.queue.is_empty() {
@@ -226,7 +229,7 @@ impl State {
         self.paused = false;
         self.pause_flag = pause.clone();
         self.cancellation = Some(cancel.clone());
-        self.total_samples = sample_count(&source, settings);
+        self.total_samples = 0;
         self.source = Some(source.clone());
         self.active_settings = settings;
         self.status = Status::Running;
@@ -251,6 +254,8 @@ impl State {
         let result = std::thread::Builder::new()
             .name("gnsscope-receiver".into())
             .spawn(move || {
+                let total = sample_count(&source, settings);
+                handle.update(move |s, _| s.total_samples = total);
                 let mut processed = 0;
                 let mut delivered = 0;
                 let mut report = Instant::now();
@@ -933,7 +938,6 @@ mod tests {
         let mut s = State {
             status: Status::Running,
             archive: Some(db.clone()),
-            draft_path: Some(path),
             ..State::default()
         };
         s.open_draft();
@@ -956,12 +960,15 @@ mod tests {
                 ],
             ),
         ] {
+            s.draft_path = Some(path.clone());
+            s.reset_recording();
             s.draft.select_signal(signal);
             for (field, value) in Field::CNAV.into_iter().zip(inputs) {
                 s.draft.inputs[field as usize] = TextEdit::new(value);
             }
             expected.push(s.draft.settings()?);
             s.start_file();
+            assert!(s.draft_path.is_none() && s.unfinished.is_empty());
         }
         let mut restored = State {
             archive: Some(db),

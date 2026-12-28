@@ -5,8 +5,8 @@ use crate::i18n;
 use crate::telemetry::{event_kind, event_prn};
 use crate::workbench::{
     ITEM_GAP as CONTROL_GAP, Icon, MONO, PANEL_INSET as INSET, PLOT_PAD, RELATED_GAP,
-    SatelliteFocus, Theme, UI_DETAIL, activate_button, choice_frame, dot, label, row_fill,
-    section_pair, section_stack, segment_bar, sort_header, table_header, text_segment,
+    SatelliteFocus, Theme, UI_DETAIL, activate_button, activate_choice, choice_frame, dot, label,
+    row_fill, section_pair, section_stack, segment_bar, sort_header, table_header, text_segment,
 };
 use rune::tok::TextStyle;
 use rune::{Color, Cursor, El, Phase, col, el, row};
@@ -132,9 +132,17 @@ pub fn segmented(
     t: Theme,
     scope: &str,
     prefix: &str,
+    title: &'static str,
     options: Vec<(&'static str, Action, bool)>,
 ) -> El {
-    let mut bar = segment_bar(t).key(prefix).flex_wrap();
+    let exclusive = !options
+        .iter()
+        .any(|(_, action, _)| matches!(action, Action::Pin | Action::Unpin | Action::None));
+    let mut bar = segment_bar(t)
+        .key(prefix)
+        .role(if exclusive { "radiogroup" } else { "toolbar" })
+        .label(i18n::tr(title))
+        .flex_wrap();
     let group = format!("{scope}-{prefix}");
     for (index, (title, action, active)) in options.into_iter().enumerate() {
         let enabled = action != Action::None;
@@ -145,13 +153,14 @@ pub fn segmented(
             &i18n::tr(title),
             active,
         )
+        .role(if exclusive { "radio" } else { "button" })
         .px(if t.content_width > 720. {
             RELATED_GAP
         } else {
             CONTROL_GAP
         });
         bar = bar.child(if enabled {
-            activate_button(item, move |state, tx| {
+            activate_choice(item, move |state, tx| {
                 action.apply(state);
                 if action == Action::Unpin {
                     let target = if fix_source_at_cursor(state).is_some() {
@@ -195,13 +204,11 @@ pub fn prn_chips(
     t: Theme,
     prefix: &'static str,
     prns: &[u8],
-    selection_ink: impl Fn(u8) -> Color,
 ) -> El {
     let focus = SatelliteFocus::among(selected, prns.iter().copied());
     let mut chips = row().key(prefix).flex_wrap().gap(CONTROL_GAP).center_y();
     for &prn in prns {
         let active = focus.selected(prn);
-        let ink = selection_ink(prn);
         let chip = choice_frame(prn_button(side, t, prefix, prn, active), t, active)
             .w(48.0)
             .min_w(48.0)
@@ -218,11 +225,7 @@ pub fn prn_chips(
                 } else {
                     MONO
                 },
-                if active {
-                    ink
-                } else {
-                    focus.text(prn, t.ink, t)
-                },
+                focus.prn_text(prn, t.ink, t),
             ));
         chips = chips.child(chip);
     }
@@ -333,7 +336,13 @@ fn cell_el(text: String, width: f32, right: bool, style: TextStyle, ink: Color) 
     }
 }
 
-pub fn table(t: Theme, spec: Table<'_>) -> El {
+pub fn table(
+    t: Theme,
+    pane: &crate::workspace::Analysis<'_>,
+    panel: El,
+    heading: El,
+    spec: Table<'_>,
+) -> El {
     let Table {
         key,
         caption,
@@ -343,34 +352,25 @@ pub fn table(t: Theme, spec: Table<'_>) -> El {
         empty,
         sorted,
     } = spec;
-    let total = table_width(columns);
-    let gutter = ((t.content_width - 2. * INSET - total) / 2.).clamp(0., CONTROL_GAP);
+    let layout = crate::workbench::table::Columns::new(
+        t.content_width - 2. * INSET,
+        columns.iter().map(|c| c.width),
+    );
+    let gutter = layout.gutter;
     let mut header = table_header(t).px(gutter).gap(CONTROL_GAP);
     for (index, column) in columns.iter().enumerate() {
+        let width = layout.widths[index];
         let head = if let Some(sort) = column.sort {
             let order = sorted
                 .filter(|(active, _)| *active == sort)
                 .map(|(_, desc)| desc);
             activate_button(
-                sort_header(
-                    t,
-                    column.title,
-                    column.short,
-                    column.width,
-                    column.right,
-                    order,
-                )
-                .key(format!("{key}-sort-{index}")),
+                sort_header(t, column.title, column.short, width, column.right, order)
+                    .key(format!("{key}-sort-{index}")),
                 move |state, _| Action::Sort(sort).apply(state),
             )
         } else {
-            cell_el(
-                column.title.into(),
-                column.width,
-                column.right,
-                UI_DETAIL,
-                t.quiet,
-            )
+            cell_el(column.title.into(), width, column.right, UI_DETAIL, t.quiet)
         };
         header = header.child(head);
     }
@@ -378,7 +378,7 @@ pub fn table(t: Theme, spec: Table<'_>) -> El {
         .key(key)
         .role("table")
         .label(caption)
-        .min_w(total.max(t.content_width - 2.0 * INSET))
+        .min_w(layout.total.max(t.content_width - 2.0 * INSET))
         .w_full()
         .child(header);
     let empty_table = rows.is_empty();
@@ -400,13 +400,14 @@ pub fn table(t: Theme, spec: Table<'_>) -> El {
             .gap(CONTROL_GAP)
             .py(CONTROL_GAP);
         for (i, (value, column)) in spec.cells.into_iter().zip(columns).enumerate() {
+            let width = layout.widths[i];
             let item = if let Action::Toggle(prn) = action
                 && i == 0
                 && column.title == "PRN"
             {
                 row()
-                    .w(column.width)
-                    .min_w(column.width)
+                    .w(width)
+                    .min_w(width)
                     .grow(1.)
                     .center_y()
                     .gap(CONTROL_GAP)
@@ -415,11 +416,15 @@ pub fn table(t: Theme, spec: Table<'_>) -> El {
                         crate::workbench::satellite_color(prn, t),
                         t,
                     )))
-                    .child(label(value.text, MONO, value.ink.unwrap_or(ink)))
+                    .child(label(
+                        value.text,
+                        MONO,
+                        value.ink.unwrap_or_else(|| focus.prn_text(prn, t.ink, t)),
+                    ))
             } else {
                 cell_el(
                     value.text,
-                    column.width,
+                    width,
                     column.right,
                     MONO,
                     value.ink.unwrap_or(ink),
@@ -444,11 +449,8 @@ pub fn table(t: Theme, spec: Table<'_>) -> El {
     if empty_table {
         body = body.child(missing(t, empty).py(RELATED_GAP));
     }
-    col()
-        .key(format!("{key}-scroll"))
-        .max_h(max_height)
-        .scroll_xy()
-        .child(body)
+    let frame = col().max_h(max_height).scroll_xy();
+    layout.section(t, pane, key, panel, heading, (frame, body))
 }
 
 // ------------------------------------------------------------------- charts
@@ -562,18 +564,19 @@ pub fn event_log(
         Some(prn) => format!("{total} · G{prn:02} + GLOBAL"),
         None => format!("{total} EVENTS"),
     };
-    card(key)
-        .child(heading(t, Icon::Events, "Events", detail))
-        .child(table(
-            t,
-            Table {
-                key: "event-table",
-                caption: "Receiver events",
-                columns: &columns,
-                rows,
-                max_height: 210.0,
-                empty: "Nothing of this kind happened in the recorded epochs",
-                sorted: None,
-            },
-        ))
+    table(
+        t,
+        state,
+        card(key),
+        heading(t, Icon::Events, "Events", detail),
+        Table {
+            key: "event-table",
+            caption: "Receiver events",
+            columns: &columns,
+            rows,
+            max_height: 210.0,
+            empty: "Nothing of this kind happened in the recorded epochs",
+            sorted: None,
+        },
+    )
 }

@@ -11,6 +11,19 @@ routes.addEventListener('change', applyRoute);
 window.addEventListener('pageshow', applyRoute);
 routes.hidden = false;
 
+// The two home pages share the four section IDs in the main navigation.
+const sections = [...nav.querySelectorAll('a[href^="#"]')];
+function matchSection() {
+  const current = sections.find(link => link.hash === location.hash);
+  for (const link of sections) {
+    if (link === current) link.setAttribute('aria-current', 'location');
+    else link.removeAttribute('aria-current');
+  }
+  document.querySelector('.language').hash = current?.hash || '';
+}
+window.addEventListener('hashchange', matchSection);
+window.addEventListener('pageshow', matchSection);
+
 const preview = document.querySelector('#workbench');
 const tabs = [...preview.querySelectorAll('.tabs a')];
 const shot = preview.querySelector('#shot');
@@ -49,6 +62,12 @@ preview.querySelectorAll('.next').forEach(button => button.addEventListener('cli
 preview.addEventListener('keydown', event => {
   if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
   if (event.target === zoom && zoom.classList.contains('large')) return;
+  if (tabs.includes(event.target) && ['Home', 'End'].includes(event.key)) {
+    event.preventDefault();
+    show(event.key === 'Home' ? 0 : tabs.length - 1);
+    tabs[current].focus();
+    return;
+  }
   if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
   event.preventDefault();
   show(current + (event.key === 'ArrowLeft' ? -1 : 1));

@@ -9,21 +9,92 @@ const B1I_HZ: f64 = 1_561_098_000.0;
 const GPS_L2_HZ: u64 = 1_227_600_000;
 const GPS_L5_HZ: u64 = 1_176_450_000;
 
-#[derive(Clone, Copy)]
+fn recording_size(path: &Path) -> Result<u64, String> {
+    match path.metadata() {
+        Ok(info) if info.is_file() => Ok(info.len()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Err("File not found. Use “Change file”.".into())
+        }
+        _ => Err("File is unavailable. Choose a readable recording.".into()),
+    }
+}
+
+/// One filesystem observation. Applying it to the editor and rendering the
+/// recording check must not open the directory or read the INI again.
+#[derive(PartialEq)]
+pub(crate) struct RecordingInfo {
+    size: Result<u64, String>,
+    metadata: Option<Metadata>,
+    time: Option<RecordingTime>,
+}
+
+impl RecordingInfo {
+    pub(crate) fn read(path: &Path) -> Self {
+        let size = recording_size(path);
+        let (metadata, time) = if size.is_ok() {
+            Metadata::adjacent(path).unwrap_or_default()
+        } else {
+            (None, None)
+        };
+        Self {
+            size,
+            metadata,
+            time,
+        }
+    }
+
+    pub(crate) fn refresh(path: &Path) -> Self {
+        // Only native LS4 files need a fresh layout check for the size readout.
+        // Ordinary INIs are applied on selection/reset, then rechecked on submit.
+        if LabSat4::packed(path) {
+            return Self::read(path);
+        }
+        Self {
+            size: recording_size(path),
+            metadata: None,
+            time: None,
+        }
+    }
+
+    pub(crate) fn validate(
+        &self,
+        path: &Path,
+        settings: Settings,
+        format: IqFormat,
+    ) -> Result<(), String> {
+        let size = self.size.clone()?;
+        let mut draft = Draft::new(settings, format);
+        draft.bind_info(self);
+        if let Some(error) = draft.input_error() {
+            return Err(error);
+        }
+        if settings.l1ca()
+            && settings.week_mode() == WeekMode::Auto
+            && draft.detected_time != settings.recording_time
+        {
+            return Err(
+                "Recording time changed. Reselect the recording to refresh its INI.".into(),
+            );
+        }
+        draft.check_recording(path, settings, size, self)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
 pub(super) struct Input {
     rate: usize,
     offset: f64,
     position: Option<[f64; 3]>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) enum Metadata {
     LabSat3w(Input),
     Ls4(Option<Ls4Input>),
     InvalidPacked(&'static str),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) struct Ls4Input {
     sample_rate_hz: u64,
     center_hz: u64,
@@ -229,8 +300,14 @@ impl Draft {
         }
     }
 
+    pub(crate) fn bind_info(&mut self, info: &RecordingInfo) {
+        self.recording = info.metadata;
+        self.detected_time = info.time;
+    }
+
+    #[cfg(test)]
     pub fn bind_recording(&mut self, path: &Path) {
-        (self.recording, self.detected_time) = Metadata::adjacent(path).unwrap_or_default();
+        self.bind_info(&RecordingInfo::read(path));
     }
 
     pub fn select_signal(&mut self, signal: Signal) {
@@ -289,36 +366,58 @@ impl Draft {
     }
 
     pub fn validate_file(path: &Path, settings: Settings, format: IqFormat) -> Result<(), String> {
-        let mut draft = Self::new(settings, format);
-        draft.bind_recording(path);
-        if let Some(error) = draft.input_error() {
-            return Err(error);
-        }
-        if settings.l1ca()
-            && settings.week_mode() == WeekMode::Auto
-            && draft.detected_time != settings.recording_time
-        {
-            return Err(
-                "Recording time changed. Reselect the recording to refresh its INI.".into(),
-            );
-        }
-        Self::check_recording(path, settings, format)
+        // A recording can move after the draft was drawn or while the job was queued.
+        RecordingInfo::read(path).validate(path, settings, format)
     }
 
+    #[cfg(test)]
     pub fn file_settings(&self, path: Option<&Path>) -> Result<Settings, String> {
-        let settings = self.settings()?;
-        if let Some(path) = path {
-            Self::check_recording(path, settings, self.format)?;
-        }
-        Ok(settings)
+        let Some(path) = path else {
+            return self.settings();
+        };
+        self.recording_details(path, &RecordingInfo::refresh(path))
+            .map(|(settings, _)| settings)
     }
 
-    fn check_recording(path: &Path, settings: Settings, format: IqFormat) -> Result<(), String> {
+    pub(crate) fn recording_details(
+        &self,
+        path: &Path,
+        info: &RecordingInfo,
+    ) -> Result<(Settings, u64), String> {
+        let size = info.size.clone()?;
+        let settings = self.settings()?;
+        self.check_recording(path, settings, size, info)?;
+        Ok((settings, size))
+    }
+
+    fn check_recording(
+        &self,
+        path: &Path,
+        settings: Settings,
+        size: u64,
+        info: &RecordingInfo,
+    ) -> Result<(), String> {
+        let format = self.format;
+        // L1 C/A inputs remain editable. A saved or manually entered value can
+        // be valid by itself but incompatible with the selected LabSat export.
+        if let Some(Metadata::Ls4(Some(input))) = self.recording
+            && settings.l1ca()
+            && !input.packed
+            && (format != IqFormat::Int8
+                || input.sample_rate_hz != settings.sample_rate_hz as u64
+                || input.l1_offset() != Some(settings.intermediate_frequency_hz))
+        {
+            return Err("Encoding, sample rate or IF conflicts with the INI. Reset parameters or change the file.".into());
+        }
         if LabSat4::packed(path) != (format == IqFormat::Ls4Int8) {
             return Err(labsat::CONFLICT.into());
         }
         if format == IqFormat::Ls4Int8 {
-            let input = LabSat4::inspect(path).map_err(|e| e.to_string())?;
+            let input = match info.metadata {
+                Some(Metadata::Ls4(Some(input))) if input.packed => input,
+                Some(Metadata::InvalidPacked(message)) => return Err(message.into()),
+                _ => return Err(labsat::CONFLICT.into()),
+            };
             let carrier = match settings.signal {
                 Signal::L1 | Signal::L1c => GPS_L1_HZ,
                 Signal::B1i => B1I_HZ,
@@ -352,11 +451,7 @@ impl Draft {
             } else {
                 settings.check_cnav(format)?;
             }
-            let info = path.metadata().map_err(|e| e.to_string())?;
-            if !info.is_file()
-                || info.len() == 0
-                || !info.len().is_multiple_of(format.bytes_per_sample())
-            {
+            if size == 0 || !size.is_multiple_of(format.bytes_per_sample()) {
                 if !format.is_iq8() {
                     return Err("Select a nonempty recording of complete samples.".into());
                 }
@@ -367,21 +462,12 @@ impl Draft {
             }
         } else if settings.cm() {
             settings.check_cm(format)?;
-            let info = path.metadata().map_err(|e| e.to_string())?;
-            if !info.is_file()
-                || info.len() % 2 != 0
-                || info.len() < gnss_core::l2cm::SAMPLE_RATE * 2 * 40 / 1000
-            {
+            if !size.is_multiple_of(2) || size < gnss_core::l2cm::SAMPLE_RATE * 2 * 40 / 1000 {
                 return Err("L2C CM needs at least 40 ms of complete IQ pairs.".into());
             }
-        } else if format.is_real() {
-            let info = path.metadata().map_err(|e| e.to_string())?;
-            if !info.is_file()
-                || info.len() == 0
-                || !info.len().is_multiple_of(format.bytes_per_sample())
-            {
-                return Err("Select a nonempty file of complete real samples.".into());
-            }
+        } else if format.is_real() && (size == 0 || !size.is_multiple_of(format.bytes_per_sample()))
+        {
+            return Err("Select a nonempty file of complete real samples.".into());
         }
         Ok(())
     }
@@ -401,9 +487,13 @@ impl Draft {
         }
     }
 
+    #[cfg(test)]
     pub fn select_file(&mut self, path: &Path) {
-        let (metadata, time) = Metadata::adjacent(path).unwrap_or_default();
-        self.detected_time = time;
+        self.select_info(path, &RecordingInfo::read(path));
+    }
+
+    pub(crate) fn select_info(&mut self, path: &Path, info: &RecordingInfo) {
+        self.detected_time = info.time;
         // A new packed recording owns its physical layout, even after a manual edit
         // or a copied run. Keep the receiver search and explicit CM selection.
         if LabSat4::packed(path) || self.format == IqFormat::Ls4Int8 {
@@ -420,7 +510,7 @@ impl Draft {
                 self.format,
             ));
         }
-        self.apply_metadata(metadata);
+        self.apply_metadata(info.metadata);
     }
 
     pub(crate) fn use_preset(&mut self, mut preset: Self) {
@@ -538,18 +628,32 @@ impl Draft {
     }
 
     fn apply_metadata(&mut self, metadata: Option<Metadata>) {
-        let was_auto_band = self.recording.is_some() && (self.options.cnav() || self.options.cm());
+        let was_auto_band = self.recording.is_some() && !self.options.l1ca();
         self.recording = metadata;
+        let automatic = !self.manual_format
+            && self
+                .auto_input
+                .as_ref()
+                .is_some_and(|(rate, offset, _)| !rate.is_empty() && !offset.is_empty());
+        // Switching editors also changes the format and input fields. Keep
+        // explicit values available for correction when the band disagrees.
+        if automatic {
+            self.select_recording_band(metadata, was_auto_band);
+        }
+        self.options.initial_position_lla_deg_m = match metadata {
+            Some(Metadata::LabSat3w(input)) => input.position,
+            _ => None,
+        };
+        if !self.options.l1ca() && metadata.is_none() {
+            return;
+        }
+        self.refresh_input(metadata);
+    }
+
+    fn select_recording_band(&mut self, metadata: Option<Metadata>, was_auto_band: bool) {
         if matches!(metadata, Some(Metadata::Ls4(Some(input))) if input.offset(Signal::L5).is_some())
         {
-            if !self.manual_format
-                && self
-                    .auto_input
-                    .as_ref()
-                    .is_some_and(|(r, f, _)| !r.is_empty() && !f.is_empty())
-            {
-                self.select_signal(Signal::L5);
-            }
+            self.select_signal(Signal::L5);
         } else if matches!(metadata, Some(Metadata::Ls4(Some(input))) if input.offset(Signal::L2c).is_some())
         {
             // The INI identifies the carrier. Only an explicit diagnostic choice
@@ -565,13 +669,9 @@ impl Draft {
         {
             self.select_signal(Signal::L1);
         }
-        if !self.options.l1ca() && metadata.is_none() {
-            return;
-        }
-        self.options.initial_position_lla_deg_m = match metadata {
-            Some(Metadata::LabSat3w(input)) => input.position,
-            _ => None,
-        };
+    }
+
+    fn refresh_input(&mut self, metadata: Option<Metadata>) {
         // A copied snapshot has explicit input settings. Only replace previously automatic values.
         let Some((rate, offset, format)) = &mut self.auto_input else {
             return;
@@ -793,6 +893,45 @@ BUF_SIZE_C=0
     }
 
     #[test]
+    fn moved_recordings_block_submission_without_consuming_the_draft() {
+        let dir = FixtureDir::new();
+        let path = dir.0.join("original.iq");
+        let moved = dir.0.join("moved.iq");
+        fs::File::create(&path).unwrap().set_len(818_400).unwrap();
+        for signal in [
+            Signal::L1,
+            Signal::L1c,
+            Signal::L2c,
+            Signal::Cm,
+            Signal::L5,
+            Signal::B1i,
+        ] {
+            let mut state = State {
+                status: Status::Running,
+                draft_path: Some(path.clone()),
+                ..State::default()
+            };
+            state.reset_recording();
+            state.draft.select_signal(signal);
+            let cfg = state.draft.file_settings(Some(&path)).unwrap();
+            assert_eq!(cfg.signal, signal);
+            fs::rename(&path, &moved).unwrap();
+            let error = state.draft.file_settings(Some(&path)).unwrap_err();
+            assert!(error.contains("Change file"));
+            assert!(i18n::translated(Language::Chinese, &error).contains("更换文件"));
+            state.start_file();
+            assert_eq!(state.draft_error.as_ref(), Some(&error));
+            assert_eq!(state.draft_path.as_ref(), Some(&path));
+            assert_eq!(state.draft.settings().unwrap(), cfg);
+            assert!(state.queue.is_empty() && state.busy());
+            assert!(state.draft.file_settings(Some(&dir.0)).is_err());
+            assert!(Draft::validate_file(&dir.0, cfg, state.draft.format).is_err());
+            assert_eq!(state.draft.file_settings(Some(&moved)).unwrap(), cfg);
+            fs::rename(&moved, &path).unwrap();
+        }
+    }
+
+    #[test]
     fn real_layout_checks_sample_boundaries_and_fixed_format_profiles() {
         let files = FixtureDir::new();
         let empty = files.write("empty.bin", []);
@@ -932,7 +1071,7 @@ BUF_SIZE_C=0
                 draft_path: Some(path.clone()),
                 ..State::default()
             };
-            state.draft.select_file(&path);
+            state.reset_recording();
             state.start_file();
             assert!(state.queue.is_empty());
             assert_eq!(state.draft_error.as_deref(), Some(error));
@@ -1031,7 +1170,7 @@ BUF_SIZE_C=0
             draft_path: Some(iq.clone()),
             ..State::default()
         };
-        state.draft.select_file(&iq);
+        state.reset_recording();
         assert!(state.draft.settings().unwrap().l2c());
         state.draft.select_signal(Signal::Cm);
         let settings = state.draft.settings().unwrap();
@@ -1168,7 +1307,7 @@ BUF_SIZE_C=0
     }
 
     #[test]
-    fn unsupported_ls4_is_visible_in_both_panels_and_cannot_be_queued() {
+    fn unsupported_ls4_follows_the_launch_control_and_cannot_be_queued() {
         let files = FixtureDir::new();
         let l2 = files.write("lower-band.dat", [0; 4]);
         files.write(
@@ -1202,7 +1341,7 @@ BUF_SIZE_C=0
                     ..State::default()
                 };
                 state.ui.language = language;
-                state.draft.select_file(path);
+                state.reset_recording();
                 assert_eq!(state.draft.inputs[Field::Rate as usize].text, rate);
                 assert_eq!(state.draft.inputs[Field::If as usize].text, "0");
                 assert_eq!(state.draft.format, IqFormat::Int8);
@@ -1213,11 +1352,25 @@ BUF_SIZE_C=0
                 let mut rt =
                     Runtime::new(state, crate::workbench::view, (1568., 900.), Env::default());
                 rt.frame(0.2);
-                let elements = rt.elements();
-                for key in ["draft-error", "recording-check-error"] {
+                for (visible, key, hidden) in [
+                    (true, "draft-error", "recording-check-error"),
+                    (false, "recording-check-error", "draft-error"),
+                ] {
+                    rt.update(move |s, _| s.configuration_open = visible);
+                    rt.frame(0.3);
+                    rt.settle_all();
+                    rt.frame(0.3);
+                    let elements = rt.elements();
+                    assert!(
+                        !elements
+                            .iter()
+                            .any(|e| !e.exiting && !e.inert && e.key.as_deref() == Some(hidden))
+                    );
                     assert!(
                         elements.iter().any(|element| {
-                            element.key.as_deref() == Some(key)
+                            !element.exiting
+                                && !element.inert
+                                && element.key.as_deref() == Some(key)
                                 && element.text.as_ref().is_some_and(|text| {
                                     text.contains(band_expected[index])
                                         && rate_expected
@@ -1253,6 +1406,133 @@ BUF_SIZE_C=0
                 draft.settings().unwrap_err().contains("input layout"),
                 "{invalid}"
             );
+        }
+    }
+
+    #[test]
+    fn changing_a_file_rechecks_manual_input_and_never_queues_a_conflicting_preset() {
+        let dir = FixtureDir::new();
+        let l1 = dir.write("first.dat", [0; 32]);
+        dir.write(
+            "first.ini",
+            format!("{LS4}[notes]\nUTC=2026-12-18T02:32:40Z\n"),
+        );
+        let l2 = dir.write("second.dat", [0; 32]);
+        dir.write("second.ini", LS4.replace("1575420000", "1227600000"));
+        let mut s = State {
+            status: Status::Running,
+            ..State::default()
+        };
+        s.draft.select_file(&l1);
+        assert!(s.draft.detected_time.is_some());
+        s.draft.mark_manual(Field::Rate);
+        s.draft.inputs[Field::Rate as usize] = TextEdit::new("8000");
+        let settings = s.draft.settings().unwrap();
+        let error = s.draft.file_settings(Some(&l1)).unwrap_err();
+        assert!(
+            error.contains("INI")
+                && i18n::translated(Language::Chinese, &error).contains("重置参数")
+        );
+        assert_eq!(
+            Draft::validate_file(&l1, settings, s.draft.format).unwrap_err(),
+            error
+        );
+        s.draft.select_file(&l2);
+        assert!(s.draft.detected_time.is_none());
+        assert_eq!(s.draft.inputs[Field::Rate as usize].text, "8000");
+        assert!(s.draft.file_settings(Some(&l2)).is_err());
+        s.draft_path = Some(l2.clone());
+        s.reset_recording();
+        assert!(s.draft.file_settings(Some(&l2)).unwrap().l2c());
+        s.draft.use_preset(Draft::new(settings, IqFormat::Int8));
+        assert!(s.draft.detected_time.is_none());
+        s.start_file();
+        assert_eq!(s.draft_path, Some(l2));
+        assert!(s.draft_error.is_some() && s.queue.is_empty());
+        assert!(s.busy());
+    }
+
+    #[test]
+    fn signal_choices_stay_on_one_line_at_fractional_scale() {
+        let dir = FixtureDir::new();
+        let l1 = dir.write("l1.dat", [0; 128]);
+        dir.write("l1.ini", LS4);
+        let plain = dir.write("unrestricted.iq", [0; 128]);
+        let mut rt = Runtime::new(
+            State::default(),
+            crate::workbench::view,
+            (1080., 700.),
+            Env::new(true, 1.5),
+        );
+        rt.frame(0.2);
+        for (path, last) in [(plain, "signal-b1i"), (l1, "signal-l1c")] {
+            rt.drop_files(vec![path], Some((500., 300.)));
+            rt.frame(0.2);
+            let [left, _, width, _] = rt.presented("signal-selector").unwrap().0;
+            let [x, y, w, _] = rt.presented("signal-l1ca").unwrap().0;
+            let [end_x, end_y, end_w, _] = rt.presented(last).unwrap().0;
+            assert!((end_y - y).abs() < 1. && end_x >= x + w, "{last}");
+            assert!((0.0..=3.0).contains(&(left + width - end_x - end_w)));
+        }
+    }
+
+    #[test]
+    fn paired_drop_presents_one_read_only_band_or_an_actionable_layout_error() {
+        let dir = FixtureDir::new();
+        let mut rt = Runtime::new(
+            State::default(),
+            crate::workbench::view,
+            (1568., 900.),
+            Env::default(),
+        );
+        rt.frame(0.2);
+        for (filename, ini, expected) in [
+            (
+                "two.dat",
+                LS4.replace("1575420000", "1227600000"),
+                Some(Signal::L2c),
+            ),
+            ("five.dat", ls4_l5(), Some(Signal::L5)),
+            (
+                "one.LS4",
+                LS4.replace("1575420000", "1561098000"),
+                Some(Signal::B1i),
+            ),
+            ("broken.dat", LS4.replace("CHN=1", "CHN=2"), None),
+        ] {
+            let path = dir.write(filename, [0; 128]);
+            let sidecar = path.with_extension("ini");
+            fs::write(&sidecar, ini).unwrap();
+            rt.drop_files(vec![sidecar, path.clone()], Some((500., 300.)));
+            rt.frame(0.2);
+            assert_eq!(rt.state.draft_path.as_ref(), Some(&path));
+            assert!(rt.state.notice.is_none());
+            let nodes = rt.elements();
+            let element = |key: &str| nodes.iter().find(|e| e.key.as_deref() == Some(key));
+            assert!(element("signal-selector").is_none());
+            assert!(
+                element("open-iq").unwrap().focusable && element("clear-draft").unwrap().focusable
+            );
+            assert_eq!(
+                element("start-analysis").unwrap().focusable,
+                expected.is_some()
+            );
+            if let Some(signal) = expected {
+                assert_eq!(rt.state.draft.options.signal, signal);
+                let line = element("signal-readout").unwrap();
+                assert!(!line.focusable && line.help.as_ref().unwrap().contains("INI"));
+                assert!(
+                    nodes.iter().any(|e| e.path.starts_with(&line.path)
+                        && e.text.as_deref() == Some(signal.title()))
+                );
+                assert_eq!(element("l2c-mode").is_some(), signal == Signal::L2c);
+                assert_eq!(element("l5-policy").is_some(), signal == Signal::L5);
+            } else {
+                assert!(!element("signal-unavailable").unwrap().focusable);
+                assert!(
+                    element("draft-error").is_some() && element("recording-check-error").is_none()
+                );
+            }
         }
     }
 

@@ -15,8 +15,7 @@ pub(super) fn tabs(state: &State, run: &Run, t: Theme) -> El {
     let mut tabs = segment_bar(t)
         .key("inspector-tabs")
         .role("tablist")
-        .label(language.choose("Right dock", "右侧栏"))
-        .focus_group();
+        .label(language.choose("Right dock", "右侧栏"));
     for (configuration, key, name) in [
         (
             false,
@@ -30,10 +29,8 @@ pub(super) fn tabs(state: &State, run: &Run, t: Theme) -> El {
         ),
     ] {
         let active = configuration == inspector.configuration;
-        let tab = text_segment(t, "inspector-tabs", key, name, active)
-            .role("tab")
-            .focus_selected(active);
-        tabs = tabs.child(activate_button(tab, move |s, _| {
+        let tab = text_segment(t, "inspector-tabs", key, name, active).role("tab");
+        tabs = tabs.child(activate_choice(tab, move |s, _| {
             s.diagnostics.inspector.configuration = configuration;
         }));
     }
@@ -598,10 +595,15 @@ fn measurements() -> El {
     col().gap(6.).px(RELATED_GAP).min_w(0.)
 }
 
-fn provider_rows(t: Theme, key: &'static str, rows: Vec<(String, String)>) -> El {
+fn provider_rows(
+    t: Theme,
+    key: &'static str,
+    rows: impl IntoIterator<Item = impl Into<context::Readout>>,
+) -> El {
     rows.into_iter()
         .enumerate()
-        .fold(measurements(), |group, (i, (name, value))| {
+        .fold(measurements(), |group, (i, item)| {
+            let context::Readout { name, value, prn } = item.into();
             let row_key = format!("{key}-{i}");
             let readout = if key == "inspector-interval"
                 && let Some((coordinate, measurement)) = value.split_once("  ·  ")
@@ -623,7 +625,8 @@ fn provider_rows(t: Theme, key: &'static str, rows: Vec<(String, String)>) -> El
                             .align(Align::End),
                     )
             } else {
-                value_row(t, row_key, &name, value)
+                let ink = prn.map_or(t.ink, |prn| satellite_color(prn, t));
+                value_row(Theme { ink, ..t }, row_key, &name, value)
             };
             group.child(readout)
         })

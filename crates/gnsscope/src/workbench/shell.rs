@@ -51,7 +51,8 @@ pub(super) fn view(
     };
     let config = || {
         let draft_visible = !compact && !s.experiments_open;
-        config_view::view(s, sidebar, draft_visible)
+        let dock_width = if compact { window_width } else { right };
+        config_view::view(s, sidebar, draft_visible, dock_width)
             .key("configuration-dock")
             .fill(t.sidebar)
     };
@@ -160,34 +161,39 @@ pub(super) fn view(
             s.workbench_size = Some([width, height]);
             if width < COMPACT_WIDTH
                 && s.dock != Dock::Runs
-                && !matches!(s.run_menu, None | Some(RunMenu::Confirm { .. }))
+                && !matches!(
+                    s.run_menu,
+                    None | Some(RunMenu::Confirm { .. } | RunMenu::ClearDraft { .. })
+                )
             {
                 s.run_menu = None;
             }
         })
-        .on_drop_files(|s: &mut State, paths, _| {
+        // Even a file-type check on drag hover can wait for a disconnected
+        // volume. The recording worker checks regular files after the drop.
+        .on_drop_files(|s: &mut State, paths, tx| {
             s.dragging = false;
             if s.run_menu.is_some() || s.shortcuts {
                 return;
             }
             s.launch = None;
-            // A dropped DAT/INI pair describes one input, in either order.
+            // A recording and its INI describe one input, in either order.
             let pair = (paths.len() == 2)
                 .then(|| {
-                    let dat = paths
-                        .iter()
-                        .find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("dat")))?;
+                    let recording = paths.iter().find(|p| {
+                        p.extension().is_some_and(|e| {
+                            e.eq_ignore_ascii_case("dat") || e.eq_ignore_ascii_case("ls4")
+                        })
+                    })?;
                     let ini = paths
                         .iter()
                         .find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("ini")))?;
-                    (dat.parent() == ini.parent() && dat.file_stem() == ini.file_stem())
-                        .then_some(dat)
+                    (recording.parent() == ini.parent() && recording.file_stem() == ini.file_stem())
+                        .then_some(recording)
                 })
                 .flatten();
             if let Some(path) = pair.or_else(|| paths.first()) {
-                s.open_draft();
-                s.draft.select_file(path);
-                s.draft_path = Some(path.clone());
+                s.choose_recording(path.clone(), tx);
             }
             if paths.len() > 1 && pair.is_none() {
                 s.notice = Some(
@@ -196,7 +202,6 @@ pub(super) fn view(
                 );
             }
         })
-        .accepts_files(|p| p.is_file())
         .on_drop_hover(|s: &mut State, over, _| {
             s.launch = None;
             s.dragging = over && s.run_menu.is_none() && !s.shortcuts;
@@ -316,7 +321,7 @@ fn example_guide(s: &State, t: Theme, sidebar: bool) -> El {
         .wrap()
         .min_w(0.);
     let action = button(t, "example-choose-data", "Choose recording…", false, false)
-        .on_press_tx(State::pick_iq);
+        .on_press_tx(State::open_file);
     let content = if sidebar {
         col().padding(PANEL_INSET).child(help).child(action)
     } else {
@@ -369,10 +374,10 @@ fn pane_selector(s: &State, side: Side, t: Theme, switcher: bool) -> El {
             }
             .draw(16., if active { t.cyan } else { ink }),
         )
-        .child(literal(title_text, UI_BODY, ink).truncate())
-        .on_press(move |s: &mut State| s.activate_side(side));
+        .child(literal(title_text, UI_BODY, ink).truncate());
+    let control = activate_choice(control, move |s, _| s.activate_side(side));
     if switcher {
-        controls::sliding(control, t, "analysis-pane-switcher", key, active)
+        controls::sliding(control, t, "analysis-pane-switcher", key, active).role("tab")
     } else {
         control.key(key).checked(active)
     }
@@ -391,9 +396,21 @@ fn pane_bar(s: &State, side: Side, t: Theme, switcher: bool) -> El {
         .fill(t.chrome)
         .border_sides([0., 0., 1., 0.], t.separator);
     let bar = if switcher {
+        // Keep the switcher's scoped selectors stable. Only the two tabs share
+        // a Tab stop, so Clear and Close remain reachable independently.
         bar.key("analysis-pane-switcher")
-            .child(pane_selector(s, Side::Left, t, true).shrink())
-            .child(pane_selector(s, Side::Right, t, true).shrink())
+            .child(
+                row()
+                    .role("tablist")
+                    .label(s.ui.language.choose("Analysis panes", "分析分栏"))
+                    .focus_group()
+                    .center_y()
+                    .gap(ITEM_GAP)
+                    .min_w(0.)
+                    .shrink()
+                    .child(pane_selector(s, Side::Left, t, true).shrink())
+                    .child(pane_selector(s, Side::Right, t, true).shrink()),
+            )
             .child(el().grow(1.))
     } else {
         bar.child(pane_selector(s, side, t, false).grow(1.))
@@ -953,7 +970,7 @@ fn page_bar(s: &State, t: Theme, width: f32) -> El {
             .child(label(title, style, if active { t.ink } else { t.muted }).group_color(t.ink));
         let control = controls::sliding(control, t, "analysis-tabs", key, active);
         tabs = tabs.child(
-            activate_button(control, move |s, _| s.choose_page(page)).on_secondary_press(
+            activate_choice(control, move |s, _| s.choose_page(page)).on_secondary_press(
                 move |s: &mut State, point, tx| {
                     ContextMenu::page(s, point, page, key, tx);
                 },
@@ -1215,7 +1232,9 @@ fn footer(
                 .key("run-status")
                 .role("status"),
         );
-    if window_width >= 760. && (feedback.is_none() || window_width >= 960.) {
+    // During selection or reset these may still be the previous file's values.
+    let waiting = matches!(s.selection, Selection::Draft) && s.waiting_for_recording();
+    if !waiting && window_width >= 760. && (feedback.is_none() || window_width >= 960.) {
         line = line
             .child(el().size(1., 13.).fill(t.separator))
             .child(literal(settings.signal.title(), UI_DETAIL, t.ink).key("run-signal"))
@@ -1294,6 +1313,7 @@ fn footer(
                 .on_press(State::next_job),
         );
     } else if timeline_width < timeline::NARROW_CONTROLS_WIDTH
+        && settings.l1ca()
         && (window_width >= COMPACT_WIDTH || s.dock == Dock::Analysis)
         && !s.experiments_open
         && s.busy()
@@ -1508,8 +1528,8 @@ fn invoke(s: &mut State, action: Action, tx: &mut Tx, light: bool) {
             }
         }
         Action::Page(page) => s.choose_page(page),
-        Action::New => s.open_draft(),
-        Action::Open => s.pick_iq(tx),
+        Action::New => s.new_analysis(tx),
+        Action::Open => s.open_file(tx),
         Action::Theme => s.toggle_theme(light),
         Action::Reset => s.reset_layout(),
         Action::Export => s.export_csv(tx),

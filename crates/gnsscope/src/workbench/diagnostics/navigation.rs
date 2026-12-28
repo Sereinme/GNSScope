@@ -57,8 +57,10 @@ pub(super) fn view(state: &crate::workspace::Analysis<'_>, t: Theme, stacked: bo
         },
         ..t
     };
-    let status = card("navigation-channels")
-        .child(
+    let status = table(
+            table_theme,
+            state,
+            card("navigation-channels"),
             row()
                 .key("navigation-channels-heading")
                 .center_y()
@@ -81,9 +83,6 @@ pub(super) fn view(state: &crate::workspace::Analysis<'_>, t: Theme, stacked: bo
                                 .help(i18n::tr("Bit sync starts after about two seconds of tracking. Each subframe lasts 6 s, and the ephemeris needs subframes 1–3, so a first complete set takes at least 18 s of lock.")),
                         ),
                 ),
-        )
-        .child(table(
-            table_theme,
             Table {
                 key: "navigation-table",
                 caption: "Navigation decoding per satellite",
@@ -93,7 +92,7 @@ pub(super) fn view(state: &crate::workspace::Analysis<'_>, t: Theme, stacked: bo
                 empty: locked::NO_LOCK_AT_CURSOR,
                 sorted: None,
             },
-        ));
+        );
 
     let symbols = symbols_card(state.side, state.focus_prn, t, &channels);
 
@@ -289,8 +288,12 @@ fn symbols_card(
     channels: &BTreeMap<u8, Option<&NavDiag>>,
 ) -> El {
     let (candidates, nav) = soft_symbols(channels, focus_prn);
-    let title = nav.map_or("—".into(), |nav| format!("G{:02}", nav.prn));
-    let card = card("navigation-symbols").child(heading(t, Icon::Signal, "Soft symbols", title));
+    let card = card("navigation-symbols").child(crate::workbench::satellite_heading(
+        t,
+        Icon::Signal,
+        "Soft symbols",
+        nav.map(|nav| nav.prn),
+    ));
     let Some(nav) = nav else {
         return card.child(missing(
             t,
@@ -339,7 +342,7 @@ fn symbols_card(
         .map(|value| f32::from(value.abs()))
         .sum::<f32>()
         / nav.symbols.len().max(1) as f32;
-    card.child(prn_chips(side, focus_prn, t, "navigation-prn", &candidates, |_| t.amber))
+    card.child(prn_chips(side, focus_prn, t, "navigation-prn", &candidates))
         .child(plot)
         .child(
             row()
@@ -424,18 +427,7 @@ fn timeline_card(
             row()
                 .center_y()
                 .gap(RELATED_GAP)
-                .child(
-                    label(
-                        format!("G{prn:02}"),
-                        MONO,
-                        if focused {
-                            t.amber
-                        } else {
-                            focus.text(prn, base, t)
-                        },
-                    )
-                    .w(32.0),
-                )
+                .child(label(format!("G{prn:02}"), MONO, focus.text(prn, base, t)).w(32.0))
                 .child(scrubbable(lane, duration_ms)),
         );
     }

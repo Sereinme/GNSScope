@@ -25,6 +25,7 @@ mod widgets;
 /// Live page state. Only [`Measurements`] crosses a session boundary.
 #[derive(Default)]
 pub(crate) struct DiagnosticsState {
+    pub(super) table_edges: std::collections::BTreeMap<&'static str, super::table::Edge>,
     pub(crate) loss: Option<crate::loss::Loss>,
     pub(super) choose_tracking_peer: bool,
     metric: Metric,
@@ -167,6 +168,7 @@ impl DiagnosticsState {
     }
 
     pub(crate) fn leave_page(&mut self) {
+        self.table_edges.clear();
         self.choose_tracking_peer = false;
         self.review_loss(None);
         self.charts.expanded = None;

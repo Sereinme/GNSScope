@@ -135,10 +135,21 @@ def message(hwnd, msg, param=0, point=0):
     return result.value
 
 
-def client(hwnd):
+def geometry(hwnd):
     rect = w.RECT()
+    origin = w.POINT()
     require(user.GetClientRect(hwnd, c.byref(rect)), 'Missing client area')
-    return rect.right, user.GetDpiForWindow(hwnd) / 96
+    require(user.ClientToScreen(hwnd, c.byref(origin)), 'Missing client origin')
+    dpi = user.GetDpiForWindow(hwnd)
+    require(dpi, 'Missing window DPI')
+    return dict(client=[origin.x, origin.y, rect.right, rect.bottom], dpi=dpi,
+                maximized=bool(user.IsZoomed(hwnd)), minimized=bool(user.IsIconic(hwnd)),
+                visible=bool(user.IsWindowVisible(hwnd)))
+
+
+def client(hwnd):
+    state = geometry(hwnd)
+    return state['client'][2], state['dpi'] / 96
 
 
 def coordinates(x, y):
@@ -157,7 +168,7 @@ def gear_point(width, scale):
 
 
 def open_settings(hwnd):
-    # Rune 17fec8d starts --window-script on GPU acquisition. Software-only runners can
+    # Rune starts --window-script on GPU acquisition. Software-only runners can
     # stay on the CPU painter indefinitely. Send the gear its real client coordinates.
     x, y = gear_point(*client(hwnd))
     require(message(hwnd, WM_NCHITTEST, 0, position(hwnd, x, y)) == HTCLIENT, 'Gear drags window')
@@ -165,19 +176,70 @@ def open_settings(hwnd):
         require(user.PostMessageW(hwnd, event, buttons, coordinates(x, y)), 'Could not click Settings')
 
 
-def caption(hwnd, hit, click=False):
-    width, scale = client(hwnd)
+def accessible_controls(workbench, settings):
+    # A headless Rune tree also exists in builds without a UI Automation provider.
+    script = Path(__file__).with_name('windows-accessibility.ps1')
+    data = subprocess.check_output([
+        'powershell.exe', '-NoProfile', '-NonInteractive', '-Mta', '-File', str(script),
+        str(workbench.value), str(settings.value),
+    ], timeout=WINDOW_TIMEOUT_SECONDS)
+    labels = json.loads(data.decode('utf-8-sig'))
+    require(labels in (
+        {'open-settings': 'Settings…', 'commands': 'Commands',
+         'settings-general': 'General', 'settings-appearance': 'Appearance'},
+        {'open-settings': '设置…', 'commands': '命令',
+         'settings-general': '常规', 'settings-appearance': '外观'},
+    ), f'Unexpected UI Automation labels {labels}')
+    return labels
+
+
+def caption(hwnd, hit, release, trace):
+    state = geometry(hwnd)
+    width, scale = state['client'][2], state['dpi'] / 96
     cell = int(46 * scale + .5)
     x = width - int({HTMINBUTTON: 2.5, HTMAXBUTTON: 1.5, HTCLOSE: .5}[hit] * cell)
-    point = position(hwnd, x, round(22 * scale))
+    y = round(22 * scale)
+    point = position(hwnd, x, y)
     actual = message(hwnd, WM_NCHITTEST, 0, point)
+    trace('hit', **state, at=[x, y], expected=hit, actual=actual)
     require(actual == hit, f'Caption expected hit {hit}, got {actual}')
-    if click:
-        message(hwnd, WM_NCLBUTTONDOWN, hit, point)
-        message(hwnd, WM_NCLBUTTONUP, hit, point)
+    # A synchronous round trip after SetCapture lets Rune see a cursor move
+    # with no physical button held and cancel the synthetic press (#363).
+    # Queue one pair, then check the actual window transition independently.
+    up = ((WM_LBUTTONUP, 0, coordinates(x, y)) if release == 'captured'
+          else (WM_NCLBUTTONUP, hit, point))
+    for event, param, at in ((WM_NCLBUTTONDOWN, hit, point), up):
+        require(user.PostMessageW(hwnd, event, param, at), f'Could not post caption message {event:#x}')
+    trace('queued', release=release)
 
 
-def live_windows(binary, output, env):
+def settled_state(hwnd, maximized, trace):
+    """IsZoomed can change before the client rectangle has finished resizing."""
+    previous = None
+
+    def sample():
+        nonlocal previous
+        current = geometry(hwnd)
+        stable = current == previous
+        if not stable:
+            trace('state', **current)
+        previous = current
+        return (stable and current['visible'] and not current['minimized']
+                and current['maximized'] == maximized and min(current['client'][2:]) > 0)
+    return sample
+
+
+def wait_for(process, test, description):
+    deadline = time.monotonic() + WINDOW_TIMEOUT_SECONDS
+    while process.poll() is None and time.monotonic() < deadline:
+        value = test()
+        if value:
+            return value
+        time.sleep(.1)
+    raise RuntimeError(f'Failed to {description}, exit status {process.poll()}')
+
+
+def live_windows(binary, output, env, release):
     # Exercise the window procedure on a runner desktop, without moving the system pointer.
     user.SetThreadDpiAwarenessContext(c.c_void_p(-4))
     user.LoadImageW.restype = w.HICON
@@ -189,17 +251,16 @@ def live_windows(binary, output, env):
         finally:
             user.DestroyIcon(w.HICON(reference))
     result = {}
-    with (output / 'window.log').open('xb') as log:
+    with (output / f'window-{release}.log').open('xb') as log, \
+            (output / f'actions-{release}.jsonl').open('x', encoding='utf-8') as evidence:
         process = subprocess.Popen([binary], cwd=output, env=env, stdout=log, stderr=subprocess.STDOUT)
+        started = time.monotonic()
+        operation = 'startup'
 
-        def wait_for(test, description):
-            deadline = time.monotonic() + WINDOW_TIMEOUT_SECONDS
-            while process.poll() is None and time.monotonic() < deadline:
-                value = test()
-                if value:
-                    return value
-                time.sleep(.1)
-            raise RuntimeError(f'Failed to {description}, exit status {process.poll()}')
+        def trace(event, **data):
+            entry = dict(operation=operation, event=event, elapsed_ms=round((time.monotonic()-started)*1000, 2), **data)
+            print(json.dumps(entry), file=evidence, flush=True)
+            print(release, entry, flush=True)
 
         def window(key):
             found = {}
@@ -222,42 +283,60 @@ def live_windows(binary, output, env):
             return found.get(key)
 
         def ready(key):
-            hwnd = wait_for(lambda: window(key), f'open {key}')
+            hwnd = wait_for(process, lambda: window(key), f'open {key}')
             width, scale = client(hwnd)
             print(f'{key}: visible, client width {width}, scale {scale}', flush=True)
             hashes = {s: pixels(message(hwnd, WM_GETICON, i), s) for i, s in enumerate(icons)}
             require(hashes == icons, f'{key}: unexpected window artwork {hashes}')
             print(f'{key}: 32 px and 128 px window icons match the ICO', flush=True)
             point = position(hwnd, width // 2, round(22 * scale))
-            wait_for(lambda: message(hwnd, WM_NCHITTEST, 0, point) == HTCAPTION, f'find {key} drag area')
+            wait_for(process, lambda: message(hwnd, WM_NCHITTEST, 0, point) == HTCAPTION, f'find {key} drag area')
             result[key] = dict(width=width, scale=scale, icons=hashes, actions=['drag-hit'])
             return hwnd
+
+        def transition(key, hwnd, action, hit, expected):
+            nonlocal operation, started
+            operation, started = f'{key} {action}', time.monotonic()
+            if hit is not None:
+                caption(hwnd, hit, release, trace)
+            else:
+                trace('show', **geometry(hwnd))
+                require(user.ShowWindowAsync(hwnd, 9), 'Could not request SW_RESTORE after minimize')
+            wait_for(process, expected, f'{action} {key}')
+            trace('complete', **geometry(hwnd))
+            result[key]['actions'].append(action)
 
         try:
             workbench = ready('workbench')
             open_settings(workbench)
             settings = ready('settings')
+            if release == 'captured':
+                operation, started = 'UI Automation', time.monotonic()
+                result['accessibility'] = accessible_controls(workbench, settings)
+                trace('controls', labels=result['accessibility'])
             for key, hwnd in (('settings', settings), ('workbench', workbench)):
+                operation = f'{key} initial'
                 if user.IsZoomed(hwnd):
-                    caption(hwnd, HTMAXBUTTON, True)
-                    wait_for(lambda: not user.IsZoomed(hwnd), 'leave initial maximized state')
+                    transition(key, hwnd, 'restore-initial', HTMAXBUTTON, settled_state(hwnd, False, trace))
                 require(message(hwnd, WM_NCHITTEST, 0, position(hwnd, client(hwnd)[0] // 2, 1)) == HTTOP,
                         f'{key}: no top resize edge')
-                caption(hwnd, HTMAXBUTTON, True)
-                wait_for(lambda: user.IsZoomed(hwnd), f'maximize {key}')
-                caption(hwnd, HTMAXBUTTON, True)
-                wait_for(lambda: not user.IsZoomed(hwnd), f'restore {key}')
-                caption(hwnd, HTMINBUTTON, True)
-                wait_for(lambda: user.IsIconic(hwnd), f'minimize {key}')
-                user.ShowWindowAsync(hwnd, 9)  # SW_RESTORE
-                wait_for(lambda: not user.IsIconic(hwnd), f'unminimize {key}')
-                caption(hwnd, HTCLOSE, True)
+                result[key]['actions'].append('resize-hit')
+                transition(key, hwnd, 'maximize', HTMAXBUTTON, settled_state(hwnd, True, trace))
+                transition(key, hwnd, 'restore', HTMAXBUTTON, settled_state(hwnd, False, trace))
+                transition(key, hwnd, 'minimize', HTMINBUTTON, lambda: user.IsIconic(hwnd))
+                transition(key, hwnd, 'unminimize', None, settled_state(hwnd, False, trace))
+                operation, started = f'{key} close', time.monotonic()
+                caption(hwnd, HTCLOSE, release, trace)
                 if key == 'settings':
-                    wait_for(lambda: not user.IsWindowVisible(hwnd), 'close settings')
+                    wait_for(process, lambda: not user.IsWindowVisible(hwnd), 'close settings')
                 else:
                     require(process.wait(timeout=30) == 0, 'Abnormal exit from workbench')
-                result[key]['actions'].extend(['resize-hit', 'maximize', 'restore', 'minimize', 'close'])
+                trace('complete', visible=False)
+                result[key]['actions'].append('close')
                 print(f'{key}: HWND icons and caption controls passed', flush=True)
+        except Exception as error:
+            trace('failed', error=str(error), exit_code=process.poll())
+            raise
         finally:
             if process.poll() is None:
                 process.kill()
@@ -277,5 +356,8 @@ if __name__ == '__main__':
     env.pop('GNSSCOPE_UPDATE_FAILED', None)
     sizes = artwork(binary)
     frames = layouts(binary, output, env)
-    windows = live_windows(binary, output, env)
-    save(output / 'summary.json', dict(passed=True, binary=digest(binary), sizes=sizes, frames=frames, windows=windows))
+    windows = live_windows(binary, output, env, 'nonclient')
+    captured = live_windows(binary, output, dict(env, GNSSCOPE_RUNE_LIBRARY=str(output / 'captured.sqlite3')), 'captured')
+    accessibility = captured.pop('accessibility')
+    save(output / 'summary.json', dict(passed=True, binary=digest(binary), sizes=sizes,
+                                      frames=frames, windows=windows, captured=captured, accessibility=accessibility))
