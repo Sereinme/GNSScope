@@ -450,11 +450,13 @@ impl Settings {
                 cn0_alpha: s.cn0_alpha,
             },
         };
-        if s.l5() {
-            config.validate_l5()?
+        let validation = if s.l5() {
+            config.validate_l5()
         } else {
-            config.validate_l2c()?
-        }
+            config.validate_l2c()
+        };
+        // Keep the receiver's ASCII diagnostics and use the editor's notation here.
+        validation.map_err(|message| message.replace("C/N0", "C/N₀"))?;
         Ok(config)
     }
 
@@ -861,10 +863,10 @@ impl Field {
             Self::Reacq => ("reacquisition-interval-ms", "Reacquisition", "ms"),
             Self::Batch => ("prns-per-scan", "PRNs per scan", ""),
             Self::Spacing => ("spacing-chips", "Early / late", "chip"),
-            Self::Cn0 => ("cn0-samples", "C/N0 samples", ""),
-            Self::Alpha => ("cn0-alpha", "C/N0 alpha", ""),
+            Self::Cn0 => ("cn0-samples", "C/N₀ samples", ""),
+            Self::Alpha => ("cn0-alpha", "C/N₀ alpha", ""),
             Self::Lock => ("min-pll-lock", "Min PLL lock", ""),
-            Self::MinCn0 => ("min-cn0", "Min C/N0", "dBHz"),
+            Self::MinCn0 => ("min-cn0", "Min C/N₀", "dB-Hz"),
             Self::Probation => ("probation-epochs", "Probation", "ms"),
             Self::Pvt => ("pvt-output-rate-ms", "PVT interval", "ms"),
             Self::Week => ("gps-week-reference", "GPS reference week", ""),
@@ -1295,11 +1297,11 @@ impl Draft {
         }
         let cn0_samples: usize = parse(self, Field::Cn0)?;
         if !(2..=1000).contains(&cn0_samples) {
-            return Err("C/N0 samples must be 2–1000.".into());
+            return Err("C/N₀ samples must be 2–1000.".into());
         }
         let cn0_alpha: f64 = parse(self, Field::Alpha)?;
         if !(0.0..=1.0).contains(&cn0_alpha) {
-            return Err("C/N0 alpha must be 0.0–1.0.".into());
+            return Err("C/N₀ alpha must be 0.0–1.0.".into());
         }
         let min_pll_lock: f64 = parse(self, Field::Lock)?;
         if !(0.0..=1.0).contains(&min_pll_lock) {
@@ -1307,7 +1309,7 @@ impl Draft {
         }
         let min_cn0: f64 = parse(self, Field::MinCn0)?;
         if !(0.0..=80.0).contains(&min_cn0) {
-            return Err("Min C/N0 must be 0.0–80.0.".into());
+            return Err("Min C/N₀ must be 0.0–80.0.".into());
         }
         let probation_epochs: usize = parse(self, Field::Probation)?;
         if !(1..=1000).contains(&probation_epochs) {
@@ -1661,6 +1663,24 @@ mod tests {
             assert_eq!(copy.settings().unwrap(), cfg);
             copy.select_signal(Signal::L1);
             assert_eq!(copy.settings().unwrap(), l1);
+        }
+    }
+
+    #[test]
+    fn cnav_alpha_error_matches_the_editor_and_retains_the_receiver_limit() {
+        for signal in [Signal::L2c, Signal::L5] {
+            let mut draft = Draft::default();
+            draft.select_signal(signal);
+            draft.inputs[Field::Alpha as usize] = TextEdit::new("0");
+            let error = draft.settings().unwrap_err();
+            assert_eq!(error, "CNAV C/N₀ alpha must be 0.01–1.");
+            assert_eq!(
+                crate::i18n::translated(crate::preferences::Language::Chinese, &error),
+                "CNAV 载噪比平滑系数应为 0.01–1。"
+            );
+            draft.inputs[Field::Alpha as usize] = TextEdit::new("0.01");
+            let config = draft.settings().unwrap().cnav_config().unwrap();
+            assert_eq!(config.loops.cn0_alpha, 0.01);
         }
     }
 

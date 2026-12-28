@@ -1,7 +1,7 @@
 use crate::workbench::{
     BODY, CONTROL_SIZE, ITEM_GAP, Icon, MONO, RELATED_GAP, Theme, choice_chip,
     controls::{choice_trigger, menu_anchor, picker_arrow},
-    label, popup,
+    label, popup, satellite_color,
 };
 use crate::{State, i18n};
 use rune::{Align, El, HasPopup, Key, KeyEvent, ScrollSpec, Side, Tx, col, el, row};
@@ -44,7 +44,11 @@ pub(super) fn button(
         .help(i18n::tr(TITLE))
         .size(65.0, CONTROL_SIZE)
         .justify_between()
-        .child(label(value, MONO, t.ink))
+        .child(label(
+            value,
+            MONO,
+            current.map_or(t.ink, |prn| satellite_color(prn, t)),
+        ))
         .child(picker_arrow(t, open, false))
         .on_press_tx(move |s: &mut State, tx| show(s, initial, tx))
         .on_key_preview(move |s: &mut State, event, tx| {
@@ -103,7 +107,7 @@ pub(super) fn popover(
         let selected = local == prn;
         let is_current = prn.is_some() && prn == current;
         let ink = if selected || is_current {
-            t.cyan
+            prn.map_or(t.cyan, |prn| satellite_color(prn, t))
         } else {
             t.ink
         };
@@ -156,9 +160,10 @@ pub(super) fn popover(
                 .child(check)
                 .child(label(title, BODY, ink));
             if let Some(prn) = global {
-                item = item
-                    .child(el().grow(1.0))
-                    .child(label(prn_text(prn), MONO, t.muted).key("acquisition-prn-global-focus"));
+                item = item.child(el().grow(1.0)).child(
+                    label(prn_text(prn), MONO, satellite_color(prn, t))
+                        .key("acquisition-prn-global-focus"),
+                );
             }
         }
         item

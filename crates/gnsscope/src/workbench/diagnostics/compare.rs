@@ -113,18 +113,16 @@ pub(super) fn view(
             label(format!("{caption} · {age}"), CAPTION, t.quiet).key("compare-candidate-age"),
         );
     }
-    let table_card = card("compare-table-panel")
-        .child(
-            row()
-                .center_y()
-                .flex_wrap()
-                .justify_between()
-                .gap(8.0)
-                .child(section_title(t, Icon::Table, "Candidates at cursor"))
-                .child(status),
-        )
-        .child(controls)
-        .child(candidate_table(candidates, reference, basis, t));
+    let table_card = card("compare-table-panel").child(
+        row()
+            .center_y()
+            .flex_wrap()
+            .justify_between()
+            .gap(8.0)
+            .child(section_title(t, Icon::Table, "Candidates at cursor"))
+            .child(status),
+    );
+    let table_card = candidate_table(candidates, reference, basis, t, state, table_card, controls);
 
     let offsets = offsets_card(candidates, reference, t);
     let events = event_log(state, t, "compare-events", &["FIX"]);
@@ -141,6 +139,9 @@ fn candidate_table(
     reference: Option<&Candidate>,
     basis: Basis,
     t: Theme,
+    pane: &crate::workspace::Analysis<'_>,
+    panel: El,
+    controls: El,
 ) -> El {
     let rows: Vec<_> = candidates
         .iter()
@@ -207,6 +208,9 @@ fn candidate_table(
     ];
     table(
         t,
+        pane,
+        panel,
+        controls,
         Table {
             key: "compare-table",
             caption: "PVT candidate solutions",

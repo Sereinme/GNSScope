@@ -15,7 +15,7 @@ mod inspector;
 mod policy;
 mod week;
 
-pub(super) fn view(state: &State, t: Theme, draft_visible: bool) -> El {
+pub(super) fn view(state: &State, t: Theme, draft_visible: bool, dock_width: f32) -> El {
     let editing = matches!(state.selection, Selection::Draft);
     let settings = state.shown_settings();
     let run = state.display_run().filter(|_| settings.l1ca());
@@ -80,7 +80,13 @@ pub(super) fn view(state: &State, t: Theme, draft_visible: bool) -> El {
         } else {
             "snapshot-scroll"
         };
-        (key, parameters(state, t, settings, editing, real_if))
+        // Only parameter labels depend on dock width. The inspector checks
+        // how much space the overview has for the same PVT measurements.
+        let dock = Theme {
+            content_width: dock_width,
+            ..t
+        };
+        (key, parameters(state, dock, settings, editing, real_if))
     };
     col()
         .transition(rune::Transition::none())
@@ -1021,7 +1027,6 @@ fn examples(t: Theme) -> El {
 
 fn input(state: &State, field: Field, t: Theme) -> El {
     let (key, _, unit) = field.info();
-    let short_unit = if unit == "dB-Hz" { "dBHz" } else { unit };
     let title = match field {
         Field::Prn if !state.draft.options.cm() => "PRN (0 = all)",
         _ => field.title(state.draft.options.signal),
@@ -1054,17 +1059,29 @@ fn input(state: &State, field: Field, t: Theme) -> El {
     } else {
         title
     };
+    // At 250 pt the editor and its unit leave 101 pt for the caption. A
+    // 13 pt DejaVu Sans “Doppler range ±” needs 109 pt, even without padding.
+    let (caption_style, gap) = if t.content_width < 262. {
+        (SECONDARY, ROW_GAP)
+    } else {
+        (ROW_LABEL, ITEM_GAP)
+    };
     row()
         .key(format!("config-row-{key}"))
         .center_y()
         .justify_between()
-        .gap(RELATED_GAP)
-        .child(label(caption, ROW_LABEL, t.muted).grow(1.).min_w(0.).wrap())
+        .gap(gap)
+        .child(
+            label(caption, caption_style, t.muted)
+                .grow(1.)
+                .min_w(0.)
+                .wrap(),
+        )
         .child(
             row()
                 .center_y()
-                .gap(ITEM_GAP)
+                .gap(gap)
                 .child(editor)
-                .child(label(short_unit, SECONDARY, t.quiet).w(30.)),
+                .child(label(unit, super::READING_LABEL, t.quiet).w(35.)),
         )
 }

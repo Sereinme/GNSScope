@@ -1307,7 +1307,7 @@ BUF_SIZE_C=0
     }
 
     #[test]
-    fn unsupported_ls4_is_visible_in_both_panels_and_cannot_be_queued() {
+    fn unsupported_ls4_follows_the_launch_control_and_cannot_be_queued() {
         let files = FixtureDir::new();
         let l2 = files.write("lower-band.dat", [0; 4]);
         files.write(
@@ -1352,11 +1352,25 @@ BUF_SIZE_C=0
                 let mut rt =
                     Runtime::new(state, crate::workbench::view, (1568., 900.), Env::default());
                 rt.frame(0.2);
-                let elements = rt.elements();
-                for key in ["draft-error", "recording-check-error"] {
+                for (visible, key, hidden) in [
+                    (true, "draft-error", "recording-check-error"),
+                    (false, "recording-check-error", "draft-error"),
+                ] {
+                    rt.update(move |s, _| s.configuration_open = visible);
+                    rt.frame(0.3);
+                    rt.settle_all();
+                    rt.frame(0.3);
+                    let elements = rt.elements();
+                    assert!(
+                        !elements
+                            .iter()
+                            .any(|e| !e.exiting && !e.inert && e.key.as_deref() == Some(hidden))
+                    );
                     assert!(
                         elements.iter().any(|element| {
-                            element.key.as_deref() == Some(key)
+                            !element.exiting
+                                && !element.inert
+                                && element.key.as_deref() == Some(key)
                                 && element.text.as_ref().is_some_and(|text| {
                                     text.contains(band_expected[index])
                                         && rate_expected
@@ -1516,7 +1530,7 @@ BUF_SIZE_C=0
             } else {
                 assert!(!element("signal-unavailable").unwrap().focusable);
                 assert!(
-                    element("draft-error").is_some() && element("recording-check-error").is_some()
+                    element("draft-error").is_some() && element("recording-check-error").is_none()
                 );
             }
         }

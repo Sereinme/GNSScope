@@ -1040,6 +1040,61 @@ fn context_menu_accepts_secondary_clicks_keyboard_and_outside_dismissal() {
 }
 
 #[test]
+fn horizontal_wheel_and_paging_stay_local_to_duplicate_satellite_tables() {
+    let mut state = preview();
+    state.choose_page(Page::Observations);
+    state.set_focus_prn(Some(16));
+    state.open_other(Page::Observations, Some(31), false, None);
+    let mut rt = runtime_state((1500., 900.), state);
+    let cursor = rt.state.cursor();
+    let offset = |rt: &Runtime<State>, side| {
+        let key = rt.state.control_key(side, "satellite-table-scroll");
+        find(rt, Some(side), &key).rect[0] - find(rt, Some(side), "satellite-table").rect[0]
+    };
+    let check = |rt: &Runtime<State>, side, previous: bool, next: bool| {
+        for (key, enabled) in [
+            ("satellite-table-prev", previous),
+            ("satellite-table-next", next),
+        ] {
+            let button = find(rt, Some(side), &rt.state.control_key(side, key));
+            assert_eq!(button.focusable, enabled, "{side:?} {key}");
+            assert_eq!(button.inert, !enabled);
+        }
+        assert_eq!(rt.state.cursor(), cursor);
+        assert_eq!(rt.state.analysis(Side::Left).focus_prn, Some(16));
+        assert_eq!(rt.state.analysis(Side::Right).focus_prn, Some(31));
+        assert!(!rt.state.transport.playing);
+    };
+    let [x, y, w, h] = find(&rt, Some(Side::Right), "right-satellite-table-scroll").visible;
+    let wheel = |rt: &mut Runtime<State>, dx| {
+        rt.wheel_xy(x + w / 2., y + h / 2., dx, 0.);
+        rt.settle_all();
+        frame(rt);
+    };
+    check(&rt, Side::Right, false, true);
+    wheel(&mut rt, -60.);
+    let middle = offset(&rt, Side::Right);
+    assert!(middle > 0.);
+    check(&rt, Side::Right, true, true);
+    check(&rt, Side::Left, false, true);
+    assert_eq!(offset(&rt, Side::Left), 0.);
+    tap(&mut rt, "satellite-table-next");
+    assert_eq!(offset(&rt, Side::Right), middle);
+    check(&rt, Side::Left, true, false);
+    let last = offset(&rt, Side::Left);
+    assert!(last > middle);
+    wheel(&mut rt, -1000.);
+    check(&rt, Side::Right, true, false);
+    assert_eq!(offset(&rt, Side::Right), last);
+    wheel(&mut rt, 1000.);
+    check(&rt, Side::Right, false, true);
+    assert_eq!(offset(&rt, Side::Right), 0.);
+    assert_eq!(offset(&rt, Side::Left), last);
+    tap(&mut rt, "satellite-table-prev");
+    check(&rt, Side::Left, false, true);
+}
+
+#[test]
 fn tracking_metric_slides_only_in_the_active_pane_and_compact_tabs_share_one_track() {
     let mut s = preview();
     s.choose_page(Page::Tracking);

@@ -4,6 +4,8 @@
 
 ## 整窗走查
 
+**[第二轮逐页复验](review/README.md)** 记录了三平台四档缩放下的表格翻列、卫星标识、双语对比和配置校验。可直接查看[五种信号的最窄配置](review/docks-zh.webp)、[跟踪表修复前](review/tracking-before.webp)、[修复后](review/tracking.webp)和[末列读数](review/tracking-end.webp)。
+
 按[首次走查](https://github.com/Sereinme/GNSScope/issues/281#issuecomment-8138248918)中的影响顺序，从选择录制到复核导出逐项验收。各节保留同尺寸的中英文对照图和复验入口。
 
 | 操作 | 走查结果 | 验收记录 |

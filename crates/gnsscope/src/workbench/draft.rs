@@ -542,12 +542,19 @@ pub(super) fn view(s: &State, t: Theme, configuration_visible: bool, height: f32
                 },
             ));
         }
+        let check_icon = if s.inspection.checking() {
+            Icon::Clock
+        } else if recording.is_err() {
+            Icon::Failed
+        } else {
+            Icon::Check
+        };
         content = content.child(
             row()
                 .center_y()
                 .flex_wrap()
                 .gap(RELATED_GAP)
-                .child(section_title(t, Icon::Check, "Recording check").grow(1.))
+                .child(section_title(t, check_icon, "Recording check").grow(1.))
                 .children((!s.waiting_for_recording()).then(|| presets(s, t))),
         );
         if !configuration_visible
@@ -612,6 +619,11 @@ pub(super) fn view(s: &State, t: Theme, configuration_visible: bool, height: f32
                             .child(item)
                     })),
             );
+    }
+    // The visible launch control owns the validation status. Showing it in
+    // both panels would also announce each edit twice to assistive technology.
+    if configuration_visible && recording.is_err() {
+        return content.pb(GROUP_GAP);
     }
     details(
         s,

@@ -315,44 +315,43 @@ pub(super) fn view(
     ];
     let paired = !stacked
         && left_width >= super::widgets::table_width(&columns) + 2. * (PANEL_INSET + CONTROL_GAP);
-    let channels = card("tracking-channels")
-        .child(
-            row()
-                .center_y()
-                .justify_between()
-                .flex_wrap()
-                .gap(RELATED_GAP)
-                .child(heading(
-                    t,
-                    Icon::Table,
-                    if raw {
-                        "Raw channel diagnostics"
-                    } else {
-                        "Channels"
-                    },
-                    "AT CURSOR",
-                ))
-                .child(raw_toggle),
-        )
-        .child(table(
-            Theme {
-                content_width: if paired { left_width } else { t.content_width },
-                ..t
-            },
-            Table {
-                key: "tracking-table",
-                caption: "Tracking channels at the cursor",
-                columns: &columns,
-                rows,
-                max_height: 250.0,
-                empty: if raw {
-                    "No channel diagnostics at this cursor"
+    let channels = table(
+        Theme {
+            content_width: if paired { left_width } else { t.content_width },
+            ..t
+        },
+        state,
+        card("tracking-channels"),
+        row()
+            .center_y()
+            .justify_between()
+            .flex_wrap()
+            .gap(RELATED_GAP)
+            .child(heading(
+                t,
+                Icon::Table,
+                if raw {
+                    "Raw channel diagnostics"
                 } else {
-                    locked::NO_LOCK_AT_CURSOR
+                    "Channels"
                 },
-                sorted: None,
+                "AT CURSOR",
+            ))
+            .child(raw_toggle),
+        Table {
+            key: "tracking-table",
+            caption: "Tracking channels at the cursor",
+            columns: &columns,
+            rows,
+            max_height: 250.0,
+            empty: if raw {
+                "No channel diagnostics at this cursor"
+            } else {
+                locked::NO_LOCK_AT_CURSOR
             },
-        ));
+            sorted: None,
+        },
+    );
 
     let selected = if raw {
         epoch.and_then(|epoch| {
@@ -769,9 +768,12 @@ fn correlator_card(
 }
 
 fn constellation_card(prn: Option<u8>, trail: Vec<[f32; 2]>, t: Theme) -> El {
-    let title = prn.map_or("—".into(), |prn| format!("G{prn:02}"));
-    let card =
-        card("tracking-constellation").child(heading(t, Icon::Scatter, "Prompt phase", title));
+    let card = card("tracking-constellation").child(crate::workbench::satellite_heading(
+        t,
+        Icon::Scatter,
+        "Prompt phase",
+        prn,
+    ));
     if trail.is_empty() {
         return card.child(missing(
             t,

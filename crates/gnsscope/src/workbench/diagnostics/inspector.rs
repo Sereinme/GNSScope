@@ -130,7 +130,23 @@ pub(in crate::workbench) fn tracking(
     values
 }
 
-pub(in crate::workbench) fn acquisition_rows(state: &State) -> Vec<(String, String)> {
+pub(in crate::workbench) struct Readout {
+    pub name: String,
+    pub value: String,
+    pub prn: Option<u8>,
+}
+
+impl From<(String, String)> for Readout {
+    fn from((name, value): (String, String)) -> Self {
+        Self {
+            name,
+            value,
+            prn: None,
+        }
+    }
+}
+
+pub(in crate::workbench) fn acquisition_rows(state: &State) -> Vec<Readout> {
     acquisition::inspector_rows(state)
 }
 

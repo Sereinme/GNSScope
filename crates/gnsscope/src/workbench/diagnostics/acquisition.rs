@@ -21,7 +21,7 @@ pub(super) use explorer::{Explorer, Selection};
 
 const PLOT_RADIUS: f32 = 2.0;
 
-pub(super) fn inspector_rows(state: &crate::State) -> Vec<(String, String)> {
+pub(super) fn inspector_rows(state: &crate::State) -> Vec<super::inspector::Readout> {
     explorer::inspector_rows(state)
 }
 
@@ -152,30 +152,33 @@ fn overview(state: &crate::workspace::Analysis<'_>, t: Theme, stacked: bool) -> 
         min_log.max(room / 2.)
     };
     let detected = rows.iter().filter(|row| row.best.detected).count();
-    let log = card("acquisition-log")
-        .gap(RELATED_GAP)
-        .child(heading(
+    let log = table(
+        Theme {
+            content_width: log_width,
+            ..t
+        },
+        state,
+        card("acquisition-log"),
+        heading(
             t,
             Icon::Table,
             "Acquisition log",
             format!("{detected} / {} DETECTED · UP TO CURSOR", rows.len()),
-        ))
-        .child(table(
-            Theme { content_width: log_width, ..t },
-            Table {
-                key: "acquisition-table",
-                caption: "Acquisition results by satellite",
-                columns: &columns,
-                rows: table_rows,
-                max_height: 300.0,
-                empty: if run.is_some() {
-                    "No acquisition record at or before the cursor. Runs saved before diagnostics, and epochs between scans, carry none."
-                } else {
-                    "Open a recording or run the example"
-                },
-                sorted: Some(sort),
+        ),
+        Table {
+            key: "acquisition-table",
+            caption: "Acquisition results by satellite",
+            columns: &columns,
+            rows: table_rows,
+            max_height: 300.0,
+            empty: if run.is_some() {
+                "No acquisition record at or before the cursor. Runs saved before diagnostics, and epochs between scans, carry none."
+            } else {
+                "Open a recording or run the example"
             },
-        ));
+            sorted: Some(sort),
+        },
+    );
 
     let bars = peak_bars(&rows, threshold, state.focus_prn, t);
     let map = search_map(&rows, settings.doppler_max_hz as f32, state.focus_prn, t);
@@ -250,18 +253,7 @@ fn peak_bars(rows: &[AcqRow], threshold: f64, focus: Option<u8>, t: Theme) -> El
             row()
                 .center_y()
                 .gap(RELATED_GAP)
-                .child(
-                    label(
-                        format!("G{prn:02}"),
-                        MONO,
-                        if focus.selected(prn) {
-                            t.amber
-                        } else {
-                            focus.text(prn, base, t)
-                        },
-                    )
-                    .w(30.0),
-                )
+                .child(label(format!("G{prn:02}"), MONO, focus.prn_text(prn, base, t)).w(30.0))
                 .child(bar)
                 .child(row().w(52.0).justify_between().child(el()).child(label(
                     format!("{ratio:.2}×"),

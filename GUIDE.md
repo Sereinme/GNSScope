@@ -70,6 +70,8 @@ In [Inspector](docs/screenshots/v083/analysis/inspector-en.png), pin G16 at 4.00
 
 Open **Commands** (`⌘K` on macOS, `Ctrl+K` on Windows and Linux). Try `G16 PLL` or `6.4 s`. Use ↑ and ↓ to select a result and Enter to run it. Press Esc or click outside to return to your view. Choose **Enter focus layout** to hide both sidebars. The four-corner button then restores their previous widths. For two views of the same run, choose **Split analysis**.
 
+In **Tracking**, **Navigation**, **Observations** and **Compare**, arrows appear beside the table title when some columns are out of view. Choose **Next columns** to see the last column and **Previous columns** to return. You can also scroll horizontally or press `Tab` to focus an available arrow and activate it with Enter or Space. Only that table moves. Your satellite selection, replay position and the plot in the other pane stay in place.
+
 To process a signal through the receiver without a recording, choose **PRN 1 demo**. It generates synthetic single-satellite IQ. **Zero IQ** exercises the receiver with silent input.
 
 ### Start or continue a draft
@@ -78,7 +80,7 @@ In 0.8.9, **New analysis** (`⌘N` / `Ctrl+N`) always opens the [recording picke
 
 - To pick up where you left off, find the filename on the picker and select **Continue draft**. Use the arrow by the draft count to cycle through other drafts. Unsubmitted edits stay in this window until you close it. Use **Save preset…** to keep the settings across restarts. Starting or queuing the analysis submits the current draft.
 - To switch recordings, use **Change file…** beside the filename or press `⌘O` / `Ctrl+O`. Cancelling keeps your edits. If settings conflict, check the encoding, sample rate and IF or use **Reset parameters** to keep the file and read its metadata again.
-- While **Checking recording…** is visible, you can change the file, clear the draft or start a new draft. GNSScope checks the file again before starting or queuing the analysis. Switching drafts during that check cancels the submission.
+- While **Checking recording…** is visible, you can change the file, clear the draft or start a new draft. GNSScope checks the file again before starting or queuing the analysis. Switching drafts during that check cancels the submission. If the button is disabled, look beside it for the reason. The message moves to the main pane when you hide Configuration.
 - If you moved the recording, use **Change file…** to locate it. While the file is missing, GNSScope keeps the draft and disables starting and queuing. You can still replay saved snapshots.
 - To discard one draft, select **Clear draft** and confirm. Press `Esc` to cancel. The recording, presets, active job, queue and history stay intact.
 
@@ -183,7 +185,7 @@ Widen the range if the peak is near its edge. Choose a multiple of the Doppler s
 | Code gain | 0.09 | 0.32 | 0.01–0.35. Adjusts the fraction of the code error applied to the next step and affects range weighting. |
 | Carrier gain | 0.52 | 0.32 | 0.1–0.8. L2C corrects phase and L5 corrects frequency. |
 | Tap radius | 1 sample | 1 sample | 1–4 samples for L2C or 1–2 for L5, from prompt to either tap. |
-| C/N0 alpha | 0.06 | 1 | 0.01–1. Weight of the new linear estimate. Set 1 to disable smoothing. |
+| C/N₀ alpha | 0.06 | 1 | 0.01–1. Weight of the new linear estimate. Set 1 to disable smoothing. |
 
 L2C uses CM and the 1.5 s CL pilot. L5 tracks Q5 with NH20 and decodes I5 with NH10. Both apply dimensionless gains every 20 ms. L1 C/A uses bandwidths in Hz at 1 ms intervals. Tap radius counts samples at the internal tracking rate. Use **Copy to draft** to change one value at a time. [Receiver limits](crates/gnss-core/src/receiver/cnav_config.rs)
 
