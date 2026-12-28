@@ -24,7 +24,7 @@ python3 -B scripts/qa.py desktop
 | `rust-workspace` | Cargo release tests including integration tests and doctests | CTTC IQ, matching `.nmea` and `brdc0940.13n`. Checks captured output for `SKIP`. Cargo still excludes ignored tests. |
 | `desktop` | `smoke`, `native` | Release executable and Rune rendering support. Exercises startup, settings, scripted drop, history, Unicode export and layout. Optional `--event-replay-library` adds recorded LOSS checks. |
 | `draft` | New analysis, change file, clear, resume and signal availability | macOS, LabSat 4 L1, L2C and L5 recordings and matching INIs. Checks keyboard, scripted dialogs, drag and drop, preset conflicts and accessibility across five window sizes, two languages and two themes. Optional `--previous PATH` reproduces the same layouts with the 0.8.8 executable. |
-| `windows-frame` | Windows workbench and Settings | On Windows run `python -B scripts/qa.py windows-frame --binary PATH` on the installed and extracted executables separately. Checks the seven embedded sizes, renders both title bars at 100–200% scale, opens both windows and compares their `WM_GETICON` bitmaps to the ICO. Sends hit tests and window button messages to this process only. Physical drag and cross-display behavior remain device checks. |
+| `windows-frame` | Windows workbench and Settings | On Windows run `python -B scripts/qa.py windows-frame --binary PATH` on the installed and extracted executables separately. Checks the seven embedded sizes, renders both title bars at 100–200% scale, opens both windows and compares their `WM_GETICON` bitmaps to the ICO. Uses Windows PowerShell and UI Automation to read four live controls. Sends hit tests and window button messages to this process only. Physical drag and cross-display behavior remain device checks. |
 | `history` | `replay`, `signals`, `workspace`, `exports` | macOS, LabSat 4 L1 C/A and L2C IQ with matching INI files, plus the frozen baselines below. Covers background work, queue, record changes, restart and export recomputation. |
 | `l1-clock` | Compare five complete L1 C/A runs using automatic, date and manual week inputs | macOS, the same LabSat 4 L1 C/A IQ and INI as `replay`. Checks truncated and conflicting weeks, UTC at every fix, unchanged position and clock bias, portable Auto presets, versions 18 and 19, read-only settings and bilingual replay. [Evidence](validation/0.8.8/configuration.md#定位历元与-utc) |
 | `profile` | Overview C/N₀, L1 C/A correlation profile, SQM and weak tracking | Use `--profile-library PATH` with `replay/history.sqlite3` from a completed `replay` check. Run once per legacy or measured library. The check uses a disposable copy. For a new library, the [nine-satellite recording check](validation/0.8.7/tracking.md) also supports `--every-epoch` for native replay and `--live` for IQ processing with pause and resume. |
@@ -148,6 +148,16 @@ Compare the [published evidence](validation/0.8.8/README.md#public-release--正�
 ## Device checks
 
 Record the OS, architecture, package hash, device or display, locale, exact steps and observed result. Keep these manual results separate from offscreen rendering and scripted dialog responses.
+
+### System accessibility
+
+Rune can export `--tree` even when the system adapters are absent. Verify the packaged application with an accessibility client and an isolated `GNSSCOPE_RUNE_LIBRARY`. The first query enables the adapter. Read the window again after the next frame.
+
+- In macOS Accessibility Inspector, inspect the main window and the separate Settings window. Find the eight page tabs, press New analysis, choose GPS-L2C, then open and cancel the recording picker. Check that the mode choices remain and Start analysis stays disabled without a file. Switch the language in Settings and check the names in both windows.
+- On Windows, [the UI Automation probe](../scripts/windows-accessibility.ps1) runs on the second launch of each package in `windows-frame`. It looks up the Settings and Commands buttons and the General and Appearance tabs by `AutomationId`. The report records their localized names under `accessibility`. The first launch retains the original title bar timing check.
+- On Linux, inspect the same controls through AT-SPI in a desktop session with accessibility enabled. Record screen reader interaction separately from programmatic queries.
+
+### Manual platform checks
 
 - [#85 · 中文输入法](https://github.com/Sereinme/GNSScope/issues/85) — Compose Chinese text in search and annotations, select and cancel candidates, then save and reopen. Check focus and shortcut handling during composition.
 - [#86 · 系统对话框与拖放](https://github.com/Sereinme/GNSScope/issues/86) — Use the system picker, cancel and retry, drop a real file and export to a path with spaces and Chinese characters. Check that cancellation leaves the draft and library intact.
