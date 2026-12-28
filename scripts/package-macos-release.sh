@@ -39,7 +39,6 @@ fi
 version="$(awk -F '"' '/^version = / { print $2; exit }' crates/gnsscope/Cargo.toml)"
 architecture="$(uname -m)"
 dist_dir="${repository_root}/target/release/dist"
-staging_dir="${repository_root}/target/release/package/dmg"
 dmg_path="${dist_dir}/GNSScope-v${version}-macos-${architecture}.dmg"
 
 if [[ -z "${version}" ]]; then
@@ -50,14 +49,38 @@ if [[ ! -d "${bundle_path}" ]]; then
     printf 'GNSScope application bundle not found: %s\n' "${bundle_path}" >&2
     exit 1
 fi
+if [[ -d "${dmg_path}" ]]; then
+    printf 'DMG destination is a directory: %s\n' "${dmg_path}" >&2
+    exit 1
+fi
 
-rm -rf "${staging_dir}"
-rm -f "${dmg_path}"
-mkdir -p "${dist_dir}" "${staging_dir}"
+mkdir -p "${dist_dir}"
+scratch="$(mktemp -d "${dist_dir}/.dmg.XXXXXX")"
+trap 'rm -rf "${scratch}"' EXIT
+staging_dir="${scratch}/contents"
+mkdir "${staging_dir}"
 ditto "${bundle_path}" "${staging_dir}/GNSScope.app"
 ln -s /Applications "${staging_dir}/Applications"
 
-hdiutil create -volname GNSScope -srcfolder "${staging_dir}" -ov -format UDZO "${dmg_path}" >/dev/null
-hdiutil verify "${dmg_path}" >/dev/null
+# A busy create can leave an incomplete image. Keep each attempt private
+# and replace the previous DMG only after the new image verifies.
+for attempt in 1 2 3; do
+    image="${scratch}/attempt-${attempt}.dmg"
+    status=0
+    LC_ALL=C hdiutil create -volname GNSScope -srcfolder "${staging_dir}" -format UDZO "${image}" \
+        >/dev/null 2>"${scratch}/create.log" || status=$?
+    cat "${scratch}/create.log" >&2
+    if (( status == 0 )); then
+        break
+    fi
+    # Recent macOS versions can print a deprecation warning before the error.
+    if [[ ${attempt} == 3 || "$(tail -n 1 "${scratch}/create.log")" != 'hdiutil: create failed - Resource busy' ]]; then
+        exit "${status}"
+    fi
+    printf 'DMG creation attempt %d of 3 failed, retrying in %d s\n' "${attempt}" "${attempt}" >&2
+    sleep "${attempt}"
+done
+hdiutil verify "${image}" >/dev/null
+mv -f "${image}" "${dmg_path}"
 
 printf '%s\n' "${dmg_path}"
