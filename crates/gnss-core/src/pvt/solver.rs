@@ -254,8 +254,14 @@ pub(crate) fn solve_b1i(
     ranges: &[Pseudorange],
     satellites: &std::collections::BTreeMap<u8, (super::SatPos, &IonoParams)>,
     spacing_chips: f64,
+    raim: bool,
 ) -> PvtSolution {
     let cfg = WlsConfig {
+        raim_max_exclusions: if raim {
+            WlsConfig::default().raim_max_exclusions
+        } else {
+            0
+        },
         dll_coherent_integration_s: 0.001,
         dll_early_late_spacing_chips: spacing_chips,
         ..Default::default()
@@ -267,8 +273,14 @@ pub(crate) fn solve_l1c(
     ranges: &[Pseudorange],
     satellites: &std::collections::BTreeMap<u8, (super::SatPos, &IonoParams)>,
     spacing_chips: f64,
+    raim: bool,
 ) -> PvtSolution {
     let cfg = WlsConfig {
+        raim_max_exclusions: if raim {
+            WlsConfig::default().raim_max_exclusions
+        } else {
+            0
+        },
         dll_coherent_integration_s: 0.010,
         dll_early_late_spacing_chips: spacing_chips,
         ..Default::default()

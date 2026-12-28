@@ -422,7 +422,33 @@ fn position(l: Language, telem: &Telemetry, t: Theme) -> El {
         millis(fix.and_then(|fix| fix.age_ms.or(telem.pvt_age_ms))),
     ));
     if let Some(fix) = fix {
+        let time = crate::workbench::fix_time::FixTime::at(Some(telem));
         card = card
+            .child(value_row(
+                t,
+                "inspector-gps-week",
+                l.choose("GPS week", "GPS 周"),
+                time.week,
+            ))
+            .child(value_row(
+                t,
+                "inspector-gps-sow",
+                l.choose("GPS SOW", "GPS 周内秒"),
+                time.sow,
+            ))
+            .child(
+                row()
+                    .center_y()
+                    .gap(RELATED_GAP)
+                    .child(literal("UTC", SECONDARY, t.muted))
+                    .child(
+                        literal(time.utc, UI_DETAIL.features("'tnum' 1"), t.ink)
+                            .key("inspector-utc")
+                            .grow(1.)
+                            .align(Align::End)
+                            .help(time.help),
+                    ),
+            )
             .child(value_row(
                 t,
                 "inspector-latitude",

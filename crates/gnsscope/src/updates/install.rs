@@ -225,6 +225,31 @@ pub(super) fn stage(directory: TempDir, file: PathBuf, offer: &Offer) -> io::Res
     })
 }
 
+#[cfg(any(windows, test))]
+fn windows_setup(package: &Path, installed: &Path) -> io::Result<Command> {
+    let dir = installed.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    if !dir.join("unins000.dat").is_file() {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    // Keep a custom destination as one native argument, including spaces and Unicode.
+    let mut destination = std::ffi::OsString::from("/DIR=");
+    destination.push(dir);
+    let mut setup = Command::new(package);
+    setup
+        .args([
+            "/SP-",
+            "/VERYSILENT",
+            "/SUPPRESSMSGBOXES",
+            "/NORESTART",
+            "/NOCLOSEAPPLICATIONS",
+            "/NORESTARTAPPLICATIONS",
+            "/GNSSCOPEUPDATE=1",
+        ])
+        .arg(destination)
+        .env_remove(INSTALL_FAILED);
+    Ok(setup)
+}
+
 #[cfg(not(target_os = "macos"))]
 impl Staged {
     pub(super) fn install(self) -> io::Result<()> {
@@ -234,11 +259,10 @@ impl Staged {
             &self.asset,
             |_| {},
         )?;
-        // The OS installer owns elevation, confirmation and application restart.
+        // Setup waits for this process to release the installed EXE and owns the
+        // single relaunch. Waiting for Setup here would keep the EXE locked.
         #[cfg(windows)]
-        Command::new(&self.file)
-            .env_remove(INSTALL_FAILED)
-            .spawn()?;
+        windows_setup(&self.file, &env::current_exe()?)?.spawn()?;
         #[cfg(not(windows))]
         if !Command::new("/usr/bin/xdg-open")
             .arg(&self.file)
@@ -252,6 +276,59 @@ impl Staged {
         self.directory.keep();
         Ok(())
     }
+}
+
+#[test]
+fn windows_update_is_unattended_and_keeps_the_installed_directory() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let dir = root.path().join("观测 & GNSScope");
+    fs::create_dir(&dir)?;
+    let installed = dir.join("GNSScope.exe");
+    let package = root.path().join("setup.exe");
+    assert_eq!(
+        windows_setup(&package, &installed).unwrap_err().kind(),
+        io::ErrorKind::Unsupported
+    );
+    fs::write(dir.join("unins000.dat"), b"marker")?;
+    let setup = windows_setup(&package, &installed)?;
+    assert_eq!(setup.get_program(), package);
+    assert!(setup.get_args().eq([
+        "/SP-",
+        "/VERYSILENT",
+        "/SUPPRESSMSGBOXES",
+        "/NORESTART",
+        "/NOCLOSEAPPLICATIONS",
+        "/NORESTARTAPPLICATIONS",
+        "/GNSSCOPEUPDATE=1",
+        &format!("/DIR={}", dir.display()),
+    ]));
+    assert!(
+        setup
+            .get_envs()
+            .any(|(key, value)| key == INSTALL_FAILED && value.is_none())
+    );
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "Windows CI only, runs Setup against a disposable per-user installation"]
+fn packaged_windows_update() -> io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let installed = PathBuf::from(env::var_os("GNSSCOPE_TEST_WINDOWS_EXE").unwrap());
+    let package = PathBuf::from(env::var_os("GNSSCOPE_TEST_WINDOWS_SETUP").unwrap());
+    assert!(env::var_os("GNSSCOPE_RUNE_LIBRARY").is_some());
+    // Simulate an exiting instance still holding the old image across Setup startup.
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&installed)?;
+    let mut child = windows_setup(&package, &installed)?.spawn()?;
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(child.try_wait()?.is_none());
+    drop(lock);
+    assert!(child.wait()?.success());
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]

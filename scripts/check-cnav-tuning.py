@@ -15,10 +15,6 @@ def edit(field, value):
     return ['config-' + field, dict(type='key', name='a', cmd=True), dict(type='type', text=str(value))]
 
 
-def scroll(dy):
-    return dict(type='scroll', x=1670, y=640, dy=dy)
-
-
 def real_if(iq, output, rate, negative):
     # Repeat each complex input twice, translate it by ±fs/4, then keep I.
     # The low byte is zero, so the complete file is signed Int16 LE.
@@ -88,19 +84,20 @@ def converted(app, band, iq):
     real_if(iq, source, rate, l5)
     app.run('english', ['language-en'], settings=True)
     actions = ui.draft(source, band)[:-2] + ['layout-real', 'format-int16']
+    layout = app.run('layout', actions, close=False)['final']
     for key, value in [('sample-rate', rate//1000), ('intermediate-frequency', (-1 if l5 else 1)*rate//4),
                        ('prn', 28), ('doppler-max', 500), ('prns-per-scan', 7)]:
         actions += edit(key, value)
-    actions += [scroll(-920)]
+    actions += [ui.reveal_setting(layout, 'config-cn0-samples')]
     for key, value in [('cn0-samples', 7), ('min-cn0', 15), ('coherence', 0.4 if l5 else 0.65),
                        ('loss-periods' if l5 else 'confirmation', 2 if l5 else 5)]:
         actions += edit(key, value)
     actions += ['profile-wide'] + ([] if l5 else ['profile-fine'])
-    actions += ['config-carrier-aiding', scroll(-480)] + edit('pvt-output-rate-ms', 140)
+    actions += ['config-carrier-aiding'] + edit('pvt-output-rate-ms', 140)
     actions += ['config-hatch', 'config-kalman', 'config-raim', 'config-average-doppler', ui.shot('edited')]
     for rid, name in enumerate(['parallel', 'serial'], 1):
         if rid == 2:
-            actions = ['record-1', ui.wait('replay-view-1'), 'copy-config', scroll(-1450),
+            actions = ['record-1', ui.wait('replay-view-1'), 'copy-config', ui.reveal_setting(layout, 'config-parallel-acquisition'),
                        'config-parallel-acquisition', 'config-parallel-tracking']
         path = app.root/name/'epochs.csv'
         actions += ['start-analysis', ui.wait(f'record-{rid}'), f'record-{rid}', ui.wait(f'replay-view-{rid}'),
@@ -189,7 +186,7 @@ def exercise(app, band, iq):
                 if field not in loop:
                     actions += edit(field, value)
             if edits:
-                actions += [scroll(-460)]
+                actions += [ui.reveal_setting(layout, 'config-code-gain')]
                 for field, value in edits.items():
                     if field in loop:
                         actions += edit(field, value)
@@ -197,6 +194,8 @@ def exercise(app, band, iq):
         actions += [ui.wait(f'record-{rid}'), f'record-{rid}', ui.wait(f'replay-view-{rid}'),
                     ui.wait('l2c-diagnostics'), 'l2c-last', 'l2c-export', ui.dialog(csv)]
         views = app.run(name, actions)
+        if name == 'base':
+            layout = views['draft']
         saved = ui.screen(views['final'])
         record = ui.table(app.db)[rid]
         cfg = json.loads(record['settings'])

@@ -189,12 +189,26 @@ impl From<CnavConfig> for CnavAdmission {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ComponentTuning {
+    pub code_gain: f64,
+    pub carrier_gain: f64,
+    pub min_power: f64,
+    pub confirmation: u8,
+    pub loss_periods: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     #[serde(skip_serializing_if = "Signal::legacy")]
     pub signal: Signal,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub component_prns: Option<u64>,
+    // 0.8.7 stored unused L1 defaults alongside component settings. Only
+    // this marker makes the additional fields receiver inputs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub component_tuning: Option<ComponentTuning>,
     #[serde(skip_serializing_if = "L5Policy::strict")]
     pub l5_health_policy: L5Policy,
     // Earlier CNAV records serialized unused L1 defaults in the acquisition
@@ -208,6 +222,10 @@ pub struct Settings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cnav_admission: Option<CnavAdmission>,
     pub initial_position_lla_deg_m: Option<[f64; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gps_week_rollover_reference: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recording_time: Option<RecordingTime>,
     pub enable_carrier_smoothing: bool,
     pub enable_kalman: bool,
     pub enable_integer_ms_ambiguity_resolution: bool,
@@ -248,6 +266,7 @@ impl Default for Settings {
         Self {
             signal: Signal::L1,
             component_prns: None,
+            component_tuning: None,
             l5_health_policy: L5Policy::Strict,
             has_cnav_search: false,
             cnav_quality: CnavQuality::default(),
@@ -255,6 +274,8 @@ impl Default for Settings {
             cnav_admission: None,
             sample_rate_hz: 4_000_000,
             initial_position_lla_deg_m: None,
+            gps_week_rollover_reference: None,
+            recording_time: None,
             enable_carrier_smoothing: false,
             enable_kalman: false,
             enable_integer_ms_ambiguity_resolution: false,
@@ -299,6 +320,9 @@ impl Settings {
 
     /// Resolve a copy for display or a new job. Never rewrite the source record.
     pub fn resolved(self) -> Self {
+        if self.components() {
+            return self.resolved_components();
+        }
         let Some(profile) = self.signal.search_profile() else {
             return self;
         };
@@ -516,6 +540,8 @@ impl Settings {
         config.rinex_nav.auto_discover_colocated = self.auto_discover_colocated_nav;
         config.rinex_nav.use_environment = self.use_rinex_nav_environment;
         let pvt = &mut config.continuous_pvt;
+        pvt.gps_week_rollover_reference = self.reference_week();
+        pvt.recording_time = self.recording_time.and_then(RecordingTime::check);
         pvt.hatch = self.enable_carrier_smoothing.then(Default::default);
         pvt.kalman = self.enable_kalman.then(Default::default);
         pvt.integer_ms_ambiguity = self
@@ -552,6 +578,16 @@ impl Settings {
     }
 
     pub fn value(self, field: Field) -> String {
+        if let Some(t) = self.component_tuning {
+            match field {
+                Field::CodeGain => return t.code_gain.to_string(),
+                Field::CarrierGain => return t.carrier_gain.to_string(),
+                Field::TrackingPower => return t.min_power.to_string(),
+                Field::Confirmation => return t.confirmation.to_string(),
+                Field::LossPeriods => return t.loss_periods.to_string(),
+                _ => {}
+            }
+        }
         match field {
             Field::Coherence => self.admission().min_coherence.to_string(),
             Field::Confirmation => self.admission().confirmation.to_string(),
@@ -573,6 +609,10 @@ impl Settings {
             Field::MinCn0 => self.min_cn0.to_string(),
             Field::Probation => self.probation_epochs.to_string(),
             Field::Pvt => self.pvt_output_rate_ms.to_string(),
+            Field::Week => self
+                .gps_week_rollover_reference
+                .map(|w| w.to_string())
+                .unwrap_or_default(),
             Field::Rate => (self.sample_rate_hz as f64 / 1000.0).to_string(),
             Field::If => self.intermediate_frequency_hz.to_string(),
             Field::Duration => self.duration_ms.to_string(),
@@ -588,7 +628,7 @@ impl Settings {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
     Rate,
     If,
@@ -620,17 +660,33 @@ pub enum Field {
     Coherence,
     Confirmation,
     LossPeriods,
+    Week,
 }
 
 impl Field {
-    pub const COMPONENT: [Self; 7] = [
+    pub const COMPONENT: [Self; 22] = [
         Self::Rate,
         Self::If,
         Self::Duration,
         Self::Prn,
-        Self::DopplerMax,
+        Self::Integration,
         Self::Threshold,
+        Self::DopplerMax,
+        Self::DopplerStep,
+        Self::Cold,
         Self::Reacq,
+        Self::Batch,
+        Self::CodeGain,
+        Self::CarrierGain,
+        Self::Spacing,
+        Self::Cn0,
+        Self::Alpha,
+        Self::Lock,
+        Self::MinCn0,
+        Self::Confirmation,
+        Self::LossPeriods,
+        Self::TrackingPower,
+        Self::Pvt,
     ];
     pub const QUALITY: [Self; 4] = [
         Self::TrackingPower,
@@ -720,7 +776,42 @@ impl Field {
         ),
         ("PVT", &[Self::Pvt]),
     ];
-    pub const ALL: [Field; 30] = [
+
+    pub fn section(signal: Signal, index: usize) -> &'static [Field] {
+        use Field::*;
+        match (signal, index) {
+            (Signal::Cm, 0) => &[Rate, If],
+            (Signal::Cm, 1) => &[Prn],
+            (Signal::L1c | Signal::B1i, 2) => &[
+                CodeGain,
+                CarrierGain,
+                Spacing,
+                Cn0,
+                Alpha,
+                Lock,
+                MinCn0,
+                Confirmation,
+                LossPeriods,
+                TrackingPower,
+            ],
+            (Signal::L2c | Signal::L5, 2) => &[
+                CodeGain,
+                CarrierGain,
+                TapRadius,
+                Cn0,
+                Alpha,
+                Coherence,
+                MinCn0,
+                Confirmation,
+                LossPeriods,
+                TrackingPower,
+            ],
+            (Signal::L2c | Signal::L5, 3) => &[Pvt, RangeCn0, FixSatellites, VelocityResidual],
+            (_, 0..=3) => Self::GROUPS[index].1,
+            _ => &[],
+        }
+    }
+    pub const ALL: [Field; 31] = [
         Self::Rate,
         Self::If,
         Self::Duration,
@@ -751,6 +842,7 @@ impl Field {
         Self::Coherence,
         Self::Confirmation,
         Self::LossPeriods,
+        Self::Week,
     ];
 
     pub fn info(self) -> (&'static str, &'static str, &'static str) {
@@ -775,6 +867,7 @@ impl Field {
             Self::MinCn0 => ("min-cn0", "Min C/N0", "dBHz"),
             Self::Probation => ("probation-epochs", "Probation", "ms"),
             Self::Pvt => ("pvt-output-rate-ms", "PVT interval", "ms"),
+            Self::Week => ("gps-week-reference", "GPS reference week", ""),
             Self::Rate => ("sample-rate", "Sample rate", "kSps"),
             Self::If => ("intermediate-frequency", "IF offset", "Hz"),
             Self::Duration => ("duration", "Analysis window", "ms"),
@@ -791,10 +884,14 @@ impl Field {
 
 mod components;
 mod labsat;
+mod week;
+pub(crate) use week::{RecordingTime, WeekMode, date_week};
 const SAMPLE_RATE_KSPS: std::ops::RangeInclusive<usize> = 1_023..=24_000;
 
 #[derive(Default)]
 pub(crate) struct PanelState {
+    pub config_menu_open: bool,
+    pub calendar: Option<chrono::NaiveDate>,
     pub history_closed: bool,
     pub search_open: bool,
     pub queue_closed: bool,
@@ -806,6 +903,9 @@ pub(crate) struct PanelState {
 pub struct Draft {
     pub options: Settings,
     recording: Option<labsat::Metadata>,
+    pub week_mode: WeekMode,
+    pub recording_date: TextEdit,
+    pub detected_time: Option<RecordingTime>,
     manual_format: bool,
     auto_input: Option<(String, String, IqFormat)>,
     pub format: IqFormat,
@@ -813,15 +913,15 @@ pub struct Draft {
     // Keep unfinished edits, including invalid text, local to each receiver.
     cnav_inputs: [[TextEdit; Field::CNAV.len()]; 2],
     pub cnav_switches: [Settings; 2],
-    cnav_formats: [IqFormat; 2],
+    formats: [IqFormat; 6],
     component_inputs: [[TextEdit; Field::COMPONENT.len()]; 2],
-    pub component_parallel: [bool; 2],
+    component_switches: [Settings; 2],
     cm_inputs: [TextEdit; 3],
 }
 
-impl Default for Draft {
-    fn default() -> Self {
-        let settings = Settings {
+impl Settings {
+    fn recording_defaults() -> Self {
+        Self {
             duration_ms: 120_000,
             profile_grid: ProfileGrid::Standard,
             prn: 0,
@@ -834,7 +934,13 @@ impl Default for Draft {
             parallel_tracking: true,
             auto_discover_colocated_nav: false,
             ..Settings::default()
-        };
+        }
+    }
+}
+
+impl Default for Draft {
+    fn default() -> Self {
+        let settings = Settings::recording_defaults();
         let mut draft = Self::new(settings, IqFormat::Int16);
         draft.auto_input = Some((
             settings.value(Field::Rate),
@@ -848,26 +954,52 @@ impl Default for Draft {
 impl Draft {
     pub fn new(settings: Settings, format: IqFormat) -> Self {
         let defaults = Settings::default();
+        // Edits are swapped through the L1 C/A controls. A copied run only
+        // populates its own signal, including when we return to L1 C/A.
+        let l1 = if settings.l1ca() {
+            settings
+        } else {
+            Settings::recording_defaults()
+        };
+        let mut formats = [IqFormat::Int8; 6];
+        formats[Signal::L1 as usize] = IqFormat::Int16;
+        if format != IqFormat::Ls4Int8 {
+            formats[settings.signal as usize] = format;
+        }
+        let component_switches = [Signal::L1c, Signal::B1i].map(|signal| {
+            if signal == settings.signal {
+                settings.resolved()
+            } else {
+                Settings::component_defaults(signal)
+            }
+        });
         let mut draft = Self {
             format,
-            options: settings,
+            options: Settings {
+                signal: settings.signal,
+                sample_rate_hz: settings.sample_rate_hz,
+                intermediate_frequency_hz: settings.intermediate_frequency_hz,
+                l5_health_policy: settings.l5_health_policy,
+                ..l1
+            },
             recording: None,
+            week_mode: l1.week_mode(),
+            recording_date: TextEdit::new(match l1.recording_time {
+                Some(RecordingTime::Date(date)) => date.to_string(),
+                _ => String::new(),
+            }),
+            detected_time: l1
+                .recording_time
+                .filter(|_| l1.week_mode() == WeekMode::Auto),
             manual_format: false,
             auto_input: None,
-            inputs: Field::ALL.map(|field| TextEdit::new(settings.value(field))),
+            inputs: Field::ALL.map(|field| TextEdit::new(l1.value(field))),
             cm_inputs: if settings.cm() {
-                ["0", "4000", "0"]
+                [Field::Prn, Field::Rate, Field::If].map(|f| TextEdit::new(settings.value(f)))
             } else {
-                ["28", "10230", "0"]
-            }
-            .map(TextEdit::new),
-            cnav_formats: [Signal::L2c, Signal::L5].map(|signal| {
-                if settings.signal == signal && format != IqFormat::Ls4Int8 {
-                    format
-                } else {
-                    IqFormat::Int8
-                }
-            }),
+                ["28", "10230", "0"].map(TextEdit::new)
+            },
+            formats,
             cnav_switches: [Signal::L2c, Signal::L5].map(|signal| {
                 if signal == settings.signal {
                     settings.resolved()
@@ -875,16 +1007,9 @@ impl Draft {
                     Settings { signal, ..defaults }.resolved()
                 }
             }),
-            component_parallel: [Signal::L1c, Signal::B1i]
-                .map(|signal| settings.signal != signal || settings.parallel_tracking),
-            component_inputs: [Signal::L1c, Signal::B1i].map(|signal| {
-                let cfg = if settings.signal == signal {
-                    settings
-                } else {
-                    Settings::component_defaults(signal)
-                };
-                Field::COMPONENT.map(|field| TextEdit::new(cfg.value(field)))
-            }),
+            component_switches,
+            component_inputs: component_switches
+                .map(|cfg| Field::COMPONENT.map(|field| TextEdit::new(cfg.value(field)))),
             cnav_inputs: [Signal::L2c, Signal::L5].map(|signal| {
                 let cfg = if settings.signal == signal {
                     settings
@@ -900,29 +1025,28 @@ impl Draft {
                 Field::CNAV.map(|field| TextEdit::new(cfg.resolved().value(field)))
             }),
         };
-        if settings.components() {
-            let l1 = Settings {
-                duration_ms: 120_000,
-                prn: 0,
-                ..defaults
-            };
-            for f in Field::COMPONENT {
-                draft.inputs[f as usize] = TextEdit::new(l1.value(f));
-            }
-            draft.swap_editors(settings.signal);
-        } else if settings.cnav() {
-            // Keep the L1 editors independent when copying a CNAV run.
-            let l1 = Settings {
-                prn: 0,
-                duration_ms: 120_000,
-                ..defaults
-            };
-            for field in Field::CNAV {
-                draft.inputs[field as usize] = TextEdit::new(l1.value(field));
-            }
-            draft.swap_editors(settings.signal);
-        }
+        draft.swap_editors(settings.signal);
         draft
+    }
+
+    pub fn switches(&self) -> Settings {
+        if self.options.components() {
+            self.component_switches[usize::from(self.options.bds())]
+        } else if self.options.cnav() {
+            self.cnav_switches[usize::from(self.options.l5())]
+        } else {
+            self.options
+        }
+    }
+
+    pub fn switches_mut(&mut self) -> &mut Settings {
+        if self.options.components() {
+            &mut self.component_switches[usize::from(self.options.bds())]
+        } else if self.options.cnav() {
+            &mut self.cnav_switches[usize::from(self.options.l5())]
+        } else {
+            &mut self.options
+        }
     }
 
     fn swap_editors(&mut self, signal: Signal) {
@@ -974,17 +1098,31 @@ impl Draft {
         let rate: usize = parse(self, Field::Rate)?;
         let offset: f64 = parse(self, Field::If)?;
         if self.options.components() {
-            let parallel = self.component_parallel[usize::from(self.options.bds())];
             let mut settings = Settings {
                 sample_rate_hz: rate.saturating_mul(1000),
                 intermediate_frequency_hz: offset,
                 duration_ms: parse(self, Field::Duration)?,
+                acquisition_window_ms: parse(self, Field::Integration)?,
                 doppler_max_hz: parse(self, Field::DopplerMax)?,
+                doppler_step_hz: parse(self, Field::DopplerStep)?,
                 acquisition_threshold: parse(self, Field::Threshold)?,
+                cold_interval_ms: parse(self, Field::Cold)?,
                 reacquisition_interval_ms: parse(self, Field::Reacq)?,
-                parallel_acquisition: parallel,
-                parallel_tracking: parallel,
-                ..Settings::component_defaults(self.options.signal)
+                prns_per_scan: parse(self, Field::Batch)?,
+                spacing_chips: parse(self, Field::Spacing)?,
+                cn0_samples: parse(self, Field::Cn0)?,
+                cn0_alpha: parse(self, Field::Alpha)?,
+                min_pll_lock: parse(self, Field::Lock)?,
+                min_cn0: parse(self, Field::MinCn0)?,
+                component_tuning: Some(ComponentTuning {
+                    code_gain: parse(self, Field::CodeGain)?,
+                    carrier_gain: parse(self, Field::CarrierGain)?,
+                    min_power: parse(self, Field::TrackingPower)?,
+                    confirmation: parse(self, Field::Confirmation)?,
+                    loss_periods: parse(self, Field::LossPeriods)?,
+                }),
+                pvt_output_rate_ms: parse(self, Field::Pvt)?,
+                ..self.switches()
             };
             settings.set_prns(&self.inputs[Field::Prn as usize].text)?;
             settings.component_config(self.format)?;
@@ -1154,8 +1292,21 @@ impl Draft {
         if !(1..=60000).contains(&pvt_output_rate_ms) {
             return Err("PVT interval must be 1–60000.".into());
         }
+        let (recording_time, gps_week_rollover_reference) = match self.week_mode {
+            WeekMode::Auto => (self.detected_time, None),
+            WeekMode::Date => (
+                Some(RecordingTime::Date(self.date().ok_or(
+                    "Enter a valid recording date from 1980-01-06 (YYYY-MM-DD).",
+                )?)),
+                None,
+            ),
+            WeekMode::Manual => (None, Some(parse(self, Field::Week)?)),
+        };
         Ok(Settings {
+            gps_week_rollover_reference,
+            recording_time,
             component_prns: None,
+            component_tuning: None,
             has_cnav_search: false,
             cnav_quality: CnavQuality::default(),
             cnav_tuning: None,
@@ -1188,6 +1339,211 @@ impl Draft {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_numeric_edits_name_the_field_in_chinese_for_every_signal() {
+        use crate::{i18n::translated, preferences::Language::Chinese};
+        for signal in [
+            Signal::L1,
+            Signal::L1c,
+            Signal::B1i,
+            Signal::L2c,
+            Signal::L5,
+        ] {
+            let mut draft = Draft::default();
+            draft.select_signal(signal);
+            for field in (0..4).flat_map(|index| Field::section(signal, index)) {
+                let i = *field as usize;
+                let saved = std::mem::replace(&mut draft.inputs[i], TextEdit::new("-"));
+                let error = draft.settings().unwrap_err();
+                let message = translated(Chinese, &error);
+                assert_ne!(message, error);
+                assert!(
+                    !message.contains(&field.title(signal).to_lowercase()),
+                    "{message}"
+                );
+                draft.inputs[i] = saved;
+            }
+        }
+    }
+
+    #[test]
+    fn switching_a_copied_run_restores_each_signals_own_editors_and_switches() {
+        for signal in [
+            Signal::Cm,
+            Signal::L2c,
+            Signal::L5,
+            Signal::B1i,
+            Signal::L1c,
+        ] {
+            let mut original = Draft::default();
+            original.select_signal(signal);
+            original.inputs[Field::Prn as usize] = TextEdit::new("8");
+            if signal != Signal::Cm {
+                original.switches_mut().parallel_tracking = false;
+                original.switches_mut().profile_grid = ProfileGrid::Wide;
+                original.inputs[Field::Pvt as usize] = TextEdit::new("140");
+            }
+            let saved = original.settings().unwrap();
+            let mut copy = Draft::new(saved, original.format);
+            for target in [
+                Signal::L1,
+                Signal::L1c,
+                Signal::L2c,
+                Signal::Cm,
+                Signal::B1i,
+                Signal::L5,
+            ] {
+                copy.select_signal(target);
+                if target == signal {
+                    assert_eq!(copy.settings().unwrap(), saved);
+                } else {
+                    let mut fresh = Draft::default();
+                    fresh.select_signal(target);
+                    assert_eq!(copy.format, fresh.format);
+                    assert_eq!(copy.settings().unwrap(), fresh.settings().unwrap());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn component_drafts_validate_each_visible_field_and_keep_unfinished_edits_local() {
+        let mut d = Draft::default();
+        let l1 = d.settings().unwrap();
+        for signal in [Signal::B1i, Signal::L1c] {
+            d.select_signal(signal);
+            let defaults = Settings::component_defaults(signal);
+            assert_eq!(d.settings().unwrap(), defaults);
+            let fields = (0..4)
+                .flat_map(|i| Field::section(signal, i).iter().copied())
+                .collect::<Vec<_>>();
+            assert_eq!(fields, Field::COMPONENT);
+            for field in fields {
+                d.inputs[field as usize] = TextEdit::new("NaN");
+                assert!(d.settings().is_err(), "{}", field.info().0);
+                d.inputs[field as usize] = TextEdit::new(defaults.value(field));
+            }
+            for (field, bad) in [
+                (Field::DopplerStep, "12"),
+                (Field::DopplerMax, "501"),
+                (Field::Integration, "11"),
+                (Field::Cold, "2"),
+                (Field::Reacq, "2"),
+                (Field::Cn0, "0"),
+                (Field::Alpha, "0"),
+                (Field::Batch, if defaults.bds() { "64" } else { "33" }),
+                (Field::Lock, "1.1"),
+                (Field::MinCn0, "81"),
+                (Field::Pvt, if defaults.bds() { "19" } else { "21" }),
+                (Field::Spacing, "0.6"),
+                (Field::CodeGain, "0"),
+                (Field::CarrierGain, "1.1"),
+                (Field::Confirmation, "3"),
+                (Field::LossPeriods, "4"),
+                (Field::TrackingPower, "5"),
+            ] {
+                d.inputs[field as usize] = TextEdit::new(bad);
+                assert!(d.settings().is_err(), "{}", field.info().0);
+                d.inputs[field as usize] = TextEdit::new(defaults.value(field));
+            }
+            d.set_format(IqFormat::RealInt16);
+            assert!(d.settings().is_err());
+            for (field, value) in [
+                (Field::Rate, "12276"),
+                (Field::If, "-3069000"),
+                (Field::Duration, "421"),
+                (Field::Prn, "1,3"),
+                (Field::DopplerMax, "1000"),
+                (Field::Threshold, "20"),
+                (
+                    Field::DopplerStep,
+                    if defaults.bds() { "125" } else { "25" },
+                ),
+                (Field::Integration, if defaults.bds() { "4" } else { "30" }),
+                (Field::Cold, "500"),
+                (Field::Reacq, "100"),
+                (Field::Batch, "1"),
+                (Field::Cn0, "31"),
+                (Field::Alpha, "0.33"),
+                (Field::Lock, "0.8"),
+                (Field::MinCn0, "10"),
+                (Field::Pvt, "140"),
+                (Field::Spacing, "0.15"),
+                (Field::CodeGain, "0.2"),
+                (Field::CarrierGain, "0.4"),
+                (Field::Confirmation, "6"),
+                (Field::LossPeriods, "2"),
+                (Field::TrackingPower, "9"),
+            ] {
+                d.inputs[field as usize] = TextEdit::new(value);
+            }
+            let flags = d.switches_mut();
+            flags.parallel_acquisition = false;
+            flags.carrier_aiding = false;
+            flags.enable_carrier_smoothing = false;
+            flags.enable_kalman = true;
+            flags.enable_raim = false;
+            flags.average_doppler_over_pvt_epoch = false;
+            flags.profile_grid = ProfileGrid::WideFine;
+            let settings = d.settings().unwrap();
+            let front = settings.component_config(d.format).unwrap();
+            assert_eq!(settings.prns(), [1, 3]);
+            assert_eq!(
+                (
+                    front.duration_ms,
+                    front.output_ms,
+                    front.cold_ms,
+                    front.retry_ms,
+                    front.prns_per_scan
+                ),
+                (421, 140, Some(500), 100, 1)
+            );
+            assert_eq!(front.parallel_acquisition, Some(false));
+            assert!(
+                settings.parallel_tracking
+                    && front.kalman
+                    && !front.raim
+                    && !front.hatch
+                    && !front.average_doppler
+            );
+            assert_eq!(front.profile, ProfileGrid::WideFine.cnav());
+            let t = front.tracking;
+            assert!(!t.carrier_aiding);
+            assert_eq!(
+                (
+                    t.cn0_samples,
+                    t.cn0_alpha,
+                    t.min_cn0,
+                    t.min_lock,
+                    t.min_power
+                ),
+                (31, 0.33, 10., 0.8, 9.)
+            );
+            assert_eq!(
+                (
+                    t.code_gain,
+                    t.carrier_gain,
+                    t.spacing_chips,
+                    t.confirmation,
+                    t.loss_periods
+                ),
+                (0.2, 0.4, 0.15, 6, 2)
+            );
+            let mut copy = Draft::new(settings, d.format);
+            assert_eq!(copy.settings().unwrap(), settings);
+            copy.select_signal(Signal::L1);
+            assert_eq!(copy.settings().unwrap(), l1);
+            d.inputs[Field::Alpha as usize] = TextEdit::new("-");
+            d.select_signal(Signal::L1);
+            assert_eq!(d.settings().unwrap(), l1);
+            d.select_signal(signal);
+            assert_eq!(d.format, IqFormat::RealInt16);
+            assert_eq!(d.inputs[Field::Alpha as usize].text, "-");
+            d.inputs[Field::Alpha as usize] = TextEdit::new("0.33");
+            assert_eq!(d.settings().unwrap(), settings);
+        }
+    }
 
     #[test]
     fn cnav_edits_are_local_to_each_receiver_and_validated_before_launch() {
@@ -1279,14 +1635,7 @@ mod tests {
             let mut copy = Draft::new(cfg, IqFormat::Int8);
             assert_eq!(copy.settings().unwrap(), cfg);
             copy.select_signal(Signal::L1);
-            assert_eq!(
-                copy.settings().unwrap().cnav_quality,
-                CnavQuality::default()
-            );
-            assert_eq!(
-                copy.settings().unwrap().doppler_step_hz,
-                Settings::default().doppler_step_hz
-            );
+            assert_eq!(copy.settings().unwrap(), l1);
         }
     }
 

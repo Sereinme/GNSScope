@@ -23,7 +23,16 @@ fn time(value: Option<(u16, Number)>) -> String {
 
 fn solution(s: &State, e: &Epoch, t: Theme) -> El {
     let l = s.ui.language;
-    let scale = s.shown_settings().time_scale();
+    let settings = s.shown_settings();
+    let scale = settings.time_scale();
+    let utc = e.system.and_then(|(week, Number(sow))| {
+        if settings.bds() {
+            let gps = gnss_core::pvt::time::bdt_to_gps_time(week, sow)?;
+            crate::telemetry::utc_stamp(gps.week, gps.sow)
+        } else {
+            crate::telemetry::utc_stamp(week, sow)
+        }
+    });
     let mut rows = col()
         .gap(ROW_GAP)
         .child(reading(
@@ -37,6 +46,12 @@ fn solution(s: &State, e: &Epoch, t: Theme) -> El {
             "component-system",
             &format!("{scale} {}", l.choose("week / SOW", "周 / 周内秒")),
             time(e.system),
+        ))
+        .child(reading(
+            t,
+            "component-utc",
+            "UTC",
+            utc.as_deref().unwrap_or("—"),
         ));
     if let Some(p) = &e.position {
         let [lat, lon, h] = p.lla_deg_m;
@@ -177,6 +192,40 @@ fn selected(s: &State, sat: &Satellite, t: Theme) -> El {
             detail.push_str(&format!("   L1CO {n}"));
         }
         content = content.child(reading(t, key, &track.component, detail));
+        if !track.profile.is_empty() {
+            let taps = track.profile.clone();
+            let grid_desc = cfg.profile_grid.detail(cfg.signal, l);
+            content = content
+                .child(
+                    literal(
+                        format!(
+                            "{} · {grid_desc}",
+                            l.choose("Measured correlation", "实测相关峰")
+                        ),
+                        UI_DETAIL,
+                        t.muted,
+                    )
+                    .wrap(),
+                )
+                .child(
+                    canvas_with(move |[w, h], _| {
+                        let trace = taps
+                            .iter()
+                            .enumerate()
+                            .map(|(i, &v)| {
+                                [
+                                    scale_x(i as f32 / (taps.len() - 1) as f32, w),
+                                    scale_y(v, 0., 1., h),
+                                ]
+                            })
+                            .collect();
+                        profile(grid(w, h, 4, 2, t), trace, h, t.cyan)
+                    })
+                    .key(format!("{key}-profile"))
+                    .w_full()
+                    .h(66.),
+                );
+        }
     }
     let mut nav = "—".to_owned();
     if let Some(f) = &sat.nav {

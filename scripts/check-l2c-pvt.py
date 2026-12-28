@@ -16,6 +16,7 @@ import subprocess
 import sys
 import time
 from contextlib import closing
+from datetime import datetime, timedelta
 from itertools import groupby, zip_longest
 from pathlib import Path
 from statistics import fmean
@@ -357,10 +358,12 @@ def check_view(labels, epoch):
     require(all(f'l2c-g{c["prn"]:02}' in labels for c in epoch['channels']), 'Missing satellite row')
     p, v = epoch['solution'], epoch['velocity']
     require((labels['l2c-status'] in ('Position fix', '已定位')) == bool(p), 'Wrong fix indicator')
-    expected = dict.fromkeys(('position', 'ecef', 'velocity', 'time', 'clock', 'dop', 'quality'), '—')
+    expected = dict.fromkeys(('position', 'ecef', 'velocity', 'time', 'utc', 'clock', 'dop', 'quality'), '—')
     if p:
         lat, lon, height = map(float, p['lla_deg_m'])
         week, sow = epoch['gps_time']
+        stamp = datetime(1980, 1, 6) + timedelta(weeks=week, milliseconds=round(float(sow)*1000), seconds=-18)
+        expected['utc'] = stamp.isoformat(' ', timespec='milliseconds')
         drift = scientific(v['clock_drift_sps']) + ' s/s' if v else '—'
         expected.update(position=f'{lat:.8f}°   {lon:.8f}°   {height:.3f} m', ecef=triple(p['ecef']),
                         time=f'{week}   {float(sow):.9f} s', clock=f'{scientific(p["clock_bias_s"])} s   /   {drift}',

@@ -373,6 +373,9 @@ fn run_receiver(
         None
     };
     let mut runner = StreamingPvtRunner::new(config);
+    if settings.week_mode() == crate::config::WeekMode::Auto {
+        runner.identify_week_from_adjacent_nav();
+    }
     let sample_count = reader.as_ref().map_or_else(
         || settings.duration_ms.saturating_mul(samples_per_ms),
         |reader| settings.file_samples(reader.total_samples()),

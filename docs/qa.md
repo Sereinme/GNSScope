@@ -2,7 +2,7 @@
 
 [Choose checks](#choose-checks) · [Fixtures](#fixtures) · [Replay and upgrades](#replay-and-upgrades) · [Release verification](#release-verification) · [Device checks](#device-checks)
 
-从仓库根目录运行 [`scripts/qa.py`](../scripts/qa.py)。先用 `--plan` 检查输入，去掉该选项才会执行。每次运行都会打印独立目录，保留日志和 `summary.json`。`ready` 仅表示预检通过。缺少实录、依赖或实机环境时，请单独列出未完成项。
+从仓库根目录运行 [`scripts/qa.py`](../scripts/qa.py)。先用 `--plan` 检查输入，去掉该选项才会执行。每次运行都会打印独立目录，保留日志和 `summary.json`。`ready` 仅表示预检通过。缺少实录、依赖或实机环境时，请单独列出未完成项。见 [0.8.8 五种信号配置页对照与复验](validation/0.8.8/configuration.md)。
 
 ## Choose checks
 
@@ -25,6 +25,7 @@ python3 -B scripts/qa.py desktop
 | `desktop` | `smoke`, `native` | Release executable and Rune rendering support. Exercises startup, settings, scripted drop, history, Unicode export and layout. Optional `--event-replay-library` adds recorded LOSS checks. |
 | `windows-frame` | Windows workbench and Settings | On Windows run `python -B scripts/qa.py windows-frame --binary PATH` on the installed and extracted executables separately. Checks the seven embedded sizes, renders both title bars at 100–200% scale, opens both windows and compares their `WM_GETICON` bitmaps to the ICO. Sends hit tests and window button messages to this process only. Physical drag and cross-display behavior remain device checks. |
 | `history` | `replay`, `signals`, `workspace`, `exports` | macOS, LabSat 4 L1 C/A and L2C IQ with matching INI files, plus the frozen baselines below. Covers background work, queue, record changes, restart and export recomputation. |
+| `l1-clock` | Compare five complete L1 C/A runs using automatic, date and manual week inputs | macOS, the same LabSat 4 L1 C/A IQ and INI as `replay`. Checks truncated and conflicting weeks, UTC at every fix, unchanged position and clock bias, portable Auto presets, versions 18 and 19, read-only settings and bilingual replay. [Evidence](validation/0.8.8/configuration.md#定位历元与-utc) |
 | `profile` | Overview C/N₀, L1 C/A correlation profile, SQM and weak tracking | Use `--profile-library PATH` with `replay/history.sqlite3` from a completed `replay` check. Run once per legacy or measured library. The check uses a disposable copy. For a new library, the [nine-satellite recording check](validation/0.8.7/tracking.md) also supports `--every-epoch` for native replay and `--live` for IQ processing with pause and resume. |
 | `receiver` | `cttc`, `stream` | CTTC full 100 s streaming and forced recovery, then CTTC and LabSat 4 L1 in four modes on macOS or Linux. Compare ordered observations, events, PVT and final state. |
 | `labsat-2023` | Four opt-in acquisition, tracking, PVT and benchmark tests | Original June 2023 Int8 recording, 2,670,030,000 bytes. [#11](https://github.com/Sereinme/GNSScope/issues/11) tracks the missing input. |
@@ -41,7 +42,7 @@ python3 -B scripts/qa.py desktop
 | `b1i-fgi-full` | Finnish D1 sky recording, MEO and IGSO fixes, C07 loss and reacquisition, C13 health and independent open-loop C11 demodulation | NumPy, SciPy, `b1i_pvt`, pinned `pocket.py` and the [full 1,595,736,064-byte recording](validation/0.8.7/b1i.md#芬兰实录). Both FGI cases accept `GNSSCOPE_FGI_B1I`. The short case reads only 52,000,000 bytes. |
 | `b1i-fgi-ui` | Rune row comparison, BDT, MEO ranges, reacquisition and health after restart with the IQ offline | macOS and Pillow. Include `b1i-fgi-full` or supply `--component-results DIR` pointing to its parent output directory. No LabSat recording is needed. |
 | `b1i-rollover` | Synthetic D1 IQ with BCH errors, unhealthy and inconsistent satellites, MEO and IGSO ranges and PVT over a BDT week boundary | NumPy, `b1i_pvt`, pinned `pocket.py` and [BKG 2017/240 BDS NAV](validation/0.8.7/b1i.md). Only the independent transmitter reads the NAV file. |
-| `component-ui` | Rune B1I and L1C runs, keyboard navigation, offline replay, queue, presets and row-by-row CSV comparison | macOS, Pillow, LabSat L1 IQ and INI. Supply `--component-results DIR` containing successful `l1c-motion`, `l1c-no-nav`, `b1i-sjtu` and `b1i-rollover` outputs, or select all four checks in the same invocation. [Acceptance](validation/0.8.7/workbench.md). |
+| `component-ui` | Rune B1I and L1C runs, keyboard navigation, offline replay, queue, presets and row-by-row CSV comparison. Also checks lock rejection, measured profiles, a 140 ms clock with a short final epoch, and filtered positions against the same raw ranges. | macOS, Pillow, LabSat L1 IQ and INI. Supply `--component-results DIR` containing successful `l1c-motion`, `l1c-no-nav`, `b1i-sjtu` and `b1i-rollover` outputs, or select all four checks in the same invocation. [Original acceptance](validation/0.8.7/workbench.md). |
 | `l2c-full` | `l2c`, `l2c-ui`, `l2c-core`, `l2c-export` | macOS desktop, matching `l2c_pvt`, L2C recording and legacy fixtures. Checks restart with IQ offline and runs negative controls against fresh CSVs. |
 | `cnav-quality` | One change per run, preset reload and exact CSV rerun | macOS, 0.8.5 or later and both complete LabSat 4 recordings. L2C uses the default policy. L5 explicitly uses Research to exercise ranging on this unhealthy recording. |
 | `cnav-tuning` | G28 over 627 ms, then converted real IF, 140 ms publications, measured taps, one-sample tail, preset, restart, comparison and serial rerun | macOS, 0.8.7 or later and the two LabSat 4 recordings. Also run `cargo test --release --locked -p gnss-core --test cnav_config -- --include-ignored` for outages, tracking, input clocks and independent execution modes. |
@@ -131,7 +132,7 @@ The variables above stand for actual executable and fixture paths. Check the sel
 
 ## Release verification
 
-Use the [0.8.7 public checksums](validation/0.8.7/README.md#public-checksums--正式包校验值) for downloads from GitHub or the website. The [manual candidate build](validation/0.8.7/README.md#候选构建与校验值) used the same filenames and has a separate table.
+Use the [0.8.8 public checksums](validation/0.8.8/README.md#public-checksums--正式包校验值) for downloads from GitHub or the website. The [manual candidate build](validation/0.8.8/README.md#候选构建与校验值) used the same filenames and has a separate table.
 
 Run the [release checklist](releases/README.md) against the actual tag. A current `gh` with `attestation verify` and read access to GitHub is required. The following example uses the reviewed 0.8.7 commit and works after a newer version becomes Latest.
 
@@ -141,7 +142,7 @@ python3 -B scripts/verify_release.py --tag v0.8.7 --commit 805934c40181381850368
 
 With a trusted local tag you can omit `--commit`. Omit `--tag` to use the stable desktop manifest version. Add `--require-latest` at publication. The [verifier](../scripts/verify_release.py) checks the public title, stable status, tag commit, precise asset set, sizes, GitHub digests and `SHA256SUMS`. For each package it requires verified provenance for the same six subjects, source, tag push, release workflow and GitHub-hosted runner. It rechecks the tag and asset identities after download. It never installs or runs the downloads. `target/qa/release-…/` retains metadata, downloads, proof JSON and a summary. A partial transfer stays in a separate `.part` file.
 
-Compare the [published evidence](validation/0.8.7/README.md#public-release--正式发布) with the Actions archives and verify the platform signatures and version fields separately. Run installer, simulated failure and rollback checks on disposable installations. The [project skill](../.opencode/skills/gnsscope-rune-qa/SKILL.md) summarizes the review steps.
+Compare the [published evidence](validation/0.8.8/README.md#public-release--正式发布) with the Actions archives and verify the platform signatures and version fields separately. Run installer, simulated failure and rollback checks on disposable installations. The [project skill](../.opencode/skills/gnsscope-rune-qa/SKILL.md) summarizes the review steps.
 
 ## Device checks
 

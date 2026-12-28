@@ -652,6 +652,76 @@ mod tests {
     }
 
     #[test]
+    fn solution_times_fit_complete_and_truncated_weeks() {
+        for language in [Language::English, Language::Chinese] {
+            for (page, width) in [(Page::Overview, 1269.), (Page::Position, 1461.)] {
+                let mut state = State {
+                    width,
+                    ..State::default()
+                };
+                state.show_example();
+                state.ui.language = language;
+                state.page = page;
+                let mut rt =
+                    Runtime::new(state, super::super::view, (width, 1100.), Env::default());
+                for truncated in [true, false] {
+                    rt.update(|s, _| {
+                        let cursor = s.cursor();
+                        let fix = s.run.as_mut().unwrap().epochs[cursor]
+                            .telemetry
+                            .position
+                            .as_mut()
+                            .unwrap();
+                        fix.gps_time = Some(604_799.999);
+                        fix.gps_week = (!truncated).then_some(2047);
+                        fix.gps_week_mod_1024 = truncated.then_some(1023);
+                        fix.utc = None;
+                    });
+                    rt.frame(0.3);
+                    rt.settle_all();
+                    rt.frame(0.3);
+                    let elements = rt.elements();
+                    let verify = |path: &str, expected: &str| {
+                        let text = elements
+                            .iter()
+                            .find(|e| {
+                                !e.exiting
+                                    && e.path.contains(path)
+                                    && e.text.as_deref() == Some(expected)
+                            })
+                            .unwrap_or_else(|| panic!("missing {path} {expected}"));
+                        let [w, h] = text.text_size.unwrap();
+                        assert!(
+                            !text.text_cut
+                                && w <= text.visible[2] + 0.5
+                                && h <= text.visible[3] + 0.5,
+                            "{expected} needs {w} × {h}, got {:?}",
+                            text.visible
+                        );
+                    };
+                    let (week, utc) = if truncated {
+                        (
+                            language.choose("1023 (10-bit)", "1023 (10 位)"),
+                            language.choose("Need reference week", "需参考周"),
+                        )
+                    } else {
+                        ("2047", "2019-04-06 23:59:41.999")
+                    };
+                    if page == Page::Overview {
+                        verify("pvt-week/", week);
+                        verify("pvt-sow/", "604799.999 s");
+                        verify("pvt-utc", utc);
+                    } else {
+                        let prefix = if truncated { "" } else { "wk " };
+                        verify("position-gps/", &format!("{prefix}{week} 604799.999 s"));
+                        verify("position-utc/", utc);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn history_keeps_the_pvt_height_and_table_edge_across_counts_and_modes() {
         use crate::preferences::Scheme;
 

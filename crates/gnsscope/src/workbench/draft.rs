@@ -1,4 +1,5 @@
 use super::*;
+use crate::config::{RecordingTime, WeekMode};
 use crate::{Draft, Settings};
 use gnss_core::io::IqFormat;
 use rune::{FileDialogOptions, Tx};
@@ -16,11 +17,20 @@ struct Preset {
     receiver: Settings,
 }
 impl Preset {
-    fn new(receiver: Settings, format: IqFormat) -> Self {
+    fn new(mut receiver: Settings, format: IqFormat) -> Self {
+        // A preset can move between recordings. Only a user-supplied date or
+        // reference week is portable. Automatic timestamps stay in the run.
+        if receiver.week_mode() == WeekMode::Auto {
+            receiver.recording_time = None;
+        }
         // Older builds must reject options they cannot reproduce.
         Self {
-            version: if receiver.components() {
-                12
+            version: if receiver.recording_time.is_some() {
+                19
+            } else if receiver.gps_week_rollover_reference.is_some() {
+                18
+            } else if receiver.components() {
+                17
             } else if receiver.cnav_admission.is_some() {
                 13 + u8::from(!receiver.l5_health_policy.strict())
                     + 2 * u8::from(receiver.cnav_quality != Default::default())
@@ -74,11 +84,23 @@ impl Preset {
                     && !(self.ls4 && (self.real || self.int16))
             }
             12 => self.receiver.components() && !self.int16 && !self.real,
+            17 => self.receiver.components() && !(self.ls4 && (self.real || self.int16)),
+            18 | 19 => {
+                self.receiver.l1ca()
+                    && !self.receiver.has_cnav_search
+                    && !(self.ls4 && (self.real || self.int16))
+            }
             _ => false,
         };
         if !valid
-            || self.receiver.components() != (self.version == 12)
-            || (self.receiver.component_prns.is_some() && self.version != 12)
+            || !matches!(
+                (self.version, self.receiver.recording_time),
+                (19, Some(RecordingTime::Date(_))) | (0..=18, None)
+            )
+            || self.receiver.gps_week_rollover_reference.is_some() != (self.version == 18)
+            || self.receiver.components() != matches!(self.version, 12 | 17)
+            || self.receiver.component_tuning.is_some() != (self.version == 17)
+            || (self.receiver.component_prns.is_some() && !self.receiver.components())
             || research != matches!(self.version, 5 | 7 | 9 | 11 | 14 | 16)
             || self.receiver.cnav_tuning.is_some() != matches!(self.version, 8..=11 | 13..=16)
             || self.receiver.cnav_admission.is_some() != matches!(self.version, 13..=16)
@@ -404,7 +426,7 @@ pub(super) fn view(s: &State, t: Theme, configuration_visible: bool, height: f32
                 .child(presets(s, t)),
         );
     } else {
-        let hint = if !s.draft.options.l1ca() {
+        let hint = if s.draft.options.cm() {
             lang.choose(
                 "Drop an interleaved Int8 I/Q file here.",
                 "将交错 Int8 I/Q 文件拖到这里。",
@@ -587,6 +609,10 @@ fn details(s: &State, t: Theme, mut body: El) -> El {
             )
             .child(summary)
             .child(line(
+                "PVT interval",
+                format!("{} ms", cfg.pvt_output_rate_ms),
+            ))
+            .child(line(
                 l.choose("Satellite count", "卫星数"),
                 prns.len().to_string(),
             ))
@@ -660,6 +686,10 @@ fn details(s: &State, t: Theme, mut body: El) -> El {
             "PVT interval",
             format!("{} ms", cfg.pvt_output_rate_ms),
         ))
+        .children(
+            cfg.reference_week()
+                .map(|week| line("GPS reference week", week.to_string())),
+        )
         .child(line(
             "Hatch  /  Kalman",
             format!(
@@ -696,7 +726,7 @@ mod tests {
         d.select_signal(Signal::L1c);
         d.inputs[Field::Prn as usize] = rune::TextEdit::new("3,32");
         d.inputs[Field::If as usize] = rune::TextEdit::new("95625");
-        d.component_parallel[0] = false;
+        d.switches_mut().parallel_acquisition = false;
         let gps = d.settings().unwrap();
         d.select_signal(Signal::B1i);
         for invalid in ["", "2,2", "0,6", "64", "1,", "-1"] {
@@ -710,9 +740,9 @@ mod tests {
         d.select_signal(Signal::L1c);
         assert_eq!(d.settings().unwrap(), gps);
         for settings in [gps, bds] {
-            for format in [IqFormat::Int8, IqFormat::Ls4Int8] {
+            for format in [IqFormat::Int8, IqFormat::Ls4Int8, IqFormat::Int16] {
                 let p = Preset::new(settings, format);
-                assert_eq!(p.version, 12);
+                assert_eq!(p.version, 17);
                 let raw = serde_json::to_string(&p).unwrap();
                 let copy = serde_json::from_str::<Preset>(&raw)
                     .unwrap()
@@ -724,7 +754,7 @@ mod tests {
                 broken.version = 1;
                 assert!(broken.draft().is_err());
             }
-            for f in [IqFormat::RealInt8, IqFormat::RealInt16, IqFormat::Int16] {
+            for f in [IqFormat::RealInt8, IqFormat::RealInt16] {
                 assert!(Preset::new(settings, f).draft().is_err());
             }
             for mask in [0, 1, 1u64 << 63 | 3] {
@@ -747,6 +777,68 @@ mod tests {
         assert_eq!(d.settings().unwrap(), bds);
         d.select_signal(Signal::L1c);
         assert!(d.settings().is_err());
+    }
+
+    #[test]
+    fn version_12_uses_the_original_component_receiver_defaults() {
+        use crate::config::Signal;
+        for signal in [Signal::B1i, Signal::L1c] {
+            let defaults = Settings::component_defaults(signal);
+            let old = Settings {
+                component_tuning: None,
+                cold_interval_ms: 800,
+                reacquisition_interval_ms: 400,
+                cn0_samples: 10,
+                spacing_chips: 0.5,
+                prns_per_scan: 4,
+                min_cn0: 33.,
+                min_pll_lock: 0.9,
+                parallel_acquisition: false,
+                parallel_tracking: false,
+                prn: 6,
+                ..defaults
+            };
+            let json = serde_json::json!({"version":12, "int16":false, "receiver":old});
+            assert!(json["receiver"].get("component_tuning").is_none());
+            let restored = serde_json::from_value::<Preset>(json.clone())
+                .unwrap()
+                .draft()
+                .unwrap();
+            let expected = Settings {
+                prn: 6,
+                cold_interval_ms: 400,
+                reacquisition_interval_ms: 400,
+                parallel_acquisition: false,
+                parallel_tracking: false,
+                ..defaults
+            };
+            assert_eq!(restored.settings().unwrap(), expected);
+            assert_eq!(
+                old.component_config(IqFormat::Int8).unwrap().tracking,
+                expected.component_config(IqFormat::Int8).unwrap().tracking
+            );
+            let mut wrong = json;
+            wrong["version"] = 17.into();
+            assert!(
+                serde_json::from_value::<Preset>(wrong)
+                    .unwrap()
+                    .draft()
+                    .is_err()
+            );
+            for f in [IqFormat::RealInt8, IqFormat::RealInt16] {
+                let new = Settings {
+                    sample_rate_hz: 12_276_000,
+                    intermediate_frequency_hz: 3_069_000.,
+                    parallel_acquisition: false,
+                    pvt_output_rate_ms: 140,
+                    ..defaults
+                };
+                let saved = Preset::new(new, f);
+                let restored = saved.draft().unwrap();
+                assert_eq!(restored.format, f);
+                assert_eq!(restored.settings().unwrap(), new);
+            }
+        }
     }
 
     #[test]
@@ -1116,6 +1208,94 @@ mod tests {
                 assert!(load(bad).is_err());
             }
         }
+    }
+
+    #[test]
+    fn date_preset_keeps_explicit_input_but_automatic_presets_never_bind_a_recording() {
+        let settings = Settings::default();
+        let date = RecordingTime::Date("2026-07-01".parse().unwrap());
+        let utc = RecordingTime::Utc("2026-09-07T08:12:48".parse().unwrap());
+        for format in [IqFormat::Int16, IqFormat::RealInt8, IqFormat::Ls4Int8] {
+            let dated = Settings {
+                recording_time: Some(date),
+                ..settings
+            };
+            let preset = Preset::new(dated, format);
+            assert_eq!(preset.version, 19);
+            let json = serde_json::to_string(&preset).unwrap();
+            let decode = || serde_json::from_str::<Preset>(&json).unwrap();
+            let copy = decode().draft().unwrap();
+            assert_eq!(copy.week_mode, WeekMode::Date);
+            assert_eq!(copy.settings().unwrap(), dated);
+            let mut damaged = decode();
+            damaged.receiver.gps_week_rollover_reference = Some(2425);
+            assert!(damaged.draft().is_err());
+            for time in [None, Some(utc), Some(RecordingTime::Conflict)] {
+                let mut forged = decode();
+                forged.receiver.recording_time = time;
+                assert!(forged.draft().is_err());
+                let auto = Preset::new(
+                    Settings {
+                        recording_time: time,
+                        ..settings
+                    },
+                    format,
+                );
+                assert_eq!(auto.receiver, settings);
+                assert_eq!(auto.draft().unwrap().week_mode, WeekMode::Auto);
+            }
+        }
+    }
+
+    #[test]
+    fn gps_reference_week_is_optional_and_only_applies_to_l1_ca() {
+        use crate::config::{Field, Signal};
+        let mut d = Draft::default();
+        let original = d.settings().unwrap();
+        let index = Field::Week as usize;
+        assert!(d.inputs[index].text.is_empty());
+        d.week_mode = WeekMode::Manual;
+        for bad in ["65536", "1.5", "-1", "NaN"] {
+            d.inputs[index] = rune::TextEdit::new(bad);
+            assert!(d.settings().is_err());
+        }
+        d.inputs[index] = rune::TextEdit::new("2435");
+        for signal in [
+            Signal::L1c,
+            Signal::B1i,
+            Signal::Cm,
+            Signal::L5,
+            Signal::L2c,
+        ] {
+            d.select_signal(signal);
+            assert_eq!(d.settings().unwrap().gps_week_rollover_reference, None);
+        }
+        d.select_signal(Signal::L1);
+        let settings = d.settings().unwrap();
+        assert_eq!(
+            settings
+                .receiver()
+                .continuous_pvt
+                .gps_week_rollover_reference,
+            Some(2435)
+        );
+        for format in [IqFormat::Int16, IqFormat::RealInt8, IqFormat::Ls4Int8] {
+            let preset = Preset::new(settings, format);
+            assert_eq!(preset.version, 18);
+            let bytes = serde_json::to_vec(&preset).unwrap();
+            let decode = || serde_json::from_slice::<Preset>(&bytes).unwrap();
+            assert_eq!(decode().draft().unwrap().settings().unwrap(), settings);
+            let mut missing = decode();
+            missing.receiver.gps_week_rollover_reference = None;
+            assert!(missing.draft().is_err());
+            let mut old = decode();
+            old.version = Preset::new(original, format).version;
+            assert!(old.draft().is_err());
+        }
+        d.inputs[index] = rune::TextEdit::new(" ");
+        assert!(d.settings().is_err());
+        d.week_mode = WeekMode::Auto;
+        assert_eq!(d.settings().unwrap(), original);
     }
 
     #[test]

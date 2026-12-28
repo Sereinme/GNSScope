@@ -105,6 +105,12 @@ fn solution(s: &State, e: &Epoch, t: Theme) -> El {
                 .map(|(week, Number(sow))| format!("{week}   {sow:.9} s")),
         ))
         .child(value(
+            "l2c-utc",
+            "UTC",
+            e.gps_time
+                .and_then(|(week, Number(sow))| crate::telemetry::utc_stamp(week, sow)),
+        ))
+        .child(value(
             "l2c-clock",
             l.choose("Bias / drift", "钟差 / 钟漂"),
             p.map(|p| {
@@ -700,6 +706,7 @@ mod tests {
                         ("l5-q5-locks", "6"),
                         ("l5-i5-frames", "54"),
                         ("l5-ranges", "0"),
+                        ("l2c-utc", "—"),
                     ] {
                         let cell = find(key);
                         assert_eq!(cell.text.as_deref(), Some(text), "{key}");
@@ -810,6 +817,7 @@ mod tests {
                     "l2c-ecef",
                     "l2c-velocity",
                     "l2c-time",
+                    "l2c-utc",
                     "l2c-clock",
                     "l2c-dop",
                     "l2c-quality",

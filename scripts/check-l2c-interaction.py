@@ -75,7 +75,8 @@ def check_screen(tree, epochs, index, zh, scheme, playing=False):
     require(s['play']['help'].startswith(help_text), f'Unexpected transport {s["play"]["help"]}')
     viewport = s['l2c-scroll']['rect']
     for key in ('play', 'cursor-time', 'receiver-status', 'l2c-first', 'l2c-prev', 'l2c-next', 'l2c-last',
-                'l2c-status', 'l2c-export', 'l2c-position', 'l2c-velocity', 'l2c-clock', 'l2c-dop', 'l2c-quality'):
+                'l2c-status', 'l2c-export', 'l2c-position', 'l2c-velocity', 'l2c-time', 'l2c-utc',
+                'l2c-clock', 'l2c-dop', 'l2c-quality'):
         require(inside(s[key]['rect'], viewport), f'{key} clipped: {s[key]["rect"]} in {viewport}')
     pvt['check_view'](labels, epoch)
     check_satellites(tree, epoch, zh, tree['viewport'][0] == 540)
@@ -159,7 +160,8 @@ def cancel_case(binary, db, original, audit):
             and choice_surface(ini, 'l2c-positioning')['fill'] != '#00000000'
             and choice_surface(ini, 'l2c-cm-diagnostic')['fill'] == '#00000000' and 'l2c-configuration' in ini
             and any(e.get('text') == 'LabSat 4 INI' for e in trees['ini']['elements']), 'LabSat INI not detected')
-    require(ready['l2c-configuration']['text'] == ready['run-signal']['text'] == 'GPS-L2C', 'Failed to select GPS-L2C')
+    require(ready['l2c-configuration']['label'] == ready['run-signal']['text'] == 'GPS-L2C'
+            and not ready['l2c-configuration'].get('text'), 'Failed to select GPS-L2C')
     progress = live['l2c-progress']['text']
     audit.update(record=record, ini=True, selected=ready['run-signal']['text'], live_progress=progress,
                  status=done['run-status']['text'])

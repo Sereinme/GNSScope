@@ -15,6 +15,8 @@ use std::collections::BTreeMap;
 
 pub(super) struct Solver {
     fs: f64,
+    raim: bool,
+    filter: Option<crate::pvt::FixFilter>,
     spacing_chips: f64,
     clock: Option<(u64, GpsTime)>,
 }
@@ -40,6 +42,8 @@ impl Solver {
         let fs = f64::from(cfg.sample_rate_hz);
         Self {
             fs,
+            raim: cfg.raim,
+            filter: cfg.kalman.then(Default::default),
             spacing_chips: 2. * f64::from(cfg.tap_samples()) * 1_023_000. / fs,
             clock: None,
         }
@@ -85,6 +89,10 @@ impl Solver {
             position: None,
             velocity: None,
         };
+        let mut filter = self.filter.take();
+        if filter.is_some() {
+            self.filter = Some(Default::default());
+        }
         let Some(rx) = receiver_time else {
             return e;
         };
@@ -144,7 +152,7 @@ impl Solver {
         if satellites.len() < 4 {
             return e;
         }
-        let p = solve_l1c(&ranges, &satellites, self.spacing_chips);
+        let mut p = solve_l1c(&ranges, &satellites, self.spacing_chips, self.raim);
         if !l2c_acceptable(&p) {
             return e;
         }
@@ -159,6 +167,10 @@ impl Solver {
         if v.converged && v.residuals_mps.iter().all(|r| r.abs() < 2.) {
             e.velocity = Some(v);
         }
+        if let Some(f) = &mut filter {
+            f.apply(sample as f64 / self.fs, &mut p, &mut e.velocity);
+        }
+        self.filter = filter;
         e.system_time = offset(rx, -p.clock_bias_s);
         e.position = Some(p);
         e

@@ -720,6 +720,8 @@ pub(super) mod tests {
             pdop: None,
             used: 5,
             gps_week: None,
+            gps_week_mod_1024: None,
+            week_conflict: false,
             gps_time: None,
             ecef: None,
             hdop: None,

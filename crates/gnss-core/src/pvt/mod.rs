@@ -6,7 +6,7 @@
 pub mod atmosphere;
 mod cnav;
 pub use cnav::CnavCandidates;
-pub(crate) use cnav::CnavPvt;
+pub(crate) use cnav::{CnavPvt, FixFilter};
 pub mod continuous;
 pub mod coords;
 pub mod kalman;

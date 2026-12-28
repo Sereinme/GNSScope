@@ -21,7 +21,7 @@ pub struct CnavCandidates {
 pub(crate) struct CnavPvt {
     pub clock: Option<(u64, GpsTime)>,
     hatch: Option<HatchSmoother>,
-    kalman: Option<PositionVelocityKalman>,
+    kalman: FixFilter,
     previous: Option<f64>,
     segments: [Option<u64>; 32],
 }
@@ -55,7 +55,7 @@ impl CnavPvt {
         else {
             self.previous = None;
             self.hatch = None;
-            self.kalman = None;
+            self.kalman = FixFilter::default();
             return output;
         };
         if let Some(candidates) = &mut output.candidates {
@@ -67,7 +67,7 @@ impl CnavPvt {
                 .map(|prev| elapsed_s - prev);
             if dt.is_none_or(|s| s <= 0. || s > interval + 1e-9) {
                 self.hatch = None;
-                self.kalman = None;
+                self.kalman = FixFilter::default();
             }
             if config.hatch {
                 let smoother = self.hatch.get_or_insert_with(|| {
@@ -120,44 +120,60 @@ impl CnavPvt {
         output.velocity = velocity(&position);
         // A filter may neither manufacture a missing velocity nor bridge a
         // failed epoch. The time input is monotonic across GPS week rollover.
-        if config.kalman {
-            let filtered = output
-                .velocity
-                .as_ref()
-                .and_then(|v| {
-                    self.kalman
-                        .get_or_insert_with(|| PositionVelocityKalman::new(Default::default()))
-                        .update(elapsed_s, &position, Some(v))
-                })
-                .filter(|k| {
-                    k.converged
-                        && k.clock_bias_s.abs() <= 0.05
-                        && (-1000.0..=20_000.0).contains(&k.lla[2])
-                        && k.ecef
-                            .iter()
-                            .chain(&k.lla)
-                            .chain(&k.enu_velocity_mps)
-                            .all(|x| x.is_finite())
-                        && k.ecef_velocity_mps.iter().all(|x| x.abs() < 1000.)
-                        && (k.clock_drift_sps * 299_792_458.).abs() < 3000.
-                });
-            if let (Some(k), Some(v), Some(candidates)) =
-                (filtered, &mut output.velocity, &mut output.candidates)
-            {
-                position.ecef = k.ecef;
-                position.lla = k.lla;
-                position.clock_bias_s = k.clock_bias_s;
-                v.ecef_velocity_mps = k.ecef_velocity_mps;
-                v.enu_velocity_mps = k.enu_velocity_mps;
-                v.clock_drift_sps = k.clock_drift_sps;
-                v.clock_drift_mps = k.clock_drift_sps * 299_792_458.;
-                candidates.kalman_selected = true;
-            } else {
-                self.kalman = None;
-            }
+        if let Some(candidates) = output.candidates.as_mut().filter(|_| config.kalman) {
+            candidates.kalman_selected =
+                self.kalman
+                    .apply(elapsed_s, &mut position, &mut output.velocity);
         }
         output.solution = Some(position);
         output
+    }
+}
+
+/// Standalone receivers filter only consecutive, qualified position/velocity
+/// pairs. Keep the satellite diagnostics from the underlying WLS measurement.
+#[derive(Default)]
+pub(crate) struct FixFilter(Option<PositionVelocityKalman>);
+
+impl FixFilter {
+    pub(crate) fn apply(
+        &mut self,
+        elapsed_s: f64,
+        position: &mut PvtSolution,
+        velocity: &mut Option<VelocitySolution>,
+    ) -> bool {
+        let filtered = velocity
+            .as_ref()
+            .and_then(|v| {
+                self.0
+                    .get_or_insert_with(|| PositionVelocityKalman::new(Default::default()))
+                    .update(elapsed_s, position, Some(v))
+            })
+            .filter(|k| {
+                k.converged
+                    && k.clock_bias_s.abs() <= 0.05
+                    && (-1000.0..=20_000.0).contains(&k.lla[2])
+                    && k.ecef
+                        .iter()
+                        .chain(&k.lla)
+                        .chain(&k.enu_velocity_mps)
+                        .all(|x| x.is_finite())
+                    && k.ecef_velocity_mps.iter().all(|x| x.abs() < 1000.)
+                    && (k.clock_drift_sps * 299_792_458.).abs() < 3000.
+            });
+        if let (Some(k), Some(v)) = (filtered, velocity) {
+            position.ecef = k.ecef;
+            position.lla = k.lla;
+            position.clock_bias_s = k.clock_bias_s;
+            v.ecef_velocity_mps = k.ecef_velocity_mps;
+            v.enu_velocity_mps = k.enu_velocity_mps;
+            v.clock_drift_sps = k.clock_drift_sps;
+            v.clock_drift_mps = k.clock_drift_sps * 299_792_458.;
+            true
+        } else {
+            self.0 = None;
+            false
+        }
     }
 }
 

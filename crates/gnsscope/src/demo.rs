@@ -12,7 +12,7 @@ use crate::telemetry::{
     AcqGrid, AcqRecord, Angles, Candidate, Channel, IqStats, NavDiag, NavGlobal, Position,
     SYMBOL_HISTORY, SatResidual, Satellite, Telemetry, TrackDiag,
 };
-use gnss_core::pvt::{gps_time_to_utc, lla_to_ecef};
+use gnss_core::pvt::lla_to_ecef;
 use gnss_data::gps_l1ca::{CODE_LENGTH, PRN_CODES};
 use rustfft::num_complex::Complex;
 use std::f64::consts::TAU;
@@ -393,6 +393,8 @@ pub fn run() -> Run {
                     pdop: Some(pdop),
                     used,
                     gps_week: Some(WEEK),
+                    gps_week_mod_1024: None,
+                    week_conflict: false,
                     gps_time: Some(sow),
                     ecef: Some(lla_to_ecef([
                         latitude.to_radians(),
@@ -406,12 +408,7 @@ pub fn run() -> Run {
                     residual_rms_m: Some(1.9 + 0.5 * (time * 0.8).sin().abs()),
                     clock_bias_s: Some(1.8e-4 + time * 2.0e-9),
                     age_ms: Some(0),
-                    utc: gps_time_to_utc(WEEK, sow).map(|(_, utc)| {
-                        format!(
-                            "{:04}-{:02}-{:02} {:02}:{:02}:{:06.3}",
-                            utc.year, utc.month, utc.day, utc.hour, utc.minute, utc.second
-                        )
-                    }),
+                    utc: crate::telemetry::utc_stamp(WEEK, sow),
                 }
             });
             let residuals = if fix {
@@ -515,6 +512,7 @@ pub fn run() -> Run {
                         ionosphere: false,
                         ionosphere_source: None,
                         rinex_source: None,
+                        rinex_week_source: None,
                         ephemerides: 0,
                     }),
                     residuals,
