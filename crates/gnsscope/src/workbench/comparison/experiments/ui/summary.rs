@@ -47,8 +47,8 @@ pub(super) fn differences(a: &Record, b: &Record, l: Language) -> Vec<String> {
     );
     compare(
         l.choose("Encoding", "编码"),
-        a.source.format().into(),
-        b.source.format().into(),
+        i18n::translated(l, a.source.format()),
+        i18n::translated(l, b.source.format()),
         "",
     );
     compare(
@@ -465,7 +465,10 @@ pub(super) fn view(s: &State, t: Theme, r: &report::Report) -> El {
         .iter()
         .any(|record| p.ids.contains(&record.id) && record.settings.signal == Signal::L2c)
     {
-        let help=l.choose("Filter L2C channel metrics by recorded lock flags. No separate CL C/N0 or PVT recomputation.","按已记录的锁定标志筛选 L2C 通道指标。没有单独的 CL 载噪比，也不重新解算 PVT。");
+        let help = l.choose(
+            "Filter L2C channel metrics by recorded lock flags. No separate CL C/N₀ or PVT recomputation.",
+            "按已记录的锁定标志筛选 L2C 通道指标。没有单独的 CL 载噪比，也不重新解算 PVT。",
+        );
         let components = line().flex_wrap().child(literal(
             l.choose("L2C channel filter", "L2C 通道筛选"),
             UI_DETAIL,

@@ -318,7 +318,9 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "Use 1–4 samples for L2C or 1–2 samples for L5 tap spacing." => {
             "早迟半间距应为 1–4 个采样点（L2C）或 1–2 个采样点（L5）。"
         }
-        "CNAV C/N0 alpha must be 0.01–1." => "CNAV 载噪比平滑系数应为 0.01–1。",
+        "CNAV C/N0 alpha must be 0.01–1." | "CNAV C/N₀ alpha must be 0.01–1." => {
+            "CNAV 载噪比平滑系数应为 0.01–1。"
+        }
         "L2C CM requires signed Int8 IQ, 10.23 Msps and zero IF." => {
             "L2C CM 仅支持有符号 Int8 IQ、10.23 Msps 和零中频。"
         }

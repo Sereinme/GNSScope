@@ -750,6 +750,20 @@ mod tests {
     }
 
     #[test]
+    fn comparison_translates_both_encoding_names() {
+        let mut base = record(1, Signal::L1, 4_000_000);
+        base.source = Source::Demo;
+        let mut other = record(2, Signal::L1, 4_000_000);
+        other.source = Source::File {
+            path: "Settings".into(),
+            format: gnss_core::io::IqFormat::RealInt8,
+        };
+        let changes = summary::differences(&base, &other, Language::Chinese);
+        assert_eq!(changes.len(), 1);
+        assert!(changes[0].contains("模拟观测量 → Int8 仅 I 路"));
+    }
+
+    #[test]
     fn profile_only_changes_appear_in_the_correct_tracking_units() {
         use crate::config::ProfileGrid;
         for (signal, grid, expected) in [
@@ -1011,6 +1025,10 @@ mod tests {
                             .any(|e| e.key.as_deref() == Some("experiments-v01-2"))
                     );
                     let prn = find("experiments-prn-28");
+                    for key in ["experiments-component-cm", "experiments-component-cm-cl"] {
+                        let help = find(key).help.as_deref().unwrap();
+                        assert!(help.contains(language.choose("CL C/N₀", "CL 载噪比")));
+                    }
                     assert!(prn.focusable, "PRN chip focusable at {size:?}");
                     assert_eq!(prn.radius, CONTROL_RADIUS, "PRN chip radius at {size:?}");
                     assert_ne!(

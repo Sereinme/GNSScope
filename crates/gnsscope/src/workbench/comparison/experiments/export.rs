@@ -718,12 +718,56 @@ impl Selection<'_> {
         }
     }
 }
-pub(super) fn tray(s: &State, t: Theme, r: &Arc<report::Report>, k: usize) -> El {
-    let (mut x, y) = units(k, &s.experiments.prefs);
-    let axes = format!("{k}/{x}/{y}");
-    if k != 9 && r.gps_bounds.is_some() {
-        x = s.ui.language.choose(x, "距 GPS 公共起点 (s)")
+// Only the on-screen caption is localized. Presets use the original axis
+// identity, and the same units are written to existing CSV and report formats.
+fn axis_caption(unit: &'static str, language: Language) -> &'static str {
+    if unit == "C/N0 (dB-Hz)" {
+        return "C/N₀ (dB-Hz)";
     }
+    if language == Language::English {
+        return unit;
+    }
+    match unit {
+        "Elapsed time (s)" => "录制时间 (s)",
+        "GPS time since common start (s)" => "距 GPS 公共起点 (s)",
+        "Locked channels (count)" => "锁定通道数",
+        "Residual (m)" => "伪距残差 (m)",
+        "Residual RMS (m)" => "伪距残差 RMS (m)",
+        "Height (m)" => "高程 (m)",
+        "Speed (m/s)" => "速度 (m/s)",
+        "PDOP (unitless)" => "PDOP（无量纲）",
+        "East (m)" => "东 (m)",
+        "North (m)" => "北 (m)",
+        "Up (m)" => "天 (m)",
+        _ => unit,
+    }
+}
+
+#[test]
+fn figure_units_localize_without_changing_preset_or_export_units() {
+    let mut p = Prefs::default();
+    let (x, y) = units(1, &p);
+    assert_eq!((x, y), ("Elapsed time (s)", "C/N0 (dB-Hz)"));
+    assert_eq!(axis_caption(y, Language::English), "C/N₀ (dB-Hz)");
+    let zh = |unit| axis_caption(unit, Language::Chinese);
+    assert_eq!(zh(x), "录制时间 (s)");
+    assert_eq!(zh(y), "C/N₀ (dB-Hz)");
+    assert_eq!(zh(units(2, &p).1), "伪距残差 RMS (m)");
+    p.gps = true;
+    p.prn = Some(16);
+    assert_eq!(zh(units(2, &p).0), "距 GPS 公共起点 (s)");
+    assert_eq!(zh(units(2, &p).1), "伪距残差 (m)");
+    let (east, north) = units(9, &p);
+    assert_eq!((zh(east), zh(north)), ("东 (m)", "北 (m)"));
+}
+
+pub(super) fn tray(s: &State, t: Theme, r: &Arc<report::Report>, k: usize) -> El {
+    let (x, y) = units(k, &s.experiments.prefs);
+    let axes = format!("{k}/{x}/{y}");
+    let (x, y) = (
+        axis_caption(x, s.ui.language),
+        axis_caption(y, s.ui.language),
+    );
     let r = r.clone();
     paper::comparison_tray(
         s,

@@ -450,11 +450,13 @@ impl Settings {
                 cn0_alpha: s.cn0_alpha,
             },
         };
-        if s.l5() {
-            config.validate_l5()?
+        let validation = if s.l5() {
+            config.validate_l5()
         } else {
-            config.validate_l2c()?
-        }
+            config.validate_l2c()
+        };
+        // Keep the receiver's ASCII diagnostics and use the editor's notation here.
+        validation.map_err(|message| message.replace("C/N0", "C/N₀"))?;
         Ok(config)
     }
 
@@ -1661,6 +1663,24 @@ mod tests {
             assert_eq!(copy.settings().unwrap(), cfg);
             copy.select_signal(Signal::L1);
             assert_eq!(copy.settings().unwrap(), l1);
+        }
+    }
+
+    #[test]
+    fn cnav_alpha_error_matches_the_editor_and_retains_the_receiver_limit() {
+        for signal in [Signal::L2c, Signal::L5] {
+            let mut draft = Draft::default();
+            draft.select_signal(signal);
+            draft.inputs[Field::Alpha as usize] = TextEdit::new("0");
+            let error = draft.settings().unwrap_err();
+            assert_eq!(error, "CNAV C/N₀ alpha must be 0.01–1.");
+            assert_eq!(
+                crate::i18n::translated(crate::preferences::Language::Chinese, &error),
+                "CNAV 载噪比平滑系数应为 0.01–1。"
+            );
+            draft.inputs[Field::Alpha as usize] = TextEdit::new("0.01");
+            let config = draft.settings().unwrap().cnav_config().unwrap();
+            assert_eq!(config.loops.cn0_alpha, 0.01);
         }
     }
 
