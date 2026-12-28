@@ -796,8 +796,9 @@ fn signal_selector(state: &State, t: Theme) -> El {
                 .role("status")
             }));
     };
+    // All five abbreviations fit the inspector. Wrapping can put L1C on a
+    // second line when fractional font metrics round the two-choice bar down.
     let mut signals = segment_bar(t)
-        .flex_wrap()
         .key("signal-selector")
         .role("radiogroup")
         .label(i18n::tr("Signal"));
