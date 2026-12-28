@@ -41,7 +41,7 @@ jobs:
           echo '4791e1cd5358985875fc9218e1f17b7038ed0c8899f03ff71ccc8e7306bf171d  GNSScope-v0.8.9-linux-x86_64.tar.gz' | sha256sum -c -
           tar -xzf GNSScope-v0.8.9-linux-x86_64.tar.gz
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ./GNSScope-v0.8.9-linux-x86_64.deb sway grim wtype wl-clipboard dbus-daemon \
+          sudo apt-get install -y --no-install-recommends ./GNSScope-v0.8.9-linux-x86_64.deb sway grim libxkbcommon-tools wl-clipboard dbus-daemon \
             at-spi2-core python3-gi python3-pyatspi gir1.2-gtk-3.0 xdg-desktop-portal xdg-desktop-portal-gtk \
             x11-utils fonts-noto-cjk libxkbcommon-x11-0 libvulkan1 mesa-vulkan-drivers libgl1-mesa-dri
           cmp GNSScope-0.8.9/bin/gnsscope /usr/bin/gnsscope

@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import sqlite3
 import subprocess as sp
+import socket,struct
 import sys
 import time
 
@@ -179,9 +180,74 @@ def stage(name,check):
             return items
 
 
+class TestSeat:
+    """Keep both input devices attached across focus changes on the private Sway seat."""
+    def __init__(self):
+        runtime=root.parent/'desktop'
+        assert os.environ.get('WLR_BACKENDS')=='headless' and Path(os.environ['XDG_RUNTIME_DIR'])==runtime
+        display=os.environ['WAYLAND_DISPLAY']
+        assert display.startswith('wayland-') and display[8:].isdigit()
+        self.conn=socket.socket(socket.AF_UNIX)
+        self.conn.settimeout(4)
+        self.conn.connect(str(runtime/display))
+        self.send(1,1,2)
+        self.send(1,0,3)
+        interfaces={}
+        while True:
+            obj,code,size=struct.unpack('IHH',self.conn.recv(8,socket.MSG_WAITALL))
+            payload=self.conn.recv(size-8,socket.MSG_WAITALL)
+            if obj==3:break
+            if obj==2 and code==0:
+                index,length=struct.unpack_from('II',payload)
+                interfaces[payload[8:7+length].decode()]=index
+        for idx,name in enumerate(('wl_seat','zwp_virtual_keyboard_manager_v1','zwlr_virtual_pointer_manager_v1'),4):
+            raw=name.encode()+b'\0'
+            self.send(2,0,interfaces[name],len(raw),raw.ljust((len(raw)+3)&~3,b'\0'),1,idx)
+        self.send(5,0,4,7)
+        self.send(6,0,4,8)
+        layout=sp.check_output(['xkbcli','compile-keymap','--layout','us'])+b'\0'
+        assert layout.startswith(b'xkb_keymap')
+        fd=os.memfd_create('qa-layout')
+        try:
+            assert os.write(fd,layout)==len(layout)
+            os.lseek(fd,0,0)
+            self.send(7,0,1,len(layout),fd=fd)
+        finally:os.close(fd)
+        self.send(7,2,0,0,0,0)
+        self.move(15,15)
+        time.sleep(.3)
+        inputs=json.loads(call('swaymsg','-r','-t','get_inputs'))
+        log('seat',devices=[(i['name'],i['type']) for i in inputs])
+        assert {'keyboard','pointer'}<={i['type'] for i in inputs}
+
+    def send(self,obj,op,*args,fd=None):
+        data=b''.join(v if isinstance(v,bytes) else struct.pack('I',v) for v in args)
+        packet=struct.pack('IHH',obj,op,len(data)+8)+data
+        fds=[] if fd is None else [(socket.SOL_SOCKET,socket.SCM_RIGHTS,struct.pack('i',fd))]
+        assert self.conn.sendmsg([packet],fds)==len(packet)
+
+    @staticmethod
+    def now():return int(time.monotonic()*1000) & 0xffffffff
+
+    def move(self,x,y):
+        self.send(8,1,self.now(),x,y,3480,1060)
+        self.send(8,4)
+
+    def button(self,pressed):
+        self.send(8,2,self.now(),272,int(pressed))
+        self.send(8,4)
+
+
 def key(name):
     *mods,k=name.split('+')
-    call('wtype',*[v for m in mods for v in ('-M',m)],'-k',k,*[v for m in reversed(mods) for v in ('-m',m)])
+    codes={'Escape':1,'Tab':15,'e':18,'o':24,'Return':28,'a':30,'l':38,'v':47,'n':49,'comma':51,'space':57,'F4':62}
+    mask=sum({'ctrl':4,'alt':8}[m] for m in mods)
+    seat.send(7,2,mask,0,0,0)
+    pump(.05)
+    seat.send(7,1,seat.now(),codes[k],1)
+    pump(.05)
+    seat.send(7,1,seat.now(),codes[k],0)
+    seat.send(7,2,0,0,0,0)
     pump(.18)
 
 
@@ -236,17 +302,17 @@ def drag(label,paths):
         window,=[w for w in windows() if w['pid']==os.getpid() and w['name']=='I-Q test source']
         sway(f"[con_id={window['id']}] move position 30 720")
         pump(.5)
-        sway('seat seat0 cursor set 125 750')
+        seat.move(125,750)
         pump(.2)
-        sway('seat seat0 cursor press button1')
+        seat.button(True)
         try:
             pump(.2)
             for i in range(1,26):
-                sway(f'seat seat0 cursor set {125+24*i} {750-16*i}')
+                seat.move(125+24*i,750-16*i)
                 pump(.04)
             pump(.45)
             shot(label+'-hover')
-        finally: sway('seat seat0 cursor release button1')
+        finally: seat.button(False)
         for _ in range(50):
             if result:break
             pump(.08)
@@ -332,6 +398,7 @@ def run():
 
 
 log('version',system=call('lsb_release','-ds'),version=call('dpkg-query','-W','gnsscope'))
+seat=TestSeat()
 call('dbus-update-activation-environment','WAYLAND_DISPLAY','XDG_CURRENT_DESKTOP','XDG_RUNTIME_DIR','XDG_CONFIG_HOME','XDG_SESSION_TYPE','GDK_BACKEND','LANG')
 call('gdbus','call','--session','--dest','org.a11y.Bus','--object-path','/org/a11y/bus','--method','org.freedesktop.DBus.Properties.Set','org.a11y.Status','IsEnabled','<true>')
 import gi
