@@ -78,6 +78,7 @@ In 0.8.9, **New analysis** (`⌘N` / `Ctrl+N`) always opens the [recording picke
 
 - To pick up where you left off, find the filename on the picker and select **Continue draft**. Use the arrow by the draft count to cycle through other drafts. Unsubmitted edits stay in this window until you close it. Use **Save preset…** to keep the settings across restarts. Starting or queuing the analysis submits the current draft.
 - To switch recordings, use **Change file…** beside the filename or press `⌘O` / `Ctrl+O`. Cancelling keeps your edits. If settings conflict, check the encoding, sample rate and IF or use **Reset parameters** to keep the file and read its metadata again.
+- If you moved the recording, use **Change file…** to locate it. While the file is missing, GNSScope keeps the draft and disables starting and queuing. You can still replay saved snapshots.
 - To discard one draft, select **Clear draft** and confirm. Press `Esc` to cancel. The recording, presets, active job, queue and history stay intact.
 
 The **Signal** row in [Configuration](docs/screenshots/v089/recording.png) shows a name such as `GPS-L2C` when the band in the matching INI allows just one signal. Check the acquisition results to see which satellites the receiver found. If several signals are available, choose the waveform you recorded. Each run processes one signal family. For L2C, use **Input → Mode** to choose **Multi-SV** or **CM diagnostic**.

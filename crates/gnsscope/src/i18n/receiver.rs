@@ -151,6 +151,7 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "Recording check" => "录制文件检查",
         "Load preset…" => "载入模板…",
         "Save preset…" => "保存模板…",
+        "File not found. Use “Change file”." => "找不到录制文件，请点「更换文件」。",
         "File is unavailable. Choose a readable recording." => {
             "文件不可用，请选择可读取的录制文件。"
         }
