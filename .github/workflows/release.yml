@@ -18,7 +18,11 @@ jobs:
   caption-probe:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/qa/089-win32-capture'
     runs-on: windows-2022
-    timeout-minutes: 10
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        turn: [0, 1]
     permissions:
       actions: read
       contents: read
@@ -41,11 +45,16 @@ jobs:
           Expand-Archive -Path $zip -DestinationPath "$env:RUNNER_TEMP/check"
           $exe = "$env:RUNNER_TEMP/check/GNSScope.exe"
           if ((Get-FileHash $exe).Hash -ne 'a5bbb49e84c66ed111060a3c30b0d4c200d275d12a1676679ba9a87978a8dc78') { throw 'Unexpected portable executable' }
-          python -X utf8 -B scripts/caption-probe.py $exe $out
+          $setup = Get-Item "$env:RUNNER_TEMP/candidate/GNSScope-v0.8.9-windows-x86_64-setup.exe"
+          if ((Get-FileHash $setup).Hash -ne '1c79ad91b57f1fc09bd407098a6a5113eeaf17f30f132b55137e8c2b20c5a5b6') { throw 'Unexpected installer' }
+          $installed = Join-Path $env:RUNNER_TEMP 'installed'
+          $process = Start-Process -FilePath $setup.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/DIR=$installed" -PassThru -Wait
+          if ($process.ExitCode -ne 0) { throw 'Installation failed' }
+          python -X utf8 -B scripts/caption-probe.py $exe "$installed/GNSScope.exe" $out ${{ matrix.turn }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: caption-observations
+          name: caption-observations-${{ matrix.turn }}
           path: |
             ${{ runner.temp }}/capture/*/*.jsonl
             ${{ runner.temp }}/capture/*/*.log

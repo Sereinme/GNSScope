@@ -12,8 +12,8 @@ import time
 frame = importlib.import_module('check-windows-frame')
 user = frame.user = c.windll.user32
 frame.gdi = c.windll.gdi32
-binary, output = map(Path, sys.argv[1:])
-assert frame.digest(binary) == 'a5bbb49e84c66ed111060a3c30b0d4c200d275d12a1676679ba9a87978a8dc78'
+portable, installed, output = map(Path, sys.argv[1:4])
+assert frame.digest(portable) == frame.digest(installed) == 'a5bbb49e84c66ed111060a3c30b0d4c200d275d12a1676679ba9a87978a8dc78'
 user.SetThreadDpiAwarenessContext(c.c_void_p(-4))
 
 
@@ -68,7 +68,7 @@ def observe(hwnd, mode, kind):
     client = frame.coordinates(x, y)
     button = frame.HTMAXBUTTON
     hit = frame.message(hwnd, frame.WM_NCHITTEST, 0, point)
-    assert hit == button
+    assert hit == button and not before['maximized'] and not before['minimized']
     up = (frame.WM_NCLBUTTONUP, button, point) if kind == 'nonclient' else (frame.WM_LBUTTONUP, 0, client)
     first = last = None
     start = time.perf_counter_ns()
@@ -79,38 +79,53 @@ def observe(hwnd, mode, kind):
         frame.message(hwnd, frame.WM_NCLBUTTONDOWN, button, point)
         if mode != 'original':
             first = capture(hwnd)
-            if mode in ('move-up', 'move-held'):
-                frame.message(hwnd, 0x200, 0 if mode == 'move-up' else frame.MK_LBUTTON, client)
             if mode == 'gap':
                 time.sleep(.050)
             last = capture(hwnd)
         frame.message(hwnd, *up)
     send_us = (time.perf_counter_ns() - start) // 1000
-    # Snapshot each independent trial, including cancelled clicks. The actual
-    # package gate in check-windows-frame.py separately requires the full transition.
-    time.sleep(.35)
+    # Keep the normal two-sample state predicate and 35-second timeout. Every
+    # trial starts a new process and receives exactly one maximize request.
+    deadline = time.monotonic() + frame.WINDOW_TIMEOUT_SECONDS
+    transitions = []
+    stable = frame.settled_state(hwnd, True, lambda event, **kwargs: transitions.append(kwargs))
+    changed = False
+    while time.monotonic() < deadline:
+        if stable():
+            changed = True
+            break
+        time.sleep(.1)
     after = frame.geometry(hwnd)
     assert after['visible'] and not after['minimized']
-    return dict(mode=mode, release=kind, hit=hit, before=before, after=after, first=first, last=last,
-                end=capture(hwnd), changed=before['maximized'] != after['maximized'], send_us=send_us)
+    return dict(mode=mode, release=kind, hit=hit, before=before, after=after, first=first, last=last, states=transitions,
+                end=capture(hwnd), changed=changed, send_us=send_us, elapsed_ms=(time.perf_counter_ns()-start)//1000000)
 
 
-for kind in ('nonclient', 'captured'):
-    q = output / kind
-    q.mkdir(parents=True)
-    with (q/'observations.jsonl').open('x') as f, (q/'app.log').open('xb') as log:
-        proc = subprocess.Popen([binary], cwd=q, env=dict(os.environ, GNSSCOPE_RUNE_LIBRARY=str(q/'library.sqlite3'), GNSSCOPE_SPLASH='0'),
-                                stdout=log, stderr=subprocess.STDOUT)
-        try:
-            workbench = find_window(proc, 'GNSScope')
-            frame.open_settings(workbench)
-            settings = find_window(proc, 'Settings')
-            for step in range(24):
-                for mode in (('original', 'posted', 'sample', 'gap', 'move-up', 'move-held') if step < 6 else ('original', 'posted', 'sample')):
-                    row = observe(settings, mode, kind)
-                    print(json.dumps(row), file=f, flush=True)
-                    print(kind, mode, row['before']['maximized'], row['changed'], row['first'], row['last'], row['send_us'], flush=True)
-        finally:
-            if proc.poll() is None:
-                proc.kill()
-                proc.wait()
+def trials(turn):
+    modes = ['original', 'posted', 'sample', 'gap']
+    if turn:
+        modes.reverse()
+    for kind in ('nonclient', 'captured'):
+        for mode in modes:
+            for binary in (portable, installed):
+                name = f'{turn}-{kind}-{mode}-{binary.parent.name}'
+                q = output / name
+                q.mkdir(parents=True)
+                with (q/'observations.jsonl').open('x') as f, (q/'app.log').open('xb') as log:
+                    proc = subprocess.Popen([binary], cwd=q, env=dict(os.environ, GNSSCOPE_RUNE_LIBRARY=str(q/'library.sqlite3')),
+                                            stdout=log, stderr=subprocess.STDOUT)
+                    try:
+                        workbench = find_window(proc, 'GNSScope')
+                        frame.open_settings(workbench)
+                        settings = find_window(proc, 'Settings')
+                        assert frame.message(settings, frame.WM_NCHITTEST, 0, frame.position(settings, frame.client(settings)[0]//2, 1)) == frame.HTTOP
+                        row = observe(settings, mode, kind)
+                        print(json.dumps(row), file=f, flush=True)
+                        print(name, row, flush=True)
+                    finally:
+                        if proc.poll() is None:
+                            proc.kill()
+                            proc.wait()
+
+
+trials(int(sys.argv[4]))
