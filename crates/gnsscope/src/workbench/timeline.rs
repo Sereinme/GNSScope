@@ -97,11 +97,17 @@ pub(super) fn epoch_bar(
     current: String,
     duration: Option<(&'static str, String)>,
 ) -> El {
-    let clock = row()
+    let count = s.last() + 1;
+    let mut clock = row()
         .center_y()
         .gap(ITEM_GAP)
-        .child(literal(format!("{current} s"), MONO, t.ink).key("cursor-time"))
-        .children(duration.map(|(key, end)| literal(format!("/ {end} s"), MONO, t.muted).key(key)));
+        .child(literal(format!("{current} s"), MONO, t.ink).key("cursor-time"));
+    if let Some((key, end)) = duration {
+        clock = clock.child(literal(format!("/ {end} s"), MONO, t.muted).key(key));
+    } else if count > 1 {
+        // The live controls appear at the first epoch, before there is a range to seek in.
+        clock = clock.key("live-epoch-range");
+    }
     row()
         .center_y()
         .gap(RELATED_GAP)
@@ -113,7 +119,7 @@ pub(super) fn epoch_bar(
                     "{} {} / {}",
                     s.ui.language.choose("Epoch", "历元"),
                     s.cursor() + 1,
-                    s.last() + 1
+                    count
                 ),
                 MONO,
                 t.muted,

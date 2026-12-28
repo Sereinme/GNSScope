@@ -87,7 +87,7 @@ def check_screen(tree, epochs, index, zh, scheme, playing=False):
     require(labels['run-status'] == ('回放 · 已完成' if zh else 'Replay · Complete'), 'Not completed replay')
     require(labels['l2c-status'] == STATUS[epoch['status']][zh], f'Wrong status {labels["l2c-status"]}')
     require(s['l2c-status']['role'] == 'status' and labels['l2c-duration'] == f"/ {epochs[-1]['sample']/RATE:.3f} s"
-            and not {'l2c-pause', 'l2c-cancel', 'follow'} & s.keys(), 'Wrong replay actions or duration')
+            and not {'l2c-pause', 'l2c-cancel', 'follow', 'live-epoch-range'} & s.keys(), 'Wrong replay actions or duration')
     expected = f'{"历元" if zh else "Epoch"} {index+1} / {len(epochs)}'
     require(labels['receiver-status'] == expected, f'{labels["receiver-status"]} expected {expected}')
     help_text = (('Play replay', '开始回放'), ('Pause replay', '暂停回放'))[playing][zh]
@@ -170,12 +170,19 @@ def cancel_case(binary, db, original, audit):
     record = max(map(int, original)) + 1
     key = f'record-{record}'
     events = [*pvt['choose'](IQ), tap(3, 'start-analysis'), wait(3.2, 'l2c-cancel', 60),
+              # The first live snapshot has a pause button but no earlier epoch to seek to.
+              wait(3.3, 'live-epoch-range', 60),
               tap(3.7, 'l2c-pause'), tap(4.1, 'l2c-first'), tap(4.8, 'follow'), tap(5.4, 'l2c-pause'),
               tap(6.1, 'l2c-cancel'), wait(6.4, key, 60)]
     # The shared Rune capture helper uses --realtime for the background case.
-    trees, log = capture(binary, db, 'background', events, dict(ini=1.85, ready=2.7, live=3.55,
+    trees, log = capture(binary, db, 'background', events, dict(ini=1.85, ready=2.7, started=3.25, live=3.55,
                                 paused=4.55, following=5.2, resumed=5.95, done=7.2))
-    ini, ready, live, paused, following, resumed, done = map(elements, trees.values())
+    ini, ready, started, live, paused, following, resumed, done = map(elements, trees.values())
+    audit['initial_epochs'] = int(started['receiver-status']['text'].split(' / ')[1])
+    require(('live-epoch-range' in started) == (audit['initial_epochs'] > 1), 'Wrong initial seek range')
+    audit['live_epochs'] = int(live['receiver-status']['text'].split(' / ')[1])
+    require(audit['live_epochs'] >= max(2, audit['initial_epochs']) and live['l2c-first']['focusable'],
+            'First epoch unavailable before pause')
     require(paused['l2c-pause']['label'] == paused['runs-pause']['label'] == 'Resume analysis'
             and paused['receiver-status']['text'].startswith('Epoch 1 / ')
             and paused['follow']['help'] == 'Follow latest epoch', 'Pause and seek')

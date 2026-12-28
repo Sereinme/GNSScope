@@ -664,6 +664,34 @@ mod tests {
     }
 
     #[test]
+    fn live_epoch_range_appears_only_after_the_first_epoch() {
+        let size = (540., 520.);
+        let mut s = l5_state(l5_run(false), size);
+        s.status = Status::Running;
+        s.selected = 0;
+        let data = s.run.as_mut().unwrap().l2c.as_mut().unwrap();
+        data.epochs.truncate(2);
+        let second = data.epochs.pop().unwrap();
+        let mut rt = Runtime::new(s, super::super::view, size, Env::default());
+        rt.frame(0.2);
+        rt.update(|_, tx| tx.focus("l2c-pause", true));
+        rt.frame(0.2);
+        assert_eq!(rt.presented_focus_key(), Some("l2c-pause"));
+        assert!(rt.find("live-epoch-range").is_none());
+        rt.update(move |s, _| {
+            let data = s.run.as_mut().unwrap().l2c.as_mut().unwrap();
+            data.epochs.push(second);
+            s.selected = s.last();
+        });
+        rt.frame(0.2);
+        assert!(rt.find("live-epoch-range").is_some());
+        assert_eq!(rt.presented_focus_key(), Some("l2c-pause"));
+        rt.update(|s, _| s.status = Status::Complete);
+        rt.frame(0.2);
+        assert!(rt.find("live-epoch-range").is_none() && rt.find("l5-duration").is_some());
+    }
+
+    #[test]
     fn live_controls_follow_the_selected_run_and_stop_together() {
         for size in [(540., 520.), (1080., 700.), (1568., 900.)] {
             for language in [Language::English, Language::Chinese] {
