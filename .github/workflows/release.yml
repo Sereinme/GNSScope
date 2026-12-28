@@ -35,8 +35,15 @@ jobs:
         with:
           name: gnsscope-${{ runner.os == 'Windows' && 'windows' || 'linux' }}-x86_64
           github-token: ${{ github.token }}
-          run-id: 52241275313
+          run-id: 52252263572
           path: ${{ runner.temp }}/candidate
+      - uses: actions/download-artifact@v4
+        if: runner.os == 'Linux' && matrix.percent == 150
+        with:
+          name: gnsscope-linux-x86_64
+          github-token: ${{ github.token }}
+          run-id: 52241275313
+          path: ${{ runner.temp }}/before
       - name: Set up Linux rasterization and CJK fonts
         if: runner.os == 'Linux'
         run: |

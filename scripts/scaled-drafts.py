@@ -14,22 +14,23 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def unpack():
-    package = Path(os.environ['RUNNER_TEMP'])/'candidate'
+def unpack(before=False):
+    package = Path(os.environ['RUNNER_TEMP'])/('before' if before else 'candidate')
     if sys.platform == 'win32':
         src = package/'GNSScope-v0.8.9-windows-x86_64-portable.zip'
-        assert digest(src)=='4eecf593301fbaf3667d76ce2fcd0785f1d427ea5b1bf3325302ddf8a85f5870'
+        assert digest(src)=='2f42a3c32cab1b75272f9012213638210ef2a704d91651fc469b0711297ee788'
         with zipfile.ZipFile(src) as z:
             z.extractall(package/'portable')
         exe = package/'portable/GNSScope.exe'
-        assert digest(exe)=='2a3faee3606e234ad19d6e7c8b73914e047c6b882e762851b5fd22f5836a7114'
+        assert digest(exe)=='c2698ac9eeaa318dcf7edbf421bb11057fc366eeb2eac402b5d72bd5f49fb892'
     else:
         assert sys.platform == 'linux'
         src = package/'GNSScope-v0.8.9-linux-x86_64.deb'
-        assert digest(src)=='20803e1cd1a1254ec9c9576a1bb226924861d88edae32d23264ed229e87be38e'
+        assert digest(src)==('20803e1cd1a1254ec9c9576a1bb226924861d88edae32d23264ed229e87be38e' if before else '1645af2edd57af1f10ec826cb0981a6639d57b47023176f728346095756e43d3')
         subprocess.run(['dpkg-deb','--extract',src,package/'extracted'],check=True)
         exe = package/'extracted/usr/bin/gnsscope'
-        assert digest(exe)=='7d8e705705ad1430a6ba9d4645f9f74eff8dda080509b337818fcebc1e3f9115'
+        assert digest(exe)==('7d8e705705ad1430a6ba9d4645f9f74eff8dda080509b337818fcebc1e3f9115' if before else '4cf42556e5d51ac121b7cc7a55dab6af0c23dafb493f07ac113751df5526a300')
+        if before:return exe
         os.environ['XDG_RUNTIME_DIR'] = str(out/'xdg')
         (out/'xdg').mkdir(mode=0o700)
         for key in ('DISPLAY','WAYLAND_DISPLAY'):
@@ -64,6 +65,21 @@ BUF_SIZE_C=0
     return data
 
 
+def wait_for_inspection(events):
+    # Drop and open complete on worker threads. Stop the virtual clock until
+    # the corresponding configuration has mounted, before checking focus.
+    result=[]
+    for i,event in enumerate(events):
+        result.append(event)
+        if 'drop_files' in event:filename=event['drop_files']['paths'][0]
+        elif event.get('type')=='file-dialog':filename=event['path']
+        else:continue
+        key={draft.L1.name:'format-int8-selection',draft.L5.name:'l5-policy-value',
+             draft.L2.name:'l2c-mode','station.iq':'signal-l1ca'}[Path(filename).name]
+        result.append(dict(type='mark',name='inspected-'+str(i),key=key,wait_s=20,t=event['t']+.25))
+    return result
+
+
 def render(exe,db,scale,lang,theme,size,settings=False):
     w,h = size
     path = db.parent/('settings' if settings else str(w))
@@ -89,7 +105,7 @@ def render(exe,db,scale,lang,theme,size,settings=False):
         shots.append(len(events)*.75)
         action('open-iq')
         action(ui.dialog(draft.L2))
-    ui.save(path/'script.json',events)
+    ui.save(path/'script.json',wait_for_inspection(events))
     args = [exe,'--size',f'{w}x{h}','--scale',str(scale),'--fps','4','--settle','--script','script.json',
             '--at',str(1+len(events)*.75),'--tree','tree.json','--snap','screen.png']
     if settings:args.extend(['--window','settings'])
@@ -125,10 +141,50 @@ def render(exe,db,scale,lang,theme,size,settings=False):
     return dict(views=len(shots)+1,rects=states,image=digest(path/'screen.png'))
 
 
-def run(exe,scale,styles=('zh-light','en-dark','en-light','zh-dark')):
-    data=inputs()
+def keyboard(exe,db,scale,lang,size,before=False):
+    w,h=size
+    path=db.parent/str(w)/('before' if before else 'keyboard')
+    path.mkdir()
+    start=(['nav-runs'] if w<1080 else [])+['new-analysis',draft.drop(draft.L1)]
+    order=['clear-draft']+([] if w<1080 else ['load-settings','save-settings','preset-recording'])+['signal-l1ca']
+    names=['Tab']*len(order)+['End','Enter','Home',' ']
+    steps=start+[draft.key(k) for k in names]
+    events=[dict(dict(type='tap',key=k,wait_s=20) if isinstance(k,str) else k,t=.25+i*.75) for i,k in enumerate(steps)]
+    times=[e['t']+.5 for e in events[len(start)-1:-1]]
+    ui.save(path/'script.json',wait_for_inspection(events))
+    args=[exe,'--size',f'{w}x{h}','--scale',str(scale),'--fps','4','--settle','--script','script.json',
+          '--at',str(len(events)*.75+.5),'--tree','tree.json','--tree-at',','.join(map(str,times)),'--snap','l1.png']
+    if sys.platform=='darwin':args.append('--chrome')
+    with (path/'render.log').open('xb') as log:
+        subprocess.run(args,cwd=path,env=dict(os.environ,GNSSCOPE_RUNE_LIBRARY=str(db),GNSSCOPE_SPLASH='0'),
+                       stdout=log,stderr=log,check=True,timeout=170)
+    focus=['open-iq',*order,'signal-l1c','signal-l1c','signal-l1ca','signal-l1ca']
+    selected=['signal-l1ca']*(len(order)+2)+['signal-l1c','signal-l1c','signal-l1ca']
+    for i,(target,choice) in enumerate(zip(focus,selected,strict=True)):
+        t=json.loads((path/('tree.json' if i==len(times) else f'tree.{i}.json')).read_bytes())
+        assert not t['warnings'] and t['scale']==scale and all(abs(x-y)<1 for x,y in zip(t['viewport'],size))
+        keys=ui.screen(t)
+        assert [k for k,v in keys.items() if v.get('focused')]==[target],(i,target)
+        assert [k for k,v in keys.items() if k.startswith('signal-') and v.get('itemSelected')]==[choice],(i,choice)
+        assert keys['draft-source']['text']==draft.L1.name and keys['start-analysis']['focusable']
+        group=keys['signal-selector']['rect']
+        a,b=(keys[k]['rect'] for k in ('signal-l1ca','signal-l1c'))
+        if before:
+            assert group[3]==54 and b[1]-a[1]==26 and a[0]==b[0],(i,group,a,b)
+        else:
+            draft.verify(t,draft.L1,lang=='zh')
+            assert group[3]==28 and a[0]+a[2]<=b[0] and abs(a[1]-b[1])<.1,(i,group,a,b)
+        for k in ('signal-l1ca','signal-l1c'):
+            text,=[v for v in t['elements'] if v.get('text') and v['path'].startswith(keys[k]['path']+'/')]
+            assert not text.get('textCut') and draft.inside(text,keys[k]) and draft.inside(keys[k],keys['draft-scroll'])
+    return dict(views=len(focus),image=digest(path/'l1.png'),group=group,first=a,last=b)
+
+
+def run(exe,scale,styles=('zh-light','en-dark','en-light','zh-dark'),data=None,previous=None):
+    if data is None:data=inputs()
     before={f.name:digest(f) for f in data.iterdir()}
     report=dict(exe=digest(exe),scale=scale,inputs=before,good={},errors={})
+    if previous:report['previous']=digest(previous)
     for style in styles:
         lang,theme=style.split('-')
         db=out/style/'library.sqlite3'
@@ -137,6 +193,9 @@ def run(exe,scale,styles=('zh-light','en-dark','en-light','zh-dark')):
             name=f'{style}/{size[0]}'
             try:
                 report['good'][name]=render(exe,db,scale,lang,theme,size,size[0]==744)
+                if size[0]!=744:
+                    report['good'][name]['keys']=keyboard(exe,db,scale,lang,size)
+                    if previous:report['good'][name]['before']=keyboard(previous,db,scale,lang,size,True)
             except Exception:
                 report['errors'][name]=traceback.format_exc()
                 print(name,report['errors'][name],flush=True)
@@ -153,4 +212,5 @@ def run(exe,scale,styles=('zh-light','en-dark','en-light','zh-dark')):
 if __name__=='__main__':
     assert os.environ['GNSSCOPE_TEST_HOST']=='github-hosted' and os.environ['GITHUB_REF']=='refs/heads/qa/089-scales'
     out.mkdir(parents=True)
-    run(unpack(),int(sys.argv[1])/100)
+    scale=int(sys.argv[1])/100
+    run(unpack(),scale,previous=unpack(True) if sys.platform=='linux' and scale==1.5 else None)
