@@ -22,13 +22,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        turn: [0, 1]
+        package: [check, installed]
     permissions:
       actions: read
       contents: read
     steps:
       - uses: actions/checkout@v4
         with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ab61aa708283483e1ba03e07217cae5ad57086d7
+          path: verification
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
@@ -50,14 +55,25 @@ jobs:
           $installed = Join-Path $env:RUNNER_TEMP 'installed'
           $process = Start-Process -FilePath $setup.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/DIR=$installed" -PassThru -Wait
           if ($process.ExitCode -ne 0) { throw 'Installation failed' }
-          python -X utf8 -B scripts/caption-probe.py $exe "$installed/GNSScope.exe" $out ${{ matrix.turn }}
+          $binary = "$env:RUNNER_TEMP/${{ matrix.package }}/GNSScope.exe"
+          if ((Get-FileHash $binary).Hash -ne (Get-FileHash $exe).Hash) { throw 'Mismatched application' }
+          python -X utf8 -B verification/scripts/check-windows-frame.py --binary $binary --output-dir "$out/frame"
+          if ($LASTEXITCODE -ne 0) { throw 'Live frames failed' }
+      - name: Verify a cancelled restore times out and try the runner input desktop separately
+        shell: pwsh
+        env:
+          GNSSCOPE_TEST_HOST: ${{ runner.environment }}
+        run: |
+          python -X utf8 -B scripts/caption-controls.py "$env:RUNNER_TEMP/${{ matrix.package }}/GNSScope.exe" "$env:RUNNER_TEMP/capture" "${{ matrix.package }}"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: caption-observations-${{ matrix.turn }}
+          name: caption-validation-${{ matrix.package }}
           path: |
             ${{ runner.temp }}/capture/*/*.jsonl
             ${{ runner.temp }}/capture/*/*.log
+            ${{ runner.temp }}/capture/frame/*.json
+            ${{ runner.temp }}/capture/frame/*.png
           if-no-files-found: error
           retention-days: 7
 
