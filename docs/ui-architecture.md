@@ -559,7 +559,15 @@ The bottom shows the deletion prompt with Cancel focused and the empty draft.
 ![Real controls in the dark theme, including a PRN tooltip, filters, search without results, a command dialog, numeric fields, switches and a confirmation](screenshots/v083/analysis/controls-en.png)
 
 GNSScope uses Rune's layout, `TextEdit`, help, modal, focus and canvas APIs
-directly at [revision `17fec8d`](../crates/gnsscope/Cargo.toml). The reviewed
+directly at [revision `75cb4df`](../crates/gnsscope/Cargo.toml). This includes
+[Rune #3133](https://github.com/anomalyco/rune/pull/3133). On Wayland the CPU
+renderer requests the next redraw while a transition is still active. The
+compositor's frame callback controls when the redraw can run. Without the
+request, the window could show a partially drawn page until the next input
+even after AT-SPI reported the new controls. Keep the workspace patches at
+the same revision when updating Rune.
+
+The reviewed
 [OpenCode desktop workspace](https://github.com/anomalyco/opencode/blob/a258b4aceb3fbf8db1320445545d0a7ebd911a4b/packages/desktop/Cargo.toml)
 uses `d2a0133`. Its [opencode-ui](https://github.com/anomalyco/opencode/blob/a258b4aceb3fbf8db1320445545d0a7ebd911a4b/packages/desktop/crates/opencode-ui/Cargo.toml)
 also imports the workspace's `opencode-kit` and `opencode-i18n`. The separate

@@ -16,7 +16,7 @@ from contextlib import closing
 from qa_common import fresh_directory, legacy_update_controls, resolve_version
 
 
-# Rune 17fec8d draws every virtual frame through --at, even for a single --snap.
+# Rune draws every virtual frame through --at, even for a single --snap.
 # Leave a frame each for press, release and layout before the next action.
 FPS = 4
 STEP_FRAMES = 3

@@ -168,7 +168,7 @@ def gear_point(width, scale):
 
 
 def open_settings(hwnd):
-    # Rune 17fec8d starts --window-script on GPU acquisition. Software-only runners can
+    # Rune starts --window-script on GPU acquisition. Software-only runners can
     # stay on the CPU painter indefinitely. Send the gear its real client coordinates.
     x, y = gear_point(*client(hwnd))
     require(message(hwnd, WM_NCHITTEST, 0, position(hwnd, x, y)) == HTCLIENT, 'Gear drags window')
