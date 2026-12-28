@@ -15,7 +15,45 @@ env:
   CARGO_TARGET_DIR: ${{ github.workspace }}/target
 
 jobs:
+  caption-probe:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/qa/089-win32-capture'
+    runs-on: windows-2022
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: gnsscope-windows-x86_64
+          github-token: ${{ github.token }}
+          run-id: 52233464560
+          path: ${{ runner.temp }}/candidate
+      - name: Observe caption capture on the previously verified executable
+        shell: pwsh
+        run: |
+          $zip = Get-Item "$env:RUNNER_TEMP/candidate/GNSScope-v0.8.9-windows-x86_64-portable.zip"
+          if ((Get-FileHash $zip).Hash -ne '3369fc1166788b2605a4e6d62836f61b18acee1fbbc2cb2dd5207291d6c3c6c5') { throw 'Unexpected portable archive' }
+          $out = "$env:RUNNER_TEMP/capture"
+          Expand-Archive -Path $zip -DestinationPath "$env:RUNNER_TEMP/check"
+          $exe = "$env:RUNNER_TEMP/check/GNSScope.exe"
+          if ((Get-FileHash $exe).Hash -ne 'a5bbb49e84c66ed111060a3c30b0d4c200d275d12a1676679ba9a87978a8dc78') { throw 'Unexpected portable executable' }
+          python -X utf8 -B scripts/caption-probe.py $exe $out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: caption-observations
+          path: |
+            ${{ runner.temp }}/capture/*/*.jsonl
+            ${{ runner.temp }}/capture/*/*.log
+          if-no-files-found: error
+          retention-days: 7
+
   version:
+    if: github.ref != 'refs/heads/qa/089-win32-capture'
     name: Check Rune release version
     runs-on: ubuntu-24.04
     outputs:
