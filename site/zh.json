@@ -1,6 +1,6 @@
 {
   "title": "GNSScope — 离线 GNSS 软件接收机",
-  "description": "在本机从 IQ 录制中解算位置、速度和时间，逐星回放 GPS 信号。0.8.7 新增北斗 B1I 和 GPS L1C。支持 macOS、Windows 和 Linux。",
+  "description": "在本机处理 GPS 和北斗 IQ 录制，逐星回放跟踪结果，查看位置、速度和定位历元的 UTC。支持 macOS、Windows 和 Linux。",
   "skip": "跳到正文",
   "navigation": "主导航",
   "menu": "菜单",
@@ -54,7 +54,7 @@
   "previewLink": "体验内置模拟示例",
   "demoAnchor": "demo",
   "signalTitle": "支持的信号",
-  "signalCopy": "每次独立处理一种信号。可读取原始采样文件，或配有同名 INI 的受支持单通道 LabSat 4 录制。北斗 B1I 和 GPS L1C 需要 0.8.7 或更高版本。",
+  "signalCopy": "每次独立处理一种信号。可读取原始采样文件，或配有同名 INI 的受支持单通道 LabSat 4 录制。0.8.8 中，五种信号共用同一套配置布局。",
   "l1": "检查捕获峰，回放失锁与恢复过程，逐星查看哪些观测量参与了定位。",
   "l2": "用多颗卫星独立解算位置，或选择一颗卫星，检查其 CM 通道。",
   "l5": "跟踪 Q5，解码 I5，在采用伪距前检查广播健康位。默认使用严格策略。",

@@ -46,7 +46,9 @@ Apple M5 Pro，4 线程，接收机核心完整处理三次取中位数，不含
 
 [下载 GNSScope](https://github.com/Sereinme/GNSScope/releases/latest)，打开内置模拟示例。选中 **G16**，点击 **5.2 秒的「确认失锁」**，跟踪卫星数会从 8 颗降至 7 颗。再跳到 **6.4 秒的「恢复锁定」**，在[跟踪页查看这段缺口](GUIDE.zh-CN.md#没有-iq-文件也能体验回放)。
 
-点击**新建分析**，拖入原始采样文件或 [LabSat 4 的 .LS4 录制](GUIDE.zh-CN.md#导入-labsat-4-录制)。每次独立处理一种信号，信号处理和结果存储均在本机完成。0.8.7 已支持 B1I 和 L1C 的 Int8 交错 I/Q 输入。0.8.8 开发版扩展了两者的输入格式和接收机参数，五种信号共用同一套配置布局。
+点击**新建分析**，拖入原始采样文件或 [LabSat 4 的 .LS4 录制](GUIDE.zh-CN.md#导入-labsat-4-录制)。每次独立处理一种信号，信号处理和结果存储均在本机完成。[0.8.8](docs/releases/v0.8.8.md) 统一了五种信号的配置布局，B1I 和 L1C 新增 Int16 LE 和单路实中频输入，可调整接收机参数。
+
+在**总览**中查看定位时间。若 GPS L1 C/A 显示**需参考周**，选择 **PVT → 周号来源 → 指定录制日期**，填入大致日期后重新分析即可。[读取 GPS 周和 UTC](GUIDE.zh-CN.md#读取-gps-周和-utc)
 
 | 信号 | 输入规格 | 分析内容 |
 | --- | --- | --- |
@@ -70,4 +72,4 @@ L5 默认严格检查健康位。[两种研究策略](docs/roadmap.zh-CN.md#gps-
 cargo run --release --locked
 ```
 
-[安装说明](GUIDE.zh-CN.md#启动工作台) · [备份与回退](GUIDE.zh-CN.md#备份与回退) · [发行验证](docs/validation/0.8.7/README.md#public-release--正式发布) · [运行 QA](GUIDE.zh-CN.md#验证) · [接收机源码](crates/gnss-core/) · [路线图](docs/roadmap.zh-CN.md)
+[安装说明](GUIDE.zh-CN.md#启动工作台) · [备份与回退](GUIDE.zh-CN.md#备份与回退) · [发行验证](docs/validation/0.8.8/README.md#public-release--正式发布) · [运行 QA](GUIDE.zh-CN.md#验证) · [接收机源码](crates/gnss-core/) · [路线图](docs/roadmap.zh-CN.md)
