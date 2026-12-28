@@ -17,6 +17,8 @@ Preview the summary in the previous updater in both languages and both themes at
 2. Use the manual workflow for a candidate. Record the source commit, workflow run and attempt. Inspect both macOS DMGs, the Windows installer and ZIP, and the Linux DEB and tar.gz. Verify the executable version, architecture, signatures, bundled documentation and smoke results for each package. Check installed upgrades and restart on all four targets. Keep candidate hashes in their own table.
 3. After review and merge, verify the intended stable commit and tag. Pushing the release tag triggers publication. Record the tag workflow's exact run and attempt. Review its version, four platform jobs and publication result. If GitHub reruns only failed jobs, record which attempt produced each archive and which published the release. Preserve the tagged source and published packages when adding later evidence.
 
+On macOS, [the packaging script](../../scripts/package-macos-release.sh) retries `hdiutil create` only for the exact `hdiutil: create failed - Resource busy` diagnostic. It waits one second before the second attempt and two seconds before the third. Record any retries in the candidate evidence. Other creation errors and verification failures stop the build immediately. A failed build leaves any earlier DMG in place. Only use the path printed by a successful invocation.
+
 ## Verify public downloads
 
 From a checkout with the [read-only verifier](../../scripts/verify_release.py) and a current authenticated `gh`, supply the reviewed source commit. This example checks 0.8.8 even after another release takes its place.
