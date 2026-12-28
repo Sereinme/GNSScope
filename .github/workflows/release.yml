@@ -17,6 +17,10 @@ env:
 jobs:
   linux-picker:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/qa/089-linux-picker'
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [default, gpu, refresh]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -49,6 +53,7 @@ jobs:
       - name: Test the installed app in an isolated desktop session
         env:
           GNSSCOPE_TEST_HOST: ${{ runner.environment }}
+          QA_MODE: ${{ matrix.mode }}
         shell: bash
         run: |
           unset DISPLAY XAUTHORITY WAYLAND_DISPLAY
@@ -61,7 +66,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: wayland-picker
+          name: wayland-picker-${{ matrix.mode }}
           path: |
             ${{ runner.temp }}/picker/*.jsonl
             ${{ runner.temp }}/picker/*.log

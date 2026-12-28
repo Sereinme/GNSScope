@@ -25,7 +25,7 @@ smoke = importlib.import_module('check-release-smoke')
 
 
 def log(event,**kw):
-    print(json.dumps(dict(event=event,**kw),ensure_ascii=False),file=trace,flush=True)
+    print(json.dumps(dict(event=event,ms=int(time.monotonic()*1000),**kw),ensure_ascii=False),file=trace,flush=True)
     print(event,str(kw)[:330],flush=True)
 
 
@@ -202,6 +202,16 @@ def stage(name,check):
             shot(name,stable)
             if stable:
                 assert [n for n in snapshot()[0] if n['role']!='tool tip']==current,name
+                if name in ('blank','first','confirm','cleared'):
+                    # Keep the app idle. Then compare an ordinary pointer crossing, with no clicks.
+                    pump(5)
+                    shot(name+'-idle')
+                    seat.move(380,700)
+                    pump(.6)
+                    seat.move(15,15)
+                    pump(.8)
+                    shot(name+'-motion')
+                    assert [n for n in snapshot()[0] if n['role']!='tool tip']==current,name
             log('tree',stage=name,matched=bool(ok),count=len(items),focus=[n['key'] for n in items if n['focused']],apps=apps,items=items)
             assert ok,(name,sorted(keys)[:50],sorted(names)[:50])
             return items
@@ -444,6 +454,9 @@ odd=fixture('奇数 L2C.dat',10230000,1227600000,818399)
 inputs={p.name:digest(p) for p in data.iterdir()}
 log('inputs',generated=inputs)
 before=setup()
+env.update(RUNE_GPU_LOG='1',WAYLAND_DEBUG='client')
+if os.environ['QA_MODE']=='gpu':env['RUNE_CPU_FIRST']='0'
+log('render',mode=os.environ['QA_MODE'])
 with (root/'app.log').open('xb') as stream:
     app=sp.Popen([exe],env=env,cwd=root,stdout=stream,stderr=sp.STDOUT)
     try:

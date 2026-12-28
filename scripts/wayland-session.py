@@ -26,6 +26,8 @@ for_window [shell="xdg_shell"] floating enable, border none
 bindsym Mod1+F4 kill
 workspace 1
 ''')
+if os.environ['QA_MODE']=='refresh':
+    cfg.write_text(cfg.read_text().replace('x1060 position','x1060@60Hz position').replace('x2120 position','x2120@60Hz position'))
 os.environ.update(WLR_BACKENDS='headless',WLR_HEADLESS_OUTPUTS='2',WLR_RENDERER='pixman',WLR_LIBINPUT_NO_DEVICES='1',WLR_NO_HARDWARE_CURSORS='1')
 with (root/'sway.log').open('xb') as log:
     wm=sp.Popen(['sway','--config',cfg],stdout=log,stderr=sp.STDOUT)
