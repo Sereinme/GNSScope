@@ -118,7 +118,7 @@ def catalog(args, out):
                          files=tuple(p for iq in (l1, l2, l5) for p in (iq, iq.with_suffix('.ini'))),
                          tools=(args.previous,) if args.previous else ()),
         'windows-frame': desktop('windows-frame', 'windows-frame', mac=False, output='--output-dir',
-                                 files=(qa.ROOT / 'packaging/windows/GNSScope.ico',)),
+                                 files=(qa.ROOT / 'packaging/windows/GNSScope.ico', SCRIPTS / 'windows-accessibility.ps1')),
         'replay': desktop('replay', 'replay-interaction', files=(l1, l1.with_suffix('.ini'))),
         'l1-clock': desktop('l1-clock', 'l1-clock', files=(l1, l1.with_suffix('.ini'))),
         'profile': desktop('profile', 'tracking-profile', '--library', args.profile_library, files=(args.profile_library,)),
@@ -234,6 +234,8 @@ def prerequisites(name, check, planned=()):
         missing.append('cargo')
     if name in ('stream', 'l2c', 'l5-archive') and not shutil.which('git'):
         missing.append('git')
+    if name == 'windows-frame' and not shutil.which('powershell.exe'):
+        missing.append('powershell.exe')
     if name == 'l5-archive':
         missing.extend(tool for tool in ('rustfmt', 'sandbox-exec') if not shutil.which(tool))
         if os.environ.get('L5_ARCHIVE_V01'):

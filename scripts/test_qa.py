@@ -117,10 +117,28 @@ class QaTests(unittest.TestCase):
             with patch.object(sys, 'platform', 'darwin'):
                 self.assertEqual(qa.main(args), 2)
             with patch.object(sys, 'platform', 'win32'):
-                self.assertEqual(qa.main(args), 0)
+                with patch.object(qa.shutil, 'which', return_value=None):
+                    self.assertEqual(qa.main(args), 2)
+                    self.assertIn('powershell.exe', output.getvalue())
+                with patch.object(qa.shutil, 'which', return_value='powershell.exe'):
+                    self.assertEqual(qa.main(args), 0)
             self.assertIn('requires Windows', output.getvalue())
             self.assertIn('windows-frame ready', output.getvalue())
             run.assert_not_called()
+
+    def test_windows_accessibility_reads_both_hwnds_and_rejects_missing_or_stale_names(self):
+        frame = importlib.import_module('check-windows-frame')
+        handles = frame.w.HWND(123), frame.w.HWND(456)
+        labels = {'open-settings': '设置…', 'commands': '命令',
+                  'settings-general': '常规', 'settings-appearance': '外观'}
+        with patch.object(subprocess, 'check_output') as query:
+            query.return_value = json.dumps(labels, ensure_ascii=False).encode('utf-8-sig')
+            self.assertEqual(frame.accessible_controls(*handles), labels)
+            self.assertEqual(query.call_args.args[0][-2:], ['123', '456'])
+            for bad in ({}, dict(labels, commands='Commands'), dict(labels, commands='')):
+                query.return_value = json.dumps(bad).encode()
+                with self.assertRaisesRegex(ValueError, 'UI Automation'):
+                    frame.accessible_controls(*handles)
 
     def test_windows_icon_read_waits_for_startup_but_window_actions_fail_fast(self):
         frame = importlib.import_module('check-windows-frame')

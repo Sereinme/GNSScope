@@ -543,6 +543,11 @@ activation to `activation_keys`. `activate_choice` binds that behavior to the
 workbench state. Keep independent actions on `activate_button` and text input
 on `TextEdit`. See the [keyboard and comparison checks](validation/0.8.9/focus/README.md).
 
+The desktop enables Rune's `accessibility` feature. Keep the macOS, Windows
+and AT-SPI patches in the root manifest at the same revision as Rune. A
+`--tree` dump exercises Rune's internal semantics. [System checks](qa.md#system-accessibility)
+also exercise the platform adapters used by assistive technology.
+
 ### Shared Rune controls
 
 The [English, dark](screenshots/v083/analysis/controls-en.png) and

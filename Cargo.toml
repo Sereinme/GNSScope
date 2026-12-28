@@ -14,3 +14,6 @@ naga = { git = "https://github.com/anomalyco/rune", rev = "17fec8d01a98ea09cb7b5
 winit = { git = "https://github.com/anomalyco/rune", rev = "17fec8d01a98ea09cb7b5a519545d8f710b4724c" }
 sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "17fec8d01a98ea09cb7b5a519545d8f710b4724c" }
 parley_engine = { git = "https://github.com/anomalyco/rune", rev = "17fec8d01a98ea09cb7b5a519545d8f710b4724c" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "17fec8d01a98ea09cb7b5a519545d8f710b4724c" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "17fec8d01a98ea09cb7b5a519545d8f710b4724c" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "17fec8d01a98ea09cb7b5a519545d8f710b4724c" }

@@ -176,6 +176,23 @@ def open_settings(hwnd):
         require(user.PostMessageW(hwnd, event, buttons, coordinates(x, y)), 'Could not click Settings')
 
 
+def accessible_controls(workbench, settings):
+    # A headless Rune tree also exists in builds without a UI Automation provider.
+    script = Path(__file__).with_name('windows-accessibility.ps1')
+    data = subprocess.check_output([
+        'powershell.exe', '-NoProfile', '-NonInteractive', '-Mta', '-File', str(script),
+        str(workbench.value), str(settings.value),
+    ], timeout=WINDOW_TIMEOUT_SECONDS)
+    labels = json.loads(data.decode('utf-8-sig'))
+    require(labels in (
+        {'open-settings': 'Settings…', 'commands': 'Commands',
+         'settings-general': 'General', 'settings-appearance': 'Appearance'},
+        {'open-settings': '设置…', 'commands': '命令',
+         'settings-general': '常规', 'settings-appearance': '外观'},
+    ), f'Unexpected UI Automation labels {labels}')
+    return labels
+
+
 def caption(hwnd, hit, release, trace):
     state = geometry(hwnd)
     width, scale = state['client'][2], state['dpi'] / 96
@@ -292,6 +309,10 @@ def live_windows(binary, output, env, release):
             workbench = ready('workbench')
             open_settings(workbench)
             settings = ready('settings')
+            if release == 'captured':
+                operation, started = 'UI Automation', time.monotonic()
+                result['accessibility'] = accessible_controls(workbench, settings)
+                trace('controls', labels=result['accessibility'])
             for key, hwnd in (('settings', settings), ('workbench', workbench)):
                 operation = f'{key} initial'
                 if user.IsZoomed(hwnd):
@@ -336,5 +357,6 @@ if __name__ == '__main__':
     frames = layouts(binary, output, env)
     windows = live_windows(binary, output, env, 'nonclient')
     captured = live_windows(binary, output, dict(env, GNSSCOPE_RUNE_LIBRARY=str(output / 'captured.sqlite3')), 'captured')
+    accessibility = captured.pop('accessibility')
     save(output / 'summary.json', dict(passed=True, binary=digest(binary), sizes=sizes,
-                                      frames=frames, windows=windows, captured=captured))
+                                      frames=frames, windows=windows, captured=captured, accessibility=accessibility))
