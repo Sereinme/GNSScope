@@ -68,6 +68,22 @@ Rust 测试先让文件通过校验，再将它移走并提交草稿。另测路
 
 在 0.8.8 中，L2C 选项宽 39.11 pt，底色横跨 246 或 524 pt。开发版将唯一可用的信号显示为只读值，辅助功能树保留名称和 INI 说明，无点击和聚焦动作。频段只表示可选择的范围。无元数据时五选项组宽 169.56 pt，L1 双选项组宽 83.09 pt。L2C 模式仍可切换，L5 新建默认严格。无法使用的 INI 会显示原因。Rust 测试另行覆盖同名 `.LS4` 和 INI 成对拖入、单一 B1I 频段、无效布局、手动输入冲突、入队、重跑和历史记录保护。
 
+### Ubuntu 150% 缩放下的 L1 选项
+
+在 Ubuntu 24.04 上，配对 INI 将信号限定为 L1 C/A 和 L1C。两个选项共需 83.48 pt，包含两端各 2 pt 的留白和 2 pt 的间距。[修复前](https://github.com/Sereinme/GNSScope/issues/387) L1C 下移了 26 pt，末端空出 50.77 pt。五个窗口宽度、两种语言和两个主题共 20 组均可复现，布局告警始终为空。只关闭信号选择组的自动换行后，20 组的宽度和起点均未变，组高从 54 pt 恢复到 28 pt。两项文字都在各自的按钮范围内。
+
+| 窗口和外观 | [`f75a8fe` 旧包](https://github.com/Sereinme/GNSScope/actions/runs/52241275313) | [`69f091b` 修复包](https://github.com/Sereinme/GNSScope/actions/runs/52252263572) |
+| --- | --- | --- |
+| 中文浅色，540 × 520 | [两行](signal-row/zh-light-540-before.webp) | [同排](signal-row/zh-light-540-after.webp) |
+| 中文浅色，1568 × 900 | [两行](signal-row/zh-light-1568-before.webp) | [同排](signal-row/zh-light-1568-after.webp) |
+| 英文深色，540 × 520 | [两行](signal-row/en-dark-540-before.webp) | [同排](signal-row/en-dark-540-after.webp) |
+| 英文深色，1568 × 900 | [两行](signal-row/en-dark-1568-before.webp) | [同排](signal-row/en-dark-1568-after.webp) |
+
+[缩放复验](https://github.com/Sereinme/GNSScope/actions/runs/52256573008)使用 Windows Server 2022 便携包和 Ubuntu 24.04 DEB 内的程序。本地 macOS arm64 签名包执行[相同脚本](https://github.com/Sereinme/GNSScope/blob/fbb83e37d442a4dcc606eef791b2d464a5dcfc29/scripts/scaled-drafts.py)。三个平台使用相同的生成输入和配对 INI，在 125%、150%、200% 下分别测试 540 × 520、1079 / 1080 / 1081 × 700 和 1568 × 900。检查范围是 Rune 离屏渲染。实体显示器缩放和跨屏移动见 [#87](https://github.com/Sereinme/GNSScope/issues/87)。
+
+- 修复包共 396 次启动、2,880 份控件树，布局告警为零。216 次设置和草稿操作检查空白、双选项、单项只读、文件缺失、取消和恢复。180 次键盘操作中，Tab 进入已选项，End 和 Home 只移焦，Enter 和空格改变选择。逐步核对焦点框、选中标记以及辅助功能树中的名称、角色和状态。另有 20 次旧包对照、176 份控件树，单独计数。
+- `cargo test --release --locked -p gnsscope signal_choices_stay_on_one_line_at_fractional_scale` 覆盖两个和五个可选信号。[草稿检查](../../../scripts/check-analysis-draft.py)逐个检查同排。[打包检查](../../../scripts/check-release-smoke.py)从 0.8.9 起在每个包中打开带同名 INI 的 L1 录制，等待元数据加载完毕，检查两项的坐标和顺序。
+
 ## 复验
 
 [原生检查脚本](../../../scripts/check-analysis-draft.py)重放九组拖放和布局场景及五组模拟选文件场景。中文、英文各配浅色和深色，窗口为 540 × 520、1079 / 1080 / 1081 × 700 和 1568 × 900。每种组合都检查空白、L1、L5 和 L2C 四个状态。0.8.8 共 38 次启动、98 份控件树。最初的草稿开发版加入键盘、命令面板和冲突修复，合计 41 次启动、110 份控件树。补充文件移走和恢复场景后，开发版共 45 次启动、142 份控件树。各轮控件树告警均为零，均未写入分析记录。
