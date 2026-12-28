@@ -66,7 +66,7 @@ Open the simulated receiver from Commands for a 12 s, eight-satellite preview ou
 
 ## L1 C/A settings {#l1}
 
-Defaults below apply to a **new v0.8.6 draft**. Recording metadata, JSON presets or copied settings can supply other values. **Reset recording** restores defaults and reads the file metadata again. [Analyze a recording](../GUIDE.md#analyze-an-l1-ca-recording)
+The tables show the defaults for a **new L1 C/A draft in 0.8.8**. Recording metadata, JSON presets or copied settings can supply other values. **Reset recording** restores defaults and reads the file metadata again. [Analyze a recording](../GUIDE.md#analyze-an-l1-ca-recording)
 
 ### Input {#input}
 
