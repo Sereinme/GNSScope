@@ -1,6 +1,6 @@
 # GNSScope Roadmap
 
-Updated 2026-12-27 · [中文任务、依赖与验收指标](roadmap.zh-CN.md) · [Run QA](qa.md) · [0.8.7 release checks](validation/0.8.7/README.md#public-release--正式发布)
+Updated 2026-12-28 · [中文任务、依赖与验收指标](roadmap.zh-CN.md) · [Run QA](qa.md) · [0.8.8 release checks](validation/0.8.8/README.md#public-release--正式发布)
 
 > Since 2026-12-21, [GitHub Issues](https://github.com/Sereinme/GNSScope/issues?q=is%3Aissue%20label%3Aroadmap) tracks work, owners, priorities and completion. The dated notes below preserve the original rationale and acceptance criteria. See [Milestones](https://github.com/Sereinme/GNSScope/milestones) for phase scope.
 >
@@ -10,7 +10,7 @@ Updated 2026-12-27 · [中文任务、依赖与验收指标](roadmap.zh-CN.md) �
 
 ## Release sequence
 
-[v0.8.7](releases/v0.8.7.md#english) processes one signal family per run.
+[v0.8.8](releases/v0.8.8.md#english) processes one signal family per run.
 Choose GPS L1 C/A, L1C, L2C, L5 or BeiDou B1I. L5 defaults to Strict.
 The [L1 C/A checks](validation/0.8.7/tracking.md) cover measured correlation
 peaks, Δ ratio and C/N₀ continuity through weak tracking. Missing samples
@@ -29,12 +29,15 @@ and the GPS L1 C/A code tables in `gnss-data`. Run `cargo run --locked` or
 | v0.7.0 | Process L2C independently, organize recordings and tabs, compare up to eight runs with independent truth, and export diagnostic figures with data and settings. | [0.7.0 release notes](releases/v0.7.0.md) |
 | v0.8.x | Process GPS L5 independently, inspect why an epoch has no fix, compare three bands by elapsed time, export reproducible reports and check for stable updates. Healthy recorded L5 positioning and common-clock comparison remain open. | [0.8.0](releases/v0.8.0.md) · [0.8.1](releases/v0.8.1.md) · [0.8.2](releases/v0.8.2.md) · [0.8.3](releases/v0.8.3.md) · [0.8.4](releases/v0.8.4.md#english) · [0.8.5](releases/v0.8.5.md#english) · [0.8.6](releases/v0.8.6.md#english) |
 | v0.8.7 | Configure L2C and L5 acquisition, tracking and positioning. Process BeiDou B1I and GPS L1C separately from recorded IQ. | [0.8.7 release notes](releases/v0.8.7.md#english) · [Scope #308](https://github.com/Sereinme/GNSScope/issues/308) |
+| v0.8.8 | Configure all five signal families in the same layout, read UTC for dated fixes and update installed Windows copies in place. | [0.8.8 release notes](releases/v0.8.8.md#english) · [Configuration and timing](validation/0.8.8/configuration.md) |
 | v0.9.x | Compute positions directly from RINEX observations and broadcast ephemerides in a dedicated workflow. Validate synchronized inputs, dual-frequency and mixed solutions, observation provenance and bounded processing on long recordings. | [OBS + NAV](https://github.com/Sereinme/GNSScope/issues/283) · [Workbench](https://github.com/Sereinme/GNSScope/issues/284) |
 | v1.0.0 | Reproduce real-data results on supported platforms and verify history compatibility, interaction consistency and performance. | Planned |
 
-### 0.8.7 receiver work
+### 0.8.8 receiver checks
 
-The [release report](validation/0.8.7/README.md) covers the five signal families, four build targets, upgrades, rollback and outstanding data needs. Use the [public checksums](validation/0.8.7/README.md#public-checksums--正式包校验值) for the six downloads. The [release notes](releases/v0.8.7.md#english) explain changes to settings and saved runs.
+The [release report](validation/0.8.8/README.md) covers all five signal families, four build targets, upgrades, rollback and outstanding data needs. Use the [public checksums](validation/0.8.8/README.md#public-checksums--正式包校验值) for the six downloads.
+
+For GPS L1 C/A, the receiver can resolve the ten-bit week using a matching recording timestamp or broadcast ephemeris. If those are unavailable, enter an approximate recording date or a full reference week. [Recording comparisons](validation/0.8.8/configuration.md#定位历元与-utc) show how conflicting sources affect the UTC display. B1I and L1C now support real IF, Int16 LE and separate acquisition, tracking and positioning settings.
 
 The [L2C and L5 controls](../GUIDE.md#configure-the-l2c-and-l5-receivers) cover file layout, rate, IF, acquisition, tracking, measured correlation taps, positioning, filtering and independent execution switches. Both receivers keep their 20 ms loop clocks and publish every 20–3000 ms. L5 defaults to Strict. [Regression checks](validation/0.8.7/cnav.md) compare recordings, presets, archives, exports and prior releases. [External CNAV assistance](https://github.com/Sereinme/GNSScope/issues/323) and positioning from OBS and NAV alone are separate 0.9.x items.
 

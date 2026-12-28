@@ -134,10 +134,10 @@ The variables above stand for actual executable and fixture paths. Check the sel
 
 Use the [0.8.8 public checksums](validation/0.8.8/README.md#public-checksums--正式包校验值) for downloads from GitHub or the website. The [manual candidate build](validation/0.8.8/README.md#候选构建与校验值) used the same filenames and has a separate table.
 
-Run the [release checklist](releases/README.md) against the actual tag. A current `gh` with `attestation verify` and read access to GitHub is required. The following example uses the reviewed 0.8.7 commit and works after a newer version becomes Latest.
+Run the [release checklist](releases/README.md) against the actual tag. A current `gh` with `attestation verify` and read access to GitHub is required. The following example uses the reviewed 0.8.8 commit and works after a newer version becomes Latest.
 
 ```sh
-python3 -B scripts/verify_release.py --tag v0.8.7 --commit 805934c401813818503688b1bde348e66682308d
+python3 -B scripts/verify_release.py --tag v0.8.8 --commit dab5f2a355a0d072c86e13605a35248632c35d56
 ```
 
 With a trusted local tag you can omit `--commit`. Omit `--tag` to use the stable desktop manifest version. Add `--require-latest` at publication. The [verifier](../scripts/verify_release.py) checks the public title, stable status, tag commit, precise asset set, sizes, GitHub digests and `SHA256SUMS`. For each package it requires verified provenance for the same six subjects, source, tag push, release workflow and GitHub-hosted runner. It rechecks the tag and asset identities after download. It never installs or runs the downloads. `target/qa/release-…/` retains metadata, downloads, proof JSON and a summary. A partial transfer stays in a separate `.part` file.

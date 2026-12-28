@@ -19,10 +19,10 @@ Preview the summary in the previous updater in both languages and both themes at
 
 ## Verify public downloads
 
-From a checkout with the [read-only verifier](../../scripts/verify_release.py) and a current authenticated `gh`, supply the reviewed source commit. This example checks 0.8.7 even after another release takes its place.
+From a checkout with the [read-only verifier](../../scripts/verify_release.py) and a current authenticated `gh`, supply the reviewed source commit. This example checks 0.8.8 even after another release takes its place.
 
 ```sh
-python3 -B scripts/verify_release.py --tag v0.8.7 --commit 805934c401813818503688b1bde348e66682308d
+python3 -B scripts/verify_release.py --tag v0.8.8 --commit dab5f2a355a0d072c86e13605a35248632c35d56
 ```
 
 Add `--require-latest` when checking a newly published release. With a trusted local tag, omit `--commit`. The verifier downloads all six packages and `SHA256SUMS` into a new `target/qa/` directory, validates names, sizes and hashes, then runs `gh attestation verify` on each package. It checks the tag, source, workflow, GitHub-hosted runner and complete subject set. Review `summary.json`, `release.json` and `attestations/`. The command does not launch the downloads.
