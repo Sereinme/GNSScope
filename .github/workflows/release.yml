@@ -18,11 +18,7 @@ jobs:
   caption-probe:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/qa/089-win32-capture'
     runs-on: windows-2022
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        package: [check, installed]
+    timeout-minutes: 35
     permissions:
       actions: read
       contents: read
@@ -30,43 +26,25 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          ref: ab61aa708283483e1ba03e07217cae5ad57086d7
-          path: verification
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: gnsscope-windows-x86_64
-          github-token: ${{ github.token }}
-          run-id: 52233464560
-          path: ${{ runner.temp }}/candidate
-      - name: Observe caption capture on the previously verified executable
-        shell: pwsh
-        run: |
-          $zip = Get-Item "$env:RUNNER_TEMP/candidate/GNSScope-v0.8.9-windows-x86_64-portable.zip"
-          if ((Get-FileHash $zip).Hash -ne '3369fc1166788b2605a4e6d62836f61b18acee1fbbc2cb2dd5207291d6c3c6c5') { throw 'Unexpected portable archive' }
-          $out = "$env:RUNNER_TEMP/capture"
-          Expand-Archive -Path $zip -DestinationPath "$env:RUNNER_TEMP/check"
-          $exe = "$env:RUNNER_TEMP/check/GNSScope.exe"
-          if ((Get-FileHash $exe).Hash -ne 'a5bbb49e84c66ed111060a3c30b0d4c200d275d12a1676679ba9a87978a8dc78') { throw 'Unexpected portable executable' }
-          $setup = Get-Item "$env:RUNNER_TEMP/candidate/GNSScope-v0.8.9-windows-x86_64-setup.exe"
-          if ((Get-FileHash $setup).Hash -ne '1c79ad91b57f1fc09bd407098a6a5113eeaf17f30f132b55137e8c2b20c5a5b6') { throw 'Unexpected installer' }
-          $installed = Join-Path $env:RUNNER_TEMP 'installed'
-          $process = Start-Process -FilePath $setup.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/DIR=$installed" -PassThru -Wait
-          if ($process.ExitCode -ne 0) { throw 'Installation failed' }
-          $binary = "$env:RUNNER_TEMP/${{ matrix.package }}/GNSScope.exe"
-          if ((Get-FileHash $binary).Hash -ne (Get-FileHash $exe).Hash) { throw 'Mismatched application' }
-      - name: Exercise the Windows input desktop on both windows after foreground checks
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Trace caption messages in memory on a disposable checkout of Rune 17fec8d
         shell: pwsh
         env:
-          GNSSCOPE_TEST_HOST: ${{ runner.environment }}
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
         run: |
-          python -X utf8 -B scripts/caption-controls.py "$env:RUNNER_TEMP/${{ matrix.package }}/GNSScope.exe" "$env:RUNNER_TEMP/capture" "${{ matrix.package }}"
+          cargo fetch --locked --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Could not fetch pinned source' }
+          python -X utf8 -B scripts/caption-log.py
+          if ($LASTEXITCODE -ne 0) { throw 'Could not instrument the isolated checkout' }
+          cargo build --release --locked --target x86_64-pc-windows-msvc -p gnsscope --bin gnsscope
+      - name: Compare message order at first maximize and restore
+        shell: pwsh
+        run: |
+          python -X utf8 -B scripts/caption-probe.py "$env:CARGO_TARGET_DIR/x86_64-pc-windows-msvc/release/gnsscope.exe" "$env:RUNNER_TEMP/capture"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: caption-input-${{ matrix.package }}
+          name: caption-traces
           path: |
             ${{ runner.temp }}/capture/*/*.jsonl
             ${{ runner.temp }}/capture/*/*.log

@@ -12,8 +12,8 @@ import time
 frame = importlib.import_module('check-windows-frame')
 user = frame.user = c.windll.user32
 frame.gdi = c.windll.gdi32
-portable, installed, output = map(Path, sys.argv[1:4])
-assert frame.digest(portable) == frame.digest(installed) == 'a5bbb49e84c66ed111060a3c30b0d4c200d275d12a1676679ba9a87978a8dc78'
+binary, output = map(Path, sys.argv[1:])
+print('Trace build', frame.digest(binary), flush=True)
 user.SetThreadDpiAwarenessContext(c.c_void_p(-4))
 
 
@@ -68,7 +68,7 @@ def observe(hwnd, mode, kind):
     client = frame.coordinates(x, y)
     button = frame.HTMAXBUTTON
     hit = frame.message(hwnd, frame.WM_NCHITTEST, 0, point)
-    assert hit == button and not before['maximized'] and not before['minimized']
+    assert hit == button and not before['minimized']
     up = (frame.WM_NCLBUTTONUP, button, point) if kind == 'nonclient' else (frame.WM_LBUTTONUP, 0, client)
     first = last = None
     start = time.perf_counter_ns()
@@ -88,7 +88,7 @@ def observe(hwnd, mode, kind):
     # trial starts a new process and receives exactly one maximize request.
     deadline = time.monotonic() + frame.WINDOW_TIMEOUT_SECONDS
     transitions = []
-    stable = frame.settled_state(hwnd, True, lambda event, **kwargs: transitions.append(kwargs))
+    stable = frame.settled_state(hwnd, not before['maximized'], lambda event, **kwargs: transitions.append(kwargs))
     changed = False
     while time.monotonic() < deadline:
         if stable():
@@ -102,13 +102,13 @@ def observe(hwnd, mode, kind):
 
 
 def trials(turn):
-    modes = ['original', 'posted', 'sample', 'gap']
+    modes = ['original', 'posted']
     if turn:
         modes.reverse()
     for kind in ('nonclient', 'captured'):
         for mode in modes:
-            for binary in (portable, installed):
-                name = f'{turn}-{kind}-{mode}-{binary.parent.name}'
+            for iteration in range(2):
+                name = f'{turn}-{kind}-{mode}-{iteration}'
                 q = output / name
                 q.mkdir(parents=True)
                 with (q/'observations.jsonl').open('x') as f, (q/'app.log').open('xb') as log:
@@ -122,10 +122,17 @@ def trials(turn):
                         row = observe(settings, mode, kind)
                         print(json.dumps(row), file=f, flush=True)
                         print(name, row, flush=True)
+                        if row['changed']:
+                            restored = observe(settings, mode, kind)
+                            print(json.dumps(restored), file=f, flush=True)
+                            print(name, restored, flush=True)
+                        assert frame.message(settings, 0x8363, 363) == 1
+                        print(name, (q/'messages.jsonl').read_text(), flush=True)
                     finally:
                         if proc.poll() is None:
                             proc.kill()
                             proc.wait()
 
 
-trials(int(sys.argv[4]))
+for turn in range(2):
+    trials(turn)
