@@ -83,7 +83,8 @@ try:
     assert done and 'PASS-NSSAVEPANEL' in (out/'xcode.log').read_text()
     export,=destination.iterdir()
     assert export.name=='观测 数据.csv' and export.read_bytes()==ref.read_bytes()
-    log('saved',file=export.name,csv=digest(export),bytes=export.stat().st_size)
+    refusal,=[s for s in (out/'xcode.log').read_text().splitlines() if s in ('REFUSED-BY-WORKBENCH','REFUSED-BY-PANEL')]
+    log('saved',file=export.name,csv=digest(export),bytes=export.stat().st_size,refusal=refusal)
     export.rename(out/export.name)
 finally:
     assert inputs=={f.name:digest(f) for f in data.iterdir()} and library()==before
