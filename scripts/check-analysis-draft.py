@@ -67,8 +67,10 @@ def verify(tree, recording, zh):
                 and 'signal-readout' not in s, 'Missing signal choice')
         require([e['key'] for e in tree['elements'] if e['path'].startswith(group['path'] + '/')
                  and e.get('role') == 'radio'] == keys, 'Unexpected band options')
+        top = s[keys[0]]['rect'][1]
         for k in keys:
             require(s[k]['focusable'] and inside(s[k], group), k)
+            require(abs(s[k]['rect'][1]-top) < 1, f'{k} wrapped at {tree["scale"]}x')
         left, _, width, _ = group['rect']
         right = sum(s[keys[-1]]['rect'][::2])
         require(0 <= s[keys[0]]['rect'][0]-left <= 3 and 0 <= left+width-right <= 3, 'Trailing radio fill')

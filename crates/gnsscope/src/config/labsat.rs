@@ -1439,6 +1439,30 @@ BUF_SIZE_C=0
     }
 
     #[test]
+    fn signal_choices_stay_on_one_line_at_fractional_scale() {
+        let dir = FixtureDir::new();
+        let l1 = dir.write("l1.dat", [0; 128]);
+        dir.write("l1.ini", LS4);
+        let plain = dir.write("unrestricted.iq", [0; 128]);
+        let mut rt = Runtime::new(
+            State::default(),
+            crate::workbench::view,
+            (1080., 700.),
+            Env::new(true, 1.5),
+        );
+        rt.frame(0.2);
+        for (path, last) in [(plain, "signal-b1i"), (l1, "signal-l1c")] {
+            rt.drop_files(vec![path], Some((500., 300.)));
+            rt.frame(0.2);
+            let [left, _, width, _] = rt.presented("signal-selector").unwrap().0;
+            let [x, y, w, _] = rt.presented("signal-l1ca").unwrap().0;
+            let [end_x, end_y, end_w, _] = rt.presented(last).unwrap().0;
+            assert!((end_y - y).abs() < 1. && end_x >= x + w, "{last}");
+            assert!((0.0..=3.0).contains(&(left + width - end_x - end_w)));
+        }
+    }
+
+    #[test]
     fn paired_drop_presents_one_read_only_band_or_an_actionable_layout_error() {
         let dir = FixtureDir::new();
         let mut rt = Runtime::new(
