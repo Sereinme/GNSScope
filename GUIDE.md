@@ -72,11 +72,21 @@ Open **Commands** (`⌘K` on macOS, `Ctrl+K` on Windows and Linux). Try `G16 PLL
 
 To process a signal through the receiver without a recording, choose **PRN 1 demo**. It generates synthetic single-satellite IQ. **Zero IQ** exercises the receiver with silent input.
 
+### Start or continue a draft
+
+In 0.8.9, **New analysis** (`⌘N` / `Ctrl+N`) always opens the [recording picker](docs/screenshots/v089/draft.png) with no file selected. Click **Choose recording…** or drop the recording onto the window. You can drop a `.dat` or `.LS4` file together with the matching INI from the same folder.
+
+- To pick up where you left off, find the filename on the picker and select **Continue draft**. Use the arrow by the draft count to cycle through other drafts. Unsubmitted edits stay in this window until you close it. Use **Save preset…** to keep the settings across restarts. Starting or queuing the analysis submits the current draft.
+- To switch recordings, use **Change file…** beside the filename or press `⌘O` / `Ctrl+O`. Cancelling keeps your edits. If settings conflict, check the encoding, sample rate and IF or use **Reset parameters** to keep the file and read its metadata again.
+- To discard one draft, select **Clear draft** and confirm. Press `Esc` to cancel. The recording, presets, active job, queue and history stay intact.
+
+The **Signal** row in [Configuration](docs/screenshots/v089/recording.png) shows a name such as `GPS-L2C` when the band in the matching INI allows just one signal. Check the acquisition results to see which satellites the receiver found. If several signals are available, choose the waveform you recorded. Each run processes one signal family. For L2C, use **Input → Mode** to choose **Multi-SV** or **CM diagnostic**.
+
 ### Analyze an L1 C/A recording
 
 Hover over a toolbar icon to see its action and any keyboard shortcut. The analysis tabs keep their names visible.
 
-1. In **Runs**, click [New analysis](docs/screenshots/v083/draft.png). Choose a recording or drop it onto the window. Check that **L1 C/A** is selected in **Configuration**. The [recording check](docs/screenshots/v083/recording.png) shows the available duration and expected input for the selected file.
+1. In **Runs**, click [New analysis](#start-or-continue-a-draft). Choose a recording or drop it onto the window. Check that **L1 C/A** is selected in **Configuration**. **Recording check** shows the available duration and expected input for the selected file.
 2. Set **Layout** to **I/Q** for interleaved pairs or **I only** for real samples. Choose signed `Int8` or signed little-endian `Int16 LE`. Enter the recorded **Sample rate** in whole kSps (1023–24000) and **IF offset** in Hz. Each I/Q pair or single real value counts as one sample. Keep the original sample rate for either layout.
 3. Enter a positive **Analysis window** in milliseconds. For five minutes, enter `300000`. Processing starts at the beginning and stops at the requested duration or the end of the file, whichever comes first. Defaults are interleaved `Int16 LE`, 4 Msps, 120 seconds and all GPS PRNs.
 4. Review the recording check, acquisition grid, tracking loops and navigation policy, then select **Start analysis**. Rune can read a matching LabSat INI file. RINEX navigation fallback is opt-in.
@@ -215,7 +225,7 @@ cargo run --release --locked -p gnss-core --example l5_navigation -- static l5st
 cargo run --release --locked -p gnss-core --example l5_navigation -- dynamic l5moving
 ```
 
-1. Click **New analysis → Choose recording…** and open `l5static/File_L5.dat`. In **Configuration**, select **L5**, keep the example's signed interleaved `Int8` I/Q at 30.69 Msps, zero IF and Strict, then click **Start analysis**. The receiver searches G01–G32 over the whole file without RINEX assistance or an initial position.
+1. Click **New analysis → Choose recording…** and open `l5static/File_L5.dat`. In **Configuration**, check that the signal is **L5**, keep the example's signed interleaved `Int8` I/Q at 30.69 Msps, zero IF and Strict, then click **Start analysis**. The receiver searches G01–G32 over the whole file without RINEX assistance or an initial position.
 2. Select the first **Position fix** at 19.2 s in the static example. Hover over the timeline to preview file time. Click or release a drag to select the nearest epoch. With the timeline focused, use the arrow keys to step or `Home` and `End` to jump to the first and last epochs.
 3. Repeat with `l5moving/File_L5.dat`. At 45 s, **Too few observations** appears despite six Q5 locks and 42 CRC-valid I5 frames. MT10 excludes G01–G03. Only three qualified ranges remain. Step to 55.2 s to see positioning resume.
 4. Click **Export epochs CSV** and filter by `prn` and `sample`. `l5_healthy` and `l1_healthy` show the broadcast flags. `l5_health_policy` and `research_only` identify the run. In `range_status`, `awaiting_mt10` means health is unknown. `unhealthy_mt10` and `unhealthy_l1_mt10` identify the rejecting flag. `available` means a qualified pseudorange exists. Check `used` to see whether it contributed to the fix.

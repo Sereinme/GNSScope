@@ -155,8 +155,11 @@ def cancel_case(binary, db, original, audit):
     # The shared Rune capture helper uses --realtime for the background case.
     trees, log = capture(binary, db, 'background', events, dict(ini=1.85, ready=2.7, live=3.55, done=4.8))
     ini, ready, live, done = map(elements, trees.values())
-    require(ini['draft-source']['text'] == IQ.name and 'signal-l2cm' not in ini
-            and choice_surface(ini, 'signal-l2c')['fill'] != '#00000000'
+    readout = ini['signal-readout']
+    require(ini['draft-source']['text'] == IQ.name and not {'signal-l2cm', 'signal-l2c', 'signal-selector'} & ini.keys()
+            and not readout['focusable'] and 'INI' in readout['description']
+            and any(e['path'].startswith(readout['path'] + '/') and e.get('text') == 'GPS-L2C'
+                    for e in trees['ini']['elements'])
             and choice_surface(ini, 'l2c-positioning')['fill'] != '#00000000'
             and choice_surface(ini, 'l2c-cm-diagnostic')['fill'] == '#00000000' and 'l2c-configuration' in ini
             and any(e.get('text') == 'LabSat 4 INI' for e in trees['ini']['elements']), 'LabSat INI not detected')

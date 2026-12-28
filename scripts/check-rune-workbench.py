@@ -39,7 +39,7 @@ def check_icon_controls(elements, name):
     icons = ('nav-runs', 'nav-config', 'nav-analysis', 'export', 'experiments-toggle', 'commands', 'focus-layout', 'open-settings', 'theme',
              'archive-find', 'archive-close-search', 'archive-filters', 'copy-config', 'rerun',
              'edit-copy', 'retry-analysis', 'events', 'reference-time',
-             'open-iq', 'preset-recording', 'cn0-prev', 'cn0-next',
+             'preset-recording', 'cn0-prev', 'cn0-next',
              'first-epoch', 'prev-epoch', 'play', 'next-epoch', 'last-epoch', 'zoom-in', 'zoom-out',
              'runs-pause', 'cancel', 'resume-queue', 'prev-event', 'next-event', 'inspector-pin',
              'loss-review-compare', 'tracking-single-compare', 'tracking-single-zoom-in',
@@ -55,6 +55,12 @@ def check_icon_controls(elements, name):
         assert min(target[2:]) >= 24, (name, key, target)
         assert not any(p == e['path'] or p.startswith(e['path'] + '/') for p in text_paths), (name, key)
     assert 'project-switch' not in keys, name
+    for key in ('choose-data', 'open-iq', 'clear-draft', 'resume-draft'):
+        if key in keys:
+            button = keys[key]
+            assert button['role'] == 'button' and button.get('label'), (name, key)
+            assert any(e['path'].startswith(button['path'] + '/') and e.get('text') == button['label']
+                       and not e.get('textCut') for e in elements), (name, key, button['label'])
     if 'new-analysis' in keys:
         key = 'new-analysis'
         action = keys[key]

@@ -95,6 +95,13 @@ struct Replay {
     cursor: usize,
 }
 
+// Incomplete edits belong to the current window, never to the run library.
+struct UnfinishedDraft {
+    draft: Draft,
+    path: Option<PathBuf>,
+    error: Option<String>,
+}
+
 impl Replay {
     fn uses_latest(&self, latest: Option<i64>) -> bool {
         self.data.is_none()
@@ -111,6 +118,7 @@ struct State {
     draft: Draft,
     draft_path: Option<PathBuf>,
     draft_error: Option<String>,
+    unfinished: Vec<UnfinishedDraft>,
     active_settings: Settings,
     cancellation: Option<Arc<AtomicBool>>,
     processed: usize,
@@ -220,6 +228,7 @@ impl Default for State {
             draft: Draft::default(),
             draft_path: None,
             draft_error: None,
+            unfinished: Vec::new(),
             active_settings: Settings::default(),
             cancellation: None,
             processed: 0,
@@ -402,16 +411,58 @@ impl State {
     }
 
     fn open_draft(&mut self) {
-        // A fresh analysis always requires an explicit research opt-in.
-        self.draft.options.l5_health_policy = Default::default();
         self.cancel_replay();
         self.reset_cursor();
         self.selection = Selection::Draft;
         self.show_configuration();
+        self.panels.calendar = None;
+        self.panels.config_menu_open = false;
         self.draft_error = None;
     }
 
+    fn set_aside_draft(&mut self) {
+        let draft = std::mem::take(&mut self.draft);
+        if self.draft_path.is_some() || draft.differs_from(&self.draft) {
+            self.unfinished.push(UnfinishedDraft {
+                draft,
+                path: self.draft_path.take(),
+                error: self.draft_error.take(),
+            });
+        }
+    }
+
+    fn new_analysis(&mut self, tx: &mut Tx) {
+        self.set_aside_draft();
+        self.open_draft();
+        self.focus_draft(tx);
+    }
+
+    fn resume_draft(&mut self, tx: &mut Tx) {
+        let Some(saved) = self.unfinished.pop() else {
+            return;
+        };
+        self.set_aside_draft();
+        self.open_draft();
+        self.draft = saved.draft;
+        self.draft_path = saved.path;
+        self.draft_error = saved.error;
+        self.focus_draft(tx);
+    }
+
+    fn focus_draft(&self, tx: &mut Tx) {
+        tx.scroll_to_instant("empty-analysis", 0., 0.);
+        tx.scroll_to_instant("draft-scroll", 0., 0.);
+        let key =
+            if (self.compact() && self.dock == Dock::Configuration) || self.draft_path.is_some() {
+                "open-iq"
+            } else {
+                "choose-data"
+            };
+        tx.focus_when_shown(key, tx.by_keys());
+    }
+
     fn copy_to_draft(&mut self) {
+        self.set_aside_draft();
         let source = self.displayed_source();
         let format = source.map_or(self.draft.format, Source::encoding);
         self.draft_path = match source {
@@ -453,7 +504,13 @@ impl State {
                     self.draft_error = Some(error);
                     return;
                 }
-                self.start(source, settings);
+                if self.start(source, settings) {
+                    // Starting and enqueueing both consume this draft. Its settings are
+                    // now owned by the job and can be copied back explicitly.
+                    self.draft = Draft::default();
+                    self.draft_path = None;
+                    self.draft_error = None;
+                }
             }
             Err(error) => self.draft_error = Some(error),
         }
@@ -469,29 +526,55 @@ impl State {
         }
     }
 
-    fn open_file(&mut self, tx: &mut Tx) {
+    fn choose_recording(&mut self, path: PathBuf, tx: &mut Tx) {
         if !matches!(self.selection, Selection::Draft) {
-            return;
+            self.set_aside_draft();
+            self.open_draft();
+        } else {
+            self.cancel_replay();
+            self.experiments_open = false;
+            if self.compact() && self.dock == Dock::Runs {
+                self.show_configuration();
+            }
         }
-        self.cancel_replay();
+        if self.draft_path.as_ref().is_some_and(|old| *old != path) {
+            self.draft.options.l5_health_policy = Default::default();
+        }
+        self.draft.select_file(&path);
+        self.draft_path = Some(path);
+        self.draft_error = None;
+        self.panels.calendar = None;
+        self.panels.config_menu_open = false;
+        self.focus_draft(tx);
+    }
+
+    fn open_file(&mut self, tx: &mut Tx) {
         let options = FileDialogOptions {
             title: i18n::translated(self.ui.language, "Choose IQ or real recording"),
             ..Default::default()
         };
-        tx.open_file(options, |state: &mut Self, result, _| {
-            if !matches!(state.selection, Selection::Draft) {
-                return;
+        // A command result disappears with its palette. Restore the persistent
+        // trigger instead of waiting for the next invocation of that command.
+        let focus = tx.focused().map(|key| {
+            if key.starts_with("command-") {
+                "commands"
+            } else {
+                key
             }
-            match result {
-                Ok(Some(path)) => {
-                    state.cancel_replay();
-                    state.draft.select_file(&path);
-                    state.draft_path = Some(path);
-                    state.draft_error = None;
+            .to_owned()
+        });
+        let by_keys = tx.by_keys() || tx.focus_visible();
+        tx.open_file(options, move |state: &mut Self, result, tx| match result {
+            Ok(Some(path)) => state.choose_recording(path, tx),
+            Ok(None) => {
+                if let Some(key) = focus {
+                    tx.return_focus(key, by_keys);
                 }
-                Ok(None) => {}
-                Err(error) => state.draft_error = Some(error.to_string()),
             }
+            Err(error) if matches!(state.selection, Selection::Draft) => {
+                state.draft_error = Some(error.to_string())
+            }
+            Err(error) => state.archive_error = Some(error.to_string()),
         });
     }
 

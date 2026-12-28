@@ -160,34 +160,37 @@ pub(super) fn view(
             s.workbench_size = Some([width, height]);
             if width < COMPACT_WIDTH
                 && s.dock != Dock::Runs
-                && !matches!(s.run_menu, None | Some(RunMenu::Confirm { .. }))
+                && !matches!(
+                    s.run_menu,
+                    None | Some(RunMenu::Confirm { .. } | RunMenu::ClearDraft { .. })
+                )
             {
                 s.run_menu = None;
             }
         })
-        .on_drop_files(|s: &mut State, paths, _| {
+        .on_drop_files(|s: &mut State, paths, tx| {
             s.dragging = false;
             if s.run_menu.is_some() || s.shortcuts {
                 return;
             }
             s.launch = None;
-            // A dropped DAT/INI pair describes one input, in either order.
+            // A recording and its INI describe one input, in either order.
             let pair = (paths.len() == 2)
                 .then(|| {
-                    let dat = paths
-                        .iter()
-                        .find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("dat")))?;
+                    let recording = paths.iter().find(|p| {
+                        p.extension().is_some_and(|e| {
+                            e.eq_ignore_ascii_case("dat") || e.eq_ignore_ascii_case("ls4")
+                        })
+                    })?;
                     let ini = paths
                         .iter()
                         .find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("ini")))?;
-                    (dat.parent() == ini.parent() && dat.file_stem() == ini.file_stem())
-                        .then_some(dat)
+                    (recording.parent() == ini.parent() && recording.file_stem() == ini.file_stem())
+                        .then_some(recording)
                 })
                 .flatten();
             if let Some(path) = pair.or_else(|| paths.first()) {
-                s.open_draft();
-                s.draft.select_file(path);
-                s.draft_path = Some(path.clone());
+                s.choose_recording(path.clone(), tx);
             }
             if paths.len() > 1 && pair.is_none() {
                 s.notice = Some(
@@ -316,7 +319,7 @@ fn example_guide(s: &State, t: Theme, sidebar: bool) -> El {
         .wrap()
         .min_w(0.);
     let action = button(t, "example-choose-data", "Choose recording…", false, false)
-        .on_press_tx(State::pick_iq);
+        .on_press_tx(State::open_file);
     let content = if sidebar {
         col().padding(PANEL_INSET).child(help).child(action)
     } else {
@@ -1508,8 +1511,8 @@ fn invoke(s: &mut State, action: Action, tx: &mut Tx, light: bool) {
             }
         }
         Action::Page(page) => s.choose_page(page),
-        Action::New => s.open_draft(),
-        Action::Open => s.pick_iq(tx),
+        Action::New => s.new_analysis(tx),
+        Action::Open => s.open_file(tx),
         Action::Theme => s.toggle_theme(light),
         Action::Reset => s.reset_layout(),
         Action::Export => s.export_csv(tx),

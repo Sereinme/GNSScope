@@ -173,10 +173,8 @@ class Desktop:
 
 def draft(iq, band, policy='strict'):
     actions = ['new-analysis', 'choose-data', dialog(iq)]
-    if band=='l5' and not iq.with_suffix('.ini').exists():
-        actions.append('signal-l5')
-    if band=='l2c':
-        actions.append('signal-l2c')
+    if band in ('l2c', 'l5') and not iq.with_suffix('.ini').is_file():
+        actions.append('signal-' + band)
     if band!='l1':
         actions.append(wait(band+'-configuration'))
     if band == 'l5' and policy != 'strict':
@@ -580,8 +578,11 @@ def replay(app, epochs, healthy, report):
 def research_preset(app, policy):
     path = app.root/'preset/l5.json'
     trees = app.run('preset', [wait('current-run-1'), wait('l2c-diagnostics'), 'copy-config', shot('copy'),
-                              'save-settings', dialog(path), 'new-analysis', shot('fresh'),
+                              'save-settings', dialog(path), 'new-analysis', shot('blank'), 'signal-l5', shot('fresh'),
                               'load-settings', dialog(path)])
+    blank = screen(trees['blank'])
+    check('resume-draft' in blank and 'draft-filename' not in blank and not blank['start-analysis']['focusable'],
+          'Fresh analysis reused a research recording or discarded the unfinished copy')
     for name in ('copy', 'fresh', 'final'):
         check_policy(trees[name], 'strict' if name == 'fresh' else policy, editing=True)
     preset = json.loads(path.read_text())

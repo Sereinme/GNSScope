@@ -347,18 +347,141 @@ fn presets(s: &State, t: Theme) -> El {
         ))
 }
 
+pub(super) fn choose(t: Theme, change: bool, compact: bool) -> El {
+    let key = if change || compact {
+        "open-iq"
+    } else {
+        "choose-data"
+    };
+    let title = if change {
+        "Change file…"
+    } else {
+        "Choose recording…"
+    };
+    activate_button(
+        button(t, key, title, !change, false)
+            .h(32.)
+            .help(i18n::tr(title))
+            .help_delay(HELP_DELAY)
+            .help_keys([command_key('O')]),
+        State::open_file,
+    )
+}
+
+fn clear_button(t: Theme, saved: bool) -> El {
+    activate_button(
+        button(t, "clear-draft", "Clear draft", false, false).h(32.),
+        move |s, tx| {
+            s.run_menu = Some(RunMenu::ClearDraft { saved });
+            tx.focus_when_shown("clear-draft-cancel", true);
+        },
+    )
+}
+
+pub(super) fn file_actions(t: Theme) -> El {
+    row()
+        .center_y()
+        .gap(RELATED_GAP)
+        .child(choose(t, true, false))
+        .child(clear_button(t, false))
+}
+
+fn draft_name(path: Option<&Path>, draft: &Draft) -> String {
+    path.and_then(Path::file_name).map_or_else(
+        || draft.options.signal.title().to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
+pub(super) fn resume(s: &State, t: Theme) -> Option<El> {
+    let saved = s.unfinished.last()?;
+    let name = draft_name(saved.path.as_deref(), &saved.draft);
+    let mut title = i18n::tr("Draft");
+    if s.unfinished.len() > 1 {
+        title.push_str(&format!(" ({})", s.unfinished.len()));
+    }
+    Some(
+        row()
+            .key("unfinished-draft")
+            .center_y()
+            .gap(RELATED_GAP)
+            .child(label(title, UI_DETAIL, t.muted))
+            .children((s.unfinished.len() > 1).then(|| {
+                let next = s.ui.language.choose("Show next draft", "查看下一份草稿");
+                activate_button(
+                    icon_button(t, "next-draft", next, Icon::Next, false, false),
+                    |s, _| {
+                        s.unfinished.rotate_right(1);
+                    },
+                )
+            }))
+            .child(
+                literal(&name, UI_BODY, t.ink)
+                    .key("unfinished-name")
+                    .min_w(0.)
+                    .grow(1.)
+                    .truncate_middle()
+                    .help_when_truncated(name),
+            )
+            .child(activate_button(
+                button(t, "resume-draft", "Continue draft", false, false).h(32.),
+                State::resume_draft,
+            ))
+            .child(clear_button(t, true)),
+    )
+}
+
+pub(super) fn confirm_clear(s: &State, t: Theme, cx: &Cx<State>, saved: bool) -> El {
+    let lang = s.ui.language;
+    let name = if saved && let Some(old) = s.unfinished.last() {
+        draft_name(old.path.as_deref(), &old.draft)
+    } else {
+        draft_name(s.draft_path.as_deref(), &s.draft)
+    };
+    let title = lang.choose("Clear this draft?", "清空这份草稿？");
+    let detail = lang.choose(
+        "Unsaved settings will be lost. Your recording, presets, runs and queue will stay unchanged.",
+        "将丢弃这份草稿中未保存的参数。原始录制文件、模板、分析记录和队列都会保留。",
+    );
+    let cancel = activate_button(
+        button(t, "clear-draft-cancel", "Cancel", false, false).h(30.),
+        RunMenu::dismiss,
+    );
+    let clear = activate_button(
+        button(t, "clear-draft-confirm", "Clear draft", false, false).h(30.),
+        move |s, tx| {
+            if s.run_menu != Some(RunMenu::ClearDraft { saved }) {
+                return;
+            }
+            s.run_menu = None;
+            if saved {
+                s.unfinished.pop();
+            } else {
+                s.draft = Draft::default();
+                s.draft_path = None;
+                s.draft_error = None;
+                s.panels.calendar = None;
+                s.panels.config_menu_open = false;
+            }
+            s.focus_draft(tx);
+        },
+    );
+    confirmation(s, t, cx, "clear-draft-dialog", title, |panel| {
+        panel
+            .child(literal(&name, UI_BODY, t.ink).truncate_middle().help(name))
+            .child(literal(detail, UI_BODY, t.muted).wrap())
+            .child(
+                row()
+                    .gap(RELATED_GAP)
+                    .child(el().grow(1.))
+                    .child(cancel)
+                    .child(clear),
+            )
+    })
+}
+
 pub(super) fn view(s: &State, t: Theme, configuration_visible: bool, height: f32) -> El {
     let lang = s.ui.language;
-    let choose = |primary| {
-        activate_button(
-            button(t, "choose-data", "Choose recording…", primary, false)
-                .h(32.)
-                .help(i18n::tr("Choose recording…"))
-                .help_delay(HELP_DELAY)
-                .help_keys([command_key('O')]),
-            State::open_file,
-        )
-    };
     let title = TextStyle::new(22., 560.).tracking(-0.35);
     let width = (t.content_width - 2. * GROUP_GAP).clamp(0., 760.);
     let mut content = col()
@@ -383,20 +506,28 @@ pub(super) fn view(s: &State, t: Theme, configuration_visible: bool, height: f32
             )
         };
         content = content.pt((height * 0.12).clamp(GROUP_GAP, 96.)).child(
-            col()
-                .gap(RELATED_GAP)
+            row()
+                .center_y()
+                .gap(GROUP_GAP)
                 .child(
-                    literal(name, title, t.ink)
-                        .key("draft-filename")
-                        .truncate_middle()
-                        .help(path.display().to_string())
-                        .help_delay(HELP_DELAY),
+                    col()
+                        .min_w(0.)
+                        .grow(1.)
+                        .gap(RELATED_GAP)
+                        .child(
+                            literal(name, title, t.ink)
+                                .key("draft-filename")
+                                .truncate_middle()
+                                .help(path.display().to_string())
+                                .help_delay(HELP_DELAY),
+                        )
+                        .child(
+                            literal(hint, UI_BODY, t.muted)
+                                .wrap()
+                                .key("empty-analysis-hint"),
+                        ),
                 )
-                .child(
-                    literal(hint, UI_BODY, t.muted)
-                        .wrap()
-                        .key("empty-analysis-hint"),
-                ),
+                .child(file_actions(t)),
         );
         if !configuration_visible {
             let invalid = s.draft.file_settings(Some(path)).is_err();
@@ -405,17 +536,12 @@ pub(super) fn view(s: &State, t: Theme, configuration_visible: bool, height: f32
             } else {
                 "Start analysis"
             };
-            content = content.child(
-                row()
-                    .center_y()
-                    .gap(RELATED_GAP)
-                    .flex_wrap()
-                    .child(activate_button(
-                        button(t, "launch-file", action, true, invalid).h(32.),
-                        |s, _| s.start_file(),
-                    ))
-                    .child(choose(false)),
-            );
+            content = content.child(row().center_y().gap(RELATED_GAP).flex_wrap().child(
+                activate_button(
+                    button(t, "launch-file", action, true, invalid).h(32.),
+                    |s, _| s.start_file(),
+                ),
+            ));
         }
         content = content.child(
             row()
@@ -442,28 +568,40 @@ pub(super) fn view(s: &State, t: Theme, configuration_visible: bool, height: f32
             .center()
             .gap(RELATED_GAP)
             .flex_wrap()
-            .child(choose(true));
+            .child(choose(t, false, false));
         if !s.busy() {
             actions = actions.child(activate_button(
                 button(t, "preview-demo", "Explore simulated data", false, false).h(32.),
                 |s, _| s.show_example(),
             ));
         }
-        content = content.pt(((height - 200.) * 0.40).max(GROUP_GAP)).child(
-            col()
-                .key("draft-prompt")
-                .items_center()
-                .gap(RELATED_GAP)
-                .child(Icon::Signal.draw(32., t.quiet))
-                .child(literal(prompt, title, t.ink))
-                .child(
-                    literal(hint, UI_BODY, t.muted)
-                        .key("empty-analysis-hint")
-                        .wrap(),
-                )
-                .child(actions.pt(RELATED_GAP))
-                .child(presets(s, t)),
-        );
+        let previous = resume(s, t);
+        let prompt_height = if previous.is_some() { 270. } else { 200. };
+        content = content
+            .pt(((height - prompt_height) * 0.40).max(GROUP_GAP))
+            .child(
+                col()
+                    .key("draft-prompt")
+                    .items_center()
+                    .gap(RELATED_GAP)
+                    .child(Icon::Signal.draw(32., t.quiet))
+                    .child(literal(prompt, title, t.ink))
+                    .child(
+                        literal(hint, UI_BODY, t.muted)
+                            .key("empty-analysis-hint")
+                            .wrap(),
+                    )
+                    .child(actions.pt(RELATED_GAP))
+                    .child(presets(s, t))
+                    .children(previous.map(|item| {
+                        col()
+                            .w(width.min(480.))
+                            .pt(RELATED_GAP)
+                            .gap(PANEL_INSET)
+                            .child(divider(t))
+                            .child(item)
+                    })),
+            );
     }
     details(
         s,
