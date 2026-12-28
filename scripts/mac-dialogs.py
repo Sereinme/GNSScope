@@ -1,4 +1,4 @@
-import csv,hashlib,importlib,json,os,shutil,sqlite3,subprocess as sp
+import csv,hashlib,importlib,json,os,plistlib,shutil,sqlite3,subprocess as sp
 from pathlib import Path
 
 assert os.environ['GITHUB_REF']=='refs/heads/qa/089-macos-picker' and os.environ['GNSSCOPE_TEST_HOST']=='github-hosted'
@@ -60,6 +60,13 @@ for name,events in [('seed',[smoke.tap('configuration-tab'),smoke.tap('demo-obse
 rows=list(csv.DictReader(ref.open(newline='')))
 assert len(rows)==960 and library()==before and {row['source'] for row in rows}=={'simulated'}
 log('seed',binary=digest(exe),archive=before,csv=digest(ref),rows=len(rows))
+helper=out/'FileSource.app'
+contents=helper/'Contents'
+(contents/'MacOS').mkdir(parents=True)
+(contents/'Info.plist').write_bytes(plistlib.dumps(dict(CFBundleExecutable='FileSource',CFBundleName='FileSource',
+        CFBundleIdentifier='org.gnsscope.probe.filesource',CFBundlePackageType='APPL',CFBundleVersion='1')))
+sp.run(['xcrun','swiftc','-swift-version','5','scripts/FileSource.swift','-o',contents/'MacOS/FileSource'],check=True)
+sp.run(['codesign','-s','-','--force',helper],check=True)
 (out/'hosted').write_text(os.environ['GITHUB_RUN_ID'])
 bundle=out/'probe.xcresult'
 done=False

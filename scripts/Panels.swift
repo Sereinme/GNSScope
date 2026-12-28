@@ -45,7 +45,7 @@ final class Panels: XCTestCase {
         }
         func choose(_ label: String, _ file: String? = nil) throws {
             app.typeKey("o", modifierFlags: .command)
-            let open = app.buttons["Open"].firstMatch
+            let open = app.buttons["OKButton"].firstMatch
             let shown = open.waitForExistence(timeout: 12)
             _ = try snapshot(label+"-open")
             XCTAssertTrue(shown)
@@ -58,9 +58,10 @@ final class Panels: XCTestCase {
                 app.typeKey(.return, modifierFlags: [])
                 Thread.sleep(forTimeInterval: 0.6)
                 if open.exists {
-                    _ = try snapshot(label+"-selected")
+                    let tree = try snapshot(label+"-selected")
+                    XCTAssertTrue(tree.contains(file+", Selected") || tree.contains("value: "+file))
                     XCTAssertTrue(open.isEnabled)
-                    open.click()
+                    app.typeKey(.return, modifierFlags: [])
                 }
             } else { app.typeKey(.escape, modifierFlags: []) }
             XCTAssertTrue(open.waitForNonExistence(timeout: 10))
@@ -87,14 +88,40 @@ final class Panels: XCTestCase {
         try stage("wrong",["beside the INI"])
         try choose("recover",l2)
         try stage("recovered",valid)
-        app.buttons["Clear draft"].firstMatch.click()
+        app.buttons["clear-draft"].firstMatch.click()
         try stage("confirm",["Clear this draft?"])
         app.typeKey(.escape, modifierFlags: [])
         try stage("clear-cancel",valid)
-        app.buttons["Clear draft"].firstMatch.click()
+        app.buttons["clear-draft"].firstMatch.click()
         try stage("confirm-again",["Clear this draft?"])
-        app.buttons["Clear draft"].firstMatch.click()
+        app.buttons["clear-draft-confirm"].firstMatch.click()
         try stage("cleared",["Choose recording"],absent:["Clear draft"])
+        print("PASS-NSOPENPANEL")
+        let helper = XCUIApplication(url: out.appendingPathComponent("FileSource.app"))
+        helper.launchArguments = [data.path]
+        helper.launch()
+        defer { if helper.state != .notRunning { helper.terminate() } }
+        let source = helper.windows.firstMatch
+        XCTAssertTrue(source.waitForExistence(timeout: 10))
+        func drop(_ label: String, y: CGFloat) throws {
+            let from = source.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: y))
+            let to = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.47,dy: 0.46))
+            print("drag",label,from.screenPoint,to.screenPoint)
+            from.click(forDuration: 0.45, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.4)
+            Thread.sleep(forTimeInterval: 0.6)
+            let log = helper.debugDescription
+            let evidence = XCTAttachment(string: log)
+            evidence.name = label+"-source.txt"
+            evidence.lifetime = .keepAlways
+            add(evidence)
+            XCTAssertTrue(log.contains("Copied "+label),log)
+        }
+        try drop("pair",y: 0.4)
+        try stage("drop-pair",valid)
+        try drop("single",y: 0.8)
+        try stage("drop-replace",[l5,"GPS-L5","Strict"],absent:["CM diagnostic"])
+        helper.terminate()
+        app.activate()
         app.typeKey("q",modifierFlags: .command)
         XCTAssertTrue(app.wait(for: .notRunning, timeout: 12))
         print("PASS-NSOPENPANEL-AND-QUIT")
