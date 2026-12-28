@@ -35,7 +35,7 @@ jobs:
         with:
           name: gnsscope-${{ runner.os == 'Windows' && 'windows' || 'linux' }}-x86_64
           github-token: ${{ github.token }}
-          run-id: 52260073103
+          run-id: 52294309596
           path: ${{ runner.temp }}/candidate
       - name: Set up Linux rasterization and CJK fonts
         if: runner.os == 'Linux'
@@ -46,6 +46,8 @@ jobs:
         env:
           GNSSCOPE_TEST_HOST: ${{ runner.environment }}
         run: python -X utf8 -B scripts/visual-pages.py ${{ matrix.percent }}
+      - name: Check layout, accessibility and paging in the recorded trees
+        run: python -X utf8 -B scripts/review-visual-pages.py target/qa/visual
       - uses: actions/upload-artifact@v4
         if: always()
         with:
