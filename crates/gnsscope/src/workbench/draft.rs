@@ -482,6 +482,7 @@ pub(super) fn confirm_clear(s: &State, t: Theme, cx: &Cx<State>, saved: bool) ->
 
 pub(super) fn view(s: &State, t: Theme, configuration_visible: bool, height: f32) -> El {
     let lang = s.ui.language;
+    let recording = s.draft.recording_details(s.draft_path.as_deref());
     let title = TextStyle::new(22., 560.).tracking(-0.35);
     let width = (t.content_width - 2. * GROUP_GAP).clamp(0., 760.);
     let mut content = col()
@@ -530,17 +531,18 @@ pub(super) fn view(s: &State, t: Theme, configuration_visible: bool, height: f32
                 .child(file_actions(t)),
         );
         if !configuration_visible {
-            let invalid = s.draft.file_settings(Some(path)).is_err();
             let action = if s.busy() {
                 "Queue analysis"
             } else {
                 "Start analysis"
             };
+            let launch = button(t, "launch-file", action, true, recording.is_err()).h(32.);
             content = content.child(row().center_y().gap(RELATED_GAP).flex_wrap().child(
-                activate_button(
-                    button(t, "launch-file", action, true, invalid).h(32.),
-                    |s, _| s.start_file(),
-                ),
+                if recording.is_ok() {
+                    activate_button(launch, |s, _| s.start_file())
+                } else {
+                    launch
+                },
             ));
         }
         content = content.child(
@@ -610,11 +612,17 @@ pub(super) fn view(s: &State, t: Theme, configuration_visible: bool, height: f32
             ..t
         },
         content.pb(GROUP_GAP),
+        recording,
     )
 }
 
-fn details(s: &State, t: Theme, mut body: El) -> El {
-    let cfg = match s.draft.file_settings(s.draft_path.as_deref()) {
+fn details(
+    s: &State,
+    t: Theme,
+    mut body: El,
+    recording: Result<(Settings, Option<u64>), String>,
+) -> El {
+    let (cfg, size) = match recording {
         Ok(v) => v,
         Err(e) => {
             return body.child(
@@ -627,7 +635,7 @@ fn details(s: &State, t: Theme, mut body: El) -> El {
     };
     let format = s.draft.format;
     // The draft duration is only a requested limit. Actual coverage needs the file.
-    let Some(path) = &s.draft_path else {
+    let Some(size) = size else {
         return if format.is_real() {
             body.child(RealIf::check(&cfg).readout(cfg.intermediate_frequency_hz, t))
         } else {
@@ -654,27 +662,14 @@ fn details(s: &State, t: Theme, mut body: El) -> El {
             .child(label(title, BODY, t.muted).grow(1.).min_w(0.).truncate())
             .child(label(value, MONO, t.ink))
     };
-    let m = match path.metadata() {
-        Ok(m) if m.is_file() => m,
-        _ => {
-            return body.child(
-                label(
-                    "File is unavailable. Choose a readable recording.",
-                    BODY,
-                    t.danger,
-                )
-                .wrap(),
-            );
-        }
-    };
-    let available = m.len() / bytes;
+    let available = size / bytes;
     let duration = available as f64 / cfg.sample_rate_hz as f64;
     let span = cfg.file_samples(available) as f64 / cfg.sample_rate_hz as f64;
     body = body.child(line(
         "Input file",
-        format!("{:.2} MiB   /   {duration:.3} s", m.len() as f64 / 1048576.),
+        format!("{:.2} MiB   /   {duration:.3} s", size as f64 / 1048576.),
     ));
-    if m.len() % bytes != 0 || m.len() < bytes {
+    if !size.is_multiple_of(bytes) || size < bytes {
         body = body.child(
             label(
                 "File size is inconsistent with the selected interleaved IQ format.",

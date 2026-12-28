@@ -140,6 +140,38 @@ def edits(app):
     verify(shots['final'], L1, False)
 
 
+def unavailable(app, zh, size):
+    # An old run or a resumed draft may still point at an unmounted drive.
+    missing = app.root/'unmounted'/'station.iq'
+    narrow = size[0] < 1080
+    start = ['nav-runs', 'new-analysis', 'open-iq'] if narrow else ['new-analysis', 'choose-data']
+    shots = app.run(f'missing-{"zh" if zh else "en"}-{size[0]}', [
+        *start, ui.dialog(missing), ui.shot('l1ca'), 'signal-l1c', ui.shot('l1c'),
+        'signal-b1i', ui.shot('b1i'), 'signal-l5', ui.shot('l5'), 'signal-l2c', ui.shot('l2c'),
+        'l2c-cm-diagnostic', 'open-iq', dict(type='file-dialog-cancel'), ui.shot('cm'),
+        'nav-config', ui.shot('collapsed'), 'open-iq', ui.dialog(L2), 'nav-config',
+    ], size=size)
+    for stage in ('l1ca', 'l1c', 'b1i', 'l5', 'l2c', 'cm', 'collapsed'):
+        s = ui.screen(shots[stage])
+        nodes = {n['key']: n for n in accessible(shots[stage]['accessibility']) if 'key' in n}
+        if stage == 'collapsed':
+            launch, error, source = 'launch-file', 'recording-check-error', 'draft-filename'
+        else:
+            launch, error, source = 'start-analysis', 'draft-error', 'draft-source'
+            selected = 'l2c-cm-diagnostic' if stage == 'cm' else 'signal-' + stage
+            require(selected + '-selection' in s, f'{stage}: wrong signal or mode')
+        require(s[source]['text'] == missing.name and all(s[k]['focusable'] for k in ('open-iq', 'clear-draft')),
+                f'{stage}: lost recording or recovery controls')
+        require(not s[launch]['focusable'] and 'disabled' in nodes[launch]['states']
+                and 'click' not in nodes[launch].get('actions', []), f'{stage}: missing recording can start')
+        require(nodes[error]['role'] == 'status' and nodes[error]['name'] == s[error]['text']
+                and ('Change file', '更换文件')[zh] in s[error]['text'] and not s[error].get('textCut'),
+                f'{stage}: missing recording error')
+    verify(shots['final'], L2, zh)
+    final = ui.screen(shots['final'])
+    require('draft-error' not in final and 'cm-configuration' in final, 'Failed to recover CM draft')
+
+
 def check(binary, root, baseline=False):
     report = dict(binary=digest(binary))
     app = ui.Desktop(root, binary, report)
@@ -149,6 +181,9 @@ def check(binary, root, baseline=False):
             app.run(name, ['language-'+lang, 'settings-appearance', 'scheme-'+theme], settings=True)
             if name == 'zh-light':
                 examples(app, baseline)
+            if not baseline and theme == 'light':
+                for size in (SIZES[0], WIDE):
+                    unavailable(app, lang == 'zh', size)
             for size in SIZES:
                 width = size[0]
                 start = ['nav-runs', 'new-analysis'] if width < 1080 else ['new-analysis']

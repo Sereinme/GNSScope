@@ -9,6 +9,16 @@ const B1I_HZ: f64 = 1_561_098_000.0;
 const GPS_L2_HZ: u64 = 1_227_600_000;
 const GPS_L5_HZ: u64 = 1_176_450_000;
 
+fn recording_size(path: &Path) -> Result<u64, String> {
+    match path.metadata() {
+        Ok(info) if info.is_file() => Ok(info.len()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Err("File not found. Use “Change file”.".into())
+        }
+        _ => Err("File is unavailable. Choose a readable recording.".into()),
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Input {
     rate: usize,
@@ -289,6 +299,8 @@ impl Draft {
     }
 
     pub fn validate_file(path: &Path, settings: Settings, format: IqFormat) -> Result<(), String> {
+        // A recording can move after the draft was drawn or while the job was queued.
+        let size = recording_size(path)?;
         let mut draft = Self::new(settings, format);
         draft.bind_recording(path);
         if let Some(error) = draft.input_error() {
@@ -302,18 +314,27 @@ impl Draft {
                 "Recording time changed. Reselect the recording to refresh its INI.".into(),
             );
         }
-        draft.check_recording(path, settings)
+        draft.check_recording(path, settings, size)
     }
 
     pub fn file_settings(&self, path: Option<&Path>) -> Result<Settings, String> {
-        let settings = self.settings()?;
-        if let Some(path) = path {
-            self.check_recording(path, settings)?;
-        }
-        Ok(settings)
+        self.recording_details(path).map(|(settings, _)| settings)
     }
 
-    fn check_recording(&self, path: &Path, settings: Settings) -> Result<(), String> {
+    pub fn recording_details(
+        &self,
+        path: Option<&Path>,
+    ) -> Result<(Settings, Option<u64>), String> {
+        let Some(path) = path else {
+            return Ok((self.settings()?, None));
+        };
+        let size = recording_size(path)?;
+        let settings = self.settings()?;
+        self.check_recording(path, settings, size)?;
+        Ok((settings, Some(size)))
+    }
+
+    fn check_recording(&self, path: &Path, settings: Settings, size: u64) -> Result<(), String> {
         let format = self.format;
         // L1 C/A inputs remain editable. A saved or manually entered value can
         // be valid by itself but incompatible with the selected LabSat export.
@@ -364,11 +385,7 @@ impl Draft {
             } else {
                 settings.check_cnav(format)?;
             }
-            let info = path.metadata().map_err(|e| e.to_string())?;
-            if !info.is_file()
-                || info.len() == 0
-                || !info.len().is_multiple_of(format.bytes_per_sample())
-            {
+            if size == 0 || !size.is_multiple_of(format.bytes_per_sample()) {
                 if !format.is_iq8() {
                     return Err("Select a nonempty recording of complete samples.".into());
                 }
@@ -379,21 +396,12 @@ impl Draft {
             }
         } else if settings.cm() {
             settings.check_cm(format)?;
-            let info = path.metadata().map_err(|e| e.to_string())?;
-            if !info.is_file()
-                || info.len() % 2 != 0
-                || info.len() < gnss_core::l2cm::SAMPLE_RATE * 2 * 40 / 1000
-            {
+            if !size.is_multiple_of(2) || size < gnss_core::l2cm::SAMPLE_RATE * 2 * 40 / 1000 {
                 return Err("L2C CM needs at least 40 ms of complete IQ pairs.".into());
             }
-        } else if format.is_real() {
-            let info = path.metadata().map_err(|e| e.to_string())?;
-            if !info.is_file()
-                || info.len() == 0
-                || !info.len().is_multiple_of(format.bytes_per_sample())
-            {
-                return Err("Select a nonempty file of complete real samples.".into());
-            }
+        } else if format.is_real() && (size == 0 || !size.is_multiple_of(format.bytes_per_sample()))
+        {
+            return Err("Select a nonempty file of complete real samples.".into());
         }
         Ok(())
     }
@@ -812,6 +820,45 @@ BUF_SIZE_C=0
         );
         assert!(!d.allows_signal(Signal::L1c));
         assert!(Draft::validate_file(&path, s, IqFormat::Int8).is_err());
+    }
+
+    #[test]
+    fn moved_recordings_block_submission_without_consuming_the_draft() {
+        let dir = FixtureDir::new();
+        let path = dir.0.join("original.iq");
+        let moved = dir.0.join("moved.iq");
+        fs::File::create(&path).unwrap().set_len(818_400).unwrap();
+        for signal in [
+            Signal::L1,
+            Signal::L1c,
+            Signal::L2c,
+            Signal::Cm,
+            Signal::L5,
+            Signal::B1i,
+        ] {
+            let mut state = State {
+                status: Status::Running,
+                draft_path: Some(path.clone()),
+                ..State::default()
+            };
+            state.draft.select_file(&path);
+            state.draft.select_signal(signal);
+            let cfg = state.draft.file_settings(Some(&path)).unwrap();
+            assert_eq!(cfg.signal, signal);
+            fs::rename(&path, &moved).unwrap();
+            let error = state.draft.file_settings(Some(&path)).unwrap_err();
+            assert!(error.contains("Change file"));
+            assert!(i18n::translated(Language::Chinese, &error).contains("更换文件"));
+            state.start_file();
+            assert_eq!(state.draft_error.as_ref(), Some(&error));
+            assert_eq!(state.draft_path.as_ref(), Some(&path));
+            assert_eq!(state.draft.settings().unwrap(), cfg);
+            assert!(state.queue.is_empty() && state.busy());
+            assert!(state.draft.file_settings(Some(&dir.0)).is_err());
+            assert!(Draft::validate_file(&dir.0, cfg, state.draft.format).is_err());
+            assert_eq!(state.draft.file_settings(Some(&moved)).unwrap(), cfg);
+            fs::rename(&moved, &path).unwrap();
+        }
     }
 
     #[test]

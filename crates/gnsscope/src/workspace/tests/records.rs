@@ -384,6 +384,46 @@ fn replacing_a_recording_can_be_cancelled_or_reset_without_discarding_the_file()
 }
 
 #[test]
+fn invalid_recording_cannot_change_a_running_job_or_its_saved_queue() {
+    let dir = tempfile::tempdir().unwrap();
+    for (size, path) in [
+        ((540., 520.), dir.path().join("missing.iq")),
+        ((1568., 900.), dir.path().to_owned()),
+    ] {
+        let (db, _) = library();
+        let mut s = restart(&db);
+        s.status = crate::Status::Running;
+        s.source = Some(Source::Zero);
+        s.ui.language = preferences::Language::Chinese;
+        assert!(s.start(Source::Demo, demo::settings()));
+        let pending = db.preference("pending").unwrap().unwrap();
+        let queue = s.queue.clone();
+        let mut rt = runtime_state(size, s);
+        send(&mut rt, Key::Command('n'));
+        send(&mut rt, Key::Command('o'));
+        rt.resolve_file_dialog(Some(path.clone())).unwrap();
+        frame(&mut rt);
+        for (button, message) in [
+            ("start-analysis", "draft-error"),
+            ("launch-file", "recording-check-error"),
+        ] {
+            let control = find(&rt, None, button);
+            assert!(!control.focusable);
+            let error = find(&rt, None, message).text.unwrap();
+            assert!(error.contains("录制文件"), "{error}");
+            tap_element(&mut rt, &control);
+            assert!(rt.state.draft_error.is_none());
+            assert_eq!(rt.state.draft_path.as_ref(), Some(&path));
+            assert!(rt.state.busy() && rt.state.source == Some(Source::Zero));
+            assert_eq!(rt.state.queue, queue);
+            assert_eq!(db.preference("pending").unwrap().as_ref(), Some(&pending));
+            assert_eq!(db.records().unwrap().len(), 3);
+            tap(&mut rt, "nav-config");
+        }
+    }
+}
+
+#[test]
 fn queued_draft_has_one_copy_action_and_one_file_picker_in_each_layout() {
     let toggle_config = |rt: &mut Runtime<State>| {
         tap(rt, "nav-config");
