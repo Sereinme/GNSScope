@@ -67,6 +67,9 @@ jobs:
             mac-probe/*.jsonl
             mac-probe/*.txt
             mac-probe/*.png
+            mac-probe/*.jpg
+            mac-probe/*.jpeg
+            mac-probe/attachments/
             mac-probe/*.csv
             mac-probe/*.log
           retention-days: 7

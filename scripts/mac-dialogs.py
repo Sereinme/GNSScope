@@ -1,4 +1,4 @@
-import csv,hashlib,importlib,json,os,sqlite3,subprocess as sp
+import csv,hashlib,importlib,json,os,shutil,sqlite3,subprocess as sp
 from pathlib import Path
 
 assert os.environ['GITHUB_REF']=='refs/heads/qa/089-macos-picker' and os.environ['GNSSCOPE_TEST_HOST']=='github-hosted'
@@ -61,14 +61,29 @@ rows=list(csv.DictReader(ref.open(newline='')))
 assert len(rows)==960 and library()==before and {row['source'] for row in rows}=={'simulated'}
 log('seed',binary=digest(exe),archive=before,csv=digest(ref),rows=len(rows))
 (out/'hosted').write_text(os.environ['GITHUB_RUN_ID'])
+bundle=out/'probe.xcresult'
+done=False
 try:
     with (out/'xcode.log').open('xb') as stream:
         result=sp.run(['xcodebuild','test','-project','Dialogs.xcodeproj','-scheme','Panels','-destination','platform=macOS',
-                       '-parallel-testing-enabled','NO','-derivedDataPath',os.environ['RUNNER_TEMP']+'/derived'],
+                       '-parallel-testing-enabled','NO','-derivedDataPath',os.environ['RUNNER_TEMP']+'/derived','-resultBundlePath',bundle],
                        stdout=stream,stderr=sp.STDOUT,timeout=520)
     print((out/'xcode.log').read_text(errors='replace')[-4500:])
     result.check_returncode()
-    assert (out/'done').is_file()
+    done='PASS-NSOPENPANEL-AND-QUIT' in (out/'xcode.log').read_text(errors='replace')
+    assert done
 finally:
     assert inputs=={f.name:digest(f) for f in data.iterdir()} and library()==before
-    log('integrity',archive=before,unchanged=len(inputs),queue=0,exit=0 if (out/'done').is_file() else None)
+    if bundle.exists():
+        attachments=out/'attachments'
+        sp.run(['xcrun','xcresulttool','export','attachments','--path',bundle,'--output-path',attachments],check=True)
+        manifest=attachments/'manifest.json'
+        if manifest.is_file():
+            shutil.copyfile(manifest,out/'attachments.txt')
+            for test in json.loads(manifest.read_text()):
+                for a in test.get('attachments',[]):
+                    name=Path(a['suggestedHumanReadableName']).name
+                    src=attachments/Path(a['exportedFileName']).name
+                    if src.is_file() and name.endswith(('.txt','.png','.jpeg','.jpg')):
+                        shutil.copyfile(src,out/name)
+    log('integrity',archive=before,unchanged=len(inputs),queue=0,exit=0 if done else None)

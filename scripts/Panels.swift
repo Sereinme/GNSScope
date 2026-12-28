@@ -19,8 +19,11 @@ final class Panels: XCTestCase {
         app.launch()
         func snapshot(_ label: String) throws -> String {
             let tree = app.debugDescription
-            try tree.write(to: out.appendingPathComponent(label+".txt"), atomically: true, encoding: .utf8)
-            try app.screenshot().pngRepresentation.write(to: out.appendingPathComponent(label+".png"))
+            for (type, evidence) in [("txt",XCTAttachment(string: tree)), ("png",XCTAttachment(screenshot: app.screenshot()))] {
+                evidence.name = label+"."+type
+                evidence.lifetime = .keepAlways
+                add(evidence)
+            }
             print("stage", label, tree.count)
             return tree
         }
@@ -94,6 +97,6 @@ final class Panels: XCTestCase {
         try stage("cleared",["Choose recording"],absent:["Clear draft"])
         app.typeKey("q",modifierFlags: .command)
         XCTAssertTrue(app.wait(for: .notRunning, timeout: 12))
-        try Data().write(to: out.appendingPathComponent("done"))
+        print("PASS-NSOPENPANEL-AND-QUIT")
     }
 }
