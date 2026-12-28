@@ -195,12 +195,22 @@ def modal(title,path=None):
                 field = w.HWND(info.focus)
                 if owned(field) and user.IsChild(panel,field) and describe(field)[1]=='Edit':
                     return field
+        def text(field):
+            buf = c.create_unicode_buffer(512)
+            frame.message(field,0x000D,len(buf),c.addressof(buf))
+            return buf.value
         field = frame.wait_for(app,editor,'focus filename edit')
-        value = c.create_unicode_buffer(str(path))
-        assert frame.message(field,0x000C,0,c.addressof(value))
-        buf = c.create_unicode_buffer(512)
-        assert frame.message(field,0x000D,len(buf),c.addressof(buf)) == len(str(path))
-        assert buf.value==str(path)
+        if path.suffix=='.csv':
+            frame.wait_for(app,lambda:text(field).startswith('GNSScope-simulated'),'load suggested name')
+        time.sleep(.5)
+        assert editor().value==field.value
+        log('editor',suggested=text(field))
+        keys(panel,17,ord('A'))
+        send(panel,[Input(1,Payload(key=Keyboard(scan=ord(ch),flags=flag))) for ch in str(path) for flag in (4,6)])
+        frame.wait_for(app,lambda:text(field)==str(path),'type filename')
+        time.sleep(.4)
+        log('typed',matches=text(field)==str(path),name=Path(text(field)).name)
+        assert editor().value==field.value and text(field)==str(path)
         keys(panel,13)
     await_window(lambda h: h.value==hwnd.value and not user.IsWindowVisible(panel),'restore workbench focus')
     log('returned',title=title,accepted=bool(path))
