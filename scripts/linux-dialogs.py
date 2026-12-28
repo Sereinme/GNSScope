@@ -1,4 +1,4 @@
-"""Isolated X11, XDG FileChooser and AT-SPI checks on a stock Linux package."""
+"""Isolated Wayland, XDG FileChooser and AT-SPI checks on a stock Linux package."""
 import csv
 import hashlib
 import importlib
@@ -12,7 +12,7 @@ import time
 
 assert os.environ['GITHUB_REF']=='refs/heads/qa/089-linux-picker'
 assert os.environ['GITHUB_ACTIONS']=='true' and os.environ['GNSSCOPE_TEST_HOST']=='github-hosted'
-assert os.environ['XDG_CURRENT_DESKTOP']=='GNSScopeTest' and os.environ['DISPLAY']
+assert os.environ['XDG_CURRENT_DESKTOP']=='GNSScopeTest' and os.environ['WAYLAND_DISPLAY'] and 'DISPLAY' not in os.environ
 root = Path(os.environ['RUNNER_TEMP'])/'picker'
 exe = Path('/usr/bin/gnsscope')
 data = Path.cwd()/'data/qa/089/文件 测试'
@@ -88,8 +88,20 @@ def call(*args):
     return sp.check_output(args,text=True,timeout=25).strip()
 
 
-def xdo(*args):
-    return call('xdotool',*map(str,args))
+def sway(command):
+    response=json.loads(call('swaymsg','-r',command))
+    assert response and all(r['success'] for r in response),response
+
+
+def windows():
+    def visit(node):
+        if node.get('pid'):yield node
+        for child in node.get('nodes',[])+node.get('floating_nodes',[]):yield from visit(child)
+    return list(visit(json.loads(call('swaymsg','-r','-t','get_tree'))))
+
+
+def current():
+    return next((w for w in windows() if w.get('focused')),{})
 
 
 def wait(fn,desc,limit=24):
@@ -102,8 +114,7 @@ def wait(fn,desc,limit=24):
 
 
 def active():
-    try: return xdo('getactivewindow','getwindowname')
-    except sp.CalledProcessError: return ''
+    return current().get('name') or ''
 
 
 def pump(seconds):
@@ -114,9 +125,10 @@ def pump(seconds):
 
 
 def shot(name):
-    root_win=Gdk.get_default_root_window()
-    image=Gdk.pixbuf_get_from_window(root_win,0,0,root_win.get_width(),root_win.get_height())
-    image.savev(str(root/(name+'.png')),'png',[],[])
+    w=current()
+    out='HEADLESS-2' if w and w['rect']['x']>=1740 else 'HEADLESS-1'
+    call('grim','-o',out,'-s','2' if out=='HEADLESS-2' else '1',root/(name+'.png'))
+    log('surface',stage=name,output=out,windows=[{k:n.get(k) for k in ('name','app_id','shell','pid','rect','focused','id')} for n in windows()])
 
 
 def children(node):
@@ -168,12 +180,14 @@ def stage(name,check):
 
 
 def key(name):
-    xdo('key','--clearmodifiers','--delay','55',name)
+    *mods,k=name.split('+')
+    call('wtype',*[v for m in mods for v in ('-M',m)],'-k',k,*[v for m in reversed(mods) for v in ('-m',m)])
     pump(.18)
 
 
 def workbench():
-    return active().startswith('GNSScope') and xdo('getactivewindow','getwindowpid')==str(app.pid)
+    w=current()
+    return (w.get('name') or '').startswith('GNSScope') and w['pid']==app.pid and w['shell']=='xdg_shell'
 
 
 def dialog(label,path=None,save=False):
@@ -182,14 +196,14 @@ def dialog(label,path=None,save=False):
     title='Export visible run observations' if save else 'Choose IQ or real recording'
     wait(lambda:active()==title,'open '+title)
     pump(.5)
-    pid=int(xdo('getactivewindow','getwindowpid'))
+    pid=current()['pid']
     portal=Path(f'/proc/{pid}/exe').resolve().name
     assert pid!=app.pid and 'portal' in portal,portal
     if path:
         key('ctrl+l')
         key('ctrl+a')
-        clipboard=Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
-        clipboard.set_text(str(path),-1)
+        sp.run(['wl-copy',str(path)],stdout=sp.DEVNULL,stderr=sp.DEVNULL,check=True,timeout=8)
+        assert call('wl-paste','-n')==str(path)
         key('ctrl+v')
         pump(.55)
     shot(label+'-panel')
@@ -201,9 +215,9 @@ def dialog(label,path=None,save=False):
 
 def drag(label,paths):
     assert all(p.is_file() and p.parent==data for p in paths)
-    source=Gtk.Window(type=Gtk.WindowType.POPUP)
+    source=Gtk.Window(title='I-Q test source')
+    source.set_decorated(False)
     source.set_default_size(215,76)
-    source.move(30,720)
     widget=Gtk.EventBox()
     widget.add(Gtk.Label(label='Recording source'))
     source.add(widget)
@@ -219,17 +233,20 @@ def drag(label,paths):
     source.show_all()
     try:
         pump(.4)
-        xdo('mousemove',125,750)
+        window,=[w for w in windows() if w['pid']==os.getpid() and w['name']=='I-Q test source']
+        sway(f"[con_id={window['id']}] move position 30 720")
+        pump(.5)
+        sway('seat seat0 cursor set 125 750')
         pump(.2)
-        xdo('mousedown',1)
+        sway('seat seat0 cursor press button1')
         try:
             pump(.2)
             for i in range(1,26):
-                xdo('mousemove',125+24*i,750-16*i)
+                sway(f'seat seat0 cursor set {125+24*i} {750-16*i}')
                 pump(.04)
             pump(.45)
             shot(label+'-hover')
-        finally: xdo('mouseup',1)
+        finally: sway('seat seat0 cursor release button1')
         for _ in range(50):
             if result:break
             pump(.08)
@@ -242,9 +259,17 @@ def drag(label,paths):
 
 def run():
     wait(workbench,'find GNSScope',45)
-    log('opened',title=active(),geometry=xdo('getactivewindow','getwindowgeometry'))
+    log('opened',title=active(),geometry=current()['rect'])
+    sway('[pid='+str(app.pid)+'] floating enable, border none, resize set width 1568 px height 900 px, move position center')
     ready=lambda s,n: 'launch-screen' not in s and 'Replay · Complete' in n and 'T + 4.000 s' in n
     stage('replay',ready)
+    for output in (2,1):
+        sway('move container to output HEADLESS-'+str(output))
+        sway('focus output HEADLESS-'+str(output))
+        wait(workbench,'return to moved window')
+        pump(1)
+        assert (current()['rect']['x']>=1740)==(output==2)
+        stage('replay-display-'+str(output),ready)
     dialog('cancel')
     stage('replay-cancel',ready)
     dialog('cancel-save',save=True)
@@ -307,8 +332,7 @@ def run():
 
 
 log('version',system=call('lsb_release','-ds'),version=call('dpkg-query','-W','gnsscope'))
-call('dbus-update-activation-environment','DISPLAY','XAUTHORITY','XDG_CURRENT_DESKTOP','XDG_RUNTIME_DIR','XDG_CONFIG_HOME','XDG_SESSION_TYPE','GDK_BACKEND','LANG')
-wm=sp.Popen(['openbox','--sm-disable'])
+call('dbus-update-activation-environment','WAYLAND_DISPLAY','XDG_CURRENT_DESKTOP','XDG_RUNTIME_DIR','XDG_CONFIG_HOME','XDG_SESSION_TYPE','GDK_BACKEND','LANG')
 call('gdbus','call','--session','--dest','org.a11y.Bus','--object-path','/org/a11y/bus','--method','org.freedesktop.DBus.Properties.Set','org.a11y.Status','IsEnabled','<true>')
 import gi
 gi.require_version('Gtk','3.0')
@@ -337,4 +361,3 @@ with (root/'app.log').open('xb') as stream:
             app.wait(timeout=10)
         assert library()==before and {p.name:digest(p) for p in data.iterdir()}==inputs
         log('integrity',archive=before,unchanged=len(inputs),queue=0,exit=app.returncode)
-        wm.terminate()
