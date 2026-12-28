@@ -2,15 +2,82 @@
 
 [双语发行说明](../../releases/v0.8.8.md) · [汇总 PR #349](https://github.com/Sereinme/GNSScope/pull/349) · [候选验收 #360](https://github.com/Sereinme/GNSScope/issues/360) · [正式发布 #361](https://github.com/Sereinme/GNSScope/issues/361)
 
+从[官网](https://sereinme.github.io/GNSScope/zh/#downloads)或 GitHub 下载后，请按[正式包校验值](#public-checksums--正式包校验值)核对文件。另见[升级与回退](#stable-app-and-recovery--正式版复验与回退)、[五种信号的配置与定位时间](configuration.md)和[未覆盖项](#未覆盖项)。
+
 ## Public release · 正式发布
 
-The tag preserves the candidate evidence. For the downloads, use the [release page](https://github.com/Sereinme/GNSScope/releases/tag/v0.8.8) and the [post-publication checks on main](https://github.com/Sereinme/GNSScope/blob/main/docs/validation/0.8.8/README.md#public-release--正式发布).
+[GNSScope v0.8.8](https://github.com/Sereinme/GNSScope/releases/tag/v0.8.8) became the latest stable release at `2026-12-28T02:25:35Z` (北京时间 2026 年 12 月 28 日 10:25:35). GitHub release `500255301` contains six packages and `SHA256SUMS`. The [version check](https://github.com/Sereinme/GNSScope/actions/runs/52203920793/job/161431883346) passed on the first attempt. The [second attempt](https://github.com/Sereinme/GNSScope/actions/runs/52203920793/attempts/2) completed the Windows build and [published the release](https://github.com/Sereinme/GNSScope/actions/runs/52203920793/job/161449009429).
 
-标签内保留发布前的验收记录。正式包由标签工作流重新构建，文件名与候选包相同。发布后的下载、来源和升级复验记录见 [main 分支的验收报告](https://github.com/Sereinme/GNSScope/blob/main/docs/validation/0.8.8/README.md#public-release--正式发布)。
+The [annotated tag](https://github.com/Sereinme/GNSScope/tree/v0.8.8) `e27b0e1777d51366fd87f76af284c49c677dfbbf` points to [the merge of #349](https://github.com/Sereinme/GNSScope/commit/dab5f2a355a0d072c86e13605a35248632c35d56). Its tree matches the reviewed `dev/0.8.8` branch. The 13 files changed after the [final candidate](#候选构建与校验值) were documentation and website files. The [report at the tag](https://github.com/Sereinme/GNSScope/blob/v0.8.8/docs/validation/0.8.8/README.md) preserves the original candidate results.
+
+[首轮 Windows 任务](https://github.com/Sereinme/GNSScope/actions/runs/52203920793/job/161431950088)通过两种包的 22 项启动检查和三次升级重启。随后在 Windows Server 2022 上测试便携版，设置窗口最大化后，脚本发出还原操作，35 秒内仍检测到最大化状态。进程当时仍在运行。该轮没有上传 Windows 包，发布步骤跳过。还原超时的原因由 [#363](https://github.com/Sereinme/GNSScope/issues/363) 跟进。
+
+第 2 轮在同一标签上仅重跑失败的 Windows 任务。核对执行时间、步骤、归档 ID 和摘要后，确认两个 Mac 包和两个 Linux 包均来自第 1 轮。六个正式包各通过 11 项启动检查，共 66 项。四个平台均通过从 0.8.0 升级并重启的检查。两种 Mac 交换应用，Windows 覆盖安装，Linux 升级 DEB。
+
+[Windows 重跑](https://github.com/Sereinme/GNSScope/actions/runs/52203920793/job/161441949275)中，便携版和安装版各通过 10 个渲染场景。工作台和设置窗口均通过 32、128 像素图标、标题栏命中区域、最大化、还原、最小化、重新显示及关闭检查。两次运行使用相同的系统镜像和 100% 窗口缩放。[日志对照](https://github.com/Sereinme/GNSScope/issues/363#issuecomment-8136746769)未能确定首轮超时的原因。逐像素截图和对比度结果见[候选构建](#候选构建与校验值)。
 
 ## Public checksums · 正式包校验值
 
-从 GitHub 或官网下载后，请使用同一发行版的 [SHA256SUMS](https://github.com/Sereinme/GNSScope/releases/download/v0.8.8/SHA256SUMS)。[独立验证程序](../../../scripts/verify_release.py)还会核对六个包的构建来源、标签、提交和工作流。下方[候选包表](#候选构建与校验值)只用于复查手动构建。
+六个正式包共 137,569,585 字节。请按下表核对官网下载的文件。[候选包](#候选构建与校验值)与正式包同名，校验值不同。macOS 13 及以上版本请按芯片选择 DMG。应用使用临时签名，未经 Apple 公证。Windows 包无发布者签名。Linux 需要 glibc 2.35 或更高版本及 Vulkan。
+
+| 正式下载 | 构建轮次 | 字节数 | SHA-256 |
+| --- | ---: | ---: | --- |
+| [GNSScope-v0.8.8-macos-arm64.dmg](https://github.com/Sereinme/GNSScope/releases/download/v0.8.8/GNSScope-v0.8.8-macos-arm64.dmg) | [1](https://github.com/Sereinme/GNSScope/actions/runs/52203920793/job/161431950038) | 25,552,768 | `44dee25d8c6af2afc2693636b1e28163e842f96b34ae8d1cb5e96634949846e7` |
+| [GNSScope-v0.8.8-macos-x86_64.dmg](https://github.com/Sereinme/GNSScope/releases/download/v0.8.8/GNSScope-v0.8.8-macos-x86_64.dmg) | [1](https://github.com/Sereinme/GNSScope/actions/runs/52203920793/job/161431950094) | 27,602,519 | `2dc65d34b09e1a9a596b457ccdc34a8c3671fe957b43fd13398b5c6128a59d87` |
+| [GNSScope-v0.8.8-windows-x86_64-setup.exe](https://github.com/Sereinme/GNSScope/releases/download/v0.8.8/GNSScope-v0.8.8-windows-x86_64-setup.exe) | [2](https://github.com/Sereinme/GNSScope/actions/runs/52203920793/job/161441949275) | 16,198,232 | `65b51a99a8be280edb2928a3db533d41ed68ccb55502090c1d51d6c5ab72e1dc` |
+| [GNSScope-v0.8.8-windows-x86_64-portable.zip](https://github.com/Sereinme/GNSScope/releases/download/v0.8.8/GNSScope-v0.8.8-windows-x86_64-portable.zip) | [2](https://github.com/Sereinme/GNSScope/actions/runs/52203920793/job/161441949275) | 20,581,259 | `263bb531a18fdfe8adde98f01c3213922e1cd0ac6e2f7542357b242ed83dd7e1` |
+| [GNSScope-v0.8.8-linux-x86_64.deb](https://github.com/Sereinme/GNSScope/releases/download/v0.8.8/GNSScope-v0.8.8-linux-x86_64.deb) | [1](https://github.com/Sereinme/GNSScope/actions/runs/52203920793/job/161431950039) | 20,746,892 | `85d8a1a96073079a504581e6623e057646b16e198ab5240b752f087a66b770fd` |
+| [GNSScope-v0.8.8-linux-x86_64.tar.gz](https://github.com/Sereinme/GNSScope/releases/download/v0.8.8/GNSScope-v0.8.8-linux-x86_64.tar.gz) | [1](https://github.com/Sereinme/GNSScope/actions/runs/52203920793/job/161431950039) | 26,887,915 | `53fbff25f444f4150cf9c681c4b7c7f5b034c9fc0827fe1131cfdd27012f8fc3` |
+| [SHA256SUMS](https://github.com/Sereinme/GNSScope/releases/download/v0.8.8/SHA256SUMS) | [2](https://github.com/Sereinme/GNSScope/actions/runs/52203920793/attempts/2) | 615 | `3a98391b8722ab1eecddc144b02744d0966c042fc870609542367c4d52f1c7bd` |
+
+All six public packages matched `SHA256SUMS` and the corresponding files in the four Actions archives byte for byte. The [read-only verifier](../../qa.md#release-verification) checked each package against the same [signed provenance statement](https://github.com/Sereinme/GNSScope/attestations). It covers all six packages and identifies the tag push, commit, GitHub-hosted runner and second attempt of the release workflow. The annotated Git tag itself is unsigned.
+
+Both macOS executables and the Linux executable matched the final candidate byte for byte. The Windows executable differed in 24 bytes confined to PE timestamps and the debug identifier. The bilingual READMEs and guides in the Windows ZIP and Linux packages matched the tagged files after line-ending normalization.
+
+### 官网与历史版本
+
+[官网部署](https://github.com/Sereinme/GNSScope/actions/runs/52209387280)完成后，按正式标签和实际发行数据重建站点，线上八页和 51 个静态文件与构建结果逐字节相同。在[中文](https://sereinme.github.io/GNSScope/zh/#downloads)和[英文](https://sereinme.github.io/GNSScope/#downloads)下载页切换 gh-proxy 和 GitHub 直连，七个链接同步切换，展开的六个 SHA-256 均与上表一致。从两条线路各下载七个文件，均与 GitHub API 返回的文件逐字节相同。
+
+在 390 和 1,440 像素宽的浏览器视口下，两种语言的首页、手册、教程和更新日志均无横向溢出。首页各有八张工作台截图，可切换、放大和关闭。手册各有 82 个参数行。中英文搜索“周号来源”“指定录制日期”“手动参考周”均跳转到对应行。切换语言后，[手册](https://sereinme.github.io/GNSScope/zh/guide/#pvt-settings)保留 PVT 章节，[更新日志](https://sereinme.github.io/GNSScope/zh/changelog/#v0.8.8)保留版本号。
+
+GitHub 公开正文与[标签中的发行说明](https://github.com/Sereinme/GNSScope/blob/v0.8.8/docs/releases/v0.8.8.md)一致，31 处链接涉及 23 个不同目标，均已核对。五个功能和修复 PR 的合并提交均在标签历史中。[与 0.8.7 的比较](https://github.com/Sereinme/GNSScope/compare/v0.8.7...v0.8.8)包含 24 个新增提交。
+
+更新日志收录 16 个版本。发布前的 15 个标签对象及其提交、15 份发行版的标识与正文、105 个下载资源的标识、时间、大小、地址和摘要保持不变。重新下载 15 份旧校验清单，逐一核对了 90 个包的摘要。另从 [0.8.5](https://github.com/Sereinme/GNSScope/releases/tag/v0.8.5) 下载全部七个文件，与发布前逐字节一致，六个安装包的来源验证均通过。
+
+## Stable app and recovery · 正式版复验与回退
+
+**标签源码。** 从 `v0.8.8` 单独导出 766 个文件，逐一核对 Git 对象后执行[源码与接收机检查](../../qa.md#choose-checks)。格式、Clippy、775 项 Rust 工作区测试和 112 项 Python 测试通过，官网另有 3 项单元测试通过。Python 跳过 0 项。Rust 默认忽略 61 项，其中 57 项已在冻结源码上单独通过，4 项缺少 [#11 的录制](https://github.com/Sereinme/GNSScope/issues/11)。
+
+CTTC 的 5 项实录检查、L1 动态仿真和 3 项 LS4 检查均通过。CTTC 与 LabSat 4 各跑串行、捕获并行、跟踪并行和两者并行四种模式。CTTC 每次定位 750 次，首次在 25.1 秒。LabSat 4 每次定位 63 次，首次在 47 秒。八次运行的有序观测、事件、定位和最终状态摘要均与冻结源码一致。复核 `data/` 下清单列出的 401 个文件，共 110,529,036,237 字节，SHA-256 全部匹配。另在 `data/qa/` 下归档并核对本次验收的 80 份测试输入，共 37,907,240,703 字节。
+
+**Apple 芯片 Mac 应用。** 在 macOS 27.3.1 arm64 上从[正式构建的 DMG](https://github.com/Sereinme/GNSScope/actions/runs/52203920793/job/161431950038)中复制应用，使用独立任务库完成 17 组、27 项[项目检查](../../qa.md#choose-checks)。可执行文件 SHA-256 为 `cb247403b124fcebd5dada6efd8ec81ea6588608ff64d745d49b7c358505f345`。最终候选、标签构建和公开下载的三份应用中，九个文件分别逐字节相同。三份 DMG 各通过 11 项断网启动检查，导出的 CSV 也相同。
+
+**界面与回放。** 逐一比对候选版与标签构建的 884 个原生场景，核对 466,745 个界面元素和 239,973 个无障碍节点。589 幅画面逐像素相同，另 295 幅的差异限于记录时间、测试路径及其提示框。另验 50 个中英文配置视图和 8 个周号来源视图。[配置对照](configuration.md)中的两张周号来源拼图与标签构建输出逐字节相同。
+
+**定位与导出。** 五种信号分别运行。85 份接收机 CSV 与最终候选版和 0.8.7 正式版相同。36 个实验导出文件与本地构建逐字节相同，实验对照共导出 11,544 行，已完成记录不变。
+
+| 检查 | 标签构建的结果 |
+| --- | --- |
+| [GPS L1 C/A 周号来源](configuration.md#定位历元与-utc) | LabSat 4 五次分析各得到 63 次定位。指定日期、手动周号和测试 INI 锁定时间得到相同的 UTC。CTTC 原始 RINEX 2 与按相同记录重排的 RINEX 3 各得到 51 次定位。时间来源冲突时保留位置和周内秒。 |
+| GPS L1C 与北斗 B1I | L1C 动态仿真得到 18 次定位。Skydel 仿真核对 600 个历元和 72 帧 CNAV-2，时标冲突时无定位。上海、芬兰 B1I 天空实录分别定位 99 和 184 次。 |
+| GPS L2C | 核对 549 个历元、4,392 行，每行比较 48 个字段，33 项负例均被拒绝。S4 独立核对 64 帧、2,672 条伪距，复算 334 次定位。 |
+| GPS L5 | 天空实录在默认严格策略下无定位，研究与 L1 参考策略各定位 167 次。健康信号静态与动态仿真在严格策略下分别定位 85、115 次。29 种归档故障场景通过完整性检查。 |
+
+**整段录制与仿真。** LabSat 4 格式的 L1 C/A、L2C 和 L5 仿真分别定位 251、700 和 790 次。L1 C/A 的 1,018 个带定位解的快照新增截断周 `142`，其余定位字段和候选解均与 0.8.7 一致。L2C 的 LS4 与解包数据导出相同。另用 TEX-CUP 的 L2C 实录核对 1,500 个历元，其中 934 次定位均可匹配参考轨迹。离线回放后导出的 10,481 行与首次处理和 0.8.7 的导出相同。
+
+严格策略下，200 秒 L5 仿真的 790 次定位中有 789 次可按相对时间匹配位置真值。另用 300 秒健康 L5 仿真得到 1,405 次定位，均有对应真值。两组历元 CSV、电文、事件与历元归档记录均与 0.8.7 逐字节相同。用 Python 3.9.6 和 3.12.16 分别[复算误差](../../../scripts/l5_accuracy.py)，同一解释器下新旧两版结果完全一致。解释器之间的三项最大误差各相差一个浮点末位，均方根误差相同。
+
+### 更新器与任务库
+
+**Windows 安装版。** 在 0.8.7 的独立工作区上分别执行旧版和新版更新命令。两次都在含中文、空格与 `&` 的原目录内只打开一个 0.8.8 工作台，退出码为 0，重启后恢复原记录、回放位置和设置。安装程序写入的可执行文件与便携 ZIP 中的程序相同，桌面和开始菜单的快捷方式均指向新程序及其图标。便携版仍需手动更新。
+
+**Mac 在线检查。** 用 0.8.7 和 0.8.8 公开应用的隔离副本分别检查两条线路。旧版均识别 0.8.8，开始下载后取消可再次下载。GitHub 线路显示更新摘要，gh-proxy 的校验清单不含摘要。新版均提示没有更新的正式版。另用 0.8.7 更新器测试两条线路的下载、完整性校验和校验清单回退，得到相同的 arm64 DMG 摘要。本机访问 GitHub 时使用系统 HTTPS 代理。
+
+**换包与回退。** 在 0.8.7 更新器源码上附加隔离测试，使用 GitHub 公开发行信息、六个包和签名来源证明。中英文、深浅主题、两种窗口尺寸共八个组合都完整显示 191 字符的摘要。六个包均通过选择和来源检查。模拟新程序启动失败后恢复 0.8.7，正常升级重启后保留 G16 和 4.100 秒游标。首次并行检查时本地脚本为两项检查分配了同一个日志文件，换包测试未启动。分开日志后重新执行，在线检查和换包测试均通过。
+
+**预设兼容。** 两个正式版共启动 23 次，17 项预设读写对照与候选验收相同。旧版正确拒绝 B1I 和 L1C 的两份版本 17 预设、手动周号的版本 18 预设及录制日期的版本 19 预设。L2C 和 L5 的六份预设可双向交换。
+
+**任务库恢复。** 从 0.8.7 的两份任务库副本升级。V01 的 5 条记录和 2 项排队任务、V02 的 1 条记录和 1 项排队任务均保留。两份库各自的 6 个 L5 归档文件保持不变。重启均恢复到第 2 个历元，可分别跳至第 300、10 个历元。另在原始录制离线时用两套备份恢复，旧版回到第 2/10 个历元，新版能查看原记录并恢复 V03 至第 24/24 个历元。离线导出的 CSV 与备份前相同。[备份和回退操作](../../../GUIDE.zh-CN.md#备份与回退)
 
 ## Final candidate · 最终候选版
 

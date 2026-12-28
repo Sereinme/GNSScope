@@ -784,7 +784,7 @@ forms of the handoff and checks the running executable and saved workspace.
 
 An installer launch failure triggers a restart with a recovery notice and
 **Official download** in Updates. See the [platform checks](validation/0.8.3/README.md#stable-updates)
-and the [0.8.7 upgrade and recovery checks](validation/0.8.7/README.md#stable-app-and-recovery--正式版复验与回退).
+and the [0.8.8 upgrade and recovery checks](validation/0.8.8/README.md#stable-app-and-recovery--正式版复验与回退).
 
 ### Opening a saved run
 
