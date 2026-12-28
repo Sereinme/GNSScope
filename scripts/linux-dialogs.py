@@ -132,7 +132,8 @@ def shot(name,stable=False):
     if stable:
         # AT-SPI publishes the destination before the compositor finishes painting it.
         # Park the pointer outside the application to exclude hover and tooltip changes.
-        seat.move(1755 if out=='HEADLESS-2' else 15,15)
+        if name not in ('blank','first','confirm','cleared'):
+            seat.move(1755 if out=='HEADLESS-2' else 15,15)
         pump(.35)
         end=time.monotonic()+14
         last=None
@@ -173,6 +174,7 @@ def snapshot():
         focused=states.contains(Atspi.StateType.FOCUSED)
         if name or key or focused:
             items.append(dict(key=key,name=name,role=node.get_role_name(),enabled=states.contains(Atspi.StateType.ENABLED),
+                              checked=states.contains(Atspi.StateType.CHECKED),selected=states.contains(Atspi.StateType.SELECTED),
                               focusable=states.contains(Atspi.StateType.FOCUSABLE),focused=focused))
         for child in children(node): visit(child,depth+1)
     for node in children(Atspi.get_desktop(0)):
@@ -440,6 +442,9 @@ def run():
 log('version',system=call('lsb_release','-ds'),version=call('dpkg-query','-W','gnsscope'))
 seat=TestSeat()
 call('dbus-update-activation-environment','WAYLAND_DISPLAY','XDG_CURRENT_DESKTOP','XDG_RUNTIME_DIR','XDG_CONFIG_HOME','XDG_SESSION_TYPE','GDK_BACKEND','LANG')
+if os.environ['QA_MODE']=='reduced':
+    call('gsettings','set','org.gnome.desktop.interface','enable-animations','false')
+    assert call('gsettings','get','org.gnome.desktop.interface','enable-animations')=='false'
 call('gdbus','call','--session','--dest','org.a11y.Bus','--object-path','/org/a11y/bus','--method','org.freedesktop.DBus.Properties.Set','org.a11y.Status','IsEnabled','<true>')
 import gi
 gi.require_version('Gtk','3.0')
@@ -448,6 +453,11 @@ from gi.repository import Gtk,Gdk,GLib,Atspi
 Atspi.init()
 portal=call('gdbus','introspect','--session','--dest','org.freedesktop.portal.Desktop','--object-path','/org/freedesktop/portal/desktop')
 assert 'org.freedesktop.portal.FileChooser' in portal
+animations=call('gsettings','get','org.gnome.desktop.interface','enable-animations')
+setting=sp.run(['gdbus','call','--session','--dest','org.freedesktop.portal.Desktop','--object-path','/org/freedesktop/portal/desktop','--method','org.freedesktop.portal.Settings.Read','org.gnome.desktop.interface','enable-animations'],capture_output=True,text=True,timeout=8)
+log('animation-setting',local=animations,portal=setting.stdout.strip(),err=setting.stderr.strip()[:150])
+assert animations==('false' if os.environ['QA_MODE']=='reduced' else 'true')
+if setting.returncode==0:assert animations in setting.stdout
 l2=fixture('实测界面 L2C.dat',10230000,1227600000,818400)
 l5=fixture('文件 L5.dat',30690000,1176450000,2455200)
 odd=fixture('奇数 L2C.dat',10230000,1227600000,818399)

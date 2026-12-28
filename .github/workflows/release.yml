@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [default, gpu, refresh]
+        mode: [default, gpu, refresh, reduced, x11, control]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -34,22 +34,41 @@ jobs:
         with:
           name: gnsscope-linux-x86_64
           github-token: ${{ github.token }}
-          run-id: 52241275313
+          run-id: ${{ matrix.mode == 'control' && '52252263572' || '52258379949' }}
           path: ${{ runner.temp }}/candidate
-      - name: Verify the two Linux packages and prepare Wayland, AT-SPI and GTK
+      - uses: actions/checkout@v4
+        if: matrix.mode == 'x11'
+        with:
+          ref: 3c97ef1e3b0be3abae766ec5325cfce5f98bd65c
+          path: x11
+          persist-credentials: false
+          sparse-checkout: scripts
+      - name: Verify both packages and prepare the compositor, AT-SPI and GTK
+        env:
+          QA_MODE: ${{ matrix.mode }}
         shell: bash
         run: |
           mkdir "$RUNNER_TEMP/picker"
           cd "$RUNNER_TEMP/candidate"
-          echo '20803e1cd1a1254ec9c9576a1bb226924861d88edae32d23264ed229e87be38e  GNSScope-v0.8.9-linux-x86_64.deb' | sha256sum -c -
-          echo '4791e1cd5358985875fc9218e1f17b7038ed0c8899f03ff71ccc8e7306bf171d  GNSScope-v0.8.9-linux-x86_64.tar.gz' | sha256sum -c -
+          if [[ "$QA_MODE" == control ]]; then
+            deb=1645af2edd57af1f10ec826cb0981a6639d57b47023176f728346095756e43d3
+            archive=64d4515bfb669f4246e7c03353420911ac24e03a78260f610bd888fc3e7d25b1
+            exe=4cf42556e5d51ac121b7cc7a55dab6af0c23dafb493f07ac113751df5526a300
+          else
+            deb=73380e763736039306f3d762e9ef9d32c3d1486ff1ca53e6f192078a894aebe1
+            archive=186467ac7634e1543bb6e248d746272c306b35ac3f93f1a709b2c1d92192f142
+            exe=b53e360fedb345357e5f6ade17ee3ef1b6cba6611c69b5c9a46eb04204a40d6b
+          fi
+          echo "$deb  GNSScope-v0.8.9-linux-x86_64.deb" | sha256sum -c -
+          echo "$archive  GNSScope-v0.8.9-linux-x86_64.tar.gz" | sha256sum -c -
           tar -xzf GNSScope-v0.8.9-linux-x86_64.tar.gz
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ./GNSScope-v0.8.9-linux-x86_64.deb sway grim libxkbcommon-tools wl-clipboard dbus-daemon \
             at-spi2-core python3-gi python3-pyatspi gir1.2-gtk-3.0 xdg-desktop-portal xdg-desktop-portal-gtk \
+            dconf-cli gsettings-desktop-schemas xvfb xauth openbox xdotool dbus-x11 \
             x11-utils fonts-noto-cjk libxkbcommon-x11-0 libvulkan1 mesa-vulkan-drivers libgl1-mesa-dri
           cmp GNSScope-0.8.9/bin/gnsscope /usr/bin/gnsscope
-          echo '7d8e705705ad1430a6ba9d4645f9f74eff8dda080509b337818fcebc1e3f9115  /usr/bin/gnsscope' | sha256sum -c -
+          echo "$exe  /usr/bin/gnsscope" | sha256sum -c -
       - name: Test the installed app in an isolated desktop session
         env:
           GNSSCOPE_TEST_HOST: ${{ runner.environment }}
@@ -62,11 +81,17 @@ jobs:
           mkdir -m 700 "$XDG_RUNTIME_DIR"
           mkdir -p "$XDG_CONFIG_HOME/xdg-desktop-portal"
           printf '[preferred]\ndefault=gtk\n' > "$XDG_CONFIG_HOME/xdg-desktop-portal/portals.conf"
-          dbus-run-session -- /usr/bin/python3 -u -B scripts/wayland-session.py
+          if [[ "$QA_MODE" == x11 ]]; then
+            echo 'f6178a3aa12542af2b70b939d41adb1a1440349157973509227e7a1504b4eeda  x11/scripts/linux-dialogs.py' | sha256sum -c -
+            export XDG_SESSION_TYPE=x11 GDK_BACKEND=x11 RUNE_GPU_LOG=1
+            xvfb-run -a -s '-screen 0 1740x1060x24' dbus-run-session -- /usr/bin/python3 -u -B x11/scripts/linux-dialogs.py
+          else
+            dbus-run-session -- /usr/bin/python3 -u -B scripts/wayland-session.py
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: wayland-picker-${{ matrix.mode }}
+          name: ${{ matrix.mode == 'x11' && 'linux-picker' || format('wayland-picker-{0}', matrix.mode) }}
           path: |
             ${{ runner.temp }}/picker/*.jsonl
             ${{ runner.temp }}/picker/*.log
