@@ -125,10 +125,34 @@ def pump(seconds):
         time.sleep(.01)
 
 
-def shot(name):
+def shot(name,stable=False):
     w=current()
     out='HEADLESS-2' if w and w['rect']['x']>=1740 else 'HEADLESS-1'
-    call('grim','-o',out,'-s','2' if out=='HEADLESS-2' else '1',root/(name+'.png'))
+    args=['grim','-o',out,'-s','2' if out=='HEADLESS-2' else '1','-']
+    if stable:
+        # AT-SPI publishes the destination before the compositor finishes painting it.
+        # Park the pointer outside the application to exclude hover and tooltip changes.
+        seat.move(1755 if out=='HEADLESS-2' else 15,15)
+        pump(.35)
+        end=time.monotonic()+14
+        last=None
+        repeats=0
+        hashes=[]
+        while True:
+            data=sp.check_output(args,timeout=6)
+            hashes.append(hashlib.sha256(data).hexdigest())
+            repeats=repeats+1 if last==data else 0
+            if repeats==2:break
+            last=data
+            if time.monotonic()>end:
+                (root/(name+'-unstable.png')).write_bytes(data)
+                raise RuntimeError(('unstable surface',name,hashes))
+            pump(.35)
+        log('stable',stage=name,frames=hashes)
+        assert workbench()
+    else:
+        data=sp.check_output(args,timeout=6)
+    (root/(name+'.png')).write_bytes(data)
     log('surface',stage=name,output=out,windows=[{k:n.get(k) for k in ('name','app_id','shell','pid','rect','focused','id')} for n in windows()])
 
 
@@ -174,7 +198,10 @@ def stage(name,check):
         ok=matched and current==last
         last=current if matched else None
         if ok or time.monotonic()>=end:
-            shot(name)
+            stable=ok and name not in ('blocked','saved')
+            shot(name,stable)
+            if stable:
+                assert [n for n in snapshot()[0] if n['role']!='tool tip']==current,name
             log('tree',stage=name,matched=bool(ok),count=len(items),focus=[n['key'] for n in items if n['focused']],apps=apps,items=items)
             assert ok,(name,sorted(keys)[:50],sorted(names)[:50])
             return items
@@ -328,14 +355,16 @@ def run():
     log('opened',title=active(),geometry=current()['rect'])
     sway('[pid='+str(app.pid)+'] floating enable, border none, resize set width 1568 px height 900 px, move position center')
     ready=lambda s,n: 'launch-screen' not in s and 'Replay · Complete' in n and 'T + 4.000 s' in n
+    def roundtrip(name,check):
+        for output in (2,1):
+            sway('move container to output HEADLESS-'+str(output))
+            sway('focus output HEADLESS-'+str(output))
+            wait(workbench,'return to moved window')
+            pump(1)
+            assert (current()['rect']['x']>=1740)==(output==2)
+            stage(name+'-display-'+str(output),check)
     stage('replay',ready)
-    for output in (2,1):
-        sway('move container to output HEADLESS-'+str(output))
-        sway('focus output HEADLESS-'+str(output))
-        wait(workbench,'return to moved window')
-        pump(1)
-        assert (current()['rect']['x']>=1740)==(output==2)
-        stage('replay-display-'+str(output),ready)
+    roundtrip('replay',ready)
     dialog('cancel')
     stage('replay-cancel',ready)
     dialog('cancel-save',save=True)
@@ -369,6 +398,7 @@ def run():
     stage('first',good(l2,'GPS-L2C'))
     dialog('change-cancel')
     stage('change-cancel',good(l2,'GPS-L2C'))
+    roundtrip('draft',good(l2,'GPS-L2C'))
     dialog('replace',l5)
     stage('replace',good(l5,'GPS-L5'))
     for label,p,reason in [('odd-iq',odd,'complete IQ pairs'),('wrong-file',l2.with_suffix('.ini'),'beside the INI')]:
