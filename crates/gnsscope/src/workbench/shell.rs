@@ -168,6 +168,8 @@ pub(super) fn view(
                 s.run_menu = None;
             }
         })
+        // Even a file-type check on drag hover can wait for a disconnected
+        // volume. The recording worker checks regular files after the drop.
         .on_drop_files(|s: &mut State, paths, tx| {
             s.dragging = false;
             if s.run_menu.is_some() || s.shortcuts {
@@ -199,7 +201,6 @@ pub(super) fn view(
                 );
             }
         })
-        .accepts_files(|p| p.is_file())
         .on_drop_hover(|s: &mut State, over, _| {
             s.launch = None;
             s.dragging = over && s.run_menu.is_none() && !s.shortcuts;
@@ -1230,7 +1231,9 @@ fn footer(
                 .key("run-status")
                 .role("status"),
         );
-    if window_width >= 760. && (feedback.is_none() || window_width >= 960.) {
+    // During selection or reset these may still be the previous file's values.
+    let waiting = matches!(s.selection, Selection::Draft) && s.waiting_for_recording();
+    if !waiting && window_width >= 760. && (feedback.is_none() || window_width >= 960.) {
         line = line
             .child(el().size(1., 13.).fill(t.separator))
             .child(literal(settings.signal.title(), UI_DETAIL, t.ink).key("run-signal"))

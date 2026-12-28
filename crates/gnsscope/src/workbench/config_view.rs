@@ -4,7 +4,7 @@ use super::{
     activate_button, activate_choice, button, icon_button, label, literal, readout_row,
     scroll_pane, segment_bar, text_segment,
 };
-use crate::config::{Draft, Field, L5Policy, ProfileGrid, Settings, Signal};
+use crate::config::{Field, L5Policy, ProfileGrid, Settings, Signal};
 use crate::receiver::Source;
 use crate::{Outcome, Selection, State, i18n};
 use gnss_core::{acquisition::SearchProfile, io::IqFormat, receiver::CnavQuality};
@@ -36,11 +36,20 @@ pub(super) fn view(state: &State, t: Theme, draft_visible: bool) -> El {
     let mut footer = None;
     let mut real_if = None;
     if editing {
-        let validation = state.draft.file_settings(state.draft_path.as_deref());
+        let validation = state.recording_details().map(|(settings, _)| settings);
         if state.draft.format.is_real() {
             real_if = validation.as_ref().ok().map(super::draft::RealIf::check);
         }
         header = header.child(draft_header(state, t, draft_visible));
+        if state.waiting_for_recording() {
+            return col()
+                .transition(rune::Transition::none())
+                .min_h(0.)
+                .grow(1.)
+                .child(header)
+                .child(content.grow(1.))
+                .child(draft_footer(state, t, validation.err()));
+        }
         content = content.child(signal_selector(state, t));
         footer = Some(draft_footer(state, t, validation.err()));
     } else {
@@ -561,11 +570,7 @@ fn draft_header(state: &State, t: Theme, draft_visible: bool) -> El {
                         false,
                     ),
                     |s, tx| {
-                        s.draft = Draft::default();
-                        if let Some(path) = &s.draft_path {
-                            s.draft.select_file(path);
-                        }
-                        s.draft_error = None;
+                        s.reset_recording();
                         tx.scroll_to_instant("draft-scroll", 0., 0.);
                     },
                 )),
@@ -585,13 +590,14 @@ fn draft_header(state: &State, t: Theme, draft_visible: bool) -> El {
             .truncate_middle()
             .help_when_truncated(source),
         );
-    if state.draft.has_metadata() {
+    if !state.waiting_for_recording() && state.draft.has_metadata() {
         header =
             header.child(label(state.draft.recording_label(), SECONDARY, t.quiet).px(RELATED_GAP));
     }
     if !draft_visible {
         header = if state.draft_path.is_some() {
-            header.child(super::draft::file_actions(t))
+            // The INI label can arrive one frame after the controls gain focus.
+            header.child(super::draft::file_actions(t).key("draft-file-actions"))
         } else {
             header
                 .child(
@@ -921,10 +927,13 @@ fn draft_footer(state: &State, t: Theme, validation_error: Option<String>) -> El
         .key("draft-footer")
         .padding(RELATED_GAP)
         .gap(RELATED_GAP);
-    if state.draft.options.signal == Signal::L1 {
+    if !state.waiting_for_recording() && state.draft.options.signal == Signal::L1 {
         footer = footer.child(examples(t));
     }
-    if state.draft.options.l5() && !state.draft.options.l5_health_policy.strict() {
+    if !state.waiting_for_recording()
+        && state.draft.options.l5()
+        && !state.draft.options.l5_health_policy.strict()
+    {
         footer = footer.child(
             literal(
                 state.ui.language.choose(
@@ -940,8 +949,13 @@ fn draft_footer(state: &State, t: Theme, validation_error: Option<String>) -> El
         );
     }
     if let Some(error) = validation_error.or_else(|| state.draft_error.clone()) {
+        let ink = if state.inspection.checking() {
+            t.muted
+        } else {
+            t.danger
+        };
         footer = footer.child(
-            label(error, SECONDARY, t.danger)
+            label(error, SECONDARY, ink)
                 .px(RELATED_GAP)
                 .key("draft-error")
                 .role("status")

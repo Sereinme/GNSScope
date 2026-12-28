@@ -88,6 +88,7 @@ impl State {
         self.remember("pending", self.queue.clone());
     }
     pub(super) fn reset_cursor(&mut self) {
+        self.inspection.cancel_submission();
         self.reset_workspace();
         self.retire_replay();
         self.reset_research();
@@ -228,7 +229,7 @@ impl State {
         self.paused = false;
         self.pause_flag = pause.clone();
         self.cancellation = Some(cancel.clone());
-        self.total_samples = sample_count(&source, settings);
+        self.total_samples = 0;
         self.source = Some(source.clone());
         self.active_settings = settings;
         self.status = Status::Running;
@@ -253,6 +254,8 @@ impl State {
         let result = std::thread::Builder::new()
             .name("gnsscope-receiver".into())
             .spawn(move || {
+                let total = sample_count(&source, settings);
+                handle.update(move |s, _| s.total_samples = total);
                 let mut processed = 0;
                 let mut delivered = 0;
                 let mut report = Instant::now();
@@ -958,6 +961,7 @@ mod tests {
             ),
         ] {
             s.draft_path = Some(path.clone());
+            s.reset_recording();
             s.draft.select_signal(signal);
             for (field, value) in Field::CNAV.into_iter().zip(inputs) {
                 s.draft.inputs[field as usize] = TextEdit::new(value);

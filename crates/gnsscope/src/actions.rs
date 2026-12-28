@@ -449,6 +449,7 @@ fn observations_csv(run: &Run, settings: Settings, source: &str, keyed: bool) ->
 }
 
 pub(super) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
+    s.refresh_recording();
     let resumed = s.resume_latest_view();
     if resumed {
         s.save_workspace();

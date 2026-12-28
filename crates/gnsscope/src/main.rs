@@ -15,6 +15,7 @@ mod preferences;
 mod presentation;
 mod projects;
 mod receiver;
+mod recording;
 mod replay;
 mod research;
 mod telemetry;
@@ -100,6 +101,7 @@ struct UnfinishedDraft {
     draft: Draft,
     path: Option<PathBuf>,
     error: Option<String>,
+    inspection: recording::Inspection,
 }
 
 impl Replay {
@@ -118,6 +120,8 @@ struct State {
     draft: Draft,
     draft_path: Option<PathBuf>,
     draft_error: Option<String>,
+    inspection: recording::Inspection,
+    recording_reads: Arc<()>,
     unfinished: Vec<UnfinishedDraft>,
     active_settings: Settings,
     cancellation: Option<Arc<AtomicBool>>,
@@ -228,6 +232,8 @@ impl Default for State {
             draft: Draft::default(),
             draft_path: None,
             draft_error: None,
+            inspection: Default::default(),
+            recording_reads: Arc::default(),
             unfinished: Vec::new(),
             active_settings: Settings::default(),
             cancellation: None,
@@ -421,12 +427,14 @@ impl State {
     }
 
     fn set_aside_draft(&mut self) {
+        self.inspection.cancel_submission();
         let draft = std::mem::take(&mut self.draft);
         if self.draft_path.is_some() || draft.differs_from(&self.draft) {
             self.unfinished.push(UnfinishedDraft {
                 draft,
                 path: self.draft_path.take(),
                 error: self.draft_error.take(),
+                inspection: std::mem::take(&mut self.inspection),
             });
         }
     }
@@ -446,6 +454,7 @@ impl State {
         self.draft = saved.draft;
         self.draft_path = saved.path;
         self.draft_error = saved.error;
+        self.inspection = saved.inspection;
         self.focus_draft(tx);
     }
 
@@ -472,47 +481,12 @@ impl State {
         let settings = self.shown_settings();
         self.open_draft();
         self.draft = Draft::new(settings, format);
-        if let Some(path) = &self.draft_path {
-            self.draft.bind_recording(path);
-        }
+        self.inspect_recording(recording::Operation::Copy);
     }
 
     fn start_demo(&mut self) {
         if matches!(self.selection, Selection::Draft) {
             self.start(Source::Demo, demo::settings());
-        }
-    }
-
-    fn start_file(&mut self) {
-        if let Some(path) = self.draft_path.clone() {
-            self.start_draft(Source::File {
-                path,
-                format: self.draft.format,
-            });
-        }
-    }
-
-    fn start_draft(&mut self, source: Source) {
-        if !matches!(self.selection, Selection::Draft) {
-            return;
-        }
-        match self.draft.settings() {
-            Ok(settings) => {
-                if let Source::File { path, format } = &source
-                    && let Err(error) = Draft::validate_file(path, settings, *format)
-                {
-                    self.draft_error = Some(error);
-                    return;
-                }
-                if self.start(source, settings) {
-                    // Starting and enqueueing both consume this draft. Its settings are
-                    // now owned by the job and can be copied back explicitly.
-                    self.draft = Draft::default();
-                    self.draft_path = None;
-                    self.draft_error = None;
-                }
-            }
-            Err(error) => self.draft_error = Some(error),
         }
     }
 
@@ -540,15 +514,16 @@ impl State {
         if self.draft_path.as_ref().is_some_and(|old| *old != path) {
             self.draft.options.l5_health_policy = Default::default();
         }
-        self.draft.select_file(&path);
         self.draft_path = Some(path);
         self.draft_error = None;
         self.panels.calendar = None;
         self.panels.config_menu_open = false;
+        self.inspect_recording(recording::Operation::Select);
         self.focus_draft(tx);
     }
 
     fn open_file(&mut self, tx: &mut Tx) {
+        self.inspection.cancel_submission();
         let options = FileDialogOptions {
             title: i18n::translated(self.ui.language, "Choose IQ or real recording"),
             ..Default::default()

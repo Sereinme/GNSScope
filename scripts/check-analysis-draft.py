@@ -194,6 +194,9 @@ def check(binary, root, baseline=False):
                 if not baseline:
                     for stage, path in [('blank', None), ('l1', L1), ('l5', L5), ('final', L2)]:
                         verify(shots[stage], path, lang == 'zh')
+                        picker = 'open-iq' if path or width < 1080 else 'choose-data'
+                        require(ui.screen(shots[stage])[picker]['focused'],
+                                f'{name}-{width} {stage}: recording check moved focus away from {picker}')
     if not baseline:
         edits(app)
     require(ui.table(app.db) == {}, 'Draft operations created run history')

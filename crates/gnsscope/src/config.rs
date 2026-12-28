@@ -885,6 +885,7 @@ impl Field {
 mod components;
 mod labsat;
 mod week;
+pub(crate) use labsat::RecordingInfo;
 pub(crate) use week::{RecordingTime, WeekMode, date_week};
 const SAMPLE_RATE_KSPS: std::ops::RangeInclusive<usize> = 1_023..=24_000;
 

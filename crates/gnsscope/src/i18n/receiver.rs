@@ -149,6 +149,10 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
             "已载入模板，请核对采样格式和采样率"
         }
         "Recording check" => "录制文件检查",
+        "Checking recording…" => "正在检查录制文件…",
+        "Cannot check recording. Use “Change file” to retry." => {
+            "无法检查录制文件，请点「更换文件」重试。"
+        }
         "Load preset…" => "载入模板…",
         "Save preset…" => "保存模板…",
         "File not found. Use “Change file”." => "找不到录制文件，请点「更换文件」。",

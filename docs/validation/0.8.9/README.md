@@ -1,6 +1,6 @@
 # 0.8.9 开发验证
 
-[选择录制和管理草稿](#选择录制和管理草稿) · [录制文件移走后](#录制文件移走后) · [信号选择](#信号选择) · [专用视图与卫星表](receivers/README.md) · [键盘、回放与实验对照](focus/README.md) · [官网导航与触控](pages/README.md)
+[选择录制和管理草稿](#选择录制和管理草稿) · [等待录制检查](#等待录制检查) · [录制文件移走后](#录制文件移走后) · [信号选择](#信号选择) · [专用视图与卫星表](receivers/README.md) · [键盘、回放与实验对照](focus/README.md) · [官网导航与触控](pages/README.md)
 
 ## 整窗走查
 
@@ -27,6 +27,25 @@
 | English, dark, L2C | [Folder icon and single option](before-recording.png) | [Change file, clear draft and read-only signal](../../screenshots/v089/recording.png) |
 
 左栏、命令面板和快捷键均进入空白页。新建会暂存本窗口内尚未提交的编辑，包括未选文件时在其他信号编辑器中输入的无效文本。入队和启动会提交该草稿。继续或清空时只处理所示的一份。清空确认默认聚焦取消，按 Esc 返回原按钮。取消换文件会保留文件名、参数、模式和焦点。重置参数会重读原文件的元数据。更换录制后，手填值或模板与 INI 冲突时禁止开始分析。
+
+## 等待录制检查
+
+在 macOS 27.3.1 arm64 上，从 `903987f` 的 L2C CM 历史记录（G28，5482 / 5482）复制草稿时，工作台曾停止响应。两次独立采样各有 158 / 158 个主线程样本停在查找配对 INI 的 `read_dir` 内。系统为何没有返回仍未确定，见 [#382](https://github.com/Sereinme/GNSScope/issues/382)。修复后用同一任务库的副本再次复制，确认配对 INI、GPS-L2C、10.230 Msps 和 CM 单星诊断。打开系统选择器后取消，前后 125 个系统辅助功能元素一致。
+
+下表使用同一份 `File_L2C.dat`。左列在独立测试构建中用命名管道暂停后台读取，右列使用正常签名开发包。两列分别启动并截取同尺寸窗口。读取期间保留文件名、更换和清空操作，隐藏模板、配置和底栏的信号与采样率。配置栏和工作区均禁止提交。
+
+| 场景 | 等待读取 | 检查完成 |
+| --- | --- | --- |
+| 中文浅色，540 × 520 | [更换和清空](inspection/zh-light-540-waiting.webp) | [L2C 配置](inspection/zh-light-540-ready.webp) |
+| 中文浅色，1568 × 900 | [检查提示](inspection/zh-light-1568-waiting.webp) | [配对 INI 和采样率](inspection/zh-light-1568-ready.webp) |
+| 英文深色，540 × 520 | [Change file and clear draft](inspection/en-dark-540-waiting.webp) | [L2C configuration](inspection/en-dark-540-ready.webp) |
+| 英文深色，1568 × 900 | [Checking recording](inspection/en-dark-1568-waiting.webp) | [Paired INI and sample rate](inspection/en-dark-1568-ready.webp) |
+
+- 中文实机窗口中连续重置，四个 `gnsscope-recording` 线程各有 167 / 167 个样本停在管道读取，主线程仍处理窗口事件。第五次请求显示重试提示。释放旧请求后，重置恢复正确的信号和采样率。再次阻塞并确认清空，迟到结果未改变空白页的 224 个系统元素。
+- 英文窗口在等待时新建并继续草稿，更换文件后取消，前后 83 个系统元素一致。提交复查时切换草稿再切回，放行旧提交后仍为原来的 125 个元素，没有启动或入队。两个窗口都在读取尚未放行时正常关闭。两份隔离库及正常包的库各有四条记录，逐行摘要未变，队列为空，SQLite 完整性检查通过。
+- 正常开发包与 `903987f` 对照，45 张草稿截图逐字节相同，142 份控件树中的 42,826 个元素目标位置和焦点一致。新增文件操作分组稳定窄窗焦点。125%、150%、200% 下另测 132 张截图和 732 份控件树，截图相同，无布局告警。物理显示器移动与真实拖放分别由 [#87](https://github.com/Sereinme/GNSScope/issues/87) 和 [#86](https://github.com/Sereinme/GNSScope/issues/86) 跟踪。
+
+用 `cargo test --release --locked -p gnsscope recording::tests` 复验并发上限、迟到结果、提交复查、文件恢复和成对拖入 `.LS4` 与 INI。七项测试连续运行 40 轮通过。测试中的模拟结果在读取线程释放名额后交付，避免测试自身抢占下一次请求的名额。正常包不包含命名管道入口。
 
 ## 录制文件移走后
 
@@ -68,6 +87,10 @@ python3 -B scripts/qa.py source desktop history l1-clock l2c-full ls4 l5 l5-arch
 | 0.8.9 草稿和信号选择开发构建 | `e077b9083980745259ed3c002163421dbfbb2c28929264c24aaf7abec84c5141` |
 | 0.8.9 文件移走复现包 `9b12354` | `f15815274404fb222af928028dcccea8feedb2f8280ca6a879719064a0a27b03` |
 | 0.8.9 文件移走修复包 | `87b245bd0a24dbc60110ecf0de9576be6b6214d40f19ebcfafb166c7a3668af2` |
+| 0.8.9 录制检查修复包 | `677b0019ed56529a454d76657fdf364e1fd045951a0b428a25d65c12cd229577` |
+| 0.8.9 仅用于模拟读取阻塞的测试包 | `4101f7f55482696a3eeb95fa7d1b0a984c4f51ed18751a9fe5a8c6dda051995f` |
+
+录制检查修复后，Rust 工作区 796 项、Python 115 项、格式和 Clippy 通过。Rust 默认忽略 61 项，Python 无跳过。另行通过 CTTC 5 项、原生 LS4 配对 3 项和 L1 动态 1 项。CTTC 和 LabSat 4 的八组串并行结果与正式 0.8.8 一致。[#11](https://github.com/Sereinme/GNSScope/issues/11) 缺少 2023 年 6 月录制，四项用例未执行。正常开发包通过启动检查 11 项和原生渲染 884 项。与 `903987f` 对照，467,502 个元素的目标位置和焦点一致，589 张截图逐字节相同。其他场景含随执行时间变化的记录时间和悬停提示。
 
 最初的草稿和信号选择开发构建通过启动检查 11 项、Rune 原生渲染 866 项，以及历史、队列、回放、实验导出、三组 LS4 配对和 L5 归档检查。`source` 通过 Rust 700 项、Python 112 项、格式和 Clippy，Rust 默认忽略 14 项，Python 无跳过。
 

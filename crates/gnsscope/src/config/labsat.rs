@@ -19,21 +19,82 @@ fn recording_size(path: &Path) -> Result<u64, String> {
     }
 }
 
-#[derive(Clone, Copy)]
+/// One filesystem observation. Applying it to the editor and rendering the
+/// recording check must not open the directory or read the INI again.
+#[derive(PartialEq)]
+pub(crate) struct RecordingInfo {
+    size: Result<u64, String>,
+    metadata: Option<Metadata>,
+    time: Option<RecordingTime>,
+}
+
+impl RecordingInfo {
+    pub(crate) fn read(path: &Path) -> Self {
+        let size = recording_size(path);
+        let (metadata, time) = if size.is_ok() {
+            Metadata::adjacent(path).unwrap_or_default()
+        } else {
+            (None, None)
+        };
+        Self {
+            size,
+            metadata,
+            time,
+        }
+    }
+
+    pub(crate) fn refresh(path: &Path) -> Self {
+        // Only native LS4 files need a fresh layout check for the size readout.
+        // Ordinary INIs are applied on selection/reset, then rechecked on submit.
+        if LabSat4::packed(path) {
+            return Self::read(path);
+        }
+        Self {
+            size: recording_size(path),
+            metadata: None,
+            time: None,
+        }
+    }
+
+    pub(crate) fn validate(
+        &self,
+        path: &Path,
+        settings: Settings,
+        format: IqFormat,
+    ) -> Result<(), String> {
+        let size = self.size.clone()?;
+        let mut draft = Draft::new(settings, format);
+        draft.bind_info(self);
+        if let Some(error) = draft.input_error() {
+            return Err(error);
+        }
+        if settings.l1ca()
+            && settings.week_mode() == WeekMode::Auto
+            && draft.detected_time != settings.recording_time
+        {
+            return Err(
+                "Recording time changed. Reselect the recording to refresh its INI.".into(),
+            );
+        }
+        draft.check_recording(path, settings, size, self)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
 pub(super) struct Input {
     rate: usize,
     offset: f64,
     position: Option<[f64; 3]>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) enum Metadata {
     LabSat3w(Input),
     Ls4(Option<Ls4Input>),
     InvalidPacked(&'static str),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) struct Ls4Input {
     sample_rate_hz: u64,
     center_hz: u64,
@@ -239,8 +300,14 @@ impl Draft {
         }
     }
 
+    pub(crate) fn bind_info(&mut self, info: &RecordingInfo) {
+        self.recording = info.metadata;
+        self.detected_time = info.time;
+    }
+
+    #[cfg(test)]
     pub fn bind_recording(&mut self, path: &Path) {
-        (self.recording, self.detected_time) = Metadata::adjacent(path).unwrap_or_default();
+        self.bind_info(&RecordingInfo::read(path));
     }
 
     pub fn select_signal(&mut self, signal: Signal) {
@@ -300,41 +367,36 @@ impl Draft {
 
     pub fn validate_file(path: &Path, settings: Settings, format: IqFormat) -> Result<(), String> {
         // A recording can move after the draft was drawn or while the job was queued.
-        let size = recording_size(path)?;
-        let mut draft = Self::new(settings, format);
-        draft.bind_recording(path);
-        if let Some(error) = draft.input_error() {
-            return Err(error);
-        }
-        if settings.l1ca()
-            && settings.week_mode() == WeekMode::Auto
-            && draft.detected_time != settings.recording_time
-        {
-            return Err(
-                "Recording time changed. Reselect the recording to refresh its INI.".into(),
-            );
-        }
-        draft.check_recording(path, settings, size)
+        RecordingInfo::read(path).validate(path, settings, format)
     }
 
+    #[cfg(test)]
     pub fn file_settings(&self, path: Option<&Path>) -> Result<Settings, String> {
-        self.recording_details(path).map(|(settings, _)| settings)
-    }
-
-    pub fn recording_details(
-        &self,
-        path: Option<&Path>,
-    ) -> Result<(Settings, Option<u64>), String> {
         let Some(path) = path else {
-            return Ok((self.settings()?, None));
+            return self.settings();
         };
-        let size = recording_size(path)?;
-        let settings = self.settings()?;
-        self.check_recording(path, settings, size)?;
-        Ok((settings, Some(size)))
+        self.recording_details(path, &RecordingInfo::refresh(path))
+            .map(|(settings, _)| settings)
     }
 
-    fn check_recording(&self, path: &Path, settings: Settings, size: u64) -> Result<(), String> {
+    pub(crate) fn recording_details(
+        &self,
+        path: &Path,
+        info: &RecordingInfo,
+    ) -> Result<(Settings, u64), String> {
+        let size = info.size.clone()?;
+        let settings = self.settings()?;
+        self.check_recording(path, settings, size, info)?;
+        Ok((settings, size))
+    }
+
+    fn check_recording(
+        &self,
+        path: &Path,
+        settings: Settings,
+        size: u64,
+        info: &RecordingInfo,
+    ) -> Result<(), String> {
         let format = self.format;
         // L1 C/A inputs remain editable. A saved or manually entered value can
         // be valid by itself but incompatible with the selected LabSat export.
@@ -351,7 +413,11 @@ impl Draft {
             return Err(labsat::CONFLICT.into());
         }
         if format == IqFormat::Ls4Int8 {
-            let input = LabSat4::inspect(path).map_err(|e| e.to_string())?;
+            let input = match info.metadata {
+                Some(Metadata::Ls4(Some(input))) if input.packed => input,
+                Some(Metadata::InvalidPacked(message)) => return Err(message.into()),
+                _ => return Err(labsat::CONFLICT.into()),
+            };
             let carrier = match settings.signal {
                 Signal::L1 | Signal::L1c => GPS_L1_HZ,
                 Signal::B1i => B1I_HZ,
@@ -421,9 +487,13 @@ impl Draft {
         }
     }
 
+    #[cfg(test)]
     pub fn select_file(&mut self, path: &Path) {
-        let (metadata, time) = Metadata::adjacent(path).unwrap_or_default();
-        self.detected_time = time;
+        self.select_info(path, &RecordingInfo::read(path));
+    }
+
+    pub(crate) fn select_info(&mut self, path: &Path, info: &RecordingInfo) {
+        self.detected_time = info.time;
         // A new packed recording owns its physical layout, even after a manual edit
         // or a copied run. Keep the receiver search and explicit CM selection.
         if LabSat4::packed(path) || self.format == IqFormat::Ls4Int8 {
@@ -440,7 +510,7 @@ impl Draft {
                 self.format,
             ));
         }
-        self.apply_metadata(metadata);
+        self.apply_metadata(info.metadata);
     }
 
     pub(crate) fn use_preset(&mut self, mut preset: Self) {
@@ -841,7 +911,7 @@ BUF_SIZE_C=0
                 draft_path: Some(path.clone()),
                 ..State::default()
             };
-            state.draft.select_file(&path);
+            state.reset_recording();
             state.draft.select_signal(signal);
             let cfg = state.draft.file_settings(Some(&path)).unwrap();
             assert_eq!(cfg.signal, signal);
@@ -1001,7 +1071,7 @@ BUF_SIZE_C=0
                 draft_path: Some(path.clone()),
                 ..State::default()
             };
-            state.draft.select_file(&path);
+            state.reset_recording();
             state.start_file();
             assert!(state.queue.is_empty());
             assert_eq!(state.draft_error.as_deref(), Some(error));
@@ -1100,7 +1170,7 @@ BUF_SIZE_C=0
             draft_path: Some(iq.clone()),
             ..State::default()
         };
-        state.draft.select_file(&iq);
+        state.reset_recording();
         assert!(state.draft.settings().unwrap().l2c());
         state.draft.select_signal(Signal::Cm);
         let settings = state.draft.settings().unwrap();
@@ -1271,7 +1341,7 @@ BUF_SIZE_C=0
                     ..State::default()
                 };
                 state.ui.language = language;
-                state.draft.select_file(path);
+                state.reset_recording();
                 assert_eq!(state.draft.inputs[Field::Rate as usize].text, rate);
                 assert_eq!(state.draft.inputs[Field::If as usize].text, "0");
                 assert_eq!(state.draft.format, IqFormat::Int8);
@@ -1357,12 +1427,11 @@ BUF_SIZE_C=0
         assert!(s.draft.detected_time.is_none());
         assert_eq!(s.draft.inputs[Field::Rate as usize].text, "8000");
         assert!(s.draft.file_settings(Some(&l2)).is_err());
-        s.draft = Draft::default();
-        s.draft.select_file(&l2);
+        s.draft_path = Some(l2.clone());
+        s.reset_recording();
         assert!(s.draft.file_settings(Some(&l2)).unwrap().l2c());
         s.draft.use_preset(Draft::new(settings, IqFormat::Int8));
         assert!(s.draft.detected_time.is_none());
-        s.draft_path = Some(l2.clone());
         s.start_file();
         assert_eq!(s.draft_path, Some(l2));
         assert!(s.draft_error.is_some() && s.queue.is_empty());
