@@ -1,5 +1,7 @@
 # 0.8.9 开发验证
 
+[专用视图与卫星表](receivers/README.md)
+
 ## 选择录制和管理草稿
 
 [#366](https://github.com/Sereinme/GNSScope/issues/366) · [使用说明](../../../GUIDE.zh-CN.md#新建分析和继续草稿) · [Recording picker](../../../GUIDE.md#start-or-continue-a-draft)

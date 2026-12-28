@@ -96,6 +96,8 @@ Use **I only** at a nonzero intermediate frequency (IF) with the sampled signal 
 
 You can pause, resume or queue analyses and save receiver settings as JSON presets. Use **Copy to draft** to change settings for a new run. Search by name, date or `#ID` with `Cmd+F` or `Ctrl+F`. To permanently remove one run and its annotations, choose **… → Delete analysis…** and confirm. The original IQ, other runs and exported files stay on disk.
 
+In the L2C multi-satellite, L5, B1I and L1C views, **Pause** beside the progress percentage pauses processing. Step back to inspect an earlier epoch, then choose **Follow latest epoch** to return to the newest result. Processing stays paused until you choose **Resume**. On a completed run, the play and pause buttons control replay. **Export epochs CSV** uses the selected run even if another job is running.
+
 If a cold start shows **Need 5 sats**, four satellites survived the position checks and there is no usable position prior. Wait for another satellite or rerun with a reliable approximate position. A continuing fix can still use four satellites. After a complete loss of ranges, the receiver checks the start conditions again. [Dynamic timing tests](docs/validation/0.8.4/l1-dynamic.md)
 
 ### Read the GPS week and UTC
