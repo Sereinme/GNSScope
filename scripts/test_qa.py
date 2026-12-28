@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import qa
 import qa_common as common
@@ -140,16 +140,15 @@ class QaTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'UI Automation'):
                     frame.accessible_controls(*handles)
 
-    def test_windows_icon_read_waits_for_startup_but_window_actions_fail_fast(self):
+    def test_windows_icon_read_waits_for_startup_but_hit_test_fails_fast(self):
         frame = importlib.import_module('check-windows-frame')
         with patch.object(frame, 'user', create=True) as user:
             send = user.SendMessageTimeoutW
             for size in (0, 1):
                 frame.message(1, frame.WM_GETICON, size)
                 self.assertEqual(send.call_args.args[4:6], (frame.SMTO_ERRORONEXIT, 35000))
-            for event in (frame.WM_NCHITTEST, frame.WM_NCLBUTTONDOWN, frame.WM_NCLBUTTONUP):
-                frame.message(1, event)
-                self.assertEqual(send.call_args.args[4:6], (frame.SMTO_ABORTIFHUNG, 5000))
+            frame.message(1, frame.WM_NCHITTEST)
+            self.assertEqual(send.call_args.args[4:6], (frame.SMTO_ABORTIFHUNG, 5000))
             send.reset_mock()
             send.return_value = 0
             with self.assertRaisesRegex(ValueError, '0x7f within 35000 ms'):
@@ -174,17 +173,46 @@ class QaTests(unittest.TestCase):
         state = dict(client=[32, 64, 744, 488], dpi=96)
         for kind, event, param, point in [('captured', frame.WM_LBUTTONUP, 0, frame.coordinates(675, 22)),
                                            ('nonclient', frame.WM_NCLBUTTONUP, frame.HTMAXBUTTON, 123)]:
-            with patch.object(frame, 'geometry', return_value=state), patch.object(frame, 'position', return_value=123), \
+            with patch.object(frame, 'user', create=True) as user, patch.object(frame, 'geometry', return_value=state), \
+                    patch.object(frame, 'position', return_value=123), \
                     patch.object(frame, 'message', return_value=frame.HTMAXBUTTON) as message:
-                frame.caption(1, frame.HTMAXBUTTON, kind, lambda *args, **kwargs: None)
-                self.assertEqual([call.args for call in message.call_args_list], [
-                    (1, frame.WM_NCHITTEST, 0, 123), (1, frame.WM_NCLBUTTONDOWN, frame.HTMAXBUTTON, 123),
-                    (1, event, param, point)])
+                trace = Mock()
+                frame.caption(1, frame.HTMAXBUTTON, kind, trace)
+                message.assert_called_once_with(1, frame.WM_NCHITTEST, 0, 123)
+                self.assertEqual([call.args for call in user.PostMessageW.call_args_list], [
+                    (1, frame.WM_NCLBUTTONDOWN, frame.HTMAXBUTTON, 123), (1, event, param, point)])
+                trace.assert_called_with('queued', release=kind)
                 message.reset_mock()
+                user.PostMessageW.reset_mock()
                 message.return_value = frame.HTCLIENT
                 with self.assertRaisesRegex(ValueError, 'expected hit'):
-                    frame.caption(1, frame.HTMAXBUTTON, kind, lambda *args, **kwargs: None)
+                    frame.caption(1, frame.HTMAXBUTTON, kind, trace)
                 message.assert_called_once()
+                user.PostMessageW.assert_not_called()
+
+    def test_caption_rejects_either_failed_post_without_retry(self):
+        frame = importlib.import_module('check-windows-frame')
+        state = dict(client=[32, 64, 744, 488], dpi=96)
+        for results, event in [([0], frame.WM_NCLBUTTONDOWN), ([1, 0], frame.WM_LBUTTONUP)]:
+            with patch.object(frame, 'user', create=True) as user, patch.object(frame, 'geometry', return_value=state), \
+                    patch.object(frame, 'position', return_value=123), patch.object(frame, 'message', return_value=frame.HTMAXBUTTON):
+                user.PostMessageW.side_effect = results
+                trace = Mock()
+                with self.assertRaisesRegex(ValueError, f'caption message {event:#x}'):
+                    frame.caption(1, frame.HTMAXBUTTON, 'captured', trace)
+                self.assertEqual(user.PostMessageW.call_count, len(results))
+                self.assertEqual([c.args[0] for c in trace.call_args_list], ['hit'])
+
+    def test_queued_restore_still_fails_after_35_seconds_if_window_stays_maximized(self):
+        frame = importlib.import_module('check-windows-frame')
+        zoomed = dict(client=[0, 0, 1024, 728], dpi=96, maximized=True, minimized=False, visible=True)
+        process = Mock()
+        process.poll.return_value = None
+        with patch.object(frame, 'geometry', return_value=zoomed) as geometry, patch.object(frame, 'time') as clock:
+            clock.monotonic.side_effect = [100, 100, 100.1, 134.99, 135]
+            with self.assertRaisesRegex(RuntimeError, 'Failed to restore settings, exit status None'):
+                frame.wait_for(process, frame.settled_state(1, False, Mock()), 'restore settings')
+            self.assertEqual(geometry.call_count, 3)
 
     def test_invalid_fixture_never_launches(self):
         wrong = self.root / 'wrong.sqlite3'
