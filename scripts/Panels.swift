@@ -67,7 +67,30 @@ final class Panels: XCTestCase {
             XCTAssertTrue(open.waitForNonExistence(timeout: 10))
             XCTAssertTrue(app.wait(for: .runningForeground, timeout: 5))
         }
+        func verifyTabs(_ label: String, _ group: [String], _ selected: String) throws {
+            let tree = try snapshot(label)
+            for key in group {
+                let tabs = tree.components(separatedBy: "\n").filter {
+                    $0.contains("Tab, ") && $0.contains("identifier: '\(key)'")
+                }
+                XCTAssertEqual(tabs.count, 1, "\(label) \(key)")
+                XCTAssertTrue(tabs[0].contains("value: " + (key == selected ? "1" : "0")), tabs[0])
+            }
+            print("TAB-VALUES", label, selected, group.count)
+        }
+        func select(_ key: String) {
+            let control = app.descendants(matching: .any).matching(identifier: key).firstMatch
+            XCTAssertTrue(control.waitForExistence(timeout: 10), key)
+            control.click()
+            Thread.sleep(forTimeInterval: 0.5)
+        }
         try stage("replay", ["T + 4.000 s"])
+        let pages = ["overview", "iq", "acquisition", "tracking", "navigation", "observations", "position", "compare"].map { "view-" + $0 }
+        try verifyTabs("initial-tabs", pages, "view-overview")
+        for id in ["view-tracking", "view-overview"] {
+            select(id)
+            try verifyTabs(id, pages, id)
+        }
         try choose("replay-cancel")
         try stage("cancelled", ["T + 4.000 s"])
         app.typeKey("n", modifierFlags: .command)
@@ -122,6 +145,14 @@ final class Panels: XCTestCase {
         try stage("drop-replace",[l5,"GPS-L5","Strict"],absent:["CM diagnostic"])
         helper.terminate()
         app.activate()
+        select("open-settings")
+        let sections = ["general", "appearance", "updates", "about"].map { "settings-" + $0 }
+        try verifyTabs("initial-settings", sections, "settings-general")
+        for id in Array(sections.dropFirst()) + ["settings-general"] {
+            select(id)
+            try verifyTabs(id, sections, id)
+        }
+        print("PASS-AX-TAB-VALUES")
         app.typeKey("q",modifierFlags: .command)
         XCTAssertTrue(app.wait(for: .notRunning, timeout: 12))
         print("PASS-NSOPENPANEL-AND-QUIT")
