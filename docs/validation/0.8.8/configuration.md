@@ -1,4 +1,4 @@
-# 0.8.8 开发版 · 五种信号的配置与回放
+# 0.8.8 · 五种信号的配置与回放
 
 [配置页布局 #350](https://github.com/Sereinme/GNSScope/issues/350) · [B1I 与 L1C 参数 #351](https://github.com/Sereinme/GNSScope/issues/351) · [中文对照图](configuration-zh.png) · [English comparison](configuration-en.png) · [参数范围](../../../GUIDE.zh-CN.md#检查北斗-b1i-与-gps-l1c)
 
@@ -62,7 +62,7 @@ LNAV 的周号只有 10 位。`2435` 与 `1411` 除以 1024 的余数均为 `387
 
 ## 默认结果与参数生效检查
 
-在相同输入、PRN 列表和搜索范围下，比较 0.8.7 存档与开发版的串行、并行结果。下列六组的 `frames.csv`、`observations.csv` 和 `epochs.csv` 均逐字节一致。
+在相同输入、PRN 列表和搜索范围下，比较 0.8.7 存档与 0.8.8 的串行、并行结果。下列六组的 `frames.csv`、`observations.csv` 和 `epochs.csv` 均逐字节一致。
 
 | 输入 | 定位历元数 | 核对内容 |
 | --- | ---: | --- |

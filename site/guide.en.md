@@ -1,6 +1,6 @@
 # GNSScope user guide
 
-**New analysis → Choose recording → Configuration → Start analysis**. Each run processes one signal family. Completed results are read-only. Use **Copy to draft** to change settings and run again. Check your version in **Settings → About**. Version 0.8.7 introduced B1I and L1C and expanded the L2C and L5 settings. The 0.8.8 development build adds the extended B1I and L1C controls.
+**New analysis → Choose recording → Configuration → Start analysis**. Each run processes one signal family. Completed results are read-only. Use **Copy to draft** to change settings and run again. Check your version in **Settings → About**. Version 0.8.8 adds B1I and L1C receiver controls and a common layout for all five signals.
 
 [Installation](#install) · [Simulation](#demo) · [L1 C/A](#l1) · [B1I / L1C](#components) · [L2C / L5](#cnav) · [Full tutorials](../GUIDE.md)
 
@@ -46,7 +46,7 @@ Read pseudorange (m), Doppler (Hz), C/N₀, azimuth and elevation by epoch and P
 
 Read latitude, longitude, height, Earth-centered Earth-fixed (ECEF) coordinates, local east/north/up (ENU) motion, velocity, clock bias and drift. Offsets use the run median by default. Alternatives are the first fix, a pinned fix or a linear trend. Higher DOP indicates greater error amplification by satellite geometry. Range residuals and their RMS measure fit. Absolute accuracy requires independent truth.
 
-The 0.8.8 development build displays **UTC** for the clock-corrected fix in all five signal families. For L1 C/A, **Overview → PVT solution** shows the GPS week, seconds of week and UTC together. LNAV broadcasts 10 bits of the week, repeating every 1024 weeks. If **Need reference week** appears, choose **Recording date** under [PVT → Week source](#pvt-settings) and run again. An approximate date is enough. For **Week conflict**, check the INI, reference and navigation file. BeiDou B1I retains its BDT readings. UTC shows `—` when there is no fix. [Read the GPS week and UTC](../GUIDE.md#read-the-gps-week-and-utc)
+Version 0.8.8 displays **UTC** for the clock-corrected fix in all five signal families. For L1 C/A, **Overview → PVT solution** shows the GPS week, seconds of week and UTC together. LNAV broadcasts 10 bits of the week, repeating every 1024 weeks. If **Need reference week** appears, choose **Recording date** under [PVT → Week source](#pvt-settings) and run again. An approximate date within 511 weeks is enough. For **Week conflict**, check the INI, reference and navigation file. BeiDou B1I retains its BDT readings. UTC shows `—` when there is no fix. [Read the GPS week and UTC](../GUIDE.md#read-the-gps-week-and-utc)
 
 ### Compare {#compare}
 
@@ -131,7 +131,7 @@ An L1 C/A cold start without a reliable position prior requires **five satellite
 
 ## BeiDou B1I and GPS L1C {#components}
 
-Select **B1I** or **L1C** explicitly. GPS L1C and L1 C/A share the 1575.42 MHz carrier. A filename alone cannot distinguish them. Version 0.8.7 accepts interleaved signed `Int8` I/Q or a supported single-channel LabSat 4 recording with its matching INI. The 0.8.8 development build adds `Int16 LE` and real **I only** at both bit depths. Keep the real IF at least 2.046 MHz plus the Doppler half-width away from DC and Nyquist. [Process a recording and inspect each satellite](../GUIDE.md#inspect-beidou-b1i-and-gps-l1c)
+Select **B1I** or **L1C** explicitly. GPS L1C and L1 C/A share the 1575.42 MHz carrier. A filename alone cannot distinguish them. Open a supported single-channel LabSat 4 recording with its matching INI or choose raw samples. In 0.8.8, raw samples can be interleaved I/Q or real **I only**, with signed `Int8` or `Int16 LE` encoding. Keep the real IF at least 2.046 MHz plus the Doppler half-width away from DC and Nyquist. [Process a recording and inspect each satellite](../GUIDE.md#inspect-beidou-b1i-and-gps-l1c)
 
 | Parameter | Default | Purpose and limits |
 | --- | --- | --- |
@@ -147,13 +147,13 @@ Enter `C06`, `G28` or `10.4 s` in **Commands**. B1I decodes D1 or D2 in BeiDou t
 
 ## L2C and L5 {#cnav}
 
-The defaults process the full file as interleaved signed `Int8` I/Q at zero IF, search G01–G32, track in 20 ms steps and publish every 200 ms. Both modes use the broadcast CNAV messages without RINEX or a position prior. In 0.8.7, select I/Q or real **I only**, `Int8` or `Int16 LE`, the original sample rate and signed IF. For real input, keep the signal and its image separate. Set PRN to 0 for all satellites or 1–32 for one channel. [Configuration example](../GUIDE.md#configure-the-l2c-and-l5-receivers)
+The defaults process the full file as interleaved signed `Int8` I/Q at zero IF, search G01–G32, track in 20 ms steps and publish every 200 ms. Both modes use the broadcast CNAV messages without RINEX or a position prior. Select I/Q or real **I only**, `Int8` or `Int16 LE`, the original sample rate and signed IF. For real input, keep the signal and its image separate. Set PRN to 0 for all satellites or 1–32 for one channel. [Configuration example](../GUIDE.md#configure-the-l2c-and-l5-receivers)
 
 ### L2C and CM diagnostic {#l2c}
 
 In 0.8.8, use **Input → Mode** to select **Multi-SV** positioning (default) or **CM diagnostic**.
 
-**L2C** positioning accepts 2500–32000 kSps in 0.8.7 and tracks at 10.23 Msps. CM carries one symbol per 20 ms. CL repeats every 1.5 s. Each CNAV message lasts 12 s. Check CM/CL lock, CRC, ephemeris, pseudorange and inclusion in the fix. [Check L2C against truth](../GUIDE.md#compare-gps-l2c-fixes-with-independent-truth)
+**L2C** positioning accepts 2500–32000 kSps and tracks at 10.23 Msps. CM carries one symbol per 20 ms. CL repeats every 1.5 s. Each CNAV message lasts 12 s. Check CM/CL lock, CRC, ephemeris, pseudorange and inclusion in the fix. [Check L2C against truth](../GUIDE.md#compare-gps-l2c-fixes-with-independent-truth)
 
 **CM diagnostic** requires at least 40 ms of interleaved `Int8` I/Q at 10.23 Msps and zero IF. Choose one PRN from 1–32, initially 28. Inspect code delay, Doppler, Prompt power ratio, coherence and phase residual. Three consecutive valid epochs confirm lock. CM alone provides no CL, CNAV, ranges or PVT. Replay and diagnostics CSV cover only retained recent details.
 
@@ -161,7 +161,7 @@ In 0.8.8, use **Input → Mode** to select **Multi-SV** positioning (default) or
 
 In 0.8.8, open the **L5 health policy** dropdown under **Input**. Use the arrow keys to move, `Enter` to confirm or `Esc` to cancel. Completed runs retain their original policy.
 
-**L5** accepts 22000–80000 kSps in 0.8.7 and tracks at 30.69 Msps. Check Q5 pilot lock and NH20 phase, then I5 symbols, CRC-valid CNAV messages (6 s each) and qualified ranges. Each reacquisition requires fresh MT10 data. A zero health bit indicates healthy status.
+**L5** accepts 22000–80000 kSps and tracks at 30.69 Msps. Check Q5 pilot lock and NH20 phase, then I5 symbols, CRC-valid CNAV messages (6 s each) and qualified ranges. Each reacquisition requires fresh MT10 data. A zero health bit indicates healthy status.
 
 - **Strict** `strict` (default) requires healthy L5 in MT10 bit 54.
 - **Research** `research` permits L5 marked unhealthy.
@@ -187,7 +187,7 @@ The draft retains separate settings for each signal. Paired values are **L2C / L
 | Min satellites | 4 | 4–32 distinct satellites after exclusions. Two components from one satellite count once. |
 | Velocity residual | 10 m/s | 0.01–10 m/s. Bound the absolute range-rate residual per satellite. A failure withholds velocity and clock drift while preserving position and time. |
 
-### Tracking and positioning in 0.8.7 {#cnav-tracking}
+### Tracking and positioning {#cnav-tracking}
 
 | Parameter | Default | Purpose and limits |
 | --- | --- | --- |
@@ -221,6 +221,8 @@ The draft retains separate settings for each signal. Paired values are **L2C / L
 ## Installation and settings {#install}
 
 Choose a [download](https://github.com/Sereinme/GNSScope/releases/latest) and verify its SHA-256. The macOS 13+ DMGs lack Apple notarization. Both Windows x64 packages are unsigned. Linux x86_64 requires glibc 2.35+ and Vulkan. [Installation steps](../GUIDE.md#run-the-workbench)
+
+After backing up your library, open **Settings → Updates** in the installed Windows version of 0.8.7. Once verification finishes, choose **Quit and install**. Setup installs 0.8.8 in the same folder and reopens the workbench. Windows may ask for permission.
 
 | Setting | Default | Purpose |
 | --- | --- | --- |
