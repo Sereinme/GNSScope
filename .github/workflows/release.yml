@@ -16,7 +16,7 @@ env:
 
 jobs:
   caption-probe:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/qa/089-win32-capture'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/qa/089-win32-pointer'
     runs-on: windows-2022
     timeout-minutes: 15
     strategy:
@@ -32,26 +32,26 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
-          ref: ab61aa708283483e1ba03e07217cae5ad57086d7
+          ref: 1e4fa998188d2f974073e3abe827533cf98c6472
           path: verification
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: gnsscope-windows-x86_64
           github-token: ${{ github.token }}
-          run-id: 52233464560
+          run-id: 52260073103
           path: ${{ runner.temp }}/candidate
       - name: Observe caption capture on the previously verified executable
         shell: pwsh
         run: |
           $zip = Get-Item "$env:RUNNER_TEMP/candidate/GNSScope-v0.8.9-windows-x86_64-portable.zip"
-          if ((Get-FileHash $zip).Hash -ne '3369fc1166788b2605a4e6d62836f61b18acee1fbbc2cb2dd5207291d6c3c6c5') { throw 'Unexpected portable archive' }
+          if ((Get-FileHash $zip).Hash -ne '13e0473b7c044d75ca0fbe19eef670646ea10eee2bb9e60fc4ed514955581323') { throw 'Unexpected portable archive' }
           $out = "$env:RUNNER_TEMP/capture"
           Expand-Archive -Path $zip -DestinationPath "$env:RUNNER_TEMP/check"
           $exe = "$env:RUNNER_TEMP/check/GNSScope.exe"
-          if ((Get-FileHash $exe).Hash -ne 'a5bbb49e84c66ed111060a3c30b0d4c200d275d12a1676679ba9a87978a8dc78') { throw 'Unexpected portable executable' }
+          if ((Get-FileHash $exe).Hash -ne '5b24d21a1b1aa789531b82505f3fbb6493bbfe17a08a2ad2799e51acf68d02d3') { throw 'Unexpected portable executable' }
           $setup = Get-Item "$env:RUNNER_TEMP/candidate/GNSScope-v0.8.9-windows-x86_64-setup.exe"
-          if ((Get-FileHash $setup).Hash -ne '1c79ad91b57f1fc09bd407098a6a5113eeaf17f30f132b55137e8c2b20c5a5b6') { throw 'Unexpected installer' }
+          if ((Get-FileHash $setup).Hash -ne '6bd61726731a0302c7bc2a2f2bb9a680e88ea552760ba68925ee898fa9c29752') { throw 'Unexpected installer' }
           $installed = Join-Path $env:RUNNER_TEMP 'installed'
           $process = Start-Process -FilePath $setup.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/DIR=$installed" -PassThru -Wait
           if ($process.ExitCode -ne 0) { throw 'Installation failed' }
@@ -74,7 +74,7 @@ jobs:
           retention-days: 7
 
   version:
-    if: github.ref != 'refs/heads/qa/089-win32-capture'
+    if: github.ref != 'refs/heads/qa/089-win32-pointer'
     name: Check Rune release version
     runs-on: ubuntu-24.04
     outputs:
