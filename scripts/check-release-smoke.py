@@ -156,7 +156,8 @@ def smoke(binary, output, upgrade_stage=None, expected_version=None):
     # The compact selector arrived in 0.8.9. A wrapped second option emits no
     # layout warning. Keep this check mandatory even if a draft control is missing.
     version, _ = resolve_version(expected_version)
-    if tuple(map(int, version.split('-', 1)[0].split('+', 1)[0].split('.'))) >= (0, 8, 9):
+    current = tuple(map(int, version.split('-', 1)[0].split('+', 1)[0].split('.'))) >= (0, 8, 9)
+    if current:
         require('clear-draft' in dropped, 'Missing Clear draft after opening a recording')
         iq.with_suffix('.ini').write_text('#LABSAT3W\nCHN=1\nQUA=3\nSMP=10230000\nCFA=1575420000\n', encoding='ascii')
         l1 = capture('l1-signal-row', 1.5, dict(drop_files={'paths': [str(iq)], 'at': [780, 360]}),
@@ -175,7 +176,11 @@ def smoke(binary, output, upgrade_stage=None, expected_version=None):
             and archived[0][2] == 'Complete' and bool(json.loads(archived[0][4])['epochs']),
             'The demo did not produce a complete archived snapshot')
 
-    light = capture('chinese-light-settings', 1.5, tap('language-zh'), tap('settings-appearance'), tap('scheme-light'), settings=True)
+    # A direct tap can succeed even when Rune excludes Settings from keyed waits.
+    language = tap('language-zh')
+    if current:
+        language['wait_s'] = 10
+    light = capture('chinese-light-settings', 1.5, language, tap('settings-appearance'), tap('scheme-light'), settings=True)
     require(light['settings-window']['fill'] == '#f2f2f4ff' and light['settings-title']['text'] == '设置'
             and visible(light['settings-title'], (640, 640)), 'Chinese light settings did not render')
 

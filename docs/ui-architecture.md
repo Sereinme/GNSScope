@@ -567,6 +567,11 @@ request, the window could show a partially drawn page until the next input
 even after AT-SPI reported the new controls. Keep the workspace patches at
 the same revision when updating Rune.
 
+Settings starts hidden on the desktop. When a headless run targets `--window
+settings`, Rune hosts that window alone. Start it visible so that a scripted
+`wait_s` can find its controls. The package smoke test waits for the Chinese
+language option before changing the theme.
+
 The reviewed
 [OpenCode desktop workspace](https://github.com/anomalyco/opencode/blob/a258b4aceb3fbf8db1320445545d0a7ebd911a4b/packages/desktop/Cargo.toml)
 uses `d2a0133`. Its [opencode-ui](https://github.com/anomalyco/opencode/blob/a258b4aceb3fbf8db1320445545d0a7ebd911a4b/packages/desktop/crates/opencode-ui/Cargo.toml)
