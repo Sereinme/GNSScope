@@ -399,7 +399,7 @@ fn time_axis_row(m: &Model, axis: &Axis, left: f32, right: f32) -> El {
 fn tag_cell(m: &Model, prn: u8, height: f32, focus: SatelliteFocus) -> El {
     let t = m.t;
     let ink = if m.cn0_focus.selected(prn) {
-        t.amber
+        satellite_color(prn, t)
     } else {
         focus.text(prn, t.ink, t)
     };
@@ -589,7 +589,7 @@ fn overlay(m: &Model, layout: &ListLayout) -> El {
         let focused = m.cn0_focus.selected(prn);
         let level = value.map_or_else(|| "—".to_owned(), |v| format!("{v:.1}"));
         let weak = value.is_some() && m.sat(prn).is_none();
-        let ink = m.cn0_focus.text(prn, t.ink, t);
+        let ink = m.cn0_focus.prn_text(prn, t.ink, t);
         // Swap the marker with the reading, without a cross-fade or a shift in the digits.
         let marker = if weak {
             label("*", AXIS_LABEL, t.amber)

@@ -1053,18 +1053,29 @@ fn input(state: &State, field: Field, t: Theme) -> El {
     } else {
         title
     };
+    // At 250 pt the editor and its unit leave 101 pt for the caption. A
+    // 13 pt DejaVu Sans “Doppler range ±” needs 109 pt, even without padding.
+    let (caption_style, gap) = if t.content_width < 262. {
+        (SECONDARY, ROW_GAP)
+    } else {
+        (ROW_LABEL, ITEM_GAP)
+    };
     row()
         .key(format!("config-row-{key}"))
         .center_y()
         .justify_between()
-        // Leave 100 pt for the caption even in a 250 pt dock.
-        .gap(ITEM_GAP)
-        .child(label(caption, ROW_LABEL, t.muted).grow(1.).min_w(0.).wrap())
+        .gap(gap)
+        .child(
+            label(caption, caption_style, t.muted)
+                .grow(1.)
+                .min_w(0.)
+                .wrap(),
+        )
         .child(
             row()
                 .center_y()
-                .gap(ITEM_GAP)
+                .gap(gap)
                 .child(editor)
-                .child(label(unit, super::READING_LABEL, t.quiet).w(34.)),
+                .child(label(unit, super::READING_LABEL, t.quiet).w(35.)),
         )
 }

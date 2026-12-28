@@ -288,8 +288,12 @@ fn symbols_card(
     channels: &BTreeMap<u8, Option<&NavDiag>>,
 ) -> El {
     let (candidates, nav) = soft_symbols(channels, focus_prn);
-    let title = nav.map_or("—".into(), |nav| format!("G{:02}", nav.prn));
-    let card = card("navigation-symbols").child(heading(t, Icon::Signal, "Soft symbols", title));
+    let card = card("navigation-symbols").child(crate::workbench::satellite_heading(
+        t,
+        Icon::Signal,
+        "Soft symbols",
+        nav.map(|nav| nav.prn),
+    ));
     let Some(nav) = nav else {
         return card.child(missing(
             t,

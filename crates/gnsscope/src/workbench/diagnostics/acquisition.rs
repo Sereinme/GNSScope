@@ -21,7 +21,7 @@ pub(super) use explorer::{Explorer, Selection};
 
 const PLOT_RADIUS: f32 = 2.0;
 
-pub(super) fn inspector_rows(state: &crate::State) -> Vec<(String, String)> {
+pub(super) fn inspector_rows(state: &crate::State) -> Vec<super::inspector::Readout> {
     explorer::inspector_rows(state)
 }
 
@@ -253,18 +253,7 @@ fn peak_bars(rows: &[AcqRow], threshold: f64, focus: Option<u8>, t: Theme) -> El
             row()
                 .center_y()
                 .gap(RELATED_GAP)
-                .child(
-                    label(
-                        format!("G{prn:02}"),
-                        MONO,
-                        if focus.selected(prn) {
-                            t.amber
-                        } else {
-                            focus.text(prn, base, t)
-                        },
-                    )
-                    .w(30.0),
-                )
+                .child(label(format!("G{prn:02}"), MONO, focus.prn_text(prn, base, t)).w(30.0))
                 .child(bar)
                 .child(row().w(52.0).justify_between().child(el()).child(label(
                     format!("{ratio:.2}×"),

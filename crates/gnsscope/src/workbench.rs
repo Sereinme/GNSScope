@@ -394,6 +394,17 @@ fn heading(t: Theme, icon: Icon, title: &str, detail: impl Into<String>) -> El {
         .children((!detail.is_empty()).then(|| label(detail, NAV_DETAIL, t.quiet).wrap()))
 }
 
+fn satellite_heading(t: Theme, icon: Icon, title: &str, prn: Option<u8>) -> El {
+    let Some(prn) = prn else {
+        return heading(t, icon, title, "—");
+    };
+    heading(t, icon, title, "").child(label(
+        format!("G{prn:02}"),
+        NAV_DETAIL,
+        satellite_color(prn, t),
+    ))
+}
+
 fn section_rule(t: Theme) -> El {
     el().w_full().h(SECTION_RULE).fill(t.grid)
 }

@@ -156,7 +156,7 @@ fn text(rt: &Runtime<State>, key: &str) -> String {
 fn inspector(state: &State, label: &str) -> String {
     super::inspector_rows(state)
         .into_iter()
-        .find_map(|(name, value)| (name == label).then_some(value))
+        .find_map(|row| (row.name == label).then_some(row.value))
         .unwrap_or_else(|| panic!("missing inspector row {label}"))
 }
 
@@ -884,6 +884,7 @@ fn scan_selection_respects_time_and_focus_and_never_uses_a_different_scans_peak(
     assert_eq!(text(&rt, "acquisition-scan-prn"), "G03");
     assert_eq!(rt.state.focus_prn, Some(16));
     assert_eq!(inspector(&rt.state, "Current PRN"), "G03");
+    assert_eq!(super::inspector_rows(&rt.state)[0].prn, Some(3));
     click(&mut rt, "acquisition-prn");
     click(&mut rt, "acquisition-prn-auto");
     click(&mut rt, "acquisition-first-scan");

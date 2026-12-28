@@ -1096,6 +1096,7 @@ mod tests {
         assert_eq!(rt.state.focus_prn, Some(31));
         let satellite_ink = super::super::satellite_color(31, t);
         assert_eq!(ink(&rt, "tracking-selected-status", "G31"), satellite_ink);
+        assert_eq!(ink(&rt, "tracking-constellation", "G31"), satellite_ink);
         assert_eq!(ink(&rt, "tracking-prn-g31", "G31"), satellite_ink);
         assert_eq!(ink(&rt, "track-g31", "G31"), satellite_ink);
         let legend = node(&rt, "tracking-history-legend-g31");
@@ -1148,8 +1149,10 @@ mod tests {
             rt.frame(0.3);
             if mode == Mode::Overlay {
                 assert_eq!(ink(&rt, key, "G03"), muted);
+                assert_eq!(ink(&rt, "cn0-chip-g31", "G31"), satellite_ink);
             } else {
                 assert_eq!(node(&rt, key).text_color, Some(muted));
+                assert_eq!(ink(&rt, "cn0-label-g31", "G31"), satellite_ink);
             }
             assert_eq!(ink(&rt, "sky-g03", "G03"), muted);
             assert_eq!(ink(&rt, "sky-g31", "G31"), satellite_ink);
@@ -1157,13 +1160,18 @@ mod tests {
             assert_eq!(ink(&rt, "sat-g03", "G03"), muted);
         }
         tap(&mut rt, "view-acquisition");
+        assert_eq!(ink(&rt, "acquisition-prn", "G31"), satellite_ink);
+        assert_eq!(ink(&rt, "acquisition-bars", "G31"), satellite_ink);
         assert_eq!(ink(&rt, "acq-g31", "G31"), satellite_ink);
         assert_eq!(ink(&rt, "acq-g03", "G03"), muted);
         tap(&mut rt, "view-navigation");
         assert_eq!(ink(&rt, "nav-g31", "G31"), satellite_ink);
+        assert_eq!(ink(&rt, "navigation-symbols", "G31"), satellite_ink);
         assert_eq!(ink(&rt, "navigation-timeline", "G31"), satellite_ink);
         assert_eq!(ink(&rt, "nav-g03", "G03"), muted);
         assert_eq!(ink(&rt, "navigation-timeline", "G03"), muted);
+        tap(&mut rt, "view-observations");
+        assert_eq!(ink(&rt, "observations-history", "G31"), satellite_ink);
         tap(&mut rt, "view-position");
         assert_eq!(ink(&rt, "position-residuals", "G03"), muted);
         tap(&mut rt, "clear-prn");

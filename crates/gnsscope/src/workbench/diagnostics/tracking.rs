@@ -768,9 +768,12 @@ fn correlator_card(
 }
 
 fn constellation_card(prn: Option<u8>, trail: Vec<[f32; 2]>, t: Theme) -> El {
-    let title = prn.map_or("—".into(), |prn| format!("G{prn:02}"));
-    let card =
-        card("tracking-constellation").child(heading(t, Icon::Scatter, "Prompt phase", title));
+    let card = card("tracking-constellation").child(crate::workbench::satellite_heading(
+        t,
+        Icon::Scatter,
+        "Prompt phase",
+        prn,
+    ));
     if trail.is_empty() {
         return card.child(missing(
             t,

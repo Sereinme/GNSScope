@@ -1,7 +1,7 @@
 mod export;
 mod picker;
 
-use super::super::widgets::card;
+use super::super::{inspector::Readout, widgets::card};
 use super::matrix::{DEFAULT_ROTATION, Scan, Span};
 use super::plots;
 use crate::preferences::Language;
@@ -460,7 +460,7 @@ impl<'a> Catalog<'a> {
     }
 }
 
-pub(super) fn inspector_rows(state: &State) -> Vec<(String, String)> {
+pub(super) fn inspector_rows(state: &State) -> Vec<Readout> {
     let catalog = Catalog::at(&state.analysis(state.active_side()));
     let explorer = &state.diagnostics.acquisition;
     let lang = state.ui.language;
@@ -470,12 +470,14 @@ pub(super) fn inspector_rows(state: &State) -> Vec<(String, String)> {
         Language::Chinese => zh.to_owned(),
     };
     let missing = || local("Unavailable", "缺测");
-    let mut rows = vec![(
-        tr("Current PRN"),
-        catalog.prn.map_or_else(missing, |prn| format!("G{prn:02}")),
-    )];
+    // A locally selected scan can belong to a different satellite than the pinned channel.
+    let mut rows = vec![Readout {
+        name: tr("Current PRN"),
+        value: catalog.prn.map_or_else(missing, |prn| format!("G{prn:02}")),
+        prn: catalog.prn,
+    }];
     let mut measurement = |name, value: Option<String>| {
-        rows.push((name, value.unwrap_or_else(missing)));
+        rows.push((name, value.unwrap_or_else(missing)).into());
     };
     let scan = catalog.current.map(|i| &catalog.scans[i]);
     // Legacy history can identify a result for a PRN and time, but has no
