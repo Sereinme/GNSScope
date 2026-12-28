@@ -54,7 +54,7 @@ fn time_label(s: &State, sample: u64) -> String {
     if let Some(data) = s.display_run().and_then(|run| run.l2c.as_ref()) {
         seconds(sample, rate, data.step())
     } else {
-        format!("{:.3}", sample as f64 / rate as f64)
+        format!("{:.6}", sample as f64 / rate as f64)
     }
 }
 

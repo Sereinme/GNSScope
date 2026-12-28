@@ -47,6 +47,13 @@ def inside(rect, viewport):
 def check_satellites(tree, epoch, zh, small):
     locks = ('未锁定', '锁定') if zh else ('Unlocked', 'Locked')
     flags = ('否', '是') if zh else ('No', 'Yes')
+    s = elements(tree)
+    require(s['l2c-satellites']['role'] == 'table' and ('l2c-satellite-header' in s) != small,
+            'Wrong observation table layout')
+    if not small:
+        headings = [e for e in tree['elements'] if e.get('text') and 'l2c-satellite-header' in e['path'].split('/')]
+        require(len(headings) >= 10 and all(inside(e['rect'], s['l2c-satellite-header']['rect']) for e in headings),
+                'Clipped header')
     for c in epoch['channels']:
         def number(k, precision):
             return '—' if c[k] is None else f'{float(c[k]):.{precision}f}'
@@ -57,9 +64,19 @@ def check_satellites(tree, epoch, zh, small):
                     flags[c['ephemeris']], number('pseudorange_m', 3), number('doppler_hz', 2),
                     number('cn0_dbhz', 1), flags[c['used']], number('residual_m', 3)]
         key = 'l2c-' + prn.lower()
-        cells = [e['text'] for e in tree['elements'] if e.get('text') and key in e['path'].split('/')]
+        readings = [e for e in tree['elements'] if e.get('text') and key in e['path'].split('/')]
+        cells = [e['text'] for e in readings]
         values = cells[1::2] if small else cells
         require(values == expected, f'{prn}: {values!r} expected {expected!r}')
+        require(all(inside(e['rect'], s[key]['rect']) for e in readings), f'Clipped observations for {prn}')
+        if small:
+            require(readings[10]['rect'][1] < readings[14]['rect'][1] == readings[16]['rect'][1],
+                    f'{prn} quality fields moved between rows')
+        else:
+            def right(e):
+                return e['rect'][0] + e['rect'][2]
+            for i in (3, 5, 6, 7, 9):
+                require(abs(right(headings[i]) - right(readings[i])) < 1, f'{prn} column {i} misaligned')
 
 
 def check_screen(tree, epochs, index, zh, scheme, playing=False):
@@ -69,6 +86,8 @@ def check_screen(tree, epochs, index, zh, scheme, playing=False):
     require(s['workbench']['fill'] == COLORS[scheme], f'Wrong theme {scheme}')
     require(labels['run-status'] == ('回放 · 已完成' if zh else 'Replay · Complete'), 'Not completed replay')
     require(labels['l2c-status'] == STATUS[epoch['status']][zh], f'Wrong status {labels["l2c-status"]}')
+    require(s['l2c-status']['role'] == 'status' and labels['l2c-duration'] == f"/ {epochs[-1]['sample']/RATE:.3f} s"
+            and not {'l2c-pause', 'l2c-cancel', 'follow'} & s.keys(), 'Wrong replay actions or duration')
     expected = f'{"历元" if zh else "Epoch"} {index+1} / {len(epochs)}'
     require(labels['receiver-status'] == expected, f'{labels["receiver-status"]} expected {expected}')
     help_text = (('Play replay', '开始回放'), ('Pause replay', '暂停回放'))[playing][zh]
@@ -151,10 +170,22 @@ def cancel_case(binary, db, original, audit):
     record = max(map(int, original)) + 1
     key = f'record-{record}'
     events = [*pvt['choose'](IQ), tap(3, 'start-analysis'), wait(3.2, 'l2c-cancel', 60),
-              tap(3.7, 'l2c-cancel'), wait(4, key, 60)]
+              tap(3.7, 'l2c-pause'), tap(4.1, 'l2c-first'), tap(4.8, 'follow'), tap(5.4, 'l2c-pause'),
+              tap(6.1, 'l2c-cancel'), wait(6.4, key, 60)]
     # The shared Rune capture helper uses --realtime for the background case.
-    trees, log = capture(binary, db, 'background', events, dict(ini=1.85, ready=2.7, live=3.55, done=4.8))
-    ini, ready, live, done = map(elements, trees.values())
+    trees, log = capture(binary, db, 'background', events, dict(ini=1.85, ready=2.7, live=3.55,
+                                paused=4.55, following=5.2, resumed=5.95, done=7.2))
+    ini, ready, live, paused, following, resumed, done = map(elements, trees.values())
+    require(paused['l2c-pause']['label'] == paused['runs-pause']['label'] == 'Resume analysis'
+            and paused['receiver-status']['text'].startswith('Epoch 1 / ')
+            and paused['follow']['help'] == 'Follow latest epoch', 'Pause and seek')
+    position, count = following['receiver-status']['text'].split(' / ')
+    require(int(count) > 1 and position == 'Epoch ' + count and following['follow']['help'] == 'Stop following latest epoch'
+            and following['l2c-progress']['text'] == paused['l2c-progress']['text'], 'Follow moved the paused receiver')
+    require(resumed['l2c-pause']['label'] == resumed['runs-pause']['label'] == 'Pause analysis'
+            and float(resumed['l2c-progress']['text'].rstrip('%')) > float(paused['l2c-progress']['text'].rstrip('%')),
+            'Resume did not advance the receiver')
+    audit.update(paused=paused['l2c-progress']['text'], resumed=resumed['l2c-progress']['text'], followed=int(count))
     readout = ini['signal-readout']
     require(ini['draft-source']['text'] == IQ.name and not {'signal-l2cm', 'signal-l2c', 'signal-selector'} & ini.keys()
             and not readout['focusable'] and 'INI' in readout['description']

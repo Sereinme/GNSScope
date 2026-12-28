@@ -13,6 +13,117 @@ mod event_tests;
 
 pub(super) const NARROW_CONTROLS_WIDTH: f32 = 700.;
 
+/// CNAV and component views share job controls. A selected archive can still
+/// be exported while another recording is running in the background.
+pub(super) fn run_actions(s: &State, t: Theme, live: bool, keys: [&'static str; 4]) -> El {
+    let [progress, pause, cancel, export] = keys;
+    let l = s.ui.language;
+    if !live {
+        return activate_button(
+            button(
+                t,
+                export,
+                l.choose("Export epochs CSV", "导出历元 CSV"),
+                false,
+                false,
+            ),
+            State::export_csv,
+        );
+    }
+    let stopping = s.stopping();
+    let title = if s.paused {
+        "Resume analysis"
+    } else {
+        "Pause analysis"
+    };
+    row()
+        .center_y()
+        .gap(ITEM_GAP)
+        .child(
+            literal(
+                format!(
+                    "{:.1}%",
+                    100. * s.processed as f64 / s.total_samples.max(1) as f64
+                ),
+                MONO,
+                if stopping || s.paused {
+                    t.amber
+                } else {
+                    t.muted
+                },
+            )
+            .key(progress)
+            .pr(ITEM_GAP),
+        )
+        .child(follow_button(s, t))
+        .child(activate_button(
+            button(
+                t,
+                pause,
+                if s.paused {
+                    l.choose("Resume", "继续")
+                } else {
+                    l.choose("Pause", "暂停")
+                },
+                false,
+                stopping,
+            )
+            .label(i18n::tr(title))
+            .help(i18n::tr(title))
+            .help_delay(HELP_DELAY),
+            |s, _| s.pause_toggle(),
+        ))
+        .child(activate_button(
+            icon_button(
+                t,
+                cancel,
+                if stopping {
+                    "Stopping"
+                } else {
+                    "Cancel analysis"
+                },
+                Icon::Stop,
+                false,
+                stopping,
+            ),
+            |s, _| s.cancel(),
+        ))
+}
+
+pub(super) fn epoch_bar(
+    s: &State,
+    t: Theme,
+    keys: [&'static str; 4],
+    current: String,
+    duration: Option<(&'static str, String)>,
+) -> El {
+    let clock = row()
+        .center_y()
+        .gap(ITEM_GAP)
+        .child(literal(format!("{current} s"), MONO, t.ink).key("cursor-time"))
+        .children(duration.map(|(key, end)| literal(format!("/ {end} s"), MONO, t.muted).key(key)));
+    row()
+        .center_y()
+        .gap(RELATED_GAP)
+        .flex_wrap()
+        .child(epoch_controls(s, t, t.content_width < 640., keys))
+        .child(
+            literal(
+                format!(
+                    "{} {} / {}",
+                    s.ui.language.choose("Epoch", "历元"),
+                    s.cursor() + 1,
+                    s.last() + 1
+                ),
+                MONO,
+                t.muted,
+            )
+            .key("receiver-status"),
+        )
+        .child(el().grow(1.))
+        .child(clock)
+}
+
 /// L1, CM and CNAV use the same transport, with distinct automation keys.
 pub(super) fn epoch_controls(s: &State, t: Theme, compact: bool, keys: [&'static str; 4]) -> El {
     let [first, prev, next, last] = keys;
@@ -73,7 +184,7 @@ pub(super) fn follow_button(s: &State, t: Theme) -> El {
         },
         Icon::Follow,
         s.follow,
-        false,
+        s.stopping(),
     )
     .checked(s.follow);
     activate_button(button, |s, _| {

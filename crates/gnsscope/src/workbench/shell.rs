@@ -1297,6 +1297,7 @@ fn footer(
                 .on_press(State::next_job),
         );
     } else if timeline_width < timeline::NARROW_CONTROLS_WIDTH
+        && settings.l1ca()
         && (window_width >= COMPACT_WIDTH || s.dock == Dock::Analysis)
         && !s.experiments_open
         && s.busy()

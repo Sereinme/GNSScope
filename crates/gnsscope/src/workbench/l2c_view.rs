@@ -245,7 +245,7 @@ fn satellites(s: &State, e: &Epoch, sigma_column: bool, t: Theme) -> El {
         52.
     };
     let widths = [
-        44.,
+        48.,
         72.,
         72.,
         116.,
@@ -311,67 +311,122 @@ fn satellites(s: &State, e: &Epoch, sigma_column: bool, t: Theme) -> El {
             number(c.residual_m, 3),
         ]
     };
-    let mut table = col().key("l2c-satellites");
+    let column = |i: usize, content: El| {
+        let slot = row()
+            .center_y()
+            .px(ITEM_GAP)
+            .w(widths[i])
+            .min_w(widths[i])
+            .grow(1.);
+        let slot = match i {
+            0 => slot,
+            1 | 2 | 4 | 8 => slot.center(),
+            _ => slot.justify_end(),
+        };
+        slot.child(content)
+    };
+    let mut table = col()
+        .key("l2c-satellites")
+        .role("table")
+        .label(l.choose("Satellite observations", "卫星观测量"));
     if wide {
-        let mut header = row().py(RELATED_GAP);
-        for (name, w) in title.iter().zip(widths) {
-            header = header.child(label(*name, UI_DETAIL, t.muted).w(w));
+        let mut header = table_header(t).key("l2c-satellite-header").px(ITEM_GAP);
+        for (i, name) in title.iter().enumerate() {
+            header = header.child(column(i, label(*name, UI_DETAIL, t.muted)));
         }
         if sigma_column {
-            header = header.child(sigma_label().w(sigma_width).key("l2c-sigma-heading"));
+            header = header.child(
+                sigma_label()
+                    .w(sigma_width)
+                    .align(rune::Align::End)
+                    .key("l2c-sigma-heading"),
+            );
         }
         table = table.child(header);
     }
     if e.channels.is_empty() {
-        return table.child(label(
-            l.choose("Searching for satellites…", "正在搜索卫星…"),
-            UI_BODY,
-            t.muted,
-        ));
+        let message =
+            if s.busy() && matches!(s.selection, Selection::Latest) && s.cursor() == s.last() {
+                l.choose("Searching for satellites…", "正在搜索卫星…")
+            } else {
+                l.choose(
+                    "No satellite observations at this epoch.",
+                    "本历元没有卫星观测量。",
+                )
+            };
+        return table.child(empty_message(t, message).role("status").py(RELATED_GAP));
     }
-    for c in &e.channels {
-        let mut line = row()
-            .center_y()
-            .py(RELATED_GAP)
-            .key(format!("l2c-g{:02}", c.prn));
-        if !wide {
-            line = line.flex_wrap().gap(RELATED_GAP);
-        }
-        for (i, value) in fields(c).into_iter().enumerate() {
-            let ink = if (i == 0 && c.used) || (i == 1 && c.cm_locked) || (i == 2 && c.cl_locked) {
+    for (index, c) in e.channels.iter().enumerate() {
+        let mut cells = fields(c).into_iter().enumerate().map(|(i, value)| {
+            let ink = if (i == 8 && c.used) || (i == 1 && c.cm_locked) || (i == 2 && c.cl_locked) {
                 t.cyan
+            } else if value == "—" {
+                t.quiet
             } else {
                 t.ink
             };
             let mut cell = literal(value, MONO, ink);
-            if l5
-                && wide
+            if i == 0 {
+                cell = row()
+                    .center_y()
+                    .gap(ITEM_GAP)
+                    .child(dot(satellite_color(c.prn, t)))
+                    .child(cell);
+            } else if wide
                 && i == 7
                 && let Some(Number(db)) = c.cn0_dbhz.filter(|db| db.0.is_finite())
             {
-                cell = row().center_y().gap(RELATED_GAP).child(cell.w(36.)).child(
-                    el().size(40., 4.)
-                        .radius(2.)
-                        .fill(t.grid)
-                        .child(
-                            el().size(40. * (db / 60.).clamp(0., 1.) as f32, 4.)
-                                .radius(2.)
-                                .fill(t.cyan.alpha(0.72)),
-                        )
-                        .help("0–60 dB-Hz")
-                        .help_delay(HELP_DELAY),
-                );
+                cell = row()
+                    .center_y()
+                    .gap(ITEM_GAP)
+                    .child(
+                        el().size(40., 4.)
+                            .radius(2.)
+                            .fill(t.grid)
+                            .child(
+                                el().size(40. * (db / 60.).clamp(0., 1.) as f32, 4.)
+                                    .radius(2.)
+                                    .fill(satellite_color(c.prn, t)),
+                            )
+                            .help("0–60 dB-Hz")
+                            .help_delay(HELP_DELAY),
+                    )
+                    .child(cell.w(40.).align(rune::Align::End));
             }
-            line = line.child(if wide {
-                cell.w(widths[i])
+            if wide {
+                column(i, cell)
             } else {
                 row()
                     .center_y()
                     .gap(ITEM_GAP)
                     .child(label(title[i], UI_DETAIL, t.muted))
                     .child(cell)
-            });
+            }
+        });
+        let line = if wide {
+            row().center_y().children(cells)
+        } else {
+            // Keep the lock state, ranges and quality on separate lines. A
+            // longer negative Doppler must not move C/N₀ between rows.
+            let group = || row().center_y().gap(RELATED_GAP).flex_wrap();
+            col()
+                .gap(ITEM_GAP)
+                .w(0.)
+                .child(group().children(cells.by_ref().take(5)))
+                .child(group().children(cells.by_ref().take(2)))
+                .child(group().children(cells))
         }
+        .grow(1.)
+        .min_w(0.)
+        .key(format!("l2c-g{:02}", c.prn));
+        let mut entry = row()
+            .role("row")
+            .center_y()
+            .px(ITEM_GAP)
+            .py(if wide { 6. } else { RELATED_GAP })
+            .radius(4.)
+            .fill(row_fill(t, false, index))
+            .child(line);
         if sigma_column {
             let value = literal(
                 c.sigma_m
@@ -381,18 +436,17 @@ fn satellites(s: &State, e: &Epoch, sigma_column: bool, t: Theme) -> El {
             )
             .key(format!("l2c-sigma-g{:02}", c.prn));
             let sigma = if wide {
-                value.w(sigma_width)
+                value.w(sigma_width).align(rune::Align::End)
             } else {
-                line = line.w(0.).grow(1.).min_w(0.);
                 col()
                     .w(sigma_width)
                     .gap(ITEM_GAP)
-                    .child(sigma_label())
-                    .child(value)
+                    .child(sigma_label().align(rune::Align::End))
+                    .child(value.align(rune::Align::End))
             };
-            line = row().center_y().child(line).child(sigma);
+            entry = entry.child(sigma);
         }
-        table = table.child(divider(t)).child(line);
+        table = table.child(entry);
     }
     table
 }
@@ -421,7 +475,7 @@ pub(super) fn view(s: &State, data: &Snapshot, t: Theme) -> El {
         );
     };
     let live = s.busy() && matches!(s.selection, Selection::Latest);
-    let mut bar = row()
+    let bar = row()
         .center_y()
         .gap(RELATED_GAP)
         .flex_wrap()
@@ -440,76 +494,34 @@ pub(super) fn view(s: &State, data: &Snapshot, t: Theme) -> El {
                     t.amber
                 },
             )
-            .key("l2c-status"),
-        )
-        .child(el().grow(1.));
-    if live {
-        bar = bar
-            .child(
-                label(
-                    format!(
-                        "{:.1}%",
-                        100. * s.processed as f64 / s.total_samples.max(1) as f64
-                    ),
-                    MONO,
-                    t.muted,
-                )
-                .key("l2c-progress"),
-            )
-            .child(activate_button(
-                icon_button(
-                    t,
-                    "l2c-cancel",
-                    if s.stopping() {
-                        "Stopping"
-                    } else {
-                        "Cancel analysis"
-                    },
-                    Icon::Stop,
-                    false,
-                    s.stopping(),
-                ),
-                |s, _| s.cancel(),
-            ));
-    } else {
-        bar = bar.child(activate_button(
-            button(
-                t,
-                "l2c-export",
-                l.choose("Export epochs CSV", "导出历元 CSV"),
-                false,
-                false,
-            ),
-            State::export_csv,
-        ));
-    }
-    let controls = row()
-        .center_y()
-        .gap(ITEM_GAP)
-        .flex_wrap()
-        .child(timeline::epoch_controls(
-            s,
-            t,
-            false,
-            ["l2c-first", "l2c-prev", "l2c-next", "l2c-last"],
-        ))
-        .child(
-            literal(
-                format!("{} {} / {}", l.choose("Epoch", "历元"), i + 1, data.len()),
-                MONO,
-                t.muted,
-            )
-            .key("receiver-status"),
+            .key("l2c-status")
+            .role("status"),
         )
         .child(el().grow(1.))
-        .child(
-            literal(
-                format!("{} s", l5::seconds(e.sample, data.rate(), data.step())),
-                MONO,
-                t.ink,
+        .child(timeline::run_actions(
+            s,
+            t,
+            live,
+            ["l2c-progress", "l2c-pause", "l2c-cancel", "l2c-export"],
+        ));
+    let end = data.epochs.last().map_or(e.sample, |last| last.sample);
+    let seconds = |sample| l5::seconds(sample, data.rate(), data.step());
+    let controls = timeline::epoch_bar(
+        s,
+        t,
+        ["l2c-first", "l2c-prev", "l2c-next", "l2c-last"],
+        seconds(e.sample),
+        (!live).then(|| {
+            (
+                if data.l5 {
+                    "l5-duration"
+                } else {
+                    "l2c-duration"
+                },
+                seconds(end),
             )
-            .key("cursor-time"),
-        );
+        }),
+    );
     let mut body = analysis_section("l2c-diagnostics")
         .child(bar)
         .child(divider(t));
@@ -531,26 +543,13 @@ pub(super) fn view(s: &State, data: &Snapshot, t: Theme) -> El {
             .role("status")
             .wrap(),
         );
-        let end = data.epochs.last().map_or(e.sample, |last| last.sample);
-        let controls = controls.child(
-            literal(
-                format!("/ {:.3} s", end as f64 / data.rate() as f64),
-                MONO,
-                t.muted,
-            )
-            .key("l5-duration"),
-        );
-        body = body.child(controls);
-        if !live {
-            body = body.child(l5::timeline(s, e.sample, end, t));
-        }
+    }
+    body = body.child(controls);
+    if !live {
+        body = body.child(l5::timeline(s, e.sample, end, t));
+    }
+    if data.l5 {
         body = body.child(divider(t)).child(l5::summary(s, e, t));
-    } else {
-        body = body.child(controls);
-        if !live {
-            let end = data.epochs.last().map_or(e.sample, |last| last.sample);
-            body = body.child(l5::timeline(s, e.sample, end, t));
-        }
     }
     if !data.l5 || e.solution.is_some() {
         body = body
@@ -662,6 +661,67 @@ mod tests {
             ..Default::default()
         };
         state
+    }
+
+    #[test]
+    fn live_controls_follow_the_selected_run_and_stop_together() {
+        for size in [(540., 520.), (1080., 700.), (1568., 900.)] {
+            for language in [Language::English, Language::Chinese] {
+                let mut state = l5_state(l5_run(false), size);
+                state.status = Status::Running;
+                state.cancellation = Some(Default::default());
+                state.ui.language = language;
+                state.follow = true;
+                state.selected = state.last();
+                let mut rt = Runtime::new(state, super::super::view, size, Env::new(true, 2.));
+                rt.on_key = Some(crate::actions::on_key);
+                rt.set_full_keyboard_access(true);
+                rt.frame(0.2);
+                let controls = ["follow", "l2c-pause", "l2c-cancel"];
+                let nodes = rt.elements();
+                for key in controls {
+                    let mut matching = nodes.iter().filter(|node| node.key.as_deref() == Some(key));
+                    let node = matching.next().unwrap();
+                    let [x, y, w, h] = node.rect;
+                    assert!(x >= 0. && x + w <= size.0 && y >= 0. && y + h <= size.1);
+                    assert!(node.focusable && matching.next().is_none(), "{key}");
+                }
+                assert!(rt.find("l2c-export").is_none());
+                let mut activate = |key: &'static str| {
+                    rt.update(move |_, tx| tx.focus(key, true));
+                    rt.frame(0.2);
+                    let event = rune::KeyEvent {
+                        key: rune::Key::Text(" ".into()),
+                        mods: Default::default(),
+                    };
+                    rt.key(event.clone());
+                    rt.key_up(event);
+                    rt.frame(0.2);
+                    (
+                        rt.state.paused,
+                        rt.state.follow,
+                        rt.state.cursor(),
+                        rt.state.transport.playing,
+                    )
+                };
+                assert_eq!(activate("l2c-pause"), (true, true, 4, false));
+                assert_eq!(activate("l2c-first"), (true, false, 0, false));
+                assert_eq!(activate("follow"), (true, true, 4, false));
+                assert_eq!(activate("l2c-pause"), (false, true, 4, false));
+                assert_eq!(activate("l2c-pause"), (true, true, 4, false));
+                assert_eq!(activate("l2c-cancel"), (false, true, 4, false));
+                assert!(rt.state.stopping());
+                for key in controls {
+                    assert!(
+                        rt.elements()
+                            .iter()
+                            .any(|node| node.key.as_deref() == Some(key)
+                                && node.inert
+                                && !node.focusable)
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -940,6 +1000,11 @@ mod tests {
                             .unwrap()
                     };
                     let [left, _, width, _] = find("l2c-scroll").rect;
+                    for node in &elements {
+                        if node.path.contains("/l2c-satellites/") {
+                            assert!(!node.text_cut, "{:?} at {size:?}", node.text);
+                        }
+                    }
                     for (prn, text) in [
                         (5, "7.123"),
                         (8, "4.125"),

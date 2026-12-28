@@ -593,6 +593,7 @@ fn button(t: Theme, key: &'static str, title: &'static str, accent: bool, disabl
     let icon = match key {
         "choose-data" | "open-iq" => Some(Icon::Folder),
         "start-analysis" | "launch-file" => Some(Icon::Play),
+        "l2c-export" | "component-export" | "cm-export" => Some(Icon::Export),
         "pin-baseline" => Some(Icon::Pin),
         _ => None,
     };
