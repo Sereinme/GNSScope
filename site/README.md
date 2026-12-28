@@ -20,6 +20,12 @@ Open `http://127.0.0.1:8000/GNSScope/`. Check both languages at phone and deskto
 
 Open `/GNSScope/zh/guide/#tracking` and `/GNSScope/changelog/#v0.8.5` in fresh tabs. Switch languages twice on each page. The section or version should stay selected even before the first click in the contents list.
 
+For an optional local browser regression, leave the preview running. In a separate Python environment with Playwright and its Chromium and WebKit browsers installed, run the following command with a new output directory. The check exercises keyboard navigation, touch emulation, the two language switches, all four pages and both sets of download links. It does not download packages or test a physical phone.
+
+```sh
+python3 -B site/check-navigation.py target/pages-release.json target/pages-history.json --out target/qa/navigation-01
+```
+
 ## Downloads and guides
 
 The builder validates the six package URLs, their SHA-256 digests and the `SHA256SUMS` URL against GitHub's release metadata. Download links default to `https://gh-proxy.com/` followed by the original URL. Selecting GitHub direct removes that prefix for all seven downloads. The displayed hashes come directly from GitHub at build time. The public site makes no API requests. If the release format changes, update the file mapping in `build.py` and both sets of installation notes.
