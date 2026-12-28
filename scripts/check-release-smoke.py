@@ -153,9 +153,11 @@ def smoke(binary, output, upgrade_stage=None, expected_version=None):
     require(dropped['draft-source']['text'] == iq.name and 'timeline' not in dropped,
             'Rune drop_files did not open a draft for the Unicode recording')
 
-    # The compact signal selector arrived with Clear draft in 0.8.9. Check it
-    # with the packaged fonts. A wrapped second option emits no layout warning.
-    if 'clear-draft' in dropped:
+    # The compact selector arrived in 0.8.9. A wrapped second option emits no
+    # layout warning. Keep this check mandatory even if a draft control is missing.
+    version, _ = resolve_version(expected_version)
+    if tuple(map(int, version.split('-', 1)[0].split('+', 1)[0].split('.'))) >= (0, 8, 9):
+        require('clear-draft' in dropped, 'Missing Clear draft after opening a recording')
         iq.with_suffix('.ini').write_text('#LABSAT3W\nCHN=1\nQUA=3\nSMP=10230000\nCFA=1575420000\n', encoding='ascii')
         l1 = capture('l1-signal-row', 1.5, dict(drop_files={'paths': [str(iq)], 'at': [780, 360]}),
                      dict(type='mark', name='ini-ready', key='format-int8-selection', wait_s=25))
@@ -180,7 +182,7 @@ def smoke(binary, output, upgrade_stage=None, expected_version=None):
     about = capture('chinese-about', 1.5, tap('settings-about'), settings=True)
     check_about(about, expected_version)
     updates = capture('chinese-updates', 1.5, tap('settings-about'), tap('about-updates'), settings=True)
-    legacy = legacy_update_controls(resolve_version(expected_version)[0])
+    legacy = legacy_update_controls(version)
     require(updates['update-check']['label'] == '检查更新' and all(visible(updates[k], (640,640))
             for k in ('pref-auto-update', 'route-github', 'route-gh-proxy', 'update-check'))
             and ('pref-auto-install' in updates) == legacy and 'update-manual' not in updates,
