@@ -18,7 +18,7 @@ exe = Path('/usr/bin/gnsscope')
 data = Path.cwd()/'data/qa/089/文件 测试'
 data.mkdir(parents=True)
 db = root/'isolated.sqlite3'
-env = dict(os.environ,GNSSCOPE_RUNE_LIBRARY=str(db))
+env = dict(os.environ,GNSSCOPE_RUNE_LIBRARY=str(db),GNSSCOPE_SPLASH='0')
 trace = (root/'actions.jsonl').open('x',encoding='utf-8')
 smoke = importlib.import_module('check-release-smoke')
 
@@ -146,6 +146,7 @@ def snapshot():
 
 def stage(name,check):
     end=time.monotonic()+18
+    last=None
     while True:
         pump(.35)
         try:
@@ -155,7 +156,10 @@ def stage(name,check):
             print('AT-SPI transition',str(err)[:120]);continue
         keys={n['key']:n for n in items if n['key']}
         names={n['name'] for n in items}
-        ok=check(keys,names)
+        matched=check(keys,names)
+        current=[n for n in items if n['role']!='tool tip']
+        ok=matched and current==last
+        last=current if matched else None
         if ok or time.monotonic()>=end:
             shot(name)
             log('tree',stage=name,matched=bool(ok),count=len(items),focus=[n['key'] for n in items if n['focused']],apps=apps,items=items)
@@ -195,26 +199,81 @@ def dialog(label,path=None,save=False):
     log('returned',stage=label)
 
 
+def drag(label,paths):
+    assert all(p.is_file() and p.parent==data for p in paths)
+    source=Gtk.Window(type=Gtk.WindowType.POPUP)
+    source.set_default_size(215,76)
+    source.move(30,720)
+    widget=Gtk.EventBox()
+    widget.add(Gtk.Label(label='Recording source'))
+    source.add(widget)
+    widget.drag_source_set(Gdk.ModifierType.BUTTON1_MASK,[Gtk.TargetEntry.new('text/uri-list',0,1)],Gdk.DragAction.COPY)
+    sent=[]
+    result=[]
+    def on_request(widget,ctx,selection,info,t):
+        sent.append(selection.set_uris([p.as_uri() for p in paths]))
+    def on_end(widget,ctx):
+        result.append(int(ctx.get_selected_action()))
+    widget.connect('drag-data-get',on_request)
+    widget.connect('drag-end',on_end)
+    source.show_all()
+    try:
+        pump(.4)
+        xdo('mousemove',125,750)
+        pump(.2)
+        xdo('mousedown',1)
+        try:
+            pump(.2)
+            for i in range(1,26):
+                xdo('mousemove',125+24*i,750-16*i)
+                pump(.04)
+            pump(.45)
+            shot(label+'-hover')
+        finally: xdo('mouseup',1)
+        for _ in range(50):
+            if result:break
+            pump(.08)
+        log('drag',files=[p.name for p in paths],sent=sent,action=result)
+        assert sent and all(sent) and result==[int(Gdk.DragAction.COPY)]
+    finally:
+        source.destroy()
+        pump(.25)
+
+
 def run():
     wait(workbench,'find GNSScope',45)
     log('opened',title=active(),geometry=xdo('getactivewindow','getwindowgeometry'))
-    ready=lambda s,n: 'Replay · Complete' in n and 'T + 4.000 s' in n
+    ready=lambda s,n: 'launch-screen' not in s and 'Replay · Complete' in n and 'T + 4.000 s' in n
     stage('replay',ready)
     dialog('cancel')
     stage('replay-cancel',ready)
     dialog('cancel-save',save=True)
+    stage('save-cancel',ready)
     assert list(root.glob('*.csv'))==[root/'reference.csv']
-    export=root/'观测 数据.csv'
+    folder=root/'只读 目录'
+    folder.mkdir()
+    export=folder/'观测 数据.csv'
+    folder.chmod(0o555)
+    try:
+        assert not os.access(folder,os.W_OK)
+        dialog('unwritable',export,True)
+        stage('blocked',lambda s,n:ready(s,n) and 'notice' in s and 'Could not save CSV' in s['notice']['name'] and 'os error 13' in s['notice']['name'])
+        assert not list(folder.iterdir()) and library()==before
+    finally: folder.chmod(0o755)
     dialog('save',export,True)
     wait(lambda:export.is_file() and export.read_bytes()==(root/'reference.csv').read_bytes(),'export')
-    log('saved',bytes=export.stat().st_size,csv=digest(export))
+    stage('saved',lambda s,n:ready(s,n) and 'notice' in s and 'CSV saved' in s['notice']['name'] and export.name in s['notice']['name'])
+    export.rename(root/export.name)
+    log('saved',bytes=(root/export.name).stat().st_size,csv=digest(root/export.name),recovered=True)
     key('ctrl+n')
-    empty=lambda s,n:'Choose recording…' in n and 'Clear draft' not in n
+    empty=lambda s,n:'Choose recording…' in n and 'Clear draft' not in n and 'choose-data' in s and s['choose-data']['focused'] and not s.get('start-analysis',{}).get('enabled',True)
     stage('blank',empty)
     dialog('blank-cancel')
     stage('blank-cancel',empty)
     def good(p,band):
-        return lambda s,n:p.name in n and band in n and 'Clear draft' in n and 'LabSat 4 INI' in n and ('CM diagnostic' in n)==(band=='GPS-L2C')
+        return lambda s,n:(p.name in n and band in n and 'Clear draft' in n and 'LabSat 4 INI' in n and ('CM diagnostic' in n)==(band=='GPS-L2C') and
+            s.get('start-analysis',{}).get('enabled') and 'signal-readout' in s and not s['signal-readout']['focusable'] and
+            (band!='GPS-L5' or s.get('l5-policy-value',{}).get('name')=='Strict'))
     dialog('select',l2)
     stage('first',good(l2,'GPS-L2C'))
     dialog('change-cancel')
@@ -223,9 +282,26 @@ def run():
     stage('replace',good(l5,'GPS-L5'))
     for label,p,reason in [('odd-iq',odd,'complete IQ pairs'),('wrong-file',l2.with_suffix('.ini'),'beside the INI')]:
         dialog(label,p)
-        stage(label,lambda s,n:p.name in n and any(reason in txt for txt in n))
+        stage(label,lambda s,n:p.name in n and any(reason in txt for txt in n) and not s.get('start-analysis',{}).get('enabled',True))
     dialog('recover',l2)
     stage('recovered',good(l2,'GPS-L2C'))
+    def focused(k):return lambda s,n:k in s and s[k]['focused']
+    key('Tab')
+    stage('clear-focus',focused('clear-draft'))
+    key('Return')
+    stage('confirm',focused('clear-draft-cancel'))
+    key('Escape')
+    stage('clear-cancel',lambda s,n:focused('clear-draft')(s,n) and good(l2,'GPS-L2C')(s,n))
+    key('space')
+    stage('clear-again',focused('clear-draft-cancel'))
+    key('Tab')
+    stage('clear-accept',focused('clear-draft-confirm'))
+    key('Return')
+    stage('cleared',empty)
+    drag('pair',[l2.with_suffix('.ini'),l2])
+    stage('drop-pair',good(l2,'GPS-L2C'))
+    drag('single',[l5])
+    stage('drop-replace',good(l5,'GPS-L5'))
     key('alt+F4')
     assert app.wait(timeout=20)==0
 
