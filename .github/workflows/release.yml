@@ -294,19 +294,22 @@ jobs:
       - name: Verify Windows title bars and live window icons
         shell: pwsh
         run: |
+          $failed = @()
           foreach ($kind in 'check', 'installed') {
             python -X utf8 -B scripts/check-windows-frame.py --binary "$env:RUNNER_TEMP/$kind/GNSScope.exe" --output-dir "$env:RUNNER_TEMP/windows-frame/$kind"
-            if ($LASTEXITCODE -ne 0) { throw "Windows frame verification failed for $kind" }
+            if ($LASTEXITCODE -ne 0) { $failed += $kind }
           }
+          if ($failed.Count) { throw "Windows frame verification failed for $failed" }
       - name: Save candidate title bar evidence
-        if: always() && github.event_name == 'workflow_dispatch'
+        if: always() && (github.event_name == 'workflow_dispatch' || failure())
         uses: actions/upload-artifact@v4
         with:
           name: windows-frame
           path: |
             ${{ runner.temp }}/windows-frame/*/*.png
             ${{ runner.temp }}/windows-frame/*/*.json
-            ${{ runner.temp }}/windows-frame/*/window.log
+            ${{ runner.temp }}/windows-frame/*/actions-*.jsonl
+            ${{ runner.temp }}/windows-frame/*/window-*.log
           retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
