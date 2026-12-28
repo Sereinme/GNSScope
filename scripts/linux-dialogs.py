@@ -435,9 +435,19 @@ def run():
     stage('drop-replace',good(l5,'GPS-L5'))
     # A frozen partial transition can yield any number of identical frames.
     # Compare independently reached states as well as post-input redraws.
-    for left,right in [('blank','cleared'),('first','drop-pair'),('replace','drop-replace'),
-                       ('clear-focus','clear-cancel'),('confirm','clear-again')]:
+    for left,right in [('blank','cleared'),('clear-focus','clear-cancel'),('confirm','clear-again')]:
         assert (root/(left+'.png')).read_bytes()==(root/(right+'.png')).read_bytes(),(left,right)
+    # Pixman includes the software cursor. Its hotspot moves from (15,15)
+    # to (725,350) during the actual drag. Retain both unmodified captures.
+    from PIL import Image, ImageChops, ImageDraw
+    for left,right in [('first','drop-pair'),('replace','drop-replace')]:
+        a,b=[Image.open(root/(name+'.png')).convert('RGB') for name in (left,right)]
+        assert a.size==b.size==(1740,1060)
+        delta=ImageChops.difference(a,b)
+        draw=ImageDraw.Draw(delta)
+        for x,y in [(15,15),(725,350)]:
+            draw.rectangle((x-1,y,x+14,y+22),fill='black')
+        assert not delta.getbbox(),(left,right,delta.getbbox())
     for stage_name in ('blank','first','confirm','cleared'):
         assert len({(root/(stage_name+suffix+'.png')).read_bytes() for suffix in ('','-idle','-motion')})==1,stage_name
     log('equal-images',pairs=5,triples=4)

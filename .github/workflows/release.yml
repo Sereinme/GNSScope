@@ -64,7 +64,7 @@ jobs:
           tar -xzf GNSScope-v0.8.9-linux-x86_64.tar.gz
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ./GNSScope-v0.8.9-linux-x86_64.deb sway grim libxkbcommon-tools wl-clipboard dbus-daemon \
-            at-spi2-core python3-gi python3-pyatspi gir1.2-gtk-3.0 xdg-desktop-portal xdg-desktop-portal-gtk \
+            at-spi2-core python3-gi python3-pyatspi python3-pil gir1.2-gtk-3.0 xdg-desktop-portal xdg-desktop-portal-gtk \
             dconf-cli gsettings-desktop-schemas xvfb xauth openbox xdotool dbus-x11 \
             x11-utils fonts-noto-cjk libxkbcommon-x11-0 libvulkan1 mesa-vulkan-drivers libgl1-mesa-dri
           cmp GNSScope-0.8.9/bin/gnsscope /usr/bin/gnsscope

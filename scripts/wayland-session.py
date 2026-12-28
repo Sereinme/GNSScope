@@ -17,6 +17,7 @@ cfg.write_text('''xwayland disable
 default_border none
 default_floating_border none
 focus_follows_mouse no
+mouse_warping none
 floating_minimum_size 32 x 32
 output HEADLESS-1 mode 1740x1060 position 0 0 scale 1
 output HEADLESS-2 mode 3480x2120 position 1740 0 scale 2
