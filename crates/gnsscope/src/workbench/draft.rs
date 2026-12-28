@@ -372,6 +372,7 @@ fn clear_button(t: Theme, saved: bool) -> El {
     activate_button(
         button(t, "clear-draft", "Clear draft", false, false).h(32.),
         move |s, tx| {
+            s.inspection.cancel_submission();
             s.run_menu = Some(RunMenu::ClearDraft { saved });
             tx.focus_when_shown("clear-draft-cancel", true);
         },
@@ -457,11 +458,7 @@ pub(super) fn confirm_clear(s: &State, t: Theme, cx: &Cx<State>, saved: bool) ->
             if saved {
                 s.unfinished.pop();
             } else {
-                s.draft = Draft::default();
-                s.draft_path = None;
-                s.draft_error = None;
-                s.panels.calendar = None;
-                s.panels.config_menu_open = false;
+                s.clear_recording();
             }
             s.focus_draft(tx);
         },
@@ -482,7 +479,7 @@ pub(super) fn confirm_clear(s: &State, t: Theme, cx: &Cx<State>, saved: bool) ->
 
 pub(super) fn view(s: &State, t: Theme, configuration_visible: bool, height: f32) -> El {
     let lang = s.ui.language;
-    let recording = s.draft.recording_details(s.draft_path.as_deref());
+    let recording = s.recording_details();
     let title = TextStyle::new(22., 560.).tracking(-0.35);
     let width = (t.content_width - 2. * GROUP_GAP).clamp(0., 760.);
     let mut content = col()
@@ -551,8 +548,19 @@ pub(super) fn view(s: &State, t: Theme, configuration_visible: bool, height: f32
                 .flex_wrap()
                 .gap(RELATED_GAP)
                 .child(section_title(t, Icon::Check, "Recording check").grow(1.))
-                .child(presets(s, t)),
+                .children((!s.waiting_for_recording()).then(|| presets(s, t))),
         );
+        if !configuration_visible
+            && recording.is_ok()
+            && let Some(error) = &s.draft_error
+        {
+            content = content.child(
+                label(error, BODY, t.danger)
+                    .key("draft-error")
+                    .role("status")
+                    .wrap(),
+            );
+        }
     } else {
         let hint = if s.draft.options.cm() {
             lang.choose(
@@ -625,8 +633,13 @@ fn details(
     let (cfg, size) = match recording {
         Ok(v) => v,
         Err(e) => {
+            let ink = if s.inspection.checking() {
+                t.muted
+            } else {
+                t.danger
+            };
             return body.child(
-                label(e, BODY, t.danger)
+                label(e, BODY, ink)
                     .key("recording-check-error")
                     .role("status")
                     .wrap(),

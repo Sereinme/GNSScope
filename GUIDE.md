@@ -78,6 +78,7 @@ In 0.8.9, **New analysis** (`⌘N` / `Ctrl+N`) always opens the [recording picke
 
 - To pick up where you left off, find the filename on the picker and select **Continue draft**. Use the arrow by the draft count to cycle through other drafts. Unsubmitted edits stay in this window until you close it. Use **Save preset…** to keep the settings across restarts. Starting or queuing the analysis submits the current draft.
 - To switch recordings, use **Change file…** beside the filename or press `⌘O` / `Ctrl+O`. Cancelling keeps your edits. If settings conflict, check the encoding, sample rate and IF or use **Reset parameters** to keep the file and read its metadata again.
+- While **Checking recording…** is visible, you can change the file, clear the draft or start a new draft. GNSScope checks the file again before starting or queuing the analysis. Switching drafts during that check cancels the submission.
 - If you moved the recording, use **Change file…** to locate it. While the file is missing, GNSScope keeps the draft and disables starting and queuing. You can still replay saved snapshots.
 - To discard one draft, select **Clear draft** and confirm. Press `Esc` to cancel. The recording, presets, active job, queue and history stay intact.
 
