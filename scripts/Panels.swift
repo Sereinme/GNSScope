@@ -1,0 +1,99 @@
+import AppKit
+import XCTest
+
+final class Panels: XCTestCase {
+    @MainActor func testSelection() throws {
+        continueAfterFailure = false
+        let base = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let out = base.appendingPathComponent("mac-probe")
+        let data = base.appendingPathComponent("data/qa/089/文件 测试")
+        guard FileManager.default.fileExists(atPath: out.appendingPathComponent("hosted").path),
+              NSRunningApplication.runningApplications(withBundleIdentifier: "org.gnsscope.workbench").isEmpty else {
+            XCTFail("An isolated hosted desktop is required")
+            return
+        }
+        let app = XCUIApplication(url: out.appendingPathComponent("GNSScope.app"))
+        app.launchEnvironment = ["GNSSCOPE_RUNE_LIBRARY": out.appendingPathComponent("isolated.sqlite3").path,
+                                 "GNSSCOPE_SPLASH":"0"]
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        func snapshot(_ label: String) throws -> String {
+            let tree = app.debugDescription
+            try tree.write(to: out.appendingPathComponent(label+".txt"), atomically: true, encoding: .utf8)
+            try app.screenshot().pngRepresentation.write(to: out.appendingPathComponent(label+".png"))
+            print("stage", label, tree.count)
+            return tree
+        }
+        func stage(_ label: String, _ expect: [String], absent: [String] = []) throws {
+            let end = Date().addingTimeInterval(16)
+            repeat {
+                let text = app.debugDescription
+                if expect.allSatisfy({text.contains($0)}) && !absent.contains(where: {text.contains($0)}) { break }
+                Thread.sleep(forTimeInterval: 0.25)
+            } while Date() < end
+            let text = try snapshot(label)
+            for key in expect { XCTAssertTrue(text.contains(key), "\(label) missing \(key)") }
+            for key in absent { XCTAssertFalse(text.contains(key), "\(label) retains \(key)") }
+        }
+        func paste(_ string: String) {
+            NSPasteboard.general.clearContents()
+            XCTAssertTrue(NSPasteboard.general.setString(string, forType: .string))
+            app.typeKey("v", modifierFlags: .command)
+        }
+        func choose(_ label: String, _ file: String? = nil) throws {
+            app.typeKey("o", modifierFlags: .command)
+            let open = app.buttons["Open"].firstMatch
+            let shown = open.waitForExistence(timeout: 12)
+            _ = try snapshot(label+"-open")
+            XCTAssertTrue(shown)
+            if let file = file {
+                app.typeKey("g", modifierFlags: [.command,.shift])
+                Thread.sleep(forTimeInterval: 0.5)
+                paste(data.appendingPathComponent(file).path)
+                Thread.sleep(forTimeInterval: 0.8)
+                _ = try snapshot(label+"-location")
+                app.typeKey(.return, modifierFlags: [])
+                Thread.sleep(forTimeInterval: 0.6)
+                if open.exists {
+                    _ = try snapshot(label+"-selected")
+                    XCTAssertTrue(open.isEnabled)
+                    open.click()
+                }
+            } else { app.typeKey(.escape, modifierFlags: []) }
+            XCTAssertTrue(open.waitForNonExistence(timeout: 10))
+            XCTAssertTrue(app.wait(for: .runningForeground, timeout: 5))
+        }
+        try stage("replay", ["T + 4.000 s"])
+        try choose("replay-cancel")
+        try stage("cancelled", ["T + 4.000 s"])
+        app.typeKey("n", modifierFlags: .command)
+        try stage("blank", ["Choose recording"], absent: ["Clear draft"])
+        try choose("blank-cancel")
+        try stage("blank-return", ["Choose recording"], absent: ["Clear draft"])
+        let l2 = "实测界面 L2C.dat", l5 = "文件 L5.dat"
+        let valid = [l2, "GPS-L2C", "LabSat 4 INI", "CM diagnostic", "Clear draft"]
+        try choose("first",l2)
+        try stage("first",valid)
+        try choose("change-cancel")
+        try stage("retained",valid)
+        try choose("replace",l5)
+        try stage("replace",[l5,"GPS-L5","Strict"],absent:["CM diagnostic"])
+        try choose("odd","奇数 L2C.dat")
+        try stage("odd",["complete IQ pairs"])
+        try choose("wrong","实测界面 L2C.ini")
+        try stage("wrong",["beside the INI"])
+        try choose("recover",l2)
+        try stage("recovered",valid)
+        app.buttons["Clear draft"].firstMatch.click()
+        try stage("confirm",["Clear this draft?"])
+        app.typeKey(.escape, modifierFlags: [])
+        try stage("clear-cancel",valid)
+        app.buttons["Clear draft"].firstMatch.click()
+        try stage("confirm-again",["Clear this draft?"])
+        app.buttons["Clear draft"].firstMatch.click()
+        try stage("cleared",["Choose recording"],absent:["Clear draft"])
+        app.typeKey("q",modifierFlags: .command)
+        XCTAssertTrue(app.wait(for: .notRunning, timeout: 12))
+        try Data().write(to: out.appendingPathComponent("done"))
+    }
+}

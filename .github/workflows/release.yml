@@ -15,7 +15,65 @@ env:
   CARGO_TARGET_DIR: ${{ github.workspace }}/target
 
 jobs:
+  mac-picker:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/qa/089-macos-picker'
+    runs-on: macos-15
+    timeout-minutes: 14
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: gnsscope-macos-arm64
+          github-token: ${{ github.token }}
+          run-id: 52241275313
+          path: ${{ runner.temp }}/candidate
+      - name: Verify and extract the stock GNSScope application
+        shell: bash
+        run: |
+          mkdir mac-probe
+          dmg="$RUNNER_TEMP/candidate/GNSScope-v0.8.9-macos-arm64.dmg"
+          echo "6ca2e8c29dcf94b99fee6e0146e4df8cd07afef6dac71e323667e94063f16b1d  $dmg" | shasum -a 256 -c -
+          hdiutil verify "$dmg"
+          mkdir "$RUNNER_TEMP/volume"
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/volume" "$dmg"
+          trap 'hdiutil detach "$RUNNER_TEMP/volume"' EXIT
+          ditto "$RUNNER_TEMP/volume/GNSScope.app" mac-probe/GNSScope.app
+          app=mac-probe/GNSScope.app
+          cmp "$RUNNER_TEMP/volume/GNSScope.app/Contents/MacOS/GNSScope" "$app/Contents/MacOS/GNSScope"
+          codesign --verify --deep --strict "$app"
+          lipo "$app/Contents/MacOS/GNSScope" -verify_arch arm64
+          test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = 0.8.9
+      - name: Exercise the native panels from a macOS UI test
+        shell: bash
+        env:
+          GNSSCOPE_TEST_HOST: ${{ runner.environment }}
+        run: |
+          test "$GNSSCOPE_TEST_HOST" = github-hosted
+          if ! ruby -rxcodeproj -e 'puts Xcodeproj::VERSION'; then
+            gem install --user-install --no-document xcodeproj -v 1.27.0
+          fi
+          ruby scripts/mac-test-project.rb
+          python3 -u -B scripts/mac-dialogs.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-picker
+          path: |
+            mac-probe/*.jsonl
+            mac-probe/*.txt
+            mac-probe/*.png
+            mac-probe/*.csv
+            mac-probe/*.log
+          retention-days: 7
+          if-no-files-found: error
+
   version:
+    if: github.ref != 'refs/heads/qa/089-macos-picker'
     name: Check Rune release version
     runs-on: ubuntu-24.04
     outputs:

@@ -1,0 +1,74 @@
+import csv,hashlib,importlib,json,os,sqlite3,subprocess as sp
+from pathlib import Path
+
+assert os.environ['GITHUB_REF']=='refs/heads/qa/089-macos-picker' and os.environ['GNSSCOPE_TEST_HOST']=='github-hosted'
+out=Path.cwd()/'mac-probe'
+exe=out/'GNSScope.app/Contents/MacOS/GNSScope'
+db=out/'isolated.sqlite3'
+data=Path.cwd()/'data/qa/089/文件 测试'
+data.mkdir(parents=True)
+trace=(out/'actions.jsonl').open('x',encoding='utf-8')
+smoke=importlib.import_module('check-release-smoke')
+
+def log(event,**kw):
+    print(json.dumps(dict(event=event,**kw),ensure_ascii=False),file=trace,flush=True)
+    print(event,kw,flush=True)
+
+def digest(p):return hashlib.sha256(p.read_bytes()).hexdigest()
+
+def library():
+    conn=sqlite3.connect(db.as_uri()+'?mode=ro',uri=True)
+    try:
+        assert conn.execute('pragma integrity_check').fetchall()==[('ok',)]
+        assert not conn.execute("select * from workbench_preferences where name='pending'").fetchall()
+        row,=conn.execute('select * from analysis_runs').fetchall()
+        return hashlib.sha256(repr(row).encode()).hexdigest()
+    finally:conn.close()
+
+for name,rate,center,size in [('实测界面 L2C',10230000,1227600000,818400),('文件 L5',30690000,1176450000,2455200),('奇数 L2C',10230000,1227600000,818399)]:
+    (data/(name+'.dat')).write_bytes(bytes(size))
+    (data/(name+'.ini')).write_bytes(f'''#LS4 config file
+[config]
+OP_MODE=LS4
+CHN=1
+QUA=8
+QUAN_A=8
+SFT=16
+SMP={rate}
+SMP_OFFSET=0
+BW_DIV_A=1
+[channel A]
+CFA={center}
+BUF_SIZE_A=64
+[channel B]
+BUF_SIZE_B=0
+[channel C]
+BUF_SIZE_C=0
+'''.replace('\n','\r\n').encode())
+inputs={f.name:digest(f) for f in data.iterdir()}
+log('inputs',generated=inputs)
+ready=dict(type='mark',name='run-ready',key='timeline-annotations',wait_s=25)
+ref=out/'reference.csv'
+for name,events in [('seed',[smoke.tap('configuration-tab'),smoke.tap('demo-observations'),ready]),
+                    ('reference',[ready,smoke.shortcut('e'),dict(type='file-dialog',path=str(ref))])]:
+    script=out/(name+'.json')
+    script.write_text(json.dumps([dict(e,t=.25+.75*i) for i,e in enumerate(events)]))
+    sp.run([exe,'--size','1568x900','--scale','1','--fps','4','--settle','--at','3.25','--script',script,
+            '--tree',out/(name+'.tree.json'),'--snap',out/(name+'.png')],cwd=out,check=True,timeout=120,
+           env=dict(os.environ,GNSSCOPE_RUNE_LIBRARY=str(db)))
+    if name=='seed':before=library()
+rows=list(csv.DictReader(ref.open(newline='')))
+assert len(rows)==960 and library()==before and {row['source'] for row in rows}=={'simulated'}
+log('seed',binary=digest(exe),archive=before,csv=digest(ref),rows=len(rows))
+(out/'hosted').write_text(os.environ['GITHUB_RUN_ID'])
+try:
+    with (out/'xcode.log').open('xb') as stream:
+        result=sp.run(['xcodebuild','test','-project','Dialogs.xcodeproj','-scheme','Panels','-destination','platform=macOS',
+                       '-parallel-testing-enabled','NO','-derivedDataPath',os.environ['RUNNER_TEMP']+'/derived'],
+                       stdout=stream,stderr=sp.STDOUT,timeout=520)
+    print((out/'xcode.log').read_text(errors='replace')[-4500:])
+    result.check_returncode()
+    assert (out/'done').is_file()
+finally:
+    assert inputs=={f.name:digest(f) for f in data.iterdir()} and library()==before
+    log('integrity',archive=before,unchanged=len(inputs),queue=0,exit=0 if (out/'done').is_file() else None)
