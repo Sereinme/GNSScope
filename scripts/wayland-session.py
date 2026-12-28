@@ -10,7 +10,8 @@ assert os.environ['GNSSCOPE_TEST_HOST']=='github-hosted' and os.environ['GITHUB_
 assert 'DISPLAY' not in os.environ and 'WAYLAND_DISPLAY' not in os.environ
 root=Path(os.environ['RUNNER_TEMP'])/'picker'
 runtime=Path(os.environ['XDG_RUNTIME_DIR'])
-assert runtime.parent==root.parent and not list(runtime.iterdir())
+assert runtime==root.parent/'desktop' and runtime.stat().st_mode & 0o777 == 0o700
+assert not list(runtime.glob('wayland-*')) and not list(runtime.glob('sway-ipc.*.sock'))
 cfg=root/'sway.conf'
 cfg.write_text('''xwayland disable
 default_border none
