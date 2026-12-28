@@ -15,7 +15,46 @@ env:
   CARGO_TARGET_DIR: ${{ github.workspace }}/target
 
 jobs:
+  system-picker:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/qa/089-win32-picker'
+    runs-on: windows-2022
+    timeout-minutes: 12
+    permissions:
+      actions: read
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [portable, installed]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download the f75a8fe candidate and verify its archive
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python -X utf8 -B scripts/prepare-picker.py ${{ matrix.package }}
+      - name: Exercise the system dialogs on the isolated input desktop
+        shell: pwsh
+        env:
+          GNSSCOPE_TEST_HOST: ${{ runner.environment }}
+        run: |
+          python -X utf8 -B scripts/system-picker.py ${{ matrix.package }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: picker-${{ matrix.package }}
+          path: |
+            ${{ runner.temp }}/picker/*.jsonl
+            ${{ runner.temp }}/picker/*.log
+            ${{ runner.temp }}/picker/*.csv
+          retention-days: 7
+          if-no-files-found: error
+
   version:
+    if: github.ref != 'refs/heads/qa/089-win32-picker'
     name: Check Rune release version
     runs-on: ubuntu-24.04
     outputs:
