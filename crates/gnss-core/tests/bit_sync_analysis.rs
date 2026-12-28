@@ -290,9 +290,10 @@ fn test_real_data_nav_sync() {
     use gnss_core::io::{IqFormat, IqReader};
     let spm = FS as usize / 1000;
     let mut reader = IqReader::open(cttc::recording(), IqFormat::Int16).unwrap();
-    let total = (30.0 * FS) as usize;
-    let mut signal = vec![Complex::new(0.0, 0.0); total];
-    reader.read(&mut signal, total).unwrap();
+    // Only the Doppler search needs random access through ms 2000.
+    let search_len = 2001 * spm;
+    let mut signal = vec![Complex::new(0.0, 0.0); search_len];
+    assert_eq!(reader.read(&mut signal, search_len).unwrap(), search_len);
     let acq_cfg = PcpsConfig {
         fs: FS,
         doppler_max: 10_000.0,
@@ -339,10 +340,14 @@ fn test_real_data_nav_sync() {
         ..Default::default()
     };
     let mut trk = DllPllTracking::new(0, best_dopp, ar.code_phase_chips, cfg, 0);
-    let total_ms = signal.len() / spm;
+    drop(signal);
+    reader.seek_to_sample(0).unwrap();
+    let mut block = vec![Complex::new(0.0, 0.0); spm];
+    let total_ms = 30_000;
     let mut prompt_i: Vec<f64> = Vec::with_capacity(total_ms);
-    for ms in 0..total_ms {
-        let out = trk.process(&signal[ms * spm..(ms + 1) * spm]);
+    for _ in 0..total_ms {
+        assert_eq!(reader.read(&mut block, spm).unwrap(), spm);
+        let out = trk.process(&block);
         prompt_i.push(out.prompt.re);
     }
     // Find best boundary by preamble hit count

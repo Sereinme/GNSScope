@@ -21,10 +21,11 @@ fn test_real_data_tracking_and_decode() {
 
     let mut reader = IqReader::open(data_path, IqFormat::Int16).unwrap();
     let spm = FS as usize / 1000;
-    let total = (100.0 * FS) as usize;
-    let mut signal = vec![Complex::new(0.0, 0.0); total];
-    let n = reader.read(&mut signal, total).unwrap();
-    let total_ms = n / spm;
+    let total_ms = (reader.total_samples() / spm as u64).min(100_000) as usize;
+    // Only the initial searches revisit samples. The last Doppler probe uses ms 2000.
+    let search_len = 2001 * spm;
+    let mut signal = vec![Complex::new(0.0, 0.0); search_len];
+    assert_eq!(reader.read(&mut signal, search_len).unwrap(), search_len);
 
     // Acquire with fine doppler step
     let acq_cfg = PcpsConfig {
@@ -89,7 +90,10 @@ fn test_real_data_tracking_and_decode() {
     }
     println!("Best cp={:.1} Q/I={:.3}", best_cp, best_cp_qi);
 
-    // Track 60s with best doppler and code phase
+    // Replay from sample zero, keeping the same tracker across all milliseconds.
+    drop(signal);
+    reader.seek_to_sample(0).unwrap();
+    let mut block = vec![Complex::new(0.0, 0.0); spm];
     let cfg = TrackingConfig {
         fs: FS,
         ..Default::default()
@@ -97,7 +101,8 @@ fn test_real_data_tracking_and_decode() {
     let mut trk = DllPllTracking::new(0, best_dopp, best_cp, cfg, 0);
     let mut prompt_i: Vec<f64> = Vec::with_capacity(total_ms);
     for ms in 0..total_ms {
-        let out = trk.process(&signal[ms * spm..(ms + 1) * spm]);
+        assert_eq!(reader.read(&mut block, spm).unwrap(), spm);
+        let out = trk.process(&block);
         prompt_i.push(out.prompt.re);
         if ms % 5000 == 0 {
             println!(
