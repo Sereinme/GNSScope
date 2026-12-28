@@ -229,7 +229,17 @@ def modal(title,path=None,deny=False):
             labels=[v['name'] for v in items if v['name']]
             log('native-refusal',title=describe(reply),labels=labels)
             assert any(word in ' '.join(labels).lower() for word in ('permission','access','denied','write','administrator','privilege'))
-            keys(reply,27)
+            no,=[i for i in items if i['role']=='ControlType.Button' and i['name']=='No' and i['enabled']]
+            assert 'Documents folder' in ' '.join(labels)
+            pos=w.POINT(*no['center'])
+            def valid():
+                target=w.HWND(user.WindowFromPoint(pos))
+                return owned(target) and (target.value==reply.value or user.IsChild(reply,target))
+            assert valid() and user.SetCursorPos(pos.x,pos.y)
+            time.sleep(.12)
+            assert valid()
+            send(reply,[Input(0,Payload(mouse=Mouse(flags=i))) for i in (2,4)])
+            log('declined',button=no['name'],center=no['center'])
             dest=await_window(lambda h:h.value in (hwnd.value,panel.value) and user.IsWindowEnabled(h),'dismiss refusal')
             if dest.value==panel.value:
                 keys(panel,27)
