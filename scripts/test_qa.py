@@ -138,6 +138,36 @@ class QaTests(unittest.TestCase):
                 frame.message(1, frame.WM_GETICON)
             send.assert_called_once()
 
+    def test_restore_requires_a_stable_visible_client_and_rejects_a_stuck_window(self):
+        frame = importlib.import_module('check-windows-frame')
+        restored = dict(client=[160, 120, 744, 488], dpi=96, maximized=False, minimized=False, visible=True)
+        zoomed = dict(restored, maximized=True, client=[0, 0, 1920, 1080])
+        events = []
+        check = frame.settled_state(1, False, lambda event, **state: events.append(state))
+        samples = [zoomed] * 4 + [dict(zoomed, maximized=False), dict(restored, minimized=True),
+                                 dict(restored, visible=False), dict(restored, dpi=120), restored, restored]
+        with patch.object(frame, 'geometry', side_effect=samples):
+            self.assertTrue(all(not check() for _ in samples[:-1]))
+            self.assertTrue(check())
+        self.assertEqual(events, samples[3:-1])
+
+    def test_both_caption_paths_check_the_hit_and_release_once(self):
+        frame = importlib.import_module('check-windows-frame')
+        state = dict(client=[32, 64, 744, 488], dpi=96)
+        for kind, event, param, point in [('captured', frame.WM_LBUTTONUP, 0, frame.coordinates(675, 22)),
+                                           ('nonclient', frame.WM_NCLBUTTONUP, frame.HTMAXBUTTON, 123)]:
+            with patch.object(frame, 'geometry', return_value=state), patch.object(frame, 'position', return_value=123), \
+                    patch.object(frame, 'message', return_value=frame.HTMAXBUTTON) as message:
+                frame.caption(1, frame.HTMAXBUTTON, kind, lambda *args, **kwargs: None)
+                self.assertEqual([call.args for call in message.call_args_list], [
+                    (1, frame.WM_NCHITTEST, 0, 123), (1, frame.WM_NCLBUTTONDOWN, frame.HTMAXBUTTON, 123),
+                    (1, event, param, point)])
+                message.reset_mock()
+                message.return_value = frame.HTCLIENT
+                with self.assertRaisesRegex(ValueError, 'expected hit'):
+                    frame.caption(1, frame.HTMAXBUTTON, kind, lambda *args, **kwargs: None)
+                message.assert_called_once()
+
     def test_invalid_fixture_never_launches(self):
         wrong = self.root / 'wrong.sqlite3'
         wrong.write_bytes(b'not the frozen library')
