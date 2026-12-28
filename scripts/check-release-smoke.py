@@ -153,6 +153,18 @@ def smoke(binary, output, upgrade_stage=None, expected_version=None):
     require(dropped['draft-source']['text'] == iq.name and 'timeline' not in dropped,
             'Rune drop_files did not open a draft for the Unicode recording')
 
+    # The compact signal selector arrived with Clear draft in 0.8.9. Check it
+    # with the packaged fonts. A wrapped second option emits no layout warning.
+    if 'clear-draft' in dropped:
+        iq.with_suffix('.ini').write_text('#LABSAT3W\nCHN=1\nQUA=3\nSMP=10230000\nCFA=1575420000\n', encoding='ascii')
+        l1 = capture('l1-signal-row', 1.5, dict(drop_files={'paths': [str(iq)], 'at': [780, 360]}),
+                     dict(type='mark', name='ini-ready', key='format-int8-selection', wait_s=25))
+        require('signal-l1ca' in l1 and 'signal-l1c' in l1 and not {'signal-l2c', 'signal-l5', 'signal-b1i'} & l1.keys(),
+                'Expected only L1 C/A and L1C for the paired recording')
+        x, y, w, _ = l1['signal-l1ca']['rect']
+        right, top, _, _ = l1['signal-l1c']['rect']
+        require(abs(y - top) < 1 and x + w <= right, 'L1 C/A and L1C must share a row at 150% scale')
+
     # This control only mounts for a completed run with observations. Rune's keyed
     # wait pumps worker updates with the virtual clock stopped, without GPU draws.
     capture('archive-demo', 1.25, tap('configuration-tab'), tap('demo-observations'), ready)
