@@ -2,6 +2,7 @@
 import csv
 import ctypes as c
 from ctypes import wintypes as w
+import errno
 import hashlib
 import importlib
 import json
@@ -302,8 +303,8 @@ def run():
         try:
             with (directory/'cannot-create').open('xb'):pass
         except PermissionError as exc:
-            assert exc.winerror==5
-            log('blocked-directory',error=exc.winerror)
+            assert exc.errno==errno.EACCES
+            log('blocked-directory',errno=exc.errno,winerror=exc.winerror)
         else:
             raise AssertionError('write protection is ineffective')
         keys(hwnd,17,ord('E'))
