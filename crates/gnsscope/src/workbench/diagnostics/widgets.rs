@@ -5,8 +5,8 @@ use crate::i18n;
 use crate::telemetry::{event_kind, event_prn};
 use crate::workbench::{
     ITEM_GAP as CONTROL_GAP, Icon, MONO, PANEL_INSET as INSET, PLOT_PAD, RELATED_GAP,
-    SatelliteFocus, Theme, UI_DETAIL, activate_button, choice_frame, dot, label, row_fill,
-    section_pair, section_stack, segment_bar, sort_header, table_header, text_segment,
+    SatelliteFocus, Theme, UI_DETAIL, activate_button, activate_choice, choice_frame, dot, label,
+    row_fill, section_pair, section_stack, segment_bar, sort_header, table_header, text_segment,
 };
 use rune::tok::TextStyle;
 use rune::{Color, Cursor, El, Phase, col, el, row};
@@ -132,9 +132,17 @@ pub fn segmented(
     t: Theme,
     scope: &str,
     prefix: &str,
+    title: &'static str,
     options: Vec<(&'static str, Action, bool)>,
 ) -> El {
-    let mut bar = segment_bar(t).key(prefix).flex_wrap();
+    let exclusive = !options
+        .iter()
+        .any(|(_, action, _)| matches!(action, Action::Pin | Action::Unpin | Action::None));
+    let mut bar = segment_bar(t)
+        .key(prefix)
+        .role(if exclusive { "radiogroup" } else { "toolbar" })
+        .label(i18n::tr(title))
+        .flex_wrap();
     let group = format!("{scope}-{prefix}");
     for (index, (title, action, active)) in options.into_iter().enumerate() {
         let enabled = action != Action::None;
@@ -145,13 +153,14 @@ pub fn segmented(
             &i18n::tr(title),
             active,
         )
+        .role(if exclusive { "radio" } else { "button" })
         .px(if t.content_width > 720. {
             RELATED_GAP
         } else {
             CONTROL_GAP
         });
         bar = bar.child(if enabled {
-            activate_button(item, move |state, tx| {
+            activate_choice(item, move |state, tx| {
                 action.apply(state);
                 if action == Action::Unpin {
                     let target = if fix_source_at_cursor(state).is_some() {

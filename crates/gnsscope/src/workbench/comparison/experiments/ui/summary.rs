@@ -160,8 +160,12 @@ fn file_origin(s: &State, t: Theme, id: i64) -> El {
         UI_DETAIL,
         t.muted,
     ));
-    let mut choices = segment_bar(t).flex_wrap();
     let group = format!("experiments-origin-{id}");
+    let mut choices = segment_bar(t)
+        .key(group.clone())
+        .role("radiogroup")
+        .label(format!("{} #{id}", l.choose("File origin", "文件来源")))
+        .flex_wrap();
     for (value, key, title) in [
         (None, "unknown", l.choose("Unknown", "未核实")),
         (
@@ -176,8 +180,10 @@ fn file_origin(s: &State, t: Theme, id: i64) -> El {
         ),
     ] {
         let active = s.experiments.prefs.declared.get(&id).copied() == value;
-        let button = text_segment(t, &group, format!("{group}-{key}"), title, active).help(help);
-        choices = choices.child(activate_button(button, move |s, _| {
+        let button = text_segment(t, &group, format!("{group}-{key}"), title, active)
+            .role("radio")
+            .help(help);
+        choices = choices.child(activate_choice(button, move |s, _| {
             let origins = &mut s.experiments.prefs.declared;
             if let Some(value) = value {
                 origins.insert(id, value);
@@ -190,15 +196,17 @@ fn file_origin(s: &State, t: Theme, id: i64) -> El {
     origins.child(choices)
 }
 
-fn table(s: &State, t: Theme, r: &report::Report, i: usize, base: usize) -> El {
+fn table(s: &State, t: Theme, r: &report::Report, i: usize, base: usize) -> (El, El) {
     let e = &s.experiments;
     let l = s.ui.language;
     let id = e.prefs.ids[i];
     let a = &r.rows[i];
     let rec = |id: i64| s.records.iter().find(|r| r.id == id);
-    let Some(record) = rec(id) else { return col() };
+    let Some(record) = rec(id) else {
+        return (col(), col());
+    };
     let heading = format!("#{id}  {}", name(s, record));
-    let mut block = panel().gap(ITEM_GAP).child(
+    let mut block = col().min_w(0.).gap(ITEM_GAP).child(
         line()
             .child(dot(plots::ink(i, t)))
             .child(
@@ -208,15 +216,7 @@ fn table(s: &State, t: Theme, r: &report::Report, i: usize, base: usize) -> El {
                     .truncate()
                     .help_when_truncated(heading),
             )
-            .child(literal(
-                if i == base {
-                    l.choose("Baseline", "基线").to_owned()
-                } else {
-                    format!("Δ #{}", e.prefs.ids[base])
-                },
-                MONO,
-                t.muted,
-            )),
+            .children((i == base).then(|| literal(l.choose("Baseline", "基线"), MONO, t.muted))),
     );
     if a.simulated || matches!(record.source, Source::Demo) {
         block = block.child(literal(
@@ -300,13 +300,32 @@ fn table(s: &State, t: Theme, r: &report::Report, i: usize, base: usize) -> El {
                 t.muted,
             ));
     }
+    let delta_cell = |cell: El| cell.min_w(84.).align(rune::Align::End);
+    let header = table_header(t)
+        .key(format!("experiments-columns-{id}"))
+        .gap(ITEM_GAP)
+        .px(ITEM_GAP)
+        .child(literal(l.choose("Metric", "指标"), UI_DETAIL, t.muted).grow(1.))
+        .child(literal(l.choose("Value", "读数"), UI_DETAIL, t.muted))
+        .children((i != base).then(|| {
+            delta_cell(literal(
+                format!("Δ #{}", e.prefs.ids[base]),
+                UI_DETAIL,
+                t.muted,
+            ))
+        }));
+    let mut metrics = col()
+        .role("table")
+        .label(format!("{} #{id}", l.choose("Run statistics", "运行统计")))
+        .gap(ITEM_GAP)
+        .child(header);
     let labels = statistic_labels(l);
     for (k, title) in labels.into_iter().enumerate() {
-        if matches!(k, 0 | 3 | 6 | 11 | 15) {
-            block = block.child(divider(t))
+        if matches!(k, 3 | 6 | 11 | 15) {
+            metrics = metrics.child(divider(t))
         }
         if k == 11 {
-            block = block.child(literal(
+            metrics = metrics.child(literal(
                 if e.input == Input::None {
                     l.choose("Relative to baseline", "相对基线")
                 } else {
@@ -324,52 +343,48 @@ fn table(s: &State, t: Theme, r: &report::Report, i: usize, base: usize) -> El {
         let value = a.stats[k];
         let diff = value.zip(r.rows[base].stats[k]);
         let mut item = line()
-            .child(
-                literal(title, UI_DETAIL, t.muted)
-                    .grow(1.)
-                    .min_w(0.)
-                    .truncate()
-                    .help_when_truncated(title),
-            )
+            .role("row")
+            .key(format!("experiments-stat-{id}-{k}"))
+            .min_h(22.)
+            .px(ITEM_GAP)
+            .fill(row_fill(t, false, k))
+            .child(literal(title, UI_DETAIL, t.muted).grow(1.).min_w(0.).wrap())
             .child(literal(
                 value.map_or_else(|| "—".into(), |x| format!("{x:.n$}")),
                 MONO,
                 t.ink,
             ));
         if i != base {
-            item = item.child(
-                literal(
-                    diff.map_or_else(|| "—".into(), |(x, y)| format!("{:+.n$}", x - y)),
-                    MONO,
-                    t.muted,
-                )
-                .min_w(84.)
-                .align(rune::Align::End),
-            )
+            item = item.child(delta_cell(literal(
+                diff.map_or_else(|| "—".into(), |(x, y)| format!("{:+.n$}", x - y)),
+                MONO,
+                t.muted,
+            )))
         }
-        block = block.child(item);
+        metrics = metrics.child(item);
     }
+    let mut body = col().min_w(0.).gap(ITEM_GAP).child(metrics);
     if i != base
         && let Some(b) = rec(e.prefs.ids[base])
     {
         let changes = differences(b, record, l);
-        block = block.child(divider(t)).child(literal(
+        body = body.child(divider(t)).child(literal(
             l.choose("Settings · baseline → run", "参数 · 基线 → 运行"),
             UI_BODY,
             t.ink,
         ));
         if changes.is_empty() {
-            block = block.child(literal(
+            body = body.child(literal(
                 l.choose("Identical settings", "参数一致"),
                 UI_DETAIL,
                 t.muted,
             ))
         }
         for v in changes {
-            block = block.child(literal(v, UI_DETAIL, t.muted).wrap())
+            body = body.child(literal(v, UI_DETAIL, t.muted).wrap())
         }
     }
-    block
+    (block, body)
 }
 
 pub(in super::super) fn statistic_labels(l: Language) -> [&'static str; report::STATS] {
@@ -417,11 +432,16 @@ pub(super) fn view(s: &State, t: Theme, r: &report::Report) -> El {
         ));
     }
     let mut head = col().gap(RELATED_GAP).child(interval);
-    let mut prns = line().flex_wrap().child(literal(
-        l.choose("Channel metrics", "通道指标"),
-        UI_DETAIL,
-        t.muted,
-    ));
+    let mut prns = line()
+        .flex_wrap()
+        .focus_group()
+        .role("radiogroup")
+        .label(l.choose("Channel metrics", "通道指标"))
+        .child(literal(
+            l.choose("Channel metrics", "通道指标"),
+            UI_DETAIL,
+            t.muted,
+        ));
     for prn in std::iter::once(None).chain(r.prns.iter().copied().map(Some)) {
         let title = prn.map_or_else(
             || l.choose("All", "全部").to_owned(),
@@ -430,10 +450,12 @@ pub(super) fn view(s: &State, t: Theme, r: &report::Report) -> El {
         let picked = prn == p.prn;
         let button = choice_chip(t, picked)
             .key(format!("experiments-prn-{}", prn.unwrap_or(0)))
+            .role("radio")
+            .focus_selected(picked)
             .label(&title)
             .help(&title)
             .child(literal(title, MONO, if picked { t.ink } else { t.muted }));
-        prns = prns.child(activate_button(button, move |s, _| {
+        prns = prns.child(activate_choice(button, move |s, _| {
             s.experiments.prefs.prn = prn;
             refresh(s, true)
         }));
@@ -449,7 +471,11 @@ pub(super) fn view(s: &State, t: Theme, r: &report::Report) -> El {
             UI_DETAIL,
             t.muted,
         ));
-        let mut choices = segment_bar(t).flex_wrap();
+        let mut choices = segment_bar(t)
+            .key("experiments-component")
+            .role("radiogroup")
+            .label(l.choose("L2C channel filter", "L2C 通道筛选"))
+            .flex_wrap();
         for (require, key, title) in [
             (false, "cm", l.choose("CM tracking", "CM 跟踪")),
             (true, "cm-cl", l.choose("CM + CL locked", "CM + CL 均锁定")),
@@ -462,8 +488,9 @@ pub(super) fn view(s: &State, t: Theme, r: &report::Report) -> El {
                 title,
                 active,
             )
+            .role("radio")
             .help(help);
-            choices = choices.child(activate_button(button, move |s, _| {
+            choices = choices.child(activate_choice(button, move |s, _| {
                 s.experiments.prefs.require_cl = require;
                 refresh(s, false)
             }));
@@ -511,10 +538,16 @@ pub(super) fn view(s: &State, t: Theme, r: &report::Report) -> El {
         .clamp(1., 3.) as usize;
     let mut tables = col().gap(RELATED_GAP);
     for start in (0..r.rows.len()).step_by(cols) {
-        let mut group = row().gap(RELATED_GAP);
-        for i in start..(start + cols).min(r.rows.len()) {
-            group = group.child(table(s, t, r, i, base).w(0.).grow(1.))
-        }
+        // Policy and archive notices can wrap. Share their row height so a
+        // metric lines up with the same metric in the neighbouring runs.
+        let (details, metrics): (Vec<_>, Vec<_>) = (start..(start + cols).min(r.rows.len()))
+            .map(|i| table(s, t, r, i, base))
+            .unzip();
+        let group = panel()
+            .equal_columns(details.len())
+            .gaps(ITEM_GAP, RELATED_GAP + 2. * PANEL_INSET)
+            .children(details)
+            .children(metrics);
         tables = tables.child(group)
     }
     col().gap(GROUP_GAP).child(head).child(tables)

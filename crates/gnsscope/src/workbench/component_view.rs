@@ -300,6 +300,7 @@ fn satellites(s: &State, e: &Epoch, t: Theme) -> El {
     let mut choices = row()
         .key("component-picker")
         .role("radiogroup")
+        .focus_group()
         .label(l.choose("Select a satellite", "选择卫星"))
         .flex_wrap()
         .gap(ITEM_GAP);
@@ -330,12 +331,13 @@ fn satellites(s: &State, e: &Epoch, t: Theme) -> El {
         let chip = choice_chip(t, focus)
             .key(format!("component-{name}"))
             .role("radio")
+            .focus_selected(focus)
             .label(&label)
             .help(label)
             .help_delay(HELP_DELAY)
             .child(literal(name, MONO, if focus { t.cyan } else { t.ink }))
             .child(literal(mark, UI_DETAIL, ink));
-        choices = choices.child(activate_button(chip, move |s, _| {
+        choices = choices.child(activate_choice(chip, move |s, _| {
             s.set_focus_prn(Some(prn))
         }));
     }

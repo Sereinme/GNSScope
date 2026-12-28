@@ -1,8 +1,8 @@
 use super::sidebar::{self, DOCK_TITLE, ROW_GAP, ROW_LABEL, SECONDARY};
 use super::{
     CONTROL_SIZE, ITEM_GAP, Icon, MONO, RELATED_GAP, TITLE, Theme, UI_BODY, UI_DETAIL,
-    activate_button, button, icon_button, label, literal, readout_row, scroll_pane, segment_bar,
-    text_segment,
+    activate_button, activate_choice, button, icon_button, label, literal, readout_row,
+    scroll_pane, segment_bar, text_segment,
 };
 use crate::config::{Draft, Field, L5Policy, ProfileGrid, Settings, Signal};
 use crate::receiver::Source;
@@ -438,7 +438,7 @@ fn encoding_controls(mut content: El, current: IqFormat, t: Theme) -> El {
                     .help(crate::i18n::tr(super::draft::REAL_IF_HELP))
                     .help_delay(super::HELP_DELAY);
             }
-            buttons = buttons.child(activate_button(choice, move |s, _| {
+            buttons = buttons.child(activate_choice(choice, move |s, _| {
                 if matches!(s.selection, Selection::Draft) {
                     s.draft.set_format(format);
                     s.draft_error = None;
@@ -703,7 +703,7 @@ fn profile_controls(
     ] {
         let mut choices = segment_bar(t).role("radiogroup").label(heading);
         for (key, name, value) in items {
-            choices = choices.child(activate_button(
+            choices = choices.child(activate_choice(
                 radio(t, group, key, name, grid == value),
                 move |s, _| {
                     if matches!(s.selection, Selection::Draft) {
@@ -804,7 +804,7 @@ fn signal_selector(state: &State, t: Theme) -> El {
         if !selected || signal == Signal::L1 {
             choice = choice.help(signal.title()).help_delay(super::HELP_DELAY);
         }
-        signals = signals.child(activate_button(choice, move |s, _| {
+        signals = signals.child(activate_choice(choice, move |s, _| {
             if !selected {
                 s.draft.select_signal(signal);
                 s.draft_error = None;
@@ -899,7 +899,7 @@ fn l2c_mode(state: &State, t: Theme, current: Signal, editing: bool) -> El {
         (Signal::L2c, "l2c-positioning", positioning),
         (Signal::Cm, "l2c-cm-diagnostic", diagnostic),
     ] {
-        modes = modes.child(activate_button(
+        modes = modes.child(activate_choice(
             radio(t, "l2c-mode", key, name, current == signal),
             move |s, _| {
                 s.draft.select_signal(signal);

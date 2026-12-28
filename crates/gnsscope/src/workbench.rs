@@ -554,22 +554,52 @@ fn activate_control<S: 'static>(
     control: El,
     action: impl Fn(&mut S, &mut rune::Tx) + Clone + 'static,
 ) -> El {
-    control
-        .on_press_tx(action.clone())
-        .on_key_preview(move |s: &mut S, event, tx| {
-            if event.mods.cmd || event.mods.ctrl || event.mods.alt || event.mods.shift {
-                return false;
+    activation_keys(control.on_press_tx(action.clone()), action)
+}
+
+// Rune also sends a press when arrows move focus to a tab or radio. Browsing
+// must not edit a draft or replace the selected analysis. Pointer and assistive
+// clicks use the press handler, Enter and Space use the key handler below.
+fn confirm_choice<S: 'static>(
+    control: El,
+    action: impl Fn(&mut S, &mut rune::Tx) + Clone + 'static,
+) -> El {
+    let click = action.clone();
+    activation_keys(
+        control.on_press_tx(move |s, tx| {
+            if !tx.by_keys() {
+                click(s, tx);
             }
-            if event.key == rune::Key::Enter
-                || matches!(&event.key, rune::Key::Text(text) if text == " ")
-            {
-                if !tx.key_repeat() {
-                    action(s, tx);
-                }
-                return true;
+        }),
+        action,
+    )
+}
+
+fn activate_choice(
+    control: El,
+    action: impl Fn(&mut State, &mut rune::Tx) + Clone + 'static,
+) -> El {
+    confirm_choice(control, action)
+}
+
+fn activation_keys<S: 'static>(
+    control: El,
+    action: impl Fn(&mut S, &mut rune::Tx) + 'static,
+) -> El {
+    control.on_key_preview(move |s: &mut S, event, tx| {
+        if event.mods.cmd || event.mods.ctrl || event.mods.alt || event.mods.shift {
+            return false;
+        }
+        if event.key == rune::Key::Enter
+            || matches!(&event.key, rune::Key::Text(text) if text == " ")
+        {
+            if !tx.key_repeat() {
+                action(s, tx);
             }
-            false
-        })
+            return true;
+        }
+        false
+    })
 }
 
 fn button(t: Theme, key: &'static str, title: &'static str, accent: bool, disabled: bool) -> El {

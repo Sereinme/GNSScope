@@ -2,6 +2,196 @@ use crate::preferences::{Language, Scheme, Section, SettingsWindow};
 use crate::{Page, State, workbench};
 use rune::{Env, Key, KeyEvent, Runtime};
 
+fn send<S: 'static>(rt: &mut Runtime<S>, key: Key) {
+    let event = KeyEvent {
+        key,
+        mods: Default::default(),
+    };
+    rt.key(event.clone());
+    rt.key_up(event);
+    rt.frame(0.25);
+}
+
+fn focus<S: 'static>(rt: &mut Runtime<S>, key: &'static str) {
+    rt.update(move |_, tx| tx.focus(key, true));
+    rt.frame(0.25);
+    assert_eq!(rt.presented_focus_key(), Some(key));
+}
+
+#[test]
+fn page_tab_stop_and_keyboard_selection_preserve_satellite_and_epoch() {
+    for (size, language, scheme, scale, reduced) in [
+        ((540., 520.), Language::Chinese, Scheme::Light, 2., true),
+        ((1568., 900.), Language::English, Scheme::Dark, 1., false),
+    ] {
+        let mut s = State::default();
+        s.ui.language = language;
+        s.ui.scheme = scheme;
+        s.show_example();
+        s.set_focus_prn(Some(16));
+        s.choose_page(Page::Tracking);
+        let cursor = s.cursor();
+        let mut rt = Runtime::new(s, workbench::view, size, Env::new(true, scale));
+        rt.set_full_keyboard_access(true);
+        rt.set_system_reduced_motion(reduced);
+        rt.on_key = Some(crate::actions::on_key);
+        rt.frame(0.25);
+        focus(&mut rt, "view-tracking");
+        send(&mut rt, Key::End);
+        assert_eq!(rt.presented_focus_key(), Some("view-compare"));
+        assert_eq!(rt.state.page, Page::Tracking);
+        send(&mut rt, Key::Tab);
+        assert!(
+            !Page::ALL
+                .iter()
+                .any(|(_, k, _)| rt.presented_focus_key() == Some(*k))
+        );
+        let back = KeyEvent {
+            key: Key::Tab,
+            mods: rune::Mods {
+                shift: true,
+                ..Default::default()
+            },
+        };
+        rt.key(back.clone());
+        rt.key_up(back);
+        rt.frame(0.25);
+        assert_eq!(rt.presented_focus_key(), Some("view-tracking"));
+        for (i, (page, key, _)) in Page::ALL.into_iter().enumerate() {
+            let before = rt.state.page;
+            send(&mut rt, if i == 0 { Key::Home } else { Key::Right });
+            assert_eq!(rt.presented_focus_key(), Some(key));
+            assert_eq!(rt.state.page, before);
+            send(
+                &mut rt,
+                if i % 2 == 0 {
+                    Key::Enter
+                } else {
+                    Key::Text(" ".into())
+                },
+            );
+            assert_eq!(rt.state.page, page);
+            assert_eq!(rt.presented_focus_key(), Some(key));
+            assert_eq!(rt.state.focus_prn, Some(16));
+            assert_eq!(rt.state.cursor(), cursor);
+            assert!(!rt.state.transport.playing);
+            assert_eq!(rect(&rt, &format!("{key}-selection")), rect(&rt, key));
+        }
+        send(&mut rt, Key::Command('3'));
+        assert_eq!(rt.state.page, Page::Acquisition);
+        assert!(rt.accessibility_action("view-overview", rune::accesskit::Action::Click, None));
+        rt.frame(0.25);
+        assert_eq!(rt.state.page, Page::Overview);
+        assert_eq!(rt.state.cursor(), cursor);
+    }
+}
+
+#[test]
+fn draft_radio_navigation_waits_for_confirmation_before_editing() {
+    use crate::config::Signal;
+    let mut s = State::default();
+    s.open_draft();
+    let mut rt = Runtime::new(s, workbench::view, (1568., 900.), Env::default());
+    rt.on_key = Some(crate::actions::on_key);
+    rt.set_full_keyboard_access(true);
+    rt.frame(0.25);
+    focus(&mut rt, "signal-l1ca");
+    for (key, target) in [
+        (Key::End, "signal-b1i"),
+        (Key::Left, "signal-l5"),
+        (Key::Up, "signal-l2c"),
+    ] {
+        send(&mut rt, key);
+        assert_eq!(rt.presented_focus_key(), Some(target));
+        assert_eq!(rt.state.draft.options.signal, Signal::L1);
+    }
+    send(&mut rt, Key::Text(" ".into()));
+    assert_eq!(rt.state.draft.options.signal, Signal::L2c);
+    focus(&mut rt, "l2c-positioning");
+    send(&mut rt, Key::Down);
+    assert_eq!(rt.state.draft.options.signal, Signal::L2c);
+    send(&mut rt, Key::Enter);
+    assert_eq!(rt.state.draft.options.signal, Signal::Cm);
+    assert!(!rt.state.transport.playing);
+    assert!(rt.find("signal-l2c-selection").is_some());
+    assert!(rt.find("l2c-cm-diagnostic-selection").is_some());
+}
+
+#[test]
+fn chart_toolbars_and_axis_text_editing_do_not_move_replay() {
+    let mut s = State::default();
+    s.show_example();
+    s.choose_page(Page::Tracking);
+    let cursor = s.cursor();
+    let mut rt = Runtime::new(s, workbench::view, (1568., 900.), Env::default());
+    rt.on_key = Some(crate::actions::on_key);
+    rt.set_full_keyboard_access(true);
+    rt.frame(0.25);
+    focus(&mut rt, "tracking-history-box-zoom");
+    send(&mut rt, Key::Right);
+    assert_eq!(rt.presented_focus_key(), Some("tracking-history-axis"));
+    assert!(rt.find("tracking-history-y-min").is_none());
+    send(&mut rt, Key::Text(" ".into()));
+    focus(&mut rt, "tracking-history-y-min");
+    for key in [
+        Key::Command('a'),
+        Key::Text("25".into()),
+        Key::Home,
+        Key::Right,
+        Key::Text(".".into()),
+        Key::End,
+        Key::Left,
+    ] {
+        send(&mut rt, key);
+    }
+    let text = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("tracking-history-y-min"))
+        .unwrap();
+    assert_eq!(text.text.as_deref(), Some("2.5"));
+    focus(&mut rt, "tracking-history-mark-a");
+    send(&mut rt, Key::End);
+    assert_eq!(rt.presented_focus_key(), Some("tracking-history-mark-b"));
+    send(&mut rt, Key::Enter);
+    assert_eq!(rt.presented_focus_key(), Some("tracking-history"));
+    send(&mut rt, Key::Enter);
+    assert!(rt.find("tracking-history-measure-b-value").is_some());
+    assert_eq!(rt.state.cursor(), cursor);
+    assert!(!rt.state.transport.playing);
+}
+
+#[test]
+fn settings_rail_switches_immediately_but_appearance_waits_for_confirmation() {
+    use crate::preferences::Accent;
+    let mut rt = Runtime::new(
+        SettingsWindow::new(),
+        workbench::preferences_view::view,
+        (490., 400.),
+        Env::new(true, 2.),
+    );
+    rt.set_full_keyboard_access(true);
+    rt.frame(0.25);
+    focus(&mut rt, "settings-general");
+    send(&mut rt, Key::Down);
+    assert_eq!(rt.state.section, Section::Appearance);
+    send(&mut rt, Key::Tab);
+    assert_eq!(rt.presented_focus_key(), Some("scheme-dark"));
+    send(&mut rt, Key::Left);
+    assert_eq!(rt.presented_focus_key(), Some("scheme-light"));
+    assert_eq!(rt.state.prefs.scheme, Scheme::Dark);
+    send(&mut rt, Key::Enter);
+    assert_eq!(rt.state.prefs.scheme, Scheme::Light);
+    send(&mut rt, Key::Tab);
+    assert_eq!(rt.presented_focus_key(), Some("palette-graphite"));
+    send(&mut rt, Key::Tab);
+    assert_eq!(rt.presented_focus_key(), Some("accent-teal"));
+    send(&mut rt, Key::End);
+    assert_eq!(rt.state.prefs.accent, Accent::Teal);
+    send(&mut rt, Key::Text(" ".into()));
+    assert_eq!(rt.state.prefs.accent, Accent::Rose);
+}
+
 fn press<S: 'static>(rt: &mut Runtime<S>, key: &str) {
     let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
     rt.pointer_down(x, y);

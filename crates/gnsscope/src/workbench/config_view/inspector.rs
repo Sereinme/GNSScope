@@ -15,8 +15,7 @@ pub(super) fn tabs(state: &State, run: &Run, t: Theme) -> El {
     let mut tabs = segment_bar(t)
         .key("inspector-tabs")
         .role("tablist")
-        .label(language.choose("Right dock", "右侧栏"))
-        .focus_group();
+        .label(language.choose("Right dock", "右侧栏"));
     for (configuration, key, name) in [
         (
             false,
@@ -30,10 +29,8 @@ pub(super) fn tabs(state: &State, run: &Run, t: Theme) -> El {
         ),
     ] {
         let active = configuration == inspector.configuration;
-        let tab = text_segment(t, "inspector-tabs", key, name, active)
-            .role("tab")
-            .focus_selected(active);
-        tabs = tabs.child(activate_button(tab, move |s, _| {
+        let tab = text_segment(t, "inspector-tabs", key, name, active).role("tab");
+        tabs = tabs.child(activate_choice(tab, move |s, _| {
             s.diagnostics.inspector.configuration = configuration;
         }));
     }

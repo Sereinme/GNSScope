@@ -297,26 +297,36 @@ fn measurement_table(
             .align(rune::Align::End)
             .truncate()
     };
-    let header = row()
+    let header = table_header(t)
+        .px(ITEM_GAP)
         .gap(ITEM_GAP)
-        .center_y()
-        .child(el().w(0.0).min_w(0.0).grow(2.0))
+        .child(
+            label("Metric", UI_DETAIL, t.muted)
+                .w(0.)
+                .min_w(0.)
+                .grow(2.0),
+        )
         .child(label_cell("A".into(), t.cyan, 1.0))
         .child(label_cell("B".into(), t.ink, 1.0))
         .child(label_cell("B − A".into(), t.amber, 1.0));
     let mut table = col()
+        .role("table")
+        .label(i18n::tr("Run comparison"))
         .min_w(0.0)
         .grow(1.0)
         .gap(ITEM_GAP)
-        .child(header)
-        .child(el().w_full().h(1.0).fill(t.grid));
-    for i in indices {
+        .child(header);
+    for (row_index, i) in indices.enumerate() {
         let (title, digits) = METRICS[i];
         let [a, b, delta] = measurement(base, current, i);
         let render = |x: Option<f64>| x.map_or_else(|| "—".into(), |x| format!("{x:.digits$}"));
         let delta = delta.map_or_else(|| "—".into(), |x| format!("{x:+.digits$}"));
         table = table.child(
             row()
+                .role("row")
+                .min_h(22.)
+                .px(ITEM_GAP)
+                .fill(row_fill(t, false, row_index))
                 .gap(ITEM_GAP)
                 .center_y()
                 .child(

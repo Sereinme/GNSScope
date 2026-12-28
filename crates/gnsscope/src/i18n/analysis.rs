@@ -28,6 +28,12 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "Show tracked channels only" => "仅显示跟踪通道",
         "Trial" => "试跟踪",
         "Tracking history" => "跟踪历史",
+        "Tracking metric" => "跟踪指标",
+        "Position reference" => "位置参考点",
+        "Power scale" => "功率刻度",
+        "Peak navigation" => "捕获峰导航",
+        "Chart range" => "图表范围",
+        "Chart cursors" => "图表游标",
         "Single-satellite tracking" => "单星同步诊断",
         "Open single-satellite tracking" => "打开单星同步诊断",
         "Return to multi-satellite tracking" => "返回多星跟踪",
@@ -276,6 +282,7 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "Rejected" => "已拒绝",
         "Unavailable" => "不可用",
         "Candidate comparison" => "候选解对比",
+        "Metric" => "指标",
         "NO PVT CANDIDATES" => "无候选解",
         "No PVT epoch produced candidate solutions in this run, or it was saved before candidates were recorded." => {
             "本次运行未产生候选解，或旧记录未保存候选解。"

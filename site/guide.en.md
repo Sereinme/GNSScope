@@ -64,7 +64,9 @@ Compare raw weighted least squares (WLS), Hatch-smoothed WLS and Kalman candidat
 
 **Runs** searches names, dates and `#ID`. Filter by project, status or favorite. Reorder queued work or pause, resume or cancel the active job. Replay continues independently. Deleting a run removes its annotations and archive. The original IQ and exports stay on disk.
 
-**Timeline** seeks by dragging or steps by epoch with the arrow keys. Select an event or annotation to jump there. Pin Inspector to hold a reading. Split panes share time and select satellites independently. Use `Cmd+K` or `Ctrl+K` to search Commands for `G16 PLL` or `6.4 s`.
+**Keyboard** · In 0.8.9, `Tab` and `Shift+Tab` enter a group at its selected tab or option. Browse with the arrow keys, `Home` or `End`. Press `Enter` or `Space` to confirm. For example, press `→` on **Tracking**, then `Enter` to open **Navigation** at the same epoch. In the Settings sidebar, `↑` and `↓` switch sections immediately.
+
+**Timeline** · Drag to seek. When the timeline has focus, the arrow keys step through epochs. Select an event or annotation to jump there. Pin Inspector to hold a reading. Split panes share time and select satellites independently. Use `Cmd+K` or `Ctrl+K` to search Commands for `G16 PLL` or `6.4 s`.
 
 **Charts** support wheel zoom, box zoom and automatic or manual vertical limits. Click a legend swatch to toggle a trace or double-click to isolate it. A/B cursors report elapsed time, change in value and statistics over valid samples.
 
@@ -214,12 +216,12 @@ The draft retains separate settings for each signal. Paired values are **L2C / L
 
 | Parameter | Value | Purpose |
 | --- | --- | --- |
-| Baseline | 2–8 runs | Flag a reference. Δ is current minus baseline. One run suffices with independent truth. |
-| Time basis | Elapsed or GPS seconds | Elapsed starts at each file’s first sample. GPS seconds equal `week × 604800 + TOW`, with 1 ms tolerance for baseline matching. L5 allows elapsed time only, without cross-run L5 position pairing or joint fixes. |
+| Baseline | 2–8 runs | Flag a reference. `Δ #5` means the current value minus the value in run #5. One run suffices with independent truth. |
+| Time basis | Elapsed or GPS seconds | Elapsed starts at each file’s first sample. GPS seconds equal `week × 604800 + TOW`, with 1 ms tolerance for baseline matching. Including L5 fixes the time basis at **Elapsed · s**. You can edit the interval. Cross-run L5 position pairing and joint fixes are unavailable. |
 | Start and end | Seconds | Both endpoints count. Use 0 ≤ start < end. Full overlap restores the largest common interval. |
 | Signal, component, PRN | Saved channels | Filter channel metrics. CM/CL applies to L2C only. Filtering preserves the original position solution. |
 | Independent truth | ECEF or CSV | Enter static WGS84 X, Y, Z in meters. L1 C/A and L2C also accept GPS-timed trajectories, with interpolation across gaps ≤ 2 s and no extrapolation. |
-| File origin | Unverified | A declaration of recorded or simulated data applies to the current HTML report only. |
+| File origin | Unknown | A declaration of recorded or synthetic data applies to the current HTML report only. |
 | Axis limits and size | Auto limits | Enter both bounds per axis. Time (s) and frequency (Hz) also filter CSV. Choose SVG, PDF or 300 dpi PNG. |
 | Figure preset | Color, regular lines, grid | Save one preset per library. Apply size and style across figures. Axis limits require a matching chart and time basis. |
 | Batch | New JSON manifest | Save the current plot in all five formats or up to ten comparison plots as SVG. Existing files are skipped. [Check a batch](../GUIDE.md#reuse-a-figure-preset-and-export-a-batch) |

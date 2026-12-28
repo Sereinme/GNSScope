@@ -46,6 +46,7 @@ fn rail(s: &SettingsWindow, t: Theme, width: f32) -> El {
     let mut tabs = col()
         .key("settings-navigation")
         .role("tablist")
+        .focus_group()
         .label(i18n::tr("Settings"))
         .gap(sidebar::ROW_GAP);
     for (section, key, title, icon) in SECTIONS {
@@ -61,7 +62,7 @@ fn rail(s: &SettingsWindow, t: Theme, width: f32) -> El {
             .child(icon.draw(16., if active { t.cyan } else { ink }))
             .child(label(title, NAV_LABEL, ink).group_color(t.ink));
         let tab = controls::sliding(tab, t, "settings-navigation", key, active);
-        tabs = tabs.child(activate_control(tab, move |s: &mut SettingsWindow, _| {
+        tabs = tabs.child(confirm_choice(tab, move |s: &mut SettingsWindow, _| {
             s.navigate(section)
         }));
     }
@@ -124,6 +125,7 @@ fn option(control: El, key: &'static str, name: &str, active: bool) -> El {
         .role("radio")
         .label(name)
         .checked(active)
+        .focus_selected(active)
         .center()
 }
 
@@ -139,7 +141,7 @@ fn choice<T: Copy + Eq + 'static>(
     for &(value, id, name) in choices {
         let active = value == selected;
         let control = text_segment(t, key, id, name, active).role("radio");
-        group = group.child(activate_control(
+        group = group.child(confirm_choice(
             control,
             move |s: &mut SettingsWindow, tx| s.change(tx, |p| change(p, value)),
         ));
@@ -273,6 +275,7 @@ fn appearance(ui: Preferences, t: Theme) -> El {
     let mut modes = row()
         .key("appearance")
         .role("radiogroup")
+        .focus_group()
         .label(i18n::tr("Theme"))
         .gap(RELATED_GAP);
     for (mode, key, title) in [
@@ -310,13 +313,14 @@ fn appearance(ui: Preferences, t: Theme) -> El {
                         )),
                 ),
             );
-        modes = modes.child(activate_control(tab, move |s: &mut SettingsWindow, tx| {
+        modes = modes.child(confirm_choice(tab, move |s: &mut SettingsWindow, tx| {
             s.change(tx, |p| p.scheme = mode)
         }));
     }
     let mut accents = row()
         .key("accent")
         .role("radiogroup")
+        .focus_group()
         .label(i18n::tr("Accent color"))
         .gap(ITEM_GAP);
     let mut name = "";
@@ -346,7 +350,7 @@ fn appearance(ui: Preferences, t: Theme) -> El {
             .fill(Color::TRANSPARENT)
             .border(1., if active { ink } else { Color::TRANSPARENT })
             .child(disc);
-        accents = accents.child(activate_control(
+        accents = accents.child(confirm_choice(
             control,
             move |s: &mut SettingsWindow, tx| s.change(tx, |p| p.accent = accent),
         ));

@@ -86,6 +86,7 @@ pub(super) fn view(
             t,
             scope,
             &state.control_key("position-reference"),
+            "Position reference",
             Reference::ALL
                 .into_iter()
                 .map(|candidate| {
@@ -101,6 +102,7 @@ pub(super) fn view(
             t,
             scope,
             &state.control_key("position-pin"),
+            "Pin cursor",
             pins,
         ));
 

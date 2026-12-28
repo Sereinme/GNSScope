@@ -372,10 +372,10 @@ fn pane_selector(s: &State, side: Side, t: Theme, switcher: bool) -> El {
             }
             .draw(16., if active { t.cyan } else { ink }),
         )
-        .child(literal(title_text, UI_BODY, ink).truncate())
-        .on_press(move |s: &mut State| s.activate_side(side));
+        .child(literal(title_text, UI_BODY, ink).truncate());
+    let control = activate_choice(control, move |s, _| s.activate_side(side));
     if switcher {
-        controls::sliding(control, t, "analysis-pane-switcher", key, active)
+        controls::sliding(control, t, "analysis-pane-switcher", key, active).role("tab")
     } else {
         control.key(key).checked(active)
     }
@@ -394,9 +394,21 @@ fn pane_bar(s: &State, side: Side, t: Theme, switcher: bool) -> El {
         .fill(t.chrome)
         .border_sides([0., 0., 1., 0.], t.separator);
     let bar = if switcher {
+        // Keep the switcher's scoped selectors stable. Only the two tabs share
+        // a Tab stop, so Clear and Close remain reachable independently.
         bar.key("analysis-pane-switcher")
-            .child(pane_selector(s, Side::Left, t, true).shrink())
-            .child(pane_selector(s, Side::Right, t, true).shrink())
+            .child(
+                row()
+                    .role("tablist")
+                    .label(s.ui.language.choose("Analysis panes", "分析分栏"))
+                    .focus_group()
+                    .center_y()
+                    .gap(ITEM_GAP)
+                    .min_w(0.)
+                    .shrink()
+                    .child(pane_selector(s, Side::Left, t, true).shrink())
+                    .child(pane_selector(s, Side::Right, t, true).shrink()),
+            )
             .child(el().grow(1.))
     } else {
         bar.child(pane_selector(s, side, t, false).grow(1.))
@@ -956,7 +968,7 @@ fn page_bar(s: &State, t: Theme, width: f32) -> El {
             .child(label(title, style, if active { t.ink } else { t.muted }).group_color(t.ink));
         let control = controls::sliding(control, t, "analysis-tabs", key, active);
         tabs = tabs.child(
-            activate_button(control, move |s, _| s.choose_page(page)).on_secondary_press(
+            activate_choice(control, move |s, _| s.choose_page(page)).on_secondary_press(
                 move |s: &mut State, point, tx| {
                     ContextMenu::page(s, point, page, key, tx);
                 },

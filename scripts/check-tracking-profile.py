@@ -139,6 +139,33 @@ def interactions(binary, db, epochs, first, scroll):
     return samples
 
 
+def keyboard_navigation(binary, db, epoch):
+    """Right used to seek the recording when a page tab had focus."""
+    seed(db, "English", "Dark", 900, 31)
+    key = replay["key"]
+    trees, _ = capture(
+        binary, db, "keyboard",
+        [wait(0.1, "timeline-annotations"), tap(0.5, "view-tracking"), key(1, "Right"), key(1.6, "Enter"),
+         key(2.2, "Left"), key(2.8, "Enter"), tap(3.4, "tracking-metric-0"), key(4, "Right"), key(4.6, "Enter")],
+        {"browse": 1.4, "open": 2, "return": 3.2, "metric": 4.4, "confirm": 5},
+    )
+    for step, selected, focused in [
+        ("browse", "view-tracking", "view-navigation"),
+        ("open", "view-navigation", "view-navigation"),
+        ("return", "view-tracking", "view-tracking"),
+        ("metric", "tracking-metric-0", "tracking-metric-1"),
+        ("confirm", "tracking-metric-1", "tracking-metric-1"),
+    ]:
+        screen = elements(trees[step])
+        assert screen[focused]["focusVisible"] and screen[selected]["itemSelected"], step
+        assert (focused + "-selection" in screen) == (selected == focused), step
+        assert int(screen["inspector-sample"]["text"]) == epoch["start_sample"], step
+        assert screen["inspector-prn"]["text"] == "G31" and "current-run-2" in screen, step
+        if step != "open":
+            check_readout(screen, epoch, 31)
+    return list(trees)
+
+
 def continuity(run):
     prns = set(PRNS)
     epochs = run["epochs"]
@@ -501,6 +528,7 @@ def main():
                 else:
                     assert math.isclose(float(current[0]["y"]), delta, abs_tol=1e-6)
                 evidence[key] = len(rows)
+    evidence["keyboard"] = keyboard_navigation(binary, db, epochs[900])
     evidence["weak_epoch"] = weak_tracking(binary, db, epochs)
     overview(binary, db, epochs, evidence["weak_epoch"])
     if args.every_epoch:

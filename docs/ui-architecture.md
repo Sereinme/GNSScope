@@ -249,7 +249,7 @@ dismiss the palette without acting on the view below. **Split analysis** and
 **Enter focus layout** appear first for L1 C/A runs with snapshots. The title
 bar adds a direct exit button while focus layout is active.
 
-The eight text buttons select analysis pages within the current run. Open the event list
+The eight tabs select analysis pages within the current run. Open the event list
 from the timeline, where **A** marks the reference time. The timeline controls
 replay of the selected run. Pause and Cancel in Runs control the background job.
 For a queued job, **Copy to draft** appears in Configuration when visible and
@@ -530,6 +530,19 @@ trace and a hollow dot indicates a hidden trace. In Tracking the frame itself is
 two adjacent buttons toggle the trace and select the PRN respectively. Both
 retain their positions when the selection changes.
 
+Tab and Shift+Tab enter a group at its current selection. Arrow keys, Home and
+End move focus within the group. Enter and Space confirm a choice. For example,
+focusing Navigation leaves the Tracking page, PRN and replay time intact until
+confirmation. The Settings sidebar still switches sections immediately on Up
+and Down. In compact split mode, only the two pane tabs share a focus group.
+Clear satellite and Close pane keep their own Tab stops.
+
+Rune sends a press on keyboard focus changes for tabs and radio buttons.
+`confirm_choice` handles pointer and accessibility presses and leaves keyboard
+activation to `activation_keys`. `activate_choice` binds that behavior to the
+workbench state. Keep independent actions on `activate_button` and text input
+on `TextEdit`. See the [keyboard and comparison checks](validation/0.8.9/focus/README.md).
+
 ### Shared Rune controls
 
 The [English, dark](screenshots/v083/analysis/controls-en.png) and
@@ -553,10 +566,10 @@ selection, typography and keyboard conventions to the existing dependency.
 | Control | Example in the workbench | What the caller owns |
 |---|---|---|
 | Buttons and help | [Icons](../crates/gnsscope/src/workbench/icons.rs) and text actions use [ButtonStyle](../crates/gnsscope/src/workbench/controls.rs). `help_look(t)` enables pointer and focus help after 350 ms. | Supply the translated action, enabled state and shortcut. Disabled icons leave the focus order. A border indicates a marker awaiting placement and a dot indicates one already placed. |
-| Tabs and filters | [Page tabs](../crates/gnsscope/src/workbench/shell.rs) use `segment_item(t, active).role("tab")` inside a `tablist`. [Chart modes](../crates/gnsscope/src/workbench/diagnostics/widgets.rs), receiver options and preferences use `text_segment` for exclusive choices. | Set the key, accessible label, role and checked state. Use `activate_button` to handle Enter and Space before replay shortcuts. |
+| Tabs and filters | [Page tabs](../crates/gnsscope/src/workbench/shell.rs) use `segment_target` and `sliding` inside a `tablist`. [Chart modes](../crates/gnsscope/src/workbench/diagnostics/widgets.rs), receiver options and preferences use `text_segment` for exclusive choices. | Supply a group label and role, stable keys and the current selection. `segment_bar` groups focus and `sliding` identifies the selected item. Use `activate_choice` or `confirm_choice` for activation. |
 | Table sorting | [Satellite observations](../crates/gnsscope/src/workbench/observations/sats.rs) and the [acquisition log](../crates/gnsscope/src/workbench/diagnostics/acquisition.rs) share `sort_header`. Its 24 pt row places the arrow on the inner side of the label to keep numeric columns aligned. | Supply direction and action. Compact headings keep their full names in help. Sorting leaves the replay time and satellite selection alone. |
 | Replay | [Epoch controls](../crates/gnsscope/src/workbench/timeline.rs) serve L1 C/A, CM preview, L2C and L5. | Keep the signal-specific keys. Disable steps at either end and return keyboard focus to the available direction. |
-| Experiments and export | [Time basis](../crates/gnsscope/src/workbench/comparison/experiments/ui.rs) uses `segment_item` and [figure export](../crates/gnsscope/src/workbench/paper/panel.rs) uses `icons::labeled_button`. The title and icon share a hit area. | A whole run row toggles selection. Show paging beyond five matches. Opening figure options focuses SVG and Escape restores the trigger. |
+| Experiments and export | [Time basis](../crates/gnsscope/src/workbench/comparison/experiments/ui.rs) shows a read-only elapsed time label when the selection includes L5. Otherwise it offers elapsed and GPS time. [Figure export](../crates/gnsscope/src/workbench/paper/panel.rs) uses `icons::labeled_button`. | Keep interval edits available in either mode. In [run statistics](../crates/gnsscope/src/workbench/comparison/experiments/ui/summary.rs), share the height of the run descriptions before laying out the aligned tables. Opening figure options focuses SVG and Escape restores the trigger. |
 | Text editors | [Commands](../crates/gnsscope/src/workbench/shell/palette.rs), [run search](../crates/gnsscope/src/workbench/archive_view/controls.rs), [project names](../crates/gnsscope/src/workbench/archive_view/organizer.rs) and [annotations](../crates/gnsscope/src/workbench/research_view.rs) use `input_field`. Fields share the button outline and focus ring but sit flush with the panel. | Bind the appropriate `TextEdit`, editing callback, line policy, validation and submit action. Search restores focus to the magnifier on Escape. |
 | Numeric input | `value_input(t, edit)` adds a 28 pt single-line monospace field for [Y limits](../crates/gnsscope/src/workbench/diagnostics/chart/controls.rs), [time jumps](../crates/gnsscope/src/workbench/timeline.rs), [receiver settings](../crates/gnsscope/src/workbench/config_view.rs), [experiments](../crates/gnsscope/src/workbench/comparison/experiments/ui.rs) and [figure ranges](../crates/gnsscope/src/workbench/paper/panel.rs). | Supply width, units, parsing and range checks. The Y editor retains the original floating-point value of an untouched bound. |
 | Menus and dialogs | [Run actions and confirmation](../crates/gnsscope/src/workbench/archive_view/menu.rs), [context menus](../crates/gnsscope/src/workbench/context_menu.rs), [acquisition picker](../crates/gnsscope/src/workbench/diagnostics/acquisition/explorer/picker.rs), [loss comparison](../crates/gnsscope/src/workbench/loss_view.rs), Commands and event filters use `popup(t)`. | Set the anchor, `menu`, `dialog` or `alertdialog` role, modal behavior, dismissal and focus return. The popup supplies an 8 pt radius, border, fill and shadow. |

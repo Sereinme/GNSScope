@@ -151,6 +151,7 @@ pub(super) fn view(
         } else {
             "tracking-metric"
         },
+        "Tracking metric",
         options,
     );
     let marks = event_marks(run, &["LOSS", "REACQ", "ACQ"], |id| {
