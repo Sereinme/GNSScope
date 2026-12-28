@@ -187,7 +187,7 @@ def observe(stage, predicate):
         time.sleep(.2)
 
 
-def modal(title,path=None):
+def modal(title,path=None,deny=False):
     panel = await_window(lambda h: h.value!=hwnd.value and describe(h)==(title,'#32770'),title)
     log('dialog',title=title,name=path.name if path else None,winclass=describe(panel)[1])
     if path is None:
@@ -216,13 +216,31 @@ def modal(title,path=None):
         log('typed',matches=text(field)==str(path),name=Path(text(field)).name)
         assert editor().value==field.value and text(field)==str(path)
         keys(panel,13)
+    refused=False
+    if deny:
+        reply=await_window(lambda h:h.value!=panel.value and (h.value==hwnd.value or describe(h)[1]=='#32770'),'validation of unwritable directory')
+        if reply.value!=hwnd.value:
+            assert owned(reply) and user.IsWindow(panel)
+            time.sleep(.35)
+            reader.stdin.write(str(reply.value)+'\n')
+            reader.stdin.flush()
+            items=json.loads(reader.stdout.readline())
+            labels=[v['name'] for v in items if v['name']]
+            log('native-refusal',title=describe(reply),labels=labels)
+            assert any(word in ' '.join(labels).lower() for word in ('permission','access','denied','write','administrator','privilege'))
+            keys(reply,27)
+            dest=await_window(lambda h:h.value in (hwnd.value,panel.value) and user.IsWindowEnabled(h),'dismiss refusal')
+            if dest.value==panel.value:
+                keys(panel,27)
+            refused=True
     def focused(h):
         if h.value!=hwnd.value or user.IsWindow(panel) or not user.IsWindowEnabled(h):return False
         info=ThreadInfo(size=c.sizeof(ThreadInfo))
         return (user.GetGUIThreadInfo(owned(h),c.byref(info)) and info.focus==hwnd.value and
                 not any(user.GetAsyncKeyState(k)&0x8000 for k in (13,17,27)))
     await_window(focused,'restore workbench focus')
-    log('returned',title=title,accepted=bool(path),focused=True)
+    log('returned',title=title,accepted=bool(path) and not refused,focused=True)
+    return refused
 
 
 def drag(paths):
@@ -274,11 +292,35 @@ def run():
     modal(export)
     observe('save-cancel',lambda s,n:'timeline-annotations' in s and 'T + 4.000 s' in n)
     assert list(root.glob('*.csv')) == [root/'reference.csv']
-    out = root/'观测 数据.csv'
+    directory=root/'只读 目录'
+    directory.mkdir()
+    out = directory/'观测 数据.csv'
+    who=subprocess.check_output(['whoami.exe'],text=True).strip()
+    assert who and directory.parent==root and not list(directory.iterdir())
+    subprocess.run(['icacls.exe',directory,'/deny',who+':(WD)'],check=True)
+    try:
+        try:
+            with (directory/'cannot-create').open('xb'):pass
+        except PermissionError as exc:
+            assert exc.winerror==5
+            log('blocked-directory',error=exc.winerror)
+        else:
+            raise AssertionError('write protection is ineffective')
+        keys(hwnd,17,ord('E'))
+        refused=modal(export,out,True)
+        if refused:
+            observe('blocked-in-dialog',lambda s,n:'timeline-annotations' in s and 'T + 4.000 s' in n and 'notice' not in s)
+        else:
+            observe('blocked-in-app',lambda s,n:'T + 4.000 s' in n and 'notice' in s and 'Could not save CSV' in s['notice']['name'] and 'os error 5' in s['notice']['name'])
+        assert not list(directory.iterdir()) and library()==baseline
+    finally:
+        subprocess.run(['icacls.exe',directory,'/remove:d',who],check=True)
     keys(hwnd,17,ord('E'))
     modal(export,out)
     frame.wait_for(app,lambda: out.exists() and out.read_bytes()==(root/'reference.csv').read_bytes(),'export identical CSV')
-    log('saved',file=out.name,bytes=out.stat().st_size,csv=frame.digest(out))
+    observe('saved',lambda s,n:'T + 4.000 s' in n and 'notice' in s and 'CSV saved' in s['notice']['name'] and out.name in s['notice']['name'])
+    log('saved',file=out.name,bytes=out.stat().st_size,csv=frame.digest(out),recovered=True)
+    out.rename(root/out.name)
     keys(hwnd,17,ord('N'))
     def empty(s,n):
         return 'open-iq' in s and 'clear-draft' not in s and 'start-analysis' in s and not s['start-analysis']['enabled']

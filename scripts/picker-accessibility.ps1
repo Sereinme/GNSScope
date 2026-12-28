@@ -10,8 +10,9 @@ foreach ($property in @($element::NameProperty, $element::AutomationIdProperty, 
                        $element::BoundingRectangleProperty)) {
     $request.Add($property)
 }
-while ($null -ne [Console]::ReadLine()) {
-    $window = $element::FromHandle([IntPtr]$WorkbenchHandle)
+while ($null -ne ($line = [Console]::ReadLine())) {
+    $handle = if ($line -eq 'tree') { $WorkbenchHandle } else { [long]$line }
+    $window = $element::FromHandle([IntPtr]$handle)
     if ($window.Current.ProcessId -ne $WorkbenchProcess) { throw 'Unexpected process' }
     $request.Push()
     try {
