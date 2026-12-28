@@ -68,13 +68,28 @@ final class Panels: XCTestCase {
             XCTAssertTrue(app.wait(for: .runningForeground, timeout: 5))
         }
         func verifyTabs(_ label: String, _ group: [String], _ selected: String) throws {
+            // AX can return the new window's empty content group on the first query.
+            // Query without moving the pointer or clicking a second time.
+            let start = Date()
+            var samples = 0
+            repeat {
+                let current = app.debugDescription
+                samples += 1
+                if group.allSatisfy({ current.contains("identifier: '\($0)'") }) { break }
+                if samples == 1 { _ = try snapshot(label+"-pending") }
+                Thread.sleep(forTimeInterval: 0.25)
+            } while Date().timeIntervalSince(start) < 12
+            print("TAB-QUERY", label, samples, Date().timeIntervalSince(start))
             let tree = try snapshot(label)
             for key in group {
                 let tabs = tree.components(separatedBy: "\n").filter {
                     $0.contains("Tab, ") && $0.contains("identifier: '\(key)'")
                 }
-                XCTAssertEqual(tabs.count, 1, "\(label) \(key)")
-                XCTAssertTrue(tabs[0].contains("value: " + (key == selected ? "1" : "0")), tabs[0])
+                guard tabs.count == 1, let tab = tabs.first else {
+                    XCTFail("\(label) \(key) found \(tabs.count) tabs")
+                    return
+                }
+                XCTAssertTrue(tab.contains("value: " + (key == selected ? "1" : "0")), tab)
             }
             print("TAB-VALUES", label, selected, group.count)
         }
