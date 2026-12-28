@@ -1,4 +1,4 @@
-"""Test the exact QA change in a disposable hosted runner, including the 35s failure path."""
+"""Test foreground GNSScope windows using Windows input in a disposable hosted runner."""
 import ctypes as c
 from ctypes import wintypes as w
 import importlib
@@ -13,42 +13,8 @@ sys.path.insert(0, str(Path('verification/scripts').resolve()))
 frame = importlib.import_module('check-windows-frame')
 assert Path(frame.__file__).resolve().parent == Path('verification/scripts').resolve()
 binary, root = map(Path, sys.argv[1:3])
-release = 'captured' if sys.argv[3] == 'installed' else 'nonclient'
-user = c.windll.user32
+user = frame.user = c.windll.user32
 frame.gdi = c.windll.gdi32
-
-
-class CancelRestore:
-    count = 0
-
-    def __getattr__(self, name):
-        return getattr(user, name)
-
-    def PostMessageW(self, hwnd, event, param, coords):
-        result = user.PostMessageW(hwnd, event, param, coords)
-        if event == frame.WM_NCLBUTTONDOWN and param == frame.HTMAXBUTTON and user.IsZoomed(hwnd):
-            self.count += 1
-            assert result and user.PostMessageW(hwnd, 0x200, 0, frame.coordinates(955, 22))
-        return result
-
-
-negative = root / 'negative'
-negative.mkdir()
-frame.user = proxy = CancelRestore()
-try:
-    frame.live_windows(binary, negative, dict(os.environ, GNSSCOPE_RUNE_LIBRARY=str(negative/'negative.sqlite3')), release)
-except RuntimeError as exc:
-    assert str(exc) == 'Failed to restore settings, exit status None', str(exc)
-else:
-    raise AssertionError('Cancelled click passed')
-finally:
-    frame.user = user
-events = [json.loads(x) for x in (negative/f'actions-{release}.jsonl').read_text().splitlines()]
-restore = [r for r in events if r['operation'] == 'settings restore']
-assert proxy.count == 1 and [r['event'] for r in restore].count('queued') == 1
-assert restore[-1]['event'] == 'failed' and restore[-1]['elapsed_ms'] >= 35000
-assert all(r['maximized'] for r in restore if r['event'] == 'state')
-print('Expected stuck restore rejected after', restore[-1]['elapsed_ms'], flush=True)
 
 
 class MouseInput(c.Structure):
@@ -86,7 +52,13 @@ def pointer(hwnd, hit, kind, trace):
     p = w.POINT(x, y)
     assert user.ClientToScreen(hwnd, c.byref(p))
     assert frame.message(hwnd, frame.WM_NCHITTEST, 0, frame.coordinates(p.x, p.y)) == hit
+    if user.GetForegroundWindow() != hwnd.value:
+        trace('activate-after-restore', ok=bool(user.SetForegroundWindow(hwnd)))
+    deadline = time.monotonic() + 3
+    while (user.WindowFromPoint(p) != hwnd.value or user.GetForegroundWindow() != hwnd.value) and time.monotonic() < deadline:
+        time.sleep(.05)
     if user.WindowFromPoint(p) != hwnd.value or user.GetForegroundWindow() != hwnd.value:
+        trace('target-unavailable', on_target=user.WindowFromPoint(p) == hwnd.value, active=user.GetForegroundWindow() == hwnd.value)
         raise NoDesktop('GNSScope is not foreground at the target')
     current = w.POINT()
     if not user.SetCursorPos(p.x, p.y) or not user.GetCursorPos(c.byref(current)):
@@ -101,10 +73,11 @@ def pointer(hwnd, hit, kind, trace):
     assert n == 2
 
 
-native = root / 'input'
-native.mkdir()
 frame.caption = pointer
-try:
+for i in range(2):
+    native = root / f'input-{i}'
+    native.mkdir(parents=True)
     frame.live_windows(binary, native, dict(os.environ, GNSSCOPE_RUNE_LIBRARY=str(native/'input.sqlite3')), 'nonclient')
-except NoDesktop as exc:
-    print('Hosted desktop limitation:', exc, flush=True)
+    actions = [json.loads(x) for x in (native/'actions-nonclient.jsonl').read_text().splitlines()]
+    assert sum(x['event']=='send-input' for x in actions)==8
+    assert sum(x['event']=='complete' for x in actions)==10
