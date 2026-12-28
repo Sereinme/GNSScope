@@ -753,9 +753,15 @@ def compare(app, sources, report):
           'L5 signal filter included another band')
     for name,count in [('pair',2),('final',last)]:
         s = labels(trees[name])
-        check('experiments-gps' not in s and 'No shared clock' in s['l5-relative-only'] and
+        controls = screen(trees[name])
+        readout = controls['experiments-time-readout']
+        check(not readout['focusable'] and not {'experiments-gps', 'experiments-elapsed', 'experiments-time'} & s.keys()
+              and 'No shared clock' in s['l5-relative-only'] and
               {k for k in s if k.startswith('experiments-remove-')}=={f'experiments-remove-{i}' for i in range(1,count+1)},
               'Expected file-relative comparison only')
+        for prefix in ['experiments-columns-{}', 'experiments-stat-{}-0', 'experiments-stat-{}-16']:
+            levels = [controls[prefix.format(i)]['rect'][1] for i in range(1, count+1)]
+            check(max(levels) - min(levels) < 1, f'Misaligned comparison rows {prefix}: {levels}')
     check(any(f'54.000000 – {end:.6f} s' in x.get('text','') for x in trees['final']['elements']), 'Wrong common interval')
     s = screen(trees['final'])
     x,y,w,h = s['experiments-scroll']['rect']

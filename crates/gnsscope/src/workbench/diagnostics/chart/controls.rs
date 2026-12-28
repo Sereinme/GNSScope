@@ -38,6 +38,8 @@ pub(super) fn toolbar(
     let group = |part: &str| row().key(key(part)).center_y().gap(CONTROL_GAP);
     let zoom = segment_bar(t)
         .key(key("zoom-tools"))
+        .role("toolbar")
+        .label(i18n::tr("Chart range"))
         .children((state.x.is_some() || state.y.is_some()).then(|| {
             activate_button(
                 grouped_icon(
@@ -63,7 +65,8 @@ pub(super) fn toolbar(
                 state.tool == Tool::Box,
                 false,
             )
-            .checked(state.tool == Tool::Box),
+            .checked(state.tool == Tool::Box)
+            .focus_selected(state.tool == Tool::Box),
             move |s, _| id.edit(s).choose_tool(Tool::Box),
         ))
         .child(activate_button(
@@ -75,7 +78,8 @@ pub(super) fn toolbar(
                 state.show_axis || state.y.is_some(),
                 false,
             )
-            .expanded(state.show_axis),
+            .expanded(state.show_axis)
+            .focus_selected(state.show_axis),
             move |s, _| {
                 let chart = id.edit(s);
                 chart.show_axis = !chart.show_axis;
@@ -84,24 +88,28 @@ pub(super) fn toolbar(
                 }
             },
         ));
-    let mut markers = group("marker-tools").children((state.markers != [None; 2]).then(|| {
-        activate_button(
-            icon_button(
-                t,
-                key("clear-markers"),
-                "Clear A and B",
-                Icon::Close,
-                false,
-                false,
-            ),
-            move |s, tx| {
-                let chart = id.edit(s);
-                chart.markers = [None; 2];
-                chart.tool = Tool::Seek;
-                tx.focus(s.control_key(s.active_side(), id.key()), tx.by_keys());
-            },
-        )
-    }));
+    let mut markers = group("marker-tools")
+        .role("toolbar")
+        .label(i18n::tr("Chart cursors"))
+        .focus_group()
+        .children((state.markers != [None; 2]).then(|| {
+            activate_button(
+                icon_button(
+                    t,
+                    key("clear-markers"),
+                    "Clear A and B",
+                    Icon::Close,
+                    false,
+                    false,
+                ),
+                move |s, tx| {
+                    let chart = id.edit(s);
+                    chart.markers = [None; 2];
+                    chart.tool = Tool::Seek;
+                    tx.focus(s.control_key(s.active_side(), id.key()), tx.by_keys());
+                },
+            )
+        }));
     for ((index, tool, glyph, name, part), ink) in [
         (0, Tool::A, Icon::MarkerA, "Place cursor A", "mark-a"),
         (1, Tool::B, Icon::MarkerB, "Place cursor B", "mark-b"),
@@ -113,6 +121,7 @@ pub(super) fn toolbar(
         let placed = state.markers[index].is_some();
         markers = markers.child(activate_button(
             marker_button(t, key(part), name, glyph, ink, placed, active)
+                .focus_selected(active)
                 .a11y_value(i18n::tr(if active {
                     "Awaiting placement"
                 } else if placed {

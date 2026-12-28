@@ -8,8 +8,8 @@ use super::{tag, toggle_focus};
 use crate::State;
 use crate::workbench::{
     AXIS_LABEL, ITEM_GAP, Icon, NAV_DETAIL, READING, RELATED_GAP as GAP, SatelliteFocus,
-    activate_button, choice_chip, controls, icon_button, navigation, satellite_color, segment_bar,
-    selection_fill, text_segment,
+    activate_button, activate_choice, choice_chip, controls, icon_button, navigation,
+    satellite_color, segment_bar, selection_fill, text_segment,
 };
 use crate::workspace::Side;
 use rune::{
@@ -308,15 +308,20 @@ pub(super) fn view(m: &Model, stacked: bool, width: f32) -> El {
         }
     };
     let spacing = if width < 400. { ITEM_GAP } else { GAP };
-    let mut switch = segment_bar(t).key("cn0-modes");
+    let mut switch = segment_bar(t)
+        .key("cn0-modes")
+        .role("radiogroup")
+        .label(crate::i18n::tr("C/N₀ history"));
     let group = format!("{}-cn0-modes", m.side.key());
     for (value, key, title) in [
         (Mode::Rows, "cn0-mode-rows", "Rows"),
         (Mode::Overlay, "cn0-mode-overlay", "Overlay"),
         (Mode::Bars, "cn0-mode-bars", "Bars"),
     ] {
-        let item = text_segment(t, &group, key, &crate::i18n::tr(title), mode == value).px(spacing);
-        switch = switch.child(activate_button(item, move |state, tx| {
+        let item = text_segment(t, &group, key, &crate::i18n::tr(title), mode == value)
+            .role("radio")
+            .px(spacing);
+        switch = switch.child(activate_choice(item, move |state, tx| {
             state.overview.mode = value;
             reveal_focus(state, tx);
         }));

@@ -840,7 +840,8 @@ fn assert_compact_switcher(rt: &Runtime<State>, active: Side, page: &str, close:
         let mut matches = elements.iter().filter(|el| el.key.as_deref() == Some(key));
         let el = matches.next().unwrap_or_else(|| panic!("missing {key}"));
         assert!(matches.next().is_none(), "duplicate {key}");
-        assert!(el.path.ends_with(&format!("/analysis-pane-switcher/{key}")));
+        assert!(rt.find(&format!("analysis-pane-switcher/{key}")).is_some());
+        assert_eq!(el.role == "tab", key.starts_with("activate-"));
         let [x, y, w, h] = el.rect;
         assert!(x >= strip[0] && x + w <= strip[0] + strip[2]);
         assert!(y >= strip[1] && y + h <= strip[1] + strip[3]);
@@ -1079,6 +1080,42 @@ fn tracking_metric_slides_only_in_the_active_pane_and_compact_tabs_share_one_tra
     assert!(to[0] < mid[0] && mid[0] < from[0]);
     frame(&mut rt);
     assert_eq!(find(&rt, None, key).rect, to);
+    assert_eq!(rt.state.cursor(), cursor);
+}
+
+#[test]
+fn keyboard_groups_keep_the_other_pane_and_replay_still() {
+    let mut state = preview();
+    state.choose_page(Page::Tracking);
+    state.set_focus_prn(Some(16));
+    state.open_other(Page::Tracking, Some(31), false, None);
+    let mut rt = runtime_state((1568., 900.), state);
+    rt.set_full_keyboard_access(true);
+    let cursor = rt.state.cursor();
+    let left = |rt: &Runtime<State>| find(rt, Some(Side::Left), "tracking-metric-0-selection").rect;
+    let fixed = left(&rt);
+    let selected = find(&rt, Some(Side::Right), "tracking-metric-0");
+    tap_element(&mut rt, &selected);
+    send(&mut rt, Key::Right);
+    assert!(find(&rt, Some(Side::Right), "tracking-metric-1").focus_visible);
+    find(&rt, Some(Side::Right), "tracking-metric-0-selection");
+    send(&mut rt, Key::Text(" ".into()));
+    find(&rt, Some(Side::Right), "tracking-metric-1-selection");
+    assert_eq!(left(&rt), fixed);
+    rt.set_viewport((540., 520.), 2.);
+    frame(&mut rt);
+    activate_key(&mut rt, "activate-right-pane", Key::Home);
+    assert_eq!(rt.presented_focus_key(), Some("activate-left-pane"));
+    assert_eq!(rt.state.active_side(), Side::Right);
+    send(&mut rt, Key::Enter);
+    assert_eq!(rt.state.active_side(), Side::Left);
+    send(&mut rt, Key::Tab);
+    assert_eq!(rt.presented_focus_key(), Some("pane-clear-prn"));
+    send(&mut rt, Key::Tab);
+    assert_eq!(rt.presented_focus_key(), Some("close-left-pane"));
+    assert_eq!(rt.state.analysis(Side::Left).focus_prn, Some(16));
+    assert_eq!(rt.state.analysis(Side::Right).focus_prn, Some(31));
+    assert!(!rt.state.transport.playing);
     assert_eq!(rt.state.cursor(), cursor);
 }
 

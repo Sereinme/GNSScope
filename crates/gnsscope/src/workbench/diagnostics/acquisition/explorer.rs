@@ -9,8 +9,9 @@ use crate::receiver::Source;
 use crate::telemetry::{AcqGrid, AcqRecord, Telemetry};
 use crate::workbench::{
     BODY, CONTROL_RADIUS, GROUP_GAP, ITEM_GAP, Icon, KEY_READING, MONO, NAV_DETAIL, PANEL_INSET,
-    READING, READING_LABEL, RELATED_GAP, Theme, activate_button, badge, empty_message, icon_button,
-    icons::grouped_icon, label, section_title, segment_bar, source_title, text_segment,
+    READING, READING_LABEL, RELATED_GAP, Theme, activate_button, activate_choice, badge,
+    empty_message, icon_button, icons::grouped_icon, label, section_title, segment_bar,
+    source_title, text_segment,
 };
 use crate::{State, i18n};
 use rune::{El, col, row};
@@ -601,7 +602,10 @@ fn legacy_record<'a>(state: &'a State, catalog: &Catalog<'_>) -> Option<(&'a Acq
 pub(super) fn view(state: &crate::workspace::Analysis<'_>, t: Theme, stacked: bool) -> El {
     let explorer = &state.diagnostics.acquisition;
     let mut body = card("acquisition-explorer");
-    let mut segments = segment_bar(t).key("acquisition-views");
+    let mut segments = segment_bar(t)
+        .key("acquisition-views")
+        .role("radiogroup")
+        .label(i18n::tr("Acquisition scan"));
     let group = state.control_key("acquisition-views");
     for (mode, key, title, accessible_name) in [
         (Mode::Heatmap, "acquisition-view-2d", "2D", "2D heatmap"),
@@ -613,7 +617,7 @@ pub(super) fn view(state: &crate::workspace::Analysis<'_>, t: Theme, stacked: bo
             "Scan summary",
         ),
     ] {
-        segments = segments.child(activate_button(
+        segments = segments.child(activate_choice(
             segment(t, &group, key, title, explorer.mode == mode).label(i18n::tr(accessible_name)),
             move |s, _| {
                 let explorer = &mut s.diagnostics.acquisition;
@@ -753,7 +757,7 @@ fn group() -> El {
 }
 
 fn segment(t: Theme, group: &str, key: &str, title: &str, selected: bool) -> El {
-    text_segment(t, group, key, &i18n::tr(title), selected)
+    text_segment(t, group, key, &i18n::tr(title), selected).role("radio")
 }
 
 fn scan_selector(
@@ -852,12 +856,14 @@ fn tools(t: Theme, explorer: &Explorer, scan: &Rc<Scan>, scale_group: &str) -> E
         .gap(RELATED_GAP)
         .child(
             segment_bar(t)
-                .child(activate_button(
+                .role("radiogroup")
+                .label(i18n::tr("Power scale"))
+                .child(activate_choice(
                     segment(t, scale_group, "acquisition-scale-db", "dB", explorer.db)
                         .help(i18n::tr("Relative power in decibels")),
                     |s, _| s.diagnostics.acquisition.db = true,
                 ))
-                .child(activate_button(
+                .child(activate_choice(
                     segment(
                         t,
                         scale_group,
@@ -872,6 +878,8 @@ fn tools(t: Theme, explorer: &Explorer, scan: &Rc<Scan>, scale_group: &str) -> E
         .child(
             segment_bar(t)
                 .key("acquisition-zoom-tools")
+                .role("toolbar")
+                .label(i18n::tr("Peak navigation"))
                 .child(activate_button(
                     grouped_icon(
                         t,
@@ -897,7 +905,8 @@ fn tools(t: Theme, explorer: &Explorer, scan: &Rc<Scan>, scale_group: &str) -> E
                         peak_detail,
                         scan.max == 0.0,
                     )
-                    .checked(peak_detail),
+                    .checked(peak_detail)
+                    .focus_selected(peak_detail),
                     move |s, _| s.diagnostics.acquisition.edit(&zoom).home_peak(&zoom, true),
                 ))
                 .child(activate_button(

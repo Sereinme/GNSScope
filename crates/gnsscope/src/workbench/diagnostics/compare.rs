@@ -79,6 +79,7 @@ pub(super) fn view(
             t,
             state.side.key(),
             "compare-basis",
+            "DIFFERENCES FROM",
             Basis::ALL
                 .into_iter()
                 .map(|candidate| {
