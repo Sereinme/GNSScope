@@ -1,4 +1,57 @@
-# 0.8.9 开发验证
+# GNSScope v0.8.9 validation · 发行验收
+
+[Release notes · 双语发行说明](../../releases/v0.8.9.md) · [汇总 PR #367](https://github.com/Sereinme/GNSScope/pull/367) · [候选验收 #399](https://github.com/Sereinme/GNSScope/issues/399) · [正式发布 #400](https://github.com/Sereinme/GNSScope/issues/400)
+
+## 候选构建与校验值
+
+[手动构建](https://github.com/Sereinme/GNSScope/actions/runs/52320428620)取自 `dev/0.8.9` 的 [`97e6dc0`](https://github.com/Sereinme/GNSScope/commit/97e6dc0ede5e59fb7e767d176a8fb9a43dfe1186)。下表用于复查候选归档。正式包使用相同文件名，下载后请以[正式发行页](https://github.com/Sereinme/GNSScope/releases/tag/v0.8.9)的 `SHA256SUMS` 为准。
+
+| 候选文件 | 字节 | SHA-256 |
+| --- | ---: | --- |
+| `GNSScope-v0.8.9-macos-arm64.dmg` | 25,980,404 | `872adc92fb3b810ff0f6a3e28301fbcf2b37669f8bac58605f127bc88ba4d8a8` |
+| `GNSScope-v0.8.9-macos-x86_64.dmg` | 28,082,435 | `ceb00869eafc3ee8013bb4f5594a2bbf24cc1fbb9a906023ea8b852627a94cfa` |
+| `GNSScope-v0.8.9-windows-x86_64-setup.exe` | 16,567,623 | `c154870cf37b1ab32ab3985a67111ef0b8917a297d7a6ae5ad69d2c37bb16995` |
+| `GNSScope-v0.8.9-windows-x86_64-portable.zip` | 21,058,229 | `b93c4bcca11dc6f06b227e1e838a970022692a3292a20fecfcccc7fd8493d0ac` |
+| `GNSScope-v0.8.9-linux-x86_64.deb` | 21,574,560 | `adca33f7abca3bb4f50251c9ce4f3c95f65a57ea1257678a558c19a879616742` |
+| `GNSScope-v0.8.9-linux-x86_64.tar.gz` | 28,073,881 | `2bccd5699403bccee723406b15d2fb05007a500c2db8b76dc809de59eb79d3e6` |
+
+[首轮](https://github.com/Sereinme/GNSScope/actions/runs/52320428620/attempts/1)完成版本检查、四平台打包和从 0.8.0 升级重启，跳过发布。六包各通过 12 项启动检查，包括从带同名 INI 的录制进入 L1 选择行。逐一核对 Actions 归档摘要和解包后的文件。
+
+- [Apple 芯片](https://github.com/Sereinme/GNSScope/actions/runs/52320428620/job/161813623408)和 [Intel](https://github.com/Sereinme/GNSScope/actions/runs/52320428620/job/161813623331) 两份 DMG 均首次创建成功。只读挂载后核对镜像、架构、临时签名、最低系统 macOS 13、版本与许可证。两份应用均未经 Apple 公证。
+- [Windows 安装版与便携版](https://github.com/Sereinme/GNSScope/actions/runs/52320428620/job/161813623315)的程序一致，主线程栈预留 8 MiB，初始提交 4 KiB。两包均无发布者签名。在 0.8.7 安装目录分别按旧版和当前更新命令安装，两次各打开一个工作台，恢复记录后正常退出。真实窗口自动化通过 40 个操作和 32 次命中检查。四档离屏缩放下，10 对整窗截图逐像素一致，60 个窗口按钮的名称、位置和操作可用，图标最低对比度为 9.18∶1。
+- [Linux DEB 与 tar.gz](https://github.com/Sereinme/GNSScope/actions/runs/52320428620/job/161813623305)的 x86_64 程序、桌面入口、图标与文档一致。DEB 声明 `libc6 >= 2.35`。
+
+### 源码和接收机
+
+在 macOS arm64 上运行[项目检查](../../qa.md#choose-checks)。格式、Clippy、806 项 Rust 工作区测试和 125 项 Python 测试通过，Python 跳过 0 项。Rust 默认忽略 61 项，另行验证通过 57 项，[四项缺少原始录制](#未覆盖项)。官网的 3 项单元测试通过。
+
+CTTC 实录 5 项、L1 动态仿真 1 项和 LabSat 4 原生配对 3 项通过。CTTC 和 LabSat 4 各跑串行、捕获并行、跟踪并行和两者并行四种模式。CTTC 每次得到 750 个定位历元，首次定位在 25.1 s。LabSat 4 每次得到 63 个，首次在 47 s。八组运行的 176 个字段与[开发基线](review/README.md)相同，涵盖有序事件、观测、定位和最终状态摘要。六通道合成任务分别运行 1,800 s 和 7,200 s，每种时长的八项长记录导出检查均通过。
+
+### 候选应用与任务库
+
+从 [Apple 芯片 Mac 的候选 DMG](https://github.com/Sereinme/GNSScope/actions/runs/52320428620/job/161813623408) 提取应用，主程序 SHA-256 为 `a4a89392863f9ea94f66060f31175eab90e678336db520dab20b88f70b40aebc`。直接从只读挂载点断网启动，12 项检查通过。复制后使用独立任务库，通过 886 项原生渲染、45 次草稿启动、142 份控件树和 13 个回放场景。两条在线更新线路均正确报告没有更高的稳定版本。
+
+- **修改参数。** 在五个独立任务中用[参数脚本](https://github.com/Sereinme/GNSScope/blob/d6444718d6e5d9c51b2d218ba210e187072d409c/scripts/check-visual-settings.py)改写 112 个默认输入框、反转 38 个开关，并选用宽相关峰网格。全零 Int8 I/Q 仅用于检查参数传递、采样数和重启后从已完成任务复制出的草稿。各任务处理 421 ms。L1 C/A 的 421 份快照连续，其他四种信号均可回放到 140、280、420、421 ms。
+- **五种信号。** 九批共 28 项检查通过，112 份 CSV 与本地构建逐字节一致。L1 C/A 的五种周号情形各有 1,346 份快照和 63 个定位历元。L5 天空实录严格策略无定位解，研究和 L1 参考策略各 167 个定位历元。健康 L5 仿真分别得到动态 115 个和静态 85 个定位历元。另测 B1I 实录、L1C 仿真、滤波与质量门限及 29 项 L5 写入故障，条件见[接收机与回放](review/README.md#接收机与回放)。
+- **实录对照。** L2C 的 549 个历元共导出 4,392 行，逐行核对 48 个字段，另有 33 项反例通过。S4 独立检查匹配 64 帧、2,672 条伪距，复算 334 次定位。L2C、L5 参数对照另经 34 次启动，22 份 CSV 与本地构建逐字节一致。
+- **升级与回退。** 使用 0.8.8 正式应用和 V01、V02 旧库的独立副本，检查记录、队列、绑定、游标和事件与历元两套归档。重启后分别恢复到历元 2 / 300 和 2 / 10。另从升级前备份恢复 0.8.8，再从升级后备份恢复候选应用。在 IQ 离线时重开三条记录，分别回到 0.400 s、0.600 s 和 3.22000002 s。V03 的 24 个历元重新导出后与首次结果相同。两份备份的文件摘要未变。
+
+### 旧版更新器和官网预览
+
+用候选包的真实大小、摘要和拟发布正文生成本地更新信息。0.8.8 更新器识别全部六包。中英文各用深浅主题及 490 × 400、548 × 608 两种窗口，八组均完整显示 173 字符的三行摘要。对隔离的 macOS arm64 应用模拟新版启动失败，验证自动恢复 0.8.8。正常安装后再次启动，关于页显示 0.8.9，原有 G16 与 `T + 4.100 s` 保持不变。
+
+在本地分别用原有 16 份发行记录和加入候选信息的 17 份记录构建官网。两次均核对中英文八页、六个包的摘要、GitHub 和 gh-proxy 两条线路的七个链接。Chromium 和 WebKit 每轮共检查 160 组布局，包含禁用脚本的页面。两种语言均可检索周号来源、录制日期和手动参考周，再切到另一语言的同一节。每轮 Chromium 的 20 个 axe 检查状态均未报告违规。
+
+## 未覆盖项
+
+| 条件 | 仍需验证的内容 |
+| --- | --- |
+| [#11](https://github.com/Sereinme/GNSScope/issues/11) | 缺少 2023 年 6 月 20 日的 LabSat 录制。四项历史捕获、跟踪、定位和性能测试未运行。 |
+| [#33](https://github.com/Sereinme/GNSScope/issues/33) · [#331](https://github.com/Sereinme/GNSScope/issues/331) | 缺少有独立真值的健康 L5 天空实录，以及可同时核对 CNAV-2 和定位真值的 L1C 天空实录。健康 L5 与 L1C 的仿真定位结果只适用于相应场景。 |
+| [#85](https://github.com/Sereinme/GNSScope/issues/85) · [#86](https://github.com/Sereinme/GNSScope/issues/86) | 仍需用真实中文输入法和候选窗、系统文件对话框、拖放及读屏软件进行人工复核。 |
+| [#87](https://github.com/Sereinme/GNSScope/issues/87) · [#363](https://github.com/Sereinme/GNSScope/issues/363) | 仍需实体跨屏缩放、Wayland 硬件 GPU 和 Windows 人工单击检查。早期 Windows 还原超时的具体原因尚未确定。 |
+
+## 开发验证索引
 
 [选择录制和管理草稿](#选择录制和管理草稿) · [等待录制检查](#等待录制检查) · [录制文件移走后](#录制文件移走后) · [信号选择](#信号选择) · [专用视图与卫星表](receivers/README.md) · [键盘、回放与实验对照](focus/README.md) · [官网导航与触控](pages/README.md) · [Wayland 重绘与 Windows 启动](platforms/README.md)
 

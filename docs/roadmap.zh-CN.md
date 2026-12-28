@@ -1,6 +1,6 @@
 # GNSScope 下一阶段路线图
 
-基于 [v0.8.8](releases/v0.8.8.md#简体中文) · 2026-12-28 · [项目版本计划](roadmap.md) · [QA 指南](qa.md) · [正式版验收](validation/0.8.8/README.md#public-release--正式发布)
+基于 [v0.8.9](releases/v0.8.9.md#简体中文) · 2026-12-28 · [项目版本计划](roadmap.md) · [QA 指南](qa.md) · [发行验收](validation/0.8.9/README.md)
 
 > 自 2026-12-21 起，任务、优先级、负责人和完成状态统一在 [GitHub Issues](https://github.com/Sereinme/GNSScope/issues?q=is%3Aissue%20label%3Aroadmap) 维护。下文保留各阶段的原始背景、依赖、风险与验收指标。各阶段的当前范围见 [Milestones](https://github.com/Sereinme/GNSScope/milestones)。
 >
@@ -8,7 +8,7 @@
 >
 > 早期接收机记录 · [M0](https://github.com/Sereinme/GNSScope/milestone/9?closed=1) · [M1](https://github.com/Sereinme/GNSScope/milestone/10?closed=1) · [M2](https://github.com/Sereinme/GNSScope/milestone/11?closed=1)
 
-**0.8.8** 每次独立处理 GPS L1 C/A、L1C、L2C、L5 或北斗 B1I 中的一种信号。L5 默认采用严格策略。[L1 C/A 跟踪复验](validation/0.8.7/tracking.md)覆盖实测相关峰、Δ ratio 和弱跟踪时的载噪比显示。缺测和失锁处保留断线。健康 L5 长实录和共钟多频对照仍待数据。下表保留原有阶段目标，实际交付以各版验收记录为准。
+**0.8.9** 每次独立处理 GPS L1 C/A、L1C、L2C、L5 或北斗 B1I 中的一种信号。L5 默认采用严格策略。[L1 C/A 跟踪复验](validation/0.8.7/tracking.md)覆盖实测相关峰、Δ ratio 和弱跟踪时的载噪比显示。缺测和失锁处保留断线。健康 L5 长实录和共钟多频对照仍待数据。下表保留原有阶段目标，实际交付以各版验收记录为准。
 
 这里的 GPS L2 指民用 **L2C（CM/CL）**。GPS L1C 与已支持的 GPS L1 C/A 分开计。版本是排期建议，百分比和时延均为拟定验收目标，实际收益要在固定环境复测。
 
@@ -18,6 +18,7 @@
 | 中期 · 0.8.x | 共钟多频复盘、轨迹底图与更多场景验证 | 整文件耗时中位数降低 ≥20%，长录制分段回放原型 | 扩充 L2C 录制，验证 L5 电文、观测量与定位贡献 |
 | [0.8.7 已发布](releases/v0.8.7.md#简体中文) | L2C、L5 参数与 L1 C/A 对齐，支持新信号的选择、回放和导出 | 按信号验证波形、捕获、跟踪、电文、观测量和定位贡献 | 北斗 B1I 和 GPS L1C 各自独立接收处理 |
 | [0.8.8 已发布](releases/v0.8.8.md#简体中文) | 统一五种信号的配置布局，定位结果显示 UTC，Windows 安装版支持一键更新 | [核对周号来源、冲突与回放](validation/0.8.8/configuration.md#定位历元与-utc) | B1I、L1C 增加单路实中频、Int16 LE 及捕获、跟踪和定位参数 |
+| [0.8.9](releases/v0.8.9.md#简体中文) | 新建分析从空白页开始，可继续草稿、在检查期间更换文件或在窄窗翻列 | [三平台整窗复验](validation/0.8.9/review/README.md)覆盖配置、专用视图、分屏与回放 | 五种信号仍独立处理，核对参数传递、实录与仿真导出 |
 | 远期 · 0.9.x | [OBS 与 NAV/RNX 文件定位工作台](https://github.com/Sereinme/GNSScope/issues/284)，多频同星、跨星座诊断及定位来源追溯 | [观测历元直接解算](https://github.com/Sereinme/GNSScope/issues/283)、长录制有界处理、同步多文件输入 | 验证双频及 GPS + 北斗联合定位 |
 
 **P0** 为本阶段核心能力或后续任务的必要条件。**P1** 在所依赖的 P0 具备后交付。**P2** 只在明确有收益时投入。表内依赖指开始验收所需的条件，独立工作可以并行。

@@ -1,6 +1,6 @@
 # GNSScope release checklist · 发行检查
 
-The [release workflow](../../.github/workflows/release.yml) uses `GNSScope <tag>` as the public title and `docs/releases/<tag>.md` as the body. For example, the title for `v0.8.8` is **GNSScope v0.8.8**. Start from the [bilingual release notes](v0.8.8.md). Keep the title out of the body.
+The [release workflow](../../.github/workflows/release.yml) uses `GNSScope <tag>` as the public title and `docs/releases/<tag>.md` as the body. For example, the title for `v0.8.9` is **GNSScope v0.8.9**. Start from the [bilingual release notes](v0.8.9.md). Keep the title out of the body.
 
 ## Write and preview
 
@@ -29,6 +29,6 @@ python3 -B scripts/verify_release.py --tag v0.8.8 --commit dab5f2a355a0d072c86e1
 
 Add `--require-latest` when checking a newly published release. With a trusted local tag, omit `--commit`. The verifier downloads all six packages and `SHA256SUMS` into a new `target/qa/` directory, validates names, sizes and hashes, then runs `gh attestation verify` on each package. It checks the tag, source, workflow, GitHub-hosted runner and complete subject set. Review `summary.json`, `release.json` and `attestations/`. The command does not launch the downloads.
 
-Compare the public files byte for byte with the tagged Actions artifacts. Match the public body to the tagged Markdown and follow all links. Test the previous updater in disposable installations, including both download routes, checksum fallback, failed launch, rollback and successful restart. Verify separate V01 and V02 library copies with the [upgrade procedure](../qa.md#replay-and-upgrades). Record the stable checksums, evidence, outstanding gaps and issue links in the [validation index](../validation/0.8.8/README.md#public-release--正式发布).
+Compare the public files byte for byte with the tagged Actions artifacts. Match the public body to the tagged Markdown and follow all links. Test the previous updater in disposable installations, including both download routes, checksum fallback, failed launch, rollback and successful restart. Verify separate V01 and V02 library copies with the [upgrade procedure](../qa.md#replay-and-upgrades). Record the stable checksums, evidence, outstanding gaps and issue links in the [validation index](../validation/0.8.9/README.md).
 
 发布后先核对正式标签、标题、双语正文和下载链接，再核验六个安装包与校验清单。候选记录和正式记录分开保存。回退前另存升级后的整套库，旧版只打开升级前备份的副本。校验失败时保留该轮日志、摘要和未完成的下载，排查原因后用新目录复验。
