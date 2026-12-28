@@ -438,8 +438,8 @@ def run():
     for left,right in [('blank','cleared'),('first','drop-pair'),('replace','drop-replace'),
                        ('clear-focus','clear-cancel'),('confirm','clear-again')]:
         assert (root/(left+'.png')).read_bytes()==(root/(right+'.png')).read_bytes(),(left,right)
-    for key in ('blank','first','confirm','cleared'):
-        assert len({(root/(key+suffix+'.png')).read_bytes() for suffix in ('','-idle','-motion')})==1,key
+    for stage_name in ('blank','first','confirm','cleared'):
+        assert len({(root/(stage_name+suffix+'.png')).read_bytes() for suffix in ('','-idle','-motion')})==1,stage_name
     log('equal-images',pairs=5,triples=4)
     key('alt+F4')
     assert app.wait(timeout=20)==0
