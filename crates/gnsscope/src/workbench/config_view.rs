@@ -1,8 +1,8 @@
 use super::sidebar::{self, DOCK_TITLE, ROW_GAP, ROW_LABEL, SECONDARY};
 use super::{
     CONTROL_SIZE, ITEM_GAP, Icon, MONO, RELATED_GAP, TITLE, Theme, UI_BODY, UI_DETAIL,
-    activate_button, button, command_key, icon_button, label, literal, readout_row, scroll_pane,
-    segment_bar, text_segment,
+    activate_button, button, icon_button, label, literal, readout_row, scroll_pane, segment_bar,
+    text_segment,
 };
 use crate::config::{Draft, Field, L5Policy, ProfileGrid, Settings, Signal};
 use crate::receiver::Source;
@@ -41,7 +41,7 @@ pub(super) fn view(state: &State, t: Theme, draft_visible: bool) -> El {
             real_if = validation.as_ref().ok().map(super::draft::RealIf::check);
         }
         header = header.child(draft_header(state, t, draft_visible));
-        content = content.children(signal_selector(state, t));
+        content = content.child(signal_selector(state, t));
         footer = Some(draft_footer(state, t, validation.err()));
     } else {
         if let Some(run) = run {
@@ -551,25 +551,11 @@ fn draft_header(state: &State, t: Theme, draft_visible: bool) -> El {
                 .gap(ITEM_GAP)
                 .child(label("Configuration", DOCK_TITLE, t.ink).grow(1.))
                 .child(label("Draft", SECONDARY, t.amber).key("config-mode"))
-                .children((!draft_visible || state.draft_path.is_some()).then(|| {
-                    activate_button(
-                        icon_button(
-                            t,
-                            "open-iq",
-                            "Choose recording…",
-                            Icon::Folder,
-                            false,
-                            false,
-                        )
-                        .help_keys([command_key('O')]),
-                        State::open_file,
-                    )
-                }))
                 .child(activate_button(
                     icon_button(
                         t,
                         "preset-recording",
-                        "Reset recording",
+                        "Reset parameters",
                         Icon::Reset,
                         false,
                         false,
@@ -602,6 +588,33 @@ fn draft_header(state: &State, t: Theme, draft_visible: bool) -> El {
     if state.draft.has_metadata() {
         header =
             header.child(label(state.draft.recording_label(), SECONDARY, t.quiet).px(RELATED_GAP));
+    }
+    if !draft_visible {
+        header = if state.draft_path.is_some() {
+            header.child(super::draft::file_actions(t))
+        } else {
+            header
+                .child(
+                    row()
+                        .center_y()
+                        .gap(RELATED_GAP)
+                        .child(super::draft::choose(t, false, true))
+                        .child(
+                            literal(
+                                state
+                                    .ui
+                                    .language
+                                    .choose("or drop a recording here", "或将录制文件拖到这里"),
+                                SECONDARY,
+                                t.muted,
+                            )
+                            .wrap()
+                            .min_w(0.)
+                            .grow(1.),
+                        ),
+                )
+                .children(super::draft::resume(state, t))
+        };
     }
     header
 }
@@ -722,7 +735,7 @@ fn radio(t: Theme, group: &str, key: &str, title: &str, selected: bool) -> El {
     text_segment(t, group, key, &i18n::tr(title), selected).role("radio")
 }
 
-fn signal_selector(state: &State, t: Theme) -> Option<El> {
+fn signal_selector(state: &State, t: Theme) -> El {
     let choices = [
         (Signal::L1, "signal-l1ca", "L1 C/A"),
         (Signal::L1c, "signal-l1c", "L1C"),
@@ -732,18 +745,62 @@ fn signal_selector(state: &State, t: Theme) -> Option<El> {
     ];
     let mut allowed = choices
         .into_iter()
-        .filter(|(signal, _, _)| state.draft.allows_signal(*signal))
-        .peekable();
-    allowed.peek()?;
+        .filter(|(signal, _, _)| state.draft.allows_signal(*signal));
+    let Some(first) = allowed.next() else {
+        return readout_row("Signal", i18n::tr("Unavailable"), t)
+            .px(RELATED_GAP)
+            .key("signal-unavailable");
+    };
+    let Some(second) = allowed.next() else {
+        let signal = first.0;
+        let matches = state.draft.options.signal == signal
+            || (signal == Signal::L2c && state.draft.options.cm());
+        let value = signal.title();
+        let reason = state.ui.language.choose(
+            "Only this signal is available in the band specified by the recording INI.",
+            "配套 INI 指定的录制频段仅支持这一种信号。",
+        );
+        let line = readout_row(
+            if matches {
+                "Signal"
+            } else {
+                "Available signal"
+            },
+            value,
+            t,
+        )
+        .key("signal-readout")
+        .help(reason)
+        .help_delay(super::HELP_DELAY)
+        .description(reason);
+        return col()
+            .px(RELATED_GAP)
+            .gap(ITEM_GAP)
+            .child(line)
+            .children((!matches).then(|| {
+                literal(
+                    state.ui.language.choose(
+                        "Settings conflict. Reset parameters or change the file.",
+                        "配置与录制不符，请重置参数或更换文件。",
+                    ),
+                    SECONDARY,
+                    t.danger,
+                )
+                .wrap()
+                .role("status")
+            }));
+    };
     let mut signals = segment_bar(t)
         .flex_wrap()
         .key("signal-selector")
         .role("radiogroup")
         .label(i18n::tr("Signal"));
-    for (signal, key, name) in allowed {
+    for (signal, key, name) in [first, second].into_iter().chain(allowed) {
         let selected = signal == state.draft.options.signal
             || (signal == Signal::L2c && state.draft.options.cm());
-        let mut choice = radio(t, "signal-selector", key, name, selected).label(signal.title());
+        let mut choice = radio(t, "signal-selector", key, name, selected)
+            .px(4.)
+            .label(signal.title());
         if !selected || signal == Signal::L1 {
             choice = choice.help(signal.title()).help_delay(super::HELP_DELAY);
         }
@@ -754,7 +811,12 @@ fn signal_selector(state: &State, t: Theme) -> Option<El> {
             }
         }));
     }
-    Some(signals)
+    row()
+        .center_y()
+        .px(RELATED_GAP)
+        .gap(ITEM_GAP)
+        .child(label("Signal", UI_BODY, t.muted).grow(1.))
+        .child(signals)
 }
 
 impl L5Policy {
@@ -931,8 +993,12 @@ fn examples(t: Theme) -> El {
             .help_delay(super::HELP_DELAY);
         list = list.child(activate_button(example, move |s, _| match source {
             Source::Demo if matches!(s.selection, Selection::Draft) => s.start_demo(),
-            Source::Demo => s.start(Source::Demo, crate::demo::settings()),
-            _ => s.start(source.clone(), Settings::default()),
+            Source::Demo => {
+                s.start(Source::Demo, crate::demo::settings());
+            }
+            _ => {
+                s.start(source.clone(), Settings::default());
+            }
         }));
     }
     list

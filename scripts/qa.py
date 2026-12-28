@@ -114,6 +114,9 @@ def catalog(args, out):
         'smoke': desktop('smoke', 'release-smoke', *version, mac=False, output='--output-dir', summary='smoke'),
         'native': desktop('native', 'rune-workbench', *events, files=events[1:], mac=False,
                           output='--output-dir', summary='native'),
+        'draft': desktop('draft', 'analysis-draft', *(['--previous', args.previous] if args.previous else []),
+                         files=tuple(p for iq in (l1, l2, l5) for p in (iq, iq.with_suffix('.ini'))),
+                         tools=(args.previous,) if args.previous else ()),
         'windows-frame': desktop('windows-frame', 'windows-frame', mac=False, output='--output-dir',
                                  files=(qa.ROOT / 'packaging/windows/GNSScope.ico',)),
         'replay': desktop('replay', 'replay-interaction', files=(l1, l1.with_suffix('.ini'))),
@@ -423,7 +426,7 @@ def main(argv=None):
                         help='s4: independent LabSat 4 reference directory')
     for flag in ('desktop', 'epochs', 'obs'):
         parser.add_argument('--' + flag, type=Path, help='saved L2C ' + flag + ' CSV')
-    parser.add_argument('--previous', type=Path, help='upgrade: previous executable')
+    parser.add_argument('--previous', type=Path, help='upgrade: previous executable, draft: optional 0.8.8 baseline')
     parser.add_argument('--upgrade-library', type=Path, help='upgrade: closed L5 fixture with sidecars')
     parser.add_argument('--healthy-iq', type=Path, help='l5-healthy or cnav-filters: synthetic Int8 L5 recording')
     parser.add_argument('--truth', type=Path, help='Check independent truth CSV, required for cnav-filters')

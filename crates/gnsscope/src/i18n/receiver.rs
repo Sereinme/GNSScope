@@ -67,6 +67,11 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "Processing samples" => "正在处理采样数据",
         "GPS L1 C/A    /    OFFLINE RECEIVER" => "GPS L1 C/A    /    离线接收机",
         "Choose recording…" => "选择录制文件…",
+        "Change file…" => "更换文件…",
+        "Clear draft" => "清空草稿",
+        "Continue draft" => "继续草稿",
+        "Reset parameters" => "重置参数",
+        "Available signal" => "可用信号",
         "Explore simulated data" => "查看模拟数据",
         "Queue analysis" => "加入队列",
         "Start analysis" => "开始分析",
@@ -317,6 +322,9 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         }
         "Select one GPS PRN from 1 to 32." => "请选择一颗 GPS 卫星（PRN 1–32）。",
         "Signal conflicts with the recording INI." => "所选信号与录制文件的 INI 不符。",
+        "Encoding, sample rate or IF conflicts with the INI. Reset parameters or change the file." => {
+            "编码、采样率或中频与配套 INI 不符。请重置参数或更换文件。"
+        }
         "This LabSat 4 recording requires GPS L5. Reset the recording settings." => {
             "这段 LabSat 4 录制使用 GPS L5，请重置录制设置。"
         }

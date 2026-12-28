@@ -9,12 +9,14 @@ pub(crate) enum RunMenu {
     History(i64),
     Queue(usize),
     Confirm { id: i64, error: Option<String> },
+    ClearDraft { saved: bool },
 }
 
 impl RunMenu {
     fn key(&self) -> String {
         match self {
             Self::Filters => "archive-filters".into(),
+            Self::ClearDraft { .. } => "clear-draft".into(),
             Self::History(id) | Self::Confirm { id, .. } => format!("run-more-{id}"),
             Self::Queue(index) => format!("queue-more-{index}"),
         }
@@ -23,6 +25,7 @@ impl RunMenu {
     pub(super) fn title(&self, s: &State) -> String {
         let lang = s.ui.language;
         match self {
+            Self::ClearDraft { .. } => i18n::tr("Clear draft"),
             Self::Filters if s.records.is_empty() => {
                 lang.choose("Manage projects", "管理项目").into()
             }
@@ -165,7 +168,7 @@ impl RunMenu {
                     },
                 ),
             ],
-            Self::Confirm { .. } | Self::Filters => {
+            Self::ClearDraft { .. } | Self::Confirm { .. } | Self::Filters => {
                 unreachable!("only rows have actions")
             }
         }
@@ -233,6 +236,9 @@ impl Item {
 
 pub(in crate::workbench) fn overlay(s: &State, t: Theme, cx: &Cx<State>) -> Option<El> {
     let menu = s.run_menu.as_ref()?;
+    if let RunMenu::ClearDraft { saved } = menu {
+        return Some(crate::workbench::draft::confirm_clear(s, t, cx, *saved));
+    }
     if let RunMenu::Confirm { id, error } = menu {
         return confirm(s, t, *id, error.as_deref(), cx);
     }
@@ -294,34 +300,14 @@ fn confirm(s: &State, t: Theme, id: i64, error: Option<&str>, cx: &Cx<State>) ->
             .child(literal(delete, UI_BODY, t.danger)),
         move |s, tx| delete_record(s, tx, id),
     );
-    let chrome = cx.chrome_insets();
-    Some(
-        el().pin(
-            Some(0.),
-            Some(chrome.top + chrome.height),
-            Some(0.),
-            Some(0.),
-        )
-        .raise()
-        .center()
-        .fill(Color::BLACK.alpha(0.28))
-        .child(
-            crate::workbench::popup(t)
-                .key("run-delete-dialog")
-                .role("alertdialog")
-                .label(title)
-                .modal_tx(true, RunMenu::dismiss)
-                .modal_secondary_repost(false)
-                .w((s.width - 32.).clamp(180., 392.))
-                .padding(18.)
-                .gap(14.)
-                .child(
-                    row()
-                        .center_y()
-                        .gap(RELATED_GAP)
-                        .child(Icon::Trash.draw(18., t.danger))
-                        .child(literal(title, TITLE, t.ink)),
-                )
+    Some(crate::workbench::confirmation(
+        s,
+        t,
+        cx,
+        "run-delete-dialog",
+        title,
+        |panel| {
+            panel
                 .child(
                     col()
                         .gap(ITEM_GAP)
@@ -348,9 +334,9 @@ fn confirm(s: &State, t: Theme, id: i64, error: Option<&str>, cx: &Cx<State>) ->
                         .child(el().grow(1.))
                         .child(cancel)
                         .child(remove),
-                ),
-        ),
-    )
+                )
+        },
+    ))
 }
 
 fn delete_record(s: &mut State, tx: &mut Tx, id: i64) {

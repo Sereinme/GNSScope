@@ -1,8 +1,16 @@
 # GNSScope user guide
 
-**New analysis → Choose recording → Configuration → Start analysis**. Each run processes one signal family. Completed results are read-only. Use **Copy to draft** to change settings and run again. Check your version in **Settings → About**. Version 0.8.8 adds B1I and L1C receiver controls and a common layout for all five signals.
+**New analysis → Choose recording → Configuration → Start analysis**. Each run processes one signal family. Completed results are read-only. Use **Copy to draft** to change settings and run again. Check your version in **Settings → About**.
 
 [Installation](#install) · [Simulation](#demo) · [L1 C/A](#l1) · [B1I / L1C](#components) · [L2C / L5](#cnav) · [Full tutorials](../GUIDE.md)
+
+## Recordings and drafts {#drafts}
+
+In 0.8.9, [New analysis](../GUIDE.md#start-or-continue-a-draft) (`⌘N` / `Ctrl+N`) opens a blank draft. Drop a recording onto the window or choose **Continue draft** to resume editing. Use the arrow to cycle through multiple drafts. Drafts stay in the current window. Save a preset to keep the settings across restarts.
+
+**Change file…** (`⌘O` / `Ctrl+O`) opens the file picker. Cancelling keeps your edits. **Reset parameters** keeps the file and reads its metadata again. **Clear draft** asks for confirmation and keeps the recording, presets, runs and queue intact.
+
+If the band in the matching INI allows only one signal, **Signal** displays its name. If there are several choices, select the recorded waveform. Check the acquisition results to see which satellites the receiver found.
 
 ## Analysis views {#views}
 
@@ -66,7 +74,7 @@ Open the simulated receiver from Commands for a 12 s, eight-satellite preview ou
 
 ## L1 C/A settings {#l1}
 
-The tables show the defaults for a **new L1 C/A draft in 0.8.8**. Recording metadata, JSON presets or copied settings can supply other values. **Reset recording** restores defaults and reads the file metadata again. [Analyze a recording](../GUIDE.md#analyze-an-l1-ca-recording)
+The tables show the defaults for a **new L1 C/A draft**. Recording metadata, JSON presets or copied settings can supply other values. **Reset parameters** restores defaults and reads the file metadata again. [Analyze a recording](../GUIDE.md#analyze-an-l1-ca-recording)
 
 ### Input {#input}
 

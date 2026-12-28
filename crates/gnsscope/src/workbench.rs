@@ -586,12 +586,12 @@ fn button(t: Theme, key: &'static str, title: &'static str, accent: bool, disabl
     );
     let style = match key {
         _ if accent => ButtonStyle::Primary,
-        "research-confirm-delete" => ButtonStyle::Danger,
+        "research-confirm-delete" | "clear-draft-confirm" => ButtonStyle::Danger,
         _ => ButtonStyle::Secondary,
     };
     let fg = style.ink(t, disabled);
     let icon = match key {
-        "choose-data" => Some(Icon::Folder),
+        "choose-data" | "open-iq" => Some(Icon::Folder),
         "start-analysis" | "launch-file" => Some(Icon::Play),
         "pin-baseline" => Some(Icon::Pin),
         _ => None,
@@ -606,6 +606,43 @@ fn button(t: Theme, key: &'static str, title: &'static str, accent: bool, disabl
         .children(icon.map(|glyph| glyph.draw(16., fg)));
     let font = TextStyle::new(12., if accent { 540. } else { 440. }).lh(16.);
     control.child(label(title, font, fg))
+}
+
+fn confirmation(
+    s: &State,
+    t: Theme,
+    cx: &Cx<State>,
+    key: &'static str,
+    title: &str,
+    content: impl FnOnce(El) -> El,
+) -> El {
+    let chrome = cx.chrome_insets();
+    let panel = popup(t)
+        .key(key)
+        .role("alertdialog")
+        .label(title)
+        .modal_tx(true, RunMenu::dismiss)
+        .modal_secondary_repost(false)
+        .w((s.width - 32.).clamp(180., 392.))
+        .padding(18.)
+        .gap(14.)
+        .child(
+            row()
+                .center_y()
+                .gap(RELATED_GAP)
+                .child(Icon::Trash.draw(18., t.danger))
+                .child(literal(title, TITLE, t.ink)),
+        );
+    el().pin(
+        Some(0.),
+        Some(chrome.top + chrome.height),
+        Some(0.),
+        Some(0.),
+    )
+    .raise()
+    .center()
+    .fill(Color::BLACK.alpha(0.28))
+    .child(content(panel))
 }
 
 pub fn view(state: &State, cx: &mut Cx<State>) -> El {

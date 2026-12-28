@@ -952,6 +952,30 @@ impl Default for Draft {
 }
 
 impl Draft {
+    /// A user can leave an invalid edit in an inactive signal before choosing a file.
+    /// Compare the editor contents, not the parsed receiver settings or cursor positions.
+    pub fn differs_from(&self, initial: &Self) -> bool {
+        self.options != initial.options
+            || self.format != initial.format
+            || self.formats != initial.formats
+            || self.week_mode != initial.week_mode
+            || self.recording_date.text != initial.recording_date.text
+            || self.manual_format != initial.manual_format
+            || self.auto_input != initial.auto_input
+            || self.component_switches != initial.component_switches
+            || self.cnav_switches != initial.cnav_switches
+            || !self.text_values().eq(initial.text_values())
+    }
+
+    fn text_values(&self) -> impl Iterator<Item = &str> {
+        self.inputs
+            .iter()
+            .chain(self.component_inputs.iter().flatten())
+            .chain(self.cnav_inputs.iter().flatten())
+            .chain(&self.cm_inputs)
+            .map(|editor| editor.text.as_str())
+    }
+
     pub fn new(settings: Settings, format: IqFormat) -> Self {
         let defaults = Settings::default();
         // Edits are swapped through the L1 C/A controls. A copied run only

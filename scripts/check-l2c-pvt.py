@@ -101,8 +101,11 @@ def desktop(binary, db, stage, events, audit):
 
 
 def choose(iq):
+    # Raw copies (including the zero input) need a choice. The LabSat pair
+    # already selects the only available band and has no signal button.
+    select = [] if iq.with_suffix('.ini').is_file() else [tap(2, 'signal-l2c')]
     return [tap(.25, 'new-analysis'), tap(.85, 'choose-data'),
-            dict(t=1.2, type='file-dialog', path=str(iq)), tap(2, 'signal-l2c'),
+            dict(t=1.2, type='file-dialog', path=str(iq)), *select,
             dict(t=2.4, type='mark', name='configured', key='l2c-configuration', wait_s=15)]
 
 

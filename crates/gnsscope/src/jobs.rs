@@ -157,9 +157,10 @@ impl State {
         self.paused = !self.paused;
         self.pause_flag.store(self.paused, Ordering::Release);
     }
-    pub(super) fn start(&mut self, source: Source, settings: Settings) {
-        if self.replays.closed {
-            return;
+    /// Return whether the job took ownership of the submitted settings.
+    pub(super) fn start(&mut self, source: Source, settings: Settings) -> bool {
+        if self.replays.closed || (!self.busy() && self.handle.is_none()) {
+            return false;
         }
         self.cancel_replay();
         let settings = settings.resolved();
@@ -176,6 +177,7 @@ impl State {
         } else {
             self.launch(source, settings, true);
         }
+        true
     }
     pub(super) fn next_job(&mut self) {
         if !self.busy() && !self.queue.is_empty() {
@@ -933,7 +935,6 @@ mod tests {
         let mut s = State {
             status: Status::Running,
             archive: Some(db.clone()),
-            draft_path: Some(path),
             ..State::default()
         };
         s.open_draft();
@@ -956,12 +957,14 @@ mod tests {
                 ],
             ),
         ] {
+            s.draft_path = Some(path.clone());
             s.draft.select_signal(signal);
             for (field, value) in Field::CNAV.into_iter().zip(inputs) {
                 s.draft.inputs[field as usize] = TextEdit::new(value);
             }
             expected.push(s.draft.settings()?);
             s.start_file();
+            assert!(s.draft_path.is_none() && s.unfinished.is_empty());
         }
         let mut restored = State {
             archive: Some(db),
