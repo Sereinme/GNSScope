@@ -131,9 +131,7 @@ def shot(name,stable=False):
     args=['grim','-o',out,'-s','2' if out=='HEADLESS-2' else '1','-']
     if stable:
         # AT-SPI publishes the destination before the compositor finishes painting it.
-        # Park the pointer outside the application to exclude hover and tooltip changes.
-        if name not in ('blank','first','confirm','cleared'):
-            seat.move(1755 if out=='HEADLESS-2' else 15,15)
+        # Do not introduce input after a drop, selection, cancel or key press.
         pump(.35)
         end=time.monotonic()+14
         last=None
@@ -435,6 +433,14 @@ def run():
     stage('drop-pair',good(l2,'GPS-L2C'))
     drag('single',[l5])
     stage('drop-replace',good(l5,'GPS-L5'))
+    # A frozen partial transition can yield any number of identical frames.
+    # Compare independently reached states as well as post-input redraws.
+    for left,right in [('blank','cleared'),('first','drop-pair'),('replace','drop-replace'),
+                       ('clear-focus','clear-cancel'),('confirm','clear-again')]:
+        assert (root/(left+'.png')).read_bytes()==(root/(right+'.png')).read_bytes(),(left,right)
+    for key in ('blank','first','confirm','cleared'):
+        assert len({(root/(key+suffix+'.png')).read_bytes() for suffix in ('','-idle','-motion')})==1,key
+    log('equal-images',pairs=5,triples=4)
     key('alt+F4')
     assert app.wait(timeout=20)==0
 

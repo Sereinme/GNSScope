@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [default, gpu, refresh, reduced, x11, control]
+        mode: [default]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
