@@ -118,6 +118,7 @@ fn table_paging_keeps_whole_columns_and_the_shared_replay_position() {
             (540., Language::English),
             (1080., Language::Chinese),
             (1081., Language::English),
+            (1500., Language::English),
         ] {
             let mut s = State {
                 width,
@@ -127,6 +128,11 @@ fn table_paging_keeps_whole_columns_and_the_shared_replay_position() {
             s.show_example();
             s.set_focus_prn(Some(16));
             s.choose_page(page);
+            if width == 1500. {
+                // Exactly 1000 pt remain for two panes with both default docks.
+                s.open_other(Page::Signal, Some(31), false, None);
+                s.activate_side(crate::workspace::Side::Left);
+            }
             let cursor = s.cursor();
             let mut rt = Runtime::new(s, workbench::view, (width, 700.), Env::new(true, 1.5));
             rt.set_system_reduced_motion(true);
@@ -157,7 +163,10 @@ fn table_paging_keeps_whole_columns_and_the_shared_replay_position() {
                     edge.abs() < 0.5,
                     "{table} at {width}, last {last}, edge {edge}"
                 );
-                let mut visible = 0;
+                if width == 1500. {
+                    assert!((w - 475.5).abs() < 0.5, "{table} viewport {w}");
+                }
+                let mut visible = std::collections::HashSet::new();
                 for e in elements.iter().filter(|e| {
                     !e.exiting && e.text.is_some() && e.path.split('/').any(|part| part == table)
                 }) {
@@ -169,15 +178,16 @@ fn table_paging_keeps_whole_columns_and_the_shared_replay_position() {
                             "{table} at {width}, {:?} crosses a column boundary",
                             e.text
                         );
-                        visible += 1;
+                        visible.insert(e.path.clone());
                     }
                 }
-                assert!(visible > 3);
+                assert!(visible.len() > 3);
                 assert_eq!(rt.state.cursor(), cursor);
                 assert_eq!(rt.state.focus_prn, Some(16));
                 assert!(!rt.state.transport.playing);
+                visible
             };
-            check(&rt, false);
+            let first = check(&rt, false);
             for (key, press, last) in [
                 (next, Key::Enter, true),
                 (previous, Key::Text(" ".into()), false),
@@ -186,7 +196,22 @@ fn table_paging_keeps_whole_columns_and_the_shared_replay_position() {
                 send(&mut rt, press);
                 rt.settle_all();
                 rt.frame(0.25);
-                check(&rt, last);
+                let visible = check(&rt, last);
+                if last {
+                    for e in rt.elements().into_iter().filter(|e| {
+                        !e.exiting
+                            && e.text.is_some()
+                            && e.path.split('/').any(|part| part == table)
+                    }) {
+                        assert!(
+                            first.contains(&e.path) || visible.contains(&e.path),
+                            "{table} at {width} skipped {:?}",
+                            e.text
+                        );
+                    }
+                } else {
+                    assert_eq!(visible, first);
+                }
                 assert_eq!(
                     rt.presented_focus_key(),
                     Some(if last { previous } else { next })

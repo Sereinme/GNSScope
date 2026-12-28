@@ -163,3 +163,40 @@ fn fit_ends(widths: &mut [f32], available: f32) {
     spread(&mut widths[..end.min(start)], left);
     spread(&mut widths[end.max(start)..], right);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fit_ends_preserves_minima_and_whole_columns_at_both_edges() {
+        let minima = [42., 56., 61., 36., 52.];
+        let extent = |cols: &[f32]| cols.iter().sum::<f32>() + (cols.len() - 1) as f32 * ITEM_GAP;
+        // Include disjoint ends, a shared middle column, and room for all columns.
+        for half_points in 280..=560 {
+            let viewport = half_points as f32 / 2.;
+            let layout = Columns::new(viewport, minima.into_iter());
+            assert_eq!(layout.overflows(), extent(&minima) > viewport);
+            for (&width, minimum) in layout.widths.iter().zip(minima) {
+                assert!(width >= minimum);
+            }
+            if !layout.overflows() {
+                assert_eq!(layout.widths, minima);
+                continue;
+            }
+            let available = viewport - 2. * layout.gutter;
+            let end = (1..=minima.len())
+                .rfind(|&n| extent(&minima[..n]) <= available)
+                .unwrap();
+            let start = (0..minima.len())
+                .find(|&i| extent(&minima[i..]) <= available)
+                .unwrap();
+            for cols in [&layout.widths[..end], &layout.widths[start..]] {
+                assert!(
+                    (extent(cols) - available).abs() < 0.01,
+                    "{viewport} {cols:?}"
+                );
+            }
+        }
+    }
+}

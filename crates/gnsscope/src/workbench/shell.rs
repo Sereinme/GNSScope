@@ -51,11 +51,8 @@ pub(super) fn view(
     };
     let config = || {
         let draft_visible = !compact && !s.experiments_open;
-        let dock = Theme {
-            content_width: if compact { window_width } else { right },
-            ..sidebar
-        };
-        config_view::view(s, dock, draft_visible)
+        let dock_width = if compact { window_width } else { right };
+        config_view::view(s, sidebar, draft_visible, dock_width)
             .key("configuration-dock")
             .fill(t.sidebar)
     };

@@ -885,9 +885,42 @@ fn scan_selection_respects_time_and_focus_and_never_uses_a_different_scans_peak(
     assert_eq!(rt.state.focus_prn, Some(16));
     assert_eq!(inspector(&rt.state, "Current PRN"), "G03");
     assert_eq!(super::inspector_rows(&rt.state)[0].prn, Some(3));
+    // The inspector animates the change from the global to the local PRN.
+    rt.settle_all();
+    rt.frame(0.25);
+    let local = element(&rt, "acquisition-scan-prn").text_color.unwrap();
+    let global = element(&rt, "inspector-prn").text_color.unwrap();
+    assert_ne!(local, global);
+    assert_eq!(
+        element(&rt, "inspector-acquisition-0").text_color,
+        Some(local)
+    );
     click(&mut rt, "acquisition-prn");
+    rt.settle_all();
+    rt.frame(0.25);
+    assert_eq!(
+        element(&rt, "acquisition-prn-global-focus").text_color,
+        Some(global)
+    );
+    for key in ["acquisition-prn", "acquisition-prn-g03"] {
+        assert!(
+            rt.elements().iter().any(|e| {
+                !e.exiting
+                    && e.path.split('/').any(|part| part == key)
+                    && e.text.as_deref() == Some("G03")
+                    && e.text_color == Some(local)
+            }),
+            "{key}"
+        );
+    }
     click(&mut rt, "acquisition-prn-auto");
     click(&mut rt, "acquisition-first-scan");
+    rt.settle_all();
+    rt.frame(0.25);
+    assert_eq!(
+        element(&rt, "inspector-acquisition-0").text_color,
+        Some(global)
+    );
     assert_eq!(text(&rt, "acquisition-scan-prn"), "G16");
     assert_eq!(text(&rt, "acquisition-scan-time"), "T + 0.350 s");
 }

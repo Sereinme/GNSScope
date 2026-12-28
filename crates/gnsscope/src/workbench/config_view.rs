@@ -15,7 +15,7 @@ mod inspector;
 mod policy;
 mod week;
 
-pub(super) fn view(state: &State, t: Theme, draft_visible: bool) -> El {
+pub(super) fn view(state: &State, t: Theme, draft_visible: bool, dock_width: f32) -> El {
     let editing = matches!(state.selection, Selection::Draft);
     let settings = state.shown_settings();
     let run = state.display_run().filter(|_| settings.l1ca());
@@ -80,7 +80,13 @@ pub(super) fn view(state: &State, t: Theme, draft_visible: bool) -> El {
         } else {
             "snapshot-scroll"
         };
-        (key, parameters(state, t, settings, editing, real_if))
+        // Only parameter labels depend on dock width. The inspector checks
+        // how much space the overview has for the same PVT measurements.
+        let dock = Theme {
+            content_width: dock_width,
+            ..t
+        };
+        (key, parameters(state, dock, settings, editing, real_if))
     };
     col()
         .transition(rune::Transition::none())

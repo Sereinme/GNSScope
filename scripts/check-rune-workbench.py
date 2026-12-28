@@ -830,14 +830,17 @@ def check_real_if(render, language, **options):
             edge = y + height
 
 
-def check_real_input(render, path):
+def check_real_input(render, path, release):
     # Odd byte counts are valid for signed 8-bit real recordings only.
     raw = path / 'real.i8'
     raw.write_bytes(bytes((1, 2, 3, 255)) * 4100 + bytes((127,)))
     drop = dict(t=.25, drop_files={'paths': [str(raw)], 'at': [780, 360]})
     layout = dict(t=.80, type='tap', key='layout-real')
     odd = render('real-odd', events=[drop, layout], capture_at=1.5)
-    assert 'complete real samples' in odd['draft-error']['text'] and 'recording-check-error' not in odd
+    if release >= (0, 8, 9):
+        assert 'recording-check-error' not in odd and 'complete real samples' in odd['draft-error']['text']
+    else:
+        assert 'complete real samples' in odd['recording-check-error']['text']
     assert 'real-if-hint' not in odd and 'real-input-note' not in odd
     render('real-file', events=[drop, layout, dict(t=1.35, type='tap', key='format-int8'),
                                 dict(t=1.90, type='tap', key='start-analysis'),
@@ -1369,7 +1372,7 @@ def has_input_estimate(path, name):
                for e in elements)
 
 
-def check_signal_configuration(render, path):
+def check_signal_configuration(render, path, release):
     """Compare native controls with the L1 C/A layout, including at minimum dock width."""
     def labeled_choice(view, group, expected):
         label = group + '-label'
@@ -1487,14 +1490,23 @@ def check_signal_configuration(render, path):
                         assert f'config-content-{group}/' in item['path'] and item['rect'][::2] == base[key]['rect'][::2]
                         assert item['rect'][1] - screen['config-section-'+group]['rect'][1] == (
                             base[key]['rect'][1] - base['config-section-'+group]['rect'][1]), (case, key)
+                if release >= (0, 8, 9):
+                    elements = json.loads((path / (case + '.tree.json')).read_bytes())['elements']
+                    labels = [e for e in elements if '/config-row-' in e['path'] and 'text' in e and not e.get('key')]
+                    assert labels and all(e['rect'][3] == 16 and not e.get('textCut') for e in labels), case
+                    cn0_units = [e for e in labels if e['text'] == 'dB-Hz']
+                    assert len(cn0_units) == (2 if cnav else 1), case
+                    assert all(e['rect'][2] == 35 and e['textStyle']['size'] == 11.5 for e in cn0_units), case
                 for key, row in screen.items():
                     if key.startswith('config-row-'):
                         box = screen[key.replace('config-row-', 'config-')]
                         assert row['rect'][::2] == base['config-row-prn']['rect'][::2], (case, key)
                         assert box['rect'][::2] == base['config-prn']['rect'][::2] and box['focusable'] and box['label']
                         assert not box.get('textCut') and box.get('help') and box['help'] == box['description'], (case, key)
-                        if key in ('config-row-min-cn0', 'config-row-range-cn0'):
-                            assert box['label'].endswith('(dB-Hz)'), (case, key, box['label'])
+                        if release >= (0, 8, 9):
+                            assert row['rect'][3] == 28 and box['rect'][2:] == [76, 28] and box['radius'] == 6, (case, key)
+                            if key in ('config-row-min-cn0', 'config-row-range-cn0'):
+                                assert box['label'].endswith('(dB-Hz)'), (case, key, box['label'])
                 for key in toggles:
                     toggle = screen['config-'+key]
                     assert toggle['role'] == 'switch' and toggle['focusable'] and toggle['label']
@@ -1594,7 +1606,9 @@ def check_signal_configuration(render, path):
                                      ['config-prn', 'config-section-input', 'config-code-gain', 'l2c-mode', *modes])
 
 
-def check_inspector(render, path, quality, tuning, parity):
+def check_inspector(render, path, quality, release):
+    tuning = release >= (0, 8, 7)
+    parity = release >= (0, 8, 8)
     # A completed playback uses the same shell as preview and exposes the saved settings on demand.
     dock = {'configuration-dock', 'configuration-panel'}
     tabs = {'inspector-tab', 'configuration-tab', 'inspector-pin'}
@@ -1719,7 +1733,7 @@ def check_inspector(render, path, quality, tuning, parity):
                        'fix-satellites': ('4', '4–32'), 'velocity-residual': ('10', '0.01–10 m/s')}
     assert all('config-' + f not in draft for f in limits_by_field)
     if parity:
-        check_signal_configuration(render, path)
+        check_signal_configuration(render, path, release)
     for width, edit in [] if parity else [(540, ('nav-runs', 'new-analysis')), (1080, ('new-analysis',))]:
         for steps, panel in [(('signal-l2c',), 'l2c-configuration'),
                              (('signal-l2c', 'l2c-cm-diagnostic'), 'cm-configuration'),
@@ -1864,15 +1878,35 @@ def check_inspector(render, path, quality, tuning, parity):
             assert x + w < right and y == top and w == width
             x, y, w, h = ready['draft-scroll']['rect']
             pan = dict(t=1., type='scroll', x=x + w/2, y=y + h/2, dy=y + h/2 - ready['config-range-cn0']['rect'][1])
-            invalid_limit = render('draft-limit-error-' + band, library=seed, capture_at=2.5, events=[
+            edit_limit = [
                 *choose, pan, dict(t=1.3, type='tap', key='config-range-cn0'),
-                dict(t=1.5, type='key', name='a', cmd=True), dict(t=1.7, type='type', text='24')])
+                dict(t=1.5, type='key', name='a', cmd=True), dict(t=1.7, type='type', text='24')]
+            case = 'draft-limit-error-' + band
+            invalid_limit = render(case, library=seed, capture_at=2.5, events=edit_limit)
             assert not invalid_limit['start-analysis']['focusable'] and not invalid_limit['save-settings']['focusable']
             error = invalid_limit['draft-error']['text']
-            assert 'recording-check-error' not in invalid_limit and '25–60 dB-Hz' in error
+            assert '25–60 dB-Hz' in error
             assert ('测距载噪比' if band == 'l5' else 'Range C/N₀') in error
             visible_in(invalid_limit, 'draft-error', 'draft-footer')
             check_same_rects(ready, invalid_limit, band, ('draft-source', 'start-analysis'))
+            if release < (0, 8, 9):
+                assert invalid_limit['recording-check-error']['text'] == error
+                continue
+            assert 'recording-check-error' not in invalid_limit
+            closed = render(case + '-closed', library=seed, capture_at=3,
+                            events=[*edit_limit, dict(t=2, type='tap', key='nav-config')])
+            assert not closed['launch-file']['focusable'] and closed['recording-check-error']['text'] == error
+            visible_in(closed, 'recording-check-error', 'empty-analysis')
+            # A retiring sidebar may still have inert elements during the transition.
+            for name, owner in [(case, 'draft-error'), (case + '-closed', 'recording-check-error')]:
+                nodes = [json.loads((path / (name + '.tree.json')).read_bytes())['accessibility']]
+                announcements = []
+                while nodes:
+                    node = nodes.pop()
+                    nodes.extend(node.get('children', []))
+                    if node.get('role') == 'status' and node.get('name') == error:
+                        announcements.append(node['key'])
+                assert announcements == [owner], (name, announcements)
     valid = render('draft-long', events=[drop], capture_at=1.2, **options)
     assert valid['draft-source']['help'] == raw.name and valid['start-analysis']['focusable']
     assert valid['draft-filename']['text'] == raw.name and valid['draft-filename']['help'] == str(raw)
@@ -1891,7 +1925,7 @@ def check_inspector(render, path, quality, tuning, parity):
     check_same_rects(valid, invalid, 'invalid sample rate', ('draft-source', 'start-analysis'))
 
 
-def check_workspace(render, render_case, path):
+def check_workspace(render, render_case, path, release):
     def tap(key):
         return dict(type='tap', key=key)
 
@@ -1988,6 +2022,11 @@ def check_workspace(render, render_case, path):
     assert wide(scrolled, '4.100 s', 'G16', column=last_column)['rect'] == viewport['rect']
     after_last = pane_element(scrolled[1], 'satellite-table', last_column)
     assert after_last['rect'][0] < before_last['rect'][0] and after_last['rect'][1:] == before_last['rect'][1:]
+    if release >= (0, 8, 9):
+        for (view, _), last in [(reopened, False), (scrolled, True)]:
+            for suffix, enabled in [('prev', last), ('next', not last)]:
+                button = view['right-satellite-table-' + suffix]
+                assert button['focusable'] == enabled and button['inert'] != enabled, (suffix, last)
     check_same_rects(reopened[0], scrolled[0], 'workspace horizontal scroll',
                      ('tracking-single-canvas', 'inspector-panel', 'inspector-prn', 'inspector-time',
                       'timeline-panel', 'cursor-time'))
@@ -2933,7 +2972,13 @@ def main():
         assert not {'real-input-note', 'real-input-if', 'real-if-hint'} & iq.keys()
         assert 'nonzero IF' in iq['layout-real']['help']
         check_real_if(render, 'en')
-        check_real_input(render, path)
+        def prefs(name, *taps, size='744x488', library='ui', scale=1):
+            return render(name, *taps, library=library, settings=True, size=size, scale=scale)
+
+        about_version = prefs('diagnostic-version', 'settings-about', library='diagnostic-version')['about-version']['text']
+        version = about_version.split()[0].removeprefix('v')
+        release = tuple(map(int, re.match(r'\d+\.\d+\.\d+', version)[0].split('.')))
+        check_real_input(render, path, release)
         compact = render('compact-draft', 'nav-runs', 'new-analysis', size='800x720')
         assert 'open-iq' in compact
         assert render('play', 'play')['cursor-time']['text'] != 'T + 4.000 s'
@@ -2977,19 +3022,13 @@ def main():
                 assert not any(key.startswith('nav-g') for key in nav_empty)
         check_sparse_replay(render_case, path)
 
-        def prefs(name, *taps, size='744x488', library='ui', scale=1):
-            return render(name, *taps, library=library, settings=True, size=size, scale=scale)
-
-        about_version = prefs('diagnostic-version', 'settings-about', library='diagnostic-version')['about-version']['text']
-        version = about_version.split()[0].removeprefix('v')
         current_ui = not legacy_update_controls(version)
-        sliding = tuple(map(int, version.split('-')[0].split('+')[0].split('.'))) >= (0, 8, 6)
+        sliding = release >= (0, 8, 6)
         check_run_actions(render, path, current_ui)
         if current_ui:
             check_overview_history(render_case, path)
-        release = tuple(map(int, re.match(r'\d+\.\d+\.\d+', version)[0].split('.')))
-        check_inspector(render_case, path, quality=current_ui, tuning=release >= (0, 8, 7), parity=release >= (0, 8, 8))
-        check_workspace(render, render_case, path)
+        check_inspector(render_case, path, quality=current_ui, release=release)
+        check_workspace(render, render_case, path, release)
         check_research(render, path)
         check_palettes(render, prefs)
         check_event_analysis(render_case, prefs, path, recording)
