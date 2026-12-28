@@ -9,9 +9,9 @@ import zipfile
 
 assert os.environ['GITHUB_REF'] == 'refs/heads/qa/089-win32-picker'
 root = Path(os.environ['RUNNER_TEMP'])
-item = 'repos/Sereinme/GNSScope/actions/artifacts/18029091784/zip'
+item = 'repos/Sereinme/GNSScope/actions/artifacts/18037551377/zip'
 data = subprocess.check_output(['gh', 'api', item])
-assert hashlib.sha256(data).hexdigest() == 'd2f97532e405d5d43d959b8f14903844d69671fe7ec0b494f88d2c1658a9dd7c'
+assert hashlib.sha256(data).hexdigest() == '779102f1905f50b22cccf613716abf3930dced5a749b8a0b31e4aba815176589'
 target = root/sys.argv[1]
 assert not target.exists()
 with zipfile.ZipFile(io.BytesIO(data)) as z:
@@ -24,5 +24,5 @@ with zipfile.ZipFile(io.BytesIO(data)) as z:
         setup = Path(z.extract('GNSScope-v0.8.9-windows-x86_64-setup.exe', root))
         subprocess.run([setup, '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', f'/DIR={target}'], check=True, timeout=90)
 exe = target/'GNSScope.exe'
-assert hashlib.sha256(exe.read_bytes()).hexdigest() == '2a3faee3606e234ad19d6e7c8b73914e047c6b882e762851b5fd22f5836a7114'
+assert hashlib.sha256(exe.read_bytes()).hexdigest() == '5b24d21a1b1aa789531b82505f3fbb6493bbfe17a08a2ad2799e51acf68d02d3'
 print('Verified the candidate archive, package and executable', sys.argv[1])

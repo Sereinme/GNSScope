@@ -25,7 +25,7 @@ temp = Path(os.environ['RUNNER_TEMP'])
 root = temp/'picker'
 root.mkdir()
 exe = temp/sys.argv[1]/'GNSScope.exe'
-assert frame.digest(exe) == '2a3faee3606e234ad19d6e7c8b73914e047c6b882e762851b5fd22f5836a7114'
+assert frame.digest(exe) == '5b24d21a1b1aa789531b82505f3fbb6493bbfe17a08a2ad2799e51acf68d02d3'
 data = Path.cwd()/'data/qa/089/文件 测试'
 data.mkdir(parents=True)
 db = root/'isolated.sqlite3'
@@ -155,7 +155,7 @@ def keys(hwnd,*codes):
 
 
 def click(item):
-    assert item['enabled'] and item['role']=='ControlType.Button'
+    assert item['enabled'] and item['role'] in ('ControlType.Button','ControlType.TabItem')
     point = w.POINT(*item['center'])
     assert user.WindowFromPoint(point)==hwnd.value and user.SetCursorPos(point.x,point.y)
     time.sleep(.1)
@@ -297,7 +297,13 @@ def drag(paths):
 def run():
     picker = 'Choose IQ or real recording'
     export = 'Export visible run observations'
-    observe('replay',lambda s,n: 'commands' in s and 'timeline-annotations' in s)
+    tabs=['view-'+name for name in ('overview','iq','acquisition','tracking','navigation','observations','position','compare')]
+    def selected(s,key):
+        return all(t in s and s[t]['role']=='ControlType.TabItem' and s[t].get('selected')==(key==t) for t in tabs)
+    current=observe('replay',lambda s,n: 'commands' in s and 'timeline-annotations' in s and selected(s,'view-overview'))
+    for key in ('view-tracking','view-overview'):
+        click(current[key])
+        current=observe(key,lambda s,n: 'T + 4.000 s' in n and selected(s,key))
     keys(hwnd,17,ord('O'))
     modal(picker)
     observe('replay-cancel',lambda s,n: 'timeline-annotations' in s and 'clear-draft' not in s)

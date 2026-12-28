@@ -7,7 +7,7 @@ $request = [System.Windows.Automation.CacheRequest]::new()
 $request.TreeFilter = [System.Windows.Automation.Automation]::RawViewCondition
 foreach ($property in @($element::NameProperty, $element::AutomationIdProperty, $element::ControlTypeProperty,
                        $element::IsEnabledProperty, $element::HasKeyboardFocusProperty, $element::IsKeyboardFocusableProperty,
-                       $element::BoundingRectangleProperty)) {
+                       $element::BoundingRectangleProperty, [System.Windows.Automation.SelectionItemPattern]::IsSelectedProperty)) {
     $request.Add($property)
 }
 while ($null -ne ($line = [Console]::ReadLine())) {
@@ -23,8 +23,13 @@ while ($null -ne ($line = [Console]::ReadLine())) {
         if ($state.AutomationId -or $state.Name -or $state.HasKeyboardFocus) {
             $rect = $state.BoundingRectangle
             $point = if ($rect.IsEmpty) { $null } else { @([int]($rect.Left+$rect.Width/2), [int]($rect.Top+$rect.Height/2)) }
-            @{ key=$state.AutomationId; name=$state.Name; role=$state.ControlType.ProgrammaticName; enabled=$state.IsEnabled;
-               focused=$state.HasKeyboardFocus; focusable=$state.IsKeyboardFocusable; center=$point }
+            $row = @{ key=$state.AutomationId; name=$state.Name; role=$state.ControlType.ProgrammaticName; enabled=$state.IsEnabled;
+                      focused=$state.HasKeyboardFocus; focusable=$state.IsKeyboardFocusable; center=$point }
+            if ($row.role -eq 'ControlType.TabItem') {
+                $selected = $item.GetCachedPropertyValue([System.Windows.Automation.SelectionItemPattern]::IsSelectedProperty, $true)
+                if ($selected -is [bool]) { $row.selected = $selected }
+            }
+            $row
         }
     })
     [Console]::WriteLine((ConvertTo-Json -InputObject $rows -Depth 4 -Compress))

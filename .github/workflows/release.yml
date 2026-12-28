@@ -30,7 +30,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Download the f75a8fe candidate and verify its archive
+      - name: Download the 1e4fa99 candidate and verify its archive
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
