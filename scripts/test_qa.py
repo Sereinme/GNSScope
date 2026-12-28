@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -110,6 +111,27 @@ class QaTests(unittest.TestCase):
         self.out.mkdir(parents=True)
         with patch('sys.stderr', io.StringIO()), self.assertRaises(SystemExit):
             qa.main(['--plan', 'native', '--out', str(self.out)])
+
+    def test_windows_package_checks_reserved_stack_separately_from_initial_commit(self):
+        check = importlib.import_module('check-release-smoke').check_windows_stack
+        binary = self.root / 'GNSScope.exe'
+        pe = bytearray(512)
+        pe[:2] = b'MZ'
+        struct.pack_into('<I', pe, 60, 192)
+        pe[192:196] = b'PE\0\0'
+        struct.pack_into('<H', pe, 192 + 24, 0x20b)
+        with patch('sys.stdout', new_callable=io.StringIO):
+            struct.pack_into('<QQ', pe, 192 + 24 + 72, 8 << 20, 4096)
+            binary.write_bytes(pe)
+            check(binary)
+            struct.pack_into('<QQ', pe, 192 + 24 + 72, 1 << 20, 4096)
+            binary.write_bytes(pe)
+            with self.assertRaisesRegex(RuntimeError, 'stack reserve'):
+                check(binary)
+        for invalid in (pe[:30], pe[:300], pe[:216] + b'\x0b\x01' + pe[218:]):
+            binary.write_bytes(invalid)
+            with self.assertRaisesRegex(RuntimeError, 'header|PE32'):
+                check(binary)
 
     def test_windows_frame_plan_only_runs_on_windows(self):
         args = ['--plan', 'windows-frame', '--binary', sys.executable]

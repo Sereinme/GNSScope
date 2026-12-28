@@ -16,7 +16,7 @@ from contextlib import closing
 from qa_common import fresh_directory, legacy_update_controls, resolve_version
 
 
-# Rune 17fec8d draws every virtual frame through --at, even for a single --snap.
+# Rune draws every virtual frame through --at, even for a single --snap.
 # Leave a frame each for press, release and layout before the next action.
 FPS = 4
 STEP_FRAMES = 3
@@ -41,6 +41,20 @@ def visible(item, size):
     x, y, w, h = item['rect']
     return (w > 0 and h > 0 and item['opacity'] > 0.99 and x >= 0 and y >= 0
             and x + w <= size[0] + 1 and y + h <= size[1] + 1)
+
+
+def check_windows_stack(binary):
+    # PE32+ stores SizeOfStackReserve and SizeOfStackCommit 72 bytes into the
+    # optional header, following the PE signature and 20-byte COFF header.
+    with binary.open('rb') as exe:
+        dos = exe.read(64)
+        require(len(dos) == 64 and dos[:2] == b'MZ', 'Missing DOS header')
+        exe.seek(struct.unpack_from('<I', dos, 60)[0])
+        pe = exe.read(112)
+    require(len(pe) == 112 and pe[:4] == b'PE\0\0' and pe[24:26] == b'\x0b\x02', 'Expected PE32+')
+    reserve, commit = struct.unpack_from('<QQ', pe, 24 + 72)
+    print(f'Windows stack reserve {reserve} bytes, initial commit {commit} bytes', flush=True)
+    require(reserve >= 8 << 20, 'Expected at least 8 MiB of stack reserve for Rune')
 
 
 def smoke(binary, output, upgrade_stage=None, expected_version=None):
@@ -143,6 +157,10 @@ def smoke(binary, output, upgrade_stage=None, expected_version=None):
         print(f"Upgrade and restart passed on {about['about-version']['text']}", flush=True)
         return
 
+    version, _ = resolve_version(expected_version)
+    current = tuple(map(int, version.split('-', 1)[0].split('+', 1)[0].split('.'))) >= (0, 8, 9)
+    if current and sys.platform == 'win32':
+        check_windows_stack(binary)
     boot = capture('dark-startup', 1.25)
     require(boot['workbench']['fill'] == '#111214ff' and boot['open-settings']['label'] == 'Settings…'
             and boot['cursor-time']['text'] == 'T + 4.000 s', 'Unexpected dark startup state')
@@ -155,8 +173,7 @@ def smoke(binary, output, upgrade_stage=None, expected_version=None):
 
     # The compact selector arrived in 0.8.9. A wrapped second option emits no
     # layout warning. Keep this check mandatory even if a draft control is missing.
-    version, _ = resolve_version(expected_version)
-    if tuple(map(int, version.split('-', 1)[0].split('+', 1)[0].split('.'))) >= (0, 8, 9):
+    if current:
         require('clear-draft' in dropped, 'Missing Clear draft after opening a recording')
         iq.with_suffix('.ini').write_text('#LABSAT3W\nCHN=1\nQUA=3\nSMP=10230000\nCFA=1575420000\n', encoding='ascii')
         l1 = capture('l1-signal-row', 1.5, dict(drop_files={'paths': [str(iq)], 'at': [780, 360]}),
@@ -175,7 +192,11 @@ def smoke(binary, output, upgrade_stage=None, expected_version=None):
             and archived[0][2] == 'Complete' and bool(json.loads(archived[0][4])['epochs']),
             'The demo did not produce a complete archived snapshot')
 
-    light = capture('chinese-light-settings', 1.5, tap('language-zh'), tap('settings-appearance'), tap('scheme-light'), settings=True)
+    # A direct tap can succeed even when Rune excludes Settings from keyed waits.
+    language = tap('language-zh')
+    if current:
+        language['wait_s'] = 10
+    light = capture('chinese-light-settings', 1.5, language, tap('settings-appearance'), tap('scheme-light'), settings=True)
     require(light['settings-window']['fill'] == '#f2f2f4ff' and light['settings-title']['text'] == '设置'
             and visible(light['settings-title'], (640, 640)), 'Chinese light settings did not render')
 

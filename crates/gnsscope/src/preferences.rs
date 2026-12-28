@@ -234,6 +234,12 @@ impl SettingsWindow {
     }
 }
 
+// Rune 75cb4df only searches visible windows for scripted waits. A capture
+// targeting Settings starts without the workbench that normally opens it.
+fn settings_capture(args: &rune::tooling::Args) -> bool {
+    args.headless() && args.window.as_deref() == Some("settings")
+}
+
 pub fn attach(
     app: &mut App<State>,
     prefs: Preferences,
@@ -269,7 +275,7 @@ pub fn attach(
         ..SettingsWindow::new()
     });
     let child = WindowSpec::from_app("settings", child).options(WindowOptions {
-        visible: false,
+        visible: settings_capture(&rune::tooling::Args::parse()),
         ..Default::default()
     });
     #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -329,6 +335,24 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_headless_settings_target_starts_with_settings_visible() {
+        let mut args = rune::tooling::Args::default();
+        assert!(!settings_capture(&args));
+        args.window = Some("settings".into());
+        assert!(!settings_capture(&args));
+        args.script = Some("actions.json".into());
+        assert!(settings_capture(&args));
+        args.native = true;
+        assert!(!settings_capture(&args));
+        args.native = false;
+        args.window = Some("main".into());
+        assert!(!settings_capture(&args));
+        args.window = None;
+        assert!(!settings_capture(&args));
+    }
+
     #[test]
     fn legacy_light_theme_is_preserved_until_overridden() {
         let layout = Some("[true,false,true,238,262]");
