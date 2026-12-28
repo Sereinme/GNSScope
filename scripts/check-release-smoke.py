@@ -43,6 +43,20 @@ def visible(item, size):
             and x + w <= size[0] + 1 and y + h <= size[1] + 1)
 
 
+def check_windows_stack(binary):
+    # PE32+ stores SizeOfStackReserve and SizeOfStackCommit 72 bytes into the
+    # optional header, following the PE signature and 20-byte COFF header.
+    with binary.open('rb') as exe:
+        dos = exe.read(64)
+        require(len(dos) == 64 and dos[:2] == b'MZ', 'Missing DOS header')
+        exe.seek(struct.unpack_from('<I', dos, 60)[0])
+        pe = exe.read(112)
+    require(len(pe) == 112 and pe[:4] == b'PE\0\0' and pe[24:26] == b'\x0b\x02', 'Expected PE32+')
+    reserve, commit = struct.unpack_from('<QQ', pe, 24 + 72)
+    print(f'Windows stack reserve {reserve} bytes, initial commit {commit} bytes', flush=True)
+    require(reserve >= 8 << 20, 'Expected at least 8 MiB of stack reserve for Rune')
+
+
 def smoke(binary, output, upgrade_stage=None, expected_version=None):
     workspace = output / '验收 space'
     resuming = upgrade_stage == 'verify'
@@ -143,6 +157,10 @@ def smoke(binary, output, upgrade_stage=None, expected_version=None):
         print(f"Upgrade and restart passed on {about['about-version']['text']}", flush=True)
         return
 
+    version, _ = resolve_version(expected_version)
+    current = tuple(map(int, version.split('-', 1)[0].split('+', 1)[0].split('.'))) >= (0, 8, 9)
+    if current and sys.platform == 'win32':
+        check_windows_stack(binary)
     boot = capture('dark-startup', 1.25)
     require(boot['workbench']['fill'] == '#111214ff' and boot['open-settings']['label'] == 'Settings…'
             and boot['cursor-time']['text'] == 'T + 4.000 s', 'Unexpected dark startup state')
@@ -155,8 +173,6 @@ def smoke(binary, output, upgrade_stage=None, expected_version=None):
 
     # The compact selector arrived in 0.8.9. A wrapped second option emits no
     # layout warning. Keep this check mandatory even if a draft control is missing.
-    version, _ = resolve_version(expected_version)
-    current = tuple(map(int, version.split('-', 1)[0].split('+', 1)[0].split('.'))) >= (0, 8, 9)
     if current:
         require('clear-draft' in dropped, 'Missing Clear draft after opening a recording')
         iq.with_suffix('.ini').write_text('#LABSAT3W\nCHN=1\nQUA=3\nSMP=10230000\nCFA=1575420000\n', encoding='ascii')
