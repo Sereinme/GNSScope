@@ -3,6 +3,8 @@ from pathlib import Path
 
 assert os.environ['GITHUB_REF']=='refs/heads/qa/089-macos-picker' and os.environ['GNSSCOPE_TEST_HOST']=='github-hosted'
 out=Path.cwd()/'mac-probe'
+destination=out/'导出 目录'
+destination.mkdir()
 exe=out/'GNSScope.app/Contents/MacOS/GNSScope'
 db=out/'isolated.sqlite3'
 data=Path.cwd()/'data/qa/089/文件 测试'
@@ -78,7 +80,11 @@ try:
     print((out/'xcode.log').read_text(errors='replace')[-4500:])
     result.check_returncode()
     done='PASS-NSOPENPANEL-AND-QUIT' in (out/'xcode.log').read_text(errors='replace')
-    assert done
+    assert done and 'PASS-NSSAVEPANEL' in (out/'xcode.log').read_text()
+    export,=destination.iterdir()
+    assert export.name=='观测 数据.csv' and export.read_bytes()==ref.read_bytes()
+    log('saved',file=export.name,csv=digest(export),bytes=export.stat().st_size)
+    export.rename(out/export.name)
 finally:
     assert inputs=={f.name:digest(f) for f in data.iterdir()} and library()==before
     if bundle.exists():
