@@ -203,14 +203,14 @@ def caption(hwnd, hit, release, trace):
     actual = message(hwnd, WM_NCHITTEST, 0, point)
     trace('hit', **state, at=[x, y], expected=hit, actual=actual)
     require(actual == hit, f'Caption expected hit {hit}, got {actual}')
-    message(hwnd, WM_NCLBUTTONDOWN, hit, point)
-    # Rune captures the pointer on a non-client press. Exercise both its
-    # captured client release and the original synthetic non-client pair.
-    if release == 'captured':
-        message(hwnd, WM_LBUTTONUP, 0, coordinates(x, y))
-    else:
-        message(hwnd, WM_NCLBUTTONUP, hit, point)
-    trace('released', release=release)
+    # A synchronous round trip after SetCapture lets Rune see a cursor move
+    # with no physical button held and cancel the synthetic press (#363).
+    # Queue one pair, then check the actual window transition independently.
+    up = ((WM_LBUTTONUP, 0, coordinates(x, y)) if release == 'captured'
+          else (WM_NCLBUTTONUP, hit, point))
+    for event, param, at in ((WM_NCLBUTTONDOWN, hit, point), up):
+        require(user.PostMessageW(hwnd, event, param, at), f'Could not post caption message {event:#x}')
+    trace('queued', release=release)
 
 
 def settled_state(hwnd, maximized, trace):
@@ -227,6 +227,16 @@ def settled_state(hwnd, maximized, trace):
         return (stable and current['visible'] and not current['minimized']
                 and current['maximized'] == maximized and min(current['client'][2:]) > 0)
     return sample
+
+
+def wait_for(process, test, description):
+    deadline = time.monotonic() + WINDOW_TIMEOUT_SECONDS
+    while process.poll() is None and time.monotonic() < deadline:
+        value = test()
+        if value:
+            return value
+        time.sleep(.1)
+    raise RuntimeError(f'Failed to {description}, exit status {process.poll()}')
 
 
 def live_windows(binary, output, env, release):
@@ -252,15 +262,6 @@ def live_windows(binary, output, env, release):
             print(json.dumps(entry), file=evidence, flush=True)
             print(release, entry, flush=True)
 
-        def wait_for(test, description):
-            deadline = time.monotonic() + WINDOW_TIMEOUT_SECONDS
-            while process.poll() is None and time.monotonic() < deadline:
-                value = test()
-                if value:
-                    return value
-                time.sleep(.1)
-            raise RuntimeError(f'Failed to {description}, exit status {process.poll()}')
-
         def window(key):
             found = {}
 
@@ -282,14 +283,14 @@ def live_windows(binary, output, env, release):
             return found.get(key)
 
         def ready(key):
-            hwnd = wait_for(lambda: window(key), f'open {key}')
+            hwnd = wait_for(process, lambda: window(key), f'open {key}')
             width, scale = client(hwnd)
             print(f'{key}: visible, client width {width}, scale {scale}', flush=True)
             hashes = {s: pixels(message(hwnd, WM_GETICON, i), s) for i, s in enumerate(icons)}
             require(hashes == icons, f'{key}: unexpected window artwork {hashes}')
             print(f'{key}: 32 px and 128 px window icons match the ICO', flush=True)
             point = position(hwnd, width // 2, round(22 * scale))
-            wait_for(lambda: message(hwnd, WM_NCHITTEST, 0, point) == HTCAPTION, f'find {key} drag area')
+            wait_for(process, lambda: message(hwnd, WM_NCHITTEST, 0, point) == HTCAPTION, f'find {key} drag area')
             result[key] = dict(width=width, scale=scale, icons=hashes, actions=['drag-hit'])
             return hwnd
 
@@ -301,7 +302,7 @@ def live_windows(binary, output, env, release):
             else:
                 trace('show', **geometry(hwnd))
                 require(user.ShowWindowAsync(hwnd, 9), 'Could not request SW_RESTORE after minimize')
-            wait_for(expected, f'{action} {key}')
+            wait_for(process, expected, f'{action} {key}')
             trace('complete', **geometry(hwnd))
             result[key]['actions'].append(action)
 
@@ -327,7 +328,7 @@ def live_windows(binary, output, env, release):
                 operation, started = f'{key} close', time.monotonic()
                 caption(hwnd, HTCLOSE, release, trace)
                 if key == 'settings':
-                    wait_for(lambda: not user.IsWindowVisible(hwnd), 'close settings')
+                    wait_for(process, lambda: not user.IsWindowVisible(hwnd), 'close settings')
                 else:
                     require(process.wait(timeout=30) == 0, 'Abnormal exit from workbench')
                 trace('complete', visible=False)
