@@ -2,6 +2,101 @@
 
 [Release notes · 双语发行说明](../../releases/v0.8.9.md) · [汇总 PR #367](https://github.com/Sereinme/GNSScope/pull/367) · [候选验收 #399](https://github.com/Sereinme/GNSScope/issues/399) · [正式发布 #400](https://github.com/Sereinme/GNSScope/issues/400)
 
+从[官网](https://sereinme.github.io/GNSScope/zh/#downloads)或 [GitHub](https://github.com/Sereinme/GNSScope/releases/tag/v0.8.9) 下载后，请核对[正式包校验值](#public-checksums--正式包校验值)。升级前请先[备份完整任务库](../../../GUIDE.zh-CN.md#备份与回退)。另见[正式版复验与回退](#stable-app-and-recovery--正式版复验与回退)、[未覆盖项](#未覆盖项)和[三平台整窗走查](review/README.md)。
+
+## Public release · 正式发布
+
+[GNSScope v0.8.9](https://github.com/Sereinme/GNSScope/releases/tag/v0.8.9) became the latest stable release at `2026-12-28T16:06:54Z` (北京时间 2026 年 12 月 29 日 00:06:54). GitHub release `501122199` contains six packages and `SHA256SUMS`. The [first attempt](https://github.com/Sereinme/GNSScope/actions/runs/52328124262/attempts/1) passed the version check, built all four targets and [published the release](https://github.com/Sereinme/GNSScope/actions/runs/52328124262/job/161856191464).
+
+The [annotated tag](https://github.com/Sereinme/GNSScope/tree/v0.8.9) `bbe35ca24885fd07bff5efa19ab8fa1b5fd023e7` points to the [merge of #367](https://github.com/Sereinme/GNSScope/commit/baf4c3e31ecdf626aaa0987c448a3ae8f22145e2), `baf4c3e31ecdf626aaa0987c448a3ae8f22145e2`. Its tree matches `31a8fbc`. The [13 files changed since the candidate](https://github.com/Sereinme/GNSScope/compare/97e6dc0ede5e59fb7e767d176a8fb9a43dfe1186...v0.8.9) contain documentation and website copy. The receiver, workbench, lockfile, packaging scripts and release workflow stayed unchanged.
+
+六包各通过 12 项启动检查，共 72 项。四个构建目标均从 0.8.0 升级并重启，核对历史记录和关于页版本。
+
+- [Apple 芯片 Mac](https://github.com/Sereinme/GNSScope/actions/runs/52328124262/job/161840041501) 和 [Intel Mac](https://github.com/Sereinme/GNSScope/actions/runs/52328124262/job/161840041546) 均首次创建 DMG 成功。只读挂载后核对签名、架构、最低系统版本和许可证。两种架构的应用替换与重启均通过。
+- [Windows](https://github.com/Sereinme/GNSScope/actions/runs/52328124262/job/161840041506) 安装版与便携版主程序一致，主线程栈预留 8 MiB，初始提交 4 KiB。另在 0.8.7 的安装目录分别执行旧版和当前更新命令，两次均只启动一个工作台，恢复记录后正常退出。
+- [Linux](https://github.com/Sereinme/GNSScope/actions/runs/52328124262/job/161840041426) DEB 安装升级成功。DEB 与 tar.gz 中的 x86_64 程序、桌面入口、图标、指南和许可证一致。
+
+Windows 两种包的工作台和设置窗口共通过 40 次窗口操作与 32 次命中检查。96 DPI 下，便携版的两次设置窗口还原分别用时 250、204 ms，安装版两次均为 203 ms。四次都恢复了原来的位置和 744 × 488 客户区。20 个离屏场景的尺寸、缩放和标题栏边界与候选记录相同。逐像素对照使用[候选包的截图](#候选构建与校验值)。[早期还原超时](https://github.com/Sereinme/GNSScope/issues/363)在本次自动化复验中未出现，人工单击仍待验证。
+
+在 macOS arm64 上逐一核对标签中的 897 个文件后，重新运行 `source rust-workspace receiver l1-dynamic ls4`。格式、Clippy、806 项 Rust 工作区测试、125 项 Python 测试，以及 CTTC 5 项、L1 动态仿真 1 项、LabSat 4 配对 3 项均通过。八组串并行运行的 176 个字段与[候选构建](#源码和接收机)一致。Python 无跳过。Rust 默认忽略的 61 项中，57 项在候选源码上另行验证通过，4 项[缺少录制](#未覆盖项)。
+
+发布前后分别核对 `data/` 原始清单列出的 401 份文件，共 110,529,036,237 字节，摘要全部相符。另在 `data/qa/` 下核对 246 个历史测试输入路径和本轮 72 个输入路径，包括模拟录制离线的链接。318 个路径对应 223 个不同的文件，历史路径与归档内容一致。
+
+## Public checksums · 正式包校验值
+
+Use the [verification command](../../qa.md#release-verification) to check the downloads and their GitHub build attestations. The [candidate packages](#候选构建与校验值) have the same filenames and a separate set of checksums.
+
+六个正式包共 141,380,054 字节。macOS 13 及以上版本请按芯片选择 DMG，应用使用临时签名，未经 Apple 公证。Windows 包无发布者签名。Linux 需要 glibc 2.35 或更高版本及 Vulkan。
+
+| 正式下载 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| [GNSScope-v0.8.9-macos-arm64.dmg](https://github.com/Sereinme/GNSScope/releases/download/v0.8.9/GNSScope-v0.8.9-macos-arm64.dmg) | 26,005,438 | `5a2894515950e1c716329d5cd8f59c9cec3cc5188eb042eb4d4d042e2589949d` |
+| [GNSScope-v0.8.9-macos-x86_64.dmg](https://github.com/Sereinme/GNSScope/releases/download/v0.8.9/GNSScope-v0.8.9-macos-x86_64.dmg) | 28,083,154 | `98d8a828dd4f1b1853e1911b29f854895e9e659f65232aba3e2e63f13bc3b0d6` |
+| [GNSScope-v0.8.9-windows-x86_64-setup.exe](https://github.com/Sereinme/GNSScope/releases/download/v0.8.9/GNSScope-v0.8.9-windows-x86_64-setup.exe) | 16,571,272 | `a35cf20d46b0022967ed0836c8a5ae02f17c51eba4ec674f9ad22e24c0e0d29d` |
+| [GNSScope-v0.8.9-windows-x86_64-portable.zip](https://github.com/Sereinme/GNSScope/releases/download/v0.8.9/GNSScope-v0.8.9-windows-x86_64-portable.zip) | 21,058,191 | `0df2c4b0ae18f49110f8792ac582e9df410b13912d521ec16a258afadef1545b` |
+| [GNSScope-v0.8.9-linux-x86_64.deb](https://github.com/Sereinme/GNSScope/releases/download/v0.8.9/GNSScope-v0.8.9-linux-x86_64.deb) | 21,588,418 | `2eb4d3e324ab17eeec0ad5ca0b199b1eaad6de56ed3ac9bce74563d1d115fe2f` |
+| [GNSScope-v0.8.9-linux-x86_64.tar.gz](https://github.com/Sereinme/GNSScope/releases/download/v0.8.9/GNSScope-v0.8.9-linux-x86_64.tar.gz) | 28,073,581 | `a7edac80b6bc48bbff548a14afa954c450c812104cbac5907a72eb9018de8e59` |
+| [SHA256SUMS](https://github.com/Sereinme/GNSScope/releases/download/v0.8.9/SHA256SUMS) | 615 | `d868c8b819e195e9a2636a308a0362249e6d795d014ac554e3421c857bc28eac` |
+
+All six downloads matched `SHA256SUMS` and the corresponding files in the four Actions archives byte for byte. The [signed build attestation](https://github.com/Sereinme/GNSScope/attestations) covers all six packages. Each verification identified the same tag push, source commit, GitHub-hosted runner and release workflow attempt. The annotated Git tag itself is unsigned.
+
+Both macOS executables and the Linux executable matched the final candidate byte for byte. The Windows executable differed in 24 bytes confined to PE timestamps and the debug identifier. The bilingual READMEs and guides bundled for Windows and Linux matched the tagged files after line-ending normalization.
+
+### 官网与历史版本
+
+[官网部署](https://github.com/Sereinme/GNSScope/actions/runs/52333055801)完成后，用正式标签和 17 份发行记录重建站点。线上中英文八页及 51 个静态文件均与构建结果逐字节相同。GitHub 公开正文与[标签中的双语发行说明](https://github.com/Sereinme/GNSScope/blob/v0.8.9/docs/releases/v0.8.9.md)一致。43 处链接涉及 27 个不同目标，均已核对。正文引用的 10 个 PR 的合并提交都在[相对 0.8.8 新增的 45 个提交](https://github.com/Sereinme/GNSScope/compare/v0.8.8...v0.8.9)中。
+
+从线上取回页面后，在 Chromium 和 WebKit 中检查 160 组布局，覆盖 320 至 1,440 像素宽度，包括 32 组禁用脚本的页面。首页可切换八张工作台截图，放大后可按 Esc 关闭。两种语言的手册各有 82 行参数。搜索周号来源、指定录制日期和手动参考周，12 次均跳转至对应行。切换语言后，[在线手册](https://sereinme.github.io/GNSScope/zh/guide/#pvt-settings)保留定位章节，[更新日志](https://sereinme.github.io/GNSScope/zh/changelog/#v0.8.9)保留版本号。Chromium 的 20 个 axe 检查状态均未报告违规。
+
+在[中文](https://sereinme.github.io/GNSScope/zh/#downloads)和[英文](https://sereinme.github.io/GNSScope/#downloads)下载区切换 GitHub 与 gh-proxy，七个链接均随之切换，页面上的六个摘要与上表一致。使用 macOS 的 HTTPS 代理设置，分别从两条线路下载全部七个文件，均与 GitHub API 返回的文件逐字节相同。
+
+发布前后的 16 个旧标签及对应提交、16 份发行记录和 112 份下载资源保持不变。重新下载 16 份旧校验清单，核对 96 个安装包的摘要。另从 [0.8.5 发行页](https://github.com/Sereinme/GNSScope/releases/tag/v0.8.5)重新取得七份文件，与发布前逐字节一致，六个包的构建来源均验证通过。
+
+## Stable app and recovery · 正式版复验与回退
+
+在 macOS 27.3.1 arm64 上，分别从候选包、标签工作流归档和公开下载的 DMG 只读挂载点断网启动应用。每次均通过 12 项检查，导出的 CSV 一致。三份应用内的九个文件分别逐字节相同。复制应用后，各组复验都使用独立任务库。主程序的 SHA-256 为 `a4a89392863f9ea94f66060f31175eab90e678336db520dab20b88f70b40aebc`。
+
+九批共 28 项检查通过，包括 886 个原生渲染场景、45 次草稿启动、142 份草稿控件树、13 个回放场景和 29 项 L5 写入故障。对比本地构建与候选包，再对比候选包与正式包。每轮均核对 467,960 个界面元素和 240,771 个辅助功能节点。589 个画面逐像素相同，另 297 个画面的差异仅出现在已核实的记录时间、临时路径或对应提示内。三平台缩放结果见[整窗复验](review/README.md)。
+
+### 参数与归档
+
+在五种信号各自的配置页修改 112 个输入框、反转 38 个开关并选用宽相关峰网格。每种信号处理 421 ms 的零值 I/Q，合计 31,009,176 个样本。重启并从记录复制配置后，参数均与提交值一致。五份设置与候选包逐字节相同。L5 的两次运行各自生成归档标识和校验值，均与对应的 SQLite 记录匹配。事件和历元两份 `records` 文件逐字节一致。零值输入只检查参数传递、处理时钟和历史恢复。
+
+另以实录和仿真复验[五种信号](review/README.md#接收机与回放)。112 份基线 CSV 和 22 份调参 CSV 均与本地构建逐字节相同。
+
+- **GPS L1 C/A** 在无日期、手动参考周、指定日期、自动读取 INI 和时间冲突五种情形下，各得到 1,346 份快照和 63 个定位历元。
+- **GPS L1C 和北斗 B1I** 分开处理。L1C 动态仿真得到 18 次定位。Skydel 的 600 个历元解出 72 帧，未产生定位解。B1I 上海、芬兰实录分别定位 99 和 184 次。
+- **GPS L2C** 的 549 个历元共导出 4,392 行，逐行核对 48 个字段，另通过 33 个反例。S4 独立复算匹配 64 帧、2,672 条伪距和 334 个定位结果。
+- **GPS L5** 的天空实录在默认严格策略下没有定位解。研究和 L1 参考策略各得到 167 个定位历元，仅供离线研究。短时健康仿真在严格策略下得到动态 115 次、静态 85 次定位。
+
+### 整段录制与仿真
+
+候选和正式程序分别处理下表中的文件。对照 [0.8.8](../0.8.8/README.md#stable-app-and-recovery--正式版复验与回退)，L1 C/A 的采样位置、定位结果和候选解一致。L2C 与 L5 的历元 CSV 逐字节相同，L5 的帧、事件和历元归档数据也分别相同。
+
+| 输入 | 定位次数 | 对照结果 |
+| --- | ---: | --- |
+| L1 C/A 动态仿真，LabSat 4 | 251 | 共 1,222 份快照，其中 1,018 份带定位结果，截断周为 142。从 49 s 到 299 s 每秒得到一个新解。 |
+| L2C 静态仿真，200 s | 700 | 1,000 个历元，7,601 行。直接读取 `.LS4` 与读取解包数据的导出一致。 |
+| TEX-CUP L2C 实录，300 s | 934 | 1,500 个历元中 566 个无解。934 个定位历元的坐标和速度都能按 GPS 时间匹配参考轨迹。原文件离线重启后，再次导出的 10,481 行与首次导出一致。 |
+| L5 静态仿真，200 s，严格策略 | 790 | 24.2 s 首次定位。真值截至 199.99 s，末次定位在 200 s，前 789 个匹配历元的三维位置误差 RMS 为 0.260 m。 |
+| L5 动态仿真，300 s，严格策略 | 1,405 | 19.2 s 首次定位。全部定位历元均有真值，三维位置误差 RMS 为 0.245 m。 |
+
+对 TEX-CUP 的 333 行参考轨迹按 GPS 周和周内秒线性插值，间隔不超过 1 s，不做外推。934 个匹配历元的三维位置误差 RMS 为 8.730 m。复验使用[实录轨迹对照](../../../scripts/l2c_accuracy.py)和 [L5 仿真对照](../../../scripts/l5_accuracy.py)，并从导出的地心地固坐标独立复算。两个 L5 数值只适用于对应的仿真输入。[健康 L5 天空实录精度](https://github.com/Sereinme/GNSScope/issues/33)仍待验证。
+
+### 0.8.8 更新器
+
+用 0.8.8 源码的隔离测试程序读取正式发行数据，逐一核对六个包的文件名、大小、摘要和来源证明。中英文、深浅主题和 490 × 400、548 × 608 两种设置窗口共八组，均完整显示 173 字符的双语摘要。用 macOS arm64 正式包替换隔离副本，模拟新版无法启动，验证更新器自动恢复 0.8.8。正常更新并重启后，关于页显示 0.8.9，原有 G16 选择和 `T + 4.100 s` 回放位置保持不变。
+
+在线复验时，旧版更新器经 GitHub 和 gh-proxy 分别下载并验证 arm64 DMG，两条线路从 `SHA256SUMS` 回退读取的摘要也都与正式包一致。GitHub 请求使用系统 HTTPS 代理，gh-proxy 的完整 DMG 下载单独直连该服务。用正式应用副本打开**设置 → 更新**，0.8.8 在两条线路上都能发现 0.8.9，取消下载后可以重试或稍后更新。GitHub 线路显示双语摘要，gh-proxy 线路显示中转提示。0.8.9 在两条线路上都报告没有更高的正式版。
+
+### 模板与任务库回退
+
+在 0.8.8 与 0.8.9 之间双向加载并另存 11 份模板，覆盖格式版本 1、6、7、8、13、17、18、19。22 份副本与输入逐字节相同。两版均拒绝了测试用的版本 20 模板，未改写原文件或新增运行记录。
+
+从 0.8.8 启动两个旧库的独立副本，再用 0.8.9 升级和重启。V01、V02 分别恢复至第 2 / 300 和第 2 / 10 个历元，均可跳到末历元。与候选包相比，记录、队列、归档绑定、回放位置和每个库的六个 L5 配套文件均一致。[V01 完整性检查的限制](../../adr/0003-sqlite-processing-run-library.md#segmented-l5-replay-in-080)仍然适用。
+
+将 0.8.8 的任务库与 L5 配套文件一起备份。升级后另存完整副本，移走测试用的 IQ 文件，再将两套备份分别恢复到空目录。0.8.8 重开原记录时停在 0.400 s。0.8.9 分别恢复到 0.400 s、0.600 s 和 3.22000002 s，最后一条 V03 记录的 24 个历元重新导出后与原 CSV 逐字节相同。两套备份的摘要均未改变。回退时请让旧版打开升级前的备份副本，详见[操作步骤](../../../crates/gnsscope/README.md#升级与回退步骤)。
+
 ## 候选构建与校验值
 
 [手动构建](https://github.com/Sereinme/GNSScope/actions/runs/52320428620)取自 `dev/0.8.9` 的 [`97e6dc0`](https://github.com/Sereinme/GNSScope/commit/97e6dc0ede5e59fb7e767d176a8fb9a43dfe1186)。下表用于复查候选归档。正式包使用相同文件名，下载后请以[正式发行页](https://github.com/Sereinme/GNSScope/releases/tag/v0.8.9)的 `SHA256SUMS` 为准。

@@ -1,6 +1,6 @@
 # GNSScope Roadmap
 
-Updated 2026-12-28 · [中文任务、依赖与验收指标](roadmap.zh-CN.md) · [Run QA](qa.md) · [0.8.9 release checks](validation/0.8.9/README.md)
+Updated 2026-12-29 · [中文任务、依赖与验收指标](roadmap.zh-CN.md) · [Run QA](qa.md) · [0.8.9 release checks](validation/0.8.9/README.md)
 
 > Since 2026-12-21, [GitHub Issues](https://github.com/Sereinme/GNSScope/issues?q=is%3Aissue%20label%3Aroadmap) tracks work, owners, priorities and completion. The dated notes below preserve the original rationale and acceptance criteria. See [Milestones](https://github.com/Sereinme/GNSScope/milestones) for phase scope.
 >
@@ -34,9 +34,9 @@ and the GPS L1 C/A code tables in `gnss-data`. Run `cargo run --locked` or
 | v0.9.x | Compute positions directly from RINEX observations and broadcast ephemerides in a dedicated workflow. Validate synchronized inputs, dual-frequency and mixed solutions, observation provenance and bounded processing on long recordings. | [OBS + NAV](https://github.com/Sereinme/GNSScope/issues/283) · [Workbench](https://github.com/Sereinme/GNSScope/issues/284) |
 | v1.0.0 | Reproduce real-data results on supported platforms and verify history compatibility, interaction consistency and performance. | Planned |
 
-### 0.8.8 receiver checks
+### 0.8.9 receiver checks
 
-The [release report](validation/0.8.8/README.md) covers all five signal families, four build targets, upgrades, rollback and outstanding data needs. Use the [public checksums](validation/0.8.8/README.md#public-checksums--正式包校验值) for the six downloads.
+The [release report](validation/0.8.9/README.md) covers all five signal families, four build targets, upgrades, rollback and outstanding data needs. Use the [public checksums](validation/0.8.9/README.md#public-checksums--正式包校验值) for the six downloads.
 
 For GPS L1 C/A, the receiver can resolve the ten-bit week using a matching recording timestamp or broadcast ephemeris. If those are unavailable, enter an approximate recording date or a full reference week. [Recording comparisons](validation/0.8.8/configuration.md#定位历元与-utc) show how conflicting sources affect the UTC display. B1I and L1C now support real IF, Int16 LE and separate acquisition, tracking and positioning settings.
 
