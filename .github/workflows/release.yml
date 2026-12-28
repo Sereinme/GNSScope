@@ -15,7 +15,59 @@ env:
   CARGO_TARGET_DIR: ${{ github.workspace }}/target
 
 jobs:
+  stack:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/qa/089-windows-stack'
+    runs-on: windows-2022
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: gnsscope-windows-x86_64
+          github-token: ${{ github.token }}
+          run-id: 52260073103
+          path: ${{ runner.temp }}/candidate
+      - name: Prepare the same 0.8.0 history as the release upgrade test
+        shell: pwsh
+        run: |
+          $previous = Join-Path $env:RUNNER_TEMP 'previous.exe'
+          curl.exe -fsSL --retry 3 -o $previous https://github.com/Sereinme/GNSScope/releases/download/v0.8.0/GNSScope-v0.8.0-windows-x86_64-setup.exe
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash $previous).Hash -ne '13e83e52821bd118b904a66e7754b6c44b8f5e670be165a0889080ebaea35ddd') { throw '0.8.0 installer verification failed' }
+          $installed = Join-Path $env:RUNNER_TEMP 'installed'
+          $process = Start-Process -FilePath $previous -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/DIR=$installed" -PassThru -Wait
+          if ($process.ExitCode -ne 0) { throw "0.8.0 install exited $($process.ExitCode)" }
+          python -B scripts/check-release-smoke.py --binary "$installed/GNSScope.exe" --upgrade-stage prepare --output-dir "$env:RUNNER_TEMP/upgrade-windows"
+      - name: Compare 1, 2, 4 and 8 MiB main stacks on private copies
+        shell: pwsh
+        env:
+          GNSSCOPE_TEST_HOST: ${{ runner.environment }}
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $editbin = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'VC\Tools\MSVC\*\bin\Hostx64\x64\editbin.exe' | Select-Object -First 1
+          if (-not $editbin) { throw 'MSVC editbin not found' }
+          python -X utf8 -B scripts/stack-comparison.py $editbin
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stack-comparison
+          path: |
+            ${{ runner.temp }}/stack-check/*.jsonl
+            ${{ runner.temp }}/stack-check/*/*.log
+            ${{ runner.temp }}/stack-check/*/actions-captured.jsonl
+            ${{ runner.temp }}/stack-check/*/验收 space/*.log
+            ${{ runner.temp }}/stack-check/*/验收 space/pre-upgrade.json
+            ${{ runner.temp }}/stack-check/*/验收 space/upgraded*.tree.json
+            ${{ runner.temp }}/stack-check/*/验收 space/upgraded*.png
+          retention-days: 7
+          if-no-files-found: error
+
   version:
+    if: github.ref != 'refs/heads/qa/089-windows-stack'
     name: Check Rune release version
     runs-on: ubuntu-24.04
     outputs:
