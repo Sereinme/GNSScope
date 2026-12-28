@@ -2,7 +2,7 @@
 
 [Choose checks](#choose-checks) · [Fixtures](#fixtures) · [Replay and upgrades](#replay-and-upgrades) · [Release verification](#release-verification) · [Device checks](#device-checks)
 
-从仓库根目录运行 [`scripts/qa.py`](../scripts/qa.py)。先用 `--plan` 检查输入，去掉该选项才会执行。每次运行都会打印独立目录，保留日志和 `summary.json`。`ready` 仅表示预检通过。缺少实录、依赖或实机环境时，请单独列出未完成项。见 [0.8.8 五种信号配置页对照与复验](validation/0.8.8/configuration.md)。
+从仓库根目录运行 [`scripts/qa.py`](../scripts/qa.py)。先用 `--plan` 检查输入，去掉该选项才会执行。每次运行都会打印独立目录，保留日志和 `summary.json`。`ready` 仅表示预检通过。缺少实录、依赖或实机环境时，请单独列出未完成项。见 [0.8.9 三平台整窗与五种信号复验](validation/0.8.9/review/README.md)和 [L1 C/A 录制日期与周号对照](validation/0.8.8/configuration.md#定位历元与-utc)。
 
 ## Choose checks
 
@@ -133,7 +133,7 @@ The variables above stand for actual executable and fixture paths. Check the sel
 
 ## Release verification
 
-Use the [0.8.8 public checksums](validation/0.8.8/README.md#public-checksums--正式包校验值) for downloads from GitHub or the website. The [manual candidate build](validation/0.8.8/README.md#候选构建与校验值) used the same filenames and has a separate table.
+For downloads from GitHub or the website, use `SHA256SUMS` from the same [public release](https://github.com/Sereinme/GNSScope/releases/latest). The [0.8.9 candidate build](validation/0.8.9/README.md#候选构建与校验值) uses the same filenames and has a separate table.
 
 Run the [release checklist](releases/README.md) against the actual tag. A current `gh` with `attestation verify` and read access to GitHub is required. The following example uses the reviewed 0.8.8 commit and works after a newer version becomes Latest.
 

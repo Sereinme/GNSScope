@@ -1,10 +1,10 @@
 # GNSScope Workbench
 
-GNSScope 的桌面工作台使用 Rune 构建，通过 `gnss-core` 处理录制文件。[0.8.8](../../docs/releases/v0.8.8.md#简体中文) 每次独立处理 GPS L1 C/A、GPS L1C、GPS L2C、GPS L5 或北斗 B1I 中的一种信号。同频的 L1 C/A 和 L1C 要按实际信号选择。L1C 的 L1CD 和 L1CP 共用一个卫星编号，北斗按 D1 和 D2 解码。见[五种信号的配置与回放](../../docs/validation/0.8.8/configuration.md)。
+GNSScope 的桌面工作台使用 Rune 构建，通过 `gnss-core` 处理录制文件。[0.8.9](../../docs/releases/v0.8.9.md#简体中文) 每次独立处理 GPS L1 C/A、GPS L1C、GPS L2C、GPS L5 或北斗 B1I 中的一种信号。同频的 L1 C/A 和 L1C 要按实际信号选择。L1C 的 L1CD 和 L1CP 共用一个卫星编号，北斗按 D1 和 D2 解码。见[五种信号的配置与回放](../../docs/validation/0.8.9/review/README.md)。
 
 点击**新建分析**，选择 10.23 Msps、零中频、有符号 Int8 交错 I/Q 的 L2C 文件，再选 **L2C** 并点击**开始分析**。检查每颗卫星的 CM、CL 与 CNAV 状态。收齐可用星历前，位置和速度留空。获得定位后可查看 GPS 时间、位置、速度、钟差、DOP 及各星伪距残差。用前后历元按钮检查首次定位前后的变化，点击**导出历元 CSV** 可离线核对每个历元使用的卫星。**L2C CM** 仅供单星诊断。
 
-从左侧**运行记录**直接切换当前分析。双视图共用一条记录和时间轴，多次运行用**实验对照**比较。可直接读取单通道 LabSat 4 `.LS4`。L1 C/A 的[实测相关峰和 Δ ratio](../../docs/validation/0.8.7/tracking.md)可按历元查看。总览用 `*` 标记弱跟踪期间的有效载噪比，缺测和失锁处断线。跨频对照按各自录制起点对齐，不做联合定位。[正式版验收](../../docs/validation/0.8.8/README.md#public-release--正式发布) · [路线图](../../docs/roadmap.zh-CN.md)
+从左侧**运行记录**直接切换当前分析。双视图共用一条记录和时间轴，多次运行用**实验对照**比较。可直接读取单通道 LabSat 4 `.LS4`。L1 C/A 的[实测相关峰和 Δ ratio](../../docs/validation/0.8.7/tracking.md)可按历元查看。总览用 `*` 标记弱跟踪期间的有效载噪比，缺测和失锁处断线。跨频对照按各自录制起点对齐，不做联合定位。[发行验收](../../docs/validation/0.8.9/README.md) · [路线图](../../docs/roadmap.zh-CN.md)
 
 在**总览**中查看定位历元的 UTC。若 L1 C/A 只显示 10 位周号和**需参考周**，可在草稿中选择**PVT → 周号来源 → 指定录制日期**，填写大致日期后重新分析。出现**周号冲突**时仍可查看位置和周内秒。详见[读取 GPS 周和 UTC](../../GUIDE.zh-CN.md#读取-gps-周和-utc)。
 

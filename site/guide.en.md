@@ -54,7 +54,7 @@ Read pseudorange (m), Doppler (Hz), C/N₀, azimuth and elevation by epoch and P
 
 Read latitude, longitude, height, Earth-centered Earth-fixed (ECEF) coordinates, local east/north/up (ENU) motion, velocity, clock bias and drift. Offsets use the run median by default. Alternatives are the first fix, a pinned fix or a linear trend. Higher DOP indicates greater error amplification by satellite geometry. Range residuals and their RMS measure fit. Absolute accuracy requires independent truth.
 
-Version 0.8.8 displays **UTC** for the clock-corrected fix in all five signal families. For L1 C/A, **Overview → PVT solution** shows the GPS week, seconds of week and UTC together. LNAV broadcasts 10 bits of the week, repeating every 1024 weeks. If **Need reference week** appears, choose **Recording date** under [PVT → Week source](#pvt-settings) and run again. An approximate date within 511 weeks is enough. For **Week conflict**, check the INI, reference and navigation file. BeiDou B1I retains its BDT readings. UTC shows `—` when there is no fix. [Read the GPS week and UTC](../GUIDE.md#read-the-gps-week-and-utc)
+All five signal families display **UTC** for a dated, clock-corrected fix. For L1 C/A, **Overview → PVT solution** shows the GPS week, seconds of week and UTC together. LNAV broadcasts 10 bits of the week, repeating every 1024 weeks. If **Need reference week** appears, choose **Recording date** under [PVT → Week source](#pvt-settings) and run again. An approximate date within 511 weeks is enough. For **Week conflict**, check the INI, reference and navigation file. BeiDou B1I retains its BDT readings. UTC shows `—` when there is no fix. [Read the GPS week and UTC](../GUIDE.md#read-the-gps-week-and-utc)
 
 ### Compare {#compare}
 
@@ -124,7 +124,7 @@ The tables show the defaults for a **new L1 C/A draft**. Recording metadata, JSO
 | Parameter | Default | Purpose and limits |
 | --- | --- | --- |
 | PVT interval | 1000 ms | 1–60000 ms. Sets the time between solution attempts. A fix still requires enough valid ranges. |
-| Week source | Auto | In 0.8.8, check `UTC` or `UTC_LOCK_TIME` in the matching INI and matching broadcast issues in a companion RINEX navigation file. The week check works independently of navigation fallback. |
+| Week source | Auto | Check `UTC` or `UTC_LOCK_TIME` in the matching INI and matching broadcast issues in a companion RINEX navigation file. The week check works independently of navigation fallback. |
 | Recording date | — | Pick an approximate date or type `YYYY-MM-DD`. For a recording from 2026, try `2026-07-01` to preview week `2425`. |
 | Manual week | — | Enter a full GPS week (0–65535). Keep the reference date or week within 511 weeks of the recording. |
 | Hatch smoothing | On | Smooth code ranges with carrier changes to produce a smoothed WLS candidate. |
@@ -141,17 +141,17 @@ An L1 C/A cold start without a reliable position prior requires **five satellite
 
 ## BeiDou B1I and GPS L1C {#components}
 
-Select **B1I** or **L1C** explicitly. GPS L1C and L1 C/A share the 1575.42 MHz carrier. A filename alone cannot distinguish them. Open a supported single-channel LabSat 4 recording with its matching INI or choose raw samples. In 0.8.8, raw samples can be interleaved I/Q or real **I only**, with signed `Int8` or `Int16 LE` encoding. Keep the real IF at least 2.046 MHz plus the Doppler half-width away from DC and Nyquist. [Process a recording and inspect each satellite](../GUIDE.md#inspect-beidou-b1i-and-gps-l1c)
+Select **B1I** or **L1C** when several signals are available. GPS L1C and L1 C/A share the 1575.42 MHz carrier. A filename alone cannot distinguish them. Open a supported single-channel LabSat 4 recording with its matching INI or choose raw samples. Raw samples can be interleaved I/Q or real **I only**, with signed `Int8` or `Int16 LE` encoding. Keep the real IF at least 2.046 MHz plus the Doppler half-width away from DC and Nyquist. [Process a recording and inspect each satellite](../GUIDE.md#inspect-beidou-b1i-and-gps-l1c)
 
 | Parameter | Default | Purpose and limits |
 | --- | --- | --- |
 | B1I / L1C sample rate | 6250 / 10230 kSps | Whole kSps from 4092 to 40000. Enter the signed IF in Hz and keep the search inside the sampled band. |
 | B1I / L1C PRNs | 0 | Use 0 for all satellites, one number or a comma-separated list of distinct numbers. BeiDou accepts 1–63 and GPS accepts 1–32. |
 | B1I / L1C duration | 0 ms | Use 0 for the whole file or specify a duration from the start. The last epoch may be shorter than the PVT interval. |
-| B1I / L1C integration | 2 / 20 ms | In 0.8.8 choose 1–4 complete primary codes of 1 / 10 ms each. |
-| B1I / L1C PVT interval | 200 ms | In 0.8.8 choose 20–3000 ms in steps of 1 / 10 ms. |
+| B1I / L1C integration | 2 / 20 ms | Choose 1–4 complete primary codes of 1 / 10 ms each. |
+| B1I / L1C PVT interval | 200 ms | Choose 20–3000 ms in steps of 1 / 10 ms. |
 
-In 0.8.8 the five signals share the L1 C/A configuration layout. Set loop gains and lock thresholds under **Tracking**. **Processing options** has independent switches for parallel acquisition and tracking. New B1I and L1C presets use version 17. Version 12 presets retain the original defaults.
+All five signals share the L1 C/A configuration layout. Set loop gains and lock thresholds under **Tracking**. **Processing options** has independent switches for parallel acquisition and tracking. New B1I and L1C presets use version 17. Version 12 presets retain the original defaults.
 
 Enter `C06`, `G28` or `10.4 s` in **Commands**. B1I decodes D1 or D2 in BeiDou time. GPS L1CD provides CNAV-2. A synchronized L1CP pilot can supply the range when its bias is known. Each satellite contributes at most one range. Check **Latest message**, **Broadcast health** and the reason beside the satellite name. A healthy message can still fail a timing check. In the exported CSV, `range_status` describes eligibility and `used` records participation in the fix.
 
@@ -161,7 +161,7 @@ The defaults process the full file as interleaved signed `Int8` I/Q at zero IF, 
 
 ### L2C and CM diagnostic {#l2c}
 
-In 0.8.8, use **Input → Mode** to select **Multi-SV** positioning (default) or **CM diagnostic**.
+Use **Input → Mode** to select **Multi-SV** positioning (default) or **CM diagnostic**.
 
 **L2C** positioning accepts 2500–32000 kSps and tracks at 10.23 Msps. CM carries one symbol per 20 ms. CL repeats every 1.5 s. Each CNAV message lasts 12 s. Check CM/CL lock, CRC, ephemeris, pseudorange and inclusion in the fix. [Check L2C against truth](../GUIDE.md#compare-gps-l2c-fixes-with-independent-truth)
 
@@ -169,7 +169,7 @@ In 0.8.8, use **Input → Mode** to select **Multi-SV** positioning (default) or
 
 ### L5 health policy {#l5}
 
-In 0.8.8, open the **L5 health policy** dropdown under **Input**. Use the arrow keys to move, `Enter` to confirm or `Esc` to cancel. Completed runs retain their original policy.
+Open the **L5 health policy** dropdown under **Input**. Use the arrow keys to move, `Enter` to confirm or `Esc` to cancel. Completed runs retain their original policy.
 
 **L5** accepts 22000–80000 kSps and tracks at 30.69 Msps. Check Q5 pilot lock and NH20 phase, then I5 symbols, CRC-valid CNAV messages (6 s each) and qualified ranges. Each reacquisition requires fresh MT10 data. A zero health bit indicates healthy status.
 
@@ -232,7 +232,7 @@ The draft retains separate settings for each signal. Paired values are **L2C / L
 
 Choose a [download](https://github.com/Sereinme/GNSScope/releases/latest) and verify its SHA-256. The macOS 13+ DMGs lack Apple notarization. Both Windows x64 packages are unsigned. Linux x86_64 requires glibc 2.35+ and Vulkan. [Installation steps](../GUIDE.md#run-the-workbench)
 
-After backing up your library, open **Settings → Updates** in the installed Windows version of 0.8.7. Once verification finishes, choose **Quit and install**. Setup installs 0.8.8 in the same folder and reopens the workbench. Windows may ask for permission.
+After backing up your library, open **Settings → Updates** in the installed Windows version of 0.8.8. Once verification finishes, choose **Quit and install**. Setup installs 0.8.9 in the same folder and reopens the workbench. Windows may ask for permission.
 
 | Setting | Default | Purpose |
 | --- | --- | --- |
