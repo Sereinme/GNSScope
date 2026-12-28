@@ -30,14 +30,14 @@ jobs:
         with:
           name: gnsscope-macos-arm64
           github-token: ${{ github.token }}
-          run-id: 52258379949
+          run-id: 52260073103
           path: ${{ runner.temp }}/candidate
       - name: Verify and extract the stock GNSScope application
         shell: bash
         run: |
           mkdir mac-probe
           dmg="$RUNNER_TEMP/candidate/GNSScope-v0.8.9-macos-arm64.dmg"
-          echo "ef195d8373ba26f98412fbc4d14f5f6debc51cc63d767d53f9fcaeac6aecb009  $dmg" | shasum -a 256 -c -
+          echo "5af3659e9edaed134e5abfe0cf4d32761a4d98ada2680413e7d368f29223aff7  $dmg" | shasum -a 256 -c -
           hdiutil verify "$dmg"
           mkdir "$RUNNER_TEMP/volume"
           hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/volume" "$dmg"

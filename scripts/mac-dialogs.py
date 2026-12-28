@@ -1,4 +1,4 @@
-import csv,hashlib,importlib,json,os,plistlib,shutil,sqlite3,subprocess as sp
+import csv,hashlib,importlib,json,os,plistlib,shutil,sqlite3,subprocess as sp,threading
 from pathlib import Path
 
 assert os.environ['GITHUB_REF']=='refs/heads/qa/089-macos-picker' and os.environ['GNSSCOPE_TEST_HOST']=='github-hosted'
@@ -73,12 +73,32 @@ sp.run(['codesign','-s','-','--force',helper],check=True)
 bundle=out/'probe.xcresult'
 done=False
 try:
+    modes=[]
+    original=destination.stat().st_mode & 0o777
     with (out/'xcode.log').open('xb') as stream:
-        result=sp.run(['xcodebuild','test','-project','Dialogs.xcodeproj','-scheme','Panels','-destination','platform=macOS',
-                       '-parallel-testing-enabled','NO','-derivedDataPath',os.environ['RUNNER_TEMP']+'/derived','-resultBundlePath',bundle],
-                       stdout=stream,stderr=sp.STDOUT,timeout=520)
+        result=sp.Popen(['xcodebuild','test','-project','Dialogs.xcodeproj','-scheme','Panels','-destination','platform=macOS',
+                        '-parallel-testing-enabled','NO','-derivedDataPath',os.environ['RUNNER_TEMP']+'/derived','-resultBundlePath',bundle],
+                        stdout=sp.PIPE,stderr=sp.STDOUT,env=dict(os.environ,NSUnbufferedIO='YES'))
+        deadline=threading.Timer(520,result.kill)
+        deadline.start()
+        try:
+            for line in result.stdout:
+                stream.write(line)
+                if line.strip() not in (b'FIXTURE-MODE-365',b'FIXTURE-MODE-493'):continue
+                assert not destination.is_symlink() and destination.is_dir() and not list(destination.iterdir())
+                assert library()==before and not (out/'观测 数据.csv').exists()
+                mode=int(line.strip().rsplit(b'-',1)[1]);modes.append(mode)
+                assert modes==[0o555,0o755][:len(modes)]
+                destination.chmod(mode)
+                assert os.access(destination,os.W_OK)==(mode==0o755)
+                log('mode',permissions=oct(mode),empty=True,archive=before)
+            result.wait(timeout=10)
+        finally:
+            deadline.cancel()
+            if result.poll() is None:result.kill();result.wait()
+            if not destination.is_symlink():destination.chmod(original)
     print((out/'xcode.log').read_text(errors='replace')[-4500:])
-    result.check_returncode()
+    assert result.returncode==0 and modes==[0o555,0o755]
     done='PASS-NSOPENPANEL-AND-QUIT' in (out/'xcode.log').read_text(errors='replace')
     assert done and 'PASS-NSSAVEPANEL' in (out/'xcode.log').read_text()
     export,=destination.iterdir()

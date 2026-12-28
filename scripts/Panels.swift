@@ -117,6 +117,19 @@ final class Panels: XCTestCase {
         try stage("save-cancel", ["T + 4.000 s"], absent: ["CSV saved", "Could not save CSV"])
         let target = out.appendingPathComponent("导出 目录")
         let files = FileManager.default
+        func waitForTestFolder(_ mode: Int) throws {
+            // Only the fixture owner changes the permissions of its empty test folder.
+            print("FIXTURE-MODE-\(mode)")
+            fflush(stdout)
+            let deadline = Date().addingTimeInterval(14)
+            repeat {
+                let attrs = try files.attributesOfItem(atPath: target.path)
+                XCTAssertEqual(attrs[.type] as? FileAttributeType, .typeDirectory)
+                if (attrs[.posixPermissions] as? NSNumber)?.intValue == mode { return }
+                Thread.sleep(forTimeInterval: 0.1)
+            } while Date() < deadline
+            XCTFail("Fixture did not reach mode \(mode)")
+        }
         func saveToTestFolder(_ prefix: String) throws {
             app.typeKey("e", modifierFlags: .command)
             XCTAssertTrue(saveButton.waitForExistence(timeout: 12))
@@ -136,12 +149,7 @@ final class Panels: XCTestCase {
         XCTAssertTrue(try files.contentsOfDirectory(atPath: target.path).isEmpty)
         try saveToTestFolder("blocked")
         do {
-            let attrs = try files.attributesOfItem(atPath: target.path)
-            XCTAssertEqual(attrs[.type] as? FileAttributeType, .typeDirectory)
-            let mode = try XCTUnwrap(attrs[.posixPermissions] as? NSNumber)
-            try files.setAttributes([.posixPermissions: 0o555], ofItemAtPath: target.path)
-            defer { try? files.setAttributes([.posixPermissions: mode], ofItemAtPath: target.path) }
-            XCTAssertFalse(files.isWritableFile(atPath: target.path))
+            try waitForTestFolder(0o555)
             saveButton.click()
             if saveButton.waitForNonExistence(timeout: 5) {
                 try stage("blocked-result", ["T + 4.000 s", "Could not save CSV", "观测 数据.csv", "os error 13"], absent: ["CSV saved"])
@@ -158,7 +166,7 @@ final class Panels: XCTestCase {
             XCTAssertTrue(try files.contentsOfDirectory(atPath: target.path).isEmpty)
             XCTAssertTrue(app.wait(for: .runningForeground, timeout: 5))
         }
-        XCTAssertTrue(files.isWritableFile(atPath: target.path))
+        try waitForTestFolder(0o755)
         try saveToTestFolder("save")
         saveButton.click()
         XCTAssertTrue(saveButton.waitForNonExistence(timeout: 10))
