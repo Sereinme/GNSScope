@@ -15,7 +15,62 @@ env:
   CARGO_TARGET_DIR: ${{ github.workspace }}/target
 
 jobs:
+  linux-picker:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/qa/089-linux-picker'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: gnsscope-linux-x86_64
+          github-token: ${{ github.token }}
+          run-id: 52241275313
+          path: ${{ runner.temp }}/candidate
+      - name: Verify the two Linux packages and prepare X11, AT-SPI and GTK
+        shell: bash
+        run: |
+          mkdir "$RUNNER_TEMP/picker"
+          cd "$RUNNER_TEMP/candidate"
+          echo '20803e1cd1a1254ec9c9576a1bb226924861d88edae32d23264ed229e87be38e  GNSScope-v0.8.9-linux-x86_64.deb' | sha256sum -c -
+          echo '4791e1cd5358985875fc9218e1f17b7038ed0c8899f03ff71ccc8e7306bf171d  GNSScope-v0.8.9-linux-x86_64.tar.gz' | sha256sum -c -
+          tar -xzf GNSScope-v0.8.9-linux-x86_64.tar.gz
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ./GNSScope-v0.8.9-linux-x86_64.deb xvfb xauth openbox xdotool dbus-x11 \
+            at-spi2-core python3-gi python3-pyatspi gir1.2-gtk-3.0 xdg-desktop-portal xdg-desktop-portal-gtk \
+            x11-utils fonts-noto-cjk libxkbcommon-x11-0 libvulkan1 mesa-vulkan-drivers libgl1-mesa-dri
+          cmp GNSScope-0.8.9/bin/gnsscope /usr/bin/gnsscope
+          echo '7d8e705705ad1430a6ba9d4645f9f74eff8dda080509b337818fcebc1e3f9115  /usr/bin/gnsscope' | sha256sum -c -
+      - name: Test the installed app in an isolated desktop session
+        env:
+          GNSSCOPE_TEST_HOST: ${{ runner.environment }}
+        shell: bash
+        run: |
+          export XDG_CURRENT_DESKTOP=GNSScopeTest XDG_SESSION_TYPE=x11 GDK_BACKEND=x11 LANG=C.UTF-8
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/desktop" XDG_CONFIG_HOME="$RUNNER_TEMP/xdg-config"
+          mkdir -m 700 "$XDG_RUNTIME_DIR"
+          mkdir -p "$XDG_CONFIG_HOME/xdg-desktop-portal"
+          printf '[preferred]\ndefault=gtk\n' > "$XDG_CONFIG_HOME/xdg-desktop-portal/portals.conf"
+          xvfb-run -a -s '-screen 0 1740x1060x24' dbus-run-session -- /usr/bin/python3 -u -B scripts/linux-dialogs.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-picker
+          path: |
+            ${{ runner.temp }}/picker/*.jsonl
+            ${{ runner.temp }}/picker/*.log
+            ${{ runner.temp }}/picker/*.png
+            ${{ runner.temp }}/picker/*.csv
+          retention-days: 7
+          if-no-files-found: error
+
   version:
+    if: github.ref != 'refs/heads/qa/089-linux-picker'
     name: Check Rune release version
     runs-on: ubuntu-24.04
     outputs:
