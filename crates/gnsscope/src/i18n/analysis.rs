@@ -461,6 +461,8 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "DETAIL" => "详情",
         "Nothing of this kind happened in the recorded epochs" => "记录的历元中没有此类事件",
         "Current" => "当前",
+        "Previous columns" => "查看前面的列",
+        "Next columns" => "查看后面的列",
         "Run comparison" => "跨运行对比",
         "Pin this run" => "设为参考",
         "Replace reference" => "替换参考",
@@ -601,18 +603,6 @@ pub(super) fn dynamic(s: &str) -> Option<String> {
                     .replace(" epochs earlier, at ", " 个历元前，时刻为 ")
             )
         });
-    }
-    if s.starts_with("A    ") || s.starts_with("B    ") {
-        return Some(
-            s.split(" · ")
-                .map(|v| {
-                    word(v)
-                        .replace("A    Current", "A    当前")
-                        .replace("B    Satellite & PVT demo", "B    卫星与定位示例")
-                })
-                .collect::<Vec<_>>()
-                .join(" · "),
-        );
     }
     for (prefix, zh) in [
         ("EPOCH ", "历元 "),

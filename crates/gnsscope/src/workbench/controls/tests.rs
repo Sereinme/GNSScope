@@ -87,6 +87,116 @@ fn page_tab_stop_and_keyboard_selection_preserve_satellite_and_epoch() {
 }
 
 #[test]
+fn table_paging_keeps_whole_columns_and_the_shared_replay_position() {
+    for (page, table, next, previous) in [
+        (
+            Page::Navigation,
+            "navigation-table",
+            "navigation-table-next",
+            "navigation-table-prev",
+        ),
+        (
+            Page::Tracking,
+            "tracking-table",
+            "tracking-table-next",
+            "tracking-table-prev",
+        ),
+        (
+            Page::Compare,
+            "compare-table",
+            "compare-table-next",
+            "compare-table-prev",
+        ),
+        (
+            Page::Observations,
+            "satellite-table",
+            "satellite-table-next",
+            "satellite-table-prev",
+        ),
+    ] {
+        for (width, language) in [
+            (540., Language::English),
+            (1080., Language::Chinese),
+            (1081., Language::English),
+        ] {
+            let mut s = State {
+                width,
+                ..State::default()
+            };
+            s.ui.language = language;
+            s.show_example();
+            s.set_focus_prn(Some(16));
+            s.choose_page(page);
+            let cursor = s.cursor();
+            let mut rt = Runtime::new(s, workbench::view, (width, 700.), Env::new(true, 1.5));
+            rt.set_system_reduced_motion(true);
+            rt.set_full_keyboard_access(true);
+            rt.on_key = Some(crate::actions::on_key);
+            rt.frame(0.25);
+            rt.settle_all();
+            rt.frame(0.25);
+            let check = |rt: &Runtime<State>, last: bool| {
+                let elements = rt.elements();
+                for (key, enabled) in [(previous, last), (next, !last)] {
+                    let button = elements
+                        .iter()
+                        .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                        .unwrap();
+                    assert_eq!(button.focusable, enabled, "{key} at {width}");
+                    assert_eq!(button.inert, !enabled, "{key} at {width}");
+                }
+                let [x, _, w, _] = rect(rt, &format!("{table}-scroll"));
+                let [start, _, full, _] = rect(rt, table);
+                assert!(full > w, "{table} at {width}");
+                let edge = if last {
+                    start + full - x - w
+                } else {
+                    start - x
+                };
+                assert!(
+                    edge.abs() < 0.5,
+                    "{table} at {width}, last {last}, edge {edge}"
+                );
+                let mut visible = 0;
+                for e in elements.iter().filter(|e| {
+                    !e.exiting && e.text.is_some() && e.path.split('/').any(|part| part == table)
+                }) {
+                    let [left, _, size, _] = e.rect;
+                    let right = left + size;
+                    if right > x + 0.5 && left < x + w - 0.5 {
+                        assert!(
+                            left >= x - 0.5 && right <= x + w + 0.5,
+                            "{table} at {width}, {:?} crosses a column boundary",
+                            e.text
+                        );
+                        visible += 1;
+                    }
+                }
+                assert!(visible > 3);
+                assert_eq!(rt.state.cursor(), cursor);
+                assert_eq!(rt.state.focus_prn, Some(16));
+                assert!(!rt.state.transport.playing);
+            };
+            check(&rt, false);
+            for (key, press, last) in [
+                (next, Key::Enter, true),
+                (previous, Key::Text(" ".into()), false),
+            ] {
+                focus(&mut rt, key);
+                send(&mut rt, press);
+                rt.settle_all();
+                rt.frame(0.25);
+                check(&rt, last);
+                assert_eq!(
+                    rt.presented_focus_key(),
+                    Some(if last { previous } else { next })
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn draft_radio_navigation_waits_for_confirmation_before_editing() {
     use crate::config::Signal;
     let mut s = State::default();

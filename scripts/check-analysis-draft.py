@@ -169,6 +169,8 @@ def unavailable(app, zh, size):
         require(nodes[error]['role'] == 'status' and nodes[error]['name'] == s[error]['text']
                 and ('Change file', '更换文件')[zh] in s[error]['text'] and not s[error].get('textCut'),
                 f'{stage}: missing recording error')
+        require({'draft-error', 'recording-check-error'}.intersection(nodes) == {error},
+                f'{stage}: repeated validation status')
     verify(shots['final'], L2, zh)
     final = ui.screen(shots['final'])
     require('draft-error' not in final and 'cm-configuration' in final, 'Failed to recover CM draft')

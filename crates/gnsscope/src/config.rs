@@ -861,10 +861,10 @@ impl Field {
             Self::Reacq => ("reacquisition-interval-ms", "Reacquisition", "ms"),
             Self::Batch => ("prns-per-scan", "PRNs per scan", ""),
             Self::Spacing => ("spacing-chips", "Early / late", "chip"),
-            Self::Cn0 => ("cn0-samples", "C/N0 samples", ""),
-            Self::Alpha => ("cn0-alpha", "C/N0 alpha", ""),
+            Self::Cn0 => ("cn0-samples", "C/N₀ samples", ""),
+            Self::Alpha => ("cn0-alpha", "C/N₀ alpha", ""),
             Self::Lock => ("min-pll-lock", "Min PLL lock", ""),
-            Self::MinCn0 => ("min-cn0", "Min C/N0", "dBHz"),
+            Self::MinCn0 => ("min-cn0", "Min C/N₀", "dB-Hz"),
             Self::Probation => ("probation-epochs", "Probation", "ms"),
             Self::Pvt => ("pvt-output-rate-ms", "PVT interval", "ms"),
             Self::Week => ("gps-week-reference", "GPS reference week", ""),
@@ -1295,11 +1295,11 @@ impl Draft {
         }
         let cn0_samples: usize = parse(self, Field::Cn0)?;
         if !(2..=1000).contains(&cn0_samples) {
-            return Err("C/N0 samples must be 2–1000.".into());
+            return Err("C/N₀ samples must be 2–1000.".into());
         }
         let cn0_alpha: f64 = parse(self, Field::Alpha)?;
         if !(0.0..=1.0).contains(&cn0_alpha) {
-            return Err("C/N0 alpha must be 0.0–1.0.".into());
+            return Err("C/N₀ alpha must be 0.0–1.0.".into());
         }
         let min_pll_lock: f64 = parse(self, Field::Lock)?;
         if !(0.0..=1.0).contains(&min_pll_lock) {
@@ -1307,7 +1307,7 @@ impl Draft {
         }
         let min_cn0: f64 = parse(self, Field::MinCn0)?;
         if !(0.0..=80.0).contains(&min_cn0) {
-            return Err("Min C/N0 must be 0.0–80.0.".into());
+            return Err("Min C/N₀ must be 0.0–80.0.".into());
         }
         let probation_epochs: usize = parse(self, Field::Probation)?;
         if !(1..=1000).contains(&probation_epochs) {

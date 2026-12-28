@@ -152,30 +152,33 @@ fn overview(state: &crate::workspace::Analysis<'_>, t: Theme, stacked: bool) -> 
         min_log.max(room / 2.)
     };
     let detected = rows.iter().filter(|row| row.best.detected).count();
-    let log = card("acquisition-log")
-        .gap(RELATED_GAP)
-        .child(heading(
+    let log = table(
+        Theme {
+            content_width: log_width,
+            ..t
+        },
+        state,
+        card("acquisition-log"),
+        heading(
             t,
             Icon::Table,
             "Acquisition log",
             format!("{detected} / {} DETECTED · UP TO CURSOR", rows.len()),
-        ))
-        .child(table(
-            Theme { content_width: log_width, ..t },
-            Table {
-                key: "acquisition-table",
-                caption: "Acquisition results by satellite",
-                columns: &columns,
-                rows: table_rows,
-                max_height: 300.0,
-                empty: if run.is_some() {
-                    "No acquisition record at or before the cursor. Runs saved before diagnostics, and epochs between scans, carry none."
-                } else {
-                    "Open a recording or run the example"
-                },
-                sorted: Some(sort),
+        ),
+        Table {
+            key: "acquisition-table",
+            caption: "Acquisition results by satellite",
+            columns: &columns,
+            rows: table_rows,
+            max_height: 300.0,
+            empty: if run.is_some() {
+                "No acquisition record at or before the cursor. Runs saved before diagnostics, and epochs between scans, carry none."
+            } else {
+                "Open a recording or run the example"
             },
-        ));
+            sorted: Some(sort),
+        },
+    );
 
     let bars = peak_bars(&rows, threshold, state.focus_prn, t);
     let map = search_map(&rows, settings.doppler_max_hz as f32, state.focus_prn, t);

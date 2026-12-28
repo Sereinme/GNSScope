@@ -28,6 +28,7 @@ mod research_view;
 mod shell;
 pub(crate) use shell::Action as CommandAction;
 mod sidebar;
+mod table;
 use crate::{
     i18n,
     preferences::{Palette, Preferences},
@@ -246,9 +247,21 @@ impl SatelliteFocus {
 
     fn text(self, prn: u8, normal: Color, t: Theme) -> Color {
         if self.muted(prn) {
-            t.ink.mix(satellite_gray(t), 0.55)
+            if t.light {
+                t.quiet
+            } else {
+                t.ink.mix(satellite_gray(t), 0.55)
+            }
         } else {
             normal
+        }
+    }
+
+    fn prn_text(self, prn: u8, normal: Color, t: Theme) -> Color {
+        if self.selected(prn) {
+            satellite_color(prn, t)
+        } else {
+            self.text(prn, normal, t)
         }
     }
 
@@ -1040,7 +1053,8 @@ mod theme_tests {
                         false,
                     );
                     for surface in [t.base, t.panel, t.chrome, t.sidebar, t.field] {
-                        for ink in [t.ink, t.muted, t.quiet, t.cyan] {
+                        let other_prn = SatelliteFocus(Some(16)).text(3, t.ink, t);
+                        for ink in [t.ink, t.muted, t.quiet, t.cyan, other_prn] {
                             assert!(
                                 contrast(ink, surface) >= 4.5,
                                 "{palette:?} {scheme:?} {accent:?}: {ink:?} on {surface:?}"

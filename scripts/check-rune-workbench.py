@@ -45,7 +45,8 @@ def check_icon_controls(elements, name):
              'loss-review-compare', 'tracking-single-compare', 'tracking-single-zoom-in',
              'tracking-single-zoom-out', 'tracking-single-reset')
     text_paths = [e['path'] for e in elements if e.get('text')]
-    for key in icons:
+    table_tools = tuple(key for key in keys if key.endswith(('-table-prev', '-table-next')))
+    for key in icons + table_tools:
         if key not in keys:
             continue
         e = keys[key]
@@ -836,7 +837,7 @@ def check_real_input(render, path):
     drop = dict(t=.25, drop_files={'paths': [str(raw)], 'at': [780, 360]})
     layout = dict(t=.80, type='tap', key='layout-real')
     odd = render('real-odd', events=[drop, layout], capture_at=1.5)
-    assert 'complete real samples' in odd['recording-check-error']['text']
+    assert 'complete real samples' in odd['draft-error']['text'] and 'recording-check-error' not in odd
     assert 'real-if-hint' not in odd and 'real-input-note' not in odd
     render('real-file', events=[drop, layout, dict(t=1.35, type='tap', key='format-int8'),
                                 dict(t=1.90, type='tap', key='start-analysis'),
@@ -1492,6 +1493,8 @@ def check_signal_configuration(render, path):
                         assert row['rect'][::2] == base['config-row-prn']['rect'][::2], (case, key)
                         assert box['rect'][::2] == base['config-prn']['rect'][::2] and box['focusable'] and box['label']
                         assert not box.get('textCut') and box.get('help') and box['help'] == box['description'], (case, key)
+                        if key in ('config-row-min-cn0', 'config-row-range-cn0'):
+                            assert box['label'].endswith('(dB-Hz)'), (case, key, box['label'])
                 for key in toggles:
                     toggle = screen['config-'+key]
                     assert toggle['role'] == 'switch' and toggle['focusable'] and toggle['label']
@@ -1866,7 +1869,7 @@ def check_inspector(render, path, quality, tuning, parity):
                 dict(t=1.5, type='key', name='a', cmd=True), dict(t=1.7, type='type', text='24')])
             assert not invalid_limit['start-analysis']['focusable'] and not invalid_limit['save-settings']['focusable']
             error = invalid_limit['draft-error']['text']
-            assert error == invalid_limit['recording-check-error']['text'] and '25–60 dB-Hz' in error
+            assert 'recording-check-error' not in invalid_limit and '25–60 dB-Hz' in error
             assert ('测距载噪比' if band == 'l5' else 'Range C/N₀') in error
             visible_in(invalid_limit, 'draft-error', 'draft-footer')
             check_same_rects(ready, invalid_limit, band, ('draft-source', 'start-analysis'))

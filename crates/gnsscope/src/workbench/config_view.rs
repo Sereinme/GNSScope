@@ -1021,7 +1021,6 @@ fn examples(t: Theme) -> El {
 
 fn input(state: &State, field: Field, t: Theme) -> El {
     let (key, _, unit) = field.info();
-    let short_unit = if unit == "dB-Hz" { "dBHz" } else { unit };
     let title = match field {
         Field::Prn if !state.draft.options.cm() => "PRN (0 = all)",
         _ => field.title(state.draft.options.signal),
@@ -1058,13 +1057,14 @@ fn input(state: &State, field: Field, t: Theme) -> El {
         .key(format!("config-row-{key}"))
         .center_y()
         .justify_between()
-        .gap(RELATED_GAP)
+        // Leave 100 pt for the caption even in a 250 pt dock.
+        .gap(ITEM_GAP)
         .child(label(caption, ROW_LABEL, t.muted).grow(1.).min_w(0.).wrap())
         .child(
             row()
                 .center_y()
                 .gap(ITEM_GAP)
                 .child(editor)
-                .child(label(short_unit, SECONDARY, t.quiet).w(30.)),
+                .child(label(unit, super::READING_LABEL, t.quiet).w(34.)),
         )
 }
