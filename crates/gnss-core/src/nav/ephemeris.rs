@@ -5,6 +5,7 @@
 //! within the 30-bit word, so bit index 0 of the subframe = D1 = word[0] bit 29).
 
 use crate::nav::decoder::NavWord;
+use crate::signal::Constellation;
 use std::collections::BTreeMap;
 
 pub const SUBFRAME_BITS: usize = 300;
@@ -111,160 +112,201 @@ fn parse_first_four_floats(line: &str) -> Option<[f64; 4]> {
 /// files. The result preserves multiple records per PRN for epoch-time based
 /// selection.
 pub fn parse_rinex_ephemeris_catalog(contents: &str) -> EphemerisCatalog {
-    let mut lines = contents.lines();
-    let version = lines
-        .next()
-        .and_then(|line| line.get(0..9))
-        .and_then(|value| value.trim().parse::<f64>().ok())
-        .unwrap_or(2.0);
-    for line in lines.by_ref() {
-        let label = line.get(60..).unwrap_or(line).trim();
-        if label == "END OF HEADER" || line.contains("END OF HEADER") {
-            break;
-        }
-    }
-
     let mut catalog = EphemerisCatalog::new();
-    while let Some(first_line) = lines.next() {
-        // In a mixed RINEX 3 file other systems can have shorter records.
-        // Only consume seven continuation lines after a GPS record header.
-        if first_line.trim().is_empty() || (version >= 3.0 && !first_line.starts_with('G')) {
-            continue;
-        }
-        let continuation: Vec<&str> = lines.by_ref().take(7).collect();
-        if continuation.len() != 7 {
-            break;
-        }
-        if let Some(eph) = parse_rinex_ephemeris_record(first_line, &continuation, version) {
+    for record in rinex_records(contents, Constellation::Gps) {
+        if let Some(eph) = record.gps() {
             catalog.entry(eph.prn).or_default().push(eph);
         }
     }
-
     catalog
 }
 
-fn parse_rinex_ephemeris_record(
-    first_line: &str,
-    continuation: &[&str],
-    version: f64,
-) -> Option<Ephemeris> {
-    let first = parse_rinex_first_line(first_line, version)?;
-    let offset = if version >= 3.0 { 4 } else { 3 };
-    let row = |i: usize| parse_rinex_float_fields(continuation[i], offset, 4);
-    let row1 = row(0)?;
-    let row2 = row(1)?;
-    let row3 = row(2)?;
-    let row4 = row(3)?;
-    let row5 = row(4)?;
-    let row6 = row(5)?;
-    // RINEX 2.10 files may end the GPS record after transmission time.
-    // Fit interval and spare fields can be omitted or padded with spaces.
-    let transmission_time = parse_f64_field(continuation[6], offset, offset + 19)?;
-    if !transmission_time.is_finite() {
-        return None;
+/// Both GPS and BDS use seven continuation rows.
+/// Keep the unparsed fields here as the meanings of rows 5–7 differ.
+pub(super) struct RinexRecord<'a> {
+    first: RinexFirstLine,
+    rows: [&'a str; 7],
+    start: usize,
+}
+
+pub(super) fn rinex_records(
+    contents: &str,
+    system: Constellation,
+) -> impl Iterator<Item = RinexRecord<'_>> {
+    let mut lines = contents.lines().peekable();
+    // RINEX 2 callers may pass a header without leading blanks.
+    let mut header = lines.next().unwrap_or_default().split_whitespace();
+    let version = header
+        .next()
+        .and_then(|v| v.parse::<f64>().ok())
+        .unwrap_or_default();
+    let file_type = header.next().unwrap_or_default();
+    for line in lines.by_ref() {
+        if line.contains("END OF HEADER") {
+            break;
+        }
     }
 
-    // The RINEX week is for Toe. Toc can fall in the adjacent week, but the
-    // two epochs of a valid orbit must be much less than half a week apart.
-    let week_number = row5[2] as u16;
-    let toc_to_toe =
-        (f64::from(week_number) - f64::from(first.toc_week)) * 604_800. + row3[0] - first.toc_sow;
-    Some(Ephemeris {
-        prn: first.prn,
-        week_number,
-        week_number_is_truncated: false,
-        week_number_conflict: row5[2] != f64::from(week_number) || toc_to_toe.abs() >= 302_400.,
-        toe: row3[0],
-        toc: first.toc_sow,
-        sqrt_a: row2[3],
-        eccentricity: row2[1],
-        m0: row1[3],
-        omega: row4[2],
-        omega0: row3[2],
-        omega_dot: row4[3],
-        i0: row4[0],
-        i_dot: row5[0],
-        delta_n: row1[2],
-        cus: row2[2],
-        cuc: row2[0],
-        crs: row1[1],
-        crc: row4[1],
-        cis: row3[3],
-        cic: row3[1],
-        af0: first.af0,
-        af1: first.af1,
-        af2: first.af2,
-        tgd: row6[2],
-        iode: row1[0].round().clamp(0.0, u8::MAX as f64) as u8,
-        iodc: row6[3].round().clamp(0.0, u16::MAX as f64) as u16,
-        sv_accuracy: row6[0].round().clamp(0.0, u8::MAX as f64) as u8,
-        sv_health: row6[1].round().clamp(0.0, u8::MAX as f64) as u8,
-        tow: (transmission_time / 6.0)
-            .round()
-            .clamp(0.0, u32::MAX as f64) as u32,
+    let layout = match (version, system) {
+        _ if !file_type.starts_with('N') => None,
+        (2.0..3.0, Constellation::Gps) => Some(("", "   ")),
+        (3.0..4.0, Constellation::Gps) => Some(("G", "    ")),
+        (3.0..4.0, Constellation::BeiDou) => Some(("C", "    ")),
+        _ => None,
+    };
+    std::iter::from_fn(move || {
+        let (prefix, indent) = layout?;
+        'record: loop {
+            // Search for the requested satellite, without assuming how many
+            // lines a GLONASS, SBAS or unknown record occupies.
+            let line = lines.find(|l| l.starts_with(prefix) && !l.starts_with(indent))?;
+            let Some(first) = parse_rinex_first_line(line, version, system) else {
+                continue;
+            };
+            let mut rows = [""; 7];
+            for row in &mut rows {
+                // Leave the next satellite in the iterator after a short block.
+                let Some(next) = lines.next_if(|s| s.starts_with(indent)) else {
+                    continue 'record;
+                };
+                *row = next;
+            }
+            return Some(RinexRecord {
+                first,
+                rows,
+                start: indent.len(),
+            });
+        }
     })
+}
+
+impl RinexRecord<'_> {
+    /// Row and field numbers are one-based, as in tables A6 and A14.
+    pub(super) fn field(&self, row: usize, column: usize) -> Option<f64> {
+        let begin = self.start + (column - 1) * 19;
+        parse_f64_field(self.rows[row - 1], begin, begin + 19)
+    }
+
+    pub(super) fn integer(&self, row: usize, column: usize) -> Option<u16> {
+        let value = self.field(row, column)?;
+        (value.fract() == 0.0 && (0.0..=u16::MAX as f64).contains(&value)).then_some(value as u16)
+    }
+
+    pub(super) fn clock_week(&self) -> u16 {
+        self.first.week
+    }
+
+    /// Internal Kepler elements, still on the record's native time scale.
+    /// Interpret accuracy, clock issue and transmission time per system.
+    pub(super) fn elements(&self) -> Option<Ephemeris> {
+        let first = self.first;
+        let toe = self.field(3, 1)?;
+        let eccentricity = self.field(2, 2)?;
+        let sqrt_a = self.field(2, 4)?;
+        if !(0.0..604_800.0).contains(&toe) || !(0.0..1.0).contains(&eccentricity) || sqrt_a <= 0.0
+        {
+            return None;
+        }
+        // The orbit week belongs to Toe. Toc may be in the adjacent week.
+        // Compare full epochs, using the time scale of this constellation.
+        let week = self.field(5, 3)?;
+        let week_number = week as u16;
+        let toc_to_toe =
+            (f64::from(week_number) - f64::from(first.week)) * 604_800.0 + toe - first.toc_sow;
+        Some(Ephemeris {
+            prn: first.prn,
+            week_number,
+            week_number_conflict: week != f64::from(week_number) || toc_to_toe.abs() >= 302_400.0,
+            toe,
+            toc: first.toc_sow,
+            sqrt_a,
+            eccentricity,
+            m0: self.field(1, 4)?,
+            omega: self.field(4, 3)?,
+            omega0: self.field(3, 3)?,
+            omega_dot: self.field(4, 4)?,
+            i0: self.field(4, 1)?,
+            i_dot: self.field(5, 1)?,
+            delta_n: self.field(1, 3)?,
+            cus: self.field(2, 3)?,
+            cuc: self.field(2, 1)?,
+            crs: self.field(1, 2)?,
+            crc: self.field(4, 2)?,
+            cis: self.field(3, 4)?,
+            cic: self.field(3, 2)?,
+            af0: first.af0,
+            af1: first.af1,
+            af2: first.af2,
+            tgd: self.field(6, 3)?,
+            iode: self.integer(1, 1)?.try_into().ok()?,
+            sv_health: self.integer(6, 2)?.try_into().ok()?,
+            ..Default::default()
+        })
+    }
+
+    fn gps(&self) -> Option<Ephemeris> {
+        let mut eph = self.elements()?;
+        if !(1..=32).contains(&eph.prn) || eph.sv_health > 63 {
+            return None;
+        }
+        eph.iodc = self.integer(6, 4)?;
+        eph.sv_accuracy = self.field(6, 1)?.round().clamp(0.0, u8::MAX as f64) as u8;
+        // A RINEX 2.10 record may end after transmission time.
+        eph.tow = (self.field(7, 1)? / 6.0)
+            .round()
+            .clamp(0.0, u32::MAX as f64) as u32;
+        Some(eph)
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
 struct RinexFirstLine {
     prn: u8,
-    toc_week: u16,
+    week: u16,
     toc_sow: f64,
     af0: f64,
     af1: f64,
     af2: f64,
 }
 
-fn parse_rinex_first_line(line: &str, version: f64) -> Option<RinexFirstLine> {
-    if version >= 3.0 {
-        if line.get(0..1)? != "G" {
-            return None;
-        }
-        let prn = parse_u8_field(line, 1, 3)?;
-        let year = parse_i32_field(line, 4, 8)?;
-        let month = parse_u32_field(line, 9, 11)?;
-        let day = parse_u32_field(line, 12, 14)?;
-        let hour = parse_u32_field(line, 15, 17)?;
-        let minute = parse_u32_field(line, 18, 20)?;
-        let second = parse_f64_field(line, 21, 23)?;
-        let clock = parse_rinex_float_fields(line, 23, 3)?;
-        let (toc_week, toc_sow) = gps_time_from_ymdhms(year, month, day, hour, minute, second)?;
-        Some(RinexFirstLine {
-            prn,
-            toc_week,
-            toc_sow,
-            af0: clock[0],
-            af1: clock[1],
-            af2: clock[2],
-        })
+fn parse_rinex_first_line(
+    line: &str,
+    version: f64,
+    system: Constellation,
+) -> Option<RinexFirstLine> {
+    let (prn, year, date_start, clock) = if version >= 3.0 {
+        (
+            parse_u8_field(line, 1, 3)?,
+            parse_i32_field(line, 4, 8)?,
+            9,
+            23,
+        )
     } else {
-        let prn = parse_u8_field(line, 0, 2)?;
-        let year = expand_rinex2_year(parse_i32_field(line, 3, 5)?);
-        let month = parse_u32_field(line, 6, 8)?;
-        let day = parse_u32_field(line, 9, 11)?;
-        let hour = parse_u32_field(line, 12, 14)?;
-        let minute = parse_u32_field(line, 15, 17)?;
-        let second = parse_f64_field(line, 18, 22)?;
-        let clock = parse_rinex_float_fields(line, 22, 3)?;
-        let (toc_week, toc_sow) = gps_time_from_ymdhms(year, month, day, hour, minute, second)?;
-        Some(RinexFirstLine {
-            prn,
-            toc_week,
-            toc_sow,
-            af0: clock[0],
-            af1: clock[1],
-            af2: clock[2],
-        })
-    }
-}
-
-fn parse_rinex_float_fields(line: &str, start: usize, count: usize) -> Option<Vec<f64>> {
-    (0..count)
-        .map(|idx| {
-            let begin = start + idx * 19;
-            parse_f64_field(line, begin, begin + 19)
-        })
-        .collect()
+        (
+            parse_u8_field(line, 0, 2)?,
+            expand_rinex2_year(parse_i32_field(line, 3, 5)?),
+            6,
+            22,
+        )
+    };
+    let date = |offset| parse_u32_field(line, date_start + offset, date_start + offset + 2);
+    let (week, toc_sow) = rinex_epoch(
+        year,
+        date(0)?,
+        date(3)?,
+        date(6)?,
+        date(9)?,
+        parse_f64_field(line, date_start + 12, clock)?,
+        system,
+    )?;
+    Some(RinexFirstLine {
+        prn,
+        week,
+        toc_sow,
+        af0: parse_f64_field(line, clock, clock + 19)?,
+        af1: parse_f64_field(line, clock + 19, clock + 38)?,
+        af2: parse_f64_field(line, clock + 38, clock + 57)?,
+    })
 }
 
 fn parse_f64_field(line: &str, start: usize, end: usize) -> Option<f64> {
@@ -273,6 +315,7 @@ fn parse_f64_field(line: &str, start: usize, end: usize) -> Option<f64> {
         .replace(['D', 'd'], "E")
         .parse::<f64>()
         .ok()
+        .filter(|v| v.is_finite())
 }
 
 fn parse_i32_field(line: &str, start: usize, end: usize) -> Option<i32> {
@@ -295,33 +338,37 @@ fn expand_rinex2_year(year: i32) -> i32 {
     }
 }
 
-fn gps_time_from_ymdhms(
+/// RINEX dates are already in the satellite system's time scale. There
+/// is no GPS–BDT offset to apply to the fields of a Cxx calendar date.
+fn rinex_epoch(
     year: i32,
     month: u32,
     day: u32,
     hour: u32,
     minute: u32,
     second: f64,
+    system: Constellation,
 ) -> Option<(u16, f64)> {
-    let last_day = match month {
-        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let last = match month {
+        2 if leap => 29,
         2 => 28,
         4 | 6 | 9 | 11 => 30,
         1..=12 => 31,
         _ => return None,
     };
-    if !(1..=last_day).contains(&day) || hour > 23 || minute > 59 || !(0.0..60.).contains(&second) {
+    if !(1..=last).contains(&day) || hour > 23 || minute > 59 || !(0.0..60.0).contains(&second) {
         return None;
     }
-    let days = days_from_civil(year, month, day);
-    let gps_epoch_days = days_from_civil(1980, 1, 6);
-    let gps_days = days - gps_epoch_days;
-    if gps_days < 0 {
-        return None;
-    }
-    let week_day = gps_days.rem_euclid(7) as f64;
-    let sow = week_day * 86_400.0 + hour as f64 * 3600.0 + minute as f64 * 60.0 + second;
-    Some((u16::try_from(gps_days / 7).ok()?, sow))
+    let epoch = match system {
+        Constellation::Gps => days_from_civil(1980, 1, 6),
+        Constellation::BeiDou => days_from_civil(2006, 1, 1),
+    };
+    let days = days_from_civil(year, month, day) - epoch;
+    let week = u16::try_from(days.div_euclid(7)).ok()?;
+    let sow =
+        days.rem_euclid(7) as f64 * 86_400.0 + hour as f64 * 3600.0 + minute as f64 * 60.0 + second;
+    Some((week, sow))
 }
 
 fn days_from_civil(year: i32, month: u32, day: u32) -> i64 {
@@ -880,10 +927,10 @@ GPSA   1.1176E-08  7.4506E-09 -5.9605E-08 -1.1921E-07    IONOSPHERIC CORR
     #[test]
     fn rinex_week_is_checked_against_the_gps_clock_date() {
         assert_eq!(
-            gps_time_from_ymdhms(2013, 4, 4, 0, 0, 0.0).expect("valid GPS epoch"),
+            rinex_epoch(2013, 4, 4, 0, 0, 0.0, Constellation::Gps).expect("valid GPS epoch"),
             (1734, 345_600.0)
         );
-        assert!(gps_time_from_ymdhms(2013, 2, 29, 0, 0, 0.).is_none());
+        assert!(rinex_epoch(2013, 2, 29, 0, 0, 0., Constellation::Gps).is_none());
         let historic =
             rinex2_single_ephemeris_fixture().replace("0.173400000000D+04", "0.071000000000D+04");
         assert!(parse_rinex_ephemeris_catalog(&historic)[&1][0].week_number_conflict);
