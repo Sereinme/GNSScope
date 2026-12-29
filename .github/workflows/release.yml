@@ -241,6 +241,7 @@ jobs:
           python -B scripts/check-release-smoke.py --binary "$installed/GNSScope.exe" --upgrade-stage prepare --output-dir "$env:RUNNER_TEMP/upgrade-windows"
       - name: Verify Windows installer metadata and payload
         shell: pwsh
+        timeout-minutes: 5
         run: |
           $setup = Get-ChildItem target/release/dist/*-setup.exe
           if ($setup.Name -ne "GNSScope-v$env:GNSSCOPE_VERSION-windows-x86_64-setup.exe") { throw 'Installer name mismatch' }
@@ -262,6 +263,7 @@ jobs:
           $installed = Join-Path $env:RUNNER_TEMP 'installed'
           $process = Start-Process -FilePath $setup.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/TASKS=desktopicon',"/DIR=$installed" -PassThru -Wait
           if ($process.ExitCode -ne 0) { throw "Silent install exited $($process.ExitCode)" }
+          if (Get-Process GNSScope -ErrorAction SilentlyContinue) { throw 'Ordinary silent deployment launched GNSScope' }
           $installedExe = Join-Path $installed 'GNSScope.exe'
           if (-not (Test-Path $installedExe)) { throw 'Silent install did not place GNSScope.exe' }
           if (-not (Test-Path (Join-Path $installed 'unins000.dat'))) { throw 'Missing Inno Setup update marker' }
@@ -275,6 +277,12 @@ jobs:
             Write-Host "$folder shortcut targets the installed application and its first icon"
           }
           python -B scripts/check-release-smoke.py --binary $installedExe --upgrade-stage verify --output-dir "$env:RUNNER_TEMP/upgrade-windows"
+      - name: Verify automatic Windows updates from 0.8.7 and the current updater
+        timeout-minutes: 8
+        shell: pwsh
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
+        run: ./scripts/check-windows-update.ps1
       - name: Run Windows release smoke (headless)
         # Headless --snap needs no interactive desktop; Rune selects the software WARP
         # adapter when the runner exposes no display GPU.
@@ -286,19 +294,22 @@ jobs:
       - name: Verify Windows title bars and live window icons
         shell: pwsh
         run: |
+          $failed = @()
           foreach ($kind in 'check', 'installed') {
             python -X utf8 -B scripts/check-windows-frame.py --binary "$env:RUNNER_TEMP/$kind/GNSScope.exe" --output-dir "$env:RUNNER_TEMP/windows-frame/$kind"
-            if ($LASTEXITCODE -ne 0) { throw "Windows frame verification failed for $kind" }
+            if ($LASTEXITCODE -ne 0) { $failed += $kind }
           }
+          if ($failed.Count) { throw "Windows frame verification failed for $failed" }
       - name: Save candidate title bar evidence
-        if: always() && github.event_name == 'workflow_dispatch'
+        if: always() && (github.event_name == 'workflow_dispatch' || failure())
         uses: actions/upload-artifact@v4
         with:
           name: windows-frame
           path: |
             ${{ runner.temp }}/windows-frame/*/*.png
             ${{ runner.temp }}/windows-frame/*/*.json
-            ${{ runner.temp }}/windows-frame/*/window.log
+            ${{ runner.temp }}/windows-frame/*/actions-*.jsonl
+            ${{ runner.temp }}/windows-frame/*/window-*.log
           retention-days: 7
       - uses: actions/upload-artifact@v4
         with:

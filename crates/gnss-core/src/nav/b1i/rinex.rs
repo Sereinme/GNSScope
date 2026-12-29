@@ -93,7 +93,8 @@ impl RinexEphemeris {
         };
         let accuracy_m = record.field(6, 1)?;
         e.iodc = record.integer(7, 2)?;
-        if e.sv_health > 1
+        if e.week_number_conflict
+            || e.sv_health > 1
             || e.iode > 31
             || e.iodc > 31
             || e.eccentricity >= 0.1

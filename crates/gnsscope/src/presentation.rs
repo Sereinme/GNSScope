@@ -1,5 +1,5 @@
 //! Native dispatch to first observed presentation of a workbench change.
-//! Rune 17fec8d window/host/draw.rs calls drawn_with_present (encoded),
+//! Rune's window/host/draw/frame.rs calls drawn_with_present (encoded),
 //! inspect_frame (drawn), then push_and_drain (presented, in submit order).
 use crate::{Page, Selection, State, workspace::Side};
 use std::{

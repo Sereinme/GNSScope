@@ -15,8 +15,7 @@ pub(super) fn tabs(state: &State, run: &Run, t: Theme) -> El {
     let mut tabs = segment_bar(t)
         .key("inspector-tabs")
         .role("tablist")
-        .label(language.choose("Right dock", "右侧栏"))
-        .focus_group();
+        .label(language.choose("Right dock", "右侧栏"));
     for (configuration, key, name) in [
         (
             false,
@@ -30,10 +29,8 @@ pub(super) fn tabs(state: &State, run: &Run, t: Theme) -> El {
         ),
     ] {
         let active = configuration == inspector.configuration;
-        let tab = text_segment(t, "inspector-tabs", key, name, active)
-            .role("tab")
-            .focus_selected(active);
-        tabs = tabs.child(activate_button(tab, move |s, _| {
+        let tab = text_segment(t, "inspector-tabs", key, name, active).role("tab");
+        tabs = tabs.child(activate_choice(tab, move |s, _| {
             s.diagnostics.inspector.configuration = configuration;
         }));
     }
@@ -422,7 +419,33 @@ fn position(l: Language, telem: &Telemetry, t: Theme) -> El {
         millis(fix.and_then(|fix| fix.age_ms.or(telem.pvt_age_ms))),
     ));
     if let Some(fix) = fix {
+        let time = crate::workbench::fix_time::FixTime::at(Some(telem));
         card = card
+            .child(value_row(
+                t,
+                "inspector-gps-week",
+                l.choose("GPS week", "GPS 周"),
+                time.week,
+            ))
+            .child(value_row(
+                t,
+                "inspector-gps-sow",
+                l.choose("GPS SOW", "GPS 周内秒"),
+                time.sow,
+            ))
+            .child(
+                row()
+                    .center_y()
+                    .gap(RELATED_GAP)
+                    .child(literal("UTC", SECONDARY, t.muted))
+                    .child(
+                        literal(time.utc, UI_DETAIL.features("'tnum' 1"), t.ink)
+                            .key("inspector-utc")
+                            .grow(1.)
+                            .align(Align::End)
+                            .help(time.help),
+                    ),
+            )
             .child(value_row(
                 t,
                 "inspector-latitude",
@@ -572,10 +595,15 @@ fn measurements() -> El {
     col().gap(6.).px(RELATED_GAP).min_w(0.)
 }
 
-fn provider_rows(t: Theme, key: &'static str, rows: Vec<(String, String)>) -> El {
+fn provider_rows(
+    t: Theme,
+    key: &'static str,
+    rows: impl IntoIterator<Item = impl Into<context::Readout>>,
+) -> El {
     rows.into_iter()
         .enumerate()
-        .fold(measurements(), |group, (i, (name, value))| {
+        .fold(measurements(), |group, (i, item)| {
+            let context::Readout { name, value, prn } = item.into();
             let row_key = format!("{key}-{i}");
             let readout = if key == "inspector-interval"
                 && let Some((coordinate, measurement)) = value.split_once("  ·  ")
@@ -597,7 +625,8 @@ fn provider_rows(t: Theme, key: &'static str, rows: Vec<(String, String)>) -> El
                             .align(Align::End),
                     )
             } else {
-                value_row(t, row_key, &name, value)
+                let ink = prn.map_or(t.ink, |prn| satellite_color(prn, t));
+                value_row(Theme { ink, ..t }, row_key, &name, value)
             };
             group.child(readout)
         })

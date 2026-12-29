@@ -18,6 +18,8 @@ pub struct Ephemeris {
     pub week_number: u16,
     /// True when `week_number` came from the 10-bit GPS navigation field.
     pub week_number_is_truncated: bool,
+    /// Inconsistent RINEX week and clock date. Do not use this orbit to date a fix.
+    pub week_number_conflict: bool,
     /// Time of ephemeris (GPS seconds of week).
     pub toe: f64,
     /// Time of clock (GPS seconds of week).
@@ -49,7 +51,7 @@ pub struct Ephemeris {
     pub iodc: u16, // Issue of Data, Clock
     pub sv_accuracy: u8,
     pub sv_health: u8,
-    /// TOW of the subframe (count), ×6 s = transmit time of subframe start.
+    /// LNAV subframe 1 HOW (next subframe start, in 6 s counts), or RINEX transmission time.
     pub tow: u32,
 }
 
@@ -205,9 +207,16 @@ impl RinexRecord<'_> {
         {
             return None;
         }
+        // The orbit week belongs to Toe. Toc may be in the adjacent week.
+        // Compare full epochs, using the time scale of this constellation.
+        let week = self.field(5, 3)?;
+        let week_number = week as u16;
+        let toc_to_toe =
+            (f64::from(week_number) - f64::from(first.week)) * 604_800.0 + toe - first.toc_sow;
         Some(Ephemeris {
             prn: first.prn,
-            week_number: self.integer(5, 3)?,
+            week_number,
+            week_number_conflict: week != f64::from(week_number) || toc_to_toe.abs() >= 302_400.0,
             toe,
             toc: first.toc_sow,
             sqrt_a,
@@ -497,7 +506,6 @@ pub fn parse_subframe2(e: &mut Ephemeris, words: &[NavWord]) -> bool {
     e.cus = r.read_i(211, 16) as f64 * P2_29;
     e.sqrt_a = r.read_segments_u(&[(227, 8), (241, 24)]) as f64 * P2_19;
     e.toe = r.read_u(271, 16) as f64 * 16.0;
-    e.tow = r.read_u(31, 17) as u32;
     true
 }
 
@@ -520,7 +528,6 @@ pub fn parse_subframe3(e: &mut Ephemeris, words: &[NavWord]) -> bool {
     e.omega = r.read_segments_i(&[(197, 8), (211, 24)]) as f64 * PI_P2_31;
     e.omega_dot = r.read_i(241, 24) as f64 * PI_P2_43;
     e.i_dot = r.read_i(279, 14) as f64 * PI_P2_43;
-    e.tow = r.read_u(31, 17) as u32;
     // Validate IODC low 8 bits == IODE
     (e.iodc & 0xFF) as u8 == e.iode
 }
@@ -624,7 +631,7 @@ pub fn ephemeris_catalog_from_map(map: &EphemerisMap) -> EphemerisCatalog {
         .collect()
 }
 
-fn ephemeris_candidate_is_usable(
+pub(crate) fn ephemeris_candidate_is_usable(
     eph: &Ephemeris,
     transmit_time_sow: f64,
     config: &EphemerisSelectionConfig,
@@ -760,6 +767,27 @@ mod tests {
     }
 
     #[test]
+    fn orbit_subframes_keep_the_how_of_the_week_number() {
+        let mut words = [NavWord {
+            raw: 0,
+            raw_parity: 0,
+            parity_ok: true,
+        }; 10];
+        set_u(&mut words, 50, 3, 1);
+        set_u(&mut words, 31, 17, 100796);
+        set_u(&mut words, 61, 10, 1023);
+        let mut eph = parse_subframe1(&words, 1).unwrap();
+        set_u(&mut words, 61, 10, 0);
+        set_u(&mut words, 50, 3, 2);
+        set_u(&mut words, 31, 17, 2);
+        assert!(parse_subframe2(&mut eph, &words));
+        set_u(&mut words, 50, 3, 3);
+        set_u(&mut words, 31, 17, 3);
+        assert!(parse_subframe3(&mut eph, &words));
+        assert_eq!((eph.week_number, eph.tow), (1023, 100796));
+    }
+
+    #[test]
     fn test_parse_iono_requires_subframe4_page18() {
         let mut words = [NavWord {
             raw: 0,
@@ -844,6 +872,7 @@ GPSA   1.1176E-08  7.4506E-09 -5.9605E-08 -1.1921E-07    IONOSPHERIC CORR
         let eph = &prn1[0];
         assert_eq!(eph.prn, 1);
         assert_eq!(eph.week_number, 1734);
+        assert!(!eph.week_number_conflict);
         assert!((eph.toe - 345_600.0).abs() < 1e-9);
         assert!((eph.toc - 345_600.0).abs() < 1e-9);
         assert_eq!(eph.iode, 66);
@@ -896,11 +925,20 @@ GPSA   1.1176E-08  7.4506E-09 -5.9605E-08 -1.1921E-07    IONOSPHERIC CORR
     }
 
     #[test]
-    fn test_gps_sow_from_ymdhms_for_cttc_nav_epoch() {
+    fn rinex_week_is_checked_against_the_gps_clock_date() {
         assert_eq!(
             rinex_epoch(2013, 4, 4, 0, 0, 0.0, Constellation::Gps).expect("valid GPS epoch"),
             (1734, 345_600.0)
         );
+        assert!(rinex_epoch(2013, 2, 29, 0, 0, 0., Constellation::Gps).is_none());
+        let historic =
+            rinex2_single_ephemeris_fixture().replace("0.173400000000D+04", "0.071000000000D+04");
+        assert!(parse_rinex_ephemeris_catalog(&historic)[&1][0].week_number_conflict);
+        let rollover = rinex2_single_ephemeris_fixture()
+            .replace("13  4  4  0  0", "13  4  6 23 59")
+            .replace("0.173400000000D+04", "0.173500000000D+04")
+            .replace("0.345600000000D+06", "0.000000000000D+00");
+        assert!(!parse_rinex_ephemeris_catalog(&rollover)[&1][0].week_number_conflict);
     }
 
     #[test]

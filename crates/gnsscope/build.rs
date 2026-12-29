@@ -14,6 +14,9 @@ fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let compiler = env::var_os("RC").map(Command::new);
     let (mut rc, resource) = if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        // Restoring the tracking view in Rune's headless host exceeds MSVC's
+        // default 1 MiB main stack. Reserve 8 MiB and keep demand commitment.
+        println!("cargo::rustc-link-arg-bin=gnsscope=/STACK:8388608");
         // rc.exe belongs to the Windows SDK, outside the MSVC compiler directory.
         let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap();
         let mut rc = compiler

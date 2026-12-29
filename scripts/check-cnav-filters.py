@@ -17,10 +17,11 @@ def audit(app, recording, band, truth=None):
     fifth = band == 'l5'
     app.run('english', ['language-en'], settings=True)
     ui.create(app, recording, band, 1)
+    layout = app.run('layout', ['record-1', ui.wait('replay-view-1'), 'copy-config'], close=False)['final']
     baseline = ui.read_csv(app.root/band/'epochs.csv')
     output = app.root/'filters'/'filtered.csv'
     views = app.run('filters', ['record-1', ui.wait('replay-view-1'), 'copy-config',
-                                dict(type='scroll', x=1670, y=620, dy=-1600), 'config-hatch', 'config-kalman',
+                                ui.reveal_setting(layout, 'config-hatch'), 'config-hatch', 'config-kalman',
                                 'start-analysis', ui.wait('record-2'), 'record-2', ui.wait('replay-view-2'),
                                 ui.wait('l2c-diagnostics'), 'l2c-last', 'l2c-export', ui.dialog(output)])
     cfg = json.loads(ui.table(app.db)[2]['settings'])

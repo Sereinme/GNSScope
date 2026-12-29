@@ -27,12 +27,29 @@ fn gps_uses_four_column_indent_and_preserves_glued_signs() {
     let catalog = parse_rinex_ephemeris_catalog(&format!("{HEADER}{GPS}"));
     let e = &catalog[&1][0];
     assert_eq!((e.week_number, e.toe, e.toc), (2253, 172800., 172800.));
+    assert!(!e.week_number_conflict);
     assert_eq!((e.af0, e.af1, e.tgd), (-1e-4, 2e-12, -8.3e-9));
     assert_eq!((e.iode, e.iodc, e.sv_health, e.tow), (12, 268, 0, 27603));
     assert_eq!(
         (e.sqrt_a, e.crs, e.m0, e.omega_dot),
         (5153.5, -128., -0.75, -8.1e-9)
     );
+}
+
+#[test]
+fn mixed_records_keep_gps_week_conflicts_separate_from_bdt() {
+    // The GPS fix can retain its position and time of week even if the
+    // navigation record cannot establish a calendar date.
+    for week in ["2.252000000000D+03", "2.253500000000D+03"] {
+        let bad = GPS.replace("2.253000000000D+03", week);
+        let file = format!("{HEADER}{bad}{BDS}{GPS}");
+        let gps = parse_rinex_ephemeris_catalog(&file);
+        assert_eq!(gps[&1].len(), 2);
+        assert!(gps[&1][0].week_number_conflict);
+        assert!(!gps[&1][1].week_number_conflict);
+        let bds = parse_rinex_catalog(&file);
+        assert_eq!(bds[&SignalKey::b1i(1).unwrap()][0].reference(), bdt());
+    }
 }
 
 #[test]
@@ -261,6 +278,7 @@ fn malformed_records_are_isolated_without_converting_bad_health_to_healthy() {
         BDS.replace("C01", "C64"),
         BDS.replace("03 14", "02 29"),
         BDS.replace("8.970000000000D+02", "8.960000000000D+02"),
+        BDS.replace("8.970000000000D+02", "8.975000000000D+02"),
         BDS.replace("0.000000000000D+00-5.", "0.100000000000D+00-5."),
         BDS.replace("2.000000000000D+00-", "3.200000000000D+01-"),
         BDS.replace("3.000000000000D+00", "3.200000000000D+01"),

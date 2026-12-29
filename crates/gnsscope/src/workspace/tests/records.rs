@@ -284,6 +284,146 @@ fn long_project_list_stays_in_the_dock_and_keyboard_reaches_the_last_item() {
 }
 
 #[test]
+fn new_analysis_keeps_unsubmitted_edits_and_clear_only_discards_the_selected_draft() {
+    use crate::config::{Field, Signal};
+    let (db, [a, _, _]) = library();
+    let mut state = restart(&db);
+    state.test_open_replay(a);
+    state.queue.push_back((Source::Demo, demo::settings()));
+    let mut rt = runtime_state((1568., 900.), state);
+    send(&mut rt, Key::Command('o'));
+    rt.resolve_file_dialog(None).unwrap();
+    frame(&mut rt);
+    assert_eq!(rt.state.completed_run_id(), Some(a));
+    send(&mut rt, Key::Command('n'));
+    assert_eq!(rt.presented_focus_key(), Some("choose-data"));
+    assert!(rt.state.unfinished.is_empty());
+    // Invalid text in another receiver must survive even without a file.
+    let prn = Field::Prn as usize;
+    rt.update(move |s, _| {
+        s.draft.select_signal(Signal::L1c);
+        s.draft.inputs[prn] = rune::TextEdit::new("3,10,");
+        s.draft.select_signal(Signal::L1);
+    });
+    tap(&mut rt, "new-analysis");
+    assert_eq!(rt.state.unfinished.len(), 1);
+    activate_key(&mut rt, "choose-data", Key::Enter);
+    rt.resolve_file_dialog(Some("test-recording.iq".into()))
+        .unwrap();
+    frame(&mut rt);
+    rt.update(|s, _| s.draft_error = Some("Unfinished".into()));
+    send(&mut rt, Key::Command('n'));
+    assert!(rt.state.draft_path.is_none() && rt.state.draft_error.is_none());
+    assert_eq!(rt.state.unfinished.len(), 2);
+    assert_eq!(
+        find(&rt, None, "unfinished-name").text.as_deref(),
+        Some("test-recording.iq")
+    );
+    tap(&mut rt, "next-draft");
+    tap(&mut rt, "resume-draft");
+    tap(&mut rt, "signal-l1c");
+    assert_eq!(rt.state.draft.inputs[prn].text, "3,10,");
+    tap(&mut rt, "resume-draft");
+    assert_eq!(rt.state.draft_error.as_deref(), Some("Unfinished"));
+    activate_key(&mut rt, "clear-draft", Key::Enter);
+    assert_eq!(rt.presented_focus_key(), Some("clear-draft-cancel"));
+    assert!(find(&rt, None, "open-iq").inert);
+    send(&mut rt, Key::Escape);
+    assert_eq!(rt.presented_focus_key(), Some("clear-draft"));
+    assert_eq!(
+        rt.state.draft_path.as_deref(),
+        Some(Path::new("test-recording.iq"))
+    );
+    tap(&mut rt, "clear-draft");
+    tap(&mut rt, "clear-draft-confirm");
+    assert_eq!(rt.presented_focus_key(), Some("choose-data"));
+    assert!(rt.state.draft_path.is_none() && rt.state.draft_error.is_none());
+    assert!(!find(&rt, None, "start-analysis").focusable);
+    assert_eq!(rt.state.unfinished.len(), 1);
+    tap(&mut rt, "clear-draft");
+    tap(&mut rt, "clear-draft-confirm");
+    assert!(rt.state.unfinished.is_empty() && rt.find("resume-draft").is_none());
+    assert_eq!(rt.state.queue.len(), 1);
+    assert_eq!(db.records().unwrap().len(), 3);
+}
+
+#[test]
+fn replacing_a_recording_can_be_cancelled_or_reset_without_discarding_the_file() {
+    use crate::config::{Field, Signal};
+    for (size, picker) in [((540., 520.), "open-iq"), ((1568., 900.), "choose-data")] {
+        let mut rt = runtime_state(size, preview());
+        send(&mut rt, Key::Command('n'));
+        activate_key(&mut rt, picker, Key::Enter);
+        rt.resolve_file_dialog(Some("one.iq".into())).unwrap();
+        frame(&mut rt);
+        tap(&mut rt, "signal-l5");
+        rt.update(|s, _| {
+            s.draft.options.l5_health_policy = crate::config::L5Policy::Research;
+            s.draft.inputs[Field::Prn as usize] = rune::TextEdit::new("25");
+        });
+        activate_key(&mut rt, "open-iq", Key::Enter);
+        rt.resolve_file_dialog(None).unwrap();
+        frame(&mut rt);
+        assert_eq!(rt.presented_focus_key(), Some("open-iq"));
+        assert_eq!(rt.state.draft_path.as_deref(), Some(Path::new("one.iq")));
+        assert!(!rt.state.draft.options.l5_health_policy.strict());
+        assert_eq!(rt.state.draft.inputs[Field::Prn as usize].text, "25");
+        send(&mut rt, Key::Command('o'));
+        rt.resolve_file_dialog(Some("two.iq".into())).unwrap();
+        frame(&mut rt);
+        assert!(rt.state.draft.options.l5_health_policy.strict());
+        assert_eq!(rt.state.draft.inputs[Field::Prn as usize].text, "25");
+        tap(&mut rt, "preset-recording");
+        assert_eq!(rt.state.draft_path.as_deref(), Some(Path::new("two.iq")));
+        assert_eq!(rt.state.draft.options.signal, Signal::L1);
+        tap(&mut rt, "clear-draft");
+        tap(&mut rt, "clear-draft-confirm");
+        assert_eq!(rt.presented_focus_key(), Some(picker));
+        assert!(rt.state.draft_path.is_none() && rt.state.unfinished.is_empty());
+    }
+}
+
+#[test]
+fn invalid_recording_cannot_change_a_running_job_or_its_saved_queue() {
+    let dir = tempfile::tempdir().unwrap();
+    for (size, path) in [
+        ((540., 520.), dir.path().join("missing.iq")),
+        ((1568., 900.), dir.path().to_owned()),
+    ] {
+        let (db, _) = library();
+        let mut s = restart(&db);
+        s.status = crate::Status::Running;
+        s.source = Some(Source::Zero);
+        s.ui.language = preferences::Language::Chinese;
+        assert!(s.start(Source::Demo, demo::settings()));
+        let pending = db.preference("pending").unwrap().unwrap();
+        let queue = s.queue.clone();
+        let mut rt = runtime_state(size, s);
+        send(&mut rt, Key::Command('n'));
+        send(&mut rt, Key::Command('o'));
+        rt.resolve_file_dialog(Some(path.clone())).unwrap();
+        frame(&mut rt);
+        for (button, message) in [
+            ("start-analysis", "draft-error"),
+            ("launch-file", "recording-check-error"),
+        ] {
+            let control = find(&rt, None, button);
+            assert!(!control.focusable);
+            let error = find(&rt, None, message).text.unwrap();
+            assert!(error.contains("录制文件"), "{error}");
+            tap_element(&mut rt, &control);
+            assert!(rt.state.draft_error.is_none());
+            assert_eq!(rt.state.draft_path.as_ref(), Some(&path));
+            assert!(rt.state.busy() && rt.state.source == Some(Source::Zero));
+            assert_eq!(rt.state.queue, queue);
+            assert_eq!(db.preference("pending").unwrap().as_ref(), Some(&pending));
+            assert_eq!(db.records().unwrap().len(), 3);
+            tap(&mut rt, "nav-config");
+        }
+    }
+}
+
+#[test]
 fn queued_draft_has_one_copy_action_and_one_file_picker_in_each_layout() {
     let toggle_config = |rt: &mut Runtime<State>| {
         tap(rt, "nav-config");
@@ -314,7 +454,8 @@ fn queued_draft_has_one_copy_action_and_one_file_picker_in_each_layout() {
         assert!(rt.find("open-iq").is_some() && rt.find("choose-data").is_none());
         assert!(rt.find("start-analysis").is_some() && rt.find("launch-file").is_none());
         toggle_config(&mut rt);
-        assert!(rt.find("choose-data").is_some() && rt.find("open-iq").is_none());
+        assert!(rt.find("open-iq").is_some() && rt.find("choose-data").is_none());
+        assert!(rt.find("clear-draft").is_some());
         assert!(rt.find("launch-file").is_some() && rt.find("start-analysis").is_none());
     }
 }

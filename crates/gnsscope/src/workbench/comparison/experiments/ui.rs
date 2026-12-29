@@ -125,7 +125,12 @@ fn history(s: &State, t: Theme) -> El {
                 }
             }));
     }
-    let mut signals = segment_bar(t).flex_wrap();
+    let mut signals = segment_bar(t)
+        .key("experiments-filter")
+        .role("radiogroup")
+        .label(l.choose("Filter by signal", "按信号筛选"))
+        .min_w(0.)
+        .flex_wrap();
     for (filter, key, title) in [
         (None, "all", l.choose("All GPS", "全部 GPS")),
         (Some(Signal::L1), "l1", "L1 C/A"),
@@ -140,11 +145,12 @@ fn history(s: &State, t: Theme) -> El {
             title,
             active,
         )
+        .role("radio")
         .help(l.choose(
             "Filter completed runs by GPS signal and stored component",
             "按 GPS 信号及已存分量筛选已完成运行",
         ));
-        signals = signals.child(activate_button(item, move |s, _| {
+        signals = signals.child(activate_choice(item, move |s, _| {
             s.experiments.signal_filter = filter;
             s.experiments.page = 0
         }));
@@ -158,7 +164,7 @@ fn history(s: &State, t: Theme) -> El {
                 )
                 .child(literal(format!("{} / {LIMIT}", p.ids.len()), MONO, t.muted)),
         )
-        .child(signals)
+        .child(line().child(signals))
         .child(search)
         .child(divider(t));
     let mut runs = col().gap(ITEM_GAP);
@@ -263,6 +269,71 @@ fn stationary(s: &mut State) {
     e.input = Input::Static(p);
     refresh(s, false)
 }
+fn time_basis(s: &State, t: Theme) -> El {
+    let l = s.ui.language;
+    let p = &s.experiments.prefs;
+    let elapsed = l.choose("Elapsed · s", "录制时间 · s");
+    let title = l.choose("Time basis", "时间基准");
+    if s.records
+        .iter()
+        .any(|r| r.settings.l5() && p.ids.contains(&r.id))
+    {
+        return col()
+            .gap(ITEM_GAP)
+            .child(
+                line()
+                    .key("experiments-time-readout")
+                    .child(Icon::Clock.draw(14., t.muted))
+                    .child(literal(title, UI_DETAIL, t.muted))
+                    .child(literal(elapsed, NAV_DETAIL, t.ink)),
+            )
+            .child(
+                literal(
+                    l.choose(
+                        "L5 · File time only. No shared clock or dual-frequency fix.",
+                        "L5 仅按录制时间并排查看。未验证共钟，不做双频解算。",
+                    ),
+                    UI_DETAIL,
+                    t.muted,
+                )
+                .key("l5-relative-only")
+                .wrap(),
+            );
+    }
+    let mut modes = segment_bar(t)
+        .key("experiments-time")
+        .role("radiogroup")
+        .label(title)
+        .flex_wrap();
+    for (gps, key, icon, name) in [
+        (false, "experiments-elapsed", Icon::Clock, elapsed),
+        (
+            true,
+            "experiments-gps",
+            Icon::Globe,
+            l.choose("GPS · s since epoch", "GPS 起算秒 · s"),
+        ),
+    ] {
+        let active = p.gps == gps;
+        let ink = if active { t.ink } else { t.muted };
+        let item = controls::segment_target(t)
+            .role("radio")
+            .label(name)
+            .child(icon.draw(14., ink))
+            .child(literal(name, NAV_DETAIL, ink).group_color(t.ink));
+        modes = modes.child(activate_choice(
+            controls::sliding(item, t, "experiments-time", key, active),
+            move |s, _| {
+                if s.experiments.prefs.gps != gps {
+                    s.experiments.prefs.gps = gps;
+                    reset(s)
+                }
+            },
+        ));
+    }
+    line().child(modes)
+}
+
 fn controls(s: &State, t: Theme) -> El {
     let l = s.ui.language;
     let e = &s.experiments;
@@ -332,58 +403,7 @@ fn controls(s: &State, t: Theme) -> El {
         ).wrap())
     }
     block = block.child(baseline);
-    let mut modes = segment_bar(t).flex_wrap();
-    let l5 = s
-        .records
-        .iter()
-        .any(|r| r.settings.l5() && p.ids.contains(&r.id));
-    for (gps, key, icon, title) in [
-        (
-            false,
-            "experiments-elapsed",
-            Icon::Clock,
-            l.choose("Elapsed · s", "录制时间 · s"),
-        ),
-        (
-            true,
-            "experiments-gps",
-            Icon::Globe,
-            l.choose("GPS · s since epoch", "GPS 起算秒 · s"),
-        ),
-    ] {
-        if gps && l5 {
-            modes = modes.child(
-                literal(
-                    l.choose(
-                        "L5 · File time only. No shared clock or dual-frequency fix.",
-                        "L5 仅按录制时间并排查看。未验证共钟，不做双频解算。",
-                    ),
-                    UI_DETAIL,
-                    t.muted,
-                )
-                .key("l5-relative-only")
-                .wrap(),
-            );
-            continue;
-        }
-        let active = p.gps == gps;
-        let ink = if active { t.ink } else { t.muted };
-        let item = crate::workbench::controls::segment_target(t)
-            .label(title)
-            .help(title)
-            .child(icon.draw(14., ink))
-            .child(literal(title, NAV_DETAIL, ink).group_color(t.ink));
-        modes = modes.child(activate_button(
-            crate::workbench::controls::sliding(item, t, "experiments-time", key, active),
-            move |s, _| {
-                if s.experiments.prefs.gps != gps {
-                    s.experiments.prefs.gps = gps;
-                    reset(s)
-                }
-            },
-        ));
-    }
-    let mut timing = col().gap(ITEM_GAP).child(modes).child(
+    let mut timing = col().gap(ITEM_GAP).child(time_basis(s, t)).child(
         line()
             .child(input(
                 s,
@@ -730,6 +750,20 @@ mod tests {
     }
 
     #[test]
+    fn comparison_translates_both_encoding_names() {
+        let mut base = record(1, Signal::L1, 4_000_000);
+        base.source = Source::Demo;
+        let mut other = record(2, Signal::L1, 4_000_000);
+        other.source = Source::File {
+            path: "Settings".into(),
+            format: gnss_core::io::IqFormat::RealInt8,
+        };
+        let changes = summary::differences(&base, &other, Language::Chinese);
+        assert_eq!(changes.len(), 1);
+        assert!(changes[0].contains("模拟观测量 → Int8 仅 I 路"));
+    }
+
+    #[test]
     fn profile_only_changes_appear_in_the_correct_tracking_units() {
         use crate::config::ProfileGrid;
         for (signal, grid, expected) in [
@@ -900,6 +934,8 @@ mod tests {
                         size,
                         Env::default(),
                     );
+                    // The first layout reports the scroll pane's actual width.
+                    rt.frame(0.2);
                     rt.frame(0.2);
                     let elements = rt.elements();
                     let find = |key: &str| {
@@ -930,11 +966,47 @@ mod tests {
                         let chip = find(&format!("experiments-origin-1-{kind}"));
                         assert!(chip.focusable && !chip.text_cut);
                     }
-                    assert!(
-                        !elements
-                            .iter()
-                            .any(|e| e.key.as_deref() == Some("experiments-gps"))
-                    );
+                    let basis = find("experiments-time-readout");
+                    assert!(!basis.focusable && basis.role != "radio");
+                    assert!(elements.iter().any(|e| e.path.starts_with(&basis.path)
+                        && e.text.as_deref()
+                            == Some(language.choose("Elapsed · s", "录制时间 · s"))
+                        && !e.text_cut));
+                    assert!(!elements.iter().any(|e| matches!(
+                        e.key.as_deref(),
+                        Some("experiments-time" | "experiments-gps" | "experiments-elapsed")
+                    )));
+                    let first = find("experiments-columns-1");
+                    let second = find("experiments-columns-2");
+                    if size.0 == 540. {
+                        assert!(second.rect[1] > find("experiments-stat-1-16").rect[1]);
+                    } else {
+                        assert!(
+                            second.rect[0] > first.rect[0],
+                            "{:?} {:?}",
+                            first.rect,
+                            second.rect
+                        );
+                        assert_eq!(second.rect[1], first.rect[1]);
+                        for i in 0..report::STATS {
+                            let y = |id| find(&format!("experiments-stat-{id}-{i}")).rect[1];
+                            assert_eq!(y(1), y(2));
+                        }
+                    }
+                    for id in [1, 2] {
+                        let head = find(&format!("experiments-columns-{id}"));
+                        let row = |i| find(&format!("experiments-stat-{id}-{i}"));
+                        assert_ne!(row(0).fill, row(1).fill);
+                        for i in 0..report::STATS {
+                            let item = row(i);
+                            assert_eq!((item.rect[0], item.rect[2]), (head.rect[0], head.rect[2]));
+                            assert!(
+                                !elements
+                                    .iter()
+                                    .any(|e| e.path.starts_with(&item.path) && e.text_cut)
+                            );
+                        }
+                    }
                     let only = find("l5-relative-only");
                     assert!(
                         only.text.as_deref().is_some_and(|t| t.contains(if zh {
@@ -953,6 +1025,10 @@ mod tests {
                             .any(|e| e.key.as_deref() == Some("experiments-v01-2"))
                     );
                     let prn = find("experiments-prn-28");
+                    for key in ["experiments-component-cm", "experiments-component-cm-cl"] {
+                        let help = find(key).help.as_deref().unwrap();
+                        assert!(help.contains(language.choose("CL C/N₀", "CL 载噪比")));
+                    }
                     assert!(prn.focusable, "PRN chip focusable at {size:?}");
                     assert_eq!(prn.radius, CONTROL_RADIUS, "PRN chip radius at {size:?}");
                     assert_ne!(
@@ -977,6 +1053,47 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn comparison_only_updates_the_filter_or_time_basis_on_confirmation() {
+        use rune::{Key, KeyEvent};
+        let size = (540., 520.);
+        let mut s = fixture(size, Language::English, Scheme::Dark);
+        s.records[0] = record(1, Signal::L1, 4_000_000);
+        s.experiments.report = None;
+        let mut rt = Runtime::new(s, crate::workbench::view, size, Env::new(true, 2.));
+        rt.on_key = Some(crate::actions::on_key);
+        rt.set_full_keyboard_access(true);
+        rt.frame(0.25);
+        let send = |rt: &mut Runtime<State>, key| {
+            let event = KeyEvent {
+                key,
+                mods: Default::default(),
+            };
+            rt.key(event.clone());
+            rt.key_up(event);
+            rt.frame(0.25);
+        };
+        rt.update(|_, tx| tx.focus("experiments-filter-all", true));
+        rt.frame(0.25);
+        send(&mut rt, Key::End);
+        assert_eq!(rt.presented_focus_key(), Some("experiments-filter-l5"));
+        assert_eq!(rt.state.experiments.signal_filter, None);
+        send(&mut rt, Key::Text(" ".into()));
+        assert_eq!(rt.state.experiments.signal_filter, Some(Signal::L5));
+        assert!(rt.find("experiments-gps").is_some());
+        send(&mut rt, Key::Tab);
+        assert_eq!(rt.presented_focus_key(), Some("experiments-search"));
+        rt.update(|_, tx| tx.focus("experiments-elapsed", true));
+        rt.frame(0.25);
+        send(&mut rt, Key::Right);
+        assert_eq!(rt.presented_focus_key(), Some("experiments-gps"));
+        assert!(!rt.state.experiments.prefs.gps);
+        send(&mut rt, Key::Enter);
+        assert!(rt.state.experiments.prefs.gps);
+        assert_eq!(rt.state.experiments.prefs.ids, [1, 2]);
+        assert!(!rt.state.transport.playing);
     }
 
     #[test]

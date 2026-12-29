@@ -363,6 +363,14 @@ fn inspector_tabs_keep_the_dock_and_pin_and_run_switches_clear_the_context() {
         mods: Mods::default(),
     });
     settle(&mut rt);
+    assert_eq!(rt.presented_focus_key(), Some("inspector-tab"));
+    assert!(rt.find("snapshot-sample-rate").is_some());
+    assert!(rt.find("inspector-prn").is_none());
+    rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    settle(&mut rt);
     assert_eq!(text(&rt, "inspector-prn"), "G31");
     assert!(rt.state.diagnostics.inspector.pinned());
     assert_eq!(rt.presented("configuration-dock").unwrap().0, dock);

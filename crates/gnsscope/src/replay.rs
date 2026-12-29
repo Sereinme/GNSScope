@@ -191,6 +191,8 @@ impl State {
     }
 
     pub(super) fn request_replay(&mut self, id: i64) {
+        // Loading can fail or be cancelled while the draft is still visible.
+        self.inspection.cancel_submission();
         let timer = DesktopTimer::start();
         let Some(entry) = self.records.iter().find(|e| e.id == id).cloned() else {
             self.skip_bad_checkpoint(id);

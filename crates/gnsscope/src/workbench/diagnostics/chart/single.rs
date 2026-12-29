@@ -591,7 +591,6 @@ pub(in crate::workbench::diagnostics) fn view(
             t,
             "tracking-single-prn",
             &prns,
-            |id| satellite_color(id, t),
         )))
         .child(col().gap(RELATED_GAP).child(plot).children(legend))
 }

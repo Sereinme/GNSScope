@@ -26,6 +26,7 @@ import time
 import traceback
 from collections import Counter, defaultdict
 from contextlib import closing
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from qa_common import checkpointed, digest as sha, fresh_directory, require as check
@@ -102,6 +103,13 @@ def labels(tree):
     return {k: v.get('text') for k, v in screen(tree).items()}
 
 
+def reveal_setting(tree, key):
+    """Position a field using the actual draft viewport and section layout."""
+    controls = screen(tree)
+    x, y, w, h = controls['draft-scroll']['rect']
+    return dict(type='scroll', x=x+w/2, y=y+h/2, dy=y+16-controls[key]['rect'][1])
+
+
 class Desktop:
     def __init__(self, root, binary, report):
         root.mkdir()
@@ -165,14 +173,12 @@ class Desktop:
 
 def draft(iq, band, policy='strict'):
     actions = ['new-analysis', 'choose-data', dialog(iq)]
-    if band=='l5' and not iq.with_suffix('.ini').exists():
-        actions.append('signal-l5')
-    if band=='l2c':
-        actions.append('signal-l2c')
+    if band in ('l2c', 'l5') and not iq.with_suffix('.ini').is_file():
+        actions.append('signal-' + band)
     if band!='l1':
         actions.append(wait(band+'-configuration'))
     if band == 'l5' and policy != 'strict':
-        actions += [shot('default'), 'l5-policy-' + policy.replace('_', '-')]
+        actions += [shot('default'), 'l5-policy', 'l5-policy-' + policy.replace('_', '-')]
     return actions + [shot('configuration'), 'start-analysis']
 
 
@@ -181,6 +187,7 @@ def check_policy(tree, policy, zh=False, editing=False):
     name = {'strict': ('Strict', '严格'), 'research': ('Research', '研究'),
             'l1_reference': ('L1 reference', 'L1 参考')}[policy][zh]
     if editing:
+        check(s['l5-policy-value'] == name and 'l5-policy-menu' not in s, f'Wrong health dropdown for {policy}')
         check(('l5-research-warning' in s) == (policy != 'strict') and 'l5-policy' in s,
               f'Wrong draft warning for {policy}')
         description = s['l5-policy-description']
@@ -511,10 +518,14 @@ def view(tree, epochs, index, zh=False, l5=True):
               'insufficient':('Too few observations','观测量不足'), 'rejected':('Solution rejected','解未通过质量检查')}
     status = ('MT10 · All L5 signals unhealthy','MT10 · 全部 L5 信号不健康') if unhealthy else states[e['status']]
     check(s['l2c-status']==status[zh], f'Wrong health / status {s["l2c-status"]}')
-    for key in ('position','velocity','ecef','clock','time','quality','dop'):
+    for key in ('position','velocity','ecef','clock','time','utc','quality','dop'):
         available = e['velocity'] if key=='velocity' else e['solution']
         check((s['l2c-'+key]!='—')==bool(available), f'Unexpected {key} epoch {index+1}')
     if e['solution']:
+        # All CNAV fixtures here are after the 2017 leap second.
+        week, seconds = e['gps_time']
+        stamp = datetime(1980, 1, 6) + timedelta(weeks=week, milliseconds=round(float(seconds)*1000), seconds=-18)
+        check(s['l2c-utc'] == stamp.isoformat(' ', timespec='milliseconds'), 'UTC display differs from corrected GPS time')
         a,b,h = map(float,e['solution']['lla_deg_m'])
         check(s['l2c-position']==f'{a:.8f}°   {b:.8f}°   {h:.3f} m', 'Position display differs from fix')
     def flag(v):
@@ -567,8 +578,11 @@ def replay(app, epochs, healthy, report):
 def research_preset(app, policy):
     path = app.root/'preset/l5.json'
     trees = app.run('preset', [wait('current-run-1'), wait('l2c-diagnostics'), 'copy-config', shot('copy'),
-                              'save-settings', dialog(path), 'new-analysis', shot('fresh'),
+                              'save-settings', dialog(path), 'new-analysis', shot('blank'), 'signal-l5', shot('fresh'),
                               'load-settings', dialog(path)])
+    blank = screen(trees['blank'])
+    check('resume-draft' in blank and 'draft-filename' not in blank and not blank['start-analysis']['focusable'],
+          'Fresh analysis reused a research recording or discarded the unfinished copy')
     for name in ('copy', 'fresh', 'final'):
         check_policy(trees[name], 'strict' if name == 'fresh' else policy, editing=True)
     preset = json.loads(path.read_text())
@@ -739,9 +753,15 @@ def compare(app, sources, report):
           'L5 signal filter included another band')
     for name,count in [('pair',2),('final',last)]:
         s = labels(trees[name])
-        check('experiments-gps' not in s and 'No shared clock' in s['l5-relative-only'] and
+        controls = screen(trees[name])
+        readout = controls['experiments-time-readout']
+        check(not readout['focusable'] and not {'experiments-gps', 'experiments-elapsed', 'experiments-time'} & s.keys()
+              and 'No shared clock' in s['l5-relative-only'] and
               {k for k in s if k.startswith('experiments-remove-')}=={f'experiments-remove-{i}' for i in range(1,count+1)},
               'Expected file-relative comparison only')
+        for prefix in ['experiments-columns-{}', 'experiments-stat-{}-0', 'experiments-stat-{}-16']:
+            levels = [controls[prefix.format(i)]['rect'][1] for i in range(1, count+1)]
+            check(max(levels) - min(levels) < 1, f'Misaligned comparison rows {prefix}: {levels}')
     check(any(f'54.000000 – {end:.6f} s' in x.get('text','') for x in trees['final']['elements']), 'Wrong common interval')
     s = screen(trees['final'])
     x,y,w,h = s['experiments-scroll']['rect']

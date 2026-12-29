@@ -102,6 +102,11 @@ impl LabSat4 {
 
     /// Native files never inherit metadata from another recording in the directory.
     pub fn inspect(path: &Path) -> io::Result<Self> {
+        Self::inspect_with_ini(path).map(|(layout, _)| layout)
+    }
+
+    /// Return the same validated sidecar for optional recording metadata.
+    pub fn inspect_with_ini(path: &Path) -> io::Result<(Self, String)> {
         let dir = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -136,7 +141,7 @@ impl LabSat4 {
         {
             return Err(invalid(TRUNCATED));
         }
-        Ok(layout)
+        Ok((layout, text))
     }
 }
 

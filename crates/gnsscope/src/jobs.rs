@@ -88,6 +88,7 @@ impl State {
         self.remember("pending", self.queue.clone());
     }
     pub(super) fn reset_cursor(&mut self) {
+        self.inspection.cancel_submission();
         self.reset_workspace();
         self.retire_replay();
         self.reset_research();
@@ -157,9 +158,10 @@ impl State {
         self.paused = !self.paused;
         self.pause_flag.store(self.paused, Ordering::Release);
     }
-    pub(super) fn start(&mut self, source: Source, settings: Settings) {
-        if self.replays.closed {
-            return;
+    /// Return whether the job took ownership of the submitted settings.
+    pub(super) fn start(&mut self, source: Source, settings: Settings) -> bool {
+        if self.replays.closed || (!self.busy() && self.handle.is_none()) {
+            return false;
         }
         self.cancel_replay();
         let settings = settings.resolved();
@@ -176,6 +178,7 @@ impl State {
         } else {
             self.launch(source, settings, true);
         }
+        true
     }
     pub(super) fn next_job(&mut self) {
         if !self.busy() && !self.queue.is_empty() {
@@ -226,7 +229,7 @@ impl State {
         self.paused = false;
         self.pause_flag = pause.clone();
         self.cancellation = Some(cancel.clone());
-        self.total_samples = sample_count(&source, settings);
+        self.total_samples = 0;
         self.source = Some(source.clone());
         self.active_settings = settings;
         self.status = Status::Running;
@@ -251,6 +254,8 @@ impl State {
         let result = std::thread::Builder::new()
             .name("gnsscope-receiver".into())
             .spawn(move || {
+                let total = sample_count(&source, settings);
+                handle.update(move |s, _| s.total_samples = total);
                 let mut processed = 0;
                 let mut delivered = 0;
                 let mut report = Instant::now();
@@ -568,6 +573,78 @@ mod tests {
     }
 
     #[test]
+    fn component_replay_preserves_version_12_and_new_int16_clocks() -> archive::Result<()> {
+        use crate::config::Signal;
+        let dir = archive::test_directory("component-clocks");
+        std::fs::create_dir_all(&dir)?;
+        let db = Archive::at(dir.join("runs.sqlite3"))?;
+        let count = 5_000 * 403 + 1;
+        for signal in [Signal::L1c, Signal::B1i] {
+            for legacy in [false, true] {
+                let mut cfg = Settings {
+                    sample_rate_hz: 5_000_000,
+                    prn: 6,
+                    ..Settings::component_defaults(signal)
+                };
+                let format = if legacy {
+                    cfg.component_tuning = None;
+                    cfg.min_cn0 = 15.;
+                    cfg.prns_per_scan = 2;
+                    IqFormat::Int8
+                } else {
+                    cfg.pvt_output_rate_ms = 140;
+                    cfg.parallel_tracking = false;
+                    cfg.profile_grid = crate::config::ProfileGrid::Fine;
+                    IqFormat::Int16
+                };
+                let path = dir.join(format!("{signal:?}-{legacy}.iq"));
+                std::fs::write(&path, vec![0; count * format.bytes_per_sample() as usize])?;
+                let source = Source::File {
+                    path: path.clone(),
+                    format,
+                };
+                let mut times = vec![];
+                let run = receiver::process(source.clone(), cfg, &AtomicBool::new(false), |at| {
+                    times.push(at)
+                })?
+                .unwrap();
+                let step = cfg.pvt_output_rate_ms as usize * 5000;
+                assert_eq!(times, [step, 2 * step, count]);
+                assert_eq!(run.samples, count);
+                let mut record = Record {
+                    id: 0,
+                    source,
+                    settings: cfg,
+                    outcome: Outcome::Complete,
+                    started_at: 1,
+                    samples: count,
+                    scans: 0,
+                    detected: false,
+                    message: None,
+                };
+                db.save(&mut record, Some(&run))?;
+                std::fs::remove_file(path)?;
+                let restored = db.load(record.id)?.unwrap();
+                assert_eq!(restored.epoch_ms(2, cfg), 404);
+                assert_eq!(restored.index_at_ms(2 * step / 5000, cfg), 1);
+                let snapshot = restored.components.unwrap();
+                let csv = snapshot.csv(cfg);
+                assert_eq!(csv.contains("data_profile"), !legacy);
+                assert_eq!(csv, run.components.unwrap().csv(cfg));
+                assert!(!snapshot.valid(
+                    Settings {
+                        pvt_output_rate_ms: 100,
+                        ..cfg
+                    },
+                    count
+                ));
+            }
+        }
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
     fn packed_ls4_survives_queue_restart_replay_and_draft_copy() -> archive::Result<()> {
         let dir = archive::test_directory("ls4-restart");
         std::fs::create_dir_all(&dir)?;
@@ -861,7 +938,6 @@ mod tests {
         let mut s = State {
             status: Status::Running,
             archive: Some(db.clone()),
-            draft_path: Some(path),
             ..State::default()
         };
         s.open_draft();
@@ -884,12 +960,15 @@ mod tests {
                 ],
             ),
         ] {
+            s.draft_path = Some(path.clone());
+            s.reset_recording();
             s.draft.select_signal(signal);
             for (field, value) in Field::CNAV.into_iter().zip(inputs) {
                 s.draft.inputs[field as usize] = TextEdit::new(value);
             }
             expected.push(s.draft.settings()?);
             s.start_file();
+            assert!(s.draft_path.is_none() && s.unfinished.is_empty());
         }
         let mut restored = State {
             archive: Some(db),

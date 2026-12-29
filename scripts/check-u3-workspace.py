@@ -417,6 +417,26 @@ def check_experiments(case, tree, expected):
     require('Relative to baseline only' in labels or '仅相对基线' in labels, 'Missing relative-only indication')
     require(any(label.endswith('50.000000 – 80.000000 s') for label in labels), 'Displayed interval mismatch')
     require(labels.count('Δ #5') == 2, 'Wrong baseline for comparison rows')
+
+    def cells(key):
+        path = s[key]['path'] + '/'
+        return [e for e in tree['elements'] if e['path'].startswith(path) and e.get('text')]
+
+    def right(cell):
+        x, _, width, _ = cell['rect']
+        return x + width
+
+    for rid in saved['ids']:
+        header = cells(f'experiments-columns-{rid}')
+        require(len(header) == (2 if rid == 5 else 3) and (rid == 5 or header[-1]['text'] == 'Δ #5'),
+                f'Wrong columns for run {rid}')
+        for k in range(17):
+            key = f'experiments-stat-{rid}-{k}'
+            row = cells(key)
+            require(abs(s[key]['rect'][1] - s[f'experiments-stat-5-{k}']['rect'][1]) < 1,
+                    f'Run {rid} and baseline disagree on row height at {k}')
+            require(len(row) == len(header) and all(abs(right(a) - right(b)) < 1
+                    for a, b in zip(header[1:], row[1:])), f'Misaligned statistics for run {rid}, row {k}')
     paired = [label for label in labels if label.startswith(('Paired fixes ', '配对定位 '))]
     require(len(paired) == 3 and all(label.endswith(f'{expected}/{expected} · 100.0%') for label in paired),
             f'Unexpected paired fixes {paired}, expected {expected} per run')

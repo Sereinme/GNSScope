@@ -4,7 +4,8 @@ use super::{
     ITEM_GAP, Model, READING_HEIGHT, RELATED_GAP, SECTION_RULE, analysis_section, clock, heading,
     kv, number,
 };
-use rune::{El, col, el, row};
+use crate::workbench::{READING_LABEL, UI_DETAIL, fix_time::FixTime, literal};
+use rune::{Align, El, col, el, row};
 
 // The adjacent history has the same space as seven readings, a rule, and
 // two quality rows. Its contents must never resize the pair during replay.
@@ -20,7 +21,7 @@ pub(super) fn view(m: &Model) -> El {
     let metres = |value: Option<f64>, decimals: usize| {
         value.map_or_else(dash, |v| format!("{v:.decimals$} m"))
     };
-    let time = fix.and_then(|f| f.gps_time);
+    let time = FixTime::at(m.epochs.get(m.cursor).map(|e| &e.telemetry));
     let left = col()
         .min_w(176.0)
         .grow(1.0)
@@ -33,19 +34,26 @@ pub(super) fn view(m: &Model) -> El {
             if fix.is_some() { t.ink } else { t.quiet },
             t,
         ))
-        .child(kv(
-            "GPS week",
-            fix.and_then(|f| f.gps_week)
-                .map_or_else(dash, |w| w.to_string()),
-            t.ink,
-            t,
-        ))
-        .child(kv(
-            "GPS SOW",
-            time.map_or_else(dash, |s| format!("{s:.3} s")),
-            t.ink,
-            t,
-        ))
+        .child(
+            kv("GPS week", time.week, t.ink, t)
+                .key("pvt-week")
+                .help(&time.help),
+        )
+        .child(kv("GPS SOW", time.sow, t.ink, t).key("pvt-sow"))
+        .child(
+            row()
+                .h(READING_HEIGHT)
+                .center_y()
+                .gap(ITEM_GAP)
+                .child(literal("UTC", READING_LABEL, t.quiet))
+                .child(
+                    literal(time.utc, UI_DETAIL.features("'tnum' 1"), t.ink)
+                        .key("pvt-utc")
+                        .grow(1.)
+                        .align(Align::End)
+                        .help(time.help),
+                ),
+        )
         .child(kv(
             "Latitude",
             degrees(fix.map(|f| f.latitude_deg)),

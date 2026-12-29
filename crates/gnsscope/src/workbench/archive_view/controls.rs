@@ -143,7 +143,7 @@ pub(super) fn header(s: &State, t: Theme) -> El {
         .pb(if s.compact() { 0. } else { RELATED_GAP })
         .gap(if s.compact() { ITEM_GAP } else { RELATED_GAP })
         .child(header)
-        .child(activate_button(new, |s, _| s.open_draft()));
+        .child(activate_button(new, State::new_analysis));
     if let Some(name) = scope {
         let clear = lang.choose("Clear project filter", "清除项目筛选");
         let chip = filter_chip(t, "project-clear", name, clear);

@@ -46,15 +46,17 @@ Median of three full receiver runs on an Apple M5 Pro with four workers, excludi
 
 [Download GNSScope](https://github.com/Sereinme/GNSScope/releases/latest) and open the built-in simulation. Select **G16**, then click **Confirmed loss** at **5.2 s**. Watch the tracked count drop from eight to seven. Jump to **Lock restored** at **6.4 s** and [inspect the gap in Tracking](GUIDE.md#try-it-without-an-iq-file).
 
-Choose **New analysis** and drop in raw samples or a [LabSat 4 .LS4 recording](GUIDE.md#import-a-labsat-4-recording). GNSScope processes one signal per run, entirely on your computer. B1I, L1C and the expanded L2C and L5 settings require version 0.8.7 or later.
+Choose **New analysis** and drop in raw samples or a [LabSat 4 .LS4 recording](GUIDE.md#import-a-labsat-4-recording). In [0.8.9](docs/releases/v0.8.9.md#english), the picker opens with no file selected. Choose **Continue draft** to [resume an edit](GUIDE.md#start-or-continue-a-draft) in the same window. GNSScope processes one signal family per run on your computer.
+
+To see when a fix occurred, open **Overview**. If GPS L1 C/A shows **Need reference week**, choose **PVT → Week source → Recording date**, enter an approximate date and run again. [Read the GPS week and UTC](GUIDE.md#read-the-gps-week-and-utc)
 
 | Signal | Recording | Analysis |
 | --- | --- | --- |
 | [GPS L1 C/A](GUIDE.md#analyze-an-l1-ca-recording) | Int8 or Int16 LE, I/Q or real IF | Acquisition through positioning and loss-of-lock review |
-| [GPS L1C](GUIDE.md#inspect-beidou-b1i-and-gps-l1c) | Int8 I/Q, 4092–40000 kSps | L1CD and L1CP tracking, CNAV-2 and one range per satellite at most |
+| [GPS L1C](GUIDE.md#inspect-beidou-b1i-and-gps-l1c) | Int8 or Int16 LE, I/Q or real IF, 4092–40000 kSps | L1CD and L1CP tracking, CNAV-2 and one range per satellite at most |
 | [GPS L2C](GUIDE.md#compare-gps-l2c-fixes-with-independent-truth) | Int8 or Int16 LE, I/Q or real IF, 2500–32000 kSps | CM/CL positioning or a separate single-channel CM diagnostic |
 | [GPS L5](GUIDE.md#inspect-gps-l5-and-compare-three-bands) | Int8 or Int16 LE, I/Q or real IF, 22000–80000 kSps | Q5 tracking, I5 navigation and health checks before ranging |
-| [BeiDou B1I](GUIDE.md#inspect-beidou-b1i-and-gps-l1c) | Int8 I/Q, 4092–40000 kSps | D1 and D2 decoding, BeiDou time and stand-alone positioning |
+| [BeiDou B1I](GUIDE.md#inspect-beidou-b1i-and-gps-l1c) | Int8 or Int16 LE, I/Q or real IF, 4092–40000 kSps | D1 and D2 decoding, BeiDou time and stand-alone positioning |
 
 GPS L1 C/A and L1C share a carrier. Select the waveform explicitly. Enter whole kSps and the signed IF for [L2C and L5 positioning](GUIDE.md#configure-the-l2c-and-l5-receivers). The separate CM diagnostic requires zero-IF Int8 I/Q at 10.23 Msps.
 
@@ -70,4 +72,4 @@ With stable Rust and Git installed, run from the repository root.
 cargo run --release --locked
 ```
 
-[Installation](GUIDE.md#run-the-workbench) · [Backup and rollback](GUIDE.md#back-up-and-roll-back) · [Release checks](docs/validation/0.8.7/README.md#public-release--正式发布) · [Run QA](docs/qa.md) · [Receiver source](crates/gnss-core/) · [Roadmap](docs/roadmap.md)
+[Installation](GUIDE.md#run-the-workbench) · [Backup and rollback](GUIDE.md#back-up-and-roll-back) · [Release checks](docs/validation/0.8.9/README.md) · [Run QA](docs/qa.md) · [Receiver source](crates/gnss-core/) · [Roadmap](docs/roadmap.md)

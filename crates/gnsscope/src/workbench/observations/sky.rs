@@ -15,7 +15,14 @@ use std::f32::consts::TAU;
 
 const MARGIN: f32 = 19.0;
 const LABEL_W: f32 = 24.0;
-const LABEL_H: f32 = 12.0;
+// `tag` uses MONO at 12 pt with a 1.25 line height.
+const LABEL_H: f32 = 15.0;
+
+fn clear(placed: &[[f32; 4]], x: f32, y: f32) -> bool {
+    placed
+        .iter()
+        .all(|p| x >= p[2] || x + LABEL_W <= p[0] || y >= p[3] || y + LABEL_H <= p[1])
+}
 
 #[derive(Clone, Copy)]
 struct Geo {
@@ -192,7 +199,7 @@ pub(super) fn view(m: &Model, size: f32) -> El {
                 let ink = focus.ink(mark.prn, satellite_color(mark.prn, t), t);
                 let radius = if focused { 5.6 } else { 4.4 };
                 if focused {
-                    shape = shape.stroke(circle(mark.pos, radius + 3.5), 1.0, t.amber.alpha(0.55));
+                    shape = shape.stroke(circle(mark.pos, radius + 3.5), 1.0, ink.alpha(0.75));
                 }
                 shape = if mark.used {
                     shape.fill(circle(mark.pos, radius), ink)
@@ -234,45 +241,51 @@ pub(super) fn view(m: &Model, size: f32) -> El {
     let mut frame = el().size(size, size).fill(t.field).child(chart);
     let c = geo.center();
     let r = geo.radius();
+    let mut placed: Vec<[f32; 4]> = marks
+        .iter()
+        .map(|mark| {
+            let pad = if focus.selected(mark.prn) { 10. } else { 6. };
+            let [x, y] = mark.pos;
+            [x - pad, y - pad, x + pad, y + pad]
+        })
+        .collect();
     for (text, x, y, ink) in [
         ("N", c - 8.0, 1.0, t.cyan),
-        ("S", c - 8.0, size - 14.0, t.quiet),
-        ("E", size - 17.0, c - 7.0, t.quiet),
-        ("W", 3.0, c - 7.0, t.quiet),
+        ("S", c - 8.0, size - LABEL_H - 1., t.quiet),
+        ("E", size - 17.0, c - LABEL_H / 2., t.quiet),
+        ("W", 3.0, c - LABEL_H / 2., t.quiet),
     ] {
         frame = frame.child(tag(text, ink, x, y, 16.0, Align::Center));
+        placed.push([x, y, x + 16., y + LABEL_H]);
     }
     for elevation in [60.0f32, 30.0] {
-        let y = c - r * (90.0 - elevation) / 90.0;
+        // Keep the tick against its ring. If the north spoke is occupied,
+        // try the south spoke before omitting a tick under a satellite.
+        let radius = r * (90.0 - elevation) / 90.0;
+        let Some((x, y)) = [c - radius - LABEL_H, c + radius]
+            .into_iter()
+            .flat_map(|y| [c + 3., c - 3. - LABEL_W].map(|x| (x, y)))
+            .find(|&(x, y)| clear(&placed, x, y))
+        else {
+            continue;
+        };
+        placed.push([x, y, x + LABEL_W, y + LABEL_H]);
         frame = frame.child(tag(
             format!("{elevation:.0}°"),
             t.quiet,
-            c + 3.0,
-            y - 13.0,
-            30.0,
+            x,
+            y,
+            LABEL_W,
             Align::Start,
         ));
     }
     // Prefer the outward side, then try either side before sharing space.
-    let mut placed: Vec<[f32; 4]> = marks
-        .iter()
-        .map(|m| [m.pos[0] - 6., m.pos[1] - 6., m.pos[0] + 6., m.pos[1] + 6.])
-        .collect();
-    for elev in [30.0, 60.0] {
-        let y = c - r * (90. - elev) / 90.;
-        placed.push([c + 3., y - 13., c + 28., y]);
-    }
-    placed.extend([
-        [c - 8., 1., c + 8., 15.],
-        [c - 8., size - 14., c + 8., size],
-        [size - 17., c - 7., size - 1., c + 7.],
-        [3., c - 7., 19., c + 7.],
-    ]);
     let mut labels: Vec<_> = marks.iter().collect();
     labels.sort_by_key(|mark| !focus.selected(mark.prn));
     for mark in labels {
-        let room_right = mark.pos[0] + 8.0 + LABEL_W <= size - 1.0;
-        let room_left = mark.pos[0] - 8.0 - LABEL_W >= 1.0;
+        let gap = if focus.selected(mark.prn) { 11. } else { 8. };
+        let room_right = mark.pos[0] + gap + LABEL_W <= size - 1.0;
+        let room_left = mark.pos[0] - gap - LABEL_W >= 1.0;
         let right = if mark.pos[0] >= c {
             room_right || !room_left
         } else {
@@ -280,30 +293,22 @@ pub(super) fn view(m: &Model, size: f32) -> El {
         };
         let x_at = |right| {
             (if right {
-                mark.pos[0] + 8.0
+                mark.pos[0] + gap
             } else {
-                mark.pos[0] - 8.0 - LABEL_W
+                mark.pos[0] - gap - LABEL_W
             })
             .clamp(1.0, size - LABEL_W - 1.0)
         };
         let y_at =
             |shift: f32| (mark.pos[1] - LABEL_H * 0.5 + shift).clamp(1.0, size - LABEL_H - 1.0);
-        let (x, y, right) = [0., -12., 12., -24., 24., -36., 36., -48., 48.]
+        let (x, y, right) = [0., -1., 1., -2., 2., -3., 3., -4., 4.]
             .into_iter()
-            .flat_map(|shift| [right, !right].map(|side| (x_at(side), y_at(shift), side)))
-            .find(|&(x, y, _)| {
-                placed
-                    .iter()
-                    .all(|p| x >= p[2] || x + LABEL_W <= p[0] || y >= p[3] || y + LABEL_H <= p[1])
-            })
+            .flat_map(|shift| [right, !right].map(|side| (x_at(side), y_at(shift * LABEL_H), side)))
+            .find(|&(x, y, _)| clear(&placed, x, y))
             .unwrap_or((x_at(right), y_at(0.0), right));
         placed.push([x, y, x + LABEL_W, y + LABEL_H]);
         let prn = mark.prn;
-        let ink = if focus.selected(prn) {
-            t.amber
-        } else {
-            focus.text(prn, t.ink, t)
-        };
+        let ink = focus.prn_text(prn, t.ink, t);
         let tag = tag(
             format!("G{prn:02}"),
             ink,
@@ -378,7 +383,10 @@ pub(super) fn view(m: &Model, size: f32) -> El {
                         .h(READING_HEIGHT)
                         .center_y()
                         .justify_between()
-                        .child(label(format!("G{prn:02}"), HEAD, t.amber))
+                        .child(
+                            label(format!("G{prn:02}"), HEAD, satellite_color(prn, t))
+                                .key("sky-focus-prn"),
+                        )
                         .child(label(status, CAPTION, status_ink).key("sky-focus-status")),
                 )
                 .child(line(

@@ -54,7 +54,7 @@ fn time_label(s: &State, sample: u64) -> String {
     if let Some(data) = s.display_run().and_then(|run| run.l2c.as_ref()) {
         seconds(sample, rate, data.step())
     } else {
-        format!("{:.3}", sample as f64 / rate as f64)
+        format!("{:.6}", sample as f64 / rate as f64)
     }
 }
 
@@ -175,6 +175,7 @@ pub(super) fn summary(s: &State, e: &Epoch, t: Theme) -> El {
         ("l2c-ecef", "ECEF"),
         ("l2c-velocity", l.choose("Velocity", "速度")),
         ("l2c-time", "GPS"),
+        ("l2c-utc", "UTC"),
         ("l2c-clock", l.choose("Clock", "钟差")),
         ("l2c-dop", "DOP"),
         ("l2c-quality", "RMS"),

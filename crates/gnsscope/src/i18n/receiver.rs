@@ -67,6 +67,11 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "Processing samples" => "正在处理采样数据",
         "GPS L1 C/A    /    OFFLINE RECEIVER" => "GPS L1 C/A    /    离线接收机",
         "Choose recording…" => "选择录制文件…",
+        "Change file…" => "更换文件…",
+        "Clear draft" => "清空草稿",
+        "Continue draft" => "继续草稿",
+        "Reset parameters" => "重置参数",
+        "Available signal" => "可用信号",
         "Explore simulated data" => "查看模拟数据",
         "Queue analysis" => "加入队列",
         "Start analysis" => "开始分析",
@@ -77,6 +82,7 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "Queue again" => "重新排队",
         "RINEX fallback" | "RINEX FALLBACK" => "备用星历",
         "Processing options" | "PROCESSING" => "处理选项",
+        "Full recording" => "整段录制",
         "Layout" => "采样布局",
         "I only" => "仅 I 路",
         "Int8 I-only" => "Int8 仅 I 路",
@@ -143,8 +149,13 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
             "已载入模板，请核对采样格式和采样率"
         }
         "Recording check" => "录制文件检查",
+        "Checking recording…" => "正在检查录制文件…",
+        "Cannot check recording. Use “Change file” to retry." => {
+            "无法检查录制文件，请点「更换文件」重试。"
+        }
         "Load preset…" => "载入模板…",
         "Save preset…" => "保存模板…",
+        "File not found. Use “Change file”." => "找不到录制文件，请点「更换文件」。",
         "File is unavailable. Choose a readable recording." => {
             "文件不可用，请选择可读取的录制文件。"
         }
@@ -159,7 +170,14 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "Expected input" => "预计读取",
         "Search" => "搜索范围",
         "Doppler" => "多普勒",
-        "PVT interval" => "定位间隔",
+        "PVT interval" | "pvt interval" => "定位间隔",
+        "GPS reference week" | "gps reference week" => "GPS 参考周",
+        "Enter a valid recording date from 1980-01-06 (YYYY-MM-DD)." => {
+            "请输入有效的录制日期（YYYY-MM-DD），最早为 1980-01-06。"
+        }
+        "Recording time changed. Reselect the recording to refresh its INI." => {
+            "录制时间已变化。请重新选择录制文件以刷新 INI。"
+        }
         "Hatch  /  Kalman" => "Hatch / 卡尔曼",
         "Short or single-channel runs are for signal inspection. Use all PRNs and a longer recording for a position fix." => {
             "短时或单星运行适合信号检查。定位请使用全部 PRN 和更长的录制文件。"
@@ -168,7 +186,7 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "Input" | "INPUT" => "输入",
         "ACQUISITION" => "捕获",
         "TRACKING" => "跟踪",
-        "Cold scan" => "冷启动扫描间隔",
+        "Cold scan" | "cold scan" => "冷启动扫描间隔",
         "Blind rescan" | "blind rescan" => "盲搜间隔",
         "Code gain" | "code gain" => "码环增益",
         "Carrier gain" | "carrier gain" => "载波环增益",
@@ -185,19 +203,19 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "Loss periods" | "loss periods" => "失锁周期数",
         "Min satellites" | "min satellites" => "定位最少卫星数",
         "Velocity residual" | "velocity residual" => "速度残差上限",
-        "PRNs per scan" => "每轮搜索星数",
-        "Early / late" => "早晚码间距",
-        "C/N0 samples" => "载噪比样本数",
-        "C/N0 alpha" | "c/n0 alpha" => "载噪比平滑系数",
-        "Min PLL lock" => "PLL 锁定门限",
-        "Min C/N0" => "载噪比下限",
-        "Probation" => "锁定确认时长",
+        "PRNs per scan" | "prns per scan" => "每轮搜索星数",
+        "Early / late" | "early / late" => "早晚码间距",
+        "C/N₀ samples" | "c/n₀ samples" => "载噪比样本数",
+        "C/N₀ alpha" | "c/n₀ alpha" => "载噪比平滑系数",
+        "Min PLL lock" | "min pll lock" => "PLL 锁定门限",
+        "Min C/N₀" | "min c/n₀" => "载噪比下限",
+        "Probation" | "probation" => "锁定确认时长",
         "Sample rate" | "sample rate" => "采样率",
         "IF offset" | "if offset" => "中频偏移",
         "Analysis window" | "analysis window" => "分析时长",
         "GPS PRN (0 = all)" | "gps prn (0 = all)" => "GPS PRN（0 全部）",
         "PRN (0 = all)" => "PRN（0=全部）",
-        "BDS PRN (0 = all)" => "北斗 PRN（0 全部）",
+        "BDS PRN (0 = all)" | "bds prn (0 = all)" => "北斗 PRN（0 全部）",
         "Enter 0 or distinct BeiDou PRNs from 1 to 63." => {
             "请输入 0 或不重复的北斗卫星号（1–63）。"
         }
@@ -208,15 +226,28 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "Invalid component acquisition grid or threshold" => {
             "请检查多普勒搜索范围、步长和峰均比门限。"
         }
-        "Invalid component retry interval or chunk size" => "请检查重捕间隔和读取块长度。",
+        "Invalid component retry interval or chunk size" => {
+            "请检查冷启动、重捕间隔和每轮搜索星数。扫描间隔至少为积分时间加一个主码周期。"
+        }
+        "Keep the real IF clear of DC and Nyquist by 2.046 MHz plus the Doppler range." => {
+            "实采样中频与零频和奈奎斯特频率均需相隔至少 2.046 MHz 加多普勒搜索半宽。"
+        }
+        "Integrate 1–4 whole primary code periods." => "积分时间应为主码周期的 1 至 4 倍。",
+        "Invalid component loop gain or early/late spacing." => {
+            "请检查码环增益、载波环增益和早迟间距。"
+        }
+        "Invalid component tracking or lock thresholds." => "请检查跟踪和锁定门限。",
+        "Use a 20–3000 ms PVT interval aligned to the primary code period." => {
+            "定位间隔应为 20–3000 ms，且须为主码周期的整数倍。"
+        }
         "PRN (1–32)" | "prn (1–32)" => "PRN（1–32）",
         "Integration" | "integration" => "积分时间",
-        "Peak / mean" => "峰均比",
+        "Peak / mean" | "peak / mean" => "峰均比",
         "Doppler range ±" => "多普勒范围 ±",
         "doppler range ±" => "多普勒范围",
         "Doppler step" | "doppler step" => "多普勒步长",
-        "DLL bandwidth" => "DLL 带宽",
-        "PLL bandwidth" => "PLL 带宽",
+        "DLL bandwidth" | "dll bandwidth" => "DLL 带宽",
+        "PLL bandwidth" | "pll bandwidth" => "PLL 带宽",
         "Sample rate must be 1023–24000 kSps." => "采样率应为 1023–24000 kSps。",
         "LabSat 4 INI" => "LabSat 4 配对 INI",
         gnss_core::io::labsat::MISSING => "请在 .LS4 文件旁放置唯一一份与录制同名的 INI 文件。",
@@ -287,7 +318,9 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "Use 1–4 samples for L2C or 1–2 samples for L5 tap spacing." => {
             "早迟半间距应为 1–4 个采样点（L2C）或 1–2 个采样点（L5）。"
         }
-        "CNAV C/N0 alpha must be 0.01–1." => "CNAV 载噪比平滑系数应为 0.01–1。",
+        "CNAV C/N0 alpha must be 0.01–1." | "CNAV C/N₀ alpha must be 0.01–1." => {
+            "CNAV 载噪比平滑系数应为 0.01–1。"
+        }
         "L2C CM requires signed Int8 IQ, 10.23 Msps and zero IF." => {
             "L2C CM 仅支持有符号 Int8 IQ、10.23 Msps 和零中频。"
         }
@@ -296,6 +329,9 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         }
         "Select one GPS PRN from 1 to 32." => "请选择一颗 GPS 卫星（PRN 1–32）。",
         "Signal conflicts with the recording INI." => "所选信号与录制文件的 INI 不符。",
+        "Encoding, sample rate or IF conflicts with the INI. Reset parameters or change the file." => {
+            "编码、采样率或中频与配套 INI 不符。请重置参数或更换文件。"
+        }
         "This LabSat 4 recording requires GPS L5. Reset the recording settings." => {
             "这段 LabSat 4 录制使用 GPS L5，请重置录制设置。"
         }
@@ -341,10 +377,10 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "Reacquisition must be 1–600000." => "重捕获间隔应为 1–600000。",
         "PRNs per scan must be 1–32." => "每轮搜索星数应为 1–32。",
         "Early / late must be 0.05–1.0." => "早晚码间距应为 0.05–1.0。",
-        "C/N0 samples must be 2–1000." => "载噪比样本数应为 2–1000。",
-        "C/N0 alpha must be 0.0–1.0." => "载噪比平滑系数应为 0.0–1.0。",
+        "C/N₀ samples must be 2–1000." => "载噪比样本数应为 2–1000。",
+        "C/N₀ alpha must be 0.0–1.0." => "载噪比平滑系数应为 0.0–1.0。",
         "Min PLL lock must be 0.0–1.0." => "PLL 锁定门限应为 0.0–1.0。",
-        "Min C/N0 must be 0.0–80.0." => "载噪比下限应为 0.0–80.0。",
+        "Min C/N₀ must be 0.0–80.0." => "载噪比下限应为 0.0–80.0。",
         "Probation must be 1–1000." => "锁定确认时长应为 1–1000。",
         "PVT interval must be 1–60000." => "定位间隔应为 1–60000。",
         "Saved signal data is unavailable" => "归档信号数据不可用",

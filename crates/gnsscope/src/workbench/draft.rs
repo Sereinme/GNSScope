@@ -1,4 +1,5 @@
 use super::*;
+use crate::config::{RecordingTime, WeekMode};
 use crate::{Draft, Settings};
 use gnss_core::io::IqFormat;
 use rune::{FileDialogOptions, Tx};
@@ -16,11 +17,20 @@ struct Preset {
     receiver: Settings,
 }
 impl Preset {
-    fn new(receiver: Settings, format: IqFormat) -> Self {
+    fn new(mut receiver: Settings, format: IqFormat) -> Self {
+        // A preset can move between recordings. Only a user-supplied date or
+        // reference week is portable. Automatic timestamps stay in the run.
+        if receiver.week_mode() == WeekMode::Auto {
+            receiver.recording_time = None;
+        }
         // Older builds must reject options they cannot reproduce.
         Self {
-            version: if receiver.components() {
-                12
+            version: if receiver.recording_time.is_some() {
+                19
+            } else if receiver.gps_week_rollover_reference.is_some() {
+                18
+            } else if receiver.components() {
+                17
             } else if receiver.cnav_admission.is_some() {
                 13 + u8::from(!receiver.l5_health_policy.strict())
                     + 2 * u8::from(receiver.cnav_quality != Default::default())
@@ -74,11 +84,23 @@ impl Preset {
                     && !(self.ls4 && (self.real || self.int16))
             }
             12 => self.receiver.components() && !self.int16 && !self.real,
+            17 => self.receiver.components() && !(self.ls4 && (self.real || self.int16)),
+            18 | 19 => {
+                self.receiver.l1ca()
+                    && !self.receiver.has_cnav_search
+                    && !(self.ls4 && (self.real || self.int16))
+            }
             _ => false,
         };
         if !valid
-            || self.receiver.components() != (self.version == 12)
-            || (self.receiver.component_prns.is_some() && self.version != 12)
+            || !matches!(
+                (self.version, self.receiver.recording_time),
+                (19, Some(RecordingTime::Date(_))) | (0..=18, None)
+            )
+            || self.receiver.gps_week_rollover_reference.is_some() != (self.version == 18)
+            || self.receiver.components() != matches!(self.version, 12 | 17)
+            || self.receiver.component_tuning.is_some() != (self.version == 17)
+            || (self.receiver.component_prns.is_some() && !self.receiver.components())
             || research != matches!(self.version, 5 | 7 | 9 | 11 | 14 | 16)
             || self.receiver.cnav_tuning.is_some() != matches!(self.version, 8..=11 | 13..=16)
             || self.receiver.cnav_admission.is_some() != matches!(self.version, 13..=16)
@@ -325,18 +347,139 @@ fn presets(s: &State, t: Theme) -> El {
         ))
 }
 
+pub(super) fn choose(t: Theme, change: bool, compact: bool) -> El {
+    let key = if change || compact {
+        "open-iq"
+    } else {
+        "choose-data"
+    };
+    let title = if change {
+        "Change file…"
+    } else {
+        "Choose recording…"
+    };
+    activate_button(
+        button(t, key, title, !change, false)
+            .h(32.)
+            .help(i18n::tr(title))
+            .help_delay(HELP_DELAY)
+            .help_keys([command_key('O')]),
+        State::open_file,
+    )
+}
+
+fn clear_button(t: Theme, saved: bool) -> El {
+    activate_button(
+        button(t, "clear-draft", "Clear draft", false, false).h(32.),
+        move |s, tx| {
+            s.inspection.cancel_submission();
+            s.run_menu = Some(RunMenu::ClearDraft { saved });
+            tx.focus_when_shown("clear-draft-cancel", true);
+        },
+    )
+}
+
+pub(super) fn file_actions(t: Theme) -> El {
+    row()
+        .center_y()
+        .gap(RELATED_GAP)
+        .child(choose(t, true, false))
+        .child(clear_button(t, false))
+}
+
+fn draft_name(path: Option<&Path>, draft: &Draft) -> String {
+    path.and_then(Path::file_name).map_or_else(
+        || draft.options.signal.title().to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
+pub(super) fn resume(s: &State, t: Theme) -> Option<El> {
+    let saved = s.unfinished.last()?;
+    let name = draft_name(saved.path.as_deref(), &saved.draft);
+    let mut title = i18n::tr("Draft");
+    if s.unfinished.len() > 1 {
+        title.push_str(&format!(" ({})", s.unfinished.len()));
+    }
+    Some(
+        row()
+            .key("unfinished-draft")
+            .center_y()
+            .gap(RELATED_GAP)
+            .child(label(title, UI_DETAIL, t.muted))
+            .children((s.unfinished.len() > 1).then(|| {
+                let next = s.ui.language.choose("Show next draft", "查看下一份草稿");
+                activate_button(
+                    icon_button(t, "next-draft", next, Icon::Next, false, false),
+                    |s, _| {
+                        s.unfinished.rotate_right(1);
+                    },
+                )
+            }))
+            .child(
+                literal(&name, UI_BODY, t.ink)
+                    .key("unfinished-name")
+                    .min_w(0.)
+                    .grow(1.)
+                    .truncate_middle()
+                    .help_when_truncated(name),
+            )
+            .child(activate_button(
+                button(t, "resume-draft", "Continue draft", false, false).h(32.),
+                State::resume_draft,
+            ))
+            .child(clear_button(t, true)),
+    )
+}
+
+pub(super) fn confirm_clear(s: &State, t: Theme, cx: &Cx<State>, saved: bool) -> El {
+    let lang = s.ui.language;
+    let name = if saved && let Some(old) = s.unfinished.last() {
+        draft_name(old.path.as_deref(), &old.draft)
+    } else {
+        draft_name(s.draft_path.as_deref(), &s.draft)
+    };
+    let title = lang.choose("Clear this draft?", "清空这份草稿？");
+    let detail = lang.choose(
+        "Unsaved settings will be lost. Your recording, presets, runs and queue will stay unchanged.",
+        "将丢弃这份草稿中未保存的参数。原始录制文件、模板、分析记录和队列都会保留。",
+    );
+    let cancel = activate_button(
+        button(t, "clear-draft-cancel", "Cancel", false, false).h(30.),
+        RunMenu::dismiss,
+    );
+    let clear = activate_button(
+        button(t, "clear-draft-confirm", "Clear draft", false, false).h(30.),
+        move |s, tx| {
+            if s.run_menu != Some(RunMenu::ClearDraft { saved }) {
+                return;
+            }
+            s.run_menu = None;
+            if saved {
+                s.unfinished.pop();
+            } else {
+                s.clear_recording();
+            }
+            s.focus_draft(tx);
+        },
+    );
+    confirmation(s, t, cx, "clear-draft-dialog", title, |panel| {
+        panel
+            .child(literal(&name, UI_BODY, t.ink).truncate_middle().help(name))
+            .child(literal(detail, UI_BODY, t.muted).wrap())
+            .child(
+                row()
+                    .gap(RELATED_GAP)
+                    .child(el().grow(1.))
+                    .child(cancel)
+                    .child(clear),
+            )
+    })
+}
+
 pub(super) fn view(s: &State, t: Theme, configuration_visible: bool, height: f32) -> El {
     let lang = s.ui.language;
-    let choose = |primary| {
-        activate_button(
-            button(t, "choose-data", "Choose recording…", primary, false)
-                .h(32.)
-                .help(i18n::tr("Choose recording…"))
-                .help_delay(HELP_DELAY)
-                .help_keys([command_key('O')]),
-            State::open_file,
-        )
-    };
+    let recording = s.recording_details();
     let title = TextStyle::new(22., 560.).tracking(-0.35);
     let width = (t.content_width - 2. * GROUP_GAP).clamp(0., 760.);
     let mut content = col()
@@ -361,50 +504,72 @@ pub(super) fn view(s: &State, t: Theme, configuration_visible: bool, height: f32
             )
         };
         content = content.pt((height * 0.12).clamp(GROUP_GAP, 96.)).child(
-            col()
-                .gap(RELATED_GAP)
+            row()
+                .center_y()
+                .gap(GROUP_GAP)
                 .child(
-                    literal(name, title, t.ink)
-                        .key("draft-filename")
-                        .truncate_middle()
-                        .help(path.display().to_string())
-                        .help_delay(HELP_DELAY),
+                    col()
+                        .min_w(0.)
+                        .grow(1.)
+                        .gap(RELATED_GAP)
+                        .child(
+                            literal(name, title, t.ink)
+                                .key("draft-filename")
+                                .truncate_middle()
+                                .help(path.display().to_string())
+                                .help_delay(HELP_DELAY),
+                        )
+                        .child(
+                            literal(hint, UI_BODY, t.muted)
+                                .wrap()
+                                .key("empty-analysis-hint"),
+                        ),
                 )
-                .child(
-                    literal(hint, UI_BODY, t.muted)
-                        .wrap()
-                        .key("empty-analysis-hint"),
-                ),
+                .child(file_actions(t)),
         );
         if !configuration_visible {
-            let invalid = s.draft.file_settings(Some(path)).is_err();
             let action = if s.busy() {
                 "Queue analysis"
             } else {
                 "Start analysis"
             };
-            content = content.child(
-                row()
-                    .center_y()
-                    .gap(RELATED_GAP)
-                    .flex_wrap()
-                    .child(activate_button(
-                        button(t, "launch-file", action, true, invalid).h(32.),
-                        |s, _| s.start_file(),
-                    ))
-                    .child(choose(false)),
-            );
+            let launch = button(t, "launch-file", action, true, recording.is_err()).h(32.);
+            content = content.child(row().center_y().gap(RELATED_GAP).flex_wrap().child(
+                if recording.is_ok() {
+                    activate_button(launch, |s, _| s.start_file())
+                } else {
+                    launch
+                },
+            ));
         }
+        let check_icon = if s.inspection.checking() {
+            Icon::Clock
+        } else if recording.is_err() {
+            Icon::Failed
+        } else {
+            Icon::Check
+        };
         content = content.child(
             row()
                 .center_y()
                 .flex_wrap()
                 .gap(RELATED_GAP)
-                .child(section_title(t, Icon::Check, "Recording check").grow(1.))
-                .child(presets(s, t)),
+                .child(section_title(t, check_icon, "Recording check").grow(1.))
+                .children((!s.waiting_for_recording()).then(|| presets(s, t))),
         );
+        if !configuration_visible
+            && recording.is_ok()
+            && let Some(error) = &s.draft_error
+        {
+            content = content.child(
+                label(error, BODY, t.danger)
+                    .key("draft-error")
+                    .role("status")
+                    .wrap(),
+            );
+        }
     } else {
-        let hint = if !s.draft.options.l1ca() {
+        let hint = if s.draft.options.cm() {
             lang.choose(
                 "Drop an interleaved Int8 I/Q file here.",
                 "将交错 Int8 I/Q 文件拖到这里。",
@@ -420,28 +585,45 @@ pub(super) fn view(s: &State, t: Theme, configuration_visible: bool, height: f32
             .center()
             .gap(RELATED_GAP)
             .flex_wrap()
-            .child(choose(true));
+            .child(choose(t, false, false));
         if !s.busy() {
             actions = actions.child(activate_button(
                 button(t, "preview-demo", "Explore simulated data", false, false).h(32.),
                 |s, _| s.show_example(),
             ));
         }
-        content = content.pt(((height - 200.) * 0.40).max(GROUP_GAP)).child(
-            col()
-                .key("draft-prompt")
-                .items_center()
-                .gap(RELATED_GAP)
-                .child(Icon::Signal.draw(32., t.quiet))
-                .child(literal(prompt, title, t.ink))
-                .child(
-                    literal(hint, UI_BODY, t.muted)
-                        .key("empty-analysis-hint")
-                        .wrap(),
-                )
-                .child(actions.pt(RELATED_GAP))
-                .child(presets(s, t)),
-        );
+        let previous = resume(s, t);
+        let prompt_height = if previous.is_some() { 270. } else { 200. };
+        content = content
+            .pt(((height - prompt_height) * 0.40).max(GROUP_GAP))
+            .child(
+                col()
+                    .key("draft-prompt")
+                    .items_center()
+                    .gap(RELATED_GAP)
+                    .child(Icon::Signal.draw(32., t.quiet))
+                    .child(literal(prompt, title, t.ink))
+                    .child(
+                        literal(hint, UI_BODY, t.muted)
+                            .key("empty-analysis-hint")
+                            .wrap(),
+                    )
+                    .child(actions.pt(RELATED_GAP))
+                    .child(presets(s, t))
+                    .children(previous.map(|item| {
+                        col()
+                            .w(width.min(480.))
+                            .pt(RELATED_GAP)
+                            .gap(PANEL_INSET)
+                            .child(divider(t))
+                            .child(item)
+                    })),
+            );
+    }
+    // The visible launch control owns the validation status. Showing it in
+    // both panels would also announce each edit twice to assistive technology.
+    if configuration_visible && recording.is_err() {
+        return content.pb(GROUP_GAP);
     }
     details(
         s,
@@ -450,15 +632,26 @@ pub(super) fn view(s: &State, t: Theme, configuration_visible: bool, height: f32
             ..t
         },
         content.pb(GROUP_GAP),
+        recording,
     )
 }
 
-fn details(s: &State, t: Theme, mut body: El) -> El {
-    let cfg = match s.draft.file_settings(s.draft_path.as_deref()) {
+fn details(
+    s: &State,
+    t: Theme,
+    mut body: El,
+    recording: Result<(Settings, Option<u64>), String>,
+) -> El {
+    let (cfg, size) = match recording {
         Ok(v) => v,
         Err(e) => {
+            let ink = if s.inspection.checking() {
+                t.muted
+            } else {
+                t.danger
+            };
             return body.child(
-                label(e, BODY, t.danger)
+                label(e, BODY, ink)
                     .key("recording-check-error")
                     .role("status")
                     .wrap(),
@@ -467,7 +660,7 @@ fn details(s: &State, t: Theme, mut body: El) -> El {
     };
     let format = s.draft.format;
     // The draft duration is only a requested limit. Actual coverage needs the file.
-    let Some(path) = &s.draft_path else {
+    let Some(size) = size else {
         return if format.is_real() {
             body.child(RealIf::check(&cfg).readout(cfg.intermediate_frequency_hz, t))
         } else {
@@ -494,27 +687,14 @@ fn details(s: &State, t: Theme, mut body: El) -> El {
             .child(label(title, BODY, t.muted).grow(1.).min_w(0.).truncate())
             .child(label(value, MONO, t.ink))
     };
-    let m = match path.metadata() {
-        Ok(m) if m.is_file() => m,
-        _ => {
-            return body.child(
-                label(
-                    "File is unavailable. Choose a readable recording.",
-                    BODY,
-                    t.danger,
-                )
-                .wrap(),
-            );
-        }
-    };
-    let available = m.len() / bytes;
+    let available = size / bytes;
     let duration = available as f64 / cfg.sample_rate_hz as f64;
     let span = cfg.file_samples(available) as f64 / cfg.sample_rate_hz as f64;
     body = body.child(line(
         "Input file",
-        format!("{:.2} MiB   /   {duration:.3} s", m.len() as f64 / 1048576.),
+        format!("{:.2} MiB   /   {duration:.3} s", size as f64 / 1048576.),
     ));
-    if m.len() % bytes != 0 || m.len() < bytes {
+    if !size.is_multiple_of(bytes) || size < bytes {
         body = body.child(
             label(
                 "File size is inconsistent with the selected interleaved IQ format.",
@@ -586,6 +766,10 @@ fn details(s: &State, t: Theme, mut body: El) -> El {
                     .key("component-draft"),
             )
             .child(summary)
+            .child(line(
+                "PVT interval",
+                format!("{} ms", cfg.pvt_output_rate_ms),
+            ))
             .child(line(
                 l.choose("Satellite count", "卫星数"),
                 prns.len().to_string(),
@@ -660,6 +844,10 @@ fn details(s: &State, t: Theme, mut body: El) -> El {
             "PVT interval",
             format!("{} ms", cfg.pvt_output_rate_ms),
         ))
+        .children(
+            cfg.reference_week()
+                .map(|week| line("GPS reference week", week.to_string())),
+        )
         .child(line(
             "Hatch  /  Kalman",
             format!(
@@ -696,7 +884,7 @@ mod tests {
         d.select_signal(Signal::L1c);
         d.inputs[Field::Prn as usize] = rune::TextEdit::new("3,32");
         d.inputs[Field::If as usize] = rune::TextEdit::new("95625");
-        d.component_parallel[0] = false;
+        d.switches_mut().parallel_acquisition = false;
         let gps = d.settings().unwrap();
         d.select_signal(Signal::B1i);
         for invalid in ["", "2,2", "0,6", "64", "1,", "-1"] {
@@ -710,9 +898,9 @@ mod tests {
         d.select_signal(Signal::L1c);
         assert_eq!(d.settings().unwrap(), gps);
         for settings in [gps, bds] {
-            for format in [IqFormat::Int8, IqFormat::Ls4Int8] {
+            for format in [IqFormat::Int8, IqFormat::Ls4Int8, IqFormat::Int16] {
                 let p = Preset::new(settings, format);
-                assert_eq!(p.version, 12);
+                assert_eq!(p.version, 17);
                 let raw = serde_json::to_string(&p).unwrap();
                 let copy = serde_json::from_str::<Preset>(&raw)
                     .unwrap()
@@ -724,7 +912,7 @@ mod tests {
                 broken.version = 1;
                 assert!(broken.draft().is_err());
             }
-            for f in [IqFormat::RealInt8, IqFormat::RealInt16, IqFormat::Int16] {
+            for f in [IqFormat::RealInt8, IqFormat::RealInt16] {
                 assert!(Preset::new(settings, f).draft().is_err());
             }
             for mask in [0, 1, 1u64 << 63 | 3] {
@@ -747,6 +935,68 @@ mod tests {
         assert_eq!(d.settings().unwrap(), bds);
         d.select_signal(Signal::L1c);
         assert!(d.settings().is_err());
+    }
+
+    #[test]
+    fn version_12_uses_the_original_component_receiver_defaults() {
+        use crate::config::Signal;
+        for signal in [Signal::B1i, Signal::L1c] {
+            let defaults = Settings::component_defaults(signal);
+            let old = Settings {
+                component_tuning: None,
+                cold_interval_ms: 800,
+                reacquisition_interval_ms: 400,
+                cn0_samples: 10,
+                spacing_chips: 0.5,
+                prns_per_scan: 4,
+                min_cn0: 33.,
+                min_pll_lock: 0.9,
+                parallel_acquisition: false,
+                parallel_tracking: false,
+                prn: 6,
+                ..defaults
+            };
+            let json = serde_json::json!({"version":12, "int16":false, "receiver":old});
+            assert!(json["receiver"].get("component_tuning").is_none());
+            let restored = serde_json::from_value::<Preset>(json.clone())
+                .unwrap()
+                .draft()
+                .unwrap();
+            let expected = Settings {
+                prn: 6,
+                cold_interval_ms: 400,
+                reacquisition_interval_ms: 400,
+                parallel_acquisition: false,
+                parallel_tracking: false,
+                ..defaults
+            };
+            assert_eq!(restored.settings().unwrap(), expected);
+            assert_eq!(
+                old.component_config(IqFormat::Int8).unwrap().tracking,
+                expected.component_config(IqFormat::Int8).unwrap().tracking
+            );
+            let mut wrong = json;
+            wrong["version"] = 17.into();
+            assert!(
+                serde_json::from_value::<Preset>(wrong)
+                    .unwrap()
+                    .draft()
+                    .is_err()
+            );
+            for f in [IqFormat::RealInt8, IqFormat::RealInt16] {
+                let new = Settings {
+                    sample_rate_hz: 12_276_000,
+                    intermediate_frequency_hz: 3_069_000.,
+                    parallel_acquisition: false,
+                    pvt_output_rate_ms: 140,
+                    ..defaults
+                };
+                let saved = Preset::new(new, f);
+                let restored = saved.draft().unwrap();
+                assert_eq!(restored.format, f);
+                assert_eq!(restored.settings().unwrap(), new);
+            }
+        }
     }
 
     #[test]
@@ -1116,6 +1366,94 @@ mod tests {
                 assert!(load(bad).is_err());
             }
         }
+    }
+
+    #[test]
+    fn date_preset_keeps_explicit_input_but_automatic_presets_never_bind_a_recording() {
+        let settings = Settings::default();
+        let date = RecordingTime::Date("2026-07-01".parse().unwrap());
+        let utc = RecordingTime::Utc("2026-09-07T08:12:48".parse().unwrap());
+        for format in [IqFormat::Int16, IqFormat::RealInt8, IqFormat::Ls4Int8] {
+            let dated = Settings {
+                recording_time: Some(date),
+                ..settings
+            };
+            let preset = Preset::new(dated, format);
+            assert_eq!(preset.version, 19);
+            let json = serde_json::to_string(&preset).unwrap();
+            let decode = || serde_json::from_str::<Preset>(&json).unwrap();
+            let copy = decode().draft().unwrap();
+            assert_eq!(copy.week_mode, WeekMode::Date);
+            assert_eq!(copy.settings().unwrap(), dated);
+            let mut damaged = decode();
+            damaged.receiver.gps_week_rollover_reference = Some(2425);
+            assert!(damaged.draft().is_err());
+            for time in [None, Some(utc), Some(RecordingTime::Conflict)] {
+                let mut forged = decode();
+                forged.receiver.recording_time = time;
+                assert!(forged.draft().is_err());
+                let auto = Preset::new(
+                    Settings {
+                        recording_time: time,
+                        ..settings
+                    },
+                    format,
+                );
+                assert_eq!(auto.receiver, settings);
+                assert_eq!(auto.draft().unwrap().week_mode, WeekMode::Auto);
+            }
+        }
+    }
+
+    #[test]
+    fn gps_reference_week_is_optional_and_only_applies_to_l1_ca() {
+        use crate::config::{Field, Signal};
+        let mut d = Draft::default();
+        let original = d.settings().unwrap();
+        let index = Field::Week as usize;
+        assert!(d.inputs[index].text.is_empty());
+        d.week_mode = WeekMode::Manual;
+        for bad in ["65536", "1.5", "-1", "NaN"] {
+            d.inputs[index] = rune::TextEdit::new(bad);
+            assert!(d.settings().is_err());
+        }
+        d.inputs[index] = rune::TextEdit::new("2435");
+        for signal in [
+            Signal::L1c,
+            Signal::B1i,
+            Signal::Cm,
+            Signal::L5,
+            Signal::L2c,
+        ] {
+            d.select_signal(signal);
+            assert_eq!(d.settings().unwrap().gps_week_rollover_reference, None);
+        }
+        d.select_signal(Signal::L1);
+        let settings = d.settings().unwrap();
+        assert_eq!(
+            settings
+                .receiver()
+                .continuous_pvt
+                .gps_week_rollover_reference,
+            Some(2435)
+        );
+        for format in [IqFormat::Int16, IqFormat::RealInt8, IqFormat::Ls4Int8] {
+            let preset = Preset::new(settings, format);
+            assert_eq!(preset.version, 18);
+            let bytes = serde_json::to_vec(&preset).unwrap();
+            let decode = || serde_json::from_slice::<Preset>(&bytes).unwrap();
+            assert_eq!(decode().draft().unwrap().settings().unwrap(), settings);
+            let mut missing = decode();
+            missing.receiver.gps_week_rollover_reference = None;
+            assert!(missing.draft().is_err());
+            let mut old = decode();
+            old.version = Preset::new(original, format).version;
+            assert!(old.draft().is_err());
+        }
+        d.inputs[index] = rune::TextEdit::new(" ");
+        assert!(d.settings().is_err());
+        d.week_mode = WeekMode::Auto;
+        assert_eq!(d.settings().unwrap(), original);
     }
 
     #[test]

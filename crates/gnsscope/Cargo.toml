@@ -1,6 +1,6 @@
 [package]
 name = "gnsscope"
-version = "0.8.7"
+version = "0.8.9"
 edition = "2024"
 publish = false
 
@@ -8,7 +8,7 @@ publish = false
 find-msvc-tools = "0.1.9"
 
 [dependencies]
-chrono = "0.4"
+chrono = { version = "0.4", features = ["serde"] }
 directories = "6"
 fontique = "0.12"
 png = "0.18"
@@ -27,7 +27,7 @@ serde_json = { git = "https://github.com/serde-rs/json", rev = "de8500740cdcabff
 gnss-core = { path = "../gnss-core" }
 gnss-data = { path = "../gnss-data" }
 rustfft = "6"
-rune = { git = "https://github.com/anomalyco/rune", rev = "17fec8d01a98ea09cb7b5a519545d8f710b4724c", default-features = false, features = ["embedded-fonts", "native-file-dialog", "tooling"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "75cb4df281b5a16d7f306a98e3a4e2721ff2d36a", default-features = false, features = ["accessibility", "embedded-fonts", "native-file-dialog", "tooling"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 rustix = { version = "1.1", features = ["fs"] }

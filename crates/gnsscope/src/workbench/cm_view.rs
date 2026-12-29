@@ -187,8 +187,9 @@ pub(super) fn view(s: &State, cm: &Preview, t: Theme) -> El {
                 .center_y()
                 .gap(RELATED_GAP)
                 .flex_wrap()
+                .child(Icon::Signal.draw(16., t.muted))
                 .child(
-                    literal(format!("GPS L2C CM   /   G{:02}", cm.prn), TITLE, t.ink)
+                    literal(format!("GPS L2C CM · G{:02}", cm.prn), TITLE, t.ink)
                         .role("heading")
                         .key("cm-identity"),
                 )
@@ -243,7 +244,7 @@ pub(super) fn view(s: &State, cm: &Preview, t: Theme) -> El {
                 .child(timeline::epoch_controls(
                     s,
                     t,
-                    false,
+                    t.content_width < 640.,
                     ["first-epoch", "previous-epoch", "next-epoch", "last-epoch"],
                 ))
                 .child(
@@ -255,7 +256,11 @@ pub(super) fn view(s: &State, cm: &Preview, t: Theme) -> El {
                     .key("receiver-status"),
                 )
                 .child(el().grow(1.))
-                .child(literal(status(s, e.state), TITLE, ink).key("cm-state"))
+                .child(
+                    literal(status(s, e.state), TITLE, ink)
+                        .key("cm-state")
+                        .role("status"),
+                )
                 .child(
                     literal(format!("T + {:.6} s", seconds(e.sample)), MONO, t.ink)
                         .key("cursor-time"),
@@ -334,7 +339,11 @@ pub(super) fn view(s: &State, cm: &Preview, t: Theme) -> El {
             );
     } else {
         body = body
-            .child(literal(status(s, cm.state), TITLE, t.amber).key("cm-state"))
+            .child(
+                literal(status(s, cm.state), TITLE, t.amber)
+                    .key("cm-state")
+                    .role("status"),
+            )
             .child(literal(
                 l.choose("No complete tracking epochs.", "没有完整跟踪历元。"),
                 UI_BODY,

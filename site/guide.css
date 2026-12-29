@@ -9,7 +9,7 @@ aside { position: sticky; top: 24px; align-self: start; }
 .toc summary::after { content: ''; margin-left: auto; margin-right: 6px; width: 7px; height: 7px; border: solid var(--muted); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
 .toc[open] summary::after { transform: rotate(225deg); }
 .search { display: flex; align-items: center; gap: 9px; border-radius: 9px; background: #17253a; border: 1px solid #adcff633; padding: 0 11px; color: var(--muted); margin-bottom: 17px; }
-.search:focus-within { border-color: var(--aqua); }
+.search:focus-within { border-color: var(--aqua); outline: 2px solid var(--aqua); outline-offset: 2px; }
 .search input { color: var(--ink); font: inherit; padding: 10px 0; border: 0; outline: 0; background: none; width: 100%; }
 .search input::placeholder { color: var(--muted); }
 .search svg { width: 16px; }
@@ -27,7 +27,7 @@ article { min-width: 0; max-width: 800px; }
 .guide-heading, .guide-end { flex-wrap: wrap; justify-content: space-between; gap: 14px; }
 .guide-heading h1 { font-size: clamp(36px, 3.6vw, 50px); letter-spacing: -.045em; margin: 0; gap: 16px; }
 .guide-heading h1 svg { color: var(--aqua); width: .95em; height: .95em; stroke-width: 1.55; }
-.guide-heading a { color: var(--aqua); background: #63dfc80b; border: 1px solid #69efdf40; border-radius: 9px; padding: 8px 13px; font-weight: 550; font-size: 14px; gap: 8px; }
+.guide-heading a { min-height: 44px; color: var(--aqua); background: #63dfc80b; border: 1px solid #69efdf40; border-radius: 9px; padding: 8px 13px; font-weight: 550; font-size: 14px; gap: 8px; }
 .guide-heading a:hover { background: #60ffe620; }
 .guide-end { margin-top: 40px; border-top: 1px solid var(--line); padding-top: 22px; }
 .prose { font-size: 16px; line-height: 1.8; overflow-wrap: anywhere; color: #c4d3e5; }
@@ -103,8 +103,10 @@ time { margin-left: auto; font: 13px/1.6 var(--mono); color: var(--muted); lette
   .toc summary { padding: 12px 15px; }
   .search input { font-size: 16px; }
   .toc-panel { position: absolute; background: #0d1c2e; border-radius: 0 0 12px 12px; width: 100%; padding: 0 12px 12px; box-shadow: 0 20px 25px #0006; }
-  .chapters { max-height: min(55dvh, 460px); }
-  .chapters a { padding-block: 10px; }
+  .chapters { max-height: min(55dvh, 460px, max(44px, 100dvh - 205px)); overscroll-behavior: contain; }
+  .chapters a { padding-block: 12px; }
+  .reference .screenshot, .history .notes { padding-block: 11px; }
+  .toc summary { outline-offset: -3px; }
 }
 @media (max-width: 600px) {
   .guide-heading h1 { font-size: 30px; gap: 9px; }

@@ -1,6 +1,6 @@
 {
   "title": "GNSScope — Offline GNSS software receiver",
-  "description": "Turn recorded IQ samples into position, velocity and time. Explore GPS signals in a desktop workbench for macOS, Windows and Linux. Version 0.8.7 adds BeiDou B1I and GPS L1C.",
+  "description": "Process GPS and BeiDou IQ recordings on macOS, Windows or Linux. Inspect position, velocity and UTC for each fix and replay individual satellite tracks.",
   "skip": "Skip to content",
   "navigation": "Main navigation",
   "menu": "Menu",
@@ -54,7 +54,7 @@
   "previewLink": "Try the built-in simulation",
   "demoAnchor": "demo",
   "signalTitle": "Supported signals",
-  "signalCopy": "Process one signal per run. Open raw samples or a supported single-channel LabSat 4 recording with its INI file. BeiDou B1I and GPS L1C require version 0.8.7 or later.",
+  "signalCopy": "Process one signal family per run. Open raw samples or a supported single-channel LabSat 4 recording with its INI file. All five signals use the same configuration layout.",
   "l1": "Inspect acquisition peaks, replay loss of lock and trace each satellite’s role in the position fix.",
   "l2": "Compute a position from multiple satellites or examine a single CM channel in detail.",
   "l5": "Track Q5, decode I5 and check broadcast health before using a range. Strict checks are on by default.",

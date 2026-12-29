@@ -23,7 +23,16 @@ fn time(value: Option<(u16, Number)>) -> String {
 
 fn solution(s: &State, e: &Epoch, t: Theme) -> El {
     let l = s.ui.language;
-    let scale = s.shown_settings().time_scale();
+    let settings = s.shown_settings();
+    let scale = settings.time_scale();
+    let utc = e.system.and_then(|(week, Number(sow))| {
+        if settings.bds() {
+            let gps = gnss_core::pvt::time::bdt_to_gps_time(week, sow)?;
+            crate::telemetry::utc_stamp(gps.week, gps.sow)
+        } else {
+            crate::telemetry::utc_stamp(week, sow)
+        }
+    });
     let mut rows = col()
         .gap(ROW_GAP)
         .child(reading(
@@ -37,6 +46,12 @@ fn solution(s: &State, e: &Epoch, t: Theme) -> El {
             "component-system",
             &format!("{scale} {}", l.choose("week / SOW", "周 / 周内秒")),
             time(e.system),
+        ))
+        .child(reading(
+            t,
+            "component-utc",
+            "UTC",
+            utc.as_deref().unwrap_or("—"),
         ));
     if let Some(p) = &e.position {
         let [lat, lon, h] = p.lla_deg_m;
@@ -177,6 +192,40 @@ fn selected(s: &State, sat: &Satellite, t: Theme) -> El {
             detail.push_str(&format!("   L1CO {n}"));
         }
         content = content.child(reading(t, key, &track.component, detail));
+        if !track.profile.is_empty() {
+            let taps = track.profile.clone();
+            let grid_desc = cfg.profile_grid.detail(cfg.signal, l);
+            content = content
+                .child(
+                    literal(
+                        format!(
+                            "{} · {grid_desc}",
+                            l.choose("Measured correlation", "实测相关峰")
+                        ),
+                        UI_DETAIL,
+                        t.muted,
+                    )
+                    .wrap(),
+                )
+                .child(
+                    canvas_with(move |[w, h], _| {
+                        let trace = taps
+                            .iter()
+                            .enumerate()
+                            .map(|(i, &v)| {
+                                [
+                                    scale_x(i as f32 / (taps.len() - 1) as f32, w),
+                                    scale_y(v, 0., 1., h),
+                                ]
+                            })
+                            .collect();
+                        profile(grid(w, h, 4, 2, t), trace, h, t.cyan)
+                    })
+                    .key(format!("{key}-profile"))
+                    .w_full()
+                    .h(66.),
+                );
+        }
     }
     let mut nav = "—".to_owned();
     if let Some(f) = &sat.nav {
@@ -251,6 +300,7 @@ fn satellites(s: &State, e: &Epoch, t: Theme) -> El {
     let mut choices = row()
         .key("component-picker")
         .role("radiogroup")
+        .focus_group()
         .label(l.choose("Select a satellite", "选择卫星"))
         .flex_wrap()
         .gap(ITEM_GAP);
@@ -281,12 +331,13 @@ fn satellites(s: &State, e: &Epoch, t: Theme) -> El {
         let chip = choice_chip(t, focus)
             .key(format!("component-{name}"))
             .role("radio")
+            .focus_selected(focus)
             .label(&label)
             .help(label)
             .help_delay(HELP_DELAY)
             .child(literal(name, MONO, if focus { t.cyan } else { t.ink }))
             .child(literal(mark, UI_DETAIL, ink));
-        choices = choices.child(activate_button(chip, move |s, _| {
+        choices = choices.child(activate_choice(chip, move |s, _| {
             s.set_focus_prn(Some(prn))
         }));
     }
@@ -326,7 +377,7 @@ pub(super) fn view(s: &State, data: &Snapshot, t: Theme) -> El {
         3 => l.choose("Ranging", "已测距"),
         _ => l.choose("Position fix", "已定位"),
     };
-    let mut bar = row()
+    let bar = row()
         .center_y()
         .flex_wrap()
         .gap(RELATED_GAP)
@@ -348,91 +399,32 @@ pub(super) fn view(s: &State, data: &Snapshot, t: Theme) -> El {
             .key("component-status")
             .role("status"),
         )
-        .child(el().grow(1.));
-    if live {
-        bar = bar
-            .child(
-                literal(
-                    format!(
-                        "{:.1}%",
-                        100. * s.processed as f64 / s.total_samples.max(1) as f64
-                    ),
-                    MONO,
-                    t.muted,
-                )
-                .key("component-progress"),
-            )
-            .child(timeline::follow_button(s, t))
-            .child(activate_button(
-                button(
-                    t,
-                    "component-pause",
-                    if s.paused {
-                        l.choose("Resume", "继续")
-                    } else {
-                        l.choose("Pause", "暂停")
-                    },
-                    false,
-                    s.stopping(),
-                ),
-                |s, _| s.pause_toggle(),
-            ))
-            .child(activate_button(
-                icon_button(
-                    t,
-                    "component-cancel",
-                    "Cancel analysis",
-                    Icon::Stop,
-                    false,
-                    s.stopping(),
-                ),
-                |s, _| s.cancel(),
-            ));
-    } else {
-        bar = bar.child(activate_button(
-            button(
-                t,
-                "component-export",
-                l.choose("Export epochs CSV", "导出历元 CSV"),
-                false,
-                false,
-            ),
-            State::export_csv,
-        ));
-    }
-    let count = data.epochs.len();
-    let controls = row()
-        .center_y()
-        .gap(ITEM_GAP)
-        .flex_wrap()
-        .child(timeline::epoch_controls(
+        .child(el().grow(1.))
+        .child(timeline::run_actions(
             s,
             t,
-            t.content_width < 640.,
+            live,
             [
-                "component-first",
-                "component-prev",
-                "component-next",
-                "component-last",
+                "component-progress",
+                "component-pause",
+                "component-cancel",
+                "component-export",
             ],
-        ))
-        .child(
-            literal(
-                format!("{} {} / {count}", l.choose("Epoch", "历元"), i + 1),
-                MONO,
-                t.muted,
-            )
-            .key("receiver-status"),
-        )
-        .child(el().grow(1.))
-        .child(
-            literal(
-                format!("{:.6} s", e.sample as f64 / data.rate as f64),
-                MONO,
-                t.ink,
-            )
-            .key("cursor-time"),
-        );
+        ));
+    let end = data.epochs.last().unwrap().sample;
+    let seconds = |sample: u64| format!("{:.6}", sample as f64 / data.rate as f64);
+    let controls = timeline::epoch_bar(
+        s,
+        t,
+        [
+            "component-first",
+            "component-prev",
+            "component-next",
+            "component-last",
+        ],
+        seconds(e.sample),
+        (!live).then(|| ("component-duration", seconds(end))),
+    );
     let mut stats = row().center_y().gap(GROUP_GAP).flex_wrap();
     for (label, key, value) in [
         (
@@ -468,9 +460,7 @@ pub(super) fn view(s: &State, data: &Snapshot, t: Theme) -> El {
         .child(bar)
         .child(divider(t))
         .child(controls)
-        .children(
-            (!live).then(|| l2c_view::l5::timeline(s, e.sample, data.epochs[count - 1].sample, t)),
-        )
+        .children((!live).then(|| l2c_view::l5::timeline(s, e.sample, end, t)))
         .child(stats)
         .child(section_rule(t))
         .child(solution(s, e, t))

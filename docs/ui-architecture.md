@@ -8,6 +8,12 @@ in [ADR-0006](adr/0006-rune-signal-workbench.md) and
 
 ## BeiDou B1I and GPS L1C
 
+The [configuration panel](../crates/gnsscope/src/workbench/config_view.rs) uses the same section order, headings, insets and controls for all five signals. The Signal row offers only the choices allowed by the recording band. A single choice appears as a read-only value with an accessible explanation. Each group also carries its accessible name. A read-only snapshot uses the same field order. Supported input ranges appear in field help and accessible descriptions. The L2C mode and L5 health choices are part of Input.
+
+**New analysis** sets unfinished edits aside in the current window and opens an empty draft. Each saved draft retains its file, validation message and raw editor contents, including invalid text. **Continue draft** restores these together. **Change file** updates the binding only after selection succeeds. **Reset parameters** reads the same recording again. **Clear draft** confirms before discarding just the indicated draft. Only accepted submissions transfer the configuration to a job. The temporary drafts never enter SQLite. See the [0.8.9 recording picker checks](validation/0.8.9/README.md).
+
+In 0.8.8 the component receivers accept signed Int8 or little-endian Int16, interleaved I/Q or real IF. LabSat metadata still constrains the layout, rate and IF. The [receiver](../crates/gnss-core/src/receiver/component.rs) integrates one to four whole primary codes and counts distinct PRNs in a scan. Its 20–3000 ms output interval advances in primary periods (1 ms for B1I and 10 ms for L1C), with a final epoch at the actual sample count. Profiles are optional. The CSV appends `profile_step_chips`, `data_profile` and `pilot_profile` only when enabled. Missing measurements are blank.
+
 The [component view](../crates/gnsscope/src/workbench/component_view.rs) shows
 one satellite at a time. The file clock is common to all channels in the run.
 Navigation and PVT use BDT for B1I and GPS time for L1C. Gxx and Cxx commands
@@ -25,9 +31,23 @@ timeline gestures and exports read the same stored sample indices. See the
 satellite can broadcast a healthy flag and still fail the timing check, as in
 the [external L1C simulation](validation/0.8.7/skydel.md).
 
+## Time of the selected fix
+
+The L1 C/A [PVT runner](../crates/gnss-core/src/pvt/continuous.rs) checks the ephemerides for the current pseudoranges. The LNAV week refers to subframe 1. Its HOW identifies the next subframe in six-second units. A RINEX GPS week refers to Toe and must agree with the calendar date of Toc, allowing adjacent weeks near rollover. The runner relates those epochs to reception before comparing week numbers. It then subtracts the selected solution's clock bias and normalizes across the week boundary. Conflicting weeks suppress absolute time while leaving the ranging and WLS inputs unchanged.
+
+L1 C/A exposes three [week sources](../crates/gnsscope/src/config/week.rs) under PVT. **Recording date** converts a calendar day at UTC midnight to a reference week. **Manual week** accepts the full week directly. Either reference can differ from the recording by up to 511 weeks. A 512-week tie is ambiguous. Version 19 presets retain the chosen date and version 18 retains `gps_week_rollover_reference`.
+
+**Auto** reads `UTC` (RFC 3339) or `UTC_LOCK_TIME` (UTC calendar time) from the unique same-stem INI, at the top level or in `[notes]` or `[recording]`. Ordinary `DATE` and `TIME` fields are ignored. A receiver lock can occur after sample zero. The runner subtracts elapsed sample time from the measured reception time and requires the difference from the timestamp to be less than half a week. Each run stores its own source. Auto presets omit the timestamp and keep the earlier preset format. Selecting a recording or copying a run to a draft refreshes the metadata. The calendar opens at the entered date, the detected date or the current month. Only an explicit selection changes the input.
+
+With navigation fallback off, Auto can use [one adjacent uncompressed RINEX navigation file](../crates/gnss-core/src/nav/source.rs) up to 16 MiB. Its records must match a decoded LNAV issue by satellite, IODE, IODC, Toe, Toc, orbit and clock parameters. The separate catalog never supplies the solver with orbits, clocks or ionosphere parameters. A match records `rinex_week_source` in the snapshot. With navigation fallback on, the runner checks the weeks of the selected ephemerides against LNAV as before.
+
+Without a full week, `gps_week_mod_1024` records a consistent truncated solution week. `week_conflict` distinguishes contradictory evidence. Both are optional in older snapshots. The [shared readout](../crates/gnsscope/src/workbench/fix_time.rs) can display a unanimous raw broadcast week from an older snapshot without assigning a date or changing its contents.
+
+Overview, Position, Navigation and the Inspector follow the same saved solution epoch. L2C and L5 use corrected `gps_time`. L1C and B1I use `system` in their respective time scales. [BDT conversion](../crates/gnss-core/src/pvt/time.rs) adds 1356 weeks and 14 seconds to reach GPS time. For display the workbench rounds to milliseconds on the continuous GPS scale, then applies the leap-second table, including `23:59:60`. The timeline still measures elapsed time from each file's first sample.
+
 ## L2C and L5 receiver settings
 
-In **New analysis**, choose **L2C → Positioning** or **L5**. Both accept
+In **New analysis**, choose **L2C → Mode → Multi-SV** or **L5**. Both accept
 signed Int8 and little-endian Int16 in interleaved I/Q or I-only recordings.
 Packed `.LS4` requires a matching INI and one signed Int8 I/Q channel.
 Use integer kSps and a signed IF in Hz (carrier minus recording center).
@@ -95,15 +115,14 @@ rows and sidecars untouched.
 legacy search, packed input, L5 policies and quality limits. Custom acquisition
 or loop options use 8–11. Extended input, tracking, PVT and execution options
 use 13–16. In each four-version group, add 1 for either research-only policy
-and 2 for custom quality limits. Version 12 belongs to B1I and L1C. The reader
-checks the version against the saved fields and policy.
+and 2 for custom quality limits. Version 12 stores the original B1I and L1C settings. Version 17 adds `component_tuning` and the extended receiver controls. Without that marker, the reader restores the original component defaults and applies the saved retry interval to cold scans too. This keeps unused L1 C/A values in historical records from affecting replay or reruns. The reader checks the version against the saved fields and policy.
 
 ## Standalone GPS L2C
 
 The signal selector offers **L1 C/A**, **L1C**, **L2C**, **L5** and **B1I**. L2C carries navigation
 data on CM (civil moderate) and a pilot on CL (civil long). Selecting L2C or
-opening a recognized L2C recording defaults to multi-satellite **Positioning**.
-Choose **L2C → CM diagnostic** and a single PRN (1–32) for acquisition and
+opening a recognized L2C recording defaults to **Multi-SV** positioning.
+Choose **L2C → Mode → CM diagnostic** and a single PRN (1–32) for acquisition and
 tracking without ranging or positioning. Copying or rerunning a saved
 `GPS-L2CM` record retains its mode and PRN.
 
@@ -124,6 +143,8 @@ For new GPS-L2C records the satellite table shows `σρ (m)` next to the code re
 New snapshots carry a `sigma_column` flag so a new run with zero fixes still exports the trailing `sigma_m` column. A snapshot without the flag retains its original column set. Opening a prior recording never recomputes a weight from today's settings. The [export check](../scripts/check-l2c-export.py) compares each sample and satellite against the corresponding core result. Pass `--require-sigma` for the new format. `GPS-L2CM` keeps its single-satellite preview and original export format.
 
 ## Standalone GPS L5
+
+The [L5 health policy dropdown](../crates/gnsscope/src/workbench/config_view/policy.rs) and the L2C mode selector share the regular label weight and right edge of the layout and encoding controls. Opening the menu focuses the current policy. Escape restores focus without changing it. Completed runs show the saved value as a read-only row.
 
 Click **New analysis → Choose recording…**, select **L5** in **Configuration** and click **Start analysis**. The default input is signed interleaved `Int8` I/Q at 30.69 Msps and zero IF. The receiver uses Q5 pilot tracking and I5 CNAV without RINEX or an initial position.
 
@@ -228,7 +249,7 @@ dismiss the palette without acting on the view below. **Split analysis** and
 **Enter focus layout** appear first for L1 C/A runs with snapshots. The title
 bar adds a direct exit button while focus layout is active.
 
-The eight text buttons select analysis pages within the current run. Open the event list
+The eight tabs select analysis pages within the current run. Open the event list
 from the timeline, where **A** marks the reference time. The timeline controls
 replay of the selected run. Pause and Cancel in Runs control the background job.
 For a queued job, **Copy to draft** appears in Configuration when visible and
@@ -376,7 +397,7 @@ For a saved L5 V01 run, replay and the comparison summary show a **Read-only** n
 
 For GPS L1 C/A, the draft accepts interleaved **I/Q** or **I only** real samples in signed `Int8` or `Int16 LE`. It mixes each real sample as `(I, 0)` at the original rate. Enter integer kSps (1023–24000) and a signed IF in Hz within the Nyquist interval. I-only input needs a nonzero IF and separate sampled signal and mirror bands to resolve the Doppler sign. At zero IF or `|IF| = sample rate / 2` the sign is ambiguous. Near either boundary, [Recording check](../crates/gnsscope/src/workbench/draft.rs) warns when the Doppler search overlaps its mirror. The actual front-end bandwidth must be checked independently. Tests used generated samples and real-IF samples derived from interleaved IQ. Independently acquired I-only recordings remain unverified.
 
-L1 C/A accepts analysis windows of at least 1 ms, including durations above 180 s. L1 C/A, L2C positioning and L5 stop at the requested duration or EOF. The CM diagnostic reads the full recording of interleaved `Int8` I/Q. Saved receiver presets record the layout. Older presets use interleaved I/Q.
+L1 C/A accepts analysis windows of at least 1 ms, including durations above 180 s. All five receivers stop at the requested duration or EOF. B1I, L1C, L2C positioning and L5 also accept zero for the full recording. The CM diagnostic reads the full recording of interleaved `Int8` I/Q. Saved receiver presets record the layout. Older presets use interleaved I/Q.
 
 For [single-channel LabSat 4](validation/0.8.4/labsat4.md), keep one matching INI beside the `.LS4` file. The reader validates the recording and reverses each eight-byte word during streaming. The queue, draft and saved run distinguish packed input from a `.dat` export. Replay reads the archived result. Reprocessing needs the original recording and its metadata.
 
@@ -509,6 +530,24 @@ trace and a hollow dot indicates a hidden trace. In Tracking the frame itself is
 two adjacent buttons toggle the trace and select the PRN respectively. Both
 retain their positions when the selection changes.
 
+Tab and Shift+Tab enter a group at its current selection. Arrow keys, Home and
+End move focus within the group. Enter and Space confirm a choice. For example,
+focusing Navigation leaves the Tracking page, PRN and replay time intact until
+confirmation. The Settings sidebar still switches sections immediately on Up
+and Down. In compact split mode, only the two pane tabs share a focus group.
+Clear satellite and Close pane keep their own Tab stops.
+
+Rune sends a press on keyboard focus changes for tabs and radio buttons.
+`confirm_choice` handles pointer and accessibility presses and leaves keyboard
+activation to `activation_keys`. `activate_choice` binds that behavior to the
+workbench state. Keep independent actions on `activate_button` and text input
+on `TextEdit`. See the [keyboard and comparison checks](validation/0.8.9/focus/README.md).
+
+The desktop enables Rune's `accessibility` feature. Keep the macOS, Windows
+and AT-SPI patches in the root manifest at the same revision as Rune. A
+`--tree` dump exercises Rune's internal semantics. [System checks](qa.md#system-accessibility)
+also exercise the platform adapters used by assistive technology.
+
 ### Shared Rune controls
 
 The [English, dark](screenshots/v083/analysis/controls-en.png) and
@@ -520,7 +559,20 @@ The bottom shows the deletion prompt with Cancel focused and the empty draft.
 ![Real controls in the dark theme, including a PRN tooltip, filters, search without results, a command dialog, numeric fields, switches and a confirmation](screenshots/v083/analysis/controls-en.png)
 
 GNSScope uses Rune's layout, `TextEdit`, help, modal, focus and canvas APIs
-directly at [revision `17fec8d`](../crates/gnsscope/Cargo.toml). The reviewed
+directly at [revision `75cb4df`](../crates/gnsscope/Cargo.toml). This includes
+[Rune #3133](https://github.com/anomalyco/rune/pull/3133). On Wayland the CPU
+renderer requests the next redraw while a transition is still active. The
+compositor's frame callback controls when the redraw can run. Without the
+request, the window could show a partially drawn page until the next input
+even after AT-SPI reported the new controls. Keep the workspace patches at
+the same revision when updating Rune.
+
+Settings starts hidden on the desktop. When a headless run targets `--window
+settings`, Rune hosts that window alone. Start it visible so that a scripted
+`wait_s` can find its controls. The package smoke test waits for the Chinese
+language option before changing the theme.
+
+The reviewed
 [OpenCode desktop workspace](https://github.com/anomalyco/opencode/blob/a258b4aceb3fbf8db1320445545d0a7ebd911a4b/packages/desktop/Cargo.toml)
 uses `d2a0133`. Its [opencode-ui](https://github.com/anomalyco/opencode/blob/a258b4aceb3fbf8db1320445545d0a7ebd911a4b/packages/desktop/crates/opencode-ui/Cargo.toml)
 also imports the workspace's `opencode-kit` and `opencode-i18n`. The separate
@@ -532,10 +584,10 @@ selection, typography and keyboard conventions to the existing dependency.
 | Control | Example in the workbench | What the caller owns |
 |---|---|---|
 | Buttons and help | [Icons](../crates/gnsscope/src/workbench/icons.rs) and text actions use [ButtonStyle](../crates/gnsscope/src/workbench/controls.rs). `help_look(t)` enables pointer and focus help after 350 ms. | Supply the translated action, enabled state and shortcut. Disabled icons leave the focus order. A border indicates a marker awaiting placement and a dot indicates one already placed. |
-| Tabs and filters | [Page tabs](../crates/gnsscope/src/workbench/shell.rs) use `segment_item(t, active).role("tab")` inside a `tablist`. [Chart modes](../crates/gnsscope/src/workbench/diagnostics/widgets.rs), receiver options and preferences use `text_segment` for exclusive choices. | Set the key, accessible label, role and checked state. Use `activate_button` to handle Enter and Space before replay shortcuts. |
+| Tabs and filters | [Page tabs](../crates/gnsscope/src/workbench/shell.rs) use `segment_target` and `sliding` inside a `tablist`. [Chart modes](../crates/gnsscope/src/workbench/diagnostics/widgets.rs), receiver options and preferences use `text_segment` for exclusive choices. | Supply a group label and role, stable keys and the current selection. `segment_bar` groups focus and `sliding` identifies the selected item. Use `activate_choice` or `confirm_choice` for activation. |
 | Table sorting | [Satellite observations](../crates/gnsscope/src/workbench/observations/sats.rs) and the [acquisition log](../crates/gnsscope/src/workbench/diagnostics/acquisition.rs) share `sort_header`. Its 24 pt row places the arrow on the inner side of the label to keep numeric columns aligned. | Supply direction and action. Compact headings keep their full names in help. Sorting leaves the replay time and satellite selection alone. |
 | Replay | [Epoch controls](../crates/gnsscope/src/workbench/timeline.rs) serve L1 C/A, CM preview, L2C and L5. | Keep the signal-specific keys. Disable steps at either end and return keyboard focus to the available direction. |
-| Experiments and export | [Time basis](../crates/gnsscope/src/workbench/comparison/experiments/ui.rs) uses `segment_item` and [figure export](../crates/gnsscope/src/workbench/paper/panel.rs) uses `icons::labeled_button`. The title and icon share a hit area. | A whole run row toggles selection. Show paging beyond five matches. Opening figure options focuses SVG and Escape restores the trigger. |
+| Experiments and export | [Time basis](../crates/gnsscope/src/workbench/comparison/experiments/ui.rs) shows a read-only elapsed time label when the selection includes L5. Otherwise it offers elapsed and GPS time. [Figure export](../crates/gnsscope/src/workbench/paper/panel.rs) uses `icons::labeled_button`. | Keep interval edits available in either mode. In [run statistics](../crates/gnsscope/src/workbench/comparison/experiments/ui/summary.rs), share the height of the run descriptions before laying out the aligned tables. Opening figure options focuses SVG and Escape restores the trigger. |
 | Text editors | [Commands](../crates/gnsscope/src/workbench/shell/palette.rs), [run search](../crates/gnsscope/src/workbench/archive_view/controls.rs), [project names](../crates/gnsscope/src/workbench/archive_view/organizer.rs) and [annotations](../crates/gnsscope/src/workbench/research_view.rs) use `input_field`. Fields share the button outline and focus ring but sit flush with the panel. | Bind the appropriate `TextEdit`, editing callback, line policy, validation and submit action. Search restores focus to the magnifier on Escape. |
 | Numeric input | `value_input(t, edit)` adds a 28 pt single-line monospace field for [Y limits](../crates/gnsscope/src/workbench/diagnostics/chart/controls.rs), [time jumps](../crates/gnsscope/src/workbench/timeline.rs), [receiver settings](../crates/gnsscope/src/workbench/config_view.rs), [experiments](../crates/gnsscope/src/workbench/comparison/experiments/ui.rs) and [figure ranges](../crates/gnsscope/src/workbench/paper/panel.rs). | Supply width, units, parsing and range checks. The Y editor retains the original floating-point value of an untouched bound. |
 | Menus and dialogs | [Run actions and confirmation](../crates/gnsscope/src/workbench/archive_view/menu.rs), [context menus](../crates/gnsscope/src/workbench/context_menu.rs), [acquisition picker](../crates/gnsscope/src/workbench/diagnostics/acquisition/explorer/picker.rs), [loss comparison](../crates/gnsscope/src/workbench/loss_view.rs), Commands and event filters use `popup(t)`. | Set the anchor, `menu`, `dialog` or `alertdialog` role, modal behavior, dismissal and focus return. The popup supplies an 8 pt radius, border, fill and shadow. |
@@ -641,8 +693,9 @@ the axis, PVT readings and satellite table stationary. Changing the mode or
 selecting a satellite on the sky plot or in the table reveals its entry in
 that pane. The sky plot reserves space for the selected satellite's readings.
 
-On the Position page the GPS and UTC values each
-have a 176 pt minimum width and move to separate lines when necessary.
+On the Position page the GPS and UTC values each have a 176 pt minimum width.
+GPS readings longer than 23 characters use 200 pt to fit the 10-bit week marker.
+The values move to separate lines when necessary.
 In a single column, six summary values sit in two aligned rows above the sky
 plot. Short viewports fit the labels beside the values when the example guide
 or a second pane reduces the available height.
@@ -747,9 +800,24 @@ errors. It checkpoints the current workspace. A failed check blocks an explicit
 restart or skips installation on normal quit. The close and quit hooks take the
 package at most once.
 `rune::orderly_exit()` lets `try_run()` return before the installer takes over.
+On Windows the installed app rechecks the package and passes its own directory
+and `/GNSSCOPEUPDATE=1` to [Inno Setup](../packaging/windows/GNSScope.iss).
+Setup waits up to ten seconds for write access to the old executable. It leaves
+other sessions running and never requests a system restart. Only a successful
+in-app update opens the new workbench automatically. Ordinary silent installs
+leave it closed, and manual installs retain the launch checkbox.
+
+Through 0.8.7 the updater passed no arguments. To recognize this first upgrade,
+Setup checks the exact package name and temporary directory pattern, the registered
+per-user version and the existing installation files. It then advances through
+Setup with the previous options. The client still verifies the download and its
+provenance before launch.
+The [Windows release check](../scripts/check-windows-update.ps1) exercises both
+forms of the handoff and checks the running executable and saved workspace.
+
 An installer launch failure triggers a restart with a recovery notice and
 **Official download** in Updates. See the [platform checks](validation/0.8.3/README.md#stable-updates)
-and the [0.8.7 upgrade and recovery checks](validation/0.8.7/README.md#stable-app-and-recovery--正式版复验与回退).
+and the [0.8.9 upgrade and recovery checks](validation/0.8.9/README.md#stable-app-and-recovery--正式版复验与回退).
 
 ### Opening a saved run
 

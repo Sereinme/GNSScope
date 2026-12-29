@@ -14,13 +14,13 @@ use crate::pvt::pseudorange::{
 use crate::pvt::satpos::satellite_position;
 use crate::pvt::smoothing::{HatchConfig, HatchSmoother};
 use crate::pvt::solver::{solve_wls_with_config, PvtSolution, WlsConfig};
-use crate::pvt::time::{gps_time_to_utc, normalize_gps_time, UtcDateTime};
+use crate::pvt::time::{gps_time_to_utc, normalize_gps_time, GpsTime, UtcDateTime};
 use crate::pvt::velocity::{
     doppler_cold_start_position, doppler_velocity_observations, solve_doppler_velocity,
     VelocitySolution,
 };
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 const C_LIGHT: f64 = 299_792_458.0;
 const OMEGA_E: f64 = 7.292_115_146_7e-5;
@@ -149,14 +149,42 @@ pub struct ContinuousPvtConfig {
     pub velocity_quality: VelocityQualityConfig,
     pub position_quality: PositionQualityConfig,
     pub wls: WlsConfig,
-    /// Approximate full GPS week used to expand a broadcast 10-bit week number.
+    /// Full GPS week within 511 weeks of the recording. A half-cycle tie is ambiguous.
     pub gps_week_rollover_reference: Option<u16>,
+    /// Independent check for an automatically identified start or UTC lock time.
+    pub recording_time: Option<RecordingTime>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum RecordingTime {
+    Known(GpsTime),
+    Conflict,
+}
+
+impl RecordingTime {
+    fn agrees(self, week: u16, ranges: &[Pseudorange], elapsed: f64) -> bool {
+        // A lock timestamp is not necessarily the first sample. Check the nearest
+        // week of the measured SOW, allowing the file to cross a week boundary.
+        let (Self::Known(time), Some(sow)) = (self, mean_receive_time_sow(ranges)) else {
+            return false;
+        };
+        let delta = (f64::from(week) - f64::from(time.week)) * 604_800. + sow - elapsed - time.sow;
+        delta.abs() < 302_400.
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WeekAmbiguity {
+    /// A consistent GPS week modulo 1024, without a known rollover era.
+    Truncated(u16),
+    Conflict,
 }
 
 #[derive(Debug, Clone)]
 pub struct ContinuousPvtEpochResult {
     pub epoch_index: usize,
     pub gps_week: Option<u16>,
+    pub week_ambiguity: Option<WeekAmbiguity>,
     pub raw_pseudoranges: Vec<Pseudorange>,
     pub smoothed_pseudoranges: Option<Vec<Pseudorange>>,
     pub raw_solution: PvtSolution,
@@ -194,6 +222,7 @@ pub enum PvtCandidateDisposition {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PvtTimeOutput {
     pub gps_week: Option<u16>,
+    pub week_ambiguity: Option<WeekAmbiguity>,
     pub receiver_time_sow: Option<f64>,
     pub corrected_gps_time_sow: Option<f64>,
     pub utc_unix_seconds: Option<f64>,
@@ -282,6 +311,59 @@ pub struct PvtEpochOutput {
 }
 
 impl ContinuousPvtEpochResult {
+    /// A matching copy of a decoded broadcast issue can date the solution
+    /// without substituting either its orbit or its clock in the solver.
+    pub(crate) fn match_rinex_week(
+        &mut self,
+        broadcast: &EphemerisMap,
+        catalog: &EphemerisCatalog,
+        selection: &EphemerisSelectionConfig,
+    ) -> bool {
+        use crate::nav::ephemeris::ephemeris_candidate_is_usable;
+        let mut matches = EphemerisMap::new();
+        for range in &self.raw_pseudoranges {
+            let (Some(nav), Some(entries)) = (broadcast.get(&range.prn), catalog.get(&range.prn))
+            else {
+                continue;
+            };
+            for eph in entries {
+                // A repeated PRN, time of week or 8-bit IODE alone cannot
+                // identify an orbit. Allow only RINEX decimal rounding here.
+                if nav.week_number_is_truncated
+                    && !eph.week_number_is_truncated
+                    && nav.iode == eph.iode
+                    && nav.iodc == eph.iodc
+                    && nav.toe == eph.toe
+                    && nav.toc == eph.toc
+                    && (nav.sqrt_a - eph.sqrt_a).abs() < 1e-8
+                    && (nav.m0 - eph.m0).abs() < 1e-11
+                    && (nav.af0 - eph.af0).abs() < 1e-14
+                    && ephemeris_candidate_is_usable(eph, range.transmit_time_sow, selection)
+                {
+                    let existing = matches.entry(range.prn).or_insert_with(|| eph.clone());
+                    existing.week_number_conflict |=
+                        eph.week_number_conflict || existing.week_number != eph.week_number;
+                }
+            }
+        }
+        if matches.is_empty() {
+            return false;
+        }
+        let week = consistent_gps_week(&matches, &self.raw_pseudoranges, None);
+        match (week, self.gps_week, self.week_ambiguity) {
+            (Ok(Some(w)), None, Some(WeekAmbiguity::Truncated(low))) if w % 1024 == low => {
+                self.gps_week = Some(w);
+                self.week_ambiguity = None;
+            }
+            (Ok(Some(w)), Some(current), None) if w == current => {}
+            _ => {
+                self.gps_week = None;
+                self.week_ambiguity = Some(WeekAmbiguity::Conflict);
+            }
+        }
+        true
+    }
+
     pub fn to_output(&self) -> PvtEpochOutput {
         let selection = self.selected_solution();
         let receiver_clock_bias_s = selection.clock_bias_s.unwrap_or(0.0);
@@ -454,7 +536,15 @@ impl ContinuousPvtEpochResult {
         let corrected_gps_time_sow = corrected_gps_time
             .map(|time| time.sow)
             .or_else(|| receiver_time_sow.map(|sow| wrap_gps_sow(sow - receiver_clock_bias_s)));
-        let gps_week = corrected_gps_time.map(|time| time.week).or(self.gps_week);
+        let gps_week = corrected_gps_time.map(|time| time.week);
+        let week_ambiguity = match (self.week_ambiguity, receiver_time_sow) {
+            (Some(WeekAmbiguity::Truncated(week)), Some(sow)) => {
+                // A spare cycle lets a negative correction at week 0 wrap to 1023.
+                normalize_gps_time(week + 1024, sow - receiver_clock_bias_s)
+                    .map(|time| WeekAmbiguity::Truncated(time.week % 1024))
+            }
+            (other, _) => other,
+        };
         let (utc_unix_seconds, utc) = corrected_gps_time
             .and_then(|time| gps_time_to_utc(time.week, time.sow))
             .map(|(unix_seconds, utc)| (Some(unix_seconds), Some(utc)))
@@ -471,6 +561,7 @@ impl ContinuousPvtEpochResult {
             .reduce(f64::max);
         PvtTimeOutput {
             gps_week,
+            week_ambiguity,
             receiver_time_sow,
             corrected_gps_time_sow,
             utc_unix_seconds,
@@ -673,19 +764,39 @@ impl ContinuousPvtRunner {
         iono: &IonoParams,
     ) -> Option<ContinuousPvtEpochResult> {
         let selection = self.config.ephemeris_selection.clone();
-        self.solve_epochs_with_ephemerides(
-            std::iter::once((epoch, Some(sample))),
-            |ranges| {
-                if catalog.is_empty() {
-                    Cow::Borrowed(ephemerides)
-                } else {
-                    Cow::Owned(ephemeris_map_for_pseudoranges(ranges, catalog, &selection))
-                }
-            },
-            iono,
-            [0.; 3],
-        )
-        .pop()
+        let mut result = self
+            .solve_epochs_with_ephemerides(
+                std::iter::once((epoch, Some(sample))),
+                |ranges| {
+                    if catalog.is_empty() {
+                        Cow::Borrowed(ephemerides)
+                    } else {
+                        Cow::Owned(ephemeris_map_for_pseudoranges(ranges, catalog, &selection))
+                    }
+                },
+                iono,
+                [0.; 3],
+            )
+            .pop()?;
+        // RINEX can have a plausible SOW in the wrong week. Cross-check against
+        // LNAV from the same epoch without changing the WLS inputs.
+        if let Some(week) = result.gps_week {
+            let ranges = &result.raw_pseudoranges;
+            let nav_conflict = !catalog.is_empty()
+                && !consistent_gps_week(ephemerides, ranges, Some(week))
+                    .is_ok_and(|broadcast| broadcast.is_none_or(|w| w == week));
+            let time_conflict = self
+                .config
+                .recording_time
+                .is_some_and(|time| !time.agrees(week, ranges, sample.elapsed_s));
+            if nav_conflict || time_conflict {
+                result.gps_week = None;
+                result.week_ambiguity = Some(WeekAmbiguity::Conflict);
+            }
+        } else if matches!(self.config.recording_time, Some(RecordingTime::Conflict)) {
+            result.week_ambiguity = Some(WeekAmbiguity::Conflict);
+        }
+        Some(result)
     }
 
     pub fn solve_epochs(
@@ -865,8 +976,6 @@ impl ContinuousPvtRunner {
             .enumerate()
             .map(|(epoch_index, (epoch, sample_time))| {
                 let ephemerides = select_ephemerides(&epoch.pseudoranges);
-                let gps_week =
-                    consistent_gps_week(&ephemerides, self.config.gps_week_rollover_reference);
                 let (mut raw_pseudoranges, no_prior) =
                     preprocess(&epoch.pseudoranges, &ephemerides);
                 let mut solve_raw =
@@ -1039,9 +1148,15 @@ impl ContinuousPvtRunner {
                     _ => PvtCandidateDisposition::Unavailable,
                 };
 
+                let week = consistent_gps_week(
+                    &ephemerides,
+                    &raw_pseudoranges,
+                    self.config.gps_week_rollover_reference,
+                );
                 ContinuousPvtEpochResult {
                     epoch_index,
-                    gps_week,
+                    gps_week: week.ok().flatten(),
+                    week_ambiguity: week.err(),
                     raw_pseudoranges,
                     smoothed_pseudoranges,
                     raw_solution,
@@ -1061,22 +1176,57 @@ impl ContinuousPvtRunner {
     }
 }
 
-fn consistent_gps_week(ephemerides: &EphemerisMap, rollover_reference: Option<u16>) -> Option<u16> {
-    let mut counts = BTreeMap::<u16, usize>::new();
-    for week in ephemerides.values().filter_map(|ephemeris| {
-        if ephemeris.week_number_is_truncated {
-            rollover_reference
-                .and_then(|reference| expand_truncated_gps_week(ephemeris.week_number, reference))
+fn consistent_gps_week(
+    ephemerides: &EphemerisMap,
+    ranges: &[Pseudorange],
+    rollover_reference: Option<u16>,
+) -> Result<Option<u16>, WeekAmbiguity> {
+    use WeekAmbiguity::{Conflict, Truncated};
+    let mut full = None;
+    let mut modulo = None;
+    for range in ranges {
+        let Some(eph) = ephemerides.get(&range.prn) else {
+            continue;
+        };
+        // LNAV WN belongs to subframe 1. The RINEX GPS week belongs to Toe.
+        // Relate both to the common receiver epoch before comparing satellites.
+        let anchor = if eph.week_number_is_truncated {
+            if eph.week_number >= 1024 || eph.tow > 100_800 {
+                return Err(Conflict);
+            }
+            (f64::from(eph.tow) - 1.) * 6.
         } else {
-            Some(ephemeris.week_number)
+            eph.toe
+        };
+        if eph.week_number_conflict || !anchor.is_finite() || !range.receive_time_sow.is_finite() {
+            return Err(Conflict);
         }
-    }) {
-        *counts.entry(week).or_default() += 1;
+        let delta = ((anchor - range.receive_time_sow) / 604_800.).round() as i32;
+        let week = i32::from(eph.week_number)
+            .checked_add(delta)
+            .ok_or(Conflict)?;
+        let low = week.rem_euclid(1024) as u16;
+        if modulo.replace(low).is_some_and(|w| w != low) {
+            return Err(Conflict);
+        }
+        if !eph.week_number_is_truncated {
+            let absolute = u16::try_from(week).map_err(|_| Conflict)?;
+            if full.replace(absolute).is_some_and(|w| w != absolute) {
+                return Err(Conflict);
+            }
+        }
     }
-    counts
-        .into_iter()
-        .max_by_key(|(week, count)| (*count, *week))
-        .map(|(week, _)| week)
+    if let (Some(reference), Some(week)) = (rollover_reference, modulo) {
+        let expanded = expand_truncated_gps_week(week, reference).ok_or(Conflict)?;
+        if full.is_some_and(|w| w != expanded) {
+            return Err(Conflict);
+        }
+        return Ok(Some(expanded));
+    }
+    match (full, modulo) {
+        (None, Some(week)) => Err(Truncated(week)),
+        _ => Ok(full),
+    }
 }
 
 fn expand_truncated_gps_week(truncated_week: u16, reference_week: u16) -> Option<u16> {
@@ -1087,7 +1237,9 @@ fn expand_truncated_gps_week(truncated_week: u16, reference_week: u16) -> Option
     let truncated = i64::from(truncated_week);
     let rollover = ((reference - truncated) as f64 / 1024.0).round() as i64;
     let expanded = truncated + rollover * 1024;
-    u16::try_from(expanded).ok()
+    u16::try_from(expanded)
+        .ok()
+        .filter(|week| week.abs_diff(reference_week) < 512)
 }
 
 fn ephemeris_map_for_pseudoranges(
@@ -1569,6 +1721,7 @@ mod tests {
                 crate::nav::Ephemeris {
                     prn,
                     week_number: 1734,
+                    toe: 367_200.,
                     ..Default::default()
                 },
             );
@@ -1613,6 +1766,10 @@ mod tests {
     fn test_truncated_gps_week_requires_and_uses_rollover_reference() {
         assert_eq!(expand_truncated_gps_week(710, 1734), Some(1734));
         assert_eq!(expand_truncated_gps_week(710, 710), Some(710));
+        assert_eq!(expand_truncated_gps_week(387, 2435), Some(2435));
+        assert_eq!(expand_truncated_gps_week(387, 1411), Some(1411));
+        assert_eq!(expand_truncated_gps_week(387, 1923), None);
+        assert_eq!(expand_truncated_gps_week(1024, 2048), None);
 
         let ephemerides = EphemerisMap::from([(
             1,
@@ -1623,8 +1780,309 @@ mod tests {
                 ..Default::default()
             },
         )]);
-        assert_eq!(consistent_gps_week(&ephemerides, None), None);
-        assert_eq!(consistent_gps_week(&ephemerides, Some(1734)), Some(1734));
+        let ranges = [pseudorange(1, 20_000_000., 100.)];
+        assert_eq!(
+            consistent_gps_week(&ephemerides, &ranges, None),
+            Err(WeekAmbiguity::Truncated(710))
+        );
+        assert_eq!(
+            consistent_gps_week(&ephemerides, &ranges, Some(1734)),
+            Ok(Some(1734))
+        );
+    }
+
+    #[test]
+    fn lnav_era_rollover_and_clock_correction_are_independent_of_stale_prns() {
+        use WeekAmbiguity::{Conflict, Truncated};
+        let lnav = |prn, week_number, tow| crate::nav::Ephemeris {
+            prn,
+            week_number,
+            tow,
+            week_number_is_truncated: true,
+            ..Default::default()
+        };
+        // Last SF1 of week 2047 and first SF1 of week 2048. G03 is not in the epoch.
+        let mut eph = EphemerisMap::from([
+            (1, lnav(1, 1023, 100796)),
+            (2, lnav(2, 0, 1)),
+            (3, lnav(3, 700, 1)),
+        ]);
+        let ranges = [
+            pseudorange(1, 20_000_000., 0.125),
+            pseudorange(2, 20_000_000., 0.125),
+        ];
+        assert_eq!(
+            consistent_gps_week(&eph, &ranges, Some(2047)),
+            Ok(Some(2048))
+        );
+        assert_eq!(consistent_gps_week(&eph, &ranges, None), Err(Truncated(0)));
+        for reference in [None, Some(2047)] {
+            let mut runner = ContinuousPvtRunner::new(ContinuousPvtConfig {
+                gps_week_rollover_reference: reference,
+                ..Default::default()
+            });
+            let epoch = PseudorangeEpoch {
+                pseudoranges: ranges.to_vec(),
+            };
+            let result = runner
+                .solve_epochs(&[epoch], &eph, &IonoParams::default(), 0., 0., 0.)
+                .pop()
+                .unwrap();
+            let time = result.time_output(0.25, None);
+            assert_eq!(time.corrected_gps_time_sow, Some(604_799.875));
+            assert_eq!(time.gps_week, reference);
+            assert_eq!(time.utc.is_some(), reference.is_some());
+            assert_eq!(
+                time.week_ambiguity,
+                reference.is_none().then_some(Truncated(1023))
+            );
+        }
+        eph.insert(2, lnav(2, 1, 1));
+        assert_eq!(
+            consistent_gps_week(&eph, &ranges, Some(2048)),
+            Err(Conflict)
+        );
+        eph.insert(
+            2,
+            crate::nav::Ephemeris {
+                prn: 2,
+                week_number: 2048,
+                ..Default::default()
+            },
+        );
+        assert_eq!(consistent_gps_week(&eph, &ranges, None), Ok(Some(2048)));
+        assert_eq!(
+            consistent_gps_week(&eph, &ranges, Some(1024)),
+            Err(Conflict)
+        );
+    }
+
+    #[test]
+    fn automatic_recording_week_checks_sample_time_and_rinex_without_changing_ranges() {
+        let epoch = PseudorangeEpoch {
+            pseudoranges: vec![pseudorange(1, 20_000_000., 10.)],
+        };
+        let eph = crate::nav::Ephemeris {
+            prn: 1,
+            week_number: 0,
+            week_number_is_truncated: true,
+            tow: 1,
+            sqrt_a: 5153.6,
+            ..Default::default()
+        };
+        let rinex = crate::nav::Ephemeris {
+            week_number: 2048,
+            week_number_is_truncated: false,
+            ..eph.clone()
+        };
+        let broadcast = EphemerisMap::from([(1, eph)]);
+        let known = |week, sow| RecordingTime::Known(GpsTime { week, sow });
+        for catalog in [
+            EphemerisCatalog::new(),
+            EphemerisCatalog::from([(1, vec![rinex])]),
+        ] {
+            for (time, reference, ok) in [
+                (known(2047, 604780.), Some(2047), true),
+                (known(2048, 5.), Some(2048), true),
+                (known(2047, 5.), Some(2047), false),
+                (known(2048, 302380.), Some(2048), false),
+                (RecordingTime::Conflict, None, false),
+            ] {
+                let result = ContinuousPvtRunner::new(ContinuousPvtConfig {
+                    gps_week_rollover_reference: reference,
+                    recording_time: Some(time),
+                    ..Default::default()
+                })
+                .solve_streaming_epoch(
+                    &epoch,
+                    SampleTime {
+                        elapsed_s: 30.,
+                        doppler_average_s: None,
+                    },
+                    &broadcast,
+                    &catalog,
+                    &IonoParams::default(),
+                )
+                .unwrap();
+                assert_eq!(result.raw_pseudoranges[0].pseudorange_m, 20_000_000.);
+                let output = result.to_output().time;
+                assert_eq!(output.gps_week, ok.then_some(2048), "{time:?}");
+                assert_eq!(output.corrected_gps_time_sow, Some(10.));
+                assert_eq!(output.utc.is_some(), ok);
+                assert_eq!(
+                    output.week_ambiguity,
+                    (!ok).then_some(WeekAmbiguity::Conflict)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn calendar_only_rinex_requires_the_actual_broadcast_issue() {
+        use crate::nav::Ephemeris;
+        use WeekAmbiguity::{Conflict, Truncated};
+        let nav = Ephemeris {
+            prn: 1,
+            week_number: 710,
+            week_number_is_truncated: true,
+            tow: 201,
+            sqrt_a: 5153.6,
+            toe: 1200.,
+            toc: 1200.,
+            iode: 4,
+            iodc: 4,
+            m0: 0.01,
+            af0: 2e-4,
+            ..Default::default()
+        };
+        let rinex = Ephemeris {
+            week_number: 1734,
+            week_number_is_truncated: false,
+            ..nav.clone()
+        };
+        let broadcast = EphemerisMap::from([(1, nav)]);
+        let epoch = PseudorangeEpoch {
+            pseudoranges: vec![pseudorange(1, 20_000_000., 1234.)],
+        };
+        let original = ContinuousPvtRunner::new(Default::default())
+            .solve_epochs(&[epoch], &broadcast, &IonoParams::default(), 0., 0., 0.)
+            .pop()
+            .unwrap();
+        let check = |entries, matched, week, ambiguity| {
+            let mut result = original.clone();
+            assert_eq!(
+                result.match_rinex_week(
+                    &broadcast,
+                    &EphemerisCatalog::from([(1, entries)]),
+                    &Default::default()
+                ),
+                matched
+            );
+            assert_eq!(result.gps_week, week);
+            assert_eq!(result.week_ambiguity, ambiguity);
+            assert_eq!(result.raw_pseudoranges[0].pseudorange_m, 20_000_000.);
+        };
+        check(vec![rinex.clone()], true, Some(1734), None);
+        for other in [
+            Ephemeris {
+                iode: 5,
+                ..rinex.clone()
+            },
+            Ephemeris {
+                iodc: 260,
+                ..rinex.clone()
+            },
+            Ephemeris {
+                toc: 1216.,
+                ..rinex.clone()
+            },
+            Ephemeris {
+                toe: 1216.,
+                ..rinex.clone()
+            },
+            Ephemeris {
+                m0: -0.01,
+                ..rinex.clone()
+            },
+            Ephemeris {
+                af0: 0.,
+                ..rinex.clone()
+            },
+            Ephemeris {
+                sqrt_a: 5153.7,
+                ..rinex.clone()
+            },
+            Ephemeris {
+                sv_health: 1,
+                ..rinex.clone()
+            },
+        ] {
+            check(vec![other], false, None, Some(Truncated(710)));
+        }
+        check(
+            vec![Ephemeris {
+                week_number_conflict: true,
+                ..rinex.clone()
+            }],
+            true,
+            None,
+            Some(Conflict),
+        );
+        check(
+            vec![Ephemeris {
+                week_number: 1733,
+                ..rinex.clone()
+            }],
+            true,
+            None,
+            Some(Conflict),
+        );
+        check(
+            vec![
+                rinex.clone(),
+                Ephemeris {
+                    week_number: 710,
+                    ..rinex.clone()
+                },
+            ],
+            true,
+            None,
+            Some(Conflict),
+        );
+        let mut dated = original;
+        dated.gps_week = Some(710);
+        dated.week_ambiguity = None;
+        assert!(dated.match_rinex_week(
+            &broadcast,
+            &EphemerisCatalog::from([(1, vec![rinex])]),
+            &Default::default()
+        ));
+        assert_eq!(dated.week_ambiguity, Some(Conflict));
+        assert!(dated.gps_week.is_none());
+    }
+
+    #[test]
+    fn rinex_week_must_agree_with_independently_decoded_lnav() {
+        let epoch = PseudorangeEpoch {
+            pseudoranges: vec![pseudorange(1, 20_000_000., 1234.)],
+        };
+        let rinex = crate::nav::Ephemeris {
+            prn: 1,
+            week_number: 1734,
+            sqrt_a: 5153.6,
+            toe: 1200.,
+            toc: 1200.,
+            ..Default::default()
+        };
+        let catalog = EphemerisCatalog::from([(1, vec![rinex])]);
+        for week_number in [710, 711] {
+            let lnav = crate::nav::Ephemeris {
+                prn: 1,
+                week_number,
+                week_number_is_truncated: true,
+                tow: 201,
+                ..Default::default()
+            };
+            let result = ContinuousPvtRunner::new(Default::default())
+                .solve_streaming_epoch(
+                    &epoch,
+                    SampleTime {
+                        elapsed_s: 30.,
+                        doppler_average_s: None,
+                    },
+                    &EphemerisMap::from([(1, lnav)]),
+                    &catalog,
+                    &IonoParams::default(),
+                )
+                .unwrap();
+            let time = result.to_output().time;
+            assert_eq!(time.gps_week, (week_number == 710).then_some(1734));
+            assert_eq!(time.utc.is_some(), week_number == 710);
+            assert_eq!(
+                time.week_ambiguity,
+                (week_number == 711).then_some(WeekAmbiguity::Conflict)
+            );
+        }
     }
 
     #[test]

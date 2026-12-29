@@ -172,7 +172,7 @@ pub(super) fn view(
         page - left - SECTION_RULE
     } - 2. * PANEL_INSET;
     let history = history::view(&m, stacked, history_width);
-    let table = sats::view(&m, false);
+    let table = sats::view(state, &m, false);
     let root = if stacked {
         // The PVT and C/N₀ panels are below the fold in a single column.
         section_stack(
@@ -201,7 +201,10 @@ pub(super) fn table(state: &crate::workspace::Analysis<'_>, t: Theme) -> El {
     let m = Model::new(state, t);
     section_stack(
         t,
-        [sats::view(&m, true), observation_history::view(state, &m)],
+        [
+            sats::view(state, &m, true),
+            observation_history::view(state, &m),
+        ],
     )
     .w_full()
     .on_layout(measure_page(state.side))
@@ -513,6 +516,61 @@ mod tests {
     }
 
     #[test]
+    fn sky_labels_fit_their_actual_line_height_at_the_dock_breakpoint() {
+        for size in [
+            (540., 520.),
+            (1079., 700.),
+            (1080., 700.),
+            (1081., 700.),
+            (1568., 900.),
+        ] {
+            let mut state = State {
+                width: size.0,
+                ..State::default()
+            };
+            state.show_example();
+            state.select(41);
+            state.set_focus_prn(Some(16));
+            let mut rt = Runtime::new(state, super::super::view, size, Env::default());
+            rt.frame(0.25);
+            rt.settle_all();
+            rt.frame(0.25);
+            let elements = rt.elements();
+            let canvas = elements
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some("sky-canvas"))
+                .unwrap();
+            let frame = canvas.path.rsplit_once('/').unwrap().0;
+            let labels: Vec<_> = elements
+                .iter()
+                .filter(|e| {
+                    !e.exiting
+                        && e.text.is_some()
+                        && e.path.rsplit_once('/').is_some_and(|(p, _)| p == frame)
+                })
+                .collect();
+            // Eight satellites, four compass points and the two elevation rings.
+            assert_eq!(labels.len(), 14, "{size:?}");
+            for (i, label) in labels.iter().enumerate() {
+                let [x, y, w, h] = label.rect;
+                assert!(!label.text_cut && (h - 15.).abs() < 0.1);
+                for other in &labels[..i] {
+                    let [u, v, a, b] = other.rect;
+                    assert!(
+                        x + w <= u + 0.01
+                            || u + a <= x + 0.01
+                            || y + h <= v + 0.01
+                            || v + b <= y + 0.01,
+                        "{size:?} {:?} and {:?}",
+                        label.text,
+                        other.text
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn sky_message_fits_before_the_first_lock() {
         for language in [Language::English, Language::Chinese] {
             for size in [(540., 520.), (1080., 760.), (1568., 900.)] {
@@ -646,6 +704,76 @@ mod tests {
                         row.visible[3] + 0.5 >= row.rect[3],
                         "{language:?} {size:?}: {key}"
                     );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn solution_times_fit_complete_and_truncated_weeks() {
+        for language in [Language::English, Language::Chinese] {
+            for (page, width) in [(Page::Overview, 1269.), (Page::Position, 1461.)] {
+                let mut state = State {
+                    width,
+                    ..State::default()
+                };
+                state.show_example();
+                state.ui.language = language;
+                state.page = page;
+                let mut rt =
+                    Runtime::new(state, super::super::view, (width, 1100.), Env::default());
+                for truncated in [true, false] {
+                    rt.update(|s, _| {
+                        let cursor = s.cursor();
+                        let fix = s.run.as_mut().unwrap().epochs[cursor]
+                            .telemetry
+                            .position
+                            .as_mut()
+                            .unwrap();
+                        fix.gps_time = Some(604_799.999);
+                        fix.gps_week = (!truncated).then_some(2047);
+                        fix.gps_week_mod_1024 = truncated.then_some(1023);
+                        fix.utc = None;
+                    });
+                    rt.frame(0.3);
+                    rt.settle_all();
+                    rt.frame(0.3);
+                    let elements = rt.elements();
+                    let verify = |path: &str, expected: &str| {
+                        let text = elements
+                            .iter()
+                            .find(|e| {
+                                !e.exiting
+                                    && e.path.contains(path)
+                                    && e.text.as_deref() == Some(expected)
+                            })
+                            .unwrap_or_else(|| panic!("missing {path} {expected}"));
+                        let [w, h] = text.text_size.unwrap();
+                        assert!(
+                            !text.text_cut
+                                && w <= text.visible[2] + 0.5
+                                && h <= text.visible[3] + 0.5,
+                            "{expected} needs {w} × {h}, got {:?}",
+                            text.visible
+                        );
+                    };
+                    let (week, utc) = if truncated {
+                        (
+                            language.choose("1023 (10-bit)", "1023 (10 位)"),
+                            language.choose("Need reference week", "需参考周"),
+                        )
+                    } else {
+                        ("2047", "2019-04-06 23:59:41.999")
+                    };
+                    if page == Page::Overview {
+                        verify("pvt-week/", week);
+                        verify("pvt-sow/", "604799.999 s");
+                        verify("pvt-utc", utc);
+                    } else {
+                        let prefix = if truncated { "" } else { "wk " };
+                        verify("position-gps/", &format!("{prefix}{week} 604799.999 s"));
+                        verify("position-utc/", utc);
+                    }
                 }
             }
         }
@@ -968,7 +1096,9 @@ mod tests {
         assert_eq!(rt.state.focus_prn, Some(31));
         let satellite_ink = super::super::satellite_color(31, t);
         assert_eq!(ink(&rt, "tracking-selected-status", "G31"), satellite_ink);
+        assert_eq!(ink(&rt, "tracking-constellation", "G31"), satellite_ink);
         assert_eq!(ink(&rt, "tracking-prn-g31", "G31"), satellite_ink);
+        assert_eq!(ink(&rt, "track-g31", "G31"), satellite_ink);
         let legend = node(&rt, "tracking-history-legend-g31");
         let select = node(&rt, "tracking-prn-g31");
         assert_eq!(legend.rect[1], select.rect[1]);
@@ -1019,17 +1149,29 @@ mod tests {
             rt.frame(0.3);
             if mode == Mode::Overlay {
                 assert_eq!(ink(&rt, key, "G03"), muted);
+                assert_eq!(ink(&rt, "cn0-chip-g31", "G31"), satellite_ink);
             } else {
                 assert_eq!(node(&rt, key).text_color, Some(muted));
+                assert_eq!(ink(&rt, "cn0-label-g31", "G31"), satellite_ink);
             }
             assert_eq!(ink(&rt, "sky-g03", "G03"), muted);
+            assert_eq!(ink(&rt, "sky-g31", "G31"), satellite_ink);
+            assert_eq!(ink(&rt, "sky-focus-prn", "G31"), satellite_ink);
             assert_eq!(ink(&rt, "sat-g03", "G03"), muted);
         }
         tap(&mut rt, "view-acquisition");
+        assert_eq!(ink(&rt, "acquisition-prn", "G31"), satellite_ink);
+        assert_eq!(ink(&rt, "acquisition-bars", "G31"), satellite_ink);
+        assert_eq!(ink(&rt, "acq-g31", "G31"), satellite_ink);
         assert_eq!(ink(&rt, "acq-g03", "G03"), muted);
         tap(&mut rt, "view-navigation");
+        assert_eq!(ink(&rt, "nav-g31", "G31"), satellite_ink);
+        assert_eq!(ink(&rt, "navigation-symbols", "G31"), satellite_ink);
+        assert_eq!(ink(&rt, "navigation-timeline", "G31"), satellite_ink);
         assert_eq!(ink(&rt, "nav-g03", "G03"), muted);
         assert_eq!(ink(&rt, "navigation-timeline", "G03"), muted);
+        tap(&mut rt, "view-observations");
+        assert_eq!(ink(&rt, "observations-history", "G31"), satellite_ink);
         tap(&mut rt, "view-position");
         assert_eq!(ink(&rt, "position-residuals", "G03"), muted);
         tap(&mut rt, "clear-prn");

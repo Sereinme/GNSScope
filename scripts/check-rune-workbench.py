@@ -39,13 +39,14 @@ def check_icon_controls(elements, name):
     icons = ('nav-runs', 'nav-config', 'nav-analysis', 'export', 'experiments-toggle', 'commands', 'focus-layout', 'open-settings', 'theme',
              'archive-find', 'archive-close-search', 'archive-filters', 'copy-config', 'rerun',
              'edit-copy', 'retry-analysis', 'events', 'reference-time',
-             'open-iq', 'preset-recording', 'cn0-prev', 'cn0-next',
+             'preset-recording', 'cn0-prev', 'cn0-next',
              'first-epoch', 'prev-epoch', 'play', 'next-epoch', 'last-epoch', 'zoom-in', 'zoom-out',
              'runs-pause', 'cancel', 'resume-queue', 'prev-event', 'next-event', 'inspector-pin',
              'loss-review-compare', 'tracking-single-compare', 'tracking-single-zoom-in',
              'tracking-single-zoom-out', 'tracking-single-reset')
     text_paths = [e['path'] for e in elements if e.get('text')]
-    for key in icons:
+    table_tools = tuple(key for key in keys if key.endswith(('-table-prev', '-table-next')))
+    for key in icons + table_tools:
         if key not in keys:
             continue
         e = keys[key]
@@ -55,6 +56,12 @@ def check_icon_controls(elements, name):
         assert min(target[2:]) >= 24, (name, key, target)
         assert not any(p == e['path'] or p.startswith(e['path'] + '/') for p in text_paths), (name, key)
     assert 'project-switch' not in keys, name
+    for key in ('choose-data', 'open-iq', 'clear-draft', 'resume-draft'):
+        if key in keys:
+            button = keys[key]
+            assert button['role'] == 'button' and button.get('label'), (name, key)
+            assert any(e['path'].startswith(button['path'] + '/') and e.get('text') == button['label']
+                       and not e.get('textCut') for e in elements), (name, key, button['label'])
     if 'new-analysis' in keys:
         key = 'new-analysis'
         action = keys[key]
@@ -823,14 +830,17 @@ def check_real_if(render, language, **options):
             edge = y + height
 
 
-def check_real_input(render, path):
+def check_real_input(render, path, release):
     # Odd byte counts are valid for signed 8-bit real recordings only.
     raw = path / 'real.i8'
     raw.write_bytes(bytes((1, 2, 3, 255)) * 4100 + bytes((127,)))
     drop = dict(t=.25, drop_files={'paths': [str(raw)], 'at': [780, 360]})
     layout = dict(t=.80, type='tap', key='layout-real')
     odd = render('real-odd', events=[drop, layout], capture_at=1.5)
-    assert 'complete real samples' in odd['recording-check-error']['text']
+    if release >= (0, 8, 9):
+        assert 'recording-check-error' not in odd and 'complete real samples' in odd['draft-error']['text']
+    else:
+        assert 'complete real samples' in odd['recording-check-error']['text']
     assert 'real-if-hint' not in odd and 'real-input-note' not in odd
     render('real-file', events=[drop, layout, dict(t=1.35, type='tap', key='format-int8'),
                                 dict(t=1.90, type='tap', key='start-analysis'),
@@ -1362,7 +1372,243 @@ def has_input_estimate(path, name):
                for e in elements)
 
 
-def check_inspector(render, path, quality, tuning):
+def check_signal_configuration(render, path, release):
+    """Compare native controls with the L1 C/A layout, including at minimum dock width."""
+    def labeled_choice(view, group, expected):
+        label = group + '-label'
+        visible_in(view, label, 'draft-scroll')
+        visible_in(view, group, 'draft-scroll')
+        x, y, w, h = view[group]['rect']
+        lx, ly, lw, lh = view[label]['rect']
+        left, _, width, _ = view['config-row-prn']['rect']
+        assert view[label]['text'] == expected and view[label]['textStyle']['weight'] == 400
+        assert abs(lx-left) < .5 and lx+lw < x and abs(ly+lh/2-y-h/2) < .5, (group, lx, ly, x, y)
+        assert abs(x+w-left-width) < .5 and not view[label].get('textCut'), group
+
+    def compact_choices(view, group, keys):
+        labeled_choice(view, group, '模式' if lang == 'zh' else 'Mode')
+        x, _, w, _ = view[group]['rect']
+        for key in keys:
+            visible_in(view, key, group)
+            assert view[key]['role'] == 'radio' and view[key]['focusable'], key
+        # Keep both insets tight and line up with the layout and encoding choices.
+        right = max(sum(view[key]['rect'][::2]) for key in keys)
+        assert abs(view[keys[0]]['rect'][0] - x - 2) < 0.5 and abs(x + w - right - 2) < 0.5, (group, x, w, right)
+        for key in ('layout-real', 'format-int16'):
+            if key in view:
+                assert abs(right - sum(view[key]['rect'][::2])) < 0.5, (group, key)
+
+    def week_controls(view):
+        title = '周号来源' if lang == 'zh' else 'Week source'
+        date, manual = 'config-recording-date', 'config-gps-week-reference'
+        assert view['week-source-value']['text'] == ('自动识别' if lang == 'zh' else 'Auto')
+        assert date not in view and manual not in view and 'reference-week-preview' not in view
+        x, y, w, h = view['draft-scroll']['rect']
+        start = .6 + len(taps) * .55
+
+        def exercise(name, *actions):
+            events = [dict(t=start, type='scroll', x=x+w/2, y=y+h/2, dy=y+16-view['week-source']['rect'][1])]
+            for i, action in enumerate(actions, 1):
+                event = dict(type='tap', key=action) if isinstance(action, str) else action
+                events.append(dict(t=start+.55*i, **event))
+            result = render(case+'-week-'+name, *taps, events=events, capture_at=events[-1]['t']+.8, **options)
+            labeled_choice(result, 'week-source', title)
+            assert not result['week-source-value'].get('textCut')
+            return result
+
+        opened = exercise('menu', 'week-source')
+        visible_in(opened, 'week-source-menu', 'configuration-dock')
+        assert opened['week-source-auto']['focused']
+        for key in ('week-source-auto', 'week-source-date', 'week-source-manual'):
+            visible_in(opened, key, 'week-source-menu')
+            assert opened[key]['role'] == 'menuitemradio' and opened[key]['description']
+        entered = exercise('manual', 'week-source', 'week-source-manual')
+        visible_in(entered, manual, 'draft-scroll')
+        assert date not in entered and entered[manual]['rect'][::2] == view['config-prn']['rect'][::2]
+        assert entered['week-source']['focused'] and entered[manual]['help'] == entered[manual]['description']
+        keys = ['week-source', dict(type='key', name='Down'), dict(type='key', name='Enter'), date]
+        empty = exercise('cancel-empty', *keys, 'pick-recording-date', dict(type='key', name='Escape'))
+        assert not empty[date].get('text') and 'reference-week-preview' not in empty
+        assert 'recording-calendar' not in empty and empty['pick-recording-date']['focused']
+        invalid = exercise('invalid', *keys, dict(type='type', text='2026-02-29'))
+        assert 'draft-error' in invalid and 'reference-week-preview' not in invalid
+        assert '1980-01-06' in invalid['draft-error']['text'] and not invalid['draft-error'].get('textCut')
+        keys.extend([dict(type='type', text='2026-08-01'), 'pick-recording-date'])
+        calendar = exercise('calendar', *keys)
+        visible_in(calendar, 'recording-calendar', 'configuration-dock')
+        assert calendar['calendar-2026-08-01']['focused'] and calendar['calendar-month']['text'] == '2026-08'
+        for day in range(1, 32):
+            visible_in(calendar, f'calendar-2026-08-{day:02}', 'recording-calendar')
+        for action in ('Escape', 'Enter'):
+            result = exercise(action, *keys, dict(type='key', name='Left'), dict(type='key', name=action))
+            assert 'recording-calendar' not in result and result['pick-recording-date']['focused']
+            assert result[date]['text'] == ('2026-08-01' if action == 'Escape' else '2026-07-31')
+            assert manual not in result and 'draft-error' not in result and not result[date].get('textCut')
+            visible_in(result, 'reference-week-preview', 'draft-scroll')
+
+    modes = ('l2c-positioning', 'l2c-cm-diagnostic')
+    policies = ('l5-policy-strict', 'l5-policy-research', 'l5-policy-l1-reference')
+    inputs = ['sample-rate', 'intermediate-frequency', 'duration']
+    search = ['prn', 'integration', 'threshold', 'doppler-max', 'doppler-step', 'cold-interval-ms',
+              'reacquisition-interval-ms', 'prns-per-scan']
+    toggles = ['carrier-aiding', 'hatch', 'kalman', 'raim', 'average-doppler',
+               'parallel-acquisition', 'parallel-tracking']
+    bands = {'l1ca': 'GPS L1 C/A', 'l1c': 'GPS-L1C', 'b1i': 'BDS-B1I', 'l2c': 'GPS-L2C', 'l5': 'GPS-L5'}
+    defaults = {
+        'l1c': (10230, 20, 16, 5000, 50, 200, 200, 32, 0.18, 0.6, 100, 1),
+        'b1i': (6250, 2, 16, 6000, 500, 200, 200, 63, 0.18, 0.6, 100, 1),
+        'l2c': (10230, 40, 15, 5000, 25, 11520, 320, 32, 0.09, 0.52, 1, 0.06),
+        'l5': (30690, 12, 3.4, 5000, 500, 5000, 1000, 32, 0.32, 0.32, 1, 1),
+    }
+    for width, height in [(540, 520), (1080, 520), (1568, 900)]:
+        for lang, seed in [('en', 1080), ('zh', 1081)]:
+            options = dict(library=f'inspector-{seed}', size=f'{width}x{height}')
+            edit = ('nav-runs', 'new-analysis') if width < COMPACT_WIDTH else ('new-analysis',)
+            name = f'config-{width}-{lang}'
+            base = render(name+'-l1ca', *edit, **options)
+            for band, title in bands.items():
+                ca = band == 'l1ca'
+                cnav = band in ('l2c', 'l5')
+                case = name+'-'+band
+                taps = edit if ca else (*edit, 'signal-'+band)
+                screen = base if ca else render(case, *taps, **options)
+                panel = screen[band+'-configuration']
+                assert panel['role'] == 'group' and panel['label'] == title and not panel.get('text'), case
+                assert panel['rect'][1] == screen['config-section-input']['rect'][1], case
+                check_same_rects(base, screen, case, ['signal-selector', 'config-section-input',
+                    'layout-iq', 'layout-real', 'format-int8', 'format-int16', *('config-'+k for k in inputs)])
+                selection(screen, 'signal-'+band)
+                visible_in(screen, 'start-analysis', 'draft-footer')
+                sections = ['input', 'acquisition', 'tracking', 'pvt', 'rinex' if ca else 'navigation', 'processing']
+                headings = [screen['config-section-'+k] for k in sections]
+                assert all(h['expanded'] and h['focusable'] and h['rect'][::2] == panel['rect'][::2] for h in headings)
+                assert all(a['rect'][1] < b['rect'][1] for a, b in zip(headings, headings[1:]))
+                for group, fields in [('input', inputs), ('acquisition', search)]:
+                    for field in fields:
+                        key = 'config-'+field
+                        item = screen[key]
+                        assert f'config-content-{group}/' in item['path'] and item['rect'][::2] == base[key]['rect'][::2]
+                        assert item['rect'][1] - screen['config-section-'+group]['rect'][1] == (
+                            base[key]['rect'][1] - base['config-section-'+group]['rect'][1]), (case, key)
+                if release >= (0, 8, 9):
+                    elements = json.loads((path / (case + '.tree.json')).read_bytes())['elements']
+                    labels = [e for e in elements if '/config-row-' in e['path'] and 'text' in e and not e.get('key')]
+                    assert labels and all(e['rect'][3] == 16 and not e.get('textCut') for e in labels), case
+                    cn0_units = [e for e in labels if e['text'] == 'dB-Hz']
+                    assert len(cn0_units) == (2 if cnav else 1), case
+                    assert all(e['rect'][2] == 35 and e['textStyle']['size'] == 11.5 for e in cn0_units), case
+                for key, row in screen.items():
+                    if key.startswith('config-row-'):
+                        box = screen[key.replace('config-row-', 'config-')]
+                        assert row['rect'][::2] == base['config-row-prn']['rect'][::2], (case, key)
+                        assert box['rect'][::2] == base['config-prn']['rect'][::2] and box['focusable'] and box['label']
+                        assert not box.get('textCut') and box.get('help') and box['help'] == box['description'], (case, key)
+                        if release >= (0, 8, 9):
+                            assert row['rect'][3] == 28 and box['rect'][2:] == [76, 28] and box['radius'] == 6, (case, key)
+                            if key in ('config-row-min-cn0', 'config-row-range-cn0'):
+                                assert box['label'].endswith('(dB-Hz)'), (case, key, box['label'])
+                for key in toggles:
+                    toggle = screen['config-'+key]
+                    assert toggle['role'] == 'switch' and toggle['focusable'] and toggle['label']
+                    assert toggle['rect'][::2] == base['config-'+key]['rect'][::2], (case, key)
+                    if not ca:
+                        x, _, w, _ = screen[key+'-track']['rect']
+                        tx, _, tw, _ = screen[key+'-thumb']['rect']
+                        expected = key != 'kalman' and (not cnav or key not in ('hatch', 'average-doppler'))
+                        assert (tx + tw/2 > x + w/2) == expected, (case, key)
+                if ca:
+                    week_controls(screen)
+                    continue
+                assert not {'week-source', 'config-recording-date', 'config-gps-week-reference'}.intersection(screen)
+                assert 'config-integer-ms' not in screen and 'config-rinex-adjacent' not in screen
+                selection(screen, 'profile-off')
+                values = dict(zip(['sample-rate', *search[1:], 'code-gain', 'carrier-gain', 'cn0-samples', 'cn0-alpha'],
+                                  defaults[band], strict=True))
+                values.update({'duration': 0, 'intermediate-frequency': 0, 'prn': 0, 'min-cn0': 0,
+                               'tracking-power': 6, 'pvt-output-rate-ms': 200})
+                bounds = {'tracking-power': '6–100 ×'}
+                if cnav:
+                    fifth = band == 'l5'
+                    gate = 'confirmation' if fifth else 'loss-periods'
+                    assert 'snapshot-'+gate in screen and 'config-'+gate not in screen
+                    values.update({'tap-radius': 1, 'coherence': 0.3 if fifth else 0.6, 'loss-periods' if fifth else 'confirmation': 3,
+                                   'range-cn0': 25, 'fix-satellites': 4, 'velocity-residual': 10})
+                    bounds.update({'range-cn0': '25–60 dB-Hz', 'fix-satellites': '4–32', 'velocity-residual': '0.01–10 m/s',
+                                   'doppler-max': '500–10000' if fifth else '25–10000', 'threshold': '3.4–100' if fifth else '15–100',
+                                   'cold-interval-ms': '1000–60000' if fifth else '160–60000'})
+                    assert '20 ms' in screen['signal-timing']['text']
+                    if fifth:
+                        title = 'L5 健康检查策略' if lang == 'zh' else 'L5 health policy'
+                        labeled_choice(screen, 'l5-policy', title)
+                        assert screen['l5-policy']['role'] == 'button' and not screen['l5-policy']['expanded']
+                        assert screen['l5-policy-value']['text'] == ('严格' if lang == 'zh' else 'Strict')
+                        assert 'l5-policy-menu' not in screen and 'l5-research-warning' not in screen
+                        assert 'MT10' in screen['l5-policy-description']['text']
+                        opened = render(case+'-menu', *taps, 'l5-policy', **options)
+                        visible_in(opened, 'l5-policy-menu', 'configuration-dock')
+                        assert opened['l5-policy']['expanded'] and opened['l5-policy-menu']['role'] == 'menu'
+                        assert opened[policies[0]]['focused'] and opened['signal-l2c']['inert']
+                        for policy in policies:
+                            visible_in(opened, policy, 'l5-policy-menu')
+                            assert opened[policy]['role'] == 'menuitemradio' and opened[policy]['focusable']
+                        for policy in policies[1:]:
+                            changed = render(case+'-'+policy, *taps, 'l5-policy', policy, **options)
+                            labeled_choice(changed, 'l5-policy', title)
+                            assert 'l5-policy-menu' not in changed and changed['l5-policy']['focused']
+                            assert changed['l5-policy-value']['text'] == opened[policy]['label']
+                            assert changed['l5-policy-description']['text'] == opened[policy]['description']
+                            assert 'l5-research-warning' in changed
+                        for action in ('Escape', 'Enter'):
+                            at = .55 * (len(taps) + 1) + .25
+                            events = [dict(type='key', t=at, name='Down'), dict(type='key', t=at+.25, name=action)]
+                            closed = render(case+'-'+action, *taps, 'l5-policy', events=events, capture_at=at+1, **options)
+                            selected = policies[int(action == 'Enter')]
+                            assert 'l5-policy-menu' not in closed and closed['l5-policy']['focused']
+                            assert closed['l5-policy-value']['text'] == opened[selected]['label']
+                    else:
+                        compact_choices(screen, 'l2c-mode', modes)
+                        selection(screen, 'l2c-positioning')
+                        assert all(k in screen['l2c-mode']['help'] for k in ('CM', 'CL'))
+                else:
+                    values.update({'spacing-chips': 0.25 if band == 'b1i' else 0.1, 'min-pll-lock': 0,
+                                   'confirmation': 4, 'loss-periods': 3})
+                    bounds.update({'prn': 'C01–C63' if band == 'b1i' else 'G01–G32', 'threshold': '8–100'})
+                for field, v in values.items():
+                    box = screen['config-'+field]
+                    assert box['text'] == str(v) and bounds.get(field, '') in box['help'], (case, field, box)
+                x, y, w, h = screen['draft-scroll']['rect']
+                for section, keys in [('search', ['config-threshold', 'config-doppler-max', 'config-cold-interval-ms']),
+                                      ('tracking', ['config-tracking-power', 'profile-one', 'profile-wide', 'profile-description', 'config-carrier-aiding']),
+                                      ('pvt', ['config-pvt-output-rate-ms', 'config-kalman', 'config-average-doppler']),
+                                      ('tail', ['signal-timing', 'config-parallel-acquisition', 'config-parallel-tracking'])]:
+                    if width == 1080 and section != 'tail':
+                        continue
+                    if section == 'pvt' and cnav:
+                        keys.extend(['config-range-cn0', 'config-fix-satellites', 'config-velocity-residual'])
+                    dy = y+6-screen[keys[0]]['rect'][1] if section != 'tail' else -5000
+                    scroll = dict(t=.6+len(taps)*.55, type='scroll', x=x+w/2, y=y+h/2, dy=dy)
+                    view = render(case+'-'+section, *taps, events=[scroll], capture_at=scroll['t']+1, **options)
+                    check_same_rects(screen, view, case, ['draft-scroll', 'draft-footer', 'start-analysis'])
+                    for key in keys:
+                        visible_in(view, key, 'draft-scroll')
+                        assert not view[key].get('textCut'), (case, key)
+                folded = render(case+'-folded', *taps, 'config-section-input', **options)
+                assert not folded['config-section-input']['expanded'] and 'config-sample-rate' not in folded
+                assert folded['config-prn']['text'] == screen['config-prn']['text'] and folded['config-section-acquisition']['expanded']
+                if band == 'l2c' and height == 900:
+                    cm = render(case+'-cm', *taps, 'l2c-cm-diagnostic', **options)
+                    compact_choices(cm, 'l2c-mode', modes)
+                    selection(cm, 'l2c-cm-diagnostic')
+                    assert 'cm-configuration' in cm and 'config-prn' in cm and 'config-section-tracking' not in cm
+                    back = render(case+'-back', *taps, 'l2c-cm-diagnostic', 'l2c-positioning', **options)
+                    selection(back, 'l2c-positioning')
+                    check_same_rects(screen, back, case,
+                                     ['config-prn', 'config-section-input', 'config-code-gain', 'l2c-mode', *modes])
+
+
+def check_inspector(render, path, quality, release):
+    tuning = release >= (0, 8, 7)
+    parity = release >= (0, 8, 8)
     # A completed playback uses the same shell as preview and exposes the saved settings on demand.
     dock = {'configuration-dock', 'configuration-panel'}
     tabs = {'inspector-tab', 'configuration-tab', 'inspector-pin'}
@@ -1486,7 +1732,9 @@ def check_inspector(render, path, quality, tuning):
     limits_by_field = {'tracking-power': ('6', '6–100 ×'), 'range-cn0': ('25', '25–60 dB-Hz'),
                        'fix-satellites': ('4', '4–32'), 'velocity-residual': ('10', '0.01–10 m/s')}
     assert all('config-' + f not in draft for f in limits_by_field)
-    for width, edit in [(540, ('nav-runs', 'new-analysis')), (1080, ('new-analysis',))]:
+    if parity:
+        check_signal_configuration(render, path, release)
+    for width, edit in [] if parity else [(540, ('nav-runs', 'new-analysis')), (1080, ('new-analysis',))]:
         for steps, panel in [(('signal-l2c',), 'l2c-configuration'),
                              (('signal-l2c', 'l2c-cm-diagnostic'), 'cm-configuration'),
                              (('signal-l2c', 'l2c-cm-diagnostic', 'l2c-positioning'), 'l2c-configuration'),
@@ -1609,7 +1857,7 @@ def check_inspector(render, path, quality, tuning):
     drop = dict(t=.25, drop_files={'paths': [str(raw)], 'at': [650, 250]})
     options = dict(library='inspector-1080', size='1080x520')
     for band in ('l2c', 'l5'):
-        grid_scroll = [dict(t=1.0, type='scroll', x=950, y=290, dy=-440)] if tuning else []
+        grid_scroll = [dict(t=1.0, type='scroll', x=950, y=290, dy=-270 if parity else -440)] if tuning else []
         invalid_search = render('draft-invalid-' + band, events=[drop,
             dict(t=.8, type='tap', key='signal-' + band), *grid_scroll, dict(t=1.3, type='tap', key='config-doppler-max'),
             dict(t=1.5, type='key', name='a', cmd=True), dict(t=1.7, type='type', text='501')],
@@ -1630,15 +1878,35 @@ def check_inspector(render, path, quality, tuning):
             assert x + w < right and y == top and w == width
             x, y, w, h = ready['draft-scroll']['rect']
             pan = dict(t=1., type='scroll', x=x + w/2, y=y + h/2, dy=y + h/2 - ready['config-range-cn0']['rect'][1])
-            invalid_limit = render('draft-limit-error-' + band, library=seed, capture_at=2.5, events=[
+            edit_limit = [
                 *choose, pan, dict(t=1.3, type='tap', key='config-range-cn0'),
-                dict(t=1.5, type='key', name='a', cmd=True), dict(t=1.7, type='type', text='24')])
+                dict(t=1.5, type='key', name='a', cmd=True), dict(t=1.7, type='type', text='24')]
+            case = 'draft-limit-error-' + band
+            invalid_limit = render(case, library=seed, capture_at=2.5, events=edit_limit)
             assert not invalid_limit['start-analysis']['focusable'] and not invalid_limit['save-settings']['focusable']
             error = invalid_limit['draft-error']['text']
-            assert error == invalid_limit['recording-check-error']['text'] and '25–60 dB-Hz' in error
+            assert '25–60 dB-Hz' in error
             assert ('测距载噪比' if band == 'l5' else 'Range C/N₀') in error
             visible_in(invalid_limit, 'draft-error', 'draft-footer')
             check_same_rects(ready, invalid_limit, band, ('draft-source', 'start-analysis'))
+            if release < (0, 8, 9):
+                assert invalid_limit['recording-check-error']['text'] == error
+                continue
+            assert 'recording-check-error' not in invalid_limit
+            closed = render(case + '-closed', library=seed, capture_at=3,
+                            events=[*edit_limit, dict(t=2, type='tap', key='nav-config')])
+            assert not closed['launch-file']['focusable'] and closed['recording-check-error']['text'] == error
+            visible_in(closed, 'recording-check-error', 'empty-analysis')
+            # A retiring sidebar may still have inert elements during the transition.
+            for name, owner in [(case, 'draft-error'), (case + '-closed', 'recording-check-error')]:
+                nodes = [json.loads((path / (name + '.tree.json')).read_bytes())['accessibility']]
+                announcements = []
+                while nodes:
+                    node = nodes.pop()
+                    nodes.extend(node.get('children', []))
+                    if node.get('role') == 'status' and node.get('name') == error:
+                        announcements.append(node['key'])
+                assert announcements == [owner], (name, announcements)
     valid = render('draft-long', events=[drop], capture_at=1.2, **options)
     assert valid['draft-source']['help'] == raw.name and valid['start-analysis']['focusable']
     assert valid['draft-filename']['text'] == raw.name and valid['draft-filename']['help'] == str(raw)
@@ -1657,7 +1925,7 @@ def check_inspector(render, path, quality, tuning):
     check_same_rects(valid, invalid, 'invalid sample rate', ('draft-source', 'start-analysis'))
 
 
-def check_workspace(render, render_case, path):
+def check_workspace(render, render_case, path, release):
     def tap(key):
         return dict(type='tap', key=key)
 
@@ -1754,6 +2022,11 @@ def check_workspace(render, render_case, path):
     assert wide(scrolled, '4.100 s', 'G16', column=last_column)['rect'] == viewport['rect']
     after_last = pane_element(scrolled[1], 'satellite-table', last_column)
     assert after_last['rect'][0] < before_last['rect'][0] and after_last['rect'][1:] == before_last['rect'][1:]
+    if release >= (0, 8, 9):
+        for (view, _), last in [(reopened, False), (scrolled, True)]:
+            for suffix, enabled in [('prev', last), ('next', not last)]:
+                button = view['right-satellite-table-' + suffix]
+                assert button['focusable'] == enabled and button['inert'] != enabled, (suffix, last)
     check_same_rects(reopened[0], scrolled[0], 'workspace horizontal scroll',
                      ('tracking-single-canvas', 'inspector-panel', 'inspector-prn', 'inspector-time',
                       'timeline-panel', 'cursor-time'))
@@ -2388,6 +2661,7 @@ def main():
 
         for size in ('540x520', '800x720', '1000x760', '1079x760', '1080x760', '1081x760', '1100x800', '1280x800', '1440x900', '1568x900', '1728x1117'):
             screen = render('overview-' + size, size=size)
+            assert screen['pvt-utc']['text'] == '2026-11-30 23:59:46.000' and not screen['pvt-utc'].get('textCut'), size
             assert 'sat-sort-STATE' not in screen and screen['sat-sort-PRN']['help'].endswith('Ascending')
             assert 'simulated-notice' not in screen and 'G16' in screen['source-type']['description']
             assert {'sky-canvas', 'enu-canvas', 'cn0-panel', 'satellite-table', 'timeline'} <= screen.keys(), size
@@ -2698,7 +2972,13 @@ def main():
         assert not {'real-input-note', 'real-input-if', 'real-if-hint'} & iq.keys()
         assert 'nonzero IF' in iq['layout-real']['help']
         check_real_if(render, 'en')
-        check_real_input(render, path)
+        def prefs(name, *taps, size='744x488', library='ui', scale=1):
+            return render(name, *taps, library=library, settings=True, size=size, scale=scale)
+
+        about_version = prefs('diagnostic-version', 'settings-about', library='diagnostic-version')['about-version']['text']
+        version = about_version.split()[0].removeprefix('v')
+        release = tuple(map(int, re.match(r'\d+\.\d+\.\d+', version)[0].split('.')))
+        check_real_input(render, path, release)
         compact = render('compact-draft', 'nav-runs', 'new-analysis', size='800x720')
         assert 'open-iq' in compact
         assert render('play', 'play')['cursor-time']['text'] != 'T + 4.000 s'
@@ -2742,18 +3022,13 @@ def main():
                 assert not any(key.startswith('nav-g') for key in nav_empty)
         check_sparse_replay(render_case, path)
 
-        def prefs(name, *taps, size='744x488', library='ui', scale=1):
-            return render(name, *taps, library=library, settings=True, size=size, scale=scale)
-
-        about_version = prefs('diagnostic-version', 'settings-about', library='diagnostic-version')['about-version']['text']
-        version = about_version.split()[0].removeprefix('v')
         current_ui = not legacy_update_controls(version)
-        sliding = tuple(map(int, version.split('-')[0].split('+')[0].split('.'))) >= (0, 8, 6)
+        sliding = release >= (0, 8, 6)
         check_run_actions(render, path, current_ui)
         if current_ui:
             check_overview_history(render_case, path)
-        check_inspector(render_case, path, quality=current_ui, tuning=tuple(map(int, re.match(r'\d+\.\d+\.\d+', version)[0].split('.'))) >= (0, 8, 7))
-        check_workspace(render, render_case, path)
+        check_inspector(render_case, path, quality=current_ui, release=release)
+        check_workspace(render, render_case, path, release)
         check_research(render, path)
         check_palettes(render, prefs)
         check_event_analysis(render_case, prefs, path, recording)

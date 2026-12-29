@@ -24,7 +24,7 @@ The L5 screenshots use synthetic IQ with strict health checks. [Sky recording an
 - **Linux x86_64** — The DEB and `tar.gz` require glibc 2.35 or later (`libc6 >= 2.35` on Debian and Ubuntu) and a working Vulkan driver. CI checked the unpacked packages on Ubuntu 22.04.
 - **Windows x64** — The installer and portable ZIP have no publisher signature.
 
-For a manual download, use the checksum list from the same release as the package. For 0.8.7, see [SHA256SUMS](https://github.com/Sereinme/GNSScope/releases/download/v0.8.7/SHA256SUMS). The [verification command](docs/qa.md#release-verification) checks all six downloads without installing them.
+For a manual download, compare the package with [SHA256SUMS](https://github.com/Sereinme/GNSScope/releases/download/v0.8.9/SHA256SUMS) from the same release. The [verification command](docs/qa.md#release-verification) checks all six downloads without installing them.
 
 The workspace builds one desktop application, [GNSScope on Rune](crates/gnsscope/Cargo.toml). To run from source, install stable Rust and Git, plus Xcode Command Line Tools on macOS. From the repository root, run the following command.
 
@@ -49,7 +49,10 @@ In 0.8.3 and later, open **Settings → Updates**. **GitHub direct** is the defa
 
 Choose **Check for updates**. Starting in 0.8.5, GNSScope downloads a newer stable installer on either connection, verifies its SHA-256 and official build provenance, then schedules installation on a safe quit. Choose **Quit and install** to do it now, **Later** to skip this quit, or cancel during download. The only switch, **Check at launch**, starts the same process at launch. It defaults to off and has no effect on manual checks. The selected connection and launch preference carry over from [0.8.3 and 0.8.4](docs/validation/0.8.3/README.md#stable-updates), which had a separate automatic installation switch.
 
-[Back up your library](#back-up-and-roll-back) first. Pause playback and finish queued work, edits and exports. On a normal quit with no work pending and a successful save, a writable macOS app updates and restarts. Windows Setup and Linux DEB hand off to the system installer, which can request confirmation. Portable ZIP and tar.gz packages require manual installation. See [update checks and recovery](docs/validation/0.8.3/README.md#stable-updates).
+[Back up your library](#back-up-and-roll-back) first. Pause playback and finish queued work, edits and exports. On quit, GNSScope checks for pending work and confirms that the library was saved.
+
+- **Windows installer** builds updating to 0.8.8 or later need just one click on **Quit and install**. Setup updates the existing folder and opens the new version automatically, without a wizard. A scheduled update also runs on normal quit. If the executable is in use, close other GNSScope windows and retry. Opening the installer manually still gives you the setup options. Windows may display a security prompt.
+- On **macOS**, a writable app updates and restarts automatically. **Linux DEB** opens the system installer, which may request confirmation. Portable ZIP and tar.gz packages require manual installation. See [update checks and recovery](docs/validation/0.8.3/README.md#stable-updates).
 
 ### Try it without an IQ file
 
@@ -67,13 +70,29 @@ In [Inspector](docs/screenshots/v083/analysis/inspector-en.png), pin G16 at 4.00
 
 Open **Commands** (`⌘K` on macOS, `Ctrl+K` on Windows and Linux). Try `G16 PLL` or `6.4 s`. Use ↑ and ↓ to select a result and Enter to run it. Press Esc or click outside to return to your view. Choose **Enter focus layout** to hide both sidebars. The four-corner button then restores their previous widths. For two views of the same run, choose **Split analysis**.
 
+In **Tracking**, **Navigation**, **Observations** and **Compare**, arrows appear beside the table title when some columns are out of view. Choose **Next columns** to see the last column and **Previous columns** to return. You can also scroll horizontally or press `Tab` to focus an available arrow and activate it with Enter or Space. Only that table moves. Your satellite selection, replay position and the plot in the other pane stay in place.
+
 To process a signal through the receiver without a recording, choose **PRN 1 demo**. It generates synthetic single-satellite IQ. **Zero IQ** exercises the receiver with silent input.
+
+### Start or continue a draft
+
+In 0.8.9, **New analysis** (`⌘N` / `Ctrl+N`) always opens the [recording picker](docs/screenshots/v089/draft.png) with no file selected. Click **Choose recording…** or drop the recording onto the window. You can drop a `.dat` or `.LS4` file together with the matching INI from the same folder.
+
+- To pick up where you left off, find the filename on the picker and select **Continue draft**. Use the arrow by the draft count to cycle through other drafts. Unsubmitted edits stay in this window until you close it. Use **Save preset…** to keep the settings across restarts. Starting or queuing the analysis submits the current draft.
+- To switch recordings, use **Change file…** beside the filename or press `⌘O` / `Ctrl+O`. Cancelling keeps your edits. If settings conflict, check the encoding, sample rate and IF or use **Reset parameters** to keep the file and read its metadata again.
+- While **Checking recording…** is visible, you can change the file, clear the draft or start a new draft. GNSScope checks the file again before starting or queuing the analysis. Switching drafts during that check cancels the submission. If the button is disabled, look beside it for the reason. The message moves to the main pane when you hide Configuration.
+- If you moved the recording, use **Change file…** to locate it. While the file is missing, GNSScope keeps the draft and disables starting and queuing. You can still replay saved snapshots.
+- To discard one draft, select **Clear draft** and confirm. Press `Esc` to cancel. The recording, presets, active job, queue and history stay intact.
+
+The **Signal** row in [Configuration](docs/screenshots/v089/recording.png) shows a name such as `GPS-L2C` when the band in the matching INI allows just one signal. Check the acquisition results to see which satellites the receiver found. If several signals are available, choose the waveform you recorded. Each run processes one signal family. For L2C, use **Input → Mode** to choose **Multi-SV** or **CM diagnostic**.
 
 ### Analyze an L1 C/A recording
 
 Hover over a toolbar icon to see its action and any keyboard shortcut. The analysis tabs keep their names visible.
 
-1. In **Runs**, click [New analysis](docs/screenshots/v083/draft.png). Choose a recording or drop it onto the window. Check that **L1 C/A** is selected in **Configuration**. The [recording check](docs/screenshots/v083/recording.png) shows the available duration and expected input for the selected file.
+Use `Tab` or `Shift+Tab` to reach the selected tab or option in a group. Use the arrow keys to browse, or `Home` and `End` to reach the first and last options. Press `Enter` or `Space` to confirm. For example, with **Tracking** focused, press `→` to focus **Navigation** and `Enter` to open it at the same epoch. In the Settings sidebar, `↑` and `↓` switch sections immediately.
+
+1. In **Runs**, click [New analysis](#start-or-continue-a-draft). Choose a recording or drop it onto the window. Check that **L1 C/A** is selected in **Configuration**. **Recording check** shows the available duration and expected input for the selected file.
 2. Set **Layout** to **I/Q** for interleaved pairs or **I only** for real samples. Choose signed `Int8` or signed little-endian `Int16 LE`. Enter the recorded **Sample rate** in whole kSps (1023–24000) and **IF offset** in Hz. Each I/Q pair or single real value counts as one sample. Keep the original sample rate for either layout.
 3. Enter a positive **Analysis window** in milliseconds. For five minutes, enter `300000`. Processing starts at the beginning and stops at the requested duration or the end of the file, whichever comes first. Defaults are interleaved `Int16 LE`, 4 Msps, 120 seconds and all GPS PRNs.
 4. Review the recording check, acquisition grid, tracking loops and navigation policy, then select **Start analysis**. Rune can read a matching LabSat INI file. RINEX navigation fallback is opt-in.
@@ -83,7 +102,31 @@ Use **I only** at a nonzero intermediate frequency (IF) with the sampled signal 
 
 You can pause, resume or queue analyses and save receiver settings as JSON presets. Use **Copy to draft** to change settings for a new run. Search by name, date or `#ID` with `Cmd+F` or `Ctrl+F`. To permanently remove one run and its annotations, choose **… → Delete analysis…** and confirm. The original IQ, other runs and exported files stay on disk.
 
+In the L2C multi-satellite, L5, B1I and L1C views, **Pause** beside the progress percentage pauses processing. Step back to inspect an earlier epoch, then choose **Follow latest epoch** to return to the newest result. Processing stays paused until you choose **Resume**. On a completed run, the play and pause buttons control replay. **Export epochs CSV** uses the selected run even if another job is running.
+
 If a cold start shows **Need 5 sats**, four satellites survived the position checks and there is no usable position prior. Wait for another satellite or rerun with a reliable approximate position. A continuing fix can still use four satellites. After a complete loss of ranges, the receiver checks the start conditions again. [Dynamic timing tests](docs/validation/0.8.4/l1-dynamic.md)
+
+### Read the GPS week and UTC
+
+Since 0.8.8, all five signal families can show **UTC** to the millisecond for the selected fix. The receiver removes its clock bias before conversion. BeiDou B1I also shows BeiDou time (BDT). For L1 C/A, open **Overview → PVT solution** and look below GPS week and seconds of week (SOW). Several replay snapshots may share a fix. **Fix age** gives the time between that fix and the cursor.
+
+L1 C/A broadcasts only the low 10 bits of the GPS week in LNAV. They repeat every 1024 weeks. The receiver can solve for position and SOW while the calendar date remains ambiguous.
+
+Choose **Configuration → L1 C/A → PVT → Week source**. For a completed run, choose **Copy to draft** and start a new analysis after changing the setting.
+
+| Mode | When to use it |
+| --- | --- |
+| **Auto** (default) | Select a recording to preview the reference week from `UTC` or `UTC_LOCK_TIME` in its INI. The receiver can also check a companion RINEX navigation file after decoding LNAV. |
+| **Recording date** | Pick an approximate date on the calendar or type `YYYY-MM-DD`, starting at `1980-01-06`. The reference week appears below. If you only know the year, choose July 1 of that year. |
+| **Manual week** | Enter the full GPS week (0–65535) when you know it, for example from a simulation. |
+
+An approximate date or manual week within 511 weeks of the recording is enough. In the [recording comparison](docs/validation/0.8.8/configuration.md#定位历元与-utc), choosing `2026-07-01` gives reference week `2425`. The receiver combines it with broadcast week `387` to resolve week `2435`. The signal still determines the exact time of the fix.
+
+Auto reads explicit UTC fields in a single INI beside the recording with the same base name, such as `UTC=2026-09-07T08:12:00Z` or `UTC_LOCK_TIME=2026-09-07 08:12:48`. It ignores plain `DATE` and `TIME`, the computer clock, file modification time and other signals.
+
+Even with navigation fallback off, Auto can check a single adjacent uncompressed RINEX 2 or 3 navigation file (up to 16 MiB) against decoded broadcast ephemerides. Matching records supply only the week. Auto presets look up the time again for each file. Recording date and Manual week presets keep your input.
+
+If you see `387 (10-bit)` and **Need reference week**, choose an approximate recording date. Keep Auto if the date is unknown. An incorrect reference can shift the date by 1024 weeks. For **Week conflict**, check the INI, date, reference week and navigation file. The position and SOW remain available. A dash indicates a missing reading.
 
 ### Import a LabSat 4 recording
 
@@ -93,16 +136,29 @@ GNSScope streams four complex samples per 8-byte word directly from the recordin
 
 ### Inspect BeiDou B1I and GPS L1C
 
-1. In **New analysis**, open signed Int8 interleaved I/Q or a supported single-channel `.LS4` with its INI. Select **B1I** or **L1C**. GPS L1 C/A and L1C share a carrier. Choose the waveform explicitly even when the file is named `File_L1C(A).dat`.
-2. Enter the recording rate in whole kSps (4092–40000) and the signed IF in Hz. For LabSat, check these against the INI. The full Doppler search must fit inside the sampled band. Set the window to 0 for the whole file. For **PRN**, enter 0, one number or a comma-separated list of distinct numbers. Use 1–63 for BeiDou and 1–32 for GPS. Each signal keeps its own draft. B1I and L1C presets use version 12.
+1. In **New analysis**, select **B1I** or **L1C**. GPS L1 C/A and L1C share a carrier. Choose the waveform explicitly even when the file is named `File_L1C(A).dat`. Both accept signed Int8 interleaved I/Q or a supported single-channel `.LS4` with its INI. Starting with 0.8.8, raw recordings also support signed Int16 LE and **I only** at either bit depth.
+2. Enter the recording rate in whole kSps (4092–40000) and the signed IF in Hz. LabSat settings must match the INI. The full Doppler search must fit inside the sampled band. For real IF, leave at least 2.046 MHz plus the Doppler half-width between the carrier and both DC and Nyquist. Set the window to 0 for the whole file. For **PRN**, enter 0, one number or a comma-separated list of distinct numbers. Use 1–63 for BeiDou and 1–32 for GPS.
 3. Select a satellite or open **Commands** and enter `C06`, `G28` or a file time such as `10.4 s`. B1I uses BDT and displays D1 or D2. L1C uses GPS time. L1CD supplies CNAV-2. The receiver can use L1CP after L1CO synchronization and signal bias checks. Each satellite contributes at most one range.
-4. **Export epochs CSV** writes one row per selected satellite every 200 ms and at a short final epoch. `frames` counts confirmed messages on the current data segment. `range_status` records eligibility and `used` records actual participation. Missing measurements stay empty. `receiver_sow` includes receiver clock bias. `system_sow` requires a fix. The satellite transmit time uses the scale in `time_scale`.
+4. **Export epochs CSV** writes one row per selected satellite at each PVT interval (default 200 ms), including a short final epoch. `frames` counts confirmed messages on the current data segment. `range_status` records eligibility and `used` records actual participation. Missing measurements stay empty. `receiver_sow` includes receiver clock bias. `system_sow` requires a fix. The satellite transmit time uses the scale in `time_scale`.
+
+All five signals share the L1 C/A configuration layout. Hover over an input or focus it with the keyboard to see the supported values. The signal selector preserves unfinished edits, layout and encoding separately. B1I and L1C use version 17 presets. Version 12 presets and completed 0.8.7 runs retain their original receiver defaults.
+
+| Setting | B1I | L1C |
+| --- | --- | --- |
+| Acquisition integration | 1–4 ms, default 2 | 10, 20, 30 or 40 ms, default 20 |
+| Doppler step | 125, 250 or 500 Hz, default 500 | 10, 25 or 50 Hz, default 50 |
+| Cold scan and reacquisition | At least integration + 1 ms | At least integration + 10 ms |
+| PRNs per scan | 1–63 | 1–32, data and pilot together |
+| Early/late spacing per side | 0.05–0.5 chip, default 0.25 | 0.05–0.2 chip, default 0.10 |
+| PVT interval | 20–3000 ms in 1 ms steps | 20–3000 ms in 10 ms steps |
+
+Acquisition sums the power of complete primary codes. Tracking uses code and carrier gains, with spacing rounded to at least one input sample per side. Confirmation needs 4–20 consecutive good periods. Set the loss threshold to 1–3 missed periods. A gap with no signal energy ends the lock immediately. **Correlation profile** adds measured, peak-normalized magnitudes to the satellite view and CSV. The default is off. Carrier aiding, Hatch smoothing, RAIM exclusion and Doppler averaging start enabled. Kalman filtering starts disabled and requires a qualified position and velocity. Acquisition and tracking can run in parallel independently. These modes use broadcast navigation only.
 
 Completed runs retain their selection and cursor with the IQ offline. **Copy to draft** lets you change the settings. A rerun reads the recording and creates a separate record. The [workbench checks](docs/validation/0.8.7/workbench.md) cover B1I sky fixes, a week boundary, simulated L1C navigation and a sky recording with L1CO lock but no verified CNAV-2.
 
 ### Configure the L2C and L5 receivers
 
-Choose **L2C** or **L5** in **Configuration**. Set **Analysis window** to 0 for the whole recording or enter a duration in milliseconds from the start of the file. Set **PRN** to 0 for all satellites or 1–32 to inspect one channel. A single satellite cannot supply a position. L2C also has a separate CM diagnostic mode. The following defaults apply to the CNAV receivers.
+Choose **L2C** or **L5** in **Configuration**. Set **Analysis window** to 0 for the whole recording or enter a duration in milliseconds from the start of the file. Set **PRN** to 0 for all satellites or 1–32 to inspect one channel. A single satellite cannot supply a position. Use **L2C → Input → Mode** to switch between **Multi-SV** positioning and **CM diagnostic**. The following defaults apply to the CNAV receivers.
 
 Starting in 0.8.7 both positioning modes accept interleaved **I/Q** or **I only** with signed `Int8` or little-endian `Int16 LE`. Without an INI, choose the recorded layout and encoding, enter the original rate in whole kSps and set the signed IF in Hz to the carrier frequency minus the recording center frequency. The default is zero-IF interleaved `Int8`. Each I/Q pair or real value counts as one file sample.
 
@@ -129,7 +185,7 @@ Widen the range if the peak is near its edge. Choose a multiple of the Doppler s
 | Code gain | 0.09 | 0.32 | 0.01–0.35. Adjusts the fraction of the code error applied to the next step and affects range weighting. |
 | Carrier gain | 0.52 | 0.32 | 0.1–0.8. L2C corrects phase and L5 corrects frequency. |
 | Tap radius | 1 sample | 1 sample | 1–4 samples for L2C or 1–2 for L5, from prompt to either tap. |
-| C/N0 alpha | 0.06 | 1 | 0.01–1. Weight of the new linear estimate. Set 1 to disable smoothing. |
+| C/N₀ alpha | 0.06 | 1 | 0.01–1. Weight of the new linear estimate. Set 1 to disable smoothing. |
 
 L2C uses CM and the 1.5 s CL pilot. L5 tracks Q5 with NH20 and decodes I5 with NH10. Both apply dimensionless gains every 20 ms. L1 C/A uses bandwidths in Hz at 1 ms intervals. Tap radius counts samples at the internal tracking rate. Use **Copy to draft** to change one value at a time. [Receiver limits](crates/gnss-core/src/receiver/cnav_config.rs)
 
@@ -147,7 +203,7 @@ Both receivers use CNAV timing and symbol counts from the current tracking arc t
 
 The receiver retains a short final epoch. Divide `sample` by the file sample rate for elapsed seconds. Enabling profiles adds `profile_step_chips` and peak-normalized `profile_magnitude` in increasing delay order to the CSV. With either filter enabled, `raw_*` and `hatch_*` retain accepted candidates and `selected_pvt` identifies the output. When Kalman is selected, satellite geometry and residuals describe its WLS input. The filters leave gaps where the raw fit failed. [Verification](docs/validation/0.8.7/cnav.md)
 
-Starting in 0.8.5, **Tracking** and **Ranging and PVT** let you tighten four limits. The draft keeps the two signals' edits separate. Older runs retain their original defaults on replay and rerun.
+Use **Tracking** and **PVT** (**Ranging and PVT** in versions 0.8.5–0.8.7) to tighten four limits. The draft keeps the two signals' edits separate. Older runs retain their original defaults on replay and rerun.
 
 | Setting | Default | Range | Effect |
 | --- | ---: | ---: | --- |
@@ -160,7 +216,7 @@ To see how weak satellites affect a fix, raise only **Min range C/N₀**. Compar
 
 ### Inspect GPS L5 and compare three bands
 
-Select **L5 → L5 health policy** in **Configuration**. All three settings wait for a valid MT10 from each satellite after acquisition or reacquisition. A zero health bit means healthy.
+Select **L5 → Input → L5 health policy** in **Configuration**. In the dropdown, use the arrow keys to move, `Enter` to confirm or `Esc` to cancel. All three settings wait for a valid MT10 from each satellite after acquisition or reacquisition. A zero health bit means healthy.
 
 | Policy | Health requirement |
 | --- | --- |
@@ -177,11 +233,11 @@ cargo run --release --locked -p gnss-core --example l5_navigation -- static l5st
 cargo run --release --locked -p gnss-core --example l5_navigation -- dynamic l5moving
 ```
 
-1. Click **New analysis → Choose recording…** and open `l5static/File_L5.dat`. In **Configuration**, select **L5**, keep the example's signed interleaved `Int8` I/Q at 30.69 Msps, zero IF and Strict, then click **Start analysis**. The receiver searches G01–G32 over the whole file without RINEX assistance or an initial position.
+1. Click **New analysis → Choose recording…** and open `l5static/File_L5.dat`. In **Configuration**, check that the signal is **L5**, keep the example's signed interleaved `Int8` I/Q at 30.69 Msps, zero IF and Strict, then click **Start analysis**. The receiver searches G01–G32 over the whole file without RINEX assistance or an initial position.
 2. Select the first **Position fix** at 19.2 s in the static example. Hover over the timeline to preview file time. Click or release a drag to select the nearest epoch. With the timeline focused, use the arrow keys to step or `Home` and `End` to jump to the first and last epochs.
 3. Repeat with `l5moving/File_L5.dat`. At 45 s, **Too few observations** appears despite six Q5 locks and 42 CRC-valid I5 frames. MT10 excludes G01–G03. Only three qualified ranges remain. Step to 55.2 s to see positioning resume.
 4. Click **Export epochs CSV** and filter by `prn` and `sample`. `l5_healthy` and `l1_healthy` show the broadcast flags. `l5_health_policy` and `research_only` identify the run. In `range_status`, `awaiting_mt10` means health is unknown. `unhealthy_mt10` and `unhealthy_l1_mt10` identify the rejecting flag. `available` means a qualified pseudorange exists. Check `used` to see whether it contributed to the fix.
-5. Choose **Experiment comparison** to open **Run comparison**. Select completed L1 C/A, L2C and L5 runs. Under **Baseline & alignment**, flag a baseline, enter start and end seconds under **Elapsed · s** and click **Apply common interval**. Select a shared PRN to compare C/N₀. Including L5 disables absolute GPS alignment and cross-run L5 position pairing. Equal offsets do not establish a shared clock or support a joint fix.
+5. Choose **Experiment comparison** to open **Run comparison**. Select completed L1 C/A, L2C and L5 runs. Under **Baseline & alignment**, flag a baseline. With L5 selected, **Elapsed · s** is read-only. Enter the start and end offsets in seconds and click **Apply common interval**. Select a shared PRN to compare C/N₀. The `Δ` column shows the run value minus the indicated baseline. L5 does not support absolute GPS alignment or cross-run position pairing. Equal offsets do not establish a shared clock or support a joint fix.
 
 **Check the I/Q convention.** GNSScope reads `I + jQ`. At zero IF, positive Doppler means counterclockwise rotation of the complex carrier. If a known reference has the opposite sign, check the recorder's I/Q order and spectrum setting. Correct a confirmed inversion on a separate copy and start a new analysis. The receiver does not detect inversion automatically. See the [paired L5 tests and recovery steps](docs/validation/0.8.1/receiver.md#recording-orientation).
 
@@ -196,7 +252,7 @@ The 59.96 s LabSat 4 recording yielded 54 CRC-valid frames from six satellites. 
 3. Restore the pre-upgrade set into an empty directory. Set `GNSSCOPE_RUNE_LIBRARY` to the restored SQLite **file** and launch the version that created that backup, for example [0.8.3](https://github.com/Sereinme/GNSScope/releases/tag/v0.8.3). Avoid opening the newer library with the older app.
 4. To recover runs created after the upgrade, restore the **second backup** into another empty directory. Point `GNSSCOPE_RUNE_LIBRARY` at that copy's database and launch the newer version. Keep both histories. The two libraries do not merge automatically.
 
-Check the selected run and cursor, then seek to the last L5 epoch after restarting. Keep the original IQ and matching `.LS4` INI together for reprocessing. Version 5 L5 research presets require 0.8.4 or later. Version 6 and 7 presets with custom quality limits require 0.8.5 or later. Keep a copy of the older presets for rollback. [Upgrade and rollback checks](docs/validation/0.8.7/README.md#预设升级与回退)
+Check the selected run and cursor, then seek to the last L5 epoch after restarting. Keep the original IQ and matching `.LS4` INI together for reprocessing. Version 5 L5 research presets require 0.8.4 or later. Version 6 and 7 presets with custom quality limits require 0.8.5 or later. Keep a copy of the older presets for rollback. [Upgrade and rollback checks](docs/validation/0.8.8/README.md#预设升级与回退)
 
 0.8.7 uses preset versions 8–11 for acquisition and loop tuning, and 13–16 for expanded input, tracking, PVT and execution options. Settings that older versions can reproduce keep the corresponding earlier format. L5 still writes V02 at 30.69 Msps and 200 ms. A change to either value selects V03. Preserve both libraries and all sidecars before rollback.
 
@@ -347,10 +403,10 @@ In the [five-minute TEX-CUP drive](docs/validation/0.8.4/l2c-truth.md), all 934 
 
 ## Scope and further reading
 
-- [BeiDou B1I](docs/validation/0.8.7/b1i.md) and [GPS L1C](docs/validation/0.8.7/l1c.md) require signed Int8 I/Q. Check broadcast health and range eligibility separately. A decoded message can still have inconsistent timing. The G28 sky recording verified L1C tracking and overlay synchronization. The L1C position tests use simulated signals.
+- The 0.8.7 [BeiDou B1I](docs/validation/0.8.7/b1i.md) and [GPS L1C](docs/validation/0.8.7/l1c.md) receiver checks used signed Int8 I/Q. Check broadcast health and range eligibility separately. A decoded message can still have inconsistent timing. The G28 sky recording verified L1C tracking and overlay synchronization. The L1C position tests use simulated signals.
 - For L1 C/A use the default profile. Choose **L2C** in **Configuration** for standalone GPS L2C positioning. The [L2C receiver](crates/gnss-core/src/l2c.rs) obtains timing, orbit and clock data from CNAV. It needs at least four usable satellites. The separate [GPS L2C CM preview](crates/gnss-core/examples/l2cm_preview.rs) provides single-channel diagnostics only.
 - The [L5 receiver](crates/gnss-core/src/l5.rs) uses Q5 pilot ranging and I5 CNAV. Each satellite must pass the selected health policy, ephemeris, clock, Q5 inter-signal correction and tracking checks. A fix requires qualified ranges from at least four distinct satellites. [Try the synthetic examples](#inspect-gps-l5-and-compare-three-bands).
-- For L1 C/A, L2C positioning and L5, **Layout** accepts interleaved **I/Q** or **I only** with signed Int8 or little-endian Int16 LE. Check IF and mirror separation for I-only recordings.
+- For L1 C/A, L2C positioning and L5, **Layout** accepts interleaved **I/Q** or **I only** with signed Int8 or little-endian Int16 LE. Version 0.8.8 adds the same options for B1I and L1C. Check IF and mirror separation for I-only recordings.
 - Each run processes one family. The comparison workspace accepts GPS L1 C/A, L2C and L5 runs. Live SDR input, real-time guarantees and joint positioning remain out of scope. Comparing recordings by elapsed time does not establish a common clock.
 - Static tests do not establish high-dynamics performance. Absolute accuracy needs a surveyed reference or independent receiver. Resolving UTC from a truncated GPS week requires an absolute week reference.
 - [Roadmap](docs/roadmap.md) · [Release history](https://github.com/Sereinme/GNSScope/releases) · [Domain glossary](CONTEXT.md) · [Architecture decisions](docs/adr/) · [UI architecture](docs/ui-architecture.md)

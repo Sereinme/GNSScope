@@ -28,6 +28,12 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "Show tracked channels only" => "仅显示跟踪通道",
         "Trial" => "试跟踪",
         "Tracking history" => "跟踪历史",
+        "Tracking metric" => "跟踪指标",
+        "Position reference" => "位置参考点",
+        "Power scale" => "功率刻度",
+        "Peak navigation" => "捕获峰导航",
+        "Chart range" => "图表范围",
+        "Chart cursors" => "图表游标",
         "Single-satellite tracking" => "单星同步诊断",
         "Open single-satellite tracking" => "打开单星同步诊断",
         "Return to multi-satellite tracking" => "返回多星跟踪",
@@ -114,6 +120,17 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "│ run mean" => "│ 平均值",
         "│ run peak" => "│ 峰值",
         "GPS week" => "GPS 周",
+        "10-bit" => "10 位",
+        "Need reference week" => "需参考周",
+        "Week conflict" => "周号冲突",
+        "Solution time was not recorded." => "此记录未保存解算时间。",
+        "UTC at the clock-corrected solution epoch." => "扣除接收机钟差后的解算历元 UTC 时间。",
+        "Check the recording date, reference week and navigation file. The week sources disagree or the reference is ambiguous." => {
+            "周号不一致或参考周有歧义。请核对录制日期、参考周和导航文件。"
+        }
+        "LNAV repeats every 1024 weeks. Choose a recording date or reference week under PVT and run again to resolve UTC." => {
+            "LNAV 周号每 1024 周重复一次。请在 PVT 中指定录制日期或手动输入参考周，重新分析以确定 UTC。"
+        }
         "GPS SOW" => "GPS 周内秒",
         "GPS TOD" => "GPS 日内时",
         "LATITUDE" | "Latitude" => "纬度",
@@ -265,6 +282,7 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "Rejected" => "已拒绝",
         "Unavailable" => "不可用",
         "Candidate comparison" => "候选解对比",
+        "Metric" => "指标",
         "NO PVT CANDIDATES" => "无候选解",
         "No PVT epoch produced candidate solutions in this run, or it was saved before candidates were recorded." => {
             "本次运行未产生候选解，或旧记录未保存候选解。"
@@ -443,6 +461,8 @@ pub(super) fn lookup(s: &str) -> Option<&'static str> {
         "DETAIL" => "详情",
         "Nothing of this kind happened in the recorded epochs" => "记录的历元中没有此类事件",
         "Current" => "当前",
+        "Previous columns" => "查看前面的列",
+        "Next columns" => "查看后面的列",
         "Run comparison" => "跨运行对比",
         "Pin this run" => "设为参考",
         "Replace reference" => "替换参考",
@@ -583,18 +603,6 @@ pub(super) fn dynamic(s: &str) -> Option<String> {
                     .replace(" epochs earlier, at ", " 个历元前，时刻为 ")
             )
         });
-    }
-    if s.starts_with("A    ") || s.starts_with("B    ") {
-        return Some(
-            s.split(" · ")
-                .map(|v| {
-                    word(v)
-                        .replace("A    Current", "A    当前")
-                        .replace("B    Satellite & PVT demo", "B    卫星与定位示例")
-                })
-                .collect::<Vec<_>>()
-                .join(" · "),
-        );
     }
     for (prefix, zh) in [
         ("EPOCH ", "历元 "),

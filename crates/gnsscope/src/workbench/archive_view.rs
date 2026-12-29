@@ -1,7 +1,7 @@
 use super::sidebar::*;
 use super::{
-    ButtonStyle, CONTROL_SIZE, ITEM_GAP, Icon, MONO, NAV_DETAIL, RELATED_GAP, TITLE, Theme,
-    UI_BODY, UI_DETAIL, button, divider, dot, icon_button, label, scroll_pane,
+    ButtonStyle, CONTROL_SIZE, ITEM_GAP, Icon, MONO, NAV_DETAIL, RELATED_GAP, Theme, UI_BODY,
+    UI_DETAIL, button, divider, dot, icon_button, label, scroll_pane,
 };
 use super::{ReplayFeedback, activate_button, literal, source_title};
 use crate::archive::{Outcome, Record, SnapshotSize};

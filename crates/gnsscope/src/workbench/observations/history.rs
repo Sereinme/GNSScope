@@ -8,8 +8,8 @@ use super::{tag, toggle_focus};
 use crate::State;
 use crate::workbench::{
     AXIS_LABEL, ITEM_GAP, Icon, NAV_DETAIL, READING, RELATED_GAP as GAP, SatelliteFocus,
-    activate_button, choice_chip, controls, icon_button, navigation, satellite_color, segment_bar,
-    selection_fill, text_segment,
+    activate_button, activate_choice, choice_chip, controls, icon_button, navigation,
+    satellite_color, segment_bar, selection_fill, text_segment,
 };
 use crate::workspace::Side;
 use rune::{
@@ -308,15 +308,20 @@ pub(super) fn view(m: &Model, stacked: bool, width: f32) -> El {
         }
     };
     let spacing = if width < 400. { ITEM_GAP } else { GAP };
-    let mut switch = segment_bar(t).key("cn0-modes");
+    let mut switch = segment_bar(t)
+        .key("cn0-modes")
+        .role("radiogroup")
+        .label(crate::i18n::tr("C/N₀ history"));
     let group = format!("{}-cn0-modes", m.side.key());
     for (value, key, title) in [
         (Mode::Rows, "cn0-mode-rows", "Rows"),
         (Mode::Overlay, "cn0-mode-overlay", "Overlay"),
         (Mode::Bars, "cn0-mode-bars", "Bars"),
     ] {
-        let item = text_segment(t, &group, key, &crate::i18n::tr(title), mode == value).px(spacing);
-        switch = switch.child(activate_button(item, move |state, tx| {
+        let item = text_segment(t, &group, key, &crate::i18n::tr(title), mode == value)
+            .role("radio")
+            .px(spacing);
+        switch = switch.child(activate_choice(item, move |state, tx| {
             state.overview.mode = value;
             reveal_focus(state, tx);
         }));
@@ -394,7 +399,7 @@ fn time_axis_row(m: &Model, axis: &Axis, left: f32, right: f32) -> El {
 fn tag_cell(m: &Model, prn: u8, height: f32, focus: SatelliteFocus) -> El {
     let t = m.t;
     let ink = if m.cn0_focus.selected(prn) {
-        t.amber
+        satellite_color(prn, t)
     } else {
         focus.text(prn, t.ink, t)
     };
@@ -584,7 +589,7 @@ fn overlay(m: &Model, layout: &ListLayout) -> El {
         let focused = m.cn0_focus.selected(prn);
         let level = value.map_or_else(|| "—".to_owned(), |v| format!("{v:.1}"));
         let weak = value.is_some() && m.sat(prn).is_none();
-        let ink = m.cn0_focus.text(prn, t.ink, t);
+        let ink = m.cn0_focus.prn_text(prn, t.ink, t);
         // Swap the marker with the reading, without a cross-fade or a shift in the digits.
         let marker = if weak {
             label("*", AXIS_LABEL, t.amber)

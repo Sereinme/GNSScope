@@ -243,6 +243,7 @@ pub(super) fn picker_arrow(t: Theme, open: bool, filtered: bool) -> El {
 
 pub(super) fn segment_bar(t: Theme) -> El {
     row()
+        .focus_group()
         .center_y()
         .gap(INSET)
         .padding(INSET)
@@ -270,7 +271,7 @@ pub(super) fn sliding(
     selected: bool,
 ) -> El {
     let key = key.into();
-    let control = control.checked(selected);
+    let control = control.checked(selected).focus_selected(selected);
     if !selected {
         return control
             .key(key)

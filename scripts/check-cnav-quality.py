@@ -28,6 +28,7 @@ def collect(app, recording, band):
     policy = 'research' if l5 else 'strict'
     app.run('english', ['language-en'], settings=True)
     ui.create(app, recording, band, 1, policy)
+    layout = app.run('layout', ['record-1', ui.wait('replay-view-1'), 'copy-config'], close=False)['final']
     original = app.root / band / 'epochs.csv'
     baseline = ui.read_csv(original)
     defaults = json.loads(ui.table(app.db)[1]['settings'])
@@ -40,7 +41,7 @@ def collect(app, recording, band):
     for rid, (field, value) in enumerate(edits, 2):
         path = app.root / field / 'epochs.csv'
         actions = ['record-1', ui.wait('replay-view-1'), 'copy-config',
-                   dict(type='scroll', x=1670, y=620, dy=-1040), 'config-' + field,
+                   ui.reveal_setting(layout, 'config-'+field), 'config-' + field,
                    dict(type='key', name='a', cmd=True), dict(type='type', text=str(value)),
                    ui.shot('edit'), 'start-analysis', ui.wait(f'record-{rid}'), f'record-{rid}',
                    ui.wait(f'replay-view-{rid}'), ui.wait('l2c-diagnostics'), 'l2c-last', 'l2c-export', ui.dialog(path)]

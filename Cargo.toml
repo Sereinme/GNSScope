@@ -9,8 +9,11 @@ default-members = ["crates/gnsscope"]
 
 # Cargo only applies patches from the workspace root. Keep these at Rune's revision.
 [patch.crates-io]
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "17fec8d01a98ea09cb7b5a519545d8f710b4724c" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "17fec8d01a98ea09cb7b5a519545d8f710b4724c" }
-winit = { git = "https://github.com/anomalyco/rune", rev = "17fec8d01a98ea09cb7b5a519545d8f710b4724c" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "17fec8d01a98ea09cb7b5a519545d8f710b4724c" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "17fec8d01a98ea09cb7b5a519545d8f710b4724c" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "75cb4df281b5a16d7f306a98e3a4e2721ff2d36a" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "75cb4df281b5a16d7f306a98e3a4e2721ff2d36a" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "75cb4df281b5a16d7f306a98e3a4e2721ff2d36a" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "75cb4df281b5a16d7f306a98e3a4e2721ff2d36a" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "75cb4df281b5a16d7f306a98e3a4e2721ff2d36a" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "75cb4df281b5a16d7f306a98e3a4e2721ff2d36a" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "75cb4df281b5a16d7f306a98e3a4e2721ff2d36a" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "75cb4df281b5a16d7f306a98e3a4e2721ff2d36a" }

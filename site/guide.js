@@ -18,10 +18,13 @@ document.addEventListener('click', event => {
   if (narrow.matches && !toc.contains(event.target)) toc.open = false;
 });
 toc.addEventListener('keydown', event => {
-  if (event.key === 'Escape' && narrow.matches && !search.value) {
+  if (event.key === 'Escape' && narrow.matches && (event.target !== search || !search.value)) {
     toc.open = false;
     toc.querySelector('summary').focus();
   }
+});
+toc.addEventListener('focusout', event => {
+  if (narrow.matches && event.relatedTarget && !toc.contains(event.relatedTarget)) toc.open = false;
 });
 
 // Index parameter rows separately. A query can match multiple settings in one section.

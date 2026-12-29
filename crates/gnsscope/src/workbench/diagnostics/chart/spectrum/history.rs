@@ -503,7 +503,10 @@ pub(super) fn view(s: &Analysis<'_>, t: Theme, h: Arc<History>, x: Span, data: &
             .as_ref()
             .is_some_and(|b| b.iter().any(|v| v.is_finite()))
     });
-    let mut history_tools = segment_bar(t).key(s.control_key("spectrum-history-tools"));
+    let mut history_tools = segment_bar(t)
+        .key(s.control_key("spectrum-history-tools"))
+        .role("toolbar")
+        .label(l.choose("Spectrum history", "频谱历史"));
     for (i, (key, icon, title, active)) in [
         (
             "spectrum-waterfall",

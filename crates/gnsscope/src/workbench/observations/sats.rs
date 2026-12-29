@@ -6,14 +6,12 @@ use super::{locked, signed, toggle_focus};
 use crate::i18n;
 use crate::telemetry::Satellite;
 use crate::workbench::{
-    PANEL_INSET, activate_button, controls::row_target, empty_message, row_fill, satellite_color,
-    sort_header, table_header,
+    ITEM_GAP as COLUMN_GAP, PANEL_INSET, activate_button, controls::row_target, empty_message,
+    row_fill, satellite_color, sort_header, table_header,
 };
 use rune::{Color, El, col, row};
 
-const COLUMN_GAP: f32 = 4.0;
-const ROW_INSET: f32 = 4.0;
-
+#[derive(Clone, Copy)]
 struct Column {
     key: SortKey,
     title: &'static str,
@@ -103,29 +101,19 @@ fn text(value: impl Into<String>, ink: Color, column: &Column) -> El {
     cell(label(value, MONO, ink).truncate(), column)
 }
 
-pub(super) fn view(m: &Model, full: bool) -> El {
+pub(super) fn view(pane: &crate::workspace::Analysis<'_>, m: &Model, full: bool) -> El {
     let t = m.t;
-    let mut live = LIVE;
-    // Keep the last live reading and the first run statistic on opposite
-    // sides of the scroll edge when only the live columns fit.
-    let usable = m.page - 2. * (PANEL_INSET + ROW_INSET);
-    let live_width =
-        live.iter().map(|c| c.width).sum::<f32>() + COLUMN_GAP * (live.len() - 1) as f32;
-    let spare = usable - live_width;
-    if full && spare > 0. && spare < RUN[0].width + COLUMN_GAP {
-        let extra = spare / live.len() as f32;
-        for column in &mut live {
-            column.width += extra;
-        }
+    let mut columns = LIVE.to_vec();
+    if full {
+        columns.extend(RUN);
     }
-    let columns: Vec<&Column> = if full {
-        live.iter().chain(RUN.iter()).collect()
-    } else {
-        live.iter().collect()
-    };
-    let total = columns.iter().map(|c| c.width).sum::<f32>()
-        + COLUMN_GAP * (columns.len() - 1) as f32
-        + 2.0 * ROW_INSET;
+    let layout = crate::workbench::table::Columns::new(
+        m.page - 2. * PANEL_INSET,
+        columns.iter().map(|c| c.width),
+    );
+    for (column, &width) in columns.iter_mut().zip(&layout.widths) {
+        column.width = width;
+    }
     // Keep the Overview rows steady when a channel still reports C/N₀.
     // The full Observations table retains its confirmed-only scope.
     let confirmed = m.sats.iter().map(|&sat| (sat.prn, Some(sat), sat.cn0));
@@ -163,7 +151,7 @@ pub(super) fn view(m: &Model, full: bool) -> El {
         order.then(a.prn.cmp(&b.prn))
     });
 
-    let mut header = table_header(t).gap(COLUMN_GAP).px(ROW_INSET);
+    let mut header = table_header(t).gap(COLUMN_GAP).px(layout.gutter);
     for column in &columns {
         let key = column.key;
         let head = sort_header(
@@ -191,7 +179,7 @@ pub(super) fn view(m: &Model, full: bool) -> El {
         .role("table")
         .label("Satellite observations")
         .w_full()
-        .min_w(total)
+        .min_w(layout.total)
         .child(header);
     let focus = crate::workbench::SatelliteFocus::among(m.focus, entries.iter().map(|e| e.prn));
     for (index, entry) in entries.iter().enumerate() {
@@ -211,7 +199,7 @@ pub(super) fn view(m: &Model, full: bool) -> El {
             })
             .center_y()
             .gap(COLUMN_GAP)
-            .px(ROW_INSET)
+            .px(layout.gutter)
             .h(22.0)
             .radius(4.)
             .fill(row_fill(t, selected, index));
@@ -228,11 +216,7 @@ pub(super) fn view(m: &Model, full: bool) -> El {
                         .child(label(
                             format!("G{prn:02}"),
                             MONO,
-                            if selected {
-                                satellite_color(prn, t)
-                            } else {
-                                ink
-                            },
+                            focus.prn_text(prn, t.ink, t),
                         )),
                     column,
                 ),
@@ -276,7 +260,7 @@ pub(super) fn view(m: &Model, full: bool) -> El {
         table = table.child(
             empty_message(t, m.missing_lock().unwrap_or(locked::NO_LOCK_AT_CURSOR))
                 .py(8.0)
-                .px(ROW_INSET)
+                .px(layout.gutter)
                 .key("satellite-lock-empty"),
         );
     }
@@ -291,17 +275,17 @@ pub(super) fn view(m: &Model, full: bool) -> El {
         summary.push_str(&format!(" · * {}", i18n::tr("Weak tracking")));
     }
     let frame = col().min_w(0.0);
-    let frame = if m.page < total + 2.0 * PANEL_INSET {
+    let frame = if layout.overflows() {
         frame.scroll_xy()
     } else {
         frame
     };
-    analysis_section(if full {
+    let panel = analysis_section(if full {
         "observations-panel"
     } else {
         "satellites-panel"
-    })
-    .child(heading(
+    });
+    let heading = heading(
         t,
         super::Icon::Table,
         if full {
@@ -310,6 +294,6 @@ pub(super) fn view(m: &Model, full: bool) -> El {
             "Satellites"
         },
         summary,
-    ))
-    .child(frame.child(table))
+    );
+    layout.section(t, pane, "satellite-table", panel, heading, (frame, table))
 }
