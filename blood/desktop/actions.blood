@@ -5,6 +5,7 @@ pub enum Msg {
     Section(Section), Reset, Clear, Submit, Copy(i64), Again(i64), Select(i64), Move(i64,i64),
     Pause, Cancel(i64), Confirm, Left, Right, Focus, Settings, Language, Theme, Accent(u64), Classic, Inspect(bool),
     Motion, Restore, Resize(Resize,ui.DragKind), Filter(Filter), Query(str), Project(str), Command(str), Execute, Show(Panel),
+    Invoke(u64), CommandStep(i64), Reading(u64,u64,Option<Chart>), OpenLog, ShowPdop, LogMatch(EventRow,Option<Incident>),
     Record(i64), Favorite(i64), Hide(i64), Entry(str), Note(str), Group(str), SaveInfo, Annotate, RemoveNote(u64),
     SavePreset, LoadPreset(u64), PresetFile(PresetAction), SaveLayout, LoadLayout(u64), Export(library.Table), Reveal,
     Page(u64,Page), Satellite(u64,u64), Side(u64), Split, CompareSatellite, Back, Forward, Seek(u64), Step(i64),
@@ -106,54 +107,6 @@ pub fn Analysis.tick(mut a: Analysis, now: u64, rate: f64) needs { std.sys.Fs } 
     let at = a.file.nearest(sample)
     if at != a.location.epoch { a.seek(at)? }
     if at == a.last() { a.playing = false }
-}
-
-priv fn Desk.run_command(mut s: Desk) needs { std.sys.Fs } fails { receiver.Error } {
-    let q = std.text.ascii_lower_str(s.command.trim())
-    let side = s.analysis.location.side
-    s.panel = .Closed
-    if q.starts_with("#") { s.select(std.num.parse_i64(q[1..]) ?? 0)?; return }
-    if q is "events" | "事件" {
-        if s.analysis.length() == 0 { fail .Invalid(s.t("Select a replay first","请先选择回放任务")) }
-        s.analysis.remember(); s.analysis.location.log = true; s.editing = false; s.analysis.hover = .None
-        return
-    }
-    if q is "loss" | "失锁" | "confirmed" | "确认失锁" | "restored" | "恢复锁定" {
-        let filter = s.analysis.location
-        filter.event_kind = .None
-        filter.incident = match q { "confirmed" | "确认失锁" => .Some(.Confirmed), "restored" | "恢复锁定" => .Some(.Restored), _ => .None }
-        if filter.incident.is_none() { filter.event_kind = .Some(.Loss) }
-        let .Some(row) = filter.neighbour(s.analysis.events,true) else { fail .Invalid(s.t("No matching event","没有匹配的事件")) }
-        s.analysis.review(row,true)?
-        s.analysis.location.event_kind = filter.event_kind
-        s.analysis.location.incident = filter.incident
-        s.editing = false
-        return
-    }
-    if q is "position" | "pdop" | "定位" { s.navigate(side,.Position)?; return }
-    if q is "new" | "新建" { s.replace_draft(Draft.new(desktop_defaults(.L1Ca))); return }
-    if q is "examples" | "demo" | "示例" | "演示" { s.panel = .Examples; return }
-    if q.starts_with("g") || q.starts_with("c") {
-        let .Some(i) = s.index(s.selected) else { fail .Invalid("Select an analysis first") }
-        let f = s.runs[i].config.family
-        let raw = std.text.split_once(q," ") catch { _ => {
-            let prn = std.num.parse_u64(q[1..]) ?? 0
-            if (f == .B1I) != q.starts_with("c") || s.analysis.current.row(prn).is_none() { fail .Invalid("Satellite outside run") }
-            s.navigate(side,.Tracking)?; s.analysis.choose(side,prn); return
-        } }
-        let prn = std.num.parse_u64(raw.before[1..]) ?? 0
-        if (f == .B1I) != q.starts_with("c") || s.analysis.current.row(prn).is_none() { fail .Invalid("Satellite outside run") }
-        s.navigate(side,.Tracking)?; s.analysis.choose(side,prn)
-        let p = s.analysis.location.active()
-        p.metric = match raw.after.trim() { "doppler" | "hz" => .Frequency, "dll" => .Error, "pll" => .Phase, "range" => .Range, _ => .Strength }
-        p.single = true; s.analysis.location.panes.set(side,p)
-        return
-    }
-    let seconds = numeric(q.strip_suffix("s") ?? q.clone())?
-    let rate = s.rate()
-    if seconds < 0.0 || seconds*rate > s.analysis.file.total.to_f64() { fail .Invalid("Time outside run") }
-    let at = s.analysis.file.nearest((seconds*rate).round().to_u64())
-    s.analysis.jump(at)?
 }
 
 pub fn Analysis.point(mut a: Analysis, h: Hover, commit: bool, rate: f64) needs { std.sys.Fs } fails { receiver.Error } {
@@ -274,11 +227,16 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
         .Filter(f) => s.filter = f, .Query(q) => s.query = move q, .Project(p) => s.project = move p,
         .Show(p) => {
             if p == .Figure { s.open_figure()?; return }
-            s.panel = p; s.entry = ""; s.note = ""; s.command = ""
+            s.panel = p; s.entry = ""; s.note = ""; s.command = ""; s.command_row = 0
             if p == .Presets { s.preset_token += 1 }
             if p == .Compare && s.experiment.selection.ids.is_empty() && s.analysis.file.phase == .Complete { s.experiment.toggle(s.selected)? }
         },
-        .Command(q) => s.command = move q, .Execute => s.run_command()?,
+        .Command(q) => { s.command = move q; s.command_row = 0 },
+        .CommandStep(delta) => s.palette_key(delta), .Execute | .Invoke(_) => (),
+        .Reading(at,prn,metric) => { s.analysis.open_reading(at,prn,metric)?; s.editing = false },
+        .LogMatch(row,kind) => { s.analysis.match_event(row,kind)?; s.editing = false },
+        .OpenLog => { s.analysis.remember(); s.analysis.location.log = true; s.analysis.hover = .None; s.editing = false },
+        .ShowPdop => { s.navigate(side,.Position)?; let p = s.analysis.location.active(); p.metric = .Pdop; s.analysis.location.panes.set(side,p) },
         .Entry(t) => s.entry = move t, .Group(t) => s.group = move t, .Note(t) => s.note = move t,
         .Record(id) => s.record_panel(id),
         .Delete(id) => {

@@ -244,7 +244,7 @@ priv fn short_incident(k: Ink, i: Incident) -> str {
     }
 }
 
-priv fn class_name(k: Ink, i: Incident) -> str {
+pub fn class_name(k: Ink, i: Incident) -> str {
     match i {
         .Confirmed => k.t("Confirmed loss","确认失锁"),
         .Trial => k.t("Trial failed","试跟踪失败"),

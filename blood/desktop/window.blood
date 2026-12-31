@@ -201,9 +201,12 @@ priv fn run_ui(mut s: Desk) needs { ui.WindowHost, ui.desktop.Host, DropHost, st
         let attached = 0u64
         let resize_cursor = false
         while runner.next(mut s,shell,draw,|mut state,move m,mut effects| {
-            let quit = dispatch(mut state,move m,queue,notices,control,tasks,receipts,cancel) catch {
+            let before = state.panel
+            let action = state.resolve_palette(move m)
+            let quit = dispatch(mut state,move action,queue,notices,control,tasks,receipts,cancel) catch {
                 e => { state.error = library.explain(e); state.analysis.playing = false; false },
             }
+            panel_focus(mut effects,before,state.panel)
             if quit { effects.quit() }
         }) {
             attach_drop(runner.window_handle(.Main),mut attached)

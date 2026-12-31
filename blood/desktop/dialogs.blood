@@ -79,14 +79,16 @@ pub fn popup(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
     v.col("modal",ui.Box { h: .Fill, style: sheet, align: .Center, justify: .Center }) { mut v =>
         v.key(.Escape,ui.Mods {},.Show(.Closed))
         let shape = box_style(mut v,k.panel,k.line,13.0)
-        v.col("dialog",ui.Box { w: fixed(w), max_h, style: shape, gap: 12.0, pad: ui.Insets.all(18.0) }) { mut v =>
+        let height: ui.Sizing = if s.panel == .Commands { fixed(max_h) } else { .Hug }
+        v.col("dialog",ui.Box { w: fixed(w), h: height, max_h, style: shape, gap: 12.0, pad: ui.Insets.all(18.0) }) { mut v =>
             v.row("heading",ui.Box { h: fixed(30.0), align: .Center }) { mut v =>
                 label(mut v,panel_title(k,s.panel),k.text,17.0,ui.FACE_SEMIBOLD)
                 v.space()
                 button(mut v,k,"close","×",.Show(.Closed),.Quiet,fixed(28.0),28.0,16.0)
                 v.describe_label(k.t("Close","关闭"))
             }
-            if s.panel == .Figure {
+            if s.panel == .Commands { command_list(mut v,s,k,max_h) }
+            else if s.panel == .Figure {
                 let room = max_h-if s.error.is_empty() { 132.0f32 } else { 165.0f32 }
                 v.scroll("figure-options",ui.Box { max_h: room, gap: if compact { 5.0 } else { 9.0 } }) { mut v => figure_panel(mut v,s,k) }
                 figure_footer(mut v,s,k)
@@ -99,6 +101,14 @@ pub fn popup(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
             if !s.error.is_empty() { label(mut v,s.error,k.red,12.0) }
         }
         v.describe_dialog()
+    }
+    if s.panel == .Commands {
+        v.on_input_masked(ui.InputMask.of(.Down).with(.Up)) { move e =>
+            let outside = (e.x-e.rect.w*0.5).abs() > w*0.5 || (e.y-e.rect.h*0.5).abs() > max_h*0.5
+            if outside && e.kind is .Down { button: .Left, .. } { return .Take }
+            if outside && e.kind is .Up { button: .Left } { return .Send(.Show(.Closed)) }
+            .Pass
+        }
     }
 }
 
@@ -118,29 +128,6 @@ priv fn library_picker(mut v: ui.View<Msg>, s: Desk, k: Ink, w: f32, h: f32) {
 priv fn dialog_content(mut v: ui.View<Msg>, s: Desk, k: Ink) {
     let spec = field_style(mut v,k)
     match s.panel {
-        .Commands => {
-            v.row("find",ui.Box { gap: 5.0 }) { mut v =>
-                v.field("command",k.t("Time in seconds, G03, #ID, loss, PDOP","时间秒数、G03、#编号、失锁、PDOP"),s.command,spec) { move value => .Command(move value) }
-                v.on_key(.Enter,ui.Mods {},.Execute)
-                button(mut v,k,"go",k.t("Go","跳转"),.Execute,.Primary)
-            }
-            button(mut v,k,"new",k.t("New analysis","新建分析"),.New,.Normal,.Fill)
-            button(mut v,k,"examples",k.t("Built-in examples","内置示例"),.Show(.Examples),.Normal,.Fill)
-            button(mut v,k,"rune",k.t("Browse Rune history","浏览 Rune 历史任务"),.Show(.History),.Normal,.Fill)
-            if s.analysis.length() > 0 {
-                button(mut v,k,"split",k.t("Toggle split analysis","切换分屏分析"),.Split,.Normal,.Fill)
-                button(mut v,k,"focus",k.t("Toggle focus layout","切换专注布局"),.Focus,.Normal,.Fill)
-                button(mut v,k,"notes",k.t("Annotations","注释"),.Show(.Notes),.Normal,.Fill)
-                button(mut v,k,"compare",k.t("Run comparison","任务对比"),.Show(.Compare),.Normal,.Fill)
-                button(mut v,k,"export",k.t("Export data","导出数据"),.Show(.Export),.Normal,.Fill)
-                for page in PAGES {
-                    let title = page_name(k,page)
-                    if !std.text.ascii_lower_str(title).contains(std.text.ascii_lower_str(s.command)) { continue }
-                    button(mut v,k,title,title,.Page(s.analysis.location.side,page),.Quiet,.Fill)
-                }
-            }
-            button(mut v,k,"settings",k.t("Settings","设置"),.Settings,.Normal,.Fill)
-        },
         .Record => {
             label(mut v,"#${s.target}",k.accent,13.0)
             v.field("name",k.t("Name","名称"),s.entry,spec) { move name => .Entry(move name) }

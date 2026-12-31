@@ -143,6 +143,7 @@ priv fn shortcuts(mut v: ui.View<Msg>, s: Desk) {
     v.key(.Char { ch: 101 },mod,.Export(.Observations)); v.key(.Char { ch: 92 },mod,.Split)
     v.key(.Char { ch: 91 },mod,.Back); v.key(.Char { ch: 93 },mod,.Forward)
     v.key(.Home,ui.Mods {},.Seek(0)); v.key(.End,ui.Mods {},.Seek(s.analysis.last()))
+    v.key(.Left,ui.Mods { shift: true },.NextEvent(false)); v.key(.Right,ui.Mods { shift: true },.NextEvent(true))
     let p = s.analysis.location.active()
     let i = s.analysis.location.side
     if s.analysis.location.log {
@@ -156,6 +157,8 @@ priv fn shortcuts(mut v: ui.View<Msg>, s: Desk) {
         v.key(.Enter,ui.Mods {},.Anchor(i,p.a.is_some() && p.b.is_none()))
     } else { v.key(.Left,ui.Mods {},.Step(-1)); v.key(.Right,ui.Mods {},.Step(1)) }
     v.key(.Space,ui.Mods {},.Play)
-    if s.focus { v.key(.Escape,ui.Mods {},.Focus) }
+    if s.analysis.location.log { v.key(.Escape,ui.Mods {},.Events) }
+    else if s.focus { v.key(.Escape,ui.Mods {},.Focus) }
+    else if p.prn != 0 { v.key(.Escape,ui.Mods {},.Satellite(i,0)) }
     for i in 0..8u64 { v.key(.Char { ch: 49+i.to_u32() },mod,.Page(s.analysis.location.side,PAGES[i])) }
 }

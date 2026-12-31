@@ -4,8 +4,11 @@ namespace gnsscope
 // as the window. It never enqueues a job or commits workspace preferences.
 priv fn turn(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
     needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
-    let ok = runner.next(mut s,shell,draw,|mut state,move msg,mut _cmds| {
-        state.apply(move msg) catch { e => state.error = library.explain(e) }
+    let ok = runner.next(mut s,shell,draw,|mut state,move msg,mut cmds| {
+        let before = state.panel
+        let action = state.resolve_palette(move msg)
+        state.apply(move action) catch { e => state.error = library.explain(e) }
+        panel_focus(mut cmds,before,state.panel)
     })
     if !ok { fail .Archive("Unexpected native window exit") }
     s.offscreen_spectra()?
@@ -106,6 +109,89 @@ priv fn keypress(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk, code: i64, 
     let mods = if command { 1u64 } else { 0u64 }
     post(runner.window_handle(.Main),ui.engine.EV_KEY,code,0,mods)?
     turn(mut runner,mut s)?; turn(mut runner,mut s)?
+}
+
+priv fn query_palette(mut r: ui.app.Runner<Window,Msg>, mut s: Desk, text: str)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    if s.panel != .Commands { keypress(mut r,mut s,107,true)? }
+    else { keypress(mut r,mut s,97,true)? }
+    let handle = r.window_handle(.Main)
+    let b: [u8] = text
+    for c in b {
+        if c == 32 { post(handle,ui.engine.EV_KEY,ui.engine.HOST_KEY_SPACE.to_i64(),0)? }
+        else { post(handle,ui.engine.EV_TEXT,0,c.to_i64())? }
+    }
+    turn(mut r,mut s)?; turn(mut r,mut s)?
+    if s.command != text || s.panel != .Commands || s.command_row != 0 { fail .Archive("Command field did not receive $text · ${s.command}") }
+}
+
+priv fn probe_palette(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let original = s.analysis.location
+    let enter = ui.engine.HOST_KEY_ENTER.to_i64()
+    let esc = ui.engine.HOST_KEY_ESCAPE.to_i64()
+    let down = ui.engine.HOST_KEY_DOWN.to_i64(); let up = ui.engine.HOST_KEY_UP.to_i64()
+    keypress(mut r,mut s,107,true)?
+    let dialog = ui.Id.root().child("root").child("modal").child("dialog")
+    let field = presented(mut r,dialog.child("command"),"command field")?
+    keypress(mut r,mut s,up)?
+    if s.command_row+1 != s.palette().rows.len() { fail .Archive("Command wrap to last result failed") }
+    let results = dialog.child("matches")
+    let last = presented(mut r,results.index(s.command_row),"selected command")?
+    if last.y <= field.y+field.h || last.y+last.h >= 800.0 { fail .Archive("Command selection scrolled out of view") }
+    keypress(mut r,mut s,down)?
+    if s.command_row != 0 { fail .Archive("Command wrap to first result failed") }
+    let handle = r.window_handle(.Main)
+    post(handle,ui.engine.EV_MOVE,720*16,450*16)?; post(handle,ui.engine.EV_SCROLL,0,-16000)?
+    turn(mut r,mut s)?; turn(mut r,mut s)?
+    if s.command_row != 1 || presented(mut r,dialog.child("command"),"search")? != field { fail .Archive("Command wheel or fixed search failed") }
+    click(mut r,mut s,305,71)?
+    if s.panel != .Closed || s.analysis.location != original { fail .Archive("Palette dismissal leaked into background") }
+    query_palette(mut r,mut s,"export")?
+    keypress(mut r,mut s,down)?; keypress(mut r,mut s,down)?; keypress(mut r,mut s,enter)?
+    if s.panel != .Figure || s.analysis.location != original { fail .Archive("Filtered keyboard selection missed the figure") }
+    keypress(mut r,mut s,esc)?
+    query_palette(mut r,mut s,"navigation")?
+    hit_control(mut r,mut s,results.index(0),"title")?
+    if s.panel != .Closed || s.analysis.location.active().page != .Navigation { fail .Archive("Command click did not open navigation") }
+    keypress(mut r,mut s,91,true)?
+    if s.analysis.location != original { fail .Archive("Command navigation lost history") }
+    for q in ["-1 s","G16 unknown","C99","9999999999999 s","#9999999"] {
+        query_palette(mut r,mut s,q)?; keypress(mut r,mut s,enter)?
+        if s.panel != .Commands || !s.palette().rows.is_empty() || s.analysis.location != original { fail .Archive("Unavailable target changed the replay") }
+    }
+    keypress(mut r,mut s,esc)?
+    if s.analysis.current.example == .Some(.Demo) {
+        query_palette(mut r,mut s,"5.2 s")?; keypress(mut r,mut s,enter)?
+        let lost = s.analysis.location
+        if lost.epoch != 51 || s.panel != .Closed { fail .Archive("Relative-time command failed") }
+        for q in ["G16 DLL","g16 PLL","G16 C/N0","G16 Doppler","G16 phase"] {
+            query_palette(mut r,mut s,q)?; keypress(mut r,mut s,enter)?
+            let p = s.analysis.location.active()
+            let metric: Chart = match q { "G16 DLL" => .Error, "g16 PLL" => .Lock, "G16 phase" => .Phase, "G16 Doppler" => .Frequency, _ => .Strength }
+            if s.analysis.location.epoch != 50 || p.prn != 16 || p.page != .Tracking || p.metric != metric || s.panel != .Closed {
+                fail .Archive("Wrong nearest confirmed reading for $q")
+            }
+            keypress(mut r,mut s,91,true)?
+            if s.analysis.location != lost { fail .Archive("A diagnostic command took more than one history step") }
+        }
+        query_palette(mut r,mut s,"PDOP")?; keypress(mut r,mut s,enter)?
+        if s.analysis.location.active().metric != .Pdop || s.analysis.location.active().page != .Position || s.analysis.location.epoch != 51 {
+            fail .Archive("PDOP command changed the epoch")
+        }
+        query_palette(mut r,mut s,"loss")?; keypress(mut r,mut s,enter)?
+        if s.analysis.location.event_kind != .Some(.Loss) || !s.analysis.location.log || s.analysis.location.epoch != 51 {
+            fail .Archive("LOSS command did not open the filtered log")
+        }
+        query_palette(mut r,mut s,"lock-restored")?; keypress(mut r,mut s,enter)?
+        if s.analysis.location.incident != .Some(.Restored) || s.analysis.location.epoch != 63 || s.analysis.location.event_slot != .Some(1) {
+            fail .Archive("Recovery command skipped a simultaneous event")
+        }
+        keypress(mut r,mut s,esc)?
+        if s.analysis.location.log { fail .Archive("Escape did not return from event log") }
+    }
+    s.analysis.location = original; s.analysis.seek(original.epoch)?; s.analysis.back.clear(); s.analysis.ahead.clear()
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
 }
 
 @derive(std.Json)
@@ -472,6 +558,7 @@ pub fn probe(mut s: Desk, args: [str])
     runner.set_idle_wait_ms(0)
     for _ in 0..3u64 { turn(mut runner,mut s)? }
     probe_docks(mut runner,mut s)?
+    probe_palette(mut runner,mut s)?
     if s.analysis.current.example == .Some(.Demo) { probe_events(mut runner,mut s)? }
     probe_grid(mut runner,mut s)?
     probe_profiles(mut runner,mut s)?

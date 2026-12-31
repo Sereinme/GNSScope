@@ -208,7 +208,7 @@ pub struct Desk {
     panel: Panel = .Closed, settings: bool = false, focus: bool = false, config_open: bool = false,
     resizing: Option<Resize> = .None,
     info: str = "", error: str = "", query: str = "", filter: Filter = .All, project: str = "",
-    command: str = "", entry: str = "", group: str = "", note: str = "", target: i64 = 0,
+    command: str = "", command_row: u64 = 0, entry: str = "", group: str = "", note: str = "", target: i64 = 0,
     saving: bool = false, deleting: i64 = 0, unattended: bool = false, w: f32 = 1440.0, h: f32 = 900.0,
     experiment: Experiment = Experiment {}, study: Option<analysis.Preview> = .None, studying: bool = false,
     figure: FigureForm = FigureForm {}, figure_style: Option<paper.Preset> = .None,
