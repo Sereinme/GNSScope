@@ -22,10 +22,17 @@ pub fn parse_prns(text: str) -> Vec<u64> {
 pub fn options(a: [str]) -> receiver.Config needs { std.sys.Fs } fails { receiver.Error } {
     if a.len() < 3 { fail .Invalid("Expected a signal and IQ path") }
     if a[1] == "--config" {
+        if a.len() != 3 { fail .Invalid("Use --config with a single Blood job configuration") }
         let bytes = std.sys.Fs.read_regular_bounded(a[2],1048576) catch { _ => fail .Read(a[2].clone()) }
         let text = bytes.to_str() catch { _ => fail .Invalid("Invalid UTF-8") }
         let c = std.json.decode<receiver.Config>(text) catch { _ => fail .Invalid("Invalid config JSON") }
         if c.recording_time.is_none() { c.bind_time() }
+        return move c
+    }
+    if a[1] == "--load-preset" {
+        if a.len() != 4 { fail .Invalid("Expected --load-preset PRESET.json RECORDING") }
+        let c = history.read_preset(a[2])?
+        c.file = a[3].clone(); c.bind_time()
         return move c
     }
     let c = if a[1] == "--example" {
@@ -91,6 +98,11 @@ pub fn options(a: [str]) -> receiver.Config needs { std.sys.Fs } fails { receive
 }
 
 pub fn cli(a: [str]) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } fails { receiver.Error, std.sys.IoError } {
+    if a[0] is "--save-preset" | "--save-rune-preset" {
+        if a.len() < 4 { fail .Invalid("Expected a new JSON path, signal and recording") }
+        history.save_preset(a[1],options(a[1..])?,a[0] == "--save-rune-preset",std.sync.Atomic.new(false))?
+        return
+    }
     if a[0] == "--rune-import" {
         if a.len() != 4 { fail .Invalid("Expected --rune-import RUNE_DB ID BLOOD_DB") }
         let run = history.import_run(a[1],std.num.parse_i64(a[2]) ?? 0,a[3],std.sync.Atomic.new(false))?
@@ -118,6 +130,7 @@ pub fn cli(a: [str]) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Std
         return
     }
     if a[0] == "--help" {
+        std.sys.Stdio.write_out("--save-preset | --save-rune-preset OUTPUT.json SIGNAL FILE [OPTIONS]\n--preset | --scan | --receive | --jsonl --load-preset PRESET.json FILE\n--run | --queue DB --load-preset PRESET.json FILE\n")?
         std.sys.Stdio.write_out("--run DB --example demo|reference|zero\n--jsonl | --receive | --preset --example demo|reference|zero\n")?
         std.sys.Stdio.write_out("--delete DB ID   Permanently remove a finished run and its local replay\n")?
         std.sys.Stdio.write_out("--rune-list RUNE_DB\n--rune-verify RUNE_DB ID\n--rune-export RUNE_DB ID epochs|events FILE\n--rune-import RUNE_DB ID BLOOD_DB\n")?

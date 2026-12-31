@@ -5,17 +5,24 @@ pub enum ExportRequest {
     Analyze(Vec<library.Run>,analysis.Request),
     Publish(str,analysis.Metric,analysis.Style,bool),
     Catalog(str), Import(library.Run,str), Original(str,i64,bool,str), InspectRemoval(library.Run),
+    ReadPreset(str,u64), WritePreset(str,receiver.Config,bool),
 }
 pub struct Receipt {
     path: str = "", error: str = "", study: Option<analysis.Preview> = .None,
     catalog: Option<Catalog> = .None, copied: Option<library.Summary> = .None, warning: str = "",
     removal: Option<library.Removal> = .None,
+    preset: Option<receiver.Config> = .None, preset_token: u64 = 0,
 }
 
 priv fn process_export(store: library.Store, move task: ExportRequest, mut cache: Option<analysis.Report>, cancel: std.sync.Atomic<bool>)
     -> Receipt needs { std.sys.Fs } fails { receiver.Error } {
     if cancel.load(.Acquire) { fail .Cancelled }
     match move task {
+        .ReadPreset(path,token) => return Receipt { preset: .Some(history.read_preset(path)?), preset_token: token },
+        .WritePreset(path,config,rune) => {
+            history.save_preset(path,config,rune,cancel)?
+            return Receipt { path: move path }
+        },
         .Catalog(path) => {
             let entries = history.catalog(path)?
             if cancel.load(.Acquire) { fail .Cancelled }
@@ -151,6 +158,7 @@ pub fn dispatch(mut s: Desk, move msg: Msg, queue: std.sync.Channel<library.Run>
             s.panel = .Closed
         },
         .Export(mode) => s.save_as(mode,tasks,cancel)?,
+        .PresetFile(action) => s.preset_dialog(action,tasks,cancel)?,
         .ConfirmDelete(id) => s.begin_delete(id,tasks,cancel)?,
         .BrowseRune => s.browse_rune(tasks,cancel)?,
         .OpenRune(path) => s.open_rune(path,tasks,cancel)?,
@@ -193,6 +201,12 @@ pub fn Desk.finish_task(mut s: Desk, move result: Receipt, cancel: std.sync.Atom
         s.runs.insert(at,move r) catch { _ => fail .Archive("Cannot display the new record") }
         s.info = s.t("Added Rune replay #$id","已导入 Rune 回放 #$id")
         s.catalog.latest = id
+    } else if move result.preset is .Some(c) {
+        if cancel.load(.Acquire) || s.panel != .Presets || result.preset_token != s.preset_token { return }
+        if s.draft.example.is_none() { c.file = s.draft.read("file") }
+        let d = Draft.new(c); d.modified = true; d.preset = true
+        s.replace_draft(move d)
+        s.info = s.t("Preset loaded. Check the layout and sample rate.","已载入预设，请检查采样格式和采样率。")
     } else if move result.catalog is .Some(cat) {
         s.catalog = move cat
     } else if result.study.is_some() {

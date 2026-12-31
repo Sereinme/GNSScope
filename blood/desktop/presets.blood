@@ -1,0 +1,70 @@
+namespace gnsscope
+
+@derive(Copy, Eq)
+pub enum PresetAction { Open, Blood, Rune }
+
+pub fn Desk.preset_dialog(mut s: Desk, action: PresetAction, tasks: std.sync.Channel<ExportRequest>, cancel: std.sync.Atomic<bool>)
+    needs { ui.desktop.Host } fails { receiver.Error } {
+    if s.saving || s.panel != .Presets { fail .Invalid(s.t("Preset unavailable","暂时无法操作预设")) }
+    let path = if action == .Open {
+        let files = ui.desktop.open_files(ui.desktop.OpenFileOptions { title: .Some(s.t("Load receiver preset","载入接收机预设")), allowed_extensions: ["json"] }) catch {
+            _ => fail .Invalid("Cannot open the file dialog. Use --load-preset."),
+        }
+        let .Some(paths) = files else { return }
+        if paths.is_empty() { return }
+        paths[0].clone()
+    } else {
+        let name = if action == .Rune { "GNSScope-Rune-receiver.json" } else { "GNSScope-Blood-receiver.json" }
+        let dest = ui.desktop.save_file(ui.desktop.SaveFileOptions { default_name: .Some(name), allowed_extensions: ["json"] }) catch {
+            _ => fail .Invalid("Cannot open the file dialog. Use --save-preset."),
+        }
+        let .Some(file) = dest else { return }
+        move file
+    }
+    s.preset_request(action,path,tasks,cancel)?
+}
+
+pub fn Desk.preset_request(mut s: Desk, action: PresetAction, path: str, tasks: std.sync.Channel<ExportRequest>, cancel: std.sync.Atomic<bool>)
+    fails { receiver.Error } {
+    if s.saving || s.panel != .Presets { fail .Invalid("Wait for the current operation to finish") }
+    let task = if action == .Open {
+        ExportRequest.ReadPreset(path.clone(),s.preset_token)
+    } else {
+        let c = if s.editing { s.draft.config()? } else { s.saved.config()? }
+        ExportRequest.WritePreset(path.clone(),move c,action == .Rune)
+    }
+    cancel.store(false,.Release)
+    if tasks.try_send(move task) is .Err(_) { fail .Archive("Preset worker unavailable") }
+    s.saving = true; s.error = ""; s.info = ""
+    if action != .Open { s.panel = .Closed }
+}
+
+pub fn probe_presets(mut s: Desk, config: receiver.Config, tasks: std.sync.Channel<ExportRequest>, cancel: std.sync.Atomic<bool>)
+    needs { std.sys.Fs, std.sys.Clock, ui.desktop.Host } fails { receiver.Error } {
+    let path = "${s.store.path}.参数.json"
+    let cache: Option<analysis.Report> = .None
+    let initial = s.drafts.len()
+    let source = receiver.defaults(.L1Ca)
+    source.duration_ms = 40; source.rate = 4000000; source.prns = [11]; source.recording_date = "2026-09-07"
+    s.draft = Draft.new(source); s.editing = true; s.apply(.Show(.Presets))?
+    s.preset_request(.Rune,path,tasks,cancel)?
+    let save = tasks.try_recv() catch { _ => fail .Archive("Missing preset export") }
+    s.finish_task(process_export(s.store,move save,mut cache,cancel)?,cancel)?
+    s.draft = Draft.new(config); s.draft.edit("threshold","unfinished")
+    for step in 0..3u64 {
+        s.apply(.Show(.Presets))?; s.preset_request(.Open,path,tasks,cancel)?
+        let read = tasks.try_recv() catch { _ => fail .Archive("Missing preset read") }
+        let receipt = process_export(s.store,move read,mut cache,cancel)?
+        if step == 0 { s.apply(.Show(.Closed))?; s.apply(.Show(.Presets))? }
+        if step == 1 { cancel.store(true,.Release) }
+        s.finish_task(move receipt,cancel)?
+        if step < 2 && (s.draft.read("threshold") != "unfinished" || s.drafts.len() != initial) { fail .Archive("Stale preset replaced draft") }
+    }
+    if s.drafts.len() != initial+1 || s.drafts[initial].read("threshold") != "unfinished" || s.draft.read("file") != config.file ||
+        !s.draft.preset || s.draft.mode != .Date || s.draft.config()?.prns != source.prns { fail .Archive("Preset discarded recording or previous edits") }
+    s.choose_files(["other-L5.dat"])
+    s.draft.found(receiver.Recording { bytes: .Some(8000000), labsat: .Some(receiver.Metadata { rate: 30690000, center: 1176450000 }) })
+    if s.draft.family != .L1Ca || s.draft.warning.is_empty() || s.draft.read("rate") != "4000000" { fail .Archive("Preset overwritten by conflicting INI") }
+    s.apply(.Clear)?
+    let _ = s.drafts.remove(initial) catch { _ => fail .Archive("Missing previous draft") }
+}

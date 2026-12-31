@@ -15,7 +15,7 @@ pub struct Draft {
     modified: bool = false, warning: str = "", samples: u64 = 0, title: str = "",
     mode: WeekMode = .Auto, detected: Option<receiver.RecordingTime> = .None,
     example: Option<receiver.Example> = .None,
-    recording: Option<receiver.Recording> = .None, detect_band: bool = false,
+    recording: Option<receiver.Recording> = .None, detect_band: bool = false, preset: bool = false,
 }
 
 @derive(Copy, Eq)

@@ -68,6 +68,7 @@ priv fn render(mut s: Desk, args: [str]) needs { ui.WindowHost, std.sys.Fs } fai
                 },
                 "settings" => s.settings = true, "export" => s.panel = .Export, "commands" => s.panel = .Commands,
                 "examples" => { s.editing = true; s.panel = .Examples },
+                "presets" => s.panel = .Presets,
                 "history" => {
                     s.panel = .History
                     if args.len() > 10 { s.catalog = Catalog { path: args[10].clone(), entries: history.catalog(args[10])? } }

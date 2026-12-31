@@ -89,7 +89,7 @@ pub fn Config.validation(c: Config) -> str {
     if c.policy != .Strict && c.family != .L5 { return "Health policy applies only to L5" }
     if c.family == .L2C && (c.spacing >= 0.5 || c.confirm < 3 || c.confirm > 7 || c.loss != 1 || c.min_lock < 0.6) { return "Invalid CM tap spacing, coherence or lock thresholds" }
     if c.family == .L5 && (c.confirm != 5 || c.loss > 3 || c.min_lock < 0.3 || c.spacing > 0.667) { return "Invalid Q5 tap spacing, coherence or lock thresholds" }
-    if c.preview && (c.family != .L2C || c.prns.len() != 1 || c.rate != 10230000 || c.intermediate != 0.0 || c.layout != .IQ8) { return "CM preview requires one PRN and Int8 IQ at 10.23 Msps, zero IF" }
+    if c.preview && (c.family != .L2C || c.prns.len() != 1 || c.rate != 10230000 || c.intermediate != 0.0 || !(c.layout is .IQ8 | .LS4)) { return "CM preview requires one PRN and Int8 IQ at 10.23 Msps, zero IF" }
     if c.family != .L1Ca && (!c.nav_file.is_empty() || !c.approximate.is_empty() || (c.discover_nav ?? false) || (c.nav_environment ?? false) ||
         !c.recording_date.is_empty() || c.reference_week.is_some() || (c.resolve_ms ?? false)) { return "External assistance and millisecond ambiguity resolution are limited to L1 C/A" }
     if c.approximate.len() != 0 && c.approximate.len() != 3 { return "Approximate position needs latitude, longitude and altitude" }

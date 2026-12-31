@@ -65,6 +65,7 @@ pub fn probe_jobs(path: str, config: receiver.Config)
     let control = library.Controls.new()
     let cancel = std.sync.Atomic.new(false)
     probe_inputs(mut s,config)?
+    probe_presets(mut s,config,tasks,cancel)?
     for kind in [receiver.Example.Reference,.Zero] {
         s.apply(.Show(.Examples))?; s.apply(.Example(kind))?
         if s.panel != .Closed || !s.editing || s.draft.config()? != receiver.example_config(kind) || s.draft.samples == 0 {

@@ -87,14 +87,7 @@ pub fn config(source: str, settings: str) -> receiver.Config fails { receiver.Er
     let saved = std.json.Doc.parse(settings) catch { _ => fail .Archive("Invalid Rune settings") }
     let s = saved.root()
     if !s.is_object() { fail .Archive("Invalid Rune settings object") }
-    let signal = if present(s,"signal") { text(s,"signal")? } else { "GPS-L1CA" }
-    let family: radio.Family = match signal {
-        "GPS-L1CA" => .L1Ca, "GPS-L2CM" | "GPS-L2C" => .L2C,
-        "GPS-L1C" => .L1C, "BDS-B1I" => .B1I, "GPS-L5" => .L5,
-        _ => fail .Archive("Unsupported signal in Rune library"),
-    }
-    let c = receiver.defaults(family)
-    c.preview = signal == "GPS-L2CM"
+    let c = settings_for(s)?
     let root = document.root()
     if root.get("File") is .Some(file) {
         c.file = text(file,"path")?
@@ -104,10 +97,24 @@ pub fn config(source: str, settings: str) -> receiver.Config fails { receiver.Er
         }
     } else {
         let title = root.as_str() ?? ""
-        if family != .L1Ca || !(title is "Reference" | "Zero" | "Demo") { fail .Archive("Unsupported Rune recording source") }
+        if c.family != .L1Ca || !(title is "Reference" | "Zero" | "Demo") { fail .Archive("Unsupported Rune recording source") }
         c.file = "rune://$title"
     }
     if c.file.is_empty() { fail .Archive("Missing Rune source file name") }
+    move c
+}
+
+// Portable presets and stored runs share the same version markers. Old
+// records often include unrelated C/A values in fields added to other bands.
+pub fn settings_for(s: std.json.DocNode) -> receiver.Config fails { receiver.Error } {
+    let signal = if present(s,"signal") { text(s,"signal")? } else { "GPS-L1CA" }
+    let family: radio.Family = match signal {
+        "GPS-L1CA" => .L1Ca, "GPS-L2CM" | "GPS-L2C" => .L2C,
+        "GPS-L1C" => .L1C, "BDS-B1I" => .B1I, "GPS-L5" => .L5,
+        _ => fail .Archive("Unsupported signal in Rune settings"),
+    }
+    let c = receiver.defaults(family)
+    c.preview = signal == "GPS-L2CM"
     c.rate = opt_uint(s,"sample_rate_hz")? ?? 4000000
     c.intermediate = maybe(s,"intermediate_frequency_hz")? ?? 0.0
     c.duration_ms = opt_uint(s,"duration_ms")? ?? 0
@@ -123,21 +130,31 @@ pub fn config(source: str, settings: str) -> receiver.Config fails { receiver.Er
         if c.prns.len() < 2 { fail .Archive("Invalid component PRN set") }
     }
     let cnav = (family == .L2C && !c.preview) || family == .L5
+    let legacy = c.component_bank() && !present(s,"component_tuning")
+    if !c.component_bank() && present(s,"component_tuning") { fail .Archive("Unexpected component tuning") }
     if !cnav && (present(s,"cnav_admission") || present(s,"cnav_tuning") || present(s,"cnav_quality")) {
         fail .Archive("Unexpected CNAV settings")
     }
-    if !cnav || (opt_flag(s,"has_cnav_search")? ?? false) {
+    if c.preview {
+        c.interval_ms = 20; c.duration_ms = 0
+    } else if !cnav || (opt_flag(s,"has_cnav_search")? ?? false) {
         c.step_hz = maybe(s,"doppler_step_hz")? ?? c.step_hz
         c.search_hz = maybe(s,"doppler_max_hz")? ?? c.search_hz
         c.threshold = maybe(s,"acquisition_threshold")? ?? c.threshold
         c.cold_ms = opt_uint(s,"cold_interval_ms")? ?? c.cold_ms
     } else { c.interval_ms = 200 }
-    if !cnav || present(s,"cnav_tuning") {
+    if !c.preview && (!cnav || present(s,"cnav_tuning")) {
         c.retry_ms = opt_uint(s,"reacquisition_interval_ms")? ?? c.retry_ms
         c.dwell_ms = opt_uint(s,"acquisition_window_ms")? ?? c.dwell_ms
         c.alpha = maybe(s,"cn0_alpha")? ?? c.alpha
     }
-    if !cnav || present(s,"cnav_admission") {
+    if legacy {
+        let defaults = receiver.defaults(family)
+        c.parallel = opt_flag(s,"parallel_acquisition")? ?? defaults.parallel
+        c.parallel_tracking = opt_flag(s,"parallel_tracking")? ?? defaults.parallel_tracking
+        c.cold_ms = c.retry_ms; c.dwell_ms = defaults.dwell_ms; c.step_hz = defaults.step_hz
+        c.interval_ms = 200; c.alpha = defaults.alpha
+    } else if !c.preview && (!cnav || present(s,"cnav_admission")) {
         c.hatch = opt_flag(s,"enable_carrier_smoothing")? ?? c.hatch
         c.kalman = opt_flag(s,"enable_kalman")? ?? c.kalman
         c.raim = opt_flag(s,"enable_raim")? ?? c.raim
@@ -160,19 +177,23 @@ pub fn config(source: str, settings: str) -> receiver.Config fails { receiver.Er
     }
     if cnav {
         c.tracking_cn0 = if present(s,"cnav_admission") { maybe(s,"min_cn0")? ?? 0.0 } else { 0.0 }
-        if s.get("cnav_admission") is .Some(admission) {
+        if s.get("cnav_admission") is .Some(admission) && !admission.is_null() {
             c.min_lock = num(admission,"min_coherence")?
             c.confirm = uint(admission,"confirmation")?; c.loss = uint(admission,"loss_periods")?
         }
-        if s.get("cnav_tuning") is .Some(tuning) {
+        if s.get("cnav_tuning") is .Some(tuning) && !tuning.is_null() {
             c.dll = num(tuning,"dll_gain")?; c.pll = num(tuning,"carrier_gain")?
             c.spacing = num(tuning,"tap_radius_samples")? / (if family == .L5 { 3.0 } else { 20.0 })
         }
-        if s.get("cnav_quality") is .Some(q) {
+        if s.get("cnav_quality") is .Some(q) && !q.is_null() {
             c.min_power = num(q,"min_tracking_power")?; c.min_cn0 = num(q,"min_range_cn0_dbhz")?
             c.min_sv = uint(q,"min_fix_satellites")?; c.max_velocity_residual = num(q,"max_velocity_residual_mps")?
         }
     } else if family == .L1Ca {
+        c.resolve_ms = opt_flag(s,"enable_integer_ms_ambiguity_resolution")?
+        c.discover_nav = opt_flag(s,"auto_discover_colocated_nav")?
+        c.nav_environment = opt_flag(s,"use_rinex_nav_environment")?
+        read_week(s,mut c)?
         c.dll = maybe(s,"dll_bandwidth_hz")? ?? c.dll; c.pll = maybe(s,"pll_bandwidth_hz")? ?? c.pll
         c.confirm = opt_uint(s,"probation_epochs")? ?? c.confirm
         c.min_lock = maybe(s,"min_pll_lock")? ?? c.min_lock; c.min_cn0 = maybe(s,"min_cn0")? ?? c.min_cn0
@@ -182,14 +203,38 @@ pub fn config(source: str, settings: str) -> receiver.Config fails { receiver.Er
             c.approximate.push(llh.x); c.approximate.push(llh.y); c.approximate.push(llh.z)
         }
     } else if c.component_bank() {
-        if s.get("component_tuning") is .Some(t) {
+        if s.get("component_tuning") is .Some(t) && !t.is_null() {
             c.dll = num(t,"code_gain")?; c.pll = num(t,"carrier_gain")?; c.min_power = num(t,"min_power")?
             c.confirm = uint(t,"confirmation")?; c.loss = uint(t,"loss_periods")?
-        } else { c.cold_ms = c.retry_ms }
-    } else if c.preview { c.interval_ms = 20 }
+            c.spacing = maybe(s,"spacing_chips")? ?? c.spacing
+            c.tracking_cn0 = maybe(s,"min_cn0")? ?? c.tracking_cn0
+            c.min_lock = maybe(s,"min_pll_lock")? ?? c.min_lock
+        }
+    }
     if c.rate < 1000000 || c.rate > 80000000 || c.rate%1000 != 0 || c.intermediate.abs() > c.rate.to_f64()/2.0 ||
         c.interval_ms < 1 || c.interval_ms > 60000 || (cnav && (c.interval_ms%20 != 0 || c.interval_ms > 3000)) {
         fail .Archive("Invalid Rune sampling clock")
     }
     move c
+}
+
+priv fn read_week(s: std.json.DocNode, mut c: receiver.Config) fails { receiver.Error } {
+    if opt_uint(s,"gps_week_rollover_reference")? is .Some(week) {
+        if week > 65535 { fail .Archive("Invalid GPS reference week") }
+        c.reference_week = .Some(week.to_i64())
+    }
+    if !present(s,"recording_time") { return }
+    if c.reference_week.is_some() { fail .Archive("Conflicting Rune time references") }
+    let t = field(s,"recording_time")?
+    if t.as_str() == .Some("Conflict") { c.recording_time = .Some(receiver.RecordingTime { origin: .Conflict }); return }
+    if !t.is_object() || t.len() != 1 { fail .Archive("Invalid Rune recording time") }
+    if present(t,"Date") {
+        c.recording_date = text(t,"Date")?
+        if navigation.from_date(c.recording_date).is_none() { fail .Archive("Invalid Rune recording date") }
+        return
+    }
+    let lock = present(t,"UtcLockTime")
+    let utc = text(t,if lock { "UtcLockTime" } else { "Utc" })?
+    let .Some(gps) = navigation.from_utc("${utc}Z",false) else { fail .Archive("Invalid Rune UTC metadata") }
+    c.recording_time = .Some(receiver.RecordingTime { origin: if lock { .Lock } else { .Utc }, gps: .Some(gps) })
 }

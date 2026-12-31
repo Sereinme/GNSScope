@@ -101,6 +101,11 @@ pub fn Desk.choose_files(mut s: Desk, paths: [str]) {
     let .Some((index,multiple)) = recording_choice(paths) else { return }
     let file = paths[index]
     if file.trim().is_empty() || file.contains("\u{0}") { return }
+    if s.editing && s.draft.preset {
+        s.draft.edit("file",file); s.refresh_input(); s.error = ""
+        s.info = s.t("Preset retained. Reset to use the recording settings.","已保留预设。重置可恢复录制文件的参数。")
+        return
+    }
     let family = guess_family(file,s.draft.family)
     let next = draft_for(file,family)
     next.modified = true

@@ -177,7 +177,7 @@ pub struct Desk {
     active: i64 = 0, selected: i64 = 0, paused: bool = false, stopping: bool = false,
     auto_start: bool = true, draft: Draft, editing: bool = true, drafts: Vec<Draft> = [],
     analysis: Analysis = Analysis {}, saved: Draft = Draft {},
-    input: Inspection = Inspection {}, dragging: bool = false,
+    input: Inspection = Inspection {}, dragging: bool = false, preset_token: u64 = 0,
     panel: Panel = .Closed, settings: bool = false, focus: bool = false, config_open: bool = false,
     info: str = "", error: str = "", query: str = "", filter: Filter = .All, project: str = "",
     command: str = "", entry: str = "", group: str = "", note: str = "", target: i64 = 0,

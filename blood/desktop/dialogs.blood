@@ -196,6 +196,17 @@ priv fn dialog_content(mut v: ui.View<Msg>, s: Desk, k: Ink) {
             }
         },
         .Presets => {
+            label(mut v,k.t("Receiver files","接收机参数文件"),k.muted,12.0,ui.FACE_MEDIUM)
+            if s.saving { button(mut v,k,"cancel-io",k.t("Cancel operation","取消操作"),.StopExport,.Normal,.Fill) }
+            else {
+                v.row("preset-files",ui.Box { gap: 6.0 }) { mut v =>
+                    button(mut v,k,"open",k.t("Load JSON…","载入 JSON…"),.PresetFile(.Open),.Normal,.Fill)
+                    button(mut v,k,"blood",k.t("Save Blood…","导出 Blood…"),.PresetFile(.Blood),.Normal,.Fill)
+                    button(mut v,k,"rune",k.t("Save Rune…","导出 Rune…"),.PresetFile(.Rune),.Normal,.Fill)
+                }
+            }
+            line(mut v,k,"sep")
+            label(mut v,k.t("In this library","本地任务库"),k.muted,12.0,ui.FACE_MEDIUM)
             v.field("title",k.t("Preset name","预设名称"),s.entry,spec) { move name => .Entry(move name) }
             button(mut v,k,"store",k.t("Save receiver settings","保存接收机参数"),.SavePreset,.Primary,.Fill)
             for j in 0..s.prefs.presets.len() {
