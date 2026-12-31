@@ -16,7 +16,8 @@ pub fn pointer(mut v: ui.View<Msg>, kind: Chart, side: u64, inset: f32 = 0.0, bo
     v.on_input { move e =>
         let x = ((e.x-inset)/(e.rect.w-inset).max(1.0)).clamp(0.0,1.0)
         let y = (e.y/(e.rect.h-bottom).max(1.0)).clamp(0.0,1.0)
-        let h = Hover { kind, side, x, y, rail: if markers && e.y < 8.0 { e.rect.w } else { 0.0 } }
+        let h = Hover { kind, side, x, y, rail: if markers && e.y < 8.0 { e.rect.w } else { 0.0 },
+            note_width: if timeline && e.y >= 19.0 && e.y <= 27.0 { e.rect.w } else { 0.0 } }
         match e.kind {
             .Down { button: .Left, clicks } => if timeline { .Send(.Scrub(h,clicks == 2)) } else { .Send(.Point(h,false)) },
             .Move => .Send(.Point(h,false)),
@@ -140,12 +141,6 @@ priv fn rail(mut v: ui.View<Msg>, s: Desk, k: Ink, w: f32, mode: RailMetric, tic
         if a.location.reference is .Some(r) && r >= lo && r < hi {
             bar(mut v,x_time(marks[r],first,span,w-2.0),0.0,2.0,26.0,k.amber)
         }
-        if s.prefs.record(s.selected) is .Some(i) {
-            for note in s.prefs.info[i].notes {
-                let j = a.file.nearest(note.sample)
-                if j >= lo && j < hi { bar(mut v,x_time(marks[j],first,span,w-4.0),1.0,4.0,4.0,k.sky,2.0) }
-            }
-        }
         let cursor = x_time(marks[a.location.epoch],first,span,w-2.0)
         bar(mut v,cursor,1.0,2.0,24.0,k.text)
         bar(mut v,(cursor-3.0).max(0.0),0.0,8.0,5.0,k.text,2.0)
@@ -153,6 +148,12 @@ priv fn rail(mut v: ui.View<Msg>, s: Desk, k: Ink, w: f32, mode: RailMetric, tic
             let at = a.preview(h.side)
             if h.kind == .Time { bar(mut v,h.x*(w-1.0),0.0,1.0,24.0,k.amber) }
             else if at != a.location.epoch && at >= lo && at < hi { bar(mut v,x_time(marks[at],first,span,w-2.0),0.0,1.5,24.0,k.amber) }
+        }
+        if s.prefs.record(s.selected) is .Some(i) {
+            for note in s.prefs.info[i].notes {
+                let j = a.file.nearest(note.sample)
+                if j >= lo && j < hi { bar(mut v,x_time(marks[j],first,span,w-6.0),20.0,6.0,6.0,k.sky,1.0) }
+            }
         }
     }
     pointer(mut v,.Time,a.location.side,0.0,0.0,s.prefs.hide_events != .Some(true),true)
@@ -170,7 +171,9 @@ pub fn timeline(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
     let ticks = if s.prefs.hide_events == .Some(true) { RailEvents {} } else { a.ticks((width-28.0).to_u64()-1) }
     let tick: Option<Tick> = if a.hover is .Some(h) { ticks.hit(h) } else { .None }
     let event: Option<Logged> = if tick is .Some(t) { .Some(a.events.entries[t.index]) } else { .None }
-    let hover = if event is .Some(ev) { ev.row.epoch } else if a.hover is .Some(h) { a.preview(h.side) } else { a.location.epoch }
+    let note: Option<NoteHit> = if a.hover is .Some(h) { s.note_at(h) } else { .None }
+    let hover = if event is .Some(ev) { ev.row.epoch } else if note is .Some(hit) { hit.epoch }
+        else if a.hover is .Some(h) { a.preview(h.side) } else { a.location.epoch }
     let time = (if event is .Some(ev) { ev.sample } else { a.file.marks[hover].sample }).to_f64()/s.rate()
     v.col("transport",ui.Box { style, h: fixed(98.0), gap: 7.0, pad: ui.Insets.xy(14.0,8.0) }) { mut v =>
         v.row("controls",ui.Box { h: fixed(29.0), align: .Center, gap: 4.0 }) { mut v =>
@@ -195,6 +198,11 @@ pub fn timeline(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
                 let range = if t.start != t.end && extra > 910.0 { "   ${fmt(t.start.to_f64()/s.rate(),3)}–${fmt(t.end.to_f64()/s.rate(),3)} s" } else { "" }
                 let group = if t.count > 1 { "   ×${t.count}$range" } else { "" }
                 cell(mut v,"marker","$sv ${incident_name(k,ev)}$group",.Fill,k.amber,11.5)
+            } else if note is .Some(hit) {
+                let item = s.prefs.info[hit.record].notes[hit.index]
+                let sv = if item.prn != 0 { family.sv(item.prn) } else { k.t("Note","注释") }
+                let count = if hit.count > 1 { "  ×${hit.count}" } else { "" }
+                cell(mut v,"note","$sv$count  ·  ${item.text}",.Fill,k.sky,11.5)
             } else if a.hover is .Some(h) && h.point is .Some(pt) {
                 cell(mut v,"trajectory","#${pt.epoch+1}   ${candidate_name(k,pt.method)}",.Fill,k.amber,11.5)
             } else {

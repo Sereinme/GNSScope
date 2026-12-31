@@ -81,7 +81,7 @@ pub fn divider_cursor(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk, mut pr
 }
 
 pub fn Desk.save_layout(mut s: Desk) needs { std.sys.Fs } fails { receiver.Error } {
-    if s.entry.trim().is_empty() { fail .Invalid(s.t("Enter a layout name","请填写布局名称")) }
+    if !valid_title(s.entry) { fail .Invalid(s.t("Enter a single-line name of 1–80 characters.","请输入 1 至 80 个字符的单行名称。")) }
     let l = s.analysis.location
     s.prefs.layouts.push(Layout { title: s.entry.trim(), panes: l.panes, split: l.split, runs: s.prefs.left,
         inspector: s.prefs.right, widths: .Some(s.prefs.widths()), side: .Some(l.side), source: .Some(s.selected) })

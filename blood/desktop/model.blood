@@ -95,6 +95,7 @@ pub enum Filter { All, Complete, Active, Failed, Starred, Hidden }
 @derive(Copy)
 pub struct Hover {
     kind: Chart, side: u64, x: f32, y: f32, rail: f32 = 0.0,
+    note_width: f32 = 0.0,
     point: Option<PathPoint> = .None,
     delay: Option<DelayCursor> = .None,
 }
@@ -214,7 +215,7 @@ pub struct Desk {
     folds: [Option<bool>; 7] = [.None; 7],
     resizing: Option<Resize> = .None,
     info: str = "", error: str = "", query: str = "", filter: Filter = .All, project: str = "",
-    command: str = "", command_row: u64 = 0, entry: str = "", group: str = "", note: str = "", target: i64 = 0,
+    command: str = "", command_row: u64 = 0, entry: str = "", group: str = "", notes: NoteEditor = NoteEditor {}, target: i64 = 0,
     saving: bool = false, deleting: i64 = 0, unattended: bool = false, w: f32 = 1440.0, h: f32 = 900.0,
     experiment: Experiment = Experiment {}, study: Option<analysis.Preview> = .None, studying: bool = false,
     figure: FigureForm = FigureForm {}, figure_style: Option<paper.Preset> = .None,

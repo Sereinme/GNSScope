@@ -77,7 +77,8 @@ def exercise(binary, root, frames, threads, recording=None):
         layout = prefs['layouts'][0]
         require(layout['widths'] == dict(left=303, right=346) and layout['side'] == 1 and layout['source'] == 4 and
                 layout['panes'] == loc['panes'] and (prefs['left_width'], prefs['right_width']) == (303, 346), 'sidebar persistence')
-        require(prefs['info'][0]['notes'][0]['text'] == '测量 · #4', 'annotation')
+        require(prefs['info'][0]['id'] == 4 and prefs['info'][0]['notes'] ==
+                [dict(text='测量 · #4', sample=122760, prn=0)], 'annotation changed after editing or restart')
     Path(options[1]).unlink()
     report = Path(str(db) + '.html')
     output = root / 'recomputed.html'
@@ -94,7 +95,7 @@ def exercise(binary, root, frames, threads, recording=None):
     for i, page in enumerate(('overview', 'signal', 'acquisition', 'surface', 'tracking', 'single', 'navigation',
                               'observations', 'position', 'compare', 'split', 'events', 'input', 'export', 'settings', 'commands',
                               'experiment', 'picker', 'waterfall', 'clock', 'examples', 'drop', 'delete', 'presets',
-                              'figure', 'study-figure', 'profile', 'profile-iq', 'grid-split', 'grid-peak')):
+                              'figure', 'study-figure', 'profile', 'profile-iq', 'grid-split', 'grid-peak', 'notes')):
         out = root / (page + '.png')
         w, h = (1568, 900) if i % 2 == 0 else (540, 520)
         if page == 'settings':
@@ -106,7 +107,7 @@ def exercise(binary, root, frames, threads, recording=None):
             call('render', out, run, 'input', fail=True)
             require(out.read_bytes() == raw, 'image replaced')
         images.add(hashlib.sha256(raw).digest())
-    require(len(images) == 30, 'duplicate pages')
+    require(len(images) == 31, 'duplicate pages')
     with db_session(db) as conn:
         require(conn.execute('select value from preferences where name=?', ('workbench.v1',)).fetchone()[0] == value,
                 'UI probe mutated settings')

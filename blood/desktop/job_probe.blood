@@ -291,7 +291,15 @@ priv fn exercise(mut s: Desk, queue: std.sync.Channel<library.Run>, notices: std
     let l = s.analysis.location
     s.apply(.Side(0))?; s.apply(.Left)?; s.apply(.Right)?; s.apply(.LoadLayout(0))?
     if s.analysis.location != l || !s.prefs.left || !s.prefs.right { fail .Archive("Layout missed the active analysis pane") }
-    s.apply(.Note("测量 · #4"))?; s.apply(.Annotate)?; s.apply(.Theme)?; s.apply(.Language)?
+    s.apply(.Show(.Notes))?; s.apply(.Note("待删除"))?; s.apply(.Annotation(.Save))?
+    s.apply(.Note("初始测量"))?; s.apply(.Annotation(.Save))?
+    s.apply(.Annotation(.Edit(1)))?; s.apply(.Annotation(.Remove(0)))?; s.apply(.Annotation(.Cancel))?
+    s.apply(.Annotation(.Confirm(0)))?
+    if s.prefs.info[0].notes.len() != 2 { fail .Archive("Annotation deleted without confirmation") }
+    s.apply(.Annotation(.Remove(0)))?; s.apply(.Annotation(.Confirm(0)))?
+    if s.notes.editing != .Some(0) || s.notes.text != "初始测量" { fail .Archive("Annotation edit shifted after deletion") }
+    s.apply(.Note("测量 · #4"))?; s.apply(.Annotation(.Save))?; s.apply(.Show(.Closed))?
+    s.apply(.Theme)?; s.apply(.Language)?
     s.apply(.Timeline(.Strength))?; s.apply(.Markers)?
     let checkpoint = s.analysis.location
     let path = "${s.store.path}.csv"

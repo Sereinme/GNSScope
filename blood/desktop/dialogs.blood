@@ -89,6 +89,7 @@ pub fn popup(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
                 v.describe_label(k.t("Close","关闭"))
             }
             if s.panel == .Commands { command_list(mut v,s,k,max_h) }
+            else if s.panel == .Notes { annotations(mut v,s,k,max_h) }
             else if s.panel == .Figure {
                 let room = max_h-if s.error.is_empty() { 132.0f32 } else { 165.0f32 }
                 v.scroll("figure-options",ui.Box { max_h: room, gap: if compact { 5.0 } else { 9.0 } }) { mut v => figure_panel(mut v,s,k) }
@@ -179,20 +180,7 @@ priv fn dialog_content(mut v: ui.View<Msg>, s: Desk, k: Ink) {
                 button(mut v,k,t.name(),"$text  ·  $ext",.Export(t),.Normal,.Fill,34.0,13.0)
             }
         },
-        .Notes => {
-            v.field("note",k.t("Note at this epoch","在当前历元添加注释"),s.note,spec) { move note => .Note(move note) }
-            button(mut v,k,"add",k.t("Add annotation","添加注释"),.Annotate,.Primary,.Fill)
-            if s.prefs.record(s.selected) is .Some(i) {
-                for j in 0..s.prefs.info[i].notes.len() {
-                    let note = s.prefs.info[i].notes[j]
-                    let at = s.analysis.file.nearest(note.sample)
-                    v.row_ix(j,ui.Box { gap: 4.0 }) { mut v =>
-                        button(mut v,k,"goto","${fmt(note.sample.to_f64()/s.rate(),3)} s  ·  ${note.text}",.Locate(at,note.prn),.Normal,.Fill)
-                        button(mut v,k,"remove","×",.RemoveNote(j))
-                    }
-                }
-            }
-        },
+        .Notes => (),
         .Presets => {
             label(mut v,k.t("Receiver files","接收机参数文件"),k.muted,12.0,ui.FACE_MEDIUM)
             if s.saving { button(mut v,k,"cancel-io",k.t("Cancel operation","取消操作"),.StopExport,.Normal,.Fill) }

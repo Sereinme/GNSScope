@@ -519,6 +519,63 @@ priv fn probe_inspector(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
     r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
 }
 
+priv fn probe_notes(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let origin = s.analysis.location
+    let transport = main_view().child("transport")
+    let controls = transport.child("controls")
+    let dialog = ui.Id.root().child("root").child("modal").child("dialog")
+    let first = dialog.child("annotations").index(0)
+    let handle = r.window_handle(.Main)
+    let prn = s.analysis.current.rows[0].prn
+    let epoch = if s.analysis.current.example == .Some(.Demo) { 51u64 } else { s.analysis.last()/2 }
+    let sample = s.analysis.file.marks[epoch].sample
+    s.apply(.Satellite(0,prn))?; s.apply(.Seek(epoch))?
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+    hit_control(mut r,mut s,controls,"notes")?
+    if !s.notes.linked || s.notes.prn != prn || s.notes.sample != sample { fail .Archive("Note opened on the wrong snapshot") }
+    for ch in [0x9501i64,0x5b9a,35,52] { post(handle,ui.engine.EV_TEXT,0,ch)? }
+    turn(mut r,mut s)?; turn(mut r,mut s)?
+    if s.notes.text != "锁定#4" { fail .Archive("Annotation did not receive keyboard focus") }
+    s.apply(.Seek(origin.epoch))?; s.apply(.Satellite(0,0))?
+    keypress(mut r,mut s,ui.engine.HOST_KEY_ENTER.to_i64())?
+    let .Some(row) = s.prefs.record(s.selected) else { fail .Archive("Annotation was not saved") }
+    if s.prefs.info[row].notes != [library.Annotation { sample, prn, text: "锁定#4" }] { fail .Archive("Note followed playback") }
+    hit_control(mut r,mut s,first,"edit")?
+    hit_control(mut r,mut s,dialog.child("anchor"),"link")?
+    hit_control(mut r,mut s,dialog.child("actions"),"add")?
+    if s.prefs.info[row].notes != [library.Annotation { sample, text: "锁定#4" }] { fail .Archive("Note did not unlink") }
+    hit_control(mut r,mut s,first,"remove")?; hit_control(mut r,mut s,first,"keep")?
+    hit_control(mut r,mut s,first,"goto")?
+    if s.panel != .Closed || s.analysis.location.epoch != epoch || s.analysis.location.active().prn != 0 { fail .Archive("Annotation seek") }
+    keypress(mut r,mut s,91,true)?
+    if s.analysis.location != origin { fail .Archive("Note jump took more than one history step") }
+    s.apply(.Markers)?
+    s.apply(.Satellite(0,prn))?
+    let before = s.analysis.location
+    let rail = presented(mut r,transport.child("scrub"),"note marker rail")?
+    let marks = s.analysis.file.marks
+    let x = rail.x+3.0+x_time(marks[epoch],marks[0].sample,marks[origin.epoch].sample-marks[0].sample,rail.w-6.0)
+    let y = rail.y+23.0
+    post(handle,ui.engine.EV_MOVE,x.round().to_i64()*16,y.round().to_i64()*16)?
+    turn(mut r,mut s)?; turn(mut r,mut s)?
+    if !(s.analysis.hover is .Some(h) && s.note_at(h) == .Some(NoteHit { epoch, record: row, index: 0 })) || s.analysis.location != before {
+        fail .Archive("Annotation hover displaced the cursor or hit an event")
+    }
+    click(mut r,mut s,x.round().to_i64(),y.round().to_i64())?
+    if s.analysis.location.epoch != epoch || s.analysis.location.active().prn != 0 || s.analysis.location.event_slot.is_some() {
+        fail .Archive("Annotation marker chose another event")
+    }
+    hit_control(mut r,mut s,controls,"notes")?
+    hit_control(mut r,mut s,first,"remove")?; hit_control(mut r,mut s,first,"delete")?
+    if !s.prefs.info[row].notes.is_empty() { fail .Archive("Confirmed note deletion failed") }
+    keypress(mut r,mut s,ui.engine.HOST_KEY_ESCAPE.to_i64())?
+    s.prefs.info.clear(); s.apply(.Markers)?
+    s.analysis.location = origin; s.analysis.seek(origin.epoch)?; s.analysis.hover = .None
+    s.analysis.back.clear(); s.analysis.ahead.clear()
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+}
+
 priv fn probe_timeline(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
     needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
     let origin = s.analysis.location
@@ -669,6 +726,7 @@ pub fn probe(mut s: Desk, args: [str])
     probe_palette(mut runner,mut s)?
     probe_timeline(mut runner,mut s)?
     probe_inspector(mut runner,mut s)?
+    probe_notes(mut runner,mut s)?
     if s.analysis.current.example == .Some(.Demo) { probe_events(mut runner,mut s)? }
     probe_grid(mut runner,mut s)?
     probe_profiles(mut runner,mut s)?

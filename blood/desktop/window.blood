@@ -74,7 +74,7 @@ priv fn render(mut s: Desk, args: [str]) needs { ui.WindowHost, std.sys.Fs } fai
                 },
                 "settings" => s.settings = true, "export" => s.panel = .Export, "commands" => s.panel = .Commands,
                 "examples" => { s.editing = true; s.panel = .Examples },
-                "presets" => s.panel = .Presets,
+                "presets" => s.panel = .Presets, "notes" => s.panel = .Notes,
                 "history" => {
                     s.panel = .History
                     if args.len() > 10 { s.catalog = Catalog { path: args[10].clone(), entries: history.catalog(args[10])? } }
@@ -121,6 +121,7 @@ priv fn render(mut s: Desk, args: [str]) needs { ui.WindowHost, std.sys.Fs } fai
         s.analysis.seek(epoch)?
     }
     if args.len() >= 10 { s.analysis.choose(0,std.num.parse_u64(args[9]) ?? 0) }
+    if s.panel == .Notes { s.prepare_note() }
     if args.len() >= 5 && args[4] is "surface" | "grid-peak" | "grid-split" {
         let split = args[4] == "grid-split"
         if split {
