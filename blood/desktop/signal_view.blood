@@ -1,5 +1,43 @@
 namespace gnsscope
 
+priv fn iq_view(mut v: ui.View<Msg>, k: Ink, iq: receiver.IqStats, w: f32) {
+    let complex = !iq.hist_q.is_empty()
+    let count = iq.hist_i.len()
+    line(mut v,k,"iq-rule")
+    heading(mut v,k,k.t("Input levels","输入电平"),"${iq.samples} ${k.t("samples","个采样点")}")
+    if count > 0 && (!complex || iq.hist_q.len() == count) {
+        let top = 1u64
+        for value in iq.hist_i { top = std.num.max(top,value) }
+        for value in iq.hist_q { top = std.num.max(top,value) }
+        v.col("amplitudes",ui.Box { h: fixed(100.0), w: fixed(w) }) { mut v =>
+            let step = (w-16.0)/count.to_f32()
+            let size = ((step-2.0)/(if complex { 2.0f32 } else { 1.0f32 })).max(1.0)
+            let scale = 73.0f32/top.to_f32()
+            bar(mut v,8.0,76.0,w-16.0,1.0,k.line)
+            for i in 0..count {
+                let x = 9.0+step*i.to_f32()
+                let a = iq.hist_i[i].to_f32()*scale
+                if a > 0.0 { bar(mut v,x,76.0-a,size,a,k.accent,1.0) }
+                if complex {
+                    let b = iq.hist_q[i].to_f32()*scale
+                    if b > 0.0 { bar(mut v,x+size,76.0-b,size,b,k.sky,1.0) }
+                }
+            }
+            text_at(mut v,"−1",0.0,81.0,25.0,k.faint,11.0)
+            text_at(mut v,"0",w*0.5-12.0,81.0,24.0,k.faint,11.0,.Center)
+            text_at(mut v,"+1",w-26.0,81.0,26.0,k.faint,11.0,.Right)
+            text_at(mut v,"$top ‰",w-68.0,1.0,68.0,k.faint,11.0,.Right)
+        }
+        v.describe_label(k.t("Component histograms in per mille of samples","各分量幅度直方图，单位为千分比"))
+    }
+    v.row("iq-means",ui.Box { gap: 14.0, align: .Center }) { mut v =>
+        label(mut v,"I   μ ${fmt(iq.mean_i,4)}   RMS ${fmt(iq.rms_i,4)}",k.accent,12.0,ui.FACE_MEDIUM)
+        if complex { label(mut v,"Q   μ ${fmt(iq.mean_q,4)}   RMS ${fmt(iq.rms_q,4)}",k.sky,12.0,ui.FACE_MEDIUM) }
+    }
+    pair(mut v,k,k.t("Peak / clipped","峰值 / 削波占比"),"${fmt(iq.peak,4)}   /   ${fmt(100.0*iq.clipped,3)} %")
+    if complex { pair(mut v,k,k.t("I/Q correlation","I/Q 相关系数"),fmt(iq.correlation,4)) }
+}
+
 pub fn signal_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side: u64, w: f32) {
     let a = s.analysis
     let p = a.location.panes.at(side)
@@ -8,7 +46,7 @@ pub fn signal_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side:
     let n = e.spectrum.len()
     v.row("spectrum",ui.Box { h: fixed(30.0), align: .Center, gap: 5.0 }) { mut v =>
         label(mut v,k.t("Input spectrum","输入频谱"),k.text,15.0,ui.FACE_SEMIBOLD)
-        if w > 585.0 { label(mut v,"FFT $n   ·   Hann",k.faint,11.5) }
+        if w > 585.0 && n > 0 { label(mut v,if run.summary.history.is_some() { "Rune   ·   $n" } else { "FFT $n   ·   Hann" },k.faint,11.5) }
         v.space()
         button(mut v,k,"hold",k.t("Peak hold","峰值保持"),.Hold,chosen(a.hold))
         if a.hold { button(mut v,k,"reset",k.t("Reset","重置"),.ResetPeak) }
@@ -21,7 +59,7 @@ pub fn signal_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side:
     } else {
         let (lo,hi) = bins(p,n)
         let step = rate/n.to_f64()
-        let bin = std.num.min(n-1,p.frequency_bin)
+        let bin = p.cursor(n)
         let at = if a.hover is .Some(h) && h.side == side && h.kind == .Power { lo+(h.x*(hi-lo-1).to_f32()).round().to_u64() } else { bin }
         let center = (n/2).to_f64()
         let hz = (at.to_f64()-center)*step
@@ -59,6 +97,8 @@ pub fn signal_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side:
         anchors(mut v,k,a,side,rate,.Power)
         pair(mut v,k,k.t("Frequency spacing","频率间隔"),"${fmt(step,3)} Hz")
     }
+    if e.rms_dbfs is .Some(rms) { pair(mut v,k,k.t("Input RMS","输入均方根"),"${fmt(rms,3)} dBFS") }
+    if e.iq is .Some(iq) { iq_view(mut v,k,iq,w) }
     line(mut v,k,"input-rule")
     heading(mut v,k,k.t("Recording","录制参数"),run.config.family.id())
     pair(mut v,k,k.t("Input file","录制文件"),run.config.file)
@@ -74,11 +114,12 @@ priv fn loop_detail(mut v: ui.View<Msg>, k: Ink, component: receiver.Component, 
     v.col(name,ui.Box { gap: 6.0, w: fixed(w) }) { mut v =>
         heading(mut v,k,name,"${state_name(k,component.state)}  ·  #${component.segment}")
         let .Some(d) = component.reading else { no_data(mut v,k,"no-loop",k.t("No sample","暂无采样")); return }
-        pair(mut v,k,"C/N₀","${fmt(d.cn0,2)} dB-Hz",true)
+        let q = d.fields()
+        if q.cn0 { pair(mut v,k,"C/N₀","${fmt(d.cn0,2)} dB-Hz",true) }
         pair(mut v,k,k.t("Doppler","多普勒"),"${fmt(d.hz,3)} Hz")
-        pair(mut v,k,k.t("Code phase","码相位"),"${fmt(d.code,4)} chip")
+        if q.code { pair(mut v,k,k.t("Code phase","码相位"),"${fmt(d.code,4)} chip") }
         pair(mut v,k,k.t("Secondary code","二级码"),show_val(d.secondary))
-        pair(mut v,k,k.t("Prompt I / Q","即时 I / Q"),"${fmt(d.prompt.i,2)} / ${fmt(d.prompt.q,2)}")
+        if q.taps { pair(mut v,k,k.t("Prompt I / Q","即时 I / Q"),"${fmt(d.prompt.i,2)} / ${fmt(d.prompt.q,2)}") }
         if component.profile.len() > 1 {
             let n = component.profile.len()
             let radius = (n/2).to_f64()*component.profile_step
@@ -89,11 +130,15 @@ priv fn loop_detail(mut v: ui.View<Msg>, k: Ink, component: receiver.Component, 
             heading(mut v,k,k.t("Correlation profile","相关剖面"),"chip")
             graph(mut v,k,Axes { w, h: 141.0, start: -radius, end: radius, lo: 0.0, hi: 1.0, inset: 32.0 },amplitude,k.accent,"profile",.Some(n/2))
         }
-        pair(mut v,k,k.t("Early","超前"),fmt(d.early.norm(),3))
-        pair(mut v,k,k.t("Prompt","即时"),fmt(d.prompt.norm(),3))
-        pair(mut v,k,k.t("Late","滞后"),fmt(d.late.norm(),3))
-        pair(mut v,k,k.t("Loop error","环路误差"),"${fmt(d.error,5)} chip  ·  ${fmt(d.pll,5)} cyc")
-        pair(mut v,k,k.t("Code edge","码边界"),fmt(d.origin,3))
+        if q.taps {
+            pair(mut v,k,k.t("Early","超前"),fmt(d.early.norm(),3))
+            pair(mut v,k,k.t("Prompt","即时"),fmt(d.prompt.norm(),3))
+            pair(mut v,k,k.t("Late","滞后"),fmt(d.late.norm(),3))
+        }
+        if q.dll && q.pll { pair(mut v,k,k.t("Loop error","环路误差"),"${fmt(d.error,5)} chip  ·  ${fmt(d.pll,5)} cyc") }
+        else if q.dll { pair(mut v,k,"DLL","${fmt(d.error,5)} chip") }
+        else if q.pll { pair(mut v,k,"PLL","${fmt(d.pll,5)} cyc") }
+        if q.origin { pair(mut v,k,k.t("Code edge","码边界"),fmt(d.origin,3)) }
         if d.aided { label(mut v,k.t("Pilot-aided data tracking","导频辅助数据跟踪"),k.amber,12.0) }
     }
 }

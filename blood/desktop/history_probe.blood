@@ -1,0 +1,119 @@
+namespace gnsscope
+
+// Drive the window's bounded task channel even when only one Blood thread
+// is available. Both sides of the publication boundary must be cancellable.
+priv fn history_steps(mut s: Desk, source: str, id: i64, tasks: std.sync.Channel<ExportRequest>,
+    results: std.sync.Channel<Receipt>, cancel: std.sync.Atomic<bool>) needs { std.sys.Fs, std.sys.Clock, ui.desktop.Host } fails { receiver.Error } {
+    s.apply(.Set("file","草稿 #1.iq"))?
+    s.open_rune(source,tasks,cancel)?
+    let catalog = results.recv_timeout(30_000_000_000) catch { _ => fail .Archive("Rune catalog timed out") }
+    s.finish_task(move catalog,cancel)?
+    if s.catalog.path != source || !s.error.is_empty() || s.panel != .History { fail .Archive("Catalog failed ${s.error}") }
+    for phase in 0..3u64 {
+        s.import_rune(id,tasks,cancel)?
+        if phase == 0 { cancel.store(true,.Release) }
+        if (try s.import_rune(id,tasks,cancel)) is .Ok(_) || !s.store.runs()?.is_empty() || !s.saving || s.pending.is_none() {
+            fail .Archive("Partial history copy was visible")
+        }
+        s.apply(.Show(.Closed))?
+        let receipt = results.recv_timeout(90_000_000_000) catch { _ => fail .Archive("Rune import timed out") }
+        if phase == 1 {
+            if receipt.copied.is_none() { fail .Archive("Import failed before late cancellation ${receipt.error}") }
+            cancel.store(true,.Release)
+        }
+        s.finish_task(move receipt,cancel)?
+        if s.saving || s.pending.is_some() || s.selected != 0 || s.panel != .Closed || s.draft.read("file") != "草稿 #1.iq" || !s.error.is_empty() {
+            fail .Archive("Import changed the draft or focus ${s.error}")
+        }
+        if phase < 2 && (!s.store.runs()?.is_empty() || !s.runs.is_empty() || (std.sys.Fs.exists(s.store.folder(1)) ?? true)) {
+            fail .Archive("Cancelled copy was retained")
+        }
+    }
+    if s.runs.len() != 1 || s.catalog.latest != 1 || s.store.runs()? != s.runs { fail .Archive("Imported record mismatch") }
+    s.select(1)?
+    s.analysis.seek(0)?
+    if s.analysis.current.total == 0 || s.analysis.current.sample != s.analysis.file.marks[0].sample { fail .Archive("First snapshot was skipped") }
+    for i in 0..s.analysis.length() {
+        if s.analysis.file.marks[i].saved_grids.is_none() { continue }
+        s.navigate(0,.Acquisition)?
+        s.apply(.GridAt(0,i))?
+        let cache = s.analysis.scans[0]
+        let .Some(j) = cache.pick(s.analysis.location.active()) else { fail .Archive("No imported acquisition") }
+        let peak = cache.peaks[j]
+        let .Some(axes) = peak.axes else { fail .Archive("Original grid coordinates lost") }
+        if peak_bin(peak) != axes.best || axes.lags[axes.best%peak.columns].round().to_u64() != peak.lag { fail .Archive("Incorrect imported peak") }
+        break
+    }
+    s.persist()?
+}
+
+priv fn overlap_history(mut s: Desk, config: receiver.Config, id: i64, queue: std.sync.Channel<library.Run>,
+    notices: std.sync.Channel<library.Update>, control: library.Controls, tasks: std.sync.Channel<ExportRequest>,
+    done: std.sync.Channel<Receipt>, cancel: std.sync.Atomic<bool>) needs { std.sys.Fs, std.sys.Clock, ui.desktop.Host } fails { receiver.Error } {
+    let first = s.runs[0].clone()
+    let location = s.analysis.location
+    // Reserve #2 before submitting a real receiver job. This makes insertion
+    // ordering observable regardless of which worker finishes first.
+    s.import_rune(id,tasks,cancel)?
+    s.enqueue(config)?
+    s.select(1)?
+    s.next_job(queue,control)?
+    if s.active != 3 || !s.saving || s.analysis.location != location || s.store.runs()?.len() != 2 {
+        fail .Archive("Hidden import interfered with receiver submission")
+    }
+    let start = std.sys.Clock.now()
+    while s.active != 0 || s.saving {
+        let _ = dispatch(mut s,.Pulse,queue,notices,control,tasks,done,cancel)?
+        if !s.error.is_empty() { fail .Archive(s.error.clone()) }
+        if std.sys.Clock.now()-start > 90_000_000_000 { fail .Archive("Concurrent processing timed out") }
+        std.sys.Clock.sleep(std.time.millis(2))
+    }
+    if s.selected != 1 || s.runs.len() != 3 || s.runs[2] != first || s.runs != s.store.runs()? || s.runs[0].phase != .Complete ||
+        s.runs[1].phase != .Complete || s.runs[1].summary.history != first.summary.history || s.analysis.location != location ||
+        s.draft.read("file") != "草稿 #1.iq" { fail .Archive("Concurrent processing changed an existing run or draft") }
+    let dest = "${s.store.path}.original.jsonl"
+    if tasks.try_send(.Original(s.catalog.path.clone(),id,false,dest.clone())) is .Err(_) { fail .Archive("Cannot start original export") }
+    s.saving = true
+    let result = done.recv_timeout(90_000_000_000) catch { _ => fail .Archive("Original export timed out") }
+    s.finish_task(move result,cancel)?
+    if !s.error.is_empty() || !(std.sys.Fs.exists(dest) ?? false) || s.selected != 1 { fail .Archive("Background original export failed") }
+    s.import_rune(id,tasks,cancel)?
+    if dispatch(mut s,.Quit,queue,notices,control,tasks,done,cancel)? || s.panel != .Exit { fail .Archive("Missing import exit confirmation") }
+    if !dispatch(mut s,.ConfirmExit,queue,notices,control,tasks,done,cancel)? { fail .Archive("Cannot exit during import") }
+}
+
+pub fn probe_history(path: str, source: str, id: i64, config: Option<receiver.Config>)
+    needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, ui.desktop.Host, std.sys.Stdio } fails { receiver.Error } {
+    let store = library.Store { path: path.clone() }
+    let lock = store.start()?
+    defer lock.release()
+    let s = Desk.new(store,false)?
+    if !s.runs.is_empty() { fail .Invalid("Use a new library for the history probe") }
+    let tasks = std.sync.Channel.new<ExportRequest>(1)
+    let done = std.sync.Channel.new<Receipt>(1)
+    defer tasks.release()
+    defer done.release()
+    let queue = std.sync.Channel.new<library.Run>(1)
+    let notices = std.sync.Channel.new<library.Update>(8)
+    defer queue.release()
+    defer notices.release()
+    let control = library.Controls.new()
+    let cancel = std.sync.Atomic.new(false)
+    let problem: Option<receiver.Error> = .None
+    scope {
+        let worker = fork { exports(store,tasks,done,cancel) }
+        let receive = fork { library.worker(store,queue,notices,control) }
+        history_steps(mut s,source,id,tasks,done,cancel) catch { e => problem = .Some(move e) }
+        if problem.is_none() && config is .Some(c) {
+            overlap_history(mut s,c,id,queue,notices,control,tasks,done,cancel) catch { e => problem = .Some(move e) }
+        }
+        control.cancel.store(true,.Release); cancel.store(true,.Release)
+        queue.close(); notices.close(); tasks.close(); done.close(); receive.join_ok(); worker.join_ok()
+    }
+    s.stop_workers()?
+    if move problem is .Some(e) { fail move e }
+    let restored = Desk.new(store,false)?
+    if restored.runs != s.runs || restored.analysis.current != s.analysis.current || !restored.catalog.path.is_empty() { fail .Archive("Rune restart mismatch") }
+    restored.analysis.file.verify()?
+    std.sys.Stdio.write_out("${std.json.encode(s.runs[s.runs.len()-1])}\n") catch { _ => fail .Archive("Cannot print history probe result") }
+}

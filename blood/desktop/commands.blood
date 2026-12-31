@@ -69,6 +69,26 @@ pub fn options(a: [str]) -> receiver.Config needs { std.sys.Fs } fails { receive
 }
 
 pub fn cli(a: [str]) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { receiver.Error, std.sys.IoError } {
+    if a[0] == "--rune-import" {
+        if a.len() != 4 { fail .Invalid("Expected --rune-import RUNE_DB ID BLOOD_DB") }
+        let run = history.import_run(a[1],std.num.parse_i64(a[2]) ?? 0,a[3],std.sync.Atomic.new(false))?
+        std.sys.Stdio.write_out("${std.json.encode(run)}\n")?
+        return
+    }
+    if a[0] == "--rune-list" {
+        if a.len() != 2 { fail .Invalid("Expected Rune history path") }
+        std.sys.Stdio.write_out("${std.json.encode(history.catalog(a[1])?)}\n")?
+        return
+    }
+    if a[0] is "--rune-verify" | "--rune-export" {
+        if a.len() != (if a[0] == "--rune-verify" { 3u64 } else { 5u64 }) { fail .Invalid("Expected Rune history path and ID, with table and destination for export") }
+        let snapshot = history.load(a[1],std.num.parse_i64(a[2]) ?? 0)?
+        let cancel = std.sync.Atomic.new(false)
+        if a.len() == 5 && !(a[3] is "epochs" | "events") { fail .Invalid("Expected epochs or events") }
+        let audit = if a.len() == 3 { history.verify(snapshot,cancel)? } else { history.dump(snapshot,a[4],a[3] == "events",cancel)? }
+        std.sys.Stdio.write_out("${std.json.encode(audit)}\n")?
+        return
+    }
     if a[0] == "--component-codes" { gnsscope.reference.components()?; return }
     if a[0] is "--compare" | "--recompute-report" { experiment(a)?; return }
     if a[0] is "--jobs" | "--queue" | "--run" | "--batch" | "--verify" | "--replay" | "--cancel" | "--first" | "--export" {
@@ -76,6 +96,7 @@ pub fn cli(a: [str]) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks
         return
     }
     if a[0] == "--help" {
+        std.sys.Stdio.write_out("--rune-list RUNE_DB\n--rune-verify RUNE_DB ID\n--rune-export RUNE_DB ID epochs|events FILE\n--rune-import RUNE_DB ID BLOOD_DB\n")?
         std.sys.Stdio.write_out("--ui [DB]\n--compare DB ID[,ID...] OUTPUT.html|.csv|.json|.svg|- [--gps] [--baseline ID] [--start TIME] [--end TIME] [--truth CSV | --ecef X,Y,Z] [--prn N] [--locks cm|both|cl] [--metric NAME] [--zh]\n--recompute-report DB INPUT.html OUTPUT.html [TRAJECTORY.csv]\n")?
         std.sys.Stdio.write_out("--export DB ID observations|solutions|frames|events|symbols|acquisition|jsonl FILE\n")?
         std.sys.Stdio.write_out("GNSScope Blood\n--scan | --preset | --receive | --jsonl  L1CA|L1C|L2C|L5|B1I  FILE [--layout iq8|iq16|real8|real16|ls4] [--rate Hz] [--if Hz] [--prns 1,2] [--serial]\n--queue | --run DB SIGNAL FILE [OPTIONS]\n--jobs | --batch DB\n--first | --cancel | --verify DB ID\n--replay DB ID [SAMPLE]\n")?

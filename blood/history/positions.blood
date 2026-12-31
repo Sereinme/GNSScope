@@ -1,0 +1,89 @@
+namespace history
+
+// A saved position is an observation about the original run. Never rerun
+// the solver, infer a full GPS week or turn a scalar speed into a vector.
+pub fn solution(v: std.json.DocNode, used: u64) -> navigation.Fix fails { receiver.Error } {
+    let xyz = point(v,"ecef")?; let llh = point(v,"lla_deg_m")?
+    let g = navigation.Geodetic { lat: llh.x*navigation.DEG, lon: llh.y*navigation.DEG, height: llh.z }
+    let gdop = num(v,"gdop")?; let pdop = num(v,"pdop")?
+    let dop = navigation.Dilution { gdop, pdop, hdop: num(v,"hdop")?, vdop: num(v,"vdop")?, tdop: (gdop*gdop-pdop*pdop).max(0.0).sqrt() }
+    let count = uint(v,"n_sats")?
+    if count < 4 || count > 63 || llh.x.abs() > 90.0 || llh.y.abs() > 180.0 || pdop < 0.0 || gdop < pdop {
+        fail .Archive("Invalid saved position or dilution")
+    }
+    navigation.Fix { ecef: xyz, llh: g, bias: num(v,"clock_bias_s")?, count, rms: num(v,"residual_rms_m")?, dop, used, sigma: 0.0,
+        reported: .Some(navigation.FixFields { sigma: false, velocity_rms: false }) }
+}
+
+pub fn positions(mut e: receiver.Epoch, v: std.json.DocNode, c: receiver.Config) fails { receiver.Error } {
+    let component = c.component_bank()
+    let field_name = if component { "position" } else { "solution" }
+    let rx = time(v,if component { "receiver" } else { "receiver_time" })?
+    e.system = time(v,if component { "system" } else { "gps_time" })?
+    if rx is .Some(t) { e.receiver_tow = .Some(t.tow) }
+    if e.system is .Some(t) { e.tow = .Some(t.tow); e.gps = .Some(t.gps(c.family)) }
+    let has = present(v,field_name)
+    let n = 0u64; let used = 0u64
+    for r in e.rows { if r.used { used |= navigation.bit(r.prn); n += 1 } }
+    if has != e.system.is_some() || (!has && (n != 0 || present(v,"velocity"))) { fail .Archive("Rune solution, time and observations disagree") }
+    if !component {
+        let state = text(v,"status")?
+        if !(state is "tracking" | "cnav" | "insufficient" | "rejected" | "fix") || (state == "fix") != has {
+            fail .Archive("Inconsistent CNAV positioning status")
+        }
+        // Indexed Rune L5 archives publish every tracking interval, including
+        // intervals without enough ranges to attempt a position solution.
+        if c.family == .L5 { e.pvt_due = .Some(has || state == "rejected") }
+        e.recorded_pvt = .Some(receiver.RecordedPvt { status: state })
+        if present(v,"candidates") != (c.kalman || c.hatch) { fail .Archive("CNAV candidates do not match the selected filters") }
+        if present(v,"candidates") {
+            let a = field(v,"candidates")?
+            if present(a,"raw") != has || (present(a,"smoothed") && (!has || !c.hatch)) ||
+                (flag(a,"kalman_selected")? && (!c.kalman || !present(v,"velocity"))) { fail .Archive("Invalid CNAV candidate set") }
+            if has { e.candidates.raw = .Some(solution(field(a,"raw")?,used)?) }
+            if present(a,"smoothed") { e.candidates.smoothed = .Some(solution(field(a,"smoothed")?,used)?) }
+            if flag(a,"kalman_selected")? { e.candidates.selected = .Some(.Kalman) }
+            else if e.candidates.smoothed.is_some() { e.candidates.selected = .Some(.Smoothed) }
+        }
+    }
+    if !has { return }
+    let fix = solution(field(v,field_name)?,used)?
+    if fix.count != n { fail .Archive("Incorrect number of contributing satellites") }
+    if component {
+        let .Some(t) = rx else { fail .Archive("Missing receiver time") }
+        if e.system is .Some(g) && (t.since(g)-fix.bias).abs() >= 1e-8 { fail .Archive("Inconsistent component receiver clock") }
+    }
+    if present(v,"velocity") {
+        let speed = field(v,"velocity")?
+        fix.velocity = .Some(navigation.Velocity { ecef: point(speed,"ecef_mps")?, drift: num(speed,"clock_drift_sps")?, rms: 0.0 })
+    }
+    match e.candidates.selected {
+        .Some(.Kalman) => e.candidates.kalman = .Some(fix),
+        .Some(.Smoothed) => e.candidates.smoothed = .Some(fix),
+        _ => { e.candidates.raw = .Some(fix); e.candidates.selected = .Some(.Raw) },
+    }
+}
+
+pub fn measurement(t: u64, origin: f64, cn0: f64, hz: f64) -> receiver.Reading {
+    receiver.Reading { origin, end: t, cn0, hz, phase: 0.0, error: 0.0, pll: 0.0, code: 0.0, lock: 0.0,
+        power: 0.0, early: radio.IQ {}, prompt: radio.IQ {}, late: radio.IQ {},
+        reported: .Some(receiver.Reported { taps: false, dll: false, pll: false, code: false, lock: false }) }
+}
+
+pub fn profile(mut r: receiver.Component, v: std.json.DocNode, c: receiver.Config) fails { receiver.Error } {
+    if !present(v,"profile") { return }
+    let data = array(v,"profile")?
+    if data.len() == 0 { return }
+    let n = 1+2*(c.profile_radius/c.profile_step).round().to_u64()
+    if !c.profile || data.len() != n || r.state != .Locked { fail .Archive("Unexpected Rune correlator grid") }
+    let iter = data.elems()
+    let max = 0.0f64
+    while iter.next(data) is .Some(elem) {
+        let magnitude = val(elem)?
+        if magnitude < 0.0 || magnitude > 1.0 { fail .Archive("Invalid profile magnitude") }
+        max = max.max(magnitude)
+        r.profile.push(radio.IQ { i: magnitude })
+    }
+    if c.component_bank() && max != 1.0 { fail .Archive("Unnormalized component profile") }
+    r.profile_step = c.profile_step
+}

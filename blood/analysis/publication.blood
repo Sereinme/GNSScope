@@ -109,6 +109,10 @@ priv fn Report.tables(r: Report, mut html: std.text.Builder) {
         let policy = library.policy(settings.policy)
         html.push_line("<article><h3>#${run.id} · $tag · $file</h3><p>$when · $origin · $policy · ${settings.rate} Hz</p>")
         if run.research_only { html.push_line("<strong>${local(zh,"L5 · offline research only","L5 · 仅限离线研究")}</strong>") }
+        if row.rune is .Some(info) {
+            html.push_line("<p>Rune #${info.id} · ${local(zh,"PVT epochs","定位历元")} ${info.pvt_epochs}</p>")
+            if info.version == 1 { html.push_line("<strong>${local(zh,"L5 V01 has no payload checksums.","L5 V01 缺少载荷校验和。")}</strong>") }
+        }
         let coverage = local(zh,"Published epochs","发布历元")
         let matches = local(zh,"Matched positions","已配对位置")
         let timed = local(zh,"Resolved GPS times in full run","全任务有明确 GPS 时间的位置")
@@ -140,8 +144,14 @@ pub fn Report.html(r: Report, cancel: std.sync.Atomic<bool>) -> str fails { rece
         content.push_str("<figcaption>${local(zh,"Observed / missing / segments","观测 / 缺失 / 连续段")}")
         for i in 0..r.series.len() {
             let observed = 0u64; let count = 0u64; let prev: Option<Datum> = .None
-            for d in r.series[i] { if d.point(m).is_some() { observed += 1; if d.starts(m,prev) { count += 1 } }; prev = .Some(d) }
-            content.push_str("　#${r.results.rows[i].run.id} · $observed / ${r.series[i].len()-observed} / $count")
+            let due = 0u64
+            for d in r.series[i] {
+                if !d.due(m) { continue }
+                due += 1
+                if d.point(m).is_some() { observed += 1; if d.starts(m,prev) { count += 1 } }
+                prev = .Some(d)
+            }
+            content.push_str("　#${r.results.rows[i].run.id} · $observed / ${due-observed} / $count")
         }
         content.push_line("</figcaption></figure>")
     }

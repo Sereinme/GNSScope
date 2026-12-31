@@ -50,6 +50,12 @@ pub fn recompute(store: library.Store, input: str, output: str, csv: str, cancel
     }
     report.recipe.selection = sel.clone()
     let data = report.html(cancel)?
+    // The first v1 reports predate the optional per-run provenance field.
+    // Allow only this specific serialization difference for native runs.
+    if data != original && !original.contains("\"rune\":") {
+        for row in report.results.rows { if row.rune.is_some() { fail .Archive("Missing replay provenance") } }
+        data = data.replace(",\"rune\":null","")
+    }
     if data != original { fail .Archive("Recomputed report differs from the original") }
     library.publish(output) { fd => library.write(fd,data)? }?
 }

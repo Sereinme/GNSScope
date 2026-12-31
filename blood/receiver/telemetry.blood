@@ -4,15 +4,17 @@ namespace receiver
 pub enum State { Search, Trial, Locked, Weak, Lost, Reacquiring }
 
 @derive(Copy, Eq, Show, std.Json)
-pub enum Status { NoLock, NoTime, AwaitingMt10, UnhealthyMt10, UnhealthyL1Mt10, Unhealthy, MissingOrbit, MissingBias, Stale, Quality, Available, Preview, WeekConflict, NoAccuracy, TimeMismatch, AwaitingFrame, ComponentMismatch, InvalidOrbit }
+pub enum Status { NoLock, NoTime, AwaitingMt10, UnhealthyMt10, UnhealthyL1Mt10, Unhealthy, MissingOrbit, MissingBias, Stale, Quality, Available, Preview, WeekConflict, NoAccuracy, TimeMismatch, AwaitingFrame, ComponentMismatch, InvalidOrbit, NotSampled }
 
 @derive(Copy, Eq, Show, std.Json)
-pub enum Kind { Search, Acquired, Locked, Weak, Loss, Rejected, Recovered, Message, Orbit, Fix, Outage, Excluded }
+pub enum Kind { Search, Acquired, Locked, Weak, Loss, Rejected, Recovered, Message, Orbit, Fix, Outage, Excluded, Note }
 
-@derive(Copy, Eq, std.Json)
+@derive(Eq, std.Json)
 pub struct Event {
     sample: u64, kind: Kind, key: Option<radio.Key> = .None, segment: u64 = 0,
     message: Option<navigation.Message> = .None, frequency: Option<f64> = .None,
+    decision: Option<u64> = .None, delay: Option<u64> = .None, ratio: Option<f64> = .None,
+    detail: Option<str> = .None,
 }
 
 @derive(Copy, Eq, std.Json)
@@ -21,12 +23,23 @@ pub struct Symbol { key: radio.Key, segment: u64, origin: f64, index: u64, soft:
 @derive(Eq, std.Json)
 pub struct Frame {
     key: radio.Key, segment: u64, origin: f64, end: u64, message: navigation.Message, bits: str,
+    // Rune L5 only stores the containing publication. In that case `end`
+    // is an upper bound, and parity corrections and polarity are unknown.
+    publication_only: bool = false,
 }
 
 pub fn bit_string(raw: [u8]) -> str {
     let out = std.text.Builder.with_capacity(raw.len())
     for x in raw { out.push_byte(48+(x&1)) }
     out.finish()
+}
+
+// A partial observation can carry a Doppler measurement without a C/N0,
+// loop error or complex correlator. Native tracking reports the full set.
+@derive(Copy, Eq, std.Json)
+pub struct Reported {
+    cn0: bool = true, origin: bool = true, taps: bool = true, dll: bool = true,
+    pll: bool = true, code: bool = true, lock: bool = true,
 }
 
 @derive(Copy, Eq, std.Json)
@@ -37,12 +50,24 @@ pub struct Reading {
     polarity: i8 = 0, edge: Option<f64> = .None, mean_hz: Option<f64> = .None,
     jitter: f64 = 0.0, shift: i64 = 0,
     aided: bool = false,
+    reported: Option<Reported> = .None,
 }
+
+pub fn Reading.fields(d: Reading) -> Reported { d.reported ?? Reported {} }
 
 @derive(Eq, std.Json)
 pub struct Component {
     key: radio.Key, state: State = .Search, segment: u64 = 0, reading: Option<Reading> = .None,
     profile: Vec<radio.IQ> = [], profile_step: f64 = 0.0,
+}
+
+@derive(Eq, std.Json)
+pub struct RecordedNav {
+    cl_phase: Option<u64> = .None, ratio: Option<f64> = .None, soft: Option<f64> = .None,
+    toe: Option<f64> = .None, iode: Option<u64> = .None, iodc: Option<u64> = .None,
+    bit_sync: Option<u64> = .None, age_ms: Option<u64> = .None, recent_symbols: Vec<i64> = [],
+    ephemeris: Option<bool> = .None, toi: Option<u64> = .None, page: Option<u64> = .None,
+    orbit_class: Option<str> = .None, channel: Option<str> = .None,
 }
 
 @derive(Eq, std.Json)
@@ -58,6 +83,7 @@ pub struct Row {
     residual: Option<f64> = .None, velocity_residual: Option<f64> = .None, used: bool = false,
     az: Option<f64> = .None, el: Option<f64> = .None,
     ionosphere: Option<f64> = .None, troposphere: Option<f64> = .None,
+    recorded: Option<RecordedNav> = .None,
 }
 
 pub fn Row.reading(r: Row) -> Option<Reading> {
@@ -70,6 +96,33 @@ pub fn Row.state(r: Row) -> State {
     r.data.state
 }
 
+pub fn Row.cl_phase(r: Row) -> Option<u64> {
+    if r.recorded is .Some(meta) { return meta.cl_phase }
+    if r.pilot is .Some(p) && p.key.part == .Cl && p.reading is .Some(d) { return d.secondary }
+    .None
+}
+
+@derive(Eq, std.Json)
+pub struct RecordedPvt {
+    raw: str = "", smoothed: str = "", kalman: str = "", utc: str = "", status: str = "",
+}
+
+pub fn RecordedPvt.disposition(r: RecordedPvt, c: navigation.Candidate) -> str {
+    match c { .Raw => r.raw.clone(), .Smoothed => r.smoothed.clone(), .Kalman => r.kalman.clone() }
+}
+
+@derive(Eq, std.Json)
+pub struct IqStats {
+    samples: u64, mean_i: f64, mean_q: f64, rms_i: f64, rms_q: f64, peak: f64,
+    clipped: f64, correlation: f64, hist_i: Vec<u64>, hist_q: Vec<u64>,
+}
+
+@derive(Eq, std.Json)
+pub struct NavGlobal {
+    ionosphere: bool, ephemerides: u64, ionosphere_source: Option<str> = .None,
+    rinex_source: Option<str> = .None, rinex_week_source: Option<str> = .None,
+}
+
 @derive(Eq, std.Json)
 pub struct Epoch {
     sample: u64, total: u64, rows: Vec<Row> = [], events: Vec<Event> = [], peaks: Vec<radio.Peak> = [],
@@ -79,6 +132,11 @@ pub struct Epoch {
     candidates: navigation.Candidates = navigation.Candidates {}, receiver_tow: Option<f64> = .None,
     gps: Option<navigation.Time> = .None, system: Option<navigation.Time> = .None,
     tow: Option<f64> = .None, short_week: Option<i64> = .None, week_conflict: bool = false,
+    // Some replay sources include tracking snapshots between PVT epochs.
+    pvt_due: Option<bool> = .None,
+    held_fix: Option<navigation.Fix> = .None, held_age_ms: Option<u64> = .None,
+    recorded_pvt: Option<RecordedPvt> = .None,
+    iq: Option<IqStats> = .None, rms_dbfs: Option<f64> = .None, nav_global: Option<NavGlobal> = .None,
 }
 
 pub fn Epoch.row(e: Epoch, prn: u64) -> Option<u64> {

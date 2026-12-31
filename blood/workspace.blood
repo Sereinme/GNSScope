@@ -1,4 +1,4 @@
 Workspace {
     toolchain: "0.0.28"
-    members: ["radio", "navigation", "receiver", "library", "analysis", "desktop"]
+    members: ["radio", "navigation", "receiver", "library", "analysis", "history", "desktop"]
 }

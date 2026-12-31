@@ -52,7 +52,12 @@ priv fn render(mut s: Desk, args: [str]) needs { ui.WindowHost, std.sys.Fs } fai
         if !found {
             match requested {
                 "input" => s.editing = true, "events" => s.analysis.location.log = true,
+                "spectrum" => s.navigate(0,.Signal)?,
                 "settings" => s.settings = true, "export" => s.panel = .Export, "commands" => s.panel = .Commands,
+                "history" => {
+                    s.panel = .History
+                    if args.len() > 10 { s.catalog = Catalog { path: args[10].clone(), entries: history.catalog(args[10])? } }
+                },
                 "experiment" | "picker" => {
                     s.navigate(0,.Compare)?
                     s.experiment = Experiment {}
@@ -123,6 +128,12 @@ priv fn run_ui(mut s: Desk) needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, 
         queue.close(); tasks.close(); notices.close(); receipts.close()
         receive.join_ok(); writer.join_ok()
     }
+    s.stop_workers()?
+}
+
+// Only release pending history directories after both workers have joined.
+pub fn Desk.stop_workers(mut s: Desk) needs { std.sys.Fs } fails { receiver.Error } {
+    if std.mem.replace(mut s.pending,.None) is .Some(r) { history.discard(s.store,r)? }
     if s.index(s.active) is .Some(i) && s.runs[i].phase == .Running {
         let summary = s.runs[i].summary.clone()
         s.store.transition(mut s.runs[i],.Interrupted,summary)?
@@ -133,6 +144,12 @@ priv fn run_ui(mut s: Desk) needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, 
 pub fn desktop(args: [str]) needs { ui.WindowHost, ui.desktop.Host, std.sys.Env, std.sys.Clock, std.sys.Fs, std.tasks.Tasks, std.sys.Stdio }
     fails { receiver.Error } {
     let offline = !args.is_empty() && args[0] is "--render" | "--probe-ui"
+    if !args.is_empty() && args[0] == "--probe-history" {
+        if args.len() < 4 || (std.sys.Fs.exists(args[1]) ?? true) { fail .Invalid("Use --probe-history NEW_DB RUNE_DB ID [SIGNAL FILE OPTIONS]") }
+        let config: Option<receiver.Config> = if args.len() > 4 { .Some(options(args[3..])?) } else { .None }
+        probe_history(args[1],args[2],std.num.parse_i64(args[3]) ?? 0,config)?
+        return
+    }
     if !args.is_empty() && args[0] == "--probe-jobs" {
         if args.len() < 4 || (std.sys.Fs.exists(args[1]) ?? true) { fail .Invalid("Use --probe-jobs NEW_DB SIGNAL RECORDING [OPTIONS]") }
         probe_jobs(args[1],options(args[1..])?)?

@@ -53,13 +53,14 @@ priv fn panel_title(k: Ink, p: Panel) -> str {
         .ConfirmCancel => k.t("Cancel analysis?","取消分析？"), .ClearDraft => k.t("Discard this draft?","清空当前草稿？"),
         .Library => k.t("Runs and projects","任务与项目"), .Config => k.t("Inspector","检查器"),
         .Compare => k.t("Experiment comparison","实验对比"), .Notes => k.t("Annotations","注释"),
+        .History => k.t("Rune history","Rune 历史任务"),
         .Exit => k.t("Close GNSScope?","关闭 GNSScope？"), _ => "GNSScope",
     }
 }
 
 pub fn popup(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
     let sheet = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(rgb(0x060a10).with_alpha(0.56)) })
-    let w = (width-56.0).min(if s.panel == .Compare { 650.0 } else { 500.0 })
+    let w = (width-56.0).min(if s.panel is .Compare | .History { 650.0 } else { 500.0 })
     let max_h = (v.height()-70.0).min(if s.panel == .Compare { 790.0 } else { 620.0 })
     v.col("modal",ui.Box { h: .Fill, style: sheet, align: .Center, justify: .Center }) { mut v =>
         v.key(.Escape,ui.Mods {},.Show(.Closed))
@@ -106,6 +107,7 @@ priv fn dialog_content(mut v: ui.View<Msg>, s: Desk, k: Ink) {
                 button(mut v,k,"go",k.t("Go","跳转"),.Execute,.Primary)
             }
             button(mut v,k,"new",k.t("New analysis","新建分析"),.New,.Normal,.Fill)
+            button(mut v,k,"rune",k.t("Browse Rune history","浏览 Rune 历史任务"),.Show(.History),.Normal,.Fill)
             if s.analysis.length() > 0 {
                 button(mut v,k,"split",k.t("Toggle split analysis","切换分屏分析"),.Split,.Normal,.Fill)
                 button(mut v,k,"focus",k.t("Toggle focus layout","切换专注布局"),.Focus,.Normal,.Fill)
@@ -135,7 +137,11 @@ priv fn dialog_content(mut v: ui.View<Msg>, s: Desk, k: Ink) {
             }
         },
         .Export => {
+            if s.index(s.selected) is .Some(i) && s.runs[i].summary.history is .Some(h) && h.version == 0 {
+                label(mut v,k.t("This snapshot has no raw frame or symbol payloads.","此快照未保存原始电文及符号载荷。"),k.muted,12.0)
+            }
             for t in [library.Table.Observations,.Solutions,.Frames,.Events,.Symbols,.Acquisition,.Jsonl] {
+                if t is .Frames | .Symbols && s.index(s.selected) is .Some(i) && s.runs[i].summary.history is .Some(h) && h.version == 0 { continue }
                 let text = match t {
                     .Observations => k.t("Observations","逐星观测"), .Solutions => k.t("Position and time","定位与时间"),
                     .Events => k.t("Events","事件"), .Frames => k.t("Navigation frames","导航电文"), .Symbols => k.t("Symbols","符号"),
@@ -170,6 +176,7 @@ priv fn dialog_content(mut v: ui.View<Msg>, s: Desk, k: Ink) {
             for j in 0..s.prefs.layouts.len() { button(mut v,k,"layout-$j",s.prefs.layouts[j].title,.LoadLayout(j),.Normal,.Fill) }
         },
         .Compare => experiment_picker(mut v,s,k),
+        .History => history_picker(mut v,s,k),
         .Exit | .ConfirmCancel | .ClearDraft => {
             let message = match s.panel {
                 .Exit => k.t("Active processing and exports will stop. Unsaved drafts will be lost.","接收和导出将停止，未保存的草稿会丢失。"),

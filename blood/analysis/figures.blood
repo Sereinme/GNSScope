@@ -94,7 +94,7 @@ pub fn Report.preview(r: Report, cancel: std.sync.Atomic<bool>) -> Preview fails
 }
 
 pub fn Datum.starts(d: Datum, m: Metric, previous: Option<Datum>) -> bool {
-    if d.split { return true }
+    if d.split || (d.split_pvt && !(m is .Locked | .Cn0)) { return true }
     let .Some(prev) = previous else { return true }
     prev.point(m).is_none() || (m is .Cn0 | .Residual && prev.segment != d.segment)
 }
@@ -143,6 +143,7 @@ pub fn reduce_line(data: [Datum], id: i64, metric: Metric, area: Area, columns: 
     let pending: Option<Bucket> = .None
     for j in 0..data.len() {
         let d = data[j]
+        if !d.due(metric) { continue }
         let begin = d.starts(metric,previous)
         previous = .Some(d)
         let .Some(point) = d.point(metric) else { line.counts.missing += 1; continue }
@@ -188,4 +189,17 @@ test "figure reduction preserves extrema and breaks within one output column" {
     assert line.vertices[1].index == 2 && line.vertices[2].index == 3 && line.vertices[3].index == 5
     assert line.vertices[4].start && line.vertices[6].start
     a.equal(2.0); assert a.x.span() == 2.0*a.y.span()
+}
+
+test "tracking-only snapshots do not create gaps or repeated positions" {
+    let a = Area { x: Bounds { lo: 0.0, hi: 4.0 }, y: Bounds { lo: 0.0, hi: 10.0 } }
+    let rows: Vec<Datum> = []
+    for j in 0..5u64 {
+        let d = Datum { sample: j, axis: j.to_f64(), elapsed: j.to_f64(), pvt_due: j != 1 }
+        if j != 1 && j != 3 { d.height = .Some(5.0) }
+        rows.push(d)
+    }
+    let line = reduce_line(rows,1,.Height,a,100)
+    assert line.counts == Coverage { observed: 3, missing: 1, plotted: 3, segments: 2 }
+    assert reduce_line(rows,1,.Locked,a,100).counts.observed == 5
 }

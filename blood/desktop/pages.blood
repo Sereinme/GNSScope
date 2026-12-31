@@ -107,12 +107,12 @@ pub fn satellites(mut v: ui.View<Msg>, k: Ink, e: receiver.Epoch, run: library.R
         let color = if on { k.active } else if i%2 == 0 { k.panel.with_alpha(0.48) } else { ui.Color.clear() }
         let style = v.style(ui.Style { bg: .Some(color), hover_bg: .Some(k.hover), radius: 4.0 })
         let level = r.reading()
-        let strength = if level is .Some(d) { d.cn0 } else { 0.0f64 }
+        let strength = if level is .Some(d) && d.fields().cn0 { d.cn0 } else { std.f64.NAN }
         let ink = if r.state() == .Locked { k.ok } else if r.state() is .Weak | .Trial { k.amber } else { k.faint }
         v.row_ix(i,ui.Box { style, ..row }) { mut v =>
             cell(mut v,"sv",f.sv(r.prn),fixed(39.0),k.series(r.prn),12.5,ui.FACE_SEMIBOLD)
             cell(mut v,"lock",state_name(k,r.state()),fixed(62.0),ink,11.5)
-            if show_power { table_value(mut v,"power",if level.is_none() { "—" } else { fmt(strength,1) },62.0,k.text) }
+            if show_power { table_value(mut v,"power",if strength.is_finite() { fmt(strength,1) } else { "—" },62.0,k.text) }
             if wide { table_value(mut v,"doppler",opt(r.doppler,1),91.0,k.text) }
             let value = if navigation { if r.message is .Some(m) { "${m.id}" } else { "—" } } else if readout { opt(r.sigma,2) } else { "${r.frames}" }
             table_value(mut v,"extra",value,62.0,k.muted)
@@ -172,12 +172,12 @@ priv fn events_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run) {
                 let .Some(events) = a.file.marks[i].stamps else { continue }
                 for ev in events {
                     if a.event_kind.is_some() && a.event_kind != .Some(ev.kind) { continue }
-                    let sat = if ev.prn == 0 { "PVT" } else { run.config.family.sv(ev.prn) }
+                    let sat = if ev.prn != 0 { run.config.family.sv(ev.prn) } else if ev.kind == .Note { "—" } else { "PVT" }
                     let time = fmt(ev.sample.to_f64()/s.rate(),4)
                     v.row_ix(count,ui.Box { h: fixed(27.0), align: .Center, gap: 12.0 }) { mut v =>
                         cell(mut v,"time","$time s",fixed(94.0),k.muted)
                         cell(mut v,"sv",sat,fixed(52.0),k.series(ev.prn))
-                        cell(mut v,"kind",event_name(k,ev.kind),.Fill,k.text)
+                        cell(mut v,"kind",ev.detail ?? event_name(k,ev.kind),.Fill,k.text)
                         cell(mut v,"sample","${ev.sample}",fixed(126.0),k.faint,11.0,ui.FACE_REGULAR,.Right)
                     }
                     v.on_click(.Locate(i,ev.prn)); count += 1

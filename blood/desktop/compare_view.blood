@@ -1,5 +1,13 @@
 namespace gnsscope
 
+priv fn disposition(k: Ink, status: str) -> str {
+    if !k.zh { return status.clone() }
+    match status {
+        "Selected" => "已选用", "Available" => "可用", "Rejected" => "未通过", "Not converged" => "未收敛",
+        "Need 5 sats" => "需五星", "No valid start" => "初值无效", "Unavailable" => "不可用", _ => status.clone(),
+    }
+}
+
 priv fn candidate(mut v: ui.View<Msg>, k: Ink, c: navigation.Candidate, e: receiver.Epoch, width: f32) {
     let choice = e.candidates
     let fix = match c { .Raw => choice.raw, .Smoothed => choice.smoothed, .Kalman => choice.kalman }
@@ -7,18 +15,22 @@ priv fn candidate(mut v: ui.View<Msg>, k: Ink, c: navigation.Candidate, e: recei
     let bg = paint(mut v,if selected { k.active } else { k.panel })
     let item = candidate_name(k,c)
     let color = candidate_color(k,c)
+    let status = if e.recorded_pvt is .Some(x) { disposition(k,x.disposition(c)) } else { "" }
     v.row(item,ui.Box { h: fixed(36.0), style: bg, pad: ui.Insets.xy(9.0,0.0), gap: 9.0, align: .Center }) { mut v =>
         cell(mut v,"label",item,fixed(90.0),color,12.0,ui.FACE_SEMIBOLD)
-        let .Some(f) = fix else { cell(mut v,"absent",k.t("Unavailable","不可用"),.Fill,k.faint,12.0); return }
+        let .Some(f) = fix else {
+            let note = if !status.is_empty() { status.clone() } else if e.pvt_due == .Some(false) { k.t("Tracking only","仅跟踪") } else { k.t("Unavailable","不可用") }
+            cell(mut v,"absent",note,.Fill,k.faint,12.0); return
+        }
         table_value(mut v,"used","${f.count}",32.0,k.muted)
-        table_value(mut v,"rms",fmt(f.rms,3),65.0,k.text)
+        table_value(mut v,"rms",if f.fields().rms { fmt(f.rms,3) } else { "—" },65.0,k.text)
         if width >= 610.0 {
-            table_value(mut v,"speed",if f.velocity is .Some(vel) { fmt(vel.ecef.norm(),3) } else { "—" },85.0,k.text)
-            table_value(mut v,"clock",fmt(f.bias*1e6,4),96.0,k.text)
+            table_value(mut v,"speed",opt(f.speed(),3),85.0,k.text)
+            table_value(mut v,"clock",if f.fields().bias { fmt(f.bias*1e6,4) } else { "—" },96.0,k.text)
         }
         let difference = if choice.raw is .Some(raw) { fmt(f.ecef.sub(raw.ecef).norm(),4) } else { "—" }
         table_value(mut v,"delta",difference,0.0,k.text)
-        table_value(mut v,"selection",if selected { k.t("Selected","已选用") } else { "" },66.0,k.accent)
+        table_value(mut v,"selection",if selected { k.t("Selected","已选用") } else { status.clone() },66.0,if selected { k.accent } else { k.muted })
     }
 }
 
@@ -58,20 +70,24 @@ pub fn comparison_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, s
     heading(mut v,k,k.t("Interval coverage","区间覆盖"),"${fmt(a.file.marks[lo].sample.to_f64()/rate,3)} – ${fmt(a.file.marks[hi-1].sample.to_f64()/rate,3)} s")
     for c in [navigation.Candidate.Raw,.Smoothed,.Kalman] {
         let count = 0u64
+        let attempts = 0u64; let measured = 0u64
         let paired = 0u64
         let sum = 0.0f64
         let square = 0.0f64
         for j in lo..hi {
             let m = a.file.marks[j]
+            if !(m.pvt_due ?? true) { continue }
+            attempts += 1
             let .Some(solution) = m.solution(c) else { continue }
-            count += 1; sum += solution.rms
+            count += 1
+            if (solution.reported ?? navigation.FixFields {}).rms { measured += 1; sum += solution.rms }
             if m.raw is .Some(raw) {
                 let delta = solution.xyz.sub(raw.xyz)
                 square += delta.dot(delta); paired += 1
             }
         }
-        let mean = if count == 0 { "—" } else { "${fmt(sum/count.to_f64(),3)} m" }
+        let mean = if measured == 0 { "—" } else { "${fmt(sum/measured.to_f64(),3)} m" }
         let delta = if paired == 0 { "—" } else { "${fmt((square/paired.to_f64()).sqrt(),3)} m" }
-        pair(mut v,k,candidate_name(k,c),"$count / ${hi-lo}     ·     RMS  $mean     ·     Δ Raw  $delta")
+        pair(mut v,k,candidate_name(k,c),"$count / $attempts     ·     RMS  $mean     ·     Δ Raw  $delta")
     }
 }

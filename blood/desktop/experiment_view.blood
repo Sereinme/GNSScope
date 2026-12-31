@@ -27,7 +27,8 @@ pub fn experiment_picker(mut v: ui.View<Msg>, s: Desk, k: Ink) {
             if selected is .Some(j) {
                 button(mut v,k,"base",k.t("Baseline","基线"),.Experiment(.Baseline(id)),chosen(p.base == id),fixed(79.0))
                 let source = match p.origins[j] { .Unknown => k.t("Unknown","来源未知"), .Recorded => k.t("Recorded","实录"), .Synthetic => k.t("Synthetic","仿真") }
-                button(mut v,k,"source",source,.Experiment(.Origin(id)),.Normal,fixed(86.0))
+                if r.summary.history is .Some(h) && h.simulated { cell(mut v,"source",k.t("Simulated","仿真"),fixed(86.0),k.amber,12.0) }
+                else { button(mut v,k,"source",source,.Experiment(.Origin(id)),.Normal,fixed(86.0)) }
             }
         }
     }
@@ -144,13 +145,15 @@ pub fn experiment_view(mut v: ui.View<Msg>, s: Desk, k: Ink, study: analysis.Pre
         let settings = row.run.settings
         let color = k.series(i)
         let title = "#${id}   ${settings.family.id()}   ${settings.file}"
+        let due = if row.rune is .Some(h) { h.pvt_epochs } else { row.publications }
         v.row_ix(i,ui.Box { h: fixed(22.0), gap: 6.0, align: .Center }) { mut v =>
             cell(mut v,"name",title,.Fill,color,12.0,ui.FACE_MEDIUM)
             if w > 580.0 { table_value(mut v,"observed","${fig.lines[i].counts.observed}",82.0,k.muted) }
-            table_value(mut v,"fixes","${row.stats.fixes} / ${row.publications}",75.0,k.text)
+            table_value(mut v,"fixes",if due == 0 { "—" } else { "${row.stats.fixes} / $due" },75.0,k.text)
             table_value(mut v,"paired",if study.results.independent || study.results.paired { "${row.matched}" } else { "—" },64.0,k.muted)
             table_value(mut v,"rms",opt(row.stats.position_rms_m,4),90.0,k.text)
         }
+        if row.rune is .Some(h) && h.version == 1 { label(mut v,k.t("L5 V01 has no payload checksums.","L5 V01 缺少载荷校验和。"),k.amber,12.0) }
         if settings.family == .L5 {
             let warning = if row.run.research_only { k.t("Offline research only","仅限离线研究") } else { k.t("Strict health policy","严格健康策略") }
             label(mut v,"#${id}   ${library.policy(settings.policy)}    ·    $warning",if row.run.research_only { k.amber } else { k.muted },12.0)

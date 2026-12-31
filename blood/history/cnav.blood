@@ -1,0 +1,85 @@
+namespace history
+
+priv fn cnav_row(v: std.json.DocNode, t: u64, c: receiver.Config, sigma: bool) -> receiver.Row fails { receiver.Error } {
+    let l5 = c.family == .L5
+    let prn = uint(v,"prn")?
+    if prn == 0 || prn > 32 || (!c.prns.is_empty() && c.prns[0] != prn) { fail .Archive("Unexpected CNAV satellite") }
+    let segment = uint(v,"segment")?
+    let cm = flag(v,"cm_locked")?; let cl = flag(v,"cl_locked")?; let phase = opt_uint(v,"cl_phase")?
+    let eph = flag(v,"ephemeris")?
+    let data = receiver.Component { key: radio.Key { prn, part: c.family.data(prn) }, segment, state: if cm || l5 { .Locked } else { .Search } }
+    let r = receiver.Row { prn, data: move data, frames: uint(v,"frames")?, frame_origin: maybe(v,"frame_start_sample")?,
+        recorded: .Some(receiver.RecordedNav { cl_phase: phase, ratio: maybe(v,"ratio")?, soft: maybe(v,"soft")?,
+            toe: maybe(v,"toe_s")?, ephemeris: .Some(eph) }),
+        transmit: time(v,"transmit_time")?, doppler: maybe(v,"doppler_hz")?, range: maybe(v,"pseudorange_m")?,
+        used: flag(v,"used")?, residual: maybe(v,"residual_m")?, sigma: maybe(v,"sigma_m")?, velocity_residual: maybe(v,"residual_mps")? }
+    if r.transmit is .Some(tx) { r.tx = .Some(tx.tow) }
+    if opt_uint(v,"week")? is .Some(week) {
+        if week > 65535 { fail .Archive("Invalid CNAV week") }
+        r.week = .Some(week.to_i64())
+    }
+    if l5 != present(v,"pilot") || (l5 && (cm || cl)) || cl != phase.is_some() || (phase.is_some() && (!cm || (phase ?? 0) >= 75)) ||
+        (r.sigma.is_some() && (!sigma || !r.used || (r.sigma ?? 0.0) <= 0.0)) || r.used != r.residual.is_some() || (r.used && r.range.is_none()) {
+        fail .Archive("Inconsistent CNAV channel flags for PRN $prn")
+    }
+    let pilot = receiver.Component { key: radio.Key { prn, part: if l5 { .Q5 } else { .Cl } }, segment, state: if l5 || cl { .Locked } else { .Search } }
+    let secondary = phase
+    let coherence = 0.0f64
+    if l5 {
+        let p = field(v,"pilot")?
+        r.health = opt_flag(p,"healthy")?; r.l1_healthy = opt_flag(p,"l1_healthy")?
+        secondary = .Some(uint(p,"nh20")?); r.symbols = uint(p,"symbols")?; coherence = num(p,"coherence")?
+        if (secondary ?? 20) >= 20 || (eph && !c.policy.permits(r.health,r.l1_healthy)) || (!eph && r.range.is_some()) {
+            fail .Archive("Invalid GPS-L5 ranging admission for PRN $prn")
+        }
+    }
+    if opt_uint(v,"message_type")? is .Some(id) && opt_uint(v,"next_tow_s")? is .Some(tow) {
+        if id > 63 || tow >= 604800 { fail .Archive("Invalid CNAV message fields") }
+        r.message = .Some(navigation.Message { id, anchor: navigation.Anchor { index: 0, tow: tow.to_f64() },
+            week: r.week, healthy: r.health, l1_healthy: r.l1_healthy })
+    }
+    if maybe(v,"cn0_dbhz")? is .Some(cn0) && r.doppler is .Some(hz) {
+        let d = measurement(t,maybe(v,"symbol_sample")? ?? 0.0,cn0,hz)
+        d.reported = .Some(receiver.Reported { lock: l5, origin: present(v,"symbol_sample"), ..d.fields() })
+        d.jitter = maybe(v,"jitter_chips")? ?? 0.0
+        if l5 { d.secondary = secondary; d.lock = coherence; pilot.reading = .Some(d) }
+        else { r.data.reading = .Some(d) }
+    }
+    if l5 { profile(mut pilot,v,c)? } else { profile(mut r.data,v,c)? }
+    r.pilot = .Some(move pilot)
+    if r.range.is_some() { r.status = .Available; r.source = .Some(if l5 { .Q5 } else { .Cm }) }
+    else if l5 && r.health.is_none() { r.status = .AwaitingMt10 }
+    else if l5 && !c.policy.permits(r.health,r.l1_healthy) { r.status = if c.policy == .L1Reference { .UnhealthyL1Mt10 } else { .UnhealthyMt10 } }
+    else if !cm && !l5 { r.status = .NoLock }
+    else if !eph { r.status = .MissingOrbit }
+    else if r.transmit.is_none() { r.status = .NoTime }
+    else { r.status = .Quality }
+    move r
+}
+
+pub fn cnav_epoch(s: Snapshot, v: std.json.DocNode) -> receiver.Epoch fails { receiver.Error } {
+    let c = s.item.config
+    let l5 = c.family == .L5
+    let has_policy = present(v,"l5_health_policy")
+    let rule = if has_policy { policy(text(v,"l5_health_policy")?)? } else { navigation.Policy.Strict }
+    if (!l5 && has_policy) || rule != c.policy { fail .Archive("GPS-L5 health policy differs from the run settings") }
+    if present(v,"profile_grid") != c.profile { fail .Archive("CNAV profile differs from run settings") }
+    if c.profile {
+        let grid = array(v,"profile_grid")?
+        let scale = if l5 { 3.0f64 } else { 20.0f64 }
+        if grid.len() != 2 || element(grid,0)?.as_u64() != .Some((scale*c.profile_radius).round().to_u64()) ||
+            element(grid,1)?.as_u64() != .Some((scale*c.profile_step).round().to_u64()) { fail .Archive("Invalid CNAV delay grid") }
+    }
+    let e = receiver.Epoch { sample: uint(v,"sample")?, total: s.item.samples, policy: rule, research_only: rule != .Strict }
+    let channels = array(v,"channels")?
+    let iter = channels.elems()
+    let last = 0u64
+    while iter.next(channels) is .Some(channel) {
+        let row = cnav_row(channel,e.sample,c,s.sigma)?
+        if row.prn <= last || row.l1_healthy.is_some() != (has_policy && row.health.is_some()) { fail .Archive("Invalid CNAV channel order or MT10 flags") }
+        last = row.prn
+        e.rows.push(move row)
+    }
+    positions(mut e,v,c)?
+    move e
+}

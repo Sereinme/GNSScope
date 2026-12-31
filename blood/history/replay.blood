@@ -1,0 +1,106 @@
+namespace history
+
+@derive(Eq, std.Json)
+pub struct Audit {
+    id: i64, family: radio.Family, version: u64, limited_integrity: bool,
+    samples: u64, rate: u64, interval_ms: u64, last: u64 = 0, epochs: u64 = 0,
+    fixes: u64 = 0, ranges: u64 = 0, used: u64 = 0, frames: u64 = 0, symbols: u64 = 0,
+    policy: navigation.Policy, warning: str = "", grids: u64 = 0, pvt_epochs: u64 = 0, simulated: bool = false,
+}
+
+pub struct Decoder {
+    log: Log = Log {}, processed: u64 = 0, last: u64 = 0, remaining: u64 = 39, started: bool = false, event: u64 = 0,
+}
+
+priv fn Decoder.preview(mut d: Decoder, s: Snapshot, v: std.json.DocNode) -> receiver.Epoch fails { receiver.Error } {
+    let t = uint(v,"sample")?
+    let e = receiver.Epoch { sample: t, total: s.extent, pvt_due: .Some(false) }
+    let prn = s.item.config.prns[0]
+    while d.event < s.preview_events.len() && s.preview_events[d.event].sample <= t {
+        let event = s.preview_events[d.event]
+        d.log.segment[prn] = event.segment; e.events.push(event.clone()); d.event += 1
+    }
+    let state: receiver.State = match text(v,"state")? {
+        "PullIn" => .Trial, "Locked" => .Locked, "Weak" => .Weak, "Lost" => .Lost, "Searching" => .Search,
+        _ => fail .Archive("Unexpected CM diagnostic state"),
+    }
+    let hz = num(v,"doppler_hz")?
+    let delay = uint(v,"delay_samples")?; let ratio = num(v,"ratio")?
+    if t >= s.extent || t%204600 != delay || ratio < 0.0 { fail .Archive("Invalid CM code delay or ratio") }
+    let read = measurement(t,t.to_f64(),0.0,hz)
+    read.reported = .Some(receiver.Reported { cn0: false, taps: false, dll: false })
+    read.code = delay.to_f64()/20.0; read.pll = num(v,"phase_error_rad")?/radio.TAU; read.lock = num(v,"coherence")?
+    if read.lock < 0.0 || read.lock > 1.0 { fail .Archive("Invalid CM coherence") }
+    let data = receiver.Component { key: radio.Key { part: .Cm, prn }, segment: d.log.segment[prn], state, reading: .Some(read) }
+    e.rows.push(receiver.Row { prn, data: move data, doppler: .Some(hz), status: .Preview,
+        recorded: .Some(receiver.RecordedNav { ratio: .Some(ratio), channel: .Some(text(v,"state")?) }) })
+    move e
+}
+
+priv fn Decoder.decode(mut d: Decoder, s: Snapshot, v: std.json.DocNode, events: [u8]) -> receiver.Epoch fails { receiver.Error } {
+    let c = s.item.config
+    let e = if c.family == .L1Ca { l1ca(mut d,s,v)? } else if c.preview { d.preview(s,v)? }
+        else if c.component_bank() { components(s,v,d.last)? } else { cnav_epoch(s,v)? }
+    if c.family == .L5 { d.log.events(mut e,c,v,events)? }
+    let processed = if c.component_bank() || c.family == .L1Ca || c.preview { e.sample } else { uint(v,"processed_samples")? }
+    if processed < d.processed || processed < e.sample || processed > e.total { fail .Archive("Invalid number of processed samples") }
+    d.processed = processed
+    let step = c.rate/1000*c.interval_ms
+    if (d.started && e.sample <= d.last) || e.sample > e.total || (s.clocked && e.sample != std.num.min(d.last+step,e.total)) {
+        fail .Archive("Non-monotonic or missing epoch after sample ${d.last}")
+    }
+    d.last = e.sample; d.started = true
+    for r in e.rows {
+        if r.state() == .Locked { e.locks += 1 }
+        if r.range.is_some() { e.ranges += 1 }
+        if r.frames > 0x7fffffff { fail .Archive("Invalid frame count") }
+        e.decoded += r.frames
+    }
+    move e
+}
+
+pub fn Snapshot.replay(s: Snapshot, cancel: std.sync.Atomic<bool>, consume: |receiver.Epoch,[u8],[u8]| -> () fails E)
+    -> Audit needs { std.sys.Fs } fails { receiver.Error, E } {
+    let c = s.item.config
+    let limited = s.version() == 1
+    let result = Audit { id: s.item.id, family: c.family, version: s.version(), limited_integrity: limited, samples: s.item.samples,
+        rate: c.rate, interval_ms: c.interval_ms, policy: c.policy, simulated: c.file == "rune://Demo" }
+    if limited { result.warning = "GPS-L5 V01 has no payload checksums. Only shared fields, structure and the SQLite tail can be checked." }
+    if c.preview && s.preview_count > 32768 { result.warning = "The CM diagnostic snapshot keeps only the final 32,768 tracking epochs." }
+    let d = Decoder {}
+    s.walk(cancel) { raw,v,events =>
+        let e = d.decode(s,v,events)?
+        if c.family == .L1Ca && present(v,"telemetry") && (opt_flag(field(v,"telemetry")?,"simulated")? ?? false) { result.simulated = true }
+        result.epochs += 1; result.last = e.sample; result.ranges += e.ranges
+        result.frames += e.frames.len(); result.symbols += e.symbols.len()
+        if e.pvt_due ?? true { result.pvt_epochs += 1 }
+        for peak in e.peaks { if !peak.grid.is_empty() { result.grids += 1 } }
+        if e.candidates.choice() is .Some(f) { result.fixes += 1; result.used += f.count }
+        consume(e,raw,events)?
+    }?
+    if result.epochs == 0 || (c.family != .L1Ca && !c.preview && d.processed != s.item.samples) ||
+        (c.preview && std.num.min(s.preview_count,32768u64) != result.epochs) || (s.clocked && result.last != result.samples) {
+        fail .Archive("Incomplete Rune recording")
+    }
+    if cancel.load(.Acquire) { fail .Cancelled }
+    move result
+}
+
+pub fn verify(s: Snapshot, cancel: std.sync.Atomic<bool>) -> Audit needs { std.sys.Fs } fails { receiver.Error } {
+    s.replay(cancel) { _e,_v,_events => () }?
+}
+
+pub fn dump(s: Snapshot, dest: str, events_only: bool, cancel: std.sync.Atomic<bool>) -> Audit needs { std.sys.Fs } fails { receiver.Error } {
+    if events_only && s.events.is_none() { fail .Invalid("A separate event stream is available only on GPS-L5") }
+    let result: Option<Audit> = .None
+    library.publish(dest) { fd =>
+        let summary = s.replay(cancel) { _e,raw,events =>
+            if events_only { library.write(fd,events)? } else {
+                library.write(fd,raw)?; library.write(fd,"\n")?
+            }
+        }?
+        result = .Some(move summary)
+    }?
+    let .Some(audit) = move result else { fail .Archive("Incomplete Rune export") }
+    move audit
+}

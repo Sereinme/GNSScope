@@ -60,6 +60,10 @@ priv fn header(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
             let r = s.runs[i]
             label(mut v,"#${r.id}",k.accent,12.0,ui.FACE_MEDIUM)
             cell(mut v,"file",s.title(r),.Fill,k.text,13.0,ui.FACE_MEDIUM)
+            if r.summary.history is .Some(h) {
+                if h.version == 1 { label(mut v,k.t("V01 · no payload checksums","V01 · 无载荷校验和"),k.amber,11.5) }
+                if h.simulated { label(mut v,k.t("Simulated","仿真"),k.amber,11.5) }
+            }
             if width > 980.0 { label(mut v,r.config.family.id(),k.muted,12.0,ui.FACE_MEDIUM) }
             if r.config.policy != .Strict { label(mut v,k.t("Research only","仅限研究"),k.amber,12.0,ui.FACE_SEMIBOLD) }
             if width > 900.0 {
@@ -95,7 +99,8 @@ priv fn footer(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
             cell(mut v,"status","$at / ${s.analysis.length()}    ·    ${e.sample} ${k.t("samples","采样")}    ·    $status",.Fill,k.muted,11.5)
         } else { v.space() }
         if s.saving {
-            label(mut v,if s.studying { k.t("Comparing…","对比中…") } else { k.t("Exporting…","导出中…") },k.accent,11.5)
+            label(mut v,if s.studying { k.t("Comparing…","对比中…") } else if s.pending.is_some() { k.t("Importing…","导入中…") }
+                else if s.browsing { k.t("Reading history…","读取历史任务…") } else { k.t("Exporting…","导出中…") },k.accent,11.5)
             button(mut v,k,"stop-export",k.t("Cancel","取消"),.StopExport,.Quiet,.Hug,24.0,11.5)
         }
         if width > 760.0 { label(mut v,"Blood  ·  0.8.9",k.faint,11.0,ui.FACE_MEDIUM) }

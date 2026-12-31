@@ -46,9 +46,12 @@ pub struct Datum {
     used: u64 = 0, qualified: u64 = 0, xyz: Option<navigation.Point> = .None,
     height: Option<f64> = .None, speed: Option<f64> = .None, pdop: Option<f64> = .None,
     delta: Option<navigation.Point> = .None, path: Option<AxisPoint> = .None,
-    segment: u64 = 0, split: bool = false,
-    cn_count: u64 = 0, residual_count: u64 = 0,
+    segment: u64 = 0, split: bool = false, split_pvt: bool = false,
+    cn_count: u64 = 0, residual_count: u64 = 0, pvt_due: bool = true,
+    peak: Option<f64> = .None,
 }
+
+pub fn Datum.due(d: Datum, m: Metric) -> bool { d.pvt_due || m is .Locked | .Cn0 }
 
 pub fn Datum.point(d: Datum, m: Metric) -> Option<AxisPoint> {
     if m == .Path { return d.path }
@@ -78,9 +81,13 @@ pub struct Identity {
 }
 
 @derive(Eq, std.Json)
+pub struct Rune { id: i64, version: u64, simulated: bool, pvt_epochs: u64 = 0 }
+
+@derive(Eq, std.Json)
 pub struct Summary {
     run: Identity, stats: Stats = Stats {}, publications: u64 = 0, matched: u64 = 0,
     timed_fixes: u64 = 0, total_fixes: u64 = 0, prns: Vec<u64> = [],
+    rune: Option<Rune> = .None,
 }
 
 @derive(Eq, std.Json)
@@ -105,26 +112,28 @@ pub fn Moment.add(mut m: Moment, value: f64, count: u64 = 1) {
 pub fn Moment.mean(m: Moment) -> Option<f64> { if m.n > 0 { .Some(m.sum/m.n.to_f64()) } else { .None } }
 pub fn Moment.rms(m: Moment) -> Option<f64> { if m.n > 0 { .Some((m.squares/m.n.to_f64()).sqrt()) } else { .None } }
 
-priv struct Scan { time: f64, detected: bool, peak: f64 }
+priv struct Scan { time: f64, detected: bool, peak: f64, count: u64 }
 priv struct Series { summary: Summary, data: Vec<Datum> = [], scans: Vec<Scan> = [] }
 
-priv fn observation(row: receiver.Row, filter: LockFilter) -> Option<receiver.Reading> {
-    if row.data.key.part != .Cm { return if row.state() == .Locked { row.reading() } else { .None } }
-    if filter == .Data { return if row.data.state == .Locked { row.data.reading } else { .None } }
-    let .Some(pilot) = row.pilot else { return .None }
-    if pilot.state != .Locked || pilot.reading.is_none() { return .None }
-    if filter == .Pilot { return pilot.reading }
-    if row.data.state == .Locked { row.data.reading } else { .None }
+priv fn locked(row: receiver.Row, filter: LockFilter) -> bool {
+    if row.data.key.part != .Cm || filter == .Data { return row.state() == .Locked }
+    let .Some(pilot) = row.pilot else { return false }
+    pilot.state == .Locked && (filter == .Pilot || row.data.state == .Locked)
 }
 
 pub fn datum(e: receiver.Epoch, rate: f64, pref: Selection) -> Datum {
-    let d = Datum { sample: e.sample, elapsed: e.sample.to_f64()/rate, gps: e.gps, qualified: e.ranges }
+    let d = Datum { sample: e.sample, elapsed: e.sample.to_f64()/rate, gps: e.gps, qualified: e.ranges, pvt_due: e.pvt_due ?? true }
     let cn = Moment {}
     let res = Moment {}
     for r in e.rows {
         if pref.prn > 0 && r.prn != pref.prn { continue }
-        if observation(r,pref.locks) is .Some(q) {
-            d.locks += 1; cn.add(q.cn0)
+        if r.data.key.part == .Cm && pref.locks != .Data && !locked(r,pref.locks) { continue }
+        if r.recorded is .Some(x) && x.ratio is .Some(peak) { d.peak = .Some(peak.max(d.peak ?? peak)) }
+        if locked(r,pref.locks) {
+            d.locks += 1
+            let read = r.reading()
+            if r.data.key.part == .Cm && pref.locks == .Pilot && r.pilot is .Some(p) { read = p.reading }
+            if read is .Some(q) && q.fields().cn0 { cn.add(q.cn0) }
             if pref.prn != 0 { d.segment = r.data.segment }
         }
         if r.used && r.residual is .Some(x) { res.add(x) }
@@ -132,8 +141,9 @@ pub fn datum(e: receiver.Epoch, rate: f64, pref: Selection) -> Datum {
     d.cn_count = cn.n; d.cn0 = cn.mean(); d.residual_count = res.n
     d.residual = if pref.prn == 0 { res.rms() } else { res.mean() }
     if e.candidates.choice() is .Some(fix) {
-        d.xyz = .Some(fix.ecef); d.height = .Some(fix.llh.height); d.used = fix.count; d.pdop = .Some(fix.dop.pdop)
-        if fix.velocity is .Some(v) { d.speed = .Some(v.ecef.norm()) }
+        d.xyz = .Some(fix.ecef); d.height = .Some(fix.llh.height); d.used = fix.count
+        if fix.fields().pdop { d.pdop = .Some(fix.dop.pdop) }
+        d.speed = fix.speed()
     }
     d
 }
@@ -154,6 +164,13 @@ priv fn read_series(store: library.Store, run: library.Run, pref: Selection, ori
     let identity = Identity { id: run.id, started_ns: run.started, settings: move config, samples: file.total,
         records_sha256: "", declared_origin: origin, research_only: run.config.policy != .Strict }
     let s = Series { summary: Summary { run: move identity }, data: Vec.with_capacity<Datum>(file.marks.len()) }
+    if run.summary.history is .Some(h) {
+        s.summary.rune = .Some(Rune { id: h.id, version: h.version, simulated: h.simulated })
+        if h.simulated {
+            if origin == .Recorded { fail .Invalid("A simulated Rune run cannot be labeled as a recording") }
+            s.summary.run.declared_origin = .Synthetic
+        }
+    }
     let rate = run.config.rate.to_f64()
     let seen: [bool; 64] = [false; 64]
     for m in file.marks {
@@ -166,7 +183,7 @@ priv fn read_series(store: library.Store, run: library.Run, pref: Selection, ori
         }
         for peak in e.peaks {
             if pref.prn == 0 || peak.key.prn == pref.prn {
-                s.scans.push(Scan { time: peak.sample.to_f64()/rate, detected: peak.detected, peak: peak.ratio })
+                s.scans.push(Scan { time: peak.sample.to_f64()/rate, detected: peak.detected, peak: peak.ratio, count: peak.scans ?? 1 })
             }
         }
         let d = datum(e,rate,pref)
@@ -280,7 +297,7 @@ priv fn reduce(mut s: Series, window: Window, origin: Option<navigation.Point>, 
     if pref.clock == .Elapsed {
         for scan in s.scans {
             if scan.time < window.start || scan.time > window.end { continue }
-            stats.scans = .Some((stats.scans ?? 0)+1)
+            stats.scans = .Some((stats.scans ?? 0)+scan.count)
             stats.detections = .Some((stats.detections ?? 0)+(if scan.detected { 1u64 } else { 0u64 }))
             stats.peak_ratio = .Some((stats.peak_ratio ?? scan.peak).max(scan.peak))
         }
@@ -288,15 +305,23 @@ priv fn reduce(mut s: Series, window: Window, origin: Option<navigation.Point>, 
     let m: [Moment; 10] = [Moment {}; 10]
     let interval = s.summary.run.settings.interval_ms.to_f64()*0.001
     let last: Option<f64> = .None
+    let last_pvt: Option<f64> = .None
     let gap = false
     let n = 0u64
+    let attempts = 0u64
     for j in 0..s.data.len() {
         if (j&255) == 0 && cancel.load(.Acquire) { fail .Cancelled }
         let d = s.data[j]
+        if pref.clock == .Gps && !d.pvt_due { continue }
         let .Some(time) = window.time(d) else { gap = true; continue }
         d.axis = time
         d.split = gap || last.is_none() || time <= (last ?? time) || time-(last ?? time) > 1.5*interval
         gap = false; last = .Some(time)
+        if d.pvt_due {
+            if s.summary.rune.is_some() && last_pvt is .Some(t) { d.split_pvt = time-t > 1.6*interval }
+            attempts += 1; last_pvt = .Some(time)
+        }
+        if d.peak is .Some(peak) { stats.peak_ratio = .Some((stats.peak_ratio ?? peak).max(peak)) }
         m[0].add(d.locks.to_f64())
         if d.cn0 is .Some(v) { m[1].add(v,d.cn_count) }
         if d.residual is .Some(v) { m[2].add(v,d.residual_count) }
@@ -320,11 +345,12 @@ priv fn reduce(mut s: Series, window: Window, origin: Option<navigation.Point>, 
     }
     s.data.truncate(n)
     stats.mean_locked = m[0].mean(); stats.mean_cn0_dbhz = m[1].mean(); stats.residual_rms_m = m[2].rms()
-    if n > 0 { stats.availability_percent = .Some(100.0*stats.fixes.to_f64()/n.to_f64()) }
+    if attempts > 0 { stats.availability_percent = .Some(100.0*stats.fixes.to_f64()/attempts.to_f64()) }
     stats.mean_height_m = m[3].mean(); stats.mean_speed_mps = m[4].mean(); stats.mean_pdop = m[5].mean()
     stats.east_rms_m = m[6].rms(); stats.north_rms_m = m[7].rms(); stats.up_rms_m = m[8].rms()
     stats.position_rms_m = m[9].rms(); stats.residual_count = m[2].n; stats.cn_count = m[1].n
     s.summary.publications = n; s.summary.matched = m[9].n; s.summary.stats = stats
+    if s.summary.rune is .Some(r) { s.summary.rune = .Some(Rune { id: r.id, version: r.version, simulated: r.simulated, pvt_epochs: attempts }) }
 }
 
 pub fn build(store: library.Store, runs: [library.Run], request: Request, cancel: std.sync.Atomic<bool>) -> Report

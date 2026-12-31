@@ -68,7 +68,7 @@ pub fn Preferences.restore(p: Preferences, id: i64, last: u64) -> Location {
 }
 
 @derive(Copy, Eq)
-pub enum Panel { Closed, Commands, Export, Record, Presets, Settings, ConfirmCancel, ClearDraft, Library, Config, Compare, Notes, Exit }
+pub enum Panel { Closed, Commands, Export, Record, Presets, Settings, ConfirmCancel, ClearDraft, Library, Config, Compare, Notes, History, Exit }
 
 @derive(Copy, Eq)
 pub enum Filter { All, Complete, Active, Failed, Starred, Hidden }
@@ -138,7 +138,7 @@ pub fn Analysis.scan_cache(mut a: Analysis) needs { std.sys.Fs } fails { receive
 pub fn Analysis.seek(mut a: Analysis, index: u64) needs { std.sys.Fs } fails { receiver.Error } {
     if a.length() == 0 { return }
     let at = std.num.min(index,a.last())
-    if a.current.sample != a.file.marks[at].sample {
+    if a.current.total == 0 || a.current.sample != a.file.marks[at].sample {
         let e = a.file.load(at)?
         if a.hold {
             if a.held.len() != e.spectrum.len() { a.held = e.spectrum.clone() }
@@ -182,6 +182,7 @@ pub struct Desk {
     command: str = "", entry: str = "", group: str = "", note: str = "", target: i64 = 0,
     saving: bool = false, unattended: bool = false, w: f32 = 1440.0, h: f32 = 900.0,
     experiment: Experiment = Experiment {}, study: Option<analysis.Preview> = .None, studying: bool = false,
+    catalog: Catalog = Catalog {}, pending: Option<library.Run> = .None, browsing: bool = false,
     heatmaps: [Texture; 2] = [Texture {}; 2],
 }
 
@@ -243,7 +244,7 @@ pub fn Desk.select(mut s: Desk, id: i64) needs { std.sys.Fs } fails { receiver.E
     let r = s.runs[i]
     let next = Analysis {}
     next.file = library.Replay { id, folder: s.store.folder(id), phase: r.phase }
-    if r.phase == .Complete || r.summary.epochs > 0 || (r.phase == .Interrupted && (std.sys.Fs.exists("${next.file.folder}/index") ?? false)) {
+    if r.phase == .Complete || r.summary.epochs > 0 || (r.phase == .Interrupted && r.summary.history.is_none() && (std.sys.Fs.exists("${next.file.folder}/index") ?? false)) {
         next.file = s.store.replay(r)?
         next.location = s.prefs.restore(id,next.last())
         next.seek(next.location.epoch)?
@@ -288,6 +289,9 @@ test "checkpoint keeps two independent panes and rejects invalid cursors and zoo
 }
 
 test "uneven sample times survive zoom, timeline preview and segment breaks" {
+    let pane = Pane { frequency_zoom: 4 }
+    assert pane.cursor(256) == 128 && pane.cursor(1024) == 512
+    assert bins(pane,256) == (96u64,160u64)
     let a = Analysis {}
     for sample in [10u64,20,30,32] { a.file.marks.push(library.mark(receiver.Epoch { sample, total: 32 })) }
     assert a.index_at(0.5) == 1

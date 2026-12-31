@@ -4,13 +4,27 @@ pub enum ExportRequest {
     Data(library.Run,str,library.Table),
     Analyze(Vec<library.Run>,analysis.Request),
     Publish(str,analysis.Metric,analysis.Style,bool),
+    Catalog(str), Import(library.Run,str), Original(str,i64,bool,str),
 }
-pub struct Receipt { path: str = "", error: str = "", study: Option<analysis.Preview> = .None }
+pub struct Receipt {
+    path: str = "", error: str = "", study: Option<analysis.Preview> = .None,
+    catalog: Option<Catalog> = .None, copied: Option<library.Summary> = .None, warning: str = "",
+}
 
 priv fn process_export(store: library.Store, move task: ExportRequest, mut cache: Option<analysis.Report>, cancel: std.sync.Atomic<bool>)
     -> Receipt needs { std.sys.Fs } fails { receiver.Error } {
     if cancel.load(.Acquire) { fail .Cancelled }
     match move task {
+        .Catalog(path) => {
+            let entries = history.catalog(path)?
+            if cancel.load(.Acquire) { fail .Cancelled }
+            return Receipt { catalog: .Some(Catalog { path: move path, entries: move entries }) }
+        },
+        .Import(r,path) => return Receipt { copied: .Some(history.transfer(store,r,path,cancel)?) },
+        .Original(source,id,events,path) => {
+            let audit = history.dump(history.load(source,id)?,path,events,cancel)?
+            return Receipt { path: move path, warning: move audit.warning }
+        },
         .Data(run,path,mode) => {
             let file = store.replay(run)?
             library.export_run(run,file,mode,path,cancel)?
@@ -134,22 +148,49 @@ pub fn dispatch(mut s: Desk, move msg: Msg, queue: std.sync.Channel<library.Run>
             s.panel = .Closed
         },
         .Export(mode) => s.save_as(mode,tasks,cancel)?,
+        .BrowseRune => s.browse_rune(tasks,cancel)?,
+        .OpenRune(path) => s.open_rune(path,tasks,cancel)?,
+        .ImportRune(id) => s.import_rune(id,tasks,cancel)?,
+        .DumpRune(id,events) => s.dump_rune(id,events,tasks,cancel)?,
         .Calculate => s.calculate(tasks,cancel)?,
         .Publish(ext) => s.publish_report(ext,tasks,cancel)?,
         .StopExport => if s.saving { cancel.store(true,.Release) },
         .Pulse => {
             while notices.try_recv() is .Ok(change) { s.notice(move change)? }
-            if done.try_recv() is .Ok(result) {
-                s.saving = false; s.studying = false; s.error = result.error.clone()
-                if result.study.is_some() {
-                    s.study = move result.study
-                    s.info = s.t("Experiment ready on the Compare page","实验结果已更新至对比页")
-                } else if result.error.is_empty() { s.info = s.t("Saved ${result.path}","已保存 ${result.path}") }
-            }
+            if done.try_recv() is .Ok(result) { s.finish_task(move result,cancel)? }
             s.apply(.Pulse)?
         },
         other => s.apply(move other)?,
     }
     s.next_job(queue,control)?
     false
+}
+
+pub fn Desk.finish_task(mut s: Desk, move result: Receipt, cancel: std.sync.Atomic<bool>) needs { std.sys.Fs } fails { receiver.Error } {
+    s.saving = false; s.studying = false; s.browsing = false
+    s.error = result.error.clone(); s.info = ""
+    if std.mem.replace(mut s.pending,.None) is .Some(r) {
+        if cancel.load(.Acquire) || !s.error.is_empty() || result.copied.is_none() {
+            history.discard(s.store,r)?
+            if cancel.load(.Acquire) { s.error = ""; s.info = s.t("Import cancelled","已取消导入") }
+            else if s.error.is_empty() { fail .Archive("Missing import receipt") }
+            return
+        }
+        let .Some(summary) = move result.copied else { fail .Archive("Missing import receipt") }
+        history.publish(s.store,mut r,move summary)?
+        let at = 0u64
+        while at < s.runs.len() && s.runs[at].id > r.id { at += 1 }
+        let id = r.id
+        s.runs.insert(at,move r) catch { _ => fail .Archive("Cannot display the new record") }
+        s.info = s.t("Added Rune replay #$id","已导入 Rune 回放 #$id")
+        s.catalog.latest = id
+    } else if move result.catalog is .Some(cat) {
+        s.catalog = move cat
+    } else if result.study.is_some() {
+        s.study = move result.study
+        s.info = s.t("Experiment ready on the Compare page","实验结果已更新至对比页")
+    } else if result.error.is_empty() {
+        s.info = s.t("Saved ${result.path}","已保存 ${result.path}")
+        if !result.warning.is_empty() { s.info = s.t("Saved · V01 has no payload checksums","已保存 · V01 缺少载荷校验和") }
+    }
 }

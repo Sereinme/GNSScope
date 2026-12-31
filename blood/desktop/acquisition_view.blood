@@ -24,9 +24,20 @@ pub fn grid_bin(peak: radio.Peak, x: f32, y: f32) -> u64 {
 }
 
 pub fn peak_bin(p: radio.Peak) -> u64 {
+    if p.axes is .Some(a) && a.best < p.grid.len() { return a.best }
     let j = 0u64
     for i in 0..p.grid.len() { if p.grid[i] > p.grid[j] { j = i } }
     j
+}
+
+priv fn bin_hz(peak: radio.Peak, row: u64) -> f64 {
+    if peak.axes is .Some(a) && row < a.frequencies.len() { return a.frequencies[row] }
+    peak.first_hz+peak.step*row.to_f64()
+}
+
+priv fn bin_lag(peak: radio.Peak, col: u64) -> f64 {
+    if peak.axes is .Some(a) && col < a.lags.len() { return a.lags[col] }
+    peak.period.to_f64()*col.to_f64()/peak.columns.to_f64()
 }
 
 priv fn heat(t: f32) -> ui.Color {
@@ -141,9 +152,9 @@ priv fn heatmap(mut v: ui.View<Msg>, k: Ink, peak: radio.Peak, max: f64, index: 
             v.tris(mesh)
             for j in 0..5u64 {
                 let f = j.to_f64()*0.25
-                let hz = peak.first_hz+peak.step*f*(peak.rows-1).to_f64()
+                let hz = bin_hz(peak,(f*(peak.rows-1).to_f64()).round().to_u64())
                 text_at(mut v,fmt(hz,0),0.0,((1.0-f.to_f32())*h-6.5).clamp(0.0,h-14.0),inset-8.0,k.faint,11.0,.Right)
-                let lag = f*peak.period.to_f64()
+                let lag = if peak.axes.is_some() { bin_lag(peak,(f*(peak.columns-1).to_f64()).round().to_u64()) } else { f*peak.period.to_f64() }
                 let at = inset+(w-inset)*f.to_f32()
                 text_at(mut v,fmt(lag,0),(at-29.0).clamp(inset,w-58.0),h+5.0,58.0,k.faint,11.0,if j == 0 { .Left } else if j == 4 { .Right } else { .Center })
             }
@@ -195,7 +206,7 @@ priv fn slices(mut v: ui.View<Msg>, k: Ink, peak: radio.Peak, maximum: f64, inde
     for i in 0..peak.columns { lag.push(relative(peak.grid[row*peak.columns+i],maximum)) }
     for j in 0..peak.rows { hz.push(relative(peak.grid[j*peak.columns+col],maximum)) }
     let half = (w-16.0)*0.5
-    let ax = Axes { w: half, h: 126.0, start: 0.0, end: peak.period.to_f64()*(peak.columns-1).to_f64()/peak.columns.to_f64(),
+    let ax = Axes { w: half, h: 126.0, start: bin_lag(peak,0), end: bin_lag(peak,peak.columns-1),
         lo: -30.0, hi: 0.0, x_digits: 0, digits: 0, inset: 36.0 }
     v.row("slices",ui.Box { gap: 16.0 }) { mut v =>
         v.col("code",ui.Box { w: fixed(half), gap: 6.0 }) { mut v =>
@@ -220,7 +231,7 @@ priv fn matrix_view(mut v: ui.View<Msg>, a: Analysis, k: Ink, side: u64, peak: r
         label(mut v,"$prefix${fmt(peak.refined ?? peak.frequency,1)} Hz",k.text,12.0)
         label(mut v,"${peak.lag} ${k.t("samples","采样")}",k.text,12.0)
         v.space()
-        label(mut v,"${peak.columns} × ${peak.rows}",k.faint,11.5)
+        if !peak.grid.is_empty() { label(mut v,"${peak.columns} × ${peak.rows}",k.faint,11.5) }
     }
     if !matrix_ok(peak) {
         let note = if peak.guided { k.t("Pilot-guided reacquisition. No blind search matrix.","导频引导重捕，无盲搜矩阵。") }
@@ -232,12 +243,13 @@ priv fn matrix_view(mut v: ui.View<Msg>, a: Analysis, k: Ink, side: u64, peak: r
     let index = if a.hover is .Some(h) && h.kind == .Grid && h.side == side && !p.surface { grid_bin(peak,h.x,h.y) }
         else if p.bin is .Some(i) && i < peak.grid.len() { i } else { best }
     if p.surface { surface(mut v,k,peak,maximum,w) } else { heatmap(mut v,k,peak,maximum,index,side,w,texture) }
-    let hz = peak.first_hz+peak.step*(index/peak.columns).to_f64()
+    let hz = bin_hz(peak,index/peak.columns)
     let col = index%peak.columns
     let lag = (col*peak.period+peak.columns-1)/peak.columns
-    let stop = ((col+1)*peak.period+peak.columns-1)/peak.columns-1
+    let stop = std.num.max(1u64,((col+1)*peak.period+peak.columns-1)/peak.columns)-1
+    let readout = if peak.axes.is_some() { fmt(bin_lag(peak,col),2) } else { "$lag–$stop" }
     v.row("matrix-readout",ui.Box { h: fixed(21.0), align: .Center, gap: 9.0 }) { mut v =>
-        label(mut v,"${k.t("Grid","网格")}  ${fmt(hz,1)} Hz   ·   $lag–$stop ${k.t("samples","采样")}   ·   ${fmt(relative(peak.grid[index],maximum),2)} dB",k.text,12.0,ui.FACE_MEDIUM)
+        label(mut v,"${k.t("Grid","网格")}  ${fmt(hz,1)} Hz   ·   $readout ${k.t("samples","采样")}   ·   ${fmt(relative(peak.grid[index],maximum),2)} dB",k.text,12.0,ui.FACE_MEDIUM)
         v.space()
         label(mut v,"−30",k.faint,10.5)
         v.row("scale",ui.Box { w: fixed(96.0), h: fixed(8.0) }) { mut v =>
@@ -271,6 +283,17 @@ pub fn acquisition_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, 
         let toggle = if p.surface { k.t("Heatmap","热图") } else { k.t("Surface","曲面") }
         button(mut v,k,"mode",toggle,.Surface(side),.Normal)
         if p.prn != 0 { button(mut v,k,"best",k.t("Strongest","最强峰"),.Satellite(side,0)) }
+    }
+    if run.summary.history.is_some() && f == .L1Ca && (chosen_peak.is_none() || c.peaks[chosen_peak ?? 0].grid.is_empty()) {
+        let at = a.location.epoch+1
+        while at > 0 {
+            at -= 1
+            let .Some(mask) = a.file.marks[at].saved_grids else { continue }
+            if p.prn > 0 && (p.prn > 32 || mask&(1u64<<p.prn) == 0) { continue }
+            let t = fmt(a.file.marks[at].sample.to_f64()/s.rate(),3)
+            button(mut v,k,"saved-grid",k.t("Jump to saved grid · $t s","跳转到已保存的网格 · $t s"),.GridAt(side,at),.Normal,.Fill)
+            break
+        }
     }
     if chosen_peak is .Some(i) {
         let texture = if s.heatmaps[side].matches(a,side,i) { s.heatmaps[side] } else { Texture {} }

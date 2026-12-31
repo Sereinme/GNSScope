@@ -32,12 +32,21 @@ priv fn optional<T: std.Json>(value: Option<T>) -> str {
 
 priv fn degrees(v: Option<f64>) -> str { if v is .Some(a) { "${a/navigation.DEG}" } else { "" } }
 
+priv fn recorded(x: f64, present: bool) -> str { if present { "$x" } else { "" } }
+
 priv fn at_time(t: Option<navigation.Time>) -> str { if t is .Some(v) { "${v.week},${v.tow}" } else { "," } }
+
+pub fn csv_text(value: str) -> str {
+    if value.is_empty() { return "" }
+    let escaped = value.replace("\"","\"\"")
+    "\"$escaped\""
+}
 
 priv fn common(run: Run, e: receiver.Epoch) -> str {
     let c = run.config
     let check = if c.family == .L5 { policy(e.policy) } else { "" }
-    "${run.id},${c.family.id()},${e.sample},${e.sample.to_f64()/c.rate.to_f64()},$check,${e.research_only}"
+    let origin = if run.summary.history is .Some(h) { "${h.id},${h.version},${h.simulated}" } else { ",," }
+    "${run.id},${c.family.id()},${e.sample},${e.sample.to_f64()/c.rate.to_f64()},$check,${e.research_only},$origin,${e.pvt_due ?? true}"
 }
 
 priv fn header_line(mode: Table) -> str {
@@ -45,13 +54,18 @@ priv fn header_line(mode: Table) -> str {
     let suffix = match mode {
         .Observations => "satellite,data_state,data_segment,pilot_state,pilot_segment,component,cn0_dbhz,doppler_hz,code_error_chips,pll_cycles,lock,secondary,frames,healthy,l5_healthy,l1_healthy,range_status,used,pseudorange_m,sigma_m,residual_m,velocity_residual_mps,az_deg,el_deg,ionosphere_m,troposphere_m,tx_week,tx_sow,x_m,y_m,z_m,clock_s,data_profile,pilot_profile,data_step_chips,pilot_step_chips",
         .Solutions => "locked,available,used,receiver_sow,system_week,system_sow,gps_week,gps_sow,gps_week_mod_1024,week_conflict,utc,selected,x_m,y_m,z_m,lat_deg,lon_deg,height_m,clock_s,rms_m,sigma_m,gdop,pdop,hdop,vdop,tdop,ve_mps,vn_mps,vu_mps,clock_drift,velocity_rms_mps,raw_x_m,raw_y_m,raw_z_m,smoothed_x_m,smoothed_y_m,smoothed_z_m,kalman_x_m,kalman_y_m,kalman_z_m",
-        .Events => "event_sample,satellite,component,segment,kind,doppler_hz,message_id",
+        .Events => "event_sample,satellite,component,segment,kind,doppler_hz,message_id,decision_sample_exclusive,delay_samples,ratio,detail",
         .Frames => "satellite,component,segment,start_sample,decision_sample_exclusive,message_id,page,week,tow,healthy,l1_healthy,corrected,inverted,bits",
         .Symbols => "satellite,component,segment,start_sample,index,soft",
         .Acquisition => "satellite,component,start_sample,period_samples,lag_samples,doppler_hz,refined_hz,peak_to_mean,distinct,detected,guided,cancelled_source,secondary,grid_columns,grid_rows",
         .Jsonl => "",
     }
-    "run_id,signal,sample,elapsed_s,l5_health_policy,research_only,$suffix\n"
+    let extra = match mode {
+        .Solutions => ",speed_mps,retained_age_ms,horizontal_sigma_m,vertical_sigma_m,raw_status,smoothed_status,kalman_status,recorded_status",
+        .Observations => ",cl_phase,ratio,soft,ephemeris,toe_s,iodc,iode,toi,frame_start_sample,symbol_sample",
+        .Acquisition => ",scans", _ => "",
+    }
+    "run_id,signal,sample,elapsed_s,l5_health_policy,research_only,rune_id,rune_version,simulated,pvt_due,$suffix$extra\n"
 }
 
 priv fn coordinates(fix: Option<navigation.Fix>) -> str {
@@ -61,6 +75,11 @@ priv fn coordinates(fix: Option<navigation.Fix>) -> str {
 priv fn solution_line(e: receiver.Epoch) -> str {
     let c = e.candidates
     let t = if e.gps is .Some(g) { g.utc() } else { "" }
+    let notes = ",,,"
+    if e.recorded_pvt is .Some(x) {
+        if !x.utc.is_empty() && !e.week_conflict { t = csv_text(x.utc) }
+        notes = "${csv_text(x.raw)},${csv_text(x.smoothed)},${csv_text(x.kalman)},${csv_text(x.status)}"
+    }
     let time = "${optional(e.receiver_tow)},${at_time(e.system)},${at_time(e.gps)},${optional(e.short_week)},${e.week_conflict},$t,${optional(c.selected)}"
     let result = ",,,,,,,,,,,,,,,,,,"
     let used = 0u64
@@ -68,14 +87,19 @@ priv fn solution_line(e: receiver.Epoch) -> str {
         used = f.count
         let g = f.llh
         let d = f.dop
+        let q = f.fields()
         let speed = ",,,,"
         if f.velocity is .Some(v) {
             let a = g.enu(v.ecef)
-            speed = "${a.x},${a.y},${a.z},${v.drift},${v.rms}"
+            speed = "${a.x},${a.y},${a.z},${v.drift},${recorded(v.rms,q.velocity_rms)}"
         }
-        result = "${coordinates(c.choice())},${g.lat/navigation.DEG},${g.lon/navigation.DEG},${g.height},${f.bias},${f.rms},${f.sigma},${d.gdop},${d.pdop},${d.hdop},${d.vdop},${d.tdop},$speed"
+        let accuracy = "${recorded(f.bias,q.bias)},${recorded(f.rms,q.rms)},${recorded(f.sigma,q.sigma)}"
+        let dop = "${recorded(d.gdop,q.gdop)},${recorded(d.pdop,q.pdop)},${recorded(d.hdop,q.hdop)},${recorded(d.vdop,q.vdop)},${recorded(d.tdop,q.gdop && q.pdop)}"
+        result = "${coordinates(c.choice())},${g.lat/navigation.DEG},${g.lon/navigation.DEG},${g.height},$accuracy,$dop,$speed"
     }
-    "${e.locks},${e.ranges},$used,$time,$result,${coordinates(c.raw)},${coordinates(c.smoothed)},${coordinates(c.kalman)}"
+    let scalar = if c.choice() is .Some(f) { optional(f.speed()) } else { "" }
+    let sigma = if c.choice() is .Some(f) { "${optional(f.fields().horizontal_sigma)},${optional(f.fields().vertical_sigma)}" } else { "," }
+    "${e.locks},${e.ranges},$used,$time,$result,${coordinates(c.raw)},${coordinates(c.smoothed)},${coordinates(c.kalman)},$scalar,${optional(e.held_age_ms)},$sigma,$notes"
 }
 
 priv fn profile(c: receiver.Component) -> str {
@@ -97,10 +121,13 @@ priv fn observation_line(f: radio.Family, r: receiver.Row) -> str {
     }
     let data_step = if r.data.profile.is_empty() { "" } else { "${r.data.profile_step}" }
     let part = if r.source is .Some(k) { component(k) } else { "" }
-    let lock = ",,,,,"
+    let lock = ",${optional(r.doppler)},,,,"
+    let start = ""
     if r.reading() is .Some(v) {
         let freq = r.doppler ?? v.hz
-        lock = "${v.cn0},$freq,${v.error},${v.pll},${v.lock},${optional(v.secondary)}"
+        let q = v.fields()
+        if q.origin { start = "${v.origin}" }
+        lock = "${recorded(v.cn0,q.cn0)},$freq,${recorded(v.error,q.dll)},${recorded(v.pll,q.pll)},${recorded(v.lock,q.lock)},${optional(v.secondary)}"
     }
     let pos = ",,,"
     if r.satellite is .Some(s) { pos = "${s.position.x},${s.position.y},${s.position.z},${s.clock}" }
@@ -108,7 +135,11 @@ priv fn observation_line(f: radio.Family, r: receiver.Row) -> str {
     let state = "${f.sv(r.prn)},${name(r.data.state)},${r.data.segment},$pilot,$part,$lock,${r.frames}"
     let health = "${optional(r.health)},$l5,${optional(r.l1_healthy)},${name(r.status)},${r.used}"
     let range = "${optional(r.range)},${optional(r.sigma)},${optional(r.residual)},${optional(r.velocity_residual)},${degrees(r.az)},${degrees(r.el)},${optional(r.ionosphere)},${optional(r.troposphere)}"
-    "$state,$health,$range,${at_time(r.transmit)},$pos,${profile(r.data)},$pilot_grid,$data_step,$pilot_step"
+    let meta = ",,,,,,"
+    if r.recorded is .Some(x) {
+        meta = "${optional(x.ratio)},${optional(x.soft)},${optional(x.ephemeris)},${optional(x.toe)},${optional(x.iodc)},${optional(x.iode)},${optional(x.toi)}"
+    } else if r.orbit is .Some(o) { meta = ",,true,${o.toe},${o.iodc},${o.iode}," }
+    "$state,$health,$range,${at_time(r.transmit)},$pos,${profile(r.data)},$pilot_grid,$data_step,$pilot_step,${optional(r.cl_phase())},$meta,${optional(r.frame_origin)},$start"
 }
 
 pub fn rows_for(run: Run, e: receiver.Epoch, mode: Table) -> str {
@@ -121,7 +152,13 @@ pub fn rows_for(run: Run, e: receiver.Epoch, mode: Table) -> str {
         .Observations => for row in e.rows { out.push_line("$prefix,${observation_line(f,row)}") },
         .Frames => for frame in e.frames {
             let m = frame.message
-            out.push_line("$prefix,${f.sv(frame.key.prn)},${component(frame.key.part)},${frame.segment},${frame.origin},${frame.end},${m.id},${m.page},${optional(m.week)},${m.anchor.tow},${optional(m.healthy)},${optional(m.l1_healthy)},${m.corrected},${m.inverted},${frame.bits}")
+            // The L5 event stream records publication time and decoded bits,
+            // but omits the exact decision edge, polarity and correction count.
+            let imported = frame.publication_only || run.summary.history.is_some()
+            let end = if imported { "" } else { "${frame.end}" }
+            let page = if imported { "" } else { "${m.page}" }
+            let flags = if imported { "," } else { "${m.corrected},${m.inverted}" }
+            out.push_line("$prefix,${f.sv(frame.key.prn)},${component(frame.key.part)},${frame.segment},${frame.origin},$end,${m.id},$page,${optional(m.week)},${m.anchor.tow},${optional(m.healthy)},${optional(m.l1_healthy)},$flags,${frame.bits}")
         },
         .Symbols => for x in e.symbols {
             out.push_line("$prefix,${f.sv(x.key.prn)},${component(x.key.part)},${x.segment},${x.origin},${x.index},${x.soft}")
@@ -129,10 +166,12 @@ pub fn rows_for(run: Run, e: receiver.Epoch, mode: Table) -> str {
         .Events => for a in e.events {
             let who = if a.key is .Some(k) { "${f.sv(k.prn)},${component(k.part)}" } else { "," }
             let id = if a.message is .Some(m) { "${m.id}" } else { "" }
-            out.push_line("$prefix,${a.sample},$who,${a.segment},${name(a.kind)},${optional(a.frequency)},$id")
+            let description = if a.detail is .Some(line) { csv_text(line) } else { "" }
+            out.push_line("$prefix,${a.sample},$who,${a.segment},${name(a.kind)},${optional(a.frequency)},$id,${optional(a.decision)},${optional(a.delay)},${optional(a.ratio)},$description")
         },
         .Acquisition => for p in e.peaks {
-            out.push_line("$prefix,${f.sv(p.key.prn)},${component(p.key.part)},${p.sample},${p.period},${p.lag},${p.frequency},${optional(p.refined)},${p.ratio},${p.distinct},${p.detected},${p.guided},${optional(p.cancelled_source)},${optional(p.secondary)},${p.columns},${p.rows}")
+            let distinct = if run.summary.history.is_some() { "" } else { "${p.distinct}" }
+            out.push_line("$prefix,${f.sv(p.key.prn)},${component(p.key.part)},${p.sample},${p.period},${p.lag},${p.frequency},${optional(p.refined)},${p.ratio},$distinct,${p.detected},${p.guided},${optional(p.cancelled_source)},${optional(p.secondary)},${p.columns},${p.rows},${p.scans ?? 1}")
         },
         .Jsonl => (),
     }
@@ -158,14 +197,19 @@ pub fn publish(path: str, stream: |std.os.Fd| -> () fails E) needs { std.sys.Fs 
 pub fn export_run(run: Run, replay: Replay, mode: Table, path: str, cancel: std.sync.Atomic<bool>)
     needs { std.sys.Fs } fails { receiver.Error } {
     if run.phase != .Complete || replay.id != run.id || replay.phase != .Complete { fail .Invalid("Select a completed run") }
+    if mode is .Frames | .Symbols && run.summary.history is .Some(h) && h.version == 0 {
+        fail .Invalid("The original snapshot did not retain the raw payloads")
+    }
     let input = replay.open()?
     defer std.sys.Fs.close_quiet(move input)
     publish(path) { output =>
         write(output,header_line(mode))?
+        let digest = std.crypto.Sha256.new()
         for m in replay.marks {
             if cancel.load(.Acquire) { fail .Cancelled }
-            let e = m.read(input)?
+            let e = m.checked(input,replay.total,mut digest)?
             write(output,rows_for(run,e,mode))?
         }
+        if cancel.load(.Acquire) { fail .Cancelled }
     }?
 }

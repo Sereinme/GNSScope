@@ -13,14 +13,21 @@ pub fn selected(m: library.Mark) -> Option<library.TrackFix> {
 }
 
 pub fn fix_detail(mut v: ui.View<Msg>, k: Ink, e: receiver.Epoch, family: radio.Family) {
-    let .Some(fix) = e.candidates.choice() else {
+    let choice = e.candidates.choice()
+    if choice.is_none() { choice = e.held_fix }
+    let .Some(fix) = choice else {
+        if e.pvt_due == .Some(false) {
+            no_data(mut v,k,"no-pvt",k.t("Tracking snapshot between PVT epochs","跟踪快照，当前采样点未发布定位解"),70.0)
+            return
+        }
         let text = if e.ranges == 0 { k.t("No qualified ranges at this epoch","当前历元没有合格伪距") }
             else { k.t("No position solution at this epoch","当前历元无定位解") }
         no_data(mut v,k,"no-fix",text,70.0)
         return
     }
     let g = fix.llh
-    let method = candidate_name(k,e.candidates.selected ?? .Raw)
+    let method = if e.held_fix.is_some() { "${k.t("Last fix · age","上次定位 · 解龄")} ${show_val(e.held_age_ms)} ms" }
+        else { candidate_name(k,e.candidates.selected ?? .Raw) }
     heading(mut v,k,k.t("Solution","定位解"),"$method   ·   ${fix.count} SV")
     pair(mut v,k,k.t("Latitude","纬度"),"${fmt(g.lat/navigation.DEG,8)}°",true)
     pair(mut v,k,k.t("Longitude","经度"),"${fmt(g.lon/navigation.DEG,8)}°",true)
@@ -30,10 +37,15 @@ pub fn fix_detail(mut v: ui.View<Msg>, k: Ink, e: receiver.Epoch, family: radio.
         pair(mut v,k,k.t("Speed","速度"),"${fmt(vel.ecef.norm(),3)} m/s")
         pair(mut v,k,"E / N / U · m/s","${fmt(v_enu.x,3)}   ${fmt(v_enu.y,3)}   ${fmt(v_enu.z,3)}")
         pair(mut v,k,k.t("Clock drift","钟漂"),"${fmt(vel.drift*1e9,3)} ns/s")
+    } else if fix.speed() is .Some(speed) { pair(mut v,k,k.t("Speed","速度"),"${fmt(speed,3)} m/s") }
+    let q = fix.fields()
+    if q.bias { pair(mut v,k,k.t("Clock bias","钟差"),"${fmt(fix.bias*1e6,4)} µs") }
+    if q.rms { pair(mut v,k,"RMS","${fmt(fix.rms,3)} m") }
+    if q.horizontal_sigma.is_some() || q.vertical_sigma.is_some() {
+        pair(mut v,k,k.t("Horizontal / vertical σ · m","水平 / 垂直 σ · m"),"${opt(q.horizontal_sigma,3)}   /   ${opt(q.vertical_sigma,3)}")
     }
-    pair(mut v,k,k.t("Clock bias","钟差"),"${fmt(fix.bias*1e6,4)} µs")
-    pair(mut v,k,"RMS","${fmt(fix.rms,3)} m")
-    pair(mut v,k,"PDOP / HDOP / VDOP","${fmt(fix.dop.pdop,2)}   ${fmt(fix.dop.hdop,2)}   ${fmt(fix.dop.vdop,2)}")
+    if q.pdop && q.hdop && q.vdop { pair(mut v,k,"PDOP / HDOP / VDOP","${fmt(fix.dop.pdop,2)}   ${fmt(fix.dop.hdop,2)}   ${fmt(fix.dop.vdop,2)}") }
+    else if q.pdop { pair(mut v,k,"PDOP",fmt(fix.dop.pdop,2)) }
     fix_time(mut v,k,e,family)
 }
 
@@ -114,6 +126,7 @@ priv fn solution_chart(mut v: ui.View<Msg>, k: Ink, a: Analysis, rate: f64, side
         a.paint_cursor(mut v,k,side,ax,rate)
         let line = Polyline { color: k.accent, width: 1.65 }
         for j in lo..hi {
+            if a.file.marks[j].pvt_due == .Some(false) { continue }
             if points[j-lo] is .Some(y) { line.add(ax.x(a.file.marks[j].sample.to_f64()/rate),ax.y(y)) }
             else { line.break_line() }
         }
@@ -162,6 +175,7 @@ pub fn path_chart(mut v: ui.View<Msg>, k: Ink, a: Analysis, w: f32, h: f32, all:
             let path = Polyline { color: color.with_alpha(0.88), width: 1.55 }
             for j in lo..hi {
                 let m = a.file.marks[j]
+                if m.pvt_due == .Some(false) { continue }
                 let value = if all { m.solution(c) } else { selected(m) }
                 let .Some(t) = value else { path.break_line(); continue }
                 let enu = geo.enu(t.xyz.sub(origin))
@@ -228,7 +242,7 @@ pub fn position_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, sid
     if w >= 630.0 {
         v.row("spatial",ui.Box { gap: 12.0 }) { mut v =>
             path_chart(mut v,k,a,w*0.66-12.0,248.0,false)
-            if e.candidates.choice().is_some() { sky_view(mut v,k,e,p,run.config.family,w*0.34,248.0) }
+            if e.candidates.choice().is_some() || e.held_fix.is_some() { sky_view(mut v,k,e,p,run.config.family,w*0.34,248.0) }
         }
     } else { path_chart(mut v,k,a,w,215.0,false) }
     metric_bar(mut v,k,p,side,[.Position,.Velocity,.Clock,.Rms,.Pdop],metric)

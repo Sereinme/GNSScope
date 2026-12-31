@@ -1,0 +1,243 @@
+namespace history
+
+priv fn candidate(kind: str) -> navigation.Candidate {
+    match kind { "Kalman" => .Kalman, "Smoothed" | "Hatch" => .Smoothed, _ => .Raw }
+}
+
+priv fn saved_fix(p: std.json.DocNode, mask: u64, final_fix: bool) -> navigation.Fix fails { receiver.Error } {
+    let g = navigation.Geodetic { lat: 0.0, lon: 0.0, height: 0.0 }
+    if final_fix {
+        g.lat = num(p,"latitude_deg")?*navigation.DEG; g.lon = num(p,"longitude_deg")?*navigation.DEG; g.height = num(p,"altitude_m")?
+    } else if present(p,"geodetic") {
+        let llh = point(p,"geodetic")?
+        g.lat = llh.x*navigation.DEG; g.lon = llh.y*navigation.DEG; g.height = llh.z
+    } else { g = point(p,"ecef")?.geodetic() }
+    if g.lat.abs() > navigation.PI/2.0 || g.lon.abs() > navigation.PI { fail .Archive("Invalid L1 C/A position") }
+    let xyz = if present(p,"ecef") { point(p,"ecef")? } else { g.ecef() }
+    let fields = navigation.FixFields { scalar_speed: maybe(p,"speed_mps")?, bias: present(p,"clock_bias_s"),
+        rms: present(p,"residual_rms_m"), gdop: false, pdop: present(p,"pdop"), hdop: present(p,"hdop"), vdop: present(p,"vdop"),
+        sigma: false, velocity_rms: false, horizontal_sigma: maybe(p,"horizontal_sigma_m")?, vertical_sigma: maybe(p,"vertical_sigma_m")? }
+    let d = navigation.Dilution { gdop: 0.0, pdop: maybe(p,"pdop")? ?? 0.0, hdop: maybe(p,"hdop")? ?? 0.0,
+        vdop: maybe(p,"vdop")? ?? 0.0, tdop: 0.0 }
+    navigation.Fix { ecef: xyz, llh: g, bias: maybe(p,"clock_bias_s")? ?? 0.0, count: uint(p,"used")?,
+        rms: maybe(p,"residual_rms_m")? ?? 0.0, dop: d, sigma: 0.0, used: mask, reported: .Some(fields) }
+}
+
+priv fn save_candidate(mut e: receiver.Epoch, kind: navigation.Candidate, f: navigation.Fix) {
+    match kind { .Raw => e.candidates.raw = .Some(f), .Smoothed => e.candidates.smoothed = .Some(f), .Kalman => e.candidates.kalman = .Some(f) }
+}
+
+priv fn pvt(mut e: receiver.Epoch, t: std.json.DocNode) fails { receiver.Error } {
+    if !(e.pvt_due ?? false) {
+        if present(t,"position") {
+            let p = field(t,"position")?
+            e.held_fix = .Some(saved_fix(p,0,true)?)
+            e.held_age_ms = opt_uint(p,"age_ms")?
+            if e.held_age_ms.is_none() { e.held_age_ms = opt_uint(t,"pvt_age_ms")? }
+        }
+        return
+    }
+    let mask = 0u64
+    if present(t,"residuals") {
+        let list = array(t,"residuals")?; let iter = list.elems()
+        while iter.next(list) is .Some(v) {
+            let .Some(i) = e.row(uint(v,"prn")?) else { continue }
+            let used = flag(v,"used")? && !(opt_flag(v,"excluded")? ?? false) && present(t,"position")
+            e.rows[i].residual = maybe(v,"residual_m")?; e.rows[i].sigma = maybe(v,"sigma_m")?
+            e.rows[i].used = used
+        }
+    }
+    for r in e.rows { if r.used { mask |= navigation.bit(r.prn) } }
+    let selected: Option<navigation.Candidate> = .None
+    let saved = receiver.RecordedPvt {}
+    if present(t,"candidates") {
+        let list = array(t,"candidates")?; let iter = list.elems()
+        while iter.next(list) is .Some(x) {
+            let name = text(x,"kind")?
+            if !(name is "Raw" | "Smoothed" | "Hatch" | "Kalman") { fail .Archive("Unknown PVT candidate") }
+            let kind = candidate(name)
+            let status = text(x,"status")?
+            let picked = flag(x,"selected")?
+            if !saved.disposition(kind).is_empty() || status.is_empty() || status.len() > 96 ||
+                (picked && (selected.is_some() || !present(t,"position") || !flag(x,"converged")?)) { fail .Archive("Inconsistent Rune PVT candidates") }
+            match kind { .Raw => saved.raw = status, .Smoothed => saved.smoothed = status, .Kalman => saved.kalman = status }
+            if picked { selected = .Some(kind) }
+            if !present(x,"ecef") || !flag(x,"converged")? { continue }
+            save_candidate(mut e,kind,saved_fix(x,mask,false)?)
+        }
+    }
+    if !present(t,"position") { e.recorded_pvt = .Some(move saved); return }
+    let p = field(t,"position")?
+    if present(p,"utc") { saved.utc = text(p,"utc")? }
+    saved.status = text(p,"kind")?
+    let method = selected ?? candidate(saved.status)
+    e.recorded_pvt = .Some(move saved)
+    let fix = saved_fix(p,mask,true)?
+    save_candidate(mut e,method,fix); e.candidates.selected = .Some(method)
+    e.week_conflict = opt_flag(p,"week_conflict")? ?? false
+    if opt_uint(p,"gps_week_mod_1024")? is .Some(n) {
+        if n >= 1024 { fail .Archive("Invalid GPS short week") }
+        e.short_week = .Some(n.to_i64())
+    }
+    if maybe(p,"gps_time")? is .Some(sow) && !e.week_conflict {
+        if sow < 0.0 || sow >= navigation.WEEK { fail .Archive("Invalid GPS seconds of week") }
+        e.tow = .Some(sow)
+        if opt_uint(p,"gps_week")? is .Some(w) {
+            if w > 65535 || (e.short_week.is_some() && e.short_week != .Some((w%1024).to_i64())) { fail .Archive("Inconsistent GPS week") }
+            e.gps = .Some(navigation.Time { week: w.to_i64(), tow: sow }); e.system = e.gps
+        }
+    }
+}
+
+priv fn tracks(mut e: receiver.Epoch, t: std.json.DocNode) fails { receiver.Error } {
+    if !present(t,"tracks") { return }
+    let list = array(t,"tracks")?; let iter = list.elems()
+    while iter.next(list) is .Some(v) {
+        let .Some(i) = e.row(uint(v,"prn")?) else { continue }
+        let .Some(d) = e.rows[i].data.reading else { continue }
+        d.code = num(v,"code_phase_chips")?; d.error = num(v,"dll_error")?; d.lock = num(v,"pll_lock")?
+        let z = array(v,"prompt")?
+        d.early.i = num(v,"early")?; d.late.i = num(v,"late")?
+        d.prompt = radio.IQ { i: val(element(z,0)?)?, q: val(element(z,1)?)? }
+        d.reported = .Some(receiver.Reported { cn0: d.fields().cn0, origin: false, pll: false })
+        e.rows[i].data.reading = .Some(d)
+        if present(v,"profile") {
+            let a = field(v,"profile")?
+            if !present(a,"iq") { continue }
+            let points = array(a,"iq")?
+            if points.len() > 121 || points.len()%2 != 1 { continue }
+            let step = if text(a,"grid")? is "fine" | "wide_fine" { 0.05f64 } else { 0.1f64 }
+            e.rows[i].data.profile_step = step
+            let taps = points.elems()
+            while taps.next(points) is .Some(pair) {
+                e.rows[i].data.profile.push(radio.IQ { i: val(element(pair,0)?)?, q: val(element(pair,1)?)? })
+            }
+        }
+    }
+}
+
+priv fn navigation_state(mut e: receiver.Epoch, t: std.json.DocNode) fails { receiver.Error } {
+    if !present(t,"nav") { return }
+    let list = array(t,"nav")?; let iter = list.elems()
+    while iter.next(list) is .Some(x) {
+        let .Some(i) = e.row(uint(x,"prn")?) else { continue }
+        e.rows[i].frames = opt_uint(x,"subframes")? ?? 0
+        let saved = receiver.RecordedNav { age_ms: opt_uint(x,"age_ms")?, bit_sync: opt_uint(x,"bit_sync")?,
+            ephemeris: .Some(present(x,"ephemeris")) }
+        if e.rows[i].recorded is .Some(record) { saved.channel = record.channel.clone() }
+        if present(x,"symbols") {
+            let a = array(x,"symbols")?; let values = a.elems()
+            while values.next(a) is .Some(v) {
+                let symbol = v.as_i64() ?? 128
+                if symbol < -128 || symbol > 127 { fail .Archive("Invalid L1 C/A navigation symbol") }
+                saved.recent_symbols.push(symbol)
+            }
+        }
+        if present(x,"ephemeris") {
+            let ep = field(x,"ephemeris")?
+            saved.toe = maybe(ep,"toe")?; saved.iode = opt_uint(ep,"iode")?; saved.iodc = opt_uint(ep,"iodc")?
+            if opt_uint(ep,"week")? is .Some(w) && w <= 65535 { e.rows[i].week = .Some(w.to_i64()) }
+            if opt_uint(ep,"health")? is .Some(h) { e.rows[i].health = .Some(h == 0) }
+            e.rows[i].ura = opt_uint(ep,"accuracy")?
+        }
+        e.rows[i].recorded = .Some(move saved)
+        if opt_uint(x,"last_subframe")? is .Some(id) && maybe(x,"tow_sow")? is .Some(tow) {
+            e.rows[i].message = .Some(navigation.Message { id, anchor: navigation.Anchor { index: 0, tow }, healthy: e.rows[i].health, week: e.rows[i].week })
+        }
+    }
+}
+
+priv fn log_events(mut d: Decoder, mut e: receiver.Epoch, t: std.json.DocNode) fails { receiver.Error } {
+    if !present(t,"events") { return }
+    let list = array(t,"events")?; let iter = list.elems()
+    while iter.next(list) is .Some(x) {
+        let .Some(line) = x.as_str() else { fail .Archive("Expected a Rune event description") }
+        if line.len() > 4096 { fail .Archive("Rune event description exceeds the limit") }
+        let parts = line.split(" ")
+        if parts.is_empty() { continue }
+        let prn = 0u64
+        for token in parts {
+            if (try token.strip_prefix("G")) is .Ok(p) { prn = std.num.parse_u64(p) ?? 0; break }
+        }
+        if prn > 32 { prn = 0 }
+        let detail = if parts.len() > 2 { parts[2].clone() } else { "" }
+        let kind: receiver.Kind = match parts[0] {
+            "TRK" => if detail == "weak" { .Weak } else if detail == "start" { .Acquired } else if detail == "recovered" { .Recovered } else if detail == "locked" { .Locked } else { .Note },
+            "ACQ" => .Acquired, "LOSS" => .Loss, "NAV" => .Message, "REACQ" => .Recovered, "FIX" => .Fix,
+            _ => .Note,
+        }
+        if prn != 0 && (kind == .Loss || parts[0] == "REACQ" || detail == "start") { d.log.segment[prn] += 1 }
+        let key: Option<radio.Key> = if prn == 0 { .None } else { .Some(radio.Key { part: .Ca, prn }) }
+        e.events.push(receiver.Event { sample: e.sample, kind, key, segment: d.log.segment[prn], detail: .Some(move line) })
+    }
+}
+
+priv fn diagnostics(mut e: receiver.Epoch, t: std.json.DocNode) fails { receiver.Error } {
+    if present(t,"iq") {
+        let x = field(t,"iq")?
+        let iq = std.json.decode<receiver.IqStats>(x.encode()) catch { _ => fail .Archive("Invalid Rune IQ statistics") }
+        if iq.samples == 0 || iq.hist_i.len() != 24 || (!iq.hist_q.is_empty() && iq.hist_q.len() != 24) ||
+            iq.clipped < 0.0 || iq.clipped > 1.0 || iq.correlation.abs() > 1.0 || iq.peak < 0.0 ||
+            iq.rms_i < 0.0 || iq.rms_q < 0.0 { fail .Archive("Inconsistent Rune IQ statistics") }
+        for value in iq.hist_i { if value > 1000 { fail .Archive("Invalid I histogram") } }
+        for value in iq.hist_q { if value > 1000 { fail .Archive("Invalid Q histogram") } }
+        e.iq = .Some(move iq)
+    }
+    if present(t,"nav_global") {
+        let x = field(t,"nav_global")?
+        let nav = std.json.decode<receiver.NavGlobal>(x.encode()) catch { _ => fail .Archive("Invalid Rune navigation summary") }
+        e.nav_global = .Some(move nav)
+    }
+}
+
+pub fn l1ca(mut d: Decoder, s: Snapshot, v: std.json.DocNode) -> receiver.Epoch fails { receiver.Error } {
+    let start = uint(v,"start_sample")?; let count = uint(v,"samples")?
+    if count == 0 || start > s.extent || count > s.extent-start { fail .Archive("L1 C/A epoch outside the recording") }
+    let e = receiver.Epoch { sample: start, total: s.extent, pvt_due: .Some(false), rms_dbfs: maybe(v,"rms_dbfs")? }
+    if present(v,"spectrum_dbfs") {
+        let series = array(v,"spectrum_dbfs")?
+        let it = series.elems()
+        while it.next(series) is .Some(x) { e.spectrum.push(val(x)?) }
+    }
+    if !present(v,"telemetry") { return move e }
+    let t = field(v,"telemetry")?
+    diagnostics(mut e,t)?
+    let age: Option<u64> = .None
+    if present(t,"position") { age = opt_uint(field(t,"position")?,"age_ms")? }
+    let due = (opt_uint(t,"pvt_age_ms")? ?? (age ?? 1)) == 0 && (age ?? 0) == 0
+    e.pvt_due = .Some(due)
+    log_events(mut d,mut e,t)?
+    if present(t,"satellites") {
+        let list = array(t,"satellites")?; let iter = list.elems()
+        while iter.next(list) is .Some(x) {
+            let prn = uint(x,"prn")?
+            if prn == 0 || prn > 32 || e.row(prn).is_some() { fail .Archive("Unexpected GPS satellite in L1 C/A run") }
+            let state: receiver.State = match text(x,"channel")? {
+                "Healthy" => .Locked, "Suspect" => .Weak, "Lost" => .Lost, "Reacquiring" => .Reacquiring,
+                "Tracking" | "Acquiring" => .Trial, "Searching" => .Search, _ => fail .Archive("Unknown L1 C/A channel state"),
+            }
+            let data = receiver.Component { key: radio.Key { part: .Ca, prn }, state, segment: d.log.segment[prn] }
+            let row = receiver.Row { prn, data: move data, doppler: maybe(x,"doppler")?, status: if state == .Locked { .NotSampled } else { .NoLock } }
+            row.recorded = .Some(receiver.RecordedNav { channel: .Some(text(x,"channel")?) })
+            if row.doppler is .Some(hz) {
+                let level = maybe(x,"cn0")?
+                let read = measurement(start+count,0.0,level ?? 0.0,hz)
+                read.reported = .Some(receiver.Reported { cn0: level.is_some(), origin: false, ..read.fields() })
+                row.data.reading = .Some(read)
+            }
+            if due {
+                row.range = maybe(x,"pseudorange")?
+                if row.range.is_some() { row.source = .Some(.Ca); row.status = .Available }
+            }
+            if present(x,"angles") {
+                let angles = field(x,"angles")?
+                row.az = .Some(num(angles,"azimuth_deg")?*navigation.DEG); row.el = .Some(num(angles,"elevation_deg")?*navigation.DEG)
+                row.used = due && present(t,"position") && flag(angles,"used")?
+            }
+            e.rows.push(move row)
+        }
+    }
+    tracks(mut e,t)?; navigation_state(mut e,t)?; pvt(mut e,t)?
+    acquisitions(mut e,t,s.item.config.rate,mut d.remaining)?
+    move e
+}

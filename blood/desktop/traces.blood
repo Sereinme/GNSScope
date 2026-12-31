@@ -2,6 +2,8 @@ namespace gnsscope
 
 pub fn measure(t: library.Trace, metric: Chart) -> Option<f64> {
     if t.weak && metric != .Strength { return .None }
+    if t.reported is .Some(f) && ((metric == .Strength && !f.cn0) || (metric == .Error && !f.dll) ||
+        (metric == .Phase && !f.pll) || (metric == .Code && !f.code) || (metric == .Lock && !f.lock)) { return .None }
     match metric {
         .Strength => .Some(t.cn0), .Error => .Some(t.dll), .Phase => .Some(t.pll),
         .Range => t.range, .Frequency => .Some(t.hz), .Residual => t.residual,
@@ -118,6 +120,7 @@ pub fn traces(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, side: 
         let segment = Vec.filled(64,0u64)
         let next = Vec.filled(64,0u64)
         let part = Vec.filled(64,radio.Part.Ca)
+        let step = 0u64
         for i in 0..64u64 {
             let focus = i == prn && (p.prn > 0 || p.single)
             let alpha: f32 = if p.prn == 0 || focus { 0.93 } else { 0.40 }
@@ -125,14 +128,16 @@ pub fn traces(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, side: 
         }
         for j in lo..hi {
             let m = a.file.marks[j]
+            if run.config.family == .L1Ca && m.pvt_due == .Some(false) && metric is .Range | .Sigma | .Residual { continue }
+            step += 1
             let .Some(rows) = m.traces else { continue }
             let x = ax.x(m.sample.to_f64()/rate)
             for t in rows {
                 let i = t.prn
                 if i >= 64 || !p.shows(i,prn) { continue }
                 let .Some(y) = measure(t,metric) else { continue }
-                if next[i] != j || segment[i] != t.segment || part[i] != t.part { lines[i].break_line() }
-                segment[i] = t.segment; next[i] = j+1; part[i] = t.part
+                if next[i] != step || segment[i] != t.segment || part[i] != t.part { lines[i].break_line() }
+                segment[i] = t.segment; next[i] = step+1; part[i] = t.part
                 lines[i].add(x,ax.y(y))
             }
         }

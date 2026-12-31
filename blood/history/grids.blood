@@ -1,0 +1,73 @@
+namespace history
+
+priv fn word(bytes: [u8], at: u64) -> u64 { std.bytes.load_u32_le(bytes,at).to_u64() }
+priv fn power(bytes: [u8], at: u64) -> f64 { std.f32.from_bits(std.bytes.load_u32_le(bytes,at)).to_f64() }
+
+// The optional Rune grid contains nonuniform coordinates close to the
+// maximum. A damaged, duplicated or unrelated grid never hides its scan.
+priv fn attach(mut peaks: Vec<radio.Peak>, simulated: bool, raw: [u8], rate: u64) -> bool {
+    if raw.len() > 906699 { return false }
+    let bytes = std.enc.base64_decode_vec(raw,.UrlNoPad) catch { _ => return false }
+    if bytes.len() < 24 || bytes[0] != 1 || bytes[1] == 0 || bytes[1] > 32 || bytes[2] > 1 || (bytes[2] == 1) != simulated || bytes[3] != 0 { return false }
+    let t = word(bytes,4)*(rate/1000)
+    let rows = word(bytes,8); let cols = word(bytes,12)
+    let r = word(bytes,16); let c = word(bytes,20)
+    if rows == 0 || cols == 0 || rows > 170000 || cols > 170000 || r >= rows || c >= cols { return false }
+    let len = rows+cols+rows*cols
+    if len > 170000 || bytes.len() != 24+4*len { return false }
+    let found: Option<u64> = .None
+    for j in 0..peaks.len() {
+        if peaks[j].key.prn != bytes[1].to_u64() || peaks[j].sample != t { continue }
+        if found.is_some() || !peaks[j].grid.is_empty() { return false }
+        found = .Some(j)
+    }
+    let .Some(index) = found else { return false }
+    let axes = radio.GridAxes { lags: [], frequencies: [], best: r*cols+c }
+    for j in 0..rows {
+        let hz = power(bytes,24+4*j)
+        if !hz.is_finite() || (j > 0 && hz <= axes.frequencies[j-1]) { return false }
+        axes.frequencies.push(hz)
+    }
+    for j in 0..cols {
+        let chips = power(bytes,24+4*(rows+j))
+        let lag = chips*(rate/1000).to_f64()/1023.0
+        if !chips.is_finite() || chips < 0.0 || chips >= 1023.0 || (j > 0 && lag <= axes.lags[j-1]) { return false }
+        axes.lags.push(lag)
+    }
+    if axes.frequencies[r].to_f32() != peaks[index].frequency.to_f32() || axes.lags[c].round().to_u64() != peaks[index].lag { return false }
+    let base = 24+4*(rows+cols)
+    let peak = power(bytes,base+axes.best*4)
+    let grid = Vec.with_capacity<f64>(rows*cols)
+    for j in 0..rows*cols {
+        let p = power(bytes,base+j*4)
+        if !p.is_finite() || p < 0.0 || p > peak { return false }
+        grid.push(p)
+    }
+    peaks[index].rows = rows; peaks[index].columns = cols; peaks[index].first_hz = axes.frequencies[0]
+    if rows > 1 { peaks[index].step = (axes.frequencies[rows-1]-axes.frequencies[0])/(rows-1).to_f64() }
+    peaks[index].axes = .Some(move axes); peaks[index].grid = move grid
+    true
+}
+
+pub fn acquisitions(mut e: receiver.Epoch, t: std.json.DocNode, rate: u64, mut remaining: u64) fails { receiver.Error } {
+    if !present(t,"acquisitions") { return }
+    let scans = array(t,"acquisitions")?
+    let iter = scans.elems()
+    while iter.next(scans) is .Some(x) {
+        let p = uint(x,"prn")?; let at = uint(x,"at_ms")?; let code = num(x,"code_phase")?
+        let count = opt_uint(x,"scans")? ?? 1
+        if p < 1 || p > 32 || at > 0xffffffff || count > 65535 || code < 0.0 || code > 1023.0 { fail .Archive("Invalid L1 C/A acquisition record") }
+        let period = rate/1000
+        let lag = (code*period.to_f64()/1023.0).round().to_u64()
+        e.peaks.push(radio.Peak { key: radio.Key { part: .Ca, prn: p }, sample: at*period, lag, period,
+            frequency: num(x,"doppler_hz")?, ratio: maybe(x,"peak_ratio")? ?? 0.0, detected: flag(x,"detected")?, scans: .Some(count) })
+    }
+    if remaining == 0 || !present(t,"acq_grids") { return }
+    let simulated = opt_flag(t,"simulated")? ?? false
+    let grids = array(t,"acq_grids")?
+    let inputs = grids.elems()
+    while inputs.next(grids) is .Some(x) {
+        if remaining == 0 { break }
+        if x.as_str_bytes() is .Some(encoded) && attach(mut e.peaks,simulated,encoded,rate) { remaining -= 1 }
+    }
+}

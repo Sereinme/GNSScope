@@ -17,10 +17,17 @@ pub fn Phase.name(p: Phase) -> str {
 }
 
 @derive(Eq, std.Json)
+pub struct History {
+    id: i64, started_ms: i64, source: str, settings: str, version: u64 = 0,
+    simulated: bool = false, samples: u64 = 0, pvt_epochs: u64 = 0,
+}
+
+@derive(Eq, std.Json)
 pub struct Summary {
     samples: u64 = 0, total: u64 = 0, epochs: u64 = 0, fixes: u64 = 0, frames: u64 = 0,
     first: Option<u64> = .None, ranges: u64 = 0, used: u64 = 0, bytes: u64 = 0,
     elapsed_ns: u64 = 0, index_crc: u32 = 0, detail: str = "",
+    history: Option<History> = .None,
 }
 
 @derive(Eq, std.Json)
@@ -113,7 +120,7 @@ priv fn Store.initialize(s: Store) needs { std.sys.Fs } fails { receiver.Error }
     check(s)?
     let db = open(s)?
     defer db.close()
-    let _ = exec(mut db,"UPDATE jobs SET phase='Interrupted' WHERE phase='Running'",[])?
+    let _ = exec(mut db,"UPDATE jobs SET phase='Interrupted' WHERE phase IN ('Running','Importing')",[])?
 }
 
 pub fn Store.get(s: Store, name: str) -> Option<str> needs { std.sys.Fs } fails { receiver.Error } {
@@ -156,10 +163,47 @@ priv fn decode_run(rows: bsqlite.RowSet, j: u64) -> Run fails { receiver.Error }
 pub fn Store.runs(s: Store) -> Vec<Run> needs { std.sys.Fs } fails { receiver.Error } {
     let db = bsqlite.Database.open(s.path) catch { e => fail failure(e) }
     defer db.close()
-    let rows = query(mut db,"SELECT id,started,config,phase,priority,result FROM jobs ORDER BY id DESC",[])?
+    let rows = query(mut db,"SELECT id,started,config,phase,priority,result FROM jobs WHERE phase <> 'Importing' ORDER BY id DESC",[])?
     let records: Vec<Run> = []
     for i in 0..rows.len() { records.push(decode_run(rows,i)?) }
     move records
+}
+
+// Reserve an ID on the controller so the background reader cannot collide
+// with a new receiver job. Neither replay nor the queue sees a partial copy.
+pub fn Store.stage(s: Store, config: receiver.Config, origin: History) -> Run needs { std.sys.Fs } fails { receiver.Error } {
+    if origin.started_ms < 0 || origin.started_ms > 9223372036854 || origin.id <= 0 { fail .Archive("Invalid original run identity") }
+    let db = open(s)?
+    defer db.close()
+    let started = origin.started_ms*1000000
+    let pending = Summary { history: .Some(origin.clone()) }
+    let _ = exec(mut db,"INSERT INTO jobs (started,config,phase,priority,result) VALUES (?,?,'Importing',?,?)",
+        [.Int(started),text(std.json.encode(config)),.Int(started),text(std.json.encode(pending))])?
+    let id = db.last_insert_rowid()
+    if id <= 0 { fail .Archive("Cannot reserve a history ID") }
+    Run { id, config: config.clone(), phase: .Running, started, order: started, summary: move pending }
+}
+
+pub fn Store.abandon(s: Store, r: Run) needs { std.sys.Fs } fails { receiver.Error } {
+    let db = open(s)?
+    defer db.close()
+    if exec(mut db,"DELETE FROM jobs WHERE id=? AND phase='Importing' AND result=?",[.Int(r.id),text(std.json.encode(r.summary))])? != 1 {
+        fail .Archive("The pending history copy changed")
+    }
+}
+
+pub fn Store.complete_copy(s: Store, mut r: Run, move summary: Summary) needs { std.sys.Fs } fails { receiver.Error } {
+    let .Some(info) = summary.history else { fail .Archive("Missing history provenance") }
+    let .Some(original) = r.summary.history else { fail .Archive("Expected a history copy") }
+    if info.id != original.id || info.started_ms != original.started_ms || info.source != original.source || info.settings != original.settings ||
+        summary.epochs == 0 || summary.bytes == 0 { fail .Archive("History provenance does not match the reservation") }
+    let db = open(s)?
+    defer db.close()
+    if exec(mut db,"UPDATE jobs SET phase='Complete',result=? WHERE id=? AND phase='Importing' AND config=? AND result=?",
+        [text(std.json.encode(summary)),.Int(r.id),text(std.json.encode(r.config)),text(std.json.encode(r.summary))])? != 1 {
+        fail .Archive("Cannot publish history copy")
+    }
+    r.summary = move summary; r.phase = .Complete
 }
 
 pub fn front(runs: [Run]) -> Option<u64> {

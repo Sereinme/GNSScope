@@ -45,6 +45,7 @@ priv fn record_row(mut v: ui.View<Msg>, s: Desk, k: Ink, r: library.Run, width: 
         v.row("meta",ui.Box { h: fixed(20.0), gap: 5.0, align: .Center }) { mut v =>
             label(mut v,"#$id",k.faint,11.0)
             label(mut v,signal(r.config.family),k.muted,11.0,ui.FACE_MEDIUM)
+            if r.summary.history.is_some() { label(mut v,"Rune",k.faint,11.0) }
             v.space()
             label(mut v,status,color,11.0,ui.FACE_MEDIUM)
         }
@@ -77,6 +78,7 @@ pub fn library_dock(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
         v.row("title",ui.Box { h: fixed(22.0), align: .Center }) { mut v =>
             label(mut v,k.t("Runs","任务库"),k.text,14.0,ui.FACE_SEMIBOLD)
             v.space()
+            button(mut v,k,"rune",k.t("Import","导入"),.Show(.History),.Quiet,.Hug,23.0,11.5)
             label(mut v,"${s.runs.len()}",k.faint,12.0,ui.FACE_MEDIUM)
         }
         button(mut v,k,"new",k.t("＋  New analysis","＋  新建分析"),.New,.Primary,.Fill,32.0,13.0)

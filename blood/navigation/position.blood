@@ -32,9 +32,23 @@ pub struct Model {
 pub struct Velocity { ecef: Point, drift: f64, rms: f64 }
 
 @derive(Copy, Eq, std.Json)
+pub struct FixFields {
+    scalar_speed: Option<f64> = .None, bias: bool = true, rms: bool = true, gdop: bool = true,
+    pdop: bool = true, hdop: bool = true, vdop: bool = true, sigma: bool = true, velocity_rms: bool = true,
+    horizontal_sigma: Option<f64> = .None, vertical_sigma: Option<f64> = .None,
+}
+
+@derive(Copy, Eq, std.Json)
 pub struct Fix {
     ecef: Point, llh: Geodetic, bias: f64, velocity: Option<Velocity> = .None,
     count: u64, rms: f64, dop: Dilution, sigma: f64, used: u64,
+    reported: Option<FixFields> = .None,
+}
+
+pub fn Fix.fields(f: Fix) -> FixFields { f.reported ?? FixFields {} }
+pub fn Fix.speed(f: Fix) -> Option<f64> {
+    if f.velocity is .Some(v) { return .Some(v.ecef.norm()) }
+    f.fields().scalar_speed
 }
 
 @derive(Copy, Eq, std.Json)

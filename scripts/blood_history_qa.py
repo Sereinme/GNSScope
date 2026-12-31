@@ -1,0 +1,450 @@
+#!/usr/bin/env python3
+"""Validate the read-only Rune reader and independent Blood replay copies."""
+
+import argparse
+import base64
+import csv
+import hashlib
+import itertools
+import json
+import math
+import os
+from pathlib import Path
+import sqlite3
+import struct
+import subprocess
+import tempfile
+import zlib
+
+from blood_qa import ROOT, require
+
+
+def compact(value):
+    return json.dumps(value, separators=(',', ':'), ensure_ascii=False)
+
+
+def checksum(data):
+    value = 0
+    for byte in data:
+        value ^= byte << 56
+        for _ in range(8):
+            value = ((value << 1) ^ (0x42F0E1EBA9EA3693 if value >> 63 else 0)) & 0xFFFFFFFFFFFFFFFF
+    return value
+
+
+def stream(path, version, nonce, rate, step, rows):
+    """Write the three original segment formats independently of the Blood reader."""
+    path.mkdir()
+    offset = bytearray()
+    records = bytearray()
+    span = 3 * rate
+    for i, group in itertools.groupby(rows, key=lambda x: (x[0] - 1) // span):
+        before = len(records)
+        group = list(group)
+        for t, raw in group:
+            records.extend(struct.pack('<2Q', t, len(raw)) + raw)
+        if version == 1:
+            offset.extend(struct.pack('<Q', len(records)))
+        else:
+            item = struct.pack('<5Q', before, len(records), group[0][0], group[-1][0], checksum(records[before:]))
+            tag = checksum(struct.pack('<3Q', nonce, span, i) + item)
+            offset.extend(item + struct.pack('<Q', tag))
+    seal = struct.pack('<8s3Q', f'GNSL5V0{version}'.encode(), span, rows[-1][0], len(records))
+    if version > 1:
+        seal += struct.pack('<Q', nonce)
+    if version > 2:
+        seal += struct.pack('<2Q', step, rate)
+    digest = checksum(seal)
+    (path/'complete').write_bytes(seal if version == 1 else seal + struct.pack('<Q', digest))
+    (path/'offsets').write_bytes(offset)
+    (path/'records').write_bytes(records)
+    return digest
+
+
+def source_schema(db, settings=True):
+    with sqlite3.connect(db) as c:
+        c.execute('CREATE TABLE analysis_runs(id INTEGER PRIMARY KEY, source TEXT, outcome TEXT, '
+                  'started_at INTEGER, samples INTEGER, snapshot TEXT' + (',settings TEXT' if settings else '') + ')')
+        c.execute('CREATE TABLE pending_jobs(id INTEGER PRIMARY KEY, input TEXT)')
+        c.execute("INSERT INTO pending_jobs VALUES(4,'never-run.iq')")
+        if settings:
+            c.execute('CREATE TABLE l5_run_archives(run_id INTEGER PRIMARY KEY,archive_id TEXT UNIQUE,'
+                      'seals TEXT,source TEXT,settings TEXT,started_at INTEGER)')
+
+
+def l5_source(db, version):
+    source_schema(db)
+    rate, period = (61_380_000, 140) if version == 3 else (30_690_000, 200)
+    step = rate * period // 1000
+    total = rate * 3 + 161
+    cfg = compact(dict(signal='GPS-L5', sample_rate_hz=rate, pvt_output_rate_ms=period, has_cnav_search=True))
+    src = compact(dict(File=dict(path='absent.iq', format='Int8')))
+    with sqlite3.connect(db) as c:
+        for n in (1, 2):
+            aid = 800100 + n
+            rows, events = [], []
+            for t in [*range(step, total, step), total]:
+                state = 'rejected' if t == step and version == 3 else 'tracking'
+                tail = dict(sample=t, processed_samples=t, status=state, channels=[])
+                rows.append((t, compact(tail).encode()))
+                events.append((t, f'{t},epoch,0,false\n'.encode()))
+            directory = Path(f'{db}.l5-{aid}')
+            tags = [stream(directory, version, 64 + n, rate, step, events),
+                    stream(directory/'epochs', version, 83 + n, rate, step, rows)]
+            meta = dict(l5=True, archive_id=aid, sigma_column=True, epochs=[tail], rate_hz=rate, output_ms=period)
+            if version > 1:
+                meta['seals'] = tags
+                c.execute('INSERT INTO l5_run_archives VALUES(?,?,?,?,?,?)', (n, str(aid), compact(tags), src, cfg, 10000+n))
+            snap = compact(dict(samples=total, epochs=[], scans=0, l2c=meta))
+            c.execute('INSERT INTO analysis_runs VALUES(?,?,?,?,?,?,?)', (n, src, 'Complete', 10000+n, total, snap, cfg))
+    return len(rows)
+
+
+def legacy(db):
+    source_schema(db, False)
+    grid = struct.pack('<4B5I8f', 1, 4, 1, 0, 0, 2, 2, 1, 0, -25, 25, 0, 200, 1, 2, 9, 4)
+    grid = base64.urlsafe_b64encode(grid).rstrip(b'=').decode()
+    sat = dict(prn=4, channel='Healthy', doppler=0, cn0=42.5)
+    scan = dict(prn=4, at_ms=0, code_phase=0, doppler_hz=25, scans=3, detected=True, peak_ratio=3.7)
+    pos = dict(kind='Raw', latitude_deg=0, longitude_deg=0, altitude_m=0, used=4, age_ms=0,
+               ecef=[6378137, 0, 0], speed_mps=0, gps_week=2435, gps_time=18.0, gps_week_mod_1024=387,
+               horizontal_sigma_m=1.23, vertical_sigma_m=4.56)
+    epochs = []
+    for i in range(7):
+        info = dict(simulated=True, satellites=[dict(sat, prn=p) for p in (4, 5, 6, 7)])
+        if i == 0:
+            info.update(acquisitions=[scan], acq_grids=['?', grid, grid], events=['TRK G04 start', 'MORE "2", archived'])
+        if i in (2, 3, 4):
+            info.update(position=dict(pos, age_ms=(i % 2)*50, gps_time=18+(i//2)*0.1))
+        if i in (0, 2, 4, 6):
+            info['pvt_age_ms'] = 0
+        if i == 6:
+            info['candidates'] = [dict(kind='Raw', status='Need 5 sats', selected=False, converged=False)]
+        epochs.append(dict(start_sample=200_000*i, samples=4000, telemetry=info))
+    snap = compact(dict(samples=0, scans=3, epochs=epochs))
+    with sqlite3.connect(db) as c:
+        c.execute('INSERT INTO analysis_runs VALUES(1,?,\'Complete\',111,0,?)', ('"Demo"', snap))
+        c.execute('INSERT INTO analysis_runs VALUES(2,?,\'Cancelled\',112,0,NULL)', ('"Demo"',))
+        c.execute('INSERT INTO analysis_runs VALUES(3,?,\'Complete\',113,0,?)', ('"Demo"', snap.replace('"start_sample":200000', '"start_sample":0')))
+    return epochs
+
+
+def digest(db):
+    paths = [db, *db.parent.glob(db.name+'-*'), *db.parent.glob(db.name+'.l5-*/**/*')]
+    result = {}
+    for p in paths:
+        if p.is_file():
+            h = hashlib.sha256()
+            with p.open('rb') as f:
+                for block in iter(lambda: f.read(1024 * 1024), b''):
+                    h.update(block)
+            result[p] = p.stat().st_mtime_ns, h.hexdigest()
+    return result
+
+
+def unchanged(db, before):
+    after = digest(db)
+    changed = [str(p) for p in before.keys() | after.keys() if before.get(p) != after.get(p)]
+    require(not changed, ('input changed', changed))
+
+
+def payload(path):
+    with path.open('rb') as f:
+        while head := f.read(16):
+            sample, n = struct.unpack('<2Q', head)
+            data = f.read(n)
+            require(len(data) == n, 'truncated source')
+            yield sample, data
+
+
+def records(db, run):
+    folder = Path(f'{db}.run-{run}')
+    with (folder/'index').open('rb') as index, (folder/'records').open('rb') as archive:
+        require(json.loads(next(index))['id'] == run, 'ID binding')
+        for entry in index:
+            m = json.loads(entry)
+            require(m['offset'] == archive.tell(), 'offset')
+            raw = archive.read(m['size'])
+            require(zlib.crc32(raw) == m['crc'], 'checksum')
+            epoch = json.loads(zlib.decompress(raw))
+            require(epoch['sample'] == m['sample'], 'timeline')
+            yield epoch
+        require(not archive.read(1), 'unreferenced bytes')
+
+
+class Checks:
+    def __init__(self, root, binary, threads):
+        self.root, self.binary = root, binary
+        self.env = dict(os.environ, BLOOD_THREADS=str(threads))
+        self.db = root/'独立副本.sqlite3'
+        self.total = 0
+
+    def call(self, command, *args, bad=False):
+        p = subprocess.run([self.binary, '--'+command, *map(str, args)], env=self.env, capture_output=True, timeout=180)
+        require(p.returncode == (2 if bad else 0), (command, args, p.returncode, p.stderr[:320]))
+        self.total += 1
+        return p.stderr if bad else p.stdout
+
+    def copy(self, db, n, expected):
+        audit = json.loads(self.call('rune-verify', db, n))
+        for field, value in expected.items():
+            require(audit[field] == value, (field, value, audit))
+        run = json.loads(self.call('rune-import', db, n, self.db))
+        summary = run['summary']
+        info = summary['history']
+        require(run['phase'] == 'Complete' and info['id'] == n and info['version'] == audit['version'], 'provenance')
+        require(summary['samples'] == audit['last'] and summary['total'] >= summary['samples'], 'time origin')
+        require(all(audit[k] == summary[k] for k in ('fixes','ranges','used','frames','epochs')), 'copy totals')
+        require(info['simulated'] == audit['simulated'] and info['pvt_epochs'] == audit['pvt_epochs'], info)
+        self.call('verify', self.db, run['id'])
+        return run['id']
+
+    def reject(self, source, n):
+        before = self.call('jobs', self.db)
+        folders = sorted(self.root.glob(self.db.name+'.run-*'))
+        self.call('rune-verify', source, n, bad=True)
+        self.call('rune-import', source, n, self.db, bad=True)
+        dest = self.root/'incomplete.jsonl'
+        self.call('rune-export', source, n, 'epochs', dest, bad=True)
+        require(not dest.exists() and self.call('jobs', self.db) == before and
+                folders == sorted(self.root.glob(self.db.name+'.run-*')), 'incomplete copy visible')
+
+    def original(self, db, n):
+        with sqlite3.connect(db.resolve().as_uri()+'?mode=ro&immutable=1', uri=True) as c:
+            doc = json.loads(c.execute('SELECT snapshot FROM analysis_runs WHERE id=?', (n,)).fetchone()[0])
+        aid = doc['l2c']['archive_id']
+        for table in ('epochs', 'events'):
+            base = Path(f'{db}.l5-{aid}')
+            src = (base/'epochs' if table == 'epochs' else base)/'records'
+            dest = self.root/table
+            self.call('rune-export', db, n, table, dest)
+            self.call('rune-export', db, n, table, dest, bad=True)
+            with dest.open('rb') as f:
+                for _, data in payload(src):
+                    require(f.read(len(data)) == data, 'original payload changed')
+                    if table == 'epochs':
+                        require(f.read(1) == b'\n', 'no JSONL delimiter')
+                require(not f.read(1), 'unexpected data')
+            dest.unlink()
+
+    def fixtures(self):
+        db = self.root/'旧版.sqlite3'
+        epochs = legacy(db)
+        before = digest(db)
+        listing = json.loads(self.call('rune-list', db))
+        require(len(listing) == 3 and listing[-1]['settings'] == '{}', 'legacy settings')
+        self.reject(db, 2)
+        self.reject(db, 3)
+        self.call('rune-import', db, 1, db, bad=True)
+        worker = self.root/'worker.sqlite3'
+        iq = self.root/'同时接收.iq'
+        iq.write_bytes(bytes(range(256))*4000)
+        self.call('probe-history', worker, db, 1, 'L1CA', iq, '--rate', '2000000', '--prns', '4,9', '--interval-ms', '20')
+        self.call('probe-history', worker, db, 1, bad=True)
+        jobs = json.loads(self.call('jobs', worker))
+        require([r['id'] for r in jobs] == [3, 2, 1] and not Path(f'{worker}.run-4').exists(), 'exit during import')
+        require(list(map(json.loads,Path(f'{worker}.original.jsonl').read_bytes().splitlines())) == epochs, 'worker original')
+        with sqlite3.connect(worker) as c:
+            c.execute("INSERT INTO jobs SELECT 4,started,config,'Importing',priority,result FROM jobs WHERE id=1")
+        require(json.loads(self.call('jobs', worker))[0]['phase'] == 'Interrupted', 'import restart')
+        self.call('verify', worker, 4, bad=True)
+        n = self.copy(db, 1, dict(epochs=7, fixes=2, pvt_epochs=4, grids=1, simulated=True))
+        replay = list(records(self.db, n))
+        require([e['start_sample'] for e in epochs] == [e['sample'] for e in replay], 'zero-based clock')
+        require(replay[3]['held_age_ms'] == 50 and replay[3]['candidates']['selected'] is None, 'stale position')
+        require(replay[0]['peaks'][0]['axes']['best'] == 2 and replay[0]['peaks'][0]['grid'] == [1,2,9,4], 'grid')
+        path = self.root/'source.jsonl'
+        self.call('rune-export', db, 1, 'epochs', path)
+        require(list(map(json.loads,path.read_bytes().splitlines())) == epochs, 'original snapshot')
+        self.call('rune-export', db, 1, 'events', self.root/'none', bad=True)
+        self.call('export', self.db, n, 'frames', self.root/'none', bad=True)
+        require(not (self.root/'none').exists(), 'claimed missing payloads')
+        self.call('compare', self.db, n, '-', '--ecef', '6378137,0,0', '--origins', 'recorded', bad=True)
+        report = json.loads(self.call('compare', self.db, n, '-', '--ecef', '6378137,0,0'))['rows'][0]
+        require(report['stats']['availability_percent'] == 50 and report['run']['declared_origin'] == 'Synthetic', report)
+        require(report['stats']['scans'] == 3 and report['stats']['detections'] == 1, report)
+        for table in ('observations', 'solutions', 'events', 'acquisition'):
+            path = self.root/(table+'.csv')
+            self.call('export', self.db, n, table, path)
+            with path.open() as f:
+                rows = list(csv.DictReader(f))
+            require(rows and all(None not in row and None not in row.values() for row in rows), table)
+            if table == 'observations':
+                require(all(not row['pll_cycles'] and not row['code_error_chips'] and
+                            float(row['doppler_hz']) == 0 for row in rows), 'zero and missing confused')
+            if table == 'solutions':
+                require(rows[2]['speed_mps'] and not rows[2]['sigma_m'] and not rows[2]['ve_mps'] and
+                        not rows[3]['x_m'] and rows[3]['retained_age_ms'] == '50', 'partial PVT')
+                require(float(rows[2]['horizontal_sigma_m']) == 1.23 and float(rows[2]['vertical_sigma_m']) == 4.56
+                        and rows[6]['raw_status'] == 'Need 5 sats' and not rows[6]['raw_x_m'], 'PVT status')
+            if table == 'events':
+                require([row['detail'] for row in rows] == epochs[0]['telemetry']['events'], 'original event text')
+        unchanged(db, before)
+        wal = self.root/'checkpoint.sqlite3'
+        with sqlite3.connect(db) as src, sqlite3.connect(wal) as dest:
+            src.backup(dest)
+            require(dest.execute('PRAGMA journal_mode=WAL').fetchone() == ('wal',), 'WAL fixture')
+        src.close()
+        dest.close()
+        # This is a separate disposable database, never a supplied recording.
+        log = Path(str(wal)+'-wal')
+        log.touch()
+        Path(str(wal)+'-shm').write_bytes(bytes(32768))
+        frozen = digest(wal)
+        require(json.loads(self.call('rune-list', wal)) == listing, 'checkpointed WAL catalog')
+        self.call('rune-verify', wal, 1)
+        unchanged(wal, frozen)
+        log.write_bytes(b'not checkpointed')
+        frozen = digest(wal)
+        self.reject(wal, 1)
+        unchanged(wal, frozen)
+        for version in (1, 2, 3):
+            db = self.root / f'v{version}.sqlite3'
+            count = l5_source(db, version)
+            before = digest(db)
+            n = self.copy(db, 1, dict(version=version, epochs=count, limited_integrity=version==1, pvt_epochs=int(version==3)))
+            row = json.loads(self.call('compare', self.db, n, '-', '--ecef', '6378137,0,0'))['rows'][0]
+            expected = 0 if version == 3 else None
+            require(row['publications'] == count and row['rune']['pvt_epochs'] == int(version==3) and
+                    row['stats']['availability_percent'] == expected, 'L5 attempts')
+            self.original(db, 1)
+            unchanged(db, before)
+            if version == 1:
+                report = self.root/'v01.html'
+                self.call('compare', self.db, f'1,{n}', report)
+                require('V01 has no payload checksums' in report.read_text(), 'V01 warning')
+                self.call('recompute-report', self.db, report, self.root/'v01-copy.html')
+                require(report.read_bytes() == (self.root/'v01-copy.html').read_bytes(), 'V01 recomputation')
+            folder = Path(f'{db}.l5-800101')
+            for name in ('complete', 'offsets', 'records', 'epochs/complete', 'epochs/offsets', 'epochs/records'):
+                file = folder/name
+                raw = file.read_bytes()
+                file.write_bytes(raw[:-1])
+                self.reject(db, 1)
+                file.write_bytes(raw)
+            if version > 1:
+                for name in ('records', 'epochs/records'):
+                    file = folder/name
+                    raw = file.read_bytes()
+                    file.write_bytes(raw[:-1] + bytes([raw[-1] ^ 1]))
+                    self.reject(db, 1)
+                    file.write_bytes(raw)
+                folder.rename(self.root/'saved')
+                Path(f'{db}.l5-800102').rename(folder)
+                self.reject(db, 1)
+                folder.rename(Path(f'{db}.l5-800102'))
+                (self.root/'saved').rename(folder)
+                with sqlite3.connect(db) as c:
+                    c.execute('UPDATE l5_run_archives SET started_at=started_at+1 WHERE run_id=1')
+            else:
+                with sqlite3.connect(db) as c:
+                    c.execute('UPDATE analysis_runs SET snapshot=(SELECT snapshot FROM analysis_runs WHERE id=1) WHERE id=2')
+            self.reject(db, 1)
+
+    def originals(self, db, ids):
+        before = digest(db)
+        listing = json.loads(self.call('rune-list', db))
+        for n in ids or [row['id'] for row in listing if row['outcome'] == 'Complete']:
+            entry = next(x for x in listing if x['id'] == n)
+            run = self.copy(db, n, {})
+            with sqlite3.connect(db.resolve().as_uri()+'?mode=ro&immutable=1', uri=True) as c:
+                doc = json.loads(c.execute('SELECT snapshot FROM analysis_runs WHERE id=?', (n,)).fetchone()[0])
+            section = next((doc[k] for k in ('l2c','components','cm') if k in doc), doc)
+            original = section['epochs']
+            if 'archive_id' in section:
+                self.original(db, n)
+                original = (json.loads(data) for _,data in payload(Path(f"{db}.l5-{section['archive_id']}")/'epochs/records'))
+            fixes = ranges = count = attempts = 0
+            for raw, new in itertools.zip_longest(original, records(self.db, run)):
+                require(raw is not None and new is not None, 'different epoch counts')
+                count += 1
+                require(new['sample'] == raw.get('sample', raw.get('start_sample')), 'sample')
+                if 'telemetry' in raw:
+                    t = raw['telemetry']
+                    pos = t.get('position') or {}
+                    age = pos.get('age_ms')
+                    due = (t.get('pvt_age_ms') if t.get('pvt_age_ms') is not None else age) == 0 and not age
+                    require(new['pvt_due'] == due, 'fresh PVT')
+                    fix = pos if due and pos else None
+                    require(new['locks'] == sum(s['channel'] == 'Healthy' for s in t.get('satellites', [])), 'L1 locks')
+                    require([ev['detail'] for ev in new['events']] == t.get('events', []), 'event text')
+                    require(new['rms_dbfs'] == raw.get('rms_dbfs') and new['iq'] == t.get('iq'), 'IQ level and histogram')
+                    old_nav = t.get('nav_global') or {}
+                    require(all(new['nav_global'][k] == v for k,v in old_nav.items()), 'navigation summary')
+                    if fix and fix.get('utc'):
+                        require(new['recorded_pvt']['utc'] == fix['utc'], 'original UTC')
+                    if due:
+                        for candidate in t.get('candidates', []):
+                            require(new['recorded_pvt'][candidate['kind'].lower()] == candidate['status'], 'candidate reason')
+                else:
+                    fix = raw.get('position', raw.get('solution'))
+                if entry['config']['family'] == 'L5':
+                    due = fix is not None or raw['status'] == 'rejected'
+                    require(new['pvt_due'] == due, 'L5 PVT status')
+                    attempts += due
+                    require(all(frame['publication_only'] for frame in new['frames']), 'L5 unknown decision edge')
+                chosen = new['candidates']['selected']
+                require(bool(fix) == bool(chosen), 'unexpected candidate')
+                if fix:
+                    fixes += 1
+                    f = new['candidates'][chosen.lower()]
+                    if fix.get('ecef'):
+                        require(math.dist(list(map(float, fix['ecef'])), [f['ecef'][k] for k in 'xyz']) < 1e-7, 'ECEF')
+                    if 'telemetry' in raw:
+                        require(f['reported']['scalar_speed'] == fix.get('speed_mps') and
+                                f['reported']['horizontal_sigma'] == fix.get('horizontal_sigma_m') and
+                                f['reported']['vertical_sigma'] == fix.get('vertical_sigma_m'), 'precision and speed')
+                channels = raw.get('sats', raw.get('channels'))
+                if channels is not None:
+                    for channel, row in itertools.zip_longest(channels, new['rows']):
+                        require(channel is not None and row is not None, 'different channel counts')
+                        require(row['prn'] == channel['prn'] and row['used'] == channel['used'], 'use flags')
+                        value = (channel.get('range') or {}).get('metres', channel.get('pseudorange_m'))
+                        require(row['range'] == (float(value) if value is not None else None), 'range')
+                        if 'cl_phase' in channel:
+                            require(row['recorded']['cl_phase'] == channel['cl_phase'], 'CL')
+                        if channel.get('pilot') and 'nh20' in channel['pilot']:
+                            require(row['health'] == channel['pilot']['healthy'] and row['l1_healthy'] == channel['pilot'].get('l1_healthy'), 'MT10')
+                ranges += new['ranges']
+            if entry['config']['family'] == 'L5':
+                row = json.loads(self.call('compare', self.db, run, '-', '--ecef', '6378137,0,0'))['rows'][0]
+                expected = 100*fixes/attempts if attempts else None
+                require(row['rune']['pvt_epochs'] == attempts and row['stats']['availability_percent'] == expected, row)
+                path = self.root / f'frames-{run}.csv'
+                self.call('export', self.db, run, 'frames', path)
+                with path.open() as f:
+                    for frame in csv.DictReader(f):
+                        require(len(frame['bits']) == 300 and not any(frame[k] for k in
+                                ('corrected','inverted','page','decision_sample_exclusive')), 'L5 frame fields')
+            print(json.dumps(dict(signal=entry['config']['family'], id=n, epochs=count, fixes=fixes, ranges=ranges)), flush=True)
+        unchanged(db, before)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--binary', type=Path, default=ROOT/'target/gnsscope-blood')
+    parser.add_argument('--threads', type=int, default=4)
+    parser.add_argument('--rune', action='append', default=[], help='closed, checkpointed DB[:ID,ID...]')
+    parser.add_argument('--plan', action='store_true')
+    args = parser.parse_args()
+    cases = []
+    for spec in args.rune:
+        path, sep, ids = spec.rpartition(':')
+        cases.append((Path(path if sep else spec), list(map(int, ids.split(','))) if sep else []))
+    missing = [str(p) for p in [args.binary, *(db for db, _ in cases)] if not p.is_file()]
+    if args.plan:
+        print(json.dumps(dict(generated=['legacy', 'v01','v02','v03'], databases=len(cases), missing=missing)))
+        return
+    require(not missing, missing)
+    qa = ROOT/'target/qa'
+    qa.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='blood-history-', dir=qa) as folder:
+        tests = Checks(Path(folder), args.binary.resolve(), args.threads)
+        tests.fixtures()
+        for db, ids in cases:
+            tests.originals(db, ids)
+        print(json.dumps(dict(passed=tests.total, originals=len(cases), threads=args.threads)))
+
+
+if __name__ == '__main__':
+    main()

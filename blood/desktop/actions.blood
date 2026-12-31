@@ -10,8 +10,9 @@ pub enum Msg {
     Page(u64,Page), Satellite(u64,u64), Side(u64), Split, Back, Forward, Seek(u64), Step(i64),
     Play, Speed, Follow, Reference, Pin, Zoom(bool), Fit, Events, EventFilter(Option<receiver.Kind>),
     NextEvent(bool), Locate(u64,u64), Experiment(Edit), Calculate, Publish(str), StopExport,
+    BrowseRune, OpenRune(str), ImportRune(i64), DumpRune(i64,bool),
     Metric(u64,Chart), Isolate(u64), Trace(u64,u64), Surface(u64),
-    Scan(u64,bool), Matrix(u64,u64), Hold, ResetPeak, Point(Hover,bool), Leave, Anchor(u64,bool), ClearAnchors(u64), SpectrumZoom(u64,i64),
+    Scan(u64,bool), Matrix(u64,u64), GridAt(u64,u64), Hold, ResetPeak, Point(Hover,bool), Leave, Anchor(u64,bool), ClearAnchors(u64), SpectrumZoom(u64,i64),
 }
 
 pub fn tr(zh: bool, en: str, cn: str) -> str { if zh { cn.clone() } else { en.clone() } }
@@ -189,9 +190,14 @@ pub fn Analysis.index_at(a: Analysis, x: f32) -> u64 {
     if i+1 < hi && offset*2.0 > (a.file.marks[i].sample-first).to_f64()+(a.file.marks[i+1].sample-first).to_f64() { i+1 } else { i }
 }
 
+pub fn Pane.cursor(p: Pane, total: u64) -> u64 {
+    if p.frequency_bin < total { p.frequency_bin } else { total/2 }
+}
+
 pub fn bins(p: Pane, total: u64) -> (u64,u64) {
     let span = std.num.min(total,std.num.max(4u64,total/p.frequency_zoom))
-    let lo = std.num.min(total-span,p.frequency_bin-std.num.min(p.frequency_bin,span/2))
+    let bin = p.cursor(total)
+    let lo = std.num.min(total-span,bin-std.num.min(bin,span/2))
     (lo,lo+span)
 }
 
@@ -330,6 +336,14 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
         .Isolate(i) => { let p = s.analysis.location.panes.at(i); p.single = !p.single; s.analysis.location.panes.set(i,p) },
         .Trace(i,prn) => { let p = s.analysis.location.panes.at(i); p.hidden ^= 1u64<<prn; s.analysis.location.panes.set(i,p) },
         .Surface(i) => { let p = s.analysis.location.panes.at(i); p.surface = !p.surface; s.analysis.location.panes.set(i,p) },
+        .GridAt(i,j) => {
+            s.analysis.remember()
+            let p = s.analysis.location.panes.at(i)
+            p.scan = 0; p.matrix = .None; p.bin = .None
+            s.analysis.location.side = i
+            s.analysis.location.panes.set(i,p)
+            s.analysis.seek(j)?
+        },
         .Scan(i,older) => {
             let p = s.analysis.location.panes.at(i)
             p.scan = if older { p.scan+1 } else { std.num.max(p.scan,1u64)-1 }
@@ -354,7 +368,7 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
         },
         .Anchor(i,second) => {
             let p = s.analysis.location.panes.at(i)
-            let at = if p.page == .Signal { p.frequency_bin } else { s.analysis.location.epoch }
+            let at = if p.page == .Signal { p.cursor(s.analysis.current.spectrum.len()) } else { s.analysis.location.epoch }
             if second { p.b = .Some(at) } else { p.a = .Some(at) }
             s.analysis.location.panes.set(i,p)
         },
@@ -363,6 +377,7 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
             ui.desktop.reveal_file(s.runs[i].config.file) catch { _ => fail .Read("Cannot reveal the recording") }
         },
         .Pulse => { let rate = s.rate(); s.analysis.tick(std.sys.Clock.now(),rate)? },
-        .Quit | .ConfirmExit | .Confirm | .Pause | .Export(_) | .Calculate | .Publish(_) | .StopExport => (),
+        .Quit | .ConfirmExit | .Confirm | .Pause | .Export(_) | .Calculate | .Publish(_) | .StopExport |
+            .BrowseRune | .OpenRune(_) | .ImportRune(_) | .DumpRune(_,_) => (),
     }
 }

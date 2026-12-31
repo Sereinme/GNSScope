@@ -23,6 +23,7 @@ pub fn reason(k: Ink, status: receiver.Status) -> str {
         .UnhealthyL1Mt10 => "L1 不健康", .Unhealthy => "不健康", .MissingOrbit => "缺星历", .MissingBias => "缺分量偏差",
         .Stale => "已过期", .Quality => "质量不足", .Available => "合格", .Preview => "仅诊断", .WeekConflict => "周号冲突",
         .NoAccuracy => "无精度", .TimeMismatch => "时标不符", .AwaitingFrame => "等待电文", .ComponentMismatch => "分量不符", .InvalidOrbit => "星历无效",
+        .NotSampled => "未记录",
     }
 }
 
@@ -64,7 +65,15 @@ pub fn inspector(mut v: ui.View<Msg>, s: Desk, k: Ink, r: library.Run, width: f3
                 pair(mut v,k,k.t("Signal","信号"),r.config.family.id())
                 pair(mut v,k,k.t("Sampling","采样率"),"${fmt(r.config.rate.to_f64()/1e6,3)} Msps")
                 pair(mut v,k,k.t("Epochs","历元数"),"${r.summary.epochs}")
-                pair(mut v,k,k.t("Frames","电文帧数"),"${r.summary.frames}")
+                if r.summary.history is .Some(h) {
+                    pair(mut v,k,k.t("Original run","原始任务"),"Rune #${h.id}")
+                    pair(mut v,k,k.t("PVT epochs","定位历元"),"${h.pvt_epochs}")
+                    if h.version > 0 { pair(mut v,k,"L5", "V0${h.version}") }
+                    if h.version == 1 { label(mut v,k.t("V01 has no payload checksums","V01 缺少载荷校验和"),k.amber,12.0) }
+                    if h.simulated { label(mut v,k.t("Simulated data","仿真数据"),k.amber,12.0) }
+                }
+                let payloads = if r.summary.history is .Some(h) && h.version == 0 { k.t("Not saved","未保存") } else { "${r.summary.frames}" }
+                pair(mut v,k,k.t("Raw frames","原始帧数"),payloads)
                 pair(mut v,k,k.t("First fix","首次定位"),if r.summary.first is .Some(at) { "${fmt(at.to_f64()/s.rate(),3)} s" } else { "—" })
                 if r.config.family == .L5 { pair(mut v,k,k.t("Health policy","健康策略"),library.policy(r.config.policy),true) }
                 line(mut v,k,"record")
@@ -96,7 +105,9 @@ priv fn inspect_epoch(mut v: ui.View<Msg>, k: Ink, run: library.Run, e: receiver
     let f = run.config.family
     pair(mut v,k,k.t("Elapsed","相对时间"),"${fmt(e.sample.to_f64()/run.config.rate.to_f64(),3)} s")
     pair(mut v,k,k.t("Samples","采样点"),"${e.sample}")
-    let selection = if e.candidates.selected is .Some(candidate) { library.name(candidate) } else { k.t("No fix","未定位") }
+    let selection = if e.candidates.selected is .Some(candidate) { library.name(candidate) }
+        else if e.held_fix.is_some() { "${k.t("Last fix","上次定位")} · ${show_val(e.held_age_ms)} ms" }
+        else if e.pvt_due == .Some(false) { k.t("Tracking only","仅跟踪") } else { k.t("No fix","未定位") }
     pair(mut v,k,"PVT",selection,true)
     if e.system is .Some(t) { pair(mut v,k,if f == .B1I { "BDT" } else { "GPS" },"${t.week}  ·  ${fmt(t.tow,3)}") }
     else if e.short_week is .Some(w) { pair(mut v,k,"WN mod 1024","$w") }
@@ -109,14 +120,16 @@ priv fn inspect_epoch(mut v: ui.View<Msg>, k: Ink, run: library.Run, e: receiver
         pair(mut v,k,library.component(row.data.key.part),state_name(k,row.data.state))
         if row.pilot is .Some(p) { pair(mut v,k,library.component(p.key.part),state_name(k,p.state)) }
         if row.reading() is .Some(d) {
-            pair(mut v,k,"C/N₀","${fmt(d.cn0,2)} dB-Hz")
+            if d.fields().cn0 { pair(mut v,k,"C/N₀","${fmt(d.cn0,2)} dB-Hz") }
             pair(mut v,k,k.t("Doppler","多普勒"),"${fmt(d.hz,2)} Hz")
-            pair(mut v,k,"DLL","${fmt(d.error,4)} chip")
-            pair(mut v,k,"PLL","${fmt(d.pll,4)} cyc")
-            pair(mut v,k,k.t("Secondary code","二级码"),show_val(d.secondary))
+            if d.fields().dll { pair(mut v,k,"DLL","${fmt(d.error,4)} chip") }
+            if d.fields().pll { pair(mut v,k,"PLL","${fmt(d.pll,4)} cyc") }
+            if f == .L2C { pair(mut v,k,"CL",show_val(row.cl_phase())) }
+            else { pair(mut v,k,k.t("Secondary code","二级码"),show_val(d.secondary)) }
         }
         pair(mut v,k,k.t("Health","健康"),health(k,row.health))
         if f == .L5 { pair(mut v,k,"L1 · MT10",health(k,row.l1_healthy)) }
+        if f == .L1Ca && e.pvt_due == .Some(false) { return }
         pair(mut v,k,k.t("Range status","测距状态"),reason(k,row.status))
         pair(mut v,k,k.t("Used","参与解算"),if row.used { k.t("Yes","是") } else { k.t("No","否") })
         pair(mut v,k,"ρ · m",opt(row.range,3)); pair(mut v,k,"σρ · m",opt(row.sigma,3))

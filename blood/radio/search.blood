@@ -1,5 +1,10 @@
 namespace radio
 
+// Some recorded grids retain individual coordinates around the peak.
+// Keep these exact for readout even when the matrix is downsampled.
+@derive(Eq, std.Json)
+pub struct GridAxes { lags: Vec<f64>, frequencies: Vec<f64>, best: u64 }
+
 @derive(Eq, std.Json)
 pub struct Peak {
     key: Key, sample: u64, lag: u64 = 0, frequency: f64 = 0.0,
@@ -11,6 +16,7 @@ pub struct Peak {
     // linear-power row, including the bins below the display resolution.
     columns: u64 = 0, rows: u64 = 0, first_hz: f64 = 0.0, step: f64 = 0.0,
     grid: Vec<f64> = [], slice: Vec<f64> = [], period: u64 = 0,
+    axes: Option<GridAxes> = .None, scans: Option<u64> = .None,
 }
 
 // A tracked pilot narrows the admissible data delay and Doppler. Retain
