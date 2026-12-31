@@ -93,25 +93,33 @@ pub fn close_input(move handle: Option<std.os.Fd>) needs { std.sys.Fs } {
 @inline priv fn signed8(v: u8) -> f64 { (v ^ 128).to_f64()-128.0 }
 @inline priv fn signed16(a: u8, b: u8) -> f64 { signed8(b)*256.0+a.to_f64() }
 
-pub fn unpack(layout: Layout, bytes: [u8], mut output: Vec<radio.IQ>) {
-    let size = layout.bytes()
-    for k in 0..bytes.len()/size {
-        let i = k*size
-        let z = match layout {
-            .IQ8 => radio.IQ { i: signed8(bytes[i]), q: signed8(bytes[i+1]) },
-            .IQ16 => radio.IQ { i: signed16(bytes[i],bytes[i+1]), q: signed16(bytes[i+2],bytes[i+3]) },
-            .Real8 => radio.IQ { i: signed8(bytes[i]) },
-            .Real16 => radio.IQ { i: signed16(bytes[i],bytes[i+1]) },
-            .LS4 => radio.IQ { i: signed8(bytes[i ^ 7]), q: signed8(bytes[(i+1) ^ 7]) },
-        }
-        output.push(z)
+// A read always owns exactly its destination range. Hoist format selection
+// out of the conversion loop and keep the previous overlap untouched.
+pub fn unpack(layout: Layout, bytes: [u8], mut output: [radio.IQ], offset: u64 = 0) {
+    let count = output.len()
+    assert offset+count*layout.bytes() <= bytes.len()
+    assert if layout == .LS4 { bytes.len()%8 == 0 && offset%2 == 0 } else { offset == 0 }
+    match layout {
+        .IQ8 => for k in 0..count {
+            output[k] = radio.IQ { i: signed8(bytes[2*k]), q: signed8(bytes[2*k+1]) }
+        },
+        .IQ16 => for k in 0..count {
+            output[k] = radio.IQ { i: signed16(bytes[4*k],bytes[4*k+1]), q: signed16(bytes[4*k+2],bytes[4*k+3]) }
+        },
+        .Real8 => for k in 0..count { output[k] = radio.IQ { i: signed8(bytes[k]) } },
+        .Real16 => for k in 0..count { output[k] = radio.IQ { i: signed16(bytes[2*k],bytes[2*k+1]) } },
+        .LS4 => for k in 0..count {
+            let i = offset+2*k
+            output[k] = radio.IQ { i: signed8(bytes[i ^ 7]), q: signed8(bytes[(i+1) ^ 7]) }
+        },
     }
 }
 
 // Accumulated bytes are bounded by the receiver's read quantum. Reuse the
 // allocation on each read, even when the OS returns a short fragment.
-pub fn read_block(fd: std.os.Fd, layout: Layout, start: u64, count: u64,
-    mut raw: std.bytes.Bytes, mut samples: Vec<radio.IQ>) needs { std.sys.Fs } fails { Error } {
+pub fn read_block(fd: std.os.Fd, layout: Layout, start: u64,
+    mut raw: std.bytes.Bytes, mut samples: [radio.IQ]) needs { std.sys.Fs } fails { Error } {
+    let count = samples.len()
     let size = layout.bytes()
     let end = (start+count)*size
     let from = if layout == .LS4 { (start*size/8)*8 } else { start*size }
@@ -122,13 +130,5 @@ pub fn read_block(fd: std.os.Fd, layout: Layout, start: u64, count: u64,
         let got = std.sys.Fs.read_at(fd,pos,through-pos,mut raw) catch { _ => fail .Read("IQ read failed at byte $pos") }
         if got == 0 { fail .Read("Unexpected end of recording at byte $pos") }
     }
-    if from == start*size && through == end {
-        unpack(layout,raw.view_of(),mut samples)
-    } else {
-        let data = raw.view_of()
-        for k in 0..count {
-            let i = (start+k)*size-from
-            samples.push(radio.IQ { i: signed8(data[i ^ 7]), q: signed8(data[(i+1) ^ 7]) })
-        }
-    }
+    unpack(layout,raw.view_of(),mut samples,start*size-from)
 }

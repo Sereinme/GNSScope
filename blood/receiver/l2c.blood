@@ -10,10 +10,9 @@ pub struct Tdm {
     ratio: f64 = 0.0, carrier: Option<ClCarrier> = .None,
 }
 
-priv fn Tdm.prepare(mut t: Tdm, key: radio.Key, n: u64, preview: bool) {
+priv fn Tdm.prepare(mut t: Tdm, key: radio.Key, preview: bool) {
     if !t.cm.is_empty() { return }
     t.cm = key.code()
-    t.prefix = Vec.filled(n+1,radio.IQ {})
     if !preview {
         t.cl = radio.Key { part: .Cl, prn: key.prn }.code()
         t.slots = Vec.filled(10230u64,radio.IQ {})
@@ -23,7 +22,7 @@ priv fn Tdm.prepare(mut t: Tdm, key: radio.Key, n: u64, preview: bool) {
 @inline priv fn integrate(p: [radio.IQ], start: u64, end: u64) -> radio.IQ { p[end].sub(p[start]) }
 
 pub fn cm_prefix(data: [radio.IQ], intermediate: f64, rate: u64, mut prefix: Vec<radio.IQ>) {
-    if prefix.len() != data.len()+1 { prefix = Vec.filled(data.len()+1,radio.IQ {}) }
+    if prefix.len() < data.len()+1 { prefix = Vec.filled(data.len()+1,radio.IQ {}) }
     let acc = radio.IQ {}
     if intermediate == 0.0 {
         for j in 0..data.len() { acc = acc.add(data[j]); prefix[j+1] = acc }
@@ -138,14 +137,14 @@ priv fn Tdm.verify(mut t: Tdm, energy: f64, carrier_error: f64) -> Option<radio.
     .Some(a)
 }
 
-// Prefix integrals are local to a single symbol. IF removal and the
-// fractional sample grid use file samples, even at non-native rates.
-priv fn Tdm.correlate(mut t: Tdm, c: Config, data: [radio.IQ], phase: f64, hz: f64, tap: u64)
+// A zero-IF integer stream permits exact differences of a shared prefix.
+// Nonzero IF keeps a per-symbol mixer with its original carrier origin.
+priv fn Tdm.correlate(mut t: Tdm, c: Config, data: [radio.IQ], shared: [radio.IQ], phase: f64, hz: f64, tap: u64)
     -> (radio.Arms, Option<radio.Arms>, f64) {
     let n = data.len()
     let rate = c.rate.to_f64()
-    cm_prefix(data,c.intermediate,c.rate,mut t.prefix)
-    let p = t.prefix.view_of()
+    if shared.is_empty() { cm_prefix(data,c.intermediate,c.rate,mut t.prefix) }
+    let p = if shared.is_empty() { t.prefix.view_of() } else { shared }
     let a = radio.Arms {}
     let pilot = radio.Arms {}
     let mid = radio.IQ {}
@@ -196,7 +195,7 @@ priv fn Tdm.correlate(mut t: Tdm, c: Config, data: [radio.IQ], phase: f64, hz: f
     (a,.None,power)
 }
 
-pub fn Loop.step_cm(mut l: Loop, c: Config, data: [radio.IQ], capture: bool) -> f64 {
+pub fn Loop.step_cm(mut l: Loop, c: Config, data: [radio.IQ], capture: bool, shared: [radio.IQ]) -> f64 {
     let rate = c.rate.to_f64()
     let n = l.replica.n
     let slot = l.replica.chip*0.5
@@ -206,8 +205,8 @@ pub fn Loop.step_cm(mut l: Loop, c: Config, data: [radio.IQ], capture: bool) -> 
     let before = l.hz
     let step = (before+c.intermediate)/rate
     let phase = l.phase.fract()+step*(start.to_f64()-l.next)
-    l.tdm.prepare(l.replica.key,n,c.preview)
-    let (a,pilot,cn_power) = l.tdm.correlate(c,data,phase,before,tap)
+    l.tdm.prepare(l.replica.key,c.preview)
+    let (a,pilot,cn_power) = l.tdm.correlate(c,data,shared,phase,before,tap)
     let strength = a.power()
     let pll = a.prompt.costas()
     let split = a.split(0.02)
@@ -332,4 +331,40 @@ test "CM aligned phase and frequency refinement removes independent data signs a
     let peak = radio.Peak { key, sample: 0, lag: 12010, frequency: -2000.0, detected: true }
     align_cm(mut peak,prefix,rate)
     assert peak.lag == lag && ((peak.refined ?? 0.0)-hz).abs() < 1e-7
+}
+
+test "shared zero-IF integrals keep fractional slots exact and reset CL cycles after a pilot gap" {
+    let c = defaults(.L2C); c.rate = 6251000
+    let n = c.rate/50
+    let key = radio.Key { part: .Cm, prn: 3 }
+    let code = key.code()
+    let pilot = radio.Key { part: .Cl, prn: 3 }.code()
+    let lag = 791u64
+    let samples = Vec.filled(lag+11*n,radio.IQ { i: 32767.0, q: -32768.0 })
+    for j in 0..11*n {
+        let slot = ((j%n)*20460)/n
+        let i = if slot%2 == 0 { code[slot/2] } else if j/n == 4 { 0i8 } else { pilot[(j/n)*10230+slot/2] }
+        samples[lag+j] = radio.IQ { i: 14000.0*i.to_f64() }
+    }
+    let prefix: Vec<radio.IQ> = []
+    cm_prefix(samples,0.0,c.rate,mut prefix)
+    let peak = radio.Peak { key, sample: 0, lag, detected: true, ratio: 27.0, refined: .Some(0.0) }
+    let local = Channel { key }; let shared = Channel { key }
+    local.seed(c,samples[..4*n],peak); shared.seed(c,samples[..4*n],peak)
+    let stop = std.sync.Atomic.new(false)
+    local.advance(c,samples,0,samples.len(),stop,PilotTrace {})
+    shared.advance(c,samples,0,samples.len(),stop,PilotTrace {},prefix)
+    assert local.symbols == shared.symbols && local.events == shared.events
+    assert shared.symbols.len() == 11 && shared.state == .Locked
+    let reference = 0.0f64
+    for j in 0..shared.symbols.len() {
+        let .Some(cm) = shared.symbols[j].cm else { assert false; continue }
+        if cm.cl is .Some(v) {
+            assert v.phase == j && ((j >= 2 && j < 4) || j == 10)
+            if j == 2 || j == 10 {
+                assert v.origin_sample == v.center_sample && v.cycles == 0.0 && v.origin_sample > reference
+                reference = v.origin_sample
+            }
+        } else { assert j < 2 || (j >= 4 && j < 10) }
+    }
 }

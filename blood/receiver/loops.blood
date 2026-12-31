@@ -154,7 +154,6 @@ pub fn Loop.admit(mut l: Loop, c: Config, good: bool, empty: bool) {
 }
 
 pub fn Loop.step(mut l: Loop, c: Config, data: [radio.IQ], capture: bool, pilot: Option<Pilot>) -> f64 {
-    if c.family == .L2C { return l.step_cm(c,data,capture) }
     let n = l.replica.n
     let chip = l.replica.chip
     let ca = c.family == .L1Ca

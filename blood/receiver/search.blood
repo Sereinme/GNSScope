@@ -89,9 +89,9 @@ pub fn scan(c: Config) -> Vec<radio.Peak> needs { std.sys.Fs, std.tasks.Tasks } 
     let fd = c.open_input()?
     defer close_input(move fd)
     let bytes = std.bytes.Bytes.new()
-    let data = Vec.with_capacity<radio.IQ>(n)
+    let data = Vec.filled(n,radio.IQ {})
     let generator = Generator.new(c)
-    generator.read(fd,c,0,n,mut bytes,mut data)?
+    generator.read(fd,c,0,mut bytes,mut data)?
     let cancel = std.sync.Atomic.new(false)
     acquire(c,0,data,c.keys(),cancel)
 }

@@ -3,7 +3,7 @@ namespace receiver
 pub struct Stream {
     config: Config, total: u64, sample: u64 = 0, next_epoch: u64, channels: Vec<Channel>,
     priv base: u64 = 0, priv rotate: u64 = 0, priv raw: std.bytes.Bytes, priv scan_after: u64 = 0,
-    priv input: Vec<radio.IQ> = [], priv generator: Generator,
+    priv input: Vec<radio.IQ> = [], priv generator: Generator, priv prefix: Vec<radio.IQ> = [],
     priv assist: Assistance, priv iono: Option<navigation.Iono> = .None,
     priv scans: Vec<radio.Peak> = [], priv cells: u64 = 0,
     priv solver: Solver, priv monitor: Monitor, priv broadcast_iono: bool = false,
@@ -73,8 +73,7 @@ priv fn Stream.deadline(s: Stream) -> u64 {
 
 priv fn Stream.search(mut s: Stream, end: u64, cancel: std.sync.Atomic<bool>) needs { std.tasks.Tasks } {
     let start = s.next_scan()
-    let n = end-start
-    if s.input.len() < n { return }
+    assert start >= s.base && end <= s.sample
     s.scan_after = start+(if s.config.component_bank() { 1u64 } else { s.config.rate/1000 })
     let selected: Vec<u64> = []
     let keys: Vec<radio.Key> = []
@@ -136,28 +135,29 @@ priv fn Stream.search(mut s: Stream, end: u64, cancel: std.sync.Atomic<bool>) ne
     }
 }
 
-priv fn track_satellite(mut pair: [Channel], c: Config, buf: [radio.IQ], base: u64, publish_at: u64, cancel: std.sync.Atomic<bool>) {
+priv fn track_satellite(mut pair: [Channel], c: Config, buf: [radio.IQ], base: u64, publish_at: u64, cancel: std.sync.Atomic<bool>, prefix: [radio.IQ]) {
     let history = PilotTrace {}
     if pair.len() == 2 {
         pair[1].advance(c,buf,base,publish_at,cancel,history)
         history = pair[1].trace
     }
-    pair[0].advance(c,buf,base,publish_at,cancel,history)
+    pair[0].advance(c,buf,base,publish_at,cancel,history,prefix)
 }
 
 priv fn Stream.track(mut s: Stream, cancel: std.sync.Atomic<bool>) needs { std.tasks.Tasks } {
-    let buf = s.input.view_of()
+    let buf = s.input[..s.sample-s.base]
     let base = s.base
     let c = s.config
+    let prefix = s.prefix.view_of()
     let publish_at = s.next_epoch
     let size = if c.family == .L1C { 2u64 } else { 1u64 }
     if c.parallel_tracking && s.channels.len() > size {
         std.tasks.par_for_chunks_mut(mut s.channels,size) { _, mut group =>
-            track_satellite(mut group,c,buf,base,publish_at,cancel)
+            track_satellite(mut group,c,buf,base,publish_at,cancel,prefix)
         }
     } else {
         for j in 0..s.channels.len()/size {
-            track_satellite(mut s.channels[j*size..(j+1)*size],c,buf,base,publish_at,cancel)
+            track_satellite(mut s.channels[j*size..(j+1)*size],c,buf,base,publish_at,cancel,prefix)
         }
     }
 }
@@ -166,7 +166,7 @@ priv fn Stream.publish(mut s: Stream) -> Epoch {
     let e = Epoch { sample: s.sample, total: s.total, peaks: std.mem.take(mut s.scans),
         policy: s.config.policy, research_only: s.config.policy != .Strict, example: s.config.example }
     let iono: [Option<navigation.Iono>; 64] = [.None; 64]
-    s.monitor.measure(s.config,s.input,mut e)
+    s.monitor.measure(s.config,s.input[..s.sample-s.base],mut e)
     let global = NavGlobal { ionosphere: false, ephemerides: 0 }
     for ch in mut s.channels {
         e.events.append_move(std.mem.take(mut ch.events))
@@ -232,8 +232,21 @@ pub fn Stream.advance(mut s: Stream, fd: Option<std.os.Fd>, cancel: std.sync.Ato
     // retry intervals and a large user-selected read batch.
     let limit = if s.config.family == .L1C { s.config.window() } else { std.num.min(s.config.retry_ms,s.config.cold_ms)*ms+s.config.window() }
     let count = std.num.min(target-s.sample,std.num.min(s.config.chunk_ms*ms,limit))
-    s.generator.read(fd,s.config,s.sample,count,mut s.raw,mut s.input)?
+    // Retain the high-water allocation. Only [base, sample) is live. A
+    // shorter final block cannot expose the preceding block's stale tail.
+    let used = s.sample-s.base
+    let length = used+count
+    if s.input.len() < length {
+        s.input.reserve(length-s.input.len())
+        for _ in s.input.len()..length { s.input.push(radio.IQ {}) }
+    }
+    s.generator.read(fd,s.config,s.sample,mut s.raw,mut s.input[used..length])?
     s.sample += count
+    // Reset on each bounded buffer. Even at the maximum sample rate with
+    // full-scale 16-bit inputs every cumulative sum is an exact binary64.
+    if s.config.family == .L2C && s.config.intermediate == 0.0 && s.channels.len() > 1 {
+        cm_prefix(s.input[..length],0.0,s.config.rate,mut s.prefix)
+    }
     let boundary = s.sample == s.next_epoch
     // A loss can schedule a fresh search inside the current read. Drain all
     // those decisions in sample order before publishing the epoch.
@@ -255,10 +268,8 @@ pub fn Stream.advance(mut s: Stream, fd: Option<std.os.Fd>, cancel: std.sync.Ato
     let overlap = s.sample-std.num.min(next_scan,s.sample)
     let period = if c.family == .L5 { 20u64 } else { c.family.data(1).ms() }
     let carry = std.num.max(overlap,ms*period+64)
-    let keep = std.num.min(carry,s.input.len())
-    let from = s.input.len()-keep
-    s.input.copy_within(0,from,keep)
-    s.input.truncate(keep)
+    let keep = std.num.min(carry,length)
+    if length > keep { s.input.copy_within(0,length-keep,keep) }
     s.base = s.sample-keep
     move epoch
 }

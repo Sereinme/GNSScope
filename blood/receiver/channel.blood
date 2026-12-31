@@ -78,7 +78,8 @@ priv fn Channel.emit(mut ch: Channel, c: Config, s: Symbol, end: u64) {
     }
 }
 
-pub fn Channel.advance(mut ch: Channel, c: Config, buf: [radio.IQ], base: u64, deadline: u64, cancel: std.sync.Atomic<bool>, history: PilotTrace) {
+pub fn Channel.advance(mut ch: Channel, c: Config, buf: [radio.IQ], base: u64, deadline: u64, cancel: std.sync.Atomic<bool>, history: PilotTrace,
+    prefix: [radio.IQ] = []) {
     let .Some(t) = ch.tracker.take() else { return }
     let n = t.replica.n
     let end = base+buf.len()
@@ -94,6 +95,9 @@ pub fn Channel.advance(mut ch: Channel, c: Config, buf: [radio.IQ], base: u64, d
         if ch.key.part == .Q5 {
             sample = t.step_q5(mut ch,c,buf,base,start+40*n+16 >= deadline)
             if sample == 0 { break }
+        } else if ch.key.part == .Cm {
+            let sums = if prefix.is_empty() { prefix } else { prefix[at..at+n+1] }
+            soft = t.step_cm(c,buf[at..at+n],start+2*n+16 >= deadline,sums)
         } else {
             let pilot: Option<Pilot> = if ch.key.part == .Cd { history.at(sample,c) } else { .None }
             soft = t.step(c,buf[at..at+n],start+2*n+16 >= deadline,pilot)

@@ -46,25 +46,26 @@ pub fn Generator.new(c: Config) -> Generator {
     (g.seed>>16).to_f64()/65535.0*32.0-16.0
 }
 
-priv fn Generator.reference(mut g: Generator, c: Config, start: u64, n: u64, mut output: Vec<radio.IQ>) {
+priv fn Generator.reference(mut g: Generator, c: Config, start: u64, mut output: [radio.IQ]) {
     let ms = c.rate/1000
-    for i in start..start+n {
+    for k in 0..output.len() {
+        let i = start+k
         let t = i.to_f64()/c.rate.to_f64()
         let chip = g.codes[0][((i%ms)*1023/ms+132)%1023].to_f64()
         let envelope = 30.0+15.0*(radio.TAU*42.0*t).sin()+5.0*(radio.TAU*111.0*t).cos()
         let signal = radio.phasor(radio.TAU*(2500.0+c.intermediate)*t).scale(chip*envelope)
         let tone = radio.phasor(radio.TAU*640000.0*t).scale(6.0)
         let a = g.noise(); let b = g.noise()
-        output.push(signal.add(tone).add(radio.IQ { i: a, q: b }))
+        output[k] = signal.add(tone).add(radio.IQ { i: a, q: b })
     }
 }
 
-pub fn Generator.read(mut g: Generator, fd: Option<std.os.Fd>, c: Config, start: u64, n: u64,
-    mut raw: std.bytes.Bytes, mut samples: Vec<radio.IQ>) needs { std.sys.Fs } fails { Error } {
-    if fd is .Some(file) { read_block(file,c.layout,start,n,mut raw,mut samples)?; return }
+pub fn Generator.read(mut g: Generator, fd: Option<std.os.Fd>, c: Config, start: u64,
+    mut raw: std.bytes.Bytes, mut samples: [radio.IQ]) needs { std.sys.Fs } fails { Error } {
+    if fd is .Some(file) { read_block(file,c.layout,start,mut raw,mut samples)?; return }
     match c.example {
-        .Some(.Zero) => for _ in 0..n { samples.push(radio.IQ {}) },
-        .Some(.Reference) => g.reference(c,start,n,mut samples),
+        .Some(.Zero) => for z in mut samples { z = radio.IQ {} },
+        .Some(.Reference) => g.reference(c,start,mut samples),
         _ => fail .Read("Missing sample source"),
     }
 }
@@ -72,9 +73,9 @@ pub fn Generator.read(mut g: Generator, fd: Option<std.os.Fd>, c: Config, start:
 test "the single-satellite reference signal is independent of the read quantum" {
     let c = example_config(.Reference)
     let g = Generator.new(c); let h = Generator.new(c)
-    let a: Vec<radio.IQ> = []; let b: Vec<radio.IQ> = []
-    g.reference(c,0,9127,mut a)
-    h.reference(c,0,3199,mut b); h.reference(c,3199,5928,mut b)
+    let a = Vec.filled(9127u64,radio.IQ {}); let b = a.clone()
+    g.reference(c,0,mut a)
+    h.reference(c,0,mut b[..3199]); h.reference(c,3199,mut b[3199..])
     assert a == b && g.seed == h.seed
     assert c.validation().is_empty()
     c.nav_file = "external.13n"
