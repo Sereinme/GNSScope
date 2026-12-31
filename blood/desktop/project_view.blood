@@ -1,0 +1,124 @@
+namespace gnsscope
+
+pub fn stored_size(n: u64) -> str {
+    if n < 1024 { return "$n B" }
+    if n < 1048576 { return "${fmt(n.to_f64()/1024.0,1)} KiB" }
+    if n < 1073741824 { return "${fmt(n.to_f64()/1048576.0,1)} MiB" }
+    "${fmt(n.to_f64()/1073741824.0,2)} GiB"
+}
+
+pub fn source_label(r: library.Run, k: Ink) -> str {
+    if r.config.example is .Some(example) { return example_name(example,k.zh) }
+    std.path.file_name_in(std.path.host_flavor(),r.config.file) ?? r.config.file.clone()
+}
+
+pub fn project_label(k: Ink, name: str) -> str { if name.is_empty() { k.t("Unassigned","未归组") } else { name.clone() } }
+
+priv fn project_choice(mut v: ui.View<Msg>, k: Ink, s: Desk, name: str, count: u64) {
+    let title = project_label(k,name); let choosing = s.organizer.choosing
+    let active = if choosing { !s.organizer.inherit && s.group == name } else { s.organizer.scope == .Some(name.clone()) }
+    button(mut v,k,"select",title,.Project(.Scope(.Some(name.clone()))),chosen(active),.Fill,30.0,13.0)
+    v.describe_radio(active); hint(mut v,title)
+    label(mut v,"$count",k.muted,12.0)
+    if !choosing {
+        if !name.is_empty() { button(mut v,k,"rename",k.t("Rename","重命名"),.Project(.Edit(name.clone())),.Quiet,.Hug,26.0,11.5) }
+        if !s.runs.is_empty() {
+            let text = if name.is_empty() { k.t("Unassign…","移出项目…") } else { k.t("Add from history…","从历史归入…") }
+            button(mut v,k,"add",text,.Project(.Add(name.clone())),.Normal,fixed(125.0),26.0,11.5)
+        }
+    }
+}
+
+priv fn add_recording(mut v: ui.View<Msg>, s: Desk, k: Ink, name: str) {
+    let title = project_label(k,name)
+    v.row("destination",ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        let back = if s.organizer.pending.is_some() { k.t("‹  History","‹  历史记录") } else { k.t("‹  Projects","‹  项目") }
+        button(mut v,k,"back",back,.Project(.Back),.Normal)
+        cell(mut v,"name",title,.Fill,k.accent,14.0,ui.FACE_MEDIUM)
+    }
+    if s.organizer.pending is .Some(plan) {
+        if s.index(plan.id) is .Some(i) {
+            let r = s.runs[i]
+            let text = if plan.whole { source_label(r,k) } else { "#${plan.id}  ·  ${s.title(r)}" }
+            cell(mut v,"file",text,.Fill,k.text,14.0,ui.FACE_MEDIUM)
+            cell(mut v,"source",r.config.file,.Fill,k.muted,12.0)
+            v.on_input_masked(ui.InputMask.of(.Move)) { move _e => .Pass }; hint(mut v,r.config.file)
+            if plan.whole {
+                let n = plan.count
+                label(mut v,k.t("${r.config.layout} · $n runs, including hidden runs and individual assignments.","${r.config.layout} · 共 $n 个任务，含隐藏任务和已单独归组的任务。"),k.text,12.0)
+                label(mut v,k.t("Future runs with this path and layout will follow this choice.","后续使用同一路径和采样格式的任务会沿用此设置。"),k.amber,12.0)
+            } else { label(mut v,k.t("Only this run will change.","只更改该任务的归属。"),k.muted,12.0) }
+            v.row("confirm",ui.Box { gap: 8.0 }) { mut v =>
+                button(mut v,k,"back",k.t("Cancel","取消"),.Project(.Back),.Normal,.Fill)
+                button(mut v,k,"save",k.t("Apply","确认更改"),.Project(.Confirm(plan.id)),.Primary,.Fill)
+            }
+        } else { label(mut v,k.t("Run no longer available.","任务已不存在。"),k.amber,12.0) }
+        return
+    }
+    let single = s.organizer.single
+    v.row("mode",ui.Box { gap: 8.0 }) { mut v =>
+        button(mut v,k,"whole",k.t("Recording","整份录制"),.Project(.Single(false)),chosen(!single),.Fill)
+        button(mut v,k,"one",k.t("Individual run","单次任务"),.Project(.Single(true)),chosen(single),.Fill)
+    }
+    v.scroll("sources",ui.Box { h: .Fill, gap: 4.0 }) { mut v =>
+        for g in s.recordings(false,single) {
+            let r = s.runs[g.first]
+            let title = if single { "#${r.id}  ·  ${s.title(r)}" } else { source_label(r,k) }
+            let subtitle = if single { project_label(k,s.prefs.project_for(r)) } else { "${r.config.layout}   ·   ${g.rows.len()}" }
+            let style = v.style(ui.Style { bg: .Some(k.field), hover_bg: .Some(k.hover), radius: 6.0, clip_children: true })
+            v.col("source-${r.id}",ui.Box { style, gap: 2.0, pad: ui.Insets.xy(10.0,6.0) }) { mut v =>
+                v.row("top",ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    cell(mut v,"title",title,.Fill,k.text,13.0,ui.FACE_MEDIUM)
+                    if r.simulated() { label(mut v,k.t("Simulated","仿真"),k.amber,11.5) }
+                    cell(mut v,"detail",subtitle,fixed(116.0),k.sky,11.5,ui.FACE_REGULAR,.Right)
+                }
+                cell(mut v,"path",r.config.file,.Fill,k.faint,11.0)
+            }
+            v.on_click(.Project(.Assign(r.id))); v.describe_click_label("$title  ·  $subtitle"); hint(mut v,r.config.file)
+        }
+    }
+}
+
+pub fn projects_panel(mut v: ui.View<Msg>, s: Desk, k: Ink, h: f32) {
+    v.col("projects",ui.Box { h: fixed(h), gap: 10.0 }) { mut v =>
+        if s.organizer.destination is .Some(dest) { add_recording(mut v,s,k,dest); return }
+        let c = s.prefs.catalog()
+        if s.organizer.choosing {
+            button(mut v,k,"back",k.t("‹  Run details","‹  任务信息"),.Project(.Back),.Normal)
+        } else {
+            let rename = !s.organizer.rename.is_empty()
+            let prompt = if rename { k.t("Rename project","重命名项目") } else { k.t("New project","新建项目") }
+            v.row("edit",ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                let spec = field_style(mut v,k)
+                v.field("name",prompt,s.organizer.text,spec) { move value => .Project(.Text(move value)) }
+                v.on_key(.Enter,ui.Mods {},.Project(.Save))
+                if rename { button(mut v,k,"cancel",k.t("Cancel","取消"),.Project(.Back),.Normal) }
+                button(mut v,k,"save",if rename { k.t("Rename","重命名") } else { k.t("Create","创建") },.Project(.Save),.Primary,fixed(86.0))
+            }
+            line(mut v,k,"project-rule")
+            v.row("all",ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                button(mut v,k,"select",k.t("All projects","所有项目"),.Project(.Scope(.None)),chosen(s.organizer.scope.is_none()),.Fill)
+                label(mut v,"${s.runs.len()}",k.muted,12.0)
+            }
+        }
+        let counts = Map.new<str,u64>()
+        for r in s.runs {
+            let key = s.prefs.project_for(r); let n = counts.get(key) ?? 0
+            counts.insert(move key,n+1)
+        }
+        v.scroll("list",ui.Box { h: .Fill, gap: 4.0 }) { mut v =>
+            v.row("none",ui.Box { gap: 8.0, align: .Center, h: fixed(32.0) }) { mut v =>
+                project_choice(mut v,k,s,"",counts.get("") ?? 0)
+            }
+            for i in 0..c.names.len() {
+                let name = c.names[i]
+                v.row("item-$i",ui.Box { gap: 8.0, align: .Center, h: fixed(32.0) }) { mut v =>
+                    project_choice(mut v,k,s,name,counts.get(name) ?? 0)
+                }
+            }
+        }
+        if !s.organizer.choosing {
+            label(mut v,k.t("Projects change library labels only. Recording files stay where they are.","项目只管理任务库中的归属，录制文件保留在原位置。"),k.faint,11.5)
+        }
+    }
+}

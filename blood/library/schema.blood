@@ -51,6 +51,8 @@ pub struct Annotation { sample: u64, prn: u64 = 0, text: str }
 pub struct RecordInfo {
     id: i64, title: str = "", project: str = "", starred: bool = false, hidden: bool = false,
     notes: Vec<Annotation> = [], cursor: u64 = 0, prn: u64 = 0,
+    @std.Json(omit_empty) unassigned: Option<bool> = .None,
+    @std.Json(omit_empty) memo: Option<str> = .None,
 }
 
 pub struct Store { path: str }

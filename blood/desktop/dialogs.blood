@@ -70,6 +70,7 @@ priv fn panel_title(k: Ink, p: Panel) -> str {
         .Record => k.t("Manage analysis","管理分析"), .Presets | .Manage => k.t("Presets and layouts","预设与布局"),
         .ConfirmCancel => k.t("Cancel analysis?","取消分析？"), .ClearDraft => k.t("Discard this draft?","清空当前草稿？"),
         .Library => k.t("Runs and projects","任务与项目"), .Config => k.t("Inspector","检查器"),
+        .Projects => k.t("Projects","项目管理"),
         .Compare => k.t("Experiment comparison","实验对比"), .Notes => k.t("Annotations","注释"),
         .Controls => k.t("Compare with a locked satellite","选择对照卫星"),
         .Axis => k.t("Vertical axis","纵轴范围"),
@@ -86,14 +87,15 @@ pub fn popup(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
     let compact = s.panel == .Figure && v.height() < 590.0
     let max_h = (v.height()-if compact { 24.0f32 } else { 70.0f32 }).min(if s.panel is .Compare | .Figure { 790.0 } else { 620.0 })
     v.col("modal",ui.Box { h: .Fill, style: sheet, align: .Center, justify: .Center }) { mut v =>
-        v.key(.Escape,ui.Mods {},if s.panel == .Manage { .KeepSaved } else { .Show(.Closed) })
+        v.key(.Escape,ui.Mods {},if s.panel == .Manage { .KeepSaved } else if s.panel == .Projects { .Project(.Back) } else { .Show(.Closed) })
         let shape = box_style(mut v,k.panel,k.line,13.0)
         let height: ui.Sizing = if s.panel == .Commands { fixed(max_h) } else { .Hug }
         v.col("dialog",ui.Box { w: fixed(w), h: height, max_h, style: shape, gap: 12.0, pad: ui.Insets.all(18.0) }) { mut v =>
             v.row("heading",ui.Box { h: fixed(30.0), align: .Center }) { mut v =>
                 label(mut v,panel_title(k,s.panel),k.text,17.0,ui.FACE_SEMIBOLD)
                 v.space()
-                button(mut v,k,"close","×",.Show(.Closed),.Quiet,fixed(28.0),28.0,16.0)
+                let close: Msg = if s.panel == .Projects && s.organizer.choosing { .Project(.Back) } else { .Show(.Closed) }
+                button(mut v,k,"close","×",move close,.Quiet,fixed(28.0),28.0,16.0)
                 v.describe_label(k.t("Close","关闭"))
             }
             if s.panel == .Commands { command_list(mut v,s,k,max_h) }
@@ -106,6 +108,7 @@ pub fn popup(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
                 v.scroll("figure-options",ui.Box { max_h: room, gap: if compact { 5.0 } else { 9.0 } }) { mut v => figure_panel(mut v,s,k) }
                 figure_footer(mut v,s,k)
             } else if s.panel == .Library { library_picker(mut v,s,k,w-36.0,max_h-84.0) }
+            else if s.panel == .Projects { projects_panel(mut v,s,k,max_h-if s.error.is_empty() { 84.0f32 } else { 116.0f32 }) }
             else if s.panel == .Config && s.index(s.selected) is .Some(i) {
                 v.col("details",ui.Box { h: fixed(max_h-86.0) }) { mut v => inspector(mut v,s,k,s.runs[i],w-36.0) }
             } else {
@@ -131,8 +134,16 @@ priv fn library_picker(mut v: ui.View<Msg>, s: Desk, k: Ink, w: f32, h: f32) {
             button(mut v,k,"ok",k.t("Complete","已完成"),.Filter(.Complete),chosen(s.filter == .Complete))
             button(mut v,k,"active",k.t("Active","进行中"),.Filter(.Active),chosen(s.filter == .Active))
             button(mut v,k,"hidden",k.t("Hidden","已隐藏"),.Filter(.Hidden),chosen(s.filter == .Hidden))
-            let spec = field_style(mut v,k)
-            v.field("project",k.t("Project","项目"),s.project,spec) { move q => .Project(move q) }
+            v.space()
+            button(mut v,k,"projects",k.t("Projects…","管理项目…"),.Show(.Projects),.Normal)
+        }
+        v.row("scope",ui.Box { gap: 5.0, h: fixed(26.0), align: .Center }) { mut v =>
+            let bytes = 0u64
+            for r in s.runs { bytes += r.summary.bytes }
+            cell(mut v,"bytes",k.t("Records · ${stored_size(bytes)}","压缩记录 · ${stored_size(bytes)}"),.Fill,k.muted,11.5)
+            let grouped = s.prefs.grouped()
+            button(mut v,k,"group",k.t("Group by recording","按录制归组"),.Project(.Group),chosen(grouped),.Hug,25.0,11.5)
+            v.describe_switch(grouped)
         }
         library_dock(mut v,s,k,w)
     }
@@ -142,9 +153,28 @@ priv fn dialog_content(mut v: ui.View<Msg>, s: Desk, k: Ink) {
     let spec = field_style(mut v,k)
     match s.panel {
         .Record => {
-            label(mut v,"#${s.target}",k.accent,13.0)
-            v.field("name",k.t("Name","名称"),s.entry,spec) { move name => .Entry(move name) }
-            v.field("project",k.t("Project","项目"),s.group,spec) { move group => .Group(move group) }
+            if s.index(s.target) is .Some(i) {
+                let r = s.runs[i]
+                cell(mut v,"source","#${r.id}    ${s.title(r)}    ·    ${stored_size(r.summary.bytes)}",.Fill,k.accent,13.0)
+                v.on_input_masked(ui.InputMask.of(.Move)) { move _e => .Pass }; hint(mut v,r.config.file)
+            }
+            v.row("title",ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                cell(mut v,"label",k.t("Name","名称"),fixed(72.0),k.muted,12.0)
+                v.field("name",k.t("Blank for original name","留空使用原名"),s.entry,spec) { move name => .Entry(move name) }
+            }
+            v.row("notes",ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                cell(mut v,"label",k.t("Notes","备注"),fixed(72.0),k.muted,12.0)
+                v.field("memo",k.t("Run notes","任务备注"),s.organizer.memo,spec) { move value => .Project(.Memo(move value)) }
+            }
+            v.row("assignment",ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                cell(mut v,"label",k.t("Project","项目"),fixed(72.0),k.muted,12.0)
+                v.field("project",k.t("Unassigned","未归组"),s.group,spec) { move group => .Group(move group) }
+            }
+            v.row("membership",ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                button(mut v,k,"choose",k.t("Choose project…","选择项目…"),.Project(.Choose),.Normal)
+                button(mut v,k,"inherit",k.t("Follow recording","跟随录制归组"),.Project(.Inherit),chosen(s.organizer.inherit))
+                v.describe_radio(s.organizer.inherit)
+            }
             let j = s.prefs.record(s.target)
             let favorite = if j is .Some(i) { s.prefs.info[i].starred } else { false }
             let hidden = if j is .Some(i) { s.prefs.info[i].hidden } else { false }

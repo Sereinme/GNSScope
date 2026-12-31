@@ -82,6 +82,12 @@ def exercise(binary, root, frames, threads, recording=None):
                 layout['panes'] == loc['panes'] and (prefs['left_width'], prefs['right_width']) == (303, 346), 'sidebar persistence')
         require(prefs['info'][0]['id'] == 4 and prefs['info'][0]['notes'] ==
                 [dict(text='测量 · #4', sample=122760, prn=0)], 'annotation changed after editing or restart')
+        record = prefs['info'][0]
+        require((record['title'], record['project'], record['memo'], record['starred'], record['hidden']) ==
+                ('G04', '独立', '检查早迟差', True, False), 'run details')
+        projects = prefs['projects']
+        require(sorted(projects['names']) == sorted(['独立', '测量']) and projects['grouped'] and len(projects['links']) == 1 and
+                projects['links'][0]['name'] == '测量' and projects['links'][0]['recording'].endswith(str(options[1])), 'recording projects')
     Path(options[1]).unlink()
     report = Path(str(db) + '.html')
     output = root / 'recomputed.html'
@@ -100,7 +106,7 @@ def exercise(binary, root, frames, threads, recording=None):
                               'experiment', 'picker', 'waterfall', 'clock', 'examples', 'drop', 'delete', 'presets',
                                'figure', 'study-figure', 'profile', 'profile-iq', 'grid-split', 'grid-peak', 'notes',
                                'axis', 'expanded', 'menu', 'observation-solo', 'arms', 'sqm', 'prompt',
-                               'arms-raw', 'profile-raw', 'prompt-raw', 'overview-rows', 'overview-bars')):
+                                'arms-raw', 'profile-raw', 'prompt-raw', 'overview-rows', 'overview-bars', 'projects', 'record', 'runs')):
         out = root / (page + '.png')
         w, h = (1568, 900) if i % 2 == 0 else (540, 520)
         if page == 'settings':
@@ -112,7 +118,7 @@ def exercise(binary, root, frames, threads, recording=None):
             call('render', out, run, 'input', fail=True)
             require(out.read_bytes() == raw, 'image replaced')
         images.add(hashlib.sha256(raw).digest())
-    require(len(images) == 43, 'duplicate pages')
+    require(len(images) == 46, 'duplicate pages')
     for page in ('tracking', 'signal', 'observations'):
         out = root / f'{page}-ab.png'
         call('render', out, run, page, 1130, 900, 'en', 'light', 0, '--epoch', 2, '--markers', 2, 0)
@@ -121,14 +127,14 @@ def exercise(binary, root, frames, threads, recording=None):
         images.add(hashlib.sha256(raw).digest())
         call('render', root / f'{page}-invalid.png', run, page, 540, 520, 'zh', 'dark', 0,
              '--epoch', 2, '--markers', 0, 2**64 - 1, fail=True)
-    require(len(images) == 46, 'duplicate interval images')
+    require(len(images) == 49, 'duplicate interval images')
     for width, height, extra in [(540, 520, ()), (1568, 900, ('--changes',))]:
         out = root / f'paired-{width}.png'
         call('render', out, run, 'compare', width, height, 'en', 'light', 0, '--epoch', 2, '--baseline', 2, *extra)
         raw = out.read_bytes()
         require(raw.startswith(b'\x89PNG') and struct.unpack('>2I', raw[16:24]) == (width, height), 'paired view')
         images.add(hashlib.sha256(raw).digest())
-    require(len(images) == 48, 'duplicate matched views')
+    require(len(images) == 51, 'duplicate matched views')
     for page, baseline in [('compare', 1), ('compare', 999999), ('tracking', 2)]:
         out = root / f'no-{page}-{baseline}.png'
         call('render', out, run, page, 540, 520, 'en', 'dark', 0, '--epoch', 2, '--baseline', baseline, fail=True)
@@ -146,10 +152,16 @@ def exercise(binary, root, frames, threads, recording=None):
         require(not after['last'] and not after['info'] and all(c['id'] != 4 for c in after['checkpoints']), 'stale notes or cursor')
         require(after['layouts'][0].get('source') is None and after['layouts'][0]['widths'] == layout['widths'], 'deleted layout binding')
         require(not after['zh'] and not after['dark'], 'workspace preference reset')
+        require(after['projects'] == projects, 'sibling runs lost their recording project')
         require(json.loads(stored['experiments.v1'])['ids'] == [2], 'stale comparison')
     call('delete', 2)
     with db_session(db) as conn:
         require(not conn.execute("select value from preferences where name='experiments.v1'").fetchall(), 'empty experiment')
+    for run_id in (1, 3):
+        call('delete', run_id)
+    with db_session(db) as conn:
+        remaining = json.loads(conn.execute("select value from preferences where name='workbench.v1'").fetchone()[0])
+        require(not remaining['projects']['links'] and remaining['projects']['names'] == projects['names'], 'last recording cleanup')
     print(json.dumps(dict(case=recording or 'generated', images=len(images), threads=threads, timings=timings)))
 
 

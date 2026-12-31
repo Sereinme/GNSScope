@@ -80,14 +80,22 @@ pub fn library_dock(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32, docked: bo
     let inset = if docked { GRIP-1.0 } else { 0.0f32 }
     let pad = ui.Insets.xy(10.0,12.0); pad.right -= inset
     v.col("library",ui.Box { w: fixed(width-inset), h: .Fill, style, pad, gap: 9.0 }) { mut v =>
-        v.row("title",ui.Box { h: fixed(22.0), align: .Center }) { mut v =>
+        if docked { v.row("title",ui.Box { h: fixed(22.0), align: .Center }) { mut v =>
             label(mut v,k.t("Runs","任务库"),k.text,14.0,ui.FACE_SEMIBOLD)
             v.space()
+            button(mut v,k,"projects",k.t("Projects","项目"),.Show(.Projects),.Quiet,.Hug,23.0,11.5)
             button(mut v,k,"rune",k.t("Import","导入"),.Show(.History),.Quiet,.Hug,23.0,11.5)
             label(mut v,"${s.runs.len()}",k.faint,12.0,ui.FACE_MEDIUM)
+        } }
+        if docked {
+            button(mut v,k,"new",k.t("＋  New analysis","＋  新建分析"),.New,.Primary,.Fill,32.0,13.0)
+            hint(mut v,k.t("New analysis","新建分析"),"N")
+        } else {
+            v.row("create",ui.Box { h: fixed(28.0), align: .Center, gap: 6.0 }) { mut v =>
+                button(mut v,k,"new",k.t("＋  New analysis","＋  新建分析"),.New,.Primary,.Fill)
+                button(mut v,k,"rune",k.t("Import Rune…","导入 Rune…"),.Show(.History),.Normal)
+            }
         }
-        button(mut v,k,"new",k.t("＋  New analysis","＋  新建分析"),.New,.Primary,.Fill,32.0,13.0)
-        hint(mut v,k.t("New analysis","新建分析"),"N")
         if !s.runs.is_empty() {
             let spec = field_style(mut v,k)
             v.field("query",k.t("Search runs, projects, #ID","搜索任务、项目、#ID"),s.query,spec) { move q => .Query(move q) }
@@ -95,7 +103,15 @@ pub fn library_dock(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32, docked: bo
                 button(mut v,k,"all",k.t("All","全部"),.Filter(.All),chosen(s.filter == .All),.Fill,25.0,11.5)
                 button(mut v,k,"stars",k.t("★","收藏"),.Filter(.Starred),chosen(s.filter == .Starred),.Fill,25.0,11.5)
                 button(mut v,k,"issues",k.t("Failed","异常"),.Filter(.Failed),chosen(s.filter == .Failed),.Fill,25.0,11.5)
-                button(mut v,k,"archive",k.t("More","更多"),.Show(.Library),.Quiet,.Fill,25.0,11.5)
+                if docked { button(mut v,k,"archive",k.t("More","更多"),.Show(.Library),.Quiet,.Fill,25.0,11.5) }
+            }
+        }
+        if s.organizer.scope is .Some(name) {
+            v.row("project",ui.Box { h: fixed(24.0), align: .Center, gap: 3.0 }) { mut v =>
+                let title = project_label(k,name)
+                button(mut v,k,"scope",title,.Show(.Projects),.Selected,.Fill,24.0,11.5); hint(mut v,title)
+                button(mut v,k,"clear","×",.Project(.Scope(.None)),.Quiet,fixed(26.0),24.0,14.0)
+                v.describe_label(k.t("Show all projects","显示全部项目"))
             }
         }
         v.scroll("records",ui.Box { h: .Fill, gap: 5.0 }) { mut v =>
@@ -117,15 +133,27 @@ pub fn library_dock(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32, docked: bo
             }
             cap(mut v,k,k.t("RECENT","最近分析"))
             let count = 0u64
-            for run in s.runs {
-                if run.phase is .Running | .Queued || !s.matches(run) { continue }
-                record_row(mut v,s,k,run,width); count += 1
+            if s.prefs.grouped() {
+                for group in s.recordings(true,false) {
+                    let r = s.runs[group.first]; let name = source_label(r,k)
+                    let folded = s.organizer.folded(recording_key(r)); let arrow = if folded { "▸" } else { "▾" }
+                    button(mut v,k,"collection-${r.id}","$arrow  ${group.rows.len()}  ·  $name",.Project(.Collapse(r.id)),.Normal,.Fill,26.0,11.0)
+                    hint(mut v,"${r.config.file}  ·  ${r.config.layout}")
+                    count += group.rows.len()
+                    if !folded { for j in group.rows { record_row(mut v,s,k,s.runs[j],width) } }
+                }
+            } else {
+                for run in s.runs {
+                    if run.phase is .Running | .Queued || !s.matches(run) { continue }
+                    record_row(mut v,s,k,run,width); count += 1
+                }
             }
             if count == 0 {
                 let hint = if s.runs.is_empty() { k.t("No saved analyses","暂无历史分析") } else { k.t("No matching runs","没有匹配的任务") }
                 label(mut v,hint,k.faint,12.0)
             }
         }
+        if !docked { return }
         line(mut v,k,"lower")
         v.row("bottom",ui.Box { gap: 4.0, h: fixed(28.0), align: .Center }) { mut v =>
             button(mut v,k,"prefs",k.t("Settings","设置"),.Settings)

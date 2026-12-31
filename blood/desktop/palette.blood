@@ -140,6 +140,7 @@ pub fn Desk.palette(s: Desk) -> Palette {
     p.offer("New analysis","新建分析","${mod}N",.New)
     p.offer("Open recording…","打开录制文件…","${mod}O",.Pick("file"),"iq file labsat")
     p.offer("Runs and projects","任务与项目","${mod}F",.Show(.Library),"history search 任务库 历史 搜索 运行记录")
+    p.offer("Manage projects","管理项目","",.Show(.Projects),"recording group rename organize 新建项目 录制归组 重命名")
     p.offer("Built-in examples","内置示例","",.Show(.Examples),"demo 演示 模拟 仿真")
     p.offer("Import Rune history","导入 Rune 历史任务","",.Show(.History),"browse 浏览")
     p.offer("Presets and layouts","预设与布局","",.Show(.Presets),"save workspace restore rename update 保存工作区布局 工作区预设 恢复个人布局 参数配置 改名 更新")
@@ -240,7 +241,18 @@ pub fn panel_focus(mut cmds: ui.Cmds<Msg>, before: Panel, mut s: Desk) {
     else if next == .Presets { cmds.focus(dialog.child("contents").child("title")) }
     else if next == .Axis { cmds.focus(dialog.child("bounds").child("low").child("min")) }
     else if next == .Notes { cmds.focus(dialog.child("note")) }
-    else if next == .Library { cmds.focus(dialog.child("picker").child("library").child("query")) }
+    else if next == .Library {
+        let dock = dialog.child("picker").child("library")
+        cmds.focus(if s.runs.is_empty() { dock.child("create").child("new") } else { dock.child("query") })
+    }
+    else if next == .Projects {
+        let projects = dialog.child("projects")
+        cmds.focus(if s.organizer.choosing { projects.child("back") } else { projects.child("edit").child("name") })
+    }
+    else if next == .Record {
+        let form = dialog.child("contents")
+        cmds.focus(if before == .Projects { form.child("assignment").child("project") } else { form.child("title").child("name") })
+    }
     else if before == .Commands && next == .Closed { cmds.focus(root.child("workspace").child("bar").child("commands")) }
 }
 

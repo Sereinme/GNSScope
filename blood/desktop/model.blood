@@ -69,6 +69,7 @@ pub struct Preferences {
     @std.Json(omit_empty) hide_events: Option<bool> = .None,
     left_width: f32 = 232.0, right_width: f32 = 260.0,
     last: i64 = 0, checkpoints: Vec<Checkpoint> = [], info: Vec<library.RecordInfo> = [],
+    @std.Json(omit_empty) projects: Option<Projects> = .None,
     presets: Vec<library.Preset> = [], layouts: Vec<Layout> = [],
 }
 
@@ -129,7 +130,7 @@ pub fn Location.check_index(mut l: Location, marks: [library.Mark]) {
 }
 
 @derive(Copy, Eq)
-pub enum Panel { Closed, Commands, Export, Figure, Record, Presets, Manage, Settings, ConfirmCancel, ClearDraft, Library, Config, Compare, Controls, Axis, Notes, History, Examples, Exit, Delete, Context }
+pub enum Panel { Closed, Commands, Export, Figure, Record, Presets, Manage, Settings, ConfirmCancel, ClearDraft, Library, Projects, Config, Compare, Controls, Axis, Notes, History, Examples, Exit, Delete, Context }
 
 @derive(Copy, Eq)
 pub enum Filter { All, Complete, Active, Failed, Starred, Hidden }
@@ -282,7 +283,7 @@ pub struct Desk {
     theme_due: u64 = 0, theme_unknown: bool = false,
     folds: [Option<bool>; 7] = [.None; 7],
     resizing: Option<Resize> = .None,
-    info: str = "", error: str = "", query: str = "", filter: Filter = .All, project: str = "",
+    info: str = "", error: str = "", query: str = "", filter: Filter = .All, organizer: Organizer = Organizer {},
     command: str = "", command_row: u64 = 0, entry: str = "", group: str = "", notes: NoteEditor = NoteEditor {}, target: i64 = 0,
     controls: ControlPicker = ControlPicker {},
     saving: bool = false, deleting: i64 = 0, unattended: bool = false, w: f32 = 1440.0, h: f32 = 900.0,
@@ -318,14 +319,15 @@ pub fn Desk.matches(s: Desk, r: library.Run) -> bool {
     if s.filter == .Active && !(r.phase is .Running | .Queued) { return false }
     if s.filter == .Complete && r.phase != .Complete { return false }
     if s.filter == .Failed && !(r.phase is .Interrupted | .Failed | .Cancelled) { return false }
-    if !s.project.is_empty() && (x.is_none() || s.prefs.info[x ?? 0].project != s.project) { return false }
+    if s.organizer.scope is .Some(scope) && s.prefs.project_for(r) != scope { return false }
     if s.query.trim().is_empty() { return true }
     let q = std.text.ascii_lower_str(s.query.trim())
     if q.starts_with("#") { return q == "#${r.id}" }
     let date = std.time.format_rfc3339(std.time.Timestamp { ns: r.started })
     if std.text.ascii_lower_str("${s.title(r)} ${r.config.family.id()} ${r.config.file} $date").contains(q) { return true }
+    if std.text.ascii_lower_str(s.prefs.project_for(r)).contains(q) { return true }
     if x is .Some(i) {
-        if std.text.ascii_lower_str(s.prefs.info[i].project).contains(q) { return true }
+        if s.prefs.info[i].memo is .Some(text) && std.text.ascii_lower_str(text).contains(q) { return true }
         for n in s.prefs.info[i].notes { if std.text.ascii_lower_str(n.text).contains(q) { return true } }
     }
     false

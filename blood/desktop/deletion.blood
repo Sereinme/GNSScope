@@ -1,6 +1,7 @@
 namespace gnsscope
 
-priv fn Preferences.forget(mut p: Preferences, id: i64) {
+priv fn Preferences.forget(mut p: Preferences, run: library.Run, runs: [library.Run]) {
+    let id = run.id
     if p.last == id { p.last = 0 }
     p.info.retain(|x| x.id != id)
     p.checkpoints.retain(|x| x.id != id)
@@ -9,6 +10,13 @@ priv fn Preferences.forget(mut p: Preferences, id: i64) {
             layout.source = .None
             layout.panes.left = layout.panes.left.for_run(); layout.panes.right = layout.panes.right.for_run()
         }
+    }
+    if p.projects is .Some(state) && !state.links.is_empty() {
+        let key = recording_key(run)
+        for r in runs { if r.id != id && recording_key(r) == key { return } }
+        let projects = state.clone()
+        projects.links.retain(|link| link.recording != key)
+        p.projects = .Some(move projects)
     }
 }
 
@@ -19,7 +27,8 @@ pub fn delete_record(store: library.Store, plan: library.Removal) -> str needs {
     let edits: Vec<library.SettingChange> = []
     if store.get("workbench.v1")? is .Some(json) {
         let p = std.json.decode<Preferences>(json) catch { _ => fail .Archive("Invalid workbench preferences") }
-        p.forget(id)
+        let runs = if p.projects is .Some(c) && !c.links.is_empty() { store.runs()? } else { [] }
+        p.forget(plan.run,runs)
         edits.push(library.SettingChange { name: "workbench.v1", before: .Some(json.clone()), after: .Some(std.json.encode(p)) })
     }
     if store.get("experiments.v1")? is .Some(json) {
@@ -50,15 +59,15 @@ pub fn Desk.finish_delete(mut s: Desk, id: i64, move result: Receipt, cancelled:
     let .Some(i) = s.index(id) else { fail .Invalid("Unknown run #$id") }
     if plan.run != s.runs[i] || id == s.active { fail .Archive("Run changed during archive check") }
     let remaining = delete_record(s.store,plan)?
-    let _ = s.runs.remove(i) catch { _ => fail .Archive("Cannot update the run list") }
-    s.prefs.forget(id)
+    let removed = s.runs.remove(i) catch { _ => fail .Archive("Cannot update the run list") }
+    s.prefs.forget(removed,s.runs)
     if s.baseline.id == id { s.clear_run_pin() }
     if s.experiment.selection.find(id).is_some() { s.experiment.toggle(id)? }
     if s.study is .Some(study) && study.recipe.selection.find(id).is_some() {
         s.study = .None; s.experiment.results = false
     }
     if s.catalog.latest == id { s.catalog.latest = 0 }
-    if s.target == id && s.panel is .Record | .Delete { s.panel = .Closed }
+    if s.target == id && (s.panel is .Record | .Delete || (s.panel == .Projects && s.organizer.choosing)) { s.panel = .Closed }
     if s.selected == id {
         s.selected = 0; s.saved = Draft {}; s.analysis = Analysis {}; s.editing = true
         if s.panel is .Config | .Notes | .Export | .Figure { s.panel = .Closed }

@@ -115,6 +115,8 @@ priv fn render(mut s: Desk, args: [str]) needs { ui.WindowHost, std.sys.Fs } fai
                     s.analysis.seek(s.analysis.last())?
                 },
                 "settings" => s.settings = true, "export" => s.panel = .Export, "commands" => s.panel = .Commands,
+                "projects" => s.panel = .Projects, "runs" => s.panel = .Library,
+                "record" => s.record_panel(s.selected),
                 "examples" => { s.editing = true; s.panel = .Examples },
                 "presets" => s.panel = .Presets, "notes" => s.panel = .Notes,
                 "history" => {

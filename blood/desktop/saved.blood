@@ -28,7 +28,7 @@ priv fn Desk.current_preset(s: Desk, title: str) -> library.Preset fails { recei
     library.Preset { title: title.clone(), config: move config }
 }
 
-priv fn Desk.write_items(mut s: Desk, move next: Preferences) needs { std.sys.Fs } fails { receiver.Error } {
+pub fn Desk.write_items(mut s: Desk, move next: Preferences) needs { std.sys.Fs } fails { receiver.Error } {
     let before = std.mem.replace(mut s.prefs,move next)
     s.persist() catch { e => { s.prefs = move before; fail move e } }
 }

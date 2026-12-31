@@ -106,6 +106,7 @@ pub fn probe_jobs(path: str, config: receiver.Config)
     }
     if move failure is .Some(e) { fail move e }
     probe_saved_items(mut s)?
+    probe_project_storage(mut s)?
     let restored = Desk.new(store,false)?
     if restored.selected != 4 || restored.analysis.location != s.analysis.location || restored.prefs != s.prefs ||
         restored.analysis.levels != s.analysis.levels || restored.analysis.levels.epochs != restored.analysis.length() ||
@@ -118,9 +119,40 @@ pub fn probe_jobs(path: str, config: receiver.Config)
         !restored.experiment.csv.is_empty() || restored.study.is_some() || restored.baseline.id != 0 ||
         !restored.analysis.aligned.pairs.is_empty() { fail .Archive("Transient reference data survived restart") }
     restored.analysis.file.verify()?
+    if restored.organizer.scope.is_some() || !restored.prefs.grouped() || restored.prefs.project_for(restored.runs[0]) != "独立" ||
+        restored.prefs.project_for(restored.runs[2]) != "测量" { fail .Archive("Lost project membership or persisted a temporary filter") }
     probe_replay_reader(mut restored)?
     probe_deletion(mut restored)?
     std.sys.Stdio.write_out("${std.json.encode(restored.runs)}\n") catch { _ => fail .Archive("Cannot print results") }
+}
+
+priv fn probe_project_storage(mut s: Desk) needs { std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let before = s.runs.clone(); let start = s.analysis.location
+    let original = s.prefs.clone(); let store = s.store.clone()
+    s.apply(.Show(.Projects))?; s.apply(.Project(.Text("原名")))?
+    s.store = library.Store { path: "${store.path}/missing.sqlite3" }
+    if (try s.apply(.Project(.Save))) is .Ok(_) || s.prefs != original || s.organizer.text != "原名" { fail .Archive("Failed project creation damaged preferences") }
+    s.store = store.clone(); s.apply(.Project(.Save))?
+    s.apply(.Project(.Add("原名")))?; s.apply(.Project(.Assign(4)))?
+    if s.organizer.pending is .None { fail .Archive("Missing group confirmation") }
+    s.apply(.Project(.Confirm(4)))?; s.apply(.Project(.Group))?
+    s.apply(.Show(.Projects))?; s.apply(.Project(.Edit("原名")))?; s.apply(.Project(.Text("测量")))?; s.apply(.Project(.Save))?
+    if s.recordings(true,false).len() != 1 || s.recordings(true,true).len() != 4 || !s.matches(s.runs[2]) { fail .Archive("Grouping lost sibling runs") }
+    s.apply(.Record(4))?; s.apply(.Entry("G04"))?; s.apply(.Project(.Memo("检查早迟差")))?; s.apply(.Group("独立"))?
+    s.apply(.Favorite(4))?; s.apply(.Hide(4))?; s.apply(.Hide(4))?
+    let prior = s.prefs.clone()
+    s.store = library.Store { path: "${store.path}/missing.sqlite3" }
+    if (try s.apply(.SaveInfo)) is .Ok(_) || s.prefs != prior || s.organizer.memo != "检查早迟差" || s.panel != .Record {
+        fail .Archive("Failed record edit lost input or changed preferences")
+    }
+    s.store = store.clone(); s.apply(.SaveInfo)?
+    if s.matches(s.runs[0]) || !s.matches(s.runs[2]) { fail .Archive("Single-run exception changed siblings") }
+    s.apply(.Query("早迟"))?; s.apply(.Filter(.Starred))?; s.apply(.Project(.Scope(.None)))?
+    if !s.matches(s.runs[0]) || s.matches(s.runs[2]) || s.query != "早迟" || s.filter != .Starred || s.selected != 4 ||
+        s.runs != before || s.runs != store.runs()? || s.analysis.location != start || s.prefs.info[0].notes != original.info[0].notes {
+        fail .Archive("Project edits disturbed filters, saved runs or replay")
+    }
+    s.query = ""; s.filter = .All
 }
 
 // Simulate write failure using a child of the database *file*. This cannot

@@ -772,6 +772,66 @@ priv fn probe_inspector(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
     r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
 }
 
+// The headless workbench has in-memory preferences. Exercise the same
+// controls as a live user without adding a single label to the source DB.
+priv fn probe_projects(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    if !s.unattended || s.runs.is_empty() { fail .Archive("Expected an isolated replay") }
+    let prefs = s.prefs.clone(); let selected = s.selected; let before = s.analysis.location
+    let handle = r.window_handle(.Main); let esc = ui.engine.HOST_KEY_ESCAPE.to_i64()
+    let dialog = ui.Id.root().child("root").child("modal").child("dialog")
+    let projects = dialog.child("projects"); let first = projects.child("list").child("item-0")
+    let picker = dialog.child("picker"); let dock = picker.child("library")
+    let contents = dialog.child("contents")
+    let id = s.runs[0].id
+    let key = recording_key(s.runs[0])
+    keypress(mut r,mut s,102,true)?
+    hit_control(mut r,mut s,picker.child("filters"),"projects")?
+    for ch in [0x6d4bi64,0x8bd5] { post(handle,ui.engine.EV_TEXT,0,ch)? }
+    turn(mut r,mut s)?; turn(mut r,mut s)?
+    if s.organizer.text != "测试" { fail .Archive("Project name field did not receive focus") }
+    keypress(mut r,mut s,ui.engine.HOST_KEY_ENTER.to_i64())?
+    hit_control(mut r,mut s,first,"rename")?
+    if s.organizer.rename != "测试" { fail .Archive("Wrong project selected for rename") }
+    hit_control(mut r,mut s,projects.child("edit"),"name")?
+    keypress(mut r,mut s,97,true)?; post(handle,ui.engine.EV_TEXT,0,65)?
+    turn(mut r,mut s)?; turn(mut r,mut s)?
+    hit_control(mut r,mut s,projects.child("edit"),"save")?
+    if s.prefs.catalog().names != ["A"] { fail .Archive("Project rename did not commit") }
+    hit_control(mut r,mut s,first,"add")?
+    hit_control(mut r,mut s,projects.child("sources"),"source-$id")?
+    hit_control(mut r,mut s,projects.child("confirm"),"back")?
+    if !s.prefs.project_for(s.runs[0]).is_empty() { fail .Archive("Cancelled recording move changed the library") }
+    hit_control(mut r,mut s,projects.child("sources"),"source-$id")?
+    hit_control(mut r,mut s,projects.child("confirm"),"save")?
+    if s.panel != .Library || s.organizer.scope != .Some("A") { fail .Archive("Recording move left the wrong filter") }
+    for run in s.runs { if (s.prefs.project_for(run) == "A") != (recording_key(run) == key) { fail .Archive("Moved the wrong recording") } }
+    hit_control(mut r,mut s,picker.child("scope"),"group")?
+    let records = dock.child("records"); let name = "collection-$id"
+    hit_control(mut r,mut s,records,name)?
+    if !s.organizer.folded(key) { fail .Archive("Recording did not collapse") }
+    hit_control(mut r,mut s,records,name)?
+    hit_control(mut r,mut s,records.child("job-$id").child("title"),"options")?
+    if s.panel != .Record || s.target != id || !s.organizer.inherit || s.group != "A" { fail .Archive("Run editor lost recording membership") }
+    post(handle,ui.engine.EV_TEXT,0,66)?; turn(mut r,mut s)?; turn(mut r,mut s)?
+    hit_control(mut r,mut s,contents.child("membership"),"choose")?
+    keypress(mut r,mut s,esc)?
+    if s.panel != .Record || s.entry != "B" || !s.organizer.inherit { fail .Archive("Project picker discarded the draft") }
+    hit_control(mut r,mut s,contents.child("membership"),"choose")?
+    hit_control(mut r,mut s,projects.child("list").child("none"),"select")?
+    hit_control(mut r,mut s,contents.child("edit"),"save")?
+    if s.panel != .Closed || s.title(s.runs[0]) != "B" || !s.prefs.project_for(s.runs[0]).is_empty() || s.matches(s.runs[0]) {
+        fail .Archive("Explicitly unassigned run remained in recording project")
+    }
+    keypress(mut r,mut s,102,true)?; hit_control(mut r,mut s,dock.child("project"),"clear")?
+    if s.organizer.scope.is_some() || !s.matches(s.runs[0]) || s.selected != selected || s.analysis.location != before {
+        fail .Archive("Project filter displaced the selected replay")
+    }
+    keypress(mut r,mut s,esc)?
+    s.prefs = move prefs; s.organizer = Organizer {}; s.target = 0; s.entry = ""; s.group = ""
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+}
+
 priv fn probe_notes(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
     needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
     let origin = s.analysis.location
@@ -1338,6 +1398,7 @@ pub fn probe(mut s: Desk, args: [str])
     probe_menus(mut runner,mut s)?
     probe_panes(mut runner,mut s)?
     probe_palette(mut runner,mut s)?
+    probe_projects(mut runner,mut s)?
     probe_timeline(mut runner,mut s)?
     probe_viewport(mut runner,mut s)?
     probe_navigation(mut runner,mut s)?

@@ -89,13 +89,14 @@ pub fn Desk.next_job(mut s: Desk, queue: std.sync.Channel<library.Run>, control:
         s.auto_start = false; fail .Archive("Receiver worker unavailable")
     }
     s.active = s.runs[i].id; s.paused = false
-    if s.target == s.active && s.panel is .ConfirmCancel | .Record { s.panel = .Closed }
+    if s.target == s.active && s.panel == .ConfirmCancel { s.panel = .Closed }
     if s.selected == s.active || (s.selected == 0 && !s.draft.modified) {
         let id = s.active
         let restore_draft = s.editing && s.selected != 0
         let panel = s.panel
         s.select(id)?
-        if restore_draft { s.editing = true; s.panel = panel }
+        if restore_draft { s.editing = true }
+        if restore_draft || panel is .Record | .Projects | .Library { s.panel = panel }
     }
 }
 
