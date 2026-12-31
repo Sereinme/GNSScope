@@ -1,0 +1,180 @@
+namespace gnsscope
+
+pub fn signal_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side: u64, w: f32) {
+    let a = s.analysis
+    let p = a.location.panes.at(side)
+    let e = a.current
+    let rate = s.rate()
+    let n = e.spectrum.len()
+    v.row("spectrum",ui.Box { h: fixed(30.0), align: .Center, gap: 5.0 }) { mut v =>
+        label(mut v,k.t("Input spectrum","输入频谱"),k.text,15.0,ui.FACE_SEMIBOLD)
+        if w > 585.0 { label(mut v,"FFT $n   ·   Hann",k.faint,11.5) }
+        v.space()
+        button(mut v,k,"hold",k.t("Peak hold","峰值保持"),.Hold,chosen(a.hold))
+        if a.hold { button(mut v,k,"reset",k.t("Reset","重置"),.ResetPeak) }
+        button(mut v,k,"out","−",.SpectrumZoom(side,-1),.Normal,fixed(26.0),25.0,14.0)
+        button(mut v,k,"fit","${p.frequency_zoom}×",.SpectrumZoom(side,0),.Quiet,fixed(46.0))
+        button(mut v,k,"in","+",.SpectrumZoom(side,1),.Normal,fixed(26.0),25.0,14.0)
+    }
+    if n == 0 {
+        no_data(mut v,k,"spectrum-empty",k.t("No stored spectrum at this epoch. Enable Save FFT spectrum in Diagnostics.","当前历元没有频谱数据。可在诊断设置中开启保存频谱。"))
+    } else {
+        let (lo,hi) = bins(p,n)
+        let step = rate/n.to_f64()
+        let bin = std.num.min(n-1,p.frequency_bin)
+        let at = if a.hover is .Some(h) && h.side == side && h.kind == .Power { lo+(h.x*(hi-lo-1).to_f32()).round().to_u64() } else { bin }
+        let center = (n/2).to_f64()
+        let hz = (at.to_f64()-center)*step
+        let peak = lo
+        for i in lo..hi { if e.spectrum[i] > e.spectrum[peak] { peak = i } }
+        v.row("readings",ui.Box { h: fixed(22.0), align: .Center, gap: 13.0 }) { mut v =>
+            label(mut v,"${fmt(hz/1000.0,3)} kHz   ·   ${fmt(e.spectrum[at],2)} dB",k.accent,13.0,ui.FACE_MEDIUM)
+            v.space()
+            let peak_hz = (peak.to_f64()-center)*step
+            label(mut v,"${k.t("Peak","峰值")}  ${fmt(peak_hz/1000.0,3)} kHz   ·   ${fmt(e.spectrum[peak],2)} dB",k.muted,11.5)
+        }
+        let (low,high) = extent(e.spectrum[lo..hi],1.0)
+        let held = a.hold && a.held.len() == n
+        let top = high
+        if held { for i in lo..hi { top = top.max(a.held[i]+0.5) } }
+        let ax = Axes { w, h: 236.0, start: (lo.to_f64()-center)*step/1000.0, end: ((hi-1).to_f64()-center)*step/1000.0,
+            lo: low, hi: top, digits: 1, x_digits: if p.frequency_zoom > 16 { 2 } else { 0 } }
+        v.col("spectrum-plot",ui.Box { h: fixed(ax.h), w: fixed(w) }) { mut v =>
+            ax.background(mut v,k)
+            let spectrum = Polyline { color: k.accent, width: 1.5 }
+            let maxima = Polyline { color: k.amber.with_alpha(0.75), width: 1.2 }
+            for i in lo..hi {
+                let f = (i.to_f64()-center)*step/1000.0
+                if i == bin { ax.marker(mut v,f,k.faint) }
+                if i == at { ax.marker(mut v,f,k.text.with_alpha(0.75)) }
+                if p.a == .Some(i) { ax.marker(mut v,f,k.sky,1.6) }
+                if p.b == .Some(i) { ax.marker(mut v,f,k.amber,1.6) }
+                if held { maxima.add(ax.x(f),ax.y(a.held[i])) }
+                spectrum.add(ax.x(f),ax.y(e.spectrum[i]))
+            }
+            if held { maxima.finish(mut v) }
+            spectrum.finish(mut v)
+        }
+        pointer(mut v,.Power,side,ax.inset,22.0)
+        anchors(mut v,k,a,side,rate,.Power)
+        pair(mut v,k,k.t("Frequency spacing","频率间隔"),"${fmt(step,3)} Hz")
+    }
+    line(mut v,k,"input-rule")
+    heading(mut v,k,k.t("Recording","录制参数"),run.config.family.id())
+    pair(mut v,k,k.t("Input file","录制文件"),run.config.file)
+    pair(mut v,k,k.t("Sample layout","采样格式"),library.name(run.config.layout))
+    pair(mut v,k,k.t("Sampling rate","采样率"),"${fmt(rate/1e6,4)} Msps")
+    pair(mut v,k,k.t("Intermediate frequency","中频"),"${fmt(run.config.intermediate,2)} Hz")
+    pair(mut v,k,k.t("Elapsed / total","已处理 / 总时长"),"${fmt(e.sample.to_f64()/rate,3)} / ${fmt(e.total.to_f64()/rate,3)} s")
+    button(mut v,k,"reveal",k.t("Show recording in folder","在文件夹中显示录制文件"),.Reveal,.Normal)
+}
+
+priv fn loop_detail(mut v: ui.View<Msg>, k: Ink, component: receiver.Component, w: f32) {
+    let name = library.component(component.key.part)
+    v.col(name,ui.Box { gap: 6.0, w: fixed(w) }) { mut v =>
+        heading(mut v,k,name,"${state_name(k,component.state)}  ·  #${component.segment}")
+        let .Some(d) = component.reading else { no_data(mut v,k,"no-loop",k.t("No sample","暂无采样")); return }
+        pair(mut v,k,"C/N₀","${fmt(d.cn0,2)} dB-Hz",true)
+        pair(mut v,k,k.t("Doppler","多普勒"),"${fmt(d.hz,3)} Hz")
+        pair(mut v,k,k.t("Code phase","码相位"),"${fmt(d.code,4)} chip")
+        pair(mut v,k,k.t("Secondary code","二级码"),show_val(d.secondary))
+        pair(mut v,k,k.t("Prompt I / Q","即时 I / Q"),"${fmt(d.prompt.i,2)} / ${fmt(d.prompt.q,2)}")
+        if component.profile.len() > 1 {
+            let n = component.profile.len()
+            let radius = (n/2).to_f64()*component.profile_step
+            let amplitude = Vec.with_capacity<f64>(n)
+            let maximum = 0.0f64
+            for z in component.profile { maximum = maximum.max(z.norm()) }
+            for z in component.profile { amplitude.push(z.norm()/maximum.max(1e-20)) }
+            heading(mut v,k,k.t("Correlation profile","相关剖面"),"chip")
+            graph(mut v,k,Axes { w, h: 141.0, start: -radius, end: radius, lo: 0.0, hi: 1.0, inset: 32.0 },amplitude,k.accent,"profile",.Some(n/2))
+        }
+        pair(mut v,k,k.t("Early","超前"),fmt(d.early.norm(),3))
+        pair(mut v,k,k.t("Prompt","即时"),fmt(d.prompt.norm(),3))
+        pair(mut v,k,k.t("Late","滞后"),fmt(d.late.norm(),3))
+        pair(mut v,k,k.t("Loop error","环路误差"),"${fmt(d.error,5)} chip  ·  ${fmt(d.pll,5)} cyc")
+        pair(mut v,k,k.t("Code edge","码边界"),fmt(d.origin,3))
+        if d.aided { label(mut v,k.t("Pilot-aided data tracking","导频辅助数据跟踪"),k.amber,12.0) }
+    }
+}
+
+priv fn nav_band(mut v: ui.View<Msg>, k: Ink, a: Analysis, side: u64, prn: u64, w: f32) {
+    let (lo,hi) = a.range()
+    let start = a.file.marks[lo].sample
+    let span = a.file.marks[hi-1].sample-start
+    v.col("messages",ui.Box { w: fixed(w), h: fixed(24.0) }) { mut v =>
+        text_at(mut v,"NAV",0.0,4.0,45.0,k.faint)
+        bar(mut v,54.0,7.0,w-54.0,10.0,k.panel,3.0)
+        for j in lo..hi {
+            let m = a.file.marks[j]
+            let .Some(stamps) = m.stamps else { continue }
+            let x = 54.0+x_time(m,start,span,w-58.0)
+            for ev in stamps {
+                if ev.prn != prn { continue }
+                if ev.kind == .Message { bar(mut v,x,5.0,3.0,14.0,k.sky) }
+                if ev.kind == .Orbit { bar(mut v,x,2.0,3.0,20.0,k.ok) }
+                if ev.kind == .Loss { bar(mut v,x,2.0,3.0,20.0,k.red) }
+            }
+        }
+        bar(mut v,54.0+x_time(a.file.marks[a.preview(side)],start,span,w-56.0),1.0,1.5,22.0,k.text)
+    }
+    pointer(mut v,.Time,side,54.0)
+}
+
+pub fn tracking_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side: u64, w: f32) {
+    let a = s.analysis
+    let e = a.current
+    let p = a.location.panes.at(side)
+    let prn = focused(e,p)
+    let metric = if p.metric is .Frequency | .Phase | .Error | .Code | .Lock | .Range { p.metric } else { Chart.Strength }
+    metric_bar(mut v,k,p,side,[.Strength,.Frequency,.Error,.Phase,.Code,.Lock],metric)
+    legend(mut v,k,e,p,run.config.family,side,w)
+    if p.single {
+        for m in [Chart.Strength,.Frequency,.Error,.Phase] { traces(mut v,k,a,run,side,m,w,111.0) }
+        nav_band(mut v,k,a,side,prn,w)
+    } else { traces(mut v,k,a,run,side,metric,w,213.0) }
+    anchors(mut v,k,a,side,s.rate(),metric)
+    line(mut v,k,"detail-rule")
+    if e.row(prn) is .Some(j) {
+        let r = e.rows[j]
+        heading(mut v,k,run.config.family.sv(prn),"${reason(k,r.status)}   ·   ${fmt(e.sample.to_f64()/s.rate(),3)} s")
+        if r.pilot is .Some(pilot) && w >= 600.0 {
+            v.row("both",ui.Box { gap: 14.0 }) { mut v =>
+                loop_detail(mut v,k,r.data,(w-29.0)*0.5)
+                line(mut v,k,"divider",true)
+                loop_detail(mut v,k,pilot,(w-29.0)*0.5)
+            }
+        } else {
+            loop_detail(mut v,k,r.data,w)
+            if r.pilot is .Some(pilot) { loop_detail(mut v,k,pilot,w) }
+        }
+    }
+    v.col("channels",ui.Box {}) { mut v => satellites(mut v,k,e,run,p,side,w) }
+}
+
+pub fn observations_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side: u64, w: f32) {
+    let a = s.analysis
+    let e = a.current
+    let p = a.location.panes.at(side)
+    let metric = if p.metric is .Range | .Residual | .Sigma | .Frequency { p.metric } else { Chart.Residual }
+    metric_bar(mut v,k,p,side,[.Residual,.Range,.Sigma,.Frequency],metric)
+    legend(mut v,k,e,p,run.config.family,side,w)
+    traces(mut v,k,a,run,side,metric,w,173.0)
+    anchors(mut v,k,a,side,s.rate(),metric)
+    v.col("observations",ui.Box {}) { mut v => satellites(mut v,k,e,run,p,side,w) }
+    let prn = focused(e,p)
+    if e.row(prn) is .Some(j) {
+        let r = e.rows[j]
+        heading(mut v,k,run.config.family.sv(prn),reason(k,r.status))
+        pair(mut v,k,k.t("Range source","测距来源"),if r.source is .Some(part) { library.component(part) } else { "—" },true)
+        pair(mut v,k,k.t("Transmission TOW · s","发送周内秒"),opt(r.tx,9))
+        pair(mut v,k,k.t("Ionosphere · m","电离层改正 · m"),opt(r.ionosphere,4))
+        pair(mut v,k,k.t("Troposphere · m","对流层改正 · m"),opt(r.troposphere,4))
+        pair(mut v,k,k.t("Velocity residual · m/s","速度残差 · m/s"),opt(r.velocity_residual,5))
+        if r.satellite is .Some(sv) {
+            pair(mut v,k,"ECEF · m","${fmt(sv.position.x,2)}   ${fmt(sv.position.y,2)}   ${fmt(sv.position.z,2)}")
+            pair(mut v,k,k.t("Satellite clock · ns","卫星钟差 · ns"),fmt(sv.clock*1e9,3))
+        }
+    }
+    if run.phase == .Complete { button(mut v,k,"csv",k.t("Export observations CSV","导出观测 CSV"),.Export(.Observations),.Normal) }
+}

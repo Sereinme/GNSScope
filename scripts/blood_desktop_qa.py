@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""Drive Blood window input, queue and exports with an isolated task library."""
+
+import argparse
+import csv
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import struct
+import subprocess
+import tempfile
+
+from blood_qa import CASES, ROOT, require
+
+
+def fixture(root):
+    # Use the existing independent code table without running its generator.
+    table = (ROOT / 'crates/gnss-data/src/prn_codes.inl').read_text()
+    code = re.findall(r'-?1\b', table.split('// PRN 4\n')[1].split('],')[0])
+    require(len(code) == 1023, 'reference C/A table')
+    iq = root / '中文路径 G04.iq'
+    block = b''.join(struct.pack('bb', 60 * int(x), 0) * 2 for x in code)
+    with iq.open('xb') as f:
+        for _ in range(2013):
+            f.write(block)
+    return ['L1CA', iq, '--rate', '2046000', '--prns', '4,9', '--interval-ms', '20', '--duration-ms', '2013', '--profile']
+
+
+def exercise(binary, root, frames, threads, recording=None):
+    db = root / '分析库.sqlite3'
+    env = dict(os.environ, BLOOD_THREADS=str(threads))
+
+    def call(command, *args, fail=False):
+        result = subprocess.run([binary, '--' + command, db, *map(str, args)],
+                                env=env, capture_output=True, timeout=240)
+        require(result.returncode == (2 if fail else 0), (command, result.returncode, result.stderr[:500]))
+        return result.stdout
+
+    options = fixture(root)
+    runs = json.loads(call('probe-jobs', *options))
+    require([(r['id'], r['phase'], r['summary']['epochs']) for r in runs] ==
+            [(4, 'Complete', 101), (3, 'Cancelled', 0), (2, 'Complete', 101), (1, 'Cancelled', 0)], 'jobs')
+    call('probe-jobs', *options, fail=True)
+    require(json.loads(call('jobs')) == runs, 'restart')
+    for i in [4, 2]:
+        call('verify', i)
+    require(call('replay', 4) == call('replay', 2), 'background results changed during export')
+    with Path(str(db)+'.csv').open() as f:
+        rows = list(csv.DictReader(f))
+        require(len(rows) == 202 and {r['run_id'] for r in rows} == {'4'}, 'exported the wrong run')
+    with sqlite3.connect(db) as conn:
+        value = conn.execute('select value from preferences where name=?', ('workbench.v1',)).fetchone()[0]
+        prefs = json.loads(value)
+        require('invalid' not in value and not prefs['zh'] and not prefs['dark'] and prefs['last'] == 4, 'preferences')
+        loc = prefs['checkpoints'][-1]['location']
+        require(loc['pin'] == 1 and loc['epoch'] == 2 and loc['split'] and loc['side'] == 1, 'workspace')
+        require(prefs['info'][0]['notes'][0]['text'] == '测量 · #4', 'annotation')
+    Path(options[1]).unlink()
+    run = 4
+    if recording:
+        options = [arg for arg in CASES[recording].args()[1:] if arg != '--no-grid']
+        run = json.loads(call('run', *options, '--profile'))['id']
+    timings = json.loads(call('probe-ui', run, frames))
+    require([r['page'] for r in timings] == ['Overview', 'Tracking', 'Acquisition'], timings)
+    require(all(r['frames'] == frames and r['p95_ms'] >= r['median_ms'] > 0 for r in timings), timings)
+    images = set()
+    for i, page in enumerate(('overview', 'signal', 'acquisition', 'surface', 'tracking', 'single', 'navigation',
+                              'observations', 'position', 'compare', 'split', 'events', 'input', 'export', 'settings', 'commands')):
+        out = root / (page + '.png')
+        w, h = (1568, 900) if i % 2 == 0 else (540, 520)
+        if page == 'settings':
+            w, h = 744, 488
+        call('render', out, run, page, w, h, 'en' if i % 2 else 'zh', 'dark' if i % 3 else 'light')
+        raw = out.read_bytes()
+        require(raw.startswith(b'\x89PNG') and struct.unpack('>2I', raw[16:24]) == (w, h), (page, w, h))
+        if page == 'overview':
+            call('render', out, run, 'input', fail=True)
+            require(out.read_bytes() == raw, 'image replaced')
+        images.add(hashlib.sha256(raw).digest())
+    require(len(images) == 16, 'duplicate pages')
+    with sqlite3.connect(db) as conn:
+        require(conn.execute('select value from preferences where name=?', ('workbench.v1',)).fetchone()[0] == value,
+                'UI probe mutated settings')
+        require(conn.execute('pragma integrity_check').fetchone() == ('ok',), 'sqlite')
+    print(json.dumps(dict(case=recording or 'generated', images=len(images), threads=threads, timings=timings)))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--binary', type=Path, default=ROOT / 'target/gnsscope-blood')
+    parser.add_argument('--recording', choices=CASES)
+    parser.add_argument('--frames', type=int, default=48)
+    parser.add_argument('--threads', type=int, default=4)
+    args = parser.parse_args()
+    parent = ROOT / 'target/qa'
+    parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=parent, prefix='blood-windows-') as tmp:
+        exercise(args.binary.resolve(), Path(tmp), args.frames, args.threads, args.recording)
+
+
+if __name__ == '__main__':
+    main()

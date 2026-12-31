@@ -181,6 +181,38 @@ pub fn Store.promote(s: Store, id: i64, runs: [Run]) needs { std.sys.Fs } fails 
     }
 }
 
+pub fn queue_order(runs: [Run]) -> Vec<u64> {
+    let order: Vec<u64> = []
+    for j in 0..runs.len() { if runs[j].phase == .Queued { order.push(j) } }
+    order.sort_by_key(|j| runs[j].id)
+    order.sort_by_key(|j| runs[j].order)
+    move order
+}
+
+// Keep the live summary and the current replay in memory. Re-reading the
+// entire table for a queue edit would discard uncommitted worker progress.
+pub fn Store.reorder(s: Store, mut runs: [Run], id: i64, delta: i64) needs { std.sys.Fs } fails { receiver.Error } {
+    let order = queue_order(runs)
+    let from = 0u64
+    while from < order.len() && runs[order[from]].id != id { from += 1 }
+    if from == order.len() { fail .Invalid("Select a waiting job") }
+    let to = if delta == 0 { 0u64 } else if delta > 0 { std.num.min(from+1,order.len()-1) } else { std.num.max(1u64,from)-1 }
+    if to == from { return }
+    let i = order.remove(from) catch { _ => fail .Archive("Invalid queue index") }
+    order.insert(to,i) catch { _ => fail .Archive("Invalid queue destination") }
+    let db = open(s)?
+    defer db.close()
+    let _ = exec(mut db,"BEGIN IMMEDIATE",[])?
+    for j in 0..order.len() {
+        let r = runs[order[j]]
+        if exec(mut db,"UPDATE jobs SET priority=? WHERE id=? AND phase='Queued' AND priority=?",[.Int(j.to_i64()),.Int(r.id),.Int(r.order)])? != 1 {
+            fail .Archive("Queue changed before reordering")
+        }
+    }
+    let _ = exec(mut db,"COMMIT",[])?
+    for j in 0..order.len() { runs[order[j]].order = j.to_i64() }
+}
+
 pub fn Store.transition(s: Store, mut run: Run, next: Phase, result: Summary) needs { std.sys.Fs } fails { receiver.Error } {
     let valid = if run.phase == .Queued { next == .Running || next == .Cancelled }
         else { run.phase == .Running && (next == .Complete || next == .Failed || next == .Cancelled || next == .Interrupted) }

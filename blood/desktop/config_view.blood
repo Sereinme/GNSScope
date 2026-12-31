@@ -1,0 +1,120 @@
+namespace gnsscope
+
+pub fn signal(f: radio.Family) -> str {
+    match f { .L1Ca => "L1 C/A", .L1C => "L1C", .L2C => "L2C", .L5 => "L5", .B1I => "B1I" }
+}
+
+pub fn section_name(k: Ink, choice: Section) -> str {
+    match choice {
+        .Input => k.t("Input","输入"), .Search => k.t("Acquisition","捕获"), .Tracking => k.t("Tracking","跟踪"),
+        .Position => k.t("Position","定位"), .Diagnostics => k.t("Diagnostics","诊断"),
+    }
+}
+
+pub fn section_bar(mut v: ui.View<Msg>, k: Ink, selected: Section) {
+    v.row("sections",ui.Box { h: fixed(32.0), gap: 2.0, align: .Center }) { mut v =>
+        for section in [Section.Input,.Search,.Tracking,.Position,.Diagnostics] {
+            let label = section_name(k,section)
+            button(mut v,k,label,label,.Section(section),chosen(section == selected),.Fill,28.0,12.0)
+        }
+    }
+}
+
+pub fn signals(mut v: ui.View<Msg>, k: Ink, selected: radio.Family) {
+    v.row("signals",ui.Box { h: fixed(32.0), gap: 3.0, align: .Center }) { mut v =>
+        for f in SIGNALS {
+            let t = signal(f)
+            button(mut v,k,t,t,.Family(f),if f == selected { .Selected } else { .Normal },.Fill,30.0)
+            v.describe_radio(f == selected)
+        }
+    }
+}
+
+priv fn switches(mut v: ui.View<Msg>, k: Ink, field: Field, items: [str]) {
+    v.row("choice",ui.Box { h: fixed(32.0), gap: 3.0, align: .Center }) { mut v =>
+        for name in items {
+            let t = match name {
+                "Strict" => k.t("Strict","严格"), "Research" => k.t("Research","研究"),
+                "L1Reference" => k.t("L1 reference","L1 参考"), _ => name.clone(),
+            }
+            button(mut v,k,name,t,.Set(field.id.clone(),name.clone()),if name == field.value { .Selected } else { .Normal },.Fill,28.0,11.5)
+            v.describe_radio(name == field.value)
+        }
+    }
+}
+
+priv fn edit_field(mut v: ui.View<Msg>, k: Ink, field: Field, width: f32, family: radio.Family) {
+    let title = k.t(field.en,field.zh)
+    let full = field.kind is .Path | .Signal | .Policy | .Format || width < 540.0
+    let row_style = ui.Box { h: fixed(36.0), gap: 10.0, align: .Center }
+    if field.kind == .Switch {
+        v.row(field.id,row_style) { mut v =>
+            cell(mut v,"title",title,.Fill,k.muted,13.0)
+            let on = field.value == "true"
+            let text = if on { k.t("On","开启") } else { k.t("Off","关闭") }
+            button(mut v,k,"switch",text,.Set(field.id.clone(),if on { "false" } else { "true" }),if on { .Selected } else { .Normal },fixed(76.0),26.0)
+            v.describe_switch(on)
+        }
+        return
+    }
+    v.col(field.id,ui.Box { gap: 3.0 }) { mut v =>
+        if full { label(mut v,title,k.muted,12.0,ui.FACE_MEDIUM) }
+        v.row("editor",row_style) { mut v =>
+            if !full { cell(mut v,"title",title,fixed((width*0.43).min(260.0)),k.muted,13.0) }
+            match field.kind {
+                .Signal => signals(mut v,k,family),
+                .Format => switches(mut v,k,field,["IQ8","IQ16","Real8","Real16","LS4"]),
+                .Policy => switches(mut v,k,field,["Strict","L1Reference","Research"]),
+                _ => {
+                    let spec = field_style(mut v,k)
+                    v.field("input",title,field.value,spec) { move value => .Set(field.id.clone(),move value) }
+                    if field.kind == .Path {
+                        button(mut v,k,"choose",k.t("Browse…","浏览…"),.Pick(field.id.clone()),.Normal,fixed(86.0),30.0)
+                    }
+                },
+            }
+        }
+        if field.kind == .Policy && field.value != "Strict" {
+            label(mut v,k.t("Offline research only · MT10 flags remain unchanged","仅限离线研究 · 保留 MT10 原始健康位"),k.amber,12.0)
+        }
+    }
+}
+
+pub fn draft_view(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
+    let d = s.draft
+    let w = (width-48.0).min(760.0)
+    v.col("draft",ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(20.0,12.0), gap: 12.0 }) { mut v =>
+        v.row("heading",ui.Box { w: fixed(w), h: fixed(42.0), gap: 6.0, align: .Center }) { mut v =>
+            label(mut v,k.t("New analysis","新建分析"),k.text,21.0,ui.FACE_SEMIBOLD)
+            v.describe_heading()
+            v.space()
+            button(mut v,k,"presets",k.t("Presets","预设"),.Show(.Presets),.Normal)
+            button(mut v,k,"reset",k.t("Reset","重置参数"),.Reset)
+            if d.modified { button(mut v,k,"clear",k.t("Clear","清空"),.Show(.ClearDraft)) }
+        }
+        let panel = box_style(mut v,k.panel,k.line,10.0)
+        v.col("settings",ui.Box { w: fixed(w), h: .Fill, style: panel, pad: ui.Insets.all(14.0), gap: 10.0 }) { mut v =>
+            section_bar(mut v,k,d.section)
+            line(mut v,k,"rule")
+            v.scroll("group-${library.name(d.family)}-${section_name(k,d.section)}",ui.Box { h: .Fill, gap: 9.0, pad: ui.Insets.xy(6.0,6.0) }) { mut v =>
+                for field in d.fields {
+                    if field.section != d.section || !field.visible(d.family) { continue }
+                    edit_field(mut v,k,field,w-40.0,d.family)
+                }
+            }
+        }
+        v.row("submit",ui.Box { w: fixed(w), h: fixed(50.0), gap: 10.0, align: .Center }) { mut v =>
+            let rate = std.num.parse_f64(d.read("rate")) ?? 0.0
+            if d.read("file").is_empty() {
+                cell(mut v,"details",k.t("Select an IQ or LabSat 4 recording","选择 IQ 或 LabSat 4 录制文件"),.Fill,k.muted,13.0)
+            } else if !d.warning.is_empty() || rate <= 0.0 {
+                cell(mut v,"warning",d.warning,.Fill,k.amber,12.0)
+            } else {
+                let time = fmt(d.samples.to_f64()/rate,3)
+                cell(mut v,"summary","${d.family.id()}    ·    ${fmt(rate/1e6,3)} Msps    ·    $time s",.Fill,k.accent,13.0)
+            }
+            let title = if s.active != 0 { k.t("Add to queue","加入队列") } else { k.t("Start analysis","开始分析") }
+            button(mut v,k,"submit",title,.Submit,.Primary,fixed(138.0),36.0,13.0)
+        }
+    }
+}

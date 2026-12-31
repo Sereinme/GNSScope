@@ -1,0 +1,122 @@
+namespace gnsscope
+
+pub fn bar(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, ink: ui.Color, radius: f32 = 0.0) {
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y, w: w.max(0.0), h: h.max(0.0) }, fill: ink, radius })
+}
+
+pub fn text_at(mut v: ui.View<Msg>, text: str, x: f32, y: f32, w: f32, ink: ui.Color, size: f32 = 11.0, align: ui.TextAlign = .Left) {
+    let _ = v.paint_text(text,ui.PaintText { at: ui.Rect { x, y, w, h: size+5.0 }, color: ink,
+        font: ui.Font { align, ..font(size,ui.FACE_MEDIUM) } })
+}
+
+pub fn pointer(mut v: ui.View<Msg>, kind: Chart, side: u64, inset: f32 = 0.0, bottom: f32 = 0.0) {
+    v.on_input { move e =>
+        let x = ((e.x-inset)/(e.rect.w-inset).max(1.0)).clamp(0.0,1.0)
+        let y = (e.y/(e.rect.h-bottom).max(1.0)).clamp(0.0,1.0)
+        let h = Hover { kind, side, x, y }
+        match e.kind {
+            .Down { .. } | .Move => .Send(.Point(h,false)),
+            .Up { .. } => .Send(.Point(h,true)),
+            .Leave | .Cancel => .Send(.Leave),
+            .Wheel { dy, .. } => if e.mods.cmd || e.mods.ctrl { .Send(.Zoom(dy < 0.0)) } else { .Pass },
+            _ => .Pass,
+        }
+    }
+}
+
+pub fn x_time(mark: library.Mark, first: u64, span: u64, width: f32) -> f32 {
+    ((mark.sample.to_f64()-first.to_f64())/std.num.max(1u64,span).to_f64()).to_f32()*width
+}
+
+priv fn rail(mut v: ui.View<Msg>, s: Desk, k: Ink, w: f32) {
+    let a = s.analysis
+    let (lo,hi) = a.range()
+    if hi <= lo { return }
+    let marks = a.file.marks
+    let first = marks[lo].sample
+    let span = marks[hi-1].sample-first
+    let rate = s.rate()
+    v.col("scrub",ui.Box { w: fixed(w), h: fixed(45.0) }) { mut v =>
+        bar(mut v,0.0,6.0,w,14.0,k.field,4.0)
+        let count = if w < 700.0 { 4u64 } else { 8u64 }
+        for i in 0..count+1 {
+            let t = i.to_f64()/count.to_f64()
+            let x = t.to_f32()*(w-1.0)
+            let tick = (first.to_f64()+t*span.to_f64())/rate
+            bar(mut v,x,19.0,1.0,5.0,k.faint)
+            text_at(mut v,"${fmt(tick,if span.to_f64()/rate < 8.0 { 2 } else { 1 })} s",(x-35.0).clamp(0.0,w-70.0),27.0,70.0,k.faint,10.5,
+                if i == 0 { .Left } else if i == count { .Right } else { .Center })
+        }
+        let space = w/std.num.max(1u64,hi-lo).to_f32()
+        let step = std.num.max(1u64,(hi-lo)/w.max(1.0).to_u64())
+        let j = lo
+        while j < hi {
+            let m = marks[j]
+            let x = x_time(m,first,span,w-2.0)
+            let color = if m.used > 0 { k.accent } else if m.ranges > 0 { k.sky } else { k.faint }
+            let ratio = (m.locked.to_f32()/8.0).min(1.0)
+            if m.locked > 0 {
+                bar(mut v,x,18.0-ratio*10.0,(space*step.to_f32()).max(1.0).min(w-x),ratio*10.0,color.with_alpha(0.68))
+            }
+            if m.stamps is .Some(events) {
+                for ev in events {
+                    if ev.kind is .Loss | .Recovered | .Outage | .Fix {
+                        bar(mut v,x,0.0,2.0,6.0,if ev.kind is .Loss | .Outage { k.red } else { k.ok }); break
+                    }
+                }
+            }
+            j += step
+        }
+        if a.location.reference is .Some(r) && r >= lo && r < hi {
+            bar(mut v,x_time(marks[r],first,span,w-2.0),0.0,2.0,26.0,k.amber)
+        }
+        if s.prefs.record(s.selected) is .Some(i) {
+            for note in s.prefs.info[i].notes {
+                let j = a.file.nearest(note.sample)
+                if j >= lo && j < hi { bar(mut v,x_time(marks[j],first,span,w-4.0),1.0,4.0,4.0,k.sky,2.0) }
+            }
+        }
+        let cursor = x_time(marks[a.location.epoch],first,span,w-2.0)
+        bar(mut v,cursor,1.0,2.0,24.0,k.text)
+        bar(mut v,(cursor-3.0).max(0.0),0.0,8.0,5.0,k.text,2.0)
+        if a.hover is .Some(h) && h.kind == .Time { bar(mut v,h.x*(w-1.0),0.0,1.0,24.0,k.amber) }
+    }
+    pointer(mut v,.Time,a.location.side)
+    v.describe_label(k.t("Replay timeline","回放时间轴"))
+    v.describe_range(a.location.epoch.to_f32(),0.0,a.last().to_f32(),true,true)
+}
+
+pub fn timeline(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
+    let style = paint(mut v,k.panel)
+    let a = s.analysis
+    let hover = if a.hover is .Some(h) && h.kind == .Time { a.index_at(h.x) } else { a.location.epoch }
+    let time = a.file.marks[hover].sample.to_f64()/s.rate()
+    v.col("transport",ui.Box { style, h: fixed(98.0), gap: 7.0, pad: ui.Insets.xy(14.0,8.0) }) { mut v =>
+        v.row("controls",ui.Box { h: fixed(29.0), align: .Center, gap: 4.0 }) { mut v =>
+            button(mut v,k,"prev","‹",.Step(-1),.Normal,fixed(27.0),26.0,16.0)
+            button(mut v,k,"play",if a.playing { "Ⅱ" } else { "▶" },.Play,.Primary,fixed(35.0),26.0,12.0)
+            v.describe_label(k.t("Play or pause replay","播放或暂停回放"))
+            button(mut v,k,"next","›",.Step(1),.Normal,fixed(27.0),26.0,16.0)
+            button(mut v,k,"speed","${a.speed}×",.Speed,.Quiet,fixed(40.0))
+            label(mut v,"${fmt(time,3)} s",if hover == a.location.epoch { k.text } else { k.amber },13.0,ui.FACE_SEMIBOLD)
+            if width >= 720.0 { label(mut v," /  ${fmt(a.file.total.to_f64()/s.rate(),3)} s",k.muted,12.0) }
+            v.space()
+            if a.file.phase == .Running { button(mut v,k,"follow",k.t("Live","跟随"),.Follow,chosen(a.follow)) }
+            if width > 860.0 {
+                button(mut v,k,"notes",k.t("Notes","注释"),.Show(.Notes))
+                button(mut v,k,"ref","A",.Reference,chosen(a.location.reference.is_some()),fixed(27.0))
+                if a.location.reference is .Some(i) && i < a.length() {
+                    let dt = time-a.file.marks[i].sample.to_f64()/s.rate()
+                    label(mut v,"Δ ${fmt(dt,3)} s",k.amber,11.0)
+                }
+                button(mut v,k,"prior","⇤",.NextEvent(false),.Quiet,fixed(30.0))
+            }
+            button(mut v,k,"events",k.t("Events","事件"),.Events,chosen(a.location.log))
+            if width > 860.0 { button(mut v,k,"following","⇥",.NextEvent(true),.Quiet,fixed(30.0)) }
+            button(mut v,k,"minus","−",.Zoom(false),.Normal,fixed(27.0),25.0,14.0)
+            button(mut v,k,"fit","${a.location.zoom}×",.Fit,.Quiet,fixed(43.0))
+            button(mut v,k,"plus","+",.Zoom(true),.Normal,fixed(27.0),25.0,14.0)
+        }
+        rail(mut v,s,k,width-28.0)
+    }
+}

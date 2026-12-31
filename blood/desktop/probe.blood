@@ -1,0 +1,135 @@
+namespace gnsscope
+
+// The probe uses the same host event decoder, hit testing and action handler
+// as the window. It never enqueues a job or commits workspace preferences.
+priv fn turn(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let ok = runner.next(mut s,shell,draw,|mut state,move msg,mut _cmds| {
+        state.apply(move msg) catch { e => state.error = library.explain(e) }
+    })
+    if !ok { fail .Archive("Unexpected native window exit") }
+    if !s.error.is_empty() { fail .Archive(s.error.clone()) }
+}
+
+priv fn post(handle: u64, kind: u32, a: i64, b: i64, mods: u64 = 0) needs { ui.WindowHost } fails { receiver.Error } {
+    if ui.WindowHost.post_event(handle,kind.to_u64(),mods,a,b) != 1 { fail .Archive("Host event rejected") }
+}
+
+priv fn click(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk, x: i64, y: i64)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let handle = runner.window_handle(.Main)
+    for k in [ui.engine.EV_MOVE,ui.engine.EV_DOWN,ui.engine.EV_UP] { post(handle,k,16*x,16*y)? }
+    turn(mut runner,mut s)?; turn(mut runner,mut s)?
+}
+
+priv fn keypress(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk, code: i64, command: bool = false)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let mods = if !command { 0u64 } else if std.os.target() is .MacOs { 1u64 } else { 8u64 }
+    post(runner.window_handle(.Main),ui.engine.EV_KEY,code,0,mods)?
+    turn(mut runner,mut s)?; turn(mut runner,mut s)?
+}
+
+@derive(std.Json)
+pub struct Timing { page: Page, frames: u64, mean_ms: f64, median_ms: f64, p95_ms: f64, missed: u64 }
+
+priv fn measure_page(mut r: ui.app.Runner<Window,Msg>, mut s: Desk, page: Page, n: u64, screenshots: str) -> Timing
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    s.navigate(0,page)?
+    r.invalidate(.Main)
+    let handle = r.window_handle(.Main)
+    let timings = Vec.with_capacity<u64>(n)
+    let total = 0u64
+    let missed = 0u64
+    let h = if page == .Acquisition { 274i64 } else if page == .Tracking { 317i64 } else { 833i64 }
+    turn(mut r,mut s)?; turn(mut r,mut s)?
+    for i in 0..n+6 {
+        let start = std.sys.Clock.now()
+        let x = 334+(i*19%786).to_i64()
+        post(handle,ui.engine.EV_MOVE,x*16,h*16)?
+        turn(mut r,mut s)?
+        let duration = std.sys.Clock.now()-start
+        if i >= 6 {
+            total += duration
+            if duration > 16666667 { missed += 1 }
+            timings.push(duration)
+        }
+    }
+    if !screenshots.is_empty() {
+        let out = "$screenshots/${library.name(page)}.png"
+        if (std.sys.Fs.exists(out) ?? true) || ui.WindowHost.screenshot(handle,out) != 1 { fail .Archive("Cannot write $out") }
+    }
+    let expected: Chart = match page { .Acquisition => .Grid, .Tracking => .Strength, _ => .Time }
+    if s.analysis.hover is .Some(h) {
+        if h.kind != expected { fail .Archive("Received ${library.name(h.kind)} on ${library.name(page)}") }
+    } else { fail .Archive("No hover feedback on ${library.name(page)}") }
+    timings.sort()
+    Timing { page, frames: n, mean_ms: total.to_f64()*1e-6/n.to_f64(), median_ms: timings[n/2].to_f64()*1e-6,
+        p95_ms: timings[(n*95-1)/100].to_f64()*1e-6, missed }
+}
+
+pub fn probe(mut s: Desk, args: [str])
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, std.sys.Stdio, ui.desktop.Host } fails { receiver.Error } {
+    let id = std.num.parse_i64(args[2]) ?? 0
+    let frames = if args.len() >= 4 { std.num.parse_u64(args[3]) ?? 0 } else { 30u64 }
+    if frames == 0 || frames > 2000 { fail .Invalid("Expected 1–2000 frames") }
+    s.select(id)?
+    if s.analysis.length() < 2 || s.analysis.file.phase != .Complete { fail .Invalid("Select a completed replay with at least two epochs") }
+    s.prefs = Preferences {}; s.w = 1440.0; s.h = 900.0
+    s.analysis.location = Location {}
+    let end = s.analysis.last()
+    s.analysis.seek(end)?
+    let runner = ui.app.Runner.open_headless<Window,Msg>(.Scale1x)
+    defer runner.close()
+    runner.set_idle_wait_ms(0)
+    for _ in 0..3u64 { turn(mut runner,mut s)? }
+    for i in 0..8u64 {
+        click(mut runner,mut s,298+116*i.to_i64(),71)?
+        if s.analysis.location.active().page != PAGES[i] { fail .Archive("Page hit testing failed at tab ${i+1}") }
+    }
+    click(mut runner,mut s,631,71)?
+    let sv = s.analysis.current.rows[0].prn
+    click(mut runner,mut s,274,160)?
+    if s.analysis.location.active().prn != sv { fail .Archive("Satellite selection failed") }
+    let handle = runner.window_handle(.Main)
+    post(handle,ui.engine.EV_MOVE,632*16,833*16)?
+    turn(mut runner,mut s)?; turn(mut runner,mut s)?
+    if s.analysis.location.epoch != end || s.analysis.hover.is_none() { fail .Archive("Hover moved the timeline or failed to preview") }
+    click(mut runner,mut s,632,833)?
+    let at = s.analysis.location.epoch
+    if at >= end || s.analysis.current.sample != s.analysis.file.marks[at].sample { fail .Archive("Timeline click failed") }
+    keypress(mut runner,mut s,ui.engine.HOST_KEY_END.to_i64())?
+    if s.analysis.location.epoch != end { fail .Archive("End shortcut failed") }
+    keypress(mut runner,mut s,91,true)?
+    if s.analysis.location.epoch != at { fail .Archive("Back shortcut failed") }
+    keypress(mut runner,mut s,93,true)?
+    if s.analysis.location.epoch != end { fail .Archive("Forward shortcut failed") }
+    keypress(mut runner,mut s,92,true)?
+    if !s.analysis.location.split || s.analysis.location.panes.right.prn != 0 { fail .Archive("Split shortcut failed") }
+    s.apply(.Side(1))?; s.apply(.Page(1,.Signal))?
+    if s.analysis.location.panes.left.page != .Tracking || s.analysis.location.panes.left.prn != sv { fail .Archive("Pane state leaked") }
+    s.apply(.Side(0))?; s.apply(.Split)?
+    keypress(mut runner,mut s,107,true)?
+    if s.panel != .Commands { fail .Archive("Command shortcut failed") }
+    keypress(mut runner,mut s,ui.engine.HOST_KEY_ESCAPE.to_i64())?
+    if s.panel != .Closed { fail .Archive("Escape did not dismiss commands") }
+    keypress(mut runner,mut s,44,true)?
+    if runner.window_handle(.Preferences) == 0 { fail .Archive("Settings did not open") }
+    post(runner.window_handle(.Preferences),ui.engine.EV_QUIT,0,0)?
+    turn(mut runner,mut s)?; turn(mut runner,mut s)?
+    if runner.window_handle(.Preferences) != 0 || !s.unattended { fail .Archive("Settings close failed") }
+    s.apply(.Play)?
+    if !s.analysis.playing || s.analysis.location.epoch != 0 { fail .Archive("Playback did not rewind") }
+    s.apply(.Play)?; s.apply(.Seek(end))?
+    let results: Vec<Timing> = []
+    for page in [Page.Overview,.Tracking,.Acquisition] {
+        if page == .Acquisition {
+            s.navigate(0,.Acquisition)?
+            s.analysis.choose(0,0)
+            if s.analysis.scans.is_empty() || s.analysis.scans[0].pick(s.analysis.location.active()).is_none() { continue }
+            let i = s.analysis.scans[0].pick(s.analysis.location.active()) ?? 0
+            if s.analysis.scans[0].peaks[i].grid.is_empty() { continue }
+        }
+        results.push(measure_page(mut runner,mut s,page,frames,if args.len() > 4 { args[4] } else { "" })?)
+    }
+    std.sys.Stdio.write_out("${std.json.encode(results)}\n") catch { _ => fail .Archive("Cannot write probe results") }
+}

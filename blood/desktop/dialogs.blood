@@ -1,0 +1,196 @@
+namespace gnsscope
+
+pub fn settings_view(mut v: ui.View<Msg>, s: Desk, k: Ink) {
+    let style = paint(mut v,k.base)
+    v.scroll("prefs",ui.Box { h: .Fill, style, gap: 14.0, pad: ui.Insets.all(24.0) }) { mut v =>
+        v.row("heading",ui.Box { h: fixed(48.0), align: .Center, gap: 12.0 }) { mut v =>
+            logo(mut v,k,36.0)
+            label(mut v,"GNSScope",k.text,21.0,ui.FACE_SEMIBOLD)
+            label(mut v,"0.8.9  ·  Blood",k.faint,13.0)
+            v.space()
+            button(mut v,k,"done",k.t("Done","完成"),.Settings,.Primary,fixed(80.0))
+        }
+        line(mut v,k,"top")
+        v.row("language",ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+            cell(mut v,"caption",k.t("Language","界面语言"),.Fill,k.text,13.0)
+            button(mut v,k,"zh","简体中文",if k.zh { .Pulse } else { .Language },chosen(k.zh),fixed(90.0))
+            button(mut v,k,"en","English",if k.zh { .Language } else { .Pulse },chosen(!k.zh),fixed(90.0))
+        }
+        v.row("appearance",ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+            cell(mut v,"caption",k.t("Appearance","外观"),.Fill,k.text,13.0)
+            button(mut v,k,"dark",k.t("Dark","深色"),if k.dark { .Pulse } else { .Theme },chosen(k.dark),fixed(90.0))
+            button(mut v,k,"light",k.t("Light","浅色"),if k.dark { .Theme } else { .Pulse },chosen(!k.dark),fixed(90.0))
+        }
+        v.row("palette",ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+            cell(mut v,"caption",k.t("Palette","配色"),.Fill,k.text,13.0)
+            let blue = s.prefs.classic
+            button(mut v,k,"neutral",k.t("Graphite","石墨"),if blue { .Classic } else { .Pulse },chosen(!blue),fixed(90.0))
+            button(mut v,k,"blue",k.t("Classic blue","经典蓝"),if blue { .Pulse } else { .Classic },chosen(blue),fixed(90.0))
+        }
+        v.row("accent",ui.Box { h: fixed(32.0), align: .Center, gap: 10.0 }) { mut v =>
+            cell(mut v,"caption",k.t("Accent","强调色"),.Fill,k.text,13.0)
+            for j in 0..5u64 {
+                let color = colors(Preferences { dark: k.dark, accent: j }).accent
+                let style = v.style(ui.Style { radius: 12.0, bg: .Some(color), color: .Some(k.inverse), text_align: .Some(.Center), pad: ui.Insets.xy(2.0,4.0) })
+                v.button_box("accent-$j",if s.prefs.accent == j { "✓" } else { "" },fixed(24.0),fixed(24.0),style,.Accent(j))
+                v.describe_label("${k.t("Accent","强调色")} ${j+1}")
+            }
+        }
+        v.toggle_on("resume",k.t("Reopen the last analysis","启动时恢复上次分析"),s.prefs.resume) { _ => .Restore }
+        v.toggle_on("motion",k.t("Reduce motion","减弱动态效果"),s.prefs.reduced) { _ => .Motion }
+        line(mut v,k,"bottom")
+        label(mut v,k.t("Local task library","本地任务库"),k.muted,12.0,ui.FACE_MEDIUM)
+        label(mut v,s.store.path,k.faint,11.5)
+        if !s.error.is_empty() { label(mut v,s.error,k.red,12.0) }
+    }
+    v.key(.Escape,ui.Mods {},.Settings)
+}
+
+priv fn panel_title(k: Ink, p: Panel) -> str {
+    match p {
+        .Commands => k.t("Commands","命令"), .Export => k.t("Export data","导出数据"),
+        .Record => k.t("Manage analysis","管理分析"), .Presets => k.t("Presets","预设"),
+        .ConfirmCancel => k.t("Cancel analysis?","取消分析？"), .ClearDraft => k.t("Discard this draft?","清空当前草稿？"),
+        .Library => k.t("Runs and projects","任务与项目"), .Config => k.t("Inspector","检查器"),
+        .Compare => k.t("Compare with…","选择对比任务"), .Notes => k.t("Annotations","注释"),
+        .Exit => k.t("Close GNSScope?","关闭 GNSScope？"), _ => "GNSScope",
+    }
+}
+
+pub fn popup(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
+    let sheet = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(rgb(0x060a10).with_alpha(0.56)) })
+    let w = (width-56.0).min(500.0)
+    let max_h = (v.height()-70.0).min(620.0)
+    v.col("modal",ui.Box { h: .Fill, style: sheet, align: .Center, justify: .Center }) { mut v =>
+        v.key(.Escape,ui.Mods {},.Show(.Closed))
+        let shape = box_style(mut v,k.panel,k.line,13.0)
+        v.col("dialog",ui.Box { w: fixed(w), max_h, style: shape, gap: 12.0, pad: ui.Insets.all(18.0) }) { mut v =>
+            v.row("heading",ui.Box { h: fixed(30.0), align: .Center }) { mut v =>
+                label(mut v,panel_title(k,s.panel),k.text,17.0,ui.FACE_SEMIBOLD)
+                v.space()
+                button(mut v,k,"close","×",.Show(.Closed),.Quiet,fixed(28.0),28.0,16.0)
+                v.describe_label(k.t("Close","关闭"))
+            }
+            if s.panel == .Library { library_picker(mut v,s,k,w-36.0,max_h-84.0) }
+            else if s.panel == .Config && s.index(s.selected) is .Some(i) {
+                v.col("details",ui.Box { h: fixed(max_h-86.0) }) { mut v => inspector(mut v,s,k,s.runs[i],w-36.0) }
+            } else {
+                v.scroll("contents",ui.Box { max_h: max_h-94.0, gap: 10.0 }) { mut v => dialog_content(mut v,s,k) }
+            }
+            if !s.error.is_empty() { label(mut v,s.error,k.red,12.0) }
+        }
+        v.describe_dialog()
+    }
+}
+
+priv fn library_picker(mut v: ui.View<Msg>, s: Desk, k: Ink, w: f32, h: f32) {
+    v.col("picker",ui.Box { h: fixed(h), gap: 6.0 }) { mut v =>
+        v.row("filters",ui.Box { gap: 3.0 }) { mut v =>
+            button(mut v,k,"ok",k.t("Complete","已完成"),.Filter(.Complete),chosen(s.filter == .Complete))
+            button(mut v,k,"active",k.t("Active","进行中"),.Filter(.Active),chosen(s.filter == .Active))
+            button(mut v,k,"hidden",k.t("Hidden","已隐藏"),.Filter(.Hidden),chosen(s.filter == .Hidden))
+            let spec = field_style(mut v,k)
+            v.field("project",k.t("Project","项目"),s.project,spec) { move q => .Project(move q) }
+        }
+        library_dock(mut v,s,k,w)
+    }
+}
+
+priv fn dialog_content(mut v: ui.View<Msg>, s: Desk, k: Ink) {
+    let spec = field_style(mut v,k)
+    match s.panel {
+        .Commands => {
+            v.row("find",ui.Box { gap: 5.0 }) { mut v =>
+                v.field("command",k.t("Time in seconds, G03, #ID, loss, PDOP","时间秒数、G03、#编号、失锁、PDOP"),s.command,spec) { move value => .Command(move value) }
+                v.on_key(.Enter,ui.Mods {},.Execute)
+                button(mut v,k,"go",k.t("Go","跳转"),.Execute,.Primary)
+            }
+            button(mut v,k,"new",k.t("New analysis","新建分析"),.New,.Normal,.Fill)
+            if s.analysis.length() > 0 {
+                button(mut v,k,"split",k.t("Toggle split analysis","切换分屏分析"),.Split,.Normal,.Fill)
+                button(mut v,k,"focus",k.t("Toggle focus layout","切换专注布局"),.Focus,.Normal,.Fill)
+                button(mut v,k,"notes",k.t("Annotations","注释"),.Show(.Notes),.Normal,.Fill)
+                button(mut v,k,"compare",k.t("Run comparison","任务对比"),.Show(.Compare),.Normal,.Fill)
+                button(mut v,k,"export",k.t("Export data","导出数据"),.Show(.Export),.Normal,.Fill)
+                for page in PAGES {
+                    let title = page_name(k,page)
+                    if !std.text.ascii_lower_str(title).contains(std.text.ascii_lower_str(s.command)) { continue }
+                    button(mut v,k,title,title,.Page(s.analysis.location.side,page),.Quiet,.Fill)
+                }
+            }
+            button(mut v,k,"settings",k.t("Settings","设置"),.Settings,.Normal,.Fill)
+        },
+        .Record => {
+            label(mut v,"#${s.target}",k.accent,13.0)
+            v.field("name",k.t("Name","名称"),s.entry,spec) { move name => .Entry(move name) }
+            v.field("project",k.t("Project","项目"),s.group,spec) { move group => .Group(move group) }
+            let j = s.prefs.record(s.target)
+            let favorite = if j is .Some(i) { s.prefs.info[i].starred } else { false }
+            let hidden = if j is .Some(i) { s.prefs.info[i].hidden } else { false }
+            v.row("edit",ui.Box { gap: 8.0 }) { mut v =>
+                button(mut v,k,"star",k.t("Favorite","收藏"),.Favorite(s.target),chosen(favorite))
+                button(mut v,k,"hide",if hidden { k.t("Unhide","取消隐藏") } else { k.t("Hide","隐藏") },.Hide(s.target))
+                v.space()
+                button(mut v,k,"save",k.t("Save","保存"),.SaveInfo,.Primary,fixed(90.0))
+            }
+        },
+        .Export => {
+            for t in [library.Table.Observations,.Solutions,.Frames,.Events,.Symbols,.Acquisition,.Jsonl] {
+                let text = match t {
+                    .Observations => k.t("Observations","逐星观测"), .Solutions => k.t("Position and time","定位与时间"),
+                    .Events => k.t("Events","事件"), .Frames => k.t("Navigation frames","导航电文"), .Symbols => k.t("Symbols","符号"),
+                    .Acquisition => k.t("Acquisition log","捕获日志"), .Jsonl => k.t("Complete replay","完整回放"),
+                }
+                let ext = if t == .Jsonl { "JSONL" } else { "CSV" }
+                button(mut v,k,t.name(),"$text  ·  $ext",.Export(t),.Normal,.Fill,34.0,13.0)
+            }
+        },
+        .Notes => {
+            v.field("note",k.t("Note at this epoch","在当前历元添加注释"),s.note,spec) { move note => .Note(move note) }
+            button(mut v,k,"add",k.t("Add annotation","添加注释"),.Annotate,.Primary,.Fill)
+            if s.prefs.record(s.selected) is .Some(i) {
+                for j in 0..s.prefs.info[i].notes.len() {
+                    let note = s.prefs.info[i].notes[j]
+                    let at = s.analysis.file.nearest(note.sample)
+                    v.row_ix(j,ui.Box { gap: 4.0 }) { mut v =>
+                        button(mut v,k,"goto","${fmt(note.sample.to_f64()/s.rate(),3)} s  ·  ${note.text}",.Locate(at,note.prn),.Normal,.Fill)
+                        button(mut v,k,"remove","×",.RemoveNote(j))
+                    }
+                }
+            }
+        },
+        .Presets => {
+            v.field("title",k.t("Preset name","预设名称"),s.entry,spec) { move name => .Entry(move name) }
+            button(mut v,k,"store",k.t("Save receiver settings","保存接收机参数"),.SavePreset,.Primary,.Fill)
+            for j in 0..s.prefs.presets.len() {
+                let p = s.prefs.presets[j]
+                button(mut v,k,"cfg-$j","${p.title}   ·   ${signal(p.config.family)}",.LoadPreset(j),.Normal,.Fill)
+            }
+            button(mut v,k,"layout",k.t("Save workspace layout","保存工作区布局"),.SaveLayout,.Normal,.Fill)
+            for j in 0..s.prefs.layouts.len() { button(mut v,k,"layout-$j",s.prefs.layouts[j].title,.LoadLayout(j),.Normal,.Fill) }
+        },
+        .Compare => {
+            let count = 0u64
+            for r in s.runs {
+                if r.phase != .Complete || r.id == s.selected { continue }
+                button(mut v,k,"ref-${r.id}","#${r.id}  ${s.title(r)}  ·  ${signal(r.config.family)}",.Compare(r.id),.Normal,.Fill)
+                count += 1
+            }
+            if count == 0 { label(mut v,k.t("Complete a second run to compare recordings.","完成第二个分析后可进行任务对比。"),k.muted,13.0) }
+        },
+        .Exit | .ConfirmCancel | .ClearDraft => {
+            let message = match s.panel {
+                .Exit => k.t("Active processing and exports will stop. Unsaved drafts will be lost.","接收和导出将停止，未保存的草稿会丢失。"),
+                .ConfirmCancel => k.t("Stop run #${s.target}. The recording will be preserved.","停止任务 #${s.target}，保留原始录制文件。"),
+                _ => k.t("Discard the current parameter edits?","放弃当前参数修改？"),
+            }
+            label(mut v,message,k.muted,13.0)
+            v.row("choice",ui.Box { gap: 8.0 }) { mut v =>
+                button(mut v,k,"back",k.t("Keep working","返回"),.Show(.Closed),.Normal,.Fill)
+                let confirm: Msg = match s.panel { .Exit => .ConfirmExit, .ConfirmCancel => .Confirm, _ => .Clear }
+                button(mut v,k,"ok",k.t("Confirm","确定"),move confirm,.Danger,.Fill)
+            }
+        },
+        _ => (),
+    }
+}

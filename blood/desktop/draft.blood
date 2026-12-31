@@ -1,0 +1,195 @@
+namespace gnsscope
+
+// Text stays in a draft until submission. A partial decimal, an empty field
+// and a validation failure survive switching to a replay or another draft.
+@derive(Copy, Eq)
+pub enum Section { Input, Search, Tracking, Position, Diagnostics }
+
+@derive(Copy, Eq)
+pub enum Editor { Path, Text, Integer, Decimal, Switch, Signal, Format, Policy, Week, Prns, Coordinates }
+
+pub struct Field { id: str, en: str, zh: str, section: Section, kind: Editor, value: str }
+
+pub struct Draft {
+    fields: Vec<Field> = [], section: Section = .Input, family: radio.Family = .L1Ca,
+    modified: bool = false, warning: str = "", samples: u64 = 0, title: str = "",
+}
+
+pub fn Draft.read(d: Draft, id: str) -> str {
+    for field in d.fields { if field.id == id { return field.value.clone() } }
+    ""
+}
+
+pub fn Draft.edit(mut d: Draft, id: str, value: str) {
+    for field in mut d.fields {
+        if field.id == id { field.value = value.clone(); d.modified = true; d.warning = ""; return }
+    }
+}
+
+priv fn Draft.fill(mut d: Draft, c: std.json.Value, section: Section, id: str, en: str, zh: str, kind: Editor) {
+    let item = c.get(id) ?? std.json.Value.Null
+    let value = item.as_str() ?? item.encode()
+    if item.is_null() { value = "" }
+    if item.is_array() { value = value[1..value.len()-1].clone() }
+    d.fields.push(Field { id: id.clone(), en: en.clone(), zh: zh.clone(), kind, section, value: move value })
+}
+
+pub fn Draft.new(config: receiver.Config) -> Draft {
+    let c = std.json.Value.parse(std.json.encode(config)) ?? std.json.Value.Null
+    let d = Draft { family: config.family }
+    d.fill(c,.Input,"file","Recording","录制文件",.Path)
+    d.fill(c,.Input,"family","Signal","信号",.Signal)
+    d.fill(c,.Input,"layout","Sample layout","采样格式",.Format)
+    d.fill(c,.Input,"rate","Sampling rate · Hz","采样率 · Hz",.Integer)
+    d.fill(c,.Input,"intermediate","Intermediate frequency · Hz","中频 · Hz",.Decimal)
+    d.fill(c,.Input,"duration_ms","Duration · ms  (0 = full file)","时长 · ms（0 为完整文件）",.Integer)
+    d.fill(c,.Input,"prns","PRNs · blank for all","卫星编号 · 留空选全部",.Prns)
+    d.fill(c,.Input,"interval_ms","Output interval · ms","输出间隔 · ms",.Integer)
+    d.fill(c,.Input,"policy","L5 health policy","L5 健康策略",.Policy)
+    d.fill(c,.Input,"preview","CM diagnostic only","仅 CM 诊断",.Switch)
+    d.fill(c,.Input,"nav_file","RINEX navigation file","RINEX 导航文件",.Path)
+    d.fill(c,.Search,"search_hz","Doppler half-width · Hz","多普勒半宽 · Hz",.Decimal)
+    d.fill(c,.Search,"step_hz","Doppler step · Hz","多普勒步长 · Hz",.Decimal)
+    d.fill(c,.Search,"dwell_ms","Integration · ms","积分时间 · ms",.Integer)
+    d.fill(c,.Search,"threshold","Minimum peak ratio","最小峰值比",.Decimal)
+    d.fill(c,.Search,"cold_ms","Blind rescan · ms","盲搜间隔 · ms",.Integer)
+    d.fill(c,.Search,"retry_ms","Retry interval · ms","重捕间隔 · ms",.Integer)
+    d.fill(c,.Search,"budget","PRNs per scan","每次搜索卫星数",.Integer)
+    d.fill(c,.Search,"parallel","Parallel acquisition","并行捕获",.Switch)
+    d.fill(c,.Tracking,"dll","Code loop gain / bandwidth","码环增益或带宽",.Decimal)
+    d.fill(c,.Tracking,"pll","Carrier gain / bandwidth","载波环增益或带宽",.Decimal)
+    d.fill(c,.Tracking,"pll_order","PLL order","锁相环阶数",.Integer)
+    d.fill(c,.Tracking,"coherent_ms","Coherent integration · ms","相干积分 · ms",.Integer)
+    d.fill(c,.Tracking,"spacing","Tap offset · chips","相关器间隔 · 码片",.Decimal)
+    d.fill(c,.Tracking,"confirm","Lock confirmation","锁定确认次数",.Integer)
+    d.fill(c,.Tracking,"loss","Loss threshold","失锁判据次数",.Integer)
+    d.fill(c,.Tracking,"min_lock","Minimum coherence","最低相干度",.Decimal)
+    d.fill(c,.Tracking,"min_power","Minimum power ratio","最小功率比",.Decimal)
+    d.fill(c,.Tracking,"tracking_cn0","Tracking C/N₀ · dB-Hz","跟踪 C/N₀ · dB-Hz",.Decimal)
+    d.fill(c,.Tracking,"cn0_window","C/N₀ window","C/N₀ 窗口",.Integer)
+    d.fill(c,.Tracking,"alpha","Smoothing α","平滑系数 α",.Decimal)
+    d.fill(c,.Tracking,"sync_start_ms","Sync delay · ms","同步延迟 · ms",.Integer)
+    d.fill(c,.Tracking,"aiding","Carrier aiding","载波辅助",.Switch)
+    d.fill(c,.Tracking,"parallel_tracking","Parallel tracking","并行跟踪",.Switch)
+    d.fill(c,.Position,"reference_week","GPS reference week","GPS 参考周",.Week)
+    d.fill(c,.Position,"approximate","Prior · latitude, longitude, m","初始纬度、经度、高程 m",.Coordinates)
+    d.fill(c,.Position,"min_sv","Minimum satellites","最少卫星数",.Integer)
+    d.fill(c,.Position,"min_cn0","Range C/N₀ · dB-Hz","测距 C/N₀ · dB-Hz",.Decimal)
+    d.fill(c,.Position,"elevation","Elevation mask · °","高度角截止 · °",.Decimal)
+    d.fill(c,.Position,"max_residual","Range residual limit · m","伪距残差上限 · m",.Decimal)
+    d.fill(c,.Position,"max_velocity_residual","Velocity residual limit · m/s","速度残差上限 · m/s",.Decimal)
+    d.fill(c,.Position,"raim","RAIM exclusion","RAIM 排除",.Switch)
+    d.fill(c,.Position,"mean_doppler","Mean Doppler","平均多普勒",.Switch)
+    d.fill(c,.Position,"ionosphere","Ionosphere","电离层改正",.Switch)
+    d.fill(c,.Position,"troposphere","Troposphere","对流层改正",.Switch)
+    d.fill(c,.Position,"hatch","Hatch smoothing","Hatch 平滑",.Switch)
+    d.fill(c,.Position,"hatch_window","Hatch window","平滑窗口",.Integer)
+    d.fill(c,.Position,"kalman","Kalman filter","卡尔曼滤波",.Switch)
+    d.fill(c,.Diagnostics,"chunk_ms","Read block · ms","读取块长 · ms",.Integer)
+    d.fill(c,.Diagnostics,"grid_width","Acquisition grid · columns","捕获网格列数",.Integer)
+    d.fill(c,.Diagnostics,"spectrum","Save FFT spectrum","保存频谱",.Switch)
+    d.fill(c,.Diagnostics,"profile","Measure correlation profile","测量相关剖面",.Switch)
+    d.fill(c,.Diagnostics,"profile_radius","Profile radius · chips","剖面半径 · 码片",.Decimal)
+    d.fill(c,.Diagnostics,"profile_step","Profile step · chips","剖面步长 · 码片",.Decimal)
+    move d
+}
+
+pub fn Field.visible(x: Field, f: radio.Family) -> bool {
+    match x.id {
+        "policy" => f == .L5, "preview" => f == .L2C,
+        "nav_file" | "approximate" | "sync_start_ms" | "coherent_ms" | "pll_order" | "reference_week" => f == .L1Ca,
+        "min_power" | "tracking_cn0" => f != .L1Ca,
+        "hatch_window" => f != .L1C && f != .B1I,
+        _ => true,
+    }
+}
+
+pub fn numeric(value: str) -> f64 fails { receiver.Error } {
+    let x = std.num.parse_f64(value.trim()) ?? std.f64.NAN
+    if !x.is_finite() { fail .Invalid("Invalid number · $value") }
+    x
+}
+
+priv fn Field.encoded(f: Field, family: radio.Family) -> str fails { receiver.Error } {
+    let v = f.value.trim()
+    match f.kind {
+        .Integer => {
+            let n = std.num.parse_u64(v) catch { _ => fail .Invalid("${f.en} · ${f.zh}") }
+            "$n"
+        },
+        .Decimal => std.json.encode(numeric(v)?),
+        .Week => if v.is_empty() { "null" } else {
+            let week = std.num.parse_i64(v) catch { _ => fail .Invalid("Invalid GPS reference week") }
+            "$week"
+        },
+        .Coordinates => {
+            let point: Vec<f64> = []
+            if !v.is_empty() { for part in v.split(",") { point.push(numeric(part)?) } }
+            std.json.encode(point)
+        },
+        .Prns => {
+            let ids = std.text.ascii_upper_str(v)
+            let disallowed = if family == .B1I { "G" } else { "C" }
+            if ids.contains(disallowed) { fail .Invalid("Check the selected constellation") }
+            std.json.encode(parse_prns(ids))
+        },
+        .Switch => if v == "true" { "true" } else { "false" },
+        _ => std.json.encode(f.value),
+    }
+}
+
+pub fn Draft.config(d: Draft) -> receiver.Config fails { receiver.Error } {
+    let out = std.text.Builder.new()
+    out.push_byte(123)
+    for j in 0..d.fields.len() {
+        let field = d.fields[j]
+        if j > 0 { out.push_byte(44) }
+        out.push_str("\"${field.id}\":${field.encoded(d.family)?}")
+    }
+    out.push_byte(125)
+    std.json.decode<receiver.Config>(out.finish()) catch { _ => fail .Invalid("Invalid receiver settings") }
+}
+
+pub fn guess_family(path: str, fallback: radio.Family) -> radio.Family {
+    let base = std.text.ascii_upper_str(std.path.file_name_in(std.path.host_flavor(),path) ?? "")
+    if base.contains("B1I") { return .B1I }
+    if base.contains("L2C") { return .L2C }
+    if base.contains("L5") { return .L5 }
+    if base.contains("L1CA") || base.contains("L1_C_A") { return .L1Ca }
+    if base.contains("L1C") { return .L1C }
+    fallback
+}
+
+pub fn draft_for(file: str, family: radio.Family) -> Draft needs { std.sys.Fs } {
+    let config = receiver.defaults(family)
+    config.file = file.clone()
+    if !file.is_empty() && receiver.metadata(file) is .Some(meta) {
+        config.rate = meta.rate
+        config.intermediate = family.rf()-meta.center.to_f64()
+    }
+    if receiver.is_packed(file) { config.layout = .LS4 }
+    let d = Draft.new(config)
+    if !file.is_empty() { d.check() }
+    move d
+}
+
+pub fn Draft.check(mut d: Draft) needs { std.sys.Fs } {
+    d.samples = 0
+    let config = d.config() catch { e => { d.warning = library.explain(e); return } }
+    let n = receiver.inspect(config) catch { e => { d.warning = library.explain(e); return } }
+    d.samples = n
+    d.warning = ""
+}
+
+test "all five draft schemas round trip Unicode paths and every receiver setting" {
+    for family in [radio.Family.L1Ca,.L1C,.B1I,.L2C,.L5] {
+        let config = receiver.defaults(family)
+        config.file = "任务夹/7\".iq"
+        config.prns = [1,2,3,4]
+        let d = Draft.new(config)
+        assert d.config()? == config
+        d.edit("rate","invalid")
+        assert (try d.config()) is .Err(_)
+        assert d.read("rate") == "invalid"
+    }
+}

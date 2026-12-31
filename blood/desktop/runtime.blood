@@ -1,0 +1,124 @@
+namespace gnsscope
+
+pub struct ExportRequest { run: library.Run, path: str, mode: library.Table }
+pub struct Receipt { path: str, error: str = "" }
+
+pub fn exports(store: library.Store, tasks: std.sync.Channel<ExportRequest>, done: std.sync.Channel<Receipt>,
+    cancel: std.sync.Atomic<bool>) needs { std.sys.Fs } {
+    loop {
+        let t = tasks.recv() catch { _ => break }
+        let receipt = Receipt { path: t.path.clone() }
+        let file = store.replay(t.run) catch { e => {
+            receipt.error = library.explain(e)
+            if done.send(move receipt) is .Err(_) { break }
+            continue
+        } }
+        library.export_run(t.run,file,t.mode,t.path,cancel) catch { e => receipt.error = library.explain(e) }
+        if done.send(move receipt) is .Err(_) { break }
+    }
+}
+
+pub fn Desk.next_job(mut s: Desk, queue: std.sync.Channel<library.Run>, control: library.Controls)
+    needs { std.sys.Fs } fails { receiver.Error } {
+    if s.active != 0 || !s.auto_start || s.stopping { return }
+    let .Some(i) = library.front(s.runs) else { return }
+    control.reset()
+    s.store.transition(mut s.runs[i],.Running,library.Summary {})?
+    if queue.try_send(s.runs[i].clone()) is .Err(_) {
+        s.store.transition(mut s.runs[i],.Failed,library.Summary { detail: "Receiver worker unavailable" })?
+        s.auto_start = false; fail .Archive("Receiver worker unavailable")
+    }
+    s.active = s.runs[i].id; s.paused = false
+    if s.target == s.active && s.panel is .ConfirmCancel | .Record { s.panel = .Closed }
+    if s.selected == s.active || (s.selected == 0 && !s.draft.modified) {
+        let id = s.active
+        let restore_draft = s.editing && s.selected != 0
+        let panel = s.panel
+        s.select(id)?
+        if restore_draft { s.editing = true; s.panel = panel }
+    }
+}
+
+pub fn Desk.notice(mut s: Desk, move change: library.Update) needs { std.sys.Fs } fails { receiver.Error } {
+    let .Some(i) = s.index(change.id) else { fail .Archive("Unknown run from receiver") }
+    if change.id != s.active { fail .Archive("Mismatched worker update") }
+    if change.state == .Running { s.runs[i].summary = change.summary.clone() } else {
+        s.store.transition(mut s.runs[i],change.state,change.summary) catch { e => { s.auto_start = false; fail e } }
+        s.active = 0; s.paused = false; s.stopping = false
+        if change.state == .Failed { s.error = change.summary.detail.clone() }
+    }
+    if s.analysis.file.id == change.id {
+        let file = s.analysis.file.folder.clone()
+        if s.analysis.file.phase != .Running { return }
+        if change.state == .Complete {
+            s.analysis.file = s.store.replay(s.runs[i])?
+        } else {
+            s.analysis.file.marks.append_move(move change.marks)
+            s.analysis.file.phase = change.state
+            s.analysis.file.total = change.summary.total
+        }
+        if s.analysis.follow && s.analysis.length() > 0 && !file.is_empty() {
+            let at = s.analysis.last()
+            s.analysis.seek(at)?
+        }
+        if change.state != .Running { s.analysis.follow = false; s.persist()? }
+    }
+}
+
+priv fn Desk.save_as(mut s: Desk, mode: library.Table, send: std.sync.Channel<ExportRequest>, cancel: std.sync.Atomic<bool>)
+    needs { ui.desktop.Host } fails { receiver.Error } {
+    if s.saving { fail .Invalid("An export is already active") }
+    let .Some(i) = s.index(s.selected) else { fail .Invalid("No selected run") }
+    if s.runs[i].phase != .Complete { fail .Invalid("Select a completed run") }
+    let ext = if mode == .Jsonl { "jsonl" } else { "csv" }
+    let filename = "GNSScope-${s.selected}-${mode.name()}.$ext"
+    let path = ui.desktop.save_file(ui.desktop.SaveFileOptions { default_name: .Some(filename), allowed_extensions: [ext] }) catch {
+        _ => fail .Invalid("File dialog unavailable. Use --export."),
+    }
+    if path is .Some(file) { s.start_export(mode,file,send,cancel)? }
+}
+
+pub fn Desk.start_export(mut s: Desk, mode: library.Table, file: str, send: std.sync.Channel<ExportRequest>, cancel: std.sync.Atomic<bool>) fails { receiver.Error } {
+    if s.saving { fail .Invalid("An export is already active") }
+    let .Some(i) = s.index(s.selected) else { fail .Invalid("No selected run") }
+    if s.runs[i].phase != .Complete { fail .Invalid("Select a completed run") }
+    cancel.store(false,.Release)
+    if send.try_send(ExportRequest { run: s.runs[i].clone(), path: file.clone(), mode }) is .Err(_) { fail .Archive("Export queue closed") }
+    s.saving = true; s.panel = .Closed
+}
+
+pub fn dispatch(mut s: Desk, move msg: Msg, queue: std.sync.Channel<library.Run>,
+    notices: std.sync.Channel<library.Update>, control: library.Controls, tasks: std.sync.Channel<ExportRequest>,
+    done: std.sync.Channel<Receipt>, cancel: std.sync.Atomic<bool>) -> bool
+    needs { std.sys.Fs, std.sys.Clock, ui.desktop.Host } fails { receiver.Error } {
+    match move msg {
+        .Quit => {
+            if s.active != 0 || s.saving || s.draft.modified || !s.drafts.is_empty() { s.panel = .Exit; return false }
+            s.persist()?; return true
+        },
+        .ConfirmExit => { s.persist()?; return true },
+        .Pause => if s.active != 0 {
+            s.paused = !s.paused; control.pause.store(s.paused,.Release)
+        },
+        .Confirm => {
+            if s.target == s.active && s.active != 0 {
+                s.stopping = true; control.cancel.store(true,.Release)
+            } else if s.index(s.target) is .Some(i) && s.runs[i].phase == .Queued {
+                s.store.transition(mut s.runs[i],.Cancelled,library.Summary {})?
+            }
+            s.panel = .Closed
+        },
+        .Export(mode) => s.save_as(mode,tasks,cancel)?,
+        .Pulse => {
+            while notices.try_recv() is .Ok(change) { s.notice(move change)? }
+            if done.try_recv() is .Ok(result) {
+                s.saving = false; s.error = result.error.clone()
+                if result.error.is_empty() { s.info = s.t("Saved ${result.path}","已保存 ${result.path}") }
+            }
+            s.apply(.Pulse)?
+        },
+        other => s.apply(move other)?,
+    }
+    s.next_job(queue,control)?
+    false
+}

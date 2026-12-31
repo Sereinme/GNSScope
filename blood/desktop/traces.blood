@@ -1,0 +1,197 @@
+namespace gnsscope
+
+pub fn measure(t: library.Trace, metric: Chart) -> Option<f64> {
+    if t.weak && metric != .Strength { return .None }
+    match metric {
+        .Strength => .Some(t.cn0), .Error => .Some(t.dll), .Phase => .Some(t.pll),
+        .Range => t.range, .Frequency => .Some(t.hz), .Residual => t.residual,
+        .Code => .Some(t.code), .Lock => .Some(t.lock), .Sigma => t.sigma, _ => .None,
+    }
+}
+
+pub fn metric_name(k: Ink, m: Chart) -> str {
+    match m {
+        .Strength => "C/N₀", .Frequency => k.t("Doppler","多普勒"), .Error => "DLL", .Phase => "PLL",
+        .Range => k.t("Pseudorange","伪距"), .Residual => k.t("Residual","残差"), .Sigma => "σρ",
+        .Lock => k.t("Coherence","相干度"), .Code => k.t("Code","码相位"),
+        .Velocity => k.t("Speed","速度"), .Clock => k.t("Clock bias","钟差"), .Position => k.t("Height","高程"),
+        .Rms => k.t("Fit RMS","拟合 RMS"), .Pdop => "PDOP", .Path => "ENU", _ => library.name(m),
+    }
+}
+
+pub fn units(m: Chart) -> str {
+    match m {
+        .Strength => "dB-Hz", .Frequency => "Hz", .Error => "chip", .Phase => "cycle", .Velocity => "m/s",
+        .Lock | .Pdop => "", .Clock => "µs", .Code => "chip", _ => "m",
+    }
+}
+
+pub fn decimals(m: Chart) -> u64 {
+    match m { .Strength => 1, .Frequency | .Range | .Position | .Clock | .Pdop => 2, .Phase | .Error => 4, _ => 3 }
+}
+
+pub fn metric_bar(mut v: ui.View<Msg>, k: Ink, p: Pane, side: u64, metrics: [Chart], selected: Chart) {
+    v.row("measurements",ui.Box { gap: 3.0, align: .Center, h: fixed(28.0) }) { mut v =>
+        for m in metrics {
+            let label = if m == .Lock { k.t("Lock","相干度") } else { metric_name(k,m) }
+            button(mut v,k,library.name(m),label,.Metric(side,m),chosen(selected == m),.Fill,27.0,12.0)
+        }
+        if p.page == .Tracking || p.page == .Observations {
+            button(mut v,k,"isolate",k.t("Solo","单星"),.Isolate(side),if p.single { .Primary } else { .Normal },.Hug,27.0)
+        }
+    }
+}
+
+pub fn Analysis.preview(a: Analysis, side: u64) -> u64 {
+    if a.hover is .Some(h) && h.side == side && !(h.kind is .Grid | .Power | .Path) { return a.index_at(h.x) }
+    a.location.epoch
+}
+
+pub fn Analysis.paint_cursor(a: Analysis, mut v: ui.View<Msg>, k: Ink, side: u64, ax: Axes, rate: f64) {
+    let current = a.location.epoch
+    let hover = a.preview(side)
+    let p = a.location.panes.at(side)
+    if a.location.reference is .Some(j) && j < a.length() { ax.marker(mut v,a.file.marks[j].sample.to_f64()/rate,k.amber) }
+    if p.a is .Some(j) && j < a.length() { ax.marker(mut v,a.file.marks[j].sample.to_f64()/rate,k.sky,1.5) }
+    if p.b is .Some(j) && j < a.length() { ax.marker(mut v,a.file.marks[j].sample.to_f64()/rate,k.amber,1.5) }
+    ax.marker(mut v,a.file.marks[current].sample.to_f64()/rate,k.text.with_alpha(0.64),1.4)
+    if hover != current { ax.marker(mut v,a.file.marks[hover].sample.to_f64()/rate,k.amber) }
+}
+
+pub fn time_axes(a: Analysis, rate: f64, metric: Chart, width: f32, h: f32, low: f64, high: f64) -> Axes {
+    let (lo,hi) = a.range()
+    let start = a.file.marks[lo].sample.to_f64()/rate
+    let end = a.file.marks[hi-1].sample.to_f64()/rate
+    let minimum: f64 = match metric { .Strength => 2.0, .Frequency => 1.0, .Error | .Phase | .Clock => 0.001, _ => 0.01 }
+    let pad = (0.10*(high-low)).max(minimum)
+    let span = high-low
+    let d = if span > 100.0 { 0u64 } else if span > 5.0 { 1u64 } else if span < 0.01 { 4u64 } else { 2u64 }
+    Axes { w: width, h, lo: low-pad, hi: high+pad, digits: d, start, end: end.max(start+0.001),
+        x_digits: if end-start < 4.0 { 3 } else { 1 }, inset: if metric == .Range || high.abs() > 1e4 { 82.0 } else { 54.0 } }
+}
+
+pub fn no_data(mut v: ui.View<Msg>, k: Ink, key: str, reason: str, height: f32 = 82.0) {
+    let style = v.style(ui.Style { radius: 6.0, bg: .Some(k.panel), clip_children: true })
+    v.col(key,ui.Box { style, h: fixed(height), align: .Center, justify: .Center, pad: ui.Insets.xy(14.0,0.0) }) { mut v =>
+        label(mut v,reason,k.muted,12.5)
+    }
+}
+
+pub fn Pane.shows(p: Pane, prn: u64, focus: u64) -> bool {
+    if p.single { prn == focus } else { prn < 64 && (p.hidden&(1u64<<prn)) == 0 }
+}
+
+pub fn traces(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, side: u64, metric: Chart, w: f32, h: f32) {
+    let p = a.location.panes.at(side)
+    let prn = focused(a.current,p)
+    let (lo,hi) = a.range()
+    let low = std.f64.INFINITY
+    let high = -std.f64.INFINITY
+    let rate = run.config.rate.to_f64()
+    let at = a.preview(side)
+    let mark = a.file.marks[at]
+    let sample: Option<f64> = if mark.trace(prn) is .Some(t) { measure(t,metric) } else { .None }
+    let tag = library.name(metric)
+    let unit = units(metric)
+    v.row("caption-$tag",ui.Box { h: fixed(23.0), gap: 9.0, align: .Center }) { mut v =>
+        label(mut v,metric_name(k,metric),k.text,14.0,ui.FACE_SEMIBOLD)
+        label(mut v,unit,k.faint,11.5)
+        v.space()
+        label(mut v,"${fmt(mark.sample.to_f64()/rate,3)} s",if at == a.location.epoch { k.faint } else { k.amber },11.5)
+        if prn > 0 { label(mut v,"${run.config.family.sv(prn)}   ${opt(sample,decimals(metric))}",k.series(prn),12.0,ui.FACE_MEDIUM) }
+    }
+    for j in lo..hi {
+        let .Some(rows) = a.file.marks[j].traces else { continue }
+        for t in rows {
+            if !p.shows(t.prn,prn) { continue }
+            if measure(t,metric) is .Some(y) { low = low.min(y); high = high.max(y) }
+        }
+    }
+    if !low.is_finite() {
+        no_data(mut v,k,"none-$tag",k.t("No measurements in this interval","此区间无有效观测"),h.min(106.0)); return
+    }
+    let ax = time_axes(a,rate,metric,w,h,low,high)
+    v.col("chart-$tag",ui.Box { w: fixed(w), h: fixed(h) }) { mut v =>
+        ax.background(mut v,k)
+        a.paint_cursor(mut v,k,side,ax,rate)
+        let lines: Vec<Polyline> = []
+        let segment = Vec.filled(64,0u64)
+        let next = Vec.filled(64,0u64)
+        let part = Vec.filled(64,radio.Part.Ca)
+        for i in 0..64u64 {
+            let focus = i == prn && (p.prn > 0 || p.single)
+            let alpha: f32 = if p.prn == 0 || focus { 0.93 } else { 0.40 }
+            lines.push(Polyline { color: k.series(i).with_alpha(alpha), width: if focus { 1.95 } else { 1.3 } })
+        }
+        for j in lo..hi {
+            let m = a.file.marks[j]
+            let .Some(rows) = m.traces else { continue }
+            let x = ax.x(m.sample.to_f64()/rate)
+            for t in rows {
+                let i = t.prn
+                if i >= 64 || !p.shows(i,prn) { continue }
+                let .Some(y) = measure(t,metric) else { continue }
+                if next[i] != j || segment[i] != t.segment || part[i] != t.part { lines[i].break_line() }
+                segment[i] = t.segment; next[i] = j+1; part[i] = t.part
+                lines[i].add(x,ax.y(y))
+            }
+        }
+        for i in 1..64u64 { if i != prn && next[i] > 0 { lines[i].finish(mut v) } }
+        if prn < 64 && next[prn] > 0 { lines[prn].finish(mut v) }
+        if sample is .Some(y) && p.shows(prn,prn) {
+            bar(mut v,ax.x(mark.sample.to_f64()/rate)-3.0,ax.y(y)-3.0,6.0,6.0,k.series(prn),3.0)
+        }
+    }
+    pointer(mut v,metric,side,ax.inset,22.0)
+    v.describe_label("${metric_name(k,metric)} · $unit")
+}
+
+pub fn legend(mut v: ui.View<Msg>, k: Ink, e: receiver.Epoch, p: Pane, f: radio.Family, side: u64, w: f32) {
+    let row_width = std.num.max(1u64,(w/55.0).to_u64())
+    let prn = focused(e,p)
+    v.col("legend",ui.Box { gap: 3.0 }) { mut v =>
+        for r in 0..(e.rows.len()+row_width-1)/row_width {
+            v.row_ix(r,ui.Box { gap: 3.0, h: fixed(23.0) }) { mut v =>
+                for j in r*row_width..std.num.min(e.rows.len(),(r+1)*row_width) {
+                    let i = e.rows[j].prn
+                    let color = if !p.shows(i,prn) { k.faint } else { k.series(i) }
+                    let on = i == p.prn || (p.single && i == prn)
+                    let style = v.style(ui.Style { bg: .Some(if on { k.active } else { k.panel }), radius: 5.0,
+                        hover_bg: .Some(k.hover), border: .Some(color), border_w: if on { 1.0 } else { 0.0 },
+                        pad: ui.Insets.xy(3.0,4.0), color: .Some(color), text_align: .Some(.Center), font: font(11.5,ui.FACE_MEDIUM) })
+                    let label = f.sv(i)
+                    v.button_box(label,label,fixed(51.0),fixed(23.0),style,.Satellite(side,if on && !p.single { 0 } else { i }))
+                    v.on_right_click(.Trace(side,i))
+                }
+            }
+        }
+    }
+}
+
+pub fn anchors(mut v: ui.View<Msg>, k: Ink, a: Analysis, side: u64, rate: f64, chart: Chart) {
+    let p = a.location.panes.at(side)
+    let power = chart == .Power
+    v.row("anchors",ui.Box { gap: 5.0, h: fixed(28.0), align: .Center }) { mut v =>
+        button(mut v,k,"a",k.t("Set A","标记 A"),.Anchor(side,false),if p.a.is_some() { .Selected } else { .Normal },.Hug,26.0)
+        button(mut v,k,"b",k.t("Set B","标记 B"),.Anchor(side,true),if p.b.is_some() { .Selected } else { .Normal },.Hug,26.0)
+        button(mut v,k,"clear",k.t("Clear","清除"),.ClearAnchors(side))
+        if p.a is .Some(x) && p.b is .Some(y) {
+            if power && x < a.current.spectrum.len() && y < a.current.spectrum.len() {
+                let df = (y.to_f64()-x.to_f64())*rate/a.current.spectrum.len().to_f64()
+                let db = a.current.spectrum[y]-a.current.spectrum[x]
+                cell(mut v,"delta","Δf  ${fmt(df,1)} Hz     ΔP  ${fmt(db,2)} dB",.Fill,k.amber,12.0)
+            } else if !power && x < a.length() && y < a.length() {
+                let l = a.file.marks[x]
+                let r = a.file.marks[y]
+                let dt = (r.sample.to_f64()-l.sample.to_f64())/rate
+                let output = "Δt  ${fmt(dt,3)} s"
+                let sv = focused(a.current,p)
+                if l.trace(sv) is .Some(t) && r.trace(sv) is .Some(u) && t.segment == u.segment && t.part == u.part &&
+                    measure(t,chart) is .Some(f) && measure(u,chart) is .Some(g) {
+                    output = "$output     Δ  ${fmt(g-f,decimals(chart))} ${units(chart)}"
+                }
+                cell(mut v,"delta",output,.Fill,k.amber,12.0)
+            }
+        }
+    }
+}

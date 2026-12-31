@@ -1,0 +1,246 @@
+namespace gnsscope
+
+pub fn candidate_name(k: Ink, c: navigation.Candidate) -> str {
+    match c { .Raw => k.t("Raw WLS","原始 WLS"), .Smoothed => k.t("Hatch","Hatch 平滑"), .Kalman => k.t("Kalman","卡尔曼") }
+}
+
+pub fn candidate_color(k: Ink, c: navigation.Candidate) -> ui.Color {
+    match c { .Raw => k.sky, .Smoothed => k.accent, .Kalman => k.amber }
+}
+
+pub fn selected(m: library.Mark) -> Option<library.TrackFix> {
+    if m.selected is .Some(c) { m.solution(c) } else { .None }
+}
+
+pub fn fix_detail(mut v: ui.View<Msg>, k: Ink, e: receiver.Epoch, family: radio.Family) {
+    let .Some(fix) = e.candidates.choice() else {
+        let text = if e.ranges == 0 { k.t("No qualified ranges at this epoch","当前历元没有合格伪距") }
+            else { k.t("No position solution at this epoch","当前历元无定位解") }
+        no_data(mut v,k,"no-fix",text,70.0)
+        return
+    }
+    let g = fix.llh
+    let method = candidate_name(k,e.candidates.selected ?? .Raw)
+    heading(mut v,k,k.t("Solution","定位解"),"$method   ·   ${fix.count} SV")
+    pair(mut v,k,k.t("Latitude","纬度"),"${fmt(g.lat/navigation.DEG,8)}°",true)
+    pair(mut v,k,k.t("Longitude","经度"),"${fmt(g.lon/navigation.DEG,8)}°",true)
+    pair(mut v,k,k.t("Ellipsoid height","椭球高"),"${fmt(g.height,3)} m")
+    if fix.velocity is .Some(vel) {
+        let v_enu = g.enu(vel.ecef)
+        pair(mut v,k,k.t("Speed","速度"),"${fmt(vel.ecef.norm(),3)} m/s")
+        pair(mut v,k,"E / N / U · m/s","${fmt(v_enu.x,3)}   ${fmt(v_enu.y,3)}   ${fmt(v_enu.z,3)}")
+        pair(mut v,k,k.t("Clock drift","钟漂"),"${fmt(vel.drift*1e9,3)} ns/s")
+    }
+    pair(mut v,k,k.t("Clock bias","钟差"),"${fmt(fix.bias*1e6,4)} µs")
+    pair(mut v,k,"RMS","${fmt(fix.rms,3)} m")
+    pair(mut v,k,"PDOP / HDOP / VDOP","${fmt(fix.dop.pdop,2)}   ${fmt(fix.dop.hdop,2)}   ${fmt(fix.dop.vdop,2)}")
+    fix_time(mut v,k,e,family)
+}
+
+priv fn ring(mut mesh: Vec<ui.engine.TriInst>, cx: f32, cy: f32, radius: f32, color: ui.Color) {
+    let x = cx+radius
+    let y = cy
+    for j in 1..=96u64 {
+        let (s,c) = (j.to_f64()*radio.TAU/96.0).sin_cos()
+        let a = cx+c.to_f32()*radius
+        let b = cy+s.to_f32()*radius
+        edge(mut mesh,x,y,a,b,color,1.0); x = a; y = b
+    }
+}
+
+pub fn sky_view(mut v: ui.View<Msg>, k: Ink, e: receiver.Epoch, p: Pane, f: radio.Family, w: f32, h: f32) {
+    let cx = w*0.5
+    let cy = h*0.5
+    let radius = (cx.min(cy)-24.0).max(24.0)
+    v.col("sky",ui.Box { w: fixed(w), h: fixed(h) }) { mut v =>
+        let mesh: Vec<ui.engine.TriInst> = []
+        for j in 1..=3u64 { ring(mut mesh,cx,cy,radius*j.to_f32()/3.0,k.line) }
+        for j in 0..6u64 {
+            let (s,c) = (j.to_f64()*navigation.PI/6.0).sin_cos()
+            let x = radius*c.to_f32()
+            let y = radius*s.to_f32()
+            edge(mut mesh,cx-x,cy-y,cx+x,cy+y,k.line.with_alpha(0.7),0.9)
+        }
+        v.tris(mesh)
+        text_at(mut v,"N",cx-12.0,cy-radius-19.0,24.0,k.faint,11.0,.Center)
+        text_at(mut v,"S",cx-12.0,cy+radius+4.0,24.0,k.faint,11.0,.Center)
+        text_at(mut v,"W",cx-radius-25.0,cy-7.0,20.0,k.faint,11.0,.Center)
+        text_at(mut v,"E",cx+radius+4.0,cy-7.0,20.0,k.faint,11.0,.Center)
+        let occupied: Vec<Vertex> = []
+        for r in e.rows {
+            let .Some(az) = r.az else { continue }
+            let .Some(el) = r.el else { continue }
+            let dist = radius*(1.0-el/(navigation.PI*0.5)).clamp(0.0,1.0).to_f32()
+            let x = cx+dist*az.sin().to_f32()
+            let y = cy-dist*az.cos().to_f32()
+            let color = k.series(r.prn)
+            if p.prn == r.prn { bar(mut v,x-8.0,y-8.0,16.0,16.0,color.with_alpha(0.3),8.0) }
+            bar(mut v,x-4.0,y-4.0,8.0,8.0,color,4.0)
+            let tx = (x+(if x > cx+radius*0.4 { -34.0f32 } else { 6.0f32 })).clamp(0.0,w-30.0)
+            let ty = (y-8.0).max(0.0)
+            for other in occupied { if (other.x-tx).abs() < 28.0 && (other.y-ty).abs() < 13.0 { ty += 13.0 } }
+            occupied.push(Vertex { x: tx, y: ty })
+            text_at(mut v,f.sv(r.prn),tx,ty.min(h-14.0),30.0,color,11.0)
+        }
+    }
+    v.describe_label(k.t("Sky plot of satellites used in the selected solution","所选定位解的卫星天空图"))
+}
+
+pub fn solution_value(m: library.Mark, metric: Chart) -> Option<f64> {
+    match metric {
+        .Position => if m.xyz is .Some(x) { .Some(x.geodetic().height) } else { .None },
+        .Clock => if m.clock is .Some(x) { .Some(x*1e6) } else { .None },
+        .Velocity => m.speed, .Rms => m.rms, .Pdop => m.pdop, _ => .None,
+    }
+}
+
+priv fn solution_chart(mut v: ui.View<Msg>, k: Ink, a: Analysis, rate: f64, side: u64, metric: Chart, w: f32) {
+    let (lo,hi) = a.range()
+    let low = std.f64.INFINITY
+    let high = -std.f64.INFINITY
+    let points = Vec.with_capacity<Option<f64>>(hi-lo)
+    for j in lo..hi {
+        let value = solution_value(a.file.marks[j],metric)
+        if value is .Some(y) { low = low.min(y); high = high.max(y) }
+        points.push(value)
+    }
+    if !low.is_finite() { no_data(mut v,k,"no-history",k.t("No solutions in this interval","此区间无可用解")); return }
+    let preview = a.file.marks[a.preview(side)]
+    let sample = solution_value(preview,metric)
+    heading(mut v,k,metric_name(k,metric),"${opt(sample,decimals(metric))} ${units(metric)}    ·    ${fmt(preview.sample.to_f64()/rate,3)} s")
+    let ax = time_axes(a,rate,metric,w,163.0,low,high)
+    v.col("solution-plot",ui.Box { w: fixed(w), h: fixed(ax.h) }) { mut v =>
+        ax.background(mut v,k)
+        a.paint_cursor(mut v,k,side,ax,rate)
+        let line = Polyline { color: k.accent, width: 1.65 }
+        for j in lo..hi {
+            if points[j-lo] is .Some(y) { line.add(ax.x(a.file.marks[j].sample.to_f64()/rate),ax.y(y)) }
+            else { line.break_line() }
+        }
+        line.finish(mut v)
+    }
+    pointer(mut v,metric,side,ax.inset,22.0)
+}
+
+pub fn reference_xyz(a: Analysis) -> Option<navigation.Point> {
+    if a.location.pin is .Some(j) && j < a.length() && a.file.marks[j].xyz.is_some() { return a.file.marks[j].xyz }
+    for m in a.file.marks { if m.xyz.is_some() { return m.xyz } }
+    .None
+}
+
+pub fn path_chart(mut v: ui.View<Msg>, k: Ink, a: Analysis, w: f32, h: f32, all: bool) {
+    let .Some(origin) = reference_xyz(a) else { no_data(mut v,k,"no-path",k.t("No trajectory available","暂无定位轨迹")); return }
+    let geo = origin.geodetic()
+    let (lo,hi) = a.range()
+    let xmin = std.f64.INFINITY
+    let xmax = -std.f64.INFINITY
+    let ymin = std.f64.INFINITY
+    let ymax = -std.f64.INFINITY
+    let choices: [navigation.Candidate; 3] = [.Raw,.Smoothed,.Kalman]
+    for j in lo..hi {
+        let m = a.file.marks[j]
+        for c in choices {
+            if !all && m.selected != .Some(c) { continue }
+            let .Some(t) = m.solution(c) else { continue }
+            let enu = geo.enu(t.xyz.sub(origin))
+            xmin = xmin.min(enu.x); xmax = xmax.max(enu.x); ymin = ymin.min(enu.y); ymax = ymax.max(enu.y)
+        }
+    }
+    if !xmin.is_finite() { no_data(mut v,k,"no-fix",k.t("No positions in view","可见区间内无定位解")); return }
+    let inset = 58.0f32
+    let dx = (w-inset-3.0).to_f64()
+    let dy = (h-29.0).to_f64()
+    let scale = ((xmax-xmin)/dx).max((ymax-ymin)/dy).max(0.0001)*1.18
+    let mx = (xmin+xmax)*0.5
+    let my = (ymin+ymax)*0.5
+    let d = if scale*dx < 2.0 { 3u64 } else if scale*dx < 100.0 { 1u64 } else { 0u64 }
+    let ax = Axes { w, h, inset, lo: my-dy*scale*0.5, hi: my+dy*scale*0.5, start: mx-dx*scale*0.5, end: mx+dx*scale*0.5, digits: d, x_digits: d }
+    v.col("track",ui.Box { w: fixed(w), h: fixed(h) }) { mut v =>
+        ax.background(mut v,k)
+        for c in choices {
+            let color = if all { candidate_color(k,c) } else { k.accent }
+            let path = Polyline { color: color.with_alpha(0.88), width: 1.55 }
+            for j in lo..hi {
+                let m = a.file.marks[j]
+                let value = if all { m.solution(c) } else { selected(m) }
+                let .Some(t) = value else { path.break_line(); continue }
+                let enu = geo.enu(t.xyz.sub(origin))
+                let x = ax.x(enu.x)
+                let y = ax.y(enu.y)
+                path.add(x,y)
+                if j == a.location.epoch {
+                    bar(mut v,x-6.0,y-6.0,12.0,12.0,k.text,6.0)
+                    bar(mut v,x-4.0,y-4.0,8.0,8.0,color,4.0)
+                }
+            }
+            path.finish(mut v)
+            if !all { break }
+        }
+    }
+    v.describe_label(k.t("East and north displacement at equal scale","等比例东向和北向位移"))
+}
+
+pub fn position_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side: u64, w: f32) {
+    let a = s.analysis
+    let e = a.current
+    let p = a.location.panes.at(side)
+    let metric = if p.metric is .Velocity | .Clock | .Rms | .Pdop | .Position { p.metric } else { Chart.Position }
+    if reference_xyz(a).is_none() {
+        metrics(mut v,k,e)
+        line(mut v,k,"qualification")
+        heading(mut v,k,k.t("No position solution","尚未获得定位解"),"${run.config.family.id()}   ·   ${fmt(e.sample.to_f64()/s.rate(),3)} s")
+        if run.config.preview {
+            label(mut v,k.t("CM diagnostic mode records tracking only.","CM 诊断模式仅记录跟踪结果。"),k.amber,13.0)
+        } else {
+            let unhealthy = 0u64
+            let mismatch = 0u64
+            for row in e.rows {
+                if row.status == .UnhealthyMt10 { unhealthy += 1 }
+                if row.status == .TimeMismatch { mismatch += 1 }
+            }
+            let n = run.config.min_sv
+            let why = if unhealthy > 0 {
+                k.t("Strict health policy excludes $unhealthy satellites with unhealthy MT10 L5 flags.","严格策略已排除 $unhealthy 颗 MT10 标记为 L5 不健康的卫星。")
+            } else if mismatch > 0 {
+                k.t("$mismatch satellites failed the time consistency check.","$mismatch 颗卫星未通过时标一致性检查。")
+            } else if e.ranges < n {
+                k.t("The solution requires qualified ranges from at least $n distinct satellites.","当前配置要求至少 $n 颗不同卫星提供合格伪距。")
+            } else { k.t("The solver did not accept a position at this epoch.","解算器未接受当前历元的定位候选解。") }
+            label(mut v,why,k.amber,13.0,ui.FACE_MEDIUM)
+        }
+        v.col("status-table",ui.Box {}) { mut v => satellites(mut v,k,e,run,Pane { page: .Navigation, prn: p.prn },side,w) }
+        v.row("open",ui.Box { gap: 8.0 }) { mut v =>
+            button(mut v,k,"messages",k.t("Inspect navigation","查看导航电文"),.Page(side,.Navigation),.Normal)
+            button(mut v,k,"tracking",k.t("Inspect tracking","查看跟踪状态"),.Page(side,.Tracking),.Normal)
+        }
+        return
+    }
+    v.row("origin",ui.Box { gap: 8.0, h: fixed(26.0), align: .Center }) { mut v =>
+        label(mut v,k.t("Horizontal path","水平轨迹"),k.text,14.0,ui.FACE_SEMIBOLD)
+        label(mut v,"E / N  ·  m",k.faint,12.0)
+        let pinned = a.location.pin.is_some()
+        label(mut v,if pinned { k.t("Pinned epoch","固定历元") } else { k.t("First fix origin","以首次定位为原点") },k.muted,11.5)
+        v.space()
+        if pinned || e.candidates.choice().is_some() {
+            button(mut v,k,"pin",if pinned { k.t("Clear pin","清除固定") } else { k.t("Pin origin","固定原点") },.Pin,.Normal,.Hug,25.0)
+        }
+    }
+    if w >= 630.0 {
+        v.row("spatial",ui.Box { gap: 12.0 }) { mut v =>
+            path_chart(mut v,k,a,w*0.66-12.0,248.0,false)
+            if e.candidates.choice().is_some() { sky_view(mut v,k,e,p,run.config.family,w*0.34,248.0) }
+        }
+    } else { path_chart(mut v,k,a,w,215.0,false) }
+    metric_bar(mut v,k,p,side,[.Position,.Velocity,.Clock,.Rms,.Pdop],metric)
+    solution_chart(mut v,k,a,s.rate(),side,metric,w)
+    line(mut v,k,"position-rule")
+    v.col("solution-fields",ui.Box { gap: 4.0 }) { mut v => fix_detail(mut v,k,e,run.config.family) }
+    if e.candidates.choice() is .Some(current) {
+        pair(mut v,k,"ECEF · m","${fmt(current.ecef.x,3)}    ${fmt(current.ecef.y,3)}    ${fmt(current.ecef.z,3)}")
+        if reference_xyz(a) is .Some(origin) {
+            let relative = origin.geodetic().enu(current.ecef.sub(origin))
+            pair(mut v,k,"ENU · m","${fmt(relative.x,3)}    ${fmt(relative.y,3)}    ${fmt(relative.z,3)}")
+        }
+        if w < 630.0 { sky_view(mut v,k,e,p,run.config.family,w,260.0) }
+    }
+}

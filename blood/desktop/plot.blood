@@ -1,0 +1,110 @@
+namespace gnsscope
+
+// Retain both extremes and both endpoints in time order. A missing value
+// ends the current stroke, including when it is inside a one-pixel bucket.
+@derive(Copy, Eq)
+pub struct Vertex { x: f32, y: f32 }
+
+pub struct Polyline {
+    previous: Option<Vertex> = .None, first: Vertex = Vertex { x: 0.0, y: 0.0 },
+    last: Vertex = Vertex { x: 0.0, y: 0.0 }, small: Vertex = Vertex { x: 0.0, y: 0.0 },
+    large: Vertex = Vertex { x: 0.0, y: 0.0 }, pending: bool = false,
+    color: ui.Color, width: f32 = 1.5, vertices: Vec<ui.engine.TriInst> = [],
+}
+
+pub fn edge(mut mesh: Vec<ui.engine.TriInst>, x: f32, y: f32, x1: f32, y1: f32, ink: ui.Color, size: f32) {
+    let dx = x1-x
+    let dy = y1-y
+    let len = (dx*dx+dy*dy).sqrt()
+    if len < 0.001 { return }
+    let u = dy*size*0.5/len
+    let v = -dx*size*0.5/len
+    mesh.push(ui.engine.tri_solid(x+u,y+v,x-u,y-v,x1-u,y1-v,ink,1.0,0,0))
+    mesh.push(ui.engine.tri_solid(x+u,y+v,x1-u,y1-v,x1+u,y1+v,ink,1.0,0,0))
+}
+
+priv fn Polyline.vertex(mut p: Polyline, point: Vertex) {
+    if p.previous is .Some(prev) { edge(mut p.vertices,prev.x,prev.y,point.x,point.y,p.color,p.width) }
+    else { edge(mut p.vertices,point.x-0.7,point.y,point.x+0.7,point.y,p.color,p.width) }
+    p.previous = .Some(point)
+}
+
+priv fn Polyline.flush(mut p: Polyline) {
+    if !p.pending { return }
+    p.vertex(p.first)
+    if p.small.x < p.large.x { p.vertex(p.small); p.vertex(p.large) }
+    else { p.vertex(p.large); p.vertex(p.small) }
+    p.vertex(p.last)
+    p.pending = false
+}
+
+pub fn Polyline.break_line(mut p: Polyline) { p.flush(); p.previous = .None }
+
+pub fn Polyline.add(mut p: Polyline, x: f32, y: f32) {
+    if !x.is_finite() || !y.is_finite() { p.break_line(); return }
+    let vertex = Vertex { x, y }
+    if p.pending && x.floor() != p.first.x.floor() { p.flush() }
+    if !p.pending { p.first = vertex; p.small = vertex; p.large = vertex; p.pending = true }
+    p.last = vertex
+    if y < p.small.y { p.small = vertex }
+    if y > p.large.y { p.large = vertex }
+}
+
+pub fn Polyline.finish(mut p: Polyline, mut v: ui.View<Msg>) { p.flush(); v.tris(p.vertices) }
+
+@derive(Copy)
+pub struct Axes { w: f32, h: f32, lo: f64, hi: f64, start: f64, end: f64, digits: u64 = 1, x_digits: u64 = 1, inset: f32 = 56.0 }
+
+pub fn Axes.x(a: Axes, t: f64) -> f32 {
+    a.inset+((t-a.start)/(a.end-a.start).max(1e-15)).clamp(0.0,1.0).to_f32()*(a.w-a.inset-3.0)
+}
+pub fn Axes.y(a: Axes, value: f64) -> f32 {
+    5.0+((a.hi-value)/(a.hi-a.lo).max(1e-15)).clamp(0.0,1.0).to_f32()*(a.h-29.0)
+}
+
+pub fn Axes.background(a: Axes, mut v: ui.View<Msg>, k: Ink) {
+    let width = a.w-a.inset
+    bar(mut v,a.inset,3.0,width,a.h-25.0,k.field,4.0)
+    let rows = if a.h >= 140.0 { 4u64 } else { 2u64 }
+    for j in 0..rows+1 {
+        let t = a.lo+(a.hi-a.lo)*j.to_f64()/rows.to_f64()
+        let y = a.y(t)
+        bar(mut v,a.inset,y,width,1.0,k.line.with_alpha(0.65))
+        text_at(mut v,fmt(t,a.digits),0.0,(y-7.0).max(0.0),a.inset-8.0,k.faint,10.5,.Right)
+    }
+    let cols = if width > 820.0 { 8u64 } else if width > 370.0 { 5u64 } else { 3u64 }
+    for j in 0..cols+1 {
+        let t = a.start+(a.end-a.start)*j.to_f64()/cols.to_f64()
+        let x = a.inset+(width-3.0)*j.to_f32()/cols.to_f32()
+        bar(mut v,x,4.0,1.0,a.h-26.0,k.line.with_alpha(0.5))
+        let pos = if j == cols { a.w-64.0 } else if j == 0 { a.inset } else { x-32.0 }
+        text_at(mut v,fmt(t,a.x_digits),pos,a.h-17.0,64.0,k.faint,10.5,if j == cols { .Right } else if j == 0 { .Left } else { .Center })
+    }
+}
+
+pub fn Axes.marker(a: Axes, mut v: ui.View<Msg>, x: f64, ink: ui.Color, w: f32 = 1.0) {
+    if x < a.start || x > a.end { return }
+    bar(mut v,a.x(x),3.0,w,a.h-25.0,ink)
+}
+
+pub fn graph(mut v: ui.View<Msg>, k: Ink, a: Axes, values: [f64], ink: ui.Color, key: str, marker: Option<u64> = .None) {
+    v.col(key,ui.Box { w: fixed(a.w), h: fixed(a.h) }) { mut v =>
+        a.background(mut v,k)
+        let p = Polyline { color: ink }
+        for j in 0..values.len() {
+            let x = a.start+(a.end-a.start)*j.to_f64()/(values.len().to_f64()-1.0).max(1.0)
+            if marker == .Some(j) { a.marker(mut v,x,k.amber,1.5) }
+            if values[j].is_finite() { p.add(a.x(x),a.y(values[j])) } else { p.break_line() }
+        }
+        p.finish(mut v)
+    }
+}
+
+pub fn extent(values: [f64], minimum: f64) -> (f64,f64) {
+    let low = std.f64.INFINITY
+    let high = -std.f64.INFINITY
+    for value in values { if value.is_finite() { low = low.min(value); high = high.max(value) } }
+    if !low.is_finite() { return (0.0,minimum.max(1.0)) }
+    let margin = ((high-low)*0.1).max(minimum*0.5)
+    (low-margin,high+margin)
+}

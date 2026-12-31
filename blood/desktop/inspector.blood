@@ -1,0 +1,125 @@
+namespace gnsscope
+
+pub fn pair(mut v: ui.View<Msg>, k: Ink, title: str, value: str, highlight: bool = false) {
+    v.row(title,ui.Box { h: fixed(22.0), gap: 4.0, align: .Center }) { mut v =>
+        label(mut v,title,k.faint,11.5)
+        cell(mut v,"value",value,.Fill,if highlight { k.accent } else { k.text },12.0,ui.FACE_MEDIUM,.Right)
+    }
+}
+
+pub fn health(k: Ink, value: Option<bool>) -> str {
+    if value is .Some(good) { if good { k.t("Healthy","健康") } else { k.t("Unhealthy","不健康") } } else { "—" }
+}
+
+pub fn state_name(k: Ink, state: receiver.State) -> str {
+    if !k.zh { return library.name(state) }
+    match state { .Search => "搜索", .Trial => "试锁", .Locked => "锁定", .Weak => "弱锁", .Lost => "失锁", .Reacquiring => "重捕" }
+}
+
+pub fn reason(k: Ink, status: receiver.Status) -> str {
+    if !k.zh { return library.name(status) }
+    match status {
+        .NoLock => "未锁定", .NoTime => "无时间", .AwaitingMt10 => "等待 MT10", .UnhealthyMt10 => "L5 不健康",
+        .UnhealthyL1Mt10 => "L1 不健康", .Unhealthy => "不健康", .MissingOrbit => "缺星历", .MissingBias => "缺分量偏差",
+        .Stale => "已过期", .Quality => "质量不足", .Available => "合格", .Preview => "仅诊断", .WeekConflict => "周号冲突",
+        .NoAccuracy => "无精度", .TimeMismatch => "时标不符", .AwaitingFrame => "等待电文", .ComponentMismatch => "分量不符", .InvalidOrbit => "星历无效",
+    }
+}
+
+pub fn focused(e: receiver.Epoch, pane: Pane) -> u64 {
+    if pane.prn != 0 && e.row(pane.prn).is_some() { return pane.prn }
+    for r in e.rows { if r.used { return r.prn } }
+    for r in e.rows { if r.state() == .Locked { return r.prn } }
+    if e.rows.is_empty() { 0 } else { e.rows[0].prn }
+}
+
+pub fn inspector(mut v: ui.View<Msg>, s: Desk, k: Ink, r: library.Run, width: f32) {
+    let bg = paint(mut v,k.panel)
+    v.col("inspector",ui.Box { w: fixed(width), h: .Fill, gap: 9.0, style: bg, pad: ui.Insets.all(12.0) }) { mut v =>
+        v.row("tabs",ui.Box { gap: 3.0, h: fixed(28.0) }) { mut v =>
+            button(mut v,k,"details",k.t("Inspector","检查器"),.Inspect(false),chosen(!s.config_open),.Fill)
+            button(mut v,k,"config",k.t("Configuration","配置"),.Inspect(true),chosen(s.config_open),.Fill)
+        }
+        line(mut v,k,"bar")
+        v.scroll("scroll-${s.config_open}",ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
+            if s.config_open {
+                cap(mut v,k,k.t("SAVED SETTINGS","已保存的参数"))
+                for group in [Section.Input,.Search,.Tracking,.Position,.Diagnostics] {
+                    let title = section_name(k,group)
+                    v.col(title,ui.Box { gap: 5.0 }) { mut v =>
+                        label(mut v,title,k.accent,13.0,ui.FACE_MEDIUM)
+                        for field in s.saved.fields {
+                            if group != field.section || !field.visible(r.config.family) { continue }
+                            let t = k.t(field.en,field.zh)
+                            let value = if field.value.is_empty() { "—" } else { field.value.clone() }
+                            if field.kind == .Path || value.len() > 16 || t.len() > 24 {
+                                label(mut v,t,k.faint,11.5); label(mut v,value,k.text,12.0)
+                            } else { pair(mut v,k,t,value) }
+                        }
+                    }
+                }
+            } else {
+                cap(mut v,k,k.t("PROCESSING RUN","处理任务"))
+                pair(mut v,k,"ID","#${r.id}  ·  ${phase_name(k,r.phase)}",true)
+                pair(mut v,k,k.t("Signal","信号"),r.config.family.id())
+                pair(mut v,k,k.t("Sampling","采样率"),"${fmt(r.config.rate.to_f64()/1e6,3)} Msps")
+                pair(mut v,k,k.t("Epochs","历元数"),"${r.summary.epochs}")
+                pair(mut v,k,k.t("Frames","电文帧数"),"${r.summary.frames}")
+                pair(mut v,k,k.t("First fix","首次定位"),if r.summary.first is .Some(at) { "${fmt(at.to_f64()/s.rate(),3)} s" } else { "—" })
+                if r.config.family == .L5 { pair(mut v,k,k.t("Health policy","健康策略"),library.policy(r.config.policy),true) }
+                line(mut v,k,"record")
+                let a = s.analysis
+                let pinned = a.pinned.is_some()
+                v.row("cursor",ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                    cap(mut v,k,k.t("EPOCH","历元"))
+                    v.space()
+                    button(mut v,k,"pin",if pinned { k.t("Unpin","取消固定") } else { k.t("Pin","固定") },.Pin,chosen(pinned),.Hug,24.0)
+                }
+                let pane = a.location.active()
+                let side = a.location.side
+                if pane.page == .Acquisition && side < a.scans.len() && a.scans[side].pick(pane) is .Some(i) {
+                    pane.prn = a.scans[side].peaks[i].key.prn
+                }
+                if a.pinned is .Some(e) { inspect_epoch(mut v,k,r,e,pane) }
+                else if a.length() > 0 { inspect_epoch(mut v,k,r,a.current,pane) }
+            }
+        }
+        line(mut v,k,"actions")
+        v.row("tools",ui.Box { gap: 5.0 }) { mut v =>
+            button(mut v,k,"copy",k.t("To draft","复制到草稿"),.Copy(r.id),.Normal,.Fill)
+            button(mut v,k,"again",k.t("Run again","重新分析"),.Again(r.id),.Normal,.Fill)
+        }
+    }
+}
+
+priv fn inspect_epoch(mut v: ui.View<Msg>, k: Ink, run: library.Run, e: receiver.Epoch, pane: Pane) {
+    let f = run.config.family
+    pair(mut v,k,k.t("Elapsed","相对时间"),"${fmt(e.sample.to_f64()/run.config.rate.to_f64(),3)} s")
+    pair(mut v,k,k.t("Samples","采样点"),"${e.sample}")
+    let selection = if e.candidates.selected is .Some(candidate) { library.name(candidate) } else { k.t("No fix","未定位") }
+    pair(mut v,k,"PVT",selection,true)
+    if e.system is .Some(t) { pair(mut v,k,if f == .B1I { "BDT" } else { "GPS" },"${t.week}  ·  ${fmt(t.tow,3)}") }
+    else if e.short_week is .Some(w) { pair(mut v,k,"WN mod 1024","$w") }
+    if e.week_conflict { label(mut v,k.t("Week conflict","周号冲突"),k.red,12.0) }
+    let prn = focused(e,pane)
+    if e.row(prn) is .Some(i) {
+        let row = e.rows[i]
+        line(mut v,k,"sat")
+        label(mut v,"${f.sv(prn)}    ${state_name(k,row.state())}",k.accent,14.0,ui.FACE_SEMIBOLD)
+        pair(mut v,k,library.component(row.data.key.part),state_name(k,row.data.state))
+        if row.pilot is .Some(p) { pair(mut v,k,library.component(p.key.part),state_name(k,p.state)) }
+        if row.reading() is .Some(d) {
+            pair(mut v,k,"C/N₀","${fmt(d.cn0,2)} dB-Hz")
+            pair(mut v,k,k.t("Doppler","多普勒"),"${fmt(d.hz,2)} Hz")
+            pair(mut v,k,"DLL","${fmt(d.error,4)} chip")
+            pair(mut v,k,"PLL","${fmt(d.pll,4)} cyc")
+            pair(mut v,k,k.t("Secondary code","二级码"),show_val(d.secondary))
+        }
+        pair(mut v,k,k.t("Health","健康"),health(k,row.health))
+        if f == .L5 { pair(mut v,k,"L1 · MT10",health(k,row.l1_healthy)) }
+        pair(mut v,k,k.t("Range status","测距状态"),reason(k,row.status))
+        pair(mut v,k,k.t("Used","参与解算"),if row.used { k.t("Yes","是") } else { k.t("No","否") })
+        pair(mut v,k,"ρ · m",opt(row.range,3)); pair(mut v,k,"σρ · m",opt(row.sigma,3))
+        pair(mut v,k,k.t("Residual · m","残差 · m"),opt(row.residual,3))
+    }
+}

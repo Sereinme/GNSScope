@@ -1,0 +1,103 @@
+namespace gnsscope
+
+// Run the application's two workers against a fresh library. The caller
+// supplies the IQ fixture, never the user's installed preferences or queue.
+pub fn probe_jobs(path: str, config: receiver.Config)
+    needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, ui.desktop.Host, std.sys.Stdio } fails { receiver.Error } {
+    if receiver.inspect(config)? <= config.interval_ms*64*(config.rate/1000) { fail .Invalid("Need more than 64 epochs") }
+    let store = library.Store { path: path.clone() }
+    let lease = store.start()?
+    defer lease.release()
+    let s = Desk.new(store,false)?
+    if !s.runs.is_empty() || store.get("workbench.v1")?.is_some() { fail .Invalid("Use a new library for the job probe") }
+    let queue = std.sync.Channel.new<library.Run>(1)
+    let notices = std.sync.Channel.new<library.Update>(8)
+    let tasks = std.sync.Channel.new<ExportRequest>(1)
+    let receipts = std.sync.Channel.new<Receipt>(1)
+    defer queue.release()
+    defer notices.release()
+    defer tasks.release()
+    defer receipts.release()
+    let control = library.Controls.new()
+    let cancel = std.sync.Atomic.new(false)
+    s.draft = Draft.new(config)
+    let _ = dispatch(mut s,.Submit,queue,notices,control,tasks,receipts,cancel)?
+    let _ = dispatch(mut s,.Pause,queue,notices,control,tasks,receipts,cancel)?
+    if !s.paused || !control.pause.load(.Acquire) || s.active != 1 { fail .Archive("Pause failed") }
+    let failure: Option<receiver.Error> = .None
+    scope {
+        let receive = fork { library.worker(store,queue,notices,control) }
+        let writer = fork { exports(store,tasks,receipts,cancel) }
+        exercise(mut s,queue,notices,control,tasks,receipts,cancel) catch { e => failure = .Some(move e) }
+        control.cancel.store(true,.Release); cancel.store(true,.Release)
+        queue.close(); tasks.close(); notices.close(); receipts.close()
+        receive.join_ok(); writer.join_ok()
+    }
+    if move failure is .Some(e) { fail move e }
+    let restored = Desk.new(store,false)?
+    if restored.selected != 4 || restored.analysis.location != s.analysis.location || restored.prefs != s.prefs ||
+        restored.analysis.current != s.analysis.current || restored.editing || !restored.drafts.is_empty() || restored.draft.modified {
+        fail .Archive("Checkpoint or preferences changed on restart")
+    }
+    restored.analysis.file.verify()?
+    std.sys.Stdio.write_out("${std.json.encode(restored.runs)}\n") catch { _ => fail .Archive("Cannot print results") }
+}
+
+priv fn exercise(mut s: Desk, queue: std.sync.Channel<library.Run>, notices: std.sync.Channel<library.Update>,
+    control: library.Controls, tasks: std.sync.Channel<ExportRequest>, done: std.sync.Channel<Receipt>, cancel: std.sync.Atomic<bool>)
+    needs { std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    for _ in 0..3u64 { s.apply(.Again(1))? }
+    s.apply(.Move(4,-1))?; s.apply(.Move(2,1))?; s.apply(.Move(3,0))?
+    let order = library.queue_order(s.runs)
+    if order.len() != 3 || s.runs[order[0]].id != 3 || s.runs[order[1]].id != 4 || s.runs[order[2]].id != 2 ||
+        s.selected != 1 || s.runs != s.store.runs()? { fail .Archive("Live queue reordered the selected run") }
+    s.apply(.Cancel(3))?
+    let _ = dispatch(mut s,.Confirm,queue,notices,control,tasks,done,cancel)?
+    s.apply(.Copy(2))?; s.apply(.Set("rate","invalid"))?; s.apply(.New)?; s.apply(.Resume(0))?
+    if s.draft.read("rate") != "invalid" || s.draft.warning.is_empty() || (try s.apply(.Submit)) is .Ok(_) { fail .Archive("Invalid draft was accepted or lost") }
+    let _ = dispatch(mut s,.Quit,queue,notices,control,tasks,done,cancel)?
+    if s.panel != .Exit { fail .Archive("Active work was not protected at quit") }
+    s.apply(.Show(.Closed))?
+    if !notices.is_closed() && notices.len() != 0 { fail .Archive("Paused job advanced") }
+    s.apply(.Cancel(1))?
+    let _ = dispatch(mut s,.Confirm,queue,notices,control,tasks,done,cancel)?
+    let .Ok(stopped) = notices.recv_timeout(30_000_000_000) else { fail .Archive("Paused worker did not stop") }
+    s.notice(move stopped)?; s.next_job(queue,control)?
+    if s.active != 4 || s.paused || !s.editing || s.draft.read("rate") != "invalid" { fail .Archive("Restart disturbed draft") }
+    s.select(4)?
+    let streamed = false
+    while s.active == 4 {
+        let .Ok(change) = notices.recv_timeout(30_000_000_000) else { fail .Archive("Receiver did not publish") }
+        s.notice(move change)?
+        if s.analysis.length() == 0 || s.active != 4 { continue }
+        if s.analysis.length() != s.runs[0].summary.epochs || s.analysis.current.sample != s.analysis.file.marks[s.analysis.last()].sample {
+            fail .Archive("Live marks are not synchronized")
+        }
+        let count = s.analysis.length()
+        s.select(2)?; s.select(4)?
+        if s.analysis.length() != count { fail .Archive("Selected unpublished data") }
+        streamed = true
+    }
+    if !streamed || s.runs[0].phase != .Complete || s.runs[0].summary.epochs != s.analysis.length() { fail .Archive("Missing live replay") }
+    let snapshot = s.runs[0].clone()
+    s.apply(.Seek(1))?; s.apply(.Pin)?; s.apply(.Step(1))?; s.apply(.Split)?; s.apply(.Page(1,.Navigation))?
+    s.apply(.Note("测量 · #4"))?; s.apply(.Annotate)?; s.apply(.Theme)?; s.apply(.Language)?
+    let checkpoint = s.analysis.location
+    let path = "${s.store.path}.csv"
+    s.start_export(.Observations,path,tasks,cancel)?
+    s.next_job(queue,control)?
+    if s.active != 2 || s.selected != 4 || !s.saving { fail .Archive("Export and worker overlap failed") }
+    s.select(2)?; s.select(4)?
+    let start = std.sys.Clock.now()
+    while s.active != 0 || s.saving {
+        let _ = dispatch(mut s,.Pulse,queue,notices,control,tasks,done,cancel)?
+        if !s.error.is_empty() { fail .Archive(s.error.clone()) }
+        if std.sys.Clock.now()-start > 60_000_000_000 { fail .Archive("Workers timed out") }
+        std.sys.Clock.sleep(std.time.millis(2))
+    }
+    if s.analysis.location != checkpoint || s.selected != 4 || s.runs[0] != snapshot || s.runs[1].phase != .Cancelled ||
+        s.runs[2].phase != .Complete || s.runs[3].phase != .Cancelled || !(std.sys.Fs.exists(path) ?? false) {
+        fail .Archive("Worker activity changed the selected replay")
+    }
+    s.persist()?
+}

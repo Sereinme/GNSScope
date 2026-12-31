@@ -1,0 +1,133 @@
+namespace gnsscope
+
+@derive(Copy, Eq)
+pub enum Window { Main, Preferences }
+
+pub fn shell(s: Desk, mut sh: ui.app.Shell<Window,Msg>) {
+    let main = ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.Size.new(s.w,s.h), min: .Some(ui.Size.new(540.0,520.0)) },
+        theme: if s.prefs.dark { .Dark } else { .Light }, motion: if s.unattended || s.prefs.reduced { .Instant } else { .Full },
+        capacity: 2048,
+    }
+    sh.window_with(.Main,"GNSScope",main)
+    sh.on_close(.Quit)
+    sh.on_quit(.Quit)
+    if s.settings {
+        sh.window_with(.Preferences,s.t("Settings","设置"),ui.app.WindowSpec {
+            kind: .Standard { initial_size: ui.Size.new(744.0,488.0), min: .Some(ui.Size.new(490.0,400.0)) },
+            theme: main.theme, motion: main.motion,
+        })
+        sh.on_close(.Settings)
+    }
+    if s.unattended { sh.frame() }
+    else if s.analysis.playing { sh.every("clock",std.time.millis(16),.Pulse) }
+    else if s.active != 0 || s.saving { sh.every("clock",std.time.millis(50),.Pulse) }
+}
+
+pub fn library_path() -> str needs { std.sys.Env } fails { receiver.Error } {
+    let specified = std.os.env("GNSSCOPE_BLOOD_LIBRARY") ?? ""
+    if !specified.is_empty() { return specified }
+    let dir = if std.os.target() is .MacOs {
+        let .Some(home) = std.sys.home_dir() else { fail .Invalid("No home directory") }
+        std.path.join(home,"Library/Application Support")
+    } else { std.sys.state_dir() ?? "" }
+    if dir.is_empty() { fail .Invalid("Set GNSSCOPE_BLOOD_LIBRARY to a writable database path") }
+    let app = std.path.join_in(std.path.host_flavor(),dir,"GNSScope")
+    std.path.join_in(std.path.host_flavor(),app,library.DATABASE)
+}
+
+priv fn render(mut s: Desk, args: [str]) needs { ui.WindowHost, std.sys.Fs } fails { receiver.Error } {
+    if args.len() < 3 { fail .Invalid("--render DB OUTPUT.png [ID] [PAGE] [WIDTH HEIGHT] [zh|en] [dark|light] [PRN]") }
+    if std.sys.Fs.exists(args[2]) ?? true { fail .Invalid("Choose a new screenshot path") }
+    if args.len() >= 4 {
+        let id = std.num.parse_i64(args[3]) ?? -1
+        if id > 0 { s.select(id)? } else if id == 0 { s.editing = true } else { fail .Invalid("Invalid run ID") }
+    }
+    if args.len() >= 5 {
+        let requested = std.text.ascii_lower_str(args[4])
+        let found = false
+        for page in PAGES {
+            if requested == std.text.ascii_lower_str(library.name(page)) { s.navigate(0,page)?; found = true }
+        }
+        if !found {
+            match requested {
+                "input" => s.editing = true, "events" => s.analysis.location.log = true,
+                "settings" => s.settings = true, "export" => s.panel = .Export, "commands" => s.panel = .Commands,
+                "split" => s.analysis.location.split = true,
+                "surface" => { s.navigate(0,.Acquisition)?; s.analysis.location.panes.left.surface = true },
+                "single" => { s.navigate(0,.Tracking)?; s.analysis.location.panes.left.single = true },
+                _ => fail .Invalid("Unknown page"),
+            }
+        }
+    }
+    if args.len() >= 7 {
+        s.w = (std.num.parse_f64(args[5]) ?? 0.0).clamp(540.0,3840.0).to_f32()
+        s.h = (std.num.parse_f64(args[6]) ?? 0.0).clamp(520.0,2160.0).to_f32()
+    }
+    if args.len() >= 8 { s.prefs.zh = args[7] == "zh" }
+    if args.len() >= 9 { s.prefs.dark = args[8] == "dark" }
+    if args.len() >= 10 { s.analysis.choose(0,std.num.parse_u64(args[9]) ?? 0) }
+    let runner = ui.app.Runner.open_headless<Window,Msg>(.Scale1x)
+    defer runner.close()
+    runner.set_idle_wait_ms(0)
+    for _ in 0..3u64 {
+        if !runner.next(mut s,shell,draw,|mut _s,move _m,mut _cmds| ()) { fail .Archive("Cannot start the offscreen renderer") }
+    }
+    let handle = runner.window_handle(if s.settings { .Preferences } else { .Main })
+    if handle == 0 || ui.WindowHost.screenshot(handle,args[2]) != 1 { fail .Archive("Cannot capture the native window") }
+}
+
+priv fn run_ui(mut s: Desk) needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.tasks.Tasks, std.sys.Clock } fails { receiver.Error } {
+    let runner = ui.app.Runner.open<Window,Msg>()
+    defer runner.close()
+    let queue = std.sync.Channel.new<library.Run>(1)
+    let notices = std.sync.Channel.new<library.Update>(8)
+    let tasks = std.sync.Channel.new<ExportRequest>(1)
+    let receipts = std.sync.Channel.new<Receipt>(1)
+    defer queue.release()
+    defer notices.release()
+    defer tasks.release()
+    defer receipts.release()
+    let control = library.Controls.new()
+    let cancel = std.sync.Atomic.new(false)
+    let store = s.store.clone()
+    s.next_job(queue,control)?
+    scope {
+        let receive = fork { library.worker(store,queue,notices,control) }
+        let writer = fork { exports(store,tasks,receipts,cancel) }
+        while runner.next(mut s,shell,draw,|mut state,move m,mut effects| {
+            let quit = dispatch(mut state,move m,queue,notices,control,tasks,receipts,cancel) catch {
+                e => { state.error = library.explain(e); state.analysis.playing = false; false },
+            }
+            if quit { effects.quit() }
+        }) { () }
+        control.cancel.store(true,.Release)
+        cancel.store(true,.Release)
+        queue.close(); tasks.close(); notices.close(); receipts.close()
+        receive.join_ok(); writer.join_ok()
+    }
+    if s.index(s.active) is .Some(i) && s.runs[i].phase == .Running {
+        let summary = s.runs[i].summary.clone()
+        s.store.transition(mut s.runs[i],.Interrupted,summary)?
+    }
+    s.persist()?
+}
+
+pub fn desktop(args: [str]) needs { ui.WindowHost, ui.desktop.Host, std.sys.Env, std.sys.Clock, std.sys.Fs, std.tasks.Tasks, std.sys.Stdio }
+    fails { receiver.Error } {
+    let offline = !args.is_empty() && args[0] is "--render" | "--probe-ui"
+    if !args.is_empty() && args[0] == "--probe-jobs" {
+        if args.len() < 4 || (std.sys.Fs.exists(args[1]) ?? true) { fail .Invalid("Use --probe-jobs NEW_DB SIGNAL RECORDING [OPTIONS]") }
+        probe_jobs(args[1],options(args[1..])?)?
+        return
+    }
+    if offline && args.len() < 3 { fail .Invalid("Specify a library path and screenshot or run ID") }
+    let path = if args.len() > 1 { args[1].clone() } else { library_path()? }
+    let store = library.Store { path }
+    let lock = store.start()?
+    defer lock.release()
+    let state = Desk.new(store,offline)?
+    if !offline { run_ui(mut state)? }
+    else if args[0] == "--probe-ui" { probe(mut state,args)? }
+    else { render(mut state,args)? }
+}
