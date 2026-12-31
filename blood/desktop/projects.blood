@@ -19,13 +19,14 @@ pub struct Assignment { id: i64, key: str, count: u64, name: str, whole: bool }
 pub struct Organizer {
     // None selects every project. The empty string selects unassigned runs.
     scope: Option<str> = .None, collapsed: Vec<str> = [],
+    hide_queue: bool = false, hide_recent: bool = false, hide_events: bool = false,
     rename: str = "", text: str = "", destination: Option<str> = .None,
     single: bool = false, pending: Option<Assignment> = .None,
     memo: str = "", inherit: bool = true, choosing: bool = false,
 }
 
 pub enum ProjectAction {
-    Group, Collapse(i64), Scope(Option<str>), Edit(str), Text(str), Save, Add(str), Single(bool),
+    Group, Collapse(i64), FoldQueue, FoldRecent, FoldEvents, Scope(Option<str>), Edit(str), Text(str), Save, Add(str), Single(bool),
     Choose, Inherit, Memo(str), Assign(i64), Confirm(i64), Back,
 }
 
@@ -164,6 +165,9 @@ priv fn Desk.assign_project(mut s: Desk, id: i64) needs { std.sys.Fs } fails { r
 
 pub fn Desk.organize(mut s: Desk, move action: ProjectAction) needs { std.sys.Fs } fails { receiver.Error } {
     match move action {
+        .FoldQueue => s.organizer.hide_queue = !s.organizer.hide_queue,
+        .FoldRecent => s.organizer.hide_recent = !s.organizer.hide_recent,
+        .FoldEvents => s.organizer.hide_events = !s.organizer.hide_events,
         .Group => {
             let c = s.prefs.catalog(); c.grouped = !c.grouped
             let next = s.prefs.clone(); next.projects = .Some(move c); s.write_items(move next)?
@@ -181,7 +185,7 @@ pub fn Desk.organize(mut s: Desk, move action: ProjectAction) needs { std.sys.Fs
             if s.panel == .Projects && s.organizer.choosing {
                 s.group = value ?? ""; s.organizer.inherit = false; s.panel = .Record; s.organizer.reset()
             } else {
-                s.organizer.scope = move value
+                if value == s.organizer.scope { s.organizer.scope = .None } else { s.organizer.scope = move value }
                 if s.panel == .Projects { s.panel = .Library; s.organizer.reset() }
             }
         },

@@ -827,6 +827,11 @@ priv fn probe_projects(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
     if s.organizer.scope.is_some() || !s.matches(s.runs[0]) || s.selected != selected || s.analysis.location != before {
         fail .Archive("Project filter displaced the selected replay")
     }
+    hit_control(mut r,mut s,dock.child("filters"),"stars")?
+    hit_control(mut r,mut s,picker.child("filters"),"ok")?
+    if s.filter != .Complete || !s.favorites || s.matches(s.runs[0]) { fail .Archive("Favorite and status filters did not combine") }
+    hit_control(mut r,mut s,records,"reset")?
+    if s.filter != .All || s.favorites || !s.matches(s.runs[0]) { fail .Archive("Show all did not reset the filters") }
     keypress(mut r,mut s,esc)?
     s.prefs = move prefs; s.organizer = Organizer {}; s.target = 0; s.entry = ""; s.group = ""
     r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
@@ -972,6 +977,24 @@ priv fn probe_events(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
     let transport = main_view().child("transport").child("controls")
     let list = analysis_view().child("log")
     let heading = list.child("heading")
+    let dock = ui.Id.root().child("root").child("workspace").child("body").child("library").child("records")
+    if s.runs.len() == 1 {
+        hit_control(mut runner,mut s,dock,"recent")?
+        hit_control(mut runner,mut s,dock,"highlights")?
+        if !s.organizer.hide_recent || !s.organizer.hide_events { fail .Archive("Sidebar sections did not collapse independently") }
+        hit_control(mut runner,mut s,dock,"highlights")?
+        let reviewed = 0u64
+        for j in s.analysis.events.highlights.clone() {
+            let ev = s.analysis.events.entries[j]
+            if ev.prn != 16 || !(ev.incident is .Confirmed | .Restored) { continue }
+            hit_control(mut runner,mut s,dock,"key-$j")?
+            let l = s.analysis.location
+            if l.epoch != ev.row.epoch || l.event_slot != .Some(ev.row.slot) || l.active().prn != 16 { fail .Archive("Key event lost its identity") }
+            keypress(mut runner,mut s,91,true)?; reviewed += 1
+        }
+        if reviewed != 2 || s.analysis.location != start { fail .Archive("Missing simulated highlights or broken event history") }
+        hit_control(mut runner,mut s,dock,"recent")?
+    }
     let next = start.neighbour(s.analysis.events,true)
     post(runner.window_handle(.Main),ui.engine.EV_KEY,ui.engine.HOST_KEY_RIGHT.to_i64(),0,2)?
     turn(mut runner,mut s)?; turn(mut runner,mut s)?

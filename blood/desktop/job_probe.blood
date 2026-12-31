@@ -147,12 +147,12 @@ priv fn probe_project_storage(mut s: Desk) needs { std.sys.Clock, std.sys.Fs, ui
     }
     s.store = store.clone(); s.apply(.SaveInfo)?
     if s.matches(s.runs[0]) || !s.matches(s.runs[2]) { fail .Archive("Single-run exception changed siblings") }
-    s.apply(.Query("早迟"))?; s.apply(.Filter(.Starred))?; s.apply(.Project(.Scope(.None)))?
-    if !s.matches(s.runs[0]) || s.matches(s.runs[2]) || s.query != "早迟" || s.filter != .Starred || s.selected != 4 ||
+    s.apply(.Query("早迟"))?; s.apply(.Favorites)?; s.apply(.Filter(.Complete))?; s.apply(.Project(.Scope(.None)))?
+    if !s.matches(s.runs[0]) || s.matches(s.runs[2]) || s.query != "早迟" || !s.favorites || s.filter != .Complete || s.selected != 4 ||
         s.runs != before || s.runs != store.runs()? || s.analysis.location != start || s.prefs.info[0].notes != original.info[0].notes {
         fail .Archive("Project edits disturbed filters, saved runs or replay")
     }
-    s.query = ""; s.filter = .All
+    s.apply(.ShowAll)?
 }
 
 // Simulate write failure using a child of the database *file*. This cannot

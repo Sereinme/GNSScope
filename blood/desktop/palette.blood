@@ -253,6 +253,7 @@ pub fn panel_focus(mut cmds: ui.Cmds<Msg>, before: Panel, mut s: Desk) {
         let form = dialog.child("contents")
         cmds.focus(if before == .Projects { form.child("assignment").child("project") } else { form.child("title").child("name") })
     }
+    else if next == .Delete { cmds.focus(dialog.child("contents").child("delete-actions").child("keep")) }
     else if before == .Commands && next == .Closed { cmds.focus(root.child("workspace").child("bar").child("commands")) }
 }
 

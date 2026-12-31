@@ -35,6 +35,8 @@ priv fn record_row(mut v: ui.View<Msg>, s: Desk, k: Ink, r: library.Run, width: 
     let favorite = if s.prefs.record(id) is .Some(j) { s.prefs.info[j].starred } else { false }
     let status = phase_name(k,r.phase)
     let color = phase_color(k,r.phase)
+    let date = std.time.format_rfc3339(std.time.Timestamp { ns: r.started })
+    let project = s.prefs.project_for(r)
     v.col("job-$id",ui.Box { style, gap: 3.0, pad: ui.Insets.xy(9.0,6.0) }) { mut v =>
         v.row("title",ui.Box { align: .Center, h: fixed(23.0), gap: 3.0 }) { mut v =>
             if favorite { label(mut v,"★",k.amber,11.0) }
@@ -46,9 +48,10 @@ priv fn record_row(mut v: ui.View<Msg>, s: Desk, k: Ink, r: library.Run, width: 
             if id == s.baseline.id { label(mut v,"A · #$id",k.sky,11.0,ui.FACE_SEMIBOLD) }
             else { label(mut v,"#$id",k.faint,11.0) }
             label(mut v,signal(r.config.family),k.muted,11.0,ui.FACE_MEDIUM)
-            if r.summary.history.is_some() { label(mut v,"Rune",k.faint,11.0) }
+            if r.summary.history.is_some() && (width >= 238.0 || !r.simulated()) { label(mut v,"Rune",k.faint,11.0) }
             if r.simulated() { label(mut v,k.t("SIM","仿真"),k.amber,11.0) }
-            v.space()
+            if width >= 300.0 && !project.is_empty() { cell(mut v,"project",project,.Fill,k.sky,11.0) } else { v.space() }
+            if width >= 380.0 { label(mut v,date.split("T")[0],k.faint,11.0) }
             label(mut v,status,color,11.0,ui.FACE_MEDIUM)
         }
         if r.phase == .Running {
@@ -72,7 +75,39 @@ priv fn record_row(mut v: ui.View<Msg>, s: Desk, k: Ink, r: library.Run, width: 
     }
     v.on_click(.Select(id)); v.on_right_click(.Record(id))
     v.describe_click_label("#$id · $title · $status")
-    hint(mut v,"#$id  ·  $title")
+    let scope = if project.is_empty() { "" } else { "   ·   $project" }
+    hint(mut v,"#$id  ·  $title$scope\n$date\n${r.config.file}\n$status   ·   ${stored_size(r.summary.bytes)}")
+}
+
+priv fn run_section(mut v: ui.View<Msg>, k: Ink, id: str, title: str, closed: bool, move action: ProjectAction) {
+    let arrow = if closed { "›" } else { "⌄" }
+    let style = v.style(ui.Style { color: .Some(k.muted), hover_bg: .Some(k.hover), radius: 5.0,
+        pad: ui.Insets.xy(4.0,3.0), text_align: .Some(.Left), font: font(11.5,ui.FACE_SEMIBOLD) })
+    v.button_box(id,"$arrow   $title",.Fill,fixed(22.0),style,.Project(move action))
+    v.describe_switch(!closed)
+}
+
+priv fn key_events(mut v: ui.View<Msg>, s: Desk, k: Ink) {
+    let log = s.analysis.events
+    if s.editing || log.highlights.is_empty() { return }
+    run_section(mut v,k,"highlights",k.t("KEY EVENTS","关键事件"),s.organizer.hide_events,.FoldEvents)
+    if s.organizer.hide_events { return }
+    let f = s.analysis.current.rows
+    let rate = s.rate()
+    for j in log.highlights {
+        let ev = log.entries[j]
+        let stamp = "${fmt(ev.sample.to_f64()/rate,3)} s"
+        let name = incident_name(k,ev)
+        let sv = if ev.prn == 0 || f.is_empty() { "" } else { "${f[0].data.key.part.family().sv(ev.prn)}  " }
+        let tone = if ev.incident == .Confirmed || ev.kind == .Outage { k.amber } else { k.ok }
+        let style = v.style(ui.Style { hover_bg: .Some(k.hover), radius: 5.0, clip_children: true })
+        v.row("key-$j",ui.Box { style, h: fixed(25.0), gap: 3.0, align: .Center, pad: ui.Insets.xy(5.0,0.0) }) { mut v =>
+            cell(mut v,"name","$sv$name",.Fill,tone,11.5,ui.FACE_MEDIUM)
+            label(mut v,stamp,k.muted,11.0)
+        }
+        v.on_click(.Review(ev.row)); v.describe_click_label("$sv$name   $stamp")
+        hint(mut v,"$sv$name   $stamp")
+    }
 }
 
 pub fn library_dock(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32, docked: bool = false) {
@@ -99,11 +134,13 @@ pub fn library_dock(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32, docked: bo
         if !s.runs.is_empty() {
             let spec = field_style(mut v,k)
             v.field("query",k.t("Search runs, projects, #ID","搜索任务、项目、#ID"),s.query,spec) { move q => .Query(move q) }
+            if !s.query.is_empty() { v.on_key(.Escape,ui.Mods {},.Query("")) }
             v.row("filters",ui.Box { gap: 2.0, h: fixed(26.0) }) { mut v =>
-                button(mut v,k,"all",k.t("All","全部"),.Filter(.All),chosen(s.filter == .All),.Fill,25.0,11.5)
-                button(mut v,k,"stars",k.t("★","收藏"),.Filter(.Starred),chosen(s.filter == .Starred),.Fill,25.0,11.5)
+                button(mut v,k,"all",k.t("All","全部"),.Filter(.All),chosen(s.filter == .All && !s.favorites),.Fill,25.0,11.5)
+                button(mut v,k,"stars",k.t("★","收藏"),.Favorites,chosen(s.favorites),.Fill,25.0,11.5)
+                v.describe_switch(s.favorites); v.describe_label(k.t("Favorites only","只看收藏"))
                 button(mut v,k,"issues",k.t("Failed","异常"),.Filter(.Failed),chosen(s.filter == .Failed),.Fill,25.0,11.5)
-                if docked { button(mut v,k,"archive",k.t("More","更多"),.Show(.Library),.Quiet,.Fill,25.0,11.5) }
+                if docked { button(mut v,k,"archive",k.t("More","更多"),.Show(.Library),chosen(s.filter is .Complete | .Active | .Hidden),.Fill,25.0,11.5) }
             }
         }
         if s.organizer.scope is .Some(name) {
@@ -115,25 +152,34 @@ pub fn library_dock(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32, docked: bo
             }
         }
         v.scroll("records",ui.Box { h: .Fill, gap: 5.0 }) { mut v =>
-            if !s.editing && (s.draft.modified || !s.draft.read("file").is_empty()) {
+            let filtering = s.favorites || s.filter != .All || s.organizer.scope.is_some() || !s.query.trim().is_empty()
+            if !filtering && !s.editing && (s.draft.modified || !s.draft.read("file").is_empty()) {
                 button(mut v,k,"current-draft",k.t("Continue draft","继续草稿"),.Draft,.Normal,.Fill)
             }
-            for i in 0..s.drafts.len() {
+            if !filtering { for i in 0..s.drafts.len() {
                 let title = std.path.file_name_in(std.path.host_flavor(),s.drafts[i].read("file")) ?? signal(s.drafts[i].family)
                 button(mut v,k,"draft-$i","${k.t("Draft","草稿")} · $title",.Resume(i),.Normal,.Fill)
-            }
-            if s.index(s.active) is .Some(at) {
+            } }
+            let count = 0u64
+            if s.index(s.active) is .Some(at) && (!filtering || s.matches(s.runs[at])) {
                 cap(mut v,k,k.t("PROCESSING","正在处理"))
                 record_row(mut v,s,k,s.runs[at],width)
+                count += 1
             }
             let queue = library.queue_order(s.runs)
+            if filtering { queue.retain(|at| s.matches(s.runs[at])) }
             if !queue.is_empty() {
-                cap(mut v,k,k.t("QUEUE","等待队列"))
-                for j in queue { record_row(mut v,s,k,s.runs[j],width) }
+                count += queue.len()
+                let title = "${k.t("QUEUE","等待队列")}   ${queue.len()}"
+                if !filtering { run_section(mut v,k,"queue",title,s.organizer.hide_queue,.FoldQueue) }
+                else { cap(mut v,k,title) }
+                if filtering || !s.organizer.hide_queue { for j in queue { record_row(mut v,s,k,s.runs[j],width) } }
             }
-            cap(mut v,k,k.t("RECENT","最近分析"))
-            let count = 0u64
-            if s.prefs.grouped() {
+            if filtering {
+                if s.filter != .Active { cap(mut v,k,k.t("RESULTS","筛选结果")) }
+            } else if !s.runs.is_empty() { run_section(mut v,k,"recent",k.t("RECENT","最近分析"),s.organizer.hide_recent,.FoldRecent) }
+            if !filtering && s.organizer.hide_recent && !s.runs.is_empty() { count += 1 }
+            else if s.prefs.grouped() {
                 for group in s.recordings(true,false) {
                     let r = s.runs[group.first]; let name = source_label(r,k)
                     let folded = s.organizer.folded(recording_key(r)); let arrow = if folded { "▸" } else { "▾" }
@@ -151,7 +197,9 @@ pub fn library_dock(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32, docked: bo
             if count == 0 {
                 let hint = if s.runs.is_empty() { k.t("No saved analyses","暂无历史分析") } else { k.t("No matching runs","没有匹配的任务") }
                 label(mut v,hint,k.faint,12.0)
+                if filtering { button(mut v,k,"reset",k.t("Show all runs","显示全部任务"),.ShowAll,.Normal,.Fill) }
             }
+            if !filtering && docked { key_events(mut v,s,k) }
         }
         if !docked { return }
         line(mut v,k,"lower")
