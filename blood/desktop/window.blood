@@ -57,7 +57,7 @@ priv fn render(mut s: Desk, args: [str]) needs { ui.WindowHost, std.sys.Fs } fai
                     s.analysis.location.incident = if requested == "incidents" { .Some(.Other) } else { .None }
                     s.analysis.location.event_page = .None
                 },
-                "loss" | "loss-split" => s.navigate(0,.Tracking)?,
+                "loss" | "loss-split" | "loss-picker" => s.navigate(0,.Tracking)?,
                 "drop" => s.dragging = true,
                 "delete" => { s.panel = .Delete; s.target = s.selected },
                 "clock" => {
@@ -132,7 +132,7 @@ priv fn render(mut s: Desk, args: [str]) needs { ui.WindowHost, std.sys.Fs } fai
         if args[4] != "surface" { s.analysis.grid_action(side,.Peak); s.analysis.grid_action(side,.Scale) }
         if args[4] != "grid-peak" { s.analysis.grid_action(side,.Surface) }
     }
-    if args.len() >= 5 && args[4] is "loss" | "loss-split" {
+    if args.len() >= 5 && args[4] is "loss" | "loss-split" | "loss-picker" {
         let filter = s.analysis.location
         if args.len() >= 10 && (std.num.parse_u64(args[9]) ?? std.u64.MAX) != filter.panes.left.prn { fail .Invalid("Unknown satellite") }
         filter.event_kind = .Some(.Loss)
@@ -151,9 +151,10 @@ priv fn render(mut s: Desk, args: [str]) needs { ui.WindowHost, std.sys.Fs } fai
         let .Some(target) = row else { fail .Invalid("No matching loss") }
         s.analysis.location.split = false
         s.analysis.review(target,true)?
+        if args[4] != "loss" { s.open_controls() }
         if args[4] == "loss-split" {
-            s.analysis.compare_satellite()
-            if !s.analysis.location.split { fail .Invalid("No other satellite in the run") }
+            s.compare_satellite(0)
+            if !s.analysis.location.split { fail .Invalid("No other locked satellite in this interval") }
         }
     }
     if args.len() >= 5 && args[4] is "figure" | "study-figure" { s.open_figure()? }

@@ -18,6 +18,7 @@ pub struct Pane {
     a: Option<u64> = .None, b: Option<u64> = .None,
     @std.Json(omit_empty) anchor_bins: Option<u64> = .None,
     waterfall: bool = false, hold: bool = false, history: u64 = 0, contrast: u64 = 0,
+    @std.Json(omit_empty) peak_from: Option<u64> = .None,
     @std.Json(omit_empty) table: Option<SatelliteTable> = .None,
     @std.Json(omit_empty) profile: Option<ProfileView> = .None,
     @std.Json(omit_empty) grid_view: Option<GridView> = .None,
@@ -87,7 +88,7 @@ pub fn Preferences.restore(p: Preferences, id: i64, last: u64) -> Location {
 }
 
 @derive(Copy, Eq)
-pub enum Panel { Closed, Commands, Export, Figure, Record, Presets, Settings, ConfirmCancel, ClearDraft, Library, Config, Compare, Notes, History, Examples, Exit, Delete }
+pub enum Panel { Closed, Commands, Export, Figure, Record, Presets, Settings, ConfirmCancel, ClearDraft, Library, Config, Compare, Controls, Notes, History, Examples, Exit, Delete }
 
 @derive(Copy, Eq)
 pub enum Filter { All, Complete, Active, Failed, Starred, Hidden }
@@ -112,7 +113,7 @@ pub struct Analysis {
     playing: bool = false, follow: bool = false, speed: u64 = 1,
     played_ns: u64 = 0, play_sample: u64 = 0,
     scans: Vec<ScanCache> = [],
-    spectra: analysis.Spectra = analysis.Spectra {}, resets: [u64; 2] = [0; 2],
+    spectra: analysis.Spectra = analysis.Spectra {},
     spectrum_error: str = "",
     levels: LevelHistory = LevelHistory {},
     events: EventIndex = EventIndex {},
@@ -170,12 +171,15 @@ pub fn Analysis.seek(mut a: Analysis, index: u64) needs { std.sys.Fs } fails { r
     let at = std.num.min(index,a.last())
     if a.current.total == 0 || a.current.sample != a.file.marks[at].sample {
         let e = a.file.load(at)?
-        for i in 0..2u64 { a.resets[i] = std.num.min(a.resets[i],at) }
         a.spectrum_error = ""
         a.current = move e
     }
     if a.location.epoch != at { a.location.event_slot = .None; a.location.event_page = .None }
     a.location.epoch = at
+    for side in 0..2u64 {
+        let pane = a.location.panes.at(side)
+        if (pane.peak_from ?? 0) > at { pane.peak_from = .Some(at); a.location.panes.set(side,pane) }
+    }
     if a.location.pin is .Some(p) && p < a.length() {
         if a.pinned is .Some(old) && old.sample == a.file.marks[p].sample { () }
         else { a.pinned = .Some(a.file.load(p)?) }
@@ -218,6 +222,7 @@ pub struct Desk {
     resizing: Option<Resize> = .None,
     info: str = "", error: str = "", query: str = "", filter: Filter = .All, project: str = "",
     command: str = "", command_row: u64 = 0, entry: str = "", group: str = "", notes: NoteEditor = NoteEditor {}, target: i64 = 0,
+    controls: ControlPicker = ControlPicker {},
     saving: bool = false, deleting: i64 = 0, unattended: bool = false, w: f32 = 1440.0, h: f32 = 900.0,
     experiment: Experiment = Experiment {}, study: Option<analysis.Preview> = .None, studying: bool = false,
     figure: FigureForm = FigureForm {}, figure_style: Option<paper.Preset> = .None,

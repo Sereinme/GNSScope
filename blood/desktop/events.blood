@@ -114,37 +114,6 @@ pub fn Analysis.review(mut a: Analysis, row: EventRow, open: bool, target: Optio
     a.scan_cache()?
 }
 
-priv fn Analysis.control_satellite(a: Analysis) -> u64 {
-    let selected = a.location.active().prn
-    for r in a.current.rows {
-        if r.prn == selected || r.state() != .Locked { continue }
-        if r.reading() is .Some(d) && d.hz.is_finite() && d.fields().cn0 && d.cn0.is_finite() { return r.prn }
-    }
-    let (lo,hi) = a.range()
-    let at = a.location.epoch
-    for offset in 1..hi-lo {
-        for j in [if offset <= at-lo { at-offset } else { hi },at+offset] {
-            if j >= hi { continue }
-            let .Some(rows) = a.file.marks[j].traces else { continue }
-            for t in rows {
-                if t.prn == selected || t.weak || !t.hz.is_finite() { continue }
-                if measure(t,.Strength) is .Some(x) && x.is_finite() { return t.prn }
-            }
-        }
-    }
-    0
-}
-
-pub fn Analysis.compare_satellite(mut a: Analysis) {
-    if a.location.split { return }
-    let other = a.control_satellite()
-    if other == 0 { return }
-    a.remember()
-    a.location.split = true
-    a.location.side = 0
-    a.location.panes.right = Pane { page: .Tracking, prn: other, single: true }
-}
-
 priv fn event_ink(k: Ink, kind: receiver.Kind) -> ui.Color {
     match kind {
         .Loss | .Outage => k.red, .Weak | .Rejected | .Excluded => k.amber,
@@ -309,7 +278,7 @@ pub fn loss_context(mut v: ui.View<Msg>, k: Ink, a: Analysis, rate: f64, w: f32,
         if w >= 680.0 { label(mut v,"${library.component(key.part)}  ·  ${ev.sample}",k.faint,11.5) }
         if w >= 720.0 && ev.detail is .Some(line) { cell(mut v,"raw",line,.Fill,k.muted,11.5) }
         else { v.space() }
-        if !l.split && a.control_satellite() != 0 { button(mut v,k,"compare-sv",k.t("Compare satellite","对照另一颗卫星"),.CompareSatellite,.Normal,.Hug,26.0) }
+        if !l.split { button(mut v,k,"compare-sv",k.t("Compare satellite…","对照另一颗卫星…"),.CompareSatellite,.Normal,.Hug,26.0) }
     }
     if evidence.prior is .Some(previous) { previous.raw_readings(mut v,k,evidence.sample,rate,w) }
     v.row("adjacent",ui.Box { h: fixed(35.0), gap: 8.0, pad, align: .Center }) { mut v =>

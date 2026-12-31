@@ -209,7 +209,7 @@ pub fn Analysis.open_reading(mut a: Analysis, at: u64, prn: u64, metric: Option<
     if p.prn != prn { p.clear_grid() }
     p.prn = prn; p.metric = m; p.page = page; p.single = false; p.hidden &= std.u64.MAX^(1u64<<prn)
     a.location.panes.set(a.location.side,p); a.location.log = false; a.location.event_slot = .None
-    a.location.event_page = .None; a.hover = .None
+    a.location.event_page = .None; a.hover = .None; a.loss = .None
 }
 
 pub fn Analysis.match_event(mut a: Analysis, row: EventRow, kind: Option<Incident>) needs { std.sys.Fs } fails { receiver.Error } {

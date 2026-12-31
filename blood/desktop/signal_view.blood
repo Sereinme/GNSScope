@@ -84,7 +84,7 @@ pub fn signal_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side:
             if w > 430.0 { label(mut v,"${k.t("Peak","峰值")}  ${fmt(peak_hz/1000.0,3)} kHz   ·   ${fmt(e.spectrum[peak],2)} $unit",k.muted,11.5) }
         }
         let (low,high) = extent(e.spectrum[lo..hi],1.0)
-        let peaks: Vec<f64> = if p.hold { a.spectra.peaks(analysis.band(a.file.marks,a.location.epoch,p.history_count(),rate),a.resets[side],n) } else { [] }
+        let peaks: Vec<f64> = if p.hold { a.spectra.peaks(analysis.band(a.file.marks,a.location.epoch,p.history_count(),rate),p.peak_from ?? 0,n) } else { [] }
         let held = p.hold && peaks.len() == n
         let top = high
         if held { for i in lo..hi { top = top.max(peaks[i]+0.5) } }

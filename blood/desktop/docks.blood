@@ -90,7 +90,7 @@ pub fn Desk.save_layout(mut s: Desk) needs { std.sys.Fs } fails { receiver.Error
 
 pub fn Pane.for_run(saved: Pane) -> Pane {
     let p = saved
-    p.clear_marks(); p.scan = 0; p.clear_grid()
+    p.clear_marks(); p.scan = 0; p.clear_grid(); p.peak_from = .None
     if p.profile is .Some(t) { p.profile = .Some(ProfileView { iq: t.iq, ideal: t.ideal }) }
     p
 }
@@ -106,7 +106,8 @@ pub fn Desk.load_layout(mut s: Desk, i: u64) needs { std.sys.Fs } fails { receiv
     if layout.widths is .Some(w) {
         s.prefs.left_width = w.left.clamp(196.0,360.0); s.prefs.right_width = w.right.clamp(220.0,400.0)
     }
-    s.focus = false; s.analysis.hover = .None; s.panel = .Closed; s.analysis.scan_cache()?
+    s.focus = false; s.analysis.hover = .None; s.panel = .Closed
+    let at = s.analysis.location.epoch; s.analysis.seek(at)?
     s.persist()?
 }
 

@@ -15,8 +15,8 @@ pub fn Analysis.power_action(mut a: Analysis, side: u64, action: PowerAction) {
     a.location.side = side
     match action {
         .Waterfall => p.waterfall = !p.waterfall,
-        .Hold => { p.hold = !p.hold; a.resets[side] = 0 },
-        .Reset => a.resets[side] = a.location.epoch,
+        .Hold => { p.hold = !p.hold; p.peak_from = .None },
+        .Reset => p.peak_from = .Some(a.location.epoch),
         .Length => p.history = (p.history%4+1)%4,
         .Contrast => p.contrast = (p.contrast%3+1)%3,
         .Previous | .Next => {

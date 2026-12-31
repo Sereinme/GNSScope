@@ -718,9 +718,40 @@ priv fn probe_events(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
         if s.analysis.location != selected { fail .Archive("History lost the selected event") }
     }
     hit_control(mut runner,mut s,analysis_view().child("loss"),"compare-sv")?
+    if s.panel != .Controls || s.controls.choices.len() != 7 || s.analysis.location != selected { fail .Archive("Comparison picker omitted a control or moved the loss") }
+    for item in s.controls.choices {
+        if item.epoch != 51 || item.prn == 16 { fail .Archive("Control satellite is not locked at loss time") }
+    }
+    keypress(mut runner,mut s,ui.engine.HOST_KEY_DOWN.to_i64())?
+    if s.controls.selected != 1 { fail .Archive("Control keyboard navigation") }
+    let other = s.controls.choices[1].prn
+    keypress(mut runner,mut s,ui.engine.HOST_KEY_ESCAPE.to_i64())?
+    if s.panel != .Closed || s.analysis.location != selected { fail .Archive("Control picker cancellation affected replay") }
+    hit_control(mut runner,mut s,analysis_view().child("loss"),"compare-sv")?
+    keypress(mut runner,mut s,ui.engine.HOST_KEY_DOWN.to_i64())?
+    keypress(mut runner,mut s,ui.engine.HOST_KEY_ENTER.to_i64())?
+    if s.panel != .Closed || s.analysis.location.panes.right.prn != other || s.analysis.loss != .Some(raw) { fail .Archive("Selected comparison shifted the evidence") }
+    keypress(mut runner,mut s,91,true)?
+    if s.analysis.location != selected { fail .Archive("Comparison added a spurious history step") }
+    hit_control(mut runner,mut s,analysis_view().child("loss"),"compare-sv")?
+    let candidates = ui.Id.root().child("root").child("modal").child("dialog").child("alternatives")
+    let item = presented(mut runner,candidates.index(0),"first control")?
+    click(mut runner,mut s,(item.x+item.w*0.5).round().to_i64(),(item.y+item.h*0.5).round().to_i64())?
     let split = s.analysis.location
     if !split.split || split.panes.right.prn != 3 || !split.panes.right.single || split.panes.left != selected.panes.left ||
         split.epoch != 51 { fail .Archive("Satellite comparison changed the loss") }
+    let bar = analysis_view().child("tabs").child("panes")
+    hit_control(mut runner,mut s,bar.index(0),"close-0")?
+    if s.analysis.location.split || s.analysis.location.active() != split.panes.right || s.analysis.location.epoch != 51 {
+        fail .Archive("Close left did not preserve the right analysis")
+    }
+    keypress(mut runner,mut s,91,true)?
+    if s.analysis.location != split || s.analysis.loss != .Some(raw) { fail .Archive("Back lost the paired control satellite") }
+    hit_control(mut runner,mut s,bar.index(1),"clear-1")?
+    if s.analysis.location.side != 1 || s.analysis.location.panes.right.prn != 0 || s.analysis.location.panes.right.single ||
+        s.analysis.location.panes.left != selected.panes.left { fail .Archive("Clear selection changed the other tracking pane") }
+    keypress(mut runner,mut s,91,true)?
+    if s.analysis.location != split { fail .Archive("Back did not recover the control satellite") }
     keypress(mut runner,mut s,91,true)?; keypress(mut runner,mut s,91,true)?
     if s.analysis.location != losses { fail .Archive("Review needs more than one history step") }
     keypress(mut runner,mut s,93,true)?
@@ -746,6 +777,38 @@ priv fn probe_events(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
     s.analysis.back.clear(); s.analysis.ahead.clear()
 }
 
+priv fn probe_panes(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let start = s.analysis.location
+    let prn = s.analysis.current.rows[0].prn
+    let bar = analysis_view().child("tabs").child("panes")
+    let left = Pane { page: .Overview, prn, a: .Some(0) }
+    let right = Pane { page: .Signal, prn, hold: true, peak_from: .Some(start.epoch), frequency_zoom: 2 }
+    s.analysis.location = Location { split: true, epoch: start.epoch, panes: Panes { left, right } }
+    for wide in [false,true] {
+        s.focus = wide
+        r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+        hit_control(mut r,mut s,bar.index(1),"side-1")?
+        let pair = s.analysis.location
+        if pair.side != 1 || pair.panes.left != left || pair.active() != right || pair.epoch != start.epoch { fail .Archive("Pane switch lost page or satellite") }
+        hit_control(mut r,mut s,bar.index(1),"clear-1")?
+        if s.analysis.location.active().prn != 0 || s.analysis.location.panes.left != left { fail .Archive("Clear leaked between panes") }
+        keypress(mut r,mut s,91,true)?
+        hit_control(mut r,mut s,bar.index(1),"close-1")?
+        if s.analysis.location.split || s.analysis.location.active() != left || s.analysis.location.epoch != start.epoch { fail .Archive("Close right lost the left analysis") }
+        keypress(mut r,mut s,91,true)?
+        if s.analysis.location != pair { fail .Archive("Back did not restore the pane pair") }
+        keypress(mut r,mut s,92,true)?
+        if s.analysis.location.split || s.analysis.location.active() != right || s.analysis.location.panes.right != left { fail .Archive("Split shortcut closed the active pane") }
+        keypress(mut r,mut s,91,true)?
+        if s.analysis.location != pair { fail .Archive("Peak origin leaked across split history") }
+        hit_control(mut r,mut s,bar.index(0),"side-0")?
+    }
+    s.focus = false; s.analysis.location = start; s.analysis.seek(start.epoch)?; s.analysis.hover = .None
+    s.analysis.back.clear(); s.analysis.ahead.clear()
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+}
+
 pub fn probe(mut s: Desk, args: [str])
     needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, std.sys.Stdio, ui.desktop.Host } fails { receiver.Error } {
     let id = std.num.parse_i64(args[2]) ?? 0
@@ -763,6 +826,7 @@ pub fn probe(mut s: Desk, args: [str])
     runner.set_idle_wait_ms(0)
     for _ in 0..3u64 { turn(mut runner,mut s)? }
     probe_docks(mut runner,mut s)?
+    probe_panes(mut runner,mut s)?
     probe_palette(mut runner,mut s)?
     probe_timeline(mut runner,mut s)?
     probe_inspector(mut runner,mut s)?
@@ -861,7 +925,7 @@ pub fn probe(mut s: Desk, args: [str])
             keypress(mut runner,mut s,ui.engine.HOST_KEY_RIGHT.to_i64())?
             if s.analysis.location.epoch != end || s.analysis.location.active().cursor(n) != n/2+1 { fail .Archive("Spectrum arrow changed time") }
             keypress(mut runner,mut s,114)?
-            if s.analysis.resets[0] != end { fail .Archive("Peak hold reset failed") }
+            if s.analysis.location.active().peak_from != .Some(end) { fail .Archive("Peak hold reset failed") }
             post(handle,ui.engine.EV_MOVE,621*16,512*16)?
             turn(mut runner,mut s)?; turn(mut runner,mut s)?
             let .Some(water) = s.analysis.hover else { fail .Archive("Missing waterfall cursor") }
@@ -873,11 +937,11 @@ pub fn probe(mut s: Desk, args: [str])
             click(mut runner,mut s,621,512)?
             if s.analysis.location.epoch != target { fail .Archive("Waterfall did not seek") }
             if s.analysis.location.epoch < end {
-                if s.analysis.resets[0] != s.analysis.location.epoch || s.analysis.location.active().cursor(n) >= n/2 {
+                if s.analysis.location.active().peak_from != .Some(s.analysis.location.epoch) || s.analysis.location.active().cursor(n) >= n/2 {
                     fail .Archive("Waterfall retained future data or wrong bin")
                 }
                 s.apply(.Back)?
-                if s.analysis.location.epoch != end { fail .Archive("Waterfall seek history") }
+                if s.analysis.location.epoch != end || s.analysis.location.active().peak_from != .Some(end) { fail .Archive("Waterfall seek history") }
             }
         }
         if page == .Acquisition {

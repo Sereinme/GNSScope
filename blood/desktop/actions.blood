@@ -8,7 +8,8 @@ pub enum Msg {
     Invoke(u64), CommandStep(i64), Reading(u64,u64,Option<Chart>), OpenLog, ShowPdop, LogMatch(EventRow,Option<Incident>),
     Record(i64), Favorite(i64), Hide(i64), Entry(str), Note(str), Group(str), SaveInfo, Annotation(NoteAction),
     SavePreset, LoadPreset(u64), PresetFile(PresetAction), SaveLayout, LoadLayout(u64), Export(library.Table), Reveal,
-    Page(u64,Page), Satellite(u64,u64), Side(u64), Split, CompareSatellite, Back, Forward, Seek(u64), Step(i64),
+    Page(u64,Page), Satellite(u64,u64), Side(u64), CloseSide(u64), Split, CompareSatellite, Back, Forward, Seek(u64), Step(i64),
+    ControlStep(bool), UseControl(u64),
     SortSatellites(u64,SatColumn), ScrollSatellites(u64,f32,u64),
     Play, Speed, Follow, Reference, Pin, Zoom(bool), Fit, Timeline(RailMetric), Scrub(Hover,bool), Markers, Events, EventFilter(Option<receiver.Kind>),
     NextEvent(bool), EventPage(Option<u64>), EventSatellite, Evidence(Incident), Review(EventRow), ReviewAt(u64,EventRow), Locate(u64,u64), Experiment(Edit), Calculate, Publish(str), StopExport,
@@ -139,9 +140,12 @@ pub fn Analysis.point(mut a: Analysis, h: Hover, commit: bool, rate: f64) needs 
         let .Some(i) = a.spectra.get(index) else { return }
         let n = a.spectra.rows[i].bins.len()
         if n == 0 || n != a.fft_size(b) { return }
-        p.frequency_bin = p.water_bin(n,h.x)
+        let bin = p.water_bin(n,h.x)
         a.jump(index)?
-        a.location.side = h.side; a.location.panes.set(h.side,p); a.hover = .None
+        // Seeking into the past may have clamped the peak hold origin.
+        let current = a.location.panes.at(h.side)
+        current.frequency_bin = bin
+        a.location.side = h.side; a.location.panes.set(h.side,current); a.hover = .None
         return
     }
     if h.kind == .Power {
@@ -237,6 +241,7 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
         .Filter(f) => s.filter = f, .Query(q) => s.query = move q, .Project(p) => s.project = move p,
         .Show(p) => {
             if p == .Figure { s.open_figure()?; return }
+            if p != .Controls { s.controls = ControlPicker {} }
             s.panel = p; s.entry = ""; s.command = ""; s.command_row = 0
             if p == .Notes { s.prepare_note() } else { s.notes = NoteEditor {} }
             if p == .Presets { s.preset_token += 1 }
@@ -296,18 +301,10 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
             p.table = .Some(table)
             s.analysis.location.panes.set(i,p)
         },
-        .Side(i) => { s.analysis.location.side = i; s.analysis.scan_cache()? },
-        .CompareSatellite => s.analysis.compare_satellite(),
-        .Split => {
-            s.panel = .Closed
-            s.analysis.remember()
-            if s.analysis.location.split {
-                s.analysis.location.panes.left = s.analysis.location.active()
-                s.analysis.resets[0] = s.analysis.resets[side]
-            }
-            s.analysis.location.split = !s.analysis.location.split; s.analysis.location.side = 0
-            s.analysis.scan_cache()?
-        },
+        .Side(i) => s.analysis.switch_side(i)?, .CloseSide(i) => s.analysis.close_side(i)?,
+        .CompareSatellite => s.open_controls(), .ControlStep(forward) => s.controls.step(forward),
+        .UseControl(i) => s.compare_satellite(i),
+        .Split => { s.panel = .Closed; s.analysis.toggle_split()? },
         .Back => s.analysis.history(false)?, .Forward => s.analysis.history(true)?,
         .Seek(at) => s.analysis.jump(at)?,
         .Step(k) => {

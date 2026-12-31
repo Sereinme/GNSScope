@@ -12,8 +12,7 @@ pub fn pages(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, width: f32)
     let a = s.analysis
     let l = a.location
     let side = l.side
-    let tracks = l.panes.left.page == .Tracking && l.panes.right.page == .Tracking
-    let separate = l.split && (width >= 1000.0 || (tracks && width >= 910.0))
+    let separate = l.side_by_side(width)
     let compact = width < 770.0 && !k.zh
     v.col("analysis",ui.Box { h: .Fill }) { mut v =>
         let style = paint(mut v,k.panel)
@@ -29,14 +28,7 @@ pub fn pages(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, width: f32)
                     }
                 }
             }
-            if l.split {
-                v.row("panes",ui.Box { gap: 4.0 }) { mut v =>
-                    for j in 0..2u64 {
-                        let label = "${j+1}    ${page_name(k,l.panes.at(j).page)}"
-                        button(mut v,k,"side-$j",label,.Side(j),chosen(side == j),.Fill,24.0)
-                    }
-                }
-            }
+            if l.split { pane_bar(mut v,k,l,run.config.family,separate) }
         }
         line(mut v,k,"tabs-rule")
         if !l.log { loss_context(mut v,k,s.analysis,s.rate(),width,separate) }

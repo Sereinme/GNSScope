@@ -65,7 +65,7 @@ pub fn Desk.locate(mut s: Desk, index: u64, prn: u64) needs { std.sys.Fs } fails
     p.prn = prn
     if prn == 0 { p.single = false; p.event_prn = false } else { p.hidden &= std.u64.MAX^(1u64<<prn) }
     s.analysis.location.panes.set(s.analysis.location.side,p); s.analysis.location.event_slot = .None
-    s.analysis.location.event_page = .None; s.analysis.location.log = false; s.analysis.hover = .None
+    s.analysis.location.event_page = .None; s.analysis.location.log = false; s.analysis.hover = .None; s.analysis.loss = .None
     s.panel = .Closed; s.notes = NoteEditor {}
 }
 
