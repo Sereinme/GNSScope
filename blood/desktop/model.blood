@@ -25,6 +25,7 @@ pub struct Pane {
     @std.Json(omit_empty) profile: Option<ProfileView> = .None,
     @std.Json(omit_empty) grid_view: Option<GridView> = .None,
     @std.Json(omit_empty) grid_epoch: Option<u64> = .None,
+    @std.Json(omit_empty) levels: Option<LevelMode> = .None,
 }
 
 @derive(Copy, Eq, std.Json)
@@ -139,6 +140,7 @@ pub struct Hover {
     point: Option<PathPoint> = .None,
     delay: Option<DelayCursor> = .None,
     prompt: Option<PromptPick> = .None,
+    level_prn: u64 = 0,
 }
 
 pub struct ScanCache { epoch: Option<u64> = .None, peaks: Vec<radio.Peak> = [] }

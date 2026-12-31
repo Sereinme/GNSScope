@@ -1244,6 +1244,54 @@ priv fn probe_observations(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
     r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
 }
 
+priv fn overview_history(s: Desk) -> ui.Id {
+    let pane = analysis_view().child("pane-0-Overview")
+    if s.analysis.current.candidates.choice().is_some() { pane.child("overview-plots").child("history") } else { pane }
+}
+
+priv fn probe_levels(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let before = s.analysis.location
+    let sv = 0u64
+    for i in 1..64u64 { if s.analysis.levels.by_prn[i].n > 0 { sv = i; break } }
+    if sv == 0 { return }
+    let modes = overview_history(s).child("caption-Strength").child("modes")
+    hit_control(mut r,mut s,modes,"Rows")?
+    let rows = s.analysis.location
+    if rows.active().levels != .Some(.Rows) || rows.panes.right != before.panes.right { fail .Archive("Independent C/N0 modes") }
+    let node = overview_history(s).child("level-rows").index(sv)
+    let rect = presented(mut r,node.child("lane"),"first C/N0 lane")?
+    let x = (rect.x+3.0+(rect.w-6.0)*0.38).round().to_i64(); let y = (rect.y+rect.h/2.0).round().to_i64()
+    let at = s.analysis.plot_index(0,(x.to_f32()-rect.x-3.0)/(rect.w-6.0))
+    post(r.window_handle(.Main),ui.engine.EV_MOVE,x*16,y*16)?; turn(mut r,mut s)?; turn(mut r,mut s)?
+    if s.analysis.location != rows || s.analysis.preview(0) != at || !(s.analysis.hover is .Some(h) && h.level_prn == sv) {
+        fail .Archive("Lane hover changed selection or lost the timestamp")
+    }
+    click(mut r,mut s,x,y)?
+    if s.analysis.location.epoch != at || s.analysis.location.active().prn != sv { fail .Archive("Lane hit did not select satellite and time") }
+    keypress(mut r,mut s,91,true)?
+    if s.analysis.location != rows { fail .Archive("Lane hit took multiple history steps") }
+    hit_control(mut r,mut s,modes,"Bars")?
+    let bars = overview_history(s).child("level-bars").index(sv)
+    hit_control(mut r,mut s,bars,"bar")?
+    if s.analysis.location.active().prn != sv || s.analysis.location.active().can_measure() || s.analysis.location.epoch != before.epoch {
+        fail .Archive("Snapshot bar changed time or exposed time measurement controls")
+    }
+    hit_control(mut r,mut s,bars,"satellite")?; hit_control(mut r,mut s,modes,"Overlay")?
+    if s.analysis.location != before { fail .Archive("C/N0 modes lost pane state") }
+    if s.analysis.current.example == .Some(.Demo) {
+        hit_control(mut r,mut s,modes,"Rows")?
+        s.apply(.Arm(.Some(Armed { side: 0, second: false })))?; r.invalidate(.Main); turn(mut r,mut s)?
+        let lane = presented(mut r,overview_history(s).child("level-rows").index(16).child("lane"),"G16 C/N0 lane")?
+        click(mut r,mut s,(lane.x+3.0+(lane.w-6.0)*51.0/119.0).round().to_i64(),(lane.y+lane.h*0.5).round().to_i64())?
+        let p = s.analysis.location.active()
+        if p.a != .Some(51) || p.prn != 16 || s.analysis.location.epoch != before.epoch ||
+            !(s.analysis.interval(0,s.rate()).a is .Some(marker) && marker.value.is_none()) { fail .Archive("Lost G16 lane must have an empty A reading") }
+    }
+    s.analysis.location = before; s.analysis.hover = .None; s.analysis.back.clear(); s.analysis.ahead.clear()
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+}
+
 pub fn probe(mut s: Desk, args: [str])
     needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, std.sys.Stdio, ui.desktop.Host } fails { receiver.Error } {
     let id = std.num.parse_i64(args[2]) ?? 0
@@ -1276,6 +1324,7 @@ pub fn probe(mut s: Desk, args: [str])
     probe_grid(mut runner,mut s)?
     probe_profiles(mut runner,mut s)?
     probe_channels(mut runner,mut s)?
+    probe_levels(mut runner,mut s)?
     probe_tables(mut runner,mut s)?
     if s.analysis.current.candidates.choice().is_some() {
         let points = SkyPlot.new(214.0,203.0).points(s.analysis.current.rows,0)

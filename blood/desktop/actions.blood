@@ -12,7 +12,7 @@ pub enum Msg {
     Context(ContextMenu), MenuStep(bool), MenuSelect(Option<u64>),
     Page(u64,Page), Satellite(u64,u64), Side(u64), CloseSide(u64), Split, CompareSatellite, Back, Forward, Seek(u64), Step(i64),
     ControlStep(bool), UseControl(u64), LossLog(u64,u64,bool),
-    SortSatellites(u64,SatColumn), ScrollSatellites(u64,f32,u64),
+    SortSatellites(u64,SatColumn), ScrollSatellites(u64,f32,u64), Levels(u64,LevelMode),
     Play, Speed, Follow, Reference, Pin, Zoom(bool), Fit, Timeline(RailMetric), Scrub(Hover,bool), Markers, Events, EventFilter(Option<receiver.Kind>),
     NextEvent(bool), EventPage(Option<u64>), EventSatellite, Evidence(Incident), Review(EventRow), ReviewAt(u64,EventRow), Locate(u64,u64), Experiment(Edit), Calculate, Publish(str), StopExport,
     Figure(FigureEdit), WriteFigure,
@@ -167,6 +167,7 @@ pub fn Analysis.point(mut a: Analysis, h: Hover, commit: bool, rate: f64) needs 
     }
     let at = if h.timeline { a.index_at(h.x) } else { a.plot_index(h.side,h.x) }
     a.jump(at)?; a.location.side = h.side; a.hover = .None
+    a.select_level(h)
     let pane = a.location.active()
     if !h.timeline && pane.sync_metric(h.kind) { pane.metric = h.kind; a.location.panes.set(h.side,pane) }
 }
@@ -417,6 +418,7 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
             s.analysis.location.panes.set(i,p); s.analysis.location.side = i
         },
         .Trace(i,prn,change) => s.analysis.visibility(i,prn,change),
+        .Levels(i,mode) => s.analysis.level_mode(i,mode),
         .Grid(i,action) => if action == .Figure { s.analysis.location.side = i; s.open_figure()? }
             else { s.analysis.grid_action(i,action) },
         .GridAt(i,j) => {

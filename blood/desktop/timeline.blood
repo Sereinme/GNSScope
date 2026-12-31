@@ -13,13 +13,14 @@ pub fn text_at(mut v: ui.View<Msg>, text: str, x: f32, y: f32, w: f32, ink: ui.C
 pub struct Scrub { first: u64, end: u64, fit: bool }
 
 pub fn pointer(mut v: ui.View<Msg>, kind: Chart, side: u64, inset: f32 = 0.0, bottom: f32 = 0.0, markers: bool = false, timeline: bool = false,
-    bounds: Option<analysis.Bounds> = .None, brush: bool = false, armed: bool = false) {
+    bounds: Option<analysis.Bounds> = .None, brush: bool = false, armed: bool = false, level_prn: u64 = 0) {
     v.on_input { move e =>
         let padding = if timeline || kind is .Power | .Waterfall { 0.0f32 } else { 3.0f32 }
         let x = ((e.x-inset)/(e.rect.w-inset-padding).max(1.0)).clamp(0.0,1.0)
-        let y = if bounds.is_some() { ((e.y-5.0)/(e.rect.h-29.0).max(1.0)).clamp(0.0,1.0) } else { (e.y/(e.rect.h-bottom).max(1.0)).clamp(0.0,1.0) }
+        let height = if level_prn == 0 { e.rect.h-29.0 } else { e.rect.h-7.0 }
+        let y = if bounds.is_some() { ((e.y-5.0)/height.max(1.0)).clamp(0.0,1.0) } else { (e.y/(e.rect.h-bottom).max(1.0)).clamp(0.0,1.0) }
         let h = Hover { kind, side, x, y, rail: if markers && e.y < 8.0 { e.rect.w } else { 0.0 },
-            timeline, note_width: if timeline && e.y >= 19.0 && e.y <= 27.0 { e.rect.w } else { 0.0 } }
+            timeline, level_prn, note_width: if timeline && e.y >= 19.0 && e.y <= 27.0 { e.rect.w } else { 0.0 } }
         match e.kind {
             .Down { button: .Left, clicks } => if timeline { .Send(.Scrub(h,clicks == 2)) }
                 else if brush && bounds is .Some(b) { .Send(.BrushStart(h,b)) }

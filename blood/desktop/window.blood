@@ -59,6 +59,10 @@ priv fn render(mut s: Desk, args: [str]) needs { ui.WindowHost, std.sys.Fs } fai
                     s.analysis.location.event_page = .None
                 },
                 "loss" | "loss-split" | "loss-picker" => s.navigate(0,.Tracking)?,
+                "overview-rows" | "overview-bars" => {
+                    s.navigate(0,.Overview)?
+                    s.analysis.level_mode(0,if requested == "overview-rows" { .Rows } else { .Bars })
+                },
                 "drop" => s.dragging = true,
                 "delete" => { s.panel = .Delete; s.target = s.selected },
                 "clock" => {

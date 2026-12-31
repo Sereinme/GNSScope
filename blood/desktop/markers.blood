@@ -79,6 +79,7 @@ pub fn Analysis.place_marker(mut a: Analysis, h: Hover) -> bool {
     if p.sync_metric(h.kind) {
         p.metric = h.kind; a.location.panes.set(h.side,p)
     }
+    a.select_level(h)
     a.anchor(h.side,pick.second,.Some(at))
     a.hover = .None
     true
@@ -102,7 +103,9 @@ pub fn Pane.chart(p: Pane) -> Chart {
 
 pub fn Pane.clear_marks(mut p: Pane) { p.a = .None; p.b = .None; p.anchor_bins = .None }
 
-pub fn Pane.can_measure(p: Pane) -> bool { !(p.chart() is .Time | .Grid | .Path | .Profile) }
+pub fn Pane.can_measure(p: Pane) -> bool {
+    !(p.chart() is .Time | .Grid | .Path | .Profile) && !(p.page == .Overview && p.levels == .Some(.Bars))
+}
 
 pub fn Pane.fft_matches(p: Pane, n: u64) -> bool { n > 0 && (p.anchor_bins.is_none() || p.anchor_bins == .Some(n)) }
 

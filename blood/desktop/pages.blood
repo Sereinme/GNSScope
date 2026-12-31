@@ -117,9 +117,10 @@ priv fn pane_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side: 
             let h = (v.height()-362.0-extra).clamp(98.0,164.0)
             traces(mut v,k,s.analysis,run,side,.Strength,w,h)
         }
-        if p.window.is_some() || p.vertical.is_some() || p.a.is_some() || p.b.is_some() || a.box_side == .Some(side) {
+        if p.can_measure() && (p.window.is_some() || p.vertical.is_some() || p.a.is_some() || p.b.is_some() || a.box_side == .Some(side)) {
             anchors(mut v,k,a,side,s.rate())
         }
+        if w < 710.0 && e.candidates.choice().is_some() { sky_view(mut v,k,s.analysis,side,run.config.family,w,218.0) }
         heading(mut v,k,k.t("Satellites","卫星状态"),"${run.config.family.id()}   ·   ${fmt(e.sample.to_f64()/s.rate(),3)} s")
         satellites(mut v,k,s.analysis,run.config.family,side,w)
         line(mut v,k,"solution-rule")
