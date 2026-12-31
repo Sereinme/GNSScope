@@ -44,7 +44,7 @@ pub fn metric_bar(mut v: ui.View<Msg>, k: Ink, p: Pane, side: u64, metrics: [Cha
                 if m == .Profile && !k.zh { label = "Peak" }
             }
             let on = selected == m && (m != .Profile || p.channel_plot() == .Delay)
-            button(mut v,k,library.name(m),label,.Metric(side,m),chosen(on),.Fill,27.0,12.0)
+            choice(mut v,k,library.name(m),label,.Metric(side,m),on,.Fill,27.0)
             v.describe_label(metric_name(k,m))
             if label != metric_name(k,m) { hint(mut v,metric_name(k,m)) }
         }

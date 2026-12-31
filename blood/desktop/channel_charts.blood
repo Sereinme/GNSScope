@@ -133,8 +133,7 @@ pub fn channel_tools(mut v: ui.View<Msg>, k: Ink, p: Pane, side: u64, w: f32) {
         for mode in [ChannelPlot.Arms,.Prompt,.Sqm] {
             let title = match mode { .Arms => "E / P / L", .Prompt => k.t("Prompt I/Q","即时 I/Q"), _ => "SQM" }
             let on = p.chart() == .Profile && p.channel_plot() == mode
-            button(mut v,k,library.name(mode),title,.Profile(side,.Plot(mode)),chosen(on),.Hug,26.0,11.5)
-            v.describe_radio(on)
+            choice(mut v,k,library.name(mode),title,.Profile(side,.Plot(mode)),on,.Hug,26.0,11.5)
             hint(mut v,match mode { .Arms => k.t("Correlator amplitudes    E","早、即时和迟相关幅度    E"),
                 .Prompt => k.t("Prompt I/Q constellation    I","即时支路 I/Q 星座图    I"), _ => k.t("Signal quality monitoring    Q","信号质量监测    Q") })
         }
@@ -154,8 +153,7 @@ priv fn channel_title(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run
         if !run.config.preview && f is .L1C | .L2C && f.pilot() is .Some(pilot) {
             for part in [f.data(prn),pilot] {
                 let branch = radio.Key { prn, part }; let name = library.component(part)
-                button(mut v,k,name,name,.Profile(side,.Branch(branch)),chosen(key == branch),.Hug,24.0,11.5)
-                v.describe_radio(key == branch)
+                choice(mut v,k,name,name,.Profile(side,.Branch(branch)),key == branch,.Hug,24.0,11.5)
             }
         } else { label(mut v,library.component(key.part),k.muted,12.0,ui.FACE_MEDIUM) }
         if w >= 555.0 {

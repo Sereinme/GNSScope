@@ -280,6 +280,7 @@ pub struct Desk {
     change: Option<SavedChange> = .None,
     menu: Option<ContextMenu> = .None,
     hint: Hint = Hint {},
+    key_steps: Vec<KeyStep> = [],
     panel: Panel = .Closed, settings: bool = false, focus: bool = false, config_open: bool = false,
     theme_due: u64 = 0, theme_unknown: bool = false,
     folds: [Option<bool>; 7] = [.None; 7],

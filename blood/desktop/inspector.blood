@@ -180,8 +180,8 @@ pub fn inspector(mut v: ui.View<Msg>, s: Desk, k: Ink, r: library.Run, width: f3
     let pad = ui.Insets.all(12.0); pad.left -= inset
     v.col("inspector",ui.Box { w: fixed(width-inset), h: .Fill, gap: 9.0, style: bg, pad }) { mut v =>
         v.row("tabs",ui.Box { gap: 3.0, h: fixed(28.0) }) { mut v =>
-            button(mut v,k,"details",k.t("Inspector","检查器"),.Inspect(false),chosen(!s.config_open),.Fill)
-            button(mut v,k,"config",k.t("Configuration","配置"),.Inspect(true),chosen(s.config_open),.Fill)
+            choice(mut v,k,"details",k.t("Inspector","检查器"),.Inspect(false),!s.config_open)
+            choice(mut v,k,"config",k.t("Configuration","配置"),.Inspect(true),s.config_open)
         }
         line(mut v,k,"bar")
         v.scroll("scroll-${s.config_open}",ui.Box { h: .Fill, gap: 6.0 }) { mut v =>

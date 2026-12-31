@@ -46,7 +46,7 @@ pub fn section_bar(mut v: ui.View<Msg>, k: Ink, selected: Section) {
     v.row("sections",ui.Box { h: fixed(32.0), gap: 2.0, align: .Center }) { mut v =>
         for section in [Section.Input,.Search,.Tracking,.Position,.Diagnostics] {
             let label = section_name(k,section)
-            button(mut v,k,label,label,.Section(section),chosen(section == selected),.Fill,28.0,12.0)
+            choice(mut v,k,label,label,.Section(section),section == selected)
         }
     }
 }
@@ -56,8 +56,7 @@ pub fn signals(mut v: ui.View<Msg>, k: Ink, selected: radio.Family, info: receiv
         for f in SIGNALS {
             let t = signal(f)
             if !info.allows(f) { cell(mut v,t,t,.Fill,k.faint,12.0,ui.FACE_MEDIUM,.Center); continue }
-            button(mut v,k,t,t,.Family(f),if f == selected { .Selected } else { .Normal },.Fill,30.0)
-            v.describe_radio(f == selected)
+            choice(mut v,k,t,t,.Family(f),f == selected,.Fill,30.0,12.0,.Normal)
         }
     }
 }
@@ -69,8 +68,7 @@ priv fn switches(mut v: ui.View<Msg>, k: Ink, field: Field, items: [str]) {
                 "Strict" => k.t("Strict","严格"), "Research" => k.t("Research","研究"),
                 "L1Reference" => k.t("L1 reference","L1 参考"), _ => name.clone(),
             }
-            button(mut v,k,name,t,.Set(field.id.clone(),name.clone()),if name == field.value { .Selected } else { .Normal },.Fill,28.0,11.5)
-            v.describe_radio(name == field.value)
+            choice(mut v,k,name,t,.Set(field.id.clone(),name.clone()),name == field.value,.Fill,28.0,11.5,.Normal)
         }
     }
 }
@@ -121,8 +119,7 @@ pub fn week_view(mut v: ui.View<Msg>, k: Ink, d: Draft, edit: bool) {
         label(mut v,k.t("Resolve 10-bit GPS week","解析 10 位 GPS 周号"),k.muted,12.0,ui.FACE_MEDIUM)
         v.row("week-mode",ui.Box { h: fixed(30.0), gap: 4.0 }) { mut v =>
             for j in 0..3u64 {
-                button(mut v,k,choices[j],choices[j],.Week(modes[j]),if d.mode == modes[j] { .Selected } else { .Normal },.Fill)
-                v.describe_radio(d.mode == modes[j])
+                choice(mut v,k,choices[j],choices[j],.Week(modes[j]),d.mode == modes[j],.Fill,28.0,12.0,.Normal)
             }
         }
     } else {

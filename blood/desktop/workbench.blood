@@ -151,6 +151,7 @@ priv fn job_empty(mut v: ui.View<Msg>, s: Desk, k: Ink, r: library.Run) {
 
 priv fn shortcuts(mut v: ui.View<Msg>, s: Desk) {
     if s.panel != .Closed { return }
+    traversal(mut v,.Main)
     // Blood maps Command on macOS and physical Ctrl on Win32/X11/Wayland
     // to the same primary modifier. The ctrl field maps to Super there.
     let mod = ui.Mods { cmd: true }

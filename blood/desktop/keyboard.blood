@@ -1,0 +1,118 @@
+namespace gnsscope
+
+// A selected option supplies a single Tab stop. Arrow navigation moves
+// focus within that group without selecting a page or changing a setting.
+@derive(Copy, Eq)
+pub enum KeyMove { Next, Previous, First, Last, Tab, BackTab }
+
+@derive(Copy, Eq)
+pub struct KeyStep {
+    window: Window, direction: KeyMove, group: ui.Id = ui.Id.none(), selected: bool = false,
+}
+
+pub fn traversal(mut v: ui.View<Msg>, window: Window) {
+    v.key(.Tab,ui.Mods {},.Traverse(KeyStep { window, direction: .Tab }))
+    v.key(.Tab,ui.Mods { shift: true },.Traverse(KeyStep { window, direction: .BackTab }))
+}
+
+pub fn option_keys(mut v: ui.View<Msg>, selected: bool, move action: Msg, window: Window = .Main, parent: ui.Id = ui.Id.none()) {
+    let group = if parent.is_none() { v.scope_id() } else { parent }
+    v.describe_radio(selected)
+    for (key,direction) in [(ui.KeyIn.Home,KeyMove.First),(.End,.Last),(.Left,.Previous),(.Right,.Next),(.Up,.Previous),(.Down,.Next)] {
+        v.on_key(key,ui.Mods {},.Traverse(KeyStep { window, group, direction, selected }))
+    }
+    // The workbench has Space and Enter shortcuts for playback and markers.
+    // A focused choice owns these keys even when the chart is also visible.
+    v.on_key(.Space,ui.Mods {},action.clone())
+    v.on_key(.Enter,ui.Mods {},move action)
+}
+
+pub fn choice(mut v: ui.View<Msg>, k: Ink, id: str, title: str, move action: Msg, selected: bool,
+    w: ui.Sizing = .Fill, h: f32 = 28.0, size: f32 = 12.0, normal: Tone = .Quiet,
+    window: Window = .Main, parent: ui.Id = ui.Id.none()) {
+    button(mut v,k,id,title,action.clone(),if selected { .Selected } else { normal },w,h,size)
+    option_keys(mut v,selected,move action,window,parent)
+}
+
+@derive(Copy, Eq)
+priv struct Stop { id: ui.Id, group: ui.Id = ui.Id.none(), selected: bool = false }
+
+priv fn next_stop(stops: [Stop], focused: ui.Id, step: KeyStep) -> ui.Id {
+    let tab = step.direction is .Tab | .BackTab
+    let active: Option<u64> = .None
+    let order: Vec<Stop> = []
+    for item in stops {
+        if !tab && item.group != step.group { continue }
+        let i = order.len()
+        if tab && !item.group.is_none() {
+            for j in 0..order.len() {
+                if order[j].group == item.group { i = j; break }
+            }
+        }
+        if i == order.len() { order.push(item) } else if item.selected { order[i] = item }
+        if item.id == focused { active = .Some(i) }
+    }
+    let n = order.len()
+    if n == 0 || (!tab && active.is_none()) { return ui.Id.none() }
+    let at = match step.direction {
+        .First => 0u64, .Last => n-1,
+        .Next | .Tab => ((active ?? (n-1))+1)%n,
+        .Previous | .BackTab => ((active ?? 0)+n-1)%n,
+    }
+    order[at].id
+}
+
+// Read Blood's confirmed controls only on a navigation keystroke. The Home
+// binding identifies group membership across wrapped rows. The resulting
+// Focus input is admitted by the host again. Never edit its routing tables.
+priv fn focus_target(scene: ui.Scene<Msg>, step: KeyStep) -> ui.Id {
+    let frame = scene.routing.displayed
+    let .Some(block) = frame.block else { return ui.Id.none() }
+    let keys = scene.bindings[block]
+    let grouped: Vec<Stop> = []
+    for key in keys.keys {
+        let b = key.binding
+        if b.key is .Home && keys.msgs[b.msg.to_u64()] is .Traverse(g) && !g.group.is_none() {
+            grouped.push(Stop { id: b.owner, group: g.group, selected: g.selected })
+        }
+    }
+    let stops: Vec<Stop> = []
+    for target in frame.tabs {
+        let id = ui.Id { bits: target.owner.key }
+        if scene.control(id).is_none() { continue }
+        let item = Stop { id }
+        for g in grouped { if g.id == id { item = g; break } }
+        stops.push(item)
+    }
+    next_stop(stops,scene.focused(),step)
+}
+
+pub fn sync_focus(mut r: ui.app.Runner<Window,Msg>, mut s: Desk) {
+    if s.key_steps.is_empty() { return }
+    let steps = std.mem.replace(mut s.key_steps,[])
+    for step in steps {
+        let .Some(slot) = r.find_slot(step.window) else { continue }
+        let .Some(window) = r.take_slot(slot) else { continue }
+        let id = focus_target(window.session.scene,step)
+        if !id.is_none() {
+            window.session.scene.input_with(mut s,.Focus { id },|state,mut view| draw(step.window,state,mut view),
+                |mut _state,move _msg,move cmds| move cmds)
+        }
+        r.restore_slot(slot,move window)
+        if !id.is_none() { r.invalidate(step.window) }
+    }
+}
+
+test "Tab visits the selected visible option and arrows visit only the members of its group" {
+    let g = ui.Id.root().child("pages")
+    let x = g.index(0); let y = g.index(1); let z = g.index(2); let end = ui.Id.root().child("pin")
+    let stops = [Stop { id: x, group: g },Stop { id: y, group: g, selected: true },Stop { id: z, group: g },Stop { id: end }]
+    let step = KeyStep { window: .Main, group: g, direction: .Tab }
+    assert next_stop(stops,ui.Id.none(),step) == y && next_stop(stops,x,step) == end
+    assert next_stop(stops,end,KeyStep { direction: .BackTab, ..step }) == y
+    assert next_stop(stops,x,KeyStep { direction: .Previous, ..step }) == z
+    assert next_stop(stops,z,KeyStep { direction: .Next, ..step }) == x
+    assert next_stop(stops,y,KeyStep { direction: .First, ..step }) == x
+    assert next_stop(stops,y,KeyStep { direction: .Last, ..step }) == z
+    assert next_stop(stops,end,KeyStep { direction: .Next, ..step }).is_none()
+}

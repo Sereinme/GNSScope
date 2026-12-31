@@ -37,14 +37,14 @@ pub fn Analysis.toggle_split(mut a: Analysis) needs { std.sys.Fs } fails { recei
 
 pub fn pane_bar(mut v: ui.View<Msg>, k: Ink, l: Location, f: radio.Family, separate: bool) {
     v.row("panes",ui.Box { gap: 4.0, h: fixed(24.0), align: .Center }) { mut v =>
+        let group = v.scope_id()
         for i in 0..2u64 {
             let p = l.panes.at(i)
             let active = l.side == i
             let title = "${i+1}    ${page_name(k,p.page)}"
             let satellite = if p.prn > 0 { "    ·    ${f.sv(p.prn)}" } else { "" }
             v.row_ix(i,ui.Box { gap: 3.0, h: fixed(24.0), align: .Center }) { mut v =>
-                button(mut v,k,"side-$i","$title$satellite",.Side(i),chosen(active),.Fill,24.0)
-                v.describe_radio(active)
+                choice(mut v,k,"side-$i","$title$satellite",.Side(i),active,.Fill,24.0,12.0,.Quiet,.Main,group)
                 if separate || active {
                     if p.prn != 0 {
                         button(mut v,k,"clear-$i",k.t("Clear","清除"),.Satellite(i,0),.Quiet,.Hug,24.0,11.5)

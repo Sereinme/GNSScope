@@ -11,6 +11,7 @@ priv fn turn(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
         panel_focus(mut cmds,before,mut state)
     })
     if !ok { fail .Archive("Unexpected native window exit") }
+    sync_focus(mut runner,mut s)
     let now = runner.now_ns()
     sync_hint(mut runner,mut s,now)
     s.offscreen_replay()?
@@ -211,6 +212,78 @@ priv fn keypress(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk, code: i64, 
     let mods = if command { 1u64 } else { 0u64 }
     post(runner.window_handle(.Main),ui.engine.EV_KEY,code,0,mods)?
     turn(mut runner,mut s)?; turn(mut runner,mut s)?
+}
+
+priv fn check_focus(mut r: ui.app.Runner<Window,Msg>, which: Window, expected: ui.Id, reason: str) fails { receiver.Error } {
+    let .Some(slot) = r.find_slot(which) else { fail .Archive("Missing keyboard target window") }
+    let .Some(window) = r.take_slot(slot) else { fail .Archive("Missing focus slot") }
+    defer r.restore_slot(slot,move window)
+    let scene = window.session.scene
+    if scene.focused() != expected || !scene.focus_visible() || scene.control(expected).is_none() {
+        fail .Archive("$reason · ${scene.focused().bits} expected ${expected.bits}")
+    }
+}
+
+priv fn probe_keys(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let before = s.analysis.location
+    let prn = s.analysis.current.rows[0].prn
+    s.apply(.Satellite(0,prn))?
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+    let row = analysis_view().child("tabs").index(0)
+    hit_control(mut r,mut s,row,"Tracking")?
+    let start = s.analysis.location
+    let n = s.analysis.back.len()
+    let tab = ui.engine.HOST_KEY_TAB.to_i64()
+    let right = ui.engine.HOST_KEY_RIGHT.to_i64(); let left = ui.engine.HOST_KEY_LEFT.to_i64()
+    let enter = ui.engine.HOST_KEY_ENTER.to_i64(); let space = ui.engine.HOST_KEY_SPACE.to_i64()
+    for (key,target) in [(right,"Navigation"),(ui.engine.HOST_KEY_END.to_i64(),"Compare"),(right,"Overview"),
+        (left,"Compare"),(ui.engine.HOST_KEY_HOME.to_i64(),"Overview"),(ui.engine.HOST_KEY_DOWN.to_i64(),"Signal")] {
+        keypress(mut r,mut s,key)?
+        check_focus(mut r,.Main,row.child(target),"Page group focus · $target")?
+        if s.analysis.location != start || s.analysis.back.len() != n { fail .Archive("Browsing tabs changed the replay") }
+    }
+    keypress(mut r,mut s,tab)?
+    post(r.window_handle(.Main),ui.engine.EV_KEY,tab,0,2)?; turn(mut r,mut s)?; turn(mut r,mut s)?
+    check_focus(mut r,.Main,row.child("Tracking"),"Shift+Tab should restore the selected page")?
+    keypress(mut r,mut s,right)?; keypress(mut r,mut s,enter)?
+    if s.analysis.location.active().page != .Navigation || s.analysis.location.epoch != start.epoch ||
+        s.analysis.location.active().prn != prn || s.analysis.back.len() != n+1 { fail .Archive("Enter should navigate exactly once") }
+    keypress(mut r,mut s,left)?; keypress(mut r,mut s,space)?
+    if s.analysis.playing || s.analysis.location != start { fail .Archive("Space started playback from a page button") }
+    let group = analysis_view().child("pane-0-Tracking").child("measurements")
+    hit_control(mut r,mut s,group,"Frequency")?
+    keypress(mut r,mut s,right)?
+    check_focus(mut r,.Main,group.child("Error"),"Tracking metric focus")?
+    if s.analysis.location.active().chart() != .Frequency { fail .Archive("Arrow applied the new metric") }
+    keypress(mut r,mut s,space)?
+    if s.analysis.location.active().chart() != .Error || s.analysis.location.epoch != start.epoch || s.analysis.playing {
+        fail .Archive("Metric activation changed the cursor")
+    }
+    s.analysis.location = before; s.analysis.back.clear(); s.analysis.ahead.clear()
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+}
+
+priv fn probe_settings_keys(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let win = r.window_handle(.Preferences)
+    let before = s.analysis.location; let was = s.prefs.zh
+    let root = ui.Id.root().child("prefs")
+    let tab = ui.engine.HOST_KEY_TAB.to_i64(); let enter = ui.engine.HOST_KEY_ENTER.to_i64()
+    let right = ui.engine.HOST_KEY_RIGHT.to_i64()
+    for (code,id) in [(tab,root.child("heading").child("done")),(tab,root.child("language").child(if was { "zh" } else { "en" })),
+        (right,root.child("language").child(if was { "en" } else { "zh" }))] {
+        post(win,ui.engine.EV_KEY,code,0)?; turn(mut r,mut s)?; turn(mut r,mut s)?
+        check_focus(mut r,.Preferences,id,"Settings window grouping")?
+        if s.prefs.zh != was { fail .Archive("Language changed before confirmation") }
+    }
+    for key in [enter,right,enter,tab] {
+        post(win,ui.engine.EV_KEY,key,0)?; turn(mut r,mut s)?; turn(mut r,mut s)?
+        if key == right && s.prefs.zh == was { fail .Archive("Language selection or arrow navigation failed") }
+    }
+    let selected = if s.prefs.system_theme == .Some(true) { "system" } else if s.prefs.dark { "dark" } else { "light" }
+    check_focus(mut r,.Preferences,root.child("appearance").child(selected),"Appearance selection on Tab")?
+    if s.analysis.location != before || s.prefs.zh != was { fail .Archive("Settings keyboard leaked into the replay") }
 }
 
 priv fn query_palette(mut r: ui.app.Runner<Window,Msg>, mut s: Desk, text: str)
@@ -1417,6 +1490,7 @@ pub fn probe(mut s: Desk, args: [str])
     runner.set_idle_wait_ms(0)
     for _ in 0..3u64 { turn(mut runner,mut s)? }
     probe_hints(mut runner,mut s)?
+    probe_keys(mut runner,mut s)?
     probe_docks(mut runner,mut s)?
     probe_menus(mut runner,mut s)?
     probe_panes(mut runner,mut s)?
@@ -1516,6 +1590,7 @@ pub fn probe(mut s: Desk, args: [str])
     if s.panel != .Closed { fail .Archive("Escape did not dismiss commands") }
     keypress(mut runner,mut s,44,true)?
     if runner.window_handle(.Preferences) == 0 { fail .Archive("Settings did not open") }
+    probe_settings_keys(mut runner,mut s)?
     post(runner.window_handle(.Preferences),ui.engine.EV_QUIT,0,0)?
     turn(mut runner,mut s)?; turn(mut runner,mut s)?
     if runner.window_handle(.Preferences) != 0 || !s.unattended { fail .Archive("Settings close failed") }

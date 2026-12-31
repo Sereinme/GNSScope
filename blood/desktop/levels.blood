@@ -27,8 +27,7 @@ pub fn level_buttons(mut v: ui.View<Msg>, k: Ink, p: Pane, side: u64) {
         for mode in [LevelMode.Overlay,.Rows,.Bars] {
             let title = match mode { .Overlay => k.t("Overlay","叠加"), .Rows => k.t("Rows","分行"), .Bars => k.t("Bars","柱状") }
             let on = (p.levels ?? .Overlay) == mode
-            button(mut v,k,library.name(mode),title,.Levels(side,mode),chosen(on),.Hug,23.0,11.5)
-            v.describe_radio(on)
+            choice(mut v,k,library.name(mode),title,.Levels(side,mode),on,.Hug,23.0,11.5)
             let tip = match mode {
                 .Overlay => k.t("Show visible satellites on one time axis","在同一时间轴叠加可见卫星"),
                 .Rows => k.t("One trace per satellite, with the same vertical limits","每星一行，纵轴范围相同"),

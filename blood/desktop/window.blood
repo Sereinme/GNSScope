@@ -290,6 +290,7 @@ priv fn run_ui(mut s: Desk) needs { ui.WindowHost, ui.desktop.Host, DropHost, st
             if quit { effects.quit() }
         }) {
             attach_drop(runner.window_handle(.Main),mut attached)
+            sync_focus(mut runner,mut s)
             divider_cursor(mut runner,mut s,mut resize_cursor)
             let now = runner.now_ns()
             if s.sync_theme(now) { runner.invalidate_all() }
