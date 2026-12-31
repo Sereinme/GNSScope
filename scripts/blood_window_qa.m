@@ -20,7 +20,8 @@ uint64_t gnsscope_window_check(uint64_t step) {
         if (!w.isVisible) return 0;
         CGFloat height = NSHeight(w.contentView.bounds);
         NSView *root = w.contentView.superview;
-        id<NSTextInputClient> input = (id)w.firstResponder;
+        // Some AppKit SDKs declare NSTextInputClient without NSObject.
+        id<NSObject, NSTextInputClient> input = (id)w.firstResponder;
         NSRange none = NSMakeRange(NSNotFound, 0);
         id<NSDraggingDestination> dest = (id)w;
         if (step >= 65536) {
