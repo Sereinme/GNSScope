@@ -127,6 +127,39 @@ pub fn Replica.boc(r: Replica, input: [IQ], phase: f64, cycles: f64, tap: u64) -
     (a,side,valid)
 }
 
+@inline(always) priv fn pair(x: f64, y: f64) -> simd<f64,2> { std.simd.f64x2.from_array([x,y]) }
+
+// Keep the early/late and pilot/data accumulators in separate lane pairs.
+// Each scalar reduction follows the sample order of the generic arm.
+@inline(always)
+priv fn native_dual(input: [IQ], values: [f64], code: [f64], initial: IQ, step: IQ, tap: u64) -> (Arms,IQ) {
+    assert input.len() == 30690 && values.len() == 30692 && code.len() == 30690
+    let mixer = initial
+    let ei = pair(0.0,0.0); let eq = ei; let pi = ei; let pq = ei
+    let energy = 0.0f64
+    for j in 0..10230u64 {
+        let k = j*3
+        let x = input[k]; let y = input[k+1]; let z = input[k+2]
+        let sum = x.add(y).add(z)
+        let early = if tap == 1 { z } else { y.add(z) }
+        let late = if tap == 1 { x } else { x.add(y) }
+        let sign = values[k+1]
+        let delta = pair(values[k+4]-sign,values[k]-sign)
+        let signs = pair(sign,code[k])
+        let u = pair(sum.i,sum.i).mul(signs); let v = pair(sum.q,sum.q).mul(signs)
+        let a = pair(sum.i*sign,sum.i*sign).add(pair(early.i,late.i).mul(delta))
+        let b = pair(sum.q*sign,sum.q*sign).add(pair(early.q,late.q).mul(delta))
+        let c = std.simd.f64x2.splat(mixer.i); let s = std.simd.f64x2.splat(mixer.q)
+        ei = ei.add(a.mul(c).sub(b.mul(s))); eq = eq.add(a.mul(s).add(b.mul(c)))
+        pi = pi.add(u.mul(c).sub(v.mul(s))); pq = pq.add(u.mul(s).add(v.mul(c)))
+        energy += x.power()+y.power()+z.power()
+        mixer = mixer.mul(step)
+    }
+    let early = IQ { i: ei.lane(0), q: eq.lane(0) }; let late = IQ { i: ei.lane(1), q: eq.lane(1) }
+    let prompt = IQ { i: pi.lane(0), q: pq.lane(0) }; let data = IQ { i: pi.lane(1), q: pq.lane(1) }
+    (Arms { early, prompt, late, energy },data)
+}
+
 // Simultaneous Q5 and I5. Use the same oscillator and window for both
 // components. On the native zero-IF grid one phasor covers three samples.
 // The generic path retains the exact mixer for real or complex IF.
@@ -141,23 +174,9 @@ pub fn Replica.dual(q: Replica, i5: Replica, input: [IQ], phase: f64, cycles: f6
     if native && q.n == 30690 && (tap == 1 || tap == 2) {
         let step = phasor(-3.0*TAU*cycles)
         mixer = mixer.mul(phasor(-TAU*cycles))
-        for j in 0..10230u64 {
-            let k = j*3
-            let x = input[k]
-            let y = input[k+1]
-            let z = input[k+2]
-            let sum = x.add(y).add(z)
-            let early = if tap == 1 { z } else { y.add(z) }
-            let late = if tap == 1 { x } else { x.add(y) }
-            let sign = values[m+k]
-            let prompt = sum.scale(sign)
-            a.early = a.early.add(prompt.add(early.scale(values[m+k+3]-sign)).mul(mixer))
-            a.late = a.late.add(prompt.add(late.scale(values[m+k-1]-sign)).mul(mixer))
-            a.prompt = a.prompt.add(prompt.mul(mixer))
-            b = b.add(sum.scale(code[m+k]).mul(mixer))
-            a.energy += x.power()+y.power()+z.power()
-            mixer = mixer.mul(step)
-        }
+        let pilot = values[m-1..m+30691]; let data = code[m..m+30690]
+        if tap == 1 { return native_dual(input,pilot,data,mixer,step,1) }
+        return native_dual(input,pilot,data,mixer,step,2)
     } else {
         let step = phasor(-TAU*cycles)
         for k in 0..q.n {
@@ -194,6 +213,35 @@ pub fn Replica.primary(r: Replica, input: [IQ], phase: f64, cycles: f64, native:
         }
     }
     sum
+}
+
+test "Q5 and I5 lane pairs preserve both tap widths and the scalar carrier history" {
+    let q = Replica.new(Key { part: .Q5, prn: 28 },30690000)
+    let i5 = Replica.new(Key { part: .I5, prn: 28 },30690000)
+    let data: Vec<IQ> = []
+    for j in 0..30690u64 { data.push(IQ { i: (j%157).to_f64()-86.0, q: (j%97).to_f64()-37.0 }) }
+    for tap in [1u64,2] {
+        let hz = -1975.642/30690000.0
+        let phase = 0.25921f64
+        let z = phasor(-TAU*phase).mul(phasor(-TAU*hz))
+        let step = phasor(-3.0*TAU*hz)
+        let arms = Arms {}; let bits = IQ {}
+        for j in 0..10230u64 {
+            let k = j*3
+            let e = IQ {}; let p = IQ {}; let l = IQ {}; let b = IQ {}
+            let energy = 0.0f64
+            for a in k..k+3 {
+                let x = data[a]; let offset = q.margin+a
+                e = e.add(x.scale(q.values[offset+tap])); l = l.add(x.scale(q.values[offset-tap]))
+                p = p.add(x.scale(q.values[offset])); b = b.add(x.scale(i5.values[offset])); energy += x.power()
+            }
+            arms.early = arms.early.add(e.mul(z)); arms.late = arms.late.add(l.mul(z))
+            arms.prompt = arms.prompt.add(p.mul(z)); arms.energy += energy
+            bits = bits.add(b.mul(z)); z = z.mul(step)
+        }
+        let (a,b) = q.dual(i5,data,phase,hz,tap,true)
+        assert a.early == arms.early && a.prompt == arms.prompt && a.late == arms.late && a.energy == arms.energy && b == bits
+    }
 }
 
 pub fn Replica.profile(r: Replica, data: [IQ], phase: f64, cycles: f64, center: i64,
