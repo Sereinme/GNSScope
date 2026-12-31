@@ -9,14 +9,18 @@ pub fn text_at(mut v: ui.View<Msg>, text: str, x: f32, y: f32, w: f32, ink: ui.C
         font: ui.Font { align, ..font(size,ui.FACE_MEDIUM) } })
 }
 
-pub fn pointer(mut v: ui.View<Msg>, kind: Chart, side: u64, inset: f32 = 0.0, bottom: f32 = 0.0, markers: bool = false) {
+@derive(Copy, Eq)
+pub struct Scrub { first: u64, end: u64, fit: bool }
+
+pub fn pointer(mut v: ui.View<Msg>, kind: Chart, side: u64, inset: f32 = 0.0, bottom: f32 = 0.0, markers: bool = false, timeline: bool = false) {
     v.on_input { move e =>
         let x = ((e.x-inset)/(e.rect.w-inset).max(1.0)).clamp(0.0,1.0)
         let y = (e.y/(e.rect.h-bottom).max(1.0)).clamp(0.0,1.0)
         let h = Hover { kind, side, x, y, rail: if markers && e.y < 8.0 { e.rect.w } else { 0.0 } }
         match e.kind {
-            .Down { .. } | .Move => .Send(.Point(h,false)),
-            .Up { .. } => .Send(.Point(h,true)),
+            .Down { button: .Left, clicks } => if timeline { .Send(.Scrub(h,clicks == 2)) } else { .Send(.Point(h,false)) },
+            .Move => .Send(.Point(h,false)),
+            .Up { button: .Left } => .Send(.Point(h,true)),
             .Leave | .Cancel => .Send(.Leave),
             .Wheel { dy, .. } => if (kind is .Power | .Waterfall) && dy != 0.0 { .Send(.SpectrumZoom(side,if dy < 0.0 { 1 } else { -1 })) }
                 else if e.mods.cmd || e.mods.ctrl { .Send(.Zoom(dy < 0.0)) } else { .Pass },
@@ -29,60 +33,82 @@ pub fn x_time(mark: library.Mark, first: u64, span: u64, width: f32) -> f32 {
     ((mark.sample.to_f64()-first.to_f64())/std.num.max(1u64,span).to_f64()).to_f32()*width
 }
 
-// Bin transitions separately from the sampled lock-count envelope. A lost
+// Bin transitions separately from the measurement envelope. A lost
 // lock must remain visible if a recovery shares its publication or pixel.
 priv fn marker(ev: Logged) -> u8 {
-    if ev.incident is .Trial | .Unconfirmed { return 2 }
-    if ev.kind is .Loss | .Outage { return 3 }
-    if ev.kind == .Fix || ev.incident == .Restored { return 1 }
-    0
+    if ev.incident is .Trial | .Unconfirmed { return 4 }
+    if ev.kind is .Loss | .Outage { return 5 }
+    if ev.kind == .Fix || ev.incident == .Restored { return 3 }
+    if ev.kind is .Search | .Acquired | .Recovered { return 2 }
+    1
 }
 
-priv fn marker_x(sample: u64, first: u64, span: u64, w: u64) -> u64 {
+pub fn marker_x(sample: u64, first: u64, span: u64, w: u64) -> u64 {
     let t = ((sample.to_f64()-first.to_f64())/std.num.max(1u64,span).to_f64()).clamp(0.0,1.0)
     (t*(w-1).to_f64()).round().to_u64()
 }
 
-priv fn Analysis.ticks(a: Analysis, w: u64) -> Vec<u8> {
-    let result = Vec.filled(w,0u8)
+@derive(Copy, Eq)
+priv struct Tick { priority: u8 = 0, index: u64 = 0, count: u64 = 0, start: u64 = std.u64.MAX, end: u64 = 0 }
+
+priv struct RailEvents {
+    bins: Vec<Tick> = [], losses: u64 = 0, restored: u64 = 0,
+    loss: Option<EventRow> = .None, recovery: Option<EventRow> = .None,
+}
+
+priv fn Analysis.ticks(a: Analysis, w: u64) -> RailEvents {
+    let result = RailEvents {}
     let (lo,hi) = a.range()
     if lo >= hi || w == 0 { return move result }
+    result.bins = Vec.filled(w,Tick {})
     let first = a.file.marks[lo].sample
     let span = a.file.marks[hi-1].sample-first
+    let prn = a.location.active().prn
     let start = a.events.lower(EventRow { epoch: lo, slot: 0 })
     for i in start..a.events.entries.len() {
         let ev = a.events.entries[i]
         if ev.row.epoch >= hi { break }
         let kind = marker(ev)
-        if kind == 0 { continue }
+        if ev.incident == .Confirmed {
+            if result.loss.is_none() { result.loss = .Some(ev.row) }; result.losses += 1
+        }
+        if ev.incident == .Restored {
+            if result.recovery.is_none() { result.recovery = .Some(ev.row) }; result.restored += 1
+        }
         let bin = marker_x(ev.sample,first,span,w)
-        result[bin] = std.num.max(result[bin],kind)
+        let tick = result.bins[bin]
+        tick.start = std.num.min(tick.start,ev.sample); tick.end = std.num.max(tick.end,ev.sample); tick.count += 1
+        if kind > tick.priority || (kind == tick.priority && prn != 0 && prn == ev.prn && a.events.entries[tick.index].prn != prn) {
+            tick.priority = kind; tick.index = i
+        }
+        result.bins[bin] = tick
     }
     move result
 }
 
-pub fn Analysis.rail_event(a: Analysis, h: Hover) -> Option<Logged> {
-    let (lo,hi) = a.range()
-    if h.rail < 3.0 || hi <= lo { return .None }
-    let first = a.file.marks[lo].sample
-    let span = a.file.marks[hi-1].sample-first
-    let start = a.events.lower(EventRow { epoch: lo, slot: 0 })
-    let best: Option<Logged> = .None
+priv fn RailEvents.hit(r: RailEvents, h: Hover) -> Option<Tick> {
+    if h.rail < 3.0 || r.bins.is_empty() { return .None }
+    let best: Option<Tick> = .None
     let dist = 4.0f32
-    for i in start..a.events.entries.len() {
-        let ev = a.events.entries[i]
-        if ev.row.epoch >= hi { break }
-        let kind = marker(ev)
-        if kind == 0 { continue }
-        let d = (marker_x(ev.sample,first,span,h.rail.to_u64()-1).to_f32()+1.0-h.x*h.rail).abs()
+    let cursor = h.x*h.rail
+    let lo = (cursor-5.0).max(0.0).to_u64(); let hi = std.num.min(lo+11,r.bins.len())
+    for i in lo..hi {
+        let t = r.bins[i]
+        if t.count == 0 { continue }
+        let d = (i.to_f32()+1.0-cursor).abs()
         if d > dist { continue }
-        if d == dist && best is .Some(prev) && (kind < marker(prev) || (kind == marker(prev) && ev.prn != a.location.active().prn)) { continue }
-        best = .Some(ev); dist = d
+        if d == dist && best is .Some(prev) && t.priority <= prev.priority { continue }
+        best = .Some(t); dist = d
     }
     best
 }
 
-priv fn rail(mut v: ui.View<Msg>, s: Desk, k: Ink, w: f32) {
+pub fn Analysis.rail_event(a: Analysis, h: Hover) -> Option<Logged> {
+    if h.rail < 3.0 { return .None }
+    if a.ticks(h.rail.to_u64()-1).hit(h) is .Some(t) { .Some(a.events.entries[t.index]) } else { .None }
+}
+
+priv fn rail(mut v: ui.View<Msg>, s: Desk, k: Ink, w: f32, mode: RailMetric, ticks: RailEvents) {
     let a = s.analysis
     let (lo,hi) = a.range()
     if hi <= lo { return }
@@ -101,25 +127,14 @@ priv fn rail(mut v: ui.View<Msg>, s: Desk, k: Ink, w: f32) {
             text_at(mut v,"${fmt(tick,if span.to_f64()/rate < 8.0 { 2 } else { 1 })} s",(x-35.0).clamp(0.0,w-70.0),27.0,70.0,k.faint,10.5,
                 if i == 0 { .Left } else if i == count { .Right } else { .Center })
         }
-        let space = w/std.num.max(1u64,hi-lo).to_f32()
-        let step = std.num.max(1u64,(hi-lo)/w.max(1.0).to_u64())
-        let j = lo
-        while j < hi {
-            let m = marks[j]
-            let x = x_time(m,first,span,w-2.0)
-            let color = if m.used > 0 { k.accent } else if m.ranges > 0 { k.sky } else { k.faint }
-            let ratio = (m.locked.to_f32()/8.0).min(1.0)
-            if m.locked > 0 {
-                bar(mut v,x,18.0-ratio*10.0,(space*step.to_f32()).max(1.0).min(w-x),ratio*10.0,color.with_alpha(0.68))
-            }
-            j += step
-        }
-        let ticks = a.ticks(std.num.max(1u64,w.to_u64())-1)
-        for level in [1u8,2,3] {
-            for i in 0..ticks.len() {
-                if ticks[i] != level { continue }
-                let color = if level == 3 { k.red } else if level == 2 { k.amber } else { k.ok }
-                bar(mut v,i.to_f32(),0.0,2.0,6.0,color)
+        let data = envelope(marks[lo..hi],w.to_u64(),mode,a.location.active().prn)
+        data.draw(mut v,k,w,mode)
+        for level in [1u8,2,3,4,5] {
+            for i in 0..ticks.bins.len() {
+                if ticks.bins[i].priority != level { continue }
+                let color = match level { 5 => k.red, 4 => k.amber, 3 => k.ok, 2 => k.sky, _ => k.faint }
+                let h = if level > 2 { 6.0f32 } else if level == 2 { 4.0f32 } else { 2.0f32 }
+                bar(mut v,i.to_f32(),6.0-h,2.0,h,color,1.0)
             }
         }
         if a.location.reference is .Some(r) && r >= lo && r < hi {
@@ -140,7 +155,9 @@ priv fn rail(mut v: ui.View<Msg>, s: Desk, k: Ink, w: f32) {
             else if at != a.location.epoch && at >= lo && at < hi { bar(mut v,x_time(marks[at],first,span,w-2.0),0.0,1.5,24.0,k.amber) }
         }
     }
-    pointer(mut v,.Time,a.location.side,0.0,0.0,true)
+    pointer(mut v,.Time,a.location.side,0.0,0.0,s.prefs.hide_events != .Some(true),true)
+    v.on_key(.Up,ui.Mods {},.Step(-1)); v.on_key(.Down,ui.Mods {},.Step(1))
+    v.on_key(.Left,ui.Mods {},.Step(-1)); v.on_key(.Right,ui.Mods {},.Step(1))
     v.describe_label(k.t("Replay timeline","回放时间轴"))
     v.describe_range(a.location.epoch.to_f32(),0.0,a.last().to_f32(),true,true)
 }
@@ -148,7 +165,11 @@ priv fn rail(mut v: ui.View<Msg>, s: Desk, k: Ink, w: f32) {
 pub fn timeline(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
     let style = paint(mut v,k.panel)
     let a = s.analysis
-    let event: Option<Logged> = if a.hover is .Some(h) { a.rail_event(h) } else { .None }
+    let mode = a.location.timeline ?? RailMetric.Locked
+    let prn = a.location.active().prn
+    let ticks = if s.prefs.hide_events == .Some(true) { RailEvents {} } else { a.ticks((width-28.0).to_u64()-1) }
+    let tick: Option<Tick> = if a.hover is .Some(h) { ticks.hit(h) } else { .None }
+    let event: Option<Logged> = if tick is .Some(t) { .Some(a.events.entries[t.index]) } else { .None }
     let hover = if event is .Some(ev) { ev.row.epoch } else if a.hover is .Some(h) { a.preview(h.side) } else { a.location.epoch }
     let time = (if event is .Some(ev) { ev.sample } else { a.file.marks[hover].sample }).to_f64()/s.rate()
     v.col("transport",ui.Box { style, h: fixed(98.0), gap: 7.0, pad: ui.Insets.xy(14.0,8.0) }) { mut v =>
@@ -159,30 +180,52 @@ pub fn timeline(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
             button(mut v,k,"next","›",.Step(1),.Normal,fixed(27.0),26.0,16.0)
             button(mut v,k,"speed","${a.speed}×",.Speed,.Quiet,fixed(40.0))
             label(mut v,"${fmt(time,3)} s",if hover == a.location.epoch { k.text } else { k.amber },13.0,ui.FACE_SEMIBOLD)
-            if event is .Some(ev) && width >= 720.0 {
-                let name = if ev.prn > 0 && s.index(s.selected) is .Some(i) { s.runs[i].config.family.sv(ev.prn) } else { "PVT" }
-                label(mut v,"$name ${incident_name(k,ev)}",k.amber,11.5)
-            } else if width >= 720.0 && a.hover is .Some(h) && h.point is .Some(pt) {
-                label(mut v,"#${pt.epoch+1}   ${candidate_name(k,pt.method)}",k.amber,11.5)
-            } else if width >= 720.0 { label(mut v," /  ${fmt(a.file.total.to_f64()/s.rate(),3)} s",k.muted,12.0) }
-            v.space()
+            let live = a.file.phase == .Running
+            let extra = if live { width-64.0 } else { width }
+            let wide = extra >= 1020.0
+            if wide { label(mut v," /  ${fmt(a.file.total.to_f64()/s.rate(),3)} s",k.muted,12.0) }
+            let title = mode.caption(k)
+            let name = if extra < 620.0 && mode == .Power { "IQ" } else if extra < 620.0 && mode == .Locked { "SV" } else { title.clone() }
+            button(mut v,k,"metric","$name  ↻",.Timeline(mode.next()),.Selected,if extra < 530.0 { fixed(61.0) } else { .Hug },26.0,11.5)
+            let next = mode.next().caption(k)
+            v.describe_label(k.t("Timeline · $title. Switch to $next","时间轴 · $title。切换到$next"))
+            let family = if s.index(s.selected) is .Some(i) { s.runs[i].config.family } else { radio.Family.L1Ca }
+            if event is .Some(ev) && tick is .Some(t) {
+                let sv = if ev.prn > 0 { family.sv(ev.prn) } else { "PVT" }
+                let range = if t.start != t.end && extra > 910.0 { "   ${fmt(t.start.to_f64()/s.rate(),3)}–${fmt(t.end.to_f64()/s.rate(),3)} s" } else { "" }
+                let group = if t.count > 1 { "   ×${t.count}$range" } else { "" }
+                cell(mut v,"marker","$sv ${incident_name(k,ev)}$group",.Fill,k.amber,11.5)
+            } else if a.hover is .Some(h) && h.point is .Some(pt) {
+                cell(mut v,"trajectory","#${pt.epoch+1}   ${candidate_name(k,pt.method)}",.Fill,k.amber,11.5)
+            } else {
+                let reading = if extra < 645.0 { mode.compact(a.file.marks[hover],prn,family) } else { mode.readout(k,a.file.marks[hover],prn,family) }
+                cell(mut v,"value",reading,.Fill,if hover == a.location.epoch { k.muted } else { k.amber },11.5,ui.FACE_MEDIUM)
+                if extra >= 1170.0 && a.location.reference.is_none() {
+                    if ticks.loss is .Some(row) {
+                        button(mut v,k,"loss","${k.t("Lost lock","确认失锁")}  ${ticks.losses}",.LogMatch(row,.Some(.Confirmed)),.Quiet,.Hug,24.0,11.5)
+                    }
+                    if ticks.recovery is .Some(row) {
+                        button(mut v,k,"recovered","${k.t("Restored","恢复锁定")}  ${ticks.restored}",.LogMatch(row,.Some(.Restored)),.Quiet,.Hug,24.0,11.5)
+                    }
+                }
+            }
             if a.file.phase == .Running { button(mut v,k,"follow",k.t("Live","跟随"),.Follow,chosen(a.follow)) }
-            if width > 860.0 {
-                button(mut v,k,"notes",k.t("Notes","注释"),.Show(.Notes))
+            if extra > 775.0 {
+                if extra > 865.0 { button(mut v,k,"notes",k.t("Notes","注释"),.Show(.Notes)) }
                 button(mut v,k,"ref","A",.Reference,chosen(a.location.reference.is_some()),fixed(27.0))
                 if a.location.reference is .Some(i) && i < a.length() {
                     let dt = time-a.file.marks[i].sample.to_f64()/s.rate()
                     label(mut v,"Δ ${fmt(dt,3)} s",k.amber,11.0)
                 }
-                button(mut v,k,"prior","⇤",.NextEvent(false),.Quiet,fixed(30.0))
+                if extra > 865.0 { button(mut v,k,"prior","⇤",.NextEvent(false),.Quiet,fixed(30.0)) }
             }
-            button(mut v,k,"events",k.t("Events","事件"),.Events,chosen(a.location.log))
-            if width > 860.0 { button(mut v,k,"following","⇥",.NextEvent(true),.Quiet,fixed(30.0)) }
+            button(mut v,k,"events",if extra < 580.0 { k.t("Log","事件") } else { k.t("Events","事件") },.Events,chosen(a.location.log))
+            if extra > 865.0 { button(mut v,k,"following","⇥",.NextEvent(true),.Quiet,fixed(30.0)) }
             button(mut v,k,"minus","−",.Zoom(false),.Normal,fixed(27.0),25.0,14.0)
             button(mut v,k,"fit","${a.location.zoom}×",.Fit,.Quiet,fixed(43.0))
             button(mut v,k,"plus","+",.Zoom(true),.Normal,fixed(27.0),25.0,14.0)
         }
-        rail(mut v,s,k,width-28.0)
+        rail(mut v,s,k,width-28.0,mode,ticks)
     }
 }
 
@@ -196,10 +239,11 @@ test "sparse transitions survive timeline decimation, collisions and nonuniform 
     }
     a.events.extend(a.file.marks)
     let ticks = a.ticks(101)
-    assert ticks[48] == 2 && ticks[100] == 3
+    assert ticks.bins[48].priority == 4 && ticks.bins[100].priority == 5 && ticks.bins[48].count == 2
+    assert ticks.bins[48].start == 1939 && ticks.bins[48].end == 1940 && ticks.losses == 0
     let h = Hover { kind: .Time, side: 0, x: 49.0/102.0, y: 0.0, rail: 102.0 }
     assert a.rail_event(h) == .Some(a.events.entries[0])
     assert a.rail_event(Hover { rail: 0.0, ..h }).is_none()
     a.location.zoom = 8
-    assert !a.ticks(101).contains(2) && a.rail_event(h).is_none()
+    assert a.ticks(101).bins[48].count == 0 && a.rail_event(h).is_none()
 }

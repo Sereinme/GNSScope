@@ -205,7 +205,8 @@ pub fn tracking_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, sid
     if !short { legend(mut v,k,e,p,run.config.family,side,w) }
     if metric != .Profile {
         if p.single {
-            for m in [Chart.Strength,.Frequency,.Error,.Phase] { traces(mut v,k,a,run,side,m,w,111.0) }
+            for m in [Chart.Strength,.Frequency,.Lock,.Error] { traces(mut v,k,a,run,side,m,w,111.0) }
+            if metric is .Phase | .Code | .Range { traces(mut v,k,a,run,side,metric,w,111.0) }
             nav_band(mut v,k,a,side,prn,w)
         } else { traces(mut v,k,a,run,side,metric,w,213.0) }
         anchors(mut v,k,a,side,s.rate(),metric)

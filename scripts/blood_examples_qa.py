@@ -88,6 +88,7 @@ def sky_index(call, db, epochs, run):
                     for r in e['rows'] if r['data']['state'] == 'Locked' and r['az'] is not None and
                     r['el'] is not None and 0 <= r['el'] <= math.pi/2]
         require(m.get('sky', []) == expected and len(expected) == sum(r['used'] for r in e['rows']), 'sky geometry')
+        require(m['rms_dbfs'] == e['rms_dbfs'] and math.isfinite(m['rms_dbfs']), 'input power')
     # A historical index may contain no sky column. An explicit null or a
     # different PRN/segment must fail even with a recalculated index CRC.
     def install(raw):
@@ -96,11 +97,18 @@ def sky_index(call, db, epochs, run):
             summary = dict(run['summary'], index_crc=zlib.crc32(raw))
             conn.execute('update jobs set result=? where id=1', (json.dumps(summary),))
 
-    for mode in ('old', 'null', 'segment', 'angle'):
+    for mode in ('old', 'null', 'segment', 'angle', 'missing-power', 'null-power', 'altered-power'):
         changed = list(map(json.loads, lines))
         if mode == 'old':
             for m in changed:
                 m.pop('sky', None)
+                del m['rms_dbfs']
+        elif mode == 'missing-power':
+            del changed[1]['rms_dbfs']
+        elif mode == 'null-power':
+            changed[1]['rms_dbfs'] = None
+        elif mode == 'altered-power':
+            changed[1]['rms_dbfs'] += 1
         elif mode == 'null':
             changed[-1]['sky'] = None
         elif mode == 'segment':
@@ -109,7 +117,7 @@ def sky_index(call, db, epochs, run):
             changed[-1]['sky'][0]['az'] += 0.1
         raw = header + b''.join((json.dumps(m)+'\n').encode() for m in changed)
         install(raw)
-        call('--verify', db, 1, fail=mode != 'old')
+        call('--verify', db, 1, fail=mode not in ('old', 'missing-power'))
         require(path.read_bytes() == raw, 'geometry upgrade modified the index')
     install(original)
     call('--verify', db, 1)

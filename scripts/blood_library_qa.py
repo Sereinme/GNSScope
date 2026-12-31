@@ -150,6 +150,7 @@ def exercise(binary, root, recording):
             require(len(plain) == m['plain'] and plain+b'\n' == direct.stdout.readline() == replay.stdout.readline(), 'epoch replay')
             epoch = json.loads(plain)
             require(m['gps'] == epoch['gps'] and m['scans'] == len(epoch['peaks']), 'indexed GPS time and scans')
+            require(m['rms_dbfs'] == epoch['rms_dbfs'], 'indexed input level')
             require(len(m['stamps'] or []) == len(epoch['events']), 'indexed events')
             for trace in m['traces']:
                 row = next(r for r in epoch['rows'] if r['prn'] == trace['prn'])
@@ -189,7 +190,7 @@ def exercise(binary, root, recording):
         require(not late.exists(), 'late checksum failure published')
         # Recreate both historical index shapes in our generated sandbox.
         for extended in (False, True):
-            extra = {'traces', 'raw', 'smoothed', 'filtered', 'selected', 'pdop', 'sky'}
+            extra = {'traces', 'raw', 'smoothed', 'filtered', 'selected', 'pdop', 'sky', 'rms_dbfs'}
             if not extended:
                 extra.update(('gps', 'scans', 'stamps'))
             rows = [index.splitlines()[0].replace(b'"version":2', b'"version":1', 1)]

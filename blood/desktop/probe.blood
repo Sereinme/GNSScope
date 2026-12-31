@@ -472,12 +472,72 @@ priv fn probe_grid(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
 
 // Exercise the eight-satellite example through the same input routes as
 // the native window. All coordinates here are logical points at 1440×900.
+priv fn probe_timeline(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let origin = s.analysis.location
+    let transport = main_view().child("transport")
+    let controls = transport.child("controls")
+    for m in [RailMetric.Power,.Pdop,.Strength,.Locked] {
+        hit_control(mut r,mut s,controls,"metric")?
+        if (s.analysis.location.timeline ?? .Locked) != m || s.analysis.location.epoch != origin.epoch || s.analysis.location.panes != origin.panes {
+            fail .Archive("Timeline metric switch changed the analysis context")
+        }
+    }
+    if s.analysis.location != origin { fail .Archive("Timeline metric cycle failed") }
+    if s.analysis.length() < 8 { return }
+    let rail = presented(mut r,transport.child("scrub"),"timeline")?
+    let y = rail.y.round().to_i64()+14
+    let x = rail.x.round().to_i64()
+    let w = rail.w.round().to_i64()
+    hit_control(mut r,mut s,controls,"plus")?
+    let zoomed = s.analysis.location
+    if zoomed.zoom != 2 { fail .Archive("Timeline zoom failed") }
+    let target = s.analysis.index_at((w/5).to_f32()/rail.w)
+    let n = s.analysis.back.len()
+    s.analysis.follow = true
+    drag_between(mut r,mut s,x+4*(w/5),y,-3*(w/5),0)?
+    if s.analysis.location.epoch != target || s.analysis.scrub.is_some() || s.analysis.follow || s.analysis.back.len() != n+1 {
+        fail .Archive("Timeline drag did not commit exactly once")
+    }
+    keypress(mut r,mut s,91,true)?
+    if s.analysis.location != zoomed { fail .Archive("Drag moved the zoom window before release") }
+    click(mut r,mut s,x+w/2,y)?
+    let at = s.analysis.location.epoch
+    click(mut r,mut s,x+w/2,y)?
+    if s.analysis.location.zoom != 1 || s.analysis.location.epoch != at || s.analysis.scrub.is_some() {
+        fail .Archive("Double click did not fit the complete replay")
+    }
+    s.analysis.location = origin; s.analysis.seek(origin.epoch)?; s.analysis.hover = .None
+    s.analysis.back.clear(); s.analysis.ahead.clear()
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+}
+
 priv fn probe_events(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
     needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
     let start = s.analysis.location
     let transport = main_view().child("transport").child("controls")
     let list = analysis_view().child("log")
     let heading = list.child("heading")
+    let next = start.neighbour(s.analysis.events,true)
+    post(runner.window_handle(.Main),ui.engine.EV_KEY,ui.engine.HOST_KEY_RIGHT.to_i64(),0,2)?
+    turn(mut runner,mut s)?; turn(mut runner,mut s)?
+    if next != .Some(EventRow { epoch: s.analysis.location.epoch, slot: s.analysis.location.event_slot ?? std.u64.MAX }) {
+        fail .Archive("Shift+Right skipped an event")
+    }
+    keypress(mut runner,mut s,91,true)?
+    for (id,kind,at) in [("loss",Incident.Confirmed,51u64),("recovered",Incident.Restored,63u64)] {
+        hit_control(mut runner,mut s,transport,id)?
+        if !s.analysis.location.log || s.analysis.location.epoch != at || s.analysis.location.incident != .Some(kind) {
+            fail .Archive("Visible event count did not open the matching row")
+        }
+        keypress(mut runner,mut s,91,true)?
+        if s.analysis.location != start { fail .Archive("Event count history failed") }
+    }
+    s.apply(.Markers)?; runner.invalidate(.Main); turn(mut runner,mut s)?; turn(mut runner,mut s)?
+    click(mut runner,mut s,752,818)?
+    if s.analysis.location.active().prn != 0 || s.analysis.location.event_slot.is_some() { fail .Archive("Hidden marker intercepted the timeline") }
+    keypress(mut runner,mut s,91,true)?
+    if s.analysis.location != start || s.prefs.hide_events != .Some(true) { fail .Archive("Hidden marker history failed") }
     hit_control(mut runner,mut s,transport,"events")?
     let log = s.analysis.location
     if !log.log || log.epoch != start.epoch { fail .Archive("Event log moved the replay") }
@@ -530,6 +590,7 @@ priv fn probe_events(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
     }
     keypress(mut runner,mut s,ui.engine.HOST_KEY_LEFT.to_i64())?
     if s.analysis.location.event_slot != .Some(1) { fail .Archive("Reverse event traversal failed") }
+    s.apply(.Markers)?
     s.analysis.location = start; s.analysis.seek(start.epoch)?
     runner.invalidate(.Main); turn(mut runner,mut s)?; turn(mut runner,mut s)?
     click(mut runner,mut s,752,818)?
@@ -559,6 +620,7 @@ pub fn probe(mut s: Desk, args: [str])
     for _ in 0..3u64 { turn(mut runner,mut s)? }
     probe_docks(mut runner,mut s)?
     probe_palette(mut runner,mut s)?
+    probe_timeline(mut runner,mut s)?
     if s.analysis.current.example == .Some(.Demo) { probe_events(mut runner,mut s)? }
     probe_grid(mut runner,mut s)?
     probe_profiles(mut runner,mut s)?

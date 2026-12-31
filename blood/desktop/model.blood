@@ -39,6 +39,7 @@ pub struct Location {
     @std.Json(omit_empty) incident: Option<Incident> = .None,
     @std.Json(omit_empty) event_slot: Option<u64> = .None,
     @std.Json(omit_empty) event_page: Option<u64> = .None,
+    @std.Json(omit_empty) timeline: Option<RailMetric> = .None,
 }
 
 pub fn Location.active(l: Location) -> Pane { l.panes.at(l.side) }
@@ -58,6 +59,7 @@ pub struct Layout {
 pub struct Preferences {
     zh: bool = true, dark: bool = true, classic: bool = false, accent: u64 = 0,
     reduced: bool = false, resume: bool = true, left: bool = true, right: bool = true,
+    @std.Json(omit_empty) hide_events: Option<bool> = .None,
     left_width: f32 = 232.0, right_width: f32 = 260.0,
     last: i64 = 0, checkpoints: Vec<Checkpoint> = [], info: Vec<library.RecordInfo> = [],
     presets: Vec<library.Preset> = [], layouts: Vec<Layout> = [],
@@ -104,6 +106,7 @@ pub struct Analysis {
     pinned: Option<receiver.Epoch> = .None,
     location: Location = Location {}, back: Vec<Location> = [], ahead: Vec<Location> = [],
     hover: Option<Hover> = .None, grid_drag: Option<GridDrag> = .None,
+    scrub: Option<Scrub> = .None,
     playing: bool = false, follow: bool = false, speed: u64 = 1,
     played_ns: u64 = 0, play_sample: u64 = 0,
     scans: Vec<ScanCache> = [],
@@ -117,6 +120,7 @@ pub fn Analysis.length(a: Analysis) -> u64 { a.file.marks.len() }
 pub fn Analysis.last(a: Analysis) -> u64 { std.num.max(a.length(),1u64)-1 }
 pub fn Analysis.range(a: Analysis) -> (u64,u64) {
     let n = a.length()
+    if a.scrub is .Some(d) && d.end <= n { return (d.first,d.end) }
     let size = std.num.min(n,std.num.max(2u64,n/a.location.zoom))
     let lo = std.num.min(n-size,a.location.epoch-std.num.min(a.location.epoch,size/2))
     (lo,lo+size)

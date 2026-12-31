@@ -292,6 +292,7 @@ priv fn exercise(mut s: Desk, queue: std.sync.Channel<library.Run>, notices: std
     s.apply(.Side(0))?; s.apply(.Left)?; s.apply(.Right)?; s.apply(.LoadLayout(0))?
     if s.analysis.location != l || !s.prefs.left || !s.prefs.right { fail .Archive("Layout missed the active analysis pane") }
     s.apply(.Note("测量 · #4"))?; s.apply(.Annotate)?; s.apply(.Theme)?; s.apply(.Language)?
+    s.apply(.Timeline(.Strength))?; s.apply(.Markers)?
     let checkpoint = s.analysis.location
     let path = "${s.store.path}.csv"
     s.start_export(.Observations,path,tasks,cancel)?

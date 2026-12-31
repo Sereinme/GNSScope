@@ -10,7 +10,7 @@ pub enum Msg {
     SavePreset, LoadPreset(u64), PresetFile(PresetAction), SaveLayout, LoadLayout(u64), Export(library.Table), Reveal,
     Page(u64,Page), Satellite(u64,u64), Side(u64), Split, CompareSatellite, Back, Forward, Seek(u64), Step(i64),
     SortSatellites(u64,SatColumn), ScrollSatellites(u64,f32,u64),
-    Play, Speed, Follow, Reference, Pin, Zoom(bool), Fit, Events, EventFilter(Option<receiver.Kind>),
+    Play, Speed, Follow, Reference, Pin, Zoom(bool), Fit, Timeline(RailMetric), Scrub(Hover,bool), Markers, Events, EventFilter(Option<receiver.Kind>),
     NextEvent(bool), EventPage(Option<u64>), EventSatellite, Evidence(Incident), Review(EventRow), Locate(u64,u64), Experiment(Edit), Calculate, Publish(str), StopExport,
     Figure(FigureEdit), WriteFigure,
     BrowseRune, OpenRune(str), ImportRune(i64), DumpRune(i64,bool),
@@ -112,6 +112,14 @@ pub fn Analysis.tick(mut a: Analysis, now: u64, rate: f64) needs { std.sys.Fs } 
 pub fn Analysis.point(mut a: Analysis, h: Hover, commit: bool, rate: f64) needs { std.sys.Fs } fails { receiver.Error } {
     a.hover = .Some(h)
     if !commit || a.length() == 0 { return }
+    if a.scrub is .Some(d) {
+        defer a.scrub = .None
+        if d.fit { a.location.zoom = 1; a.hover = .None; return }
+        if h.rail > 0.0 && a.rail_event(h) is .Some(ev) { a.review(ev.row,true)?; return }
+        let at = a.index_at(h.x)
+        a.jump(at)?; a.hover = .None
+        return
+    }
     if h.kind == .Profile {
         if h.delay is .Some(pick) { a.select_delay(h.side,pick) }
         return
@@ -124,9 +132,8 @@ pub fn Analysis.point(mut a: Analysis, h: Hover, commit: bool, rate: f64) needs 
         a.location.side = h.side; a.hover = .None
         return
     }
-    a.location.side = h.side
     if h.kind == .Waterfall {
-        let p = a.location.active()
+        let p = a.location.panes.at(h.side)
         let b = analysis.band(a.file.marks,a.location.epoch,p.history_count(),rate)
         let .Some(index) = b.hit(a.file.marks,h.y.to_f64()) else { return }
         let .Some(i) = a.spectra.get(index) else { return }
@@ -134,17 +141,18 @@ pub fn Analysis.point(mut a: Analysis, h: Hover, commit: bool, rate: f64) needs 
         if n == 0 || n != a.fft_size(b) { return }
         p.frequency_bin = p.water_bin(n,h.x)
         a.jump(index)?
-        a.location.panes.set(h.side,p); a.hover = .None
+        a.location.side = h.side; a.location.panes.set(h.side,p); a.hover = .None
         return
     }
     if h.kind == .Power {
-        let p = a.location.active()
+        let p = a.location.panes.at(h.side)
         if a.current.spectrum.is_empty() { return }
+        a.location.side = h.side
         p.frequency_bin = p.water_bin(a.current.spectrum.len(),h.x)
         a.location.panes.set(h.side,p); return
     }
     let at = a.index_at(h.x)
-    a.jump(at)?
+    a.jump(at)?; a.location.side = h.side
 }
 
 pub fn Analysis.index_at(a: Analysis, x: f32) -> u64 {
@@ -173,7 +181,8 @@ pub fn bins(p: Pane, total: u64) -> (u64,u64) {
 pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
     let side = s.analysis.location.side
     let n = s.analysis.length()
-    if !(msg is .Pulse | .Point(_,_) | .Leave | .Resize(_,_) | .Grid(_,.Move(_)) | .Grid(_,.Cancel)) { s.error = ""; s.info = "" }
+    if !(msg is .Pulse | .Point(_,_) | .Leave | .Scrub(_,_) | .Resize(_,_) | .Grid(_,.Move(_)) | .Grid(_,.Cancel)) { s.error = ""; s.info = "" }
+    if !(msg is .Pulse | .Point(_,_) | .Scrub(_,_)) { s.analysis.scrub = .None }
     if !(msg is .Pulse | .Grid(_,.Move(_)) | .Grid(_,.Up(_))) { s.analysis.grid_drag = .None }
     if s.input.launch.is_some() && msg is .Set(_,_) | .Week(_) | .Reset | .Family(_) | .Clear | .Pick(_) { s.input.clear() }
     if s.input.launch.is_some() && msg is .Show(_) | .Settings | .Page(_,_) | .Draft | .Record(_) | .Example(_) { s.input.clear() }
@@ -328,6 +337,16 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
             s.analysis.location.zoom = if inward { std.num.min(current*2,std.num.max(1u64,std.num.min(4096u64,n/2))) } else { std.num.max(1u64,current/2) }
         },
         .Fit => s.analysis.location.zoom = 1,
+        .Scrub(h,fit) => {
+            let (first,end) = s.analysis.range()
+            s.analysis.scrub = .Some(Scrub { first, end, fit }); s.analysis.hover = .Some(h)
+            s.analysis.playing = false; s.analysis.follow = false
+        },
+        .Timeline(m) => { s.analysis.location.timeline = if m == .Locked { .None } else { .Some(m) }; s.analysis.hover = .None },
+        .Markers => {
+            s.prefs.hide_events = if s.prefs.hide_events == .Some(true) { .None } else { .Some(true) }
+            s.analysis.hover = .None; s.persist()?
+        },
         .Events => {
             s.analysis.remember()
             s.analysis.location.log = !s.analysis.location.log

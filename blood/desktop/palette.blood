@@ -157,6 +157,11 @@ pub fn Desk.palette(s: Desk) -> Palette {
         p.offer("Focus layout","专注布局","",.Focus)
         p.offer("Event log","事件日志","",.OpenLog,"events 事件表")
         p.offer("PDOP","PDOP","",.ShowPdop,"position dilution 定位精度因子")
+        for metric in [RailMetric.Locked,.Power,.Pdop,.Strength] {
+            let en = metric.caption(colors(Preferences { zh: false }))
+            let zh = metric.caption(cn)
+            p.offer("Timeline · $en","时间轴 · $zh","",.Timeline(metric))
+        }
         p.offer("Annotations","注释","",.Show(.Notes),"notes 标注")
         p.offer("Inspector","检查器","${mod}I",.Show(.Config),"configuration 配置")
         if s.analysis.file.phase == .Complete && !s.saving {
@@ -187,7 +192,7 @@ pub fn Desk.resolve_palette(mut s: Desk, move msg: Msg) -> Msg {
     let p = s.palette()
     let row = p.rows.remove(index) catch { _ => return .Pulse }
     s.panel = .Closed; s.command = ""; s.command_row = 0
-    if row.action is .Seek(_) | .Split | .Focus | .Show(.Config) | .Show(.Notes) | .Show(.Compare) | .Show(.Figure) | .LoadLayout(_) {
+    if row.action is .Seek(_) | .Split | .Focus | .Show(.Config) | .Show(.Notes) | .Show(.Compare) | .Show(.Figure) | .LoadLayout(_) | .Timeline(_) {
         s.editing = false
     }
     move row.action

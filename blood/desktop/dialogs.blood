@@ -47,6 +47,7 @@ pub fn settings_view(mut v: ui.View<Msg>, s: Desk, k: Ink) {
             }
         }
         preference_switch(mut v,k,"resume",k.t("Reopen the last analysis","启动时恢复上次分析"),s.prefs.resume,.Restore)
+        preference_switch(mut v,k,"events",k.t("Show event markers on the timeline","显示时间轴事件标记"),s.prefs.hide_events != .Some(true),.Markers)
         preference_switch(mut v,k,"motion",k.t("Reduce motion","减弱动态效果"),s.prefs.reduced,.Motion)
         line(mut v,k,"bottom")
         label(mut v,k.t("Local task library","本地任务库"),k.muted,12.0,ui.FACE_MEDIUM)

@@ -89,8 +89,8 @@ priv fn SatColumn.width(c: SatColumn, zh: bool) -> f32 {
 priv fn SatColumn.number(c: SatColumn, r: receiver.Row, h: LevelHistory) -> Option<f64> {
     match c {
         .Prn => .Some(r.prn.to_f64()),
-        .Strength => if r.reading() is .Some(v) && v.fields().cn0 { .Some(v.cn0) } else { .None },
-        .Doppler => r.doppler, .Range => r.range, .Sigma => r.sigma, .Residual => r.residual,
+        .Strength => if (r.state() is .Locked | .Weak) && r.reading() is .Some(v) && v.fields().cn0 && v.cn0.is_finite() { .Some(v.cn0) } else { .None },
+        .Doppler => if r.state() == .Locked { r.doppler } else { .None }, .Range => r.range, .Sigma => r.sigma, .Residual => r.residual,
         .Frames => .Some(r.frames.to_f64()), .Used => .Some(if r.used { 1.0 } else { 0.0 }),
         .Azimuth => if r.az is .Some(x) { .Some(x.rem_euclid(radio.TAU)/navigation.DEG) } else { .None },
         .Elevation => if r.el is .Some(x) { .Some(x/navigation.DEG) } else { .None },
@@ -111,6 +111,7 @@ priv fn SatColumn.number(c: SatColumn, r: receiver.Row, h: LevelHistory) -> Opti
 priv fn SatColumn.value(c: SatColumn, k: Ink, f: radio.Family, r: receiver.Row, h: LevelHistory) -> str {
     match c {
         .Prn => f.sv(r.prn), .State => state_name(k,r.state()), .Status => reason(k,r.status),
+        .Strength => if r.state() == .Weak && c.number(r,h) is .Some(v) { "${fmt(v,1)}*" } else { opt(c.number(r,h),1) },
         .Used => if r.used { "●" } else { "—" }, .Health => health(k,r.health),
         .Message | .Frames | .Week => opt(c.number(r,h),0),
         .Range | .Sigma => opt(c.number(r,h),2), .Residual => opt(c.number(r,h),3),
@@ -121,6 +122,7 @@ priv fn SatColumn.value(c: SatColumn, k: Ink, f: radio.Family, r: receiver.Row, 
 priv fn SatColumn.ink(c: SatColumn, k: Ink, r: receiver.Row) -> ui.Color {
     match c {
         .Prn => k.series(r.prn), .Used => if r.used { k.ok } else { k.faint },
+        .Strength => if r.state() == .Weak { k.amber } else { k.text },
         .State => if r.state() == .Locked { k.ok } else if r.state() is .Weak | .Trial { k.amber } else { k.faint },
         .Status => if r.range.is_some() { k.accent } else { k.faint },
         .Mean | .Peak | .Seen => k.sky, .Health | .Frames | .Message | .Residual | .Sigma => k.muted,

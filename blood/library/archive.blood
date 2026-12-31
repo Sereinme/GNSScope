@@ -76,6 +76,7 @@ pub struct Mark {
     traces: Option<Vec<Trace>> = .None,
     raw: Option<TrackFix> = .None, smoothed: Option<TrackFix> = .None, filtered: Option<TrackFix> = .None,
     selected: Option<navigation.Candidate> = .None, pdop: Option<f64> = .None,
+    rms_dbfs: Option<f64> = .None,
     pvt_due: Option<bool> = .None,
     saved_grids: Option<u64> = .None,
     // Two bytes per satellite (PRN, C/N0 in quarter dB-Hz).
@@ -103,7 +104,8 @@ pub fn Mark.level(m: Mark, prn: u64) -> Option<f64> {
 
 pub fn mark(e: receiver.Epoch) -> Mark {
     let m = Mark { sample: e.sample, offset: 0, size: 0, plain: 0, crc: 0, locked: e.locks,
-        ranges: e.ranges, frames: e.frames.len(), events: e.events.len(), gps: e.gps, scans: .Some(e.peaks.len()), pvt_due: e.pvt_due, example: e.example }
+        ranges: e.ranges, frames: e.frames.len(), events: e.events.len(), gps: e.gps, scans: .Some(e.peaks.len()),
+        pvt_due: e.pvt_due, example: e.example, rms_dbfs: e.rms_dbfs }
     let channels = L1Channels {}
     let l1 = false
     let stamps: Vec<Stamp> = []
@@ -238,6 +240,7 @@ priv fn upgrade(m: Mark, file: std.os.Fd) -> Mark needs { std.sys.Fs } fails { r
     let check = full.clone()
     check.traces = .None; check.raw = .None; check.smoothed = .None; check.filtered = .None
     check.selected = .None; check.pdop = .None; check.sky = .None
+    if m.rms_dbfs.is_none() { check.rms_dbfs = .None }
     if m.channels.is_none() { check.channels = .None }
     if m.scans.is_none() { check.gps = .None; check.scans = .None; check.stamps = .None }
     if m != check { fail .Archive("Invalid version one timeline at sample ${m.sample}") }
@@ -245,16 +248,17 @@ priv fn upgrade(m: Mark, file: std.os.Fd) -> Mark needs { std.sys.Fs } fails { r
 }
 
 // Early V2 imports predate the saved-grid bitmap. Later V2 records can
-// lack sky directions or individual L1 channel states. Rebuild only absent
+// lack sky directions, individual L1 channel states or IQ power. Rebuild only absent
 // columns without modifying disk.
 // An explicit null or a conflicting value still fails verification.
-priv fn upgrade_columns(m: Mark, file: std.os.Fd, grids: bool, sky: bool, channels: bool) -> Mark needs { std.sys.Fs } fails { receiver.Error } {
+priv fn upgrade_columns(m: Mark, file: std.os.Fd, grids: bool, sky: bool, channels: bool, power: bool) -> Mark needs { std.sys.Fs } fails { receiver.Error } {
     let full = mark(m.read(file)?)
     full.offset = m.offset; full.size = m.size; full.plain = m.plain; full.crc = m.crc
     let check = full.clone()
     if grids { check.saved_grids = .None }
     if sky { check.sky = .None }
     if channels { check.channels = .None }
+    if power { check.rms_dbfs = .None }
     if m != check { fail .Archive("Invalid historical timeline at sample ${m.sample}") }
     move full
 }
@@ -302,7 +306,8 @@ priv fn entry(raw: [u8], legacy: bool, run: Run, file: std.os.Fd, offset: u64, l
     if sky && (try std.json.Cursor.new(raw).field("sky")) is .Ok(_) { fail .Archive("Invalid sky track") }
     let channels = m.channels.is_none() && (run.config.family == .L1C || (run.config.family == .L1Ca && run.summary.history.is_some()))
     if channels && (try std.json.Cursor.new(raw).field("channels")) is .Ok(_) { fail .Archive("Invalid channel states") }
-    if grids || sky || channels { return upgrade_columns(m,file,grids,sky,channels)? }
+    let power = m.rms_dbfs.is_none() && (try std.json.Cursor.new(raw).field("rms_dbfs")) is .Err(_)
+    if grids || sky || channels || power { return upgrade_columns(m,file,grids,sky,channels,power)? }
     move m
 }
 
