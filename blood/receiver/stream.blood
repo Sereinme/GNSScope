@@ -109,12 +109,7 @@ priv fn Stream.search(mut s: Stream, end: u64, cancel: std.sync.Atomic<bool>) ne
     if cnav { selected.sort() }
     for i in selected { keys.push(s.channels[i].key) }
     if keys.is_empty() { return }
-    // Only the PCPS dwell needs a contiguous double-precision copy. The
-    // longer L5 verification and tracking windows read the same ADC buffer.
-    let dwell = if s.config.family == .L5 {
-        radio.expand(s.adc[start-s.base..start-s.base+s.config.search_samples()])
-    } else { [] }
-    let data = if !dwell.is_empty() { dwell.view_of() } else if s.input.is_empty() { s.input.view_of() }
+    let data = if s.input.is_empty() { s.input.view_of() }
         else { s.input[start-s.base..end-s.base] }
     let peaks: Vec<radio.Peak> = []
     let blind: Vec<radio.Key> = []
@@ -134,11 +129,12 @@ priv fn Stream.search(mut s: Stream, end: u64, cancel: std.sync.Atomic<bool>) ne
         }
     }
     let shared = if s.prefix.is_empty() { s.prefix.view_of() } else { s.prefix[start-s.base..end-s.base+1] }
-    let scans = acquire(s.config,start,data,blind,cancel,shared)
+    let scans = if s.config.family == .L5 {
+        acquire_l5(s.config,start,s.adc[start-s.base..end-s.base],blind,cancel)
+    } else { acquire(s.config,start,data,blind,cancel,shared) }
     for i in 0..scans.len() {
         peaks[slots[i]] = std.mem.replace(mut scans[i],radio.Peak { key: blind[i], sample: start })
     }
-    if s.config.family == .L5 { qualify_l5(s.config,s.adc[start-s.base..end-s.base],data,mut peaks,cancel) }
     for j in 0..peaks.len() {
         if cancel.load(.Relaxed) { break }
         let p = std.mem.replace(mut peaks[j],radio.Peak { key: keys[j], sample: start })
@@ -274,9 +270,9 @@ pub fn Stream.advance(mut s: Stream, fd: Option<std.os.Fd>, cancel: std.sync.Ato
         }
         read_block(file,s.config.layout,s.sample,mut s.raw,mut s.adc[used..length])?
     } else if s.config.integrals_only() {
+        let .Some(file) = fd else { fail .Read("Missing L2C recording") }
         grow(mut s.prefix,length+1)
-        s.generator.read(fd,s.config,s.sample,mut s.raw,mut s.prefix[used+1..length+1])?
-        extend_integral(mut s.prefix[used..length+1])
+        read_integral(file,s.config.layout,s.sample,mut s.raw,mut s.prefix[used..length+1])?
     } else {
         grow(mut s.input,length)
         s.generator.read(fd,s.config,s.sample,mut s.raw,mut s.input[used..length])?

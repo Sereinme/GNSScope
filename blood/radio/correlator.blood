@@ -156,8 +156,12 @@ priv fn native_dual(input: [Adc], values: [f64], code: [f64], initial: IQ, step:
         let before = prompt.add(early.mul(std.simd.f64x2.splat(values[k+4]-sign)))
         let after = prompt.add(late.mul(std.simd.f64x2.splat(values[k]-sign)))
         let i = pair(mixer.i,mixer.q); let q = pair(-mixer.q,mixer.i)
-        e = e.add(wipe(before,i,q)); p = p.add(wipe(prompt,i,q)); l = l.add(wipe(after,i,q))
-        d = d.add(wipe(sum.mul(std.simd.f64x2.splat(code[k])),i,q))
+        // Both prompt codes are signs. Rotate the shared chip sum once,
+        // then apply the Q5 and I5 signs before the ordered accumulations.
+        let center = wipe(sum,i,q)
+        e = e.add(wipe(before,i,q)); l = l.add(wipe(after,i,q))
+        p = p.add(center.mul(std.simd.f64x2.splat(sign)))
+        d = d.add(center.mul(std.simd.f64x2.splat(code[k])))
         // The two ADC rails sum exactly through 30,690 signed 16-bit samples.
         energy = energy.add(x.mul(x).add(y.mul(y)).add(z.mul(z)))
         mixer = mixer.mul(step)

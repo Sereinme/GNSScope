@@ -34,13 +34,6 @@ pub fn sample_count(data: [radio.IQ], sums: [radio.IQ]) -> u64 {
     sums.len()-1
 }
 
-// The first entry is the sum at the end of the retained overlap. Only
-// samples read since that point need integrating, irrespective of read size.
-pub fn extend_integral(mut values: [radio.IQ]) {
-    let acc = values[0]
-    for j in 1..values.len() { acc = acc.add(values[j]); values[j] = acc }
-}
-
 pub fn retain_integral(mut values: [radio.IQ], keep: u64) {
     let at = values.len()-1-keep
     if at == 0 { return }
@@ -65,16 +58,21 @@ test "zero IF overlaps rebase exactly and never include a previous block's unuse
         input.push(radio.IQ { i: if j%17 == 3 { -32768.0 } else { 32767.0 }, q: -32768.0 })
     }
     let sums = Vec.filled(517u64,radio.IQ {})
-    for j in 0..511u64 { sums[j+1] = input[j] }
-    extend_integral(mut sums[..512])
+    cm_prefix(input[..511],0.0,c.rate,mut sums)
     retain_integral(mut sums[..512],511)
     assert samples_from_integral(sums[..512]) == input[..511].to_vec()
+    let bytes: Vec<u8> = []
+    for z in input[511..] {
+        for value in [z.i,z.q] {
+            let word = value.to_i16().to_u16()
+            bytes.push((word&255).to_u8()); bytes.push((word>>8).to_u8())
+        }
+    }
     for keep in [0u64,1,29,172,511] {
         let copy = sums.clone()
         retain_integral(mut copy[..512],keep)
         assert copy[0] == radio.IQ {}
-        for k in 0..5u64 { copy[keep+k+1] = input[511+k] }
-        extend_integral(mut copy[keep..keep+6])
+        unpack_integral(.IQ16,bytes,0,mut copy[keep..keep+6])
         assert samples_from_integral(copy[..keep+6]) == input[511-keep..].to_vec()
         assert samples_from_integral(copy[keep+4..keep+6]) == [input[515]].to_vec()
     }

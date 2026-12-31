@@ -180,18 +180,17 @@ priv fn independent<T: radio.Sample>(c: Config, data: [T], candidate: radio.Peak
     true
 }
 
-pub fn qualify_l5(c: Config, iq: [radio.Adc], dwell: [radio.IQ], mut peaks: Vec<radio.Peak>, cancel: std.sync.Atomic<bool>) needs { std.tasks.Tasks } {
-    if peaks.is_empty() { return }
-    let keys: Vec<radio.Key> = []
-    let pending: [bool; 33] = [false; 33]
-    for p in peaks { pending[p.key.prn] = true }
-    // The selection limits lock attempts. Always measure the power of
-    // unselected codes as well, including on a single-channel retry.
-    let minimal = Config { grid_width: 0, ..c.clone() }
+// Schedule selected PRNs first. Other codes still contribute to the
+// interference floor on a single-channel retry, without plots or loops.
+fn acquire_l5(c: Config, sample: u64, iq: [radio.Adc], selected: [radio.Key],
+    cancel: std.sync.Atomic<bool>) -> Vec<radio.Peak> needs { std.tasks.Tasks } {
+    if selected.is_empty() || iq.len() < c.search_samples() { return [] }
+    let keys = selected.to_vec()
+    let pending: [bool; 64] = [false; 64]
+    for key in keys { pending[key.prn] = true }
     for prn in 1..=32u64 { if !pending[prn] { keys.push(radio.Key { part: .Q5, prn }) } }
-    let requested = peaks.len()
-    let sample = peaks[0].sample
-    if !keys.is_empty() { peaks.append_move(acquire(minimal,sample,dwell,keys,cancel)) }
+    let requested = selected.len()
+    let peaks = c.search_spec(sample).prepare(iq[..c.search_samples()]).scan(keys,c.parallel,cancel,pending)
     let strong = 0u64
     for j in 1..peaks.len() { if peaks[j].ratio > peaks[strong].ratio { strong = j } }
     let floor = c.threshold.max(0.01*peaks[strong].ratio)
@@ -205,6 +204,7 @@ pub fn qualify_l5(c: Config, iq: [radio.Adc], dwell: [radio.IQ], mut peaks: Vec<
         recover(c,iq,mut peaks,requested,strong,cancel)
     }
     peaks.truncate(requested)
+    move peaks
 }
 
 priv fn recover(c: Config, iq: [radio.Adc], mut peaks: Vec<radio.Peak>, requested: u64, strong: u64,
@@ -249,6 +249,37 @@ priv fn recover(c: Config, iq: [radio.Adc], mut peaks: Vec<radio.Peak>, requeste
         peaks[j].refined = p.refined
         peaks[j].secondary = p.secondary
         peaks[j].detected = true
+    }
+}
+
+test "Q5 interference peaks share ADC spectra without retaining an unrequested grid" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let n = 30690u64
+        let other = radio.Key { part: .Q5, prn: 3 }
+        let chosen = radio.Key { part: .Q5, prn: 28 }
+        let chips = other.code()
+        let adc = Vec.filled(2*n,radio.Adc {})
+        for j in 0..adc.len() {
+            let v = if chips[(j/3)%10230] < 0 { -32768i16 } else { 32767i16 }
+            adc[j].set_adc(v,(j%127).to_i16()-63)
+        }
+        let spec = radio.Search { rate: 30690000, period: n, width: 1000.0, step: 500.0,
+            threshold: 3.4, integrations: 2, sample: 821, columns: 97 }
+        let cancel = std.sync.Atomic.new(false)
+        let plots: [bool; 64] = [false; 64]
+        plots[chosen.prn] = true
+        let data = radio.expand(adc)
+        let reference = spec.prepare(data).find(chosen,cancel)
+        let hidden = radio.Search { columns: 0, ..spec.clone() }.prepare(data).find(other,cancel)
+        assert reference.grid.len() == 5*97 && hidden.grid.is_empty() && hidden.slice.is_empty()
+        assert hidden.detected && hidden.lag == 0 && hidden.frequency == 0.0 && hidden.ratio > reference.ratio
+        for limit in [0u64,3*n,5*n] {
+            let bank = spec.prepare_bounded(adc,limit)
+            for parallel in [false,true] {
+                let peaks = bank.scan([chosen,other],parallel,cancel,plots)
+                assert peaks.len() == 2 && peaks[0] == reference && peaks[1] == hidden
+            }
+        }
     }
 }
 

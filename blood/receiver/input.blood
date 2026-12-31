@@ -114,6 +114,16 @@ pub fn close_input(move handle: Option<std.os.Fd>) needs { std.sys.Fs } {
 @inline priv fn signed8(v: u8) -> i16 { v.to_i8().to_i16() }
 @inline priv fn signed16(a: u8, b: u8) -> i16 { (a.to_u16() | (b.to_u16()<<8)).to_i16() }
 
+@inline(always)
+priv fn pair_at<T: radio.Sample>(layout: Layout, bytes: [u8], i: u64, mut out: T) {
+    match layout {
+        .IQ8 => out.set_adc(signed8(bytes[i]),signed8(bytes[i+1])),
+        .LS4 => out.set_adc(signed8(bytes[i ^ 7]),signed8(bytes[(i+1) ^ 7])),
+        .IQ16 => out.set_adc(signed16(bytes[i],bytes[i+1]),signed16(bytes[i+2],bytes[i+3])),
+        _ => assert false,
+    }
+}
+
 // A read always owns exactly its destination range. Hoist format selection
 // out of the conversion loop and keep the previous overlap untouched.
 pub fn unpack<T: radio.Sample>(layout: Layout, bytes: [u8], mut output: [T], offset: u64 = 0) {
@@ -121,26 +131,18 @@ pub fn unpack<T: radio.Sample>(layout: Layout, bytes: [u8], mut output: [T], off
     assert offset+count*layout.bytes() <= bytes.len()
     assert if layout == .LS4 { bytes.len()%8 == 0 && offset%2 == 0 } else { offset == 0 }
     match layout {
-        .IQ8 => for k in 0..count {
-            output[k].set_adc(signed8(bytes[2*k]),signed8(bytes[2*k+1]))
-        },
-        .IQ16 => for k in 0..count {
-            output[k].set_adc(signed16(bytes[4*k],bytes[4*k+1]),signed16(bytes[4*k+2],bytes[4*k+3]))
-        },
+        .IQ8 => for k in 0..count { pair_at(.IQ8,bytes,2*k,mut output[k]) },
+        .IQ16 => for k in 0..count { pair_at(.IQ16,bytes,4*k,mut output[k]) },
         .Real8 => for k in 0..count { output[k].set_adc(signed8(bytes[k]),0) },
         .Real16 => for k in 0..count { output[k].set_adc(signed16(bytes[2*k],bytes[2*k+1]),0) },
-        .LS4 => for k in 0..count {
-            let i = offset+2*k
-            output[k].set_adc(signed8(bytes[i ^ 7]),signed8(bytes[(i+1) ^ 7]))
-        },
+        .LS4 => for k in 0..count { pair_at(.LS4,bytes,offset+2*k,mut output[k]) },
     }
 }
 
 // Accumulated bytes are bounded by the receiver's read quantum. Reuse the
 // allocation on each read, even when the OS returns a short fragment.
-pub fn read_block<T: radio.Sample>(fd: std.os.Fd, layout: Layout, start: u64,
-    mut raw: std.bytes.Bytes, mut samples: [T]) needs { std.sys.Fs } fails { Error } {
-    let count = samples.len()
+priv fn read_bytes(fd: std.os.Fd, layout: Layout, start: u64, count: u64,
+    mut raw: std.bytes.Bytes) -> u64 needs { std.sys.Fs } fails { Error } {
     let size = layout.bytes()
     let end = (start+count)*size
     let from = if layout == .LS4 { (start*size/8)*8 } else { start*size }
@@ -151,5 +153,43 @@ pub fn read_block<T: radio.Sample>(fd: std.os.Fd, layout: Layout, start: u64,
         let got = std.sys.Fs.read_at(fd,pos,through-pos,mut raw) catch { _ => fail .Read("IQ read failed at byte $pos") }
         if got == 0 { fail .Read("Unexpected end of recording at byte $pos") }
     }
-    unpack(layout,raw.view_of(),mut samples,start*size-from)
+    start*size-from
+}
+
+pub fn read_block<T: radio.Sample>(fd: std.os.Fd, layout: Layout, start: u64,
+    mut raw: std.bytes.Bytes, mut samples: [T]) needs { std.sys.Fs } fails { Error } {
+    let offset = read_bytes(fd,layout,start,samples.len(),mut raw)?
+    unpack(layout,raw.view_of(),mut samples,offset)
+}
+
+// Zero-IF CM/CL tracking consumes only differences of the accumulated
+// samples. Decode each pair into the running total to avoid a second pass.
+@inline(always)
+priv fn add_pairs(layout: Layout, bytes: [u8], offset: u64, mut values: [radio.IQ]) {
+    let count = values.len()-1
+    let stride = layout.bytes()
+    assert offset+count*stride <= bytes.len()
+    assert if layout == .LS4 { bytes.len()%8 == 0 && offset%2 == 0 } else { offset == 0 }
+    let acc = values[0]
+    for k in 0..count {
+        let z = radio.IQ {}
+        pair_at(layout,bytes,offset+k*stride,mut z)
+        acc = acc.add(z)
+        values[k+1] = acc
+    }
+}
+
+fn unpack_integral(layout: Layout, bytes: [u8], offset: u64, mut values: [radio.IQ]) {
+    match layout {
+        .IQ8 => add_pairs(.IQ8,bytes,offset,mut values),
+        .IQ16 => add_pairs(.IQ16,bytes,offset,mut values),
+        .LS4 => add_pairs(.LS4,bytes,offset,mut values),
+        _ => assert false,
+    }
+}
+
+fn read_integral(fd: std.os.Fd, layout: Layout, start: u64,
+    mut raw: std.bytes.Bytes, mut values: [radio.IQ]) needs { std.sys.Fs } fails { Error } {
+    let offset = read_bytes(fd,layout,start,values.len()-1,mut raw)?
+    unpack_integral(layout,raw.view_of(),offset,mut values)
 }

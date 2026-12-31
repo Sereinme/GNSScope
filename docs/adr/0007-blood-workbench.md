@@ -48,6 +48,10 @@ Three constraints shaped the split. First, a receiver comparison needs independe
 
 Acquisition shares input transforms for the fractional Doppler offsets. Integer frequency shifts rotate the spectrum. A 128 MiB limit applies to the spectral cache. Overflow rows are regenerated from retained samples, so the limit does not change the search grid. The [double-precision FFT](../../blood/radio/fft.blood) handles native grids with coprime axes and other lengths with mixed radices or Bluestein. Peak decisions use all lags even when the display grid is reduced or disabled.
 
+Two high-rate inputs use different representations within that bounded window. At zero IF, [L2C](../../blood/receiver/l2c.blood) with a dwell of at least 40 ms can form both CM and CL slots by subtracting cumulative sums. The reader decodes signed pairs directly into double-precision sums, rebases the retained overlap at each read and recovers individual samples for the last millisecond of IQ diagnostics. Shorter dwells, CM preview and measured profiles retain the original samples.
+
+[L5](../../blood/receiver/l5_search.blood) stores each signed integer pair exactly in two binary32 values and widens them before arithmetic. In a receiver run, Q5 acquisition shares the same input spectra across 32 PRNs. A selection limits the diagnostic grids and tracking candidates. Unselected satellites still contribute to the interference check, including when a single weak satellite needs reacquisition.
+
 Each satellite owns its carrier, code, lock segment and decoder state. Workers process satellites independently. The two L1C components stay together so pilot guidance can apply only to the same satellite. The coordinator merges rows by PRN and orders events, frames and symbols by sample time. The PVT filter advances serially. A partial final interval can carry a previous tracking reading. Its IQ statistics use only the new samples, and `pvt_due` distinguishes a tracking snapshot from a failed solution attempt.
 
 | Input | Tracking and navigation | Admission rule |

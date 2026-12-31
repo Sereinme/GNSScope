@@ -41,7 +41,7 @@ pub fn Channel.seed(mut ch: Channel, c: Config, data: [radio.IQ], p: radio.Peak,
     if c.q5_clock() && !ch.acquired { ch.due = p.sample+c.rate }
     if ch.acquired { ch.state = .Reacquiring; ch.mark(decision,.Search,.None) }
     if !p.detected { return }
-    assert !data.is_empty() || (p.key.part == .Cm && p.refined.is_some())
+    assert !data.is_empty() || ((p.key.part is .Cm | .Q5) && p.refined.is_some())
     // A rejected candidate never established a continuous tracking arc.
     ch.segment = if c.component_bank() || c.family == .L2C { ch.confirmed+1 } else { ch.segment+1 }
     ch.tracker = .Some(Loop.new(p,c,data))

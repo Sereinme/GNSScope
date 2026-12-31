@@ -59,18 +59,23 @@ priv fn slots(c: Config, data: [radio.IQ], shared: [radio.IQ]) -> Vec<radio.IQ> 
     move out
 }
 
-pub fn acquire(c: Config, sample: u64, data: [radio.IQ], keys: [radio.Key], cancel: std.sync.Atomic<bool>,
-    shared: [radio.IQ] = []) -> Vec<radio.Peak> needs { std.tasks.Tasks } {
-    let length = sample_count(data,shared)
-    if length < c.search_samples() || keys.len() == 0 { return [] }
-    assert !data.is_empty() || c.integrals_only()
+fn Config.search_spec(c: Config, sample: u64) -> radio.Search {
     let l2 = c.family == .L2C
     let rate = if l2 { 1023000u64 } else { c.rate }
     let ms = c.family.data(1).ms()
     let period = ms*(rate/1000)
-    let spec = radio.Search { rate, period, sample, integrations: c.dwell_ms/ms,
+    radio.Search { rate, period, sample, integrations: c.dwell_ms/ms,
         linear: c.family == .B1I || c.family == .L1C, center: if l2 { 0.0 } else { c.intermediate },
         width: c.search_hz, step: c.step_hz, threshold: c.threshold, columns: c.grid_width, real_input: c.layout is .Real8 | .Real16 }
+}
+
+pub fn acquire(c: Config, sample: u64, data: [radio.IQ], keys: [radio.Key], cancel: std.sync.Atomic<bool>,
+    shared: [radio.IQ] = []) -> Vec<radio.Peak> needs { std.tasks.Tasks } {
+    let length = sample_count(data,shared)
+    if length < c.search_samples() || keys.is_empty() { return [] }
+    assert !data.is_empty() || c.integrals_only()
+    let l2 = c.family == .L2C
+    let spec = c.search_spec(sample)
     let bank = if l2 { spec.prepare(slots(c,data,shared)) } else { spec.prepare(data) }
     let results = bank.scan(keys,c.parallel,cancel)
     if l2 {

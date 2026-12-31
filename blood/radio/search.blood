@@ -86,14 +86,14 @@ pub struct Bank {
     priv offsets: Vec<f64>, priv raw: Vec<IQ>, priv pad: u64,
 }
 
-pub fn Search.prepare(s: Search, data: [IQ]) -> Bank {
+pub fn Search.prepare<T: Sample>(s: Search, data: [T]) -> Bank {
     s.prepare_bounded(data,8388608)
 }
 
-@inline priv fn spectrum(plan: Fourier, input: [IQ], delta: IQ, mut samples: [IQ], mut out: [IQ]) {
+@inline priv fn spectrum<T: Sample>(plan: Fourier, input: [T], delta: IQ, mut samples: [IQ], mut out: [IQ]) {
     let mixer = IQ { i: 1.0 }
     for k in 0..plan.n {
-        samples[k] = input[k].mul(mixer)
+        samples[k] = input[k].iq().mul(mixer)
         mixer = mixer.mul(delta)
     }
     plan.transform(samples,mut out,false)
@@ -102,7 +102,7 @@ pub fn Search.prepare(s: Search, data: [IQ]) -> Bank {
 // A non-divisor Doppler step can give each row a different fractional
 // frequency. Cache whole sets up to 128 MiB, then regenerate the remaining
 // spectra from the same bounded acquisition window, in the original order.
-pub fn Search.prepare_bounded(s: Search, data: [IQ], capacity: u64) -> Bank {
+pub fn Search.prepare_bounded<T: Sample>(s: Search, data: [T], capacity: u64) -> Bank {
     let n = if s.linear { 2*s.period } else { s.period }
     assert data.len() >= (s.integrations-1)*s.period+n
     let bins = (s.width/s.step).floor().to_u64()
@@ -129,7 +129,7 @@ pub fn Search.prepare_bounded(s: Search, data: [IQ], capacity: u64) -> Bank {
         if idx != offsets.len() { continue }
         offsets.push(offset)
         if (idx+1)*s.integrations*(n+2*pad) > capacity {
-            if raw.is_empty() { raw = data[..(s.integrations-1)*s.period+n].to_vec() }
+            if raw.is_empty() { raw = expand(data[..(s.integrations-1)*s.period+n]) }
             continue
         }
         let phase = -TAU*(s.center+offset)/s.rate.to_f64()
@@ -204,17 +204,13 @@ test "bucket maxima use the exact lag partition and preserve the earliest equal 
     }
 }
 
-pub fn Bank.find(b: Bank, key: Key, cancel: std.sync.Atomic<bool>) -> Peak {
+pub fn Bank.find(b: Bank, key: Key, cancel: std.sync.Atomic<bool>, plot: bool = true) -> Peak {
     let n = b.plan.n
     let period = b.spec.period
     let wave = key.wave()
     let work = Vec.filled(n, IQ {})
     let code = Vec.filled(n, IQ {})
-    let power = Vec.filled(period, 0.0f64)
-    let row_power = Vec.filled(if b.plan.native_grid() && n == period { n } else { 0u64 },0.0f64)
-    let result = Vec.filled(n, IQ {})
-    let scratch = Vec.filled(if b.raw.is_empty() { 0u64 } else { n },IQ {})
-    let columns = std.num.min(period,b.spec.columns)
+    let columns = if plot { std.num.min(period,b.spec.columns) } else { 0u64 }
     let rows = b.indices.len()
     let best = Peak { key, sample: b.spec.sample, period, rows, columns,
         first_hz: -b.bins.to_f64()*b.spec.step, step: b.spec.step, grid: Vec.filled(columns*rows, 0.0) }
@@ -228,6 +224,12 @@ pub fn Bank.find(b: Bank, key: Key, cancel: std.sync.Atomic<bool>) -> Peak {
         ordered = std.mem.take(mut work)
         if !b.raw.is_empty() { work = Vec.filled(n,IQ {}) }
     }
+    // When every row can use the ordered code, recycle the natural-order
+    // spectrum for the inverse transform. Mixed cache hits need both orders.
+    let result = if !ordered.is_empty() && b.raw.is_empty() { std.mem.take(mut code) } else { Vec.filled(n,IQ {}) }
+    let scratch = Vec.filled(if b.raw.is_empty() { 0u64 } else { n },IQ {})
+    let power = Vec.filled(period, 0.0f64)
+    let row_power = Vec.filled(if b.plan.native_grid() && n == period { n } else { 0u64 },0.0f64)
     let chip = (period+key.part.chips()-1)/key.part.chips()
     let strongest = 0.0f64
     let row_maxima = Vec.with_capacity<f64>(if key.part == .Ca { rows } else { 0u64 })
@@ -308,11 +310,14 @@ pub fn Bank.find(b: Bank, key: Key, cancel: std.sync.Atomic<bool>) -> Peak {
     move best
 }
 
-pub fn Bank.scan(b: Bank, keys: [Key], parallel: bool, cancel: std.sync.Atomic<bool>) -> Vec<Peak> needs { std.tasks.Tasks } {
+// The optional PRN mask controls only plot storage. All keys compete at
+// full resolution using exactly the same input spectra.
+pub fn Bank.scan(b: Bank, keys: [Key], parallel: bool, cancel: std.sync.Atomic<bool>,
+    plots: [bool; 64] = [true; 64]) -> Vec<Peak> needs { std.tasks.Tasks } {
     if parallel && keys.len() > 1 {
-        return std.tasks.par_map(keys) { key => b.find(key, cancel) }
+        return std.tasks.par_map(keys) { key => b.find(key,cancel,plots[key.prn]) }
     }
     let results: Vec<Peak> = []
-    for key in keys { results.push(b.find(key, cancel)) }
+    for key in keys { results.push(b.find(key,cancel,plots[key.prn])) }
     move results
 }

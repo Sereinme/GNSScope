@@ -20,7 +20,7 @@ pub struct IQ { i: f64 = 0.0, q: f64 = 0.0 }
 // across every satellite and Doppler bin in a scan. Neither direction
 // scales by 1/N, matching the receiver's correlation-power convention.
 priv struct Stage {
-    radix: u64, span: u64, twiddle: Vec<IQ>, kernel: Vec<IQ>,
+    radix: u64, span: u64, twiddle: Vec<IQ>, kernel: Vec<simd<f64,2>>,
 }
 
 pub struct Fourier {
@@ -74,9 +74,12 @@ priv fn smooth(n: u64) -> Fourier {
                     }
                 }
             }
-            let kernel = Vec.with_capacity<IQ>(radix * radix)
-            for y in 0..radix {
-                for x in 0..radix { kernel.push(phasor(-TAU * ((x*y) % radix).to_f64() / radix.to_f64())) }
+            // Only paired odd stages read the kernel. Load both coefficients
+            // together and derive the second half of the outputs by symmetry.
+            let rows = if paired { radix/2+1 } else { 0u64 }
+            let kernel = Vec.with_capacity<simd<f64,2>>(rows*radix)
+            for y in 0..rows {
+                for x in 0..radix { kernel.push(phasor(-TAU * ((x*y) % radix).to_f64() / radix.to_f64()).lanes()) }
             }
             plan.order = move order
             plan.stages.push(Stage { radix, span, twiddle: move twiddle, kernel: move kernel })
@@ -114,13 +117,13 @@ pub fn Fourier.new(n: u64) -> Fourier {
 // supplies the unfused reference for the two optimized butterflies.
 @inline(always)
 @overflow(wrap)
-priv fn odd_outputs(mut buf: [IQ], a: u64, m: u64, r: u64, x: IQ, tmp: [IQ], kernel: [IQ]) {
+priv fn odd_outputs(mut buf: [IQ], a: u64, m: u64, r: u64, x: IQ, tmp: [IQ], kernel: [simd<f64,2>]) {
     for l in 1..=r/2 {
         let c = x
         let s = IQ {}
         let row = kernel[l*r..(l+1)*r]
         for j in 1..=r/2 {
-            let w = row[j]
+            let w = unpack(row[j])
             c = c.add(tmp[j].scale(w.i))
             s = s.add(tmp[r-j].scale(w.q))
         }
@@ -139,7 +142,7 @@ priv fn odd_outputs(mut buf: [IQ], a: u64, m: u64, r: u64, x: IQ, tmp: [IQ], ker
 // Preserve the order of each lane, rounding once per multiply-add.
 @inline(always)
 @overflow(wrap)
-priv fn odd_five(mut buf: [IQ], a: u64, m: u64, r: u64, x: IQ, tmp: [IQ], kernel: [IQ]) {
+priv fn odd_five(mut buf: [IQ], a: u64, m: u64, r: u64, x: IQ, tmp: [IQ], kernel: [simd<f64,2>]) {
     assert (r == 11 || r == 31) && tmp.len() >= r && kernel.len() >= r*(r/2+1)
     for i in 0..r/10 {
         let l = 1+5*i
@@ -148,16 +151,17 @@ priv fn odd_five(mut buf: [IQ], a: u64, m: u64, r: u64, x: IQ, tmp: [IQ], kernel
         let s0 = std.simd.f64x2.splat(0.0); let s1 = s0; let s2 = s0; let s3 = s0; let s4 = s0
         for j in 1..=r/2 {
             let u = tmp[j].lanes(); let v = tmp[r-j].lanes()
-            c0 = u.fma(std.simd.f64x2.splat(p[j].i),c0)
-            s0 = v.fma(std.simd.f64x2.splat(p[j].q),s0)
-            c1 = u.fma(std.simd.f64x2.splat(p[j+r].i),c1)
-            s1 = v.fma(std.simd.f64x2.splat(p[j+r].q),s1)
-            c2 = u.fma(std.simd.f64x2.splat(p[j+2*r].i),c2)
-            s2 = v.fma(std.simd.f64x2.splat(p[j+2*r].q),s2)
-            c3 = u.fma(std.simd.f64x2.splat(p[j+3*r].i),c3)
-            s3 = v.fma(std.simd.f64x2.splat(p[j+3*r].q),s3)
-            c4 = u.fma(std.simd.f64x2.splat(p[j+4*r].i),c4)
-            s4 = v.fma(std.simd.f64x2.splat(p[j+4*r].q),s4)
+            let a0 = p[j]; let a1 = p[j+r]; let a2 = p[j+2*r]; let a3 = p[j+3*r]; let a4 = p[j+4*r]
+            c0 = u.fma(std.simd.f64x2.splat(a0.lane(0)),c0)
+            s0 = v.fma(std.simd.f64x2.splat(a0.lane(1)),s0)
+            c1 = u.fma(std.simd.f64x2.splat(a1.lane(0)),c1)
+            s1 = v.fma(std.simd.f64x2.splat(a1.lane(1)),s1)
+            c2 = u.fma(std.simd.f64x2.splat(a2.lane(0)),c2)
+            s2 = v.fma(std.simd.f64x2.splat(a2.lane(1)),s2)
+            c3 = u.fma(std.simd.f64x2.splat(a3.lane(0)),c3)
+            s3 = v.fma(std.simd.f64x2.splat(a3.lane(1)),s3)
+            c4 = u.fma(std.simd.f64x2.splat(a4.lane(0)),c4)
+            s4 = v.fma(std.simd.f64x2.splat(a4.lane(1)),s4)
         }
         buf[a+l*m] = unpack(c0.add(s0)); buf[a+(r-l)*m] = unpack(c0.sub(s0))
         buf[a+(l+1)*m] = unpack(c1.add(s1)); buf[a+(r-1-l)*m] = unpack(c1.sub(s1))

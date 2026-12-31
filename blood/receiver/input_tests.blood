@@ -47,6 +47,27 @@ test "L5 capture storage preserves both rails of every signed 16-bit value and p
     }
 }
 
+test "CM integral matches signed ADC pairs at every packed start and end" {
+    let bytes: Vec<u8> = []
+    for j in 0..8192u64 { bytes.push(((j*137+j/3)%256).to_u8()) }
+    let origin = radio.IQ { i: 32768.0*600000.0, q: -600000.0*32768.0 }
+    for layout in [Layout.IQ8,.LS4,.IQ16] {
+        let n = bytes.len()/layout.bytes()
+        let raw = Vec.filled(n,radio.IQ {})
+        unpack(layout,bytes,mut raw)
+        for start in 0..4u64 {
+            for tail in 0..4u64 {
+                let len = n-start-tail
+                let input = if layout == .LS4 { bytes.view_of() } else { bytes[start*layout.bytes()..] }
+                let offset = if layout == .LS4 { start*2 } else { 0u64 }
+                let sums = Vec.filled(len+1,origin)
+                unpack_integral(layout,input,offset,mut sums)
+                assert sums[0] == origin && samples_from_integral(sums) == raw[start..n-tail].to_vec()
+            }
+        }
+    }
+}
+
 test "L5 health always waits for MT10" {
     assert !navigation.Policy.Strict.permits(.Some(false),.Some(true))
     assert !navigation.Policy.Research.permits(.None,.None)

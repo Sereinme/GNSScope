@@ -145,7 +145,8 @@ def exercise(binary, root, deterministic):
         path = root / (name+'.iq')
         simulate(path, sources, noise=0 if name in ('silence', 'unselected') else 5)
         digest = hashlib.sha256(path.read_bytes()).digest()
-        options = ['L5', path, '--prns', prns, '--interval-ms', '200', '--no-grid']
+        base = ['L5', path, '--prns', prns, '--interval-ms', '200']
+        options = [*base, '--no-grid']
         out = subprocess.check_output([binary, '--jsonl', *options], env=env, timeout=180)
         if deterministic or name == 'cochannel':
             serial = subprocess.check_output([binary, '--jsonl', *options, '--chunk-ms', '17', '--serial'],
@@ -187,6 +188,19 @@ def exercise(binary, root, deterministic):
                     and float(row['recovered_ratio']) == original['recovered_ratio'] and row['cancelled_source'] == '3', name)
         if name == 'single':
             require(peaks[28] == original, 'selecting a single satellite defeated interference checks')
+        if name in ('cochannel', 'single', 'unselected'):
+            # All 32 codes contribute to the floor even when only G28 can
+            # acquire. Enabling plots must change only the diagnostic arrays.
+            plotted = subprocess.check_output([binary, '--jsonl', *base], env=env, timeout=180)
+            frames = list(map(json.loads, plotted.splitlines()))
+            for frame in frames:
+                require(frame['spectrum'], (name, 'missing spectrum'))
+                frame['spectrum'] = []
+                for peak in frame['peaks']:
+                    require(peak['columns'] == 128 and len(peak['grid']) == 128*peak['rows'] and
+                            len(peak['slice']) == 65, (name, 'incomplete PCPS grid', peak['key']))
+                    peak.update(grid=[], slice=[], columns=0)
+            require(frames == [first, final], (name, 'plotting changed interference checks or tracking'))
         require(digest == hashlib.sha256(path.read_bytes()).digest(), 'changed IQ')
         path.unlink()
         summary.append(dict(case=name, locked=sorted(locked), recovered=[k for k,p in peaks.items() if p['cancelled_source']]))

@@ -110,6 +110,49 @@ def check_generated(case, stream):
                 symbols=len(symbols), first_fix_s=None, events=Counter(e['kind'] for e in events))
 
 
+def check_cm_reads(call, case, root):
+    """Compare streaming integrals with the full-IQ profile path across partial LS4 words."""
+    # Insert one sample per ms so that 17 ms reads start on all four IQ
+    # positions in a packed word. Keep a four-sample, nonzero publication tail.
+    source = Path(case.path).read_bytes()[:-2]
+    stride = 2 * (case.rate // 1000)
+    data = b''.join(source[i:i+stride] + source[i+stride-2:i+stride] for i in range(0, len(source), stride))
+    data += bytes.fromhex('807f 00ff 0102 ff80')
+    rate = case.rate + 1000
+    iq = root/'CM.dat'
+    iq.write_bytes(data)
+    packed = root/'packed.LS4'
+    words = bytearray(len(data))
+    for i in range(8):
+        words[i::8] = data[7-i::8]
+    packed.write_bytes(words)
+    packed.with_suffix('.ini').write_text('#LS4 config file\n[config]\nOP_MODE=LS4\nCHN=1\nQUA=8\nQUAN_A=8\n'
+        f'SFT=16\nSMP_OFFSET=0\nBW_DIV_A=1\nSMP={rate}\n[channel A]\nCFA=1227600000\nBUF_SIZE_A=1\n')
+    wide = root/'CM16.dat'
+    # Scale signed IQ by 256 and include both 16-bit rails in the short tail.
+    padded = bytearray(len(data)*2)
+    padded[1::2] = data
+    padded[-16:-12] = struct.pack('<hh', -32768, 32767)
+    wide.write_bytes(padded)
+    expected = None
+    for path, layout in ((iq, 'iq8'), (packed, 'ls4'), (wide, 'iq16')):
+        args = ['--jsonl', 'L2C', path, '--rate', rate, '--layout', layout, '--prns', case.prns,
+                '--interval-ms', 80, '--width', 100]
+        stream = call(*args, '--chunk-ms', 17)
+        require(stream == call(*args, '--serial', '--chunk-ms', 59, threads=1), (layout, 'CM block overlap'))
+        if layout == 'iq8':
+            expected = stream
+        if layout == 'ls4':
+            require(stream == expected, 'packed CM file clock or samples changed')
+        reference = list(map(json.loads, call(*args, '--profile', '--chunk-ms', 37).splitlines()))
+        require(reference[-1]['locks'] == 1 and reference[-1]['iq']['samples'] == 4 and
+                reference[-1]['rows'][0]['data']['profile'], (layout, 'CM reference lock or tail'))
+        for epoch in reference:
+            for row in epoch['rows']:
+                row['data'].update(profile=[], profile_step=0)
+        require(list(map(json.loads, stream.splitlines())) == reference, (layout, 'CM integral differs from IQ'))
+
+
 def check_csv(run, epoch, tables):
     cfg = run['config']
     selected = epoch['candidates']['selected']
@@ -338,6 +381,7 @@ def main():
         qa.mkdir(exist_ok=True, parents=True)
         with tempfile.TemporaryDirectory(dir=qa, prefix='blood-iq-') as tmp:
             cases = generated(Path(tmp), call('--component-codes'))
+            check_cm_reads(call, cases['L2C'], Path(tmp))
             baseline = {}
             for key, case in cases.items():
                 raw = call(*case.args())
