@@ -162,7 +162,16 @@ pub fn mark(e: receiver.Epoch) -> Mark {
     move m
 }
 
-pub struct Replay { folder: str, marks: Vec<Mark> = [], total: u64 = 0, phase: Phase, id: i64 }
+// Only the fixed, 120-publication example owns its source records in memory.
+// File-backed replays always go through the checked archive reader below.
+pub const PREVIEW: i64 = -1
+pub struct Replay {
+    folder: str, marks: Vec<Mark> = [], total: u64 = 0, phase: Phase, id: i64,
+    demonstration: Vec<receiver.Epoch> = [],
+}
+
+pub fn Replay.archived(r: Replay) -> bool { r.id > 0 && r.phase == .Complete }
+pub fn Run.archived(r: Run) -> bool { r.id > 0 && r.phase == .Complete }
 
 pub fn Replay.nearest(r: Replay, sample: u64) -> u64 {
     let hi = r.marks.len()
@@ -213,11 +222,16 @@ pub fn Mark.checked(m: Mark, fd: std.os.Fd, total: u64, mut digest: std.crypto.S
 }
 
 pub fn Replay.open(r: Replay) -> std.os.Fd needs { std.sys.Fs } fails { receiver.Error } {
+    if r.id == PREVIEW { fail .Invalid("A preview has no archive") }
     std.sys.Fs.open("${r.folder}/records",.ReadNonBlockNoFollow) catch { _ => fail .Archive("Cannot read run ${r.id} records") }
 }
 
 pub fn Replay.load(r: Replay, index: u64) -> receiver.Epoch needs { std.sys.Fs } fails { receiver.Error } {
     if index >= r.marks.len() { fail .Invalid("Epoch outside the run") }
+    if r.id == PREVIEW {
+        if index >= r.demonstration.len() { fail .Invalid("Preview frame unavailable") }
+        return r.demonstration[index].clone()
+    }
     let fd = r.open()?
     defer std.sys.Fs.close_quiet(move fd)
     r.marks[index].read(fd)?
@@ -412,19 +426,23 @@ pub fn Writer.append(mut w: Writer, records: std.os.Fd, index: std.os.Fd, e: rec
     if line.len() > 1048577 { fail .Archive("Index entry exceeds archive limit") }
     write(records,w.buf)?
     write(index,line)?
-    w.summary.samples = m.sample
-    w.summary.total = e.total
-    w.summary.epochs += 1
-    w.summary.frames += m.frames
-    w.summary.ranges += m.ranges
-    w.summary.used += m.used
+    w.summary.observe(m,e.total)
     w.summary.bytes += n
     w.summary.index_crc = std.hash.crc32_from(w.summary.index_crc,line)
-    if m.xyz.is_some() {
-        w.summary.fixes += 1
-        if w.summary.first.is_none() { w.summary.first = .Some(m.sample) }
-    }
     move m
+}
+
+pub fn Summary.observe(mut summary: Summary, m: Mark, total: u64) {
+    summary.samples = m.sample
+    summary.total = total
+    summary.epochs += 1
+    summary.frames += m.frames
+    summary.ranges += m.ranges
+    summary.used += m.used
+    if m.xyz.is_some() {
+        summary.fixes += 1
+        if summary.first.is_none() { summary.first = .Some(m.sample) }
+    }
 }
 
 pub fn Writer.seal(w: Writer, records: std.os.Fd, index: std.os.Fd) needs { std.sys.Fs } fails { receiver.Error } {

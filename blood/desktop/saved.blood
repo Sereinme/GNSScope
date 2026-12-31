@@ -129,7 +129,8 @@ pub fn edit_saved(mut v: ui.View<Msg>, s: Desk, k: Ink) {
         v.field("rename",k.t("New name","新名称"),s.group,spec) { move x => .Group(move x) }
         v.on_key(.Enter,ui.Mods {},.ConfirmSaved(item,action))
     } else if action == .Update {
-        let source = if s.editing { k.t("the draft","草稿") } else { k.t("run #${s.selected}","任务 #${s.selected}") }
+        let source = if s.editing { k.t("the draft","草稿") } else if s.selected == library.PREVIEW { k.t("the simulated preview","仿真预览") }
+            else { k.t("run #${s.selected}","任务 #${s.selected}") }
         let text = if layout { k.t("Replace this layout with the current workspace?","用当前工作区替换此布局？") }
             else { k.t("Replace these settings with those from $source?","使用$source 的参数替换此预设？") }
         label(mut v,text,k.muted,13.0)

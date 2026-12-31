@@ -20,13 +20,15 @@ pub fn examples_view(mut v: ui.View<Msg>, k: Ink) {
             .Reference => k.t("One C/A code, 2,500 Hz Doppler, a 640 kHz tone and noise.","单颗卫星的 C/A 码、2,500 Hz 多普勒、640 kHz 干扰和噪声。"),
             .Zero => k.t("Check the noise floor and false detections on a silent input.","检查全零采样下的功率下限与误捕获。"),
         }
-        let action = if source == .Demo { k.t("Run demo","运行演示") } else { k.t("Configure","配置") }
+        let action = if source == .Demo { k.t("Save demo","保存演示") } else { k.t("Configure","配置") }
         v.col(title,ui.Box { gap: 5.0 }) { mut v =>
             v.row("title",ui.Box { h: fixed(34.0), align: .Center }) { mut v =>
                 cell(mut v,"title",title,.Fill,k.text,14.0,ui.FACE_SEMIBOLD)
-                button(mut v,k,"start",action,.Example(source),if source == .Demo { .Primary } else { .Normal },fixed(100.0),30.0)
+                if source == .Demo { button(mut v,k,"preview",k.t("Preview","预览"),.Preview,.Primary,fixed(84.0),30.0) }
+                button(mut v,k,"start",action,.Example(source),.Normal,fixed(100.0),30.0)
             }
             label(mut v,hint,k.muted,12.0)
+            if source == .Demo { label(mut v,k.t("Preview leaves the library unchanged.","预览不会写入任务库。"),k.accent,11.5) }
         }
         line(mut v,k,"example-$source")
     }

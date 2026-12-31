@@ -92,13 +92,13 @@ priv fn key_events(mut v: ui.View<Msg>, s: Desk, k: Ink) {
     if s.editing || log.highlights.is_empty() { return }
     run_section(mut v,k,"highlights",k.t("KEY EVENTS","关键事件"),s.organizer.hide_events,.FoldEvents)
     if s.organizer.hide_events { return }
-    let f = s.analysis.current.rows
+    let f = s.display_family()
     let rate = s.rate()
     for j in log.highlights {
         let ev = log.entries[j]
         let stamp = "${fmt(ev.sample.to_f64()/rate,3)} s"
         let name = incident_name(k,ev)
-        let sv = if ev.prn == 0 || f.is_empty() { "" } else { "${f[0].data.key.part.family().sv(ev.prn)}  " }
+        let sv = if ev.prn == 0 { "" } else { "${f.sv(ev.prn)}  " }
         let tone = if ev.incident == .Confirmed || ev.kind == .Outage { k.amber } else { k.ok }
         let style = v.style(ui.Style { hover_bg: .Some(k.hover), radius: 5.0, clip_children: true })
         v.row("key-$j",ui.Box { style, h: fixed(25.0), gap: 3.0, align: .Center, pad: ui.Insets.xy(5.0,0.0) }) { mut v =>

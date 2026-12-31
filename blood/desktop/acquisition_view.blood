@@ -401,11 +401,11 @@ pub fn acquisition_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, 
         let unit = k.t(if c.peaks.len() == 1 { "scan" } else { "scans" },"次搜索")
         label(mut v,"${fmt(first.to_f64()/s.rate(),3)} s  ·  ${c.peaks.len()} $unit",k.muted,12.0)
         v.space()
-        if grid && w >= 720.0 { grid_tools(mut v,k,p,side,run.phase == .Complete) }
+        if grid && w >= 720.0 { grid_tools(mut v,k,p,side,run.archived()) }
         if p.prn != 0 { button(mut v,k,"best",k.t("Strongest","最强峰"),.Satellite(side,0)) }
     }
     if grid && w < 720.0 {
-        v.row("grid-tools",ui.Box { h: fixed(28.0), gap: 4.0, align: .Center }) { mut v => grid_tools(mut v,k,p,side,run.phase == .Complete) }
+        v.row("grid-tools",ui.Box { h: fixed(28.0), gap: 4.0, align: .Center }) { mut v => grid_tools(mut v,k,p,side,run.archived()) }
     }
     if run.summary.history.is_some() && f == .L1Ca && (chosen_peak.is_none() || c.peaks[chosen_peak ?? 0].grid.is_empty()) {
         let at = a.location.epoch+1

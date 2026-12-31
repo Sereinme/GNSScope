@@ -109,8 +109,8 @@ pub fn popup(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
                 figure_footer(mut v,s,k)
             } else if s.panel == .Library { library_picker(mut v,s,k,w-36.0,max_h-84.0) }
             else if s.panel == .Projects { projects_panel(mut v,s,k,max_h-if s.error.is_empty() { 84.0f32 } else { 116.0f32 }) }
-            else if s.panel == .Config && s.index(s.selected) is .Some(i) {
-                v.col("details",ui.Box { h: fixed(max_h-86.0) }) { mut v => inspector(mut v,s,k,s.runs[i],w-36.0) }
+            else if s.panel == .Config && s.displayed() is .Some(current) {
+                v.col("details",ui.Box { h: fixed(max_h-86.0) }) { mut v => inspector(mut v,s,k,current,w-36.0) }
             } else {
                 v.scroll("contents",ui.Box { max_h: max_h-94.0, gap: 10.0 }) { mut v => dialog_content(mut v,s,k) }
             }
@@ -203,7 +203,7 @@ priv fn dialog_content(mut v: ui.View<Msg>, s: Desk, k: Ink) {
             }
         },
         .Export => {
-            if !s.saving && s.analysis.file.phase == .Complete {
+            if !s.saving && s.analysis.file.archived() {
                 button(mut v,k,"plot",k.t("Export figure…","导出图表…"),.Show(.Figure),.Primary,.Fill,34.0,13.0)
                 line(mut v,k,"figure-rule")
             }

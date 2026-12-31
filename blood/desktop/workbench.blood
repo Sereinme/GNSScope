@@ -19,8 +19,7 @@ pub fn workbench(mut v: ui.View<Msg>, s: Desk, k: Ink) {
                 v.col("main",ui.Box { h: .Fill }) { mut v =>
                     v.row("middle",ui.Box { h: .Fill }) { mut v =>
                         if s.editing { draft_view(mut v,s,k,body) }
-                        else if s.index(s.selected) is .Some(i) {
-                            let current = s.runs[i]
+                        else if s.displayed() is .Some(current) {
                             if s.analysis.length() == 0 { job_empty(mut v,s,k,current) }
                             else { pages(mut v,s,k,current,body) }
                             if right {
@@ -62,16 +61,16 @@ priv fn header(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
             button(mut v,k,"forward","›",.Forward,.Quiet,fixed(28.0),28.0,18.0)
             hint(mut v,k.t("Forward","前进"),"]")
         }
-        if !s.editing && s.index(s.selected) is .Some(i) {
-            let r = s.runs[i]
-            label(mut v,"#${r.id}",k.accent,12.0,ui.FACE_MEDIUM)
+        if !s.editing && s.displayed() is .Some(r) {
+            if r.id > 0 { label(mut v,"#${r.id}",k.accent,12.0,ui.FACE_MEDIUM) }
             cell(mut v,"file",s.title(r),.Fill,k.text,13.0,ui.FACE_MEDIUM)
             v.on_input_masked(ui.InputMask.of(.Move)) { move _e => .Pass }
             hint(mut v,s.title(r))
             if r.summary.history is .Some(h) {
                 if h.version == 1 { label(mut v,if width < 850.0 { "V01" } else { k.t("V01 · no payload checksums","V01 · 无载荷校验和") },k.amber,11.5) }
             }
-            if r.simulated() { label(mut v,k.t("Simulated","仿真"),k.amber,11.5) }
+            if r.id == library.PREVIEW { label(mut v,k.t("Simulated preview","仿真预览"),k.amber,11.5,ui.FACE_SEMIBOLD) }
+            else if r.simulated() { label(mut v,k.t("Simulated","仿真"),k.amber,11.5) }
             if width > 980.0 { label(mut v,r.config.family.id(),k.muted,12.0,ui.FACE_MEDIUM) }
             if r.config.policy != .Strict { label(mut v,if width < 720.0 { k.t("Research","研究") } else { k.t("Research only","仅限研究") },k.amber,12.0,ui.FACE_SEMIBOLD) }
             if width > 900.0 {
@@ -79,7 +78,11 @@ priv fn header(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
                 hint(mut v,k.t("Toggle split view","切换分屏"),"\\")
                 button(mut v,k,"focus",k.t("Focus","专注"),.Focus,chosen(s.focus))
             }
-            if r.phase == .Complete { button(mut v,k,"export",k.t("Export","导出"),.Show(.Export),.Normal) }
+            if r.archived() { button(mut v,k,"export",k.t("Export","导出"),.Show(.Export),.Normal) }
+            else if r.id == library.PREVIEW && width >= 720.0 {
+                button(mut v,k,"save-demo",k.t("Save demo","保存演示"),.Example(.Demo),.Normal)
+                hint(mut v,k.t("Create a saved run for export and annotations","创建可导出和添加注释的仿真任务"))
+            }
             let info: Msg = if width < 1130.0 { .Show(.Config) } else { .Right }
             button(mut v,k,"details",k.t("Inspector","检查器"),move info,chosen(s.prefs.right && width >= 1130.0 && !s.focus))
             hint(mut v,k.t("Inspector","检查器"),"I")
@@ -126,6 +129,14 @@ priv fn footer(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
 priv fn job_empty(mut v: ui.View<Msg>, s: Desk, k: Ink, r: library.Run) {
     v.col("waiting",ui.Box { h: .Fill, gap: 14.0, align: .Center, justify: .Center }) { mut v =>
         logo(mut v,k,62.0)
+        if r.id == library.PREVIEW {
+            if r.phase == .Failed {
+                label(mut v,r.summary.detail,k.red,13.0)
+                button(mut v,k,"retry",k.t("Retry preview","重试预览"),.Preview,.Normal)
+            } else { label(mut v,k.t("Preparing the simulated preview…","正在准备仿真预览…"),k.muted,14.0) }
+            button(mut v,k,"choose",k.t("New analysis","新建分析"),.New,.Primary)
+            return
+        }
         label(mut v,phase_name(k,r.phase),phase_color(k,r.phase),20.0,ui.FACE_SEMIBOLD)
         label(mut v,s.title(r),k.muted,13.0)
         if !r.summary.detail.is_empty() { label(mut v,r.summary.detail,k.red,13.0) }
@@ -150,7 +161,8 @@ priv fn shortcuts(mut v: ui.View<Msg>, s: Desk) {
     v.key(.Char { ch: 118 },ui.Mods { cmd: true, shift: true },.PasteFiles)
     if s.editing || s.analysis.length() == 0 { return }
     v.key(.Char { ch: 105 },mod,if v.width() < 1130.0 { .Show(.Config) } else { .Right })
-    v.key(.Char { ch: 101 },mod,.Export(.Observations)); v.key(.Char { ch: 92 },mod,.Split)
+    if s.analysis.file.archived() { v.key(.Char { ch: 101 },mod,.Export(.Observations)) }
+    v.key(.Char { ch: 92 },mod,.Split)
     v.key(.Char { ch: 91 },mod,.Back); v.key(.Char { ch: 93 },mod,.Forward)
     v.key(.Home,ui.Mods {},.Seek(0)); v.key(.End,ui.Mods {},.Seek(s.analysis.last()))
     v.key(.Left,ui.Mods { shift: true },.NextEvent(false)); v.key(.Right,ui.Mods { shift: true },.NextEvent(true))

@@ -99,7 +99,7 @@ pub fn Desk.open_figure(mut s: Desk) fails { receiver.Error } {
     if s.saving { fail .Invalid(s.t("An operation is in progress.","已有操作正在进行。")) }
     let a = s.analysis; let l = a.location; let p = l.active()
     let experiment = p.page == .Compare && s.experiment.results && s.study.is_some()
-    if !experiment && (a.file.phase != .Complete || a.length() == 0) { fail .Invalid(s.t("Select a completed run.","请选择已完成的任务。")) }
+    if !experiment && (!a.file.archived() || a.length() == 0) { fail .Invalid(s.t("Select a completed run.","请选择已完成的任务。")) }
     let (group,plot) = current_plot(p)
     let (lo,hi) = if p.page is .Signal | .Acquisition { a.range() } else { a.plot_range(l.side) }
     let imported = if s.index(s.selected) is .Some(i) { s.runs[i].summary.history.is_some() } else { false }

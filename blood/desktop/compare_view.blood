@@ -44,13 +44,13 @@ pub fn comparison_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, s
             button(mut v,k,"solutions",k.t("Candidates","候选解"),.Experiment(.Results(false)),chosen(!results))
             button(mut v,k,"study",k.t("Experiment","实验结果"),.Experiment(.Results(true)),chosen(results))
         } else { label(mut v,k.t("Solution candidates","候选解"),k.text,15.0,ui.FACE_SEMIBOLD) }
-        if !results && w > 530.0 { label(mut v,"#${run.id}  ·  ${fmt(e.sample.to_f64()/rate,3)} s",k.muted,11.5) }
+        if !results && w > 530.0 && run.id > 0 { label(mut v,"#${run.id}  ·  ${fmt(e.sample.to_f64()/rate,3)} s",k.muted,11.5) }
         v.space()
-        button(mut v,k,"compare",k.t("Compare runs…","任务对比…"),.Show(.Compare),.Normal)
+        if !s.runs.is_empty() { button(mut v,k,"compare",k.t("Compare runs…","任务对比…"),.Show(.Compare),.Normal) }
     }
     if s.studying { label(mut v,k.t("Checking the selected archives…","正在校验所选归档…"),k.accent,13.0) }
     if s.experiment.results && s.study is .Some(study) { experiment_view(mut v,s,k,study,side,w); return }
-    elapsed_view(mut v,s,k,run,side,w)
+    if run.id > 0 { elapsed_view(mut v,s,k,run,side,w) }
     v.col("candidates",ui.Box { gap: 3.0 }) { mut v =>
         v.row("captions",ui.Box { h: fixed(27.0), gap: 9.0, pad: ui.Insets.xy(9.0,0.0), align: .Center }) { mut v =>
             cell(mut v,"method",k.t("Method","解算方式"),fixed(90.0),k.faint,11.0)

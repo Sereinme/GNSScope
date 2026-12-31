@@ -102,7 +102,7 @@ priv fn Palette.event(mut p: Palette, s: Desk, kind: Option<Incident>) {
     let .Some(row) = filter.neighbour(s.analysis.events,true) else { p.note = s.t("No matching event in this run.","该任务没有匹配的事件。"); return }
     let .Some(ev) = s.analysis.events.get(row) else { return }
     let title = if kind is .Some(i) { class_name(colors(s.prefs),i) } else { s.t("Recorded LOSS","失锁记录") }
-    let name = if ev.prn > 0 && s.index(s.selected) is .Some(j) { s.runs[j].config.family.sv(ev.prn) } else { "" }
+    let name = if ev.prn > 0 { s.display_family().sv(ev.prn) } else { "" }
     p.jump("$title   $name","${fmt(ev.sample.to_f64()/s.rate(),3)} s",.LogMatch(row,kind))
 }
 
@@ -128,7 +128,7 @@ priv fn Palette.direct(mut p: Palette, s: Desk) -> bool {
     }
     if !sv && !time && !loss && kind.is_none() { return false }
     if s.analysis.length() == 0 { p.note = s.t("Open a replay first.","请先打开回放任务。"); return true }
-    if sv && s.index(s.selected) is .Some(i) { p.tracking(s,s.runs[i].config.family) }
+    if sv { p.tracking(s,s.display_family()) }
     else if time { p.time(s) } else { p.event(s,kind) }
     true
 }
@@ -141,6 +141,7 @@ pub fn Desk.palette(s: Desk) -> Palette {
     p.offer("Open recording…","打开录制文件…","${mod}O",.Pick("file"),"iq file labsat")
     p.offer("Runs and projects","任务与项目","${mod}F",.Show(.Library),"history search 任务库 历史 搜索 运行记录")
     p.offer("Manage projects","管理项目","",.Show(.Projects),"recording group rename organize 新建项目 录制归组 重命名")
+    p.offer("Show simulated receiver example","显示仿真接收机示例","",.Preview,"preview demo simulation 演示 模拟 预览")
     p.offer("Built-in examples","内置示例","",.Show(.Examples),"demo 演示 模拟 仿真")
     p.offer("Import Rune history","导入 Rune 历史任务","",.Show(.History),"browse 浏览")
     p.offer("Presets and layouts","预设与布局","",.Show(.Presets),"save workspace restore rename update 保存工作区布局 工作区预设 恢复个人布局 参数配置 改名 更新")
@@ -153,7 +154,7 @@ pub fn Desk.palette(s: Desk) -> Palette {
             let aliases = match page { .Observations => "观测量 range pseudorange 伪距", .Overview => "总览", .Compare => "候选解 candidates", _ => "" }
             p.offer(library.name(page),page_name(cn,page),"$mod${j+1}",.Page(side,page),aliases)
         }
-        p.offer("Experiment comparison","实验对照","",.Show(.Compare),"study run comparison 实验对比 任务对比")
+        if !s.runs.is_empty() { p.offer("Experiment comparison","实验对照","",.Show(.Compare),"study run comparison 实验对比 任务对比") }
         p.offer("Split analysis","分屏分析","$mod\\",.Split,"双视图 窗格")
         p.offer("Focus layout","专注布局","",.Focus)
         p.offer("Event log","事件日志","",.OpenLog,"events 事件表")
@@ -163,9 +164,10 @@ pub fn Desk.palette(s: Desk) -> Palette {
             let zh = metric.caption(cn)
             p.offer("Timeline · $en","时间轴 · $zh","",.Timeline(metric))
         }
-        p.offer("Annotations","注释","",.Show(.Notes),"notes 标注")
+        if s.analysis.file.archived() { p.offer("Annotations","注释","",.Show(.Notes),"notes 标注") }
+        if s.selected == library.PREVIEW { p.offer("Save demo","保存演示","",.Example(.Demo),"export annotations 导出 注释") }
         p.offer("Inspector","检查器","${mod}I",.Show(.Config),"configuration 配置")
-        if s.analysis.file.phase == .Complete && !s.saving {
+        if s.analysis.file.archived() && !s.saving {
             p.offer("Export data","导出数据","",.Show(.Export),"csv jsonl")
             p.offer("Export observations to CSV","导出观测量为 CSV","${mod}E",.Export(.Observations))
             p.offer("Export figure…","导出图表…","",.Show(.Figure),"plot paper png svg pdf 研究制图 科研绘图")

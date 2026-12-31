@@ -149,6 +149,7 @@ pub struct ScanCache { epoch: Option<u64> = .None, peaks: Vec<radio.Peak> = [] }
 
 pub struct Analysis {
     file: library.Replay = library.Replay { id: 0, folder: "", phase: .Queued },
+    scenario: Option<library.Run> = .None,
     current: receiver.Epoch = receiver.Epoch { sample: 0, total: 0 },
     pinned: Option<receiver.Epoch> = .None,
     location: Location = Location {}, back: Vec<Location> = [], ahead: Vec<Location> = [],
@@ -303,6 +304,7 @@ pub fn Desk.index(s: Desk, id: i64) -> Option<u64> {
 }
 
 pub fn Desk.rate(s: Desk) -> f64 {
+    if s.analysis.scenario is .Some(r) { return r.config.rate.to_f64() }
     if s.index(s.selected) is .Some(i) { s.runs[i].config.rate.to_f64().max(1.0) } else { 1.0 }
 }
 
@@ -335,7 +337,7 @@ pub fn Desk.matches(s: Desk, r: library.Run) -> bool {
 }
 
 pub fn Desk.checkpoint(mut s: Desk) {
-    if s.selected == 0 || s.analysis.file.id != s.selected || s.analysis.length() == 0 { return }
+    if s.selected <= 0 || s.analysis.file.id != s.selected || s.analysis.length() == 0 { return }
     let id = s.selected
     s.prefs.last = id
     s.prefs.checkpoints.retain(|x| x.id != id)
@@ -349,6 +351,7 @@ pub fn Desk.persist(mut s: Desk) needs { std.sys.Fs } fails { receiver.Error } {
 }
 
 pub fn Desk.select(mut s: Desk, id: i64) needs { std.sys.Fs } fails { receiver.Error } {
+    if id == library.PREVIEW && s.selected == id { s.show_example(); return }
     let .Some(i) = s.index(id) else { fail .Invalid("Unknown run #$id") }
     if s.input.launch.is_some() { s.input.clear() }
     if id == s.selected && s.analysis.file.phase == s.runs[i].phase {

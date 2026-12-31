@@ -186,7 +186,7 @@ pub fn inspector(mut v: ui.View<Msg>, s: Desk, k: Ink, r: library.Run, width: f3
         line(mut v,k,"bar")
         v.scroll("scroll-${s.config_open}",ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
             if s.config_open {
-                cap(mut v,k,k.t("SAVED SETTINGS","已保存的参数"))
+                cap(mut v,k,if r.id == library.PREVIEW { k.t("PREVIEW SETTINGS","预览参数") } else { k.t("SAVED SETTINGS","已保存的参数") })
                 if r.config.example is .Some(example) { label(mut v,example_name(example,k.zh),k.amber,12.0) }
                 for group in [Section.Input,.Search,.Tracking,.Position,.Diagnostics] {
                     let title = section_name(k,group)
@@ -206,7 +206,8 @@ pub fn inspector(mut v: ui.View<Msg>, s: Desk, k: Ink, r: library.Run, width: f3
                 }
             } else {
                 let a = s.analysis
-                let run = "${k.t("Run","任务")}  #${r.id}  ·  ${r.config.family.id()}"
+                let run = if r.id == library.PREVIEW { k.t("Preview  ·  GPS-L1CA","预览  ·  GPS-L1CA") }
+                    else { "${k.t("Run","任务")}  #${r.id}  ·  ${r.config.family.id()}" }
                 if disclosure(mut v,k,s,.Run,run,a.length() > 0) {
                     pair(mut v,k,k.t("State","状态"),phase_name(k,r.phase),true)
                     pair(mut v,k,k.t("Sampling","采样率"),"${fmt(r.config.rate.to_f64()/1e6,3)} Msps")
@@ -237,6 +238,11 @@ pub fn inspector(mut v: ui.View<Msg>, s: Desk, k: Ink, r: library.Run, width: f3
         }
         line(mut v,k,"actions")
         v.row("tools",ui.Box { gap: 5.0 }) { mut v =>
+            if r.id == library.PREVIEW {
+                button(mut v,k,"new",k.t("New analysis","新建分析"),.New,.Primary,.Fill)
+                button(mut v,k,"save",k.t("Save demo","保存演示"),.Example(.Demo),.Normal,.Fill)
+                return
+            }
             if r.config.example != .Some(.Demo) { button(mut v,k,"copy",k.t("To draft","复制到草稿"),.Copy(r.id),.Normal,.Fill) }
             button(mut v,k,"again",k.t("Run again","重新分析"),.Again(r.id),.Normal,.Fill)
         }

@@ -64,6 +64,7 @@ pub fn probe_jobs(path: str, config: receiver.Config)
     defer receipts.release()
     let control = library.Controls.new()
     let cancel = std.sync.Atomic.new(false)
+    probe_preview(store,tasks,cancel)?
     probe_inputs(mut s,config)?
     probe_presets(mut s,config,tasks,cancel)?
     for kind in [receiver.Example.Reference,.Zero] {
@@ -124,6 +125,52 @@ pub fn probe_jobs(path: str, config: receiver.Config)
     probe_replay_reader(mut restored)?
     probe_deletion(mut restored)?
     std.sys.Stdio.write_out("${std.json.encode(restored.runs)}\n") catch { _ => fail .Archive("Cannot print results") }
+}
+
+// Drive the same channel used by a new window. A draft can be edited while
+// the worker prepares the sky and the user can return without starting over.
+priv fn probe_preview(store: library.Store, tasks: std.sync.Channel<ExportRequest>, cancel: std.sync.Atomic<bool>)
+    needs { std.sys.Clock, std.sys.Fs, std.tasks.Tasks, ui.desktop.Host } fails { receiver.Error } {
+    let s = Desk.new(store,false)?
+    let requests = std.sync.Channel.new<ReplayRequest>(1)
+    let replies = std.sync.Channel.new<ReplayReply>(1)
+    defer requests.release(); defer replies.release()
+    s.show_example()
+    if !s.replay_io(requests,replies) || !s.reading_replay || s.analysis.length() != 0 { fail .Archive("Preview was not deferred") }
+    s.apply(.New)?; s.apply(.Set("rate","retain my draft"))?
+    let start = std.sys.Clock.now()
+    scope {
+        let reader = fork { replay_worker(requests,replies) }
+        while s.reading_replay && std.sys.Clock.now()-start < 30_000_000_000 {
+            let _ = s.replay_io(requests,replies)
+            if s.reading_replay { std.sys.Clock.sleep(std.time.millis(1)) }
+        }
+        requests.close(); replies.close(); reader.join_ok()
+    }
+    let .Some(run) = s.displayed() else { fail .Archive("Missing preview") }
+    if !s.editing || s.reading_replay || run.id != library.PREVIEW || run.phase != .Complete || !run.simulated() || run.archived() ||
+        run.summary.fixes != 100 || run.summary.ranges != 788 || run.summary.used != 688 || s.analysis.file.archived() ||
+        s.analysis.length() != 120 || s.analysis.events.epochs != 120 || s.analysis.levels.epochs != 120 || s.rate() != 4000000.0 ||
+        s.analysis.current.sample != 16000000 || s.analysis.current.locks != 8 { fail .Archive("Wrong preview or lost draft · ${run.summary.detail}") }
+    s.apply(.Show(.Commands))?; s.apply(.Command("preview"))?
+    let show = s.resolve_palette(.Execute); s.apply(move show)?
+    if s.editing || s.panel != .Closed || s.draft.read("rate") != "retain my draft" { fail .Archive("Preview replaced a draft") }
+    s.apply(.Satellite(0,16))?; s.apply(.Pin)?; s.apply(.Review(EventRow { epoch: 51, slot: 0 }))?
+    if s.analysis.current.locks != 7 || !(s.analysis.loss is .Some(loss) && loss.key.prn == 16 && loss.prior is .Some(r) && r.epoch == 50) ||
+        !(s.analysis.pinned is .Some(e) && e.sample == 16000000) { fail .Archive("Preview lost pinned or preceding lock evidence") }
+    s.apply(.Back)?; s.apply(.Page(0,.Acquisition))?
+    if s.analysis.location.epoch != 39 || s.analysis.scans.is_empty() || s.analysis.scans[0].peaks.is_empty() { fail .Archive("No preview scan") }
+    s.apply(.Seek(119))?; s.apply(.Page(0,.Signal))?; s.apply(.Spectrum(0,.Waterfall))?
+    s.apply(.Page(1,.Tracking))?; s.apply(.Satellite(1,16))?; s.apply(.Profile(1,.Plot(.Arms)))?
+    if !s.update_example() || s.update_example() || s.analysis.channels.len() != 2 || s.analysis.spectra.revision != 64 ||
+        s.analysis.channels[1].at(50).is_none() || !s.analysis.channels[1].has(51) || s.analysis.channels[1].at(51).is_some() ||
+        s.analysis.channels[1].at(63).is_none() { fail .Archive("Wrong in-memory waterfall or arm history") }
+    s.apply(.Show(.Compare))?; s.apply(.Experiment(.Toggle(library.PREVIEW)))?; s.apply(.Show(.Closed))?
+    if !s.experiment.selection.ids.is_empty() || (try s.pin_run()) is .Ok(_) || (try s.open_figure()) is .Ok(_) ||
+        (try s.start_export(.Observations,"unused.csv",tasks,cancel)) is .Ok(_) || tasks.len() != 0 { fail .Archive("Preview accepted as an archive") }
+    s.checkpoint()
+    if s.active != 0 || !s.runs.is_empty() || !store.runs()?.is_empty() || !s.prefs.checkpoints.is_empty() || s.prefs.last != 0 ||
+        store.get("workbench.v1")?.is_some() || (std.sys.Fs.exists(store.folder(library.PREVIEW)) ?? true) { fail .Archive("Preview persisted a task") }
 }
 
 priv fn probe_project_storage(mut s: Desk) needs { std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
@@ -361,6 +408,10 @@ priv fn exercise(mut s: Desk, queue: std.sync.Channel<library.Run>, notices: std
     let order = library.queue_order(s.runs)
     if order.len() != 3 || s.runs[order[0]].id != 3 || s.runs[order[1]].id != 4 || s.runs[order[2]].id != 2 ||
         s.selected != 1 || s.runs != s.store.runs()? { fail .Archive("Live queue reordered the selected run") }
+    s.apply(.Preview)?; s.select(1)?
+    s.analysis.accept_replay(ReplayReply { run: library.PREVIEW, error: "late preview" })
+    if s.active != 1 || !s.paused || s.analysis.file.id != 1 || s.analysis.scenario.is_some() || !s.analysis.spectrum_error.is_empty() ||
+        library.queue_order(s.runs) != order || s.runs != s.store.runs()? { fail .Archive("Preview disturbed a paused run or queue") }
     s.apply(.Cancel(3))?
     let _ = dispatch(mut s,.Confirm,queue,notices,control,tasks,done,cancel)?
     s.apply(.Copy(2))?; s.apply(.Set("rate","invalid"))?; s.apply(.New)?; s.apply(.Resume(0))?

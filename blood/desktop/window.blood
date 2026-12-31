@@ -67,7 +67,7 @@ pub fn library_path() -> str needs { std.sys.Env } fails { receiver.Error } {
     std.path.join_in(std.path.host_flavor(),app,library.DATABASE)
 }
 
-priv fn render(mut s: Desk, args: [str]) needs { ui.WindowHost, std.sys.Fs } fails { receiver.Error } {
+priv fn render(mut s: Desk, args: [str]) needs { ui.WindowHost, std.sys.Fs, std.tasks.Tasks } fails { receiver.Error } {
     if args.len() < 3 { fail .Invalid("--render DB OUTPUT.png [ID] [PAGE] [WIDTH HEIGHT] [zh|en] [dark|light] [PRN] [--epoch INDEX [--markers A B]]") }
     if std.sys.Fs.exists(args[2]) ?? true { fail .Invalid("Choose a new screenshot path") }
     if args.len() >= 4 {
@@ -78,7 +78,10 @@ priv fn render(mut s: Desk, args: [str]) needs { ui.WindowHost, std.sys.Fs } fai
             let reference = std.num.parse_i64(args[13]) ?? 0
             s.select(reference)?; s.pin_run()?
         }
-        if id > 0 { s.select(id)? } else if id == 0 { s.editing = true } else { fail .Invalid("Invalid run ID") }
+        if id > 0 { s.select(id)? } else if id == 0 {
+            if args.len() >= 5 && args[4] == "preview" { s.show_example(); s.analysis.accept_example(prepare_example()?) }
+            else { s.editing = true }
+        } else { fail .Invalid("Invalid run ID") }
         if s.baseline.id != 0 { s.analysis.changes_open = args.len() == 15 }
     }
     if args.len() >= 5 {
@@ -89,6 +92,7 @@ priv fn render(mut s: Desk, args: [str]) needs { ui.WindowHost, std.sys.Fs } fai
         }
         if !found {
             match requested {
+                "preview" => if s.selected != library.PREVIEW { fail .Invalid("Use run 0 for a simulated preview") },
                 "input" => s.editing = true, "events" | "incidents" => {
                     s.analysis.location.log = true
                     s.analysis.location.event_kind = .None
@@ -338,7 +342,10 @@ pub fn desktop(args: [str]) needs { ui.WindowHost, ui.desktop.Host, DropHost, st
     let lock = store.start()?
     defer lock.release()
     let state = Desk.new(store,offline)?
-    if !offline { run_ui(mut state)? }
+    if !offline {
+        if state.runs.is_empty() { state.show_example() }
+        run_ui(mut state)?
+    }
     else if args[0] == "--probe-ui" { probe(mut state,args)? }
     else { render(mut state,args)? }
 }

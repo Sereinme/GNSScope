@@ -67,10 +67,9 @@ pub fn Desk.compare_satellite(mut s: Desk, i: u64) {
 }
 
 pub fn control_picker(mut v: ui.View<Msg>, s: Desk, k: Ink, height: f32) {
-    let .Some(i) = s.index(s.selected) else { return }
     let p = s.controls
     let n = p.choices.len()
-    let f = s.runs[i].config.family
+    let f = s.display_family()
     let rate = s.rate()
     let window = "${f.sv(p.target)}    ·    ${fmt(p.first.to_f64()/rate,3)} – ${fmt(p.last.to_f64()/rate,3)} s"
     label(mut v,window,k.muted,12.5,ui.FACE_MEDIUM)

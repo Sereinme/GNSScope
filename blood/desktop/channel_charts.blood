@@ -166,7 +166,7 @@ priv fn channel_title(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run
         v.space()
         let time = fmt(a.file.marks[at].sample.to_f64()/run.config.rate.to_f64(),3)
         label(mut v,"$time s",if at == a.location.epoch { k.muted } else { k.amber },11.5,ui.FACE_MEDIUM)
-        if run.phase == .Complete {
+        if run.archived() {
             button(mut v,k,"figure",k.t("Figure","制图"),.Profile(side,.Figure(key,mode.figure())),.Normal,.Hug,24.0,11.5)
         }
     }

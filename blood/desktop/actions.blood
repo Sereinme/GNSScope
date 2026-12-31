@@ -20,7 +20,7 @@ pub enum Msg {
     Metric(u64,Chart), Isolate(u64), Trace(u64,u64,Visibility), Grid(u64,GridAction), Profile(u64,ProfileAction), Arm(Option<Armed>),
     Plot(u64,PlotAction), BrushStart(Hover,analysis.Bounds),
     Scan(u64,bool), Matrix(u64,u64), GridAt(u64,u64), Spectrum(u64,PowerAction), Point(Hover,bool), Leave, Anchor(u64,bool), ClearAnchors(u64), SpectrumZoom(u64,i64),
-    Week(WeekMode), Example(receiver.Example), Files(Vec<str>), PasteFiles, Delete(i64), ConfirmDelete(i64),
+    Week(WeekMode), Preview, Example(receiver.Example), Files(Vec<str>), PasteFiles, Delete(i64), ConfirmDelete(i64),
 }
 
 pub fn tr(zh: bool, en: str, cn: str) -> str { if zh { cn.clone() } else { en.clone() } }
@@ -42,7 +42,7 @@ pub fn Desk.enqueue(mut s: Desk, c: receiver.Config) needs { std.sys.Clock, std.
     let id = queued.id
     s.runs.insert(0,move queued) catch { _ => fail .Archive("Cannot add queue entry") }
     s.auto_start = true
-    if s.active == 0 || s.selected == 0 { s.select(id)? }
+    if s.active == 0 || s.selected <= 0 { s.select(id)? }
     else { s.editing = false; s.panel = .Closed }
     s.info = s.t("Queued #$id","已加入队列 #$id")
 }
@@ -238,6 +238,7 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
     if s.input.launch.is_some() && msg is .Show(_) | .Settings | .Page(_,_) | .Draft | .Record(_) | .Example(_) { s.input.clear() }
     match move msg {
         .New => s.replace_draft(Draft.new(desktop_defaults(.L1Ca))),
+        .Preview => s.show_example(),
         .Example(source) => {
             if source == .Demo { s.enqueue(receiver.example_config(.Demo))? }
             else { let d = Draft.new(receiver.example_config(source)); d.check(); s.replace_draft(move d) }
@@ -299,7 +300,7 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
             if p == .Projects { s.organizer.reset() }
             if p == .Notes { s.prepare_note() } else { s.notes = NoteEditor {} }
             if p == .Presets { s.preset_token += 1 }
-            if p == .Compare && s.experiment.selection.ids.is_empty() && s.analysis.file.phase == .Complete { s.experiment.toggle(s.selected)? }
+            if p == .Compare && s.experiment.selection.ids.is_empty() && s.analysis.file.archived() { s.experiment.toggle(s.selected)? }
         },
         .Command(q) => { s.command = move q; s.command_row = 0 },
         .CommandStep(delta) => s.palette_key(delta), .Execute | .Invoke(_) => (),

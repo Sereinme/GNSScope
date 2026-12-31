@@ -168,7 +168,7 @@ priv fn loop_detail(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, 
             v.row("tap-tools",ui.Box { h: fixed(25.0), align: .Center, gap: 5.0 }) { mut v =>
                 label(mut v,k.t("Correlators","相关臂"),k.muted,12.0,ui.FACE_MEDIUM)
                 v.space()
-                if run.phase == .Complete {
+                if run.archived() {
                     button(mut v,k,"taps",k.t("Plot taps","支路制图"),.Profile(side,.Figure(component.key,.Taps)),.Normal,.Hug,24.0,11.5)
                 }
             }
@@ -298,5 +298,5 @@ pub fn observations_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run,
             pair(mut v,k,k.t("Satellite clock · ns","卫星钟差 · ns"),fmt(sv.clock*1e9,3))
         }
     } else if prn != 0 { no_data(mut v,k,"absent","${run.config.family.sv(prn)}  ·  ${k.t("No sample at this epoch","本历元无采样")}") }
-    if run.phase == .Complete { button(mut v,k,"csv",k.t("Export observations CSV","导出观测 CSV"),.Export(.Observations),.Normal) }
+    if run.archived() { button(mut v,k,"csv",k.t("Export observations CSV","导出观测 CSV"),.Export(.Observations),.Normal) }
 }

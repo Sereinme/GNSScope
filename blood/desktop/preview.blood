@@ -1,0 +1,84 @@
+namespace gnsscope
+
+// A transient replay has no queue entry, SQLite row, archive directory or
+// checkpoint. The existing three signal examples can still be run and saved.
+pub fn Desk.displayed(s: Desk) -> Option<library.Run> {
+    if s.selected == library.PREVIEW { return s.analysis.scenario.clone() }
+    if s.index(s.selected) is .Some(i) { return .Some(s.runs[i].clone()) }
+    .None
+}
+
+pub fn Desk.display_family(s: Desk) -> radio.Family {
+    if s.index(s.selected) is .Some(i) { s.runs[i].config.family } else { .L1Ca }
+}
+
+pub fn Desk.show_example(mut s: Desk) {
+    if s.input.launch.is_some() { s.input.clear() }
+    s.panel = .Closed; s.editing = false; s.error = ""; s.info = ""
+    if s.selected == library.PREVIEW && s.analysis.file.phase != .Failed { return }
+    s.checkpoint()
+    let config = receiver.example_config(.Demo)
+    s.saved = Draft.new(config)
+    s.selected = library.PREVIEW
+    s.analysis = Analysis {
+        file: library.Replay { id: library.PREVIEW, phase: .Running, folder: "" },
+        scenario: .Some(library.Run { id: library.PREVIEW, phase: .Running, started: 0, config: move config }),
+    }
+}
+
+// Generated on the replay worker, never as part of a window update. Use the
+// same sample clock, acquisition surfaces and candidate paths as --run.
+pub fn prepare_example() -> ReplayReply needs { std.sys.Fs, std.tasks.Tasks } fails { receiver.Error } {
+    let config = receiver.example_config(.Demo)
+    let stream = receiver.Stream.new(config,"")?
+    let fd = config.open_input()?
+    defer receiver.close_input(move fd)
+    let cancel = std.sync.Atomic.new(false)
+    let file = library.Replay { id: library.PREVIEW, phase: .Complete, folder: "", total: stream.total }
+    while stream.sample < stream.total {
+        if stream.advance(fd,cancel)? is .Some(frame) {
+            file.marks.push(library.mark(frame))
+            file.demonstration.push(move frame)
+        }
+    }
+    if file.marks.len() != 120 { fail .Archive("Incomplete receiver preview") }
+    ReplayReply { run: library.PREVIEW, scenario: .Some(move file) }
+}
+
+pub fn Analysis.accept_example(mut a: Analysis, move reply: ReplayReply) {
+    if a.file.id != library.PREVIEW || reply.run != a.file.id || a.file.phase != .Running { return }
+    let .Some(run) = a.scenario.take() else { return }
+    if move reply.scenario is .Some(file) {
+        for m in file.marks { run.summary.observe(m,file.total) }
+        run.phase = .Complete
+        a.file = move file
+        a.levels.extend(a.file.marks); a.events.extend(a.file.marks)
+        a.location.epoch = 39
+        a.current = a.file.demonstration[a.location.epoch].clone()
+    } else {
+        a.file.phase = .Failed; run.phase = .Failed; run.summary.detail = move reply.error
+    }
+    a.scenario = .Some(move run)
+}
+
+// The preview is already resident. Reuse the same bounded selection and
+// projection rules without trying to read a nonexistent record from disk.
+pub fn ReplayRequest.local(q: ReplayRequest, frames: [receiver.Epoch]) -> ReplayReply {
+    let result = ReplayReply { run: q.run, channel: q.channel }
+    for i in q.indices {
+        if i >= frames.len() { result.error = "Preview sample unavailable"; break }
+        if q.channel is .Some(t) { result.samples.push(analysis.channel_sample(frames[i],t.key,false)) }
+        else { result.rows.push(analysis.SpectrumRow { index: i, sample: frames[i].sample, bins: frames[i].spectrum.clone() }) }
+    }
+    move result
+}
+
+pub fn Desk.update_example(mut s: Desk) -> bool {
+    if s.editing || s.selected != library.PREVIEW || s.analysis.file.phase != .Complete { return false }
+    let changed = false
+    while s.request_replay() is .Some(q) {
+        let reply = q.local(s.analysis.file.demonstration)
+        s.analysis.accept_replay(move reply); changed = true
+    }
+    changed
+}

@@ -71,7 +71,7 @@ pub fn Desk.locate(mut s: Desk, index: u64, prn: u64) needs { std.sys.Fs } fails
 
 pub fn Desk.note_action(mut s: Desk, action: NoteAction) needs { std.sys.Fs } fails { receiver.Error } {
     if s.panel != .Notes || s.notes.run != s.selected || s.analysis.file.id != s.selected || s.analysis.length() == 0 ||
-        s.analysis.file.phase != .Complete { fail .Invalid(s.t("Select a completed run.","请选择已完成的任务。")) }
+        !s.analysis.file.archived() { fail .Invalid(s.t("Select a completed run.","请选择已完成的任务。")) }
     let entry = s.prefs.record(s.selected)
     let size = if entry is .Some(i) { s.prefs.info[i].notes.len() } else { 0u64 }
     match action {

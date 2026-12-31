@@ -199,7 +199,7 @@ pub fn profile_view(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, 
         if g.complex { button(mut v,k,"iq","I/Q",.Profile(side,.IQ),chosen(iq),.Hug,25.0) }
         button(mut v,k,"centre","0",.Profile(side,.Centre(key)),.Normal,fixed(25.0),25.0)
         v.describe_label(k.t("Return to prompt","回到即时码相位"))
-        if run.phase == .Complete {
+        if run.archived() {
             button(mut v,k,"figure",k.t("Figure","制图"),.Profile(side,.Figure(key,.Profile)),.Normal,.Hug,25.0)
         }
     }

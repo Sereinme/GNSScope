@@ -36,7 +36,7 @@ pub fn ContextMenu.choices(menu: ContextMenu, s: Desk) -> Vec<MenuChoice> {
             }
             move rows
         },
-        .Event(_) => if s.analysis.file.phase == .Complete { [.Review,.Locate,.Annotate] } else { [.Review,.Locate] },
+        .Event(_) => if s.analysis.file.archived() { [.Review,.Locate,.Annotate] } else { [.Review,.Locate] },
     }
 }
 
@@ -132,8 +132,7 @@ test "object menus fit beside the target in a compact window, including all four
 
 pub fn context_menu(mut v: ui.View<Msg>, s: Desk, k: Ink) {
     let .Some(m) = s.menu else { return }
-    let .Some(i) = s.index(s.selected) else { return }
-    let family = s.runs[i].config.family
+    let family = s.display_family()
     let pane = s.analysis.location.panes.at(m.side)
     let prn = if m.target is .Satellite(j) { j } else { 0u64 }
     let title = match m.target {

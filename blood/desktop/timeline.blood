@@ -205,7 +205,7 @@ pub fn timeline(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
             let next = mode.next().caption(k)
             v.describe_label(k.t("Timeline · $title. Switch to $next","时间轴 · $title。切换到$next"))
             hint(mut v,k.t("$title  ·  Switch to $next","$title  ·  切换到$next"))
-            let family = if s.index(s.selected) is .Some(i) { s.runs[i].config.family } else { radio.Family.L1Ca }
+            let family = s.display_family()
             if event is .Some(ev) && tick is .Some(t) {
                 let sv = if ev.prn > 0 { family.sv(ev.prn) } else { "PVT" }
                 let range = if t.start != t.end && extra > 910.0 { "   ${fmt(t.start.to_f64()/s.rate(),3)}–${fmt(t.end.to_f64()/s.rate(),3)} s" } else { "" }
@@ -232,7 +232,7 @@ pub fn timeline(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
             }
             if a.file.phase == .Running { button(mut v,k,"follow",k.t("Live","跟随"),.Follow,chosen(a.follow)) }
             if extra > 775.0 {
-                if extra > 865.0 { button(mut v,k,"notes",k.t("Notes","注释"),.Show(.Notes)) }
+                if extra > 865.0 && a.file.archived() { button(mut v,k,"notes",k.t("Notes","注释"),.Show(.Notes)) }
                 button(mut v,k,"ref","A",.Reference,chosen(a.location.reference.is_some()),fixed(27.0))
                 hint(mut v,k.t("Toggle timeline reference","切换时间轴参考点"))
                 if a.location.reference is .Some(i) && i < a.length() {

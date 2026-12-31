@@ -46,6 +46,7 @@ pub struct ReplayRequest {
 pub struct ReplayReply {
     run: i64, rows: Vec<analysis.SpectrumRow> = [], error: str = "", channel: Option<ChannelTarget> = .None,
     samples: Vec<Option<analysis.ArmSample>> = [],
+    scenario: Option<library.Replay> = .None,
 }
 
 pub fn ReplayRequest.append(mut q: ReplayRequest, index: u64, m: library.Mark) {
@@ -95,8 +96,9 @@ pub fn ReplayRequest.load(q: ReplayRequest) -> ReplayReply needs { std.sys.Fs } 
     move reply
 }
 
-priv fn Analysis.accept_replay(mut a: Analysis, move result: ReplayReply) {
+pub fn Analysis.accept_replay(mut a: Analysis, move result: ReplayReply) {
     if result.run != a.file.id { return }
+    if result.run == library.PREVIEW && a.file.phase == .Running { a.accept_example(move result); return }
     if result.channel is .Some(t) {
         a.accept_channels(t,move result.samples,move result.error)
         return
@@ -109,19 +111,23 @@ priv fn Analysis.accept_replay(mut a: Analysis, move result: ReplayReply) {
     }
 }
 
-pub fn replay_worker(requests: std.sync.Channel<ReplayRequest>, replies: std.sync.Channel<ReplayReply>) needs { std.sys.Fs } {
+pub fn replay_worker(requests: std.sync.Channel<ReplayRequest>, replies: std.sync.Channel<ReplayReply>) needs { std.sys.Fs, std.tasks.Tasks } {
     loop {
         let q = requests.recv() catch { _ => break }
-        let reply = q.load() catch { e => ReplayReply { run: q.run, channel: q.channel, error: library.explain(e) } }
+        let reply = if q.run == library.PREVIEW {
+            prepare_example() catch { e => ReplayReply { run: q.run, error: library.explain(e) } }
+        } else { q.load() catch { e => ReplayReply { run: q.run, channel: q.channel, error: library.explain(e) } } }
         if replies.send(move reply) is .Err(_) { break }
     }
 }
 
 // Alternate during playback so a moving waterfall cannot starve a channel
 // plot in the opposite pane. A completed interval costs no background work.
-priv fn Desk.request_replay(mut s: Desk) -> Option<ReplayRequest> {
+pub fn Desk.request_replay(mut s: Desk) -> Option<ReplayRequest> {
     if s.editing { return .None }
+    if s.selected == library.PREVIEW && s.analysis.file.phase == .Running { return .Some(ReplayRequest { run: library.PREVIEW, folder: "" }) }
     if !s.channel_first && s.analysis.request_spectra() is .Some(q) { s.channel_first = true; return .Some(move q) }
+    if s.analysis.scenario is .Some(run) && s.analysis.request_channels(run) is .Some(q) { s.channel_first = false; return .Some(move q) }
     if s.index(s.selected) is .Some(i) && s.analysis.request_channels(s.runs[i]) is .Some(q) {
         s.channel_first = false
         return .Some(move q)
@@ -136,6 +142,7 @@ pub fn Desk.replay_io(mut s: Desk, requests: std.sync.Channel<ReplayRequest>, re
         s.reading_replay = false; changed = true
         s.analysis.accept_replay(move reply)
     }
+    if s.selected == library.PREVIEW && s.analysis.file.phase == .Complete { return s.update_example() || changed }
     if !s.reading_replay && s.request_replay() is .Some(q) {
         let run = q.run; let channel = q.channel
         s.reading_replay = requests.try_send(move q) is .Ok(_)
@@ -146,5 +153,6 @@ pub fn Desk.replay_io(mut s: Desk, requests: std.sync.Channel<ReplayRequest>, re
 }
 
 pub fn Desk.offscreen_replay(mut s: Desk) needs { std.sys.Fs } fails { receiver.Error } {
+    if s.selected == library.PREVIEW { let _ = s.update_example(); return }
     while s.request_replay() is .Some(q) { s.analysis.accept_replay(q.load()?) }
 }
