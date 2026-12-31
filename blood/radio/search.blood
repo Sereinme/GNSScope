@@ -210,7 +210,8 @@ pub fn Bank.find(b: Bank, key: Key, cancel: std.sync.Atomic<bool>) -> Peak {
     let wave = key.wave()
     let work = Vec.filled(n, IQ {})
     let code = Vec.filled(n, IQ {})
-    let lag_power = Vec.filled(period, 0.0f64)
+    let power = Vec.filled(period, 0.0f64)
+    let row_power = Vec.filled(if b.plan.native_grid() && n == period { n } else { 0u64 },0.0f64)
     let result = Vec.filled(n, IQ {})
     let scratch = Vec.filled(if b.raw.is_empty() { 0u64 } else { n },IQ {})
     let columns = std.num.min(period,b.spec.columns)
@@ -237,7 +238,7 @@ pub fn Bank.find(b: Bank, key: Key, cancel: std.sync.Atomic<bool>) -> Peak {
             let index = b.indices[row]+t
             if b.pad != 0 && index < b.spectra.len() {
                 let start = (shift+b.pad)%n
-                b.plan.accumulate(b.spectra[index][start..start+n],mut result,mut lag_power,t == 0,ordered)
+                b.plan.accumulate(b.spectra[index][start..start+n],mut result,mut power,t == 0,ordered)
                 continue
             }
             let input = if index < b.spectra.len() { b.spectra[index].view_of() } else {
@@ -249,7 +250,11 @@ pub fn Bank.find(b: Bank, key: Key, cancel: std.sync.Atomic<bool>) -> Peak {
             let cut = n-shift
             products(input[shift..],code[..cut],mut work[..cut])
             products(input[..shift],code[cut..],mut work[cut..])
-            b.plan.accumulate(work,mut result,mut lag_power,t == 0)
+            b.plan.accumulate(work,mut result,mut power,t == 0)
+        }
+        let lag_power = if row_power.is_empty() { power.view_of() } else {
+            b.plan.restore_lags(power,mut row_power)
+            row_power.view_of()
         }
         let (peak,sum) = row_peak(lag_power,mut best.grid[row*columns..(row+1)*columns])
         if key.part == .Ca { row_maxima.push(lag_power[peak]) }
