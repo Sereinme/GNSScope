@@ -2,6 +2,7 @@
 // of the toolkit. Only initialize it on a user request on the window thread.
 #include <ctype.h>
 #include <dlfcn.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,6 +27,8 @@ typedef struct {
     void *(*gtk_clipboard_get)(void *);
     char **(*gtk_clipboard_wait_for_uris)(void *);
     char *(*g_filename_from_uri)(const char *, char **, void **);
+    char **(*g_uri_list_extract_uris)(const char *);
+    int (*g_utf8_validate)(const char *, ptrdiff_t, const char **);
     void (*g_strfreev)(char **);
     void (*g_slist_free_full)(Node *, void (*)(void *));
     void (*g_object_unref)(void *);
@@ -34,13 +37,29 @@ typedef struct {
 
 static Gtk api;
 
+#define LOAD(sym) if (!(api.sym = dlsym(lib, #sym))) return 0
+
+static int load_glib(void) {
+    static int tried, ready;
+    if (tried) return ready;
+    tried = 1;
+    void *lib = dlopen("libglib-2.0.so.0", RTLD_NOW | RTLD_LOCAL);
+    if (!lib) return 0;
+    LOAD(g_filename_from_uri);
+    LOAD(g_uri_list_extract_uris);
+    LOAD(g_utf8_validate);
+    LOAD(g_strfreev);
+    LOAD(g_free);
+    return ready = 1;
+}
+
 static int load_gtk(void) {
     static int tried, ready;
     if (tried) return ready;
     tried = 1;
+    if (!load_glib()) return 0;
     void *lib = dlopen("libgtk-3.so.0", RTLD_NOW | RTLD_LOCAL);
     if (!lib) return 0;
-#define LOAD(sym) if (!(api.sym = dlsym(lib, #sym))) return 0
     LOAD(gtk_disable_setlocale);
     LOAD(gtk_init_check);
     LOAD(gtk_file_chooser_native_new);
@@ -56,11 +75,8 @@ static int load_gtk(void) {
     LOAD(gdk_atom_intern_static_string);
     LOAD(gtk_clipboard_get);
     LOAD(gtk_clipboard_wait_for_uris);
-    LOAD(g_filename_from_uri);
-    LOAD(g_strfreev);
     LOAD(g_slist_free_full);
     LOAD(g_object_unref);
-    LOAD(g_free);
 #undef LOAD
     api.gtk_disable_setlocale();
     ready = api.gtk_init_check(NULL, NULL);
@@ -68,7 +84,7 @@ static int load_gtk(void) {
 }
 
 static int append_path(const char *s, uint8_t *out, size_t *used, size_t cap) {
-    if (!s || s[0] != '/') return 0;
+    if (!s || s[0] != '/' || !api.g_utf8_validate(s, -1, NULL)) return 0;
     size_t len = strlen(s) + 1;
     if (len > 8193 || len > cap - *used) return 0;
     memcpy(out + *used, s, len);
@@ -76,10 +92,7 @@ static int append_path(const char *s, uint8_t *out, size_t *used, size_t cap) {
     return 1;
 }
 
-static uint64_t clipboard(uint8_t *out, size_t cap) {
-    void *board = api.gtk_clipboard_get(api.gdk_atom_intern_static_string("CLIPBOARD"));
-    if (!board) return UINT64_MAX;
-    char **uris = api.gtk_clipboard_wait_for_uris(board);
+static size_t uri_paths(char **uris, uint8_t *out, size_t cap) {
     if (!uris) return 0;
     size_t used = 0;
     for (unsigned j = 0; j < 3 && uris[j]; ++j) {
@@ -92,6 +105,19 @@ static uint64_t clipboard(uint8_t *out, size_t cap) {
     }
     api.g_strfreev(uris);
     return used;
+}
+
+// Clipboard and Xdnd use the same URI rules. No GTK initialization on a drop.
+size_t gnsscope_linux_uris(const char *text, uint8_t *out, size_t cap) {
+    if (!load_glib()) return 0;
+    size_t n = uri_paths(api.g_uri_list_extract_uris(text), out, cap);
+    return n == SIZE_MAX ? 0 : n;
+}
+
+static uint64_t clipboard(uint8_t *out, size_t cap) {
+    void *board = api.gtk_clipboard_get(api.gdk_atom_intern_static_string("CLIPBOARD"));
+    if (!board) return UINT64_MAX;
+    return uri_paths(api.gtk_clipboard_wait_for_uris(board), out, cap);
 }
 
 // 0 clipboard, 1 open, 2 open multiple, 3 save. A selected file and

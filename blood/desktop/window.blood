@@ -154,10 +154,7 @@ priv fn run_ui(mut s: Desk) needs { ui.WindowHost, ui.desktop.Host, DropHost, st
             }
             if quit { effects.quit() }
         }) {
-            if std.os.target() is .Windows {
-                let handle = runner.window_handle(.Main)
-                if attached != handle { DropHost.attach(handle); attached = handle }
-            }
+            attach_drop(runner.window_handle(.Main),mut attached)
             if s.drop_io(mut paths) { runner.invalidate(.Main) }
             if s.spectrum_io(requests,replies) { runner.invalidate(.Main) }
             if s.input_io(reads,results) {

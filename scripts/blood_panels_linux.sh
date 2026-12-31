@@ -8,6 +8,8 @@ work=$(mktemp -d "$root/target/qa/blood-panels-XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 cp -R "$root/blood" "$work/blood"
 cp "$root/scripts/blood_panels_linux.blood" "$work/blood/desktop/main.blood"
+clang -std=c17 -Wall -Wextra -Werror -fsyntax-only "$root"/blood/desktop/native/*_linux.c
+clang -std=c17 -Wall -Wextra -Werror "$root/scripts/blood_drop_linux.c" -lxcb -o "$work/source"
 cd "$work/blood"
 blood build gnsscope.main --release --opt 3 --frozen --all-errors -o "$work/check"
 cd "$work"
@@ -18,7 +20,7 @@ export XDG_CACHE_HOME="$work/cache" XDG_RUNTIME_DIR="$work/run" GTK_USE_PORTAL=0
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' timeout 45 bash -euo pipefail <<'SH'
 printf 'file:///tmp/%%E6%%B5%%8B%%E9%%87%%8F%%20%%231.ini\r\nfile://localhost/tmp/%%E6%%B5%%8B%%E9%%87%%8F%%20%%231.LS4\r\n' | xclip -selection clipboard -t text/uri-list -i
-./check "$PWD" &
+G_DEBUG=fatal-criticals ./check "$PWD" &
 child=$!
 trap 'kill "$child" 2>/dev/null || true' EXIT
 focus() {
@@ -28,11 +30,13 @@ focus() {
 }
 focus Open
 xdotool key ctrl+l sleep 0.2 type --delay 5 "$PWD/preset.JSON"
-xdotool sleep 0.4 key Return
+xdotool sleep 0.4 key --delay 0 Return
 focus Save
-xdotool key Return
+xdotool key --delay 0 Return
 focus Cancel
-xdotool key Escape
+xdotool key --delay 0 Escape
+id=$(timeout 15 xdotool search --sync --onlyvisible --name '^GNSScope$')
+./source "$id"
 wait "$child"
 trap - EXIT
 test ! -e '测量 1.csv'

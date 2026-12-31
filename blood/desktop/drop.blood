@@ -4,8 +4,17 @@ pub extern service DropHost {
     fn poll(mode: u64, mut bytes: [u8]) -> u64 = "gnsscope_drop_poll"
     @target(os = "linux")
     fn files(action: u32, title: [u8], name: [u8], extension: [u8], mut bytes: [u8]) -> u64 = "gnsscope_linux_files"
+    @target(os = "linux")
+    fn attach_x11(host: u64) = "gnsscope_x11_attach"
     @target(os = "windows")
     fn attach(host: u64) = "gnsscope_win_attach"
+}
+
+pub fn attach_drop(host: u64, mut attached: u64) needs { DropHost } {
+    if attached == host { return }
+    if std.os.target() is .Windows { DropHost.attach(host) }
+    if std.os.target() is .Linux { DropHost.attach_x11(host) }
+    attached = host
 }
 
 // An input is one to three NUL-terminated paths. Keep newlines in POSIX names
