@@ -24,6 +24,27 @@ priv fn click(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk, x: i64, y: i64
     turn(mut runner,mut s)?; turn(mut runner,mut s)?
 }
 
+// Resolve controls after text shaping. Hug-sized buttons can shift by more
+// than a hit target between the platform CJK fonts. Send real pointer events
+// at the presented center so a clipped or occluded control still fails QA.
+priv fn presented(mut runner: ui.app.Runner<Window,Msg>, node: ui.Id, name: str) -> ui.Rect fails { receiver.Error } {
+    let .Some(slot) = runner.find_slot(.Main) else { fail .Archive("No main window") }
+    let .Some(window) = runner.take_slot(slot) else { fail .Archive("Missing window slot") }
+    defer runner.restore_slot(slot,move window)
+    let .Some(box) = window.session.scene.rect_of(node) else { fail .Archive("Missing control $name") }
+    if box.w < 1.0 || box.h < 1.0 { fail .Archive("Empty control $name") }
+    box
+}
+
+priv fn hit_control(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk, scope: ui.Id, name: str)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let box = presented(mut runner,scope.child(name),name)?
+    click(mut runner,mut s,(box.x+box.w*0.5).round().to_i64(),(box.y+box.h*0.5).round().to_i64())?
+}
+
+priv fn main_view() -> ui.Id { ui.Id.root().child("root").child("workspace").child("body").child("main") }
+priv fn analysis_view() -> ui.Id { main_view().child("middle").child("analysis") }
+
 priv fn keypress(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk, code: i64, command: bool = false)
     needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
     let mods = if command { 1u64 } else { 0u64 }
@@ -133,13 +154,15 @@ priv fn probe_tables(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
             break
         }
         if s.analysis.current.example == .Some(.Demo) {
-            let .Some(path) = project_path(s.analysis,687.5*0.66-12.0,248.0,false) else { fail .Archive("Missing position path") }
             // Select the first fix in the right pane while the left stays active.
             s.analysis.location = layout
             runner.invalidate(.Main); turn(mut runner,mut s)?
-            let x = (736.5+path.points[0].at.x).round().to_i64()
-            let y = (174.0+path.points[0].at.y).round().to_i64()
-            let expected = path.hit(x.to_f32()-736.5,y.to_f32()-174.0)
+            let chart = analysis_view().child("views").child("pane-1-Position").child("spatial").child("track")
+            let box = presented(mut runner,chart,"trajectory")?
+            let .Some(path) = project_path(s.analysis,box.w,box.h,false) else { fail .Archive("Missing position path") }
+            let x = (box.x+path.points[0].at.x).round().to_i64()
+            let y = (box.y+path.points[0].at.y).round().to_i64()
+            let expected = path.hit(x.to_f32()-box.x,y.to_f32()-box.y)
             let .Some(fix) = expected else { fail .Archive("No path point") }
             post(handle,ui.engine.EV_MOVE,x*16,y*16)?
             turn(mut runner,mut s)?; turn(mut runner,mut s)?
@@ -161,25 +184,29 @@ priv fn probe_tables(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
 priv fn probe_events(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
     needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
     let start = s.analysis.location
-    click(mut runner,mut s,1261,795)?
+    let transport = main_view().child("transport").child("controls")
+    let list = analysis_view().child("log")
+    let heading = list.child("heading")
+    hit_control(mut runner,mut s,transport,"events")?
     let log = s.analysis.location
     if !log.log || log.epoch != start.epoch { fail .Archive("Event log moved the replay") }
-    click(mut runner,mut s,1051,119)?
-    if s.analysis.location.event_page != .Some(0) || s.analysis.location.epoch != start.epoch { fail .Archive("Earlier event page moved the cursor") }
-    click(mut runner,mut s,1153,119)?
+    hit_control(mut runner,mut s,heading,"earlier")?
+    if s.analysis.location.event_page != .Some(0) { fail .Archive("Previous page did not open page 1") }
+    if s.analysis.location.epoch != start.epoch { fail .Archive("Earlier event page moved the cursor") }
+    hit_control(mut runner,mut s,heading,"later")?
     if s.analysis.location.event_page != .Some(1) { fail .Archive("Later event page failed") }
-    click(mut runner,mut s,393,119)?
-    click(mut runner,mut s,471,152)?
+    hit_control(mut runner,mut s,heading,"lock-log")?
+    hit_control(mut runner,mut s,list.index(0),"class-1")?
     let filtered = s.analysis.location
     if filtered.incident != .Some(.Confirmed) || filtered.event_kind.is_some() || filtered.epoch != start.epoch ||
         filtered.neighbour(s.analysis.events,true) != .Some(EventRow { epoch: 51, slot: 0 }) { fail .Archive("Incident filter failed") }
-    click(mut runner,mut s,944,152)?
+    hit_control(mut runner,mut s,list.index(0),"class-4")?
     if s.analysis.location.incident != .Some(.Restored) { fail .Archive("Lock recovery filter failed") }
     keypress(mut runner,mut s,ui.engine.HOST_KEY_RIGHT.to_i64())?
     if s.analysis.location.epoch != 63 || s.analysis.location.event_slot != .Some(1) { fail .Archive("Wrong recovery record") }
     keypress(mut runner,mut s,91,true)?
-    click(mut runner,mut s,393,119)?
-    click(mut runner,mut s,706,152)?
+    hit_control(mut runner,mut s,heading,"categories")?
+    hit_control(mut runner,mut s,list.index(0),"filter-3")?
     let losses = s.analysis.location
     if losses.event_kind != .Some(.Loss) || losses.event_page.is_some() { fail .Archive("Event filter failed") }
     click(mut runner,mut s,633,224)?
@@ -190,20 +217,20 @@ priv fn probe_events(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
         selected.epoch != 51 || selected.event_slot != .Some(0) || selected.panes.right != start.panes.right ||
         ev.incident != .Confirmed || ev.before != .Some(50) || ev.after != .Some(63) { fail .Archive("Wrong G16 loss evidence") }
     for after in [false,true] {
-        click(mut runner,mut s,if after { 931 } else { 400 },145)?
+        hit_control(mut runner,mut s,analysis_view().child("adjacent"),"lock-$after")?
         if s.analysis.location.epoch != (if after { 63 } else { 50 }) { fail .Archive("Previous or next lock failed") }
         keypress(mut runner,mut s,91,true)?
         if s.analysis.location != selected { fail .Archive("History lost the selected event") }
     }
-    click(mut runner,mut s,1114,111)?
+    hit_control(mut runner,mut s,analysis_view().child("loss"),"compare-sv")?
     let split = s.analysis.location
     if !split.split || split.panes.right.prn != 3 || !split.panes.right.single || split.panes.left != selected.panes.left ||
         split.epoch != 51 { fail .Archive("Satellite comparison changed the loss") }
     keypress(mut runner,mut s,91,true)?; keypress(mut runner,mut s,91,true)?
     if s.analysis.location != losses { fail .Archive("Review needs more than one history step") }
     keypress(mut runner,mut s,93,true)?
-    click(mut runner,mut s,1261,795)?
-    click(mut runner,mut s,332,119)?; click(mut runner,mut s,301,152)?
+    hit_control(mut runner,mut s,transport,"events")?
+    hit_control(mut runner,mut s,heading,"selected")?; hit_control(mut runner,mut s,list.index(0),"filter-0")?
     if !s.analysis.location.active().event_prn || s.analysis.location.event_kind.is_some() { fail .Archive("Satellite event filter failed") }
     for slot in 0..3u64 {
         keypress(mut runner,mut s,ui.engine.HOST_KEY_RIGHT.to_i64())?
