@@ -8,7 +8,9 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import tempfile
 
+from blood_history_qa import Checks, check_cm_views, digest as library_digest, records, unchanged
 from blood_qa import CASES, DATA, ROOT, require, run, table
 
 
@@ -78,10 +80,51 @@ def sky(epochs, events):
                 max_hz_difference=max(y for _, y in errors), reference_sha256=S1_SHA256)
 
 
+def workbench(binary, case, epochs, expected):
+    """Compare the archive, raw CSVs and lock-qualified plots with the direct receiver stream."""
+    parent = ROOT/'target/qa'
+    parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=parent, prefix='blood-cm-') as tmp:
+        root = Path(tmp)
+        checks = Checks(root, binary, 4)
+        db, call = checks.db, checks.call
+        job = json.loads(call('run', db, *case.args()[1:]))
+        n = job['id']
+        require(job['phase'] == 'Complete' and job['summary']['epochs'] == len(epochs), 'CM archive incomplete')
+        before = library_digest(db)
+        call('verify', db, n)
+        require(hashlib.sha256(call('replay', db, n)).hexdigest() == expected, 'CM replay mismatch')
+        for name in ('observations', 'events'):
+            call('export', db, n, name, root/f'{name}.csv')
+        readings = []
+        for direct, archived, csv in zip(epochs, records(db, n), table(root/'observations.csv'), strict=True):
+            ch = direct['rows'][0]['data']
+            sample = direct['sample']
+            require(archived['sample'] == sample and archived['rows'] == direct['rows'] and
+                    archived['events'] == direct['events'], ('CM archive mismatch', sample))
+            require(csv['signal'] == 'GPS-L2CM' and csv['satellite'] == case.prns and not csv['rune_id'] and
+                    int(csv['sample']) == sample and csv['data_state'] == ch['state'] and
+                    csv['pvt_due'] == csv['used'] == 'false' and not csv['pseudorange_m'], ('CM CSV identity', sample))
+            # The CSV retains trial readings. The plotted series requires confirmed lock.
+            value = ch['reading']
+            for field, key in [('lock', 'lock'), ('ratio', 'power'), ('symbol_sample', 'origin')]:
+                require(float(csv[field]) == value[key] if value else csv[field] == '', ('CM CSV', sample, field))
+            readings.append((sample, value['lock'] if direct['locks'] else None))
+        events = ((e['sample'], event) for e in epochs for event in e['events'])
+        for (sample, event), row in zip(events, table(root/'events.csv'), strict=True):
+            require(row['signal'] == 'GPS-L2CM' and row['satellite'] == case.prns and row['kind'] == event['kind'] and
+                    int(row['sample']) == sample and int(row['event_sample']) == event['sample'] and
+                    int(row['decision_sample_exclusive']) == event['decision'], ('CM event clocks', sample))
+        check_cm_views(call, db, n, root, readings, rune=False)
+        unchanged(db, before)
+        return dict(observations=len(readings), plotted=sum(v is not None for _, v in readings))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary', type=Path, default=ROOT/'target/gnsscope-blood')
     parser.add_argument('--plan', action='store_true')
+    parser.add_argument('--workbench', action='store_true', help='Also check native replay, CSV and bilingual plots')
     args = parser.parse_args()
     packed = DATA/CASES['l2c-packed'].path
     paths = [args.binary, S1, DATA/CASES['s4'].path, packed, packed.with_suffix('.dat'), packed.with_suffix('.ini')]
@@ -95,6 +138,8 @@ def main():
         case = replace(CASES[source], prns=f'G{prn:02}', options='--preview')
         epochs, digest, _ = run(args.binary, case, [], 4)
         report, events = check_clock(epochs, prn)
+        if args.workbench:
+            report['workbench'] = workbench(args.binary, case, epochs, digest)
         if name == 'cm-sky':
             report.update(sky(epochs, events))
         else:
