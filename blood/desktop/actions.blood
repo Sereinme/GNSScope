@@ -11,7 +11,7 @@ pub enum Msg {
     Page(u64,Page), Satellite(u64,u64), Side(u64), Split, CompareSatellite, Back, Forward, Seek(u64), Step(i64),
     SortSatellites(u64,SatColumn), ScrollSatellites(u64,f32,u64),
     Play, Speed, Follow, Reference, Pin, Zoom(bool), Fit, Timeline(RailMetric), Scrub(Hover,bool), Markers, Events, EventFilter(Option<receiver.Kind>),
-    NextEvent(bool), EventPage(Option<u64>), EventSatellite, Evidence(Incident), Review(EventRow), Locate(u64,u64), Experiment(Edit), Calculate, Publish(str), StopExport,
+    NextEvent(bool), EventPage(Option<u64>), EventSatellite, Evidence(Incident), Review(EventRow), ReviewAt(u64,EventRow), Locate(u64,u64), Experiment(Edit), Calculate, Publish(str), StopExport,
     Figure(FigureEdit), WriteFigure,
     BrowseRune, OpenRune(str), ImportRune(i64), DumpRune(i64,bool),
     Metric(u64,Chart), Isolate(u64), Trace(u64,u64), Grid(u64,GridAction), Profile(u64,ProfileAction),
@@ -353,6 +353,7 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
             s.analysis.location.event_page = .None
         },
         .Review(row) => { s.analysis.review(row,true)?; s.panel = .Closed },
+        .ReviewAt(i,row) => { s.analysis.review(row,true,.Some(i))?; s.panel = .Closed },
         .NextEvent(forward) => {
             let .Some(row) = s.analysis.location.neighbour(s.analysis.events,forward) else { fail .Invalid(s.t("No matching event","无匹配事件")) }
             s.analysis.review(row,!s.analysis.location.log)?

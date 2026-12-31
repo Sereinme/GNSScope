@@ -616,6 +616,43 @@ priv fn probe_timeline(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
     r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
 }
 
+priv fn probe_adjacent_losses(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let start = s.analysis.location
+    let latest: [Option<EventRow>; 128] = [.None; 128]
+    let pair: Option<(EventRow,EventRow)> = .None
+    for ev in s.analysis.events.entries {
+        if ev.kind != .Loss || ev.prn == 0 || ev.prn > 63 || ev.row.epoch == 0 { continue }
+        let id = if ev.pilot { 64+ev.prn } else { ev.prn }
+        if latest[id] is .Some(earlier) { pair = .Some((earlier,ev.row)); break }
+        latest[id] = .Some(ev.row)
+    }
+    let .Some((first,next)) = pair else { return }
+    s.apply(.Review(first))?
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+    let original = s.analysis.location
+    let .Some(ev) = s.analysis.loss else { fail .Archive("No raw loss evidence") }
+    let .Some(prior) = ev.prior else { fail .Archive("Prior snapshot missing") }
+    if prior.epoch+1 != first.epoch || prior.sample != s.analysis.file.marks[first.epoch-1].sample || ev.next != .Some(next) {
+        fail .Archive("Incorrect adjacent snapshot or next loss")
+    }
+    let loss = analysis_view().child("loss")
+    hit_control(mut r,mut s,loss,"next")?
+    let .Some(after) = s.analysis.loss else { fail .Archive("Missing second loss") }
+    if after.row != next || after.previous != .Some(first) || after.key != ev.key { fail .Archive("Loss navigation crossed channels") }
+    hit_control(mut r,mut s,loss,"previous")?
+    if s.analysis.loss != .Some(ev) || s.analysis.location != original { fail .Archive("Previous loss did not restore the row") }
+    let .Some(event) = s.analysis.events.get(first) else { fail .Archive("Missing event index") }
+    let prior_id = if event.before == .Some(prior.epoch) { "lock-false" } else { "prior" }
+    hit_control(mut r,mut s,analysis_view().child("adjacent"),prior_id)?
+    if s.analysis.current.sample != prior.sample || s.analysis.loss.is_some() { fail .Archive("Prior evidence changed sample time") }
+    keypress(mut r,mut s,91,true)?
+    if s.analysis.loss != .Some(ev) || s.analysis.location != original { fail .Archive("Back lost prior evidence") }
+    s.analysis.location = start; s.analysis.seek(start.epoch)?; s.analysis.hover = .None
+    s.analysis.back.clear(); s.analysis.ahead.clear()
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+}
+
 priv fn probe_events(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
     needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
     let start = s.analysis.location
@@ -668,6 +705,9 @@ priv fn probe_events(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
     let selected = s.analysis.location
     let evidence = s.analysis.events.get(EventRow { epoch: 51, slot: 0 })
     let .Some(ev) = evidence else { fail .Archive("Missing loss entry") }
+    let .Some(raw) = s.analysis.loss else { fail .Archive("Missing G16 prior channel") }
+    if !(raw.prior is .Some(p) && p.state == .Some(.Locked) && p.epoch == 50 && p.sample+400000 == raw.sample &&
+        p.cn0.is_some() && p.doppler.is_some() && p.lock.is_some() && p.dll.is_some()) { fail .Archive("Missing G16 prior readings") }
     if selected.log || selected.active().page != .Tracking || !selected.active().single || selected.active().prn != 16 ||
         selected.epoch != 51 || selected.event_slot != .Some(0) || selected.panes.right != start.panes.right ||
         ev.incident != .Confirmed || ev.before != .Some(50) || ev.after != .Some(63) { fail .Archive("Wrong G16 loss evidence") }
@@ -727,6 +767,7 @@ pub fn probe(mut s: Desk, args: [str])
     probe_timeline(mut runner,mut s)?
     probe_inspector(mut runner,mut s)?
     probe_notes(mut runner,mut s)?
+    probe_adjacent_losses(mut runner,mut s)?
     if s.analysis.current.example == .Some(.Demo) { probe_events(mut runner,mut s)? }
     probe_grid(mut runner,mut s)?
     probe_profiles(mut runner,mut s)?

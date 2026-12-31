@@ -114,6 +114,11 @@ def legacy(db):
         info = dict(simulated=True, satellites=[dict(sat, prn=p) for p in (4, 5, 6, 7)])
         if i == 0:
             info.update(acquisitions=[scan], acq_grids=['?', grid, grid], events=['TRK G04 start', 'MORE "2", archived'])
+        if i == 1:
+            info['events'] = ['LOSS G04', 'TRK G04 start', 'LOSS G04', 'LOSS G07']
+            info['satellites'][0]['channel'] = 'Tracking'
+        if i == 2:
+            info['events'] = ['LOSS G04']
         if i in (2, 3, 4):
             info.update(position=dict(pos, age_ms=(i % 2)*50, gps_time=18+(i//2)*0.1))
         if i in (0, 2, 4, 6):
@@ -242,7 +247,42 @@ def check_incidents(epochs, payloads):
     require(len(rows) == len(expected), 'unexpected event count')
     for row, check in zip(rows, expected):
         require(all(row['event'][k] == v for k, v in check.items()), (row, check))
+    check_prior(epochs, rows)
     return Counter(x['incident'] for x in expected)
+
+
+def check_prior(epochs, rows):
+    """Independently reconstruct adjacent raw LOSS rows and channel data from Rune."""
+    states = dict(Healthy='Locked', Suspect='Weak', Lost='Lost', Reacquiring='Reacquiring',
+                  Tracking='Trial', Acquiring='Trial', Searching='Search')
+    by_prn = {}
+    for row in rows:
+        event = row['event']
+        if event['kind'] == 'Loss' and event['prn']:
+            by_prn.setdefault(event['prn'], []).append(row)
+        else:
+            require('evidence' not in row, 'evidence attached to non-loss')
+    for prn, losses in by_prn.items():
+        for i, row in enumerate(losses):
+            event = row['event']
+            previous = losses[i-1]['event']['row'] if i else None
+            following = losses[i+1]['event']['row'] if i+1 < len(losses) else None
+            index = event['row']['epoch']
+            end = following['epoch'] if following else len(epochs)
+            through = end-1 if event['after'] is None and end > index else None
+            prior = None
+            if index:
+                snapshot = epochs[index-1]
+                t = snapshot.get('telemetry') or {}
+                sat = next((s for s in t.get('satellites', []) if s['prn'] == prn), {})
+                track = next((x for x in t.get('tracks', []) if x['prn'] == prn), {})
+                state = sat.get('channel')
+                prior = dict(epoch=index-1, sample=snapshot['start_sample'], state=states.get(state),
+                             acquiring=state == 'Acquiring', cn0=sat.get('cn0'), doppler=sat.get('doppler'),
+                             lock=track.get('pll_lock'), dll=track.get('dll_error'))
+            expected = dict(row=event['row'], key=dict(part='Ca', prn=prn), sample=epochs[index]['start_sample'],
+                            prior=prior, previous=previous, next=following, through=through)
+            require(row.get('evidence') == expected, ('loss evidence', row.get('evidence'), expected))
 
 
 class Checks:
@@ -373,7 +413,7 @@ class Checks:
         require(later['id'] > again['id'] and later['summary']['history'] == again['summary']['history'], 'reused history ID')
         unchanged(db, before)
         n = self.copy(db, 1, dict(epochs=7, fixes=2, pvt_epochs=4, grids=1, simulated=True))
-        check_incidents(epochs, self.call('incidents', self.db, n))
+        check_incidents(epochs, self.call('incidents', self.db, n, '--evidence'))
         self.grid_index(n)
         replay = list(records(self.db, n))
         require([e['start_sample'] for e in epochs] == [e['sample'] for e in replay], 'zero-based clock')
@@ -404,7 +444,8 @@ class Checks:
                 require(float(rows[2]['horizontal_sigma_m']) == 1.23 and float(rows[2]['vertical_sigma_m']) == 4.56
                         and rows[6]['raw_status'] == 'Need 5 sats' and not rows[6]['raw_x_m'], 'PVT status')
             if table == 'events':
-                require([row['detail'] for row in rows] == epochs[0]['telemetry']['events'], 'original event text')
+                require([row['detail'] for row in rows] ==
+                        [text for e in epochs for text in e['telemetry'].get('events', [])], 'original event text')
         unchanged(db, before)
         wal = self.root/'checkpoint.sqlite3'
         with db_session(db) as src, db_session(wal) as dest:
@@ -477,7 +518,7 @@ class Checks:
             original = section['epochs']
             evidence = None
             if entry['config']['family'] == 'L1Ca':
-                evidence = check_incidents(original, self.call('incidents', self.db, run))
+                evidence = check_incidents(original, self.call('incidents', self.db, run, '--evidence'))
             if 'archive_id' in section:
                 self.original(db, n)
                 original = (json.loads(data) for _,data in payload(Path(f"{db}.l5-{section['archive_id']}")/'epochs/records'))

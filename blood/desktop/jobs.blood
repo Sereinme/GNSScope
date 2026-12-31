@@ -6,6 +6,7 @@ namespace gnsscope
 priv struct AuditEvent {
     run: i64, simulated: bool, family: radio.Family, rate: u64, ordinal: u64,
     stamp: library.Stamp, event: Logged,
+    @std.Json(omit_empty) evidence: Option<LossEvidence> = .None,
 }
 
 pub fn jobs(a: [str]) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } fails { receiver.Error, std.sys.IoError } {
@@ -17,6 +18,7 @@ pub fn jobs(a: [str]) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.St
         "--jobs" | "--batch" => a.len() == 2,
         "--run" | "--queue" => a.len() >= 4,
         "--replay" => a.len() == 3 || a.len() == 4,
+        "--incidents" => a.len() == 3 || (a.len() == 4 && a[3] == "--evidence"),
         "--export" => a.len() == 5,
         _ => a.len() == 3,
     }
@@ -80,6 +82,9 @@ pub fn jobs(a: [str]) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.St
                 let .Some(stamps) = replay.marks[event.row.epoch].stamps else { fail .Archive("Missing event") }
                 let row = AuditEvent { run: id, simulated: runs[i].simulated(), family: runs[i].config.family,
                     rate: runs[i].config.rate, ordinal: n, stamp: stamps[event.row.slot].clone(), event }
+                if a.len() == 4 && event.kind is .Loss | .Rejected {
+                    row.evidence = loss_evidence(replay,log,replay.load(event.row.epoch)?,event)?
+                }
                 std.sys.Stdio.write_out("${std.json.encode(row)}\n")?
             }
             return

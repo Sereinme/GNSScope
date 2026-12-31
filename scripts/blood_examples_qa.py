@@ -174,6 +174,12 @@ def check(binary, root, threads):
             require(len(log) == sum(len(e['events']) for e in epochs) and all(row['simulated'] for row in log), 'demo log')
             loss, = [row['event'] for row in log if row['event']['incident'] == 'Confirmed']
             require(loss['row'] == dict(epoch=51, slot=0) and loss['before'] == 50 and loss['after'] == 63, 'G16 loss')
+            details = list(map(json.loads, call('--incidents', db, i, '--evidence').splitlines()))
+            prior, = [row.pop('evidence')['prior'] for row in details if 'evidence' in row]
+            raw = next(row['data']['reading'] for row in epochs[50]['rows'] if row['prn'] == 16)
+            require(details == log and prior == dict(epoch=50, sample=epochs[50]['sample'], state='Locked',
+                    acquiring=False, cn0=raw['cn0'], doppler=raw['hz'], lock=raw['lock'], dll=raw['error']), 'prior channel')
+            call('--incidents', db, i, '--invalid', fail=True)
             restored, = [row['event'] for row in log if row['event']['incident'] == 'Restored']
             require(restored['row'] == dict(epoch=63, slot=1) and restored['prn'] == 16, 'G16 restoration')
             call('--probe-ui', db, i, 8)

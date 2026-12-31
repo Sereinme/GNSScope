@@ -126,7 +126,7 @@ pub fn Desk.notice(mut s: Desk, move change: library.Update) needs { std.sys.Fs 
         if s.analysis.follow && s.analysis.length() > 0 && !file.is_empty() {
             let at = s.analysis.last()
             s.analysis.seek(at)?
-        }
+        } else if s.analysis.loss.is_some() { s.analysis.sync_loss()? }
         if change.state != .Running { s.analysis.follow = false; s.persist()? }
     }
 }

@@ -128,7 +128,7 @@ priv fn help() needs { std.sys.Stdio } fails { std.sys.IoError } {
         "  --batch DB              Process the queue",
         "  --first | --cancel | --verify DB ID",
         "  --replay DB ID [SAMPLE]",
-        "  --incidents DB ID       Checked event log with lock evidence (JSONL)",
+        "  --incidents DB ID [--evidence]  Checked event log and optional previous raw channel readings (JSONL)",
         "  --render DB OUTPUT.png ID PAGE WIDTH HEIGHT zh|en dark|light PRN [--epoch INDEX]",
         "  --delete DB ID          Permanently remove a finished run and its local replay",
         "  --save-preset | --save-rune-preset OUTPUT.json SIGNAL FILE [OPTIONS]",

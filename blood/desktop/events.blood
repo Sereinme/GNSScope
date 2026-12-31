@@ -84,13 +84,15 @@ priv fn destination(event: Logged, previous: Page) -> Page {
     }
 }
 
-pub fn Analysis.review(mut a: Analysis, row: EventRow, open: bool) needs { std.sys.Fs } fails { receiver.Error } {
+pub fn Analysis.review(mut a: Analysis, row: EventRow, open: bool, target: Option<u64> = .None) needs { std.sys.Fs } fails { receiver.Error } {
     if row.epoch >= a.length() { return }
     let .Some(event) = a.events.get(row) else { return }
     let prn = event.prn
     // One history item covers time, event, satellite and page together.
     a.jump(row.epoch)?
+    if target is .Some(side) && side < 2 && (side == 0 || a.location.split) { a.location.side = side }
     a.location.event_slot = .Some(row.slot)
+    a.sync_loss()?
     a.location.event_page = .None
     a.hover = .None
     let p = a.location.active()
@@ -113,9 +115,22 @@ pub fn Analysis.review(mut a: Analysis, row: EventRow, open: bool) needs { std.s
 }
 
 priv fn Analysis.control_satellite(a: Analysis) -> u64 {
+    let selected = a.location.active().prn
     for r in a.current.rows {
-        if r.prn == a.location.active().prn || r.state() != .Locked { continue }
+        if r.prn == selected || r.state() != .Locked { continue }
         if r.reading() is .Some(d) && d.hz.is_finite() && d.fields().cn0 && d.cn0.is_finite() { return r.prn }
+    }
+    let (lo,hi) = a.range()
+    let at = a.location.epoch
+    for offset in 1..hi-lo {
+        for j in [if offset <= at-lo { at-offset } else { hi },at+offset] {
+            if j >= hi { continue }
+            let .Some(rows) = a.file.marks[j].traces else { continue }
+            for t in rows {
+                if t.prn == selected || t.weak || !t.hz.is_finite() { continue }
+                if measure(t,.Strength) is .Some(x) && x.is_finite() { return t.prn }
+            }
+        }
     }
     0
 }
@@ -269,39 +284,60 @@ pub fn loss_context(mut v: ui.View<Msg>, k: Ink, a: Analysis, rate: f64, w: f32,
     if !(ev.kind is .Loss | .Rejected) { return }
     let .Some(item) = a.events.get(EventRow { epoch: l.epoch, slot }) else { return }
     let prn = key.prn
-    let visible = false
+    let .Some(evidence) = a.loss else { return }
+    if evidence.row != item.row { return }
+    let visible: Option<u64> = .None
     for i in 0..2u64 {
         let pane = l.panes.at(i)
-        if (separate || i == l.side) && pane.page == .Tracking && pane.prn == prn { visible = true }
+        if (separate || i == l.side) && pane.page == .Tracking && pane.prn == prn && (visible.is_none() || i == l.side) { visible = .Some(i) }
     }
-    if !visible { return }
+    let .Some(side) = visible else { return }
     let ms = fmt(ev.sample.to_f64()/rate,3)
     let pad = ui.Insets.xy(14.0,4.0)
     v.row("loss",ui.Box { h: fixed(35.0), gap: 6.0, pad, align: .Center }) { mut v =>
         let sv = key.part.family().sv(prn)
         let title = incident_name(k,item)
+        if evidence.previous is .Some(row) {
+            button(mut v,k,"previous","‹",.ReviewAt(side,row),.Normal,fixed(27.0),25.0,16.0)
+            v.describe_label(k.t("Previous $sv event of this type","$sv 上一次同类事件"))
+        }
         label(mut v,"$sv  ·  $title  ·  $ms s",if item.incident == .Confirmed { k.red } else { k.amber },13.0,ui.FACE_SEMIBOLD)
+        if evidence.next is .Some(row) {
+            button(mut v,k,"next","›",.ReviewAt(side,row),.Normal,fixed(27.0),25.0,16.0)
+            v.describe_label(k.t("Next $sv event of this type","$sv 下一次同类事件"))
+        }
         if w >= 680.0 { label(mut v,"${library.component(key.part)}  ·  ${ev.sample}",k.faint,11.5) }
-        if w >= 780.0 && ev.detail is .Some(line) { cell(mut v,"raw",line,.Fill,k.muted,11.5) }
-        v.space()
+        if w >= 720.0 && ev.detail is .Some(line) { cell(mut v,"raw",line,.Fill,k.muted,11.5) }
+        else { v.space() }
         if !l.split && a.control_satellite() != 0 { button(mut v,k,"compare-sv",k.t("Compare satellite","对照另一颗卫星"),.CompareSatellite,.Normal,.Hug,26.0) }
     }
+    if evidence.prior is .Some(previous) { previous.raw_readings(mut v,k,evidence.sample,rate,w) }
     v.row("adjacent",ui.Box { h: fixed(35.0), gap: 8.0, pad, align: .Center }) { mut v =>
+        let compact = w < 680.0
+        let merged = item.before.is_some() && item.before == .Some(l.epoch-std.num.min(1u64,l.epoch))
+        if !merged && evidence.prior is .Some(previous) {
+            let time = fmt(previous.sample.to_f64()/rate,3)
+            let name = if compact { k.t("Prior","上帧") } else { k.t("Prior epoch","上一历元") }
+            button(mut v,k,"prior","$name  $time s",.Seek(previous.epoch),.Normal,.Fill,26.0,11.5)
+        }
         for after in [false,true] {
             if after && item.attempt is .Some(index) {
                 let search = a.events.entries[index]
                 let time = fmt(search.sample.to_f64()/rate,3)
-                button(mut v,k,"attempt",k.t("Attempt   $time s","重捕尝试   $time s"),.Review(search.row),.Normal,.Fill,26.0)
+                let name = if compact { k.t("Try","重捕") } else { k.t("Attempt","重捕尝试") }
+                button(mut v,k,"attempt","$name  $time s",.ReviewAt(side,search.row),.Normal,.Fill,26.0,11.5)
             }
-            let name = if after { k.t("Next lock","下次锁定") } else { k.t("Previous lock","上次锁定") }
+            let name = if after { k.t("Next lock","下次锁定") } else if compact { k.t("Last lock","上次锁定") }
+                else if merged { k.t("Prior epoch · locked","上一历元 · 已锁定") } else { k.t("Previous lock","上次锁定") }
             let point = if after { item.after } else { item.before }
             if point is .Some(at) {
                 let time = fmt(a.file.marks[at].sample.to_f64()/rate,3)
-                button(mut v,k,"lock-$after","$name   $time s",.Seek(at),.Normal,.Fill,26.0)
-            } else if !after && l.epoch > 0 {
-                let time = fmt(a.file.marks[l.epoch-1].sample.to_f64()/rate,3)
-                button(mut v,k,"prior",k.t("Prior epoch   $time s","上一历元   $time s"),.Seek(l.epoch-1),.Normal,.Fill,26.0)
-            } else { cell(mut v,"no-lock-$after",k.t("$name unavailable","$name · 无确认记录"),.Fill,k.faint,12.0,ui.FACE_MEDIUM,.Center) }
+                button(mut v,k,"lock-$after","$name  $time s",.Seek(at),.Normal,.Fill,26.0,11.5)
+            } else if after && evidence.through is .Some(until) {
+                let time = fmt(a.file.marks[until].sample.to_f64()/rate,3)
+                let status = if compact { k.t("No lock to $time s","至 $time s 未锁定") } else { k.t("No lock through $time s","观测至 $time s，未锁定") }
+                cell(mut v,"observed",status,.Fill,k.muted,11.5,ui.FACE_MEDIUM,.Center)
+            } else if after || evidence.prior.is_none() { cell(mut v,"no-lock-$after","$name  —",.Fill,k.faint,11.5,ui.FACE_MEDIUM,.Center) }
         }
     }
 }

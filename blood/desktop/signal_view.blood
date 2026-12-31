@@ -194,6 +194,33 @@ priv fn nav_band(mut v: ui.View<Msg>, k: Ink, a: Analysis, side: u64, prn: u64, 
     pointer(mut v,.Time,side,54.0)
 }
 
+// With a long list of satellites the first diagnostic must still appear
+// above the fold. Show a single explanation when a channel never locked.
+priv fn Analysis.tracked(a: Analysis, prn: u64) -> bool {
+    if prn == 0 || prn > 63 { return false }
+    if a.levels.by_prn[prn].n != 0 { return true }
+    for m in a.file.marks {
+        if m.channels is .Some(c) && ((c.data.locked|c.pilot.locked)&(1u64<<prn)) != 0 { return true }
+        if m.trace(prn).is_some() { return true }
+    }
+    false
+}
+
+priv fn single_charts(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side: u64, w: f32, prn: u64, metric: Chart) {
+    let a = s.analysis
+    if !a.tracked(prn) {
+        let sv = run.config.family.sv(prn)
+        no_data(mut v,k,"never-locked",k.t("$sv has no confirmed lock in this run.","本次任务未记录 $sv 确认锁定。"),55.0)
+    } else {
+        let height = ((v.height()-450.0)/4.0-30.0).clamp(74.0,137.0)
+        v.col("loops",ui.Box { gap: 3.0 }) { mut v =>
+            for m in [Chart.Strength,.Frequency,.Lock,.Error] { traces(mut v,k,a,run,side,m,w,height) }
+            if metric is .Phase | .Code { traces(mut v,k,a,run,side,metric,w,height) }
+        }
+    }
+    nav_band(mut v,k,a,side,prn,w)
+}
+
 pub fn tracking_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side: u64, w: f32) {
     let a = s.analysis
     let e = a.current
@@ -201,15 +228,14 @@ pub fn tracking_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, sid
     let prn = focused(e,p)
     let metric = p.chart()
     metric_bar(mut v,k,p,side,[.Strength,.Frequency,.Error,.Phase,.Code,.Lock,.Profile],metric,w<590.0)
-    let short = metric == .Profile && v.height() < 730.0
+    let short = (metric == .Profile && v.height() < 730.0) || (p.single && metric != .Profile &&
+        (v.height() < 730.0 || e.rows.len() > (w/55.0).to_u64() || a.loss.is_some()))
     if !short { legend(mut v,k,e,p,run.config.family,side,w) }
     if metric != .Profile {
-        if p.single {
-            for m in [Chart.Strength,.Frequency,.Lock,.Error] { traces(mut v,k,a,run,side,m,w,111.0) }
-            if metric is .Phase | .Code { traces(mut v,k,a,run,side,metric,w,111.0) }
-            nav_band(mut v,k,a,side,prn,w)
-        } else { traces(mut v,k,a,run,side,metric,w,213.0) }
+        if p.single { single_charts(mut v,s,k,run,side,w,prn,metric) }
+        else { traces(mut v,k,a,run,side,metric,w,213.0) }
         anchors(mut v,k,a,side,s.rate())
+        if short { legend(mut v,k,e,p,run.config.family,side,w) }
     } else {
         if e.row(prn) is .Some(j) { profiles(mut v,k,a,run,e.rows[j],side,w) }
         if short { legend(mut v,k,e,p,run.config.family,side,w) }

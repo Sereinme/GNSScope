@@ -116,6 +116,7 @@ pub struct Analysis {
     spectrum_error: str = "",
     levels: LevelHistory = LevelHistory {},
     events: EventIndex = EventIndex {},
+    loss: Option<LossEvidence> = .None,
 }
 
 pub fn Analysis.length(a: Analysis) -> u64 { a.file.marks.len() }
@@ -184,6 +185,7 @@ pub fn Analysis.seek(mut a: Analysis, index: u64) needs { std.sys.Fs } fails { r
             a.location.pin_prn = .Some(focused(e,a.location.active()))
         }
     } else { a.pinned = .None; a.location.pin_prn = .None }
+    a.sync_loss()?
     a.scan_cache()?
 }
 

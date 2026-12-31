@@ -1,0 +1,125 @@
+namespace gnsscope
+
+// Raw measurements at the preceding publication are evidence about the
+// channel state, even when no lock-qualified trace can be plotted.
+@derive(Copy, Eq, std.Json)
+pub struct PriorChannel {
+    epoch: u64, sample: u64, state: Option<receiver.State> = .None, acquiring: bool = false,
+    cn0: Option<f64> = .None, doppler: Option<f64> = .None, lock: Option<f64> = .None, dll: Option<f64> = .None,
+}
+
+priv fn PriorChannel.measurement(mut p: PriorChannel, c: receiver.Component) {
+    p.state = .Some(c.state)
+    let .Some(d) = c.reading else { return }
+    let fields = d.fields()
+    if fields.cn0 && d.cn0.is_finite() { p.cn0 = .Some(d.cn0) }
+    if d.hz.is_finite() { p.doppler = .Some(d.hz) }
+    if fields.lock && d.lock.is_finite() { p.lock = .Some(d.lock) }
+    if fields.dll && d.error.is_finite() { p.dll = .Some(d.error) }
+}
+
+pub fn raw_snapshot(e: receiver.Epoch, epoch: u64, key: radio.Key) -> PriorChannel {
+    let prior = PriorChannel { epoch, sample: e.sample }
+    let .Some(i) = e.row(key.prn) else { return prior }
+    let r = e.rows[i]
+    if r.data.key == key {
+        prior.measurement(r.data)
+        prior.acquiring = r.recorded is .Some(nav) && nav.channel == .Some("Acquiring")
+    } else if r.pilot is .Some(c) && c.key == key { prior.measurement(c) }
+    prior
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct LossEvidence {
+    row: EventRow, key: radio.Key, sample: u64, prior: Option<PriorChannel> = .None,
+    previous: Option<EventRow> = .None, next: Option<EventRow> = .None, through: Option<u64> = .None,
+}
+
+// Seek the same kind of raw event without wrapping. A rejected trial can
+// also end the observation interval of a prior loss. The next snapshot
+// belongs to the new interval when both transitions share one publication.
+pub fn EventIndex.loss_window(log: EventIndex, item: Logged, key: radio.Key, sample: u64) -> LossEvidence {
+    let out = LossEvidence { row: item.row, key, sample }
+    let index = log.lower(item.row)
+    let i = index
+    while i > 0 {
+        i -= 1
+        let ev = log.entries[i]
+        if ev.kind == item.kind && ev.prn == item.prn && ev.pilot == item.pilot { out.previous = .Some(ev.row); break }
+    }
+    let end = log.epochs
+    for j in index+1..log.entries.len() {
+        let ev = log.entries[j]
+        if ev.prn != item.prn || ev.pilot != item.pilot || !(ev.kind is .Loss | .Rejected) { continue }
+        end = std.num.min(end,ev.row.epoch)
+        if ev.kind == item.kind { out.next = .Some(ev.row); break }
+    }
+    if item.after.is_none() && end > item.row.epoch { out.through = .Some(end-1) }
+    out
+}
+
+pub fn loss_evidence(file: library.Replay, log: EventIndex, e: receiver.Epoch, item: Logged) -> Option<LossEvidence>
+    needs { std.sys.Fs } fails { receiver.Error } {
+    if !(item.kind is .Loss | .Rejected) || item.row.slot >= e.events.len() { return .None }
+    let .Some(key) = e.events[item.row.slot].key else { return .None }
+    let out = log.loss_window(item,key,e.sample)
+    if item.row.epoch > 0 {
+        let prior = item.row.epoch-1
+        out.prior = .Some(raw_snapshot(file.load(prior)?,prior,key))
+    }
+    .Some(out)
+}
+
+pub fn Analysis.sync_loss(mut a: Analysis) needs { std.sys.Fs } fails { receiver.Error } {
+    let .Some(slot) = a.location.event_slot else { a.loss = .None; return }
+    let row = EventRow { epoch: a.location.epoch, slot }
+    let .Some(item) = a.events.get(row) else { a.loss = .None; return }
+    if a.loss is .Some(prev) && prev.row == row {
+        let out = a.events.loss_window(item,prev.key,prev.sample)
+        out.prior = prev.prior; a.loss = .Some(out)
+    } else { a.loss = loss_evidence(a.file,a.events,a.current,item)? }
+}
+
+pub fn PriorChannel.raw_readings(p: PriorChannel, mut v: ui.View<Msg>, k: Ink, sample: u64, rate: f64, w: f32) {
+    let state = if p.acquiring { k.t("Acquiring","捕获中") } else if p.state == .Some(.Trial) { k.t("Trial tracking","试跟踪") }
+        else if p.state is .Some(s) { state_name(k,s) } else { k.t("No channel","无通道") }
+    let timing = "−${fmt((sample-p.sample).to_f64()*1000.0/rate,2)} ms"
+    let group = k.t("Prior","上一帧")
+    let raw = "$group  #${p.epoch+1}    $timing    ·    $state"
+    let metrics = "C/N₀  ${opt(p.cn0,2)} dB-Hz      ${k.t("Doppler","多普勒")}  ${opt(p.doppler,2)} Hz      ${k.t("PLL lock","PLL 锁定度")}  ${opt(p.lock,4)}      DLL  ${opt(p.dll,5)} chip"
+    let wide = w >= 820.0
+    let style = paint(mut v,k.panel)
+    v.col("prior-channel",ui.Box { style, gap: 2.0, pad: ui.Insets.xy(14.0,3.0) }) { mut v =>
+        if !wide { cell(mut v,"state",raw,.Fill,k.muted,11.5,ui.FACE_MEDIUM) }
+        cell(mut v,"readings",if wide { "$raw        $metrics" } else { metrics.clone() },.Fill,k.text,if w < 620.0 { 10.5 } else { 11.5 },ui.FACE_MEDIUM)
+    }
+}
+
+test "loss evidence uses the prior snapshot's actual component and only its reported quantities" {
+    let key = radio.Key { prn: 28, part: .Cd }
+    let pilot = radio.Key { prn: 28, part: .Cp }
+    let e = receiver.Epoch { sample: 301, total: 1080 }
+    let r = history.measurement(299,0.0,31.5,-23.0)
+    r.reported = .Some(receiver.Reported { dll: false }); r.error = 0.2; r.lock = 0.82
+    let other = receiver.Reading { cn0: 39.0, hz: 0.0, lock: std.f64.NAN, reported: .None, ..r }
+    e.rows.push(receiver.Row { prn: 28, data: receiver.Component { key, state: .Trial, reading: .Some(r) },
+        pilot: .Some(receiver.Component { key: pilot, state: .Locked, reading: .Some(other) }), source: .Some(.Cp) })
+    assert raw_snapshot(e,2,key) == PriorChannel { epoch: 2, sample: 301, state: .Some(.Trial), cn0: .Some(31.5), doppler: .Some(-23.0), lock: .Some(0.82) }
+    assert raw_snapshot(e,2,pilot) == PriorChannel { epoch: 2, sample: 301, state: .Some(.Locked), cn0: .Some(39.0), doppler: .Some(0.0), dll: .Some(0.2) }
+    assert raw_snapshot(e,2,radio.Key { prn: 7, part: .Cp }) == PriorChannel { epoch: 2, sample: 301 }
+}
+
+test "same-channel loss navigation is ordinal, bounded by the first new failure and does not wrap" {
+    let key = radio.Key { prn: 28, part: .Cd }
+    let a = Logged { row: EventRow { epoch: 2, slot: 1 }, sample: 41, kind: .Loss, prn: 28 }
+    let b = Logged { row: EventRow { epoch: 2, slot: 2 }, ..a }
+    let c = Logged { row: EventRow { epoch: 7, slot: 0 }, sample: 140, ..a }
+    let log = EventIndex {}
+    log.epochs = 9
+    log.entries = [a,b,Logged { row: EventRow { epoch: 3, slot: 1 }, pilot: true, ..a },
+        Logged { row: EventRow { epoch: 4, slot: 0 }, prn: 7, ..a }, Logged { row: EventRow { epoch: 6, slot: 0 }, kind: .Rejected, ..a },c]
+    let first = log.loss_window(a,key,49); let middle = log.loss_window(b,key,49); let last = log.loss_window(c,key,140)
+    assert first.previous.is_none() && first.through.is_none() && first.next == .Some(b.row)
+    assert middle.previous == .Some(a.row) && middle.next == .Some(c.row) && middle.through == .Some(5)
+    assert last.previous == .Some(b.row) && last.next.is_none() && last.through == .Some(8)
+}
