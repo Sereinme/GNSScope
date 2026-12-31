@@ -202,8 +202,12 @@ pub fn Channel.component(mut ch: Channel, c: Config, sample: u64) -> (Component,
         tx = ch.broadcast.transmit(t.count-1,ch.key.part.ms().to_f64()/1000.0,delta,60.0)
     }
     part.reading = t.reading
-    part.profile = std.mem.take(mut t.profile)
-    if !part.profile.is_empty() { part.profile_step = c.profile_step }
+    // A short tail may close before another full integration. The profile
+    // belongs to the last reading, so publish them together on both ticks.
+    if !t.profile.is_empty() {
+        part.profile = t.profile.clone()
+        part.profile_step = c.profile_step
+    }
     ch.tracker = .Some(move t)
     (move part,tx,.Some(doppler))
 }

@@ -266,13 +266,14 @@ pub fn Loop.step_cm(mut l: Loop, c: Config, data: [radio.IQ], capture: bool, sha
     }
     if capture && c.profile && l.state == .Locked {
         l.profile = l.replica.profile(data,phase,step,0,c.profile_radius,c.profile_step)
-    }
+    } else { l.profile.clear() }
     if first { if a.prompt.i < 0.0 { -strength.sqrt() } else { strength.sqrt() } }
     else { a.prompt.i/a.energy.max(1.0).sqrt() }
 }
 
 test "CM confirms complete arcs, rejects partial dropouts and retries on the next scan clock" {
     let c = defaults(.L2C)
+    c.profile = true
     let n = c.rate/50
     let key = radio.Key { part: .Cm, prn: 4 }
     let peak = radio.Peak { key, sample: 0, detected: true, ratio: 31.0, refined: .Some(0.0) }
@@ -289,6 +290,10 @@ test "CM confirms complete arcs, rejects partial dropouts and retries on the nex
     assert ch.state == .Trial && ch.symbols.is_empty() && ch.symbol_count == 0
     ch.advance(c,samples[..3*n],0,3*n,stop,history)
     assert ch.state == .Locked && ch.symbols.len() == 3 && ch.confirmed == 1
+    let (published,_,_) = ch.component(c,3*n)
+    ch.advance(c,samples[..3*n+1],0,3*n+1,stop,history)
+    let (tail,_,_) = ch.component(c,3*n+1)
+    assert published.profile.len() == 21 && tail == published
     assert ch.symbols[0].soft > 0.0 && ch.symbols[1].soft < 0.0 && ch.symbols[2].soft > 0.0
     for j in 0..3u64 {
         let s = ch.symbols[j]

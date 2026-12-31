@@ -256,6 +256,6 @@ pub fn Loop.step(mut l: Loop, c: Config, data: [radio.IQ], capture: bool, pilot:
     l.reading = .Some(r)
     if capture && c.profile && (l.state == .Locked || l.state == .Weak) {
         l.profile = l.replica.profile(data,phase,freq,shift,c.profile_radius,c.profile_step)
-    }
+    } else { l.profile.clear() }
     if aided { p.i/a.energy.max(1.0).sqrt() } else if p.i < 0.0 { -strength.sqrt() } else { strength.sqrt() }
 }
