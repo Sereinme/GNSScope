@@ -1,0 +1,76 @@
+namespace navigation
+
+// IS-GPS-800, section 6.2. Each check owns one previous message per
+// nonzero matrix entry. Layers update posterior LLRs in row order.
+priv fn parity_valid(x: [f64], rows: [u16], cols: [u16]) -> bool {
+    for j in 1..rows.len() {
+        let odd = false
+        for k in rows[j-1].to_u64()..rows[j].to_u64() { odd = odd != (x[cols[k].to_u64()] < 0.0) }
+        if odd { return false }
+    }
+    true
+}
+
+pub fn ldpc(input: [f64], rows: [u16], cols: [u16]) -> Option<(Bits,u64)> {
+    let n = rows.len()-1
+    if input.len() != 2*n { return .None }
+    let votes = 0u64
+    for x in input {
+        if !x.is_finite() { return .None }
+        if x != 0.0 { votes += 1 }
+    }
+    if votes < n { return .None }
+    let belief = input.to_vec()
+    let previous = Vec.filled(cols.len(),0.0f64)
+    for pass in 0..25u64 {
+        if parity_valid(belief,rows,cols) {
+            let word = Bits { base: 0, raw: Vec.with_capacity<u8>(n) }
+            let nonzero = false
+            let corrected = 0u64
+            for i in 0..input.len() {
+                let negative = belief[i] < 0.0
+                if negative != (input[i] < 0.0) { corrected += 1 }
+                if i < n {
+                    word.raw.push(if negative { 1 } else { 0 })
+                    nonzero = nonzero || negative
+                }
+            }
+            if !nonzero || crc24(word.raw) != 0 { return .None }
+            return .Some((move word,corrected))
+        }
+        if pass == 24 { break }
+        for j in 0..n {
+            let first = rows[j].to_u64()
+            let end = rows[j+1].to_u64()
+            let least = std.f64.INFINITY
+            let next = least
+            let negative = false
+            for k in first..end {
+                let i = cols[k].to_u64()
+                belief[i] -= previous[k]
+                let x = belief[i]
+                negative = negative != (x < 0.0)
+                next = next.min(least.max(x.abs()))
+                least = least.min(x.abs())
+            }
+            for k in first..end {
+                let i = cols[k].to_u64()
+                let x = belief[i]
+                let weight = if x.abs() == least { next } else { least }
+                let v = weight.min(100.0)*(if negative != (x < 0.0) { -0.8f64 } else { 0.8f64 })
+                previous[k] = v
+                belief[i] += v
+            }
+        }
+    }
+    .None
+}
+
+test "CNAV-2 needs both parity and a nonempty CRC-valid payload" {
+    let erased = Vec.filled(1200u64,0.0f64)
+    assert ldpc(erased,SF2_ROWS,SF2_COLS).is_none()
+    let zero = Vec.filled(548u64,1.0f64)
+    assert ldpc(zero,SF3_ROWS,SF3_COLS).is_none()
+    zero[4] = std.f64.NAN
+    assert ldpc(zero,SF3_ROWS,SF3_COLS).is_none()
+}

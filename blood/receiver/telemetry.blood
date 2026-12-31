@@ -4,7 +4,7 @@ namespace receiver
 pub enum State { Search, Trial, Locked, Weak, Lost, Reacquiring }
 
 @derive(Copy, Eq, Show, std.Json)
-pub enum Status { NoLock, NoTime, AwaitingMt10, UnhealthyMt10, UnhealthyL1Mt10, Unhealthy, MissingOrbit, MissingBias, Stale, Quality, Available, Preview, WeekConflict, NoAccuracy, TimeMismatch }
+pub enum Status { NoLock, NoTime, AwaitingMt10, UnhealthyMt10, UnhealthyL1Mt10, Unhealthy, MissingOrbit, MissingBias, Stale, Quality, Available, Preview, WeekConflict, NoAccuracy, TimeMismatch, AwaitingFrame, ComponentMismatch, InvalidOrbit }
 
 @derive(Copy, Eq, Show, std.Json)
 pub enum Kind { Search, Acquired, Locked, Weak, Loss, Rejected, Recovered, Message, Orbit, Fix, Outage, Excluded }
@@ -36,6 +36,7 @@ pub struct Reading {
     secondary: Option<u64> = .None,
     polarity: i8 = 0, edge: Option<f64> = .None, mean_hz: Option<f64> = .None,
     jitter: f64 = 0.0, shift: i64 = 0,
+    aided: bool = false,
 }
 
 @derive(Eq, std.Json)
@@ -48,6 +49,7 @@ pub struct Component {
 pub struct Row {
     prn: u64, data: Component, pilot: Option<Component> = .None,
     frames: u64 = 0, message: Option<navigation.Message> = .None, health: Option<bool> = .None,
+    periods: u64 = 0,
     symbols: u64 = 0, frame_origin: Option<f64> = .None, week: Option<i64> = .None,
     ura: Option<u64> = .None, satellite: Option<navigation.Satellite> = .None, transmit: Option<navigation.Time> = .None,
     l1_healthy: Option<bool> = .None, orbit: Option<navigation.Orbit> = .None,

@@ -5,11 +5,64 @@ pub struct Peak {
     key: Key, sample: u64, lag: u64 = 0, frequency: f64 = 0.0,
     ratio: f64 = 0.0, distinct: bool = false, detected: bool = false,
     secondary: Option<u64> = .None, refined: Option<f64> = .None, cancelled_source: Option<u64> = .None,
+    guided: bool = false,
     recovered_lag: Option<u64> = .None, recovered_ratio: Option<f64> = .None,
     // Local power maxima for display. Detection always uses the complete
     // linear-power row, including the bins below the display resolution.
     columns: u64 = 0, rows: u64 = 0, first_hz: f64 = 0.0, step: f64 = 0.0,
     grid: Vec<f64> = [], slice: Vec<f64> = [], period: u64 = 0,
+}
+
+// A tracked pilot narrows the admissible data delay and Doppler. Retain
+// the full-row noise estimate and evaluate all relative symbol signs.
+pub fn guided_data(key: Key, data: [IQ], sample: u64, rate: u64, intermediate: f64, hz: f64,
+    origin: f64, threshold: f64, cancel: std.sync.Atomic<bool>) -> Peak {
+    let n = rate/100
+    let count = data.len()/n-1
+    assert key.part == .Cd && count >= 1 && count <= 4
+    let plan = Fourier.new(2*n)
+    let wave = key.wave()
+    let work = Vec.filled(2*n,IQ {})
+    let code = Vec.filled(2*n,IQ {})
+    for i in 0..n { work[i].i = wave[i*wave.len()/n].to_f64() }
+    plan.transform(work,mut code,false)
+    let step = -TAU*(intermediate+hz)/rate.to_f64()
+    let rot = phasor(step)
+    let powers: Vec<Vec<IQ>> = []
+    for j in 0..count {
+        let mixer = phasor(step*(j*n).to_f64())
+        for i in 0..2*n {
+            work[i] = data[j*n+i].mul(mixer)
+            mixer = mixer.mul(rot)
+        }
+        let spectrum = Vec.filled(2*n,IQ {})
+        plan.transform(work,mut spectrum,false)
+        for i in 0..2*n { spectrum[i] = spectrum[i].mul(code[i].conj()) }
+        plan.transform(spectrum,mut work,true)
+        powers.push(work[..n].to_vec())
+    }
+    let period = n.to_f64()*(1.0-hz/1575420000.0)
+    let chip = rate.to_f64()/1023000.0
+    let best = Peak { key, sample, period: n, guided: true, frequency: hz }
+    for mask in 0..(1u64<<(count-1)) {
+        if cancel.load(.Relaxed) { return move best }
+        let sum = 0.0f64
+        let max = 0.0f64
+        let lag = 0u64
+        for k in 0..n {
+            let z = powers[0][k]
+            for j in 1..count {
+                z = if mask&(1u64<<(j-1)) != 0 { z.sub(powers[j][k]) } else { z.add(powers[j][k]) }
+            }
+            let x = z.power()
+            sum += x
+            let d = k.to_f64()-origin
+            if x > max && (d-(d/period).round()*period).abs() < 0.25*chip { max = x; lag = k }
+        }
+        let ratio = max*n.to_f64()/sum.max(1.0)
+        if ratio > best.ratio { best.ratio = ratio; best.lag = lag; best.distinct = true; best.detected = ratio >= threshold }
+    }
+    move best
 }
 
 pub struct Search {

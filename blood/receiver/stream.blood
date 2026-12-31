@@ -12,7 +12,13 @@ pub struct Stream {
 pub fn Stream.new(c: Config) -> Stream needs { std.sys.Fs } fails { Error } {
     let total = inspect(c)?
     let channels: Vec<Channel> = []
-    for key in c.keys() { channels.push(Channel { key }) }
+    let keys = c.keys()
+    let stride = if c.family == .L1C { 2u64 } else { 1u64 }
+    let batches = if c.component_bank() { (keys.len()/stride+c.budget-1)/c.budget } else { 1u64 }
+    for j in 0..keys.len() {
+        let batch = if batches > 1 { j/stride/c.budget } else { 0u64 }
+        channels.push(Channel { key: keys[j], batch, batches, due: batch*c.cold_ms*(c.rate/1000) })
+    }
     let catalog = navigation.Catalog {}
     if !c.nav_file.is_empty() {
         let bytes = std.sys.Fs.read_regular_bounded(c.nav_file,16777216) catch { _ => fail .Read(c.nav_file.clone()) }
@@ -59,7 +65,27 @@ priv fn Stream.search(mut s: Stream, end: u64, cancel: std.sync.Atomic<bool>) ne
     }
     if keys.is_empty() { return }
     let data = s.input[start-s.base..end-s.base]
-    let peaks = acquire(s.config,start,data,keys,cancel)
+    let peaks: Vec<radio.Peak> = []
+    let blind: Vec<radio.Key> = []
+    let slots: Vec<u64> = []
+    for j in 0..keys.len() {
+        let i = selected[j]
+        if keys[j].part == .Cd && s.channels[i].searches > 0 && s.channels[i].guided < 15 &&
+            s.channels[i+1].trace.at(end,s.config) is .Some(p) {
+            peaks.push(radio.guided_data(keys[j],data,start,s.config.rate,s.config.intermediate,p.hz,
+                p.origin-start.to_f64(),s.config.threshold,cancel))
+            s.channels[i].guided += 1
+        } else {
+            s.channels[i].guided = 0
+            slots.push(j)
+            blind.push(keys[j])
+            peaks.push(radio.Peak { key: keys[j], sample: start })
+        }
+    }
+    let scans = acquire(s.config,start,data,blind,cancel)
+    for i in 0..scans.len() {
+        peaks[slots[i]] = std.mem.replace(mut scans[i],radio.Peak { key: blind[i], sample: start })
+    }
     if s.config.family == .L5 { qualify_l5(s.config,data,mut peaks,cancel) }
     for j in 0..peaks.len() {
         if cancel.load(.Relaxed) { break }
@@ -74,17 +100,29 @@ priv fn Stream.search(mut s: Stream, end: u64, cancel: std.sync.Atomic<bool>) ne
     }
 }
 
+priv fn track_satellite(mut pair: [Channel], c: Config, buf: [radio.IQ], base: u64, publish_at: u64, cancel: std.sync.Atomic<bool>) {
+    let history = PilotTrace {}
+    if pair.len() == 2 {
+        pair[1].advance(c,buf,base,publish_at,cancel,history)
+        history = pair[1].trace
+    }
+    pair[0].advance(c,buf,base,publish_at,cancel,history)
+}
+
 priv fn Stream.track(mut s: Stream, cancel: std.sync.Atomic<bool>) needs { std.tasks.Tasks } {
     let buf = s.input.view_of()
     let base = s.base
     let c = s.config
     let publish_at = s.next_epoch
-    if c.parallel_tracking && s.channels.len() > 1 {
-        std.tasks.par_for_chunks_mut(mut s.channels,1) { _, mut group =>
-            group[0].advance(c,buf,base,publish_at,cancel)
+    let size = if c.family == .L1C { 2u64 } else { 1u64 }
+    if c.parallel_tracking && s.channels.len() > size {
+        std.tasks.par_for_chunks_mut(mut s.channels,size) { _, mut group =>
+            track_satellite(mut group,c,buf,base,publish_at,cancel)
         }
     } else {
-        for channel in mut s.channels { channel.advance(c,buf,base,publish_at,cancel) }
+        for j in 0..s.channels.len()/size {
+            track_satellite(mut s.channels[j*size..(j+1)*size],c,buf,base,publish_at,cancel)
+        }
     }
 }
 
@@ -105,6 +143,7 @@ priv fn Stream.publish(mut s: Stream) -> Epoch {
             let (pilot,_,_) = ch.component(s.config,s.sample)
             let index = e.rows.len()-1
             e.rows[index].pilot = .Some(move pilot)
+            e.rows[index].l1c(s.config,s.sample)
         } else {
             let r = ch.observe(s.config,s.sample,s.catalog)
             if r.state() == .Locked { e.locks += 1 }
@@ -134,7 +173,7 @@ pub fn Stream.advance(mut s: Stream, fd: std.os.Fd, cancel: std.sync.Atomic<bool
     let target = std.num.min(s.next_epoch,deadline)
     // Detect a loss before the next eligible search, even with very short
     // retry intervals and a large user-selected read batch.
-    let limit = std.num.min(s.config.retry_ms,s.config.cold_ms)*ms+s.config.window()
+    let limit = if s.config.family == .L1C { s.config.window() } else { std.num.min(s.config.retry_ms,s.config.cold_ms)*ms+s.config.window() }
     let count = std.num.min(target-s.sample,std.num.min(s.config.chunk_ms*ms,limit))
     read_block(fd,s.config.layout,s.sample,count,mut s.raw,mut s.input)?
     s.sample += count

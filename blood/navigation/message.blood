@@ -43,6 +43,7 @@ pub struct Anchor { index: u64, tow: f64 }
 pub struct Message {
     id: u64, page: u64 = 0, anchor: Anchor, corrected: u64 = 0,
     inverted: bool = false, ura: Option<u64> = .None,
+    cnav2: Option<Cnav2Info> = .None,
     week: Option<i64> = .None, healthy: Option<bool> = .None, l1_healthy: Option<bool> = .None,
 }
 

@@ -67,6 +67,57 @@ pub fn Replica.correlate(r: Replica, input: [IQ], phase: f64, cycles: f64, tap: 
     arms
 }
 
+// BOC side peaks have opposite polarity. Test both half-window winners
+// before allowing a jump. The usual path shares a single carrier wipeoff
+// across all five taps and allocates no per-period scratch array.
+pub fn Replica.boc(r: Replica, input: [IQ], phase: f64, cycles: f64, tap: u64) -> (Arms,i64,bool) {
+    let half = (r.chip*0.5).round().to_u64()
+    let code = r.values.view_of()
+    let mixer = phasor(-TAU*phase.fract())
+    let delta = phasor(-TAU*cycles)
+    let a = Arms {}
+    let before = IQ {}
+    let after = IQ {}
+    let winner: [i64; 2] = [0,0]
+    for h in 0..2u64 {
+        let p = IQ {}
+        let early = IQ {}
+        let late = IQ {}
+        let b = IQ {}
+        let c = IQ {}
+        let energy = 0.0f64
+        for i in h*(r.n/2)..(h+1)*r.n/2 {
+            let x = input[i]
+            let z = x.mul(mixer)
+            mixer = mixer.mul(delta)
+            energy += x.power()
+            let k = r.margin+i
+            early = early.add(z.scale(code[k+tap]))
+            late = late.add(z.scale(code[k-tap]))
+            p = p.add(z.scale(code[k]))
+            b = b.add(z.scale(code[k+half]))
+            c = c.add(z.scale(code[k-half]))
+        }
+        let limit = (1.8*p.power()).max(16.0*energy)
+        if b.power() > limit { winner[h] = -half.to_i64(); limit = b.power() }
+        if c.power() > limit { winner[h] = half.to_i64() }
+        if h == 0 { a.first = p; a.half_energy = energy }
+        a.energy += energy
+        a.prompt = a.prompt.add(p)
+        a.early = a.early.add(early)
+        a.late = a.late.add(late)
+        before = before.add(b)
+        after = after.add(c)
+    }
+    let side = 0i64
+    let limit = (a.prompt.power()*1.8).max(16.0*a.energy.max(1.0))
+    if before.power() > limit { side = -half.to_i64(); limit = before.power() }
+    if after.power() > limit { side = half.to_i64() }
+    let valid = winner[0] == side && winner[1] == side
+    if side != 0 && valid { a = r.correlate(input,phase,cycles,tap,side) }
+    (a,side,valid)
+}
+
 // Simultaneous Q5 and I5. Use the same oscillator and window for both
 // components. On the native zero-IF grid one phasor covers three samples.
 // The generic path retains the exact mixer for real or complex IF.

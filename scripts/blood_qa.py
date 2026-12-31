@@ -11,6 +11,7 @@ import json
 import math
 import os
 from pathlib import Path
+import runpy
 import statistics
 import subprocess
 import sys
@@ -43,6 +44,9 @@ CASES = {
     'cttc': Case('L1CA', f'{CTTC}/{CTTC}.dat', 4000000, '1,11,17,20,32',
                  '--layout iq16 --position 41.2747,1.9875,60 --week 1734 --interval-ms 100 --budget 5'),
     's4': Case('L2C', 'labsat4/File_L2C.dat', 10230000, L2),
+    'l1c-motion': Case('L1C', 'l1c/motion/l1c.iq', 6250000, L2, '--if 95625 --width 4500'),
+    'l1c-sky': Case('L1C', 'labsat4/File_L1C(A).dat', 10230000, '28', '--width 1500'),
+    'skydel': Case('L1C', 'l1c/skydelL1band_290923.iq', 25000000, '4,5,9,11,12,18,20,25,26,28,29,31'),
     'sjtu': Case('B1I', 'b1i/sjtu/b1i.iq', 6250000, '1,2,3,4,5,6,7,8,9,13'),
     'finland': Case('B1I', 'b1i/finland/b1i.iq', 6500000, '7,9,10,11,13,14', '--width 6000'),
     'rollover': Case('B1I', 'b1i/rollover/b1i.iq', 5000000, '6,7,8,9,10,11,13,14', '--if -170375'),
@@ -228,6 +232,80 @@ def b1i(name, case, epochs, frames, fixes):
     return report
 
 
+def l1c(name, case, epochs, frames):
+    if name == 'l1c-sky':
+        require(not frames and len(epochs) == 549 and all(e['receiver_tow'] is None and not e['fix'] for e in epochs), 'G28 false frame or time')
+        rows = [e['rows'][0] for e in epochs]
+        require(all(r['status'] == 'AwaitingFrame' and r['data']['state'] == r['pilot']['state'] == 'Locked' for r in rows), 'G28 lock')
+        synced = sum(r['pilot']['reading']['secondary'] is not None for r in rows)
+        require(synced == 543, 'G28 overlay phase')
+        return dict(overlay_epochs=synced)
+
+    # The same independent transmission, orbit, carrier, and FGI correlator
+    # checks run against the Blood event stream and the original CSV outputs.
+    def text(x):
+        if x is None:
+            return ''
+        return str(x).lower()
+
+    messages, times, observations = [], [], []
+    for f in frames:
+        m = f['message']
+        info = m['cnav2']
+        require(len(f['bits']) == 874, 'CNAV-2 bit count')
+        messages.append(dict(satellite=f"G{f['key']['prn']:02}", start_sample=f['origin'], segment=str(f['segment']-1),
+                             decision_sample_exclusive=f['end'], week=m['week'], start_sow=m['anchor']['tow'],
+                             page=m['page'], toe_s=int(f['bits'][38:49], 2)*300, top_s=info['top'],
+                             unhealthy=text(not m['healthy']), integrity=text(info['integrity']), tgd_s=text(info['tgd']),
+                             isc_l1cp_s=text(info['pilot']), isc_l1cd_s=text(info['data']), continuous_time=text(info['continuous']),
+                             **{k: info[k] for k in ('toi', 'itow', 'wn_op', 'ura_ed', 'ura_ned0')},
+                             **{k+'_errors': info[k] for k in ('sf1', 'sf2', 'sf3')}))
+    for e in epochs:
+        fields = dict.fromkeys(('receiver_week', 'gps_week', 'gps_sow', 'x_m', 'y_m', 'z_m', 'clock_s',
+                                'gdop', 'rms_m', 've_mps', 'vn_mps', 'vu_mps'), '')
+        if e['fix']:
+            f = e['fix']
+            x, y, z = xyz(f['ecef'])
+            vx, vy, vz = xyz(f['velocity']['ecef'])
+            lat, lon = f['llh']['lat'], f['llh']['lon']
+            v = vx*math.cos(lon)+vy*math.sin(lon)
+            fields.update(x_m=x, y_m=y, z_m=z, gps_week=e['gps']['week'], gps_sow=e['gps']['tow'],
+                          ve_mps=-vx*math.sin(lon)+vy*math.cos(lon), vn_mps=-v*math.sin(lat)+vz*math.cos(lat),
+                          vu_mps=v*math.cos(lat)+vz*math.sin(lat), clock_s=f['bias'], gdop=f['dop']['gdop'], rms_m=f['rms'])
+        times.append(dict(sample=e['sample'], elapsed_s=e['sample']/case.rate, available=str(e['ranges']),
+                          used=str((e['fix'] or {}).get('count', 0)), receiver_sow=text(e['receiver_tow']), **fields))
+        for r in e['rows']:
+            obs = dict(sample=e['sample'], satellite=f"G{r['prn']:02}", status=r['status'], used=text(r['used']),
+                       unhealthy='' if r['health'] is None else text(not r['health']), overlay='',
+                       component={'Cd': 'GPS-L1CD', 'Cp': 'GPS-L1CP', None: ''}[r['source']],
+                       pseudorange_m=text(r['range']), tx_week='', tx_sow='', x_m='', y_m='', z_m='', clock_s='', doppler_hz='')
+            if r['range'] is not None:
+                x, y, z = xyz(r['satellite']['position'])
+                obs.update(x_m=x, y_m=y, z_m=z, clock_s=r['satellite']['clock'], tx_week=r['transmit']['week'],
+                           tx_sow=r['transmit']['tow'], doppler_hz=r['doppler'])
+                require(abs((e['receiver_tow']-obs['tx_sow']-obs['clock_s'])*LIGHT-r['range']) < .05, 'L1C range closure')
+            for part in ('data', 'pilot'):
+                component = r[part]
+                v = component['reading'] if component['state'] == 'Locked' else None
+                obs[part+'_state'] = component['state']
+                obs[part+'_segment'] = str(max(0, component['segment']-1))
+                obs[part+'_origin'] = text(v['edge'] if v else None)
+                obs[part+'_hz'] = text((v['mean_hz'] if v['mean_hz'] is not None else v['hz']) if v else None)
+                obs[part+'_cn0'] = text(v['cn0'] if v else None)
+                if part == 'pilot' and v:
+                    obs['overlay'] = text(v['secondary'])
+            observations.append(obs)
+    if name == 'skydel':
+        import l1c_skydel as fgi
+        _, reference = fgi.load(DATA/'l1c')
+        result = fgi.verify(reference, messages, times, observations)
+    else:
+        import l1c_simulation as sim
+        verify_motion = runpy.run_path(str(ROOT/'scripts/check-l1c.py'))['verify']
+        result = verify_motion(sim.constellation(DATA/'reference/s4'), messages, times, observations)
+    return {k: v for k, v in result.items() if k not in ('case', 'epochs', 'frames', 'fixes', 'first_fix_s', 'satellites', 'ranges')}
+
+
 def verify(name, case, epochs):
     frames = [f for e in epochs for f in e['frames']]
     fixes = [e for e in epochs if e['fix']]
@@ -245,6 +323,8 @@ def verify(name, case, epochs):
         result.update(texcup(case, fixes))
     elif case.family == 'B1I':
         result.update(b1i(name, case, epochs, frames, fixes))
+    elif case.family == 'L1C':
+        result.update(l1c(name, case, epochs, frames))
     elif 'labsat4/File_L5' in case.path:
         policy = {'strict': 'Strict', 'research': 'Research', 'l1_reference': 'L1Reference'}[name[3:]]
         strict = policy == 'Strict'
@@ -286,7 +366,7 @@ def main():
                     del other
                     require(repeat == digest, f'{mode} / {size} ms mismatch')
             print(json.dumps(dict(case=name, sha256=digest, seconds=seconds, **report), allow_nan=False), flush=True)
-        except (OSError, KeyError, IndexError, TypeError, ValueError) as error:
+        except (OSError, KeyError, IndexError, TypeError, ValueError, RuntimeError, AssertionError, ImportError) as error:
             failed += 1
             print(name, 'FAILED', error, file=sys.stderr, flush=True)
     return int(bool(failed))
