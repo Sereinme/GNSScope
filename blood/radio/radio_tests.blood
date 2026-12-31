@@ -1,0 +1,75 @@
+namespace radio
+
+test "L1 C/A polarity, IS-GPS-200 octal 1440 and constellation ranges" {
+    let head: [i8; 10] = [1,1,-1,-1,1,-1,-1,-1,-1,-1]
+    let first = Key { part: .Ca, prn: 1 }.code()
+    for i in 0..10u64 { assert first[i] == head[i] }
+    for prn in 1..33u64 {
+        let chips = Key { part: .Ca, prn }.code()
+        assert chips.len() == 1023
+        let balance = 0i64
+        for x in chips { balance += x.to_i64() }
+        assert balance == 1
+    }
+    assert !Key { part: .D1, prn: 1 }.valid()
+    assert !Key { part: .Q5, prn: 33 }.valid()
+    assert !Key { part: .Ca, prn: 0 }.valid()
+    assert Key { part: .D2, prn: 63 }.valid()
+}
+
+test "L2CM active slots match the reference sequence" {
+    let cm = Key { part: .Cm, prn: 1 }.wave()
+    assert cm.len() == 20460
+    let hash = 0xcbf29ce484222325u64
+    for k in 0..10230u64 {
+        assert cm[2*k+1] == 0
+        hash = (hash ^ (if cm[2*k] == -1 { 1u64 } else { 0u64 })).wrapping_mul(1099511628211)
+    }
+    assert hash == 0xf60a50483973cd60
+}
+
+test "complex FFT agrees with direct DFT including prime lengths" {
+    for n in [1u64,2,3,4,5,6,11,23,31,37,74,80,155,257] {
+        let p = Fourier.new(n)
+        let x: Vec<IQ> = []
+        for i in 0..n { x.push(IQ { i: (i % 7).to_f64(), q: (i % 5).to_f64() - 2.0 }) }
+        let y = Vec.filled(n, IQ {})
+        p.transform(x, mut y, false)
+        for j in 0..n {
+            let sum = IQ {}
+            for i in 0..n { sum = sum.add(x[i].mul(phasor(-TAU * ((i*j)%n).to_f64() / n.to_f64()))) }
+            assert sum.sub(y[j]).norm() < 1e-8
+        }
+    }
+}
+
+test "unscaled inverse preserves samples on receiver grids" {
+    for n in [4000u64,10230,20460,30690,125000] {
+        let p = Fourier.new(n)
+        let x: Vec<IQ> = []
+        for i in 0..n { x.push(IQ { i: (i%113).to_f64(), q: (i%247).to_f64() }) }
+        let y = Vec.filled(n, IQ {})
+        let z = Vec.filled(n, IQ {})
+        p.transform(x, mut y, false)
+        p.transform(y, mut z, true)
+        for j in 0..n { assert z[j].scale(1.0/n.to_f64()).sub(x[j]).norm() < 1e-9 }
+    }
+}
+
+test "PCPS finds signed fractional Doppler and wraps code delay" {
+    let key = Key { part: .Ca, prn: 8 }
+    let code = key.code()
+    let cancel = std.sync.Atomic.new(false)
+    let s = Search { rate: 4000000, period: 4000, width: 2000.0, step: 250.0, threshold: 5.0, integrations: 2 }
+    for hz in [-1750.0f64, 0.0, 1250.0] {
+        let x: Vec<IQ> = []
+        for k in 0..8000u64 {
+            let chip = ((k+4000-3923)%4000)*1023/4000
+            x.push(phasor(TAU*hz*k.to_f64()/4000000.0).scale(code[chip].to_f64()))
+        }
+        let found = s.prepare(x).find(key, cancel)
+        assert found.lag == 3923
+        assert found.frequency == hz
+        assert found.detected
+    }
+}

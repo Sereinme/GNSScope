@@ -1,0 +1,134 @@
+namespace radio
+
+@derive(std.Json)
+pub struct Peak {
+    key: Key, sample: u64, lag: u64 = 0, frequency: f64 = 0.0,
+    ratio: f64 = 0.0, distinct: bool = false, detected: bool = false,
+    // Local power maxima for display. Detection always uses the complete
+    // linear-power row, including the bins below the display resolution.
+    columns: u64 = 0, rows: u64 = 0, first_hz: f64 = 0.0, step: f64 = 0.0,
+    grid: Vec<f64> = [], slice: Vec<f64> = [], period: u64 = 0,
+}
+
+pub struct Search {
+    rate: u64, period: u64, linear: bool = false, integrations: u64,
+    width: f64, step: f64, threshold: f64, sample: u64 = 0, center: f64 = 0.0,
+    columns: u64 = 128,
+}
+
+// One transform at each fractional Doppler offset, shared by all PRNs.
+// Integer-bin offsets are rotations of the spectrum. Positive Doppler
+// advances the input carrier, and lag is the local code origin in samples.
+pub struct Bank {
+    spec: Search, priv plan: Fourier, priv spectra: Vec<Vec<IQ>>,
+    priv shifts: Vec<u64>, priv indices: Vec<u64>, priv bins: u64,
+}
+
+pub fn Search.prepare(s: Search, data: [IQ]) -> Bank {
+    let n = if s.linear { 2*s.period } else { s.period }
+    assert data.len() >= (s.integrations-1)*s.period+n
+    let bins = (s.width/s.step).floor().to_u64()
+    let plan = Fourier.new(n)
+    let shifts: Vec<u64> = []
+    let indices: Vec<u64> = []
+    let offsets: Vec<f64> = []
+    let spectra: Vec<Vec<IQ>> = []
+    let unit = s.rate.to_f64() / n.to_f64()
+    let samples = Vec.filled(n, IQ {})
+    for j in 0..=2*bins {
+        let hz = (j.to_f64()-bins.to_f64())*s.step
+        let integer = (hz/unit+1e-10).floor()
+        shifts.push(integer.rem_euclid(n.to_f64()).to_u64())
+        let offset = hz-integer*unit
+        let idx = 0u64
+        while idx < offsets.len() && (offsets[idx]-offset).abs() > 1e-7 { idx += 1 }
+        indices.push(idx*s.integrations)
+        if idx != offsets.len() { continue }
+        offsets.push(offset)
+        let phase = -TAU*(s.center+offset)/s.rate.to_f64()
+        let delta = phasor(phase)
+        for t in 0..s.integrations {
+            let mixer = IQ { i: 1.0 }
+            for k in 0..n {
+                samples[k] = data[t*s.period+k].mul(mixer)
+                mixer = mixer.mul(delta)
+            }
+            let spectrum = Vec.filled(n, IQ {})
+            plan.transform(samples, mut spectrum, false)
+            spectra.push(move spectrum)
+        }
+    }
+    Bank { spec: s.clone(), plan: move plan, spectra: move spectra, shifts: move shifts, indices: move indices, bins }
+}
+
+pub fn Bank.find(b: Bank, key: Key, cancel: std.sync.Atomic<bool>) -> Peak {
+    let n = b.plan.n
+    let period = b.spec.period
+    let wave = key.wave()
+    let work = Vec.filled(n, IQ {})
+    let code = Vec.filled(n, IQ {})
+    let lag_power = Vec.filled(period, 0.0f64)
+    let result = Vec.filled(n, IQ {})
+    let columns = std.num.min(period,b.spec.columns)
+    let rows = b.indices.len()
+    let best = Peak { key, sample: b.spec.sample, period, rows, columns,
+        first_hz: -b.bins.to_f64()*b.spec.step, step: b.spec.step, grid: Vec.filled(columns*rows, 0.0) }
+    if wave.is_empty() { return move best }
+    for i in 0..period { work[i].i = wave[(i*wave.len())/period].to_f64() }
+    b.plan.transform(work, mut code, false)
+    for z in mut code { z.q = -z.q }
+    let chip = (period+key.part.chips()-1)/key.part.chips()
+    for row in 0..rows {
+        if cancel.load(.Relaxed) { best.detected = false; return move best }
+        let shift = b.shifts[row]
+        for z in mut lag_power { z = 0.0 }
+        for t in 0..b.spec.integrations {
+            let input = b.spectra[b.indices[row]+t].view_of()
+            for i in 0..n-shift { work[i] = input[i+shift].mul(code[i]) }
+            for i in n-shift..n { work[i] = input[i+shift-n].mul(code[i]) }
+            b.plan.transform(work, mut result, true)
+            for i in 0..period { lag_power[i] += result[i].power() }
+        }
+        let sum = 0.0f64
+        let peak = 0u64
+        for j in 0..period {
+            let power = lag_power[j]
+            sum += power
+            if power > lag_power[peak] { peak = j }
+            if columns > 0 {
+                let cell = row*columns+j*columns/period
+                if power > best.grid[cell] { best.grid[cell] = power }
+            }
+        }
+        if sum <= 0.0 { continue }
+        let ratio = lag_power[peak]*period.to_f64()/sum
+        if ratio <= best.ratio { continue }
+        best.ratio = ratio
+        best.lag = peak
+        best.frequency = best.first_hz + row.to_f64()*b.spec.step
+        best.distinct = true
+        for k in 0..period {
+            let d = if peak >= k { peak-k } else { k-peak }
+            if d >= chip && period-d >= chip && lag_power[k]*2.0 > lag_power[peak] {
+                best.distinct = false
+                break
+            }
+        }
+        best.detected = ratio >= b.spec.threshold && (!b.spec.linear || best.distinct)
+        if columns > 0 {
+            best.slice.clear()
+            let radius = std.num.min(32u64,period/2)
+            for j in 0..=2*radius { best.slice.push(lag_power[(peak+period+j-radius)%period]) }
+        }
+    }
+    move best
+}
+
+pub fn Bank.scan(b: Bank, keys: [Key], parallel: bool, cancel: std.sync.Atomic<bool>) -> Vec<Peak> needs { std.tasks.Tasks } {
+    if parallel && keys.len() > 1 {
+        return std.tasks.par_map(keys) { key => b.find(key, cancel) }
+    }
+    let results: Vec<Peak> = []
+    for key in keys { results.push(b.find(key, cancel)) }
+    move results
+}

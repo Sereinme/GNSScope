@@ -1,0 +1,7 @@
+namespace library
+
+// Distinct schema and file name protect the installed Rune task library.
+// A completed analysis owns its settings and epochs. The selected run and
+// the pending queue are preferences and can change independently.
+pub const FORMAT: u64 = 1
+pub const DATABASE: str = "blood-runs.sqlite3"

@@ -1,0 +1,5 @@
+Package {
+    name: "receiver"
+    caps: [.Fs, .Scheduler]
+    deps: [Dep { name: "radio" }, Dep { name: "navigation" }]
+}

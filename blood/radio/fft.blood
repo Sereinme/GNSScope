@@ -1,0 +1,162 @@
+namespace radio
+
+@derive(Copy, Eq, std.Json)
+pub struct IQ { i: f64 = 0.0, q: f64 = 0.0 }
+
+@inline pub fn IQ.add(a: IQ, b: IQ) -> IQ { IQ { i: a.i+b.i, q: a.q+b.q } }
+@inline pub fn IQ.sub(a: IQ, b: IQ) -> IQ { IQ { i: a.i-b.i, q: a.q-b.q } }
+@inline pub fn IQ.conj(a: IQ) -> IQ { IQ { i: a.i, q: -a.q } }
+@inline pub fn IQ.mul(a: IQ, b: IQ) -> IQ { IQ { i: a.i*b.i - a.q*b.q, q: a.i*b.q + a.q*b.i } }
+@inline pub fn IQ.scale(a: IQ, x: f64) -> IQ { IQ { i: a.i*x, q: a.q*x } }
+@inline pub fn IQ.power(a: IQ) -> f64 { a.i*a.i + a.q*a.q }
+@inline pub fn IQ.norm(a: IQ) -> f64 { a.power().sqrt() }
+@inline pub fn IQ.angle(a: IQ) -> f64 { a.q.atan2(a.i) }
+@inline pub fn phasor(rad: f64) -> IQ {
+    let (s, c) = rad.sin_cos()
+    IQ { i: c, q: s }
+}
+
+// Mixed-radix decimation in time. Factorisation and twiddles are shared
+// across every satellite and Doppler bin in a scan. Neither direction
+// scales by 1/N, matching the receiver's correlation-power convention.
+priv struct Stage {
+    radix: u64, span: u64, twiddle: Vec<IQ>, kernel: Vec<IQ>,
+}
+
+pub struct Fourier {
+    n: u64, priv order: Vec<u64>, priv stages: Vec<Stage>,
+    priv chirp: Vec<IQ>, priv convolution: Vec<IQ>,
+}
+
+priv fn smooth(n: u64) -> Fourier {
+    let plan = Fourier { n, order: [0], stages: [], chirp: [], convolution: [] }
+    let span = 1u64
+    for radix in [4u64,2,3,5,7,11,13,17,19,23,29,31] {
+        while (n / span) % radix == 0 {
+            let length = radix * span
+            let step = n / length
+            let twiddle = Vec.with_capacity<IQ>(length)
+            let order = Vec.with_capacity<u64>(length)
+            // The input is digit-reversed with respect to the stage radices.
+            for lane in 0..radix {
+                for k in 0..span {
+                    order.push(plan.order[k] + lane * step)
+                    twiddle.push(phasor(-TAU * (lane*k).to_f64() / length.to_f64()))
+                }
+            }
+            let kernel = Vec.with_capacity<IQ>(radix * radix)
+            for y in 0..radix {
+                for x in 0..radix { kernel.push(phasor(-TAU * ((x*y) % radix).to_f64() / radix.to_f64())) }
+            }
+            plan.order = move order
+            plan.stages.push(Stage { radix, span, twiddle: move twiddle, kernel: move kernel })
+            span = length
+        }
+    }
+    move plan
+}
+
+pub fn Fourier.new(n: u64) -> Fourier {
+    assert n > 0 && n <= 16777216
+    let plan = smooth(n)
+    if plan.order.len() == n { return move plan }
+    // For awkward file rates use Bluestein. Padding the IQ itself would
+    // change the circular code period and the winning code phase.
+    let m = 1u64
+    while m < n * 2 - 1 { m *= 2 }
+    plan = smooth(m)
+    plan.n = n
+    let b = Vec.filled(m, IQ {})
+    for j in 0..n {
+        let z = phasor(-TAU * ((j*j) % (2*n)).to_f64() / (2*n).to_f64())
+        plan.chirp.push(z)
+        b[j] = z.conj()
+        if j > 0 { b[m-j] = z.conj() }
+    }
+    let c = Vec.filled(m, IQ {})
+    radix_transform(plan, b, mut c, false)
+    plan.convolution = move c
+    move plan
+}
+
+priv fn radix_transform(p: Fourier, input: [IQ], mut buf: [IQ], inverse: bool) {
+    for j in 0..p.order.len() {
+        let z = input[p.order[j]]
+        buf[j] = if inverse { z.conj() } else { z }
+    }
+    let tmp: [IQ; 32] = [IQ {}; 32]
+    for st in p.stages {
+        let m = st.span
+        let r = st.radix
+        let base = 0u64
+        while base < buf.len() {
+            for k in 0..m {
+                let a = base + k
+                let x = buf[a]
+                let y = buf[a+m].mul(st.twiddle[k+m])
+                if r == 2 {
+                    buf[a] = x.add(y)
+                    buf[a+m] = x.sub(y)
+                } else if r == 4 {
+                    let z = buf[a+2*m].mul(st.twiddle[k+2*m])
+                    let w = buf[a+3*m].mul(st.twiddle[k+3*m])
+                    let even = x.add(z)
+                    let odd = y.add(w)
+                    let d = x.sub(z)
+                    let e = IQ { i: y.q-w.q, q: w.i-y.i }
+                    buf[a] = even.add(odd)
+                    buf[a+m] = d.add(e)
+                    buf[a+2*m] = even.sub(odd)
+                    buf[a+3*m] = d.sub(e)
+                } else {
+                    // Pair k and r-k for the odd radices. Each pair of
+                    // outputs shares the cosine and sine accumulators.
+                    let total = x
+                    for j in 1..=r/2 {
+                        let u = buf[a+j*m].mul(st.twiddle[k+j*m])
+                        let v = buf[a+(r-j)*m].mul(st.twiddle[k+(r-j)*m])
+                        tmp[j] = u.add(v)
+                        tmp[r-j] = IQ { i: v.q-u.q, q: u.i-v.i }
+                        total = total.add(tmp[j])
+                    }
+                    buf[a] = total
+                    for l in 1..=r/2 {
+                        let c = x
+                        let s = IQ {}
+                        for j in 1..=r/2 {
+                            let w = st.kernel[l*r+j]
+                            c = c.add(tmp[j].scale(w.i))
+                            s = s.add(tmp[r-j].scale(w.q))
+                        }
+                        buf[a+l*m] = c.add(s)
+                        buf[a+(r-l)*m] = c.sub(s)
+                    }
+                }
+            }
+            base += m*r
+        }
+    }
+    if inverse { for x in mut buf { x.q = -x.q } }
+}
+
+pub fn Fourier.transform(p: Fourier, input: [IQ], mut output: [IQ], inverse: bool) {
+    assert input.len() == p.n && output.len() == p.n
+    if p.chirp.is_empty() {
+        radix_transform(p, input, mut output, inverse)
+        return
+    }
+    let m = p.order.len()
+    let a = Vec.filled(m, IQ {})
+    let b = Vec.filled(m, IQ {})
+    for j in 0..p.n {
+        let z = if inverse { input[j].conj() } else { input[j] }
+        a[j] = z.mul(p.chirp[j])
+    }
+    radix_transform(p, a, mut b, false)
+    for k in 0..m { b[k] = b[k].mul(p.convolution[k]) }
+    radix_transform(p, b, mut a, true)
+    for j in 0..p.n {
+        let z = a[j].mul(p.chirp[j]).scale(1.0 / m.to_f64())
+        output[j] = if inverse { z.conj() } else { z }
+    }
+}

@@ -1,0 +1,74 @@
+namespace receiver
+
+pub fn Config.satellites(c: Config) -> Vec<u64> {
+    let ids = c.prns.clone()
+    if ids.is_empty() { for i in 1..=c.family.limit() { ids.push(i) } }
+    ids.sort()
+    move ids
+}
+
+pub fn Config.keys(c: Config) -> Vec<radio.Key> {
+    let keys: Vec<radio.Key> = []
+    for prn in c.satellites() {
+        let part = if c.family == .L5 { radio.Part.Q5 } else { c.family.data(prn) }
+        keys.push(radio.Key { part, prn })
+        if c.family == .L1C { keys.push(radio.Key { part: .Cp, prn }) }
+    }
+    move keys
+}
+
+pub fn Config.search_samples(c: Config) -> u64 {
+    let extra: u64 = match c.family { .B1I => 1, .L1C => 10, _ => 0 }
+    (c.dwell_ms+extra)*(c.rate/1000)
+}
+
+// Accumulate L2CM onto the actual CM and CL slots. The lag returned to
+// callers is always expressed in file samples, including a non-zero IF.
+priv fn slots(c: Config, data: [radio.IQ]) -> Vec<radio.IQ> {
+    let n = c.dwell_ms * 1023
+    let out = Vec.filled(n,radio.IQ {})
+    let mixer = radio.IQ { i: 1.0 }
+    let rotation = radio.phasor(-radio.TAU*c.intermediate/c.rate.to_f64())
+    for j in 0..n {
+        let sum = radio.IQ {}
+        for i in j*c.rate/1023000..(j+1)*c.rate/1023000 {
+            sum = sum.add(data[i].mul(mixer))
+            mixer = mixer.mul(rotation)
+        }
+        out[j] = sum
+    }
+    move out
+}
+
+pub fn acquire(c: Config, sample: u64, data: [radio.IQ], keys: [radio.Key], cancel: std.sync.Atomic<bool>) -> Vec<radio.Peak> needs { std.tasks.Tasks } {
+    if data.len() < c.search_samples() || keys.len() == 0 { return [] }
+    let l2 = c.family == .L2C
+    let rate = if l2 { 1023000u64 } else { c.rate }
+    let ms = c.family.data(1).ms()
+    let period = ms*(rate/1000)
+    let spec = radio.Search { rate, period, sample, integrations: c.dwell_ms/ms,
+        linear: c.family == .B1I || c.family == .L1C, center: if l2 { 0.0 } else { c.intermediate },
+        width: c.search_hz, step: c.step_hz, threshold: c.threshold, columns: c.grid_width }
+    let bank = if l2 { spec.prepare(slots(c,data)) } else { spec.prepare(data) }
+    let results = bank.scan(keys,c.parallel,cancel)
+    if l2 {
+        for r in mut results {
+            r.period = c.rate/50
+            r.lag = (r.lag*c.rate + 511500)/1023000
+        }
+    }
+    move results
+}
+
+pub fn scan(c: Config) -> Vec<radio.Peak> needs { std.sys.Fs, std.tasks.Tasks } fails { Error } {
+    let count = inspect(c)?
+    let n = c.search_samples()
+    if count < n { fail .Invalid("Recording shorter than acquisition window") }
+    let fd = std.sys.Fs.open(c.file,.Read) catch { _ => fail .Read(c.file.clone()) }
+    defer std.sys.Fs.close_quiet(move fd)
+    let bytes = std.bytes.Bytes.new()
+    let data = Vec.with_capacity<radio.IQ>(n)
+    read_block(fd,c.layout,0,n,mut bytes,mut data)?
+    let cancel = std.sync.Atomic.new(false)
+    acquire(c,0,data,c.keys(),cancel)
+}

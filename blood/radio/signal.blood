@@ -1,0 +1,65 @@
+namespace radio
+
+// A run owns one family. A channel owns one component. Orbit, clock and
+// position admission belong to the satellite, never to the component.
+@derive(Copy, Eq, Show, std.Json)
+pub enum Family { L1Ca, L1C, L2C, L5, B1I }
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Part { Ca, Cd, Cp, Cm, Cl, I5, Q5, D1, D2 }
+
+@derive(Copy, Eq, std.Json)
+pub struct Key { part: Part, prn: u64 }
+
+pub fn Family.limit(f: Family) -> u64 { if f == .B1I { 63 } else { 32 } }
+
+pub fn Family.id(f: Family) -> str {
+    match f {
+        .L1Ca => "GPS-L1CA", .L1C => "GPS-L1C", .L2C => "GPS-L2C",
+        .L5 => "GPS-L5", .B1I => "BDS-B1I",
+    }
+}
+
+pub fn Family.rf(f: Family) -> f64 {
+    match f {
+        .L1Ca | .L1C => 1575420000.0, .L2C => 1227600000.0,
+        .L5 => 1176450000.0, .B1I => 1561098000.0,
+    }
+}
+
+pub fn Family.sv(f: Family, prn: u64) -> str {
+    let prefix = if f == .B1I { "C" } else { "G" }
+    if prn < 10 { "${prefix}0$prn" } else { "$prefix$prn" }
+}
+
+pub fn Family.data(f: Family, prn: u64) -> Part {
+    match f {
+        .L1Ca => .Ca, .L1C => .Cd, .L2C => .Cm, .L5 => .I5,
+        .B1I => if prn <= 5 || prn >= 59 { .D2 } else { .D1 },
+    }
+}
+
+pub fn Part.family(p: Part) -> Family {
+    match p {
+        .Ca => .L1Ca, .Cd | .Cp => .L1C, .Cm | .Cl => .L2C,
+        .I5 | .Q5 => .L5, .D1 | .D2 => .B1I,
+    }
+}
+
+pub fn Part.ms(p: Part) -> u64 {
+    match p { .Cd | .Cp => 10, .Cm => 20, .Cl => 1500, _ => 1 }
+}
+
+pub fn Part.chips(p: Part) -> u64 {
+    match p { .Ca => 1023, .D1 | .D2 => 2046, .Cl => 767250, _ => 10230 }
+}
+
+pub fn Key.valid(k: Key) -> bool {
+    let f = k.part.family()
+    k.prn > 0 && k.prn <= f.limit() && (f != .B1I || k.part == f.data(k.prn))
+}
+
+pub const LIGHT: f64 = 299792458.0
+pub const TAU: f64 = 6.283185307179586
+pub const NH20: [i8; 20] = [1,1,1,1,1,-1,1,1,-1,-1,1,-1,1,-1,1,1,-1,-1,-1,1]
+pub const NH10: [i8; 10] = [1,1,1,1,-1,-1,1,-1,1,-1]

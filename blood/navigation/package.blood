@@ -1,0 +1,5 @@
+Package {
+    name: "navigation"
+    caps: []
+    deps: [Dep { name: "radio" }]
+}

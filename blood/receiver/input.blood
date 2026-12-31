@@ -1,0 +1,132 @@
+namespace receiver
+
+@derive(Show, Eq)
+pub enum Error { Invalid(str), Read(str), Cancelled, Archive(str) }
+
+@derive(Copy, Eq)
+pub struct Metadata { rate: u64, center: u64, expected: Option<u64> = .None }
+
+pub fn parse_ini(text: str) -> Option<Metadata> {
+    let lines = text.strip_prefix("\u{feff}") ?? text.clone()
+    let fields = Map.new<str,str>()
+    let section = ""
+    let first = true
+    for line in lines.trim().lines() {
+        let s = line.trim()
+        if first {
+            if !std.text.eq_ignore_ascii_case(s,"#LS4 config file") { return .None }
+            first = false
+        }
+        if s.starts_with("[") { section = std.text.ascii_upper_str(s); continue }
+        let pair = std.text.split_once(s,"=") catch { _ => continue }
+        let key = std.text.ascii_upper_str(pair.before.trim())
+        let group = match key {
+            "OP_MODE" | "CHN" | "QUA" | "QUAN_A" | "SFT" | "SMP_OFFSET" | "BW_DIV_A" | "SMP" => "[CONFIG]",
+            "CFA" | "BUF_SIZE_A" => "[CHANNEL A]", "BUF_SIZE_B" => "[CHANNEL B]",
+            "BUF_SIZE_C" => "[CHANNEL C]", "DURATION" => "[NOTES]", _ => continue,
+        }
+        if section != group || fields.contains(key) { return .None }
+        fields.insert(move key,pair.after.trim())
+    }
+    if !std.text.eq_ignore_ascii_case(fields.get("OP_MODE") ?? "", "LS4") { return .None }
+    let keys: [str; 8] = ["CHN","QUA","QUAN_A","SFT","SMP_OFFSET","BW_DIV_A","BUF_SIZE_B","BUF_SIZE_C"]
+    let vals: [u64; 8] = [1,8,8,16,0,1,0,0]
+    for i in 0..8u64 {
+        if i >= 6 && !fields.contains(keys[i]) { continue }
+        if (std.num.parse_u64(fields.get(keys[i]) ?? "") ?? std.u64.MAX) != vals[i] { return .None }
+    }
+    if (std.num.parse_u64(fields.get("BUF_SIZE_A") ?? "") ?? 0) == 0 { return .None }
+    let rate = std.num.parse_u64(fields.get("SMP") ?? "") ?? 0
+    let center = std.num.parse_u64(fields.get("CFA") ?? "") ?? 0
+    if rate == 0 || center == 0 { return .None }
+    let expected: Option<u64> = .None
+    if fields.lookup("DURATION") is .Some(value) {
+        let seconds = std.num.parse_f64((value.strip_suffix("s") ?? value.clone()).trim()) ?? -1.0
+        let count = (seconds*rate.to_f64()).round()
+        if !count.is_finite() || count < 1.0 || count > 9e18 { return .None }
+        expected = .Some(count.to_u64()*2)
+    }
+    .Some(Metadata { rate, center, expected })
+}
+
+pub fn sidecar(file: str) -> Option<str> needs { std.sys.Fs } {
+    let dir = std.path.parent(file) ?? "."
+    let folder = if dir.is_empty() { "." } else { dir.clone() }
+    let name = std.path.with_extension(std.path.file_name(file) ?? "", "ini") catch { _ => return .None }
+    let entries = std.sys.Fs.list(folder) catch { _ => return .None }
+    let path: Option<str> = .None
+    for entry in entries {
+        if std.text.eq_ignore_ascii_case(entry.name,name) {
+            if path.is_some() { return .None }
+            path = .Some(std.path.join(folder,entry.name))
+        }
+    }
+    let .Some(p) = path else { return .None }
+    let bytes = std.sys.Fs.read_regular_bounded(p,1048576) catch { _ => return .None }
+    .Some(bytes.to_str() catch { _ => return .None })
+}
+
+pub fn metadata(file: str) -> Option<Metadata> needs { std.sys.Fs } {
+    let .Some(text) = sidecar(file) else { return .None }
+    parse_ini(text)
+}
+
+pub fn is_packed(file: str) -> bool { std.text.eq_ignore_ascii_case(std.path.extension(file) ?? "", "ls4") }
+
+pub fn inspect(c: Config) -> u64 needs { std.sys.Fs } fails { Error } {
+    let why = c.validation()
+    if !why.is_empty() { fail .Invalid(move why) }
+    let stat = std.sys.Fs.stat(c.file) catch { _ => fail .Read(c.file.clone()) }
+    if stat.kind != .File || stat.len == 0 || stat.len % c.layout.bytes() != 0 { fail .Invalid("Empty or incomplete recording") }
+    if is_packed(c.file) != (c.layout == .LS4) { fail .Invalid("Use LS4 layout only for native .LS4 files") }
+    if c.layout == .LS4 {
+        let .Some(m) = metadata(c.file) else { fail .Invalid("LS4 requires a single-channel 8-bit matching INI") }
+        if stat.len % 8 != 0 || (m.expected ?? stat.len) != stat.len { fail .Invalid("Incomplete LS4 recording") }
+        if c.rate != m.rate || c.intermediate != c.family.rf()-m.center.to_f64() { fail .Invalid("LS4 sampling rate or IF conflicts with INI") }
+    }
+    let n = stat.len / c.layout.bytes()
+    if c.duration_ms == 0 { n } else { std.num.min(n,c.duration_ms*(c.rate/1000)) }
+}
+
+@inline priv fn signed8(v: u8) -> f64 { (v ^ 128).to_f64()-128.0 }
+@inline priv fn signed16(a: u8, b: u8) -> f64 { signed8(b)*256.0+a.to_f64() }
+
+pub fn unpack(layout: Layout, bytes: [u8], mut output: Vec<radio.IQ>) {
+    let size = layout.bytes()
+    for k in 0..bytes.len()/size {
+        let i = k*size
+        let z = match layout {
+            .IQ8 => radio.IQ { i: signed8(bytes[i]), q: signed8(bytes[i+1]) },
+            .IQ16 => radio.IQ { i: signed16(bytes[i],bytes[i+1]), q: signed16(bytes[i+2],bytes[i+3]) },
+            .Real8 => radio.IQ { i: signed8(bytes[i]) },
+            .Real16 => radio.IQ { i: signed16(bytes[i],bytes[i+1]) },
+            .LS4 => radio.IQ { i: signed8(bytes[i ^ 7]), q: signed8(bytes[(i+1) ^ 7]) },
+        }
+        output.push(z)
+    }
+}
+
+// Accumulated bytes are bounded by the receiver's read quantum. Reuse the
+// allocation on each read, even when the OS returns a short fragment.
+pub fn read_block(fd: std.os.Fd, layout: Layout, start: u64, count: u64,
+    mut raw: std.bytes.Bytes, mut samples: Vec<radio.IQ>) needs { std.sys.Fs } fails { Error } {
+    let size = layout.bytes()
+    let end = (start+count)*size
+    let from = if layout == .LS4 { (start*size/8)*8 } else { start*size }
+    let through = if layout == .LS4 { ((end+7)/8)*8 } else { end }
+    raw.clear()
+    while raw.len() < through-from {
+        let pos = from + raw.len()
+        let got = std.sys.Fs.read_at(fd,pos,through-pos,mut raw) catch { _ => fail .Read("IQ read failed at byte $pos") }
+        if got == 0 { fail .Read("Unexpected end of recording at byte $pos") }
+    }
+    if from == start*size && through == end {
+        unpack(layout,raw.view_of(),mut samples)
+    } else {
+        let data = raw.view_of()
+        for k in 0..count {
+            let i = (start+k)*size-from
+            samples.push(radio.IQ { i: signed8(data[i ^ 7]), q: signed8(data[(i+1) ^ 7]) })
+        }
+    }
+}

@@ -1,0 +1,87 @@
+namespace receiver
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Layout { IQ8, IQ16, Real8, Real16, LS4 }
+
+pub fn Layout.bytes(layout: Layout) -> u64 {
+    match layout { .IQ16 => 4, .Real8 => 1, _ => 2 }
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Policy { Strict, Research, L1Reference }
+
+pub fn Policy.permits(p: Policy, l5: Option<bool>, l1: Option<bool>) -> bool {
+    if l5.is_none() { return false }
+    match p { .Strict => l5 ?? false, .Research => true, .L1Reference => l1 ?? false }
+}
+
+@derive(Eq, std.Json)
+pub struct Config {
+    file: str = "", family: radio.Family = .L1Ca, layout: Layout = .IQ8,
+    rate: u64 = 10230000, intermediate: f64 = 0.0, duration_ms: u64 = 0,
+    prns: Vec<u64> = [], interval_ms: u64 = 200, policy: Policy = .Strict,
+    nav_file: str = "", reference_week: Option<i64> = .None,
+    search_hz: f64 = 10000.0, step_hz: f64 = 250.0, dwell_ms: u64 = 10,
+    threshold: f64 = 3.0, parallel: bool = true, parallel_tracking: bool = true,
+    cold_ms: u64 = 10000, retry_ms: u64 = 1000, budget: u64 = 32,
+    dll: f64 = 4.0, pll: f64 = 50.0, spacing: f64 = 0.5, aiding: bool = true,
+    min_cn0: f64 = 25.0, min_lock: f64 = 0.65, min_sv: u64 = 4,
+    confirm: u64 = 3, loss: u64 = 50, cn0_window: u64 = 20, alpha: f64 = 0.1,
+    raim: bool = true, hatch: bool = true, kalman: bool = true, preview: bool = false,
+    approximate: Vec<f64> = [], grid_width: u64 = 128,
+}
+
+pub fn defaults(f: radio.Family) -> Config {
+    let base = Config { family: f, search_hz: 5000.0, hatch: false, kalman: false,
+        min_lock: 0.0, alpha: 1.0, cn0_window: 100, retry_ms: 200, loss: 3,
+        confirm: 4, threshold: 16.0, dll: 0.18, pll: 0.6 }
+    match f {
+        .L1Ca => Config { interval_ms: 1000 },
+        .L1C => Config { step_hz: 50.0, dwell_ms: 20, spacing: 0.10, ..base },
+        .B1I => Config { step_hz: 500.0, dwell_ms: 2, spacing: 0.25, ..base },
+        .L2C => Config { step_hz: 25.0, dwell_ms: 40, threshold: 15.0, dll: 0.09, pll: 0.52,
+            spacing: 0.05, cold_ms: 11520, retry_ms: 320, confirm: 3, loss: 1, min_lock: 0.6, ..base },
+        .L5 => Config { rate: 30690000, step_hz: 500.0, dwell_ms: 12, threshold: 3.4, dll: 0.32, pll: 0.32,
+            spacing: 1.0/3.0, cold_ms: 5000, retry_ms: 1000, confirm: 5, min_lock: 0.3, ..base },
+    }
+}
+
+pub fn Config.validation(c: Config) -> str {
+    if c.file.is_empty() { return "Select a recording" }
+    let (min, max, period): (u64,u64,u64) = match c.family {
+        .L1Ca => (1023000u64,80000000u64,1u64), .L1C => (4092000,40000000,10),
+        .B1I => (4092000,40000000,1), .L2C => (2500000,32000000,20), .L5 => (22000000,80000000,20),
+    }
+    if c.rate < min || c.rate > max || c.rate % 1000 != 0 { return "Invalid sampling rate (integer kSps required)" }
+    if !c.intermediate.is_finite() || c.intermediate.abs() > c.rate.to_f64()/2.0 { return "Invalid intermediate frequency" }
+    if c.interval_ms < 20 || c.interval_ms > 3000 || c.interval_ms % period != 0 { return "Output interval must align to the signal period (20–3000 ms)" }
+    if c.duration_ms > 604800000 { return "Duration exceeds one week" }
+    if c.policy != .Strict && c.family != .L5 { return "Health policy applies only to L5" }
+    if c.preview && (c.family != .L2C || c.prns.len() != 1 || c.rate != 10230000 || c.intermediate != 0.0 || c.layout != .IQ8) { return "CM preview requires one PRN and Int8 IQ at 10.23 Msps, zero IF" }
+    if c.family != .L1Ca && (!c.nav_file.is_empty() || !c.approximate.is_empty()) { return "External assistance is limited to L1 C/A" }
+    if c.approximate.len() != 0 && c.approximate.len() != 3 { return "Approximate position needs latitude, longitude and altitude" }
+    if c.approximate.len() == 3 && (c.approximate[0].abs() > 90.0 || c.approximate[1].abs() > 180.0 || c.approximate[2].abs() > 100000.0) { return "Invalid approximate position" }
+    let seen: [bool; 64] = [false; 64]
+    for prn in c.prns {
+        if prn < 1 || prn > c.family.limit() || seen[prn] { return "Invalid or duplicate satellite" }
+        seen[prn] = true
+    }
+    if c.budget == 0 || c.budget > 63 || c.min_sv < 4 || c.min_sv > c.family.limit() { return "Check scan budget and minimum satellite count" }
+    if c.confirm == 0 || c.loss == 0 || c.cn0_window == 0 || c.cn0_window > 1000 || c.cold_ms == 0 || c.retry_ms == 0 { return "Invalid tracking or search cadence" }
+    for x in [c.threshold,c.step_hz,c.search_hz,c.dll,c.pll,c.spacing,c.alpha] {
+        if !x.is_finite() || x <= 0.0 { return "Positive finite receiver parameters required" }
+    }
+    if c.search_hz > 10000.0 || c.step_hz > c.search_hz || c.search_hz/c.step_hz > 2000.0 || c.grid_width > 512 { return "Invalid search grid" }
+    if c.alpha > 1.0 || c.spacing > 1.0 || c.pll > 200.0 || c.dll > 50.0 || !(c.min_lock >= 0.0 && c.min_lock <= 1.0) || !(c.min_cn0 >= 0.0 && c.min_cn0 <= 65.0) { return "Invalid loop gains or tracking limits" }
+    let guard: f64 = match c.family { .L1Ca => 0.0, .L2C => 1033000.0, .L5 => 10240000.0, _ => 2046000.0+c.search_hz }
+    if (c.layout is .Real8 | .Real16) && c.intermediate.abs() < guard { return "Real IF overlaps its mirror" }
+    if (c.family is .L2C | .L5 || c.layout is .Real8 | .Real16) && c.rate.to_f64()/2.0-c.intermediate.abs() < guard { return "Insufficient IF clearance at Nyquist" }
+    let valid = match c.family {
+        .L1Ca => c.dwell_ms >= 1 && c.dwell_ms <= 20 && c.step_hz >= 50.0 && (1000.0/c.step_hz).fract() == 0.0,
+        .L2C => (c.dwell_ms == 20 || c.dwell_ms == 40 || c.dwell_ms == 60) && (c.step_hz == 5.0 || c.step_hz == 10.0 || c.step_hz == 25.0),
+        .L5 => c.dwell_ms >= 4 && c.dwell_ms <= 20 && (c.step_hz == 125.0 || c.step_hz == 250.0 || c.step_hz == 500.0),
+        _ => c.dwell_ms >= period && c.dwell_ms <= 4*period && c.dwell_ms%period == 0 && c.step_hz >= 25.0 && (500.0/period.to_f64()/c.step_hz).fract() == 0.0,
+    }
+    if !valid { return "Unsupported Doppler step or integration time" }
+    ""
+}

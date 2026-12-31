@@ -1,0 +1,81 @@
+namespace gnsscope
+
+pub fn parse_family(name: str) -> Option<radio.Family> {
+    match std.text.ascii_upper_str(name) {
+        "L1CA" | "GPS-L1CA" | "L1 C/A" => .Some(.L1Ca), "L1C" | "GPS-L1C" => .Some(.L1C),
+        "L2C" | "GPS-L2C" => .Some(.L2C), "L5" | "GPS-L5" => .Some(.L5),
+        "B1I" | "BDS-B1I" => .Some(.B1I), _ => .None,
+    }
+}
+
+pub fn parse_prns(text: str) -> Vec<u64> {
+    let ids: Vec<u64> = []
+    if text.is_empty() || text == "*" { return move ids }
+    for token in text.split(",") {
+        let t = token.trim()
+        let start = if t.starts_with("G") || t.starts_with("C") { 1u64 } else { 0u64 }
+        ids.push(std.num.parse_u64(t[start..]) ?? 0)
+    }
+    move ids
+}
+
+priv fn options(a: [str]) -> receiver.Config needs { std.sys.Fs } fails { receiver.Error } {
+    if a.len() < 3 { fail .Invalid("Expected a signal and IQ path") }
+    if a[1] == "--config" {
+        let bytes = std.sys.Fs.read_regular_bounded(a[2],1048576) catch { _ => fail .Read(a[2].clone()) }
+        let text = bytes.to_str() catch { _ => fail .Invalid("Invalid UTF-8") }
+        return std.json.decode<receiver.Config>(text) catch { _ => fail .Invalid("Invalid config JSON") }
+    }
+    let .Some(family) = parse_family(a[1]) else { fail .Invalid("Unknown family") }
+    let c = receiver.defaults(family)
+    c.file = a[2].clone()
+    if receiver.metadata(c.file) is .Some(m) { c.rate = m.rate; c.intermediate = family.rf()-m.center.to_f64() }
+    if receiver.is_packed(c.file) { c.layout = .LS4 }
+    let i = 3u64
+    while i < a.len() {
+        let k = a[i].clone()
+        i += 1
+        if k == "--serial" { c.parallel = false; c.parallel_tracking = false; continue }
+        if k == "--preview" { c.preview = true; continue }
+        if i == a.len() { fail .Invalid("Missing value for $k") }
+        let v = a[i].clone()
+        i += 1
+        match k {
+            "--rate" => c.rate = std.num.parse_u64(v) ?? 0,
+            "--if" => c.intermediate = std.num.parse_f64(v) ?? std.f64.NAN,
+            "--prns" => c.prns = parse_prns(v), "--nav" => c.nav_file = v.clone(),
+            "--week" => c.reference_week = .Some(std.num.parse_i64(v) catch { _ => fail .Invalid("Invalid week") }),
+            "--duration-ms" => c.duration_ms = std.num.parse_u64(v) catch { _ => fail .Invalid("Invalid duration") },
+            "--interval-ms" => c.interval_ms = std.num.parse_u64(v) ?? 0,
+            "--width" => c.search_hz = std.num.parse_f64(v) ?? 0.0,
+            "--step" => c.step_hz = std.num.parse_f64(v) ?? 0.0,
+            "--dwell-ms" => c.dwell_ms = std.num.parse_u64(v) ?? 0,
+            "--threshold" => c.threshold = std.num.parse_f64(v) ?? 0.0,
+            "--layout" => c.layout = match v { "iq8" => .IQ8, "iq16" => .IQ16, "real8" => .Real8, "real16" => .Real16, "ls4" => .LS4, _ => fail .Invalid("Unknown layout") },
+            "--policy" => c.policy = match v { "strict" => .Strict, "l1_reference" => .L1Reference, "research" => .Research, _ => fail .Invalid("Unknown health policy") },
+            "--position" => for value in v.split(",") { c.approximate.push(std.num.parse_f64(value) catch { _ => fail .Invalid("Invalid coordinate") }) },
+            _ => fail .Invalid("Unknown option $k"),
+        }
+    }
+    move c
+}
+
+pub fn cli(a: [str]) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { receiver.Error, std.sys.IoError } {
+    if a[0] == "--component-codes" { gnsscope.reference.components()?; return }
+    if a[0] == "--help" {
+        std.sys.Stdio.write_out("GNSScope Blood\n--scan | --preset  L1CA|L1C|L2C|L5|B1I  FILE [--layout iq8|iq16|real8|real16|ls4] [--rate Hz] [--if Hz] [--prns 1,2] [--serial]\n")?
+        return
+    }
+    let c = options(a)?
+    match a[0] {
+        "--scan" => {
+            let result = receiver.scan(c)?
+            std.sys.Stdio.write_out("component,prn,sample,lag,doppler_hz,peak_to_mean,detected\n")?
+            for r in result {
+                std.sys.Stdio.write_out("${r.key.part},${r.key.prn},${r.sample},${r.lag},${r.frequency},${r.ratio},${r.detected}\n")?
+            }
+        },
+        "--preset" => std.sys.Stdio.write_out(std.json.encode(c))?,
+        _ => fail .Invalid("Unknown action. See --help"),
+    }
+}

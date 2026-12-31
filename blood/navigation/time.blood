@@ -1,0 +1,24 @@
+namespace navigation
+
+pub const WEEK: f64 = 604800.0
+pub const BDT_EPOCH: i64 = 1356
+pub const BDT_OFFSET: f64 = 14.0
+
+// File time, reception time and clock-corrected system time stay separate.
+// Only published system time is converted to GPS for UTC display.
+@derive(Copy, Eq, std.Json)
+pub struct Time { week: i64, tow: f64 }
+
+pub fn Time.add(t: Time, dt: f64) -> Time {
+    let seconds = t.tow + dt
+    let rolls = (seconds / WEEK).floor()
+    Time { week: t.week + rolls.to_i64(), tow: seconds - rolls*WEEK }
+}
+
+pub fn Time.gps(t: Time, family: radio.Family) -> Time {
+    if family == .B1I { Time { week: t.week + BDT_EPOCH, tow: t.tow }.add(BDT_OFFSET) } else { t }
+}
+
+pub fn wrap_week(delta: f64) -> f64 {
+    if delta.abs() <= WEEK*0.5 { delta } else { delta - (delta/WEEK).round()*WEEK }
+}

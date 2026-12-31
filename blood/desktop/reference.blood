@@ -1,0 +1,30 @@
+namespace gnsscope.reference
+
+// The same byte stream as scripts/component_reference.py expects. The
+// independent reference never enters the receiver or the packaged app.
+priv fn samples(mut raw: std.bytes.Bytes, chips: [i8]) {
+    for x in chips { raw.push_byte(if x < 0 { 255 } else { 1 }) }
+}
+
+pub fn components() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let raw = std.bytes.Bytes.new()
+    for p in [radio.Part.Cd, radio.Part.Cp, radio.Part.D1] {
+        let f = p.family()
+        for prn in 1..=f.limit() {
+            let part = if p == .D1 { f.data(prn) } else { p }
+            let key = radio.Key { part, prn }
+            let label = match part { .Cd => "GPS-L1CD", .Cp => "GPS-L1CP", .D1 => "BDS-B1I-D1", _ => "BDS-B1I-D2" }
+            let chips = key.code()
+            let wave = key.wave()
+            let secondary: Vec<i8> = []
+            if part == .Cp { secondary = radio.overlay(prn) }
+            if part == .D1 { for x in radio.NH20 { secondary.push(x) } }
+            raw.clear()
+            raw.push_str("$label $prn ${chips.len()} ${wave.len()} ${secondary.len()}\n")
+            samples(mut raw, chips)
+            samples(mut raw, wave)
+            samples(mut raw, secondary)
+            std.sys.Stdio.write_out(raw.view_of())?
+        }
+    }
+}
