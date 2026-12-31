@@ -75,8 +75,27 @@ pub fn Preferences.record(p: Preferences, id: i64) -> Option<u64> {
     .None
 }
 
-pub fn Pane.valid(p: Pane) -> bool {
-    p.prn <= 63 && p.frequency_zoom > 0 && p.frequency_zoom <= 1024 && p.frequency_bin < 1024
+// Validate persisted indices against the source run. A saved layout may be
+// applied to a shorter recording only after discarding run-local state.
+pub fn Pane.valid(p: Pane, last: u64 = std.u64.MAX) -> bool {
+    if p.prn > 63 || p.frequency_zoom == 0 || p.frequency_zoom > 1024 || p.frequency_bin >= 1024 || p.history >= 4 || p.contrast >= 3 { return false }
+    if p.scan > last || (p.peak_from ?? 0) > last || (p.grid_epoch ?? 0) > last { return false }
+    if p.window is .Some(w) && (w.first >= w.end || w.end-1 > last) { return false }
+    if p.page == .Signal {
+        let n = p.anchor_bins ?? 1024
+        if n == 0 || n > 1024 || (p.a ?? 0) >= n || (p.b ?? 0) >= n { return false }
+    } else if p.anchor_bins.is_some() || (p.a ?? 0) > last || (p.b ?? 0) > last { return false }
+    if p.vertical is .Some(y) && (!y.bounds.valid() || y.metric is .Profile | .Grid | .Waterfall | .Time | .Power | .Path) { return false }
+    if p.table is .Some(t) && !t.valid(p.page) { return false }
+    if p.grid_view is .Some(g) && (g.zoom == 0 || g.zoom > 256 || g.left >= 65536 || g.bottom >= 65536 ||
+        !(g.yaw >= 0.0 && g.yaw <= 360.0 && g.tilt >= 8.0 && g.tilt <= 82.0)) { return false }
+    if (p.bin ?? 0) >= 65536u64*65536 { return false }
+    if p.profile is .Some(state) {
+        if state.selected is .Some(key) && (!key.valid() || key.part == .I5) { return false }
+        if state.data is .Some(d) && (!d.key.valid() || is_pilot(d.key) || d.key.part == .I5 || !d.chip.is_finite()) { return false }
+        if state.pilot is .Some(d) && (!d.key.valid() || !is_pilot(d.key) || !d.chip.is_finite()) { return false }
+    }
+    true
 }
 
 pub fn Preferences.restore(p: Preferences, id: i64, last: u64) -> Location {
@@ -85,13 +104,26 @@ pub fn Preferences.restore(p: Preferences, id: i64, last: u64) -> Location {
         let l = item.location
         if l.epoch > last || l.side > 1 || l.zoom == 0 || l.zoom > 4096 || (!l.split && l.side > 0) { break }
         for pane in [l.panes.left,l.panes.right] {
-            if !pane.valid() { return Location { epoch: last } }
+            if !pane.valid(last) { return Location { epoch: last } }
         }
         if (l.pin ?? 0) > last || (l.reference ?? 0) > last || (l.pin_prn ?? 0) > 63 { break }
         if l.pin.is_none() { l.pin_prn = .None }
         return l
     }
     Location { epoch: last }
+}
+
+// An old checkpoint may have been taken before the last records were
+// flushed. Drop only stale selections whose bounds require the actual index.
+pub fn Location.check_index(mut l: Location, marks: [library.Mark]) {
+    if l.epoch >= marks.len() { return }
+    if l.event_slot is .Some(slot) && slot >= marks[l.epoch].events { l.event_slot = .None; l.event_page = .None }
+    for side in 0..2u64 {
+        let p = l.panes.at(side)
+        if p.grid_epoch is .Some(j) && (j >= marks.len() || (p.matrix ?? 0) >= (marks[j].scans ?? 0)) {
+            p.clear_grid(); l.panes.set(side,p)
+        }
+    }
 }
 
 @derive(Copy, Eq)
@@ -106,6 +138,7 @@ pub struct Hover {
     note_width: f32 = 0.0, timeline: bool = false,
     point: Option<PathPoint> = .None,
     delay: Option<DelayCursor> = .None,
+    prompt: Option<PromptPick> = .None,
 }
 
 pub struct ScanCache { epoch: Option<u64> = .None, peaks: Vec<radio.Peak> = [] }
@@ -124,6 +157,7 @@ pub struct Analysis {
     scans: Vec<ScanCache> = [],
     spectra: analysis.Spectra = analysis.Spectra {},
     spectrum_error: str = "",
+    channels: Vec<ChannelHistory> = [], next_channel: u64 = 0,
     levels: LevelHistory = LevelHistory {},
     events: EventIndex = EventIndex {},
     loss: Option<LossEvidence> = .None,
@@ -250,7 +284,7 @@ pub struct Desk {
     figure: FigureForm = FigureForm {}, figure_style: Option<paper.Preset> = .None,
     catalog: Catalog = Catalog {}, pending: Option<library.Run> = .None, browsing: bool = false,
     heatmaps: [Texture; 2] = [Texture {}; 2],
-    waterfalls: [WaterImage; 2] = [WaterImage {}; 2], reading_spectra: bool = false,
+    waterfalls: [WaterImage; 2] = [WaterImage {}; 2], reading_replay: bool = false, channel_first: bool = false,
 }
 
 pub fn Desk.index(s: Desk, id: i64) -> Option<u64> {
@@ -318,6 +352,7 @@ pub fn Desk.select(mut s: Desk, id: i64) needs { std.sys.Fs } fails { receiver.E
         next.levels.extend(next.file.marks)
         next.events.extend(next.file.marks)
         next.location = s.prefs.restore(id,next.last())
+        next.location.check_index(next.file.marks)
         next.seek(next.location.epoch)?
     }
     next.follow = r.phase == .Running
@@ -360,6 +395,34 @@ test "checkpoint keeps two independent panes and rejects invalid cursors and zoo
     assert p.restore(3,9) == Location { epoch: 9 }
     p.checkpoints[0].location.panes.right.frequency_zoom = 0
     assert p.restore(7,12) == Location { epoch: 12 }
+}
+
+test "saved time, spectrum, grid and delay cursors have distinct domains" {
+    let key = radio.Key { prn: 3, part: .Cp }
+    let profile = ProfileView { selected: .Some(key), pilot: .Some(DelayCursor { key, chip: -0.25 }), raw: .Some(true), plot: .Some(.Prompt) }
+    let track = Pane { page: .Tracking, prn: 3, profile: .Some(profile), metric: .Profile,
+        window: .Some(PlotWindow { first: 4, end: 10 }), table: .Some(SatelliteTable { key: .Dll, offset: 54.0 }) }
+    let signal = Pane { page: .Signal, anchor_bins: .Some(512), a: .Some(511), b: .Some(0) }
+    let l = Location { epoch: 4, side: 1, split: true, panes: Panes { left: track, right: signal } }
+    let prefs = Preferences { checkpoints: [Checkpoint { id: 2, location: l }] }
+    assert prefs.restore(2,9) == l && prefs.restore(2,8) == Location { epoch: 8 }
+    let other = track.for_run()
+    assert other.valid(0) && other.channel_plot() == .Prompt && !other.raw_channels() && other.window.is_none()
+    assert !Pane { a: .Some(512), ..signal }.valid(9) && !Pane { page: .Overview, ..signal }.valid(9)
+    assert !Pane { window: .Some(PlotWindow { first: 8, end: 8 }) }.valid(9) && !Pane { peak_from: .Some(10) }.valid(9)
+    assert !Pane { vertical: .Some(Vertical { metric: .Strength, bounds: analysis.Bounds { lo: 1.0, hi: 1.0 } }) }.valid()
+    assert !Pane { table: .Some(SatelliteTable { offset: -1.0 }) }.valid() && !Pane { page: .Navigation, ..track }.valid()
+    assert !Pane { grid_view: .Some(GridView { zoom: 0 }) }.valid() && !Pane { grid_view: .Some(GridView { tilt: 90.0 }) }.valid()
+    assert !Pane { profile: .Some(ProfileView { data: profile.pilot }) }.valid()
+    assert !Pane { profile: .Some(ProfileView { pilot: .Some(DelayCursor { key, chip: std.f64.NAN }) }) }.valid()
+    assert !Pane { profile: .Some(ProfileView { selected: .Some(radio.Key { part: .Ca, prn: 33 }) }) }.valid()
+    let mark = library.mark(receiver.Epoch { sample: 1, total: 1 })
+    mark.events = 2; mark.scans = .Some(1)
+    let location = Location { event_slot: .Some(1), panes: Panes { left: Pane { matrix: .Some(0), grid_epoch: .Some(0) } } }
+    let marks = [mark]
+    let good = location; location.check_index(marks); assert location == good
+    location.event_slot = .Some(2); location.panes.left.matrix = .Some(1); location.check_index(marks)
+    assert location == Location {}
 }
 
 test "uneven sample times survive zoom, timeline preview and segment breaks" {

@@ -91,7 +91,7 @@ pub fn waterfall_view(mut v: ui.View<Msg>, s: Desk, k: Ink, side: u64, w: f32, u
     let n = key.size
     let image = s.waterfalls[side]
     if n == 0 || key.hi <= key.lo {
-        label(mut v,if s.reading_spectra { k.t("Reading spectra…","正在读取频谱…") } else { k.t("No spectra in this interval","此区间未保存频谱") },k.faint,12.0)
+        label(mut v,if s.reading_replay && s.channel_first { k.t("Reading spectra…","正在读取频谱…") } else { k.t("No spectra in this interval","此区间未保存频谱") },k.faint,12.0)
         return
     }
     let inset = 56.0f32; let h = 181.0f32

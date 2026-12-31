@@ -1,0 +1,53 @@
+namespace analysis
+
+// A prompt and two measured magnitudes are sufficient for an I/Q trail
+// and the three amplitude series. Keep the signed SQM calculation at the
+// archive boundary, where the distinction between native and Rune arms is
+// still available. Missing samples and real zeroes remain distinct.
+@derive(Copy, Eq)
+pub struct ArmSample {
+    segment: u64, state: receiver.State, early: f64, prompt: radio.IQ, late: f64, sqm: Quality,
+}
+
+pub fn arm_sample(c: receiver.Component, imported: bool) -> Option<ArmSample> {
+    let .Some(d) = arms(c) else { return .None }
+    let early = d.early.norm(); let late = d.late.norm()
+    if !early.is_finite() || !late.is_finite() || !d.prompt.norm().is_finite() { return .None }
+    .Some(ArmSample { segment: c.segment, state: c.state, early, prompt: d.prompt, late, sqm: quality(c,imported) })
+}
+
+pub fn ArmSample.visible(s: ArmSample, raw: bool) -> bool { s.state == .Locked || raw }
+
+pub fn channel_sample(e: receiver.Epoch, key: radio.Key, imported: bool) -> Option<ArmSample> {
+    let .Some(i) = e.row(key.prn) else { return .None }
+    let r = e.rows[i]
+    if key == r.data.key { return arm_sample(r.data,imported) }
+    if r.pilot is .Some(p) && key == p.key { return arm_sample(p,imported) }
+    .None
+}
+
+pub fn ArmSample.values(s: ArmSample, quality: bool, raw: bool) -> [Option<f64>; 3] {
+    if !s.visible(raw && !quality) { return [.None; 3] }
+    if quality { return [s.sqm.delta_ratio,s.sqm.delta_i,s.sqm.ratio_i] }
+    [.Some(s.early),.Some(s.prompt.norm()),.Some(s.late)]
+}
+
+test "arm histories keep channel, lock segment, actual signed readings and missing data separate" {
+    let a = radio.Key { prn: 7, part: .Cd }; let b = radio.Key { prn: 7, part: .Cp }
+    let d = receiver.Reading { origin: 0.0, end: 30, cn0: 40.0, hz: 115.0, phase: 0.0, error: 0.15, pll: 0.05,
+        code: 18.2, lock: 0.7, power: 2.0, early: radio.IQ { i: -3.0, q: 4.0 }, prompt: radio.IQ { i: -2.0 }, late: radio.IQ { i: 1.0 } }
+    let e = receiver.Epoch { sample: 30, total: 100 }
+    e.rows.push(receiver.Row { prn: 7, data: receiver.Component { key: a, state: .Trial, segment: 2, reading: .Some(d) },
+        pilot: .Some(receiver.Component { key: b, state: .Locked, segment: 3, reading: .Some(d) }) })
+    let .Some(data) = channel_sample(e,a,false) else { assert false; return }
+    let .Some(pilot) = channel_sample(e,b,false) else { assert false; return }
+    assert data.segment == 2 && pilot.segment == 3 && data.prompt.i == -2.0
+    assert data.values(false,false) == [.None; 3] && data.values(false,true) == [.Some(5.0),.Some(2.0),.Some(1.0)]
+    assert data.values(true,true) == [.None; 3] && pilot.values(true,false) == [.Some(2.0),.Some(2.0),.Some(1.0)]
+    let .Some(old) = channel_sample(e,b,true) else { assert false; return }
+    assert old.values(true,true) == [.Some(2.0),.None,.None]
+    e.rows[0].pilot = .None
+    assert channel_sample(e,b,false).is_none() && channel_sample(e,radio.Key { prn: 8, part: .Cd },false).is_none()
+    e.rows[0].data.key.part = .I5
+    assert channel_sample(e,e.rows[0].data.key,false).is_none()
+}

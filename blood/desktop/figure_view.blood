@@ -15,6 +15,7 @@ priv fn plot_name(k: Ink, p: paper.Plot) -> str {
         .Cn0 => "C/N₀", .Dll => "DLL", .Pll => "PLL", .Lock => k.t("Coherence","相干度"),
         .Doppler => k.t("Doppler","多普勒"), .Code => k.t("Code phase","码相位"), .Sqm => "SQM",
         .Taps => k.t("E / P / L","早 / 即时 / 迟"), .Profile => k.t("Profile","相关剖面"), .Correlators => k.t("Amplitude","相关幅度"),
+        .PromptIQ => k.t("Prompt I/Q","即时 I/Q"),
         .Range => k.t("Range","伪距"), .Residual => k.t("Residual","残差"), .Sigma => k.t("Range σ","伪距 σ"),
         .VelocityResidual => k.t("Rate error","伪距率残差"), .Azimuth => k.t("Azimuth","方位角"), .Elevation => k.t("Elevation","高度角"),
         .Ionosphere => k.t("Ionosphere","电离层"), .Troposphere => k.t("Troposphere","对流层"),
@@ -36,11 +37,11 @@ priv fn figure_choices(mut v: ui.View<Msg>, s: Desk, k: Ink) {
     }
     let plots = plots_for(f.group)
     let n = if f.group == .Experiment { analysis.METRICS.len() } else { plots.len() }
-    let columns = if n <= 4 { n } else if n == 9 { 3u64 } else { 5u64 }
+    let columns = if n <= 4 { n } else if n == 9 { 3u64 } else if n == 11 { 4u64 } else { 5u64 }
     v.col("options",ui.Box { gap: 4.0 }) { mut v =>
-        for j in 0..n/columns {
+        for j in 0..(n+columns-1)/columns {
             v.row_ix(j,ui.Box { gap: 4.0 }) { mut v =>
-                for i in j*columns..(j+1)*columns {
+                for i in j*columns..std.num.min(n,(j+1)*columns) {
                     if f.group == .Experiment {
                         let m = analysis.METRICS[i]
                         button(mut v,k,library.name(m),metric_title(k,m),.Figure(.Study(i)),if f.metric == i { .Selected } else { .Normal },.Fill,27.0,11.5)

@@ -61,7 +61,8 @@ priv fn legend(mut c: Canvas, f: Frame, font: Font, h: Header) {
     }
     if legacy { notice = "$notice  /  ${analysis.local(h.zh,"V01 no checksums","V01 无校验和")}" }
     if h.prn is .Some(prn) { notice = "PRN $prn    $notice" }
-    let title = if h.equal { analysis.local(h.zh,"Horizontal trajectory","平面轨迹") } else { h.title.clone() }
+    let scatter = h.diagnostic is .Some(selection) && selection.plot == .PromptIQ
+    let title = if h.equal && !scatter { analysis.local(h.zh,"Horizontal trajectory","平面轨迹") } else { h.title.clone() }
     label(mut c,font,title,b.left,34.0*s,25.0*s,INK,0.0,false,0.59*width)
     label(mut c,font,notice,b.right,33.0*s,15.0*s,if h.style.mono { INK } else { 0x9b3d10 },1.0,false,0.39*width)
     let notes = if h.window is .Some(interval) { "${h.notes}   ·   ${interval.caption()}" } else { h.notes.clone() }
@@ -75,8 +76,14 @@ priv fn legend(mut c: Canvas, f: Frame, font: Font, h: Header) {
         let inset = 0.0f64
         if !is_heat(h) {
             let p = pen(i,h.style,s)
+            if scatter { p.width *= 2.2 }
             start_ink(mut c,p.color,p.width)
-            draw_segment(mut c,mut p,Point { x, y: y-5.0*s },Point { x: x+35.0*s, y: y-5.0*s })
+            if scatter {
+                for j in 0..3u64 {
+                    let u = x+(4.0+13.0*j.to_f64())*s
+                    draw_segment(mut c,mut p,Point { x: u, y: y-5.0*s },Point { x: u+0.01, y: y-5.0*s })
+                }
+            } else { draw_segment(mut c,mut p,Point { x, y: y-5.0*s },Point { x: x+35.0*s, y: y-5.0*s }) }
             end_ink(mut c); inset = 43.0*s
         }
         label(mut c,font,curve.label,x+inset,y,15.5*s,INK,0.0,false,cell-inset-9.0*s)

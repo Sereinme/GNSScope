@@ -100,13 +100,16 @@ priv fn correlation_at(mut doc: Document, s: Selection, e: receiver.Epoch, c: re
     let row = track_stamp(e,c,rate)
     let values: [Option<f64>; 3] = [.None; 3]
     if c.state == .Locked || s.raw {
-        if analysis.arms(c) is .Some(d) {
+        if analysis.arm_sample(c,imported) is .Some(d) {
             row.iq = .Some(d.prompt)
-            if s.plot == .Sqm {
-                let q = analysis.quality(c,imported)
-                values = [q.delta_ratio,q.delta_i,q.ratio_i]
-            } else { values = [.Some(d.early.norm()),.Some(d.prompt.norm()),.Some(d.late.norm())] }
+            values = d.values(s.plot == .Sqm,s.raw)
         } else if c.state == .Locked { row.status = .Missing }
+    }
+    if s.plot == .PromptIQ {
+        row.x = .None
+        if row.iq is .Some(z) { row.x = .Some(z.i); row.y = .Some(z.q); row.break_before = true }
+        doc.rows[0].push(row)
+        return
     }
     for i in 0..3u64 {
         let point = row; point.y = values[i]
@@ -120,7 +123,8 @@ priv fn correlation_at(mut doc: Document, s: Selection, e: receiver.Epoch, c: re
 priv fn correlation(mut doc: Document, s: Selection, e: receiver.Epoch, rate: f64, imported: bool) fails { receiver.Error } {
     if doc.head.curves.is_empty() {
         let zh = doc.head.zh
-        if s.plot == .Sqm {
+        if s.plot == .PromptIQ { curve(mut doc,analysis.local(zh,"Prompt I/Q","即时 I/Q")) }
+        else if s.plot == .Sqm {
             for label in ["Delta ratio","Delta (I)","Ratio (I)"] { curve(mut doc,label) }
             doc.head.y_label = analysis.local(zh,"Dimensionless SQM","无量纲 SQM")
         } else {
@@ -134,7 +138,8 @@ priv fn correlation(mut doc: Document, s: Selection, e: receiver.Epoch, rate: f6
         if r.pilot is .Some(p) { correlation_at(mut doc,s,e,p,rate,imported); return }
     }
     let row = stamp(e,rate); row.prn = .Some(s.prn); row.status = .Missing
-    for i in 0..3u64 { doc.rows[i].push(row) }
+    if s.plot == .PromptIQ { row.x = .None }
+    for i in 0..doc.rows.len() { doc.rows[i].push(row) }
 }
 
 priv fn component_taps(mut doc: Document, run: library.Run, s: Selection, e: receiver.Epoch, c: receiver.Component) fails { receiver.Error } {

@@ -224,11 +224,7 @@ pub fn tracking_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, sid
     let prn = focused(e,p)
     let metric = p.chart()
     metric_bar(mut v,k,p,side,[.Strength,.Frequency,.Error,.Phase,.Code,.Lock,.Profile],metric,w<590.0)
-    v.row("channel-tools",ui.Box { align: .Center, h: fixed(26.0), gap: 6.0 }) { mut v =>
-        let caption = if p.raw_channels() { k.t("Raw readings · SQM requires lock","原始读数 · 仅锁定时计算 SQM") } else { k.t("Confirmed channels","已确认锁定的通道") }
-        cell(mut v,"scope",caption,.Fill,if p.raw_channels() { k.amber } else { k.faint },11.5,ui.FACE_MEDIUM)
-        raw_switch(mut v,k,p,side,false)
-    }
+    channel_tools(mut v,k,p,side,w)
     let short = (metric == .Profile && v.height() < 730.0) || (p.single && metric != .Profile &&
         (v.height() < 730.0 || a.levels.present.popcount() > (w/55.0).to_u64() || a.loss.is_some()))
     if !short { legend(mut v,k,a,p,run.config.family,side,w) }
@@ -238,7 +234,8 @@ pub fn tracking_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, sid
         anchors(mut v,k,a,side,s.rate())
         if short { legend(mut v,k,a,p,run.config.family,side,w) }
     } else {
-        if e.row(prn) is .Some(j) { profiles(mut v,k,a,run,e.rows[j],side,w) }
+        if p.channel_plot() != .Delay { channel_view(mut v,k,a,run,side,w) }
+        else if e.row(prn) is .Some(j) { profiles(mut v,k,a,run,e.rows[j],side,w) }
         if short { legend(mut v,k,a,p,run.config.family,side,w) }
         nav_band(mut v,k,a,run,side,prn,w)
     }

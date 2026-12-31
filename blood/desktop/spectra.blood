@@ -38,12 +38,23 @@ pub fn Analysis.fft_size(a: Analysis, b: analysis.Band) -> u64 {
     0
 }
 
-// The UI owns the ring and pulls missing records newest first. At most one
-// bounded read is in flight, independent of reception and report export.
-pub struct SpectrumRequest { run: i64, folder: str, indices: Vec<u64> = [], marks: Vec<library.Mark> = [] }
-pub struct SpectrumReply { run: i64, rows: Vec<analysis.SpectrumRow> = [], error: str = "" }
+// Spectrum and channel plots share one bounded replay worker. Send only
+// the fields needed to verify the compressed records, never the full index.
+pub struct ReplayRequest {
+    run: i64, folder: str, indices: Vec<u64> = [], marks: Vec<library.Mark> = [], channel: Option<ChannelTarget> = .None,
+}
+pub struct ReplayReply {
+    run: i64, rows: Vec<analysis.SpectrumRow> = [], error: str = "", channel: Option<ChannelTarget> = .None,
+    samples: Vec<Option<analysis.ArmSample>> = [],
+}
 
-priv fn Analysis.request_spectra(mut a: Analysis) -> Option<SpectrumRequest> {
+pub fn ReplayRequest.append(mut q: ReplayRequest, index: u64, m: library.Mark) {
+    q.indices.push(index)
+    q.marks.push(library.Mark { sample: m.sample, offset: m.offset, size: m.size, plain: m.plain, crc: m.crc,
+        locked: m.locked, ranges: m.ranges, frames: m.frames, events: m.events, example: m.example })
+}
+
+priv fn Analysis.request_spectra(mut a: Analysis) -> Option<ReplayRequest> {
     if a.length() == 0 || a.location.log || !a.spectrum_error.is_empty() { return .None }
     let count = 0u64
     for side in 0..2u64 {
@@ -56,66 +67,84 @@ priv fn Analysis.request_spectra(mut a: Analysis) -> Option<SpectrumRequest> {
     if a.spectra.get(index).is_none() {
         a.spectra.put(analysis.SpectrumRow { index, sample: a.current.sample, bins: a.current.spectrum.clone() })
     }
-    let req = SpectrumRequest { run: a.file.id, folder: a.file.folder.clone() }
+    let req = ReplayRequest { run: a.file.id, folder: a.file.folder.clone() }
     for age in 1..std.num.min(count,index+1) {
         let j = index-age
         if a.spectra.get(j).is_some() { continue }
-        req.indices.push(j)
-        let m = a.file.marks[j]
-        req.marks.push(library.Mark { sample: m.sample, offset: m.offset, size: m.size, plain: m.plain, crc: m.crc,
-            locked: m.locked, ranges: m.ranges, frames: m.frames, events: m.events, example: m.example })
+        req.append(j,a.file.marks[j])
         if req.indices.len() == 16 { break }
     }
     if req.indices.is_empty() { return .None }
     .Some(move req)
 }
 
-pub fn SpectrumRequest.load(q: SpectrumRequest) -> SpectrumReply needs { std.sys.Fs } fails { receiver.Error } {
-    let reply = SpectrumReply { run: q.run }
+pub fn ReplayRequest.load(q: ReplayRequest) -> ReplayReply needs { std.sys.Fs } fails { receiver.Error } {
+    let reply = ReplayReply { run: q.run, channel: q.channel }
     let r = library.Replay { id: q.run, folder: q.folder.clone(), phase: .Complete }
     let fd = r.open()?
     defer std.sys.Fs.close_quiet(move fd)
     for i in 0..q.indices.len() {
         let e = q.marks[i].read(fd)?
+        if q.channel is .Some(t) {
+            reply.samples.push(analysis.channel_sample(e,t.key,t.imported))
+            continue
+        }
         if e.spectrum.len() > 1024 { fail .Archive("Unexpected spectrum length") }
         reply.rows.push(analysis.SpectrumRow { index: q.indices[i], sample: e.sample, bins: move e.spectrum })
     }
     move reply
 }
 
-priv fn Analysis.accept_spectra(mut a: Analysis, move result: SpectrumReply) {
+priv fn Analysis.accept_replay(mut a: Analysis, move result: ReplayReply) {
     if result.run != a.file.id { return }
+    if result.channel is .Some(t) {
+        a.accept_channels(t,move result.samples,move result.error)
+        return
+    }
     a.spectrum_error = move result.error
     for row in move result.rows {
-        if row.index <= a.location.epoch && a.location.epoch-row.index < 128 && a.file.marks[row.index].sample == row.sample {
+        if row.index < a.length() && row.index <= a.location.epoch && a.location.epoch-row.index < 128 && a.file.marks[row.index].sample == row.sample {
             a.spectra.put(move row)
         }
     }
 }
 
-pub fn spectrum_worker(requests: std.sync.Channel<SpectrumRequest>, replies: std.sync.Channel<SpectrumReply>) needs { std.sys.Fs } {
+pub fn replay_worker(requests: std.sync.Channel<ReplayRequest>, replies: std.sync.Channel<ReplayReply>) needs { std.sys.Fs } {
     loop {
         let q = requests.recv() catch { _ => break }
-        let reply = q.load() catch { e => SpectrumReply { run: q.run, error: library.explain(e) } }
+        let reply = q.load() catch { e => ReplayReply { run: q.run, channel: q.channel, error: library.explain(e) } }
         if replies.send(move reply) is .Err(_) { break }
     }
 }
 
-pub fn Desk.spectrum_io(mut s: Desk, requests: std.sync.Channel<SpectrumRequest>, replies: std.sync.Channel<SpectrumReply>) -> bool {
+// Alternate during playback so a moving waterfall cannot starve a channel
+// plot in the opposite pane. A completed interval costs no background work.
+priv fn Desk.request_replay(mut s: Desk) -> Option<ReplayRequest> {
+    if s.editing { return .None }
+    if !s.channel_first && s.analysis.request_spectra() is .Some(q) { s.channel_first = true; return .Some(move q) }
+    if s.index(s.selected) is .Some(i) && s.analysis.request_channels(s.runs[i]) is .Some(q) {
+        s.channel_first = false
+        return .Some(move q)
+    }
+    if s.channel_first { return s.analysis.request_spectra() }
+    .None
+}
+
+pub fn Desk.replay_io(mut s: Desk, requests: std.sync.Channel<ReplayRequest>, replies: std.sync.Channel<ReplayReply>) -> bool {
     let changed = false
     if replies.try_recv() is .Ok(reply) {
-        s.reading_spectra = false; changed = true
-        s.analysis.accept_spectra(move reply)
+        s.reading_replay = false; changed = true
+        s.analysis.accept_replay(move reply)
     }
-    if !s.editing && !s.reading_spectra && s.analysis.request_spectra() is .Some(q) {
-        s.reading_spectra = requests.try_send(move q) is .Ok(_)
-        if !s.reading_spectra { s.analysis.spectrum_error = "Spectrum reader unavailable" }
+    if !s.reading_replay && s.request_replay() is .Some(q) {
+        let run = q.run; let channel = q.channel
+        s.reading_replay = requests.try_send(move q) is .Ok(_)
+        if !s.reading_replay { s.analysis.accept_replay(ReplayReply { run, channel, error: "Replay reader unavailable" }) }
         changed = true
     }
     changed
 }
 
-pub fn Desk.offscreen_spectra(mut s: Desk) needs { std.sys.Fs } fails { receiver.Error } {
-    if s.editing { return }
-    while s.analysis.request_spectra() is .Some(q) { s.analysis.accept_spectra(q.load()?) }
+pub fn Desk.offscreen_replay(mut s: Desk) needs { std.sys.Fs } fails { receiver.Error } {
+    while s.request_replay() is .Some(q) { s.analysis.accept_replay(q.load()?) }
 }

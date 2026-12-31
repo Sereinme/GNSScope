@@ -21,7 +21,7 @@ pub fn shell(s: Desk, mut sh: ui.app.Shell<Window,Msg>) {
     }
     if !s.hint.visible && s.hint.due != 0 { sh.at("hint",s.hint.due,.Pulse) }
     if s.unattended { sh.frame() }
-    else if s.analysis.playing || s.reading_spectra { sh.every("clock",std.time.millis(16),.Pulse) }
+    else if s.analysis.playing || s.reading_replay { sh.every("clock",std.time.millis(16),.Pulse) }
     else if s.active != 0 || s.saving || s.input.request.is_some() { sh.every("clock",std.time.millis(50),.Pulse) }
 }
 
@@ -113,6 +113,13 @@ priv fn render(mut s: Desk, args: [str]) needs { ui.WindowHost, std.sys.Fs } fai
                     s.analysis.location.panes.left.profile = .Some(ProfileView { iq: requested != "profile", ideal: requested == "profile",
                         raw: if requested == "profile-raw" { .Some(true) } else { .None } })
                 },
+                "arms" | "arms-raw" | "sqm" | "prompt" | "prompt-raw" => {
+                    s.navigate(0,.Tracking)?
+                    let plot: ChannelPlot = match requested { "arms" | "arms-raw" => .Arms, "sqm" => .Sqm, _ => .Prompt }
+                    s.analysis.location.panes.left.metric = .Profile
+                    s.analysis.location.panes.left.profile = .Some(ProfileView { plot: .Some(plot),
+                        raw: if requested.ends_with("-raw") { .Some(true) } else { .None } })
+                },
                 _ => fail .Invalid("Unknown page"),
             }
         }
@@ -181,7 +188,7 @@ priv fn render(mut s: Desk, args: [str]) needs { ui.WindowHost, std.sys.Fs } fai
         }
     }
     if args.len() >= 5 && args[4] is "figure" | "study-figure" { s.open_figure()? }
-    s.offscreen_spectra()?
+    s.offscreen_replay()?
     let runner = ui.app.Runner.open_headless<Window,Msg>(.Scale1x)
     defer runner.close()
     runner.set_idle_wait_ms(0)
@@ -202,8 +209,8 @@ priv fn run_ui(mut s: Desk) needs { ui.WindowHost, ui.desktop.Host, DropHost, st
     let notices = std.sync.Channel.new<library.Update>(8)
     let tasks = std.sync.Channel.new<ExportRequest>(1)
     let receipts = std.sync.Channel.new<Receipt>(1)
-    let requests = std.sync.Channel.new<SpectrumRequest>(1)
-    let replies = std.sync.Channel.new<SpectrumReply>(1)
+    let requests = std.sync.Channel.new<ReplayRequest>(1)
+    let replies = std.sync.Channel.new<ReplayReply>(1)
     let reads = std.sync.Channel.new<InputRead>(1)
     let results = std.sync.Channel.new<InputReply>(1)
     defer reads.release()
@@ -221,7 +228,7 @@ priv fn run_ui(mut s: Desk) needs { ui.WindowHost, ui.desktop.Host, DropHost, st
     scope {
         let receive = fork { library.worker(store,queue,notices,control) }
         let writer = fork { exports(store,tasks,receipts,cancel) }
-        let reader = fork { spectrum_worker(requests,replies) }
+        let reader = fork { replay_worker(requests,replies) }
         let folder = fork { recording_worker(reads,results) }
         let attached = 0u64
         let resize_cursor = false
@@ -239,7 +246,7 @@ priv fn run_ui(mut s: Desk) needs { ui.WindowHost, ui.desktop.Host, DropHost, st
             let now = runner.now_ns()
             sync_hint(mut runner,mut s,now)
             if s.drop_io(mut paths) { runner.invalidate(.Main) }
-            if s.spectrum_io(requests,replies) { runner.invalidate(.Main) }
+            if s.replay_io(requests,replies) { runner.invalidate(.Main) }
             if s.input_io(reads,results) {
                 s.next_job(queue,control) catch { e => s.error = library.explain(e) }
                 runner.invalidate(.Main)

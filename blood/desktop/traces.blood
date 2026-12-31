@@ -43,7 +43,8 @@ pub fn metric_bar(mut v: ui.View<Msg>, k: Ink, p: Pane, side: u64, metrics: [Cha
                 if m == .Lock && k.zh { label = "锁定" }
                 if m == .Profile && !k.zh { label = "Peak" }
             }
-            button(mut v,k,library.name(m),label,.Metric(side,m),chosen(selected == m),.Fill,27.0,12.0)
+            let on = selected == m && (m != .Profile || p.channel_plot() == .Delay)
+            button(mut v,k,library.name(m),label,.Metric(side,m),chosen(on),.Fill,27.0,12.0)
             v.describe_label(metric_name(k,m))
             if label != metric_name(k,m) { hint(mut v,metric_name(k,m)) }
         }
@@ -56,6 +57,7 @@ pub fn metric_bar(mut v: ui.View<Msg>, k: Ink, p: Pane, side: u64, metrics: [Cha
 pub fn Analysis.preview(a: Analysis, side: u64) -> u64 {
     if a.hover is .Some(h) && h.side == side {
         if h.kind == .Path && h.point is .Some(q) && q.epoch < a.length() { return q.epoch }
+        if h.kind == .Profile && h.prompt is .Some(q) && a.current_prompt(side,q) { return q.epoch }
         if h.timeline { return a.index_at(h.x) }
         if !(h.kind is .Grid | .Power | .Waterfall | .Path | .Profile) { return a.plot_index(side,h.x) }
     }

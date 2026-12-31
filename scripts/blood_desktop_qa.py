@@ -98,7 +98,8 @@ def exercise(binary, root, frames, threads, recording=None):
                               'observations', 'position', 'compare', 'split', 'events', 'input', 'export', 'settings', 'commands',
                               'experiment', 'picker', 'waterfall', 'clock', 'examples', 'drop', 'delete', 'presets',
                                'figure', 'study-figure', 'profile', 'profile-iq', 'grid-split', 'grid-peak', 'notes',
-                               'axis', 'expanded', 'menu', 'observation-solo')):
+                               'axis', 'expanded', 'menu', 'observation-solo', 'arms', 'sqm', 'prompt',
+                               'arms-raw', 'profile-raw', 'prompt-raw')):
         out = root / (page + '.png')
         w, h = (1568, 900) if i % 2 == 0 else (540, 520)
         if page == 'settings':
@@ -110,7 +111,7 @@ def exercise(binary, root, frames, threads, recording=None):
             call('render', out, run, 'input', fail=True)
             require(out.read_bytes() == raw, 'image replaced')
         images.add(hashlib.sha256(raw).digest())
-    require(len(images) == 35, 'duplicate pages')
+    require(len(images) == 41, 'duplicate pages')
     for page in ('tracking', 'signal', 'observations'):
         out = root / f'{page}-ab.png'
         call('render', out, run, page, 1130, 900, 'en', 'light', 0, '--epoch', 2, '--markers', 2, 0)
@@ -119,7 +120,7 @@ def exercise(binary, root, frames, threads, recording=None):
         images.add(hashlib.sha256(raw).digest())
         call('render', root / f'{page}-invalid.png', run, page, 540, 520, 'zh', 'dark', 0,
              '--epoch', 2, '--markers', 0, 2**64 - 1, fail=True)
-    require(len(images) == 38, 'duplicate interval images')
+    require(len(images) == 44, 'duplicate interval images')
     with db_session(db) as conn:
         require(conn.execute('select value from preferences where name=?', ('workbench.v1',)).fetchone()[0] == value,
                 'UI probe mutated settings')

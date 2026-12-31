@@ -39,6 +39,10 @@ pub fn Family.data(f: Family, prn: u64) -> Part {
     }
 }
 
+pub fn Family.pilot(f: Family) -> Option<Part> {
+    match f { .L1C => .Some(.Cp), .L2C => .Some(.Cl), .L5 => .Some(.Q5), _ => .None }
+}
+
 pub fn Part.family(p: Part) -> Family {
     match p {
         .Ca => .L1Ca, .Cd | .Cp => .L1C, .Cm | .Cl => .L2C,

@@ -90,7 +90,7 @@ pub fn Desk.current_layout(s: Desk, title: str) -> Layout {
 pub fn Pane.for_run(saved: Pane) -> Pane {
     let p = saved
     p.clear_marks(); p.scan = 0; p.clear_grid(); p.peak_from = .None; p.window = .None; p.vertical = .None
-    if p.profile is .Some(t) { p.profile = .Some(ProfileView { iq: t.iq, ideal: t.ideal }) }
+    if p.profile is .Some(t) { p.profile = .Some(ProfileView { iq: t.iq, ideal: t.ideal, plot: t.plot }) }
     p
 }
 
@@ -98,10 +98,14 @@ pub fn Desk.load_layout(mut s: Desk, i: u64) needs { std.sys.Fs } fails { receiv
     if i >= s.prefs.layouts.len() { return }
     let layout = s.prefs.layouts[i].clone()
     let panes = layout.panes
+    let invalid = s.t("Cannot read the saved layout.","此布局的数据无效。")
+    if (layout.side ?? 0) > (if layout.split { 1u64 } else { 0u64 }) || (layout.source ?? 1) <= 0 { fail .Archive(move invalid) }
+    if layout.widths is .Some(w) && (!w.left.is_finite() || !w.right.is_finite()) { fail .Archive(move invalid) }
+    let same = layout.source == .Some(s.selected)
     for p in [panes.left,panes.right] {
-        if !p.valid() { fail .Archive(s.t("Cannot read the saved layout.","此布局的数据无效。")) }
+        if !p.valid(if same { s.analysis.last() } else { std.u64.MAX }) { fail .Archive(move invalid) }
     }
-    if layout.source != .Some(s.selected) { panes.left = panes.left.for_run(); panes.right = panes.right.for_run() }
+    if !same { panes.left = panes.left.for_run(); panes.right = panes.right.for_run() }
     let previous = s.analysis.location
     let prefs = s.prefs.clone()
     let scans = std.mem.replace(mut s.analysis.scans,[])
@@ -125,6 +129,7 @@ pub fn Desk.load_layout(mut s: Desk, i: u64) needs { std.sys.Fs } fails { receiv
 
 priv fn Desk.commit_layout(mut s: Desk) needs { std.sys.Fs } fails { receiver.Error } {
     let at = s.analysis.location.epoch
+    s.analysis.location.check_index(s.analysis.file.marks)
     s.analysis.seek(at)?
     s.persist()?
 }

@@ -1,0 +1,110 @@
+namespace gnsscope
+
+@derive(Copy, Eq, std.Json)
+pub enum ChannelPlot { Delay, Arms, Sqm, Prompt }
+
+pub fn ChannelPlot.figure(plot: ChannelPlot) -> paper.Plot {
+    match plot { .Delay => .Profile, .Arms => .Correlators, .Sqm => .Sqm, .Prompt => .PromptIQ }
+}
+
+pub fn Pane.channel_plot(p: Pane) -> ChannelPlot { (p.profile ?? ProfileView {}).plot ?? .Delay }
+
+// Branch selection is independent of instantaneous range admission. A
+// missing component at the cursor cannot silently switch the whole plot.
+pub fn Pane.channel_key(p: Pane, e: receiver.Epoch, f: radio.Family, preview: bool) -> radio.Key {
+    let prn = focused(e,p)
+    let part = if f == .L5 { radio.Part.Q5 } else { f.data(prn) }
+    if !preview && (f is .L1C | .L2C) && p.profile is .Some(t) && t.selected is .Some(key) &&
+        key.prn == prn && key.part.family() == f { part = key.part }
+    radio.Key { prn, part }
+}
+
+pub const CHANNEL_BLOCK: u64 = 32
+
+@derive(Copy, Eq)
+pub struct ChannelTarget { side: u64, key: radio.Key, first: u64, imported: bool }
+
+// Allocate a block only when a user requests that interval. A loaded None
+// is a measured gap, distinct from an unfinished block. Two caches suffice
+// for independent panes. The receiver and its on-disk index stay unchanged.
+pub struct ChannelHistory {
+    key: Option<radio.Key> = .None, blocks: Vec<Vec<Option<analysis.ArmSample>>> = [], error: str = "",
+}
+
+pub fn ChannelHistory.has(c: ChannelHistory, i: u64) -> bool {
+    let b = i/CHANNEL_BLOCK
+    b < c.blocks.len() && i%CHANNEL_BLOCK < c.blocks[b].len()
+}
+
+pub fn ChannelHistory.at(c: ChannelHistory, i: u64) -> Option<analysis.ArmSample> {
+    if c.has(i) { c.blocks[i/CHANNEL_BLOCK][i%CHANNEL_BLOCK] } else { .None }
+}
+
+// Prefer the cursor's block, then the rest of the visible interval. When a
+// live run extends a partially filled block only its new suffix is needed.
+pub fn ChannelHistory.missing(c: ChannelHistory, lo: u64, hi: u64, at: u64) -> Option<u64> {
+    if lo >= hi || !c.error.is_empty() { return .None }
+    let begin = lo/CHANNEL_BLOCK; let end = (hi-1)/CHANNEL_BLOCK+1
+    let pivot = std.num.max(begin,std.num.min(end-1,at/CHANNEL_BLOCK))
+    for step in 0..end-begin {
+        let b = begin+(pivot-begin+step)%(end-begin)
+        let next = b*CHANNEL_BLOCK+(if b < c.blocks.len() { c.blocks[b].len() } else { 0u64 })
+        if next < hi && next < (b+1)*CHANNEL_BLOCK { return .Some(next) }
+    }
+    .None
+}
+
+pub fn Analysis.accept_channels(mut a: Analysis, target: ChannelTarget, move samples: Vec<Option<analysis.ArmSample>>, move error: str) {
+    if target.side >= a.channels.len() || a.channels[target.side].key != .Some(target.key) { return }
+    let b = target.first/CHANNEL_BLOCK
+    if target.first >= a.length() || samples.len() > a.length()-target.first || samples.len()+target.first%CHANNEL_BLOCK > CHANNEL_BLOCK { return }
+    if !error.is_empty() { a.channels[target.side].error = move error; return }
+    while a.channels[target.side].blocks.len() <= b { a.channels[target.side].blocks.push([]) }
+    if a.channels[target.side].blocks[b].len() != target.first%CHANNEL_BLOCK { return }
+    for x in samples { a.channels[target.side].blocks[b].push(x) }
+}
+
+pub fn Analysis.request_channels(mut a: Analysis, run: library.Run) -> Option<ReplayRequest> {
+    if a.length() == 0 || a.location.log || a.expanded || a.file.id != run.id { return .None }
+    for j in 0..2u64 {
+        let side = (a.next_channel+j)%2
+        if side == 1 && !a.location.split { continue }
+        let p = a.location.panes.at(side)
+        if p.page != .Tracking || p.chart() != .Profile || p.channel_plot() == .Delay { continue }
+        let key = p.channel_key(a.current,run.config.family,run.config.preview)
+        if !key.valid() { continue }
+        while a.channels.len() <= side { a.channels.push(ChannelHistory {}) }
+        if a.channels[side].key != .Some(key) { a.channels[side] = ChannelHistory { key: .Some(key) } }
+        let (lo,hi) = a.plot_range(side)
+        let .Some(first) = a.channels[side].missing(lo,hi,a.location.epoch) else { continue }
+        let end = std.num.min(a.length(),first+CHANNEL_BLOCK-first%CHANNEL_BLOCK)
+        let target = ChannelTarget { side, key, first, imported: run.summary.history.is_some() }
+        let q = ReplayRequest { run: run.id, folder: a.file.folder.clone(), channel: .Some(target) }
+        for i in first..end { q.append(i,a.file.marks[i]) }
+        a.next_channel = 1-side
+        return .Some(move q)
+    }
+    .None
+}
+
+test "channel reads prioritize the cursor and ignore a late result after a component switch" {
+    let a = Analysis {}
+    for i in 0..66u64 { a.file.marks.push(library.mark(receiver.Epoch { sample: i+1, total: 66 })) }
+    let key = radio.Key { part: .Cd, prn: 16 }
+    let t = ChannelTarget { key, first: 32, side: 1, imported: false }
+    a.channels.push(ChannelHistory {}); a.channels.push(ChannelHistory { key: .Some(key) })
+    assert a.channels[1].missing(21,65,51) == .Some(32)
+    let gap: Option<analysis.ArmSample> = .None
+    a.accept_channels(t,Vec.filled(32u64,gap),"")
+    assert a.channels[1].has(51) && a.channels[1].at(51).is_none() && !a.channels[0].has(51)
+    assert a.channels[1].missing(32,64,51).is_none() && a.channels[1].missing(21,65,51) == .Some(64)
+    a.accept_channels(ChannelTarget { first: 64, ..t },[.None],"")
+    assert a.channels[1].missing(33,66,51) == .Some(65) && a.channels[1].missing(16,66,16) == .Some(0)
+    let other = radio.Key { part: .Cp, prn: 16 }
+    a.channels[1] = ChannelHistory { key: .Some(other) }
+    a.accept_channels(t,[.None],""); a.accept_channels(t,[],"old error")
+    assert a.channels[1].error.is_empty() && !a.channels[1].has(32)
+    let p = Pane { prn: 16, profile: .Some(ProfileView { selected: .Some(other) }) }
+    assert p.channel_key(a.current,.L1C,false) == other && p.channel_key(a.current,.L5,false).part == .Q5
+    assert p.channel_key(a.current,.L2C,true).part == .Cm && p.channel_key(a.current,.B1I,false).part == .D1
+}

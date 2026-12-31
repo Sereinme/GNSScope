@@ -167,7 +167,13 @@ priv fn shortcuts(mut v: ui.View<Msg>, s: Desk) {
         if s.analysis.armed.is_none() { v.key(.Enter,ui.Mods {},.Anchor(i,p.a.is_some() && p.b.is_none())) }
     } else { v.key(.Left,ui.Mods {},.Step(-1)); v.key(.Right,ui.Mods {},.Step(1)) }
     v.key(.Space,ui.Mods {},.Play)
-    if p.page == .Tracking && !s.analysis.location.log && !s.analysis.expanded { v.key(.Char { ch: 114 },ui.Mods {},.Profile(i,.Raw)) }
+    if p.page == .Tracking && !s.analysis.location.log && !s.analysis.expanded {
+        v.key(.Char { ch: 114 },ui.Mods {},.Profile(i,.Raw))
+        v.key(.Char { ch: 100 },ui.Mods {},.Profile(i,.Plot(.Delay)))
+        v.key(.Char { ch: 101 },ui.Mods {},.Profile(i,.Plot(.Arms)))
+        v.key(.Char { ch: 105 },ui.Mods {},.Profile(i,.Plot(.Prompt)))
+        v.key(.Char { ch: 113 },ui.Mods {},.Profile(i,.Plot(.Sqm)))
+    }
     if !s.analysis.location.log && (p.can_measure() || p.page == .Navigation || p.chart() == .Profile) && p.page != .Signal {
         v.key(.Char { ch: 61 },ui.Mods {},.Plot(i,.Zoom(true))); v.key(.Char { ch: 45 },ui.Mods {},.Plot(i,.Zoom(false)))
         v.key(.Char { ch: 48 },ui.Mods {},.Plot(i,.Fit))

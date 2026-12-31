@@ -47,6 +47,10 @@ priv fn frame(doc: Document, data: [Vec<analysis.Datum>], cancel: std.sync.Atomi
     if !h.equal && h.window is .Some(window) {
         xmin = window.start; xmax = window.end
     }
+    if h.diagnostic is .Some(selection) && selection.plot == .PromptIQ && xmin.is_finite() {
+        xmax = xmin.abs().max(xmax.abs()); xmin = -xmax
+        ymax = ymin.abs().max(ymax.abs()); ymin = -ymax
+    }
     let a = analysis.Area { x: style.horizontal ?? bounds(xmin,xmax,if h.equal { 0.05 } else { 0.0 }),
         y: style.vertical ?? bounds(ymin,ymax,if is_heat(h) { 0.0 } else { 0.06 }) }
     if h.equal { a.equal((box.right-box.left)/(box.bottom-box.top)) }
@@ -144,6 +148,7 @@ priv fn draw_rows(mut c: Canvas, doc: Document, data: [Vec<analysis.Datum>], f: 
     for i in 0..h.curves.len() {
         if h.curves[i].input { continue }
         let p = pen(i,h.style,f.scale)
+        if h.diagnostic is .Some(selection) && selection.plot == .PromptIQ { p.width *= 2.2 }
         if c.kind == .Svg { c.out.push_str("<g data-run=\"${h.sources[h.curves[i].run].id}\" aria-label=\"${analysis.escape(h.curves[i].label)}\">\n") }
         if !heat { start_ink(mut c,p.color,p.width) }
         visit(doc,i,data,cancel) { row =>

@@ -117,7 +117,7 @@ pub fn probe_jobs(path: str, config: receiver.Config)
     if pref.ids != [4i64,2] || pref.base != 2 || pref.origins[0] != .Unknown || !restored.experiment.fixed.is_empty() ||
         !restored.experiment.csv.is_empty() || restored.study.is_some() { fail .Archive("Transient reference data survived restart") }
     restored.analysis.file.verify()?
-    probe_spectrum_reader(mut restored)?
+    probe_replay_reader(mut restored)?
     probe_deletion(mut restored)?
     std.sys.Stdio.write_out("${std.json.encode(restored.runs)}\n") catch { _ => fail .Archive("Cannot print results") }
 }
@@ -251,35 +251,65 @@ priv fn probe_deletion(mut s: Desk) needs { std.sys.Fs, std.sys.Clock, std.tasks
     }
 }
 
-priv fn probe_spectrum_reader(mut s: Desk) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, ui.desktop.Host } fails { receiver.Error } {
-    let requests = std.sync.Channel.new<SpectrumRequest>(1)
-    let replies = std.sync.Channel.new<SpectrumReply>(1)
+// Runs 2 and 4 have identical snapshots. A late result must be rejected by
+// run identity even when every timestamp and component happens to match.
+priv fn probe_replay_reader(mut s: Desk) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, ui.desktop.Host } fails { receiver.Error } {
+    let requests = std.sync.Channel.new<ReplayRequest>(1)
+    let replies = std.sync.Channel.new<ReplayReply>(1)
     defer requests.release()
     defer replies.release()
     let end = s.analysis.last()
-    s.apply(.Seek(end))?; s.apply(.Page(0,.Signal))?; s.apply(.Spectrum(0,.Waterfall))?
-    if !s.spectrum_io(requests,replies) || !s.reading_spectra { fail .Archive("No history read requested") }
+    let key = radio.Key { prn: 4, part: .Ca }
+    let signal = Pane { page: .Signal, waterfall: true }
+    let channel = Pane { page: .Tracking, metric: .Profile, prn: key.prn, profile: .Some(ProfileView { plot: .Some(.Arms) }) }
+    s.analysis.location = Location { epoch: end, split: true, panes: Panes { left: signal, right: channel } }
+    s.analysis.seek(end)?
+    if !s.replay_io(requests,replies) || !s.reading_replay { fail .Archive("No history read requested") }
     s.select(2)?
     s.analysis.location = Location {}
     s.analysis.seek(0)?
     let start = std.sys.Clock.now()
-    let passed = false
+    let passed = false; let stale_channel = false; let interleaved = false
     scope {
-        let reader = fork { spectrum_worker(requests,replies) }
+        let reader = fork { replay_worker(requests,replies) }
         while std.sys.Clock.now()-start < 30_000_000_000 {
-            let _ = s.spectrum_io(requests,replies)
-            if !s.reading_spectra {
+            let _ = s.replay_io(requests,replies)
+            if s.selected == 4 && s.analysis.channels.len() == 2 && s.analysis.channels[1].has(end) &&
+                s.analysis.spectra.revision > 1 && s.analysis.spectra.revision < 64 { interleaved = true }
+            if !s.reading_replay {
                 if s.selected == 2 {
-                    if s.analysis.spectra.revision != 0 { break }
+                    if s.analysis.spectra.revision != 0 || !s.analysis.spectrum_error.is_empty() { break }
+                    if !stale_channel {
+                        s.analysis.location.panes.left = channel
+                        if !s.replay_io(requests,replies) || !s.reading_replay { break }
+                        stale_channel = true
+                    }
                     s.select(4) catch { _ => break }
+                    // The old channel reply is still pending. Stage an empty
+                    // cache with the same key and no visible history request.
+                    s.analysis.channels.push(ChannelHistory { key: .Some(key) })
+                    s.analysis.location.log = true
+                } else if s.analysis.location.log {
+                    if s.analysis.channels[0].has(0) || !s.analysis.channels[0].error.is_empty() { break }
+                    s.analysis.location.log = false
+                    s.channel_first = false
                 } else {
                     let a = s.analysis
-                    passed = a.spectrum_error.is_empty() && a.spectra.revision == 64 && a.location.epoch == end
+                    passed = stale_channel && interleaved && a.spectrum_error.is_empty() && a.spectra.revision == 64 && a.location.epoch == end
                     for i in end-63..end+1 {
                         let .Some(j) = a.spectra.get(i) else { passed = false; break }
                         let e = a.file.load(i) catch { _ => { passed = false; break } }
                         if a.spectra.rows[j].bins != e.spectrum || a.spectra.rows[j].sample != e.sample { passed = false; break }
                     }
+                    if a.channels.len() != 2 || a.channels[1].key != .Some(key) || !a.channels[1].error.is_empty() { passed = false; break }
+                    let valid = 0u64
+                    for i in 0..end+1 {
+                        let e = a.file.load(i) catch { _ => { passed = false; break } }
+                        let d = analysis.channel_sample(e,key,false)
+                        if !a.channels[1].has(i) || a.channels[1].at(i) != d { passed = false; break }
+                        if d.is_some() { valid += 1 }
+                    }
+                    if valid == 0 || a.channels[0].has(0) { passed = false }
                     break
                 }
             }
@@ -287,7 +317,7 @@ priv fn probe_spectrum_reader(mut s: Desk) needs { std.sys.Fs, std.sys.Clock, st
         }
         requests.close(); replies.close(); reader.join_ok()
     }
-    if !passed { fail .Archive("Background spectrum window differs from replay or crossed runs") }
+    if !passed { fail .Archive("Shared replay reader missed a channel, starved the waterfall or crossed runs") }
 }
 
 priv fn exercise(mut s: Desk, queue: std.sync.Channel<library.Run>, notices: std.sync.Channel<library.Update>,

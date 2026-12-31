@@ -90,6 +90,7 @@ pub fn Analysis.choose(mut a: Analysis, side: u64, prn: u64) {
     let p = a.location.panes.at(side)
     if p.prn != prn {
         p.clear_grid()
+        a.hover = .None
         a.location.event_page = .None
     }
     p.prn = prn
@@ -128,6 +129,9 @@ pub fn Analysis.point(mut a: Analysis, h: Hover, commit: bool, rate: f64) needs 
         return
     }
     if h.kind == .Profile {
+        if h.prompt is .Some(hit) && a.current_prompt(h.side,hit) {
+            a.jump(hit.epoch)?; a.location.side = h.side; a.hover = .None
+        }
         if h.delay is .Some(pick) { a.select_delay(h.side,pick) }
         return
     }
@@ -402,6 +406,7 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
         .BrushStart(h,bounds) => s.analysis.start_brush(h,bounds),
         .Metric(i,metric) => {
             let p = s.analysis.location.panes.at(i)
+            if metric == .Profile && p.profile is .Some(state) { p.profile = .Some(ProfileView { plot: .None, ..state }) }
             p.metric = metric; s.analysis.location.side = i; s.analysis.hover = .None
             s.analysis.location.panes.set(i,p)
         },

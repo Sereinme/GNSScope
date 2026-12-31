@@ -22,7 +22,7 @@ CHANNEL = dict(Cn0='cn0', Doppler='hz', Dll='error', Pll='pll', Code='code', Loc
 OBSERVATION = dict(Range='range', Residual='residual', Sigma='sigma', VelocityResidual='velocity_residual',
                    Elevation='el', Azimuth='az', Ionosphere='ionosphere', Troposphere='troposphere')
 POSITION = ('Counts', 'Path', 'Candidates', 'Height', 'Speed', 'Clock', 'Drift', 'Rms', 'Pdop')
-PLOTS = (*CHANNEL, *OBSERVATION, *POSITION, 'Taps', 'Profile', 'Correlators', 'Sqm', 'Acquisition',
+PLOTS = (*CHANNEL, *OBSERVATION, *POSITION, 'Taps', 'Profile', 'Correlators', 'Sqm', 'PromptIQ', 'Acquisition',
          'LagSlice', 'DopplerSlice', 'Spectrum', 'Peak', 'Waterfall', 'Histogram')
 
 
@@ -82,7 +82,7 @@ class Plots(Checks):
     def diagnostic(self):
         lines = self.call('help').decode().splitlines()
         listing = [name for line in lines if line.lstrip().startswith('Plots ') for name in line.split()[1:]]
-        require(sorted(listing) == sorted(PLOTS) and len(PLOTS) == 34, 'uncovered diagnostics')
+        require(sorted(listing) == sorted(PLOTS) and len(PLOTS) == 35, 'uncovered diagnostics')
         a = self.epochs
         rate = self.rate
         for name, key in {**CHANNEL, **OBSERVATION}.items():
@@ -163,6 +163,17 @@ class Plots(Checks):
                     close(series[0 if name == 'Taps' else j]['y'], norm(iq))
                     if name == 'Taps':
                         require(len(series) == 1 and series[0]['iq'] == iq, 'complex correlator')
+        h, rows = self.plot('PromptIQ', '--prn', 16, '--first', 45, '--end', 68, '--branch', 'data')
+        require(h['equal'] and len(rows) == 1 and len(rows[0]) == 23 and not h['raw'], 'I/Q interval')
+        for e, point in zip(self.epochs[45:68], rows[0]):
+            channel = next(r['data'] for r in e['rows'] if r['prn'] == 16)
+            require(point['sample'] == e['sample'] and point['component'] == 'Ca', 'I/Q sample clock')
+            if channel['state'] == 'Locked':
+                z = channel['reading']['prompt']
+                require(point['break_before'] and point['iq'] == z and
+                        (point['x'], point['y']) == (z['i'], z['q']), 'signed I/Q or connected samples')
+            else:
+                require(point['x'] is point['y'] is point['iq'] is None, 'unconfirmed I/Q')
 
     def matrices(self):
         j = 55
@@ -210,7 +221,7 @@ class Plots(Checks):
 
     def batches(self):
         sizes = ['--width', 960, '--height', 600]
-        for name in ('Sqm', 'Waterfall', 'Profile', 'Study', 'Acquisition'):
+        for name in ('Sqm', 'PromptIQ', 'Waterfall', 'Profile', 'Study', 'Acquisition'):
             out = self.root / f'{name} 图表.json'
             cmd = ['figure', self.db, '1,2', out, '--metric', 'Cn0', '--x', '4,5'] if name == 'Study' else [
                 'plot', self.db, 1, name, out, '--epoch', 50, '--length', 12] if name == 'Waterfall' else [
@@ -232,6 +243,11 @@ class Plots(Checks):
                 table = list(csv.DictReader(f))
             expected = [row for line in data['rows'] for row in line]
             require(len(table) == len(expected), 'CSV row count')
+            if name == 'PromptIQ':
+                paths = ET.parse(files['svg']).findall('.//{*}g[@data-run]/{*}path')
+                dots = ''.join(p.attrib['d'] for p in paths)
+                require(dots.count('M') == dots.count('L') == sum(r['iq'] is not None for r in expected),
+                        'prompt scatter connected observations or lost points')
             for entry, row in zip(table, expected):
                 require(None not in entry and len(entry) == (43 if name == 'Acquisition' else 39) and entry['source_kind'] == 'simulated' and
                         int(entry['sample']) == row['sample'], 'CSV column alignment')
@@ -285,6 +301,10 @@ class Plots(Checks):
         require([series[2]['y'] for series in rows] == [2, None, None] and rows[1][2]['status'] == 'NoProfile', 'unsigned I arms')
         require([series[3]['y'] for series in rows] == [2, None, None] and rows[1][3]['status'] == 'Undefined', 'zero denominator')
         require(all(series[5]['y'] is None and series[5]['status'] == 'Weak' for series in rows), 'weak correlation')
+        _, rows = self.plot('PromptIQ', '--prn', 4, run=run, stem='old-prompt')
+        require(rows[0][3]['x'] == 0 and rows[0][3]['y'] == 2 and rows[0][5]['iq'] is None, 'zero or weak prompt')
+        h, rows = self.plot('PromptIQ', '--prn', 4, '--raw', run=run, stem='old-raw-prompt')
+        require(h['raw'] and rows[0][5]['status'] == 'Weak' and rows[0][5]['x'] == 2 and rows[0][5]['y'] == 0, 'raw I/Q')
         weak = ('--epoch', 5, '--prn', 4, '--branch', 'data')
         self.plot('Profile', *weak, run=run, stem='weak-locked', bad=True)
         h, rows = self.plot('Profile', *weak, '--raw', run=run, stem='weak-raw')
@@ -318,6 +338,7 @@ class Plots(Checks):
 
     def failures(self):
         for i, (name, *opts) in enumerate((('Sqm',), ('Cn0', '--branch', 'pilot'), ('Range', '--prn', 33),
+                                          ('PromptIQ', '--prn', 3, '--epoch', 1), ('Sqm', '--prn', 3, '--raw'),
                                           ('Taps', '--epoch', 0, '--prn', 3), ('Path', '--pin', 0), ('Path', '--x', '1,1'),
                                           ('Path', '--y', 'NaN,1'), ('Path', '--width', 9000), ('Path', '--stroke', 0),
                                           ('Counts', '--origin', 'recorded'), ('Waterfall', '--length', 129),

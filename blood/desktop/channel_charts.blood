@@ -1,0 +1,253 @@
+namespace gnsscope
+
+@derive(Copy, Eq)
+pub struct PromptPick { run: i64, key: radio.Key, epoch: u64 }
+
+@derive(Copy)
+pub struct PromptPoint { epoch: u64, at: Vertex, confirmed: bool }
+
+pub struct Constellation { ax: Axes, dots: Vec<PromptPoint> = [] }
+
+// A scatter hit carries the exact publication. Reject delayed clicks on a
+// previous pane, branch, interval or run, even when the PRNs coincide.
+pub fn Analysis.current_prompt(a: Analysis, side: u64, pick: PromptPick) -> bool {
+    if pick.run != a.file.id || side >= a.channels.len() || (side == 1 && !a.location.split) { return false }
+    let p = a.location.panes.at(side)
+    if p.page != .Tracking || p.chart() != .Profile || p.channel_plot() != .Prompt || a.channels[side].key != .Some(pick.key) { return false }
+    if p.channel_key(a.current,pick.key.part.family(),false) != pick.key { return false }
+    let (lo,hi) = a.plot_range(side)
+    pick.epoch >= lo && pick.epoch < hi && a.channels[side].at(pick.epoch) is .Some(z) && z.visible(p.raw_channels())
+}
+
+pub fn Constellation.hit(g: Constellation, x: f32, y: f32) -> Option<u64> {
+    let best: Option<u64> = .None; let radius = 100.0f32
+    for point in g.dots {
+        let dx = point.at.x-x; let dy = point.at.y-y; let d = dx*dx+dy*dy
+        if d < radius || (d == radius && point.epoch < (best ?? std.u64.MAX)) { best = .Some(point.epoch); radius = d }
+    }
+    best
+}
+
+pub fn constellation(c: ChannelHistory, lo: u64, hi: u64, raw: bool, w: f32, h: f32) -> Constellation {
+    let x = 0.0f64; let y = 0.0f64
+    for j in lo..hi {
+        if c.at(j) is .Some(d) && d.visible(raw) { x = x.max(d.prompt.i.abs()); y = y.max(d.prompt.q.abs()) }
+    }
+    let inset = if x.max(y) >= 10000.0 { 77.0f32 } else { 56.0f32 }
+    let width = (w-inset-3.0).max(1.0).to_f64(); let height = (h-29.0).max(1.0).to_f64()
+    let scale = (x/width).max(y/height).max(1e-12)*1.12
+    if x == 0.0 && y == 0.0 { scale = 1.0/height }
+    let digits = if scale*height > 100.0 { 0u64 } else if scale*height > 1.0 { 2u64 } else { 4u64 }
+    let ax = Axes { w, h, inset, lo: -height*scale, hi: height*scale, start: -width*scale, end: width*scale, digits, x_digits: digits }
+    let plot = Constellation { ax }
+    for j in lo..hi {
+        let .Some(d) = c.at(j) else { continue }
+        if !d.visible(raw) { continue }
+        let at = Vertex { x: ax.x(d.prompt.i), y: ax.y(d.prompt.q) }
+        plot.dots.push(PromptPoint { epoch: j, at, confirmed: d.state == .Locked })
+    }
+    move plot
+}
+
+priv fn prompt_view(mut v: ui.View<Msg>, k: Ink, a: Analysis, side: u64, key: radio.Key, w: f32, h: f32) {
+    let (lo,hi) = a.plot_range(side); let p = a.location.panes.at(side)
+    let plot = constellation(a.channels[side],lo,hi,p.raw_channels(),w,h)
+    let ax = plot.ax; let preview = a.preview(side); let run = a.file.id
+    v.col("constellation",ui.Box { w: fixed(w), h: fixed(h) }) { mut v =>
+        ax.background(mut v,k)
+        ax.marker(mut v,0.0,k.faint)
+        bar(mut v,ax.inset,ax.y(0.0),w-ax.inset,1.0,k.faint)
+        text_at(mut v,"I",w-17.0,ax.y(0.0)-18.0,14.0,k.text,11.5,.Center)
+        text_at(mut v,"Q",ax.x(0.0)+5.0,6.0,14.0,k.text,11.5,.Center)
+        let mesh: Vec<ui.engine.TriInst> = []
+        let size = if plot.dots.len() > 1500 { 1.25f32 } else { 2.1f32 }
+        for dot in plot.dots {
+            let x = dot.at.x; let y = dot.at.y
+            if dot.confirmed { edge(mut mesh,x-size,y,x+size,y,k.accent.with_alpha(0.7),2.0*size) }
+            else {
+                edge(mut mesh,x-size,y-size,x+size,y+size,k.amber,1.4)
+                edge(mut mesh,x+size,y-size,x-size,y+size,k.amber,1.4)
+            }
+        }
+        v.tris(mesh)
+        for dot in plot.dots {
+            if dot.epoch != a.location.epoch && dot.epoch != preview { continue }
+            let x = dot.at.x; let y = dot.at.y
+            bar(mut v,x-5.5,y-5.5,11.0,11.0,if dot.epoch == a.location.epoch { k.text } else { k.sky },5.5)
+            bar(mut v,x-3.5,y-3.5,7.0,7.0,if dot.confirmed { k.accent } else { k.amber },3.5)
+        }
+    }
+    v.on_input { move e =>
+        if e.kind is .Leave | .Cancel { return .Send(.Leave) }
+        let click = e.kind is .Down { button: .Left, .. }
+        if !click && !(e.kind is .Move) { return .Pass }
+        let .Some(epoch) = plot.hit(e.x,e.y) else { return .Send(.Leave) }
+        let pick = PromptPick { run, key, epoch }
+        .Send(.Point(Hover { side, kind: .Profile, x: e.x, y: e.y, prompt: .Some(pick) },click))
+    }
+    v.describe_label(k.t("Prompt I/Q at equal scale. Select a point to seek.","等比例显示即时支路 I/Q。单击散点跳转到对应历元。"))
+}
+
+priv fn arm_chart(mut v: ui.View<Msg>, k: Ink, a: Analysis, side: u64, rate: f64, w: f32, h: f32,
+    low: f64, high: f64, quality: bool, raw: bool) {
+    let (lo,hi) = a.plot_range(side); let c = a.channels[side]; let at = a.preview(side)
+    let ax = time_axes(a,side,rate,.Profile,w,h,low,high)
+    if !quality { ax.lo = ax.lo.max(0.0) }
+    v.col("amplitudes",ui.Box { w: fixed(w), h: fixed(h) }) { mut v =>
+        ax.background(mut v,k); a.paint_cursor(mut v,k,side,ax,rate)
+        let colors = [k.sky,k.accent,k.red]
+        for series in 0..3u64 {
+            let line = Polyline { color: colors[series], width: 1.6 }
+            let last: Option<u64> = .None
+            for i in lo..hi {
+                let .Some(s) = c.at(i) else { line.break_line(); continue }
+                let .Some(y) = s.values(quality,raw)[series] else { line.break_line(); continue }
+                if last != .Some(s.segment) { line.break_line() }
+                last = .Some(s.segment)
+                line.reading(ax,ax.x(a.file.marks[i].sample.to_f64()/rate),y)
+            }
+            line.finish(mut v)
+            if at >= lo && at < hi && c.at(at) is .Some(s) && s.values(quality,raw)[series] is .Some(y) {
+                let x = ax.x(a.file.marks[at].sample.to_f64()/rate)
+                bar(mut v,x-3.0,ax.y(y)-3.0,6.0,6.0,colors[series],3.0)
+            }
+        }
+        if raw && !quality {
+            let marks: Vec<ui.engine.TriInst> = []
+            for i in lo..hi {
+                if c.at(i) is .Some(s) && s.state != .Locked {
+                    let x = ax.x(a.file.marks[i].sample.to_f64()/rate)
+                    edge(mut marks,x,4.0,x,9.0,k.amber,2.0)
+                }
+            }
+            v.tris(marks)
+        }
+    }
+    pointer(mut v,.Time,side,ax.inset,22.0)
+    v.describe_label(if quality { k.t("Signal quality over elapsed seconds","信号质量随时间的变化，单位秒") }
+        else { k.t("Early, prompt and late magnitude over elapsed seconds","早、即时和迟相关幅度随时间的变化，单位秒") })
+}
+
+pub fn channel_tools(mut v: ui.View<Msg>, k: Ink, p: Pane, side: u64, w: f32) {
+    v.row("channel-tools",ui.Box { align: .Center, h: fixed(26.0), gap: 4.0 }) { mut v =>
+        for mode in [ChannelPlot.Arms,.Prompt,.Sqm] {
+            let title = match mode { .Arms => "E / P / L", .Prompt => k.t("Prompt I/Q","即时 I/Q"), _ => "SQM" }
+            let on = p.chart() == .Profile && p.channel_plot() == mode
+            button(mut v,k,library.name(mode),title,.Profile(side,.Plot(mode)),chosen(on),.Hug,26.0,11.5)
+            v.describe_radio(on)
+            hint(mut v,match mode { .Arms => k.t("Correlator amplitudes    E","早、即时和迟相关幅度    E"),
+                .Prompt => k.t("Prompt I/Q constellation    I","即时支路 I/Q 星座图    I"), _ => k.t("Signal quality monitoring    Q","信号质量监测    Q") })
+        }
+        if w >= 570.0 {
+            let caption = if p.raw_channels() { k.t("Raw · SQM requires lock","原始读数 · 仅锁定时计算 SQM") } else { k.t("Confirmed channels","已确认锁定的通道") }
+            cell(mut v,"scope",caption,.Fill,if p.raw_channels() { k.amber } else { k.faint },11.5,ui.FACE_MEDIUM,.Right)
+        } else { v.space() }
+        raw_switch(mut v,k,p,side,w<460.0)
+    }
+}
+
+priv fn channel_title(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, side: u64, w: f32, key: radio.Key) {
+    let p = a.location.panes.at(side); let f = run.config.family; let mode = p.channel_plot()
+    let prn = key.prn; let at = a.preview(side)
+    v.row("title",ui.Box { gap: 6.0, h: fixed(25.0), align: .Center }) { mut v =>
+        label(mut v,f.sv(prn),k.series(prn),13.5,ui.FACE_SEMIBOLD)
+        if !run.config.preview && f is .L1C | .L2C && f.pilot() is .Some(pilot) {
+            for part in [f.data(prn),pilot] {
+                let branch = radio.Key { prn, part }; let name = library.component(part)
+                button(mut v,k,name,name,.Profile(side,.Branch(branch)),chosen(key == branch),.Hug,24.0,11.5)
+                v.describe_radio(key == branch)
+            }
+        } else { label(mut v,library.component(key.part),k.muted,12.0,ui.FACE_MEDIUM) }
+        if w >= 555.0 {
+            let unit = if mode == .Sqm { k.t("Dimensionless","无量纲") } else { k.t("Receiver units","接收机单位") }
+            let ms = if key.part is .Q5 | .Cl { 20u64 } else { key.part.ms() }
+            label(mut v,"$ms ms  ·  $unit",k.faint,11.5)
+        }
+        v.space()
+        let time = fmt(a.file.marks[at].sample.to_f64()/run.config.rate.to_f64(),3)
+        label(mut v,"$time s",if at == a.location.epoch { k.muted } else { k.amber },11.5,ui.FACE_MEDIUM)
+        if run.phase == .Complete {
+            button(mut v,k,"figure",k.t("Figure","制图"),.Profile(side,.Figure(key,mode.figure())),.Normal,.Hug,24.0,11.5)
+        }
+    }
+}
+
+priv fn channel_values(mut v: ui.View<Msg>, k: Ink, d: Option<analysis.ArmSample>, mode: ChannelPlot, raw: bool) {
+    let quality = mode == .Sqm
+    let colors = [k.sky,k.accent,k.red]
+    let values: [Option<f64>; 3] = [.None; 3]
+    if d is .Some(s) && s.visible(raw && !quality) {
+        if mode == .Prompt { values = [.Some(s.prompt.i),.Some(s.prompt.q),.Some(s.prompt.norm())] }
+        else { values = s.values(quality,raw) }
+    }
+    v.row("values",ui.Box { h: fixed(20.0), align: .Center, gap: 4.0 }) { mut v =>
+        for i in 0..3u64 {
+            let name = if quality { ["Δ ratio","Δ (I)","Ratio (I)"][i] } else if mode == .Prompt { ["I","Q","|P|"][i] } else { ["|E|","|P|","|L|"][i] }
+            let value = opt(values[i],if quality { 5 } else { 2 })
+            let ink = if values[i].is_none() { k.faint } else if mode == .Prompt { k.text } else { colors[i] }
+            cell(mut v,"value-$i","$name   $value",.Fill,ink,12.0,ui.FACE_MEDIUM,if i == 0 { .Left } else if i == 1 { .Center } else { .Right })
+            if quality { hint(mut v,["(|E| − |L|) / |P|","(Eᵢ − Lᵢ) / Pᵢ","(Eᵢ + Lᵢ) / Pᵢ"][i]) }
+        }
+    }
+}
+
+pub fn channel_view(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, side: u64, w: f32) {
+    let p = a.location.panes.at(side); let mode = p.channel_plot()
+    let key = p.channel_key(a.current,run.config.family,run.config.preview)
+    if !key.valid() { no_data(mut v,k,"select-channel",k.t("Choose a satellite","请选择卫星")); return }
+    let (lo,hi) = a.plot_range(side); let quality = mode == .Sqm; let raw = p.raw_channels() && !quality
+    let h = (v.height()-414.0-(if a.location.split { 27.0f32 } else { 0.0f32 })).clamp(98.0,if mode == .Prompt { 288.0 } else { 224.0 })
+    v.col("channel-history",ui.Box { gap: 6.0, w: fixed(w) }) { mut v =>
+        channel_title(mut v,k,a,run,side,w,key)
+        let reading = k.t("Reading channel history…","正在读取通道历史…")
+        if side >= a.channels.len() || a.channels[side].key != .Some(key) { no_data(mut v,k,"loading",reading,h); return }
+        let c = a.channels[side]
+        if !c.error.is_empty() { no_data(mut v,k,"archive-error",c.error,h); return }
+        let count = 0u64; let pending = 0u64; let trials = 0u64
+        let low = std.f64.INFINITY; let high = -std.f64.INFINITY
+        for i in lo..hi {
+            if !c.has(i) { pending += 1; continue }
+            let .Some(s) = c.at(i) else { continue }
+            if s.state != .Locked { trials += 1; if !raw { continue } }
+            let values = s.values(quality,raw)
+            if values == [.None; 3] { continue }
+            count += 1
+            for value in values { if value is .Some(y) { low = low.min(y); high = high.max(y) } }
+        }
+        let at = a.preview(side)
+        channel_values(mut v,k,c.at(at),mode,raw)
+        if count == 0 {
+            let message = if pending > 0 { reading.clone() } else if !raw && trials > 0 && !quality { k.t("Enable raw channels to inspect unconfirmed samples","开启原始通道可查看未确认锁定的读数") }
+                else if quality { k.t("No valid SQM in this interval","当前区间无有效 SQM") } else { k.t("No measured correlators in this interval","当前区间无实测相关值") }
+            no_data(mut v,k,"no-values",message,h)
+        } else if mode == .Prompt { prompt_view(mut v,k,a,side,key,w,h) }
+        else { arm_chart(mut v,k,a,side,run.config.rate.to_f64(),w,h,low,high,quality,raw) }
+        v.row("availability",ui.Box { gap: 8.0, h: fixed(20.0), align: .Center }) { mut v =>
+            let state = if !c.has(at) { reading.clone() } else if c.at(at) is .Some(s) { "${state_name(k,s.state)}   ·   #${s.segment}" }
+                else { k.t("No sample","暂无采样") }
+            let amber = c.at(at) is .Some(s) && s.state != .Locked
+            label(mut v,state,if amber { k.amber } else { k.muted },11.5)
+            v.space()
+            if pending > 0 { label(mut v,k.t("$pending pending","待读取 $pending"),k.faint,11.5) }
+            else if raw && trials > 0 {
+                let mark = if mode == .Prompt { "×" } else { "▏" }
+                label(mut v,"$mark ${k.t("Unconfirmed","未确认锁定")} $trials",k.amber,11.5)
+            }
+            label(mut v,"$count / ${hi-lo} ${k.t("samples","个采样点")}",k.faint,11.5)
+        }
+    }
+}
+
+test "prompt constellation keeps equal scale, true zeroes and gaps, with a stable tie break" {
+    let v = analysis.ArmSample { segment: 1, state: .Locked, early: 1.0, prompt: radio.IQ { i: 5.0, q: -5.0 }, late: 1.0, sqm: analysis.Quality {} }
+    let key = radio.Key { prn: 3, part: .Ca }
+    let cache = ChannelHistory { key: .Some(key), blocks: [[.Some(v),.None,.Some(analysis.ArmSample { prompt: radio.IQ {}, ..v }),
+        .Some(v),.Some(analysis.ArmSample { state: .Trial, prompt: radio.IQ { i: 1000.0 }, ..v })]] }
+    let g = constellation(cache,0,5,false,700.0,250.0)
+    assert g.dots.len() == 3 && g.dots[1].epoch == 2 && g.dots[0].at == g.dots[2].at
+    let origin = g.dots[1].at; let a = g.dots[0].at
+    assert (a.x-origin.x-a.y+origin.y).abs() < 0.0001 && g.hit(origin.x,origin.y) == .Some(2)
+    assert g.hit(a.x,a.y) == .Some(0) && g.hit(2.0,2.0).is_none()
+    let raw = constellation(cache,1,5,true,490.0,160.0)
+    assert raw.dots.len() == 3 && !raw.dots[2].confirmed && raw.ax.end > 1000.0 && g.ax.end < 1000.0
+}

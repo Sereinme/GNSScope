@@ -10,10 +10,11 @@ pub struct ProfileView {
     iq: bool = false, ideal: bool = false, selected: Option<radio.Key> = .None,
     data: Option<DelayCursor> = .None, pilot: Option<DelayCursor> = .None,
     @std.Json(omit_empty) raw: Option<bool> = .None,
+    @std.Json(omit_empty) plot: Option<ChannelPlot> = .None,
 }
 
 @derive(Copy, Eq)
-pub enum ProfileAction { Ideal, IQ, Raw, Centre(radio.Key), Figure(radio.Key,paper.Plot) }
+pub enum ProfileAction { Ideal, IQ, Raw, Plot(ChannelPlot), Branch(radio.Key), Centre(radio.Key), Figure(radio.Key,paper.Plot) }
 
 pub fn is_pilot(key: radio.Key) -> bool { key.part is .Cp | .Cl | .Q5 }
 
@@ -30,19 +31,27 @@ pub fn raw_switch(mut v: ui.View<Msg>, k: Ink, p: Pane, side: u64, short: bool) 
     let title = if short { k.t("Raw","原始") } else { k.t("Raw channels","原始通道") }
     button(mut v,k,"raw",title,.Profile(side,.Raw),if raw { .Primary } else { .Normal },.Hug,26.0,11.5)
     v.describe_switch(raw)
-    hint(mut v,k.t("Show unconfirmed readings and correlators    R\nTracking histories and SQM keep their lock filters.",
-        "显示未确认通道读数和相关值    R\n跟踪曲线和 SQM 仍按锁定状态筛选。"))
+    hint(mut v,k.t("Show unconfirmed readings, arms and I/Q    R\nLoop histories and SQM keep their lock filters.",
+        "显示未确认通道读数、相关臂和 I/Q    R\n环路曲线和 SQM 仍按锁定状态筛选。"))
 }
 
 pub fn profile_branch(r: receiver.Row, selected: Option<radio.Key>) -> paper.Branch {
+    // Only CM stores a delay grid. The CL arm-history choice remains
+    // available when returning to E/P/L, SQM or I/Q.
+    if r.data.key.part == .Cm { return .Data }
     if selected is .Some(key) && key.prn == r.prn {
         if key == r.data.key { return .Data }
         if r.pilot is .Some(p) && key == p.key { return .Pilot }
     }
-    // L2C stores the CM delay grid even when CL provides the range.
-    if r.data.key.part == .Cm { return .Data }
     if r.pilot is .Some(p) && (p.key.part == .Q5 || (r.data.profile.is_empty() && !p.profile.is_empty())) { return .Pilot }
     .Automatic
+}
+
+test "a CL history selection cannot redirect the CM profile export" {
+    let cm = radio.Key { prn: 3, part: .Cm }; let cl = radio.Key { prn: 3, part: .Cl }
+    let row = receiver.Row { prn: 3, data: receiver.Component { key: cm }, pilot: .Some(receiver.Component { key: cl }) }
+    assert profile_branch(row,.Some(cl)) == .Data
+    assert Pane { prn: 3, profile: .Some(ProfileView { selected: .Some(cl) }) }.channel_key(receiver.Epoch { sample: 1, total: 1 },.L2C,false) == cl
 }
 
 priv fn DelayCursor.index(pick: DelayCursor, key: radio.Key, g: analysis.ProfileGrid) -> Option<u64> {
@@ -68,12 +77,28 @@ pub fn Desk.profile_action(mut s: Desk, side: u64, action: ProfileAction) fails 
         .Centre(key) => { s.analysis.select_delay(side,DelayCursor { key, chip: 0.0 }); return },
         .IQ => state.iq = !state.iq, .Ideal => state.ideal = !state.ideal,
         .Raw => state.raw = if p.raw_channels() { .None } else { .Some(true) },
+        .Plot(plot) => {
+            state.plot = if plot == .Delay { .None } else { .Some(plot) }
+            p.metric = .Profile
+            if p.prn == 0 { p.prn = focused(s.analysis.current,p) }
+            s.analysis.box_side = .None; s.analysis.brush = .None; s.analysis.armed = .None
+        },
+        .Branch(key) => {
+            if !key.valid() || focused(s.analysis.current,p) != key.prn { return }
+            state.selected = .Some(key)
+        },
         .Figure(key,plot) => {
             if focused(s.analysis.current,p) != key.prn { fail .Invalid(s.t("Satellite selection changed","所选卫星已变更")) }
-            let .Some(i) = s.analysis.current.row(key.prn) else { fail .Invalid("The channel is no longer available") }
-            let r = s.analysis.current.rows[i]
-            let valid = if r.data.key == key { p.can_inspect(r.data) } else { r.pilot is .Some(c) && c.key == key && p.can_inspect(c) }
-            if !valid { fail .Invalid(s.t("Select a locked channel or enable raw channels.","请选择锁定通道，或开启原始通道。")) }
+            if plot.snapshot() {
+                let .Some(i) = s.analysis.current.row(key.prn) else { fail .Invalid("The channel is no longer available") }
+                let r = s.analysis.current.rows[i]
+                let valid = if r.data.key == key { p.can_inspect(r.data) } else { r.pilot is .Some(c) && c.key == key && p.can_inspect(c) }
+                if !valid { fail .Invalid(s.t("Select a locked channel or enable raw channels.","请选择锁定通道，或开启原始通道。")) }
+            } else {
+                let .Some(idx) = s.index(s.selected) else { return }
+                let cfg = s.runs[idx].config
+                if p.chart() != .Profile || plot != p.channel_plot().figure() || p.channel_key(s.analysis.current,cfg.family,cfg.preview) != key { return }
+            }
             s.analysis.location.side = side
             s.open_figure()?
             s.figure.plot = plot

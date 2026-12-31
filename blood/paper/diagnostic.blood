@@ -3,14 +3,14 @@ namespace paper
 @derive(Copy, Eq, std.Json)
 pub enum Plot {
     Counts, Spectrum, Peak, Waterfall, Histogram, Acquisition, LagSlice, DopplerSlice,
-    Cn0, Doppler, Dll, Pll, Code, Lock, Taps, Profile, Correlators, Sqm,
+    Cn0, Doppler, Dll, Pll, Code, Lock, Taps, Profile, Correlators, Sqm, PromptIQ,
     Range, Residual, Sigma, VelocityResidual, Elevation, Azimuth, Ionosphere, Troposphere,
     Height, Speed, Clock, Drift, Rms, Pdop, Path, Candidates,
 }
 
-pub const PLOTS: [Plot; 34] = [
+pub const PLOTS: [Plot; 35] = [
     .Counts,.Spectrum,.Peak,.Waterfall,.Histogram,.Acquisition,.LagSlice,.DopplerSlice,
-    .Cn0,.Doppler,.Dll,.Pll,.Code,.Lock,.Taps,.Profile,.Correlators,.Sqm,
+    .Cn0,.Doppler,.Dll,.Pll,.Code,.Lock,.Taps,.Profile,.Correlators,.Sqm,.PromptIQ,
     .Range,.Residual,.Sigma,.VelocityResidual,.Elevation,.Azimuth,.Ionosphere,.Troposphere,
     .Height,.Speed,.Clock,.Drift,.Rms,.Pdop,.Path,.Candidates,
 ]
@@ -31,7 +31,7 @@ pub struct Selection {
 
 pub fn Plot.levels(p: Plot) -> bool { p is .Spectrum | .Peak | .Waterfall }
 pub fn Plot.grid(p: Plot) -> bool { p is .Acquisition | .LagSlice | .DopplerSlice }
-pub fn Plot.correlator(p: Plot) -> bool { p is .Profile | .Taps | .Correlators | .Sqm }
+pub fn Plot.correlator(p: Plot) -> bool { p is .Profile | .Taps | .Correlators | .Sqm | .PromptIQ }
 pub fn Plot.orbit(p: Plot) -> bool { p is .Path | .Candidates }
 pub fn Plot.snapshot(p: Plot) -> bool { p.levels() || p.grid() || p is .Profile | .Taps | .Histogram }
 pub fn Plot.position(p: Plot) -> bool { p.orbit() || p is .Height | .Speed | .Clock | .Drift | .Rms | .Pdop }
@@ -61,6 +61,7 @@ pub fn Plot.title(p: Plot, zh: bool) -> str {
         .Code => analysis.local(zh,"Code phase · chip","码相位 · chip"), .Lock => analysis.local(zh,"Coherence","相干度"),
         .Taps => analysis.local(zh,"Discrete correlators","离散相关值"), .Profile => analysis.local(zh,"Correlation profile","相关剖面"),
         .Correlators => analysis.local(zh,"Correlator amplitudes","相关幅度"), .Sqm => analysis.local(zh,"Signal quality monitoring","信号质量监测"),
+        .PromptIQ => analysis.local(zh,"Prompt I/Q constellation","即时支路 I/Q 星座图"),
         .Range => analysis.local(zh,"Pseudorange · m","伪距 · m"), .Residual => analysis.Metric.Residual.title(zh),
         .Sigma => analysis.local(zh,"Range uncertainty · m","伪距标准差 · m"),
         .VelocityResidual => analysis.local(zh,"Range rate residual · m/s","伪距率残差 · m/s"),
@@ -85,7 +86,7 @@ priv fn validate_selection(s: Selection, run: library.Run) fails { receiver.Erro
     if s.branch == .Data && run.config.family == .L5 {
         fail .Invalid("L5 uses the Q5 pilot for tracking. Export symbols for I5 soft decisions.")
     }
-    if s.raw && !(p is .Correlators | .Profile | .Taps) { fail .Invalid("Raw mode applies to correlators only") }
+    if s.raw && (!p.correlator() || p == .Sqm) { fail .Invalid("Raw mode applies to correlators only") }
     if s.length == 0 || s.length > 128 || s.contrast > 2 || s.reset > (s.epoch ?? (n-1)) { fail .Invalid("Invalid spectrum history window") }
     if (!p.grid() && (s.matrix.is_some() || s.bin.is_some() || s.linear)) || (!p.orbit() && s.pin.is_some()) ||
         (!p.snapshot() && s.epoch.is_some()) || (p.snapshot() && (s.first > 0 || s.end.is_some())) {
@@ -95,7 +96,7 @@ priv fn validate_selection(s: Selection, run: library.Run) fails { receiver.Erro
 
 test "diagnostic selections respect tracking branches, snapshots and half-open archive bounds" {
     let run = library.Run { id: 1, started: 0, phase: .Complete, config: receiver.defaults(.L5), summary: library.Summary { epochs: 3 } }
-    let plots: [Plot; 10] = [.Cn0,.Doppler,.Dll,.Pll,.Code,.Lock,.Taps,.Profile,.Correlators,.Sqm]
+    let plots: [Plot; 11] = [.Cn0,.Doppler,.Dll,.Pll,.Code,.Lock,.Taps,.Profile,.Correlators,.Sqm,.PromptIQ]
     for p in plots {
         let s = Selection { plot: p, prn: 28, branch: .Data }
         assert (try validate_selection(s,run)) is .Err(.Invalid(_))
@@ -125,6 +126,16 @@ priv fn setup(run: library.Run, s: Selection, o: Output) -> Document fails { rec
     if p.snapshot() { h.epoch = .Some(s.epoch ?? (run.summary.epochs-1)) }
     if p.orbit() {
         h.x_label = analysis.Metric.Path.axis(.Elapsed,zh); h.y_label = analysis.local(zh,"North · m","北向 · m")
+    }
+    if p == .PromptIQ {
+        h.equal = true
+        h.x_label = analysis.local(zh,"In-phase I · receiver units","同相 I · 接收机单位")
+        h.y_label = analysis.local(zh,"Quadrature Q · receiver units","正交 Q · 接收机单位")
+    }
+    if p.correlator() && !p.snapshot() && s.branch != .Automatic {
+        let f = run.config.family
+        let part = if s.branch == .Pilot { f.pilot() ?? f.data(s.prn) } else { f.data(s.prn) }
+        h.notes = "${h.notes}   ·   ${library.component(part)}"
     }
     if s.raw { h.notes = "${h.notes}   ·   ${analysis.local(zh,"Including unconfirmed tracking","含未确认锁定的测量")}" }
     Document { head: move h }

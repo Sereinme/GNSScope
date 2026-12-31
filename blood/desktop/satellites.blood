@@ -94,6 +94,11 @@ pub fn SatelliteTable.sort(mut t: SatelliteTable, column: SatColumn) {
 // Snap to whole columns so a clipped leading digit can never change a value.
 // Retain small trackpad movements until they add up to a step.
 priv const STEP: f32 = 54.0
+pub fn SatelliteTable.valid(t: SatelliteTable, page: Page) -> bool {
+    let fields = columns(page)
+    (t.key == .Prn || fields.contains(t.key)) && t.offset >= 0.0 && t.offset <= STEP*fields.len().to_f32()
+}
+
 pub fn SatelliteTable.shift(mut t: SatelliteTable, dx: f32, limit: u64) {
     let end = limit.to_f32()*STEP
     t.offset = (t.offset.clamp(0.0,end)+dx).clamp(0.0,end)

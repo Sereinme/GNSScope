@@ -13,7 +13,7 @@ priv fn turn(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
     if !ok { fail .Archive("Unexpected native window exit") }
     let now = runner.now_ns()
     sync_hint(mut runner,mut s,now)
-    s.offscreen_spectra()?
+    s.offscreen_replay()?
     sync_images(mut runner,mut s)
     if !s.error.is_empty() { fail .Archive(s.error.clone()) }
 }
@@ -519,6 +519,113 @@ priv fn probe_profiles(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
         return
     }
     if s.analysis.current.example == .Some(.Demo) { fail .Archive("Demo has no measured profile") }
+}
+
+priv fn check_channel_rows(a: Analysis, side: u64, key: radio.Key, imported: bool) needs { std.sys.Fs } fails { receiver.Error } {
+    if side >= a.channels.len() || a.channels[side].key != .Some(key) { fail .Archive("Channel selection or cache key changed") }
+    let c = a.channels[side]; let (lo,hi) = a.plot_range(side)
+    let fd = a.file.open()?
+    defer std.sys.Fs.close_quiet(move fd)
+    for i in lo..hi {
+        let e = a.file.marks[i].read(fd)?
+        if !c.has(i) || c.at(i) != analysis.channel_sample(e,key,imported) { fail .Archive("Channel history differs from replay at $i") }
+    }
+}
+
+priv fn probe_channels(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let start = s.analysis.location; let .Some(idx) = s.index(s.selected) else { return }
+    let f = s.runs[idx].config.family; let imported = s.runs[idx].summary.history.is_some()
+    let preview = s.runs[idx].config.preview; let demo = s.analysis.current.example == .Some(.Demo)
+    let prn = if demo { 16u64 } else { focused(s.analysis.current,Pane {}) }
+    let n = s.analysis.length()
+    let window = if demo { PlotWindow { first: 40, end: 80 } } else { PlotWindow { first: n-std.num.min(72u64,n), end: n } }
+    let pane = Pane { page: .Tracking, prn, window: .Some(window) }
+    let key = pane.channel_key(s.analysis.current,f,preview)
+    let left = Pane { page: .Tracking, prn, metric: .Profile, profile: .Some(ProfileView { plot: .Some(.Sqm) }),
+        window: .Some(PlotWindow { first: 0, end: std.num.min(17u64,n) }) }
+    let at = if demo { 51u64 } else { start.epoch }
+    s.focus = true; s.analysis.location = Location { epoch: at, split: true, panes: Panes { left, right: pane } }
+    s.analysis.seek(at)?
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+    let view = analysis_view().child("views").child("pane-1-Tracking")
+    let tools = view.child("channel-tools"); let chart = view.child("channel-history")
+    let title = chart.child("title")
+    hit_control(mut r,mut s,tools,"Arms")?
+    if s.analysis.location.side != 1 || s.analysis.location.active().channel_plot() != .Arms || s.analysis.location.panes.left != left {
+        fail .Archive("Amplitude selection affected the other pane")
+    }
+    check_channel_rows(s.analysis,0,key,imported)?; check_channel_rows(s.analysis,1,key,imported)?
+    if !preview && f is .L1C | .L2C && f.pilot() is .Some(pilot) {
+        hit_control(mut r,mut s,title,library.component(pilot))?
+        let other = radio.Key { part: pilot, prn }
+        check_channel_rows(s.analysis,1,other,imported)?; check_channel_rows(s.analysis,0,key,imported)?
+        key = other
+    }
+    let wanted = paper.Selection { plot: .Correlators, prn, first: window.first, end: .Some(window.end), branch: if is_pilot(key) { .Pilot } else { .Data } }
+    hit_control(mut r,mut s,title,"figure")?
+    if s.panel != .Figure || s.figure.selection() != wanted { fail .Archive("Amplitude figure lost branch or interval") }
+    keypress(mut r,mut s,ui.engine.HOST_KEY_ESCAPE.to_i64())?
+    keypress(mut r,mut s,114)?; keypress(mut r,mut s,113)?
+    if !s.analysis.location.active().raw_channels() || s.analysis.location.active().channel_plot() != .Sqm { fail .Archive("SQM shortcut failed") }
+    hit_control(mut r,mut s,title,"figure")?
+    wanted.plot = .Sqm
+    if s.panel != .Figure || s.figure.selection() != wanted || s.figure.raw { fail .Archive("Raw values reached SQM") }
+    keypress(mut r,mut s,ui.engine.HOST_KEY_ESCAPE.to_i64())?
+    keypress(mut r,mut s,105)?
+    if s.analysis.location.active().channel_plot() != .Prompt { fail .Archive("Prompt shortcut failed") }
+    s.open_figure()?; wanted.plot = .PromptIQ; wanted.raw = true
+    if s.figure.selection() != wanted { fail .Archive("Prompt figure lost the raw selection") }
+    s.apply(.Show(.Closed))?; r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+    keypress(mut r,mut s,114)?
+    let layout = s.analysis.location
+    if layout.active().raw_channels() || layout.panes.left != left || layout.epoch != at || s.figure.selection() != wanted {
+        fail .Archive("Prompt mode changed the cursor or an already frozen selection")
+    }
+    let dots = constellation(s.analysis.channels[1],window.first,window.end,false,600.0,200.0)
+    if !dots.dots.is_empty() {
+        let box = presented(mut r,chart.child("constellation"),"prompt constellation")?
+        let g = constellation(s.analysis.channels[1],window.first,window.end,false,box.w,box.h)
+        let pt = g.dots[0].at
+        let x = (box.x+pt.x).round().to_i64(); let y = (box.y+pt.y).round().to_i64()
+        let .Some(hit) = g.hit(x.to_f32()-box.x,y.to_f32()-box.y) else { fail .Archive("Prompt hit test lost the first sample") }
+        post(r.window_handle(.Main),ui.engine.EV_MOVE,x*16,y*16)?; turn(mut r,mut s)?; turn(mut r,mut s)?
+        let pick = PromptPick { run: s.selected, key, epoch: hit }
+        if s.analysis.location != layout || s.analysis.preview(1) != hit || s.analysis.preview(0) != at ||
+            !(s.analysis.hover is .Some(h) && h.prompt == .Some(pick)) { fail .Archive("Prompt preview moved playback or missed the point") }
+        click(mut r,mut s,x,y)?
+        if s.analysis.location.epoch != hit || s.analysis.location.side != 1 || s.analysis.current.sample != s.analysis.file.marks[hit].sample {
+            fail .Archive("Prompt click did not seek to the measured point")
+        }
+        keypress(mut r,mut s,91,true)?
+        if s.analysis.location != layout { fail .Archive("Prompt history did not restore both windows") }
+    } else if demo { fail .Archive("No prompt samples in demo") }
+    keypress(mut r,mut s,101)?
+    if demo {
+        let c = s.analysis.channels[1]
+        if c.at(50).is_none() || c.at(63).is_none() || (c.at(51) is .Some(d) && d.visible(false)) { fail .Archive("G16 correlators filled a loss") }
+        let rect = presented(mut r,chart.child("amplitudes"),"channel amplitudes")?
+        let x = (rect.x+rect.w*0.39).round().to_i64(); let y = (rect.y+33.0).round().to_i64()
+        post(r.window_handle(.Main),ui.engine.EV_MOVE,x*16,y*16)?; turn(mut r,mut s)?; turn(mut r,mut s)?
+        let seek = s.analysis.preview(1)
+        click(mut r,mut s,x,y)?
+        if s.analysis.location.epoch != seek || seek == at { fail .Archive("Amplitude preview $seek and seek ${s.analysis.location.epoch} differ") }
+        // Moving time outside the other pane's first 17 samples follows
+        // the cursor there. Zooming the right pane must then leave it alone.
+        let followed = Pane { window: .Some(PlotWindow { first: seek-8, end: seek+9 }), ..left }
+        if s.analysis.location.panes.left != followed { fail .Archive("Linked seek lost the other channel window") }
+        post(r.window_handle(.Main),ui.engine.EV_SCROLL,0,16000)?; turn(mut r,mut s)?; turn(mut r,mut s)?
+        let (lo,hi) = s.analysis.plot_range(1)
+        if hi-lo >= window.end-window.first || s.analysis.location.epoch != seek || s.analysis.location.panes.left != followed { fail .Archive("Channel zoom crossed panes") }
+        s.open_figure()?
+        if s.figure.first != lo || s.figure.end != hi || s.figure.plot != .Correlators || s.figure.raw { fail .Archive("Zoomed interval was not frozen") }
+        s.apply(.Show(.Closed))?; r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+    }
+    keypress(mut r,mut s,100)?
+    if s.analysis.location.active().channel_plot() != .Delay { fail .Archive("Delay shortcut failed") }
+    s.focus = false; s.analysis.location = start; s.analysis.seek(start.epoch)?; s.analysis.hover = .None
+    s.analysis.back.clear(); s.analysis.ahead.clear(); s.analysis.channels.clear()
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
 }
 
 priv fn probe_grid(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
@@ -1168,6 +1275,7 @@ pub fn probe(mut s: Desk, args: [str])
     if s.analysis.current.example == .Some(.Demo) { probe_events(mut runner,mut s)? }
     probe_grid(mut runner,mut s)?
     probe_profiles(mut runner,mut s)?
+    probe_channels(mut runner,mut s)?
     probe_tables(mut runner,mut s)?
     if s.analysis.current.candidates.choice().is_some() {
         let points = SkyPlot.new(214.0,203.0).points(s.analysis.current.rows,0)
