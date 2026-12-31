@@ -163,7 +163,6 @@ pub fn Bank.find(b: Bank, key: Key, cancel: std.sync.Atomic<bool>) -> Peak {
     for row in 0..rows {
         if cancel.load(.Relaxed) { best.detected = false; return move best }
         let shift = b.shifts[row]
-        for z in mut lag_power { z = 0.0 }
         for t in 0..b.spec.integrations {
             let index = b.indices[row]+t
             let input = if index < b.spectra.len() { b.spectra[index].view_of() } else {
@@ -174,15 +173,15 @@ pub fn Bank.find(b: Bank, key: Key, cancel: std.sync.Atomic<bool>) -> Peak {
             }
             for i in 0..n-shift { work[i] = input[i+shift].mul(code[i]) }
             for i in n-shift..n { work[i] = input[i+shift-n].mul(code[i]) }
-            b.plan.transform(work, mut result, true)
-            for i in 0..period { lag_power[i] += result[i].power() }
+            b.plan.accumulate(work,mut result,mut lag_power,t == 0)
         }
         let sum = 0.0f64
         let peak = 0u64
+        let maximum = 0.0f64
         for j in 0..period {
             let power = lag_power[j]
             sum += power
-            if power > lag_power[peak] { peak = j }
+            if power > maximum { peak = j; maximum = power }
             if columns > 0 {
                 let cell = row*columns+j*columns/period
                 if power > best.grid[cell] { best.grid[cell] = power }

@@ -56,6 +56,24 @@ test "unscaled inverse preserves samples on receiver grids" {
     }
 }
 
+test "power-only inverse preserves every lag across first and subsequent dwells" {
+    for n in [37u64,4000,10230,20460,30690,125000] {
+        let plan = Fourier.new(n)
+        let x = Vec.filled(n,IQ {})
+        let work = Vec.filled(n,IQ {})
+        let length = if n == 125000 { n/2 } else { n }
+        let power = Vec.filled(length,99.0f64)
+        let reference = Vec.filled(length,0.0f64)
+        for t in 0..3u64 {
+            for j in 0..n { x[j] = phasor((j+(t+1)*j*j).to_f64()*0.0182).scale((1+j%65536).to_f64()) }
+            plan.transform(x,mut work,true)
+            for j in 0..length { reference[j] += work[j].power() }
+            plan.accumulate(x,mut work,mut power,t == 0)
+            assert power == reference
+        }
+    }
+}
+
 test "PCPS finds signed fractional Doppler and wraps code delay" {
     let key = Key { part: .Ca, prn: 8 }
     let code = key.code()
