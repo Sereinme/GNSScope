@@ -10,7 +10,7 @@ import itertools
 import json
 import math
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import struct
 import subprocess
 import tempfile
@@ -699,17 +699,25 @@ class Checks:
         unchanged(db, before)
 
 
+def rune_source(spec):
+    # A Windows drive colon is part of the path, even without an ID suffix.
+    path, sep, ids = spec.rpartition(':')
+    if not sep or PureWindowsPath(spec).drive == path + ':':
+        return Path(spec), []
+    selected = list(map(int, ids.split(',')))
+    if not path or min(selected) <= 0:
+        raise ValueError('Expected a closed database path and positive run IDs')
+    return Path(path), selected
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary', type=Path, default=ROOT/'target/gnsscope-blood')
     parser.add_argument('--threads', type=int, default=4)
-    parser.add_argument('--rune', action='append', default=[], help='closed, checkpointed DB[:ID,ID...]')
+    parser.add_argument('--rune', action='append', default=[], type=rune_source, help='closed, checkpointed DB[:ID,ID...]')
     parser.add_argument('--plan', action='store_true')
     args = parser.parse_args()
-    cases = []
-    for spec in args.rune:
-        path, sep, ids = spec.rpartition(':')
-        cases.append((Path(path if sep else spec), list(map(int, ids.split(','))) if sep else []))
+    cases = args.rune
     missing = [str(p) for p in [args.binary, *(db for db, _ in cases)] if not p.is_file()]
     if args.plan:
         print(json.dumps(dict(generated=['legacy', 'v01','v02','v03'], databases=len(cases), missing=missing)))

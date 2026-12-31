@@ -109,6 +109,10 @@ jobs:
           fi
           python3 -B scripts/blood_examples_qa.py --binary "$binary"
           python3 -B scripts/blood_recording_qa.py --binary "$binary"
+          python3 -B scripts/blood_library_qa.py --binary "$binary"
+          python3 -B scripts/blood_history_qa.py --binary "$binary"
+          python3 -B scripts/blood_preset_qa.py --binary "$binary"
+          python3 -B scripts/blood_experiment_qa.py --binary "$binary"
           python3 -B scripts/blood_desktop_qa.py --binary "$binary" --frames 12
           "$binary" --run target/demo.sqlite3 --example demo
           "$binary" --probe-ui target/demo.sqlite3 1 8
