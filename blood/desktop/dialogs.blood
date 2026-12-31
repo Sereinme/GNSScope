@@ -66,6 +66,7 @@ priv fn panel_title(k: Ink, p: Panel) -> str {
         .Library => k.t("Runs and projects","任务与项目"), .Config => k.t("Inspector","检查器"),
         .Compare => k.t("Experiment comparison","实验对比"), .Notes => k.t("Annotations","注释"),
         .Controls => k.t("Compare with a locked satellite","选择对照卫星"),
+        .Axis => k.t("Vertical axis","纵轴范围"),
         .History => k.t("Rune history","Rune 历史任务"),
         .Examples => k.t("Built-in examples","内置示例"),
         .Delete => k.t("Permanently delete this run?","永久删除此任务？"),
@@ -91,6 +92,7 @@ pub fn popup(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
             }
             if s.panel == .Commands { command_list(mut v,s,k,max_h) }
             else if s.panel == .Controls { control_picker(mut v,s,k,max_h) }
+            else if s.panel == .Axis { axis_panel(mut v,s,k) }
             else if s.panel == .Notes { annotations(mut v,s,k,max_h) }
             else if s.panel == .Figure {
                 let room = max_h-if s.error.is_empty() { 132.0f32 } else { 165.0f32 }

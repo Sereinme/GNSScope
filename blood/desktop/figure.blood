@@ -40,7 +40,7 @@ priv fn current_plot(p: Pane) -> (FigureGroup,paper.Plot) {
             .Code => .Code, .Lock => .Lock, .Profile => .Profile, _ => .Cn0 }),
         .Observations => (.Observations,match p.metric { .Frequency => .Doppler, .Range => .Range, .Sigma => .Sigma, _ => .Residual }),
         .Position => (.Position,match p.metric { .Clock => .Clock, .Velocity => .Speed, .Rms => .Rms, .Pdop => .Pdop, _ => .Height }),
-        .Compare => (.Position,.Candidates), .Overview | .Navigation => (.Position,.Counts),
+        .Compare => (.Position,.Candidates), .Overview => (.Tracking,.Cn0), .Navigation => (.Position,.Counts),
     }
 }
 
@@ -101,11 +101,12 @@ pub fn Desk.open_figure(mut s: Desk) fails { receiver.Error } {
     let experiment = p.page == .Compare && s.experiment.results && s.study.is_some()
     if !experiment && (a.file.phase != .Complete || a.length() == 0) { fail .Invalid(s.t("Select a completed run.","请选择已完成的任务。")) }
     let (group,plot) = current_plot(p)
-    let (lo,hi) = a.range()
+    let (lo,hi) = if p.page is .Signal | .Acquisition { a.range() } else { a.plot_range(l.side) }
     let imported = if s.index(s.selected) is .Some(i) { s.runs[i].summary.history.is_some() } else { false }
     let f = FigureForm { id: a.file.id, plot, group, metric: s.experiment.metric, epoch: l.epoch, prn: focused(a.current,p),
         hidden: p.hidden, single: p.single, first: lo, end: hi, length: p.history_count(), reset: p.peak_from ?? 0,
         dbfs: a.current.rms_dbfs.is_some() || imported, contrast: p.contrast%3, format: s.figure.format }
+    if p.page is .Overview | .Tracking | .Position | .Observations { f.limits(.None,p.vertical_range(p.chart())) }
     if plot == .Profile && a.current.row(f.prn) is .Some(j) {
         let r = a.current.rows[j]
         let selected = (p.profile ?? ProfileView {}).selected

@@ -90,7 +90,7 @@ pub fn Desk.save_layout(mut s: Desk) needs { std.sys.Fs } fails { receiver.Error
 
 pub fn Pane.for_run(saved: Pane) -> Pane {
     let p = saved
-    p.clear_marks(); p.scan = 0; p.clear_grid(); p.peak_from = .None
+    p.clear_marks(); p.scan = 0; p.clear_grid(); p.peak_from = .None; p.window = .None; p.vertical = .None
     if p.profile is .Some(t) { p.profile = .Some(ProfileView { iq: t.iq, ideal: t.ideal }) }
     p
 }

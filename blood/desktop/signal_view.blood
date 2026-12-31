@@ -173,7 +173,7 @@ priv fn loop_detail(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, 
 }
 
 priv fn nav_band(mut v: ui.View<Msg>, k: Ink, a: Analysis, side: u64, prn: u64, w: f32) {
-    let (lo,hi) = a.range()
+    let (lo,hi) = a.plot_range(side)
     let start = a.file.marks[lo].sample
     let span = a.file.marks[hi-1].sample-start
     v.col("messages",ui.Box { w: fixed(w), h: fixed(24.0) }) { mut v =>
@@ -190,7 +190,8 @@ priv fn nav_band(mut v: ui.View<Msg>, k: Ink, a: Analysis, side: u64, prn: u64, 
                 if ev.kind == .Loss { bar(mut v,x,2.0,3.0,20.0,k.red) }
             }
         }
-        bar(mut v,54.0+x_time(a.file.marks[a.preview(side)],start,span,w-56.0),1.0,1.5,22.0,k.text)
+        let at = a.preview(side)
+        if at >= lo && at < hi { bar(mut v,54.0+x_time(a.file.marks[at],start,span,w-57.0),1.0,1.5,22.0,k.text) }
     }
     pointer(mut v,.Time,side,54.0)
 }

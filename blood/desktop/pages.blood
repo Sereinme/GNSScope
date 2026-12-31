@@ -15,6 +15,19 @@ pub fn pages(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, width: f32)
     let separate = l.side_by_side(width)
     let compact = width < 770.0 && !k.zh
     v.col("analysis",ui.Box { h: .Fill }) { mut v =>
+        let p = l.active()
+        if a.expanded && !l.log && p.can_measure() && p.page != .Signal {
+            let w = width-32.0
+            let extra = if p.a.is_some() && p.b.is_some() { 66.0f32 } else { 0.0f32 }
+            let h = (v.height()-301.0-extra).max(138.0)
+            v.scroll("expanded",ui.Box { w: fixed(width), h: .Fill, gap: 12.0, pad: ui.Insets.all(16.0) }) { mut v =>
+                if p.page == .Position { solution_chart(mut v,k,a,s.rate(),side,p.chart(),w,h) }
+                else { traces(mut v,k,a,run,side,p.chart(),w,h) }
+                anchors(mut v,k,a,side,s.rate())
+                if p.page != .Position { legend(mut v,k,a.current,p,run.config.family,side,w) }
+            }
+            return
+        }
         let style = paint(mut v,k.panel)
         v.col("tabs",ui.Box { gap: 3.0, pad: ui.Insets.xy(9.0,6.0), style }) { mut v =>
             for row in 0..(if compact { 2u64 } else { 1u64 }) {
@@ -76,6 +89,7 @@ pub fn table_value(mut v: ui.View<Msg>, key: str, value: str, w: f32, color: ui.
 }
 
 priv fn pane_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side: u64, width: f32) {
+    let a = s.analysis
     let p = s.analysis.location.panes.at(side)
     let e = s.analysis.current
     let w = width-32.0
@@ -100,6 +114,9 @@ priv fn pane_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side: 
             let extra = (if !k.zh && width < 770.0 { 32.0f32 } else { 0.0f32 }) + (if s.analysis.location.split { 27.0f32 } else { 0.0f32 })
             let h = (v.height()-362.0-extra).clamp(98.0,164.0)
             traces(mut v,k,s.analysis,run,side,.Strength,w,h)
+        }
+        if p.window.is_some() || p.vertical.is_some() || p.a.is_some() || p.b.is_some() || a.box_side == .Some(side) {
+            anchors(mut v,k,a,side,s.rate())
         }
         heading(mut v,k,k.t("Satellites","卫星状态"),"${run.config.family.id()}   ·   ${fmt(e.sample.to_f64()/s.rate(),3)} s")
         satellites(mut v,k,s.analysis,run.config.family,side,w)

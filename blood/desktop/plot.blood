@@ -10,6 +10,7 @@ pub struct Polyline {
     last: Vertex = Vertex { x: 0.0, y: 0.0 }, small: Vertex = Vertex { x: 0.0, y: 0.0 },
     large: Vertex = Vertex { x: 0.0, y: 0.0 }, pending: bool = false,
     color: ui.Color, width: f32 = 1.5, vertices: Vec<ui.engine.TriInst> = [],
+    sample: Option<(f32,f64)> = .None,
 }
 
 pub fn edge(mut mesh: Vec<ui.engine.TriInst>, x: f32, y: f32, x1: f32, y1: f32, ink: ui.Color, size: f32) {
@@ -38,7 +39,27 @@ priv fn Polyline.flush(mut p: Polyline) {
     p.pending = false
 }
 
-pub fn Polyline.break_line(mut p: Polyline) { p.flush(); p.previous = .None }
+pub fn Polyline.break_line(mut p: Polyline) { p.flush(); p.previous = .None; p.sample = .None }
+
+// Clip each segment before pixel reduction. Clamping points alone would
+// draw a horizontal trace along the border during an out-of-range excursion.
+pub fn Polyline.reading(mut p: Polyline, ax: Axes, x: f32, y: f64) {
+    if !y.is_finite() { p.break_line(); return }
+    let within = y >= ax.lo && y <= ax.hi
+    if p.sample is .Some((px,py)) {
+        if (py < ax.lo && y >= ax.lo) || (py > ax.hi && y <= ax.hi) {
+            let edge = if py < ax.lo { ax.lo } else { ax.hi }
+            p.add(px+(x-px)*((edge-py)/(y-py)).to_f32(),ax.y(edge))
+        }
+        if (y < ax.lo && py >= ax.lo) || (y > ax.hi && py <= ax.hi) {
+            let edge = if y < ax.lo { ax.lo } else { ax.hi }
+            p.add(px+(x-px)*((edge-py)/(y-py)).to_f32(),ax.y(edge))
+            p.break_line()
+        }
+    }
+    if within { p.add(x,ax.y(y)) }
+    p.sample = .Some((x,y))
+}
 
 pub fn Polyline.add(mut p: Polyline, x: f32, y: f32) {
     if !x.is_finite() || !y.is_finite() { p.break_line(); return }
@@ -117,4 +138,18 @@ pub fn extent(values: [f64], minimum: f64) -> (f64,f64) {
     if !low.is_finite() { return (0.0,minimum.max(1.0)) }
     let margin = ((high-low)*0.1).max(minimum*0.5)
     (low-margin,high+margin)
+}
+
+test "plot clips crossings at the correct X without drawing along the vertical limits" {
+    let ax = Axes { w: 400.0, h: 160.0, lo: 0.0, hi: 10.0, start: 0.0, end: 60.0 }
+    let line = Polyline { color: rgb(0x102030) }
+    line.reading(ax,0.0,-5.0); line.reading(ax,10.0,-5.0)
+    assert line.vertices.is_empty() && !line.pending
+    line.reading(ax,20.0,5.0); line.reading(ax,30.0,15.0)
+    assert line.previous.is_none() && line.last.x == 25.0 && line.last.y == ax.y(10.0)
+    let vertices = line.vertices.len()
+    line.reading(ax,40.0,15.0); assert vertices == line.vertices.len()
+    line.reading(ax,60.0,-5.0)
+    assert line.last.x == 55.0 && line.last.y == ax.y(0.0) && line.vertices.len() > vertices
+    line.break_line(); line.reading(ax,80.0,25.0); assert !line.pending
 }

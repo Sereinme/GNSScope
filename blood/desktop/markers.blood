@@ -75,7 +75,10 @@ pub fn Analysis.place_marker(mut a: Analysis, h: Hover) -> bool {
     if pick.side != h.side || a.scrub.is_some() || h.kind is .Path | .Grid | .Profile | .Waterfall { return false }
     let p = a.location.panes.at(h.side)
     if (p.page == .Signal) != (h.kind == .Power) { return false }
-    let at = if h.kind == .Power { p.water_bin(a.current.spectrum.len(),h.x) } else { a.index_at(h.x) }
+    let at = if h.kind == .Power { p.water_bin(a.current.spectrum.len(),h.x) } else { a.plot_index(h.side,h.x) }
+    if p.page == .Tracking && p.single && h.kind != .Time {
+        p.metric = h.kind; a.location.panes.set(h.side,p)
+    }
     a.anchor(h.side,pick.second,.Some(at))
     a.hover = .None
     true

@@ -13,10 +13,10 @@ pub struct ControlPicker {
 // Only confirmed channels with both displayed measurements are eligible.
 pub fn controls(marks: [library.Mark], at: u64, first: u64, end: u64, target: u64) -> Vec<ControlReading> {
     let rows: Vec<ControlReading> = []
-    if end > marks.len() || at < first || at >= end || target == 0 || target > 63 { return move rows }
+    if end > marks.len() || first >= end || at >= marks.len() || target == 0 || target > 63 { return move rows }
     let origin = marks[at].sample
     let seen = 1u64<<target
-    let lo = at+1; let hi = lo
+    let lo = std.num.max(first,std.num.min(at+1,end)); let hi = lo
     while lo > first || hi < end {
         let j = hi
         if lo > first && (hi == end || origin-marks[lo-1].sample <= marks[hi].sample-origin) { lo -= 1; j = lo }
@@ -42,7 +42,7 @@ pub fn Desk.open_controls(mut s: Desk) {
     let .Some(ev) = a.loss else { return }
     let l = a.location
     if l.split || l.log || ev.row.epoch != l.epoch || l.event_slot != .Some(ev.row.slot) || l.active().prn != ev.key.prn { return }
-    let (first,end) = a.range()
+    let (first,end) = a.plot_range(l.side)
     let choices = controls(a.file.marks,l.epoch,first,end,ev.key.prn)
     s.controls = ControlPicker { run: s.selected, row: .Some(ev.row), target: ev.key.prn, choices: move choices,
         first: a.file.marks[first].sample, last: a.file.marks[end-1].sample }
@@ -62,7 +62,7 @@ pub fn Desk.compare_satellite(mut s: Desk, i: u64) {
     let other = p.choices[i].prn
     s.analysis.remember()
     s.analysis.location.split = true; s.analysis.location.side = 0
-    s.analysis.location.panes.right = Pane { page: .Tracking, prn: other, single: true }
+    s.analysis.location.panes.right = Pane { page: .Tracking, prn: other, single: true, window: l.panes.left.window }
     s.analysis.hover = .None; s.panel = .Closed; s.controls = ControlPicker {}
 }
 
@@ -133,5 +133,6 @@ test "control choices are distinct, confirmed, inside the time window and ordere
     let rows = controls(marks,3,1,6,16)
     assert rows.len() == 4 && rows[0].prn == 1 && rows[1].prn == 6 && rows[2].prn == 3 && rows[2].sample == 101
     assert rows[3].prn == 9 && rows[3].sample == 96 && rows[3].hz == 0.0
-    assert controls(marks,3,0,3,16).is_empty() && controls(marks,3,5,6,16).is_empty()
+    assert controls(marks,3,0,3,16)[0].sample == 96 && controls(marks,3,5,6,16)[0].sample == 104
+    assert controls(marks,3,0,0,16).is_empty() && controls(marks,7,0,6,16).is_empty()
 }

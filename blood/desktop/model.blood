@@ -19,6 +19,8 @@ pub struct Pane {
     @std.Json(omit_empty) anchor_bins: Option<u64> = .None,
     waterfall: bool = false, hold: bool = false, history: u64 = 0, contrast: u64 = 0,
     @std.Json(omit_empty) peak_from: Option<u64> = .None,
+    @std.Json(omit_empty) window: Option<PlotWindow> = .None,
+    @std.Json(omit_empty) vertical: Option<Vertical> = .None,
     @std.Json(omit_empty) table: Option<SatelliteTable> = .None,
     @std.Json(omit_empty) profile: Option<ProfileView> = .None,
     @std.Json(omit_empty) grid_view: Option<GridView> = .None,
@@ -88,7 +90,7 @@ pub fn Preferences.restore(p: Preferences, id: i64, last: u64) -> Location {
 }
 
 @derive(Copy, Eq)
-pub enum Panel { Closed, Commands, Export, Figure, Record, Presets, Settings, ConfirmCancel, ClearDraft, Library, Config, Compare, Controls, Notes, History, Examples, Exit, Delete }
+pub enum Panel { Closed, Commands, Export, Figure, Record, Presets, Settings, ConfirmCancel, ClearDraft, Library, Config, Compare, Controls, Axis, Notes, History, Examples, Exit, Delete }
 
 @derive(Copy, Eq)
 pub enum Filter { All, Complete, Active, Failed, Starred, Hidden }
@@ -96,7 +98,7 @@ pub enum Filter { All, Complete, Active, Failed, Starred, Hidden }
 @derive(Copy)
 pub struct Hover {
     kind: Chart, side: u64, x: f32, y: f32, rail: f32 = 0.0,
-    note_width: f32 = 0.0,
+    note_width: f32 = 0.0, timeline: bool = false,
     point: Option<PathPoint> = .None,
     delay: Option<DelayCursor> = .None,
 }
@@ -111,6 +113,7 @@ pub struct Analysis {
     hover: Option<Hover> = .None, grid_drag: Option<GridDrag> = .None,
     scrub: Option<Scrub> = .None,
     armed: Option<Armed> = .None,
+    box_side: Option<u64> = .None, brush: Option<Brush> = .None, expanded: bool = false,
     playing: bool = false, follow: bool = false, speed: u64 = 1,
     played_ns: u64 = 0, play_sample: u64 = 0,
     scans: Vec<ScanCache> = [],
@@ -175,11 +178,21 @@ pub fn Analysis.seek(mut a: Analysis, index: u64) needs { std.sys.Fs } fails { r
         a.spectrum_error = ""
         a.current = move e
     }
-    if a.location.epoch != at { a.location.event_slot = .None; a.location.event_page = .None }
+    let moved = a.location.epoch != at
+    if moved { a.location.event_slot = .None; a.location.event_page = .None }
     a.location.epoch = at
     for side in 0..2u64 {
         let pane = a.location.panes.at(side)
-        if (pane.peak_from ?? 0) > at { pane.peak_from = .Some(at); a.location.panes.set(side,pane) }
+        if (pane.peak_from ?? 0) > at { pane.peak_from = .Some(at) }
+        if pane.window is .Some(w) {
+            if w.first >= w.end || w.end > a.length() { pane.window = .None }
+            else if moved && (at < w.first || at >= w.end) {
+                let size = w.end-w.first
+                let first = std.num.min(a.length()-size,at-std.num.min(at,size/2))
+                pane.window = .Some(PlotWindow { first, end: first+size })
+            }
+        }
+        a.location.panes.set(side,pane)
     }
     if a.location.pin is .Some(p) && p < a.length() {
         if a.pinned is .Some(old) && old.sample == a.file.marks[p].sample { () }

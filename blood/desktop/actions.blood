@@ -16,6 +16,7 @@ pub enum Msg {
     Figure(FigureEdit), WriteFigure,
     BrowseRune, OpenRune(str), ImportRune(i64), DumpRune(i64,bool),
     Metric(u64,Chart), Isolate(u64), Trace(u64,u64), Grid(u64,GridAction), Profile(u64,ProfileAction), Arm(Option<Armed>),
+    Plot(u64,PlotAction), BrushStart(Hover,analysis.Bounds),
     Scan(u64,bool), Matrix(u64,u64), GridAt(u64,u64), Spectrum(u64,PowerAction), Point(Hover,bool), Leave, Anchor(u64,bool), ClearAnchors(u64), SpectrumZoom(u64,i64),
     Week(WeekMode), Example(receiver.Example), Files(Vec<str>), PasteFiles, Delete(i64), ConfirmDelete(i64),
 }
@@ -155,13 +156,17 @@ pub fn Analysis.point(mut a: Analysis, h: Hover, commit: bool, rate: f64) needs 
         p.frequency_bin = p.water_bin(a.current.spectrum.len(),h.x)
         a.location.panes.set(h.side,p); return
     }
-    let at = a.index_at(h.x)
-    a.jump(at)?; a.location.side = h.side
+    let at = if h.timeline { a.index_at(h.x) } else { a.plot_index(h.side,h.x) }
+    a.jump(at)?; a.location.side = h.side; a.hover = .None
 }
 
 pub fn Analysis.index_at(a: Analysis, x: f32) -> u64 {
-    if a.length() == 0 { return 0 }
     let (lo,hi) = a.range()
+    a.index_between(lo,hi,x)
+}
+
+pub fn Analysis.index_between(a: Analysis, lo: u64, hi: u64, x: f32) -> u64 {
+    if hi <= lo || hi > a.length() { return 0 }
     let first = a.file.marks[lo].sample
     let span = a.file.marks[hi-1].sample-first
     // Retain the fractional sample until the midpoint comparison. Rounding
@@ -188,6 +193,9 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
     if !(msg is .Pulse | .Point(_,_) | .Leave | .Scrub(_,_) | .Resize(_,_) | .Grid(_,.Move(_)) | .Grid(_,.Cancel)) { s.error = ""; s.info = "" }
     if !(msg is .Pulse | .Point(_,_) | .Scrub(_,_)) { s.analysis.scrub = .None }
     if !(msg is .Pulse | .Point(_,_) | .Leave | .Step(_) | .Arm(_) | .Spectrum(_,_) | .Zoom(_) | .SpectrumZoom(_,_)) { s.analysis.armed = .None }
+    if !(msg is .Pulse | .Point(_,_) | .Leave | .BrushStart(_,_) | .Plot(_,_)) { s.analysis.box_side = .None; s.analysis.brush = .None }
+    if msg is .Page(_,_) | .Back | .Forward | .Reading(_,_,_) | .ShowPdop | .Events | .OpenLog | .LogMatch(_,_) | .Split | .LoadLayout(_) |
+        .Review(_) | .ReviewAt(_,_) | .NextEvent(_) | .Locate(_,_) | .New | .Draft | .Copy(_) | .Side(_) | .CloseSide(_) { s.analysis.expanded = false }
     if !(msg is .Pulse | .Grid(_,.Move(_)) | .Grid(_,.Up(_))) { s.analysis.grid_drag = .None }
     if s.input.launch.is_some() && msg is .Set(_,_) | .Week(_) | .Reset | .Family(_) | .Clear | .Pick(_) { s.input.clear() }
     if s.input.launch.is_some() && msg is .Show(_) | .Settings | .Page(_,_) | .Draft | .Record(_) | .Example(_) { s.input.clear() }
@@ -360,6 +368,8 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
         .Experiment(edit) => s.change_experiment(move edit)?,
         .Figure(edit) => s.change_figure(move edit)?,
         .Profile(i,action) => s.profile_action(i,action)?,
+        .Plot(i,action) => s.plot_action(i,action)?,
+        .BrushStart(h,bounds) => s.analysis.start_brush(h,bounds),
         .Metric(i,metric) => {
             let p = s.analysis.location.panes.at(i)
             p.metric = metric; s.analysis.location.side = i; s.analysis.hover = .None
@@ -398,12 +408,13 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
         },
         .Spectrum(i,action) => s.analysis.power_action(i,action),
         .Point(h,commit) => {
+            if commit && s.analysis.brush.is_some() { s.analysis.finish_brush(h); return }
             if commit && s.analysis.place_marker(h) { return }
             if commit && s.analysis.scrub is .Some(d) && !d.fit && s.note_at(h) is .Some(hit) {
                 let prn = s.prefs.info[hit.record].notes[hit.index].prn
                 s.analysis.scrub = .None; s.locate(hit.epoch,prn)?
             } else { let rate = s.rate(); s.analysis.point(h,commit,rate)? }
-        }, .Leave => s.analysis.hover = .None,
+        }, .Leave => { s.analysis.hover = .None; s.analysis.brush = .None },
         .SpectrumZoom(i,delta) => {
             let p = s.analysis.location.panes.at(i)
             p.frequency_zoom = if delta < 0 { std.num.max(1u64,p.frequency_zoom/2) } else if delta > 0 { std.num.min(256u64,p.frequency_zoom*2) } else { 1u64 }

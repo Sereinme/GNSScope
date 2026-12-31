@@ -66,7 +66,7 @@ pub fn comparison_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, s
     }
     heading(mut v,k,k.t("Candidate paths","候选轨迹"),k.t("E / N · m from a common origin","统一原点下的东、北位移 · m"))
     path_chart(mut v,k,a,w,221.0,true,side)
-    let (lo,hi) = a.range()
+    let (lo,hi) = a.plot_range(side)
     heading(mut v,k,k.t("Interval coverage","区间覆盖"),"${fmt(a.file.marks[lo].sample.to_f64()/rate,3)} – ${fmt(a.file.marks[hi-1].sample.to_f64()/rate,3)} s")
     for c in [navigation.Candidate.Raw,.Smoothed,.Kalman] {
         let count = 0u64

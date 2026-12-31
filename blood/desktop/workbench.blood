@@ -159,9 +159,16 @@ priv fn shortcuts(mut v: ui.View<Msg>, s: Desk) {
     v.key(.Space,ui.Mods {},.Play)
     if !s.analysis.location.log && p.can_measure() {
         v.key(.Char { ch: 97 },ui.Mods {},.Anchor(i,false)); v.key(.Char { ch: 98 },ui.Mods {},.Anchor(i,true))
+        if p.page != .Signal {
+            v.key(.Char { ch: 61 },ui.Mods {},.Plot(i,.Zoom(true))); v.key(.Char { ch: 45 },ui.Mods {},.Plot(i,.Zoom(false)))
+            v.key(.Char { ch: 48 },ui.Mods {},.Plot(i,.Fit)); v.key(.Char { ch: 121 },ui.Mods {},.Plot(i,.Edit))
+            v.key(.Char { ch: 120 },ui.Mods {},.Plot(i,.Box)); v.key(.Char { ch: 103 },ui.Mods {},.Plot(i,.Expand(p.chart())))
+        }
         if s.analysis.armed is .Some(marker) { v.key(.Enter,ui.Mods {},.Anchor(marker.side,marker.second)) }
     }
     if s.analysis.armed.is_some() { v.key(.Escape,ui.Mods {},.Arm(.None)) }
+    else if s.analysis.box_side.is_some() { v.key(.Escape,ui.Mods {},.Plot(i,.Cancel)) }
+    else if s.analysis.expanded { v.key(.Escape,ui.Mods {},.Plot(i,.Expand(p.chart()))) }
     else if s.analysis.location.log { v.key(.Escape,ui.Mods {},.Events) }
     else if s.focus { v.key(.Escape,ui.Mods {},.Focus) }
     else if p.prn != 0 { v.key(.Escape,ui.Mods {},.Satellite(i,0)) }

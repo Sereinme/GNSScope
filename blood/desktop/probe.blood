@@ -825,6 +825,69 @@ priv fn probe_panes(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
     r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
 }
 
+priv fn probe_viewport(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let start = s.analysis.location
+    let demo = s.analysis.current.example == .Some(.Demo)
+    if !demo { return }
+    let side = Pane { page: .Tracking, prn: 16 }
+    s.analysis.location = Location { split: true, epoch: 51, panes: Panes { left: side, right: Pane { page: .Tracking, prn: 3 } } }
+    s.analysis.seek(51)?
+    let initial = s.analysis.location
+    let view = analysis_view().child("views").child("pane-1-Tracking")
+    let controls = view.child("anchors")
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+    let graph = presented(mut r,view.child("chart-Strength"),"right tracking plot")?
+    let x = (graph.x+54.0+(graph.w-57.0)*0.25).round().to_i64()
+    let y = (graph.y+graph.h*0.35).round().to_i64()
+    let handle = r.window_handle(.Main)
+    post(handle,ui.engine.EV_MOVE,x*16,y*16)?; post(handle,ui.engine.EV_SCROLL,0,16000)?
+    turn(mut r,mut s)?; turn(mut r,mut s)?
+    let zoom = s.analysis.location
+    let (lo,hi) = s.analysis.plot_range(1)
+    if zoom.epoch != 51 || zoom.side != 1 || zoom.panes.left != side || zoom.zoom != 1 || lo != 15 || hi != 75 {
+        fail .Archive("Graph wheel missed the right pane · $lo / $hi")
+    }
+    let expected = s.analysis.plot_index(1,(x.to_f32()-graph.x-54.0)/(graph.w-57.0))
+    click(mut r,mut s,x,y)?
+    if s.analysis.location.epoch != expected || s.analysis.location.panes.left != side { fail .Archive("Graph seek used the timeline's scale") }
+    keypress(mut r,mut s,91,true)?
+    if s.analysis.location != zoom { fail .Archive("Back changed the visible graph interval") }
+    hit_control(mut r,mut s,controls,"box")?
+    drag_between(mut r,mut s,x,y,((graph.w-57.0)*0.5).round().to_i64(),74)?
+    let p = s.analysis.location.active()
+    let (first,end) = s.analysis.plot_range(1)
+    if first <= lo || end >= hi || p.vertical_range(.Strength).is_none() || s.analysis.brush.is_some() || s.analysis.box_side.is_some() ||
+        s.analysis.location.epoch != 51 || s.analysis.location.panes.left != side { fail .Archive("Box zoom changed the linked cursor") }
+    s.open_figure()?
+    if s.figure.first != first || s.figure.end != end || s.figure.style()?.vertical != p.vertical_range(.Strength) { fail .Archive("Figure lost the visible graph bounds") }
+    s.apply(.Show(.Closed))?; r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+    hit_control(mut r,mut s,controls,"axis")?
+    if s.panel != .Axis { fail .Archive("Y axis editor did not open") }
+    let dialog = ui.Id.root().child("root").child("modal").child("dialog")
+    hit_control(mut r,mut s,dialog.child("buttons"),"auto")?
+    if s.analysis.location.active().vertical.is_some() || s.analysis.plot_range(1) != (first,end) { fail .Archive("Automatic Y changed X limits") }
+    keypress(mut r,mut s,121)?
+    for ch in [51i64,48] { post(handle,ui.engine.EV_TEXT,0,ch)? }
+    turn(mut r,mut s)?; turn(mut r,mut s)?
+    hit_control(mut r,mut s,dialog.child("bounds").child("high"),"max")?
+    for ch in [51i64,53] { post(handle,ui.engine.EV_TEXT,0,ch)? }
+    turn(mut r,mut s)?; turn(mut r,mut s)?
+    keypress(mut r,mut s,ui.engine.HOST_KEY_ENTER.to_i64())?
+    if s.panel != .Closed || s.analysis.location.active().vertical_range(.Strength) != .Some(analysis.Bounds { lo: 30.0, hi: 35.0 }) { fail .Archive("Manual Y limits were lost") }
+    let saved = s.analysis.location
+    hit_control(mut r,mut s,controls,"expand")?
+    let large = presented(mut r,analysis_view().child("expanded").child("chart-Strength"),"expanded chart")?
+    if !s.analysis.expanded || large.w < 1.8*graph.w || large.h < 2.0*graph.h { fail .Archive("Expanded chart stayed small") }
+    keypress(mut r,mut s,ui.engine.HOST_KEY_ESCAPE.to_i64())?
+    if s.analysis.expanded || s.analysis.location != saved { fail .Archive("Expanded chart did not restore both panes") }
+    hit_control(mut r,mut s,controls,"fit")?
+    if s.analysis.location.panes != initial.panes || s.analysis.location.zoom != 1 || s.analysis.location.epoch != initial.epoch { fail .Archive("Graph reset moved replay") }
+    s.analysis.location = start; s.analysis.seek(start.epoch)?; s.analysis.hover = .None
+    s.analysis.back.clear(); s.analysis.ahead.clear()
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+}
+
 pub fn probe(mut s: Desk, args: [str])
     needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, std.sys.Stdio, ui.desktop.Host } fails { receiver.Error } {
     let id = std.num.parse_i64(args[2]) ?? 0
@@ -845,6 +908,7 @@ pub fn probe(mut s: Desk, args: [str])
     probe_panes(mut runner,mut s)?
     probe_palette(mut runner,mut s)?
     probe_timeline(mut runner,mut s)?
+    probe_viewport(mut runner,mut s)?
     probe_inspector(mut runner,mut s)?
     probe_notes(mut runner,mut s)?
     probe_adjacent_losses(mut runner,mut s)?

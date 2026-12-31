@@ -224,6 +224,7 @@ pub fn panel_focus(mut cmds: ui.Cmds<Msg>, before: Panel, next: Panel) {
     let root = ui.Id.root().child("root")
     let dialog = root.child("modal").child("dialog")
     if next == .Commands { cmds.focus(dialog.child("command")) }
+    else if next == .Axis { cmds.focus(dialog.child("bounds").child("low").child("min")) }
     else if next == .Notes { cmds.focus(dialog.child("note")) }
     else if next == .Library { cmds.focus(dialog.child("picker").child("library").child("query")) }
     else if before == .Commands && next == .Closed { cmds.focus(root.child("workspace").child("bar").child("commands")) }

@@ -57,8 +57,8 @@ pub fn solution_value(m: library.Mark, metric: Chart) -> Option<f64> {
     }
 }
 
-priv fn solution_chart(mut v: ui.View<Msg>, k: Ink, a: Analysis, rate: f64, side: u64, metric: Chart, w: f32) {
-    let (lo,hi) = a.range()
+pub fn solution_chart(mut v: ui.View<Msg>, k: Ink, a: Analysis, rate: f64, side: u64, metric: Chart, w: f32, h: f32 = 163.0) {
+    let (lo,hi) = a.plot_range(side)
     let low = std.f64.INFINITY
     let high = -std.f64.INFINITY
     let points = Vec.with_capacity<Option<f64>>(hi-lo)
@@ -71,19 +71,20 @@ priv fn solution_chart(mut v: ui.View<Msg>, k: Ink, a: Analysis, rate: f64, side
     let preview = a.file.marks[a.preview(side)]
     let sample = solution_value(preview,metric)
     heading(mut v,k,metric_name(k,metric),"${opt(sample,decimals(metric))} ${units(metric)}    ·    ${fmt(preview.sample.to_f64()/rate,3)} s")
-    let ax = time_axes(a,rate,metric,w,163.0,low,high)
+    let ax = time_axes(a,side,rate,metric,w,h,low,high)
     v.col("solution-plot",ui.Box { w: fixed(w), h: fixed(ax.h) }) { mut v =>
         ax.background(mut v,k)
         a.paint_cursor(mut v,k,side,ax,rate)
         let line = Polyline { color: k.accent, width: 1.65 }
         for j in lo..hi {
             if a.file.marks[j].pvt_due == .Some(false) { continue }
-            if points[j-lo] is .Some(y) { line.add(ax.x(a.file.marks[j].sample.to_f64()/rate),ax.y(y)) }
+            if points[j-lo] is .Some(y) { line.reading(ax,ax.x(a.file.marks[j].sample.to_f64()/rate),y) }
             else { line.break_line() }
         }
         line.finish(mut v)
+        a.draw_brush(mut v,k,ax,side,metric)
     }
-    pointer(mut v,metric,side,ax.inset,22.0)
+    graph_pointer(mut v,a,ax,side,metric)
 }
 
 pub fn reference_xyz(a: Analysis) -> Option<navigation.Point> {
@@ -112,10 +113,10 @@ pub fn PathPlot.hit(g: PathPlot, x: f32, y: f32) -> Option<PathPoint> {
     best
 }
 
-pub fn project_path(a: Analysis, w: f32, h: f32, all: bool) -> Option<PathPlot> {
+pub fn project_path(a: Analysis, w: f32, h: f32, all: bool, side: u64 = 0) -> Option<PathPlot> {
     let .Some(origin) = reference_xyz(a) else { return .None }
     let geo = origin.geodetic()
-    let (lo,hi) = a.range()
+    let (lo,hi) = a.plot_range(side)
     let xmin = std.f64.INFINITY
     let xmax = -std.f64.INFINITY
     let ymin = std.f64.INFINITY
@@ -159,7 +160,7 @@ pub fn project_path(a: Analysis, w: f32, h: f32, all: bool) -> Option<PathPlot> 
 }
 
 pub fn path_chart(mut v: ui.View<Msg>, k: Ink, a: Analysis, w: f32, h: f32, all: bool, side: u64) {
-    let .Some(plot) = project_path(a,w,h,all) else { no_data(mut v,k,"no-path",k.t("No positions in view","可见区间内无定位解")); return }
+    let .Some(plot) = project_path(a,w,h,all,side) else { no_data(mut v,k,"no-path",k.t("No positions in view","可见区间内无定位解")); return }
     let preview = a.preview(side)
     v.col("track",ui.Box { w: fixed(w), h: fixed(h) }) { mut v =>
         plot.ax.background(mut v,k)

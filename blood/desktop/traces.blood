@@ -54,7 +54,8 @@ pub fn metric_bar(mut v: ui.View<Msg>, k: Ink, p: Pane, side: u64, metrics: [Cha
 pub fn Analysis.preview(a: Analysis, side: u64) -> u64 {
     if a.hover is .Some(h) && h.side == side {
         if h.kind == .Path && h.point is .Some(q) && q.epoch < a.length() { return q.epoch }
-        if !(h.kind is .Grid | .Power | .Waterfall | .Path | .Profile) { return a.index_at(h.x) }
+        if h.timeline { return a.index_at(h.x) }
+        if !(h.kind is .Grid | .Power | .Waterfall | .Path | .Profile) { return a.plot_index(side,h.x) }
     }
     a.location.epoch
 }
@@ -71,16 +72,22 @@ pub fn Analysis.paint_cursor(a: Analysis, mut v: ui.View<Msg>, k: Ink, side: u64
     if hover != current { ax.marker(mut v,a.file.marks[hover].sample.to_f64()/rate,k.amber) }
 }
 
-pub fn time_axes(a: Analysis, rate: f64, metric: Chart, width: f32, h: f32, low: f64, high: f64) -> Axes {
-    let (lo,hi) = a.range()
+pub fn time_axes(a: Analysis, side: u64, rate: f64, metric: Chart, width: f32, h: f32, low: f64, high: f64) -> Axes {
+    let (lo,hi) = a.plot_range(side)
     let start = a.file.marks[lo].sample.to_f64()/rate
     let end = a.file.marks[hi-1].sample.to_f64()/rate
     let minimum: f64 = match metric { .Strength => 2.0, .Frequency => 1.0, .Error | .Phase | .Clock => 0.001, _ => 0.01 }
     let pad = (0.10*(high-low)).max(minimum)
     let span = high-low
     let d = if span > 100.0 { 0u64 } else if span > 5.0 { 1u64 } else if span < 0.01 { 4u64 } else { 2u64 }
-    Axes { w: width, h, lo: low-pad, hi: high+pad, digits: d, start, end: end.max(start+0.001),
-        x_digits: if end-start < 4.0 { 3 } else { 1 }, inset: if metric == .Range || high.abs() > 1e4 { 82.0 } else { 54.0 } }
+    let b = a.location.panes.at(side).vertical_range(metric)
+    let bounds = b ?? analysis.Bounds { lo: low-pad, hi: high+pad }
+    Axes { w: width, h, lo: bounds.lo, hi: bounds.hi, digits: if b.is_some() { bounds.digits() } else { d }, start, end: if end > start { end } else { start+0.001 },
+        x_digits: if end-start < 0.01 { 5 } else if end-start < 4.0 { 3 } else { 1 }, inset: if metric == .Range || bounds.hi.abs().max(bounds.lo.abs()) > 1e4 { 82.0 } else { 54.0 } }
+}
+
+pub fn graph_pointer(mut v: ui.View<Msg>, a: Analysis, ax: Axes, side: u64, metric: Chart) {
+    pointer(mut v,metric,side,ax.inset,22.0,false,false,.Some(analysis.Bounds { lo: ax.lo, hi: ax.hi }),a.box_side == .Some(side),a.armed.is_some())
 }
 
 pub fn no_data(mut v: ui.View<Msg>, k: Ink, key: str, reason: str, height: f32 = 82.0) {
@@ -97,7 +104,7 @@ pub fn Pane.shows(p: Pane, prn: u64, focus: u64) -> bool {
 pub fn traces(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, side: u64, metric: Chart, w: f32, h: f32) {
     let p = a.location.panes.at(side)
     let prn = focused(a.current,p)
-    let (lo,hi) = a.range()
+    let (lo,hi) = a.plot_range(side)
     let low = std.f64.INFINITY
     let high = -std.f64.INFINITY
     let rate = run.config.rate.to_f64()
@@ -125,13 +132,13 @@ pub fn traces(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, side: 
         let .Some(rows) = a.file.marks[j].traces else { continue }
         for t in rows {
             if !p.shows(t.prn,prn) { continue }
-            if measure(t,metric) is .Some(y) { low = low.min(y); high = high.max(y) }
+            if measure(t,metric) is .Some(y) && y.is_finite() { low = low.min(y); high = high.max(y) }
         }
     }
     if !low.is_finite() {
         no_data(mut v,k,"none-$tag",k.t("No measurements in this interval","此区间无有效观测"),h.min(106.0)); return
     }
-    let ax = time_axes(a,rate,metric,w,h,low,high)
+    let ax = time_axes(a,side,rate,metric,w,h,low,high)
     v.col("chart-$tag",ui.Box { w: fixed(w), h: fixed(h) }) { mut v =>
         ax.background(mut v,k)
         a.paint_cursor(mut v,k,side,ax,rate)
@@ -157,16 +164,17 @@ pub fn traces(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, side: 
                 let .Some(y) = measure(t,metric) else { continue }
                 if next[i] != step || segment[i] != t.segment || part[i] != t.part { lines[i].break_line() }
                 segment[i] = t.segment; next[i] = step+1; part[i] = t.part
-                lines[i].add(x,ax.y(y))
+                lines[i].reading(ax,x,y)
             }
         }
         for i in 1..64u64 { if i != prn && next[i] > 0 { lines[i].finish(mut v) } }
         if prn < 64 && next[prn] > 0 { lines[prn].finish(mut v) }
-        if sample is .Some(y) && p.shows(prn,prn) {
+        if sample is .Some(y) && y >= ax.lo && y <= ax.hi && at >= lo && at < hi && p.shows(prn,prn) {
             bar(mut v,ax.x(mark.sample.to_f64()/rate)-3.0,ax.y(y)-3.0,6.0,6.0,k.series(prn),3.0)
         }
+        a.draw_brush(mut v,k,ax,side,metric)
     }
-    pointer(mut v,metric,side,ax.inset,22.0)
+    graph_pointer(mut v,a,ax,side,metric)
     v.describe_label("${metric_name(k,metric)} · $unit")
 }
 
@@ -199,15 +207,18 @@ pub fn anchors(mut v: ui.View<Msg>, k: Ink, a: Analysis, side: u64, rate: f64) {
         button(mut v,k,"a",k.t("Set A","标记 A"),.Arm(.Some(first)),if a.armed == .Some(first) { .Primary } else if p.a.is_some() { .Selected } else { .Normal },.Hug,26.0)
         button(mut v,k,"b",k.t("Set B","标记 B"),.Arm(.Some(second)),if a.armed == .Some(second) { .Primary } else if p.b.is_some() { .Selected } else { .Normal },.Hug,26.0)
         button(mut v,k,"clear",k.t("Clear","清除"),.ClearAnchors(side))
-        if a.armed is .Some(pick) && pick.side == side {
-            let id = if pick.second { "B" } else { "A" }
-            cell(mut v,"pick",k.t("Click plot for $id  ·  ↵ at cursor  ·  Esc","在图上放置 $id  ·  回车选当前点  ·  Esc 取消"),.Fill,k.accent,11.5)
-        } else if p.a.is_some() && p.b.is_some() {
-            let delta = a.interval(side,rate).delta()
-            cell(mut v,"delta",if delta.is_empty() { k.t("No matching samples","无匹配采样") } else { delta },.Fill,k.amber,12.0)
-        }
+        v.space()
+        plot_controls(mut v,k,a,side)
+    }
+    if a.armed is .Some(pick) && pick.side == side {
+        let id = if pick.second { "B" } else { "A" }
+        cell(mut v,"pick",k.t("Click plot for $id  ·  ↵ at cursor  ·  Esc","在图上放置 $id  ·  回车选当前点  ·  Esc 取消"),.Fill,k.accent,11.5)
+    } else if a.box_side == .Some(side) {
+        cell(mut v,"box-tip",k.t("Drag to zoom  ·  Esc to cancel","拖出矩形放大  ·  Esc 取消"),.Fill,k.accent,11.5)
     }
     if p.a.is_some() && p.b.is_some() {
+        let delta = a.interval(side,rate).delta()
+        cell(mut v,"delta",if delta.is_empty() { k.t("No matching samples","无匹配采样") } else { delta },.Fill,k.amber,12.0)
         let rows = a.interval_stats(side,rate)
         if rows.is_empty() { label(mut v,k.t("No valid samples between A and B","A 与 B 之间无有效读数"),k.muted,11.5) }
         for row in rows {
