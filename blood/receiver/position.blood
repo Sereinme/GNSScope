@@ -50,7 +50,7 @@ priv fn solution_time(mut epoch: Epoch, c: Config, rx: f64, bias: f64) {
     }
 }
 
-pub fn Solver.apply(mut s: Solver, c: Config, mut e: Epoch, iono: Option<navigation.Iono>) {
+pub fn Solver.apply(mut s: Solver, c: Config, mut e: Epoch, iono: [Option<navigation.Iono>]) {
     let elapsed = e.sample.to_f64()/c.rate.to_f64()
     let obs: Vec<navigation.Observation> = []
     let common: Option<f64> = .None
@@ -76,7 +76,7 @@ pub fn Solver.apply(mut s: Solver, c: Config, mut e: Epoch, iono: Option<navigat
             } else { common = .Some(offset) }
         }
         let segment = if row.pilot is .Some(p) && row.source == .Some(p.key.part) { p.segment } else { row.data.segment }
-        let atmosphere: Option<navigation.Iono> = if c.ionosphere { iono } else { .None }
+        let atmosphere: Option<navigation.Iono> = if c.ionosphere { iono[row.prn] } else { .None }
         let item = navigation.observation(orbit,tx,rx,reading.cn0,row.doppler ?? reading.hz,segment,reading.phase,atmosphere)
         if item is .Some(o) {
             row.range = .Some(o.range)
@@ -109,6 +109,8 @@ pub fn Solver.apply(mut s: Solver, c: Config, mut e: Epoch, iono: Option<navigat
         e.rows[i].velocity_residual = d.rate_error
         e.rows[i].az = .Some(d.az)
         e.rows[i].el = .Some(d.el)
+        e.rows[i].ionosphere = .Some(d.ionosphere)
+        e.rows[i].troposphere = .Some(d.troposphere)
     }
     solution_time(mut e,c,rx,fix.bias)
 }

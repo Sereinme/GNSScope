@@ -1,0 +1,195 @@
+namespace receiver
+
+// CM and CL alternate at 1.023 MHz. The pilot segment is measured from
+// the CL slots alone. Navigation time can veto a slip but cannot supply it.
+pub struct Tdm {
+    priv cm: Vec<i8> = [], priv cl: Vec<i8> = [], priv slots: Vec<radio.IQ> = [],
+    priv prefix: Vec<radio.IQ> = [], priv streak: u64 = 0, priv expected: u64 = 0,
+    priv polarity: f64 = 0.0, priv retry: u64 = 0, priv phase_origin: Option<f64> = .None,
+    reading: Option<Reading> = .None,
+}
+
+priv fn Tdm.prepare(mut t: Tdm, key: radio.Key, n: u64, preview: bool) {
+    if !t.cm.is_empty() { return }
+    t.cm = key.code()
+    t.prefix = Vec.filled(n+1,radio.IQ {})
+    if !preview {
+        t.cl = radio.Key { part: .Cl, prn: key.prn }.code()
+        t.slots = Vec.filled(10230u64,radio.IQ {})
+    }
+}
+
+@inline priv fn integrate(p: [radio.IQ], start: u64, end: u64) -> radio.IQ { p[end].sub(p[start]) }
+
+priv fn Tdm.verify(mut t: Tdm, energy: f64, carrier_error: f64) -> Option<radio.Arms> {
+    if t.retry > 0 { t.retry -= 1; return .None }
+    let index = t.expected
+    let count = if t.streak >= 3 { 1u64 } else { 75u64 }
+    let runner_up = 0.0f64
+    let a = radio.Arms { energy }
+    for j in 0..count {
+        let segment = (j+t.expected)%75
+        let code = t.cl[segment*10230..(segment+1)*10230]
+        let sum = radio.IQ {}
+        let first = radio.IQ {}
+        for half in 0..2u64 {
+            for k in half*5115..(half+1)*5115 { sum = sum.add(t.slots[k].scale(code[k].to_f64())) }
+            if half == 0 { first = sum }
+        }
+        if sum.power() > a.prompt.power() {
+            index = segment
+            runner_up = a.prompt.power()
+            a.prompt = sum
+            a.first = first
+        } else { runner_up = runner_up.max(sum.power()) }
+    }
+    let z = a.prompt.mul(radio.phasor(-radio.TAU*carrier_error))
+    let polarity = if z.i < 0.0 { -1.0f64 } else { 1.0f64 }
+    let half = a.first.power()+a.prompt.sub(a.first).power()
+    let gate = if t.streak < 3 { 16.0f64 } else { 8.0f64 }
+    if z.power() <= (energy*gate).max(2.5*runner_up).max(1.2*half) || z.q.abs() >= z.i.abs() ||
+        (t.streak > 0 && (index != t.expected || t.polarity != polarity)) {
+        t.streak = 0
+        t.retry = 3
+        t.phase_origin = .None
+        return .None
+    }
+    t.polarity = polarity
+    t.streak += 1
+    t.expected = (index+1)%75
+    if t.streak < 3 { return .None }
+    a.prompt = a.prompt.scale(polarity)
+    a.first = a.first.scale(polarity)
+    .Some(a)
+}
+
+// Prefix integrals are local to a single symbol. IF removal and the
+// fractional sample grid use file samples, even at non-native rates.
+priv fn Tdm.correlate(mut t: Tdm, c: Config, data: [radio.IQ], phase: f64, hz: f64, tap: u64)
+    -> (radio.Arms, Option<radio.Arms>, f64) {
+    let n = data.len()
+    let rate = c.rate.to_f64()
+    let acc = radio.IQ {}
+    if c.intermediate == 0.0 {
+        for j in 0..n { acc = acc.add(data[j]); t.prefix[j+1] = acc }
+    } else {
+        let carrier = radio.IQ { i: 1.0 }
+        let step = radio.phasor(-radio.TAU*c.intermediate/rate)
+        for j in 0..n {
+            acc = acc.add(data[j].mul(carrier))
+            carrier = carrier.mul(step)
+            t.prefix[j+1] = acc
+        }
+    }
+    let p = t.prefix.view_of()
+    let a = radio.Arms {}
+    let pilot = radio.Arms {}
+    let mid = radio.IQ {}
+    let mid_energy = 0.0f64
+    let pilot_edges = !c.preview && t.streak >= 2
+    let base = t.expected*10230
+    let spacing = n.to_f64()/20460.0
+    let guard = if spacing >= 4.0 { 1u64 } else { 0u64 }
+    let osc = radio.phasor(-radio.TAU*(phase+hz*0.5*(spacing-1.0)/rate))
+    let next = radio.phasor(-radio.TAU*hz/1023000.0)
+    let rot = next.mul(next)
+    for k in 0..10230u64 {
+        let start = (2*k*n+20459)/20460
+        let end = ((2*k+1)*n+20459)/20460
+        let full = ((2*k+2)*n+20459)/20460
+        let w = osc.scale(t.cm[k].to_f64())
+        let x = integrate(p,start,end)
+        let center = integrate(p,start+guard,end-guard)
+        mid = mid.add(center.mul(w))
+        mid_energy += center.power()
+        a.prompt = a.prompt.add(x.mul(w))
+        a.energy += x.power()
+        if k == 5114 { a.first = a.prompt; a.half_energy = a.energy }
+        let inside = k > 0 && k+1 < 10230
+        if inside {
+            a.early = a.early.add(integrate(p,start-tap,end-tap).mul(w))
+            a.late = a.late.add(integrate(p,start+tap,end+tap).mul(w))
+        }
+        if !c.preview && t.retry == 0 {
+            let y = integrate(p,end,full).mul(osc.mul(next))
+            t.slots[k] = y
+            pilot.energy += y.power()
+            if pilot_edges && inside {
+                let wc = osc.mul(next).scale(t.cl[base+k].to_f64())
+                pilot.early = pilot.early.add(integrate(p,end-tap,full-tap).mul(wc))
+                pilot.late = pilot.late.add(integrate(p,end+tap,full+tap).mul(wc))
+            }
+        }
+        osc = osc.mul(rot)
+    }
+    let noise = (10230.0*mid_energy-mid.power())/10229.0
+    let power = (mid.power()/noise.max(1.0)-1.0).max(0.0)*spacing/(spacing-2.0*guard.to_f64())+1.0
+    if !c.preview && t.verify(pilot.energy,a.prompt.costas()) is .Some(v) {
+        pilot.prompt = v.prompt
+        pilot.first = v.first
+        return (a,.Some(pilot),power)
+    }
+    (a,.None,power)
+}
+
+pub fn Loop.step_cm(mut l: Loop, c: Config, data: [radio.IQ], capture: bool) -> f64 {
+    let rate = c.rate.to_f64()
+    let n = l.replica.n
+    let slot = l.replica.chip*0.5
+    let start = l.start()
+    let first = l.count == 0
+    let tap = std.num.max(1u64,(if first { slot*0.3 } else { l.replica.chip*c.spacing }).round().to_u64())
+    let before = l.hz
+    let step = (before+c.intermediate)/rate
+    let phase = l.phase.fract()+step*(start.to_f64()-l.next)
+    l.tdm.prepare(l.replica.key,n,c.preview)
+    let (a,pilot,cn_power) = l.tdm.correlate(c,data,phase,before,tap)
+    let strength = a.power()
+    let pll = a.prompt.costas()
+    let split = a.split(0.02)
+    let (cn0,_) = l.private_quality.observe(c,a.prompt,cn_power,0.02)
+    let halves = a.first.power()+a.prompt.sub(a.first).power()
+    let lock = (a.prompt.power()/(2.0*halves).max(1e-20)).clamp(0.0,1.0)
+    let good = strength >= c.min_power && cn0 >= c.tracking_cn0 && lock >= c.min_lock &&
+        split.abs() <= 23.0 && (if first { strength >= 14.0 } else { pll.abs() <= 1.25/radio.TAU })
+    l.admit(c,good,a.half_energy == 0.0 || a.half_energy == a.energy)
+    let numerator = a.late.power()-a.early.power()
+    let denominator = a.late.add(a.early).power()
+    let innovation = pll
+    if pilot is .Some(p) {
+        numerator += p.late.power()-p.early.power()
+        denominator += p.late.add(p.early).power()
+        innovation += 0.5*p.prompt.mul(radio.phasor(-radio.TAU*pll)).angle()/radio.TAU
+    }
+    let drift = -0.5*n.to_f64()*before/c.family.rf()
+    let delay = (slot-tap.to_f64())*numerator/denominator.max(1e-15)-drift
+    let error = start.to_f64()-l.next+delay.clamp(-0.2*slot,0.2*slot)
+    let origin = (l.next+error*(if first { 1.0f64 } else { c.dll })).max(0.0)
+    let df = if first { 0.0f64 } else { 0.015*split+0.075*innovation/0.02 }
+    l.hz += df
+    let cycles = l.phase+(origin-l.next)*step
+    let advance = n.to_f64()*(1.0-(if c.aiding { l.hz/c.family.rf() } else { 0.0f64 }))
+    let adjust = innovation*(if first { 1.0f64 } else { c.pll })-0.01*df
+    l.next = origin+advance
+    l.phase = cycles+adjust+(c.intermediate+l.hz)*advance/rate
+    l.count += 1
+    l.hz_sum += l.hz
+    l.hz_count += 1
+    let r = Reading { origin, end: start+n, hz: l.hz, phase: cycles-c.intermediate*origin/rate, cn0,
+        lock, power: strength, error: error/l.replica.chip, pll, code: origin.rem_euclid(n.to_f64())/l.replica.chip,
+        early: a.early, prompt: a.prompt, late: a.late }
+    l.reading = .Some(r)
+    l.tdm.reading = .None
+    if pilot is .Some(p) {
+        let carrier = r.phase+before*0.01+p.prompt.angle()/radio.TAU
+        if l.tdm.phase_origin.is_none() { l.tdm.phase_origin = .Some(carrier) }
+        let segment = (l.tdm.expected+74)%75
+        l.tdm.reading = .Some(Reading { secondary: .Some(segment), phase: carrier-(l.tdm.phase_origin ?? carrier),
+            hz: before+p.split(0.02), cn0: 10.0*((p.power()-1.0)/0.02).max(1.0).log10(), power: p.power(),
+            early: p.early.scale(l.tdm.polarity), prompt: p.prompt, late: p.late.scale(l.tdm.polarity), ..r })
+    }
+    if capture && c.profile && l.state == .Locked {
+        l.profile = l.replica.profile(data,phase,step,0,c.profile_radius,c.profile_step)
+    }
+    a.prompt.i/a.energy.max(1.0).sqrt()
+}

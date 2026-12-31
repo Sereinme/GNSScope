@@ -7,6 +7,9 @@ pub struct Channel {
     tracker: Option<Loop> = .None, acquired: bool = false, events: Vec<Event> = [],
     broadcast: navigation.Broadcast = navigation.Broadcast {},
     lnav: navigation.Lnav = navigation.Lnav.new(),
+    cnav: navigation.Cnav = navigation.Cnav.new(),
+    symbols: Vec<Symbol> = [], frames: Vec<Frame> = [], origins: Vec<f64> = [],
+    symbol_count: u64 = 0, frame_origin: Option<f64> = .None,
 }
 
 priv fn Channel.mark(mut ch: Channel, sample: u64, kind: Kind, frequency: Option<f64>) {
@@ -22,8 +25,27 @@ pub fn Channel.seed(mut ch: Channel, c: Config, data: [radio.IQ], p: radio.Peak)
     ch.tracker = .Some(Loop.new(p,c,data))
     ch.broadcast = navigation.Broadcast {}
     ch.lnav = navigation.Lnav.new()
+    ch.cnav = navigation.Cnav.new()
+    ch.origins.clear()
+    ch.symbol_count = 0
+    ch.frame_origin = .None
     ch.state = .Trial
     ch.mark(decision,.Acquired,.Some(p.frequency))
+}
+
+pub fn Channel.symbol(mut ch: Channel, c: Config, origin: f64, end: u64, index: u64, soft: f64) {
+    let key = radio.Key { part: c.family.data(ch.key.prn), prn: ch.key.prn }
+    let previous = ch.broadcast.frames
+    let slot = ch.symbol_count%600
+    if ch.origins.len() == 600 { ch.origins[slot] = origin } else { ch.origins.push(origin) }
+    ch.symbol_count += 1
+    ch.symbols.push(Symbol { key, segment: ch.segment, origin, index, soft })
+    ch.cnav.feed(mut ch.broadcast,key.prn,index,soft,c.family == .L5,c.policy)
+    if ch.broadcast.frames != previous && ch.broadcast.last is .Some(m) && ch.origins.len() == 600 {
+        let start = ch.origins[ch.symbol_count%600]
+        ch.frame_origin = .Some(start)
+        ch.frames.push(Frame { key, segment: ch.segment, origin: start, end, message: m, bits: bit_string(ch.cnav.raw) })
+    }
 }
 
 pub fn Channel.advance(mut ch: Channel, c: Config, buf: [radio.IQ], base: u64, publish: bool, cancel: std.sync.Atomic<bool>) {
@@ -56,6 +78,7 @@ pub fn Channel.advance(mut ch: Channel, c: Config, buf: [radio.IQ], base: u64, p
         let previous = ch.broadcast.frames
         let known = ch.broadcast.orbit.is_some()
         if ch.key.part == .Ca && t.count > c.sync_start_ms { ch.lnav.feed(mut ch.broadcast,ch.key.prn,t.count,soft) }
+        if ch.key.part == .Cm && !c.preview && t.reading is .Some(v) { ch.symbol(c,v.origin,sample,t.count,soft) }
         if ch.broadcast.frames != previous {
             ch.events.push(Event { sample, kind: .Message, key: .Some(ch.key), segment: ch.segment, message: ch.broadcast.last })
         }
@@ -82,7 +105,13 @@ pub fn Channel.observe(mut ch: Channel, c: Config, sample: u64, catalog: navigat
     let b = ch.broadcast
     let prn = ch.key.prn
     let r = Row { prn, data: move component, doppler, frames: b.frames, message: b.last, health: b.healthy,
-        l1_healthy: b.l1_healthy, orbit: b.orbit, tx }
+        symbols: ch.symbol_count, frame_origin: ch.frame_origin, week: b.week, l1_healthy: b.l1_healthy, orbit: b.orbit, tx }
+    if c.family == .L2C && !c.preview && ch.tracker is .Some(t) {
+        let value = t.tdm.reading
+        r.pilot = .Some(Component { key: radio.Key { part: .Cl, prn }, segment: ch.segment, reading: value,
+            state: if value.is_some() { ch.state } else { .Search } })
+        if value is .Some(cl) && b.anchor is .Some(a) && cl.secondary != .Some((t.count+74-a.index)%75) { r.tx = .None }
+    }
     if ch.state != .Locked { return move r }
     if c.preview { r.status = .Preview; return move r }
     if c.family == .L5 {
@@ -92,11 +121,13 @@ pub fn Channel.observe(mut ch: Channel, c: Config, sample: u64, catalog: navigat
             return move r
         }
     } else if r.health == .Some(false) { r.status = .Unhealthy; return move r }
-    let .Some(time) = tx else { r.status = .NoTime; return move r }
+    let .Some(time) = r.tx else { r.status = .NoTime; return move r }
     if r.orbit.is_none() && c.family == .L1Ca && !c.nav_file.is_empty() { r.orbit = catalog.closest(prn,time,c.reference_week) }
     let .Some(orbit) = r.orbit else { r.status = .MissingOrbit; return move r }
     if !b.qualified_clock { r.status = .Quality; return move r }
-    if navigation.wrap_week(time-orbit.toe).abs() > 14400.0 { r.status = .Stale; return move r }
+    let modern = c.family == .L2C || c.family == .L5
+    let age = navigation.wrap_week(time-orbit.toe)
+    if age.abs() > 14400.0 || (modern && (age < -5400.0 || age >= 5400.0)) { r.status = .Stale; return move r }
     if r.data.reading is .Some(v) && v.cn0 < c.min_cn0 { r.status = .Quality; return move r }
     r.status = .Available
     r.source = .Some(ch.key.part)

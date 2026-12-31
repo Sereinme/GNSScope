@@ -7,19 +7,11 @@ pub fn Layout.bytes(layout: Layout) -> u64 {
     match layout { .IQ16 => 4, .Real8 => 1, _ => 2 }
 }
 
-@derive(Copy, Eq, Show, std.Json)
-pub enum Policy { Strict, Research, L1Reference }
-
-pub fn Policy.permits(p: Policy, l5: Option<bool>, l1: Option<bool>) -> bool {
-    if l5.is_none() { return false }
-    match p { .Strict => l5 ?? false, .Research => true, .L1Reference => l1 ?? false }
-}
-
 @derive(Eq, std.Json)
 pub struct Config {
     file: str = "", family: radio.Family = .L1Ca, layout: Layout = .IQ8,
     rate: u64 = 10230000, intermediate: f64 = 0.0, duration_ms: u64 = 0,
-    prns: Vec<u64> = [], interval_ms: u64 = 200, policy: Policy = .Strict,
+    prns: Vec<u64> = [], interval_ms: u64 = 200, policy: navigation.Policy = .Strict,
     nav_file: str = "", reference_week: Option<i64> = .None,
     search_hz: f64 = 10000.0, step_hz: f64 = 250.0, dwell_ms: u64 = 10,
     threshold: f64 = 3.0, parallel: bool = true, parallel_tracking: bool = true,
@@ -68,6 +60,7 @@ pub fn Config.validation(c: Config) -> str {
     if !(c.profile_radius > 0.0 && c.profile_radius <= 2.0 && c.profile_step >= 0.05 && c.profile_step <= c.profile_radius) { return "Invalid correlation profile bounds" }
     if !(c.elevation >= -10.0 && c.elevation <= 90.0 && c.max_velocity_residual > 0.0 && c.max_residual > 0.0 && c.min_power >= 0.0 && c.tracking_cn0 >= 0.0 && c.tracking_cn0 <= 65.0) { return "Invalid quality thresholds" }
     if c.policy != .Strict && c.family != .L5 { return "Health policy applies only to L5" }
+    if c.family == .L2C && (c.spacing >= 0.5 || c.confirm < 3 || c.confirm > 7 || c.loss != 1 || c.min_lock < 0.6) { return "Invalid CM tap spacing, coherence or lock thresholds" }
     if c.preview && (c.family != .L2C || c.prns.len() != 1 || c.rate != 10230000 || c.intermediate != 0.0 || c.layout != .IQ8) { return "CM preview requires one PRN and Int8 IQ at 10.23 Msps, zero IF" }
     if c.family != .L1Ca && (!c.nav_file.is_empty() || !c.approximate.is_empty()) { return "External assistance is limited to L1 C/A" }
     if c.approximate.len() != 0 && c.approximate.len() != 3 { return "Approximate position needs latitude, longitude and altitude" }

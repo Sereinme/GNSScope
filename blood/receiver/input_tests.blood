@@ -21,9 +21,9 @@ test "INI rejects ambiguous configurations and binds size to sample count" {
 }
 
 test "L5 health always waits for MT10" {
-    assert !Policy.Strict.permits(.Some(false),.Some(true))
-    assert !Policy.Research.permits(.None,.None)
-    assert Policy.Research.permits(.Some(false),.Some(false))
-    assert !Policy.L1Reference.permits(.Some(true),.Some(false))
-    assert Policy.L1Reference.permits(.Some(false),.Some(true))
+    assert !navigation.Policy.Strict.permits(.Some(false),.Some(true))
+    assert !navigation.Policy.Research.permits(.None,.None)
+    assert navigation.Policy.Research.permits(.Some(false),.Some(false))
+    assert !navigation.Policy.L1Reference.permits(.Some(true),.Some(false))
+    assert navigation.Policy.L1Reference.permits(.Some(false),.Some(true))
 }

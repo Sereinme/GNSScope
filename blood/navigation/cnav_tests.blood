@@ -1,0 +1,95 @@
+namespace navigation
+
+priv fn write_field(mut bits: [u8], first: u64, n: u64, value: u64) {
+    for j in 0..n { bits[first-1+j] = ((value>>(n-1-j))&1).to_u8() }
+}
+
+priv fn test_page(id: u64, tow: u64, health: u64, toe: u64) -> Vec<u8> {
+    let data = Vec.filled<u8>(300,0)
+    write_field(mut data,1,8,0x8b)
+    write_field(mut data,9,6,28)
+    write_field(mut data,15,6,id)
+    write_field(mut data,21,17,tow/6)
+    if id == 10 {
+        write_field(mut data,39,13,2435)
+        write_field(mut data,52,3,health)
+        write_field(mut data,55,11,255)
+        write_field(mut data,71,11,toe)
+    } else if id == 11 {
+        write_field(mut data,39,11,toe)
+    } else if id == 30 {
+        write_field(mut data,39,11,255)
+        write_field(mut data,61,11,toe)
+        write_field(mut data,154,13,13)
+        write_field(mut data,167,13,7)
+        write_field(mut data,180,13,11)
+        write_field(mut data,257,8,131)
+    }
+    let check = crc24(data[0..276])
+    write_field(mut data,277,24,check)
+    assert crc24(data) == 0
+    move data
+}
+
+priv struct TestEncoder { register: u64 = 17, polarity: f64 = -1.0, index: u64 = 0 }
+
+priv fn TestEncoder.push(mut t: TestEncoder, mut d: Cnav, mut b: Broadcast, data: [u8], l5: bool, policy: Policy) {
+    for i in 0..data.len() {
+        t.register = (t.register>>1)|(data[i].to_u64()<<6)
+        for generator in [0o171u64,0o133] {
+            t.index += if l5 { 10u64 } else { 1u64 }
+            let signal = if ((generator&t.register).popcount()&1) != 0 { t.polarity } else { -t.polarity }
+            d.feed(mut b,28,t.index,if i == 110 { 0.0 } else { signal },l5,policy)
+        }
+    }
+}
+
+test "CM finds either pairing and carrier polarity, retires an old issue on cutover" {
+    for initial in 0..2u64 {
+        let d = Cnav.new()
+        let b = Broadcast {}
+        let e = TestEncoder { index: initial, polarity: 2.0*initial.to_f64()-1.0 }
+        if initial == 1 { d.feed(mut b,28,1,0.0,false,.Strict) }
+        e.push(mut d,mut b,test_page(10,116124,1,402),false,.Strict)
+        e.push(mut d,mut b,test_page(11,116136,0,402),false,.Strict)
+        e.push(mut d,mut b,test_page(30,116148,0,402),false,.Strict)
+        assert b.frames == 3 && b.orbit.is_some() && b.healthy == .Some(true)
+        assert b.transmit(1800+initial,0.02,0.0,48.0) == .Some(116148.0)
+        if b.orbit is .Some(o) { assert o.isc == 13.0/34359738368.0 && o.week == 2435 }
+        e.push(mut d,mut b,test_page(11,116160,0,401),false,.Strict)
+        assert b.orbit.is_none()
+    }
+}
+
+test "I5 never rewrites MT10 health and uses the Q5 correction only when admitted" {
+    let policies: [Policy; 3] = [.Strict,.Research,.L1Reference]
+    for p in policies {
+        let d = Cnav.new()
+        let b = Broadcast {}
+        let e = TestEncoder {}
+        e.push(mut d,mut b,test_page(10,116124,1,402),true,p)
+        e.push(mut d,mut b,test_page(11,116130,0,402),true,p)
+        e.push(mut d,mut b,test_page(30,116136,0,402),true,p)
+        assert b.frames == 3 && b.healthy == .Some(false) && b.l1_healthy == .Some(true)
+        assert b.orbit.is_some() == (p != .Strict)
+        if b.orbit is .Some(o) { assert o.isc == 11.0/34359738368.0 }
+        for i in 1..=2401u64 { d.feed(mut b,28,e.index+10*i,0.0,true,p) }
+        assert b.orbit.is_none()
+    }
+}
+
+test "CNAV rejects invalid parity and time jumps, resets on symbol gaps" {
+    let d = Cnav.new()
+    let b = Broadcast {}
+    let e = TestEncoder {}
+    let page = test_page(10,116124,0,402)
+    for i in 0..300u64 { page[i] ^= 1; assert crc24(page) != 0; page[i] ^= 1 }
+    page[66] ^= 1
+    e.push(mut d,mut b,page,false,.Strict)
+    assert b.frames == 0
+    e.push(mut d,mut b,test_page(10,116136,0,402),false,.Strict)
+    e.push(mut d,mut b,test_page(11,116160,0,402),false,.Strict)
+    assert b.frames == 1 && b.rejected == 1 && b.orbit.is_none()
+    d.feed(mut b,28,e.index+2,1.0,false,.Strict)
+    assert b.frames == 0 && b.anchor.is_none()
+}

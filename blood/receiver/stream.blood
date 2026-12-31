@@ -74,10 +74,16 @@ priv fn Stream.search(mut s: Stream, cancel: std.sync.Atomic<bool>) needs { std.
 
 priv fn Stream.publish(mut s: Stream) -> Epoch {
     let e = Epoch { sample: s.sample, total: s.total, peaks: std.mem.take(mut s.scans) }
+    let iono: [Option<navigation.Iono>; 64] = [.None; 64]
     if s.config.spectrum { e.spectrum = power_spectrum(s.input) }
     for ch in mut s.channels {
         e.events.append_move(std.mem.take(mut ch.events))
-        if ch.broadcast.iono.is_some() { s.iono = ch.broadcast.iono }
+        e.frames.append_move(std.mem.take(mut ch.frames))
+        e.symbols.append_move(std.mem.take(mut ch.symbols))
+        if ch.broadcast.iono.is_some() {
+            if s.config.family == .L1Ca { s.iono = ch.broadcast.iono }
+            iono[ch.key.prn] = ch.broadcast.iono
+        }
         if ch.key.part == .Cp {
             let (pilot,_,_) = ch.component(s.config,s.sample)
             let index = e.rows.len()-1
@@ -91,8 +97,11 @@ priv fn Stream.publish(mut s: Stream) -> Epoch {
         }
     }
     e.events.sort_by_key(|v| v.sample)
+    e.frames.sort_by_key(|v| v.end)
+    e.symbols.sort_by_key(|v| v.origin.round().max(0.0).to_u64())
     if s.config.family != .L1Ca || s.sample%(s.config.interval_ms*(s.config.rate/1000)) == 0 {
-        s.solver.apply(s.config,mut e,s.iono)
+        if s.config.family == .L1Ca { for x in mut iono { x = s.iono } }
+        s.solver.apply(s.config,mut e,iono)
     }
     move e
 }

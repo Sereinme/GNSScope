@@ -2,12 +2,12 @@ namespace receiver
 
 // Windowed power and squared complex prompt sums. Squaring removes the
 // 180-degree polarity ambiguity without assuming any navigation bits.
-priv struct Quality {
+pub struct Quality {
     values: Vec<radio.IQ> = [], powers: Vec<f64> = [], index: u64 = 0,
     energy: f64 = 0.0, double: radio.IQ = radio.IQ {}, avg: f64 = 0.0,
 }
 
-priv fn Quality.observe(mut q: Quality, c: Config, p: radio.IQ, power: f64, seconds: f64) -> (f64,f64) {
+pub fn Quality.observe(mut q: Quality, c: Config, p: radio.IQ, power: f64, seconds: f64) -> (f64,f64) {
     let square = p.mul(p).scale(power/p.power().max(1e-30))
     if q.values.len() < c.cn0_window {
         q.values.push(square)
@@ -72,6 +72,7 @@ pub struct Loop {
     reading: Option<Reading> = .None, profile: Vec<radio.IQ> = [],
     private_quality: Quality = Quality {}, feedback: Feedback,
     hz_sum: f64 = 0.0, hz_count: u64 = 0,
+    tdm: Tdm = Tdm {},
 }
 
 pub fn Loop.new(peak: radio.Peak, c: Config, samples: [radio.IQ]) -> Loop {
@@ -124,7 +125,7 @@ pub fn Loop.doppler(mut l: Loop, mean: bool) -> f64 {
     result
 }
 
-priv fn Loop.admit(mut l: Loop, c: Config, good: bool, empty: bool) {
+pub fn Loop.admit(mut l: Loop, c: Config, good: bool, empty: bool) {
     if good {
         l.good = std.num.min(c.confirm,l.good+1)
         l.bad = 0
@@ -138,10 +139,10 @@ priv fn Loop.admit(mut l: Loop, c: Config, good: bool, empty: bool) {
 }
 
 pub fn Loop.step(mut l: Loop, c: Config, data: [radio.IQ], capture: bool) -> f64 {
+    if c.family == .L2C { return l.step_cm(c,data,capture) }
     let n = l.replica.n
     let chip = l.replica.chip
     let ca = c.family == .L1Ca
-    let cm = c.family == .L2C
     let boc = c.family == .L1C
     let rate = c.rate.to_f64()
     let seconds = n.to_f64()/rate
@@ -162,7 +163,7 @@ pub fn Loop.step(mut l: Loop, c: Config, data: [radio.IQ], capture: bool) -> f64
     let p = a.prompt
     let early = a.early.norm()
     let late = a.late.norm()
-    let strength = a.power()*(if cm { 2.0f64 } else { 1.0f64 })
+    let strength = a.power()
     let pll = p.costas()
     let split = a.split(seconds)
     let (cn0,coherence) = l.private_quality.observe(c,p,strength,seconds)
@@ -174,9 +175,9 @@ pub fn Loop.step(mut l: Loop, c: Config, data: [radio.IQ], capture: bool) -> f64
         l.count+1 >= c.cn0_window && cn0 >= c.min_cn0 && lock >= c.min_lock
     } else {
         strength >= c.min_power && cn0 >= c.tracking_cn0 && lock >= c.min_lock.max(0.55) &&
-        split.abs() < 0.48/seconds && (!cm || (initial && strength >= 14.0) || (!initial && pll.abs() < 0.2))
+        split.abs() < 0.48/seconds
     }
-    let slope = if boc { chip/3.0 } else if cm { chip/2.0 } else { chip }
+    let slope = if boc { chip/3.0 } else { chip }
     let scale = (slope-tap.to_f64()).max(0.25*chip)
     let drift = -0.5*n.to_f64()*l.hz/c.family.rf()
     let delay = (scale*(late-early)/(late+early).max(1e-12)-drift).clamp(-chip/2.0,chip/2.0)
@@ -188,7 +189,7 @@ pub fn Loop.step(mut l: Loop, c: Config, data: [radio.IQ], capture: bool) -> f64
         origin += l.feedback.filtered*seconds*chip
     } else if good {
         origin += shift.to_f64()+error*(if initial { 0.8f64 } else { c.dll })
-        let df = if initial { 0.85*split } else { (if cm { 0.015f64 } else { 0.08f64 })*split+0.075*pll/seconds }
+        let df = if initial { 0.85*split } else { 0.08*split+0.075*pll/seconds }
         l.hz += df
         adjust = pll*(if initial { 1.0f64 } else { c.pll })-0.5*seconds*df
     }
