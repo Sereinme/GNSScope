@@ -1,0 +1,82 @@
+namespace receiver
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum State { Search, Trial, Locked, Weak, Lost, Reacquiring }
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Status { NoLock, NoTime, AwaitingMt10, UnhealthyMt10, UnhealthyL1Mt10, Unhealthy, MissingOrbit, MissingBias, Stale, Quality, Available, Preview }
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Kind { Search, Acquired, Locked, Weak, Loss, Rejected, Recovered, Message, Orbit, Fix, Outage, Excluded }
+
+@derive(Copy, Eq, std.Json)
+pub struct Event {
+    sample: u64, kind: Kind, key: Option<radio.Key> = .None, segment: u64 = 0,
+    message: Option<navigation.Message> = .None, frequency: Option<f64> = .None,
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct Reading {
+    origin: f64, end: u64, cn0: f64, hz: f64, phase: f64, error: f64, pll: f64,
+    code: f64, lock: f64, power: f64, early: radio.IQ, prompt: radio.IQ, late: radio.IQ,
+    secondary: Option<u64> = .None,
+}
+
+@derive(Eq, std.Json)
+pub struct Component {
+    key: radio.Key, state: State = .Search, segment: u64 = 0, reading: Option<Reading> = .None,
+    profile: Vec<radio.IQ> = [], profile_step: f64 = 0.0,
+}
+
+@derive(Eq, std.Json)
+pub struct Row {
+    prn: u64, data: Component, pilot: Option<Component> = .None,
+    frames: u64 = 0, message: Option<navigation.Message> = .None, health: Option<bool> = .None,
+    l1_healthy: Option<bool> = .None, orbit: Option<navigation.Orbit> = .None,
+    status: Status = .NoLock, source: Option<radio.Part> = .None, tx: Option<f64> = .None,
+    doppler: Option<f64> = .None, range: Option<f64> = .None, sigma: Option<f64> = .None,
+    residual: Option<f64> = .None, velocity_residual: Option<f64> = .None, used: bool = false,
+    az: Option<f64> = .None, el: Option<f64> = .None,
+}
+
+pub fn Row.reading(r: Row) -> Option<Reading> {
+    if r.pilot is .Some(p) && (p.key.part == .Q5 || r.source == .Some(p.key.part)) { return p.reading }
+    r.data.reading
+}
+
+pub fn Row.state(r: Row) -> State {
+    if r.pilot is .Some(p) && (p.key.part == .Q5 || r.source == .Some(p.key.part)) { return p.state }
+    r.data.state
+}
+
+@derive(Eq, std.Json)
+pub struct Epoch {
+    sample: u64, total: u64, rows: Vec<Row> = [], events: Vec<Event> = [], peaks: Vec<radio.Peak> = [],
+    spectrum: Vec<f64> = [], locks: u64 = 0, ranges: u64 = 0, decoded: u64 = 0,
+    candidates: navigation.Candidates = navigation.Candidates {}, receiver_tow: Option<f64> = .None,
+    gps: Option<navigation.Time> = .None, system: Option<navigation.Time> = .None,
+    tow: Option<f64> = .None, short_week: Option<i64> = .None, week_conflict: bool = false,
+}
+
+pub fn Epoch.row(e: Epoch, prn: u64) -> Option<u64> {
+    for i in 0..e.rows.len() { if e.rows[i].prn == prn { return .Some(i) } }
+    .None
+}
+
+pub fn power_spectrum(samples: [radio.IQ]) -> Vec<f64> {
+    let n = 1024u64
+    if samples.len() < n { return [] }
+    let signal = Vec.with_capacity<radio.IQ>(n)
+    for i in 0..n {
+        let window = 0.5-0.5*(radio.TAU*i.to_f64()/(n-1).to_f64()).cos()
+        signal.push(samples[samples.len()-n+i].scale(window))
+    }
+    let bins = Vec.filled(n,radio.IQ {})
+    radio.Fourier.new(n).transform(signal,mut bins,false)
+    let powers = Vec.with_capacity<f64>(n)
+    for k in 0..n {
+        let p = bins[(k+n/2)%n].power()/(n*n).to_f64()
+        powers.push(10.0*p.max(1e-18).log10())
+    }
+    move powers
+}

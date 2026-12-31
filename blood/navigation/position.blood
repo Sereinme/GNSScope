@@ -1,0 +1,189 @@
+namespace navigation
+
+@derive(Copy)
+pub struct Observation {
+    prn: u64, tx: f64, range: f64, cn0: f64, doppler: f64, sat: Satellite,
+    velocity: Point, drift: f64, segment: u64, carrier: f64, iono: Option<Iono> = .None,
+}
+
+pub fn observation(e: Orbit, tx: f64, rx: f64, cn0: f64, doppler: f64,
+    segment: u64, carrier: f64, iono: Option<Iono>) -> Option<Observation> {
+    let time = tx
+    for _ in 0..3u64 { time = tx-e.at(time).clock }
+    let sat = e.at(time)
+    let travel = wrap_week(rx-tx)
+    if !(travel > 0.025 && travel < 0.15 && sat.clock.abs() <= 0.01 && sat.position.norm().is_finite()) { return .None }
+    let a = e.at(time-0.5)
+    let b = e.at(time+0.5)
+    .Some(Observation { prn: e.prn, tx: time, range: travel*C, cn0, doppler, sat,
+        velocity: b.position.sub(a.position), drift: b.clock-a.clock, segment, carrier, iono })
+}
+
+@derive(Copy)
+pub struct Model {
+    family: radio.Family, time: f64, min_sv: u64 = 4, elevation: f64 = 5.0,
+    raim: bool = true, max_residual: f64 = 100.0, max_velocity_residual: f64 = 10.0,
+    troposphere: bool = true, dll: f64 = 0.09, spacing: f64 = 0.05,
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct Velocity { ecef: Point, drift: f64, rms: f64 }
+
+@derive(Copy, Eq, std.Json)
+pub struct Fix {
+    ecef: Point, llh: Geodetic, bias: f64, velocity: Option<Velocity> = .None,
+    count: u64, rms: f64, dop: Dilution, sigma: f64, used: u64,
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct Diagnostic {
+    prn: u64, az: f64, el: f64, sigma: f64, residual: f64, rate_error: Option<f64> = .None,
+    ionosphere: f64, troposphere: f64,
+}
+
+pub struct Fit { fix: Fix, diagnostics: Vec<Diagnostic> }
+
+@inline priv fn square(x: f64) -> f64 { x*x }
+
+pub fn sigma(m: Model, cn0: f64, el: f64, iono: bool) -> f64 {
+    let loss = 10.0f64.pow((45.0-cn0)*0.1)
+    let hz = 10.0f64.pow(cn0*0.1)
+    let slant = 1.0/el.sin().max(0.1)
+    let chip = C/1023000.0
+    if m.family == .L2C {
+        let snr = 0.02*hz
+        let d = (4.0*m.spacing).clamp(0.05,1.9)
+        let k = m.dll.clamp(0.01,0.35)
+        let thermal = chip*chip*k/(2.0-k)*d/(4.0*snr)*(1.0+2.0/((2.0-d)*snr))
+        let scatter = (25.0*(0.25*loss+0.75*(loss-2.0).max(0.0))).min(square(0.25*d*chip)/2.0)
+        let shell = (if iono { 1.5f64 } else { 3.0f64 })*square(77.0f64/60.0)/(1.0-square(6371.0/6721.0*el.cos())).sqrt()
+        return (2.25+thermal+scatter+shell*shell+slant*slant).sqrt().clamp(0.5,50.0)
+    }
+    let thermal = chip*(2.0/hz*(1.0+100.0/hz)).sqrt()
+    let scatter = 0.3*loss.sqrt()*slant.min(4.0)
+    let elevation = slant*slant*(if iono { 1.0f64 } else { 10.0f64 })
+    (9.0*loss+square(thermal)+square(scatter)+elevation).sqrt().clamp(0.5,50.0)
+}
+
+priv struct Projection { d: Point, info: Diagnostic, rate: f64 }
+
+priv fn project(m: Model, o: Observation, rx: Point, bias: f64, g: Geodetic, surface: bool) -> Projection {
+    let rotation = if m.family == .B1I { BDS_ROTATION } else { ROTATION }
+    let theta = rotation*o.sat.position.sub(rx).norm()/C
+    let sv = o.sat.position.rotate(theta)
+    let delta = sv.sub(rx)
+    let distance = delta.norm().max(1.0)
+    let d = delta.scale(-1.0/distance)
+    let local = g.enu(delta)
+    let az = local.x.atan2(local.y).rem_euclid(2.0*PI)
+    let el = if surface { (local.z/distance).clamp(-1.0,1.0).asin() } else { PI/2.0 }
+    let trop = if surface && m.troposphere { troposphere(g.height,el) } else { 0.0 }
+    let ion = 0.0f64
+    if surface && o.iono is .Some(i) { ion = i.delay(m.family,g,az,el.max(0.0),m.time) }
+    let stddev = sigma(m,o.cn0,el,o.iono.is_some())
+    let residual = (o.range+C*o.sat.clock)-(distance+bias+trop+ion)
+    let rate = -o.doppler*C/m.family.rf()+C*o.drift+d.dot(o.velocity.rotate(theta))
+    Projection { d, rate, info: Diagnostic { prn: o.prn, az, el, residual, sigma: stddev, ionosphere: ion, troposphere: trop } }
+}
+
+pub fn bit(prn: u64) -> u64 { 1u64<<prn }
+
+priv fn iterate(m: Model, obs: [Observation], seed: Point, mask: u64) -> Option<Fit> {
+    let position = seed
+    let clock = 0.0f64
+    let rows: Vec<Projection> = []
+    let geometry = QR.new()
+    let weights = QR.new()
+    let used = 0u64
+    let converged = false
+    for k in 0..15u64 {
+        let g = position.geodetic()
+        let surface = g.height.abs() < 50000.0
+        rows.clear()
+        geometry = QR.new()
+        weights = QR.new()
+        used = 0
+        for o in obs {
+            let flag = bit(o.prn)
+            if (mask&flag) == 0 || (used&flag) != 0 { continue }
+            let row = project(m,o,position,clock,g,surface)
+            if surface && row.info.el < m.elevation*DEG { continue }
+            used |= flag
+            weights.insert(row.d,row.info.residual,row.info.sigma)
+            geometry.insert(row.d,0.0,1.0)
+            rows.push(move row)
+        }
+        if rows.len() < m.min_sv { return .None }
+        let .Some(step) = weights.solution() else { return .None }
+        position = position.add(step.xyz)
+        clock += step.clock
+        if k > 0 && step.xyz.norm() < 1e-4 && step.clock.abs() < 1e-4 { converged = true; break }
+    }
+    if !converged { return .None }
+    let llh = position.geodetic()
+    let .Some(dop) = geometry.dilution(llh) else { return .None }
+    let .Some(precision) = weights.dilution(llh) else { return .None }
+    let velocity = QR.new()
+    let sum = 0.0f64
+    for row in rows {
+        velocity.insert(row.d,row.rate,row.info.sigma)
+        sum += square(row.info.residual)
+    }
+    let count = rows.len()
+    let fix = Fix { ecef: position, llh, bias: clock/C, count, dop, used, rms: (sum/count.to_f64()).sqrt(), sigma: precision.pdop }
+    if velocity.solution() is .Some(v) {
+        let rss = 0.0f64
+        let worst = 0.0f64
+        for row in mut rows {
+            let err = row.rate-row.d.dot(v.xyz)-v.clock
+            rss += err*err
+            worst = worst.max(err.abs())
+            row.info.rate_error = .Some(err)
+        }
+        if worst < m.max_velocity_residual || (m.family != .L5 && worst == m.max_velocity_residual) {
+            fix.velocity = .Some(Velocity { ecef: v.xyz, drift: v.clock/C, rms: (rss/count.to_f64()).sqrt() })
+        }
+    }
+    let diagnostics: Vec<Diagnostic> = []
+    for row in rows { diagnostics.push(row.info) }
+    .Some(Fit { fix, diagnostics: move diagnostics })
+}
+
+priv fn acceptable(m: Model, f: Fit) -> bool {
+    let p = f.fix
+    let modern = m.family == .L2C || m.family == .L5
+    if !(p.llh.height >= -1000.0 && p.llh.height <= 20000.0 && p.bias.abs() <= 0.05 && p.dop.gdop <= 30.0) { return false }
+    if modern && (p.dop.gdop > 15.0 || p.rms > 30.0) { return false }
+    for d in f.diagnostics {
+        if d.residual.abs() > m.max_residual || (modern && d.residual.abs() > 60.0) { return false }
+    }
+    true
+}
+
+pub fn solve(m: Model, obs: [Observation], seed: Point, mask: u64) -> Option<Fit> {
+    if obs.len() < m.min_sv { return .None }
+    let active = mask
+    for round in 0..3u64 {
+        let .Some(fit) = iterate(m,obs,seed,active) else { return .None }
+        let worst = 0.0f64
+        for d in fit.diagnostics { worst = worst.max(d.residual.abs()/d.sigma) }
+        let ok = acceptable(m,fit)
+        if !m.raim || round == 2 || fit.fix.count <= m.min_sv || (ok && worst <= 5.0) {
+            return if ok { .Some(move fit) } else { .None }
+        }
+        // Measure each leave-one-out fit. The largest raw residual alone
+        // can point to a healthy satellite in a poorly conditioned sky.
+        let best = std.f64.INFINITY
+        let exclude = 0u64
+        for d in fit.diagnostics {
+            let next = active & ~bit(d.prn)
+            if iterate(m,obs,seed,next) is .Some(trial) {
+                let score = trial.fix.rms+trial.fix.dop.pdop*0.01+trial.fix.llh.height.abs()*0.0001
+                if score < best { best = score; exclude = bit(d.prn) }
+            }
+        }
+        if exclude == 0 { return .None }
+        active &= ~exclude
+    }
+    .None
+}

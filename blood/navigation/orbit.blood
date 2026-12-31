@@ -1,0 +1,156 @@
+namespace navigation
+
+pub const PI: f64 = 3.141592653589793
+pub const DEG: f64 = 0.017453292519943295
+pub const C: f64 = 299792458.0
+pub const ROTATION: f64 = 7.2921151467e-5
+pub const BDS_ROTATION: f64 = 7.292115e-5
+
+@derive(Copy, Eq, std.Json)
+pub struct Point { x: f64 = 0.0, y: f64 = 0.0, z: f64 = 0.0 }
+
+@inline pub fn Point.dot(a: Point, b: Point) -> f64 { a.x*b.x+a.y*b.y+a.z*b.z }
+@inline pub fn Point.norm(p: Point) -> f64 { p.dot(p).sqrt() }
+@inline pub fn Point.add(a: Point, b: Point) -> Point { Point { x: a.x+b.x, y: a.y+b.y, z: a.z+b.z } }
+@inline pub fn Point.sub(a: Point, b: Point) -> Point { Point { x: a.x-b.x, y: a.y-b.y, z: a.z-b.z } }
+@inline pub fn Point.scale(a: Point, s: f64) -> Point { Point { x: a.x*s, y: a.y*s, z: a.z*s } }
+pub fn Point.rotate(a: Point, theta: f64) -> Point {
+    let (s,c) = theta.sin_cos()
+    Point { x: a.x*c+a.y*s, y: a.y*c-a.x*s, z: a.z }
+}
+
+// Geodetic angles are radians in the solver. The workbench and CSV convert
+// to degrees at the boundary. Point coordinates are metres in ECEF or ENU.
+@derive(Copy, Eq, std.Json)
+pub struct Geodetic { lat: f64, lon: f64, height: f64 }
+
+priv const A: f64 = 6378137.0
+priv const E2: f64 = 0.0066943799901413165
+
+pub fn Geodetic.ecef(g: Geodetic) -> Point {
+    let (s,c) = g.lat.sin_cos()
+    let (sl,cl) = g.lon.sin_cos()
+    let n = A/(1.0-E2*s*s).sqrt()
+    Point { x: (n+g.height)*c*cl, y: (n+g.height)*c*sl, z: ((1.0-E2)*n+g.height)*s }
+}
+
+pub fn Point.geodetic(p: Point) -> Geodetic {
+    let xy = (p.x*p.x+p.y*p.y).sqrt()
+    let z = p.z
+    let n = A
+    for _ in 0..12u64 {
+        let s = z/(xy*xy+z*z).sqrt().max(1e-12)
+        n = A/(1.0-E2*s*s).sqrt()
+        let next = p.z+n*E2*s
+        if (z-next).abs() < 1e-8 { break }
+        z = next
+    }
+    Geodetic { lat: z.atan2(xy), lon: p.y.atan2(p.x), height: (xy*xy+z*z).sqrt()-n }
+}
+
+pub fn Geodetic.enu(g: Geodetic, delta: Point) -> Point {
+    let (s,c) = g.lat.sin_cos()
+    let (sl,cl) = g.lon.sin_cos()
+    let r = delta.x*cl+delta.y*sl
+    Point { x: delta.y*cl-delta.x*sl, y: c*delta.z-s*r, z: s*delta.z+c*r }
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct Orbit {
+    prn: u64 = 0, week: i64 = 0, truncated: bool = false, health: u64 = 0,
+    toe: f64 = 0.0, toc: f64 = 0.0, tow: f64 = 0.0, iode: u64 = 0, iodc: u64 = 0,
+    sqrt_a: f64 = 0.0, a_dot: f64 = 0.0, dn: f64 = 0.0, dn_dot: f64 = 0.0,
+    ecc: f64 = 0.0, m0: f64 = 0.0, i0: f64 = 0.0, i_dot: f64 = 0.0,
+    node: f64 = 0.0, node_dot: f64 = 0.0, omega: f64 = 0.0,
+    crs: f64 = 0.0, crc: f64 = 0.0, cuc: f64 = 0.0, cus: f64 = 0.0, cis: f64 = 0.0, cic: f64 = 0.0,
+    af0: f64 = 0.0, af1: f64 = 0.0, af2: f64 = 0.0, tgd: f64 = 0.0, isc: f64 = 0.0,
+    bds: bool = false, geo: bool = false, week_conflict: bool = false,
+}
+
+pub fn Orbit.valid(e: Orbit) -> bool {
+    e.prn > 0 && e.prn <= 63 && e.sqrt_a > 4000.0 && e.sqrt_a < 7000.0 &&
+    e.ecc >= 0.0 && e.ecc < 0.3 && e.toe >= 0.0 && e.toe < WEEK && e.toc >= 0.0 && e.toc < WEEK
+}
+
+@derive(Copy)
+pub struct Satellite { position: Point, clock: f64 }
+
+// IS-GPS-200, Table 30-II and BDS-SIS-ICD-B1I. CNAV uses A0 in the
+// mean motion, and Ak in the instantaneous orbit radius and clock.
+pub fn Orbit.at(e: Orbit, tx: f64) -> Satellite {
+    let mu = if e.bds { 3.986004418e14f64 } else { 3.986005e14f64 }
+    let earth = if e.bds { BDS_ROTATION } else { ROTATION }
+    let dt = wrap_week(tx-e.toe)
+    let a0 = e.sqrt_a*e.sqrt_a
+    let a = a0+e.a_dot*dt
+    let m = e.m0+((mu/(a0*a0*a0)).sqrt()+e.dn+0.5*e.dn_dot*dt)*dt
+    let anomaly = m
+    for _ in 0..30u64 {
+        let (s,c) = anomaly.sin_cos()
+        let delta = (anomaly-e.ecc*s-m)/(1.0-e.ecc*c)
+        anomaly -= delta
+        if delta.abs() < 1e-13 { break }
+    }
+    let (se,ce) = anomaly.sin_cos()
+    let phi = ((1.0-e.ecc*e.ecc).sqrt()*se).atan2(ce-e.ecc)+e.omega
+    let (s2,c2) = (2.0*phi).sin_cos()
+    let (su,cu) = (phi+e.cus*s2+e.cuc*c2).sin_cos()
+    let radius = a*(1.0-e.ecc*ce)+e.crs*s2+e.crc*c2
+    let (si,ci) = (e.i0+e.i_dot*dt+e.cis*s2+e.cic*c2).sin_cos()
+    let rate = if e.geo { e.node_dot } else { e.node_dot-earth }
+    let (sn,cn) = (e.node+rate*dt-earth*e.toe).sin_cos()
+    let x = radius*cu
+    let y = radius*su
+    let p = Point { x: x*cn-y*ci*sn, y: x*sn+y*ci*cn, z: y*si }
+    if e.geo {
+        let (s,c) = (-5.0*DEG).sin_cos()
+        p = Point { x: p.x, y: p.y*c+p.z*s, z: p.z*c-p.y*s }.rotate(earth*dt)
+    }
+    let t = wrap_week(tx-e.toc)
+    let rel = -2.0*(mu*a).sqrt()*e.ecc*se/(C*C)
+    Satellite { position: p, clock: e.af0+t*(e.af1+t*e.af2)+rel-e.tgd+e.isc }
+}
+
+pub fn Orbit.corrected(e: Orbit, emitted: f64) -> Satellite {
+    let s = e.at(emitted)
+    e.at(emitted-s.clock)
+}
+
+@derive(Copy, Eq)
+pub struct Iono { alpha: [f64; 4] = [0.0; 4], beta: [f64; 4] = [0.0; 4] }
+
+priv fn polynomial(a: [f64; 4], x: f64) -> f64 { a[0]+x*(a[1]+x*(a[2]+x*a[3])) }
+
+pub fn Iono.delay(ion: Iono, family: radio.Family, g: Geodetic, az: f64, el: f64, tow: f64) -> f64 {
+    if family == .B1I {
+        let z = 6378.0/6753.0*el.cos()
+        let psi = PI/2.0-el-z.asin()
+        let phi = (g.lat.sin()*psi.cos()+g.lat.cos()*psi.sin()*az.cos()).clamp(-1.0,1.0).asin()
+        let lambda = g.lon+(psi.sin()*az.sin()/phi.cos()).clamp(-1.0,1.0).asin()
+        let t = (tow+lambda*43200.0/PI).rem_euclid(86400.0)-50400.0
+        let x = phi.abs()/PI
+        let period = polynomial(ion.beta,x).clamp(72000.0,172800.0)
+        let day = if t.abs() < period/4.0 { polynomial(ion.alpha,x).max(0.0)*(2.0*PI*t/period).cos() } else { 0.0 }
+        return C*(5e-9+day)/(1.0-z*z).sqrt()
+    }
+    let e = el/PI
+    let psi = 0.0137/(e+0.11)-0.022
+    let phi = (g.lat/PI+psi*az.cos()).clamp(-0.416,0.416)
+    let lambda = g.lon/PI+psi*az.sin()/(phi*PI).cos()
+    let x = phi+0.064*((lambda-1.617)*PI).cos()
+    let t = (43200.0*lambda+tow).rem_euclid(86400.0)-50400.0
+    let period = polynomial(ion.beta,x).max(72000.0)
+    let u = 2.0*PI*t/period
+    let day = if u.abs() < 1.57 { polynomial(ion.alpha,x).max(0.0)*(1.0+u*u*(-0.5+u*u/24.0)) } else { 0.0 }
+    let d = 0.53-e
+    let scale = 1575420000.0/family.rf()
+    C*(5e-9+day)*(1.0+16.0*d*d*d)*scale*scale
+}
+
+pub fn troposphere(height: f64, elevation: f64) -> f64 {
+    let h = height.clamp(-1000.0,30000.0)
+    let p = 1013.25*(1.0-2.2557e-5*h).max(0.01).pow(5.2568)
+    let t = (293.15-0.0065*h).max(220.0)
+    let e = 3.054*((17.15*t-4684.0)/(t-38.45)).exp()
+    0.002277*(p+(1255.0/t+0.05)*e)/elevation.sin().max(0.1)
+}

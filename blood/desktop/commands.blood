@@ -19,7 +19,7 @@ pub fn parse_prns(text: str) -> Vec<u64> {
     move ids
 }
 
-priv fn options(a: [str]) -> receiver.Config needs { std.sys.Fs } fails { receiver.Error } {
+pub fn options(a: [str]) -> receiver.Config needs { std.sys.Fs } fails { receiver.Error } {
     if a.len() < 3 { fail .Invalid("Expected a signal and IQ path") }
     if a[1] == "--config" {
         let bytes = std.sys.Fs.read_regular_bounded(a[2],1048576) catch { _ => fail .Read(a[2].clone()) }
@@ -36,7 +36,12 @@ priv fn options(a: [str]) -> receiver.Config needs { std.sys.Fs } fails { receiv
         let k = a[i].clone()
         i += 1
         if k == "--serial" { c.parallel = false; c.parallel_tracking = false; continue }
+        if k == "--serial-search" { c.parallel = false; continue }
+        if k == "--serial-track" { c.parallel_tracking = false; continue }
         if k == "--preview" { c.preview = true; continue }
+        if k == "--profile" { c.profile = true; continue }
+        if k == "--no-grid" { c.grid_width = 0; c.spectrum = false; continue }
+        if k == "--raw" { c.hatch = false; c.kalman = false; continue }
         if i == a.len() { fail .Invalid("Missing value for $k") }
         let v = a[i].clone()
         i += 1
@@ -50,6 +55,9 @@ priv fn options(a: [str]) -> receiver.Config needs { std.sys.Fs } fails { receiv
             "--width" => c.search_hz = std.num.parse_f64(v) ?? 0.0,
             "--step" => c.step_hz = std.num.parse_f64(v) ?? 0.0,
             "--dwell-ms" => c.dwell_ms = std.num.parse_u64(v) ?? 0,
+            "--budget" => c.budget = std.num.parse_u64(v) ?? 0,
+            "--chunk-ms" => c.chunk_ms = std.num.parse_u64(v) ?? 0,
+            "--sync-ms" => c.sync_start_ms = std.num.parse_u64(v) ?? 61000,
             "--threshold" => c.threshold = std.num.parse_f64(v) ?? 0.0,
             "--layout" => c.layout = match v { "iq8" => .IQ8, "iq16" => .IQ16, "real8" => .Real8, "real16" => .Real16, "ls4" => .LS4, _ => fail .Invalid("Unknown layout") },
             "--policy" => c.policy = match v { "strict" => .Strict, "l1_reference" => .L1Reference, "research" => .Research, _ => fail .Invalid("Unknown health policy") },
@@ -76,6 +84,28 @@ pub fn cli(a: [str]) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails 
             }
         },
         "--preset" => std.sys.Stdio.write_out(std.json.encode(c))?,
+        "--receive" | "--jsonl" => receive(c,a[0] == "--jsonl")?,
         _ => fail .Invalid("Unknown action. See --help"),
+    }
+}
+
+priv fn receive(c: receiver.Config, json: bool) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { receiver.Error, std.sys.IoError } {
+    let stream = receiver.Stream.new(c)?
+    let fd = std.sys.Fs.open(c.file,.Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let cancel = std.sync.Atomic.new(false)
+    while stream.sample < stream.total {
+        let .Some(e) = stream.advance(fd,cancel)? else { continue }
+        if json { std.sys.Stdio.write_out("${std.json.encode(e)}\n")?; continue }
+        let text = "${e.sample} ${e.locks} locked ${e.decoded} decoded ${e.ranges} qualified"
+        if e.candidates.choice() is .Some(f) {
+            text = "$text ${f.count} used ${f.llh.lat/navigation.DEG} ${f.llh.lon/navigation.DEG} ${f.llh.height} m RMS ${f.rms}"
+        }
+        for row in e.rows {
+            if row.reading() is .Some(v) {
+                text = "$text  ${row.prn}:${v.cn0.round().to_i64()}/${v.hz.round().to_i64()}/${row.frames}"
+            }
+        }
+        std.sys.Stdio.write_out("$text\n")?
     }
 }

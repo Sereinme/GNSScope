@@ -1,0 +1,138 @@
+namespace navigation
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Candidate { Raw, Smoothed, Kalman }
+
+@derive(Copy, Eq, std.Json)
+pub struct Candidates {
+    raw: Option<Fix> = .None, smoothed: Option<Fix> = .None, kalman: Option<Fix> = .None,
+    selected: Option<Candidate> = .None,
+}
+
+pub fn Candidates.choice(c: Candidates) -> Option<Fix> {
+    match c.selected { .Some(.Raw) => c.raw, .Some(.Smoothed) => c.smoothed, .Some(.Kalman) => c.kalman, .None => .None }
+}
+
+@derive(Copy)
+priv struct Arc { range: f64, doppler: f64, segment: u64, count: u64 }
+
+// A position/velocity pair per ECEF axis plus clock bias and drift in
+// metres. Keeping each symmetric covariance in three scalars avoids a
+// dense eight-state matrix when the driving noise is independent by axis.
+@derive(Copy)
+priv struct Axis {
+    x: f64 = 0.0, v: f64 = 0.0, xx: f64 = 0.0, xv: f64 = 0.0, vv: f64 = 0.0,
+}
+
+priv fn Axis.update(mut a: Axis, dt: f64, x: f64, v: Option<f64>, var: f64, vvar: f64, q: f64) {
+    if dt <= 0.0 || a.xx <= 0.0 {
+        a = Axis { x, v: v ?? 0.0, xx: var, vv: if v.is_some() { vvar } else { q*1000.0 } }
+        return
+    }
+    a.x += a.v*dt
+    a.xx += dt*(2.0*a.xv+dt*a.vv+q*dt*dt/3.0)
+    a.xv += dt*(a.vv+q*dt*0.5)
+    a.vv += q*dt
+    let s = var+a.xx
+    let dx = x-a.x
+    a.x += a.xx*dx/s
+    a.v += a.xv*dx/s
+    a.vv -= a.xv*a.xv/s
+    a.xv *= var/s
+    a.xx *= var/s
+    if v is .Some(speed) {
+        let d = speed-a.v
+        let noise = vvar+a.vv
+        a.x += a.xv*d/noise
+        a.v += a.vv*d/noise
+        a.xx -= a.xv*a.xv/noise
+        a.xv *= vvar/noise
+        a.vv *= vvar/noise
+    }
+}
+
+pub struct Filter {
+    priv arcs: [Option<Arc>; 64] = [.None; 64], priv axes: [Axis; 4] = [Axis {}; 4],
+    priv last: Option<f64> = .None, seed: Point = Point {},
+}
+
+pub fn Filter.new(seed: Point) -> Filter { Filter { seed } }
+
+priv fn Filter.hatch(mut f: Filter, obs: [Observation], used: u64, lambda: f64, dt: f64, window: u64, mean: bool) -> Vec<Observation> {
+    let result: Vec<Observation> = []
+    let arcs: [Option<Arc>; 64] = [.None; 64]
+    for o in obs {
+        if (used&bit(o.prn)) == 0 { continue }
+        let item = o
+        let count = 1u64
+        if dt > 0.0 && f.arcs[o.prn] is .Some(prev) && prev.segment == o.segment {
+            let hz = if mean { o.doppler } else { (prev.doppler+o.doppler)*0.5 }
+            let prediction = prev.range-hz*lambda*dt
+            if (prediction-o.range).abs() <= 50.0 {
+                count = std.num.min(prev.count+1,window)
+                item.range = prediction+(o.range-prediction)/count.to_f64()
+            }
+        }
+        arcs[o.prn] = .Some(Arc { range: item.range, doppler: o.doppler, count, segment: o.segment })
+        result.push(item)
+    }
+    f.arcs = arcs
+    move result
+}
+
+priv fn Filter.update(mut f: Filter, p: Fix, dt: f64) -> Fix {
+    let pos: [f64; 4] = [p.ecef.x,p.ecef.y,p.ecef.z,p.bias*C]
+    let rates: [Option<f64>; 4] = [.None; 4]
+    let vvar = 1.0f64
+    if p.velocity is .Some(v) {
+        rates = [.Some(v.ecef.x),.Some(v.ecef.y),.Some(v.ecef.z),.Some(v.drift*C)]
+        vvar = (v.rms*v.rms).clamp(0.01,100.0)
+    }
+    let variance = (p.sigma*p.sigma/3.0+p.rms*p.rms).clamp(0.04,1e6)
+    for i in 0..4u64 {
+        let clock = i == 3
+        f.axes[i].update(dt,pos[i],rates[i],variance,vvar,if clock { 400.0 } else { 2.0 })
+    }
+    let out = p
+    out.ecef = Point { x: f.axes[0].x, y: f.axes[1].x, z: f.axes[2].x }
+    out.llh = out.ecef.geodetic()
+    out.bias = f.axes[3].x/C
+    out.sigma = (f.axes[0].xx+f.axes[1].xx+f.axes[2].xx).max(0.0).sqrt()
+    if p.velocity is .Some(v) {
+        out.velocity = .Some(Velocity { ecef: Point { x: f.axes[0].v, y: f.axes[1].v, z: f.axes[2].v }, drift: f.axes[3].v/C, rms: v.rms })
+    }
+    out
+}
+
+pub fn Filter.epoch(mut f: Filter, m: Model, obs: [Observation], elapsed: f64, period: f64,
+    mean: bool, window: u64, kalman: bool) -> (Candidates,Vec<Diagnostic>) {
+    let .Some(fit) = solve(m,obs,f.seed,std.u64.MAX) else {
+        f.last = .None
+        f.arcs = [.None; 64]
+        return (Candidates {},[])
+    }
+    let dt = elapsed-(f.last ?? elapsed)
+    if dt > period+1e-9 || dt <= 0.0 { dt = 0.0 }
+    let p = fit.fix
+    let diagnostics = move fit.diagnostics
+    let bundle = Candidates { raw: .Some(p), selected: .Some(.Raw) }
+    if window > 0 {
+        let smoothed = f.hatch(obs,p.used,C/m.family.rf(),dt,window,mean)
+        if solve(m,smoothed,p.ecef,p.used) is .Some(s) && s.fix.used == p.used && s.fix.rms <= p.rms*2.0+5.0 {
+            bundle.smoothed = .Some(s.fix)
+            bundle.selected = .Some(.Smoothed)
+            diagnostics = move s.diagnostics
+            p = s.fix
+        }
+    }
+    if kalman {
+        let filtered = f.update(p,dt)
+        if filtered.ecef.sub(p.ecef).norm() < (p.sigma*5.0).max(50.0) {
+            bundle.kalman = .Some(filtered)
+            bundle.selected = .Some(.Kalman)
+        } else { f.axes = [Axis {}; 4] }
+    }
+    f.seed = p.ecef
+    f.last = .Some(elapsed)
+    (bundle,move diagnostics)
+}

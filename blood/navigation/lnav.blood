@@ -1,0 +1,137 @@
+namespace navigation
+
+// Non-information bearing D29/D30 close words 2 and 10. A new subframe
+// therefore starts with zero parity history, even after a lost subframe.
+priv fn parity_ok(word: u64) -> bool {
+    let masks: [u64; 6] = [0xbb1f3480,0x5d8f9a40,0xaec7cd00,0x5763e680,0x6bb1f340,0x8b7a89c0]
+    let parity = 0u64
+    for mask in masks { parity = (parity << 1) | ((word&mask).popcount()&1) }
+    parity == (word&63)
+}
+
+pub fn lnav_words(symbols: [u8]) -> Option<Bits> {
+    if symbols.len() != 300 { return .None }
+    let inverted = symbols[0]^1
+    let prev = 0u64
+    let bits = Bits { raw: Vec.with_capacity<u8>(300) }
+    for w in 0..10u64 {
+        let word = prev
+        for j in w*30..w*30+30 { word = (word<<1)|(symbols[j]^inverted).to_u64() }
+        if (prev&1) != 0 { word ^= 0x3fffffc0 }
+        if !parity_ok(word) { return .None }
+        prev = word&3
+        for j in 0..30u64 { bits.raw.push(((word>>(29-j))&1).to_u8()) }
+    }
+    if bits.u(1,8) != 0x8b || bits.u(31,17) >= 100800 || bits.u(50,3) < 1 || bits.u(50,3) > 5 { return .None }
+    .Some(move bits)
+}
+
+pub struct Lnav {
+    priv sum: f64 = 0.0, priv phase: Option<u64> = .None, priv start: u64 = 0,
+    priv warmup: Vec<f64> = [], priv symbols: Vec<u8> = [],
+    priv one: Option<Bits> = .None, priv two: Option<Bits> = .None, priv three: Option<Bits> = .None,
+}
+
+pub fn Lnav.new() -> Lnav { Lnav {} }
+
+priv fn angle32(b: Bits, start: u64) -> f64 { PI*signed(b.join(start,8,start+14,24),32,-31) }
+
+priv fn lnav_orbit(one: Bits, two: Bits, three: Bits, prn: u64) -> Option<Orbit> {
+    let iode = two.u(61,8)
+    if iode != three.u(271,8) || iode != one.u(211,8) { return .None }
+    let e = Orbit {
+        prn, iode, iodc: one.join(83,2,211,8), truncated: true, week: one.u(61,10).to_i64(),
+        tow: (one.u(31,17).to_f64()*6.0-6.0).rem_euclid(WEEK), health: one.u(77,6),
+        tgd: one.s(197,8,-31), toc: one.u(219,16).to_f64()*16.0,
+        af2: one.s(241,8,-55), af1: one.s(249,16,-43), af0: one.s(271,22,-31),
+        crs: two.s(69,16,-5), dn: PI*two.s(91,16,-43), m0: angle32(two,107),
+        cuc: two.s(151,16,-29), ecc: two.join(167,8,181,24).to_f64()/8589934592.0,
+        cus: two.s(211,16,-29), sqrt_a: two.join(227,8,241,24).to_f64()/524288.0,
+        toe: two.u(271,16).to_f64()*16.0, cic: three.s(61,16,-29), node: angle32(three,77),
+        cis: three.s(121,16,-29), i0: angle32(three,137), crc: three.s(181,16,-5),
+        omega: angle32(three,197), node_dot: PI*three.s(241,24,-43), i_dot: PI*three.s(279,14,-43),
+    }
+    if e.valid() { .Some(e) } else { .None }
+}
+
+priv fn Lnav.page(mut d: Lnav, mut b: Broadcast, prn: u64, index: u64, move bits: Bits) {
+    let id = bits.u(50,3)
+    let m = Message { id, anchor: Anchor { index, tow: bits.u(31,17).to_f64()*6.0 } }
+    if id >= 4 { m.page = bits.u(63,6) }
+    if id == 1 { m.week = .Some(bits.u(61,10).to_i64()); m.healthy = .Some(bits.u(77,6) == 0) }
+    b.accept(m,0.001)
+    b.qualified_clock = true
+    match id {
+        1 => d.one = .Some(move bits),
+        2 => d.two = .Some(move bits),
+        3 => d.three = .Some(move bits),
+        4 => if m.page == 56 && bits.u(61,2) == 1 {
+            b.iono = .Some(Iono {
+                alpha: [bits.s(69,8,-30),bits.s(77,8,-27),bits.s(91,8,-24),bits.s(99,8,-24)],
+                beta: [bits.s(107,8,11),bits.s(121,8,14),bits.s(129,8,16),bits.s(137,8,16)],
+            })
+        },
+        _ => {},
+    }
+    if d.one is .Some(a) && d.two is .Some(t) && d.three is .Some(c) { b.orbit = lnav_orbit(a,t,c,prn) }
+}
+
+priv fn Lnav.push(mut d: Lnav, mut b: Broadcast, prn: u64, end: u64, soft: f64) {
+    d.sum += soft
+    if end%20 != (d.phase ?? 0) { return }
+    if end-d.start < 20 { d.sum = 0.0; return }
+    d.symbols.push(if d.sum > 0.0 { 1 } else { 0 })
+    d.sum = 0.0
+    if d.symbols.len() < 300 { return }
+    let pos = d.symbols.len()-300
+    let pattern = 0u64
+    for j in pos..pos+8 { pattern = (pattern<<1)|d.symbols[j].to_u64() }
+    if (pattern == 0x8b || pattern == 0x74) && lnav_words(d.symbols[pos..]) is .Some(bits) {
+        d.page(mut b,prn,end,move bits)
+        d.symbols.clear()
+    } else if pos >= 300 { d.symbols = d.symbols[pos+1..].to_vec() }
+}
+
+// The integration follows a measured code period, not a fixed millisecond
+// of file time. A 20-period transition still contains exactly 20 prompts.
+pub fn Lnav.feed(mut d: Lnav, mut b: Broadcast, prn: u64, end: u64, soft: f64) {
+    if d.phase.is_some() { d.push(mut b,prn,end,soft); return }
+    if d.warmup.is_empty() { d.start = end-1 }
+    d.warmup.push(soft)
+    let n = d.warmup.len()
+    if n < 1200 || n%200 != 0 { return }
+    // Constant data (especially the zero-filled words of a simulator)
+    // carries no phase information. Compare the cancellation loss of each
+    // phase, excluding partial bits, and require several real transitions.
+    let best = std.f64.INFINITY
+    let phase = 0u64
+    let votes = 0u64
+    for offset in 0..20u64 {
+        let loss = 0.0f64
+        let transitions = 0u64
+        let previous = 0.0f64
+        for k in 0..(n/20-1) {
+            let sum = 0.0f64
+            for j in 0..20u64 {
+                let x = d.warmup[offset+20*k+j]
+                sum += x
+                loss += x.abs()
+            }
+            loss -= sum.abs()
+            if previous*sum < 0.0 { transitions += 1 }
+            previous = sum
+        }
+        if loss < best { best = loss; phase = (offset+d.start)%20; votes = transitions }
+    }
+    if votes < 8 {
+        if n == 6000 { d.warmup = d.warmup[2000..].to_vec(); d.start += 2000 }
+        return
+    }
+    d.phase = .Some(phase)
+    for j in 0..d.warmup.len() {
+        let x = d.warmup[j]
+        let i = d.start+1+j
+        d.push(mut b,prn,i,x)
+    }
+    d.warmup.clear()
+}

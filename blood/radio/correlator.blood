@@ -1,0 +1,130 @@
+namespace radio
+
+// Integer sample arms share one replica with guard chips at both ends. A
+// fractional code origin lives in the channel NCO, never in a read buffer.
+pub struct Replica {
+    key: Key, n: u64, chip: f64, margin: u64, priv values: Vec<f64>,
+}
+
+pub fn Replica.new(key: Key, rate: u64) -> Replica {
+    assert key.valid()
+    let wave = key.wave()
+    let n = key.part.ms()*(rate/1000)
+    let chip = n.to_f64()/key.part.chips().to_f64()
+    let margin = std.num.min(n,(chip*3.0).ceil().to_u64()+2)
+    let values = Vec.with_capacity<f64>(n+2*margin)
+    for k in 0..n+2*margin {
+        values.push(wave[((k+n-margin)%n)*wave.len()/n].to_f64())
+    }
+    Replica { key, n, chip, margin, values: move values }
+}
+
+@derive(Copy)
+pub struct Arms {
+    early: IQ = IQ {}, prompt: IQ = IQ {}, late: IQ = IQ {},
+    first: IQ = IQ {}, energy: f64 = 0.0, half_energy: f64 = 0.0,
+}
+
+pub fn Arms.power(a: Arms) -> f64 { a.prompt.power() / a.energy.max(1.0) }
+pub fn Arms.split(a: Arms, seconds: f64) -> f64 {
+    a.prompt.sub(a.first).mul(a.first.conj()).angle() / (std.f64.PI*seconds)
+}
+pub fn IQ.costas(z: IQ) -> f64 {
+    if z.i.abs() < 1e-30 { 0.0 } else { (z.q/z.i).atan() / TAU }
+}
+
+// The second arm follows the nominal start of the code. A positive
+// offset delays the replica. No scratch allocation in the tracking loop.
+pub fn Replica.correlate(r: Replica, input: [IQ], phase: f64, cycles: f64, tap: u64, offset: i64) -> Arms {
+    assert input.len() == r.n && tap+offset.abs().to_u64() <= r.margin
+    let base = (r.margin.to_i64()-offset).to_u64()
+    let code = r.values.view_of()
+    let mixer = phasor(-TAU*phase.fract())
+    let delta = phasor(-TAU*cycles)
+    let arms = Arms {}
+    let half = r.n/2
+    for h in 0..2u64 {
+        let e = IQ {}
+        let p = IQ {}
+        let l = IQ {}
+        let energy = 0.0f64
+        let end = if h == 0 { half } else { r.n }
+        for i in h*half..end {
+            let x = input[i]
+            let sample = x.mul(mixer)
+            mixer = mixer.mul(delta)
+            energy += x.power()
+            e = e.add(sample.scale(code[base+i+tap]))
+            p = p.add(sample.scale(code[base+i]))
+            l = l.add(sample.scale(code[base+i-tap]))
+        }
+        if h == 0 { arms.first = p; arms.half_energy = energy }
+        arms.energy += energy
+        arms.early = arms.early.add(e)
+        arms.prompt = arms.prompt.add(p)
+        arms.late = arms.late.add(l)
+    }
+    arms
+}
+
+pub fn Replica.profile(r: Replica, data: [IQ], phase: f64, cycles: f64, center: i64,
+    radius: f64, step: f64) -> Vec<IQ> {
+    let width = (radius/step).round().to_i64()
+    assert width <= 40 && step > 0.0 && radius <= 2.0
+    let code = r.key.wave()
+    let wiped = Vec.with_capacity<IQ>(r.n)
+    let mixer = phasor(-TAU*phase.fract())
+    let delta = phasor(-TAU*cycles)
+    for sample in data {
+        wiped.push(sample.mul(mixer))
+        mixer = mixer.mul(delta)
+    }
+    let out: Vec<IQ> = []
+    for d in 0..=(2*width).to_u64() {
+        let shift = center.to_f64()+(d.to_i64()-width).to_f64()*step*r.chip
+        let n = r.n.to_f64()
+        let sum = IQ {}
+        for i in 0..r.n {
+            let index = ((i.to_f64()+n-shift)*code.len().to_f64()/n+1e-9).to_u64()%code.len()
+            sum = sum.add(wiped[i].scale(code[index].to_f64()))
+        }
+        out.push(sum)
+    }
+    move out
+}
+
+// Recover the fractional slot discarded by CM acquisition. A prefix sum
+// of the wiped samples turns a 20 ms matched filter into 10,230 subtractions.
+pub fn refine_cm(mut peak: Peak, data: [IQ], rate: u64, intermediate: f64) {
+    let n = rate/50
+    let width = (rate+1022999)/1023000
+    let code = peak.key.code()
+    let delta = phasor(-TAU*(peak.frequency+intermediate)/rate.to_f64())
+    let power = Vec.filled(2*width+1,0.0f64)
+    let prefix = Vec.filled(n+1,IQ {})
+    for period in 0..data.len()/n {
+        let mixer = IQ { i: 1.0 }
+        let sum = IQ {}
+        for i in 0..n {
+            sum = sum.add(data[period*n+i].mul(mixer))
+            prefix[i+1] = sum
+            mixer = mixer.mul(delta)
+        }
+        for j in 0..=2*width {
+            let start = peak.lag+n+j-width
+            let prompt = IQ {}
+            for k in 0..10230u64 {
+                let first = (start+(2*k*n+20459)/20460)%n
+                let last = (start+((2*k+1)*n+20459)/20460)%n
+                let arm = prefix[last].sub(prefix[first])
+                if last < first { arm = arm.add(sum) }
+                prompt = prompt.add(arm.scale(code[k].to_f64()))
+            }
+            power[j] += prompt.power()
+        }
+    }
+    let j = width
+    for k in 0..power.len() { if power[k] > power[j] { j = k } }
+    peak.lag = (peak.lag+n+j-width)%n
+    peak.slice = move power
+}

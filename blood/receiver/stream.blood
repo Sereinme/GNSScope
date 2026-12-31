@@ -1,0 +1,140 @@
+namespace receiver
+
+pub struct Stream {
+    config: Config, total: u64, sample: u64 = 0, next_epoch: u64, channels: Vec<Channel>,
+    priv base: u64 = 0, priv rotate: u64 = 0, priv raw: std.bytes.Bytes, priv scan_after: u64 = 0,
+    priv input: Vec<radio.IQ> = [],
+    priv catalog: navigation.Catalog, priv iono: Option<navigation.Iono> = .None,
+    priv scans: Vec<radio.Peak> = [], priv cells: u64 = 0,
+    priv solver: Solver,
+}
+
+pub fn Stream.new(c: Config) -> Stream needs { std.sys.Fs } fails { Error } {
+    let total = inspect(c)?
+    let channels: Vec<Channel> = []
+    for key in c.keys() { channels.push(Channel { key }) }
+    let catalog = navigation.Catalog {}
+    if !c.nav_file.is_empty() {
+        let bytes = std.sys.Fs.read_regular_bounded(c.nav_file,16777216) catch { _ => fail .Read(c.nav_file.clone()) }
+        let text = bytes.to_str() catch { _ => fail .Invalid("RINEX is not UTF-8") }
+        catalog = navigation.rinex(text)
+        if catalog.records.is_empty() { fail .Invalid("No usable GPS navigation records in RINEX file") }
+    }
+    let iono = catalog.iono
+    let next_epoch = std.num.min(total,c.interval_ms*(c.rate/1000))
+    Stream { config: c.clone(), total, next_epoch, channels: move channels, raw: std.bytes.Bytes.new(), catalog: move catalog, iono, solver: Solver.new(c) }
+}
+
+// Acquisition starts on a sample-clock deadline. Varying the read size or
+// worker count must never move an acquisition window or change its lookahead.
+priv fn Stream.deadline(s: Stream) -> u64 {
+    let due = s.total
+    for ch in s.channels { if ch.tracker.is_none() { due = std.num.min(due,ch.due) } }
+    let ms = s.config.rate/1000
+    std.num.max((due+ms-1)/ms*ms,s.scan_after)+s.config.search_samples()
+}
+
+priv fn Stream.search(mut s: Stream, cancel: std.sync.Atomic<bool>) needs { std.tasks.Tasks } {
+    let n = s.config.search_samples()
+    if s.input.len() < n { return }
+    let start = s.sample-n
+    s.scan_after = start+s.config.rate/1000
+    let selected: Vec<u64> = []
+    let keys: Vec<radio.Key> = []
+    let last = 0u64
+    let count = 0u64
+    let channels = s.channels.len()
+    for j in 0..channels {
+        let i = (s.rotate+j)%channels
+        let ch = s.channels[i]
+        if ch.tracker.is_some() || ch.due > start { continue }
+        if ch.key.prn != last {
+            if count == s.config.budget { s.rotate = i; break }
+            count += 1
+            last = ch.key.prn
+        }
+        selected.push(i)
+        keys.push(ch.key)
+    }
+    if keys.is_empty() { return }
+    let data = s.input[start-s.base..]
+    let peaks = acquire(s.config,start,data,keys,cancel)
+    for j in 0..peaks.len() {
+        if cancel.load(.Relaxed) { break }
+        let p = std.mem.replace(mut peaks[j],radio.Peak { key: keys[j], sample: start })
+        s.channels[selected[j]].seed(s.config,data,p)
+        // Preserve search statistics after exhausting the plot budget.
+        if s.cells+p.grid.len() > 4194304 {
+            p.grid = []; p.slice = []; p.columns = 0; p.rows = 0
+        }
+        s.cells += p.grid.len()
+        s.scans.push(move p)
+    }
+}
+
+priv fn Stream.publish(mut s: Stream) -> Epoch {
+    let e = Epoch { sample: s.sample, total: s.total, peaks: std.mem.take(mut s.scans) }
+    if s.config.spectrum { e.spectrum = power_spectrum(s.input) }
+    for ch in mut s.channels {
+        e.events.append_move(std.mem.take(mut ch.events))
+        if ch.broadcast.iono.is_some() { s.iono = ch.broadcast.iono }
+        if ch.key.part == .Cp {
+            let (pilot,_,_) = ch.component(s.config,s.sample)
+            let index = e.rows.len()-1
+            e.rows[index].pilot = .Some(move pilot)
+        } else {
+            let r = ch.observe(s.config,s.sample,s.catalog)
+            if r.state() == .Locked { e.locks += 1 }
+            if r.status == .Available { e.ranges += 1 }
+            e.decoded += r.frames
+            e.rows.push(move r)
+        }
+    }
+    e.events.sort_by_key(|v| v.sample)
+    if s.config.family != .L1Ca || s.sample%(s.config.interval_ms*(s.config.rate/1000)) == 0 {
+        s.solver.apply(s.config,mut e,s.iono)
+    }
+    move e
+}
+
+// One positional read per block, bounded overlap for windows that straddle
+// block edges. A channel never starts twice at an overlapping sample.
+pub fn Stream.advance(mut s: Stream, fd: std.os.Fd, cancel: std.sync.Atomic<bool>) -> Option<Epoch>
+    needs { std.sys.Fs, std.tasks.Tasks } fails { Error } {
+    if cancel.load(.Relaxed) { fail .Cancelled }
+    if s.sample >= s.total { return .None }
+    let ms = s.config.rate/1000
+    let deadline = s.deadline()
+    let target = std.num.min(s.next_epoch,deadline)
+    // Detect a loss before the next eligible search, even with very short
+    // retry intervals and a large user-selected read batch.
+    let limit = std.num.min(s.config.retry_ms,s.config.cold_ms)*ms+s.config.search_samples()
+    let count = std.num.min(target-s.sample,std.num.min(s.config.chunk_ms*ms,limit))
+    read_block(fd,s.config.layout,s.sample,count,mut s.raw,mut s.input)?
+    s.sample += count
+    if s.sample == deadline { s.search(cancel) }
+    let boundary = s.sample == s.next_epoch
+    let buf = s.input.view_of()
+    let base = s.base
+    let c = s.config
+    if c.parallel_tracking && s.channels.len() > 1 {
+        std.tasks.par_for_chunks_mut(mut s.channels,1) { _, mut group =>
+            group[0].advance(c,buf,base,boundary,cancel)
+        }
+    } else {
+        for channel in mut s.channels { channel.advance(c,buf,base,boundary,cancel) }
+    }
+    if cancel.load(.Relaxed) { fail .Cancelled }
+    let epoch: Option<Epoch> = .None
+    if boundary {
+        s.next_epoch = std.num.min(s.total,s.sample+s.config.interval_ms*ms)
+        epoch = .Some(s.publish())
+    }
+    let carry = std.num.max(s.config.search_samples(),ms*s.config.family.data(1).ms()+2)
+    let keep = std.num.min(carry,s.input.len())
+    let from = s.input.len()-keep
+    s.input.copy_within(0,from,keep)
+    s.input.truncate(keep)
+    s.base = s.sample-keep
+    move epoch
+}

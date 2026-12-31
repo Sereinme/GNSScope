@@ -1,6 +1,6 @@
 namespace radio
 
-@derive(std.Json)
+@derive(Eq, std.Json)
 pub struct Peak {
     key: Key, sample: u64, lag: u64 = 0, frequency: f64 = 0.0,
     ratio: f64 = 0.0, distinct: bool = false, detected: bool = false,
@@ -78,6 +78,7 @@ pub fn Bank.find(b: Bank, key: Key, cancel: std.sync.Atomic<bool>) -> Peak {
     b.plan.transform(work, mut code, false)
     for z in mut code { z.q = -z.q }
     let chip = (period+key.part.chips()-1)/key.part.chips()
+    let strongest = 0.0f64
     for row in 0..rows {
         if cancel.load(.Relaxed) { best.detected = false; return move best }
         let shift = b.shifts[row]
@@ -102,7 +103,13 @@ pub fn Bank.find(b: Bank, key: Key, cancel: std.sync.Atomic<bool>) -> Peak {
         }
         if sum <= 0.0 { continue }
         let ratio = lag_power[peak]*period.to_f64()/sum
-        if ratio <= best.ratio { continue }
+        if key.part == .Ca {
+            if lag_power[peak] <= strongest { continue }
+            strongest = lag_power[peak]
+            let excluded = if period > 5 { 2u64 } else { 0u64 }
+            for j in 0..=2*excluded { sum -= lag_power[(peak+period+j-excluded)%period] }
+            ratio = strongest*(period-2*excluded-1).to_f64()/sum.max(1e-30)
+        } else if ratio <= best.ratio { continue }
         best.ratio = ratio
         best.lag = peak
         best.frequency = best.first_hz + row.to_f64()*b.spec.step

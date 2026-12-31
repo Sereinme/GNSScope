@@ -1,0 +1,114 @@
+namespace receiver
+
+pub struct Solver {
+    priv filter: navigation.Filter, priv anchor: Option<f64> = .None,
+    priv last: bool = false, priv prior: Option<navigation.Point> = .None,
+}
+
+pub fn Solver.new(c: Config) -> Solver {
+    let seed: Option<navigation.Point> = .None
+    if c.approximate.len() == 3 {
+        seed = .Some(navigation.Geodetic { lat: c.approximate[0]*navigation.DEG, lon: c.approximate[1]*navigation.DEG, height: c.approximate[2] }.ecef())
+    }
+    Solver { filter: navigation.Filter.new(seed ?? navigation.Point {}), prior: seed }
+}
+
+priv fn epoch_week(e: navigation.Orbit, tow: f64) -> i64 {
+    let base = if e.truncated || e.bds { e.tow } else { e.toe }
+    navigation.Time { week: e.week, tow: base }.add(navigation.wrap_week(tow-base)).week
+}
+
+priv fn solution_time(mut epoch: Epoch, c: Config, rx: f64, bias: f64) {
+    let tow = (rx-bias).rem_euclid(navigation.WEEK)
+    epoch.tow = .Some(tow)
+    let short: Option<i64> = .None
+    let full: Option<i64> = .None
+    for r in epoch.rows {
+        if !r.used { continue }
+        let .Some(e) = r.orbit else { continue }
+        let w = epoch_week(e,tow)
+        let rem = (w+1024)%1024
+        if (short.is_some() && short != .Some(rem)) || e.week_conflict { epoch.week_conflict = true; return }
+        short = .Some(rem)
+        if !e.truncated {
+            if full.is_some() && full != .Some(w) { epoch.week_conflict = true; return }
+            full = .Some(w)
+        }
+    }
+    if c.family == .L1Ca {
+        epoch.short_week = short
+        if c.reference_week is .Some(ref_week) && short is .Some(n) {
+            let lifted = navigation.resolve_week(n,ref_week)
+            if full.is_some() && lifted != full { epoch.week_conflict = true; return }
+            full = lifted
+        }
+    }
+    if full is .Some(week) {
+        let system = navigation.Time { week, tow }
+        epoch.system = .Some(system)
+        epoch.gps = .Some(system.gps(c.family))
+    }
+}
+
+pub fn Solver.apply(mut s: Solver, c: Config, mut e: Epoch, iono: Option<navigation.Iono>) {
+    let elapsed = e.sample.to_f64()/c.rate.to_f64()
+    let obs: Vec<navigation.Observation> = []
+    let common: Option<f64> = .None
+    let rx = 0.0f64
+    e.ranges = 0
+    for row in mut e.rows {
+        if row.status != .Available { continue }
+        let .Some(orbit) = row.orbit else { continue }
+        let .Some(t) = row.tx else { continue }
+        let .Some(reading) = row.reading() else { continue }
+        let tx = t
+        let sat = orbit.corrected(tx)
+        if s.anchor.is_none() {
+            let travel = if c.family == .L1Ca { 0.075f64 } else { orbit.sqrt_a*orbit.sqrt_a/navigation.C-sat.clock }
+            s.anchor = .Some(tx+travel-elapsed)
+        }
+        rx = ((s.anchor ?? 0.0)+elapsed).rem_euclid(navigation.WEEK)
+        if c.family == .L1Ca && s.prior is .Some(seed) {
+            let offset = navigation.wrap_week(rx-tx)+sat.clock-sat.position.sub(seed).norm()/navigation.C
+            if common is .Some(reference) {
+                let shift = ((offset-reference)*1000.0).round()
+                if shift.abs() <= 2.0 { tx = (tx+0.001*shift).rem_euclid(navigation.WEEK) }
+            } else { common = .Some(offset) }
+        }
+        let segment = if row.pilot is .Some(p) && row.source == .Some(p.key.part) { p.segment } else { row.data.segment }
+        let atmosphere: Option<navigation.Iono> = if c.ionosphere { iono } else { .None }
+        let item = navigation.observation(orbit,tx,rx,reading.cn0,row.doppler ?? reading.hz,segment,reading.phase,atmosphere)
+        if item is .Some(o) {
+            row.range = .Some(o.range)
+            row.tx = .Some(tx)
+            e.ranges += 1
+            obs.push(o)
+        } else { row.status = .Quality }
+    }
+    if s.anchor is .Some(origin) { e.receiver_tow = .Some((origin+elapsed).rem_euclid(navigation.WEEK)) }
+    let cold = c.family == .L1Ca && !s.last && s.prior.is_none()
+    let min_sv = if cold { std.num.max(5u64,c.min_sv) } else { c.min_sv }
+    let model = navigation.Model { family: c.family, time: rx, min_sv, elevation: c.elevation,
+        raim: c.raim, max_residual: c.max_residual, max_velocity_residual: c.max_velocity_residual,
+        troposphere: c.troposphere, dll: c.dll, spacing: c.spacing }
+    let window = if c.hatch { c.hatch_window } else { 0u64 }
+    let (candidates,diagnostics) = s.filter.epoch(model,obs,elapsed,c.interval_ms.to_f64()/1000.0,c.mean_doppler,window,c.kalman)
+    e.candidates = candidates
+    let .Some(fix) = candidates.choice() else {
+        if s.last { e.events.push(Event { kind: .Outage, sample: e.sample }) }
+        s.last = false
+        return
+    }
+    if !s.last { e.events.push(Event { kind: .Fix, sample: e.sample }) }
+    s.last = true
+    for d in diagnostics {
+        let .Some(i) = e.row(d.prn) else { continue }
+        e.rows[i].used = true
+        e.rows[i].residual = .Some(d.residual)
+        e.rows[i].sigma = .Some(d.sigma)
+        e.rows[i].velocity_residual = d.rate_error
+        e.rows[i].az = .Some(d.az)
+        e.rows[i].el = .Some(d.el)
+    }
+    solution_time(mut e,c,rx,fix.bias)
+}

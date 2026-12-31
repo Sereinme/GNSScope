@@ -1,0 +1,72 @@
+namespace navigation
+
+// Four unknowns per fit. Insert rows using Givens rotations so the solver
+// does not square the condition number by forming the normal equations.
+pub struct QR {
+    priv r: [[f64; 5]; 4] = [[0.0; 5]; 4], size: u64 = 0,
+}
+
+pub fn QR.new() -> QR { QR {} }
+
+pub fn QR.insert(mut qr: QR, d: Point, error: f64, sigma: f64) {
+    let w = 1.0/sigma
+    let row: [f64; 5] = [w*d.x,w*d.y,w*d.z,w,w*error]
+    for j in 0..4u64 {
+        let a = qr.r[j][j]
+        let b = row[j]
+        let norm = (a*a+b*b).sqrt()
+        if norm < 1e-20 { continue }
+        let c = a/norm
+        let s = b/norm
+        for k in j..5u64 {
+            let t = qr.r[j][k]
+            qr.r[j][k] = c*t+s*row[k]
+            row[k] = c*row[k]-s*t
+        }
+    }
+    qr.size += 1
+}
+
+@derive(Copy)
+pub struct Increment { xyz: Point, clock: f64 }
+
+pub fn QR.solution(qr: QR) -> Option<Increment> {
+    if qr.size < 4 { return .None }
+    let y: [f64; 4] = [0.0; 4]
+    for j in 0..4u64 {
+        let i = 3-j
+        let t = qr.r[i][4]
+        for k in i+1..4u64 { t -= qr.r[i][k]*y[k] }
+        if qr.r[i][i].abs() < 1e-10 { return .None }
+        y[i] = t/qr.r[i][i]
+        if !y[i].is_finite() { return .None }
+    }
+    .Some(Increment { xyz: Point { x: y[0], y: y[1], z: y[2] }, clock: y[3] })
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct Dilution { gdop: f64, pdop: f64, hdop: f64, vdop: f64, tdop: f64 }
+
+pub fn QR.dilution(qr: QR, g: Geodetic) -> Option<Dilution> {
+    let east = 0.0f64
+    let north = 0.0f64
+    let up = 0.0f64
+    let bias = 0.0f64
+    for column in 0..4u64 {
+        let x: [f64; 4] = [0.0; 4]
+        for j in 0..4u64 {
+            let i = 3-j
+            let t = if column == i { 1.0f64 } else { 0.0f64 }
+            for k in i+1..4u64 { t -= qr.r[i][k]*x[k] }
+            if qr.r[i][i].abs() < 1e-10 { return .None }
+            x[i] = t/qr.r[i][i]
+        }
+        let enu = g.enu(Point { x: x[0], y: x[1], z: x[2] })
+        east += enu.x*enu.x
+        north += enu.y*enu.y
+        up += enu.z*enu.z
+        bias += x[3]*x[3]
+    }
+    let p = east+north+up
+    .Some(Dilution { gdop: (p+bias).sqrt(), pdop: p.sqrt(), hdop: (east+north).sqrt(), vdop: up.sqrt(), tdop: bias.sqrt() })
+}

@@ -55,6 +55,7 @@ pub fn acquire(c: Config, sample: u64, data: [radio.IQ], keys: [radio.Key], canc
         for r in mut results {
             r.period = c.rate/50
             r.lag = (r.lag*c.rate + 511500)/1023000
+            if r.detected && !cancel.load(.Relaxed) { radio.refine_cm(mut r,data[0..c.search_samples()],c.rate,c.intermediate) }
         }
     }
     move results

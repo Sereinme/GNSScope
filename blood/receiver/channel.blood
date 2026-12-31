@@ -1,0 +1,104 @@
+namespace receiver
+
+// Channels are the unit of parallel work. Events accumulate locally and
+// only become visible after all channels reach the same sample watermark.
+pub struct Channel {
+    key: radio.Key, due: u64 = 0, segment: u64 = 0, state: State = .Search,
+    tracker: Option<Loop> = .None, acquired: bool = false, events: Vec<Event> = [],
+    broadcast: navigation.Broadcast = navigation.Broadcast {},
+    lnav: navigation.Lnav = navigation.Lnav.new(),
+}
+
+priv fn Channel.mark(mut ch: Channel, sample: u64, kind: Kind, frequency: Option<f64>) {
+    ch.events.push(Event { sample, kind, key: .Some(ch.key), segment: ch.segment, frequency })
+}
+
+pub fn Channel.seed(mut ch: Channel, c: Config, data: [radio.IQ], p: radio.Peak) {
+    ch.due = p.sample+(if ch.acquired { c.retry_ms } else { c.cold_ms })*(c.rate/1000)
+    let decision = p.sample+c.search_samples()
+    if ch.acquired { ch.state = .Reacquiring; ch.mark(decision,.Search,.None) }
+    if !p.detected { return }
+    ch.segment += 1
+    ch.tracker = .Some(Loop.new(p,c,data))
+    ch.broadcast = navigation.Broadcast {}
+    ch.lnav = navigation.Lnav.new()
+    ch.state = .Trial
+    ch.mark(decision,.Acquired,.Some(p.frequency))
+}
+
+pub fn Channel.advance(mut ch: Channel, c: Config, buf: [radio.IQ], base: u64, publish: bool, cancel: std.sync.Atomic<bool>) {
+    let .Some(t) = ch.tracker.take() else { return }
+    let n = t.replica.n
+    let end = base+buf.len()
+    while t.start()+n <= end {
+        if cancel.load(.Relaxed) { break }
+        let start = t.start()
+        assert start >= base
+        let at = start-base
+        let soft = t.step(c,buf[at..at+n],publish && start+2*n > end)
+        let sample = start+n
+        if t.state != ch.state {
+            if t.state == .Locked {
+                let kind: Kind = if ch.acquired && ch.state == .Trial { .Recovered } else { .Locked }
+                ch.mark(sample,kind,.Some(t.hz))
+                ch.acquired = true
+            } else if t.state == .Weak { ch.mark(sample,.Weak,.Some(t.hz)) }
+            if t.state == .Lost {
+                ch.mark(sample,if ch.state == .Trial { .Rejected } else { .Loss },.Some(t.hz))
+                let retry = sample+c.retry_ms*(c.rate/1000)
+                ch.due = if ch.acquired { retry } else { std.num.max(ch.due,sample+std.num.min(c.retry_ms,c.cold_ms)*(c.rate/1000)) }
+                ch.state = .Lost
+                ch.broadcast = navigation.Broadcast {}
+                return
+            }
+            ch.state = t.state
+        }
+        let previous = ch.broadcast.frames
+        let known = ch.broadcast.orbit.is_some()
+        if ch.key.part == .Ca && t.count > c.sync_start_ms { ch.lnav.feed(mut ch.broadcast,ch.key.prn,t.count,soft) }
+        if ch.broadcast.frames != previous {
+            ch.events.push(Event { sample, kind: .Message, key: .Some(ch.key), segment: ch.segment, message: ch.broadcast.last })
+        }
+        if !known && ch.broadcast.orbit.is_some() { ch.mark(sample,.Orbit,.None) }
+    }
+    ch.tracker = .Some(move t)
+}
+
+pub fn Channel.component(mut ch: Channel, c: Config, sample: u64) -> (Component,Option<f64>,Option<f64>) {
+    let part = Component { key: ch.key, state: ch.state, segment: ch.segment }
+    let .Some(t) = ch.tracker.take() else { return (move part,.None,.None) }
+    let doppler = t.doppler(c.mean_doppler)
+    let dt = (sample.to_f64()-t.next)/c.rate.to_f64()*(1.0+t.hz/c.family.rf())
+    let tx = ch.broadcast.transmit(t.count,ch.key.part.ms().to_f64()/1000.0,dt,60.0)
+    part.reading = t.reading
+    part.profile = std.mem.take(mut t.profile)
+    if !part.profile.is_empty() { part.profile_step = c.profile_step }
+    ch.tracker = .Some(move t)
+    (move part,tx,.Some(doppler))
+}
+
+pub fn Channel.observe(mut ch: Channel, c: Config, sample: u64, catalog: navigation.Catalog) -> Row {
+    let (component,tx,doppler) = ch.component(c,sample)
+    let b = ch.broadcast
+    let prn = ch.key.prn
+    let r = Row { prn, data: move component, doppler, frames: b.frames, message: b.last, health: b.healthy,
+        l1_healthy: b.l1_healthy, orbit: b.orbit, tx }
+    if ch.state != .Locked { return move r }
+    if c.preview { r.status = .Preview; return move r }
+    if c.family == .L5 {
+        if r.health.is_none() { r.status = .AwaitingMt10; return move r }
+        if !c.policy.permits(r.health,r.l1_healthy) {
+            r.status = if c.policy == .L1Reference { .UnhealthyL1Mt10 } else { .UnhealthyMt10 }
+            return move r
+        }
+    } else if r.health == .Some(false) { r.status = .Unhealthy; return move r }
+    let .Some(time) = tx else { r.status = .NoTime; return move r }
+    if r.orbit.is_none() && c.family == .L1Ca && !c.nav_file.is_empty() { r.orbit = catalog.closest(prn,time,c.reference_week) }
+    let .Some(orbit) = r.orbit else { r.status = .MissingOrbit; return move r }
+    if !b.qualified_clock { r.status = .Quality; return move r }
+    if navigation.wrap_week(time-orbit.toe).abs() > 14400.0 { r.status = .Stale; return move r }
+    if r.data.reading is .Some(v) && v.cn0 < c.min_cn0 { r.status = .Quality; return move r }
+    r.status = .Available
+    r.source = .Some(ch.key.part)
+    move r
+}
