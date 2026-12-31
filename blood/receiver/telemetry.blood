@@ -4,7 +4,7 @@ namespace receiver
 pub enum State { Search, Trial, Locked, Weak, Lost, Reacquiring }
 
 @derive(Copy, Eq, Show, std.Json)
-pub enum Status { NoLock, NoTime, AwaitingMt10, UnhealthyMt10, UnhealthyL1Mt10, Unhealthy, MissingOrbit, MissingBias, Stale, Quality, Available, Preview }
+pub enum Status { NoLock, NoTime, AwaitingMt10, UnhealthyMt10, UnhealthyL1Mt10, Unhealthy, MissingOrbit, MissingBias, Stale, Quality, Available, Preview, WeekConflict }
 
 @derive(Copy, Eq, Show, std.Json)
 pub enum Kind { Search, Acquired, Locked, Weak, Loss, Rejected, Recovered, Message, Orbit, Fix, Outage, Excluded }
@@ -68,6 +68,7 @@ pub fn Row.state(r: Row) -> State {
 @derive(Eq, std.Json)
 pub struct Epoch {
     sample: u64, total: u64, rows: Vec<Row> = [], events: Vec<Event> = [], peaks: Vec<radio.Peak> = [],
+    policy: navigation.Policy = .Strict, research_only: bool = false,
     frames: Vec<Frame> = [], symbols: Vec<Symbol> = [],
     spectrum: Vec<f64> = [], locks: u64 = 0, ranges: u64 = 0, decoded: u64 = 0,
     candidates: navigation.Candidates = navigation.Candidates {}, receiver_tow: Option<f64> = .None,

@@ -64,7 +64,7 @@ pub struct Orbit {
     node: f64 = 0.0, node_dot: f64 = 0.0, omega: f64 = 0.0,
     crs: f64 = 0.0, crc: f64 = 0.0, cuc: f64 = 0.0, cus: f64 = 0.0, cis: f64 = 0.0, cic: f64 = 0.0,
     af0: f64 = 0.0, af1: f64 = 0.0, af2: f64 = 0.0, tgd: f64 = 0.0, isc: f64 = 0.0,
-    bds: bool = false, geo: bool = false, week_conflict: bool = false,
+    bds: bool = false, geo: bool = false, week_conflict: bool = false, rinex: bool = false,
 }
 
 pub fn Orbit.valid(e: Orbit) -> bool {

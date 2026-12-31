@@ -31,11 +31,11 @@ priv fn Stream.deadline(s: Stream) -> u64 {
     let due = s.total
     for ch in s.channels { if ch.tracker.is_none() { due = std.num.min(due,ch.due) } }
     let ms = s.config.rate/1000
-    std.num.max((due+ms-1)/ms*ms,s.scan_after)+s.config.search_samples()
+    std.num.max((due+ms-1)/ms*ms,s.scan_after)+s.config.window()
 }
 
 priv fn Stream.search(mut s: Stream, cancel: std.sync.Atomic<bool>) needs { std.tasks.Tasks } {
-    let n = s.config.search_samples()
+    let n = s.config.window()
     if s.input.len() < n { return }
     let start = s.sample-n
     s.scan_after = start+s.config.rate/1000
@@ -59,6 +59,7 @@ priv fn Stream.search(mut s: Stream, cancel: std.sync.Atomic<bool>) needs { std.
     if keys.is_empty() { return }
     let data = s.input[start-s.base..]
     let peaks = acquire(s.config,start,data,keys,cancel)
+    if s.config.family == .L5 { qualify_l5(s.config,data,mut peaks,cancel) }
     for j in 0..peaks.len() {
         if cancel.load(.Relaxed) { break }
         let p = std.mem.replace(mut peaks[j],radio.Peak { key: keys[j], sample: start })
@@ -73,7 +74,8 @@ priv fn Stream.search(mut s: Stream, cancel: std.sync.Atomic<bool>) needs { std.
 }
 
 priv fn Stream.publish(mut s: Stream) -> Epoch {
-    let e = Epoch { sample: s.sample, total: s.total, peaks: std.mem.take(mut s.scans) }
+    let e = Epoch { sample: s.sample, total: s.total, peaks: std.mem.take(mut s.scans),
+        policy: s.config.policy, research_only: s.config.policy != .Strict }
     let iono: [Option<navigation.Iono>; 64] = [.None; 64]
     if s.config.spectrum { e.spectrum = power_spectrum(s.input) }
     for ch in mut s.channels {
@@ -117,7 +119,7 @@ pub fn Stream.advance(mut s: Stream, fd: std.os.Fd, cancel: std.sync.Atomic<bool
     let target = std.num.min(s.next_epoch,deadline)
     // Detect a loss before the next eligible search, even with very short
     // retry intervals and a large user-selected read batch.
-    let limit = std.num.min(s.config.retry_ms,s.config.cold_ms)*ms+s.config.search_samples()
+    let limit = std.num.min(s.config.retry_ms,s.config.cold_ms)*ms+s.config.window()
     let count = std.num.min(target-s.sample,std.num.min(s.config.chunk_ms*ms,limit))
     read_block(fd,s.config.layout,s.sample,count,mut s.raw,mut s.input)?
     s.sample += count
@@ -126,12 +128,13 @@ pub fn Stream.advance(mut s: Stream, fd: std.os.Fd, cancel: std.sync.Atomic<bool
     let buf = s.input.view_of()
     let base = s.base
     let c = s.config
+    let publish_at = s.next_epoch
     if c.parallel_tracking && s.channels.len() > 1 {
         std.tasks.par_for_chunks_mut(mut s.channels,1) { _, mut group =>
-            group[0].advance(c,buf,base,boundary,cancel)
+            group[0].advance(c,buf,base,publish_at,cancel)
         }
     } else {
-        for channel in mut s.channels { channel.advance(c,buf,base,boundary,cancel) }
+        for channel in mut s.channels { channel.advance(c,buf,base,publish_at,cancel) }
     }
     if cancel.load(.Relaxed) { fail .Cancelled }
     let epoch: Option<Epoch> = .None
@@ -139,7 +142,10 @@ pub fn Stream.advance(mut s: Stream, fd: std.os.Fd, cancel: std.sync.Atomic<bool
         s.next_epoch = std.num.min(s.total,s.sample+s.config.interval_ms*ms)
         epoch = .Some(s.publish())
     }
-    let carry = std.num.max(s.config.search_samples(),ms*s.config.family.data(1).ms()+2)
+    let next_scan = s.deadline()-c.window()
+    let overlap = s.sample-std.num.min(next_scan,s.sample)
+    let period = if c.family == .L5 { 20u64 } else { c.family.data(1).ms() }
+    let carry = std.num.max(overlap,ms*period+64)
     let keep = std.num.min(carry,s.input.len())
     let from = s.input.len()-keep
     s.input.copy_within(0,from,keep)

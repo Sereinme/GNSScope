@@ -3,6 +3,7 @@ namespace receiver
 pub struct Solver {
     priv filter: navigation.Filter, priv anchor: Option<f64> = .None,
     priv last: bool = false, priv prior: Option<navigation.Point> = .None,
+    priv anchor_week: Option<i64> = .None,
 }
 
 pub fn Solver.new(c: Config) -> Solver {
@@ -14,7 +15,9 @@ pub fn Solver.new(c: Config) -> Solver {
 }
 
 priv fn epoch_week(e: navigation.Orbit, tow: f64) -> i64 {
-    let base = if e.truncated || e.bds { e.tow } else { e.toe }
+    // CNAV's week is valid at MT10 transmission. Its toe can already
+    // refer to next Sunday. RINEX instead supplies the week of toe.
+    let base = if e.rinex { e.toe } else { e.tow }
     navigation.Time { week: e.week, tow: base }.add(navigation.wrap_week(tow-base)).week
 }
 
@@ -67,7 +70,13 @@ pub fn Solver.apply(mut s: Solver, c: Config, mut e: Epoch, iono: [Option<naviga
             let travel = if c.family == .L1Ca { 0.075f64 } else { orbit.sqrt_a*orbit.sqrt_a/navigation.C-sat.clock }
             s.anchor = .Some(tx+travel-elapsed)
         }
-        rx = ((s.anchor ?? 0.0)+elapsed).rem_euclid(navigation.WEEK)
+        let local = (s.anchor ?? 0.0)+elapsed
+        rx = local.rem_euclid(navigation.WEEK)
+        if c.family != .L1Ca {
+            let week = epoch_week(orbit,rx)-(local/navigation.WEEK).floor().to_i64()
+            if s.anchor_week.is_none() { s.anchor_week = .Some(week) }
+            if s.anchor_week != .Some(week) { row.status = .WeekConflict; continue }
+        }
         if c.family == .L1Ca && s.prior is .Some(seed) {
             let offset = navigation.wrap_week(rx-tx)+sat.clock-sat.position.sub(seed).norm()/navigation.C
             if common is .Some(reference) {
@@ -113,4 +122,14 @@ pub fn Solver.apply(mut s: Solver, c: Config, mut e: Epoch, iono: [Option<naviga
         e.rows[i].troposphere = .Some(d.troposphere)
     }
     solution_time(mut e,c,rx,fix.bias)
+}
+
+test "broadcast week belongs to transmission, RINEX week belongs to toe" {
+    let e = navigation.Orbit { week: 2449, tow: 604776.0, toe: 0.0 }
+    assert epoch_week(e,604794.2) == 2449
+    assert epoch_week(e,6.2) == 2450
+    e.rinex = true
+    e.week = 2450
+    assert epoch_week(e,604794.2) == 2449
+    assert epoch_week(e,6.2) == 2450
 }

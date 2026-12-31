@@ -22,6 +22,10 @@ pub fn Config.search_samples(c: Config) -> u64 {
     (c.dwell_ms+extra)*(c.rate/1000)
 }
 
+pub fn Config.window(c: Config) -> u64 {
+    if c.family == .L5 { 185*(c.rate/1000) } else { c.search_samples() }
+}
+
 // Accumulate L2CM onto the actual CM and CL slots. The lag returned to
 // callers is always expressed in file samples, including a non-zero IF.
 priv fn slots(c: Config, data: [radio.IQ]) -> Vec<radio.IQ> {

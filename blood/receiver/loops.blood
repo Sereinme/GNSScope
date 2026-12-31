@@ -73,13 +73,14 @@ pub struct Loop {
     private_quality: Quality = Quality {}, feedback: Feedback,
     hz_sum: f64 = 0.0, hz_count: u64 = 0,
     tdm: Tdm = Tdm {},
+    fifth: Option<Fifth> = .None,
 }
 
 pub fn Loop.new(peak: radio.Peak, c: Config, samples: [radio.IQ]) -> Loop {
     let replica = radio.Replica.new(peak.key,c.rate)
     let n = replica.n
     let hz = peak.frequency
-    let lag = peak.lag
+    let lag = peak.recovered_lag ?? peak.lag
     let phase = 0.0f64
     let secs = n.to_f64()/c.rate.to_f64()
     let scale = (hz+c.intermediate)/c.rate.to_f64()
@@ -113,7 +114,13 @@ pub fn Loop.new(peak: radio.Peak, c: Config, samples: [radio.IQ]) -> Loop {
         phase = best.prompt.costas()-0.5*fine*secs
         hz += fine
     }
-    Loop { replica: move replica, next: (peak.sample+lag).to_f64(), phase, hz, feedback: Feedback { frequency: hz } }
+    let fifth: Option<Fifth> = .None
+    if peak.key.part == .Q5 {
+        fifth = .Some(Fifth.new(peak,c))
+        if lag == 0 { lag = n }
+        hz = peak.refined ?? hz
+    }
+    Loop { replica: move replica, next: (peak.sample+lag).to_f64(), phase, hz, feedback: Feedback { frequency: hz }, fifth: move fifth }
 }
 
 pub fn Loop.start(l: Loop) -> u64 { l.next.round().max(0.0).to_u64() }

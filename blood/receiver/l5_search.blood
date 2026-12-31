@@ -1,0 +1,264 @@
+namespace receiver
+
+@derive(Copy)
+priv struct Hypothesis { nh: u64, hz: f64, power: f64, coherent: f64 }
+
+// Search the secondary phase and residual frequency jointly. A wrong
+// primary can still correlate with a repeated NH10, so compete with it at
+// every frequency, over exactly the same five 20 ms pilot windows.
+priv fn match_nh(prompts: [radio.IQ], center: f64, mut alternative: f64) -> Option<Hypothesis> {
+    if prompts.len() != 100 { return .None }
+    let total = 0.0f64
+    for z in prompts { total += z.power() }
+    if total <= 0.0 { return .None }
+    let scores: [f64; 20] = [0.0; 20]
+    let best = Hypothesis { nh: 0, hz: center, power: 0.0, coherent: 0.0 }
+    for bin in 0..61u64 {
+        let residual = (bin.to_f64()-30.0)*10.0
+        let rotation = radio.phasor(-radio.TAU*residual*0.001)
+        let power: [f64; 20] = [0.0; 20]
+        let other: [f64; 10] = [0.0; 10]
+        for k in 0..5u64 {
+            let mixer = radio.IQ { i: 1.0 }
+            let z: [radio.IQ; 20] = [radio.IQ {}; 20]
+            for j in 0..20u64 { z[j] = prompts[k*20+j].mul(mixer); mixer = mixer.mul(rotation) }
+            for n in 0..20u64 {
+                let q = radio.IQ {}
+                for j in 0..20u64 { q = q.add(z[j].scale(radio.NH20[(n+j)%20].to_f64())) }
+                power[n] += q.power()
+                if n < 10 {
+                    let i = radio.IQ {}
+                    for j in 0..10u64 { i = i.add(z[j].add(z[j+10]).scale(radio.NH10[(n+j)%10].to_f64())) }
+                    other[n] += i.power()
+                }
+            }
+        }
+        for x in other { alternative = alternative.max(x) }
+        for n in 0..20u64 {
+            scores[n] = scores[n].max(power[n])
+            if power[n] > best.power {
+                best = Hypothesis { nh: n, hz: center+residual, power: power[n], coherent: power[n]/(20.0*total) }
+            }
+        }
+    }
+    if best.power <= 4.0*total { return .None }
+    for n in 0..20u64 { if n != best.nh && best.power <= 1.25*scores[n] { return .None } }
+    .Some(best)
+}
+
+pub fn phase_wins(prompts: [radio.IQ], phase: u64, power: f64) -> bool {
+    for n in 0..20u64 {
+        if n == phase { continue }
+        let sum = radio.IQ {}
+        for j in 0..20u64 { sum = sum.add(prompts[j].scale(radio.NH20[(j+n)%20].to_f64())) }
+        if sum.power() >= power { return false }
+    }
+    true
+}
+
+priv fn verify_q5(c: Config, iq: [radio.IQ], mut peak: radio.Peak, cancel: std.sync.Atomic<bool>) {
+    peak.detected = false
+    let n = c.rate/1000
+    let lag = if peak.lag == 0 { n } else { peak.lag }
+    if iq.len() < lag+121*n { return }
+    let q = radio.Replica.new(peak.key,c.rate)
+    let energy = 0.0f64
+    for z in iq[lag+20*n..lag+120*n] { energy += z.power() }
+    if energy == 0.0 { return }
+    let candidates: Vec<Hypothesis> = []
+    let competitor = 0.0f64
+    for offset in [0.0f64,-500.0,500.0] {
+        if cancel.load(.Relaxed) { return }
+        let hz = peak.frequency+offset
+        let period = n.to_f64()*(1.0-hz/c.family.rf())
+        let step = (c.intermediate+hz)/c.rate.to_f64()
+        let prompts: [radio.IQ; 100] = [radio.IQ {}; 100]
+        for k in 0..100u64 {
+            let at = (lag.to_f64()+period*(k+20).to_f64()).round().to_u64()
+            prompts[k] = q.primary(iq[at..at+n],at.to_f64()*step,step,c.intermediate == 0.0)
+        }
+        if match_nh(prompts,hz,mut competitor) is .Some(v) { candidates.push(v) }
+    }
+    if candidates.is_empty() { return }
+    let best = candidates[0]
+    for v in candidates { if v.power > best.power { best = v } }
+    let floor = (c.min_power*energy).max(competitor)
+    if best.power <= floor { return }
+    // A half-kHz carrier alias can imitate an offset of ten NH chips.
+    // Prefer the bin that explains more of its own coherent energy.
+    for v in candidates {
+        if v.power > floor && (v.nh.to_i64()-best.nh.to_i64()).abs() == 10 &&
+            ((v.hz-best.hz).abs()-500.0).abs() <= 10.0 && v.coherent > best.coherent { best = v }
+    }
+    peak.refined = .Some(best.hz)
+    peak.secondary = .Some(best.nh)
+    peak.detected = true
+}
+
+priv fn confirm(c: Config, iq: [radio.IQ], mut peaks: Vec<radio.Peak>, cancel: std.sync.Atomic<bool>) needs { std.tasks.Tasks } {
+    if c.parallel && peaks.len() > 1 {
+        std.tasks.par_for_chunks_mut(mut peaks,1) { _, mut group =>
+            if group[0].detected { verify_q5(c,iq,mut group[0],cancel) }
+        }
+    } else {
+        for peak in mut peaks { if peak.detected { verify_q5(c,iq,mut peak,cancel) } }
+    }
+}
+
+// Estimate both complex component amplitudes on each primary period. On a
+// clipped first or last period the two replicas need not be orthogonal.
+// Subtraction is confined to a scratch buffer and cannot steer a running loop.
+priv fn project_out(c: Config, mut data: [radio.IQ], source: radio.Peak, offset: u64) {
+    let .Some(hz) = source.refined else { return }
+    let n = c.rate/1000
+    let pilot = source.key.code()
+    let bits = radio.Key { part: .I5, prn: source.key.prn }.code()
+    let period = n.to_f64()*(1.0-hz/c.family.rf())
+    let step = radio.phasor(radio.TAU*(hz+c.intermediate)/c.rate.to_f64())
+    let q = Vec.filled(n,radio.IQ {})
+    let i = Vec.filled(n,radio.IQ {})
+    let z = radio.IQ { i: 1.0 }
+    for k in 0..n {
+        let j = k*10230/n
+        q[k] = z.scale(pilot[j].to_f64())
+        i[k] = z.scale(bits[j].to_f64())
+        z = z.mul(step)
+    }
+    let origin = source.lag.to_f64()-period+offset.to_f64()*(period-n.to_f64())
+    while origin.round() < data.len().to_f64() {
+        let start = origin.round().to_i64()
+        origin += period
+        let skip = std.num.max(0i64,-start).to_u64()
+        let at = std.num.max(0i64,start).to_u64()
+        if skip >= n { continue }
+        let count = std.num.min(n-skip,data.len()-at)
+        let x = radio.IQ {}
+        let y = radio.IQ {}
+        let cross = 0.0f64
+        for k in 0..count {
+            let a = q[skip+k].conj()
+            let b = i[skip+k]
+            x = x.add(data[at+k].mul(a))
+            y = y.add(data[at+k].mul(b.conj()))
+            cross += a.mul(b).i
+        }
+        let length = count.to_f64()
+        let det = length*length-cross*cross
+        if det <= 1e-9*length*length { continue }
+        let ax = x.scale(length).sub(y.scale(cross)).scale(1.0/det)
+        let ay = y.scale(length).sub(x.scale(cross)).scale(1.0/det)
+        for k in 0..count { data[at+k] = data[at+k].sub(q[skip+k].mul(ax).add(i[skip+k].mul(ay))) }
+    }
+}
+
+priv fn independent(c: Config, data: [radio.IQ], candidate: radio.Peak) -> bool {
+    let .Some(hz) = candidate.refined else { return false }
+    let .Some(phase) = candidate.secondary else { return false }
+    let n = c.rate/1000
+    let lag = if candidate.lag == 0 { n } else { candidate.lag }
+    let code = radio.Replica.new(candidate.key,c.rate)
+    let period = n.to_f64()*(1.0-hz/c.family.rf())
+    let freq = (c.intermediate+hz)/c.rate.to_f64()
+    let nh = (phase+3)%20
+    for block in 0..3u64 {
+        let power = 0.0f64
+        let coherent = radio.IQ {}
+        let prompts: [radio.IQ; 20] = [radio.IQ {}; 20]
+        for j in 0..20u64 {
+            let at = (lag.to_f64()+(123+20*block+j).to_f64()*period).round().to_u64()-120*n
+            if at+n > data.len() { return false }
+            let samples = data[at..at+n]
+            for x in samples { power += x.power() }
+            prompts[j] = code.primary(samples,at.to_f64()*freq,freq,c.intermediate == 0.0)
+            coherent = coherent.add(prompts[j].scale(radio.NH20[(nh+j)%20].to_f64()))
+        }
+        if coherent.power() <= power*c.min_power.max(6.0) || !phase_wins(prompts,nh,coherent.power()) { return false }
+    }
+    true
+}
+
+pub fn qualify_l5(c: Config, iq: [radio.IQ], mut peaks: Vec<radio.Peak>, cancel: std.sync.Atomic<bool>) needs { std.tasks.Tasks } {
+    if peaks.is_empty() { return }
+    let keys: Vec<radio.Key> = []
+    let pending: [bool; 33] = [false; 33]
+    for p in peaks { pending[p.key.prn] = true }
+    // The selection limits lock attempts. Always measure the power of
+    // unselected codes as well, including on a single-channel retry.
+    let minimal = Config { grid_width: 0, ..c.clone() }
+    for prn in 1..=32u64 { if !pending[prn] { keys.push(radio.Key { part: .Q5, prn }) } }
+    let requested = peaks.len()
+    let sample = peaks[0].sample
+    if !keys.is_empty() { peaks.append_move(acquire(minimal,sample,iq,keys,cancel)) }
+    let strong = 0u64
+    for j in 1..peaks.len() { if peaks[j].ratio > peaks[strong].ratio { strong = j } }
+    let floor = c.threshold.max(0.01*peaks[strong].ratio)
+    let retry = false
+    for p in mut peaks {
+        p.detected = p.ratio >= floor && (pending[p.key.prn] || floor > c.threshold)
+        if pending[p.key.prn] && p.ratio < floor { retry = true }
+    }
+    confirm(c,iq,mut peaks,cancel)
+    if retry && floor > c.threshold && peaks[strong].detected && !cancel.load(.Relaxed) {
+        recover(c,iq,mut peaks,requested,strong,cancel)
+    }
+    peaks.truncate(requested)
+}
+
+priv fn recover(c: Config, iq: [radio.IQ], mut peaks: Vec<radio.Peak>, requested: u64, strong: u64,
+    cancel: std.sync.Atomic<bool>) needs { std.tasks.Tasks } {
+    let ms = c.rate/1000
+    if iq.len() < 185*ms { return }
+    let residual = iq[0..122*ms].to_vec()
+    project_out(c,mut residual,peaks[strong],0)
+    let before = 0.0f64
+    let after = 0.0f64
+    for j in 0..c.dwell_ms*ms { before += iq[j].power(); after += residual[j].power() }
+    if after*(20*ms).to_f64() < before || cancel.load(.Relaxed) { return }
+    let keys: Vec<radio.Key> = []
+    for peak in peaks { keys.push(peak.key) }
+    let candidates = acquire(Config { grid_width: 0, ..c.clone() },peaks[0].sample,residual,keys,cancel)
+    if candidates.len() != peaks.len() { return }
+    let floor = c.threshold
+    for p in candidates { floor = floor.max(p.ratio*0.01) }
+    candidates.truncate(requested)
+    for j in 0..requested {
+        candidates[j].detected = peaks[j].ratio < peaks[strong].ratio*0.01 && candidates[j].ratio >= floor
+    }
+    confirm(c,residual,mut candidates,cancel)
+    let original = iq[120*ms..185*ms]
+    for j in 0..requested {
+        let p = candidates[j]
+        if cancel.load(.Relaxed) { return }
+        if !p.detected || !independent(c,original,p) { continue }
+        let projected: Vec<radio.IQ> = []
+        for reference in peaks {
+            if reference.refined is .Some(f) && (f-(p.refined ?? f)).abs() <= 50.0 {
+                if projected.is_empty() { projected = original.to_vec() }
+                project_out(c,mut projected,reference,120)
+            }
+        }
+        if !projected.is_empty() && !independent(c,projected,p) { continue }
+        peaks[j].cancelled_source = .Some(peaks[strong].key.prn)
+        peaks[j].recovered_lag = .Some(p.lag)
+        peaks[j].recovered_ratio = .Some(p.ratio)
+        peaks[j].refined = p.refined
+        peaks[j].secondary = p.secondary
+        peaks[j].detected = true
+    }
+}
+
+test "NH20 searches all phases and rejects a repeated NH10 or absent signal" {
+    let z: [radio.IQ; 100] = [radio.IQ {}; 100]
+    let other = 0.0f64
+    assert match_nh(z,0.0,mut other).is_none()
+    for n in 0..20u64 {
+        for j in 0..100u64 { z[j] = radio.phasor(0.08*radio.TAU*j.to_f64()).scale(-radio.NH20[(j+n)%20].to_f64()) }
+        other = 0.0
+        let pilot = match_nh(z,0.0,mut other)
+        assert pilot.is_some()
+        if pilot is .Some(v) { assert v.nh == n && v.hz == 80.0 && v.power > other }
+        for j in 0..100u64 { z[j] = radio.phasor(-0.12*radio.TAU*j.to_f64()).scale(radio.NH10[(j+n)%10].to_f64()) }
+        other = 0.0
+        if match_nh(z,0.0,mut other) is .Some(wrong) { assert wrong.power <= other }
+    }
+}

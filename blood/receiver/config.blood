@@ -40,7 +40,7 @@ pub fn defaults(f: radio.Family) -> Config {
         .L2C => Config { step_hz: 25.0, dwell_ms: 40, threshold: 15.0, dll: 0.09, pll: 0.52,
             spacing: 0.05, cold_ms: 11520, retry_ms: 320, confirm: 3, loss: 1, min_lock: 0.6, cn0_window: 1, alpha: 0.06, chunk_ms: 80, ..base },
         .L5 => Config { rate: 30690000, step_hz: 500.0, dwell_ms: 12, threshold: 3.4, dll: 0.32, pll: 0.32,
-            spacing: 1.0/3.0, cold_ms: 5000, retry_ms: 1000, confirm: 5, min_lock: 0.3, cn0_window: 1, profile_step: 1.0/3.0, ..base },
+            spacing: 1.0/3.0, cold_ms: 5000, retry_ms: 1000, confirm: 5, min_lock: 0.3, cn0_window: 1, profile_step: 1.0/3.0, chunk_ms: 80, ..base },
     }
 }
 
@@ -61,6 +61,7 @@ pub fn Config.validation(c: Config) -> str {
     if !(c.elevation >= -10.0 && c.elevation <= 90.0 && c.max_velocity_residual > 0.0 && c.max_residual > 0.0 && c.min_power >= 0.0 && c.tracking_cn0 >= 0.0 && c.tracking_cn0 <= 65.0) { return "Invalid quality thresholds" }
     if c.policy != .Strict && c.family != .L5 { return "Health policy applies only to L5" }
     if c.family == .L2C && (c.spacing >= 0.5 || c.confirm < 3 || c.confirm > 7 || c.loss != 1 || c.min_lock < 0.6) { return "Invalid CM tap spacing, coherence or lock thresholds" }
+    if c.family == .L5 && (c.confirm != 5 || c.loss > 3 || c.min_lock < 0.3 || c.spacing > 0.667) { return "Invalid Q5 tap spacing, coherence or lock thresholds" }
     if c.preview && (c.family != .L2C || c.prns.len() != 1 || c.rate != 10230000 || c.intermediate != 0.0 || c.layout != .IQ8) { return "CM preview requires one PRN and Int8 IQ at 10.23 Msps, zero IF" }
     if c.family != .L1Ca && (!c.nav_file.is_empty() || !c.approximate.is_empty()) { return "External assistance is limited to L1 C/A" }
     if c.approximate.len() != 0 && c.approximate.len() != 3 { return "Approximate position needs latitude, longitude and altitude" }

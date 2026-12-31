@@ -47,7 +47,7 @@ priv fn read_record(rows: [str], modern: bool) -> Option<Orbit> {
     let week = values[21]
     if week < 0.0 || week > 65535.0 || values[3] < 0.0 || values[24] < 0.0 || values[26] < 0.0 { return .None }
     let e = Orbit {
-        prn, week: week.to_i64(), toc, toe: values[11], tow: values[27],
+        prn, week: week.to_i64(), toc, toe: values[11], tow: values[27], rinex: true,
         week_conflict: week.fract() != 0.0 || ((week-(elapsed/604800).to_f64())*WEEK+values[11]-toc).abs() >= WEEK/2.0,
         af0: values[0], af1: values[1], af2: values[2], iode: values[3].to_u64(),
         crs: values[4], dn: values[5], m0: values[6], cuc: values[7], ecc: values[8], cus: values[9],

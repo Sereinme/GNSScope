@@ -67,6 +67,75 @@ pub fn Replica.correlate(r: Replica, input: [IQ], phase: f64, cycles: f64, tap: 
     arms
 }
 
+// Simultaneous Q5 and I5. Use the same oscillator and window for both
+// components. On the native zero-IF grid one phasor covers three samples.
+// The generic path retains the exact mixer for real or complex IF.
+pub fn Replica.dual(q: Replica, i5: Replica, input: [IQ], phase: f64, cycles: f64, tap: u64, native: bool) -> (Arms,IQ) {
+    assert q.n == input.len() && i5.n == q.n && tap <= q.margin
+    let a = Arms {}
+    let b = IQ {}
+    let values = q.values.view_of()
+    let code = i5.values.view_of()
+    let m = q.margin
+    let mixer = phasor(-TAU*phase.fract())
+    if native && q.n == 30690 && (tap == 1 || tap == 2) {
+        let step = phasor(-3.0*TAU*cycles)
+        mixer = mixer.mul(phasor(-TAU*cycles))
+        for j in 0..10230u64 {
+            let k = j*3
+            let x = input[k]
+            let y = input[k+1]
+            let z = input[k+2]
+            let sum = x.add(y).add(z)
+            let early = if tap == 1 { z } else { y.add(z) }
+            let late = if tap == 1 { x } else { x.add(y) }
+            let sign = values[m+k]
+            let prompt = sum.scale(sign)
+            a.early = a.early.add(prompt.add(early.scale(values[m+k+3]-sign)).mul(mixer))
+            a.late = a.late.add(prompt.add(late.scale(values[m+k-1]-sign)).mul(mixer))
+            a.prompt = a.prompt.add(prompt.mul(mixer))
+            b = b.add(sum.scale(code[m+k]).mul(mixer))
+            a.energy += x.power()+y.power()+z.power()
+            mixer = mixer.mul(step)
+        }
+    } else {
+        let step = phasor(-TAU*cycles)
+        for k in 0..q.n {
+            let x = input[k].mul(mixer)
+            a.early = a.early.add(x.scale(values[m+k+tap]))
+            a.late = a.late.add(x.scale(values[m+k-tap]))
+            a.prompt = a.prompt.add(x.scale(values[m+k]))
+            b = b.add(x.scale(code[m+k]))
+            a.energy += input[k].power()
+            mixer = mixer.mul(step)
+        }
+    }
+    (a,b)
+}
+
+pub fn Replica.primary(r: Replica, input: [IQ], phase: f64, cycles: f64, native: bool) -> IQ {
+    assert r.n == input.len()
+    let values = r.values.view_of()
+    let mixer = phasor(-TAU*phase.fract())
+    let sum = IQ {}
+    if native && r.n == 30690 {
+        let step = phasor(-3.0*TAU*cycles)
+        mixer = mixer.mul(phasor(-TAU*cycles))
+        for j in 0..10230u64 {
+            let k = j*3
+            sum = sum.add(input[k].add(input[k+1]).add(input[k+2]).scale(values[r.margin+k]).mul(mixer))
+            mixer = mixer.mul(step)
+        }
+    } else {
+        let step = phasor(-TAU*cycles)
+        for k in 0..r.n {
+            sum = sum.add(input[k].scale(values[r.margin+k]).mul(mixer))
+            mixer = mixer.mul(step)
+        }
+    }
+    sum
+}
+
 pub fn Replica.profile(r: Replica, data: [IQ], phase: f64, cycles: f64, center: i64,
     radius: f64, step: f64) -> Vec<IQ> {
     let width = (radius/step).round().to_i64()
