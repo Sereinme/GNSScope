@@ -13,6 +13,7 @@ pub struct Channel {
     cnav2: Option<navigation.Cnav2> = .None,
     trace: PilotTrace = PilotTrace {}, searches: u64 = 0, guided: u64 = 0,
     symbols: Vec<Symbol> = [], frames: Vec<Frame> = [], origins: Vec<f64> = [],
+    priv provisional: Vec<Symbol> = [], priv last_cm: Option<Symbol> = .None, priv past_frames: u64 = 0,
     symbol_count: u64 = 0, frame_origin: Option<f64> = .None,
     decision: u64 = 0,
 }
@@ -34,11 +35,11 @@ priv fn Channel.slot(ch: Channel, c: Config, earliest: u64) -> u64 {
 pub fn Channel.seed(mut ch: Channel, c: Config, data: [radio.IQ], p: radio.Peak) {
     ch.searches += 1
     ch.due = ch.slot(c,p.sample+(if ch.acquired { c.retry_ms } else { c.cold_ms })*(c.rate/1000))
-    let decision = p.sample+c.window()
+    let decision = p.sample+data.len()
     if ch.acquired { ch.state = .Reacquiring; ch.mark(decision,.Search,.None) }
     if !p.detected { return }
     // A rejected candidate never established a continuous tracking arc.
-    ch.segment = if c.component_bank() { ch.confirmed+1 } else { ch.segment+1 }
+    ch.segment = if c.component_bank() || c.family == .L2C { ch.confirmed+1 } else { ch.segment+1 }
     ch.tracker = .Some(Loop.new(p,c,data))
     ch.broadcast = navigation.Broadcast {}
     ch.lnav = navigation.Lnav.new()
@@ -46,6 +47,8 @@ pub fn Channel.seed(mut ch: Channel, c: Config, data: [radio.IQ], p: radio.Peak)
     if c.family == .B1I { ch.b1 = .Some(navigation.Beidou.new()) }
     if ch.key.part == .Cd { ch.cnav2 = .Some(navigation.Cnav2.new()) }
     ch.origins.clear()
+    ch.provisional.clear()
+    ch.last_cm = .None
     ch.symbol_count = 0
     ch.frame_origin = .None
     ch.state = .Trial
@@ -55,12 +58,18 @@ pub fn Channel.seed(mut ch: Channel, c: Config, data: [radio.IQ], p: radio.Peak)
 
 pub fn Channel.symbol(mut ch: Channel, c: Config, origin: f64, end: u64, index: u64, soft: f64) {
     let key = radio.Key { part: c.family.data(ch.key.prn), prn: ch.key.prn }
+    ch.emit(c,Symbol { key, segment: ch.segment, origin, index, soft },end)
+}
+
+priv fn Channel.emit(mut ch: Channel, c: Config, s: Symbol, end: u64) {
+    let key = s.key
     let previous = ch.broadcast.frames
     let slot = ch.symbol_count%600
-    if ch.origins.len() == 600 { ch.origins[slot] = origin } else { ch.origins.push(origin) }
+    if ch.origins.len() == 600 { ch.origins[slot] = s.origin } else { ch.origins.push(s.origin) }
     ch.symbol_count += 1
-    ch.symbols.push(Symbol { key, segment: ch.segment, origin, index, soft })
-    ch.cnav.feed(mut ch.broadcast,key.prn,index,soft,c.family == .L5,c.policy)
+    ch.symbols.push(s)
+    if s.cm.is_some() { ch.last_cm = .Some(s) }
+    ch.cnav.feed(mut ch.broadcast,key.prn,s.index,s.soft,c.family == .L5,c.policy)
     if ch.broadcast.frames != previous && ch.broadcast.last is .Some(m) && ch.origins.len() == 600 {
         let start = ch.origins[ch.symbol_count%600]
         ch.frame_origin = .Some(start)
@@ -104,6 +113,14 @@ pub fn Channel.advance(mut ch: Channel, c: Config, buf: [radio.IQ], base: u64, d
                 ch.mark(ready,if ch.state == .Trial { .Rejected } else { .Loss },.Some(t.hz))
                 let retry = ready+c.retry_ms*(c.rate/1000)
                 ch.due = if c.component_bank() { ch.slot(c,ready) } else if ch.acquired { retry } else { std.num.max(ch.due,sample+std.num.min(c.retry_ms,c.cold_ms)*(c.rate/1000)) }
+                if c.cm_clock() {
+                    let stride = 160*(c.rate/1000)
+                    ch.due = (start/stride+1)*stride
+                }
+                ch.provisional.clear()
+                ch.last_cm = .None
+                ch.past_frames += ch.broadcast.frames
+                ch.frame_origin = .None
                 ch.state = .Lost
                 ch.broadcast = navigation.Broadcast {}
                 return
@@ -122,7 +139,21 @@ pub fn Channel.advance(mut ch: Channel, c: Config, buf: [radio.IQ], base: u64, d
                 ch.frames.push(Frame { key: ch.key, segment: ch.segment, origin: ch.lnav.origin, end: sample, message: m, bits: bit_string(ch.lnav.raw) })
             }
         }
-        if ch.key.part == .Cm && !c.preview && t.reading is .Some(v) { ch.symbol(c,v.origin,sample,t.count,soft) }
+        if ch.key.part == .Cm && !c.preview && t.reading is .Some(v) {
+            let cm = CmQuality { hz: v.hz, cn0: v.cn0, ratio: t.tdm.ratio, jitter: v.jitter, cl: t.tdm.carrier }
+            let symbol = Symbol { key: ch.key, origin: v.origin, index: t.count, segment: ch.segment, soft, cm: .Some(cm) }
+            if t.state == .Trial {
+                ch.provisional.push(symbol)
+            } else {
+                // Only confirmed segments contribute symbols. Replay the first
+                // observations in order once the confirmation window closes.
+                if !ch.provisional.is_empty() {
+                    let pending = std.mem.take(mut ch.provisional)
+                    for item in pending { ch.emit(c,item,sample) }
+                }
+                ch.emit(c,symbol,sample)
+            }
+        }
         if c.family == .B1I && (t.state == .Locked || t.state == .Weak) && t.reading is .Some(v) && ch.b1.take() is .Some(d) {
             d.feed(mut ch.broadcast,ch.key,t.count,v.origin,v.secondary,if t.state == .Weak { 0.0 } else { soft })
             if ch.broadcast.frames != previous && ch.broadcast.last is .Some(m) {
@@ -172,7 +203,7 @@ pub fn Channel.observe(mut ch: Channel, c: Config, sample: u64, catalog: navigat
     let (component,tx,doppler) = ch.component(c,sample)
     let b = ch.broadcast
     let prn = ch.key.prn
-    let r = Row { prn, data: move component, doppler, frames: b.frames, message: b.last, health: b.healthy,
+    let r = Row { prn, data: move component, doppler, frames: ch.past_frames+b.frames, message: b.last, health: b.healthy, cm: ch.last_cm,
         symbols: ch.symbol_count, frame_origin: ch.frame_origin, week: b.week, l1_healthy: b.l1_healthy, orbit: b.orbit, tx, ura: b.ura }
     if c.family == .L5 {
         let data = Component { key: radio.Key { part: .I5, prn }, state: ch.state, segment: ch.segment }

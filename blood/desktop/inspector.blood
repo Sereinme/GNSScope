@@ -135,7 +135,17 @@ priv fn inspect_epoch(mut v: ui.View<Msg>, k: Ink, run: library.Run, e: receiver
             pair(mut v,k,k.t("Doppler","多普勒"),"${fmt(d.hz,2)} Hz")
             if d.fields().dll { pair(mut v,k,"DLL","${fmt(d.error,4)} chip") }
             if d.fields().pll { pair(mut v,k,"PLL","${fmt(d.pll,4)} cyc") }
-            if f == .L2C { pair(mut v,k,"CL",show_val(row.cl_phase())) }
+            if f == .L2C {
+                pair(mut v,k,"CL",show_val(row.cl_phase()))
+                if row.cm is .Some(symbol) && symbol.cm is .Some(q) {
+                    pair(mut v,k,k.t("CM jitter","CM 抖动"),"${fmt(q.jitter,6)} chip")
+                    if q.cl is .Some(t) {
+                        pair(mut v,k,k.t("CL cycles","CL 相对周数"),fmt(t.cycles,5))
+                        pair(mut v,k,k.t("CL split","CL 分段频率"),"${fmt(t.split_hz,3)} Hz")
+                        pair(mut v,k,k.t("CL origin","CL 起点采样"),fmt(t.origin_sample,2))
+                    }
+                }
+            }
             else { pair(mut v,k,k.t("Secondary code","二级码"),show_val(d.secondary)) }
         }
         pair(mut v,k,k.t("Health","健康"),health(k,row.health))

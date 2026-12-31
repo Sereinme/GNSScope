@@ -23,7 +23,13 @@ pub fn Config.search_samples(c: Config) -> u64 {
 }
 
 pub fn Config.window(c: Config) -> u64 {
-    if c.family == .L5 { 185*(c.rate/1000) } else { c.search_samples() }
+    if c.family == .L5 { 185*(c.rate/1000) } else if c.family == .L2C && !c.preview { 80*(c.rate/1000) } else { c.search_samples() }
+}
+
+// CM scans share a 160 ms clock. The retry interval throttles repeated
+// misses, not the first search after a verified arc has ended.
+pub fn Config.cm_clock(c: Config) -> bool {
+    c.family == .L2C && !c.preview && c.retry_ms%160 == 0 && c.cold_ms%160 == 0
 }
 
 // Accumulate L2CM onto the actual CM and CL slots. The lag returned to
@@ -56,10 +62,16 @@ pub fn acquire(c: Config, sample: u64, data: [radio.IQ], keys: [radio.Key], canc
     let bank = if l2 { spec.prepare(slots(c,data)) } else { spec.prepare(data) }
     let results = bank.scan(keys,c.parallel,cancel)
     if l2 {
+        let aligned = !c.preview && data.len() >= c.rate/25
+        let prefix: Vec<radio.IQ> = []
         for r in mut results {
             r.period = c.rate/50
             r.lag = (r.lag*c.rate + 511500)/1023000
-            if r.detected && !cancel.load(.Relaxed) { radio.refine_cm(mut r,data[0..c.search_samples()],c.rate,c.intermediate) }
+            if !r.detected || cancel.load(.Relaxed) { continue }
+            if aligned {
+                if prefix.is_empty() { cm_prefix(data,c.intermediate,c.rate,mut prefix) }
+                align_cm(mut r,prefix,c.rate)
+            } else { radio.refine_cm(mut r,data[0..c.search_samples()],c.rate,c.intermediate) }
         }
     }
     move results
@@ -67,8 +79,8 @@ pub fn acquire(c: Config, sample: u64, data: [radio.IQ], keys: [radio.Key], canc
 
 pub fn scan(c: Config) -> Vec<radio.Peak> needs { std.sys.Fs, std.tasks.Tasks } fails { Error } {
     let count = inspect(c)?
-    let n = c.search_samples()
-    if count < n { fail .Invalid("Recording shorter than acquisition window") }
+    if count < c.search_samples() { fail .Invalid("Recording shorter than acquisition window") }
+    let n = if c.family == .L2C { std.num.min(count,c.window()) } else { c.search_samples() }
     if c.example == .Some(.Demo) { fail .Invalid("Use --receive for the time-varying demonstration") }
     let fd = c.open_input()?
     defer close_input(move fd)

@@ -28,18 +28,27 @@ pub fn Stream.new(c: Config, environment_nav: str) -> Stream needs { std.sys.Fs 
 
 // Acquisition starts on a sample-clock deadline. Varying the read size or
 // worker count must never move an acquisition window or change its lookahead.
-priv fn Stream.deadline(s: Stream) -> u64 {
+priv fn Stream.next_scan(s: Stream) -> u64 {
     let due = s.total
     for ch in s.channels { if ch.tracker.is_none() { due = std.num.min(due,ch.due) } }
     let ms = s.config.rate/1000
-    if s.config.component_bank() { return std.num.max(due,s.scan_after)+s.config.window() }
-    std.num.max((due+ms-1)/ms*ms,s.scan_after)+s.config.window()
+    let quantum = if s.config.component_bank() { 1u64 } else if s.config.cm_clock() { ms*160 } else { ms }
+    (std.num.max(due,s.scan_after)+quantum-1)/quantum*quantum
+}
+
+priv fn Stream.deadline(s: Stream) -> u64 {
+    let start = s.next_scan()
+    let end = start+s.config.window()
+    if end > s.total && s.config.family == .L2C && !s.config.preview && start+s.config.search_samples() <= s.total {
+        return s.total
+    }
+    end
 }
 
 priv fn Stream.search(mut s: Stream, end: u64, cancel: std.sync.Atomic<bool>) needs { std.tasks.Tasks } {
-    let n = s.config.window()
+    let start = s.next_scan()
+    let n = end-start
     if s.input.len() < n { return }
-    let start = end-n
     s.scan_after = start+(if s.config.component_bank() { 1u64 } else { s.config.rate/1000 })
     let selected: Vec<u64> = []
     let keys: Vec<radio.Key> = []
@@ -210,7 +219,7 @@ pub fn Stream.advance(mut s: Stream, fd: Option<std.os.Fd>, cancel: std.sync.Ato
         epoch = .Some(s.publish())
     }
     let c = s.config
-    let next_scan = s.deadline()-c.window()
+    let next_scan = s.next_scan()
     let overlap = s.sample-std.num.min(next_scan,s.sample)
     let period = if c.family == .L5 { 20u64 } else { c.family.data(1).ms() }
     let carry = std.num.max(overlap,ms*period+64)

@@ -103,6 +103,9 @@ pub fn Loop.new(peak: radio.Peak, c: Config, samples: [radio.IQ]) -> Loop {
         }
         if count >= 3 { hz += sum.angle()/(2.0*radio.TAU*secs) }
         phase = first.costas()-0.5*(hz-peak.frequency)*secs
+    } else if peak.key.part == .Cm && peak.refined is .Some(refined) {
+        hz = refined
+        phase = -0.5*hz*secs
     } else if peak.key.part == .Cm && lag+n <= samples.len() {
         // Avoid a data transition across a circular PCPS window. Sweep a
         // local frequency neighbourhood on a full, code-aligned CM symbol.
@@ -123,7 +126,8 @@ pub fn Loop.new(peak: radio.Peak, c: Config, samples: [radio.IQ]) -> Loop {
         if lag == 0 { lag = n }
         hz = peak.refined ?? hz
     }
-    Loop { replica: move replica, next: (peak.sample+lag).to_f64(), phase, hz, feedback: Feedback { frequency: hz }, fifth: move fifth }
+    Loop { replica: move replica, next: (peak.sample+lag).to_f64(), phase, hz, feedback: Feedback { frequency: hz },
+        tdm: Tdm { ratio: peak.ratio }, fifth: move fifth }
 }
 
 pub fn Loop.start(l: Loop) -> u64 { l.next.round().max(0.0).to_u64() }

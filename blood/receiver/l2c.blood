@@ -6,7 +6,8 @@ pub struct Tdm {
     priv cm: Vec<i8> = [], priv cl: Vec<i8> = [], priv slots: Vec<radio.IQ> = [],
     priv prefix: Vec<radio.IQ> = [], priv streak: u64 = 0, priv expected: u64 = 0,
     priv polarity: f64 = 0.0, priv retry: u64 = 0, priv phase_origin: Option<f64> = .None,
-    reading: Option<Reading> = .None,
+    priv center_origin: f64 = 0.0, reading: Option<Reading> = .None,
+    ratio: f64 = 0.0, carrier: Option<ClCarrier> = .None,
 }
 
 priv fn Tdm.prepare(mut t: Tdm, key: radio.Key, n: u64, preview: bool) {
@@ -20,6 +21,80 @@ priv fn Tdm.prepare(mut t: Tdm, key: radio.Key, n: u64, preview: bool) {
 }
 
 @inline priv fn integrate(p: [radio.IQ], start: u64, end: u64) -> radio.IQ { p[end].sub(p[start]) }
+
+pub fn cm_prefix(data: [radio.IQ], intermediate: f64, rate: u64, mut prefix: Vec<radio.IQ>) {
+    if prefix.len() != data.len()+1 { prefix = Vec.filled(data.len()+1,radio.IQ {}) }
+    let acc = radio.IQ {}
+    if intermediate == 0.0 {
+        for j in 0..data.len() { acc = acc.add(data[j]); prefix[j+1] = acc }
+    } else {
+        let carrier = radio.IQ { i: 1.0 }
+        let step = radio.phasor(-radio.TAU*intermediate/rate.to_f64())
+        for j in 0..data.len() {
+            acc = acc.add(data[j].mul(carrier))
+            carrier = carrier.mul(step)
+            prefix[j+1] = acc
+        }
+    }
+}
+
+// The circular CM detection may straddle a data transition. Measure ten
+// aligned 2 ms pieces at each candidate edge. A short frequency sweep then
+// costs ten complex rotations per bin, independent of the input clock.
+pub fn align_cm(mut peak: radio.Peak, prefix: [radio.IQ], rate: u64) {
+    let n = rate/50
+    let code = peak.key.code()
+    let best = 0.0f64
+    let lag = peak.lag
+    let hz = peak.frequency
+    let step = radio.phasor(-radio.TAU*hz/511500.0)
+    let width = std.num.max(1u64,(rate*8+5115000)/10230000)
+    let stride = std.num.max(1u64,(rate*2+5115000)/10230000)
+    let powers: Vec<f64> = []
+    for j in 0..=2*width {
+        if j%stride != 0 && j != width { continue }
+        let at = (peak.lag+n+j-width)%n
+        let pieces: [radio.IQ; 10] = [radio.IQ {}; 10]
+        let osc = radio.IQ { i: 1.0 }
+        for i in 0..10230u64 {
+            let start = at+(2*i*n+20459)/20460
+            let end = at+((2*i+1)*n+20459)/20460
+            let x = integrate(prefix,start,end).mul(osc).scale(code[i].to_f64())
+            pieces[i/1023] = pieces[i/1023].add(x)
+            osc = osc.mul(step)
+        }
+        let power = 0.0f64
+        for bin in 0..13u64 {
+            let df = (bin.to_f64()-6.0)*12.5
+            let rot = radio.phasor(-radio.TAU*df*0.002)
+            let z = radio.IQ {}
+            for k in 0..10u64 { z = z.mul(rot).add(pieces[9-k]) }
+            power = power.max(z.power())
+            if power > best { best = power; lag = at; hz = peak.frequency+df }
+        }
+        if peak.columns > 0 { powers.push(power) }
+    }
+    // Squaring removes each independent BPSK data sign. Use at most three
+    // whole prompts, including at a short file tail, with a continuous NCO.
+    let rot = radio.phasor(-radio.TAU*hz/511500.0)
+    let osc = radio.IQ { i: 1.0 }
+    let prev = radio.IQ {}
+    let sum = radio.IQ {}
+    for j in 0..3u64 {
+        let at = lag+j*n
+        if at+n >= prefix.len() { break }
+        let z = radio.IQ {}
+        for i in 0..10230u64 {
+            let x = integrate(prefix,at+(2*i*n+20459)/20460,at+((2*i+1)*n+20459)/20460)
+            z = z.add(x.mul(osc).scale(code[i].to_f64()))
+            osc = osc.mul(rot)
+        }
+        let cross = z.mul(prev.conj())
+        sum = sum.add(cross.mul(cross)); prev = z
+    }
+    peak.lag = lag; peak.refined = .Some(hz+sum.angle()/(2.0*radio.TAU*0.02))
+    peak.slice = move powers
+}
 
 priv fn Tdm.verify(mut t: Tdm, energy: f64, carrier_error: f64) -> Option<radio.Arms> {
     if t.retry > 0 { t.retry -= 1; return .None }
@@ -69,18 +144,7 @@ priv fn Tdm.correlate(mut t: Tdm, c: Config, data: [radio.IQ], phase: f64, hz: f
     -> (radio.Arms, Option<radio.Arms>, f64) {
     let n = data.len()
     let rate = c.rate.to_f64()
-    let acc = radio.IQ {}
-    if c.intermediate == 0.0 {
-        for j in 0..n { acc = acc.add(data[j]); t.prefix[j+1] = acc }
-    } else {
-        let carrier = radio.IQ { i: 1.0 }
-        let step = radio.phasor(-radio.TAU*c.intermediate/rate)
-        for j in 0..n {
-            acc = acc.add(data[j].mul(carrier))
-            carrier = carrier.mul(step)
-            t.prefix[j+1] = acc
-        }
-    }
+    cm_prefix(data,c.intermediate,c.rate,mut t.prefix)
     let p = t.prefix.view_of()
     let a = radio.Arms {}
     let pilot = radio.Arms {}
@@ -175,21 +239,97 @@ pub fn Loop.step_cm(mut l: Loop, c: Config, data: [radio.IQ], capture: bool) -> 
     l.count += 1
     l.hz_sum += l.hz
     l.hz_count += 1
-    let r = Reading { origin, end: start+n, hz: l.hz, phase: cycles-c.intermediate*origin/rate, cn0,
+    let jitter = if l.reading is .Some(prev) {
+        ((origin-prev.origin)/rate-0.02*(1.0-prev.hz/c.family.rf())).abs()*511500.0
+    } else { 0.0f64 }
+    let r = Reading { origin, end: start+n, hz: l.hz, phase: cycles-c.intermediate*origin/rate, cn0, jitter,
         lock, power: strength, error: error/l.replica.chip, pll, code: origin.rem_euclid(n.to_f64())/l.replica.chip,
         early: a.early, prompt: a.prompt, late: a.late }
     l.reading = .Some(r)
     l.tdm.reading = .None
+    l.tdm.carrier = .None
     if pilot is .Some(p) {
-        let carrier = r.phase+before*0.01+p.prompt.angle()/radio.TAU
-        if l.tdm.phase_origin.is_none() { l.tdm.phase_origin = .Some(carrier) }
+        // The DLL refines the CM leading edge after correlation. Refer the
+        // phase to the actual centre of the rounded window, not that edge.
+        let center = start.to_f64()+0.5*(n.to_f64()+slot-1.0)
+        let carrier = r.phase+before*(center-origin)/rate+p.prompt.angle()/radio.TAU
+        if l.tdm.phase_origin.is_none() {
+            l.tdm.phase_origin = .Some(carrier)
+            l.tdm.center_origin = center
+        }
         let segment = (l.tdm.expected+74)%75
-        l.tdm.reading = .Some(Reading { secondary: .Some(segment), phase: carrier-(l.tdm.phase_origin ?? carrier),
-            hz: before+p.split(0.02), cn0: 10.0*((p.power()-1.0)/0.02).max(1.0).log10(), power: p.power(),
+        let cl = ClCarrier { phase: segment, center_sample: center, origin_sample: l.tdm.center_origin,
+            cycles: carrier-(l.tdm.phase_origin ?? carrier), split_hz: before+p.split(0.02) }
+        l.tdm.carrier = .Some(cl)
+        l.tdm.reading = .Some(Reading { secondary: .Some(segment), phase: cl.cycles,
+            hz: cl.split_hz, cn0: 10.0*((p.power()-1.0)/0.02).max(1.0).log10(), power: p.power(),
             early: p.early.scale(l.tdm.polarity), prompt: p.prompt, late: p.late.scale(l.tdm.polarity), ..r })
     }
     if capture && c.profile && l.state == .Locked {
         l.profile = l.replica.profile(data,phase,step,0,c.profile_radius,c.profile_step)
     }
-    a.prompt.i/a.energy.max(1.0).sqrt()
+    if first { if a.prompt.i < 0.0 { -strength.sqrt() } else { strength.sqrt() } }
+    else { a.prompt.i/a.energy.max(1.0).sqrt() }
+}
+
+test "CM confirms complete arcs, rejects partial dropouts and retries on the next scan clock" {
+    let c = defaults(.L2C)
+    let n = c.rate/50
+    let key = radio.Key { part: .Cm, prn: 4 }
+    let peak = radio.Peak { key, sample: 0, detected: true, ratio: 31.0, refined: .Some(0.0) }
+    let stop = std.sync.Atomic.new(false)
+    let samples = Vec.filled(4*n,radio.IQ {})
+    let code = key.code()
+    for j in 0..3*n+n/2 {
+        if j%20 < 10 { samples[j].i = code[(j%n)/20].to_f64()*(if j/n == 1 { -17.0 } else { 17.0 }) }
+    }
+    let ch = Channel { key }
+    ch.seed(c,samples,peak)
+    let history = PilotTrace {}
+    ch.advance(c,samples[..2*n],0,2*n,stop,history)
+    assert ch.state == .Trial && ch.symbols.is_empty() && ch.symbol_count == 0
+    ch.advance(c,samples[..3*n],0,3*n,stop,history)
+    assert ch.state == .Locked && ch.symbols.len() == 3 && ch.confirmed == 1
+    assert ch.symbols[0].soft > 0.0 && ch.symbols[1].soft < 0.0 && ch.symbols[2].soft > 0.0
+    for j in 0..3u64 {
+        let s = ch.symbols[j]
+        assert s.origin == (j*n).to_f64() && s.segment == 1 && s.index == j+1
+        if s.cm is .Some(q) { assert q.ratio == peak.ratio && q.cl.is_none() } else { assert false }
+    }
+    ch.advance(c,samples,0,4*n,stop,history)
+    assert ch.state == .Lost && ch.symbols.len() == 3 && ch.due == 8*n
+    peak.sample = ch.due
+    ch.seed(c,samples,peak)
+    ch.advance(c,samples[2*n..],peak.sample,peak.sample+2*n,stop,history)
+    assert ch.state == .Lost && ch.symbols.len() == 3 && ch.confirmed == 1 && ch.due == 16*n
+    peak.sample = ch.due
+    ch.seed(c,samples,peak)
+    ch.advance(c,samples[..3*n],peak.sample,peak.sample+3*n,stop,history)
+    assert ch.state == .Locked && ch.symbols.len() == 6 && ch.confirmed == 2 && ch.symbols[3].segment == 2
+    peak.detected = false
+    let missed = Channel { key, acquired: true }
+    missed.seed(c,samples,peak)
+    assert missed.due == peak.sample+c.retry_ms*(c.rate/1000)
+}
+
+test "CM aligned phase and frequency refinement removes independent data signs at nonzero IF" {
+    let key = radio.Key { part: .Cm, prn: 3 }
+    let n = 204600u64
+    let rate = n*50
+    let intermediate = -1100000.0f64
+    let hz = -1967.5f64
+    let lag = 12008u64
+    let code = key.code()
+    let iq = Vec.filled(4*n,radio.IQ {})
+    let step = radio.phasor(radio.TAU*(hz+intermediate)/rate.to_f64())
+    let z = radio.IQ { i: 15.0 }
+    for j in 0..3*n {
+        if j%20 < 10 { iq[lag+j] = z.scale(code[(j%n)/20].to_f64()*(if j/n == 1 { -1.0 } else { 1.0 })) }
+        z = z.mul(step)
+    }
+    let prefix: Vec<radio.IQ> = []
+    cm_prefix(iq,intermediate,rate,mut prefix)
+    let peak = radio.Peak { key, sample: 0, lag: 12010, frequency: -2000.0, detected: true }
+    align_cm(mut peak,prefix,rate)
+    assert peak.lag == lag && ((peak.refined ?? 0.0)-hz).abs() < 1e-7
 }

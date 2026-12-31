@@ -63,8 +63,9 @@ priv fn header_line(mode: Table) -> str {
     }
     let extra = match mode {
         .Solutions => ",speed_mps,retained_age_ms,horizontal_sigma_m,vertical_sigma_m,raw_status,smoothed_status,kalman_status,recorded_status",
-        .Observations => ",cl_phase,ratio,soft,ephemeris,toe_s,iodc,iode,toi,frame_start_sample,symbol_sample,range_shift_ms",
-        .Acquisition => ",scans", _ => "",
+        .Observations => ",cl_phase,ratio,soft,ephemeris,toe_s,iodc,iode,toi,frame_start_sample,symbol_sample,range_shift_ms,jitter_cm_chips,cl_center_sample,cl_origin_sample,cl_cycles,cl_split_hz",
+        .Symbols => ",doppler_hz,cn0_dbhz,ratio,cl_phase,jitter_cm_chips,cl_center_sample,cl_origin_sample,cl_cycles,cl_split_hz",
+        .Acquisition => ",scans,recovered_lag_samples,recovered_ratio", _ => "",
     }
     "run_id,signal,sample,elapsed_s,l5_health_policy,research_only,rune_id,rune_version,simulated,pvt_due,$suffix$extra\n"
 }
@@ -112,6 +113,11 @@ priv fn profile(c: receiver.Component) -> str {
     t.finish()
 }
 
+priv fn cm_fields(q: receiver.CmQuality) -> str {
+    if q.cl is .Some(t) { return "${q.jitter},${t.center_sample},${t.origin_sample},${t.cycles},${t.split_hz}" }
+    "${q.jitter},,,,"
+}
+
 priv fn observation_line(f: radio.Family, r: receiver.Row) -> str {
     let pilot = ","
     let pilot_grid = ""
@@ -137,10 +143,15 @@ priv fn observation_line(f: radio.Family, r: receiver.Row) -> str {
     let health = "${optional(r.health)},$l5,${optional(r.l1_healthy)},${name(r.status)},${r.used}"
     let range = "${optional(r.range)},${optional(r.sigma)},${optional(r.residual)},${optional(r.velocity_residual)},${degrees(r.az)},${degrees(r.el)},${optional(r.ionosphere)},${optional(r.troposphere)}"
     let meta = ",,,,,,"
+    let carrier = ",,,,"
     if r.recorded is .Some(x) {
         meta = "${optional(x.ratio)},${optional(x.soft)},${optional(x.ephemeris)},${optional(x.toe)},${optional(x.iodc)},${optional(x.iode)},${optional(x.toi)}"
+    } else if r.cm is .Some(s) && s.cm is .Some(q) {
+        carrier = cm_fields(q)
+        let orbit = if r.orbit is .Some(o) { "true,${o.toe},${o.iodc},${o.iode}," } else { "false,,,," }
+        meta = "${q.ratio},${s.soft},$orbit"
     } else if r.orbit is .Some(o) { meta = ",,true,${o.toe},${o.iodc},${o.iode}," }
-    "$state,$health,$range,${at_time(r.transmit)},$pos,${profile(r.data)},$pilot_grid,$data_step,$pilot_step,${optional(r.cl_phase())},$meta,${optional(r.frame_origin)},$start,${optional(r.range_shift_ms)}"
+    "$state,$health,$range,${at_time(r.transmit)},$pos,${profile(r.data)},$pilot_grid,$data_step,$pilot_step,${optional(r.cl_phase())},$meta,${optional(r.frame_origin)},$start,${optional(r.range_shift_ms)},$carrier"
 }
 
 pub fn rows_for(run: Run, e: receiver.Epoch, mode: Table) -> str {
@@ -162,7 +173,12 @@ pub fn rows_for(run: Run, e: receiver.Epoch, mode: Table) -> str {
             out.push_line("$prefix,${f.sv(frame.key.prn)},${component(frame.key.part)},${frame.segment},${frame.origin},$end,${m.id},$page,${optional(m.week)},${m.anchor.tow},${optional(m.healthy)},${optional(m.l1_healthy)},$flags,${frame.bits}")
         },
         .Symbols => for x in e.symbols {
-            out.push_line("$prefix,${f.sv(x.key.prn)},${component(x.key.part)},${x.segment},${x.origin},${x.index},${x.soft}")
+            let extra = ",,,,,,,,"
+            if x.cm is .Some(q) {
+                let phase = if q.cl is .Some(t) { "${t.phase}" } else { "" }
+                extra = "${q.hz},${q.cn0},${q.ratio},$phase,${cm_fields(q)}"
+            }
+            out.push_line("$prefix,${f.sv(x.key.prn)},${component(x.key.part)},${x.segment},${x.origin},${x.index},${x.soft},$extra")
         },
         .Events => for a in e.events {
             let who = if a.key is .Some(k) { "${f.sv(k.prn)},${component(k.part)}" } else { "," }
@@ -172,7 +188,7 @@ pub fn rows_for(run: Run, e: receiver.Epoch, mode: Table) -> str {
         },
         .Acquisition => for p in e.peaks {
             let distinct = if run.summary.history.is_some() { "" } else { "${p.distinct}" }
-            out.push_line("$prefix,${f.sv(p.key.prn)},${component(p.key.part)},${p.sample},${p.period},${p.lag},${p.frequency},${optional(p.refined)},${p.ratio},$distinct,${p.detected},${p.guided},${optional(p.cancelled_source)},${optional(p.secondary)},${p.columns},${p.rows},${p.scans ?? 1}")
+            out.push_line("$prefix,${f.sv(p.key.prn)},${component(p.key.part)},${p.sample},${p.period},${p.lag},${p.frequency},${optional(p.refined)},${p.ratio},$distinct,${p.detected},${p.guided},${optional(p.cancelled_source)},${optional(p.secondary)},${p.columns},${p.rows},${p.scans ?? 1},${optional(p.recovered_lag)},${optional(p.recovered_ratio)}")
         },
         .Jsonl => (),
     }

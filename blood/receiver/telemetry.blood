@@ -17,8 +17,21 @@ pub struct Event {
     detail: Option<str> = .None,
 }
 
+// CL cycles are relative to the first verified pilot prompt in a continuous
+// lock. Both timing fields refer to integration centres in file samples.
 @derive(Copy, Eq, std.Json)
-pub struct Symbol { key: radio.Key, segment: u64, origin: f64, index: u64, soft: f64 }
+pub struct ClCarrier { phase: u64, center_sample: f64, origin_sample: f64, cycles: f64, split_hz: f64 }
+
+@derive(Copy, Eq, std.Json)
+pub struct CmQuality {
+    hz: f64, cn0: f64, ratio: f64, jitter: f64, cl: Option<ClCarrier> = .None,
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct Symbol {
+    key: radio.Key, segment: u64, origin: f64, index: u64, soft: f64,
+    @std.Json(omit_empty) cm: Option<CmQuality> = .None,
+}
 
 @derive(Eq, std.Json)
 pub struct Frame {
@@ -85,6 +98,7 @@ pub struct Row {
     ionosphere: Option<f64> = .None, troposphere: Option<f64> = .None,
     recorded: Option<RecordedNav> = .None,
     @std.Json(omit_empty) range_shift_ms: Option<i64> = .None,
+    @std.Json(omit_empty) cm: Option<Symbol> = .None,
 }
 
 pub fn Row.reading(r: Row) -> Option<Reading> {

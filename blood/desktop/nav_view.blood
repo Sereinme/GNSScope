@@ -60,6 +60,10 @@ priv fn message_details(mut v: ui.View<Msg>, k: Ink, r: receiver.Row, f: radio.F
     let symbols = if r.recorded.is_some() && f != .L5 { "—" } else { "${r.symbols}" }
     pair(mut v,k,k.t("Data segment / symbols / frames","数据段 / 符号数 / 帧数"),"#${r.data.segment}   /   $symbols   /   ${r.frames}")
     if f == .L2C { pair(mut v,k,k.t("CL phase","CL 码段相位"),show_val(r.cl_phase())) }
+    if r.cm is .Some(s) && s.cm is .Some(q) {
+        pair(mut v,k,k.t("Peak ratio","峰值比"),fmt(q.ratio,3))
+        pair(mut v,k,k.t("Soft symbol","软判决符号"),fmt(s.soft,4))
+    }
     if f == .L5 {
         pair(mut v,k,"MT10 · L5 / L1","${health(k,r.health)}   /   ${health(k,r.l1_healthy)}")
     } else { pair(mut v,k,k.t("Broadcast health","广播健康状态"),health(k,r.health)) }

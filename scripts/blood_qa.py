@@ -3,7 +3,7 @@
 
 import argparse
 import bisect
-from collections import Counter
+from collections import Counter, defaultdict
 import csv
 from dataclasses import dataclass, replace
 import hashlib
@@ -108,6 +108,8 @@ def run(binary, case, extra, threads):
                     require(all(math.isfinite(v) for v in xyz(e['fix']['ecef'])), 'nonfinite solution')
                     require(e.get('pvt_due') is not False, 'unscheduled solution')
                 # The original bytes, including all soft symbols and plots, are in the digest.
+                if not extra and case.path.startswith('l2c/texcup/'):
+                    e['cm_symbols'] = e['symbols']
                 e['symbols'] = len(e['symbols'])
                 epochs.append(e)
         except BaseException:
@@ -295,6 +297,77 @@ def s4(epochs, frames):
                 max_velocity_difference_mps=max(speeds), max_drift_difference_mps=max(drift), max_doppler_difference_hz=max(frequencies))
 
 
+def texcup_tracking(case, epochs):
+    """Compare each consecutive arc separately, including CM windows held for confirmation."""
+    from l2c_texcup import cm_publications
+
+    base = (DATA / case.path).parent
+    published, pending = cm_publications(table(base/'symbols.csv'), len(epochs))
+    actual = defaultdict(list)
+    seen = set()
+    for e in epochs:
+        for s in e['cm_symbols']:
+            prn = s['key']['prn']
+            key = (prn, s['segment'])
+            require(s['key']['part'] == 'Cm' and s['index'] == len(actual[key])+1, ('CM ordering', key))
+            actual[key].append(s)
+            if s['index'] == 3:
+                seen.add(key)
+        for s in e['cm_symbols']:
+            require((s['key']['prn'], s['segment']) in seen, 'published an unconfirmed CM trial')
+        for r in e['rows']:
+            key = (e['sample'], r['prn'])
+            locked = r['data']['state'] == 'Locked'
+            require(locked == ('cm' in r), ('CM availability', key))
+            if key in pending:
+                require(not locked and r['range'] is None and not r['used'], ('premature admission', key))
+            if locked:
+                segment, start = published[key]
+                require(r['cm']['segment'] == segment+1 and abs(r['cm']['origin']-start) <= 1e-6,
+                        ('CM epoch', key))
+    arcs = len(actual)
+    require(len(seen) == arcs, 'unconfirmed terminal arc')
+    count = carrier_count = 0
+    position = Counter()
+    errors = Counter()
+    pilots = iter(table(base/'carrier.csv'))
+    for row in table(base/'symbols.csv'):
+        key = (int(row['prn']), int(row['segment'])+1)
+        s = actual[key][position[key]]
+        position[key] += 1
+        count += 1
+        q = s['cm']
+        for field, value in [('sample', s['origin']), ('soft', s['soft']), ('doppler_hz', q['hz']),
+                             ('cn0_dbhz', q['cn0']), ('ratio', q['ratio'])]:
+            errors[field] = max(errors[field], abs(value-float(row[field])))
+        cl = q['cl']
+        require(bool(cl) == (row['cl_locked'] == 'true'), ('CL lock', key, position[key]))
+        if cl:
+            ref = next(pilots, None)
+            require(ref and (row['prn'], row['segment'], row['sample']) == (ref['prn'], ref['segment'], ref['sample']),
+                    ('CL identity', key, position[key]))
+            require(cl['phase'] == int(row['cl_phase']), ('CL segment', key, position[key]))
+            for field in ('center_sample', 'origin_sample', 'cycles', 'split_hz'):
+                errors[field] = max(errors[field], abs(cl[field]-float(ref[field])))
+            carrier_count += 1
+    require(next(pilots, None) is None and sum(map(len, actual.values())) == count, 'CM or CL record count')
+    for field, limit in dict(sample=1e-6, soft=1e-6, doppler_hz=1e-6, cn0_dbhz=.00051, ratio=.003,
+                             center_sample=0, origin_sample=0, cycles=1e-6, split_hz=1e-6).items():
+        require(errors[field] <= limit, ('TEX-CUP', field, errors[field]))
+    rows = {(e['sample'], r['prn']): r for e in epochs for r in e['rows']}
+    for ref in table(base/'observations.csv'):
+        key = int(ref['sample']), int(ref['prn'])
+        r = rows[key]
+        # The older lane 0 table includes the first unconfirmed symbol of 17 arcs.
+        if key not in pending:
+            require((ref['cm'] == 'true') == ('cm' in r), ('CM status', key))
+        require((ref['cl'] == 'true') == bool((r['pilot'] or {}).get('state') == 'Locked'), ('CL status', key))
+        require((ref['pseudorange_m'] not in ('', 'NaN')) == (r['range'] is not None), ('qualification', key))
+        require((ref['used'] == 'true') == r['used'], ('used', key))
+    require(epochs[-1]['decoded'] == sum(len(e['frames']) for e in epochs), 'CM frame count reset on loss')
+    return dict(arcs=arcs, withheld=len(pending), cl_prompts=carrier_count, max_tracking_delta=dict(errors))
+
+
 def texcup(case, fixes):
     reference = {int(r['sample']): r for r in table((DATA / case.path).with_name('epochs.csv')) if r['status'] == 'fix'}
     require([e['sample'] for e in fixes] == list(reference), 'TEX-CUP fix availability')
@@ -467,6 +540,7 @@ def verify(name, case, epochs):
         require((len(epochs), len(fixes), ranges, first) == (549, 334, 2672, 43.2), 'S4 coverage')
         result.update(s4(epochs, frames))
     elif name.startswith('texcup'):
+        result.update(texcup_tracking(case, epochs))
         result.update(texcup(case, fixes))
     elif case.family == 'B1I':
         result.update(b1i(name, case, epochs, frames, fixes))
@@ -501,6 +575,11 @@ def main():
         try:
             for path in (args.binary, DATA / case.path):
                 require(path.is_file(), f'missing {path}')
+            if name.startswith('texcup'):
+                for name_csv in ('symbols', 'carrier', 'observations', 'epochs'):
+                    file = (DATA / case.path).with_name(name_csv + '.csv')
+                    require(file.is_file(), f'missing {file}')
+                require((DATA/'l2c/texcup/reference/truth.csv').is_file(), 'missing TEX-CUP antenna truth')
             pair = None
             if case.path.endswith('.LS4'):
                 pair = replace(case, path=str(Path(case.path).with_suffix('.dat')))
