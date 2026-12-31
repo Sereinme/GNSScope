@@ -120,6 +120,7 @@ pub fn probe_jobs(path: str, config: receiver.Config)
         !restored.experiment.csv.is_empty() || restored.study.is_some() || restored.baseline.id != 0 ||
         !restored.analysis.aligned.pairs.is_empty() { fail .Archive("Transient reference data survived restart") }
     restored.analysis.file.verify()?
+    probe_index_switch(restored)?
     if restored.organizer.scope.is_some() || !restored.prefs.grouped() || restored.prefs.project_for(restored.runs[0]) != "独立" ||
         restored.prefs.project_for(restored.runs[2]) != "测量" { fail .Archive("Lost project membership or persisted a temporary filter") }
     probe_replay_reader(mut restored)?
@@ -135,14 +136,15 @@ priv fn probe_preview(store: library.Store, tasks: std.sync.Channel<ExportReques
     let requests = std.sync.Channel.new<ReplayRequest>(1)
     let replies = std.sync.Channel.new<ReplayReply>(1)
     defer requests.release(); defer replies.release()
+    let stop_read = std.sync.Atomic.new(false)
     s.show_example()
-    if !s.replay_io(requests,replies) || !s.reading_replay || s.analysis.length() != 0 { fail .Archive("Preview was not deferred") }
+    if !s.replay_io(requests,replies,stop_read) || !s.reading_replay || s.analysis.length() != 0 { fail .Archive("Preview was not deferred") }
     s.apply(.New)?; s.apply(.Set("rate","retain my draft"))?
     let start = std.sys.Clock.now()
     scope {
-        let reader = fork { replay_worker(requests,replies) }
+        let reader = fork { replay_worker(requests,replies,stop_read) }
         while s.reading_replay && std.sys.Clock.now()-start < 30_000_000_000 {
-            let _ = s.replay_io(requests,replies)
+            let _ = s.replay_io(requests,replies,stop_read)
             if s.reading_replay { std.sys.Clock.sleep(std.time.millis(1)) }
         }
         requests.close(); replies.close(); reader.join_ok()
@@ -279,12 +281,16 @@ priv fn probe_deletion(mut s: Desk) needs { std.sys.Fs, std.sys.Clock, std.tasks
     defer tasks.release()
     let cancel = std.sync.Atomic.new(false)
     let cache: Option<analysis.Report> = .None
+    let late: Option<ReplayReply> = .None
     if (try s.begin_delete(key,tasks,cancel)) is .Ok(_) { fail .Archive("No confirmation requested") }
     for phase in 0..4u64 {
         if phase == 3 {
             s.apply(.New)?; s.apply(.Set("rate","uncommitted"))?
             s.select(key)?; s.experiment.toggle(key)?; s.apply(.PinRun(true))?
             s.checkpoint()
+            s.select(id)?; s.opening.background = true; s.select(key)?
+            let .Some(job) = s.opening.request.take() else { fail .Archive("Deletion read was not deferred") }
+            late = .Some(job.view().reply(std.sync.Atomic.new(false)))
         }
         s.apply(.Record(key))?; s.apply(.Delete(key))?
         if s.panel != .Delete || (try s.begin_delete(id,tasks,cancel)) is .Ok(_) { fail .Archive("Deletion target changed") }
@@ -320,8 +326,10 @@ priv fn probe_deletion(mut s: Desk) needs { std.sys.Fs, std.sys.Clock, std.tasks
         }
         s.finish_task(move receipt,cancel)?
         if phase == 3 {
+            let .Some(reply) = late.take() else { fail .Archive("Missing late replay") }
+            s.accept_index(move reply)?; s.opening.background = false
             if s.selected != 0 || s.analysis.length() != 0 || !s.editing || s.baseline.id != 0 || !s.baseline.samples.is_empty() || s.draft.read("rate") != "uncommitted" ||
-                s.experiment.selection.find(key).is_some() || s.prefs.last == key { fail .Archive("Deleted run left stale state or discarded the draft") }
+                s.experiment.selection.find(key).is_some() || s.prefs.last == key || s.opening.wanted != 0 { fail .Archive("Deleted run left stale state or discarded the draft") }
             s.select(id)?
         }
         if s.saving || s.deleting != 0 || s.selected != id || s.analysis.current.sample != last || s.store.runs()? != s.runs ||
@@ -336,6 +344,7 @@ priv fn probe_deletion(mut s: Desk) needs { std.sys.Fs, std.sys.Clock, std.tasks
 priv fn probe_replay_reader(mut s: Desk) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, ui.desktop.Host } fails { receiver.Error } {
     let requests = std.sync.Channel.new<ReplayRequest>(1)
     let replies = std.sync.Channel.new<ReplayReply>(1)
+    let stop_read = std.sync.Atomic.new(false)
     defer requests.release()
     defer replies.release()
     let end = s.analysis.last()
@@ -344,16 +353,16 @@ priv fn probe_replay_reader(mut s: Desk) needs { std.sys.Fs, std.sys.Clock, std.
     let channel = Pane { page: .Tracking, metric: .Profile, prn: key.prn, profile: .Some(ProfileView { plot: .Some(.Arms) }) }
     s.analysis.location = Location { epoch: end, split: true, panes: Panes { left: signal, right: channel } }
     s.analysis.seek(end)?
-    if !s.replay_io(requests,replies) || !s.reading_replay { fail .Archive("No history read requested") }
+    if !s.replay_io(requests,replies,stop_read) || !s.reading_replay { fail .Archive("No history read requested") }
     s.select(2)?
     s.analysis.location = Location {}
     s.analysis.seek(0)?
     let start = std.sys.Clock.now()
     let passed = false; let stale_channel = false; let interleaved = false
     scope {
-        let reader = fork { replay_worker(requests,replies) }
+        let reader = fork { replay_worker(requests,replies,stop_read) }
         while std.sys.Clock.now()-start < 30_000_000_000 {
-            let _ = s.replay_io(requests,replies)
+            let _ = s.replay_io(requests,replies,stop_read)
             if s.selected == 4 && s.analysis.channels.len() == 2 && s.analysis.channels[1].has(end) &&
                 s.analysis.spectra.revision > 1 && s.analysis.spectra.revision < 64 { interleaved = true }
             if !s.reading_replay {
@@ -361,7 +370,7 @@ priv fn probe_replay_reader(mut s: Desk) needs { std.sys.Fs, std.sys.Clock, std.
                     if s.analysis.spectra.revision != 0 || !s.analysis.spectrum_error.is_empty() { break }
                     if !stale_channel {
                         s.analysis.location.panes.left = channel
-                        if !s.replay_io(requests,replies) || !s.reading_replay { break }
+                        if !s.replay_io(requests,replies,stop_read) || !s.reading_replay { break }
                         stale_channel = true
                     }
                     s.select(4) catch { _ => break }
@@ -441,7 +450,13 @@ priv fn exercise(mut s: Desk, queue: std.sync.Channel<library.Run>, notices: std
         s.select(2)?; s.select(4)?
         if s.analysis.length() != count || s.analysis.aligned.pairs.len() != s.baseline.rows.len() { fail .Archive("Selected unpublished data") }
         streamed = true
+        // Hold a second reopen across all remaining batches, including the
+        // final one. Its index must stop at the original published prefix.
+        s.select(2)?; s.opening.background = true; s.select(4)?
     }
+    let .Some(read) = s.opening.request.take() else { fail .Archive("Missing running index request") }
+    if s.opening.suffix.is_empty() || s.analysis.length() != 0 { fail .Archive("Exposed an incomplete running timeline") }
+    s.accept_index(read.view().reply(std.sync.Atomic.new(false)))?; s.opening.background = false
     if !streamed || s.runs[0].phase != .Complete || s.runs[0].summary.epochs != s.analysis.length() { fail .Archive("Missing live replay") }
     let .Some(early) = move prefix else { fail .Archive("Missing live prefix") }
     let part = s.store.replay(early)?

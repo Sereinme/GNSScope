@@ -24,6 +24,23 @@ def launch_check(window, binary, db):
     print(f'{db.name} native startup, preview and close passed', flush=True)
 
 
+def resume_check(window, binary, db, early):
+    record = json.loads(subprocess.check_output([binary, '--run', db, '--example', 'demo'], timeout=30))
+    archive = Path(f'{db}.run-1')
+    frozen = {name: (archive / name).read_bytes() for name in ('index', 'records')}
+    subprocess.run([window, '--ui', db], check=True, timeout=30)
+    require(json.loads(subprocess.check_output([binary, '--jobs', db])) == [record], 'restart changed run')
+    require(all((archive / name).read_bytes() == data for name, data in frozen.items()), 'restart rewrote archive')
+    with db_session(db) as conn:
+        require(conn.execute('pragma integrity_check').fetchone() == ('ok',), 'resume database')
+        saved = json.loads(dict(conn.execute('select name,value from preferences'))['workbench.v1'])
+        if early:
+            require(not saved['last'] and not saved['checkpoints'], 'saved a placeholder as a real checkpoint')
+        else:
+            require(saved['last'] == 1 and saved['checkpoints'][0]['location']['epoch'] == 119, 'lost cursor')
+    print(f'{db.name} native startup, background replay and close passed', flush=True)
+
+
 def exercise(root, binary, repeats):
     src = ROOT / 'scripts'
     workspace = shutil.copytree(ROOT / 'blood', root / 'blood')
@@ -54,6 +71,8 @@ def exercise(root, binary, repeats):
                    cwd=workspace, timeout=240, check=True)
     for name in ('pending.sqlite3', 'empty.sqlite3', 'empty.sqlite3'):
         launch_check(root / 'window', binary, root / name)
+    for name in ('resume-pending.sqlite3', 'resume.sqlite3'):
+        resume_check(root / 'window', binary, root / name, name.endswith('pending.sqlite3'))
     db = root / 'window.sqlite3'
     record = json.loads(subprocess.check_output([binary, '--run', db, '--example', 'demo'], timeout=30))
     require(record['phase'] == 'Complete' and record['id'] == 1, record)

@@ -1582,11 +1582,12 @@ priv fn probe_levels(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
 }
 
 pub fn probe(mut s: Desk, args: [str])
-    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, std.sys.Stdio, ui.desktop.Host } fails { receiver.Error } {
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, std.sys.Stdio, ui.desktop.Host, std.tasks.Tasks } fails { receiver.Error } {
     let id = std.num.parse_i64(args[2]) ?? 0
     let frames = if args.len() >= 4 { std.num.parse_u64(args[3]) ?? 0 } else { 30u64 }
     if frames == 0 || frames > 2000 { fail .Invalid("Expected 1–2000 frames") }
     s.select(id)?
+    if s.opening.wanted != 0 { probe_index_read(mut s,id)? }
     if s.analysis.length() < 2 || s.analysis.file.phase != .Complete { fail .Invalid("Select a completed replay with at least two epochs") }
     s.prefs = Preferences {}; s.w = 1440.0; s.h = 900.0
     s.analysis.location = Location {}

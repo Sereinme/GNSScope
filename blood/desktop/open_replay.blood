@@ -1,0 +1,90 @@
+namespace gnsscope
+
+// A selection owns one immutable prefix and at most one reader request. Keep
+// the request small even if there are thousands of checkpoints in the library.
+pub struct IndexRead {
+    token: u64, store: library.Store, run: library.Run, checkpoint: Option<Location>,
+}
+
+pub struct Opening {
+    background: bool = false, serial: u64 = 0, wanted: u64 = 0, sent: u64 = 0,
+    request: Option<std.Box<IndexRead>> = .None, suffix: Vec<library.Mark> = [],
+    fallback: Vec<i64> = [], compare: bool = false, error: str = "",
+}
+
+// The single reader can still owe a reply for the preceding selection. Its
+// token stays in sent until the reply is drained, even when selecting A/B/A.
+pub fn Opening.clear(mut q: Opening) {
+    q.wanted = 0; q.request = .None; q.suffix = []; q.fallback = []; q.compare = false; q.error = ""
+}
+
+pub fn IndexRead.new(s: Desk, run: library.Run) -> IndexRead {
+    let checkpoint = s.prefs.location_for(run.id)
+    IndexRead { token: s.opening.serial+1, store: s.store.clone(), run: run.clone(), checkpoint }
+}
+
+pub fn IndexRead.read(q: IndexRead, cancel: std.sync.Atomic<bool>) -> Analysis needs { std.sys.Fs } fails { receiver.Error } {
+    let a = Analysis { file: q.store.replay_cancellable(q.run,cancel)?, follow: q.run.phase == .Running }
+    let first = 0u64
+    while first < a.length() {
+        if cancel.load(.Acquire) { fail .Cancelled }
+        let end = std.num.min(a.length(),first+512)
+        a.levels.extend(a.file.marks[first..end]); a.events.extend(a.file.marks[first..end])
+        first = end
+    }
+    if cancel.load(.Acquire) { fail .Cancelled }
+    a.location = restore_location(q.checkpoint,a.last())
+    a.location.check_index(a.file.marks)
+    a.seek(a.location.epoch)?
+    move a
+}
+
+pub fn IndexRead.reply(q: IndexRead, cancel: std.sync.Atomic<bool>) -> ReplayReply needs { std.sys.Fs } {
+    let a = q.read(cancel) catch { e => return ReplayReply { token: q.token, run: q.run.id, error: library.explain(e) } }
+    ReplayReply { token: q.token, run: q.run.id, opened: .Some(std.Box.new(move a)) }
+}
+
+pub fn Desk.stop_opening(mut s: Desk) {
+    if s.opening.wanted == 0 && s.opening.error.is_empty() { return }
+    s.opening.clear()
+    s.analysis = Analysis {}; s.saved = Draft {}; s.selected = 0; s.editing = true
+}
+
+// A failed startup replay may fall back to the next complete run. An
+// explicit selection never silently jumps to a different recording.
+pub fn Desk.open_failed(mut s: Desk, move error: str) needs { std.sys.Fs } {
+    let failed = s.selected
+    let rest = std.mem.take(mut s.opening.fallback)
+    s.opening.clear()
+    s.opening.error = error.clone()
+    if s.editing || s.panel != .Closed { return }
+    while !rest.is_empty() {
+        let id = rest.pop() catch { _ => break }
+        if s.index(id).is_none() { continue }
+        s.select(id) catch { _ => continue }
+        if s.opening.wanted != 0 { s.opening.fallback = move rest }
+        break
+    }
+    s.error = "#$failed · $error"
+}
+
+pub fn Desk.accept_index(mut s: Desk, move result: ReplayReply) needs { std.sys.Fs } fails { receiver.Error } {
+    if result.token == 0 || result.token != s.opening.wanted || result.run != s.selected { return }
+    let .Some(i) = s.index(result.run) else { return }
+    let .Some(box) = move result.opened else { fail .Archive(move result.error) }
+    let a = std.Box.into_inner(move box)
+    if a.file.id != result.run { fail .Archive("Replay reader returned another run") }
+    let live = a.file.phase == .Running
+    if live {
+        // New publications may arrive while the index is being read. Join
+        // them once, using the same continuity checks as a live window.
+        let suffix = std.mem.take(mut s.opening.suffix)
+        if !suffix.is_empty() || s.runs[i].phase != .Running { a.publish(move suffix,s.runs[i])? }
+    } else if a.file.phase != s.runs[i].phase { fail .Archive("Replay changed while opening") }
+    let compare = s.opening.compare
+    s.opening.clear()
+    s.analysis = move a
+    s.extend_pairs()
+    if compare && !s.editing && s.panel == .Closed { s.navigate(s.analysis.location.side,.Compare)? }
+    if live && s.runs[i].phase != .Running { s.persist()? }
+}

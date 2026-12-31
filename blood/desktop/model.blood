@@ -101,19 +101,21 @@ pub fn Pane.valid(p: Pane, last: u64 = std.u64.MAX) -> bool {
     true
 }
 
-pub fn Preferences.restore(p: Preferences, id: i64, last: u64) -> Location {
-    for item in p.checkpoints {
-        if item.id != id { continue }
-        let l = item.location
-        if l.epoch > last || l.side > 1 || l.zoom == 0 || l.zoom > 4096 || (!l.split && l.side > 0) { break }
-        for pane in [l.panes.left,l.panes.right] {
-            if !pane.valid(last) { return Location { epoch: last } }
-        }
-        if (l.pin ?? 0) > last || (l.reference ?? 0) > last || (l.pin_prn ?? 0) > 63 { break }
-        if l.pin.is_none() { l.pin_prn = .None }
-        return l
+pub fn Preferences.location_for(p: Preferences, id: i64) -> Option<Location> {
+    for item in p.checkpoints { if item.id == id { return .Some(item.location) } }
+    .None
+}
+
+pub fn restore_location(saved: Option<Location>, last: u64) -> Location {
+    let end = Location { epoch: last }
+    let .Some(l) = saved else { return end }
+    if l.epoch > last || l.side > 1 || l.zoom == 0 || l.zoom > 4096 || (!l.split && l.side > 0) ||
+        (l.pin ?? 0) > last || (l.reference ?? 0) > last || (l.pin_prn ?? 0) > 63 ||
+        !l.panes.left.valid(last) || !l.panes.right.valid(last) {
+        return end
     }
-    Location { epoch: last }
+    if l.pin.is_none() { l.pin_prn = .None }
+    l
 }
 
 // An old checkpoint may have been taken before the last records were
@@ -298,6 +300,7 @@ pub struct Desk {
     catalog: Catalog = Catalog {}, pending: Option<library.Run> = .None, browsing: bool = false,
     heatmaps: [Texture; 2] = [Texture {}; 2],
     plots: PlotCache = PlotCache {},
+    opening: Opening = Opening {},
     waterfalls: [WaterImage; 2] = [WaterImage {}; 2], reading_replay: bool = false, channel_first: bool = false,
 }
 
@@ -358,31 +361,37 @@ pub fn Desk.select(mut s: Desk, id: i64) needs { std.sys.Fs } fails { receiver.E
     if id == library.PREVIEW && s.selected == id { s.show_example(); return }
     let .Some(i) = s.index(id) else { fail .Invalid("Unknown run #$id") }
     if s.input.launch.is_some() { s.input.clear() }
-    if id == s.selected && s.analysis.file.phase == s.runs[i].phase {
+    if id == s.selected && s.opening.error.is_empty() && (s.analysis.file.phase == s.runs[i].phase || s.opening.wanted != 0) {
+        // An explicit choice takes priority over automatic startup recovery.
+        s.opening.fallback.clear()
         s.editing = false; s.panel = .Closed; return
     }
     let r = s.runs[i]
     let next = Analysis {}
     next.file = library.Replay { id, folder: s.store.folder(id), phase: r.phase }
+    let request: Option<std.Box<IndexRead>> = .None
     if r.phase == .Complete || r.summary.epochs > 0 || (r.phase == .Interrupted && r.summary.history.is_none() && (std.sys.Fs.exists("${next.file.folder}/index") ?? false)) {
-        next.file = s.store.replay(r)?
-        next.levels.extend(next.file.marks)
-        next.events.extend(next.file.marks)
-        next.location = s.prefs.restore(id,next.last())
-        next.location.check_index(next.file.marks)
-        next.seek(next.location.epoch)?
+        let read = IndexRead.new(s,r)
+        if s.opening.background { request = .Some(std.Box.new(move read)) }
+        else { next = read.read(std.sync.Atomic.new(false))? }
     }
     next.follow = r.phase == .Running
     let saved = Draft.new(r.config)
     s.checkpoint()
+    s.opening.clear()
+    if request.is_some() {
+        s.opening.serial += 1; s.opening.wanted = s.opening.serial
+        s.opening.request = move request
+    }
     s.saved = move saved
     s.analysis = move next; s.selected = id; s.editing = false; s.panel = .Closed
     s.extend_pairs()
     s.error = ""; s.info = ""
 }
 
-pub fn Desk.new(store: library.Store, unattended: bool) -> Desk needs { std.sys.Fs } fails { receiver.Error } {
+pub fn Desk.new(store: library.Store, unattended: bool, background: bool = false) -> Desk needs { std.sys.Fs } fails { receiver.Error } {
     let s = Desk { store: store.clone(), runs: store.runs()?, draft: Draft.new(desktop_defaults(.L1Ca)), unattended }
+    s.opening.background = background
     if store.get("workbench.v1")? is .Some(json) {
         s.prefs = std.json.decode<Preferences>(json) catch { _ => fail .Archive("Invalid workbench preferences") }
         s.prefs.left_width = s.prefs.left_width.clamp(196.0,360.0)
@@ -396,8 +405,12 @@ pub fn Desk.new(store: library.Store, unattended: bool) -> Desk needs { std.sys.
         let ids: Vec<i64> = []
         if s.prefs.last > 0 { ids.push(s.prefs.last) }
         for r in s.runs { if r.phase == .Complete && r.id != s.prefs.last { ids.push(r.id) } }
-        for id in ids {
-            s.select(id) catch { e => { s.error = library.explain(e); continue } }
+        for i in 0..ids.len() {
+            s.select(ids[i]) catch { e => { s.error = library.explain(e); continue } }
+            if s.opening.wanted != 0 {
+                let j = ids.len()
+                while j > i+1 { j -= 1; s.opening.fallback.push(ids[j]) }
+            }
             break
         }
     }
@@ -408,11 +421,11 @@ test "checkpoint keeps two independent panes and rejects invalid cursors and zoo
     let l = Location { epoch: 4, pin: .Some(3), reference: .Some(8), side: 1, split: true, zoom: 2 }
     l.panes.left.prn = 19; l.panes.right.prn = 7
     let p = Preferences { checkpoints: [Checkpoint { id: 7, location: l }] }
-    assert p.restore(7,12) == l
-    assert p.restore(7,6) == Location { epoch: 6 }
-    assert p.restore(3,9) == Location { epoch: 9 }
+    assert restore_location(p.location_for(7),12) == l
+    assert restore_location(p.location_for(7),6) == Location { epoch: 6 }
+    assert restore_location(p.location_for(3),9) == Location { epoch: 9 }
     p.checkpoints[0].location.panes.right.frequency_zoom = 0
-    assert p.restore(7,12) == Location { epoch: 12 }
+    assert restore_location(p.location_for(7),12) == Location { epoch: 12 }
 }
 
 test "saved time, spectrum, grid and delay cursors have distinct domains" {
@@ -423,7 +436,7 @@ test "saved time, spectrum, grid and delay cursors have distinct domains" {
     let signal = Pane { page: .Signal, anchor_bins: .Some(512), a: .Some(511), b: .Some(0) }
     let l = Location { epoch: 4, side: 1, split: true, panes: Panes { left: track, right: signal } }
     let prefs = Preferences { checkpoints: [Checkpoint { id: 2, location: l }] }
-    assert prefs.restore(2,9) == l && prefs.restore(2,8) == Location { epoch: 8 }
+    assert restore_location(prefs.location_for(2),9) == l && restore_location(prefs.location_for(2),8) == Location { epoch: 8 }
     let other = track.for_run()
     assert other.valid(0) && other.channel_plot() == .Prompt && !other.raw_channels() && other.window.is_none()
     assert !Pane { a: .Some(512), ..signal }.valid(9) && !Pane { page: .Overview, ..signal }.valid(9)

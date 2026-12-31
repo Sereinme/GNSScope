@@ -21,7 +21,7 @@ pub fn shell(s: Desk, mut sh: ui.app.Shell<Window,Msg>) {
     }
     if !s.hint.visible && s.hint.due != 0 { sh.at("hint",s.hint.due,.Pulse) }
     if s.unattended { sh.frame() }
-    else if s.analysis.playing || s.reading_replay { sh.every("clock",std.time.millis(16),.Pulse) }
+    else if s.analysis.playing || s.reading_replay || s.opening.wanted != 0 { sh.every("clock",std.time.millis(16),.Pulse) }
     else if s.active != 0 || s.saving || s.input.request.is_some() { sh.every("clock",std.time.millis(50),.Pulse) }
     else if s.prefs.system_theme == .Some(true) { sh.every("appearance",std.time.millis(2000),.Pulse) }
 }
@@ -284,13 +284,14 @@ priv fn run_ui(mut s: Desk) needs { ui.WindowHost, ui.desktop.Host, DropHost, st
     defer receipts.release()
     let control = library.Controls.new()
     let cancel = std.sync.Atomic.new(false)
+    let stop_read = std.sync.Atomic.new(false)
     let store = s.store.clone()
     let _ = s.sync_theme(0)
     s.next_job(queue,control)?
     scope {
         let receive = fork { library.worker(store,queue,notices,control) }
         let writer = fork { exports(store,tasks,receipts,cancel) }
-        let reader = fork { replay_worker(requests,replies) }
+        let reader = fork { replay_worker(requests,replies,stop_read) }
         let folder = fork { recording_worker(reads,results) }
         let attached = 0u64
         let resize_cursor = false
@@ -310,7 +311,7 @@ priv fn run_ui(mut s: Desk) needs { ui.WindowHost, ui.desktop.Host, DropHost, st
             if s.sync_theme(now) { runner.invalidate_all() }
             sync_hint(mut runner,mut s,now)
             if s.drop_io(mut paths) { runner.invalidate(.Main) }
-            if s.replay_io(requests,replies) { runner.invalidate(.Main) }
+            if s.replay_io(requests,replies,stop_read) { runner.invalidate(.Main) }
             if s.input_io(reads,results) {
                 s.next_job(queue,control) catch { e => s.error = library.explain(e) }
                 runner.invalidate(.Main)
@@ -319,6 +320,7 @@ priv fn run_ui(mut s: Desk) needs { ui.WindowHost, ui.desktop.Host, DropHost, st
         }
         control.cancel.store(true,.Release)
         cancel.store(true,.Release)
+        stop_read.store(true,.Release)
         queue.close(); tasks.close(); notices.close(); receipts.close()
         requests.close(); replies.close(); reads.close(); results.close()
         receive.join_ok(); writer.join_ok(); reader.join_ok(); folder.join_ok()
@@ -356,7 +358,7 @@ pub fn desktop(args: [str]) needs { ui.WindowHost, ui.desktop.Host, DropHost, st
     let store = library.Store { path }
     let lock = store.start()?
     defer lock.release()
-    let state = Desk.new(store,offline)?
+    let state = Desk.new(store,offline,!offline || args[0] == "--probe-ui")?
     if !offline {
         if state.runs.is_empty() { state.show_example() }
         run_ui(mut state)?

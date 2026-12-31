@@ -73,12 +73,12 @@ priv fn header(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
             else if r.simulated() { label(mut v,k.t("Simulated","仿真"),k.amber,11.5) }
             if width > 980.0 { label(mut v,r.config.family.id(),k.muted,12.0,ui.FACE_MEDIUM) }
             if r.config.policy != .Strict { label(mut v,if width < 720.0 { k.t("Research","研究") } else { k.t("Research only","仅限研究") },k.amber,12.0,ui.FACE_SEMIBOLD) }
-            if width > 900.0 {
+            if width > 900.0 && s.analysis.length() > 0 {
                 button(mut v,k,"split",k.t("Split","分屏"),.Split,chosen(s.analysis.location.split))
                 hint(mut v,k.t("Toggle split view","切换分屏"),"\\")
                 button(mut v,k,"focus",k.t("Focus","专注"),.Focus,chosen(s.focus))
             }
-            if r.archived() { button(mut v,k,"export",k.t("Export","导出"),.Show(.Export),.Normal) }
+            if r.archived() && s.analysis.length() > 0 { button(mut v,k,"export",k.t("Export","导出"),.Show(.Export),.Normal) }
             else if r.id == library.PREVIEW && width >= 720.0 {
                 button(mut v,k,"save-demo",k.t("Save demo","保存演示"),.Example(.Demo),.Normal)
                 hint(mut v,k.t("Create a saved run for export and annotations","创建可导出和添加注释的仿真任务"))
@@ -129,6 +129,19 @@ priv fn footer(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
 priv fn job_empty(mut v: ui.View<Msg>, s: Desk, k: Ink, r: library.Run) {
     v.col("waiting",ui.Box { h: .Fill, gap: 14.0, align: .Center, justify: .Center }) { mut v =>
         logo(mut v,k,62.0)
+        if s.opening.wanted != 0 {
+            label(mut v,k.t("Checking replay #${r.id}…","正在校验回放 #${r.id}…"),k.text,16.0,ui.FACE_SEMIBOLD)
+            if r.summary.epochs > 0 { label(mut v,"${r.summary.epochs} ${k.t("epochs","个历元")}",k.muted,13.0) }
+            button(mut v,k,"stop-open",k.t("Cancel loading","取消载入"),.StopOpening,.Normal)
+            return
+        }
+        if !s.opening.error.is_empty() {
+            label(mut v,k.t("Unable to open replay #${r.id}","无法打开回放 #${r.id}"),k.red,16.0,ui.FACE_SEMIBOLD)
+            label(mut v,s.opening.error,k.muted,13.0)
+            button(mut v,k,"retry-open",k.t("Retry","重试"),.Select(r.id),.Primary)
+            button(mut v,k,"back-to-draft",k.t("Return to draft","返回草稿"),.StopOpening,.Normal)
+            return
+        }
         if r.id == library.PREVIEW {
             if r.phase == .Failed {
                 label(mut v,r.summary.detail,k.red,13.0)
@@ -160,6 +173,7 @@ priv fn shortcuts(mut v: ui.View<Msg>, s: Desk) {
     v.key(.Char { ch: 111 },mod,.Pick("file"))
     v.key(.Char { ch: 98 },mod,if v.width() < 860.0 { .Show(.Library) } else { .Left })
     v.key(.Char { ch: 118 },ui.Mods { cmd: true, shift: true },.PasteFiles)
+    if !s.editing && s.opening.wanted != 0 { v.key(.Escape,ui.Mods {},.StopOpening) }
     if s.editing || s.analysis.length() == 0 { return }
     v.key(.Char { ch: 105 },mod,if v.width() < 1130.0 { .Show(.Config) } else { .Right })
     if s.analysis.file.archived() { v.key(.Char { ch: 101 },mod,.Export(.Observations)) }

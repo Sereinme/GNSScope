@@ -22,6 +22,28 @@ priv struct LaunchCheck { waiting: bool = false, closed: bool = false, error: st
 priv fn inspect_launch(mut check: LaunchCheck, mut r: ui.app.Runner<Window,Msg>, s: Desk) needs { WindowCheck } {
     if check.closed { return }
     let early = s.store.path.ends_with("pending.sqlite3")
+    if !s.runs.is_empty() {
+        if s.runs.len() != 1 || s.selected != 1 || s.editing || s.unattended || !s.error.is_empty() {
+            check.error = "Unexpected saved run on launch · ${s.error}"
+        } else if s.opening.wanted != 0 {
+            if !s.reading_replay || s.opening.sent != s.opening.wanted || s.analysis.length() != 0 {
+                check.error = "Saved index was loaded on the window thread"
+            } else {
+                let stop = main_view().child("middle").child("waiting").child("stop-open")
+                if (try presented(mut r,stop,"Cancel loading")) is .Err(_) { check.error = "Replay loading action missing" }
+                check.waiting = true
+                if !early && check.error.is_empty() { return }
+            }
+        } else if !check.waiting || !s.analysis.file.archived() || s.analysis.length() != 120 ||
+            s.analysis.current.example != .Some(.Demo) || s.analysis.location.epoch != 119 {
+            check.error = "Saved replay failed to restore"
+        } else {
+            let tab = analysis_view().child("tabs").index(0).child("Overview")
+            if (try presented(mut r,tab,"Overview")) is .Err(_) { return }
+        }
+        check.closed = WindowCheck.step(10) == 1
+        return
+    }
     if s.selected != library.PREVIEW || s.editing || s.unattended || !s.runs.is_empty() || s.active != 0 || !s.error.is_empty() {
         check.error = "Unexpected initial state · ${s.error}"
     } else if s.analysis.file.phase == .Running {

@@ -42,11 +42,13 @@ pub fn Analysis.fft_size(a: Analysis, b: analysis.Band) -> u64 {
 // the fields needed to verify the compressed records, never the full index.
 pub struct ReplayRequest {
     run: i64, folder: str, indices: Vec<u64> = [], marks: Vec<library.Mark> = [], channel: Option<ChannelTarget> = .None,
+    opening: Option<std.Box<IndexRead>> = .None,
 }
 pub struct ReplayReply {
     run: i64, rows: Vec<analysis.SpectrumRow> = [], error: str = "", channel: Option<ChannelTarget> = .None,
     samples: Vec<Option<analysis.ArmSample>> = [],
     scenario: Option<library.Replay> = .None,
+    token: u64 = 0, opened: Option<std.Box<Analysis>> = .None,
 }
 
 pub fn ReplayRequest.append(mut q: ReplayRequest, index: u64, m: library.Mark) {
@@ -111,10 +113,12 @@ pub fn Analysis.accept_replay(mut a: Analysis, move result: ReplayReply) {
     }
 }
 
-pub fn replay_worker(requests: std.sync.Channel<ReplayRequest>, replies: std.sync.Channel<ReplayReply>) needs { std.sys.Fs, std.tasks.Tasks } {
+pub fn replay_worker(requests: std.sync.Channel<ReplayRequest>, replies: std.sync.Channel<ReplayReply>, cancel: std.sync.Atomic<bool>)
+    needs { std.sys.Fs, std.tasks.Tasks } {
     loop {
         let q = requests.recv() catch { _ => break }
-        let reply = if q.run == library.PREVIEW {
+        let reply = if q.opening is .Some(job) { job.view().reply(cancel) }
+        else if q.run == library.PREVIEW {
             prepare_example() catch { e => ReplayReply { run: q.run, error: library.explain(e) } }
         } else { q.load() catch { e => ReplayReply { run: q.run, channel: q.channel, error: library.explain(e) } } }
         if replies.send(move reply) is .Err(_) { break }
@@ -136,11 +140,26 @@ pub fn Desk.request_replay(mut s: Desk) -> Option<ReplayRequest> {
     .None
 }
 
-pub fn Desk.replay_io(mut s: Desk, requests: std.sync.Channel<ReplayRequest>, replies: std.sync.Channel<ReplayReply>) -> bool {
+pub fn Desk.replay_io(mut s: Desk, requests: std.sync.Channel<ReplayRequest>, replies: std.sync.Channel<ReplayReply>, cancel: std.sync.Atomic<bool>)
+    -> bool needs { std.sys.Fs } {
     let changed = false
+    if s.opening.sent != 0 && s.opening.sent != s.opening.wanted { cancel.store(true,.Release) }
     if replies.try_recv() is .Ok(reply) {
         s.reading_replay = false; changed = true
-        s.analysis.accept_replay(move reply)
+        s.opening.sent = 0
+        if reply.token != 0 {
+            s.accept_index(move reply) catch { e => {
+                if s.opening.wanted != 0 { s.open_failed(library.explain(e)) } else { s.error = library.explain(e) }
+            } }
+        } else { s.analysis.accept_replay(move reply) }
+    }
+    if !s.reading_replay && s.opening.request.take() is .Some(job) {
+        cancel.store(false,.Release)
+        let q = ReplayRequest { run: s.selected, folder: "", opening: .Some(move job) }
+        s.reading_replay = requests.try_send(move q) is .Ok(_)
+        if s.reading_replay { s.opening.sent = s.opening.wanted }
+        else { s.open_failed(s.t("Replay reader unavailable","回放读取线程不可用")) }
+        return true
     }
     if s.selected == library.PREVIEW && s.analysis.file.phase == .Complete { return s.update_example() || changed }
     if !s.reading_replay && s.request_replay() is .Some(q) {

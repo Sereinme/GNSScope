@@ -138,6 +138,8 @@ pub fn Desk.notice(mut s: Desk, move change: library.Update) needs { std.sys.Fs 
     }
     if s.analysis.file.id == change.id {
         if s.analysis.file.phase != .Running { return }
+        if s.opening.wanted != 0 { s.opening.suffix.append_move(move change.marks); return }
+        if !s.opening.error.is_empty() { return }
         s.analysis.publish(move change.marks,s.runs[i])?
         s.extend_pairs()
         if change.state != .Running { s.persist()? }

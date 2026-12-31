@@ -101,6 +101,7 @@ pub fn Desk.calculate(mut s: Desk, tasks: std.sync.Channel<ExportRequest>, cance
     s.navigate(side,.Compare)?
     cancel.store(false,.Release)
     if tasks.try_send(.Analyze(move jobs,move request)) is .Err(_) { fail .Archive("Analysis queue closed") }
+    if s.opening.wanted != 0 { s.opening.compare = true }
     s.study = .None
     s.saving = true; s.studying = true; s.experiment.results = true; s.panel = .Closed; s.error = ""; s.info = ""
 }

@@ -17,6 +17,7 @@ pub fn Desk.show_example(mut s: Desk) {
     s.panel = .Closed; s.editing = false; s.error = ""; s.info = ""
     if s.selected == library.PREVIEW && s.analysis.file.phase != .Failed { return }
     s.checkpoint()
+    s.opening.clear()
     let config = receiver.example_config(.Demo)
     s.saved = Draft.new(config)
     s.selected = library.PREVIEW
