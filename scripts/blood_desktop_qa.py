@@ -149,6 +149,14 @@ def exercise(binary, root, frames, threads, recording=None):
         require(raw.startswith(b'\x89PNG') and struct.unpack('>2I', raw[16:24]) == (width, height), 'recording date')
         images.add(hashlib.sha256(raw).digest())
     require(len(images) == 55, 'duplicate calendar views')
+    for page in ('settings', 'settings-replay', 'about'):
+        for w, h, lang, theme in [(490, 400, 'en', 'light'), (669, 488, 'zh', 'dark'), (670, 488, 'en', 'light')]:
+            out = root / f'{page}-{w}.png'
+            call('render', out, run, page, w, h, lang, theme)
+            raw = out.read_bytes()
+            require(raw.startswith(b'\x89PNG') and struct.unpack('>2I', raw[16:24]) == (w, h), (page, w, h))
+            images.add(hashlib.sha256(raw).digest())
+    require(len(images) == 64, 'duplicate settings views')
     call('render', root / 'bad-calendar.png', run, 'calendar', fail=True)
     call('render', root / 'bad-preview.png', run, 'preview', fail=True)
     require(not (root / 'bad-preview.png').exists(), 'preview accepted a real run id')

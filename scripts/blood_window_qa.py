@@ -9,7 +9,19 @@ import subprocess
 import sys
 import tempfile
 
-from blood_qa import ROOT, require
+from blood_qa import ROOT, db_session, require
+
+
+def launch_check(window, binary, db):
+    subprocess.run([window, '--ui', db], check=True, timeout=30)
+    require(json.loads(subprocess.check_output([binary, '--jobs', db], timeout=15)) == [], 'preview created a job')
+    require(not list(db.parent.glob(db.name + '.run-*')), 'preview wrote an archive')
+    with db_session(db) as conn:
+        require(conn.execute('pragma integrity_check').fetchone() == ('ok',), 'preview database')
+        prefs = dict(conn.execute('select name,value from preferences'))
+        saved = json.loads(prefs['workbench.v1'])
+        require(not saved['last'] and not saved['checkpoints'] and 'experiments.v1' not in prefs, 'preview persisted')
+    print(f'{db.name} native startup, preview and close passed', flush=True)
 
 
 def exercise(root, binary, repeats):
@@ -22,12 +34,26 @@ def exercise(root, binary, repeats):
     subprocess.run([root / 'drop'], check=True, timeout=20)
     shutil.copyfile(src / 'blood_window_qa.blood', desktop / 'main.blood')
     shutil.copyfile(src / 'blood_window_qa.m', native / 'window_qa.m')
+    controller = desktop / 'window.blood'
+    code = controller.read_text()
+    services = 'needs { ui.WindowHost, ui.desktop.Host, DropHost,'
+    require(code.count(services) == 2, 'window service declarations')
+    code = code.replace(services, services + ' WindowCheck,')
+    for anchor, insertion in [('let resize_cursor = false', 'let launch_check = LaunchCheck {}'),
+                              ('sync_images(mut runner,mut s)', 'inspect_launch(mut launch_check,mut runner,s)'),
+                              ('receive.join_ok(); writer.join_ok(); reader.join_ok(); folder.join_ok()', 'verify_launch(launch_check)?')]:
+        before, marker, tail = code.partition('priv fn run_ui(')
+        require(marker and tail.count(anchor) == 1, ('window observer', anchor))
+        code = before + marker + tail.replace(anchor, anchor + '\n        ' + insertion)
+    controller.write_text(code)
     manifest = desktop / 'package.blood'
     spec = manifest.read_text().replace('"gnsscope_drop_poll"', '"gnsscope_drop_poll", "gnsscope_window_check"')
     spec = spec.replace('"native/drop_mac.m"', '"native/drop_mac.m", "native/window_qa.m"')
     manifest.write_text(spec)
     subprocess.run(['blood', 'build', 'gnsscope.main', '--release', '--opt', '3', '--all-errors', '--frozen', '-o', root / 'window'],
                    cwd=workspace, timeout=240, check=True)
+    for name in ('pending.sqlite3', 'empty.sqlite3', 'empty.sqlite3'):
+        launch_check(root / 'window', binary, root / name)
     db = root / 'window.sqlite3'
     record = json.loads(subprocess.check_output([binary, '--run', db, '--example', 'demo'], timeout=30))
     require(record['phase'] == 'Complete' and record['id'] == 1, record)

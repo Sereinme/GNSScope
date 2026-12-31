@@ -1,0 +1,157 @@
+namespace gnsscope
+
+@derive(Copy, Eq, std.Json)
+pub enum SettingsPage { General, Replay, About }
+
+@derive(Copy, Eq)
+pub enum SettingsAction { Open(SettingsPage), Choose(SettingsPage), Reveal, Changes, Guide }
+
+pub fn host_label() -> str {
+    let system = match std.os.target() { .MacOs => "macOS", .Windows => "Windows", .Linux => "Linux", .Wasm => "WebAssembly" }
+    match std.os.host_arch_raw() {
+        .Some(.Aarch64) => "$system  ·  ARM64", .Some(.X86_64) => "$system  ·  x86_64", .None => system,
+    }
+}
+
+// The development branch has its own application and archive identity. A
+// user may inspect its history in a browser. No installer is ever staged.
+pub fn SettingsAction.link(a: SettingsAction) -> Option<str> {
+    match a {
+        .Changes => .Some("https://github.com/Sereinme/GNSScope/commits/rewrite/blood/"),
+        .Guide => .Some("https://github.com/Sereinme/GNSScope/blob/rewrite/blood/blood/README.md"),
+        _ => .None,
+    }
+}
+
+pub fn Desk.preference_action(mut s: Desk, a: SettingsAction) needs { ui.desktop.Host } fails { receiver.Error } {
+    if a is .Open(page) { s.settings = true; s.panel = .Closed; s.settings_page = page; return }
+    if !s.settings { return }
+    match a {
+        .Choose(page) => s.settings_page = page,
+        .Reveal => ui.desktop.reveal_file(s.store.path) catch { _ => fail .Read(s.t("Cannot show the library in the file manager.","无法在文件管理器中显示任务库。")) },
+        .Changes | .Guide => if a.link() is .Some(url) {
+            ui.desktop.open_url(url) catch { _ => fail .Read(s.t("Open $url in a browser.","请在浏览器中打开 $url。")) }
+        },
+        .Open(_) => (),
+    }
+}
+
+priv fn preference_switch(mut v: ui.View<Msg>, k: Ink, id: str, title: str, on: bool, move msg: Msg) {
+    v.row(id,ui.Box { h: fixed(28.0), align: .Center, gap: 8.0 }) { mut v =>
+        cell(mut v,"caption",title,.Fill,k.text,13.0)
+        button(mut v,k,"toggle",if on { k.t("On","开启") } else { k.t("Off","关闭") },move msg,if on { .Selected } else { .Normal },fixed(90.0),26.0)
+        v.describe_switch(on); v.describe_label(title)
+    }
+}
+
+priv fn pref_option(mut v: ui.View<Msg>, k: Ink, id: str, text: str, move msg: Msg, on: bool) {
+    choice(mut v,k,id,text,move msg,on,fixed(90.0),28.0,12.0,.Quiet,.Preferences)
+}
+
+priv fn general_settings(mut v: ui.View<Msg>, s: Desk, k: Ink) {
+    v.row("language",ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+        cell(mut v,"caption",k.t("Language","界面语言"),.Fill,k.text,13.0)
+        pref_option(mut v,k,"zh","简体中文",if k.zh { .Pulse } else { .Language },k.zh)
+        pref_option(mut v,k,"en","English",if k.zh { .Language } else { .Pulse },!k.zh)
+    }
+    v.row("appearance",ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+        cell(mut v,"caption",k.t("Appearance","外观"),.Fill,k.text,13.0)
+        let auto = s.prefs.system_theme == .Some(true)
+        pref_option(mut v,k,"system",k.t("System","跟随系统"),.Theme(.None),auto)
+        pref_option(mut v,k,"dark",k.t("Dark","深色"),.Theme(.Some(true)),!auto && k.dark)
+        pref_option(mut v,k,"light",k.t("Light","浅色"),.Theme(.Some(false)),!auto && !k.dark)
+    }
+    if s.theme_unknown { label(mut v,k.t("System appearance unavailable. Keeping the current theme.","无法读取系统外观，继续使用当前主题。"),k.amber,11.5) }
+    v.row("palette",ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+        cell(mut v,"caption",k.t("Palette","配色"),.Fill,k.text,13.0)
+        let blue = s.prefs.classic
+        pref_option(mut v,k,"neutral",k.t("Graphite","石墨"),if blue { .Classic } else { .Pulse },!blue)
+        pref_option(mut v,k,"blue",k.t("Classic blue","经典蓝"),if blue { .Pulse } else { .Classic },blue)
+    }
+    v.row("accent",ui.Box { h: fixed(32.0), align: .Center, gap: 10.0 }) { mut v =>
+        cell(mut v,"caption",k.t("Accent","强调色"),.Fill,k.text,13.0)
+        for j in 0..5u64 {
+            let color = colors(Preferences { dark: k.dark, accent: j }).accent
+            let style = v.style(ui.Style { radius: 12.0, bg: .Some(color), color: .Some(k.inverse), text_align: .Some(.Center), pad: ui.Insets.xy(2.0,4.0) })
+            v.button_box("accent-$j",if s.prefs.accent == j { "✓" } else { "" },fixed(24.0),fixed(24.0),style,.Accent(j))
+            option_keys(mut v,s.prefs.accent == j,.Accent(j),.Preferences)
+            let name = [k.t("Teal","青绿"),k.t("Blue","蓝色"),k.t("Purple","紫色"),k.t("Orange","橙色"),k.t("Rose","玫红")]
+            v.describe_label("${k.t("Accent","强调色")} ${name[j]}")
+        }
+    }
+    line(mut v,k,"bottom")
+    preference_switch(mut v,k,"motion",k.t("Reduce motion","减弱动态效果"),s.prefs.reduced,.Motion)
+}
+
+priv fn replay_settings(mut v: ui.View<Msg>, s: Desk, k: Ink) {
+    preference_switch(mut v,k,"resume",k.t("Reopen the last analysis","启动时恢复上次分析"),s.prefs.resume,.Restore)
+    preference_switch(mut v,k,"events",k.t("Show event markers on the timeline","显示时间轴事件标记"),s.prefs.hide_events != .Some(true),.Markers)
+    line(mut v,k,"bottom")
+    label(mut v,k.t("Local task library","本地任务库"),k.text,13.0,ui.FACE_MEDIUM)
+    label(mut v,s.store.path,k.muted,12.0)
+    label(mut v,k.t("Close the workbench before backup. Include the database and all its .run- folders.","备份前请退出工作台，同时复制数据库及其所有 .run- 目录。"),k.muted,12.0)
+    button(mut v,k,"reveal",k.t("Show in file manager","在文件管理器中显示"),.Preferences(.Reveal),.Normal)
+}
+
+priv fn about_settings(mut v: ui.View<Msg>, k: Ink) {
+    label(mut v,k.t("Development build","开发版本"),k.accent,15.0,ui.FACE_SEMIBOLD)
+    pair(mut v,k,k.t("Platform","运行平台"),host_label())
+    pair(mut v,k,k.t("Branch","开发分支"),"rewrite/blood")
+    pair(mut v,k,k.t("Toolchain","工具链"),"Blood 0.0.28")
+    line(mut v,k,"updates")
+    label(mut v,k.t("Build updates from the Blood branch. Stable Rune installers use a separate release channel.","请从 Blood 分支构建更新。Rune 稳定版使用独立的发布渠道。"),k.muted,13.0)
+    v.row("links",ui.Box { gap: 8.0, h: fixed(30.0) }) { mut v =>
+        button(mut v,k,"updates",k.t("View changes on GitHub ↗","在 GitHub 查看更新 ↗"),.Preferences(.Changes),.Normal)
+        button(mut v,k,"guide",k.t("Build guide ↗","构建指南 ↗"),.Preferences(.Guide),.Normal)
+    }
+}
+
+priv fn settings_tabs(mut v: ui.View<Msg>, k: Ink, page: SettingsPage) {
+    let pages = [SettingsPage.General,.Replay,.About]
+    let names = [k.t("General","通用"),k.t("Replay & library","回放与任务库"),k.t("About & updates","关于与更新")]
+    for i in 0..pages.len() {
+        let current = pages[i]; let id = library.name(current); let selected = current == page
+        choice(mut v,k,id,names[i],.Preferences(.Choose(current)),selected,.Fill,31.0,12.5,.Quiet,.Preferences)
+    }
+}
+
+pub fn settings_view(mut v: ui.View<Msg>, s: Desk, k: Ink) {
+    let style = paint(mut v,k.base)
+    let narrow = v.width() < 670.0
+    let short = v.height() < 456.0
+    let pad = ui.Insets.all(if narrow { 16.0 } else { 24.0 })
+    if std.os.target() is .MacOs { pad.top = 36.0 }
+    v.col("prefs",ui.Box { h: .Fill, style, gap: if short { 10.0 } else { 14.0 }, pad }) { mut v =>
+        v.row("heading",ui.Box { h: fixed(48.0), align: .Center, gap: 12.0 }) { mut v =>
+            logo(mut v,k,36.0)
+            label(mut v,"GNSScope Blood",k.text,if narrow { 17.0 } else { 21.0 },ui.FACE_SEMIBOLD)
+            label(mut v,APP_VERSION,k.faint,13.0)
+            v.space()
+            button(mut v,k,"done",k.t("Done","完成"),.Settings,.Primary,fixed(80.0))
+        }
+        line(mut v,k,"top")
+        if narrow { v.row("tabs",ui.Box { gap: 3.0 }) { mut v => settings_tabs(mut v,k,s.settings_page) } }
+        v.row("body",ui.Box { h: .Fill, gap: 18.0 }) { mut v =>
+            if !narrow {
+                v.col("tabs",ui.Box { w: fixed(142.0), gap: 5.0 }) { mut v => settings_tabs(mut v,k,s.settings_page) }
+                line(mut v,k,"rule",true)
+            }
+            let title = library.name(s.settings_page)
+            v.scroll(title,ui.Box { h: .Fill, gap: if short { 9.0 } else { 15.0 }, pad: ui.Insets.xy(3.0,4.0) }) { mut v =>
+                match s.settings_page {
+                    .General => general_settings(mut v,s,k), .Replay => replay_settings(mut v,s,k), .About => about_settings(mut v,k),
+                }
+                if !s.error.is_empty() { label(mut v,s.error,k.red,12.0) }
+            }
+        }
+    }
+    traversal(mut v,.Preferences)
+    v.key(.Escape,ui.Mods {},.Settings)
+}
+
+test "Blood development links are explicit, fixed and isolated from stable installers" {
+    assert SettingsAction.Changes.link() == .Some("https://github.com/Sereinme/GNSScope/commits/rewrite/blood/")
+    assert SettingsAction.Guide.link() == .Some("https://github.com/Sereinme/GNSScope/blob/rewrite/blood/blood/README.md")
+    assert SettingsAction.Reveal.link().is_none() && SettingsAction.Open(.About).link().is_none()
+    assert !host_label().is_empty()
+}

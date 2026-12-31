@@ -1,6 +1,6 @@
 namespace gnsscope
 
-// Test-only entry point. It does not start the saved queue or persist settings.
+// Test-only entry point. Use disposable libraries for both launch and input checks.
 pub extern service WindowCheck {
     fn step(n: u64) -> u64 = "gnsscope_window_check"
 }
@@ -13,6 +13,39 @@ priv struct LiveTiming {
 
 priv fn verify_step(step: u64) needs { WindowCheck } fails { receiver.Error } {
     if WindowCheck.step(step) != 1 { fail .Archive("AppKit step $step failed") }
+}
+
+// Only the isolated build calls this observer. The normal desktop startup,
+// worker dispatch, close event and persistence paths are left in control.
+priv struct LaunchCheck { waiting: bool = false, closed: bool = false, error: str = "" }
+
+priv fn inspect_launch(mut check: LaunchCheck, mut r: ui.app.Runner<Window,Msg>, s: Desk) needs { WindowCheck } {
+    if check.closed { return }
+    let early = s.store.path.ends_with("pending.sqlite3")
+    if s.selected != library.PREVIEW || s.editing || s.unattended || !s.runs.is_empty() || s.active != 0 || !s.error.is_empty() {
+        check.error = "Unexpected initial state · ${s.error}"
+    } else if s.analysis.file.phase == .Running {
+        if !s.reading_replay { check.error = "Preview did not reach the worker" }
+        else {
+            check.waiting = true
+            if !early { return }
+        }
+    } else if early || !check.waiting || s.analysis.file.phase != .Complete || s.analysis.length() != 120 ||
+        s.analysis.location.epoch != 39 || s.analysis.current.sample != 16000000 || s.analysis.current.locks != 8 ||
+        s.analysis.current.example != .Some(.Demo) || s.analysis.file.archived() || !s.prefs.checkpoints.is_empty() {
+        check.error = "Invalid simulation in the native window"
+    } else {
+        // A completed read schedules a redraw. Only close once Blood has
+        // presented the actual analysis controls in the main window.
+        let tab = analysis_view().child("tabs").index(0).child("Overview")
+        if (try presented(mut r,tab,"Overview")) is .Err(_) { return }
+    }
+    check.closed = WindowCheck.step(10) == 1
+}
+
+priv fn verify_launch(check: LaunchCheck) fails { receiver.Error } {
+    if !check.error.is_empty() { fail .Archive(check.error.clone()) }
+    if !check.closed || !check.waiting { fail .Archive("Launch observer missed the native close event") }
 }
 
 priv fn live_check(db: str) needs { ui.WindowHost, ui.desktop.Host, WindowCheck, DropHost, std.sys.Clock, std.sys.Fs, std.sys.Stdio }
@@ -147,6 +180,12 @@ priv fn live_check(db: str) needs { ui.WindowHost, ui.desktop.Host, WindowCheck,
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, DropHost, WindowCheck } {
         let args = std.os.args()
+        if args.len() == 2 && args[0] == "--ui" {
+            provide { FilePanels } {
+                desktop(args) catch { e => { std.sys.Stdio.eprintln(library.explain(e)); return 2 } }
+            }
+            return 0
+        }
         if args.len() != 1 { return 2 }
         live_check(args[0]) catch { e => { std.sys.Stdio.eprintln(library.explain(e)); return 2 } }
         0

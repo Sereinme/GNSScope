@@ -146,6 +146,7 @@ pub fn Desk.palette(s: Desk) -> Palette {
     p.offer("Import Rune history","导入 Rune 历史任务","",.Show(.History),"browse 浏览")
     p.offer("Presets and layouts","预设与布局","",.Show(.Presets),"save workspace restore rename update 保存工作区布局 工作区预设 恢复个人布局 参数配置 改名 更新")
     p.offer("Settings","设置","${mod},",.Settings,"preferences theme language 主题 外观 语言")
+    p.offer("About GNSScope Blood","关于 GNSScope Blood","",.Preferences(.Open(.About)),"updates version build 更新 版本 构建")
     if s.analysis.length() > 0 {
         let side = s.analysis.location.side
         let cn = colors(Preferences { zh: true })
@@ -258,6 +259,7 @@ pub fn panel_focus(mut cmds: ui.Cmds<Msg>, before: Panel, mut s: Desk) {
         cmds.focus(if before == .Projects { form.child("assignment").child("project") } else { form.child("title").child("name") })
     }
     else if next == .Delete { cmds.focus(dialog.child("contents").child("delete-actions").child("keep")) }
+    else if next is .Exit | .ConfirmCancel | .ClearDraft { cmds.focus(dialog.child("contents").child("choice").child("back")) }
     else if before == .Commands && next == .Closed { cmds.focus(root.child("workspace").child("bar").child("commands")) }
 }
 
@@ -324,6 +326,9 @@ test "both command languages filter the same actions without an open library" {
         s.prefs.zh = zh
         for word in ["Settings","  设置  ","LANGUAGE"] {
             s.command = word.clone(); let p = s.palette(); assert p.rows.len() == 1 && p.rows[0].action is .Settings
+        }
+        for word in ["About", "版本", "UPDATES"] {
+            s.command = word.clone(); let p = s.palette(); assert p.rows.len() == 1 && p.rows[0].action is .Preferences(.Open(.About))
         }
         for word in ["g16","G16 DLL","#9","4.5 s","loss","无法匹配"] {
             s.command = word.clone(); let p = s.palette(); assert p.rows.is_empty() && !p.note.is_empty()

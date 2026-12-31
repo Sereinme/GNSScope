@@ -283,6 +283,7 @@ pub struct Desk {
     key_steps: Vec<KeyStep> = [],
     calendar: Calendar = Calendar {},
     panel: Panel = .Closed, settings: bool = false, focus: bool = false, config_open: bool = false,
+    settings_page: SettingsPage = .General, settings_size: ui.Size = ui.Size.new(744.0,488.0),
     theme_due: u64 = 0, theme_unknown: bool = false,
     folds: [Option<bool>; 7] = [.None; 7],
     resizing: Option<Resize> = .None,

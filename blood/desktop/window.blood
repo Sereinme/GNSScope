@@ -14,7 +14,7 @@ pub fn shell(s: Desk, mut sh: ui.app.Shell<Window,Msg>) {
     sh.on_quit(.Quit)
     if s.settings {
         sh.window_with(.Preferences,s.t("Settings","设置"),ui.app.WindowSpec {
-            kind: .Standard { initial_size: ui.Size.new(744.0,488.0), min: .Some(ui.Size.new(490.0,400.0)) },
+            kind: .Standard { initial_size: s.settings_size, min: .Some(ui.Size.new(490.0,400.0)) },
             theme: main.theme, motion: main.motion,
         })
         sh.on_close(.Settings)
@@ -124,7 +124,11 @@ priv fn render(mut s: Desk, args: [str]) needs { ui.WindowHost, std.sys.Fs, std.
                     s.analysis.location.split = false
                     s.analysis.seek(s.analysis.last())?
                 },
-                "settings" => s.settings = true, "export" => s.panel = .Export, "commands" => s.panel = .Commands,
+                "settings" | "settings-replay" | "about" => {
+                    s.settings = true
+                    s.settings_page = match requested { "settings-replay" => .Replay, "about" => .About, _ => .General }
+                },
+                "export" => s.panel = .Export, "commands" => s.panel = .Commands,
                 "projects" => s.panel = .Projects, "runs" => s.panel = .Library,
                 "record" => s.record_panel(s.selected),
                 "examples" => { s.editing = true; s.panel = .Examples },
@@ -178,6 +182,10 @@ priv fn render(mut s: Desk, args: [str]) needs { ui.WindowHost, std.sys.Fs, std.
         }
     }
     if args.len() >= 7 {
+        if s.settings {
+            s.settings_size = ui.Size.new((std.num.parse_f64(args[5]) ?? 0.0).clamp(490.0,3840.0).to_f32(),
+                (std.num.parse_f64(args[6]) ?? 0.0).clamp(400.0,2160.0).to_f32())
+        }
         s.w = (std.num.parse_f64(args[5]) ?? 0.0).clamp(540.0,3840.0).to_f32()
         s.h = (std.num.parse_f64(args[6]) ?? 0.0).clamp(520.0,2160.0).to_f32()
     }

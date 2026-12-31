@@ -46,8 +46,8 @@ priv fn drag_between(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk, x: i64,
 // Resolve controls after text shaping. Hug-sized buttons can shift by more
 // than a hit target between the platform CJK fonts. Send real pointer events
 // at the presented center so a clipped or occluded control still fails QA.
-priv fn presented(mut runner: ui.app.Runner<Window,Msg>, node: ui.Id, name: str) -> ui.Rect fails { receiver.Error } {
-    let .Some(slot) = runner.find_slot(.Main) else { fail .Archive("No main window") }
+priv fn presented(mut runner: ui.app.Runner<Window,Msg>, node: ui.Id, name: str, target: Window = .Main) -> ui.Rect fails { receiver.Error } {
+    let .Some(slot) = runner.find_slot(target) else { fail .Archive("Missing window for $name") }
     let .Some(window) = runner.take_slot(slot) else { fail .Archive("Missing window slot") }
     defer runner.restore_slot(slot,move window)
     let .Some(box) = window.session.scene.rect_of(node) else { fail .Archive("Missing control $name") }
@@ -264,6 +264,66 @@ priv fn probe_keys(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
     r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
 }
 
+priv fn probe_compact_keys(mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let start = s.analysis.location; let old = std.mem.replace(mut s.draft,Draft.new(desktop_defaults(.L1Ca)))
+    s.w = 540.0; s.h = 520.0; s.prefs.zh = false; s.settings_size = ui.Size.new(490.0,400.0)
+    let r = ui.app.Runner.open_headless<Window,Msg>(.Scale1x)
+    defer r.close()
+    r.set_idle_wait_ms(0)
+    for _ in 0..3u64 { turn(mut r,mut s)? }
+    let tabs = analysis_view().child("tabs"); let first = tabs.index(0); let last = tabs.index(1)
+    let enter = ui.engine.HOST_KEY_ENTER.to_i64(); let tab = ui.engine.HOST_KEY_TAB.to_i64()
+    let right = ui.engine.HOST_KEY_RIGHT.to_i64(); let end = ui.engine.HOST_KEY_END.to_i64()
+    hit_control(mut r,mut s,first,"Tracking")?
+    let tracked = s.analysis.location
+    for (code,id) in [(right,last.child("Navigation")),(end,last.child("Compare")),(right,first.child("Overview"))] {
+        keypress(mut r,mut s,code)?; check_focus(mut r,.Main,id,"Wrapped English analysis tabs")?
+        if s.analysis.location != tracked { fail .Archive("Moving through wrapped tabs changed the analysis") }
+    }
+    keypress(mut r,mut s,enter)?
+    if s.analysis.location != start { fail .Archive("Wrapped tabs changed the epoch") }
+    query_palette(mut r,mut s,"about")?; keypress(mut r,mut s,enter)?
+    if !s.settings || s.settings_page != .About || s.panel != .Closed { fail .Archive("About command did not open settings") }
+    let pref = ui.Id.root().child("prefs"); let settings = pref.child("tabs")
+    let win = r.window_handle(.Preferences)
+    let body = pref.child("body")
+    for page in [SettingsPage.About,.Replay] {
+        let name = library.name(page)
+        let button = if page == .About { body.child(name).child("links").child("updates") } else { body.child(name).child("reveal") }
+        let rect = presented(mut r,button,name,.Preferences)?
+        if rect.y+rect.h > 400.0 || rect.x+rect.w > 490.0 { fail .Archive("Clipped $name action") }
+        if page == .About {
+            for code in [tab,tab,ui.engine.HOST_KEY_LEFT.to_i64(),enter] {
+                post(win,ui.engine.EV_KEY,code,0)?; turn(mut r,mut s)?; turn(mut r,mut s)?
+            }
+            check_focus(mut r,.Preferences,settings.child("Replay"),"Narrow settings tabs")?
+        }
+    }
+    post(win,ui.engine.EV_KEY,ui.engine.HOST_KEY_ESCAPE.to_i64(),0)?; turn(mut r,mut s)?; turn(mut r,mut s)?
+    if s.settings || s.analysis.location != start { fail .Archive("Closing narrow settings changed the replay") }
+    s.apply(.Draft)?; r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+    let draft = main_view().child("middle").child("draft")
+    let fields = draft.child("settings").child("group-L1Ca-Input")
+    let signals = fields.child("family").child("editor").child("signals")
+    hit_control(mut r,mut s,signals,"L1 C/A")?; keypress(mut r,mut s,end)?
+    check_focus(mut r,.Main,signals.child("B1I"),"Signal focus")?
+    if s.draft.family != .L1Ca || s.draft.modified { fail .Archive("Unconfirmed signal selection modified the draft") }
+    keypress(mut r,mut s,enter)?
+    if s.draft.family != .B1I || !s.draft.modified { fail .Archive("Signal choice was not committed") }
+    hit_control(mut r,mut s,draft.child("heading"),"clear")?
+    let dialog = ui.Id.root().child("root").child("modal").child("dialog")
+    let keep = dialog.child("contents").child("choice").child("back")
+    check_focus(mut r,.Main,keep,"Retain draft by default")?
+    for expected in [dialog.child("contents").child("choice").child("ok"),dialog.child("heading").child("close"),keep] {
+        keypress(mut r,mut s,tab)?; check_focus(mut r,.Main,expected,"Modal Tab must remain in the dialog")?
+    }
+    keypress(mut r,mut s,enter)?
+    if s.panel != .Closed || s.draft.family != .B1I || !s.draft.modified || s.analysis.location != start { fail .Archive("Keep draft did not preserve state") }
+    s.draft = move old; s.editing = false; s.settings_page = .General; s.settings_size = ui.Size.new(744.0,488.0)
+    s.analysis.back.clear(); s.analysis.ahead.clear(); s.hint = Hint {}; s.w = 1440.0; s.h = 900.0; s.prefs = Preferences {}
+}
+
 priv fn probe_calendar(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
     needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
     let before = s.analysis.location
@@ -310,13 +370,19 @@ priv fn probe_settings_keys(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
     needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
     let win = r.window_handle(.Preferences)
     let before = s.analysis.location; let was = s.prefs.zh
-    let root = ui.Id.root().child("prefs")
+    let prefs = ui.Id.root().child("prefs")
+    let body = prefs.child("body"); let tabs = body.child("tabs"); let root = body.child("General")
     let tab = ui.engine.HOST_KEY_TAB.to_i64(); let enter = ui.engine.HOST_KEY_ENTER.to_i64()
     let right = ui.engine.HOST_KEY_RIGHT.to_i64()
-    for (code,id) in [(tab,root.child("heading").child("done")),(tab,root.child("language").child(if was { "zh" } else { "en" })),
+    for (code,id) in [(tab,prefs.child("heading").child("done")),(tab,tabs.child("General")),(right,tabs.child("Replay")),
+        (enter,tabs.child("Replay")),(right,tabs.child("About")),(enter,tabs.child("About")),
+        (ui.engine.HOST_KEY_HOME.to_i64(),tabs.child("General")),(enter,tabs.child("General")),
+        (tab,root.child("language").child(if was { "zh" } else { "en" })),
         (right,root.child("language").child(if was { "en" } else { "zh" }))] {
         post(win,ui.engine.EV_KEY,code,0)?; turn(mut r,mut s)?; turn(mut r,mut s)?
         check_focus(mut r,.Preferences,id,"Settings window grouping")?
+        if code == enter && tabs.child(library.name(s.settings_page)) != id { fail .Archive("Settings page did not open") }
+        if code == right && tabs.child(library.name(s.settings_page)) == id { fail .Archive("Settings page changed before confirmation") }
         if s.prefs.zh != was { fail .Archive("Language changed before confirmation") }
     }
     for key in [enter,right,enter,tab] {
@@ -1527,6 +1593,7 @@ pub fn probe(mut s: Desk, args: [str])
     let end = s.analysis.last()
     s.analysis.seek(end)?
     if s.analysis.current.rows.is_empty() { fail .Invalid("The interaction probe requires a satellite row") }
+    probe_compact_keys(mut s)?
     let runner = ui.app.Runner.open_headless<Window,Msg>(.Scale1x)
     defer runner.close()
     runner.set_idle_wait_ms(0)
