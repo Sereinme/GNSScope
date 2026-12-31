@@ -24,11 +24,12 @@ pub fn jobs(a: [str]) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.St
     }
     if !valid { fail .Invalid("Incorrect arguments for $cmd. See --help") }
     if cmd == "--delete" && !(std.sys.Fs.exists(a[1]) ?? false) { fail .Invalid("Use --delete EXISTING_DB ID") }
+    let input: Option<receiver.Config> = if cmd is "--queue" | "--run" { .Some(options(a[1..])?) } else { .None }
     let store = library.Store { path: a[1].clone() }
     let lease = store.start()?
     defer lease.release()
-    if cmd == "--queue" || cmd == "--run" {
-        let item = store.enqueue(options(a[1..])?)?
+    if input is .Some(config) {
+        let item = store.enqueue(config)?
         if cmd == "--queue" { std.sys.Stdio.write_out("${std.json.encode(item)}\n")?; return }
     }
     let runs = store.runs()?

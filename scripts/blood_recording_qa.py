@@ -22,6 +22,23 @@ def check(binary, root):
 
     iq = root/'样本 #1.dat'
     iq.write_bytes(bytes(8_000))
+    # A prefixed ID carries constellation identity even when the other
+    # constellation has a satellite with exactly the same numeric PRN.
+    selection = root/'selection.sqlite3'
+    for family in ('L1CA', 'L1C', 'L2C', 'L5', 'B1I'):
+        bds = family == 'B1I'
+        prefix, limit = ('C', 63) if bds else ('G', 32)
+        ids = f' {prefix.lower()}01, 4, {prefix}{limit} '
+        cfg = json.loads(call('--preset', family, iq, '--prns', ids))
+        require(cfg['prns'] == [1, 4, limit], (family, cfg['prns']))
+        call('--queue', selection, family, iq, '--prns', 'G01' if bds else 'C01', error=True)
+    for bad in ('1,C02', 'g02,2', 'G33', 'G', '3,,5', '1,*', 'G+1', 'G00', '1,', '1,🌍'):
+        call('--queue', selection, 'L1CA', iq, '--prns', bad, error=True)
+    require(not selection.exists(), 'invalid selection created a library')
+    first = json.loads(call('--queue', selection, 'B1I', iq, '--prns', 'C63,c05'))
+    require(first['id'] == 1 and first['config']['prns'] == [63, 5], 'lost BeiDou identity')
+    call('--run', selection, 'L1CA', iq, '--prns', 'c05', error=True)
+    require(json.loads(call('--jobs', selection)) == [first], 'invalid selection changed the queue')
     ini = root/'shared.ini'
     legacy = ('\ufeff#LABSAT 3W\nCHN=1\nQUA=3\nSMP=4092000\nCFA=1575420125.5\n[PVT]\n121.5\n31.2\n8.1\n'
               '[notes]\nUTC_LOCK_TIME=2026-09-07 08:12:48\n')

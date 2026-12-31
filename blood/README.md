@@ -76,6 +76,8 @@ Enter the sampling rate in **Hz**, divisible by 1,000, and the signed intermedia
 | `L5` | 22–80 | 200 ms | Keep `strict` for normal use. `research` and `l1_reference` are for offline research only. |
 | `B1I` | 4.092–40 | 200 ms | Select BeiDou PRNs C01–C63. D1 and D2 have separate decoding paths. |
 
+Leave **PRNs** blank or omit `--prns` to search the full constellation. To select satellites, use a comma-separated list such as `G03,16,G28` or `C01,C06`. The prefix is optional and case-insensitive. GPS accepts G01–G32 and BeiDou accepts C01–C63. A duplicate, an out-of-range number or a prefix from the other constellation stops the request before it reaches the queue.
+
 For GPS L1 C/A, `--date YYYY-MM-DD` or `--week N` expands the broadcast week. Automatic dating can use a UTC stamp in the recording metadata or one adjacent RINEX file with matching broadcast data. A conflicting week can leave position and seconds of week available without resolved UTC.
 
 Supplying ephemerides is a separate choice. `--nav FILE` selects an uncompressed RINEX navigation file. New desktop drafts enable fallback to nearby navigation files by default. On the CLI, enable this fallback with `--discover-nav` or read `GNSSCOPE_RINEX_NAV` with `--env-nav`. Use `--resolve-ms` to allow integer-millisecond range corrections of up to ±2 ms.
@@ -110,14 +112,16 @@ db="$out/demo.sqlite3"
 "$g" --replay "$db" 1 20800000
 "$g" --incidents "$db" 1 --evidence > "$out/incidents.jsonl"
 "$g" --export "$db" 1 solutions "$out/solutions.csv"
-"$g" --plot "$db" 1 cn0 "$out/g16.svg" --prn 16
-"$g" --plot "$db" 1 acquisition "$out/peak.json" --prn 16 --epoch 63
-"$g" --render "$db" "$out/loss.png" 1 loss-split 1568 1000 en dark 16 --epoch 51
+"$g" --plot "$db" 1 cn0 "$out/g16.svg" --prn G16
+"$g" --plot "$db" 1 acquisition "$out/peak.json" --prn G16 --epoch 63
+"$g" --render "$db" "$out/loss.png" 1 loss-split 1568 1000 en dark G16 --epoch 51
 ```
 
 The run contains 120 epochs and 100 fixes. The G16 loss at sample 20,800,000 has epoch index 51 and event slot 0. Its adjacent confirmed readings have indices 50 and 63. Use `--export` for observations, solutions, frames, events, symbols, acquisition or the full `jsonl` stream. `--plot` and `--figure` select SVG, vector PDF, 300 dpi PNG, CSV or JSON by extension. Use a new destination on a filesystem that supports hard links. `--help` lists the available plot and metric names.
 
 Choose **Experiment comparison** to study two to eight completed runs, or one with independent truth. To check reproducibility, run the same demo a second time and compare both archives.
+
+The optional `--prn` filter applies to channel metrics. A prefix must match every selected run. In a mixed GPS and BeiDou comparison, a bare `4` selects G04 in GPS runs and C04 in BeiDou runs. These are different satellites. Omit the filter for all channels.
 
 ```sh
 "$g" --run "$db" --example demo

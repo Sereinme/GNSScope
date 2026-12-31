@@ -146,12 +146,7 @@ priv fn Field.encoded(f: Field, family: radio.Family) -> str fails { receiver.Er
             if !v.is_empty() { for part in v.split(",") { point.push(numeric(part)?) } }
             std.json.encode(point)
         },
-        .Prns => {
-            let ids = std.text.ascii_upper_str(v)
-            let disallowed = if family == .B1I { "G" } else { "C" }
-            if ids.contains(disallowed) { fail .Invalid("Check the selected constellation") }
-            std.json.encode(parse_prns(ids))
-        },
+        .Prns => std.json.encode(parse_prns(v,family)?),
         .Switch => if v.is_empty() && f.id is "discover_nav" | "nav_environment" | "resolve_ms" { "null" } else if v == "true" { "true" } else { "false" },
         _ => std.json.encode(f.value),
     }
@@ -276,6 +271,20 @@ test "all five draft schemas round trip Unicode paths and every receiver setting
         d.edit("rate","invalid")
         assert (try d.config()) is .Err(_)
         assert d.read("rate") == "invalid"
+    }
+}
+
+test "draft PRN lists preserve constellation identity before conversion to numeric settings" {
+    for family in [radio.Family.L1Ca,.L1C,.L2C,.L5,.B1I] {
+        let d = Draft.new(receiver.defaults(family))
+        let bds = family == .B1I
+        d.edit("prns",if bds { " c01, 7, C63 " } else { " g01, 7, G32 " })
+        assert d.config()?.prns == [1u64,7,family.limit()]
+        for invalid in ["0","1,,2","2,2","1,*","G03,C05",if bds { "g01" } else { "c01" },"${family.limit()+1}"] {
+            d.edit("prns",invalid)
+            assert (try d.config()) is .Err(_) && d.read("prns") == invalid
+        }
+        for all in [""," * "] { d.edit("prns",all); assert d.config()?.prns.is_empty() }
     }
 }
 

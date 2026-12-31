@@ -188,16 +188,24 @@ def check(binary, root, threads):
                 call('--render', db, root/'invalid.png', 1, 'overview', 1440, 900, 'zh', 'dark', 16,
                      '--epoch', index, fail=True)
             require(not (root/'invalid.png').exists(), 'invalid epoch produced a screenshot')
+            for invalid in ('C16', 'G32', '33', '16,3', '-1', 'G00', 'g+16'):
+                call('--render', db, root/'invalid.png', 1, 'tracking', 1440, 900, 'zh', 'dark', invalid,
+                     '--epoch', 51, fail=True)
+                require(not (root/'invalid.png').exists(), 'invalid satellite produced a screenshot')
             captures = []
             for index in (39, 51, 63):
                 output = root/f'overview-{index}.png'
                 call('--render', db, output, 1, 'overview', 1440, 900, 'zh', 'dark', 16, '--epoch', index)
                 captures.append(output.read_bytes())
             require(len(set(captures)) == 3, 'renderer ignored the lock, loss and recovery epochs')
+            tagged = root/'G16.png'
+            call('--render', db, tagged, 1, 'overview', 1440, 900, 'zh', 'dark', 'g16', '--epoch', 51)
+            require(tagged.read_bytes() == captures[1], 'prefixed PRN selected a different satellite')
+            call('--render', db, root/'loss.png', 1, 'loss', 1440, 900, 'zh', 'dark', 'G16', '--epoch', 51)
             require(json.loads(call('--jobs', db)) == [run], 'rendering changed the replay')
         elif source == 'reference':
             for prn, offset in ((4, 0), (21, -125000)):
-                scan = list(csv.DictReader(io.StringIO(call('--scan', *args, '--prns', prn, '--if', offset).decode())))
+                scan = list(csv.DictReader(io.StringIO(call('--scan', *args, '--prns', f'G{prn:02}', '--if', offset).decode())))
                 require(len(scan) == 1 and int(scan[0]['prn']) == prn and scan[0]['detected'] == 'true', 'reference lock')
                 require(float(scan[0]['doppler_hz']) == 2500 and abs(4000-int(scan[0]['lag'])-132*4000/1023) < 1, scan)
             require(epochs[-1]['locks'] == 1 and abs(epochs[-1]['rows'][0]['doppler']-2500) < 0.5, 'reference PLL')

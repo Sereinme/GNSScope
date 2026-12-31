@@ -77,10 +77,38 @@ pub fn Desk.change_experiment(mut s: Desk, move edit: Edit) needs { ui.desktop.H
     }
 }
 
+// An experiment has one channel filter, shared by all selected runs. Check
+// the prefix against every selected family before storing a numeric filter.
+pub fn study_prn(text: str, p: analysis.Selection, runs: [library.Run]) -> u64 fails { receiver.Error } {
+    if text.trim().is_empty() || text.trim() == "0" { return 0 }
+    let prn = 0u64
+    for r in runs {
+        if p.find(r.id).is_some() { prn = parse_prn(text,r.config.family,true)? }
+    }
+    prn
+}
+
+test "the study channel filter checks all and only the selected constellations" {
+    let runs: Vec<library.Run> = []
+    for family in [radio.Family.L1Ca,.L5,.B1I] {
+        runs.push(library.Run { id: runs.len().to_i64()+1, started: 0, config: receiver.defaults(family) })
+    }
+    let p = analysis.Selection { ids: [1,2] }
+    assert study_prn("g04",p,runs)? == 4
+    assert (try study_prn("C04",p,runs)) is .Err(.Invalid(_))
+    p.ids = [3]
+    assert study_prn("C63",p,runs)? == 63
+    p.ids = [3,1]
+    for invalid in ["C04","G04","33","1,2","G00","+4"] {
+        assert (try study_prn(invalid,p,runs)) is .Err(.Invalid(_))
+    }
+    assert study_prn("",p,runs)? == 0 && study_prn("0",p,runs)? == 0 && study_prn("4",p,runs)? == 4
+}
+
 pub fn Desk.study_request(s: Desk) -> analysis.Request fails { receiver.Error } {
     let p = s.experiment.selection.clone()
     p.zh = s.prefs.zh
-    p.prn = if s.experiment.prn.trim().is_empty() { 0u64 } else { std.num.parse_u64(s.experiment.prn.trim()) ?? 64 }
+    p.prn = study_prn(s.experiment.prn,p,s.runs)?
     let csv = s.experiment.csv.trim()
     let fixed: Option<navigation.Point> = if s.experiment.fixed.trim().is_empty() { .None } else { .Some(analysis.coordinates(s.experiment.fixed)?) }
     p.validate(fixed.is_some() || !csv.is_empty())?

@@ -29,6 +29,7 @@ pub fn diagnostic(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { recei
     for p in paper.PLOTS { if std.text.eq_ignore_ascii_case(args[3],library.name(p)) { which = .Some(p) } }
     let .Some(plot) = which else { fail .Invalid("Unknown plot. See --help for available plots.") }
     let pick = paper.Selection { plot }
+    let prn = "0"
     let o = paper.Output { path: args[4].clone(), style: analysis.Style {} }
     let i = 5u64
     while i < args.len() {
@@ -43,7 +44,7 @@ pub fn diagnostic(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { recei
         let v = args[i]; i += 1
         match key {
             "--branch" => pick.branch = match v { "auto" => .Automatic, "data" => .Data, "pilot" => .Pilot, _ => fail .Invalid("Use auto, data or pilot") },
-            "--origin" => pick.origin = parse_origin(v)?, "--prn" => pick.prn = integer(v)?,
+            "--origin" => pick.origin = parse_origin(v)?, "--prn" => prn = v.clone(),
             "--epoch" => pick.epoch = .Some(integer(v)?), "--matrix" => pick.matrix = .Some(integer(v)?),
             "--bin" => pick.bin = .Some(integer(v)?), "--pin" => pick.pin = .Some(integer(v)?),
             "--first" => pick.first = integer(v)?, "--end" => pick.end = .Some(integer(v)?),
@@ -54,6 +55,7 @@ pub fn diagnostic(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { recei
     let store = library.Store { path: args[1].clone() }
     for r in store.runs()? {
         if r.id != id { continue }
+        pick.prn = parse_prn(prn,r.config.family,true)?
         let counts = paper.publish_run(store,r,pick,o,std.sync.Atomic.new(false))?
         std.sys.Stdio.write_out("${std.json.encode(counts)}\n")?
         return
@@ -72,6 +74,7 @@ pub fn experiment(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { recei
         return
     }
     let pref = analysis.Selection {}
+    let prn = "0"
     for raw in args[2].split(",") { pref.ids.push(std.num.parse_i64(raw.trim()) ?? 0) }
     let metric = analysis.Metric.Cn0
     let style = analysis.Style {}
@@ -96,7 +99,7 @@ pub fn experiment(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { recei
         match key {
             "--baseline" => pref.base = std.num.parse_i64(v) ?? -1,
             "--start" => pref.start = v.clone(), "--end" => pref.end = v.clone(),
-            "--prn" => pref.prn = std.num.parse_u64(v) ?? 64,
+            "--prn" => prn = v.clone(),
             "--truth" => csv = v.clone(), "--ecef" => fixed = .Some(analysis.coordinates(v)?),
             "--origins" => for origin in v.split(",") { pref.origins.push(parse_origin(origin)?) },
             "--locks" => pref.locks = match v { "cm" => .Data, "cl" => .Pilot, "both" => .Both, _ => fail .Invalid("Use cm, cl or both") },
@@ -112,8 +115,10 @@ pub fn experiment(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { recei
     }
     let output = paper.Output { path: args[3].clone(), zh: pref.zh, style, scope: scope_mode }
     if figure { output.check()? }
+    let runs = store.runs()?
+    pref.prn = study_prn(prn,pref,runs)?
     let req = analysis.Request { selection: move pref, csv, fixed }
-    let report = analysis.build(store,store.runs()?,req,cancel)?
+    let report = analysis.build(store,runs,req,cancel)?
     if figure {
         let counts = paper.publish_study(store,report,metric,output,cancel)?
         std.sys.Stdio.write_out("${std.json.encode(counts)}\n")?

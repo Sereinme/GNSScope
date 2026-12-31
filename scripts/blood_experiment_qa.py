@@ -153,15 +153,17 @@ def exercise(binary, root, recording):
     require(not failed.exists(), 'partial report')
     for ids in ['1', '1,1', '1,2,3,4,5,6,7,8,9', '0,2', '2,123']:
         call('compare', ids, failed, fail=True)
-    for extra in [('--gps',), ('--end', '1', '--start', '2'), ('--baseline', '3'), ('--prn', '64'), ('--ecef', 'nan,4,5')]:
+    for extra in [('--gps',), ('--end', '1', '--start', '2'), ('--baseline', '3'), ('--prn', '64'),
+                  ('--prn', 'C04'), ('--prn', '33'), ('--ecef', 'nan,4,5')]:
         call('compare', '1,2', failed, *extra, fail=True)
+    require(not failed.exists(), 'invalid comparison produced a report')
     multi = root / 'eight.json'
     data = json.loads(call('compare', '1,2,3,4,5,6,7,8', multi, '--baseline', '7', '--start', '1', '--prn', '4'))
     series = json.loads(multi.read_bytes())['series']
     require(len(series) == 8 and all(s == series[0] for s in series), 'eight identical runs')
     require(data['window']['end'] == 2.013 and len(series[0]) == 52 and series[0][-1]['elapsed'] == 2.013, 'short tail')
     dest = root / 'all.csv'
-    call('compare', '1,2', dest, '--start', '1', '--prn', '4')
+    call('compare', '1,2', dest, '--start', '1', '--prn', 'g04')
     with dest.open() as f:
         rows = list(csv.DictReader(f))
         require(len(rows) == 104 and rows[-1]['x_m'] == '' and rows[-1]['used'] == '0', 'CSV nulls and zeros')

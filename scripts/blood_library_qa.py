@@ -126,6 +126,9 @@ def exercise(binary, root, recording):
         rows = conn.execute('select id,phase from jobs order by priority,id').fetchall()
         require(rows == [(3, 'Queued'), (1, 'Queued'), (2, 'Cancelled')], rows)
         conn.execute("update jobs set phase='Running' where id=1")
+    before = db.read_bytes()
+    call('run', '--example', 'reference', '--prns', 'C04', fail=True)
+    require(db.read_bytes() == before, 'invalid receiver arguments triggered recovery or drained the queue')
     require(json.loads(call('jobs'))[-1]['phase'] == 'Interrupted', 'stale worker at restart')
     run = json.loads(call('batch'))
     summary = run['summary']

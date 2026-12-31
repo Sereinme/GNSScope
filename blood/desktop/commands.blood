@@ -11,13 +11,32 @@ pub fn parse_family(name: str) -> Option<radio.Family> {
     }
 }
 
-pub fn parse_prns(text: str) -> Vec<u64> {
+// Configurations store numeric PRNs. Resolve any explicit constellation
+// while it is still available. Zero is reserved for unfiltered views.
+pub fn parse_prn(text: str, family: radio.Family, allow_all: bool = false) -> u64 fails { receiver.Error } {
+    let t = std.text.ascii_upper_str(text.trim())
+    if allow_all && t == "0" { return 0 }
+    let tagged = t.starts_with("G") || t.starts_with("C")
+    if tagged && (family == .B1I) != t.starts_with("C") { fail .Invalid("Check the selected constellation") }
+    let start = if tagged { 1u64 } else { 0u64 }
+    let digits = t[start..]
+    let bytes: [u8] = digits
+    for b in bytes { if b < 48 || b > 57 { fail .Invalid("Invalid satellite number") } }
+    let prn = std.num.parse_u64(digits) ?? 0
+    if prn == 0 || prn > family.limit() { fail .Invalid("Select ${family.sv(1)}–${family.sv(family.limit())}") }
+    prn
+}
+
+pub fn parse_prns(text: str, family: radio.Family) -> Vec<u64> fails { receiver.Error } {
     let ids: Vec<u64> = []
-    if text.is_empty() || text == "*" { return move ids }
-    for token in text.split(",") {
-        let t = token.trim()
-        let start = if t.starts_with("G") || t.starts_with("C") { 1u64 } else { 0u64 }
-        ids.push(std.num.parse_u64(t[start..]) ?? 0)
+    let list = text.trim()
+    if list.is_empty() || list == "*" { return move ids }
+    let seen: [bool; 64] = [false; 64]
+    for token in list.split(",") {
+        let prn = parse_prn(token,family)?
+        if seen[prn] { fail .Invalid("Duplicate satellite ${family.sv(prn)}") }
+        seen[prn] = true
+        ids.push(prn)
     }
     move ids
 }
@@ -70,7 +89,7 @@ pub fn options(a: [str]) -> receiver.Config needs { std.sys.Fs } fails { receive
         match k {
             "--rate" => c.rate = std.num.parse_u64(v) ?? 0,
             "--if" => c.intermediate = std.num.parse_f64(v) ?? std.f64.NAN,
-            "--prns" => c.prns = parse_prns(v), "--nav" => c.nav_file = v.clone(),
+            "--prns" => c.prns = parse_prns(v,c.family)?, "--nav" => c.nav_file = v.clone(),
             "--week" => c.reference_week = .Some(std.num.parse_i64(v) catch { _ => fail .Invalid("Invalid week") }),
             "--date" => {
                 if navigation.from_date(v).is_none() { fail .Invalid("Invalid recording date (YYYY-MM-DD)") }
@@ -113,6 +132,7 @@ priv fn help() needs { std.sys.Stdio } fails { std.sys.IoError } {
         "          --config JOB.json | --load-preset PRESET.json FILE",
         "  SIGNAL = L1CA | L1C | L2C | L5 | B1I",
         "  --layout iq8|iq16|real8|real16|ls4  --rate Hz  --if Hz  --prns 1,2",
+        "  PRNs may include their constellation prefix (GPS G01–G32, BeiDou C01–C63). Omit --prns for all satellites.",
         "  --duration-ms N  --interval-ms N  --chunk-ms N  --profile  --no-grid  --raw",
         "  --width Hz  --step Hz  --dwell-ms N  --threshold R  --budget N  --cold-ms N  --retry-ms N",
         "  --serial  --serial-search  --serial-track",

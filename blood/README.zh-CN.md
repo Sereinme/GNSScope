@@ -76,6 +76,8 @@ A/B 测量按文件时间或 FFT 频点计算。缺测或跟踪段变化时曲�
 | `L5` | 22–80 | 200 ms | 常规分析保留 `strict`。`research` 和 `l1_reference` 仅供离线研究。 |
 | `B1I` | 4.092–40 | 200 ms | 可选北斗 C01–C63，D1 和 D2 分别解码。 |
 
+「卫星编号」留空或省略 `--prns` 时搜索全部卫星。选多颗卫星时用英文逗号分隔，例如 `G03,16,G28` 或 `C01,C06`。前缀可省略，大小写均可。GPS 支持 G01–G32，北斗支持 C01–C63。重复、越界或星座前缀不匹配的编号会在任务入队前被拒绝。
+
 L1 C/A 可用 `--date YYYY-MM-DD` 或 `--week N` 展开广播周号。自动识别可使用录制元数据中的 UTC，或用唯一相邻且与广播数据相符的 RINEX 导航文件核对周号。若周号冲突，界面可能保留位置和周内秒，无法给出确定的 UTC。
 
 是否使用外部星历是单独的设置。用 `--nav FILE` 指定未压缩的 RINEX 导航文件。桌面新草稿默认允许相邻导航文件补足星历。命令行需显式传入 `--discover-nav` 开启该选项，或用 `--env-nav` 读取 `GNSSCOPE_RINEX_NAV`。`--resolve-ms` 允许最多 ±2 ms 的整毫秒伪距改正。
@@ -110,14 +112,16 @@ db="$out/demo.sqlite3"
 "$g" --replay "$db" 1 20800000
 "$g" --incidents "$db" 1 --evidence > "$out/incidents.jsonl"
 "$g" --export "$db" 1 solutions "$out/solutions.csv"
-"$g" --plot "$db" 1 cn0 "$out/g16.svg" --prn 16
-"$g" --plot "$db" 1 acquisition "$out/peak.json" --prn 16 --epoch 63
-"$g" --render "$db" "$out/loss.png" 1 loss-split 1568 1000 en dark 16 --epoch 51
+"$g" --plot "$db" 1 cn0 "$out/g16.svg" --prn G16
+"$g" --plot "$db" 1 acquisition "$out/peak.json" --prn G16 --epoch 63
+"$g" --render "$db" "$out/loss.png" 1 loss-split 1568 1000 en dark G16 --epoch 51
 ```
 
 本次演示共 120 个历元、100 次定位。G16 在第 20,800,000 采样点确认失锁，对应下标 51、事件槽 0，前后两次确认锁定的下标为 50 和 63。若要导出中文截图，将命令中的 `en` 替换为 `zh`。`--export` 可导出观测量、定位结果、电文帧、事件、符号、捕获或完整 `jsonl`。`--plot` 和 `--figure` 按扩展名选择 SVG、纯矢量 PDF、300 dpi PNG、CSV 或 JSON。请在支持硬链接的文件系统中选用新路径。`--help` 列出所有图表和指标名称。
 
 在命令面板选择「实验对照」，可选 2 至 8 个已完成任务，或一个任务配独立真值。下面重复运行同一段演示，用两份归档验证报告复算。
+
+实验中的 `--prn` 只筛选通道指标。带前缀的编号必须与所有选中任务的星座匹配。同时对照 GPS 和北斗时，纯数字 `4` 在两组任务中分别选中 G04 和 C04，代表两颗不同的卫星。省略该选项可保留全部通道。
 
 ```sh
 "$g" --run "$db" --example demo

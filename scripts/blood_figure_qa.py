@@ -163,7 +163,8 @@ class Plots(Checks):
                     close(series[0 if name == 'Taps' else j]['y'], norm(iq))
                     if name == 'Taps':
                         require(len(series) == 1 and series[0]['iq'] == iq, 'complex correlator')
-        h, rows = self.plot('PromptIQ', '--prn', 16, '--first', 45, '--end', 68, '--branch', 'data')
+        h, rows = self.plot('PromptIQ', '--prn', 'G16', '--first', 45, '--end', 68, '--branch', 'data')
+        require(h['prn'] == h['diagnostic']['prn'] == 16, 'plot metadata lost the selected satellite')
         require(h['equal'] and len(rows) == 1 and len(rows[0]) == 23 and not h['raw'], 'I/Q interval')
         for e, point in zip(self.epochs[45:68], rows[0]):
             channel = next(r['data'] for r in e['rows'] if r['prn'] == 16)
@@ -338,6 +339,7 @@ class Plots(Checks):
 
     def failures(self):
         for i, (name, *opts) in enumerate((('Sqm',), ('Cn0', '--branch', 'pilot'), ('Range', '--prn', 33),
+                                          ('Cn0', '--prn', 'C03'), ('Cn0', '--prn', 'G03,07'),
                                           ('PromptIQ', '--prn', 3, '--epoch', 1), ('Sqm', '--prn', 3, '--raw'),
                                           ('Taps', '--epoch', 0, '--prn', 3), ('Path', '--pin', 0), ('Path', '--x', '1,1'),
                                           ('Path', '--y', 'NaN,1'), ('Path', '--width', 9000), ('Path', '--stroke', 0),

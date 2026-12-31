@@ -59,8 +59,8 @@ pub fn nearest_reading(marks: [library.Mark], at: u64, prn: u64, metric: Option<
 priv fn Palette.tracking(mut p: Palette, s: Desk, f: radio.Family) {
     let words = p.query.split(" ")
     let id = words[0]
-    let prn = std.num.parse_u64(id[1..]) ?? 0
-    if id.len() > 3 || prn == 0 || (f == .B1I) != id.starts_with("c") || prn > (if f == .B1I { 63u64 } else { 32u64 }) {
+    let prn = parse_prn(id,f) ?? 0
+    if prn == 0 {
         p.note = if f == .B1I { s.t("Use a BeiDou satellite from C01 to C63.","请输入 C01 至 C63 的北斗卫星号。") }
             else { s.t("Use a GPS satellite from G01 to G32.","请输入 G01 至 G32 的 GPS 卫星号。") }
         return

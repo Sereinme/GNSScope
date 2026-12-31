@@ -197,7 +197,11 @@ priv fn render(mut s: Desk, args: [str]) needs { ui.WindowHost, std.sys.Fs, std.
         if epoch >= s.analysis.length() { fail .Invalid("Epoch outside the run") }
         s.analysis.seek(epoch)?
     }
-    if args.len() >= 10 { s.analysis.choose(0,std.num.parse_u64(args[9]) ?? 0) }
+    if args.len() >= 10 {
+        let prn = parse_prn(args[9],s.display_family(),true)?
+        if prn != 0 && !s.analysis.knows_prn(prn) { fail .Invalid("Unknown satellite in this run") }
+        s.analysis.choose(0,prn)
+    }
     if args.len() == 15 && args[10] == "--epoch" && args[12] == "--markers" {
         let p = s.analysis.location.panes.left
         let n = if p.page == .Signal { s.analysis.current.spectrum.len() } else { s.analysis.length() }
@@ -225,7 +229,6 @@ priv fn render(mut s: Desk, args: [str]) needs { ui.WindowHost, std.sys.Fs, std.
     }
     if args.len() >= 5 && args[4] is "loss" | "loss-split" | "loss-picker" {
         let filter = s.analysis.location
-        if args.len() >= 10 && (std.num.parse_u64(args[9]) ?? std.u64.MAX) != filter.panes.left.prn { fail .Invalid("Unknown satellite") }
         filter.event_kind = .Some(.Loss)
         filter.incident = .None
         filter.panes.left.event_prn = filter.panes.left.prn != 0
