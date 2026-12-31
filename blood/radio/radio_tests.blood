@@ -106,6 +106,22 @@ test "off-grid C/A Doppler steps retain every peak and heatmap cell with a bound
     assert cached == search.prepare_bounded(x,13000).find(key,cancel)
 }
 
+test "digit-reversed replicas preserve both wrapped Doppler edges and mixed cache hits" {
+    let cancel = std.sync.Atomic.new(false)
+    for part in [Part.Ca,.Cm,.Q5] {
+        let key = Key { part, prn: 3 }
+        let n = match part { .Ca => 10230u64, .Cm => 20460, _ => 30690 }
+        let rate = 1000*n/part.ms()
+        let bin = rate.to_f64()/n.to_f64()
+        let spec = Search { rate, period: n, width: 3.5*bin, step: 0.5*bin, integrations: 2, threshold: 3.0 }
+        let data: Vec<IQ> = []
+        for k in 0..2*n { data.push(IQ { i: (k%97).to_f64()-44.0, q: (k%71).to_f64()-38.0 }) }
+        let baseline = spec.prepare_bounded(data,0).find(key,cancel)
+        assert baseline == spec.prepare_bounded(data,3*n).find(key,cancel)
+        assert baseline == spec.prepare(data).find(key,cancel)
+    }
+}
+
 test "C/A admission rejects equally strong competitors in delay or Doppler with no plot" {
     let key = Key { part: .Ca, prn: 8 }
     let chips = key.code()

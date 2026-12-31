@@ -247,12 +247,26 @@ priv fn radix_transform(p: Fourier, input: [IQ], mut buf: [IQ], inverse: bool, p
     if inverse && !power_only { for x in mut buf { x.q = -x.q } }
 }
 
+pub fn Fourier.native_grid(p: Fourier) -> bool { p.n is 10230 | 20460 | 30690 }
+
+// A code spectrum, when supplied, is already in digit-reversed order.
+// Traverse it linearly while loading the rotated input at the first stage.
+pub fn Fourier.order_code(p: Fourier, code: [IQ], mut out: [IQ]) {
+    assert p.native_grid() && code.len() == p.n && out.len() == p.n
+    for i in 0..p.n { out[i] = code[p.order[i]] }
+}
+
+@inline(always)
+priv fn operand(x: IQ, code: [IQ], index: u64) -> IQ {
+    if code.is_empty() { x.conj() } else { x.mul(code[index]).conj() }
+}
+
 // L1 C/A, CM and Q5 share the factors 3, 5, 11 and 31 on their native
 // sample grids. Fuse the digit reversal and unit-twiddle first stage. No
 // final conjugation is needed for the noncoherent sum of squared norms.
 @inline(always)
 @overflow(wrap)
-priv fn native_inverse(p: Fourier, input: [IQ], mut buf: [IQ], n: u64) {
+priv fn native_inverse(p: Fourier, input: [IQ], mut buf: [IQ], n: u64, code: [IQ]) {
     let r = if n == 20460 { 4u64 } else { 2u64 }
     let count = if n == 30690 { 6u64 } else { 5u64 }
     assert p.stages.len() == count && p.stages[0].radix == r && input.len() == n && buf.len() == n && p.order.len() == n
@@ -261,14 +275,14 @@ priv fn native_inverse(p: Fourier, input: [IQ], mut buf: [IQ], n: u64) {
         let at = j*r
         let i = order[at]
         assert i < n/r
-        let a = input[i].conj()
-        let b = input[i+n/r].conj()
+        let a = operand(input[i],code,at)
+        let b = operand(input[i+n/r],code,at+1)
         if r == 2 {
             buf[at] = a.add(b)
             buf[at+1] = a.sub(b)
         } else {
-            let c = input[i+2*(n/r)].conj()
-            let d = input[i+3*(n/r)].conj()
+            let c = operand(input[i+2*(n/r)],code,at+2)
+            let d = operand(input[i+3*(n/r)],code,at+3)
             let even = a.add(c); let odd = b.add(d)
             let x = a.sub(c); let y = IQ { i: b.q-d.q, q: d.i-b.i }
             buf[at] = even.add(odd); buf[at+1] = x.add(y)
@@ -282,11 +296,12 @@ priv fn native_inverse(p: Fourier, input: [IQ], mut buf: [IQ], n: u64) {
     stage(p.stages[count-1],31,n/31,mut buf)
 }
 
-pub fn Fourier.accumulate(p: Fourier, work: [IQ], mut result: [IQ], mut power: [f64], first: bool) {
+pub fn Fourier.accumulate(p: Fourier, work: [IQ], mut result: [IQ], mut power: [f64], first: bool, code: [IQ] = []) {
     assert work.len() == p.n && result.len() == p.n && power.len() <= p.n
-    if p.n == 20460 { native_inverse(p,work,mut result,20460) }
-    else if p.n == 30690 { native_inverse(p,work,mut result,30690) }
-    else if p.n == 10230 { native_inverse(p,work,mut result,10230) }
+    assert code.is_empty() || (p.native_grid() && code.len() == p.n)
+    if p.n == 20460 { native_inverse(p,work,mut result,20460,code) }
+    else if p.n == 30690 { native_inverse(p,work,mut result,30690,code) }
+    else if p.n == 10230 { native_inverse(p,work,mut result,10230,code) }
     else if p.chirp.is_empty() { radix_transform(p,work,mut result,true,true) }
     else { p.transform(work,mut result,true) }
     if first { for j in 0..power.len() { power[j] = result[j].power() } }

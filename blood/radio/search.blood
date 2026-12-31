@@ -83,7 +83,7 @@ pub struct Search {
 pub struct Bank {
     spec: Search, priv plan: Fourier, priv spectra: Vec<Vec<IQ>>,
     priv shifts: Vec<u64>, priv indices: Vec<u64>, priv bins: u64,
-    priv offsets: Vec<f64>, priv raw: Vec<IQ>,
+    priv offsets: Vec<f64>, priv raw: Vec<IQ>, priv pad: u64,
 }
 
 pub fn Search.prepare(s: Search, data: [IQ]) -> Bank {
@@ -113,6 +113,10 @@ pub fn Search.prepare_bounded(s: Search, data: [IQ], capacity: u64) -> Bank {
     let spectra: Vec<Vec<IQ>> = []
     let raw: Vec<IQ> = []
     let unit = s.rate.to_f64() / n.to_f64()
+    // Duplicate only the narrow Doppler sweep at the edges. Every cached
+    // spectrum then yields a contiguous view for a native inverse transform.
+    let extent = (s.width/unit).ceil().to_u64()+1
+    let pad = if plan.native_grid() && extent < n/2 { extent } else { 0u64 }
     let samples = Vec.filled(n, IQ {})
     for j in 0..=2*bins {
         let hz = (j.to_f64()-bins.to_f64())*s.step
@@ -124,20 +128,24 @@ pub fn Search.prepare_bounded(s: Search, data: [IQ], capacity: u64) -> Bank {
         indices.push(idx*s.integrations)
         if idx != offsets.len() { continue }
         offsets.push(offset)
-        if (idx+1)*s.integrations*n > capacity {
+        if (idx+1)*s.integrations*(n+2*pad) > capacity {
             if raw.is_empty() { raw = data[..(s.integrations-1)*s.period+n].to_vec() }
             continue
         }
         let phase = -TAU*(s.center+offset)/s.rate.to_f64()
         let delta = phasor(phase)
         for t in 0..s.integrations {
-            let out = Vec.filled(n, IQ {})
-            spectrum(plan,data[t*s.period..],delta,mut samples,mut out)
+            let out = Vec.filled(n+2*pad, IQ {})
+            spectrum(plan,data[t*s.period..],delta,mut samples,mut out[pad..pad+n])
+            if pad != 0 {
+                out.copy_within(0,n,pad)
+                out.copy_within(n+pad,pad,pad)
+            }
             spectra.push(move out)
         }
     }
     Bank { spec: s.clone(), plan: move plan, spectra: move spectra, shifts: move shifts, indices: move indices,
-        bins, offsets: move offsets, raw: move raw }
+        bins, offsets: move offsets, raw: move raw, pad }
 }
 
 // Each span is contiguous after splitting once at the circular shift. The
@@ -213,6 +221,12 @@ pub fn Bank.find(b: Bank, key: Key, cancel: std.sync.Atomic<bool>) -> Peak {
     for i in 0..period { work[i].i = wave[(i*wave.len())/period].to_f64() }
     b.plan.transform(work, mut code, false)
     for z in mut code { z.q = -z.q }
+    let ordered: Vec<IQ> = []
+    if b.pad != 0 && !b.spectra.is_empty() {
+        b.plan.order_code(code,mut work)
+        ordered = std.mem.take(mut work)
+        if !b.raw.is_empty() { work = Vec.filled(n,IQ {}) }
+    }
     let chip = (period+key.part.chips()-1)/key.part.chips()
     let strongest = 0.0f64
     let row_maxima = Vec.with_capacity<f64>(if key.part == .Ca { rows } else { 0u64 })
@@ -221,6 +235,11 @@ pub fn Bank.find(b: Bank, key: Key, cancel: std.sync.Atomic<bool>) -> Peak {
         let shift = b.shifts[row]
         for t in 0..b.spec.integrations {
             let index = b.indices[row]+t
+            if b.pad != 0 && index < b.spectra.len() {
+                let start = (shift+b.pad)%n
+                b.plan.accumulate(b.spectra[index][start..start+n],mut result,mut lag_power,t == 0,ordered)
+                continue
+            }
             let input = if index < b.spectra.len() { b.spectra[index].view_of() } else {
                 if cancel.load(.Relaxed) { best.detected = false; return move best }
                 let phase = -TAU*(b.spec.center+b.offsets[index/b.spec.integrations])/b.spec.rate.to_f64()
