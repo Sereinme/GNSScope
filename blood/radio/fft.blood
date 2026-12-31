@@ -79,6 +79,25 @@ pub fn Fourier.new(n: u64) -> Fourier {
     move plan
 }
 
+// The GNSS grids contain factors 11 and 31. Keeping the half-radix fixed
+// allows the compiler to unroll the paired dot products. Each I/Q lane
+// accumulates in the same order as the general odd-length transform.
+@inline(always)
+priv fn odd_outputs(mut buf: [IQ], a: u64, m: u64, r: u64, x: IQ, tmp: [IQ], kernel: [IQ]) {
+    for l in 1..=r/2 {
+        let c = x
+        let s = IQ {}
+        let row = kernel[l*r..(l+1)*r]
+        for j in 1..=r/2 {
+            let w = row[j]
+            c = c.add(tmp[j].scale(w.i))
+            s = s.add(tmp[r-j].scale(w.q))
+        }
+        buf[a+l*m] = c.add(s)
+        buf[a+(r-l)*m] = c.sub(s)
+    }
+}
+
 priv fn radix_transform(p: Fourier, input: [IQ], mut buf: [IQ], inverse: bool) {
     for j in 0..p.order.len() {
         let z = input[p.order[j]]
@@ -146,17 +165,9 @@ priv fn radix_transform(p: Fourier, input: [IQ], mut buf: [IQ], inverse: bool) {
                         total = total.add(tmp[j])
                     }
                     buf[a] = total
-                    for l in 1..=r/2 {
-                        let c = x
-                        let s = IQ {}
-                        for j in 1..=r/2 {
-                            let w = st.kernel[l*r+j]
-                            c = c.add(tmp[j].scale(w.i))
-                            s = s.add(tmp[r-j].scale(w.q))
-                        }
-                        buf[a+l*m] = c.add(s)
-                        buf[a+(r-l)*m] = c.sub(s)
-                    }
+                    if r == 31 { odd_outputs(mut buf,a,m,31,x,tmp,st.kernel) }
+                    else if r == 11 { odd_outputs(mut buf,a,m,11,x,tmp,st.kernel) }
+                    else { odd_outputs(mut buf,a,m,r,x,tmp,st.kernel) }
                 }
             }
             base += m*r
