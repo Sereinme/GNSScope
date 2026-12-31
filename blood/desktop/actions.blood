@@ -7,10 +7,10 @@ pub enum Msg {
     Motion, Restore, Filter(Filter), Query(str), Project(str), Command(str), Execute, Show(Panel),
     Record(i64), Favorite(i64), Hide(i64), Entry(str), Note(str), Group(str), SaveInfo, Annotate, RemoveNote(u64),
     SavePreset, LoadPreset(u64), PresetFile(PresetAction), SaveLayout, LoadLayout(u64), Export(library.Table), Reveal,
-    Page(u64,Page), Satellite(u64,u64), Side(u64), Split, Back, Forward, Seek(u64), Step(i64),
+    Page(u64,Page), Satellite(u64,u64), Side(u64), Split, CompareSatellite, Back, Forward, Seek(u64), Step(i64),
     SortSatellites(u64,SatColumn), ScrollSatellites(u64,f32,u64),
     Play, Speed, Follow, Reference, Pin, Zoom(bool), Fit, Events, EventFilter(Option<receiver.Kind>),
-    NextEvent(bool), Locate(u64,u64), Experiment(Edit), Calculate, Publish(str), StopExport,
+    NextEvent(bool), EventPage(Option<u64>), EventSatellite, Evidence(Incident), Review(EventRow), Locate(u64,u64), Experiment(Edit), Calculate, Publish(str), StopExport,
     Figure(FigureEdit), WriteFigure,
     BrowseRune, OpenRune(str), ImportRune(i64), DumpRune(i64,bool),
     Metric(u64,Chart), Isolate(u64), Trace(u64,u64), Surface(u64),
@@ -80,28 +80,14 @@ pub fn Analysis.choose(mut a: Analysis, side: u64, prn: u64) {
     if prn > 0 && a.current.row(prn).is_none() { return }
     a.remember()
     let p = a.location.panes.at(side)
-    if p.prn != prn { p.matrix = .None; p.bin = .None }
+    if p.prn != prn {
+        p.matrix = .None; p.bin = .None
+        a.location.event_page = .None
+    }
     p.prn = prn
-    if prn == 0 { p.single = false }
+    if prn == 0 { p.single = false; p.event_prn = false }
     a.location.side = side
     a.location.panes.set(side,p)
-}
-
-pub fn Analysis.event(mut a: Analysis, forward: bool) needs { std.sys.Fs } fails { receiver.Error } {
-    let n = a.length()
-    for offset in 1..n+1 {
-        let j = if forward { (a.location.epoch+offset)%n } else { (a.location.epoch+n-offset)%n }
-        if a.file.marks[j].stamps is .Some(events) {
-            for event in events {
-                if a.event_kind.is_some() && a.event_kind != .Some(event.kind) { continue }
-                let prn = event.prn
-                a.jump(j)?
-                if prn > 0 { a.choose(a.location.side,prn) }
-                return
-            }
-        }
-    }
-    fail .Invalid("No matching event")
 }
 
 pub fn Analysis.play(mut a: Analysis, now: u64) needs { std.sys.Fs } fails { receiver.Error } {
@@ -127,7 +113,23 @@ priv fn Desk.run_command(mut s: Desk) needs { std.sys.Fs } fails { receiver.Erro
     let side = s.analysis.location.side
     s.panel = .Closed
     if q.starts_with("#") { s.select(std.num.parse_i64(q[1..]) ?? 0)?; return }
-    if q is "loss" | "失锁" { s.analysis.event_kind = .Some(.Loss); s.analysis.location.log = true; s.analysis.event(true)?; return }
+    if q is "events" | "事件" {
+        if s.analysis.length() == 0 { fail .Invalid(s.t("Select a replay first","请先选择回放任务")) }
+        s.analysis.remember(); s.analysis.location.log = true; s.editing = false; s.analysis.hover = .None
+        return
+    }
+    if q is "loss" | "失锁" | "confirmed" | "确认失锁" | "restored" | "恢复锁定" {
+        let filter = s.analysis.location
+        filter.event_kind = .None
+        filter.incident = match q { "confirmed" | "确认失锁" => .Some(.Confirmed), "restored" | "恢复锁定" => .Some(.Restored), _ => .None }
+        if filter.incident.is_none() { filter.event_kind = .Some(.Loss) }
+        let .Some(row) = filter.neighbour(s.analysis.events,true) else { fail .Invalid(s.t("No matching event","没有匹配的事件")) }
+        s.analysis.review(row,true)?
+        s.analysis.location.event_kind = filter.event_kind
+        s.analysis.location.incident = filter.incident
+        s.editing = false
+        return
+    }
     if q is "position" | "pdop" | "定位" { s.navigate(side,.Position)?; return }
     if q is "new" | "新建" { s.replace_draft(Draft.new(desktop_defaults(.L1Ca))); return }
     if q is "examples" | "demo" | "示例" | "演示" { s.panel = .Examples; return }
@@ -157,6 +159,7 @@ priv fn Desk.run_command(mut s: Desk) needs { std.sys.Fs } fails { receiver.Erro
 pub fn Analysis.point(mut a: Analysis, h: Hover, commit: bool, rate: f64) needs { std.sys.Fs } fails { receiver.Error } {
     a.hover = .Some(h)
     if !commit || a.length() == 0 { return }
+    if h.rail > 0.0 && a.rail_event(h) is .Some(ev) { a.review(ev.row,true)?; return }
     a.location.side = h.side
     if h.kind == .Waterfall {
         let p = a.location.active()
@@ -342,6 +345,7 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
             s.analysis.location.panes.set(i,p)
         },
         .Side(i) => { s.analysis.location.side = i; s.analysis.scan_cache()? },
+        .CompareSatellite => s.analysis.compare_satellite(),
         .Split => {
             s.panel = .Closed
             s.analysis.remember()
@@ -375,9 +379,26 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
             s.analysis.location.zoom = if inward { std.num.min(current*2,std.num.max(1u64,std.num.min(4096u64,n/2))) } else { std.num.max(1u64,current/2) }
         },
         .Fit => s.analysis.location.zoom = 1,
-        .Events => s.analysis.location.log = !s.analysis.location.log,
-        .EventFilter(kind) => s.analysis.event_kind = kind,
-        .NextEvent(forward) => s.analysis.event(forward)?,
+        .Events => {
+            s.analysis.remember()
+            s.analysis.location.log = !s.analysis.location.log
+            s.analysis.hover = .None
+        },
+        .EventFilter(kind) => { s.analysis.location.event_kind = kind; s.analysis.location.incident = .None; s.analysis.location.event_page = .None },
+        .Evidence(kind) => { s.analysis.location.event_kind = .None; s.analysis.location.incident = .Some(kind); s.analysis.location.event_page = .None },
+        .EventPage(page) => s.analysis.location.event_page = page,
+        .EventSatellite => {
+            let p = s.analysis.location.active()
+            p.event_prn = !p.event_prn
+            if p.event_prn { p.prn = focused(s.analysis.current,p) }
+            s.analysis.location.panes.set(side,p)
+            s.analysis.location.event_page = .None
+        },
+        .Review(row) => s.analysis.review(row,true)?,
+        .NextEvent(forward) => {
+            let .Some(row) = s.analysis.location.neighbour(s.analysis.events,forward) else { fail .Invalid(s.t("No matching event","无匹配事件")) }
+            s.analysis.review(row,!s.analysis.location.log)?
+        },
         .Locate(index,prn) => { s.panel = .Closed; s.analysis.jump(index)?; if prn != 0 { s.analysis.choose(side,prn) } },
         .Experiment(edit) => s.change_experiment(move edit)?,
         .Figure(edit) => s.change_figure(move edit)?,

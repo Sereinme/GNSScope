@@ -259,7 +259,7 @@ priv fn exercise(mut s: Desk, queue: std.sync.Channel<library.Run>, notices: std
         let .Ok(change) = notices.recv_timeout(30_000_000_000) else { fail .Archive("Receiver did not publish") }
         s.notice(move change)?
         if s.analysis.length() == 0 || s.active != 4 { continue }
-        if s.analysis.levels.epochs != s.analysis.length() || s.analysis.length() != s.runs[0].summary.epochs || s.analysis.current.sample != s.analysis.file.marks[s.analysis.last()].sample {
+        if s.analysis.events.epochs != s.analysis.length() || s.analysis.levels.epochs != s.analysis.length() || s.analysis.length() != s.runs[0].summary.epochs || s.analysis.current.sample != s.analysis.file.marks[s.analysis.last()].sample {
             fail .Archive("Live marks are not synchronized")
         }
         let count = s.analysis.length()

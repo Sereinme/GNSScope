@@ -138,6 +138,73 @@ priv fn probe_tables(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
     turn(mut runner,mut s)?; turn(mut runner,mut s)?
 }
 
+// Exercise the eight-satellite example through the same input routes as
+// the native window. All coordinates here are logical points at 1440×900.
+priv fn probe_events(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let start = s.analysis.location
+    click(mut runner,mut s,1261,795)?
+    let log = s.analysis.location
+    if !log.log || log.epoch != start.epoch { fail .Archive("Event log moved the replay") }
+    click(mut runner,mut s,1051,119)?
+    if s.analysis.location.event_page != .Some(0) || s.analysis.location.epoch != start.epoch { fail .Archive("Earlier event page moved the cursor") }
+    click(mut runner,mut s,1153,119)?
+    if s.analysis.location.event_page != .Some(1) { fail .Archive("Later event page failed") }
+    click(mut runner,mut s,393,119)?
+    click(mut runner,mut s,471,152)?
+    let filtered = s.analysis.location
+    if filtered.incident != .Some(.Confirmed) || filtered.event_kind.is_some() || filtered.epoch != start.epoch ||
+        filtered.neighbour(s.analysis.events,true) != .Some(EventRow { epoch: 51, slot: 0 }) { fail .Archive("Incident filter failed") }
+    click(mut runner,mut s,944,152)?
+    if s.analysis.location.incident != .Some(.Restored) { fail .Archive("Lock recovery filter failed") }
+    keypress(mut runner,mut s,ui.engine.HOST_KEY_RIGHT.to_i64())?
+    if s.analysis.location.epoch != 63 || s.analysis.location.event_slot != .Some(1) { fail .Archive("Wrong recovery record") }
+    keypress(mut runner,mut s,91,true)?
+    click(mut runner,mut s,393,119)?
+    click(mut runner,mut s,706,152)?
+    let losses = s.analysis.location
+    if losses.event_kind != .Some(.Loss) || losses.event_page.is_some() { fail .Archive("Event filter failed") }
+    click(mut runner,mut s,633,224)?
+    let selected = s.analysis.location
+    let evidence = s.analysis.events.get(EventRow { epoch: 51, slot: 0 })
+    let .Some(ev) = evidence else { fail .Archive("Missing loss entry") }
+    if selected.log || selected.active().page != .Tracking || !selected.active().single || selected.active().prn != 16 ||
+        selected.epoch != 51 || selected.event_slot != .Some(0) || selected.panes.right != start.panes.right ||
+        ev.incident != .Confirmed || ev.before != .Some(50) || ev.after != .Some(63) { fail .Archive("Wrong G16 loss evidence") }
+    for after in [false,true] {
+        click(mut runner,mut s,if after { 931 } else { 400 },145)?
+        if s.analysis.location.epoch != (if after { 63 } else { 50 }) { fail .Archive("Previous or next lock failed") }
+        keypress(mut runner,mut s,91,true)?
+        if s.analysis.location != selected { fail .Archive("History lost the selected event") }
+    }
+    click(mut runner,mut s,1114,111)?
+    let split = s.analysis.location
+    if !split.split || split.panes.right.prn != 3 || !split.panes.right.single || split.panes.left != selected.panes.left ||
+        split.epoch != 51 { fail .Archive("Satellite comparison changed the loss") }
+    keypress(mut runner,mut s,91,true)?; keypress(mut runner,mut s,91,true)?
+    if s.analysis.location != losses { fail .Archive("Review needs more than one history step") }
+    keypress(mut runner,mut s,93,true)?
+    click(mut runner,mut s,1261,795)?
+    click(mut runner,mut s,332,119)?; click(mut runner,mut s,301,152)?
+    if !s.analysis.location.active().event_prn || s.analysis.location.event_kind.is_some() { fail .Archive("Satellite event filter failed") }
+    for slot in 0..3u64 {
+        keypress(mut runner,mut s,ui.engine.HOST_KEY_RIGHT.to_i64())?
+        let at = s.analysis.location
+        if !at.log || at.epoch != 63 || at.event_slot != .Some(slot) || at.active().prn != 16 { fail .Archive("Skipped a co-timed G16 event") }
+    }
+    keypress(mut runner,mut s,ui.engine.HOST_KEY_LEFT.to_i64())?
+    if s.analysis.location.event_slot != .Some(1) { fail .Archive("Reverse event traversal failed") }
+    s.analysis.location = start; s.analysis.seek(start.epoch)?
+    runner.invalidate(.Main); turn(mut runner,mut s)?; turn(mut runner,mut s)?
+    click(mut runner,mut s,752,818)?
+    if s.analysis.location.epoch != 51 || s.analysis.location.event_slot != .Some(0) || s.analysis.location.active().prn != 16 {
+        fail .Archive("Timeline marker did not open the selected loss")
+    }
+    keypress(mut runner,mut s,91,true)?
+    if s.analysis.location != start { fail .Archive("Timeline marker history") }
+    s.analysis.back.clear(); s.analysis.ahead.clear()
+}
+
 pub fn probe(mut s: Desk, args: [str])
     needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, std.sys.Stdio, ui.desktop.Host } fails { receiver.Error } {
     let id = std.num.parse_i64(args[2]) ?? 0
@@ -154,6 +221,7 @@ pub fn probe(mut s: Desk, args: [str])
     defer runner.close()
     runner.set_idle_wait_ms(0)
     for _ in 0..3u64 { turn(mut runner,mut s)? }
+    if s.analysis.current.example == .Some(.Demo) { probe_events(mut runner,mut s)? }
     probe_tables(mut runner,mut s)?
     if s.analysis.current.candidates.choice().is_some() {
         let points = SkyPlot.new(214.0,203.0).points(s.analysis.current.rows,0)

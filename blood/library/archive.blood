@@ -11,6 +11,28 @@ pub struct Binding { version: u64, id: i64, started: i64, config: receiver.Confi
 @derive(Eq, std.Json)
 pub struct Stamp { sample: u64, kind: receiver.Kind, prn: u64, detail: Option<str> = .None }
 
+// The displayed trace selects one ranging component. For L1C a loss may
+// refer to the other component. Older Rune C/A records can report a trial
+// or a healthy channel without a Doppler reading. Keep those states apart
+// from plottable measurements. A bit is indexed by PRN, not by row order.
+@derive(Copy, Eq, std.Json)
+pub struct LockBits { present: u64 = 0, locked: u64 = 0, weak: u64 = 0, trial: u64 = 0 }
+
+priv fn LockBits.record(mut b: LockBits, c: receiver.Component, acquiring: bool = false) {
+    if c.key.prn == 0 || c.key.prn >= 64 { return }
+    let bit = 1u64<<c.key.prn
+    b.present |= bit
+    if acquiring { return }
+    match c.state {
+        .Locked => b.locked |= bit, .Weak => b.weak |= bit, .Trial => b.trial |= bit, _ => (),
+    }
+}
+
+@derive(Eq, std.Json)
+pub struct L1Channels {
+    data: LockBits = LockBits {}, pilot: LockBits = LockBits {}, pilot_events: Vec<u64> = [],
+}
+
 // Only samples that can be drawn belong in the index. A new segment breaks
 // a trace even if loss and reacquisition occurred inside one publication.
 @derive(Copy, Eq, std.Json)
@@ -60,6 +82,7 @@ pub struct Mark {
     levels: Vec<u8> = [],
     @std.Json(omit_empty) example: Option<receiver.Example> = .None,
     @std.Json(omit_empty) sky: Option<Vec<Direction>> = .None,
+    @std.Json(omit_empty) channels: Option<L1Channels> = .None,
 }
 
 pub fn Mark.trace(m: Mark, prn: u64) -> Option<Trace> {
@@ -81,9 +104,12 @@ pub fn Mark.level(m: Mark, prn: u64) -> Option<f64> {
 pub fn mark(e: receiver.Epoch) -> Mark {
     let m = Mark { sample: e.sample, offset: 0, size: 0, plain: 0, crc: 0, locked: e.locks,
         ranges: e.ranges, frames: e.frames.len(), events: e.events.len(), gps: e.gps, scans: .Some(e.peaks.len()), pvt_due: e.pvt_due, example: e.example }
+    let channels = L1Channels {}
+    let l1 = false
     let stamps: Vec<Stamp> = []
     for ev in e.events {
         let prn = if ev.key is .Some(key) { key.prn } else { 0u64 }
+        if ev.key is .Some(key) && key.part == .Cp { channels.pilot_events.push(stamps.len()); l1 = true }
         stamps.push(Stamp { sample: ev.sample, kind: ev.kind, prn, detail: ev.detail.clone() })
     }
     if !stamps.is_empty() { m.stamps = .Some(move stamps) }
@@ -94,6 +120,12 @@ pub fn mark(e: receiver.Epoch) -> Mark {
     }
     let traces: Vec<Trace> = []
     for r in e.rows {
+        if r.data.key.part == .Cd || (r.data.key.part == .Ca && r.recorded.is_some()) {
+            l1 = true
+            let acquiring = r.recorded is .Some(nav) && nav.channel == .Some("Acquiring")
+            channels.data.record(r.data,acquiring)
+            if r.pilot is .Some(p) && p.key.part == .Cp { channels.pilot.record(p) }
+        }
         if !(r.state() is .Locked | .Weak) { continue }
         if r.reading() is .Some(v) {
             let (part,segment) = r.tracking_key()
@@ -105,6 +137,7 @@ pub fn mark(e: receiver.Epoch) -> Mark {
             m.levels.push((v.cn0*4.0).round().clamp(0.0,255.0).to_u8())
         }
     }
+    if l1 { m.channels = .Some(move channels) }
     m.traces = .Some(move traces)
     m.raw = track(e.candidates.raw); m.smoothed = track(e.candidates.smoothed); m.filtered = track(e.candidates.kalman)
     m.selected = e.candidates.selected
@@ -205,20 +238,23 @@ priv fn upgrade(m: Mark, file: std.os.Fd) -> Mark needs { std.sys.Fs } fails { r
     let check = full.clone()
     check.traces = .None; check.raw = .None; check.smoothed = .None; check.filtered = .None
     check.selected = .None; check.pdop = .None; check.sky = .None
+    if m.channels.is_none() { check.channels = .None }
     if m.scans.is_none() { check.gps = .None; check.scans = .None; check.stamps = .None }
     if m != check { fail .Archive("Invalid version one timeline at sample ${m.sample}") }
     move full
 }
 
 // Early V2 imports predate the saved-grid bitmap. Later V2 records can
-// lack sky directions. Rebuild only absent columns without modifying disk.
+// lack sky directions or individual L1 channel states. Rebuild only absent
+// columns without modifying disk.
 // An explicit null or a conflicting value still fails verification.
-priv fn upgrade_columns(m: Mark, file: std.os.Fd, grids: bool, sky: bool) -> Mark needs { std.sys.Fs } fails { receiver.Error } {
+priv fn upgrade_columns(m: Mark, file: std.os.Fd, grids: bool, sky: bool, channels: bool) -> Mark needs { std.sys.Fs } fails { receiver.Error } {
     let full = mark(m.read(file)?)
     full.offset = m.offset; full.size = m.size; full.plain = m.plain; full.crc = m.crc
     let check = full.clone()
     if grids { check.saved_grids = .None }
     if sky { check.sky = .None }
+    if channels { check.channels = .None }
     if m != check { fail .Archive("Invalid historical timeline at sample ${m.sample}") }
     move full
 }
@@ -264,7 +300,9 @@ priv fn entry(raw: [u8], legacy: bool, run: Run, file: std.os.Fd, offset: u64, l
         (try std.json.Cursor.new(raw).field("saved_grids")) is .Err(_)
     let sky = m.xyz.is_some() && m.sky.is_none()
     if sky && (try std.json.Cursor.new(raw).field("sky")) is .Ok(_) { fail .Archive("Invalid sky track") }
-    if grids || sky { return upgrade_columns(m,file,grids,sky)? }
+    let channels = m.channels.is_none() && (run.config.family == .L1C || (run.config.family == .L1Ca && run.summary.history.is_some()))
+    if channels && (try std.json.Cursor.new(raw).field("channels")) is .Ok(_) { fail .Archive("Invalid channel states") }
+    if grids || sky || channels { return upgrade_columns(m,file,grids,sky,channels)? }
     move m
 }
 

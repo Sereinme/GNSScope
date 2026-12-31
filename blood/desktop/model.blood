@@ -31,6 +31,10 @@ pub struct Location {
     epoch: u64 = 0, panes: Panes = Panes {},
     side: u64 = 0, split: bool = false, zoom: u64 = 1, log: bool = false,
     reference: Option<u64> = .None, pin: Option<u64> = .None,
+    @std.Json(omit_empty) event_kind: Option<receiver.Kind> = .None,
+    @std.Json(omit_empty) incident: Option<Incident> = .None,
+    @std.Json(omit_empty) event_slot: Option<u64> = .None,
+    @std.Json(omit_empty) event_page: Option<u64> = .None,
 }
 
 pub fn Location.active(l: Location) -> Pane { l.panes.at(l.side) }
@@ -76,7 +80,7 @@ pub enum Panel { Closed, Commands, Export, Figure, Record, Presets, Settings, Co
 pub enum Filter { All, Complete, Active, Failed, Starred, Hidden }
 
 @derive(Copy)
-pub struct Hover { kind: Chart, side: u64, x: f32, y: f32 }
+pub struct Hover { kind: Chart, side: u64, x: f32, y: f32, rail: f32 = 0.0 }
 
 pub struct ScanCache { epoch: Option<u64> = .None, peaks: Vec<radio.Peak> = [] }
 
@@ -91,8 +95,8 @@ pub struct Analysis {
     scans: Vec<ScanCache> = [],
     spectra: analysis.Spectra = analysis.Spectra {}, resets: [u64; 2] = [0; 2],
     spectrum_error: str = "",
-    event_kind: Option<receiver.Kind> = .None,
     levels: LevelHistory = LevelHistory {},
+    events: EventIndex = EventIndex {},
 }
 
 pub fn Analysis.length(a: Analysis) -> u64 { a.file.marks.len() }
@@ -148,6 +152,7 @@ pub fn Analysis.seek(mut a: Analysis, index: u64) needs { std.sys.Fs } fails { r
         a.spectrum_error = ""
         a.current = move e
     }
+    if a.location.epoch != at { a.location.event_slot = .None; a.location.event_page = .None }
     a.location.epoch = at
     if a.location.pin is .Some(p) && p < a.length() {
         if a.pinned is .Some(old) && old.sample == a.file.marks[p].sample { () }
@@ -254,6 +259,7 @@ pub fn Desk.select(mut s: Desk, id: i64) needs { std.sys.Fs } fails { receiver.E
     if r.phase == .Complete || r.summary.epochs > 0 || (r.phase == .Interrupted && r.summary.history.is_none() && (std.sys.Fs.exists("${next.file.folder}/index") ?? false)) {
         next.file = s.store.replay(r)?
         next.levels.extend(next.file.marks)
+        next.events.extend(next.file.marks)
         next.location = s.prefs.restore(id,next.last())
         next.seek(next.location.epoch)?
     }

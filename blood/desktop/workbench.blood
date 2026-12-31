@@ -144,7 +144,10 @@ priv fn shortcuts(mut v: ui.View<Msg>, s: Desk) {
     v.key(.Home,ui.Mods {},.Seek(0)); v.key(.End,ui.Mods {},.Seek(s.analysis.last()))
     let p = s.analysis.location.active()
     let i = s.analysis.location.side
-    if p.page == .Signal && !s.analysis.location.log {
+    if s.analysis.location.log {
+        v.key(.Left,ui.Mods {},.NextEvent(false)); v.key(.Right,ui.Mods {},.NextEvent(true))
+        if s.analysis.location.focus_event(s.analysis.events) is .Some(row) { v.key(.Enter,ui.Mods {},.Review(row)) }
+    } else if p.page == .Signal {
         v.key(.Char { ch: 119 },ui.Mods {},.Spectrum(i,.Waterfall))
         v.key(.Char { ch: 112 },ui.Mods {},.Spectrum(i,.Hold))
         if p.hold { v.key(.Char { ch: 114 },ui.Mods {},.Spectrum(i,.Reset)) }

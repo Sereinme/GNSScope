@@ -114,8 +114,11 @@ pub fn Desk.notice(mut s: Desk, move change: library.Update) needs { std.sys.Fs 
             s.analysis.file = s.store.replay(s.runs[i])?
             s.analysis.levels = LevelHistory {}
             s.analysis.levels.extend(s.analysis.file.marks)
+            s.analysis.events = EventIndex {}
+            s.analysis.events.extend(s.analysis.file.marks)
         } else {
             s.analysis.levels.extend(change.marks)
+            s.analysis.events.extend(change.marks)
             s.analysis.file.marks.append_move(move change.marks)
             s.analysis.file.phase = change.state
             s.analysis.file.total = change.summary.total

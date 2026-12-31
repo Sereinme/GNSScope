@@ -128,6 +128,7 @@ priv fn help() needs { std.sys.Stdio } fails { std.sys.IoError } {
         "  --batch DB              Process the queue",
         "  --first | --cancel | --verify DB ID",
         "  --replay DB ID [SAMPLE]",
+        "  --incidents DB ID       Checked event log with lock evidence (JSONL)",
         "  --render DB OUTPUT.png ID PAGE WIDTH HEIGHT zh|en dark|light PRN [--epoch INDEX]",
         "  --delete DB ID          Permanently remove a finished run and its local replay",
         "  --save-preset | --save-rune-preset OUTPUT.json SIGNAL FILE [OPTIONS]",
@@ -190,7 +191,7 @@ pub fn cli(a: [str]) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Std
     if a[0] == "--component-codes" { gnsscope.reference.components()?; return }
     if a[0] == "--plot" { diagnostic(a)?; return }
     if a[0] is "--compare" | "--figure" | "--recompute-report" { experiment(a)?; return }
-    if a[0] is "--jobs" | "--queue" | "--run" | "--batch" | "--verify" | "--replay" | "--cancel" | "--first" | "--export" | "--delete" {
+    if a[0] is "--jobs" | "--queue" | "--run" | "--batch" | "--verify" | "--replay" | "--incidents" | "--cancel" | "--first" | "--export" | "--delete" {
         jobs(a)?
         return
     }

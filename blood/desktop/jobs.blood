@@ -1,5 +1,13 @@
 namespace gnsscope
 
+// Derived evidence is reproducible from a checked archive. Keep the original
+// stamp next to its classification, including the Rune text when available.
+@derive(std.Json)
+priv struct AuditEvent {
+    run: i64, simulated: bool, family: radio.Family, rate: u64, ordinal: u64,
+    stamp: library.Stamp, event: Logged,
+}
+
 pub fn jobs(a: [str]) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } fails { receiver.Error, std.sys.IoError } {
     if a.len() < 2 { fail .Invalid("Expected a task library path") }
     // Validate arity before taking the lease. A typo must not drain the
@@ -62,6 +70,20 @@ pub fn jobs(a: [str]) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.St
             return
         }
         let replay = store.replay(runs[i])?
+        if cmd == "--incidents" {
+            if runs[i].phase != .Complete { fail .Invalid("Select a completed run") }
+            replay.verify()?
+            let log = EventIndex {}
+            log.extend(replay.marks)
+            for n in 0..log.entries.len() {
+                let event = log.entries[n]
+                let .Some(stamps) = replay.marks[event.row.epoch].stamps else { fail .Archive("Missing event") }
+                let row = AuditEvent { run: id, simulated: runs[i].simulated(), family: runs[i].config.family,
+                    rate: runs[i].config.rate, ordinal: n, stamp: stamps[event.row.slot].clone(), event }
+                std.sys.Stdio.write_out("${std.json.encode(row)}\n")?
+            }
+            return
+        }
         if cmd == "--verify" {
             replay.verify()?
             std.sys.Stdio.write_out("Verified ${replay.marks.len()} epochs\n")?

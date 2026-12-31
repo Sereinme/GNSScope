@@ -3,6 +3,7 @@
 
 import argparse
 import base64
+from collections import Counter
 import csv
 import hashlib
 import itertools
@@ -171,6 +172,79 @@ def records(db, run):
         require(not archive.read(1), 'unreferenced bytes')
 
 
+def check_incidents(epochs, payloads):
+    """Classify Rune messages from raw text and channel snapshots, without the Blood index."""
+    rows = [json.loads(line) for line in payloads.splitlines()]
+    last, pending, trial = {}, {}, set()
+    expected = []
+    for index, epoch in enumerate(epochs):
+        t = epoch.get('telemetry') or {}
+        locks = {}
+        for slot, line in enumerate(t.get('events', [])):
+            ordinal = len(expected)
+            check = dict(incident='Other', before=None, after=None, attempt=None)
+            expected.append(check)
+            item = rows[ordinal]
+            event = item['event']
+            require(item['ordinal'] == ordinal and event['row'] == dict(epoch=index, slot=slot) and
+                    item['stamp']['detail'] == line and event['sample'] == epoch['start_sample'], 'event identity')
+            words = line.split()
+            prn = next((int(x[1:]) for x in words if x.startswith('G') and x[1:].isdigit()), 0)
+            kind = words[0]
+            detail = words[2] if len(words) > 2 else ''
+            if not 1 <= prn <= 32:
+                if kind == 'LOSS':
+                    check['incident'] = 'Unconfirmed'
+                elif kind == 'REACQ':
+                    check['incident'] = 'UnknownAttempt'
+                continue
+            require(event['prn'] == prn, 'event satellite')
+            if kind == 'LOSS':
+                prior = last.pop(prn, None)
+                check.update(before=prior, incident='Confirmed' if prior is not None else 'Trial' if prn in trial else 'Unconfirmed')
+                pending[prn] = check
+                locks.pop(prn, None)
+                trial.discard(prn)
+            elif kind == 'REACQ' or (kind == 'TRK' and detail == 'start'):
+                last.pop(prn, None)
+                locks.pop(prn, None)
+                if prn in pending and pending[prn]['attempt'] is None:
+                    pending[prn]['attempt'] = ordinal
+                if kind == 'TRK':
+                    trial.add(prn)
+                    check['incident'] = 'Started'
+                else:
+                    trial.discard(prn)
+                    try:
+                        finite = math.isfinite(float(detail))
+                    except ValueError:
+                        finite = False
+                    check['incident'] = 'Searching' if detail == 'searching' else 'Detected' if finite else 'UnknownAttempt'
+            elif kind == 'TRK' and detail in ('locked', 'recovered'):
+                locks[prn] = check
+                check['incident'] = 'Unverified'
+            elif kind == 'TRK' and detail == 'weak':
+                locks.pop(prn, None)
+        trial.clear()
+        for sat in t.get('satellites', []):
+            prn = sat['prn']
+            if sat['channel'] == 'Healthy':
+                last[prn] = index
+                loss = pending.pop(prn, None)
+                if loss:
+                    loss['after'] = index
+                if prn in locks:
+                    locks[prn]['incident'] = 'Restored' if loss and loss['incident'] == 'Confirmed' else 'Healthy'
+            elif sat['channel'] != 'Suspect':
+                last.pop(prn, None)
+                if sat['channel'] == 'Tracking':
+                    trial.add(prn)
+    require(len(rows) == len(expected), 'unexpected event count')
+    for row, check in zip(rows, expected):
+        require(all(row['event'][k] == v for k, v in check.items()), (row, check))
+    return Counter(x['incident'] for x in expected)
+
+
 class Checks:
     def __init__(self, root, binary, threads):
         self.root, self.binary = root, binary
@@ -229,7 +303,7 @@ class Checks:
     def grid_index(self, n):
         # Emulate a pre-bitmap V2 writer on independent copies. A null value
         # is different from an old writer which never emitted the field.
-        for mode in ('missing', 'null', 'other'):
+        for mode in ('missing', 'null', 'other', 'channels', 'both', 'null-channel', 'wrong-state', 'wrong-slot'):
             db = self.root/f'grid-{mode}.sqlite3'
             with db_session(self.db) as src, db_session(db) as dest:
                 src.backup(dest)
@@ -239,11 +313,20 @@ class Checks:
             header, *lines = (src/'index').read_bytes().splitlines(keepends=True)
             marks = [json.loads(x) for x in lines]
             require(marks[0]['saved_grids'] == 1 << 4, 'grid bitmap')
+            require(marks[0]['channels']['data']['locked'] == sum(1 << p for p in range(4, 8)), 'lock bitmap')
             for m in marks:
                 if mode == 'null':
                     m['saved_grids'] = None
-                else:
+                elif mode in ('missing', 'other', 'both'):
                     del m['saved_grids']
+                if mode in ('channels', 'both'):
+                    del m['channels']
+                elif mode == 'null-channel':
+                    m['channels'] = None
+                elif mode == 'wrong-state':
+                    m['channels']['data']['locked'] ^= 1 << 4
+                elif mode == 'wrong-slot':
+                    m['channels']['pilot_events'] = [0]
             if mode == 'other':
                 marks[0]['events'] += 1
             index = header + b''.join((json.dumps(m)+'\n').encode() for m in marks)
@@ -252,7 +335,11 @@ class Checks:
                 result = json.loads(c.execute('SELECT result FROM jobs WHERE id=?', (n,)).fetchone()[0])
                 result['index_crc'] = zlib.crc32(index)
                 c.execute('UPDATE jobs SET result=? WHERE id=?', (json.dumps(result), n))
-            self.call('verify', db, n, bad=mode != 'missing')
+            invalid = mode not in ('missing', 'channels', 'both')
+            self.call('verify', db, n, bad=invalid)
+            evidence = self.call('incidents', db, n, bad=invalid)
+            if not invalid:
+                require(evidence == self.call('incidents', self.db, n), 'rebuilt event evidence differs')
             require((out/'index').read_bytes() == index, 'historical timeline modified on read')
 
     def fixtures(self):
@@ -286,6 +373,7 @@ class Checks:
         require(later['id'] > again['id'] and later['summary']['history'] == again['summary']['history'], 'reused history ID')
         unchanged(db, before)
         n = self.copy(db, 1, dict(epochs=7, fixes=2, pvt_epochs=4, grids=1, simulated=True))
+        check_incidents(epochs, self.call('incidents', self.db, n))
         self.grid_index(n)
         replay = list(records(self.db, n))
         require([e['start_sample'] for e in epochs] == [e['sample'] for e in replay], 'zero-based clock')
@@ -387,6 +475,9 @@ class Checks:
                 doc = json.loads(c.execute('SELECT snapshot FROM analysis_runs WHERE id=?', (n,)).fetchone()[0])
             section = next((doc[k] for k in ('l2c','components','cm') if k in doc), doc)
             original = section['epochs']
+            evidence = None
+            if entry['config']['family'] == 'L1Ca':
+                evidence = check_incidents(original, self.call('incidents', self.db, run))
             if 'archive_id' in section:
                 self.original(db, n)
                 original = (json.loads(data) for _,data in payload(Path(f"{db}.l5-{section['archive_id']}")/'epochs/records'))
@@ -464,7 +555,8 @@ class Checks:
                     for frame in csv.DictReader(f):
                         require(len(frame['bits']) == 300 and not any(frame[k] for k in
                                 ('corrected','inverted','page','decision_sample_exclusive')), 'L5 frame fields')
-            print(json.dumps(dict(signal=entry['config']['family'], id=n, epochs=count, fixes=fixes, ranges=ranges)), flush=True)
+            print(json.dumps(dict(signal=entry['config']['family'], id=n, epochs=count, fixes=fixes, ranges=ranges,
+                                  incidents=evidence)), flush=True)
         unchanged(db, before)
 
 

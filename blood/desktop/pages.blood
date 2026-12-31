@@ -12,7 +12,8 @@ pub fn pages(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, width: f32)
     let a = s.analysis
     let l = a.location
     let side = l.side
-    let separate = l.split && width >= 1000.0
+    let tracks = l.panes.left.page == .Tracking && l.panes.right.page == .Tracking
+    let separate = l.split && (width >= 1000.0 || (tracks && width >= 910.0))
     let compact = width < 770.0 && !k.zh
     v.col("analysis",ui.Box { h: .Fill }) { mut v =>
         let style = paint(mut v,k.panel)
@@ -38,7 +39,8 @@ pub fn pages(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, width: f32)
             }
         }
         line(mut v,k,"tabs-rule")
-        if l.log { events_view(mut v,s,k,run) }
+        if !l.log { loss_context(mut v,k,s.analysis,s.rate(),width,separate) }
+        if l.log { events_view(mut v,s,k,run,width) }
         else if separate {
             v.row("views",ui.Box { h: .Fill }) { mut v =>
                 pane_view(mut v,s,k,run,0,(width-1.0)*0.5)
@@ -111,40 +113,5 @@ priv fn pane_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side: 
         satellites(mut v,k,s.analysis,run.config.family,side,w)
         line(mut v,k,"solution-rule")
         v.col("solution",ui.Box { gap: 5.0 }) { mut v => fix_detail(mut v,k,e,run.config.family) }
-    }
-}
-
-priv fn events_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run) {
-    let a = s.analysis
-    v.col("log",ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets.all(12.0) }) { mut v =>
-        v.row("filters",ui.Box { gap: 4.0, align: .Center }) { mut v =>
-            button(mut v,k,"all",k.t("All","全部"),.EventFilter(.None),chosen(a.event_kind.is_none()))
-            for kind in [receiver.Kind.Locked,.Loss,.Recovered,.Message,.Orbit,.Fix] {
-                let tag = event_name(k,kind)
-                button(mut v,k,tag,tag,.EventFilter(.Some(kind)),chosen(a.event_kind == .Some(kind)))
-            }
-        }
-        v.scroll("event-rows",ui.Box { h: .Fill, gap: 1.0 }) { mut v =>
-            let count = 0u64
-            for j in 0..a.length() {
-                let i = (a.location.epoch+j)%a.length()
-                let .Some(events) = a.file.marks[i].stamps else { continue }
-                for ev in events {
-                    if a.event_kind.is_some() && a.event_kind != .Some(ev.kind) { continue }
-                    let sat = if ev.prn != 0 { run.config.family.sv(ev.prn) } else if ev.kind == .Note { "—" } else { "PVT" }
-                    let time = fmt(ev.sample.to_f64()/s.rate(),4)
-                    v.row_ix(count,ui.Box { h: fixed(27.0), align: .Center, gap: 12.0 }) { mut v =>
-                        cell(mut v,"time","$time s",fixed(94.0),k.muted)
-                        cell(mut v,"sv",sat,fixed(52.0),k.series(ev.prn))
-                        cell(mut v,"kind",ev.detail ?? event_name(k,ev.kind),.Fill,k.text)
-                        cell(mut v,"sample","${ev.sample}",fixed(126.0),k.faint,11.0,ui.FACE_REGULAR,.Right)
-                    }
-                    v.on_click(.Locate(i,ev.prn)); count += 1
-                    if count == 150 { break }
-                }
-                if count == 150 { break }
-            }
-            if count == 0 { label(mut v,k.t("No matching events","无匹配事件"),k.muted,13.0) }
-        }
     }
 }

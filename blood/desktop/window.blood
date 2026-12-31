@@ -51,7 +51,13 @@ priv fn render(mut s: Desk, args: [str]) needs { ui.WindowHost, std.sys.Fs } fai
         }
         if !found {
             match requested {
-                "input" => s.editing = true, "events" => s.analysis.location.log = true,
+                "input" => s.editing = true, "events" | "incidents" => {
+                    s.analysis.location.log = true
+                    s.analysis.location.event_kind = .None
+                    s.analysis.location.incident = if requested == "incidents" { .Some(.Other) } else { .None }
+                    s.analysis.location.event_page = .None
+                },
+                "loss" | "loss-split" => s.navigate(0,.Tracking)?,
                 "drop" => s.dragging = true,
                 "delete" => { s.panel = .Delete; s.target = s.selected },
                 "clock" => {
@@ -110,6 +116,30 @@ priv fn render(mut s: Desk, args: [str]) needs { ui.WindowHost, std.sys.Fs } fai
         s.analysis.seek(epoch)?
     }
     if args.len() >= 10 { s.analysis.choose(0,std.num.parse_u64(args[9]) ?? 0) }
+    if args.len() >= 5 && args[4] is "loss" | "loss-split" {
+        let filter = s.analysis.location
+        if args.len() >= 10 && (std.num.parse_u64(args[9]) ?? std.u64.MAX) != filter.panes.left.prn { fail .Invalid("Unknown satellite") }
+        filter.event_kind = .Some(.Loss)
+        filter.incident = .None
+        filter.panes.left.event_prn = filter.panes.left.prn != 0
+        filter.event_slot = .None
+        let row: Option<EventRow> = .None
+        if args.len() >= 11 && args[10] == "--epoch" {
+            for j in 0..s.analysis.current.events.len() {
+                let ev = s.analysis.current.events[j]
+                if ev.kind == .Loss && (!filter.panes.left.event_prn || (ev.key is .Some(key) && key.prn == filter.panes.left.prn)) {
+                    row = .Some(EventRow { epoch: filter.epoch, slot: j }); break
+                }
+            }
+        } else { row = filter.neighbour(s.analysis.events,true) }
+        let .Some(target) = row else { fail .Invalid("No matching loss") }
+        s.analysis.location.split = false
+        s.analysis.review(target,true)?
+        if args[4] == "loss-split" {
+            s.analysis.compare_satellite()
+            if !s.analysis.location.split { fail .Invalid("No other satellite in the run") }
+        }
+    }
     if args.len() >= 5 && args[4] is "figure" | "study-figure" { s.open_figure()? }
     s.offscreen_spectra()?
     let runner = ui.app.Runner.open_headless<Window,Msg>(.Scale1x)

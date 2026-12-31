@@ -131,7 +131,7 @@ def check(binary, root, threads):
     require(all(term in usage for term in [version, '--example demo', '--policy strict', '--rune-import', '--plot']), 'help')
     for action in ['--batch', '--jobs', '--ui']:
         call(action, db, 'unexpected', fail=True)
-    for action in ['--cancel', '--first', '--delete', '--verify']:
+    for action in ['--cancel', '--first', '--delete', '--verify', '--incidents']:
         call(action, db, '1', 'unexpected', fail=True)
     require(not db.exists(), 'unexpected arguments created a library')
     for i, (source, n) in enumerate([('demo', 120), ('reference', 60), ('zero', 20)], 1):
@@ -162,6 +162,13 @@ def check(binary, root, threads):
         require(len(rows) == n and all(row['simulated'] == 'true' and not row['rune_id'] for row in rows), 'CSV provenance')
         if source == 'demo':
             error = demo(epochs)
+            log = list(map(json.loads, call('--incidents', db, i).splitlines()))
+            require(len(log) == sum(len(e['events']) for e in epochs) and all(row['simulated'] for row in log), 'demo log')
+            loss, = [row['event'] for row in log if row['event']['incident'] == 'Confirmed']
+            require(loss['row'] == dict(epoch=51, slot=0) and loss['before'] == 50 and loss['after'] == 63, 'G16 loss')
+            restored, = [row['event'] for row in log if row['event']['incident'] == 'Restored']
+            require(restored['row'] == dict(epoch=63, slot=1) and restored['prn'] == 16, 'G16 restoration')
+            call('--probe-ui', db, i, 8)
             sky_index(call, db, epochs, run)
             for index in ('-1', '120', 'missing'):
                 call('--render', db, root/'invalid.png', 1, 'overview', 1440, 900, 'zh', 'dark', 16,
@@ -182,6 +189,7 @@ def check(binary, root, threads):
             require(epochs[-1]['locks'] == 1 and abs(epochs[-1]['rows'][0]['doppler']-2500) < 0.5, 'reference PLL')
             require(not any(e['ranges'] or e['frames'] for e in epochs), 'unmodulated signal reported navigation')
         else:
+            require(not call('--incidents', db, i), 'invented lock events')
             require(all(e['locks'] == e['ranges'] == 0 and e['spectrum'] == [-120.0]*256 and not e['events']
                         for e in epochs), 'zero-input detection')
     for args in (['demo', '--rate', 5000000], ['reference', '--prns', '1,2'], ['zero', '--duration-ms', 0],

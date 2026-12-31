@@ -1,0 +1,204 @@
+namespace gnsscope
+
+// Record identity uses publication and ordinal. A single sample can have
+// several transitions, even for the same satellite and component.
+@derive(Copy, Eq, std.Json)
+pub struct EventRow { epoch: u64, slot: u64 }
+
+@derive(Copy, Eq, std.Json)
+pub enum Incident { Other, Confirmed, Trial, Unconfirmed, Searching, Detected, UnknownAttempt, Unverified, Restored, Healthy, Started }
+
+@derive(Copy, Eq, std.Json)
+pub struct Logged {
+    row: EventRow, prn: u64, kind: receiver.Kind, sample: u64, incident: Incident = .Other,
+    pilot: bool = false,
+    before: Option<u64> = .None, after: Option<u64> = .None, attempt: Option<u64> = .None,
+}
+
+@derive(Copy, Eq)
+priv struct Continuity {
+    last: Option<u64> = .None, pending: Option<u64> = .None, trial: bool = false,
+    lock_event: Option<u64> = .None,
+}
+
+// One sparse index serves live updates and closed replays. Keep the two
+// independently tracked L1C components in separate slots. Joint Q5/I5 and
+// CM/CL have one tracking clock each. Slot zero holds no satellite state.
+pub struct EventIndex {
+    entries: Vec<Logged> = [], epochs: u64 = 0,
+    priv tracks: [Continuity; 128] = [Continuity {}; 128],
+}
+
+priv fn EventIndex.transition(mut log: EventIndex, e: library.Stamp, slot: u64, pilot: bool) {
+    let row = EventRow { epoch: log.epochs, slot }
+    let item = Logged { row, kind: e.kind, sample: e.sample, prn: e.prn, pilot }
+    if e.prn == 0 || e.prn >= 64 {
+        if e.kind == .Loss { item.incident = .Unconfirmed }
+        if e.kind == .Recovered { item.incident = .UnknownAttempt; item.kind = .Search }
+        log.entries.push(item); return
+    }
+    let i = if pilot { e.prn+64 } else { e.prn }
+    let c = log.tracks[i]
+    let n = log.entries.len()
+    // Rune C/A uses REACQ for both a search and a peak detection. Keep
+    // the saved text intact. Neither label alone establishes a lock.
+    if e.kind == .Recovered && e.detail is .Some(line) && line.starts_with("REACQ ") {
+        let parts = line.split(" ")
+        let payload = if parts.len() > 2 { parts[2].clone() } else { "" }
+        if payload == "searching" { item.incident = .Searching; item.kind = .Search }
+        else if (std.num.parse_f64(payload) ?? std.f64.NAN).is_finite() { item.incident = .Detected; item.kind = .Acquired }
+        else { item.incident = .UnknownAttempt; item.kind = .Search }
+    } else if e.kind == .Acquired && e.detail is .Some(line) {
+        // An acquisition result by itself says nothing about the channel.
+        if !line.starts_with("TRK ") { log.entries.push(item); return }
+        item.incident = .Started
+    } else if e.kind == .Search { item.incident = .Searching }
+    else if e.kind == .Acquired && c.pending.is_some() { item.incident = .Detected }
+    match item.kind {
+        .Loss | .Rejected => {
+            if item.kind == .Rejected { item.incident = .Trial }
+            else if c.last.is_some() { item.incident = .Confirmed; item.before = c.last }
+            else if c.trial && e.detail.is_some() { item.incident = .Trial }
+            else { item.incident = .Unconfirmed }
+            c = Continuity { pending: .Some(n) }
+        },
+        .Acquired | .Search => {
+            if c.pending is .Some(j) && log.entries[j].attempt.is_none() { log.entries[j].attempt = .Some(n) }
+            c.last = .None; c.lock_event = .None
+            c.trial = item.kind == .Acquired && (item.incident != .Detected || e.detail.is_none())
+        },
+        .Locked | .Recovered => {
+            if e.detail.is_some() { item.incident = .Unverified }
+            c.lock_event = .Some(n)
+        },
+        .Weak => c.lock_event = .None,
+        _ => (),
+    }
+    log.tracks[i] = c
+    log.entries.push(item)
+}
+
+priv fn EventIndex.confirm(mut log: EventIndex, i: u64) {
+    let c = log.tracks[i]
+    let restored = false
+    if c.pending is .Some(j) {
+        log.entries[j].after = .Some(log.epochs)
+        restored = log.entries[j].incident == .Confirmed
+    }
+    if c.lock_event is .Some(j) && log.entries[j].row.epoch == log.epochs {
+        log.entries[j].incident = if restored { .Restored } else { .Healthy }
+    }
+    log.tracks[i] = Continuity { last: .Some(log.epochs) }
+}
+
+priv fn EventIndex.snapshot(mut log: EventIndex, b: library.LockBits, start: u64) {
+    for prn in 1..33u64 {
+        let mask = 1u64<<prn
+        let i = start+prn
+        if (b.locked&mask) != 0 { log.confirm(i); continue }
+        log.tracks[i].lock_event = .None
+        log.tracks[i].trial = (b.trial&mask) != 0
+        if (b.present&mask) != 0 && (b.weak&mask) == 0 { log.tracks[i].last = .None }
+    }
+}
+
+pub fn EventIndex.extend(mut log: EventIndex, marks: [library.Mark]) {
+    for m in marks {
+        if m.stamps is .Some(list) {
+            let next = 0u64
+            for j in 0..list.len() {
+                let pilot = m.channels is .Some(ch) && next < ch.pilot_events.len() && ch.pilot_events[next] == j
+                if pilot { next += 1 }
+                log.transition(list[j],j,pilot)
+            }
+        }
+        // Events precede the snapshot. A later loss in the same publication
+        // ends the preceding interval before the snapshot is considered.
+        if m.channels is .Some(ch) {
+            log.snapshot(ch.data,0); log.snapshot(ch.pilot,64)
+        } else if m.traces is .Some(traces) {
+            for t in traces {
+                if !t.weak && t.prn > 0 && t.prn < 64 { log.confirm(if t.part == .Cp { t.prn+64 } else { t.prn }) }
+            }
+        }
+        log.epochs += 1
+    }
+}
+
+pub fn EventIndex.lower(log: EventIndex, row: EventRow) -> u64 {
+    let lo = 0u64; let hi = log.entries.len()
+    while lo < hi {
+        let mid = (lo+hi)/2
+        let r = log.entries[mid].row
+        if r.epoch < row.epoch || (r.epoch == row.epoch && r.slot < row.slot) { lo = mid+1 }
+        else { hi = mid }
+    }
+    lo
+}
+
+pub fn EventIndex.get(log: EventIndex, row: EventRow) -> Option<Logged> {
+    let i = log.lower(row)
+    if i < log.entries.len() && log.entries[i].row == row { .Some(log.entries[i]) } else { .None }
+}
+
+test "L1C pilot and data losses retain independent confirmation and ordinal even without a plotted reading" {
+    let data = radio.Key { part: .Cd, prn: 28 }
+    let pilot = radio.Key { part: .Cp, prn: 28 }
+    let marks: Vec<library.Mark> = []
+    for j in 0..4u64 {
+        let e = receiver.Epoch { sample: 10*(j+1), total: 40 }
+        let row = receiver.Row { prn: 28, data: receiver.Component { key: data, state: if j == 1 { .Lost } else { .Locked } },
+            pilot: .Some(receiver.Component { key: pilot, state: if j == 1 || j == 2 { .Lost } else { .Locked } }) }
+        e.rows.push(move row)
+        if j == 1 {
+            for key in [pilot,data,pilot] { e.events.push(receiver.Event { key: .Some(key), sample: 17, kind: .Loss }) }
+        }
+        marks.push(library.mark(e))
+    }
+    let log = EventIndex {}; log.extend(marks)
+    assert log.entries.len() == 3
+    assert log.entries[0].incident == .Confirmed && log.entries[0].before == .Some(0) && log.entries[0].after.is_none()
+    assert log.entries[1].incident == .Confirmed && log.entries[1].before == .Some(0) && log.entries[1].after == .Some(2)
+    assert log.entries[2].incident == .Unconfirmed && log.entries[2].before.is_none() && log.entries[2].after == .Some(3)
+}
+
+test "recorded trial failure, reacquisition search, detection and lock confirmation have separate evidence" {
+    let key = radio.Key { part: .Ca, prn: 13 }
+    let marks: Vec<library.Mark> = []
+    for j in 0..5u64 {
+        let e = receiver.Epoch { sample: (j+1)*10, total: 50 }
+        let states: [receiver.State; 5] = [.Trial,.Lost,.Reacquiring,.Trial,.Locked]
+        e.rows.push(receiver.Row { prn: 13, data: receiver.Component { key, state: states[j] }, recorded: .Some(receiver.RecordedNav {}) })
+        let lines = ["TRK G13 start","LOSS G13","REACQ G13 searching","REACQ G13 +250 Hz 3.8×","TRK G13 locked"]
+        let kinds: [receiver.Kind; 5] = [.Acquired,.Loss,.Recovered,.Recovered,.Locked]
+        e.events.push(receiver.Event { sample: e.sample, kind: kinds[j], key: .Some(key), detail: .Some(lines[j].clone()) })
+        marks.push(library.mark(e))
+    }
+    let log = EventIndex {}; log.extend(marks[0..4])
+    assert log.entries[1].incident == .Trial && log.entries[1].after.is_none() && log.entries[1].attempt == .Some(2)
+    assert log.entries[2].incident == .Searching && log.entries[3].incident == .Detected
+    log.extend(marks[4..]); assert log.entries[1].after == .Some(4) && log.entries[4].incident != .Restored
+}
+
+test "acquiring is not a tracking trial and a reacquisition label alone cannot restore a lost lock" {
+    let key = radio.Key { part: .Ca, prn: 3 }
+    let marks: Vec<library.Mark> = []
+    for i in 0..5u64 {
+        let e = receiver.Epoch { sample: i+1, total: 5 }
+        let states: [receiver.State; 5] = [.Trial,.Lost,.Locked,.Lost,.Reacquiring]
+        let channels = ["Acquiring","Lost","Healthy","Lost","Reacquiring"]
+        e.rows.push(receiver.Row { prn: 3, data: receiver.Component { key, state: states[i] },
+            recorded: .Some(receiver.RecordedNav { channel: .Some(channels[i].clone()) }) })
+        if i == 1 || i == 3 { e.events.push(receiver.Event { sample: i+1, kind: .Loss, key: .Some(key), detail: .Some("LOSS G03") }) }
+        if i == 4 {
+            for text in ["REACQ G03 searching","REACQ G03 ?","REACQ G03 +65 Hz"] {
+                e.events.push(receiver.Event { sample: 5, kind: .Recovered, key: .Some(key), detail: .Some(text.clone()) })
+            }
+        }
+        marks.push(library.mark(e))
+    }
+    let log = EventIndex {}; log.extend(marks)
+    assert log.entries[0].incident == .Unconfirmed
+    assert log.entries[1].incident == .Confirmed && log.entries[1].after.is_none() && log.entries[1].attempt == .Some(2)
+    assert log.entries[2].incident == .Searching && log.entries[3].incident == .UnknownAttempt && log.entries[4].incident == .Detected
+}
