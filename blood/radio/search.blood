@@ -140,6 +140,62 @@ pub fn Search.prepare_bounded(s: Search, data: [IQ], capacity: u64) -> Bank {
         bins, offsets: move offsets, raw: move raw }
 }
 
+// Each span is contiguous after splitting once at the circular shift. The
+// loop bounds are identical for the input, the replica and the output.
+@inline(always)
+@overflow(wrap)
+priv fn products(input: [IQ], code: [IQ], mut out: [IQ]) {
+    assert out.len() == input.len() && code.len() == input.len()
+    for i in 0..input.len() { out[i] = input[i].mul(code[i]) }
+}
+
+// Power order matters for both the receiver's threshold and equal maxima.
+// A grid bucket spans [ceil(c*N/W), ceil((c+1)*N/W)). Computing its edge
+// once per column avoids dividing at every lag on the diagnostic path.
+@inline
+@overflow(wrap)
+priv fn row_peak(power: [f64], mut grid: [f64]) -> (u64,f64) {
+    let sum = 0.0f64; let peak = 0u64; let maximum = 0.0f64
+    let n = power.len(); let w = grid.len()
+    if w == 0 {
+        for j in 0..n {
+            let v = power[j]
+            sum += v
+            if v > maximum { peak = j; maximum = v }
+        }
+    } else {
+        let j = 0u64
+        for i in 0..w {
+            let end = ((i+1)*n+w-1)/w
+            let local = 0.0f64
+            while j < end {
+                let v = power[j]
+                sum += v
+                if v > maximum { peak = j; maximum = v }
+                if v > local { local = v }
+                j += 1
+            }
+            grid[i] = local
+        }
+    }
+    (peak,sum)
+}
+
+test "bucket maxima use the exact lag partition and preserve the earliest equal peak" {
+    let power = [0.0f64,2.0,9.0,4.0,5.0,9.0,6.0,0.0,0.0,1.0,3.0]
+    for width in 0..=power.len() {
+        let grid = Vec.filled(width,0.0f64); let expected = grid.clone()
+        if width > 0 {
+            for j in 0..power.len() {
+                let i = j*width/power.len()
+                expected[i] = expected[i].max(power[j])
+            }
+        }
+        let (peak,sum) = row_peak(power,mut grid)
+        assert peak == 2 && sum == 39.0 && grid == expected
+    }
+}
+
 pub fn Bank.find(b: Bank, key: Key, cancel: std.sync.Atomic<bool>) -> Peak {
     let n = b.plan.n
     let period = b.spec.period
@@ -159,7 +215,7 @@ pub fn Bank.find(b: Bank, key: Key, cancel: std.sync.Atomic<bool>) -> Peak {
     for z in mut code { z.q = -z.q }
     let chip = (period+key.part.chips()-1)/key.part.chips()
     let strongest = 0.0f64
-    let row_maxima: Vec<f64> = []
+    let row_maxima = Vec.with_capacity<f64>(if key.part == .Ca { rows } else { 0u64 })
     for row in 0..rows {
         if cancel.load(.Relaxed) { best.detected = false; return move best }
         let shift = b.shifts[row]
@@ -171,22 +227,12 @@ pub fn Bank.find(b: Bank, key: Key, cancel: std.sync.Atomic<bool>) -> Peak {
                 spectrum(b.plan,b.raw[t*period..],phasor(phase),mut work,mut scratch)
                 scratch.view_of()
             }
-            for i in 0..n-shift { work[i] = input[i+shift].mul(code[i]) }
-            for i in n-shift..n { work[i] = input[i+shift-n].mul(code[i]) }
+            let cut = n-shift
+            products(input[shift..],code[..cut],mut work[..cut])
+            products(input[..shift],code[cut..],mut work[cut..])
             b.plan.accumulate(work,mut result,mut lag_power,t == 0)
         }
-        let sum = 0.0f64
-        let peak = 0u64
-        let maximum = 0.0f64
-        for j in 0..period {
-            let power = lag_power[j]
-            sum += power
-            if power > maximum { peak = j; maximum = power }
-            if columns > 0 {
-                let cell = row*columns+j*columns/period
-                if power > best.grid[cell] { best.grid[cell] = power }
-            }
-        }
+        let (peak,sum) = row_peak(lag_power,mut best.grid[row*columns..(row+1)*columns])
         if key.part == .Ca { row_maxima.push(lag_power[peak]) }
         if sum <= 0.0 { continue }
         let ratio = lag_power[peak]*period.to_f64()/sum
