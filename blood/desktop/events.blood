@@ -209,6 +209,7 @@ pub fn events_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, width
                 }
                 v.on_click(.Review(row))
                 v.describe_click_label("$sat · $time s · ${incident_name(k,logged)}")
+                if ev.detail is .Some(detail) { hint(mut v,detail) }
                 context_trigger(mut v,l.side,.Event(row))
             }
             if count == 0 { label(mut v,k.t("No matching events","无匹配事件"),k.muted,13.0) }
@@ -277,7 +278,11 @@ pub fn loss_context(mut v: ui.View<Msg>, k: Ink, a: Analysis, rate: f64, w: f32,
             v.describe_label(k.t("Next $sv event of this type","$sv 下一次同类事件"))
         }
         if w >= 680.0 { label(mut v,"${library.component(key.part)}  ·  ${ev.sample}",k.faint,11.5) }
-        if w >= 720.0 && ev.detail is .Some(line) { cell(mut v,"raw",line,.Fill,k.muted,11.5) }
+        if w >= 720.0 && ev.detail is .Some(line) {
+            cell(mut v,"raw",line,.Fill,k.muted,11.5)
+            v.on_input_masked(ui.InputMask.of(.Move)) { move _e => .Pass }
+            hint(mut v,line)
+        }
         else { v.space() }
         if !l.split { button(mut v,k,"compare-sv",k.t("Compare satellite…","对照另一颗卫星…"),.CompareSatellite,.Normal,.Hug,26.0) }
     }

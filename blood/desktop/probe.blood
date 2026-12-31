@@ -11,6 +11,8 @@ priv fn turn(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
         panel_focus(mut cmds,before,mut state)
     })
     if !ok { fail .Archive("Unexpected native window exit") }
+    let now = runner.now_ns()
+    sync_hint(mut runner,mut s,now)
     s.offscreen_spectra()?
     sync_images(mut runner,mut s)
     if !s.error.is_empty() { fail .Archive(s.error.clone()) }
@@ -63,6 +65,31 @@ priv fn analysis_view() -> ui.Id { main_view().child("middle").child("analysis")
 
 priv fn menu_view() -> ui.Id { ui.Id.root().child("root").child("context").child("menu") }
 
+priv fn probe_hints(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let base = ui.Id.root().child("root")
+    let bar = base.child("workspace").child("bar")
+    let before = s.analysis.location
+    keypress(mut r,mut s,ui.engine.HOST_KEY_TAB.to_i64())?
+    if !s.hint.visible || !s.hint.keyboard || s.hint.node != bar.child("runs") || !s.hint.text.contains("B") {
+        fail .Archive("Keyboard hint missing · ${s.hint.text}")
+    }
+    let target = bar.child("commands")
+    let c = presented(mut r,target,"command button")?
+    let handle = r.window_handle(.Main)
+    post(handle,ui.engine.EV_MOVE,(c.x+c.w*0.5).to_i64()*16,(c.y+c.h*0.5).to_i64()*16)?
+    turn(mut r,mut s)?; turn(mut r,mut s)?
+    if s.hint.node != target || s.hint.visible || !s.hint.text.contains("K") { fail .Archive("Pointer hint missing or premature · ${s.hint.text}") }
+    let due = s.hint.due
+    sync_hint(mut r,mut s,due-1)
+    if s.hint.visible { fail .Archive("Pointer delay was skipped") }
+    sync_hint(mut r,mut s,due); turn(mut r,mut s)?; turn(mut r,mut s)?
+    let b = presented(mut r,base.child("hint").child("bubble"),"command hint")?
+    if b.x+b.w > s.w || b.y < c.y+c.h || !s.hint.visible { fail .Archive("Clipped or unstable hint") }
+    post(handle,ui.engine.EV_MOVE,2*16,2*16)?; turn(mut r,mut s)?; turn(mut r,mut s)?
+    if s.hint.visible || s.analysis.location != before { fail .Archive("Stale hint or changed cursor") }
+}
+
 priv fn right_click(mut r: ui.app.Runner<Window,Msg>, mut s: Desk, node: ui.Id, expected: MenuTarget)
     needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
     let box = presented(mut r,node,"context target")?
@@ -72,7 +99,7 @@ priv fn right_click(mut r: ui.app.Runner<Window,Msg>, mut s: Desk, node: ui.Id, 
     post(handle,ui.engine.EV_MOVE,x,y)?
     for k in [ui.engine.EV_DOWN,ui.engine.EV_UP] { post(handle,k,x,y,65536)? }
     turn(mut r,mut s)?; turn(mut r,mut s)?
-    if s.panel != .Context || !(s.menu is .Some(m) && m.target == expected && m.origin == node) || s.analysis.location != before {
+    if s.panel != .Context || s.hint.visible || s.hint.due != 0 || !(s.menu is .Some(m) && m.target == expected && m.origin == node) || s.analysis.location != before {
         fail .Archive("Right click changed the replay or opened the wrong menu")
     }
     let body = presented(mut r,menu_view(),"object menu")?
@@ -272,6 +299,31 @@ priv fn probe_palette(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
 @derive(std.Json)
 pub struct Timing { page: Page, frames: u64, mean_ms: f64, median_ms: f64, p95_ms: f64, missed: u64 }
 
+// Derive the expected hit from the presented graph, including the plot's
+// right margin. Both the macOS probe and the offscreen probe use this path.
+pub struct MotionTarget { kind: Chart, origin: f32, width: f32, y: i64 }
+
+priv fn motion_target(mut r: ui.app.Runner<Window,Msg>, page: Page) -> MotionTarget fails { receiver.Error } {
+    let pane = analysis_view().child("pane-0-${library.name(page)}")
+    let (id,kind,left,right) = match page {
+        .Tracking => (pane.child("chart-Strength"),Chart.Strength,54.0f32,3.0f32),
+        .Acquisition => (pane.child("matrix"),Chart.Grid,57.0f32,0.0f32),
+        .Signal => (pane.child("waterfall"),Chart.Waterfall,56.0f32,0.0f32),
+        _ => (main_view().child("transport").child("scrub"),Chart.Time,0.0f32,0.0f32),
+    }
+    let rect = presented(mut r,id,library.name(kind))?
+    if rect.w < left+right+21.0 { fail .Archive("Graph is too narrow to sample") }
+    MotionTarget { kind, origin: rect.x+left, width: rect.w-left-right, y: (rect.y+rect.h*0.5).round().to_i64() }
+}
+
+pub fn MotionTarget.x(t: MotionTarget, i: u64) -> i64 {
+    (t.origin+10.0+(i*19%(t.width-20.0).to_u64()).to_f32()).round().to_i64()
+}
+
+pub fn MotionTarget.hit(t: MotionTarget, hover: Option<Hover>, x: i64) -> bool {
+    hover is .Some(h) && h.kind == t.kind && h.side == 0 && (t.origin+t.width*h.x-x.to_f32()).abs() <= 1.0
+}
+
 priv fn measure_page(mut r: ui.app.Runner<Window,Msg>, mut s: Desk, page: Page, n: u64, screenshots: str) -> Timing
     needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
     s.navigate(0,page)?
@@ -280,14 +332,15 @@ priv fn measure_page(mut r: ui.app.Runner<Window,Msg>, mut s: Desk, page: Page, 
     let timings = Vec.with_capacity<u64>(n)
     let total = 0u64
     let missed = 0u64
-    let h = match page { .Acquisition => 274i64, .Tracking => 317, .Signal => 512, _ => 833 }
     turn(mut r,mut s)?; turn(mut r,mut s)?
+    let target = motion_target(mut r,page)?
     for i in 0..n+6 {
         let start = std.sys.Clock.now()
-        let x = 334+(i*19%786).to_i64()
-        post(handle,ui.engine.EV_MOVE,x*16,h*16)?
+        let x = target.x(i)
+        post(handle,ui.engine.EV_MOVE,x*16,target.y*16)?
         turn(mut r,mut s)?
         let duration = std.sys.Clock.now()-start
+        if !target.hit(s.analysis.hover,x) { fail .Archive("No new ${library.name(target.kind)} at ($x, ${target.y})") }
         if i >= 6 {
             total += duration
             if duration > 16666667 { missed += 1 }
@@ -298,10 +351,6 @@ priv fn measure_page(mut r: ui.app.Runner<Window,Msg>, mut s: Desk, page: Page, 
         let out = "$screenshots/${library.name(page)}.png"
         if (std.sys.Fs.exists(out) ?? true) || ui.WindowHost.screenshot(handle,out) != 1 { fail .Archive("Cannot write $out") }
     }
-    let expected: Chart = match page { .Acquisition => .Grid, .Tracking => .Strength, .Signal => .Waterfall, _ => .Time }
-    if s.analysis.hover is .Some(h) {
-        if h.kind != expected { fail .Archive("Received ${library.name(h.kind)} on ${library.name(page)}") }
-    } else { fail .Archive("No hover feedback on ${library.name(page)}") }
     timings.sort()
     Timing { page, frames: n, mean_ms: total.to_f64()*1e-6/n.to_f64(), median_ms: timings[n/2].to_f64()*1e-6,
         p95_ms: timings[(n*95-1)/100].to_f64()*1e-6, missed }
@@ -984,6 +1033,7 @@ pub fn probe(mut s: Desk, args: [str])
     defer runner.close()
     runner.set_idle_wait_ms(0)
     for _ in 0..3u64 { turn(mut runner,mut s)? }
+    probe_hints(mut runner,mut s)?
     probe_docks(mut runner,mut s)?
     probe_menus(mut runner,mut s)?
     probe_panes(mut runner,mut s)?

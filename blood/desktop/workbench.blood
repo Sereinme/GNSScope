@@ -41,6 +41,7 @@ pub fn workbench(mut v: ui.View<Msg>, s: Desk, k: Ink) {
         if s.panel == .Context { context_menu(mut v,s,k) }
         else if s.panel != .Closed { popup(mut v,s,k,width) }
         else if s.dragging { drop_overlay(mut v,k) }
+        else if s.hint.visible { show_hint(mut v,k,s.hint) }
     }
     shortcuts(mut v,s)
 }
@@ -53,15 +54,20 @@ priv fn header(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
         if width >= 720.0 { label(mut v,"GNSScope",k.text,16.0,ui.FACE_SEMIBOLD) }
         let show: Msg = if width < 860.0 { .Show(.Library) } else { .Left }
         button(mut v,k,"runs",k.t("Runs","任务"),move show,chosen(s.prefs.left && !s.focus && width >= 860.0))
+        hint(mut v,k.t("Runs and projects","任务与项目"),"B")
         if width < 860.0 || !s.prefs.left || s.focus { button(mut v,k,"new","＋",.New,.Normal,fixed(28.0)) }
         if !s.editing && width > 940.0 && (!s.analysis.back.is_empty() || !s.analysis.ahead.is_empty()) {
             button(mut v,k,"back","‹",.Back,.Quiet,fixed(28.0),28.0,18.0)
+            hint(mut v,k.t("Back","后退"),"[")
             button(mut v,k,"forward","›",.Forward,.Quiet,fixed(28.0),28.0,18.0)
+            hint(mut v,k.t("Forward","前进"),"]")
         }
         if !s.editing && s.index(s.selected) is .Some(i) {
             let r = s.runs[i]
             label(mut v,"#${r.id}",k.accent,12.0,ui.FACE_MEDIUM)
             cell(mut v,"file",s.title(r),.Fill,k.text,13.0,ui.FACE_MEDIUM)
+            v.on_input_masked(ui.InputMask.of(.Move)) { move _e => .Pass }
+            hint(mut v,s.title(r))
             if r.summary.history is .Some(h) {
                 if h.version == 1 { label(mut v,if width < 850.0 { "V01" } else { k.t("V01 · no payload checksums","V01 · 无载荷校验和") },k.amber,11.5) }
             }
@@ -70,11 +76,13 @@ priv fn header(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
             if r.config.policy != .Strict { label(mut v,if width < 720.0 { k.t("Research","研究") } else { k.t("Research only","仅限研究") },k.amber,12.0,ui.FACE_SEMIBOLD) }
             if width > 900.0 {
                 button(mut v,k,"split",k.t("Split","分屏"),.Split,chosen(s.analysis.location.split))
+                hint(mut v,k.t("Toggle split view","切换分屏"),"\\")
                 button(mut v,k,"focus",k.t("Focus","专注"),.Focus,chosen(s.focus))
             }
             if r.phase == .Complete { button(mut v,k,"export",k.t("Export","导出"),.Show(.Export),.Normal) }
             let info: Msg = if width < 1130.0 { .Show(.Config) } else { .Right }
             button(mut v,k,"details",k.t("Inspector","检查器"),move info,chosen(s.prefs.right && width >= 1130.0 && !s.focus))
+            hint(mut v,k.t("Inspector","检查器"),"I")
         } else {
             v.space()
             if s.selected != 0 { button(mut v,k,"previous",k.t("Return to analysis","返回分析"),.Select(s.selected)) }
@@ -83,6 +91,7 @@ priv fn header(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
         let shortcut = if std.os.target() is .MacOs { "⌘K" } else { "Ctrl+K" }
         let title = if width > 760.0 { "${k.t("Commands","命令")}  $shortcut" } else { shortcut.clone() }
         button(mut v,k,"commands",title,.Show(.Commands),.Normal)
+        hint(mut v,k.t("Search commands","搜索命令"),"K")
     }
 }
 

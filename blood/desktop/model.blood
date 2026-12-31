@@ -238,6 +238,7 @@ pub struct Desk {
     input: Inspection = Inspection {}, dragging: bool = false, preset_token: u64 = 0,
     change: Option<SavedChange> = .None,
     menu: Option<ContextMenu> = .None,
+    hint: Hint = Hint {},
     panel: Panel = .Closed, settings: bool = false, focus: bool = false, config_open: bool = false,
     folds: [Option<bool>; 7] = [.None; 7],
     resizing: Option<Resize> = .None,

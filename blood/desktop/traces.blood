@@ -44,6 +44,7 @@ pub fn metric_bar(mut v: ui.View<Msg>, k: Ink, p: Pane, side: u64, metrics: [Cha
             }
             button(mut v,k,library.name(m),label,.Metric(side,m),chosen(selected == m),.Fill,27.0,12.0)
             v.describe_label(metric_name(k,m))
+            if label != metric_name(k,m) { hint(mut v,metric_name(k,m)) }
         }
         if p.page == .Tracking || p.page == .Observations {
             button(mut v,k,"isolate",k.t("Solo","单星"),.Isolate(side),if p.single { .Primary } else { .Normal },.Hug,27.0)
@@ -222,12 +223,14 @@ pub fn legend(mut v: ui.View<Msg>, k: Ink, e: receiver.Epoch, p: Pane, f: radio.
                         v.on_key(.Enter,ui.Mods { shift: true },.Trace(side,i,.Only))
                         v.describe_switch(shown)
                         v.describe_label(if shown { k.t("Hide $label curve","隐藏 $label 曲线") } else { k.t("Show $label curve","显示 $label 曲线") })
+                        hint(mut v,k.t("Toggle $label. Double-click or Shift+Enter to isolate or restore all.","切换 $label 曲线显隐。双击或按 Shift+Enter 单独显示，再次操作恢复全部。"))
                     }
                     let style = v.style(ui.Style { bg: .Some(if on { k.active } else { k.panel }), radius: 5.0,
                         hover_bg: .Some(k.hover), border: .Some(color), border_w: if on { 1.0 } else { 0.0 },
                         pad: ui.Insets.xy(3.0,4.0), color: .Some(color), text_align: .Some(.Center), font: font(11.5,ui.FACE_MEDIUM) })
                     v.button_box(label,label,fixed(if curves { 38.0 } else { 51.0 }),fixed(23.0),style,.Satellite(side,if on && !p.single { 0 } else { i }))
                     v.describe_radio(on)
+                    hint(mut v,k.t("Inspect $label  ·  Menu Shift+F10","检查 $label  ·  菜单 Shift+F10"))
                     context_trigger(mut v,side,.Satellite(i))
                 }
             }
@@ -255,7 +258,9 @@ pub fn anchors(mut v: ui.View<Msg>, k: Ink, a: Analysis, side: u64, rate: f64) {
     let first = Armed { side, second: false }; let second = Armed { side, second: true }
     v.row("anchors",ui.Box { gap: 5.0, h: fixed(28.0), align: .Center }) { mut v =>
         button(mut v,k,"a",k.t("Set A","标记 A"),.Arm(.Some(first)),if a.armed == .Some(first) { .Primary } else if p.a.is_some() { .Selected } else { .Normal },.Hug,26.0)
+        hint(mut v,k.t("Pick a point or press A at the cursor","点击图中位置，或按 A 标记当前游标"))
         button(mut v,k,"b",k.t("Set B","标记 B"),.Arm(.Some(second)),if a.armed == .Some(second) { .Primary } else if p.b.is_some() { .Selected } else { .Normal },.Hug,26.0)
+        hint(mut v,k.t("Pick a point or press B at the cursor","点击图中位置，或按 B 标记当前游标"))
         button(mut v,k,"clear",k.t("Clear","清除"),.ClearAnchors(side))
         v.space()
         plot_controls(mut v,k,a,side)

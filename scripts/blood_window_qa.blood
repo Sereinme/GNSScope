@@ -49,6 +49,23 @@ priv fn live_check(db: str) needs { ui.WindowHost, ui.desktop.Host, WindowCheck,
     // Exercise the real window's event-driven loop without the continuous
     // headless frame request. Bound idle waits for diagnosing missed events.
     s.unattended = false; s.prefs.reduced = true; r.set_idle_wait_ms(16)
+    for _ in 0..3u64 { turn(mut r,mut s)? }
+    let commands = ui.Id.root().child("root").child("workspace").child("bar").child("commands")
+    let rect = presented(mut r,commands,"commands")?
+    let entered = r.now_ns()
+    verify_step((rect.x+rect.w*0.5).to_u64()*65536+(rect.y+rect.h*0.5).to_u64())?
+    for _ in 0..150u64 {
+        turn(mut r,mut s)?
+        if s.hint.visible || r.now_ns() > entered+1800000000 { break }
+    }
+    if !s.hint.visible || s.hint.node != commands || s.hint.keyboard || !s.hint.text.contains("⌘K") || r.now_ns() < entered+350000000 {
+        fail .Archive("Native hint timer · ${s.hint.text} · ${r.now_ns()-entered} ns")
+    }
+    turn(mut r,mut s)?
+    let _ = presented(mut r,ui.Id.root().child("root").child("hint").child("bubble"),"native hint")?
+    verify_step(380*65536+info.h.to_u64()-68)?
+    for _ in 0..4u64 { turn(mut r,mut s)? }
+    if s.hint.visible { fail .Archive("Native hint remained over the chart") }
     let results: Vec<LiveTiming> = []
     for page in [Page.Overview,.Tracking,.Acquisition,.Signal] {
         s.navigate(0,page)?; r.invalidate(.Main)
@@ -56,14 +73,9 @@ priv fn live_check(db: str) needs { ui.WindowHost, ui.desktop.Host, WindowCheck,
         for _ in 0..4u64 { turn(mut r,mut s)? }
         let elapsed: Vec<u64> = []
         let total = 0u64; let over = 0u64; let gaps = 0u64
-        let expected: Chart = match page { .Tracking => .Strength, .Acquisition => .Grid, .Signal => .Waterfall, _ => .Time }
+        let target = motion_target(mut r,page)?
         for i in 0..66u64 {
-            let x = 325+(i*13%516).to_i64()
-            let y = match page { .Tracking => 317i64, .Acquisition => 274, .Signal => 512, _ => info.h.to_i64()-68 }
-            let (origin,span) = match page {
-                .Tracking => (303.0f32,600.0f32), .Acquisition => (306.0f32,597.0f32),
-                .Signal => (305.0f32,598.0f32), _ => (247.0f32,919.0f32),
-            }
+            let x = target.x(i); let y = target.y
             let start = std.sys.Clock.now()
             verify_step(x.to_u64()*65536+y.to_u64())?
             // Native polling and presentation can happen in separate turns.
@@ -72,18 +84,20 @@ priv fn live_check(db: str) needs { ui.WindowHost, ui.desktop.Host, WindowCheck,
             let activity = std.text.Builder.new()
             for _ in 0..8u64 {
                 let ok = r.next(mut s,shell,draw,|mut state,move msg,mut _cmds| {
-                    if msg is .Point(h,_) {
-                        if h.kind == expected && (origin+span*h.x-x.to_f32()).abs() <= 1.0 { updated = true }
-                        else { activity.push_str(" ${library.name(h.kind)} ${h.x} ${h.y}") }
-                    }
+                    if msg is .Point(h,_) { activity.push_str(" ${library.name(h.kind)} ${h.x} ${h.y}") }
+                    if msg is .Grid(_,.Move(pt)) { activity.push_str(" Grid ${pt.x} ${pt.y}") }
                     if msg is .Leave { activity.push_str(" left") }
+                    let moved = msg is .Point(_,_) | .Grid(_,.Move(_))
                     state.apply(move msg) catch { e => state.error = library.explain(e) }
+                    if moved && target.hit(state.analysis.hover,x) { updated = true }
                 })
                 if !ok || !s.error.is_empty() { fail .Archive("Pointer event error · ${s.error}") }
+                let now = r.now_ns()
+                sync_hint(mut r,mut s,now)
                 sync_images(mut r,mut s)
                 if updated { break }
             }
-            if !updated { fail .Archive("No new ${library.name(expected)} at ($x, $y) · ${r.window(.Main)} · events [${activity.finish()}]") }
+            if !updated { fail .Archive("No new ${library.name(target.kind)} at ($x, $y) · ${r.window(.Main)} · events [${activity.finish()}]") }
             let ns = std.sys.Clock.now()-start
             if i < 6 { continue }
             if ns > 16666667 { over += 1 }
@@ -116,7 +130,7 @@ priv fn live_check(db: str) needs { ui.WindowHost, ui.desktop.Host, WindowCheck,
         if s.panel == .Exit { closed = true; break }
     }
     if !closed { fail .Archive("Window close did not reach Blood") }
-    std.sys.Stdio.eprintln("AppKit window, IME, private drop, resize, settings and close passed")
+    std.sys.Stdio.eprintln("AppKit window, IME, hover timer, private drop, resize, settings and close passed")
 }
 
 pub fn main() -> u8 {

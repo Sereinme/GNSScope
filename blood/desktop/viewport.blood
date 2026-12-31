@@ -154,16 +154,22 @@ pub fn plot_controls(mut v: ui.View<Msg>, k: Ink, a: Analysis, side: u64) {
     let active = p.vertical_range(metric).is_some()
     button(mut v,k,"out","−",.Plot(side,.Zoom(false)),.Normal,fixed(25.0),25.0,14.0)
     v.describe_label(k.t("Zoom out","缩小图表"))
+    hint(mut v,k.t("Zoom out    −","缩小图表    −"))
     button(mut v,k,"in","+",.Plot(side,.Zoom(true)),.Normal,fixed(25.0),25.0,14.0)
     v.describe_label(k.t("Zoom in","放大图表"))
+    hint(mut v,k.t("Zoom in    =","放大图表    ="))
     button(mut v,k,"fit",k.t("Fit","复位"),.Plot(side,.Fit),chosen(p.window.is_some() || p.vertical.is_some()),.Hug,25.0,11.5)
     v.describe_label(k.t("Match timeline and reset Y","跟随时间轴并复位纵轴"))
+    hint(mut v,k.t("Match timeline and reset Y    0","跟随时间轴并复位纵轴    0"))
     button(mut v,k,"box",k.t("Box","框选"),.Plot(side,.Box),chosen(a.box_side == .Some(side)),.Hug,25.0,11.5)
     v.describe_label(k.t("Drag a rectangle to zoom","拖出矩形放大"))
+    hint(mut v,k.t("Drag a rectangle to zoom    X","拖出矩形放大    X"))
     button(mut v,k,"axis","Y",.Plot(side,.Edit),chosen(active),fixed(25.0),25.0)
     v.describe_label(k.t("Set vertical limits","设置纵轴范围"))
+    hint(mut v,k.t("Set vertical limits    Y","设置纵轴范围    Y"))
     button(mut v,k,"expand",if a.expanded { "↙" } else { "↗" },.Plot(side,.Expand(metric)),.Quiet,fixed(26.0),25.0,15.0)
     v.describe_label(if a.expanded { k.t("Leave large view","退出大图") } else { k.t("Expand graph","查看大图") })
+    hint(mut v,if a.expanded { k.t("Leave large view    Esc","退出大图    Esc") } else { k.t("Expand graph    G","查看大图    G") })
 }
 
 pub fn axis_panel(mut v: ui.View<Msg>, s: Desk, k: Ink) {

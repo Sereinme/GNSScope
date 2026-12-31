@@ -1,0 +1,110 @@
+namespace gnsscope
+
+// Use the value supplied by the displayed control. Reading the presented
+// tree also handles clipped, scrolled, removed and keyboard-focused rows.
+pub struct Hint {
+    node: ui.Id = ui.Id.none(), rect: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, value: u64 = 0,
+    due: u64 = 0, visible: bool = false, keyboard: bool = false, text: str = "",
+    hover: ui.Id = ui.Id.none(), focus: ui.Id = ui.Id.none(),
+}
+
+pub fn hint(mut v: ui.View<Msg>, text: str, key: str = "") {
+    if key.is_empty() { v.describe(0u8,text); return }
+    let mod = if std.os.target() is .MacOs { "⌘" } else { "Ctrl+" }
+    v.describe(0u8,"$text    $mod$key")
+}
+
+pub fn Hint.update(mut h: Hint, scene: ui.Scene<Msg>, now: u64, enabled: bool) -> bool {
+    // Focus rings can persist after pointer movement. Let the newest input
+    // source win until a different control receives keyboard focus.
+    let focus = if enabled && scene.focus_visible() { scene.focused() } else { ui.Id.none() }
+    let hover = if enabled { scene.hovered() } else { ui.Id.none() }
+    let keyboard = focus != ui.Id.none() && (focus != h.focus || (h.keyboard && hover == h.hover))
+    let id = if keyboard { focus } else { hover }
+    h.hover = hover; h.focus = focus
+    if id != ui.Id.none() && scene.a11y.node(id) is .Some(n) && n.role != .TextField && n.value_len > 0 &&
+        scene.rect_of(id) is .Some(r) && r.w > 0.0 && r.h > 0.0 {
+        let same = h.node == id && h.rect == r && h.keyboard == keyboard
+        if same && h.value == n.value {
+            if h.visible || now < h.due { return false }
+            h.visible = true
+            return true
+        }
+        let start = n.value_at.to_u64(); let end = start+n.value_len.to_u64()
+        let bytes = scene.a11y.curr.name_bytes()
+        if end <= bytes.len() {
+            let text = bytes[start..end].to_vec().to_str() ?? ""
+            if !text.is_empty() {
+                // A live reading can change on every frame. Keep its original
+                // deadline while the pointer stays over the same control.
+                let due = if same { h.due } else { now+350000000 }
+                h = Hint { node: id, rect: r, value: n.value, due, keyboard, visible: keyboard || now >= due, text: move text, hover, focus }
+                return true
+            }
+        }
+    }
+    if h.node == ui.Id.none() { h.keyboard = keyboard; return false }
+    h = Hint { hover, focus, keyboard }
+    true
+}
+
+pub fn sync_hint(mut r: ui.app.Runner<Window,Msg>, mut s: Desk, now: u64) {
+    let .Some(slot) = r.find_slot(.Main) else { return }
+    let .Some(window) = r.take_slot(slot) else { return }
+    let enabled = s.panel == .Closed && !s.dragging && s.resizing.is_none() && s.analysis.scrub.is_none() && s.analysis.brush.is_none()
+    let changed = s.hint.update(window.session.scene,now,enabled)
+    r.restore_slot(slot,move window)
+    if changed { r.invalidate(.Main) }
+}
+
+priv fn glyph_width(ch: u32) -> f32 {
+    if ch < 128 {
+        if ch == 32 || ch == 105 || ch == 108 || ch == 46 { 4.0 } else if ch == 87 || ch == 77 || ch == 109 { 11.5 } else { 8.1 }
+    } else { 13.0 }
+}
+
+priv struct HintLines { lines: Vec<str> = [], width: f32 = 0.0 }
+
+priv fn hint_lines(text: str) -> HintLines {
+    let out = HintLines {}
+    let line = ""; let width = 0.0f32
+    for ch: u32 in text.chars() {
+        if ch == 13 { continue }
+        let w = glyph_width(ch)
+        if ch == 10 || width+w > 366.0 {
+            out.width = out.width.max(width)
+            if out.lines.len() >= 8 { line.push("…"); break }
+            out.lines.push(move line); line = ""; width = 0.0
+        }
+        if ch == 10 || (ch == 32 && width == 0.0) { continue }
+        line.push_char(std.text.Char(ch)); width += w
+    }
+    if !line.is_empty() { out.lines.push(move line); out.width = out.width.max(width) }
+    move out
+}
+
+test "hint lines keep Unicode intact and cap the height of a long archived event" {
+    let message = "LOSS G16\r\n恢复锁定  ·  6.4 s  ⌘K"
+    let short = hint_lines(message)
+    assert short.lines.len() == 2 && short.lines[0] == "LOSS G16" && short.lines[1] == "恢复锁定  ·  6.4 s  ⌘K"
+    let long = ""
+    for _ in 0..100u64 { long.push("试跟踪失败 · LOSS G16 ") }
+    let many = hint_lines(long)
+    assert many.lines.len() == 9 && many.lines[8].ends_with("…") && many.width <= 366.0
+}
+
+pub fn show_hint(mut v: ui.View<Msg>, k: Ink, h: Hint) {
+    if !h.visible { return }
+    let words = hint_lines(h.text)
+    let width = words.width+26.0; let height = 14.0+words.lines.len().to_f32()*19.0
+    let x = (h.rect.x+h.rect.w*0.5-width*0.5).clamp(8.0,(v.width()-8.0-width).max(8.0))
+    let below = h.rect.y+h.rect.h+7.0
+    let y = if below+height+8.0 <= v.height() { below } else { (h.rect.y-7.0-height).max(8.0) }
+    let style = v.style(ui.Style { bg: .Some(k.text), radius: 7.0, clip_children: true, shadow_blur: 9.0, shadow_dy: 2.0, shadow_alpha: 0.2 })
+    v.col("hint",ui.Box { h: .Fill, pad: ui.Insets { left: x, top: y } }) { mut v =>
+        v.col("bubble",ui.Box { w: fixed(width), h: fixed(height), pad: ui.Insets.xy(10.0,7.0), style }) { mut v =>
+            for i in 0..words.lines.len() { cell(mut v,"ln-$i",words.lines[i],.Fill,k.base,12.0,ui.FACE_MEDIUM) }
+        }
+    }
+    v.decorative()
+}

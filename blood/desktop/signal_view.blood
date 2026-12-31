@@ -60,10 +60,15 @@ pub fn signal_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side:
         }
         v.space()
         button(mut v,k,"hold",k.t("Peak hold","峰值保持"),.Spectrum(side,.Hold),chosen(p.hold))
+        hint(mut v,k.t("Peak hold    P    ·    Reset    R","峰值保持    P    ·    复位    R"))
         button(mut v,k,"water",k.t("Waterfall","瀑布图"),.Spectrum(side,.Waterfall),chosen(p.waterfall))
+        hint(mut v,k.t("Show frequency history    W","显示频谱历史    W"))
         button(mut v,k,"out","−",.SpectrumZoom(side,-1),.Normal,fixed(26.0),25.0,14.0)
+        hint(mut v,k.t("Zoom out on the spectrum","缩小频谱"))
         button(mut v,k,"fit","${p.frequency_zoom}×",.SpectrumZoom(side,0),.Quiet,fixed(46.0))
+        hint(mut v,k.t("Show the full bandwidth","显示完整带宽"))
         button(mut v,k,"in","+",.SpectrumZoom(side,1),.Normal,fixed(26.0),25.0,14.0)
+        hint(mut v,k.t("Zoom in on the spectrum","放大频谱"))
     }
     if p.waterfall || p.hold { spectrum_controls(mut v,s,k,side,w,unit) }
     if n == 0 {
