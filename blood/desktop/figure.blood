@@ -27,7 +27,7 @@ pub fn plots_for(group: FigureGroup) -> Vec<paper.Plot> {
     match group {
         .Signal => [.Spectrum,.Peak,.Waterfall,.Histogram], .Acquisition => [.Acquisition,.LagSlice,.DopplerSlice],
         .Tracking => [.Cn0,.Doppler,.Dll,.Pll,.Code,.Lock,.Taps,.Profile,.Correlators,.Sqm],
-        .Observations => [.Range,.Residual,.Sigma,.Doppler,.VelocityResidual,.Elevation,.Azimuth,.Ionosphere,.Troposphere],
+        .Observations => [.Range,.Residual,.Sigma,.Doppler,.Cn0,.VelocityResidual,.Elevation,.Azimuth,.Ionosphere,.Troposphere],
         .Position => [.Counts,.Path,.Candidates,.Height,.Speed,.Clock,.Drift,.Rms,.Pdop], .Experiment => [],
     }
 }
@@ -38,7 +38,7 @@ priv fn current_plot(p: Pane) -> (FigureGroup,paper.Plot) {
         .Acquisition => (.Acquisition,.Acquisition),
         .Tracking => (.Tracking,match p.metric { .Frequency => .Doppler, .Phase => .Pll, .Error => .Dll,
             .Code => .Code, .Lock => .Lock, .Profile => .Profile, _ => .Cn0 }),
-        .Observations => (.Observations,match p.metric { .Frequency => .Doppler, .Range => .Range, .Sigma => .Sigma, _ => .Residual }),
+        .Observations => (.Observations,match p.metric { .Frequency => .Doppler, .Range => .Range, .Sigma => .Sigma, .Strength => .Cn0, _ => .Residual }),
         .Position => (.Position,match p.metric { .Clock => .Clock, .Velocity => .Speed, .Rms => .Rms, .Pdop => .Pdop, _ => .Height }),
         .Compare => (.Position,.Candidates), .Overview => (.Tracking,.Cn0), .Navigation => (.Position,.Counts),
     }

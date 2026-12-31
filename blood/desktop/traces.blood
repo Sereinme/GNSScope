@@ -38,6 +38,7 @@ pub fn metric_bar(mut v: ui.View<Msg>, k: Ink, p: Pane, side: u64, metrics: [Cha
             let label = if m == .Lock { k.t("Lock","锁定度") } else if m == .Phase { "PLL" } else { metric_name(k,m) }
             if narrow {
                 if m == .Frequency { label = "Hz" }
+                if m == .Range && !k.zh { label = "Range" }
                 if m == .Code && k.zh { label = "码相" }
                 if m == .Lock && k.zh { label = "锁定" }
                 if m == .Profile && !k.zh { label = "Peak" }
@@ -81,10 +82,12 @@ pub fn time_axes(a: Analysis, side: u64, rate: f64, metric: Chart, width: f32, h
     let pad = (0.10*(high-low)).max(minimum)
     let span = high-low
     let d = if span > 100.0 { 0u64 } else if span > 5.0 { 1u64 } else if span < 0.01 { 4u64 } else { 2u64 }
-    let b = a.location.panes.at(side).vertical_range(metric)
+    let p = a.location.panes.at(side)
+    let b = p.vertical_range(metric)
     let bounds = b ?? analysis.Bounds { lo: low-pad, hi: high+pad }
     Axes { w: width, h, lo: bounds.lo, hi: bounds.hi, digits: if b.is_some() { bounds.digits() } else { d }, start, end: if end > start { end } else { start+0.001 },
-        x_digits: if end-start < 0.01 { 5 } else if end-start < 4.0 { 3 } else { 1 }, inset: if metric == .Range || bounds.hi.abs().max(bounds.lo.abs()) > 1e4 { 82.0 } else { 54.0 } }
+        x_digits: if end-start < 0.01 { 5 } else if end-start < 4.0 { 3 } else { 1 },
+        inset: if metric == .Range || (p.single && p.page == .Observations) || bounds.hi.abs().max(bounds.lo.abs()) > 1e4 { 82.0 } else { 54.0 } }
 }
 
 pub fn graph_pointer(mut v: ui.View<Msg>, a: Analysis, ax: Axes, side: u64, metric: Chart) {
@@ -132,8 +135,10 @@ pub fn traces(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, side: 
     let rate = run.config.rate.to_f64()
     let at = a.preview(side)
     let mark = a.file.marks[at]
-    let sample: Option<f64> = if mark.trace(prn) is .Some(t) { measure(t,metric) } else { .None }
-    let weak = metric == .Strength && sample.is_some() && mark.trace(prn) is .Some(t) && t.weak
+    let observation: Option<ObservationPoint> = if prn != 0 { observation_at(mark,prn,metric) } else { .None }
+    let sample: Option<f64> = if observation is .Some(t) { .Some(t.value) } else { .None }
+    let weak = observation is .Some(t) && t.weak
+    let unaged = observation is .Some(t) && t.unaged
     let tag = library.name(metric)
     let unit = units(metric)
     v.row("caption-$tag",ui.Box { h: fixed(23.0), gap: 9.0, align: .Center }) { mut v =>
@@ -146,8 +151,9 @@ pub fn traces(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, side: 
         label(mut v,"${fmt(mark.sample.to_f64()/rate,3)} s",if at == a.location.epoch { k.faint } else { k.amber },11.5)
         if prn > 0 {
             let reading = "${run.config.family.sv(prn)}   ${opt(sample,decimals(metric))}"
-            label(mut v,if weak { "$reading  *" } else { reading.clone() },if weak { k.amber } else { k.series(prn) },12.0,ui.FACE_MEDIUM)
+            label(mut v,if weak { "$reading  *" } else if unaged { "$reading  †" } else { reading.clone() },if weak || unaged { k.amber } else { k.series(prn) },12.0,ui.FACE_MEDIUM)
             if weak && w > 430.0 { label(mut v,k.t("Weak tracking","弱跟踪"),k.amber,11.5) }
+            if unaged && w > 515.0 { label(mut v,k.t("Age unknown","龄期未知"),k.amber,11.5) }
         }
     }
     for j in lo..hi {

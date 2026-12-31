@@ -191,9 +191,11 @@ priv fn single_charts(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, si
         no_data(mut v,k,"never-locked",k.t("$sv has no confirmed lock in this run.","本次任务未记录 $sv 确认锁定。"),55.0)
     } else {
         let height = ((v.height()-450.0)/4.0-30.0).clamp(74.0,137.0)
+        let first = v.height() < 755.0 || a.loss.is_some()
         v.col("loops",ui.Box { gap: 3.0 }) { mut v =>
-            for m in [Chart.Strength,.Frequency,.Lock,.Error] { traces(mut v,k,a,run,side,m,w,height) }
-            if metric is .Phase | .Code { traces(mut v,k,a,run,side,metric,w,height) }
+            if first { traces(mut v,k,a,run,side,metric,w,height) }
+            for m in [Chart.Strength,.Frequency,.Lock,.Error] { if !first || m != metric { traces(mut v,k,a,run,side,m,w,height) } }
+            if !first && metric is .Phase | .Code { traces(mut v,k,a,run,side,metric,w,height) }
         }
     }
     nav_band(mut v,k,a,run,side,prn,w)
@@ -246,15 +248,28 @@ pub fn observations_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run,
     let e = a.current
     let p = a.location.panes.at(side)
     let metric = p.chart()
-    metric_bar(mut v,k,p,side,[.Residual,.Range,.Sigma,.Frequency],metric)
-    legend(mut v,k,a,p,run.config.family,side,w)
-    traces(mut v,k,a,run,side,metric,w,173.0)
+    metric_bar(mut v,k,p,side,[.Residual,.Range,.Sigma,.Frequency,.Strength],metric,w < 610.0)
+    let short = p.single && (v.height() < 755.0 || a.levels.present.popcount() > (w/55.0).to_u64())
+    if !short { legend(mut v,k,a,p,run.config.family,side,w) }
+    if p.single {
+        let height = ((v.height()-420.0)/(if metric is .Sigma | .Residual { 4.0f32 } else { 3.0f32 })-27.0).clamp(78.0,149.0)
+        v.col("observations",ui.Box { gap: 3.0 }) { mut v =>
+            if short { traces(mut v,k,a,run,side,metric,w,height) }
+            for m in [Chart.Strength,.Frequency,.Range] { if !short || m != metric { traces(mut v,k,a,run,side,m,w,height) } }
+            if !short && metric is .Residual | .Sigma { traces(mut v,k,a,run,side,metric,w,height) }
+        }
+    } else { traces(mut v,k,a,run,side,metric,w,173.0) }
     anchors(mut v,k,a,side,s.rate())
+    if short { legend(mut v,k,a,p,run.config.family,side,w) }
+    if !p.single && w >= 810.0 { observation_history(mut v,k,a,run,side,w) }
     satellites(mut v,k,a,run.config.family,side,w)
+    if !p.single && w < 810.0 { observation_history(mut v,k,a,run,side,w) }
     let prn = focused(e,p)
     if e.row(prn) is .Some(j) {
         let r = e.rows[j]
-        heading(mut v,k,run.config.family.sv(prn),reason(k,r.status))
+        let status = if r.unaged_range.is_some() { k.t("Range age unknown · excluded from PVT","伪距龄期未知，未计入定位统计") }
+            else if !e.range_snapshot() { k.t("No range snapshot","本历元未采样伪距") } else { reason(k,r.status) }
+        heading(mut v,k,run.config.family.sv(prn),status)
         pair(mut v,k,k.t("Range source","测距来源"),if r.source is .Some(part) { library.component(part) } else { "—" },true)
         pair(mut v,k,k.t("Transmission TOW · s","发送周内秒"),opt(r.tx,9))
         pair(mut v,k,k.t("Ionosphere · m","电离层改正 · m"),opt(r.ionosphere,4))
@@ -264,6 +279,6 @@ pub fn observations_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run,
             pair(mut v,k,"ECEF · m","${fmt(sv.position.x,2)}   ${fmt(sv.position.y,2)}   ${fmt(sv.position.z,2)}")
             pair(mut v,k,k.t("Satellite clock · ns","卫星钟差 · ns"),fmt(sv.clock*1e9,3))
         }
-    }
+    } else if prn != 0 { no_data(mut v,k,"absent","${run.config.family.sv(prn)}  ·  ${k.t("No sample at this epoch","本历元无采样")}") }
     if run.phase == .Complete { button(mut v,k,"csv",k.t("Export observations CSV","导出观测 CSV"),.Export(.Observations),.Normal) }
 }

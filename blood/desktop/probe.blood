@@ -1062,6 +1062,72 @@ priv fn probe_navigation(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
     r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
 }
 
+priv fn probe_observations(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    if s.analysis.current.example != .Some(.Demo) { return }
+    let before = s.analysis.location
+    s.analysis.location = Location { epoch: 50, panes: Panes { left: Pane { page: .Observations, metric: .Residual } } }
+    s.analysis.seek(50)?
+    let view = analysis_view().child("pane-0-Observations")
+    let charts = view.child("history").child("charts")
+    let handle = r.window_handle(.Main)
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+    let count = presented(mut r,charts.child("Frequency").child("plot"),"Doppler availability")?
+    let x = (count.x+28.0+(count.w-31.0)*51.0/119.0).round().to_i64()
+    let y = (count.y+40.0).round().to_i64()
+    post(handle,ui.engine.EV_MOVE,x*16,y*16)?; turn(mut r,mut s)?; turn(mut r,mut s)?
+    if s.analysis.preview(0) != 51 || s.analysis.location.epoch != 50 || available_observations(s.analysis.file.marks[51],.Frequency) != .Some(7.0) {
+        fail .Archive("Availability preview did not exclude G16")
+    }
+    click(mut r,mut s,x,y)?
+    if s.analysis.location.epoch != 51 || s.analysis.location.active().prn != 0 { fail .Archive("Observation count selected a satellite") }
+    hit_control(mut r,mut s,view.child("legend").index(0),"G16")?
+    for m in [Chart.Strength,.Frequency,.Range] {
+        if observation_at(s.analysis.file.marks[51],16,m).is_some() || observation_at(s.analysis.file.marks[50],16,m).is_none() {
+            fail .Archive("G16 history did not preserve the loss interval")
+        }
+    }
+    let range = presented(mut r,charts.child("Range").child("plot"),"G16 pseudorange")?
+    click(mut r,mut s,(range.x+82.0+(range.w-85.0)*63.0/119.0).round().to_i64(),(range.y+35.0).round().to_i64())?
+    let restored = s.analysis.location.active()
+    if s.analysis.location.epoch != 63 || restored.prn != 16 || restored.chart() != .Range { fail .Archive("Pseudorange history lost G16 restoration") }
+    hit_control(mut r,mut s,view.child("measurements"),"isolate")?
+    let solo = view.child("observations")
+    let power = presented(mut r,solo.child("chart-Strength"),"G16 strength")?
+    let frequency = presented(mut r,solo.child("chart-Frequency"),"G16 Doppler")?
+    let distance = presented(mut r,solo.child("chart-Range"),"G16 pseudorange")?
+    if !(power.y < frequency.y && frequency.y < distance.y && power.x == distance.x && power.w == distance.w) { fail .Archive("Observation charts not aligned") }
+    let xx = (power.x+82.0+(power.w-85.0)*50.0/119.0).round().to_i64()
+    click(mut r,mut s,xx,(frequency.y+30.0).round().to_i64())?
+    if s.analysis.location.epoch != 50 || s.analysis.location.active().chart() != .Frequency { fail .Archive("Observation click lost the active metric") }
+    hit_control(mut r,mut s,view.child("anchors"),"a")?
+    click(mut r,mut s,xx,(power.y+30.0).round().to_i64())?
+    let p = s.analysis.location.active()
+    if p.chart() != .Strength || p.a != .Some(50) || s.analysis.location.epoch != 50 { fail .Archive("Observation marker changed the wrong plot") }
+    s.open_figure()?
+    if s.figure.plot != .Cn0 || s.figure.selection().prn != 16 { fail .Archive("G16 observation figure ignored active chart") }
+    s.apply(.Show(.Closed))?
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+    keypress(mut r,mut s,120)?
+    let begin = (distance.x+82.0+(distance.w-85.0)*0.27).round().to_i64()
+    drag_between(mut r,mut s,begin,(distance.y+24.0).round().to_i64(),((distance.w-85.0)*0.5).round().to_i64(),46)?
+    let zoom = s.analysis.location.active()
+    if zoom.chart() != .Range || zoom.vertical_range(.Range).is_none() || zoom.vertical_range(.Strength).is_some() ||
+        zoom.window.is_none() || zoom.a != p.a || s.analysis.location.epoch != 50 { fail .Archive("Range box changed the cursor or another scale") }
+    keypress(mut r,mut s,103)?
+    let large = presented(mut r,analysis_view().child("expanded").child("chart-Range"),"expanded range")?
+    if large.h <= distance.h { fail .Archive("Single satellite range did not expand") }
+    s.open_figure()?
+    let (lo,hi) = s.analysis.plot_range(0)
+    if s.figure.plot != .Range || s.figure.first != lo || s.figure.end != hi || s.figure.style()?.vertical != zoom.vertical_range(.Range) {
+        fail .Archive("Pseudorange figure changed the measured interval")
+    }
+    s.apply(.Show(.Closed))?; s.apply(.Plot(0,.Expand(.Range)))?
+    s.analysis.location = before; s.analysis.seek(before.epoch)?; s.analysis.hover = .None
+    s.analysis.back.clear(); s.analysis.ahead.clear()
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+}
+
 pub fn probe(mut s: Desk, args: [str])
     needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, std.sys.Stdio, ui.desktop.Host } fails { receiver.Error } {
     let id = std.num.parse_i64(args[2]) ?? 0
@@ -1086,6 +1152,7 @@ pub fn probe(mut s: Desk, args: [str])
     probe_timeline(mut runner,mut s)?
     probe_viewport(mut runner,mut s)?
     probe_navigation(mut runner,mut s)?
+    probe_observations(mut runner,mut s)?
     probe_inspector(mut runner,mut s)?
     probe_notes(mut runner,mut s)?
     probe_adjacent_losses(mut runner,mut s)?

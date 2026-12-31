@@ -82,7 +82,7 @@ pub fn Analysis.finish_brush(mut a: Analysis, h: Hover) {
     p.window = .Some(PlotWindow { first: std.num.min(x,y), end: std.num.max(x,y)+1 })
     // A single-satellite pane shows several loop quantities at once. Keep
     // the axis editor, interval readout and figure on the brushed quantity.
-    if p.page == .Tracking && p.single { p.metric = d.metric }
+    if p.sync_metric(d.metric) { p.metric = d.metric }
     if (d.start.y-h.y).abs() >= 0.04 && d.bounds.valid() {
         let lo = d.bounds.at(1.0-h.y.max(d.start.y).to_f64())
         let hi = d.bounds.at(1.0-h.y.min(d.start.y).to_f64())
@@ -95,6 +95,7 @@ pub fn Analysis.draw_brush(a: Analysis, mut v: ui.View<Msg>, k: Ink, ax: Axes, s
     let .Some(d) = a.brush else { return }
     let .Some(h) = a.hover else { return }
     if d.side != side || d.metric != metric || h.side != side || h.kind != metric { return }
+    if d.bounds.lo != ax.lo || d.bounds.hi != ax.hi { return }
     let x = ax.inset+(ax.w-ax.inset-3.0)*h.x.min(d.start.x)
     let y = 5.0+(ax.h-29.0)*h.y.min(d.start.y)
     let w = (ax.w-ax.inset-3.0)*(d.start.x-h.x).abs()

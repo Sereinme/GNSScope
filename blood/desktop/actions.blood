@@ -75,6 +75,7 @@ pub fn Desk.navigate(mut s: Desk, side: u64, page: Page) needs { std.sys.Fs } fa
     s.analysis.expanded = false
     let p = s.analysis.location.panes.at(side)
     if (page == .Signal) != (p.page == .Signal) { p.clear_marks() }
+    if page == .Observations && p.page != .Observations && p.metric == .Strength { p.metric = .Residual }
     if page != p.page { p.reset_columns(page) }
     p.page = page
     s.analysis.location.side = side; s.analysis.location.log = false
@@ -162,6 +163,8 @@ pub fn Analysis.point(mut a: Analysis, h: Hover, commit: bool, rate: f64) needs 
     }
     let at = if h.timeline { a.index_at(h.x) } else { a.plot_index(h.side,h.x) }
     a.jump(at)?; a.location.side = h.side; a.hover = .None
+    let pane = a.location.active()
+    if !h.timeline && pane.sync_metric(h.kind) { pane.metric = h.kind; a.location.panes.set(h.side,pane) }
 }
 
 pub fn Analysis.index_at(a: Analysis, x: f32) -> u64 {
@@ -171,13 +174,35 @@ pub fn Analysis.index_at(a: Analysis, x: f32) -> u64 {
 
 pub fn Analysis.index_between(a: Analysis, lo: u64, hi: u64, x: f32) -> u64 {
     if hi <= lo || hi > a.length() { return 0 }
+    if !x.is_finite() || x <= 0.0 || hi == lo+1 { return lo }
+    if x >= 1.0 { return hi-1 }
     let first = a.file.marks[lo].sample
     let span = a.file.marks[hi-1].sample-first
     // Retain the fractional sample until the midpoint comparison. Rounding
     // twice can move the cursor backwards across a short final interval.
-    let offset = x.to_f64().clamp(0.0,1.0)*span.to_f64()
-    let i = a.file.nearest(first+offset.to_u64())
-    if i+1 < hi && offset*2.0 > (a.file.marks[i].sample-first).to_f64()+(a.file.marks[i+1].sample-first).to_f64() { i+1 } else { i }
+    let offset = x.to_f64()*span.to_f64()
+    let left = lo; let right = hi-1
+    while left+1 < right {
+        let mid = left+(right-left)/2
+        if (a.file.marks[mid].sample-first).to_f64() < offset { left = mid } else { right = mid }
+    }
+    let gap = (a.file.marks[right].sample-a.file.marks[left].sample).to_f64()
+    let midpoint = (a.file.marks[left].sample-first).to_f64()+0.5*gap
+    // Window and local pointer coordinates are rounded to f32. Keep an
+    // exact painted midpoint on the earlier side without swallowing a tail.
+    let tolerance = (span.to_f64()*8.0/8388608.0).min(gap*0.25)
+    if offset <= midpoint+tolerance { left } else { right }
+}
+
+test "a painted time midpoint favours the earlier snapshot in a docked and zoomed chart" {
+    let a = Analysis {}
+    for sample in [0u64,10236000,10244000,20000000,20000001] { a.file.marks.push(library.mark(receiver.Epoch { sample, total: 20000001 })) }
+    let ax = Axes { w: 264.0, h: 132.0, lo: 0.0, hi: 1.0, start: 0.0, end: 5.0, inset: 54.0 }
+    let x = (1003.0+ax.x(2.56))-1003.0
+    assert a.index_between(0,4,(x-54.0)/207.0) == 1
+    assert a.index_between(0,4,(x-54.0+0.02)/207.0) == 2
+    assert a.index_between(3,5,0.5) == 3 && a.index_between(3,5,0.501) == 4
+    assert a.index_between(0,5,1.0) == 4 && a.index_between(2,5,-0.1) == 2
 }
 
 pub fn Pane.cursor(p: Pane, total: u64) -> u64 {

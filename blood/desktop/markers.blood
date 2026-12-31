@@ -76,7 +76,7 @@ pub fn Analysis.place_marker(mut a: Analysis, h: Hover) -> bool {
     let p = a.location.panes.at(h.side)
     if (p.page == .Signal) != (h.kind == .Power) { return false }
     let at = if h.kind == .Power { p.water_bin(a.current.spectrum.len(),h.x) } else { a.plot_index(h.side,h.x) }
-    if p.page == .Tracking && p.single && h.kind != .Time {
+    if p.sync_metric(h.kind) {
         p.metric = h.kind; a.location.panes.set(h.side,p)
     }
     a.anchor(h.side,pick.second,.Some(at))
@@ -84,12 +84,17 @@ pub fn Analysis.place_marker(mut a: Analysis, h: Hover) -> bool {
     true
 }
 
+pub fn Pane.sync_metric(p: Pane, m: Chart) -> bool {
+    if p.page == .Tracking { return p.single && m is .Strength | .Frequency | .Phase | .Error | .Code | .Lock }
+    p.page == .Observations && (p.single || p.prn != 0) && m is .Strength | .Frequency | .Range | .Sigma | .Residual
+}
+
 pub fn Pane.chart(p: Pane) -> Chart {
     let m = p.metric
     match p.page {
         .Signal => .Power, .Acquisition => .Grid,
         .Tracking => if m is .Frequency | .Phase | .Error | .Code | .Lock | .Profile { m } else { .Strength },
-        .Observations => if m is .Range | .Residual | .Sigma | .Frequency { m } else { .Residual },
+        .Observations => if m is .Range | .Residual | .Sigma | .Frequency | .Strength { m } else { .Residual },
         .Position => if m is .Velocity | .Clock | .Rms | .Pdop | .Position { m } else { .Position },
         .Overview => .Strength, _ => .Time,
     }
@@ -112,8 +117,8 @@ pub fn Analysis.mark_point(a: Analysis, pane: Pane, index: Option<u64>, metric: 
     let m = a.file.marks[i]
     let point = Marker { axis: m.sample.to_f64()/rate }
     if pane.page == .Position { point.value = solution_value(m,metric) }
-    else if m.trace(prn) is .Some(t) {
-        point.value = measure(t,metric); point.part = .Some(t.part); point.segment = t.segment
+    else if prn != 0 && observation_at(m,prn,metric) is .Some(t) {
+        point.value = .Some(t.value); point.part = t.part; point.segment = t.segment
     }
     .Some(point)
 }
