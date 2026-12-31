@@ -41,14 +41,13 @@ def resume_check(window, binary, db, early):
     print(f'{db.name} native startup, background replay and close passed', flush=True)
 
 
-def exercise(root, binary, repeats):
+def build(root):
     src = ROOT / 'scripts'
     workspace = shutil.copytree(ROOT / 'blood', root / 'blood')
     desktop = workspace / 'desktop'
     native = desktop / 'native'
     subprocess.run(['clang', '-fobjc-arc', '-Wall', '-Werror', '-framework', 'AppKit', native / 'drop_mac.m',
                     src / 'blood_drop_qa.m', '-o', root / 'drop'], check=True, timeout=45)
-    subprocess.run([root / 'drop'], check=True, timeout=20)
     shutil.copyfile(src / 'blood_window_qa.blood', desktop / 'main.blood')
     shutil.copyfile(src / 'blood_window_qa.m', native / 'window_qa.m')
     controller = desktop / 'window.blood'
@@ -68,7 +67,11 @@ def exercise(root, binary, repeats):
     spec = spec.replace('"native/drop_mac.m"', '"native/drop_mac.m", "native/window_qa.m"')
     manifest.write_text(spec)
     subprocess.run(['blood', 'build', 'gnsscope.main', '--release', '--opt', '3', '--all-errors', '--frozen', '-o', root / 'window'],
-                   cwd=workspace, timeout=240, check=True)
+                    cwd=workspace, timeout=240, check=True)
+
+
+def exercise(root, binary, repeats):
+    subprocess.run([root / 'drop'], check=True, timeout=20)
     for name in ('pending.sqlite3', 'empty.sqlite3', 'empty.sqlite3'):
         launch_check(root / 'window', binary, root / name)
     for name in ('resume-pending.sqlite3', 'resume.sqlite3'):
@@ -85,10 +88,14 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary', type=Path, default=ROOT/'target/gnsscope-blood')
     parser.add_argument('--repeats', type=int, choices=range(1, 11), default=1)
+    parser.add_argument('--build-only', action='store_true', help='Compile both AppKit probes without opening windows')
     args = parser.parse_args()
     if sys.platform != 'darwin':
-        parser.error('requires an interactive macOS session')
+        parser.error('requires macOS')
     parent = ROOT / 'target/qa'
     parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=parent, prefix='blood-live-') as tmp:
-        exercise(Path(tmp).resolve(), args.binary.resolve(), args.repeats)
+        root = Path(tmp).resolve()
+        build(root)
+        if not args.build_only:
+            exercise(root, args.binary.resolve(), args.repeats)

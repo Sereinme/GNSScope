@@ -139,7 +139,7 @@ priv fn live_check(db: str) needs { ui.WindowHost, ui.desktop.Host, WindowCheck,
         for _ in 0..4u64 { turn(mut r,mut s)? }
         let elapsed: Vec<u64> = []
         let total = 0u64; let over = 0u64; let gaps = 0u64
-        let target = motion_target(mut r,page)?
+        let target = motion_target(mut r,page,s.analysis.location.active().chart())?
         for i in 0..66u64 {
             let x = target.x(i); let y = target.y
             let start = std.sys.Clock.now()

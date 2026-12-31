@@ -120,6 +120,9 @@ jobs:
           "$binary" --render target/demo.sqlite3 target/tracking.png 1 tracking 1440 900 zh dark 3
           "$binary" --plot target/demo.sqlite3 1 cn0 target/cn0.json
           test -s target/tracking.png && test -s target/cn0.json
+      - name: Build the AppKit window and drop probes without a desktop session
+        if: runner.os == 'macOS'
+        run: python3 -B scripts/blood_window_qa.py --build-only
       - name: Verify Windows application identity and embedded icon
         if: runner.os == 'Windows'
         shell: pwsh
