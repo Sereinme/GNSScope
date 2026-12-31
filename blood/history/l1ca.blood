@@ -108,6 +108,11 @@ priv fn tracks(mut e: receiver.Epoch, t: std.json.DocNode) fails { receiver.Erro
             if points.len() > 121 || points.len()%2 != 1 { continue }
             let step = if text(a,"grid")? is "fine" | "wide_fine" { 0.05f64 } else { 0.1f64 }
             e.rows[i].data.profile_step = step
+            if present(a,"sides_i") {
+                let sides = array(a,"sides_i")?
+                if sides.len() != 2 { fail .Archive("Expected two in-phase correlator readings") }
+                e.rows[i].data.sides_i = .Some(receiver.InPhase { early: val(element(sides,0)?)?, late: val(element(sides,1)?)? })
+            }
             let taps = points.elems()
             while taps.next(points) is .Some(pair) {
                 e.rows[i].data.profile.push(radio.IQ { i: val(element(pair,0)?)?, q: val(element(pair,1)?)? })

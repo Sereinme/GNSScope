@@ -158,20 +158,25 @@ pub fn basename(path: str) -> str {
     std.path.file_name_in(std.path.host_flavor(),path.replace("\\","/")) ?? ""
 }
 
-priv fn read_series(store: library.Store, run: library.Run, pref: Selection, origin: Origin, limits: Option<Window>, cancel: std.sync.Atomic<bool>) -> Series
-    needs { std.sys.Fs } fails { receiver.Error } {
+pub fn source_summary(run: library.Run, origin: Origin) -> Summary fails { receiver.Error } {
     let config = run.config.clone()
     config.file = basename(run.config.file); config.nav_file = basename(run.config.nav_file)
     let identity = Identity { id: run.id, started_ns: run.started, settings: move config, samples: run.summary.total,
         records_sha256: "", declared_origin: origin, research_only: run.config.policy != .Strict }
-    let s = Series { summary: Summary { run: move identity } }
+    let s = Summary { run: move identity }
     if run.summary.history is .Some(h) {
-        s.summary.rune = .Some(Rune { id: h.id, version: h.version, simulated: h.simulated })
+        s.rune = .Some(Rune { id: h.id, version: h.version, simulated: h.simulated })
     }
     if run.simulated() {
         if origin == .Recorded { fail .Invalid("A simulated run cannot be labeled as a recording") }
-        s.summary.run.declared_origin = .Synthetic
+        s.run.declared_origin = .Synthetic
     }
+    move s
+}
+
+priv fn read_series(store: library.Store, run: library.Run, pref: Selection, origin: Origin, limits: Option<Window>, cancel: std.sync.Atomic<bool>) -> Series
+    needs { std.sys.Fs } fails { receiver.Error } {
+    let s = Series { summary: source_summary(run,origin)? }
     let rate = run.config.rate.to_f64()
     let seen: [bool; 64] = [false; 64]
     let digest = store.visit_checked(run,cancel) { e =>

@@ -124,12 +124,17 @@ pub fn cli(a: [str]) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Std
         return
     }
     if a[0] == "--component-codes" { gnsscope.reference.components()?; return }
-    if a[0] is "--compare" | "--recompute-report" { experiment(a)?; return }
+    if a[0] == "--plot" { diagnostic(a)?; return }
+    if a[0] is "--compare" | "--figure" | "--recompute-report" { experiment(a)?; return }
     if a[0] is "--jobs" | "--queue" | "--run" | "--batch" | "--verify" | "--replay" | "--cancel" | "--first" | "--export" | "--delete" {
         jobs(a)?
         return
     }
     if a[0] == "--help" {
+        std.sys.Stdio.write_out("--plot DB ID PLOT OUTPUT.svg|.pdf|.png|.csv|.json [--batch] [--epoch INDEX] [--prn N] [--branch auto|data|pilot] [--raw]\n[--first INDEX --end EXCLUSIVE] [--pin INDEX] [--length N --reset INDEX --contrast 0|1|2] [--matrix INDEX --bin INDEX] [--origin recorded|synthetic|unknown]\nPlots")?
+        for tag in paper.PLOTS { std.sys.Stdio.write_out(" ${library.name(tag)}")? }
+        std.sys.Stdio.write_out("\n")?
+        std.sys.Stdio.write_out("--figure DB ID[,ID...] OUTPUT.svg|.pdf|.png|.csv|.json [--metric NAME] [--batch | --all-plots] [comparison options]\n--width PX --height PX --x LOW,HIGH --y LOW,HIGH --stroke WIDTH --mono --no-grid --zh\n")?
         std.sys.Stdio.write_out("--save-preset | --save-rune-preset OUTPUT.json SIGNAL FILE [OPTIONS]\n--preset | --scan | --receive | --jsonl --load-preset PRESET.json FILE\n--run | --queue DB --load-preset PRESET.json FILE\n")?
         std.sys.Stdio.write_out("--run DB --example demo|reference|zero\n--jsonl | --receive | --preset --example demo|reference|zero\n")?
         std.sys.Stdio.write_out("--delete DB ID   Permanently remove a finished run and its local replay\n")?

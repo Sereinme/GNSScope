@@ -1,5 +1,18 @@
 namespace analysis
 
+// Early Blood archives contain uncalibrated FFT power. They can exceed
+// 0 dB and must not be clipped against the full-scale color range.
+pub fn power_limits(dbfs: bool, contrast: u64) -> Bounds {
+    if !dbfs {
+        return match contrast%3 {
+            0 => Bounds { lo: -30.0, hi: 20.0 }, 1 => Bounds { lo: -60.0, hi: 40.0 }, _ => Bounds { lo: -15.0, hi: 10.0 },
+        }
+    }
+    match contrast%3 {
+        0 => Bounds { lo: -100.0, hi: -20.0 }, 1 => Bounds { lo: -120.0, hi: 0.0 }, _ => Bounds { lo: -85.0, hi: -45.0 },
+    }
+}
+
 // A waterfall is a set of time-stamped measurements. Each row covers at
 // most half the local gap on either side, capped by the median cadence
 // and 250 ms. One short tail must not thin every other row in the plot.

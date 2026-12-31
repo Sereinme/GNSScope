@@ -68,10 +68,16 @@ pub struct Reading {
 
 pub fn Reading.fields(d: Reading) -> Reported { d.reported ?? Reported {} }
 
+@derive(Copy, Eq, std.Json)
+pub struct InPhase { early: f64, late: f64 }
+
 @derive(Eq, std.Json)
 pub struct Component {
     key: radio.Key, state: State = .Search, segment: u64 = 0, reading: Option<Reading> = .None,
     profile: Vec<radio.IQ> = [], profile_step: f64 = 0.0,
+    // Imported Rune C/A arms are magnitudes. Only a measured profile can
+    // supply their signed in-phase values. Older copies keep this absent.
+    @std.Json(omit_empty) sides_i: Option<InPhase> = .None,
 }
 
 @derive(Eq, std.Json)

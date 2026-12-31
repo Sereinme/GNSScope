@@ -408,6 +408,18 @@ class Checks:
                     require(new['locks'] == sum(s['channel'] == 'Healthy' for s in t.get('satellites', [])), 'L1 locks')
                     require([ev['detail'] for ev in new['events']] == t.get('events', []), 'event text')
                     require(new['rms_dbfs'] == raw.get('rms_dbfs') and new['iq'] == t.get('iq'), 'IQ level and histogram')
+                    tracks = {x['prn']: x for x in t.get('tracks', [])}
+                    for row in new['rows']:
+                        ch = row['data']
+                        track = tracks.get(row['prn'], {})
+                        profile = track.get('profile') or {}
+                        sides = profile.get('sides_i') if ch['reading'] and profile.get('iq') else None
+                        expected = dict(early=sides[0], late=sides[1]) if sides else None
+                        require(ch.get('sides_i') == expected, ('signed I arms', n, count, row['prn']))
+                        if sides:
+                            require(ch['profile'] == [dict(i=i, q=q) for i, q in profile['iq']], 'complex profile')
+                            require(ch['reading']['early']['i'] == track['early'] and
+                                    ch['reading']['late']['i'] == track['late'], 'arm magnitudes')
                     old_nav = t.get('nav_global') or {}
                     require(all(new['nav_global'][k] == v for k,v in old_nav.items()), 'navigation summary')
                     if fix and fix.get('utc'):

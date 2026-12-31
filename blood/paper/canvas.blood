@@ -1,0 +1,185 @@
+namespace paper
+
+// Coordinates are in output pixels for every format. PDF's page transform
+// maps these to physical points with the same origin and scale as the PNG.
+priv struct Canvas {
+    kind: Format, bitmap: Raster, out: std.bytes.Bytes, mono: bool,
+    written: u64 = 0, offsets: [u64; 6] = [0; 6], stream: u64 = 0,
+}
+
+priv fn flush_canvas(mut c: Canvas, fd: std.os.Fd) needs { std.sys.Fs } fails { receiver.Error } {
+    if !c.out.is_empty() { library.write(fd,c.out.view_of())?; c.written += c.out.len(); c.out.clear() }
+}
+
+priv fn number(v: f64) -> str { analysis.decimal(v,3) }
+
+priv fn hex(color: u32) -> str {
+    let b = std.text.Builder.with_capacity(7)
+    b.push_byte(35); b.push_hex(color.to_u64(),6,.Lower); b.finish()
+}
+
+priv fn pdf_color(color: u32) -> str {
+    let r = number(((color>>16)&255).to_f64()/255.0)
+    let g = number(((color>>8)&255).to_f64()/255.0)
+    let b = number((color&255).to_f64()/255.0)
+    "$r $g $b"
+}
+
+priv fn pdf_object(mut c: Canvas, i: u64, value: str) {
+    c.offsets[i] = c.written+c.out.len()
+    c.out.push_str("$i 0 obj\n$value\nendobj\n")
+}
+
+priv fn begin_canvas(h: Header, kind: Format) -> Canvas {
+    let w = h.style.width; let height = h.style.height
+    let c = Canvas { kind, bitmap: raster(h.style,kind == .Png), out: std.bytes.Bytes.with_capacity(65536), mono: h.style.mono }
+    if kind == .Svg {
+        let title = analysis.escape(h.title)
+        c.out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"$w\" height=\"$height\" viewBox=\"0 0 $w $height\" role=\"img\" aria-label=\"$title\">\n")
+        c.out.push_str("<title>$title</title><desc>${analysis.escape(h.notes)}</desc><metadata>${analysis.escape(std.json.encode(h))}</metadata>\n")
+        c.out.push_str("<rect width=\"$w\" height=\"$height\" fill=\"white\"/>\n")
+    } else if kind == .Pdf {
+        let width_pt = number(w.to_f64()*0.24); let height_pt = number(height.to_f64()*0.24)
+        c.out.push_str("%PDF-1.4\n%GNSScope\n")
+        pdf_object(mut c,1,"<< /Type /Catalog /Pages 2 0 R >>")
+        pdf_object(mut c,2,"<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        pdf_object(mut c,3,"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 $width_pt $height_pt] /Resources << >> /Contents 4 0 R >>")
+        c.offsets[4] = c.out.len()
+        c.out.push_str("4 0 obj\n<< /Length 5 0 R >>\nstream\n")
+        c.stream = c.out.len()
+        c.out.push_str("q\n0.24 0 0 -0.24 0 $height_pt cm\n1 J 1 j\n1 1 1 rg 0 0 $w $height re f\n")
+    }
+    move c
+}
+
+priv fn finish_canvas(mut c: Canvas, fd: std.os.Fd, cancel: std.sync.Atomic<bool>) needs { std.sys.Fs } fails { receiver.Error } {
+    if cancel.load(.Acquire) { fail .Cancelled }
+    if c.kind == .Png { write_png(c.bitmap,fd,cancel)?; return }
+    if c.kind == .Svg { c.out.push_str("</svg>\n") }
+    else {
+        c.out.push_str("Q\n")
+        let length = c.out.len()+c.written-c.stream
+        c.out.push_str("endstream\nendobj\n")
+        pdf_object(mut c,5,"$length")
+        let start = c.out.len()+c.written
+        c.out.push_str("xref\n0 6\n0000000000 65535 f \n")
+        for i in 1..6u64 {
+            let val = "${c.offsets[i]}"
+            if val.len() > 10 { fail .Archive("PDF exceeds the address range") }
+            for j in val.len()..10u64 { c.out.push_byte(48) }
+            c.out.push_str("$val 00000 n \n")
+        }
+        c.out.push_str("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n$start\n%%EOF\n")
+    }
+    flush_canvas(mut c,fd)?
+}
+
+priv fn clip(mut c: Canvas, box: Rect) {
+    c.bitmap.clip = box
+    let x = number(box.left); let y = number(box.top); let w = number(box.right-box.left); let h = number(box.bottom-box.top)
+    if c.kind == .Pdf { c.out.push_str("q $x $y $w $h re W n\n") }
+    if c.kind == .Svg {
+        c.out.push_str("<defs><clipPath id=\"plot\"><rect x=\"$x\" y=\"$y\" width=\"$w\" height=\"$h\"/></clipPath></defs><g clip-path=\"url(#plot)\">\n")
+    }
+}
+
+priv fn unclip(mut c: Canvas) {
+    c.bitmap.clip = Rect { left: 0.0, top: 0.0, right: c.bitmap.w.to_f64(), bottom: c.bitmap.h.to_f64() }
+    if c.kind == .Pdf { c.out.push_str("Q\n") }
+    if c.kind == .Svg { c.out.push_str("</g>\n") }
+}
+
+priv fn rectangle(mut c: Canvas, box: Rect, color: u32) {
+    let limits = c.bitmap.clip
+    let bounds = Rect { left: box.left.max(limits.left), right: box.right.min(limits.right), top: box.top.max(limits.top), bottom: box.bottom.min(limits.bottom) }
+    if bounds.left >= bounds.right || bounds.top >= bounds.bottom { return }
+    if c.kind == .Png { fill_box(mut c.bitmap,bounds,color); return }
+    let x = number(bounds.left); let y = number(bounds.top); let w = number(bounds.right-bounds.left); let h = number(bounds.bottom-bounds.top)
+    if c.kind == .Pdf { c.out.push_str("${pdf_color(color)} rg $x $y $w $h re f\n") }
+    else { c.out.push_str("<rect x=\"$x\" y=\"$y\" width=\"$w\" height=\"$h\" fill=\"${hex(color)}\"/>\n") }
+}
+
+priv fn ink(c: Canvas, rgb: u32) -> u32 {
+    if !c.mono { return rgb }
+    (((rgb>>16)&255)*54+((rgb>>8)&255)*183+(rgb&255)*19+128)/256*65793
+}
+
+priv fn start_ink(mut c: Canvas, rgb: u32, width: f64) {
+    let color = ink(c,rgb)
+    if c.kind == .Svg {
+        c.out.push_str("<path stroke=\"${hex(color)}\" stroke-width=\"${number(width)}\" fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\" d=\"")
+    } else if c.kind == .Pdf { c.out.push_str("${pdf_color(color)} RG ${number(width)} w\n") }
+}
+
+priv fn end_ink(mut c: Canvas) {
+    if c.kind == .Svg { c.out.push_str("\"/>\n") }
+    if c.kind == .Pdf { c.out.push_str("S\n") }
+}
+
+priv fn segment(mut c: Canvas, a: Point, b: Point, color: u32, width: f64, start: bool = true) {
+    if c.kind == .Png { let value = ink(c,color); stroke_pixels(mut c.bitmap,a,b,width,value); return }
+    if c.kind == .Pdf {
+        if start { c.out.push_str("${number(a.x)} ${number(a.y)} m ") }
+        c.out.push_str("${number(b.x)} ${number(b.y)} l\n")
+    } else {
+        if start { c.out.push_str("M${number(a.x)} ${number(a.y)}") }
+        c.out.push_str("L${number(b.x)} ${number(b.y)}")
+    }
+}
+
+priv fn transform(p: Point, origin: Point, scale: f64, vertical: bool) -> Point {
+    if vertical { return Point { x: origin.x-p.y*scale, y: origin.y-p.x*scale } }
+    Point { x: origin.x+p.x*scale, y: origin.y-p.y*scale }
+}
+
+priv fn glyph(mut c: Canvas, g: Glyph, origin: Point, scale: f64, color: u32, vertical: bool) {
+    if g.ops.is_empty() { return }
+    let edges: Vec<Edge> = []
+    let last = Point {}; let first = Point {}
+    if c.kind == .Svg { c.out.push_str("<path fill=\"${hex(color)}\" d=\"") }
+    if c.kind == .Pdf { c.out.push_str("${pdf_color(color)} rg\n") }
+    for op in g.ops {
+        let b = transform(op.end,origin,scale,vertical)
+        if op.tag == 0 {
+            first = b
+            if c.kind == .Svg { c.out.push_str("M${number(b.x)} ${number(b.y)}") }
+            if c.kind == .Pdf { c.out.push_str("${number(b.x)} ${number(b.y)} m\n") }
+        } else if op.tag == 1 {
+            if c.kind == .Png { edges.push(Edge { a: last, b }) }
+            else { segment(mut c,last,b,color,0.0,false) }
+        } else if op.tag == 2 {
+            let q = transform(op.control,origin,scale,vertical)
+            if c.kind == .Png { flatten(mut edges,last,q,b) }
+            else if c.kind == .Svg { c.out.push_str("Q${number(q.x)} ${number(q.y)} ${number(b.x)} ${number(b.y)}") }
+            else {
+                let x = number((last.x+2.0*q.x)/3.0); let y = number((last.y+2.0*q.y)/3.0)
+                let u = number((b.x+2.0*q.x)/3.0); let v = number((b.y+2.0*q.y)/3.0)
+                c.out.push_str("$x $y $u $v ${number(b.x)} ${number(b.y)} c\n")
+            }
+        } else {
+            if c.kind == .Png { edges.push(Edge { a: last, b: first }) }
+            if c.kind == .Svg { c.out.push_byte(90) }
+            if c.kind == .Pdf { c.out.push_str("h\n") }
+        }
+        last = b
+    }
+    if c.kind == .Png { fill_glyph(mut c.bitmap,edges,color) }
+    if c.kind == .Svg { c.out.push_str("\"/>\n") }
+    if c.kind == .Pdf { c.out.push_str("f\n") }
+}
+
+priv fn label(mut c: Canvas, f: Font, text: str, x: f64, y: f64, size: f64, color: u32, anchor: f64 = 0.0,
+    vertical: bool = false, max_width: f64 = 100000.0) {
+    let length = measure(f,text,size)
+    let value = ink(c,color)
+    let scale = size*0.001*(max_width/length.max(0.001)).min(1.0)
+    let at = -anchor*length.min(max_width)
+    if c.kind == .Svg { c.out.push_str("<g aria-label=\"${analysis.escape(text)}\">\n") }
+    for ch: u32 in text.chars() {
+        let g = f.glyphs[glyph_index(f,ch)]
+        let origin = if vertical { Point { x, y: y-at } } else { Point { x: x+at, y } }
+        glyph(mut c,g,origin,scale,value,vertical)
+        at += scale*g.advance
+    }
+    if c.kind == .Svg { c.out.push_str("</g>\n") }
+}

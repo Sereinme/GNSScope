@@ -1,0 +1,96 @@
+namespace paper
+
+@derive(Copy, Eq, std.Json)
+pub enum Scope { Single, Batch, All }
+
+@derive(Eq, std.Json)
+pub struct Output { path: str, style: analysis.Style, zh: bool = false, scope: Scope = .Single }
+
+@derive(Copy, Eq, std.Json)
+pub struct Counts { saved: u64 = 0, conflict: u64 = 0, failed: u64 = 0, cancelled: u64 = 0 }
+
+@derive(std.Json)
+priv struct Item { figure: str, file: str, format: str, status: str, error: Option<str> = .None }
+@derive(std.Json)
+priv struct Manifest {
+    schema: str = "GNSScope.Blood.batch.v1", scope: Scope, overwrite: bool = false, counts: Counts = Counts {},
+    figures: Vec<Header> = [], items: Vec<Item> = [],
+}
+
+priv fn kind(path: str) -> Format fails { receiver.Error } {
+    let ext = std.text.ascii_lower_str(std.path.extension_in(std.path.host_flavor(),path) ?? "")
+    for item in FORMATS { if ext == item.extension() { return item } }
+    fail .Invalid("Select SVG, PDF, PNG, CSV or JSON")
+}
+
+pub fn Output.check(o: Output) needs { std.sys.Fs } fails { receiver.Error } {
+    if !o.style.valid() { fail .Invalid("Invalid figure size, stroke or limits") }
+    let format = kind(o.path)?
+    if o.scope != .Single && format != .Json { fail .Invalid("Use a .json manifest for batch export") }
+    if (try std.sys.Fs.lstat(o.path)) is .Ok(_) { fail .Archive("Choose a new file name") }
+}
+
+priv fn save_figure(store: library.Store, doc: Document, series: [Vec<analysis.Datum>], path: str,
+    format: Format, cancel: std.sync.Atomic<bool>) needs { std.sys.Fs } fails { receiver.Error } {
+    library.publish(path) { fd =>
+        if cancel.load(.Acquire) { fail .Cancelled }
+        if format is .Json | .Csv { write_table(doc,store,series,fd,format == .Json,cancel)? }
+        else { draw(doc,series,format,fd,cancel)? }
+        if cancel.load(.Acquire) { fail .Cancelled }
+    }?
+}
+
+// A manifest records results, including conflicts, even when cancellation
+// prevents further files. Never remove or truncate an existing destination.
+priv fn batch_item(mut log: Manifest, store: library.Store, doc: Document, series: [Vec<analysis.Datum>], path: str,
+    slug: str, format: Format, cancel: std.sync.Atomic<bool>) needs { std.sys.Fs } {
+    let stem = path[..path.len()-5]
+    let dest = "$stem-$slug.${format.extension()}"
+    let item = Item { figure: slug.clone(), file: analysis.basename(dest), format: format.extension(), status: "saved" }
+    if cancel.load(.Acquire) {
+        item.status = "cancelled"; log.counts.cancelled += 1
+    } else if (try save_figure(store,doc,series,dest,format,cancel)) is .Err(error) {
+        if error is .Cancelled { item.status = "cancelled"; log.counts.cancelled += 1 }
+        else if (try std.sys.Fs.lstat(dest)) is .Ok(_) { item.status = "conflict"; log.counts.conflict += 1 }
+        else { item.status = "failed"; log.counts.failed += 1 }
+        item.error = .Some(library.explain(error))
+    } else { log.counts.saved += 1 }
+    log.items.push(move item)
+}
+
+priv fn manifest(log: Manifest, path: str) -> Counts needs { std.sys.Fs } fails { receiver.Error } {
+    library.publish(path) { fd => library.write(fd,std.json.encode(log))? }?
+    log.counts
+}
+
+priv fn publish_document(store: library.Store, doc: Document, series: [Vec<analysis.Datum>], output: Output,
+    cancel: std.sync.Atomic<bool>) -> Counts needs { std.sys.Fs } fails { receiver.Error } {
+    if output.scope == .Single {
+        save_figure(store,doc,series,output.path,kind(output.path)?,cancel)?
+        return Counts { saved: 1 }
+    }
+    let log = Manifest { scope: .Batch }
+    for format in FORMATS { batch_item(mut log,store,doc,series,output.path,"figure",format,cancel) }
+    log.figures.push(doc.head.clone())
+    manifest(log,output.path)?
+}
+
+pub fn publish_study(store: library.Store, r: analysis.Report, metric: analysis.Metric, output: Output,
+    cancel: std.sync.Atomic<bool>) -> Counts needs { std.sys.Fs } fails { receiver.Error } {
+    output.check()?
+    if output.scope != .All {
+        let doc = study_document(r,metric,output.style,output.zh)
+        return publish_document(store,doc,r.series,output,cancel)?
+    }
+    let log = Manifest { scope: .All }
+    for m in analysis.METRICS {
+        let style = output.style
+        if m != metric { style.vertical = .None }
+        if (m == .Path) != (metric == .Path) { style.horizontal = .None }
+        let doc = study_document(r,m,style,output.zh)
+        let slug = std.text.ascii_lower_str(library.name(m))
+        batch_item(mut log,store,doc,r.series,output.path,slug,.Svg,cancel)
+        log.figures.push(move doc.head)
+    }
+    manifest(log,output.path)?
+}

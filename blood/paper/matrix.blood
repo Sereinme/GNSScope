@@ -1,0 +1,122 @@
+namespace paper
+
+// Keep power in its native units. The color scale and any physical crop
+// are applied at render time. Empty frequency rows are real missing data.
+@derive(Copy)
+priv struct Bin { center: f64, range: analysis.Bounds }
+
+priv struct BandRow { stamp: Row, values: Vec<f64> }
+priv struct Matrix { cols: Vec<Bin> = [], rows: Vec<BandRow> = [], grid: bool = false }
+
+priv fn matrix_row(m: Matrix, index: u64) -> Row {
+    let n = m.cols.len(); let j = index/n; let i = index%n
+    let col = m.cols[i]; let written = m.rows[j]
+    let row = written.stamp; row.x = .Some(col.center); row.column = .Some(col.range)
+    row.bin = .Some(if m.grid { index } else { i })
+    if written.values.is_empty() { row.status = .Missing } else { row.power = .Some(written.values[i]) }
+    row
+}
+
+priv fn uniform(x: f64, step: f64) -> Bin {
+    Bin { center: x, range: analysis.Bounds { lo: x-step*0.5, hi: x+step*0.5 } }
+}
+
+priv fn irregular(values: [f64], i: u64) -> Bin fails { receiver.Error } {
+    let x = values[i]
+    if values.len() == 1 { return uniform(x,1.0) }
+    let left = if i > 0 { x-values[i-1] } else { values[1]-x }
+    let right = if i+1 < values.len() { values[i+1]-x } else { left }
+    if left <= 0.0 || right <= 0.0 || !left.is_finite() || !right.is_finite() { fail .Archive("Invalid acquisition grid coordinates") }
+    Bin { center: x, range: analysis.Bounds { lo: x-left*0.5, hi: x+right*0.5 } }
+}
+
+priv struct SpectrumSample { sample: u64, gps: Option<navigation.Time>, dbfs: bool, values: Vec<f64> }
+
+priv fn frequency(i: u64, n: u64, step: f64) -> f64 { (i.to_f64()-(n/2).to_f64())*step }
+
+priv fn spectrum(mut doc: Document, s: Selection, rows: [SpectrumSample], rate: f64, current: u64,
+    cancel: std.sync.Atomic<bool>) fails { receiver.Error } {
+    if rows.is_empty() { fail .Invalid("No recorded spectrum") }
+    let prev = rows.len()-1; let first = current-prev; let zh = doc.head.zh
+    let n = rows[prev].values.len(); let dbfs = rows[prev].dbfs
+    if s.plot == .Waterfall && n == 0 {
+        for r in rows { if !r.values.is_empty() { n = r.values.len(); dbfs = r.dbfs; break } }
+    }
+    if n == 0 || n > 65536 { fail .Invalid("No usable spectrum at the selected epoch") }
+    let unit = if dbfs { "dBFS" } else { "dB" }; let step = rate/n.to_f64(); let start = std.num.max(s.reset,first)
+    let spec = Spectrum { fft_size: n, bin_hz: step, first, end: current+1, unit: unit.clone() }
+    let marks: Vec<library.Mark> = []
+    for r in rows {
+        if !r.values.is_empty() && (r.values.len() != n || r.dbfs != dbfs) { fail .Archive("Spectrum units or frequency resolution changed") }
+        marks.push(library.mark(receiver.Epoch { sample: r.sample, total: r.sample }))
+    }
+    let band = analysis.band(marks,prev,rows.len(),rate)
+    doc.head.axes = s.plot.axes(dbfs)
+    doc.head.x_label = analysis.local(zh,"Baseband frequency · Hz","基带频率 · Hz")
+    doc.head.notes = "${doc.head.notes}   ·   FFT $n   ·   ${analysis.decimal(step,3)} Hz/bin   ·   ${analysis.decimal(rows[prev].sample.to_f64()/rate,6)} s"
+    if s.plot == .Waterfall {
+        spec.limits = .Some(analysis.power_limits(dbfs,s.contrast))
+        doc.head.y_label = analysis.Metric.Height.axis(.Elapsed,zh)
+        curve(mut doc,analysis.local(zh,"Power · $unit","功率 · $unit"))
+        for i in 0..n { doc.matrix.cols.push(uniform(frequency(i,n,step),step)) }
+        for j in 0..rows.len() {
+            if cancel.load(.Acquire) { fail .Cancelled }
+            let r = rows[j]; let (lo,hi) = band.cell(marks,j); let time = r.sample.to_f64()/rate
+            let point = Row { sample: r.sample, elapsed_s: time, gps: r.gps, y: .Some(time), cell: .Some(analysis.Bounds { lo: lo/rate, hi: hi/rate }) }
+            doc.matrix.rows.push(BandRow { stamp: point, values: r.values.clone() })
+        }
+    } else {
+        doc.head.y_label = analysis.local(zh,"Power · $unit","功率 · $unit")
+        curve(mut doc,analysis.local(zh,"Current","当前频谱"))
+        if s.plot == .Peak {
+            spec.peak_from = .Some(start)
+            curve(mut doc,analysis.local(zh,"Peak since epoch $start","历元 $start 以来的峰值"))
+        }
+        for i in 0..n {
+            if (i&255) == 0 && cancel.load(.Acquire) { fail .Cancelled }
+            let at = prev
+            for k in 0..doc.rows.len() {
+                if k == 1 {
+                    // Equal maxima are attributed to their earliest retained sample.
+                    for j in start-first..rows.len() {
+                        if rows[j].values.is_empty() { continue }
+                        if rows[j].values[i] > rows[at].values[i] || (rows[j].values[i] == rows[at].values[i] && j < at) { at = j }
+                    }
+                }
+                let r = rows[at]; let value = r.values[i]
+                doc.rows[k].push(Row { sample: r.sample, elapsed_s: r.sample.to_f64()/rate, gps: r.gps,
+                    bin: .Some(i), x: .Some(frequency(i,n,step)), y: .Some(value), power: .Some(value),
+                    status: if k == 1 { .Maximum } else { .Observed } })
+            }
+        }
+    }
+    doc.head.spectrum = .Some(move spec)
+}
+
+priv fn histogram(mut doc: Document, e: receiver.Epoch, rate: f64) fails { receiver.Error } {
+    let .Some(iq) = e.iq else { fail .Invalid("Input statistics unavailable") }
+    let n = iq.hist_i.len(); let zh = doc.head.zh
+    if n == 0 || (!iq.hist_q.is_empty() && iq.hist_q.len() != n) { fail .Archive("Invalid amplitude histogram") }
+    curve(mut doc,"I"); if !iq.hist_q.is_empty() { curve(mut doc,"Q") }
+    doc.head.x_label = analysis.local(zh,"Amplitude / full scale","归一化幅度")
+    doc.head.y_label = analysis.local(zh,"Samples per thousand","每千个样本中的个数")
+    doc.head.notes = "${doc.head.notes}   ·   ${iq.samples} ${analysis.local(zh,"samples","采样点")}   ·   ${analysis.decimal(e.sample.to_f64()/rate,6)} s"
+    let step = 2.0/n.to_f64()
+    for i in 0..n {
+        let row = stamp(e,rate); let bin = uniform(-1.0+step*(i.to_f64()+0.5),step)
+        row.bin = .Some(i); row.column = .Some(bin.range); row.x = .Some(bin.center); row.y = .Some(iq.hist_i[i].to_f64())
+        doc.rows[0].push(row)
+        if !iq.hist_q.is_empty() { row.y = .Some(iq.hist_q[i].to_f64()); doc.rows[1].push(row) }
+    }
+}
+
+test "peak frequency bins retain the sample of the actual maximum and respect reset" {
+    let s = Selection { plot: .Peak, reset: 6 }
+    let doc = Document { head: Header { title: "x", x_label: "x", y_label: "y", time_basis: "elapsed", axes: "test", style: analysis.Style {} } }
+    let rows: Vec<SpectrumSample> = []
+    for i in 0..4u64 { rows.push(SpectrumSample { sample: (i+1)*100, gps: .None, dbfs: true, values: [-i.to_f64(),-1.0,i.to_f64()] }) }
+    spectrum(mut doc,s,rows,3000.0,8,std.sync.Atomic.new(false))?
+    assert doc.rows.len() == 2 && doc.rows[1][0].sample == 200 && doc.rows[1][1].sample == 200 && doc.rows[1][2].sample == 400
+    assert doc.rows[1][0].x == .Some(-1000.0) && doc.rows[1][2].y == .Some(3.0)
+    assert irregular([0.0,1.0,4.0],1)?.range == analysis.Bounds { lo: 0.5, hi: 2.5 }
+}
