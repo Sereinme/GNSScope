@@ -70,7 +70,9 @@ describe_file_access NetworkVolumes 'on network volumes' '网络卷'
 describe_file_access RemovableVolumes 'on removable drives' '可移动存储设备'
 plutil -lint "$english" "$chinese" >&2
 plutil -lint "$plist" >&2
-xcrun swift -module-cache-path "$root/target/SwiftModules" crates/gnsscope/macos/WorkbenchIcon.swift "$scratch/Workbench.iconset" >&2
+# Keep Swift's SDK-specific module cache local to this invocation. A stale
+# module from a previous Xcode installation can crash the icon renderer.
+xcrun swift -module-cache-path "$scratch/SwiftModules" crates/gnsscope/macos/WorkbenchIcon.swift "$scratch/Workbench.iconset" >&2
 iconutil -c icns -o "$resources/Workbench.icns" "$scratch/Workbench.iconset"
 install -m 644 blood/paper/OFL.txt licenses/PocketSDR-BSD-2-Clause.txt "$resources/"
 for notice in LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt; do
