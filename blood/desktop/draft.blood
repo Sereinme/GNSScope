@@ -27,8 +27,32 @@ pub fn Draft.read(d: Draft, id: str) -> str {
 }
 
 pub fn Draft.edit(mut d: Draft, id: str, value: str) {
+    if id == "preview" && d.family == .L2C && d.read(id) != value {
+        let normal = receiver.defaults(.L2C).interval_ms
+        for f in mut d.fields {
+            if f.id != "interval_ms" || f.touched { continue }
+            if value == "true" && f.value == "$normal" { f.value = "20" }
+            else if value == "false" && f.value == "20" { f.value = "$normal" }
+        }
+    }
     for field in mut d.fields {
         if field.id == id { field.value = value.clone(); field.touched = true; d.modified = true; d.warning = ""; return }
+    }
+}
+
+test "CM preview defaults to a single code period and keeps an explicit publication interval" {
+    let d = Draft.new(receiver.defaults(.L2C))
+    d.edit("prns","G28"); d.edit("preview","true")
+    assert d.config()?.signal_id() == "GPS-L2CM" && d.config()?.interval_ms == 20
+    d.edit("preview","false")
+    assert d.config()?.signal_id() == "GPS-L2C" && d.config()?.interval_ms == receiver.defaults(.L2C).interval_ms
+    d.edit("interval_ms","80"); d.edit("preview","true")
+    assert d.config()?.interval_ms == 80 && Draft.new(d.config()?).config()? == d.config()?
+    provide { std.sys.Host } {
+        let c = options(["--preset","L2C","sample.iq","--preview","--prns","28"])?
+        assert c.preview && c.interval_ms == 20
+        assert options(["--preset","L2C","sample.iq","--interval-ms","80","--preview","--prns","28"])?.interval_ms == 80
+        assert options(["--preset","L2C","sample.iq","--preview","--prns","28","--interval-ms","80"])?.interval_ms == 80
     }
 }
 

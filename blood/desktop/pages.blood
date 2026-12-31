@@ -98,7 +98,15 @@ priv fn pane_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side: 
     v.scroll("pane-$side-${library.name(p.page)}",ui.Box { w: fixed(width), h: .Fill, gap: 12.0, pad: ui.Insets.all(16.0) }) { mut v =>
         if p.page == .Signal { signal_view(mut v,s,k,run,side,w); return }
         if p.page == .Acquisition { acquisition_view(mut v,s,k,run,side,w); return }
-        if p.page == .Navigation { navigation_view(mut v,s,k,run,side,w); return }
+        if p.page == .Navigation {
+            navigation_view(mut v,s,k,run,side,w)
+            if run.config.preview {
+                let h = ((v.height()-598.0)*0.5).clamp(104.0,186.0)
+                traces(mut v,k,a,run,side,.Frequency,w,h,mut plots)
+                traces(mut v,k,a,run,side,.Phase,w,h,mut plots)
+            }
+            return
+        }
         if p.page == .Position { position_view(mut v,s,k,run,side,w); return }
         if p.page == .Compare { comparison_view(mut v,s,k,run,side,w); return }
         if p.page == .Tracking { tracking_view(mut v,s,k,run,side,w,mut plots); return }
@@ -121,9 +129,11 @@ priv fn pane_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side: 
             anchors(mut v,k,a,side,s.rate())
         }
         if w < 710.0 && e.candidates.choice().is_some() { sky_view(mut v,k,s.analysis,side,run.config.family,w,218.0) }
-        heading(mut v,k,k.t("Satellites","卫星状态"),"${run.config.family.id()}   ·   ${fmt(e.sample.to_f64()/s.rate(),3)} s")
+        heading(mut v,k,k.t("Satellites","卫星状态"),"${run.config.signal_id()}   ·   ${fmt(e.sample.to_f64()/s.rate(),3)} s")
         satellites(mut v,k,s.analysis,run.config.family,side,w)
         line(mut v,k,"solution-rule")
-        v.col("solution",ui.Box { gap: 5.0 }) { mut v => fix_detail(mut v,k,e,run.config.family) }
+        if run.config.preview {
+            button(mut v,k,"diagnostics",k.t("Open CM tracking diagnostics","查看 CM 跟踪诊断"),.Page(side,.Navigation),.Normal)
+        } else { v.col("solution",ui.Box { gap: 5.0 }) { mut v => fix_detail(mut v,k,e,run.config.family) } }
     }
 }

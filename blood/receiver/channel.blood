@@ -22,6 +22,20 @@ priv fn Channel.mark(mut ch: Channel, sample: u64, kind: Kind, frequency: Option
     ch.events.push(Event { sample, kind, key: .Some(ch.key), segment: ch.segment, frequency })
 }
 
+// A CM diagnostic reports the code origin separately from the exclusive
+// decision edge. A search without a peak has only its input window.
+priv fn Channel.cm_event(mut ch: Channel, sample: u64, decision: u64, kind: Kind, hz: Option<f64>, ratio: Option<f64>) {
+    let delay: Option<u64> = if kind == .Search { .None } else { .Some(sample%204600) }
+    ch.events.push(Event { sample, kind, key: .Some(ch.key), segment: ch.segment, frequency: hz,
+        decision: .Some(decision), delay, ratio })
+}
+
+priv fn Channel.transition(mut ch: Channel, preview: bool, ready: u64, kind: Kind, t: Loop) {
+    if preview && t.reading is .Some(v) {
+        ch.cm_event(v.origin.round().to_u64(),ready,kind,.Some(v.hz),.Some(v.power))
+    } else { ch.mark(ready,kind,.Some(t.hz)) }
+}
+
 priv fn Channel.slot(ch: Channel, c: Config, earliest: u64) -> u64 {
     if ch.batches <= 1 { return earliest }
     let cold = c.cold_ms*(c.rate/1000)
@@ -39,7 +53,11 @@ pub fn Channel.seed(mut ch: Channel, c: Config, data: [radio.IQ], p: radio.Peak,
     ch.searches += 1
     ch.due = ch.slot(c,p.sample+(if ch.acquired { c.retry_ms } else { c.cold_ms })*(c.rate/1000))
     if c.q5_clock() && !ch.acquired { ch.due = p.sample+c.rate }
-    if ch.acquired { ch.state = .Reacquiring; ch.mark(decision,.Search,.None) }
+    if ch.acquired {
+        ch.state = .Reacquiring
+        if c.preview { ch.cm_event(p.sample,decision,.Search,.None,.None) }
+        else { ch.mark(decision,.Search,.None) }
+    }
     if !p.detected { return }
     assert !data.is_empty() || ((p.key.part is .Cm | .Q5) && p.refined.is_some())
     // A rejected candidate never established a continuous tracking arc.
@@ -57,7 +75,8 @@ pub fn Channel.seed(mut ch: Channel, c: Config, data: [radio.IQ], p: radio.Peak,
     ch.frame_origin = .None
     ch.state = .Trial
     ch.decision = decision
-    ch.mark(decision,.Acquired,.Some(p.refined ?? p.frequency))
+    if c.preview { ch.cm_event(p.sample+p.lag,decision,.Acquired,.Some(p.frequency),.Some(p.ratio)) }
+    else { ch.mark(decision,.Acquired,.Some(p.refined ?? p.frequency)) }
 }
 
 pub fn Channel.symbol(mut ch: Channel, c: Config, origin: f64, end: u64, index: u64, soft: f64) {
@@ -113,13 +132,13 @@ pub fn Channel.advance(mut ch: Channel, c: Config, buf: [radio.IQ], base: u64, d
             let ready = std.num.max(sample,ch.decision)
             if t.state == .Locked {
                 let kind: Kind = if ch.acquired && ch.state == .Trial { .Recovered } else { .Locked }
-                ch.mark(ready,kind,.Some(t.hz))
+                ch.transition(c.preview,ready,kind,t)
                 if ch.state == .Trial { ch.confirmed += 1 }
                 ch.acquired = true
                 ch.guided = 0
-            } else if t.state == .Weak { ch.mark(ready,.Weak,.Some(t.hz)) }
+            } else if t.state == .Weak { ch.transition(c.preview,ready,.Weak,t) }
             if t.state == .Lost {
-                ch.mark(ready,if ch.state == .Trial { .Rejected } else { .Loss },.Some(t.hz))
+                ch.transition(c.preview,ready,if ch.state == .Trial { .Rejected } else { .Loss },t)
                 let retry = ready+c.retry_ms*(c.rate/1000)
                 ch.due = if c.component_bank() { ch.slot(c,ready) } else if ch.acquired { retry } else { std.num.max(ch.due,sample+std.num.min(c.retry_ms,c.cold_ms)*(c.rate/1000)) }
                 if c.cm_clock() {

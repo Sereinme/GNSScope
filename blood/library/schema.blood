@@ -20,6 +20,7 @@ pub fn Phase.name(p: Phase) -> str {
 pub struct History {
     id: i64, started_ms: i64, source: str, settings: str, version: u64 = 0,
     simulated: bool = false, samples: u64 = 0, pvt_epochs: u64 = 0,
+    @std.Json(omit_empty) empty_cm: Option<bool> = .None,
 }
 
 @derive(Eq, std.Json)
@@ -34,6 +35,15 @@ pub struct Summary {
 pub struct Run {
     id: i64, config: receiver.Config, phase: Phase = .Queued, started: i64,
     summary: Summary = Summary {}, order: i64 = 0,
+}
+
+// Rune stores a completed CM search with no peak as a zero-epoch record.
+// Only that explicit outcome permits a header-only index and empty payload.
+pub fn Summary.empty_cm(s: Summary) -> bool {
+    let .Some(h) = s.history else { return false }
+    h.empty_cm == .Some(true) && h.version == 0 && !h.simulated && h.samples == s.total && s.total > 0 &&
+        s.samples == 0 && s.epochs == 0 && s.bytes == 0 && s.frames == 0 && s.ranges == 0 && s.used == 0 &&
+        s.fixes == 0 && s.first.is_none() && h.pvt_epochs == 0
 }
 
 pub fn Run.simulated(r: Run) -> bool {
@@ -238,7 +248,8 @@ pub fn Store.complete_copy(s: Store, mut r: Run, move summary: Summary) needs { 
     let .Some(info) = summary.history else { fail .Archive("Missing history provenance") }
     let .Some(original) = r.summary.history else { fail .Archive("Expected a history copy") }
     if info.id != original.id || info.started_ms != original.started_ms || info.source != original.source || info.settings != original.settings ||
-        summary.epochs == 0 || summary.bytes == 0 { fail .Archive("History provenance does not match the reservation") }
+        info.samples != original.samples || ((summary.epochs == 0 || summary.bytes == 0 || info.empty_cm.is_some()) &&
+        !(r.config.preview && summary.empty_cm())) { fail .Archive("History provenance does not match the reservation") }
     let db = open(s)?
     defer db.close()
     if exec(mut db,"UPDATE jobs SET phase='Complete',result=? WHERE id=? AND phase='Importing' AND config=? AND result=?",

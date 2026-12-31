@@ -35,15 +35,25 @@ pub fn Desk.restore_experiment(mut s: Desk, raw: str) {
     let e = s.experiment.selection.clone()
     if e.prn > 0 { s.experiment.prn = "${e.prn}" }
     for id in e.ids {
-        if s.index(id) is .Some(i) && s.runs[i].phase == .Complete { continue }
+        if s.index(id) is .Some(i) && s.runs[i].archived() { continue }
         s.experiment.toggle(id) catch { _ => return }
     }
+}
+
+test "a completed CM search without prompts is visible in the library but cannot be an experiment baseline" {
+    let s = Desk { store: library.Store { path: "" }, draft: Draft {} }
+    let c = receiver.defaults(.L2C); c.preview = true; c.prns = [28]
+    s.runs.push(library.Run { id: 1, started: 0, phase: .Complete, config: c.clone() })
+    s.runs.push(library.Run { id: 2, started: 0, phase: .Complete, config: move c, summary: library.Summary { epochs: 3 } })
+    s.restore_experiment(std.json.encode(analysis.Selection { ids: [1,2], base: 1 }))
+    assert s.matches(s.runs[0]) && s.experiment.selection.ids == [2i64] && s.experiment.selection.base == 2
+    assert s.experiment.selection.origins.len() == 1
 }
 
 pub fn Desk.change_experiment(mut s: Desk, move edit: Edit) needs { ui.desktop.Host } fails { receiver.Error } {
     match move edit {
         .Toggle(id) => {
-            if s.index(id) is .Some(i) && s.runs[i].phase == .Complete { s.experiment.toggle(id)? }
+            if s.index(id) is .Some(i) && s.runs[i].archived() { s.experiment.toggle(id)? }
             if s.has_family(.L5) && s.experiment.selection.clock == .Gps {
                 s.experiment.selection.clock = .Elapsed; s.experiment.selection.start = ""; s.experiment.selection.end = ""
             }

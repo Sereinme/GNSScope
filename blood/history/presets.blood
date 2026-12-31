@@ -198,7 +198,7 @@ pub fn read_preset(path: str) -> receiver.Config needs { std.sys.Fs } fails { re
 
 priv fn rune(c: receiver.Config) -> RunePreset fails { receiver.Error } {
     let b = receiver.defaults(c.family)
-    let s = Settings { signal: if c.preview { "GPS-L2CM" } else { c.family.id() },
+    let s = Settings { signal: c.signal_id(),
         sample_rate_hz: c.rate, intermediate_frequency_hz: c.intermediate, duration_ms: c.duration_ms,
         prn: if c.prns.len() == 1 { c.prns[0] } else { 0u64 }, l5_health_policy: library.policy(c.policy),
         enable_carrier_smoothing: c.hatch, enable_kalman: c.kalman, enable_raim: c.raim,

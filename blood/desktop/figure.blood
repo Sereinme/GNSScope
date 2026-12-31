@@ -101,6 +101,9 @@ pub fn Desk.open_figure(mut s: Desk) fails { receiver.Error } {
     let experiment = p.page == .Compare && s.experiment.results && s.study.is_some()
     if !experiment && (!a.file.archived() || a.length() == 0) { fail .Invalid(s.t("Select a completed run.","请选择已完成的任务。")) }
     let (group,plot) = current_plot(p)
+    if p.page == .Navigation && s.index(s.selected) is .Some(i) && s.runs[i].config.preview {
+        group = .Tracking; plot = .Doppler
+    }
     let (lo,hi) = if p.page is .Signal | .Acquisition { a.range() } else { a.plot_range(l.side) }
     let imported = if s.index(s.selected) is .Some(i) { s.runs[i].summary.history.is_some() } else { false }
     let f = FigureForm { id: a.file.id, plot, group, metric: s.experiment.metric, epoch: l.epoch, prn: focused(a.current,p),

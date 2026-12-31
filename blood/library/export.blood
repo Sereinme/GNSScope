@@ -47,7 +47,7 @@ priv fn common(run: Run, e: receiver.Epoch) -> str {
     let check = if c.family == .L5 { policy(e.policy) } else { "" }
     let origin = if run.summary.history is .Some(h) { "${h.id},${h.version},${h.simulated}" }
         else if run.simulated() { ",,true" } else { ",," }
-    "${run.id},${c.family.id()},${e.sample},${e.sample.to_f64()/c.rate.to_f64()},$check,${e.research_only},$origin,${e.pvt_due ?? true}"
+    "${run.id},${c.signal_id()},${e.sample},${e.sample.to_f64()/c.rate.to_f64()},$check,${e.research_only},$origin,${e.pvt_due ?? true}"
 }
 
 priv fn header_line(mode: Table) -> str {
@@ -118,7 +118,8 @@ priv fn cm_fields(q: receiver.CmQuality) -> str {
     "${q.jitter},,,,"
 }
 
-priv fn observation_line(f: radio.Family, r: receiver.Row) -> str {
+priv fn observation_line(c: receiver.Config, r: receiver.Row) -> str {
+    let f = c.family
     let pilot = ","
     let pilot_grid = ""
     let pilot_step = ""
@@ -146,6 +147,8 @@ priv fn observation_line(f: radio.Family, r: receiver.Row) -> str {
     let carrier = ",,,,"
     if r.recorded is .Some(x) {
         meta = "${optional(x.ratio)},${optional(x.soft)},${optional(x.ephemeris)},${optional(x.toe)},${optional(x.iodc)},${optional(x.iode)},${optional(x.toi)}"
+    } else if c.preview && r.data.reading is .Some(reading) {
+        meta = "${reading.power},,,,,,"
     } else if r.cm is .Some(s) && s.cm is .Some(q) {
         carrier = cm_fields(q)
         let orbit = if r.orbit is .Some(o) { "true,${o.toe},${o.iodc},${o.iode}," } else { "false,,,," }
@@ -161,7 +164,7 @@ pub fn rows_for(run: Run, e: receiver.Epoch, mode: Table) -> str {
     let out = std.text.Builder.new()
     match mode {
         .Solutions => out.push_line("$prefix,${solution_line(e)}"),
-        .Observations => for row in e.rows { out.push_line("$prefix,${observation_line(f,row)}") },
+        .Observations => for row in e.rows { out.push_line("$prefix,${observation_line(run.config,row)}") },
         .Frames => for frame in e.frames {
             let m = frame.message
             // The L5 event stream records publication time and decoded bits,

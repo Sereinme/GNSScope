@@ -118,7 +118,7 @@ test "diagnostic selections respect tracking branches, snapshots and half-open a
 priv fn setup(run: library.Run, s: Selection, o: Output) -> Document fails { receiver.Error } {
     let zh = o.zh; let p = s.plot; let title = p.title(zh)
     let summary = analysis.source_summary(run,s.origin)?
-    let tag = if run.config.family == .L5 { "L5 ${library.policy(run.config.policy)}" } else { run.config.family.id() }
+    let tag = if run.config.family == .L5 { "L5 ${library.policy(run.config.policy)}" } else { run.config.signal_id() }
     let h = Header { title: title.clone(), x_label: analysis.Metric.Height.axis(.Elapsed,zh), y_label: title,
         time_basis: "recording_elapsed", axes: p.axes(true,s.linear), style: o.style, zh, equal: p.orbit(), raw: s.raw,
         sources: [move summary.run], histories: [move summary.rune], diagnostic: .Some(s), notes: "#${run.id}   $tag" }

@@ -4,6 +4,8 @@ pub fn signal(f: radio.Family) -> str {
     match f { .L1Ca => "L1 C/A", .L1C => "L1C", .L2C => "L2C", .L5 => "L5", .B1I => "B1I" }
 }
 
+pub fn short_signal(c: receiver.Config) -> str { if c.preview { "L2CM" } else { signal(c.family) } }
+
 pub fn example_name(source: receiver.Example, zh: bool) -> str {
     match source {
         .Demo => tr(zh,"Eight-satellite demo","八星定位演示"),
@@ -73,8 +75,16 @@ priv fn switches(mut v: ui.View<Msg>, k: Ink, field: Field, items: [str]) {
     }
 }
 
+pub fn Draft.field_title(d: Draft, k: Ink, field: Field) -> str {
+    if d.family == .L2C {
+        if field.kind == .Prns && d.read("preview") == "true" { return k.t("Single PRN · 1–32","单颗卫星编号 · 1–32") }
+        if field.id == "min_lock" { return k.t("Minimum squared coherence","最低相干度平方") }
+    }
+    k.t(field.en,field.zh)
+}
+
 priv fn edit_field(mut v: ui.View<Msg>, k: Ink, field: Field, width: f32, d: Draft) {
-    let title = k.t(field.en,field.zh)
+    let title = d.field_title(k,field)
     let full = field.kind is .Path | .Signal | .Policy | .Format || width < 540.0 || field.id == "recording_date"
     let row_style = ui.Box { h: fixed(36.0), gap: 10.0, align: .Center }
     if field.kind == .Switch {
@@ -168,7 +178,13 @@ pub fn draft_view(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
                         button(mut v,k,"file",k.t("Use recording","使用录制文件"),.New,.Normal)
                     }
                 }
-                if d.section == .Position { week_view(mut v,k,d,true) }
+                if d.section == .Position {
+                    if d.family == .L2C && d.read("preview") == "true" {
+                        label(mut v,k.t("CM diagnostics track one satellite. Turn off CM diagnostic mode to configure positioning.","CM 诊断只跟踪一颗卫星。请在输入页关闭“仅 CM 诊断”后配置定位参数。"),k.muted,12.0)
+                        return
+                    }
+                    week_view(mut v,k,d,true)
+                }
                 for field in d.fields {
                     if field.section != d.section || !d.visible(field) { continue }
                     if d.example == .Some(.Demo) && !(field.id is "parallel" | "parallel_tracking" | "chunk_ms" | "spectrum" | "grid_width" | "profile") {
@@ -190,7 +206,8 @@ pub fn draft_view(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
                 cell(mut v,"warning",d.warning,.Fill,k.amber,12.0)
             } else {
                 let time = fmt(d.samples.to_f64()/rate,3)
-                cell(mut v,"summary","${d.family.id()}    ·    ${fmt(rate/1e6,3)} Msps    ·    $time s",.Fill,k.accent,13.0)
+                let signal = if d.family == .L2C && d.read("preview") == "true" { "GPS-L2CM" } else { d.family.id() }
+                cell(mut v,"summary","$signal    ·    ${fmt(rate/1e6,3)} Msps    ·    $time s",.Fill,k.accent,13.0)
             }
             let title = if s.active != 0 { k.t("Add to queue","加入队列") } else { k.t("Start analysis","开始分析") }
             if s.input.request.is_some() { cell(mut v,"submit",title,fixed(138.0),k.faint,13.0,ui.FACE_MEDIUM,.Center) }

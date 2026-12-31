@@ -16,14 +16,14 @@ pub fn experiment_picker(mut v: ui.View<Msg>, s: Desk, k: Ink) {
     label(mut v,k.t("Choose 2–8 runs or one run with an independent reference.","选择 2–8 个任务，或为单个任务指定独立真值。"),k.muted,12.0)
     let n = 0u64
     for r in s.runs {
-        if r.phase != .Complete { continue }
+        if !r.archived() { continue }
         n += 1
         let id = r.id
         let selected = p.find(id)
         let name = s.title(r)
         v.row("run-$id",ui.Box { gap: 6.0, align: .Center }) { mut v =>
             let tag = if selected.is_some() { "✓  #$id" } else { "#${id}" }
-            button(mut v,k,"select","$tag   ${r.config.family.id()}   $name",.Experiment(.Toggle(id)),if selected.is_some() { .Selected } else { .Normal },.Fill,31.0)
+            button(mut v,k,"select","$tag   ${r.config.signal_id()}   $name",.Experiment(.Toggle(id)),if selected.is_some() { .Selected } else { .Normal },.Fill,31.0)
             if selected is .Some(j) {
                 button(mut v,k,"base",k.t("Baseline","基线"),.Experiment(.Baseline(id)),chosen(p.base == id),fixed(79.0))
                 let source = match p.origins[j] { .Unknown => k.t("Unknown","来源未知"), .Recorded => k.t("Recorded","实录"), .Synthetic => k.t("Synthetic","仿真") }
@@ -32,7 +32,7 @@ pub fn experiment_picker(mut v: ui.View<Msg>, s: Desk, k: Ink) {
             }
         }
     }
-    if n == 0 { label(mut v,k.t("No completed runs.","暂无已完成的任务。"),k.muted,12.0); return }
+    if n == 0 { label(mut v,k.t("No completed runs with replay data.","暂无包含回放数据的已完成任务。"),k.muted,12.0); return }
     line(mut v,k,"time-rule")
     v.row("time",ui.Box { gap: 6.0, align: .Center }) { mut v =>
         if fifth { label(mut v,k.t("Elapsed · s","文件相对时间 · s"),k.accent,12.0) }
@@ -145,7 +145,7 @@ pub fn experiment_view(mut v: ui.View<Msg>, s: Desk, k: Ink, study: analysis.Pre
         let id = row.run.id
         let settings = row.run.settings
         let color = k.series(i)
-        let title = "#${id}   ${settings.family.id()}   ${settings.file}"
+        let title = "#${id}   ${settings.signal_id()}   ${settings.file}"
         let due = study.attempts[i]
         v.row_ix(i,ui.Box { h: fixed(22.0), gap: 6.0, align: .Center }) { mut v =>
             cell(mut v,"name",title,.Fill,color,12.0,ui.FACE_MEDIUM)

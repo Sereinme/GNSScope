@@ -34,12 +34,15 @@ pub fn transfer(store: library.Store, r: library.Run, path: str, cancel: std.syn
     defer std.sys.Fs.close_quiet(move index)
     let writer = library.Writer.begin(r,index)?
     let audit = s.replay(cancel) { e,_raw,_events => let _ = writer.append(records,index,e)? }?
-    writer.seal(records,index)?
-    if cancel.load(.Acquire) { fail .Cancelled }
     let info = saved.clone()
     info.version = audit.version; info.simulated = audit.simulated; info.pvt_epochs = audit.pvt_epochs
+    if r.config.preview && audit.epochs == 0 {
+        info.empty_cm = .Some(true); writer.summary.total = audit.samples
+    }
     writer.summary.history = .Some(move info)
     writer.summary.detail = move audit.warning
+    writer.seal(records,index)?
+    if cancel.load(.Acquire) { fail .Cancelled }
     move writer.summary
 }
 

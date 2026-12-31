@@ -74,7 +74,7 @@ priv fn pair_source(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, firs
     let color = if first { k.sky } else { k.text }
     v.row(tag,ui.Box { h: fixed(19.0), gap: 7.0, align: .Center }) { mut v =>
         label(mut v,"$tag   #${run.id}",color,12.0,ui.FACE_SEMIBOLD)
-        label(mut v,signal(run.config.family),k.muted,11.5)
+        label(mut v,short_signal(run.config),k.muted,11.5)
         if run.simulated() { label(mut v,k.t("Simulated","仿真"),k.amber,11.5) }
         if run.config.family == .L5 {
             let restricted = run.config.policy != .Strict
@@ -158,7 +158,7 @@ priv fn pair_settings(mut v: ui.View<Msg>, k: Ink, s: Desk, w: f32) {
     for i in changed {
         let field = b.fields[i]
         v.row_ix(i,ui.Box { gap: 6.0, align: .Center, h: fixed(19.0) }) { mut v =>
-            let name = k.t(field.en,field.zh)
+            let name = b.field_title(k,field)
             cell(mut v,"name",name,fixed((w*0.42).min(252.0)),k.muted,11.5)
             v.on_input_masked(ui.InputMask.of(.Move)) { move _e => .Pass }; hint(mut v,name)
             pair_field(mut v,k,"a",a.fields[i]); pair_field(mut v,k,"b",field)

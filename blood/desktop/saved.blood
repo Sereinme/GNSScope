@@ -113,7 +113,7 @@ pub fn saved_items(mut v: ui.View<Msg>, s: Desk, k: Ink) {
         label(mut v,k.t("Receiver presets","接收机预设"),k.muted,12.0,ui.FACE_MEDIUM)
         for j in 0..s.prefs.presets.len() {
             let p = s.prefs.presets[j]
-            saved_row(mut v,k,"cfg-$j",.Receiver(j),"${p.title}   ·   ${signal(p.config.family)}")
+            saved_row(mut v,k,"cfg-$j",.Receiver(j),"${p.title}   ·   ${short_signal(p.config)}")
         }
     }
 }

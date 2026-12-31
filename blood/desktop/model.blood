@@ -334,7 +334,7 @@ pub fn Desk.matches(s: Desk, r: library.Run) -> bool {
     let q = std.text.ascii_lower_str(s.query.trim())
     if q.starts_with("#") { return q == "#${r.id}" }
     let date = std.time.format_rfc3339(std.time.Timestamp { ns: r.started })
-    if std.text.ascii_lower_str("${s.title(r)} ${r.config.family.id()} ${r.config.file} $date").contains(q) { return true }
+    if std.text.ascii_lower_str("${s.title(r)} ${r.config.signal_id()} ${r.config.file} $date").contains(q) { return true }
     if std.text.ascii_lower_str(s.prefs.project_for(r)).contains(q) { return true }
     if x is .Some(i) {
         if s.prefs.info[i].memo is .Some(text) && std.text.ascii_lower_str(text).contains(q) { return true }

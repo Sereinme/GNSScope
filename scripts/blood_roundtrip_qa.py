@@ -110,6 +110,16 @@ def check_generated(case, stream):
                 symbols=len(symbols), first_fix_s=None, events=Counter(e['kind'] for e in events))
 
 
+def pack_cm(packed, data, rate):
+    require(len(data) % 8 == 0, 'incomplete LS4 word')
+    words = bytearray(len(data))
+    for i in range(8):
+        words[i::8] = data[7-i::8]
+    packed.write_bytes(words)
+    packed.with_suffix('.ini').write_text('#LS4 config file\n[config]\nOP_MODE=LS4\nCHN=1\nQUA=8\nQUAN_A=8\n'
+        f'SFT=16\nSMP_OFFSET=0\nBW_DIV_A=1\nSMP={rate}\n[channel A]\nCFA=1227600000\nBUF_SIZE_A=1\n')
+
+
 def check_cm_reads(call, case, root):
     """Compare streaming integrals with the full-IQ profile path across partial LS4 words."""
     # Insert one sample per ms so that 17 ms reads start on all four IQ
@@ -122,12 +132,7 @@ def check_cm_reads(call, case, root):
     iq = root/'CM.dat'
     iq.write_bytes(data)
     packed = root/'packed.LS4'
-    words = bytearray(len(data))
-    for i in range(8):
-        words[i::8] = data[7-i::8]
-    packed.write_bytes(words)
-    packed.with_suffix('.ini').write_text('#LS4 config file\n[config]\nOP_MODE=LS4\nCHN=1\nQUA=8\nQUAN_A=8\n'
-        f'SFT=16\nSMP_OFFSET=0\nBW_DIV_A=1\nSMP={rate}\n[channel A]\nCFA=1227600000\nBUF_SIZE_A=1\n')
+    pack_cm(packed, data, rate)
     wide = root/'CM16.dat'
     # Scale signed IQ by 256 and include both 16-bit rails in the short tail.
     padded = bytearray(len(data)*2)
@@ -151,6 +156,56 @@ def check_cm_reads(call, case, root):
             for row in epoch['rows']:
                 row['data'].update(profile=[], profile_step=0)
         require(list(map(json.loads, stream.splitlines())) == reference, (layout, 'CM integral differs from IQ'))
+
+
+def check_cm_preview(call, case, root):
+    """A two-period burst can seed a CM trial but cannot confirm a recovery."""
+    source = Path(case.path).read_bytes()[:163680]
+    # Stretch the first G03 symbol from four to ten samples per slot.
+    symbol = b''.join(source[i:i+2]*10 for i in range(0, len(source), 8))
+    period = 204_600
+    require(len(symbol) == 2*period, 'CM signal period')
+    db = root/'CM preview.sqlite3'
+    args = ['--preview', '--prns', 'G03', '--width', 100, '--retry-ms', 40, '--no-grid']
+    for case_id, (mask, tail) in enumerate([
+            ('111110000011111111', ['Search', 'Search', 'Acquired', 'Recovered']),
+            ('111110001100011111', ['Search', 'Acquired', 'Rejected', 'Search', 'Acquired', 'Recovered']),
+            ('111110000011', ['Search', 'Search', 'Acquired'])], 1):
+        file = root/f'CM preview {case_id}.dat'
+        packed = root/f'packed preview {case_id}.LS4'
+        data = b''.join(symbol if bit == '1' else bytes(2*period) for bit in mask)
+        file.write_bytes(data)
+        pack_cm(packed, data, 10_230_000)
+        raw = call('--jsonl', 'L2C', file, *args, '--chunk-ms', 17)
+        require(raw == call('--jsonl', 'L2C', packed, *args, '--serial', '--chunk-ms', 59, threads=1), 'CM trial timing')
+        rows = list(map(json.loads, raw.splitlines()))
+        require(len(rows) == len(mask) and all(e['sample'] == (i+1)*period and len(e['rows']) == 1 and
+                not (e['pvt_due'] or e['frames'] or e['symbols'] or e['ranges'] or e['candidates']['selected'] or
+                     e['rows'][0]['pilot']) for i, e in enumerate(rows)), 'unexpected CM clock or navigation')
+        events = [a for row in rows for a in row['events']]
+        require([a['kind'] for a in events] == ['Acquired', 'Locked', 'Loss', *tail], events)
+        for row in rows:
+            for event in row['events']:
+                is_search = event['kind'] == 'Search'
+                require(event['sample'] < event['decision'] == row['sample'] and
+                        event['delay'] == (None if is_search else event['sample'] % period) and
+                        (event['ratio'] is None) == is_search, 'CM origin and decision clocks')
+                if event['kind'] == 'Recovered':
+                    require(row['locks'] == 1 and event['segment'] == 2, 'CM lock confirmation')
+        run = json.loads(call('--run', db, 'L2C', file, *args))
+        n = run['id']
+        require(n == case_id and run['config']['interval_ms'] == 20 and call('--replay', db, n) == raw, 'CM replay')
+        issues = [x['event'] for x in map(json.loads, call('--incidents', db, n, '--evidence').splitlines())]
+        require([v['kind'] for v in issues if v['incident'] == 'Restored'] ==
+                (['Recovered'] if 'Recovered' in tail else []), 'CM false restoration')
+        require(sum(v['incident'] == 'Detected' for v in issues) == tail.count('Acquired'), 'missing CM candidate')
+        path = root/f'cm-{n}.csv'
+        call('--export', db, n, 'observations', path)
+        with path.open() as f:
+            for row, epoch in zip(csv.DictReader(f), rows, strict=True):
+                reading = epoch['rows'][0]['data']['reading']
+                require(row['signal'] == 'GPS-L2CM' and row['pvt_due'] == 'false' and not row['pseudorange_m'] and
+                        (float(row['ratio']) == reading['power'] if reading else not row['ratio']), 'CM diagnostic export')
 
 
 def check_csv(run, epoch, tables):
@@ -382,6 +437,7 @@ def main():
         with tempfile.TemporaryDirectory(dir=qa, prefix='blood-iq-') as tmp:
             cases = generated(Path(tmp), call('--component-codes'))
             check_cm_reads(call, cases['L2C'], Path(tmp))
+            check_cm_preview(call, cases['L2C'], Path(tmp))
             baseline = {}
             for key, case in cases.items():
                 raw = call(*case.args())

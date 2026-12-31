@@ -3,7 +3,8 @@ namespace history
 pub struct Snapshot {
     item: Item, raw: str, directory: str = "", events: Option<Seal> = .None, epochs: Option<Seal> = .None,
     crc: Checksum, clocked: bool = false, sigma: bool = false, extent: u64 = 0,
-    preview_events: Vec<receiver.Event> = [], preview_count: u64 = 0,
+    preview_events: Vec<receiver.Event> = [], preview_count: u64 = 0, preview_event_count: u64 = 0,
+    preview_locked: u64 = 0, preview_state: receiver.State = .Search,
 }
 
 pub fn Snapshot.version(s: Snapshot) -> u64 { if s.events is .Some(e) { e.version } else { 0 } }
@@ -107,29 +108,7 @@ priv fn Snapshot.inline_header(mut s: Snapshot) fails { receiver.Error, std.json
         if v.field("signal")?.as_str()? != "GPS-L2CM" || c.prns.len() != 1 || c.prns[0] != v.field("prn")?.as_u64()? {
             fail .Archive("GPS-L2CM diagnostic settings do not match the snapshot")
         }
-        s.preview_count = v.field("epoch_count")?.as_u64()?
-        let event_count = v.field("event_count")?.as_u64()?
-        if c.rate != 10230000 || v.field("locked_epochs")?.as_u64()? > s.preview_count ||
-            v.field("reacquisitions")?.as_u64()? > v.field("losses")?.as_u64()? ||
-            v.field("reacquisition_candidates")?.as_u64()? > v.field("candidates")?.as_u64()? { fail .Archive("Invalid CM diagnostic counts") }
-        let events = v.field("events")?
-        let key = radio.Key { part: .Cm, prn: c.prns[0] }
-        let segment = 0u64
-        while events.next_elem()? is .Some(evt) {
-            let kind: receiver.Kind = match evt.field("kind")?.as_str()? {
-                "Acquired" => .Acquired, "Locked" => .Locked, "Lost" => .Loss, "TrialFailed" => .Rejected,
-                "Reacquired" => { segment += 1; .Recovered }, _ => fail .Archive("Unknown CM diagnostic event"),
-            }
-            let sample = evt.field("sample")?.as_u64()?
-            let decision = evt.field("decision_sample_exclusive")?.as_u64()?
-            let delay = evt.field("delay_samples")?.as_u64()?
-            let ratio = evt.field("ratio")?.as_f64()?
-            if sample >= decision || decision > s.extent || sample%204600 != delay || ratio < 0.0 || !ratio.is_finite() ||
-                s.preview_events.len() >= 4096 { fail .Archive("Invalid CM event") }
-            s.preview_events.push(receiver.Event { kind, key: .Some(key), segment, sample, frequency: evt.opt_f64("doppler_hz")?,
-                decision: .Some(decision), delay: .Some(delay), ratio: .Some(ratio) })
-        }
-        if s.preview_events.len() != std.num.min(4096u64,event_count) { fail .Archive("Missing CM events") }
+        s.cm_header(v)?
     } else {
         let v = root.field("l2c")?
         if v.bool_or("l5",false)? || v.opt_field("archive_id")?.is_some() || v.opt_field("seals")?.is_some() ||

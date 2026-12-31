@@ -55,6 +55,10 @@ pub fn defaults(f: radio.Family) -> Config {
 
 pub fn Config.component_bank(c: Config) -> bool { c.family == .B1I || c.family == .L1C }
 
+// A single-channel CM diagnostic has no CL, CNAV or PVT. Keep its identity
+// distinct from a positioning run that happens to select the same PRN.
+pub fn Config.signal_id(c: Config) -> str { if c.preview { "GPS-L2CM" } else { c.family.id() } }
+
 pub fn Config.validation(c: Config) -> str {
     if c.file.is_empty() { return "Select a recording" }
     if c.example is .Some(source) {

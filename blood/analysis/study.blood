@@ -159,6 +159,7 @@ pub fn basename(path: str) -> str {
 }
 
 pub fn source_summary(run: library.Run, origin: Origin) -> Summary fails { receiver.Error } {
+    if run.summary.empty_cm() { fail .Invalid("No CM tracking epochs in run #${run.id}") }
     let config = run.config.clone()
     config.file = basename(run.config.file); config.nav_file = basename(run.config.nav_file)
     let identity = Identity { id: run.id, started_ns: run.started, settings: move config, samples: run.summary.total,

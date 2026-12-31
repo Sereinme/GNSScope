@@ -104,7 +104,7 @@ priv fn Report.tables(r: Report, mut html: std.text.Builder) {
         let run = row.run
         let settings = run.settings
         let file = escape(settings.file)
-        let tag = settings.family.id()
+        let tag = settings.signal_id()
         let when = std.time.format_rfc3339(std.time.Timestamp { ns: run.started_ns })
         let origin = library.name(run.declared_origin)
         let policy = library.policy(settings.policy)
@@ -167,7 +167,7 @@ pub fn Report.csv(r: Report, fd: std.os.Fd, cancel: std.sync.Atomic<bool>) needs
     library.write(fd,"run_id,signal,policy,research_only,sample,elapsed_s,gps_week,gps_sow,axis_s,locked,cn0_dbhz,residual_m,qualified,used,x_m,y_m,z_m,height_m,speed_mps,pdop,east_m,north_m,up_m,path_east_m,path_north_m,segment,split,cn_count,residual_count\n")?
     for i in 0..r.series.len() {
         let run = r.results.rows[i].run
-        let prefix = "${run.id},${run.settings.family.id()},${library.policy(run.settings.policy)},${run.research_only}"
+        let prefix = "${run.id},${run.settings.signal_id()},${library.policy(run.settings.policy)},${run.research_only}"
         for d in r.series[i] {
             if cancel.load(.Acquire) { fail .Cancelled }
             let time = if d.gps is .Some(t) { "${t.week},${t.tow}" } else { "," }

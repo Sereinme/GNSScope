@@ -62,7 +62,7 @@ priv fn figure_choices(mut v: ui.View<Msg>, s: Desk, k: Ink) {
     let .Some(i) = s.index(f.id) else { return }
     let r = s.runs[i]; let p = f.plot; let sv = r.config.family.sv(f.prn)
     v.row("scope",ui.Box { align: .Center, gap: 5.0 }) { mut v =>
-        label(mut v,"#${f.id}  ${r.config.family.id()}",k.muted,12.0,ui.FACE_MEDIUM)
+        label(mut v,"#${f.id}  ${r.config.signal_id()}",k.muted,12.0,ui.FACE_MEDIUM)
         if p.grid() {
             if f.scan is .Some(j) { label(mut v,"${k.t("Scan at epoch","捕获历元")} $j",k.text,12.0) }
             else { label(mut v,k.t("No stored scan","没有已保存的捕获网格"),k.amber,12.0) }

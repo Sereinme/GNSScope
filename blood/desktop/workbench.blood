@@ -71,7 +71,7 @@ priv fn header(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
             }
             if r.id == library.PREVIEW { label(mut v,k.t("Simulated preview","仿真预览"),k.amber,11.5,ui.FACE_SEMIBOLD) }
             else if r.simulated() { label(mut v,k.t("Simulated","仿真"),k.amber,11.5) }
-            if width > 980.0 { label(mut v,r.config.family.id(),k.muted,12.0,ui.FACE_MEDIUM) }
+            if width > 980.0 { label(mut v,r.config.signal_id(),k.muted,12.0,ui.FACE_MEDIUM) }
             if r.config.policy != .Strict { label(mut v,if width < 720.0 { k.t("Research","研究") } else { k.t("Research only","仅限研究") },k.amber,12.0,ui.FACE_SEMIBOLD) }
             if width > 900.0 && s.analysis.length() > 0 {
                 button(mut v,k,"split",k.t("Split","分屏"),.Split,chosen(s.analysis.location.split))
@@ -152,7 +152,10 @@ priv fn job_empty(mut v: ui.View<Msg>, s: Desk, k: Ink, r: library.Run) {
         }
         label(mut v,phase_name(k,r.phase),phase_color(k,r.phase),20.0,ui.FACE_SEMIBOLD)
         label(mut v,s.title(r),k.muted,13.0)
-        if !r.summary.detail.is_empty() { label(mut v,r.summary.detail,k.red,13.0) }
+        if r.summary.empty_cm() {
+            label(mut v,k.t("The CM search completed without a tracking candidate.","CM 搜索已完成，没有捕获到可跟踪的候选。"),k.muted,13.0)
+            button(mut v,k,"empty-csv",k.t("Export empty observation table","导出空观测表"),.Export(.Observations),.Normal)
+        } else if !r.summary.detail.is_empty() { label(mut v,r.summary.detail,k.red,13.0) }
         if r.phase == .Running { progress_bar(mut v,k,240.0,progress(r)) }
         v.row("actions",ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
             if r.config.example != .Some(.Demo) { button(mut v,k,"copy",k.t("Copy to draft","复制到草稿"),.Copy(r.id),.Normal) }

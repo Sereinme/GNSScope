@@ -141,9 +141,9 @@ priv fn render(mut s: Desk, args: [str]) needs { ui.WindowHost, std.sys.Fs, std.
                 "experiment" | "picker" | "study-figure" => {
                     s.navigate(0,.Compare)?
                     s.experiment = Experiment {}
-                    s.experiment.toggle(s.selected)?
+                    if s.analysis.file.archived() { s.experiment.toggle(s.selected)? }
                     for r in s.runs {
-                        if r.phase == .Complete && r.id != s.selected && s.experiment.selection.ids.len() < 8 { s.experiment.toggle(r.id)? }
+                        if r.archived() && r.id != s.selected && s.experiment.selection.ids.len() < 8 { s.experiment.toggle(r.id)? }
                     }
                     if requested == "picker" { s.panel = .Compare }
                     else {

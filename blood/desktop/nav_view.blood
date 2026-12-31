@@ -152,12 +152,76 @@ priv fn loss_links(mut v: ui.View<Msg>, k: Ink, a: Analysis, f: radio.Family, si
     }
 }
 
+pub fn cm_prompt(mut v: ui.View<Msg>, k: Ink, r: receiver.Row) {
+    let .Some(d) = r.data.reading else {
+        label(mut v,k.t("No CM prompt at this epoch.","当前历元没有 CM 相关值。"),k.muted,12.0)
+        return
+    }
+    let ratio: Option<f64> = if r.recorded is .Some(x) { x.ratio } else { .Some(d.power) }
+    let origin = d.origin.round().to_u64()
+    pair(mut v,k,k.t("Code origin","码起点采样"),"$origin",true)
+    pair(mut v,k,k.t("Delay · samples","延迟 · 采样"),"${origin%204600}")
+    pair(mut v,k,k.t("Doppler","多普勒"),"${fmt(d.hz,3)} Hz")
+    if d.fields().cn0 { pair(mut v,k,"C/N₀","${fmt(d.cn0,2)} dB-Hz") }
+    pair(mut v,k,k.t("Prompt ratio","即时相关比"),opt(ratio,3))
+    let lock = if r.recorded.is_some() { k.t("Coherence","相干度") } else { k.t("Squared coherence","相干度平方") }
+    pair(mut v,k,lock,fmt(d.lock,5))
+    pair(mut v,k,k.t("Phase error","相位误差"),"${fmt(d.pll*radio.TAU,5)} rad")
+}
+
+priv fn cm_events(mut v: ui.View<Msg>, k: Ink, a: Analysis, side: u64) {
+    let e = a.current
+    let start = if e.events.len() > 4 { e.events.len()-4 } else { 0u64 }
+    if start > 0 { button(mut v,k,"all-events",k.t("All ${e.events.len()} events","全部 ${e.events.len()} 个事件"),.OpenLog,.Normal,.Fill) }
+    for slot in start..e.events.len() {
+        let ev = e.events[slot]
+        let row = EventRow { epoch: a.location.epoch, slot }
+        let .Some(entry) = a.events.get(row) else { continue }
+        v.col("cm-event-$slot",ui.Box { gap: 3.0 }) { mut v =>
+            if slot > 0 { line(mut v,k,"rule") }
+            button(mut v,k,"select","${incident_name(k,entry)}    ·    ${ev.sample}    ›",.ReviewAt(side,row),.Normal,.Fill,25.0)
+            pair(mut v,k,k.t("Decision end · exclusive","判决右端点 · 不含"),show_val(ev.decision))
+            if ev.frequency.is_some() { pair(mut v,k,k.t("Doppler · Hz","多普勒 · Hz"),opt(ev.frequency,3)) }
+            if ev.delay.is_some() { pair(mut v,k,k.t("Delay · samples","延迟 · 采样"),show_val(ev.delay)) }
+            if ev.ratio.is_some() {
+                let name = if ev.kind == .Acquired { k.t("Peak / mean","峰均比") } else { k.t("Prompt ratio","即时相关比") }
+                pair(mut v,k,name,opt(ev.ratio,3))
+            }
+        }
+    }
+}
+
+priv fn cm_diagnostic(mut v: ui.View<Msg>, k: Ink, a: Analysis, side: u64, f: radio.Family, prn: u64, w: f32) {
+    let e = a.current
+    let .Some(i) = e.row(prn) else { return }
+    let r = e.rows[i]
+    heading(mut v,k,"GPS-L2CM  ·  ${f.sv(prn)}",state_name(k,r.data.state))
+    label(mut v,k.t("CM tracking only. No CL, CNAV, ranges or PVT.","仅跟踪 CM，不处理 CL、CNAV、伪距或定位。"),k.muted,12.0)
+    loss_links(mut v,k,a,f,side,prn)
+    if w >= 660.0 && !e.events.is_empty() {
+        v.row("cm-detail",ui.Box { gap: 16.0 }) { mut v =>
+            v.col("prompt",ui.Box { gap: 3.0 }) { mut v => cm_prompt(mut v,k,r) }
+            line(mut v,k,"rule",true)
+            v.col("events",ui.Box { gap: 3.0 }) { mut v => cm_events(mut v,k,a,side) }
+        }
+    } else {
+        v.col("prompt",ui.Box { gap: 3.0 }) { mut v => cm_prompt(mut v,k,r) }
+        cm_events(mut v,k,a,side)
+    }
+}
+
 pub fn navigation_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side: u64, w: f32) {
     let a = s.analysis
     let e = a.current
     let p = a.location.panes.at(side)
     let f = run.config.family
     let prn = focused(e,p)
+    if run.config.preview {
+        if run.summary.history.is_some() && !run.summary.detail.is_empty() {
+            label(mut v,k.t("Partial Rune history. Earlier readings or events are unavailable.","Rune 只保存了部分历史，较早的跟踪读数或事件已缺失。"),k.amber,12.0)
+        }
+        cm_diagnostic(mut v,k,a,side,f,prn,w); return
+    }
     if f == .L5 {
         let policy = library.policy(run.config.policy)
         let hint = if e.research_only { k.t("Offline research only","仅限离线研究") } else { k.t("MT10 L5 health required","要求 MT10 的 L5 健康标志有效") }

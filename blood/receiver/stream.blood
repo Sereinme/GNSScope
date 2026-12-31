@@ -208,7 +208,9 @@ priv fn Stream.publish(mut s: Stream) -> Epoch {
             e.rows.push(move r)
         }
     }
-    e.events.sort_by_key(|v| v.sample)
+    // The single CM channel is already in decision order. Its refined
+    // tracking origin can slightly precede the peak that started the trial.
+    if !s.config.preview { e.events.sort_by_key(|v| v.sample) }
     e.frames.sort_by_key(|v| v.end)
     e.symbols.sort_by_key(|v| v.origin.round().max(0.0).to_u64())
     for r in e.rows {

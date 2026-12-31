@@ -10,23 +10,34 @@ pub struct Audit {
 
 pub struct Decoder {
     log: Log = Log {}, processed: u64 = 0, last: u64 = 0, remaining: u64 = 39, started: bool = false, event: u64 = 0,
+    cm_locked: u64 = 0, cm_last: receiver.State = .Search,
 }
 
 priv fn Decoder.preview(mut d: Decoder, s: Snapshot, v: std.json.DocNode) -> receiver.Epoch fails { receiver.Error } {
     let t = uint(v,"sample")?
     let e = receiver.Epoch { sample: t, total: s.extent, pvt_due: .Some(false) }
     let prn = s.item.config.prns[0]
-    while d.event < s.preview_events.len() && s.preview_events[d.event].sample <= t {
-        let event = s.preview_events[d.event]
-        d.log.segment[prn] = event.segment; e.events.push(event.clone()); d.event += 1
-    }
-    let state: receiver.State = match text(v,"state")? {
-        "PullIn" => .Trial, "Locked" => .Locked, "Weak" => .Weak, "Lost" => .Lost, "Searching" => .Search,
-        _ => fail .Archive("Unexpected CM diagnostic state"),
-    }
+    let state = cm_state(text(v,"state")?)?
+    d.cm_last = state
+    if state == .Locked { d.cm_locked += 1 }
     let hz = num(v,"doppler_hz")?
     let delay = uint(v,"delay_samples")?; let ratio = num(v,"ratio")?
     if t >= s.extent || t%204600 != delay || ratio < 0.0 { fail .Archive("Invalid CM code delay or ratio") }
+    while d.event < s.preview_events.len() {
+        let event = s.preview_events[d.event]
+        // Rune's first prompt searches three samples to either side of
+        // the detected origin. Keep both clocks even if the prompt is earlier.
+        let radius = if event.kind == .Acquired { 3u64 } else { 0u64 }
+        if event.sample > t+radius { break }
+        let retained = event.sample+radius >= t
+        if !retained && (d.started || s.preview_count <= 32768) { fail .Archive("Unmatched CM diagnostic event") }
+        let valid = match event.kind {
+            .Acquired => state is .Trial | .Weak, .Locked | .Recovered => state == .Locked,
+            .Loss => state == .Lost, .Rejected => state == .Search, _ => false,
+        }
+        if retained && !valid { fail .Archive("CM event disagrees with the tracking epoch") }
+        d.log.segment[prn] = event.segment; e.events.push(event.clone()); d.event += 1
+    }
     let read = measurement(t,t.to_f64(),0.0,hz)
     read.reported = .Some(receiver.Reported { cn0: false, taps: false, dll: false })
     read.code = delay.to_f64()/20.0; read.pll = num(v,"phase_error_rad")?/radio.TAU; read.lock = num(v,"coherence")?
@@ -66,7 +77,11 @@ pub fn Snapshot.replay(s: Snapshot, cancel: std.sync.Atomic<bool>, consume: |rec
     let result = Audit { id: s.item.id, family: c.family, version: s.version(), limited_integrity: limited, samples: s.item.samples,
         rate: c.rate, interval_ms: c.interval_ms, policy: c.policy, simulated: c.file == "rune://Demo" }
     if limited { result.warning = "GPS-L5 V01 has no payload checksums. Only shared fields, structure and the SQLite tail can be checked." }
+    if c.preview && s.preview_count == 0 { result.warning = "The CM search completed without a tracking candidate." }
     if c.preview && s.preview_count > 32768 { result.warning = "The CM diagnostic snapshot keeps only the final 32,768 tracking epochs." }
+    if c.preview && s.preview_event_count > 4096 {
+        result.warning = "${result.warning} Only the final 4,096 CM events were retained.".trim().clone()
+    }
     let d = Decoder {}
     s.walk(cancel) { raw,v,events =>
         let e = d.decode(s,v,events)?
@@ -78,8 +93,10 @@ pub fn Snapshot.replay(s: Snapshot, cancel: std.sync.Atomic<bool>, consume: |rec
         if e.candidates.choice() is .Some(f) { result.fixes += 1; result.used += f.count }
         consume(e,raw,events)?
     }?
-    if result.epochs == 0 || (c.family != .L1Ca && !c.preview && d.processed != s.item.samples) ||
-        (c.preview && std.num.min(s.preview_count,32768u64) != result.epochs) || (s.clocked && result.last != result.samples) {
+    if (!c.preview && result.epochs == 0) || (c.family != .L1Ca && !c.preview && d.processed != s.item.samples) ||
+        (c.preview && (std.num.min(s.preview_count,32768u64) != result.epochs || d.event != s.preview_events.len() ||
+        d.cm_last != s.preview_state || d.cm_locked > s.preview_locked || s.preview_locked-d.cm_locked > s.preview_count-result.epochs)) ||
+        (s.clocked && result.last != result.samples) {
         fail .Archive("Incomplete Rune recording")
     }
     if cancel.load(.Acquire) { fail .Cancelled }

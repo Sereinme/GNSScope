@@ -170,8 +170,8 @@ pub struct Replay {
     demonstration: Vec<receiver.Epoch> = [],
 }
 
-pub fn Replay.archived(r: Replay) -> bool { r.id > 0 && r.phase == .Complete }
-pub fn Run.archived(r: Run) -> bool { r.id > 0 && r.phase == .Complete }
+pub fn Replay.archived(r: Replay) -> bool { r.id > 0 && r.phase == .Complete && !r.marks.is_empty() }
+pub fn Run.archived(r: Run) -> bool { r.id > 0 && r.phase == .Complete && r.summary.epochs > 0 }
 
 pub fn Replay.nearest(r: Replay, sample: u64) -> u64 {
     let hi = r.marks.len()
@@ -410,7 +410,9 @@ priv fn walk_index(s: Store, run: Run, cancel: std.sync.Atomic<bool>, removing: 
     if removing && !tail.is_empty() { fail .Archive("Unrecognized data after the last index entry") }
     if closed && (!tail.is_empty() || count != run.summary.epochs || offset != stat.len ||
         offset != run.summary.bytes || last != run.summary.samples || last > run.summary.total || (!historical && last != run.summary.total)) { fail .Archive("Incomplete recording archive") }
-    if count == 0 { fail .Archive("No published epochs") }
+    if run.summary.history is .Some(h) && h.empty_cm.is_some() {
+        if !closed || !run.config.preview || !run.summary.empty_cm() { fail .Archive("Invalid empty CM archive") }
+    } else if count == 0 { fail .Archive("No published epochs") }
 }
 
 pub struct Writer {
@@ -464,7 +466,8 @@ pub fn Summary.observe(mut summary: Summary, m: Mark, total: u64) {
 }
 
 pub fn Writer.seal(w: Writer, records: std.os.Fd, index: std.os.Fd) needs { std.sys.Fs } fails { receiver.Error } {
-    if w.summary.total == 0 || w.summary.epochs == 0 || (w.summary.history.is_none() && w.summary.samples != w.summary.total) { fail .Archive("Incomplete receiver output") }
+    if w.summary.total == 0 || (w.summary.epochs == 0 && !w.summary.empty_cm()) ||
+        (w.summary.history.is_none() && w.summary.samples != w.summary.total) { fail .Archive("Incomplete receiver output") }
     std.sys.Fs.sync(records,.Stable) catch { _ => fail .Archive("Failed to flush epoch data") }
     std.sys.Fs.sync(index,.Stable) catch { _ => fail .Archive("Failed to flush the replay index") }
 }

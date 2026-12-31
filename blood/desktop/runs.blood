@@ -47,7 +47,7 @@ priv fn record_row(mut v: ui.View<Msg>, s: Desk, k: Ink, r: library.Run, width: 
         v.row("meta",ui.Box { h: fixed(20.0), gap: 5.0, align: .Center }) { mut v =>
             if id == s.baseline.id { label(mut v,"A · #$id",k.sky,11.0,ui.FACE_SEMIBOLD) }
             else { label(mut v,"#$id",k.faint,11.0) }
-            label(mut v,signal(r.config.family),k.muted,11.0,ui.FACE_MEDIUM)
+            label(mut v,short_signal(r.config),k.muted,11.0,ui.FACE_MEDIUM)
             if r.summary.history.is_some() && (width >= 238.0 || !r.simulated()) { label(mut v,"Rune",k.faint,11.0) }
             if r.simulated() { label(mut v,k.t("SIM","仿真"),k.amber,11.0) }
             if width >= 300.0 && !project.is_empty() { cell(mut v,"project",project,.Fill,k.sky,11.0) } else { v.space() }

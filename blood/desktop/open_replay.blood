@@ -25,6 +25,7 @@ pub fn IndexRead.new(s: Desk, run: library.Run) -> IndexRead {
 
 pub fn IndexRead.read(q: IndexRead, cancel: std.sync.Atomic<bool>) -> Analysis needs { std.sys.Fs } fails { receiver.Error } {
     let a = Analysis { file: q.store.replay_cancellable(q.run,cancel)?, follow: q.run.phase == .Running }
+    if a.length() == 0 { return move a }
     let first = 0u64
     while first < a.length() {
         if cancel.load(.Acquire) { fail .Cancelled }
@@ -34,6 +35,12 @@ pub fn IndexRead.read(q: IndexRead, cancel: std.sync.Atomic<bool>) -> Analysis n
     }
     if cancel.load(.Acquire) { fail .Cancelled }
     a.location = restore_location(q.checkpoint,a.last())
+    // Rune CM has no C/N₀ series. Start on the recorded diagnostics once,
+    // then respect the user's saved page and metric.
+    if q.checkpoint.is_none() && q.run.config.preview && q.run.summary.history.is_some() {
+        a.location.panes.left.page = .Navigation
+        a.location.panes.left.metric = .Frequency
+    }
     a.location.check_index(a.file.marks)
     a.seek(a.location.epoch)?
     move a

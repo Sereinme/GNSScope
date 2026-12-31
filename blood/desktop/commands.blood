@@ -80,6 +80,7 @@ priv fn parse_input(a: [str]) -> receiver.Config needs { std.sys.Fs } fails { re
         receiver.Recording.read(cfg.file).apply(mut cfg)
         move cfg
     }
+    let interval_set = false
     let i = 3u64
     while i < a.len() {
         let k = a[i].clone()
@@ -107,7 +108,7 @@ priv fn parse_input(a: [str]) -> receiver.Config needs { std.sys.Fs } fails { re
                 c.recording_date = v.clone()
             },
             "--duration-ms" => c.duration_ms = std.num.parse_u64(v) catch { _ => fail .Invalid("Invalid duration") },
-            "--interval-ms" => c.interval_ms = std.num.parse_u64(v) ?? 0,
+            "--interval-ms" => { c.interval_ms = std.num.parse_u64(v) ?? 0; interval_set = true },
             "--width" => c.search_hz = std.num.parse_f64(v) ?? 0.0,
             "--step" => c.step_hz = std.num.parse_f64(v) ?? 0.0,
             "--dwell-ms" => c.dwell_ms = std.num.parse_u64(v) ?? 0,
@@ -126,6 +127,7 @@ priv fn parse_input(a: [str]) -> receiver.Config needs { std.sys.Fs } fails { re
             _ => fail .Invalid("Unknown option $k"),
         }
     }
+    if c.preview && !interval_set { c.interval_ms = 20 }
     if !c.automatic() { c.recording_time = .None }
     move c
 }
@@ -158,7 +160,7 @@ priv fn help() needs { std.sys.Stdio } fails { std.sys.IoError } {
         "  --serial  --serial-search  --serial-track",
         "  L1 C/A   --week N | --date YYYY-MM-DD  --sync-ms N  --nav FILE  --discover-nav",
         "           --env-nav  --position LAT,LON,H  --resolve-ms",
-        "  L2C      --preview (one CM channel)",
+        "  L2C      --preview (one CM channel, 20 ms output by default)",
         "  L5       --policy strict|research|l1_reference (default strict, other policies are research only)",
         "",
         "Manage runs and presets",

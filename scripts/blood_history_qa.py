@@ -568,7 +568,176 @@ class Checks:
                     c.execute('UPDATE analysis_runs SET snapshot=(SELECT snapshot FROM analysis_runs WHERE id=1) WHERE id=2')
             self.reject(db, 1)
 
+        self.cm_preview()
         self.missing_levels()
+
+    def cm_preview(self):
+        """Rune's Reacquired is a peak. Only a later Locked can confirm it."""
+        db = self.root/'cm.sqlite3'
+        source_schema(db)
+        cfg = compact(dict(signal='GPS-L2CM', prn=28, sample_rate_hz=10_230_000))
+        src = compact(dict(File=dict(path='offline.dat', format='Int8')))
+        period = 204_600
+        epochs, events = [], []
+        # Each trial starts with a refined prompt up to three samples
+        # either side of the peak. The last trial ends at EOF without lock.
+        for i, (state, kind, delta) in enumerate([
+                ('PullIn', 'Acquired', 3), ('PullIn', None, 0), ('Locked', 'Locked', 0),
+                ('Weak', None, 0), ('Lost', 'Lost', 0), ('PullIn', 'Reacquired', -2),
+                ('Weak', None, 0), ('Searching', 'TrialFailed', 0), ('PullIn', 'Reacquired', 2),
+                ('PullIn', None, 0), ('Locked', 'Locked', 0), ('Weak', None, 0),
+                ('Lost', 'Lost', 0), ('PullIn', 'Reacquired', 3)]):
+            t = (i + sum(i >= j for j in (5, 8, 13)))*period + 19
+            epochs.append(dict(sample=t, delay_samples=t % period, doppler_hz=-125.5,
+                               ratio=19.5, coherence=0.85, phase_error_rad=0.07, state=state))
+            if kind:
+                end = t - t % period + 2*period if delta else t + period + 3
+                events.append(dict(sample=t+delta, delay_samples=(t+delta) % period, kind=kind,
+                                   decision_sample_exclusive=end, doppler_hz=-125.5, ratio=37.0 if delta else 19.5))
+        total = events[-1]['decision_sample_exclusive']
+        cm = dict(signal='GPS-L2CM', prn=28, epoch_count=len(epochs), locked_epochs=2, candidates=4,
+                  losses=2, trial_failures=1, reacquisition_candidates=3, reacquisitions=1, state='PullIn',
+                  event_count=len(events), epochs=epochs, events=events)
+        empty = dict(cm, epoch_count=0, locked_epochs=0, candidates=0, losses=0, trial_failures=0,
+                     reacquisition_candidates=0, reacquisitions=0, state='Searching', event_count=0, epochs=[], events=[])
+        wrong = [*epochs[:-1], dict(epochs[-1], state='Locked')]
+        broken = [dict(cm, state='Locked'), dict(cm, locked_epochs=3), dict(cm, event_count=len(events)+1),
+                  dict(cm, reacquisition_candidates=2), dict(cm, losses=3), dict(cm, trial_failures=2),
+                  dict(cm, candidates=2**32), dict(cm, events=[events[0], events[2], events[1], *events[3:]]),
+                  dict(cm, events=[*events[:3], dict(events[3], kind='Acquired'), *events[4:]]),
+                  dict(cm, events=[dict(events[0], decision_sample_exclusive=total), *events[1:]]),
+                  dict(cm, epochs=[*epochs[:4], dict(epochs[4], coherence=1.01), *epochs[5:]])]
+        with db_session(db) as c:
+            for n, doc in enumerate((cm, dict(cm, epochs=wrong), dict(cm, epoch_count=len(epochs)-1, epochs=epochs[:-1]),
+                                     dict(cm, events=[*events[:-1], dict(events[-1], delay_samples=17)]), empty,
+                                     dict(empty, candidates=1), dict(empty, state='Locked'), *broken), 1):
+                snap = compact(dict(samples=total, epochs=[], scans=0, cm=doc))
+                c.execute('INSERT INTO analysis_runs VALUES(?,?,?,?,?,?,?)', (n, src, 'Complete', 13000+n, total, snap, cfg))
+        before = digest(db)
+        n = self.copy(db, 1, dict(epochs=len(epochs), fixes=0, ranges=0, pvt_epochs=0, interval_ms=20))
+        replay = list(records(self.db, n))
+        require([e['sample'] for e in replay] == [e['sample'] for e in epochs], 'CM tracking clock')
+        require(all(not e['pvt_due'] and e['rows'][0]['pilot'] is None and not e['symbols'] and
+                    not e['frames'] and not e['ranges'] for e in replay), 'CM produced navigation data')
+        rows = [x['event'] for x in map(json.loads, self.call('incidents', self.db, n, '--evidence').splitlines())]
+        require([r['row']['epoch'] for r in rows] == [0, 2, 4, 5, 7, 8, 10, 12, 13], 'CM candidate epoch')
+        require([r['incident'] for r in rows] == ['Started', 'Healthy', 'Confirmed', 'Detected', 'Trial',
+                                                  'Detected', 'Restored', 'Confirmed', 'Detected'], rows)
+        require(rows[2]['attempt'] == 3 and rows[2]['after'] is None and rows[4]['attempt'] == 5 and
+                rows[4]['after'] == 10 and rows[7]['attempt'] == 8 and rows[7]['after'] is None, rows)
+        path = self.root/'cm-events.csv'
+        self.call('export', self.db, n, 'events', path)
+        with path.open() as f:
+            exported = list(csv.DictReader(f))
+        require([r['kind'] for r in exported] == ['Acquired', 'Locked', 'Loss', 'Acquired', 'Rejected',
+                                                  'Acquired', 'Recovered', 'Loss', 'Acquired'], exported)
+        require([int(r['segment']) for r in exported] == [0, 0, 0, 1, 1, 1, 1, 1, 2], 'trial split a CM arc')
+        for row, raw in zip(exported, events, strict=True):
+            require(row['signal'] == row['component'] == 'GPS-L2CM' and row['detail'] == raw['kind'] and
+                    row['satellite'] == 'G28' and int(row['event_sample']) == raw['sample'] and
+                    all(float(row[k]) == raw[k] for k in ('decision_sample_exclusive','delay_samples','ratio','doppler_hz')),
+                    ('CM event identity', row, raw))
+        self.cm_render(n, 'cm-lock', 2)
+        path = self.root/'cm-observations.csv'
+        self.call('export', self.db, n, 'observations', path)
+        with path.open() as f:
+            for row, raw in zip(csv.DictReader(f), epochs, strict=True):
+                require(row['signal'] == 'GPS-L2CM' and row['range_status'] == 'Preview' and not row['cn0_dbhz'] and
+                        float(row['ratio']) == raw['ratio'] and int(row['sample']) == raw['sample'] and
+                        math.isclose(float(row['pll_cycles'])*math.tau, raw['phase_error_rad']), 'CM observations')
+        n = self.copy(db, 5, dict(epochs=0, fixes=0, ranges=0, pvt_epochs=0, last=0))
+        archive = Path(f'{self.db}.run-{n}')
+        require((archive/'records').stat().st_size == 0 and len((archive/'index').read_bytes().splitlines()) == 1,
+                'empty search must not invent tracking data')
+        require(not self.call('replay', self.db, n) and not self.call('incidents', self.db, n), 'empty CM replay')
+        self.call('replay', self.db, n, 0, bad=True)
+        self.call('compare', self.db, n, '-', '--ecef', '6378137,0,0', bad=True)
+        self.call('export', self.db, n, 'observations', self.root/'empty.csv')
+        require(len((self.root/'empty.csv').read_bytes().splitlines()) == 1, 'empty CM observations')
+        self.cm_render(n, 'cm-empty')
+        self.empty_integrity(n, archive)
+        self.call('delete', self.db, n)
+        require(not archive.exists(), 'empty CM copy still on disk')
+        for i in (2, 3, 4, *range(6, 8+len(broken))):
+            self.reject(db, i)
+        unchanged(db, before)
+        self.cm_tail(cfg, src, cm)
+
+    def cm_render(self, run, name, epoch=None):
+        for lang, theme, w, h in [('zh', 'dark', 540, 520), ('en', 'light', 1568, 900)]:
+            file = self.root/f'{name}-{lang}.png'
+            extra = ('G28', '--epoch', epoch) if epoch is not None else ()
+            self.call('render', self.db, file, run, 'navigation', w, h, lang, theme, *extra)
+            blob = file.read_bytes()
+            require(blob[:8] == b'\x89PNG\r\n\x1a\n' and struct.unpack('>II', blob[16:24]) == (w,h), 'CM screenshot')
+
+    def empty_integrity(self, run, archive):
+        # Only mutate temporary, independently imported data. Restore every
+        # field before testing the next one and verify the original copy again.
+        for name in ('records', 'index'):
+            file = archive/name
+            raw = file.read_bytes()
+            file.write_bytes(raw + b'x')
+            self.call('verify', self.db, run, bad=True)
+            file.write_bytes(raw)
+        with db_session(self.db) as c:
+            saved = c.execute('SELECT result FROM jobs WHERE id=?', (run,)).fetchone()[0]
+        for group, field, value in [('history', 'empty_cm', None), ('history', 'empty_cm', False),
+                                    ('history', 'version', 2), ('history', 'samples', 3), ('history', 'pvt_epochs', 1),
+                                    ('history', 'simulated', True), (None, 'fixes', 1), (None, 'frames', 1),
+                                    (None, 'first', 0), (None, 'total', 0), (None, 'ranges', 1), (None, 'used', 1)]:
+            obj = json.loads(saved)
+            (obj[group] if group else obj)[field] = value
+            with db_session(self.db) as c:
+                c.execute('UPDATE jobs SET result=? WHERE id=?', (compact(obj), run))
+            self.call('verify', self.db, run, bad=True)
+        with db_session(self.db) as c:
+            c.execute('UPDATE jobs SET result=? WHERE id=?', (saved, run))
+        self.call('verify', self.db, run)
+
+    def cm_tail(self, cfg, src, cm):
+        # One independently capped event ring starts on the second lock with
+        # its candidate already evicted. The epoch ring still has both arcs.
+        period = 204_600
+        db = self.root/'cm-tail.sqlite3'
+        source_schema(db)
+        epochs, events = [], []
+        def append(state, kind):
+            t = (len(epochs)+len(events))*period + 19
+            epochs.append(dict(cm['epochs'][0], state=state, sample=t))
+            if kind:
+                events.append(dict(cm['events'][0], kind=kind, sample=t, delay_samples=t % period, decision_sample_exclusive=t+period+3,
+                                   ratio=37.0 if kind.endswith('cquired') else 19.5))
+        for label in ('Acquired', 'Reacquired'):
+            for state, kind in [('PullIn', label), ('PullIn', None), ('Locked', 'Locked'), ('Weak', None), ('Lost', 'Lost')]:
+                append(state, kind)
+        for _ in range(2047):
+            append('Weak', 'Reacquired')
+            append('Searching', 'TrialFailed')
+        require(len(events)==4100 and events[-4096]['kind']=='Locked', 'event fixture boundary')
+        suffix = dict(cm, state='Searching', epoch_count=len(epochs), epochs=epochs, event_count=len(events),
+                      events=events[-4096:], candidates=2049, reacquisition_candidates=2048, trial_failures=2047)
+        # Conversely, when epochs roll off before events, retain the original
+        # event samples and disclose the missing part of the tracking history.
+        trail = [dict(cm['epochs'][2], sample=i*period+19) for i in range(3,32771)]
+        long = dict(cm, state='Locked', epoch_count=32771, locked_epochs=32769, epochs=trail, event_count=2,
+                    events=cm['events'][:2], candidates=1, losses=0, reacquisitions=0, reacquisition_candidates=0, trial_failures=0)
+        with db_session(db) as c:
+            for n, doc in enumerate((suffix, long, dict(suffix, event_count=4101), dict(long, locked_epochs=32767)), 1):
+                total = doc['epochs'][-1]['sample']+period+3
+                raw = compact(dict(samples=total, epochs=[], scans=0, cm=doc))
+                c.execute('INSERT INTO analysis_runs VALUES(?,?,?,?,?,?,?)', (n, src, 'Complete', 15000+n, total, raw, cfg))
+        before = digest(db)
+        n = self.copy(db, 1, dict(epochs=len(epochs)))
+        rows = [x for e in records(self.db, n) for x in e['events']]
+        require(len(rows)==4096 and rows[0]['kind']=='Recovered' and rows[0]['segment']==rows[1]['segment']==1 and
+                rows[-1]['segment']==2 and all(x['sample']==y['sample'] for x,y in zip(rows,suffix['events'],strict=True)),
+                'lost CM trial history at event boundary')
+        audit = json.loads(self.call('rune-verify', db, 2))
+        require(audit['epochs']==32768 and '32,768' in audit['warning'], 'CM epoch ring boundary')
+        for i in (3, 4):
+            self.reject(db, i)
+        unchanged(db, before)
 
     def missing_levels(self):
         first, gap, rest = ('42', '42', '0'), (None, 'NaN', '0'), ('38', '38', '0')
@@ -617,6 +786,14 @@ class Checks:
             evidence = None
             if entry['config']['family'] == 'L1Ca':
                 evidence = check_incidents(original, self.call('incidents', self.db, run, '--evidence'))
+            if entry['config']['preview']:
+                events = [x['event'] for x in map(json.loads, self.call('incidents', self.db, run).splitlines())]
+                evidence = Counter(x['incident'] for x in events)
+                require(len(events) == len(section['events']), 'CM event count')
+                for raw, item in zip(section['events'], events, strict=True):
+                    require(item['sample'] == raw['sample'] and item['prn'] == section['prn'], 'CM source event')
+                    if raw['kind'] == 'Reacquired':
+                        require(item['incident'] == 'Detected' and item['kind'] == 'Acquired', 'premature CM lock')
             if 'archive_id' in section:
                 self.original(db, n)
                 original = (json.loads(data) for _,data in payload(Path(f"{db}.l5-{section['archive_id']}")/'epochs/records'))
@@ -656,6 +833,14 @@ class Checks:
                             require(new['recorded_pvt'][candidate['kind'].lower()] == candidate['status'], 'candidate reason')
                 else:
                     fix = raw.get('position', raw.get('solution'))
+                if entry['config']['preview']:
+                    row, = new['rows']
+                    read = row['data']['reading']
+                    require(not new['pvt_due'] and not row['pilot'] and row['status'] == 'Preview' and
+                            row['recorded']['channel'] == raw['state'] and row['recorded']['ratio'] == raw['ratio'] and
+                            read['origin'] == raw['sample'] and math.isclose(read['code']*20, raw['delay_samples']) and
+                            read['lock'] == raw['coherence'] and read['hz'] == raw['doppler_hz'] and
+                            math.isclose(read['pll']*math.tau, raw['phase_error_rad']), 'CM diagnostics')
                 if entry['config']['family'] == 'L5':
                     due = fix is not None or raw['status'] == 'rejected'
                     require(new['pvt_due'] == due, 'L5 PVT status')
@@ -694,7 +879,8 @@ class Checks:
                     for frame in csv.DictReader(f):
                         require(len(frame['bits']) == 300 and not any(frame[k] for k in
                                 ('corrected','inverted','page','decision_sample_exclusive')), 'L5 frame fields')
-            print(json.dumps(dict(signal=entry['config']['family'], id=n, epochs=count, fixes=fixes, ranges=ranges,
+            signal = 'GPS-L2CM' if entry['config']['preview'] else entry['config']['family']
+            print(json.dumps(dict(signal=signal, id=n, epochs=count, fixes=fixes, ranges=ranges,
                                   incidents=evidence)), flush=True)
         unchanged(db, before)
 
@@ -720,7 +906,7 @@ def main():
     cases = args.rune
     missing = [str(p) for p in [args.binary, *(db for db, _ in cases)] if not p.is_file()]
     if args.plan:
-        print(json.dumps(dict(generated=['legacy', 'v01','v02','v03'], databases=len(cases), missing=missing)))
+        print(json.dumps(dict(generated=['legacy', 'cm', 'v01','v02','v03'], databases=len(cases), missing=missing)))
         return
     require(not missing, missing)
     qa = ROOT/'target/qa'

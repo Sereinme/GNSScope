@@ -57,7 +57,7 @@ priv fn csv_prefix(h: Header, i: u64) -> str {
     let c = h.curves[i]; let source = h.sources[c.run]
     let constellation = if source.settings.family == .B1I { "BDS" } else { "GPS" }
     let origin = match source.declared_origin { .Synthetic => "simulated", .Recorded => "recorded", .Unknown => "file_unverified" }
-    "${source.id},$constellation,${source.settings.family.id()},$origin,${library.policy(source.settings.policy)},${source.research_only}"
+    "${source.id},$constellation,${source.settings.signal_id()},$origin,${library.policy(source.settings.policy)},${source.research_only}"
 }
 
 priv fn csv_line(h: Header, i: u64, row: Row, prefix: str) -> str {

@@ -189,13 +189,14 @@ pub fn inspector(mut v: ui.View<Msg>, s: Desk, k: Ink, r: library.Run, width: f3
                 cap(mut v,k,if r.id == library.PREVIEW { k.t("PREVIEW SETTINGS","预览参数") } else { k.t("SAVED SETTINGS","已保存的参数") })
                 if r.config.example is .Some(example) { label(mut v,example_name(example,k.zh),k.amber,12.0) }
                 for group in [Section.Input,.Search,.Tracking,.Position,.Diagnostics] {
+                    if r.config.preview && group == .Position { continue }
                     let title = section_name(k,group)
                     v.col(title,ui.Box { gap: 5.0 }) { mut v =>
                         label(mut v,title,k.accent,13.0,ui.FACE_MEDIUM)
                         if group == .Position { week_view(mut v,k,s.saved,false) }
                         for field in s.saved.fields {
                             if group != field.section || !s.saved.visible(field) { continue }
-                            let t = k.t(field.en,field.zh)
+                            let t = s.saved.field_title(k,field)
                             let value = if field.value.is_empty() { "—" } else { field.value.clone() }
                             if field.kind == .Switch { value = if field.value == "true" { k.t("On","开启") } else { k.t("Off","关闭") } }
                             if field.kind == .Path || value.len() > 16 || t.len() > 24 {
@@ -207,21 +208,25 @@ pub fn inspector(mut v: ui.View<Msg>, s: Desk, k: Ink, r: library.Run, width: f3
             } else {
                 let a = s.analysis
                 let run = if r.id == library.PREVIEW { k.t("Preview  ·  GPS-L1CA","预览  ·  GPS-L1CA") }
-                    else { "${k.t("Run","任务")}  #${r.id}  ·  ${r.config.family.id()}" }
+                    else { "${k.t("Run","任务")}  #${r.id}  ·  ${r.config.signal_id()}" }
                 if disclosure(mut v,k,s,.Run,run,a.length() > 0) {
                     pair(mut v,k,k.t("State","状态"),phase_name(k,r.phase),true)
                     pair(mut v,k,k.t("Sampling","采样率"),"${fmt(r.config.rate.to_f64()/1e6,3)} Msps")
                     pair(mut v,k,k.t("Epochs","历元数"),"${r.summary.epochs}")
                     if r.summary.history is .Some(h) {
                         pair(mut v,k,k.t("Original run","原始任务"),"Rune #${h.id}")
-                        pair(mut v,k,k.t("PVT epochs","定位历元"),"${h.pvt_epochs}")
+                        if !r.config.preview { pair(mut v,k,k.t("PVT epochs","定位历元"),"${h.pvt_epochs}") }
                         if h.version > 0 { pair(mut v,k,"L5", "V0${h.version}") }
                         if h.version == 1 { label(mut v,k.t("V01 has no payload checksums","V01 缺少载荷校验和"),k.amber,12.0) }
                     }
                     if r.simulated() { label(mut v,k.t("Simulated data","仿真数据"),k.amber,12.0) }
-                    let payloads = if r.summary.history is .Some(h) && h.version == 0 { k.t("Not saved","未保存") } else { "${r.summary.frames}" }
-                    pair(mut v,k,k.t("Raw frames","原始帧数"),payloads)
-                    pair(mut v,k,k.t("First fix","首次定位"),if r.summary.first is .Some(at) { "${fmt(at.to_f64()/s.rate(),3)} s" } else { "—" })
+                    if r.config.preview {
+                        pair(mut v,k,k.t("Input samples","输入采样数"),"${r.summary.total}")
+                    } else {
+                        let payloads = if r.summary.history is .Some(h) && h.version == 0 { k.t("Not saved","未保存") } else { "${r.summary.frames}" }
+                        pair(mut v,k,k.t("Raw frames","原始帧数"),payloads)
+                        pair(mut v,k,k.t("First fix","首次定位"),if r.summary.first is .Some(at) { "${fmt(at.to_f64()/s.rate(),3)} s" } else { "—" })
+                    }
                 }
                 if r.config.family == .L5 { pair(mut v,k,k.t("Health policy","健康策略"),library.policy(r.config.policy),true) }
                 if a.length() == 0 { return }
@@ -263,8 +268,10 @@ priv fn inspect_epoch(mut v: ui.View<Msg>, k: Ink, run: library.Run, e: receiver
     let selection = if e.candidates.selected is .Some(candidate) { candidate_name(k,candidate) }
         else if e.held_fix.is_some() { "${k.t("Last fix","上次定位")} · ${show_val(e.held_age_ms)} ms" }
         else if e.pvt_due == .Some(false) { k.t("Tracking only","仅跟踪") } else { k.t("No fix","未定位") }
-    line(mut v,k,"solution-rule")
-    if disclosure(mut v,k,s,.Solution,"PVT  ·  $selection",true) { inspect_solution(mut v,k,e) }
+    if !run.config.preview {
+        line(mut v,k,"solution-rule")
+        if disclosure(mut v,k,s,.Solution,"PVT  ·  $selection",true) { inspect_solution(mut v,k,e) }
+    }
     let prn = a.inspected_prn()
     if prn > 0 {
         let state = if e.row(prn) is .Some(i) { state_name(k,e.rows[i].state()) } else { k.t("No sample","未记录") }
@@ -274,7 +281,9 @@ priv fn inspect_epoch(mut v: ui.View<Msg>, k: Ink, run: library.Run, e: receiver
     if !e.events.is_empty() {
         line(mut v,k,"event-rule")
         if disclosure(mut v,k,s,.Events,"${k.t("Epoch events","历元事件")}  ·  ${e.events.len()}") {
-            for slot in 0..e.events.len() {
+            let start = if run.config.preview && e.events.len() > 8 { e.events.len()-8 } else { 0u64 }
+            if start > 0 { button(mut v,k,"all-events",k.t("Open full event log","查看全部事件"),.OpenLog,.Normal,.Fill) }
+            for slot in start..e.events.len() {
                 let row = EventRow { epoch: at, slot }
                 let .Some(event) = a.events.get(row) else { continue }
                 let tag = if event.prn > 0 { run.config.family.sv(event.prn) } else { "PVT" }
@@ -326,6 +335,7 @@ priv fn inspect_satellite(mut v: ui.View<Msg>, k: Ink, run: library.Run, e: rece
     if e.row(prn) is .Some(i) {
         let row = e.rows[i]
         pair(mut v,k,library.component(row.data.key.part),state_name(k,row.data.state))
+        if run.config.preview { cm_prompt(mut v,k,row); return }
         if row.pilot is .Some(p) { pair(mut v,k,library.component(p.key.part),state_name(k,p.state)) }
         let (part,_) = row.tracking_key()
         measurements(mut v,k,a,prn,.Some(part),run.config.rate.to_f64())

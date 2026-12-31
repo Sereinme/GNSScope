@@ -65,7 +65,7 @@ pub fn history_picker(mut v: ui.View<Msg>, s: Desk, k: Ink) {
     for j in 0..cat.entries.len() {
         let r = cat.entries[j]
         let id = r.id
-        let tag = if r.config.preview { "GPS-L2CM" } else { r.config.family.id() }
+        let tag = r.config.signal_id()
         let name = std.path.file_name_in(std.path.host_flavor(),r.config.file) ?? "—"
         v.col("record-$id",ui.Box { gap: 5.0 }) { mut v =>
             line(mut v,k,"divider")

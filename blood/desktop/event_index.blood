@@ -18,7 +18,7 @@ pub struct Logged {
 @derive(Copy, Eq)
 priv struct Continuity {
     last: Option<u64> = .None, pending: Option<u64> = .None, trial: bool = false,
-    lock_event: Option<u64> = .None,
+    lock_event: Option<u64> = .None, interrupted: bool = false,
 }
 
 // One sparse index serves live updates and closed replays. Keep the two
@@ -88,9 +88,11 @@ priv fn EventIndex.transition(mut log: EventIndex, e: library.Stamp, slot: u64, 
         else if (std.num.parse_f64(payload) ?? std.f64.NAN).is_finite() { item.incident = .Detected; item.kind = .Acquired }
         else { item.incident = .UnknownAttempt; item.kind = .Search }
     } else if e.kind == .Acquired && e.detail is .Some(line) {
-        // An acquisition result by itself says nothing about the channel.
-        if !line.starts_with("TRK ") { log.entries.push(item); return }
-        item.incident = .Started
+        // The CM preview starts a trial at every accepted peak. Rune C/A
+        // ACQ results alone do not start a channel.
+        if line == "Reacquired" { item.incident = .Detected }
+        else if line == "Acquired" || line.starts_with("TRK ") { item.incident = .Started }
+        else { log.entries.push(item); return }
     } else if e.kind == .Search { item.incident = .Searching }
     else if e.kind == .Acquired && c.pending.is_some() { item.incident = .Detected }
     match item.kind {
@@ -99,15 +101,16 @@ priv fn EventIndex.transition(mut log: EventIndex, e: library.Stamp, slot: u64, 
             else if c.last.is_some() { item.incident = .Confirmed; item.before = c.last }
             else if c.trial && e.detail.is_some() { item.incident = .Trial }
             else { item.incident = .Unconfirmed }
-            if item.incident == .Confirmed || (c.pending is .Some(j) && log.entries[j].incident == .Confirmed) {
-                log.boundary(i,item.incident)
-            }
-            c = Continuity { pending: .Some(n) }
+            // A rejected trial ends one attempt. A confirmed loss remains
+            // open on the timeline until a later snapshot verifies lock.
+            let interrupted = item.incident == .Confirmed || (item.kind == .Rejected && c.interrupted)
+            if item.incident == .Confirmed || (c.interrupted && !interrupted) { log.boundary(i,item.incident) }
+            c = Continuity { pending: .Some(n), interrupted }
         },
         .Acquired | .Search => {
             if c.pending is .Some(j) && log.entries[j].attempt.is_none() { log.entries[j].attempt = .Some(n) }
             c.last = .None; c.lock_event = .None
-            c.trial = item.kind == .Acquired && (item.incident != .Detected || e.detail.is_none())
+            c.trial = item.kind == .Acquired && (item.incident != .Detected || e.kind == .Acquired)
         },
         .Locked | .Recovered => {
             if e.detail.is_some() { item.incident = .Unverified }
@@ -125,13 +128,36 @@ priv fn EventIndex.confirm(mut log: EventIndex, i: u64) {
     let restored = false
     if c.pending is .Some(j) {
         log.entries[j].after = .Some(log.epochs)
-        restored = log.entries[j].incident == .Confirmed
+        restored = c.interrupted
         if restored { log.boundary(i,.Restored) }
     }
     if c.lock_event is .Some(j) && log.entries[j].row.epoch == log.epochs {
         log.entries[j].incident = if restored { .Restored } else { .Healthy }
     }
     log.tracks[i] = Continuity { last: .Some(log.epochs) }
+}
+
+test "CM rejections leave a confirmed gap open until a tracked lock follows the next candidate" {
+    let key = radio.Key { part: .Cm, prn: 28 }
+    let bit = 1u64<<28
+    let marks: Vec<library.Mark> = []
+    let labels = ["Locked","Lost","Reacquired","TrialFailed","Reacquired","Locked"]
+    let kinds: [receiver.Kind; 6] = [.Locked,.Loss,.Acquired,.Rejected,.Acquired,.Recovered]
+    let states: [receiver.State; 6] = [.Locked,.Lost,.Trial,.Search,.Trial,.Locked]
+    for j in 0..6u64 {
+        let e = receiver.Epoch { sample: j+1, total: 6 }
+        e.rows.push(receiver.Row { prn: 28, data: receiver.Component { key, state: states[j] } })
+        e.events.push(receiver.Event { sample: e.sample, kind: kinds[j], key: .Some(key), detail: .Some(labels[j].clone()) })
+        marks.push(library.mark(e))
+    }
+    let log = EventIndex {}; log.extend(marks[0..5])
+    assert log.entries[1].attempt == .Some(2) && log.entries[1].after.is_none()
+    assert log.entries[2].incident == .Detected && log.entries[4].incident == .Detected
+    assert log.entries[3].incident == .Trial && log.entries[3].attempt == .Some(4)
+    for i in 1..5u64 { assert log.locks(i).data.pending == bit && log.locks(i).data.restored == 0 }
+    log.extend(marks[5..])
+    assert log.entries[3].after == .Some(5) && log.entries[5].incident == .Restored
+    assert log.locks(5).data == Interrupt { restored: bit }
 }
 
 priv fn EventIndex.snapshot(mut log: EventIndex, b: library.LockBits, start: u64, last: u64 = 32) {
@@ -153,6 +179,15 @@ pub fn EventIndex.extend(mut log: EventIndex, marks: [library.Mark]) {
             for j in 0..list.len() {
                 let pilot = m.channels is .Some(ch) && next < ch.pilot_events.len() && ch.pilot_events[next] == j
                 if pilot { next += 1 }
+                // The Rune CM event ring can extend further back than its
+                // prompt ring. Never use the first surviving prompt to verify
+                // a different lock from an earlier, evicted epoch.
+                let ev = list[j]
+                if log.epochs == 0 && ev.detail == .Some("Locked") && ev.sample < m.sample {
+                    log.entries.push(Logged { row: EventRow { epoch: 0, slot: j }, kind: ev.kind,
+                        sample: ev.sample, prn: ev.prn, incident: .Unverified })
+                    continue
+                }
                 log.transition(list[j],j,pilot)
             }
         }
@@ -179,6 +214,20 @@ pub fn EventIndex.extend(mut log: EventIndex, marks: [library.Mark]) {
         }
         log.epochs += 1
     }
+}
+
+test "a retained CM event cannot borrow a later prompt to establish its original lock" {
+    let key = radio.Key { prn: 28, part: .Cm }
+    let e = receiver.Epoch { sample: 613800, total: 818400 }
+    e.rows.push(receiver.Row { prn: 28, data: receiver.Component { key, state: .Locked } })
+    e.events.push(receiver.Event { sample: 409200, key: .Some(key), kind: .Locked, detail: .Some("Locked") })
+    let log = EventIndex {}
+    log.extend([library.mark(e)])
+    assert log.entries[0].incident == .Unverified
+    e.events[0].sample = e.sample
+    let current = EventIndex {}
+    current.extend([library.mark(e)])
+    assert current.entries[0].incident == .Healthy
 }
 
 test "a missing measurement can confirm a lock but a later untracked snapshot ends it" {

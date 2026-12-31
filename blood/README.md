@@ -73,10 +73,15 @@ Enter the sampling rate in **Hz**, divisible by 1,000, and the signed intermedia
 | `L1CA` | 1.023–80 | 1,000 ms | In Position, set a recording date or full GPS reference week if automatic time is unavailable. |
 | `L1C` | 4.092–40 | 200 ms | Tracking L1CD and L1CP can produce at most one range per satellite. |
 | `L2C` | 2.5–32 | 200 ms | Use CM/CL for positioning. The `--preview` diagnostic needs one PRN, zero IF and 10.23 Msps Int8 I/Q. |
+| `L2C --preview` | 10.23 | 20 ms | `GPS-L2CM` reports one satellite's search and tracking. The recording can be unpacked or in the supported `.LS4` format. |
 | `L5` | 22–80 | 200 ms | Keep `strict` for normal use. `research` and `l1_reference` are for offline research only. |
 | `B1I` | 4.092–40 | 200 ms | Select BeiDou PRNs C01–C63. D1 and D2 have separate decoding paths. |
 
-Leave **PRNs** blank or omit `--prns` to search the full constellation. To select satellites, use a comma-separated list such as `G03,16,G28` or `C01,C06`. The prefix is optional and case-insensitive. GPS accepts G01–G32 and BeiDou accepts C01–C63. A duplicate, an out-of-range number or a prefix from the other constellation stops the request before it reaches the queue.
+For positioning, leave **PRNs** blank or omit `--prns` to search the full constellation. To select satellites, use a comma-separated list such as `G03,16,G28` or `C01,C06`. The prefix is optional and case-insensitive. GPS accepts G01–G32 and BeiDou accepts C01–C63. A duplicate, an out-of-range number or a prefix from the other constellation stops the request before it reaches the queue.
+
+To inspect CM tracking, select **L2C**, enable **CM diagnostic only** and enter a single PRN. The CLI equivalent is `target/gnsscope-blood --run cm.sqlite3 L2C recording.dat --preview --prns G28`. Open **Navigation** for the prompt and event times, Doppler and phase error. This mode omits CL, CNAV, ranging and position. Turn the switch off to run `GPS-L2C` positioning.
+
+An event's `event_sample` gives the code origin, or the start of the scan for a search. `decision_sample_exclusive` identifies the first sample outside the required input. A peak starts a trial. A later confirmed lock establishes recovery. The last short publication may show the same integration twice. Count unique prompt origins when comparing with a tracking reference.
 
 For GPS L1 C/A, `--date YYYY-MM-DD` or `--week N` expands the broadcast week. Automatic dating can use a UTC stamp in the recording metadata or one adjacent RINEX file with matching broadcast data. A conflicting week can leave position and seconds of week available without resolved UTC.
 
@@ -136,6 +141,8 @@ File time is the default. `--gps` selects GPS time. For a fixed position use `--
 The HTML is readable offline. Recalculation needs the archived runs and, for a moving reference, the original CSV as the last argument. It checks the record and reference digests and requires byte-identical HTML. Reports contain recording names, settings and coordinates. Review them before sharing.
 
 ## History and backup
+
+Imported Rune CM histories open on **Navigation** because Rune saved Doppler and phase without C/N₀. Later visits restore the saved view. Rune retained up to 32,768 prompts and 4,096 events. The page flags incomplete history. A finished search with no candidate remains a completed task with an empty observation table and no selectable epoch. The original event names are available in the events CSV under `detail`.
 
 **Keep the closed database with every adjacent `<database>.run-<id>/` folder.** Each folder contains `records` and `index`. Keep original IQ, INI, navigation and truth files separately for reprocessing. On macOS the default is `~/Library/Application Support/GNSScope/blood-runs.sqlite3`. On other platforms the app uses `GNSScope/blood-runs.sqlite3` in the system state directory. Set `GNSSCOPE_BLOOD_LIBRARY` to a full database path or pass `--ui DB` for an isolated library.
 

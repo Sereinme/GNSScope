@@ -118,7 +118,7 @@ priv fn study_document(r: analysis.Report, m: analysis.Metric, style: analysis.S
         let suffix = if run.id == p.base && !r.results.independent && r.results.paired { analysis.local(zh," (base)"," (基线)") } else { "" }
         let tag = if run.settings.family == .L2C && m is .Locked | .Cn0 | .Residual {
             match p.locks { .Data => "L2C CM", .Both => "L2C CM+CL", .Pilot => "L2C CL" }
-        } else if run.settings.family == .L5 { "L5 ${library.policy(run.settings.policy)}" } else { run.settings.family.id() }
+        } else if run.settings.family == .L5 { "L5 ${library.policy(run.settings.policy)}" } else { run.settings.signal_id() }
         let sim = if run.declared_origin == .Synthetic { analysis.local(zh," (sim)"," (仿真)") } else { "" }
         h.curves.push(Curve { run: i, label: "#${run.id} $tag$suffix$sim" })
     }

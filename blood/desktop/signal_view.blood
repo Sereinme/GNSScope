@@ -122,7 +122,7 @@ pub fn signal_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side:
     if e.rms_dbfs is .Some(rms) { pair(mut v,k,k.t("Input RMS","输入均方根"),"${fmt(rms,3)} dBFS") }
     if e.iq is .Some(iq) { iq_view(mut v,k,iq,w) }
     line(mut v,k,"input-rule")
-    heading(mut v,k,k.t("Input","输入参数"),run.config.family.id())
+    heading(mut v,k,k.t("Input","输入参数"),run.config.signal_id())
     if run.config.example is .Some(sample) { pair(mut v,k,k.t("Simulation","仿真"),example_name(sample,k.zh)) }
     else { pair(mut v,k,k.t("Input file","录制文件"),run.config.file) }
     pair(mut v,k,k.t("Sample layout","采样格式"),library.name(run.config.layout))
