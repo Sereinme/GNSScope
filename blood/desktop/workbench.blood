@@ -94,7 +94,10 @@ priv fn footer(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
             let status = if e.gps is .Some(g) { g.utc() } else { s.t("No absolute time","无绝对时间") }
             cell(mut v,"status","$at / ${s.analysis.length()}    ·    ${e.sample} ${k.t("samples","采样")}    ·    $status",.Fill,k.muted,11.5)
         } else { v.space() }
-        if s.saving { label(mut v,k.t("Exporting…","导出中…"),k.accent,11.5) }
+        if s.saving {
+            label(mut v,if s.studying { k.t("Comparing…","对比中…") } else { k.t("Exporting…","导出中…") },k.accent,11.5)
+            button(mut v,k,"stop-export",k.t("Cancel","取消"),.StopExport,.Quiet,.Hug,24.0,11.5)
+        }
         if width > 760.0 { label(mut v,"Blood  ·  0.8.9",k.faint,11.0,ui.FACE_MEDIUM) }
     }
 }

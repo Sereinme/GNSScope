@@ -154,7 +154,7 @@ priv fn decode_run(rows: bsqlite.RowSet, j: u64) -> Run fails { receiver.Error }
 }
 
 pub fn Store.runs(s: Store) -> Vec<Run> needs { std.sys.Fs } fails { receiver.Error } {
-    let db = open(s)?
+    let db = bsqlite.Database.open(s.path) catch { e => fail failure(e) }
     defer db.close()
     let rows = query(mut db,"SELECT id,started,config,phase,priority,result FROM jobs ORDER BY id DESC",[])?
     let records: Vec<Run> = []

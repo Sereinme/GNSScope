@@ -9,7 +9,8 @@ pub enum Msg {
     SavePreset, LoadPreset(u64), SaveLayout, LoadLayout(u64), Export(library.Table), Reveal,
     Page(u64,Page), Satellite(u64,u64), Side(u64), Split, Back, Forward, Seek(u64), Step(i64),
     Play, Speed, Follow, Reference, Pin, Zoom(bool), Fit, Events, EventFilter(Option<receiver.Kind>),
-    NextEvent(bool), Locate(u64,u64), Compare(i64), Metric(u64,Chart), Isolate(u64), Trace(u64,u64), Surface(u64),
+    NextEvent(bool), Locate(u64,u64), Experiment(Edit), Calculate, Publish(str), StopExport,
+    Metric(u64,Chart), Isolate(u64), Trace(u64,u64), Surface(u64),
     Scan(u64,bool), Matrix(u64,u64), Hold, ResetPeak, Point(Hover,bool), Leave, Anchor(u64,bool), ClearAnchors(u64), SpectrumZoom(u64,i64),
 }
 
@@ -236,7 +237,10 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
         .Motion => { s.prefs.reduced = !s.prefs.reduced; s.persist()? },
         .Restore => { s.prefs.resume = !s.prefs.resume; s.persist()? },
         .Filter(f) => s.filter = f, .Query(q) => s.query = move q, .Project(p) => s.project = move p,
-        .Show(p) => { s.panel = p; s.entry = ""; s.note = ""; s.command = "" },
+        .Show(p) => {
+            s.panel = p; s.entry = ""; s.note = ""; s.command = ""
+            if p == .Compare && s.experiment.selection.ids.is_empty() && s.analysis.file.phase == .Complete { s.experiment.toggle(s.selected)? }
+        },
         .Command(q) => s.command = move q, .Execute => s.run_command()?,
         .Entry(t) => s.entry = move t, .Group(t) => s.group = move t, .Note(t) => s.note = move t,
         .Record(id) => s.record_panel(id),
@@ -321,10 +325,7 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
         .EventFilter(kind) => s.analysis.event_kind = kind,
         .NextEvent(forward) => s.analysis.event(forward)?,
         .Locate(index,prn) => { s.panel = .Closed; s.analysis.jump(index)?; if prn != 0 { s.analysis.choose(side,prn) } },
-        .Compare(id) => if s.index(id) is .Some(i) {
-            s.analysis.compare = .Some(s.store.replay(s.runs[i])?)
-            s.navigate(side,.Compare)?
-        },
+        .Experiment(edit) => s.change_experiment(move edit)?,
         .Metric(i,metric) => { let p = s.analysis.location.panes.at(i); p.metric = metric; s.analysis.location.panes.set(i,p) },
         .Isolate(i) => { let p = s.analysis.location.panes.at(i); p.single = !p.single; s.analysis.location.panes.set(i,p) },
         .Trace(i,prn) => { let p = s.analysis.location.panes.at(i); p.hidden ^= 1u64<<prn; s.analysis.location.panes.set(i,p) },
@@ -362,6 +363,6 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
             ui.desktop.reveal_file(s.runs[i].config.file) catch { _ => fail .Read("Cannot reveal the recording") }
         },
         .Pulse => { let rate = s.rate(); s.analysis.tick(std.sys.Clock.now(),rate)? },
-        .Quit | .ConfirmExit | .Confirm | .Pause | .Export(_) => (),
+        .Quit | .ConfirmExit | .Confirm | .Pause | .Export(_) | .Calculate | .Publish(_) | .StopExport => (),
     }
 }

@@ -54,37 +54,99 @@ priv fn values(peak: radio.Peak, cols: u64, rows: u64, maximum: f64) -> Vec<f32>
     move out
 }
 
-priv fn heatmap(mut v: ui.View<Msg>, k: Ink, peak: radio.Peak, max: f64, index: u64, side: u64, w: f32) {
+@derive(Copy, Eq)
+pub struct Texture { run: i64 = 0, epoch: u64 = 0, peak: u64 = 0, handle: u32 = 0, best: u64 = 0 }
+
+priv fn Texture.matches(t: Texture, a: Analysis, side: u64, index: u64) -> bool {
+    t.run == a.file.id && t.peak == index && a.scans[side].epoch == .Some(t.epoch)
+}
+
+priv fn matrix_ok(peak: radio.Peak) -> bool {
+    peak.rows >= 2 && peak.columns >= 2 && peak.columns <= 4096 && peak.rows <= 65536 && peak.columns*peak.rows == peak.grid.len()
+}
+
+// Two image slots belong to the window for its lifetime. Changing a pane's
+// run, acquisition epoch or satellite replaces only that pane's texture.
+pub fn sync_images(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk) needs { ui.WindowHost } {
+    if s.editing || s.analysis.scans.is_empty() { return }
+    let handle = runner.window_handle(.Main)
+    if handle == 0 { return }
+    for side in 0..s.analysis.scans.len() {
+        let p = s.analysis.location.panes.at(side)
+        if p.page != .Acquisition || p.surface || (side == 1 && !s.analysis.location.split) { continue }
+        let c = s.analysis.scans[side]
+        let .Some(i) = c.pick(p) else { continue }
+        let old = s.heatmaps[side]
+        if old.matches(s.analysis,side,i) { continue }
+        let b = c.peaks[i]
+        if !matrix_ok(b) { continue }
+        let best = peak_bin(b)
+        let cols = std.num.min(b.columns,512u64); let rows = std.num.min(b.rows,512u64)
+        let data = values(b,cols,rows,b.grid[best])
+        let sx = std.num.min(8u64,1024/cols); let sy = std.num.min(8u64,512/rows)
+        let width = sx*cols; let height = sy*rows
+        let rgba = Vec.filled(width*height*4,255u8)
+        for j in 0..rows {
+            for x in 0..cols {
+                let z = heat(data[(rows-1-j)*cols+x])
+                let r = ui.linear_to_srgb_u8(z.r); let g = ui.linear_to_srgb_u8(z.g); let blue = ui.linear_to_srgb_u8(z.b)
+                for v in 0..sy {
+                    let start = ((j*sy+v)*width+x*sx)*4
+                    for u in 0..sx {
+                        let at = start+4*u
+                        rgba[at] = r; rgba[at+1] = g; rgba[at+2] = blue
+                    }
+                }
+            }
+        }
+        let result = ui.WindowHost.image(handle,old.handle.to_u64(),rgba,width,height).to_u32()
+        if result == 0 && old.handle != 0 { let _ = ui.WindowHost.release_image(handle,old.handle.to_u64()) }
+        s.heatmaps[side] = Texture { run: s.analysis.file.id, epoch: c.epoch ?? 0, peak: i, handle: result, best }
+        if result != 0 { runner.invalidate(.Main) }
+    }
+}
+
+priv fn heatmap(mut v: ui.View<Msg>, k: Ink, peak: radio.Peak, max: f64, index: u64, side: u64, w: f32, texture: Texture) {
     let cols = std.num.min(peak.columns,192u64)
     let rows = std.num.min(peak.rows,192u64)
-    let data = values(peak,cols,rows,max)
     let h = 214.0f32
     let inset = 57.0f32
     let dx = (w-inset)/cols.to_f32()
     let dy = h/rows.to_f32()
-    let mesh = Vec.with_capacity<ui.engine.TriInst>(cols*rows*2+12)
-    for j in 0..rows {
-        let y = h-j.to_f32()*dy
-        for i in 0..cols {
-            let x = inset+i.to_f32()*dx
-            let ink = heat(data[j*cols+i])
-            mesh.push(ui.engine.tri_solid(x,y,x+dx,y,x,y-dy,ink,1.0,0,0))
-            mesh.push(ui.engine.tri_solid(x+dx,y,x+dx,y-dy,x,y-dy,ink,1.0,0,0))
+    let mesh: Vec<ui.engine.TriInst> = []
+    if texture.handle == 0 {
+        let data = values(peak,cols,rows,max)
+        for j in 0..rows {
+            let y = h-j.to_f32()*dy
+            for i in 0..cols {
+                let x = inset+i.to_f32()*dx
+                let ink = heat(data[j*cols+i])
+                mesh.push(ui.engine.tri_solid(x,y,x+dx,y,x,y-dy,ink,1.0,0,0))
+                mesh.push(ui.engine.tri_solid(x+dx,y,x+dx,y-dy,x,y-dy,ink,1.0,0,0))
+            }
         }
     }
     let x = inset+(w-inset)*((index%peak.columns).to_f32()+0.5)/peak.columns.to_f32()
     let y = h*(1.0-((index/peak.columns).to_f32()+0.5)/peak.rows.to_f32())
     let light = rgb(0xffffff).with_alpha(0.76)
     edge(mut mesh,x,0.0,x,h,light,1.2); edge(mut mesh,inset,y,w,y,light,1.2)
-    v.col("matrix",ui.Box { w: fixed(w), h: fixed(h+23.0) }) { mut v =>
-        v.tris(mesh)
-        for j in 0..5u64 {
-            let f = j.to_f64()*0.25
-            let hz = peak.first_hz+peak.step*f*(peak.rows-1).to_f64()
-            text_at(mut v,fmt(hz,0),0.0,((1.0-f.to_f32())*h-6.5).clamp(0.0,h-14.0),inset-8.0,k.faint,11.0,.Right)
-            let lag = f*peak.period.to_f64()
-            let at = inset+(w-inset)*f.to_f32()
-            text_at(mut v,fmt(lag,0),(at-29.0).clamp(inset,w-58.0),h+5.0,58.0,k.faint,11.0,if j == 0 { .Left } else if j == 4 { .Right } else { .Center })
+    v.stack("matrix",ui.Box { w: fixed(w), h: fixed(h+23.0) }) { mut v =>
+        if texture.handle != 0 {
+            v.row("raster",ui.Box { w: fixed(w), h: fixed(h) }) { mut v =>
+                v.rect("inset",ui.Box { w: fixed(inset), h: fixed(h) })
+                v.image("cells",ui.Size.new(w-inset,h),ui.ImageId { raw: texture.handle })
+            }
+        }
+        v.col("axes",ui.Box { w: fixed(w), h: fixed(h+23.0) }) { mut v =>
+            v.tris(mesh)
+            for j in 0..5u64 {
+                let f = j.to_f64()*0.25
+                let hz = peak.first_hz+peak.step*f*(peak.rows-1).to_f64()
+                text_at(mut v,fmt(hz,0),0.0,((1.0-f.to_f32())*h-6.5).clamp(0.0,h-14.0),inset-8.0,k.faint,11.0,.Right)
+                let lag = f*peak.period.to_f64()
+                let at = inset+(w-inset)*f.to_f32()
+                text_at(mut v,fmt(lag,0),(at-29.0).clamp(inset,w-58.0),h+5.0,58.0,k.faint,11.0,if j == 0 { .Left } else if j == 4 { .Right } else { .Center })
+            }
         }
     }
     pointer(mut v,.Grid,side,inset,23.0)
@@ -147,7 +209,7 @@ priv fn slices(mut v: ui.View<Msg>, k: Ink, peak: radio.Peak, maximum: f64, inde
     }
 }
 
-priv fn matrix_view(mut v: ui.View<Msg>, a: Analysis, k: Ink, side: u64, peak: radio.Peak, f: radio.Family, w: f32) {
+priv fn matrix_view(mut v: ui.View<Msg>, a: Analysis, k: Ink, side: u64, peak: radio.Peak, f: radio.Family, w: f32, texture: Texture) {
     let p = a.location.panes.at(side)
     let id = f.sv(peak.key.prn)
     let component = library.component(peak.key.part)
@@ -160,16 +222,16 @@ priv fn matrix_view(mut v: ui.View<Msg>, a: Analysis, k: Ink, side: u64, peak: r
         v.space()
         label(mut v,"${peak.columns} × ${peak.rows}",k.faint,11.5)
     }
-    if peak.rows < 2 || peak.columns < 2 || peak.columns > 4096 || peak.rows > 65536 || peak.columns*peak.rows != peak.grid.len() {
+    if !matrix_ok(peak) {
         let note = if peak.guided { k.t("Pilot-guided reacquisition. No blind search matrix.","导频引导重捕，无盲搜矩阵。") }
             else { k.t("Only detection statistics were stored for this scan.","本次搜索仅保存了检测统计量。") }
         no_data(mut v,k,"no-matrix",note); return
     }
-    let best = peak_bin(peak)
+    let best = if texture.handle == 0 { peak_bin(peak) } else { texture.best }
     let maximum = peak.grid[best]
     let index = if a.hover is .Some(h) && h.kind == .Grid && h.side == side && !p.surface { grid_bin(peak,h.x,h.y) }
         else if p.bin is .Some(i) && i < peak.grid.len() { i } else { best }
-    if p.surface { surface(mut v,k,peak,maximum,w) } else { heatmap(mut v,k,peak,maximum,index,side,w) }
+    if p.surface { surface(mut v,k,peak,maximum,w) } else { heatmap(mut v,k,peak,maximum,index,side,w,texture) }
     let hz = peak.first_hz+peak.step*(index/peak.columns).to_f64()
     let col = index%peak.columns
     let lag = (col*peak.period+peak.columns-1)/peak.columns
@@ -210,7 +272,10 @@ pub fn acquisition_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, 
         button(mut v,k,"mode",toggle,.Surface(side),.Normal)
         if p.prn != 0 { button(mut v,k,"best",k.t("Strongest","最强峰"),.Satellite(side,0)) }
     }
-    if chosen_peak is .Some(i) { matrix_view(mut v,a,k,side,c.peaks[i],f,w) }
+    if chosen_peak is .Some(i) {
+        let texture = if s.heatmaps[side].matches(a,side,i) { s.heatmaps[side] } else { Texture {} }
+        matrix_view(mut v,a,k,side,c.peaks[i],f,w,texture)
+    }
     else { no_data(mut v,k,"missing",k.t("Focused satellite absent. Select a scan below.","本次搜索未包含选中卫星，请选择下方记录。")) }
     line(mut v,k,"log-header")
     heading(mut v,k,k.t("Acquisition log","捕获日志"),"${fmt(run.config.threshold,2)}×")

@@ -83,7 +83,6 @@ pub struct Analysis {
     current: receiver.Epoch = receiver.Epoch { sample: 0, total: 0 },
     pinned: Option<receiver.Epoch> = .None,
     location: Location = Location {}, back: Vec<Location> = [], ahead: Vec<Location> = [],
-    compare: Option<library.Replay> = .None,
     hover: Option<Hover> = .None, dragging: bool = false,
     playing: bool = false, follow: bool = false, speed: u64 = 1,
     played_ns: u64 = 0, play_sample: u64 = 0,
@@ -182,6 +181,8 @@ pub struct Desk {
     info: str = "", error: str = "", query: str = "", filter: Filter = .All, project: str = "",
     command: str = "", entry: str = "", group: str = "", note: str = "", target: i64 = 0,
     saving: bool = false, unattended: bool = false, w: f32 = 1440.0, h: f32 = 900.0,
+    experiment: Experiment = Experiment {}, study: Option<analysis.Preview> = .None, studying: bool = false,
+    heatmaps: [Texture; 2] = [Texture {}; 2],
 }
 
 pub fn Desk.index(s: Desk, id: i64) -> Option<u64> {
@@ -262,6 +263,7 @@ pub fn Desk.new(store: library.Store, unattended: bool) -> Desk needs { std.sys.
         s.prefs.left_width = s.prefs.left_width.clamp(196.0,360.0)
         s.prefs.right_width = s.prefs.right_width.clamp(220.0,400.0)
     }
+    if store.get("experiments.v1")? is .Some(saved) { s.restore_experiment(saved) }
     if s.prefs.resume {
         let ids: Vec<i64> = []
         if s.prefs.last > 0 { ids.push(s.prefs.last) }

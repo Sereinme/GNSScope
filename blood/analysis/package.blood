@@ -1,0 +1,10 @@
+Package {
+    name: "analysis"
+    caps: [.Clock, .Fs, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "radio" }
+        Dep { name: "navigation" }
+        Dep { name: "receiver", caps: [.Fs, .Scheduler] }
+        Dep { name: "library", caps: [.Clock, .Fs, .Random, .Scheduler, .Stdio] }
+    ]
+}

@@ -1,0 +1,60 @@
+namespace gnsscope
+
+pub fn experiment(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { receiver.Error, std.sys.IoError } {
+    if args.len() < 4 { fail .Invalid("Expected DB ID[,ID...] OUTPUT [OPTIONS]") }
+    let store = library.Store { path: args[1].clone() }
+    let cancel = std.sync.Atomic.new(false)
+    if args[0] == "--recompute-report" {
+        if args.len() > 5 { fail .Invalid("Expected DB INPUT.html OUTPUT.html [TRAJECTORY.csv]") }
+        let csv = if args.len() == 5 { args[4].clone() } else { "" }
+        analysis.recompute(store,args[2],args[3],csv,cancel)?
+        return
+    }
+    let pref = analysis.Selection {}
+    for raw in args[2].split(",") { pref.ids.push(std.num.parse_i64(raw.trim()) ?? 0) }
+    let metric = analysis.Metric.Cn0
+    let style = analysis.Style {}
+    let csv = ""
+    let fixed: Option<navigation.Point> = .None
+    let i = 4u64
+    while i < args.len() {
+        let key = args[i]; i += 1
+        if key == "--gps" { pref.clock = .Gps; continue }
+        if key == "--zh" { pref.zh = true; continue }
+        if key == "--mono" { style.mono = true; continue }
+        if key == "--no-grid" { style.grid = false; continue }
+        if i >= args.len() { fail .Invalid("Expected a value for $key") }
+        let v = args[i]; i += 1
+        match key {
+            "--baseline" => pref.base = std.num.parse_i64(v) ?? -1,
+            "--start" => pref.start = v.clone(), "--end" => pref.end = v.clone(),
+            "--prn" => pref.prn = std.num.parse_u64(v) ?? 64,
+            "--truth" => csv = v.clone(), "--ecef" => fixed = .Some(analysis.coordinates(v)?),
+            "--origins" => for origin in v.split(",") {
+                let item: analysis.Origin = match origin { "recorded" => .Recorded, "synthetic" => .Synthetic, "unknown" => .Unknown, _ => fail .Invalid("Invalid file origin") }
+                pref.origins.push(item)
+            },
+            "--locks" => pref.locks = match v { "cm" => .Data, "cl" => .Pilot, "both" => .Both, _ => fail .Invalid("Use cm, cl or both") },
+            "--metric" => {
+                let found = false
+                for m in analysis.METRICS {
+                    if std.text.eq_ignore_ascii_case(library.name(m),v) { metric = m; found = true }
+                }
+                if !found { fail .Invalid("Unknown plot metric") }
+            },
+            "--width" => style.width = std.num.parse_u64(v) ?? 0,
+            "--height" => style.height = std.num.parse_u64(v) ?? 0,
+            "--stroke" => style.stroke = std.num.parse_f64(v) ?? 0.0,
+            "--x" | "--y" => {
+                let parts = std.text.split_once(v,",") catch { _ => fail .Invalid("Use lower,upper bounds") }
+                let range = analysis.Bounds { lo: std.num.parse_f64(parts.before) ?? std.f64.NAN, hi: std.num.parse_f64(parts.after) ?? std.f64.NAN }
+                if key == "--x" { style.horizontal = .Some(range) } else { style.vertical = .Some(range) }
+            },
+            _ => fail .Invalid("Unknown experiment option $key"),
+        }
+    }
+    let req = analysis.Request { selection: move pref, csv, fixed }
+    let report = analysis.build(store,store.runs()?,req,cancel)?
+    if args[3] != "-" { report.save(args[3],metric,style,cancel)? }
+    std.sys.Stdio.write_out("${std.json.encode(report.results)}\n")?
+}

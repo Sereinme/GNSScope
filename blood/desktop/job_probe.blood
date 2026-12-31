@@ -39,6 +39,9 @@ pub fn probe_jobs(path: str, config: receiver.Config)
         restored.analysis.current != s.analysis.current || restored.editing || !restored.drafts.is_empty() || restored.draft.modified {
         fail .Archive("Checkpoint or preferences changed on restart")
     }
+    let pref = restored.experiment.selection
+    if pref.ids != [4i64,2] || pref.base != 2 || pref.origins[0] != .Unknown || !restored.experiment.fixed.is_empty() ||
+        !restored.experiment.csv.is_empty() || restored.study.is_some() { fail .Archive("Transient reference data survived restart") }
     restored.analysis.file.verify()?
     std.sys.Stdio.write_out("${std.json.encode(restored.runs)}\n") catch { _ => fail .Archive("Cannot print results") }
 }
@@ -99,5 +102,26 @@ priv fn exercise(mut s: Desk, queue: std.sync.Channel<library.Run>, notices: std
         s.runs[2].phase != .Complete || s.runs[3].phase != .Cancelled || !(std.sys.Fs.exists(path) ?? false) {
         fail .Archive("Worker activity changed the selected replay")
     }
+    s.apply(.Show(.Compare))?; s.apply(.Experiment(.Toggle(2)))?; s.apply(.Experiment(.Baseline(2)))?
+    s.apply(.Experiment(.Origin(4)))?; s.apply(.Experiment(.Ecef("6378137,0,0")))?
+    let _ = dispatch(mut s,.Calculate,queue,notices,control,tasks,done,cancel)?
+    if !s.studying || !s.saving || s.analysis.location.active().page != .Compare { fail .Archive("Comparison did not start") }
+    s.apply(.Experiment(.Clear))?
+    let study_path = "${s.store.path}.html"
+    for step in 0..3u64 {
+        if step > 0 { s.write_study(if step == 1 { path } else { study_path },tasks,cancel)? }
+        while s.saving {
+            let _ = dispatch(mut s,.Pulse,queue,notices,control,tasks,done,cancel)?
+            if std.sys.Clock.now()-start > 90_000_000_000 { fail .Archive("Comparison timed out") }
+            std.sys.Clock.sleep(std.time.millis(2))
+        }
+        if (step == 1) != !s.error.is_empty() { fail .Archive("Unexpected publication status ${s.error}") }
+        let .Some(report) = s.study else { fail .Archive("Missing experiment") }
+        if !report.results.independent || report.recipe.selection.origins[0] != .Recorded || report.figures.len() != 10 ||
+            report.results.rows[0].publications != s.analysis.length() { fail .Archive("Comparison changed during export") }
+    }
+    if !(std.sys.Fs.exists(study_path) ?? false) { fail .Archive("Missing HTML report") }
+    s.apply(.Back)?
+    if s.analysis.location != checkpoint { fail .Archive("Comparison took over replay state") }
     s.persist()?
 }

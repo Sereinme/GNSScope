@@ -54,11 +54,18 @@ def exercise(binary, root, frames, threads, recording=None):
     with sqlite3.connect(db) as conn:
         value = conn.execute('select value from preferences where name=?', ('workbench.v1',)).fetchone()[0]
         prefs = json.loads(value)
+        selection = json.loads(conn.execute('select value from preferences where name=?', ('experiments.v1',)).fetchone()[0])
+        require(selection['ids'] == [4, 2] and selection['base'] == 2 and not selection['origins'], 'experiment settings')
+        require('6378137' not in json.dumps(selection) and 'reference' not in selection, 'session-only reference persisted')
         require('invalid' not in value and not prefs['zh'] and not prefs['dark'] and prefs['last'] == 4, 'preferences')
         loc = prefs['checkpoints'][-1]['location']
         require(loc['pin'] == 1 and loc['epoch'] == 2 and loc['split'] and loc['side'] == 1, 'workspace')
         require(prefs['info'][0]['notes'][0]['text'] == '测量 · #4', 'annotation')
     Path(options[1]).unlink()
+    report = Path(str(db) + '.html')
+    output = root / 'recomputed.html'
+    call('recompute-report', report, output)
+    require(report.read_bytes() == output.read_bytes(), 'worker report differs from CLI')
     run = 4
     if recording:
         options = [arg for arg in CASES[recording].args()[1:] if arg != '--no-grid']
@@ -68,7 +75,8 @@ def exercise(binary, root, frames, threads, recording=None):
     require(all(r['frames'] == frames and r['p95_ms'] >= r['median_ms'] > 0 for r in timings), timings)
     images = set()
     for i, page in enumerate(('overview', 'signal', 'acquisition', 'surface', 'tracking', 'single', 'navigation',
-                              'observations', 'position', 'compare', 'split', 'events', 'input', 'export', 'settings', 'commands')):
+                              'observations', 'position', 'compare', 'split', 'events', 'input', 'export', 'settings', 'commands',
+                              'experiment', 'picker')):
         out = root / (page + '.png')
         w, h = (1568, 900) if i % 2 == 0 else (540, 520)
         if page == 'settings':
@@ -80,7 +88,7 @@ def exercise(binary, root, frames, threads, recording=None):
             call('render', out, run, 'input', fail=True)
             require(out.read_bytes() == raw, 'image replaced')
         images.add(hashlib.sha256(raw).digest())
-    require(len(images) == 16, 'duplicate pages')
+    require(len(images) == 18, 'duplicate pages')
     with sqlite3.connect(db) as conn:
         require(conn.execute('select value from preferences where name=?', ('workbench.v1',)).fetchone()[0] == value,
                 'UI probe mutated settings')

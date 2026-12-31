@@ -8,6 +8,7 @@ priv fn turn(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
         state.apply(move msg) catch { e => state.error = library.explain(e) }
     })
     if !ok { fail .Archive("Unexpected native window exit") }
+    sync_images(mut runner,mut s)
     if !s.error.is_empty() { fail .Archive(s.error.clone()) }
 }
 
@@ -91,6 +92,16 @@ pub fn probe(mut s: Desk, args: [str])
     click(mut runner,mut s,274,160)?
     if s.analysis.location.active().prn != sv { fail .Archive("Satellite selection failed") }
     let handle = runner.window_handle(.Main)
+    click(mut runner,mut s,88,150)?
+    for ch in [0x6d4bi64,0x8bd5,35,52] { post(handle,ui.engine.EV_TEXT,0,ch)? }
+    turn(mut runner,mut s)?; turn(mut runner,mut s)?
+    if s.query != "测试#4" || s.selected != id { fail .Archive("Search input failed · ${s.query}") }
+    keypress(mut runner,mut s,97,true)?
+    post(handle,ui.engine.EV_TEXT,0,35)?
+    turn(mut runner,mut s)?; turn(mut runner,mut s)?
+    if s.query != "#" { fail .Archive("Search selection failed · ${s.query}") }
+    s.query = ""
+    click(mut runner,mut s,274,160)?; click(mut runner,mut s,274,160)?
     post(handle,ui.engine.EV_MOVE,632*16,833*16)?
     turn(mut runner,mut s)?; turn(mut runner,mut s)?
     if s.analysis.location.epoch != end || s.analysis.hover.is_none() { fail .Archive("Hover moved the timeline or failed to preview") }

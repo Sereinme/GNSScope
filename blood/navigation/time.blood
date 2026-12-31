@@ -9,6 +9,15 @@ pub const BDT_OFFSET: f64 = 14.0
 @derive(Copy, Eq, std.Json)
 pub struct Time { week: i64, tow: f64 }
 
+// Keep the small SOW difference separate from whole weeks, including for
+// observations either side of Sunday midnight.
+pub fn Time.since(t: Time, earlier: Time) -> f64 {
+    let weeks = t.week-earlier.week
+    if weeks == 0 { t.tow-earlier.tow }
+    else if weeks < 0 { -((-weeks-1).to_f64()*WEEK+(WEEK-t.tow)+earlier.tow) }
+    else { (weeks-1).to_f64()*WEEK+(WEEK-earlier.tow)+t.tow }
+}
+
 pub fn Time.add(t: Time, dt: f64) -> Time {
     let seconds = t.tow + dt
     let rolls = (seconds / WEEK).floor()

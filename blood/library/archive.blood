@@ -126,12 +126,28 @@ priv const MAX_EPOCH: u64 = 134217728
 pub fn Mark.read(m: Mark, fd: std.os.Fd) -> receiver.Epoch needs { std.sys.Fs } fails { receiver.Error } {
     if m.size > MAX_EPOCH || m.plain > MAX_EPOCH || m.size == 0 || m.plain == 0 { fail .Archive("Invalid epoch length") }
     let buf = read_at(fd,m.offset,m.size)?
-    if std.hash.crc32(buf.view_of()) != m.crc { fail .Archive("Checksum mismatch at sample ${m.sample}") }
-    let bytes = std.compress.deflate.inflate_into_exact(buf.view_of(),m.plain,1048576) catch { _ => fail .Archive("Invalid compressed epoch") }
+    m.unpack(buf.view_of())?
+}
+
+priv fn Mark.unpack(m: Mark, raw: [u8]) -> receiver.Epoch fails { receiver.Error } {
+    if std.hash.crc32(raw) != m.crc { fail .Archive("Checksum mismatch at sample ${m.sample}") }
+    let bytes = std.compress.deflate.inflate_into_exact(raw,m.plain,1048576) catch { _ => fail .Archive("Invalid compressed epoch") }
     let e = std.json.decode_bytes<receiver.Epoch>(bytes) catch { _ => fail .Archive("Invalid epoch at sample ${m.sample}") }
     if e.sample != m.sample || e.sample > e.total || e.rows.len() > 63 || e.ranges != m.ranges || e.locks != m.locked {
         fail .Archive("Index and epoch disagree")
     }
+    move e
+}
+
+pub fn Mark.checked(m: Mark, fd: std.os.Fd, total: u64, mut digest: std.crypto.Sha256) -> receiver.Epoch
+    needs { std.sys.Fs } fails { receiver.Error } {
+    if m.size > MAX_EPOCH || m.plain > MAX_EPOCH || m.size == 0 || m.plain == 0 { fail .Archive("Invalid epoch length") }
+    let buf = read_at(fd,m.offset,m.size)?
+    let e = m.unpack(buf.view_of())?
+    let expected = mark(e)
+    expected.offset = m.offset; expected.size = m.size; expected.plain = m.plain; expected.crc = m.crc
+    if expected != m || (total > 0 && e.total != total) { fail .Archive("Incorrect timeline at sample ${m.sample}") }
+    digest.update(buf.view_of())
     move e
 }
 
@@ -149,12 +165,8 @@ pub fn Replay.load(r: Replay, index: u64) -> receiver.Epoch needs { std.sys.Fs }
 pub fn Replay.verify(r: Replay) needs { std.sys.Fs } fails { receiver.Error } {
     let fd = r.open()?
     defer std.sys.Fs.close_quiet(move fd)
-    for m in r.marks {
-        let e = m.read(fd)?
-        let expected = mark(e)
-        expected.offset = m.offset; expected.size = m.size; expected.plain = m.plain; expected.crc = m.crc
-        if expected != m || (r.total > 0 && e.total != r.total) { fail .Archive("Incorrect timeline for run ${r.id}") }
-    }
+    let digest = std.crypto.Sha256.new()
+    for m in r.marks { let _ = m.checked(fd,r.total,mut digest)? }
 }
 
 priv fn header(run: Run, version: u64 = INDEX_VERSION) -> str {

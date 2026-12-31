@@ -1,0 +1,122 @@
+namespace gnsscope
+
+pub struct Experiment {
+    selection: analysis.Selection = analysis.Selection {}, prn: str = "", fixed: str = "", csv: str = "",
+    metric: u64 = 1, stats: bool = false, results: bool = false, style: analysis.Style = analysis.Style {},
+}
+
+pub enum Edit {
+    Toggle(i64), Baseline(i64), Origin(i64), Time, Locks, Start(str), End(str), Prn(str), Ecef(str), Csv(str),
+    Browse, Clear, Metric(u64), Stats, Results(bool), Reset,
+}
+
+pub fn Experiment.toggle(mut e: Experiment, id: i64) fails { receiver.Error } {
+    if e.selection.find(id) is .Some(j) {
+        let _ = e.selection.ids.remove(j) ?? 0
+        let _ = e.selection.origins.remove(j) ?? analysis.Origin.Unknown
+        if e.selection.base == id { e.selection.base = if e.selection.ids.is_empty() { 0i64 } else { e.selection.ids[0] } }
+    } else {
+        if e.selection.ids.len() >= 8 { fail .Invalid("Select at most eight runs") }
+        e.selection.ids.push(id); e.selection.origins.push(.Unknown)
+        if e.selection.base == 0 { e.selection.base = id }
+    }
+}
+
+pub fn Desk.has_family(s: Desk, family: radio.Family) -> bool {
+    for id in s.experiment.selection.ids { if s.index(id) is .Some(i) && s.runs[i].config.family == family { return true } }
+    false
+}
+
+pub fn Desk.restore_experiment(mut s: Desk, raw: str) {
+    let pref = std.json.decode<analysis.Selection>(raw) catch { _ => return }
+    if (try pref.validate(true)) is .Err(_) { return }
+    pref.origins = Vec.filled(pref.ids.len(),analysis.Origin.Unknown)
+    s.experiment.selection = move pref
+    let e = s.experiment.selection.clone()
+    if e.prn > 0 { s.experiment.prn = "${e.prn}" }
+    for id in e.ids {
+        if s.index(id) is .Some(i) && s.runs[i].phase == .Complete { continue }
+        s.experiment.toggle(id) catch { _ => return }
+    }
+}
+
+pub fn Desk.change_experiment(mut s: Desk, move edit: Edit) needs { ui.desktop.Host } fails { receiver.Error } {
+    match move edit {
+        .Toggle(id) => {
+            if s.index(id) is .Some(i) && s.runs[i].phase == .Complete { s.experiment.toggle(id)? }
+            if s.has_family(.L5) && s.experiment.selection.clock == .Gps {
+                s.experiment.selection.clock = .Elapsed; s.experiment.selection.start = ""; s.experiment.selection.end = ""
+            }
+        },
+        .Baseline(id) => if s.experiment.selection.find(id).is_some() { s.experiment.selection.base = id },
+        .Origin(id) => if s.experiment.selection.find(id) is .Some(j) {
+            s.experiment.selection.origins[j] = match s.experiment.selection.origins[j] { .Unknown => .Recorded, .Recorded => .Synthetic, .Synthetic => .Unknown }
+        },
+        .Time => if !s.has_family(.L5) {
+            s.experiment.selection.clock = if s.experiment.selection.clock == .Gps { .Elapsed } else { .Gps }
+            s.experiment.selection.start = ""; s.experiment.selection.end = ""
+        },
+        .Locks => s.experiment.selection.locks = match s.experiment.selection.locks { .Data => .Both, .Both => .Pilot, .Pilot => .Data },
+        .Start(text) => s.experiment.selection.start = move text,
+        .End(text) => s.experiment.selection.end = move text,
+        .Prn(text) => s.experiment.prn = move text,
+        .Ecef(text) => { s.experiment.fixed = move text; s.experiment.csv = "" },
+        .Csv(text) => { s.experiment.csv = move text; s.experiment.fixed = "" },
+        .Clear => { s.experiment.fixed = ""; s.experiment.csv = "" },
+        .Browse => {
+            let result = ui.desktop.open_files(ui.desktop.OpenFileOptions { title: .Some(s.t("Reference trajectory","参考轨迹")), allowed_extensions: ["csv"] }) catch {
+                _ => fail .Invalid(s.t("Enter the CSV path.","请输入 CSV 文件路径。")),
+            }
+            if result is .Some(files) && !files.is_empty() { s.experiment.csv = files[0].clone(); s.experiment.fixed = "" }
+        },
+        .Metric(i) => if i < analysis.METRICS.len() { s.experiment.metric = i },
+        .Stats => s.experiment.stats = !s.experiment.stats,
+        .Results(show) => s.experiment.results = show,
+        .Reset => { s.experiment.selection = analysis.Selection {}; s.experiment.prn = ""; s.experiment.csv = ""; s.experiment.fixed = "" },
+    }
+}
+
+pub fn Desk.study_request(s: Desk) -> analysis.Request fails { receiver.Error } {
+    let p = s.experiment.selection.clone()
+    p.zh = s.prefs.zh
+    p.prn = if s.experiment.prn.trim().is_empty() { 0u64 } else { std.num.parse_u64(s.experiment.prn.trim()) ?? 64 }
+    let csv = s.experiment.csv.trim()
+    let fixed: Option<navigation.Point> = if s.experiment.fixed.trim().is_empty() { .None } else { .Some(analysis.coordinates(s.experiment.fixed)?) }
+    p.validate(fixed.is_some() || !csv.is_empty())?
+    analysis.Request { selection: move p, csv, fixed }
+}
+
+pub fn Desk.calculate(mut s: Desk, tasks: std.sync.Channel<ExportRequest>, cancel: std.sync.Atomic<bool>)
+    needs { std.sys.Fs } fails { receiver.Error } {
+    if s.saving { fail .Invalid(s.t("Wait for the current export or cancel it.","请等待当前导出完成或取消。")) }
+    let request = s.study_request()?
+    let pref = request.selection.clone()
+    pref.origins.clear()
+    if !s.unattended { s.store.put("experiments.v1",std.json.encode(pref))? }
+    let jobs: Vec<library.Run> = []
+    for id in pref.ids { if s.index(id) is .Some(i) { jobs.push(s.runs[i].clone()) } }
+    if s.analysis.length() == 0 { s.select(pref.base)? }
+    let side = s.analysis.location.side
+    s.navigate(side,.Compare)?
+    cancel.store(false,.Release)
+    if tasks.try_send(.Analyze(move jobs,move request)) is .Err(_) { fail .Archive("Analysis queue closed") }
+    s.saving = true; s.studying = true; s.experiment.results = true; s.panel = .Closed; s.error = ""; s.info = ""
+}
+
+pub fn Desk.write_study(mut s: Desk, path: str, tasks: std.sync.Channel<ExportRequest>, cancel: std.sync.Atomic<bool>) fails { receiver.Error } {
+    if s.saving || s.study.is_none() { fail .Invalid("Experiment unavailable") }
+    let metric = analysis.METRICS[s.experiment.metric]
+    cancel.store(false,.Release)
+    if tasks.try_send(.Publish(path.clone(),metric,s.experiment.style,s.prefs.zh)) is .Err(_) { fail .Archive("Export queue closed") }
+    s.saving = true; s.panel = .Closed; s.error = ""; s.info = ""
+}
+
+pub fn Desk.publish_report(mut s: Desk, ext: str, tasks: std.sync.Channel<ExportRequest>, cancel: std.sync.Atomic<bool>)
+    needs { ui.desktop.Host } fails { receiver.Error } {
+    if s.saving || s.study.is_none() { fail .Invalid("Experiment unavailable") }
+    let name = "GNSScope-experiment.$ext"
+    let result = ui.desktop.save_file(ui.desktop.SaveFileOptions { default_name: .Some(name), allowed_extensions: [ext.clone()] }) catch {
+        _ => fail .Invalid("File dialog unavailable. Use --compare."),
+    }
+    if result is .Some(path) { s.write_study(path,tasks,cancel)? }
+}

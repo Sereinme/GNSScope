@@ -27,11 +27,17 @@ pub fn comparison_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, s
     let e = a.current
     let rate = s.rate()
     v.row("tools",ui.Box { h: fixed(30.0), gap: 9.0, align: .Center }) { mut v =>
-        label(mut v,k.t("Solution candidates","候选解"),k.text,15.0,ui.FACE_SEMIBOLD)
-        label(mut v,"#${run.id}  ·  ${fmt(e.sample.to_f64()/rate,3)} s",k.muted,11.5)
+        let results = s.experiment.results && s.study.is_some()
+        if s.study.is_some() {
+            button(mut v,k,"solutions",k.t("Candidates","候选解"),.Experiment(.Results(false)),chosen(!results))
+            button(mut v,k,"study",k.t("Experiment","实验结果"),.Experiment(.Results(true)),chosen(results))
+        } else { label(mut v,k.t("Solution candidates","候选解"),k.text,15.0,ui.FACE_SEMIBOLD) }
+        if !results && w > 530.0 { label(mut v,"#${run.id}  ·  ${fmt(e.sample.to_f64()/rate,3)} s",k.muted,11.5) }
         v.space()
         button(mut v,k,"compare",k.t("Compare runs…","任务对比…"),.Show(.Compare),.Normal)
     }
+    if s.studying { label(mut v,k.t("Checking the selected archives…","正在校验所选归档…"),k.accent,13.0) }
+    if s.experiment.results && s.study is .Some(study) { experiment_view(mut v,s,k,study,side,w); return }
     v.col("candidates",ui.Box { gap: 3.0 }) { mut v =>
         v.row("captions",ui.Box { h: fixed(27.0), gap: 9.0, pad: ui.Insets.xy(9.0,0.0), align: .Center }) { mut v =>
             cell(mut v,"method",k.t("Method","解算方式"),fixed(90.0),k.faint,11.0)
@@ -45,9 +51,6 @@ pub fn comparison_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, s
             table_value(mut v,"status","PVT",66.0,k.faint,true)
         }
         for method in [navigation.Candidate.Raw,.Smoothed,.Kalman] { candidate(mut v,k,method,e,w) }
-    }
-    if a.compare is .Some(other) && s.index(other.id) is .Some(i) {
-        compare_runs(mut v,s,k,run,s.runs[i],other,side,w)
     }
     heading(mut v,k,k.t("Candidate paths","候选轨迹"),k.t("E / N · m from a common origin","统一原点下的东、北位移 · m"))
     path_chart(mut v,k,a,w,221.0,true)
@@ -71,38 +74,4 @@ pub fn comparison_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, s
         let delta = if paired == 0 { "—" } else { "${fmt((square/paired.to_f64()).sqrt(),3)} m" }
         pair(mut v,k,candidate_name(k,c),"$count / ${hi-lo}     ·     RMS  $mean     ·     Δ Raw  $delta")
     }
-}
-
-priv fn compare_runs(mut v: ui.View<Msg>, s: Desk, k: Ink, current: library.Run, run: library.Run, file: library.Replay, side: u64, w: f32) {
-    let a = s.analysis
-    let limit = (a.file.total.to_f64()/s.rate()).min(file.total.to_f64()/run.config.rate.to_f64())
-    let title = "#${current.id}   ·   #${run.id}"
-    heading(mut v,k,title,k.t("Elapsed seconds from each file start","各自文件起点的相对秒数"))
-    let ax = Axes { w, h: 147.0, lo: 0.0, hi: std.num.max(current.config.satellites().len(),run.config.satellites().len()).to_f64(),
-        start: 0.0, end: limit, digits: 0, inset: 30.0 }
-    v.col("coverage",ui.Box { w: fixed(w), h: fixed(ax.h) }) { mut v =>
-        ax.background(mut v,k)
-        let baseline = Polyline { color: k.sky, width: 2.1 }
-        for m in a.file.marks {
-            let t = m.sample.to_f64()/s.rate()
-            if t > limit { break }
-            baseline.add(ax.x(t),ax.y(m.used.to_f64()))
-        }
-        baseline.finish(mut v)
-        let other = Polyline { color: k.amber, width: 1.4 }
-        for m in file.marks {
-            let t = m.sample.to_f64()/run.config.rate.to_f64()
-            if t > limit { break }
-            other.add(ax.x(t),ax.y(m.used.to_f64()))
-        }
-        other.finish(mut v)
-        ax.marker(mut v,a.file.marks[a.preview(side)].sample.to_f64()/s.rate(),k.text)
-    }
-    label(mut v,"${k.t("Satellites used","入解卫星数")}   ·   #${current.id}  ${s.title(current)}",k.sky,12.0)
-    label(mut v,"${k.t("Satellites used","入解卫星数")}   ·   #${run.id}  ${s.title(run)}",k.amber,12.0)
-    if run.config.policy != .Strict || current.config.policy != .Strict {
-        label(mut v,k.t("Includes research-only L5 measurements","包含仅限研究的 L5 观测"),k.amber,12.0,ui.FACE_MEDIUM)
-    }
-    pair(mut v,k,k.t("Position epochs · full runs","定位历元数 · 完整任务"),"${current.summary.fixes}  /  ${run.summary.fixes}")
-    pair(mut v,k,k.t("Qualified ranges · full runs","合格伪距数 · 完整任务"),"${current.summary.ranges}  /  ${run.summary.ranges}")
 }

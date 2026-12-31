@@ -53,6 +53,22 @@ priv fn render(mut s: Desk, args: [str]) needs { ui.WindowHost, std.sys.Fs } fai
             match requested {
                 "input" => s.editing = true, "events" => s.analysis.location.log = true,
                 "settings" => s.settings = true, "export" => s.panel = .Export, "commands" => s.panel = .Commands,
+                "experiment" | "picker" => {
+                    s.navigate(0,.Compare)?
+                    s.experiment = Experiment {}
+                    s.experiment.toggle(s.selected)?
+                    for r in s.runs {
+                        if r.phase == .Complete && r.id != s.selected && s.experiment.selection.ids.len() < 8 { s.experiment.toggle(r.id)? }
+                    }
+                    if requested == "picker" { s.panel = .Compare }
+                    else {
+                        let cancel = std.sync.Atomic.new(false)
+                        let study = analysis.build(s.store,s.runs,s.study_request()?,cancel)?
+                        s.study = .Some(study.preview(cancel)?)
+                        s.experiment.results = true
+                        if args.len() > 10 { s.experiment.metric = std.num.min(9u64,std.num.parse_u64(args[10]) ?? 1) }
+                    }
+                },
                 "split" => s.analysis.location.split = true,
                 "surface" => { s.navigate(0,.Acquisition)?; s.analysis.location.panes.left.surface = true },
                 "single" => { s.navigate(0,.Tracking)?; s.analysis.location.panes.left.single = true },
@@ -72,6 +88,7 @@ priv fn render(mut s: Desk, args: [str]) needs { ui.WindowHost, std.sys.Fs } fai
     runner.set_idle_wait_ms(0)
     for _ in 0..3u64 {
         if !runner.next(mut s,shell,draw,|mut _s,move _m,mut _cmds| ()) { fail .Archive("Cannot start the offscreen renderer") }
+        sync_images(mut runner,mut s)
     }
     let handle = runner.window_handle(if s.settings { .Preferences } else { .Main })
     if handle == 0 || ui.WindowHost.screenshot(handle,args[2]) != 1 { fail .Archive("Cannot capture the native window") }
@@ -100,7 +117,7 @@ priv fn run_ui(mut s: Desk) needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, 
                 e => { state.error = library.explain(e); state.analysis.playing = false; false },
             }
             if quit { effects.quit() }
-        }) { () }
+        }) { sync_images(mut runner,mut s) }
         control.cancel.store(true,.Release)
         cancel.store(true,.Release)
         queue.close(); tasks.close(); notices.close(); receipts.close()
