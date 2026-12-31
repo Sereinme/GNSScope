@@ -93,11 +93,12 @@ priv fn color_bar(mut c: Canvas, f: Frame, font: Font, h: Header) {
         let rect = Rect { left, right, bottom: b.bottom-height*t, top: b.bottom-height*(t+1.0/192.0) }
         rectangle(mut c,rect,thermal(t,h.style.mono))
     }
+    let linear = h.grid is .Some(g) && g.linear
     for j in 0..5u64 {
         let t = j.to_f64()/4.0
-        label(mut c,font,analysis.decimal(range.at(t),1),right+9.0*s,b.bottom-height*t+5.0*s,15.0*s,INK,0.0,false,74.0*s)
+        label(mut c,font,analysis.decimal(range.at(t),if linear { 2 } else { 1 }),right+9.0*s,b.bottom-height*t+5.0*s,15.0*s,INK,0.0,false,74.0*s)
     }
-    let unit = if h.spectrum is .Some(spec) { spec.unit.clone() } else { "dB" }
+    let unit = if h.spectrum is .Some(spec) { spec.unit.clone() } else if linear { "P/Pmax" } else { "dB" }
     label(mut c,font,unit,left,b.top-18.0*s,15.0*s,AXIS)
 }
 

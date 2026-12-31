@@ -51,7 +51,7 @@ priv struct Spectrum {
 priv struct Grid {
     rows: u64, columns: u64, peak: f64, lag: u64, hz: f64, detected: bool, sample: u64,
     index: u64, best: u64, selected: u64, ratio: f64, refined_hz: Option<f64>, recovered_lag: Option<u64>,
-    recovered_ratio: Option<f64>, cancelled_source: Option<u64>, nonuniform: bool, guided: bool,
+    recovered_ratio: Option<f64>, cancelled_source: Option<u64>, nonuniform: bool, guided: bool, linear: bool,
 }
 
 @derive(Copy, Eq, std.Json)

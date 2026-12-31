@@ -7,7 +7,7 @@ pub const GROUPS: [FigureGroup; 6] = [.Signal,.Acquisition,.Tracking,.Observatio
 
 pub enum FigureEdit {
     Group(FigureGroup), Plot(paper.Plot), Study(u64), Format(paper.Format), Scope(paper.Scope),
-    Text(u64,str), Size(u64,u64), Grid, Mono, Raw, Range, Solo, Branch, Apply, Remember, Reset, Auto,
+    Text(u64,str), Size(u64,u64), Grid, Mono, Raw, Range, Solo, Branch, Scale, Apply, Remember, Reset, Auto,
 }
 
 // Capture the active pane once. Saving a figure cannot follow subsequent
@@ -20,7 +20,7 @@ pub struct FigureForm {
     first: u64 = 0, end: u64 = 0, epoch: u64 = 0, prn: u64 = 0, hidden: u64 = 0, pin: Option<u64> = .None,
     length: u64 = 64, reset: u64 = 0, contrast: u64 = 0, spectrum: Option<analysis.Bounds> = .None,
     dbfs: bool = true, scan: Option<u64> = .None, matrix: Option<u64> = .None, cell: Option<u64> = .None,
-    scan_prn: u64 = 0, study_axes: str = "",
+    scan_prn: u64 = 0, linear: bool = false, study_axes: str = "",
 }
 
 pub fn plots_for(group: FigureGroup) -> Vec<paper.Plot> {
@@ -45,7 +45,7 @@ priv fn current_plot(p: Pane) -> (FigureGroup,paper.Plot) {
 }
 
 pub fn FigureForm.axes(f: FigureForm) -> str {
-    if f.group == .Experiment { f.study_axes.clone() } else { f.plot.axes(f.dbfs) }
+    if f.group == .Experiment { f.study_axes.clone() } else { f.plot.axes(f.dbfs,f.linear) }
 }
 
 priv fn range_text(b: Option<analysis.Bounds>) -> (str,str) {
@@ -85,7 +85,7 @@ pub fn FigureForm.selection(f: FigureForm) -> paper.Selection {
     if p.orbit() { s.pin = f.pin }
     if p.levels() { s.length = f.length; s.reset = f.reset; s.contrast = f.contrast }
     if p.grid() {
-        s.epoch = f.scan; s.matrix = f.matrix; s.bin = f.cell; s.prn = f.scan_prn
+        s.epoch = f.scan; s.matrix = f.matrix; s.bin = f.cell; s.prn = f.scan_prn; s.linear = f.linear
     } else if p.correlator() {
         s.prn = f.prn; s.branch = f.branch; s.raw = f.raw && p != .Sqm
     } else if p.channels() {
@@ -113,7 +113,7 @@ pub fn Desk.open_figure(mut s: Desk) fails { receiver.Error } {
     }
     if l.pin is .Some(j) && j < a.length() && a.file.marks[j].xyz.is_some() { f.pin = .Some(j) }
     if p.page == .Acquisition && l.side < a.scans.len() {
-        let cache = a.scans[l.side]; f.scan = cache.epoch; f.matrix = cache.pick(p); f.cell = p.bin
+        let cache = a.scans[l.side]; f.scan = cache.epoch; f.matrix = cache.pick(p); f.cell = p.bin; f.linear = p.grid().linear
         if f.matrix is .Some(i) {
             f.scan_prn = cache.peaks[i].key.prn
             if cache.peaks[i].grid.is_empty() { f.scan = .None }
@@ -167,6 +167,7 @@ pub fn Desk.change_figure(mut s: Desk, move msg: FigureEdit) needs { std.sys.Fs 
         .Plot(p) => s.figure.plot = p, .Format(kind) => { s.figure.format = kind; s.figure.scope = .Single },
         .Scope(mode) => s.figure.scope = mode,
         .Grid => s.figure.grid = !s.figure.grid, .Mono => s.figure.mono = !s.figure.mono,
+        .Scale => s.figure.linear = !s.figure.linear,
         .Range => s.figure.whole = !s.figure.whole, .Raw => s.figure.raw = !s.figure.raw,
         .Solo => s.figure.single = !s.figure.single,
         .Branch => s.figure.branch = match s.figure.branch { .Automatic => .Data, .Data => .Pilot, .Pilot => .Automatic },

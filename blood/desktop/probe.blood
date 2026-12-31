@@ -24,6 +24,19 @@ priv fn click(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk, x: i64, y: i64
     turn(mut runner,mut s)?; turn(mut runner,mut s)?
 }
 
+priv fn drag_between(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk, x: i64, y: i64, dx: i64, dy: i64)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let handle = runner.window_handle(.Main)
+    post(handle,ui.engine.EV_MOVE,x*16,y*16)?; post(handle,ui.engine.EV_DOWN,x*16,y*16)?
+    turn(mut runner,mut s)?
+    for step in [1i64,2,3,4] {
+        post(handle,ui.engine.EV_MOVE,x*16+dx*4*step,y*16+dy*4*step)?
+        turn(mut runner,mut s)?
+    }
+    post(handle,ui.engine.EV_UP,(x+dx)*16,(y+dy)*16)?
+    turn(mut runner,mut s)?; turn(mut runner,mut s)?
+}
+
 // Resolve controls after text shaping. Hug-sized buttons can shift by more
 // than a hit target between the platform CJK fonts. Send real pointer events
 // at the presented center so a clipped or occluded control still fails QA.
@@ -249,6 +262,85 @@ priv fn probe_profiles(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
     if s.analysis.current.example == .Some(.Demo) { fail .Archive("Demo has no measured profile") }
 }
 
+priv fn probe_grid(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let before = s.analysis.location
+    let pane = Pane { page: .Acquisition }
+    let layout = Location { epoch: before.epoch, split: true, panes: Panes { left: pane, right: pane } }
+    // A late reacquisition may only contain a summary. Find a stored scan
+    // without assuming that all epochs between fixes contain a matrix.
+    let at = before.epoch+1; let checked = false
+    while at > 0 {
+        at -= 1
+        let mark = s.analysis.file.marks[at]
+        if (mark.scans ?? 0) == 0 || mark.saved_grids == .Some(0) { continue }
+        layout.epoch = at; s.analysis.location = layout; s.analysis.scan_cache()?
+        let .Some(i) = s.analysis.scans[1].pick(pane) else { continue }
+        let peak = s.analysis.scans[1].peaks[i].clone()
+        if !matrix_ok(peak) { continue }
+        s.focus = true; s.analysis.seek(at)?
+        runner.invalidate(.Main); turn(mut runner,mut s)?; turn(mut runner,mut s)?
+        let scope = analysis_view().child("views").child("pane-1-Acquisition")
+        let tools = scope.child("grid-tools")
+        let handle = runner.window_handle(.Main)
+        let chart = presented(mut runner,scope.child("matrix"),"acquisition matrix")?
+        let x = (chart.x+57.0+(chart.w-57.0)*0.42).round().to_i64()
+        let y = (chart.y+(chart.h-23.0)*0.59).round().to_i64()
+        let fx = (x.to_f32()-chart.x-57.0)/(chart.w-57.0); let fy = (y.to_f32()-chart.y)/(chart.h-23.0)
+        let full = pane.grid().window(peak)
+        let cell = full.hit(peak,fx,fy)
+        post(handle,ui.engine.EV_MOVE,16*x,16*y)?
+        turn(mut runner,mut s)?; turn(mut runner,mut s)?
+        let .Some(h) = s.analysis.hover else { fail .Archive("Missing grid hover") }
+        if h.kind != .Grid || h.side != 1 || full.hit(peak,h.x,h.y) != cell || s.analysis.location != layout {
+            fail .Archive("Grid hover moved the selection or chose another cell")
+        }
+        click(mut runner,mut s,x,y)?
+        if s.analysis.location.side != 1 || s.analysis.location.active().bin != .Some(cell) { fail .Archive("Grid click missed the measured cell") }
+        post(handle,ui.engine.EV_SCROLL,0,16000)?
+        turn(mut runner,mut s)?; turn(mut runner,mut s)?
+        let zoomed = s.analysis.location.active().grid()
+        if (std.num.max(peak.rows,peak.columns) > 3 && zoomed.zoom != 2) || !zoomed.window(peak).contains(peak,cell) {
+            fail .Archive("Wheel zoom lost the original grid point")
+        }
+        drag_between(mut runner,mut s,x,y,-85,18)?
+        let g = s.analysis.location.active().grid()
+        if peak.columns > 12 && g.left == zoomed.left { fail .Archive("Heatmap did not pan") }
+        hit_control(mut runner,mut s,tools,"zoom-peak")?
+        let zoom = s.analysis.location.active().grid().window(peak)
+        if s.analysis.location.active().bin != .Some(peak_bin(peak)) || !zoom.contains(peak,peak_bin(peak)) { fail .Archive("Peak outside its viewport") }
+        click(mut runner,mut s,x,y)?
+        let selected = zoom.hit(peak,fx,fy)
+        hit_control(mut runner,mut s,tools,"linear")?
+        let p = s.analysis.location.active()
+        if p.bin != .Some(selected) || p.grid_epoch != .Some(at) || !p.grid().linear || s.heatmaps[1].window != .Some(p.grid().window(peak)) ||
+            s.heatmaps[0].window != .Some(full) { fail .Archive("Grid unit, selection or texture not scoped to the right pane") }
+        hit_control(mut runner,mut s,tools,"mode")?
+        let surface = presented(mut runner,scope.child("surface"),"acquisition surface")?
+        drag_between(mut runner,mut s,(surface.x+0.4*surface.w).round().to_i64(),(surface.y+0.5*surface.h).round().to_i64(),100,23)?
+        let rotated = s.analysis.location.active()
+        if !rotated.surface || rotated.grid().yaw == p.grid().yaw || rotated.grid().tilt == p.grid().tilt || rotated.bin != p.bin ||
+            s.analysis.grid_drag.is_some() { fail .Archive("Surface rotation did not capture the mouse or changed the selected cell") }
+        hit_control(mut runner,mut s,tools,"figure")?
+        if s.panel != .Figure { fail .Archive("Grid figure button missed") }
+        for plot in [paper.Plot.Acquisition,.LagSlice,.DopplerSlice] {
+            s.change_figure(.Plot(plot))?
+            let expected = paper.Selection { plot, prn: peak.key.prn, epoch: .Some(at), matrix: .Some(i), bin: .Some(selected), linear: true }
+            if s.figure.selection() != expected {
+                fail .Archive("Grid export lost the original matrix, cell or unit")
+            }
+        }
+        keypress(mut runner,mut s,ui.engine.HOST_KEY_ESCAPE.to_i64())?
+        hit_control(mut runner,mut s,tools,"mode")?; hit_control(mut runner,mut s,tools,"reset")?
+        layout.side = 1
+        if s.analysis.location != layout { fail .Archive("Grid reset changed replay or the opposite pane") }
+        s.focus = false; checked = true; break
+    }
+    s.analysis.location = before; s.analysis.hover = .None; s.analysis.seek(before.epoch)?
+    if !checked && s.analysis.current.example == .Some(.Demo) { fail .Archive("Demo has no measured acquisition grid") }
+    runner.invalidate(.Main); turn(mut runner,mut s)?; turn(mut runner,mut s)?
+}
+
 // Exercise the eight-satellite example through the same input routes as
 // the native window. All coordinates here are logical points at 1440×900.
 priv fn probe_events(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
@@ -337,6 +429,7 @@ pub fn probe(mut s: Desk, args: [str])
     runner.set_idle_wait_ms(0)
     for _ in 0..3u64 { turn(mut runner,mut s)? }
     if s.analysis.current.example == .Some(.Demo) { probe_events(mut runner,mut s)? }
+    probe_grid(mut runner,mut s)?
     probe_profiles(mut runner,mut s)?
     probe_tables(mut runner,mut s)?
     if s.analysis.current.candidates.choice().is_some() {

@@ -19,31 +19,21 @@ priv fn acquisition(mut d: Document, s: Selection, e: receiver.Epoch, epoch: u64
     }
 }
 
-priv fn grid_axes(p: radio.Peak) -> (Vec<Bin>,Vec<Bin>) fails { receiver.Error } {
-    if p.rows == 0 || p.columns == 0 || p.grid.len()%p.rows != 0 || p.grid.len()/p.rows != p.columns ||
-        !p.key.valid() || p.period == 0 { fail .Archive("Invalid acquisition grid dimensions") }
-    let cols: Vec<Bin> = []; let freqs: Vec<Bin> = []
-    if p.axes is .Some(a) {
-        if a.best >= p.grid.len() || a.frequencies.len() != p.rows || a.lags.len() != p.columns { fail .Archive("Incomplete acquisition axes") }
-        for j in 0..p.rows { freqs.push(irregular(a.frequencies,j)?) }
-        for i in 0..p.columns { cols.push(irregular(a.lags,i)?) }
-    } else {
-        if p.step <= 0.0 && p.rows > 1 { fail .Archive("Non-positive Doppler step") }
-        for j in 0..p.rows { freqs.push(uniform(p.first_hz+p.step*j.to_f64(),if p.step > 0.0 { p.step } else { 1.0 })) }
-        // Stored PCPS powers are maxima over lag buckets. Label each bucket
-        // with the same leading coordinate used by the workbench readout.
-        let width = p.period.to_f64()/p.columns.to_f64()
-        for i in 0..p.columns {
-            let lo = i.to_f64()*width
-            cols.push(Bin { center: lo, range: analysis.Bounds { lo, hi: (i+1).to_f64()*width } })
-        }
+priv fn grid_axis(p: radio.Peak, lag: bool) -> Vec<analysis.SearchBin> fails { receiver.Error } {
+    let n = if lag { p.columns } else { p.rows }
+    let bins = Vec.with_capacity<analysis.SearchBin>(n)
+    for i in 0..n {
+        let b = analysis.search_bin(p,lag,i)
+        if !b.valid() || (i > 0 && b.center <= bins[i-1].center) { fail .Archive("Invalid acquisition grid coordinates") }
+        bins.push(b)
     }
-    (move cols,move freqs)
+    move bins
 }
 
 priv fn finish_grid(mut doc: Document, s: Selection, rate: f64, cancel: std.sync.Atomic<bool>) fails { receiver.Error } {
     let .Some(p) = std.mem.replace(mut doc.scan,.None) else { fail .Invalid("No acquisition matrix for this selection") }
-    let (cols,freqs) = grid_axes(p)?
+    if !analysis.grid_dimensions(p) { fail .Archive("Invalid acquisition grid dimensions") }
+    let cols = grid_axis(p,true)?; let freqs = grid_axis(p,false)?
     let best = 0u64; let zh = doc.head.zh
     for j in 0..p.grid.len() {
         if (j&4095) == 0 && cancel.load(.Acquire) { fail .Cancelled }
@@ -60,16 +50,17 @@ priv fn finish_grid(mut doc: Document, s: Selection, rate: f64, cancel: std.sync
     doc.head.prn = .Some(p.key.prn)
     doc.head.grid = .Some(Grid { rows: p.rows, columns: p.columns, peak: top, lag: p.lag, hz: p.frequency,
         detected: p.detected, sample: p.sample, index: doc.scan_index, best, selected, ratio: p.ratio, refined_hz: p.refined,
-        recovered_lag: p.recovered_lag, recovered_ratio: p.recovered_ratio, cancelled_source: p.cancelled_source, nonuniform: p.axes.is_some(), guided: p.guided })
+        recovered_lag: p.recovered_lag, recovered_ratio: p.recovered_ratio, cancelled_source: p.cancelled_source, nonuniform: p.axes.is_some(), guided: p.guided, linear: s.linear })
     let x = analysis.local(zh,"Code delay · samples","码延迟 · 采样点"); let y = Plot.Doppler.title(zh)
     let point = Row { sample: p.sample, elapsed_s: p.sample.to_f64()/rate, prn: .Some(p.key.prn), component: .Some(p.key.part) }
     let verdict = if p.detected { analysis.local(zh,"Detected","已检测") } else { analysis.local(zh,"Below detection criteria","未通过检测") }
     let tag = if p.key.part == .Ca { "" } else { "   ·   ${library.component(p.key.part)}" }
     doc.head.notes = "${doc.head.notes}$tag   ·   ${analysis.decimal(point.elapsed_s,6)} s   ·   $verdict"
+    let unit = if s.linear { "P/Pmax" } else { "dB" }
     if s.plot == .Acquisition {
         doc.head.x_label = move x; doc.head.y_label = move y
         let label = if p.axes.is_some() { analysis.local(zh,"Recorded grid","已归档网格") } else { analysis.local(zh,"Maximum per cell","每个网格内的最大功率") }
-        curve(mut doc,"$label   ·   ${p.columns} x ${p.rows}   ·   ${analysis.local(zh,"relative to peak","相对峰值")} (dB)")
+        curve(mut doc,"$label   ·   ${p.columns} x ${p.rows}   ·   ${analysis.local(zh,"relative to peak","相对峰值")} ($unit)")
         doc.matrix.grid = true; doc.matrix.cols = move cols
         for j in 0..p.rows {
             if cancel.load(.Acquire) { fail .Cancelled }
@@ -79,7 +70,7 @@ priv fn finish_grid(mut doc: Document, s: Selection, rate: f64, cancel: std.sync
     } else {
         let lag = s.plot == .LagSlice
         doc.head.x_label = if lag { x.clone() } else { y.clone() }
-        doc.head.y_label = analysis.local(zh,"Relative power · dB","相对功率 · dB")
+        doc.head.y_label = analysis.local(zh,"Relative power · $unit","相对功率 · $unit")
         let caption = if lag { "${analysis.decimal(freqs[row].center,3)} Hz" } else { "${analysis.decimal(cols[col].center,3)} ${analysis.local(zh,"samples","采样点")}" }
         curve(mut doc,caption)
         let n = if lag { p.columns } else { p.rows }
@@ -87,7 +78,7 @@ priv fn finish_grid(mut doc: Document, s: Selection, rate: f64, cancel: std.sync
             let at = if lag { row*p.columns+j } else { j*p.columns+col }
             let bin = if lag { cols[j] } else { freqs[j] }
             let v = point; v.bin = .Some(at); v.column = .Some(bin.range); v.x = .Some(bin.center); v.power = .Some(p.grid[at])
-            if top > 0.0 { v.y = .Some(10.0*(p.grid[at]/top).clamp(1e-6,1.0).log10()) }
+            if top > 0.0 { v.y = .Some(if s.linear { p.grid[at]/top } else { 10.0*(p.grid[at]/top).clamp(1e-6,1.0).log10() }) }
             else { v.status = .Undefined }
             doc.rows[0].push(v)
         }

@@ -200,14 +200,23 @@ class Plots(Checks):
                 close(row['x'], peak['first_hz']+at//width*peak['step'] if name == 'DopplerSlice' else at%width*peak['period']/width)
                 if name != 'Acquisition':
                     close(row['y'], 10*math.log10(max(row['power']/grid['peak'], 1e-6)))
+            linear, series = self.plot(name, '--epoch', 0, '--matrix', 0, '--bin', 289, '--linear', stem=name+'-linear')
+            require(linear['grid'] == dict(grid, linear=True) and not grid['linear'] and grid['selected'] == 289 and
+                    linear['axes'] != h['axes'] and linear['diagnostic']['linear'], 'linear plot metadata')
+            require([r['bin'] for r in series[0]] == list(indices), 'linear slice moved')
+            for row, source in zip(series[0], rows[0]):
+                require(row['x'] == source['x'] and row['power'] == source['power'], 'linear grid changed source data')
+                close(row['y'], source['y'] if name == 'Acquisition' else source['power']/grid['peak'])
 
     def batches(self):
         sizes = ['--width', 960, '--height', 600]
-        for name in ('Sqm', 'Waterfall', 'Profile', 'Study'):
+        for name in ('Sqm', 'Waterfall', 'Profile', 'Study', 'Acquisition'):
             out = self.root / f'{name} 图表.json'
             cmd = ['figure', self.db, '1,2', out, '--metric', 'Cn0', '--x', '4,5'] if name == 'Study' else [
                 'plot', self.db, 1, name, out, '--epoch', 50, '--length', 12] if name == 'Waterfall' else [
                 'plot', self.db, 1, name, out, '--prn', 3, '--mono']
+            if name == 'Acquisition':
+                cmd = ['plot', self.db, 1, name, out, '--epoch', 0, '--matrix', 0, '--bin', 289, '--linear']
             result = json.loads(self.call(*cmd, *sizes, '--batch', '--zh'))
             manifest = json.loads(out.read_bytes())
             require(manifest['counts'] == result == dict(saved=5, failed=0, conflict=0, cancelled=0) and
@@ -224,8 +233,16 @@ class Plots(Checks):
             expected = [row for line in data['rows'] for row in line]
             require(len(table) == len(expected), 'CSV row count')
             for entry, row in zip(table, expected):
-                require(None not in entry and len(entry) == 39 and entry['source_kind'] == 'simulated' and
+                require(None not in entry and len(entry) == (43 if name == 'Acquisition' else 39) and entry['source_kind'] == 'simulated' and
                         int(entry['sample']) == row['sample'], 'CSV column alignment')
+                if name == 'Acquisition':
+                    require(entry['matrix_index'] == '0' and entry['selected'] == str(row['bin'] == 289).lower() and
+                            entry['power_unit'] == 'linear', 'CSV original grid selection')
+                    close(float(entry['peak_ratio']), h['grid']['ratio'])
+                    if row['power']:
+                        close(float(entry['relative_db']), 10*math.log10(row['power']/h['grid']['peak']))
+                    else:
+                        require(entry['relative_db'] == '-Inf', 'zero acquisition power')
                 for key in ('x', 'y', 'power'):
                     close(float(entry[key]) if entry[key] else None, row[key])
             if name == 'Study':
@@ -286,6 +303,17 @@ class Plots(Checks):
         require(h['grid']['nonuniform'] and [r['y'] for r in rows[0][::3]] == [-125, 25, 75] and
                 rows[0][3]['cell'] == dict(lo=-50, hi=50), 'nonuniform frequency cells')
         close(rows[0][2]['x']/rows[0][1]['x'], 400/12)
+        for name, bins in [('LagSlice', [3, 4, 5]), ('DopplerSlice', [1, 4, 7])]:
+            meta, series = self.plot(name, '--linear', '--bin', 4, run=run, stem='old-'+name)
+            require(meta['grid']['selected'] == 4 and [r['bin'] for r in series[0]] == bins, 'irregular grid slice')
+            for row, index in zip(series[0], bins):
+                close(row['x'], rows[0][index]['x' if name == 'LagSlice' else 'y'])
+                close(row['y'], rows[0][index]['power']/h['grid']['peak'])
+        table = self.root / 'original-grid.csv'
+        self.call('plot', self.db, run, 'Acquisition', table, '--bin', 4)
+        with table.open(newline='') as f:
+            cells = list(csv.DictReader(f))
+        require(cells[6]['relative_db'] == '-Inf' and len(cells) == 9 and cells[4]['selected'] == 'true', 'irregular CSV')
         unchanged(original, before)
 
     def failures(self):
@@ -294,7 +322,7 @@ class Plots(Checks):
                                           ('Path', '--y', 'NaN,1'), ('Path', '--width', 9000), ('Path', '--stroke', 0),
                                           ('Counts', '--origin', 'recorded'), ('Waterfall', '--length', 129),
                                           ('Waterfall', '--epoch', 4, '--reset', 5), ('Histogram', '--first', 3),
-                                          ('LagSlice', '--bin', 10**7), ('Acquisition', '--matrix', 99),
+                                          ('LagSlice', '--bin', 10**7), ('Acquisition', '--matrix', 99), ('Height', '--linear'),
                                           ('Speed', '--end', 121), ('Speed', '--first', 10, '--end', 10))):
             self.plot(name, *opts, stem=f'invalid-{i}', bad=True)
         out = self.root/'overwrite.svg'

@@ -79,6 +79,7 @@ priv fn figure_choices(mut v: ui.View<Msg>, s: Desk, k: Ink) {
             button(mut v,k,"range",range,.Figure(.Range),.Normal)
         } else { label(mut v,"${r.summary.epochs} ${k.t("epochs","个历元")}",k.muted,12.0) }
         v.space()
+        if p.grid() { button(mut v,k,"scale",if f.linear { "P/Pmax" } else { "dB" },.Figure(.Scale),.Normal) }
         if p.channels() && f.prn > 0 {
             button(mut v,k,"single",if f.single { sv.clone() } else { k.t("Visible SVs","可见卫星") },.Figure(.Solo),.Normal)
         } else if p.correlator() { label(mut v,sv,k.accent,12.0,ui.FACE_MEDIUM) }

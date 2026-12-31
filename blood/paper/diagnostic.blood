@@ -26,7 +26,7 @@ pub struct Selection {
     plot: Plot, epoch: Option<u64> = .None, prn: u64 = 0, branch: Branch = .Automatic,
     first: u64 = 0, end: Option<u64> = .None, hidden: u64 = 0, raw: bool = false,
     length: u64 = 64, reset: u64 = 0, contrast: u64 = 0, matrix: Option<u64> = .None,
-    bin: Option<u64> = .None, pin: Option<u64> = .None, origin: analysis.Origin = .Unknown,
+    bin: Option<u64> = .None, pin: Option<u64> = .None, origin: analysis.Origin = .Unknown, linear: bool = false,
 }
 
 pub fn Plot.levels(p: Plot) -> bool { p is .Spectrum | .Peak | .Waterfall }
@@ -38,8 +38,9 @@ pub fn Plot.position(p: Plot) -> bool { p.orbit() || p is .Height | .Speed | .Cl
 pub fn Plot.observation(p: Plot) -> bool { p is .Range | .Residual | .Sigma | .VelocityResidual | .Azimuth | .Elevation | .Ionosphere | .Troposphere }
 pub fn Plot.channels(p: Plot) -> bool { !p.snapshot() && !p.position() && !p.correlator() && p != .Counts }
 
-pub fn Plot.axes(p: Plot, dbfs: bool) -> str {
+pub fn Plot.axes(p: Plot, dbfs: bool, linear: bool = false) -> str {
     if p is .Spectrum | .Peak { return if dbfs { "spectrum-dbfs" } else { "spectrum-db" } }
+    if p.grid() && linear { return "diagnostic-${library.name(p)}-linear" }
     if p.orbit() { return "enu" }
     if p is .Taps | .Profile { return "correlation-${library.name(p)}" }
     "diagnostic-${library.name(p)}"
@@ -86,7 +87,7 @@ priv fn validate_selection(s: Selection, run: library.Run) fails { receiver.Erro
     }
     if s.raw && !(p is .Correlators | .Profile | .Taps) { fail .Invalid("Raw mode applies to correlators only") }
     if s.length == 0 || s.length > 128 || s.contrast > 2 || s.reset > (s.epoch ?? (n-1)) { fail .Invalid("Invalid spectrum history window") }
-    if (!p.grid() && (s.matrix.is_some() || s.bin.is_some())) || (!p.orbit() && s.pin.is_some()) ||
+    if (!p.grid() && (s.matrix.is_some() || s.bin.is_some() || s.linear)) || (!p.orbit() && s.pin.is_some()) ||
         (!p.snapshot() && s.epoch.is_some()) || (p.snapshot() && (s.first > 0 || s.end.is_some())) {
         fail .Invalid("This selection does not apply to the plot")
     }
@@ -118,7 +119,7 @@ priv fn setup(run: library.Run, s: Selection, o: Output) -> Document fails { rec
     let summary = analysis.source_summary(run,s.origin)?
     let tag = if run.config.family == .L5 { "L5 ${library.policy(run.config.policy)}" } else { run.config.family.id() }
     let h = Header { title: title.clone(), x_label: analysis.Metric.Height.axis(.Elapsed,zh), y_label: title,
-        time_basis: "recording_elapsed", axes: p.axes(true), style: o.style, zh, equal: p.orbit(), raw: s.raw,
+        time_basis: "recording_elapsed", axes: p.axes(true,s.linear), style: o.style, zh, equal: p.orbit(), raw: s.raw,
         sources: [move summary.run], histories: [move summary.rune], diagnostic: .Some(s), notes: "#${run.id}   $tag" }
     if s.prn != 0 { h.prn = .Some(s.prn) }
     if p.snapshot() { h.epoch = .Some(s.epoch ?? (run.summary.epochs-1)) }

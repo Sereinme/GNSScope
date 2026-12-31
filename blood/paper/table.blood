@@ -72,7 +72,11 @@ priv fn csv_line(h: Header, i: u64, row: Row, prefix: str) -> str {
     let dbfs = if unit == "dBFS" { text(row.power) } else { "" }
     let bounds = if row.column is .Some(x) { "${x.lo},${x.hi}" } else { "," }
     let band = if row.cell is .Some(y) { "${y.lo},${y.hi}" } else { "," }
-    "$prefix,$part,${text(row.prn)},${text(row.segment)},${library.csv_text(c.label)},$role,${h.time_basis},${row.sample},${row.elapsed_s},$time,${text(row.bin)},${text(row.x)},${library.csv_text(h.x_label)},${text(row.y)},${library.csv_text(h.y_label)},$dbfs,${state_token(row.status)},${row.break_before},$xyz,$iq,$base,${text(row.power)},$unit,${text(row.qualified)},${text(row.used)},${text(row.candidate)},$bounds,$band\n"
+    let scan = if h.grid is .Some(g) && row.power is .Some(power) {
+        let db = if g.peak == 0.0 { "NaN" } else if power == 0.0 { "-Inf" } else { "${10.0*(power.log10()-g.peak.log10())}" }
+        ",${g.index},${row.bin == .Some(g.selected)},${g.ratio},$db"
+    } else { "" }
+    "$prefix,$part,${text(row.prn)},${text(row.segment)},${library.csv_text(c.label)},$role,${h.time_basis},${row.sample},${row.elapsed_s},$time,${text(row.bin)},${text(row.x)},${library.csv_text(h.x_label)},${text(row.y)},${library.csv_text(h.y_label)},$dbfs,${state_token(row.status)},${row.break_before},$xyz,$iq,$base,${text(row.power)},$unit,${text(row.qualified)},${text(row.used)},${text(row.candidate)},$bounds,$band$scan\n"
 }
 
 priv struct Stream {
@@ -97,7 +101,8 @@ priv fn write_table(doc: Document, store: library.Store, series: [Vec<analysis.D
     let s = Stream { data: std.bytes.Bytes.with_capacity(70000), json }
     if json { library.write(fd,"{\"metadata\":${std.json.encode(h)},\"rows\":[")? }
     else {
-        library.write(fd,"run_id,constellation,signal,source_kind,policy,research_only,component,prn,segment,series,role,time_basis,sample,elapsed_s,gps_week,gps_sow,bin,x,x_unit,y,y_unit,power_dbfs,status,break_before,ecef_x_m,ecef_y_m,ecef_z_m,correlator_i,correlator_q,baseline_id,power,power_unit,range_status,used_in_fix,candidate,x_low,x_high,y_low,y_high\n")?
+        let scan = if h.grid.is_some() { ",matrix_index,selected,peak_ratio,relative_db" } else { "" }
+        library.write(fd,"run_id,constellation,signal,source_kind,policy,research_only,component,prn,segment,series,role,time_basis,sample,elapsed_s,gps_week,gps_sow,bin,x,x_unit,y,y_unit,power_dbfs,status,break_before,ecef_x_m,ecef_y_m,ecef_z_m,correlator_i,correlator_q,baseline_id,power,power_unit,range_status,used_in_fix,candidate,x_low,x_high,y_low,y_high$scan\n")?
     }
     for i in 0..h.curves.len() {
         let c = h.curves[i]

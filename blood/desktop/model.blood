@@ -19,6 +19,8 @@ pub struct Pane {
     waterfall: bool = false, hold: bool = false, history: u64 = 0, contrast: u64 = 0,
     @std.Json(omit_empty) table: Option<SatelliteTable> = .None,
     @std.Json(omit_empty) profile: Option<ProfileView> = .None,
+    @std.Json(omit_empty) grid_view: Option<GridView> = .None,
+    @std.Json(omit_empty) grid_epoch: Option<u64> = .None,
 }
 
 @derive(Copy, Eq, std.Json)
@@ -96,7 +98,7 @@ pub struct Analysis {
     current: receiver.Epoch = receiver.Epoch { sample: 0, total: 0 },
     pinned: Option<receiver.Epoch> = .None,
     location: Location = Location {}, back: Vec<Location> = [], ahead: Vec<Location> = [],
-    hover: Option<Hover> = .None, dragging: bool = false,
+    hover: Option<Hover> = .None, grid_drag: Option<GridDrag> = .None,
     playing: bool = false, follow: bool = false, speed: u64 = 1,
     played_ns: u64 = 0, play_sample: u64 = 0,
     scans: Vec<ScanCache> = [],
@@ -145,7 +147,8 @@ pub fn Analysis.scan_cache(mut a: Analysis) needs { std.sys.Fs } fails { receive
         let next = ScanCache { epoch: at }
         if at is .Some(j) { let e = a.file.load(j)?; next.peaks = move e.peaks }
         a.scans[side] = move next
-        p.matrix = .None; p.bin = .None
+        if p.grid_epoch != at { p.clear_grid() }
+        if a.grid_drag is .Some(d) && d.side == side { a.grid_drag = .None }
         a.location.panes.set(side,p)
     }
 }

@@ -16,28 +16,11 @@ pub fn ScanCache.pick(c: ScanCache, pane: Pane) -> Option<u64> {
     at
 }
 
-pub fn grid_bin(peak: radio.Peak, x: f32, y: f32) -> u64 {
-    if peak.columns == 0 || peak.rows == 0 { return 0 }
-    let col = std.num.min(peak.columns-1,(x.clamp(0.0,1.0)*peak.columns.to_f32()).to_u64())
-    let row = std.num.min(peak.rows-1,((1.0-y.clamp(0.0,1.0))*peak.rows.to_f32()).to_u64())
-    row*peak.columns+col
-}
-
 pub fn peak_bin(p: radio.Peak) -> u64 {
     if p.axes is .Some(a) && a.best < p.grid.len() { return a.best }
     let j = 0u64
     for i in 0..p.grid.len() { if p.grid[i] > p.grid[j] { j = i } }
     j
-}
-
-priv fn bin_hz(peak: radio.Peak, row: u64) -> f64 {
-    if peak.axes is .Some(a) && row < a.frequencies.len() { return a.frequencies[row] }
-    peak.first_hz+peak.step*row.to_f64()
-}
-
-priv fn bin_lag(peak: radio.Peak, col: u64) -> f64 {
-    if peak.axes is .Some(a) && col < a.lags.len() { return a.lags[col] }
-    peak.period.to_f64()*col.to_f64()/peak.columns.to_f64()
 }
 
 pub fn heat(t: f32) -> ui.Color {
@@ -47,33 +30,51 @@ pub fn heat(t: f32) -> ui.Color {
     ui.Color.mix_srgb(rgb(palette[i]),rgb(palette[i+1]),level-i.to_f32())
 }
 
-priv fn relative(power: f64, max: f64) -> f64 { 10.0*(power/max.max(1e-30)).clamp(1e-6,1.0).log10() }
+priv fn scaled(power: f64, max: f64, linear: bool) -> f32 {
+    let value = analysis.grid_level(power,max,linear)
+    if linear { value.to_f32() } else { (1.0-value/analysis.GRID_DB_FLOOR).to_f32() }
+}
+
+priv fn pixels(p: radio.Peak, axis: GridAxis, n: u64) -> Vec<(u64,u64)> {
+    let bands = Vec.with_capacity<(u64,u64)>(axis.count)
+    for i in axis.first..axis.first+axis.count {
+        let cell = analysis.search_bin(p,axis.lag,i).range
+        let x = (axis.extent.fraction(cell.lo)*n.to_f64()).round().clamp(0.0,(n-1).to_f64()).to_u64()
+        let end = (axis.extent.fraction(cell.hi)*n.to_f64()).round().clamp((x+1).to_f64(),n.to_f64()).to_u64()
+        bands.push((x,end))
+    }
+    move bands
+}
 
 // Pool into screen-sized cells before tessellation. The crosshair and both
 // slices always address the stored bins, even when several share a pixel.
-priv fn values(peak: radio.Peak, cols: u64, rows: u64, maximum: f64) -> Vec<f32> {
+priv fn values(peak: radio.Peak, window: GridWindow, cols: u64, rows: u64, maximum: f64) -> Vec<f32> {
     let data = Vec.filled(rows*cols,0.0f64)
-    for j in 0..peak.rows {
-        let base = j*rows/peak.rows*cols
-        for i in 0..peak.columns {
-            let index = base+i*cols/peak.columns
-            data[index] = data[index].max(peak.grid[j*peak.columns+i])
+    let bx = pixels(peak,window.x,cols); let by = pixels(peak,window.y,rows)
+    for j in 0..by.len() {
+        let base = (j+window.y.first)*peak.columns+window.x.first
+        for i in 0..bx.len() {
+            let z = peak.grid[base+i]
+            for y in by[j].0..by[j].1 {
+                for x in bx[i].0..bx[i].1 {
+                    let at = y*cols+x
+                    data[at] = data[at].max(z)
+                }
+            }
         }
     }
     let out = Vec.with_capacity<f32>(rows*cols)
-    for z in data { out.push((1.0+relative(z,maximum)/30.0).clamp(0.0,1.0).to_f32()) }
+    for z in data { out.push(scaled(z,maximum,window.linear)) }
     move out
 }
 
 @derive(Copy, Eq)
-pub struct Texture { run: i64 = 0, epoch: u64 = 0, peak: u64 = 0, handle: u32 = 0, best: u64 = 0 }
+pub struct Texture { run: i64 = 0, epoch: u64 = 0, peak: u64 = 0, handle: u32 = 0, best: u64 = 0, window: Option<GridWindow> = .None }
 
 priv fn Texture.matches(t: Texture, a: Analysis, side: u64, index: u64) -> bool {
-    t.run == a.file.id && t.peak == index && a.scans[side].epoch == .Some(t.epoch)
-}
-
-priv fn matrix_ok(peak: radio.Peak) -> bool {
-    peak.rows >= 2 && peak.columns >= 2 && peak.columns <= 4096 && peak.rows <= 65536 && peak.columns*peak.rows == peak.grid.len()
+    let p = a.scans[side].peaks[index]
+    t.run == a.file.id && t.peak == index && a.scans[side].epoch == .Some(t.epoch) && matrix_ok(p) &&
+        t.window == .Some(a.location.panes.at(side).grid().window(p))
 }
 
 // Two image slots belong to the window for its lifetime. Changing a pane's
@@ -93,8 +94,10 @@ pub fn sync_images(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk) needs { u
         let b = c.peaks[i]
         if !matrix_ok(b) { continue }
         let best = peak_bin(b)
-        let cols = std.num.min(b.columns,512u64); let rows = std.num.min(b.rows,512u64)
-        let data = values(b,cols,rows,b.grid[best])
+        let window = p.grid().window(b)
+        let cols = if b.axes.is_some() { 1024u64 } else { std.num.min(window.x.count,512u64) }
+        let rows = if b.axes.is_some() { 512u64 } else { std.num.min(window.y.count,512u64) }
+        let data = values(b,window,cols,rows,b.grid[best])
         let sx = std.num.min(8u64,1024/cols); let sy = std.num.min(8u64,512/rows)
         let width = sx*cols; let height = sy*rows
         let rgba = Vec.filled(width*height*4,255u8)
@@ -113,21 +116,20 @@ pub fn sync_images(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk) needs { u
         }
         let result = ui.WindowHost.image(handle,old.handle.to_u64(),rgba,width,height).to_u32()
         if result == 0 && old.handle != 0 { let _ = ui.WindowHost.release_image(handle,old.handle.to_u64()) }
-        s.heatmaps[side] = Texture { run: s.analysis.file.id, epoch: c.epoch ?? 0, peak: i, handle: result, best }
+        s.heatmaps[side] = Texture { run: s.analysis.file.id, epoch: c.epoch ?? 0, peak: i, handle: result, best, window: .Some(window) }
         if result != 0 { runner.invalidate(.Main) }
     }
 }
 
-priv fn heatmap(mut v: ui.View<Msg>, k: Ink, peak: radio.Peak, max: f64, index: u64, side: u64, w: f32, texture: Texture) {
-    let cols = std.num.min(peak.columns,192u64)
-    let rows = std.num.min(peak.rows,192u64)
-    let h = 214.0f32
+priv fn heatmap(mut v: ui.View<Msg>, k: Ink, peak: radio.Peak, max: f64, index: u64, side: u64, w: f32, h: f32, texture: Texture, window: GridWindow) {
+    let cols = if peak.axes.is_some() { 192u64 } else { std.num.min(window.x.count,192u64) }
+    let rows = if peak.axes.is_some() { 160u64 } else { std.num.min(window.y.count,192u64) }
     let inset = 57.0f32
     let dx = (w-inset)/cols.to_f32()
     let dy = h/rows.to_f32()
     let mesh: Vec<ui.engine.TriInst> = []
     if texture.handle == 0 {
-        let data = values(peak,cols,rows,max)
+        let data = values(peak,window,cols,rows,max)
         for j in 0..rows {
             let y = h-j.to_f32()*dy
             for i in 0..cols {
@@ -138,8 +140,8 @@ priv fn heatmap(mut v: ui.View<Msg>, k: Ink, peak: radio.Peak, max: f64, index: 
             }
         }
     }
-    let x = inset+(w-inset)*((index%peak.columns).to_f32()+0.5)/peak.columns.to_f32()
-    let y = h*(1.0-((index/peak.columns).to_f32()+0.5)/peak.rows.to_f32())
+    let x = inset+(w-inset)*window.x.point(peak,index%peak.columns)
+    let y = h*(1.0-window.y.point(peak,index/peak.columns))
     let light = rgb(0xffffff).with_alpha(0.76)
     edge(mut mesh,x,0.0,x,h,light,1.2); edge(mut mesh,inset,y,w,y,light,1.2)
     v.stack("matrix",ui.Box { w: fixed(w), h: fixed(h+23.0) }) { mut v =>
@@ -153,70 +155,140 @@ priv fn heatmap(mut v: ui.View<Msg>, k: Ink, peak: radio.Peak, max: f64, index: 
             v.tris(mesh)
             for j in 0..5u64 {
                 let f = j.to_f64()*0.25
-                let hz = bin_hz(peak,(f*(peak.rows-1).to_f64()).round().to_u64())
-                text_at(mut v,fmt(hz,0),0.0,((1.0-f.to_f32())*h-6.5).clamp(0.0,h-14.0),inset-8.0,k.faint,11.0,.Right)
-                let lag = if peak.axes.is_some() { bin_lag(peak,(f*(peak.columns-1).to_f64()).round().to_u64()) } else { f*peak.period.to_f64() }
+                let hz = window.y.extent.at(f)
+                text_at(mut v,fmt(hz,window.y.extent.digits()),0.0,((1.0-f.to_f32())*h-6.5).clamp(0.0,h-14.0),inset-4.0,k.faint,10.5,.Right)
+                let lag = window.x.extent.at(f)
                 let at = inset+(w-inset)*f.to_f32()
-                text_at(mut v,fmt(lag,0),(at-29.0).clamp(inset,w-58.0),h+5.0,58.0,k.faint,11.0,if j == 0 { .Left } else if j == 4 { .Right } else { .Center })
+                text_at(mut v,fmt(lag,window.x.extent.digits()),(at-29.0).clamp(inset,w-58.0),h+5.0,58.0,k.faint,11.0,if j == 0 { .Left } else if j == 4 { .Right } else { .Center })
             }
         }
     }
-    pointer(mut v,.Grid,side,inset,23.0)
+    grid_input(mut v,side,false)
     v.describe_label(k.t("Acquisition power by code lag and Doppler","码延迟与多普勒捕获功率"))
 }
 
-priv fn project(x: f32, y: f32, z: f32, w: f32) -> Vertex {
-    Vertex { x: w*(0.04+0.67*x+0.25*y), y: 161.0+46.0*x-82.0*y-72.0*z }
+@derive(Copy)
+priv struct Camera { s: f32, c: f32, scale: f32, rise: f32, depth: f32, cx: f32, cy: f32 }
+
+priv fn camera(g: GridView, w: f32, h: f32) -> Camera {
+    let (s,c) = (g.yaw*navigation.DEG).sin_cos()
+    let (elev,vertical) = (g.tilt*navigation.DEG).sin_cos()
+    let span = (s.abs()+c.abs()).to_f32()
+    let sy = (h-18.0)/(span*elev.to_f32()+0.78*vertical.to_f32())
+    let rise = 0.78*vertical.to_f32()*sy
+    Camera { s: s.to_f32(), c: c.to_f32(), scale: (w-36.0)/span, rise, depth: elev.to_f32()*sy, cx: w*0.5, cy: (h+rise)*0.5 }
 }
 
-priv fn surface(mut v: ui.View<Msg>, k: Ink, peak: radio.Peak, max: f64, w: f32) {
-    let cols = std.num.min(peak.columns,128u64)
-    let rows = std.num.min(peak.rows,100u64)
-    let data = values(peak,cols,rows,max)
+priv fn Camera.project(cam: Camera, x: f32, y: f32, z: f32) -> Vertex {
+    Vertex { x: cam.cx+cam.scale*(cam.c*(x-0.5)+cam.s*(y-0.5)),
+        y: cam.cy+cam.depth*(cam.s*(x-0.5)-cam.c*(y-0.5))-cam.rise*z }
+}
+
+// Raster cells have area. A surface vertex instead represents one measured
+// sample. Repeating an irregular cell across a texture creates false plateaus.
+// Keep the peak neighbourhood, the selection and both ends on each axis.
+priv fn vertices(axis: GridAxis, maximum: u64, selected: u64, budget: u64) -> Vec<u64> {
+    let positions: Vec<u64> = []
+    let step = (axis.count+budget-1)/budget
+    for i in axis.first..axis.first+axis.count {
+        if (i-axis.first)%step == 0 || i+1 == axis.first+axis.count || (i+10 >= maximum && i <= maximum+10) ||
+            (i+2 >= selected && i <= selected+2) { positions.push(i) }
+    }
+    move positions
+}
+
+test "surface samples preserve a sharp peak and selection without adding plateau vertices" {
+    let axis = GridAxis { first: 123, count: 1530, lag: true, extent: analysis.Bounds { lo: 0.0, hi: 3600.0 } }
+    let chosen = vertices(axis,1345,663,128)
+    assert chosen.len() <= 155 && chosen[0] == 123 && chosen[chosen.len()-1] == 1652 && chosen.contains(663)
+    for i in 1335..1356u64 { assert chosen.contains(i) }
+    for i in 1..chosen.len() { assert chosen[i-1] < chosen[i] }
+}
+
+priv fn surface(mut v: ui.View<Msg>, k: Ink, peak: radio.Peak, best: u64, index: u64, side: u64, w: f32, h: f32, g: GridView, window: GridWindow) {
+    let max = peak.grid[best]
+    let columns = vertices(window.x,best%peak.columns,index%peak.columns,128)
+    let bands = vertices(window.y,best/peak.columns,index/peak.columns,100)
+    let cols = columns.len(); let rows = bands.len()
+    let data = Vec.with_capacity<f32>(cols*rows)
+    let xs = Vec.with_capacity<f32>(cols); let ys = Vec.with_capacity<f32>(rows)
+    for i in columns { xs.push(window.x.point(peak,i)) }
+    for j in bands {
+        ys.push(window.y.point(peak,j))
+        for i in columns { data.push(scaled(peak.grid[j*peak.columns+i],max,g.linear)) }
+    }
     let mesh = Vec.with_capacity<ui.engine.TriInst>(cols*rows*2)
-    let dx = 1.0f32/(cols-1).to_f32()
-    let dy = 1.0f32/(rows-1).to_f32()
+    let cam = camera(g,w,h)
+    // Traverse both axes back to front as the camera passes each quadrant.
     for r in 1..rows {
-        let j = rows-1-r
-        let y = dy*j.to_f32()
-        for i in 0..cols-1 {
-            let x = dx*i.to_f32()
+        let j = if cam.c >= 0.0 { rows-1-r } else { r-1 }
+        let y = ys[j]
+        for t in 1..cols {
+            let i = if cam.s >= 0.0 { t-1 } else { cols-1-t }
+            let x = xs[i]
             let at = j*cols+i
-            let a = project(x,y,data[at],w)
-            let b = project(x+dx,y,data[at+1],w)
-            let c = project(x,y+dy,data[at+cols],w)
-            let d = project(x+dx,y+dy,data[at+cols+1],w)
+            let a = cam.project(x,y,data[at])
+            let b = cam.project(xs[i+1],y,data[at+1])
+            let c = cam.project(x,ys[j+1],data[at+cols])
+            let d = cam.project(xs[i+1],ys[j+1],data[at+cols+1])
             let s = data[at+1]+data[at+cols]
-            mesh.push(ui.engine.tri_solid(a.x,a.y,b.x,b.y,c.x,c.y,heat((s+data[at])/3.0),1.0,0,0))
-            mesh.push(ui.engine.tri_solid(b.x,b.y,d.x,d.y,c.x,c.y,heat((s+data[at+cols+1])/3.0),1.0,0,0))
+            let first = ui.engine.tri_solid(a.x,a.y,b.x,b.y,c.x,c.y,heat((s+data[at])/3.0),1.0,0,0)
+            let second = ui.engine.tri_solid(b.x,b.y,d.x,d.y,c.x,c.y,heat((s+data[at+cols+1])/3.0),1.0,0,0)
+            if cam.s >= cam.c { mesh.push(first); mesh.push(second) } else { mesh.push(second); mesh.push(first) }
+            if i%8 == 0 { edge(mut mesh,a.x,a.y,c.x,c.y,rgb(0xffffff).with_alpha(0.17),0.7) }
+            if j%8 == 0 { edge(mut mesh,a.x,a.y,b.x,b.y,rgb(0xffffff).with_alpha(0.17),0.7) }
         }
     }
-    v.col("surface",ui.Box { w: fixed(w), h: fixed(237.0) }) { mut v =>
+    let x = window.x.point(peak,index%peak.columns); let y = window.y.point(peak,index/peak.columns)
+    let point = cam.project(x,y,scaled(peak.grid[index],max,g.linear))
+    let base = cam.project(x,y,0.0)
+    edge(mut mesh,base.x,base.y,point.x,point.y,k.amber,1.5)
+    for stroke in [4.0f32,2.0] {
+        let ink = if stroke > 2.0 { rgb(0x13213c) } else { rgb(0xffca57) }
+        edge(mut mesh,point.x-5.0,point.y,point.x+5.0,point.y,ink,stroke)
+        edge(mut mesh,point.x,point.y-5.0,point.x,point.y+5.0,ink,stroke)
+    }
+    v.col("surface",ui.Box { w: fixed(w), h: fixed(h+23.0) }) { mut v =>
         v.tris(mesh)
-        text_at(mut v,k.t("Lag · samples","延迟 · 采样"),0.24*w,210.0,170.0,k.muted)
-        text_at(mut v,k.t("Doppler · Hz","多普勒 · Hz"),w-108.0,177.0,108.0,k.muted)
-        text_at(mut v,k.t("Relative power · dB","相对功率 · dB"),6.0,7.0,180.0,k.muted)
+        text_at(mut v,k.t("Drag to rotate","拖动旋转"),0.0,0.0,112.0,k.muted)
+        text_at(mut v,"${fmt(g.yaw,0)}°  /  ${fmt(g.tilt,0)}°",w-100.0,0.0,100.0,k.muted,11.0,.Right)
+        let xv = if cam.c >= 0.0 { "→" } else { "←" }; let yv = if cam.s >= 0.0 { "→" } else { "←" }
+        text_at(mut v,"$xv  ${k.t("Lag","延迟")}   ${fmt(window.x.extent.lo,1)} … ${fmt(window.x.extent.hi,1)}",0.0,h+5.0,w*0.5,k.muted)
+        text_at(mut v,"$yv  ${k.t("Doppler","多普勒")}   ${fmt(window.y.extent.lo,1)} … ${fmt(window.y.extent.hi,1)} Hz",w*0.5,h+5.0,w*0.5,k.muted,11.0,.Right)
+    }
+    grid_input(mut v,side,true)
+    v.describe_label(k.t("Acquisition surface. Drag to rotate, scroll to zoom.","捕获功率曲面，拖动旋转，滚动缩放。"))
+}
+
+priv fn grid_slice(mut v: ui.View<Msg>, k: Ink, p: radio.Peak, maximum: f64, index: u64, w: f32, a: GridAxis, linear: bool) {
+    let unit = if linear { "P/Pmax" } else { "dB" }
+    let ax = Axes { w, h: 126.0, start: a.extent.lo, end: a.extent.hi,
+        lo: if linear { 0.0 } else { analysis.GRID_DB_FLOOR }, hi: if linear { 1.0 } else { 0.0 },
+        x_digits: a.extent.digits(), digits: if linear { 1 } else { 0 }, inset: 32.0 }
+    let color = if a.lag { k.accent } else { k.sky }
+    if a.lag { heading(mut v,k,k.t("Lag","码延迟"),"${k.t("samples","采样")} · $unit") }
+    else { heading(mut v,k,k.t("Doppler","多普勒"),"Hz · $unit") }
+    v.col("slice",ui.Box { w: fixed(w), h: fixed(ax.h) }) { mut v =>
+        ax.background(mut v,k)
+        let line = Polyline { color }
+        for j in a.first..a.first+a.count {
+            let at = if a.lag { index/p.columns*p.columns+j } else { j*p.columns+index%p.columns }
+            let x = a.extent.at(a.point(p,j).to_f64()); let y = ax.y(analysis.grid_level(p.grid[at],maximum,linear))
+            if index == at { ax.marker(mut v,x,k.amber,1.5); bar(mut v,ax.x(x)-3.0,y-3.0,6.0,6.0,k.amber,3.0) }
+            if maximum > 0.0 { line.add(ax.x(x),y) }
+        }
+        line.finish(mut v)
     }
 }
 
-priv fn slices(mut v: ui.View<Msg>, k: Ink, peak: radio.Peak, maximum: f64, index: u64, w: f32) {
-    let col = index%peak.columns
-    let row = index/peak.columns
-    let lag = Vec.with_capacity<f64>(peak.columns)
-    let hz = Vec.with_capacity<f64>(peak.rows)
-    for i in 0..peak.columns { lag.push(relative(peak.grid[row*peak.columns+i],maximum)) }
-    for j in 0..peak.rows { hz.push(relative(peak.grid[j*peak.columns+col],maximum)) }
+priv fn slices(mut v: ui.View<Msg>, k: Ink, peak: radio.Peak, maximum: f64, index: u64, w: f32, window: GridWindow) {
     let half = (w-16.0)*0.5
-    let ax = Axes { w: half, h: 126.0, start: bin_lag(peak,0), end: bin_lag(peak,peak.columns-1),
-        lo: -30.0, hi: 0.0, x_digits: 0, digits: 0, inset: 36.0 }
     v.row("slices",ui.Box { gap: 16.0 }) { mut v =>
         v.col("code",ui.Box { w: fixed(half), gap: 6.0 }) { mut v =>
-            heading(mut v,k,k.t("Lag","码延迟"),k.t("samples · dB","采样 · dB"))
-            graph(mut v,k,ax,lag,k.accent,"lag",.Some(col))
+            grid_slice(mut v,k,peak,maximum,index,half,window.x,window.linear)
         }
         v.col("doppler",ui.Box { w: fixed(half), gap: 6.0 }) { mut v =>
-            heading(mut v,k,k.t("Doppler","多普勒"),"Hz · dB")
-            graph(mut v,k,Axes { start: peak.first_hz, end: peak.first_hz+peak.step*(peak.rows-1).to_f64(), ..ax },hz,k.sky,"frequency",.Some(row))
+            grid_slice(mut v,k,peak,maximum,index,half,window.y,window.linear)
         }
     }
 }
@@ -246,24 +318,45 @@ priv fn matrix_view(mut v: ui.View<Msg>, a: Analysis, k: Ink, side: u64, peak: r
     }
     let best = if texture.handle == 0 { peak_bin(peak) } else { texture.best }
     let maximum = peak.grid[best]
-    let index = if a.hover is .Some(h) && h.kind == .Grid && h.side == side && !p.surface { grid_bin(peak,h.x,h.y) }
-        else if p.bin is .Some(i) && i < peak.grid.len() { i } else { best }
-    if p.surface { surface(mut v,k,peak,maximum,w) } else { heatmap(mut v,k,peak,maximum,index,side,w,texture) }
-    let hz = bin_hz(peak,index/peak.columns)
+    let g = p.grid(); let window = g.window(peak)
+    let index = if a.hover is .Some(h) && h.kind == .Grid && h.side == side && !p.surface { window.hit(peak,h.x,h.y) }
+        else if p.bin is .Some(i) && window.contains(peak,i) { i } else if window.contains(peak,best) { best } else { window.hit(peak,0.5,0.5) }
+    let height = (v.height()-456.0).clamp(104.0,226.0)
+    if p.surface { surface(mut v,k,peak,best,index,side,w,height,g,window) }
+    else { heatmap(mut v,k,peak,maximum,index,side,w,height,texture,window) }
+    let hz = analysis.search_bin(peak,false,index/peak.columns).center
     let col = index%peak.columns
     let lag = (col*peak.period+peak.columns-1)/peak.columns
     let stop = std.num.max(1u64,((col+1)*peak.period+peak.columns-1)/peak.columns)-1
-    let readout = if peak.axes.is_some() { fmt(bin_lag(peak,col),2) } else { "$lag–$stop" }
-    v.row("matrix-readout",ui.Box { h: fixed(21.0), align: .Center, gap: 9.0 }) { mut v =>
-        label(mut v,"${k.t("Grid","网格")}  ${fmt(hz,1)} Hz   ·   $readout ${k.t("samples","采样")}   ·   ${fmt(relative(peak.grid[index],maximum),2)} dB",k.text,12.0,ui.FACE_MEDIUM)
+    let readout = if peak.axes.is_some() { fmt(analysis.search_bin(peak,true,col).center,2) } else { "$lag–$stop" }
+    let value = if maximum <= 0.0 { "—" } else if g.linear { "${fmt(peak.grid[index]/maximum,5)} P/Pmax" }
+        else if peak.grid[index] == 0.0 { "−∞ dB" } else { "${fmt(10.0*(peak.grid[index]/maximum).log10(),2)} dB" }
+    v.row("matrix-readout",ui.Box { h: fixed(21.0), align: .Center, gap: 6.0 }) { mut v =>
+        label(mut v,"${fmt(hz,1)} Hz   ·   $readout ${k.t("samples","采样")}   ·   $value",k.text,12.0,ui.FACE_MEDIUM)
         v.space()
-        label(mut v,"−30",k.faint,10.5)
-        v.row("scale",ui.Box { w: fixed(96.0), h: fixed(8.0) }) { mut v =>
-            for j in 0..32u64 { bar(mut v,3.0*j.to_f32(),0.0,3.1,8.0,heat(j.to_f32()/31.0)) }
+        if w > 620.0 { label(mut v,"${k.t("Cell","网格")}  #$index",k.muted,11.0) }
+        let dx = if w < 540.0 { 1.5f32 } else { 3.0f32 }
+        label(mut v,if g.linear { "0" } else { "−36" },k.faint,10.5)
+        v.row("scale",ui.Box { w: fixed(32.0*dx), h: fixed(8.0) }) { mut v =>
+            for j in 0..32u64 { bar(mut v,dx*j.to_f32(),0.0,dx+0.1,8.0,heat(j.to_f32()/31.0)) }
         }
-        label(mut v,"0 dB",k.faint,10.5)
+        label(mut v,if g.linear { "1" } else { "0 dB" },k.faint,10.5)
     }
-    slices(mut v,k,peak,maximum,index,w)
+    slices(mut v,k,peak,maximum,index,w,window)
+}
+
+priv fn grid_tools(mut v: ui.View<Msg>, k: Ink, p: Pane, side: u64, complete: bool) {
+    let g = p.grid()
+    button(mut v,k,"minus","−",.Grid(side,.Zoom(false)),.Normal,fixed(26.0))
+    button(mut v,k,"reset","${g.zoom}×",.Grid(side,.Reset),.Quiet,fixed(46.0))
+    v.describe_label(k.t("Reset view and power scale","复位视角和功率刻度"))
+    button(mut v,k,"plus","+",.Grid(side,.Zoom(true)),.Normal,fixed(26.0))
+    button(mut v,k,"zoom-peak",k.t("Peak","主峰"),.Grid(side,.Peak),.Normal)
+    button(mut v,k,"db","dB",if g.linear { .Grid(side,.Scale) } else { .Pulse },chosen(!g.linear))
+    button(mut v,k,"linear","P/Pmax",if g.linear { .Pulse } else { .Grid(side,.Scale) },chosen(g.linear))
+    let toggle = if p.surface { k.t("Heatmap","热图") } else { k.t("Surface","曲面") }
+    button(mut v,k,"mode",toggle,.Grid(side,.Surface),.Normal)
+    if complete { button(mut v,k,"figure",k.t("Figure","制图"),.Grid(side,.Figure),.Normal) }
 }
 
 pub fn acquisition_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side: u64, w: f32) {
@@ -275,15 +368,18 @@ pub fn acquisition_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, 
     }
     let c = a.scans[side]
     let chosen_peak = c.pick(p)
+    let grid = if chosen_peak is .Some(i) { matrix_ok(c.peaks[i]) } else { false }
     v.row("tools",ui.Box { h: fixed(30.0), gap: 5.0, align: .Center }) { mut v =>
         button(mut v,k,"earlier","‹",.Scan(side,true),.Normal,fixed(27.0),26.0,17.0)
         button(mut v,k,"later","›",.Scan(side,false),.Normal,fixed(27.0),26.0,17.0)
-        let first = if c.peaks.is_empty() { 0u64 } else { c.peaks[0].sample }
+        let first = if c.peaks.is_empty() { 0u64 } else { c.peaks[chosen_peak ?? 0].sample }
         label(mut v,"${fmt(first.to_f64()/s.rate(),3)} s  ·  ${c.peaks.len()} ${k.t("scans","次搜索")}",k.muted,12.0)
         v.space()
-        let toggle = if p.surface { k.t("Heatmap","热图") } else { k.t("Surface","曲面") }
-        button(mut v,k,"mode",toggle,.Surface(side),.Normal)
+        if grid && w >= 720.0 { grid_tools(mut v,k,p,side,run.phase == .Complete) }
         if p.prn != 0 { button(mut v,k,"best",k.t("Strongest","最强峰"),.Satellite(side,0)) }
+    }
+    if grid && w < 720.0 {
+        v.row("grid-tools",ui.Box { h: fixed(28.0), gap: 4.0, align: .Center }) { mut v => grid_tools(mut v,k,p,side,run.phase == .Complete) }
     }
     if run.summary.history.is_some() && f == .L1Ca && (chosen_peak.is_none() || c.peaks[chosen_peak ?? 0].grid.is_empty()) {
         let at = a.location.epoch+1

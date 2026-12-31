@@ -38,6 +38,7 @@ pub fn diagnostic(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { recei
         if key == "--mono" { o.style.mono = true; continue }
         if key == "--no-grid" { o.style.grid = false; continue }
         if key == "--raw" { pick.raw = true; continue }
+        if key == "--linear" { pick.linear = true; continue }
         if i >= args.len() { fail .Invalid("Expected a value for $key") }
         let v = args[i]; i += 1
         match key {

@@ -75,7 +75,8 @@ priv fn thermal(t: f64, mono: bool) -> u32 {
 
 priv fn temperature(h: Header) -> analysis.Bounds {
     if h.spectrum is .Some(s) && s.limits is .Some(limits) { return limits }
-    analysis.Bounds { lo: -30.0, hi: 0.0 }
+    if h.grid is .Some(g) && g.linear { return analysis.Bounds { lo: 0.0, hi: 1.0 } }
+    analysis.Bounds { lo: analysis.GRID_DB_FLOOR, hi: 0.0 }
 }
 
 // Liang-Barsky clipping operates on the original segment. A pair of
@@ -149,7 +150,7 @@ priv fn draw_rows(mut c: Canvas, doc: Document, data: [Vec<analysis.Datum>], f: 
             if row.x is .Some(x) && row.y is .Some(y) {
                 if heat {
                     if row.column is .Some(col) && row.cell is .Some(cell) && row.power is .Some(value) {
-                        let z = if h.grid is .Some(g) { 10.0*(value/g.peak.max(1e-30)).clamp(1e-6,1.0).log10() } else { value }
+                        let z = if h.grid is .Some(g) { analysis.grid_level(value,g.peak,g.linear) } else { value }
                         let box = Rect { left: px(f,col.lo), right: px(f,col.hi), top: py(f,cell.hi), bottom: py(f,cell.lo) }
                         rectangle(mut c,box,thermal(temperature(h).fraction(z),h.style.mono)); drawn += 1
                     }

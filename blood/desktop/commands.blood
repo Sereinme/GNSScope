@@ -150,7 +150,7 @@ priv fn help() needs { std.sys.Stdio } fails { std.sys.IoError } {
         "  --figure DB ID[,ID...] OUTPUT [--batch | --all-plots] [comparison options]",
         "  --plot DB ID PLOT OUTPUT [--batch] [--epoch INDEX] [--prn N] [--branch auto|data|pilot] [--raw]",
         "  --first INDEX  --end EXCLUSIVE  --pin INDEX  --length N  --reset INDEX  --contrast 0|1|2",
-        "  --matrix INDEX  --bin INDEX  --origin recorded|synthetic|unknown",
+        "  --matrix INDEX  --bin INDEX  --linear  --origin recorded|synthetic|unknown",
         "  --width PX  --height PX  --x LOW,HIGH  --y LOW,HIGH  --stroke WIDTH  --mono  --no-grid  --zh",
     ] { std.sys.Stdio.write_out("$line\n")? }
     std.sys.Stdio.write_out("  Plots")?

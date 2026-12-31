@@ -13,7 +13,7 @@ pub enum Msg {
     NextEvent(bool), EventPage(Option<u64>), EventSatellite, Evidence(Incident), Review(EventRow), Locate(u64,u64), Experiment(Edit), Calculate, Publish(str), StopExport,
     Figure(FigureEdit), WriteFigure,
     BrowseRune, OpenRune(str), ImportRune(i64), DumpRune(i64,bool),
-    Metric(u64,Chart), Isolate(u64), Trace(u64,u64), Surface(u64), Profile(u64,ProfileAction),
+    Metric(u64,Chart), Isolate(u64), Trace(u64,u64), Grid(u64,GridAction), Profile(u64,ProfileAction),
     Scan(u64,bool), Matrix(u64,u64), GridAt(u64,u64), Spectrum(u64,PowerAction), Point(Hover,bool), Leave, Anchor(u64,bool), ClearAnchors(u64), SpectrumZoom(u64,i64),
     Week(WeekMode), Example(receiver.Example), Files(Vec<str>), PasteFiles, Delete(i64), ConfirmDelete(i64),
 }
@@ -81,7 +81,7 @@ pub fn Analysis.choose(mut a: Analysis, side: u64, prn: u64) {
     a.remember()
     let p = a.location.panes.at(side)
     if p.prn != prn {
-        p.matrix = .None; p.bin = .None
+        p.clear_grid()
         a.location.event_page = .None
     }
     p.prn = prn
@@ -184,15 +184,6 @@ pub fn Analysis.point(mut a: Analysis, h: Hover, commit: bool, rate: f64) needs 
         a.location.panes.set(h.side,p); a.hover = .None
         return
     }
-    if h.kind == .Grid {
-        let p = a.location.active()
-        if h.side < a.scans.len() && a.scans[h.side].pick(p) is .Some(i) {
-            let peak = a.scans[h.side].peaks[i]
-            p.bin = .Some(grid_bin(peak,h.x,h.y))
-            a.location.panes.set(h.side,p)
-        }
-        return
-    }
     if h.kind == .Power {
         let p = a.location.active()
         if a.current.spectrum.is_empty() { return }
@@ -229,7 +220,8 @@ pub fn bins(p: Pane, total: u64) -> (u64,u64) {
 pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
     let side = s.analysis.location.side
     let n = s.analysis.length()
-    if !(msg is .Pulse | .Point(_,_) | .Leave) { s.error = ""; s.info = "" }
+    if !(msg is .Pulse | .Point(_,_) | .Leave | .Grid(_,.Move(_)) | .Grid(_,.Cancel)) { s.error = ""; s.info = "" }
+    if !(msg is .Pulse | .Grid(_,.Move(_)) | .Grid(_,.Up(_))) { s.analysis.grid_drag = .None }
     if s.input.launch.is_some() && msg is .Set(_,_) | .Week(_) | .Reset | .Family(_) | .Clear | .Pick(_) { s.input.clear() }
     if s.input.launch.is_some() && msg is .Show(_) | .Settings | .Page(_,_) | .Draft | .Record(_) | .Example(_) { s.input.clear() }
     match move msg {
@@ -422,11 +414,12 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
             s.analysis.location.panes.set(i,p); s.analysis.location.side = i
         },
         .Trace(i,prn) => { let p = s.analysis.location.panes.at(i); p.hidden ^= 1u64<<prn; s.analysis.location.panes.set(i,p) },
-        .Surface(i) => { let p = s.analysis.location.panes.at(i); p.surface = !p.surface; s.analysis.location.panes.set(i,p) },
+        .Grid(i,action) => if action == .Figure { s.analysis.location.side = i; s.open_figure()? }
+            else { s.analysis.grid_action(i,action) },
         .GridAt(i,j) => {
             s.analysis.remember()
             let p = s.analysis.location.panes.at(i)
-            p.scan = 0; p.matrix = .None; p.bin = .None
+            p.scan = 0; p.clear_grid()
             s.analysis.location.side = i
             s.analysis.location.panes.set(i,p)
             s.analysis.seek(j)?
@@ -442,7 +435,7 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
             let prn = s.analysis.scans[i].peaks[j].key.prn
             s.analysis.choose(i,prn)
             let p = s.analysis.location.panes.at(i)
-            p.matrix = .Some(j); p.bin = .None
+            p.clear_grid(); p.matrix = .Some(j); p.grid_epoch = s.analysis.scans[i].epoch
             s.analysis.location.panes.set(i,p)
         },
         .Spectrum(i,action) => s.analysis.power_action(i,action),

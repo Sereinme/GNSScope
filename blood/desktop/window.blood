@@ -97,7 +97,7 @@ priv fn render(mut s: Desk, args: [str]) needs { ui.WindowHost, std.sys.Fs } fai
                     }
                 },
                 "split" => s.analysis.location.split = true,
-                "surface" => { s.navigate(0,.Acquisition)?; s.analysis.location.panes.left.surface = true },
+                "surface" | "grid-peak" | "grid-split" => s.navigate(0,.Acquisition)?,
                 "single" => { s.navigate(0,.Tracking)?; s.analysis.location.panes.left.single = true },
                 "profile" | "profile-iq" => {
                     s.navigate(0,.Tracking)?
@@ -121,6 +121,16 @@ priv fn render(mut s: Desk, args: [str]) needs { ui.WindowHost, std.sys.Fs } fai
         s.analysis.seek(epoch)?
     }
     if args.len() >= 10 { s.analysis.choose(0,std.num.parse_u64(args[9]) ?? 0) }
+    if args.len() >= 5 && args[4] is "surface" | "grid-peak" | "grid-split" {
+        let split = args[4] == "grid-split"
+        if split {
+            s.analysis.location.panes.right = s.analysis.location.panes.left
+            s.analysis.location.split = true; s.focus = true; s.analysis.scan_cache()?
+        }
+        let side = if split { 1u64 } else { 0u64 }
+        if args[4] != "surface" { s.analysis.grid_action(side,.Peak); s.analysis.grid_action(side,.Scale) }
+        if args[4] != "grid-peak" { s.analysis.grid_action(side,.Surface) }
+    }
     if args.len() >= 5 && args[4] is "loss" | "loss-split" {
         let filter = s.analysis.location
         if args.len() >= 10 && (std.num.parse_u64(args[9]) ?? std.u64.MAX) != filter.panes.left.prn { fail .Invalid("Unknown satellite") }

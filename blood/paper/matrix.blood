@@ -2,11 +2,8 @@ namespace paper
 
 // Keep power in its native units. The color scale and any physical crop
 // are applied at render time. Empty frequency rows are real missing data.
-@derive(Copy)
-priv struct Bin { center: f64, range: analysis.Bounds }
-
 priv struct BandRow { stamp: Row, values: Vec<f64> }
-priv struct Matrix { cols: Vec<Bin> = [], rows: Vec<BandRow> = [], grid: bool = false }
+priv struct Matrix { cols: Vec<analysis.SearchBin> = [], rows: Vec<BandRow> = [], grid: bool = false }
 
 priv fn matrix_row(m: Matrix, index: u64) -> Row {
     let n = m.cols.len(); let j = index/n; let i = index%n
@@ -15,19 +12,6 @@ priv fn matrix_row(m: Matrix, index: u64) -> Row {
     row.bin = .Some(if m.grid { index } else { i })
     if written.values.is_empty() { row.status = .Missing } else { row.power = .Some(written.values[i]) }
     row
-}
-
-priv fn uniform(x: f64, step: f64) -> Bin {
-    Bin { center: x, range: analysis.Bounds { lo: x-step*0.5, hi: x+step*0.5 } }
-}
-
-priv fn irregular(values: [f64], i: u64) -> Bin fails { receiver.Error } {
-    let x = values[i]
-    if values.len() == 1 { return uniform(x,1.0) }
-    let left = if i > 0 { x-values[i-1] } else { values[1]-x }
-    let right = if i+1 < values.len() { values[i+1]-x } else { left }
-    if left <= 0.0 || right <= 0.0 || !left.is_finite() || !right.is_finite() { fail .Archive("Invalid acquisition grid coordinates") }
-    Bin { center: x, range: analysis.Bounds { lo: x-left*0.5, hi: x+right*0.5 } }
 }
 
 priv struct SpectrumSample { sample: u64, gps: Option<navigation.Time>, dbfs: bool, values: Vec<f64> }
@@ -58,7 +42,7 @@ priv fn spectrum(mut doc: Document, s: Selection, rows: [SpectrumSample], rate: 
         spec.limits = .Some(analysis.power_limits(dbfs,s.contrast))
         doc.head.y_label = analysis.Metric.Height.axis(.Elapsed,zh)
         curve(mut doc,analysis.local(zh,"Power · $unit","功率 · $unit"))
-        for i in 0..n { doc.matrix.cols.push(uniform(frequency(i,n,step),step)) }
+        for i in 0..n { doc.matrix.cols.push(analysis.uniform_bin(frequency(i,n,step),step)) }
         for j in 0..rows.len() {
             if cancel.load(.Acquire) { fail .Cancelled }
             let r = rows[j]; let (lo,hi) = band.cell(marks,j); let time = r.sample.to_f64()/rate
@@ -103,7 +87,7 @@ priv fn histogram(mut doc: Document, e: receiver.Epoch, rate: f64) fails { recei
     doc.head.notes = "${doc.head.notes}   ·   ${iq.samples} ${analysis.local(zh,"samples","采样点")}   ·   ${analysis.decimal(e.sample.to_f64()/rate,6)} s"
     let step = 2.0/n.to_f64()
     for i in 0..n {
-        let row = stamp(e,rate); let bin = uniform(-1.0+step*(i.to_f64()+0.5),step)
+        let row = stamp(e,rate); let bin = analysis.uniform_bin(-1.0+step*(i.to_f64()+0.5),step)
         row.bin = .Some(i); row.column = .Some(bin.range); row.x = .Some(bin.center); row.y = .Some(iq.hist_i[i].to_f64())
         doc.rows[0].push(row)
         if !iq.hist_q.is_empty() { row.y = .Some(iq.hist_q[i].to_f64()); doc.rows[1].push(row) }
@@ -118,5 +102,4 @@ test "peak frequency bins retain the sample of the actual maximum and respect re
     spectrum(mut doc,s,rows,3000.0,8,std.sync.Atomic.new(false))?
     assert doc.rows.len() == 2 && doc.rows[1][0].sample == 200 && doc.rows[1][1].sample == 200 && doc.rows[1][2].sample == 400
     assert doc.rows[1][0].x == .Some(-1000.0) && doc.rows[1][2].y == .Some(3.0)
-    assert irregular([0.0,1.0,4.0],1)?.range == analysis.Bounds { lo: 0.5, hi: 2.5 }
 }

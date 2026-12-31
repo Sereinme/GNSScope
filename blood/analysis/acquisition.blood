@@ -1,0 +1,59 @@
+namespace analysis
+
+// Native PCPS stores the maximum over each lag bucket. Rune may instead
+// store an irregular set of individual coordinates around the peak.
+// Keep these physical edges identical in the renderer and figure writer.
+@derive(Copy, Eq)
+pub struct SearchBin { center: f64, range: Bounds }
+
+pub fn uniform_bin(x: f64, step: f64) -> SearchBin {
+    SearchBin { center: x, range: Bounds { lo: x-step*0.5, hi: x+step*0.5 } }
+}
+
+priv fn irregular(values: [f64], i: u64) -> SearchBin {
+    let x = values[i]
+    if values.len() == 1 { return uniform_bin(x,1.0) }
+    let left = if i > 0 { x-values[i-1] } else { values[1]-x }
+    let right = if i+1 < values.len() { values[i+1]-x } else { left }
+    SearchBin { center: x, range: Bounds { lo: x-left*0.5, hi: x+right*0.5 } }
+}
+
+pub fn grid_dimensions(p: radio.Peak) -> bool {
+    if p.rows == 0 || p.columns == 0 || p.grid.len()%p.rows != 0 || p.grid.len()/p.rows != p.columns ||
+        !p.key.valid() || p.period == 0 { return false }
+    if p.axes is .Some(a) {
+        return a.best < p.grid.len() && a.frequencies.len() == p.rows && a.lags.len() == p.columns
+    }
+    p.first_hz.is_finite() && p.step.is_finite() && (p.rows == 1 || p.step > 0.0)
+}
+
+pub fn search_bin(p: radio.Peak, lag: bool, i: u64) -> SearchBin {
+    if p.axes is .Some(a) { return if lag { irregular(a.lags,i) } else { irregular(a.frequencies,i) } }
+    if !lag { return uniform_bin(p.first_hz+p.step*i.to_f64(),if p.step > 0.0 { p.step } else { 1.0 }) }
+    let width = p.period.to_f64()/p.columns.to_f64()
+    let lo = i.to_f64()*width
+    SearchBin { center: lo, range: Bounds { lo, hi: (i+1).to_f64()*width } }
+}
+
+pub fn SearchBin.valid(b: SearchBin) -> bool { b.range.valid() && b.center >= b.range.lo && b.center < b.range.hi }
+
+pub const GRID_DB_FLOOR: f64 = -36.0
+
+// The lower bound applies to the colour ramp only. Retain the measured
+// power for readouts and exports, including zero and undefined ratios.
+pub fn grid_level(power: f64, peak: f64, linear: bool) -> f64 {
+    if peak <= 0.0 || power <= 0.0 { return if linear { 0.0 } else { GRID_DB_FLOOR } }
+    let ratio = (power/peak).min(1.0)
+    if linear { ratio } else { (10.0*ratio.log10()).max(GRID_DB_FLOOR) }
+}
+
+test "lag buckets keep leading coordinates and irregular axes use adjacent midpoints" {
+    let p = radio.Peak { key: radio.Key { part: .Ca, prn: 4 }, sample: 0, rows: 2, columns: 3, period: 10,
+        first_hz: -40.0, step: 80.0, grid: [1.0,2.0,4.0,5.0,6.0,0.0] }
+    assert grid_dimensions(p) && search_bin(p,true,2).range.hi == 10.0
+    assert search_bin(p,false,1).range == Bounds { lo: 0.0, hi: 80.0 }
+    p.axes = .Some(radio.GridAxes { lags: [0.0,1.0,4.0], frequencies: [-27.0,14.0], best: 4 })
+    assert grid_dimensions(p) && search_bin(p,true,1).range == Bounds { lo: 0.5, hi: 2.5 }
+    assert !irregular([2.0,2.0,3.0],0).valid() && !irregular([1.0,2.0,2.0],1).valid()
+    p.columns = 2; assert !grid_dimensions(p)
+}

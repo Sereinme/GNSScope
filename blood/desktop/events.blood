@@ -95,7 +95,7 @@ pub fn Analysis.review(mut a: Analysis, row: EventRow, open: bool) needs { std.s
     a.hover = .None
     let p = a.location.active()
     if prn > 0 && prn < 64 {
-        if p.prn != prn { p.matrix = .None; p.bin = .None }
+        if p.prn != prn { p.clear_grid() }
         p.prn = prn
         if prn < 64 { p.hidden &= std.u64.MAX^(1u64<<prn) }
     }
@@ -103,7 +103,7 @@ pub fn Analysis.review(mut a: Analysis, row: EventRow, open: bool) needs { std.s
         let page = destination(event,p.page)
         if (page == .Signal) != (p.page == .Signal) { p.a = .None; p.b = .None }
         if page != p.page { p.reset_columns(page) }
-        if page == .Acquisition { p.scan = 0; p.matrix = .None; p.bin = .None }
+        if page == .Acquisition { p.scan = 0; p.clear_grid() }
         if page == .Tracking && prn > 0 && p.prn == prn { p.single = true; p.metric = .Strength }
         p.page = page
         a.location.log = false
