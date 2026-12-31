@@ -35,7 +35,14 @@ priv fn iq_view(mut v: ui.View<Msg>, k: Ink, iq: receiver.IqStats, w: f32) {
         if complex { label(mut v,"Q   μ ${fmt(iq.mean_q,4)}   RMS ${fmt(iq.rms_q,4)}",k.sky,12.0,ui.FACE_MEDIUM) }
     }
     pair(mut v,k,k.t("Peak / clipped","峰值 / 削波占比"),"${fmt(iq.peak,4)}   /   ${fmt(100.0*iq.clipped,3)} %")
-    if complex { pair(mut v,k,k.t("I/Q correlation","I/Q 相关系数"),fmt(iq.correlation,4)) }
+    if complex {
+        pair(mut v,k,k.t("I/Q correlation","I/Q 相关系数"),fmt(iq.correlation,4))
+        if iq.rms_i > 0.0 && iq.rms_q > 0.0 {
+            let gain = 20.0*(iq.rms_i/iq.rms_q).log10()
+            let skew = iq.correlation.clamp(-1.0,1.0).asin()/navigation.DEG
+            pair(mut v,k,k.t("Gain imbalance / skew","增益不平衡 / 相位偏差"),"${fmt(gain,3)} dB   /   ${fmt(skew,3)}°")
+        }
+    }
 }
 
 pub fn signal_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side: u64, w: f32) {
@@ -44,6 +51,7 @@ pub fn signal_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side:
     let e = a.current
     let rate = s.rate()
     let n = e.spectrum.len()
+    let unit = if e.rms_dbfs.is_some() || run.summary.history.is_some() { "dBFS" } else { "dB" }
     v.row("spectrum",ui.Box { h: fixed(30.0), align: .Center, gap: 5.0 }) { mut v =>
         label(mut v,k.t("Input spectrum","输入频谱"),k.text,15.0,ui.FACE_SEMIBOLD)
         if w > 585.0 && n > 0 { label(mut v,if run.summary.history.is_some() { "Rune   ·   $n" } else { "FFT $n   ·   Hann" },k.faint,11.5) }
@@ -66,10 +74,10 @@ pub fn signal_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side:
         let peak = lo
         for i in lo..hi { if e.spectrum[i] > e.spectrum[peak] { peak = i } }
         v.row("readings",ui.Box { h: fixed(22.0), align: .Center, gap: 13.0 }) { mut v =>
-            label(mut v,"${fmt(hz/1000.0,3)} kHz   ·   ${fmt(e.spectrum[at],2)} dB",k.accent,13.0,ui.FACE_MEDIUM)
+            label(mut v,"${fmt(hz/1000.0,3)} kHz   ·   ${fmt(e.spectrum[at],2)} $unit",k.accent,13.0,ui.FACE_MEDIUM)
             v.space()
             let peak_hz = (peak.to_f64()-center)*step
-            label(mut v,"${k.t("Peak","峰值")}  ${fmt(peak_hz/1000.0,3)} kHz   ·   ${fmt(e.spectrum[peak],2)} dB",k.muted,11.5)
+            if w > 430.0 { label(mut v,"${k.t("Peak","峰值")}  ${fmt(peak_hz/1000.0,3)} kHz   ·   ${fmt(e.spectrum[peak],2)} $unit",k.muted,11.5) }
         }
         let (low,high) = extent(e.spectrum[lo..hi],1.0)
         let held = a.hold && a.held.len() == n

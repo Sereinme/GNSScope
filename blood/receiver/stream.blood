@@ -6,7 +6,7 @@ pub struct Stream {
     priv input: Vec<radio.IQ> = [],
     priv catalog: navigation.Catalog, priv iono: Option<navigation.Iono> = .None,
     priv scans: Vec<radio.Peak> = [], priv cells: u64 = 0,
-    priv solver: Solver,
+    priv solver: Solver, priv monitor: Monitor, priv broadcast_iono: bool = false,
 }
 
 pub fn Stream.new(c: Config) -> Stream needs { std.sys.Fs } fails { Error } {
@@ -28,7 +28,8 @@ pub fn Stream.new(c: Config) -> Stream needs { std.sys.Fs } fails { Error } {
     }
     let iono = catalog.iono
     let next_epoch = std.num.min(total,c.interval_ms*(c.rate/1000))
-    Stream { config: c.clone(), total, next_epoch, channels: move channels, raw: std.bytes.Bytes.new(), catalog: move catalog, iono, solver: Solver.new(c) }
+    Stream { config: c.clone(), total, next_epoch, channels: move channels, raw: std.bytes.Bytes.new(), catalog: move catalog, iono,
+        solver: Solver.new(c), monitor: Monitor.new() }
 }
 
 // Acquisition starts on a sample-clock deadline. Varying the read size or
@@ -130,13 +131,15 @@ priv fn Stream.publish(mut s: Stream) -> Epoch {
     let e = Epoch { sample: s.sample, total: s.total, peaks: std.mem.take(mut s.scans),
         policy: s.config.policy, research_only: s.config.policy != .Strict }
     let iono: [Option<navigation.Iono>; 64] = [.None; 64]
-    if s.config.spectrum { e.spectrum = power_spectrum(s.input) }
+    s.monitor.measure(s.config,s.input,mut e)
+    let global = NavGlobal { ionosphere: false, ephemerides: 0 }
     for ch in mut s.channels {
         e.events.append_move(std.mem.take(mut ch.events))
         e.frames.append_move(std.mem.take(mut ch.frames))
         e.symbols.append_move(std.mem.take(mut ch.symbols))
         if ch.broadcast.iono.is_some() {
-            if s.config.family == .L1Ca { s.iono = ch.broadcast.iono }
+            if s.config.family == .L1Ca { s.iono = ch.broadcast.iono; s.broadcast_iono = true }
+            global.ionosphere = true
             iono[ch.key.prn] = ch.broadcast.iono
         }
         if ch.key.part == .Cp {
@@ -146,8 +149,6 @@ priv fn Stream.publish(mut s: Stream) -> Epoch {
             e.rows[index].l1c(s.config,s.sample)
         } else {
             let r = ch.observe(s.config,s.sample,s.catalog)
-            if r.state() == .Locked { e.locks += 1 }
-            if r.status == .Available { e.ranges += 1 }
             e.decoded += r.frames
             e.rows.push(move r)
         }
@@ -155,9 +156,24 @@ priv fn Stream.publish(mut s: Stream) -> Epoch {
     e.events.sort_by_key(|v| v.sample)
     e.frames.sort_by_key(|v| v.end)
     e.symbols.sort_by_key(|v| v.origin.round().max(0.0).to_u64())
-    if s.config.family != .L1Ca || s.sample%(s.config.interval_ms*(s.config.rate/1000)) == 0 {
+    for r in e.rows {
+        if r.state() == .Locked { e.locks += 1 }
+        if r.orbit.is_some() { global.ephemerides += 1 }
+    }
+    if s.config.family == .L1Ca {
+        global.ionosphere = s.iono.is_some()
+        if !s.config.nav_file.is_empty() { global.rinex_source = .Some(s.config.nav_file.clone()) }
+    }
+    if global.ionosphere {
+        global.ionosphere_source = .Some(if s.config.family == .L1Ca && !s.broadcast_iono { "RINEX" } else { s.config.family.id() })
+    }
+    e.nav_global = .Some(move global)
+    if !s.config.preview && (s.config.family != .L1Ca || s.sample%(s.config.interval_ms*(s.config.rate/1000)) == 0) {
         if s.config.family == .L1Ca { for x in mut iono { x = s.iono } }
         s.solver.apply(s.config,mut e,iono)
+    } else {
+        e.pvt_due = .Some(false)
+        for r in mut e.rows { if r.status == .Available { r.status = .NotSampled } }
     }
     move e
 }

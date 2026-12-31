@@ -32,7 +32,12 @@ def read_epochs(db, run):
 
 def stats(epochs):
     locks, cn, residuals, heights, speeds, dilution, peaks, errors = [], [], [], [], [], [], [], []
+    attempts = 0
     for epoch in epochs:
+        if epoch.get('pvt_due') is not False:
+            attempts += 1
+        else:
+            require(epoch['candidates']['selected'] is None, 'fix outside a PVT epoch')
         count = 0
         peaks.extend(epoch['peaks'])
         for row in epoch['rows']:
@@ -62,10 +67,10 @@ def stats(epochs):
     return dict(scans=len(peaks) or None, detections=sum(p['detected'] for p in peaks) if peaks else None,
                 peak_ratio=max((p['ratio'] for p in peaks), default=None), mean_locked=mean(locks),
                 mean_cn0_dbhz=mean(cn), residual_rms_m=rms(residuals) if residuals else None, fixes=len(errors),
-                availability_percent=100*len(errors)/len(locks), mean_height_m=mean(heights), mean_speed_mps=mean(speeds),
+                 availability_percent=100*len(errors)/attempts if attempts else None, mean_height_m=mean(heights), mean_speed_mps=mean(speeds),
                 mean_pdop=mean(dilution), east_rms_m=e, north_rms_m=n, up_rms_m=u,
                 position_rms_m=rms([math.hypot(*v) for v in errors]) if errors else None,
-                residual_count=len(residuals), cn_count=len(cn))
+                residual_count=len(residuals), cn_count=len(cn)), len(locks), attempts
 
 
 def check_metrics(actual, expected):
@@ -109,10 +114,13 @@ def exercise(binary, root, recording):
     html = root / 'results.html'
     inp = db.with_name(f'{db.name}.run-{run}')
     before = db.read_bytes()
-    expected = stats(read_epochs(db, run))
+    expected, publications, attempts = stats(read_epochs(db, run))
     out = json.loads(call('compare', run, html, '--truth', fixed, '--zh', '--origins', 'synthetic'))
     require(out['independent'] and not out['paired'], 'reference mode')
     check_metrics(out['rows'][0]['stats'], expected)
+    require(out['rows'][0]['publications'] == publications, 'publication count')
+    if not recording:
+        require((publications, attempts) == (101, 100), 'diagnostic tail counted as PVT')
     published = blocks(html)
     require(published['results'] == out and str(root) not in html.read_text() and fixed.name not in html.read_text(), 'report privacy')
     require(hashlib.sha256((inp/'records').read_bytes()).hexdigest() == out['rows'][0]['run']['records_sha256'], 'digest')
@@ -121,7 +129,8 @@ def exercise(binary, root, recording):
     for graph in graphs:
         path = ET.fromstring(graph).find('.//*[@data-run]')
         attr = path.attrib
-        require(int(attr['data-observed']) + int(attr['data-missing']) == out['rows'][0]['publications'], 'graph coverage')
+        count = publications if 'id="box-Locked"' in graph or 'id="box-Cn0"' in graph else attempts
+        require(int(attr['data-observed']) + int(attr['data-missing']) == count, 'graph coverage')
         require(attr['d'].count('M') == int(attr['data-segments']), 'segment coverage')
         require(attr['d'].count('M') + attr['d'].count('L') == int(attr['data-plotted']), 'plotted points')
     copy = root/'copy.html'

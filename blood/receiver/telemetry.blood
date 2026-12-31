@@ -143,21 +143,3 @@ pub fn Epoch.row(e: Epoch, prn: u64) -> Option<u64> {
     for i in 0..e.rows.len() { if e.rows[i].prn == prn { return .Some(i) } }
     .None
 }
-
-pub fn power_spectrum(samples: [radio.IQ]) -> Vec<f64> {
-    let n = 1024u64
-    if samples.len() < n { return [] }
-    let signal = Vec.with_capacity<radio.IQ>(n)
-    for i in 0..n {
-        let window = 0.5-0.5*(radio.TAU*i.to_f64()/(n-1).to_f64()).cos()
-        signal.push(samples[samples.len()-n+i].scale(window))
-    }
-    let bins = Vec.filled(n,radio.IQ {})
-    radio.Fourier.new(n).transform(signal,mut bins,false)
-    let powers = Vec.with_capacity<f64>(n)
-    for k in 0..n {
-        let p = bins[(k+n/2)%n].power()/(n*n).to_f64()
-        powers.push(10.0*p.max(1e-18).log10())
-    }
-    move powers
-}
