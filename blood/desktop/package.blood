@@ -2,6 +2,11 @@ Package {
     name: "gnsscope"
     entry: "gnsscope.main"
     version: "0.8.9-blood.1"
+    windows: Windows {
+        icon: "native/GNSScope.ico"
+        product: "GNSScope Blood"
+        description: "GNSScope offline GPS and BeiDou receiver"
+    }
     ffi: .Some { value: Ffi {
         symbols: ["gnsscope_drop_poll", "gnsscope_linux_files", "gnsscope_x11_attach", "gnsscope_win_attach"]
         macos: Link {

@@ -102,13 +102,27 @@ jobs:
           set -euo pipefail
           binary=target/gnsscope-blood
           if [[ $RUNNER_OS == Windows ]]; then binary=$binary.exe; fi
+          if [[ $RUNNER_OS == macOS ]]; then
+            app=$(scripts/package-blood-macos.sh --skip-build)
+            binary="$app/Contents/MacOS/GNSScope"
+            test "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = org.gnsscope.blood
+          fi
           python3 -B scripts/blood_examples_qa.py --binary "$binary"
           python3 -B scripts/blood_recording_qa.py --binary "$binary"
+          python3 -B scripts/blood_desktop_qa.py --binary "$binary" --frames 12
           "$binary" --run target/demo.sqlite3 --example demo
           "$binary" --probe-ui target/demo.sqlite3 1 8
           "$binary" --render target/demo.sqlite3 target/tracking.png 1 tracking 1440 900 zh dark 3
           "$binary" --plot target/demo.sqlite3 1 cn0 target/cn0.json
           test -s target/tracking.png && test -s target/cn0.json
+      - name: Verify Windows application identity and embedded icon
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $exe = Get-Item target/gnsscope-blood.exe
+          if ($exe.VersionInfo.ProductName -ne 'GNSScope Blood') { throw 'Missing Blood product name' }
+          if ($exe.VersionInfo.FileDescription -ne 'GNSScope offline GPS and BeiDou receiver') { throw 'Missing file description' }
+          python3 -B scripts/blood_icon_qa.py $exe.FullName
       - name: Verify Linux file operations on an isolated display
         if: runner.os == 'Linux'
         run: bash scripts/blood_panels_linux.sh
