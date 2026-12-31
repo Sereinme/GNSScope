@@ -21,7 +21,7 @@ pub fn shell(s: Desk, mut sh: ui.app.Shell<Window,Msg>) {
     }
     if s.unattended { sh.frame() }
     else if s.analysis.playing || s.reading_spectra { sh.every("clock",std.time.millis(16),.Pulse) }
-    else if s.active != 0 || s.saving { sh.every("clock",std.time.millis(50),.Pulse) }
+    else if s.active != 0 || s.saving || s.input.request.is_some() { sh.every("clock",std.time.millis(50),.Pulse) }
 }
 
 pub fn library_path() -> str needs { std.sys.Env } fails { receiver.Error } {
@@ -121,6 +121,10 @@ priv fn run_ui(mut s: Desk) needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, 
     let receipts = std.sync.Channel.new<Receipt>(1)
     let requests = std.sync.Channel.new<SpectrumRequest>(1)
     let replies = std.sync.Channel.new<SpectrumReply>(1)
+    let reads = std.sync.Channel.new<InputRead>(1)
+    let results = std.sync.Channel.new<InputReply>(1)
+    defer reads.release()
+    defer results.release()
     defer requests.release()
     defer replies.release()
     defer queue.release()
@@ -135,6 +139,7 @@ priv fn run_ui(mut s: Desk) needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, 
         let receive = fork { library.worker(store,queue,notices,control) }
         let writer = fork { exports(store,tasks,receipts,cancel) }
         let reader = fork { spectrum_worker(requests,replies) }
+        let folder = fork { recording_worker(reads,results) }
         while runner.next(mut s,shell,draw,|mut state,move m,mut effects| {
             let quit = dispatch(mut state,move m,queue,notices,control,tasks,receipts,cancel) catch {
                 e => { state.error = library.explain(e); state.analysis.playing = false; false },
@@ -142,13 +147,17 @@ priv fn run_ui(mut s: Desk) needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, 
             if quit { effects.quit() }
         }) {
             if s.spectrum_io(requests,replies) { runner.invalidate(.Main) }
+            if s.input_io(reads,results) {
+                s.next_job(queue,control) catch { e => s.error = library.explain(e) }
+                runner.invalidate(.Main)
+            }
             sync_images(mut runner,mut s)
         }
         control.cancel.store(true,.Release)
         cancel.store(true,.Release)
         queue.close(); tasks.close(); notices.close(); receipts.close()
-        requests.close(); replies.close()
-        receive.join_ok(); writer.join_ok(); reader.join_ok()
+        requests.close(); replies.close(); reads.close(); results.close()
+        receive.join_ok(); writer.join_ok(); reader.join_ok(); folder.join_ok()
     }
     s.stop_workers()?
 }

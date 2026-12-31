@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""Check file/INI selection and enforce physical input layout without full IQ fixtures."""
+
+import argparse
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+
+from blood_qa import ROOT, require
+
+
+def check(binary, root):
+    tests = 0
+
+    def call(*args, error=False):
+        nonlocal tests
+        out = subprocess.run([binary, *map(str, args)], capture_output=True, timeout=30)
+        require(out.returncode == (2 if error else 0), (args, out.returncode, out.stderr[:400]))
+        tests += 1
+        return out.stdout
+
+    iq = root/'样本 #1.dat'
+    iq.write_bytes(bytes(8_000))
+    ini = root/'shared.ini'
+    legacy = ('\ufeff#LABSAT 3W\nCHN=1\nQUA=3\nSMP=4092000\nCFA=1575420125.5\n[PVT]\n121.5\n31.2\n8.1\n'
+              '[notes]\nUTC_LOCK_TIME=2026-09-07 08:12:48\n')
+    ini.write_text(legacy)
+    cfg = json.loads(call('--preset', 'L1CA', iq))
+    require(cfg['rate'] == 4092000 and cfg['intermediate'] == -125.5 and cfg['approximate'] == [31.2, 121.5, 8.1], cfg)
+    require(json.loads(call('--queue', root/'sample.db', 'L1CA', iq))['config'] == cfg, 'sibling UTC leaked')
+    cfg = json.loads(call('--preset', 'L1CA', iq, '--position', '21,15,3'))
+    require(cfg['approximate'] == [21, 15, 3], cfg)
+    second = root/'second.ini'
+    for text in [legacy, '#LS4 config file\n[config]\nCHN=2']:
+        second.write_text(text)
+        require(json.loads(call('--preset', 'L1CA', iq))['rate'] == 10230000, 'ambiguous legacy input')
+    second.unlink()
+    adjacent = iq.with_suffix('.Ini')
+    ini.rename(adjacent)
+    cfg = json.loads(call('--queue', root/'sample.db', 'L1CA', iq))['config']
+    require(cfg['recording_time']['gps']['week'] == 2435 and cfg['approximate'] == [31.2, 121.5, 8.1], cfg)
+    call('--jsonl', 'L2C', iq, error=True)
+    call('--jsonl', 'L1CA', adjacent, error=True)
+    packed = iq.with_suffix('.LS4')
+    packed.write_bytes(bytes(8_000))
+    body = ('#LS4 config file\n[config]\nOP_MODE=LS4\nCHN=1\nQUA=8\nQUAN_A=8\nSFT=16\nSMP_OFFSET=0\n'
+            'BW_DIV_A=1\nSMP=4000000\n[channel A]\nCFA=1575420000\nBUF_SIZE_A=1\n[notes]\nDURATION=0.001 s\n')
+    adjacent.write_text(body)
+    for name, fmt in [(iq, 'IQ8'), (packed, 'LS4')]:
+        cfg = json.loads(call('--preset', 'L1CA', name))
+        require((cfg['rate'], cfg['intermediate'], cfg['layout']) == (4_000_000, 0, fmt), cfg)
+        for k, v in [('--rate', 5_000_000), ('--if', 1), ('--layout', 'iq16'), ('--layout', 'real16')]:
+            call('--jsonl', 'L1CA', name, k, v, error=True)
+    require(call('--jsonl', 'L1CA', iq) == call('--jsonl', 'L1CA', packed), 'packed vs unpacked')
+    adjacent.write_text(body.replace('CHN=1', 'CHN=2'))
+    for name in [iq, packed]:
+        call('--jsonl', 'L1CA', name, error=True)
+    adjacent.write_text(body.replace('0.001 s', '0.002 s'))
+    call('--jsonl', 'L1CA', packed, error=True)
+    adjacent.unlink()
+    call('--jsonl', 'L1CA', packed, error=True)
+    link = root/'a link.iq'
+    link.symlink_to(iq)
+    require(json.loads(call('--jsonl', 'L1CA', link))['total'] == 4000, 'link target size')
+    print(json.dumps(dict(checks=tests, metadata=['LS4', '3W'])))
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--binary', type=Path, default=ROOT/'target/gnsscope-blood')
+    args = parser.parse_args()
+    parent = ROOT/'target/qa'
+    parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=parent, prefix='blood-recordings-') as tmp:
+        check(args.binary.resolve(), Path(tmp))

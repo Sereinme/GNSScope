@@ -1,0 +1,148 @@
+namespace receiver
+
+// One immutable snapshot for the parameter editor. Automatic UTC is always
+// read from a unique matching name, even when a legacy layout is inferred.
+@derive(Copy, Eq)
+pub struct Recording {
+    bytes: Option<u64> = .None, stamp: Option<RecordingTime> = .None,
+    labsat: Option<Metadata> = .None, legacy: Option<Legacy> = .None,
+    unsupported: bool = false,
+}
+
+@derive(Copy, Eq)
+pub struct Legacy { rate: u64, offset: f64, position: Option<[f64; 3]> = .None }
+
+pub fn legacy_ini(text: str) -> Option<Legacy> {
+    let lines = (text.strip_prefix("\u{feff}") ?? text.clone()).trim()
+    if !lines.starts_with("#LABSAT") { return .None }
+    let fields = Map.new<str,str>()
+    let point: Vec<f64> = []
+    let pvt = false
+    for line in lines.lines() {
+        let s = line.trim()
+        if s.starts_with("[") { pvt = std.text.eq_ignore_ascii_case(s,"[PVT]"); continue }
+        if pvt && point.len() < 3 { point.push(std.num.parse_f64(s) ?? std.f64.NAN) }
+        let item = std.text.split_once(s,"=") catch { _ => continue }
+        let key = std.text.ascii_upper_str(item.before.trim())
+        if !(key is "SMP" | "CFA" | "QUA" | "CHN") { continue }
+        if fields.contains(key) { return .None }
+        fields.insert(move key,item.after.trim())
+    }
+    if (fields.get("CHN") ?? "") != "1" || (fields.get("QUA") ?? "") != "3" { return .None }
+    let rate = std.num.parse_f64(fields.get("SMP") ?? "") ?? 0.0
+    let offset = radio.Family.L1Ca.rf()-(std.num.parse_f64(fields.get("CFA") ?? "") ?? 0.0)
+    if !(rate >= 1023000.0 && rate <= 24000000.0 && (rate/1000.0).fract() == 0.0 && offset.abs() <= rate/2.0) { return .None }
+    let input = Legacy { rate: rate.to_u64(), offset }
+    if point.len() == 3 && point[0].abs() <= 180.0 && point[1].abs() <= 90.0 && point[2] >= -1000.0 && point[2] <= 100000.0 {
+        input.position = .Some([point[1],point[0],point[2]])
+    }
+    .Some(input)
+}
+
+priv fn ls4_header(text: str) -> bool {
+    let clean = (text.strip_prefix("\u{feff}") ?? text.clone()).trim()
+    for s in clean.lines() { return std.text.eq_ignore_ascii_case(s.trim(),"#LS4 config file") }
+    false
+}
+
+// Some LabSat 3W exports used a shared INI name. A second legacy layout,
+// any LS4 header or a conflicting matching name makes this ambiguous.
+priv fn adjacent_legacy(file: str) -> Option<Legacy> needs { std.sys.Fs } {
+    let dir = std.path.parent(file) ?? "."
+    let folder = if dir.is_empty() { "." } else { dir.clone() }
+    let name = std.path.with_extension(std.path.file_name(file) ?? "", "ini") catch { _ => return .None }
+    let entries = std.sys.Fs.list(folder) catch { _ => return .None }
+    let found: Option<Legacy> = .None
+    for e in entries {
+        if !std.text.eq_ignore_ascii_case(std.path.extension(e.name) ?? "","ini") { continue }
+        if std.text.eq_ignore_ascii_case(e.name,name) { return .None }
+        let .Some(text) = read_ini(std.path.join(folder,e.name)) else { continue }
+        if ls4_header(text) { return .None }
+        if legacy_ini(text) is .Some(input) {
+            if found.is_some() { return .None }
+            found = .Some(input)
+        }
+    }
+    found
+}
+
+pub fn Recording.read(file: str) -> Recording needs { std.sys.Fs } {
+    if file.is_empty() || file.starts_with("rune://") || file.starts_with("gnsscope://") { return Recording {} }
+    // Follow the selected IQ link for size, but resolve its INI beside the
+    // selected name. A directory, pipe or device is never a recording.
+    let stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file)) catch { _ => return Recording {} }
+    if stat.kind != .File { return Recording {} }
+    let info = Recording { bytes: .Some(stat.len) }
+    if sidecar(file) is .Some(text) {
+        info.stamp = parse_time(text)
+        if is_packed(file) || std.text.eq_ignore_ascii_case(std.path.extension(file) ?? "","dat") {
+            info.labsat = parse_ini(text)
+            info.unsupported = ls4_header(text) && info.labsat.is_none()
+        }
+        if !is_packed(file) { info.legacy = legacy_ini(text) }
+    } else if !is_packed(file) { info.legacy = adjacent_legacy(file) }
+    info
+}
+
+pub fn Recording.allows(info: Recording, f: radio.Family) -> bool {
+    if info.legacy.is_some() { return f == .L1Ca || f == .L1C }
+    if info.labsat is .Some(m) { return (f.rf()-m.center.to_f64()).abs() <= m.rate.to_f64()/2.0 }
+    true
+}
+
+pub fn Recording.family(info: Recording, preferred: radio.Family) -> radio.Family {
+    if info.labsat is .Some(m) {
+        for f in [radio.Family.L5,.L2C,.B1I] { if m.center.to_f64() == f.rf() { return f } }
+        if info.allows(preferred) { return preferred }
+        for f in [radio.Family.L1Ca,.L2C,.L5,.B1I] { if info.allows(f) { return f } }
+    }
+    if info.legacy.is_some() && !info.allows(preferred) { return .L1Ca }
+    preferred
+}
+
+pub fn Recording.apply(info: Recording, mut c: Config) {
+    if c.automatic() { c.recording_time = info.stamp }
+    if is_packed(c.file) { c.layout = .LS4 }
+    if info.labsat is .Some(m) {
+        c.rate = m.rate; c.intermediate = c.family.rf()-m.center.to_f64()
+        if c.layout != .LS4 { c.layout = .IQ8 }
+    } else if info.legacy is .Some(l) && info.allows(c.family) {
+        c.rate = l.rate; c.intermediate = l.offset; c.layout = .IQ8
+        if c.family == .L1Ca && l.position is .Some(point) { c.approximate = [point[0],point[1],point[2]] }
+    }
+}
+
+pub fn Recording.samples(info: Recording, c: Config) -> u64 fails { Error } {
+    let why = c.validation()
+    if !why.is_empty() { fail .Invalid(move why) }
+    if c.example.is_some() { return c.duration_ms*(c.rate/1000) }
+    if std.text.eq_ignore_ascii_case(std.path.extension(c.file) ?? "","ini") { fail .Invalid("Choose the recording beside the INI") }
+    let .Some(size) = info.bytes else { fail .Read("Cannot read recording ${c.file}") }
+    if size == 0 || size % c.layout.bytes() != 0 { fail .Invalid("Empty or incomplete recording") }
+    if info.unsupported { fail .Invalid("Unsupported LabSat 4 channel or quantization in INI") }
+    if c.automatic() && info.stamp != c.recording_time { fail .Invalid("Recording UTC changed. Reselect the recording to refresh its INI.") }
+    if is_packed(c.file) != (c.layout == .LS4) { fail .Invalid("Use LS4 layout only for native .LS4 files") }
+    if c.layout == .LS4 {
+        let .Some(m) = info.labsat else { fail .Invalid("LS4 requires a single-channel 8-bit matching INI") }
+        if size%8 != 0 || (m.expected ?? size) != size { fail .Invalid("Incomplete LS4 recording") }
+    }
+    if info.labsat is .Some(m) && (!(c.layout is .LS4 | .IQ8) || c.rate != m.rate || c.intermediate != c.family.rf()-m.center.to_f64()) {
+        fail .Invalid("LS4 encoding, sampling rate or IF conflicts with INI")
+    }
+    if !info.allows(c.family) { fail .Invalid("Signal outside the recorded band") }
+    if info.legacy is .Some(l) && c.family == .L1C && (c.layout != .IQ8 || c.rate != l.rate || c.intermediate != l.offset) {
+        fail .Invalid("L1C configuration conflicts with LabSat INI")
+    }
+    let n = size/c.layout.bytes()
+    if c.duration_ms == 0 { n } else { std.num.min(n,c.duration_ms*(c.rate/1000)) }
+}
+
+test "LabSat 3W uses the PVT longitude first and never creates a date from local time" {
+    let text = "#LABSAT 3W\nCHN=1\nQUA=3\nSMP=4e6\nCFA=1575420125.5\n[PVT]\n121.5\n31.2\n8.1\n[notes]\nDATE=2017-01-01"
+    let info = Recording { legacy: legacy_ini(text), stamp: parse_time(text), bytes: .Some(8000000) }
+    let c = defaults(.L1Ca); c.file = "file.dat"
+    info.apply(mut c)
+    assert c.rate == 4000000 && c.intermediate == -125.5 && c.approximate == [31.2f64,121.5,8.1]
+    assert c.recording_time.is_none() && info.samples(c)? == 4000000
+    assert legacy_ini(text.replace("QUA=3","QUA=7")).is_none() && !info.allows(.L5)
+}

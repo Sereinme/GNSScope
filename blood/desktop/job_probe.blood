@@ -1,6 +1,50 @@
 namespace gnsscope
 
-// Run the application's two workers against a fresh library. The caller
+priv fn inspect_now(mut s: Desk) needs { std.sys.Clock, std.sys.Fs } fails { receiver.Error } {
+    let .Some(q) = s.input.request else { fail .Archive("Missing input check") }
+    let result = InputReply { token: q.token, info: receiver.Recording.read(q.path) }
+    s.input_result(result)?
+}
+
+priv fn probe_inputs(mut s: Desk, c: receiver.Config) needs { std.sys.Clock, std.sys.Fs, std.tasks.Tasks, ui.desktop.Host } fails { receiver.Error } {
+    let files: Vec<str> = [std.path.with_extension(c.file,"ini") ?? "",c.file.clone()]
+    s.apply(.Show(.Examples))?; s.apply(.Files([c.file.clone()]))?
+    if s.panel != .Examples || s.input.request.is_some() { fail .Archive("File drop behind a modal") }
+    s.apply(.Show(.Closed))?
+    if recording_choice(files) == .Some((1u64,false)) { s.apply(.Files(files))? }
+    else { s.apply(.Files([c.file.clone()]))? }
+    let reads = std.sync.Channel.new<InputRead>(1)
+    let replies = std.sync.Channel.new<InputReply>(1)
+    defer reads.release(); defer replies.release()
+    if !s.input_io(reads,replies) || !s.input.sent || s.draft.read("file") != c.file || !s.runs.is_empty() {
+        fail .Archive("Recording selection was not deferred")
+    }
+    // Replace the outstanding request with a second read of the same file.
+    let old = s.input.serial
+    s.apply(.Reset)?; s.apply(.Set("rate","unfinished"))?
+    s.input_result(InputReply { token: old, info: receiver.Recording { bytes: .Some(200000) } })?
+    if s.input.request.is_none() || s.draft.recording.is_some() { fail .Archive("Stale recording check") }
+    let start = std.sys.Clock.now()
+    scope {
+        let worker = fork { recording_worker(reads,replies) }
+        while s.input.request.is_some() && std.sys.Clock.now()-start < 10_000_000_000 {
+            let _ = s.input_io(reads,replies)
+            std.sys.Clock.sleep(std.time.millis(1))
+        }
+        reads.close(); replies.close(); worker.join_ok()
+    }
+    if s.input.request.is_some() || s.draft.recording != .Some(receiver.Recording.read(c.file)) ||
+        s.draft.read("rate") != "unfinished" || s.draft.warning.is_empty() { fail .Archive("Background read replaced the edit") }
+    s.draft = Draft.new(c)
+    s.apply(.Submit)?
+    let token = s.input.serial
+    s.apply(.Set("interval_ms","invalid"))?
+    s.input_result(InputReply { token, info: receiver.Recording.read(c.file) })?
+    if !s.runs.is_empty() || s.draft.read("interval_ms") != "invalid" { fail .Archive("Obsolete launch ran") }
+    s.apply(.Clear)?
+}
+
+// Run the application's workers against a fresh library. The caller
 // supplies the IQ fixture, never the user's installed preferences or queue.
 pub fn probe_jobs(path: str, config: receiver.Config)
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks, ui.desktop.Host, std.sys.Stdio } fails { receiver.Error } {
@@ -20,6 +64,7 @@ pub fn probe_jobs(path: str, config: receiver.Config)
     defer receipts.release()
     let control = library.Controls.new()
     let cancel = std.sync.Atomic.new(false)
+    probe_inputs(mut s,config)?
     for kind in [receiver.Example.Reference,.Zero] {
         s.apply(.Show(.Examples))?; s.apply(.Example(kind))?
         if s.panel != .Closed || !s.editing || s.draft.config()? != receiver.example_config(kind) || s.draft.samples == 0 {
@@ -30,7 +75,7 @@ pub fn probe_jobs(path: str, config: receiver.Config)
         s.apply(.Reset)?; s.apply(.Clear)?
     }
     if config.family == .L1Ca {
-        s.draft = Draft.new(config)
+        s.draft = Draft.new(config); s.draft.found(receiver.Recording.read(config.file))
         s.apply(.Week(.Manual))?; s.apply(.Set("reference_week","1999"))?
         s.apply(.Week(.Date))?; s.apply(.Set("recording_date","2026-02-29"))?
         if s.draft.warning.is_empty() || (try s.draft.config()) is .Ok(_) { fail .Archive("Invalid date reused an inactive week") }
@@ -46,6 +91,7 @@ pub fn probe_jobs(path: str, config: receiver.Config)
     }
     s.draft = Draft.new(config)
     let _ = dispatch(mut s,.Submit,queue,notices,control,tasks,receipts,cancel)?
+    inspect_now(mut s)?; s.next_job(queue,control)?
     let _ = dispatch(mut s,.Pause,queue,notices,control,tasks,receipts,cancel)?
     if !s.paused || !control.pause.load(.Acquire) || s.active != 1 { fail .Archive("Pause failed") }
     let failure: Option<receiver.Error> = .None
@@ -113,7 +159,7 @@ priv fn probe_spectrum_reader(mut s: Desk) needs { std.sys.Fs, std.sys.Clock, st
 priv fn exercise(mut s: Desk, queue: std.sync.Channel<library.Run>, notices: std.sync.Channel<library.Update>,
     control: library.Controls, tasks: std.sync.Channel<ExportRequest>, done: std.sync.Channel<Receipt>, cancel: std.sync.Atomic<bool>)
     needs { std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
-    for _ in 0..3u64 { s.apply(.Again(1))? }
+    for _ in 0..3u64 { s.apply(.Again(1))?; inspect_now(mut s)? }
     s.apply(.Move(4,-1))?; s.apply(.Move(2,1))?; s.apply(.Move(3,0))?
     let order = library.queue_order(s.runs)
     if order.len() != 3 || s.runs[order[0]].id != 3 || s.runs[order[1]].id != 4 || s.runs[order[2]].id != 2 ||
@@ -121,6 +167,7 @@ priv fn exercise(mut s: Desk, queue: std.sync.Channel<library.Run>, notices: std
     s.apply(.Cancel(3))?
     let _ = dispatch(mut s,.Confirm,queue,notices,control,tasks,done,cancel)?
     s.apply(.Copy(2))?; s.apply(.Set("rate","invalid"))?; s.apply(.New)?; s.apply(.Resume(0))?
+    inspect_now(mut s)?
     if s.draft.read("rate") != "invalid" || s.draft.warning.is_empty() || (try s.apply(.Submit)) is .Ok(_) { fail .Archive("Invalid draft was accepted or lost") }
     let _ = dispatch(mut s,.Quit,queue,notices,control,tasks,done,cancel)?
     if s.panel != .Exit { fail .Archive("Active work was not protected at quit") }

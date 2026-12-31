@@ -37,8 +37,7 @@ pub fn options(a: [str]) -> receiver.Config needs { std.sys.Fs } fails { receive
         let .Some(family) = parse_family(a[1]) else { fail .Invalid("Unknown family") }
         let cfg = receiver.defaults(family)
         cfg.file = a[2].clone()
-        if receiver.metadata(cfg.file) is .Some(m) { cfg.rate = m.rate; cfg.intermediate = family.rf()-m.center.to_f64() }
-        if receiver.is_packed(cfg.file) { cfg.layout = .LS4 }
+        receiver.Recording.read(cfg.file).apply(mut cfg)
         move cfg
     }
     let i = 3u64
@@ -79,11 +78,14 @@ pub fn options(a: [str]) -> receiver.Config needs { std.sys.Fs } fails { receive
             "--threshold" => c.threshold = std.num.parse_f64(v) ?? 0.0,
             "--layout" => c.layout = match v { "iq8" => .IQ8, "iq16" => .IQ16, "real8" => .Real8, "real16" => .Real16, "ls4" => .LS4, _ => fail .Invalid("Unknown layout") },
             "--policy" => c.policy = match v { "strict" => .Strict, "l1_reference" => .L1Reference, "research" => .Research, _ => fail .Invalid("Unknown health policy") },
-            "--position" => for value in v.split(",") { c.approximate.push(std.num.parse_f64(value) catch { _ => fail .Invalid("Invalid coordinate") }) },
+            "--position" => {
+                c.approximate.clear()
+                for value in v.split(",") { c.approximate.push(std.num.parse_f64(value) catch { _ => fail .Invalid("Invalid coordinate") }) }
+            },
             _ => fail .Invalid("Unknown option $k"),
         }
     }
-    c.bind_time()
+    if !c.automatic() { c.recording_time = .None }
     move c
 }
 

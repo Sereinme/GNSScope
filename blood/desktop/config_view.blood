@@ -49,10 +49,11 @@ pub fn section_bar(mut v: ui.View<Msg>, k: Ink, selected: Section) {
     }
 }
 
-pub fn signals(mut v: ui.View<Msg>, k: Ink, selected: radio.Family) {
+pub fn signals(mut v: ui.View<Msg>, k: Ink, selected: radio.Family, info: receiver.Recording) {
     v.row("signals",ui.Box { h: fixed(32.0), gap: 3.0, align: .Center }) { mut v =>
         for f in SIGNALS {
             let t = signal(f)
+            if !info.allows(f) { cell(mut v,t,t,.Fill,k.faint,12.0,ui.FACE_MEDIUM,.Center); continue }
             button(mut v,k,t,t,.Family(f),if f == selected { .Selected } else { .Normal },.Fill,30.0)
             v.describe_radio(f == selected)
         }
@@ -72,7 +73,7 @@ priv fn switches(mut v: ui.View<Msg>, k: Ink, field: Field, items: [str]) {
     }
 }
 
-priv fn edit_field(mut v: ui.View<Msg>, k: Ink, field: Field, width: f32, family: radio.Family) {
+priv fn edit_field(mut v: ui.View<Msg>, k: Ink, field: Field, width: f32, d: Draft) {
     let title = k.t(field.en,field.zh)
     let full = field.kind is .Path | .Signal | .Policy | .Format || width < 540.0
     let row_style = ui.Box { h: fixed(36.0), gap: 10.0, align: .Center }
@@ -91,13 +92,14 @@ priv fn edit_field(mut v: ui.View<Msg>, k: Ink, field: Field, width: f32, family
         v.row("editor",row_style) { mut v =>
             if !full { cell(mut v,"title",title,fixed((width*0.43).min(260.0)),k.muted,13.0) }
             match field.kind {
-                .Signal => signals(mut v,k,family),
+                .Signal => signals(mut v,k,d.family,d.recording ?? receiver.Recording {}),
                 .Format => switches(mut v,k,field,["IQ8","IQ16","Real8","Real16","LS4"]),
                 .Policy => switches(mut v,k,field,["Strict","L1Reference","Research"]),
                 _ => {
                     let spec = field_style(mut v,k)
                     v.field("input",title,field.value,spec) { move value => .Set(field.id.clone(),move value) }
                     if field.kind == .Path {
+                        if field.id == "file" { button(mut v,k,"paste",k.t("Paste file","粘贴文件"),.PasteFiles,.Normal,fixed(78.0),30.0) }
                         button(mut v,k,"choose",k.t("Browse…","浏览…"),.Pick(field.id.clone()),.Normal,fixed(86.0),30.0)
                     }
                 },
@@ -168,13 +170,15 @@ pub fn draft_view(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
                     if field.section != d.section || !d.visible(field) { continue }
                     if d.example == .Some(.Demo) && !(field.id is "parallel" | "parallel_tracking" | "chunk_ms" | "spectrum" | "grid_width" | "profile") {
                         pair(mut v,k,k.t(field.en,field.zh),field.value)
-                    } else { edit_field(mut v,k,field,w-40.0,d.family) }
+                    } else { edit_field(mut v,k,field,w-40.0,d) }
                 }
             }
         }
         v.row("submit",ui.Box { w: fixed(w), h: fixed(50.0), gap: 10.0, align: .Center }) { mut v =>
             let rate = std.num.parse_f64(d.read("rate")) ?? 0.0
-            if d.read("file").is_empty() {
+            if s.input.request.is_some() {
+                cell(mut v,"pending",k.t("Checking the recording…","正在检查录制文件…"),.Fill,k.accent,13.0)
+            } else if d.read("file").is_empty() {
                 cell(mut v,"details",k.t("Select an IQ or LabSat 4 recording","选择 IQ 或 LabSat 4 录制文件"),.Fill,k.muted,13.0)
             } else if !d.warning.is_empty() || rate <= 0.0 {
                 cell(mut v,"warning",d.warning,.Fill,k.amber,12.0)
@@ -183,7 +187,8 @@ pub fn draft_view(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
                 cell(mut v,"summary","${d.family.id()}    ·    ${fmt(rate/1e6,3)} Msps    ·    $time s",.Fill,k.accent,13.0)
             }
             let title = if s.active != 0 { k.t("Add to queue","加入队列") } else { k.t("Start analysis","开始分析") }
-            button(mut v,k,"submit",title,.Submit,.Primary,fixed(138.0),36.0,13.0)
+            if s.input.request.is_some() { cell(mut v,"submit",title,fixed(138.0),k.faint,13.0,ui.FACE_MEDIUM,.Center) }
+            else { button(mut v,k,"submit",title,.Submit,.Primary,fixed(138.0),36.0,13.0) }
         }
     }
 }

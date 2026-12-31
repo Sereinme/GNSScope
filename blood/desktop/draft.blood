@@ -8,13 +8,14 @@ pub enum Section { Input, Search, Tracking, Position, Diagnostics }
 @derive(Copy, Eq)
 pub enum Editor { Path, Text, Integer, Decimal, Switch, Signal, Format, Policy, Week, Prns, Coordinates }
 
-pub struct Field { id: str, en: str, zh: str, section: Section, kind: Editor, value: str }
+pub struct Field { id: str, en: str, zh: str, section: Section, kind: Editor, value: str, touched: bool = false }
 
 pub struct Draft {
     fields: Vec<Field> = [], section: Section = .Input, family: radio.Family = .L1Ca,
     modified: bool = false, warning: str = "", samples: u64 = 0, title: str = "",
     mode: WeekMode = .Auto, detected: Option<receiver.RecordingTime> = .None,
     example: Option<receiver.Example> = .None,
+    recording: Option<receiver.Recording> = .None, detect_band: bool = false,
 }
 
 @derive(Copy, Eq)
@@ -27,7 +28,7 @@ pub fn Draft.read(d: Draft, id: str) -> str {
 
 pub fn Draft.edit(mut d: Draft, id: str, value: str) {
     for field in mut d.fields {
-        if field.id == id { field.value = value.clone(); d.modified = true; d.warning = ""; return }
+        if field.id == id { field.value = value.clone(); field.touched = true; d.modified = true; d.warning = ""; return }
     }
 }
 
@@ -174,16 +175,12 @@ pub fn Draft.config(d: Draft) -> receiver.Config fails { receiver.Error } {
     move c
 }
 
-pub fn Draft.bind(mut d: Draft) needs { std.sys.Fs } {
-    d.detected = if d.family == .L1Ca && d.example.is_none() { receiver.recording_time(d.read("file")) } else { .None }
-}
-
 pub fn guess_family(path: str, fallback: radio.Family) -> radio.Family {
     let base = std.text.ascii_upper_str(std.path.file_name_in(std.path.host_flavor(),path) ?? "")
     if base.contains("B1I") { return .B1I }
     if base.contains("L2C") { return .L2C }
     if base.contains("L5") { return .L5 }
-    if base.contains("L1CA") || base.contains("L1_C_A") { return .L1Ca }
+    if base.contains("L1CA") || base.contains("L1C(A)") || base.contains("L1_C_A") { return .L1Ca }
     if base.contains("L1C") { return .L1C }
     fallback
 }
@@ -192,29 +189,47 @@ pub fn guess_family(path: str, fallback: radio.Family) -> radio.Family {
 // Previously saved jobs and command-line runs retain their explicit settings.
 pub fn desktop_defaults(family: radio.Family) -> receiver.Config {
     let config = receiver.defaults(family)
-    if family == .L1Ca { config.discover_nav = .Some(true) }
+    if family == .L1Ca { config.discover_nav = .Some(true); config.rate = 4000000; config.layout = .IQ16 }
     move config
 }
 
-pub fn draft_for(file: str, family: radio.Family) -> Draft needs { std.sys.Fs } {
+pub fn draft_for(file: str, family: radio.Family) -> Draft {
     let config = desktop_defaults(family)
     config.file = file.clone()
-    if !file.is_empty() && receiver.metadata(file) is .Some(meta) {
-        config.rate = meta.rate
-        config.intermediate = family.rf()-meta.center.to_f64()
-    }
     if receiver.is_packed(file) { config.layout = .LS4 }
     let d = Draft.new(config)
-    d.bind()
-    if !file.is_empty() { d.check() }
+    d.detect_band = true
     move d
+}
+
+pub fn Draft.found(mut d: Draft, info: receiver.Recording) {
+    if d.detect_band {
+        let config = desktop_defaults(info.family(d.family))
+        config.file = d.read("file")
+        info.apply(mut config)
+        let next = Draft.new(config)
+        for x in d.fields { if x.touched { next.edit(x.id,x.value) } }
+        next.section = d.section; next.mode = d.mode; next.modified = d.modified
+        d = move next
+    }
+    d.recording = .Some(info)
+    d.detected = if d.family == .L1Ca { info.stamp } else { .None }
+    d.check()
 }
 
 // Switching systems can hide a partially entered date. Only the active
 // C/A mode is submitted, and auto mode always reads the current recording.
-pub fn Draft.change_family(mut d: Draft, family: radio.Family) needs { std.sys.Fs } {
+pub fn Draft.change_family(mut d: Draft, family: radio.Family) {
     if family == d.family || d.example.is_some() { return }
-    let next = draft_for(d.read("file"),family)
+    let config = desktop_defaults(family)
+    config.file = d.read("file")
+    let info = d.recording ?? receiver.Recording {}
+    info.apply(mut config)
+    let next = Draft.new(config)
+    next.recording = d.recording
+    if !config.file.is_empty() && info.labsat.is_none() && info.legacy.is_none() {
+        for id in ["layout","rate","intermediate"] { next.edit(id,d.read(id)) }
+    }
     next.mode = d.mode
     next.edit("recording_date",d.read("recording_date"))
     next.edit("reference_week",d.read("reference_week"))
@@ -239,10 +254,12 @@ test "week modes ignore inactive text and never resolve an invalid date through 
     assert d.config()?.reference() == .Some(2435)
 }
 
-pub fn Draft.check(mut d: Draft) needs { std.sys.Fs } {
+pub fn Draft.check(mut d: Draft) {
     d.samples = 0
     let config = d.config() catch { e => { d.warning = library.explain(e); return } }
-    let n = receiver.inspect(config) catch { e => { d.warning = library.explain(e); return } }
+    if d.recording.is_none() && d.example.is_none() { d.warning = config.validation(); return }
+    let info = d.recording ?? receiver.Recording {}
+    let n = info.samples(config) catch { e => { d.warning = library.explain(e); return } }
     d.samples = n
     d.warning = ""
 }

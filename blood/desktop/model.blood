@@ -177,6 +177,7 @@ pub struct Desk {
     active: i64 = 0, selected: i64 = 0, paused: bool = false, stopping: bool = false,
     auto_start: bool = true, draft: Draft, editing: bool = true, drafts: Vec<Draft> = [],
     analysis: Analysis = Analysis {}, saved: Draft = Draft {},
+    input: Inspection = Inspection {}, dragging: bool = false,
     panel: Panel = .Closed, settings: bool = false, focus: bool = false, config_open: bool = false,
     info: str = "", error: str = "", query: str = "", filter: Filter = .All, project: str = "",
     command: str = "", entry: str = "", group: str = "", note: str = "", target: i64 = 0,
@@ -240,6 +241,7 @@ pub fn Desk.persist(mut s: Desk) needs { std.sys.Fs } fails { receiver.Error } {
 
 pub fn Desk.select(mut s: Desk, id: i64) needs { std.sys.Fs } fails { receiver.Error } {
     let .Some(i) = s.index(id) else { fail .Invalid("Unknown run #$id") }
+    if s.input.launch.is_some() { s.input.clear() }
     if id == s.selected && s.analysis.file.phase == s.runs[i].phase {
         s.editing = false; s.panel = .Closed; return
     }

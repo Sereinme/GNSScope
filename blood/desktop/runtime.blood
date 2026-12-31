@@ -132,6 +132,7 @@ pub fn dispatch(mut s: Desk, move msg: Msg, queue: std.sync.Channel<library.Run>
     needs { std.sys.Fs, std.sys.Clock, ui.desktop.Host } fails { receiver.Error } {
     match move msg {
         .Quit => {
+            if s.input.launch.is_some() { s.input.clear() }
             if s.active != 0 || s.saving || s.draft.modified || !s.drafts.is_empty() { s.panel = .Exit; return false }
             s.persist()?; return true
         },

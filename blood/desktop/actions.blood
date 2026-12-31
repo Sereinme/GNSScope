@@ -13,7 +13,7 @@ pub enum Msg {
     BrowseRune, OpenRune(str), ImportRune(i64), DumpRune(i64,bool),
     Metric(u64,Chart), Isolate(u64), Trace(u64,u64), Surface(u64),
     Scan(u64,bool), Matrix(u64,u64), GridAt(u64,u64), Spectrum(u64,PowerAction), Point(Hover,bool), Leave, Anchor(u64,bool), ClearAnchors(u64), SpectrumZoom(u64,i64),
-    Week(WeekMode), Example(receiver.Example),
+    Week(WeekMode), Example(receiver.Example), Files(Vec<str>), PasteFiles,
 }
 
 pub fn tr(zh: bool, en: str, cn: str) -> str { if zh { cn.clone() } else { en.clone() } }
@@ -29,10 +29,10 @@ pub fn Desk.replace_draft(mut s: Desk, move d: Draft) {
     let old = std.mem.replace(mut s.draft,move d)
     if old.modified || !old.read("file").is_empty() { s.drafts.push(move old) }
     s.editing = true; s.panel = .Closed; s.analysis.playing = false
+    s.refresh_input()
 }
 
 pub fn Desk.enqueue(mut s: Desk, c: receiver.Config) needs { std.sys.Clock, std.sys.Fs } fails { receiver.Error } {
-    let _ = receiver.inspect(c)?
     let queued = s.store.enqueue(c)?
     let id = queued.id
     s.runs.insert(0,move queued) catch { _ => fail .Archive("Cannot add queue entry") }
@@ -44,17 +44,12 @@ pub fn Desk.enqueue(mut s: Desk, c: receiver.Config) needs { std.sys.Clock, std.
 
 priv fn Desk.pick(mut s: Desk, id: str) needs { ui.desktop.Host, std.sys.Fs } fails { receiver.Error } {
     let title = if id == "nav_file" { "RINEX" } else { s.t("Choose recording","选择录制文件") }
-    let result = ui.desktop.open_files(ui.desktop.OpenFileOptions { title: .Some(title) }) catch {
+    let result = ui.desktop.open_files(ui.desktop.OpenFileOptions { title: .Some(title), allows_multiple: id == "file" }) catch {
         _ => fail .Invalid(s.t("Enter the full file path in Input.","请在输入栏填写完整路径。")),
     }
     if result is .Some(files) && !files.is_empty() {
-        let file = files[0]
-        if id == "file" {
-            let family = guess_family(file,s.draft.family)
-            s.draft = draft_for(file,family)
-            s.draft.modified = true; s.editing = true; s.panel = .Closed
-        } else { s.draft.edit(id,file) }
-        s.draft.check()
+        if id == "file" { s.panel = .Closed; s.choose_files(files) }
+        else { s.draft.edit(id,files[0]); s.draft.check() }
     }
 }
 
@@ -218,6 +213,8 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
     let side = s.analysis.location.side
     let n = s.analysis.length()
     if !(msg is .Pulse | .Point(_,_) | .Leave) { s.error = ""; s.info = "" }
+    if s.input.launch.is_some() && msg is .Set(_,_) | .Week(_) | .Reset | .Family(_) | .Clear | .Pick(_) { s.input.clear() }
+    if s.input.launch.is_some() && msg is .Show(_) | .Settings | .Page(_,_) | .Draft | .Record(_) | .Example(_) { s.input.clear() }
     match move msg {
         .New => s.replace_draft(Draft.new(desktop_defaults(.L1Ca))),
         .Example(source) => {
@@ -230,21 +227,26 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
             s.replace_draft(move d)
         },
         .Pick(id) => s.pick(id)?,
-        .Set(id,value) => { s.draft.edit(id,value); if id == "file" { s.draft.bind() }; s.draft.check() },
+        .Files(paths) => s.choose_files(paths),
+        .PasteFiles => {
+            let paths = ui.desktop.clipboard_read_files() ?? []
+            if paths.is_empty() { fail .Invalid(s.t("Copy a recording in the file manager first.","请先在文件管理器中复制录制文件。")) }
+            s.choose_files(paths)
+        },
+        .Set(id,value) => {
+            s.draft.edit(id,value)
+            if id == "file" { s.draft.detect_band = true; s.refresh_input() } else { s.draft.check() }
+        },
         .Week(mode) => { s.draft.mode = mode; s.draft.modified = true; s.draft.check() },
         .Section(section) => if s.editing { s.draft.section = section } else { s.saved.section = section },
         .Family(family) => s.draft.change_family(family),
         .Reset => if s.draft.example is .Some(example) {
             s.draft = Draft.new(receiver.example_config(example)); s.draft.check()
-        } else { s.draft = draft_for(s.draft.read("file"),s.draft.family) },
-        .Clear => { s.draft = Draft.new(desktop_defaults(.L1Ca)); s.panel = .Closed },
-        .Submit => {
-            let config = s.draft.config()?
-            s.enqueue(config)?
-            s.draft = Draft.new(desktop_defaults(config.family))
-        },
-        .Copy(id) => if s.index(id) is .Some(i) { let d = Draft.new(s.runs[i].config); d.bind(); d.check(); s.replace_draft(move d) },
-        .Again(id) => if s.index(id) is .Some(i) { let c = s.runs[i].config.clone(); s.enqueue(c)? },
+        } else { s.draft = draft_for(s.draft.read("file"),s.draft.family); s.refresh_input() },
+        .Clear => { s.input.clear(); s.draft = Draft.new(desktop_defaults(.L1Ca)); s.panel = .Closed },
+        .Submit => { let config = s.draft.config()?; s.request_run(move config,false)? },
+        .Copy(id) => if s.index(id) is .Some(i) { let d = Draft.new(s.runs[i].config); s.replace_draft(move d) },
+        .Again(id) => if s.index(id) is .Some(i) { let c = s.runs[i].config.clone(); s.request_run(move c,true)? },
         .Select(id) => s.select(id)?,
         .Move(id,delta) => s.store.reorder(mut s.runs,id,delta)?,
         .Cancel(id) => { s.target = id; s.panel = .ConfirmCancel },
@@ -299,7 +301,7 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
             let c = s.prefs.presets[i].config.clone()
             let path = s.draft.read("file")
             if !path.is_empty() && c.example.is_none() && s.draft.example.is_none() { c.file = path }
-            s.replace_draft(Draft.new(c)); s.draft.bind(); s.draft.check()
+            s.replace_draft(Draft.new(c))
         },
         .SaveLayout => {
             if s.entry.trim().is_empty() { fail .Invalid("Enter a layout name") }
