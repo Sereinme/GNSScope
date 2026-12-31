@@ -129,35 +129,40 @@ pub fn Replica.boc(r: Replica, input: [IQ], phase: f64, cycles: f64, tap: u64) -
 
 @inline(always) priv fn pair(x: f64, y: f64) -> simd<f64,2> { std.simd.f64x2.from_array([x,y]) }
 
-// Keep the early/late and pilot/data accumulators in separate lane pairs.
-// Each scalar reduction follows the sample order of the generic arm.
+@inline(always)
+priv fn wipe(z: simd<f64,2>, i: simd<f64,2>, q: simd<f64,2>) -> simd<f64,2> {
+    i.mul(std.simd.f64x2.splat(z.lane(0))).add(q.mul(std.simd.f64x2.splat(z.lane(1))))
+}
+
+@inline(always) priv fn complex(z: simd<f64,2>) -> IQ { IQ { i: z.lane(0), q: z.lane(1) } }
+
+// The Q5 and I5 arms share one carrier. Keep each complex pair in ADC
+// order so each new chip contributes to all four arms without transposing.
 @inline(always)
 priv fn native_dual(input: [IQ], values: [f64], code: [f64], initial: IQ, step: IQ, tap: u64) -> (Arms,IQ) {
     assert input.len() == 30690 && values.len() == 30692 && code.len() == 30690
     let mixer = initial
-    let ei = pair(0.0,0.0); let eq = ei; let pi = ei; let pq = ei
-    let energy = 0.0f64
+    let e = pair(0.0,0.0); let p = e; let l = e; let d = e; let energy = e
     for j in 0..10230u64 {
         let k = j*3
-        let x = input[k]; let y = input[k+1]; let z = input[k+2]
+        let x = pair(input[k].i,input[k].q)
+        let y = pair(input[k+1].i,input[k+1].q)
+        let z = pair(input[k+2].i,input[k+2].q)
         let sum = x.add(y).add(z)
         let early = if tap == 1 { z } else { y.add(z) }
         let late = if tap == 1 { x } else { x.add(y) }
         let sign = values[k+1]
-        let delta = pair(values[k+4]-sign,values[k]-sign)
-        let signs = pair(sign,code[k])
-        let u = pair(sum.i,sum.i).mul(signs); let v = pair(sum.q,sum.q).mul(signs)
-        let a = pair(sum.i*sign,sum.i*sign).add(pair(early.i,late.i).mul(delta))
-        let b = pair(sum.q*sign,sum.q*sign).add(pair(early.q,late.q).mul(delta))
-        let c = std.simd.f64x2.splat(mixer.i); let s = std.simd.f64x2.splat(mixer.q)
-        ei = ei.add(a.mul(c).sub(b.mul(s))); eq = eq.add(a.mul(s).add(b.mul(c)))
-        pi = pi.add(u.mul(c).sub(v.mul(s))); pq = pq.add(u.mul(s).add(v.mul(c)))
-        energy += x.power()+y.power()+z.power()
+        let prompt = sum.mul(std.simd.f64x2.splat(sign))
+        let before = prompt.add(early.mul(std.simd.f64x2.splat(values[k+4]-sign)))
+        let after = prompt.add(late.mul(std.simd.f64x2.splat(values[k]-sign)))
+        let i = pair(mixer.i,mixer.q); let q = pair(-mixer.q,mixer.i)
+        e = e.add(wipe(before,i,q)); p = p.add(wipe(prompt,i,q)); l = l.add(wipe(after,i,q))
+        d = d.add(wipe(sum.mul(std.simd.f64x2.splat(code[k])),i,q))
+        // The two ADC rails sum exactly through 30,690 signed 16-bit samples.
+        energy = energy.add(x.mul(x).add(y.mul(y)).add(z.mul(z)))
         mixer = mixer.mul(step)
     }
-    let early = IQ { i: ei.lane(0), q: eq.lane(0) }; let late = IQ { i: ei.lane(1), q: eq.lane(1) }
-    let prompt = IQ { i: pi.lane(0), q: pq.lane(0) }; let data = IQ { i: pi.lane(1), q: pq.lane(1) }
-    (Arms { early, prompt, late, energy },data)
+    (Arms { early: complex(e), prompt: complex(p), late: complex(l), energy: energy.lane(0)+energy.lane(1) },complex(d))
 }
 
 // Simultaneous Q5 and I5. Use the same oscillator and window for both
@@ -219,7 +224,11 @@ test "Q5 and I5 lane pairs preserve both tap widths and the scalar carrier histo
     let q = Replica.new(Key { part: .Q5, prn: 28 },30690000)
     let i5 = Replica.new(Key { part: .I5, prn: 28 },30690000)
     let data: Vec<IQ> = []
-    for j in 0..30690u64 { data.push(IQ { i: (j%157).to_f64()-86.0, q: (j%97).to_f64()-37.0 }) }
+    for j in 0..30690u64 {
+        let i = if j%7 == 0 { -32768.0 } else { (j%157).to_f64()-86.0 }
+        let q = if j%5 == 0 { 32767.0 } else { (j%97).to_f64()-37.0 }
+        data.push(IQ { i, q })
+    }
     for tap in [1u64,2] {
         let hz = -1975.642/30690000.0
         let phase = 0.25921f64

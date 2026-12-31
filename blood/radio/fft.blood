@@ -195,9 +195,13 @@ priv fn stage(st: Stage, r: u64, m: u64, mut buf: [IQ], unit: bool = false) {
     let paired = r > 5
     assert st.span == m && r == st.radix && st.twiddle.len() == (if unit { 0u64 } else if paired { m*(r-1) } else { m*r })
     let tmp: [IQ; 32] = [IQ {}; 32]
-    let base = 0u64
     let tw = st.twiddle.view_of()
-    while base < buf.len() {
+    // No stage resizes its buffer. Count complete groups once, so the
+    // compiler can prove the butterfly indices stay inside the fixed span.
+    let size = buf.len()
+    assert size%(m*r) == 0
+    for group in 0..size/(m*r) {
+        let base = group*(m*r)
         for k in 0..m {
             let a = base + k
             let x = buf[a]
@@ -261,7 +265,6 @@ priv fn stage(st: Stage, r: u64, m: u64, mut buf: [IQ], unit: bool = false) {
                 else { odd_outputs(mut buf,a,m,r,x,tmp,st.kernel) }
             }
         }
-        base += m*r
     }
 }
 
@@ -337,9 +340,10 @@ priv fn native_inverse(p: Fourier, input: [IQ], mut buf: [IQ], n: u64, code: [IQ
 fn Fourier.accumulate(p: Fourier, work: [IQ], mut result: [IQ], mut power: [f64], first: bool, code: [IQ] = []) {
     assert work.len() == p.n && result.len() == p.n && power.len() <= p.n
     assert code.is_empty() || (p.native_grid() && code.len() == p.n)
-    if p.n == 20460 { native_inverse(p,work,mut result,20460,code) }
-    else if p.n == 30690 { native_inverse(p,work,mut result,30690,code) }
-    else if p.n == 10230 { native_inverse(p,work,mut result,10230,code) }
+    // Pass an explicit fixed-size view through every native stage.
+    if p.n == 20460 { native_inverse(p,work,mut result[..20460],20460,code) }
+    else if p.n == 30690 { native_inverse(p,work,mut result[..30690],30690,code) }
+    else if p.n == 10230 { native_inverse(p,work,mut result[..10230],10230,code) }
     else if p.chirp.is_empty() { radix_transform(p,work,mut result,true,true) }
     else { p.transform(work,mut result,true) }
     if !p.lags.is_empty() && power.len() != p.n {
