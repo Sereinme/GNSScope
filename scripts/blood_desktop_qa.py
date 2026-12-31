@@ -7,25 +7,12 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import struct
 import subprocess
 import tempfile
 
+from blood_iq import ca_options
 from blood_qa import CASES, ROOT, db_session, require
-
-
-def fixture(root):
-    # Use the existing independent code table without running its generator.
-    table = (ROOT / 'crates/gnss-data/src/prn_codes.inl').read_text()
-    code = re.findall(r'-?1\b', table.split('// PRN 4\n')[1].split('],')[0])
-    require(len(code) == 1023, 'reference C/A table')
-    iq = root / '中文路径 G04.iq'
-    block = b''.join(struct.pack('bb', 60 * int(x), 0) * 2 for x in code)
-    with iq.open('xb') as f:
-        for _ in range(2013):
-            f.write(block)
-    return ['L1CA', iq, '--rate', '2046000', '--prns', '4,9', '--interval-ms', '20', '--duration-ms', '2013', '--profile']
 
 
 def exercise(binary, root, frames, threads, recording=None):
@@ -38,7 +25,7 @@ def exercise(binary, root, frames, threads, recording=None):
         require(result.returncode == (2 if fail else 0), (command, result.returncode, result.stderr[:500]))
         return result.stdout
 
-    options = fixture(root)
+    options = ca_options(root)
     runs = json.loads(call('probe-jobs', *options))
     require([(r['id'], r['phase'], r['summary']['epochs']) for r in runs] ==
             [(4, 'Complete', 101), (3, 'Cancelled', 0), (2, 'Complete', 101), (1, 'Cancelled', 0)], 'jobs')

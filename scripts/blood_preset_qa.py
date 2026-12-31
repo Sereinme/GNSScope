@@ -10,7 +10,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from blood_desktop_qa import fixture
+from blood_iq import ca_options
 from blood_qa import ROOT, require
 
 
@@ -161,7 +161,7 @@ def check(binary, root, rune):
         for name, p in returns.items():
             require(read(p) == read(root / ('again-'+name+'.json')), ('Rune changed a setting', name))
 
-    options = fixture(root)
+    options = ca_options(root)
     p = root/'portable.json'
     call('--save-preset', p, *options)
     call('--save-rune-preset', root/'subset.json', *options, fail=True)

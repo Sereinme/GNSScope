@@ -109,6 +109,7 @@ jobs:
           fi
           python3 -B scripts/blood_examples_qa.py --binary "$binary"
           python3 -B scripts/blood_recording_qa.py --binary "$binary"
+          python3 -B scripts/blood_roundtrip_qa.py --binary "$binary" generated
           python3 -B scripts/blood_library_qa.py --binary "$binary"
           python3 -B scripts/blood_history_qa.py --binary "$binary"
           python3 -B scripts/blood_preset_qa.py --binary "$binary"

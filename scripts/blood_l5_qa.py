@@ -14,27 +14,19 @@ import tempfile
 
 import numpy as np
 
+from blood_iq import ADVANCE, NH10 as I5_SIGNS, NH20 as Q5_SIGNS, l5_code
 from blood_qa import ROOT, require
 
 
 MS = 30_690
 RF = 1_176_450_000
-# IS-GPS-705, Table 3-Ia. Only the two transmitters in this fixture are generated.
-ADVANCE = {3: (804, 5292), 28: (5918, 276)}
-NH10 = np.array([1, 1, 1, 1, -1, -1, 1, -1, 1, -1])
-NH20 = np.array([1, 1, 1, 1, 1, -1, 1, 1, -1, -1, 1, -1, 1, -1, 1, 1, -1, -1, -1, 1])
+NH10 = np.array(I5_SIGNS)
+NH20 = np.array(Q5_SIGNS)
 
 
 @lru_cache(None)
 def primary(advance):
-    def register(taps, size):
-        state = 8191
-        for _ in range(size):
-            yield state & 1
-            state = (state >> 1) | ((taps & state).bit_count() % 2 << 12)
-    a = np.resize(list(register(0x1b, 8190)), 10230)
-    b = np.array(list(register(0x16e3, 10230+advance)))[advance:]
-    return 1-2*(a ^ b)
+    return np.array(l5_code(advance))
 
 
 @dataclass(frozen=True)

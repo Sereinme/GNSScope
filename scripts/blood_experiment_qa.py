@@ -16,7 +16,7 @@ import tempfile
 import xml.etree.ElementTree as ET
 import zlib
 
-from blood_desktop_qa import fixture
+from blood_iq import b1i, ca_options, components
 from blood_qa import CASES, ROOT, db_session, require, rms
 
 
@@ -90,6 +90,39 @@ def blocks(path):
     return {name: json.loads(text) for name, text in embedded}
 
 
+def mixed_channels(call, root, db, bds, bds_rate):
+    # The C/A and BeiDou inputs both contain PRN 4.
+    # The experiment shares the elapsed window, never the channel identity.
+    for run, tag, wrong in [(1, 'G04', 'C04'), (bds, 'c04', 'g04')]:
+        for command in ('compare', 'figure'):
+            files = [root/f'{command}-{run}-{i}.json' for i in range(3)]
+            for path, value in zip(files, ('4', tag, wrong), strict=True):
+                call(command, run, path, '--ecef', '6378137,0,0', '--prn', value, fail=value == wrong)
+            require(files[0].read_bytes() == files[1].read_bytes() and not files[2].exists(), (command, tag))
+    for a, b in ((1, bds), (bds, 1)):
+        ids = f'{a},{b}'
+        invalid = root/'invalid-mixed.json'
+        for command in ('compare', 'figure'):
+            for value in ('G04', 'C04', '33'):
+                call(command, ids, invalid, '--prn', value, fail=True)
+                require(not invalid.exists(), ('invalid mixed filter', command, ids, value))
+        path = root/f'mixed-{a}.json'
+        report = json.loads(call('compare', ids, path, '--prn', 4))
+        require(report['window']['end'] == 2.013, 'mixed experiment overlap')
+        for run, row, series in zip((a, b), report['rows'], json.loads(path.read_bytes())['series'], strict=True):
+            rate = 2_046_000 if run == 1 else bds_rate
+            require(row['run']['id'] == run and row['run']['settings']['rate'] == rate, 'mixed source')
+            expected = []
+            for e in read_epochs(db, run):
+                if e['sample']/rate > 2.013:
+                    break
+                c = next(r['data'] for r in e['rows'] if r['prn'] == 4)
+                cn0 = c['reading']['cn0'] if c['state'] == 'Locked' and c['reading'] else None
+                expected.append((e['sample'], cn0))
+            require(len(expected) == (101 if run == 1 else 10) and any(v is not None for _, v in expected), run)
+            require([(d['sample'], d['cn0']) for d in series] == expected, ('mixed PRN 4', run))
+
+
 def exercise(binary, root, recording):
     db = root / 'store.sqlite3'
 
@@ -99,7 +132,7 @@ def exercise(binary, root, recording):
         require(proc.returncode == (2 if fail else 0), (name, args, proc.returncode, proc.stderr[:500]))
         return proc.stderr if fail else proc.stdout
 
-    options = fixture(root)
+    options = ca_options(root)
     # Win32 forbids angle brackets and double quotes in a file name. Both
     # variants must survive HTML escaping and the embedded JSON round trip.
     name = "测量 & 'test'.iq" if os.name == 'nt' else '测量 <script> & "test".iq'
@@ -112,6 +145,14 @@ def exercise(binary, root, recording):
     run = 1
     if recording:
         run = json.loads(call('run', *CASES[recording].args()[1:]))['id']
+    else:
+        # Keep C04 on a different clock and let it outlast the 2.013 s GPS file.
+        path = root/'C04.iq'
+        with path.open('xb') as out:
+            b1i(out, components(subprocess.check_output([binary, '--component-codes'], timeout=60)), 2200)
+        bds = json.loads(call('run', 'B1I', path, '--prns', 'C04,C07', '--rate', 6138000,
+                              '--interval-ms', 200, '--width', 1000, '--no-grid'))['id']
+        path.unlink()
     fixed = root / 'reference.csv'
     fixed.write_text('x_m,y_m,z_m\n6378137,0,0\n')
     html = root / 'results.html'
@@ -195,6 +236,10 @@ def exercise(binary, root, recording):
     if recording and recording.startswith('l5-'):
         call('compare', f'1,{run}', failed, '--gps', fail=True)
         require(not json.loads(call('compare', f'1,{run}', '-'))['paired'], 'L5 pairs')
+    if recording == 'sjtu':
+        mixed_channels(call, root, db, run, CASES['sjtu'].rate)
+    elif not recording:
+        mixed_channels(call, root, db, bds, 6_138_000)
     require(db.read_bytes() == before, 'analysis modified the SQLite file')
     with db_session(db) as conn:
         conn.execute("update jobs set phase='Running' where id=3")
