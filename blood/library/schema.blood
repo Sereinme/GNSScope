@@ -36,6 +36,11 @@ pub struct Run {
     summary: Summary = Summary {}, order: i64 = 0,
 }
 
+pub fn Run.simulated(r: Run) -> bool {
+    if r.summary.history is .Some(h) { return h.simulated }
+    r.config.example.is_some()
+}
+
 @derive(Eq, std.Json)
 pub struct Preset { title: str, config: receiver.Config }
 

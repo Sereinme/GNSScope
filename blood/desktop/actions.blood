@@ -13,7 +13,7 @@ pub enum Msg {
     BrowseRune, OpenRune(str), ImportRune(i64), DumpRune(i64,bool),
     Metric(u64,Chart), Isolate(u64), Trace(u64,u64), Surface(u64),
     Scan(u64,bool), Matrix(u64,u64), GridAt(u64,u64), Spectrum(u64,PowerAction), Point(Hover,bool), Leave, Anchor(u64,bool), ClearAnchors(u64), SpectrumZoom(u64,i64),
-    Week(WeekMode),
+    Week(WeekMode), Example(receiver.Example),
 }
 
 pub fn tr(zh: bool, en: str, cn: str) -> str { if zh { cn.clone() } else { en.clone() } }
@@ -132,6 +132,7 @@ priv fn Desk.run_command(mut s: Desk) needs { std.sys.Fs } fails { receiver.Erro
     if q is "loss" | "失锁" { s.analysis.event_kind = .Some(.Loss); s.analysis.location.log = true; s.analysis.event(true)?; return }
     if q is "position" | "pdop" | "定位" { s.navigate(side,.Position)?; return }
     if q is "new" | "新建" { s.replace_draft(Draft.new(desktop_defaults(.L1Ca))); return }
+    if q is "examples" | "demo" | "示例" | "演示" { s.panel = .Examples; return }
     if q.starts_with("g") || q.starts_with("c") {
         let .Some(i) = s.index(s.selected) else { fail .Invalid("Select an analysis first") }
         let f = s.runs[i].config.family
@@ -219,6 +220,10 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
     if !(msg is .Pulse | .Point(_,_) | .Leave) { s.error = ""; s.info = "" }
     match move msg {
         .New => s.replace_draft(Draft.new(desktop_defaults(.L1Ca))),
+        .Example(source) => {
+            if source == .Demo { s.enqueue(receiver.example_config(.Demo))? }
+            else { let d = Draft.new(receiver.example_config(source)); d.check(); s.replace_draft(move d) }
+        },
         .Draft => { s.editing = true; s.analysis.playing = false; s.panel = .Closed },
         .Resume(j) => {
             let d = s.drafts.remove(j) catch { _ => return }
@@ -229,7 +234,9 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
         .Week(mode) => { s.draft.mode = mode; s.draft.modified = true; s.draft.check() },
         .Section(section) => if s.editing { s.draft.section = section } else { s.saved.section = section },
         .Family(family) => s.draft.change_family(family),
-        .Reset => s.draft = draft_for(s.draft.read("file"),s.draft.family),
+        .Reset => if s.draft.example is .Some(example) {
+            s.draft = Draft.new(receiver.example_config(example)); s.draft.check()
+        } else { s.draft = draft_for(s.draft.read("file"),s.draft.family) },
         .Clear => { s.draft = Draft.new(desktop_defaults(.L1Ca)); s.panel = .Closed },
         .Submit => {
             let config = s.draft.config()?
@@ -291,7 +298,7 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
         .LoadPreset(i) => if i < s.prefs.presets.len() {
             let c = s.prefs.presets[i].config.clone()
             let path = s.draft.read("file")
-            if !path.is_empty() { c.file = path }
+            if !path.is_empty() && c.example.is_none() && s.draft.example.is_none() { c.file = path }
             s.replace_draft(Draft.new(c)); s.draft.bind(); s.draft.check()
         },
         .SaveLayout => {

@@ -63,7 +63,7 @@ priv fn Analysis.request_spectra(mut a: Analysis) -> Option<SpectrumRequest> {
         req.indices.push(j)
         let m = a.file.marks[j]
         req.marks.push(library.Mark { sample: m.sample, offset: m.offset, size: m.size, plain: m.plain, crc: m.crc,
-            locked: m.locked, ranges: m.ranges, frames: m.frames, events: m.events })
+            locked: m.locked, ranges: m.ranges, frames: m.frames, events: m.events, example: m.example })
         if req.indices.len() == 16 { break }
     }
     if req.indices.is_empty() { return .None }

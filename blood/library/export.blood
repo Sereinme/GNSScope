@@ -45,7 +45,8 @@ pub fn csv_text(value: str) -> str {
 priv fn common(run: Run, e: receiver.Epoch) -> str {
     let c = run.config
     let check = if c.family == .L5 { policy(e.policy) } else { "" }
-    let origin = if run.summary.history is .Some(h) { "${h.id},${h.version},${h.simulated}" } else { ",," }
+    let origin = if run.summary.history is .Some(h) { "${h.id},${h.version},${h.simulated}" }
+        else if run.simulated() { ",,true" } else { ",," }
     "${run.id},${c.family.id()},${e.sample},${e.sample.to_f64()/c.rate.to_f64()},$check,${e.research_only},$origin,${e.pvt_due ?? true}"
 }
 

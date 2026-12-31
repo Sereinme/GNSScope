@@ -69,7 +69,7 @@ pub fn Preferences.restore(p: Preferences, id: i64, last: u64) -> Location {
 }
 
 @derive(Copy, Eq)
-pub enum Panel { Closed, Commands, Export, Record, Presets, Settings, ConfirmCancel, ClearDraft, Library, Config, Compare, Notes, History, Exit }
+pub enum Panel { Closed, Commands, Export, Record, Presets, Settings, ConfirmCancel, ClearDraft, Library, Config, Compare, Notes, History, Examples, Exit }
 
 @derive(Copy, Eq)
 pub enum Filter { All, Complete, Active, Failed, Starred, Hidden }
@@ -199,6 +199,7 @@ pub fn Desk.rate(s: Desk) -> f64 {
 
 pub fn Desk.title(s: Desk, run: library.Run) -> str {
     if s.prefs.record(run.id) is .Some(j) && !s.prefs.info[j].title.is_empty() { return s.prefs.info[j].title.clone() }
+    if run.config.example is .Some(example) { return example_name(example,s.prefs.zh) }
     std.path.file_name_in(std.path.host_flavor(),run.config.file) ?? run.config.file.clone()
 }
 

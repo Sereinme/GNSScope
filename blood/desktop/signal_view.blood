@@ -113,13 +113,16 @@ pub fn signal_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side:
     if e.rms_dbfs is .Some(rms) { pair(mut v,k,k.t("Input RMS","输入均方根"),"${fmt(rms,3)} dBFS") }
     if e.iq is .Some(iq) { iq_view(mut v,k,iq,w) }
     line(mut v,k,"input-rule")
-    heading(mut v,k,k.t("Recording","录制参数"),run.config.family.id())
-    pair(mut v,k,k.t("Input file","录制文件"),run.config.file)
+    heading(mut v,k,k.t("Input","输入参数"),run.config.family.id())
+    if run.config.example is .Some(sample) { pair(mut v,k,k.t("Simulation","仿真"),example_name(sample,k.zh)) }
+    else { pair(mut v,k,k.t("Input file","录制文件"),run.config.file) }
     pair(mut v,k,k.t("Sample layout","采样格式"),library.name(run.config.layout))
     pair(mut v,k,k.t("Sampling rate","采样率"),"${fmt(rate/1e6,4)} Msps")
     pair(mut v,k,k.t("Intermediate frequency","中频"),"${fmt(run.config.intermediate,2)} Hz")
     pair(mut v,k,k.t("Elapsed / total","已处理 / 总时长"),"${fmt(e.sample.to_f64()/rate,3)} / ${fmt(e.total.to_f64()/rate,3)} s")
-    button(mut v,k,"reveal",k.t("Show recording in folder","在文件夹中显示录制文件"),.Reveal,.Normal)
+    if !run.simulated() && !run.config.file.starts_with("rune://") {
+        button(mut v,k,"reveal",k.t("Show recording in folder","在文件夹中显示录制文件"),.Reveal,.Normal)
+    }
 }
 
 priv fn loop_detail(mut v: ui.View<Msg>, k: Ink, component: receiver.Component, w: f32) {

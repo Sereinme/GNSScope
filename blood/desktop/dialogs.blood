@@ -54,6 +54,7 @@ priv fn panel_title(k: Ink, p: Panel) -> str {
         .Library => k.t("Runs and projects","任务与项目"), .Config => k.t("Inspector","检查器"),
         .Compare => k.t("Experiment comparison","实验对比"), .Notes => k.t("Annotations","注释"),
         .History => k.t("Rune history","Rune 历史任务"),
+        .Examples => k.t("Built-in examples","内置示例"),
         .Exit => k.t("Close GNSScope?","关闭 GNSScope？"), _ => "GNSScope",
     }
 }
@@ -107,6 +108,7 @@ priv fn dialog_content(mut v: ui.View<Msg>, s: Desk, k: Ink) {
                 button(mut v,k,"go",k.t("Go","跳转"),.Execute,.Primary)
             }
             button(mut v,k,"new",k.t("New analysis","新建分析"),.New,.Normal,.Fill)
+            button(mut v,k,"examples",k.t("Built-in examples","内置示例"),.Show(.Examples),.Normal,.Fill)
             button(mut v,k,"rune",k.t("Browse Rune history","浏览 Rune 历史任务"),.Show(.History),.Normal,.Fill)
             if s.analysis.length() > 0 {
                 button(mut v,k,"split",k.t("Toggle split analysis","切换分屏分析"),.Split,.Normal,.Fill)
@@ -176,6 +178,7 @@ priv fn dialog_content(mut v: ui.View<Msg>, s: Desk, k: Ink) {
             for j in 0..s.prefs.layouts.len() { button(mut v,k,"layout-$j",s.prefs.layouts[j].title,.LoadLayout(j),.Normal,.Fill) }
         },
         .Compare => experiment_picker(mut v,s,k),
+        .Examples => examples_view(mut v,k),
         .History => history_picker(mut v,s,k),
         .Exit | .ConfirmCancel | .ClearDraft => {
             let message = match s.panel {

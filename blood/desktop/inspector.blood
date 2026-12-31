@@ -45,6 +45,7 @@ pub fn inspector(mut v: ui.View<Msg>, s: Desk, k: Ink, r: library.Run, width: f3
         v.scroll("scroll-${s.config_open}",ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
             if s.config_open {
                 cap(mut v,k,k.t("SAVED SETTINGS","已保存的参数"))
+                if r.config.example is .Some(example) { label(mut v,example_name(example,k.zh),k.amber,12.0) }
                 for group in [Section.Input,.Search,.Tracking,.Position,.Diagnostics] {
                     let title = section_name(k,group)
                     v.col(title,ui.Box { gap: 5.0 }) { mut v =>
@@ -72,8 +73,8 @@ pub fn inspector(mut v: ui.View<Msg>, s: Desk, k: Ink, r: library.Run, width: f3
                     pair(mut v,k,k.t("PVT epochs","定位历元"),"${h.pvt_epochs}")
                     if h.version > 0 { pair(mut v,k,"L5", "V0${h.version}") }
                     if h.version == 1 { label(mut v,k.t("V01 has no payload checksums","V01 缺少载荷校验和"),k.amber,12.0) }
-                    if h.simulated { label(mut v,k.t("Simulated data","仿真数据"),k.amber,12.0) }
                 }
+                if r.simulated() { label(mut v,k.t("Simulated data","仿真数据"),k.amber,12.0) }
                 let payloads = if r.summary.history is .Some(h) && h.version == 0 { k.t("Not saved","未保存") } else { "${r.summary.frames}" }
                 pair(mut v,k,k.t("Raw frames","原始帧数"),payloads)
                 pair(mut v,k,k.t("First fix","首次定位"),if r.summary.first is .Some(at) { "${fmt(at.to_f64()/s.rate(),3)} s" } else { "—" })
@@ -97,7 +98,7 @@ pub fn inspector(mut v: ui.View<Msg>, s: Desk, k: Ink, r: library.Run, width: f3
         }
         line(mut v,k,"actions")
         v.row("tools",ui.Box { gap: 5.0 }) { mut v =>
-            button(mut v,k,"copy",k.t("To draft","复制到草稿"),.Copy(r.id),.Normal,.Fill)
+            if r.config.example != .Some(.Demo) { button(mut v,k,"copy",k.t("To draft","复制到草稿"),.Copy(r.id),.Normal,.Fill) }
             button(mut v,k,"again",k.t("Run again","重新分析"),.Again(r.id),.Normal,.Fill)
         }
     }

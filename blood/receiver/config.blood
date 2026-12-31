@@ -32,6 +32,7 @@ pub struct Config {
     @std.Json(omit_empty) recording_time: Option<RecordingTime> = .None,
     @std.Json(omit_empty) discover_nav: Option<bool> = .None,
     @std.Json(omit_empty) nav_environment: Option<bool> = .None,
+    @std.Json(omit_empty) example: Option<Example> = .None,
 }
 
 pub fn defaults(f: radio.Family) -> Config {
@@ -55,6 +56,15 @@ pub fn Config.component_bank(c: Config) -> bool { c.family == .B1I || c.family =
 
 pub fn Config.validation(c: Config) -> str {
     if c.file.is_empty() { return "Select a recording" }
+    if c.example is .Some(source) {
+        if c.file != source.uri() || c.family != .L1Ca || c.layout != .IQ8 || c.duration_ms == 0 || c.duration_ms > 60000 ||
+            !c.nav_file.is_empty() || (c.nav_environment ?? false) || (c.discover_nav ?? false) || c.recording_time.is_some() ||
+            c.reference_week.is_some() || !c.recording_date.is_empty() || !c.approximate.is_empty() {
+            return "Examples use simulated L1 C/A, 1–60000 ms and no external inputs"
+        }
+        if source == .Demo && !c.demo_settings() { return "The eight-satellite demonstration uses a fixed scenario" }
+        if source == .Reference && c.prns.len() != 1 { return "Choose one GPS PRN for the reference signal" }
+    } else if c.file.starts_with("gnsscope://") { return "Select an example or choose a recording" }
     let (min, max, period): (u64,u64,u64) = match c.family {
         .L1Ca => (1023000u64,80000000u64,1u64), .L1C => (4092000,40000000,10),
         .B1I => (4092000,40000000,1), .L2C => (2500000,32000000,20), .L5 => (22000000,80000000,20),

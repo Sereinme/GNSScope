@@ -42,7 +42,7 @@ pub fn recording_time(file: str) -> Option<RecordingTime> needs { std.sys.Fs } {
 }
 
 pub fn Config.automatic(c: Config) -> bool {
-    c.family == .L1Ca && c.reference_week.is_none() && c.recording_date.is_empty()
+    c.family == .L1Ca && c.example.is_none() && c.reference_week.is_none() && c.recording_date.is_empty()
 }
 
 pub fn Config.bind_time(mut c: Config) needs { std.sys.Fs } {

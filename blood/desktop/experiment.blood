@@ -50,6 +50,7 @@ pub fn Desk.change_experiment(mut s: Desk, move edit: Edit) needs { ui.desktop.H
         },
         .Baseline(id) => if s.experiment.selection.find(id).is_some() { s.experiment.selection.base = id },
         .Origin(id) => if s.experiment.selection.find(id) is .Some(j) {
+            if s.index(id) is .Some(i) && s.runs[i].simulated() { return }
             s.experiment.selection.origins[j] = match s.experiment.selection.origins[j] { .Unknown => .Recorded, .Recorded => .Synthetic, .Synthetic => .Unknown }
         },
         .Time => if !s.has_family(.L5) {

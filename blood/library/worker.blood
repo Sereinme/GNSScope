@@ -29,8 +29,8 @@ pub fn explain(e: receiver.Error) -> str {
 priv fn process(folder: str, run: Run, control: Controls, mut progress: Summary, mut pending: Vec<Mark>,
     publish: |move Update| -> ()) needs { std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { receiver.Error } {
     let stream = receiver.Stream.new(run.config,control.environment_nav)?
-    let fd = std.sys.Fs.open(run.config.file,.ReadNonBlock) catch { _ => fail .Read("Cannot open ${run.config.file}") }
-    defer std.sys.Fs.close_quiet(move fd)
+    let fd = run.config.open_input()?
+    defer receiver.close_input(move fd)
     std.sys.Fs.create_dir_mode(folder,0o700) catch { _ => fail .Archive("Cannot create the new archive $folder") }
     let records = std.sys.Fs.open("$folder/records",.CreateNew) catch { _ => fail .Archive("Cannot create epoch file") }
     defer std.sys.Fs.close_quiet(move records)

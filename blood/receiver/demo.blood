@@ -1,0 +1,196 @@
+namespace receiver
+
+// A warm-start sky for exploring the workbench without a recording. Each
+// publication synthesizes a short IQ window and continuous orbital geometry.
+// The PCPS grid, correlations, spectrum and three PVT candidates are computed
+// by their normal implementations. Lock transitions are scripted.
+priv const TOE: f64 = 172800.0
+priv const WEEK_NUMBER: i64 = 2447
+
+priv fn demo_orbit(i: u64, prn: u64) -> navigation.Orbit {
+    let nodes: [f64; 8] = [125.0,6.0,164.0,323.0,114.0,253.0,26.0,4.0]
+    let angles: [f64; 8] = [90.0,129.0,9.0,153.0,354.0,182.0,35.0,93.0]
+    navigation.Orbit { prn, week: WEEK_NUMBER, toe: TOE, toc: TOE, tow: TOE, iode: prn, iodc: prn,
+        sqrt_a: 5153.75, i0: 55.0*navigation.DEG, node: nodes[i]*navigation.DEG+navigation.ROTATION*TOE,
+        m0: angles[i]*navigation.DEG, node_dot: -8.0e-9 }
+}
+
+priv fn demo_location(t: f64) -> navigation.Point {
+    let g = navigation.Geodetic { lat: 31.2*navigation.DEG, lon: 121.5*navigation.DEG, height: 28.0 }
+    let east = 1.5*t+0.5*(t*0.8).sin()
+    let north = 4.0*(0.4*t).sin()
+    g.lon += east/(6378137.0*g.lat.cos()); g.lat += north/6352520.0
+    g.ecef()
+}
+
+priv fn emitted(o: navigation.Orbit, t: f64) -> f64 {
+    let receiver = demo_location(t)
+    let arrival = TOE-2.0+t
+    let flight = 0.075f64
+    for _ in 0..4u64 {
+        let sv = o.at(arrival-flight).position.rotate(flight*navigation.ROTATION)
+        flight = sv.sub(receiver).norm()/navigation.C
+    }
+    arrival-flight
+}
+
+priv fn visible(i: u64, ms: u64) -> bool {
+    ms >= 500+160*i && !(i == 3 && ms >= 5200 && ms < 6400)
+}
+
+// Build a clock subframe. Data bits are complemented on the wire after
+// D30*, and the two non-information bits close parity in words 2 and 10.
+priv fn clock_bits(prn: u64) -> Vec<u8> {
+    let data: [u64; 10] = [0; 10]
+    data[0] = 0x8b<<16
+    data[1] = (28801<<7)|(1<<2)
+    data[2] = (WEEK_NUMBER.to_u64()%1024)<<14
+    data[7] = (prn<<16)|10800
+    let masks: [u64; 6] = [0xbb1f3480,0x5d8f9a40,0xaec7cd00,0x5763e680,0x6bb1f340,0x8b7a89c0]
+    let raw = Vec.with_capacity<u8>(300)
+    let history = 0u64
+    for j in 0..10u64 {
+        for tail in 0..4u64 {
+            let word = (history<<30)|((data[j]|tail)<<6)
+            let check = 0u64
+            for mask in masks { check = (check<<1)|((word&mask).popcount()&1) }
+            if (j == 1 || j == 9) && (check&3) != 0 { continue }
+            if (history&1) != 0 { word ^= 0x3fffffc0 }
+            for k in 0..30u64 { raw.push((((word|check)>>(29-k))&1).to_u8()) }
+            history = check&3
+            break
+        }
+    }
+    move raw
+}
+
+priv fn demo_symbols(mut e: Epoch, mut r: Row, rate: u64, elapsed: f64, tx: f64, cn0: f64) {
+    let bits = clock_bits(r.prn)
+    let index = ((tx-TOE)*50.0).floor().clamp(0.0,300.0).to_u64()
+    let key = r.data.key
+    let segment = r.data.segment
+    let first = if segment == 2 { 6.4f64 } else { 0.0f64 }
+    let start = elapsed-(tx-TOE)
+    let count = 0u64
+    for i in 0..index {
+        let at = start+i.to_f64()*0.02
+        if at < first { continue }
+        count += 1
+        if at+0.02 <= elapsed-0.1 { continue }
+        let soft = (if bits[i] == 0 { 1.0f64 } else { -1.0f64 })*(cn0-20.0)*0.12
+        e.symbols.push(Symbol { key, segment, origin: at*rate.to_f64(), index: i, soft })
+    }
+    r.symbols = count
+    if count != 300 { return }
+    let m = navigation.Message { id: 1, week: .Some(WEEK_NUMBER%1024), healthy: .Some(true),
+        anchor: navigation.Anchor { index: 6000, tow: TOE+6.0 } }
+    r.frames = 1; r.message = .Some(m); r.frame_origin = .Some(start*rate.to_f64()); e.decoded += 1
+    if start+6.0 > elapsed-0.1 {
+        let end = ((start+6.0)*rate.to_f64()).round().to_u64()
+        e.frames.push(Frame { key, segment, origin: start*rate.to_f64(), end, message: m, bits: bit_string(bits) })
+        e.events.push(Event { key: .Some(key), segment, sample: end, kind: .Message, message: .Some(m) })
+    }
+}
+
+pub fn demo_epoch(c: Config, sample: u64, total: u64, mut gen: Generator, mut solver: Solver,
+    mut monitor: Monitor, cancel: std.sync.Atomic<bool>) -> Epoch needs { std.tasks.Tasks } fails { Error } {
+    let e = Epoch { sample, total, example: .Some(.Demo) }
+    let ms = sample/(c.rate/1000)
+    let n = c.rate/1000
+    let t = ms.to_f64()/1000.0
+    let scans: Vec<radio.Key> = []
+    let samples = Vec.with_capacity<radio.IQ>(2*n)
+    for _ in 0..2*n {
+        let a = gen.noise(); let b = gen.noise()
+        samples.push(radio.IQ { i: a, q: b })
+    }
+    if ms == 100 {
+        for prn in [1u64,5,9] { scans.push(radio.Key { part: .Ca, prn }) }
+        e.events.push(Event { kind: .Note, sample: 0, detail: .Some("Simulated sky · scripted locks · warm start") })
+    }
+    for i in 0..8u64 {
+        if cancel.load(.Relaxed) { fail .Cancelled }
+        let prn = c.prns[i]
+        let key = radio.Key { part: .Ca, prn }
+        let segment = if i == 3 && ms >= 6400 { 2u64 } else { 1u64 }
+        let seen = visible(i,ms-100)
+        let row = Row { prn, data: Component { key } }
+        if !visible(i,ms) {
+            if i == 3 && ms >= 5200 {
+                row.data.state = .Lost; row.data.segment = 1
+                if seen { e.events.push(Event { sample, kind: .Loss, segment, key: .Some(key) }) }
+            }
+            e.rows.push(move row); continue
+        }
+        let orbit = demo_orbit(i,prn)
+        let tx = emitted(orbit,t)
+        let phase = i.to_f64()*0.71
+        let level = 33.0+((i*7)%15).to_f64()+2.9*(0.7*t+phase).sin()
+        let hz = (emitted(orbit,t+0.5)-emitted(orbit,t-0.5)-1.0)*c.family.rf()
+        let lag = ((-tx*1000.0).rem_euclid(1.0)*n.to_f64()).round().to_u64()%n
+        let cycles = hz/c.rate.to_f64()
+        let mixer = radio.phasor(phase)
+        let step = radio.phasor(radio.TAU*cycles)
+        let amplitude = 4.0+(level-30.0)*0.28
+        for j in 0..samples.len() {
+            let sign = gen.codes[i][((j+n-lag)%n)*1023/n].to_f64()
+            samples[j] = samples[j].add(mixer.scale(amplitude*sign))
+            mixer = mixer.mul(step)
+        }
+        if !seen {
+            scans.push(key)
+            e.events.push(Event { sample, kind: if segment == 1 { .Acquired } else { .Recovered }, segment, key: .Some(key), frequency: .Some(hz) })
+            e.events.push(Event { sample, kind: .Locked, segment, key: .Some(key) })
+        }
+        row.data.state = .Locked; row.data.segment = segment
+        row.doppler = .Some(hz); row.status = .NoTime
+        if ms > 2000 {
+            row.orbit = .Some(orbit); row.status = .Available; row.health = .Some(true)
+            row.tx = .Some(tx-0.7*(phase+1.8*t).sin()/navigation.C)
+            row.source = .Some(.Ca); row.week = .Some(WEEK_NUMBER%1024)
+            if !seen || ms == 2100 { e.events.push(Event { sample, kind: .Orbit, key: .Some(key), segment }) }
+            demo_symbols(mut e,mut row,c.rate,t,tx,level)
+        }
+        row.data.reading = .Some(Reading { origin: (sample-2*n+lag).to_f64(), end: sample-n+lag, cn0: level,
+            hz, phase: phase/radio.TAU+lag.to_f64()*cycles, code: lag.to_f64()*1023.0/n.to_f64(),
+            error: 0.0, pll: 0.0, lock: 0.0, power: 0.0, early: radio.IQ {}, prompt: radio.IQ {}, late: radio.IQ {} })
+        e.rows.push(move row); e.locks += 1
+    }
+    for z in mut samples { z.i = z.i.round().clamp(-128.0,127.0); z.q = z.q.round().clamp(-128.0,127.0) }
+    monitor.measure(c,samples,mut e)
+    e.peaks = acquire(c,sample-2*n,samples,scans,cancel)
+    for row in mut e.rows {
+        let .Some(r) = row.data.reading else { continue }
+        let v = r
+        let start = v.end+n-sample
+        let block = samples[start..start+n]
+        let replica = radio.Replica.new(row.data.key,c.rate)
+        let cycles = r.hz/c.rate.to_f64()
+        let arms = replica.correlate(block,r.phase,cycles,(replica.chip*c.spacing).round().to_u64(),0)
+        v.early = arms.early; v.prompt = arms.prompt; v.late = arms.late
+        let a = arms.early.norm(); let b = arms.late.norm()
+        v.error = 0.5*(b-a)/(b+a).max(1e-9); v.power = arms.power()
+        v.pll = arms.prompt.costas(); v.lock = (radio.TAU*v.pll).cos().abs()
+        if c.profile {
+            row.data.profile = replica.profile(block,r.phase,cycles,0,c.profile_radius,c.profile_step)
+            row.data.profile_step = c.profile_step
+        }
+        row.data.reading = .Some(v)
+    }
+    e.nav_global = .Some(NavGlobal { ionosphere: false, ephemerides: if ms > 2000 { e.locks } else { 0 } })
+    solver.apply(c,mut e,[.None; 64])
+    e.events.sort_by_key(|v| v.sample); e.frames.sort_by_key(|v| v.end)
+    e.symbols.sort_by_key(|v| v.origin.round().to_u64())
+    if cancel.load(.Relaxed) { fail .Cancelled }
+    move e
+}
+
+test "the display scenario sends valid LNAV clock words for the simulated orbits" {
+    for i in 0..8u64 {
+        let prn = example_config(.Demo).prns[i]
+        let .Some(bits) = navigation.lnav_words(clock_bits(prn)) else { assert false; return }
+        assert bits.u(61,10) == 399 && bits.u(50,3) == 1 && bits.u(211,8) == prn
+        assert bits.u(219,16)*16 == 172800 && bits.u(31,17)*6 == 172806
+        assert demo_orbit(i,prn).valid()
+    }
+}

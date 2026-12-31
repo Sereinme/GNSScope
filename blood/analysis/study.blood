@@ -166,10 +166,10 @@ priv fn read_series(store: library.Store, run: library.Run, pref: Selection, ori
     let s = Series { summary: Summary { run: move identity }, data: Vec.with_capacity<Datum>(file.marks.len()) }
     if run.summary.history is .Some(h) {
         s.summary.rune = .Some(Rune { id: h.id, version: h.version, simulated: h.simulated })
-        if h.simulated {
-            if origin == .Recorded { fail .Invalid("A simulated Rune run cannot be labeled as a recording") }
-            s.summary.run.declared_origin = .Synthetic
-        }
+    }
+    if run.simulated() {
+        if origin == .Recorded { fail .Invalid("A simulated run cannot be labeled as a recording") }
+        s.summary.run.declared_origin = .Synthetic
     }
     let rate = run.config.rate.to_f64()
     let seen: [bool; 64] = [false; 64]

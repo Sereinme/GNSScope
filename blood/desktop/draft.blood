@@ -14,6 +14,7 @@ pub struct Draft {
     fields: Vec<Field> = [], section: Section = .Input, family: radio.Family = .L1Ca,
     modified: bool = false, warning: str = "", samples: u64 = 0, title: str = "",
     mode: WeekMode = .Auto, detected: Option<receiver.RecordingTime> = .None,
+    example: Option<receiver.Example> = .None,
 }
 
 @derive(Copy, Eq)
@@ -41,14 +42,16 @@ priv fn Draft.fill(mut d: Draft, c: std.json.Value, section: Section, id: str, e
 pub fn Draft.new(config: receiver.Config) -> Draft {
     let c = std.json.Value.parse(std.json.encode(config)) ?? std.json.Value.Null
     let mode: WeekMode = if config.reference_week.is_some() { .Manual } else if !config.recording_date.is_empty() { .Date } else { .Auto }
-    let d = Draft { family: config.family, mode, detected: config.recording_time }
+    let d = Draft { family: config.family, mode, detected: config.recording_time, example: config.example }
     d.fill(c,.Input,"file","Recording","录制文件",.Path)
     d.fill(c,.Input,"family","Signal","信号",.Signal)
     d.fill(c,.Input,"layout","Sample layout","采样格式",.Format)
     d.fill(c,.Input,"rate","Sampling rate · Hz","采样率 · Hz",.Integer)
     d.fill(c,.Input,"intermediate","Intermediate frequency · Hz","中频 · Hz",.Decimal)
-    d.fill(c,.Input,"duration_ms","Duration · ms  (0 = full file)","时长 · ms（0 为完整文件）",.Integer)
-    d.fill(c,.Input,"prns","PRNs · blank for all","卫星编号 · 留空选全部",.Prns)
+    if config.example.is_some() { d.fill(c,.Input,"duration_ms","Duration · ms  (1–60,000)","时长 · ms（1–60,000）",.Integer) }
+    else { d.fill(c,.Input,"duration_ms","Duration · ms  (0 = full file)","时长 · ms（0 为完整文件）",.Integer) }
+    if config.example == .Some(.Reference) { d.fill(c,.Input,"prns","Single PRN · 1–32","单颗卫星编号 · 1–32",.Prns) }
+    else { d.fill(c,.Input,"prns","PRNs · blank for all","卫星编号 · 留空选全部",.Prns) }
     d.fill(c,.Input,"interval_ms","Output interval · ms","输出间隔 · ms",.Integer)
     d.fill(c,.Input,"policy","L5 health policy","L5 健康策略",.Policy)
     d.fill(c,.Input,"preview","CM diagnostic only","仅 CM 诊断",.Switch)
@@ -104,6 +107,7 @@ pub fn Draft.new(config: receiver.Config) -> Draft {
 
 pub fn Draft.visible(d: Draft, x: Field) -> bool {
     let f = d.family
+    if d.example.is_some() && x.id is "file" | "layout" | "family" | "nav_file" | "discover_nav" | "nav_environment" | "approximate" { return false }
     match x.id {
         "policy" => f == .L5, "preview" => f == .L2C,
         "recording_date" => f == .L1Ca && d.mode == .Date,
@@ -165,12 +169,13 @@ pub fn Draft.config(d: Draft) -> receiver.Config fails { receiver.Error } {
     }
     out.push_byte(125)
     let c = std.json.decode<receiver.Config>(out.finish()) catch { _ => fail .Invalid("Invalid receiver settings") }
+    c.example = d.example
     if c.automatic() { c.recording_time = d.detected }
     move c
 }
 
 pub fn Draft.bind(mut d: Draft) needs { std.sys.Fs } {
-    d.detected = if d.family == .L1Ca { receiver.recording_time(d.read("file")) } else { .None }
+    d.detected = if d.family == .L1Ca && d.example.is_none() { receiver.recording_time(d.read("file")) } else { .None }
 }
 
 pub fn guess_family(path: str, fallback: radio.Family) -> radio.Family {
@@ -208,7 +213,7 @@ pub fn draft_for(file: str, family: radio.Family) -> Draft needs { std.sys.Fs } 
 // Switching systems can hide a partially entered date. Only the active
 // C/A mode is submitted, and auto mode always reads the current recording.
 pub fn Draft.change_family(mut d: Draft, family: radio.Family) needs { std.sys.Fs } {
-    if family == d.family { return }
+    if family == d.family || d.example.is_some() { return }
     let next = draft_for(d.read("file"),family)
     next.mode = d.mode
     next.edit("recording_date",d.read("recording_date"))
@@ -252,5 +257,17 @@ test "all five draft schemas round trip Unicode paths and every receiver setting
         d.edit("rate","invalid")
         assert (try d.config()) is .Err(_)
         assert d.read("rate") == "invalid"
+    }
+}
+
+test "simulated sources keep their identities across the draft and preset boundary" {
+    for kind in [receiver.Example.Demo,.Reference,.Zero] {
+        let c = receiver.example_config(kind)
+        let d = Draft.new(c)
+        assert d.config()? == c && c.validation().is_empty()
+        let input = d.fields[0]
+        assert input.id == "file" && !d.visible(input)
+        d.edit("file","real.iq")
+        assert !d.config()?.validation().is_empty()
     }
 }

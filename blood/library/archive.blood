@@ -45,6 +45,7 @@ pub struct Mark {
     saved_grids: Option<u64> = .None,
     // Two bytes per satellite (PRN, C/N0 in quarter dB-Hz).
     levels: Vec<u8> = [],
+    @std.Json(omit_empty) example: Option<receiver.Example> = .None,
 }
 
 pub fn Mark.trace(m: Mark, prn: u64) -> Option<Trace> {
@@ -65,7 +66,7 @@ pub fn Mark.level(m: Mark, prn: u64) -> Option<f64> {
 
 pub fn mark(e: receiver.Epoch) -> Mark {
     let m = Mark { sample: e.sample, offset: 0, size: 0, plain: 0, crc: 0, locked: e.locks,
-        ranges: e.ranges, frames: e.frames.len(), events: e.events.len(), gps: e.gps, scans: .Some(e.peaks.len()), pvt_due: e.pvt_due }
+        ranges: e.ranges, frames: e.frames.len(), events: e.events.len(), gps: e.gps, scans: .Some(e.peaks.len()), pvt_due: e.pvt_due, example: e.example }
     let stamps: Vec<Stamp> = []
     for ev in e.events {
         let prn = if ev.key is .Some(key) { key.prn } else { 0u64 }
@@ -141,7 +142,7 @@ priv fn Mark.unpack(m: Mark, raw: [u8]) -> receiver.Epoch fails { receiver.Error
     if std.hash.crc32(raw) != m.crc { fail .Archive("Checksum mismatch at sample ${m.sample}") }
     let bytes = std.compress.deflate.inflate_into_exact(raw,m.plain,1048576) catch { _ => fail .Archive("Invalid compressed epoch") }
     let e = std.json.decode_bytes<receiver.Epoch>(bytes) catch { _ => fail .Archive("Invalid epoch at sample ${m.sample}") }
-    if e.sample != m.sample || e.sample > e.total || e.rows.len() > 63 || e.ranges != m.ranges || e.locks != m.locked {
+    if e.sample != m.sample || e.example != m.example || e.sample > e.total || e.rows.len() > 63 || e.ranges != m.ranges || e.locks != m.locked {
         fail .Archive("Index and epoch disagree")
     }
     move e
@@ -234,6 +235,7 @@ pub fn Store.replay(s: Store, run: Run) -> Replay needs { std.sys.Fs } fails { r
         if raw[i] != 10 { continue }
         if i-start > 1048576 { fail .Archive("Invalid index entry size") }
         let m = std.json.decode_bytes<Mark>(raw[start..i]) catch { _ => fail .Archive("Invalid timeline entry") }
+        if m.example != run.config.example { fail .Archive("Example provenance differs from the run settings") }
         if m.offset != offset || (m.sample <= last && (!historical || !replay.marks.is_empty())) || m.size == 0 || m.size > MAX_EPOCH || m.plain > MAX_EPOCH ||
             offset > stat.len || m.size > stat.len-offset || m.levels.len() > 126 || m.levels.len()%2 != 0 {
             fail .Archive("Invalid record boundary in run ${run.id}")

@@ -76,6 +76,7 @@ pub fn is_packed(file: str) -> bool { std.text.eq_ignore_ascii_case(std.path.ext
 pub fn inspect(c: Config) -> u64 needs { std.sys.Fs } fails { Error } {
     let why = c.validation()
     if !why.is_empty() { fail .Invalid(move why) }
+    if c.example.is_some() { return c.duration_ms*(c.rate/1000) }
     // An explicitly selected IQ path may be a link. Look up its own INI
     // beside the selected name and use the target's size for the clock.
     let stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(c.file)) catch { _ => fail .Read(c.file.clone()) }
@@ -89,6 +90,16 @@ pub fn inspect(c: Config) -> u64 needs { std.sys.Fs } fails { Error } {
     }
     let n = stat.len / c.layout.bytes()
     if c.duration_ms == 0 { n } else { std.num.min(n,c.duration_ms*(c.rate/1000)) }
+}
+
+pub fn Config.open_input(c: Config) -> Option<std.os.Fd> needs { std.sys.Fs } fails { Error } {
+    if c.example.is_some() { return .None }
+    let fd = std.sys.Fs.open(c.file,.ReadNonBlock) catch { _ => fail .Read("Cannot open ${c.file}") }
+    .Some(move fd)
+}
+
+pub fn close_input(move handle: Option<std.os.Fd>) needs { std.sys.Fs } {
+    if move handle is .Some(fd) { std.sys.Fs.close_quiet(move fd) }
 }
 
 @inline priv fn signed8(v: u8) -> f64 { (v ^ 128).to_f64()-128.0 }

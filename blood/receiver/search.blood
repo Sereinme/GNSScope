@@ -69,11 +69,13 @@ pub fn scan(c: Config) -> Vec<radio.Peak> needs { std.sys.Fs, std.tasks.Tasks } 
     let count = inspect(c)?
     let n = c.search_samples()
     if count < n { fail .Invalid("Recording shorter than acquisition window") }
-    let fd = std.sys.Fs.open(c.file,.ReadNonBlock) catch { _ => fail .Read(c.file.clone()) }
-    defer std.sys.Fs.close_quiet(move fd)
+    if c.example == .Some(.Demo) { fail .Invalid("Use --receive for the time-varying demonstration") }
+    let fd = c.open_input()?
+    defer close_input(move fd)
     let bytes = std.bytes.Bytes.new()
     let data = Vec.with_capacity<radio.IQ>(n)
-    read_block(fd,c.layout,0,n,mut bytes,mut data)?
+    let generator = Generator.new(c)
+    generator.read(fd,c,0,n,mut bytes,mut data)?
     let cancel = std.sync.Atomic.new(false)
     acquire(c,0,data,c.keys(),cancel)
 }

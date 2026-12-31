@@ -28,11 +28,19 @@ pub fn options(a: [str]) -> receiver.Config needs { std.sys.Fs } fails { receive
         if c.recording_time.is_none() { c.bind_time() }
         return move c
     }
-    let .Some(family) = parse_family(a[1]) else { fail .Invalid("Unknown family") }
-    let c = receiver.defaults(family)
-    c.file = a[2].clone()
-    if receiver.metadata(c.file) is .Some(m) { c.rate = m.rate; c.intermediate = family.rf()-m.center.to_f64() }
-    if receiver.is_packed(c.file) { c.layout = .LS4 }
+    let c = if a[1] == "--example" {
+        let source: receiver.Example = match a[2] {
+            "demo" => .Demo, "reference" => .Reference, "zero" => .Zero, _ => fail .Invalid("Use demo, reference or zero"),
+        }
+        receiver.example_config(source)
+    } else {
+        let .Some(family) = parse_family(a[1]) else { fail .Invalid("Unknown family") }
+        let cfg = receiver.defaults(family)
+        cfg.file = a[2].clone()
+        if receiver.metadata(cfg.file) is .Some(m) { cfg.rate = m.rate; cfg.intermediate = family.rf()-m.center.to_f64() }
+        if receiver.is_packed(cfg.file) { cfg.layout = .LS4 }
+        move cfg
+    }
     let i = 3u64
     while i < a.len() {
         let k = a[i].clone()
@@ -107,6 +115,7 @@ pub fn cli(a: [str]) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Std
         return
     }
     if a[0] == "--help" {
+        std.sys.Stdio.write_out("--run DB --example demo|reference|zero\n--jsonl | --receive | --preset --example demo|reference|zero\n")?
         std.sys.Stdio.write_out("--rune-list RUNE_DB\n--rune-verify RUNE_DB ID\n--rune-export RUNE_DB ID epochs|events FILE\n--rune-import RUNE_DB ID BLOOD_DB\n")?
         std.sys.Stdio.write_out("--ui [DB]\n--compare DB ID[,ID...] OUTPUT.html|.csv|.json|.svg|- [--gps] [--baseline ID] [--start TIME] [--end TIME] [--truth CSV | --ecef X,Y,Z] [--prn N] [--locks cm|both|cl] [--metric NAME] [--zh]\n--recompute-report DB INPUT.html OUTPUT.html [TRAJECTORY.csv]\n")?
         std.sys.Stdio.write_out("--export DB ID observations|solutions|frames|events|symbols|acquisition|jsonl FILE\n")?
@@ -132,8 +141,8 @@ pub fn cli(a: [str]) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Std
 
 priv fn receive(c: receiver.Config, json: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } fails { receiver.Error, std.sys.IoError } {
     let stream = receiver.Stream.new(c,std.os.env("GNSSCOPE_RINEX_NAV") ?? "")?
-    let fd = std.sys.Fs.open(c.file,.ReadNonBlock)?
-    defer std.sys.Fs.close_quiet(move fd)
+    let fd = c.open_input()?
+    defer receiver.close_input(move fd)
     let cancel = std.sync.Atomic.new(false)
     while stream.sample < stream.total {
         let .Some(e) = stream.advance(fd,cancel)? else { continue }

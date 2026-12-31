@@ -65,6 +65,7 @@ priv fn render(mut s: Desk, args: [str]) needs { ui.WindowHost, std.sys.Fs } fai
                     s.analysis.seek(s.analysis.last())?
                 },
                 "settings" => s.settings = true, "export" => s.panel = .Export, "commands" => s.panel = .Commands,
+                "examples" => { s.editing = true; s.panel = .Examples },
                 "history" => {
                     s.panel = .History
                     if args.len() > 10 { s.catalog = Catalog { path: args[10].clone(), entries: history.catalog(args[10])? } }

@@ -27,7 +27,7 @@ pub fn experiment_picker(mut v: ui.View<Msg>, s: Desk, k: Ink) {
             if selected is .Some(j) {
                 button(mut v,k,"base",k.t("Baseline","基线"),.Experiment(.Baseline(id)),chosen(p.base == id),fixed(79.0))
                 let source = match p.origins[j] { .Unknown => k.t("Unknown","来源未知"), .Recorded => k.t("Recorded","实录"), .Synthetic => k.t("Synthetic","仿真") }
-                if r.summary.history is .Some(h) && h.simulated { cell(mut v,"source",k.t("Simulated","仿真"),fixed(86.0),k.amber,12.0) }
+                if r.simulated() { cell(mut v,"source",k.t("Simulated","仿真"),fixed(86.0),k.amber,12.0) }
                 else { button(mut v,k,"source",source,.Experiment(.Origin(id)),.Normal,fixed(86.0)) }
             }
         }

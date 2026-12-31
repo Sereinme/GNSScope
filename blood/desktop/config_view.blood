@@ -4,6 +4,35 @@ pub fn signal(f: radio.Family) -> str {
     match f { .L1Ca => "L1 C/A", .L1C => "L1C", .L2C => "L2C", .L5 => "L5", .B1I => "B1I" }
 }
 
+pub fn example_name(source: receiver.Example, zh: bool) -> str {
+    match source {
+        .Demo => tr(zh,"Eight-satellite demo","八星定位演示"),
+        .Reference => tr(zh,"Reference signal","单星参考信号"),
+        .Zero => tr(zh,"Zero input","零输入"),
+    }
+}
+
+pub fn examples_view(mut v: ui.View<Msg>, k: Ink) {
+    for source in [receiver.Example.Demo,.Reference,.Zero] {
+        let title = example_name(source,k.zh)
+        let hint = match source {
+            .Demo => k.t("12 s · Warm start, G16 loss and reacquisition, three position solutions.","12 秒 · 热启动、G16 失锁与重捕、三种定位候选解。"),
+            .Reference => k.t("One C/A code, 2,500 Hz Doppler, a 640 kHz tone and noise.","单颗卫星的 C/A 码、2,500 Hz 多普勒、640 kHz 干扰和噪声。"),
+            .Zero => k.t("Check the noise floor and false detections on a silent input.","检查全零采样下的功率下限与误捕获。"),
+        }
+        let action = if source == .Demo { k.t("Run demo","运行演示") } else { k.t("Configure","配置") }
+        v.col(title,ui.Box { gap: 5.0 }) { mut v =>
+            v.row("title",ui.Box { h: fixed(34.0), align: .Center }) { mut v =>
+                cell(mut v,"title",title,.Fill,k.text,14.0,ui.FACE_SEMIBOLD)
+                button(mut v,k,"start",action,.Example(source),if source == .Demo { .Primary } else { .Normal },fixed(100.0),30.0)
+            }
+            label(mut v,hint,k.muted,12.0)
+        }
+        line(mut v,k,"example-$source")
+    }
+    label(mut v,k.t("All examples are simulated. The demo uses scripted lock transitions.","所有示例均为仿真数据。演示中的锁定与失锁时间由场景设定。"),k.amber,12.0)
+}
+
 pub fn section_name(k: Ink, choice: Section) -> str {
     match choice {
         .Input => k.t("Input","输入"), .Search => k.t("Acquisition","捕获"), .Tracking => k.t("Tracking","跟踪"),
@@ -81,7 +110,7 @@ priv fn edit_field(mut v: ui.View<Msg>, k: Ink, field: Field, width: f32, family
 }
 
 pub fn week_view(mut v: ui.View<Msg>, k: Ink, d: Draft, edit: bool) {
-    if d.family != .L1Ca { return }
+    if d.family != .L1Ca || d.example.is_some() { return }
     let choices = [k.t("Auto","自动"),k.t("Recording date","录制日期"),k.t("GPS week","GPS 周号")]
     let modes = [WeekMode.Auto,.Date,.Manual]
     if edit {
@@ -118,6 +147,7 @@ pub fn draft_view(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
             label(mut v,k.t("New analysis","新建分析"),k.text,21.0,ui.FACE_SEMIBOLD)
             v.describe_heading()
             v.space()
+            button(mut v,k,"examples",k.t("Examples","示例"),.Show(.Examples),.Normal)
             button(mut v,k,"presets",k.t("Presets","预设"),.Show(.Presets),.Normal)
             button(mut v,k,"reset",k.t("Reset","重置参数"),.Reset)
             if d.modified { button(mut v,k,"clear",k.t("Clear","清空"),.Show(.ClearDraft)) }
@@ -127,10 +157,18 @@ pub fn draft_view(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
             section_bar(mut v,k,d.section)
             line(mut v,k,"rule")
             v.scroll("group-${library.name(d.family)}-${section_name(k,d.section)}",ui.Box { h: .Fill, gap: 9.0, pad: ui.Insets.xy(6.0,6.0) }) { mut v =>
+                if d.example is .Some(example) {
+                    v.row("simulation",ui.Box { align: .Center, h: fixed(32.0), gap: 6.0 }) { mut v =>
+                        cell(mut v,"kind","${example_name(example,k.zh)}   ·   ${k.t("Simulated","仿真")}   ·   L1 C/A",.Fill,k.amber,12.0,ui.FACE_MEDIUM)
+                        button(mut v,k,"file",k.t("Use recording","使用录制文件"),.New,.Normal)
+                    }
+                }
                 if d.section == .Position { week_view(mut v,k,d,true) }
                 for field in d.fields {
                     if field.section != d.section || !d.visible(field) { continue }
-                    edit_field(mut v,k,field,w-40.0,d.family)
+                    if d.example == .Some(.Demo) && !(field.id is "parallel" | "parallel_tracking" | "chunk_ms" | "spectrum" | "grid_width" | "profile") {
+                        pair(mut v,k,k.t(field.en,field.zh),field.value)
+                    } else { edit_field(mut v,k,field,w-40.0,d.family) }
                 }
             }
         }

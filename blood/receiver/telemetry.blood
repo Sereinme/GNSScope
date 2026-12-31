@@ -137,6 +137,7 @@ pub struct Epoch {
     held_fix: Option<navigation.Fix> = .None, held_age_ms: Option<u64> = .None,
     recorded_pvt: Option<RecordedPvt> = .None,
     iq: Option<IqStats> = .None, rms_dbfs: Option<f64> = .None, nav_global: Option<NavGlobal> = .None,
+    @std.Json(omit_empty) example: Option<Example> = .None,
 }
 
 pub fn Epoch.row(e: Epoch, prn: u64) -> Option<u64> {

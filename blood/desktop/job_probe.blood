@@ -20,6 +20,15 @@ pub fn probe_jobs(path: str, config: receiver.Config)
     defer receipts.release()
     let control = library.Controls.new()
     let cancel = std.sync.Atomic.new(false)
+    for kind in [receiver.Example.Reference,.Zero] {
+        s.apply(.Show(.Examples))?; s.apply(.Example(kind))?
+        if s.panel != .Closed || !s.editing || s.draft.config()? != receiver.example_config(kind) || s.draft.samples == 0 {
+            fail .Archive("Example draft did not open")
+        }
+        s.apply(.Set("duration_ms","0"))?
+        if s.draft.warning.is_empty() || (try s.apply(.Submit)) is .Ok(_) { fail .Archive("Example duration ignored") }
+        s.apply(.Reset)?; s.apply(.Clear)?
+    }
     if config.family == .L1Ca {
         s.draft = Draft.new(config)
         s.apply(.Week(.Manual))?; s.apply(.Set("reference_week","1999"))?

@@ -55,7 +55,7 @@ priv fn read_nav(path: str, automatic: bool) -> navigation.Catalog needs { std.s
 
 pub fn assistance(c: Config, environment: str) -> Assistance needs { std.sys.Fs } fails { Error } {
     let a = Assistance {}
-    if c.family != .L1Ca { return move a }
+    if c.family != .L1Ca || c.example.is_some() { return move a }
     if !c.nav_file.is_empty() {
         a.fallback = read_nav(c.nav_file,false)?
         a.path = c.nav_file.clone()

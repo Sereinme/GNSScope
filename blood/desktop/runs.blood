@@ -46,6 +46,7 @@ priv fn record_row(mut v: ui.View<Msg>, s: Desk, k: Ink, r: library.Run, width: 
             label(mut v,"#$id",k.faint,11.0)
             label(mut v,signal(r.config.family),k.muted,11.0,ui.FACE_MEDIUM)
             if r.summary.history.is_some() { label(mut v,"Rune",k.faint,11.0) }
+            if r.simulated() { label(mut v,k.t("SIM","仿真"),k.amber,11.0) }
             v.space()
             label(mut v,status,color,11.0,ui.FACE_MEDIUM)
         }

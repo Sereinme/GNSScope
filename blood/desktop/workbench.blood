@@ -62,8 +62,8 @@ priv fn header(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
             cell(mut v,"file",s.title(r),.Fill,k.text,13.0,ui.FACE_MEDIUM)
             if r.summary.history is .Some(h) {
                 if h.version == 1 { label(mut v,k.t("V01 · no payload checksums","V01 · 无载荷校验和"),k.amber,11.5) }
-                if h.simulated { label(mut v,k.t("Simulated","仿真"),k.amber,11.5) }
             }
+            if r.simulated() { label(mut v,k.t("Simulated","仿真"),k.amber,11.5) }
             if width > 980.0 { label(mut v,r.config.family.id(),k.muted,12.0,ui.FACE_MEDIUM) }
             if r.config.policy != .Strict { label(mut v,k.t("Research only","仅限研究"),k.amber,12.0,ui.FACE_SEMIBOLD) }
             if width > 900.0 {
@@ -117,7 +117,7 @@ priv fn job_empty(mut v: ui.View<Msg>, s: Desk, k: Ink, r: library.Run) {
         if !r.summary.detail.is_empty() { label(mut v,r.summary.detail,k.red,13.0) }
         if r.phase == .Running { progress_bar(mut v,k,240.0,progress(r)) }
         v.row("actions",ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
-            button(mut v,k,"copy",k.t("Copy to draft","复制到草稿"),.Copy(r.id),.Normal)
+            if r.config.example != .Some(.Demo) { button(mut v,k,"copy",k.t("Copy to draft","复制到草稿"),.Copy(r.id),.Normal) }
             if r.phase is .Running | .Queued { button(mut v,k,"cancel",k.t("Cancel","取消"),.Cancel(r.id),.Normal) }
             else { button(mut v,k,"again",k.t("Run again","重新分析"),.Again(r.id),.Primary) }
         }

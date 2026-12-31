@@ -3,7 +3,7 @@ namespace receiver
 pub struct Stream {
     config: Config, total: u64, sample: u64 = 0, next_epoch: u64, channels: Vec<Channel>,
     priv base: u64 = 0, priv rotate: u64 = 0, priv raw: std.bytes.Bytes, priv scan_after: u64 = 0,
-    priv input: Vec<radio.IQ> = [],
+    priv input: Vec<radio.IQ> = [], priv generator: Generator,
     priv assist: Assistance, priv iono: Option<navigation.Iono> = .None,
     priv scans: Vec<radio.Peak> = [], priv cells: u64 = 0,
     priv solver: Solver, priv monitor: Monitor, priv broadcast_iono: bool = false,
@@ -23,7 +23,7 @@ pub fn Stream.new(c: Config, environment_nav: str) -> Stream needs { std.sys.Fs 
     let iono = assist.fallback.iono
     let next_epoch = std.num.min(total,c.interval_ms*(c.rate/1000))
     Stream { config: c.clone(), total, next_epoch, channels: move channels, raw: std.bytes.Bytes.new(), assist: move assist, iono,
-        solver: Solver.new(c), monitor: Monitor.new() }
+        solver: Solver.new(c), monitor: Monitor.new(), generator: Generator.new(c) }
 }
 
 // Acquisition starts on a sample-clock deadline. Varying the read size or
@@ -123,7 +123,7 @@ priv fn Stream.track(mut s: Stream, cancel: std.sync.Atomic<bool>) needs { std.t
 
 priv fn Stream.publish(mut s: Stream) -> Epoch {
     let e = Epoch { sample: s.sample, total: s.total, peaks: std.mem.take(mut s.scans),
-        policy: s.config.policy, research_only: s.config.policy != .Strict }
+        policy: s.config.policy, research_only: s.config.policy != .Strict, example: s.config.example }
     let iono: [Option<navigation.Iono>; 64] = [.None; 64]
     s.monitor.measure(s.config,s.input,mut e)
     let global = NavGlobal { ionosphere: false, ephemerides: 0 }
@@ -175,18 +175,23 @@ priv fn Stream.publish(mut s: Stream) -> Epoch {
 
 // One positional read per block, bounded overlap for windows that straddle
 // block edges. A channel never starts twice at an overlapping sample.
-pub fn Stream.advance(mut s: Stream, fd: std.os.Fd, cancel: std.sync.Atomic<bool>) -> Option<Epoch>
+pub fn Stream.advance(mut s: Stream, fd: Option<std.os.Fd>, cancel: std.sync.Atomic<bool>) -> Option<Epoch>
     needs { std.sys.Fs, std.tasks.Tasks } fails { Error } {
     if cancel.load(.Relaxed) { fail .Cancelled }
     if s.sample >= s.total { return .None }
     let ms = s.config.rate/1000
+    if s.config.example == .Some(.Demo) {
+        s.sample = s.next_epoch
+        s.next_epoch = std.num.min(s.total,s.sample+s.config.interval_ms*ms)
+        return .Some(demo_epoch(s.config,s.sample,s.total,mut s.generator,mut s.solver,mut s.monitor,cancel)?)
+    }
     let deadline = s.deadline()
     let target = std.num.min(s.next_epoch,deadline)
     // Detect a loss before the next eligible search, even with very short
     // retry intervals and a large user-selected read batch.
     let limit = if s.config.family == .L1C { s.config.window() } else { std.num.min(s.config.retry_ms,s.config.cold_ms)*ms+s.config.window() }
     let count = std.num.min(target-s.sample,std.num.min(s.config.chunk_ms*ms,limit))
-    read_block(fd,s.config.layout,s.sample,count,mut s.raw,mut s.input)?
+    s.generator.read(fd,s.config,s.sample,count,mut s.raw,mut s.input)?
     s.sample += count
     let boundary = s.sample == s.next_epoch
     // A loss can schedule a fresh search inside the current read. Drain all
