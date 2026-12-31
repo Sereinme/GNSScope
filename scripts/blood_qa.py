@@ -8,6 +8,7 @@ from contextlib import closing, contextmanager
 import csv
 from dataclasses import dataclass, replace
 import hashlib
+import importlib.util
 import json
 import math
 import os
@@ -18,6 +19,8 @@ import statistics
 import subprocess
 import sys
 import time
+
+from qa_common import FGI_L1C
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -68,6 +71,52 @@ CASES = {
 def require(value, message):
     if not value:
         raise ValueError(message)
+
+
+def inputs(name, case):
+    """List the files consumed by both the receiver and its independent checks."""
+    iq = DATA / case.path
+    yield iq
+    if iq.suffix == '.LS4':
+        yield iq.with_suffix('.ini')
+        yield iq.with_suffix('.dat')
+    if name in ('l1ca-motion', 'l1ca-filtered'):
+        yield iq.with_name('circle.csv')
+        yield iq.with_name('five.csv')
+    elif name.endswith('-packed'):
+        yield iq.with_suffix('.truth.csv')
+    elif name in ('s4', 'l1c-motion'):
+        base = DATA / 'reference/s4'
+        for prn in map(int, L2.split(',')):
+            yield base / f'G{prn:02}_frames.csv'
+            if name == 's4':
+                yield base / f'G{prn:02}_track.csv'
+        if name == 's4':
+            yield from (base / file for file in ('ephemeris.json', 'positions.csv', 'observations.csv'))
+        else:
+            yield base / 'manifest.sha256'
+    elif name == 'skydel':
+        yield from (iq.with_name(file) for file in FGI_L1C if file != iq.name)
+    elif case.family == 'B1I':
+        yield iq.parent / 'results/epochs.csv'
+        yield iq.parent / 'results/frames.csv'
+    elif name.startswith('texcup'):
+        yield from (iq.with_name(file+'.csv') for file in ('symbols', 'carrier', 'observations', 'epochs'))
+        yield DATA / 'l2c/texcup/reference/truth.csv'
+    elif case.family == 'L5':
+        if 'labsat4/' in case.path:
+            yield DATA / 'reference/s1/I5_cnav.csv'
+        else:
+            yield iq.parent / 'validation/truth.csv'
+            yield iq.parent / 'results/frames.json'
+
+
+def preflight(name, case, binary):
+    missing = [str(p) for p in (binary, *inputs(name, case)) if not p.is_file()]
+    if name in ('s4', 'l1c-motion', 'skydel', 'texcup0', 'texcup1'):
+        packages = ['numpy'] if name.startswith('texcup') else ['numpy', 'scipy']
+        missing.extend(package for package in packages if importlib.util.find_spec(package) is None)
+    require(not missing, 'missing ' + ', '.join(missing))
 
 
 @contextmanager
@@ -583,18 +632,10 @@ def main():
     for name in (CASES if 'all' in args.cases else dict.fromkeys(args.cases)):
         case = CASES[name]
         try:
-            for path in (args.binary, DATA / case.path):
-                require(path.is_file(), f'missing {path}')
-            if name.startswith('texcup'):
-                for name_csv in ('symbols', 'carrier', 'observations', 'epochs'):
-                    file = (DATA / case.path).with_name(name_csv + '.csv')
-                    require(file.is_file(), f'missing {file}')
-                require((DATA/'l2c/texcup/reference/truth.csv').is_file(), 'missing TEX-CUP antenna truth')
+            preflight(name, case, args.binary)
             pair = None
             if case.path.endswith('.LS4'):
                 pair = replace(case, path=str(Path(case.path).with_suffix('.dat')))
-                for path in (DATA / pair.path, (DATA / case.path).with_suffix('.ini')):
-                    require(path.is_file(), f'missing {path}')
             if args.plan:
                 print(name, 'ready')
                 continue
