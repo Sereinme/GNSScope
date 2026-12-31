@@ -495,11 +495,27 @@ priv fn probe_inspector(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
         r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
         let controls = analysis_view().child("pane-0-Tracking").child("anchors")
         hit_control(mut r,mut s,controls,"a")?
+        if s.analysis.armed != .Some(Armed { side: 0, second: false }) || s.analysis.location.active().a.is_some() { fail .Archive("A was placed before confirmation") }
+        keypress(mut r,mut s,ui.engine.HOST_KEY_ENTER.to_i64())?
         keypress(mut r,mut s,ui.engine.HOST_KEY_RIGHT.to_i64())?
-        hit_control(mut r,mut s,controls,"b")?
+        keypress(mut r,mut s,98)?
         let range = s.analysis.interval(0,s.rate())
         if range.prn != 16 || range.a.is_none() || range.b.is_none() || range.difference().is_some() ||
             !range.delta().contains("0.100 s") || s.analysis.location.pin != .Some(39) { fail .Archive("A/B leaked the pinned epoch") }
+        let one = s.analysis.interval_stats(0,s.rate())
+        if one.len() != 1 || one[0].count != 1 { fail .Archive("The lost sample was counted as a zero") }
+        hit_control(mut r,mut s,controls,"b")?
+        keypress(mut r,mut s,ui.engine.HOST_KEY_ESCAPE.to_i64())?
+        if s.analysis.armed.is_some() || s.analysis.interval(0,s.rate()) != range { fail .Archive("Cancelling marker B moved an endpoint") }
+        hit_control(mut r,mut s,controls,"b")?
+        let chart = presented(mut r,analysis_view().child("pane-0-Tracking").child("chart-Strength"),"C/N0 graph")?
+        let records = s.analysis.back.len()
+        click(mut r,mut s,(chart.x+54.0+(chart.w-57.0)*63.0/119.0).round().to_i64(),(chart.y+50.0).round().to_i64())?
+        let both = s.analysis.interval_stats(0,s.rate())
+        if s.analysis.location.epoch != 51 || s.analysis.location.active().b != .Some(63) || s.analysis.back.len() != records ||
+            both.len() != 1 || both[0].count != 2 || !s.analysis.interval(0,s.rate()).delta().contains("1.300 s") {
+            fail .Archive("Interval did not span G16 loss without moving replay")
+        }
         hit_control(mut r,mut s,body,"fold-Interval")?
         hit_control(mut r,mut s,controls,"clear")?
         if s.analysis.location.active().a.is_some() || s.analysis.location.active().b.is_some() { fail .Archive("A/B did not clear") }
@@ -926,6 +942,11 @@ pub fn probe(mut s: Desk, args: [str])
             if s.analysis.location.epoch != end || s.analysis.location.active().cursor(n) != n/2+1 { fail .Archive("Spectrum arrow changed time") }
             keypress(mut runner,mut s,114)?
             if s.analysis.location.active().peak_from != .Some(end) { fail .Archive("Peak hold reset failed") }
+            keypress(mut runner,mut s,97)?; keypress(mut runner,mut s,ui.engine.HOST_KEY_RIGHT.to_i64())?
+            keypress(mut runner,mut s,98)?
+            let band = s.analysis.interval_stats(0,s.rate())
+            if band.len() != 1 || band[0].count != 2 || s.analysis.location.epoch != end { fail .Archive("Frequency interval moved time or lost a bin") }
+            s.apply(.ClearAnchors(0))?
             post(handle,ui.engine.EV_MOVE,621*16,512*16)?
             turn(mut runner,mut s)?; turn(mut runner,mut s)?
             let .Some(water) = s.analysis.hover else { fail .Archive("Missing waterfall cursor") }

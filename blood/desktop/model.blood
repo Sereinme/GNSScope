@@ -110,6 +110,7 @@ pub struct Analysis {
     location: Location = Location {}, back: Vec<Location> = [], ahead: Vec<Location> = [],
     hover: Option<Hover> = .None, grid_drag: Option<GridDrag> = .None,
     scrub: Option<Scrub> = .None,
+    armed: Option<Armed> = .None,
     playing: bool = false, follow: bool = false, speed: u64 = 1,
     played_ns: u64 = 0, play_sample: u64 = 0,
     scans: Vec<ScanCache> = [],

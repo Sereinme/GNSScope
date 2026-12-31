@@ -13,6 +13,74 @@ pub struct Interval {
     metric: Chart, prn: u64, a: Option<Marker> = .None, b: Option<Marker> = .None,
 }
 
+@derive(Copy, Eq)
+pub struct Armed { side: u64, second: bool }
+
+@derive(Copy, Eq)
+pub struct SummaryRow {
+    part: Option<radio.Part>, count: u64 = 0, mean: f64 = 0.0,
+    minimum: f64, maximum: f64,
+}
+
+priv fn SummaryRow.add(mut row: SummaryRow, value: f64) {
+    row.count += 1
+    row.mean += (value-row.mean)/row.count.to_f64()
+    row.minimum = row.minimum.min(value); row.maximum = row.maximum.max(value)
+}
+
+// Average the published readings, one vote per valid sample or frequency
+// bin. Never integrate across an outage or pool two different components.
+pub fn Analysis.interval_stats(a: Analysis, side: u64, rate: f64) -> Vec<SummaryRow> {
+    let p = a.location.panes.at(side)
+    let .Some(x) = p.a else { return [] }
+    let .Some(y) = p.b else { return [] }
+    let lo = std.num.min(x,y); let hi = std.num.max(x,y)
+    let metric = p.chart()
+    if !p.can_measure() || hi >= (if metric == .Power { a.current.spectrum.len() } else { a.length() }) { return [] }
+    let prn = focused(a.current,p)
+    let rows: Vec<SummaryRow> = []
+    for i in lo..hi+1 {
+        let .Some(point) = a.mark_point(p,.Some(i),metric,prn,rate) else { continue }
+        let .Some(v) = point.value else { continue }
+        if !v.is_finite() { continue }
+        let j = 0u64
+        while j < rows.len() && rows[j].part != point.part { j += 1 }
+        if j == rows.len() { rows.push(SummaryRow { part: point.part, minimum: v, maximum: v }) }
+        rows[j].add(v)
+    }
+    move rows
+}
+
+pub fn Analysis.anchor(mut a: Analysis, side: u64, second: bool, position: Option<u64> = .None) {
+    a.armed = .None
+    if side > 1 || (side == 1 && !a.location.split) || a.length() == 0 || a.location.log { return }
+    let p = a.location.panes.at(side)
+    if !p.can_measure() { return }
+    let at = position ?? a.location.epoch
+    if p.page == .Signal {
+        let n = a.current.spectrum.len()
+        if n == 0 { return }
+        at = position ?? p.cursor(n)
+        if at >= n { return }
+        if !p.fft_matches(n) { p.clear_marks() }
+        p.anchor_bins = .Some(n)
+    } else if at >= a.length() { return }
+    if second { p.b = .Some(at) } else { p.a = .Some(at) }
+    a.location.panes.set(side,p); a.location.side = side
+}
+
+pub fn Analysis.place_marker(mut a: Analysis, h: Hover) -> bool {
+    let .Some(pick) = a.armed else { return false }
+    a.armed = .None
+    if pick.side != h.side || a.scrub.is_some() || h.kind is .Path | .Grid | .Profile | .Waterfall { return false }
+    let p = a.location.panes.at(h.side)
+    if (p.page == .Signal) != (h.kind == .Power) { return false }
+    let at = if h.kind == .Power { p.water_bin(a.current.spectrum.len(),h.x) } else { a.index_at(h.x) }
+    a.anchor(h.side,pick.second,.Some(at))
+    a.hover = .None
+    true
+}
+
 pub fn Pane.chart(p: Pane) -> Chart {
     let m = p.metric
     match p.page {
@@ -45,6 +113,14 @@ pub fn Analysis.mark_point(a: Analysis, pane: Pane, index: Option<u64>, metric: 
         point.value = measure(t,metric); point.part = .Some(t.part); point.segment = t.segment
     }
     .Some(point)
+}
+
+pub fn Interval.shade(r: Interval, mut v: ui.View<Msg>, k: Ink, ax: Axes) {
+    let .Some(first) = r.a else { return }
+    let .Some(last) = r.b else { return }
+    let scale = if r.metric == .Power { 0.001f64 } else { 1.0f64 }
+    let x = ax.x(first.axis*scale); let y = ax.x(last.axis*scale)
+    if x != y { bar(mut v,x.min(y),3.0,(x-y).abs(),ax.h-25.0,k.sky.with_alpha(0.09)) }
 }
 
 pub fn Analysis.interval(a: Analysis, side: u64, rate: f64) -> Interval {
@@ -94,6 +170,20 @@ pub fn marker_detail(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run)
             if x.part.is_some() && y.part.is_some() && (x.part != y.part || x.segment != y.segment) {
                 cell(mut v,"segment",k.t("Different tracking segments","不在同一连续跟踪段"),.Fill,k.amber,11.5)
             }
+            let rows = a.interval_stats(l.side,run.config.rate.to_f64())
+            if rows.is_empty() { pair(mut v,k,k.t("Valid samples","有效样本"),"0") }
+            for i in 0..rows.len() {
+                let row = rows[i]
+                let title = if r.metric == .Power { k.t("FFT bins","频点数") }
+                    else if row.part is .Some(part) { "${library.component(part)} · ${k.t("Samples","样本数")}" }
+                    else { k.t("Valid samples","有效样本") }
+                v.col_ix(i,ui.Box { gap: 2.0 }) { mut v =>
+                    pair(mut v,k,title,"${row.count}")
+                    pair(mut v,k,k.t("Minimum","最小值"),"${fmt(row.minimum,digits)} $unit")
+                    pair(mut v,k,k.t("Mean","平均值"),"${fmt(row.mean,digits)} $unit")
+                    pair(mut v,k,k.t("Maximum","最大值"),"${fmt(row.maximum,digits)} $unit")
+                }
+            }
         }
     }
 }
@@ -118,6 +208,30 @@ test "A/B follows the chart across a pin, respects sample times and never subtra
     a.current.spectrum = [-12.0,-8.0,-10.0,-7.0]
     let spectrum = a.interval(1,8000.0)
     assert spectrum.difference() == .Some(5.0) && spectrum.delta().contains("6000.0 Hz")
+    let bands = a.interval_stats(1,8000.0)
+    assert bands.len() == 1 && bands[0].count == 4 && bands[0].mean == -9.25 && bands[0].maximum == -7.0
     a.current.spectrum = [-11.0,-3.0]
-    assert a.interval(1,8000.0).a.is_none() && a.interval(1,8000.0).b.is_none()
+    assert a.interval(1,8000.0).a.is_none() && a.interval(1,8000.0).b.is_none() && a.interval_stats(1,8000.0).is_empty()
+}
+
+test "interval includes both ends, skips missing samples and separates data and pilot" {
+    let a = Analysis {}
+    let t = library.Trace { prn: 4, segment: 1, part: .Cd, weak: false, cn0: 42.0, hz: 1.0,
+        dll: 0.0, pll: 0.0, code: 0.0, lock: 0.96, range: .None, residual: .None, sigma: .None }
+    for sample in [10u64,11,40,50,55,99] { a.file.marks.push(library.mark(receiver.Epoch { sample, total: 99 })) }
+    a.file.marks[0].traces = .Some([t])
+    a.file.marks[1].traces = .Some([library.Trace { cn0: 26.0, weak: true, ..t }])
+    a.file.marks[2].traces = .Some([library.Trace { cn0: std.f64.NAN, ..t }])
+    a.file.marks[3].traces = .Some([library.Trace { part: .Cp, cn0: 38.0, ..t }])
+    a.file.marks[4].traces = .Some([library.Trace { segment: 2, cn0: 40.0, ..t }])
+    a.location.panes.left = Pane { page: .Tracking, prn: 4 }
+    a.anchor(0,false,.Some(5)); a.anchor(0,true,.Some(0))
+    let rows = a.interval_stats(0,100.0)
+    assert rows.len() == 2 && rows[0].part == .Some(.Cd) && rows[0].count == 3 && rows[0].mean == 36.0
+    assert rows[0].minimum == 26.0 && rows[0].maximum == 42.0 && rows[1].mean == 38.0 && rows[1].part == .Some(.Cp)
+    assert a.interval(0,100.0).difference().is_none()
+    a.location.panes.left.metric = .Frequency
+    assert a.interval_stats(0,100.0)[0].count == 3
+    a.anchor(0,true,.Some(5)); assert a.interval_stats(0,100.0).is_empty()
+    a.anchor(0,true,.Some(4)); assert a.interval_stats(0,100.0)[0].count == 1
 }

@@ -92,6 +92,7 @@ pub fn signal_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side:
             lo: low, hi: top, digits: 1, x_digits: if p.frequency_zoom > 16 { 2 } else { 0 }, frequency_step: step/1000.0 }
         v.col("spectrum-plot",ui.Box { h: fixed(ax.h), w: fixed(w) }) { mut v =>
             ax.background(mut v,k)
+            if p.a.is_some() && p.b.is_some() { a.interval(side,rate).shade(mut v,k,ax) }
             let spectrum = Polyline { color: k.accent, width: 1.5 }
             let maxima = Polyline { color: k.amber.with_alpha(0.75), width: 1.2 }
             for i in lo..hi {

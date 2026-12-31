@@ -108,6 +108,15 @@ def exercise(binary, root, frames, threads, recording=None):
             require(out.read_bytes() == raw, 'image replaced')
         images.add(hashlib.sha256(raw).digest())
     require(len(images) == 31, 'duplicate pages')
+    for page in ('tracking', 'signal'):
+        out = root / f'{page}-ab.png'
+        call('render', out, run, page, 1130, 900, 'en', 'light', 0, '--epoch', 2, '--markers', 2, 0)
+        raw = out.read_bytes()
+        require(raw.startswith(b'\x89PNG') and struct.unpack('>2I', raw[16:24]) == (1130, 900), page)
+        images.add(hashlib.sha256(raw).digest())
+        call('render', root / f'{page}-invalid.png', run, page, 540, 520, 'zh', 'dark', 0,
+             '--epoch', 2, '--markers', 0, 2**64 - 1, fail=True)
+    require(len(images) == 33, 'duplicate interval images')
     with db_session(db) as conn:
         require(conn.execute('select value from preferences where name=?', ('workbench.v1',)).fetchone()[0] == value,
                 'UI probe mutated settings')

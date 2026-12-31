@@ -82,7 +82,8 @@ pub fn Axes.background(a: Axes, mut v: ui.View<Msg>, k: Ink) {
         let t = a.start+(a.end-a.start)*j.to_f64()/cols.to_f64()
         if a.frequency_step > 0.0 {
             let bin = (t/a.frequency_step+1e-9).round()
-            t = (bin*a.frequency_step).clamp(a.start+a.frequency_step*0.5,a.end-a.frequency_step*0.5)
+            let frequency = if bin == 0.0 { 0.0f64 } else { bin*a.frequency_step }
+            t = frequency.clamp(a.start+a.frequency_step*0.5,a.end-a.frequency_step*0.5)
         }
         let x = a.x(t)
         bar(mut v,x,4.0,1.0,a.h-26.0,k.line.with_alpha(0.5))

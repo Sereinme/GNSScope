@@ -63,6 +63,7 @@ pub fn Analysis.paint_cursor(a: Analysis, mut v: ui.View<Msg>, k: Ink, side: u64
     let current = a.location.epoch
     let hover = a.preview(side)
     let p = a.location.panes.at(side)
+    if p.a.is_some() && p.b.is_some() { a.interval(side,rate).shade(mut v,k,ax) }
     if a.location.reference is .Some(j) && j < a.length() { ax.marker(mut v,a.file.marks[j].sample.to_f64()/rate,k.amber) }
     if p.a is .Some(j) && j < a.length() { ax.marker(mut v,a.file.marks[j].sample.to_f64()/rate,k.sky,1.5) }
     if p.b is .Some(j) && j < a.length() { ax.marker(mut v,a.file.marks[j].sample.to_f64()/rate,k.amber,1.5) }
@@ -193,13 +194,27 @@ pub fn legend(mut v: ui.View<Msg>, k: Ink, e: receiver.Epoch, p: Pane, f: radio.
 
 pub fn anchors(mut v: ui.View<Msg>, k: Ink, a: Analysis, side: u64, rate: f64) {
     let p = a.location.panes.at(side)
+    let first = Armed { side, second: false }; let second = Armed { side, second: true }
     v.row("anchors",ui.Box { gap: 5.0, h: fixed(28.0), align: .Center }) { mut v =>
-        button(mut v,k,"a",k.t("Set A","标记 A"),.Anchor(side,false),if p.a.is_some() { .Selected } else { .Normal },.Hug,26.0)
-        button(mut v,k,"b",k.t("Set B","标记 B"),.Anchor(side,true),if p.b.is_some() { .Selected } else { .Normal },.Hug,26.0)
+        button(mut v,k,"a",k.t("Set A","标记 A"),.Arm(.Some(first)),if a.armed == .Some(first) { .Primary } else if p.a.is_some() { .Selected } else { .Normal },.Hug,26.0)
+        button(mut v,k,"b",k.t("Set B","标记 B"),.Arm(.Some(second)),if a.armed == .Some(second) { .Primary } else if p.b.is_some() { .Selected } else { .Normal },.Hug,26.0)
         button(mut v,k,"clear",k.t("Clear","清除"),.ClearAnchors(side))
-        if p.a.is_some() && p.b.is_some() {
+        if a.armed is .Some(pick) && pick.side == side {
+            let id = if pick.second { "B" } else { "A" }
+            cell(mut v,"pick",k.t("Click plot for $id  ·  ↵ at cursor  ·  Esc","在图上放置 $id  ·  回车选当前点  ·  Esc 取消"),.Fill,k.accent,11.5)
+        } else if p.a.is_some() && p.b.is_some() {
             let delta = a.interval(side,rate).delta()
             cell(mut v,"delta",if delta.is_empty() { k.t("No matching samples","无匹配采样") } else { delta },.Fill,k.amber,12.0)
+        }
+    }
+    if p.a.is_some() && p.b.is_some() {
+        let rows = a.interval_stats(side,rate)
+        if rows.is_empty() { label(mut v,k.t("No valid samples between A and B","A 与 B 之间无有效读数"),k.muted,11.5) }
+        for row in rows {
+            let metric = p.chart(); let d = if metric == .Power { 2u64 } else { decimals(metric) }
+            let part = if row.part is .Some(part) { "${library.component(part)}   " } else { "" }
+            let text = "$part${k.t("n","样本")}  ${row.count}      ${k.t("Min","最小")}  ${fmt(row.minimum,d)}      ${k.t("Mean","均值")}  ${fmt(row.mean,d)}      ${k.t("Max","最大")}  ${fmt(row.maximum,d)}"
+            label(mut v,text,k.muted,11.5,ui.FACE_MEDIUM)
         }
     }
 }
