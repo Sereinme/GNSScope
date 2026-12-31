@@ -4,6 +4,7 @@
 import argparse
 import csv
 import hashlib
+from html import escape
 import json
 import math
 import os
@@ -82,9 +83,10 @@ def check_metrics(actual, expected):
 
 
 def blocks(path):
-    data = path.read_text()
+    data = path.read_text(encoding='utf-8')
     embedded = re.findall(r'<script type="application/json" id="gnsscope-([^"]+)">(.*?)</script>', data, re.S)
     require(len(embedded) == 2 and data.count('<script') == 2 and data.count('</script>') == 2, 'HTML data blocks')
+    require(all(not any(c in text for c in '<>&') for _, text in embedded), 'unescaped JSON in HTML')
     return {name: json.loads(text) for name, text in embedded}
 
 
@@ -98,8 +100,10 @@ def exercise(binary, root, recording):
         return proc.stderr if fail else proc.stdout
 
     options = fixture(root)
-    # A filename is untrusted text in both HTML and the inert JSON data.
-    source = options[1].rename(root / '测量 <script> & "test".iq')
+    # Win32 forbids angle brackets and double quotes in a file name. Both
+    # variants must survive HTML escaping and the embedded JSON round trip.
+    name = "测量 & 'test'.iq" if os.name == 'nt' else '测量 <script> & "test".iq'
+    source = options[1].rename(root / name)
     options[1] = source
     for _ in range(8):
         call('queue', *options)
@@ -121,9 +125,13 @@ def exercise(binary, root, recording):
     if not recording:
         require((publications, attempts) == (101, 100), 'diagnostic tail counted as PVT')
     published = blocks(html)
-    require(published['results'] == out and str(root) not in html.read_text() and fixed.name not in html.read_text(), 'report privacy')
+    text = html.read_text(encoding='utf-8')
+    require(published['results'] == out and root.name not in text and fixed.name not in text, 'report privacy')
+    if not recording:
+        require(out['rows'][0]['run']['settings']['file'] == name, 'recording basename')
+        require(escape(name).replace('&#x27;', '&#39;') + '</h3>' in text, 'escaped recording name')
     require(hashlib.sha256((inp/'records').read_bytes()).hexdigest() == out['rows'][0]['run']['records_sha256'], 'digest')
-    graphs = re.findall(r'<svg .*?</svg>', html.read_text(), re.S)
+    graphs = re.findall(r'<svg .*?</svg>', text, re.S)
     require(len(graphs) == 10, 'ten graphs')
     for graph in graphs:
         path = ET.fromstring(graph).find('.//*[@data-run]')
@@ -139,7 +147,7 @@ def exercise(binary, root, recording):
     call('recompute-report', html, copy, fail=True)
     call('compare', '1,2', copy, fail=True)
     require(html.read_bytes() == copy.read_bytes(), 'report overwritten')
-    copy.write_text(copy.read_text().replace('GNSScope · ', 'Altered · ', 1))
+    copy.write_bytes(copy.read_bytes().replace(b'GNSScope ', b'Altered ', 1))
     failed = root/'failed.html'
     call('recompute-report', copy, failed, fail=True)
     require(not failed.exists(), 'partial report')
