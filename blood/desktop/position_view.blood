@@ -92,8 +92,28 @@ pub fn reference_xyz(a: Analysis) -> Option<navigation.Point> {
     .None
 }
 
-pub fn path_chart(mut v: ui.View<Msg>, k: Ink, a: Analysis, w: f32, h: f32, all: bool) {
-    let .Some(origin) = reference_xyz(a) else { no_data(mut v,k,"no-path",k.t("No trajectory available","暂无定位轨迹")); return }
+@derive(Copy, Eq)
+pub struct PathPoint { epoch: u64, method: navigation.Candidate, at: Vertex, start: bool = false }
+
+pub struct PathPlot { ax: Axes, points: Vec<PathPoint> = [] }
+
+// Hit-test actual solutions. Interpolating along a line could land on a
+// tracking-only publication, a held fix or an interval with no position.
+pub fn PathPlot.hit(g: PathPlot, x: f32, y: f32) -> Option<PathPoint> {
+    let best: Option<PathPoint> = .None
+    let distance = 144.0f32
+    for point in g.points {
+        let dx = x-point.at.x; let dy = y-point.at.y
+        let d = dx*dx+dy*dy
+        if d < distance || (d == distance && (best.is_none() || (best is .Some(b) && point.epoch < b.epoch))) {
+            best = .Some(point); distance = d
+        }
+    }
+    best
+}
+
+pub fn project_path(a: Analysis, w: f32, h: f32, all: bool) -> Option<PathPlot> {
+    let .Some(origin) = reference_xyz(a) else { return .None }
     let geo = origin.geodetic()
     let (lo,hi) = a.range()
     let xmin = std.f64.INFINITY
@@ -103,6 +123,7 @@ pub fn path_chart(mut v: ui.View<Msg>, k: Ink, a: Analysis, w: f32, h: f32, all:
     let choices: [navigation.Candidate; 3] = [.Raw,.Smoothed,.Kalman]
     for j in lo..hi {
         let m = a.file.marks[j]
+        if m.pvt_due == .Some(false) { continue }
         for c in choices {
             if !all && m.selected != .Some(c) { continue }
             let .Some(t) = m.solution(c) else { continue }
@@ -110,7 +131,7 @@ pub fn path_chart(mut v: ui.View<Msg>, k: Ink, a: Analysis, w: f32, h: f32, all:
             xmin = xmin.min(enu.x); xmax = xmax.max(enu.x); ymin = ymin.min(enu.y); ymax = ymax.max(enu.y)
         }
     }
-    if !xmin.is_finite() { no_data(mut v,k,"no-fix",k.t("No positions in view","可见区间内无定位解")); return }
+    if !xmin.is_finite() { return .None }
     let inset = 58.0f32
     let dx = (w-inset-3.0).to_f64()
     let dy = (h-29.0).to_f64()
@@ -119,30 +140,85 @@ pub fn path_chart(mut v: ui.View<Msg>, k: Ink, a: Analysis, w: f32, h: f32, all:
     let my = (ymin+ymax)*0.5
     let d = if scale*dx < 2.0 { 3u64 } else if scale*dx < 100.0 { 1u64 } else { 0u64 }
     let ax = Axes { w, h, inset, lo: my-dy*scale*0.5, hi: my+dy*scale*0.5, start: mx-dx*scale*0.5, end: mx+dx*scale*0.5, digits: d, x_digits: d }
+    let plot = PathPlot { ax }
+    for c in choices {
+        let gap = true
+        for j in lo..hi {
+            let m = a.file.marks[j]
+            if m.pvt_due == .Some(false) { continue }
+            let value = if all { m.solution(c) } else { selected(m) }
+            let .Some(t) = value else { gap = true; continue }
+            let enu = geo.enu(t.xyz.sub(origin))
+            plot.points.push(PathPoint { epoch: j, method: if all { c } else { m.selected ?? c },
+                at: Vertex { x: ax.x(enu.x), y: ax.y(enu.y) }, start: gap })
+            gap = false
+        }
+        if !all { break }
+    }
+    .Some(move plot)
+}
+
+pub fn path_chart(mut v: ui.View<Msg>, k: Ink, a: Analysis, w: f32, h: f32, all: bool, side: u64) {
+    let .Some(plot) = project_path(a,w,h,all) else { no_data(mut v,k,"no-path",k.t("No positions in view","可见区间内无定位解")); return }
+    let preview = a.preview(side)
     v.col("track",ui.Box { w: fixed(w), h: fixed(h) }) { mut v =>
-        ax.background(mut v,k)
-        for c in choices {
-            let color = if all { candidate_color(k,c) } else { k.accent }
-            let path = Polyline { color: color.with_alpha(0.88), width: 1.55 }
-            for j in lo..hi {
-                let m = a.file.marks[j]
-                if m.pvt_due == .Some(false) { continue }
-                let value = if all { m.solution(c) } else { selected(m) }
-                let .Some(t) = value else { path.break_line(); continue }
-                let enu = geo.enu(t.xyz.sub(origin))
-                let x = ax.x(enu.x)
-                let y = ax.y(enu.y)
-                path.add(x,y)
-                if j == a.location.epoch {
-                    bar(mut v,x-6.0,y-6.0,12.0,12.0,k.text,6.0)
-                    bar(mut v,x-4.0,y-4.0,8.0,8.0,color,4.0)
-                }
-            }
-            path.finish(mut v)
-            if !all { break }
+        plot.ax.background(mut v,k)
+        let mesh: Vec<ui.engine.TriInst> = []
+        let prev = Vertex { x: 0.0, y: 0.0 }
+        for pt in plot.points {
+            let color = if all { candidate_color(k,pt.method) } else { k.accent }
+            let p = pt.at
+            if pt.start { edge(mut mesh,p.x-0.8,p.y,p.x+0.8,p.y,color,1.55) }
+            else { edge(mut mesh,prev.x,prev.y,p.x,p.y,color.with_alpha(0.88),1.55) }
+            prev = p
+        }
+        v.tris(mesh)
+        for pt in plot.points {
+            if pt.epoch != a.location.epoch && pt.epoch != preview { continue }
+            let color = if all { candidate_color(k,pt.method) } else { k.accent }
+            let x = pt.at.x; let y = pt.at.y
+            let rim = if pt.epoch == a.location.epoch { k.text } else { k.amber }
+            bar(mut v,x-6.0,y-6.0,12.0,12.0,rim,6.0)
+            bar(mut v,x-4.0,y-4.0,8.0,8.0,color,4.0)
         }
     }
-    v.describe_label(k.t("East and north displacement at equal scale","等比例东向和北向位移"))
+    v.on_input { move e =>
+        if e.kind is .Leave | .Cancel { return .Send(.Leave) }
+        let click = e.kind is .Down { button: .Left, .. }
+        if !click && !(e.kind is .Move) { return .Pass }
+        let .Some(point) = plot.hit(e.x,e.y) else { return .Send(.Leave) }
+        .Send(.Point(Hover { kind: .Path, side, x: e.x, y: e.y, point: .Some(point) },click))
+    }
+    v.describe_label(k.t("East and north at equal scale · select a fix to seek","等比例东向和北向位移 · 点击定位点跳转至对应历元"))
+}
+
+test "trajectory hits select published positions across gaps and tracking snapshots at equal scale" {
+    let a = Analysis {}
+    for i in 0..7u64 {
+        let m = library.mark(receiver.Epoch { sample: (i+1)*10, total: 70 })
+        if i == 1 { m.pvt_due = .Some(false) }
+        if i != 1 && i != 3 {
+            let xyz = navigation.Point { x: 6378137.0, y: i.to_f64(), z: i.to_f64() }
+            m.xyz = .Some(xyz); m.selected = .Some(.Raw)
+            m.raw = .Some(library.TrackFix { xyz, bias: 0.0, rms: 1.0, used: 5 })
+            if i == 6 { m.filtered = m.raw }
+        }
+        a.file.marks.push(move m)
+    }
+    let .Some(path) = project_path(a,544.0,223.0,false) else { assert false; return }
+    assert path.points.len() == 5 && path.points[0].start && !path.points[1].start && path.points[2].start
+    let x = path.points[0].at; let y = path.points[1].at
+    assert ((y.x-x.x)-(x.y-y.y)).abs() < 0.001
+    assert path.hit(y.x,y.y) == .Some(path.points[1]) && path.hit(0.0,0.0).is_none()
+    let .Some(all) = project_path(a,544.0,223.0,true) else { assert false; return }
+    assert all.points.len() == 6 && all.points[5].start && all.points[5].method == .Kalman
+    let p = all.points[5].at
+    assert all.hit(p.x,p.y) == .Some(all.points[4])
+    a.location.epoch = 4; a.location.zoom = 3
+    let .Some(view) = project_path(a,544.0,223.0,true) else { assert false; return }
+    assert view.points.len() == 1 && view.points[0].epoch == 4
+    a.hover = .Some(Hover { kind: .Path, x: 0.0, y: 0.0, side: 1, point: .Some(path.points[1]) })
+    assert a.preview(1) == 2 && a.preview(0) == 4 && a.location.epoch == 4
 }
 
 pub fn position_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side: u64, w: f32) {
@@ -184,7 +260,8 @@ pub fn position_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, sid
         label(mut v,k.t("Horizontal path","水平轨迹"),k.text,14.0,ui.FACE_SEMIBOLD)
         label(mut v,"E / N  ·  m",k.faint,12.0)
         let pinned = a.location.pin.is_some()
-        label(mut v,if pinned { k.t("Pinned epoch","固定历元") } else { k.t("First fix origin","以首次定位为原点") },k.muted,11.5)
+        let fixed_origin = a.location.pin is .Some(j) && j < a.length() && a.file.marks[j].xyz.is_some()
+        label(mut v,if fixed_origin { k.t("Pinned epoch","固定历元") } else { k.t("First fix origin","以首次定位为原点") },k.muted,11.5)
         v.space()
         if pinned || e.candidates.choice().is_some() {
             button(mut v,k,"pin",if pinned { k.t("Clear pin","清除固定") } else { k.t("Pin origin","固定原点") },.Pin,.Normal,.Hug,25.0)
@@ -192,10 +269,10 @@ pub fn position_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, sid
     }
     if w >= 630.0 {
         v.row("spatial",ui.Box { gap: 12.0 }) { mut v =>
-            path_chart(mut v,k,a,w*0.66-12.0,248.0,false)
+            path_chart(mut v,k,a,w*0.66-12.0,248.0,false,side)
             if e.candidates.choice().is_some() || e.held_fix.is_some() { sky_view(mut v,k,a,side,run.config.family,w*0.34,248.0) }
         }
-    } else { path_chart(mut v,k,a,w,215.0,false) }
+    } else { path_chart(mut v,k,a,w,215.0,false,side) }
     metric_bar(mut v,k,p,side,[.Position,.Velocity,.Clock,.Rms,.Pdop],metric)
     solution_chart(mut v,k,a,s.rate(),side,metric,w)
     line(mut v,k,"position-rule")

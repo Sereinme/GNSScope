@@ -160,6 +160,13 @@ pub fn Analysis.point(mut a: Analysis, h: Hover, commit: bool, rate: f64) needs 
     a.hover = .Some(h)
     if !commit || a.length() == 0 { return }
     if h.rail > 0.0 && a.rail_event(h) is .Some(ev) { a.review(ev.row,true)?; return }
+    if h.kind == .Path {
+        let .Some(point) = h.point else { return }
+        if point.epoch >= a.length() || a.file.marks[point.epoch].solution(point.method).is_none() { return }
+        a.jump(point.epoch)?
+        a.location.side = h.side; a.hover = .None
+        return
+    }
     a.location.side = h.side
     if h.kind == .Waterfall {
         let p = a.location.active()
@@ -369,11 +376,7 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
         },
         .Follow => { let end = s.analysis.last(); s.analysis.jump(end)?; s.analysis.follow = true },
         .Reference => { s.analysis.location.reference = if s.analysis.location.reference.is_some() { .None } else { .Some(s.analysis.location.epoch) } },
-        .Pin => {
-            s.analysis.location.pin = if s.analysis.location.pin.is_some() { .None } else { .Some(s.analysis.location.epoch) }
-            let at = s.analysis.location.epoch
-            s.analysis.seek(at)?
-        },
+        .Pin => s.analysis.toggle_pin()?,
         .Zoom(inward) => {
             let current = s.analysis.location.zoom
             s.analysis.location.zoom = if inward { std.num.min(current*2,std.num.max(1u64,std.num.min(4096u64,n/2))) } else { std.num.max(1u64,current/2) }
@@ -403,7 +406,12 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
         .Experiment(edit) => s.change_experiment(move edit)?,
         .Figure(edit) => s.change_figure(move edit)?,
         .Metric(i,metric) => { let p = s.analysis.location.panes.at(i); p.metric = metric; s.analysis.location.panes.set(i,p) },
-        .Isolate(i) => { let p = s.analysis.location.panes.at(i); p.single = !p.single; s.analysis.location.panes.set(i,p) },
+        .Isolate(i) => {
+            let p = s.analysis.location.panes.at(i)
+            if !p.single { p.prn = focused(s.analysis.current,p) }
+            p.single = !p.single && p.prn != 0
+            s.analysis.location.panes.set(i,p); s.analysis.location.side = i
+        },
         .Trace(i,prn) => { let p = s.analysis.location.panes.at(i); p.hidden ^= 1u64<<prn; s.analysis.location.panes.set(i,p) },
         .Surface(i) => { let p = s.analysis.location.panes.at(i); p.surface = !p.surface; s.analysis.location.panes.set(i,p) },
         .GridAt(i,j) => {

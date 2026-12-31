@@ -28,10 +28,103 @@ pub fn reason(k: Ink, status: receiver.Status) -> str {
 }
 
 pub fn focused(e: receiver.Epoch, pane: Pane) -> u64 {
-    if pane.prn != 0 && e.row(pane.prn).is_some() { return pane.prn }
+    // A missing channel is a gap in the selected satellite's history.
+    // Switching to the first locked satellite would also change exports.
+    if pane.prn > 0 && pane.prn < 64 { return pane.prn }
     for r in e.rows { if r.used { return r.prn } }
     for r in e.rows { if r.state() == .Locked { return r.prn } }
     if e.rows.is_empty() { 0 } else { e.rows[0].prn }
+}
+
+pub fn Analysis.inspected_prn(a: Analysis) -> u64 {
+    if a.location.pin.is_some() && a.location.pin_prn is .Some(prn) { return prn }
+    let p = a.location.active()
+    let side = a.location.side
+    if p.page == .Acquisition && side < a.scans.len() && a.scans[side].pick(p) is .Some(i) {
+        return a.scans[side].peaks[i].key.prn
+    }
+    focused(a.current,p)
+}
+
+pub fn Analysis.toggle_pin(mut a: Analysis) needs { std.sys.Fs } fails { receiver.Error } {
+    if a.location.pin.is_some() {
+        a.location.pin = .None; a.location.pin_prn = .None; a.pinned = .None
+    } else if a.length() > 0 {
+        let prn = a.inspected_prn()
+        let epoch = a.file.load(a.location.epoch)?
+        a.pinned = .Some(move epoch); a.location.pin = .Some(a.location.epoch); a.location.pin_prn = .Some(prn)
+    }
+}
+
+pub const INSPECTED: [Chart; 4] = [.Strength,.Frequency,.Error,.Phase]
+
+@derive(Copy, Eq)
+pub struct Readout { value: f64, sample: u64, part: radio.Part }
+
+// Walk the index once for all missing quantities. The last value can come
+// from a different epoch for each field, especially in imported histories.
+pub fn readings(marks: [library.Mark], at: u64, prn: u64, part: Option<radio.Part>) -> [Option<Readout>; 4] {
+    let result: [Option<Readout>; 4] = [.None; 4]
+    if at >= marks.len() || prn == 0 { return result }
+    let remaining = 4u64
+    let j = at+1
+    while j > 0 && remaining > 0 {
+        j -= 1
+        let .Some(t) = marks[j].trace(prn) else { continue }
+        if part.is_some() && part != .Some(t.part) { continue }
+        for i in 0..4u64 {
+            if result[i].is_some() { continue }
+            if measure(t,INSPECTED[i]) is .Some(x) && x.is_finite() {
+                result[i] = .Some(Readout { value: x, sample: marks[j].sample, part: t.part })
+                remaining -= 1
+            }
+        }
+    }
+    result
+}
+
+priv fn measurements(mut v: ui.View<Msg>, k: Ink, a: Analysis, prn: u64, part: Option<radio.Part>, rate: f64) {
+    let at = a.location.pin ?? a.location.epoch
+    let sample = a.file.marks[at].sample
+    let data = readings(a.file.marks,at,prn,part)
+    for i in 0..4u64 {
+        let metric = INSPECTED[i]
+        let caption = metric_name(k,metric)
+        let d = if metric == .Strength { 2u64 } else { decimals(metric) }
+        let title = "$caption · ${units(metric)}"
+        let .Some(row) = data[i] else { pair(mut v,k,title,"—"); continue }
+        if row.sample == sample { pair(mut v,k,title,fmt(row.value,d)); continue }
+        pair(mut v,k,title,"—")
+        let age = fmt((sample-row.sample).to_f64()*1e3/rate,2)
+        let source = if part.is_none() { "${library.component(row.part)}  " } else { "" }
+        cell(mut v,"last-$caption","$source${k.t("Last","上次")}  ${fmt(row.value,d)}    ·    −$age ms",.Fill,k.muted,11.0,ui.FACE_REGULAR,.Right)
+    }
+}
+
+test "inspector respects the pinned context and never borrows another satellite or future reading" {
+    let a = Analysis {}
+    a.current.rows.push(receiver.Row { prn: 9, used: true, data: receiver.Component { key: radio.Key { prn: 9, part: .Cd } } })
+    assert a.inspected_prn() == 9
+    a.location.panes.left.prn = 3
+    assert focused(a.current,a.location.active()) == 3
+    a.location.pin = .Some(1); a.location.pin_prn = .Some(3)
+    a.location.split = true; a.location.side = 1; a.location.panes.right.prn = 9
+    assert a.inspected_prn() == 3
+    let t = library.Trace { prn: 3, segment: 1, part: .Cd, weak: false, cn0: 40.0, hz: -125.0,
+        dll: 0.01, pll: -0.012, code: 0.0, lock: 0.9, range: .None, residual: .None, sigma: .None }
+    for sample in [40u64,55,77,80,144,145] { a.file.marks.push(library.mark(receiver.Epoch { sample, total: 145 })) }
+    a.file.marks[0].traces = .Some([t])
+    a.file.marks[1].traces = .Some([library.Trace { hz: 0.0, reported: .Some(receiver.Reported { dll: false, pll: false }), ..t }])
+    a.file.marks[2].traces = .Some([library.Trace { weak: true, cn0: 29.5, ..t }])
+    a.file.marks[3].traces = .Some([library.Trace { prn: 9, ..t },library.Trace { part: .Cp, ..t }])
+    a.file.marks[5].traces = .Some([t])
+    let values = readings(a.file.marks,4,3,.Some(.Cd))
+    assert values[0] == .Some(Readout { value: 29.5, sample: 77, part: .Cd })
+    assert values[1] == .Some(Readout { value: 0.0, sample: 55, part: .Cd })
+    assert values[2] == .Some(Readout { value: 0.01, sample: 40, part: .Cd })
+    assert values[3] == .Some(Readout { value: -0.012, sample: 40, part: .Cd })
+    assert readings(a.file.marks,2,3,.Some(.Cp))[1].is_none()
+    assert readings(a.file.marks,4,12,.None)[2].is_none()
 }
 
 pub fn inspector(mut v: ui.View<Msg>, s: Desk, k: Ink, r: library.Run, width: f32) {
@@ -83,17 +176,14 @@ pub fn inspector(mut v: ui.View<Msg>, s: Desk, k: Ink, r: library.Run, width: f3
                 let a = s.analysis
                 let pinned = a.pinned.is_some()
                 v.row("cursor",ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                    cap(mut v,k,k.t("EPOCH","历元"))
+                    let title = if pinned { k.t("PINNED","已固定") } else { k.t("EPOCH","历元") }
+                    let ordinal = (a.location.pin ?? a.location.epoch)+1
+                    cap(mut v,k,if a.length() > 0 { "$title  #$ordinal" } else { title.clone() })
                     v.space()
-                    button(mut v,k,"pin",if pinned { k.t("Unpin","取消固定") } else { k.t("Pin","固定") },.Pin,chosen(pinned),.Hug,24.0)
+                    if a.length() > 0 { button(mut v,k,"pin",if pinned { k.t("Unpin","取消固定") } else { k.t("Pin","固定") },.Pin,chosen(pinned),.Hug,24.0) }
                 }
-                let pane = a.location.active()
-                let side = a.location.side
-                if pane.page == .Acquisition && side < a.scans.len() && a.scans[side].pick(pane) is .Some(i) {
-                    pane.prn = a.scans[side].peaks[i].key.prn
-                }
-                if a.pinned is .Some(e) { inspect_epoch(mut v,k,r,e,pane) }
-                else if a.length() > 0 { inspect_epoch(mut v,k,r,a.current,pane) }
+                if a.pinned is .Some(e) { inspect_epoch(mut v,k,r,e,a) }
+                else if a.length() > 0 { inspect_epoch(mut v,k,r,a.current,a) }
             }
         }
         line(mut v,k,"actions")
@@ -104,10 +194,11 @@ pub fn inspector(mut v: ui.View<Msg>, s: Desk, k: Ink, r: library.Run, width: f3
     }
 }
 
-priv fn inspect_epoch(mut v: ui.View<Msg>, k: Ink, run: library.Run, e: receiver.Epoch, pane: Pane) {
+priv fn inspect_epoch(mut v: ui.View<Msg>, k: Ink, run: library.Run, e: receiver.Epoch, a: Analysis) {
     let f = run.config.family
     pair(mut v,k,k.t("Elapsed","相对时间"),"${fmt(e.sample.to_f64()/run.config.rate.to_f64(),3)} s")
     pair(mut v,k,k.t("Samples","采样点"),"${e.sample}")
+    pair(mut v,k,k.t("Locked","锁定卫星"),"${e.locks} / ${e.rows.len()}")
     let selection = if e.candidates.selected is .Some(candidate) { library.name(candidate) }
         else if e.held_fix.is_some() { "${k.t("Last fix","上次定位")} · ${show_val(e.held_age_ms)} ms" }
         else if e.pvt_due == .Some(false) { k.t("Tracking only","仅跟踪") } else { k.t("No fix","未定位") }
@@ -123,18 +214,16 @@ priv fn inspect_epoch(mut v: ui.View<Msg>, k: Ink, run: library.Run, e: receiver
             pair(mut v,k,k.t("Navigation aid","导航辅助"),std.path.file_name_in(std.path.host_flavor(),path) ?? path.clone())
         }
     }
-    let prn = focused(e,pane)
+    let prn = a.inspected_prn()
     if e.row(prn) is .Some(i) {
         let row = e.rows[i]
         line(mut v,k,"sat")
         label(mut v,"${f.sv(prn)}    ${state_name(k,row.state())}",k.accent,14.0,ui.FACE_SEMIBOLD)
         pair(mut v,k,library.component(row.data.key.part),state_name(k,row.data.state))
         if row.pilot is .Some(p) { pair(mut v,k,library.component(p.key.part),state_name(k,p.state)) }
+        let (part,_) = row.tracking_key()
+        measurements(mut v,k,a,prn,.Some(part),run.config.rate.to_f64())
         if row.reading() is .Some(d) {
-            if d.fields().cn0 { pair(mut v,k,"C/N₀","${fmt(d.cn0,2)} dB-Hz") }
-            pair(mut v,k,k.t("Doppler","多普勒"),"${fmt(d.hz,2)} Hz")
-            if d.fields().dll { pair(mut v,k,"DLL","${fmt(d.error,4)} chip") }
-            if d.fields().pll { pair(mut v,k,"PLL","${fmt(d.pll,4)} cyc") }
             if f == .L2C {
                 pair(mut v,k,"CL",show_val(row.cl_phase()))
                 if row.cm is .Some(symbol) && symbol.cm is .Some(q) {
@@ -156,5 +245,9 @@ priv fn inspect_epoch(mut v: ui.View<Msg>, k: Ink, run: library.Run, e: receiver
         pair(mut v,k,"ρ · m",opt(row.range,3)); pair(mut v,k,"σρ · m",opt(row.sigma,3))
         if row.range_shift_ms is .Some(shift) { pair(mut v,k,k.t("Code correction · ms","整毫秒改正 · ms"),"$shift") }
         pair(mut v,k,k.t("Residual · m","残差 · m"),opt(row.residual,3))
+    } else if prn > 0 {
+        line(mut v,k,"sat")
+        label(mut v,"${f.sv(prn)}    ${k.t("No sample","未记录")}",k.amber,14.0,ui.FACE_SEMIBOLD)
+        measurements(mut v,k,a,prn,.None,run.config.rate.to_f64())
     }
 }

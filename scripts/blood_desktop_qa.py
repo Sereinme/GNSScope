@@ -72,7 +72,7 @@ def exercise(binary, root, frames, threads, recording=None):
         require(saved == dict(axes=h['axes'], style=h['style']), 'unexpected figure preferences')
         require('invalid' not in value and not prefs['zh'] and not prefs['dark'] and prefs['last'] == 4, 'preferences')
         loc = prefs['checkpoints'][-1]['location']
-        require(loc['pin'] == 1 and loc['epoch'] == 2 and loc['split'] and loc['side'] == 1, 'workspace')
+        require(loc['pin'] == 1 and loc['pin_prn'] == 4 and loc['epoch'] == 2 and loc['split'] and loc['side'] == 1, 'workspace')
         require(prefs['info'][0]['notes'][0]['text'] == '测量 · #4', 'annotation')
     Path(options[1]).unlink()
     report = Path(str(db) + '.html')

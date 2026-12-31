@@ -269,7 +269,14 @@ priv fn exercise(mut s: Desk, queue: std.sync.Channel<library.Run>, notices: std
     }
     if !streamed || s.runs[0].phase != .Complete || s.runs[0].summary.epochs != s.analysis.length() { fail .Archive("Missing live replay") }
     let snapshot = s.runs[0].clone()
-    s.apply(.Seek(1))?; s.apply(.Pin)?; s.apply(.Step(1))?; s.apply(.Split)?; s.apply(.Page(1,.Navigation))?
+    s.apply(.Seek(1))?
+    let pinned_prn = s.analysis.current.rows[0].prn
+    s.apply(.Satellite(0,pinned_prn))?; s.apply(.Pin)?; s.apply(.Step(1))?; s.apply(.Split)?; s.apply(.Page(1,.Navigation))?
+    if s.analysis.current.rows.len() > 1 {
+        s.apply(.Satellite(1,s.analysis.current.rows[1].prn))?
+        if s.analysis.inspected_prn() != pinned_prn { fail .Archive("Inspector satellite followed the opposite pane") }
+        s.apply(.Satellite(1,0))?
+    }
     s.apply(.SortSatellites(1,.Strength))?; s.apply(.ScrollSatellites(1,54.0,2))?
     if s.analysis.location.panes.left.table.is_some() { fail .Archive("Satellite table changed the opposite pane") }
     s.apply(.Note("测量 · #4"))?; s.apply(.Annotate)?; s.apply(.Theme)?; s.apply(.Language)?
@@ -279,6 +286,9 @@ priv fn exercise(mut s: Desk, queue: std.sync.Channel<library.Run>, notices: std
     s.next_job(queue,control)?
     if s.active != 2 || s.selected != 4 || !s.saving { fail .Archive("Export and worker overlap failed") }
     s.select(2)?; s.select(4)?
+    if s.analysis.pinned.is_none() || s.analysis.inspected_prn() != pinned_prn || s.analysis.location.pin_prn != .Some(pinned_prn) {
+        fail .Archive("Pinned satellite lost during replay switch")
+    }
     let start = std.sys.Clock.now()
     while s.active != 0 || s.saving {
         let _ = dispatch(mut s,.Pulse,queue,notices,control,tasks,done,cancel)?

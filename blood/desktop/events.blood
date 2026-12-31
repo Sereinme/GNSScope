@@ -94,7 +94,7 @@ pub fn Analysis.review(mut a: Analysis, row: EventRow, open: bool) needs { std.s
     a.location.event_page = .None
     a.hover = .None
     let p = a.location.active()
-    if prn != 0 && a.current.row(prn).is_some() {
+    if prn > 0 && prn < 64 {
         if p.prn != prn { p.matrix = .None; p.bin = .None }
         p.prn = prn
         if prn < 64 { p.hidden &= std.u64.MAX^(1u64<<prn) }

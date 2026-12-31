@@ -134,7 +134,11 @@ priv fn rail(mut v: ui.View<Msg>, s: Desk, k: Ink, w: f32) {
         let cursor = x_time(marks[a.location.epoch],first,span,w-2.0)
         bar(mut v,cursor,1.0,2.0,24.0,k.text)
         bar(mut v,(cursor-3.0).max(0.0),0.0,8.0,5.0,k.text,2.0)
-        if a.hover is .Some(h) && h.kind == .Time { bar(mut v,h.x*(w-1.0),0.0,1.0,24.0,k.amber) }
+        if a.hover is .Some(h) {
+            let at = a.preview(h.side)
+            if h.kind == .Time { bar(mut v,h.x*(w-1.0),0.0,1.0,24.0,k.amber) }
+            else if at != a.location.epoch && at >= lo && at < hi { bar(mut v,x_time(marks[at],first,span,w-2.0),0.0,1.5,24.0,k.amber) }
+        }
     }
     pointer(mut v,.Time,a.location.side,0.0,0.0,true)
     v.describe_label(k.t("Replay timeline","回放时间轴"))
@@ -145,7 +149,7 @@ pub fn timeline(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
     let style = paint(mut v,k.panel)
     let a = s.analysis
     let event: Option<Logged> = if a.hover is .Some(h) { a.rail_event(h) } else { .None }
-    let hover = if event is .Some(ev) { ev.row.epoch } else if a.hover is .Some(h) && h.kind == .Time { a.index_at(h.x) } else { a.location.epoch }
+    let hover = if event is .Some(ev) { ev.row.epoch } else if a.hover is .Some(h) { a.preview(h.side) } else { a.location.epoch }
     let time = (if event is .Some(ev) { ev.sample } else { a.file.marks[hover].sample }).to_f64()/s.rate()
     v.col("transport",ui.Box { style, h: fixed(98.0), gap: 7.0, pad: ui.Insets.xy(14.0,8.0) }) { mut v =>
         v.row("controls",ui.Box { h: fixed(29.0), align: .Center, gap: 4.0 }) { mut v =>
@@ -158,6 +162,8 @@ pub fn timeline(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
             if event is .Some(ev) && width >= 720.0 {
                 let name = if ev.prn > 0 && s.index(s.selected) is .Some(i) { s.runs[i].config.family.sv(ev.prn) } else { "PVT" }
                 label(mut v,"$name ${incident_name(k,ev)}",k.amber,11.5)
+            } else if width >= 720.0 && a.hover is .Some(h) && h.point is .Some(pt) {
+                label(mut v,"#${pt.epoch+1}   ${candidate_name(k,pt.method)}",k.amber,11.5)
             } else if width >= 720.0 { label(mut v," /  ${fmt(a.file.total.to_f64()/s.rate(),3)} s",k.muted,12.0) }
             v.space()
             if a.file.phase == .Running { button(mut v,k,"follow",k.t("Live","跟随"),.Follow,chosen(a.follow)) }

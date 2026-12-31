@@ -31,6 +31,7 @@ pub struct Location {
     epoch: u64 = 0, panes: Panes = Panes {},
     side: u64 = 0, split: bool = false, zoom: u64 = 1, log: bool = false,
     reference: Option<u64> = .None, pin: Option<u64> = .None,
+    @std.Json(omit_empty) pin_prn: Option<u64> = .None,
     @std.Json(omit_empty) event_kind: Option<receiver.Kind> = .None,
     @std.Json(omit_empty) incident: Option<Incident> = .None,
     @std.Json(omit_empty) event_slot: Option<u64> = .None,
@@ -67,7 +68,8 @@ pub fn Preferences.restore(p: Preferences, id: i64, last: u64) -> Location {
         for pane in [l.panes.left,l.panes.right] {
             if pane.prn > 63 || pane.frequency_zoom == 0 || pane.frequency_zoom > 1024 || pane.frequency_bin >= 1024 { return Location { epoch: last } }
         }
-        if (l.pin ?? 0) > last || (l.reference ?? 0) > last { break }
+        if (l.pin ?? 0) > last || (l.reference ?? 0) > last || (l.pin_prn ?? 0) > 63 { break }
+        if l.pin.is_none() { l.pin_prn = .None }
         return l
     }
     Location { epoch: last }
@@ -80,7 +82,10 @@ pub enum Panel { Closed, Commands, Export, Figure, Record, Presets, Settings, Co
 pub enum Filter { All, Complete, Active, Failed, Starred, Hidden }
 
 @derive(Copy)
-pub struct Hover { kind: Chart, side: u64, x: f32, y: f32, rail: f32 = 0.0 }
+pub struct Hover {
+    kind: Chart, side: u64, x: f32, y: f32, rail: f32 = 0.0,
+    point: Option<PathPoint> = .None,
+}
 
 pub struct ScanCache { epoch: Option<u64> = .None, peaks: Vec<radio.Peak> = [] }
 
@@ -157,7 +162,12 @@ pub fn Analysis.seek(mut a: Analysis, index: u64) needs { std.sys.Fs } fails { r
     if a.location.pin is .Some(p) && p < a.length() {
         if a.pinned is .Some(old) && old.sample == a.file.marks[p].sample { () }
         else { a.pinned = .Some(a.file.load(p)?) }
-    } else { a.pinned = .None }
+        // Earlier workspaces saved just the epoch. Resolve the satellite once
+        // from that snapshot, before further navigation can change the pane.
+        if a.location.pin_prn.is_none() && a.pinned is .Some(e) {
+            a.location.pin_prn = .Some(focused(e,a.location.active()))
+        }
+    } else { a.pinned = .None; a.location.pin_prn = .None }
     a.scan_cache()?
 }
 

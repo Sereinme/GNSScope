@@ -132,6 +132,24 @@ priv fn probe_tables(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
             if s.analysis.location != chosen { fail .Archive("Position sky click changed the timeline or the other pane") }
             break
         }
+        if s.analysis.current.example == .Some(.Demo) {
+            let .Some(path) = project_path(s.analysis,687.5*0.66-12.0,248.0,false) else { fail .Archive("Missing position path") }
+            // Select the first fix in the right pane while the left stays active.
+            s.analysis.location = layout
+            runner.invalidate(.Main); turn(mut runner,mut s)?
+            let x = (736.5+path.points[0].at.x).round().to_i64()
+            let y = (174.0+path.points[0].at.y).round().to_i64()
+            let expected = path.hit(x.to_f32()-736.5,y.to_f32()-174.0)
+            let .Some(fix) = expected else { fail .Archive("No path point") }
+            post(handle,ui.engine.EV_MOVE,x*16,y*16)?
+            turn(mut runner,mut s)?; turn(mut runner,mut s)?
+            if s.analysis.preview(1) != fix.epoch || s.analysis.location != layout { fail .Archive("Position hover moved or missed the cursor") }
+            click(mut runner,mut s,x,y)?
+            let seek = layout; seek.side = 1; seek.epoch = fix.epoch
+            if s.analysis.location != seek || s.analysis.current.sample != s.analysis.file.marks[fix.epoch].sample { fail .Archive("Trajectory click selected another fix") }
+            keypress(mut runner,mut s,91,true)?
+            if s.analysis.location != layout { fail .Archive("Position seek lost the original active pane") }
+        }
     }
     s.focus = false; s.analysis.location = before
     runner.invalidate(.Main)
