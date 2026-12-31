@@ -77,13 +77,14 @@ def check(binary, root, threads):
     lock = '\n[notes]\nUTC_LOCK_TIME=2026-09-07 08:12:48\n'
     variants = [('short', [], ''), ('resolved', ['--week', 2435], ''),
                 ('resolved', ['--date', '2026-07-01'], ''), ('resolved', [], lock),
-                ('conflict', [], lock.replace('-07 ', '-14 '))]
+                ('conflict', [], lock.replace('-07 ', '-14 ')), ('short', ['--resolve-ms'], '')]
     proofs = set()
     for n, (mode, extra, timestamp) in enumerate(variants):
         ini.write_text(original+timestamp)
         r = receive(sky+extra)
         require(r['summary']['fixes'] == 81 and r['summary']['frames'] == 153, 'LabSat regression')
         require(('recording_time' in r['config']) == bool(timestamp), 'recording binding')
+        require(bool(r['config'].get('resolve_ms')) == ('--resolve-ms' in extra), 'ambiguity switch')
         if timestamp:
             require(r['config']['recording_time']['origin'] == 'Lock', 'lost lock source')
             require('recording_time' not in json.loads(call('--preset', *sky)), 'non-portable preset')
@@ -99,7 +100,7 @@ def check(binary, root, threads):
     require(failed['phase'] == 'Failed' and 'UTC changed' in failed['summary']['detail'], 'stale INI accepted')
     path.unlink()
     ini.unlink()
-    for i in range(1, 6):
+    for i in range(1, len(variants)+1):
         call('--verify', db, i)
 
     base = CASES['cttc'].args()[1:]
@@ -110,6 +111,9 @@ def check(binary, root, threads):
     plain = receive(base)
     require(plain['summary']['fixes'] == 750, 'unaided fixes')
     unchanged = timestamps(plain, 'short', 1734, 16)
+    require(timestamps(receive(base+['--resolve-ms']), 'short', 1734, 16) == unchanged,
+            'integer ambiguity resolution changed clean CTTC measurements')
+    call('--receive', 'L5', cttc, '--resolve-ms', '--duration-ms', 20, fail=True)
     nav = root/'brdc0940.13n'
     nav.write_bytes((DATA/CTTC/nav.name).read_bytes())
     (root/'observation.rnx').write_bytes(nav.read_bytes().replace(b'N: GPS NAV DATA', b'O: GPS OBS DATA', 1))

@@ -144,6 +144,7 @@ priv fn inspect_epoch(mut v: ui.View<Msg>, k: Ink, run: library.Run, e: receiver
         pair(mut v,k,k.t("Range status","测距状态"),reason(k,row.status))
         pair(mut v,k,k.t("Used","参与解算"),if row.used { k.t("Yes","是") } else { k.t("No","否") })
         pair(mut v,k,"ρ · m",opt(row.range,3)); pair(mut v,k,"σρ · m",opt(row.sigma,3))
+        if row.range_shift_ms is .Some(shift) { pair(mut v,k,k.t("Code correction · ms","整毫秒改正 · ms"),"$shift") }
         pair(mut v,k,k.t("Residual · m","残差 · m"),opt(row.residual,3))
     }
 }

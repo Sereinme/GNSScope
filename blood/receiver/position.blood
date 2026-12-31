@@ -127,7 +127,6 @@ priv fn Solver.bootstrap(mut s: Solver, c: Config, e: Epoch, elapsed: f64) {
 pub fn Solver.apply(mut s: Solver, c: Config, mut e: Epoch, iono: [Option<navigation.Iono>]) {
     let elapsed = e.sample.to_f64()/c.rate.to_f64()
     let obs: Vec<navigation.Observation> = []
-    let common: Option<f64> = .None
     let rx = 0.0f64
     if c.component_bank() { s.bootstrap(c,e,elapsed) }
     e.ranges = 0
@@ -148,13 +147,6 @@ pub fn Solver.apply(mut s: Solver, c: Config, mut e: Epoch, iono: [Option<naviga
             let week = epoch_week(orbit,rx)-(local/navigation.WEEK).floor().to_i64()
             if s.anchor_week.is_none() { s.anchor_week = .Some(week) }
             if s.anchor_week != .Some(week) { row.status = if c.component_bank() { .TimeMismatch } else { .WeekConflict }; continue }
-        }
-        if c.family == .L1Ca && s.prior is .Some(seed) {
-            let offset = navigation.wrap_week(rx-tx)+sat.clock-sat.position.sub(seed).norm()/navigation.C
-            if common is .Some(reference) {
-                let shift = ((offset-reference)*1000.0).round()
-                if shift.abs() <= 2.0 { tx = (tx+0.001*shift).rem_euclid(navigation.WEEK) }
-            } else { common = .Some(offset) }
         }
         let segment = if row.pilot is .Some(p) && row.source == .Some(p.key.part) { p.segment } else { row.data.segment }
         let atmosphere: Option<navigation.Iono> = if c.ionosphere { iono[row.prn] } else { .None }
@@ -182,6 +174,14 @@ pub fn Solver.apply(mut s: Solver, c: Config, mut e: Epoch, iono: [Option<naviga
         raim: c.raim, max_residual: c.max_residual, max_velocity_residual: c.max_velocity_residual,
         troposphere: c.troposphere, dll: c.dll, spacing }
     let window = if c.hatch && !c.component_bank() { c.hatch_window } else { 0u64 }
+    if c.family == .L1Ca && (c.resolve_ms ?? false) && navigation.resolve_code_periods(model,obs,s.prior) is .Some((seed,adjusted)) {
+        for j in 0..obs.len() {
+            let .Some(i) = e.row(obs[j].prn) else { continue }
+            let shift = ((adjusted[j].range-obs[j].range)/(0.001*navigation.C)).round().to_i64()
+            if shift != 0 { e.rows[i].range_shift_ms = .Some(shift); e.rows[i].range = .Some(adjusted[j].range) }
+        }
+        obs = move adjusted; s.filter.seed = seed
+    }
     let (candidates,diagnostics) = s.filter.epoch(model,obs,elapsed,c.interval_ms.to_f64()/1000.0,c.mean_doppler,window,c.kalman)
     e.candidates = candidates
     let .Some(fix) = candidates.choice() else {
@@ -191,6 +191,7 @@ pub fn Solver.apply(mut s: Solver, c: Config, mut e: Epoch, iono: [Option<naviga
     }
     if !s.last { e.events.push(Event { kind: .Fix, sample: e.sample }) }
     s.last = true
+    if c.family == .L1Ca && (c.resolve_ms ?? false) { s.prior = .Some(fix.ecef) }
     for d in diagnostics {
         let .Some(i) = e.row(d.prn) else { continue }
         e.rows[i].used = true

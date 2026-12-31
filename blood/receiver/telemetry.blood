@@ -84,6 +84,7 @@ pub struct Row {
     az: Option<f64> = .None, el: Option<f64> = .None,
     ionosphere: Option<f64> = .None, troposphere: Option<f64> = .None,
     recorded: Option<RecordedNav> = .None,
+    @std.Json(omit_empty) range_shift_ms: Option<i64> = .None,
 }
 
 pub fn Row.reading(r: Row) -> Option<Reading> {

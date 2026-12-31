@@ -63,7 +63,7 @@ priv fn header_line(mode: Table) -> str {
     }
     let extra = match mode {
         .Solutions => ",speed_mps,retained_age_ms,horizontal_sigma_m,vertical_sigma_m,raw_status,smoothed_status,kalman_status,recorded_status",
-        .Observations => ",cl_phase,ratio,soft,ephemeris,toe_s,iodc,iode,toi,frame_start_sample,symbol_sample",
+        .Observations => ",cl_phase,ratio,soft,ephemeris,toe_s,iodc,iode,toi,frame_start_sample,symbol_sample,range_shift_ms",
         .Acquisition => ",scans", _ => "",
     }
     "run_id,signal,sample,elapsed_s,l5_health_policy,research_only,rune_id,rune_version,simulated,pvt_due,$suffix$extra\n"
@@ -140,7 +140,7 @@ priv fn observation_line(f: radio.Family, r: receiver.Row) -> str {
     if r.recorded is .Some(x) {
         meta = "${optional(x.ratio)},${optional(x.soft)},${optional(x.ephemeris)},${optional(x.toe)},${optional(x.iodc)},${optional(x.iode)},${optional(x.toi)}"
     } else if r.orbit is .Some(o) { meta = ",,true,${o.toe},${o.iodc},${o.iode}," }
-    "$state,$health,$range,${at_time(r.transmit)},$pos,${profile(r.data)},$pilot_grid,$data_step,$pilot_step,${optional(r.cl_phase())},$meta,${optional(r.frame_origin)},$start"
+    "$state,$health,$range,${at_time(r.transmit)},$pos,${profile(r.data)},$pilot_grid,$data_step,$pilot_step,${optional(r.cl_phase())},$meta,${optional(r.frame_origin)},$start,${optional(r.range_shift_ms)}"
 }
 
 pub fn rows_for(run: Run, e: receiver.Epoch, mode: Table) -> str {

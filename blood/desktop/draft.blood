@@ -85,6 +85,7 @@ pub fn Draft.new(config: receiver.Config) -> Draft {
     d.fill(c,.Position,"reference_week","GPS reference week","GPS 参考周",.Week)
     d.fill(c,.Position,"recording_date","Recording date · YYYY-MM-DD","录制日期 · YYYY-MM-DD",.Text)
     d.fill(c,.Position,"approximate","Prior · latitude, longitude, m","初始纬度、经度、高程 m",.Coordinates)
+    d.fill(c,.Position,"resolve_ms","Resolve integer milliseconds","解算整毫秒模糊度",.Switch)
     d.fill(c,.Position,"min_sv","Minimum satellites","最少卫星数",.Integer)
     d.fill(c,.Position,"min_cn0","Range C/N₀ · dB-Hz","测距 C/N₀ · dB-Hz",.Decimal)
     d.fill(c,.Position,"elevation","Elevation mask · °","高度角截止 · °",.Decimal)
@@ -113,6 +114,7 @@ pub fn Draft.visible(d: Draft, x: Field) -> bool {
         "policy" => f == .L5, "preview" => f == .L2C,
         "recording_date" => f == .L1Ca && d.mode == .Date,
         "reference_week" => f == .L1Ca && d.mode == .Manual,
+        "resolve_ms" => f == .L1Ca && d.example.is_none(),
         "nav_file" | "discover_nav" | "nav_environment" | "approximate" | "sync_start_ms" | "coherent_ms" | "pll_order" => f == .L1Ca,
         "min_power" | "tracking_cn0" => f != .L1Ca,
         "hatch_window" => f != .L1C && f != .B1I,
@@ -150,7 +152,7 @@ priv fn Field.encoded(f: Field, family: radio.Family) -> str fails { receiver.Er
             if ids.contains(disallowed) { fail .Invalid("Check the selected constellation") }
             std.json.encode(parse_prns(ids))
         },
-        .Switch => if v.is_empty() && f.id is "discover_nav" | "nav_environment" { "null" } else if v == "true" { "true" } else { "false" },
+        .Switch => if v.is_empty() && f.id is "discover_nav" | "nav_environment" | "resolve_ms" { "null" } else if v == "true" { "true" } else { "false" },
         _ => std.json.encode(f.value),
     }
 }
