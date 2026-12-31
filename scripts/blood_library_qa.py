@@ -33,6 +33,54 @@ def cm_telemetry(payload, marks, kind):
             yield expected
 
 
+def interrupted_writes(call, db, queued, index, payload, marks):
+    # Recreate each possible stop in Writer.append on a fresh copy. The
+    # record precedes its index line. Only the closing newline publishes it.
+    n = queued['id']
+    end = marks[-1]['offset']
+    prefix = b''.join(index.splitlines(keepends=True)[:-1])
+    replay = call('replay', n).splitlines(keepends=True)
+    seed = db.read_bytes()
+    for label, entries, records, count in [
+        ('partial-record', prefix, payload[:end + 1], 2),
+        ('unindexed-record', prefix, payload, 2),
+        ('partial-mark', index[:len(prefix) + 1], payload, 2),
+        ('no-newline', index[:-1], payload, 2),
+        ('published', index, payload, 3),
+        ('short-published-record', index, payload[:-1], 0),
+        ('bad-published-crc', index, payload[:-1] + bytes([payload[-1] ^ 1]), 0),
+    ]:
+        copy = db.with_name(label + '.sqlite3')
+        copy.write_bytes(seed)
+        with db_session(copy) as conn:
+            conn.execute("update jobs set phase='Running',result=? where id=?", (json.dumps(queued['summary']), n))
+        folder = Path(f'{copy}.run-{n}')
+        folder.mkdir()
+        (folder/'index').write_bytes(entries)
+        (folder/'records').write_bytes(records)
+        job = json.loads(call('jobs', library=copy))[0]
+        require(job['id'] == n and job['phase'] == 'Interrupted', (label, 'restart'))
+        if count:
+            verified = call('verify', n, library=copy).strip()
+            require(verified == f'Verified {count} epochs'.encode(), (label, verified))
+            require(call('replay', n, library=copy) == b''.join(replay[:count]), (label, 'replay'))
+            require(call('replay', n, marks[-1]['sample'], library=copy) == replay[count - 1], (label, 'last'))
+        else:
+            call('verify', n, fail=True, library=copy)
+            call('replay', n, fail=True, library=copy)
+        dest = copy.with_suffix('.jsonl')
+        call('export', n, 'jsonl', dest, fail=True, library=copy)
+        require(not dest.exists(), (label, 'interrupted export'))
+        if count == len(marks):
+            call('delete', n, library=copy)
+            require(not folder.exists(), (label, 'complete prefix retained'))
+        else:
+            call('delete', n, fail=True, library=copy)
+            require((folder/'index').read_bytes() == entries and (folder/'records').read_bytes() == records and
+                    json.loads(call('jobs', library=copy))[0] == job, (label, 'unverified bytes removed'))
+    require(db.read_bytes() == seed, 'restart fixtures mutated original library')
+
+
 def deletion(call, root, db, run, archive, index, payload):
     # Generated sandbox only. A normal library has no permission to clean
     # arbitrary files in an archive directory, even when they share a suffix.
@@ -194,6 +242,7 @@ def exercise(binary, root, recording):
     if not recording:
         require([m['sample'] for m in marks] == [200000, 400000, 506000], 'exact short tail')
         iq.unlink()
+        interrupted_writes(call, db, third, index, payload, marks)
     call('verify', 3)
     if not recording:
         # Exercise an entry ending at either side of the chunk boundary,
