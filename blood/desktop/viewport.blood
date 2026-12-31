@@ -110,7 +110,8 @@ pub fn Desk.plot_action(mut s: Desk, side: u64, action: PlotAction) fails { rece
     let a = s.analysis
     if side > 1 || (side == 1 && !a.location.split) || a.length() == 0 || a.location.log { return }
     let p = a.location.panes.at(side)
-    if !p.can_measure() || p.page == .Signal { return }
+    let band = p.page == .Navigation || (p.page == .Tracking && p.chart() == .Profile)
+    if p.page == .Signal || (!p.can_measure() && !(band && action is .Wheel(_,_) | .Zoom(_) | .Fit)) { return }
     let metric = p.chart()
     match action {
         .Wheel(x,inward) => p.window = a.zoomed(side,x,inward),
@@ -121,7 +122,7 @@ pub fn Desk.plot_action(mut s: Desk, side: u64, action: PlotAction) fails { rece
                 else { ((a.current.sample-first).to_f64()/(last-first).to_f64()).to_f32() }
             p.window = a.zoomed(side,x,inward)
         },
-        .Fit => { p.window = .None; p.vertical = .None },
+        .Fit => { p.window = .None; if !band { p.vertical = .None } },
         .Box => if !box { s.analysis.box_side = .Some(side); s.analysis.playing = false; s.analysis.follow = false },
         .Expand(m) => {
             if !a.expanded && p.page != .Overview { p.metric = m }

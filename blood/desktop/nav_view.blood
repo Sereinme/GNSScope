@@ -118,6 +118,40 @@ priv fn orbit_details(mut v: ui.View<Msg>, k: Ink, r: receiver.Row) {
     pair(mut v,k,"ISC · ns",fmt(o.isc*1e9,4))
 }
 
+// A filter is a view change. It must neither seek to the first loss nor
+// accidentally select the satellite in the other pane.
+pub fn Analysis.loss_log(mut a: Analysis, side: u64, prn: u64, confirmed: bool) {
+    if side > 1 || (side == 1 && !a.location.split) || !a.knows_prn(prn) { return }
+    a.remember()
+    let p = a.location.panes.at(side)
+    if p.prn != prn { p.clear_grid() }
+    p.prn = prn; p.event_prn = true
+    a.location.panes.set(side,p); a.location.side = side
+    a.location.event_kind = if confirmed { .None } else { .Some(.Loss) }
+    a.location.incident = if confirmed { .Some(.Confirmed) } else { .None }
+    a.location.log = true; a.location.event_page = .None
+    a.hover = .None; a.expanded = false
+}
+
+priv fn loss_links(mut v: ui.View<Msg>, k: Ink, a: Analysis, f: radio.Family, side: u64, prn: u64) {
+    if prn == 0 { return }
+    let total = 0u64; let confirmed = 0u64
+    for e in a.events.entries {
+        if e.prn != prn || e.kind != .Loss { continue }
+        total += 1
+        if e.incident == .Confirmed { confirmed += 1 }
+    }
+    if total == 0 { return }
+    let sv = f.sv(prn)
+    v.row("loss-links",ui.Box { h: fixed(26.0), align: .Center, gap: 8.0 }) { mut v =>
+        cell(mut v,"name",k.t("$sv  ·  Lock history","$sv  ·  锁定历史"),.Fill,k.muted,12.0,ui.FACE_MEDIUM)
+        button(mut v,k,"losses","${k.t("All LOSS","全部 LOSS")}  $total",.LossLog(side,prn,false),.Normal,.Hug,25.0,11.5)
+        hint(mut v,k.t("All recorded LOSS events for $sv, including trial failures","$sv 的全部 LOSS 记录，含试跟踪失败"))
+        button(mut v,k,"confirmed","${k.t("Confirmed","确认失锁")}  $confirmed",.LossLog(side,prn,true),.Normal,.Hug,25.0,11.5)
+        hint(mut v,k.t("Only losses after a confirmed lock on the same channel","仅查看同一通道确认锁定后的失锁"))
+    }
+}
+
 pub fn navigation_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side: u64, w: f32) {
     let a = s.analysis
     let e = a.current
@@ -135,11 +169,22 @@ pub fn navigation_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, s
         if nav.rinex_source is .Some(src) { pair(mut v,k,"RINEX",src) }
         if nav.rinex_week_source is .Some(src) { pair(mut v,k,k.t("Week source","周号来源"),src) }
     }
-    legend(mut v,k,e,p,f,side,w)
+    legend(mut v,k,a,p,f,side,w)
+    nav_band(mut v,k,a,run,side,prn,w)
+    loss_links(mut v,k,a,f,side,prn)
     satellites(mut v,k,a,f,side,w)
-    let .Some(j) = e.row(prn) else { return }
-    let r = e.rows[j]
+    if prn == 0 { return }
     line(mut v,k,"message-rule")
+    if e.row(prn) is .Some(j) && e.rows[j].state() == .Locked {
+        active_navigation(mut v,k,e.rows[j],e,f,w)
+    } else {
+        let sv = f.sv(prn)
+        no_data(mut v,k,"no-current-nav",k.t("$sv has no confirmed lock at this epoch.","$sv 在当前历元没有确认锁定。"),50.0)
+    }
+    archived_messages(mut v,k,a,f,side,prn,s.rate(),w)
+}
+
+priv fn active_navigation(mut v: ui.View<Msg>, k: Ink, r: receiver.Row, e: receiver.Epoch, f: radio.Family, w: f32) {
     if w > 665.0 {
         v.row("details",ui.Box { gap: 16.0 }) { mut v =>
             v.col("data",ui.Box { gap: 4.0 }) { mut v => message_details(mut v,k,r,f); fix_time(mut v,k,e,f) }
@@ -160,25 +205,28 @@ pub fn navigation_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, s
             }
         }
     }
+}
+
+priv fn archived_messages(mut v: ui.View<Msg>, k: Ink, a: Analysis, f: radio.Family, side: u64, prn: u64, rate: f64, w: f32) {
+    let e = a.current
     for i in 0..e.frames.len() {
         let frame = e.frames[i]
         if frame.key.prn != prn { continue }
         v.col("frame-$i",ui.Box { gap: 8.0 }) { mut v =>
-            let start = fmt(frame.origin/s.rate(),6)
+            let start = fmt(frame.origin/rate,6)
             heading(mut v,k,"${f.sv(prn)}  ·  ${frame.message.id}","$start s   ·   ${frame.bits.len()} bit")
             bits_view(mut v,k,frame,w)
         }
     }
     heading(mut v,k,k.t("Jump to message","跳转到电文"),f.sv(prn))
     let n = 0u64
-    for i in 0..a.length() {
-        let .Some(events) = a.file.marks[i].stamps else { continue }
-        for ev in events {
-            if ev.kind != .Message || ev.prn != prn { continue }
-            let time = fmt(ev.sample.to_f64()/s.rate(),4)
-            button(mut v,k,"jump-$i","$time s   ·   ${ev.sample}",.Locate(i,prn),if a.location.epoch == i { .Selected } else { .Normal },.Fill,25.0)
-            n += 1; break
-        }
+    for ev in a.events.entries {
+        if ev.kind != .Message || ev.prn != prn { continue }
+        let time = fmt(ev.sample.to_f64()/rate,4)
+        let row = ev.row
+        let selected = a.location.epoch == row.epoch && a.location.event_slot == .Some(row.slot)
+        button(mut v,k,"jump-${row.epoch}-${row.slot}","$time s   ·   ${ev.sample}   ·   #${row.epoch+1}.${row.slot+1}",.ReviewAt(side,row),if selected { .Selected } else { .Normal },.Fill,25.0)
+        n += 1
     }
     if n == 0 { label(mut v,k.t("No archived message for this satellite","所选卫星没有归档电文"),k.faint,12.0) }
 }

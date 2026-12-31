@@ -200,18 +200,20 @@ pub fn traces(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, side: 
     v.describe_label("${metric_name(k,metric)} · $unit")
 }
 
-pub fn legend(mut v: ui.View<Msg>, k: Ink, e: receiver.Epoch, p: Pane, f: radio.Family, side: u64, w: f32) {
+pub fn legend(mut v: ui.View<Msg>, k: Ink, a: Analysis, p: Pane, f: radio.Family, side: u64, w: f32) {
     let curves = !p.single && p.chart() != .Profile && p.page != .Navigation
     let row_width = std.num.max(1u64,(w/(if curves { 63.0f32 } else { 55.0f32 })).to_u64())
-    let prn = focused(e,p)
+    let prn = focused(a.current,p); let ids = a.satellites()
+    let m = a.file.marks[a.preview(side)]
     v.col("legend",ui.Box { gap: 3.0 }) { mut v =>
-        for r in 0..(e.rows.len()+row_width-1)/row_width {
+        for r in 0..(ids.len()+row_width-1)/row_width {
             v.row_ix(r,ui.Box { gap: 3.0, h: fixed(23.0) }) { mut v =>
-                for j in r*row_width..std.num.min(e.rows.len(),(r+1)*row_width) {
-                    let i = e.rows[j].prn
+                for j in r*row_width..std.num.min(ids.len(),(r+1)*row_width) {
+                    let i = ids[j]
                     let shown = !curves || p.shows(i,prn)
-                    let color = if !shown { k.faint } else { k.series(i) }
                     let on = i == p.prn || (p.single && i == prn)
+                    let missing = a.current.row(i).is_none()
+                    let color = if !shown || (missing && !on) { k.faint } else { k.series(i) }
                     let label = f.sv(i)
                     if curves {
                         let toggle = v.style(ui.Style { hover_bg: .Some(k.hover), radius: 4.0, color: .Some(color),
@@ -230,7 +232,13 @@ pub fn legend(mut v: ui.View<Msg>, k: Ink, e: receiver.Epoch, p: Pane, f: radio.
                         pad: ui.Insets.xy(3.0,4.0), color: .Some(color), text_align: .Some(.Center), font: font(11.5,ui.FACE_MEDIUM) })
                     v.button_box(label,label,fixed(if curves { 38.0 } else { 51.0 }),fixed(23.0),style,.Satellite(side,if on && !p.single { 0 } else { i }))
                     v.describe_radio(on)
-                    hint(mut v,k.t("Inspect $label  ·  Menu Shift+F10","检查 $label  ·  菜单 Shift+F10"))
+                    let message = k.t("Inspect $label  ·  Menu Shift+F10","检查 $label  ·  菜单 Shift+F10")
+                    if missing { message.push(k.t("\nNo sample at this epoch","\n本历元无采样")) }
+                    else if m.trace(i) is .Some(t) && measure(t,p.chart()) is .Some(y) {
+                        message.push("\n${metric_name(k,p.chart())}   ${fmt(y,decimals(p.chart()))} ${units(p.chart())}")
+                        if t.weak { message.push(k.t("  ·  Weak tracking","  ·  弱跟踪")) }
+                    }
+                    hint(mut v,message)
                     context_trigger(mut v,side,.Satellite(i))
                 }
             }

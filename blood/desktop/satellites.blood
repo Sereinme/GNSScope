@@ -5,7 +5,10 @@ namespace gnsscope
 @derive(Copy, Eq)
 pub struct LevelStats { n: u64 = 0, sum: f64 = 0.0, peak: f64 = 0.0, last: u64 = 0 }
 @derive(Eq)
-pub struct LevelHistory { epochs: u64 = 0, by_prn: [LevelStats; 64] = [LevelStats {}; 64] }
+pub struct LevelHistory {
+    epochs: u64 = 0, by_prn: [LevelStats; 64] = [LevelStats {}; 64],
+    present: u64 = 0, locked: u64 = 0, weak: u64 = 0,
+}
 
 priv fn LevelHistory.add(mut h: LevelHistory, prn: u64, value: f64) {
     if prn == 0 || prn >= 64 || !value.is_finite() { return }
@@ -19,12 +22,42 @@ priv fn LevelHistory.add(mut h: LevelHistory, prn: u64, value: f64) {
 pub fn LevelHistory.extend(mut h: LevelHistory, marks: [library.Mark]) {
     for m in marks {
         h.epochs += 1
+        if m.activity is .Some(q) {
+            h.present |= q.present; h.locked |= q.locked; h.weak |= q.weak
+        }
         if m.traces is .Some(rows) {
             for t in rows { if measure(t,.Strength) is .Some(x) { h.add(t.prn,x) } }
         } else {
             for j in 0..m.levels.len()/2 { h.add(m.levels[2*j].to_u64(),m.levels[2*j+1].to_f64()/4.0) }
         }
     }
+}
+
+// Keep the legend and its keyboard order stable during playback. A click on
+// a satellite with no current row must keep the gap at the current time.
+pub fn Analysis.knows_prn(a: Analysis, prn: u64) -> bool {
+    prn > 0 && prn < 64 && ((a.levels.present&(1u64<<prn)) != 0 || a.current.row(prn).is_some())
+}
+
+pub fn Analysis.satellites(a: Analysis) -> Vec<u64> {
+    let ids: Vec<u64> = []
+    for prn in 1..64u64 { if (a.levels.present&(1u64<<prn)) != 0 { ids.push(prn) } }
+    if ids.is_empty() { for r in a.current.rows { ids.push(r.prn) } }
+    move ids
+}
+
+test "the legend retains a missing satellite and selection never seeks a replacement" {
+    let a = Analysis {}
+    for prn in [63u64,4,11] {
+        let e = receiver.Epoch { sample: a.length()+1, total: 3 }
+        e.rows.push(receiver.Row { prn, data: receiver.Component { key: radio.Key { part: .D1, prn }, state: .Locked } })
+        a.file.marks.push(library.mark(e)); a.current = move e
+    }
+    a.levels.extend(a.file.marks[0..1]); a.levels.extend(a.file.marks[1..])
+    a.location.epoch = 2
+    assert a.satellites() == [4u64,11,63] && a.knows_prn(63) && !a.knows_prn(64)
+    a.choose(0,63); a.choose(0,22); a.choose(0,64)
+    assert a.location.active().prn == 63 && a.location.epoch == 2 && a.current.row(63).is_none() && a.back.len() == 1
 }
 
 @derive(Copy, Eq, std.Json)

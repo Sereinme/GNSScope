@@ -1017,6 +1017,51 @@ priv fn probe_viewport(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
     r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
 }
 
+priv fn probe_navigation(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    if s.analysis.current.example != .Some(.Demo) { return }
+    let start = s.analysis.location
+    let pane = Pane { page: .Navigation, prn: 16 }
+    let left = Pane { page: .Tracking, prn: 3 }
+    s.focus = true
+    s.analysis.location = Location { split: true, epoch: 51, panes: Panes { left, right: pane } }
+    s.analysis.seek(51)?
+    let initial = s.analysis.location
+    let view = analysis_view().child("views").child("pane-1-Navigation")
+    let band = view.child("navigation-band")
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+    let plot = presented(mut r,band.child("messages"),"navigation status")?
+    let x = (plot.x+54.0+(plot.w-57.0)*63.0/119.0).round().to_i64()
+    let y = (plot.y+16.0).round().to_i64()
+    let handle = r.window_handle(.Main)
+    post(handle,ui.engine.EV_MOVE,x*16,y*16)?; turn(mut r,mut s)?; turn(mut r,mut s)?
+    let at = s.analysis.preview(1)
+    if at != 63 || s.analysis.preview(0) != 51 || s.analysis.location != initial ||
+        s.analysis.events.locks(at).data.restored != 1u64<<16 { fail .Archive("NAV preview missed G16 restoration") }
+    click(mut r,mut s,x,y)?
+    if s.analysis.location.epoch != at || s.analysis.location.side != 1 { fail .Archive("NAV point did not seek the linked cursor") }
+    post(handle,ui.engine.EV_SCROLL,0,16000)?; turn(mut r,mut s)?; turn(mut r,mut s)?
+    if s.analysis.location.active().window.is_none() || s.analysis.location.panes.left != left || s.analysis.location.zoom != 1 ||
+        s.analysis.location.epoch != at { fail .Archive("NAV wheel affected the other pane or moved time") }
+    hit_control(mut r,mut s,band.child("readout"),"fit")?
+    let restored = s.analysis.location
+    if restored.panes.right != pane { fail .Archive("NAV fit lost the selection") }
+    for confirmed in [true,false] {
+        hit_control(mut r,mut s,view.child("loss-links"),if confirmed { "confirmed" } else { "losses" })?
+        let l = s.analysis.location
+        if !l.log || !l.active().event_prn || l.active().prn != 16 || l.epoch != at || l.panes.left != left ||
+            (l.incident == .Some(.Confirmed)) != confirmed || (l.event_kind == .Some(.Loss)) == confirmed ||
+            l.neighbour(s.analysis.events,false) != .Some(EventRow { epoch: 51, slot: 0 }) { fail .Archive("NAV loss filter changed selection") }
+        keypress(mut r,mut s,91,true)?
+        if s.analysis.location != restored { fail .Archive("NAV filter changed navigation history") }
+    }
+    keypress(mut r,mut s,91,true)?
+    if s.analysis.location != initial { fail .Archive("NAV seek history lost the left pane") }
+    s.focus = false; s.analysis.location = start; s.analysis.seek(start.epoch)?; s.analysis.hover = .None
+    s.analysis.back.clear(); s.analysis.ahead.clear()
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+}
+
 pub fn probe(mut s: Desk, args: [str])
     needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, std.sys.Stdio, ui.desktop.Host } fails { receiver.Error } {
     let id = std.num.parse_i64(args[2]) ?? 0
@@ -1040,6 +1085,7 @@ pub fn probe(mut s: Desk, args: [str])
     probe_palette(mut runner,mut s)?
     probe_timeline(mut runner,mut s)?
     probe_viewport(mut runner,mut s)?
+    probe_navigation(mut runner,mut s)?
     probe_inspector(mut runner,mut s)?
     probe_notes(mut runner,mut s)?
     probe_adjacent_losses(mut runner,mut s)?

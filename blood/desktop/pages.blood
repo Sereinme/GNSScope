@@ -24,7 +24,7 @@ pub fn pages(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, width: f32)
                 if p.page == .Position { solution_chart(mut v,k,a,s.rate(),side,p.chart(),w,h) }
                 else { traces(mut v,k,a,run,side,p.chart(),w,h) }
                 anchors(mut v,k,a,side,s.rate())
-                if p.page != .Position { legend(mut v,k,a.current,p,run.config.family,side,w) }
+                if p.page != .Position { legend(mut v,k,a,p,run.config.family,side,w) }
             }
             return
         }

@@ -11,7 +11,7 @@ pub enum Msg {
     Manage(SavedItem,Revision), ConfirmSaved(SavedItem,Revision), KeepSaved,
     Context(ContextMenu), MenuStep(bool), MenuSelect(Option<u64>),
     Page(u64,Page), Satellite(u64,u64), Side(u64), CloseSide(u64), Split, CompareSatellite, Back, Forward, Seek(u64), Step(i64),
-    ControlStep(bool), UseControl(u64),
+    ControlStep(bool), UseControl(u64), LossLog(u64,u64,bool),
     SortSatellites(u64,SatColumn), ScrollSatellites(u64,f32,u64),
     Play, Speed, Follow, Reference, Pin, Zoom(bool), Fit, Timeline(RailMetric), Scrub(Hover,bool), Markers, Events, EventFilter(Option<receiver.Kind>),
     NextEvent(bool), EventPage(Option<u64>), EventSatellite, Evidence(Incident), Review(EventRow), ReviewAt(u64,EventRow), Locate(u64,u64), Experiment(Edit), Calculate, Publish(str), StopExport,
@@ -84,7 +84,7 @@ pub fn Desk.navigate(mut s: Desk, side: u64, page: Page) needs { std.sys.Fs } fa
 }
 
 pub fn Analysis.choose(mut a: Analysis, side: u64, prn: u64) {
-    if prn > 0 && a.current.row(prn).is_none() { return }
+    if side > 1 || (side == 1 && !a.location.split) || (prn > 0 && !a.knows_prn(prn)) { return }
     a.remember()
     let p = a.location.panes.at(side)
     if p.prn != prn {
@@ -354,6 +354,7 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
         },
         .EventFilter(kind) => { s.analysis.location.event_kind = kind; s.analysis.location.incident = .None; s.analysis.location.event_page = .None },
         .Evidence(kind) => { s.analysis.location.event_kind = .None; s.analysis.location.incident = .Some(kind); s.analysis.location.event_page = .None },
+        .LossLog(i,prn,confirmed) => s.analysis.loss_log(i,prn,confirmed),
         .EventPage(page) => s.analysis.location.event_page = page,
         .EventSatellite => {
             let p = s.analysis.location.active()

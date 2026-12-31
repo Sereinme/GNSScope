@@ -177,40 +177,11 @@ priv fn loop_detail(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, 
     }
 }
 
-priv fn nav_band(mut v: ui.View<Msg>, k: Ink, a: Analysis, side: u64, prn: u64, w: f32) {
-    let (lo,hi) = a.plot_range(side)
-    let start = a.file.marks[lo].sample
-    let span = a.file.marks[hi-1].sample-start
-    v.col("messages",ui.Box { w: fixed(w), h: fixed(24.0) }) { mut v =>
-        text_at(mut v,"NAV",0.0,4.0,45.0,k.faint)
-        bar(mut v,54.0,7.0,w-54.0,10.0,k.panel,3.0)
-        for j in lo..hi {
-            let m = a.file.marks[j]
-            let .Some(stamps) = m.stamps else { continue }
-            let x = 54.0+x_time(m,start,span,w-58.0)
-            for ev in stamps {
-                if ev.prn != prn { continue }
-                if ev.kind == .Message { bar(mut v,x,5.0,3.0,14.0,k.sky) }
-                if ev.kind == .Orbit { bar(mut v,x,2.0,3.0,20.0,k.ok) }
-                if ev.kind == .Loss { bar(mut v,x,2.0,3.0,20.0,k.red) }
-            }
-        }
-        let at = a.preview(side)
-        if at >= lo && at < hi { bar(mut v,54.0+x_time(a.file.marks[at],start,span,w-57.0),1.0,1.5,22.0,k.text) }
-    }
-    pointer(mut v,.Time,side,54.0)
-}
-
 // With a long list of satellites the first diagnostic must still appear
 // above the fold. Show a single explanation when a channel never locked.
 priv fn Analysis.tracked(a: Analysis, prn: u64) -> bool {
     if prn == 0 || prn > 63 { return false }
-    if a.levels.by_prn[prn].n != 0 { return true }
-    for m in a.file.marks {
-        if m.channels is .Some(c) && ((c.data.locked|c.pilot.locked)&(1u64<<prn)) != 0 { return true }
-        if m.trace(prn).is_some() { return true }
-    }
-    false
+    ((a.levels.locked|a.levels.weak)&(1u64<<prn)) != 0
 }
 
 priv fn single_charts(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side: u64, w: f32, prn: u64, metric: Chart) {
@@ -225,7 +196,7 @@ priv fn single_charts(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, si
             if metric is .Phase | .Code { traces(mut v,k,a,run,side,metric,w,height) }
         }
     }
-    nav_band(mut v,k,a,side,prn,w)
+    nav_band(mut v,k,a,run,side,prn,w)
 }
 
 pub fn tracking_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side: u64, w: f32) {
@@ -236,17 +207,17 @@ pub fn tracking_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, sid
     let metric = p.chart()
     metric_bar(mut v,k,p,side,[.Strength,.Frequency,.Error,.Phase,.Code,.Lock,.Profile],metric,w<590.0)
     let short = (metric == .Profile && v.height() < 730.0) || (p.single && metric != .Profile &&
-        (v.height() < 730.0 || e.rows.len() > (w/55.0).to_u64() || a.loss.is_some()))
-    if !short { legend(mut v,k,e,p,run.config.family,side,w) }
+        (v.height() < 730.0 || a.levels.present.popcount() > (w/55.0).to_u64() || a.loss.is_some()))
+    if !short { legend(mut v,k,a,p,run.config.family,side,w) }
     if metric != .Profile {
         if p.single { single_charts(mut v,s,k,run,side,w,prn,metric) }
         else { traces(mut v,k,a,run,side,metric,w,213.0) }
         anchors(mut v,k,a,side,s.rate())
-        if short { legend(mut v,k,e,p,run.config.family,side,w) }
+        if short { legend(mut v,k,a,p,run.config.family,side,w) }
     } else {
         if e.row(prn) is .Some(j) { profiles(mut v,k,a,run,e.rows[j],side,w) }
-        if short { legend(mut v,k,e,p,run.config.family,side,w) }
-        nav_band(mut v,k,a,side,prn,w)
+        if short { legend(mut v,k,a,p,run.config.family,side,w) }
+        nav_band(mut v,k,a,run,side,prn,w)
     }
     line(mut v,k,"detail-rule")
     if e.row(prn) is .Some(j) {
@@ -276,7 +247,7 @@ pub fn observations_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run,
     let p = a.location.panes.at(side)
     let metric = p.chart()
     metric_bar(mut v,k,p,side,[.Residual,.Range,.Sigma,.Frequency],metric)
-    legend(mut v,k,e,p,run.config.family,side,w)
+    legend(mut v,k,a,p,run.config.family,side,w)
     traces(mut v,k,a,run,side,metric,w,173.0)
     anchors(mut v,k,a,side,s.rate())
     satellites(mut v,k,a,run.config.family,side,w)

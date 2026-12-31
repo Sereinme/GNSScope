@@ -27,6 +27,44 @@ priv struct Continuity {
 pub struct EventIndex {
     entries: Vec<Logged> = [], epochs: u64 = 0,
     priv tracks: [Continuity; 128] = [Continuity {}; 128],
+    priv changes: Vec<LockChange> = [],
+}
+
+// Keep only publications where an interruption begins or ends. A lock
+// snapshot can confirm recovery even if no TRK line accompanied it.
+@derive(Copy, Eq)
+pub struct Interrupt { loss: u64 = 0, restored: u64 = 0, pending: u64 = 0 }
+
+@derive(Copy, Eq)
+pub struct LockChange { epoch: u64, data: Interrupt = Interrupt {}, pilot: Interrupt = Interrupt {} }
+
+priv fn LockChange.at(c: LockChange, epoch: u64) -> LockChange {
+    if c.epoch == epoch { return c }
+    LockChange { epoch, data: Interrupt { pending: c.data.pending }, pilot: Interrupt { pending: c.pilot.pending } }
+}
+
+priv fn EventIndex.boundary(mut log: EventIndex, i: u64, kind: Incident) {
+    let n = log.changes.len()
+    let frame = if n == 0 { LockChange { epoch: log.epochs } } else { log.changes[n-1].at(log.epochs) }
+    let group = if i < 64 { frame.data } else { frame.pilot }
+    let bit = 1u64<<(i%64)
+    if kind == .Confirmed { group.loss |= bit; group.pending |= bit }
+    else {
+        if kind == .Restored { group.restored |= bit }
+        group.pending &= std.u64.MAX^bit
+    }
+    if i < 64 { frame.data = group } else { frame.pilot = group }
+    if n > 0 && log.changes[n-1].epoch == log.epochs { log.changes[n-1] = frame }
+    else { log.changes.push(frame) }
+}
+
+pub fn EventIndex.locks(log: EventIndex, epoch: u64) -> LockChange {
+    let lo = 0u64; let hi = log.changes.len()
+    while lo < hi {
+        let mid = (lo+hi)/2
+        if log.changes[mid].epoch <= epoch { lo = mid+1 } else { hi = mid }
+    }
+    if lo == 0 { LockChange { epoch } } else { log.changes[lo-1].at(epoch) }
 }
 
 priv fn EventIndex.transition(mut log: EventIndex, e: library.Stamp, slot: u64, pilot: bool) {
@@ -60,6 +98,9 @@ priv fn EventIndex.transition(mut log: EventIndex, e: library.Stamp, slot: u64, 
             else if c.last.is_some() { item.incident = .Confirmed; item.before = c.last }
             else if c.trial && e.detail.is_some() { item.incident = .Trial }
             else { item.incident = .Unconfirmed }
+            if item.incident == .Confirmed || (c.pending is .Some(j) && log.entries[j].incident == .Confirmed) {
+                log.boundary(i,item.incident)
+            }
             c = Continuity { pending: .Some(n) }
         },
         .Acquired | .Search => {
@@ -84,6 +125,7 @@ priv fn EventIndex.confirm(mut log: EventIndex, i: u64) {
     if c.pending is .Some(j) {
         log.entries[j].after = .Some(log.epochs)
         restored = log.entries[j].incident == .Confirmed
+        if restored { log.boundary(i,.Restored) }
     }
     if c.lock_event is .Some(j) && log.entries[j].row.epoch == log.epochs {
         log.entries[j].incident = if restored { .Restored } else { .Healthy }
@@ -91,8 +133,8 @@ priv fn EventIndex.confirm(mut log: EventIndex, i: u64) {
     log.tracks[i] = Continuity { last: .Some(log.epochs) }
 }
 
-priv fn EventIndex.snapshot(mut log: EventIndex, b: library.LockBits, start: u64) {
-    for prn in 1..33u64 {
+priv fn EventIndex.snapshot(mut log: EventIndex, b: library.LockBits, start: u64, last: u64 = 32) {
+    for prn in 1..last+1 {
         let mask = 1u64<<prn
         let i = start+prn
         if (b.locked&mask) != 0 { log.confirm(i); continue }
@@ -116,6 +158,9 @@ pub fn EventIndex.extend(mut log: EventIndex, marks: [library.Mark]) {
         // ends the preceding interval before the snapshot is considered.
         if m.channels is .Some(ch) {
             log.snapshot(ch.data,0); log.snapshot(ch.pilot,64)
+        } else if m.activity is .Some(q) {
+            // Confirmed lock does not require a saved C/N0 or Doppler.
+            log.snapshot(library.LockBits { present: q.present, locked: q.locked, weak: q.weak },0,63)
         } else if m.traces is .Some(traces) {
             for t in traces {
                 if !t.weak && t.prn > 0 && t.prn < 64 { log.confirm(if t.part == .Cp { t.prn+64 } else { t.prn }) }
@@ -123,6 +168,25 @@ pub fn EventIndex.extend(mut log: EventIndex, marks: [library.Mark]) {
         }
         log.epochs += 1
     }
+}
+
+test "a missing measurement can confirm a lock but a later untracked snapshot ends it" {
+    let bit = 1u64<<63
+    let marks: Vec<library.Mark> = []
+    for i in 0..6u64 {
+        let m = library.mark(receiver.Epoch { sample: i+1, total: 6 })
+        let q = library.Activity { present: bit }
+        if i == 0 || i == 3 { q.locked = bit }
+        if i == 1 || i == 4 { q.weak = bit }
+        if i == 2 || i == 5 { m.stamps = .Some([library.Stamp { prn: 63, kind: .Loss, sample: i+1 }]) }
+        m.activity = .Some(q); marks.push(move m)
+    }
+    let log = EventIndex {}; log.extend(marks)
+    assert log.entries[0].before == .Some(0) && log.entries[0].after == .Some(3) && log.locks(3).data.restored == bit
+    assert log.entries[1].before == .Some(3) && log.locks(5).data.pending == bit
+    marks[4].activity = .Some(library.Activity { present: bit })
+    let other = EventIndex {}; other.extend(marks)
+    assert other.entries[1].incident == .Unconfirmed && other.locks(5).data == Interrupt {}
 }
 
 pub fn EventIndex.lower(log: EventIndex, row: EventRow) -> u64 {
@@ -160,6 +224,12 @@ test "L1C pilot and data losses retain independent confirmation and ordinal even
     assert log.entries[0].incident == .Confirmed && log.entries[0].before == .Some(0) && log.entries[0].after.is_none()
     assert log.entries[1].incident == .Confirmed && log.entries[1].before == .Some(0) && log.entries[1].after == .Some(2)
     assert log.entries[2].incident == .Unconfirmed && log.entries[2].before.is_none() && log.entries[2].after == .Some(3)
+    let bit = 1u64<<28
+    assert log.locks(0) == LockChange { epoch: 0 }
+    assert log.locks(1).data == Interrupt { loss: bit, pending: bit }
+    assert log.locks(1).pilot == Interrupt { loss: bit }
+    assert log.locks(2).data == Interrupt { restored: bit }
+    assert log.locks(3) == LockChange { epoch: 3 }
 }
 
 test "recorded trial failure, reacquisition search, detection and lock confirmation have separate evidence" {
@@ -178,6 +248,7 @@ test "recorded trial failure, reacquisition search, detection and lock confirmat
     assert log.entries[1].incident == .Trial && log.entries[1].after.is_none() && log.entries[1].attempt == .Some(2)
     assert log.entries[2].incident == .Searching && log.entries[3].incident == .Detected
     log.extend(marks[4..]); assert log.entries[1].after == .Some(4) && log.entries[4].incident != .Restored
+    assert log.changes.is_empty()
 }
 
 test "acquiring is not a tracking trial and a reacquisition label alone cannot restore a lost lock" {

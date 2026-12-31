@@ -370,7 +370,11 @@ test "a loss is bounded by actual same-component locks, never a search, weak obs
     let trace = library.Trace { prn: 16, part: .Ca, segment: 1, weak: false, cn0: 34.0, hz: 0.0, dll: 0.0,
         pll: 0.0, code: 0.0, lock: 0.9, range: .None, residual: .None, sigma: .None }
     let marks: Vec<library.Mark> = []
-    for sample in [5100u64,5200,5500,6300,6400] { marks.push(library.mark(receiver.Epoch { sample, total: 6400 })) }
+    for sample in [5100u64,5200,5500,6300,6400] {
+        let m = library.mark(receiver.Epoch { sample, total: 6400 })
+        // Exercise the trace-only fallback with no satellite snapshot column.
+        m.activity = .None; marks.push(move m)
+    }
     marks[0].traces = .Some([trace]); marks[1].stamps = .Some([library.Stamp { sample: 5200, kind: .Loss, prn: 16 }])
     marks[2].stamps = .Some([library.Stamp { sample: 5500, kind: .Recovered, prn: 16, detail: .Some("REACQ G16 searching") }])
     marks[2].traces = .Some([library.Trace { part: .Cp, ..trace }]); marks[3].traces = .Some([library.Trace { weak: true, ..trace }])
@@ -381,7 +385,10 @@ test "a loss is bounded by actual same-component locks, never a search, weak obs
     marks[4].traces = .Some([library.Trace { segment: 2, ..trace }])
     log.extend(marks[4..]); assert log.entries[0].after == .Some(4)
     let whole = EventIndex {}; whole.extend(marks); assert whole.entries == log.entries
+    assert whole.locks(3).data == Interrupt { pending: 1u64<<16 }
+    assert whole.locks(4).data == Interrupt { restored: 1u64<<16 }
     marks[3].stamps = .Some([library.Stamp { sample: 6300, kind: .Loss, prn: 16 }])
     let second = EventIndex {}; second.extend(marks)
     assert second.entries[0].after.is_none() && second.entries[2].after == .Some(4)
+    assert second.locks(3).data == Interrupt {} && second.locks(4).data == Interrupt {}
 }

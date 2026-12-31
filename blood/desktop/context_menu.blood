@@ -43,7 +43,7 @@ pub fn ContextMenu.choices(menu: ContextMenu, s: Desk) -> Vec<MenuChoice> {
 pub fn Desk.open_context(mut s: Desk, menu: ContextMenu) {
     let a = s.analysis
     if s.panel != .Closed || s.editing || a.length() == 0 || menu.side > 1 || (menu.side == 1 && !a.location.split) { return }
-    if menu.target is .Satellite(prn) && (prn == 0 || prn > 63 || a.current.row(prn).is_none()) { return }
+    if menu.target is .Satellite(prn) && !a.knows_prn(prn) { return }
     if menu.target is .Event(row) && a.events.get(row).is_none() { return }
     let epoch = a.location.epoch
     s.menu = .Some(ContextMenu { run: s.selected, epoch, selected: 0, ..menu })
