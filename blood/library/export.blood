@@ -131,7 +131,7 @@ priv fn observation_line(f: radio.Family, r: receiver.Row) -> str {
     let lock = ",${optional(r.doppler)},,,,"
     let start = ""
     if r.reading() is .Some(v) {
-        let freq = r.doppler ?? v.hz
+        let freq = if r.doppler.is_some() { optional(r.doppler) } else { optional(v.frequency()) }
         let q = v.fields()
         if q.origin { start = "${v.origin}" }
         lock = "${recorded(v.cn0,q.cn0)},$freq,${recorded(v.error,q.dll)},${recorded(v.pll,q.pll)},${recorded(v.lock,q.lock)},${optional(v.secondary)}"
@@ -141,7 +141,7 @@ priv fn observation_line(f: radio.Family, r: receiver.Row) -> str {
     let l5 = if f == .L5 { optional(r.health) } else { "" }
     let state = "${f.sv(r.prn)},${name(r.data.state)},${r.data.segment},$pilot,$part,$lock,${r.frames}"
     let health = "${optional(r.health)},$l5,${optional(r.l1_healthy)},${name(r.status)},${r.used}"
-    let range = "${optional(r.range)},${optional(r.sigma)},${optional(r.residual)},${optional(r.velocity_residual)},${degrees(r.az)},${degrees(r.el)},${optional(r.ionosphere)},${optional(r.troposphere)}"
+    let range = "${optional(r.observed_range())},${optional(r.sigma)},${optional(r.residual)},${optional(r.velocity_residual)},${degrees(r.az)},${degrees(r.el)},${optional(r.ionosphere)},${optional(r.troposphere)}"
     let meta = ",,,,,,"
     let carrier = ",,,,"
     if r.recorded is .Some(x) {

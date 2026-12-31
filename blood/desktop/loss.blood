@@ -13,7 +13,7 @@ priv fn PriorChannel.measurement(mut p: PriorChannel, c: receiver.Component) {
     let .Some(d) = c.reading else { return }
     let fields = d.fields()
     if fields.cn0 && d.cn0.is_finite() { p.cn0 = .Some(d.cn0) }
-    if d.hz.is_finite() { p.doppler = .Some(d.hz) }
+    if d.frequency() is .Some(hz) && hz.is_finite() { p.doppler = .Some(hz) }
     if fields.lock && d.lock.is_finite() { p.lock = .Some(d.lock) }
     if fields.dll && d.error.is_finite() { p.dll = .Some(d.error) }
 }

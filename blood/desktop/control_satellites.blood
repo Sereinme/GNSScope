@@ -24,7 +24,7 @@ pub fn controls(marks: [library.Mark], at: u64, first: u64, end: u64, target: u6
         let .Some(items) = marks[j].traces else { continue }
         let start = rows.len()
         for t in items {
-            if t.weak || t.prn == 0 || t.prn > 63 || (seen&(1u64<<t.prn)) != 0 || !t.hz.is_finite() { continue }
+            if t.weak || t.prn == 0 || t.prn > 63 || (seen&(1u64<<t.prn)) != 0 || measure(t,.Frequency).is_none() || !t.hz.is_finite() { continue }
             let .Some(x) = measure(t,.Strength) else { continue }
             if !x.is_finite() { continue }
             seen |= 1u64<<t.prn

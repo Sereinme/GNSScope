@@ -90,7 +90,9 @@ priv fn SatColumn.number(c: SatColumn, r: receiver.Row, h: LevelHistory) -> Opti
     match c {
         .Prn => .Some(r.prn.to_f64()),
         .Strength => if (r.state() is .Locked | .Weak) && r.reading() is .Some(v) && v.fields().cn0 && v.cn0.is_finite() { .Some(v.cn0) } else { .None },
-        .Doppler => if r.state() == .Locked { r.doppler } else { .None }, .Range => r.range, .Sigma => r.sigma, .Residual => r.residual,
+        .Doppler => if r.state() != .Locked { .None } else if r.doppler.is_some() { r.doppler }
+            else if r.reading() is .Some(d) { d.frequency() } else { .None },
+        .Range => if r.state() == .Locked { r.observed_range() } else { .None }, .Sigma => r.sigma, .Residual => r.residual,
         .Frames => .Some(r.frames.to_f64()), .Used => .Some(if r.used { 1.0 } else { 0.0 }),
         .Azimuth => if r.az is .Some(x) { .Some(x.rem_euclid(radio.TAU)/navigation.DEG) } else { .None },
         .Elevation => if r.el is .Some(x) { .Some(x/navigation.DEG) } else { .None },
@@ -110,11 +112,12 @@ priv fn SatColumn.number(c: SatColumn, r: receiver.Row, h: LevelHistory) -> Opti
 
 priv fn SatColumn.value(c: SatColumn, k: Ink, f: radio.Family, r: receiver.Row, h: LevelHistory) -> str {
     match c {
-        .Prn => f.sv(r.prn), .State => state_name(k,r.state()), .Status => reason(k,r.status),
+        .Prn => f.sv(r.prn), .State => state_name(k,r.state()), .Status => if r.unaged_range.is_some() { k.t("Age unknown","龄期未知") } else { reason(k,r.status) },
         .Strength => if r.state() == .Weak && c.number(r,h) is .Some(v) { "${fmt(v,1)}*" } else { opt(c.number(r,h),1) },
         .Used => if r.used { "●" } else { "—" }, .Health => health(k,r.health),
         .Message | .Frames | .Week => opt(c.number(r,h),0),
-        .Range | .Sigma => opt(c.number(r,h),2), .Residual => opt(c.number(r,h),3),
+        .Range => if r.unaged_range.is_some() && r.state() == .Locked { "${opt(c.number(r,h),2)}†" } else { opt(c.number(r,h),2) },
+        .Sigma => opt(c.number(r,h),2), .Residual => opt(c.number(r,h),3),
         _ => opt(c.number(r,h),1),
     }
 }
@@ -124,7 +127,8 @@ priv fn SatColumn.ink(c: SatColumn, k: Ink, r: receiver.Row) -> ui.Color {
         .Prn => k.series(r.prn), .Used => if r.used { k.ok } else { k.faint },
         .Strength => if r.state() == .Weak { k.amber } else { k.text },
         .State => if r.state() == .Locked { k.ok } else if r.state() is .Weak | .Trial { k.amber } else { k.faint },
-        .Status => if r.range.is_some() { k.accent } else { k.faint },
+        .Status => if r.unaged_range.is_some() { k.amber } else if r.range.is_some() { k.accent } else { k.faint },
+        .Range => if r.unaged_range.is_some() { k.amber } else { k.text },
         .Mean | .Peak | .Seen => k.sky, .Health | .Frames | .Message | .Residual | .Sigma => k.muted,
         _ => k.text,
     }
@@ -146,7 +150,7 @@ pub fn SatelliteTable.order(t: SatelliteTable, k: Ink, rows: [receiver.Row], h: 
         let r = rows[i]
         let item = SatOrder { index: i, prn: r.prn, number: t.key.number(r,h) ?? std.f64.NAN }
         if t.key == .State { item.text = state_name(k,r.state()) }
-        if t.key == .Status { item.text = reason(k,r.status) }
+        if t.key == .Status { item.text = if r.unaged_range.is_some() { k.t("Age unknown","龄期未知") } else { reason(k,r.status) } }
         let j = order.len()
         while j > 0 && item.before(order[j-1],t.descending) { j -= 1 }
         order.insert(j,move item) catch { _ => assert false }
@@ -211,8 +215,10 @@ pub fn satellites(mut v: ui.View<Msg>, k: Ink, a: Analysis, f: radio.Family, sid
         }
         line(mut v,k,"separator")
         let order = t.order(k,a.current.rows,a.levels)
+        let unaged = false
         for j in 0..order.len() {
             let r = a.current.rows[order[j].index]
+            if r.unaged_range.is_some() && r.state() == .Locked { unaged = true }
             let on = p.prn == r.prn
             let bg = if on { k.active } else if j%2 == 0 { k.panel.with_alpha(0.48) } else { ui.Color.clear() }
             let style = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(k.hover), radius: 4.0 })
@@ -227,6 +233,9 @@ pub fn satellites(mut v: ui.View<Msg>, k: Ink, a: Analysis, f: radio.Family, sid
             v.on_click(.Satellite(side,if on { 0 } else { r.prn }))
             v.describe_click_label("${f.sv(r.prn)} ${state_name(k,r.state())} ${reason(k,r.status)}")
             context_trigger(mut v,side,.Satellite(r.prn))
+        }
+        if unaged && layout.keys.contains(.Range) {
+            label(mut v,k.t("† Range age unknown · excluded from PVT","† 伪距龄期未知，未计入定位统计"),k.amber,11.5)
         }
     }
     if limit > 0 {

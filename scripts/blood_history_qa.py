@@ -121,6 +121,11 @@ def legacy(db):
             info['events'] = ['LOSS G04']
         if i in (2, 3, 4):
             info.update(position=dict(pos, age_ms=(i % 2)*50, gps_time=18+(i//2)*0.1))
+        if i in (3, 5):
+            info['satellites'][2]['pseudorange'] = 23_400_123.5
+        if i == 5:
+            del info['satellites'][0]['doppler']
+            del info['satellites'][1]['cn0']
         if i in (0, 2, 4, 6):
             info['pvt_age_ms'] = 0
         if i == 6:
@@ -173,8 +178,39 @@ def records(db, run):
             require(zlib.crc32(raw) == m['crc'], 'checksum')
             epoch = json.loads(zlib.decompress(raw))
             require(epoch['sample'] == m['sample'], 'timeline')
+            check_activity(m['activity'], epoch)
             yield epoch
         require(not archive.read(1), 'unreferenced bytes')
+
+
+def check_activity(activity, epoch):
+    masks = dict.fromkeys(('present', 'locked', 'weak', 'lost', 'symbols', 'decoded', 'ephemeris',
+                           'assisted', 'cn0', 'doppler', 'ranging', 'used'), 0)
+    masks['range_snapshot'] = epoch['pvt_due'] is not False or bool(epoch.get('unknown_age') or epoch['ranges'])
+    for row in epoch['rows']:
+        bit = 1 << row['prn']
+        masks['present'] |= bit
+        ch = row['data']
+        pilot = row['pilot']
+        if pilot and pilot['key']['part'] in ('Q5', row['source']):
+            ch = pilot
+        if ch['state'] in ('Lost', 'Weak', 'Locked'):
+            masks[ch['state'].lower()] |= bit
+        if ch['state'] != 'Locked':
+            continue
+        nav, orbit = row['recorded'] or {}, row['orbit'] or {}
+        read = ch['reading'] or {}
+        fields = read.get('reported') or {}
+        flags = dict(symbols=row['symbols'] or nav.get('bit_sync') is not None or nav.get('soft') is not None,
+                     decoded=row['message'] or (nav and row['data']['key']['part'] == 'Ca' and row['frames']),
+                     ephemeris=(orbit and not orbit['rinex']) or nav.get('ephemeris') or nav.get('orbit_class'),
+                     assisted=orbit.get('rinex'), cn0=read and fields.get('cn0', True),
+                     doppler=row['doppler'] is not None or (read and not fields.get('missing_hz')),
+                     ranging=row['range'] is not None or row.get('unaged_range') is not None, used=row['used'])
+        for name, on in flags.items():
+            if on:
+                masks[name] |= bit
+    require(masks == activity, ('indexed satellite activity', epoch['sample'], activity, masks))
 
 
 def check_incidents(epochs, payloads):
@@ -343,7 +379,8 @@ class Checks:
     def grid_index(self, n):
         # Emulate a pre-bitmap V2 writer on independent copies. A null value
         # is different from an old writer which never emitted the field.
-        for mode in ('missing', 'null', 'other', 'channels', 'both', 'null-channel', 'wrong-state', 'wrong-slot'):
+        for mode in ('missing', 'null', 'other', 'channels', 'both', 'null-channel', 'wrong-state', 'wrong-slot',
+                     'activity', 'null-activity', 'wrong-activity'):
             db = self.root/f'grid-{mode}.sqlite3'
             with db_session(self.db) as src, db_session(db) as dest:
                 src.backup(dest)
@@ -367,6 +404,12 @@ class Checks:
                     m['channels']['data']['locked'] ^= 1 << 4
                 elif mode == 'wrong-slot':
                     m['channels']['pilot_events'] = [0]
+                if mode in ('activity', 'both'):
+                    del m['activity']
+                elif mode == 'null-activity':
+                    m['activity'] = None
+                elif mode == 'wrong-activity':
+                    m['activity']['decoded'] ^= 1 << 4
             if mode == 'other':
                 marks[0]['events'] += 1
             index = header + b''.join((json.dumps(m)+'\n').encode() for m in marks)
@@ -375,7 +418,7 @@ class Checks:
                 result = json.loads(c.execute('SELECT result FROM jobs WHERE id=?', (n,)).fetchone()[0])
                 result['index_crc'] = zlib.crc32(index)
                 c.execute('UPDATE jobs SET result=? WHERE id=?', (json.dumps(result), n))
-            invalid = mode not in ('missing', 'channels', 'both')
+            invalid = mode not in ('missing', 'channels', 'both', 'activity')
             self.call('verify', db, n, bad=invalid)
             evidence = self.call('incidents', db, n, bad=invalid)
             if not invalid:
@@ -418,6 +461,8 @@ class Checks:
         replay = list(records(self.db, n))
         require([e['start_sample'] for e in epochs] == [e['sample'] for e in replay], 'zero-based clock')
         require(replay[3]['held_age_ms'] == 50 and replay[3]['candidates']['selected'] is None, 'stale position')
+        require(replay[3]['rows'][2]['range'] is None and 'unaged_range' not in replay[3]['rows'][2], 'held range')
+        require(replay[5]['rows'][2]['unaged_range'] == 23_400_123.5 and replay[5]['ranges'] == 0, 'unknown age promoted to a fix')
         require(replay[0]['peaks'][0]['axes']['best'] == 2 and replay[0]['peaks'][0]['grid'] == [1,2,9,4], 'grid')
         path = self.root/'source.jsonl'
         self.call('rune-export', db, 1, 'epochs', path)
@@ -437,7 +482,11 @@ class Checks:
             require(rows and all(None not in row and None not in row.values() for row in rows), table)
             if table == 'observations':
                 require(all(not row['pll_cycles'] and not row['code_error_chips'] and
-                            float(row['doppler_hz']) == 0 for row in rows), 'zero and missing confused')
+                            (not row['doppler_hz'] if i == 20 else float(row['doppler_hz']) == 0)
+                            for i, row in enumerate(rows)), 'zero and missing confused')
+                require(float(rows[20]['cn0_dbhz']) == 42.5 and not rows[21]['cn0_dbhz'], 'independent measurements')
+                require(not rows[14]['pseudorange_m'] and float(rows[22]['pseudorange_m']) == 23_400_123.5
+                        and rows[22]['pvt_due'] == 'false', 'stale or unaged range')
             if table == 'solutions':
                 require(rows[2]['speed_mps'] and not rows[2]['sigma_m'] and not rows[2]['ve_mps'] and
                         not rows[3]['x_m'] and rows[3]['retained_age_ms'] == '50', 'partial PVT')

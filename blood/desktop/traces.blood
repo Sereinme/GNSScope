@@ -2,7 +2,7 @@ namespace gnsscope
 
 pub fn measure(t: library.Trace, metric: Chart) -> Option<f64> {
     if t.weak && metric != .Strength { return .None }
-    if t.reported is .Some(f) && ((metric == .Strength && !f.cn0) || (metric == .Error && !f.dll) ||
+    if t.reported is .Some(f) && ((metric == .Frequency && f.missing_hz == .Some(true)) || (metric == .Strength && !f.cn0) || (metric == .Error && !f.dll) ||
         (metric == .Phase && !f.pll) || (metric == .Code && !f.code) || (metric == .Lock && !f.lock)) { return .None }
     match metric {
         .Strength => .Some(t.cn0), .Error => .Some(t.dll), .Phase => .Some(t.pll),
@@ -176,7 +176,7 @@ pub fn traces(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, side: 
         }
         for j in lo..hi {
             let m = a.file.marks[j]
-            if run.config.family == .L1Ca && m.pvt_due == .Some(false) && metric is .Range | .Sigma | .Residual { continue }
+            if m.pvt_due == .Some(false) && (metric is .Sigma | .Residual || (metric == .Range && !(m.activity is .Some(q) && q.range_snapshot))) { continue }
             step += 1
             let .Some(rows) = m.traces else { continue }
             let x = ax.x(m.sample.to_f64()/rate)

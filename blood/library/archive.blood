@@ -84,6 +84,7 @@ pub struct Mark {
     @std.Json(omit_empty) example: Option<receiver.Example> = .None,
     @std.Json(omit_empty) sky: Option<Vec<Direction>> = .None,
     @std.Json(omit_empty) channels: Option<L1Channels> = .None,
+    @std.Json(omit_empty) activity: Option<Activity> = .None,
 }
 
 pub fn Mark.trace(m: Mark, prn: u64) -> Option<Trace> {
@@ -121,7 +122,9 @@ pub fn mark(e: receiver.Epoch) -> Mark {
         }
     }
     let traces: Vec<Trace> = []
+    let activity = Activity { range_snapshot: e.range_snapshot() }
     for r in e.rows {
+        activity.record(r)
         if r.data.key.part == .Cd || (r.data.key.part == .Ca && r.recorded.is_some()) {
             l1 = true
             let acquiring = r.recorded is .Some(nav) && nav.channel == .Some("Acquiring")
@@ -133,13 +136,14 @@ pub fn mark(e: receiver.Epoch) -> Mark {
             let (part,segment) = r.tracking_key()
             traces.push(Trace { prn: r.prn, part, segment, weak: r.state() == .Weak, cn0: v.cn0,
                 hz: r.doppler ?? v.hz, dll: v.error, pll: v.pll, code: v.code, lock: v.lock,
-                range: r.range, residual: r.residual, sigma: r.sigma, reported: v.reported })
+                range: r.observed_range(), residual: r.residual, sigma: r.sigma, reported: v.reported })
             if r.state() == .Weak || !v.fields().cn0 { continue }
             m.levels.push(r.prn.to_u8())
             m.levels.push((v.cn0*4.0).round().clamp(0.0,255.0).to_u8())
         }
     }
     if l1 { m.channels = .Some(move channels) }
+    m.activity = .Some(activity)
     m.traces = .Some(move traces)
     m.raw = track(e.candidates.raw); m.smoothed = track(e.candidates.smoothed); m.filtered = track(e.candidates.kalman)
     m.selected = e.candidates.selected
@@ -242,14 +246,15 @@ priv fn upgrade(m: Mark, file: std.os.Fd) -> Mark needs { std.sys.Fs } fails { r
     check.selected = .None; check.pdop = .None; check.sky = .None
     if m.rms_dbfs.is_none() { check.rms_dbfs = .None }
     if m.channels.is_none() { check.channels = .None }
+    if m.activity.is_none() { check.activity = .None }
     if m.scans.is_none() { check.gps = .None; check.scans = .None; check.stamps = .None }
     if m != check { fail .Archive("Invalid version one timeline at sample ${m.sample}") }
     move full
 }
 
 // Early V2 imports predate the saved-grid bitmap. Later V2 records can
-// lack sky directions, individual L1 channel states or IQ power. Rebuild only absent
-// columns without modifying disk.
+// lack sky directions, L1 channel states, IQ power or satellite activity.
+// Rebuild only absent columns without modifying disk.
 // An explicit null or a conflicting value still fails verification.
 priv fn upgrade_columns(m: Mark, file: std.os.Fd, grids: bool, sky: bool, channels: bool, power: bool) -> Mark needs { std.sys.Fs } fails { receiver.Error } {
     let full = mark(m.read(file)?)
@@ -259,6 +264,7 @@ priv fn upgrade_columns(m: Mark, file: std.os.Fd, grids: bool, sky: bool, channe
     if sky { check.sky = .None }
     if channels { check.channels = .None }
     if power { check.rms_dbfs = .None }
+    if m.activity.is_none() { check.activity = .None }
     if m != check { fail .Archive("Invalid historical timeline at sample ${m.sample}") }
     move full
 }
@@ -298,6 +304,7 @@ priv fn entry(raw: [u8], legacy: bool, run: Run, file: std.os.Fd, offset: u64, l
         m.plain == 0 || m.plain > MAX_EPOCH || m.levels.len() > 126 || m.levels.len()%2 != 0 {
         fail .Archive("Invalid record size in run ${run.id}")
     }
+    if m.activity.is_none() && (try std.json.Cursor.new(raw).field("activity")) is .Ok(_) { fail .Archive("Invalid satellite activity") }
     if legacy { return upgrade(m,file)? }
     if m.scans.is_none() || m.traces.is_none() { fail .Archive("Missing indexed telemetry") }
     let grids = run.summary.history.is_some() && run.config.family == .L1Ca && (m.scans ?? 0) > 0 && m.saved_grids.is_none() &&
@@ -307,7 +314,7 @@ priv fn entry(raw: [u8], legacy: bool, run: Run, file: std.os.Fd, offset: u64, l
     let channels = m.channels.is_none() && (run.config.family == .L1C || (run.config.family == .L1Ca && run.summary.history.is_some()))
     if channels && (try std.json.Cursor.new(raw).field("channels")) is .Ok(_) { fail .Archive("Invalid channel states") }
     let power = m.rms_dbfs.is_none() && (try std.json.Cursor.new(raw).field("rms_dbfs")) is .Err(_)
-    if grids || sky || channels || power { return upgrade_columns(m,file,grids,sky,channels,power)? }
+    if grids || sky || channels || power || m.activity.is_none() { return upgrade_columns(m,file,grids,sky,channels,power)? }
     move m
 }
 

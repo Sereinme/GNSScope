@@ -94,12 +94,13 @@ priv fn tracks(mut e: receiver.Epoch, t: std.json.DocNode) fails { receiver.Erro
     let list = array(t,"tracks")?; let iter = list.elems()
     while iter.next(list) is .Some(v) {
         let .Some(i) = e.row(uint(v,"prn")?) else { continue }
-        let .Some(d) = e.rows[i].data.reading else { continue }
+        let d = e.rows[i].data.reading ?? measurement(e.sample,0.0,0.0,0.0)
         d.code = num(v,"code_phase_chips")?; d.error = num(v,"dll_error")?; d.lock = num(v,"pll_lock")?
         let z = array(v,"prompt")?
         d.early.i = num(v,"early")?; d.late.i = num(v,"late")?
         d.prompt = radio.IQ { i: val(element(z,0)?)?, q: val(element(z,1)?)? }
-        d.reported = .Some(receiver.Reported { cn0: d.fields().cn0, origin: false, pll: false })
+        d.reported = .Some(receiver.Reported { cn0: e.rows[i].data.reading.is_some() && d.fields().cn0, origin: false, pll: false,
+            missing_hz: if e.rows[i].doppler.is_none() { .Some(true) } else { .None } })
         e.rows[i].data.reading = .Some(d)
         if present(v,"profile") {
             let a = field(v,"profile")?
@@ -209,7 +210,9 @@ pub fn l1ca(mut d: Decoder, s: Snapshot, v: std.json.DocNode) -> receiver.Epoch 
     diagnostics(mut e,t)?
     let age: Option<u64> = .None
     if present(t,"position") { age = opt_uint(field(t,"position")?,"age_ms")? }
-    let due = (opt_uint(t,"pvt_age_ms")? ?? (age ?? 1)) == 0 && (age ?? 0) == 0
+    let snapshot_age = opt_uint(t,"pvt_age_ms")?
+    let due = (snapshot_age ?? (age ?? 1)) == 0 && (age ?? 0) == 0
+    if snapshot_age.is_none() && age.is_none() { e.unknown_age = .Some(true) }
     e.pvt_due = .Some(due)
     log_events(mut d,mut e,t)?
     if present(t,"satellites") {
@@ -224,15 +227,16 @@ pub fn l1ca(mut d: Decoder, s: Snapshot, v: std.json.DocNode) -> receiver.Epoch 
             let data = receiver.Component { key: radio.Key { part: .Ca, prn }, state, segment: d.log.segment[prn] }
             let row = receiver.Row { prn, data: move data, doppler: maybe(x,"doppler")?, status: if state == .Locked { .NotSampled } else { .NoLock } }
             row.recorded = .Some(receiver.RecordedNav { channel: .Some(text(x,"channel")?) })
-            if row.doppler is .Some(hz) {
-                let level = maybe(x,"cn0")?
-                let read = measurement(start+count,0.0,level ?? 0.0,hz)
-                read.reported = .Some(receiver.Reported { cn0: level.is_some(), origin: false, ..read.fields() })
-                row.data.reading = .Some(read)
-            }
+            let level = maybe(x,"cn0")?
             if due {
                 row.range = maybe(x,"pseudorange")?
                 if row.range.is_some() { row.source = .Some(.Ca); row.status = .Available }
+            } else if e.unknown_age == .Some(true) { row.unaged_range = maybe(x,"pseudorange")? }
+            if row.doppler.is_some() || level.is_some() || row.observed_range().is_some() {
+                let read = measurement(start+count,0.0,level ?? 0.0,row.doppler ?? 0.0)
+                read.reported = .Some(receiver.Reported { cn0: level.is_some(), origin: false,
+                    missing_hz: if row.doppler.is_none() { .Some(true) } else { .None }, ..read.fields() })
+                row.data.reading = .Some(read)
             }
             if present(x,"angles") {
                 let angles = field(x,"angles")?

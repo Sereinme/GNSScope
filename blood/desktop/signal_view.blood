@@ -151,7 +151,7 @@ priv fn loop_detail(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, 
         let .Some(d) = component.reading else { no_data(mut v,k,"no-loop",k.t("No sample","暂无采样")); return }
         let q = d.fields()
         if q.cn0 { pair(mut v,k,"C/N₀","${fmt(d.cn0,2)} dB-Hz",true) }
-        pair(mut v,k,k.t("Doppler","多普勒"),"${fmt(d.hz,3)} Hz")
+        pair(mut v,k,k.t("Doppler","多普勒"),"${opt(d.frequency(),3)} Hz")
         if q.code { pair(mut v,k,k.t("Code phase","码相位"),"${fmt(d.code,4)} chip") }
         pair(mut v,k,k.t("Secondary code","二级码"),show_val(d.secondary))
         let arms = analysis.arms(component)

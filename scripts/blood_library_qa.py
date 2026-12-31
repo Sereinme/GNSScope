@@ -190,7 +190,7 @@ def exercise(binary, root, recording):
         require(not late.exists(), 'late checksum failure published')
         # Recreate both historical index shapes in our generated sandbox.
         for extended in (False, True):
-            extra = {'traces', 'raw', 'smoothed', 'filtered', 'selected', 'pdop', 'sky', 'rms_dbfs'}
+            extra = {'traces', 'raw', 'smoothed', 'filtered', 'selected', 'pdop', 'sky', 'rms_dbfs', 'activity'}
             if not extended:
                 extra.update(('gps', 'scans', 'stamps'))
             rows = [index.splitlines()[0].replace(b'"version":2', b'"version":1', 1)]
@@ -201,6 +201,13 @@ def exercise(binary, root, recording):
                 conn.execute('update jobs set result=? where id=3', (json.dumps(dict(summary, index_crc=zlib.crc32(legacy))),))
             call('verify', 3)
             require((archive/'index').read_bytes() == legacy, 'read-only index compatibility')
+            for activity in (None, dict(marks[0]['activity'], locked=1 << 9)):
+                bad = json.dumps(dict(json.loads(rows[1]), activity=activity)).encode()
+                invalid = b'\n'.join([rows[0], bad, *rows[2:]]) + b'\n'
+                (archive/'index').write_bytes(invalid)
+                with db_session(db) as conn:
+                    conn.execute('update jobs set result=? where id=3', (json.dumps(dict(summary, index_crc=zlib.crc32(invalid))),))
+                call('verify', 3, fail=True)
         (archive/'index').write_bytes(index)
         with db_session(db) as conn:
             conn.execute('update jobs set result=? where id=3', (json.dumps(summary),))

@@ -38,9 +38,11 @@ priv fn cnav_row(v: std.json.DocNode, t: u64, c: receiver.Config, sigma: bool) -
         r.message = .Some(navigation.Message { id, anchor: navigation.Anchor { index: 0, tow: tow.to_f64() },
             week: r.week, healthy: r.health, l1_healthy: r.l1_healthy })
     }
-    if maybe(v,"cn0_dbhz")? is .Some(cn0) && r.doppler is .Some(hz) {
-        let d = measurement(t,maybe(v,"symbol_sample")? ?? 0.0,cn0,hz)
-        d.reported = .Some(receiver.Reported { lock: l5, origin: present(v,"symbol_sample"), ..d.fields() })
+    let level = maybe(v,"cn0_dbhz")?
+    if level.is_some() || r.doppler.is_some() || r.range.is_some() {
+        let d = measurement(t,maybe(v,"symbol_sample")? ?? 0.0,level ?? 0.0,r.doppler ?? 0.0)
+        d.reported = .Some(receiver.Reported { lock: l5, origin: present(v,"symbol_sample"), cn0: level.is_some(),
+            missing_hz: if r.doppler.is_none() { .Some(true) } else { .None }, ..d.fields() })
         d.jitter = maybe(v,"jitter_chips")? ?? 0.0
         if l5 { d.secondary = secondary; d.lock = coherence; pilot.reading = .Some(d) }
         else { r.data.reading = .Some(d) }

@@ -1,0 +1,61 @@
+namespace library
+
+// One bit per satellite in each column. The index distinguishes an absent
+// row, an unconfirmed channel and a locked channel with no measurement.
+// Event evidence, including the two independent L1C locks, stays separate.
+@derive(Copy, Eq, std.Json)
+pub struct Activity {
+    present: u64 = 0, locked: u64 = 0, weak: u64 = 0, lost: u64 = 0,
+    symbols: u64 = 0, decoded: u64 = 0, ephemeris: u64 = 0, assisted: u64 = 0,
+    cn0: u64 = 0, doppler: u64 = 0, ranging: u64 = 0, used: u64 = 0,
+    range_snapshot: bool = true,
+}
+
+pub fn Activity.record(mut a: Activity, r: receiver.Row) {
+    if r.prn == 0 || r.prn > 63 { return }
+    let bit = 1u64<<r.prn
+    a.present |= bit
+    match r.state() {
+        .Weak => { a.weak |= bit; return },
+        .Lost => { a.lost |= bit; return },
+        .Locked => a.locked |= bit,
+        _ => return,
+    }
+    if r.reading() is .Some(v) {
+        if v.fields().cn0 && v.cn0.is_finite() { a.cn0 |= bit }
+        if v.frequency() is .Some(hz) && hz.is_finite() { a.doppler |= bit }
+    }
+    if r.doppler is .Some(hz) && hz.is_finite() { a.doppler |= bit }
+    if r.observed_range() is .Some(m) && m.is_finite() { a.ranging |= bit }
+    if r.used { a.used |= bit }
+    // A native frame count includes earlier tracking segments. Only the
+    // current decoder's message establishes a frame after reacquisition.
+    if r.symbols > 0 { a.symbols |= bit }
+    if r.message.is_some() { a.decoded |= bit }
+    if r.orbit is .Some(o) {
+        if o.rinex { a.assisted |= bit } else { a.ephemeris |= bit }
+    }
+    if r.recorded is .Some(x) {
+        if x.bit_sync.is_some() || x.soft.is_some() { a.symbols |= bit }
+        if r.data.key.part == .Ca && r.frames > 0 { a.decoded |= bit }
+        if x.ephemeris == .Some(true) || x.orbit_class.is_some() { a.ephemeris |= bit }
+    }
+}
+
+test "indexed activity preserves zero measurements, lock evidence and segment-local navigation" {
+    let r = receiver.Row { prn: 63, data: receiver.Component { key: radio.Key { part: .D1, prn: 63 }, state: .Locked },
+        frames: 9, doppler: .Some(0.0), range: .Some(23000000.0) }
+    let a = Activity {}; a.record(r); a.record(r)
+    let bit = 1u64<<63
+    assert a.present == bit && a.locked == bit && a.decoded == 0 && a.symbols == 0
+    assert a.cn0 == 0 && a.doppler == bit && a.ranging == bit && a.used == 0
+    r.recorded = .Some(receiver.RecordedNav { ephemeris: .Some(true), bit_sync: .Some(0) })
+    a.record(r)
+    assert a.ephemeris == bit && a.symbols == bit
+    for state in [receiver.State.Lost,.Search,.Trial,.Reacquiring,.Weak] {
+        r.data.state = state
+        let b = Activity {}; b.record(r)
+        assert b.present == bit && b.locked == 0 && b.symbols == 0 && b.ephemeris == 0 && b.doppler == 0 && b.ranging == 0
+        assert (b.lost != 0) == (state == .Lost) && (b.weak != 0) == (state == .Weak)
+    }
+}

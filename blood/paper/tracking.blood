@@ -44,7 +44,7 @@ priv fn measurement(r: receiver.Row, c: receiver.Component, s: Selection) -> Sam
     if c.state == .Weak { v.status = .Weak; if p != .Cn0 { return v } }
     if p.observation() {
         v.value = match p {
-            .Range => r.range, .Sigma => r.sigma, .Residual => r.residual, .VelocityResidual => r.velocity_residual,
+            .Range => r.observed_range(), .Sigma => r.sigma, .Residual => r.residual, .VelocityResidual => r.velocity_residual,
             .Azimuth => degrees(r.az), .Elevation => degrees(r.el), .Ionosphere => r.ionosphere, .Troposphere => r.troposphere,
             _ => .None,
         }
@@ -52,7 +52,7 @@ priv fn measurement(r: receiver.Row, c: receiver.Component, s: Selection) -> Sam
     } else if c.reading is .Some(d) {
         let q = d.fields()
         if p == .Cn0 && q.cn0 { v.value = .Some(d.cn0) }
-        if p == .Doppler { v.value = .Some(if s.branch == .Automatic { r.doppler ?? d.hz } else { d.hz }) }
+        if p == .Doppler { v.value = if s.branch == .Automatic && r.doppler.is_some() { r.doppler } else { d.frequency() } }
         if p == .Dll && q.dll { v.value = .Some(d.error) }
         if p == .Pll && q.pll { v.value = .Some(d.pll) }
         if p == .Lock && q.lock { v.value = .Some(d.lock) }
@@ -64,7 +64,7 @@ priv fn measurement(r: receiver.Row, c: receiver.Component, s: Selection) -> Sam
 
 priv fn tracking(mut d: Document, s: Selection, e: receiver.Epoch, rate: f64, family: radio.Family) fails { receiver.Error } {
     let idx = d.tracks.stamps.len()
-    let due = e.pvt_due ?? true
+    let due = if s.plot == .Range { e.range_snapshot() } else { e.pvt_due ?? true }
     d.tracks.observation = s.plot.observation()
     d.tracks.stamps.push(Stamp { sample: e.sample, time: e.sample.to_f64()/rate, gps: e.gps, due })
     for r in e.rows {
