@@ -32,12 +32,30 @@ pub fn Output.check(o: Output) needs { std.sys.Fs } fails { receiver.Error } {
 
 priv fn save_figure(store: library.Store, doc: Document, series: [Vec<analysis.Datum>], path: str,
     format: Format, cancel: std.sync.Atomic<bool>) needs { std.sys.Fs } fails { receiver.Error } {
+    if cancel.load(.Acquire) { fail .Cancelled }
     library.publish(path) { fd =>
         if cancel.load(.Acquire) { fail .Cancelled }
         if format is .Json | .Csv { write_table(doc,store,series,fd,format == .Json,cancel)? }
         else { draw(doc,series,format,fd,cancel)? }
         if cancel.load(.Acquire) { fail .Cancelled }
     }?
+}
+
+test "cancelling a figure before publication leaves files untouched and accounts for every batch format" {
+    provide { std.sys.MemFs } {
+        let cancel = std.sync.Atomic.new(true)
+        let store = library.Store { path: "unused" }
+        let doc = Document { head: Header { title: "Test", x_label: "x", y_label: "y", time_basis: "recording_elapsed", axes: "x", style: analysis.Style {} } }
+        let log = Manifest { scope: .Batch }
+        for f in FORMATS {
+            let path = "result-figure.${f.extension()}"
+            assert (try save_figure(store,doc,[],path,f,cancel)) is .Err(.Cancelled)
+            batch_item(mut log,store,doc,[],"result.json","figure",f,cancel)
+            assert !std.sys.Fs.exists(path)?
+        }
+        assert log.items.len() == FORMATS.len() && log.counts == Counts { cancelled: FORMATS.len() }
+        for item in log.items { assert item.status == "cancelled" && item.error.is_none() }
+    }
 }
 
 // A manifest records results, including conflicts, even when cancellation

@@ -109,13 +109,21 @@ pub fn Desk.open_figure(mut s: Desk) fails { receiver.Error } {
     if l.pin is .Some(j) && j < a.length() && a.file.marks[j].xyz.is_some() { f.pin = .Some(j) }
     if p.page == .Acquisition && l.side < a.scans.len() {
         let cache = a.scans[l.side]; f.scan = cache.epoch; f.matrix = cache.pick(p); f.cell = p.bin
-        f.scan_prn = if f.matrix is .Some(i) { cache.peaks[i].key.prn } else { p.prn }
-        if f.matrix.is_none() { f.scan = .None }
-    } else if a.length() > 0 {
+        if f.matrix is .Some(i) {
+            f.scan_prn = cache.peaks[i].key.prn
+            if cache.peaks[i].grid.is_empty() { f.scan = .None }
+        } else { f.scan = .None; f.scan_prn = p.prn }
+    } else if a.length() > 0 && s.index(s.selected) is .Some(i) {
+        // Only imported C/A grids have a nonuniform-axis bitmap. Native
+        // runs index scan counts and keep the grid width in their settings.
+        let config = s.runs[i].config
+        let mapped = imported && config.family == .L1Ca
         let j = l.epoch+1
-        while j > 0 {
+        while j > 0 && (imported || config.grid_width != 0) {
             j -= 1
-            if (a.file.marks[j].scans ?? 0) > 0 { f.scan = .Some(j); break }
+            let mark = a.file.marks[j]
+            let stored = if mapped { mark.saved_grids } else { mark.scans }
+            if (stored ?? 0) > 0 { f.scan = .Some(j); break }
         }
     }
     if p.page == .Signal && p.frequency_zoom > 1 && a.current.spectrum.len() > 0 {

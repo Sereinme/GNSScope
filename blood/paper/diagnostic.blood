@@ -92,6 +92,27 @@ priv fn validate_selection(s: Selection, run: library.Run) fails { receiver.Erro
     }
 }
 
+test "diagnostic selections respect tracking branches, snapshots and half-open archive bounds" {
+    let run = library.Run { id: 1, started: 0, phase: .Complete, config: receiver.defaults(.L5), summary: library.Summary { epochs: 3 } }
+    let plots: [Plot; 10] = [.Cn0,.Doppler,.Dll,.Pll,.Code,.Lock,.Taps,.Profile,.Correlators,.Sqm]
+    for p in plots {
+        let s = Selection { plot: p, prn: 28, branch: .Data }
+        assert (try validate_selection(s,run)) is .Err(.Invalid(_))
+        s.branch = .Pilot; validate_selection(s,run)?
+        s.branch = .Automatic; validate_selection(s,run)?
+    }
+    run.config = receiver.defaults(.L2C); run.config.preview = true
+    let s = Selection { plot: .Sqm, prn: 3, branch: .Pilot, first: 2, end: .Some(3) }
+    assert (try validate_selection(s,run)) is .Err(.Invalid(_))
+    s.branch = .Data; validate_selection(s,run)?
+    s.branch = .Pilot; run.config.preview = false; validate_selection(s,run)?
+    s.first = 3; assert (try validate_selection(s,run)) is .Err(.Invalid(_))
+    s.first = 0; s.epoch = .Some(2); assert (try validate_selection(s,run)) is .Err(.Invalid(_))
+    s.plot = .Taps; assert (try validate_selection(s,run)) is .Err(.Invalid(_))
+    s.end = .None; validate_selection(s,run)?
+    s.epoch = .Some(3); assert (try validate_selection(s,run)) is .Err(.Invalid(_))
+}
+
 priv fn setup(run: library.Run, s: Selection, o: Output) -> Document fails { receiver.Error } {
     let zh = o.zh; let p = s.plot; let title = p.title(zh)
     let summary = analysis.source_summary(run,s.origin)?
