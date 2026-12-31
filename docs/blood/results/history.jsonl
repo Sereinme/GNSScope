@@ -3,7 +3,7 @@
 {"signal": "L5", "id": 5, "epochs": 300, "fixes": 0, "ranges": 0, "incidents": null}
 {"signal": "L2C", "id": 4, "epochs": 549, "fixes": 0, "ranges": 0, "incidents": null}
 {"signal": "L2C", "id": 3, "epochs": 549, "fixes": 334, "ranges": 2672, "incidents": null}
-{"signal": "L2C", "id": 2, "epochs": 5482, "fixes": 0, "ranges": 0, "incidents": null}
+{"signal": "GPS-L2CM", "id": 2, "epochs": 5482, "fixes": 0, "ranges": 0, "incidents": {"Started": 1, "Healthy": 1}}
 {"signal": "L1Ca", "id": 1, "epochs": 1346, "fixes": 63, "ranges": 827, "incidents": {"Other": 4679, "Started": 459, "Healthy": 1997, "Trial": 414, "Detected": 430, "Unverified": 2373}}
 {"signal": "L5", "id": 1, "epochs": 10, "fixes": 0, "ranges": 0, "incidents": null}
 {"signal": "L1C", "id": 4, "epochs": 549, "fixes": 0, "ranges": 0, "incidents": null}
@@ -14,4 +14,6 @@
 {"signal": "L5", "id": 1, "epochs": 24, "fixes": 0, "ranges": 0, "incidents": null}
 {"signal": "L5", "id": 2, "epochs": 24, "fixes": 0, "ranges": 0, "incidents": null}
 {"signal": "L2C", "id": 3, "epochs": 549, "fixes": 334, "ranges": 2672, "incidents": null}
-{"passed": 381, "originals": 7, "threads": 4}
+{"signal": "GPS-L2CM", "id": 2, "epochs": 5482, "fixes": 0, "ranges": 0, "incidents": {"Started": 1, "Healthy": 1}}
+{"signal": "GPS-L2CM", "id": 2, "epochs": 0, "fixes": 0, "ranges": 0, "incidents": {}}
+{"passed": 547, "originals": 9, "threads": 4}
