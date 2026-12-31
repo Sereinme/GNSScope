@@ -26,7 +26,7 @@ priv fn click(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk, x: i64, y: i64
 
 priv fn keypress(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk, code: i64, command: bool = false)
     needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
-    let mods = if !command { 0u64 } else if std.os.target() is .MacOs { 1u64 } else { 8u64 }
+    let mods = if command { 1u64 } else { 0u64 }
     post(runner.window_handle(.Main),ui.engine.EV_KEY,code,0,mods)?
     turn(mut runner,mut s)?; turn(mut runner,mut s)?
 }

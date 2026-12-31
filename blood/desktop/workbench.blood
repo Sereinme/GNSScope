@@ -80,7 +80,9 @@ priv fn header(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
             if s.selected != 0 { button(mut v,k,"previous",k.t("Return to analysis","返回分析"),.Select(s.selected)) }
             button(mut v,k,"settings",k.t("Settings","设置"),.Settings)
         }
-        button(mut v,k,"commands",if width > 760.0 { k.t("Commands  ⌘K","命令  ⌘K") } else { "⌘K" },.Show(.Commands),.Normal)
+        let shortcut = if std.os.target() is .MacOs { "⌘K" } else { "Ctrl+K" }
+        let title = if width > 760.0 { "${k.t("Commands","命令")}  $shortcut" } else { shortcut.clone() }
+        button(mut v,k,"commands",title,.Show(.Commands),.Normal)
     }
 }
 
@@ -129,11 +131,13 @@ priv fn job_empty(mut v: ui.View<Msg>, s: Desk, k: Ink, r: library.Run) {
 
 priv fn shortcuts(mut v: ui.View<Msg>, s: Desk) {
     if s.panel != .Closed { return }
-    let mod = ui.Mods { cmd: std.os.target() is .MacOs, ctrl: !(std.os.target() is .MacOs) }
+    // Blood maps Command on macOS and physical Ctrl on Win32/X11/Wayland
+    // to the same primary modifier. The ctrl field maps to Super there.
+    let mod = ui.Mods { cmd: true }
     v.key(.Char { ch: 107 },mod,.Show(.Commands)); v.key(.Char { ch: 110 },mod,.New)
     v.key(.Char { ch: 44 },mod,.Settings); v.key(.Char { ch: 102 },mod,.Show(.Library))
     v.key(.Char { ch: 111 },mod,.Pick("file"))
-    v.key(.Char { ch: 118 },ui.Mods { cmd: mod.cmd, ctrl: mod.ctrl, shift: true },.PasteFiles)
+    v.key(.Char { ch: 118 },ui.Mods { cmd: true, shift: true },.PasteFiles)
     if s.editing || s.analysis.length() == 0 { return }
     v.key(.Char { ch: 101 },mod,.Export(.Observations)); v.key(.Char { ch: 92 },mod,.Split)
     v.key(.Char { ch: 91 },mod,.Back); v.key(.Char { ch: 93 },mod,.Forward)
