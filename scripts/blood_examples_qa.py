@@ -95,6 +95,16 @@ def check(binary, root, threads):
         require(call('--jsonl', *args, '--serial', '--chunk-ms', '7') == data, 'source depends on read size or threads')
         epochs = list(map(json.loads, data.splitlines()))
         require(len(epochs) == n and all(e['example'] == source.title() for e in epochs), source)
+        fixed = [e['sample'] for e in epochs if e['candidates']['selected']]
+        counts = json.loads(call('--summary', *args))
+        require(counts == dict(samples=epochs[-1]['total'], epochs=n,
+                               scans=sum(len(e['peaks']) for e in epochs),
+                               frames=sum(len(e['frames']) for e in epochs),
+                               symbols=sum(len(e['symbols']) for e in epochs),
+                               ranges=sum(e['ranges'] for e in epochs),
+                               used=sum(r['used'] for e in epochs for r in e['rows']),
+                               fixes=len(fixed), first_fix_sample=fixed[0] if fixed else None,
+                               policy='Strict', research_only=False, simulated=True), counts)
         dest = root/f'{source}.csv'
         call('--export', db, i, 'solutions', dest)
         with dest.open() as f:

@@ -136,7 +136,7 @@ pub fn cli(a: [str]) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Std
         std.sys.Stdio.write_out("--rune-list RUNE_DB\n--rune-verify RUNE_DB ID\n--rune-export RUNE_DB ID epochs|events FILE\n--rune-import RUNE_DB ID BLOOD_DB\n")?
         std.sys.Stdio.write_out("--ui [DB]\n--compare DB ID[,ID...] OUTPUT.html|.csv|.json|.svg|- [--gps] [--baseline ID] [--start TIME] [--end TIME] [--truth CSV | --ecef X,Y,Z] [--prn N] [--locks cm|both|cl] [--metric NAME] [--zh]\n--recompute-report DB INPUT.html OUTPUT.html [TRAJECTORY.csv]\n")?
         std.sys.Stdio.write_out("--export DB ID observations|solutions|frames|events|symbols|acquisition|jsonl FILE\n")?
-        std.sys.Stdio.write_out("GNSScope Blood\n--scan | --preset | --receive | --jsonl  L1CA|L1C|L2C|L5|B1I  FILE [--layout iq8|iq16|real8|real16|ls4] [--rate Hz] [--if Hz] [--prns 1,2] [--serial]\n--queue | --run DB SIGNAL FILE [OPTIONS]\n--jobs | --batch DB\n--first | --cancel | --verify DB ID\n--replay DB ID [SAMPLE]\n")?
+        std.sys.Stdio.write_out("GNSScope Blood\n--scan | --preset | --receive | --summary | --jsonl  L1CA|L1C|L2C|L5|B1I  FILE [--layout iq8|iq16|real8|real16|ls4] [--rate Hz] [--if Hz] [--prns 1,2] [--serial]\n--queue | --run DB SIGNAL FILE [OPTIONS]\n--jobs | --batch DB\n--first | --cancel | --verify DB ID\n--replay DB ID [SAMPLE]\n")?
         std.sys.Stdio.write_out("Search: --width Hz --step Hz --dwell-ms N --threshold R --budget N --cold-ms N --retry-ms N\n")?
         std.sys.Stdio.write_out("L1 C/A: [--week N | --date YYYY-MM-DD] [--nav FILE] [--discover-nav] [--env-nav] [--position LAT,LON,H] [--resolve-ms]\n")?
         return
@@ -151,19 +151,36 @@ pub fn cli(a: [str]) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Std
             }
         },
         "--preset" => { c.recording_time = .None; std.sys.Stdio.write_out(std.json.encode(c))? },
-        "--receive" | "--jsonl" => receive(c,a[0] == "--jsonl")?,
+        "--receive" | "--jsonl" | "--summary" => receive(c,a[0])?,
         _ => fail .Invalid("Unknown action. See --help"),
     }
 }
 
-priv fn receive(c: receiver.Config, json: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } fails { receiver.Error, std.sys.IoError } {
+@derive(std.Json)
+priv struct Totals {
+    samples: u64 = 0, epochs: u64 = 0, scans: u64 = 0, frames: u64 = 0, symbols: u64 = 0,
+    fixes: u64 = 0, first_fix_sample: Option<u64> = .None, ranges: u64 = 0, used: u64 = 0,
+    policy: navigation.Policy, research_only: bool, simulated: bool,
+}
+
+priv fn receive(c: receiver.Config, mode: str) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } fails { receiver.Error, std.sys.IoError } {
     let stream = receiver.Stream.new(c,std.os.env("GNSSCOPE_RINEX_NAV") ?? "")?
     let fd = c.open_input()?
     defer receiver.close_input(move fd)
     let cancel = std.sync.Atomic.new(false)
+    let counts = Totals { policy: c.policy, research_only: c.policy != .Strict, simulated: c.example.is_some() }
     while stream.sample < stream.total {
         let .Some(e) = stream.advance(fd,cancel)? else { continue }
-        if json { std.sys.Stdio.write_out("${std.json.encode(e)}\n")?; continue }
+        if mode == "--summary" {
+            counts.samples = e.sample; counts.epochs += 1; counts.scans += e.peaks.len()
+            counts.frames += e.frames.len(); counts.symbols += e.symbols.len(); counts.ranges += e.ranges
+            if e.candidates.choice() is .Some(f) {
+                counts.fixes += 1; counts.used += f.count
+                if counts.first_fix_sample.is_none() { counts.first_fix_sample = .Some(e.sample) }
+            }
+            continue
+        }
+        if mode == "--jsonl" { std.sys.Stdio.write_out("${std.json.encode(e)}\n")?; continue }
         let text = "${e.sample} ${e.locks} locked ${e.decoded} decoded ${e.ranges} qualified"
         if e.candidates.choice() is .Some(f) {
             text = "$text ${f.count} used ${f.llh.lat/navigation.DEG} ${f.llh.lon/navigation.DEG} ${f.llh.height} m RMS ${f.rms}"
@@ -175,4 +192,5 @@ priv fn receive(c: receiver.Config, json: bool) needs { std.sys.Fs, std.sys.Env,
         }
         std.sys.Stdio.write_out("$text\n")?
     }
+    if mode == "--summary" { std.sys.Stdio.write_out("${std.json.encode(counts)}\n")? }
 }
