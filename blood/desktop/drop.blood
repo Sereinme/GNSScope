@@ -1,0 +1,60 @@
+namespace gnsscope
+
+pub extern service DropHost {
+    fn poll(mode: u64, mut bytes: [u8]) -> u64 = "gnsscope_drop_poll"
+}
+
+// An input is one to three NUL-terminated paths. Keep newlines in POSIX names
+// and reject malformed UTF-8 rather than opening a similarly named file.
+priv fn drop_paths(bytes: [u8]) -> Vec<str> {
+    let paths: Vec<str> = []
+    let start = 0u64
+    for i in 0..bytes.len {
+        if bytes[i] != 0 { continue }
+        if i == start || i-start > 8192 || paths.len() == 3 { return [] }
+        paths.push(std.text.from_utf8_slice(bytes[start..i]) catch { _ => return [] })
+        start = i+1
+    }
+    if start != bytes.len { return [] }
+    move paths
+}
+
+pub fn Desk.drop_io(mut s: Desk, mut buf: [u8]) -> bool needs { DropHost } {
+    let enabled = s.panel == .Closed
+    let mode = (if enabled { 1u64 } else { 0u64 }) + (if s.settings { 4u64 } else { 0u64 })
+    let n = DropHost.poll(mode,mut buf)
+    let hover = enabled && n == 1
+    let changed = hover != s.dragging
+    s.dragging = hover
+    if !enabled || n < 2 { return changed }
+    let paths = if n-2 <= buf.len { drop_paths(buf[0..n-2]) } else { [] }
+    if paths.is_empty() { s.error = s.t("Cannot read the dropped paths.","无法读取拖入的文件路径。") }
+    else { s.choose_files(paths) }
+    true
+}
+
+pub fn detach_drop() needs { DropHost } {
+    let out: [u8; 1] = [0u8]
+    let _ = DropHost.poll(2,mut out)
+}
+
+pub fn drop_overlay(mut v: ui.View<Msg>, k: Ink) {
+    let shade = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(k.base.with_alpha(0.74)) })
+    v.col("drop",ui.Box { h: .Fill, align: .Center, justify: .Center, style: shade }) { mut v =>
+        let shape = box_style(mut v,k.panel,k.accent,14.0)
+        v.col("target",ui.Box { style: shape, w: fixed(408.0), pad: ui.Insets.all(28.0), gap: 12.0, align: .Center }) { mut v =>
+            logo(mut v,k,50.0)
+            label(mut v,k.t("Drop to open a new draft","松开以新建分析草稿"),k.text,18.0,ui.FACE_SEMIBOLD)
+            label(mut v,k.t("IQ or LabSat 4 recording with its INI file","IQ 文件或 LabSat 4 录制文件及同名 INI"),k.muted,13.0)
+        }
+        v.describe_live_polite()
+    }
+}
+
+test "file drag payloads are strict bounded UTF-8 with no line splitting" {
+    let pair: [u8; 9] = [47,0xe6,0x98,0x9f,0,47,10,98,0]
+    assert drop_paths(pair) == ["/星","/\nb"]
+    assert drop_paths(pair[0..8]).is_empty()
+    assert drop_paths([0u8]).is_empty() && drop_paths([255u8,0]).is_empty()
+    assert drop_paths([97u8,0,98,0,99,0,100,0]).is_empty()
+}

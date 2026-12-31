@@ -179,7 +179,9 @@ pub fn draft_view(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
             if s.input.request.is_some() {
                 cell(mut v,"pending",k.t("Checking the recording…","正在检查录制文件…"),.Fill,k.accent,13.0)
             } else if d.read("file").is_empty() {
-                cell(mut v,"details",k.t("Select an IQ or LabSat 4 recording","选择 IQ 或 LabSat 4 录制文件"),.Fill,k.muted,13.0)
+                let hint = if std.os.target() is .MacOs { k.t("Drop a recording or press ⌘O","拖入录制文件或按 ⌘O 选择") }
+                    else { k.t("Choose a recording with Ctrl+O","按 Ctrl+O 选择录制文件") }
+                cell(mut v,"details",hint,.Fill,k.muted,13.0)
             } else if !d.warning.is_empty() || rate <= 0.0 {
                 cell(mut v,"warning",d.warning,.Fill,k.amber,12.0)
             } else {

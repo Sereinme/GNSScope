@@ -76,7 +76,7 @@ def exercise(binary, root, frames, threads, recording=None):
     images = set()
     for i, page in enumerate(('overview', 'signal', 'acquisition', 'surface', 'tracking', 'single', 'navigation',
                               'observations', 'position', 'compare', 'split', 'events', 'input', 'export', 'settings', 'commands',
-                              'experiment', 'picker', 'waterfall', 'clock', 'examples')):
+                              'experiment', 'picker', 'waterfall', 'clock', 'examples', 'drop')):
         out = root / (page + '.png')
         w, h = (1568, 900) if i % 2 == 0 else (540, 520)
         if page == 'settings':
@@ -88,7 +88,7 @@ def exercise(binary, root, frames, threads, recording=None):
             call('render', out, run, 'input', fail=True)
             require(out.read_bytes() == raw, 'image replaced')
         images.add(hashlib.sha256(raw).digest())
-    require(len(images) == 21, 'duplicate pages')
+    require(len(images) == 22, 'duplicate pages')
     with sqlite3.connect(db) as conn:
         require(conn.execute('select value from preferences where name=?', ('workbench.v1',)).fetchone()[0] == value,
                 'UI probe mutated settings')

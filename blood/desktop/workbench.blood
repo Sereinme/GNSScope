@@ -40,13 +40,15 @@ pub fn workbench(mut v: ui.View<Msg>, s: Desk, k: Ink) {
             footer(mut v,s,k,width)
         }
         if s.panel != .Closed { popup(mut v,s,k,width) }
+        else if s.dragging { drop_overlay(mut v,k) }
     }
     shortcuts(mut v,s)
 }
 
 priv fn header(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
     let style = paint(mut v,k.bar)
-    v.row("bar",ui.Box { h: fixed(50.0), align: .Center, gap: 6.0, pad: ui.Insets.xy(12.0,0.0), style }) { mut v =>
+    let inset = if std.os.target() is .MacOs { 84.0f32 } else { 12.0f32 }
+    v.row("bar",ui.Box { h: fixed(50.0), align: .Center, gap: 6.0, pad: ui.Insets { left: inset, right: 12.0 }, style }) { mut v =>
         logo(mut v,k,26.0)
         if width >= 720.0 { label(mut v,"GNSScope",k.text,16.0,ui.FACE_SEMIBOLD) }
         let show: Msg = if width < 860.0 { .Show(.Library) } else { .Left }
@@ -61,11 +63,11 @@ priv fn header(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
             label(mut v,"#${r.id}",k.accent,12.0,ui.FACE_MEDIUM)
             cell(mut v,"file",s.title(r),.Fill,k.text,13.0,ui.FACE_MEDIUM)
             if r.summary.history is .Some(h) {
-                if h.version == 1 { label(mut v,k.t("V01 · no payload checksums","V01 · 无载荷校验和"),k.amber,11.5) }
+                if h.version == 1 { label(mut v,if width < 850.0 { "V01" } else { k.t("V01 · no payload checksums","V01 · 无载荷校验和") },k.amber,11.5) }
             }
             if r.simulated() { label(mut v,k.t("Simulated","仿真"),k.amber,11.5) }
             if width > 980.0 { label(mut v,r.config.family.id(),k.muted,12.0,ui.FACE_MEDIUM) }
-            if r.config.policy != .Strict { label(mut v,k.t("Research only","仅限研究"),k.amber,12.0,ui.FACE_SEMIBOLD) }
+            if r.config.policy != .Strict { label(mut v,if width < 720.0 { k.t("Research","研究") } else { k.t("Research only","仅限研究") },k.amber,12.0,ui.FACE_SEMIBOLD) }
             if width > 900.0 {
                 button(mut v,k,"split",k.t("Split","分屏"),.Split,chosen(s.analysis.location.split))
                 button(mut v,k,"focus",k.t("Focus","专注"),.Focus,chosen(s.focus))
@@ -129,6 +131,8 @@ priv fn shortcuts(mut v: ui.View<Msg>, s: Desk) {
     let mod = ui.Mods { cmd: std.os.target() is .MacOs, ctrl: !(std.os.target() is .MacOs) }
     v.key(.Char { ch: 107 },mod,.Show(.Commands)); v.key(.Char { ch: 110 },mod,.New)
     v.key(.Char { ch: 44 },mod,.Settings); v.key(.Char { ch: 102 },mod,.Show(.Library))
+    v.key(.Char { ch: 111 },mod,.Pick("file"))
+    v.key(.Char { ch: 118 },ui.Mods { cmd: mod.cmd, ctrl: mod.ctrl, shift: true },.PasteFiles)
     if s.editing || s.analysis.length() == 0 { return }
     v.key(.Char { ch: 101 },mod,.Export(.Observations)); v.key(.Char { ch: 92 },mod,.Split)
     v.key(.Char { ch: 91 },mod,.Back); v.key(.Char { ch: 93 },mod,.Forward)

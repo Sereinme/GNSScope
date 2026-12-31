@@ -2,6 +2,16 @@ Package {
     name: "gnsscope"
     entry: "gnsscope.main"
     version: "0.8.9-blood.1"
+    ffi: .Some { value: Ffi {
+        symbols: ["gnsscope_drop_poll"]
+        macos: Link {
+            c_sources: ["native/drop_mac.m"]
+            c_flags: ["-fobjc-arc"]
+            frameworks: ["AppKit"]
+        }
+        linux: Link { c_sources: ["native/drop_none.c"] }
+        windows: Link { c_sources: ["native/drop_none.c"] }
+    } }
     deps: [
         Dep { name: "radio" }
         Dep { name: "navigation" }

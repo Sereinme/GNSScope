@@ -147,7 +147,11 @@ priv fn pane_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side: 
                 }
                 sky_view(mut v,k,e,p,run.config.family,214.0,203.0)
             }
-        } else { traces(mut v,k,s.analysis,run,side,.Strength,w,164.0) }
+        } else {
+            let extra = (if !k.zh && width < 770.0 { 32.0f32 } else { 0.0f32 }) + (if s.analysis.location.split { 27.0f32 } else { 0.0f32 })
+            let h = (v.height()-362.0-extra).clamp(98.0,164.0)
+            traces(mut v,k,s.analysis,run,side,.Strength,w,h)
+        }
         heading(mut v,k,k.t("Satellites","卫星状态"),"${run.config.family.id()}   ·   ${fmt(e.sample.to_f64()/s.rate(),3)} s")
         v.col("satellites",ui.Box {}) { mut v => satellites(mut v,k,e,run,p,side,w) }
         line(mut v,k,"solution-rule")

@@ -52,6 +52,7 @@ priv fn render(mut s: Desk, args: [str]) needs { ui.WindowHost, std.sys.Fs } fai
         if !found {
             match requested {
                 "input" => s.editing = true, "events" => s.analysis.location.log = true,
+                "drop" => s.dragging = true,
                 "clock" => {
                     if s.index(s.selected) is .Some(i) { s.draft = Draft.new(s.runs[i].config) }
                     s.draft.section = .Position; s.editing = true
@@ -112,9 +113,11 @@ priv fn render(mut s: Desk, args: [str]) needs { ui.WindowHost, std.sys.Fs } fai
     if handle == 0 || ui.WindowHost.screenshot(handle,args[2]) != 1 { fail .Archive("Cannot capture the native window") }
 }
 
-priv fn run_ui(mut s: Desk) needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.tasks.Tasks, std.sys.Clock } fails { receiver.Error } {
+priv fn run_ui(mut s: Desk) needs { ui.WindowHost, ui.desktop.Host, DropHost, std.sys.Fs, std.sys.Env, std.tasks.Tasks, std.sys.Clock } fails { receiver.Error } {
     let runner = ui.app.Runner.open<Window,Msg>()
     defer runner.close()
+    defer detach_drop()
+    let paths: [u8; 24579] = [0u8; 24579]
     let queue = std.sync.Channel.new<library.Run>(1)
     let notices = std.sync.Channel.new<library.Update>(8)
     let tasks = std.sync.Channel.new<ExportRequest>(1)
@@ -146,6 +149,7 @@ priv fn run_ui(mut s: Desk) needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, 
             }
             if quit { effects.quit() }
         }) {
+            if s.drop_io(mut paths) { runner.invalidate(.Main) }
             if s.spectrum_io(requests,replies) { runner.invalidate(.Main) }
             if s.input_io(reads,results) {
                 s.next_job(queue,control) catch { e => s.error = library.explain(e) }
@@ -172,7 +176,7 @@ pub fn Desk.stop_workers(mut s: Desk) needs { std.sys.Fs } fails { receiver.Erro
     s.persist()?
 }
 
-pub fn desktop(args: [str]) needs { ui.WindowHost, ui.desktop.Host, std.sys.Env, std.sys.Clock, std.sys.Fs, std.tasks.Tasks, std.sys.Stdio }
+pub fn desktop(args: [str]) needs { ui.WindowHost, ui.desktop.Host, DropHost, std.sys.Env, std.sys.Clock, std.sys.Fs, std.tasks.Tasks, std.sys.Stdio }
     fails { receiver.Error } {
     let offline = !args.is_empty() && args[0] is "--render" | "--probe-ui"
     if !args.is_empty() && args[0] == "--probe-history" {

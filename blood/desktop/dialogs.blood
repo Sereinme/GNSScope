@@ -1,8 +1,18 @@
 namespace gnsscope
 
+priv fn preference_switch(mut v: ui.View<Msg>, k: Ink, id: str, title: str, on: bool, move msg: Msg) {
+    v.row(id,ui.Box { h: fixed(28.0), align: .Center, gap: 8.0 }) { mut v =>
+        cell(mut v,"caption",title,.Fill,k.text,13.0)
+        button(mut v,k,"toggle",if on { k.t("On","开启") } else { k.t("Off","关闭") },move msg,if on { .Selected } else { .Normal },fixed(90.0),26.0)
+        v.describe_switch(on)
+    }
+}
+
 pub fn settings_view(mut v: ui.View<Msg>, s: Desk, k: Ink) {
     let style = paint(mut v,k.base)
-    v.scroll("prefs",ui.Box { h: .Fill, style, gap: 14.0, pad: ui.Insets.all(24.0) }) { mut v =>
+    let pad = ui.Insets.all(24.0)
+    if std.os.target() is .MacOs { pad.top = 36.0 }
+    v.scroll("prefs",ui.Box { h: .Fill, style, gap: 14.0, pad }) { mut v =>
         v.row("heading",ui.Box { h: fixed(48.0), align: .Center, gap: 12.0 }) { mut v =>
             logo(mut v,k,36.0)
             label(mut v,"GNSScope",k.text,21.0,ui.FACE_SEMIBOLD)
@@ -36,8 +46,8 @@ pub fn settings_view(mut v: ui.View<Msg>, s: Desk, k: Ink) {
                 v.describe_label("${k.t("Accent","强调色")} ${j+1}")
             }
         }
-        v.toggle_on("resume",k.t("Reopen the last analysis","启动时恢复上次分析"),s.prefs.resume) { _ => .Restore }
-        v.toggle_on("motion",k.t("Reduce motion","减弱动态效果"),s.prefs.reduced) { _ => .Motion }
+        preference_switch(mut v,k,"resume",k.t("Reopen the last analysis","启动时恢复上次分析"),s.prefs.resume,.Restore)
+        preference_switch(mut v,k,"motion",k.t("Reduce motion","减弱动态效果"),s.prefs.reduced,.Motion)
         line(mut v,k,"bottom")
         label(mut v,k.t("Local task library","本地任务库"),k.muted,12.0,ui.FACE_MEDIUM)
         label(mut v,s.store.path,k.faint,11.5)
