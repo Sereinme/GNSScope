@@ -8,7 +8,7 @@ priv fn turn(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
         let before = state.panel
         let action = state.resolve_palette(move msg)
         state.apply(move action) catch { e => state.error = library.explain(e) }
-        panel_focus(mut cmds,before,state.panel)
+        panel_focus(mut cmds,before,state.panel,state.change)
     })
     if !ok { fail .Archive("Unexpected native window exit") }
     s.offscreen_spectra()?
@@ -97,9 +97,33 @@ priv fn probe_docks(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
     if s.focus || s.prefs.left || s.prefs.right { fail .Archive("Sidebar toggle shortcuts") }
     s.prefs.left_width = initial.left; s.prefs.right_width = initial.right
     s.apply(.LoadLayout(0))?
-    if !s.prefs.left || !s.prefs.right || s.prefs.widths() != changed || s.analysis.location != before {
+    if !s.focus || !s.prefs.left || !s.prefs.right || s.prefs.widths() != changed || s.analysis.location != before {
         fail .Archive("Layout did not restore both widths at the same epoch")
     }
+    s.apply(.Focus)?
+    let dialog = ui.Id.root().child("root").child("modal").child("dialog")
+    let content = dialog.child("contents")
+    let first = content.child("layout-0")
+    s.apply(.Show(.Presets))?; runner.invalidate(.Main); turn(mut runner,mut s)?; turn(mut runner,mut s)?
+    let handle = runner.window_handle(.Main)
+    hit_control(mut runner,mut s,content,"title")?
+    post(handle,ui.engine.EV_TEXT,0,0x5341)?; turn(mut runner,mut s)?; turn(mut runner,mut s)?
+    hit_control(mut runner,mut s,first,"rename")?
+    keypress(mut runner,mut s,97,true)?
+    for c in [0x5de6i64,0x53f3,0x680f] { post(handle,ui.engine.EV_TEXT,0,c)? }
+    turn(mut runner,mut s)?; turn(mut runner,mut s)?
+    keypress(mut runner,mut s,ui.engine.HOST_KEY_ENTER.to_i64())?
+    if s.panel != .Presets || s.entry != "十" || s.prefs.layouts[0].title != "左右栏" { fail .Archive("Layout rename changed the new item name") }
+    hit_control(mut runner,mut s,first,"update")?
+    hit_control(mut runner,mut s,dialog.child("options"),"confirm")?
+    if s.prefs.layouts[0].focus == .Some(true) || s.prefs.layouts[0].widths != .Some(changed) { fail .Archive("Layout did not update") }
+    hit_control(mut runner,mut s,first,"delete")?
+    keypress(mut runner,mut s,ui.engine.HOST_KEY_ESCAPE.to_i64())?
+    if s.panel != .Presets || s.prefs.layouts.len() != 1 { fail .Archive("Escape removed a layout") }
+    hit_control(mut runner,mut s,first,"delete")?
+    hit_control(mut runner,mut s,dialog.child("options"),"confirm")?
+    if !s.prefs.layouts.is_empty() || s.entry != "十" || s.analysis.location != before { fail .Archive("Layout removal changed replay") }
+    keypress(mut runner,mut s,ui.engine.HOST_KEY_ESCAPE.to_i64())?
     s.prefs = Preferences {}; s.analysis.back.clear(); s.analysis.ahead.clear()
     runner.invalidate(.Main); turn(mut runner,mut s)?; turn(mut runner,mut s)?
 }

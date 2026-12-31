@@ -142,7 +142,7 @@ pub fn Desk.palette(s: Desk) -> Palette {
     p.offer("Runs and projects","任务与项目","${mod}F",.Show(.Library),"history search 任务库 历史 搜索 运行记录")
     p.offer("Built-in examples","内置示例","",.Show(.Examples),"demo 演示 模拟 仿真")
     p.offer("Import Rune history","导入 Rune 历史任务","",.Show(.History),"browse 浏览")
-    p.offer("Presets and layouts","预设与布局","",.Show(.Presets),"save workspace restore 保存工作区布局 恢复个人布局 参数配置")
+    p.offer("Presets and layouts","预设与布局","",.Show(.Presets),"save workspace restore rename update 保存工作区布局 工作区预设 恢复个人布局 参数配置 改名 更新")
     p.offer("Settings","设置","${mod},",.Settings,"preferences theme language 主题 外观 语言")
     if s.analysis.length() > 0 {
         let side = s.analysis.location.side
@@ -219,11 +219,16 @@ pub fn Analysis.match_event(mut a: Analysis, row: EventRow, kind: Option<Inciden
     a.location.event_kind = if kind.is_none() { .Some(.Loss) } else { .None }; a.location.incident = kind
 }
 
-pub fn panel_focus(mut cmds: ui.Cmds<Msg>, before: Panel, next: Panel) {
+pub fn panel_focus(mut cmds: ui.Cmds<Msg>, before: Panel, next: Panel, change: Option<SavedChange>) {
     if before == next { return }
     let root = ui.Id.root().child("root")
     let dialog = root.child("modal").child("dialog")
     if next == .Commands { cmds.focus(dialog.child("command")) }
+    else if next == .Manage {
+        if change is .Some(c) && c.action == .Rename { cmds.focus(dialog.child("rename")) }
+        else { cmds.focus(dialog.child("options").child("cancel")) }
+    }
+    else if next == .Presets { cmds.focus(dialog.child("contents").child("title")) }
     else if next == .Axis { cmds.focus(dialog.child("bounds").child("low").child("min")) }
     else if next == .Notes { cmds.focus(dialog.child("note")) }
     else if next == .Library { cmds.focus(dialog.child("picker").child("library").child("query")) }

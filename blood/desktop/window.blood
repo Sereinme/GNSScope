@@ -222,7 +222,7 @@ priv fn run_ui(mut s: Desk) needs { ui.WindowHost, ui.desktop.Host, DropHost, st
             let quit = dispatch(mut state,move action,queue,notices,control,tasks,receipts,cancel) catch {
                 e => { state.error = library.explain(e); state.analysis.playing = false; false },
             }
-            panel_focus(mut effects,before,state.panel)
+            panel_focus(mut effects,before,state.panel,state.change)
             if quit { effects.quit() }
         }) {
             attach_drop(runner.window_handle(.Main),mut attached)

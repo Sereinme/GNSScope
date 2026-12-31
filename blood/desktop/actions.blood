@@ -8,6 +8,7 @@ pub enum Msg {
     Invoke(u64), CommandStep(i64), Reading(u64,u64,Option<Chart>), OpenLog, ShowPdop, LogMatch(EventRow,Option<Incident>),
     Record(i64), Favorite(i64), Hide(i64), Entry(str), Note(str), Group(str), SaveInfo, Annotation(NoteAction),
     SavePreset, LoadPreset(u64), PresetFile(PresetAction), SaveLayout, LoadLayout(u64), Export(library.Table), Reveal,
+    Manage(SavedItem,Revision), ConfirmSaved(SavedItem,Revision), KeepSaved,
     Page(u64,Page), Satellite(u64,u64), Side(u64), CloseSide(u64), Split, CompareSatellite, Back, Forward, Seek(u64), Step(i64),
     ControlStep(bool), UseControl(u64),
     SortSatellites(u64,SatColumn), ScrollSatellites(u64,f32,u64),
@@ -251,7 +252,7 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
         .Show(p) => {
             if p == .Figure { s.open_figure()?; return }
             if p != .Controls { s.controls = ControlPicker {} }
-            s.panel = p; s.entry = ""; s.command = ""; s.command_row = 0
+            s.panel = p; s.entry = ""; s.command = ""; s.command_row = 0; s.change = .None
             if p == .Notes { s.prepare_note() } else { s.notes = NoteEditor {} }
             if p == .Presets { s.preset_token += 1 }
             if p == .Compare && s.experiment.selection.ids.is_empty() && s.analysis.file.phase == .Complete { s.experiment.toggle(s.selected)? }
@@ -278,13 +279,10 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
             s.persist()?; s.panel = .Closed
         },
         .Annotation(action) => s.note_action(action)?,
-        .SavePreset => {
-            if !valid_title(s.entry) { fail .Invalid(s.t("Enter a single-line name of 1–80 characters.","请输入 1 至 80 个字符的单行名称。")) }
-            let config = if s.editing { s.draft.config()? } else { s.saved.config()? }
-            config.recording_time = .None
-            s.prefs.presets.push(library.Preset { title: s.entry.trim(), config: move config })
-            s.persist()?; s.entry = ""
-        },
+        .SavePreset => s.save_item(false)?,
+        .Manage(item,action) => s.manage(item,action)?,
+        .ConfirmSaved(item,action) => s.confirm_saved(item,action)?,
+        .KeepSaved => if s.panel == .Manage { s.close_change() },
         .LoadPreset(i) => if i < s.prefs.presets.len() {
             let c = s.prefs.presets[i].config.clone()
             let path = s.draft.read("file")
@@ -292,7 +290,7 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
             let draft = Draft.new(c); draft.preset = c.example.is_none()
             s.replace_draft(move draft)
         },
-        .SaveLayout => s.save_layout()?,
+        .SaveLayout => s.save_item(true)?,
         .LoadLayout(i) => s.load_layout(i)?,
         .Page(i,page) => s.navigate(i,page)?,
         .Satellite(i,prn) => s.analysis.choose(i,prn),

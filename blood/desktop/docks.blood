@@ -80,12 +80,11 @@ pub fn divider_cursor(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk, mut pr
     }
 }
 
-pub fn Desk.save_layout(mut s: Desk) needs { std.sys.Fs } fails { receiver.Error } {
-    if !valid_title(s.entry) { fail .Invalid(s.t("Enter a single-line name of 1–80 characters.","请输入 1 至 80 个字符的单行名称。")) }
+pub fn Desk.current_layout(s: Desk, title: str) -> Layout {
     let l = s.analysis.location
-    s.prefs.layouts.push(Layout { title: s.entry.trim(), panes: l.panes, split: l.split, runs: s.prefs.left,
-        inspector: s.prefs.right, widths: .Some(s.prefs.widths()), side: .Some(l.side), source: .Some(s.selected) })
-    s.persist()?; s.entry = ""
+    Layout { title: title.clone(), panes: l.panes, split: l.split, runs: s.prefs.left,
+        inspector: s.prefs.right, widths: .Some(s.prefs.widths()), side: .Some(l.side),
+        focus: if s.focus { .Some(true) } else { .None }, source: if s.selected > 0 { .Some(s.selected) } else { .None } }
 }
 
 pub fn Pane.for_run(saved: Pane) -> Pane {
@@ -97,17 +96,36 @@ pub fn Pane.for_run(saved: Pane) -> Pane {
 
 pub fn Desk.load_layout(mut s: Desk, i: u64) needs { std.sys.Fs } fails { receiver.Error } {
     if i >= s.prefs.layouts.len() { return }
-    let layout = s.prefs.layouts[i]
+    let layout = s.prefs.layouts[i].clone()
     let panes = layout.panes
+    for p in [panes.left,panes.right] {
+        if !p.valid() { fail .Archive(s.t("Cannot read the saved layout.","此布局的数据无效。")) }
+    }
     if layout.source != .Some(s.selected) { panes.left = panes.left.for_run(); panes.right = panes.right.for_run() }
-    s.analysis.remember(); s.analysis.location.panes = panes
+    let previous = s.analysis.location
+    let prefs = s.prefs.clone()
+    let scans = std.mem.replace(mut s.analysis.scans,[])
+    s.analysis.location.panes = panes; s.analysis.location.log = false
     s.analysis.location.side = if layout.split && layout.side == .Some(1) { 1 } else { 0 }
     s.analysis.location.split = layout.split; s.prefs.left = layout.runs; s.prefs.right = layout.inspector
     if layout.widths is .Some(w) {
         s.prefs.left_width = w.left.clamp(196.0,360.0); s.prefs.right_width = w.right.clamp(220.0,400.0)
     }
-    s.focus = false; s.analysis.hover = .None; s.panel = .Closed
-    let at = s.analysis.location.epoch; s.analysis.seek(at)?
+    // Stage acquisition scans and the checkpoint together. Only publish the
+    // new history entry after the archive and the preferences write succeed.
+    s.commit_layout() catch { e => {
+        s.prefs = move prefs; s.analysis.location = previous; s.analysis.scans = move scans
+        fail move e
+    } }
+    let current = s.analysis.location
+    s.analysis.location = previous; s.analysis.remember(); s.analysis.location = current
+    if s.analysis.length() != 0 { s.editing = false }
+    s.focus = layout.focus ?? false; s.analysis.hover = .None; s.panel = .Closed
+}
+
+priv fn Desk.commit_layout(mut s: Desk) needs { std.sys.Fs } fails { receiver.Error } {
+    let at = s.analysis.location.epoch
+    s.analysis.seek(at)?
     s.persist()?
 }
 

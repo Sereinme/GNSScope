@@ -54,6 +54,7 @@ pub struct Checkpoint { id: i64, location: Location }
 @derive(Eq, std.Json)
 pub struct Layout {
     title: str, panes: Panes, split: bool, runs: bool, inspector: bool,
+    @std.Json(omit_empty) focus: Option<bool> = .None,
     @std.Json(omit_empty) widths: Option<Widths> = .None,
     @std.Json(omit_empty) side: Option<u64> = .None,
     @std.Json(omit_empty) source: Option<i64> = .None,
@@ -74,13 +75,17 @@ pub fn Preferences.record(p: Preferences, id: i64) -> Option<u64> {
     .None
 }
 
+pub fn Pane.valid(p: Pane) -> bool {
+    p.prn <= 63 && p.frequency_zoom > 0 && p.frequency_zoom <= 1024 && p.frequency_bin < 1024
+}
+
 pub fn Preferences.restore(p: Preferences, id: i64, last: u64) -> Location {
     for item in p.checkpoints {
         if item.id != id { continue }
         let l = item.location
         if l.epoch > last || l.side > 1 || l.zoom == 0 || l.zoom > 4096 || (!l.split && l.side > 0) { break }
         for pane in [l.panes.left,l.panes.right] {
-            if pane.prn > 63 || pane.frequency_zoom == 0 || pane.frequency_zoom > 1024 || pane.frequency_bin >= 1024 { return Location { epoch: last } }
+            if !pane.valid() { return Location { epoch: last } }
         }
         if (l.pin ?? 0) > last || (l.reference ?? 0) > last || (l.pin_prn ?? 0) > 63 { break }
         if l.pin.is_none() { l.pin_prn = .None }
@@ -90,7 +95,7 @@ pub fn Preferences.restore(p: Preferences, id: i64, last: u64) -> Location {
 }
 
 @derive(Copy, Eq)
-pub enum Panel { Closed, Commands, Export, Figure, Record, Presets, Settings, ConfirmCancel, ClearDraft, Library, Config, Compare, Controls, Axis, Notes, History, Examples, Exit, Delete }
+pub enum Panel { Closed, Commands, Export, Figure, Record, Presets, Manage, Settings, ConfirmCancel, ClearDraft, Library, Config, Compare, Controls, Axis, Notes, History, Examples, Exit, Delete }
 
 @derive(Copy, Eq)
 pub enum Filter { All, Complete, Active, Failed, Starred, Hidden }
@@ -231,6 +236,7 @@ pub struct Desk {
     auto_start: bool = true, draft: Draft, editing: bool = true, drafts: Vec<Draft> = [],
     analysis: Analysis = Analysis {}, saved: Draft = Draft {},
     input: Inspection = Inspection {}, dragging: bool = false, preset_token: u64 = 0,
+    change: Option<SavedChange> = .None,
     panel: Panel = .Closed, settings: bool = false, focus: bool = false, config_open: bool = false,
     folds: [Option<bool>; 7] = [.None; 7],
     resizing: Option<Resize> = .None,

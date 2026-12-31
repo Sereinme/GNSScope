@@ -75,6 +75,8 @@ def exercise(binary, root, frames, threads, recording=None):
         require(loc['pin'] == 1 and loc['pin_prn'] == 4 and loc['epoch'] == 2 and loc['split'] and loc['side'] == 1, 'workspace')
         require(loc.get('timeline') == 'Strength' and prefs.get('hide_events'), 'timeline preferences')
         layout = prefs['layouts'][0]
+        require(len(prefs['layouts']) == 1 and layout['title'] == '接收机布局' and
+                [item['title'] for item in prefs['presets']] == ['接收机参数'], 'saved item edits')
         require(layout['widths'] == dict(left=303, right=346) and layout['side'] == 1 and layout['source'] == 4 and
                 layout['panes'] == loc['panes'] and (prefs['left_width'], prefs['right_width']) == (303, 346), 'sidebar persistence')
         require(prefs['info'][0]['id'] == 4 and prefs['info'][0]['notes'] ==

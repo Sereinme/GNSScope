@@ -105,6 +105,7 @@ pub fn probe_jobs(path: str, config: receiver.Config)
         receive.join_ok(); writer.join_ok()
     }
     if move failure is .Some(e) { fail move e }
+    probe_saved_items(mut s)?
     let restored = Desk.new(store,false)?
     if restored.selected != 4 || restored.analysis.location != s.analysis.location || restored.prefs != s.prefs ||
         restored.analysis.levels != s.analysis.levels || restored.analysis.levels.epochs != restored.analysis.length() ||
@@ -119,6 +120,64 @@ pub fn probe_jobs(path: str, config: receiver.Config)
     probe_spectrum_reader(mut restored)?
     probe_deletion(mut restored)?
     std.sys.Stdio.write_out("${std.json.encode(restored.runs)}\n") catch { _ => fail .Archive("Cannot print results") }
+}
+
+// Simulate write failure using a child of the database *file*. This cannot
+// resolve to a database on any supported host, even as an administrator.
+priv fn probe_saved_items(mut s: Desk) needs { std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let store = s.store.clone()
+    let start = s.analysis.location
+    let original = s.prefs.clone()
+    let durable = store.get("workbench.v1")?
+    s.apply(.Show(.Presets))?; s.apply(.Entry("pending"))?
+    s.store = library.Store { path: "${store.path}/missing.sqlite3" }
+    for request in [Msg.SaveLayout,.SavePreset] {
+        if (try s.apply(request.clone())) is .Ok(_) || s.prefs != original || s.entry != "pending" { fail .Archive("Uncommitted preset retained") }
+    }
+    s.apply(.Manage(.Layout(0),.Rename))?; s.apply(.Group("重命名"))?
+    if (try s.apply(.ConfirmSaved(.Layout(0),.Rename))) is .Ok(_) || s.prefs != original || s.group != "重命名" || s.panel != .Manage {
+        fail .Archive("Layout rename lost edits on failure")
+    }
+    s.apply(.KeepSaved)?
+    s.analysis.location.panes.left.window = .Some(PlotWindow { first: 1, end: 9 })
+    let before = s.analysis.location
+    let back = s.analysis.back.len()
+    if (try s.apply(.LoadLayout(0))) is .Ok(_) || s.analysis.location != before || s.analysis.back.len() != back ||
+        s.prefs != original || s.panel != .Presets || store.get("workbench.v1")? != durable { fail .Archive("Failed restore changed the workspace") }
+    s.store = store.clone()
+    s.apply(.SaveLayout)?
+    s.apply(.Entry("receiver"))?; s.apply(.SavePreset)?
+    s.analysis.location.panes.left.a = .Some(3); s.analysis.location.panes.left.b = .Some(8)
+    s.analysis.location.panes.left.vertical = .Some(Vertical { metric: .Strength, bounds: analysis.Bounds { lo: 24.0, hi: 49.0 } })
+    s.focus = true
+    for key in [SavedItem.Layout(1),.Receiver(0)] {
+        let name = if key is .Layout(_) { "跟踪对照" } else { "接收机参数" }
+        s.apply(.Manage(key,.Update))?; s.apply(.ConfirmSaved(key,.Update))?
+        s.apply(.Manage(key,.Rename))?; s.apply(.Group("bad\nname"))?
+        if (try s.apply(.ConfirmSaved(key,.Rename))) is .Ok(_) { fail .Archive("Bad preset name accepted") }
+        s.apply(.Group(name.clone()))?; s.apply(.ConfirmSaved(key,.Rename))?
+        s.apply(.Manage(key,.Delete))?; s.apply(.KeepSaved)?; s.apply(.ConfirmSaved(key,.Delete))?
+        if key.name(s.prefs) != .Some(name.clone()) { fail .Archive("Cancelled preset deletion changed a row") }
+    }
+    let copy = Desk.new(store,true)?
+    let expected = s.analysis.location.panes.left
+    copy.apply(.Step(1))?; copy.apply(.LoadLayout(1))?
+    if !copy.focus || copy.analysis.location.panes.left != expected || copy.analysis.location.epoch != start.epoch+1 {
+        fail .Archive("Saved layout moved time or lost plot selection")
+    }
+    copy.select(2)?
+    let at = copy.analysis.location.epoch
+    copy.apply(.LoadLayout(1))?
+    if copy.analysis.location.panes.left != expected.for_run() || copy.selected != 2 || copy.analysis.location.epoch != at || !copy.focus {
+        fail .Archive("Cross-run layout inherited measurements")
+    }
+    copy.apply(.LoadPreset(0))?
+    if !copy.editing || !copy.draft.preset || copy.draft.read("file") != s.saved.read("file") { fail .Archive("Receiver preset did not reopen") }
+    s.focus = false; s.analysis.location = start
+    s.apply(.Manage(.Layout(1),.Delete))?; s.apply(.ConfirmSaved(.Layout(0),.Delete))?
+    if s.prefs.layouts.len() != 2 { fail .Archive("A stale confirmation deleted a different layout") }
+    s.apply(.ConfirmSaved(.Layout(1),.Delete))?; s.apply(.Show(.Closed))?
+    if s.prefs.layouts != original.layouts || s.analysis.location != start || s.prefs.presets.len() != 1 { fail .Archive("Preset editing changed unrelated state") }
 }
 
 // Exercise the same asynchronous inspection and controller commit used by

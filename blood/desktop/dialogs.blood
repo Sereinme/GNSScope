@@ -61,7 +61,7 @@ priv fn panel_title(k: Ink, p: Panel) -> str {
     match p {
         .Commands => k.t("Commands","命令"), .Export => k.t("Export data","导出数据"),
         .Figure => k.t("Export figure","导出图表"),
-        .Record => k.t("Manage analysis","管理分析"), .Presets => k.t("Presets","预设"),
+        .Record => k.t("Manage analysis","管理分析"), .Presets | .Manage => k.t("Presets and layouts","预设与布局"),
         .ConfirmCancel => k.t("Cancel analysis?","取消分析？"), .ClearDraft => k.t("Discard this draft?","清空当前草稿？"),
         .Library => k.t("Runs and projects","任务与项目"), .Config => k.t("Inspector","检查器"),
         .Compare => k.t("Experiment comparison","实验对比"), .Notes => k.t("Annotations","注释"),
@@ -80,7 +80,7 @@ pub fn popup(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
     let compact = s.panel == .Figure && v.height() < 590.0
     let max_h = (v.height()-if compact { 24.0f32 } else { 70.0f32 }).min(if s.panel is .Compare | .Figure { 790.0 } else { 620.0 })
     v.col("modal",ui.Box { h: .Fill, style: sheet, align: .Center, justify: .Center }) { mut v =>
-        v.key(.Escape,ui.Mods {},.Show(.Closed))
+        v.key(.Escape,ui.Mods {},if s.panel == .Manage { .KeepSaved } else { .Show(.Closed) })
         let shape = box_style(mut v,k.panel,k.line,13.0)
         let height: ui.Sizing = if s.panel == .Commands { fixed(max_h) } else { .Hug }
         v.col("dialog",ui.Box { w: fixed(w), h: height, max_h, style: shape, gap: 12.0, pad: ui.Insets.all(18.0) }) { mut v =>
@@ -93,6 +93,7 @@ pub fn popup(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
             if s.panel == .Commands { command_list(mut v,s,k,max_h) }
             else if s.panel == .Controls { control_picker(mut v,s,k,max_h) }
             else if s.panel == .Axis { axis_panel(mut v,s,k) }
+            else if s.panel == .Manage { edit_saved(mut v,s,k) }
             else if s.panel == .Notes { annotations(mut v,s,k,max_h) }
             else if s.panel == .Figure {
                 let room = max_h-if s.error.is_empty() { 132.0f32 } else { 165.0f32 }
@@ -196,15 +197,7 @@ priv fn dialog_content(mut v: ui.View<Msg>, s: Desk, k: Ink) {
                 }
             }
             line(mut v,k,"sep")
-            label(mut v,k.t("In this library","本地任务库"),k.muted,12.0,ui.FACE_MEDIUM)
-            v.field("title",k.t("Preset name","预设名称"),s.entry,spec) { move name => .Entry(move name) }
-            button(mut v,k,"store",k.t("Save receiver settings","保存接收机参数"),.SavePreset,.Primary,.Fill)
-            for j in 0..s.prefs.presets.len() {
-                let p = s.prefs.presets[j]
-                button(mut v,k,"cfg-$j","${p.title}   ·   ${signal(p.config.family)}",.LoadPreset(j),.Normal,.Fill)
-            }
-            button(mut v,k,"layout",k.t("Save workspace layout","保存工作区布局"),.SaveLayout,.Normal,.Fill)
-            for j in 0..s.prefs.layouts.len() { button(mut v,k,"layout-$j",s.prefs.layouts[j].title,.LoadLayout(j),.Normal,.Fill) }
+            saved_items(mut v,s,k)
         },
         .Compare => experiment_picker(mut v,s,k),
         .Examples => examples_view(mut v,k),
