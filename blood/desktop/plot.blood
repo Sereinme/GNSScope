@@ -30,7 +30,7 @@ priv fn Polyline.vertex(mut p: Polyline, point: Vertex) {
     p.previous = .Some(point)
 }
 
-priv fn Polyline.flush(mut p: Polyline) {
+pub fn Polyline.flush(mut p: Polyline) {
     if !p.pending { return }
     p.vertex(p.first)
     if p.small.x < p.large.x { p.vertex(p.small); p.vertex(p.large) }

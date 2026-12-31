@@ -1,6 +1,6 @@
 namespace gnsscope
 
-pub fn workbench(mut v: ui.View<Msg>, s: Desk, k: Ink) {
+pub fn workbench(mut v: ui.View<Msg>, s: Desk, k: Ink, mut plots: PlotCache) {
     let width = v.width()
     let root = paint(mut v,k.base)
     let docks = s.docks(width)
@@ -21,7 +21,7 @@ pub fn workbench(mut v: ui.View<Msg>, s: Desk, k: Ink) {
                         if s.editing { draft_view(mut v,s,k,body) }
                         else if s.displayed() is .Some(current) {
                             if s.analysis.length() == 0 { job_empty(mut v,s,k,current) }
-                            else { pages(mut v,s,k,current,body) }
+                            else { pages(mut v,s,k,current,body,mut plots) }
                             if right {
                                 divider(mut v,k,false,width,lw,s.resizing is .Some(d) && !d.left)
                                 inspector(mut v,s,k,current,rw,true)
@@ -30,7 +30,7 @@ pub fn workbench(mut v: ui.View<Msg>, s: Desk, k: Ink) {
                     }
                     if !s.editing && s.analysis.length() > 0 {
                         line(mut v,k,"timeline-rule")
-                        timeline(mut v,s,k,width-lw-(if left { 1.0f32 } else { 0.0f32 }))
+                        timeline(mut v,s,k,width-lw-(if left { 1.0f32 } else { 0.0f32 }),mut plots.rail)
                     }
                 }
             }

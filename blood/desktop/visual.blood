@@ -100,8 +100,21 @@ pub fn logo(mut v: ui.View<Msg>, k: Ink, size: f32) {
     }
 }
 
-pub fn draw(window: Window, s: Desk, mut v: ui.View<Msg>) {
+pub fn draw(window: Window, s: Desk, mut v: ui.View<Msg>, mut plots: PlotCache) {
     let k = colors(s.prefs)
     if window == .Preferences { settings_view(mut v,s,k); return }
-    workbench(mut v,s,k)
+    workbench(mut v,s,k,mut plots)
+    plots.trim()
+}
+
+// Keep the drawing scratch space separate from the read-only workbench
+// snapshot, including when the renderer asks for an extra hit-test pass.
+@inline
+pub fn window_step(mut r: ui.app.Runner<Window,Msg>, mut s: Desk, update: |mut Desk,move Msg,mut ui.Cmds<Msg>| -> ()) -> bool from {}
+    needs { ui.WindowHost } {
+    let plots = std.mem.replace(mut s.plots,PlotCache {})
+    let ok = r.next(mut s,shell,|id,state,mut view| draw(id,state,mut view,mut plots),
+        |mut state,move message,mut commands| update(mut state,move message,mut commands))
+    s.plots = move plots
+    ok
 }

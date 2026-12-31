@@ -162,12 +162,104 @@ pub fn trace_lines(k: Ink, a: Analysis, ax: Axes, side: u64, metric: Chart, rate
     move lines
 }
 
-pub fn traces(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, side: u64, metric: Chart, w: f32, h: f32) {
+// A run is append-only. A fixed [first,end) can be reused across both
+// pointer motion and live updates. The current cursor, markers and readouts
+// are drawn independently from the original marks on every pass.
+@derive(Copy, Eq)
+priv struct PlotKey {
+    run: i64, first: u64, end: u64, rate: f64, metric: Chart, w: f32, h: f32,
+    focus: u64, selected: bool, single: bool, hidden: u64, vertical: Option<analysis.Bounds>,
+    observation: bool, lanes: bool, dark: bool,
+}
+
+priv struct TracePlot {
+    key: PlotKey, axes: Option<Axes> = .None, lines: Vec<Polyline> = [], triangles: u64 = 0,
+}
+
+pub struct PlotCache {
+    rail: RailCache = RailCache {},
+    priv layers: Vec<TracePlot> = [], priv triangles: u64 = 0,
+}
+
+priv fn PlotCache.prepare(mut c: PlotCache, k: Ink, a: Analysis, side: u64, metric: Chart, rate: f64, w: f32, h: f32, lanes: bool) -> u64 {
+    let (lo,hi) = a.plot_range(side)
+    let p = a.location.panes.at(side)
+    let prn = focused(a.current,p)
+    let key = PlotKey { run: a.file.id, first: lo, end: hi, rate, metric, w, h, focus: prn, selected: p.prn != 0,
+        single: p.single, hidden: p.hidden, vertical: p.vertical_range(metric), observation: p.page == .Observations, lanes, dark: k.dark }
+    for i in 0..c.layers.len() { if c.layers[i].key == key { return i } }
+    let low = std.f64.INFINITY; let high = -std.f64.INFINITY
+    for j in lo..hi {
+        let .Some(rows) = a.file.marks[j].traces else { continue }
+        for t in rows {
+            if !p.shows(t.prn,prn) { continue }
+            if measure(t,metric) is .Some(y) && y.is_finite() { low = low.min(y); high = high.max(y) }
+        }
+    }
+    let plot = TracePlot { key }
+    if lanes && !low.is_finite() { low = 0.0; high = 60.0 }
+    if low.is_finite() {
+        let ax = time_axes(a,side,rate,metric,w,h,low,high)
+        if lanes { ax.inset = 3.0 }
+        plot.axes = .Some(ax)
+        plot.lines = trace_lines(k,a,ax,side,metric,rate,lanes)
+        for line in mut plot.lines { line.flush(); plot.triangles += line.vertices.len() }
+    }
+    // Two solo panes can show five quantities each. Limit retained geometry
+    // as well as entry count, even for data with a gap at every other sample.
+    while !c.layers.is_empty() && (c.layers.len() >= 10 || c.triangles+plot.triangles > 131072) {
+        c.triangles -= c.layers[0].triangles
+        let _ = c.layers.remove(0) catch { _ => break }
+    }
+    c.triangles += plot.triangles
+    c.layers.push(move plot)
+    c.layers.len()-1
+}
+
+pub fn PlotCache.trim(mut c: PlotCache) {
+    if c.triangles > 131072 { c.layers.clear(); c.triangles = 0 }
+}
+
+test "only geometry survives pointer motion and all data, visibility and axis changes invalidate it" {
+    let a = Analysis {}
+    let k = colors(Preferences {})
+    let t = library.Trace { prn: 3, part: .Q5, segment: 1, weak: false, cn0: 43.0, hz: 0.0, lock: 1.0, dll: 0.0,
+        pll: 0.0, code: 0.0, range: .None, residual: .None, sigma: .None }
+    for i in 1..5u64 {
+        let m = library.mark(receiver.Epoch { sample: i*200, total: 1000 })
+        if i != 2 { m.traces = .Some([library.Trace { segment: if i == 4 { 2 } else { 1 }, ..t }]) }
+        a.file.marks.push(move m)
+    }
+    let c = PlotCache {}
+    assert c.prepare(k,a,0,.Strength,1000.0,800.0,150.0,false) == 0
+    // Three disjoint dots. Neither the gap nor the segment boundary connects.
+    assert c.triangles == 6 && c.layers[0].lines[3].vertices.len() == 6
+    a.location.epoch = 3; a.location.panes.left.a = .Some(1)
+    a.hover = .Some(Hover { kind: .Strength, side: 0, x: 0.9, y: 0.5 })
+    assert c.prepare(k,a,0,.Strength,1000.0,800.0,150.0,false) == 0 && c.layers.len() == 1
+    a.location.panes.left.hidden = 1u64<<3
+    assert c.prepare(k,a,0,.Strength,1000.0,800.0,150.0,false) == 1 && c.layers[1].axes.is_none()
+    a.location.panes.left.hidden = 0
+    a.location.panes.left.vertical = .Some(Vertical { metric: .Strength, bounds: analysis.Bounds { lo: 45.0, hi: 55.0 } })
+    assert c.prepare(k,a,0,.Strength,1000.0,800.0,150.0,false) == 2 && c.layers[2].triangles == 0
+    a.location.panes.left.vertical = .None
+    a.file.id = 4
+    assert c.prepare(k,a,0,.Strength,1000.0,800.0,150.0,false) == 3
+    a.file.marks.push(library.mark(receiver.Epoch { sample: 1000, total: 1000 }))
+    assert c.prepare(k,a,0,.Strength,1000.0,800.0,150.0,false) == 4
+    k.dark = !k.dark
+    assert c.prepare(k,a,0,.Strength,1000.0,800.0,150.0,false) == 5
+    assert c.prepare(k,a,0,.Strength,1000.0,800.0,150.0,true) == 6
+    for j in 0..20u64 { let _ = c.prepare(k,a,0,.Strength,1000.0,810.0+j.to_f32(),150.0,false) }
+    assert c.layers.len() == 10 && c.triangles == 60
+    c.triangles = 131073; c.trim()
+    assert c.layers.is_empty() && c.triangles == 0
+}
+
+pub fn traces(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, side: u64, metric: Chart, w: f32, h: f32, mut plots: PlotCache) {
     let p = a.location.panes.at(side)
     let prn = focused(a.current,p)
     let (lo,hi) = a.plot_range(side)
-    let low = std.f64.INFINITY
-    let high = -std.f64.INFINITY
     let rate = run.config.rate.to_f64()
     let at = a.preview(side)
     let mark = a.file.marks[at]
@@ -195,27 +287,22 @@ pub fn traces(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, side: 
         }
     }
     if modes && p.levels == .Some(.Bars) { level_bars(mut v,k,a,run.config.family,side,w); return }
-    for j in lo..hi {
-        let .Some(rows) = a.file.marks[j].traces else { continue }
-        for t in rows {
-            if !p.shows(t.prn,prn) { continue }
-            if measure(t,metric) is .Some(y) && y.is_finite() { low = low.min(y); high = high.max(y) }
-        }
-    }
-    if modes && p.levels == .Some(.Rows) {
-        if !low.is_finite() { low = 0.0; high = 60.0 }
-        level_rows(mut v,k,a,run.config.family,side,rate,w,low,high); return
-    }
-    if !low.is_finite() {
+    let lanes = modes && p.levels == .Some(.Rows)
+    let ids = if lanes { level_ids(a,side) } else { [] }
+    if lanes && ids.is_empty() { no_data(mut v,k,"no-rows",k.t("No visible C/N₀ readings","无可见载噪比读数")); return }
+    let height = if lanes { (168.0/ids.len().to_f32()).clamp(23.0,54.0)+22.0 } else { h }
+    let slot = plots.prepare(k,a,side,metric,rate,if lanes { w-104.0 } else { w },height,lanes)
+    let plot = plots.layers[slot]
+    let .Some(ax) = plot.axes else {
         no_data(mut v,k,"none-$tag",k.t("No measurements in this interval","此区间无有效观测"),h.min(106.0)); return
     }
-    let ax = time_axes(a,side,rate,metric,w,h,low,high)
+    let lines = plot.lines
+    if lanes { level_rows(mut v,k,a,run.config.family,side,rate,w,ids,ax,lines); return }
     v.col("chart-$tag",ui.Box { w: fixed(w), h: fixed(h) }) { mut v =>
         ax.background(mut v,k)
         a.paint_cursor(mut v,k,side,ax,rate)
-        let lines = trace_lines(k,a,ax,side,metric,rate,false)
-        for i in 1..64u64 { if i != prn && lines[i].sample.is_some() { lines[i].finish(mut v) } }
-        if prn < 64 && lines[prn].sample.is_some() { lines[prn].finish(mut v) }
+        for i in 1..64u64 { if i != prn && lines[i].sample.is_some() { v.tris(lines[i].vertices) } }
+        if prn < 64 && lines[prn].sample.is_some() { v.tris(lines[prn].vertices) }
         if at >= lo && at < hi && mark.traces is .Some(rows) {
             let x = ax.x(mark.sample.to_f64()/rate)
             for t in rows {

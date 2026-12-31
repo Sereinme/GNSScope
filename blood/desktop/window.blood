@@ -254,7 +254,7 @@ priv fn render(mut s: Desk, args: [str]) needs { ui.WindowHost, std.sys.Fs, std.
     defer runner.close()
     runner.set_idle_wait_ms(0)
     for _ in 0..3u64 {
-        if !runner.next(mut s,shell,draw,|mut _s,move _m,mut _cmds| ()) { fail .Archive("Cannot start the offscreen renderer") }
+        if !window_step(mut runner,mut s,|mut _s,move _m,mut _cmds| ()) { fail .Archive("Cannot start the offscreen renderer") }
         sync_images(mut runner,mut s)
     }
     let handle = runner.window_handle(if s.settings { .Preferences } else { .Main })
@@ -294,7 +294,7 @@ priv fn run_ui(mut s: Desk) needs { ui.WindowHost, ui.desktop.Host, DropHost, st
         let folder = fork { recording_worker(reads,results) }
         let attached = 0u64
         let resize_cursor = false
-        while runner.next(mut s,shell,draw,|mut state,move m,mut effects| {
+        while window_step(mut runner,mut s,|mut state,move m,mut effects| {
             let before = state.panel
             let action = state.resolve_palette(move m)
             let quit = dispatch(mut state,move action,queue,notices,control,tasks,receipts,cancel) catch {

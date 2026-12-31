@@ -38,7 +38,7 @@ pub fn level_buttons(mut v: ui.View<Msg>, k: Ink, p: Pane, side: u64) {
     }
 }
 
-priv fn level_ids(a: Analysis, side: u64) -> Vec<u64> {
+pub fn level_ids(a: Analysis, side: u64) -> Vec<u64> {
     let pane = a.location.panes.at(side); let selected = focused(a.current,pane)
     let ids: Vec<u64> = []
     for prn in 1..64u64 {
@@ -71,13 +71,9 @@ priv fn value_cell(mut v: ui.View<Msg>, k: Ink, m: library.Mark, prn: u64) {
 
 // A lane reserves the same margins as a normal chart without duplicating
 // its tick labels. The bottom 22 pt are drawn once, under the last lane.
-pub fn level_rows(mut v: ui.View<Msg>, k: Ink, a: Analysis, f: radio.Family, side: u64, rate: f64, w: f32, low: f64, high: f64) {
-    let ids = level_ids(a,side)
-    if ids.is_empty() { no_data(mut v,k,"no-rows",k.t("No visible C/N₀ readings","无可见载噪比读数")); return }
-    let height = (168.0/ids.len().to_f32()).clamp(23.0,54.0)
-    let ax = time_axes(a,side,rate,.Strength,w-104.0,height+22.0,low,high)
-    ax.inset = 3.0
-    let lines = trace_lines(k,a,ax,side,.Strength,rate,true)
+pub fn level_rows(mut v: ui.View<Msg>, k: Ink, a: Analysis, f: radio.Family, side: u64, rate: f64, w: f32,
+    ids: [u64], ax: Axes, lines: [Polyline]) {
+    let height = ax.h-22.0
     let p = a.location.panes.at(side)
     let at = a.preview(side); let m = a.file.marks[at]
     let t = m.sample.to_f64()/rate
@@ -92,7 +88,7 @@ pub fn level_rows(mut v: ui.View<Msg>, k: Ink, a: Analysis, f: radio.Family, sid
                         bar(mut v,ax.x(ax.start+(ax.end-ax.start)*j.to_f64()/4.0),1.0,1.0,height-2.0,k.line.with_alpha(0.70))
                     }
                     a.paint_cursor(mut v,k,side,ax,rate)
-                    lines[i].finish(mut v)
+                    v.tris(lines[i].vertices)
                     if t >= ax.start && t <= ax.end && observation_at(m,i,.Strength) is .Some(x) && x.value >= ax.lo && x.value <= ax.hi {
                         bar(mut v,ax.x(t)-2.6,ax.y(x.value)-2.6,5.2,5.2,if x.weak { k.amber } else { k.series(i) },2.6)
                     }

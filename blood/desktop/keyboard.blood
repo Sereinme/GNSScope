@@ -99,7 +99,10 @@ pub fn sync_focus(mut r: ui.app.Runner<Window,Msg>, mut s: Desk) {
         let .Some(window) = r.take_slot(slot) else { continue }
         let id = focus_target(window.session.scene,step)
         if !id.is_none() {
-            window.session.scene.input_with(mut s,.Focus { id },|state,mut view| draw(step.window,state,mut view),
+            window.session.scene.input_with(mut s,.Focus { id },|state,mut view| {
+                let scratch = PlotCache {}
+                draw(step.window,state,mut view,mut scratch)
+            },
                 |mut _state,move _msg,move cmds| move cmds)
         }
         r.restore_slot(slot,move window)

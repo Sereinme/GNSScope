@@ -127,7 +127,7 @@ priv fn live_check(db: str) needs { ui.WindowHost, ui.desktop.Host, WindowCheck,
             let updated = false
             let activity = std.text.Builder.new()
             for _ in 0..8u64 {
-                let ok = r.next(mut s,shell,draw,|mut state,move msg,mut _cmds| {
+                let ok = window_step(mut r,mut s,|mut state,move msg,mut _cmds| {
                     if msg is .Point(h,_) { activity.push_str(" ${library.name(h.kind)} ${h.x} ${h.y}") }
                     if msg is .Grid(_,.Move(pt)) { activity.push_str(" Grid ${pt.x} ${pt.y}") }
                     if msg is .Leave { activity.push_str(" left") }
@@ -170,7 +170,7 @@ priv fn live_check(db: str) needs { ui.WindowHost, ui.desktop.Host, WindowCheck,
     verify_step(10)?
     let closed = false
     for _ in 0..4u64 {
-        if !r.next(mut s,shell,draw,|mut state,move msg,mut _effects| { if msg is .Quit { state.panel = .Exit } }) { break }
+        if !window_step(mut r,mut s,|mut state,move msg,mut _effects| { if msg is .Quit { state.panel = .Exit } }) { break }
         if s.panel == .Exit { closed = true; break }
     }
     if !closed { fail .Archive("Window close did not reach Blood") }

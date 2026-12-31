@@ -200,7 +200,7 @@ priv fn Analysis.tracked(a: Analysis, prn: u64) -> bool {
     ((a.levels.locked|a.levels.weak)&(1u64<<prn)) != 0
 }
 
-priv fn single_charts(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side: u64, w: f32, prn: u64, metric: Chart) {
+priv fn single_charts(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side: u64, w: f32, prn: u64, metric: Chart, mut plots: PlotCache) {
     let a = s.analysis
     if !a.tracked(prn) {
         let sv = run.config.family.sv(prn)
@@ -209,15 +209,15 @@ priv fn single_charts(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, si
         let height = ((v.height()-450.0)/4.0-30.0).clamp(74.0,137.0)
         let first = v.height() < 755.0 || a.loss.is_some()
         v.col("loops",ui.Box { gap: 3.0 }) { mut v =>
-            if first { traces(mut v,k,a,run,side,metric,w,height) }
-            for m in [Chart.Strength,.Frequency,.Lock,.Error] { if !first || m != metric { traces(mut v,k,a,run,side,m,w,height) } }
-            if !first && metric is .Phase | .Code { traces(mut v,k,a,run,side,metric,w,height) }
+            if first { traces(mut v,k,a,run,side,metric,w,height,mut plots) }
+            for m in [Chart.Strength,.Frequency,.Lock,.Error] { if !first || m != metric { traces(mut v,k,a,run,side,m,w,height,mut plots) } }
+            if !first && metric is .Phase | .Code { traces(mut v,k,a,run,side,metric,w,height,mut plots) }
         }
     }
     nav_band(mut v,k,a,run,side,prn,w)
 }
 
-pub fn tracking_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side: u64, w: f32) {
+pub fn tracking_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side: u64, w: f32, mut plots: PlotCache) {
     let a = s.analysis
     let e = a.current
     let p = a.location.panes.at(side)
@@ -229,8 +229,8 @@ pub fn tracking_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, sid
         (v.height() < 730.0 || a.levels.present.popcount() > (w/55.0).to_u64() || a.loss.is_some()))
     if !short { legend(mut v,k,a,p,run.config.family,side,w) }
     if metric != .Profile {
-        if p.single { single_charts(mut v,s,k,run,side,w,prn,metric) }
-        else { traces(mut v,k,a,run,side,metric,w,213.0) }
+        if p.single { single_charts(mut v,s,k,run,side,w,prn,metric,mut plots) }
+        else { traces(mut v,k,a,run,side,metric,w,213.0,mut plots) }
         anchors(mut v,k,a,side,s.rate())
         if short { legend(mut v,k,a,p,run.config.family,side,w) }
     } else {
@@ -261,7 +261,7 @@ pub fn tracking_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, sid
     satellites(mut v,k,a,run.config.family,side,w)
 }
 
-pub fn observations_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side: u64, w: f32) {
+pub fn observations_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side: u64, w: f32, mut plots: PlotCache) {
     let a = s.analysis
     let e = a.current
     let p = a.location.panes.at(side)
@@ -272,11 +272,11 @@ pub fn observations_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run,
     if p.single {
         let height = ((v.height()-420.0)/(if metric is .Sigma | .Residual { 4.0f32 } else { 3.0f32 })-27.0).clamp(78.0,149.0)
         v.col("observations",ui.Box { gap: 3.0 }) { mut v =>
-            if short { traces(mut v,k,a,run,side,metric,w,height) }
-            for m in [Chart.Strength,.Frequency,.Range] { if !short || m != metric { traces(mut v,k,a,run,side,m,w,height) } }
-            if !short && metric is .Residual | .Sigma { traces(mut v,k,a,run,side,metric,w,height) }
+            if short { traces(mut v,k,a,run,side,metric,w,height,mut plots) }
+            for m in [Chart.Strength,.Frequency,.Range] { if !short || m != metric { traces(mut v,k,a,run,side,m,w,height,mut plots) } }
+            if !short && metric is .Residual | .Sigma { traces(mut v,k,a,run,side,metric,w,height,mut plots) }
         }
-    } else { traces(mut v,k,a,run,side,metric,w,173.0) }
+    } else { traces(mut v,k,a,run,side,metric,w,173.0,mut plots) }
     anchors(mut v,k,a,side,s.rate())
     if short { legend(mut v,k,a,p,run.config.family,side,w) }
     if !p.single && w >= 810.0 { observation_history(mut v,k,a,run,side,w) }

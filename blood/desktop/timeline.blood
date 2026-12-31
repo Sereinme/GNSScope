@@ -117,7 +117,27 @@ pub fn Analysis.rail_event(a: Analysis, h: Hover) -> Option<Logged> {
     if a.ticks(h.rail.to_u64()-1).hit(h) is .Some(t) { .Some(a.events.entries[t.index]) } else { .None }
 }
 
-priv fn rail(mut v: ui.View<Msg>, s: Desk, k: Ink, w: f32, mode: RailMetric, ticks: RailEvents) {
+@derive(Copy, Eq)
+priv struct RailKey { run: i64, first: u64, end: u64, width: u64, prn: u64, mode: RailMetric, hidden: bool }
+
+// Only these two reductions depend on the entire visible range. Annotation
+// edits, playback, hover, palette changes and cursor movement remain live.
+pub struct RailCache {
+    priv key: Option<RailKey> = .None, priv ticks: RailEvents = RailEvents {},
+    priv data: Envelope = Envelope { high: 0.0 },
+}
+
+priv fn RailCache.prepare(mut c: RailCache, a: Analysis, width: u64, mode: RailMetric, hidden: bool) {
+    let (first,end) = a.range()
+    let prn = a.location.active().prn
+    let key = RailKey { run: a.file.id, first, end, width, prn, mode, hidden }
+    if c.key == .Some(key) { return }
+    c.ticks = if hidden || width < 2 { RailEvents {} } else { a.ticks(width-1) }
+    c.data = envelope(a.file.marks[first..end],width,mode,prn)
+    c.key = .Some(key)
+}
+
+priv fn rail(mut v: ui.View<Msg>, s: Desk, k: Ink, w: f32, mode: RailMetric, ticks: RailEvents, data: Envelope) {
     let a = s.analysis
     let (lo,hi) = a.range()
     if hi <= lo { return }
@@ -136,7 +156,6 @@ priv fn rail(mut v: ui.View<Msg>, s: Desk, k: Ink, w: f32, mode: RailMetric, tic
             text_at(mut v,"${fmt(tick,if span.to_f64()/rate < 8.0 { 2 } else { 1 })} s",(x-35.0).clamp(0.0,w-70.0),27.0,70.0,k.faint,10.5,
                 if i == 0 { .Left } else if i == count { .Right } else { .Center })
         }
-        let data = envelope(marks[lo..hi],w.to_u64(),mode,a.location.active().prn)
         data.draw(mut v,k,w,mode)
         for level in [1u8,2,3,4,5] {
             for i in 0..ticks.bins.len() {
@@ -171,12 +190,13 @@ priv fn rail(mut v: ui.View<Msg>, s: Desk, k: Ink, w: f32, mode: RailMetric, tic
     v.describe_range(a.location.epoch.to_f32(),0.0,a.last().to_f32(),true,true)
 }
 
-pub fn timeline(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
+pub fn timeline(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32, mut cache: RailCache) {
     let style = paint(mut v,k.panel)
     let a = s.analysis
     let mode = a.location.timeline ?? RailMetric.Locked
     let prn = a.location.active().prn
-    let ticks = if s.prefs.hide_events == .Some(true) { RailEvents {} } else { a.ticks((width-28.0).to_u64()-1) }
+    cache.prepare(a,(width-28.0).to_u64(),mode,s.prefs.hide_events == .Some(true))
+    let ticks = cache.ticks
     let tick: Option<Tick> = if a.hover is .Some(h) { ticks.hit(h) } else { .None }
     let event: Option<Logged> = if tick is .Some(t) { .Some(a.events.entries[t.index]) } else { .None }
     let note: Option<NoteHit> = if a.hover is .Some(h) { s.note_at(h) } else { .None }
@@ -256,7 +276,7 @@ pub fn timeline(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
             button(mut v,k,"plus","+",.Zoom(true),.Normal,fixed(27.0),25.0,14.0)
             hint(mut v,k.t("Zoom in on timeline","放大时间轴"))
         }
-        rail(mut v,s,k,width-28.0,mode,ticks)
+        rail(mut v,s,k,width-28.0,mode,ticks,cache.data)
     }
 }
 
@@ -275,6 +295,19 @@ test "sparse transitions survive timeline decimation, collisions and nonuniform 
     let h = Hover { kind: .Time, side: 0, x: 49.0/102.0, y: 0.0, rail: 102.0 }
     assert a.rail_event(h) == .Some(a.events.entries[0])
     assert a.rail_event(Hover { rail: 0.0, ..h }).is_none()
+    let cache = RailCache {}
+    cache.prepare(a,102,.Locked,false)
+    assert cache.ticks.bins == ticks.bins && cache.data.bins == envelope(a.file.marks,102,.Locked,0).bins
+    a.location.epoch = 18
+    cache.prepare(a,102,.Locked,false)
+    assert cache.ticks.hit(h) == .Some(ticks.bins[48])
+    cache.prepare(a,102,.Pdop,true)
+    assert cache.ticks.bins.is_empty() && !cache.data.low.is_finite()
+    a.location.panes.left.prn = 16
+    cache.prepare(a,89,.Strength,false)
+    assert cache.ticks.bins.len() == 88 && cache.data.bins == envelope(a.file.marks,89,.Strength,16).bins
     a.location.zoom = 8
+    cache.prepare(a,102,.Locked,false)
+    assert cache.ticks.bins == a.ticks(101).bins && cache.ticks.hit(h).is_none()
     assert a.ticks(101).bins[48].count == 0 && a.rail_event(h).is_none()
 }

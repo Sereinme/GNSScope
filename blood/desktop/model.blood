@@ -297,6 +297,7 @@ pub struct Desk {
     figure: FigureForm = FigureForm {}, figure_style: Option<paper.Preset> = .None,
     catalog: Catalog = Catalog {}, pending: Option<library.Run> = .None, browsing: bool = false,
     heatmaps: [Texture; 2] = [Texture {}; 2],
+    plots: PlotCache = PlotCache {},
     waterfalls: [WaterImage; 2] = [WaterImage {}; 2], reading_replay: bool = false, channel_first: bool = false,
 }
 

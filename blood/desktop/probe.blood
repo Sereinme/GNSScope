@@ -4,7 +4,7 @@ namespace gnsscope
 // as the window. It never enqueues a job or commits workspace preferences.
 priv fn turn(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
     needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
-    let ok = runner.next(mut s,shell,draw,|mut state,move msg,mut cmds| {
+    let ok = window_step(mut runner,mut s,|mut state,move msg,mut cmds| {
         let before = state.panel
         let action = state.resolve_palette(move msg)
         state.apply(move action) catch { e => state.error = library.explain(e) }
