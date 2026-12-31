@@ -101,6 +101,27 @@ pub fn Pane.shows(p: Pane, prn: u64, focus: u64) -> bool {
     if p.single { prn == focus } else { prn < 64 && (p.hidden&(1u64<<prn)) == 0 }
 }
 
+@derive(Copy, Eq)
+pub enum Visibility { Toggle, Only, All }
+
+// Hiding a curve never changes the satellite selected for inspection. An
+// isolate mask also covers satellites that first appear later in the replay.
+pub fn Analysis.visibility(mut a: Analysis, side: u64, prn: u64, change: Visibility) {
+    if side > 1 || (!a.location.split && side == 1) || prn == 0 || prn > 63 { return }
+    let p = a.location.panes.at(side)
+    let bit = 1u64<<prn
+    match change {
+        .Toggle => p.hidden ^= bit,
+        .Only => {
+            // The first release of a double-click has already toggled the
+            // target. Check all *other* bits so a second pair restores all.
+            p.hidden = if (p.hidden|bit) == std.u64.MAX { 0 } else { std.u64.MAX^bit }
+        },
+        .All => p.hidden = 0,
+    }
+    a.location.side = side; a.location.panes.set(side,p)
+}
+
 pub fn traces(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, side: u64, metric: Chart, w: f32, h: f32) {
     let p = a.location.panes.at(side)
     let prn = focused(a.current,p)
@@ -179,25 +200,53 @@ pub fn traces(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, side: 
 }
 
 pub fn legend(mut v: ui.View<Msg>, k: Ink, e: receiver.Epoch, p: Pane, f: radio.Family, side: u64, w: f32) {
-    let row_width = std.num.max(1u64,(w/55.0).to_u64())
+    let curves = !p.single && p.chart() != .Profile && p.page != .Navigation
+    let row_width = std.num.max(1u64,(w/(if curves { 63.0f32 } else { 55.0f32 })).to_u64())
     let prn = focused(e,p)
     v.col("legend",ui.Box { gap: 3.0 }) { mut v =>
         for r in 0..(e.rows.len()+row_width-1)/row_width {
             v.row_ix(r,ui.Box { gap: 3.0, h: fixed(23.0) }) { mut v =>
                 for j in r*row_width..std.num.min(e.rows.len(),(r+1)*row_width) {
                     let i = e.rows[j].prn
-                    let color = if !p.shows(i,prn) { k.faint } else { k.series(i) }
+                    let shown = !curves || p.shows(i,prn)
+                    let color = if !shown { k.faint } else { k.series(i) }
                     let on = i == p.prn || (p.single && i == prn)
+                    let label = f.sv(i)
+                    if curves {
+                        let toggle = v.style(ui.Style { hover_bg: .Some(k.hover), radius: 4.0, color: .Some(color),
+                            pad: ui.Insets.xy(1.0,3.0), text_align: .Some(.Center), font: font(13.0,ui.FACE_SEMIBOLD) })
+                        v.button_box("show-$i",if shown { "━" } else { "○" },fixed(19.0),fixed(23.0),toggle,.Trace(side,i,.Toggle))
+                        v.on_input_masked(ui.InputMask.of(.Down)) { move input =>
+                            if input.kind is .Down { button: .Left, clicks } && clicks%2 == 0 { .Send(.Trace(side,i,.Only)) } else { .Pass }
+                        }
+                        v.on_key(.Enter,ui.Mods { shift: true },.Trace(side,i,.Only))
+                        v.describe_switch(shown)
+                        v.describe_label(if shown { k.t("Hide $label curve","隐藏 $label 曲线") } else { k.t("Show $label curve","显示 $label 曲线") })
+                    }
                     let style = v.style(ui.Style { bg: .Some(if on { k.active } else { k.panel }), radius: 5.0,
                         hover_bg: .Some(k.hover), border: .Some(color), border_w: if on { 1.0 } else { 0.0 },
                         pad: ui.Insets.xy(3.0,4.0), color: .Some(color), text_align: .Some(.Center), font: font(11.5,ui.FACE_MEDIUM) })
-                    let label = f.sv(i)
-                    v.button_box(label,label,fixed(51.0),fixed(23.0),style,.Satellite(side,if on && !p.single { 0 } else { i }))
-                    v.on_right_click(.Trace(side,i))
+                    v.button_box(label,label,fixed(if curves { 38.0 } else { 51.0 }),fixed(23.0),style,.Satellite(side,if on && !p.single { 0 } else { i }))
+                    v.describe_radio(on)
                 }
             }
         }
     }
+}
+
+test "hiding or isolating a curve is independent of selection, links and tracking state" {
+    let a = Analysis {}
+    a.location = Location { epoch: 8, pin: .Some(3), pin_prn: .Some(6), split: true }
+    a.location.panes.right = Pane { page: .Tracking, prn: 16, a: .Some(3), b: .Some(8) }
+    let before = a.location
+    a.visibility(1,16,.Toggle)
+    assert !a.location.active().shows(16,16) && a.location.active().prn == 16 && a.location.panes.left == before.panes.left
+    a.visibility(1,63,.Toggle); a.visibility(1,63,.Only)
+    assert a.location.active().shows(63,16) && !a.location.active().shows(16,16) && !a.location.active().shows(7,16)
+    a.visibility(1,63,.Toggle); a.visibility(1,63,.Only)
+    assert a.location == Location { side: 1, ..before } && a.back.is_empty()
+    for i in [0u64,64,99] { a.visibility(1,i,.Only) }
+    assert a.location.active().hidden == 0
 }
 
 pub fn anchors(mut v: ui.View<Msg>, k: Ink, a: Analysis, side: u64, rate: f64) {

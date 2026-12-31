@@ -16,7 +16,7 @@ pub enum Msg {
     NextEvent(bool), EventPage(Option<u64>), EventSatellite, Evidence(Incident), Review(EventRow), ReviewAt(u64,EventRow), Locate(u64,u64), Experiment(Edit), Calculate, Publish(str), StopExport,
     Figure(FigureEdit), WriteFigure,
     BrowseRune, OpenRune(str), ImportRune(i64), DumpRune(i64,bool),
-    Metric(u64,Chart), Isolate(u64), Trace(u64,u64), Grid(u64,GridAction), Profile(u64,ProfileAction), Arm(Option<Armed>),
+    Metric(u64,Chart), Isolate(u64), Trace(u64,u64,Visibility), Grid(u64,GridAction), Profile(u64,ProfileAction), Arm(Option<Armed>),
     Plot(u64,PlotAction), BrushStart(Hover,analysis.Bounds),
     Scan(u64,bool), Matrix(u64,u64), GridAt(u64,u64), Spectrum(u64,PowerAction), Point(Hover,bool), Leave, Anchor(u64,bool), ClearAnchors(u64), SpectrumZoom(u64,i64),
     Week(WeekMode), Example(receiver.Example), Files(Vec<str>), PasteFiles, Delete(i64), ConfirmDelete(i64),
@@ -379,7 +379,7 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
             p.single = !p.single && p.prn != 0
             s.analysis.location.panes.set(i,p); s.analysis.location.side = i
         },
-        .Trace(i,prn) => { let p = s.analysis.location.panes.at(i); p.hidden ^= 1u64<<prn; s.analysis.location.panes.set(i,p) },
+        .Trace(i,prn,change) => s.analysis.visibility(i,prn,change),
         .Grid(i,action) => if action == .Figure { s.analysis.location.side = i; s.open_figure()? }
             else { s.analysis.grid_action(i,action) },
         .GridAt(i,j) => {

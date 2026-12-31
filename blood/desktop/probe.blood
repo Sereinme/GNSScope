@@ -268,19 +268,15 @@ priv fn probe_tables(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
     s.analysis.location = Location { epoch: before.epoch, split: true, panes: Panes { left: pane, right: pane } }
     runner.invalidate(.Main)
     turn(mut runner,mut s)?; turn(mut runner,mut s)?
-    let measured = false
-    for mark in s.analysis.file.marks {
-        if mark.traces is .Some(rows) { for t in rows { if measure(t,.Residual).is_some() { measured = true; break } } }
-        if measured { break }
-    }
-    let extra = (s.analysis.current.rows.len()-1)/12
-    let y = (if measured { 513i64 } else { 446i64 })+extra.to_i64()*26
-    click(mut runner,mut s,826,y)?
+    let table = analysis_view().child("views").child("pane-1-Observations").child("satellites")
+    let heading = table.child("labels")
+    hit_control(mut runner,mut s,heading,"Strength")?
     let sorted = s.analysis.location.panes.right.table ?? SatelliteTable {}
     if sorted.key != .Strength || !sorted.descending { fail .Archive("Table header did not sort by C/N₀") }
-    click(mut runner,mut s,826,y)?
+    hit_control(mut runner,mut s,heading,"Strength")?
     if (s.analysis.location.panes.right.table ?? SatelliteTable {}).descending { fail .Archive("Sort order did not reverse") }
-    post(handle,ui.engine.EV_MOVE,888*16,(y+30)*16)?
+    let rect = presented(mut runner,heading.child("Strength"),"C/N₀ column")?
+    post(handle,ui.engine.EV_MOVE,(rect.x+rect.w*0.5).round().to_i64()*16,(rect.y+rect.h+15.0).round().to_i64()*16)?
     post(handle,ui.engine.EV_SCROLL,-16000,0)?
     turn(mut runner,mut s)?; turn(mut runner,mut s)?
     let l = s.analysis.location
@@ -288,14 +284,15 @@ priv fn probe_tables(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
     if scrolled.offset <= 0.0 || l.side != 0 || l.panes.right.prn != sv || l.panes.left != pane || l.epoch != before.epoch {
         fail .Archive("Horizontal wheel missed the table or changed replay state")
     }
-    click(mut runner,mut s,1375,y-28)?
+    hit_control(mut runner,mut s,table.child("navigation"),"previous")?
     let back = s.analysis.location.panes.right.table ?? SatelliteTable {}
     if back.offset >= scrolled.offset { fail .Archive("Table column control did not pan back") }
-    click(mut runner,mut s,1409,y-28)?
+    hit_control(mut runner,mut s,table.child("navigation"),"next")?
     if s.analysis.location != l { fail .Archive("Table column control did not restore the viewport") }
     let order = scrolled.order(colors(s.prefs),s.analysis.current.rows,s.analysis.levels)
     let j = if order.len() > 1 && order[0].prn == sv { 1u64 } else { 0u64 }
-    click(mut runner,mut s,900,y+31+30*j.to_i64())?
+    let row = presented(mut runner,table.index(order[j].prn),"sorted satellite")?
+    click(mut runner,mut s,(row.x+row.w*0.5).round().to_i64(),(row.y+row.h*0.5).round().to_i64())?
     let expected = l
     expected.side = 1
     expected.panes.right.prn = if order[j].prn == sv { 0 } else { order[j].prn }
@@ -962,8 +959,21 @@ pub fn probe(mut s: Desk, args: [str])
     }
     click(mut runner,mut s,631,71)?
     let sv = s.analysis.current.rows[0].prn
-    click(mut runner,mut s,274,160)?
+    let legend = analysis_view().child("pane-0-Tracking").child("legend").index(0)
+    let name = s.runs[s.index(s.selected) ?? 0].config.family.sv(sv)
+    hit_control(mut runner,mut s,legend,name)?
     if s.analysis.location.active().prn != sv { fail .Archive("Satellite selection failed") }
+    let selection = s.analysis.location
+    let visible = "show-$sv"
+    hit_control(mut runner,mut s,legend,visible)?
+    if s.analysis.location.active().shows(sv,sv) || s.analysis.location.active().prn != sv { fail .Archive("Hide changed the selected satellite") }
+    hit_control(mut runner,mut s,legend,visible)?
+    if s.analysis.location.active().hidden != (std.u64.MAX^(1u64<<sv)) { fail .Archive("Legend double-click did not isolate the curve") }
+    s.open_figure()?
+    if s.figure.selection().hidden != s.analysis.location.active().hidden || s.figure.selection().prn != 0 { fail .Archive("Figure ignored visibility") }
+    s.apply(.Show(.Closed))?
+    hit_control(mut runner,mut s,legend,visible)?; hit_control(mut runner,mut s,legend,visible)?
+    if s.analysis.location != selection { fail .Archive("Repeating a legend double-click did not restore all curves") }
     let handle = runner.window_handle(.Main)
     click(mut runner,mut s,88,150)?
     for ch in [0x6d4bi64,0x8bd5,35,52] { post(handle,ui.engine.EV_TEXT,0,ch)? }
@@ -974,7 +984,7 @@ pub fn probe(mut s: Desk, args: [str])
     turn(mut runner,mut s)?; turn(mut runner,mut s)?
     if s.query != "#" { fail .Archive("Search selection failed · ${s.query}") }
     s.query = ""
-    click(mut runner,mut s,274,160)?; click(mut runner,mut s,274,160)?
+    hit_control(mut runner,mut s,legend,name)?; hit_control(mut runner,mut s,legend,name)?
     post(handle,ui.engine.EV_MOVE,632*16,833*16)?
     turn(mut runner,mut s)?; turn(mut runner,mut s)?
     if s.analysis.location.epoch != end || s.analysis.hover.is_none() { fail .Archive("Hover moved the timeline or failed to preview") }
