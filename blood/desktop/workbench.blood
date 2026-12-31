@@ -110,7 +110,7 @@ priv fn footer(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
                 else if s.browsing { k.t("Reading history…","读取历史任务…") } else { k.t("Exporting…","导出中…") },k.accent,11.5)
             button(mut v,k,"stop-export",k.t("Cancel","取消"),.StopExport,.Quiet,.Hug,24.0,11.5)
         }
-        if width > 760.0 { label(mut v,"Blood  ·  0.8.9",k.faint,11.0,ui.FACE_MEDIUM) }
+        if width > 760.0 { label(mut v,APP_VERSION,k.faint,11.0,ui.FACE_MEDIUM) }
     }
 }
 

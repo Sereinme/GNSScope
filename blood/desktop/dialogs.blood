@@ -16,7 +16,7 @@ pub fn settings_view(mut v: ui.View<Msg>, s: Desk, k: Ink) {
         v.row("heading",ui.Box { h: fixed(48.0), align: .Center, gap: 12.0 }) { mut v =>
             logo(mut v,k,36.0)
             label(mut v,"GNSScope",k.text,21.0,ui.FACE_SEMIBOLD)
-            label(mut v,"0.8.9  ·  Blood",k.faint,13.0)
+            label(mut v,APP_VERSION,k.faint,13.0)
             v.space()
             button(mut v,k,"done",k.t("Done","完成"),.Settings,.Primary,fixed(80.0))
         }

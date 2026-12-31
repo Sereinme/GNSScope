@@ -2,11 +2,21 @@ namespace gnsscope
 
 pub fn jobs(a: [str]) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } fails { receiver.Error, std.sys.IoError } {
     if a.len() < 2 { fail .Invalid("Expected a task library path") }
-    if a[0] == "--delete" && (a.len() != 3 || !(std.sys.Fs.exists(a[1]) ?? false)) { fail .Invalid("Use --delete EXISTING_DB ID") }
+    // Validate arity before taking the lease. A typo must not drain the
+    // queue, cancel a run or classify a stale job as interrupted.
+    let cmd = a[0].clone()
+    let valid = match cmd {
+        "--jobs" | "--batch" => a.len() == 2,
+        "--run" | "--queue" => a.len() >= 4,
+        "--replay" => a.len() == 3 || a.len() == 4,
+        "--export" => a.len() == 5,
+        _ => a.len() == 3,
+    }
+    if !valid { fail .Invalid("Incorrect arguments for $cmd. See --help") }
+    if cmd == "--delete" && !(std.sys.Fs.exists(a[1]) ?? false) { fail .Invalid("Use --delete EXISTING_DB ID") }
     let store = library.Store { path: a[1].clone() }
     let lease = store.start()?
     defer lease.release()
-    let cmd = a[0].clone()
     if cmd == "--queue" || cmd == "--run" {
         let item = store.enqueue(options(a[1..])?)?
         if cmd == "--queue" { std.sys.Stdio.write_out("${std.json.encode(item)}\n")?; return }
@@ -26,7 +36,6 @@ pub fn jobs(a: [str]) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.St
         if failed { fail .Archive("One or more receiver jobs failed") }
         return
     }
-    if a.len() < 3 { fail .Invalid("Expected run ID") }
     let id = std.num.parse_i64(a[2]) ?? 0
     for i in 0..runs.len() {
         if runs[i].id != id { continue }
@@ -40,7 +49,6 @@ pub fn jobs(a: [str]) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.St
             return
         }
         if cmd == "--export" {
-            if a.len() != 5 { fail .Invalid("Expected a table name and output path") }
             for table in [library.Table.Observations,.Solutions,.Frames,.Events,.Symbols,.Acquisition,.Jsonl] {
                 if a[3] != table.name() { continue }
                 library.export_run(store,runs[i],table,a[4],std.sync.Atomic.new(false))?

@@ -184,6 +184,7 @@ pub fn Desk.stop_workers(mut s: Desk) needs { std.sys.Fs } fails { receiver.Erro
 
 pub fn desktop(args: [str]) needs { ui.WindowHost, ui.desktop.Host, DropHost, std.sys.Env, std.sys.Clock, std.sys.Fs, std.tasks.Tasks, std.sys.Stdio }
     fails { receiver.Error } {
+    if args.len() > 2 && args[0] == "--ui" { fail .Invalid("Use --ui [DB]") }
     let offline = !args.is_empty() && args[0] is "--render" | "--probe-ui"
     if !args.is_empty() && args[0] == "--probe-history" {
         if args.len() < 4 || (std.sys.Fs.exists(args[1]) ?? true) { fail .Invalid("Use --probe-history NEW_DB RUNE_DB ID [SIGNAL FILE OPTIONS]") }

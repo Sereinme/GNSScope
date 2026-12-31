@@ -1,5 +1,8 @@
 namespace gnsscope
 
+// Also checked against the package manifest by the cross-platform demo QA.
+pub const APP_VERSION: str = "0.8.9-blood.1"
+
 pub fn parse_family(name: str) -> Option<radio.Family> {
     match std.text.ascii_upper_str(name) {
         "L1CA" | "GPS-L1CA" | "L1 C/A" => .Some(.L1Ca), "L1C" | "GPS-L1C" => .Some(.L1C),
@@ -97,7 +100,67 @@ pub fn options(a: [str]) -> receiver.Config needs { std.sys.Fs } fails { receive
     move c
 }
 
+priv fn help() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for line in [
+        "GNSScope $APP_VERSION   Offline GPS and BeiDou receiver",
+        "",
+        "Open the workbench with no arguments or --ui [DB].",
+        "Try --run demo.sqlite3 --example demo, then --ui demo.sqlite3.",
+        "",
+        "Receive without saving a run",
+        "  --scan | --preset | --receive | --summary | --jsonl  INPUT",
+        "  INPUT = SIGNAL FILE [OPTIONS] | --example demo|reference|zero",
+        "          --config JOB.json | --load-preset PRESET.json FILE",
+        "  SIGNAL = L1CA | L1C | L2C | L5 | B1I",
+        "  --layout iq8|iq16|real8|real16|ls4  --rate Hz  --if Hz  --prns 1,2",
+        "  --duration-ms N  --interval-ms N  --chunk-ms N  --profile  --no-grid  --raw",
+        "  --width Hz  --step Hz  --dwell-ms N  --threshold R  --budget N  --cold-ms N  --retry-ms N",
+        "  --serial  --serial-search  --serial-track",
+        "  L1 C/A   --week N | --date YYYY-MM-DD  --sync-ms N  --nav FILE  --discover-nav",
+        "           --env-nav  --position LAT,LON,H  --resolve-ms",
+        "  L2C      --preview (one CM channel)",
+        "  L5       --policy strict|research|l1_reference (default strict, other policies are research only)",
+        "",
+        "Manage runs and presets",
+        "  --queue DB INPUT        Enqueue only",
+        "  --run DB INPUT          Enqueue, then process the queue in order",
+        "  --jobs DB               List runs",
+        "  --batch DB              Process the queue",
+        "  --first | --cancel | --verify DB ID",
+        "  --replay DB ID [SAMPLE]",
+        "  --delete DB ID          Permanently remove a finished run and its local replay",
+        "  --save-preset | --save-rune-preset OUTPUT.json SIGNAL FILE [OPTIONS]",
+        "  --export DB ID observations|solutions|frames|events|symbols|acquisition|jsonl FILE",
+        "",
+        "Read Rune history",
+        "  --rune-list RUNE_DB",
+        "  --rune-verify RUNE_DB ID",
+        "  --rune-export RUNE_DB ID epochs|events FILE",
+        "  --rune-import RUNE_DB ID BLOOD_DB",
+        "",
+        "Compare runs and reproduce reports",
+        "  --compare DB ID[,ID...] OUTPUT.html|.csv|.json|.svg|- [OPTIONS]",
+        "  --gps  --baseline ID  --start TIME  --end TIME  --truth CSV | --ecef X,Y,Z",
+        "  --prn N  --locks cm|both|cl  --origins recorded,synthetic,unknown  --metric NAME  --zh",
+        "  --recompute-report DB INPUT.html OUTPUT.html [TRAJECTORY.csv]",
+        "",
+        "Publish figures as SVG, PDF, PNG, CSV or JSON using the output extension",
+        "  --figure DB ID[,ID...] OUTPUT [--batch | --all-plots] [comparison options]",
+        "  --plot DB ID PLOT OUTPUT [--batch] [--epoch INDEX] [--prn N] [--branch auto|data|pilot] [--raw]",
+        "  --first INDEX  --end EXCLUSIVE  --pin INDEX  --length N  --reset INDEX  --contrast 0|1|2",
+        "  --matrix INDEX  --bin INDEX  --origin recorded|synthetic|unknown",
+        "  --width PX  --height PX  --x LOW,HIGH  --y LOW,HIGH  --stroke WIDTH  --mono  --no-grid  --zh",
+    ] { std.sys.Stdio.write_out("$line\n")? }
+    std.sys.Stdio.write_out("  Plots")?
+    for tag in paper.PLOTS { std.sys.Stdio.write_out(" ${library.name(tag)}")? }
+    std.sys.Stdio.write_out("\n  Metrics")?
+    for metric in analysis.METRICS { std.sys.Stdio.write_out(" ${library.name(metric)}")? }
+    std.sys.Stdio.write_out("\n")?
+}
+
 pub fn cli(a: [str]) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } fails { receiver.Error, std.sys.IoError } {
+    if a[0] is "--version" | "-V" { std.sys.Stdio.write_out("GNSScope $APP_VERSION\n")?; return }
+    if a[0] is "--help" | "-h" { help()?; return }
     if a[0] is "--save-preset" | "--save-rune-preset" {
         if a.len() < 4 { fail .Invalid("Expected a new JSON path, signal and recording") }
         history.save_preset(a[1],options(a[1..])?,a[0] == "--save-rune-preset",std.sync.Atomic.new(false))?
@@ -130,22 +193,7 @@ pub fn cli(a: [str]) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Std
         jobs(a)?
         return
     }
-    if a[0] == "--help" {
-        std.sys.Stdio.write_out("--plot DB ID PLOT OUTPUT.svg|.pdf|.png|.csv|.json [--batch] [--epoch INDEX] [--prn N] [--branch auto|data|pilot] [--raw]\n[--first INDEX --end EXCLUSIVE] [--pin INDEX] [--length N --reset INDEX --contrast 0|1|2] [--matrix INDEX --bin INDEX] [--origin recorded|synthetic|unknown]\nPlots")?
-        for tag in paper.PLOTS { std.sys.Stdio.write_out(" ${library.name(tag)}")? }
-        std.sys.Stdio.write_out("\n")?
-        std.sys.Stdio.write_out("--figure DB ID[,ID...] OUTPUT.svg|.pdf|.png|.csv|.json [--metric NAME] [--batch | --all-plots] [comparison options]\n--width PX --height PX --x LOW,HIGH --y LOW,HIGH --stroke WIDTH --mono --no-grid --zh\n")?
-        std.sys.Stdio.write_out("--save-preset | --save-rune-preset OUTPUT.json SIGNAL FILE [OPTIONS]\n--preset | --scan | --receive | --jsonl --load-preset PRESET.json FILE\n--run | --queue DB --load-preset PRESET.json FILE\n")?
-        std.sys.Stdio.write_out("--run DB --example demo|reference|zero\n--jsonl | --receive | --preset --example demo|reference|zero\n")?
-        std.sys.Stdio.write_out("--delete DB ID   Permanently remove a finished run and its local replay\n")?
-        std.sys.Stdio.write_out("--rune-list RUNE_DB\n--rune-verify RUNE_DB ID\n--rune-export RUNE_DB ID epochs|events FILE\n--rune-import RUNE_DB ID BLOOD_DB\n")?
-        std.sys.Stdio.write_out("--ui [DB]\n--compare DB ID[,ID...] OUTPUT.html|.csv|.json|.svg|- [--gps] [--baseline ID] [--start TIME] [--end TIME] [--truth CSV | --ecef X,Y,Z] [--prn N] [--locks cm|both|cl] [--metric NAME] [--zh]\n--recompute-report DB INPUT.html OUTPUT.html [TRAJECTORY.csv]\n")?
-        std.sys.Stdio.write_out("--export DB ID observations|solutions|frames|events|symbols|acquisition|jsonl FILE\n")?
-        std.sys.Stdio.write_out("GNSScope Blood\n--scan | --preset | --receive | --summary | --jsonl  L1CA|L1C|L2C|L5|B1I  FILE [--layout iq8|iq16|real8|real16|ls4] [--rate Hz] [--if Hz] [--prns 1,2] [--serial]\n--queue | --run DB SIGNAL FILE [OPTIONS]\n--jobs | --batch DB\n--first | --cancel | --verify DB ID\n--replay DB ID [SAMPLE]\n")?
-        std.sys.Stdio.write_out("Search: --width Hz --step Hz --dwell-ms N --threshold R --budget N --cold-ms N --retry-ms N\n")?
-        std.sys.Stdio.write_out("L1 C/A: [--week N | --date YYYY-MM-DD] [--nav FILE] [--discover-nav] [--env-nav] [--position LAT,LON,H] [--resolve-ms]\n")?
-        return
-    }
+    if !(a[0] is "--scan" | "--preset" | "--receive" | "--summary" | "--jsonl") { fail .Invalid("Unknown action. See --help") }
     let c = options(a)?
     match a[0] {
         "--scan" => {

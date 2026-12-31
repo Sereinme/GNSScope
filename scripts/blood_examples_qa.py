@@ -9,6 +9,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
@@ -84,6 +85,16 @@ def check(binary, root, threads):
         require(p.returncode == (2 if fail else 0), (args, p.returncode, p.stderr[:500]))
         return p.stdout
 
+    manifest = (ROOT/'blood/desktop/package.blood').read_text(encoding='utf-8')
+    version = re.search(r'^\s+version: "([^"]+)"', manifest, re.MULTILINE).group(1)
+    require(call('--version').decode().strip() == f'GNSScope {version}', 'manifest version')
+    usage = call('--help').decode()
+    require(all(term in usage for term in [version, '--example demo', '--policy strict', '--rune-import', '--plot']), 'help')
+    for action in ['--batch', '--jobs', '--ui']:
+        call(action, db, 'unexpected', fail=True)
+    for action in ['--cancel', '--first', '--delete', '--verify']:
+        call(action, db, '1', 'unexpected', fail=True)
+    require(not db.exists(), 'unexpected arguments created a library')
     for i, (source, n) in enumerate([('demo', 120), ('reference', 60), ('zero', 20)], 1):
         args = ['--example', source]
         preset = json.loads(call('--preset', *args))
