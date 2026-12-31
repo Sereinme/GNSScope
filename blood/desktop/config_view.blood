@@ -180,6 +180,7 @@ pub fn draft_view(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
                 cell(mut v,"pending",k.t("Checking the recording…","正在检查录制文件…"),.Fill,k.accent,13.0)
             } else if d.read("file").is_empty() {
                 let hint = if std.os.target() is .MacOs { k.t("Drop a recording or press ⌘O","拖入录制文件或按 ⌘O 选择") }
+                    else if std.os.target() is .Windows { k.t("Drop a recording or press Ctrl+O","拖入录制文件或按 Ctrl+O 选择") }
                     else { k.t("Choose a recording with Ctrl+O","按 Ctrl+O 选择录制文件") }
                 cell(mut v,"details",hint,.Fill,k.muted,13.0)
             } else if !d.warning.is_empty() || rate <= 0.0 {

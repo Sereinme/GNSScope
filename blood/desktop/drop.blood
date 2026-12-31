@@ -4,6 +4,8 @@ pub extern service DropHost {
     fn poll(mode: u64, mut bytes: [u8]) -> u64 = "gnsscope_drop_poll"
     @target(os = "linux")
     fn files(action: u32, title: [u8], name: [u8], extension: [u8], mut bytes: [u8]) -> u64 = "gnsscope_linux_files"
+    @target(os = "windows")
+    fn attach(host: u64) = "gnsscope_win_attach"
 }
 
 // An input is one to three NUL-terminated paths. Keep newlines in POSIX names
