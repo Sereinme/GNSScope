@@ -227,13 +227,18 @@ priv fn matrix_view(mut v: ui.View<Msg>, a: Analysis, k: Ink, side: u64, peak: r
     let component = library.component(peak.key.part)
     v.row("peak",ui.Box { gap: 9.0, align: .Center, h: fixed(24.0) }) { mut v =>
         label(mut v,"$id   $component",k.series(peak.key.prn),13.5,ui.FACE_SEMIBOLD)
-        label(mut v,"${fmt(peak.ratio,2)}×",if peak.detected { k.ok } else { k.muted },13.5,ui.FACE_SEMIBOLD)
+        label(mut v,"${fmt(peak.recovered_ratio ?? peak.ratio,2)}×",if peak.detected { k.ok } else { k.muted },13.5,ui.FACE_SEMIBOLD)
         let prefix = if peak.refined.is_some() && w >= 570.0 { k.t("Refined ","细化 ") } else { "" }
         label(mut v,"$prefix${fmt(peak.refined ?? peak.frequency,1)} Hz",k.text,12.0)
-        label(mut v,"${peak.lag} ${k.t("samples","采样")}",k.text,12.0)
+        label(mut v,"${peak.recovered_lag ?? peak.lag} ${k.t("samples","采样")}",k.text,12.0)
         v.space()
         if !peak.grid.is_empty() { label(mut v,"${peak.columns} × ${peak.rows}",k.faint,11.5) }
     }
+    if peak.cancelled_source is .Some(other) {
+        pair(mut v,k,k.t("Cancelled satellite","已抵消的卫星"),f.sv(other),true)
+        pair(mut v,k,k.t("Original search","原始搜索"),"${fmt(peak.ratio,2)}×  ·  ${peak.lag} ${k.t("samples","采样")}")
+    }
+    if peak.secondary is .Some(nh) { pair(mut v,k,k.t("Secondary phase","二级码相位"),"$nh") }
     if !matrix_ok(peak) {
         let note = if peak.guided { k.t("Pilot-guided reacquisition. No blind search matrix.","导频引导重捕，无盲搜矩阵。") }
             else { k.t("Only detection statistics were stored for this scan.","本次搜索仅保存了检测统计量。") }
@@ -259,11 +264,6 @@ priv fn matrix_view(mut v: ui.View<Msg>, a: Analysis, k: Ink, side: u64, peak: r
         label(mut v,"0 dB",k.faint,10.5)
     }
     slices(mut v,k,peak,maximum,index,w)
-    if peak.cancelled_source is .Some(other) {
-        pair(mut v,k,k.t("Interference reference","抵消参考"),f.sv(other))
-        pair(mut v,k,k.t("Rechecked peak ratio","复核峰值比"),opt(peak.recovered_ratio,3))
-    }
-    if peak.secondary is .Some(nh) { pair(mut v,k,k.t("Secondary phase","二级码相位"),"$nh") }
 }
 
 pub fn acquisition_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side: u64, w: f32) {
@@ -311,10 +311,10 @@ pub fn acquisition_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, 
                 cell(mut v,"name",f.sv(b.key.prn),fixed(35.0),k.series(b.key.prn),12.0,ui.FACE_SEMIBOLD)
                 cell(mut v,"part",library.component(b.key.part),fixed(78.0),k.muted,11.5)
                 if w > 610.0 { table_value(mut v,"time","${fmt(b.sample.to_f64()/s.rate(),3)} s",85.0,k.faint) }
-                table_value(mut v,"ratio","${fmt(b.ratio,2)}×",0.0,k.text)
+                table_value(mut v,"ratio","${fmt(b.recovered_ratio ?? b.ratio,2)}×",0.0,k.text)
                 table_value(mut v,"freq","${fmt(b.refined ?? b.frequency,1)} Hz",86.0,k.text)
-                table_value(mut v,"lag","${b.lag}",63.0,k.muted)
-                let label = if b.detected { k.t("Detected","已捕获") } else { k.t("Rejected","未通过") }
+                table_value(mut v,"lag","${b.recovered_lag ?? b.lag}",63.0,k.muted)
+                let label = if b.cancelled_source.is_some() { k.t("Recovered","已恢复") } else if b.detected { k.t("Detected","已捕获") } else { k.t("Rejected","未通过") }
                 table_value(mut v,"decision",label,65.0,if b.detected { k.ok } else { k.faint })
             }
             v.on_click(.Matrix(side,j))

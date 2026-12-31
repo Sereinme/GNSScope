@@ -60,7 +60,7 @@ priv fn verify_q5(c: Config, iq: [radio.IQ], mut peak: radio.Peak, cancel: std.s
     peak.detected = false
     let n = c.rate/1000
     let lag = if peak.lag == 0 { n } else { peak.lag }
-    if iq.len() < lag+121*n { return }
+    if iq.len() < lag+120*n { return }
     let q = radio.Replica.new(peak.key,c.rate)
     let energy = 0.0f64
     for z in iq[lag+20*n..lag+120*n] { energy += z.power() }
@@ -75,6 +75,9 @@ priv fn verify_q5(c: Config, iq: [radio.IQ], mut peak: radio.Peak, cancel: std.s
         let prompts: [radio.IQ; 100] = [radio.IQ {}; 100]
         for k in 0..100u64 {
             let at = (lag.to_f64()+period*(k+20).to_f64()).round().to_u64()
+            // Negative Doppler can push the last primary beyond the nominal
+            // energy window. All three hypotheses need the full five cycles.
+            if at+n > iq.len() { return }
             prompts[k] = q.primary(iq[at..at+n],at.to_f64()*step,step,c.intermediate == 0.0)
         }
         if match_nh(prompts,hz,mut competitor) is .Some(v) { candidates.push(v) }
@@ -207,7 +210,7 @@ pub fn qualify_l5(c: Config, iq: [radio.IQ], mut peaks: Vec<radio.Peak>, cancel:
 priv fn recover(c: Config, iq: [radio.IQ], mut peaks: Vec<radio.Peak>, requested: u64, strong: u64,
     cancel: std.sync.Atomic<bool>) needs { std.tasks.Tasks } {
     let ms = c.rate/1000
-    if iq.len() < 185*ms { return }
+    if iq.len() < 184*ms { return }
     let residual = iq[0..122*ms].to_vec()
     project_out(c,mut residual,peaks[strong],0)
     let before = 0.0f64
@@ -225,7 +228,7 @@ priv fn recover(c: Config, iq: [radio.IQ], mut peaks: Vec<radio.Peak>, requested
         candidates[j].detected = peaks[j].ratio < peaks[strong].ratio*0.01 && candidates[j].ratio >= floor
     }
     confirm(c,residual,mut candidates,cancel)
-    let original = iq[120*ms..185*ms]
+    let original = iq[120*ms..std.num.min(185*ms,iq.len())]
     for j in 0..requested {
         let p = candidates[j]
         if cancel.load(.Relaxed) { return }

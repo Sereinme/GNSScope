@@ -32,6 +32,10 @@ pub fn Config.cm_clock(c: Config) -> bool {
     c.family == .L2C && !c.preview && c.retry_ms%160 == 0 && c.cold_ms%160 == 0
 }
 
+pub fn Config.q5_clock(c: Config) -> bool {
+    c.family == .L5 && c.retry_ms%1000 == 0 && c.cold_ms%1000 == 0
+}
+
 // Accumulate L2CM onto the actual CM and CL slots. The lag returned to
 // callers is always expressed in file samples, including a non-zero IF.
 priv fn slots(c: Config, data: [radio.IQ]) -> Vec<radio.IQ> {

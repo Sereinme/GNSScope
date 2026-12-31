@@ -15,6 +15,25 @@ import zlib
 from blood_qa import CASES, ROOT, require
 
 
+def cm_telemetry(payload, marks, kind):
+    for m in marks:
+        e = json.loads(zlib.decompress(payload[m['offset']:m['offset']+m['size']]))
+        for item in e['rows' if kind == 'observations' else 'symbols']:
+            s = (item.get('cm') or {}) if kind == 'observations' else item
+            quality = s.get('cm') or {}
+            carrier = quality.get('cl') or {}
+            expected = dict(soft=s.get('soft'), ratio=quality.get('ratio'), jitter_cm_chips=quality.get('jitter'),
+                            cl_phase=carrier.get('phase'), cl_center_sample=carrier.get('center_sample'),
+                            cl_origin_sample=carrier.get('origin_sample'), cl_cycles=carrier.get('cycles'),
+                            cl_split_hz=carrier.get('split_hz'))
+            if kind == 'symbols':
+                expected.update(doppler_hz=quality.get('hz'), cn0_dbhz=quality.get('cn0'), index=s['index'],
+                                start_sample=s['origin'], segment=s['segment'])
+            else:
+                expected.update(frames=item['frames'])
+            yield expected
+
+
 def deletion(call, root, db, run, archive, index, payload):
     # Generated sandbox only. A normal library has no permission to clean
     # arbitrary files in an archive directory, even when they share a suffix.
@@ -173,14 +192,21 @@ def exercise(binary, root, recording):
         rows = 0
         used = 0
         ranges = 0
+        cm = cm_telemetry(payload, marks, kind) if kind in ('observations', 'symbols') and run['config']['family'] == 'L2C' else None
         for row in reader:
             require(None not in row and None not in row.values() and row['run_id'] == '3', (kind, row))
             require(float(row['elapsed_s']) == int(row['sample']) / run['config']['rate'], (kind, row))
+            if cm is not None:
+                for field, value in next(cm).items():
+                    got = float(row[field]) if row[field] else None
+                    require(got == value, (kind, rows, field, value, got))
             if kind == 'observations':
                 used += row['used'] == 'true'
                 ranges += bool(row['pseudorange_m'])
                 require(row['used'] != 'true' or row['range_status'] == 'Available', row)
             rows += 1
+        if cm is not None:
+            require(next(cm, None) is None, (kind, 'missing CM export'))
         if kind == 'observations':
             require(used == summary['used'] and ranges == summary['ranges'], (used, ranges))
         counts[kind] = rows

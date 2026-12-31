@@ -26,20 +26,46 @@ pub fn Stream.new(c: Config, environment_nav: str) -> Stream needs { std.sys.Fs 
         solver: Solver.new(c), monitor: Monitor.new(), generator: Generator.new(c) }
 }
 
+// The first L5 retry after a loss is on the next whole second. Unseen
+// satellites share the configured sweep clock while any track remains.
+// A loss inside a pending search must not open an earlier blind sweep.
+priv fn Stream.empty_at(s: Stream) -> u64 {
+    let last = 0u64
+    for ch in s.channels {
+        if ch.tracker.is_some() { return s.total }
+        last = std.num.max(last,ch.decision)
+    }
+    last
+}
+
+priv fn ceil_tick(t: u64, step: u64) -> u64 { (t+step-1)/step*step }
+
 // Acquisition starts on a sample-clock deadline. Varying the read size or
 // worker count must never move an acquisition window or change its lookahead.
 priv fn Stream.next_scan(s: Stream) -> u64 {
     let due = s.total
-    for ch in s.channels { if ch.tracker.is_none() { due = std.num.min(due,ch.due) } }
     let ms = s.config.rate/1000
+    if s.config.q5_clock() {
+        let empty = s.empty_at()
+        for ch in s.channels {
+            if ch.tracker.is_some() { continue }
+            let from = std.num.max(ch.due,s.scan_after)
+            let at = if ch.acquired { from } else {
+                std.num.min(ceil_tick(from,s.config.cold_ms*ms),std.num.max(from,empty))
+            }
+            due = std.num.min(due,at)
+        }
+        return ceil_tick(due,s.config.rate)
+    }
+    for ch in s.channels { if ch.tracker.is_none() { due = std.num.min(due,ch.due) } }
     let quantum = if s.config.component_bank() { 1u64 } else if s.config.cm_clock() { ms*160 } else { ms }
-    (std.num.max(due,s.scan_after)+quantum-1)/quantum*quantum
+    ceil_tick(std.num.max(due,s.scan_after),quantum)
 }
 
 priv fn Stream.deadline(s: Stream) -> u64 {
     let start = s.next_scan()
     let end = start+s.config.window()
-    if end > s.total && s.config.family == .L2C && !s.config.preview && start+s.config.search_samples() <= s.total {
+    if end > s.total && (s.config.family is .L2C | .L5) && start+s.config.search_samples() <= s.total {
         return s.total
     }
     end
@@ -55,18 +81,24 @@ priv fn Stream.search(mut s: Stream, end: u64, cancel: std.sync.Atomic<bool>) ne
     let last = 0u64
     let count = 0u64
     let channels = s.channels.len()
+    let cnav = s.config.cm_clock() || s.config.q5_clock()
+    let sweep = !s.config.q5_clock() || start%(s.config.cold_ms*(s.config.rate/1000)) == 0 || start >= s.empty_at()
     for j in 0..channels {
         let i = (s.rotate+j)%channels
         let ch = s.channels[i]
-        if ch.tracker.is_some() || ch.due > start { continue }
+        if ch.tracker.is_some() || ch.due > start || (!sweep && !ch.acquired) { continue }
         if ch.key.prn != last {
-            if count == s.config.budget { s.rotate = i; break }
+            if count == s.config.budget {
+                s.rotate = if cnav { (selected[selected.len()-1]+1)%channels } else { i }
+                break
+            }
             count += 1
             last = ch.key.prn
         }
         selected.push(i)
-        keys.push(ch.key)
     }
+    if cnav { selected.sort() }
+    for i in selected { keys.push(s.channels[i].key) }
     if keys.is_empty() { return }
     let data = s.input[start-s.base..end-s.base]
     let peaks: Vec<radio.Peak> = []
