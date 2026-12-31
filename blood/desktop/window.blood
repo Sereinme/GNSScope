@@ -199,6 +199,7 @@ priv fn run_ui(mut s: Desk) needs { ui.WindowHost, ui.desktop.Host, DropHost, st
         let reader = fork { spectrum_worker(requests,replies) }
         let folder = fork { recording_worker(reads,results) }
         let attached = 0u64
+        let resize_cursor = false
         while runner.next(mut s,shell,draw,|mut state,move m,mut effects| {
             let quit = dispatch(mut state,move m,queue,notices,control,tasks,receipts,cancel) catch {
                 e => { state.error = library.explain(e); state.analysis.playing = false; false },
@@ -206,6 +207,7 @@ priv fn run_ui(mut s: Desk) needs { ui.WindowHost, ui.desktop.Host, DropHost, st
             if quit { effects.quit() }
         }) {
             attach_drop(runner.window_handle(.Main),mut attached)
+            divider_cursor(mut runner,mut s,mut resize_cursor)
             if s.drop_io(mut paths) { runner.invalidate(.Main) }
             if s.spectrum_io(requests,replies) { runner.invalidate(.Main) }
             if s.input_io(reads,results) {

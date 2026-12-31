@@ -4,6 +4,12 @@ priv fn Preferences.forget(mut p: Preferences, id: i64) {
     if p.last == id { p.last = 0 }
     p.info.retain(|x| x.id != id)
     p.checkpoints.retain(|x| x.id != id)
+    for layout in mut p.layouts {
+        if layout.source == .Some(id) {
+            layout.source = .None
+            layout.panes.left = layout.panes.left.for_run(); layout.panes.right = layout.panes.right.for_run()
+        }
+    }
 }
 
 // Scrub only durable references. The open workspace may have other,

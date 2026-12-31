@@ -73,9 +73,11 @@ priv fn record_row(mut v: ui.View<Msg>, s: Desk, k: Ink, r: library.Run, width: 
     v.describe_click_label("#$id · $title · $status")
 }
 
-pub fn library_dock(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
+pub fn library_dock(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32, docked: bool = false) {
     let style = paint(mut v,k.panel)
-    v.col("library",ui.Box { w: fixed(width), h: .Fill, style, pad: ui.Insets.xy(10.0,12.0), gap: 9.0 }) { mut v =>
+    let inset = if docked { GRIP-1.0 } else { 0.0f32 }
+    let pad = ui.Insets.xy(10.0,12.0); pad.right -= inset
+    v.col("library",ui.Box { w: fixed(width-inset), h: .Fill, style, pad, gap: 9.0 }) { mut v =>
         v.row("title",ui.Box { h: fixed(22.0), align: .Center }) { mut v =>
             label(mut v,k.t("Runs","任务库"),k.text,14.0,ui.FACE_SEMIBOLD)
             v.space()

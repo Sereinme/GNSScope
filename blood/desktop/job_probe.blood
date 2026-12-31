@@ -279,6 +279,18 @@ priv fn exercise(mut s: Desk, queue: std.sync.Channel<library.Run>, notices: std
     }
     s.apply(.SortSatellites(1,.Strength))?; s.apply(.ScrollSatellites(1,54.0,2))?
     if s.analysis.location.panes.left.table.is_some() { fail .Archive("Satellite table changed the opposite pane") }
+    for d in [Resize { left: true, value: 303.0 }, Resize { left: false, value: 346.0 }] {
+        let previous = s.prefs.widths()
+        s.apply(.Resize(d,.Move))?
+        if s.prefs.widths() != previous || s.docks(1440.0) == previous { fail .Archive("Resize modified the stored layout too early") }
+        s.apply(.Resize(d,.Cancel))?
+        if s.docks(1440.0) != previous { fail .Archive("Cancelled resize retained") }
+        s.apply(.Resize(d,.End))?
+    }
+    s.apply(.Entry("接收机布局"))?; s.apply(.SaveLayout)?
+    let l = s.analysis.location
+    s.apply(.Side(0))?; s.apply(.Left)?; s.apply(.Right)?; s.apply(.LoadLayout(0))?
+    if s.analysis.location != l || !s.prefs.left || !s.prefs.right { fail .Archive("Layout missed the active analysis pane") }
     s.apply(.Note("测量 · #4"))?; s.apply(.Annotate)?; s.apply(.Theme)?; s.apply(.Language)?
     let checkpoint = s.analysis.location
     let path = "${s.store.path}.csv"

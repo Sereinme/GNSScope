@@ -47,7 +47,12 @@ pub fn Location.active(l: Location) -> Pane { l.panes.at(l.side) }
 pub struct Checkpoint { id: i64, location: Location }
 
 @derive(Eq, std.Json)
-pub struct Layout { title: str, panes: Panes, split: bool, runs: bool, inspector: bool }
+pub struct Layout {
+    title: str, panes: Panes, split: bool, runs: bool, inspector: bool,
+    @std.Json(omit_empty) widths: Option<Widths> = .None,
+    @std.Json(omit_empty) side: Option<u64> = .None,
+    @std.Json(omit_empty) source: Option<i64> = .None,
+}
 
 @derive(Eq, std.Json)
 pub struct Preferences {
@@ -201,6 +206,7 @@ pub struct Desk {
     analysis: Analysis = Analysis {}, saved: Draft = Draft {},
     input: Inspection = Inspection {}, dragging: bool = false, preset_token: u64 = 0,
     panel: Panel = .Closed, settings: bool = false, focus: bool = false, config_open: bool = false,
+    resizing: Option<Resize> = .None,
     info: str = "", error: str = "", query: str = "", filter: Filter = .All, project: str = "",
     command: str = "", entry: str = "", group: str = "", note: str = "", target: i64 = 0,
     saving: bool = false, deleting: i64 = 0, unattended: bool = false, w: f32 = 1440.0, h: f32 = 900.0,

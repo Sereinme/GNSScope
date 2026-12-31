@@ -73,6 +73,9 @@ def exercise(binary, root, frames, threads, recording=None):
         require('invalid' not in value and not prefs['zh'] and not prefs['dark'] and prefs['last'] == 4, 'preferences')
         loc = prefs['checkpoints'][-1]['location']
         require(loc['pin'] == 1 and loc['pin_prn'] == 4 and loc['epoch'] == 2 and loc['split'] and loc['side'] == 1, 'workspace')
+        layout = prefs['layouts'][0]
+        require(layout['widths'] == dict(left=303, right=346) and layout['side'] == 1 and layout['source'] == 4 and
+                layout['panes'] == loc['panes'] and (prefs['left_width'], prefs['right_width']) == (303, 346), 'sidebar persistence')
         require(prefs['info'][0]['notes'][0]['text'] == '测量 · #4', 'annotation')
     Path(options[1]).unlink()
     report = Path(str(db) + '.html')
@@ -114,6 +117,7 @@ def exercise(binary, root, frames, threads, recording=None):
         stored = dict(conn.execute('select name,value from preferences'))
         after = json.loads(stored['workbench.v1'])
         require(not after['last'] and not after['info'] and all(c['id'] != 4 for c in after['checkpoints']), 'stale notes or cursor')
+        require(after['layouts'][0].get('source') is None and after['layouts'][0]['widths'] == layout['widths'], 'deleted layout binding')
         require(not after['zh'] and not after['dark'], 'workspace preference reset')
         require(json.loads(stored['experiments.v1'])['ids'] == [2], 'stale comparison')
     call('delete', 2)

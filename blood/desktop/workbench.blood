@@ -3,10 +3,9 @@ namespace gnsscope
 pub fn workbench(mut v: ui.View<Msg>, s: Desk, k: Ink) {
     let width = v.width()
     let root = paint(mut v,k.base)
-    let left = !s.focus && s.prefs.left && width >= 860.0
-    let right = !s.focus && !s.editing && s.prefs.right && width >= 1130.0
-    let lw = if left { s.prefs.left_width.min((width-590.0).max(196.0)) } else { 0.0 }
-    let rw = if right { s.prefs.right_width.min(width-lw-602.0) } else { 0.0 }
+    let docks = s.docks(width)
+    let lw = docks.left; let rw = docks.right
+    let left = lw > 0.0; let right = rw > 0.0
     let body = width-lw-rw-(if left { 1.0f32 } else { 0.0f32 })-(if right { 1.0f32 } else { 0.0f32 })
     v.stack("root",ui.Box { style: root, h: .Fill }) { mut v =>
         v.col("workspace",ui.Box { h: .Fill }) { mut v =>
@@ -14,8 +13,8 @@ pub fn workbench(mut v: ui.View<Msg>, s: Desk, k: Ink) {
             line(mut v,k,"top-rule")
             v.row("body",ui.Box { h: .Fill }) { mut v =>
                 if left {
-                    library_dock(mut v,s,k,lw)
-                    line(mut v,k,"left-rule",true)
+                    library_dock(mut v,s,k,lw,true)
+                    divider(mut v,k,true,width,rw,s.resizing is .Some(d) && d.left)
                 }
                 v.col("main",ui.Box { h: .Fill }) { mut v =>
                     v.row("middle",ui.Box { h: .Fill }) { mut v =>
@@ -25,8 +24,8 @@ pub fn workbench(mut v: ui.View<Msg>, s: Desk, k: Ink) {
                             if s.analysis.length() == 0 { job_empty(mut v,s,k,current) }
                             else { pages(mut v,s,k,current,body) }
                             if right {
-                                line(mut v,k,"right-rule",true)
-                                inspector(mut v,s,k,current,rw)
+                                divider(mut v,k,false,width,lw,s.resizing is .Some(d) && !d.left)
+                                inspector(mut v,s,k,current,rw,true)
                             }
                         }
                     }
@@ -137,8 +136,10 @@ priv fn shortcuts(mut v: ui.View<Msg>, s: Desk) {
     v.key(.Char { ch: 107 },mod,.Show(.Commands)); v.key(.Char { ch: 110 },mod,.New)
     v.key(.Char { ch: 44 },mod,.Settings); v.key(.Char { ch: 102 },mod,.Show(.Library))
     v.key(.Char { ch: 111 },mod,.Pick("file"))
+    v.key(.Char { ch: 98 },mod,if v.width() < 860.0 { .Show(.Library) } else { .Left })
     v.key(.Char { ch: 118 },ui.Mods { cmd: true, shift: true },.PasteFiles)
     if s.editing || s.analysis.length() == 0 { return }
+    v.key(.Char { ch: 105 },mod,if v.width() < 1130.0 { .Show(.Config) } else { .Right })
     v.key(.Char { ch: 101 },mod,.Export(.Observations)); v.key(.Char { ch: 92 },mod,.Split)
     v.key(.Char { ch: 91 },mod,.Back); v.key(.Char { ch: 93 },mod,.Forward)
     v.key(.Home,ui.Mods {},.Seek(0)); v.key(.End,ui.Mods {},.Seek(s.analysis.last()))

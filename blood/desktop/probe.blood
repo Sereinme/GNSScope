@@ -58,6 +58,49 @@ priv fn hit_control(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk, scope: u
 priv fn main_view() -> ui.Id { ui.Id.root().child("root").child("workspace").child("body").child("main") }
 priv fn analysis_view() -> ui.Id { main_view().child("middle").child("analysis") }
 
+priv fn probe_docks(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let before = s.analysis.location
+    let initial = s.prefs.widths()
+    let body = ui.Id.root().child("root").child("workspace").child("body")
+    let middle = main_view().child("middle")
+    let rail = main_view().child("transport")
+    for left in [true,false] {
+        let node = if left { body.child("left-rule") } else { middle.child("right-rule") }
+        let rect = presented(mut runner,node,"sidebar divider")?
+        let time = presented(mut runner,rail,"timeline")?
+        let x = (rect.x+rect.w*0.5).round().to_i64(); let y = (rect.y+rect.h*0.5).round().to_i64()
+        let handle = runner.window_handle(.Main)
+        post(handle,ui.engine.EV_MOVE,x*16,y*16)?; turn(mut runner,mut s)?
+        let active = false; divider_cursor(mut runner,mut s,mut active)
+        if !active { fail .Archive("Missing divider resize cursor") }
+        let dx = if left { 71i64 } else { -86i64 }
+        drag_between(mut runner,mut s,x,y,dx,0)?
+        let moved = presented(mut runner,node,"resized sidebar")?
+        let transport = presented(mut runner,rail,"resized timeline")?
+        if s.resizing.is_some() || moved.x != rect.x+dx.to_f32() || s.analysis.location != before ||
+            transport.x+transport.w != time.x+time.w || transport.y != time.y ||
+            transport.x != (if left { time.x+dx.to_f32() } else { time.x }) { fail .Archive("Sidebar gesture changed timeline alignment") }
+        post(handle,ui.engine.EV_MOVE,700*16,610*16)?; turn(mut runner,mut s)?
+        divider_cursor(mut runner,mut s,mut active)
+        if active { fail .Archive("Stale divider cursor") }
+    }
+    let changed = s.prefs.widths()
+    if changed.left != initial.left+71.0 || changed.right != initial.right+86.0 { fail .Archive("Wrong sidebar widths") }
+    hit_control(mut runner,mut s,ui.Id.root().child("root").child("workspace").child("bar"),"focus")?
+    s.apply(.Entry("双栏"))?; s.apply(.SaveLayout)?
+    if !s.focus || s.prefs.layouts[0].widths != .Some(changed) { fail .Archive("Focus discarded sidebar dimensions") }
+    for code in [98i64,105,98] { keypress(mut runner,mut s,code,true)? }
+    if s.focus || s.prefs.left || s.prefs.right { fail .Archive("Sidebar toggle shortcuts") }
+    s.prefs.left_width = initial.left; s.prefs.right_width = initial.right
+    s.apply(.LoadLayout(0))?
+    if !s.prefs.left || !s.prefs.right || s.prefs.widths() != changed || s.analysis.location != before {
+        fail .Archive("Layout did not restore both widths at the same epoch")
+    }
+    s.prefs = Preferences {}; s.analysis.back.clear(); s.analysis.ahead.clear()
+    runner.invalidate(.Main); turn(mut runner,mut s)?; turn(mut runner,mut s)?
+}
+
 priv fn keypress(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk, code: i64, command: bool = false)
     needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
     let mods = if command { 1u64 } else { 0u64 }
@@ -428,6 +471,7 @@ pub fn probe(mut s: Desk, args: [str])
     defer runner.close()
     runner.set_idle_wait_ms(0)
     for _ in 0..3u64 { turn(mut runner,mut s)? }
+    probe_docks(mut runner,mut s)?
     if s.analysis.current.example == .Some(.Demo) { probe_events(mut runner,mut s)? }
     probe_grid(mut runner,mut s)?
     probe_profiles(mut runner,mut s)?

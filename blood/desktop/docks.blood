@@ -1,0 +1,125 @@
+namespace gnsscope
+
+// The handle includes the inner six points of padding and one separator.
+// Sidebar preferences are independent of the space available in this window.
+pub const GRIP: f32 = 7.0
+
+@derive(Copy, Eq, std.Json)
+pub struct Widths { left: f32, right: f32 }
+
+@derive(Copy, Eq)
+pub struct Resize { left: bool, value: f32 }
+
+pub fn Preferences.widths(p: Preferences) -> Widths {
+    Widths { left: p.left_width.clamp(196.0,360.0), right: p.right_width.clamp(220.0,400.0) }
+}
+
+pub fn Widths.fit(preferred: Widths, width: f32, left: bool, right: bool) -> Widths {
+    let w = preferred
+    let room = width-if right { 602.0f32 } else { 591.0f32 }
+    if !left { w.left = 0.0 }
+    else { w.left = w.left.min(room-if right { 220.0f32 } else { 0.0f32 }) }
+    w.right = if right { w.right.min(room-w.left) } else { 0.0 }
+    w
+}
+
+pub fn Desk.docks(s: Desk, width: f32) -> Widths {
+    let w = s.prefs.widths()
+    if s.resizing is .Some(d) { if d.left { w.left = d.value } else { w.right = d.value } }
+    w.fit(width,!s.focus && s.prefs.left && width >= 860.0,!s.focus && !s.editing && s.prefs.right && width >= 1130.0)
+}
+
+pub fn Desk.resize(mut s: Desk, d: Resize, stage: ui.DragKind) needs { std.sys.Fs } fails { receiver.Error } {
+    if stage is .Start | .Move { s.resizing = .Some(d); return }
+    s.resizing = .None
+    if stage == .End {
+        if d.left { s.prefs.left_width = d.value } else { s.prefs.right_width = d.value }
+        s.persist()?
+    }
+}
+
+pub fn divider(mut v: ui.View<Msg>, k: Ink, left: bool, width: f32, other: f32, active: bool) {
+    let style = v.style(ui.Style { bg: .Some(if active { k.active } else { k.panel }), hover_bg: .Some(k.active),
+        pressed_bg: .Some(k.active), pad: ui.Insets { left: if left { GRIP-1.0 } else { 0.0 } } })
+    v.row(if left { "left-rule" } else { "right-rule" },ui.Box { w: fixed(GRIP), h: .Fill, style }) { mut v =>
+        let ink = paint(mut v,if active { k.accent } else { k.line })
+        v.rect("line",ui.Box { w: fixed(1.0), h: .Fill, style: ink })
+    }
+    v.on_drag { e =>
+        // DragEvent.rect never moves during the gesture. Reusing the latest
+        // fitted width as the origin would apply earlier deltas more than once.
+        let origin = if left { e.rect.x+GRIP-1.0 } else { width-e.rect.x-1.0 }
+        let room = width-other-if other > 0.0 { 602.0f32 } else if left { 591.0f32 } else { 602.0f32 }
+        let value = if left { (origin+e.dx).round().clamp(196.0,room.min(360.0)) }
+            else { (origin-e.dx).round().clamp(220.0,room.min(400.0)) }
+        .Some(.Resize(Resize { left, value },e.kind))
+    }
+    v.describe_label(if left { k.t("Resize runs","调整任务库宽度") } else { k.t("Resize inspector","调整检查器宽度") })
+}
+
+// Blood exposes ResizeEW at the host boundary. Consult the presented tree
+// so a modal overlay and an unmounted divider cannot leave a stale cursor.
+pub fn divider_cursor(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk, mut previous: bool) needs { ui.WindowHost } {
+    let handle = runner.window_handle(.Main)
+    if handle == 0 { return }
+    let .Some(slot) = runner.find_slot(.Main) else { return }
+    let .Some(window) = runner.take_slot(slot) else { return }
+    let body = ui.Id.root().child("root").child("workspace").child("body")
+    let left = body.child("left-rule")
+    let right = body.child("main").child("middle").child("right-rule")
+    let hover = window.session.scene.hovered()
+    if s.resizing is .Some(d) && (s.panel != .Closed || window.session.scene.rect_of(if d.left { left } else { right }).is_none()) {
+        s.resizing = .None
+    }
+    runner.restore_slot(slot,move window)
+    let resize = s.panel == .Closed && (s.resizing.is_some() || hover == left || hover == right)
+    if resize != previous {
+        let cursor: ui.PointerCursor = if resize { .ResizeEW } else { .Default }
+        let _ = ui.WindowHost.set_cursor(handle,cursor.raw())
+        previous = resize
+    }
+}
+
+pub fn Desk.save_layout(mut s: Desk) needs { std.sys.Fs } fails { receiver.Error } {
+    if s.entry.trim().is_empty() { fail .Invalid(s.t("Enter a layout name","请填写布局名称")) }
+    let l = s.analysis.location
+    s.prefs.layouts.push(Layout { title: s.entry.trim(), panes: l.panes, split: l.split, runs: s.prefs.left,
+        inspector: s.prefs.right, widths: .Some(s.prefs.widths()), side: .Some(l.side), source: .Some(s.selected) })
+    s.persist()?; s.entry = ""
+}
+
+pub fn Pane.for_run(saved: Pane) -> Pane {
+    let p = saved
+    p.a = .None; p.b = .None; p.scan = 0; p.clear_grid()
+    if p.profile is .Some(t) { p.profile = .Some(ProfileView { iq: t.iq, ideal: t.ideal }) }
+    p
+}
+
+pub fn Desk.load_layout(mut s: Desk, i: u64) needs { std.sys.Fs } fails { receiver.Error } {
+    if i >= s.prefs.layouts.len() { return }
+    let layout = s.prefs.layouts[i]
+    let panes = layout.panes
+    if layout.source != .Some(s.selected) { panes.left = panes.left.for_run(); panes.right = panes.right.for_run() }
+    s.analysis.remember(); s.analysis.location.panes = panes
+    s.analysis.location.side = if layout.split && layout.side == .Some(1) { 1 } else { 0 }
+    s.analysis.location.split = layout.split; s.prefs.left = layout.runs; s.prefs.right = layout.inspector
+    if layout.widths is .Some(w) {
+        s.prefs.left_width = w.left.clamp(196.0,360.0); s.prefs.right_width = w.right.clamp(220.0,400.0)
+    }
+    s.focus = false; s.analysis.hover = .None; s.panel = .Closed; s.analysis.scan_cache()?
+    s.persist()?
+}
+
+test "window fitting preserves the preferred sidebar widths and the analysis minimum" {
+    let s = Desk { store: library.Store { path: "" }, draft: Draft {}, editing: false }
+    s.prefs.left_width = 360.0; s.prefs.right_width = 400.0
+    for width in [540.0f32,859.0,860.0,861.0,1129.0,1130.0,1131.0,1361.0,1362.0,1600.0] {
+        let w = s.docks(width)
+        assert (w.left == 0.0) == (width < 860.0) && (w.right == 0.0) == (width < 1130.0)
+        if w.left > 0.0 { assert w.left >= 196.0 && width-w.left-w.right >= 591.0 }
+        if w.right > 0.0 { assert w.right >= 220.0 && width-w.left-w.right >= 602.0 }
+        if width >= 1362.0 { assert w == s.prefs.widths() }
+    }
+    s.focus = true; assert s.docks(1600.0) == Widths { left: 0.0, right: 0.0 }
+    s.focus = false; s.editing = true; assert s.docks(1600.0) == Widths { left: 360.0, right: 0.0 }
+}

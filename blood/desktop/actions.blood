@@ -4,7 +4,7 @@ pub enum Msg {
     Pulse, Quit, ConfirmExit, New, Resume(u64), Draft, Pick(str), Set(str,str), Family(radio.Family),
     Section(Section), Reset, Clear, Submit, Copy(i64), Again(i64), Select(i64), Move(i64,i64),
     Pause, Cancel(i64), Confirm, Left, Right, Focus, Settings, Language, Theme, Accent(u64), Classic, Inspect(bool),
-    Motion, Restore, Filter(Filter), Query(str), Project(str), Command(str), Execute, Show(Panel),
+    Motion, Restore, Resize(Resize,ui.DragKind), Filter(Filter), Query(str), Project(str), Command(str), Execute, Show(Panel),
     Record(i64), Favorite(i64), Hide(i64), Entry(str), Note(str), Group(str), SaveInfo, Annotate, RemoveNote(u64),
     SavePreset, LoadPreset(u64), PresetFile(PresetAction), SaveLayout, LoadLayout(u64), Export(library.Table), Reveal,
     Page(u64,Page), Satellite(u64,u64), Side(u64), Split, CompareSatellite, Back, Forward, Seek(u64), Step(i64),
@@ -220,7 +220,7 @@ pub fn bins(p: Pane, total: u64) -> (u64,u64) {
 pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
     let side = s.analysis.location.side
     let n = s.analysis.length()
-    if !(msg is .Pulse | .Point(_,_) | .Leave | .Grid(_,.Move(_)) | .Grid(_,.Cancel)) { s.error = ""; s.info = "" }
+    if !(msg is .Pulse | .Point(_,_) | .Leave | .Resize(_,_) | .Grid(_,.Move(_)) | .Grid(_,.Cancel)) { s.error = ""; s.info = "" }
     if !(msg is .Pulse | .Grid(_,.Move(_)) | .Grid(_,.Up(_))) { s.analysis.grid_drag = .None }
     if s.input.launch.is_some() && msg is .Set(_,_) | .Week(_) | .Reset | .Family(_) | .Clear | .Pick(_) { s.input.clear() }
     if s.input.launch.is_some() && msg is .Show(_) | .Settings | .Page(_,_) | .Draft | .Record(_) | .Example(_) { s.input.clear() }
@@ -259,8 +259,9 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
         .Select(id) => s.select(id)?,
         .Move(id,delta) => s.store.reorder(mut s.runs,id,delta)?,
         .Cancel(id) => { s.target = id; s.panel = .ConfirmCancel },
-        .Left => { s.prefs.left = !s.prefs.left; s.focus = false },
-        .Right => { s.prefs.right = !s.prefs.right; s.focus = false },
+        .Left => { s.prefs.left = s.focus || !s.prefs.left; s.focus = false; s.persist()? },
+        .Right => { s.prefs.right = s.focus || !s.prefs.right; s.focus = false; s.persist()? },
+        .Resize(d,stage) => s.resize(d,stage)?,
         .Inspect(configuration) => s.config_open = configuration,
         .Focus => { s.focus = !s.focus; s.panel = .Closed },
         .Settings => { s.settings = !s.settings; s.panel = .Closed },
@@ -320,17 +321,8 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
             let draft = Draft.new(c); draft.preset = c.example.is_none()
             s.replace_draft(move draft)
         },
-        .SaveLayout => {
-            if s.entry.trim().is_empty() { fail .Invalid("Enter a layout name") }
-            s.prefs.layouts.push(Layout { title: s.entry.trim(), panes: s.analysis.location.panes, split: s.analysis.location.split, runs: s.prefs.left, inspector: s.prefs.right })
-            s.persist()?; s.entry = ""
-        },
-        .LoadLayout(i) => if i < s.prefs.layouts.len() {
-            let layout = s.prefs.layouts[i]
-            s.analysis.remember(); s.analysis.location.panes = layout.panes; s.analysis.location.side = 0
-            s.analysis.location.split = layout.split; s.prefs.left = layout.runs; s.prefs.right = layout.inspector
-            s.panel = .Closed; s.analysis.scan_cache()?
-        },
+        .SaveLayout => s.save_layout()?,
+        .LoadLayout(i) => s.load_layout(i)?,
         .Page(i,page) => s.navigate(i,page)?,
         .Satellite(i,prn) => s.analysis.choose(i,prn),
         .SortSatellites(i,column) => {
