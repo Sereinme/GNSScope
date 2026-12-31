@@ -81,6 +81,12 @@ pub fn execute(s: Store, run: Run, control: Controls, publish: |move Update| -> 
         receiver.Error.Cancelled => state = .Cancelled,
         e => { state = .Failed; summary.detail = explain(e) },
     }
+    if state == .Complete {
+        s.check_seal(run,summary,control.cancel) catch {
+            receiver.Error.Cancelled => state = .Cancelled,
+            e => { state = .Failed; summary.detail = explain(e) },
+        }
+    }
     Update { id: run.id, state, summary: move summary, marks: move pending }
 }
 

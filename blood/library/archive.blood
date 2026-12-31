@@ -296,6 +296,15 @@ pub fn Store.replay_cancellable(s: Store, run: Run, cancel: std.sync.Atomic<bool
     move replay
 }
 
+// Verify the sealed files on the writer's thread before publishing Complete.
+// The controller already owns the announced marks and needs only the last
+// batch. Avoid allocating a second complete timeline at the end of a run.
+pub fn Store.check_seal(s: Store, run: Run, summary: Summary, cancel: std.sync.Atomic<bool>) needs { std.sys.Fs } fails { receiver.Error } {
+    let sealed = run.clone()
+    sealed.phase = .Complete; sealed.summary = summary.clone()
+    walk_index(s,sealed,cancel,false) { move m, _file => let _ = move m }?
+}
+
 // An export or comparison needs one decoded epoch at a time, not a second
 // in-memory timeline. Callers must only publish their results after the
 // last index and file length checks have succeeded.
@@ -383,12 +392,21 @@ priv fn walk_index(s: Store, run: Run, cancel: std.sync.Atomic<bool>, removing: 
             // Unannounced marks from a live writer arrive on the worker channel.
             if run.phase == .Running && count == run.summary.epochs { break }
         }
-        if run.phase == .Running && count == run.summary.epochs { break }
+        if run.phase == .Running {
+            // The writer may already have appended the next batch. Hash just
+            // the bytes up to the newline of the last announced publication.
+            let n = if count == run.summary.epochs { start } else { raw.len() }
+            crc = std.hash.crc32_from(crc,raw[0..n])
+            if count == run.summary.epochs { break }
+        }
         if tail.len()+raw.len()-start > 1048576 { fail .Archive("Invalid index entry size") }
         tail.push_bytes(raw[start..])
     }
     if cancel.load(.Acquire) { fail .Cancelled }
-    if closed && crc != run.summary.index_crc { fail .Archive("Replay index checksum mismatch") }
+    if (closed || run.phase == .Running) && crc != run.summary.index_crc { fail .Archive("Replay index checksum mismatch") }
+    if run.phase == .Running && (count != run.summary.epochs || offset != run.summary.bytes || last > run.summary.samples) {
+        fail .Archive("Incomplete live replay prefix")
+    }
     if removing && !tail.is_empty() { fail .Archive("Unrecognized data after the last index entry") }
     if closed && (!tail.is_empty() || count != run.summary.epochs || offset != stat.len ||
         offset != run.summary.bytes || last != run.summary.samples || last > run.summary.total || (!historical && last != run.summary.total)) { fail .Archive("Incomplete recording archive") }

@@ -428,6 +428,7 @@ priv fn exercise(mut s: Desk, queue: std.sync.Channel<library.Run>, notices: std
     if s.active != 4 || s.paused || !s.editing || s.draft.read("rate") != "invalid" { fail .Archive("Restart disturbed draft") }
     s.select(4)?
     let streamed = false
+    let prefix: Option<library.Run> = .None
     while s.active == 4 {
         let .Ok(change) = notices.recv_timeout(30_000_000_000) else { fail .Archive("Receiver did not publish") }
         s.notice(move change)?
@@ -436,12 +437,27 @@ priv fn exercise(mut s: Desk, queue: std.sync.Channel<library.Run>, notices: std
             fail .Archive("Live marks are not synchronized")
         }
         let count = s.analysis.length()
-        if !streamed { s.apply(.PinRun(true))? }
+        if !streamed { s.apply(.PinRun(true))?; prefix = .Some(s.runs[0].clone()) }
         s.select(2)?; s.select(4)?
         if s.analysis.length() != count || s.analysis.aligned.pairs.len() != s.baseline.rows.len() { fail .Archive("Selected unpublished data") }
         streamed = true
     }
     if !streamed || s.runs[0].phase != .Complete || s.runs[0].summary.epochs != s.analysis.length() { fail .Archive("Missing live replay") }
+    let .Some(early) = move prefix else { fail .Archive("Missing live prefix") }
+    let part = s.store.replay(early)?
+    if part.marks.len() != early.summary.epochs || part.marks != s.analysis.file.marks[0..part.marks.len()] {
+        fail .Archive("Live prefix included unpublished records")
+    }
+    early.summary.index_crc ^= 1
+    if (try s.store.replay(early)) is .Ok(_) { fail .Archive("Unverified live index") }
+    let closed = s.store.replay(s.runs[0])?
+    if closed.marks != s.analysis.file.marks || closed.total != s.analysis.file.total || s.analysis.file.phase != .Complete ||
+        s.analysis.events.epochs != s.analysis.length() || s.analysis.levels.epochs != s.analysis.length() || s.analysis.follow {
+        fail .Archive("Final batch differs from sealed archive")
+    }
+    if (try s.analysis.publish([closed.marks[0].clone()],s.runs[0])) is .Ok(_) || closed.marks != s.analysis.file.marks {
+        fail .Archive("Duplicate receiver batch modified completed history")
+    }
     if s.baseline.samples.is_empty() || s.baseline.samples.len() != s.analysis.aligned.pairs.len() || s.baseline.samples.len() > s.analysis.length() {
         fail .Archive("Pinned prefix changed when the worker stopped")
     }

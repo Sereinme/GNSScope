@@ -100,6 +100,34 @@ pub fn Desk.next_job(mut s: Desk, queue: std.sync.Channel<library.Run>, control:
     }
 }
 
+// The worker validates the on-disk seal. Check that this view consumed the
+// corresponding prefix exactly once, also when rejoining a running job.
+pub fn Analysis.publish(mut a: Analysis, move marks: Vec<library.Mark>, r: library.Run) needs { std.sys.Fs } fails { receiver.Error } {
+    let expected = r.summary.epochs
+    if a.file.id != r.id || a.file.phase != .Running || a.length()+marks.len() != expected ||
+        a.events.epochs != a.length() || a.levels.epochs != a.length() {
+        fail .Archive("Live timeline lost a publication")
+    }
+    let offset = 0u64; let sample = 0u64
+    if a.length() > 0 {
+        let last = a.file.marks[a.last()]
+        offset = last.offset+last.size; sample = last.sample
+    }
+    for m in marks {
+        if m.sample <= sample || m.offset != offset || m.size == 0 { fail .Archive("Out-of-order live publication") }
+        offset += m.size; sample = m.sample
+    }
+    if offset != r.summary.bytes || sample > r.summary.samples || (r.phase == .Complete && sample != r.summary.total) {
+        fail .Archive("Live timeline disagrees with receiver summary")
+    }
+    a.levels.extend(marks); a.events.extend(marks)
+    a.file.marks.append_move(move marks)
+    a.file.phase = r.phase; a.file.total = r.summary.total
+    if a.follow && a.length() > 0 { a.seek(a.last())? }
+    else if a.loss.is_some() { a.sync_loss()? }
+    if r.phase != .Running { a.follow = false }
+}
+
 pub fn Desk.notice(mut s: Desk, move change: library.Update) needs { std.sys.Fs } fails { receiver.Error } {
     let .Some(i) = s.index(change.id) else { fail .Archive("Unknown run from receiver") }
     if change.id != s.active { fail .Archive("Mismatched worker update") }
@@ -109,28 +137,10 @@ pub fn Desk.notice(mut s: Desk, move change: library.Update) needs { std.sys.Fs 
         if change.state == .Failed { s.error = change.summary.detail.clone() }
     }
     if s.analysis.file.id == change.id {
-        let file = s.analysis.file.folder.clone()
         if s.analysis.file.phase != .Running { return }
-        if change.state == .Complete {
-            s.analysis.file = s.store.replay(s.runs[i])?
-            s.analysis.levels = LevelHistory {}
-            s.analysis.levels.extend(s.analysis.file.marks)
-            s.analysis.events = EventIndex {}
-            s.analysis.events.extend(s.analysis.file.marks)
-            s.analysis.aligned = analysis.ElapsedIndex {}
-        } else {
-            s.analysis.levels.extend(change.marks)
-            s.analysis.events.extend(change.marks)
-            s.analysis.file.marks.append_move(move change.marks)
-            s.analysis.file.phase = change.state
-            s.analysis.file.total = change.summary.total
-        }
+        s.analysis.publish(move change.marks,s.runs[i])?
         s.extend_pairs()
-        if s.analysis.follow && s.analysis.length() > 0 && !file.is_empty() {
-            let at = s.analysis.last()
-            s.analysis.seek(at)?
-        } else if s.analysis.loss.is_some() { s.analysis.sync_loss()? }
-        if change.state != .Running { s.analysis.follow = false; s.persist()? }
+        if change.state != .Running { s.persist()? }
     }
 }
 
