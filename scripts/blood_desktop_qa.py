@@ -8,12 +8,11 @@ import json
 import os
 from pathlib import Path
 import re
-import sqlite3
 import struct
 import subprocess
 import tempfile
 
-from blood_qa import CASES, ROOT, require
+from blood_qa import CASES, ROOT, db_session, require
 
 
 def fixture(root):
@@ -63,7 +62,7 @@ def exercise(binary, root, frames, threads, recording=None):
     trace = json.loads(Path(f'{db}.trace.json').read_text())
     require(trace['metadata']['sources'][0]['id'] == 4 and len(trace['rows']) == 1 and len(trace['rows'][0]) == 101 and
             trace['metadata']['diagnostic']['prn'] == 4 and trace['metadata']['diagnostic']['plot'] == 'Cn0', 'wrong trace')
-    with sqlite3.connect(db) as conn:
+    with db_session(db) as conn:
         value = conn.execute('select value from preferences where name=?', ('workbench.v1',)).fetchone()[0]
         prefs = json.loads(value)
         selection = json.loads(conn.execute('select value from preferences where name=?', ('experiments.v1',)).fetchone()[0])
@@ -104,21 +103,21 @@ def exercise(binary, root, frames, threads, recording=None):
             require(out.read_bytes() == raw, 'image replaced')
         images.add(hashlib.sha256(raw).digest())
     require(len(images) == 26, 'duplicate pages')
-    with sqlite3.connect(db) as conn:
+    with db_session(db) as conn:
         require(conn.execute('select value from preferences where name=?', ('workbench.v1',)).fetchone()[0] == value,
                 'UI probe mutated settings')
         require(conn.execute('pragma integrity_check').fetchone() == ('ok',), 'sqlite')
     call('delete', 4)
     call('verify', 2)
     require(not Path(f'{db}.run-4').exists() and report.read_bytes() == output.read_bytes(), 'wrong cleanup scope')
-    with sqlite3.connect(db) as conn:
+    with db_session(db) as conn:
         stored = dict(conn.execute('select name,value from preferences'))
         after = json.loads(stored['workbench.v1'])
         require(not after['last'] and not after['info'] and all(c['id'] != 4 for c in after['checkpoints']), 'stale notes or cursor')
         require(not after['zh'] and not after['dark'], 'workspace preference reset')
         require(json.loads(stored['experiments.v1'])['ids'] == [2], 'stale comparison')
     call('delete', 2)
-    with sqlite3.connect(db) as conn:
+    with db_session(db) as conn:
         require(not conn.execute("select value from preferences where name='experiments.v1'").fetchall(), 'empty experiment')
     print(json.dumps(dict(case=recording or 'generated', images=len(images), threads=threads, timings=timings)))
 

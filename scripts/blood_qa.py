@@ -4,6 +4,7 @@
 import argparse
 import bisect
 from collections import Counter, defaultdict
+from contextlib import closing, contextmanager
 import csv
 from dataclasses import dataclass, replace
 import hashlib
@@ -12,6 +13,7 @@ import math
 import os
 from pathlib import Path
 import runpy
+import sqlite3
 import statistics
 import subprocess
 import sys
@@ -66,6 +68,14 @@ CASES = {
 def require(value, message):
     if not value:
         raise ValueError(message)
+
+
+@contextmanager
+def db_session(path, *, uri=False):
+    # The SQLite context manager handles transactions only. Release the
+    # Windows file handle before relaunching the app or removing a fixture.
+    with closing(sqlite3.connect(path, uri=uri)) as conn, conn:
+        yield conn
 
 
 def table(path):

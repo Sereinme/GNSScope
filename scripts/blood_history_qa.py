@@ -10,13 +10,12 @@ import json
 import math
 import os
 from pathlib import Path
-import sqlite3
 import struct
 import subprocess
 import tempfile
 import zlib
 
-from blood_qa import ROOT, require
+from blood_qa import ROOT, db_session, require
 
 
 def compact(value):
@@ -62,7 +61,7 @@ def stream(path, version, nonce, rate, step, rows):
 
 
 def source_schema(db, settings=True):
-    with sqlite3.connect(db) as c:
+    with db_session(db) as c:
         c.execute('CREATE TABLE analysis_runs(id INTEGER PRIMARY KEY, source TEXT, outcome TEXT, '
                   'started_at INTEGER, samples INTEGER, snapshot TEXT' + (',settings TEXT' if settings else '') + ')')
         c.execute('CREATE TABLE pending_jobs(id INTEGER PRIMARY KEY, input TEXT)')
@@ -79,7 +78,7 @@ def l5_source(db, version):
     total = rate * 3 + 161
     cfg = compact(dict(signal='GPS-L5', sample_rate_hz=rate, pvt_output_rate_ms=period, has_cnav_search=True))
     src = compact(dict(File=dict(path='absent.iq', format='Int8')))
-    with sqlite3.connect(db) as c:
+    with db_session(db) as c:
         for n in (1, 2):
             aid = 800100 + n
             rows, events = [], []
@@ -122,7 +121,7 @@ def legacy(db):
             info['candidates'] = [dict(kind='Raw', status='Need 5 sats', selected=False, converged=False)]
         epochs.append(dict(start_sample=200_000*i, samples=4000, telemetry=info))
     snap = compact(dict(samples=0, scans=3, epochs=epochs))
-    with sqlite3.connect(db) as c:
+    with db_session(db) as c:
         c.execute('INSERT INTO analysis_runs VALUES(1,?,\'Complete\',111,0,?)', ('"Demo"', snap))
         c.execute('INSERT INTO analysis_runs VALUES(2,?,\'Cancelled\',112,0,NULL)', ('"Demo"',))
         c.execute('INSERT INTO analysis_runs VALUES(3,?,\'Complete\',113,0,?)', ('"Demo"', snap.replace('"start_sample":200000', '"start_sample":0')))
@@ -210,7 +209,7 @@ class Checks:
                 folders == sorted(self.root.glob(self.db.name+'.run-*')), 'incomplete copy visible')
 
     def original(self, db, n):
-        with sqlite3.connect(db.resolve().as_uri()+'?mode=ro&immutable=1', uri=True) as c:
+        with db_session(db.resolve().as_uri()+'?mode=ro&immutable=1', uri=True) as c:
             doc = json.loads(c.execute('SELECT snapshot FROM analysis_runs WHERE id=?', (n,)).fetchone()[0])
         aid = doc['l2c']['archive_id']
         for table in ('epochs', 'events'):
@@ -232,7 +231,7 @@ class Checks:
         # is different from an old writer which never emitted the field.
         for mode in ('missing', 'null', 'other'):
             db = self.root/f'grid-{mode}.sqlite3'
-            with sqlite3.connect(self.db) as src, sqlite3.connect(db) as dest:
+            with db_session(self.db) as src, db_session(db) as dest:
                 src.backup(dest)
             src, out = Path(f'{self.db}.run-{n}'), Path(f'{db}.run-{n}')
             out.mkdir()
@@ -249,7 +248,7 @@ class Checks:
                 marks[0]['events'] += 1
             index = header + b''.join((json.dumps(m)+'\n').encode() for m in marks)
             (out/'index').write_bytes(index)
-            with sqlite3.connect(db) as c:
+            with db_session(db) as c:
                 result = json.loads(c.execute('SELECT result FROM jobs WHERE id=?', (n,)).fetchone()[0])
                 result['index_crc'] = zlib.crc32(index)
                 c.execute('UPDATE jobs SET result=? WHERE id=?', (json.dumps(result), n))
@@ -273,7 +272,7 @@ class Checks:
         jobs = json.loads(self.call('jobs', worker))
         require([r['id'] for r in jobs] == [3, 2, 1] and not Path(f'{worker}.run-4').exists(), 'exit during import')
         require(list(map(json.loads,Path(f'{worker}.original.jsonl').read_bytes().splitlines())) == epochs, 'worker original')
-        with sqlite3.connect(worker) as c:
+        with db_session(worker) as c:
             c.execute("INSERT INTO jobs SELECT 4,started,config,'Importing',priority,result FROM jobs WHERE id=1")
         require(json.loads(self.call('jobs', worker))[0]['phase'] == 'Interrupted', 'import restart')
         self.call('verify', worker, 4, bad=True)
@@ -320,11 +319,9 @@ class Checks:
                 require([row['detail'] for row in rows] == epochs[0]['telemetry']['events'], 'original event text')
         unchanged(db, before)
         wal = self.root/'checkpoint.sqlite3'
-        with sqlite3.connect(db) as src, sqlite3.connect(wal) as dest:
+        with db_session(db) as src, db_session(wal) as dest:
             src.backup(dest)
             require(dest.execute('PRAGMA journal_mode=WAL').fetchone() == ('wal',), 'WAL fixture')
-        src.close()
-        dest.close()
         # This is a separate disposable database, never a supplied recording.
         log = Path(str(wal)+'-wal')
         log.touch()
@@ -373,10 +370,10 @@ class Checks:
                 self.reject(db, 1)
                 folder.rename(Path(f'{db}.l5-800102'))
                 (self.root/'saved').rename(folder)
-                with sqlite3.connect(db) as c:
+                with db_session(db) as c:
                     c.execute('UPDATE l5_run_archives SET started_at=started_at+1 WHERE run_id=1')
             else:
-                with sqlite3.connect(db) as c:
+                with db_session(db) as c:
                     c.execute('UPDATE analysis_runs SET snapshot=(SELECT snapshot FROM analysis_runs WHERE id=1) WHERE id=2')
             self.reject(db, 1)
 
@@ -386,7 +383,7 @@ class Checks:
         for n in ids or [row['id'] for row in listing if row['outcome'] == 'Complete']:
             entry = next(x for x in listing if x['id'] == n)
             run = self.copy(db, n, {})
-            with sqlite3.connect(db.resolve().as_uri()+'?mode=ro&immutable=1', uri=True) as c:
+            with db_session(db.resolve().as_uri()+'?mode=ro&immutable=1', uri=True) as c:
                 doc = json.loads(c.execute('SELECT snapshot FROM analysis_runs WHERE id=?', (n,)).fetchone()[0])
             section = next((doc[k] for k in ('l2c','components','cm') if k in doc), doc)
             original = section['epochs']

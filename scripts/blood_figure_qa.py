@@ -8,7 +8,6 @@ import hashlib
 import json
 import math
 from pathlib import Path
-import sqlite3
 import struct
 import tempfile
 import xml.etree.ElementTree as ET
@@ -16,7 +15,7 @@ import xml.etree.ElementTree as ET
 from PIL import Image, ImageChops
 
 from blood_history_qa import Checks, compact, digest, legacy, records, unchanged
-from blood_qa import ROOT, require
+from blood_qa import ROOT, db_session, require
 
 
 CHANNEL = dict(Cn0='cn0', Doppler='hz', Dll='error', Pll='pll', Code='code', Lock='lock')
@@ -81,7 +80,8 @@ class Plots(Checks):
         return h, obj['rows']
 
     def diagnostic(self):
-        listing = self.call('help').decode().split('\nPlots ')[1].splitlines()[0].split()
+        lines = self.call('help').decode().splitlines()
+        listing = [name for line in lines if line.lstrip().startswith('Plots ') for name in line.split()[1:]]
         require(sorted(listing) == sorted(PLOTS) and len(PLOTS) == 34, 'uncovered diagnostics')
         a = self.epochs
         rate = self.rate
@@ -258,7 +258,7 @@ class Plots(Checks):
                                               prompt=[0, 2] if j == 3 else [2, 0], profile=profile)]
             if j == 5:
                 e['telemetry']['satellites'][0]['channel'] = 'Suspect'
-        with sqlite3.connect(original) as con:
+        with db_session(original) as con:
             con.execute('UPDATE analysis_runs SET snapshot=? WHERE id=1', (compact(dict(samples=0, scans=3, epochs=epochs)),))
         before = digest(original)
         run = self.copy(original, 1, dict(epochs=7, grids=1, pvt_epochs=4, fixes=2))

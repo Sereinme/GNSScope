@@ -29,8 +29,10 @@ focus() {
     xdotool windowfocus --sync "$id" sleep 0.3
 }
 focus Open
-xdotool key ctrl+l sleep 0.2 type --delay 5 "$PWD/preset.JSON"
-xdotool sleep 0.4 key --delay 0 Return
+# Paste the path as one edit. Synthesizing every slash and letter can send
+# queued key events to GTK's completion popup after it has been destroyed.
+printf '%s' "$PWD/preset.JSON" | xclip -selection clipboard -t UTF8_STRING -i
+xdotool key ctrl+l sleep 0.3 key ctrl+v sleep 0.5 key --delay 0 Return
 focus Save
 xdotool key --delay 0 Return
 focus Cancel

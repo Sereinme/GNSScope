@@ -9,7 +9,6 @@ import math
 import os
 from pathlib import Path
 import re
-import sqlite3
 import statistics
 import subprocess
 import tempfile
@@ -17,7 +16,7 @@ import xml.etree.ElementTree as ET
 import zlib
 
 from blood_desktop_qa import fixture
-from blood_qa import CASES, ROOT, require, rms
+from blood_qa import CASES, ROOT, db_session, require, rms
 
 
 def read_epochs(db, run):
@@ -187,10 +186,10 @@ def exercise(binary, root, recording):
         call('compare', f'1,{run}', failed, '--gps', fail=True)
         require(not json.loads(call('compare', f'1,{run}', '-'))['paired'], 'L5 pairs')
     require(db.read_bytes() == before, 'analysis modified the SQLite file')
-    with sqlite3.connect(db) as conn:
+    with db_session(db) as conn:
         conn.execute("update jobs set phase='Running' where id=3")
     call('compare', '1,2', '-')
-    with sqlite3.connect(db) as conn:
+    with db_session(db) as conn:
         require(conn.execute('select phase from jobs where id=3').fetchone() == ('Running',), 'reader interrupted a worker')
     with (inp/'records').open('r+b') as f:
         lead = f.read(1)[0]

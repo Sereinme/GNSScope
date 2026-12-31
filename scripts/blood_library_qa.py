@@ -7,12 +7,11 @@ import io
 import json
 import os
 from pathlib import Path
-import sqlite3
 import subprocess
 import tempfile
 import zlib
 
-from blood_qa import CASES, ROOT, require
+from blood_qa import CASES, ROOT, db_session, require
 
 
 def cm_telemetry(payload, marks, kind):
@@ -67,12 +66,12 @@ def deletion(call, root, db, run, archive, index, payload):
     for path, raw, changed in [(paths[0], index, bad), (paths[1], payload, b'X'+payload[1:]), (paths[1], payload, payload+b'X')]:
         path.write_bytes(changed)
         if path == paths[0]:
-            with sqlite3.connect(db) as conn:
+            with db_session(db) as conn:
                 conn.execute('update jobs set result=? where id=3', (json.dumps(dict(run['summary'], index_crc=zlib.crc32(changed))),))
         call('delete', 3, fail=True)
         require(path.read_bytes() == changed, 'corrupt bytes removed')
         path.write_bytes(raw)
-        with sqlite3.connect(db) as conn:
+        with db_session(db) as conn:
             conn.execute('update jobs set result=? where id=3', (json.dumps(run['summary']),))
     require(json.loads(call('jobs'))[1] == run, 'invalid archive deleted')
     call('verify', 3)
@@ -92,7 +91,7 @@ def deletion(call, root, db, run, archive, index, payload):
     call('batch')
     call('delete', 5)
     require(not Path(f'{db}.run-5').exists(), 'empty directory retained')
-    with sqlite3.connect(db) as conn:
+    with db_session(db) as conn:
         require(conn.execute('pragma integrity_check').fetchone() == ('ok',), 'integrity after deletion')
         conn.execute("update preferences set value='bad' where name='library.last_deleted'")
     call('queue', '--example', 'demo', fail=True)
@@ -122,7 +121,7 @@ def exercise(binary, root, recording):
     call('cancel', 2)
     call('first', 3)
     call('cancel', 2, fail=True)
-    with sqlite3.connect(db) as conn:
+    with db_session(db) as conn:
         require(conn.execute('pragma integrity_check').fetchone() == ('ok',), 'sqlite integrity')
         rows = conn.execute('select id,phase from jobs order by priority,id').fetchall()
         require(rows == [(3, 'Queued'), (1, 'Queued'), (2, 'Cancelled')], rows)
@@ -171,7 +170,7 @@ def exercise(binary, root, recording):
         for length in (262143, 262144, 262145, 1048577, 1048578):
             padded = head + b'\n' + entry.ljust(length-1, b' ') + b'\n' + rest
             (archive/'index').write_bytes(padded)
-            with sqlite3.connect(db) as conn:
+            with db_session(db) as conn:
                 conn.execute('update jobs set result=? where id=3', (json.dumps(dict(summary, index_crc=zlib.crc32(padded))),))
             invalid = length > 1048577
             call('verify', 3, fail=invalid)
@@ -197,12 +196,12 @@ def exercise(binary, root, recording):
             rows.extend(json.dumps({k: v for k, v in m.items() if k not in extra}, separators=(',', ':')).encode() for m in marks)
             legacy = b'\n'.join(rows)+b'\n'
             (archive/'index').write_bytes(legacy)
-            with sqlite3.connect(db) as conn:
+            with db_session(db) as conn:
                 conn.execute('update jobs set result=? where id=3', (json.dumps(dict(summary, index_crc=zlib.crc32(legacy))),))
             call('verify', 3)
             require((archive/'index').read_bytes() == legacy, 'read-only index compatibility')
         (archive/'index').write_bytes(index)
-        with sqlite3.connect(db) as conn:
+        with db_session(db) as conn:
             conn.execute('update jobs set result=? where id=3', (json.dumps(summary),))
     counts = {}
     for kind in ('observations', 'solutions', 'frames', 'events', 'symbols', 'acquisition'):
@@ -245,7 +244,7 @@ def exercise(binary, root, recording):
         target.write_bytes(raw)
     call('verify', 3)
     other = root/'other.sqlite3'
-    with sqlite3.connect(other) as conn:
+    with db_session(other) as conn:
         conn.execute('create table analysis_runs(id integer primary key)')
     before = other.read_bytes()
     call('jobs', fail=True, library=other)
