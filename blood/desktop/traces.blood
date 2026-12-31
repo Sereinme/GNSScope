@@ -17,7 +17,7 @@ pub fn metric_name(k: Ink, m: Chart) -> str {
         .Range => k.t("Pseudorange","伪距"), .Residual => k.t("Residual","残差"), .Sigma => "σρ",
         .Lock => k.t("Coherence","相干度"), .Code => k.t("Code","码相位"),
         .Velocity => k.t("Speed","速度"), .Clock => k.t("Clock bias","钟差"), .Position => k.t("Height","高程"),
-        .Rms => k.t("Fit RMS","拟合 RMS"), .Pdop => "PDOP", .Path => "ENU", _ => library.name(m),
+        .Rms => k.t("Fit RMS","拟合 RMS"), .Pdop => "PDOP", .Path => "ENU", .Profile => k.t("Profile","剖面"), _ => library.name(m),
     }
 }
 
@@ -32,10 +32,16 @@ pub fn decimals(m: Chart) -> u64 {
     match m { .Strength => 1, .Frequency | .Range | .Position | .Clock | .Pdop => 2, .Phase | .Error => 4, _ => 3 }
 }
 
-pub fn metric_bar(mut v: ui.View<Msg>, k: Ink, p: Pane, side: u64, metrics: [Chart], selected: Chart) {
+pub fn metric_bar(mut v: ui.View<Msg>, k: Ink, p: Pane, side: u64, metrics: [Chart], selected: Chart, narrow: bool = false) {
     v.row("measurements",ui.Box { gap: 3.0, align: .Center, h: fixed(28.0) }) { mut v =>
         for m in metrics {
             let label = if m == .Lock { k.t("Lock","相干度") } else { metric_name(k,m) }
+            if narrow {
+                if m == .Frequency { label = "Hz" }
+                if m == .Code && k.zh { label = "码相" }
+                if m == .Lock && k.zh { label = "相干" }
+                if m == .Profile && !k.zh { label = "Peak" }
+            }
             button(mut v,k,library.name(m),label,.Metric(side,m),chosen(selected == m),.Fill,27.0,12.0)
         }
         if p.page == .Tracking || p.page == .Observations {
@@ -47,7 +53,7 @@ pub fn metric_bar(mut v: ui.View<Msg>, k: Ink, p: Pane, side: u64, metrics: [Cha
 pub fn Analysis.preview(a: Analysis, side: u64) -> u64 {
     if a.hover is .Some(h) && h.side == side {
         if h.kind == .Path && h.point is .Some(q) && q.epoch < a.length() { return q.epoch }
-        if !(h.kind is .Grid | .Power | .Waterfall | .Path) { return a.index_at(h.x) }
+        if !(h.kind is .Grid | .Power | .Waterfall | .Path | .Profile) { return a.index_at(h.x) }
     }
     a.location.epoch
 }

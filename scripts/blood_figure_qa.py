@@ -268,6 +268,15 @@ class Plots(Checks):
         require([series[2]['y'] for series in rows] == [2, None, None] and rows[1][2]['status'] == 'NoProfile', 'unsigned I arms')
         require([series[3]['y'] for series in rows] == [2, None, None] and rows[1][3]['status'] == 'Undefined', 'zero denominator')
         require(all(series[5]['y'] is None and series[5]['status'] == 'Weak' for series in rows), 'weak correlation')
+        weak = ('--epoch', 5, '--prn', 4, '--branch', 'data')
+        self.plot('Profile', *weak, run=run, stem='weak-locked', bad=True)
+        h, rows = self.plot('Profile', *weak, '--raw', run=run, stem='weak-raw')
+        info = h['correlation']
+        require(not info['locked'] and info['complex_profile'] and info['step_chip'] == 0.05 and
+                not any(x is not None for x in info['sqm'].values()), 'weak profile provenance')
+        require([p['x'] for p in rows[0]] == [-0.05, 0, 0.05] and
+                [p['y'] for p in rows[1]] == [-1, 2, 1] and [p['y'] for p in rows[2]] == [2, 0, 0] and
+                all(p['status'] == 'Weak' for series in rows for p in series), 'raw weak I/Q')
         _, rows = self.plot('Height', run=run, stem='old-height')
         require([r['y'] for r in rows[0]] == [None, None, 0, None, 0, None, None] and
                 rows[0][3]['status'] == 'NotSampled' and not rows[0][4]['break_before'], 'held solution')

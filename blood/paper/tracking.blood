@@ -140,9 +140,9 @@ priv fn correlation(mut doc: Document, s: Selection, e: receiver.Epoch, rate: f6
 priv fn component_taps(mut doc: Document, run: library.Run, s: Selection, e: receiver.Epoch, c: receiver.Component) fails { receiver.Error } {
     if c.state != .Locked && !s.raw { fail .Invalid("Select a locked epoch or enable raw correlators") }
     let cfg = run.config; let imported = run.summary.history.is_some(); let zh = doc.head.zh
-    let chip = (cfg.rate/1000).to_f64()*c.key.part.ms().to_f64()/c.key.part.chips().to_f64()
-    let spacing = if imported { cfg.spacing } else { (cfg.spacing*chip).round().max(1.0)/chip }
-    let complex = !imported || cfg.family == .L1Ca
+    let spacing = analysis.arm_spacing(cfg,c.key.part,imported)
+    let profile = analysis.profile_grid(c,imported)
+    let complex = if profile is .Some(g) { g.complex } else { false }
     let row = track_stamp(e,c,cfg.rate.to_f64())
     let part = if c.key.part == .Ca { "" } else { "   ·   ${library.component(c.key.part)}" }
     doc.head.notes = "${doc.head.notes}$part   ·   ${analysis.decimal(row.elapsed_s,6)} s"
@@ -150,8 +150,8 @@ priv fn component_taps(mut doc: Document, run: library.Run, s: Selection, e: rec
     doc.head.y_label = analysis.local(zh,"Amplitude · receiver units","幅度 · 接收机单位")
     let ms = c.key.part.ms()
     doc.head.correlation = .Some(Correlation { step_chip: c.profile_step, arm_spacing_chip: spacing,
-        complex_profile: complex && !c.profile.is_empty(), locked: c.state == .Locked, sqm: analysis.quality(c,imported),
-        profile_integration_ms: if c.profile.is_empty() || !complex { .None } else { .Some(ms) },
+        complex_profile: complex, locked: c.state == .Locked, sqm: analysis.quality(c,imported),
+        profile_integration_ms: if complex { .Some(ms) } else { .None },
         arm_integration_ms: if analysis.arms(c).is_none() { .None } else { .Some(if c.key.part is .Q5 | .Cl { 20u64 } else { ms }) } })
     if s.plot == .Taps {
         let .Some(d) = analysis.arms(c) else { fail .Invalid("No discrete correlators at this epoch") }
@@ -164,14 +164,13 @@ priv fn component_taps(mut doc: Document, run: library.Run, s: Selection, e: rec
         }
         return
     }
-    let n = c.profile.len()
-    if n < 3 || n%2 == 0 || c.profile_step <= 0.0 { fail .Invalid("No measured profile at this epoch") }
+    let .Some(grid) = profile else { fail .Invalid("No measured profile at this epoch") }
     curve(mut doc,analysis.local(zh,"Magnitude","幅度"))
     if complex { curve(mut doc,"I"); curve(mut doc,"Q") }
     else { doc.head.y_label = analysis.local(zh,"Normalized magnitude","归一化幅度") }
-    for i in 0..n {
+    for i in 0..grid.count {
         let z = c.profile[i]; let v = row
-        v.bin = .Some(i); v.x = .Some((i.to_f64()-(n/2).to_f64())*c.profile_step)
+        v.bin = .Some(i); v.x = .Some(grid.chip(i))
         if complex { v.iq = .Some(z) }
         for j in 0..doc.rows.len() {
             v.y = .Some([z.norm(),z.i,z.q][j]); doc.rows[j].push(v)

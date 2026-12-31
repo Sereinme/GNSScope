@@ -37,7 +37,7 @@ priv fn current_plot(p: Pane) -> (FigureGroup,paper.Plot) {
         .Signal => (.Signal,if p.waterfall { .Waterfall } else if p.hold { .Peak } else { .Spectrum }),
         .Acquisition => (.Acquisition,.Acquisition),
         .Tracking => (.Tracking,match p.metric { .Frequency => .Doppler, .Phase => .Pll, .Error => .Dll,
-            .Code => .Code, .Lock => .Lock, _ => .Cn0 }),
+            .Code => .Code, .Lock => .Lock, .Profile => .Profile, _ => .Cn0 }),
         .Observations => (.Observations,match p.metric { .Frequency => .Doppler, .Range => .Range, .Sigma => .Sigma, _ => .Residual }),
         .Position => (.Position,match p.metric { .Clock => .Clock, .Velocity => .Speed, .Rms => .Rms, .Pdop => .Pdop, _ => .Height }),
         .Compare => (.Position,.Candidates), .Overview | .Navigation => (.Position,.Counts),
@@ -106,6 +106,11 @@ pub fn Desk.open_figure(mut s: Desk) fails { receiver.Error } {
     let f = FigureForm { id: a.file.id, plot, group, metric: s.experiment.metric, epoch: l.epoch, prn: focused(a.current,p),
         hidden: p.hidden, single: p.single, first: lo, end: hi, length: p.history_count(), reset: a.resets[l.side],
         dbfs: a.current.rms_dbfs.is_some() || imported, contrast: p.contrast%3, format: s.figure.format }
+    if plot == .Profile && a.current.row(f.prn) is .Some(j) {
+        let r = a.current.rows[j]
+        let selected = (p.profile ?? ProfileView {}).selected
+        f.branch = profile_branch(r,selected)
+    }
     if l.pin is .Some(j) && j < a.length() && a.file.marks[j].xyz.is_some() { f.pin = .Some(j) }
     if p.page == .Acquisition && l.side < a.scans.len() {
         let cache = a.scans[l.side]; f.scan = cache.epoch; f.matrix = cache.pick(p); f.cell = p.bin

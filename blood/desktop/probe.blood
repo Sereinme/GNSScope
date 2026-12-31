@@ -179,6 +179,76 @@ priv fn probe_tables(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
     turn(mut runner,mut s)?; turn(mut runner,mut s)?
 }
 
+priv fn probe_delay(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk, scope: ui.Id, key: radio.Key,
+    grid: analysis.ProfileGrid, raw: bool, pilot: bool)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let location = s.analysis.location
+    let panel = scope.child(library.component(key.part))
+    let chart = presented(mut runner,panel.child("profile"),"delay grid")?
+    let buttons = panel.child("profile-tools")
+    let index = if pilot { grid.count/2+1 } else { grid.count/2-1 }
+    let x = (chart.x+43.0+(chart.w-46.0)*index.to_f32()/(grid.count-1).to_f32()).round().to_i64()
+    let y = (chart.y+chart.h*0.5).round().to_i64()
+    let expected = DelayCursor { key, chip: grid.chip(index) }
+    post(runner.window_handle(.Main),ui.engine.EV_MOVE,x*16,y*16)?
+    turn(mut runner,mut s)?; turn(mut runner,mut s)?
+    let .Some(h) = s.analysis.hover else { fail .Archive("Missing delay hover") }
+    if h.side != 1 || h.delay != .Some(expected) || s.analysis.preview(1) != location.epoch || s.analysis.location != location {
+        fail .Archive("Delay preview changed time or component")
+    }
+    click(mut runner,mut s,x,y)?
+    let state = s.analysis.location.active().profile ?? ProfileView {}
+    let cursor = if pilot { state.pilot } else { state.data }
+    if cursor != .Some(expected) || state.selected != .Some(key) || s.analysis.location.panes.left != location.panes.left ||
+        s.analysis.location.epoch != location.epoch { fail .Archive("Delay selection was not scoped to its component") }
+    if grid.complex {
+        hit_control(mut runner,mut s,buttons,"iq")?
+        if (s.analysis.location.active().profile ?? ProfileView {}).iq == state.iq { fail .Archive("Signed profile switch failed") }
+    }
+    if key.part == .Ca {
+        hit_control(mut runner,mut s,buttons,"ideal")?
+        if !(s.analysis.location.active().profile ?? ProfileView {}).ideal { fail .Archive("Ideal response switch failed") }
+    }
+    hit_control(mut runner,mut s,buttons,"figure")?
+    let selection = paper.Selection { plot: .Profile, branch: if pilot { .Pilot } else { .Data }, epoch: .Some(location.epoch), prn: key.prn, raw }
+    if s.panel != .Figure || s.figure.selection() != selection || s.figure.id != s.selected { fail .Archive("Profile export changed component") }
+    keypress(mut runner,mut s,ui.engine.HOST_KEY_ESCAPE.to_i64())?
+    hit_control(mut runner,mut s,buttons,"centre")?
+    let centred = s.analysis.location.active().profile ?? ProfileView {}
+    let prompt = if pilot { centred.pilot } else { centred.data }
+    if prompt != .Some(DelayCursor { key, chip: 0.0 }) || s.analysis.location.epoch != location.epoch { fail .Archive("Prompt reset failed") }
+}
+
+priv fn probe_profiles(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let before = s.analysis.location
+    let .Some(id) = s.index(s.selected) else { return }
+    let imported = s.runs[id].summary.history.is_some()
+    for i in 0..s.analysis.current.rows.len() {
+        let r = s.analysis.current.rows[i]
+        let grid = analysis.profile_grid(r.data,imported)
+        let data = r.data.key; let raw = r.data.state != .Locked
+        let pilot: Option<(radio.Key,analysis.ProfileGrid,bool)> = .None
+        if r.pilot is .Some(p) && analysis.profile_grid(p,imported) is .Some(g) { pilot = .Some((p.key,g,p.state != .Locked)) }
+        if grid.is_none() && pilot.is_none() { continue }
+        s.focus = true
+        let pane = Pane { page: .Tracking, prn: data.prn }
+        s.analysis.location = Location { epoch: before.epoch, split: true, panes: Panes { right: pane } }
+        runner.invalidate(.Main); turn(mut runner,mut s)?; turn(mut runner,mut s)?
+        let view = analysis_view().child("views").child("pane-1-Tracking")
+        hit_control(mut runner,mut s,view.child("measurements"),"Profile")?
+        if s.analysis.location.side != 1 || s.analysis.location.active().metric != .Profile { fail .Archive("Profile chose another pane") }
+        let scope = view.child("profiles")
+        if data.part == .Cd && s.analysis.current.rows[i].pilot.is_some() { scope = scope.child("both") }
+        if grid is .Some(g) { probe_delay(mut runner,mut s,scope,data,g,raw,false)? }
+        if pilot is .Some(values) { probe_delay(mut runner,mut s,scope,values.0,values.1,values.2,true)? }
+        s.analysis.location = before; s.analysis.hover = .None; s.focus = false
+        runner.invalidate(.Main); turn(mut runner,mut s)?; turn(mut runner,mut s)?
+        return
+    }
+    if s.analysis.current.example == .Some(.Demo) { fail .Archive("Demo has no measured profile") }
+}
+
 // Exercise the eight-satellite example through the same input routes as
 // the native window. All coordinates here are logical points at 1440×900.
 priv fn probe_events(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
@@ -267,6 +337,7 @@ pub fn probe(mut s: Desk, args: [str])
     runner.set_idle_wait_ms(0)
     for _ in 0..3u64 { turn(mut runner,mut s)? }
     if s.analysis.current.example == .Some(.Demo) { probe_events(mut runner,mut s)? }
+    probe_profiles(mut runner,mut s)?
     probe_tables(mut runner,mut s)?
     if s.analysis.current.candidates.choice().is_some() {
         let points = SkyPlot.new(214.0,203.0).points(s.analysis.current.rows,0)

@@ -128,8 +128,9 @@ pub fn signal_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side:
     }
 }
 
-priv fn loop_detail(mut v: ui.View<Msg>, k: Ink, component: receiver.Component, w: f32, imported: bool, soft: Option<f64> = .None) {
+priv fn loop_detail(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, side: u64, component: receiver.Component, w: f32, soft: Option<f64> = .None) {
     let name = library.component(component.key.part)
+    let imported = run.summary.history.is_some()
     v.col(name,ui.Box { gap: 6.0, w: fixed(w) }) { mut v =>
         heading(mut v,k,name,"${state_name(k,component.state)}  ·  #${component.segment}")
         if component.key.part == .I5 {
@@ -140,6 +141,7 @@ priv fn loop_detail(mut v: ui.View<Msg>, k: Ink, component: receiver.Component, 
             label(mut v,k.t("10 ms · tracked with Q5","10 ms · 由 Q5 导频跟踪"),k.muted,12.0)
             return
         }
+        if a.location.panes.at(side).metric != .Profile { profile_view(mut v,k,a,run,component,side,w) }
         let .Some(d) = component.reading else { no_data(mut v,k,"no-loop",k.t("No sample","暂无采样")); return }
         let q = d.fields()
         if q.cn0 { pair(mut v,k,"C/N₀","${fmt(d.cn0,2)} dB-Hz",true) }
@@ -148,16 +150,6 @@ priv fn loop_detail(mut v: ui.View<Msg>, k: Ink, component: receiver.Component, 
         pair(mut v,k,k.t("Secondary code","二级码"),show_val(d.secondary))
         let arms = analysis.arms(component)
         if arms.is_some() { pair(mut v,k,k.t("Prompt I / Q","即时 I / Q"),"${fmt(d.prompt.i,2)} / ${fmt(d.prompt.q,2)}") }
-        if component.profile.len() > 1 {
-            let n = component.profile.len()
-            let radius = (n/2).to_f64()*component.profile_step
-            let amplitude = Vec.with_capacity<f64>(n)
-            let maximum = 0.0f64
-            for z in component.profile { maximum = maximum.max(z.norm()) }
-            for z in component.profile { amplitude.push(z.norm()/maximum.max(1e-20)) }
-            heading(mut v,k,k.t("Correlation profile","相关剖面"),"chip")
-            graph(mut v,k,Axes { w, h: 141.0, start: -radius, end: radius, lo: 0.0, hi: 1.0, inset: 32.0 },amplitude,k.accent,"profile",.Some(n/2))
-        }
         if arms.is_some() {
             pair(mut v,k,k.t("Early","超前"),fmt(d.early.norm(),3))
             pair(mut v,k,k.t("Prompt","即时"),fmt(d.prompt.norm(),3))
@@ -207,30 +199,39 @@ pub fn tracking_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, sid
     let e = a.current
     let p = a.location.panes.at(side)
     let prn = focused(e,p)
-    let metric = if p.metric is .Frequency | .Phase | .Error | .Code | .Lock | .Range { p.metric } else { Chart.Strength }
-    metric_bar(mut v,k,p,side,[.Strength,.Frequency,.Error,.Phase,.Code,.Lock],metric)
-    legend(mut v,k,e,p,run.config.family,side,w)
-    if p.single {
-        for m in [Chart.Strength,.Frequency,.Error,.Phase] { traces(mut v,k,a,run,side,m,w,111.0) }
+    let metric = if p.metric is .Frequency | .Phase | .Error | .Code | .Lock | .Range | .Profile { p.metric } else { Chart.Strength }
+    metric_bar(mut v,k,p,side,[.Strength,.Frequency,.Error,.Phase,.Code,.Lock,.Profile],metric,w<590.0)
+    let short = metric == .Profile && v.height() < 730.0
+    if !short { legend(mut v,k,e,p,run.config.family,side,w) }
+    if metric != .Profile {
+        if p.single {
+            for m in [Chart.Strength,.Frequency,.Error,.Phase] { traces(mut v,k,a,run,side,m,w,111.0) }
+            nav_band(mut v,k,a,side,prn,w)
+        } else { traces(mut v,k,a,run,side,metric,w,213.0) }
+        anchors(mut v,k,a,side,s.rate(),metric)
+    } else {
+        if e.row(prn) is .Some(j) { profiles(mut v,k,a,run,e.rows[j],side,w) }
+        if short { legend(mut v,k,e,p,run.config.family,side,w) }
         nav_band(mut v,k,a,side,prn,w)
-    } else { traces(mut v,k,a,run,side,metric,w,213.0) }
-    anchors(mut v,k,a,side,s.rate(),metric)
+    }
     line(mut v,k,"detail-rule")
     if e.row(prn) is .Some(j) {
         let r = e.rows[j]
-        let imported = run.summary.history.is_some()
         let soft: Option<f64> = if r.recorded is .Some(meta) { meta.soft } else { .None }
-        heading(mut v,k,run.config.family.sv(prn),"${reason(k,r.status)}   ·   ${fmt(e.sample.to_f64()/s.rate(),3)} s")
+        let status = if e.pvt_due == .Some(false) { k.t("Tracking only","仅跟踪") } else { reason(k,r.status) }
+        heading(mut v,k,run.config.family.sv(prn),"$status   ·   ${fmt(e.sample.to_f64()/s.rate(),3)} s")
         if r.pilot is .Some(pilot) && w >= 600.0 {
             v.row("both",ui.Box { gap: 14.0 }) { mut v =>
-                loop_detail(mut v,k,r.data,(w-29.0)*0.5,imported,soft)
+                loop_detail(mut v,k,a,run,side,r.data,(w-29.0)*0.5,soft)
                 line(mut v,k,"divider",true)
-                loop_detail(mut v,k,pilot,(w-29.0)*0.5,imported)
+                loop_detail(mut v,k,a,run,side,pilot,(w-29.0)*0.5)
             }
         } else {
-            loop_detail(mut v,k,r.data,w,imported,soft)
-            if r.pilot is .Some(pilot) { loop_detail(mut v,k,pilot,w,imported) }
+            loop_detail(mut v,k,a,run,side,r.data,w,soft)
+            if r.pilot is .Some(pilot) { loop_detail(mut v,k,a,run,side,pilot,w) }
         }
+    } else if prn != 0 {
+        no_data(mut v,k,"missing-channel","${run.config.family.sv(prn)}  ·  ${k.t("No sample at this epoch","本历元无采样")}")
     }
     satellites(mut v,k,a,run.config.family,side,w)
 }

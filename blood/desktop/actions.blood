@@ -13,7 +13,7 @@ pub enum Msg {
     NextEvent(bool), EventPage(Option<u64>), EventSatellite, Evidence(Incident), Review(EventRow), Locate(u64,u64), Experiment(Edit), Calculate, Publish(str), StopExport,
     Figure(FigureEdit), WriteFigure,
     BrowseRune, OpenRune(str), ImportRune(i64), DumpRune(i64,bool),
-    Metric(u64,Chart), Isolate(u64), Trace(u64,u64), Surface(u64),
+    Metric(u64,Chart), Isolate(u64), Trace(u64,u64), Surface(u64), Profile(u64,ProfileAction),
     Scan(u64,bool), Matrix(u64,u64), GridAt(u64,u64), Spectrum(u64,PowerAction), Point(Hover,bool), Leave, Anchor(u64,bool), ClearAnchors(u64), SpectrumZoom(u64,i64),
     Week(WeekMode), Example(receiver.Example), Files(Vec<str>), PasteFiles, Delete(i64), ConfirmDelete(i64),
 }
@@ -159,6 +159,10 @@ priv fn Desk.run_command(mut s: Desk) needs { std.sys.Fs } fails { receiver.Erro
 pub fn Analysis.point(mut a: Analysis, h: Hover, commit: bool, rate: f64) needs { std.sys.Fs } fails { receiver.Error } {
     a.hover = .Some(h)
     if !commit || a.length() == 0 { return }
+    if h.kind == .Profile {
+        if h.delay is .Some(pick) { a.select_delay(h.side,pick) }
+        return
+    }
     if h.rail > 0.0 && a.rail_event(h) is .Some(ev) { a.review(ev.row,true)?; return }
     if h.kind == .Path {
         let .Some(point) = h.point else { return }
@@ -405,7 +409,12 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
         .Locate(index,prn) => { s.panel = .Closed; s.analysis.jump(index)?; if prn != 0 { s.analysis.choose(side,prn) } },
         .Experiment(edit) => s.change_experiment(move edit)?,
         .Figure(edit) => s.change_figure(move edit)?,
-        .Metric(i,metric) => { let p = s.analysis.location.panes.at(i); p.metric = metric; s.analysis.location.panes.set(i,p) },
+        .Profile(i,action) => s.profile_action(i,action)?,
+        .Metric(i,metric) => {
+            let p = s.analysis.location.panes.at(i)
+            p.metric = metric; s.analysis.location.side = i; s.analysis.hover = .None
+            s.analysis.location.panes.set(i,p)
+        },
         .Isolate(i) => {
             let p = s.analysis.location.panes.at(i)
             if !p.single { p.prn = focused(s.analysis.current,p) }
