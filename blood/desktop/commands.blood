@@ -56,6 +56,8 @@ pub fn options(a: [str]) -> receiver.Config needs { std.sys.Fs } fails { receive
             "--step" => c.step_hz = std.num.parse_f64(v) ?? 0.0,
             "--dwell-ms" => c.dwell_ms = std.num.parse_u64(v) ?? 0,
             "--budget" => c.budget = std.num.parse_u64(v) ?? 0,
+            "--cold-ms" => c.cold_ms = std.num.parse_u64(v) ?? 0,
+            "--retry-ms" => c.retry_ms = std.num.parse_u64(v) ?? 0,
             "--chunk-ms" => c.chunk_ms = std.num.parse_u64(v) ?? 0,
             "--sync-ms" => c.sync_start_ms = std.num.parse_u64(v) ?? 61000,
             "--threshold" => c.threshold = std.num.parse_f64(v) ?? 0.0,
@@ -100,6 +102,7 @@ pub fn cli(a: [str]) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks
         std.sys.Stdio.write_out("--ui [DB]\n--compare DB ID[,ID...] OUTPUT.html|.csv|.json|.svg|- [--gps] [--baseline ID] [--start TIME] [--end TIME] [--truth CSV | --ecef X,Y,Z] [--prn N] [--locks cm|both|cl] [--metric NAME] [--zh]\n--recompute-report DB INPUT.html OUTPUT.html [TRAJECTORY.csv]\n")?
         std.sys.Stdio.write_out("--export DB ID observations|solutions|frames|events|symbols|acquisition|jsonl FILE\n")?
         std.sys.Stdio.write_out("GNSScope Blood\n--scan | --preset | --receive | --jsonl  L1CA|L1C|L2C|L5|B1I  FILE [--layout iq8|iq16|real8|real16|ls4] [--rate Hz] [--if Hz] [--prns 1,2] [--serial]\n--queue | --run DB SIGNAL FILE [OPTIONS]\n--jobs | --batch DB\n--first | --cancel | --verify DB ID\n--replay DB ID [SAMPLE]\n")?
+        std.sys.Stdio.write_out("Search: --width Hz --step Hz --dwell-ms N --threshold R --budget N --cold-ms N --retry-ms N\n")?
         return
     }
     let c = options(a)?

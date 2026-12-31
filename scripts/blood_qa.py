@@ -5,7 +5,7 @@ import argparse
 import bisect
 from collections import Counter
 import csv
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import json
 import math
@@ -43,6 +43,11 @@ class Case:
 CASES = {
     'cttc': Case('L1CA', f'{CTTC}/{CTTC}.dat', 4000000, '1,11,17,20,32',
                  '--layout iq16 --position 41.2747,1.9875,60 --week 1734 --interval-ms 100 --budget 5'),
+    'l1ca-sky': Case('L1CA', 'labsat4/File_L1C(A).dat', 10230000, '*'),
+    'l1ca-motion': Case('L1CA', 'l1ca/motion/five.LS4', 5000000, '*', '--threshold 15 --budget 32 --cold-ms 300000 --week 2190 --raw'),
+    'l1ca-filtered': Case('L1CA', 'l1ca/motion/five.dat', 5000000, '*', '--week 2190'),
+    'l2c-packed': Case('L2C', 'gps_sim/GPS_L2C_STATIC_200S_10P23MSPS_IQ8.LS4', 10230000, SIM),
+    'l5-packed': Case('L5', 'gps_sim/GPS_L5_STATIC_200S_30P69MSPS_IQ8.LS4', 30690000, SIM),
     's4': Case('L2C', 'labsat4/File_L2C.dat', 10230000, L2),
     'l1c-motion': Case('L1C', 'l1c/motion/l1c.iq', 6250000, L2, '--if 95625 --width 4500'),
     'l1c-sky': Case('L1C', 'labsat4/File_L1C(A).dat', 10230000, '28', '--width 1500'),
@@ -94,11 +99,14 @@ def run(binary, case, extra, threads):
                 require(all(ev['sample'] <= last for ev in e['events']), 'event after epoch')
                 require(all(f['origin'] < f['end'] <= last for f in e['frames']), 'frame outside epoch')
                 require(all(not r['used'] or r['range'] is not None and r['status'] == 'Available' for r in rows), 'range admission')
+                require(e['ranges'] == sum(r['range'] is not None for r in rows) == sum(r['status'] == 'Available' for r in rows), 'qualified count')
+                require(e['nav_global']['ephemerides'] == sum(r['orbit'] is not None for r in rows), 'orbit count')
                 candidates = e['candidates']
                 e['fix'] = candidates.get((candidates['selected'] or '').lower())
                 require(sum(r['used'] for r in rows) == (e['fix'] or {}).get('count', 0), 'inconsistent geometry')
                 if e['fix']:
                     require(all(math.isfinite(v) for v in xyz(e['fix']['ecef'])), 'nonfinite solution')
+                    require(e.get('pvt_due') is not False, 'unscheduled solution')
                 # The original bytes, including all soft symbols and plots, are in the digest.
                 e['symbols'] = len(e['symbols'])
                 epochs.append(e)
@@ -108,6 +116,118 @@ def run(binary, case, extra, threads):
         require(p.wait() == 0, f'receiver exited with {p.returncode}')
     require(epochs and last == epochs[-1]['total'], 'incomplete stream')
     return epochs, digest.hexdigest(), round(time.monotonic() - started, 3)
+
+
+# IS-GPS-200, table 20-XIV. Work in transmitted bit order, independently
+# of the receiver's word representation, parity masks and phase decisions.
+PARITY = (
+    (29, 1, 2, 3, 5, 6, 10, 11, 12, 13, 14, 17, 18, 20, 23),
+    (30, 2, 3, 4, 6, 7, 11, 12, 13, 14, 15, 18, 19, 21, 24),
+    (29, 1, 3, 4, 5, 7, 8, 12, 13, 14, 15, 16, 19, 20, 22),
+    (30, 2, 4, 5, 6, 8, 9, 13, 14, 15, 16, 17, 20, 21, 23),
+    (30, 1, 3, 5, 6, 7, 9, 10, 14, 15, 16, 17, 18, 21, 22, 24),
+    (29, 3, 5, 6, 8, 9, 10, 11, 13, 15, 19, 22, 23, 24),
+)
+
+
+def lnav(frame, rate):
+    raw = frame['bits']
+    require(len(raw) == 300 and raw[:8] in ('10001011', '01110100'), 'LNAV preamble')
+    require(abs((frame['end']-frame['origin'])/rate-6) < 0.0001, 'LNAV measured edges')
+    inv = int(raw[0] == '0')
+    prev = [0]*30
+    words = []
+    for offset in range(0, 300, 30):
+        word = [int(bit)^inv for bit in raw[offset:offset+30]]
+        data = [v ^ prev[-1] for v in word[:24]]
+        expected = [(prev[first-1]+sum(data[k-1] for k in taps)) % 2 for first, *taps in PARITY]
+        require(word[24:] == expected, ('LNAV parity', offset, frame['key']))
+        if offset in (30, 270):
+            require(word[-2:] == [0, 0], 'nonzero LNAV parity history')
+        prev = word
+        words.append(''.join(map(str, data)))
+    m = frame['message']
+    tow = int(words[1][:17], 2)*6
+    subframe = int(words[1][19:22], 2)
+    require((tow, subframe, inv) == (m['anchor']['tow'], m['id'], m['inverted']), 'LNAV HOW or polarity')
+    require(tow % 30 == subframe*6 % 30, 'subframe sequence')
+    if subframe == 1:
+        require(int(words[2][:10], 2) == m['week'] and (int(words[2][16:22], 2) == 0) == m['healthy'], 'LNAV week or health')
+    return words
+
+
+def l1ca(name, case, epochs, frames, fixes):
+    decoded = [(frame, lnav(frame, case.rate)) for frame in frames]
+    require(all(e['sample'] % case.rate == 0 for e in fixes), 'fractional final L1 C/A fix')
+    require(epochs[-1]['pvt_due'] is False and not epochs[-1]['ranges'], 'short tail')
+    expected = {3, 10, 16, 25, 26, 28, 29, 31, 32} if name == 'l1ca-sky' else {5, 13, 18, 23, 24}
+    acquired = [p for e in epochs for p in e['peaks'] if p['detected']]
+    require(len(acquired) == len(expected) and {p['key']['prn'] for p in acquired if p['distinct']} == expected,
+            'C/A admission lost a satellite or tracked cross-correlation')
+    require(all(r['prn'] in expected for e in epochs for r in e['rows'] if r['range'] is not None), 'spurious observation')
+    if name == 'l1ca-sky':
+        satellites = expected
+        require(len(epochs) == 110 and len(frames) == 153 and len(fixes) == 81, 'LabSat L1 C/A coverage')
+        require(all(e['short_week'] == 387 and e['gps'] is None and not e['week_conflict'] for e in fixes), 'unsupported full week')
+        require([e['sample']//case.rate for e in fixes] == list(range(29, 110)), 'LabSat cold start')
+        first = fixes[0]
+        require({r['prn'] for r in first['rows'] if r['used']} == satellites, 'LabSat geometry')
+        for prn in satellites:
+            group = [(f, w) for f, w in decoded if f['key']['prn'] == prn]
+            require([f['message']['anchor']['tow'] for f, _ in group] == list(range(115950, 116052, 6)), 'LNAV continuity')
+            require([f['message']['id'] for f, _ in group[:4]] == [5, 1, 2, 3], 'first available CEI set')
+            require(all(f['end'] <= first['sample'] for f, _ in group[1:4]), 'future ephemeris')
+            one, two, three = [w for _, w in group[1:4]]
+            orbit = next(r['orbit'] for r in first['rows'] if r['prn'] == prn)
+            require(one[7][:8] == two[2][:8] == three[9][:8] and int(two[2][:8], 2) == orbit['iode'], 'IODE at first fix')
+            require(int(two[7][16:]+two[8], 2)/2**19 == orbit['sqrt_a'], 'semi-major axis at first fix')
+        return dict(parity_words=10*len(frames), first_orbits=len(satellites))
+
+    with (DATA/'l1ca/motion/circle.csv').open() as f:
+        motion = [list(map(float, r[1:])) for r in csv.reader(f)]
+    with (DATA/'l1ca/motion/five.csv').open() as f:
+        ranges = {(int(r[0])-1, int(r[1])): (float(r[4]), float(r[5])) for r in csv.reader(f)}
+    require(len(motion) == 3000 and len(ranges) == 14995, 'motion truth coverage')
+    def tx(prn, sec):
+        i = int(sec*10)
+        a, b = ranges[i, prn]
+        return 518400+sec-(a+(sec*10-i)*(b-a))/LIGHT
+
+    require([e['sample']//case.rate for e in fixes] == list(range(37, 300)), 'motion cold start')
+    require(len(frames) == 240 and len(epochs) == 300, 'motion frame count')
+    require({f['key']['prn'] for f in frames} == {5, 13, 18, 23, 24}, 'spurious LNAV on an absent PRN')
+    how, travel, pos, velocity, clock = [], [], [], [], []
+    for f in frames:
+        sec = f['origin']/case.rate
+        how.append(abs(tx(f['key']['prn'], sec)-(f['message']['anchor']['tow']-6))*1e9)
+    for e in fixes:
+        sec = e['sample']//case.rate
+        i = sec*10
+        require(e['gps']['week'] == 2190 and e['short_week'] == 142 and e['fix']['count'] == 5, 'motion week or geometry')
+        require(e['candidates']['selected'] == ('Raw' if name == 'l1ca-motion' else 'Kalman'), 'candidate selection')
+        v = [(x-y)*5 for x, y in zip(motion[i+1], motion[i-1])]
+        velocity.append(math.dist(v, xyz(e['fix']['velocity']['ecef'])))
+        pos.append(math.dist(motion[i], xyz(e['fix']['ecef'])))
+        clock.append(abs(e['gps']['tow']-518400-sec)*1e9)
+        travel.extend(abs(tx(r['prn'], sec)-r['tx'])*1e9 for r in e['rows'] if r['range'] is not None)
+    result = dict(parity_words=10*len(frames), max_frame_ns=max(how), max_tx_ns=max(travel), max_position_m=max(pos),
+                  max_velocity_mps=max(velocity), max_clock_ns=max(clock))
+    require(len(travel) == len(fixes)*5 and max(how) < 150 and max(travel) < 100, ('LNAV timing', result))
+    require(max(pos) < 12 and max(velocity) < .5 and max(clock) < 50, ('motion accuracy', result))
+    return result
+
+
+def packed(case, epochs, frames, fixes):
+    truth = xyz(next(table((DATA/case.path).with_suffix('.truth.csv'))), 'ecef_', '_m')
+    l5 = case.family == 'L5'
+    require((len(epochs), len(frames), len(fixes)) == ((1000, 256, 790) if l5 else (1000, 120, 700)), 'packed coverage')
+    require(all(e['gps']['week'] == 2393 and e['fix']['count'] == e['ranges'] == 8 for e in fixes), 'packed geometry')
+    require(Counter(f['key']['prn'] for f in frames) == {int(k): 32 if l5 else 15 for k in SIM.split(',')}, 'packed frames')
+    require(all(e['policy'] == 'Strict' and not e['research_only'] for e in epochs), 'packed policy')
+    pos = [math.dist(xyz(e['fix']['ecef']), truth) for e in fixes]
+    vel = [math.hypot(*xyz(e['fix']['velocity']['ecef'])) for e in fixes]
+    require(max(pos) < (0.6 if l5 else 1.6) and max(vel) < .2, ('packed truth', max(pos), max(vel)))
+    return dict(mean_position_m=statistics.fmean(pos), max_position_m=max(pos), max_speed_mps=max(vel))
 
 
 def compare_bits(actual, expected, sample_field):
@@ -120,6 +240,9 @@ def compare_bits(actual, expected, sample_field):
 
 
 def s4(epochs, frames):
+    import numpy as np
+    from s4_reference_compare import channels, doppler_at, velocity
+
     base = DATA / 'reference/s4'
     sv = json.loads((base / 'ephemeris.json').read_text())['sv']
     expected = {(int(name[1:]), int(r['next_tow_s'])): r for name in sv for r in table(base / f'{name}_frames.csv')}
@@ -137,11 +260,25 @@ def s4(epochs, frames):
             require(math.isclose(orbit[key], eph[field], rel_tol=1e-12, abs_tol=1e-22), f'{field} differs')
         require(abs(orbit['sqrt_a']**2 - eph['a0_m']) < 1e-6, 'semi-major axis')
     at = {e['sample']: e for e in epochs}
-    pos, travel, ranges = [], [], []
+    pos, travel, ranges, speeds, drift, frequencies = [], [], [], [], [], []
+    bank = channels(base)
+    tracks = {name: np.array([float(r['doppler_hz']) for r in table(base/f'{name}_track.csv')]) for name in bank}
+    observations = {}
+    for row in table(base/'observations.csv'):
+        if (row['method'], row['atmosphere']) == ('fractional', '1'):
+            observations.setdefault(int(row['sample']), []).append(dict(sv=row['sv'], sv_tow_s=float(row['sv_tow_s'])))
     for r in table(base / 'positions.csv'):
         if (r['method'], r['atmosphere']) == ('fractional', '1'):
-            current = at[int(r['file_s'])*10230000]
-            pos.append(math.dist(xyz(current['fix']['ecef']), xyz(r, suffix='_m')))
+            sample = int(r['file_s'])*10230000
+            current = at[sample]
+            location = np.array(xyz(r, suffix='_m'))
+            pos.append(math.dist(xyz(current['fix']['ecef']), location))
+            hz = {name: doppler_at(samples, tracks[name], sample) for name, (_, samples) in bank.items()}
+            expected = velocity(observations[sample], bank, location, hz)
+            actual = current['fix']['velocity']
+            speeds.append(math.dist(xyz(actual['ecef']), expected[:3]))
+            drift.append(abs(actual['drift']*LIGHT-expected[3]))
+            frequencies.extend(abs(row['doppler']-hz[f"G{row['prn']:02}"]) for row in current['rows'])
     for r in table(base / 'observations.csv'):
         if (r['method'], r['atmosphere']) != ('fractional', '1'):
             continue
@@ -152,8 +289,10 @@ def s4(epochs, frames):
         ranges.append(abs(row['range'] - (e['receiver_tow']-float(r['tag_s']))*LIGHT - float(r['raw_m'])))
     require(len(pos) == 66 and len(travel) == 528, 'S4 observation coverage')
     require(max(pos) < 25 and max(travel) < 30 and max(ranges) < 30, 'S4 fractional-code comparison')
+    require(max(speeds) < 2 and max(drift) < 1 and max(frequencies) < 10, ('S4 Doppler', max(speeds), max(drift), max(frequencies)))
     return dict(**report, ephemeris_fields=(len(fields)+1)*len(sv), compared_ranges=len(travel),
-                max_position_difference_m=max(pos), max_tx_difference_m=max(travel), max_range_difference_m=max(ranges))
+                max_position_difference_m=max(pos), max_tx_difference_m=max(travel), max_range_difference_m=max(ranges),
+                max_velocity_difference_mps=max(speeds), max_drift_difference_mps=max(drift), max_doppler_difference_hz=max(frequencies))
 
 
 def texcup(case, fixes):
@@ -317,9 +456,13 @@ def verify(name, case, epochs):
         require(len(epochs) == 1000 and len(fixes) == 750 and first == 25.1, 'CTTC fix coverage')
         require(len(frames) == sum(r['frames'] for r in epochs[-1]['rows']) > 0, 'archived LNAV frames')
         for f in frames:
-            require(len(f['bits']) == 300 and f['bits'][:8] in ('10001011', '01110100'), 'LNAV preamble')
-            require(abs((f['end']-f['origin'])/case.rate-6) < 0.0001, 'LNAV measured edges')
+            lnav(f, case.rate)
         require(all(e['gps']['week'] == 1734 for e in fixes), 'wrong LNAV week')
+        result.update(parity_words=10*len(frames))
+    elif case.family == 'L1CA':
+        result.update(l1ca(name, case, epochs, frames, fixes))
+    elif name.endswith('-packed'):
+        result.update(packed(case, epochs, frames, fixes))
     elif name == 's4':
         require((len(epochs), len(fixes), ranges, first) == (549, 334, 2672, 43.2), 'S4 coverage')
         result.update(s4(epochs, frames))
@@ -358,12 +501,22 @@ def main():
         try:
             for path in (args.binary, DATA / case.path):
                 require(path.is_file(), f'missing {path}')
+            pair = None
+            if case.path.endswith('.LS4'):
+                pair = replace(case, path=str(Path(case.path).with_suffix('.dat')))
+                for path in (DATA / pair.path, (DATA / case.path).with_suffix('.ini')):
+                    require(path.is_file(), f'missing {path}')
             if args.plan:
                 print(name, 'ready')
                 continue
             epochs, digest, seconds = run(args.binary, case, [], 4)
             report = verify(name, case, epochs)
             del epochs
+            if pair:
+                other, unpacked, _ = run(args.binary, pair, [], 4)
+                del other
+                require(unpacked == digest, 'native LS4 and unpacked IQ streams differ')
+                report.update(packed_pair=True)
             if args.determinism:
                 for mode, size in [('--serial', 37), ('--serial-search', 17), ('--serial-track', 59)]:
                     other, repeat, _ = run(args.binary, case, [mode, '--chunk-ms', str(size)], 1 if mode == '--serial' else 4)

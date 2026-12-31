@@ -52,7 +52,7 @@ pub fn acquire(c: Config, sample: u64, data: [radio.IQ], keys: [radio.Key], canc
     let period = ms*(rate/1000)
     let spec = radio.Search { rate, period, sample, integrations: c.dwell_ms/ms,
         linear: c.family == .B1I || c.family == .L1C, center: if l2 { 0.0 } else { c.intermediate },
-        width: c.search_hz, step: c.step_hz, threshold: c.threshold, columns: c.grid_width }
+        width: c.search_hz, step: c.step_hz, threshold: c.threshold, columns: c.grid_width, real_input: c.layout is .Real8 | .Real16 }
     let bank = if l2 { spec.prepare(slots(c,data)) } else { spec.prepare(data) }
     let results = bank.scan(keys,c.parallel,cancel)
     if l2 {

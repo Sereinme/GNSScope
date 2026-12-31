@@ -73,3 +73,34 @@ test "PCPS finds signed fractional Doppler and wraps code delay" {
         assert found.detected
     }
 }
+
+test "C/A admission rejects equally strong competitors in delay or Doppler with no plot" {
+    let key = Key { part: .Ca, prn: 8 }
+    let chips = key.code()
+    let cancel = std.sync.Atomic.new(false)
+    let spec = Search { rate: 2046000, period: 2046, width: 3000.0, step: 250.0, threshold: 3.0, integrations: 2, columns: 0 }
+    for delay in [0u64,128] {
+        let x: Vec<IQ> = []
+        for k in 0..4092u64 {
+            let carrier = if delay == 0 { phasor(TAU*2000.0*k.to_f64()/2046000.0) } else { IQ { i: 1.0 } }
+            x.push(IQ { i: chips[k/2%1023].to_f64() }.add(carrier.scale(chips[(k+delay)/2%1023].to_f64())))
+        }
+        let peak = spec.prepare(x).find(key,cancel)
+        assert peak.ratio > 100.0 && !peak.distinct && !peak.detected && peak.grid.is_empty()
+    }
+}
+
+test "real C/A accepts the unavoidable conjugate at zero IF and at Nyquist" {
+    let key = Key { part: .Ca, prn: 8 }
+    let chips = key.code()
+    let cancel = std.sync.Atomic.new(false)
+    for center in [0.0f64,1023000.0] {
+        let spec = Search { rate: 2046000, period: 2046, width: 3000.0, step: 250.0, threshold: 3.0, integrations: 2, center, real_input: true }
+        let x: Vec<IQ> = []
+        for k in 0..4092u64 {
+            x.push(IQ { i: chips[k/2%1023].to_f64()*(TAU*(center+2000.0)*k.to_f64()/2046000.0).cos() })
+        }
+        let peak = spec.prepare(x).find(key,cancel)
+        assert peak.detected && peak.lag == 0 && peak.frequency.abs() == 2000.0
+    }
+}

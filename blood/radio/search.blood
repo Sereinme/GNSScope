@@ -74,7 +74,7 @@ pub fn guided_data(key: Key, data: [IQ], sample: u64, rate: u64, intermediate: f
 pub struct Search {
     rate: u64, period: u64, linear: bool = false, integrations: u64,
     width: f64, step: f64, threshold: f64, sample: u64 = 0, center: f64 = 0.0,
-    columns: u64 = 128,
+    columns: u64 = 128, real_input: bool = false,
 }
 
 // One transform at each fractional Doppler offset, shared by all PRNs.
@@ -140,6 +140,7 @@ pub fn Bank.find(b: Bank, key: Key, cancel: std.sync.Atomic<bool>) -> Peak {
     for z in mut code { z.q = -z.q }
     let chip = (period+key.part.chips()-1)/key.part.chips()
     let strongest = 0.0f64
+    let row_maxima: Vec<f64> = []
     for row in 0..rows {
         if cancel.load(.Relaxed) { best.detected = false; return move best }
         let shift = b.shifts[row]
@@ -162,6 +163,7 @@ pub fn Bank.find(b: Bank, key: Key, cancel: std.sync.Atomic<bool>) -> Peak {
                 if power > best.grid[cell] { best.grid[cell] = power }
             }
         }
+        if key.part == .Ca { row_maxima.push(lag_power[peak]) }
         if sum <= 0.0 { continue }
         let ratio = lag_power[peak]*period.to_f64()/sum
         if key.part == .Ca {
@@ -189,6 +191,26 @@ pub fn Bank.find(b: Bank, key: Key, cancel: std.sync.Atomic<bool>) -> Peak {
             for j in 0..=2*radius { best.slice.push(lag_power[(peak+period+j-radius)%period]) }
         }
     }
+    // A C/A cross-correlation can carry perfectly valid LNAV from another
+    // satellite. Check both code and Doppler contrast before opening a loop.
+    // Ignore the entire main lobe of the 1 ms coherent integration. Use full
+    // resolution row maxima even when plot storage is disabled.
+    if key.part == .Ca && best.distinct {
+        for row in 0..row_maxima.len() {
+            let frequency = best.first_hz+row.to_f64()*b.spec.step
+            // For I-only samples the conjugate at -IF-f is the same signal.
+            if b.spec.real_input {
+                let sum = frequency+best.frequency+2.0*b.spec.center
+                let rate = b.spec.rate.to_f64()
+                if (sum-(sum/rate).round()*rate).abs() < 1000.0 { continue }
+            }
+            if (frequency-best.frequency).abs() >= 1000.0 && row_maxima[row]*1.5 > strongest {
+                best.distinct = false
+                break
+            }
+        }
+    }
+    if key.part == .Ca { best.detected = best.detected && best.distinct }
     move best
 }
 
