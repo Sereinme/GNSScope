@@ -57,6 +57,9 @@ pub struct RecordInfo {
 
 pub struct Store { path: str }
 
+@derive(Copy, Eq)
+pub enum Access { Manage, Inspect }
+
 pub fn Store.folder(s: Store, id: i64) -> str { "${s.path}.run-$id" }
 
 pub fn failure(e: bsqlite.Error) -> receiver.Error { .Archive("SQLite · ${bsqlite.error_text(e)}") }
@@ -89,11 +92,15 @@ priv fn open(s: Store) -> bsqlite.Database needs { std.sys.Fs } fails { receiver
     bsqlite.Database.open_rw(s.path) catch { e => fail failure(e) }
 }
 
-priv fn check(s: Store) needs { std.sys.Fs } fails { receiver.Error } {
-    let db = open(s)?
+priv fn read_only(s: Store) -> bsqlite.Database needs { std.sys.Fs } fails { receiver.Error } {
+    bsqlite.Database.open(s.path) catch { e => fail failure(e) }
+}
+
+priv fn check(s: Store, access: Access) needs { std.sys.Fs } fails { receiver.Error } {
+    let db = if access == .Inspect { read_only(s)? } else { open(s)? }
     defer db.close()
     let tables = query(mut db,"SELECT name FROM sqlite_master WHERE type='table'",[])?
-    if tables.is_empty() {
+    if tables.is_empty() && access == .Manage {
         let _ = db.exec("BEGIN IMMEDIATE") catch { e => fail failure(e) }
         let _ = db.exec("CREATE TABLE blood_schema (version INTEGER PRIMARY KEY)") catch { e => fail failure(e) }
         let _ = db.exec("CREATE TABLE jobs (id INTEGER PRIMARY KEY, started INTEGER NOT NULL, config TEXT NOT NULL, phase TEXT NOT NULL, priority INTEGER NOT NULL, result TEXT NOT NULL)") catch { e => fail failure(e) }
@@ -109,29 +116,31 @@ priv fn check(s: Store) needs { std.sys.Fs } fails { receiver.Error } {
     }
 }
 
-// The window or batch runner owns this lease until the worker has stopped.
-// Only that owner may classify a stale Running record as Interrupted.
-pub fn Store.start(s: Store) -> std.sys.Fs.Lock needs { std.sys.Fs } fails { receiver.Error } {
+// Keep archives stable under the same lease for readers and controllers.
+// Only a controller may create a library or recover interrupted jobs.
+pub fn Store.start(s: Store, access: Access = .Manage) -> std.sys.Fs.Lock needs { std.sys.Fs } fails { receiver.Error } {
     if s.path.is_empty() { fail .Invalid("Missing task library path") }
+    if access == .Inspect && !(std.sys.Fs.exists(s.path) ?? false) { fail .Invalid("Select an existing Blood task library") }
     let folder = std.path.parent_in(std.path.host_flavor(),s.path) ?? ""
-    if !folder.is_empty() {
+    if access == .Manage && !folder.is_empty() {
         std.sys.Fs.make_dir_all(folder) catch { _ => fail .Archive("Cannot create $folder") }
     }
     let acquired = std.sys.Fs.try_lock_path(s.path) catch { _ => fail .Archive("Cannot lock ${s.path}") }
     let .Some(lock) = acquired else { fail .Archive("Another GNSScope window is using this library") }
-    s.initialize() catch { e => { lock.release(); fail e } }
+    s.initialize(access) catch { e => { lock.release(); fail e } }
     move lock
 }
 
-priv fn Store.initialize(s: Store) needs { std.sys.Fs } fails { receiver.Error } {
-    check(s)?
+priv fn Store.initialize(s: Store, access: Access) needs { std.sys.Fs } fails { receiver.Error } {
+    check(s,access)?
+    if access == .Inspect { return }
     let db = open(s)?
     defer db.close()
     let _ = exec(mut db,"UPDATE jobs SET phase='Interrupted' WHERE phase IN ('Running','Importing')",[])?
 }
 
 pub fn Store.get(s: Store, name: str) -> Option<str> needs { std.sys.Fs } fails { receiver.Error } {
-    let db = open(s)?
+    let db = read_only(s)?
     defer db.close()
     let rows = query(mut db,"SELECT value FROM preferences WHERE name=?",[text(name)])?
     if rows.is_empty() { .None } else { .Some(cell(rows,0,0)?) }
@@ -197,7 +206,7 @@ priv fn decode_run(rows: bsqlite.RowSet, j: u64) -> Run fails { receiver.Error }
 }
 
 pub fn Store.runs(s: Store) -> Vec<Run> needs { std.sys.Fs } fails { receiver.Error } {
-    let db = bsqlite.Database.open(s.path) catch { e => fail failure(e) }
+    let db = read_only(s)?
     defer db.close()
     let rows = query(mut db,"SELECT id,started,config,phase,priority,result FROM jobs WHERE phase <> 'Importing' ORDER BY id DESC",[])?
     let records: Vec<Run> = []

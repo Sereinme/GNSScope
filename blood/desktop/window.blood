@@ -359,7 +359,7 @@ pub fn desktop(args: [str]) needs { ui.WindowHost, ui.desktop.Host, DropHost, st
     if offline && args.len() < 3 { fail .Invalid("Specify a library path and screenshot or run ID") }
     let path = if args.len() > 1 { args[1].clone() } else { library_path()? }
     let store = library.Store { path }
-    let lock = store.start()?
+    let lock = store.start(if offline { library.Access.Inspect } else { .Manage })?
     defer lock.release()
     let state = Desk.new(store,offline,!offline || args[0] == "--probe-ui")?
     if !offline {

@@ -17,6 +17,8 @@ def check(binary, root):
         nonlocal tests
         out = subprocess.run([binary, *map(str, args)], capture_output=True, timeout=30)
         require(out.returncode == (2 if error else 0), (args, out.returncode, out.stderr[:400]))
+        if error:
+            require(not out.stdout and out.stderr, (args, 'partial response or missing diagnostic'))
         tests += 1
         return out.stdout
 
@@ -34,7 +36,24 @@ def check(binary, root):
         call('--queue', selection, family, iq, '--prns', 'G01' if bds else 'C01', error=True)
     for bad in ('1,C02', 'g02,2', 'G33', 'G', '3,,5', '1,*', 'G+1', 'G00', '1,', '1,🌍'):
         call('--queue', selection, 'L1CA', iq, '--prns', bad, error=True)
-    require(not selection.exists(), 'invalid selection created a library')
+    job = root/'完整配置.json'
+    for family in ('L1CA', 'L1C', 'L2C', 'L5', 'B1I'):
+        args = ['--policy', 'l1_reference'] if family == 'L5' else []
+        template = json.loads(call('--preset', family, iq, *args))
+        job.write_text(json.dumps(template, sort_keys=True), encoding='utf-8')
+        require(json.loads(call('--preset', '--config', job)) == template, ('job changed', family))
+        typo = dict(template)
+        typo['prn'] = typo.pop('prns')
+        for bad in (dict(template, prns=[64 if family == 'B1I' else 33]), dict(template, prns=[4, 4]),
+                    dict(template, interval_ms=0), dict(template, extra=1), typo, {'file': str(iq)}):
+            job.write_text(json.dumps(bad), encoding='utf-8')
+            call('--preset', '--config', job, error=True)
+            call('--queue', selection, '--config', job, error=True)
+    for args in (('--if', 'not-a-frequency'), ('--if', 'NaN'), ('--if', 'inf'), ('--rate', '-1'),
+                 ('--width', '0'), ('--sync-ms', 'bad'), ('--position', '1,2'), ('--week', '1', '--date', '2025-01-01')):
+        call('--preset', 'L1CA', iq, *args, error=True)
+        call('--run', selection, 'L1CA', iq, *args, error=True)
+    require(not selection.exists(), 'invalid settings created a library')
     first = json.loads(call('--queue', selection, 'B1I', iq, '--prns', 'C63,c05'))
     require(first['id'] == 1 and first['config']['prns'] == [63, 5], 'lost BeiDou identity')
     call('--run', selection, 'L1CA', iq, '--prns', 'c05', error=True)
@@ -57,6 +76,8 @@ def check(binary, root):
     ini.rename(adjacent)
     cfg = json.loads(call('--queue', root/'sample.db', 'L1CA', iq))['config']
     require(cfg['recording_time']['gps']['week'] == 2435 and cfg['approximate'] == [31.2, 121.5, 8.1], cfg)
+    job.write_text(json.dumps(cfg), encoding='utf-8')
+    require(json.loads(call('--queue', root/'sample.db', '--config', job))['config'] == cfg, 'lost bound UTC')
     call('--jsonl', 'L2C', iq, error=True)
     call('--jsonl', 'L1CA', adjacent, error=True)
     packed = iq.with_suffix('.LS4')

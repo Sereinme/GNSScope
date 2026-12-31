@@ -42,12 +42,23 @@ pub fn parse_prns(text: str, family: radio.Family) -> Vec<u64> fails { receiver.
 }
 
 pub fn options(a: [str]) -> receiver.Config needs { std.sys.Fs } fails { receiver.Error } {
+    // All input forms go through the same validation before a caller may
+    // serialize the settings, open a queue or recover interrupted jobs.
+    let c = parse_input(a)?
+    let issue = c.validation()
+    if !issue.is_empty() { fail .Invalid(move issue) }
+    move c
+}
+
+priv fn parse_input(a: [str]) -> receiver.Config needs { std.sys.Fs } fails { receiver.Error } {
     if a.len() < 3 { fail .Invalid("Expected a signal and IQ path") }
     if a[1] == "--config" {
         if a.len() != 3 { fail .Invalid("Use --config with a single Blood job configuration") }
         let bytes = std.sys.Fs.read_regular_bounded(a[2],1048576) catch { _ => fail .Read(a[2].clone()) }
         let text = bytes.to_str() catch { _ => fail .Invalid("Invalid UTF-8") }
         let c = std.json.decode<receiver.Config>(text) catch { _ => fail .Invalid("Invalid config JSON") }
+        let doc = std.json.Doc.parse(text) catch { _ => fail .Invalid("Invalid config JSON") }
+        history.check_settings(c,doc.root())?
         if c.recording_time.is_none() { c.bind_time() }
         return move c
     }
@@ -117,6 +128,15 @@ pub fn options(a: [str]) -> receiver.Config needs { std.sys.Fs } fails { receive
     }
     if !c.automatic() { c.recording_time = .None }
     move c
+}
+
+test "a CLI preset cannot represent invalid settings or silently serialize a missing frequency" {
+    provide { std.sys.Host } {
+        assert (try options(["--preset","--example","reference","--if","bad"])) is .Err(_)
+        assert (try options(["--preset","--example","zero","--rate","0"])) is .Err(_)
+        assert (try options(["--preset","--example","reference","--prns","G01,G02"])) is .Err(_)
+        assert options(["--preset","--example","reference","--if","-125000"])?.intermediate == -125000.0
+    }
 }
 
 priv fn help() needs { std.sys.Stdio } fails { std.sys.IoError } {

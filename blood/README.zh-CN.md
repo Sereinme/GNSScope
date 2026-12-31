@@ -139,7 +139,8 @@ HTML 可以离线阅读。复算需要原始任务归档，动态真值还需把
 
 **关闭应用后，将数据库和同目录下所有 `<数据库名>.run-<编号>/` 文件夹一起备份。** 每个文件夹中有 `records` 和 `index`。原始 IQ、INI、导航文件和真值另行保存，以供重新处理。macOS 默认库为 `~/Library/Application Support/GNSScope/blood-runs.sqlite3`。其他平台在系统状态目录下使用 `GNSScope/blood-runs.sqlite3`。可将 `GNSSCOPE_BLOOD_LIBRARY` 设为完整数据库路径，或传入 `--ui DB` 隔离任务库。
 
-- `--queue DB INPUT` 只入队。`--batch DB` 按顺序处理等候任务。`--run DB INPUT` 先入队，再处理包括旧任务在内的整个队列。用 `--jobs DB` 查看编号。异常退出后，活动任务会标记为已中断。重新分析会分配新编号并从录制起点开始。
+- `--queue DB INPUT` 只入队。`--batch DB` 按顺序处理等候任务。`--run DB INPUT` 先入队，再处理包括旧任务在内的整个队列。配置有误时，命令会在打开任务库前退出。接收线程开始处理时再检查录制是否可用，文件缺失会留下可查看的失败记录。
+- `--jobs DB` 打开队列并列出任务编号。与启动工作台一样，它会将上次异常退出时仍在运行或导入的任务标记为已中断。校验、回放、截图、导出和对照只读取已有库，保留各任务的状态。重新分析会分配新编号并从录制起点开始。
 - 「任务与项目」支持按整份录制归组、为单条记录单独指定项目、收藏、筛选和备注。「预设与布局」分别保存接收机设置和界面布局。跨录制恢复布局时会清除原文件的测量标记和坐标轴范围。
 - 导入前正常关闭 Rune，保留其 `.l5-<编号>` 文件夹。从命令面板选择「导入 Rune 历史任务」。源库只读，导入生成独立 Blood 副本。早期 V01 缺少载荷校验和，V02 和 V03 含 CRC 校验。历史缺测保留为空。若源库仍有未提交的 SQLite 日志，请保留日志并通过 Rune 正常关闭数据库。
 
@@ -152,4 +153,13 @@ HTML 可以离线阅读。复算需要原始任务归档，动态真值还需把
 "$g" --jobs "$db"
 ```
 
-`--save-preset` 写入可移植的 Blood 参数预设。若设置可由 Rune 表达，`--save-rune-preset` 可写入兼容预设。载入时用 `--load-preset PRESET.json FILE` 替换信号和文件参数。完整的 Blood 任务配置使用 `--config JOB.json`。详见[命令行解析](desktop/commands.blood)、[输入参数限制](receiver/config.blood)和[验收记录](../docs/blood/validation.md)。
+`--save-preset` 写入可移植的 Blood 参数预设。若设置可由 Rune 表达，`--save-rune-preset` 可写入兼容预设。载入时用 `--load-preset PRESET.json FILE` 替换信号和文件参数。
+
+固定输入时，用 `--preset` 输出含路径的完整任务配置。编辑时保留字段名，字段顺序可以调整。`--config` 会拒绝未知字段或缺少字段的配置。下面用参考信号试运行，不改动任务队列。
+
+```sh
+"$g" --preset --example reference --prns G04 > "$out/reference.json"
+"$g" --summary --config "$out/reference.json"
+```
+
+详见[命令行解析](desktop/commands.blood)、[输入参数限制](receiver/config.blood)和[验收记录](../docs/blood/validation.md)。

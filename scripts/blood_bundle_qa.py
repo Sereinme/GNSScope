@@ -50,8 +50,9 @@ def session(helper, app, db, stage, expected_cursor):
     with subprocess.Popen([helper, app, db], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as host:
         try:
             require(host.stdout.readline().strip() == 'ready' and db.is_file(), (stage, 'no window'))
-            lock = subprocess.run([binary, '--jobs', db], text=True, capture_output=True, timeout=8)
-            require(lock.returncode == 2 and 'Another GNSScope window' in lock.stderr, (stage, lock))
+            for command in [('--jobs', db), ('--verify', db, '1'), ('--compare', db, '1,2', '-')]:
+                lock = subprocess.run([binary, *command], text=True, capture_output=True, timeout=8)
+                require(lock.returncode == 2 and 'Another GNSScope window' in lock.stderr, (stage, lock))
             if stage == 'queue':
                 end = time.monotonic() + 20
                 while time.monotonic() < end:

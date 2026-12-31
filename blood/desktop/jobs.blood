@@ -23,10 +23,16 @@ pub fn jobs(a: [str]) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.St
         _ => a.len() == 3,
     }
     if !valid { fail .Invalid("Incorrect arguments for $cmd. See --help") }
-    if cmd == "--delete" && !(std.sys.Fs.exists(a[1]) ?? false) { fail .Invalid("Use --delete EXISTING_DB ID") }
     let input: Option<receiver.Config> = if cmd is "--queue" | "--run" { .Some(options(a[1..])?) } else { .None }
+    let id = 0i64
+    if input.is_none() && a.len() > 2 {
+        id = std.num.parse_i64(a[2]) ?? 0
+        if id <= 0 { fail .Invalid("Expected a positive run ID") }
+        if !(std.sys.Fs.exists(a[1]) ?? false) { fail .Invalid("Select an existing Blood task library") }
+    }
     let store = library.Store { path: a[1].clone() }
-    let lease = store.start()?
+    let inspect = cmd is "--verify" | "--replay" | "--incidents" | "--export"
+    let lease = store.start(if inspect { library.Access.Inspect } else { .Manage })?
     defer lease.release()
     if input is .Some(config) {
         let item = store.enqueue(config)?
@@ -47,7 +53,6 @@ pub fn jobs(a: [str]) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.St
         if failed { fail .Archive("One or more receiver jobs failed") }
         return
     }
-    let id = std.num.parse_i64(a[2]) ?? 0
     for i in 0..runs.len() {
         if runs[i].id != id { continue }
         if cmd == "--first" { store.promote(id,runs)?; return }

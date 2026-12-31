@@ -152,6 +152,29 @@ priv fn validate_portable(c: receiver.Config) fails { receiver.Error } {
     if !issue.is_empty() { fail .Invalid(move issue) }
 }
 
+// External Blood jobs and portable presets include every ordinary field.
+// A typo or missing field must not fall back to a C/A default. Keep the
+// decoder for existing database rows and index headers independent of this.
+pub fn check_settings(c: receiver.Config, actual: std.json.DocNode) fails { receiver.Error } {
+    let known = std.json.Doc.parse(std.json.encode(c)) catch { _ => fail .Invalid("Invalid receiver settings") }
+    if actual.len() != known.root().len() { fail .Invalid("Incomplete or unknown Blood settings") }
+    let fields = known.root().fields()
+    while fields.next(known.root()) is .Some(f) {
+        if actual.get(f.key_str()).is_none() { fail .Invalid("Missing Blood setting '${f.key_str()}'") }
+    }
+}
+
+test "external job settings check the field names even when the object size is unchanged" {
+    let c = receiver.defaults(.L5); c.file = "test.iq"; c.policy = .Research
+    let full = std.json.encode(c)
+    let original = std.json.Doc.parse(full)?
+    check_settings(c,original.root())?
+    let typo = std.json.Doc.parse(full.replace("\"policy\"","\"polciy\""))?
+    assert (try check_settings(c,typo.root())) is .Err(_)
+    let partial = std.json.Doc.parse("{\"file\":\"test.iq\"}")?
+    assert (try check_settings(c,partial.root())) is .Err(_)
+}
+
 pub fn parse_preset(data: str) -> receiver.Config fails { receiver.Error } {
     if data.len() > 1048576 { fail .Invalid("Receiver preset exceeds 1 MiB") }
     let doc = std.json.Doc.parse(data) catch { _ => fail .Invalid("Invalid receiver preset JSON") }
@@ -160,15 +183,7 @@ pub fn parse_preset(data: str) -> receiver.Config fails { receiver.Error } {
         if p.format != PORTABLE { fail .Invalid("Unsupported receiver preset format") }
         let c = p.receiver
         validate_portable(c)?
-        // The v1 native format always includes all ordinary fields. Refuse
-        // unknown or missing fields rather than filling them with C/A values.
-        let known = std.json.Doc.parse(std.json.encode(c)) catch { _ => fail .Invalid("Invalid receiver settings") }
-        let fields = known.root().fields()
-        let actual = field(doc.root(),"receiver")?
-        if actual.len() != known.root().len() { fail .Invalid("Incomplete or unknown Blood settings") }
-        while fields.next(known.root()) is .Some(f) {
-            if actual.get(f.key_str()).is_none() { fail .Invalid("Missing Blood preset field") }
-        }
+        check_settings(c,field(doc.root(),"receiver")?)?
         return move c
     }
     let p = std.json.decode<RunePreset>(data) catch { e => fail .Invalid("Invalid Rune receiver preset · $e") }

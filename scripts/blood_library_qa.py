@@ -113,6 +113,11 @@ def exercise(binary, root, recording):
         iq = root / 'samples 有空格.iq'
         iq.write_bytes(bytes(range(256))*4000)
         options = ['L1CA', iq, '--rate', '2000000', '--prns', '4,9', '--interval-ms', '100', '--duration-ms', '253']
+    for cmd, args in [('replay', [1]), ('verify', [1]), ('incidents', [1]), ('render', [root/'missing.png', 1]),
+                      ('plot', [1, 'cn0', root/'missing.json']), ('compare', ['1,2', '-']), ('first', [1]),
+                      ('cancel', [1]), ('export', [1, 'solutions', root/'missing.csv'])]:
+        call(cmd, *args, fail=True)
+    require(not db.exists() and not list(root.glob('missing.*')), 'missing library was created during lookup')
     require(json.loads(call('jobs')) == [], 'new store')
     first = json.loads(call('queue', *options))
     second = json.loads(call('queue', *options))
@@ -127,7 +132,14 @@ def exercise(binary, root, recording):
         require(rows == [(3, 'Queued'), (1, 'Queued'), (2, 'Cancelled')], rows)
         conn.execute("update jobs set phase='Running' where id=1")
     before = db.read_bytes()
-    call('run', '--example', 'reference', '--prns', 'C04', fail=True)
+    bad = root/'invalid job.json'
+    bad.write_text(json.dumps(dict(first['config'], prns=[33])), encoding='utf-8')
+    for cmd in ('queue', 'run'):
+        call(cmd, '--example', 'reference', '--prns', 'C04', fail=True)
+        call(cmd, '--example', 'reference', '--if', 'oops', fail=True)
+        call(cmd, '--config', bad, fail=True)
+    for cmd in ('cancel', 'first', 'delete'):
+        call(cmd, 'not-an-id', fail=True)
     require(db.read_bytes() == before, 'invalid receiver arguments triggered recovery or drained the queue')
     require(json.loads(call('jobs'))[-1]['phase'] == 'Interrupted', 'stale worker at restart')
     run = json.loads(call('batch'))
@@ -136,7 +148,23 @@ def exercise(binary, root, recording):
     require(call('batch') == b'', 'empty queue')
     call('cancel', 3, fail=True)
     call('first', 3, fail=True)
+    # Only a controller may perform startup recovery. Independent reads of
+    # a completed job must also leave unrelated interrupted work untouched.
+    with db_session(db) as conn:
+        conn.execute("update jobs set phase='Running' where id=1")
+        conn.execute("update jobs set phase='Importing' where id=2")
+    before = db.read_bytes()
     call('verify', 3)
+    call('replay', 3, 0)
+    call('incidents', 3)
+    call('export', 3, 'solutions', root/'inspect.csv')
+    call('render', root/'inspect.png', 3, 'overview', 540, 520, 'en', 'dark')
+    call('render', root/'missing.png', 3, 'overview', 540, 520, 'en', 'dark', 'C01', fail=True)
+    call('compare', '1,3', '-', fail=True)
+    call('plot', 3, 'cn0', root/'missing.json', '--prn', 'C01', fail=True)
+    require(db.read_bytes() == before, 'inspecting a run changed an unrelated job')
+    require([r['phase'] for r in json.loads(call('jobs'))] == ['Complete', 'Interrupted', 'Interrupted'],
+            'controller failed to recover stale jobs')
     archive = db.with_name(db.name+'.run-3')
     index = (archive/'index').read_bytes()
     payload = (archive/'records').read_bytes()

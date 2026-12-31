@@ -139,7 +139,8 @@ The HTML is readable offline. Recalculation needs the archived runs and, for a m
 
 **Keep the closed database with every adjacent `<database>.run-<id>/` folder.** Each folder contains `records` and `index`. Keep original IQ, INI, navigation and truth files separately for reprocessing. On macOS the default is `~/Library/Application Support/GNSScope/blood-runs.sqlite3`. On other platforms the app uses `GNSScope/blood-runs.sqlite3` in the system state directory. Set `GNSSCOPE_BLOOD_LIBRARY` to a full database path or pass `--ui DB` for an isolated library.
 
-- `--queue DB INPUT` enqueues work. `--batch DB` drains the queue. `--run DB INPUT` does both, including any earlier queued work. Use `--jobs DB` for IDs. A stale active job becomes interrupted on restart. Reprocessing begins at the start of the recording with a new ID.
+- `--queue DB INPUT` enqueues work. `--batch DB` drains the queue. `--run DB INPUT` does both, including any earlier queued work. A settings error stops the command before it opens the library. Recording availability is checked again when the worker starts. A missing file leaves a failed run that you can inspect.
+- `--jobs DB` opens the queue and lists IDs. Like the workbench, it marks jobs left active by a previous process as interrupted. Verification, replay, screenshots, exports and comparisons open an existing library for inspection and leave job states unchanged. Reprocessing begins at the start of the recording with a new ID.
 - **Runs and projects** lets you group a recording, override a single run, mark favorites, filter and add notes. **Presets and layouts** separates receiver settings from the view. Loading a layout on a different recording clears file-specific markers and axis limits.
 - For a Rune library, close Rune cleanly and retain its `.l5-<id>` folders. From Commands, choose **Import Rune history**. The source is read-only. Verify the selected run before making an independent Blood copy. Legacy V01 L5 data lacks payload checksums. V02 and V03 include CRC checks. Missing fields stay unavailable. Never discard a pending SQLite WAL to force an import.
 
@@ -152,4 +153,13 @@ For example, after setting `rune` to a closed Rune database and `id` to a comple
 "$g" --jobs "$db"
 ```
 
-`--save-preset` writes a portable Blood preset. `--save-rune-preset` writes compatible Rune settings when representable. Use `--load-preset PRESET.json FILE` in place of the signal and file. `--config JOB.json` accepts a full Blood job configuration. See the [command parser](desktop/commands.blood), [input limits](receiver/config.blood) and [validation record](../docs/blood/validation.md) for details.
+`--save-preset` writes a portable Blood preset. `--save-rune-preset` writes compatible Rune settings when representable. Use `--load-preset PRESET.json FILE` in place of the signal and file.
+
+For a job tied to one input, `--preset` prints the full configuration, including its path. Keep the emitted field names when editing values. `--config` rejects unknown or missing settings and accepts fields in any order. This example checks a generated signal without touching the queue.
+
+```sh
+"$g" --preset --example reference --prns G04 > "$out/reference.json"
+"$g" --summary --config "$out/reference.json"
+```
+
+See the [command parser](desktop/commands.blood), [input limits](receiver/config.blood) and [validation record](../docs/blood/validation.md) for details.
