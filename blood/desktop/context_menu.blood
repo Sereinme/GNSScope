@@ -81,7 +81,7 @@ pub fn Desk.choose_menu(mut s: Desk, row: Option<u64>) needs { std.sys.Fs } fail
                     s.navigate(side,.Tracking)?
                     let p = s.analysis.location.active()
                     if p.prn != prn { p.clear_grid() }
-                    p.single = true; p.prn = prn; p.metric = .Strength
+                    p.single = true; p.prn = prn; p.metric = s.analysis.tracking_metric()
                     p.hidden &= std.u64.MAX^(1u64<<prn)
                     s.analysis.location.panes.set(side,p); s.analysis.location.event_page = .None
                 },

@@ -160,9 +160,9 @@ priv fn loop_detail(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, 
         let q = d.fields()
         if q.cn0 { pair(mut v,k,"C/N₀","${fmt(d.cn0,2)} dB-Hz",true) }
         pair(mut v,k,k.t("Doppler","多普勒"),"${opt(d.frequency(),3)} Hz")
-        if q.lock { pair(mut v,k,k.t("PLL lock","PLL 锁定度"),fmt(d.lock,5)) }
+        if q.lock { pair(mut v,k,metric_name(k,.Lock,a.cm),fmt(d.lock,5)) }
         if q.code { pair(mut v,k,k.t("Code phase","码相位"),"${fmt(d.code,4)} chip") }
-        pair(mut v,k,k.t("Secondary code","二级码"),show_val(d.secondary))
+        if !run.config.preview { pair(mut v,k,k.t("Secondary code","二级码"),show_val(d.secondary)) }
         let arms = analysis.arms(component)
         if arms.is_some() {
             v.row("tap-tools",ui.Box { h: fixed(25.0), align: .Center, gap: 5.0 }) { mut v =>
@@ -210,8 +210,15 @@ priv fn single_charts(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, si
         let first = v.height() < 755.0 || a.loss.is_some()
         v.col("loops",ui.Box { gap: 3.0 }) { mut v =>
             if first { traces(mut v,k,a,run,side,metric,w,height,mut plots) }
-            for m in [Chart.Strength,.Frequency,.Lock,.Error] { if !first || m != metric { traces(mut v,k,a,run,side,m,w,height,mut plots) } }
-            if !first && metric is .Phase | .Code { traces(mut v,k,a,run,side,metric,w,height,mut plots) }
+            let primary = if a.cm == .Some(.Rune) {
+                [Chart.Frequency,.Lock,.Phase,.Code]
+            } else { [Chart.Strength,.Frequency,.Lock,.Error] }
+            let shown = first
+            for m in primary {
+                if m == metric { shown = true; if first { continue } }
+                traces(mut v,k,a,run,side,m,w,height,mut plots)
+            }
+            if !shown { traces(mut v,k,a,run,side,metric,w,height,mut plots) }
         }
     }
     nav_band(mut v,k,a,run,side,prn,w)
@@ -223,7 +230,7 @@ pub fn tracking_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, sid
     let p = a.location.panes.at(side)
     let prn = focused(e,p)
     let metric = p.chart()
-    metric_bar(mut v,k,p,side,[.Strength,.Frequency,.Error,.Phase,.Code,.Lock,.Profile],metric,w<590.0)
+    metric_bar(mut v,k,p,side,[.Strength,.Frequency,.Error,.Phase,.Code,.Lock,.Profile],metric,w<590.0,a.cm)
     channel_tools(mut v,k,p,side,w)
     let short = (metric == .Profile && v.height() < 730.0) || (p.single && metric != .Profile &&
         (v.height() < 730.0 || a.levels.present.popcount() > (w/55.0).to_u64() || a.loss.is_some()))

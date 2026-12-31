@@ -22,7 +22,7 @@ import subprocess
 import tempfile
 import zlib
 
-from blood_history_qa import check_activity
+from blood_history_qa import check_activity, check_cm_views
 from blood_iq import generated
 from blood_qa import CASES, DATA, ROOT, db_session, require
 
@@ -167,6 +167,11 @@ def check_cm_preview(call, case, root):
     require(len(symbol) == 2*period, 'CM signal period')
     db = root/'CM preview.sqlite3'
     args = ['--preview', '--prns', 'G03', '--width', 100, '--retry-ms', 40, '--no-grid']
+
+    def views(n, rows):
+        readings = [(e['sample'], e['rows'][0]['data']['reading']['lock'] if e['locks'] else None) for e in rows]
+        check_cm_views(lambda cmd, *opts: call('--'+cmd, *opts), db, n, root, readings, rune=False)
+
     for case_id, (mask, tail) in enumerate([
             ('111110000011111111', ['Search', 'Search', 'Acquired', 'Recovered']),
             ('111110001100011111', ['Search', 'Acquired', 'Rejected', 'Search', 'Acquired', 'Recovered']),
@@ -199,6 +204,7 @@ def check_cm_preview(call, case, root):
         require([v['kind'] for v in issues if v['incident'] == 'Restored'] ==
                 (['Recovered'] if 'Recovered' in tail else []), 'CM false restoration')
         require(sum(v['incident'] == 'Detected' for v in issues) == tail.count('Acquired'), 'missing CM candidate')
+        views(n, rows)
         path = root/f'cm-{n}.csv'
         call('--export', db, n, 'observations', path)
         with path.open() as f:
@@ -206,6 +212,15 @@ def check_cm_preview(call, case, root):
                 reading = epoch['rows'][0]['data']['reading']
                 require(row['signal'] == 'GPS-L2CM' and row['pvt_due'] == 'false' and not row['pseudorange_m'] and
                         (float(row['ratio']) == reading['power'] if reading else not row['ratio']), 'CM diagnostic export')
+
+    # A native search publishes its clock even if it never finds a peak.
+    quiet = root/'no signal.dat'
+    quiet.write_bytes(bytes(20*2*period))
+    run = json.loads(call('--run', db, 'L2C', quiet, *args))
+    rows = list(map(json.loads, call('--replay', db, run['id']).splitlines()))
+    require(len(rows) == 20 and all(e['sample'] == (i+1)*period and e['rows'][0]['data']['state'] == 'Search'
+            and not e['locks'] and not e['rows'][0]['data']['reading'] for i, e in enumerate(rows)), 'CM search clock')
+    views(run['id'], rows)
 
 
 def check_csv(run, epoch, tables):

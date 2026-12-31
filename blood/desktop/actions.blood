@@ -80,6 +80,8 @@ pub fn Desk.navigate(mut s: Desk, side: u64, page: Page) needs { std.sys.Fs } fa
     let p = s.analysis.location.panes.at(side)
     if (page == .Signal) != (p.page == .Signal) { p.clear_marks() }
     if page == .Observations && p.page != .Observations && p.metric == .Strength { p.metric = .Residual }
+    if page == .Tracking && p.page != .Tracking && s.analysis.cm == .Some(.Rune) &&
+        !(p.metric is .Frequency | .Lock | .Phase | .Code) { p.metric = .Frequency }
     if page != p.page { p.reset_columns(page) }
     p.page = page
     s.analysis.location.side = side; s.analysis.location.log = false

@@ -228,7 +228,7 @@ pub fn position_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, sid
     let p = a.location.panes.at(side)
     let metric = p.chart()
     if reference_xyz(a).is_none() {
-        metrics(mut v,k,e)
+        metrics(mut v,k,a,w)
         line(mut v,k,"qualification")
         heading(mut v,k,k.t("No position solution","尚未获得定位解"),"${run.config.signal_id()}   ·   ${fmt(e.sample.to_f64()/s.rate(),3)} s")
         if run.config.preview {
@@ -252,7 +252,8 @@ pub fn position_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, sid
         }
         satellites(mut v,k,a,run.config.family,side,w)
         v.row("open",ui.Box { gap: 8.0 }) { mut v =>
-            button(mut v,k,"messages",k.t("Inspect navigation","查看导航电文"),.Page(side,.Navigation),.Normal)
+            let title = if run.config.preview { k.t("CM diagnostics","CM 跟踪诊断") } else { k.t("Inspect navigation","查看导航电文") }
+            button(mut v,k,"messages",title,.Page(side,.Navigation),.Normal)
             button(mut v,k,"tracking",k.t("Inspect tracking","查看跟踪状态"),.Page(side,.Tracking),.Normal)
         }
         return

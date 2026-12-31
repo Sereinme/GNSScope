@@ -22,7 +22,7 @@ pub fn pages(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, width: f32,
             let h = (v.height()-301.0-extra).max(138.0)
             v.scroll("expanded",ui.Box { w: fixed(width), h: .Fill, gap: 12.0, pad: ui.Insets.all(16.0) }) { mut v =>
                 if p.page == .Position { solution_chart(mut v,k,a,s.rate(),side,p.chart(),w,h) }
-                else { traces(mut v,k,a,run,side,p.chart(),w,h,mut plots) }
+                else { traces(mut v,k,a,run,side,a.chart(p),w,h,mut plots) }
                 anchors(mut v,k,a,side,s.rate())
                 if p.page != .Position { legend(mut v,k,a,p,run.config.family,side,w) }
             }
@@ -46,7 +46,7 @@ pub fn pages(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, width: f32,
             if l.split { pane_bar(mut v,k,l,run.config.family,separate) }
         }
         line(mut v,k,"tabs-rule")
-        if !l.log { loss_context(mut v,k,s.analysis,s.rate(),width,separate) }
+        if !l.log { loss_context(mut v,k,s.analysis,run,width,separate) }
         if l.log { events_view(mut v,s,k,run,width) }
         else if separate {
             v.row("views",ui.Box { h: .Fill }) { mut v =>
@@ -73,7 +73,29 @@ pub fn stat(mut v: ui.View<Msg>, k: Ink, title: str, number: str, color: ui.Colo
     }
 }
 
-pub fn metrics(mut v: ui.View<Msg>, k: Ink, e: receiver.Epoch) {
+pub fn metrics(mut v: ui.View<Msg>, k: Ink, a: Analysis, w: f32) {
+    let e = a.current
+    if a.cm.is_some() && e.rows.len() == 1 {
+        let row = e.rows[0]
+        let lock = "—"; let delay = "—"; let phase = "—"
+        if row.data.state == .Locked && row.data.reading is .Some(d) {
+            if d.fields().lock { lock = fmt(d.lock,4) }
+            if d.fields().origin { delay = "${d.origin.round().to_u64()%204600}" }
+            if d.fields().pll { phase = fmt(d.pll*radio.TAU,4) }
+        }
+        v.row("cm-metrics",ui.Box { gap: 12.0, h: fixed(56.0), align: .Center }) { mut v =>
+            stat(mut v,k,"${radio.Family.L2C.sv(row.prn)}  ·  L2CM",state_name(k,row.data.state),k.text)
+            line(mut v,k,"r1",true)
+            stat(mut v,k,metric_name(k,.Lock,a.cm),lock,k.accent)
+            line(mut v,k,"r2",true)
+            stat(mut v,k,k.t("Delay · samples","延迟 · 采样"),delay,k.text)
+            if w >= 590.0 {
+                line(mut v,k,"r3",true)
+                stat(mut v,k,k.t("Phase error · rad","相位误差 · rad"),phase,k.sky)
+            }
+        }
+        return
+    }
     let used = if e.candidates.choice() is .Some(f) { f.count } else { 0u64 }
     v.row("metrics",ui.Box { gap: 14.0, h: fixed(56.0), align: .Center }) { mut v =>
         stat(mut v,k,k.t("Locked","锁定卫星"),"${e.locks} / ${e.rows.len()}",k.text)
@@ -111,7 +133,7 @@ priv fn pane_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side: 
         if p.page == .Compare { comparison_view(mut v,s,k,run,side,w); return }
         if p.page == .Tracking { tracking_view(mut v,s,k,run,side,w,mut plots); return }
         if p.page == .Observations { observations_view(mut v,s,k,run,side,w,mut plots); return }
-        metrics(mut v,k,e)
+        metrics(mut v,k,a,w)
         line(mut v,k,"section")
         if w >= 710.0 && e.candidates.choice().is_some() {
             v.row("overview-plots",ui.Box { gap: 12.0 }) { mut v =>
@@ -123,7 +145,7 @@ priv fn pane_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side: 
         } else {
             let extra = (if !k.zh && width < 770.0 { 32.0f32 } else { 0.0f32 }) + (if s.analysis.location.split { 27.0f32 } else { 0.0f32 })
             let h = (v.height()-362.0-extra).clamp(98.0,164.0)
-            traces(mut v,k,s.analysis,run,side,.Strength,w,h,mut plots)
+            traces(mut v,k,s.analysis,run,side,a.chart(p),w,h,mut plots)
         }
         if p.can_measure() && (p.window.is_some() || p.vertical.is_some() || p.a.is_some() || p.b.is_some() || a.box_side == .Some(side)) {
             anchors(mut v,k,a,side,s.rate())
@@ -134,6 +156,7 @@ priv fn pane_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side: 
         line(mut v,k,"solution-rule")
         if run.config.preview {
             button(mut v,k,"diagnostics",k.t("Open CM tracking diagnostics","查看 CM 跟踪诊断"),.Page(side,.Navigation),.Normal)
+            nav_band(mut v,k,a,run,side,focused(e,p),w)
         } else { v.col("solution",ui.Box { gap: 5.0 }) { mut v => fix_detail(mut v,k,e,run.config.family) } }
     }
 }

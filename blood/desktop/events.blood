@@ -106,7 +106,7 @@ pub fn Analysis.review(mut a: Analysis, row: EventRow, open: bool, target: Optio
         if (page == .Signal) != (p.page == .Signal) { p.clear_marks() }
         if page != p.page { p.reset_columns(page) }
         if page == .Acquisition { p.scan = 0; p.clear_grid() }
-        if page == .Tracking && prn > 0 && p.prn == prn { p.single = true; p.metric = .Strength }
+        if page == .Tracking && prn > 0 && p.prn == prn { p.single = true; p.metric = a.tracking_metric() }
         p.page = page
         a.location.log = false
     }
@@ -246,7 +246,8 @@ pub fn class_name(k: Ink, i: Incident) -> str {
     }
 }
 
-pub fn loss_context(mut v: ui.View<Msg>, k: Ink, a: Analysis, rate: f64, w: f32, separate: bool) {
+pub fn loss_context(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, w: f32, separate: bool) {
+    let rate = run.config.rate.to_f64()
     let l = a.location
     let .Some(slot) = l.event_slot else { return }
     if slot >= a.current.events.len() { return }
@@ -284,9 +285,9 @@ pub fn loss_context(mut v: ui.View<Msg>, k: Ink, a: Analysis, rate: f64, w: f32,
             hint(mut v,line)
         }
         else { v.space() }
-        if !l.split { button(mut v,k,"compare-sv",k.t("Compare satellite…","对照另一颗卫星…"),.CompareSatellite,.Normal,.Hug,26.0) }
+        if !l.split && !run.config.preview { button(mut v,k,"compare-sv",k.t("Compare satellite…","对照另一颗卫星…"),.CompareSatellite,.Normal,.Hug,26.0) }
     }
-    if evidence.prior is .Some(previous) { previous.raw_readings(mut v,k,evidence.sample,rate,w) }
+    if evidence.prior is .Some(previous) { previous.raw_readings(mut v,k,evidence.sample,rate,w,metric_name(k,.Lock,a.cm)) }
     v.row("adjacent",ui.Box { h: fixed(35.0), gap: 8.0, pad, align: .Center }) { mut v =>
         let compact = w < 680.0
         let merged = item.before.is_some() && item.before == .Some(l.epoch-std.num.min(1u64,l.epoch))

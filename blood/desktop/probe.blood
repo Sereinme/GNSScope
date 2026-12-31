@@ -46,11 +46,15 @@ priv fn drag_between(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk, x: i64,
 // Resolve controls after text shaping. Hug-sized buttons can shift by more
 // than a hit target between the platform CJK fonts. Send real pointer events
 // at the presented center so a clipped or occluded control still fails QA.
-priv fn presented(mut runner: ui.app.Runner<Window,Msg>, node: ui.Id, name: str, target: Window = .Main) -> ui.Rect fails { receiver.Error } {
+priv fn control_bounds(mut runner: ui.app.Runner<Window,Msg>, node: ui.Id, name: str, target: Window = .Main) -> Option<ui.Rect> fails { receiver.Error } {
     let .Some(slot) = runner.find_slot(target) else { fail .Archive("Missing window for $name") }
     let .Some(window) = runner.take_slot(slot) else { fail .Archive("Missing window slot") }
     defer runner.restore_slot(slot,move window)
-    let .Some(box) = window.session.scene.rect_of(node) else { fail .Archive("Missing control $name") }
+    window.session.scene.rect_of(node)
+}
+
+priv fn presented(mut runner: ui.app.Runner<Window,Msg>, node: ui.Id, name: str, target: Window = .Main) -> ui.Rect fails { receiver.Error } {
+    let .Some(box) = control_bounds(mut runner,node,name,target)? else { fail .Archive("Missing control $name") }
     if box.w < 1.0 || box.h < 1.0 { fail .Archive("Empty control $name") }
     box
 }
@@ -135,6 +139,7 @@ priv fn probe_menus(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
     hit_control(mut r,mut s,menu_view(),"choice-2")?
     let tracked = s.analysis.location
     if !tracked.split || tracked.side != 1 || !tracked.active().single || tracked.active().page != .Tracking || tracked.active().prn != prn ||
+        tracked.active().metric != s.analysis.tracking_metric() ||
         tracked.epoch != before.epoch || tracked.panes.left != before.panes.left { fail .Archive("Track row in other pane") }
     keypress(mut r,mut s,91,true)?
     if s.analysis.location != before { fail .Archive("Satellite context history") }
@@ -444,6 +449,33 @@ priv fn probe_palette(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
         if s.panel != .Commands || !s.palette().rows.is_empty() || s.analysis.location != original { fail .Archive("Unavailable target changed the replay") }
     }
     keypress(mut r,mut s,esc)?
+    if s.analysis.cm is .Some(cm) {
+        let prn = s.analysis.current.rows[0].prn
+        let sv = radio.Family.L2C.sv(prn)
+        let expected = if cm == .Rune { Chart.Frequency } else { Chart.Strength }
+        let lock = if cm == .Rune { "$sv coherence" } else { "$sv squared coherence" }
+        let unavailable = if cm == .Rune { "$sv squared coherence" } else { "$sv coherence" }
+        query_palette(mut r,mut s,unavailable)?; keypress(mut r,mut s,enter)?
+        if s.panel != .Commands || !s.palette().rows.is_empty() || s.analysis.location != original {
+            fail .Archive("CM command substituted a different measurement")
+        }
+        keypress(mut r,mut s,esc)?
+        for (q,metric) in [(sv.clone(),expected),(lock.clone(),Chart.Lock)] {
+            query_palette(mut r,mut s,q)?; keypress(mut r,mut s,enter)?
+            if s.analysis.levels.locked == 0 {
+                if s.panel != .Commands || !s.palette().rows.is_empty() || s.analysis.location != original {
+                    fail .Archive("CM command used an unconfirmed reading")
+                }
+                keypress(mut r,mut s,esc)?
+            } else {
+                let pane = s.analysis.location.active()
+                if s.panel != .Closed || pane.page != .Tracking || pane.metric != metric || pane.prn != prn ||
+                    s.analysis.current.rows[0].state() != .Locked { fail .Archive("Wrong CM command target for $q") }
+                keypress(mut r,mut s,91,true)?
+                if s.analysis.location != original { fail .Archive("CM command lost the original cursor") }
+            }
+        }
+    }
     if s.analysis.current.example == .Some(.Demo) {
         query_palette(mut r,mut s,"5.2 s")?; keypress(mut r,mut s,enter)?
         let lost = s.analysis.location
@@ -484,10 +516,10 @@ pub struct Timing { page: Page, frames: u64, mean_ms: f64, median_ms: f64, p95_m
 // right margin. Both the macOS probe and the offscreen probe use this path.
 pub struct MotionTarget { kind: Chart, origin: f32, width: f32, y: i64 }
 
-priv fn motion_target(mut r: ui.app.Runner<Window,Msg>, page: Page) -> MotionTarget fails { receiver.Error } {
+priv fn motion_target(mut r: ui.app.Runner<Window,Msg>, page: Page, metric: Chart) -> MotionTarget fails { receiver.Error } {
     let pane = analysis_view().child("pane-0-${library.name(page)}")
     let (id,kind,left,right) = match page {
-        .Tracking => (pane.child("chart-Strength"),Chart.Strength,54.0f32,3.0f32),
+        .Tracking => (pane.child("chart-${library.name(metric)}"),metric,54.0f32,3.0f32),
         .Acquisition => (pane.child("matrix"),Chart.Grid,57.0f32,0.0f32),
         .Signal => (pane.child("waterfall"),Chart.Waterfall,56.0f32,0.0f32),
         _ => (main_view().child("transport").child("scrub"),Chart.Time,0.0f32,0.0f32),
@@ -508,13 +540,14 @@ pub fn MotionTarget.hit(t: MotionTarget, hover: Option<Hover>, x: i64) -> bool {
 priv fn measure_page(mut r: ui.app.Runner<Window,Msg>, mut s: Desk, page: Page, n: u64, screenshots: str) -> Timing
     needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
     s.navigate(0,page)?
+    if page == .Tracking { s.apply(.Metric(0,s.analysis.tracking_metric()))? }
     r.invalidate(.Main)
     let handle = r.window_handle(.Main)
     let timings = Vec.with_capacity<u64>(n)
     let total = 0u64
     let missed = 0u64
     turn(mut r,mut s)?; turn(mut r,mut s)?
-    let target = motion_target(mut r,page)?
+    let target = motion_target(mut r,page,s.analysis.location.active().chart())?
     for i in 0..n+6 {
         let start = std.sys.Clock.now()
         let x = target.x(i)
@@ -899,7 +932,13 @@ priv fn probe_inspector(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
     let dir = main_view().child("middle").child("inspector")
     let body = dir.child("scroll-false")
     let old = s.folds
+    let .Some(idx) = s.index(s.selected) else { fail .Archive("Missing inspected run") }
+    let cm = s.runs[idx].config.preview
+    if cm && control_bounds(mut r,body.child("fold-Solution"),"PVT")?.is_some() {
+        fail .Archive("CM tracking exposed a position solution panel")
+    }
     for (group,closed) in [(Detail.Run,false),(.Run,true),(.Satellite,true),(.Solution,false),(.Solution,true),(.Satellite,false)] {
+        if cm && group == .Solution { continue }
         hit_control(mut r,mut s,body,"fold-${library.name(group)}")?
         if s.folds[group.slot()] != .Some(closed) || s.analysis.location != origin { fail .Archive("Inspector disclosure changed the cursor") }
     }
@@ -1397,8 +1436,91 @@ priv fn probe_viewport(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
     r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
 }
 
+priv fn probe_cm(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let start = s.analysis.location
+    let prn = s.analysis.current.rows[0].prn
+    let .Some(i) = s.index(s.selected) else { fail .Archive("Missing CM run") }
+    let rune = s.runs[i].summary.history.is_some()
+    let expected = if rune { Chart.Frequency } else { Chart.Strength }
+    let overview = analysis_view().child("pane-0-Overview")
+    let _ = presented(mut r,overview.child("cm-metrics"),"CM readings")?
+    let _ = presented(mut r,overview.child("navigation-band"),"CM lock history")?
+    if s.analysis.cm != s.runs[i].cm_source() || s.analysis.interval(0,s.rate()).metric != expected {
+        fail .Archive("CM overview and time markers disagree")
+    }
+    if s.analysis.levels.locked != 0 {
+        let _ = presented(mut r,overview.child("chart-${library.name(expected)}"),"CM overview graph")?
+        s.plot_action(0,.Expand(expected))?
+        r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+        let _ = presented(mut r,analysis_view().child("expanded").child("chart-${library.name(expected)}"),"Expanded CM overview")?
+        keypress(mut r,mut s,ui.engine.HOST_KEY_ESCAPE.to_i64())?
+        if s.analysis.expanded || s.analysis.location != start { fail .Archive("CM overview lost its selection") }
+    }
+    s.plot_action(0,.Edit)?; s.entry = "-600"; s.group = "600"; s.plot_action(0,.Apply)?
+    let scale = analysis.Bounds { lo: -600.0, hi: 600.0 }
+    s.open_figure()?
+    if s.figure.plot != (if rune { paper.Plot.Doppler } else { paper.Plot.Cn0 }) || s.figure.style()?.vertical != .Some(scale) ||
+        s.analysis.location.active().vertical_range(expected) != .Some(scale) { fail .Archive("Wrong CM overview figure or limits") }
+    s.apply(.Show(.Closed))?; s.plot_action(0,.Fit)?
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+    hit_control(mut r,mut s,overview,"diagnostics")?
+    let view = analysis_view().child("pane-0-Navigation")
+    if s.analysis.location.active().page != .Navigation || s.analysis.location.epoch != start.epoch {
+        fail .Archive("CM diagnostics moved the time cursor")
+    }
+    if s.analysis.levels.locked != 0 {
+        let _ = presented(mut r,view.child("chart-Frequency"),"CM Doppler")?
+        let _ = presented(mut r,view.child("chart-Phase"),"CM carrier phase")?
+    } else {
+        for name in ["Frequency","Phase"] {
+            let _ = presented(mut r,view.child("none-$name"),"No CM $name")?
+            if control_bounds(mut r,view.child("chart-$name"),name)?.is_some() { fail .Archive("Unconfirmed CM graph") }
+        }
+    }
+    s.open_figure()?
+    if s.figure.plot != .Doppler || s.figure.prn != prn || s.figure.epoch != start.epoch {
+        fail .Archive("CM figure lost its satellite or time")
+    }
+    s.apply(.Show(.Closed))?
+    let target: Option<EventRow> = .None
+    for ev in s.analysis.events.entries {
+        if ev.prn != prn || !(ev.incident is .Confirmed | .Healthy | .Restored) { continue }
+        target = .Some(ev.row)
+        if ev.incident == .Confirmed { break }
+    }
+    if target is .Some(row) {
+        s.apply(.Seek(row.epoch))?
+        r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+        let before = s.analysis.location
+        let n = s.analysis.current.events.len()
+        if n > 4 { let _ = presented(mut r,view.child("cm-detail").child("events").child("all-events"),"CM events")? }
+        if row.slot+4 >= n {
+            let controls = view.child("cm-detail").child("events").child("cm-event-${row.slot}")
+            hit_control(mut r,mut s,controls,"select")?
+            let l = s.analysis.location
+            if l.epoch != row.epoch || l.event_slot != .Some(row.slot) || l.active().prn != prn || !l.active().single ||
+                l.active().page != .Tracking || l.active().metric != expected {
+                fail .Archive("CM event opened the wrong channel, measurement or publication")
+            }
+            let loops = analysis_view().child("pane-0-Tracking").child("loops")
+            let _ = presented(mut r,loops.child("chart-Frequency"),"CM event Doppler")?
+            let _ = presented(mut r,loops.child("chart-Lock"),"CM event coherence")?
+            if rune && control_bounds(mut r,loops.child("none-Strength"),"C/N₀")?.is_some() {
+                fail .Archive("Rune CM event opened an unrecorded series")
+            }
+            keypress(mut r,mut s,91,true)?
+            if s.analysis.location != before { fail .Archive("CM event did not return to the original diagnostics") }
+        }
+    }
+    s.analysis.location = start; s.analysis.seek(start.epoch)?; s.analysis.hover = .None
+    s.analysis.back.clear(); s.analysis.ahead.clear()
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+}
+
 priv fn probe_navigation(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
     needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    if s.index(s.selected) is .Some(i) && s.runs[i].config.preview { probe_cm(mut r,mut s)?; return }
     if s.analysis.current.example != .Some(.Demo) { return }
     let start = s.analysis.location
     let pane = Pane { page: .Navigation, prn: 16 }
@@ -1581,6 +1703,31 @@ priv fn probe_levels(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
     r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
 }
 
+// An empty Rune CM search has controls but no cursor or timed charts. Check
+// the available actions without opening an OS save panel or enqueuing a run.
+priv fn probe_empty_cm(mut s: Desk, id: i64)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let r = ui.app.Runner.open_headless<Window,Msg>(.Scale1x)
+    defer r.close()
+    r.set_idle_wait_ms(0)
+    for _ in 0..3u64 { turn(mut r,mut s)? }
+    let body = main_view().child("middle").child("waiting")
+    let _ = presented(mut r,body.child("empty-csv"),"CM observation export")?
+    if control_bounds(mut r,main_view().child("transport"),"timeline")?.is_some() || s.analysis.file.archived() {
+        fail .Archive("Empty CM search exposed a replay")
+    }
+    let requests = std.sync.Channel.new<ExportRequest>(1)
+    defer requests.release()
+    s.start_export(.Observations,"empty.csv",requests,std.sync.Atomic.new(false))?
+    let request = requests.try_recv() catch { _ => fail .Archive("Missing empty CM export") }
+    let .Data(job,_,table) = move request else { fail .Archive("Unexpected empty CM export") }
+    if job.id != id || table != .Observations || !job.summary.empty_cm() { fail .Archive("Wrong CM observation table") }
+    s.saving = false
+    hit_control(mut r,mut s,body.child("actions"),"copy")?
+    if !s.editing || s.draft.family != .L2C || s.draft.read("preview") != "true" || s.draft.read("file") != job.config.file ||
+        s.selected != id || s.active != 0 { fail .Archive("Empty CM draft lost the recording or started a run") }
+}
+
 pub fn probe(mut s: Desk, args: [str])
     needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, std.sys.Stdio, ui.desktop.Host, std.tasks.Tasks } fails { receiver.Error } {
     let id = std.num.parse_i64(args[2]) ?? 0
@@ -1588,17 +1735,32 @@ pub fn probe(mut s: Desk, args: [str])
     if frames == 0 || frames > 2000 { fail .Invalid("Expected 1–2000 frames") }
     s.select(id)?
     if s.opening.wanted != 0 { probe_index_read(mut s,id)? }
-    if s.analysis.length() < 2 || s.analysis.file.phase != .Complete { fail .Invalid("Select a completed replay with at least two epochs") }
     s.prefs = Preferences {}; s.w = 1440.0; s.h = 900.0
+    if s.analysis.file.phase == .Complete && s.analysis.length() == 0 && s.index(id) is .Some(i) && s.runs[i].summary.empty_cm() {
+        probe_empty_cm(mut s,id)?
+        std.sys.Stdio.write_out("[]\n") catch { _ => fail .Archive("Cannot write probe results") }
+        return
+    }
+    let single_cm = s.analysis.cm.is_some() && s.analysis.length() == 1
+    if (!single_cm && s.analysis.length() < 2) || s.analysis.file.phase != .Complete { fail .Invalid("Select a completed replay with at least two epochs") }
     s.analysis.location = Location {}
+    // Start on Overview with the same tracking defaults as a fresh replay.
+    s.analysis.location.panes.left.metric = s.analysis.tracking_metric()
+    s.analysis.location.panes.right.metric = s.analysis.tracking_metric()
     let end = s.analysis.last()
     s.analysis.seek(end)?
     if s.analysis.current.rows.is_empty() { fail .Invalid("The interaction probe requires a satellite row") }
-    probe_compact_keys(mut s)?
+    if !single_cm { probe_compact_keys(mut s)? }
     let runner = ui.app.Runner.open_headless<Window,Msg>(.Scale1x)
     defer runner.close()
     runner.set_idle_wait_ms(0)
     for _ in 0..3u64 { turn(mut runner,mut s)? }
+    if single_cm {
+        // One prompt has a real cursor and diagnostics but no motion to time.
+        probe_cm(mut runner,mut s)?
+        std.sys.Stdio.write_out("[]\n") catch { _ => fail .Archive("Cannot write probe results") }
+        return
+    }
     probe_hints(mut runner,mut s)?
     probe_keys(mut runner,mut s)?
     probe_calendar(mut runner,mut s)?
@@ -1710,6 +1872,20 @@ pub fn probe(mut s: Desk, args: [str])
     s.apply(.Play)?; s.apply(.Seek(end))?
     let results: Vec<Timing> = []
     for page in [Page.Overview,.Tracking,.Acquisition,.Signal] {
+        if page == .Tracking && s.analysis.cm.is_some() && s.analysis.levels.locked == 0 && s.analysis.levels.by_prn[sv].n == 0 {
+            // A search with no measured series still has a working timeline.
+            // Assert its placeholder and never report timings for an absent graph.
+            s.navigate(0,.Tracking)?
+            let m = s.analysis.tracking_metric()
+            s.apply(.Metric(0,m))?
+            runner.invalidate(.Main); turn(mut runner,mut s)?; turn(mut runner,mut s)?
+            let pane = analysis_view().child("pane-0-Tracking")
+            let _ = presented(mut runner,pane.child("none-${library.name(m)}"),"No CM readings")?
+            if control_bounds(mut runner,pane.child("chart-${library.name(m)}"),"CM graph")?.is_some() {
+                fail .Archive("Missing measurements rendered as a curve")
+            }
+            continue
+        }
         if page == .Signal {
             let n = s.analysis.current.spectrum.len()
             if n < 4 { continue }

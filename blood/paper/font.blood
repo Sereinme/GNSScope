@@ -68,4 +68,5 @@ test "figure lettering retains bilingual titles and real digit advances" {
     for m in analysis.METRICS {
         for c: u32 in m.title(true).chars() { assert f.glyphs[glyph_index(f,c)].scalar == c }
     }
+    for c: u32 in Plot.Lock.title(true,.Some(.Blood)).chars() { assert f.glyphs[glyph_index(f,c)].scalar == c }
 }

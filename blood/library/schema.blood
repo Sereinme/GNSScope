@@ -51,6 +51,16 @@ pub fn Run.simulated(r: Run) -> bool {
     r.config.example.is_some()
 }
 
+// Rune's single-satellite record has coherence and no C/N₀. The Blood
+// loop reports squared coherence. A full L2C solution uses neither layout.
+@derive(Copy, Eq)
+pub enum CmSource { Blood, Rune }
+
+pub fn Run.cm_source(r: Run) -> Option<CmSource> {
+    if !r.config.preview { return .None }
+    if r.summary.history.is_some() { .Some(.Rune) } else { .Some(.Blood) }
+}
+
 @derive(Eq, std.Json)
 pub struct Preset { title: str, config: receiver.Config }
 

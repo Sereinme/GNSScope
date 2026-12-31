@@ -153,7 +153,8 @@ def legacy(db):
 
 
 def digest(db):
-    paths = [db, *db.parent.glob(db.name+'-*'), *db.parent.glob(db.name+'.l5-*/**/*')]
+    paths = [db, *db.parent.glob(db.name+'-*'), *db.parent.glob(db.name+'.l5-*/**/*'),
+             *db.parent.glob(db.name+'.run-*/*')]
     result = {}
     for p in paths:
         if p.is_file():
@@ -169,6 +170,34 @@ def unchanged(db, before):
     after = digest(db)
     changed = [str(p) for p in before.keys() | after.keys() if before.get(p) != after.get(p)]
     require(not changed, ('input changed', changed))
+
+
+def check_cm_views(call, db, run, root, readings, *, rune):
+    """Check the actual replay controls and both exported labels against the source samples."""
+    before = digest(db)
+    pages = ['Overview'] if len(readings) >= 2 else []
+    if pages and any(value is not None for _, value in readings):
+        pages.append('Tracking')
+    timings = json.loads(call('probe-ui', db, run, 6))
+    require([row['page'] for row in timings] == pages and all(row['frames'] == 6 for row in timings),
+            ('unexpected CM timing pages', timings))
+    if not readings:
+        unchanged(db, before)
+        return
+    titles = ('Coherence', '相干度') if rune else ('Squared coherence', '相干度平方')
+    for lang, title in zip(('en', 'zh'), titles, strict=True):
+        path = root/f'cm-lock-{run}-{lang}.json'
+        call('plot', db, run, 'Lock', path, *(['--zh'] if lang == 'zh' else []))
+        obj = json.loads(path.read_bytes())
+        header = obj['metadata']
+        axes = 'diagnostic-CmCoherence' if rune else 'diagnostic-CmSquaredCoherence'
+        require(header['title'] == header['y_label'] == title and header['axes'] == axes and
+                header['diagnostic']['plot'] == 'Lock', header)
+        series, = obj['rows']
+        for point, (sample, value) in zip(series, readings, strict=True):
+            require(point['component'] == 'Cm' and point['sample'] == sample and point['y'] == value,
+                    ('wrong CM measurement or gap', point, sample, value))
+    unchanged(db, before)
 
 
 def payload(path):
@@ -599,7 +628,9 @@ class Checks:
                   losses=2, trial_failures=1, reacquisition_candidates=3, reacquisitions=1, state='PullIn',
                   event_count=len(events), epochs=epochs, events=events)
         empty = dict(cm, epoch_count=0, locked_epochs=0, candidates=0, losses=0, trial_failures=0,
-                     reacquisition_candidates=0, reacquisitions=0, state='Searching', event_count=0, epochs=[], events=[])
+                      reacquisition_candidates=0, reacquisitions=0, state='Searching', event_count=0, epochs=[], events=[])
+        trial = dict(empty, epoch_count=2, candidates=1, state='PullIn', event_count=1, epochs=epochs[:2], events=events[:1])
+        single = dict(trial, epoch_count=1, epochs=epochs[:1])
         wrong = [*epochs[:-1], dict(epochs[-1], state='Locked')]
         broken = [dict(cm, state='Locked'), dict(cm, locked_epochs=3), dict(cm, event_count=len(events)+1),
                   dict(cm, reacquisition_candidates=2), dict(cm, losses=3), dict(cm, trial_failures=2),
@@ -610,7 +641,7 @@ class Checks:
         with db_session(db) as c:
             for n, doc in enumerate((cm, dict(cm, epochs=wrong), dict(cm, epoch_count=len(epochs)-1, epochs=epochs[:-1]),
                                      dict(cm, events=[*events[:-1], dict(events[-1], delay_samples=17)]), empty,
-                                     dict(empty, candidates=1), dict(empty, state='Locked'), *broken), 1):
+                                     dict(empty, candidates=1), dict(empty, state='Locked'), *broken, trial, single), 1):
                 snap = compact(dict(samples=total, epochs=[], scans=0, cm=doc))
                 c.execute('INSERT INTO analysis_runs VALUES(?,?,?,?,?,?,?)', (n, src, 'Complete', 13000+n, total, snap, cfg))
         before = digest(db)
@@ -638,6 +669,7 @@ class Checks:
                     all(float(row[k]) == raw[k] for k in ('decision_sample_exclusive','delay_samples','ratio','doppler_hz')),
                     ('CM event identity', row, raw))
         self.cm_render(n, 'cm-lock', 2)
+        self.cm_views(n, epochs)
         path = self.root/'cm-observations.csv'
         self.call('export', self.db, n, 'observations', path)
         with path.open() as f:
@@ -655,13 +687,24 @@ class Checks:
         self.call('export', self.db, n, 'observations', self.root/'empty.csv')
         require(len((self.root/'empty.csv').read_bytes().splitlines()) == 1, 'empty CM observations')
         self.cm_render(n, 'cm-empty')
+        self.cm_views(n, [])
+        absent = self.root/'no-epoch.png'
+        self.call('render', self.db, absent, n, 'navigation', 540, 520, 'zh', 'dark', 0, '--epoch', 0, bad=True)
+        require(not absent.exists(), 'empty CM search rendered an epoch')
         self.empty_integrity(n, archive)
         self.call('delete', self.db, n)
         require(not archive.exists(), 'empty CM copy still on disk')
         for i in (2, 3, 4, *range(6, 8+len(broken))):
             self.reject(db, i)
+        for i, short in enumerate((trial, single), 8+len(broken)):
+            n = self.copy(db, i, dict(epochs=short['epoch_count'], fixes=0, pvt_epochs=0))
+            self.cm_views(n, short['epochs'])
         unchanged(db, before)
         self.cm_tail(cfg, src, cm)
+
+    def cm_views(self, run, epochs):
+        readings = [(e['sample'], e['coherence'] if e['state'] == 'Locked' else None) for e in epochs]
+        check_cm_views(self.call, self.db, run, self.root, readings, rune=True)
 
     def cm_render(self, run, name, epoch=None):
         for lang, theme, w, h in [('zh', 'dark', 540, 520), ('en', 'light', 1568, 900)]:
@@ -733,6 +776,7 @@ class Checks:
         require(len(rows)==4096 and rows[0]['kind']=='Recovered' and rows[0]['segment']==rows[1]['segment']==1 and
                 rows[-1]['segment']==2 and all(x['sample']==y['sample'] for x,y in zip(rows,suffix['events'],strict=True)),
                 'lost CM trial history at event boundary')
+        self.cm_views(n, epochs)
         audit = json.loads(self.call('rune-verify', db, 2))
         require(audit['epochs']==32768 and '32,768' in audit['warning'], 'CM epoch ring boundary')
         for i in (3, 4):
@@ -787,6 +831,7 @@ class Checks:
             if entry['config']['family'] == 'L1Ca':
                 evidence = check_incidents(original, self.call('incidents', self.db, run, '--evidence'))
             if entry['config']['preview']:
+                self.cm_views(run, original)
                 events = [x['event'] for x in map(json.loads, self.call('incidents', self.db, run).splitlines())]
                 evidence = Counter(x['incident'] for x in events)
                 require(len(events) == len(section['events']), 'CM event count')

@@ -20,14 +20,16 @@ priv fn Palette.jump(mut p: Palette, title: str, hint: str, move action: Msg) {
     p.rows.push(Choice { title: title.clone(), hint: hint.clone(), action: move action })
 }
 
-priv fn tracking_metric(term: str) -> Option<Chart> {
+priv fn tracking_metric(term: str, cm: Option<library.CmSource> = .None) -> Option<Chart> {
     match term {
         "c/n0" | "c/n₀" | "cn0" | "cn₀" | "载噪比" => .Some(.Strength),
         "doppler" | "hz" | "多普勒" => .Some(.Frequency),
         "dll" | "dll error" | "dll 误差" => .Some(.Error),
         // A Rune snapshot stores PLL lock but may have no phase error.
-        "pll" | "lock" | "pll lock" | "coherence" | "锁定度" | "相干度" => .Some(.Lock),
-        "phase" | "pll error" | "pll 误差" => .Some(.Phase),
+        "pll" | "lock" | "pll lock" | "锁定度" => .Some(.Lock),
+        "coherence" | "相干度" => if cm == .Some(.Rune) { .Some(.Lock) } else { .None },
+        "squared coherence" | "相干度平方" => if cm == .Some(.Blood) { .Some(.Lock) } else { .None },
+        "phase" | "pll error" | "pll 误差" | "相位误差" => .Some(.Phase),
         "code" | "code phase" | "码相位" => .Some(.Code),
         "range" | "pseudorange" | "伪距" => .Some(.Range),
         "residual" | "残差" => .Some(.Residual), "sigma" | "σρ" => .Some(.Sigma), _ => .None,
@@ -67,18 +69,21 @@ priv fn Palette.tracking(mut p: Palette, s: Desk, f: radio.Family) {
     }
     let sv = f.sv(prn)
     let term = p.query[id.len()..].trim()
-    let metric = tracking_metric(term)
+    let a = s.analysis
+    let metric = tracking_metric(term,a.cm)
     if !term.is_empty() && metric.is_none() {
-        p.note = s.t("Try $sv C/N0, Doppler, PLL, DLL, range or residual.","可输入 $sv C/N0、多普勒、PLL、DLL、伪距或残差。")
+        if a.cm.is_some() {
+            let lock = metric_name(colors(s.prefs),.Lock,a.cm)
+            p.note = s.t("Try $sv Doppler, phase, code or $lock.","可输入 $sv 多普勒、相位误差、码相位或${lock}。")
+        } else { p.note = s.t("Try $sv C/N0, Doppler, PLL, DLL, range or residual.","可输入 $sv C/N0、多普勒、PLL、DLL、伪距或残差。") }
         return
     }
-    let a = s.analysis
     let .Some(at) = nearest_reading(a.file.marks,a.location.epoch,prn,metric) else {
         p.note = s.t("No confirmed tracking data for this selection · $sv","没有匹配的已锁定跟踪数据 · $sv"); return
     }
     let stamp = a.file.marks[at]
     let title = if metric is .Some(m) && stamp.trace(prn) is .Some(t) {
-        let name = if m == .Lock { s.t("PLL lock","PLL 锁定度") } else if m == .Phase { s.t("PLL error","PLL 误差") } else { metric_name(colors(s.prefs),m) }
+        let name = metric_name(colors(s.prefs),m,a.cm)
         "$sv   $name    ${opt(measure(t,m),decimals(m))} ${units(m)}"
     } else { "${s.t("Tracking","跟踪")}   $sv" }
     p.jump(title,"${fmt(stamp.sample.to_f64()/s.rate(),3)} s",.Reading(at,prn,metric))
@@ -206,7 +211,7 @@ pub fn Analysis.open_reading(mut a: Analysis, at: u64, prn: u64, metric: Option<
     if at >= a.length() || !valid_reading(a.file.marks[at],prn,metric) { fail .Invalid("Tracking sample unavailable") }
     a.jump(at)?
     let p = a.location.active()
-    let m = metric ?? Chart.Strength
+    let m = metric ?? a.tracking_metric()
     let page: Page = if m is .Range | .Residual | .Sigma { .Observations } else { .Tracking }
     if p.page == .Signal { p.clear_marks() }
     if p.page != page { p.reset_columns(page) }
@@ -315,6 +320,13 @@ test "navigation uses sample distance and field availability across weak locks a
     assert nearest_reading(marks,2,16,.Some(.Error)) == .Some(0)
     assert nearest_reading(marks,2,16,tracking_metric("pll")) == .Some(3)
     assert nearest_reading(marks,2,16,tracking_metric("pll error")) == .Some(0)
+    assert nearest_reading(marks,2,16,tracking_metric("相位误差")) == .Some(0)
+    for term in ["coherence","相干度"] {
+        assert tracking_metric(term,.Some(.Rune)) == .Some(.Lock) && tracking_metric(term,.Some(.Blood)).is_none()
+    }
+    for term in ["squared coherence","相干度平方"] {
+        assert tracking_metric(term,.Some(.Blood)) == .Some(.Lock) && tracking_metric(term,.Some(.Rune)).is_none()
+    }
     assert nearest_reading(marks,2,16,.Some(.Range)) == .Some(4)
     assert nearest_reading(marks,5,16,.None) == .Some(4)
     assert nearest_reading(marks,0,16,.Some(.Residual)).is_none() && nearest_reading(marks,5,17,.None).is_none()

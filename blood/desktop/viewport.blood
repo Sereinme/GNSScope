@@ -113,7 +113,7 @@ pub fn Desk.plot_action(mut s: Desk, side: u64, action: PlotAction) fails { rece
     let p = a.location.panes.at(side)
     let band = p.page == .Navigation || (p.page == .Tracking && p.chart() == .Profile)
     if p.page == .Signal || (!p.can_measure() && !(band && action is .Wheel(_,_) | .Zoom(_) | .Fit)) { return }
-    let metric = p.chart()
+    let metric = a.chart(p)
     match action {
         .Wheel(x,inward) => p.window = a.zoomed(side,x,inward),
         .Zoom(inward) => {
@@ -152,7 +152,7 @@ pub fn Desk.plot_action(mut s: Desk, side: u64, action: PlotAction) fails { rece
 pub fn plot_controls(mut v: ui.View<Msg>, k: Ink, a: Analysis, side: u64) {
     let p = a.location.panes.at(side)
     if p.page == .Signal { return }
-    let metric = p.chart()
+    let metric = a.chart(p)
     let active = p.vertical_range(metric).is_some()
     button(mut v,k,"out","−",.Plot(side,.Zoom(false)),.Normal,fixed(25.0),25.0,14.0)
     v.describe_label(k.t("Zoom out","缩小图表"))
@@ -175,9 +175,9 @@ pub fn plot_controls(mut v: ui.View<Msg>, k: Ink, a: Analysis, side: u64) {
 }
 
 pub fn axis_panel(mut v: ui.View<Msg>, s: Desk, k: Ink) {
-    let l = s.analysis.location; let metric = l.active().chart()
+    let l = s.analysis.location; let metric = s.analysis.chart(l.active())
     let spec = field_style(mut v,k)
-    let title = metric_name(k,metric); let unit = units(metric)
+    let title = metric_name(k,metric,s.analysis.cm); let unit = units(metric)
     label(mut v,"$title   $unit",k.muted,13.0,ui.FACE_MEDIUM)
     v.row("bounds",ui.Box { gap: 12.0 }) { mut v =>
         v.col("low",ui.Box { gap: 4.0 }) { mut v =>

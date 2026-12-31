@@ -1,5 +1,39 @@
 namespace gnsscope
 
+// The single-channel Rune recorder saved Doppler and phase, but no C/N₀.
+pub fn Analysis.tracking_metric(a: Analysis) -> Chart {
+    if a.cm == .Some(.Rune) { .Frequency } else { .Strength }
+}
+
+// Overview shares its series with the axis editor, A/B and figure export.
+// A saved request for individual C/N₀ rows or bars still addresses C/N₀.
+pub fn Analysis.chart(a: Analysis, p: Pane) -> Chart {
+    if p.page == .Overview && p.levels.is_none() { return a.tracking_metric() }
+    p.chart()
+}
+
+test "CM overview measures the recorded series and keeps explicit tracking choices" {
+    let a = Analysis { cm: .Some(.Rune) }
+    let t = library.Trace { prn: 28, segment: 0, part: .Cm, weak: false, cn0: 0.0, hz: -125.5,
+        dll: 0.0, pll: 0.1, code: 0.0, lock: 0.85, range: .None, residual: .None, sigma: .None }
+    for sample in [19u64,204619] {
+        let m = library.mark(receiver.Epoch { sample, total: 409200 })
+        m.traces = .Some([t]); a.file.marks.push(move m)
+    }
+    a.location.panes.left = Pane { prn: 28, metric: .Lock, a: .Some(0), b: .Some(1) }
+    let r = a.interval(0,10230000.0)
+    let rows = a.interval_stats(0,10230000.0)
+    assert r.metric == .Frequency && r.difference() == .Some(0.0) && rows.len() == 1 && rows[0].mean == -125.5
+    assert a.chart(Pane { page: .Tracking, metric: .Lock }) == .Lock
+    assert a.chart(Pane { levels: .Some(.Rows) }) == .Strength
+    assert time_axes(a,0,10230000.0,.Frequency,340.0,150.0,0.0,0.0).digits == 4
+    assert time_axes(a,0,10230000.0,.Frequency,340.0,150.0,-1234.0,-1234.0).digits == 1
+    a.cm = .Some(.Blood)
+    assert a.chart(a.location.active()) == .Strength && a.tracking_metric() == .Strength
+    assert time_axes(a,0,10230000.0,.Strength,340.0,150.0,150.5,150.5).digits == 3
+    assert time_axes(a,0,10230000.0,.Strength,340.0,150.0,63.1,63.1).digits == 4
+}
+
 pub fn measure(t: library.Trace, metric: Chart) -> Option<f64> {
     if t.weak && metric != .Strength { return .None }
     if t.reported is .Some(f) && ((metric == .Frequency && f.missing_hz == .Some(true)) || (metric == .Strength && !f.cn0) || (metric == .Error && !f.dll) ||
@@ -11,7 +45,8 @@ pub fn measure(t: library.Trace, metric: Chart) -> Option<f64> {
     }
 }
 
-pub fn metric_name(k: Ink, m: Chart) -> str {
+pub fn metric_name(k: Ink, m: Chart, cm: Option<library.CmSource> = .None) -> str {
+    if m == .Lock && cm.is_some() { return paper.Plot.Lock.title(k.zh,cm) }
     match m {
         .Strength => "C/N₀", .Frequency => k.t("Doppler","多普勒"), .Error => "DLL", .Phase => k.t("PLL error","PLL 误差"),
         .Range => k.t("Pseudorange","伪距"), .Residual => k.t("Residual","残差"), .Sigma => "σρ",
@@ -32,7 +67,7 @@ pub fn decimals(m: Chart) -> u64 {
     match m { .Strength => 1, .Frequency | .Range | .Position | .Clock | .Pdop => 2, .Phase | .Error => 4, _ => 3 }
 }
 
-pub fn metric_bar(mut v: ui.View<Msg>, k: Ink, p: Pane, side: u64, metrics: [Chart], selected: Chart, narrow: bool = false) {
+pub fn metric_bar(mut v: ui.View<Msg>, k: Ink, p: Pane, side: u64, metrics: [Chart], selected: Chart, narrow: bool = false, cm: Option<library.CmSource> = .None) {
     v.row("measurements",ui.Box { gap: 3.0, align: .Center, h: fixed(28.0) }) { mut v =>
         for m in metrics {
             let label = if m == .Lock { k.t("Lock","锁定度") } else if m == .Phase { "PLL" } else { metric_name(k,m) }
@@ -45,8 +80,9 @@ pub fn metric_bar(mut v: ui.View<Msg>, k: Ink, p: Pane, side: u64, metrics: [Cha
             }
             let on = selected == m && (m != .Profile || p.channel_plot() == .Delay)
             choice(mut v,k,library.name(m),label,.Metric(side,m),on,.Fill,27.0)
-            v.describe_label(metric_name(k,m))
-            if label != metric_name(k,m) { hint(mut v,metric_name(k,m)) }
+            let title = metric_name(k,m,cm)
+            v.describe_label(title)
+            if label != title { hint(mut v,title) }
         }
         if p.page == .Tracking || p.page == .Observations {
             button(mut v,k,"isolate",k.t("Solo","单星"),.Isolate(side),if p.single { .Primary } else { .Normal },.Hug,27.0)
@@ -83,13 +119,19 @@ pub fn time_axes(a: Analysis, side: u64, rate: f64, metric: Chart, width: f32, h
     let minimum: f64 = match metric { .Strength => 2.0, .Frequency => 1.0, .Error | .Phase | .Clock => 0.001, _ => 0.01 }
     let pad = (0.10*(high-low)).max(minimum)
     let span = high-low
-    let d = if span > 100.0 { 0u64 } else if span > 5.0 { 1u64 } else if span < 0.01 { 4u64 } else { 2u64 }
     let p = a.location.panes.at(side)
     let b = p.vertical_range(metric)
     let bounds = b ?? analysis.Bounds { lo: low-pad, hi: high+pad }
-    Axes { w: width, h, lo: bounds.lo, hi: bounds.hi, digits: if b.is_some() { bounds.digits() } else { d }, start, end: if end > start { end } else { start+0.001 },
+    let wide = metric == .Range || (p.single && p.page == .Observations) || bounds.hi.abs().max(bounds.lo.abs()) > 1e4
+    let d = if b.is_some() { bounds.digits() } else if span > 100.0 { 0u64 } else if span > 5.0 { 1u64 } else if span < 0.01 { 4u64 } else { 2u64 }
+    // Seven characters fit the 46 pt label. These auto axes have at least
+    // 0.5 units between ticks, so one fractional digit still separates them.
+    if !wide && b.is_none() && metric is .Strength | .Frequency {
+        while d > 1 && (characters(fmt(bounds.lo,d)) > 7 || characters(fmt(bounds.hi,d)) > 7) { d -= 1 }
+    }
+    Axes { w: width, h, lo: bounds.lo, hi: bounds.hi, digits: d, start, end: if end > start { end } else { start+0.001 },
         x_digits: if end-start < 0.01 { 5 } else if end-start < 4.0 { 3 } else { 1 },
-        inset: if metric == .Range || (p.single && p.page == .Observations) || bounds.hi.abs().max(bounds.lo.abs()) > 1e4 { 82.0 } else { 54.0 } }
+        inset: if wide { 82.0 } else { 54.0 } }
 }
 
 pub fn graph_pointer(mut v: ui.View<Msg>, a: Analysis, ax: Axes, side: u64, metric: Chart, level_prn: u64 = 0) {
@@ -271,7 +313,7 @@ pub fn traces(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, side: 
     let unit = units(metric)
     let modes = p.page == .Overview && !a.expanded && metric == .Strength
     v.row("caption-$tag",ui.Box { h: fixed(23.0), gap: 9.0, align: .Center }) { mut v =>
-        label(mut v,metric_name(k,metric),k.text,14.0,ui.FACE_SEMIBOLD)
+        label(mut v,metric_name(k,metric,a.cm),k.text,14.0,ui.FACE_SEMIBOLD)
         if !unit.is_empty() { label(mut v,unit,k.faint,11.5) }
         if modes { level_buttons(mut v,k,p,side) }
         if p.page == .Overview && metric == .Strength && (!modes || w >= 550.0) {
@@ -316,7 +358,7 @@ pub fn traces(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, side: 
         a.draw_brush(mut v,k,ax,side,metric)
     }
     graph_pointer(mut v,a,ax,side,metric)
-    v.describe_label("${metric_name(k,metric)} · $unit")
+    v.describe_label("${metric_name(k,metric,a.cm)} · $unit")
 }
 
 pub fn legend(mut v: ui.View<Msg>, k: Ink, a: Analysis, p: Pane, f: radio.Family, side: u64, w: f32) {
@@ -353,8 +395,9 @@ pub fn legend(mut v: ui.View<Msg>, k: Ink, a: Analysis, p: Pane, f: radio.Family
                     v.describe_radio(on)
                     let message = k.t("Inspect $label  ·  Menu Shift+F10","检查 $label  ·  菜单 Shift+F10")
                     if missing { message.push(k.t("\nNo sample at this epoch","\n本历元无采样")) }
-                    else if m.trace(i) is .Some(t) && measure(t,p.chart()) is .Some(y) {
-                        message.push("\n${metric_name(k,p.chart())}   ${fmt(y,decimals(p.chart()))} ${units(p.chart())}")
+                    else if m.trace(i) is .Some(t) && measure(t,a.chart(p)) is .Some(y) {
+                        let metric = a.chart(p)
+                        message.push("\n${metric_name(k,metric,a.cm)}   ${fmt(y,decimals(metric))} ${units(metric)}")
                         if t.weak { message.push(k.t("  ·  Weak tracking","  ·  弱跟踪")) }
                     }
                     hint(mut v,message)
@@ -404,7 +447,7 @@ pub fn anchors(mut v: ui.View<Msg>, k: Ink, a: Analysis, side: u64, rate: f64) {
         let rows = a.interval_stats(side,rate)
         if rows.is_empty() { label(mut v,k.t("No valid samples between A and B","A 与 B 之间无有效读数"),k.muted,11.5) }
         for row in rows {
-            let metric = p.chart(); let d = if metric == .Power { 2u64 } else { decimals(metric) }
+            let metric = a.chart(p); let d = if metric == .Power { 2u64 } else { decimals(metric) }
             let part = if row.part is .Some(part) { "${library.component(part)}   " } else { "" }
             let text = "$part${k.t("n","样本")}  ${row.count}      ${k.t("Min","最小")}  ${fmt(row.minimum,d)}      ${k.t("Mean","均值")}  ${fmt(row.mean,d)}      ${k.t("Max","最大")}  ${fmt(row.maximum,d)}"
             label(mut v,text,k.muted,11.5,ui.FACE_MEDIUM)

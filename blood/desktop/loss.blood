@@ -80,13 +80,13 @@ pub fn Analysis.sync_loss(mut a: Analysis) needs { std.sys.Fs } fails { receiver
     } else { a.loss = loss_evidence(a.file,a.events,a.current,item)? }
 }
 
-pub fn PriorChannel.raw_readings(p: PriorChannel, mut v: ui.View<Msg>, k: Ink, sample: u64, rate: f64, w: f32) {
+pub fn PriorChannel.raw_readings(p: PriorChannel, mut v: ui.View<Msg>, k: Ink, sample: u64, rate: f64, w: f32, lock: str) {
     let state = if p.acquiring { k.t("Acquiring","捕获中") } else if p.state == .Some(.Trial) { k.t("Trial tracking","试跟踪") }
         else if p.state is .Some(s) { state_name(k,s) } else { k.t("No channel","无通道") }
     let timing = "−${fmt((sample-p.sample).to_f64()*1000.0/rate,2)} ms"
     let group = k.t("Prior","上一帧")
     let raw = "$group  #${p.epoch+1}    $timing    ·    $state"
-    let metrics = "C/N₀  ${opt(p.cn0,2)} dB-Hz      ${k.t("Doppler","多普勒")}  ${opt(p.doppler,2)} Hz      ${k.t("PLL lock","PLL 锁定度")}  ${opt(p.lock,4)}      DLL  ${opt(p.dll,5)} chip"
+    let metrics = "C/N₀  ${opt(p.cn0,2)} dB-Hz      ${k.t("Doppler","多普勒")}  ${opt(p.doppler,2)} Hz      $lock  ${opt(p.lock,4)}      DLL  ${opt(p.dll,5)} chip"
     let wide = w >= 820.0
     let style = paint(mut v,k.panel)
     v.col("prior-channel",ui.Box { style, gap: 2.0, pad: ui.Insets.xy(14.0,3.0) }) { mut v =>

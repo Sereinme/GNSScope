@@ -35,7 +35,7 @@ pub fn Analysis.interval_stats(a: Analysis, side: u64, rate: f64) -> Vec<Summary
     let .Some(x) = p.a else { return [] }
     let .Some(y) = p.b else { return [] }
     let lo = std.num.min(x,y); let hi = std.num.max(x,y)
-    let metric = p.chart()
+    let metric = a.chart(p)
     if !p.can_measure() || hi >= (if metric == .Power { a.current.spectrum.len() } else { a.length() }) { return [] }
     let prn = focused(a.current,p)
     let rows: Vec<SummaryRow> = []
@@ -136,7 +136,7 @@ pub fn Interval.shade(r: Interval, mut v: ui.View<Msg>, k: Ink, ax: Axes) {
 
 pub fn Analysis.interval(a: Analysis, side: u64, rate: f64) -> Interval {
     let p = a.location.panes.at(side)
-    let metric = p.chart()
+    let metric = a.chart(p)
     let prn = if p.page is .Tracking | .Observations | .Overview { focused(a.current,p) } else { 0u64 }
     Interval { metric, prn, a: a.mark_point(p,p.a,metric,prn,rate), b: a.mark_point(p,p.b,metric,prn,rate) }
 }
@@ -162,7 +162,7 @@ pub fn marker_detail(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run)
     let r = a.interval(l.side,run.config.rate.to_f64())
     let unit = if r.metric == .Power { if a.current.rms_dbfs.is_some() || run.summary.history.is_some() { "dBFS" } else { "dB" } }
         else { units(r.metric) }
-    let label = if r.metric == .Power { k.t("Spectrum","频谱") } else { metric_name(k,r.metric) }
+    let label = if r.metric == .Power { k.t("Spectrum","频谱") } else { metric_name(k,r.metric,a.cm) }
     let name = if r.prn == 0 { label } else { "${run.config.family.sv(r.prn)}  ·  $label" }
     let digits = if r.metric == .Power { 2u64 } else { decimals(r.metric) }
     v.col("ab-data",ui.Box { gap: 3.0 }) { mut v =>

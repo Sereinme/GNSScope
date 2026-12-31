@@ -3,15 +3,16 @@ namespace gnsscope
 // The stage belongs to the displayed satellite at this publication. A
 // confirmed interruption can start before the visible part of the graph.
 @derive(Copy, Eq)
-pub enum DecodeStage { Missing, Unconfirmed, Weak, Lost, Waiting, Symbols, Message, Ephemeris, Assisted }
+pub enum DecodeStage { Missing, Unconfirmed, Weak, Lost, Locked, Waiting, Symbols, Message, Ephemeris, Assisted }
 
-pub fn stage(q: library.Activity, bit: u64, changes: LockChange) -> DecodeStage {
+pub fn stage(q: library.Activity, bit: u64, changes: LockChange, cm: bool = false) -> DecodeStage {
     if (q.present&bit) == 0 { return .Missing }
     if (q.weak&bit) != 0 { return .Weak }
     if (q.locked&bit) == 0 {
         if (q.lost&changes.data.pending&bit) != 0 { return .Lost }
         return .Unconfirmed
     }
+    if cm { return .Locked }
     if (q.assisted&bit) != 0 { return .Assisted }
     if (q.ephemeris&bit) != 0 { return .Ephemeris }
     if (q.decoded&bit) != 0 { return .Message }
@@ -22,7 +23,8 @@ pub fn stage(q: library.Activity, bit: u64, changes: LockChange) -> DecodeStage 
 priv fn DecodeStage.label(s: DecodeStage, k: Ink, family: radio.Family) -> str {
     match s {
         .Missing => k.t("No sample","缺测"), .Unconfirmed => k.t("Unconfirmed","未确认锁定"),
-        .Weak => k.t("Weak","弱跟踪"), .Lost => k.t("Lost lock","失锁"), .Waiting => k.t("Awaiting data","等待电文"),
+        .Weak => k.t("Weak","弱跟踪"), .Lost => k.t("Lost lock","失锁"), .Locked => k.t("Locked","已锁定"),
+        .Waiting => k.t("Awaiting data","等待电文"),
         .Symbols => if family == .L1Ca { k.t("Bit sync","比特同步") } else { k.t("Symbols","符号") },
         .Message => k.t("Decoded","已解码"), .Ephemeris => k.t("Ephemeris","广播星历"), .Assisted => "RINEX",
     }
@@ -31,7 +33,7 @@ priv fn DecodeStage.label(s: DecodeStage, k: Ink, family: radio.Family) -> str {
 priv fn DecodeStage.style(s: DecodeStage, k: Ink) -> (f32,ui.Color) {
     match s {
         .Missing => (0.0,k.faint), .Unconfirmed => (4.0,k.faint), .Weak => (7.0,k.amber), .Lost => (14.0,k.red),
-        .Waiting => (8.0,k.muted), .Symbols => (12.0,k.sky), .Message => (17.0,k.series(0)),
+        .Locked => (20.0,k.accent), .Waiting => (8.0,k.muted), .Symbols => (12.0,k.sky), .Message => (17.0,k.series(0)),
         .Ephemeris => (22.0,k.series(3)), .Assisted => (20.0,k.series(8)),
     }
 }
@@ -74,7 +76,7 @@ priv struct NavBand {
 
 // Boundaries sit halfway between snapshots, just where hit testing starts
 // returning the next sample. Equal states are coalesced across uneven times.
-priv fn navigation_band(a: Analysis, side: u64, bit: u64, width: f32) -> NavBand {
+priv fn navigation_band(a: Analysis, side: u64, bit: u64, width: f32, cm: bool = false) -> NavBand {
     let out = NavBand {}
     let (lo,hi) = a.plot_range(side)
     if lo >= hi { return move out }
@@ -83,7 +85,7 @@ priv fn navigation_band(a: Analysis, side: u64, bit: u64, width: f32) -> NavBand
     let prev = 0.0f32
     for j in lo..hi {
         let changes = a.events.locks(j)
-        let value = stage(marks[j].activity ?? library.Activity {},bit,changes)
+        let value = stage(marks[j].activity ?? library.Activity {},bit,changes,cm)
         let x = x_time(marks[j],begin,span,width)
         let n = out.spans.len()
         if n == 0 || out.spans[n-1].stage != value {
@@ -144,9 +146,12 @@ pub fn nav_band(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, side
     let start = a.file.marks[lo].sample; let span = a.file.marks[hi-1].sample-start
     let p = a.location.panes.at(side)
     let width = w-57.0
-    let b = navigation_band(a,side,bit,width)
+    let cm = run.config.preview
+    let tag = if cm { "CM" } else { "NAV" }
+    let message = if cm { "L2CM" } else { message_type(f,prn) }
+    let b = navigation_band(a,side,bit,width,cm)
     let m = a.file.marks[at]; let changes = a.events.locks(at)
-    let value = stage(m.activity ?? library.Activity {},bit,changes)
+    let value = stage(m.activity ?? library.Activity {},bit,changes,cm)
     let (_,ink) = value.style(k)
     let name = if value == .Lost && (changes.data.loss&bit) != 0 { k.t("Confirmed loss","确认失锁") } else { value.label(k,f) }
     let stamp = "${fmt(m.sample.to_f64()/run.config.rate.to_f64(),3)} s"
@@ -157,7 +162,7 @@ pub fn nav_band(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, side
         else if (changes.pilot.loss&bit) != 0 { k.t("L1CP lost lock","L1CP 失锁") } else { "" }
     v.col("navigation-band",ui.Box { gap: 3.0, w: fixed(w) }) { mut v =>
         v.row("readout",ui.Box { h: fixed(22.0), align: .Center, gap: 10.0 }) { mut v =>
-            label(mut v,"${f.sv(prn)}   ·   ${message_type(f,prn)}",k.text,12.5,ui.FACE_SEMIBOLD)
+            label(mut v,"${f.sv(prn)}   ·   $message",k.text,12.5,ui.FACE_SEMIBOLD)
             label(mut v,name,ink,12.0,ui.FACE_MEDIUM)
             if !state.is_empty() { label(mut v,state,if ((changes.data.restored|changes.pilot.restored)&bit) != 0 { k.ok } else { k.red },11.5) }
             cell(mut v,"detail",detail,.Fill,k.muted,11.5)
@@ -165,7 +170,7 @@ pub fn nav_band(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, side
             if !p.can_measure() && p.window.is_some() { button(mut v,k,"fit",k.t("Fit","复位"),.Plot(side,.Fit),.Normal,.Hug,22.0,11.5) }
         }
         v.col("messages",ui.Box { w: fixed(w), h: fixed(36.0) }) { mut v =>
-            text_at(mut v,"NAV",0.0,10.0,45.0,k.faint,11.0,.Right)
+            text_at(mut v,tag,0.0,10.0,45.0,k.faint,11.0,.Right)
             bar(mut v,54.0,6.0,width,24.0,k.field,3.0)
             for part in b.spans {
                 let (h,color) = part.stage.style(k)
@@ -195,9 +200,21 @@ pub fn nav_band(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, side
             }
         }
         pointer(mut v,.Time,side,54.0)
-        v.describe_label("${f.sv(prn)} NAV  ·  $stamp  ·  $name  $detail  $state")
+        v.describe_label("${f.sv(prn)} $tag  ·  $stamp  ·  $name  $detail  $state")
         b.legend(mut v,k,f,w)
     }
+}
+
+test "CM tracking ends at confirmed lock without waiting for navigation data" {
+    let bit = 1u64<<28
+    let q = library.Activity { present: bit, locked: bit }
+    let change = LockChange { epoch: 2 }
+    assert stage(q,bit,change) == .Waiting && stage(q,bit,change,true) == .Locked
+    q.locked = 0; q.weak = bit
+    assert stage(q,bit,change,true) == .Weak
+    q.weak = 0; q.lost = bit; change.data.pending = bit
+    assert stage(q,bit,change,true) == .Lost
+    assert stage(q,1u64<<2,change,true) == .Missing
 }
 
 test "continuous NAV spans use true snapshot times, confirmed loss and snapshot-only restoration" {

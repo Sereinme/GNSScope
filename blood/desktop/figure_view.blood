@@ -7,12 +7,12 @@ priv fn group_title(k: Ink, g: FigureGroup) -> str {
     }
 }
 
-priv fn plot_name(k: Ink, p: paper.Plot) -> str {
+priv fn plot_name(k: Ink, p: paper.Plot, cm: Option<library.CmSource>) -> str {
     match p {
         .Spectrum => k.t("Spectrum","频谱"), .Peak => k.t("Peak hold","峰值保持"), .Waterfall => k.t("Waterfall","瀑布图"),
         .Histogram => k.t("Histogram","直方图"), .Acquisition => k.t("Power grid","功率网格"),
         .LagSlice => k.t("Delay slice","码延迟切片"), .DopplerSlice => k.t("Doppler slice","多普勒切片"),
-        .Cn0 => "C/N₀", .Dll => "DLL", .Pll => "PLL", .Lock => k.t("Coherence","相干度"),
+        .Cn0 => "C/N₀", .Dll => "DLL", .Pll => "PLL", .Lock => p.title(k.zh,cm),
         .Doppler => k.t("Doppler","多普勒"), .Code => k.t("Code phase","码相位"), .Sqm => "SQM",
         .Taps => k.t("E / P / L","早 / 即时 / 迟"), .Profile => k.t("Profile","相关剖面"), .Correlators => k.t("Amplitude","相关幅度"),
         .PromptIQ => k.t("Prompt I/Q","即时 I/Q"),
@@ -47,7 +47,7 @@ priv fn figure_choices(mut v: ui.View<Msg>, s: Desk, k: Ink) {
                         button(mut v,k,library.name(m),metric_title(k,m),.Figure(.Study(i)),if f.metric == i { .Selected } else { .Normal },.Fill,27.0,11.5)
                     } else {
                         let p = plots[i]
-                        button(mut v,k,library.name(p),plot_name(k,p),.Figure(.Plot(p)),if f.plot == p { .Selected } else { .Normal },.Fill,27.0,11.5)
+                        button(mut v,k,library.name(p),plot_name(k,p,f.cm),.Figure(.Plot(p)),if f.plot == p { .Selected } else { .Normal },.Fill,27.0,11.5)
                     }
                 }
             }

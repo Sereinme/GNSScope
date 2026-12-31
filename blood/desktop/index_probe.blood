@@ -19,7 +19,8 @@ pub fn probe_index_read(mut s: Desk, id: i64) needs { std.sys.Clock, std.sys.Fs,
         }
         stop.store(true,.Release); requests.close(); replies.close(); reader.join_ok()
     }
-    if s.reading_replay || s.opening.wanted != 0 || s.selected != id || s.analysis.file.id != id || s.analysis.length() == 0 {
+    let empty = s.index(id) is .Some(i) && s.runs[i].summary.empty_cm()
+    if s.reading_replay || s.opening.wanted != 0 || s.selected != id || s.analysis.file.id != id || (s.analysis.length() == 0) != empty {
         fail .Archive("Could not open replay #$id · ${s.error}")
     }
 }

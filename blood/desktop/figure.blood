@@ -14,6 +14,7 @@ pub enum FigureEdit {
 // playback, the other pane's cursor, or an edit to the experiment draft.
 pub struct FigureForm {
     id: i64 = 0, group: FigureGroup = .Tracking, plot: paper.Plot = .Cn0, metric: u64 = 1,
+    cm: Option<library.CmSource> = .None,
     format: paper.Format = .Svg, scope: paper.Scope = .Single, grid: bool = true, mono: bool = false,
     fields: Vec<str> = ["2400","1500","1.8","","","",""],
     raw: bool = false, branch: paper.Branch = .Automatic, whole: bool = false, single: bool = false,
@@ -45,7 +46,17 @@ priv fn current_plot(p: Pane) -> (FigureGroup,paper.Plot) {
 }
 
 pub fn FigureForm.axes(f: FigureForm) -> str {
-    if f.group == .Experiment { f.study_axes.clone() } else { f.plot.axes(f.dbfs,f.linear) }
+    if f.group == .Experiment { f.study_axes.clone() } else { f.plot.axes(f.dbfs,f.linear,f.cm) }
+}
+
+test "CM figure styles retain only bounds for the same measurement" {
+    let f = FigureForm { plot: .Lock, cm: .Some(.Rune) }
+    let scale = analysis.Bounds { lo: 0.89, hi: 0.95 }
+    let saved = paper.Preset { axes: f.axes(), style: analysis.Style { vertical: .Some(scale), mono: true } }
+    assert saved.apply(f.axes()).vertical == .Some(scale)
+    f.cm = .Some(.Blood)
+    assert saved.apply(f.axes()).vertical.is_none() && saved.apply(f.axes()).mono
+    assert f.axes() != paper.Plot.Lock.axes(true) && saved.axes != paper.Plot.Lock.axes(true)
 }
 
 priv fn range_text(b: Option<analysis.Bounds>) -> (str,str) {
@@ -101,15 +112,15 @@ pub fn Desk.open_figure(mut s: Desk) fails { receiver.Error } {
     let experiment = p.page == .Compare && s.experiment.results && s.study.is_some()
     if !experiment && (!a.file.archived() || a.length() == 0) { fail .Invalid(s.t("Select a completed run.","请选择已完成的任务。")) }
     let (group,plot) = current_plot(p)
-    if p.page == .Navigation && s.index(s.selected) is .Some(i) && s.runs[i].config.preview {
+    if (p.page == .Navigation && a.cm.is_some()) || (p.page == .Overview && a.chart(p) == .Frequency) {
         group = .Tracking; plot = .Doppler
     }
     let (lo,hi) = if p.page is .Signal | .Acquisition { a.range() } else { a.plot_range(l.side) }
     let imported = if s.index(s.selected) is .Some(i) { s.runs[i].summary.history.is_some() } else { false }
-    let f = FigureForm { id: a.file.id, plot, group, metric: s.experiment.metric, epoch: l.epoch, prn: focused(a.current,p),
+    let f = FigureForm { id: a.file.id, plot, group, cm: a.cm, metric: s.experiment.metric, epoch: l.epoch, prn: focused(a.current,p),
         hidden: p.hidden, single: p.single, first: lo, end: hi, length: p.history_count(), reset: p.peak_from ?? 0,
         dbfs: a.current.rms_dbfs.is_some() || imported, contrast: p.contrast%3, format: s.figure.format }
-    if p.page is .Overview | .Tracking | .Position | .Observations { f.limits(.None,p.vertical_range(p.chart())) }
+    if p.page is .Overview | .Tracking | .Position | .Observations { f.limits(.None,p.vertical_range(a.chart(p))) }
     if plot == .Profile && a.current.row(f.prn) is .Some(j) {
         let r = a.current.rows[j]
         let selected = (p.profile ?? ProfileView {}).selected
@@ -166,6 +177,7 @@ pub fn Desk.change_figure(mut s: Desk, move msg: FigureEdit) needs { std.sys.Fs 
             s.figure.group = group
             if group != .Experiment {
                 s.figure.plot = plots_for(group)[0]
+                if group == .Tracking && s.figure.cm == .Some(.Rune) { s.figure.plot = .Doppler }
                 if s.figure.scope == .All { s.figure.scope = .Single }
             }
         },

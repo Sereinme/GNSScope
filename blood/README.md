@@ -142,7 +142,9 @@ The HTML is readable offline. Recalculation needs the archived runs and, for a m
 
 ## History and backup
 
-Imported Rune CM histories open on **Navigation** because Rune saved Doppler and phase without C/N₀. Later visits restore the saved view. Rune retained up to 32,768 prompts and 4,096 events. The page flags incomplete history. A finished search with no candidate remains a completed task with an empty observation table and no selectable epoch. The original event names are available in the events CSV under `detail`.
+Imported Rune CM histories open on **Navigation** because Rune saved Doppler and phase without C/N₀. Later visits restore the saved view. The default **Overview** graph, A/B readings and figure export use Doppler for these records. With G28 selected, enter `G28 coherence` in the command palette to inspect a confirmed lock. For native Blood CM runs, use `G28 squared coherence`. The `lock` column stores the displayed quantity for each source. Figure presets keep the style but clear the axis limits when switching between the two quantities.
+
+Rune retained up to 32,768 prompts and 4,096 events. The page flags incomplete history. A finished search with no candidate remains a completed task with an empty observation table and no selectable epoch. The original event names are available in the events CSV under `detail`.
 
 **Keep the closed database with every adjacent `<database>.run-<id>/` folder.** Each folder contains `records` and `index`. Keep original IQ, INI, navigation and truth files separately for reprocessing. On macOS the default is `~/Library/Application Support/GNSScope/blood-runs.sqlite3`. On other platforms the app uses `GNSScope/blood-runs.sqlite3` in the system state directory. Set `GNSSCOPE_BLOOD_LIBRARY` to a full database path or pass `--ui DB` for an isolated library.
 

@@ -161,8 +161,9 @@ priv fn render(mut s: Desk, args: [str]) needs { ui.WindowHost, std.sys.Fs, std.
                 "menu" => { s.navigate(0,.Tracking)?; s.analysis.location.panes.left.single = false },
                 "expanded" | "axis" => {
                     s.navigate(0,.Tracking)?
-                    s.analysis.location.panes.left.metric = .Strength
-                    s.plot_action(0,if requested == "expanded" { .Expand(.Strength) } else { .Edit })?
+                    let metric = s.analysis.tracking_metric()
+                    s.analysis.location.panes.left.metric = metric
+                    s.plot_action(0,if requested == "expanded" { .Expand(metric) } else { .Edit })?
                 },
                 "profile" | "profile-iq" | "profile-raw" => {
                     s.navigate(0,.Tracking)?

@@ -151,6 +151,7 @@ pub struct ScanCache { epoch: Option<u64> = .None, peaks: Vec<radio.Peak> = [] }
 
 pub struct Analysis {
     file: library.Replay = library.Replay { id: 0, folder: "", phase: .Queued },
+    cm: Option<library.CmSource> = .None,
     scenario: Option<library.Run> = .None,
     current: receiver.Epoch = receiver.Epoch { sample: 0, total: 0 },
     pinned: Option<receiver.Epoch> = .None,
@@ -367,7 +368,7 @@ pub fn Desk.select(mut s: Desk, id: i64) needs { std.sys.Fs } fails { receiver.E
         s.editing = false; s.panel = .Closed; return
     }
     let r = s.runs[i]
-    let next = Analysis {}
+    let next = Analysis { cm: r.cm_source() }
     next.file = library.Replay { id, folder: s.store.folder(id), phase: r.phase }
     let request: Option<std.Box<IndexRead>> = .None
     if r.phase == .Complete || r.summary.epochs > 0 || (r.phase == .Interrupted && r.summary.history.is_none() && (std.sys.Fs.exists("${next.file.folder}/index") ?? false)) {

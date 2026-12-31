@@ -243,6 +243,13 @@ pub fn satellites(mut v: ui.View<Msg>, k: Ink, a: Analysis, f: radio.Family, sid
     let t = p.table ?? SatelliteTable {}
     let raw = p.raw_channels()
     let all = columns(p.page)
+    if a.cm.is_some() && p.page is .Overview | .Position | .Tracking {
+        all = if a.cm == .Some(.Rune) { [.State,.Doppler] } else { [.State,.Doppler,.Strength] }
+        if p.page == .Tracking {
+            all.push(.Lock); all.push(.Code)
+            if a.cm == .Some(.Blood) { all.push(.Dll); all.push(.Balance) }
+        }
+    }
     let layout = t.visible(all,k.zh,w)
     let limit = layout.limit
     let row = ui.Box { h: fixed(30.0), pad: ui.Insets.xy(7.0,0.0), align: .Center }
@@ -253,6 +260,10 @@ pub fn satellites(mut v: ui.View<Msg>, k: Ink, a: Analysis, f: radio.Family, sid
                 if p.page == .Tracking {
                     caption = if raw { k.t("Raw channels · unconfirmed in amber","原始通道 · 未确认读数以橙色显示") }
                         else { k.t("Channels · * weak C/N₀ only","通道 · * 弱跟踪仅显示载噪比") }
+                }
+                if a.cm == .Some(.Rune) && p.page != .Observations {
+                    caption = if raw { k.t("Raw channels · unconfirmed in amber","原始通道 · 未确认读数以橙色显示") }
+                        else { k.t("Rune CM · C/N₀ was not recorded","Rune CM 未记录载噪比") }
                 }
                 cell(mut v,"unit",caption,.Fill,if raw { k.amber } else { k.faint },11.5)
                 if limit > 0 {
@@ -278,6 +289,7 @@ pub fn satellites(mut v: ui.View<Msg>, k: Ink, a: Analysis, f: radio.Family, sid
                 v.button_box(library.name(c),"$title$arrow",fixed(width),fixed(25.0),style,.SortSatellites(side,c))
                 v.describe_label(k.t("Sort by $title$arrow","按${title}排序$arrow"))
                 if c == .Balance { hint(mut v,"100 × (|E| − |L|) / (|E| + |L|)") }
+                if c == .Lock { hint(mut v,metric_name(k,.Lock,a.cm)) }
             }
         }
         line(mut v,k,"separator")
