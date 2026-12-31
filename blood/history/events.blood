@@ -6,11 +6,17 @@ priv fn decimal(v: std.json.DocNode, name: str) -> str fails { receiver.Error } 
     if present(v,name) { text(v,name)? } else { "" }
 }
 
-priv fn shared(v: std.json.DocNode, e: receiver.Epoch) -> str fails { receiver.Error } {
+// Advance only past an exact match, so even malformed UTF-8 boundaries in
+// the expected fields cannot turn a mismatched record into a bad slice.
+priv fn expect(payload: str, offset: u64, field_text: str, t: u64) -> u64 fails { receiver.Error } {
+    if !payload[offset..].starts_with(field_text) { fail .Archive("GPS-L5 events disagree with the epoch at sample $t") }
+    offset+field_text.len()
+}
+
+priv fn shared(v: std.json.DocNode, e: receiver.Epoch, payload: str, sealed: bool) -> u64 fails { receiver.Error } {
     let t = e.sample
     let found = e.candidates.selected.is_some()
-    let b = std.text.Builder.new()
-    b.push_str("$t,epoch,${e.rows.len()},$found\n")
+    let offset = expect(payload,0,"$t,epoch,${e.rows.len()},$found\n",t)?
     let channels = array(v,"channels")?
     for i in 0..e.rows.len() {
         let row = e.rows[i]
@@ -26,20 +32,26 @@ priv fn shared(v: std.json.DocNode, e: receiver.Epoch) -> str fails { receiver.E
             tx = "${time.week},$tow"
         }
         let metres = decimal(x,"pseudorange_m")?
-        b.push_str("$t,channel,${row.prn},${row.data.segment},$sample,$nh,$cn0,$hz,${row.symbols},${row.frames},$healthy,$eph,$tx,$metres\n")
+        offset = expect(payload,offset,"$t,channel,${row.prn},${row.data.segment},$sample,$nh,",t)?
+        // Rune's six-channel fixture writes a missing level as JSON null
+        // and f64::NAN in events. Keep Rune's exact V01 and tail checks.
+        if sealed && t < e.total && x.get("cn0_dbhz") is .Some(level) && level.is_null() && payload[offset..].starts_with("NaN,") {
+            cn0 = "NaN"
+        }
+        offset = expect(payload,offset,"$cn0,$hz,${row.symbols},${row.frames},$healthy,$eph,$tx,$metres\n",t)?
     }
     if found {
         let fix = field(v,"solution")?
         let xyz = array(fix,"ecef")?
-        b.push_str("$t,fix,")
+        offset = expect(payload,offset,"$t,fix,",t)?
         for i in 0..3u64 {
             let .Some(value) = element(xyz,i)?.as_str() else { fail .Archive("Invalid L5 solution") }
-            b.push_str("$value,")
+            offset = expect(payload,offset,"$value,",t)?
         }
         let clock = text(fix,"clock_bias_s")?; let count = uint(fix,"n_sats")?; let rms = text(fix,"residual_rms_m")?
-        b.push_str("$clock,$count,$rms\n")
+        offset = expect(payload,offset,"$clock,$count,$rms\n",t)?
     }
-    b.finish()
+    offset
 }
 
 priv fn integer(s: str) -> u64 fails { receiver.Error } {
@@ -75,11 +87,10 @@ priv fn Log.frame(log: Log, mut e: receiver.Epoch, start: f64, key: radio.Key, i
     e.events.push(receiver.Event { key: .Some(key), sample: e.sample, segment: seg, kind: .Message, message: .Some(msg) })
 }
 
-pub fn Log.events(mut log: Log, mut e: receiver.Epoch, c: receiver.Config, v: std.json.DocNode, bytes: [u8]) fails { receiver.Error } {
+pub fn Log.events(mut log: Log, mut e: receiver.Epoch, c: receiver.Config, v: std.json.DocNode, bytes: [u8], sealed: bool) fails { receiver.Error } {
     let payload = std.text.from_utf8_slice(bytes) catch { _ => fail .Archive("Invalid L5 event stream encoding") }
-    let expected = shared(v,e)?
-    if !payload.starts_with(expected) { fail .Archive("GPS-L5 events disagree with the epoch at sample ${e.sample}") }
-    for line in payload[expected.len()..].lines() {
+    let offset = shared(v,e,payload,sealed)?
+    for line in payload[offset..].lines() {
         if line.is_empty() { continue }
         let a: Vec<str> = []
         for cell in line.split(",") {

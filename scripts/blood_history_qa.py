@@ -72,7 +72,7 @@ def source_schema(db, settings=True):
                       'seals TEXT,source TEXT,settings TEXT,started_at INTEGER)')
 
 
-def l5_source(db, version):
+def l5_source(db, version, levels=None):
     source_schema(db)
     rate, period = (61_380_000, 140) if version == 3 else (30_690_000, 200)
     step = rate * period // 1000
@@ -86,8 +86,21 @@ def l5_source(db, version):
             for t in [*range(step, total, step), total]:
                 state = 'rejected' if t == step and version == 3 else 'tracking'
                 tail = dict(sample=t, processed_samples=t, status=state, channels=[])
+                channels = ''
+                if levels is not None:
+                    # Match Rune's prepare_six_channels fixture. The event
+                    # stream and the JSON stream are sealed independently.
+                    index = min(len(rows), 2) if t < total else 3
+                    level, event_level, event_hz = levels[index]
+                    ch = dict(prn=3, segment=0, cm_locked=False, cl_locked=False, ephemeris=False,
+                              frames=0, used=False, symbol_sample=str(t), doppler_hz='0',
+                              pilot=dict(nh20=1, coherence='0.95', symbols=20, healthy=None))
+                    if level != 'absent':
+                        ch['cn0_dbhz'] = level
+                    tail['channels'].append(ch)
+                    channels = f'{t},channel,3,0,{t},1,{event_level},{event_hz},20,0,,false,,,\n'
+                events.append((t, f'{t},epoch,{len(tail["channels"])},false\n{channels}'.encode()))
                 rows.append((t, compact(tail).encode()))
-                events.append((t, f'{t},epoch,0,false\n'.encode()))
             directory = Path(f'{db}.l5-{aid}')
             tags = [stream(directory, version, 64 + n, rate, step, events),
                     stream(directory/'epochs', version, 83 + n, rate, step, rows)]
@@ -554,6 +567,42 @@ class Checks:
                 with db_session(db) as c:
                     c.execute('UPDATE analysis_runs SET snapshot=(SELECT snapshot FROM analysis_runs WHERE id=1) WHERE id=2')
             self.reject(db, 1)
+
+        self.missing_levels()
+
+    def missing_levels(self):
+        first, gap, rest = ('42', '42', '0'), (None, 'NaN', '0'), ('38', '38', '0')
+        for version in (2, 3):
+            db = self.root / f'missing-v{version}.sqlite3'
+            count = l5_source(db, version, [first, gap, rest, rest])
+            before = digest(db)
+            n = self.copy(db, 1, dict(version=version, epochs=count))
+            self.original(db, 1)
+            epochs = list(records(self.db, n))
+            reading = epochs[1]['rows'][0]['pilot']['reading']
+            require(not reading['reported']['cn0'] and reading['hz'] == 0 and epochs[1]['locks'] == 1,
+                    'gap must preserve lock and zero Doppler')
+            marks = Path(f'{self.db}.run-{n}/index').read_bytes().splitlines()[1:]
+            require([json.loads(m)['levels'] for m in marks[:3]] == [[3, 168], [], [3, 152]], 'C/N0 gap in timeline')
+            output = self.root / f'levels-v{version}.csv'
+            self.call('export', self.db, n, 'observations', output)
+            with output.open() as f:
+                rows = list(csv.DictReader(f))
+            require(len(rows) == count and not rows[1]['cn0_dbhz'] and float(rows[1]['doppler_hz']) == 0 and
+                    float(rows[2]['cn0_dbhz']) == 38, 'gap in observations')
+            row = json.loads(self.call('compare', self.db, n, '-', '--ecef', '6378137,0,0'))['rows'][0]
+            require(math.isclose(row['stats']['mean_cn0_dbhz'], 38+4/(count-1)), 'gap in experiment mean')
+            unchanged(db, before)
+        for name, version, invalid, last in (
+                ('legacy', 1, gap, rest), ('tail', 2, rest, gap), ('absent', 2, ('absent', 'NaN', '0'), rest),
+                ('known', 2, ('39', 'NaN', '0'), rest), ('zero', 2, (None, '0', '0'), rest),
+                ('different', 3, ('42', '43', '0'), rest), ('other', 3, (None, 'NaN', '1'), rest),
+                ('infinite', 3, (None, 'inf', '0'), rest), ('bad-number', 2, ('NaN', 'NaN', '0'), rest)):
+            db = self.root / f'bad-cn0-{name}.sqlite3'
+            l5_source(db, version, [first, invalid, rest, last])
+            before = digest(db)
+            self.reject(db, 1)
+            unchanged(db, before)
 
     def originals(self, db, ids):
         before = digest(db)

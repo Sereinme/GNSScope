@@ -41,7 +41,7 @@ priv fn Decoder.decode(mut d: Decoder, s: Snapshot, v: std.json.DocNode, events:
     let c = s.item.config
     let e = if c.family == .L1Ca { l1ca(mut d,s,v)? } else if c.preview { d.preview(s,v)? }
         else if c.component_bank() { components(s,v,d.last)? } else { cnav_epoch(s,v)? }
-    if c.family == .L5 { d.log.events(mut e,c,v,events)? }
+    if c.family == .L5 { d.log.events(mut e,c,v,events,s.version() > 1)? }
     let processed = if c.component_bank() || c.family == .L1Ca || c.preview { e.sample } else { uint(v,"processed_samples")? }
     if processed < d.processed || processed < e.sample || processed > e.total { fail .Archive("Invalid number of processed samples") }
     d.processed = processed
