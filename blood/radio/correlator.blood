@@ -244,11 +244,70 @@ test "Q5 and I5 lane pairs preserve both tap widths and the scalar carrier histo
     }
 }
 
+// A whole-sample delay can reuse the tracking replica at any rate. If the
+// waveform slots have an integral length, a fractional delay selects the
+// same samples as its ceiling. Keep the original floor calculation for
+// boundaries close enough for binary64 rounding to affect that decision.
+priv fn profile_lag(shift: f64, n: u64, slots: u64) -> Option<i64> {
+    if shift.fract() == 0.0 { return .Some(shift.to_i64()) }
+    if n%slots != 0 { return .None }
+    let edge = shift-1e-9*(n/slots).to_f64()
+    if (edge-edge.round()).abs() < 4e-15*n.to_f64() { return .None }
+    .Some(edge.ceil().to_i64())
+}
+
+priv fn profile_direct(wiped: [IQ], code: [i8], shift: f64) -> IQ {
+    let n = wiped.len().to_f64()
+    let sum = IQ {}
+    for i in 0..wiped.len() {
+        let index = ((i.to_f64()+n-shift)*code.len().to_f64()/n+1e-9).to_u64()%code.len()
+        sum = sum.add(wiped[i].scale(code[index].to_f64()))
+    }
+    sum
+}
+
+@inline
+priv fn profile_dot(wiped: [IQ], code: [f64]) -> IQ {
+    assert code.len() == wiped.len()
+    let sum = std.simd.f64x2.splat(0.0)
+    for i in 0..wiped.len() { sum = sum.add(pair(wiped[i].i,wiped[i].q).mul(std.simd.f64x2.splat(code[i]))) }
+    IQ { i: sum.lane(0), q: sum.lane(1) }
+}
+
+// On a CM-only timing replica, a sample-rate copy of the local code can
+// outweigh all the chip data. Walk contiguous slots and skip CL samples.
+// Clip both ends of the period without reordering the I/Q additions.
+@inline
+priv fn slot_dot(wiped: [IQ], wave: [i8], lag: i64) -> IQ {
+    let n = wiped.len()
+    let span = n/wave.len()
+    let origin = (n.to_i64()-lag).to_u64()%n
+    let chip = origin/span
+    let end = span-origin%span
+    let at = 0u64
+    let sum = std.simd.f64x2.splat(0.0)
+    while at < n {
+        let sign = wave[chip]
+        if sign != 0 {
+            let scale = std.simd.f64x2.splat(sign.to_f64())
+            for x in wiped[at..std.num.min(n,end)] { sum = sum.add(pair(x.i,x.q).mul(scale)) }
+        }
+        chip += 1
+        if chip == wave.len() { chip = 0 }
+        at = end
+        end += span
+    }
+    IQ { i: sum.lane(0), q: sum.lane(1) }
+}
+
 pub fn Replica.profile(r: Replica, data: [IQ], phase: f64, cycles: f64, center: i64,
     radius: f64, step: f64) -> Vec<IQ> {
     let width = (radius/step).round().to_i64()
     assert width <= 40 && step > 0.0 && radius <= 2.0
-    let code = r.key.wave()
+    assert data.len() == r.n
+    let slots = r.key.part.chips() * match r.key.part { .Cm | .Cl | .Cd => 2u64, .Cp => 12u64, _ => 1u64 }
+    let values = r.values.view_of()
+    let code: Vec<i8> = []
     let wiped = Vec.with_capacity<IQ>(r.n)
     let mixer = phasor(-TAU*phase.fract())
     let delta = phasor(-TAU*cycles)
@@ -256,18 +315,48 @@ pub fn Replica.profile(r: Replica, data: [IQ], phase: f64, cycles: f64, center: 
         wiped.push(sample.mul(mixer))
         mixer = mixer.mul(delta)
     }
-    let out: Vec<IQ> = []
+    let out = Vec.with_capacity<IQ>((2*width+1).to_u64())
+    let previous: Option<i64> = .None
     for d in 0..=(2*width).to_u64() {
         let shift = center.to_f64()+(d.to_i64()-width).to_f64()*step*r.chip
-        let n = r.n.to_f64()
-        let sum = IQ {}
-        for i in 0..r.n {
-            let index = ((i.to_f64()+n-shift)*code.len().to_f64()/n+1e-9).to_u64()%code.len()
-            sum = sum.add(wiped[i].scale(code[index].to_f64()))
+        if profile_lag(shift,r.n,slots) is .Some(lag) && lag.abs().to_u64() <= r.margin && (!values.is_empty() || r.n%slots == 0) {
+            let z = if previous == .Some(lag) { out[d-1] } else if values.is_empty() {
+                if code.is_empty() { code = r.key.wave() }
+                slot_dot(wiped,code,lag)
+            } else {
+                let start = (r.margin.to_i64()-lag).to_u64()
+                profile_dot(wiped,values[start..start+r.n])
+            }
+            out.push(z)
+            previous = .Some(lag)
+        } else {
+            if code.is_empty() { code = r.key.wave() }
+            out.push(profile_direct(wiped,code,shift))
+            previous = .None
         }
-        out.push(sum)
     }
     move out
+}
+
+test "measured delay profiles preserve fractional slots, repeated lags and wrapped BOC edges" {
+    for (part,rate,step) in [(Part.Ca,4000000u64,0.1f64),(.Ca,10230000,0.05),(.Cp,6250000,0.1),
+        (.Cd,10230000,0.1),(.Q5,30690000,1.0/3.0),(.Cm,10230000,0.1),(.Cm,20460000,0.125),
+        (.Cm,5100000,0.25),(.D1,6250000,0.25)] {
+        let key = Key { part, prn: 10 }
+        let r = if part == .Cm { Replica.timing(key,rate) } else { Replica.new(key,rate) }
+        let code = key.wave()
+        let data = Vec.filled(r.n,IQ {})
+        for i in 0..r.n { data[i] = phasor((i*i+3).to_f64()*0.725) }
+        let center = if part == .Cp || part == .Cd { -3i64 } else { 0i64 }
+        let measured = r.profile(data,0.0,0.0,center,1.0,step)
+        let width = (1.0/step).round().to_i64()
+        assert measured.len() == (2*width+1).to_u64()
+        for j in 0..measured.len() {
+            let shift = center.to_f64()+(j.to_i64()-width).to_f64()*step*r.chip
+            assert measured[j] == profile_direct(data,code,shift)
+        }
+    }
+    assert profile_lag(1.0+3e-9,30690,10230).is_none()
 }
 
 // Recover the fractional slot discarded by CM acquisition. A prefix sum
