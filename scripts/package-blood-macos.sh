@@ -48,6 +48,27 @@ plutil -replace CFBundleIdentifier -string "$identifier" "$plist"
 plutil -replace CFBundleShortVersionString -string "$short" "$plist"
 plutil -replace CFBundleVersion -string "$build" "$plist"
 plutil -replace LSMinimumSystemVersion -string "$minos" "$plist"
+# Opening a recording can also require access to its INI and navigation
+# files. Give macOS a reason for the request in both workbench languages.
+mkdir -p "$resources/en.lproj" "$resources/zh-Hans.lproj"
+english="$resources/en.lproj/InfoPlist.strings"
+chinese="$resources/zh-Hans.lproj/InfoPlist.strings"
+plutil -create binary1 "$english"
+plutil -create binary1 "$chinese"
+describe_file_access() {
+    local key="NS${1}UsageDescription"
+    local en="GNSScope reads recordings and companion files $2 and saves results there when you choose that location."
+    local zh="GNSScope 需要访问$3，以便读取你选择的录制和配套文件，并在你指定的位置保存结果。"
+    plutil -insert "$key" -string "$en" "$plist"
+    plutil -insert "$key" -string "$en" "$english"
+    plutil -insert "$key" -string "$zh" "$chinese"
+}
+describe_file_access DesktopFolder 'on your desktop' '桌面'
+describe_file_access DocumentsFolder 'in your Documents folder' '“文稿”文件夹'
+describe_file_access DownloadsFolder 'in your Downloads folder' '“下载”文件夹'
+describe_file_access NetworkVolumes 'on network volumes' '网络卷'
+describe_file_access RemovableVolumes 'on removable drives' '可移动存储设备'
+plutil -lint "$english" "$chinese" >&2
 plutil -lint "$plist" >&2
 xcrun swift -module-cache-path "$root/target/SwiftModules" crates/gnsscope/macos/WorkbenchIcon.swift "$scratch/Workbench.iconset" >&2
 iconutil -c icns -o "$resources/Workbench.icns" "$scratch/Workbench.iconset"

@@ -105,7 +105,7 @@ jobs:
           if [[ $RUNNER_OS == macOS ]]; then
             app=$(scripts/package-blood-macos.sh --skip-build)
             binary="$app/Contents/MacOS/GNSScope"
-            test "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = org.gnsscope.blood
+            python3 -B scripts/blood_bundle_qa.py --app "$app"
           fi
           python3 -B scripts/blood_examples_qa.py --binary "$binary"
           python3 -B scripts/blood_recording_qa.py --binary "$binary"
