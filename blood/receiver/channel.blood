@@ -32,13 +32,14 @@ priv fn Channel.slot(ch: Channel, c: Config, earliest: u64) -> u64 {
     if t%cold == 0 && t/cold%ch.batches != ch.batch { t+ch.key.part.ms()*(c.rate/1000) } else { t }
 }
 
-pub fn Channel.seed(mut ch: Channel, c: Config, data: [radio.IQ], p: radio.Peak) {
+pub fn Channel.seed(mut ch: Channel, c: Config, data: [radio.IQ], p: radio.Peak, sums: [radio.IQ] = []) {
     ch.searches += 1
     ch.due = ch.slot(c,p.sample+(if ch.acquired { c.retry_ms } else { c.cold_ms })*(c.rate/1000))
     if c.q5_clock() && !ch.acquired { ch.due = p.sample+c.rate }
-    let decision = p.sample+data.len()
+    let decision = p.sample+sample_count(data,sums)
     if ch.acquired { ch.state = .Reacquiring; ch.mark(decision,.Search,.None) }
     if !p.detected { return }
+    assert !data.is_empty() || (p.key.part == .Cm && p.refined.is_some())
     // A rejected candidate never established a continuous tracking arc.
     ch.segment = if c.component_bank() || c.family == .L2C { ch.confirmed+1 } else { ch.segment+1 }
     ch.tracker = .Some(Loop.new(p,c,data))
@@ -82,7 +83,7 @@ pub fn Channel.advance(mut ch: Channel, c: Config, buf: [radio.IQ], base: u64, d
     prefix: [radio.IQ] = []) {
     let .Some(t) = ch.tracker.take() else { return }
     let n = t.replica.n
-    let end = base+buf.len()
+    let end = base+sample_count(buf,prefix)
     while t.start()+n <= end {
         if cancel.load(.Relaxed) { break }
         let start = t.start()
@@ -97,7 +98,8 @@ pub fn Channel.advance(mut ch: Channel, c: Config, buf: [radio.IQ], base: u64, d
             if sample == 0 { break }
         } else if ch.key.part == .Cm {
             let sums = if prefix.is_empty() { prefix } else { prefix[at..at+n+1] }
-            soft = t.step_cm(c,buf[at..at+n],start+2*n+16 >= deadline,sums)
+            let samples = if buf.is_empty() { buf } else { buf[at..at+n] }
+            soft = t.step_cm(c,samples,start+2*n+16 >= deadline,sums)
         } else {
             let pilot: Option<Pilot> = if ch.key.part == .Cd { history.at(sample,c) } else { .None }
             soft = t.step(c,buf[at..at+n],start+2*n+16 >= deadline,pilot)

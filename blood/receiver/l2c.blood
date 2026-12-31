@@ -21,6 +21,65 @@ priv fn Tdm.prepare(mut t: Tdm, key: radio.Key, preview: bool) {
 
 @inline priv fn integrate(p: [radio.IQ], start: u64, end: u64) -> radio.IQ { p[end].sub(p[start]) }
 
+// A stream can retain just the integral when both the acquisition window
+// and the CM/CL correlator work entirely on slot differences. Short CM
+// refinement and sampled diagnostic profiles still need the actual IQ.
+pub fn Config.integrals_only(c: Config) -> bool {
+    c.family == .L2C && c.intermediate == 0.0 && !c.preview && c.dwell_ms >= 40 && !c.profile
+}
+
+pub fn sample_count(data: [radio.IQ], sums: [radio.IQ]) -> u64 {
+    if sums.is_empty() { return data.len() }
+    assert data.is_empty() || data.len()+1 == sums.len()
+    sums.len()-1
+}
+
+// The first entry is the sum at the end of the retained overlap. Only
+// samples read since that point need integrating, irrespective of read size.
+pub fn extend_integral(mut values: [radio.IQ]) {
+    let acc = values[0]
+    for j in 1..values.len() { acc = acc.add(values[j]); values[j] = acc }
+}
+
+pub fn retain_integral(mut values: [radio.IQ], keep: u64) {
+    let at = values.len()-1-keep
+    if at == 0 { return }
+    let origin = values[at]
+    for j in 0..=keep { values[j] = values[at+j].sub(origin) }
+}
+
+pub fn samples_from_integral(sums: [radio.IQ]) -> Vec<radio.IQ> {
+    let out = Vec.with_capacity<radio.IQ>(sums.len()-1)
+    for i in 1..sums.len() { out.push(sums[i].sub(sums[i-1])) }
+    move out
+}
+
+test "zero IF overlaps rebase exactly and never include a previous block's unused suffix" {
+    let c = defaults(.L2C)
+    assert c.integrals_only()
+    c.profile = true; assert !c.integrals_only()
+    c.profile = false; c.dwell_ms = 20; assert !c.integrals_only()
+    c.dwell_ms = 40; c.intermediate = 1.0; assert !c.integrals_only()
+    let input: Vec<radio.IQ> = []
+    for j in 0..516u64 {
+        input.push(radio.IQ { i: if j%17 == 3 { -32768.0 } else { 32767.0 }, q: -32768.0 })
+    }
+    let sums = Vec.filled(517u64,radio.IQ {})
+    for j in 0..511u64 { sums[j+1] = input[j] }
+    extend_integral(mut sums[..512])
+    retain_integral(mut sums[..512],511)
+    assert samples_from_integral(sums[..512]) == input[..511].to_vec()
+    for keep in [0u64,1,29,172,511] {
+        let copy = sums.clone()
+        retain_integral(mut copy[..512],keep)
+        assert copy[0] == radio.IQ {}
+        for k in 0..5u64 { copy[keep+k+1] = input[511+k] }
+        extend_integral(mut copy[keep..keep+6])
+        assert samples_from_integral(copy[..keep+6]) == input[511-keep..].to_vec()
+        assert samples_from_integral(copy[keep+4..keep+6]) == [input[515]].to_vec()
+    }
+}
+
 pub fn cm_prefix(data: [radio.IQ], intermediate: f64, rate: u64, mut prefix: Vec<radio.IQ>) {
     if prefix.len() < data.len()+1 { prefix = Vec.filled(data.len()+1,radio.IQ {}) }
     let acc = radio.IQ {}
@@ -95,13 +154,13 @@ pub fn align_cm(mut peak: radio.Peak, prefix: [radio.IQ], rate: u64) {
     peak.slice = move powers
 }
 
-priv fn Tdm.verify(mut t: Tdm, energy: f64, carrier_error: f64) -> Option<radio.Arms> {
+priv fn Tdm.verify(mut t: Tdm, pilot: radio.Arms, carrier_error: f64) -> Option<radio.Arms> {
     if t.retry > 0 { t.retry -= 1; return .None }
+    if t.streak >= 3 { return t.accept(pilot,t.expected,0.0,carrier_error) }
     let index = t.expected
-    let count = if t.streak >= 3 { 1u64 } else { 75u64 }
     let runner_up = 0.0f64
-    let a = radio.Arms { energy }
-    for j in 0..count {
+    let a = pilot
+    for j in 0..75u64 {
         let segment = (j+t.expected)%75
         let code = t.cl[segment*10230..(segment+1)*10230]
         let sum = radio.IQ {}
@@ -117,11 +176,15 @@ priv fn Tdm.verify(mut t: Tdm, energy: f64, carrier_error: f64) -> Option<radio.
             a.first = first
         } else { runner_up = runner_up.max(sum.power()) }
     }
+    t.accept(a,index,runner_up,carrier_error)
+}
+
+priv fn Tdm.accept(mut t: Tdm, a: radio.Arms, index: u64, runner_up: f64, carrier_error: f64) -> Option<radio.Arms> {
     let z = a.prompt.mul(radio.phasor(-radio.TAU*carrier_error))
     let polarity = if z.i < 0.0 { -1.0f64 } else { 1.0f64 }
     let half = a.first.power()+a.prompt.sub(a.first).power()
     let gate = if t.streak < 3 { 16.0f64 } else { 8.0f64 }
-    if z.power() <= (energy*gate).max(2.5*runner_up).max(1.2*half) || z.q.abs() >= z.i.abs() ||
+    if z.power() <= (a.energy*gate).max(2.5*runner_up).max(1.2*half) || z.q.abs() >= z.i.abs() ||
         (t.streak > 0 && (index != t.expected || t.polarity != polarity)) {
         t.streak = 0
         t.retry = 3
@@ -132,35 +195,32 @@ priv fn Tdm.verify(mut t: Tdm, energy: f64, carrier_error: f64) -> Option<radio.
     t.streak += 1
     t.expected = (index+1)%75
     if t.streak < 3 { return .None }
-    a.prompt = a.prompt.scale(polarity)
-    a.first = a.first.scale(polarity)
-    .Some(a)
+    .Some(radio.Arms { prompt: a.prompt.scale(polarity), first: a.first.scale(polarity), ..a })
 }
 
-// A zero-IF integer stream permits exact differences of a shared prefix.
-// Nonzero IF keeps a per-symbol mixer with its original carrier origin.
-priv fn Tdm.correlate(mut t: Tdm, c: Config, data: [radio.IQ], shared: [radio.IQ], phase: f64, hz: f64, tap: u64)
-    -> (radio.Arms, Option<radio.Arms>, f64) {
-    let n = data.len()
-    let rate = c.rate.to_f64()
-    if shared.is_empty() { cm_prefix(data,c.intermediate,c.rate,mut t.prefix) }
-    let p = if shared.is_empty() { t.prefix.view_of() } else { shared }
+// Keep the CL slots for a 75-segment search only until phase confirmation.
+// After that accumulate both CM and CL in a single pass. The largest window
+// is 640,000 samples and no tap extends past the adjacent CM/CL pair.
+@inline(always)
+@overflow(wrap)
+priv fn paired_slots(p: [radio.IQ], cm: [i8], cl: [i8], mut slots: [radio.IQ],
+    n: u64, tap: u64, initial: radio.IQ, next: radio.IQ, active: bool, confirmed: bool)
+    -> (radio.Arms,radio.Arms,f64) {
+    assert n <= 640000 && p.len() == n+1 && cm.len() == 10230
+    assert !confirmed || (active && cl.len() == 10230)
     let a = radio.Arms {}
     let pilot = radio.Arms {}
     let mid = radio.IQ {}
     let mid_energy = 0.0f64
-    let pilot_edges = !c.preview && t.streak >= 2
-    let base = t.expected*10230
     let spacing = n.to_f64()/20460.0
     let guard = if spacing >= 4.0 { 1u64 } else { 0u64 }
-    let osc = radio.phasor(-radio.TAU*(phase+hz*0.5*(spacing-1.0)/rate))
-    let next = radio.phasor(-radio.TAU*hz/1023000.0)
+    let osc = initial
     let rot = next.mul(next)
     for k in 0..10230u64 {
         let start = (2*k*n+20459)/20460
         let end = ((2*k+1)*n+20459)/20460
         let full = ((2*k+2)*n+20459)/20460
-        let w = osc.scale(t.cm[k].to_f64())
+        let w = osc.scale(cm[k].to_f64())
         let x = integrate(p,start,end)
         let center = integrate(p,start+guard,end-guard)
         mid = mid.add(center.mul(w))
@@ -173,12 +233,16 @@ priv fn Tdm.correlate(mut t: Tdm, c: Config, data: [radio.IQ], shared: [radio.IQ
             a.early = a.early.add(integrate(p,start-tap,end-tap).mul(w))
             a.late = a.late.add(integrate(p,start+tap,end+tap).mul(w))
         }
-        if !c.preview && t.retry == 0 {
-            let y = integrate(p,end,full).mul(osc.mul(next))
-            t.slots[k] = y
+        if active {
+            let h = osc.mul(next)
+            let y = integrate(p,end,full).mul(h)
+            if confirmed {
+                pilot.prompt = pilot.prompt.add(y.scale(cl[k].to_f64()))
+                if k == 5114 { pilot.first = pilot.prompt }
+            } else { slots[k] = y }
             pilot.energy += y.power()
-            if pilot_edges && inside {
-                let wc = osc.mul(next).scale(t.cl[base+k].to_f64())
+            if !cl.is_empty() && inside {
+                let wc = h.scale(cl[k].to_f64())
                 pilot.early = pilot.early.add(integrate(p,end-tap,full-tap).mul(wc))
                 pilot.late = pilot.late.add(integrate(p,end+tap,full+tap).mul(wc))
             }
@@ -187,12 +251,31 @@ priv fn Tdm.correlate(mut t: Tdm, c: Config, data: [radio.IQ], shared: [radio.IQ
     }
     let noise = (10230.0*mid_energy-mid.power())/10229.0
     let power = (mid.power()/noise.max(1.0)-1.0).max(0.0)*spacing/(spacing-2.0*guard.to_f64())+1.0
-    if !c.preview && t.verify(pilot.energy,a.prompt.costas()) is .Some(v) {
-        pilot.prompt = v.prompt
-        pilot.first = v.first
-        return (a,.Some(pilot),power)
+    (a,pilot,power)
+}
+
+// A zero-IF integer stream permits exact differences of a shared prefix.
+// Nonzero IF keeps a per-symbol mixer with its original carrier origin.
+priv fn Tdm.correlate(mut t: Tdm, c: Config, data: [radio.IQ], shared: [radio.IQ], phase: f64, hz: f64, tap: u64)
+    -> (radio.Arms, Option<radio.Arms>, f64) {
+    let n = sample_count(data,shared)
+    let rate = c.rate.to_f64()
+    if shared.is_empty() { cm_prefix(data,c.intermediate,c.rate,mut t.prefix) }
+    let p = if shared.is_empty() { t.prefix[..n+1] } else { shared }
+    let active = !c.preview && t.retry == 0
+    let confirmed = active && t.streak >= 3
+    let base = t.expected*10230
+    let code = if active && t.streak >= 2 { t.cl[base..base+10230] } else { t.cl[..0] }
+    let spacing = n.to_f64()/20460.0
+    let osc = radio.phasor(-radio.TAU*(phase+hz*0.5*(spacing-1.0)/rate))
+    let next = radio.phasor(-radio.TAU*hz/1023000.0)
+    let (a,pilot,power) = if n == 204600 && tap == 1 && confirmed {
+        paired_slots(p,t.cm,code,mut t.slots,204600,1,osc,next,true,true)
+    } else {
+        paired_slots(p,t.cm,code,mut t.slots,n,tap,osc,next,active,confirmed)
     }
-    (a,.None,power)
+    let verified: Option<radio.Arms> = if c.preview { .None } else { t.verify(pilot,a.prompt.costas()) }
+    (a,verified,power)
 }
 
 pub fn Loop.step_cm(mut l: Loop, c: Config, data: [radio.IQ], capture: bool, shared: [radio.IQ]) -> f64 {
@@ -269,6 +352,40 @@ pub fn Loop.step_cm(mut l: Loop, c: Config, data: [radio.IQ], capture: bool, sha
     } else { l.profile.clear() }
     if first { if a.prompt.i < 0.0 { -strength.sqrt() } else { strength.sqrt() } }
     else { a.prompt.i/a.energy.max(1.0).sqrt() }
+}
+
+test "confirmed CL reproduces the 75-segment search including the last segment and both half prompts" {
+    let key = radio.Key { part: .Cm, prn: 10 }
+    for rate in [10230000u64,6251000] {
+        let c = defaults(.L2C); c.rate = rate
+        let n = rate/50
+        let t = Tdm { expected: 74, streak: 2, polarity: -1.0 }
+        t.prepare(key,false)
+        let iq = Vec.filled(n,radio.IQ {})
+        for k in 0..n {
+            let slot = 20460*k/n
+            let sign = if slot%2 == 0 { t.cm[slot/2] } else { -t.cl[74*10230+slot/2] }
+            iq[k] = radio.IQ { i: sign.to_f64()*109.0, q: (k%19).to_f64()-7.0 }
+        }
+        let sums: Vec<radio.IQ> = []
+        cm_prefix(iq,0.0,rate,mut sums)
+        for tap in [1u64,2] {
+            t.expected = 74; t.streak = 2
+            let (a,search,power) = t.correlate(c,iq,[],0.124,-7.5,tap)
+            assert t.expected == 0 && t.streak == 3
+            t.expected = 74
+            let (b,stable,level) = t.correlate(c,[],sums,0.124,-7.5,tap)
+            assert t.expected == 0 && t.streak == 4 && t.polarity == -1.0
+            assert level == power && a.early == b.early && a.late == b.late && a.prompt == b.prompt
+            assert a.energy == b.energy && a.half_energy == b.half_energy && a.first == b.first
+            let .Some(x) = search else { assert false; continue }
+            let .Some(y) = stable else { assert false; continue }
+            assert x.prompt == y.prompt && x.first == y.first && x.early == y.early && x.late == y.late && x.energy == y.energy
+        }
+        t.phase_origin = .Some(4.5)
+        let (_,missing,_) = t.correlate(c,[],Vec.filled(n+1,radio.IQ {}),0.0,0.0,1)
+        assert missing.is_none() && t.phase_origin.is_none() && t.streak == 0 && t.retry == 3
+    }
 }
 
 test "CM confirms complete arcs, rejects partial dropouts and retries on the next scan clock" {

@@ -27,8 +27,11 @@ pub fn Stream.new(c: Config, environment_nav: str) -> Stream needs { std.sys.Fs 
     let ms = c.rate/1000
     let period = if c.family == .L5 { 20u64 } else { c.family.data(1).ms() }
     let capacity = std.num.min(total,std.num.max(c.window(),c.chunk_ms*ms)+period*ms+64)
+    let input = Vec.with_capacity<radio.IQ>(if c.integrals_only() { 0u64 } else { capacity })
+    let prefix: Vec<radio.IQ> = []
+    if c.integrals_only() { prefix.reserve(capacity+1); prefix.push(radio.IQ {}) }
     Stream { config: c.clone(), total, next_epoch, channels: move channels, raw: std.bytes.Bytes.new(), assist: move assist, iono,
-        input: Vec.with_capacity<radio.IQ>(capacity), solver: Solver.new(c), monitor: Monitor.new(), generator: Generator.new(c) }
+        input: move input, prefix: move prefix, solver: Solver.new(c), monitor: Monitor.new(), generator: Generator.new(c) }
 }
 
 // The first L5 retry after a loss is on the next whole second. Unseen
@@ -104,7 +107,7 @@ priv fn Stream.search(mut s: Stream, end: u64, cancel: std.sync.Atomic<bool>) ne
     if cnav { selected.sort() }
     for i in selected { keys.push(s.channels[i].key) }
     if keys.is_empty() { return }
-    let data = s.input[start-s.base..end-s.base]
+    let data = if s.input.is_empty() { s.input.view_of() } else { s.input[start-s.base..end-s.base] }
     let peaks: Vec<radio.Peak> = []
     let blind: Vec<radio.Key> = []
     let slots: Vec<u64> = []
@@ -131,7 +134,7 @@ priv fn Stream.search(mut s: Stream, end: u64, cancel: std.sync.Atomic<bool>) ne
     for j in 0..peaks.len() {
         if cancel.load(.Relaxed) { break }
         let p = std.mem.replace(mut peaks[j],radio.Peak { key: keys[j], sample: start })
-        s.channels[selected[j]].seed(s.config,data,p)
+        s.channels[selected[j]].seed(s.config,data,p,shared)
         // Preserve search statistics after exhausting the plot budget.
         if s.cells+p.grid.len() > 4194304 {
             p.grid = []; p.slice = []; p.columns = 0; p.rows = 0
@@ -151,10 +154,10 @@ priv fn track_satellite(mut pair: [Channel], c: Config, buf: [radio.IQ], base: u
 }
 
 priv fn Stream.track(mut s: Stream, cancel: std.sync.Atomic<bool>) needs { std.tasks.Tasks } {
-    let buf = s.input[..s.sample-s.base]
+    let buf = if s.input.is_empty() { s.input.view_of() } else { s.input[..s.sample-s.base] }
     let base = s.base
     let c = s.config
-    let prefix = s.prefix.view_of()
+    let prefix = if s.prefix.is_empty() { s.prefix.view_of() } else { s.prefix[..s.sample-s.base+1] }
     let publish_at = s.next_epoch
     let size = if c.family == .L1C { 2u64 } else { 1u64 }
     if c.parallel_tracking && s.channels.len() > size {
@@ -172,7 +175,11 @@ priv fn Stream.publish(mut s: Stream) -> Epoch {
     let e = Epoch { sample: s.sample, total: s.total, peaks: std.mem.take(mut s.scans),
         policy: s.config.policy, research_only: s.config.policy != .Strict, example: s.config.example }
     let iono: [Option<navigation.Iono>; 64] = [.None; 64]
-    s.monitor.measure(s.config,s.input[..s.sample-s.base],mut e)
+    if s.config.integrals_only() {
+        let n = s.sample-s.base
+        let count = std.num.min(n,s.config.rate/1000)
+        s.monitor.measure(s.config,samples_from_integral(s.prefix[n-count..n+1]),mut e)
+    } else { s.monitor.measure(s.config,s.input[..s.sample-s.base],mut e) }
     let global = NavGlobal { ionosphere: false, ephemerides: 0 }
     for ch in mut s.channels {
         e.events.append_move(std.mem.take(mut ch.events))
@@ -220,6 +227,12 @@ priv fn Stream.publish(mut s: Stream) -> Epoch {
     move e
 }
 
+priv fn grow(mut input: Vec<radio.IQ>, length: u64) {
+    if input.len() >= length { return }
+    input.reserve(length-input.len())
+    for _ in input.len()..length { input.push(radio.IQ {}) }
+}
+
 // One positional read per block, bounded overlap for windows that straddle
 // block edges. A channel never starts twice at an overlapping sample.
 pub fn Stream.advance(mut s: Stream, fd: Option<std.os.Fd>, cancel: std.sync.Atomic<bool>) -> Option<Epoch>
@@ -242,17 +255,18 @@ pub fn Stream.advance(mut s: Stream, fd: Option<std.os.Fd>, cancel: std.sync.Ato
     // shorter final block cannot expose the preceding block's stale tail.
     let used = s.sample-s.base
     let length = used+count
-    if s.input.len() < length {
-        s.input.reserve(length-s.input.len())
-        for _ in s.input.len()..length { s.input.push(radio.IQ {}) }
+    if s.config.integrals_only() {
+        grow(mut s.prefix,length+1)
+        s.generator.read(fd,s.config,s.sample,mut s.raw,mut s.prefix[used+1..length+1])?
+        extend_integral(mut s.prefix[used..length+1])
+    } else {
+        grow(mut s.input,length)
+        s.generator.read(fd,s.config,s.sample,mut s.raw,mut s.input[used..length])?
+        if s.config.family == .L2C && s.config.intermediate == 0.0 && s.channels.len() > 1 {
+            cm_prefix(s.input[..length],0.0,s.config.rate,mut s.prefix)
+        }
     }
-    s.generator.read(fd,s.config,s.sample,mut s.raw,mut s.input[used..length])?
     s.sample += count
-    // Reset on each bounded buffer. Even at the maximum sample rate with
-    // full-scale 16-bit inputs every cumulative sum is an exact binary64.
-    if s.config.family == .L2C && s.config.intermediate == 0.0 && s.channels.len() > 1 {
-        cm_prefix(s.input[..length],0.0,s.config.rate,mut s.prefix)
-    }
     let boundary = s.sample == s.next_epoch
     // A loss can schedule a fresh search inside the current read. Drain all
     // those decisions in sample order before publishing the epoch.
@@ -275,7 +289,10 @@ pub fn Stream.advance(mut s: Stream, fd: Option<std.os.Fd>, cancel: std.sync.Ato
     let period = if c.family == .L5 { 20u64 } else { c.family.data(1).ms() }
     let carry = std.num.max(overlap,ms*period+64)
     let keep = std.num.min(carry,length)
-    if length > keep { s.input.copy_within(0,length-keep,keep) }
+    // Rebasing once per bounded window keeps full-scale 16-bit samples
+    // exactly representable even on arbitrarily long recordings.
+    if s.config.integrals_only() { retain_integral(mut s.prefix[..length+1],keep) }
+    else if length > keep { s.input.copy_within(0,length-keep,keep) }
     s.base = s.sample-keep
     move epoch
 }

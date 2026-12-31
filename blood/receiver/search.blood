@@ -42,7 +42,7 @@ priv fn slots(c: Config, data: [radio.IQ], shared: [radio.IQ]) -> Vec<radio.IQ> 
     let n = c.dwell_ms * 1023
     let out = Vec.filled(n,radio.IQ {})
     if !shared.is_empty() {
-        assert c.intermediate == 0.0 && shared.len() == data.len()+1
+        assert c.intermediate == 0.0 && sample_count(data,shared) >= c.search_samples()
         for j in 0..n { out[j] = shared[(j+1)*c.rate/1023000].sub(shared[j*c.rate/1023000]) }
         return move out
     }
@@ -61,7 +61,9 @@ priv fn slots(c: Config, data: [radio.IQ], shared: [radio.IQ]) -> Vec<radio.IQ> 
 
 pub fn acquire(c: Config, sample: u64, data: [radio.IQ], keys: [radio.Key], cancel: std.sync.Atomic<bool>,
     shared: [radio.IQ] = []) -> Vec<radio.Peak> needs { std.tasks.Tasks } {
-    if data.len() < c.search_samples() || keys.len() == 0 { return [] }
+    let length = sample_count(data,shared)
+    if length < c.search_samples() || keys.len() == 0 { return [] }
+    assert !data.is_empty() || c.integrals_only()
     let l2 = c.family == .L2C
     let rate = if l2 { 1023000u64 } else { c.rate }
     let ms = c.family.data(1).ms()
@@ -72,7 +74,7 @@ pub fn acquire(c: Config, sample: u64, data: [radio.IQ], keys: [radio.Key], canc
     let bank = if l2 { spec.prepare(slots(c,data,shared)) } else { spec.prepare(data) }
     let results = bank.scan(keys,c.parallel,cancel)
     if l2 {
-        let aligned = !c.preview && data.len() >= c.rate/25
+        let aligned = !c.preview && length >= c.rate/25
         let prefix: Vec<radio.IQ> = []
         for r in mut results {
             r.period = c.rate/50
