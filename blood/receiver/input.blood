@@ -76,8 +76,11 @@ pub fn is_packed(file: str) -> bool { std.text.eq_ignore_ascii_case(std.path.ext
 pub fn inspect(c: Config) -> u64 needs { std.sys.Fs } fails { Error } {
     let why = c.validation()
     if !why.is_empty() { fail .Invalid(move why) }
-    let stat = std.sys.Fs.stat(c.file) catch { _ => fail .Read(c.file.clone()) }
+    // An explicitly selected IQ path may be a link. Look up its own INI
+    // beside the selected name and use the target's size for the clock.
+    let stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(c.file)) catch { _ => fail .Read(c.file.clone()) }
     if stat.kind != .File || stat.len == 0 || stat.len % c.layout.bytes() != 0 { fail .Invalid("Empty or incomplete recording") }
+    if c.automatic() && recording_time(c.file) != c.recording_time { fail .Invalid("Recording UTC changed. Reselect the recording to refresh its INI.") }
     if is_packed(c.file) != (c.layout == .LS4) { fail .Invalid("Use LS4 layout only for native .LS4 files") }
     if c.layout == .LS4 {
         let .Some(m) = metadata(c.file) else { fail .Invalid("LS4 requires a single-channel 8-bit matching INI") }

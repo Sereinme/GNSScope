@@ -80,6 +80,36 @@ priv fn edit_field(mut v: ui.View<Msg>, k: Ink, field: Field, width: f32, family
     }
 }
 
+pub fn week_view(mut v: ui.View<Msg>, k: Ink, d: Draft, edit: bool) {
+    if d.family != .L1Ca { return }
+    let choices = [k.t("Auto","自动"),k.t("Recording date","录制日期"),k.t("GPS week","GPS 周号")]
+    let modes = [WeekMode.Auto,.Date,.Manual]
+    if edit {
+        label(mut v,k.t("Resolve 10-bit GPS week","解析 10 位 GPS 周号"),k.muted,12.0,ui.FACE_MEDIUM)
+        v.row("week-mode",ui.Box { h: fixed(30.0), gap: 4.0 }) { mut v =>
+            for j in 0..3u64 {
+                button(mut v,k,choices[j],choices[j],.Week(modes[j]),if d.mode == modes[j] { .Selected } else { .Normal },.Fill)
+                v.describe_radio(d.mode == modes[j])
+            }
+        }
+    } else {
+        for j in 0..3u64 { if d.mode == modes[j] { pair(mut v,k,k.t("Week source","周号来源"),choices[j]) } }
+    }
+    if d.mode == .Auto {
+        if d.detected is .Some(stamp) {
+            if stamp.gps is .Some(gps) {
+                let name = if stamp.origin == .Lock { "UTC_LOCK_TIME" } else { "UTC" }
+                label(mut v,"$name  ·  ${gps.utc()}",k.muted,11.5)
+                pair(mut v,k,k.t("Reference week","参考周"),"${gps.week}")
+            } else { label(mut v,k.t("Invalid or conflicting INI time","INI 时间无效或存在冲突"),k.amber,12.0) }
+        } else if edit {
+            label(mut v,k.t("No INI UTC. A unique RINEX file can date matching orbits.","INI 无 UTC。可用同目录唯一 RINEX 核对同一组星历的周号。"),k.faint,11.5)
+        }
+    } else if d.mode == .Date && navigation.from_date(d.read("recording_date").trim()) is .Some(t) {
+        pair(mut v,k,k.t("Reference week","参考周"),"${t.week}")
+    }
+}
+
 pub fn draft_view(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
     let d = s.draft
     let w = (width-48.0).min(760.0)
@@ -97,8 +127,9 @@ pub fn draft_view(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
             section_bar(mut v,k,d.section)
             line(mut v,k,"rule")
             v.scroll("group-${library.name(d.family)}-${section_name(k,d.section)}",ui.Box { h: .Fill, gap: 9.0, pad: ui.Insets.xy(6.0,6.0) }) { mut v =>
+                if d.section == .Position { week_view(mut v,k,d,true) }
                 for field in d.fields {
-                    if field.section != d.section || !field.visible(d.family) { continue }
+                    if field.section != d.section || !d.visible(field) { continue }
                     edit_field(mut v,k,field,w-40.0,d.family)
                 }
             }

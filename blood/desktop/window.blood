@@ -52,6 +52,10 @@ priv fn render(mut s: Desk, args: [str]) needs { ui.WindowHost, std.sys.Fs } fai
         if !found {
             match requested {
                 "input" => s.editing = true, "events" => s.analysis.location.log = true,
+                "clock" => {
+                    if s.index(s.selected) is .Some(i) { s.draft = Draft.new(s.runs[i].config) }
+                    s.draft.section = .Position; s.editing = true
+                },
                 "spectrum" => s.navigate(0,.Signal)?,
                 "waterfall" => {
                     s.navigate(0,.Signal)?
@@ -107,7 +111,7 @@ priv fn render(mut s: Desk, args: [str]) needs { ui.WindowHost, std.sys.Fs } fai
     if handle == 0 || ui.WindowHost.screenshot(handle,args[2]) != 1 { fail .Archive("Cannot capture the native window") }
 }
 
-priv fn run_ui(mut s: Desk) needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.tasks.Tasks, std.sys.Clock } fails { receiver.Error } {
+priv fn run_ui(mut s: Desk) needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.tasks.Tasks, std.sys.Clock } fails { receiver.Error } {
     let runner = ui.app.Runner.open<Window,Msg>()
     defer runner.close()
     let queue = std.sync.Channel.new<library.Run>(1)

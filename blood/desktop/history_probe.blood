@@ -83,7 +83,7 @@ priv fn overlap_history(mut s: Desk, config: receiver.Config, id: i64, queue: st
 }
 
 pub fn probe_history(path: str, source: str, id: i64, config: Option<receiver.Config>)
-    needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, ui.desktop.Host, std.sys.Stdio } fails { receiver.Error } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks, ui.desktop.Host, std.sys.Stdio } fails { receiver.Error } {
     let store = library.Store { path: path.clone() }
     let lock = store.start()?
     defer lock.release()

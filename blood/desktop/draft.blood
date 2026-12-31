@@ -13,7 +13,11 @@ pub struct Field { id: str, en: str, zh: str, section: Section, kind: Editor, va
 pub struct Draft {
     fields: Vec<Field> = [], section: Section = .Input, family: radio.Family = .L1Ca,
     modified: bool = false, warning: str = "", samples: u64 = 0, title: str = "",
+    mode: WeekMode = .Auto, detected: Option<receiver.RecordingTime> = .None,
 }
+
+@derive(Copy, Eq)
+pub enum WeekMode { Auto, Date, Manual }
 
 pub fn Draft.read(d: Draft, id: str) -> str {
     for field in d.fields { if field.id == id { return field.value.clone() } }
@@ -36,7 +40,8 @@ priv fn Draft.fill(mut d: Draft, c: std.json.Value, section: Section, id: str, e
 
 pub fn Draft.new(config: receiver.Config) -> Draft {
     let c = std.json.Value.parse(std.json.encode(config)) ?? std.json.Value.Null
-    let d = Draft { family: config.family }
+    let mode: WeekMode = if config.reference_week.is_some() { .Manual } else if !config.recording_date.is_empty() { .Date } else { .Auto }
+    let d = Draft { family: config.family, mode, detected: config.recording_time }
     d.fill(c,.Input,"file","Recording","录制文件",.Path)
     d.fill(c,.Input,"family","Signal","信号",.Signal)
     d.fill(c,.Input,"layout","Sample layout","采样格式",.Format)
@@ -48,6 +53,8 @@ pub fn Draft.new(config: receiver.Config) -> Draft {
     d.fill(c,.Input,"policy","L5 health policy","L5 健康策略",.Policy)
     d.fill(c,.Input,"preview","CM diagnostic only","仅 CM 诊断",.Switch)
     d.fill(c,.Input,"nav_file","RINEX navigation file","RINEX 导航文件",.Path)
+    d.fill(c,.Input,"discover_nav","Use nearby RINEX for navigation","使用同目录 RINEX 辅助导航",.Switch)
+    d.fill(c,.Input,"nav_environment","Use GNSSCOPE_RINEX_NAV","使用 GNSSCOPE_RINEX_NAV",.Switch)
     d.fill(c,.Search,"search_hz","Doppler half-width · Hz","多普勒半宽 · Hz",.Decimal)
     d.fill(c,.Search,"step_hz","Doppler step · Hz","多普勒步长 · Hz",.Decimal)
     d.fill(c,.Search,"dwell_ms","Integration · ms","积分时间 · ms",.Integer)
@@ -72,6 +79,7 @@ pub fn Draft.new(config: receiver.Config) -> Draft {
     d.fill(c,.Tracking,"aiding","Carrier aiding","载波辅助",.Switch)
     d.fill(c,.Tracking,"parallel_tracking","Parallel tracking","并行跟踪",.Switch)
     d.fill(c,.Position,"reference_week","GPS reference week","GPS 参考周",.Week)
+    d.fill(c,.Position,"recording_date","Recording date · YYYY-MM-DD","录制日期 · YYYY-MM-DD",.Text)
     d.fill(c,.Position,"approximate","Prior · latitude, longitude, m","初始纬度、经度、高程 m",.Coordinates)
     d.fill(c,.Position,"min_sv","Minimum satellites","最少卫星数",.Integer)
     d.fill(c,.Position,"min_cn0","Range C/N₀ · dB-Hz","测距 C/N₀ · dB-Hz",.Decimal)
@@ -94,10 +102,13 @@ pub fn Draft.new(config: receiver.Config) -> Draft {
     move d
 }
 
-pub fn Field.visible(x: Field, f: radio.Family) -> bool {
+pub fn Draft.visible(d: Draft, x: Field) -> bool {
+    let f = d.family
     match x.id {
         "policy" => f == .L5, "preview" => f == .L2C,
-        "nav_file" | "approximate" | "sync_start_ms" | "coherent_ms" | "pll_order" | "reference_week" => f == .L1Ca,
+        "recording_date" => f == .L1Ca && d.mode == .Date,
+        "reference_week" => f == .L1Ca && d.mode == .Manual,
+        "nav_file" | "discover_nav" | "nav_environment" | "approximate" | "sync_start_ms" | "coherent_ms" | "pll_order" => f == .L1Ca,
         "min_power" | "tracking_cn0" => f != .L1Ca,
         "hatch_window" => f != .L1C && f != .B1I,
         _ => true,
@@ -118,8 +129,9 @@ priv fn Field.encoded(f: Field, family: radio.Family) -> str fails { receiver.Er
             "$n"
         },
         .Decimal => std.json.encode(numeric(v)?),
-        .Week => if v.is_empty() { "null" } else {
+        .Week => {
             let week = std.num.parse_i64(v) catch { _ => fail .Invalid("Invalid GPS reference week") }
+            if week < 0 || week > 65535 { fail .Invalid("Invalid GPS reference week") }
             "$week"
         },
         .Coordinates => {
@@ -133,7 +145,7 @@ priv fn Field.encoded(f: Field, family: radio.Family) -> str fails { receiver.Er
             if ids.contains(disallowed) { fail .Invalid("Check the selected constellation") }
             std.json.encode(parse_prns(ids))
         },
-        .Switch => if v == "true" { "true" } else { "false" },
+        .Switch => if v.is_empty() && f.id is "discover_nav" | "nav_environment" { "null" } else if v == "true" { "true" } else { "false" },
         _ => std.json.encode(f.value),
     }
 }
@@ -143,11 +155,22 @@ pub fn Draft.config(d: Draft) -> receiver.Config fails { receiver.Error } {
     out.push_byte(123)
     for j in 0..d.fields.len() {
         let field = d.fields[j]
+        if field.id is "recording_date" | "reference_week" && !d.visible(field) { continue }
         if j > 0 { out.push_byte(44) }
-        out.push_str("\"${field.id}\":${field.encoded(d.family)?}")
+        if field.id == "recording_date" {
+            let value = field.value.trim()
+            if navigation.from_date(value).is_none() { fail .Invalid("Invalid recording date (YYYY-MM-DD)") }
+            out.push_str("\"recording_date\":${std.json.encode(value)}")
+        } else { out.push_str("\"${field.id}\":${field.encoded(d.family)?}") }
     }
     out.push_byte(125)
-    std.json.decode<receiver.Config>(out.finish()) catch { _ => fail .Invalid("Invalid receiver settings") }
+    let c = std.json.decode<receiver.Config>(out.finish()) catch { _ => fail .Invalid("Invalid receiver settings") }
+    if c.automatic() { c.recording_time = d.detected }
+    move c
+}
+
+pub fn Draft.bind(mut d: Draft) needs { std.sys.Fs } {
+    d.detected = if d.family == .L1Ca { receiver.recording_time(d.read("file")) } else { .None }
 }
 
 pub fn guess_family(path: str, fallback: radio.Family) -> radio.Family {
@@ -160,8 +183,16 @@ pub fn guess_family(path: str, fallback: radio.Family) -> radio.Family {
     fallback
 }
 
-pub fn draft_for(file: str, family: radio.Family) -> Draft needs { std.sys.Fs } {
+// New desktop analyses follow the Rune preference for nearby navigation.
+// Previously saved jobs and command-line runs retain their explicit settings.
+pub fn desktop_defaults(family: radio.Family) -> receiver.Config {
     let config = receiver.defaults(family)
+    if family == .L1Ca { config.discover_nav = .Some(true) }
+    move config
+}
+
+pub fn draft_for(file: str, family: radio.Family) -> Draft needs { std.sys.Fs } {
+    let config = desktop_defaults(family)
     config.file = file.clone()
     if !file.is_empty() && receiver.metadata(file) is .Some(meta) {
         config.rate = meta.rate
@@ -169,8 +200,38 @@ pub fn draft_for(file: str, family: radio.Family) -> Draft needs { std.sys.Fs } 
     }
     if receiver.is_packed(file) { config.layout = .LS4 }
     let d = Draft.new(config)
+    d.bind()
     if !file.is_empty() { d.check() }
     move d
+}
+
+// Switching systems can hide a partially entered date. Only the active
+// C/A mode is submitted, and auto mode always reads the current recording.
+pub fn Draft.change_family(mut d: Draft, family: radio.Family) needs { std.sys.Fs } {
+    if family == d.family { return }
+    let next = draft_for(d.read("file"),family)
+    next.mode = d.mode
+    next.edit("recording_date",d.read("recording_date"))
+    next.edit("reference_week",d.read("reference_week"))
+    next.check()
+    d = move next
+}
+
+test "week modes ignore inactive text and never resolve an invalid date through a stale value" {
+    let d = Draft.new(receiver.defaults(.L1Ca))
+    d.detected = receiver.parse_time("UTC_LOCK_TIME=2026-09-07 08:12:48")
+    d.edit("reference_week","1999"); d.edit("recording_date","2026-02-29")
+    assert d.config()?.reference() == .Some(2435)
+    d.mode = .Manual
+    assert d.config()?.reference() == .Some(1999) && d.config()?.recording_time.is_none()
+    d.mode = .Date
+    assert (try d.config()) is .Err(_)
+    d.edit("recording_date","2026-07-01")
+    let c = d.config()?
+    assert c.reference() == .Some(2425) && c.reference_week.is_none() && c.recording_time.is_none()
+    assert Draft.new(c).config()? == c
+    d.mode = .Auto
+    assert d.config()?.reference() == .Some(2435)
 }
 
 pub fn Draft.check(mut d: Draft) needs { std.sys.Fs } {

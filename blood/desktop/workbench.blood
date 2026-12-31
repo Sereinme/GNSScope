@@ -95,7 +95,9 @@ priv fn footer(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
         else if !s.editing && s.analysis.length() > 0 {
             let e = s.analysis.current
             let at = s.analysis.location.epoch+1
-            let status = if e.gps is .Some(g) { g.utc() } else { s.t("No absolute time","无绝对时间") }
+            let status = if e.week_conflict { s.t("Week conflict","周号冲突") } else if e.gps is .Some(g) { g.utc() }
+                else if e.short_week is .Some(w) { s.t("WN $w (10-bit) · Need reference week","周号 $w（10 位）· 需参考周") }
+                else { s.t("No absolute time","无绝对时间") }
             cell(mut v,"status","$at / ${s.analysis.length()}    ·    ${e.sample} ${k.t("samples","采样")}    ·    $status",.Fill,k.muted,11.5)
         } else { v.space() }
         if s.saving {

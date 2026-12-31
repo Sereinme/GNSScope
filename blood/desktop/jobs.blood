@@ -1,6 +1,6 @@
 namespace gnsscope
 
-pub fn jobs(a: [str]) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { receiver.Error, std.sys.IoError } {
+pub fn jobs(a: [str]) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } fails { receiver.Error, std.sys.IoError } {
     if a.len() < 2 { fail .Invalid("Expected a task library path") }
     let store = library.Store { path: a[1].clone() }
     let lease = store.start()?

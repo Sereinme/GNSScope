@@ -40,7 +40,7 @@ priv fn solution_time(mut epoch: Epoch, c: Config, rx: f64, bias: f64) {
     }
     if c.family == .L1Ca {
         epoch.short_week = short
-        if c.reference_week is .Some(ref_week) && short is .Some(n) {
+        if c.reference() is .Some(ref_week) && short is .Some(n) {
             let lifted = navigation.resolve_week(n,ref_week)
             if full.is_some() && lifted != full { epoch.week_conflict = true; return }
             full = lifted
@@ -51,6 +51,50 @@ priv fn solution_time(mut epoch: Epoch, c: Config, rx: f64, bias: f64) {
         epoch.system = .Some(system)
         epoch.gps = .Some(system.gps(c.family))
     }
+}
+
+// Apply date evidence only after selecting a position. Disagreement
+// suppresses absolute timestamps without changing time of week, the WLS
+// inputs or subsequent tracking, velocity and clock estimates.
+pub fn Epoch.date_solution(mut e: Epoch, c: Config, assist: Assistance) {
+    let .Some(tow) = e.tow else { return }
+    let week: Option<i64> = .None
+    if e.gps is .Some(g) { week = .Some(g.week) }
+    // Once LNAV takes over from a fallback, the broadcast issue is still
+    // only ten bits wide. Recheck the chosen catalog against every issue
+    // instead of either losing UTC or carrying the last full week forward.
+    let records = if assist.dates.records.is_empty() { assist.fallback.records.view_of() } else { assist.dates.records.view_of() }
+    if c.automatic() && !records.is_empty() {
+        let matched = false
+        for r in e.rows {
+            if !r.used { continue }
+            let .Some(nav) = r.orbit else { continue }
+            let .Some(tx) = r.tx else { continue }
+            for candidate in records {
+                if !candidate.same_issue(nav,tx) { continue }
+                matched = true
+                let w = epoch_week(candidate,tow)
+                if candidate.week_conflict || e.short_week != .Some(w%1024) || (week.is_some() && week != .Some(w)) {
+                    e.week_conflict = true
+                }
+                week = .Some(w)
+            }
+        }
+        if matched && e.nav_global is .Some(nav) {
+            let saved = nav.clone()
+            saved.rinex_week_source = .Some(if assist.week_path.is_empty() { assist.path.clone() } else { assist.week_path.clone() })
+            e.nav_global = .Some(move saved)
+        }
+    }
+    if c.recording_time is .Some(stamp) {
+        if stamp.gps is .Some(start) && week is .Some(w) {
+            let elapsed = e.sample.to_f64()/c.rate.to_f64()
+            let actual = navigation.Time { week: w, tow }
+            if (actual.since(start)-elapsed).abs() >= navigation.WEEK*0.5 { e.week_conflict = true }
+        } else { e.week_conflict = true }
+    }
+    if e.week_conflict { e.system = .None; e.gps = .None }
+    else if week is .Some(w) { e.system = .Some(navigation.Time { week: w, tow }); e.gps = e.system }
 }
 
 // Anchor the file clock to the median absolute transmit epoch. A single

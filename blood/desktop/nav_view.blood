@@ -11,7 +11,7 @@ pub fn event_name(k: Ink, kind: receiver.Kind) -> str {
 
 pub fn fix_time(mut v: ui.View<Msg>, k: Ink, e: receiver.Epoch, f: radio.Family) {
     if e.week_conflict {
-        label(mut v,k.t("Conflicting satellite weeks. Absolute time unavailable.","卫星周号不一致，无法确定绝对时间。"),k.amber,12.0)
+        label(mut v,k.t("Week sources disagree. Absolute time unavailable.","周号来源冲突，无法确定绝对时间。"),k.amber,12.0)
         return
     }
     if e.system is .Some(t) {

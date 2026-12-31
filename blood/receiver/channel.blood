@@ -207,7 +207,7 @@ pub fn Channel.observe(mut ch: Channel, c: Config, sample: u64, catalog: navigat
         }
     } else if r.health == .Some(false) { r.status = .Unhealthy; return move r }
     let .Some(time) = r.tx else { r.status = .NoTime; return move r }
-    if r.orbit.is_none() && c.family == .L1Ca && !c.nav_file.is_empty() { r.orbit = catalog.closest(prn,time,c.reference_week) }
+    if r.orbit.is_none() && c.family == .L1Ca && !catalog.records.is_empty() { r.orbit = catalog.closest(prn,time,c.reference()) }
     let .Some(orbit) = r.orbit else { r.status = .MissingOrbit; return move r }
     if !b.qualified_clock { r.status = .Quality; return move r }
     let modern = c.family == .L2C || c.family == .L5

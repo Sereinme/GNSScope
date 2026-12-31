@@ -27,6 +27,11 @@ pub struct Config {
     ionosphere: bool = true, troposphere: bool = true, spectrum: bool = true,
     pll_order: u64 = 3, coherent_ms: u64 = 1, hatch_window: u64 = 100, sync_start_ms: u64 = 2000,
     chunk_ms: u64 = 20,
+    // Leave the byte representation of existing index bindings unchanged.
+    @std.Json(omit_empty) recording_date: str = "",
+    @std.Json(omit_empty) recording_time: Option<RecordingTime> = .None,
+    @std.Json(omit_empty) discover_nav: Option<bool> = .None,
+    @std.Json(omit_empty) nav_environment: Option<bool> = .None,
 }
 
 pub fn defaults(f: radio.Family) -> Config {
@@ -60,6 +65,11 @@ pub fn Config.validation(c: Config) -> str {
     if c.duration_ms > 604800000 { return "Duration exceeds one week" }
     if c.chunk_ms == 0 || c.chunk_ms > 160 || c.sync_start_ms > 60000 { return "Check read block and synchronization delay" }
     if c.reference_week is .Some(w) && (w < 0 || w > 65535) { return "Invalid GPS reference week" }
+    if !c.recording_date.is_empty() {
+        if c.reference_week.is_some() { return "Choose a recording date or a GPS reference week" }
+        if navigation.from_date(c.recording_date).is_none() { return "Invalid recording date (YYYY-MM-DD)" }
+    }
+    if c.recording_time.is_some() && !c.automatic() { return "Automatic timestamps are specific to the selected L1 C/A file" }
     if c.pll_order < 2 || c.pll_order > 3 || c.coherent_ms == 0 || c.coherent_ms > 20 || c.hatch_window == 0 { return "Invalid loop order or integration window" }
     if !(c.profile_radius > 0.0 && c.profile_radius <= 2.0 && c.profile_step >= 0.05 && c.profile_step <= c.profile_radius) { return "Invalid correlation profile bounds" }
     if !(c.elevation >= -10.0 && c.elevation <= 90.0 && c.max_velocity_residual > 0.0 && c.max_residual > 0.0 && c.min_power >= 0.0 && c.tracking_cn0 >= 0.0 && c.tracking_cn0 <= 65.0) { return "Invalid quality thresholds" }
@@ -67,7 +77,8 @@ pub fn Config.validation(c: Config) -> str {
     if c.family == .L2C && (c.spacing >= 0.5 || c.confirm < 3 || c.confirm > 7 || c.loss != 1 || c.min_lock < 0.6) { return "Invalid CM tap spacing, coherence or lock thresholds" }
     if c.family == .L5 && (c.confirm != 5 || c.loss > 3 || c.min_lock < 0.3 || c.spacing > 0.667) { return "Invalid Q5 tap spacing, coherence or lock thresholds" }
     if c.preview && (c.family != .L2C || c.prns.len() != 1 || c.rate != 10230000 || c.intermediate != 0.0 || c.layout != .IQ8) { return "CM preview requires one PRN and Int8 IQ at 10.23 Msps, zero IF" }
-    if c.family != .L1Ca && (!c.nav_file.is_empty() || !c.approximate.is_empty()) { return "External assistance is limited to L1 C/A" }
+    if c.family != .L1Ca && (!c.nav_file.is_empty() || !c.approximate.is_empty() || (c.discover_nav ?? false) || (c.nav_environment ?? false) ||
+        !c.recording_date.is_empty() || c.reference_week.is_some()) { return "External assistance is limited to L1 C/A" }
     if c.approximate.len() != 0 && c.approximate.len() != 3 { return "Approximate position needs latitude, longitude and altitude" }
     for v in c.approximate { if !v.is_finite() { return "Invalid coordinate" } }
     if c.approximate.len() == 3 && (c.approximate[0].abs() > 90.0 || c.approximate[1].abs() > 180.0 || c.approximate[2].abs() > 100000.0) { return "Invalid approximate position" }

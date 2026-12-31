@@ -48,15 +48,29 @@ priv const LEAP: [i64; 18] = [
 pub const EPOCH: i64 = 315964800
 
 pub fn from_unix(s: i64) -> Option<Time> {
-    if s < EPOCH || s > 39952000000 { return .None }
+    if s < EPOCH || s >= EPOCH+65536*604800 { return .None }
     let elapsed = s-EPOCH
     for leap in LEAP { if s >= leap { elapsed += 1 } }
+    if elapsed >= 65536*604800 { return .None }
     .Some(Time { week: elapsed/604800, tow: (elapsed%604800).to_f64() })
 }
 
 pub fn from_date(s: str) -> Option<Time> {
+    if s.len() != 10 { return .None }
     let date = std.time.parse_date(s) catch { _ => return .None }
+    if std.time.format_date(date) != s { return .None }
     from_unix(std.time.days_from_civil(date)*86400)
+}
+
+// Automatic UTC fields must include a zone. UTC_LOCK_TIME uses the
+// recorder's zone-free UTC grammar. Never fold a leap second into midnight.
+pub fn from_utc(s: str, lock: bool) -> Option<Time> {
+    if s.len() < 19 || !std.text.is_ascii(s) || s[17..19] == "60" { return .None }
+    if lock && (s[10..11] != " " || (s.len() > 19 && s[19..20] != ".")) { return .None }
+    let text = if lock { "${s[..10]}T${s[11..]}Z" } else { s.clone() }
+    let timestamp = std.time.parse_rfc3339(text) catch { _ => return .None }
+    let .Some(t) = from_unix(timestamp.ns/1000000000) else { return .None }
+    .Some(t.add((timestamp.ns%1000000000).to_f64()*1e-9))
 }
 
 priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }

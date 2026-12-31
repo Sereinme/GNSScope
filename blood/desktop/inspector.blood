@@ -49,10 +49,12 @@ pub fn inspector(mut v: ui.View<Msg>, s: Desk, k: Ink, r: library.Run, width: f3
                     let title = section_name(k,group)
                     v.col(title,ui.Box { gap: 5.0 }) { mut v =>
                         label(mut v,title,k.accent,13.0,ui.FACE_MEDIUM)
+                        if group == .Position { week_view(mut v,k,s.saved,false) }
                         for field in s.saved.fields {
-                            if group != field.section || !field.visible(r.config.family) { continue }
+                            if group != field.section || !s.saved.visible(field) { continue }
                             let t = k.t(field.en,field.zh)
                             let value = if field.value.is_empty() { "—" } else { field.value.clone() }
+                            if field.kind == .Switch { value = if field.value == "true" { k.t("On","开启") } else { k.t("Off","关闭") } }
                             if field.kind == .Path || value.len() > 16 || t.len() > 24 {
                                 label(mut v,t,k.faint,11.5); label(mut v,value,k.text,12.0)
                             } else { pair(mut v,k,t,value) }
@@ -112,6 +114,14 @@ priv fn inspect_epoch(mut v: ui.View<Msg>, k: Ink, run: library.Run, e: receiver
     if e.system is .Some(t) { pair(mut v,k,if f == .B1I { "BDT" } else { "GPS" },"${t.week}  ·  ${fmt(t.tow,3)}") }
     else if e.short_week is .Some(w) { pair(mut v,k,"WN mod 1024","$w") }
     if e.week_conflict { label(mut v,k.t("Week conflict","周号冲突"),k.red,12.0) }
+    if f == .L1Ca && e.nav_global is .Some(nav) {
+        if nav.rinex_week_source is .Some(path) {
+            pair(mut v,k,k.t("Week match","周号核对"),std.path.file_name(path) ?? path.clone())
+        }
+        if nav.rinex_source is .Some(path) {
+            pair(mut v,k,k.t("Navigation aid","导航辅助"),std.path.file_name(path) ?? path.clone())
+        }
+    }
     let prn = focused(e,pane)
     if e.row(prn) is .Some(i) {
         let row = e.rows[i]

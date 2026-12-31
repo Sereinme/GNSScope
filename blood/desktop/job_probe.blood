@@ -3,7 +3,7 @@ namespace gnsscope
 // Run the application's two workers against a fresh library. The caller
 // supplies the IQ fixture, never the user's installed preferences or queue.
 pub fn probe_jobs(path: str, config: receiver.Config)
-    needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, ui.desktop.Host, std.sys.Stdio } fails { receiver.Error } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks, ui.desktop.Host, std.sys.Stdio } fails { receiver.Error } {
     if receiver.inspect(config)? <= config.interval_ms*64*(config.rate/1000) { fail .Invalid("Need more than 64 epochs") }
     let store = library.Store { path: path.clone() }
     let lease = store.start()?
@@ -20,6 +20,21 @@ pub fn probe_jobs(path: str, config: receiver.Config)
     defer receipts.release()
     let control = library.Controls.new()
     let cancel = std.sync.Atomic.new(false)
+    if config.family == .L1Ca {
+        s.draft = Draft.new(config)
+        s.apply(.Week(.Manual))?; s.apply(.Set("reference_week","1999"))?
+        s.apply(.Week(.Date))?; s.apply(.Set("recording_date","2026-02-29"))?
+        if s.draft.warning.is_empty() || (try s.draft.config()) is .Ok(_) { fail .Archive("Invalid date reused an inactive week") }
+        s.apply(.Set("recording_date","2026-07-01"))?
+        s.apply(.Family(.L2C))?
+        if s.draft.config()?.reference().is_some() { fail .Archive("L1 date leaked to L2C") }
+        s.apply(.Family(.L1Ca))?
+        if s.draft.config()?.reference() != .Some(2425) { fail .Archive("Changing signals erased the draft date") }
+        s.apply(.Week(.Manual))?
+        if s.draft.config()?.reference() != .Some(1999) { fail .Archive("Manual reference lost") }
+        s.apply(.Week(.Auto))?
+        if s.draft.config()?.recording_time != receiver.recording_time(config.file) { fail .Archive("Wrong file time") }
+    }
     s.draft = Draft.new(config)
     let _ = dispatch(mut s,.Submit,queue,notices,control,tasks,receipts,cancel)?
     let _ = dispatch(mut s,.Pause,queue,notices,control,tasks,receipts,cancel)?

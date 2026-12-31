@@ -2,6 +2,12 @@ namespace navigation
 
 pub struct Catalog { records: Vec<Orbit> = [], iono: Option<Iono> = .None }
 
+pub fn nav_header(line: str) -> bool {
+    if line.len() < 80 || !std.text.is_ascii(line) || line[20..21] != "N" || line[60..80] != "RINEX VERSION / TYPE" { return false }
+    let v = field(line,0,9)
+    v >= 2.0 && v < 4.0
+}
+
 priv fn number(s: str) -> f64 {
     std.num.parse_f64(s.trim().replace("D","E").replace("d","e")) ?? std.f64.NAN
 }
@@ -45,7 +51,9 @@ priv fn read_record(rows: [str], modern: bool) -> Option<Orbit> {
         values[i] = v
     }
     let week = values[21]
-    if week < 0.0 || week > 65535.0 || values[3] < 0.0 || values[24] < 0.0 || values[26] < 0.0 { return .None }
+    if elapsed < 0 || week < 0.0 || week > 65535.0 { return .None }
+    for j in [3u64,24,26] { if values[j] < 0.0 || values[j].fract() != 0.0 { return .None } }
+    if values[3] > 255.0 || values[24] > 63.0 || values[26] > 1023.0 { return .None }
     let e = Orbit {
         prn, week: week.to_i64(), toc, toe: values[11], tow: values[27], rinex: true,
         week_conflict: week.fract() != 0.0 || ((week-(elapsed/604800).to_f64())*WEEK+values[11]-toc).abs() >= WEEK/2.0,
@@ -61,17 +69,18 @@ priv fn read_record(rows: [str], modern: bool) -> Option<Orbit> {
 pub fn rinex(text: str) -> Catalog {
     let catalog = Catalog {}
     let lines = text.lines()
-    if lines.is_empty() || !std.text.is_ascii(lines[0]) { return move catalog }
+    if lines.is_empty() || !nav_header(lines[0]) { return move catalog }
     let version = field(lines[0],0,9)
     if !(version >= 2.0 && version < 4.0) { return move catalog }
     let modern = version >= 3.0
     let i = 1u64
     let iono = Iono {}
     let params = 0u64
+    let closed = false
     while i < lines.len() {
         let row = lines[i].clone()
         i += 1
-        if row.contains("END OF HEADER") { break }
+        if row.contains("END OF HEADER") { closed = true; break }
         if !std.text.is_ascii(row) { continue }
         let alpha = row.contains("ION ALPHA") || row.starts_with("GPSA")
         let beta = row.contains("ION BETA") || row.starts_with("GPSB")
@@ -85,6 +94,7 @@ pub fn rinex(text: str) -> Catalog {
         }
         if valid { params |= if alpha { 1u64 } else { 2u64 } }
     }
+    if !closed { return move catalog }
     if params == 3 { catalog.iono = .Some(iono) }
     while i+8 <= lines.len() {
         if lines[i].trim().is_empty() || (modern && !lines[i].starts_with("G")) { i += 1; continue }
@@ -103,8 +113,17 @@ pub fn Catalog.closest(c: Catalog, prn: u64, tow: f64, week: Option<i64>) -> Opt
         if e.prn != prn || e.health != 0 { continue }
         let dt = wrap_week(tow-e.toe)
         let epoch = Time { week: e.week, tow: e.toe }.add(dt)
-        if week is .Some(w) && epoch.week != w { continue }
+        if week is .Some(w) && resolve_week(epoch.week%1024,w) != .Some(epoch.week) { continue }
         if dt.abs() < age { best = .Some(e); age = dt.abs() }
     }
     best
+}
+
+// Time of week and issue numbers repeat. Require the orbit and clock
+// coefficients to agree to RINEX decimal precision before using its week.
+pub fn Orbit.same_issue(e: Orbit, nav: Orbit, tx: f64) -> bool {
+    nav.truncated && e.rinex && !e.truncated && e.health == 0 && e.prn == nav.prn &&
+    e.iode == nav.iode && e.iodc == nav.iodc && e.toe == nav.toe && e.toc == nav.toc &&
+    (e.sqrt_a-nav.sqrt_a).abs() < 1e-8 && (e.m0-nav.m0).abs() < 1e-11 &&
+    (e.af0-nav.af0).abs() < 1e-14 && wrap_week(tx-e.toe).abs() <= 14400.0
 }

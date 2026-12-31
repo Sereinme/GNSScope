@@ -259,7 +259,7 @@ pub fn Desk.select(mut s: Desk, id: i64) needs { std.sys.Fs } fails { receiver.E
 }
 
 pub fn Desk.new(store: library.Store, unattended: bool) -> Desk needs { std.sys.Fs } fails { receiver.Error } {
-    let s = Desk { store: store.clone(), runs: store.runs()?, draft: Draft.new(receiver.defaults(.L1Ca)), unattended }
+    let s = Desk { store: store.clone(), runs: store.runs()?, draft: Draft.new(desktop_defaults(.L1Ca)), unattended }
     if store.get("workbench.v1")? is .Some(json) {
         s.prefs = std.json.decode<Preferences>(json) catch { _ => fail .Archive("Invalid workbench preferences") }
         s.prefs.left_width = s.prefs.left_width.clamp(196.0,360.0)

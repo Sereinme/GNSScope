@@ -1,10 +1,14 @@
 namespace library
 
 pub struct Controls {
-    cancel: std.sync.Atomic<bool>, pause: std.sync.Atomic<bool>,
+    cancel: std.sync.Atomic<bool>, pause: std.sync.Atomic<bool>, environment_nav: str,
 }
 
-pub fn Controls.new() -> Controls { Controls { cancel: std.sync.Atomic.new(false), pause: std.sync.Atomic.new(false) } }
+// Environment access belongs to the controller. Workers receive a stable
+// path and consult it only for runs which opt into environmental assistance.
+pub fn Controls.new() -> Controls needs { std.sys.Env } {
+    Controls { cancel: std.sync.Atomic.new(false), pause: std.sync.Atomic.new(false), environment_nav: std.os.env("GNSSCOPE_RINEX_NAV") ?? "" }
+}
 
 pub fn Controls.reset(c: Controls) { c.cancel.store(false,.Release); c.pause.store(false,.Release) }
 
@@ -24,8 +28,8 @@ pub fn explain(e: receiver.Error) -> str {
 @inline
 priv fn process(folder: str, run: Run, control: Controls, mut progress: Summary, mut pending: Vec<Mark>,
     publish: |move Update| -> ()) needs { std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { receiver.Error } {
-    let stream = receiver.Stream.new(run.config)?
-    let fd = std.sys.Fs.open(run.config.file,.Read) catch { _ => fail .Read("Cannot open ${run.config.file}") }
+    let stream = receiver.Stream.new(run.config,control.environment_nav)?
+    let fd = std.sys.Fs.open(run.config.file,.ReadNonBlock) catch { _ => fail .Read("Cannot open ${run.config.file}") }
     defer std.sys.Fs.close_quiet(move fd)
     std.sys.Fs.create_dir_mode(folder,0o700) catch { _ => fail .Archive("Cannot create the new archive $folder") }
     let records = std.sys.Fs.open("$folder/records",.CreateNew) catch { _ => fail .Archive("Cannot create epoch file") }

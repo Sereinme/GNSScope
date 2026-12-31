@@ -4,12 +4,12 @@ pub struct Stream {
     config: Config, total: u64, sample: u64 = 0, next_epoch: u64, channels: Vec<Channel>,
     priv base: u64 = 0, priv rotate: u64 = 0, priv raw: std.bytes.Bytes, priv scan_after: u64 = 0,
     priv input: Vec<radio.IQ> = [],
-    priv catalog: navigation.Catalog, priv iono: Option<navigation.Iono> = .None,
+    priv assist: Assistance, priv iono: Option<navigation.Iono> = .None,
     priv scans: Vec<radio.Peak> = [], priv cells: u64 = 0,
     priv solver: Solver, priv monitor: Monitor, priv broadcast_iono: bool = false,
 }
 
-pub fn Stream.new(c: Config) -> Stream needs { std.sys.Fs } fails { Error } {
+pub fn Stream.new(c: Config, environment_nav: str) -> Stream needs { std.sys.Fs } fails { Error } {
     let total = inspect(c)?
     let channels: Vec<Channel> = []
     let keys = c.keys()
@@ -19,16 +19,10 @@ pub fn Stream.new(c: Config) -> Stream needs { std.sys.Fs } fails { Error } {
         let batch = if batches > 1 { j/stride/c.budget } else { 0u64 }
         channels.push(Channel { key: keys[j], batch, batches, due: batch*c.cold_ms*(c.rate/1000) })
     }
-    let catalog = navigation.Catalog {}
-    if !c.nav_file.is_empty() {
-        let bytes = std.sys.Fs.read_regular_bounded(c.nav_file,16777216) catch { _ => fail .Read(c.nav_file.clone()) }
-        let text = bytes.to_str() catch { _ => fail .Invalid("RINEX is not UTF-8") }
-        catalog = navigation.rinex(text)
-        if catalog.records.is_empty() { fail .Invalid("No usable GPS navigation records in RINEX file") }
-    }
-    let iono = catalog.iono
+    let assist = assistance(c,environment_nav)?
+    let iono = assist.fallback.iono
     let next_epoch = std.num.min(total,c.interval_ms*(c.rate/1000))
-    Stream { config: c.clone(), total, next_epoch, channels: move channels, raw: std.bytes.Bytes.new(), catalog: move catalog, iono,
+    Stream { config: c.clone(), total, next_epoch, channels: move channels, raw: std.bytes.Bytes.new(), assist: move assist, iono,
         solver: Solver.new(c), monitor: Monitor.new() }
 }
 
@@ -148,7 +142,7 @@ priv fn Stream.publish(mut s: Stream) -> Epoch {
             e.rows[index].pilot = .Some(move pilot)
             e.rows[index].l1c(s.config,s.sample)
         } else {
-            let r = ch.observe(s.config,s.sample,s.catalog)
+            let r = ch.observe(s.config,s.sample,s.assist.fallback)
             e.decoded += r.frames
             e.rows.push(move r)
         }
@@ -162,7 +156,7 @@ priv fn Stream.publish(mut s: Stream) -> Epoch {
     }
     if s.config.family == .L1Ca {
         global.ionosphere = s.iono.is_some()
-        if !s.config.nav_file.is_empty() { global.rinex_source = .Some(s.config.nav_file.clone()) }
+        if !s.assist.path.is_empty() { global.rinex_source = .Some(s.assist.path.clone()) }
     }
     if global.ionosphere {
         global.ionosphere_source = .Some(if s.config.family == .L1Ca && !s.broadcast_iono { "RINEX" } else { s.config.family.id() })
@@ -171,6 +165,7 @@ priv fn Stream.publish(mut s: Stream) -> Epoch {
     if !s.config.preview && (s.config.family != .L1Ca || s.sample%(s.config.interval_ms*(s.config.rate/1000)) == 0) {
         if s.config.family == .L1Ca { for x in mut iono { x = s.iono } }
         s.solver.apply(s.config,mut e,iono)
+        if s.config.family == .L1Ca { e.date_solution(s.config,s.assist) }
     } else {
         e.pvt_due = .Some(false)
         for r in mut e.rows { if r.status == .Available { r.status = .NotSampled } }

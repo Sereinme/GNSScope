@@ -24,7 +24,9 @@ pub fn options(a: [str]) -> receiver.Config needs { std.sys.Fs } fails { receive
     if a[1] == "--config" {
         let bytes = std.sys.Fs.read_regular_bounded(a[2],1048576) catch { _ => fail .Read(a[2].clone()) }
         let text = bytes.to_str() catch { _ => fail .Invalid("Invalid UTF-8") }
-        return std.json.decode<receiver.Config>(text) catch { _ => fail .Invalid("Invalid config JSON") }
+        let c = std.json.decode<receiver.Config>(text) catch { _ => fail .Invalid("Invalid config JSON") }
+        if c.recording_time.is_none() { c.bind_time() }
+        return move c
     }
     let .Some(family) = parse_family(a[1]) else { fail .Invalid("Unknown family") }
     let c = receiver.defaults(family)
@@ -40,6 +42,8 @@ pub fn options(a: [str]) -> receiver.Config needs { std.sys.Fs } fails { receive
         if k == "--serial-track" { c.parallel_tracking = false; continue }
         if k == "--preview" { c.preview = true; continue }
         if k == "--profile" { c.profile = true; continue }
+        if k == "--discover-nav" { c.discover_nav = .Some(true); continue }
+        if k == "--env-nav" { c.nav_environment = .Some(true); continue }
         if k == "--no-grid" { c.grid_width = 0; c.spectrum = false; continue }
         if k == "--raw" { c.hatch = false; c.kalman = false; continue }
         if i == a.len() { fail .Invalid("Missing value for $k") }
@@ -50,6 +54,10 @@ pub fn options(a: [str]) -> receiver.Config needs { std.sys.Fs } fails { receive
             "--if" => c.intermediate = std.num.parse_f64(v) ?? std.f64.NAN,
             "--prns" => c.prns = parse_prns(v), "--nav" => c.nav_file = v.clone(),
             "--week" => c.reference_week = .Some(std.num.parse_i64(v) catch { _ => fail .Invalid("Invalid week") }),
+            "--date" => {
+                if navigation.from_date(v).is_none() { fail .Invalid("Invalid recording date (YYYY-MM-DD)") }
+                c.recording_date = v.clone()
+            },
             "--duration-ms" => c.duration_ms = std.num.parse_u64(v) catch { _ => fail .Invalid("Invalid duration") },
             "--interval-ms" => c.interval_ms = std.num.parse_u64(v) ?? 0,
             "--width" => c.search_hz = std.num.parse_f64(v) ?? 0.0,
@@ -67,10 +75,11 @@ pub fn options(a: [str]) -> receiver.Config needs { std.sys.Fs } fails { receive
             _ => fail .Invalid("Unknown option $k"),
         }
     }
+    c.bind_time()
     move c
 }
 
-pub fn cli(a: [str]) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { receiver.Error, std.sys.IoError } {
+pub fn cli(a: [str]) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } fails { receiver.Error, std.sys.IoError } {
     if a[0] == "--rune-import" {
         if a.len() != 4 { fail .Invalid("Expected --rune-import RUNE_DB ID BLOOD_DB") }
         let run = history.import_run(a[1],std.num.parse_i64(a[2]) ?? 0,a[3],std.sync.Atomic.new(false))?
@@ -103,6 +112,7 @@ pub fn cli(a: [str]) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks
         std.sys.Stdio.write_out("--export DB ID observations|solutions|frames|events|symbols|acquisition|jsonl FILE\n")?
         std.sys.Stdio.write_out("GNSScope Blood\n--scan | --preset | --receive | --jsonl  L1CA|L1C|L2C|L5|B1I  FILE [--layout iq8|iq16|real8|real16|ls4] [--rate Hz] [--if Hz] [--prns 1,2] [--serial]\n--queue | --run DB SIGNAL FILE [OPTIONS]\n--jobs | --batch DB\n--first | --cancel | --verify DB ID\n--replay DB ID [SAMPLE]\n")?
         std.sys.Stdio.write_out("Search: --width Hz --step Hz --dwell-ms N --threshold R --budget N --cold-ms N --retry-ms N\n")?
+        std.sys.Stdio.write_out("L1 C/A: [--week N | --date YYYY-MM-DD] [--nav FILE] [--discover-nav] [--env-nav] [--position LAT,LON,H]\n")?
         return
     }
     let c = options(a)?
@@ -114,15 +124,15 @@ pub fn cli(a: [str]) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks
                 std.sys.Stdio.write_out("${r.key.part},${r.key.prn},${r.sample},${r.lag},${r.frequency},${r.ratio},${r.detected}\n")?
             }
         },
-        "--preset" => std.sys.Stdio.write_out(std.json.encode(c))?,
+        "--preset" => { c.recording_time = .None; std.sys.Stdio.write_out(std.json.encode(c))? },
         "--receive" | "--jsonl" => receive(c,a[0] == "--jsonl")?,
         _ => fail .Invalid("Unknown action. See --help"),
     }
 }
 
-priv fn receive(c: receiver.Config, json: bool) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { receiver.Error, std.sys.IoError } {
-    let stream = receiver.Stream.new(c)?
-    let fd = std.sys.Fs.open(c.file,.Read)?
+priv fn receive(c: receiver.Config, json: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } fails { receiver.Error, std.sys.IoError } {
+    let stream = receiver.Stream.new(c,std.os.env("GNSSCOPE_RINEX_NAV") ?? "")?
+    let fd = std.sys.Fs.open(c.file,.ReadNonBlock)?
     defer std.sys.Fs.close_quiet(move fd)
     let cancel = std.sync.Atomic.new(false)
     while stream.sample < stream.total {

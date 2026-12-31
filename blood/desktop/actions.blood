@@ -13,6 +13,7 @@ pub enum Msg {
     BrowseRune, OpenRune(str), ImportRune(i64), DumpRune(i64,bool),
     Metric(u64,Chart), Isolate(u64), Trace(u64,u64), Surface(u64),
     Scan(u64,bool), Matrix(u64,u64), GridAt(u64,u64), Spectrum(u64,PowerAction), Point(Hover,bool), Leave, Anchor(u64,bool), ClearAnchors(u64), SpectrumZoom(u64,i64),
+    Week(WeekMode),
 }
 
 pub fn tr(zh: bool, en: str, cn: str) -> str { if zh { cn.clone() } else { en.clone() } }
@@ -130,7 +131,7 @@ priv fn Desk.run_command(mut s: Desk) needs { std.sys.Fs } fails { receiver.Erro
     if q.starts_with("#") { s.select(std.num.parse_i64(q[1..]) ?? 0)?; return }
     if q is "loss" | "失锁" { s.analysis.event_kind = .Some(.Loss); s.analysis.location.log = true; s.analysis.event(true)?; return }
     if q is "position" | "pdop" | "定位" { s.navigate(side,.Position)?; return }
-    if q is "new" | "新建" { s.replace_draft(Draft.new(receiver.defaults(.L1Ca))); return }
+    if q is "new" | "新建" { s.replace_draft(Draft.new(desktop_defaults(.L1Ca))); return }
     if q.starts_with("g") || q.starts_with("c") {
         let .Some(i) = s.index(s.selected) else { fail .Invalid("Select an analysis first") }
         let f = s.runs[i].config.family
@@ -217,27 +218,25 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
     let n = s.analysis.length()
     if !(msg is .Pulse | .Point(_,_) | .Leave) { s.error = ""; s.info = "" }
     match move msg {
-        .New => s.replace_draft(Draft.new(receiver.defaults(.L1Ca))),
+        .New => s.replace_draft(Draft.new(desktop_defaults(.L1Ca))),
         .Draft => { s.editing = true; s.analysis.playing = false; s.panel = .Closed },
         .Resume(j) => {
             let d = s.drafts.remove(j) catch { _ => return }
             s.replace_draft(move d)
         },
         .Pick(id) => s.pick(id)?,
-        .Set(id,value) => { s.draft.edit(id,value); s.draft.check() },
+        .Set(id,value) => { s.draft.edit(id,value); if id == "file" { s.draft.bind() }; s.draft.check() },
+        .Week(mode) => { s.draft.mode = mode; s.draft.modified = true; s.draft.check() },
         .Section(section) => if s.editing { s.draft.section = section } else { s.saved.section = section },
-        .Family(family) => {
-            s.draft = draft_for(s.draft.read("file"),family)
-            s.draft.modified = true
-        },
+        .Family(family) => s.draft.change_family(family),
         .Reset => s.draft = draft_for(s.draft.read("file"),s.draft.family),
-        .Clear => { s.draft = Draft.new(receiver.defaults(.L1Ca)); s.panel = .Closed },
+        .Clear => { s.draft = Draft.new(desktop_defaults(.L1Ca)); s.panel = .Closed },
         .Submit => {
             let config = s.draft.config()?
             s.enqueue(config)?
-            s.draft = Draft.new(receiver.defaults(config.family))
+            s.draft = Draft.new(desktop_defaults(config.family))
         },
-        .Copy(id) => if s.index(id) is .Some(i) { let d = Draft.new(s.runs[i].config); d.check(); s.replace_draft(move d) },
+        .Copy(id) => if s.index(id) is .Some(i) { let d = Draft.new(s.runs[i].config); d.bind(); d.check(); s.replace_draft(move d) },
         .Again(id) => if s.index(id) is .Some(i) { let c = s.runs[i].config.clone(); s.enqueue(c)? },
         .Select(id) => s.select(id)?,
         .Move(id,delta) => s.store.reorder(mut s.runs,id,delta)?,
@@ -285,6 +284,7 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
         .SavePreset => {
             if s.entry.trim().is_empty() { fail .Invalid("Enter a preset name") }
             let config = if s.editing { s.draft.config()? } else { s.saved.config()? }
+            config.recording_time = .None
             s.prefs.presets.push(library.Preset { title: s.entry.trim(), config: move config })
             s.persist()?; s.entry = ""
         },
@@ -292,7 +292,7 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
             let c = s.prefs.presets[i].config.clone()
             let path = s.draft.read("file")
             if !path.is_empty() { c.file = path }
-            s.replace_draft(Draft.new(c)); s.draft.check()
+            s.replace_draft(Draft.new(c)); s.draft.bind(); s.draft.check()
         },
         .SaveLayout => {
             if s.entry.trim().is_empty() { fail .Invalid("Enter a layout name") }
