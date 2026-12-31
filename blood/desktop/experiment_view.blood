@@ -145,7 +145,7 @@ pub fn experiment_view(mut v: ui.View<Msg>, s: Desk, k: Ink, study: analysis.Pre
         let settings = row.run.settings
         let color = k.series(i)
         let title = "#${id}   ${settings.family.id()}   ${settings.file}"
-        let due = if row.rune is .Some(h) { h.pvt_epochs } else { row.publications }
+        let due = study.attempts[i]
         v.row_ix(i,ui.Box { h: fixed(22.0), gap: 6.0, align: .Center }) { mut v =>
             cell(mut v,"name",title,.Fill,color,12.0,ui.FACE_MEDIUM)
             if w > 580.0 { table_value(mut v,"observed","${fig.lines[i].counts.observed}",82.0,k.muted) }

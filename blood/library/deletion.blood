@@ -45,16 +45,12 @@ pub fn Store.inspect_removal(s: Store, r: Run, cancel: std.sync.Atomic<bool>) ->
     if r.phase == .Complete || r.summary.epochs > 0 || files.records.len > 0 || files.index.len != size {
         // Incomplete imports are never made available for replay, but the
         // binding and CRC of each stored block must still match for deletion.
-        let replay = read_index(s,r,cancel,true)?
-        let fd = replay.open()?
-        defer std.sys.Fs.close_quiet(move fd)
         let end = 0u64
-        for m in replay.marks {
-            if cancel.load(.Acquire) { fail .Cancelled }
+        walk_index(s,r,cancel,true) { move m, fd =>
             let buf = read_at(fd,m.offset,m.size)?
             if std.hash.crc32(buf.view_of()) != m.crc { fail .Archive("Invalid record checksum at ${m.sample}") }
             end = m.offset+m.size
-        }
+        }?
         if end != files.records.len { fail .Archive("Unidentified data after the last epoch") }
     }
     if cancel.load(.Acquire) { fail .Cancelled }

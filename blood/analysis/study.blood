@@ -112,13 +112,20 @@ pub fn Moment.add(mut m: Moment, value: f64, count: u64 = 1) {
 pub fn Moment.mean(m: Moment) -> Option<f64> { if m.n > 0 { .Some(m.sum/m.n.to_f64()) } else { .None } }
 pub fn Moment.rms(m: Moment) -> Option<f64> { if m.n > 0 { .Some((m.squares/m.n.to_f64()).sqrt()) } else { .None } }
 
-priv struct Scan { time: f64, detected: bool, peak: f64, count: u64 }
-priv struct Series { summary: Summary, data: Vec<Datum> = [], scans: Vec<Scan> = [] }
+priv struct Series { summary: Summary, data: Vec<Datum> = [] }
 
-priv fn locked(row: receiver.Row, filter: LockFilter) -> bool {
+pub fn locked(row: receiver.Row, filter: LockFilter) -> bool {
     if row.data.key.part != .Cm || filter == .Data { return row.state() == .Locked }
     let .Some(pilot) = row.pilot else { return false }
     pilot.state == .Locked && (filter == .Pilot || row.data.state == .Locked)
+}
+
+pub fn strength(r: receiver.Row, filter: LockFilter) -> Option<f64> {
+    if !locked(r,filter) { return .None }
+    let read = r.reading()
+    if r.data.key.part == .Cm && filter == .Pilot && r.pilot is .Some(p) { read = p.reading }
+    if read is .Some(q) && q.fields().cn0 { return .Some(q.cn0) }
+    .None
 }
 
 pub fn datum(e: receiver.Epoch, rate: f64, pref: Selection) -> Datum {
@@ -131,9 +138,7 @@ pub fn datum(e: receiver.Epoch, rate: f64, pref: Selection) -> Datum {
         if r.recorded is .Some(x) && x.ratio is .Some(peak) { d.peak = .Some(peak.max(d.peak ?? peak)) }
         if locked(r,pref.locks) {
             d.locks += 1
-            let read = r.reading()
-            if r.data.key.part == .Cm && pref.locks == .Pilot && r.pilot is .Some(p) { read = p.reading }
-            if read is .Some(q) && q.fields().cn0 { cn.add(q.cn0) }
+            if strength(r,pref.locks) is .Some(value) { cn.add(value) }
             if pref.prn != 0 { d.segment = r.data.segment }
         }
         if r.used && r.residual is .Some(x) { res.add(x) }
@@ -153,17 +158,13 @@ pub fn basename(path: str) -> str {
     std.path.file_name_in(std.path.host_flavor(),path.replace("\\","/")) ?? ""
 }
 
-priv fn read_series(store: library.Store, run: library.Run, pref: Selection, origin: Origin, cancel: std.sync.Atomic<bool>) -> Series
+priv fn read_series(store: library.Store, run: library.Run, pref: Selection, origin: Origin, limits: Option<Window>, cancel: std.sync.Atomic<bool>) -> Series
     needs { std.sys.Fs } fails { receiver.Error } {
-    let file = store.replay_cancellable(run,cancel)?
-    let fd = file.open()?
-    defer std.sys.Fs.close_quiet(move fd)
-    let digest = std.crypto.Sha256.new()
     let config = run.config.clone()
     config.file = basename(run.config.file); config.nav_file = basename(run.config.nav_file)
-    let identity = Identity { id: run.id, started_ns: run.started, settings: move config, samples: file.total,
+    let identity = Identity { id: run.id, started_ns: run.started, settings: move config, samples: run.summary.total,
         records_sha256: "", declared_origin: origin, research_only: run.config.policy != .Strict }
-    let s = Series { summary: Summary { run: move identity }, data: Vec.with_capacity<Datum>(file.marks.len()) }
+    let s = Series { summary: Summary { run: move identity } }
     if run.summary.history is .Some(h) {
         s.summary.rune = .Some(Rune { id: h.id, version: h.version, simulated: h.simulated })
     }
@@ -173,28 +174,30 @@ priv fn read_series(store: library.Store, run: library.Run, pref: Selection, ori
     }
     let rate = run.config.rate.to_f64()
     let seen: [bool; 64] = [false; 64]
-    for m in file.marks {
-        if cancel.load(.Acquire) { fail .Cancelled }
-        let e = m.checked(fd,file.total,mut digest)?
-        if e.policy != run.config.policy || e.research_only != s.summary.run.research_only { fail .Archive("Health policy mismatch in #${run.id}") }
+    let digest = store.visit_checked(run,cancel) { e =>
         for r in e.rows {
             if r.prn == 0 || r.prn > run.config.family.limit() { fail .Archive("Invalid PRN in #${run.id}") }
             seen[r.prn] = true
         }
-        for peak in e.peaks {
-            if pref.prn == 0 || peak.key.prn == pref.prn {
-                s.scans.push(Scan { time: peak.sample.to_f64()/rate, detected: peak.detected, peak: peak.ratio, count: peak.scans ?? 1 })
+        if limits is .Some(w) {
+            for peak in e.peaks {
+                let time = peak.sample.to_f64()/rate
+                if time >= w.start && time <= w.end && (pref.prn == 0 || peak.key.prn == pref.prn) {
+                    s.summary.stats.scans = .Some((s.summary.stats.scans ?? 0)+(peak.scans ?? 1))
+                    s.summary.stats.detections = .Some((s.summary.stats.detections ?? 0)+(if peak.detected { 1u64 } else { 0u64 }))
+                    s.summary.stats.peak_ratio = .Some((s.summary.stats.peak_ratio ?? peak.ratio).max(peak.ratio))
+                }
             }
         }
-        let d = datum(e,rate,pref)
-        if d.xyz.is_some() {
+        if e.candidates.choice().is_some() {
             s.summary.total_fixes += 1
-            if d.gps.is_some() { s.summary.timed_fixes += 1 }
+            if e.gps.is_some() { s.summary.timed_fixes += 1 }
         }
-        s.data.push(d)
-    }
+        let time = e.sample.to_f64()/rate
+        if limits.is_none() || (limits is .Some(w) && time >= w.start && time <= w.end) { s.data.push(datum(e,rate,pref)) }
+    }?
     for i in 1..64u64 { if seen[i] { s.summary.prns.push(i) } }
-    s.summary.run.records_sha256 = hex_digest(digest.finish())
+    s.summary.run.records_sha256 = hex_digest(digest)
     move s
 }
 
@@ -211,20 +214,14 @@ priv fn gps_bound(raw: str) -> Option<navigation.Time> fails { receiver.Error } 
     fail .Invalid("Enter GPS time as week:seconds")
 }
 
-priv fn overlap(series: [Series], pref: Selection) -> Window fails { receiver.Error } {
-    if pref.clock == .Elapsed {
-        let start = seconds(pref.start,0.0)?
-        let end = seconds(pref.end,std.f64.INFINITY)?
-        for s in series { end = end.min(s.summary.run.samples.to_f64()/s.summary.run.settings.rate.to_f64()) }
-        if end < start { fail .Invalid("No shared interval") }
-        return Window { start, end }
-    }
+priv fn gps_overlap(series: [Series], pref: Selection, cancel: std.sync.Atomic<bool>) -> Window fails { receiver.Error } {
     let lower = gps_bound(pref.start)?
     let upper = gps_bound(pref.end)?
     for s in series {
         let first: Option<navigation.Time> = .None
         let last: Option<navigation.Time> = .None
         for d in s.data {
+            if cancel.load(.Acquire) { fail .Cancelled }
             let .Some(t) = d.gps else { continue }
             if last is .Some(prev) && t.since(prev) <= 0.0 { fail .Invalid("GPS time is not increasing in #${s.summary.run.id}") }
             if first.is_none() { first = .Some(t) }
@@ -293,15 +290,7 @@ pub fn Selection.validate(p: Selection, independent: bool) fails { receiver.Erro
 
 priv fn reduce(mut s: Series, window: Window, origin: Option<navigation.Point>, truth: Truth, base: [Match],
     pref: Selection, independent: bool, paired: bool, cancel: std.sync.Atomic<bool>) fails { receiver.Error } {
-    let stats = Stats {}
-    if pref.clock == .Elapsed {
-        for scan in s.scans {
-            if scan.time < window.start || scan.time > window.end { continue }
-            stats.scans = .Some((stats.scans ?? 0)+scan.count)
-            stats.detections = .Some((stats.detections ?? 0)+(if scan.detected { 1u64 } else { 0u64 }))
-            stats.peak_ratio = .Some((stats.peak_ratio ?? scan.peak).max(scan.peak))
-        }
-    }
+    let stats = s.summary.stats
     let m: [Moment; 10] = [Moment {}; 10]
     let interval = s.summary.run.settings.interval_ms.to_f64()*0.001
     let last: Option<f64> = .None
@@ -362,6 +351,15 @@ pub fn build(store: library.Store, runs: [library.Run], request: Request, cancel
     let truth = read_truth(request.csv,request.fixed,cancel)?
     let series: Vec<Series> = []
     let paired = !independent
+    let limits: Option<Window> = .None
+    if pref.clock == .Elapsed {
+        let start = seconds(pref.start,0.0)?; let end = seconds(pref.end,std.f64.INFINITY)?
+        for run in runs {
+            if pref.find(run.id).is_some() { end = end.min(run.summary.total.to_f64()/run.config.rate.to_f64()) }
+        }
+        if end < start { fail .Invalid("No shared interval") }
+        limits = .Some(Window { start, end })
+    }
     for i in 0..pref.ids.len() {
         let id = pref.ids[i]
         let found = false
@@ -373,16 +371,17 @@ pub fn build(store: library.Store, runs: [library.Run], request: Request, cancel
                 paired = false
             }
             let source: Origin = if pref.origins.is_empty() { .Unknown } else { pref.origins[i] }
-            series.push(read_series(store,r,pref,source,cancel)?)
+            series.push(read_series(store,r,pref,source,limits,cancel)?)
             found = true; break
         }
         if !found { fail .Invalid("Unknown run #$id") }
     }
-    let window = overlap(series,pref)?
+    let window = if limits is .Some(w) { w } else { gps_overlap(series,pref,cancel)? }
     let baseline = pref.find(pref.base) ?? 0
     let base: Vec<Match> = []
     let origin: Option<navigation.Point> = .None
     for d in series[baseline].data {
+        if cancel.load(.Acquire) { fail .Cancelled }
         if window.time(d) is .Some(t) && d.xyz is .Some(p) {
             if origin.is_none() { origin = .Some(p) }
             if paired { base.push(Match { time: t, gps: d.gps, xyz: p }) }
@@ -390,7 +389,10 @@ pub fn build(store: library.Store, runs: [library.Run], request: Request, cancel
     }
     if origin.is_none() {
         for s in series {
-            for d in s.data { if d.xyz.is_some() && window.time(d).is_some() { origin = d.xyz; break } }
+            for d in s.data {
+                if cancel.load(.Acquire) { fail .Cancelled }
+                if d.xyz.is_some() && window.time(d).is_some() { origin = d.xyz; break }
+            }
             if origin.is_some() { break }
         }
     }

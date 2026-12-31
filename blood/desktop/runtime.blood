@@ -35,13 +35,14 @@ priv fn process_export(store: library.Store, move task: ExportRequest, mut cache
             return Receipt { path: move path, warning: move audit.warning }
         },
         .Data(run,path,mode) => {
-            let file = store.replay_cancellable(run,cancel)?
-            library.export_run(run,file,mode,path,cancel)?
+            library.export_run(store,run,mode,path,cancel)?
             return Receipt { path: move path }
         },
         .Analyze(runs,request) => {
+            cache = .None
             let report = analysis.build(store,runs,request,cancel)?
             let preview = report.preview(cancel)?
+            if cancel.load(.Acquire) { fail .Cancelled }
             cache = .Some(move report)
             return Receipt { study: .Some(move preview) }
         },
@@ -210,6 +211,7 @@ pub fn Desk.finish_task(mut s: Desk, move result: Receipt, cancel: std.sync.Atom
     } else if move result.catalog is .Some(cat) {
         s.catalog = move cat
     } else if result.study.is_some() {
+        if cancel.load(.Acquire) { s.info = s.t("Comparison cancelled","已取消对比"); return }
         s.study = move result.study
         s.info = s.t("Experiment ready on the Compare page","实验结果已更新至对比页")
     } else if result.error.is_empty() {

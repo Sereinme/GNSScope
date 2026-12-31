@@ -301,8 +301,10 @@ priv fn exercise(mut s: Desk, queue: std.sync.Channel<library.Run>, notices: std
         }
         if (step == 1) != !s.error.is_empty() { fail .Archive("Unexpected publication status ${s.error}") }
         let .Some(report) = s.study else { fail .Archive("Missing experiment") }
+        let due = 0u64
+        for mark in s.analysis.file.marks { if mark.pvt_due ?? true { due += 1 } }
         if !report.results.independent || report.recipe.selection.origins[0] != .Recorded || report.figures.len() != 10 ||
-            report.results.rows[0].publications != s.analysis.length() { fail .Archive("Comparison changed during export") }
+            report.results.rows[0].publications != s.analysis.length() || report.attempts[0] != due { fail .Archive("Comparison changed during export") }
     }
     if !(std.sys.Fs.exists(study_path) ?? false) { fail .Archive("Missing HTML report") }
     s.apply(.Back)?

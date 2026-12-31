@@ -165,6 +165,29 @@ def exercise(binary, root, recording):
         iq.unlink()
     call('verify', 3)
     if not recording:
+        # Exercise an entry ending at either side of the chunk boundary,
+        # exactly on it, and after multiple reads. JSON whitespace is valid.
+        head, entry, rest = index.split(b'\n', 2)
+        for length in (262143, 262144, 262145, 1048577, 1048578):
+            padded = head + b'\n' + entry.ljust(length-1, b' ') + b'\n' + rest
+            (archive/'index').write_bytes(padded)
+            with sqlite3.connect(db) as conn:
+                conn.execute('update jobs set result=? where id=3', (json.dumps(dict(summary, index_crc=zlib.crc32(padded))),))
+            invalid = length > 1048577
+            call('verify', 3, fail=invalid)
+            call('replay', 3, 0, fail=invalid)
+            output = root / f'boundary-{length}.jsonl'
+            call('export', 3, 'jsonl', output, fail=invalid)
+            require(output.exists() != invalid, 'invalid index published')
+            if not invalid:
+                require(output.read_bytes() == call('replay', 3), 'streaming and random access disagree')
+                output.unlink()
+        # An otherwise valid last line can fail the whole-index checksum.
+        # No data already streamed to the temporary file may be published.
+        (archive/'index').write_bytes(index[:-1] + b' \n')
+        late = root/'late.jsonl'
+        call('export', 3, 'jsonl', late, fail=True)
+        require(not late.exists(), 'late checksum failure published')
         # Recreate both historical index shapes in our generated sandbox.
         for extended in (False, True):
             extra = {'traces', 'raw', 'smoothed', 'filtered', 'selected', 'pdop'}

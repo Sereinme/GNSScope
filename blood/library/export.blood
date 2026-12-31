@@ -211,22 +211,15 @@ pub fn publish(path: str, stream: |std.os.Fd| -> () fails E) needs { std.sys.Fs 
     std.sys.Fs.link_os(tmp,std.path.OsPath.from_str(path)) catch { _ => fail .Archive("Cannot publish $path without replacement") }
 }
 
-pub fn export_run(run: Run, replay: Replay, mode: Table, path: str, cancel: std.sync.Atomic<bool>)
+pub fn export_run(store: Store, run: Run, mode: Table, path: str, cancel: std.sync.Atomic<bool>)
     needs { std.sys.Fs } fails { receiver.Error } {
-    if run.phase != .Complete || replay.id != run.id || replay.phase != .Complete { fail .Invalid("Select a completed run") }
+    if run.phase != .Complete { fail .Invalid("Select a completed run") }
     if mode is .Frames | .Symbols && run.summary.history is .Some(h) && h.version == 0 {
         fail .Invalid("The original snapshot did not retain the raw payloads")
     }
-    let input = replay.open()?
-    defer std.sys.Fs.close_quiet(move input)
     publish(path) { output =>
         write(output,header_line(mode))?
-        let digest = std.crypto.Sha256.new()
-        for m in replay.marks {
-            if cancel.load(.Acquire) { fail .Cancelled }
-            let e = m.checked(input,replay.total,mut digest)?
-            write(output,rows_for(run,e,mode))?
-        }
+        let _ = store.visit_checked(run,cancel) { e => write(output,rows_for(run,e,mode))? }?
         if cancel.load(.Acquire) { fail .Cancelled }
     }?
 }

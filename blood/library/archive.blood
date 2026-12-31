@@ -209,65 +209,108 @@ priv fn upgrade_grids(m: Mark, file: std.os.Fd) -> Mark needs { std.sys.Fs } fai
 }
 
 pub fn Store.replay(s: Store, run: Run) -> Replay needs { std.sys.Fs } fails { receiver.Error } {
-    read_index(s,run,std.sync.Atomic.new(false),false)?
+    s.replay_cancellable(run,std.sync.Atomic.new(false))?
 }
 
 pub fn Store.replay_cancellable(s: Store, run: Run, cancel: std.sync.Atomic<bool>) -> Replay needs { std.sys.Fs } fails { receiver.Error } {
-    read_index(s,run,cancel,false)?
+    let replay = Replay { folder: s.folder(run.id), id: run.id, phase: run.phase, total: run.summary.total }
+    walk_index(s,run,cancel,false) { move m, file =>
+        if run.phase != .Complete && replay.marks.is_empty() { replay.total = m.read(file)?.total }
+        replay.marks.push(move m)
+    }?
+    move replay
 }
 
-priv fn read_index(s: Store, run: Run, cancel: std.sync.Atomic<bool>, removing: bool) -> Replay needs { std.sys.Fs } fails { receiver.Error } {
+// An export or comparison needs one decoded epoch at a time, not a second
+// in-memory timeline. Callers must only publish their results after the
+// last index and file length checks have succeeded.
+pub fn Store.visit_checked(s: Store, run: Run, cancel: std.sync.Atomic<bool>, emit: |receiver.Epoch| -> () fails E)
+    -> [u8; 32] needs { std.sys.Fs } fails { receiver.Error, E } {
+    if run.phase != .Complete { fail .Invalid("Select a completed run") }
+    let digest = std.crypto.Sha256.new()
+    walk_index(s,run,cancel,false) { move m, file =>
+        let e = m.checked(file,run.summary.total,mut digest)?
+        if e.policy != run.config.policy || e.research_only != (run.config.policy != .Strict) { fail .Archive("Health policy mismatch in #${run.id}") }
+        emit(e)?
+    }?
+    digest.finish()
+}
+
+priv fn entry(raw: [u8], legacy: bool, run: Run, file: std.os.Fd, offset: u64, length: u64) -> Mark needs { std.sys.Fs } fails { receiver.Error } {
+    let m = std.json.decode_bytes<Mark>(raw) catch { _ => fail .Archive("Invalid timeline entry") }
+    if m.example != run.config.example { fail .Archive("Example provenance differs from the run settings") }
+    if m.offset != offset || offset > length || m.size > length-offset || m.size == 0 || m.size > MAX_EPOCH ||
+        m.plain == 0 || m.plain > MAX_EPOCH || m.levels.len() > 126 || m.levels.len()%2 != 0 {
+        fail .Archive("Invalid record size in run ${run.id}")
+    }
+    if legacy { return upgrade(m,file)? }
+    if m.scans.is_none() || m.traces.is_none() { fail .Archive("Missing indexed telemetry") }
+    if run.summary.history.is_some() && run.config.family == .L1Ca && (m.scans ?? 0) > 0 && m.saved_grids.is_none() &&
+        (try std.json.Cursor.new(raw).field("saved_grids")) is .Err(_) { return upgrade_grids(m,file)? }
+    move m
+}
+
+// Both random-access replay and sequential analysis validate the exact same
+// binding, versions and boundaries. Keep at most one split line between reads.
+priv fn walk_index(s: Store, run: Run, cancel: std.sync.Atomic<bool>, removing: bool, emit: |move Mark,std.os.Fd| -> () fails E)
+    needs { std.sys.Fs } fails { receiver.Error, E } {
     let folder = s.folder(run.id)
     let closed = run.phase == .Complete
     let historical = run.summary.history.is_some()
     if historical && !closed && !removing { fail .Archive("Interrupted history copies cannot be replayed") }
     if cancel.load(.Acquire) { fail .Cancelled }
-    let buf = std.sys.Fs.read_regular_bounded_nofollow("$folder/index",536870912) catch { _ => fail .Archive("Cannot open the replay index") }
-    let raw = buf.view_of()
-    if closed && std.hash.crc32(raw) != run.summary.index_crc { fail .Archive("Replay index checksum mismatch") }
+    let index = std.sys.Fs.open("$folder/index",.ReadNonBlockNoFollow) catch { _ => fail .Archive("Cannot open the replay index") }
+    defer std.sys.Fs.close_quiet(move index)
+    let info = std.sys.Fs.stat_fd(index) catch { _ => fail .Archive("Missing replay index") }
     let first = header(run)
-    let txt = buf.to_str() catch { _ => fail .Archive("Replay index encoding error") }
-    let legacy = !txt.starts_with(first)
-    if legacy { first = header(run,1) }
-    if !txt.starts_with(first) { fail .Archive("Replay files belong to another run") }
-    let replay = Replay { folder: folder.clone(), id: run.id, phase: run.phase, total: run.summary.total }
-    let file = replay.open()?
+    if info.kind != .File || info.len < first.len() { fail .Archive("Invalid replay index") }
+    let binding = read_at(index,0,first.len())?
+    let txt = binding.to_str() catch { _ => fail .Archive("Replay index encoding error") }
+    let legacy = txt != first
+    if legacy && txt != header(run,1) { fail .Archive("Replay files belong to another run") }
+    let crc = std.hash.crc32(binding.view_of())
+    let file = std.sys.Fs.open("$folder/records",.ReadNonBlockNoFollow) catch { _ => fail .Archive("Cannot read run ${run.id} records") }
     defer std.sys.Fs.close_quiet(move file)
     let stat = std.sys.Fs.stat_fd(file) catch { _ => fail .Archive("No record file") }
-    let start = first.len()
+    if stat.kind != .File { fail .Archive("Invalid record file") }
+    let position = first.len()
+    let count = 0u64
     let offset = 0u64
     let last = 0u64
-    for i in first.len()..raw.len() {
-        // A live writer may already have more bytes on disk than it has
-        // announced. Those marks will arrive via the bounded update channel.
-        if run.phase == .Running && replay.marks.len() == run.summary.epochs { break }
-        if raw[i] != 10 { continue }
+    let tail = std.bytes.Bytes.new()
+    while position < info.len && !(run.phase == .Running && count == run.summary.epochs) {
         if cancel.load(.Acquire) { fail .Cancelled }
-        if i-start > 1048576 { fail .Archive("Invalid index entry size") }
-        let m = std.json.decode_bytes<Mark>(raw[start..i]) catch { _ => fail .Archive("Invalid timeline entry") }
-        if m.example != run.config.example { fail .Archive("Example provenance differs from the run settings") }
-        if m.offset != offset || (m.sample <= last && (!historical || !replay.marks.is_empty())) || m.size == 0 || m.size > MAX_EPOCH || m.plain > MAX_EPOCH ||
-            offset > stat.len || m.size > stat.len-offset || m.levels.len() > 126 || m.levels.len()%2 != 0 {
-            fail .Archive("Invalid record boundary in run ${run.id}")
+        let buf = read_at(index,position,std.num.min(info.len-position,262144u64))?
+        let raw = buf.view_of()
+        if closed { crc = std.hash.crc32_from(crc,raw) }
+        position += raw.len()
+        let start = 0u64
+        for i in 0..raw.len() {
+            if raw[i] != 10 { continue }
+            if cancel.load(.Acquire) { fail .Cancelled }
+            if tail.len()+i-start > 1048576 { fail .Archive("Invalid index entry size") }
+            let m = if tail.is_empty() { entry(raw[start..i],legacy,run,file,offset,stat.len)? } else {
+                tail.push_bytes(raw[start..i]); entry(tail.view_of(),legacy,run,file,offset,stat.len)?
+            }
+            tail.clear(); start = i+1
+            if m.sample <= last && (!historical || count != 0) {
+                fail .Archive("Invalid record boundary in run ${run.id}")
+            }
+            offset += m.size; last = m.sample; count += 1
+            emit(move m,file)?
+            // Unannounced marks from a live writer arrive on the worker channel.
+            if run.phase == .Running && count == run.summary.epochs { break }
         }
-        offset += m.size
-        last = m.sample
-        if legacy { replay.marks.push(upgrade(m,file)?) }
-        else {
-            if m.scans.is_none() || m.traces.is_none() { fail .Archive("Missing indexed telemetry") }
-            if historical && run.config.family == .L1Ca && (m.scans ?? 0) > 0 && m.saved_grids.is_none() &&
-                (try std.json.Cursor.new(raw[start..i]).field("saved_grids")) is .Err(_) {
-                replay.marks.push(upgrade_grids(m,file)?)
-            } else { replay.marks.push(move m) }
-        }
-        start = i+1
+        if run.phase == .Running && count == run.summary.epochs { break }
+        if tail.len()+raw.len()-start > 1048576 { fail .Archive("Invalid index entry size") }
+        tail.push_bytes(raw[start..])
     }
-    if removing && start != raw.len() { fail .Archive("Unrecognized data after the last index entry") }
-    if closed && (start != raw.len() || replay.marks.len() != run.summary.epochs || offset != stat.len ||
+    if cancel.load(.Acquire) { fail .Cancelled }
+    if closed && crc != run.summary.index_crc { fail .Archive("Replay index checksum mismatch") }
+    if removing && !tail.is_empty() { fail .Archive("Unrecognized data after the last index entry") }
+    if closed && (!tail.is_empty() || count != run.summary.epochs || offset != stat.len ||
         offset != run.summary.bytes || last != run.summary.samples || last > run.summary.total || (!historical && last != run.summary.total)) { fail .Archive("Incomplete recording archive") }
-    if replay.marks.is_empty() { fail .Archive("No published epochs") }
-    if !closed { replay.total = replay.marks[0].read(file)?.total }
-    move replay
+    if count == 0 { fail .Archive("No published epochs") }
 }
 
 pub struct Writer {

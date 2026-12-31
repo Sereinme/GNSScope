@@ -82,13 +82,17 @@ pub struct Figure { area: Area, metric: Metric, lines: Vec<Line> = [] }
 
 // Only display geometry crosses the worker boundary. Retain the measured
 // points on the worker for exact CSV, interval and publication exports.
-pub struct Preview { recipe: Recipe, results: Results, figures: Vec<Figure> = [] }
+pub struct Preview { recipe: Recipe, results: Results, figures: Vec<Figure> = [], attempts: Vec<u64> = [] }
 
 pub fn Report.preview(r: Report, cancel: std.sync.Atomic<bool>) -> Preview fails { receiver.Error } {
     let preview = Preview { recipe: r.recipe.clone(), results: r.results.clone() }
     for m in METRICS {
         if cancel.load(.Acquire) { fail .Cancelled }
-        preview.figures.push(r.figure(m,Style { width: 1600 },1.0))
+        let fig = r.figure(m,Style { width: 1600 },1.0,cancel)?
+        if m == .Height {
+            for line in fig.lines { preview.attempts.push(line.counts.observed+line.counts.missing) }
+        }
+        preview.figures.push(move fig)
     }
     move preview
 }
@@ -105,12 +109,14 @@ priv fn expanded(lo: f64, hi: f64, unit: f64) -> Bounds {
     Bounds { lo: lo-pad, hi: hi+pad }
 }
 
-pub fn Report.area(r: Report, metric: Metric, style: Style, aspect: f64) -> Area {
+priv fn Report.area(r: Report, metric: Metric, style: Style, aspect: f64, cancel: std.sync.Atomic<bool>) -> Area fails { receiver.Error } {
     let w = r.results.window
     let xmin = std.f64.INFINITY; let xmax = -std.f64.INFINITY
     let ymin = std.f64.INFINITY; let ymax = -std.f64.INFINITY
     for series in r.series {
-        for d in series {
+        for i in 0..series.len() {
+            if (i&255) == 0 && cancel.load(.Acquire) { fail .Cancelled }
+            let d = series[i]
             let .Some(p) = d.point(metric) else { continue }
             if metric != .Path && style.horizontal is .Some(x) && (p.x < x.lo || p.x > x.hi) { continue }
             xmin = xmin.min(p.x); xmax = xmax.max(p.x); ymin = ymin.min(p.y); ymax = ymax.max(p.y)
@@ -137,11 +143,12 @@ priv fn Bucket.emit(b: Bucket, mut line: Line) {
     }
 }
 
-pub fn reduce_line(data: [Datum], id: i64, metric: Metric, area: Area, columns: u64) -> Line {
+pub fn reduce_line(data: [Datum], id: i64, metric: Metric, area: Area, columns: u64, cancel: std.sync.Atomic<bool>) -> Line fails { receiver.Error } {
     let line = Line { id }
     let previous: Option<Datum> = .None
     let pending: Option<Bucket> = .None
     for j in 0..data.len() {
+        if (j&255) == 0 && cancel.load(.Acquire) { fail .Cancelled }
         let d = data[j]
         if !d.due(metric) { continue }
         let begin = d.starts(metric,previous)
@@ -167,11 +174,11 @@ pub fn reduce_line(data: [Datum], id: i64, metric: Metric, area: Area, columns: 
     move line
 }
 
-pub fn Report.figure(r: Report, metric: Metric, style: Style, aspect: f64) -> Figure {
-    let area = r.area(metric,style,aspect)
+pub fn Report.figure(r: Report, metric: Metric, style: Style, aspect: f64, cancel: std.sync.Atomic<bool>) -> Figure fails { receiver.Error } {
+    let area = r.area(metric,style,aspect,cancel)?
     let result = Figure { area, metric }
     for i in 0..r.series.len() {
-        result.lines.push(reduce_line(r.series[i],r.results.rows[i].run.id,metric,area,style.width))
+        result.lines.push(reduce_line(r.series[i],r.results.rows[i].run.id,metric,area,style.width,cancel)?)
     }
     move result
 }
@@ -184,7 +191,8 @@ test "figure reduction preserves extrema and breaks within one output column" {
         data.push(d)
     }
     let a = Area { x: Bounds { lo: 0.0, hi: 2.0 }, y: Bounds { lo: 0.0, hi: 16.0 } }
-    let line = reduce_line(data,1,.Cn0,a,3)
+    let line = reduce_line(data,1,.Cn0,a,3,std.sync.Atomic.new(false))?
+    assert (try reduce_line(data,1,.Cn0,a,3,std.sync.Atomic.new(true))) is .Err(.Cancelled)
     assert line.counts == Coverage { observed: 9, missing: 1, plotted: 7, segments: 3 }
     assert line.vertices[1].index == 2 && line.vertices[2].index == 3 && line.vertices[3].index == 5
     assert line.vertices[4].start && line.vertices[6].start
@@ -199,7 +207,7 @@ test "tracking-only snapshots do not create gaps or repeated positions" {
         if j != 1 && j != 3 { d.height = .Some(5.0) }
         rows.push(d)
     }
-    let line = reduce_line(rows,1,.Height,a,100)
+    let line = reduce_line(rows,1,.Height,a,100,std.sync.Atomic.new(false))?
     assert line.counts == Coverage { observed: 3, missing: 1, plotted: 3, segments: 2 }
-    assert reduce_line(rows,1,.Locked,a,100).counts.observed == 5
+    assert reduce_line(rows,1,.Locked,a,100,std.sync.Atomic.new(false))?.counts.observed == 5
 }

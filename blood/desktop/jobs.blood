@@ -39,16 +39,21 @@ pub fn jobs(a: [str]) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.St
             std.sys.Stdio.write_out("Deleted #$id\n")?
             return
         }
-        let replay = store.replay(runs[i])?
         if cmd == "--export" {
             if a.len() != 5 { fail .Invalid("Expected a table name and output path") }
             for table in [library.Table.Observations,.Solutions,.Frames,.Events,.Symbols,.Acquisition,.Jsonl] {
                 if a[3] != table.name() { continue }
-                library.export_run(runs[i],replay,table,a[4],std.sync.Atomic.new(false))?
+                library.export_run(store,runs[i],table,a[4],std.sync.Atomic.new(false))?
                 return
             }
             fail .Invalid("Unknown export format")
         }
+        if cmd == "--verify" && runs[i].phase == .Complete {
+            let _ = store.visit_checked(runs[i],std.sync.Atomic.new(false)) { e => let _ = e.sample }?
+            std.sys.Stdio.write_out("Verified ${runs[i].summary.epochs} epochs\n")?
+            return
+        }
+        let replay = store.replay(runs[i])?
         if cmd == "--verify" {
             replay.verify()?
             std.sys.Stdio.write_out("Verified ${replay.marks.len()} epochs\n")?

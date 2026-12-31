@@ -13,7 +13,7 @@ pub const DASHES: [str; 8] = ["none","9 4","3 4","11 3 2 3","14 5","6 3 2 3","1 
 
 pub fn ink(i: u64, mono: bool) -> str { if mono { "#181a1b" } else { INKS[i%8].clone() } }
 
-pub fn Report.svg(r: Report, m: Metric, style: Style, inline: bool = false) -> str {
+pub fn Report.svg(r: Report, m: Metric, style: Style, cancel: std.sync.Atomic<bool>, inline: bool = false) -> str fails { receiver.Error } {
     let zh = r.recipe.selection.zh
     let name = library.name(m)
     let title = m.title(zh)
@@ -22,7 +22,7 @@ pub fn Report.svg(r: Report, m: Metric, style: Style, inline: bool = false) -> s
     let h = (w*style.height.to_f64()/style.width.to_f64()).max(310.0)
     let left = 126.0f64; let top = 99.0f64
     let dx = w-left-54.0; let dy = h-top-82.0
-    let plot = r.figure(m,style,dx/dy)
+    let plot = r.figure(m,style,dx/dy,cancel)?
     let a = plot.area
     if !inline { bg.push_line("<?xml version=\"1.0\" encoding=\"UTF-8\"?>") }
     bg.push_line("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"${style.width}\" height=\"${style.height}\" viewBox=\"0 0 1080 $h\" role=\"img\" aria-label=\"$title\">")
@@ -52,6 +52,7 @@ pub fn Report.svg(r: Report, m: Metric, style: Style, inline: bool = false) -> s
         total += c.observed
         bg.push_str("<path clip-path=\"url(#box-$name)\" data-run=\"${line.id}\" data-observed=\"${c.observed}\" data-missing=\"${c.missing}\" data-plotted=\"${c.plotted}\" data-segments=\"${c.segments}\" $attr d=\"")
         for j in 0..line.vertices.len() {
+            if (j&255) == 0 && cancel.load(.Acquire) { fail .Cancelled }
             let v = line.vertices[j]
             let x = decimal(left+dx*a.x.fraction(v.point.x),2); let y = decimal(top+dy*(1.0-a.y.fraction(v.point.y)),2)
             bg.push_str(if v.start { "M$x $y" } else { "L$x $y" })
@@ -140,12 +141,13 @@ pub fn Report.html(r: Report, cancel: std.sync.Atomic<bool>) -> str fails { rece
     for m in METRICS {
         if cancel.load(.Acquire) { fail .Cancelled }
         content.push_line("<figure>")
-        content.push_str(r.svg(m,Style {},true))
+        content.push_str(r.svg(m,Style {},cancel,true)?)
         content.push_str("<figcaption>${local(zh,"Observed / missing / segments","观测 / 缺失 / 连续段")}")
         for i in 0..r.series.len() {
             let observed = 0u64; let count = 0u64; let prev: Option<Datum> = .None
             let due = 0u64
             for d in r.series[i] {
+                if cancel.load(.Acquire) { fail .Cancelled }
                 if !d.due(m) { continue }
                 due += 1
                 if d.point(m).is_some() { observed += 1; if d.starts(m,prev) { count += 1 } }
@@ -177,6 +179,23 @@ pub fn Report.csv(r: Report, fd: std.os.Fd, cancel: std.sync.Atomic<bool>) needs
     }
 }
 
+priv fn Report.write_json(r: Report, fd: std.os.Fd, cancel: std.sync.Atomic<bool>) needs { std.sys.Fs } fails { receiver.Error } {
+    let buf = std.bytes.Bytes.with_capacity(70000)
+    buf.push_str("{\"recipe\":${std.json.encode(r.recipe)},\"results\":${std.json.encode(r.results)},\"series\":[")
+    for i in 0..r.series.len() {
+        if i != 0 { buf.push_byte(44) }
+        buf.push_byte(91)
+        for j in 0..r.series[i].len() {
+            if (j&255) == 0 && cancel.load(.Acquire) { fail .Cancelled }
+            if j != 0 { buf.push_byte(44) }
+            buf.push_str(std.json.encode(r.series[i][j]))
+            if buf.len() >= 65536 { library.write(fd,buf.view_of())?; buf.clear() }
+        }
+        buf.push_byte(93)
+    }
+    buf.push_str("]}"); library.write(fd,buf.view_of())?
+}
+
 pub fn Report.save(r: Report, path: str, metric: Metric, style: Style, cancel: std.sync.Atomic<bool>) needs { std.sys.Fs } fails { receiver.Error } {
     let dest = std.text.ascii_lower_str(path)
     if !style.valid() { fail .Invalid("Invalid figure size, stroke or limits") }
@@ -184,8 +203,8 @@ pub fn Report.save(r: Report, path: str, metric: Metric, style: Style, cancel: s
         if cancel.load(.Acquire) { fail .Cancelled }
         if dest.ends_with(".html") { library.write(fd,r.html(cancel)?)? }
         else if dest.ends_with(".csv") { r.csv(fd,cancel)? }
-        else if dest.ends_with(".json") { library.write(fd,std.json.encode(r))? }
-        else if dest.ends_with(".svg") { library.write(fd,r.svg(metric,style))? }
+        else if dest.ends_with(".json") { r.write_json(fd,cancel)? }
+        else if dest.ends_with(".svg") { library.write(fd,r.svg(metric,style,cancel)?)? }
         else { fail .Invalid("Select HTML, CSV, JSON or SVG") }
         if cancel.load(.Acquire) { fail .Cancelled }
     }?
