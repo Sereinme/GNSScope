@@ -106,6 +106,33 @@ priv fn probe_tables(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
     if back.offset >= scrolled.offset { fail .Archive("Table column control did not pan back") }
     click(mut runner,mut s,1409,y-28)?
     if s.analysis.location != l { fail .Archive("Table column control did not restore the viewport") }
+    let order = scrolled.order(colors(s.prefs),s.analysis.current.rows,s.analysis.levels)
+    let j = if order.len() > 1 && order[0].prn == sv { 1u64 } else { 0u64 }
+    click(mut runner,mut s,900,y+31+30*j.to_i64())?
+    let expected = l
+    expected.side = 1
+    expected.panes.right.prn = if order[j].prn == sv { 0 } else { order[j].prn }
+    if s.analysis.location != expected { fail .Archive("Sorted table row changed the wrong selection") }
+    if s.analysis.current.candidates.choice().is_some() {
+        let layout = Location { split: true, epoch: before.epoch,
+            panes: Panes { left: pane, right: Pane { page: .Position } } }
+        s.analysis.location = layout
+        runner.invalidate(.Main)
+        turn(mut runner,mut s)?; turn(mut runner,mut s)?
+        // The focus layout gives each pane (1440 - 1) / 2 points. Position
+        // reserves the last 34% of the padded content for satellite geometry.
+        let plot = SkyPlot.new(687.5*0.34,248.0)
+        for pt in plot.points(s.analysis.current.rows,0) {
+            let .Some(b) = pt.label else { continue }
+            click(mut runner,mut s,1202+b.x.round().to_i64(),182+b.y.round().to_i64())?
+            let chosen = layout; chosen.side = 1; chosen.panes.right.prn = pt.prn
+            if s.analysis.location != chosen { fail .Archive("Position sky label selected the wrong pane") }
+            click(mut runner,mut s,1190+pt.at.x.round().to_i64(),174+pt.at.y.round().to_i64())?
+            chosen.panes.right.prn = 0
+            if s.analysis.location != chosen { fail .Archive("Position sky click changed the timeline or the other pane") }
+            break
+        }
+    }
     s.focus = false; s.analysis.location = before
     runner.invalidate(.Main)
     turn(mut runner,mut s)?; turn(mut runner,mut s)?
@@ -122,11 +149,28 @@ pub fn probe(mut s: Desk, args: [str])
     s.analysis.location = Location {}
     let end = s.analysis.last()
     s.analysis.seek(end)?
+    if s.analysis.current.rows.is_empty() { fail .Invalid("The interaction probe requires a satellite row") }
     let runner = ui.app.Runner.open_headless<Window,Msg>(.Scale1x)
     defer runner.close()
     runner.set_idle_wait_ms(0)
     for _ in 0..3u64 { turn(mut runner,mut s)? }
     probe_tables(mut runner,mut s)?
+    if s.analysis.current.candidates.choice().is_some() {
+        let points = SkyPlot.new(214.0,203.0).points(s.analysis.current.rows,0)
+        for pt in points {
+            if pt.label.is_none() { continue }
+            click(mut runner,mut s,949+pt.at.x.round().to_i64(),190+pt.at.y.round().to_i64())?
+            if s.analysis.location.active().prn != pt.prn { fail .Archive("Sky marker selection failed") }
+            let selected = SkyPlot.new(214.0,203.0).points(s.analysis.current.rows,pt.prn)
+            for dot in selected {
+                if dot.prn == pt.prn && dot.label is .Some(b) { click(mut runner,mut s,961+b.x.round().to_i64(),198+b.y.round().to_i64())? }
+            }
+            if s.analysis.location.active().prn != 0 || s.analysis.location.epoch != end || s.analysis.location.panes.right.prn != 0 {
+                fail .Archive("Sky label did not clear selection independently")
+            }
+            break
+        }
+    }
     for i in 0..8u64 {
         click(mut runner,mut s,298+116*i.to_i64(),71)?
         if s.analysis.location.active().page != PAGES[i] { fail .Archive("Page hit testing failed at tab ${i+1}") }

@@ -37,7 +37,7 @@ pub fn library_path() -> str needs { std.sys.Env } fails { receiver.Error } {
 }
 
 priv fn render(mut s: Desk, args: [str]) needs { ui.WindowHost, std.sys.Fs } fails { receiver.Error } {
-    if args.len() < 3 { fail .Invalid("--render DB OUTPUT.png [ID] [PAGE] [WIDTH HEIGHT] [zh|en] [dark|light] [PRN]") }
+    if args.len() < 3 { fail .Invalid("--render DB OUTPUT.png [ID] [PAGE] [WIDTH HEIGHT] [zh|en] [dark|light] [PRN] [--epoch INDEX]") }
     if std.sys.Fs.exists(args[2]) ?? true { fail .Invalid("Choose a new screenshot path") }
     if args.len() >= 4 {
         let id = std.num.parse_i64(args[3]) ?? -1
@@ -103,6 +103,12 @@ priv fn render(mut s: Desk, args: [str]) needs { ui.WindowHost, std.sys.Fs } fai
     }
     if args.len() >= 8 { s.prefs.zh = args[7] == "zh" }
     if args.len() >= 9 { s.prefs.dark = args[8] == "dark" }
+    if args.len() >= 11 && args[10] == "--epoch" {
+        if args.len() != 12 || s.editing || args[4] is "history" | "experiment" | "study-figure" { fail .Invalid("Expected a replay page and --epoch INDEX") }
+        let epoch = std.num.parse_u64(args[11]) catch { _ => fail .Invalid("Expected a zero-based epoch index") }
+        if epoch >= s.analysis.length() { fail .Invalid("Epoch outside the run") }
+        s.analysis.seek(epoch)?
+    }
     if args.len() >= 10 { s.analysis.choose(0,std.num.parse_u64(args[9]) ?? 0) }
     if args.len() >= 5 && args[4] is "figure" | "study-figure" { s.open_figure()? }
     s.offscreen_spectra()?

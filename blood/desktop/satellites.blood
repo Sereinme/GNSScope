@@ -128,7 +128,7 @@ priv fn SatColumn.ink(c: SatColumn, k: Ink, r: receiver.Row) -> ui.Color {
     }
 }
 
-priv struct SatOrder { index: u64, prn: u64, number: f64, text: str = "" }
+pub struct SatOrder { index: u64, prn: u64, number: f64, text: str = "" }
 
 priv fn SatOrder.before(x: SatOrder, y: SatOrder, desc: bool) -> bool {
     if x.text != y.text { return if desc { y.text < x.text } else { x.text < y.text } }
@@ -137,7 +137,7 @@ priv fn SatOrder.before(x: SatOrder, y: SatOrder, desc: bool) -> bool {
     x.prn < y.prn
 }
 
-priv fn SatelliteTable.order(t: SatelliteTable, k: Ink, rows: [receiver.Row], h: LevelHistory) -> Vec<SatOrder> {
+pub fn SatelliteTable.order(t: SatelliteTable, k: Ink, rows: [receiver.Row], h: LevelHistory) -> Vec<SatOrder> {
     // At most 63 entries. Move indices, never the archived channel records.
     let order = Vec.with_capacity<SatOrder>(rows.len())
     for i in 0..rows.len() {

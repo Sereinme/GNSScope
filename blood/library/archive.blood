@@ -21,6 +21,19 @@ pub struct Trace {
     reported: Option<receiver.Reported> = .None,
 }
 
+// Geometry is indexed only at position epochs. The original angles remain
+// in the immutable epoch. A component change also starts a new sky track.
+@derive(Copy, Eq, std.Json)
+pub struct Direction { prn: u64, part: radio.Part, segment: u64, az: f64, el: f64 }
+
+pub fn direction(r: receiver.Row) -> Option<Direction> {
+    let .Some(az) = r.az else { return .None }
+    let .Some(el) = r.el else { return .None }
+    if r.prn == 0 || r.prn >= 64 || r.state() != .Locked || !az.is_finite() || !el.is_finite() || el < 0.0 || el > navigation.PI*0.5 { return .None }
+    let (part,segment) = r.tracking_key()
+    .Some(Direction { prn: r.prn, part, segment, az, el })
+}
+
 @derive(Copy, Eq, std.Json)
 pub struct TrackFix { xyz: navigation.Point, speed: Option<navigation.Point> = .None, bias: f64, rms: f64, used: u64, reported: Option<navigation.FixFields> = .None }
 
@@ -46,6 +59,7 @@ pub struct Mark {
     // Two bytes per satellite (PRN, C/N0 in quarter dB-Hz).
     levels: Vec<u8> = [],
     @std.Json(omit_empty) example: Option<receiver.Example> = .None,
+    @std.Json(omit_empty) sky: Option<Vec<Direction>> = .None,
 }
 
 pub fn Mark.trace(m: Mark, prn: u64) -> Option<Trace> {
@@ -82,11 +96,7 @@ pub fn mark(e: receiver.Epoch) -> Mark {
     for r in e.rows {
         if !(r.state() is .Locked | .Weak) { continue }
         if r.reading() is .Some(v) {
-            let part = r.data.key.part
-            let segment = r.data.segment
-            if r.pilot is .Some(p) && (p.key.part == .Q5 || r.source == .Some(p.key.part)) {
-                part = p.key.part; segment = p.segment
-            }
+            let (part,segment) = r.tracking_key()
             traces.push(Trace { prn: r.prn, part, segment, weak: r.state() == .Weak, cn0: v.cn0,
                 hz: r.doppler ?? v.hz, dll: v.error, pll: v.pll, code: v.code, lock: v.lock,
                 range: r.range, residual: r.residual, sigma: r.sigma, reported: v.reported })
@@ -99,6 +109,9 @@ pub fn mark(e: receiver.Epoch) -> Mark {
     m.raw = track(e.candidates.raw); m.smoothed = track(e.candidates.smoothed); m.filtered = track(e.candidates.kalman)
     m.selected = e.candidates.selected
     if e.candidates.choice() is .Some(f) {
+        let sky: Vec<Direction> = []
+        for r in e.rows { if direction(r) is .Some(d) { sky.push(d) } }
+        m.sky = .Some(move sky)
         m.used = f.count
         m.xyz = .Some(f.ecef)
         if f.fields().bias { m.clock = .Some(f.bias) }
@@ -191,19 +204,21 @@ priv fn upgrade(m: Mark, file: std.os.Fd) -> Mark needs { std.sys.Fs } fails { r
     full.offset = m.offset; full.size = m.size; full.plain = m.plain; full.crc = m.crc
     let check = full.clone()
     check.traces = .None; check.raw = .None; check.smoothed = .None; check.filtered = .None
-    check.selected = .None; check.pdop = .None
+    check.selected = .None; check.pdop = .None; check.sky = .None
     if m.scans.is_none() { check.gps = .None; check.scans = .None; check.stamps = .None }
     if m != check { fail .Archive("Invalid version one timeline at sample ${m.sample}") }
     move full
 }
 
-// Early V2 Rune imports contain the grids in the epoch and predate the
-// bitmap in the timeline. Only an absent key selects this compatibility
-// path. An explicit null or incorrect bitmap remains an integrity error.
-priv fn upgrade_grids(m: Mark, file: std.os.Fd) -> Mark needs { std.sys.Fs } fails { receiver.Error } {
+// Early V2 imports predate the saved-grid bitmap. Later V2 records can
+// lack sky directions. Rebuild only absent columns without modifying disk.
+// An explicit null or a conflicting value still fails verification.
+priv fn upgrade_columns(m: Mark, file: std.os.Fd, grids: bool, sky: bool) -> Mark needs { std.sys.Fs } fails { receiver.Error } {
     let full = mark(m.read(file)?)
     full.offset = m.offset; full.size = m.size; full.plain = m.plain; full.crc = m.crc
-    let check = full.clone(); check.saved_grids = .None
+    let check = full.clone()
+    if grids { check.saved_grids = .None }
+    if sky { check.sky = .None }
     if m != check { fail .Archive("Invalid historical timeline at sample ${m.sample}") }
     move full
 }
@@ -245,8 +260,11 @@ priv fn entry(raw: [u8], legacy: bool, run: Run, file: std.os.Fd, offset: u64, l
     }
     if legacy { return upgrade(m,file)? }
     if m.scans.is_none() || m.traces.is_none() { fail .Archive("Missing indexed telemetry") }
-    if run.summary.history.is_some() && run.config.family == .L1Ca && (m.scans ?? 0) > 0 && m.saved_grids.is_none() &&
-        (try std.json.Cursor.new(raw).field("saved_grids")) is .Err(_) { return upgrade_grids(m,file)? }
+    let grids = run.summary.history.is_some() && run.config.family == .L1Ca && (m.scans ?? 0) > 0 && m.saved_grids.is_none() &&
+        (try std.json.Cursor.new(raw).field("saved_grids")) is .Err(_)
+    let sky = m.xyz.is_some() && m.sky.is_none()
+    if sky && (try std.json.Cursor.new(raw).field("sky")) is .Ok(_) { fail .Archive("Invalid sky track") }
+    if grids || sky { return upgrade_columns(m,file,grids,sky)? }
     move m
 }
 

@@ -189,7 +189,7 @@ def exercise(binary, root, recording):
         require(not late.exists(), 'late checksum failure published')
         # Recreate both historical index shapes in our generated sandbox.
         for extended in (False, True):
-            extra = {'traces', 'raw', 'smoothed', 'filtered', 'selected', 'pdop'}
+            extra = {'traces', 'raw', 'smoothed', 'filtered', 'selected', 'pdop', 'sky'}
             if not extended:
                 extra.update(('gps', 'scans', 'stamps'))
             rows = [index.splitlines()[0].replace(b'"version":2', b'"version":1', 1)]

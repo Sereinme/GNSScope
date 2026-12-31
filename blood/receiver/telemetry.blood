@@ -117,6 +117,11 @@ pub fn Row.state(r: Row) -> State {
     r.data.state
 }
 
+pub fn Row.tracking_key(r: Row) -> (radio.Part,u64) {
+    if r.pilot is .Some(p) && (p.key.part == .Q5 || r.source == .Some(p.key.part)) { return (p.key.part,p.segment) }
+    (r.data.key.part,r.data.segment)
+}
+
 pub fn Row.cl_phase(r: Row) -> Option<u64> {
     if r.recorded is .Some(meta) { return meta.cl_phase }
     if r.pilot is .Some(p) && p.key.part == .Cl && p.reading is .Some(d) { return d.secondary }

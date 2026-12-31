@@ -100,7 +100,7 @@ priv fn pane_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side: 
                 v.col("history",ui.Box { gap: 7.0, w: fixed(w-226.0) }) { mut v =>
                     traces(mut v,k,s.analysis,run,side,.Strength,w-226.0,173.0)
                 }
-                sky_view(mut v,k,e,p,run.config.family,214.0,203.0)
+                sky_view(mut v,k,s.analysis,side,run.config.family,214.0,203.0)
             }
         } else {
             let extra = (if !k.zh && width < 770.0 { 32.0f32 } else { 0.0f32 }) + (if s.analysis.location.split { 27.0f32 } else { 0.0f32 })

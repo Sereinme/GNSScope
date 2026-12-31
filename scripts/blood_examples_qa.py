@@ -12,8 +12,9 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import zlib
 
-from blood_qa import ROOT, lnav, require, rms
+from blood_qa import ROOT, db_session, lnav, require, rms
 
 
 def trajectory(t):
@@ -76,6 +77,44 @@ def demo(epochs):
     return {k: rms(v) for k, v in errors.items()}
 
 
+def sky_index(call, db, epochs, run):
+    path = Path(f'{db}.run-1')/'index'
+    original = path.read_bytes()
+    header, *lines = original.splitlines(keepends=True)
+    marks = list(map(json.loads, lines))
+    require(len(marks) == len(epochs), 'sky timeline length')
+    for m, e in zip(marks, epochs):
+        expected = [dict(prn=r['prn'], segment=r['data']['segment'], part='Ca', az=r['az'], el=r['el'])
+                    for r in e['rows'] if r['data']['state'] == 'Locked' and r['az'] is not None and
+                    r['el'] is not None and 0 <= r['el'] <= math.pi/2]
+        require(m.get('sky', []) == expected and len(expected) == sum(r['used'] for r in e['rows']), 'sky geometry')
+    # A historical index may contain no sky column. An explicit null or a
+    # different PRN/segment must fail even with a recalculated index CRC.
+    def install(raw):
+        path.write_bytes(raw)
+        with db_session(db) as conn:
+            summary = dict(run['summary'], index_crc=zlib.crc32(raw))
+            conn.execute('update jobs set result=? where id=1', (json.dumps(summary),))
+
+    for mode in ('old', 'null', 'segment', 'angle'):
+        changed = list(map(json.loads, lines))
+        if mode == 'old':
+            for m in changed:
+                m.pop('sky', None)
+        elif mode == 'null':
+            changed[-1]['sky'] = None
+        elif mode == 'segment':
+            changed[-1]['sky'][0]['segment'] += 1
+        else:
+            changed[-1]['sky'][0]['az'] += 0.1
+        raw = header + b''.join((json.dumps(m)+'\n').encode() for m in changed)
+        install(raw)
+        call('--verify', db, 1, fail=mode != 'old')
+        require(path.read_bytes() == raw, 'geometry upgrade modified the index')
+    install(original)
+    call('--verify', db, 1)
+
+
 def check(binary, root, threads):
     db = root/'examples.sqlite3'
 
@@ -123,6 +162,18 @@ def check(binary, root, threads):
         require(len(rows) == n and all(row['simulated'] == 'true' and not row['rune_id'] for row in rows), 'CSV provenance')
         if source == 'demo':
             error = demo(epochs)
+            sky_index(call, db, epochs, run)
+            for index in ('-1', '120', 'missing'):
+                call('--render', db, root/'invalid.png', 1, 'overview', 1440, 900, 'zh', 'dark', 16,
+                     '--epoch', index, fail=True)
+            require(not (root/'invalid.png').exists(), 'invalid epoch produced a screenshot')
+            captures = []
+            for index in (39, 51, 63):
+                output = root/f'overview-{index}.png'
+                call('--render', db, output, 1, 'overview', 1440, 900, 'zh', 'dark', 16, '--epoch', index)
+                captures.append(output.read_bytes())
+            require(len(set(captures)) == 3, 'renderer ignored the lock, loss and recovery epochs')
+            require(json.loads(call('--jobs', db)) == [run], 'rendering changed the replay')
         elif source == 'reference':
             for prn, offset in ((4, 0), (21, -125000)):
                 scan = list(csv.DictReader(io.StringIO(call('--scan', *args, '--prns', prn, '--if', offset).decode())))

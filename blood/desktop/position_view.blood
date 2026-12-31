@@ -49,55 +49,6 @@ pub fn fix_detail(mut v: ui.View<Msg>, k: Ink, e: receiver.Epoch, family: radio.
     fix_time(mut v,k,e,family)
 }
 
-priv fn ring(mut mesh: Vec<ui.engine.TriInst>, cx: f32, cy: f32, radius: f32, color: ui.Color) {
-    let x = cx+radius
-    let y = cy
-    for j in 1..=96u64 {
-        let (s,c) = (j.to_f64()*radio.TAU/96.0).sin_cos()
-        let a = cx+c.to_f32()*radius
-        let b = cy+s.to_f32()*radius
-        edge(mut mesh,x,y,a,b,color,1.0); x = a; y = b
-    }
-}
-
-pub fn sky_view(mut v: ui.View<Msg>, k: Ink, e: receiver.Epoch, p: Pane, f: radio.Family, w: f32, h: f32) {
-    let cx = w*0.5
-    let cy = h*0.5
-    let radius = (cx.min(cy)-24.0).max(24.0)
-    v.col("sky",ui.Box { w: fixed(w), h: fixed(h) }) { mut v =>
-        let mesh: Vec<ui.engine.TriInst> = []
-        for j in 1..=3u64 { ring(mut mesh,cx,cy,radius*j.to_f32()/3.0,k.line) }
-        for j in 0..6u64 {
-            let (s,c) = (j.to_f64()*navigation.PI/6.0).sin_cos()
-            let x = radius*c.to_f32()
-            let y = radius*s.to_f32()
-            edge(mut mesh,cx-x,cy-y,cx+x,cy+y,k.line.with_alpha(0.7),0.9)
-        }
-        v.tris(mesh)
-        text_at(mut v,"N",cx-12.0,cy-radius-19.0,24.0,k.faint,11.0,.Center)
-        text_at(mut v,"S",cx-12.0,cy+radius+4.0,24.0,k.faint,11.0,.Center)
-        text_at(mut v,"W",cx-radius-25.0,cy-7.0,20.0,k.faint,11.0,.Center)
-        text_at(mut v,"E",cx+radius+4.0,cy-7.0,20.0,k.faint,11.0,.Center)
-        let occupied: Vec<Vertex> = []
-        for r in e.rows {
-            let .Some(az) = r.az else { continue }
-            let .Some(el) = r.el else { continue }
-            let dist = radius*(1.0-el/(navigation.PI*0.5)).clamp(0.0,1.0).to_f32()
-            let x = cx+dist*az.sin().to_f32()
-            let y = cy-dist*az.cos().to_f32()
-            let color = k.series(r.prn)
-            if p.prn == r.prn { bar(mut v,x-8.0,y-8.0,16.0,16.0,color.with_alpha(0.3),8.0) }
-            bar(mut v,x-4.0,y-4.0,8.0,8.0,color,4.0)
-            let tx = (x+(if x > cx+radius*0.4 { -34.0f32 } else { 6.0f32 })).clamp(0.0,w-30.0)
-            let ty = (y-8.0).max(0.0)
-            for other in occupied { if (other.x-tx).abs() < 28.0 && (other.y-ty).abs() < 13.0 { ty += 13.0 } }
-            occupied.push(Vertex { x: tx, y: ty })
-            text_at(mut v,f.sv(r.prn),tx,ty.min(h-14.0),30.0,color,11.0)
-        }
-    }
-    v.describe_label(k.t("Sky plot of satellites used in the selected solution","所选定位解的卫星天空图"))
-}
-
 pub fn solution_value(m: library.Mark, metric: Chart) -> Option<f64> {
     match metric {
         .Position => if m.xyz is .Some(x) { .Some(x.geodetic().height) } else { .None },
@@ -242,7 +193,7 @@ pub fn position_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, sid
     if w >= 630.0 {
         v.row("spatial",ui.Box { gap: 12.0 }) { mut v =>
             path_chart(mut v,k,a,w*0.66-12.0,248.0,false)
-            if e.candidates.choice().is_some() || e.held_fix.is_some() { sky_view(mut v,k,e,p,run.config.family,w*0.34,248.0) }
+            if e.candidates.choice().is_some() || e.held_fix.is_some() { sky_view(mut v,k,a,side,run.config.family,w*0.34,248.0) }
         }
     } else { path_chart(mut v,k,a,w,215.0,false) }
     metric_bar(mut v,k,p,side,[.Position,.Velocity,.Clock,.Rms,.Pdop],metric)
@@ -255,6 +206,6 @@ pub fn position_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, sid
             let relative = origin.geodetic().enu(current.ecef.sub(origin))
             pair(mut v,k,"ENU · m","${fmt(relative.x,3)}    ${fmt(relative.y,3)}    ${fmt(relative.z,3)}")
         }
-        if w < 630.0 { sky_view(mut v,k,e,p,run.config.family,w,260.0) }
+        if w < 630.0 { sky_view(mut v,k,a,side,run.config.family,w,260.0) }
     }
 }
