@@ -348,6 +348,16 @@ test "shared zero-IF integrals keep fractional slots exact and reset CL cycles a
     }
     let prefix: Vec<radio.IQ> = []
     cm_prefix(samples,0.0,c.rate,mut prefix)
+    let suffix = samples[lag..lag+4*n]
+    let shared_window = prefix[lag..lag+4*n+1]
+    assert slots(c,suffix,[]) == slots(c,suffix,shared_window)
+    let start = radio.Peak { key, sample: lag, lag: 0, frequency: 0.0, detected: true }
+    align_cm(mut start,shared_window,c.rate)
+    assert start.lag == 0 && start.refined == .Some(0.0)
+    let window = suffix[..n]
+    let full = radio.Replica.new(key,c.rate)
+    let time = radio.Replica.timing(key,c.rate)
+    assert full.profile(window,0.0,0.0,0,0.5,0.25) == time.profile(window,0.0,0.0,0,0.5,0.25)
     let peak = radio.Peak { key, sample: 0, lag, detected: true, ratio: 27.0, refined: .Some(0.0) }
     let local = Channel { key }; let shared = Channel { key }
     local.seed(c,samples[..4*n],peak); shared.seed(c,samples[..4*n],peak)

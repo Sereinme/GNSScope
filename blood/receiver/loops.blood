@@ -79,7 +79,8 @@ pub struct Loop {
 }
 
 pub fn Loop.new(peak: radio.Peak, c: Config, samples: [radio.IQ]) -> Loop {
-    let replica = radio.Replica.new(peak.key,c.rate)
+    let replica = if peak.key.part == .Cm && peak.refined.is_some() { radio.Replica.timing(peak.key,c.rate) }
+        else { radio.Replica.new(peak.key,c.rate) }
     let n = replica.n
     let hz = peak.frequency
     let lag = peak.recovered_lag ?? peak.lag

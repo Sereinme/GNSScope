@@ -6,17 +6,26 @@ pub struct Replica {
     key: Key, n: u64, chip: f64, margin: u64, priv values: Vec<f64>,
 }
 
-pub fn Replica.new(key: Key, rate: u64) -> Replica {
+// The CM/CL correlator integrates slots directly from its two chip codes.
+// It needs timing, but no sample-rate copy of the alternating waveform.
+pub fn Replica.timing(key: Key, rate: u64) -> Replica {
     assert key.valid()
-    let wave = key.wave()
     let n = key.part.ms()*(rate/1000)
     let chip = n.to_f64()/key.part.chips().to_f64()
     let margin = std.num.min(n,(chip*3.0).ceil().to_u64()+2)
+    Replica { key, n, chip, margin, values: [] }
+}
+
+pub fn Replica.new(key: Key, rate: u64) -> Replica {
+    let r = Replica.timing(key,rate)
+    let n = r.n; let margin = r.margin
+    let wave = key.wave()
     let values = Vec.with_capacity<f64>(n+2*margin)
     for k in 0..n+2*margin {
         values.push(wave[((k+n-margin)%n)*wave.len()/n].to_f64())
     }
-    Replica { key, n, chip, margin, values: move values }
+    r.values = move values
+    move r
 }
 
 @derive(Copy)

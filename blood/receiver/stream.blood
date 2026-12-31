@@ -22,8 +22,13 @@ pub fn Stream.new(c: Config, environment_nav: str) -> Stream needs { std.sys.Fs 
     let assist = assistance(c,environment_nav)?
     let iono = assist.fallback.iono
     let next_epoch = std.num.min(total,c.interval_ms*(c.rate/1000))
+    // Reserve a single bounded window. Growing through 80/160/185 ms would
+    // temporarily retain both allocations at the first L5 qualification.
+    let ms = c.rate/1000
+    let period = if c.family == .L5 { 20u64 } else { c.family.data(1).ms() }
+    let capacity = std.num.min(total,std.num.max(c.window(),c.chunk_ms*ms)+period*ms+64)
     Stream { config: c.clone(), total, next_epoch, channels: move channels, raw: std.bytes.Bytes.new(), assist: move assist, iono,
-        solver: Solver.new(c), monitor: Monitor.new(), generator: Generator.new(c) }
+        input: Vec.with_capacity<radio.IQ>(capacity), solver: Solver.new(c), monitor: Monitor.new(), generator: Generator.new(c) }
 }
 
 // The first L5 retry after a loss is on the next whole second. Unseen
@@ -117,7 +122,8 @@ priv fn Stream.search(mut s: Stream, end: u64, cancel: std.sync.Atomic<bool>) ne
             peaks.push(radio.Peak { key: keys[j], sample: start })
         }
     }
-    let scans = acquire(s.config,start,data,blind,cancel)
+    let shared = if s.prefix.is_empty() { s.prefix.view_of() } else { s.prefix[start-s.base..end-s.base+1] }
+    let scans = acquire(s.config,start,data,blind,cancel,shared)
     for i in 0..scans.len() {
         peaks[slots[i]] = std.mem.replace(mut scans[i],radio.Peak { key: blind[i], sample: start })
     }
