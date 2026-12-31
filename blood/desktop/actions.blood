@@ -3,7 +3,7 @@ namespace gnsscope
 pub enum Msg {
     Pulse, Quit, ConfirmExit, New, Resume(u64), Draft, Pick(str), Set(str,str), Family(radio.Family),
     Section(Section), Reset, Clear, Submit, Copy(i64), Again(i64), Select(i64), Move(i64,i64),
-    Pause, Cancel(i64), Confirm, Left, Right, Focus, Settings, Language, Theme, Accent(u64), Classic, Inspect(bool),
+    Pause, Cancel(i64), Confirm, Left, Right, Focus, Settings, Language, Theme, Accent(u64), Classic, Inspect(bool), Fold(Detail,bool),
     Motion, Restore, Resize(Resize,ui.DragKind), Filter(Filter), Query(str), Project(str), Command(str), Execute, Show(Panel),
     Invoke(u64), CommandStep(i64), Reading(u64,u64,Option<Chart>), OpenLog, ShowPdop, LogMatch(EventRow,Option<Incident>),
     Record(i64), Favorite(i64), Hide(i64), Entry(str), Note(str), Group(str), SaveInfo, Annotate, RemoveNote(u64),
@@ -68,7 +68,7 @@ pub fn Desk.navigate(mut s: Desk, side: u64, page: Page) needs { std.sys.Fs } fa
     s.editing = false; s.panel = .Closed
     s.analysis.remember()
     let p = s.analysis.location.panes.at(side)
-    if (page == .Signal) != (p.page == .Signal) { p.a = .None; p.b = .None }
+    if (page == .Signal) != (p.page == .Signal) { p.clear_marks() }
     if page != p.page { p.reset_columns(page) }
     p.page = page
     s.analysis.location.side = side; s.analysis.location.log = false
@@ -225,6 +225,7 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
         .Right => { s.prefs.right = s.focus || !s.prefs.right; s.focus = false; s.persist()? },
         .Resize(d,stage) => s.resize(d,stage)?,
         .Inspect(configuration) => s.config_open = configuration,
+        .Fold(group,collapsed) => s.folds[group.slot()] = .Some(collapsed),
         .Focus => { s.focus = !s.focus; s.panel = .Closed },
         .Settings => { s.settings = !s.settings; s.panel = .Closed },
         .Language => { s.prefs.zh = !s.prefs.zh; s.persist()? },
@@ -362,7 +363,7 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
             s.analysis.location.panes.set(side,p)
             s.analysis.location.event_page = .None
         },
-        .Review(row) => s.analysis.review(row,true)?,
+        .Review(row) => { s.analysis.review(row,true)?; s.panel = .Closed },
         .NextEvent(forward) => {
             let .Some(row) = s.analysis.location.neighbour(s.analysis.events,forward) else { fail .Invalid(s.t("No matching event","无匹配事件")) }
             s.analysis.review(row,!s.analysis.location.log)?
@@ -416,11 +417,18 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
         },
         .Anchor(i,second) => {
             let p = s.analysis.location.panes.at(i)
-            let at = if p.page == .Signal { p.cursor(s.analysis.current.spectrum.len()) } else { s.analysis.location.epoch }
+            if !p.can_measure() || n == 0 { return }
+            let at = s.analysis.location.epoch
+            if p.page == .Signal {
+                let n = s.analysis.current.spectrum.len()
+                if n == 0 { return }
+                if !p.fft_matches(n) { p.clear_marks() }
+                p.anchor_bins = .Some(n); at = p.cursor(n)
+            }
             if second { p.b = .Some(at) } else { p.a = .Some(at) }
-            s.analysis.location.panes.set(i,p)
+            s.analysis.location.panes.set(i,p); s.analysis.location.side = i
         },
-        .ClearAnchors(i) => { let p = s.analysis.location.panes.at(i); p.a = .None; p.b = .None; s.analysis.location.panes.set(i,p) },
+        .ClearAnchors(i) => { let p = s.analysis.location.panes.at(i); p.clear_marks(); s.analysis.location.panes.set(i,p); s.analysis.location.side = i },
         .Reveal => if s.index(s.selected) is .Some(i) {
             ui.desktop.reveal_file(s.runs[i].config.file) catch { _ => fail .Read("Cannot reveal the recording") }
         },

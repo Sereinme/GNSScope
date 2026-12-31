@@ -191,30 +191,15 @@ pub fn legend(mut v: ui.View<Msg>, k: Ink, e: receiver.Epoch, p: Pane, f: radio.
     }
 }
 
-pub fn anchors(mut v: ui.View<Msg>, k: Ink, a: Analysis, side: u64, rate: f64, chart: Chart) {
+pub fn anchors(mut v: ui.View<Msg>, k: Ink, a: Analysis, side: u64, rate: f64) {
     let p = a.location.panes.at(side)
-    let power = chart == .Power
     v.row("anchors",ui.Box { gap: 5.0, h: fixed(28.0), align: .Center }) { mut v =>
         button(mut v,k,"a",k.t("Set A","标记 A"),.Anchor(side,false),if p.a.is_some() { .Selected } else { .Normal },.Hug,26.0)
         button(mut v,k,"b",k.t("Set B","标记 B"),.Anchor(side,true),if p.b.is_some() { .Selected } else { .Normal },.Hug,26.0)
         button(mut v,k,"clear",k.t("Clear","清除"),.ClearAnchors(side))
-        if p.a is .Some(x) && p.b is .Some(y) {
-            if power && x < a.current.spectrum.len() && y < a.current.spectrum.len() {
-                let df = (y.to_f64()-x.to_f64())*rate/a.current.spectrum.len().to_f64()
-                let db = a.current.spectrum[y]-a.current.spectrum[x]
-                cell(mut v,"delta","Δf  ${fmt(df,1)} Hz     ΔP  ${fmt(db,2)} dB",.Fill,k.amber,12.0)
-            } else if !power && x < a.length() && y < a.length() {
-                let l = a.file.marks[x]
-                let r = a.file.marks[y]
-                let dt = (r.sample.to_f64()-l.sample.to_f64())/rate
-                let output = "Δt  ${fmt(dt,3)} s"
-                let sv = focused(a.current,p)
-                if l.trace(sv) is .Some(t) && r.trace(sv) is .Some(u) && t.segment == u.segment && t.part == u.part &&
-                    measure(t,chart) is .Some(f) && measure(u,chart) is .Some(g) {
-                    output = "$output     Δ  ${fmt(g-f,decimals(chart))} ${units(chart)}"
-                }
-                cell(mut v,"delta",output,.Fill,k.amber,12.0)
-            }
+        if p.a.is_some() && p.b.is_some() {
+            let delta = a.interval(side,rate).delta()
+            cell(mut v,"delta",if delta.is_empty() { k.t("No matching samples","无匹配采样") } else { delta },.Fill,k.amber,12.0)
         }
     }
 }

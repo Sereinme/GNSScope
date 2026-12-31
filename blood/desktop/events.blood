@@ -101,7 +101,7 @@ pub fn Analysis.review(mut a: Analysis, row: EventRow, open: bool) needs { std.s
     }
     if open {
         let page = destination(event,p.page)
-        if (page == .Signal) != (p.page == .Signal) { p.a = .None; p.b = .None }
+        if (page == .Signal) != (p.page == .Signal) { p.clear_marks() }
         if page != p.page { p.reset_columns(page) }
         if page == .Acquisition { p.scan = 0; p.clear_grid() }
         if page == .Tracking && prn > 0 && p.prn == prn { p.single = true; p.metric = .Strength }

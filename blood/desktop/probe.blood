@@ -424,6 +424,10 @@ priv fn probe_grid(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
         if h.kind != .Grid || h.side != 1 || full.hit(peak,h.x,h.y) != cell || s.analysis.location != layout {
             fail .Archive("Grid hover moved the selection or chose another cell")
         }
+        let reading = s.analysis.grid_reading(1,peak,s.texture(1,i))
+        if reading.index != cell || reading.best != peak_bin(peak) || reading.hz != analysis.search_bin(peak,false,cell/peak.columns).center {
+            fail .Archive("Grid hover and inspector disagree")
+        }
         click(mut runner,mut s,x,y)?
         if s.analysis.location.side != 1 || s.analysis.location.active().bin != .Some(cell) { fail .Archive("Grid click missed the measured cell") }
         post(handle,ui.engine.EV_SCROLL,0,16000)?
@@ -442,6 +446,7 @@ priv fn probe_grid(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
         let selected = zoom.hit(peak,fx,fy)
         hit_control(mut runner,mut s,tools,"linear")?
         let p = s.analysis.location.active()
+        if s.analysis.grid_reading(1,peak,s.texture(1,i)).index != selected { fail .Archive("Inspector lost the selected cell") }
         if p.bin != .Some(selected) || p.grid_epoch != .Some(at) || !p.grid().linear || s.heatmaps[1].window != .Some(p.grid().window(peak)) ||
             s.heatmaps[0].window != .Some(full) { fail .Archive("Grid unit, selection or texture not scoped to the right pane") }
         hit_control(mut runner,mut s,tools,"mode")?
@@ -470,8 +475,50 @@ priv fn probe_grid(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
     runner.invalidate(.Main); turn(mut runner,mut s)?; turn(mut runner,mut s)?
 }
 
-// Exercise the eight-satellite example through the same input routes as
-// the native window. All coordinates here are logical points at 1440×900.
+priv fn probe_inspector(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let origin = s.analysis.location
+    let dir = main_view().child("middle").child("inspector")
+    let body = dir.child("scroll-false")
+    let old = s.folds
+    for (group,closed) in [(Detail.Run,false),(.Run,true),(.Satellite,true),(.Solution,false),(.Solution,true),(.Satellite,false)] {
+        hit_control(mut r,mut s,body,"fold-${library.name(group)}")?
+        if s.folds[group.slot()] != .Some(closed) || s.analysis.location != origin { fail .Archive("Inspector disclosure changed the cursor") }
+    }
+    hit_control(mut r,mut s,body.child("cursor"),"fold-Epoch")?
+    if s.folds[Detail.Epoch.slot()] != .Some(true) { fail .Archive("Inspector epoch did not collapse") }
+    if s.analysis.current.example == .Some(.Demo) {
+        s.apply(.Seek(39))?; s.apply(.Satellite(0,16))?
+        r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+        hit_control(mut r,mut s,body.child("cursor"),"pin")?
+        s.apply(.Page(0,.Tracking))?; s.apply(.Seek(50))?
+        r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+        let controls = analysis_view().child("pane-0-Tracking").child("anchors")
+        hit_control(mut r,mut s,controls,"a")?
+        keypress(mut r,mut s,ui.engine.HOST_KEY_RIGHT.to_i64())?
+        hit_control(mut r,mut s,controls,"b")?
+        let range = s.analysis.interval(0,s.rate())
+        if range.prn != 16 || range.a.is_none() || range.b.is_none() || range.difference().is_some() ||
+            !range.delta().contains("0.100 s") || s.analysis.location.pin != .Some(39) { fail .Archive("A/B leaked the pinned epoch") }
+        hit_control(mut r,mut s,body,"fold-Interval")?
+        hit_control(mut r,mut s,controls,"clear")?
+        if s.analysis.location.active().a.is_some() || s.analysis.location.active().b.is_some() { fail .Archive("A/B did not clear") }
+        hit_control(mut r,mut s,body.child("cursor"),"pin")?
+        let values = readings(s.analysis.file.marks,51,16,.Some(.Ca))
+        for q in values {
+            if q is .Some(v) && v.sample == s.analysis.file.marks[50].sample { continue }
+            fail .Archive("Lost G16 did not expose its last measurements")
+        }
+        s.apply(.Page(0,.Acquisition))?; s.apply(.Satellite(0,0))?
+        r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+        hit_control(mut r,mut s,body,"fold-Scan")?
+        if s.folds[Detail.Scan.slot()] != .Some(true) || s.folds[Detail.Epoch.slot()] != .Some(true) { fail .Archive("Inspector section state leaked") }
+    }
+    s.folds = old; s.analysis.location = origin; s.analysis.seek(origin.epoch)?; s.analysis.hover = .None
+    s.analysis.back.clear(); s.analysis.ahead.clear()
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+}
+
 priv fn probe_timeline(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
     needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
     let origin = s.analysis.location
@@ -621,6 +668,7 @@ pub fn probe(mut s: Desk, args: [str])
     probe_docks(mut runner,mut s)?
     probe_palette(mut runner,mut s)?
     probe_timeline(mut runner,mut s)?
+    probe_inspector(mut runner,mut s)?
     if s.analysis.current.example == .Some(.Demo) { probe_events(mut runner,mut s)? }
     probe_grid(mut runner,mut s)?
     probe_profiles(mut runner,mut s)?

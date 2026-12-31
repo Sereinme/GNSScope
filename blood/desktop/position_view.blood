@@ -225,7 +225,7 @@ pub fn position_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, sid
     let a = s.analysis
     let e = a.current
     let p = a.location.panes.at(side)
-    let metric = if p.metric is .Velocity | .Clock | .Rms | .Pdop | .Position { p.metric } else { Chart.Position }
+    let metric = p.chart()
     if reference_xyz(a).is_none() {
         metrics(mut v,k,e)
         line(mut v,k,"qualification")
@@ -275,6 +275,7 @@ pub fn position_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, sid
     } else { path_chart(mut v,k,a,w,215.0,false,side) }
     metric_bar(mut v,k,p,side,[.Position,.Velocity,.Clock,.Rms,.Pdop],metric)
     solution_chart(mut v,k,a,s.rate(),side,metric,w)
+    anchors(mut v,k,a,side,s.rate())
     line(mut v,k,"position-rule")
     v.col("solution-fields",ui.Box { gap: 4.0 }) { mut v => fix_detail(mut v,k,e,run.config.family) }
     if e.candidates.choice() is .Some(current) {

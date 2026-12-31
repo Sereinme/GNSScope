@@ -1,0 +1,123 @@
+namespace gnsscope
+
+// A time marker identifies a publication. A frequency marker identifies a
+// bin in the currently displayed spectrum. Keep the two coordinate systems
+// separate even when a layout is restored on another run.
+@derive(Copy, Eq)
+pub struct Marker {
+    axis: f64, value: Option<f64> = .None, part: Option<radio.Part> = .None, segment: u64 = 0,
+}
+
+@derive(Copy, Eq)
+pub struct Interval {
+    metric: Chart, prn: u64, a: Option<Marker> = .None, b: Option<Marker> = .None,
+}
+
+pub fn Pane.chart(p: Pane) -> Chart {
+    let m = p.metric
+    match p.page {
+        .Signal => .Power, .Acquisition => .Grid,
+        .Tracking => if m is .Frequency | .Phase | .Error | .Code | .Lock | .Profile { m } else { .Strength },
+        .Observations => if m is .Range | .Residual | .Sigma | .Frequency { m } else { .Residual },
+        .Position => if m is .Velocity | .Clock | .Rms | .Pdop | .Position { m } else { .Position },
+        .Overview => .Strength, _ => .Time,
+    }
+}
+
+pub fn Pane.clear_marks(mut p: Pane) { p.a = .None; p.b = .None; p.anchor_bins = .None }
+
+pub fn Pane.can_measure(p: Pane) -> bool { !(p.chart() is .Time | .Grid | .Path | .Profile) }
+
+pub fn Pane.fft_matches(p: Pane, n: u64) -> bool { n > 0 && (p.anchor_bins.is_none() || p.anchor_bins == .Some(n)) }
+
+pub fn Analysis.mark_point(a: Analysis, pane: Pane, index: Option<u64>, metric: Chart, prn: u64, rate: f64) -> Option<Marker> {
+    let .Some(i) = index else { return .None }
+    if metric == .Power {
+        let n = a.current.spectrum.len()
+        if !pane.fft_matches(n) || i >= n { return .None }
+        return .Some(Marker { axis: (i.to_f64()-(n/2).to_f64())*rate/n.to_f64(), value: .Some(a.current.spectrum[i]) })
+    }
+    if i >= a.length() { return .None }
+    let m = a.file.marks[i]
+    let point = Marker { axis: m.sample.to_f64()/rate }
+    if pane.page == .Position { point.value = solution_value(m,metric) }
+    else if m.trace(prn) is .Some(t) {
+        point.value = measure(t,metric); point.part = .Some(t.part); point.segment = t.segment
+    }
+    .Some(point)
+}
+
+pub fn Analysis.interval(a: Analysis, side: u64, rate: f64) -> Interval {
+    let p = a.location.panes.at(side)
+    let metric = p.chart()
+    let prn = if p.page is .Tracking | .Observations | .Overview { focused(a.current,p) } else { 0u64 }
+    Interval { metric, prn, a: a.mark_point(p,p.a,metric,prn,rate), b: a.mark_point(p,p.b,metric,prn,rate) }
+}
+
+pub fn Interval.difference(r: Interval) -> Option<f64> {
+    let .Some(a) = r.a else { return .None }
+    let .Some(b) = r.b else { return .None }
+    if a.part != b.part || a.segment != b.segment { return .None }
+    if a.value is .Some(x) && b.value is .Some(y) && x.is_finite() && y.is_finite() { .Some(y-x) } else { .None }
+}
+
+pub fn Interval.delta(r: Interval) -> str {
+    let .Some(a) = r.a else { return "" }
+    let .Some(b) = r.b else { return "" }
+    if r.metric == .Power { return "Δf  ${fmt(b.axis-a.axis,1)} Hz     ΔP  ${opt(r.difference(),2)} dB" }
+    let text = "Δt  ${fmt(b.axis-a.axis,3)} s"
+    if r.difference() is .Some(v) { "$text     Δ  ${fmt(v,decimals(r.metric))} ${units(r.metric)}" } else { text }
+}
+
+pub fn marker_detail(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run) {
+    let l = a.location
+    let p = l.active()
+    let r = a.interval(l.side,run.config.rate.to_f64())
+    let unit = if r.metric == .Power { if a.current.rms_dbfs.is_some() || run.summary.history.is_some() { "dBFS" } else { "dB" } }
+        else { units(r.metric) }
+    let label = if r.metric == .Power { k.t("Spectrum","频谱") } else { metric_name(k,r.metric) }
+    let name = if r.prn == 0 { label } else { "${run.config.family.sv(r.prn)}  ·  $label" }
+    let digits = if r.metric == .Power { 2u64 } else { decimals(r.metric) }
+    v.col("ab-data",ui.Box { gap: 3.0 }) { mut v =>
+        cell(mut v,"metric",name,.Fill,k.muted,12.0,ui.FACE_MEDIUM)
+        for (key,which) in [("A",r.a),("B",r.b)] {
+            if which is .Some(pt) {
+                let x = if r.metric == .Power { "${fmt(pt.axis/1000.0,3)} kHz" } else { "${fmt(pt.axis,3)} s" }
+                pair(mut v,k,"$key   $x","${opt(pt.value,digits)} $unit")
+            } else if (key == "A" && p.a.is_some()) || (key == "B" && p.b.is_some()) { pair(mut v,k,key,"—") }
+        }
+        if r.a is .Some(x) && r.b is .Some(y) {
+            if r.metric == .Power { pair(mut v,k,"Δf","${fmt(y.axis-x.axis,2)} Hz",true) }
+            else { pair(mut v,k,"Δt","${fmt(y.axis-x.axis,6)} s",true) }
+            let delta_unit = if r.metric == .Power { "dB" } else { unit.clone() }
+            pair(mut v,k,"B − A","${opt(r.difference(),digits)} $delta_unit",true)
+            if x.part.is_some() && y.part.is_some() && (x.part != y.part || x.segment != y.segment) {
+                cell(mut v,"segment",k.t("Different tracking segments","不在同一连续跟踪段"),.Fill,k.amber,11.5)
+            }
+        }
+    }
+}
+
+test "A/B follows the chart across a pin, respects sample times and never subtracts different segments" {
+    let a = Analysis {}
+    let t = library.Trace { prn: 4, segment: 7, part: .Ca, weak: false, cn0: 45.0, hz: 89.0,
+        dll: 0.0, pll: 0.0, code: 0.0, lock: 0.96, range: .None, residual: .None, sigma: .None }
+    for sample in [40u64,150,151] {
+        let m = library.mark(receiver.Epoch { sample, total: 151 })
+        m.traces = .Some([library.Trace { hz: sample.to_f64(), segment: if sample == 151 { 8 } else { 7 }, ..t }])
+        a.file.marks.push(move m)
+    }
+    a.location.pin = .Some(0); a.location.pin_prn = .Some(1)
+    a.location.panes.right = Pane { page: .Tracking, metric: .Frequency, prn: 4, a: .Some(1), b: .Some(0) }
+    let r = a.interval(1,100.0)
+    assert r.prn == 4 && r.difference() == .Some(-110.0) && r.delta().contains("-1.100 s")
+    assert a.interval(0,100.0).a.is_none()
+    a.location.panes.right.b = .Some(2)
+    assert a.interval(1,100.0).difference().is_none() && a.interval(1,100.0).delta().contains("0.010 s")
+    a.location.panes.right = Pane { page: .Signal, a: .Some(0), b: .Some(3), anchor_bins: .Some(4) }
+    a.current.spectrum = [-12.0,-8.0,-10.0,-7.0]
+    let spectrum = a.interval(1,8000.0)
+    assert spectrum.difference() == .Some(5.0) && spectrum.delta().contains("6000.0 Hz")
+    a.current.spectrum = [-11.0,-3.0]
+    assert a.interval(1,8000.0).a.is_none() && a.interval(1,8000.0).b.is_none()
+}

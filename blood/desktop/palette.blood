@@ -204,7 +204,7 @@ pub fn Analysis.open_reading(mut a: Analysis, at: u64, prn: u64, metric: Option<
     let p = a.location.active()
     let m = metric ?? Chart.Strength
     let page: Page = if m is .Range | .Residual | .Sigma { .Observations } else { .Tracking }
-    if p.page == .Signal { p.a = .None; p.b = .None }
+    if p.page == .Signal { p.clear_marks() }
     if p.page != page { p.reset_columns(page) }
     if p.prn != prn { p.clear_grid() }
     p.prn = prn; p.metric = m; p.page = page; p.single = false; p.hidden &= std.u64.MAX^(1u64<<prn)

@@ -293,6 +293,38 @@ priv fn slices(mut v: ui.View<Msg>, k: Ink, peak: radio.Peak, maximum: f64, inde
     }
 }
 
+@derive(Copy, Eq)
+pub struct GridReading { best: u64, index: u64, hz: f64 }
+
+// Both the inspector and plot read the exact same cell. The selected peak
+// may be outside the current viewport, especially after rotating or panning.
+pub fn Analysis.grid_reading(a: Analysis, side: u64, peak: radio.Peak, texture: Texture) -> GridReading {
+    let p = a.location.panes.at(side)
+    let best = if texture.handle == 0 { peak_bin(peak) } else { texture.best }
+    let window = p.grid().window(peak)
+    let index = if a.hover is .Some(h) && h.kind == .Grid && h.side == side && !p.surface { window.hit(peak,h.x,h.y) }
+        else if p.bin is .Some(i) && window.contains(peak,i) { i } else if window.contains(peak,best) { best } else { window.hit(peak,0.5,0.5) }
+    GridReading { best, index, hz: analysis.search_bin(peak,false,index/peak.columns).center }
+}
+
+pub fn GridReading.delay(r: GridReading, peak: radio.Peak) -> str {
+    let col = r.index%peak.columns
+    if peak.axes.is_some() { return fmt(analysis.search_bin(peak,true,col).center,2) }
+    let lag = (col*peak.period+peak.columns-1)/peak.columns
+    let stop = std.num.max(1u64,((col+1)*peak.period+peak.columns-1)/peak.columns)-1
+    if lag == stop { "$lag" } else { "$lag–$stop" }
+}
+
+pub fn GridReading.power(r: GridReading, peak: radio.Peak, linear: bool) -> str {
+    let maximum = peak.grid[r.best]
+    if maximum <= 0.0 { "—" } else if linear { "${fmt(peak.grid[r.index]/maximum,5)} P/Pmax" }
+        else if peak.grid[r.index] == 0.0 { "−∞ dB" } else { "${fmt(10.0*(peak.grid[r.index]/maximum).log10(),2)} dB" }
+}
+
+pub fn Desk.texture(s: Desk, side: u64, i: u64) -> Texture {
+    if s.heatmaps[side].matches(s.analysis,side,i) { s.heatmaps[side] } else { Texture {} }
+}
+
 priv fn matrix_view(mut v: ui.View<Msg>, a: Analysis, k: Ink, side: u64, peak: radio.Peak, f: radio.Family, w: f32, texture: Texture) {
     let p = a.location.panes.at(side)
     let id = f.sv(peak.key.prn)
@@ -316,21 +348,14 @@ priv fn matrix_view(mut v: ui.View<Msg>, a: Analysis, k: Ink, side: u64, peak: r
             else { k.t("Only detection statistics were stored for this scan.","本次搜索仅保存了检测统计量。") }
         no_data(mut v,k,"no-matrix",note); return
     }
-    let best = if texture.handle == 0 { peak_bin(peak) } else { texture.best }
+    let point = a.grid_reading(side,peak,texture)
+    let best = point.best; let index = point.index
     let maximum = peak.grid[best]
     let g = p.grid(); let window = g.window(peak)
-    let index = if a.hover is .Some(h) && h.kind == .Grid && h.side == side && !p.surface { window.hit(peak,h.x,h.y) }
-        else if p.bin is .Some(i) && window.contains(peak,i) { i } else if window.contains(peak,best) { best } else { window.hit(peak,0.5,0.5) }
     let height = (v.height()-456.0).clamp(104.0,226.0)
     if p.surface { surface(mut v,k,peak,best,index,side,w,height,g,window) }
     else { heatmap(mut v,k,peak,maximum,index,side,w,height,texture,window) }
-    let hz = analysis.search_bin(peak,false,index/peak.columns).center
-    let col = index%peak.columns
-    let lag = (col*peak.period+peak.columns-1)/peak.columns
-    let stop = std.num.max(1u64,((col+1)*peak.period+peak.columns-1)/peak.columns)-1
-    let readout = if peak.axes.is_some() { fmt(analysis.search_bin(peak,true,col).center,2) } else { "$lag–$stop" }
-    let value = if maximum <= 0.0 { "—" } else if g.linear { "${fmt(peak.grid[index]/maximum,5)} P/Pmax" }
-        else if peak.grid[index] == 0.0 { "−∞ dB" } else { "${fmt(10.0*(peak.grid[index]/maximum).log10(),2)} dB" }
+    let hz = point.hz; let readout = point.delay(peak); let value = point.power(peak,g.linear)
     v.row("matrix-readout",ui.Box { h: fixed(21.0), align: .Center, gap: 6.0 }) { mut v =>
         label(mut v,"${fmt(hz,1)} Hz   ·   $readout ${k.t("samples","采样")}   ·   $value",k.text,12.0,ui.FACE_MEDIUM)
         v.space()
@@ -373,7 +398,8 @@ pub fn acquisition_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, 
         button(mut v,k,"earlier","‹",.Scan(side,true),.Normal,fixed(27.0),26.0,17.0)
         button(mut v,k,"later","›",.Scan(side,false),.Normal,fixed(27.0),26.0,17.0)
         let first = if c.peaks.is_empty() { 0u64 } else { c.peaks[chosen_peak ?? 0].sample }
-        label(mut v,"${fmt(first.to_f64()/s.rate(),3)} s  ·  ${c.peaks.len()} ${k.t("scans","次搜索")}",k.muted,12.0)
+        let unit = k.t(if c.peaks.len() == 1 { "scan" } else { "scans" },"次搜索")
+        label(mut v,"${fmt(first.to_f64()/s.rate(),3)} s  ·  ${c.peaks.len()} $unit",k.muted,12.0)
         v.space()
         if grid && w >= 720.0 { grid_tools(mut v,k,p,side,run.phase == .Complete) }
         if p.prn != 0 { button(mut v,k,"best",k.t("Strongest","最强峰"),.Satellite(side,0)) }
@@ -393,8 +419,7 @@ pub fn acquisition_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, 
         }
     }
     if chosen_peak is .Some(i) {
-        let texture = if s.heatmaps[side].matches(a,side,i) { s.heatmaps[side] } else { Texture {} }
-        matrix_view(mut v,a,k,side,c.peaks[i],f,w,texture)
+        matrix_view(mut v,a,k,side,c.peaks[i],f,w,s.texture(side,i))
     }
     else { no_data(mut v,k,"missing",k.t("Focused satellite absent. Select a scan below.","本次搜索未包含选中卫星，请选择下方记录。")) }
     line(mut v,k,"log-header")

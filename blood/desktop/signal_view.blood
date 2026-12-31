@@ -98,8 +98,8 @@ pub fn signal_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side:
                 let f = (i.to_f64()-center)*step/1000.0
                 if i == bin { ax.marker(mut v,f,k.faint) }
                 if i == at { ax.marker(mut v,f,k.text.with_alpha(0.75)) }
-                if p.a == .Some(i) { ax.marker(mut v,f,k.sky,1.6) }
-                if p.b == .Some(i) { ax.marker(mut v,f,k.amber,1.6) }
+                if p.fft_matches(n) && p.a == .Some(i) { ax.marker(mut v,f,k.sky,1.6) }
+                if p.fft_matches(n) && p.b == .Some(i) { ax.marker(mut v,f,k.amber,1.6) }
                 if held { maxima.add(ax.x(f),ax.y(peaks[i])) }
                 spectrum.add(ax.x(f),ax.y(e.spectrum[i]))
             }
@@ -110,7 +110,7 @@ pub fn signal_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side:
     }
     if p.waterfall { waterfall_view(mut v,s,k,side,w,unit) }
     if n > 0 {
-        anchors(mut v,k,a,side,rate,.Power)
+        anchors(mut v,k,a,side,rate)
         pair(mut v,k,k.t("Frequency spacing","频率间隔"),"${fmt(rate/n.to_f64(),3)} Hz")
     }
     if e.rms_dbfs is .Some(rms) { pair(mut v,k,k.t("Input RMS","输入均方根"),"${fmt(rms,3)} dBFS") }
@@ -199,17 +199,17 @@ pub fn tracking_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, sid
     let e = a.current
     let p = a.location.panes.at(side)
     let prn = focused(e,p)
-    let metric = if p.metric is .Frequency | .Phase | .Error | .Code | .Lock | .Range | .Profile { p.metric } else { Chart.Strength }
+    let metric = p.chart()
     metric_bar(mut v,k,p,side,[.Strength,.Frequency,.Error,.Phase,.Code,.Lock,.Profile],metric,w<590.0)
     let short = metric == .Profile && v.height() < 730.0
     if !short { legend(mut v,k,e,p,run.config.family,side,w) }
     if metric != .Profile {
         if p.single {
             for m in [Chart.Strength,.Frequency,.Lock,.Error] { traces(mut v,k,a,run,side,m,w,111.0) }
-            if metric is .Phase | .Code | .Range { traces(mut v,k,a,run,side,metric,w,111.0) }
+            if metric is .Phase | .Code { traces(mut v,k,a,run,side,metric,w,111.0) }
             nav_band(mut v,k,a,side,prn,w)
         } else { traces(mut v,k,a,run,side,metric,w,213.0) }
-        anchors(mut v,k,a,side,s.rate(),metric)
+        anchors(mut v,k,a,side,s.rate())
     } else {
         if e.row(prn) is .Some(j) { profiles(mut v,k,a,run,e.rows[j],side,w) }
         if short { legend(mut v,k,e,p,run.config.family,side,w) }
@@ -241,11 +241,11 @@ pub fn observations_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run,
     let a = s.analysis
     let e = a.current
     let p = a.location.panes.at(side)
-    let metric = if p.metric is .Range | .Residual | .Sigma | .Frequency { p.metric } else { Chart.Residual }
+    let metric = p.chart()
     metric_bar(mut v,k,p,side,[.Residual,.Range,.Sigma,.Frequency],metric)
     legend(mut v,k,e,p,run.config.family,side,w)
     traces(mut v,k,a,run,side,metric,w,173.0)
-    anchors(mut v,k,a,side,s.rate(),metric)
+    anchors(mut v,k,a,side,s.rate())
     satellites(mut v,k,a,run.config.family,side,w)
     let prn = focused(e,p)
     if e.row(prn) is .Some(j) {
