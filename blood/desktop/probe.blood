@@ -264,6 +264,48 @@ priv fn probe_keys(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
     r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
 }
 
+priv fn probe_calendar(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let before = s.analysis.location
+    let old = std.mem.replace(mut s.draft,Draft.new(desktop_defaults(.L1Ca)))
+    s.apply(.Draft)?
+    let settings = main_view().child("middle").child("draft").child("settings")
+    let fields = settings.child("group-L1Ca-定位")
+    let date = fields.child("recording_date").child("editor")
+    let modal = ui.Id.root().child("root").child("modal").child("dialog")
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+    hit_control(mut r,mut s,settings.child("sections"),"定位")?
+    hit_control(mut r,mut s,fields.child("week-mode"),"录制日期")?
+    s.apply(.Set("recording_date","2024-01-31"))?
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+    hit_control(mut r,mut s,date,"calendar")?
+    check_focus(mut r,.Main,s.calendar.day_id(modal),"Recording day focus")?
+    hit_control(mut r,mut s,modal.child("month"),"month-1")?
+    if s.panel != .Calendar || std.time.format_date(std.time.civil_from_days(s.calendar.day)) != "2024-02-29" {
+        fail .Archive("Calendar did not clamp to leap day")
+    }
+    keypress(mut r,mut s,ui.engine.HOST_KEY_ESCAPE.to_i64())?
+    if s.panel != .Closed || s.draft.read("recording_date") != "2024-01-31" { fail .Archive("Closing the calendar changed a date") }
+    check_focus(mut r,.Main,date.child("calendar"),"Return focus to calendar button")?
+    s.apply(.Set("recording_date","2026-07-01"))?
+    hit_control(mut r,mut s,date,"calendar")?
+    keypress(mut r,mut s,ui.engine.HOST_KEY_DOWN.to_i64())?
+    let next = Calendar { day: s.calendar.day+7 }
+    check_focus(mut r,.Main,next.day_id(modal),"Calendar week navigation")?
+    keypress(mut r,mut s,ui.engine.HOST_KEY_ENTER.to_i64())?
+    if s.panel != .Closed || s.draft.read("recording_date") != "2026-07-08" || s.draft.config()?.reference() != .Some(2426) {
+        fail .Archive("Chosen date did not supply the same reference week as typed input")
+    }
+    hit_control(mut r,mut s,date,"calendar")?
+    let point = presented(mut r,Calendar { day: next.day-7 }.day_id(modal),"July 1")?
+    click(mut r,mut s,(point.x+point.w*0.5).to_i64(),(point.y+point.h*0.5).to_i64())?
+    if s.draft.config()?.reference() != .Some(2425) || s.analysis.location != before || s.panel != .Closed {
+        fail .Archive("Recording date selection changed the replay")
+    }
+    s.draft = move old; s.editing = false
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+}
+
 priv fn probe_settings_keys(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
     needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
     let win = r.window_handle(.Preferences)
@@ -1491,6 +1533,7 @@ pub fn probe(mut s: Desk, args: [str])
     for _ in 0..3u64 { turn(mut runner,mut s)? }
     probe_hints(mut runner,mut s)?
     probe_keys(mut runner,mut s)?
+    probe_calendar(mut runner,mut s)?
     probe_docks(mut runner,mut s)?
     probe_menus(mut runner,mut s)?
     probe_panes(mut runner,mut s)?

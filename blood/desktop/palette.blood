@@ -235,7 +235,9 @@ pub fn panel_focus(mut cmds: ui.Cmds<Msg>, before: Panel, mut s: Desk) {
     }
     if before == next { return }
     let dialog = root.child("modal").child("dialog")
-    if next == .Commands { cmds.focus(dialog.child("command")) }
+    if next == .Calendar { cmds.focus(s.calendar.day_id(dialog)) }
+    else if before == .Calendar && next == .Closed { cmds.focus(s.calendar.origin) }
+    else if next == .Commands { cmds.focus(dialog.child("command")) }
     else if next == .Manage {
         if s.change is .Some(c) && c.action == .Rename { cmds.focus(dialog.child("rename")) }
         else { cmds.focus(dialog.child("options").child("cancel")) }

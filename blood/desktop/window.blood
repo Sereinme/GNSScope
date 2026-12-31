@@ -110,6 +110,12 @@ priv fn render(mut s: Desk, args: [str]) needs { ui.WindowHost, std.sys.Fs, std.
                     if s.index(s.selected) is .Some(i) { s.draft = Draft.new(s.runs[i].config) }
                     s.draft.section = .Position; s.editing = true
                 },
+                "calendar" => {
+                    if args[3] != "0" { fail .Invalid("Open the recording calendar on a new draft") }
+                    s.draft.section = .Position; s.draft.mode = .Date
+                    s.draft.edit("recording_date","2026-07-01")
+                    s.calendar = Calendar.start(s.draft,0,ui.Id.none()); s.panel = .Calendar
+                },
                 "spectrum" => s.navigate(0,.Signal)?,
                 "waterfall" => {
                     s.navigate(0,.Signal)?

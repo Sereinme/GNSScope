@@ -75,7 +75,7 @@ priv fn switches(mut v: ui.View<Msg>, k: Ink, field: Field, items: [str]) {
 
 priv fn edit_field(mut v: ui.View<Msg>, k: Ink, field: Field, width: f32, d: Draft) {
     let title = k.t(field.en,field.zh)
-    let full = field.kind is .Path | .Signal | .Policy | .Format || width < 540.0
+    let full = field.kind is .Path | .Signal | .Policy | .Format || width < 540.0 || field.id == "recording_date"
     let row_style = ui.Box { h: fixed(36.0), gap: 10.0, align: .Center }
     if field.kind == .Switch {
         v.row(field.id,row_style) { mut v =>
@@ -98,6 +98,10 @@ priv fn edit_field(mut v: ui.View<Msg>, k: Ink, field: Field, width: f32, d: Dra
                 _ => {
                     let spec = field_style(mut v,k)
                     v.field("input",title,field.value,spec) { move value => .Set(field.id.clone(),move value) }
+                    if field.id == "recording_date" {
+                        let id = v.scope_id().child("calendar")
+                        button(mut v,k,"calendar",k.t("Calendar…","选择日期…"),.Calendar(.Open(id)),.Normal,fixed(96.0),30.0)
+                    }
                     if field.kind == .Path {
                         if field.id == "file" { button(mut v,k,"paste",k.t("Paste file","粘贴文件"),.PasteFiles,.Normal,fixed(78.0),30.0) }
                         button(mut v,k,"choose",k.t("Browse…","浏览…"),.Pick(field.id.clone()),.Normal,fixed(86.0),30.0)

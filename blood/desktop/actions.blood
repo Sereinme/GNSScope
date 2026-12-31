@@ -1,7 +1,7 @@
 namespace gnsscope
 
 pub enum Msg {
-    Traverse(KeyStep),
+    Traverse(KeyStep), Calendar(CalendarAction),
     Pulse, Quit, ConfirmExit, New, Resume(u64), Draft, Pick(str), Set(str,str), Family(radio.Family),
     Section(Section), Reset, Clear, Submit, Copy(i64), Again(i64), Select(i64), Move(i64,i64),
     Pause, Cancel(i64), Confirm, Left, Right, Focus, Settings, Language, Theme(Option<bool>), Accent(u64), Classic, Inspect(bool), Fold(Detail,bool),
@@ -236,7 +236,7 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
     if msg is .Page(_,_) | .Back | .Forward | .Reading(_,_,_) | .ShowPdop | .Events | .OpenLog | .LogMatch(_,_) | .Split | .LoadLayout(_) |
         .Review(_) | .ReviewAt(_,_) | .NextEvent(_) | .Locate(_,_) | .New | .Draft | .Copy(_) | .Side(_) | .CloseSide(_) { s.analysis.expanded = false }
     if !(msg is .Pulse | .Grid(_,.Move(_)) | .Grid(_,.Up(_))) { s.analysis.grid_drag = .None }
-    if s.input.launch.is_some() && msg is .Set(_,_) | .Week(_) | .Reset | .Family(_) | .Clear | .Pick(_) { s.input.clear() }
+    if s.input.launch.is_some() && msg is .Set(_,_) | .Week(_) | .Calendar(_) | .Reset | .Family(_) | .Clear | .Pick(_) { s.input.clear() }
     if s.input.launch.is_some() && msg is .Show(_) | .Settings | .Page(_,_) | .Draft | .Record(_) | .Example(_) { s.input.clear() }
     match move msg {
         .Traverse(_) => (),
@@ -263,6 +263,7 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
             if id == "file" { s.draft.detect_band = !s.draft.preset; s.refresh_input() } else { s.draft.check() }
         },
         .Week(mode) => { s.draft.mode = mode; s.draft.modified = true; s.draft.check() },
+        .Calendar(action) => s.calendar_action(action),
         .Section(section) => if s.editing { s.draft.section = section } else { s.saved.section = section },
         .Family(family) => s.draft.change_family(family),
         .Reset => if s.draft.example is .Some(example) {

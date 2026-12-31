@@ -3,7 +3,7 @@ namespace gnsscope
 // A selected option supplies a single Tab stop. Arrow navigation moves
 // focus within that group without selecting a page or changing a setting.
 @derive(Copy, Eq)
-pub enum KeyMove { Next, Previous, First, Last, Tab, BackTab }
+pub enum KeyMove { Next, Previous, First, Last, Tab, BackTab, Above(u64), Below(u64) }
 
 @derive(Copy, Eq)
 pub struct KeyStep {
@@ -15,10 +15,12 @@ pub fn traversal(mut v: ui.View<Msg>, window: Window) {
     v.key(.Tab,ui.Mods { shift: true },.Traverse(KeyStep { window, direction: .BackTab }))
 }
 
-pub fn option_keys(mut v: ui.View<Msg>, selected: bool, move action: Msg, window: Window = .Main, parent: ui.Id = ui.Id.none()) {
+pub fn option_keys(mut v: ui.View<Msg>, selected: bool, move action: Msg, window: Window = .Main, parent: ui.Id = ui.Id.none(), columns: u64 = 1) {
     let group = if parent.is_none() { v.scope_id() } else { parent }
     v.describe_radio(selected)
-    for (key,direction) in [(ui.KeyIn.Home,KeyMove.First),(.End,.Last),(.Left,.Previous),(.Right,.Next),(.Up,.Previous),(.Down,.Next)] {
+    let up: KeyMove = if columns == 1 { .Previous } else { .Above(columns) }
+    let down: KeyMove = if columns == 1 { .Next } else { .Below(columns) }
+    for (key,direction) in [(ui.KeyIn.Home,KeyMove.First),(.End,.Last),(.Left,.Previous),(.Right,.Next),(.Up,up),(.Down,down)] {
         v.on_key(key,ui.Mods {},.Traverse(KeyStep { window, group, direction, selected }))
     }
     // The workbench has Space and Enter shortcuts for playback and markers.
@@ -56,6 +58,8 @@ priv fn next_stop(stops: [Stop], focused: ui.Id, step: KeyStep) -> ui.Id {
     if n == 0 || (!tab && active.is_none()) { return ui.Id.none() }
     let at = match step.direction {
         .First => 0u64, .Last => n-1,
+        .Above(cols) => (active ?? 0)-std.num.min(active ?? 0,cols),
+        .Below(cols) => std.num.min(n-1,(active ?? 0)+std.num.min(n,cols)),
         .Next | .Tab => ((active ?? (n-1))+1)%n,
         .Previous | .BackTab => ((active ?? 0)+n-1)%n,
     }

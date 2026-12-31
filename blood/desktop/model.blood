@@ -130,7 +130,7 @@ pub fn Location.check_index(mut l: Location, marks: [library.Mark]) {
 }
 
 @derive(Copy, Eq)
-pub enum Panel { Closed, Commands, Export, Figure, Record, Presets, Manage, Settings, ConfirmCancel, ClearDraft, Library, Projects, Config, Compare, Controls, Axis, Notes, History, Examples, Exit, Delete, Context }
+pub enum Panel { Closed, Commands, Export, Figure, Record, Presets, Manage, Settings, ConfirmCancel, ClearDraft, Library, Projects, Config, Compare, Controls, Axis, Notes, History, Examples, Exit, Delete, Context, Calendar }
 
 @derive(Copy, Eq)
 pub enum Filter { All, Complete, Active, Failed, Hidden }
@@ -281,6 +281,7 @@ pub struct Desk {
     menu: Option<ContextMenu> = .None,
     hint: Hint = Hint {},
     key_steps: Vec<KeyStep> = [],
+    calendar: Calendar = Calendar {},
     panel: Panel = .Closed, settings: bool = false, focus: bool = false, config_open: bool = false,
     theme_due: u64 = 0, theme_unknown: bool = false,
     folds: [Option<bool>; 7] = [.None; 7],
