@@ -1,0 +1,71 @@
+namespace receiver
+
+// NH20 is modulated by independent D1 symbols. L1CO is a continuous
+// unmodulated pilot. Only a confirmed L1CO phase resolves carrier polarity.
+pub struct Secondary {
+    priv signs: Vec<i8> = [], priv overlay: Vec<i8> = [], priv next: Option<u64> = .None,
+    polarity: i8 = 0, priv errors: u64 = 0,
+}
+
+priv fn Secondary.score(s: Secondary, start: u64, pilot: bool) -> (i64,i8) {
+    let score = 0i64
+    if pilot {
+        for i in 0..s.signs.len() { score += (s.signs[i]*s.overlay[(start+i)%1800]).to_i64() }
+        return (score.abs(),if score > 0 { 1 } else { -1 })
+    }
+    for i in 0..5u64 {
+        let dot = 0i64
+        let begin = (20-start)%20+i*20
+        for k in 0..20u64 { dot += (s.signs[begin+k]*radio.NH20[k]).to_i64() }
+        score += dot.abs()
+    }
+    (score,0)
+}
+
+pub fn Secondary.observe(mut s: Secondary, key: radio.Key, sign: i8) -> Option<u64> {
+    let pilot = key.part == .Cp
+    let length = if pilot { 1800u64 } else { 20u64 }
+    let window = if pilot { 128u64 } else { 120u64 }
+    if pilot && s.overlay.is_empty() { s.overlay = radio.overlay(key.prn) }
+    let phase = s.next
+    if pilot && phase is .Some(i) {
+        if sign == s.overlay[i]*s.polarity { s.errors = 0 } else { s.errors += 1 }
+        if s.errors >= 4 { s = Secondary {}; return .None }
+    }
+    s.signs.push(sign)
+    if s.signs.len() == window {
+        let best = 0i64
+        let second = 0i64
+        for start in 0..length {
+            let (score,polarity) = s.score(start,pilot)
+            if score > best {
+                second = best
+                best = score
+                phase = .Some((start+window-1)%length)
+                s.polarity = polarity
+            } else { second = std.num.max(second,score) }
+        }
+        if best < (if pilot { 108i64 } else { 84i64 }) || best-second < 16 { phase = .None; s.polarity = 0 }
+        s.signs.clear()
+        s.errors = 0
+    }
+    s.next = .None
+    if phase is .Some(i) { s.next = .Some((i+1)%length) }
+    phase
+}
+
+test "D1 and L1CO resolve phase only with distinct evidence and survive wraps" {
+    let overlay = radio.overlay(28)
+    for part in [radio.Part.D1,radio.Part.Cp] {
+        let key = radio.Key { part, prn: 28 }
+        let sync = Secondary {}
+        for _ in 0..480u64 { assert sync.observe(key,1).is_none() }
+        sync = Secondary {}
+        for j in 0..2100u64 {
+            let k = j+13
+            let value = if part == .Cp { -overlay[k%1800] } else if k%40 >= 20 { -radio.NH20[k%20] } else { radio.NH20[k%20] }
+            let ix = sync.observe(key,value)
+            if j >= 127 { assert ix == .Some(k%(if part == .Cp { 1800u64 } else { 20u64 })) }
+        }
+    }
+}

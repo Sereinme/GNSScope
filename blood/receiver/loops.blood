@@ -74,6 +74,7 @@ pub struct Loop {
     hz_sum: f64 = 0.0, hz_count: u64 = 0,
     tdm: Tdm = Tdm {},
     fifth: Option<Fifth> = .None,
+    secondary: Secondary = Secondary {}, edge: Edge = Edge {},
 }
 
 pub fn Loop.new(peak: radio.Peak, c: Config, samples: [radio.IQ]) -> Loop {
@@ -81,6 +82,7 @@ pub fn Loop.new(peak: radio.Peak, c: Config, samples: [radio.IQ]) -> Loop {
     let n = replica.n
     let hz = peak.frequency
     let lag = peak.recovered_lag ?? peak.lag
+    if c.component_bank() { lag += c.search_samples() }
     let phase = 0.0f64
     let secs = n.to_f64()/c.rate.to_f64()
     let scale = (hz+c.intermediate)/c.rate.to_f64()
@@ -129,6 +131,7 @@ pub fn Loop.doppler(mut l: Loop, mean: bool) -> f64 {
     let result = if mean && l.hz_count > 0 { l.hz_sum/l.hz_count.to_f64() } else { l.hz }
     l.hz_count = 0
     l.hz_sum = 0.0
+    if mean && l.reading is .Some(r) && r.edge.is_some() { return r.mean_hz ?? r.hz }
     result
 }
 
@@ -181,13 +184,14 @@ pub fn Loop.step(mut l: Loop, c: Config, data: [radio.IQ], capture: bool) -> f64
     let good = if ca {
         l.count+1 >= c.cn0_window && cn0 >= c.min_cn0 && lock >= c.min_lock
     } else {
-        strength >= c.min_power && cn0 >= c.tracking_cn0 && lock >= c.min_lock.max(0.55) &&
-        split.abs() < 0.48/seconds
+        strength >= c.min_power && cn0 >= c.tracking_cn0 && lock > 0.55 &&
+        (initial || (radio.TAU*pll).cos() >= c.min_lock) && split.abs() < 0.48/seconds
     }
     let slope = if boc { chip/3.0 } else { chip }
-    let scale = (slope-tap.to_f64()).max(0.25*chip)
-    let drift = -0.5*n.to_f64()*l.hz/c.family.rf()
-    let delay = (scale*(late-early)/(late+early).max(1e-12)-drift).clamp(-chip/2.0,chip/2.0)
+    let scale = if ca { (slope-tap.to_f64()).max(0.25*chip) } else { slope-tap.to_f64() }
+    let drift = if ca { -0.5*n.to_f64()*l.hz/c.family.rf() } else { 0.0f64 }
+    let bound = if ca { chip/2.0 } else { 1.0f64 }
+    let delay = (scale*(late-early)/(late+early).max(if ca { 1e-12 } else { a.energy.max(1.0).sqrt() })-drift).clamp(-bound,bound)
     let error = start.to_f64()-l.next+delay
     let origin = l.next
     let adjust = 0.0f64
@@ -214,9 +218,21 @@ pub fn Loop.step(mut l: Loop, c: Config, data: [radio.IQ], capture: bool) -> f64
     l.phase = cycles+adjust+(c.intermediate+l.hz)*advance/rate
     l.hz_sum += l.hz
     l.hz_count += 1
-    l.reading = .Some(Reading { origin, end: start+n, hz: l.hz, phase: cycles-c.intermediate*origin/rate,
+    let r = Reading { origin, end: start+n, hz: l.hz, phase: cycles-c.intermediate*origin/rate,
         cn0, lock, power: strength, error: error/chip, pll, code: origin.rem_euclid(n.to_f64())/chip,
-        early: a.early, prompt: p, late: a.late })
+        early: a.early, prompt: p, late: a.late, shift }
+    let sign: i8 = if p.i < 0.0 { -1 } else { 1 }
+    if !ca {
+        if l.state == .Locked { l.edge.update(c,n,l.count,mut r) }
+        let key = l.replica.key
+        if key.part == .D1 || key.part == .Cp {
+            if l.state == .Locked || (l.state == .Weak && key.part == .D1) {
+                r.secondary = l.secondary.observe(key,if l.state == .Locked { sign } else { 0 })
+                r.polarity = l.secondary.polarity
+            } else { l.secondary = Secondary {} }
+        }
+    }
+    l.reading = .Some(r)
     if capture && c.profile && (l.state == .Locked || l.state == .Weak) {
         l.profile = l.replica.profile(data,phase,freq,shift,c.profile_radius,c.profile_step)
     }

@@ -4,6 +4,7 @@ namespace navigation
 pub struct Observation {
     prn: u64, tx: f64, range: f64, cn0: f64, doppler: f64, sat: Satellite,
     velocity: Point, drift: f64, segment: u64, carrier: f64, iono: Option<Iono> = .None,
+    jitter: f64 = 0.0,
 }
 
 pub fn observation(e: Orbit, tx: f64, rx: f64, cn0: f64, doppler: f64,
@@ -12,7 +13,8 @@ pub fn observation(e: Orbit, tx: f64, rx: f64, cn0: f64, doppler: f64,
     for _ in 0..3u64 { time = tx-e.at(time).clock }
     let sat = e.at(time)
     let travel = wrap_week(rx-tx)
-    if !(travel > 0.025 && travel < 0.15 && sat.clock.abs() <= 0.01 && sat.position.norm().is_finite()) { return .None }
+    let valid = if e.bds { travel >= 0.035 && travel < 0.165 } else { travel > 0.025 && travel < 0.15 }
+    if !valid || !(sat.clock.abs() <= 0.01 && sat.position.norm().is_finite()) { return .None }
     let a = e.at(time-0.5)
     let b = e.at(time+0.5)
     .Some(Observation { prn: e.prn, tx: time, range: travel*C, cn0, doppler, sat,
@@ -46,6 +48,10 @@ pub struct Fit { fix: Fix, diagnostics: Vec<Diagnostic> }
 @inline priv fn square(x: f64) -> f64 { x*x }
 
 pub fn sigma(m: Model, cn0: f64, el: f64, iono: bool) -> f64 {
+    measurement_sigma(m,cn0,el,iono,0.0)
+}
+
+priv fn measurement_sigma(m: Model, cn0: f64, el: f64, iono: bool, jitter: f64) -> f64 {
     let loss = 10.0f64.pow((45.0-cn0)*0.1)
     let hz = 10.0f64.pow(cn0*0.1)
     let slant = 1.0/el.sin().max(0.1)
@@ -59,10 +65,14 @@ pub fn sigma(m: Model, cn0: f64, el: f64, iono: bool) -> f64 {
         let shell = (if iono { 1.5f64 } else { 3.0f64 })*square(77.0f64/60.0)/(1.0-square(6371.0/6721.0*el.cos())).sqrt()
         return (2.25+thermal+scatter+shell*shell+slant*slant).sqrt().clamp(0.5,50.0)
     }
-    let thermal = chip*(2.0/hz*(1.0+100.0/hz)).sqrt()
-    let scatter = 0.3*loss.sqrt()*slant.min(4.0)
+    let component = m.family == .L1C || m.family == .B1I
+    let width = if m.family == .B1I { chip*0.5 } else { chip }
+    let dwell: f64 = match m.family { .B1I => 0.001, .L1C => 0.01, _ => 0.02 }
+    let slope = if component { 2.0*m.spacing.clamp(0.05,2.0) } else { 1.0f64 }
+    let thermal = (width*(2.0/hz*(1.0+2.0/(dwell*hz))).sqrt()/slope).clamp(0.5,50.0)
+    let scatter = (0.3*loss.sqrt()*slant.min(4.0)).max(jitter.abs()*width)
     let elevation = slant*slant*(if iono { 1.0f64 } else { 10.0f64 })
-    (9.0*loss+square(thermal)+square(scatter)+elevation).sqrt().clamp(0.5,50.0)
+    ((9.0*loss).clamp(0.25,2500.0)+square(thermal)+square(scatter)+elevation).sqrt().clamp(0.5,50.0)
 }
 
 priv struct Projection { d: Point, info: Diagnostic, rate: f64 }
@@ -80,7 +90,7 @@ priv fn project(m: Model, o: Observation, rx: Point, bias: f64, g: Geodetic, sur
     let trop = if surface && m.troposphere { troposphere(g.height,el) } else { 0.0 }
     let ion = 0.0f64
     if surface && o.iono is .Some(i) { ion = i.delay(m.family,g,az,el.max(0.0),m.time) }
-    let stddev = sigma(m,o.cn0,el,o.iono.is_some())
+    let stddev = measurement_sigma(m,o.cn0,el,o.iono.is_some(),o.jitter)
     let residual = (o.range+C*o.sat.clock)-(distance+bias+trop+ion)
     let rate = -o.doppler*C/m.family.rf()+C*o.drift+d.dot(o.velocity.rotate(theta))
     Projection { d, rate, info: Diagnostic { prn: o.prn, az, el, residual, sigma: stddev, ionosphere: ion, troposphere: trop } }
@@ -151,7 +161,7 @@ priv fn iterate(m: Model, obs: [Observation], seed: Point, mask: u64) -> Option<
 
 priv fn acceptable(m: Model, f: Fit) -> bool {
     let p = f.fix
-    let modern = m.family == .L2C || m.family == .L5
+    let modern = m.family != .L1Ca
     if !(p.llh.height >= -1000.0 && p.llh.height <= 20000.0 && p.bias.abs() <= 0.05 && p.dop.gdop <= 30.0) { return false }
     if modern && (p.dop.gdop > 15.0 || p.rms > 30.0) { return false }
     for d in f.diagnostics {

@@ -43,6 +43,9 @@ CASES = {
     'cttc': Case('L1CA', f'{CTTC}/{CTTC}.dat', 4000000, '1,11,17,20,32',
                  '--layout iq16 --position 41.2747,1.9875,60 --week 1734 --interval-ms 100 --budget 5'),
     's4': Case('L2C', 'labsat4/File_L2C.dat', 10230000, L2),
+    'sjtu': Case('B1I', 'b1i/sjtu/b1i.iq', 6250000, '1,2,3,4,5,6,7,8,9,13'),
+    'finland': Case('B1I', 'b1i/finland/b1i.iq', 6500000, '7,9,10,11,13,14', '--width 6000'),
+    'rollover': Case('B1I', 'b1i/rollover/b1i.iq', 5000000, '6,7,8,9,10,11,13,14', '--if -170375'),
     **{f'texcup{n}': Case('L2C', f'l2c/texcup/rx{n}/l2c.dat', 10230000, '1,4,7,8,9,17,30') for n in (0, 1)},
     **{f'l5-{policy}': Case('L5', 'labsat4/File_L5.dat', 30690000, L5, f'--policy {policy}')
        for policy in ('strict', 'research', 'l1_reference')},
@@ -188,6 +191,43 @@ def l5_truth(case, epochs, frames):
     return dict(**report, max_position_m=max(pos), max_velocity_mps=max(vel), max_clock_ns=max(clock))
 
 
+def b1i(name, case, epochs, frames, fixes):
+    base = (DATA / case.path).parent / 'results'
+    ref = list(table(base / 'epochs.csv'))
+    previous = list(table(base / 'frames.csv'))
+    require(len(ref) == len(epochs) and len(previous) == len(frames), 'B1I coverage')
+    position, edge, clocks = [], [], []
+    for e, r in zip(epochs, ref):
+        require((e['sample'], e['ranges'], (e['fix'] or {}).get('count', 0)) ==
+                (int(r['sample']), int(r['available']), int(r['used'])), 'B1I availability')
+        if e['fix']:
+            require(e['system']['week'] == int(r['bdt_week']), 'B1I week')
+            clocks.append(abs(e['system']['tow'] - float(r['bdt_sow']))*1e9)
+            position.append(math.dist(xyz(e['fix']['ecef']), xyz(r, suffix='_m')))
+    for f, r in zip(frames, previous):
+        m = f['message']
+        require((f['key']['prn'], m['id'], m['page'], m['corrected'], round(m['anchor']['tow']*1000)) ==
+                (int(r['satellite'][1:]), int(r['id']), int(r['page'] or 0), int(r['corrected']), int(r['bdt_start_ms'])), 'B1I subframe')
+        edge.append(abs(f['origin']-float(r['start_sample'])))
+        require(abs(f['end']-int(r['decision_sample_exclusive'])) <= 1, 'B1I decision sample')
+    require(max(edge) < 1 and max(position) < 1 and max(clocks) < 5, 'B1I baseline comparison')
+    report = dict(max_baseline_m=max(position), max_start_samples=max(edge), max_clock_difference_ns=max(clocks))
+    if name == 'rollover':
+        require(Counter(e['system']['week'] for e in fixes) == {608: 58, 609: 8}, 'BDT cutover')
+        require(sum(f['message']['corrected'] for f in frames) == 8, 'BCH corrections')
+        rejected = {8: 'Unhealthy', 10: 'NoAccuracy', 13: 'TimeMismatch'}
+        for e in fixes:
+            for r in e['rows']:
+                if r['prn'] in rejected:
+                    require(r['range'] is None and r['status'] == rejected[r['prn']], 'B1I negative control')
+        lon = math.radians(130)
+        target = [6378137*math.cos(lon), 6378137*math.sin(lon), 0]
+        report['max_position_m'] = max(math.dist(xyz(e['fix']['ecef']), target) for e in fixes)
+        report['max_speed_mps'] = max(math.hypot(*xyz(e['fix']['velocity']['ecef'])) for e in fixes)
+        require(report['max_position_m'] < 1.1 and report['max_speed_mps'] < 0.1, 'B1I truth bounds')
+    return report
+
+
 def verify(name, case, epochs):
     frames = [f for e in epochs for f in e['frames']]
     fixes = [e for e in epochs if e['fix']]
@@ -203,6 +243,8 @@ def verify(name, case, epochs):
         result.update(s4(epochs, frames))
     elif name.startswith('texcup'):
         result.update(texcup(case, fixes))
+    elif case.family == 'B1I':
+        result.update(b1i(name, case, epochs, frames, fixes))
     elif 'labsat4/File_L5' in case.path:
         policy = {'strict': 'Strict', 'research': 'Research', 'l1_reference': 'L1Reference'}[name[3:]]
         strict = policy == 'Strict'

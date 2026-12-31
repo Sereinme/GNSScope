@@ -35,14 +35,18 @@ pub fn defaults(f: radio.Family) -> Config {
         confirm: 4, threshold: 16.0, dll: 0.18, pll: 0.6, mean_doppler: false }
     match f {
         .L1Ca => Config { interval_ms: 1000, budget: 4, raim: false },
-        .L1C => Config { step_hz: 50.0, dwell_ms: 20, spacing: 0.10, ..base },
-        .B1I => Config { step_hz: 500.0, dwell_ms: 2, spacing: 0.25, ..base },
+        .L1C => Config { step_hz: 50.0, dwell_ms: 20, spacing: 0.10, hatch: true, mean_doppler: true,
+            cold_ms: 200, max_velocity_residual: 2.0, ..base },
+        .B1I => Config { step_hz: 500.0, dwell_ms: 2, spacing: 0.25, hatch: true, mean_doppler: true,
+            budget: 63, cold_ms: 200, max_velocity_residual: 2.0, ..base },
         .L2C => Config { step_hz: 25.0, dwell_ms: 40, threshold: 15.0, dll: 0.09, pll: 0.52,
             spacing: 0.05, cold_ms: 11520, retry_ms: 320, confirm: 3, loss: 1, min_lock: 0.6, cn0_window: 1, alpha: 0.06, chunk_ms: 80, ..base },
         .L5 => Config { rate: 30690000, step_hz: 500.0, dwell_ms: 12, threshold: 3.4, dll: 0.32, pll: 0.32,
             spacing: 1.0/3.0, cold_ms: 5000, retry_ms: 1000, confirm: 5, min_lock: 0.3, cn0_window: 1, profile_step: 1.0/3.0, chunk_ms: 80, ..base },
     }
 }
+
+pub fn Config.component_bank(c: Config) -> bool { c.family == .B1I || c.family == .L1C }
 
 pub fn Config.validation(c: Config) -> str {
     if c.file.is_empty() { return "Select a recording" }

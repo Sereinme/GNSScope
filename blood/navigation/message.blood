@@ -8,7 +8,8 @@ pub fn Bits.u(b: Bits, first: u64, width: u64) -> u64 {
     let value = 0u64
     let j = first-b.base
     for _ in 0..width {
-        if b.bds && j%30 == 22 { j += 8 }
+        if b.bds && j == 26 { j = 30 }
+        if b.bds && j >= 30 && j%30 == 22 { j += 8 }
         value = (value<<1) | b.raw[j].to_u64()
         j += 1
     }
@@ -41,6 +42,7 @@ pub struct Anchor { index: u64, tow: f64 }
 @derive(Copy, Eq, std.Json)
 pub struct Message {
     id: u64, page: u64 = 0, anchor: Anchor, corrected: u64 = 0,
+    inverted: bool = false, ura: Option<u64> = .None,
     week: Option<i64> = .None, healthy: Option<bool> = .None, l1_healthy: Option<bool> = .None,
 }
 
@@ -52,6 +54,7 @@ pub struct Broadcast {
     week: Option<i64> = .None, healthy: Option<bool> = .None, l1_healthy: Option<bool> = .None,
     bias_data: Option<f64> = .None, bias_pilot: Option<f64> = .None,
     qualified_clock: bool = false, rejected: u64 = 0,
+    ura: Option<u64> = .None, bad_time: bool = false,
 }
 
 pub fn Broadcast.accept(mut b: Broadcast, m: Message, step: f64) {
@@ -65,6 +68,7 @@ pub fn Broadcast.accept(mut b: Broadcast, m: Message, step: f64) {
     if m.week.is_some() { b.week = m.week }
     if m.healthy.is_some() { b.healthy = m.healthy }
     if m.l1_healthy.is_some() { b.l1_healthy = m.l1_healthy }
+    if m.ura.is_some() { b.ura = m.ura }
 }
 
 pub fn Broadcast.transmit(b: Broadcast, index: u64, step: f64, delta: f64, max_age: f64) -> Option<f64> {

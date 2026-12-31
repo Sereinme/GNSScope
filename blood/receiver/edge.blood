@@ -1,0 +1,40 @@
+namespace receiver
+
+@derive(Copy)
+priv struct Phase { at: f64, cycles: f64 }
+
+// A bounded ring of measured carrier phases supports an output-interval
+// Doppler estimate without averaging loop commands across reacquisitions.
+pub struct Edge {
+    priv phase: Vec<Phase> = [], priv head: u64 = 0, priv size: u64 = 0,
+    priv count: u64 = 0, priv offset: f64 = 0.0, priv jitter: f64 = 0.0, priv power: f64 = 0.0,
+}
+
+pub fn Edge.update(mut e: Edge, c: Config, n: u64, periods: u64, mut r: Reading) {
+    if r.shift != 0 { e = Edge {} }
+    let rate = c.rate.to_f64()
+    let edge = r.origin+(if c.family == .L1C { 0.005*r.hz*rate/c.family.rf() } else { 0.0f64 })
+    let residual = edge-periods.to_f64()*n.to_f64()+r.phase*rate/c.family.rf()
+    e.count += 1
+    e.offset += (residual-e.offset)/std.num.min(500u64,e.count).to_f64()
+    e.jitter += (r.error*r.error-e.jitter)/std.num.min(100u64,e.count).to_f64()
+    e.power += (r.power-e.power)*(if e.count == 1 { 1.0f64 } else { c.alpha })/std.num.min(c.cn0_window,e.count).to_f64()
+    r.cn0 = 10.0*((e.power-1.0).max(0.001)*rate/n.to_f64()).log10()
+    r.jitter = (e.jitter/(if c.hatch { std.num.min(e.count,500u64).to_f64() } else { 1.0f64 })).sqrt()
+    r.edge = .Some(if c.hatch { edge+(e.offset-residual) } else { edge })
+    let limit = (c.interval_ms+1)*(c.rate/1000)
+    let cap = limit/n+4
+    let x = Phase { at: r.origin, cycles: r.phase }
+    if e.phase.is_empty() { e.phase = Vec.filled(cap,x) }
+    while e.size > 0 && (e.size == cap || x.at-e.phase[e.head].at > limit.to_f64()) {
+        e.head = (e.head+1)%cap
+        e.size -= 1
+    }
+    e.phase[(e.head+e.size)%cap] = x
+    e.size += 1
+    let old = e.phase[e.head]
+    let span = x.at-old.at
+    if span > 0.020*rate-(if c.interval_ms == 20 { 1.0f64 } else { 0.0f64 }) {
+        r.mean_hz = .Some((x.cycles-old.cycles)*rate/span)
+    }
+}

@@ -31,14 +31,15 @@ priv fn Stream.deadline(s: Stream) -> u64 {
     let due = s.total
     for ch in s.channels { if ch.tracker.is_none() { due = std.num.min(due,ch.due) } }
     let ms = s.config.rate/1000
+    if s.config.component_bank() { return std.num.max(due,s.scan_after)+s.config.window() }
     std.num.max((due+ms-1)/ms*ms,s.scan_after)+s.config.window()
 }
 
-priv fn Stream.search(mut s: Stream, cancel: std.sync.Atomic<bool>) needs { std.tasks.Tasks } {
+priv fn Stream.search(mut s: Stream, end: u64, cancel: std.sync.Atomic<bool>) needs { std.tasks.Tasks } {
     let n = s.config.window()
     if s.input.len() < n { return }
-    let start = s.sample-n
-    s.scan_after = start+s.config.rate/1000
+    let start = end-n
+    s.scan_after = start+(if s.config.component_bank() { 1u64 } else { s.config.rate/1000 })
     let selected: Vec<u64> = []
     let keys: Vec<radio.Key> = []
     let last = 0u64
@@ -57,7 +58,7 @@ priv fn Stream.search(mut s: Stream, cancel: std.sync.Atomic<bool>) needs { std.
         keys.push(ch.key)
     }
     if keys.is_empty() { return }
-    let data = s.input[start-s.base..]
+    let data = s.input[start-s.base..end-s.base]
     let peaks = acquire(s.config,start,data,keys,cancel)
     if s.config.family == .L5 { qualify_l5(s.config,data,mut peaks,cancel) }
     for j in 0..peaks.len() {
@@ -70,6 +71,20 @@ priv fn Stream.search(mut s: Stream, cancel: std.sync.Atomic<bool>) needs { std.
         }
         s.cells += p.grid.len()
         s.scans.push(move p)
+    }
+}
+
+priv fn Stream.track(mut s: Stream, cancel: std.sync.Atomic<bool>) needs { std.tasks.Tasks } {
+    let buf = s.input.view_of()
+    let base = s.base
+    let c = s.config
+    let publish_at = s.next_epoch
+    if c.parallel_tracking && s.channels.len() > 1 {
+        std.tasks.par_for_chunks_mut(mut s.channels,1) { _, mut group =>
+            group[0].advance(c,buf,base,publish_at,cancel)
+        }
+    } else {
+        for channel in mut s.channels { channel.advance(c,buf,base,publish_at,cancel) }
     }
 }
 
@@ -123,18 +138,15 @@ pub fn Stream.advance(mut s: Stream, fd: std.os.Fd, cancel: std.sync.Atomic<bool
     let count = std.num.min(target-s.sample,std.num.min(s.config.chunk_ms*ms,limit))
     read_block(fd,s.config.layout,s.sample,count,mut s.raw,mut s.input)?
     s.sample += count
-    if s.sample == deadline { s.search(cancel) }
     let boundary = s.sample == s.next_epoch
-    let buf = s.input.view_of()
-    let base = s.base
-    let c = s.config
-    let publish_at = s.next_epoch
-    if c.parallel_tracking && s.channels.len() > 1 {
-        std.tasks.par_for_chunks_mut(mut s.channels,1) { _, mut group =>
-            group[0].advance(c,buf,base,publish_at,cancel)
-        }
-    } else {
-        for channel in mut s.channels { channel.advance(c,buf,base,publish_at,cancel) }
+    // A loss can schedule a fresh search inside the current read. Drain all
+    // those decisions in sample order before publishing the epoch.
+    s.track(cancel)
+    while s.deadline() <= s.sample {
+        if cancel.load(.Relaxed) { fail .Cancelled }
+        let at = s.deadline()
+        s.search(at,cancel)
+        s.track(cancel)
     }
     if cancel.load(.Relaxed) { fail .Cancelled }
     let epoch: Option<Epoch> = .None
@@ -142,6 +154,7 @@ pub fn Stream.advance(mut s: Stream, fd: std.os.Fd, cancel: std.sync.Atomic<bool
         s.next_epoch = std.num.min(s.total,s.sample+s.config.interval_ms*ms)
         epoch = .Some(s.publish())
     }
+    let c = s.config
     let next_scan = s.deadline()-c.window()
     let overlap = s.sample-std.num.min(next_scan,s.sample)
     let period = if c.family == .L5 { 20u64 } else { c.family.data(1).ms() }

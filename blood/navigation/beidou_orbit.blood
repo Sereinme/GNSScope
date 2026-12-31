@@ -1,0 +1,68 @@
+namespace navigation
+
+// Positions are zero-based in the deinterleaved 300-bit subframe. Bits.u
+// skips BCH parity on word crossings. D2 signed fields spanning two pages
+// are joined before sign extension and scaling.
+priv fn d1_orbit(p: [Bits]) -> Orbit {
+    let a = p[0]
+    let b = p[1]
+    let c = p[2]
+    Orbit {
+        bds: true, health: a.u(42,1), iodc: a.u(43,5), iode: a.u(287,5), week: a.u(60,13).to_i64(),
+        toc: 8.0*a.u(73,17).to_f64(), toe: 8.0*((b.u(290,2)<<15)|c.u(42,15)).to_f64(),
+        tgd: a.s(98,10,0)*1e-10, tgd2: a.s(108,10,0)*1e-10,
+        af0: a.s(225,24,-33), af1: a.s(257,22,-50), af2: a.s(214,11,-66),
+        dn: PI*b.s(42,16,-43), cuc: b.s(66,18,-31), m0: PI*b.s(92,32,-31),
+        ecc: b.u(132,32).to_f64()/8589934592.0, cus: b.s(180,18,-31),
+        crc: b.s(198,18,-6), crs: b.s(224,18,-6), sqrt_a: b.u(250,32).to_f64()/524288.0,
+        i0: PI*c.s(65,32,-31), cic: c.s(105,18,-31), node_dot: PI*c.s(131,24,-43),
+        cis: c.s(163,18,-31), i_dot: PI*c.s(189,14,-43), node: PI*c.s(211,32,-31), omega: PI*c.s(251,32,-31),
+    }
+}
+
+priv fn fragment(p: [Bits], page: u64, start: u64, high: u64, low: u64) -> u64 {
+    (p[page-1].u(start,high)<<low)|p[page].u(46,low)
+}
+
+priv fn d2_orbit(p: [Bits]) -> Orbit {
+    let a = p[0]
+    Orbit {
+        bds: true, geo: true, health: a.u(46,1), iodc: a.u(47,5), iode: p[3].u(91,5), week: a.u(64,13).to_i64(),
+        toc: 8.0*a.u(77,17).to_f64(), toe: 8.0*p[6].u(80,17).to_f64(),
+        tgd: a.s(102,10,0)*1e-10, tgd2: a.s(120,10,0)*1e-10,
+        af0: p[2].s(100,24,-33), af1: signed(fragment(p,3,132,4,18),22,-50), af2: p[3].s(72,11,-66),
+        dn: PI*p[3].s(96,16,-43), cuc: signed(fragment(p,4,120,14,4),18,-31), m0: PI*p[4].s(50,32,-31),
+        cus: p[4].s(98,18,-31), ecc: fragment(p,5,124,10,22).to_f64()/8589934592.0,
+        sqrt_a: p[5].u(76,32).to_f64()/524288.0, cic: signed(fragment(p,6,124,10,8),18,-31),
+        cis: p[6].s(62,18,-31), i0: PI*signed(fragment(p,7,105,21,11),32,-31),
+        crc: p[7].s(65,18,-6), crs: p[7].s(91,18,-6), node_dot: PI*signed(fragment(p,8,109,19,5),24,-43),
+        node: PI*p[8].s(51,32,-31), omega: PI*signed(fragment(p,9,99,27,5),32,-31), i_dot: PI*p[9].s(51,14,-43),
+    }
+}
+
+pub fn b1_orbit(mut b: Broadcast, key: radio.Key, pages: [Bits]) {
+    let geo = key.part == .D2
+    if pages.len() != (if geo { 10u64 } else { 3u64 }) { return }
+    let first = pages[0].u(18,20)
+    let seconds = if geo { 3u64 } else { 6u64 }
+    for i in 0..pages.len() {
+        let number = if geo { pages[i].u(42,4) } else { pages[i].u(15,3) }
+        if number != i+1 || pages[i].u(18,20) != (first+i*seconds)%604800 { return }
+    }
+    let e = if geo { d2_orbit(pages) } else { d1_orbit(pages) }
+    e.prn = key.prn
+    e.tow = first.to_f64()
+    let high = e.sqrt_a >= 6200.0 && e.sqrt_a <= 6700.0
+    let low = !geo && e.sqrt_a >= 4900.0 && e.sqrt_a <= 5500.0
+    if !e.valid() || e.toe != e.toc || e.ecc >= 0.1 || !(high || low) || wrap_week(e.tow-e.toe).abs() > 7200.0 { return }
+    if b.week != .Some(e.week) || !b.qualified_clock { return }
+    b.orbit = .Some(e)
+    let raw = if geo { pages[1].u(46,64) } else { pages[0].u(126,64) }
+    b.iono = .None
+    if raw != 0 {
+        let coeff: [f64; 8] = [0.0; 8]
+        let scale: [i64; 8] = [-30,-27,-24,-24,11,14,16,16]
+        for i in 0..8u64 { coeff[i] = signed((raw>>(56-8*i))&255,8,scale[i]) }
+        b.iono = .Some(Iono { alpha: [coeff[0],coeff[1],coeff[2],coeff[3]], beta: [coeff[4],coeff[5],coeff[6],coeff[7]] })
+    }
+}

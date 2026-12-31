@@ -53,11 +53,39 @@ priv fn solution_time(mut epoch: Epoch, c: Config, rx: f64, bias: f64) {
     }
 }
 
+// Anchor the file clock to the median absolute transmit epoch. A single
+// satellite with the wrong full week must not move an established clock.
+priv fn Solver.bootstrap(mut s: Solver, c: Config, e: Epoch, elapsed: f64) {
+    let times: Vec<navigation.Time> = []
+    for row in e.rows {
+        if row.status == .Available && row.orbit is .Some(o) && row.tx is .Some(tow) {
+            times.push(navigation.Time { week: epoch_week(o,tow), tow })
+        }
+    }
+    if times.is_empty() { s.anchor = .None; s.anchor_week = .None; return }
+    times.sort_by_key(|v| v.week*604800000000+(v.tow*1000000.0).round().to_i64())
+    let mid = times[times.len()/2]
+    let bds = c.family == .B1I
+    if s.anchor is .Some(start) && s.anchor_week is .Some(w) {
+        let offset = (w-mid.week).to_f64()*navigation.WEEK+start+elapsed-mid.tow
+        if (bds && offset >= 0.035 && offset < 0.165) || (!bds && offset >= 0.045 && offset < 0.105) { return }
+        let votes = 0u64
+        for t in times {
+            let delta = (t.week-mid.week).to_f64()*navigation.WEEK+t.tow-mid.tow
+            if delta.abs() < (if bds { 0.07f64 } else { 0.03f64 }) { votes += 1 }
+        }
+        if times.len() < 4 || votes <= times.len()/2 { return }
+    }
+    s.anchor = .Some(mid.tow+(if bds { 0.1f64 } else { 0.075f64 })-elapsed)
+    s.anchor_week = .Some(mid.week)
+}
+
 pub fn Solver.apply(mut s: Solver, c: Config, mut e: Epoch, iono: [Option<navigation.Iono>]) {
     let elapsed = e.sample.to_f64()/c.rate.to_f64()
     let obs: Vec<navigation.Observation> = []
     let common: Option<f64> = .None
     let rx = 0.0f64
+    if c.component_bank() { s.bootstrap(c,e,elapsed) }
     e.ranges = 0
     for row in mut e.rows {
         if row.status != .Available { continue }
@@ -75,7 +103,7 @@ pub fn Solver.apply(mut s: Solver, c: Config, mut e: Epoch, iono: [Option<naviga
         if c.family != .L1Ca {
             let week = epoch_week(orbit,rx)-(local/navigation.WEEK).floor().to_i64()
             if s.anchor_week.is_none() { s.anchor_week = .Some(week) }
-            if s.anchor_week != .Some(week) { row.status = .WeekConflict; continue }
+            if s.anchor_week != .Some(week) { row.status = if c.component_bank() { .TimeMismatch } else { .WeekConflict }; continue }
         }
         if c.family == .L1Ca && s.prior is .Some(seed) {
             let offset = navigation.wrap_week(rx-tx)+sat.clock-sat.position.sub(seed).norm()/navigation.C
@@ -87,8 +115,15 @@ pub fn Solver.apply(mut s: Solver, c: Config, mut e: Epoch, iono: [Option<naviga
         let segment = if row.pilot is .Some(p) && row.source == .Some(p.key.part) { p.segment } else { row.data.segment }
         let atmosphere: Option<navigation.Iono> = if c.ionosphere { iono[row.prn] } else { .None }
         let item = navigation.observation(orbit,tx,rx,reading.cn0,row.doppler ?? reading.hz,segment,reading.phase,atmosphere)
-        if item is .Some(o) {
+        if item is .Some(measurement) {
+            let o = measurement
+            if c.component_bank() { o.jitter = reading.jitter }
             row.range = .Some(o.range)
+            row.satellite = .Some(o.sat)
+            if !orbit.truncated {
+                let tow = o.tx.rem_euclid(navigation.WEEK)
+                row.transmit = .Some(navigation.Time { week: epoch_week(orbit,tow), tow })
+            }
             row.tx = .Some(tx)
             e.ranges += 1
             obs.push(o)
@@ -97,10 +132,12 @@ pub fn Solver.apply(mut s: Solver, c: Config, mut e: Epoch, iono: [Option<naviga
     if s.anchor is .Some(origin) { e.receiver_tow = .Some((origin+elapsed).rem_euclid(navigation.WEEK)) }
     let cold = c.family == .L1Ca && !s.last && s.prior.is_none()
     let min_sv = if cold { std.num.max(5u64,c.min_sv) } else { c.min_sv }
+    let samples_per_chip = c.rate.to_f64()/(if c.family == .B1I { 2046000.0f64 } else { 1023000.0f64 })
+    let spacing = if c.component_bank() { 2.0*(c.spacing*samples_per_chip).round().max(1.0)/samples_per_chip } else { c.spacing }
     let model = navigation.Model { family: c.family, time: rx, min_sv, elevation: c.elevation,
         raim: c.raim, max_residual: c.max_residual, max_velocity_residual: c.max_velocity_residual,
-        troposphere: c.troposphere, dll: c.dll, spacing: c.spacing }
-    let window = if c.hatch { c.hatch_window } else { 0u64 }
+        troposphere: c.troposphere, dll: c.dll, spacing }
+    let window = if c.hatch && !c.component_bank() { c.hatch_window } else { 0u64 }
     let (candidates,diagnostics) = s.filter.epoch(model,obs,elapsed,c.interval_ms.to_f64()/1000.0,c.mean_doppler,window,c.kalman)
     e.candidates = candidates
     let .Some(fix) = candidates.choice() else {
