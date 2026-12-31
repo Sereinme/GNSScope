@@ -52,7 +52,7 @@ priv fn range_text(b: Option<analysis.Bounds>) -> (str,str) {
     if b is .Some(v) { ("${v.lo}","${v.hi}") } else { ("","") }
 }
 
-priv fn FigureForm.limits(mut f: FigureForm, x: Option<analysis.Bounds>, y: Option<analysis.Bounds>) {
+pub fn FigureForm.limits(mut f: FigureForm, x: Option<analysis.Bounds>, y: Option<analysis.Bounds>) {
     let (left,right) = range_text(x); let (low,high) = range_text(y)
     f.fields[3] = move left; f.fields[4] = move right; f.fields[5] = move low; f.fields[6] = move high
 }
@@ -111,6 +111,7 @@ pub fn Desk.open_figure(mut s: Desk) fails { receiver.Error } {
         let r = a.current.rows[j]
         let selected = (p.profile ?? ProfileView {}).selected
         f.branch = profile_branch(r,selected)
+        f.raw = p.raw_channels()
     }
     if l.pin is .Some(j) && j < a.length() && a.file.marks[j].xyz.is_some() { f.pin = .Some(j) }
     if p.page == .Acquisition && l.side < a.scans.len() {

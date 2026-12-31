@@ -9,12 +9,30 @@ pub struct DelayCursor { key: radio.Key, chip: f64 }
 pub struct ProfileView {
     iq: bool = false, ideal: bool = false, selected: Option<radio.Key> = .None,
     data: Option<DelayCursor> = .None, pilot: Option<DelayCursor> = .None,
+    @std.Json(omit_empty) raw: Option<bool> = .None,
 }
 
 @derive(Copy, Eq)
-pub enum ProfileAction { Ideal, IQ, Centre(radio.Key), Figure(radio.Key,paper.Plot,bool) }
+pub enum ProfileAction { Ideal, IQ, Raw, Centre(radio.Key), Figure(radio.Key,paper.Plot) }
 
-priv fn is_pilot(key: radio.Key) -> bool { key.part is .Cp | .Cl | .Q5 }
+pub fn is_pilot(key: radio.Key) -> bool { key.part is .Cp | .Cl | .Q5 }
+
+pub fn Pane.raw_channels(p: Pane) -> bool {
+    p.page == .Tracking && p.profile is .Some(state) && state.raw == .Some(true)
+}
+
+// Only the current channel inspector can opt into unconfirmed readings.
+// The trace index, observation counts and lock decisions remain unchanged.
+pub fn Pane.can_inspect(p: Pane, c: receiver.Component) -> bool { c.state == .Locked || p.raw_channels() }
+
+pub fn raw_switch(mut v: ui.View<Msg>, k: Ink, p: Pane, side: u64, short: bool) {
+    let raw = p.raw_channels()
+    let title = if short { k.t("Raw","原始") } else { k.t("Raw channels","原始通道") }
+    button(mut v,k,"raw",title,.Profile(side,.Raw),if raw { .Primary } else { .Normal },.Hug,26.0,11.5)
+    v.describe_switch(raw)
+    hint(mut v,k.t("Show unconfirmed readings and correlators    R\nTracking histories and SQM keep their lock filters.",
+        "显示未确认通道读数和相关值    R\n跟踪曲线和 SQM 仍按锁定状态筛选。"))
+}
 
 pub fn profile_branch(r: receiver.Row, selected: Option<radio.Key>) -> paper.Branch {
     if selected is .Some(key) && key.prn == r.prn {
@@ -44,18 +62,24 @@ pub fn Analysis.select_delay(mut a: Analysis, side: u64, pick: DelayCursor) {
 
 pub fn Desk.profile_action(mut s: Desk, side: u64, action: ProfileAction) fails { receiver.Error } {
     let p = s.analysis.location.panes.at(side)
-    if p.page != .Tracking { return }
+    if side > 1 || (side == 1 && !s.analysis.location.split) || p.page != .Tracking { return }
     let state = p.profile ?? ProfileView {}
     match action {
         .Centre(key) => { s.analysis.select_delay(side,DelayCursor { key, chip: 0.0 }); return },
         .IQ => state.iq = !state.iq, .Ideal => state.ideal = !state.ideal,
-        .Figure(key,plot,raw) => {
+        .Raw => state.raw = if p.raw_channels() { .None } else { .Some(true) },
+        .Figure(key,plot) => {
             if focused(s.analysis.current,p) != key.prn { fail .Invalid(s.t("Satellite selection changed","所选卫星已变更")) }
+            let .Some(i) = s.analysis.current.row(key.prn) else { fail .Invalid("The channel is no longer available") }
+            let r = s.analysis.current.rows[i]
+            let valid = if r.data.key == key { p.can_inspect(r.data) } else { r.pilot is .Some(c) && c.key == key && p.can_inspect(c) }
+            if !valid { fail .Invalid(s.t("Select a locked channel or enable raw channels.","请选择锁定通道，或开启原始通道。")) }
             s.analysis.location.side = side
             s.open_figure()?
             s.figure.plot = plot
             s.figure.branch = if is_pilot(key) { .Pilot } else { .Data }
-            s.figure.raw = raw
+            s.figure.raw = p.raw_channels() && plot != .Sqm
+            s.figure.limits(.None,.None)
             return
         },
     }
@@ -114,6 +138,14 @@ pub fn profile_view(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, 
     let imported = run.summary.history.is_some()
     let key = c.key
     let channel = "${run.config.family.sv(key.prn)}   ${library.component(key.part)}"
+    if !p.can_inspect(c) {
+        if expanded {
+            heading(mut v,k,channel,state_name(k,c.state))
+            no_data(mut v,k,"unconfirmed",if c.profile.is_empty() { k.t("No profile at this epoch","本历元没有相关剖面") }
+                else { k.t("Enable raw channels to see the stored profile","开启原始通道可查看已保存的剖面") },52.0)
+        }
+        return
+    }
     let .Some(g) = analysis.profile_grid(c,imported) else {
         if expanded && key.part != .Cl {
             heading(mut v,k,channel,state_name(k,c.state))
@@ -143,8 +175,7 @@ pub fn profile_view(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, 
         button(mut v,k,"centre","0",.Profile(side,.Centre(key)),.Normal,fixed(25.0),25.0)
         v.describe_label(k.t("Return to prompt","回到即时码相位"))
         if run.phase == .Complete {
-            let raw = c.state != .Locked
-            button(mut v,k,"figure",if raw { k.t("Raw","原始值") } else { k.t("Figure","制图") },.Profile(side,.Figure(key,.Profile,raw)),.Normal,.Hug,25.0)
+            button(mut v,k,"figure",k.t("Figure","制图"),.Profile(side,.Figure(key,.Profile)),.Normal,.Hug,25.0)
         }
     }
     v.col("profile",ui.Box { w: fixed(w), h: fixed(ax.h) }) { mut v =>
@@ -179,7 +210,7 @@ pub fn profile_view(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, 
     v.row("profile-readout",ui.Box { h: fixed(20.0), align: .Center, gap: 6.0 }) { mut v =>
         label(mut v,"${fmt(g.chip(at),4)} chip",k.text,12.0,ui.FACE_MEDIUM)
         v.space()
-        if w >= 420.0 && taps.is_some() {
+        if w >= 420.0 && taps.is_some() && c.state == .Locked {
             let q = analysis.quality(c,imported)
             label(mut v,"Δ ratio  ${opt(q.delta_ratio,5)}",if q.delta_ratio.is_some() { k.amber } else { k.faint },11.5)
             v.space()
@@ -196,6 +227,26 @@ pub fn profile_view(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, 
         }
     } else { label(mut v,k.t("Magnitude only · no signed I/Q","仅有归一化幅度 · 无带符号的 I/Q"),k.faint,11.5) }
     if key.part == .Q5 && analysis.arms(c).is_some() { label(mut v,k.t("E / P / L integrated over 20 ms","早 / 即时 / 迟支路积分 20 ms"),k.muted,11.5) }
+}
+
+test "raw channels are opt-in per pane and never admit a trial into SQM or tracking" {
+    let d = receiver.Reading { origin: 0.0, end: 1, cn0: 19.0, hz: 0.0, phase: 0.0, error: 0.23, pll: 0.1,
+        code: 0.0, lock: 0.1, power: 1.0, early: radio.IQ { i: -3.0 }, prompt: radio.IQ { i: 2.0 }, late: radio.IQ { i: 1.0 } }
+    let c = receiver.Component { key: radio.Key { part: .Ca, prn: 16 }, state: .Trial, reading: .Some(d) }
+    let s = Desk { store: library.Store { path: "" }, draft: Draft {} }
+    s.analysis.location.split = true; s.analysis.location.panes.left.page = .Tracking
+    s.analysis.current.rows.push(receiver.Row { prn: 16, data: c.clone() })
+    let m = library.mark(s.analysis.current)
+    assert !s.analysis.location.active().can_inspect(c) && m.trace(16).is_none()
+    s.profile_action(1,.Raw)?
+    let p = s.analysis.location.active()
+    assert s.analysis.location.side == 1 && p.can_inspect(c) && !s.analysis.location.panes.left.can_inspect(c)
+    assert analysis.arms(c).is_some() && analysis.quality(c,false) == analysis.Quality {} && !p.for_run().raw_channels()
+    assert !Pane { page: .Observations, ..p }.raw_channels() && library.mark(s.analysis.current) == m
+    assert std.json.decode<Pane>(std.json.encode(p))? == p
+    s.profile_action(1,.Raw)?
+    assert !s.analysis.location.active().can_inspect(c)
+    c.state = .Locked; assert s.analysis.location.active().can_inspect(c) && analysis.quality(c,false).delta_ratio == .Some(1.0)
 }
 
 priv fn profile_card(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, c: receiver.Component, side: u64, w: f32) {

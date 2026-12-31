@@ -501,10 +501,19 @@ priv fn probe_profiles(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
         let view = analysis_view().child("views").child("pane-1-Tracking")
         hit_control(mut runner,mut s,view.child("measurements"),"Profile")?
         if s.analysis.location.side != 1 || s.analysis.location.active().metric != .Profile { fail .Archive("Profile chose another pane") }
+        let filtered = s.analysis.location
+        hit_control(mut runner,mut s,view.child("channel-tools"),"raw")?
+        if !s.analysis.location.active().raw_channels() || s.analysis.location.panes.left != filtered.panes.left || s.analysis.location.epoch != filtered.epoch {
+            fail .Archive("Raw channels crossed panes or moved playback")
+        }
+        keypress(mut runner,mut s,114)?
+        if s.analysis.location.active().raw_channels() { fail .Archive("Raw channel shortcut did not restore filtering") }
+        let unfiltered = (grid.is_some() && raw) || (pilot is .Some(pair) && pair.2)
+        if unfiltered { keypress(mut runner,mut s,114)? }
         let scope = view.child("profiles")
         if data.part == .Cd && s.analysis.current.rows[i].pilot.is_some() { scope = scope.child("both") }
-        if grid is .Some(g) { probe_delay(mut runner,mut s,scope,data,g,raw,false)? }
-        if pilot is .Some(values) { probe_delay(mut runner,mut s,scope,values.0,values.1,values.2,true)? }
+        if grid is .Some(g) { probe_delay(mut runner,mut s,scope,data,g,unfiltered,false)? }
+        if pilot is .Some(values) { probe_delay(mut runner,mut s,scope,values.0,values.1,unfiltered,true)? }
         s.analysis.location = before; s.analysis.hover = .None; s.focus = false
         runner.invalidate(.Main); turn(mut runner,mut s)?; turn(mut runner,mut s)?
         return

@@ -107,10 +107,11 @@ priv fn render(mut s: Desk, args: [str]) needs { ui.WindowHost, std.sys.Fs } fai
                     s.analysis.location.panes.left.metric = .Strength
                     s.plot_action(0,if requested == "expanded" { .Expand(.Strength) } else { .Edit })?
                 },
-                "profile" | "profile-iq" => {
+                "profile" | "profile-iq" | "profile-raw" => {
                     s.navigate(0,.Tracking)?
                     s.analysis.location.panes.left.metric = .Profile
-                    s.analysis.location.panes.left.profile = .Some(ProfileView { iq: requested == "profile-iq", ideal: requested == "profile" })
+                    s.analysis.location.panes.left.profile = .Some(ProfileView { iq: requested != "profile", ideal: requested == "profile",
+                        raw: if requested == "profile-raw" { .Some(true) } else { .None } })
                 },
                 _ => fail .Invalid("Unknown page"),
             }

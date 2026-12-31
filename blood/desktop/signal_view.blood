@@ -139,6 +139,14 @@ priv fn loop_detail(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, 
     let imported = run.summary.history.is_some()
     v.col(name,ui.Box { gap: 6.0, w: fixed(w) }) { mut v =>
         heading(mut v,k,name,"${state_name(k,component.state)}  ·  #${component.segment}")
+        let pane = a.location.panes.at(side)
+        if !pane.can_inspect(component) {
+            if component.reading.is_some() || !component.profile.is_empty() || soft.is_some() {
+                cell(mut v,"hidden",k.t("Unconfirmed · enable raw channels to inspect","尚未确认锁定，开启原始通道可检查读数"),.Fill,k.muted,11.5)
+            } else { cell(mut v,"none",k.t("No sample","暂无采样"),.Fill,k.faint,11.5) }
+            return
+        }
+        if component.state != .Locked { label(mut v,k.t("Raw readings · unconfirmed","原始读数 · 未确认锁定"),k.amber,12.0,ui.FACE_MEDIUM) }
         if component.key.part == .I5 {
             // I5 contains the 10 ms soft decision. Its carrier and code
             // are driven by Q5 and it has no separate tracking arms.
@@ -152,11 +160,19 @@ priv fn loop_detail(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, 
         let q = d.fields()
         if q.cn0 { pair(mut v,k,"C/N₀","${fmt(d.cn0,2)} dB-Hz",true) }
         pair(mut v,k,k.t("Doppler","多普勒"),"${opt(d.frequency(),3)} Hz")
+        if q.lock { pair(mut v,k,k.t("PLL lock","PLL 锁定度"),fmt(d.lock,5)) }
         if q.code { pair(mut v,k,k.t("Code phase","码相位"),"${fmt(d.code,4)} chip") }
         pair(mut v,k,k.t("Secondary code","二级码"),show_val(d.secondary))
         let arms = analysis.arms(component)
-        if arms.is_some() { pair(mut v,k,k.t("Prompt I / Q","即时 I / Q"),"${fmt(d.prompt.i,2)} / ${fmt(d.prompt.q,2)}") }
         if arms.is_some() {
+            v.row("tap-tools",ui.Box { h: fixed(25.0), align: .Center, gap: 5.0 }) { mut v =>
+                label(mut v,k.t("Correlators","相关臂"),k.muted,12.0,ui.FACE_MEDIUM)
+                v.space()
+                if run.phase == .Complete {
+                    button(mut v,k,"taps",k.t("Plot taps","支路制图"),.Profile(side,.Figure(component.key,.Taps)),.Normal,.Hug,24.0,11.5)
+                }
+            }
+            pair(mut v,k,k.t("Prompt I / Q","即时 I / Q"),"${fmt(d.prompt.i,2)} / ${fmt(d.prompt.q,2)}")
             pair(mut v,k,k.t("Early","超前"),fmt(d.early.norm(),3))
             pair(mut v,k,k.t("Prompt","即时"),fmt(d.prompt.norm(),3))
             pair(mut v,k,k.t("Late","滞后"),fmt(d.late.norm(),3))
@@ -208,6 +224,11 @@ pub fn tracking_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, sid
     let prn = focused(e,p)
     let metric = p.chart()
     metric_bar(mut v,k,p,side,[.Strength,.Frequency,.Error,.Phase,.Code,.Lock,.Profile],metric,w<590.0)
+    v.row("channel-tools",ui.Box { align: .Center, h: fixed(26.0), gap: 6.0 }) { mut v =>
+        let caption = if p.raw_channels() { k.t("Raw readings · SQM requires lock","原始读数 · 仅锁定时计算 SQM") } else { k.t("Confirmed channels","已确认锁定的通道") }
+        cell(mut v,"scope",caption,.Fill,if p.raw_channels() { k.amber } else { k.faint },11.5,ui.FACE_MEDIUM)
+        raw_switch(mut v,k,p,side,false)
+    }
     let short = (metric == .Profile && v.height() < 730.0) || (p.single && metric != .Profile &&
         (v.height() < 730.0 || a.levels.present.popcount() > (w/55.0).to_u64() || a.loss.is_some()))
     if !short { legend(mut v,k,a,p,run.config.family,side,w) }
