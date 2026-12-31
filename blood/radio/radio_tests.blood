@@ -71,7 +71,21 @@ test "PCPS finds signed fractional Doppler and wraps code delay" {
         assert found.lag == 3923
         assert found.frequency == hz
         assert found.detected
+        assert found == s.prepare_bounded(x,0).find(key,cancel)
+        assert found == s.prepare_bounded(x,8000).find(key,cancel)
     }
+}
+
+test "off-grid C/A Doppler steps retain every peak and heatmap cell with a bounded cache" {
+    let key = Key { part: .Ca, prn: 21 }
+    let code = key.code()
+    let search = Search { rate: 2046000, period: 2046, width: 2160.0, step: 135.0, threshold: 4.0, integrations: 3, center: 23456.0 }
+    let x: Vec<IQ> = []
+    for k in 0..6138u64 { x.push(phasor(TAU*(23456.0-945.0)*k.to_f64()/2046000.0).scale(code[k/2%1023].to_f64())) }
+    let cancel = std.sync.Atomic.new(false)
+    let cached = search.prepare(x).find(key,cancel)
+    assert cached.detected && cached.frequency == -945.0 && cached.lag == 0 && cached.rows == 33
+    assert cached == search.prepare_bounded(x,13000).find(key,cancel)
 }
 
 test "C/A admission rejects equally strong competitors in delay or Doppler with no plot" {

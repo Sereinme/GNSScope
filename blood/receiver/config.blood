@@ -72,7 +72,9 @@ pub fn Config.validation(c: Config) -> str {
     }
     if c.rate < min || c.rate > max || c.rate % 1000 != 0 { return "Invalid sampling rate (integer kSps required)" }
     if !c.intermediate.is_finite() || c.intermediate.abs() > c.rate.to_f64()/2.0 { return "Invalid intermediate frequency" }
-    if c.interval_ms < 20 || c.interval_ms > 3000 || c.interval_ms % period != 0 { return "Output interval must align to the signal period (20–3000 ms)" }
+    if c.family == .L1Ca {
+        if c.interval_ms == 0 || c.interval_ms > 60000 { return "L1 C/A output interval must be 1–60000 ms" }
+    } else if c.interval_ms < 20 || c.interval_ms > 3000 || c.interval_ms % period != 0 { return "Output interval must align to the signal period (20–3000 ms)" }
     if c.duration_ms > 604800000 { return "Duration exceeds one week" }
     if c.chunk_ms == 0 || c.chunk_ms > 160 || c.sync_start_ms > 60000 { return "Check read block and synchronization delay" }
     if c.reference_week is .Some(w) && (w < 0 || w > 65535) { return "Invalid GPS reference week" }
@@ -83,7 +85,7 @@ pub fn Config.validation(c: Config) -> str {
     if c.recording_time.is_some() && !c.automatic() { return "Automatic timestamps are specific to the selected L1 C/A file" }
     if c.pll_order < 2 || c.pll_order > 3 || c.coherent_ms == 0 || c.coherent_ms > 20 || c.hatch_window == 0 { return "Invalid loop order or integration window" }
     if !(c.profile_radius > 0.0 && c.profile_radius <= 2.0 && c.profile_step >= 0.05 && c.profile_step <= c.profile_radius) { return "Invalid correlation profile bounds" }
-    if !(c.elevation >= -10.0 && c.elevation <= 90.0 && c.max_velocity_residual > 0.0 && c.max_residual > 0.0 && c.min_power >= 0.0 && c.tracking_cn0 >= 0.0 && c.tracking_cn0 <= 65.0) { return "Invalid quality thresholds" }
+    if !(c.elevation >= -10.0 && c.elevation <= 90.0 && c.max_velocity_residual > 0.0 && c.max_residual > 0.0 && c.min_power >= 0.0 && c.tracking_cn0 >= 0.0 && c.tracking_cn0 <= 80.0) { return "Invalid quality thresholds" }
     if c.policy != .Strict && c.family != .L5 { return "Health policy applies only to L5" }
     if c.family == .L2C && (c.spacing >= 0.5 || c.confirm < 3 || c.confirm > 7 || c.loss != 1 || c.min_lock < 0.6) { return "Invalid CM tap spacing, coherence or lock thresholds" }
     if c.family == .L5 && (c.confirm != 5 || c.loss > 3 || c.min_lock < 0.3 || c.spacing > 0.667) { return "Invalid Q5 tap spacing, coherence or lock thresholds" }
@@ -100,19 +102,23 @@ pub fn Config.validation(c: Config) -> str {
     }
     if c.budget == 0 || c.budget > 63 || c.min_sv < 4 || c.min_sv > c.family.limit() { return "Check scan budget and minimum satellite count" }
     if c.confirm == 0 || c.loss == 0 || c.cn0_window == 0 || c.cn0_window > 1000 || c.cold_ms == 0 || c.retry_ms == 0 || c.cold_ms > 604800000 || c.retry_ms > 604800000 { return "Invalid tracking or search cadence" }
-    for x in [c.threshold,c.step_hz,c.search_hz,c.dll,c.pll,c.spacing,c.alpha] {
+    for x in [c.threshold,c.step_hz,c.search_hz,c.dll,c.pll,c.spacing] {
         if !x.is_finite() || x <= 0.0 { return "Positive finite receiver parameters required" }
     }
-    if c.search_hz > 10000.0 || c.step_hz > c.search_hz || c.search_hz/c.step_hz > 2000.0 || c.grid_width > 512 { return "Invalid search grid" }
-    if c.alpha > 1.0 || c.spacing > 1.0 || c.pll > 200.0 || c.dll > 50.0 || !(c.min_lock >= 0.0 && c.min_lock <= 1.0) || !(c.min_cn0 >= 0.0 && c.min_cn0 <= 65.0) { return "Invalid loop gains or tracking limits" }
+    let ca = c.family == .L1Ca
+    if c.search_hz > (if ca { 100000.0f64 } else { 10000.0f64 }) || c.step_hz > c.search_hz || c.search_hz/c.step_hz > 2000.0 || c.grid_width > 512 { return "Invalid search grid" }
+    if !(c.alpha >= 0.0 && c.alpha <= 1.0) || (!ca && c.alpha == 0.0) || c.spacing > 1.0 || c.pll > 200.0 || c.dll > 100.0 || !(c.min_lock >= 0.0 && c.min_lock <= 1.0) || !(c.min_cn0 >= 0.0 && c.min_cn0 <= 80.0) { return "Invalid loop gains or tracking limits" }
+    if c.component_bank() && c.intermediate.abs()+c.search_hz >= c.rate.to_f64()/2.0 { return "The carrier search reaches Nyquist" }
     let guard: f64 = match c.family { .L1Ca => 0.0, .L2C => 1033000.0, .L5 => 10240000.0, _ => 2046000.0+c.search_hz }
     if (c.layout is .Real8 | .Real16) && c.intermediate.abs() < guard { return "Real IF overlaps its mirror" }
     if (c.family is .L2C | .L5 || c.layout is .Real8 | .Real16) && c.rate.to_f64()/2.0-c.intermediate.abs() < guard { return "Insufficient IF clearance at Nyquist" }
     let valid = match c.family {
-        .L1Ca => c.dwell_ms >= 1 && c.dwell_ms <= 20 && c.step_hz >= 50.0 && (1000.0/c.step_hz).fract() == 0.0,
+        .L1Ca => c.dwell_ms >= 1 && c.dwell_ms <= 40 && c.step_hz >= 1.0 && (c.search_hz/c.step_hz <= 100.0 ||
+            (c.search_hz <= 10000.0 && c.step_hz >= 50.0 && (1000.0/c.step_hz).fract() == 0.0)),
         .L2C => (c.dwell_ms == 20 || c.dwell_ms == 40 || c.dwell_ms == 60) && (c.step_hz == 5.0 || c.step_hz == 10.0 || c.step_hz == 25.0),
         .L5 => c.dwell_ms >= 4 && c.dwell_ms <= 20 && (c.step_hz == 125.0 || c.step_hz == 250.0 || c.step_hz == 500.0),
-        _ => c.dwell_ms >= period && c.dwell_ms <= 4*period && c.dwell_ms%period == 0 && c.step_hz >= 25.0 && (500.0/period.to_f64()/c.step_hz).fract() == 0.0,
+        _ => c.dwell_ms >= period && c.dwell_ms <= 4*period && c.dwell_ms%period == 0 &&
+            (c.step_hz >= 25.0 || (c.family == .L1C && c.step_hz == 10.0)) && (500.0/period.to_f64()/c.step_hz).fract() == 0.0,
     }
     if !valid { return "Unsupported Doppler step or integration time" }
     ""

@@ -83,9 +83,26 @@ pub struct Search {
 pub struct Bank {
     spec: Search, priv plan: Fourier, priv spectra: Vec<Vec<IQ>>,
     priv shifts: Vec<u64>, priv indices: Vec<u64>, priv bins: u64,
+    priv offsets: Vec<f64>, priv raw: Vec<IQ>,
 }
 
 pub fn Search.prepare(s: Search, data: [IQ]) -> Bank {
+    s.prepare_bounded(data,8388608)
+}
+
+@inline priv fn spectrum(plan: Fourier, input: [IQ], delta: IQ, mut samples: [IQ], mut out: [IQ]) {
+    let mixer = IQ { i: 1.0 }
+    for k in 0..plan.n {
+        samples[k] = input[k].mul(mixer)
+        mixer = mixer.mul(delta)
+    }
+    plan.transform(samples,mut out,false)
+}
+
+// A non-divisor Doppler step can give each row a different fractional
+// frequency. Cache whole sets up to 128 MiB, then regenerate the remaining
+// spectra from the same bounded acquisition window, in the original order.
+pub fn Search.prepare_bounded(s: Search, data: [IQ], capacity: u64) -> Bank {
     let n = if s.linear { 2*s.period } else { s.period }
     assert data.len() >= (s.integrations-1)*s.period+n
     let bins = (s.width/s.step).floor().to_u64()
@@ -94,6 +111,7 @@ pub fn Search.prepare(s: Search, data: [IQ]) -> Bank {
     let indices: Vec<u64> = []
     let offsets: Vec<f64> = []
     let spectra: Vec<Vec<IQ>> = []
+    let raw: Vec<IQ> = []
     let unit = s.rate.to_f64() / n.to_f64()
     let samples = Vec.filled(n, IQ {})
     for j in 0..=2*bins {
@@ -106,20 +124,20 @@ pub fn Search.prepare(s: Search, data: [IQ]) -> Bank {
         indices.push(idx*s.integrations)
         if idx != offsets.len() { continue }
         offsets.push(offset)
+        if (idx+1)*s.integrations*n > capacity {
+            if raw.is_empty() { raw = data[..(s.integrations-1)*s.period+n].to_vec() }
+            continue
+        }
         let phase = -TAU*(s.center+offset)/s.rate.to_f64()
         let delta = phasor(phase)
         for t in 0..s.integrations {
-            let mixer = IQ { i: 1.0 }
-            for k in 0..n {
-                samples[k] = data[t*s.period+k].mul(mixer)
-                mixer = mixer.mul(delta)
-            }
-            let spectrum = Vec.filled(n, IQ {})
-            plan.transform(samples, mut spectrum, false)
-            spectra.push(move spectrum)
+            let out = Vec.filled(n, IQ {})
+            spectrum(plan,data[t*s.period..],delta,mut samples,mut out)
+            spectra.push(move out)
         }
     }
-    Bank { spec: s.clone(), plan: move plan, spectra: move spectra, shifts: move shifts, indices: move indices, bins }
+    Bank { spec: s.clone(), plan: move plan, spectra: move spectra, shifts: move shifts, indices: move indices,
+        bins, offsets: move offsets, raw: move raw }
 }
 
 pub fn Bank.find(b: Bank, key: Key, cancel: std.sync.Atomic<bool>) -> Peak {
@@ -130,6 +148,7 @@ pub fn Bank.find(b: Bank, key: Key, cancel: std.sync.Atomic<bool>) -> Peak {
     let code = Vec.filled(n, IQ {})
     let lag_power = Vec.filled(period, 0.0f64)
     let result = Vec.filled(n, IQ {})
+    let scratch = Vec.filled(if b.raw.is_empty() { 0u64 } else { n },IQ {})
     let columns = std.num.min(period,b.spec.columns)
     let rows = b.indices.len()
     let best = Peak { key, sample: b.spec.sample, period, rows, columns,
@@ -146,7 +165,13 @@ pub fn Bank.find(b: Bank, key: Key, cancel: std.sync.Atomic<bool>) -> Peak {
         let shift = b.shifts[row]
         for z in mut lag_power { z = 0.0 }
         for t in 0..b.spec.integrations {
-            let input = b.spectra[b.indices[row]+t].view_of()
+            let index = b.indices[row]+t
+            let input = if index < b.spectra.len() { b.spectra[index].view_of() } else {
+                if cancel.load(.Relaxed) { best.detected = false; return move best }
+                let phase = -TAU*(b.spec.center+b.offsets[index/b.spec.integrations])/b.spec.rate.to_f64()
+                spectrum(b.plan,b.raw[t*period..],phasor(phase),mut work,mut scratch)
+                scratch.view_of()
+            }
             for i in 0..n-shift { work[i] = input[i+shift].mul(code[i]) }
             for i in n-shift..n { work[i] = input[i+shift-n].mul(code[i]) }
             b.plan.transform(work, mut result, true)
