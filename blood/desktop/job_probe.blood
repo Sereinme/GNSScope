@@ -111,6 +111,7 @@ pub fn probe_jobs(path: str, config: receiver.Config)
         fail .Archive("Checkpoint or preferences changed on restart")
     }
     let pref = restored.experiment.selection
+    if restored.figure_style.is_none() || restored.figure_style != s.figure_style { fail .Archive("Figure style changed on restart") }
     if pref.ids != [4i64,2] || pref.base != 2 || pref.origins[0] != .Unknown || !restored.experiment.fixed.is_empty() ||
         !restored.experiment.csv.is_empty() || restored.study.is_some() { fail .Archive("Transient reference data survived restart") }
     restored.analysis.file.verify()?
@@ -307,7 +308,45 @@ priv fn exercise(mut s: Desk, queue: std.sync.Channel<library.Run>, notices: std
             report.results.rows[0].publications != s.analysis.length() || report.attempts[0] != due { fail .Archive("Comparison changed during export") }
     }
     if !(std.sys.Fs.exists(study_path) ?? false) { fail .Archive("Missing HTML report") }
+    probe_figures(mut s,tasks,done,cancel)?
     s.apply(.Back)?
     if s.analysis.location != checkpoint { fail .Archive("Comparison took over replay state") }
     s.persist()?
+}
+
+// Use the real worker for both the frozen report and the diagnostic path.
+// No native save dialog is needed in the automated run.
+priv fn probe_figures(mut s: Desk, tasks: std.sync.Channel<ExportRequest>, done: std.sync.Channel<Receipt>, cancel: std.sync.Atomic<bool>)
+    needs { std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let cursor = s.analysis.location
+    let base = s.store.path.clone()
+    s.apply(.Show(.Figure))?
+    if s.figure.group != .Experiment || s.figure.metric != s.experiment.metric { fail .Archive("Did not capture the current experiment") }
+    s.apply(.Figure(.Size(960,600)))?; s.apply(.Figure(.Mono))?; s.apply(.Figure(.Text(3,"0")))?
+    if (try s.start_figure("$base.invalid.json",tasks,cancel)) is .Ok(_) || s.saving || s.panel != .Figure {
+        fail .Archive("Invalid figure draft was submitted")
+    }
+    s.apply(.Figure(.Text(4,"1.5")))?; s.apply(.Figure(.Remember))?
+    s.apply(.Figure(.Group(.Signal)))?; s.apply(.Figure(.Apply))?
+    if s.figure.style()?.horizontal.is_some() || !s.figure.mono { fail .Archive("Incompatible plot axes reused") }
+    s.apply(.Figure(.Group(.Experiment)))?; s.apply(.Figure(.Apply))?
+    if s.figure.style()?.horizontal.is_none() { fail .Archive("Compatible style lost") }
+    s.apply(.Figure(.Scope(.Batch)))?
+    s.start_figure("$base.study.json",tasks,cancel)?
+    s.apply(.Experiment(.Metric(3)))?
+    let .Ok(result) = done.recv_timeout(30_000_000_000) else { fail .Archive("No batch receipt") }
+    if result.files != .Some(paper.Counts { saved: 5 }) { fail .Archive("Batch failed ${result.error}") }
+    s.finish_task(move result,cancel)?
+    s.apply(.Show(.Figure))?; s.apply(.Figure(.Group(.Tracking)))?; s.apply(.Figure(.Solo))?
+    s.apply(.Figure(.Format(.Json)))?
+    let selection = s.figure.selection()
+    if s.figure.id != 4 || selection.prn == 0 || selection.plot != .Cn0 || selection.end != .Some(s.analysis.length()) { fail .Archive("Wrong tracking selection") }
+    for i in 0..2u64 {
+        if i > 0 { s.apply(.Show(.Figure))?; s.apply(.Figure(.Group(.Tracking)))? }
+        s.start_figure("$base.trace.json",tasks,cancel)?
+        let .Ok(trace) = done.recv_timeout(30_000_000_000) else { fail .Archive("Missing diagnostic receipt") }
+        s.finish_task(move trace,cancel)?
+        if (i == 0) != s.error.is_empty() || s.saving || s.analysis.location != cursor { fail .Archive("Figure export lost the selection or replaced a file") }
+    }
+    s.apply(.Experiment(.Metric(1)))?
 }

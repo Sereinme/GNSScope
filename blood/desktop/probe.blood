@@ -119,6 +119,15 @@ pub fn probe(mut s: Desk, args: [str])
     if !s.analysis.location.split || s.analysis.location.panes.right.prn != 0 { fail .Archive("Split shortcut failed") }
     s.apply(.Side(1))?; s.apply(.Page(1,.Signal))?
     if s.analysis.location.panes.left.page != .Tracking || s.analysis.location.panes.left.prn != sv { fail .Archive("Pane state leaked") }
+    let panes = s.analysis.location
+    s.apply(.Show(.Figure))?
+    runner.invalidate(.Main)
+    turn(mut runner,mut s)?; turn(mut runner,mut s)?
+    if s.figure.plot != .Spectrum || s.figure.selection().epoch != .Some(end) { fail .Archive("Incorrect figure pane") }
+    click(mut runner,mut s,305,71)?
+    if s.analysis.location != panes || s.panel != .Figure { fail .Archive("Input leaked behind the figure panel") }
+    keypress(mut runner,mut s,ui.engine.HOST_KEY_ESCAPE.to_i64())?
+    if s.panel != .Closed || s.analysis.location != panes { fail .Archive("Figure dismissal changed selection") }
     s.apply(.Side(0))?; s.apply(.Split)?
     keypress(mut runner,mut s,107,true)?
     if s.panel != .Commands { fail .Archive("Command shortcut failed") }

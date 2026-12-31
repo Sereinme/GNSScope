@@ -54,7 +54,7 @@ pub fn Desk.finish_delete(mut s: Desk, id: i64, move result: Receipt, cancelled:
     if s.target == id && s.panel is .Record | .Delete { s.panel = .Closed }
     if s.selected == id {
         s.selected = 0; s.saved = Draft {}; s.analysis = Analysis {}; s.editing = true
-        if s.panel is .Config | .Notes | .Export { s.panel = .Closed }
+        if s.panel is .Config | .Notes | .Export | .Figure { s.panel = .Closed }
     }
     if remaining.is_empty() { s.info = s.t("Deleted run #$id","已删除任务 #$id") }
     else { s.error = s.t("Deleted #$id. Check remaining files at $remaining","已删除 #$id，请检查残留文件 $remaining") }

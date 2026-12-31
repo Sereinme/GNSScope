@@ -59,6 +59,7 @@ pub fn settings_view(mut v: ui.View<Msg>, s: Desk, k: Ink) {
 priv fn panel_title(k: Ink, p: Panel) -> str {
     match p {
         .Commands => k.t("Commands","命令"), .Export => k.t("Export data","导出数据"),
+        .Figure => k.t("Export figure","导出图表"),
         .Record => k.t("Manage analysis","管理分析"), .Presets => k.t("Presets","预设"),
         .ConfirmCancel => k.t("Cancel analysis?","取消分析？"), .ClearDraft => k.t("Discard this draft?","清空当前草稿？"),
         .Library => k.t("Runs and projects","任务与项目"), .Config => k.t("Inspector","检查器"),
@@ -72,8 +73,9 @@ priv fn panel_title(k: Ink, p: Panel) -> str {
 
 pub fn popup(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
     let sheet = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(rgb(0x060a10).with_alpha(0.56)) })
-    let w = (width-56.0).min(if s.panel is .Compare | .History { 650.0 } else { 500.0 })
-    let max_h = (v.height()-70.0).min(if s.panel == .Compare { 790.0 } else { 620.0 })
+    let w = (width-56.0).min(if s.panel is .Compare | .History | .Figure { 650.0 } else { 500.0 })
+    let compact = s.panel == .Figure && v.height() < 590.0
+    let max_h = (v.height()-if compact { 24.0f32 } else { 70.0f32 }).min(if s.panel is .Compare | .Figure { 790.0 } else { 620.0 })
     v.col("modal",ui.Box { h: .Fill, style: sheet, align: .Center, justify: .Center }) { mut v =>
         v.key(.Escape,ui.Mods {},.Show(.Closed))
         let shape = box_style(mut v,k.panel,k.line,13.0)
@@ -84,7 +86,11 @@ pub fn popup(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
                 button(mut v,k,"close","×",.Show(.Closed),.Quiet,fixed(28.0),28.0,16.0)
                 v.describe_label(k.t("Close","关闭"))
             }
-            if s.panel == .Library { library_picker(mut v,s,k,w-36.0,max_h-84.0) }
+            if s.panel == .Figure {
+                let room = max_h-if s.error.is_empty() { 132.0f32 } else { 165.0f32 }
+                v.scroll("figure-options",ui.Box { max_h: room, gap: if compact { 5.0 } else { 9.0 } }) { mut v => figure_panel(mut v,s,k) }
+                figure_footer(mut v,s,k)
+            } else if s.panel == .Library { library_picker(mut v,s,k,w-36.0,max_h-84.0) }
             else if s.panel == .Config && s.index(s.selected) is .Some(i) {
                 v.col("details",ui.Box { h: fixed(max_h-86.0) }) { mut v => inspector(mut v,s,k,s.runs[i],w-36.0) }
             } else {
@@ -167,6 +173,10 @@ priv fn dialog_content(mut v: ui.View<Msg>, s: Desk, k: Ink) {
             }
         },
         .Export => {
+            if !s.saving && s.analysis.file.phase == .Complete {
+                button(mut v,k,"plot",k.t("Export figure…","导出图表…"),.Show(.Figure),.Primary,.Fill,34.0,13.0)
+                line(mut v,k,"figure-rule")
+            }
             if s.index(s.selected) is .Some(i) && s.runs[i].summary.history is .Some(h) && h.version == 0 {
                 label(mut v,k.t("This snapshot has no raw frame or symbol payloads.","此快照未保存原始电文及符号载荷。"),k.muted,12.0)
             }

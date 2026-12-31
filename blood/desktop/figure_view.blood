@@ -1,0 +1,166 @@
+namespace gnsscope
+
+priv fn group_title(k: Ink, g: FigureGroup) -> str {
+    match g {
+        .Signal => k.t("Signal","信号"), .Acquisition => k.t("Acquisition","捕获"), .Tracking => k.t("Tracking","跟踪"),
+        .Observations => k.t("Ranges","观测量"), .Position => k.t("Position","定位"), .Experiment => k.t("Study","实验"),
+    }
+}
+
+priv fn plot_name(k: Ink, p: paper.Plot) -> str {
+    match p {
+        .Spectrum => k.t("Spectrum","频谱"), .Peak => k.t("Peak hold","峰值保持"), .Waterfall => k.t("Waterfall","瀑布图"),
+        .Histogram => k.t("Histogram","直方图"), .Acquisition => k.t("Power grid","功率网格"),
+        .LagSlice => k.t("Delay slice","码延迟切片"), .DopplerSlice => k.t("Doppler slice","多普勒切片"),
+        .Cn0 => "C/N₀", .Dll => "DLL", .Pll => "PLL", .Lock => k.t("Coherence","相干度"),
+        .Doppler => k.t("Doppler","多普勒"), .Code => k.t("Code phase","码相位"), .Sqm => "SQM",
+        .Taps => k.t("E / P / L","早 / 即时 / 迟"), .Profile => k.t("Profile","相关剖面"), .Correlators => k.t("Amplitude","相关幅度"),
+        .Range => k.t("Range","伪距"), .Residual => k.t("Residual","残差"), .Sigma => k.t("Range σ","伪距 σ"),
+        .VelocityResidual => k.t("Rate error","伪距率残差"), .Azimuth => k.t("Azimuth","方位角"), .Elevation => k.t("Elevation","高度角"),
+        .Ionosphere => k.t("Ionosphere","电离层"), .Troposphere => k.t("Troposphere","对流层"),
+        .Counts => k.t("Satellites","卫星数"), .Path => k.t("Path","平面轨迹"), .Candidates => k.t("Candidates","候选解"),
+        .Height => k.t("Height","椭球高"), .Speed => k.t("Speed","速度"), .Clock => k.t("Clock bias","钟差"),
+        .Drift => k.t("Drift","钟漂"), .Rms => "RMS", .Pdop => "PDOP",
+    }
+}
+
+priv fn figure_choices(mut v: ui.View<Msg>, s: Desk, k: Ink) {
+    let f = s.figure
+    v.row("groups",ui.Box { gap: 3.0 }) { mut v =>
+        for g in GROUPS {
+            if g == .Experiment && s.study.is_none() { continue }
+            let name = group_title(k,g)
+            let title = if g == .Acquisition && v.width() < 650.0 { k.t("Search","捕获") } else { name.clone() }
+            button(mut v,k,name,title,.Figure(.Group(g)),chosen(g == f.group),.Fill,29.0,11.5)
+        }
+    }
+    let plots = plots_for(f.group)
+    let n = if f.group == .Experiment { analysis.METRICS.len() } else { plots.len() }
+    let columns = if n <= 4 { n } else if n == 9 { 3u64 } else { 5u64 }
+    v.col("options",ui.Box { gap: 4.0 }) { mut v =>
+        for j in 0..n/columns {
+            v.row_ix(j,ui.Box { gap: 4.0 }) { mut v =>
+                for i in j*columns..(j+1)*columns {
+                    if f.group == .Experiment {
+                        let m = analysis.METRICS[i]
+                        button(mut v,k,library.name(m),metric_title(k,m),.Figure(.Study(i)),if f.metric == i { .Selected } else { .Normal },.Fill,27.0,11.5)
+                    } else {
+                        let p = plots[i]
+                        button(mut v,k,library.name(p),plot_name(k,p),.Figure(.Plot(p)),if f.plot == p { .Selected } else { .Normal },.Fill,27.0,11.5)
+                    }
+                }
+            }
+        }
+    }
+    if f.group == .Experiment {
+        if s.study is .Some(r) {
+            label(mut v,"${r.results.rows.len()} ${k.t("runs","个任务")}   ·   ${r.results.window.caption()}",k.muted,12.0)
+        }
+        return
+    }
+    let .Some(i) = s.index(f.id) else { return }
+    let r = s.runs[i]; let p = f.plot; let sv = r.config.family.sv(f.prn)
+    v.row("scope",ui.Box { align: .Center, gap: 5.0 }) { mut v =>
+        label(mut v,"#${f.id}  ${r.config.family.id()}",k.muted,12.0,ui.FACE_MEDIUM)
+        if p.grid() {
+            if f.scan is .Some(j) { label(mut v,"${k.t("Scan at epoch","捕获历元")} $j",k.text,12.0) }
+            else { label(mut v,k.t("No stored scan","没有已保存的捕获网格"),k.amber,12.0) }
+            if f.scan_prn > 0 { label(mut v,r.config.family.sv(f.scan_prn),k.accent,12.0) }
+            if f.cell is .Some(bin) { label(mut v,"${k.t("Cell","网格单元")} $bin",k.muted,12.0) }
+        } else if p.snapshot() {
+            label(mut v,"${k.t("Epoch","历元")} ${f.epoch}",k.text,12.0)
+            if p is .Peak | .Waterfall {
+                let first = f.epoch+1-std.num.min(f.epoch+1,f.length)
+                let n = f.epoch+1-(if p == .Peak { std.num.max(f.reset,first) } else { first })
+                label(mut v,"·  $n ${k.t("spectra","次频谱")}",k.muted,12.0)
+            }
+        } else if f.first > 0 || f.end < r.summary.epochs {
+            let range = if f.whole { k.t("Entire run","全部历元") } else { "${f.first}–${f.end-1}" }
+            button(mut v,k,"range",range,.Figure(.Range),.Normal)
+        } else { label(mut v,"${r.summary.epochs} ${k.t("epochs","个历元")}",k.muted,12.0) }
+        v.space()
+        if p.channels() && f.prn > 0 {
+            button(mut v,k,"single",if f.single { sv.clone() } else { k.t("Visible SVs","可见卫星") },.Figure(.Solo),.Normal)
+        } else if p.correlator() { label(mut v,sv,k.accent,12.0,ui.FACE_MEDIUM) }
+        if (p.channels() || p.correlator()) && !p.observation() && r.config.family is .L1C | .L2C && !r.config.preview {
+            let tag = match f.branch { .Automatic => k.t("Auto","自动"), .Data => k.t("Data","数据"), .Pilot => k.t("Pilot","导频") }
+            button(mut v,k,"part",tag,.Figure(.Branch),.Normal)
+        }
+        if p.correlator() && p != .Sqm {
+            button(mut v,k,"raw",if f.raw { k.t("Raw","原始值") } else { k.t("Locked","已锁定") },.Figure(.Raw),.Normal)
+        }
+    }
+}
+
+priv fn figure_field(mut v: ui.View<Msg>, s: Desk, k: Ink, i: u64, name: str) {
+    let spec = field_style(mut v,k)
+    v.field("figure-$i",name,s.figure.fields[i],spec) { move text => .Figure(.Text(i,move text)) }
+    v.describe_label(name)
+}
+
+pub fn figure_panel(mut v: ui.View<Msg>, s: Desk, k: Ink) {
+    let f = s.figure
+    figure_choices(mut v,s,k)
+    line(mut v,k,"size-line")
+    v.row("size",ui.Box { gap: 5.0, align: .Center }) { mut v =>
+        label(mut v,k.t("Size · px","尺寸 · px"),k.text,12.0,ui.FACE_MEDIUM)
+        v.space()
+        for (w,h) in [(2400u64,1500u64),(3600,2250),(3000,3000)] {
+            button(mut v,k,"$w","$w × $h",.Figure(.Size(w,h)),chosen(f.fields[0] == "$w" && f.fields[1] == "$h"))
+        }
+    }
+    v.row("values",ui.Box { gap: 6.0, align: .Center }) { mut v =>
+        figure_field(mut v,s,k,0,k.t("Width","宽度")); label(mut v,"×",k.faint,13.0)
+        figure_field(mut v,s,k,1,k.t("Height","高度"))
+        label(mut v,k.t("Stroke","线宽"),k.muted,12.0); figure_field(mut v,s,k,2,k.t("Stroke width","线宽"))
+        button(mut v,k,"grid",k.t("Grid","网格"),.Figure(.Grid),chosen(f.grid))
+        button(mut v,k,"mono",k.t("Mono","黑白"),.Figure(.Mono),chosen(f.mono))
+    }
+    v.row("ranges",ui.Box { gap: 5.0, align: .Center }) { mut v =>
+        for j in 0..2u64 {
+            let axis = if j == 0 { "X" } else { "Y" }
+            label(mut v,axis,k.muted,12.0,ui.FACE_MEDIUM)
+            figure_field(mut v,s,k,3+j*2,k.t("$axis min","$axis 下限"))
+            figure_field(mut v,s,k,4+j*2,k.t("$axis max","$axis 上限"))
+        }
+        button(mut v,k,"auto",k.t("Auto","自动"),.Figure(.Auto),.Normal)
+    }
+    v.row("settings",ui.Box { gap: 6.0, align: .Center }) { mut v =>
+        button(mut v,k,"save",k.t("Save style","保存样式"),.Figure(.Remember),.Normal)
+        if s.figure_style.is_some() { button(mut v,k,"apply",k.t("Use saved style","应用已存样式"),.Figure(.Apply),.Normal) }
+        button(mut v,k,"reset",k.t("Reset","重置"),.Figure(.Reset))
+        v.space()
+        if !s.info.is_empty() { label(mut v,s.info,k.ok,11.5) }
+    }
+    line(mut v,k,"formats-line")
+    v.row("format",ui.Box { gap: 4.0, align: .Center }) { mut v =>
+        for kind in paper.FORMATS {
+            let ext = std.text.ascii_upper_str(kind.extension())
+            button(mut v,k,ext,ext,.Figure(.Format(kind)),if f.format == kind && f.scope == .Single { .Selected } else { .Normal },.Fill)
+        }
+    }
+    v.row("batch",ui.Box { gap: 6.0, align: .Center }) { mut v =>
+        button(mut v,k,"batch",k.t("All five formats","全部五种格式"),.Figure(.Scope(.Batch)),chosen(f.scope == .Batch))
+        if f.group == .Experiment { button(mut v,k,"all",k.t("All ten SVGs","全部十张 SVG"),.Figure(.Scope(.All)),chosen(f.scope == .All)) }
+        v.space()
+        if f.scope == .Single { label(mut v,"PNG · 300 dpi",k.faint,11.5) }
+        else { label(mut v,k.t("JSON manifest","JSON 清单"),k.muted,11.5) }
+    }
+}
+
+pub fn figure_footer(mut v: ui.View<Msg>, s: Desk, k: Ink) {
+    let f = s.figure
+    v.row("publish",ui.Box { gap: 5.0, align: .Center, h: fixed(34.0) }) { mut v =>
+        let invalid = (try f.style()) is .Err(_)
+        let missing = f.group == .Acquisition && f.scan.is_none()
+        let text = if invalid { k.t("Check the size, stroke and axis limits.","请检查图像尺寸、线宽和坐标范围。") }
+            else if missing { k.t("Select an epoch with a saved scan.","请选择已保存捕获网格的历元。") }
+            else if f.group == .Experiment { analysis.METRICS[f.metric].title(k.zh) } else { f.plot.title(k.zh) }
+        cell(mut v,"title",text,.Fill,if invalid || missing { k.amber } else { k.muted },12.0)
+        button(mut v,k,"cancel",k.t("Cancel","取消"),.Show(.Closed),.Quiet)
+        if !invalid && !missing {
+            let action = if f.scope != .Single { k.t("Save batch…","批量保存…") } else { k.t("Save as…","另存为…") }
+            button(mut v,k,"export",action,.WriteFigure,.Primary,fixed(110.0),32.0,13.0)
+        }
+    }
+}

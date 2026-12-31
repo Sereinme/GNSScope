@@ -69,7 +69,7 @@ pub fn Preferences.restore(p: Preferences, id: i64, last: u64) -> Location {
 }
 
 @derive(Copy, Eq)
-pub enum Panel { Closed, Commands, Export, Record, Presets, Settings, ConfirmCancel, ClearDraft, Library, Config, Compare, Notes, History, Examples, Exit, Delete }
+pub enum Panel { Closed, Commands, Export, Figure, Record, Presets, Settings, ConfirmCancel, ClearDraft, Library, Config, Compare, Notes, History, Examples, Exit, Delete }
 
 @derive(Copy, Eq)
 pub enum Filter { All, Complete, Active, Failed, Starred, Hidden }
@@ -183,6 +183,7 @@ pub struct Desk {
     command: str = "", entry: str = "", group: str = "", note: str = "", target: i64 = 0,
     saving: bool = false, deleting: i64 = 0, unattended: bool = false, w: f32 = 1440.0, h: f32 = 900.0,
     experiment: Experiment = Experiment {}, study: Option<analysis.Preview> = .None, studying: bool = false,
+    figure: FigureForm = FigureForm {}, figure_style: Option<paper.Preset> = .None,
     catalog: Catalog = Catalog {}, pending: Option<library.Run> = .None, browsing: bool = false,
     heatmaps: [Texture; 2] = [Texture {}; 2],
     waterfalls: [WaterImage; 2] = [WaterImage {}; 2], reading_spectra: bool = false,
@@ -269,6 +270,9 @@ pub fn Desk.new(store: library.Store, unattended: bool) -> Desk needs { std.sys.
         s.prefs.right_width = s.prefs.right_width.clamp(220.0,400.0)
     }
     if store.get("experiments.v1")? is .Some(saved) { s.restore_experiment(saved) }
+    if store.get("figures.v1")? is .Some(raw) && (try std.json.decode<paper.Preset>(raw)) is .Ok(p) && p.style.valid() {
+        s.figure_style = .Some(move p)
+    }
     if s.prefs.resume {
         let ids: Vec<i64> = []
         if s.prefs.last > 0 { ids.push(s.prefs.last) }

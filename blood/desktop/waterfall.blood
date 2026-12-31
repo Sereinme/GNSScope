@@ -9,10 +9,6 @@ pub struct WaterKey {
 @derive(Copy)
 pub struct WaterImage { key: WaterKey = WaterKey {}, handle: u32 = 0 }
 
-priv fn Pane.limits(p: Pane) -> (f64,f64) {
-    match p.contrast%3 { 0 => (-100.0,-20.0), 1 => (-120.0,0.0), _ => (-85.0,-45.0) }
-}
-
 priv fn water_key(a: Analysis, p: Pane, b: analysis.Band) -> WaterKey {
     let n = a.fft_size(b)
     let (lo,hi) = bins(p,n)
@@ -21,7 +17,7 @@ priv fn water_key(a: Analysis, p: Pane, b: analysis.Band) -> WaterKey {
 
 pub fn spectrum_controls(mut v: ui.View<Msg>, s: Desk, k: Ink, side: u64, w: f32, unit: str) {
     let p = s.analysis.location.panes.at(side)
-    let (low,high) = p.limits()
+    let limits = analysis.power_limits(unit == "dBFS",p.contrast)
     v.row("window",ui.Box { gap: 5.0, align: .Center, h: fixed(26.0) }) { mut v =>
         button(mut v,k,"length",k.t("${p.history_count()} epochs","${p.history_count()} 历元"),.Spectrum(side,.Length))
         if p.hold { button(mut v,k,"reset",k.t("Reset peak","重置峰值"),.Spectrum(side,.Reset)) }
@@ -32,7 +28,7 @@ pub fn spectrum_controls(mut v: ui.View<Msg>, s: Desk, k: Ink, side: u64, w: f32
                     for i in 0..37u64 { bar(mut v,2.0*i.to_f32(),0.0,2.0,10.0,heat(i.to_f32()/36.0)) }
                 }
             }
-            button(mut v,k,"scale-range","${fmt(low,0)} … ${fmt(high,0)} $unit",.Spectrum(side,.Contrast))
+            button(mut v,k,"scale-range","${fmt(limits.lo,0)} … ${fmt(limits.hi,0)} $unit",.Spectrum(side,.Contrast))
         }
     }
     if !s.analysis.spectrum_error.is_empty() { label(mut v,s.analysis.spectrum_error,k.red,11.5) }
@@ -51,7 +47,8 @@ pub fn sync_waterfalls(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk, handl
         let key = water_key(a,p,b)
         let old = s.waterfalls[side]
         if old.key == key || key.hi <= key.lo { continue }
-        let (low,high) = p.limits()
+        let imported = if s.index(a.file.id) is .Some(i) { s.runs[i].summary.history.is_some() } else { false }
+        let limits = analysis.power_limits(a.current.rms_dbfs.is_some() || imported,p.contrast)
         let cols = key.hi-key.lo
         let scale = std.num.min(32u64,std.num.max(1u64,1024/cols))
         let width = cols*scale
@@ -67,7 +64,7 @@ pub fn sync_waterfalls(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk, handl
             for x in 0..cols {
                 let value = r.bins[key.lo+x]
                 if !value.is_finite() { continue }
-                let c = heat(((value-low)/(high-low)).to_f32())
+                let c = heat(limits.fraction(value).to_f32())
                 let red = ui.linear_to_srgb_u8(c.r); let green = ui.linear_to_srgb_u8(c.g); let blue = ui.linear_to_srgb_u8(c.b)
                 for y in top..bottom {
                     let start = (y*width+x*scale)*4

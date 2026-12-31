@@ -10,6 +10,7 @@ pub enum Msg {
     Page(u64,Page), Satellite(u64,u64), Side(u64), Split, Back, Forward, Seek(u64), Step(i64),
     Play, Speed, Follow, Reference, Pin, Zoom(bool), Fit, Events, EventFilter(Option<receiver.Kind>),
     NextEvent(bool), Locate(u64,u64), Experiment(Edit), Calculate, Publish(str), StopExport,
+    Figure(FigureEdit), WriteFigure,
     BrowseRune, OpenRune(str), ImportRune(i64), DumpRune(i64,bool),
     Metric(u64,Chart), Isolate(u64), Trace(u64,u64), Surface(u64),
     Scan(u64,bool), Matrix(u64,u64), GridAt(u64,u64), Spectrum(u64,PowerAction), Point(Hover,bool), Leave, Anchor(u64,bool), ClearAnchors(u64), SpectrumZoom(u64,i64),
@@ -263,6 +264,7 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
         .Restore => { s.prefs.resume = !s.prefs.resume; s.persist()? },
         .Filter(f) => s.filter = f, .Query(q) => s.query = move q, .Project(p) => s.project = move p,
         .Show(p) => {
+            if p == .Figure { s.open_figure()?; return }
             s.panel = p; s.entry = ""; s.note = ""; s.command = ""
             if p == .Presets { s.preset_token += 1 }
             if p == .Compare && s.experiment.selection.ids.is_empty() && s.analysis.file.phase == .Complete { s.experiment.toggle(s.selected)? }
@@ -362,6 +364,7 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
         .NextEvent(forward) => s.analysis.event(forward)?,
         .Locate(index,prn) => { s.panel = .Closed; s.analysis.jump(index)?; if prn != 0 { s.analysis.choose(side,prn) } },
         .Experiment(edit) => s.change_experiment(move edit)?,
+        .Figure(edit) => s.change_figure(move edit)?,
         .Metric(i,metric) => { let p = s.analysis.location.panes.at(i); p.metric = metric; s.analysis.location.panes.set(i,p) },
         .Isolate(i) => { let p = s.analysis.location.panes.at(i); p.single = !p.single; s.analysis.location.panes.set(i,p) },
         .Trace(i,prn) => { let p = s.analysis.location.panes.at(i); p.hidden ^= 1u64<<prn; s.analysis.location.panes.set(i,p) },
@@ -406,7 +409,7 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
             ui.desktop.reveal_file(s.runs[i].config.file) catch { _ => fail .Read("Cannot reveal the recording") }
         },
         .Pulse => { let rate = s.rate(); s.analysis.tick(std.sys.Clock.now(),rate)? },
-        .Quit | .ConfirmExit | .Confirm | .ConfirmDelete(_) | .Pause | .Export(_) | .PresetFile(_) | .Calculate | .Publish(_) | .StopExport |
+        .Quit | .ConfirmExit | .Confirm | .ConfirmDelete(_) | .Pause | .Export(_) | .PresetFile(_) | .Calculate | .Publish(_) | .StopExport | .WriteFigure |
             .BrowseRune | .OpenRune(_) | .ImportRune(_) | .DumpRune(_,_) => (),
     }
 }

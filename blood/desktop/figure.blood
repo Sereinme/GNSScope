@@ -1,0 +1,211 @@
+namespace gnsscope
+
+@derive(Copy, Eq)
+pub enum FigureGroup { Signal, Acquisition, Tracking, Observations, Position, Experiment }
+
+pub const GROUPS: [FigureGroup; 6] = [.Signal,.Acquisition,.Tracking,.Observations,.Position,.Experiment]
+
+pub enum FigureEdit {
+    Group(FigureGroup), Plot(paper.Plot), Study(u64), Format(paper.Format), Scope(paper.Scope),
+    Text(u64,str), Size(u64,u64), Grid, Mono, Raw, Range, Solo, Branch, Apply, Remember, Reset, Auto,
+}
+
+// Capture the active pane once. Saving a figure cannot follow subsequent
+// playback, the other pane's cursor, or an edit to the experiment draft.
+pub struct FigureForm {
+    id: i64 = 0, group: FigureGroup = .Tracking, plot: paper.Plot = .Cn0, metric: u64 = 1,
+    format: paper.Format = .Svg, scope: paper.Scope = .Single, grid: bool = true, mono: bool = false,
+    fields: Vec<str> = ["2400","1500","1.8","","","",""],
+    raw: bool = false, branch: paper.Branch = .Automatic, whole: bool = false, single: bool = false,
+    first: u64 = 0, end: u64 = 0, epoch: u64 = 0, prn: u64 = 0, hidden: u64 = 0, pin: Option<u64> = .None,
+    length: u64 = 64, reset: u64 = 0, contrast: u64 = 0, spectrum: Option<analysis.Bounds> = .None,
+    dbfs: bool = true, scan: Option<u64> = .None, matrix: Option<u64> = .None, cell: Option<u64> = .None,
+    scan_prn: u64 = 0, study_axes: str = "",
+}
+
+pub fn plots_for(group: FigureGroup) -> Vec<paper.Plot> {
+    match group {
+        .Signal => [.Spectrum,.Peak,.Waterfall,.Histogram], .Acquisition => [.Acquisition,.LagSlice,.DopplerSlice],
+        .Tracking => [.Cn0,.Doppler,.Dll,.Pll,.Code,.Lock,.Taps,.Profile,.Correlators,.Sqm],
+        .Observations => [.Range,.Residual,.Sigma,.Doppler,.VelocityResidual,.Elevation,.Azimuth,.Ionosphere,.Troposphere],
+        .Position => [.Counts,.Path,.Candidates,.Height,.Speed,.Clock,.Drift,.Rms,.Pdop], .Experiment => [],
+    }
+}
+
+priv fn current_plot(p: Pane) -> (FigureGroup,paper.Plot) {
+    match p.page {
+        .Signal => (.Signal,if p.waterfall { .Waterfall } else if p.hold { .Peak } else { .Spectrum }),
+        .Acquisition => (.Acquisition,.Acquisition),
+        .Tracking => (.Tracking,match p.metric { .Frequency => .Doppler, .Phase => .Pll, .Error => .Dll,
+            .Code => .Code, .Lock => .Lock, _ => .Cn0 }),
+        .Observations => (.Observations,match p.metric { .Frequency => .Doppler, .Range => .Range, .Sigma => .Sigma, _ => .Residual }),
+        .Position => (.Position,match p.metric { .Clock => .Clock, .Velocity => .Speed, .Rms => .Rms, .Pdop => .Pdop, _ => .Height }),
+        .Compare => (.Position,.Candidates), .Overview | .Navigation => (.Position,.Counts),
+    }
+}
+
+pub fn FigureForm.axes(f: FigureForm) -> str {
+    if f.group == .Experiment { f.study_axes.clone() } else { f.plot.axes(f.dbfs) }
+}
+
+priv fn range_text(b: Option<analysis.Bounds>) -> (str,str) {
+    if b is .Some(v) { ("${v.lo}","${v.hi}") } else { ("","") }
+}
+
+priv fn FigureForm.limits(mut f: FigureForm, x: Option<analysis.Bounds>, y: Option<analysis.Bounds>) {
+    let (left,right) = range_text(x); let (low,high) = range_text(y)
+    f.fields[3] = move left; f.fields[4] = move right; f.fields[5] = move low; f.fields[6] = move high
+}
+
+priv fn FigureForm.load(mut f: FigureForm, style: analysis.Style) {
+    f.fields[0] = "${style.width}"; f.fields[1] = "${style.height}"; f.fields[2] = "${style.stroke}"
+    f.grid = style.grid; f.mono = style.mono; f.limits(style.horizontal,style.vertical)
+}
+
+priv fn parse_limits(lo: str, hi: str) -> Option<analysis.Bounds> fails { receiver.Error } {
+    if lo.trim().is_empty() && hi.trim().is_empty() { return .None }
+    let b = analysis.Bounds { lo: std.num.parse_f64(lo.trim()) ?? std.f64.NAN, hi: std.num.parse_f64(hi.trim()) ?? std.f64.NAN }
+    if !b.valid() { fail .Invalid("Enter increasing limits or clear both fields") }
+    .Some(b)
+}
+
+pub fn FigureForm.style(f: FigureForm) -> analysis.Style fails { receiver.Error } {
+    let x = f.fields
+    let style = analysis.Style { width: std.num.parse_u64(x[0].trim()) ?? 0, height: std.num.parse_u64(x[1].trim()) ?? 0,
+        stroke: std.num.parse_f64(x[2].trim()) ?? 0.0, mono: f.mono, grid: f.grid,
+        horizontal: parse_limits(x[3],x[4])?, vertical: parse_limits(x[5],x[6])? }
+    if !style.valid() { fail .Invalid("Use 640–8192 × 400–8192 px, up to 32 Mi pixels and stroke 0.5–6") }
+    style
+}
+
+pub fn FigureForm.selection(f: FigureForm) -> paper.Selection {
+    let p = f.plot; let s = paper.Selection { plot: p }
+    if p.snapshot() { s.epoch = .Some(f.epoch) }
+    else if !f.whole { s.first = f.first; s.end = .Some(f.end) }
+    if p.orbit() { s.pin = f.pin }
+    if p.levels() { s.length = f.length; s.reset = f.reset; s.contrast = f.contrast }
+    if p.grid() {
+        s.epoch = f.scan; s.matrix = f.matrix; s.bin = f.cell; s.prn = f.scan_prn
+    } else if p.correlator() {
+        s.prn = f.prn; s.branch = f.branch; s.raw = f.raw && p != .Sqm
+    } else if p.channels() {
+        if f.single { s.prn = f.prn } else { s.hidden = f.hidden }
+        if !p.observation() { s.branch = f.branch }
+    }
+    s
+}
+
+pub fn Desk.open_figure(mut s: Desk) fails { receiver.Error } {
+    if s.saving { fail .Invalid(s.t("An operation is in progress.","已有操作正在进行。")) }
+    let a = s.analysis; let l = a.location; let p = l.active()
+    let experiment = p.page == .Compare && s.experiment.results && s.study.is_some()
+    if !experiment && (a.file.phase != .Complete || a.length() == 0) { fail .Invalid(s.t("Select a completed run.","请选择已完成的任务。")) }
+    let (group,plot) = current_plot(p)
+    let (lo,hi) = a.range()
+    let imported = if s.index(s.selected) is .Some(i) { s.runs[i].summary.history.is_some() } else { false }
+    let f = FigureForm { id: a.file.id, plot, group, metric: s.experiment.metric, epoch: l.epoch, prn: focused(a.current,p),
+        hidden: p.hidden, single: p.single, first: lo, end: hi, length: p.history_count(), reset: a.resets[l.side],
+        dbfs: a.current.rms_dbfs.is_some() || imported, contrast: p.contrast%3, format: s.figure.format }
+    if l.pin is .Some(j) && j < a.length() && a.file.marks[j].xyz.is_some() { f.pin = .Some(j) }
+    if p.page == .Acquisition && l.side < a.scans.len() {
+        let cache = a.scans[l.side]; f.scan = cache.epoch; f.matrix = cache.pick(p); f.cell = p.bin
+        f.scan_prn = if f.matrix is .Some(i) { cache.peaks[i].key.prn } else { p.prn }
+        if f.matrix.is_none() { f.scan = .None }
+    } else if a.length() > 0 {
+        let j = l.epoch+1
+        while j > 0 {
+            j -= 1
+            if (a.file.marks[j].scans ?? 0) > 0 { f.scan = .Some(j); break }
+        }
+    }
+    if p.page == .Signal && p.frequency_zoom > 1 && a.current.spectrum.len() > 0 {
+        let n = a.current.spectrum.len(); let (first,end) = bins(p,n)
+        let center = (n/2).to_f64()+0.5; let step = s.rate()/n.to_f64()
+        f.spectrum = .Some(analysis.Bounds { lo: (first.to_f64()-center)*step, hi: (end.to_f64()-center)*step })
+        if plot.levels() { f.limits(f.spectrum,.None) }
+    }
+    if s.study is .Some(r) {
+        let pref = r.recipe.selection
+        f.study_axes = paper.study_axes(analysis.METRICS[f.metric],pref.clock,pref.prn)
+        if experiment { f.group = .Experiment }
+    }
+    s.analysis.playing = false; s.figure = move f; s.panel = .Figure
+}
+
+pub fn Desk.change_figure(mut s: Desk, move msg: FigureEdit) needs { std.sys.Fs } fails { receiver.Error } {
+    if s.panel != .Figure { return }
+    let axes = s.figure.axes()
+    match move msg {
+        .Text(i,str) => if i < 7 { s.figure.fields[i] = move str },
+        .Group(group) => {
+            if group == s.figure.group { return }
+            if group == .Experiment && s.study.is_none() { return }
+            s.figure.group = group
+            if group != .Experiment {
+                s.figure.plot = plots_for(group)[0]
+                if s.figure.scope == .All { s.figure.scope = .Single }
+            }
+        },
+        .Study(j) => if s.study is .Some(r) && j < analysis.METRICS.len() {
+            s.figure.metric = j
+            let pref = r.recipe.selection
+            s.figure.study_axes = paper.study_axes(analysis.METRICS[j],pref.clock,pref.prn)
+        },
+        .Plot(p) => s.figure.plot = p, .Format(kind) => { s.figure.format = kind; s.figure.scope = .Single },
+        .Scope(mode) => s.figure.scope = mode,
+        .Grid => s.figure.grid = !s.figure.grid, .Mono => s.figure.mono = !s.figure.mono,
+        .Range => s.figure.whole = !s.figure.whole, .Raw => s.figure.raw = !s.figure.raw,
+        .Solo => s.figure.single = !s.figure.single,
+        .Branch => s.figure.branch = match s.figure.branch { .Automatic => .Data, .Data => .Pilot, .Pilot => .Automatic },
+        .Size(w,h) => { s.figure.fields[0] = "$w"; s.figure.fields[1] = "$h" },
+        .Remember => {
+            let preset = paper.Preset { axes: axes.clone(), style: s.figure.style()? }
+            if !s.unattended { s.store.put("figures.v1",std.json.encode(preset))? }
+            s.figure_style = .Some(move preset); s.info = s.t("Figure style saved","已保存图表样式")
+        },
+        .Apply => if s.figure_style is .Some(preset) { s.figure.load(preset.apply(axes)) },
+        .Reset => s.figure.load(analysis.Style {}), .Auto => s.figure.limits(.None,.None),
+    }
+    if axes != s.figure.axes() {
+        let range: Option<analysis.Bounds> = if s.figure.group == .Signal && s.figure.plot.levels() { s.figure.spectrum } else { .None }
+        s.figure.limits(range,.None); s.figure.raw = false
+    }
+}
+
+pub fn Desk.start_figure(mut s: Desk, path: str, tasks: std.sync.Channel<ExportRequest>, cancel: std.sync.Atomic<bool>) fails { receiver.Error } {
+    if s.panel != .Figure || s.saving { fail .Invalid("Figure unavailable") }
+    let f = s.figure
+    if f.group == .Acquisition && f.scan.is_none() { fail .Invalid("Select an epoch with a saved acquisition") }
+    let output = paper.Output { path: path.clone(), style: f.style()?, zh: s.prefs.zh, scope: f.scope }
+    let task: ExportRequest = if f.group == .Experiment {
+        if s.study.is_none() { fail .Invalid("Calculate the comparison first") }
+        .StudyFigure(analysis.METRICS[f.metric],move output)
+    } else {
+        let .Some(i) = s.index(f.id) else { fail .Invalid("Unknown run") }
+        if s.runs[i].phase != .Complete { fail .Invalid("Select a completed run") }
+        .Figure(s.runs[i].clone(),f.selection(),move output)
+    }
+    cancel.store(false,.Release)
+    if tasks.try_send(move task) is .Err(_) { fail .Archive("Export queue closed") }
+    s.saving = true; s.panel = .Closed; s.info = ""; s.error = ""
+}
+
+pub fn Desk.save_figure(mut s: Desk, tasks: std.sync.Channel<ExportRequest>, cancel: std.sync.Atomic<bool>) needs { ui.desktop.Host } fails { receiver.Error } {
+    if s.panel != .Figure || s.saving { return }
+    let f = s.figure; let _ = f.style()?
+    let name = if f.group == .Experiment { "experiment-${library.name(analysis.METRICS[f.metric])}" } else { "${f.id}-${library.name(f.plot)}" }
+    let ext = if f.scope == .Single { f.format.extension() } else { "json" }
+    let suffix = if f.scope == .Single { "" } else { "-manifest" }
+    let result = ui.desktop.save_file(ui.desktop.SaveFileOptions { default_name: .Some("GNSScope-$name$suffix.$ext"), allowed_extensions: [ext] }) catch {
+        _ => fail .Invalid(s.t("File dialog unavailable. Use --plot or --figure.","文件选择器不可用。可使用 --plot 或 --figure。")),
+    }
+    if result is .Some(path) { s.start_figure(path,tasks,cancel)? }
+}
+
+test "figure limits require complete pairs and preserve the frozen pane and spectrum dimensions" {
+    let f = FigureForm { plot: .Waterfall, epoch: 70, length: 32, reset: 55, contrast: 1, first: 15, end: 100, prn: 3 }
+    assert f.selection() == paper.Selection { plot: .Waterfall, epoch: .Some(70), length: 32, reset: 55, contrast: 1 }
+    f.fields[3] = "0"; assert (try f.style()) is .Err(_)
+    f.fields[4] = "2.5"; assert f.style()?.horizontal == .Some(analysis.Bounds { lo: 0.0, hi: 2.5 })
+    f.plot = .Sqm; f.raw = true; assert f.selection() == paper.Selection { plot: .Sqm, prn: 3, first: 15, end: .Some(100) }
+}

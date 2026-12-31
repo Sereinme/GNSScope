@@ -54,7 +54,10 @@ pub fn signal_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side:
     let unit = if e.rms_dbfs.is_some() || run.summary.history.is_some() { "dBFS" } else { "dB" }
     v.row("spectrum",ui.Box { h: fixed(30.0), align: .Center, gap: 5.0 }) { mut v =>
         label(mut v,k.t("Input spectrum","输入频谱"),k.text,15.0,ui.FACE_SEMIBOLD)
-        if w > 690.0 && n > 0 { label(mut v,if run.summary.history.is_some() { "Rune   ·   $n" } else { "FFT $n   ·   Hann" },k.faint,11.5) }
+        if w > 690.0 && n > 0 {
+            let method = if run.summary.history.is_some() { "Rune   ·   $n" } else if e.rms_dbfs.is_some() { "FFT $n   ·   Hann" } else { "FFT $n" }
+            label(mut v,method,k.faint,11.5)
+        }
         v.space()
         button(mut v,k,"hold",k.t("Peak hold","峰值保持"),.Spectrum(side,.Hold),chosen(p.hold))
         button(mut v,k,"water",k.t("Waterfall","瀑布图"),.Spectrum(side,.Waterfall),chosen(p.waterfall))
@@ -125,17 +128,26 @@ pub fn signal_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side:
     }
 }
 
-priv fn loop_detail(mut v: ui.View<Msg>, k: Ink, component: receiver.Component, w: f32) {
+priv fn loop_detail(mut v: ui.View<Msg>, k: Ink, component: receiver.Component, w: f32, imported: bool, soft: Option<f64> = .None) {
     let name = library.component(component.key.part)
     v.col(name,ui.Box { gap: 6.0, w: fixed(w) }) { mut v =>
         heading(mut v,k,name,"${state_name(k,component.state)}  ·  #${component.segment}")
+        if component.key.part == .I5 {
+            // I5 contains the 10 ms soft decision. Its carrier and code
+            // are driven by Q5 and it has no separate tracking arms.
+            let symbol: Option<f64> = if component.reading is .Some(d) && !imported { .Some(d.prompt.i) } else { soft }
+            pair(mut v,k,k.t("Soft symbol","软判决符号"),opt(symbol,4),true)
+            label(mut v,k.t("10 ms · tracked with Q5","10 ms · 由 Q5 导频跟踪"),k.muted,12.0)
+            return
+        }
         let .Some(d) = component.reading else { no_data(mut v,k,"no-loop",k.t("No sample","暂无采样")); return }
         let q = d.fields()
         if q.cn0 { pair(mut v,k,"C/N₀","${fmt(d.cn0,2)} dB-Hz",true) }
         pair(mut v,k,k.t("Doppler","多普勒"),"${fmt(d.hz,3)} Hz")
         if q.code { pair(mut v,k,k.t("Code phase","码相位"),"${fmt(d.code,4)} chip") }
         pair(mut v,k,k.t("Secondary code","二级码"),show_val(d.secondary))
-        if q.taps { pair(mut v,k,k.t("Prompt I / Q","即时 I / Q"),"${fmt(d.prompt.i,2)} / ${fmt(d.prompt.q,2)}") }
+        let arms = analysis.arms(component)
+        if arms.is_some() { pair(mut v,k,k.t("Prompt I / Q","即时 I / Q"),"${fmt(d.prompt.i,2)} / ${fmt(d.prompt.q,2)}") }
         if component.profile.len() > 1 {
             let n = component.profile.len()
             let radius = (n/2).to_f64()*component.profile_step
@@ -146,10 +158,18 @@ priv fn loop_detail(mut v: ui.View<Msg>, k: Ink, component: receiver.Component, 
             heading(mut v,k,k.t("Correlation profile","相关剖面"),"chip")
             graph(mut v,k,Axes { w, h: 141.0, start: -radius, end: radius, lo: 0.0, hi: 1.0, inset: 32.0 },amplitude,k.accent,"profile",.Some(n/2))
         }
-        if q.taps {
+        if arms.is_some() {
             pair(mut v,k,k.t("Early","超前"),fmt(d.early.norm(),3))
             pair(mut v,k,k.t("Prompt","即时"),fmt(d.prompt.norm(),3))
             pair(mut v,k,k.t("Late","滞后"),fmt(d.late.norm(),3))
+            let quality = analysis.quality(component,imported)
+            if component.state == .Locked {
+                heading(mut v,k,"SQM",k.t("Dimensionless","无量纲"))
+                pair(mut v,k,"(|E| − |L|) / |P|",opt(quality.delta_ratio,5))
+                pair(mut v,k,"(Eᵢ − Lᵢ) / Pᵢ",opt(quality.delta_i,5))
+                pair(mut v,k,"(Eᵢ + Lᵢ) / Pᵢ",opt(quality.ratio_i,5))
+                if imported && component.sides_i.is_none() { label(mut v,k.t("Signed I arms unavailable","无带符号的 I 支路测量"),k.muted,11.5) }
+            } else { label(mut v,k.t("Raw arms · SQM requires lock","原始相关值 · 锁定后计算 SQM"),k.amber,12.0) }
         }
         if q.dll && q.pll { pair(mut v,k,k.t("Loop error","环路误差"),"${fmt(d.error,5)} chip  ·  ${fmt(d.pll,5)} cyc") }
         else if q.dll { pair(mut v,k,"DLL","${fmt(d.error,5)} chip") }
@@ -198,16 +218,18 @@ pub fn tracking_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, sid
     line(mut v,k,"detail-rule")
     if e.row(prn) is .Some(j) {
         let r = e.rows[j]
+        let imported = run.summary.history.is_some()
+        let soft: Option<f64> = if r.recorded is .Some(meta) { meta.soft } else { .None }
         heading(mut v,k,run.config.family.sv(prn),"${reason(k,r.status)}   ·   ${fmt(e.sample.to_f64()/s.rate(),3)} s")
         if r.pilot is .Some(pilot) && w >= 600.0 {
             v.row("both",ui.Box { gap: 14.0 }) { mut v =>
-                loop_detail(mut v,k,r.data,(w-29.0)*0.5)
+                loop_detail(mut v,k,r.data,(w-29.0)*0.5,imported,soft)
                 line(mut v,k,"divider",true)
-                loop_detail(mut v,k,pilot,(w-29.0)*0.5)
+                loop_detail(mut v,k,pilot,(w-29.0)*0.5,imported)
             }
         } else {
-            loop_detail(mut v,k,r.data,w)
-            if r.pilot is .Some(pilot) { loop_detail(mut v,k,pilot,w) }
+            loop_detail(mut v,k,r.data,w,imported,soft)
+            if r.pilot is .Some(pilot) { loop_detail(mut v,k,pilot,w,imported) }
         }
     }
     v.col("channels",ui.Box {}) { mut v => satellites(mut v,k,e,run,p,side,w) }

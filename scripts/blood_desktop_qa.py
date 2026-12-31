@@ -51,12 +51,26 @@ def exercise(binary, root, frames, threads, recording=None):
     with Path(str(db)+'.csv').open() as f:
         rows = list(csv.DictReader(f))
         require(len(rows) == 202 and {r['run_id'] for r in rows} == {'4'}, 'exported the wrong run')
+    require(not Path(f'{db}.invalid.json').exists(), 'partial range was accepted')
+    manifest = json.loads(Path(f'{db}.study.json').read_text())
+    require(manifest['counts'] == dict(saved=5, failed=0, conflict=0, cancelled=0) and
+            all((root / item['file']).is_file() for item in manifest['items']), 'incomplete batch')
+    document = json.loads(Path(f'{db}.study-figure.json').read_text())
+    h = document['metadata']
+    require(h['metric'] == 'Cn0' and h['recipe']['selection']['base'] == 2 and h['style']['mono'] and
+            h['style']['width'] == 960 and h['style']['horizontal'] == dict(lo=0, hi=1.5) and
+            all(row['x'] <= 1.5 for series in document['rows'] for row in series), 'figure changed in flight')
+    trace = json.loads(Path(f'{db}.trace.json').read_text())
+    require(trace['metadata']['sources'][0]['id'] == 4 and len(trace['rows']) == 1 and len(trace['rows'][0]) == 101 and
+            trace['metadata']['diagnostic']['prn'] == 4 and trace['metadata']['diagnostic']['plot'] == 'Cn0', 'wrong trace')
     with sqlite3.connect(db) as conn:
         value = conn.execute('select value from preferences where name=?', ('workbench.v1',)).fetchone()[0]
         prefs = json.loads(value)
         selection = json.loads(conn.execute('select value from preferences where name=?', ('experiments.v1',)).fetchone()[0])
         require(selection['ids'] == [4, 2] and selection['base'] == 2 and not selection['origins'], 'experiment settings')
         require('6378137' not in json.dumps(selection) and 'reference' not in selection, 'session-only reference persisted')
+        saved = json.loads(conn.execute('select value from preferences where name=?', ('figures.v1',)).fetchone()[0])
+        require(saved == dict(axes=h['axes'], style=h['style']), 'unexpected figure preferences')
         require('invalid' not in value and not prefs['zh'] and not prefs['dark'] and prefs['last'] == 4, 'preferences')
         loc = prefs['checkpoints'][-1]['location']
         require(loc['pin'] == 1 and loc['epoch'] == 2 and loc['split'] and loc['side'] == 1, 'workspace')
@@ -76,7 +90,8 @@ def exercise(binary, root, frames, threads, recording=None):
     images = set()
     for i, page in enumerate(('overview', 'signal', 'acquisition', 'surface', 'tracking', 'single', 'navigation',
                               'observations', 'position', 'compare', 'split', 'events', 'input', 'export', 'settings', 'commands',
-                              'experiment', 'picker', 'waterfall', 'clock', 'examples', 'drop', 'delete', 'presets')):
+                              'experiment', 'picker', 'waterfall', 'clock', 'examples', 'drop', 'delete', 'presets',
+                              'figure', 'study-figure')):
         out = root / (page + '.png')
         w, h = (1568, 900) if i % 2 == 0 else (540, 520)
         if page == 'settings':
@@ -88,7 +103,7 @@ def exercise(binary, root, frames, threads, recording=None):
             call('render', out, run, 'input', fail=True)
             require(out.read_bytes() == raw, 'image replaced')
         images.add(hashlib.sha256(raw).digest())
-    require(len(images) == 24, 'duplicate pages')
+    require(len(images) == 26, 'duplicate pages')
     with sqlite3.connect(db) as conn:
         require(conn.execute('select value from preferences where name=?', ('workbench.v1',)).fetchone()[0] == value,
                 'UI probe mutated settings')

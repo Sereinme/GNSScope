@@ -115,8 +115,9 @@ pub fn experiment_view(mut v: ui.View<Msg>, s: Desk, k: Ink, study: analysis.Pre
         button(mut v,k,"stats",k.t("Statistics","统计"),.Experiment(.Stats),chosen(s.experiment.stats))
         v.space()
         if !s.saving {
-            if w > 640.0 { label(mut v,k.t("Export","导出"),k.muted,11.0) }
-            for ext in ["html","csv","json","svg"] { button(mut v,k,ext,std.text.ascii_upper_str(ext),.Publish(ext.clone()),.Normal) }
+            if w > 640.0 { label(mut v,k.t("Full report","完整报告"),k.muted,11.0) }
+            for ext in ["html","csv","json"] { button(mut v,k,ext,std.text.ascii_upper_str(ext),.Publish(ext.clone()),.Normal) }
+            button(mut v,k,"figure",k.t("Figure…","图表…"),.Show(.Figure),.Primary)
         }
     }
     let columns = if w >= 710.0 { 10u64 } else { 5u64 }
