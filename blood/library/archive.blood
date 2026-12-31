@@ -1,0 +1,193 @@
+namespace library
+
+// Each compressed epoch is independently readable. A small, ordered index
+// supports the timeline and charts without parsing every tracking record.
+// The index header binds these files to a particular run and configuration.
+@derive(Eq, std.Json)
+pub struct Binding { version: u64, id: i64, started: i64, config: receiver.Config }
+
+@derive(Eq, std.Json)
+pub struct Mark {
+    sample: u64, offset: u64, size: u64, plain: u64, crc: u32,
+    locked: u64, ranges: u64, used: u64 = 0, frames: u64, events: u64,
+    xyz: Option<navigation.Point> = .None, speed: Option<f64> = .None,
+    clock: Option<f64> = .None, rms: Option<f64> = .None, gdop: Option<f64> = .None,
+    // Two bytes per satellite (PRN, C/N0 in quarter dB-Hz).
+    levels: Vec<u8> = [],
+}
+
+pub fn Mark.level(m: Mark, prn: u64) -> Option<f64> {
+    for j in 0..m.levels.len()/2 {
+        if m.levels[2*j].to_u64() == prn { return .Some(m.levels[2*j+1].to_f64()/4.0) }
+    }
+    .None
+}
+
+pub fn mark(e: receiver.Epoch) -> Mark {
+    let m = Mark { sample: e.sample, offset: 0, size: 0, plain: 0, crc: 0, locked: e.locks,
+        ranges: e.ranges, frames: e.frames.len(), events: e.events.len() }
+    for r in e.rows {
+        if r.state() != .Locked { continue }
+        if r.reading() is .Some(v) {
+            m.levels.push(r.prn.to_u8())
+            m.levels.push((v.cn0*4.0).round().clamp(0.0,255.0).to_u8())
+        }
+    }
+    if e.candidates.choice() is .Some(f) {
+        m.used = f.count
+        m.xyz = .Some(f.ecef)
+        m.clock = .Some(f.bias)
+        m.rms = .Some(f.rms)
+        m.gdop = .Some(f.dop.gdop)
+        if f.velocity is .Some(v) { m.speed = .Some(v.ecef.norm()) }
+    }
+    move m
+}
+
+pub struct Replay { folder: str, marks: Vec<Mark> = [], total: u64 = 0, phase: Phase, id: i64 }
+
+pub fn Replay.nearest(r: Replay, sample: u64) -> u64 {
+    let hi = r.marks.len()
+    let lo = 0u64
+    while lo < hi {
+        let mid = (lo+hi)/2
+        if r.marks[mid].sample < sample { lo = mid+1 } else { hi = mid }
+    }
+    if lo == 0 { return 0 }
+    if lo == r.marks.len() || sample-r.marks[lo-1].sample < r.marks[lo].sample-sample { lo-1 } else { lo }
+}
+
+pub fn read_at(fd: std.os.Fd, start: u64, size: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { receiver.Error } {
+    let data = std.bytes.Bytes.new()
+    let n = std.sys.Fs.read_at(fd,start,size,mut data) catch { _ => fail .Archive("Archive read failed at $start") }
+    if n != size { fail .Archive("Truncated archive at $start") }
+    move data
+}
+
+priv const MAX_EPOCH: u64 = 134217728
+
+pub fn Mark.read(m: Mark, fd: std.os.Fd) -> receiver.Epoch needs { std.sys.Fs } fails { receiver.Error } {
+    if m.size > MAX_EPOCH || m.plain > MAX_EPOCH || m.size == 0 || m.plain == 0 { fail .Archive("Invalid epoch length") }
+    let buf = read_at(fd,m.offset,m.size)?
+    if std.hash.crc32(buf.view_of()) != m.crc { fail .Archive("Checksum mismatch at sample ${m.sample}") }
+    let bytes = std.compress.deflate.inflate_into_exact(buf.view_of(),m.plain,1048576) catch { _ => fail .Archive("Invalid compressed epoch") }
+    let e = std.json.decode_bytes<receiver.Epoch>(bytes) catch { _ => fail .Archive("Invalid epoch at sample ${m.sample}") }
+    if e.sample != m.sample || e.sample > e.total || e.rows.len() > 63 || e.ranges != m.ranges || e.locks != m.locked {
+        fail .Archive("Index and epoch disagree")
+    }
+    move e
+}
+
+pub fn Replay.open(r: Replay) -> std.os.Fd needs { std.sys.Fs } fails { receiver.Error } {
+    std.sys.Fs.open("${r.folder}/records",.ReadNonBlockNoFollow) catch { _ => fail .Archive("Cannot read run ${r.id} records") }
+}
+
+pub fn Replay.load(r: Replay, index: u64) -> receiver.Epoch needs { std.sys.Fs } fails { receiver.Error } {
+    if index >= r.marks.len() { fail .Invalid("Epoch outside the run") }
+    let fd = r.open()?
+    defer std.sys.Fs.close_quiet(move fd)
+    r.marks[index].read(fd)?
+}
+
+pub fn Replay.verify(r: Replay) needs { std.sys.Fs } fails { receiver.Error } {
+    let fd = r.open()?
+    defer std.sys.Fs.close_quiet(move fd)
+    for m in r.marks {
+        let e = m.read(fd)?
+        let expected = mark(e)
+        expected.offset = m.offset; expected.size = m.size; expected.plain = m.plain; expected.crc = m.crc
+        if expected != m || (r.total > 0 && e.total != r.total) { fail .Archive("Incorrect timeline for run ${r.id}") }
+    }
+}
+
+priv fn header(run: Run) -> str {
+    let h = Binding { version: FORMAT, id: run.id, started: run.started, config: run.config.clone() }
+    "${std.json.encode(h)}\n"
+}
+
+pub fn Store.replay(s: Store, run: Run) -> Replay needs { std.sys.Fs } fails { receiver.Error } {
+    let folder = s.folder(run.id)
+    let closed = run.phase == .Complete
+    let buf = std.sys.Fs.read_regular_bounded_nofollow("$folder/index",536870912) catch { _ => fail .Archive("Cannot open the replay index") }
+    let raw = buf.view_of()
+    if closed && std.hash.crc32(raw) != run.summary.index_crc { fail .Archive("Replay index checksum mismatch") }
+    let first = header(run)
+    let txt = buf.to_str() catch { _ => fail .Archive("Replay index encoding error") }
+    if !txt.starts_with(first) { fail .Archive("Replay files belong to another run") }
+    let replay = Replay { folder: folder.clone(), id: run.id, phase: run.phase, total: run.summary.total }
+    let file = replay.open()?
+    defer std.sys.Fs.close_quiet(move file)
+    let stat = std.sys.Fs.stat_fd(file) catch { _ => fail .Archive("No record file") }
+    let start = first.len()
+    let offset = 0u64
+    let last = 0u64
+    for i in first.len()..raw.len() {
+        if raw[i] != 10 { continue }
+        if i-start > 65536 { fail .Archive("Invalid index entry size") }
+        let m = std.json.decode_bytes<Mark>(raw[start..i]) catch { _ => fail .Archive("Invalid timeline entry") }
+        if m.offset != offset || m.sample <= last || m.size == 0 || m.size > MAX_EPOCH || m.plain > MAX_EPOCH ||
+            offset > stat.len || m.size > stat.len-offset || m.levels.len() > 126 || m.levels.len()%2 != 0 {
+            fail .Archive("Invalid record boundary in run ${run.id}")
+        }
+        offset += m.size
+        last = m.sample
+        replay.marks.push(move m)
+        start = i+1
+    }
+    if closed && (start != raw.len() || replay.marks.len() != run.summary.epochs || offset != stat.len ||
+        offset != run.summary.bytes || last != run.summary.samples || last != run.summary.total) { fail .Archive("Incomplete recording archive") }
+    if replay.marks.is_empty() { fail .Archive("No published epochs") }
+    if !closed { replay.total = replay.marks[0].read(file)?.total }
+    move replay
+}
+
+pub struct Writer {
+    summary: Summary = Summary {}, priv scratch: std.compress.deflate.CompressScratch,
+    priv buf: Vec<u8> = [],
+}
+
+pub fn write(fd: std.os.Fd, data: [u8]) needs { std.sys.Fs } fails { receiver.Error } {
+    std.sys.Fs.write_all(fd,data) catch { _ => fail .Archive("Failed to write the processing run") }
+}
+
+pub fn Writer.begin(run: Run, index: std.os.Fd) -> Writer needs { std.sys.Fs } fails { receiver.Error } {
+    let head = header(run)
+    write(index,head)?
+    Writer { scratch: std.compress.deflate.CompressScratch.new(), summary: Summary { index_crc: std.hash.crc32(head) } }
+}
+
+pub fn Writer.append(mut w: Writer, records: std.os.Fd, index: std.os.Fd, e: receiver.Epoch) -> Mark
+    needs { std.sys.Fs } fails { receiver.Error } {
+    if e.sample <= w.summary.samples || e.sample > e.total || (w.summary.total > 0 && e.total != w.summary.total) {
+        fail .Archive("Out-of-order epoch")
+    }
+    let value = std.json.encode(e)
+    if value.len() > MAX_EPOCH { fail .Archive("Epoch exceeds archive limit") }
+    w.buf.clear()
+    let n = std.compress.deflate.deflate_zlib_level_with_scratch_into(value,1,mut w.scratch,mut w.buf)
+    if n > MAX_EPOCH { fail .Archive("Compressed record too large") }
+    let m = mark(e)
+    m.plain = value.len(); m.size = n; m.crc = std.hash.crc32(w.buf); m.offset = w.summary.bytes
+    let line = "${std.json.encode(m)}\n"
+    write(records,w.buf)?
+    write(index,line)?
+    w.summary.samples = m.sample
+    w.summary.total = e.total
+    w.summary.epochs += 1
+    w.summary.frames += m.frames
+    w.summary.ranges += m.ranges
+    w.summary.used += m.used
+    w.summary.bytes += n
+    w.summary.index_crc = std.hash.crc32_from(w.summary.index_crc,line)
+    if m.xyz.is_some() {
+        w.summary.fixes += 1
+        if w.summary.first.is_none() { w.summary.first = .Some(m.sample) }
+    }
+    move m
+}
+
+pub fn Writer.seal(w: Writer, records: std.os.Fd, index: std.os.Fd) needs { std.sys.Fs } fails { receiver.Error } {
+    if w.summary.total == 0 || w.summary.samples != w.summary.total { fail .Archive("Incomplete receiver output") }
+    std.sys.Fs.sync(records,.Stable) catch { _ => fail .Archive("Failed to flush epoch data") }
+    std.sys.Fs.sync(index,.Stable) catch { _ => fail .Archive("Failed to flush the replay index") }
+}

@@ -68,10 +68,15 @@ pub fn options(a: [str]) -> receiver.Config needs { std.sys.Fs } fails { receive
     move c
 }
 
-pub fn cli(a: [str]) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { receiver.Error, std.sys.IoError } {
+pub fn cli(a: [str]) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { receiver.Error, std.sys.IoError } {
     if a[0] == "--component-codes" { gnsscope.reference.components()?; return }
+    if a[0] is "--jobs" | "--queue" | "--run" | "--batch" | "--verify" | "--replay" | "--cancel" | "--first" | "--export" {
+        jobs(a)?
+        return
+    }
     if a[0] == "--help" {
-        std.sys.Stdio.write_out("GNSScope Blood\n--scan | --preset  L1CA|L1C|L2C|L5|B1I  FILE [--layout iq8|iq16|real8|real16|ls4] [--rate Hz] [--if Hz] [--prns 1,2] [--serial]\n")?
+        std.sys.Stdio.write_out("--export DB ID observations|solutions|frames|events|symbols|acquisition|jsonl FILE\n")?
+        std.sys.Stdio.write_out("GNSScope Blood\n--scan | --preset | --receive | --jsonl  L1CA|L1C|L2C|L5|B1I  FILE [--layout iq8|iq16|real8|real16|ls4] [--rate Hz] [--if Hz] [--prns 1,2] [--serial]\n--queue | --run DB SIGNAL FILE [OPTIONS]\n--jobs | --batch DB\n--first | --cancel | --verify DB ID\n--replay DB ID [SAMPLE]\n")?
         return
     }
     let c = options(a)?

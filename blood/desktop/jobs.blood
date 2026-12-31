@@ -1,0 +1,60 @@
+namespace gnsscope
+
+pub fn jobs(a: [str]) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { receiver.Error, std.sys.IoError } {
+    if a.len() < 2 { fail .Invalid("Expected a task library path") }
+    let store = library.Store { path: a[1].clone() }
+    let lease = store.start()?
+    defer lease.release()
+    let cmd = a[0].clone()
+    if cmd == "--queue" || cmd == "--run" {
+        let item = store.enqueue(options(a[1..])?)?
+        if cmd == "--queue" { std.sys.Stdio.write_out("${std.json.encode(item)}\n")?; return }
+    }
+    let runs = store.runs()?
+    if cmd == "--jobs" { std.sys.Stdio.write_out("${std.json.encode(runs)}\n")?; return }
+    if cmd == "--batch" || cmd == "--run" {
+        let control = library.Controls.new()
+        let failed = false
+        while library.front(runs) is .Some(i) {
+            store.transition(mut runs[i],.Running,library.Summary {})?
+            let result = library.execute(store,runs[i],control) { move notice => let _ = move notice }
+            store.transition(mut runs[i],result.state,result.summary)?
+            std.sys.Stdio.write_out("${std.json.encode(runs[i])}\n")?
+            if result.state != .Complete { failed = true }
+        }
+        if failed { fail .Archive("One or more receiver jobs failed") }
+        return
+    }
+    if a.len() < 3 { fail .Invalid("Expected run ID") }
+    let id = std.num.parse_i64(a[2]) ?? 0
+    for i in 0..runs.len() {
+        if runs[i].id != id { continue }
+        if cmd == "--first" { store.promote(id,runs)?; return }
+        if cmd == "--cancel" { store.transition(mut runs[i],.Cancelled,library.Summary {})?; return }
+        let replay = store.replay(runs[i])?
+        if cmd == "--export" {
+            if a.len() != 5 { fail .Invalid("Expected a table name and output path") }
+            for table in [library.Table.Observations,.Solutions,.Frames,.Events,.Symbols,.Acquisition,.Jsonl] {
+                if a[3] != table.name() { continue }
+                library.export_run(runs[i],replay,table,a[4],std.sync.Atomic.new(false))?
+                return
+            }
+            fail .Invalid("Unknown export format")
+        }
+        if cmd == "--verify" {
+            replay.verify()?
+            std.sys.Stdio.write_out("Verified ${replay.marks.len()} epochs\n")?
+            return
+        }
+        if a.len() > 3 {
+            let sample = std.num.parse_u64(a[3]) catch { _ => fail .Invalid("Expected sample number") }
+            std.sys.Stdio.write_out("${std.json.encode(replay.load(replay.nearest(sample))?)}\n")?
+            return
+        }
+        let fd = replay.open()?
+        defer std.sys.Fs.close_quiet(move fd)
+        for m in replay.marks { std.sys.Stdio.write_out("${std.json.encode(m.read(fd)?)}\n")? }
+        return
+    }
+    fail .Invalid("Unknown run $id")
+}

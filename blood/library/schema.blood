@@ -5,3 +5,195 @@ namespace library
 // the pending queue are preferences and can change independently.
 pub const FORMAT: u64 = 1
 pub const DATABASE: str = "blood-runs.sqlite3"
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Phase { Queued, Running, Complete, Cancelled, Failed, Interrupted }
+
+pub fn Phase.name(p: Phase) -> str {
+    match p {
+        .Queued => "Queued", .Running => "Running", .Complete => "Complete",
+        .Cancelled => "Cancelled", .Failed => "Failed", .Interrupted => "Interrupted",
+    }
+}
+
+@derive(Eq, std.Json)
+pub struct Summary {
+    samples: u64 = 0, total: u64 = 0, epochs: u64 = 0, fixes: u64 = 0, frames: u64 = 0,
+    first: Option<u64> = .None, ranges: u64 = 0, used: u64 = 0, bytes: u64 = 0,
+    elapsed_ns: u64 = 0, index_crc: u32 = 0, detail: str = "",
+}
+
+@derive(Eq, std.Json)
+pub struct Run {
+    id: i64, config: receiver.Config, phase: Phase = .Queued, started: i64,
+    summary: Summary = Summary {}, order: i64 = 0,
+}
+
+@derive(Eq, std.Json)
+pub struct Preset { title: str, config: receiver.Config }
+
+@derive(Eq, std.Json)
+pub struct Annotation { sample: u64, prn: u64 = 0, text: str }
+
+@derive(Eq, std.Json)
+pub struct RecordInfo {
+    id: i64, title: str = "", project: str = "", starred: bool = false, hidden: bool = false,
+    notes: Vec<Annotation> = [], cursor: u64 = 0, prn: u64 = 0,
+}
+
+pub struct Store { path: str }
+
+pub fn Store.folder(s: Store, id: i64) -> str { "${s.path}.run-$id" }
+
+pub fn failure(e: bsqlite.Error) -> receiver.Error { .Archive("SQLite · ${bsqlite.error_text(e)}") }
+
+pub fn cell(rows: bsqlite.RowSet, row: u64, col: u64) -> str fails { receiver.Error } {
+    let .Some(v) = rows.cell(row,col) else { fail .Archive("Missing SQLite cell") }
+    let .Some(s) = v.as_str() else { fail .Archive("Unexpected SQLite value type") }
+    s.clone()
+}
+
+pub fn integer(rows: bsqlite.RowSet, row: u64, col: u64) -> i64 fails { receiver.Error } {
+    let .Some(v) = rows.cell(row,col) else { fail .Archive("Missing SQLite cell") }
+    let .Some(n) = v.as_i64() else { fail .Archive("Expected an integer in the library") }
+    n
+}
+
+pub fn text(v: str) -> bsqlite.OwnedVal { bsqlite.OwnedVal.text(v) }
+
+pub fn query(mut db: bsqlite.Database, sql: str, params: [bsqlite.OwnedVal]) -> bsqlite.RowSet
+    needs { std.sys.Fs } fails { receiver.Error } {
+    db.query_params(sql,params) catch { e => fail failure(e) }
+}
+
+priv fn exec(mut db: bsqlite.Database, sql: str, params: [bsqlite.OwnedVal]) -> i64
+    needs { std.sys.Fs } fails { receiver.Error } {
+    db.exec_params(sql,params) catch { e => fail failure(e) }
+}
+
+priv fn open(s: Store) -> bsqlite.Database needs { std.sys.Fs } fails { receiver.Error } {
+    bsqlite.Database.open_rw(s.path) catch { e => fail failure(e) }
+}
+
+priv fn check(s: Store) needs { std.sys.Fs } fails { receiver.Error } {
+    let db = open(s)?
+    defer db.close()
+    let tables = query(mut db,"SELECT name FROM sqlite_master WHERE type='table'",[])?
+    if tables.is_empty() {
+        let _ = db.exec("BEGIN IMMEDIATE") catch { e => fail failure(e) }
+        let _ = db.exec("CREATE TABLE blood_schema (version INTEGER PRIMARY KEY)") catch { e => fail failure(e) }
+        let _ = db.exec("CREATE TABLE jobs (id INTEGER PRIMARY KEY, started INTEGER NOT NULL, config TEXT NOT NULL, phase TEXT NOT NULL, priority INTEGER NOT NULL, result TEXT NOT NULL)") catch { e => fail failure(e) }
+        let _ = db.exec("CREATE TABLE preferences (name TEXT PRIMARY KEY, value TEXT NOT NULL)") catch { e => fail failure(e) }
+        let _ = db.exec("INSERT INTO blood_schema VALUES ($FORMAT)") catch { e => fail failure(e) }
+        let _ = db.exec("COMMIT") catch { e => fail failure(e) }
+    } else {
+        let found = false
+        for i in 0..tables.len() { if cell(tables,i,0)? == "blood_schema" { found = true } }
+        if !found { fail .Archive("Select a Blood task library. Rune history opens read-only.") }
+        let versions = query(mut db,"SELECT version FROM blood_schema",[])?
+        if versions.len() != 1 || integer(versions,0,0)? != FORMAT.to_i64() { fail .Archive("Unsupported library version") }
+    }
+}
+
+// The window or batch runner owns this lease until the worker has stopped.
+// Only that owner may classify a stale Running record as Interrupted.
+pub fn Store.start(s: Store) -> std.sys.Fs.Lock needs { std.sys.Fs } fails { receiver.Error } {
+    if s.path.is_empty() { fail .Invalid("Missing task library path") }
+    let folder = std.path.parent_in(std.path.host_flavor(),s.path) ?? ""
+    if !folder.is_empty() {
+        std.sys.Fs.make_dir_all(folder) catch { _ => fail .Archive("Cannot create $folder") }
+    }
+    let acquired = std.sys.Fs.try_lock_path(s.path) catch { _ => fail .Archive("Cannot lock ${s.path}") }
+    let .Some(lock) = acquired else { fail .Archive("Another GNSScope window is using this library") }
+    s.initialize() catch { e => { lock.release(); fail e } }
+    move lock
+}
+
+priv fn Store.initialize(s: Store) needs { std.sys.Fs } fails { receiver.Error } {
+    check(s)?
+    let db = open(s)?
+    defer db.close()
+    let _ = exec(mut db,"UPDATE jobs SET phase='Interrupted' WHERE phase='Running'",[])?
+}
+
+pub fn Store.get(s: Store, name: str) -> Option<str> needs { std.sys.Fs } fails { receiver.Error } {
+    let db = open(s)?
+    defer db.close()
+    let rows = query(mut db,"SELECT value FROM preferences WHERE name=?",[text(name)])?
+    if rows.is_empty() { .None } else { .Some(cell(rows,0,0)?) }
+}
+
+pub fn Store.put(s: Store, name: str, value: str) needs { std.sys.Fs } fails { receiver.Error } {
+    let db = open(s)?
+    defer db.close()
+    let _ = exec(mut db,"INSERT OR REPLACE INTO preferences (name,value) VALUES (?,?)",[text(name),text(value)])?
+}
+
+pub fn Store.enqueue(s: Store, c: receiver.Config) -> Run needs { std.sys.Fs, std.sys.Clock } fails { receiver.Error } {
+    let why = c.validation()
+    if !why.is_empty() { fail .Invalid(why) }
+    let db = open(s)?
+    defer db.close()
+    let started = std.sys.Clock.wall().ns
+    let _ = exec(mut db,"INSERT INTO jobs (started,config,phase,priority,result) VALUES (?,?,'Queued',?,?)",
+        [.Int(started),text(std.json.encode(c)),.Int(started),text(std.json.encode(Summary {}))])?
+    let id = db.last_insert_rowid()
+    if id <= 0 { fail .Archive("Cannot allocate a run ID") }
+    Run { id, config: c.clone(), started, order: started }
+}
+
+priv fn decode_run(rows: bsqlite.RowSet, j: u64) -> Run fails { receiver.Error } {
+    let id = integer(rows,j,0)?
+    let config = std.json.decode<receiver.Config>(cell(rows,j,2)?) catch { _ => fail .Archive("Invalid configuration for run $id") }
+    let phase: Phase = match cell(rows,j,3)? {
+        "Queued" => .Queued, "Running" => .Running, "Complete" => .Complete, "Cancelled" => .Cancelled,
+        "Failed" => .Failed, "Interrupted" => .Interrupted, _ => fail .Archive("Unknown run status"),
+    }
+    let summary = std.json.decode<Summary>(cell(rows,j,5)?) catch { _ => fail .Archive("Invalid summary for run $id") }
+    Run { id, config: move config, phase, started: integer(rows,j,1)?, order: integer(rows,j,4)?, summary: move summary }
+}
+
+pub fn Store.runs(s: Store) -> Vec<Run> needs { std.sys.Fs } fails { receiver.Error } {
+    let db = open(s)?
+    defer db.close()
+    let rows = query(mut db,"SELECT id,started,config,phase,priority,result FROM jobs ORDER BY id DESC",[])?
+    let records: Vec<Run> = []
+    for i in 0..rows.len() { records.push(decode_run(rows,i)?) }
+    move records
+}
+
+pub fn front(runs: [Run]) -> Option<u64> {
+    let index: Option<u64> = .None
+    for i in 0..runs.len() {
+        if runs[i].phase != .Queued { continue }
+        if index is .Some(j) && (runs[i].order > runs[j].order || (runs[i].order == runs[j].order && runs[i].id > runs[j].id)) { continue }
+        index = .Some(i)
+    }
+    index
+}
+
+pub fn Store.promote(s: Store, id: i64, runs: [Run]) needs { std.sys.Fs } fails { receiver.Error } {
+    let .Some(j) = front(runs) else { fail .Invalid("The queue is empty") }
+    let db = open(s)?
+    defer db.close()
+    if exec(mut db,"UPDATE jobs SET priority=? WHERE id=? AND phase='Queued'",[.Int(runs[j].order-1),.Int(id)])? != 1 {
+        fail .Archive("Only a queued run can be moved")
+    }
+}
+
+pub fn Store.transition(s: Store, mut run: Run, next: Phase, result: Summary) needs { std.sys.Fs } fails { receiver.Error } {
+    let valid = if run.phase == .Queued { next == .Running || next == .Cancelled }
+        else { run.phase == .Running && (next == .Complete || next == .Failed || next == .Cancelled || next == .Interrupted) }
+    if !valid { fail .Invalid("Cannot change a terminal processing run") }
+    let db = open(s)?
+    defer db.close()
+    if next == .Running {
+        let active = query(mut db,"SELECT id FROM jobs WHERE phase='Running' LIMIT 1",[])?
+        if !active.is_empty() { fail .Archive("A receiver job is already active") }
+    }
+    let changed = exec(mut db,"UPDATE jobs SET phase=?, result=? WHERE id=? AND phase=? AND config=?",
+        [text(next.name()),text(std.json.encode(result)),.Int(run.id),text(run.phase.name()),text(std.json.encode(run.config))])?
+    if changed != 1 { fail .Archive("Stale run or configuration changed") }
+    run.phase = next
+    run.summary = result.clone()
+}

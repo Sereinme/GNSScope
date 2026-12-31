@@ -1,0 +1,171 @@
+namespace library
+
+@derive(Copy, Eq, std.Json)
+pub enum Table { Observations, Solutions, Frames, Events, Symbols, Acquisition, Jsonl }
+
+pub fn Table.name(t: Table) -> str {
+    match t {
+        .Observations => "observations", .Solutions => "solutions", .Frames => "frames", .Events => "events",
+        .Symbols => "symbols", .Acquisition => "acquisition", .Jsonl => "jsonl",
+    }
+}
+
+pub fn component(p: radio.Part) -> str {
+    match p {
+        .Ca => "GPS-L1CA", .Cd => "GPS-L1CD", .Cp => "GPS-L1CP", .Cm => "GPS-L2CM", .Cl => "GPS-L2CL",
+        .I5 => "GPS-L5I", .Q5 => "GPS-L5Q", .D1 => "BDS-B1I-D1", .D2 => "BDS-B1I-D2",
+    }
+}
+
+pub fn policy(p: navigation.Policy) -> str {
+    match p { .Strict => "strict", .Research => "research", .L1Reference => "l1_reference" }
+}
+
+pub fn name<T: std.Json>(value: T) -> str {
+    let raw = std.json.encode(value)
+    if raw.starts_with("\"") && raw.ends_with("\"") { raw[1..raw.len()-1].clone() } else { raw }
+}
+
+priv fn optional<T: std.Json>(value: Option<T>) -> str {
+    if value is .Some(v) { name(v) } else { "" }
+}
+
+priv fn degrees(v: Option<f64>) -> str { if v is .Some(a) { "${a/navigation.DEG}" } else { "" } }
+
+priv fn at_time(t: Option<navigation.Time>) -> str { if t is .Some(v) { "${v.week},${v.tow}" } else { "," } }
+
+priv fn common(run: Run, e: receiver.Epoch) -> str {
+    let c = run.config
+    let check = if c.family == .L5 { policy(e.policy) } else { "" }
+    "${run.id},${c.family.id()},${e.sample},${e.sample.to_f64()/c.rate.to_f64()},$check,${e.research_only}"
+}
+
+priv fn header_line(mode: Table) -> str {
+    if mode == .Jsonl { return "" }
+    let suffix = match mode {
+        .Observations => "satellite,data_state,data_segment,pilot_state,pilot_segment,component,cn0_dbhz,doppler_hz,code_error_chips,pll_cycles,lock,secondary,frames,healthy,l5_healthy,l1_healthy,range_status,used,pseudorange_m,sigma_m,residual_m,velocity_residual_mps,az_deg,el_deg,ionosphere_m,troposphere_m,tx_week,tx_sow,x_m,y_m,z_m,clock_s,data_profile,pilot_profile,data_step_chips,pilot_step_chips",
+        .Solutions => "locked,available,used,receiver_sow,system_week,system_sow,gps_week,gps_sow,gps_week_mod_1024,week_conflict,utc,selected,x_m,y_m,z_m,lat_deg,lon_deg,height_m,clock_s,rms_m,sigma_m,gdop,pdop,hdop,vdop,tdop,ve_mps,vn_mps,vu_mps,clock_drift,velocity_rms_mps,raw_x_m,raw_y_m,raw_z_m,smoothed_x_m,smoothed_y_m,smoothed_z_m,kalman_x_m,kalman_y_m,kalman_z_m",
+        .Events => "event_sample,satellite,component,segment,kind,doppler_hz,message_id",
+        .Frames => "satellite,component,segment,start_sample,decision_sample_exclusive,message_id,page,week,tow,healthy,l1_healthy,corrected,inverted,bits",
+        .Symbols => "satellite,component,segment,start_sample,index,soft",
+        .Acquisition => "satellite,component,start_sample,period_samples,lag_samples,doppler_hz,refined_hz,peak_to_mean,distinct,detected,guided,cancelled_source,secondary,grid_columns,grid_rows",
+        .Jsonl => "",
+    }
+    "run_id,signal,sample,elapsed_s,l5_health_policy,research_only,$suffix\n"
+}
+
+priv fn coordinates(fix: Option<navigation.Fix>) -> str {
+    if fix is .Some(f) { "${f.ecef.x},${f.ecef.y},${f.ecef.z}" } else { ",," }
+}
+
+priv fn solution_line(e: receiver.Epoch) -> str {
+    let c = e.candidates
+    let t = if e.gps is .Some(g) { g.utc() } else { "" }
+    let time = "${optional(e.receiver_tow)},${at_time(e.system)},${at_time(e.gps)},${optional(e.short_week)},${e.week_conflict},$t,${optional(c.selected)}"
+    let result = ",,,,,,,,,,,,,,,,,,"
+    let used = 0u64
+    if c.choice() is .Some(f) {
+        used = f.count
+        let g = f.llh
+        let d = f.dop
+        let speed = ",,,,"
+        if f.velocity is .Some(v) {
+            let a = g.enu(v.ecef)
+            speed = "${a.x},${a.y},${a.z},${v.drift},${v.rms}"
+        }
+        result = "${coordinates(c.choice())},${g.lat/navigation.DEG},${g.lon/navigation.DEG},${g.height},${f.bias},${f.rms},${f.sigma},${d.gdop},${d.pdop},${d.hdop},${d.vdop},${d.tdop},$speed"
+    }
+    "${e.locks},${e.ranges},$used,$time,$result,${coordinates(c.raw)},${coordinates(c.smoothed)},${coordinates(c.kalman)}"
+}
+
+priv fn profile(c: receiver.Component) -> str {
+    let t = std.text.Builder.new()
+    for i in 0..c.profile.len() {
+        if i > 0 { t.push_byte(59) }
+        t.push_str("${c.profile[i].i}:${c.profile[i].q}")
+    }
+    t.finish()
+}
+
+priv fn observation_line(f: radio.Family, r: receiver.Row) -> str {
+    let pilot = ","
+    let pilot_grid = ""
+    let pilot_step = ""
+    if r.pilot is .Some(p) {
+        pilot = "${name(p.state)},${p.segment}"
+        if !p.profile.is_empty() { pilot_grid = profile(p); pilot_step = "${p.profile_step}" }
+    }
+    let data_step = if r.data.profile.is_empty() { "" } else { "${r.data.profile_step}" }
+    let part = if r.source is .Some(k) { component(k) } else { "" }
+    let lock = ",,,,,"
+    if r.reading() is .Some(v) {
+        let freq = r.doppler ?? v.hz
+        lock = "${v.cn0},$freq,${v.error},${v.pll},${v.lock},${optional(v.secondary)}"
+    }
+    let pos = ",,,"
+    if r.satellite is .Some(s) { pos = "${s.position.x},${s.position.y},${s.position.z},${s.clock}" }
+    let l5 = if f == .L5 { optional(r.health) } else { "" }
+    let state = "${f.sv(r.prn)},${name(r.data.state)},${r.data.segment},$pilot,$part,$lock,${r.frames}"
+    let health = "${optional(r.health)},$l5,${optional(r.l1_healthy)},${name(r.status)},${r.used}"
+    let range = "${optional(r.range)},${optional(r.sigma)},${optional(r.residual)},${optional(r.velocity_residual)},${degrees(r.az)},${degrees(r.el)},${optional(r.ionosphere)},${optional(r.troposphere)}"
+    "$state,$health,$range,${at_time(r.transmit)},$pos,${profile(r.data)},$pilot_grid,$data_step,$pilot_step"
+}
+
+pub fn rows_for(run: Run, e: receiver.Epoch, mode: Table) -> str {
+    if mode == .Jsonl { return "${std.json.encode(e)}\n" }
+    let prefix = common(run,e)
+    let f = run.config.family
+    let out = std.text.Builder.new()
+    match mode {
+        .Solutions => out.push_line("$prefix,${solution_line(e)}"),
+        .Observations => for row in e.rows { out.push_line("$prefix,${observation_line(f,row)}") },
+        .Frames => for frame in e.frames {
+            let m = frame.message
+            out.push_line("$prefix,${f.sv(frame.key.prn)},${component(frame.key.part)},${frame.segment},${frame.origin},${frame.end},${m.id},${m.page},${optional(m.week)},${m.anchor.tow},${optional(m.healthy)},${optional(m.l1_healthy)},${m.corrected},${m.inverted},${frame.bits}")
+        },
+        .Symbols => for x in e.symbols {
+            out.push_line("$prefix,${f.sv(x.key.prn)},${component(x.key.part)},${x.segment},${x.origin},${x.index},${x.soft}")
+        },
+        .Events => for a in e.events {
+            let who = if a.key is .Some(k) { "${f.sv(k.prn)},${component(k.part)}" } else { "," }
+            let id = if a.message is .Some(m) { "${m.id}" } else { "" }
+            out.push_line("$prefix,${a.sample},$who,${a.segment},${name(a.kind)},${optional(a.frequency)},$id")
+        },
+        .Acquisition => for p in e.peaks {
+            out.push_line("$prefix,${f.sv(p.key.prn)},${component(p.key.part)},${p.sample},${p.period},${p.lag},${p.frequency},${optional(p.refined)},${p.ratio},${p.distinct},${p.detected},${p.guided},${optional(p.cancelled_source)},${optional(p.secondary)},${p.columns},${p.rows}")
+        },
+        .Jsonl => (),
+    }
+    out.finish()
+}
+
+// Publish a complete sibling file in a single no-replace operation. In
+// particular a mistaken path cannot overwrite an IQ recording or a library.
+@inline
+pub fn publish(path: str, stream: |std.os.Fd| -> () fails E) needs { std.sys.Fs } fails { receiver.Error, E } {
+    if std.sys.Fs.exists(path) ?? true { fail .Archive("Choose a new file name. The destination already exists or is inaccessible.") }
+    let temp = std.sys.AtomicFile.create(path,0o600) catch { _ => fail .Archive("Cannot create the export file") }
+    let (tmp,fd) = temp.into_parts()
+    defer std.sys.Fs.remove_os(tmp) catch { _ => () }
+    {
+        defer std.sys.Fs.close_quiet(move fd)
+        stream(fd)?
+        std.sys.Fs.sync(fd,.Stable) catch { _ => fail .Archive("Could not flush exported data") }
+    }
+    std.sys.Fs.link_os(tmp,std.path.OsPath.from_str(path)) catch { _ => fail .Archive("Cannot publish $path without replacement") }
+}
+
+pub fn export_run(run: Run, replay: Replay, mode: Table, path: str, cancel: std.sync.Atomic<bool>)
+    needs { std.sys.Fs } fails { receiver.Error } {
+    if run.phase != .Complete || replay.id != run.id || replay.phase != .Complete { fail .Invalid("Select a completed run") }
+    let input = replay.open()?
+    defer std.sys.Fs.close_quiet(move input)
+    publish(path) { output =>
+        write(output,header_line(mode))?
+        for m in replay.marks {
+            if cancel.load(.Acquire) { fail .Cancelled }
+            let e = m.read(input)?
+            write(output,rows_for(run,e,mode))?
+        }
+    }?
+}
