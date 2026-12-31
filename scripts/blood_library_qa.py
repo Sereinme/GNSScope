@@ -55,7 +55,8 @@ def exercise(binary, root, recording):
     index = (archive/'index').read_bytes()
     payload = (archive/'records').read_bytes()
     marks = list(map(json.loads, index.splitlines()))
-    require(marks.pop(0)['config'] == run['config'] and zlib.crc32(index) == summary['index_crc'], 'index binding')
+    header = marks.pop(0)
+    require(header['version'] == 2 and header['config'] == run['config'] and zlib.crc32(index) == summary['index_crc'], 'index binding')
     require(len(marks) == summary['epochs'] and len(payload) == summary['bytes'], 'archive lengths')
     with subprocess.Popen([binary, '--jsonl', *options], stdout=subprocess.PIPE, env=env) as direct, \
             subprocess.Popen([binary, '--replay', db, '3'], stdout=subprocess.PIPE, env=env) as replay:
@@ -64,6 +65,14 @@ def exercise(binary, root, recording):
             require(zlib.crc32(block) == m['crc'], 'record checksum')
             plain = zlib.decompress(block)
             require(len(plain) == m['plain'] and plain+b'\n' == direct.stdout.readline() == replay.stdout.readline(), 'epoch replay')
+            epoch = json.loads(plain)
+            require(m['gps'] == epoch['gps'] and m['scans'] == len(epoch['peaks']), 'indexed GPS time and scans')
+            require(len(m['stamps'] or []) == len(epoch['events']), 'indexed events')
+            for trace in m['traces']:
+                row = next(r for r in epoch['rows'] if r['prn'] == trace['prn'])
+                component = row['data'] if trace['part'] == row['data']['key']['part'] else row['pilot']
+                require(component['segment'] == trace['segment'] and component['reading']['cn0'] == trace['cn0'], 'tracking trace')
+                require(trace['range'] == row['range'] and trace['residual'] == row['residual'], 'missing observables')
         require(not direct.stdout.read() and not replay.stdout.read() and direct.wait() == replay.wait() == 0, 'extra epochs')
     require(json.loads(call('replay', 3, 0))['sample'] == marks[0]['sample'], 'seek first')
     require(json.loads(call('replay', 3, summary['samples']+1))['sample'] == marks[-1]['sample'], 'seek last')
@@ -71,6 +80,23 @@ def exercise(binary, root, recording):
         require([m['sample'] for m in marks] == [200000, 400000, 506000], 'exact short tail')
         iq.unlink()
     call('verify', 3)
+    if not recording:
+        # Recreate both historical index shapes in our generated sandbox.
+        for extended in (False, True):
+            extra = {'traces', 'raw', 'smoothed', 'filtered', 'selected', 'pdop'}
+            if not extended:
+                extra.update(('gps', 'scans', 'stamps'))
+            rows = [index.splitlines()[0].replace(b'"version":2', b'"version":1', 1)]
+            rows.extend(json.dumps({k: v for k, v in m.items() if k not in extra}, separators=(',', ':')).encode() for m in marks)
+            legacy = b'\n'.join(rows)+b'\n'
+            (archive/'index').write_bytes(legacy)
+            with sqlite3.connect(db) as conn:
+                conn.execute('update jobs set result=? where id=3', (json.dumps(dict(summary, index_crc=zlib.crc32(legacy))),))
+            call('verify', 3)
+            require((archive/'index').read_bytes() == legacy, 'read-only index compatibility')
+        (archive/'index').write_bytes(index)
+        with sqlite3.connect(db) as conn:
+            conn.execute('update jobs set result=? where id=3', (json.dumps(summary),))
     counts = {}
     for kind in ('observations', 'solutions', 'frames', 'events', 'symbols', 'acquisition'):
         dest = root/(kind+'.csv')

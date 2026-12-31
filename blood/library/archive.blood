@@ -3,8 +3,31 @@ namespace library
 // Each compressed epoch is independently readable. A small, ordered index
 // supports the timeline and charts without parsing every tracking record.
 // The index header binds these files to a particular run and configuration.
+pub const INDEX_VERSION: u64 = 2
+
 @derive(Eq, std.Json)
 pub struct Binding { version: u64, id: i64, started: i64, config: receiver.Config }
+
+@derive(Copy, Eq, std.Json)
+pub struct Stamp { sample: u64, kind: receiver.Kind, prn: u64 }
+
+// Only samples that can be drawn belong in the index. A new segment breaks
+// a trace even if loss and reacquisition occurred inside one publication.
+@derive(Copy, Eq, std.Json)
+pub struct Trace {
+    prn: u64, segment: u64, part: radio.Part, weak: bool, cn0: f64,
+    hz: f64, dll: f64, pll: f64, code: f64, lock: f64,
+    range: Option<f64>, residual: Option<f64>, sigma: Option<f64>,
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct TrackFix { xyz: navigation.Point, speed: Option<navigation.Point> = .None, bias: f64, rms: f64, used: u64 }
+
+pub fn track(fix: Option<navigation.Fix>) -> Option<TrackFix> {
+    let .Some(f) = fix else { return .None }
+    let speed: Option<navigation.Point> = if f.velocity is .Some(v) { .Some(v.ecef) } else { .None }
+    .Some(TrackFix { xyz: f.ecef, speed, bias: f.bias, rms: f.rms, used: f.count })
+}
 
 @derive(Eq, std.Json)
 pub struct Mark {
@@ -12,8 +35,22 @@ pub struct Mark {
     locked: u64, ranges: u64, used: u64 = 0, frames: u64, events: u64,
     xyz: Option<navigation.Point> = .None, speed: Option<f64> = .None,
     clock: Option<f64> = .None, rms: Option<f64> = .None, gdop: Option<f64> = .None,
+    gps: Option<navigation.Time> = .None, scans: Option<u64> = .None,
+    stamps: Option<Vec<Stamp>> = .None,
+    traces: Option<Vec<Trace>> = .None,
+    raw: Option<TrackFix> = .None, smoothed: Option<TrackFix> = .None, filtered: Option<TrackFix> = .None,
+    selected: Option<navigation.Candidate> = .None, pdop: Option<f64> = .None,
     // Two bytes per satellite (PRN, C/N0 in quarter dB-Hz).
     levels: Vec<u8> = [],
+}
+
+pub fn Mark.trace(m: Mark, prn: u64) -> Option<Trace> {
+    if m.traces is .Some(rows) { for r in rows { if r.prn == prn { return .Some(r) } } }
+    .None
+}
+
+pub fn Mark.solution(m: Mark, choice: navigation.Candidate) -> Option<TrackFix> {
+    match choice { .Raw => m.raw, .Smoothed => m.smoothed, .Kalman => m.filtered }
 }
 
 pub fn Mark.level(m: Mark, prn: u64) -> Option<f64> {
@@ -25,20 +62,40 @@ pub fn Mark.level(m: Mark, prn: u64) -> Option<f64> {
 
 pub fn mark(e: receiver.Epoch) -> Mark {
     let m = Mark { sample: e.sample, offset: 0, size: 0, plain: 0, crc: 0, locked: e.locks,
-        ranges: e.ranges, frames: e.frames.len(), events: e.events.len() }
+        ranges: e.ranges, frames: e.frames.len(), events: e.events.len(), gps: e.gps, scans: .Some(e.peaks.len()) }
+    let stamps: Vec<Stamp> = []
+    for ev in e.events {
+        let prn = if ev.key is .Some(key) { key.prn } else { 0u64 }
+        stamps.push(Stamp { sample: ev.sample, kind: ev.kind, prn })
+    }
+    if !stamps.is_empty() { m.stamps = .Some(move stamps) }
+    let traces: Vec<Trace> = []
     for r in e.rows {
-        if r.state() != .Locked { continue }
+        if !(r.state() is .Locked | .Weak) { continue }
         if r.reading() is .Some(v) {
+            let part = r.data.key.part
+            let segment = r.data.segment
+            if r.pilot is .Some(p) && (p.key.part == .Q5 || r.source == .Some(p.key.part)) {
+                part = p.key.part; segment = p.segment
+            }
+            traces.push(Trace { prn: r.prn, part, segment, weak: r.state() == .Weak, cn0: v.cn0,
+                hz: r.doppler ?? v.hz, dll: v.error, pll: v.pll, code: v.code, lock: v.lock,
+                range: r.range, residual: r.residual, sigma: r.sigma })
+            if r.state() == .Weak { continue }
             m.levels.push(r.prn.to_u8())
             m.levels.push((v.cn0*4.0).round().clamp(0.0,255.0).to_u8())
         }
     }
+    m.traces = .Some(move traces)
+    m.raw = track(e.candidates.raw); m.smoothed = track(e.candidates.smoothed); m.filtered = track(e.candidates.kalman)
+    m.selected = e.candidates.selected
     if e.candidates.choice() is .Some(f) {
         m.used = f.count
         m.xyz = .Some(f.ecef)
         m.clock = .Some(f.bias)
         m.rms = .Some(f.rms)
         m.gdop = .Some(f.dop.gdop)
+        m.pdop = .Some(f.dop.pdop)
         if f.velocity is .Some(v) { m.speed = .Some(v.ecef.norm()) }
     }
     move m
@@ -54,7 +111,7 @@ pub fn Replay.nearest(r: Replay, sample: u64) -> u64 {
         if r.marks[mid].sample < sample { lo = mid+1 } else { hi = mid }
     }
     if lo == 0 { return 0 }
-    if lo == r.marks.len() || sample-r.marks[lo-1].sample < r.marks[lo].sample-sample { lo-1 } else { lo }
+    if lo == r.marks.len() || sample-r.marks[lo-1].sample <= r.marks[lo].sample-sample { lo-1 } else { lo }
 }
 
 pub fn read_at(fd: std.os.Fd, start: u64, size: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { receiver.Error } {
@@ -100,9 +157,23 @@ pub fn Replay.verify(r: Replay) needs { std.sys.Fs } fails { receiver.Error } {
     }
 }
 
-priv fn header(run: Run) -> str {
-    let h = Binding { version: FORMAT, id: run.id, started: run.started, config: run.config.clone() }
+priv fn header(run: Run, version: u64 = INDEX_VERSION) -> str {
+    let h = Binding { version, id: run.id, started: run.started, config: run.config.clone() }
     "${std.json.encode(h)}\n"
+}
+
+// Version one did not index tracking channels or candidate paths. Rebuild
+// the missing columns in memory only, checking all fields it did record.
+priv fn upgrade(m: Mark, file: std.os.Fd) -> Mark needs { std.sys.Fs } fails { receiver.Error } {
+    let e = m.read(file)?
+    let full = mark(e)
+    full.offset = m.offset; full.size = m.size; full.plain = m.plain; full.crc = m.crc
+    let check = full.clone()
+    check.traces = .None; check.raw = .None; check.smoothed = .None; check.filtered = .None
+    check.selected = .None; check.pdop = .None
+    if m.scans.is_none() { check.gps = .None; check.scans = .None; check.stamps = .None }
+    if m != check { fail .Archive("Invalid version one timeline at sample ${m.sample}") }
+    move full
 }
 
 pub fn Store.replay(s: Store, run: Run) -> Replay needs { std.sys.Fs } fails { receiver.Error } {
@@ -113,6 +184,8 @@ pub fn Store.replay(s: Store, run: Run) -> Replay needs { std.sys.Fs } fails { r
     if closed && std.hash.crc32(raw) != run.summary.index_crc { fail .Archive("Replay index checksum mismatch") }
     let first = header(run)
     let txt = buf.to_str() catch { _ => fail .Archive("Replay index encoding error") }
+    let legacy = !txt.starts_with(first)
+    if legacy { first = header(run,1) }
     if !txt.starts_with(first) { fail .Archive("Replay files belong to another run") }
     let replay = Replay { folder: folder.clone(), id: run.id, phase: run.phase, total: run.summary.total }
     let file = replay.open()?
@@ -122,8 +195,11 @@ pub fn Store.replay(s: Store, run: Run) -> Replay needs { std.sys.Fs } fails { r
     let offset = 0u64
     let last = 0u64
     for i in first.len()..raw.len() {
+        // A live writer may already have more bytes on disk than it has
+        // announced. Those marks will arrive via the bounded update channel.
+        if run.phase == .Running && replay.marks.len() == run.summary.epochs { break }
         if raw[i] != 10 { continue }
-        if i-start > 65536 { fail .Archive("Invalid index entry size") }
+        if i-start > 1048576 { fail .Archive("Invalid index entry size") }
         let m = std.json.decode_bytes<Mark>(raw[start..i]) catch { _ => fail .Archive("Invalid timeline entry") }
         if m.offset != offset || m.sample <= last || m.size == 0 || m.size > MAX_EPOCH || m.plain > MAX_EPOCH ||
             offset > stat.len || m.size > stat.len-offset || m.levels.len() > 126 || m.levels.len()%2 != 0 {
@@ -131,7 +207,11 @@ pub fn Store.replay(s: Store, run: Run) -> Replay needs { std.sys.Fs } fails { r
         }
         offset += m.size
         last = m.sample
-        replay.marks.push(move m)
+        if legacy { replay.marks.push(upgrade(m,file)?) }
+        else {
+            if m.scans.is_none() || m.traces.is_none() { fail .Archive("Missing indexed telemetry") }
+            replay.marks.push(move m)
+        }
         start = i+1
     }
     if closed && (start != raw.len() || replay.marks.len() != run.summary.epochs || offset != stat.len ||
@@ -169,6 +249,7 @@ pub fn Writer.append(mut w: Writer, records: std.os.Fd, index: std.os.Fd, e: rec
     let m = mark(e)
     m.plain = value.len(); m.size = n; m.crc = std.hash.crc32(w.buf); m.offset = w.summary.bytes
     let line = "${std.json.encode(m)}\n"
+    if line.len() > 1048577 { fail .Archive("Index entry exceeds archive limit") }
     write(records,w.buf)?
     write(index,line)?
     w.summary.samples = m.sample
