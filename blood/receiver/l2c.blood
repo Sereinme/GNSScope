@@ -401,7 +401,7 @@ test "CM confirms complete arcs, rejects partial dropouts and retries on the nex
         if j%20 < 10 { samples[j].i = code[(j%n)/20].to_f64()*(if j/n == 1 { -17.0 } else { 17.0 }) }
     }
     let ch = Channel { key }
-    ch.seed(c,samples,peak)
+    ch.seed(c,samples,peak,peak.sample+samples.len())
     let history = PilotTrace {}
     ch.advance(c,samples[..2*n],0,2*n,stop,history)
     assert ch.state == .Trial && ch.symbols.is_empty() && ch.symbol_count == 0
@@ -420,16 +420,16 @@ test "CM confirms complete arcs, rejects partial dropouts and retries on the nex
     ch.advance(c,samples,0,4*n,stop,history)
     assert ch.state == .Lost && ch.symbols.len() == 3 && ch.due == 8*n
     peak.sample = ch.due
-    ch.seed(c,samples,peak)
+    ch.seed(c,samples,peak,peak.sample+samples.len())
     ch.advance(c,samples[2*n..],peak.sample,peak.sample+2*n,stop,history)
     assert ch.state == .Lost && ch.symbols.len() == 3 && ch.confirmed == 1 && ch.due == 16*n
     peak.sample = ch.due
-    ch.seed(c,samples,peak)
+    ch.seed(c,samples,peak,peak.sample+samples.len())
     ch.advance(c,samples[..3*n],peak.sample,peak.sample+3*n,stop,history)
     assert ch.state == .Locked && ch.symbols.len() == 6 && ch.confirmed == 2 && ch.symbols[3].segment == 2
     peak.detected = false
     let missed = Channel { key, acquired: true }
-    missed.seed(c,samples,peak)
+    missed.seed(c,samples,peak,peak.sample+samples.len())
     assert missed.due == peak.sample+c.retry_ms*(c.rate/1000)
 }
 
@@ -482,7 +482,7 @@ test "shared zero-IF integrals keep fractional slots exact and reset CL cycles a
     assert full.profile(window,0.0,0.0,0,0.5,0.25) == time.profile(window,0.0,0.0,0,0.5,0.25)
     let peak = radio.Peak { key, sample: 0, lag, detected: true, ratio: 27.0, refined: .Some(0.0) }
     let local = Channel { key }; let shared = Channel { key }
-    local.seed(c,samples[..4*n],peak); shared.seed(c,samples[..4*n],peak)
+    local.seed(c,samples[..4*n],peak,4*n); shared.seed(c,samples[..4*n],peak,4*n)
     let stop = std.sync.Atomic.new(false)
     local.advance(c,samples,0,samples.len(),stop,PilotTrace {})
     shared.advance(c,samples,0,samples.len(),stop,PilotTrace {},prefix)

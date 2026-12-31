@@ -56,14 +56,14 @@ pub fn phase_wins(prompts: [radio.IQ], phase: u64, power: f64) -> bool {
     true
 }
 
-priv fn verify_q5(c: Config, iq: [radio.IQ], mut peak: radio.Peak, cancel: std.sync.Atomic<bool>) {
+priv fn verify_q5<T: radio.Sample>(c: Config, iq: [T], mut peak: radio.Peak, cancel: std.sync.Atomic<bool>) {
     peak.detected = false
     let n = c.rate/1000
     let lag = if peak.lag == 0 { n } else { peak.lag }
     if iq.len() < lag+120*n { return }
     let q = radio.Replica.new(peak.key,c.rate)
     let energy = 0.0f64
-    for z in iq[lag+20*n..lag+120*n] { energy += z.power() }
+    for z in iq[lag+20*n..lag+120*n] { energy += z.iq().power() }
     if energy == 0.0 { return }
     let candidates: Vec<Hypothesis> = []
     let competitor = 0.0f64
@@ -98,7 +98,7 @@ priv fn verify_q5(c: Config, iq: [radio.IQ], mut peak: radio.Peak, cancel: std.s
     peak.detected = true
 }
 
-priv fn confirm(c: Config, iq: [radio.IQ], mut peaks: Vec<radio.Peak>, cancel: std.sync.Atomic<bool>) needs { std.tasks.Tasks } {
+priv fn confirm<T: radio.Sample>(c: Config, iq: [T], mut peaks: Vec<radio.Peak>, cancel: std.sync.Atomic<bool>) needs { std.tasks.Tasks } {
     if c.parallel && peaks.len() > 1 {
         std.tasks.par_for_chunks_mut(mut peaks,1) { _, mut group =>
             if group[0].detected { verify_q5(c,iq,mut group[0],cancel) }
@@ -154,7 +154,7 @@ priv fn project_out(c: Config, mut data: [radio.IQ], source: radio.Peak, offset:
     }
 }
 
-priv fn independent(c: Config, data: [radio.IQ], candidate: radio.Peak) -> bool {
+priv fn independent<T: radio.Sample>(c: Config, data: [T], candidate: radio.Peak) -> bool {
     let .Some(hz) = candidate.refined else { return false }
     let .Some(phase) = candidate.secondary else { return false }
     let n = c.rate/1000
@@ -171,7 +171,7 @@ priv fn independent(c: Config, data: [radio.IQ], candidate: radio.Peak) -> bool 
             let at = (lag.to_f64()+(123+20*block+j).to_f64()*period).round().to_u64()-120*n
             if at+n > data.len() { return false }
             let samples = data[at..at+n]
-            for x in samples { power += x.power() }
+            for x in samples { power += x.iq().power() }
             prompts[j] = code.primary(samples,at.to_f64()*freq,freq,c.intermediate == 0.0)
             coherent = coherent.add(prompts[j].scale(radio.NH20[(nh+j)%20].to_f64()))
         }
@@ -180,7 +180,7 @@ priv fn independent(c: Config, data: [radio.IQ], candidate: radio.Peak) -> bool 
     true
 }
 
-pub fn qualify_l5(c: Config, iq: [radio.IQ], mut peaks: Vec<radio.Peak>, cancel: std.sync.Atomic<bool>) needs { std.tasks.Tasks } {
+pub fn qualify_l5(c: Config, iq: [radio.Adc], dwell: [radio.IQ], mut peaks: Vec<radio.Peak>, cancel: std.sync.Atomic<bool>) needs { std.tasks.Tasks } {
     if peaks.is_empty() { return }
     let keys: Vec<radio.Key> = []
     let pending: [bool; 33] = [false; 33]
@@ -191,7 +191,7 @@ pub fn qualify_l5(c: Config, iq: [radio.IQ], mut peaks: Vec<radio.Peak>, cancel:
     for prn in 1..=32u64 { if !pending[prn] { keys.push(radio.Key { part: .Q5, prn }) } }
     let requested = peaks.len()
     let sample = peaks[0].sample
-    if !keys.is_empty() { peaks.append_move(acquire(minimal,sample,iq,keys,cancel)) }
+    if !keys.is_empty() { peaks.append_move(acquire(minimal,sample,dwell,keys,cancel)) }
     let strong = 0u64
     for j in 1..peaks.len() { if peaks[j].ratio > peaks[strong].ratio { strong = j } }
     let floor = c.threshold.max(0.01*peaks[strong].ratio)
@@ -207,15 +207,15 @@ pub fn qualify_l5(c: Config, iq: [radio.IQ], mut peaks: Vec<radio.Peak>, cancel:
     peaks.truncate(requested)
 }
 
-priv fn recover(c: Config, iq: [radio.IQ], mut peaks: Vec<radio.Peak>, requested: u64, strong: u64,
+priv fn recover(c: Config, iq: [radio.Adc], mut peaks: Vec<radio.Peak>, requested: u64, strong: u64,
     cancel: std.sync.Atomic<bool>) needs { std.tasks.Tasks } {
     let ms = c.rate/1000
     if iq.len() < 184*ms { return }
-    let residual = iq[0..122*ms].to_vec()
+    let residual = radio.expand(iq[..122*ms])
     project_out(c,mut residual,peaks[strong],0)
     let before = 0.0f64
     let after = 0.0f64
-    for j in 0..c.dwell_ms*ms { before += iq[j].power(); after += residual[j].power() }
+    for j in 0..c.dwell_ms*ms { before += iq[j].iq().power(); after += residual[j].power() }
     if after*(20*ms).to_f64() < before || cancel.load(.Relaxed) { return }
     let keys: Vec<radio.Key> = []
     for peak in peaks { keys.push(peak.key) }
@@ -228,6 +228,8 @@ priv fn recover(c: Config, iq: [radio.IQ], mut peaks: Vec<radio.Peak>, requested
         candidates[j].detected = peaks[j].ratio < peaks[strong].ratio*0.01 && candidates[j].ratio >= floor
     }
     confirm(c,residual,mut candidates,cancel)
+    // Never overwrite the verification samples. Allocate a second scratch
+    // window only for a survivor with a nearby interfering carrier.
     let original = iq[120*ms..std.num.min(185*ms,iq.len())]
     for j in 0..requested {
         let p = candidates[j]
@@ -236,7 +238,7 @@ priv fn recover(c: Config, iq: [radio.IQ], mut peaks: Vec<radio.Peak>, requested
         let projected: Vec<radio.IQ> = []
         for reference in peaks {
             if reference.refined is .Some(f) && (f-(p.refined ?? f)).abs() <= 50.0 {
-                if projected.is_empty() { projected = original.to_vec() }
+                if projected.is_empty() { projected = radio.expand(original) }
                 project_out(c,mut projected,reference,120)
             }
         }

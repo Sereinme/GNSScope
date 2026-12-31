@@ -32,11 +32,13 @@ priv fn Channel.slot(ch: Channel, c: Config, earliest: u64) -> u64 {
     if t%cold == 0 && t/cold%ch.batches != ch.batch { t+ch.key.part.ms()*(c.rate/1000) } else { t }
 }
 
-pub fn Channel.seed(mut ch: Channel, c: Config, data: [radio.IQ], p: radio.Peak, sums: [radio.IQ] = []) {
+pub fn Channel.seed(mut ch: Channel, c: Config, data: [radio.IQ], p: radio.Peak, decision: u64) {
+    // The search dwell may be shorter than the secondary verification
+    // window. Events are visible only at the end of the full decision.
+    assert decision >= p.sample+data.len()
     ch.searches += 1
     ch.due = ch.slot(c,p.sample+(if ch.acquired { c.retry_ms } else { c.cold_ms })*(c.rate/1000))
     if c.q5_clock() && !ch.acquired { ch.due = p.sample+c.rate }
-    let decision = p.sample+sample_count(data,sums)
     if ch.acquired { ch.state = .Reacquiring; ch.mark(decision,.Search,.None) }
     if !p.detected { return }
     assert !data.is_empty() || (p.key.part == .Cm && p.refined.is_some())
@@ -80,10 +82,10 @@ priv fn Channel.emit(mut ch: Channel, c: Config, s: Symbol, end: u64) {
 }
 
 pub fn Channel.advance(mut ch: Channel, c: Config, buf: [radio.IQ], base: u64, deadline: u64, cancel: std.sync.Atomic<bool>, history: PilotTrace,
-    prefix: [radio.IQ] = []) {
+    prefix: [radio.IQ] = [], adc: [radio.Adc] = []) {
     let .Some(t) = ch.tracker.take() else { return }
     let n = t.replica.n
-    let end = base+sample_count(buf,prefix)
+    let end = base+(if ch.key.part == .Q5 { adc.len() } else { sample_count(buf,prefix) })
     while t.start()+n <= end {
         if cancel.load(.Relaxed) { break }
         let start = t.start()
@@ -94,7 +96,7 @@ pub fn Channel.advance(mut ch: Channel, c: Config, buf: [radio.IQ], base: u64, d
         let soft = 0.0f64
         let sample = start+n
         if ch.key.part == .Q5 {
-            sample = t.step_q5(mut ch,c,buf,base,start+40*n+16 >= deadline)
+            sample = t.step_q5(mut ch,c,adc,base,start+40*n+16 >= deadline)
             if sample == 0 { break }
         } else if ch.key.part == .Cm {
             let sums = if prefix.is_empty() { prefix } else { prefix[at..at+n+1] }

@@ -139,15 +139,15 @@ priv fn wipe(z: simd<f64,2>, i: simd<f64,2>, q: simd<f64,2>) -> simd<f64,2> {
 // The Q5 and I5 arms share one carrier. Keep each complex pair in ADC
 // order so each new chip contributes to all four arms without transposing.
 @inline(always)
-priv fn native_dual(input: [IQ], values: [f64], code: [f64], initial: IQ, step: IQ, tap: u64) -> (Arms,IQ) {
+priv fn native_dual(input: [Adc], values: [f64], code: [f64], initial: IQ, step: IQ, tap: u64) -> (Arms,IQ) {
     assert input.len() == 30690 && values.len() == 30692 && code.len() == 30690
     let mixer = initial
     let e = pair(0.0,0.0); let p = e; let l = e; let d = e; let energy = e
     for j in 0..10230u64 {
         let k = j*3
-        let x = pair(input[k].i,input[k].q)
-        let y = pair(input[k+1].i,input[k+1].q)
-        let z = pair(input[k+2].i,input[k+2].q)
+        let x = input[k].iq().lanes()
+        let y = input[k+1].iq().lanes()
+        let z = input[k+2].iq().lanes()
         let sum = x.add(y).add(z)
         let early = if tap == 1 { z } else { y.add(z) }
         let late = if tap == 1 { x } else { x.add(y) }
@@ -168,7 +168,7 @@ priv fn native_dual(input: [IQ], values: [f64], code: [f64], initial: IQ, step: 
 // Simultaneous Q5 and I5. Use the same oscillator and window for both
 // components. On the native zero-IF grid one phasor covers three samples.
 // The generic path retains the exact mixer for real or complex IF.
-pub fn Replica.dual(q: Replica, i5: Replica, input: [IQ], phase: f64, cycles: f64, tap: u64, native: bool) -> (Arms,IQ) {
+pub fn Replica.dual(q: Replica, i5: Replica, input: [Adc], phase: f64, cycles: f64, tap: u64, native: bool) -> (Arms,IQ) {
     assert q.n == input.len() && i5.n == q.n && tap <= q.margin
     let a = Arms {}
     let b = IQ {}
@@ -185,19 +185,20 @@ pub fn Replica.dual(q: Replica, i5: Replica, input: [IQ], phase: f64, cycles: f6
     } else {
         let step = phasor(-TAU*cycles)
         for k in 0..q.n {
-            let x = input[k].mul(mixer)
+            let sample = input[k].iq()
+            let x = sample.mul(mixer)
             a.early = a.early.add(x.scale(values[m+k+tap]))
             a.late = a.late.add(x.scale(values[m+k-tap]))
             a.prompt = a.prompt.add(x.scale(values[m+k]))
             b = b.add(x.scale(code[m+k]))
-            a.energy += input[k].power()
+            a.energy += sample.power()
             mixer = mixer.mul(step)
         }
     }
     (a,b)
 }
 
-pub fn Replica.primary(r: Replica, input: [IQ], phase: f64, cycles: f64, native: bool) -> IQ {
+pub fn Replica.primary<T: Sample>(r: Replica, input: [T], phase: f64, cycles: f64, native: bool) -> IQ {
     assert r.n == input.len()
     let values = r.values.view_of()
     let mixer = phasor(-TAU*phase.fract())
@@ -207,13 +208,13 @@ pub fn Replica.primary(r: Replica, input: [IQ], phase: f64, cycles: f64, native:
         mixer = mixer.mul(phasor(-TAU*cycles))
         for j in 0..10230u64 {
             let k = j*3
-            sum = sum.add(input[k].add(input[k+1]).add(input[k+2]).scale(values[r.margin+k]).mul(mixer))
+            sum = sum.add(input[k].iq().add(input[k+1].iq()).add(input[k+2].iq()).scale(values[r.margin+k]).mul(mixer))
             mixer = mixer.mul(step)
         }
     } else {
         let step = phasor(-TAU*cycles)
         for k in 0..r.n {
-            sum = sum.add(input[k].scale(values[r.margin+k]).mul(mixer))
+            sum = sum.add(input[k].iq().scale(values[r.margin+k]).mul(mixer))
             mixer = mixer.mul(step)
         }
     }
@@ -224,10 +225,12 @@ test "Q5 and I5 lane pairs preserve both tap widths and the scalar carrier histo
     let q = Replica.new(Key { part: .Q5, prn: 28 },30690000)
     let i5 = Replica.new(Key { part: .I5, prn: 28 },30690000)
     let data: Vec<IQ> = []
+    let adc = Vec.filled(30690u64,Adc {})
     for j in 0..30690u64 {
         let i = if j%7 == 0 { -32768.0 } else { (j%157).to_f64()-86.0 }
         let q = if j%5 == 0 { 32767.0 } else { (j%97).to_f64()-37.0 }
         data.push(IQ { i, q })
+        adc[j].set_adc(i.to_i16(),q.to_i16())
     }
     for tap in [1u64,2] {
         let hz = -1975.642/30690000.0
@@ -248,7 +251,9 @@ test "Q5 and I5 lane pairs preserve both tap widths and the scalar carrier histo
             arms.prompt = arms.prompt.add(p.mul(z)); arms.energy += energy
             bits = bits.add(b.mul(z)); z = z.mul(step)
         }
-        let (a,b) = q.dual(i5,data,phase,hz,tap,true)
+        let (a,b) = q.dual(i5,adc,phase,hz,tap,true)
+        assert q.primary(data,phase,hz,true) == q.primary(adc,phase,hz,true)
+        assert q.primary(data,phase,hz,false) == q.primary(adc,phase,hz,false)
         assert a.early == arms.early && a.prompt == arms.prompt && a.late == arms.late && a.energy == arms.energy && b == bits
     }
 }

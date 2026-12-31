@@ -21,6 +21,32 @@ test "INI rejects ambiguous configurations and binds size to sample count" {
     assert parse_ini(sample.replace("CHN=1","CHN=2")).is_none()
 }
 
+test "L5 capture storage preserves both rails of every signed 16-bit value and packed offsets" {
+    let bytes = Vec.with_capacity<u8>(4*65536)
+    for i in 0..65536u64 {
+        let lo = (i%256).to_u8(); let hi = (i/256).to_u8()
+        bytes.push(lo); bytes.push(hi); bytes.push(255-lo); bytes.push(255-hi)
+    }
+    for layout in [Layout.IQ8,.Real8,.IQ16,.Real16,.LS4] {
+        let n = bytes.len()/layout.bytes()
+        let adc = Vec.filled(n,radio.Adc { i: 1.0, q: 2.0 })
+        let raw = Vec.filled(n,radio.IQ { i: 9.0, q: 9.0 })
+        unpack(layout,bytes,mut raw)
+        unpack(layout,bytes,mut adc)
+        assert raw == radio.expand(adc)
+        if layout == .IQ16 {
+            for j in 0..n {
+                let x = if j < 32768 { j.to_f64() } else { j.to_f64()-65536.0 }
+                assert raw[j] == radio.IQ { i: x, q: -1.0-x }
+            }
+        }
+        if layout == .LS4 {
+            unpack(layout,bytes,mut adc[..n-3],6)
+            assert raw[3..].to_vec() == radio.expand(adc[..n-3])
+        }
+    }
+}
+
 test "L5 health always waits for MT10" {
     assert !navigation.Policy.Strict.permits(.Some(false),.Some(true))
     assert !navigation.Policy.Research.permits(.None,.None)

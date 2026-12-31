@@ -32,7 +32,7 @@ test "Q5 unaided delay corrections retain their chip range at twice the nominal 
 // Integrate a complete NH20 cycle. Each carrier and code NCO refers to the
 // leading edge of the next primary. The data clock advances through weak
 // symbols as erasures and never bridges a discarded tracking segment.
-pub fn Loop.step_q5(mut l: Loop, mut ch: Channel, c: Config, buf: [radio.IQ], base: u64, capture: bool) -> u64 {
+pub fn Loop.step_q5(mut l: Loop, mut ch: Channel, c: Config, buf: [radio.Adc], base: u64, capture: bool) -> u64 {
     let .Some(f) = l.fifth.take() else { return 0 }
     let n = l.replica.n
     let rate = c.rate.to_f64()
@@ -65,7 +65,7 @@ pub fn Loop.step_q5(mut l: Loop, mut ch: Channel, c: Config, buf: [radio.IQ], ba
         q.energy += a.energy
         mag += a.prompt.norm()
         if j == 9 { q.first = q.prompt; q.half_energy = q.energy }
-        if j == 0 && capture && c.profile { l.profile = l.replica.profile(span,phase,freq,0,c.profile_radius,c.profile_step) }
+        if j == 0 && capture && c.profile { l.profile = l.replica.profile(radio.expand(span),phase,freq,0,c.profile_radius,c.profile_step) }
     }
     let power = q.power()
     let lock = q.prompt.norm()/mag.max(1.0)

@@ -111,35 +111,35 @@ pub fn close_input(move handle: Option<std.os.Fd>) needs { std.sys.Fs } {
     if move handle is .Some(fd) { std.sys.Fs.close_quiet(move fd) }
 }
 
-@inline priv fn signed8(v: u8) -> f64 { (v ^ 128).to_f64()-128.0 }
-@inline priv fn signed16(a: u8, b: u8) -> f64 { signed8(b)*256.0+a.to_f64() }
+@inline priv fn signed8(v: u8) -> i16 { v.to_i8().to_i16() }
+@inline priv fn signed16(a: u8, b: u8) -> i16 { (a.to_u16() | (b.to_u16()<<8)).to_i16() }
 
 // A read always owns exactly its destination range. Hoist format selection
 // out of the conversion loop and keep the previous overlap untouched.
-pub fn unpack(layout: Layout, bytes: [u8], mut output: [radio.IQ], offset: u64 = 0) {
+pub fn unpack<T: radio.Sample>(layout: Layout, bytes: [u8], mut output: [T], offset: u64 = 0) {
     let count = output.len()
     assert offset+count*layout.bytes() <= bytes.len()
     assert if layout == .LS4 { bytes.len()%8 == 0 && offset%2 == 0 } else { offset == 0 }
     match layout {
         .IQ8 => for k in 0..count {
-            output[k] = radio.IQ { i: signed8(bytes[2*k]), q: signed8(bytes[2*k+1]) }
+            output[k].set_adc(signed8(bytes[2*k]),signed8(bytes[2*k+1]))
         },
         .IQ16 => for k in 0..count {
-            output[k] = radio.IQ { i: signed16(bytes[4*k],bytes[4*k+1]), q: signed16(bytes[4*k+2],bytes[4*k+3]) }
+            output[k].set_adc(signed16(bytes[4*k],bytes[4*k+1]),signed16(bytes[4*k+2],bytes[4*k+3]))
         },
-        .Real8 => for k in 0..count { output[k] = radio.IQ { i: signed8(bytes[k]) } },
-        .Real16 => for k in 0..count { output[k] = radio.IQ { i: signed16(bytes[2*k],bytes[2*k+1]) } },
+        .Real8 => for k in 0..count { output[k].set_adc(signed8(bytes[k]),0) },
+        .Real16 => for k in 0..count { output[k].set_adc(signed16(bytes[2*k],bytes[2*k+1]),0) },
         .LS4 => for k in 0..count {
             let i = offset+2*k
-            output[k] = radio.IQ { i: signed8(bytes[i ^ 7]), q: signed8(bytes[(i+1) ^ 7]) }
+            output[k].set_adc(signed8(bytes[i ^ 7]),signed8(bytes[(i+1) ^ 7]))
         },
     }
 }
 
 // Accumulated bytes are bounded by the receiver's read quantum. Reuse the
 // allocation on each read, even when the OS returns a short fragment.
-pub fn read_block(fd: std.os.Fd, layout: Layout, start: u64,
-    mut raw: std.bytes.Bytes, mut samples: [radio.IQ]) needs { std.sys.Fs } fails { Error } {
+pub fn read_block<T: radio.Sample>(fd: std.os.Fd, layout: Layout, start: u64,
+    mut raw: std.bytes.Bytes, mut samples: [T]) needs { std.sys.Fs } fails { Error } {
     let count = samples.len()
     let size = layout.bytes()
     let end = (start+count)*size

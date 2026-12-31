@@ -129,7 +129,7 @@ priv fn odd_outputs(mut buf: [IQ], a: u64, m: u64, r: u64, x: IQ, tmp: [IQ], ker
     }
 }
 
-@inline(always) priv fn IQ.lanes(z: IQ) -> simd<f64,2> { std.simd.f64x2.from_array([z.i,z.q]) }
+@inline(always) fn IQ.lanes(z: IQ) -> simd<f64,2> { std.simd.f64x2.from_array([z.i,z.q]) }
 @inline(always) priv fn unpack(z: simd<f64,2>) -> IQ {
     IQ { i: std.simd.f64x2.lane(z,0), q: std.simd.f64x2.lane(z,1) }
 }
