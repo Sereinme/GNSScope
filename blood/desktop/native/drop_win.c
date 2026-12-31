@@ -10,6 +10,14 @@
 
 extern void *blood_win_hwnd_for_host(uint64_t host);
 extern void blood_win_wake_ui(void);
+extern uint32_t blood_win_system_appearance(uint32_t *words, uint32_t cap);
+
+// Bit zero is AppsUseLightTheme, independent of the shell and taskbar.
+uint32_t gnsscope_system_theme(void) {
+    uint32_t flags = 0;
+    if (blood_win_system_appearance(&flags, 1) != 1) return 0;
+    return (flags & 1u) ? 1 : 2;
+}
 
 typedef struct {
     IDropTarget object;

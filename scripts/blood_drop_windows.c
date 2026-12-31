@@ -8,6 +8,13 @@ static HWND window;
 static unsigned wakes;
 void *blood_win_hwnd_for_host(uint64_t host) { return host == 1 ? window : NULL; }
 void blood_win_wake_ui(void) { ++wakes; }
+static uint32_t appearance;
+uint32_t blood_win_system_appearance(uint32_t *flags, uint32_t cap) {
+    assert(flags && cap == 1);
+    if (appearance == UINT32_MAX) return 0;
+    *flags = appearance;
+    return 1;
+}
 
 static IDataObject *offer(const wchar_t *paths_w, size_t bytes) {
     IDataObject *data = NULL;
@@ -28,6 +35,9 @@ static IDataObject *offer(const wchar_t *paths_w, size_t bytes) {
 }
 
 int main(void) {
+    appearance = 2; assert(gnsscope_system_theme() == 2);
+    appearance = 1; assert(gnsscope_system_theme() == 1);
+    appearance = UINT32_MAX; assert(gnsscope_system_theme() == 0);
     window = CreateWindowExW(0, L"STATIC", L"GNSScope test", WS_OVERLAPPEDWINDOW,
                              0, 0, 320, 240, NULL, NULL, GetModuleHandleW(NULL), NULL);
     assert(window);

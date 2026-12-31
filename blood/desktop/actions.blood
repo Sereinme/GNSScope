@@ -3,7 +3,7 @@ namespace gnsscope
 pub enum Msg {
     Pulse, Quit, ConfirmExit, New, Resume(u64), Draft, Pick(str), Set(str,str), Family(radio.Family),
     Section(Section), Reset, Clear, Submit, Copy(i64), Again(i64), Select(i64), Move(i64,i64),
-    Pause, Cancel(i64), Confirm, Left, Right, Focus, Settings, Language, Theme, Accent(u64), Classic, Inspect(bool), Fold(Detail,bool),
+    Pause, Cancel(i64), Confirm, Left, Right, Focus, Settings, Language, Theme(Option<bool>), Accent(u64), Classic, Inspect(bool), Fold(Detail,bool),
     Motion, Restore, Resize(Resize,ui.DragKind), Filter(Filter), Query(str), Project(str), Command(str), Execute, Show(Panel),
     Invoke(u64), CommandStep(i64), Reading(u64,u64,Option<Chart>), OpenLog, ShowPdop, LogMatch(EventRow,Option<Incident>),
     Record(i64), Favorite(i64), Hide(i64), Entry(str), Note(str), Group(str), SaveInfo, Annotation(NoteAction),
@@ -276,7 +276,11 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
         .Focus => { s.focus = !s.focus; s.panel = .Closed },
         .Settings => { s.settings = !s.settings; s.panel = .Closed },
         .Language => { s.prefs.zh = !s.prefs.zh; s.persist()? },
-        .Theme => { s.prefs.dark = !s.prefs.dark; s.persist()? },
+        .Theme(dark) => {
+            s.prefs.system_theme = if dark.is_none() { .Some(true) } else { .None }
+            s.prefs.dark = dark ?? s.prefs.dark; s.theme_due = 0; s.theme_unknown = false
+            s.persist()?
+        },
         .Accent(i) => { s.prefs.accent = i; s.persist()? },
         .Classic => { s.prefs.classic = !s.prefs.classic; s.persist()? },
         .Motion => { s.prefs.reduced = !s.prefs.reduced; s.persist()? },

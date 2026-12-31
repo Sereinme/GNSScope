@@ -42,6 +42,17 @@ priv fn live_check(db: str) needs { ui.WindowHost, ui.desktop.Host, WindowCheck,
     if s.query != "测试#4" { fail .Archive("IME cancellation edited the query") }
     keypress(mut r,mut s,44,true)?
     let _ = s.drop_io(mut buf)
+    // Only this test application's appearance changes. Both explicitly
+    // themed windows must reflect the system choice on the next turn.
+    s.apply(.Theme(.None))?; verify_step(12)?
+    if !s.sync_theme(0) || s.prefs.dark || s.theme_unknown { fail .Archive("System light appearance not applied") }
+    r.invalidate_all(); turn(mut r,mut s)?; turn(mut r,mut s)?; verify_step(14)?
+    verify_step(13)?
+    if s.sync_theme(1) || !s.sync_theme(2_000_000_000) || !s.prefs.dark { fail .Archive("System dark appearance not applied") }
+    r.invalidate_all(); turn(mut r,mut s)?; turn(mut r,mut s)?; verify_step(15)?
+    s.apply(.Theme(.Some(true)))?; verify_step(12)?
+    if s.sync_theme(5_000_000_000) || !s.prefs.dark { fail .Archive("Manual appearance was lost") }
+    verify_step(15)?; verify_step(16)?
     verify_step(6)?; turn(mut r,mut s)?; turn(mut r,mut s)?
     if s.settings || r.window_handle(.Preferences) != 0 { fail .Archive("Settings close lost") }
     verify_step(11)?
@@ -130,7 +141,7 @@ priv fn live_check(db: str) needs { ui.WindowHost, ui.desktop.Host, WindowCheck,
         if s.panel == .Exit { closed = true; break }
     }
     if !closed { fail .Archive("Window close did not reach Blood") }
-    std.sys.Stdio.eprintln("AppKit window, IME, hover timer, private drop, resize, settings and close passed")
+    std.sys.Stdio.eprintln("AppKit window, IME, hover timer, private drop, resize, system appearance, settings and close passed")
 }
 
 pub fn main() -> u8 {

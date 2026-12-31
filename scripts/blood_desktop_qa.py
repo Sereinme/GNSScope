@@ -70,7 +70,8 @@ def exercise(binary, root, frames, threads, recording=None):
         require('6378137' not in json.dumps(selection) and 'reference' not in selection, 'session-only reference persisted')
         saved = json.loads(conn.execute('select value from preferences where name=?', ('figures.v1',)).fetchone()[0])
         require(saved == dict(axes=h['axes'], style=h['style']), 'unexpected figure preferences')
-        require('invalid' not in value and not prefs['zh'] and not prefs['dark'] and prefs['last'] == 4, 'preferences')
+        require('invalid' not in value and not prefs['zh'] and not prefs['dark'] and 'system_theme' not in prefs and
+                prefs['last'] == 4, 'preferences')
         loc = prefs['checkpoints'][-1]['location']
         require(loc['pin'] == 1 and loc['pin_prn'] == 4 and loc['epoch'] == 2 and loc['split'] and loc['side'] == 1, 'workspace')
         require(loc.get('timeline') == 'Strength' and prefs.get('hide_events'), 'timeline preferences')

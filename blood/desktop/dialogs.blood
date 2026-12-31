@@ -28,9 +28,15 @@ pub fn settings_view(mut v: ui.View<Msg>, s: Desk, k: Ink) {
         }
         v.row("appearance",ui.Box { align: .Center, gap: 6.0 }) { mut v =>
             cell(mut v,"caption",k.t("Appearance","外观"),.Fill,k.text,13.0)
-            button(mut v,k,"dark",k.t("Dark","深色"),if k.dark { .Pulse } else { .Theme },chosen(k.dark),fixed(90.0))
-            button(mut v,k,"light",k.t("Light","浅色"),if k.dark { .Theme } else { .Pulse },chosen(!k.dark),fixed(90.0))
+            let auto = s.prefs.system_theme == .Some(true)
+            button(mut v,k,"system",k.t("System","跟随系统"),.Theme(.None),chosen(auto),fixed(90.0))
+            v.describe_radio(auto)
+            button(mut v,k,"dark",k.t("Dark","深色"),.Theme(.Some(true)),chosen(!auto && k.dark),fixed(90.0))
+            v.describe_radio(!auto && k.dark)
+            button(mut v,k,"light",k.t("Light","浅色"),.Theme(.Some(false)),chosen(!auto && !k.dark),fixed(90.0))
+            v.describe_radio(!auto && !k.dark)
         }
+        if s.theme_unknown { label(mut v,k.t("System appearance unavailable. Keeping the current theme.","无法读取系统外观，继续使用当前主题。"),k.amber,11.5) }
         v.row("palette",ui.Box { align: .Center, gap: 6.0 }) { mut v =>
             cell(mut v,"caption",k.t("Palette","配色"),.Fill,k.text,13.0)
             let blue = s.prefs.classic

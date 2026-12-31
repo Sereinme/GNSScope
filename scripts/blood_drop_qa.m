@@ -3,6 +3,7 @@
 #include <assert.h>
 
 extern uint64_t gnsscope_drop_poll(uint64_t mode, uint8_t *out, size_t capacity);
+extern uint32_t gnsscope_system_theme(void);
 @interface Source : NSObject <NSWindowDelegate>
 @property(nonatomic, strong) NSPasteboard *draggingPasteboard;
 @property(nonatomic) BOOL closed;
@@ -15,6 +16,11 @@ extern uint64_t gnsscope_drop_poll(uint64_t mode, uint8_t *out, size_t capacity)
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
+        NSApp.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+        assert(gnsscope_system_theme() == 2);
+        NSApp.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+        assert(gnsscope_system_theme() == 1);
+        NSApp.appearance = nil;
         NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
             NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable | NSWindowStyleMaskFullSizeContentView;
         NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 600, 540)

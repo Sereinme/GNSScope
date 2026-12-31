@@ -3,6 +3,18 @@
 // bounded drop until the next Blood turn. No filesystem I/O on hover.
 #import <AppKit/AppKit.h>
 
+// Blood explicitly themes each window. The application itself continues to
+// follow macOS, even while a window has a dark or light override.
+uint32_t gnsscope_system_theme(void) {
+    if (![NSThread isMainThread]) return 0;
+    @autoreleasepool {
+        NSAppearance *ap = NSApplication.sharedApplication.effectiveAppearance;
+        NSAppearanceName name = [ap bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]];
+        if ([name isEqualToString:NSAppearanceNameDarkAqua]) return 2;
+        return [name isEqualToString:NSAppearanceNameAqua] ? 1 : 0;
+    }
+}
+
 // The Metal surface covers the title bar. Only claim the noninteractive
 // logo and upper margin, leaving the traffic lights and all buttons alone.
 @interface GNSScopeTitle : NSView

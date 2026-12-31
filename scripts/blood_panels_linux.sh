@@ -9,6 +9,19 @@ trap 'rm -rf -- "$work"' EXIT
 cp -R "$root/blood" "$work/blood"
 cp "$root/scripts/blood_panels_linux.blood" "$work/blood/desktop/main.blood"
 clang -std=c17 -Wall -Wextra -Werror -fsyntax-only "$root"/blood/desktop/native/*_linux.c
+clang -std=c17 -Wall -Wextra -Werror -fPIC -shared "$root/blood/desktop/native/files_linux.c" -ldl -o "$work/appearance.so"
+GSETTINGS_BACKEND=memory python3 -B - "$work/appearance.so" <<'PY'
+import ctypes
+import os
+import sys
+theme = ctypes.CDLL(sys.argv[1]).gnsscope_system_theme
+os.environ['GTK_THEME'] = 'Adwaita:dark'
+assert theme() == 2
+os.environ['GTK_THEME'] = 'Adwaita'
+assert theme() == 1
+del os.environ['GTK_THEME']
+assert theme() in (0, 1, 2)
+PY
 clang -std=c17 -Wall -Wextra -Werror "$root/scripts/blood_drop_linux.c" -lxcb -o "$work/source"
 cd "$work/blood"
 blood build gnsscope.main --release --opt 3 --frozen --all-errors -o "$work/check"

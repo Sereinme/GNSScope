@@ -23,6 +23,36 @@ pub fn shell(s: Desk, mut sh: ui.app.Shell<Window,Msg>) {
     if s.unattended { sh.frame() }
     else if s.analysis.playing || s.reading_replay { sh.every("clock",std.time.millis(16),.Pulse) }
     else if s.active != 0 || s.saving || s.input.request.is_some() { sh.every("clock",std.time.millis(50),.Pulse) }
+    else if s.prefs.system_theme == .Some(true) { sh.every("appearance",std.time.millis(2000),.Pulse) }
+}
+
+// Explicit choices never query the host. Preserve the last effective theme
+// when a desktop has no appearance service. Persist on the next normal save.
+pub fn Desk.observe_theme(mut s: Desk, mode: u32) -> bool {
+    if s.prefs.system_theme != .Some(true) { return false }
+    let unknown = mode != 1 && mode != 2
+    let changed = s.theme_unknown != unknown
+    s.theme_unknown = unknown
+    if unknown || s.prefs.dark == (mode == 2) { return changed }
+    s.prefs.dark = mode == 2
+    true
+}
+
+pub fn Desk.sync_theme(mut s: Desk, now: u64) -> bool needs { DropHost } {
+    if s.prefs.system_theme != .Some(true) || now < s.theme_due { return false }
+    s.theme_due = now+2_000_000_000
+    s.observe_theme(DropHost.system_theme())
+}
+
+test "manual theme choices survive host changes and an unavailable preference preserves the last theme" {
+    let s = Desk { store: library.Store { path: "" }, draft: Draft {} }
+    assert !s.observe_theme(1) && s.prefs.dark && !std.json.encode(s.prefs).contains("system_theme")
+    s.prefs.system_theme = .Some(true)
+    assert s.observe_theme(1) && !s.prefs.dark && !s.observe_theme(1)
+    assert s.observe_theme(0) && s.theme_unknown && !s.prefs.dark && !s.observe_theme(0)
+    assert s.observe_theme(2) && s.prefs.dark && !s.theme_unknown
+    s.prefs.system_theme = .None
+    assert !s.observe_theme(1) && s.prefs.dark
 }
 
 pub fn library_path() -> str needs { std.sys.Env } fails { receiver.Error } {
@@ -140,7 +170,7 @@ priv fn render(mut s: Desk, args: [str]) needs { ui.WindowHost, std.sys.Fs } fai
         s.h = (std.num.parse_f64(args[6]) ?? 0.0).clamp(520.0,2160.0).to_f32()
     }
     if args.len() >= 8 { s.prefs.zh = args[7] == "zh" }
-    if args.len() >= 9 { s.prefs.dark = args[8] == "dark" }
+    if args.len() >= 9 { s.prefs.dark = args[8] == "dark"; s.prefs.system_theme = .None }
     if args.len() >= 11 && args[10] == "--epoch" {
         if (args.len() != 12 && !(args.len() == 15 && args[12] == "--markers") && s.baseline.id == 0) || s.editing || args[4] is "history" | "experiment" | "study-figure" { fail .Invalid("Expected a replay page and --epoch INDEX [--markers A B]") }
         let epoch = std.num.parse_u64(args[11]) catch { _ => fail .Invalid("Expected a zero-based epoch index") }
@@ -235,6 +265,7 @@ priv fn run_ui(mut s: Desk) needs { ui.WindowHost, ui.desktop.Host, DropHost, st
     let control = library.Controls.new()
     let cancel = std.sync.Atomic.new(false)
     let store = s.store.clone()
+    let _ = s.sync_theme(0)
     s.next_job(queue,control)?
     scope {
         let receive = fork { library.worker(store,queue,notices,control) }
@@ -255,6 +286,7 @@ priv fn run_ui(mut s: Desk) needs { ui.WindowHost, ui.desktop.Host, DropHost, st
             attach_drop(runner.window_handle(.Main),mut attached)
             divider_cursor(mut runner,mut s,mut resize_cursor)
             let now = runner.now_ns()
+            if s.sync_theme(now) { runner.invalidate_all() }
             sync_hint(mut runner,mut s,now)
             if s.drop_io(mut paths) { runner.invalidate(.Main) }
             if s.replay_io(requests,replies) { runner.invalidate(.Main) }

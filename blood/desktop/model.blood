@@ -64,6 +64,7 @@ pub struct Layout {
 @derive(Eq, std.Json)
 pub struct Preferences {
     zh: bool = true, dark: bool = true, classic: bool = false, accent: u64 = 0,
+    @std.Json(omit_empty) system_theme: Option<bool> = .None,
     reduced: bool = false, resume: bool = true, left: bool = true, right: bool = true,
     @std.Json(omit_empty) hide_events: Option<bool> = .None,
     left_width: f32 = 232.0, right_width: f32 = 260.0,
@@ -278,6 +279,7 @@ pub struct Desk {
     menu: Option<ContextMenu> = .None,
     hint: Hint = Hint {},
     panel: Panel = .Closed, settings: bool = false, focus: bool = false, config_open: bool = false,
+    theme_due: u64 = 0, theme_unknown: bool = false,
     folds: [Option<bool>; 7] = [.None; 7],
     resizing: Option<Resize> = .None,
     info: str = "", error: str = "", query: str = "", filter: Filter = .All, project: str = "",

@@ -8,6 +8,46 @@
 #include <string.h>
 #include <strings.h>
 
+// Read the user's application preference without spawning a process, opening
+// a display or starting a GTK event loop. Some desktops omit this schema.
+uint32_t gnsscope_system_theme(void) {
+    const char *override = getenv("GTK_THEME");
+    if (override && *override) {
+        for (const char *p = override; *p; ++p) {
+            if (!strncasecmp(p, "dark", 4)) return 2;
+        }
+        return 1;
+    }
+    static int tried;
+    static void *prefs;
+    static char *(*read_string)(void *, const char *);
+    static void (*release_string)(void *);
+    if (!tried) {
+        tried = 1;
+        void *lib = dlopen("libgio-2.0.so.0", RTLD_NOW | RTLD_LOCAL);
+        if (!lib) return 0;
+        void *(*source)(void) = dlsym(lib, "g_settings_schema_source_get_default");
+        void *(*lookup)(void *, const char *, int) = dlsym(lib, "g_settings_schema_source_lookup");
+        int (*has_key)(void *, const char *) = dlsym(lib, "g_settings_schema_has_key");
+        void *(*create)(void *, void *, const char *) = dlsym(lib, "g_settings_new_full");
+        void (*unref)(void *) = dlsym(lib, "g_settings_schema_unref");
+        read_string = dlsym(lib, "g_settings_get_string");
+        release_string = dlsym(lib, "g_free");
+        if (!source || !lookup || !has_key || !create || !unref || !read_string || !release_string) return 0;
+        void *root = source();
+        void *schema = root ? lookup(root, "org.gnome.desktop.interface", 1) : NULL;
+        if (!schema) return 0;
+        if (has_key(schema, "color-scheme")) prefs = create(schema, NULL, NULL);
+        unref(schema);
+    }
+    if (!prefs) return 0;
+    char *scheme = read_string(prefs, "color-scheme");
+    if (!scheme) return 0;
+    uint32_t result = !strcmp(scheme, "prefer-dark") ? 2 : 1;
+    release_string(scheme);
+    return result;
+}
+
 typedef struct Node { void *data; struct Node *next; } Node;
 
 typedef struct {

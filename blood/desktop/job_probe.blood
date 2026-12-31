@@ -394,7 +394,10 @@ priv fn exercise(mut s: Desk, queue: std.sync.Channel<library.Run>, notices: std
     s.apply(.Annotation(.Remove(0)))?; s.apply(.Annotation(.Confirm(0)))?
     if s.notes.editing != .Some(0) || s.notes.text != "初始测量" { fail .Archive("Annotation edit shifted after deletion") }
     s.apply(.Note("测量 · #4"))?; s.apply(.Annotation(.Save))?; s.apply(.Show(.Closed))?
-    s.apply(.Theme)?; s.apply(.Language)?
+    s.apply(.Theme(.None))?
+    let saved_appearance = std.json.decode<Preferences>(s.store.get("workbench.v1")? ?? "") catch { _ => fail .Archive("Cannot reload system appearance") }
+    if saved_appearance.system_theme != .Some(true) { fail .Archive("System appearance was not persisted") }
+    s.apply(.Theme(.Some(false)))?; s.apply(.Language)?
     s.apply(.Timeline(.Strength))?; s.apply(.Markers)?
     let checkpoint = s.analysis.location
     let path = "${s.store.path}.csv"

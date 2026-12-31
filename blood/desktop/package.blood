@@ -8,7 +8,7 @@ Package {
         description: "GNSScope offline GPS and BeiDou receiver"
     }
     ffi: .Some { value: Ffi {
-        symbols: ["gnsscope_drop_poll", "gnsscope_linux_files", "gnsscope_x11_attach", "gnsscope_win_attach"]
+        symbols: ["gnsscope_drop_poll", "gnsscope_linux_files", "gnsscope_x11_attach", "gnsscope_win_attach", "gnsscope_system_theme"]
         macos: Link {
             c_sources: ["native/drop_mac.m"]
             c_flags: ["-fobjc-arc"]

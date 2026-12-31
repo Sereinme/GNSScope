@@ -91,6 +91,22 @@ uint64_t gnsscope_window_check(uint64_t step) {
                 [w makeKeyAndOrderFront:nil];
                 w.acceptsMouseMovedEvents = NO;
                 return 1;
+            case 12:
+                NSApp.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+                return 1;
+            case 13:
+                NSApp.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+                return 1;
+            case 14:
+            case 15: {
+                NSAppearanceName expected = step == 14 ? NSAppearanceNameAqua : NSAppearanceNameDarkAqua;
+                NSArray *choices = @[NSAppearanceNameAqua, NSAppearanceNameDarkAqua];
+                return settings.isVisible && [[w.effectiveAppearance bestMatchFromAppearancesWithNames:choices] isEqualToString:expected]
+                    && [[settings.effectiveAppearance bestMatchFromAppearancesWithNames:choices] isEqualToString:expected];
+            }
+            case 16:
+                NSApp.appearance = nil;
+                return 1;
         }
         return 0;
     }
