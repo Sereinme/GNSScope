@@ -8,7 +8,7 @@ priv fn turn(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
         let before = state.panel
         let action = state.resolve_palette(move msg)
         state.apply(move action) catch { e => state.error = library.explain(e) }
-        panel_focus(mut cmds,before,state.panel,state.change)
+        panel_focus(mut cmds,before,mut state)
     })
     if !ok { fail .Archive("Unexpected native window exit") }
     s.offscreen_spectra()?
@@ -60,6 +60,57 @@ priv fn hit_control(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk, scope: u
 
 priv fn main_view() -> ui.Id { ui.Id.root().child("root").child("workspace").child("body").child("main") }
 priv fn analysis_view() -> ui.Id { main_view().child("middle").child("analysis") }
+
+priv fn menu_view() -> ui.Id { ui.Id.root().child("root").child("context").child("menu") }
+
+priv fn right_click(mut r: ui.app.Runner<Window,Msg>, mut s: Desk, node: ui.Id, expected: MenuTarget)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let box = presented(mut r,node,"context target")?
+    let handle = r.window_handle(.Main)
+    let x = (box.x+box.w*0.5).round().to_i64()*16; let y = (box.y+box.h*0.5).round().to_i64()*16
+    let before = s.analysis.location
+    post(handle,ui.engine.EV_MOVE,x,y)?
+    for k in [ui.engine.EV_DOWN,ui.engine.EV_UP] { post(handle,k,x,y,65536)? }
+    turn(mut r,mut s)?; turn(mut r,mut s)?
+    if s.panel != .Context || !(s.menu is .Some(m) && m.target == expected && m.origin == node) || s.analysis.location != before {
+        fail .Archive("Right click changed the replay or opened the wrong menu")
+    }
+    let body = presented(mut r,menu_view(),"object menu")?
+    if body.x < 0.0 || body.x+body.w > s.w || body.y < 0.0 || body.y+body.h > s.h { fail .Archive("Clipped object menu") }
+}
+
+priv fn probe_menus(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let before = s.analysis.location
+    let tabs = analysis_view().child("tabs").index(0)
+    let tab = tabs.child("Navigation")
+    right_click(mut r,mut s,tab,.Tab(.Navigation))?
+    hit_control(mut r,mut s,tabs,"Signal")?
+    if s.panel != .Closed || s.analysis.location != before { fail .Archive("Menu backdrop activated a tab") }
+    right_click(mut r,mut s,tab,.Tab(.Navigation))?
+    keypress(mut r,mut s,ui.engine.HOST_KEY_ESCAPE.to_i64())?
+    if s.panel != .Closed || s.analysis.location != before { fail .Archive("Menu escape changed the replay") }
+    post(r.window_handle(.Main),ui.engine.EV_KEY,ui.engine.HOST_KEY_F10.to_i64(),0,2)?
+    turn(mut r,mut s)?; turn(mut r,mut s)?
+    if s.panel != .Context || !(s.menu is .Some(m) && m.origin == tab) { fail .Archive("Shift+F10 lost the originating tab") }
+    keypress(mut r,mut s,ui.engine.HOST_KEY_DOWN.to_i64())?
+    keypress(mut r,mut s,ui.engine.HOST_KEY_ENTER.to_i64())?
+    let l = s.analysis.location
+    if s.panel != .Closed || !l.split || l.side != 1 || l.panes.right.page != .Navigation || l.panes.left != before.panes.left || l.epoch != before.epoch {
+        fail .Archive("Open tab in the other pane")
+    }
+    keypress(mut r,mut s,91,true)?
+    if s.analysis.location != before { fail .Archive("Menu navigation added more than one history item") }
+    let prn = s.analysis.current.rows[0].prn
+    let row = analysis_view().child("pane-0-Overview").child("satellites").index(prn)
+    right_click(mut r,mut s,row,.Satellite(prn))?
+    hit_control(mut r,mut s,menu_view(),"choice-2")?
+    let tracked = s.analysis.location
+    if !tracked.split || tracked.side != 1 || !tracked.active().single || tracked.active().page != .Tracking || tracked.active().prn != prn ||
+        tracked.epoch != before.epoch || tracked.panes.left != before.panes.left { fail .Archive("Track row in other pane") }
+    keypress(mut r,mut s,91,true)?
+    if s.analysis.location != before { fail .Archive("Satellite context history") }
+}
 
 priv fn probe_docks(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
     needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
@@ -738,6 +789,14 @@ priv fn probe_events(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
     hit_control(mut runner,mut s,list.index(0),"filter-3")?
     let losses = s.analysis.location
     if losses.event_kind != .Some(.Loss) || losses.event_page.is_some() { fail .Archive("Event filter failed") }
+    let row = list.child("rows-Loss-—-false-0").index(0)
+    right_click(mut runner,mut s,row,.Event(EventRow { epoch: 51, slot: 0 }))?
+    hit_control(mut runner,mut s,menu_view(),"choice-2")?
+    if s.panel != .Notes || s.notes.prn != 16 || !s.notes.linked || s.notes.sample != s.analysis.file.marks[51].sample ||
+        !s.analysis.location.log || s.analysis.location.event_slot != .Some(0) { fail .Archive("Annotation lost the event row") }
+    keypress(mut runner,mut s,ui.engine.HOST_KEY_ESCAPE.to_i64())?
+    keypress(mut runner,mut s,91,true)?
+    if s.analysis.location != losses { fail .Archive("Event context history") }
     click(mut runner,mut s,633,224)?
     let selected = s.analysis.location
     let evidence = s.analysis.events.get(EventRow { epoch: 51, slot: 0 })
@@ -926,6 +985,7 @@ pub fn probe(mut s: Desk, args: [str])
     runner.set_idle_wait_ms(0)
     for _ in 0..3u64 { turn(mut runner,mut s)? }
     probe_docks(mut runner,mut s)?
+    probe_menus(mut runner,mut s)?
     probe_panes(mut runner,mut s)?
     probe_palette(mut runner,mut s)?
     probe_timeline(mut runner,mut s)?

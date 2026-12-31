@@ -226,6 +226,7 @@ pub fn satellites(mut v: ui.View<Msg>, k: Ink, a: Analysis, f: radio.Family, sid
             }
             v.on_click(.Satellite(side,if on { 0 } else { r.prn }))
             v.describe_click_label("${f.sv(r.prn)} ${state_name(k,r.state())} ${reason(k,r.status)}")
+            context_trigger(mut v,side,.Satellite(r.prn))
         }
     }
     if limit > 0 {

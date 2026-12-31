@@ -9,6 +9,7 @@ pub enum Msg {
     Record(i64), Favorite(i64), Hide(i64), Entry(str), Note(str), Group(str), SaveInfo, Annotation(NoteAction),
     SavePreset, LoadPreset(u64), PresetFile(PresetAction), SaveLayout, LoadLayout(u64), Export(library.Table), Reveal,
     Manage(SavedItem,Revision), ConfirmSaved(SavedItem,Revision), KeepSaved,
+    Context(ContextMenu), MenuStep(bool), MenuSelect(Option<u64>),
     Page(u64,Page), Satellite(u64,u64), Side(u64), CloseSide(u64), Split, CompareSatellite, Back, Forward, Seek(u64), Step(i64),
     ControlStep(bool), UseControl(u64),
     SortSatellites(u64,SatColumn), ScrollSatellites(u64,f32,u64),
@@ -67,9 +68,11 @@ pub fn Desk.record_panel(mut s: Desk, id: i64) {
 }
 
 pub fn Desk.navigate(mut s: Desk, side: u64, page: Page) needs { std.sys.Fs } fails { receiver.Error } {
-    if s.analysis.length() == 0 { return }
+    if s.analysis.length() == 0 || side > 1 { return }
     s.editing = false; s.panel = .Closed
     s.analysis.remember()
+    if side == 1 { s.analysis.location.split = true }
+    s.analysis.expanded = false
     let p = s.analysis.location.panes.at(side)
     if (page == .Signal) != (p.page == .Signal) { p.clear_marks() }
     if page != p.page { p.reset_columns(page) }
@@ -281,6 +284,9 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
         .Annotation(action) => s.note_action(action)?,
         .SavePreset => s.save_item(false)?,
         .Manage(item,action) => s.manage(item,action)?,
+        .Context(menu) => s.open_context(menu),
+        .MenuStep(forward) => s.menu_step(forward),
+        .MenuSelect(index) => s.choose_menu(index)?,
         .ConfirmSaved(item,action) => s.confirm_saved(item,action)?,
         .KeepSaved => if s.panel == .Manage { s.close_change() },
         .LoadPreset(i) => if i < s.prefs.presets.len() {

@@ -38,7 +38,8 @@ pub fn workbench(mut v: ui.View<Msg>, s: Desk, k: Ink) {
             line(mut v,k,"lower-rule")
             footer(mut v,s,k,width)
         }
-        if s.panel != .Closed { popup(mut v,s,k,width) }
+        if s.panel == .Context { context_menu(mut v,s,k) }
+        else if s.panel != .Closed { popup(mut v,s,k,width) }
         else if s.dragging { drop_overlay(mut v,k) }
     }
     shortcuts(mut v,s)

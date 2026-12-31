@@ -228,6 +228,7 @@ pub fn legend(mut v: ui.View<Msg>, k: Ink, e: receiver.Epoch, p: Pane, f: radio.
                         pad: ui.Insets.xy(3.0,4.0), color: .Some(color), text_align: .Some(.Center), font: font(11.5,ui.FACE_MEDIUM) })
                     v.button_box(label,label,fixed(if curves { 38.0 } else { 51.0 }),fixed(23.0),style,.Satellite(side,if on && !p.single { 0 } else { i }))
                     v.describe_radio(on)
+                    context_trigger(mut v,side,.Satellite(i))
                 }
             }
         }

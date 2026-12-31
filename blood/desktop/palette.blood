@@ -219,13 +219,22 @@ pub fn Analysis.match_event(mut a: Analysis, row: EventRow, kind: Option<Inciden
     a.location.event_kind = if kind.is_none() { .Some(.Loss) } else { .None }; a.location.incident = kind
 }
 
-pub fn panel_focus(mut cmds: ui.Cmds<Msg>, before: Panel, next: Panel, change: Option<SavedChange>) {
-    if before == next { return }
+pub fn panel_focus(mut cmds: ui.Cmds<Msg>, before: Panel, mut s: Desk) {
+    let next = s.panel
     let root = ui.Id.root().child("root")
+    if s.menu is .Some(m) {
+        if next == .Context {
+            cmds.focus(root.child("context").child("menu").child("choice-${m.selected}"))
+            return
+        }
+        if before == .Context && next == .Closed { cmds.focus(m.origin) }
+        s.menu = .None
+    }
+    if before == next { return }
     let dialog = root.child("modal").child("dialog")
     if next == .Commands { cmds.focus(dialog.child("command")) }
     else if next == .Manage {
-        if change is .Some(c) && c.action == .Rename { cmds.focus(dialog.child("rename")) }
+        if s.change is .Some(c) && c.action == .Rename { cmds.focus(dialog.child("rename")) }
         else { cmds.focus(dialog.child("options").child("cancel")) }
     }
     else if next == .Presets { cmds.focus(dialog.child("contents").child("title")) }

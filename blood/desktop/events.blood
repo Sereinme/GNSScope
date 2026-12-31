@@ -209,6 +209,7 @@ pub fn events_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, width
                 }
                 v.on_click(.Review(row))
                 v.describe_click_label("$sat · $time s · ${incident_name(k,logged)}")
+                context_trigger(mut v,l.side,.Event(row))
             }
             if count == 0 { label(mut v,k.t("No matching events","无匹配事件"),k.muted,13.0) }
         }

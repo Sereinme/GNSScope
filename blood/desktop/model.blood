@@ -95,7 +95,7 @@ pub fn Preferences.restore(p: Preferences, id: i64, last: u64) -> Location {
 }
 
 @derive(Copy, Eq)
-pub enum Panel { Closed, Commands, Export, Figure, Record, Presets, Manage, Settings, ConfirmCancel, ClearDraft, Library, Config, Compare, Controls, Axis, Notes, History, Examples, Exit, Delete }
+pub enum Panel { Closed, Commands, Export, Figure, Record, Presets, Manage, Settings, ConfirmCancel, ClearDraft, Library, Config, Compare, Controls, Axis, Notes, History, Examples, Exit, Delete, Context }
 
 @derive(Copy, Eq)
 pub enum Filter { All, Complete, Active, Failed, Starred, Hidden }
@@ -237,6 +237,7 @@ pub struct Desk {
     analysis: Analysis = Analysis {}, saved: Draft = Draft {},
     input: Inspection = Inspection {}, dragging: bool = false, preset_token: u64 = 0,
     change: Option<SavedChange> = .None,
+    menu: Option<ContextMenu> = .None,
     panel: Panel = .Closed, settings: bool = false, focus: bool = false, config_open: bool = false,
     folds: [Option<bool>; 7] = [.None; 7],
     resizing: Option<Resize> = .None,
